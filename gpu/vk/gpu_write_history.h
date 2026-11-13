@@ -7,6 +7,7 @@
 #include <iterator>
 #include <map>
 #include <tuple>
+#include <vector>
 
 namespace mkwvk {
 class GpuWriteHistory {
@@ -168,6 +169,20 @@ public:
             for (auto [lo, hi] : batch->second) publish(lo, hi, batch->first);
             pending_ranges -= batch->second.size();
             batch = pending.erase(batch);
+        }
+    }
+
+    // Empty output requests a whole upload when history was truncated.
+    void changed_ranges(uint64_t lo, uint64_t hi, uint64_t since,
+                        std::vector<std::pair<uint64_t, uint64_t>>& out) const {
+        if (finished_floor > since) return;
+        auto it = finished.upper_bound(lo);
+        if (it != finished.begin()) --it;
+        for (; it != finished.end() && it->first < hi; ++it) {
+            if (it->second.end <= lo || it->second.value <= since) continue;
+            const uint64_t a = std::max(it->first, lo) - lo, b = std::min(it->second.end, hi) - lo;
+            if (!out.empty() && out.back().second >= a) out.back().second = std::max(out.back().second, b);
+            else out.push_back({a, b});
         }
     }
 

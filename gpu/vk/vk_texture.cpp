@@ -807,8 +807,10 @@ void sync_gpu_wrote_mode(int mode) {
     std::lock_guard lk(gpu_wrote_mu);
     sync_gpu_wrote_mode_locked(mode);
 }
+// (measurement: what the gpu-write path copies against what the whole path used to copy: the same events, so one run gives both)
+std::atomic<uint64_t> st_gw_events{0}, st_gw_kb{0}, st_gw_whole_kb{0};
 }  // namespace
-uint64_t gpu_wrote_into(const Texture& tex);
+uint64_t gpu_wrote_into(const Texture& tex, std::vector<std::pair<uint64_t, uint64_t>>* out = nullptr);
 void texture_memory_refused() { memory_refused.store(true, std::memory_order_relaxed); }
 void helper_thread_start() {
 #ifndef _WIN32
@@ -5698,11 +5700,15 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
     // submission while the memory it needs is not there
     if (tex->retry_frame > frame_no) return tex;
     static thread_local Ranges dirty;
-    // (a buffer the GPU wrote over its storage, done since: all of it again; the tiles of MKW's terrain are filled so
-    // and stayed the flat placeholder they were made with)
-    const uint64_t seen_before = tex->gpu_wrote_seen;   // (put back if the upload fails: the write is still to be taken)
-    uint64_t gpu_dirty_found = tex->uploaded ? gpu_wrote_into(*tex) : 0;
-    const uint64_t gpu_dirty = gpu_dirty_found;
+    static const bool gpu_write_whole = env_on("RX_VK_GPU_WRITE_WHOLE");   // (A/B: all of it again on a GPU write)
+    // (a buffer the GPU wrote over its storage, done since: what it wrote again. A bind marks its whole range written
+    // though the shader may touch less of it, and the game's scratch lands on the storage of a finalized target: the
+    // 2560x1440 ones took 15 MB a frame for a 1.75 MB bind. The MKW terrain's tiles lie in the bound ranges,
+    // so they are still filled. RX_VK_GPU_WRITE_WHOLE=1: all of it again, as before)
+    const bool gpu_part = !tex->image_empty && !gpu_write_whole && tex->uploaded && !tex->sparse;
+    const uint64_t seen_before = tex->gpu_wrote_seen;
+    const uint64_t gpu_dirty = tex->uploaded ? gpu_wrote_into(*tex, gpu_part ? &dirty : nullptr) : 0;
+    const bool gpu_partial = gpu_dirty && gpu_part && !dirty.empty();
     const bool partial = !gpu_dirty && !tex->image_empty && tex->uploaded && !tex->gpu_written && !tex->released;
     // (a texture the GPU drew and the game finalized: only what the CPU wrote since then. Its memory never got the
     // GPU's texels, and a write before (another variable in the same page) re-uploaded garbage over a drawn LUT:
@@ -5715,6 +5721,20 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
             logf("vk: texture #%u %#llx %ux%u x%u NVN %#x the GPU drew, finalized by the game, sampled again at frame %llu (drawn at "
                  "%llu)", tex->id, (unsigned long long)tex->gpu, tex->width, tex->height, tex->layers, tex->nvn_format,
                  (unsigned long long)frame_no, (unsigned long long)tex->last_written);
+    }
+    if (gpu_partial) {   // (the CPU's writes since go in the same part: what the whole upload used to cover. Its ranges
+                         // are not found again later: the upload below moves upload_gen past them)
+        static thread_local Ranges cpu;
+        if (texture_dirty(*tex, since, cpu))
+            for (const auto& r : cpu) dirty.push_back(r);
+        if (dirty.size() > 1) {   // (the two sorted lists into one: overlaps() reads it in order)
+            std::sort(dirty.begin(), dirty.end());
+            size_t w = 0;
+            for (size_t i = 1; i < dirty.size(); i++)
+                if (dirty[i].first <= dirty[w].second) dirty[w].second = std::max(dirty[w].second, dirty[i].second);
+                else dirty[++w] = dirty[i];
+            dirty.resize(w + 1);
+        }
     }
     if (tex->uploaded && !gpu_dirty && !tex->image_empty && !texture_dirty(*tex, since, dirty)) return tex;
     const uint64_t gen = memory_generation();
@@ -5805,31 +5825,38 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
                  tex->released ? "finalized" : "live", (unsigned long long)kb, dirty.size(), gpu_dirty ? ", a GPU buffer wrote it" : "");
     }
     const auto up0 = std::chrono::steady_clock::now();
-    const bool up_ok = upload(*tex, partial || sparse_written ? &dirty : nullptr);
+    const bool up_part = partial || sparse_written || gpu_partial;
+    const bool up_ok = upload(*tex, up_part ? &dirty : nullptr);
     {   // (an upload over 15 ms: what it was, 60 of them)
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - up0).count();
         static int slow_logged;
         if (ms > 15.0) programs_slow_upload(ms, tex->width, tex->height, tex->nvn_format);   // (RX_VK_LOG_PROGRAM_LIFE=1)
         if (ms > 15.0 && slow_logged++ < 60) {
             uint64_t part = 0;
-            if (partial) for (const auto& r : dirty) part += r.second - r.first;
+            if (up_part) for (const auto& r : dirty) part += r.second - r.first;
             logf("vk: slow upload %.1f ms: #%u %#llx %ux%ux%u x%u levels %u NVN %#x%s%s, %llu of %llu KB%s", ms, tex->id,
                  (unsigned long long)tex->gpu, tex->width, tex->height, tex->depth, tex->layers, tex->levels,
                  tex->nvn_format, tex->astc ? " ASTC" : "",
                  tex->bc ? (linear_twin(tex->format) == VK_FORMAT_BC7_UNORM_BLOCK ? " (BC7)" : is_bc1(*tex) ? " (BC1)" : is_bc5(*tex) ? " (BC5)" : " (BC3)") : "",
-                 (unsigned long long)((partial ? part : tex->guest_size) >> 10), (unsigned long long)(tex->guest_size >> 10),
+                 (unsigned long long)((up_part ? part : tex->guest_size) >> 10), (unsigned long long)(tex->guest_size >> 10),
                  tex->uploaded ? " again" : "");
         }
     }
     if (up_ok) {
-        if (gpu_dirty) {
-            tex->gpu_wrote_seen = gpu_dirty;
-            static int logged;
-            if (logged++ < 40)
-                logf("vk: texture #%u %#llx %ux%u NVN %#x: the GPU wrote its storage (submission %llu): uploaded again (%s)",
-                     tex->id, (unsigned long long)tex->gpu, tex->width, tex->height, tex->nvn_format,
-                     (unsigned long long)gpu_dirty, (partial || sparse_written) ? "partial" : "whole");
+        if (gpu_dirty) {   // (the GPU-write path's own tally: the part it took, and the whole it spared)
+            uint64_t part = 0;
+            if (gpu_partial) for (const auto& r : dirty) part += r.second - r.first;
+            const uint64_t whole = tex->guest_size;
+            const uint64_t n = st_gw_events.fetch_add(1, std::memory_order_relaxed) + 1;
+            st_gw_kb.fetch_add((gpu_partial ? part : whole) >> 10, std::memory_order_relaxed);
+            st_gw_whole_kb.fetch_add(whole >> 10, std::memory_order_relaxed);
+            if (n == 1 || n % 50 == 0)
+                logf("vk: gpu-write uploads: %llu (%llu MB copied, the whole image would have been %llu MB), %s",
+                     (unsigned long long)n, (unsigned long long)(st_gw_kb.load(std::memory_order_relaxed) >> 10),
+                     (unsigned long long)(st_gw_whole_kb.load(std::memory_order_relaxed) >> 10),
+                     gpu_partial ? "the part" : "whole");
         }
+        if (gpu_dirty) tex->gpu_wrote_seen = gpu_dirty;
         // (its storage joins the submit-time capture: what the game writes into it after a submit is not taken for it)
         // (any size: the capture copies only the pages the CPU wrote, and the big CPU-streamed textures were read as the
         // game had rewritten them a frame or two later. texture_capture_max_mb=<n>: only up to that, 8 before)
@@ -5849,7 +5876,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
             if (logged++ < 20 || (tex->guest_size > (4u << 20) && big[tex->gpu]++ < 3)) {
                 uint64_t part = 0, nz = 0, readable = 0;
                 for (const auto& r : dirty) part += r.second - r.first;
-                if (partial) {   // (what the CPU wrote: how much of it is not zero, and in which levels)
+                if (partial || gpu_partial) {   // (what was written again: how much of it is not zero, and in which levels)
                     std::vector<uint8_t> b;
                     char lv[96] = "";
                     int lvn = 0;
@@ -5870,8 +5897,10 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
                 logf("vk: texture %#llx %ux%ux%u x%u levels %u NVN %#x (%llu KB of storage) re-uploaded (its memory was "
                      "written; flags %#x): %s, %llu KB of it%s%s", (unsigned long long)tex->gpu, tex->width, tex->height,
                      tex->depth, tex->layers, tex->levels, tex->nvn_format, (unsigned long long)(tex->guest_size >> 10),
-                     tex->d.flags, gpu_dirty ? "a GPU write into its storage" : partial ? "what the CPU wrote" : "whole",
-                     (unsigned long long)((partial || sparse_written ? part : tex->guest_size) >> 10),
+                     tex->d.flags, gpu_dirty ? (gpu_partial ? "the part of its storage a GPU buffer wrote"
+                                                            : "a GPU write into its storage")
+                               : partial ? "what the CPU wrote" : "whole",
+                     (unsigned long long)((up_part ? part : tex->guest_size) >> 10),
                      tex->gpu_written ? ", over what the GPU wrote" : "", tex->released ? " (finalized since)" : "");
             }
         }
@@ -6898,10 +6927,9 @@ void texture_gpu_wrote(uint64_t gpu, uint64_t size) {
     if (mode != 0) gpu_wrote_btree.record(lo, hi, rec_value);
 }
 /// A completed buffer write into the texture's storage since its last successful upload.
-uint64_t gpu_wrote_into(const Texture& tex) {
+uint64_t gpu_wrote_into(const Texture& tex, Ranges* out) {
+    if (out) out->clear();
     const uint64_t lo = tex.gpu, hi = tex.gpu + std::max<uint64_t>(tex.guest_size, 1);
-    // (longshot: nearly every texture is in memory no GPU buffer write ever reached, and each one a submission samples asked
-    // here: the lock and the walk were 0.6 % of the replay thread on a Steam Deck. wrote_regions.h)
     if (!wrote_regions::any(lo, hi)) return 0;
     std::lock_guard lk(gpu_wrote_mu);
     const int mode = tex_btree_fast_cur_mode();
@@ -6928,6 +6956,7 @@ uint64_t gpu_wrote_into(const Texture& tex) {
         newest = leg;
     }
     if (newest <= tex.gpu_wrote_seen) return 0;
+    if (out && !tex.gpu_written) gpu_wrote.changed_ranges(lo, hi, tex.gpu_wrote_seen, *out);
     return newest;
 }
 void texture_watch_prog(uint64_t prog) {
