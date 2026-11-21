@@ -26,6 +26,10 @@
    long and absolute, given the extended-length prefix \\?\ (with its / made \ and a doubled separator made one), which
    Windows takes without its long-paths setting. Short paths are as they were. */
 #define HOS_FS_PATH 1024
+/* (a find pattern is a folder, a separator and the wildcard: two bytes more than the folder, three with its end. A path is
+   1023 at most, so the pattern needs the room of its own: cut to HOS_FS_PATH, `dir\*` loses the wildcard and names the
+   folder itself) */
+#define HOS_FS_PATTERN (HOS_FS_PATH + 4)
 #ifdef _WIN32
 static const wchar_t *fs_wide(const char *p, wchar_t *w, size_t cap) {
     const size_t n = strlen(p);
@@ -297,7 +301,7 @@ typedef struct { char name[HOS_FS_PATH]; int is_dir; uint64_t size; } ExtraEntry
 typedef struct {
     uint32_t progress;   /* (longshot) a progress.sav opened for writing: its number, else 0 (the slot's files, below) */
     int caption, spoiled;   /* (longshot) a caption.sav opened for writing; a write or resize of it failed */
-    HANDLE h; int writable; HANDLE find; WIN32_FIND_DATAA fd; int find_done, is_dir; char path[HOS_FS_PATH];
+    HANDLE h; int writable; HANDLE find; WIN32_FIND_DATAA fd; int find_done, is_dir; char pat[HOS_FS_PATTERN];
     ExtraEntry *extras; int nextras, extra_pos;
     Save *save; char relative[HOS_FS_PATH]; int written;
     HosRomfsFile *rom;   /* (longshot: a file of the RomFS, read through romfs.h; h is none) */
@@ -1655,16 +1659,18 @@ HLE(_ZN2nn2fs15CreateDirectoryEPKc) { save_path_call(c, fs_create_directory); }
 /* 1: the folder and everything under it is gone; 0 at the first thing that would not go (it and the rest stay as they
    were: a file another process holds open, a read-only one after a restore) */
 static int delete_tree(const char *dir) {
-    char pat[HOS_FS_PATH];
+    char pat[HOS_FS_PATTERN];
     WIN32_FIND_DATAA fd;
     int gone = 1;
-    snprintf(pat, sizeof pat, "%s\\*", dir);
+    /* (longshot: a pattern with no room for its wildcard names the folder itself) */
+    if (snprintf(pat, sizeof pat, "%s\\*", dir) >= (int)sizeof pat) return 0;
     HANDLE f = FindFirstFileA(pat, &fd);
     if (f != INVALID_HANDLE_VALUE) {
         do {
             if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
             char sub[HOS_FS_PATH];
-            snprintf(sub, sizeof sub, "%s\\%s", dir, fd.cFileName);
+            /* (longshot: a child name this layer cannot hold goes no further: a cut path could name another entry) */
+            if (snprintf(sub, sizeof sub, "%s\\%s", dir, fd.cFileName) >= (int)sizeof sub) { gone = 0; break; }
             /* (longshot) a link (a symbolic link, a junction) goes itself: never what it points to */
             if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) { if (!DeleteFileA(sub) && !RemoveDirectoryA(sub)) gone = 0; }
             else if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) gone = delete_tree(sub);
@@ -1782,15 +1788,16 @@ static void add_extra(void *arg, const char *name, int is_dir, uint64_t size) {
     e->is_dir = is_dir, e->size = size;
 }
 HLE(_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci) {
-    char path[HOS_FS_PATH], pat[HOS_FS_PATH];
+    char path[HOS_FS_PATH], pat[HOS_FS_PATTERN];
     if (!host_path(gstr(ARG(1)), path, sizeof path, NULL)) { RET(R_PATH_NOT_FOUND); return; }
-    snprintf(pat, sizeof pat, "%s\\*", path);
+    /* (longshot: a pattern with no room for its wildcard names the folder itself) */
+    if (snprintf(pat, sizeof pat, "%s\\*", path) >= (int)sizeof pat) { RET(R_PATH_NOT_FOUND); return; }
     Handle *dh = (Handle *)calloc(1, sizeof *dh);
     dh->is_dir = (int)ARG(2);   /* mode: 1 directories, 2 files, 3 both */
-    snprintf(dh->path, sizeof dh->path, "%s", pat);   /* (for GetDirectoryEntryCount) */
+    snprintf(dh->pat, sizeof dh->pat, "%s", pat);   /* (for GetDirectoryEntryCount) */
     const char *in_romfs = romfs_rel(path);
     if (in_romfs) {   /* (longshot) a folder of the RomFS: its listing from romfs.h, then the mods' own entries */
-        dh->find = INVALID_HANDLE_VALUE, dh->find_done = 1, dh->path[0] = 0;
+        dh->find = INVALID_HANDLE_VALUE, dh->find_done = 1, dh->pat[0] = 0;
         if (hos_romfs_list(in_romfs, add_extra, dh) >= 0) dh->find = NULL;
     } else {
         dh->find = FindFirstFileA(pat, &dh->fd);
@@ -1846,7 +1853,7 @@ HLE(_ZN2nn2fs22GetDirectoryEntryCountEPlNS0_15DirectoryHandleE) {
     Handle *dh = get_handle(c, ARG(1));
     int64_t n = 0;
     WIN32_FIND_DATAA fd;
-    HANDLE f = dh->path[0] ? FindFirstFileA(dh->path, &fd) : INVALID_HANDLE_VALUE;
+    HANDLE f = dh->pat[0] ? FindFirstFileA(dh->pat, &fd) : INVALID_HANDLE_VALUE;
     if (f != INVALID_HANDLE_VALUE) {
         do {
             int isdir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
