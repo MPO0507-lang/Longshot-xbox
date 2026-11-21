@@ -64,6 +64,7 @@ def main():
 static DWORD last_error;
 #define HOS_FS_PATH 1024   /* (host/nn_fs.c's path buffers, #1497) */
 #define HOS_PATH_CAP MAX_PATH   /* (host/hos_paths.h, as on Linux) */
+#define HOS_FS_PATTERN (HOS_FS_PATH + 4)   /* (a find pattern: the folder, '\' and '*', and its end) */
 static void hos_log(const char *f, ...) { (void)f; }
 ''' + "\n".join(pieces) + r'''
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); return 1; } } while (0)
