@@ -5202,13 +5202,12 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling) {
         }
         if (mode == 1 && can_memo) {
             if (Texture* hit = tex_get_memo.lookup(mk, destroy_gen)) {
-                static const bool cpu_over_gpu = env_on("RX_VK_CPU_OVER_GPU");
                 static const bool reupload_dim = [] {
                     unsigned rw = 0, rh = 0;
                     const char* e = getenv("RX_VK_REUPLOAD_DIM");
                     return e && sscanf(e, "%ux%u", &rw, &rh) == 2 && rw > 0;
                 }();
-                if (!cpu_over_gpu && !reupload_dim && texture_touch_quick_inline(hit, for_sampling)) return hit;
+                if (!reupload_dim && texture_touch_quick_inline(hit, for_sampling)) return hit;
                 return texture_touch(hit, for_sampling);
             }
         }
@@ -5579,12 +5578,13 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
     // all the same, those ranges alone, the rest staying the GPU's: Eden's texture cache takes a CPU write over the
     // GPU's contents, and MKW's font cache is cleared on the GPU with its glyphs written by the CPU as text appears
     // (the menus were missing every letter added later). Only whole pages of its storage: a write to another variable
-    // sharing an edge page once re-uploaded garbage over a drawn LUT (the rainbow sky). Opt-in (RX_VK_CPU_OVER_GPU=1): transient render targets share memory the CPU writes for other things, and took that over their texels, and the menus' letters stayed missing with it.
+    // sharing an edge page once re-uploaded garbage over a drawn LUT (the rainbow sky). Only for a texture the GPU merely cleared
+    // (below): taken over any GPU-written texture (RX_VK_CPU_OVER_GPU=1, gone), transient render targets share memory the CPU
+    // writes for other things, and took that over their texels, and the menus' letters stayed missing with it.
     if (tex->gpu_written && !tex->released) {
         // (longshot) and a texture the GPU only cleared: the game's font cache, whose letters the CPU writes as text appears. Its menu text
         // went missing at random (Longshot issues 40 and 44), whenever the clear reached the image first
-        static const bool take = env_on("RX_VK_CPU_OVER_GPU");
-        if ((!take && !tex->only_cleared) || tex->checked_epoch == epoch) return tex;
+        if (!tex->only_cleared || tex->checked_epoch == epoch) return tex;
         tex->checked_epoch = epoch;
         static thread_local Ranges cpu, inner;
         if (!texture_dirty(*tex, std::max(tex->upload_gen, tex->gpu_gen), cpu)) return tex;
