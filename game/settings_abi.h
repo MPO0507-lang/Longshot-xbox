@@ -3,7 +3,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_SETTINGS_LAYOUT 0x5e61a249c95068e3ull   /* the fields' hash: a snapshot of another is refused */
+#define LS_SETTINGS_LAYOUT 0x1f1aad1cb5c1e1e3ull   /* the fields' hash: a snapshot of another is refused */
 #define LS_SETTINGS_ID_BYTES 512
 
 /* The game's settings a native side reads, as the game holds them now: the renderer gets one at its start and at
@@ -64,6 +64,14 @@ typedef struct LsSettings {
     int32_t invert_motion_x;                 /* invert_motion_x (controls: host) */
     int32_t invert_motion_y;                 /* invert_motion_y (controls: host) */
     int32_t motion_deadzone;                 /* motion_deadzone (controls: host) */
+    int32_t motion_style;                    /* motion_style (controls: host) */
+    int32_t gyro_active;                     /* gyro_active (controls: host) */
+    int32_t gyro_space;                      /* gyro_space (controls: host) */
+    int32_t horizontal_sensitivity;          /* horizontal_sensitivity (controls: host) */
+    int32_t vertical_sensitivity;            /* vertical_sensitivity (controls: host) */
+    int32_t gyro_dead_zone;                  /* gyro_dead_zone (controls: host) */
+    int32_t gyro_tightening;                 /* gyro_tightening (controls: host) */
+    int32_t touchpad_pauses_gyro;            /* touchpad_pauses_gyro (controls: host) */
     int32_t bind_a;                          /* bind_a (controls: host) */
     int32_t bind_b;                          /* bind_b (controls: host) */
     int32_t bind_x;                          /* bind_x (controls: host) */
@@ -384,6 +392,14 @@ typedef struct LsSettings {
     X(invert_motion_x, "invert_motion_x") \
     X(invert_motion_y, "invert_motion_y") \
     X(motion_deadzone, "motion_deadzone") \
+    X(motion_style, "motion_style") \
+    X(gyro_active, "gyro_active") \
+    X(gyro_space, "gyro_space") \
+    X(horizontal_sensitivity, "horizontal_sensitivity") \
+    X(vertical_sensitivity, "vertical_sensitivity") \
+    X(gyro_dead_zone, "gyro_dead_zone") \
+    X(gyro_tightening, "gyro_tightening") \
+    X(touchpad_pauses_gyro, "touchpad_pauses_gyro") \
     X(minimap_button, "minimap_button") \
     X(minimap, "minimap") \
     X(autosave, "autosave:") \

@@ -121,6 +121,10 @@ unsafe extern "C" {
     pub fn hos_rt_pool_size(game: u64) -> u64;
 
     // ---- the host's C site callbacks (a site's `Handler::C`): 1 when it made the call or took the branch, 0 not ----
+    /// Adds the controller's turn to the processed camera stick before its first store.
+    pub fn hos_gyro_aim_camera(c: *mut Ctx) -> c_int;
+    /// Clears the camera's idle bit after a custom gyro turn.
+    pub fn hos_gyro_aim_activity(c: *mut Ctx) -> c_int;
     /// host/hos_zstd.c: `zstd.stream`'s decode on the host's libzstd (x0 its result when it did the call).
     pub fn hos_zstd_stream(c: *mut Ctx) -> c_int;
     /// host/hos_zstd.c: `zstd.frames`' whole-buffer decode.
@@ -569,6 +573,10 @@ unsafe extern "C" {
     /// (host/pad_sdl.c, any thread) Whether a controller with a gyroscope is connected, for the Motion controls row:
     /// 2 one is, 1 the connected one has none, 0 no controller, -1 not known.
     pub fn hos_sdl_gyro_status() -> c_int;
+    /// (host/pad_sdl.c, any thread) Ask the pad thread to relearn its resting rate.
+    pub fn hos_sdl_gyro_recalibrate();
+    /// (host/pad_sdl.c, any thread) 0 idle, 1 learning, 2 done, 3 no sensor reading.
+    pub fn hos_sdl_gyro_calibration() -> c_int;
     /// (host/prompts.c, any thread) The kind of controller the player plays with, `HOS_PROMPT_*`: 0 Switch, 1 Xbox,
     /// 2 PlayStation 4, 3 PlayStation 5, 4 Steam Deck, 5 keyboard.
     pub fn hos_pad_device() -> c_int;

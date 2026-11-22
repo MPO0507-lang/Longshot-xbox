@@ -35,6 +35,7 @@ ls_test(pads_route_outputs SOURCES pads_route.c NO_DOCTEST CUTS pads_remote_macr
 # (batch 29-30: a controller's own sensors through the builder: the device table, the choice, the bias by device)
 ls_test(hid_imu SOURCES hid_imu.c NO_DOCTEST INCLUDES "${REPO}/host" FLAGS -std=c11 WARN)
 ls_test(hid_bias SOURCES hid_bias.c NO_DOCTEST CUTS input_hid_bias FLAGS -std=c11 WARN)
+ls_test(gyro_aim SOURCES gyro_aim.c NO_DOCTEST INCLUDES "${REPO}/host" LIBS m FLAGS -std=c11 WARN)
 ls_test(motion SOURCES motion.c NO_DOCTEST INCLUDES "${REPO}/host" LIBS m FLAGS -std=c11 WARN)
 ls_test(motion_background SOURCES motion_background.cpp CUTS motion_counts WARN)
 # (batch 31-32: the mouse: native look's host half, - and = on the game's sensitivity, the mouse as the right stick)
