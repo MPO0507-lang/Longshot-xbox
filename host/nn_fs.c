@@ -301,7 +301,9 @@ typedef struct { char name[HOS_FS_PATH]; int is_dir; uint64_t size; } ExtraEntry
 typedef struct {
     uint32_t progress;   /* (longshot) a progress.sav opened for writing: its number, else 0 (the slot's files, below) */
     int caption, spoiled;   /* (longshot) a caption.sav opened for writing; a write or resize of it failed */
-    HANDLE h; int writable; HANDLE find; WIN32_FIND_DATAA fd; int find_done, is_dir; char pat[HOS_FS_PATTERN];
+    /* (path: a file handle's own path, for the trace; pat: a directory handle's find pattern, which is longer than a path) */
+    HANDLE h; int writable; HANDLE find; WIN32_FIND_DATAA fd; int find_done, is_dir;
+    char path[HOS_FS_PATH]; char pat[HOS_FS_PATTERN];
     ExtraEntry *extras; int nextras, extra_pos;
     Save *save; char relative[HOS_FS_PATH]; int written;
     HosRomfsFile *rom;   /* (longshot: a file of the RomFS, read through romfs.h; h is none) */
