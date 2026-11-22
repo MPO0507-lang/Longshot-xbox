@@ -1814,6 +1814,9 @@ static void npad_states(Ctx *c) {
         buttons = game_hookshot_input(buttons, r2, HOS_SETTING(hookshot_deep_fire, 0),
                                       HOS_SETTING(hookshot_cancel, 0), menu_open || r2 < 0);
     }
+    uint64_t game_minimap_input(Ctx *c, uint64_t buttons, int enabled, int mode, int blocked);
+    if (connected && !played) buttons = game_minimap_input(c, buttons, HOS_SETTING(minimap_button, 0),
+                                                           HOS_SETTING(minimap, 0), hos_input_held());
     uint64_t hos_title_input(uint64_t buttons);   /* totk_title.c: the title menu's credits entries */
     if (connected && !played) buttons = hos_title_input(buttons);
     uint64_t hos_frame_step_buttons(uint64_t buttons);   /* nn_vi.c: the frame step of the wheel and quick menus */

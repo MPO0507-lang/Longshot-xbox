@@ -42,6 +42,7 @@ pub mod layout;
 pub mod menu;
 pub mod menu_fallback;
 pub mod menu_input;
+pub mod minimap;
 pub mod mod_tests;
 pub mod mods_host;
 pub mod mods_store;

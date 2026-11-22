@@ -185,6 +185,7 @@ preset.
 | | Disable camera centering | Off, On | Off |
 | | Sprint | Off, On (a press of <kbd>Shift</kbd> or the left stick pressed in makes your character run, without rolling, until they stop or do something else; the Keyboard and Controller pages' Sprint: Toggle checkbox, on by default, turns off to sprint only while you hold it; turning Sprint on moves Shift and the left stick's press to Sprint) | Off |
 | | Controller in background | Off, On; off, and locked, while Pause in background (Gameplay) is on | Off |
+| | Minimap button | Off, D-pad down. Hold for 0.35 s during gameplay to show or hide the minimap. A tap changes boots on release. The profile remembers the choice. Off follows the in-game interface setting. | Off |
 | | Stick dead zone | 0% to 50%, in steps of 1 | 20% |
 | | Stick range | 70% to 100%, in steps of 5 | 95% |
 | | Invert camera X | Off, On | Off |
