@@ -44,12 +44,88 @@ other actor using that model keep their textures: only this copy's references ch
 - **The image**: a PNG (any colour type and bit depth, not interlaced), at most 4096 pixels a side; any size, though the
   game texture's own is the one its UVs were painted for. Its alpha is kept.
 - **`format`**: `"auto"` (when left out) or `"bc7"`: BC7, compressed as the game's textures are (a quarter of RGBA8), in
-  the game texture's colour space (sRGB for colour, linear for data) and its channel order (a normal map's red and green
-  stay where the shader reads them); `"rgba8"`: not compressed, exact. Encoding is done once (a 1024x1024 BC7 texture
+  the game texture's colour space (sRGB for colour, linear for data). Supply logical RGBA in the PNG, including red and green for normal X and Y. `"rgba8"`: not compressed, exact. Encoding is done once (a 1024x1024 BC7 texture
   takes about a second at the first start), then kept.
 - **Not with `model`**, and an actor's id that is also a `content.model`'s id is refused (they would share a name).
 - A skin applies to an actor of the mod's own (`actor` or `item`): the game's own actors are changed by a
   [texture pack](textures.md) instead.
+
+## Static meshes
+
+An actor or item can replace its visible geometry with one static mesh, while reusing a named shape's material from
+the copied actor. Conversion happens on the player's PC, as skins do:
+
+```ts
+const table = actor({
+  id: "PicnicTable", from: "Obj_Common_Bed_A_01",
+  mesh: { file: "models/table.lsmesh", shape: "pCube6_low__Mt_Cloth_Bed_A1" },
+  skin: {
+    Cloth_Bed_A_Alb: "skins/table_basecolor.png",
+    Cloth_Bed_A_Nrm: "skins/table_normal.png",
+    Cloth_Bed_A_Rgh: "skins/table_roughness.png",
+  },
+  remove: ["AttentionSenderRef"], // no "sleep" prompt
+});
+place({ id: "TableSpot", map: "KakarikoVillage", age: "adult", actor: table, position: [-77.84, 96.76, 39.24] });
+```
+
+`mesh` works with `skin`, and cannot be combined with `model`. The copied model's bone names, transforms, materials and
+helper bones remain. Only the named shape draws the imported geometry, attached to its identity root bone. The
+template's shader skinning layout is retained, with one matrix slot bound to the root and full weight on it. Other shapes
+have empty draws. All of the selected shape's LODs use this mesh, with updated bounds. One material, no skeletal
+deformation, no animation retargeting, and no custom collision mesh in this version. The template's physics and
+behaviour remain in effect: the table above is still a bed to the game (it draws where placed, but has
+no collision yet). Test those separately before using a mesh for a moving NPC or equipment.
+
+Export an author-owned Blender mesh with the repository's exporter:
+
+```sh
+blender --background --python scripts/blender_static_mesh.py -- table.blend \
+  --object Table --out models/table.lsmesh --height 0.8 --triangles 20000
+```
+
+The same script accepts `.glb`, `.gltf`, `.obj` and `.fbx`. `--yaw` rotates the export about world up. It exports evaluated
+geometry without saving the source, optionally reduces its triangle count, centers the feet at the origin and sets the
+height in metres. It flips Blender's UV vertical axis to match PNG rows and adjusts tangent handedness. Apply mirrored
+transforms first. The mesh needs one material and UVs in 0..1. Export images as PNG
+and bind them with `skin`; the exporter does not copy textures automatically.
+
+For several diffuse materials, prepare a non-overlapping atlas UV layer covering **every** material and bake their
+evaluated colours before combining the meshes. Copying the first image from each material loses node tints, layered
+colours and vertex colours. In Blender Python, `scripts/blender_material_atlas.py` provides
+`bake_basecolor(objects, "Atlas", "basecolor.png")`: it uses Cycles' diffuse colour pass with lighting excluded,
+preserves source render UVs, and refuses faces without a node material. Keep the source render UV layer active for
+sampling; the named atlas layer is the bake destination. Resolve external images and UDIM paths first. This helper
+does not bake metallic/transmission materials, normals, roughness or transparency; those need separate preparation.
+Inspect the atlas and model before exporting, including faces hidden by mask modifiers.
+
+For materials already represented by image maps, `scripts/blender_static_atlas.py` provides
+`prepare(objects, materials, output_directory)`, returning a combined Blender mesh and triangle counts by material.
+`materials` maps exact Blender material names to `{ "basecolor": "colour.png", "normal": "normal.png",
+"normal_y": "+", "roughness": "roughness.png" }`. Normal and roughness maps are optional (flat normal and 0.6
+roughness defaults); `normal_y: "-"` converts DirectX maps. It preserves evaluated transforms and split normals,
+clips repeating UVs at tile boundaries, and pads every atlas tile. Missing mappings fail. An explicit
+`{ "omit": "reason" }` excludes a surface; do not use it to hide materials you have not identified. Optional
+`alpha_cutoff: 0.5` approximates texture transparency by subdividing and discarding triangles. Thin features can
+lose detail: this does not add transparent runtime materials. The helper does not translate shader graphs or
+guess packed texture channels. Save the prepared object and pass it to `blender_static_mesh.py`.
+Uniform maps are written as 4x4 textures. For large lineups, start with 2K atlases: many independent 4K material
+sets can exhaust the game's actor resource pools even when the PC has free memory. PNG file size does not reflect
+the textures' resident memory cost.
+
+For subsequent rigged export, `prepare(..., preserve_rig=True)` keeps bind geometry, skin weights and relative
+shape keys through UV clipping and material joins. It creates a new armature and leaves the input poses unchanged.
+Parts sharing bone names must agree on their bind frames and parents. Apply non-armature modifiers and resolve
+non-uniform/mirrored rig transforms first. This mode refuses automatic decimation, absolute shape keys and chained
+or masked shape keys. Save the resulting rig as Blender or glTF/GLB; the `.lsmesh` format remains static.
+
+The `.lsmesh` contains only the author's geometry, never game data. Limits: 200,000 vertices, 200,000 triangles,
+finite attributes and a resulting model under 256 MiB. Unsupported template attributes, non-identity roots, missing
+shape names and malformed files are refused. Generated models and textures are cached locally; changing the mesh
+invalidates the cache.
+
+
+The animation converter accepts `--rotation euler` for rigs that use Euler tracks. It defaults to quaternion rotation.
 
 ## Models
 

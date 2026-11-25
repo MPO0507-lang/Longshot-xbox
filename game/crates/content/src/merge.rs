@@ -1716,7 +1716,7 @@ impl Step<'_, '_, '_> {
     fn skin(&mut self, np: &NewPack, spec: &[u8], name: &str, from: &str, base: &[u8]) {
         let who = (self.names)(np.layer);
         let sk = match crate::pack::skin(spec) {
-            Ok(sk) if sk.textures.is_empty() => return,
+            Ok(sk) if sk.textures.is_empty() && sk.mesh.is_none() => return,
             Ok(sk) => sk,
             Err(_) => {
                 let line = format!("{who}: content: {name}'s skin is not a pack spec's");
@@ -1739,8 +1739,18 @@ impl Step<'_, '_, '_> {
             return;
         }
         // (the key: the spec, the model as served, each image's bytes and each game texture as served)
-        let mut key = mix(mix_str(mix(SEED, b"longshot content skin 1"), &fmdb), spec);
+        let mut key = mix(mix_str(mix(SEED, b"longshot content skin 2"), &fmdb), spec);
         key = mix(key, &self.identity(&model_rel).to_le_bytes());
+        let mesh = if let Some((shape, file)) = &sk.mesh {
+            let Some(bytes) = self.rom.host(&np.dir.join(file), false) else {
+                self.say(&format!("{who}: content: {name}'s mesh {file} cannot be read"));
+                return;
+            };
+            key = mix(key, &bytes);
+            Some((shape.as_str(), bytes))
+        } else {
+            None
+        };
         for t in &sk.textures {
             let image = if rel_ok(&t.file) { self.rom.host(&np.dir.join(&t.file), false) } else { None };
             key = image.map_or(mix(key, &[0]), |d| mix(mix(key, &[1]), &d));
@@ -1772,7 +1782,14 @@ impl Step<'_, '_, '_> {
                 }
                 step.rom.host(&np.dir.join(rel), false)
             };
-            crate::assets::skin(&model, &sk.project, &fmdb, &sk.textures, read)
+            crate::assets::skin_mesh(
+                &model,
+                &sk.project,
+                &fmdb,
+                &sk.textures,
+                mesh.as_ref().map(|(s, b)| (*s, b.as_slice())),
+                read,
+            )
         };
         let made = match made {
             Ok(m) => m,
@@ -1828,10 +1845,8 @@ fn apply_quiet(base: &[u8], reads: &[&Read], parts: &Parts) -> Option<Vec<u8>> {
     doc.write().ok()
 }
 
-/// A path inside a stage's folder that stays inside it: parts between `/`, none empty, `.` or `..`, no `\` or `:`.
-fn rel_ok(rel: &str) -> bool {
-    !rel.is_empty() && !rel.contains(['\\', ':']) && rel.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
-}
+// (a path inside a stage's folder: the pack builder's, which builds without the runtime too)
+pub(crate) use crate::pack::rel_ok;
 
 /// The first line of the record beside a new pack: what its checks said when it was made.
 const CHECK_RECORD: &str = "longshot content pack check 1";

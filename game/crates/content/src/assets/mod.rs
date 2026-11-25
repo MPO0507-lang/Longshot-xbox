@@ -124,6 +124,9 @@ pub enum AssetsError {
         /// Why.
         why: bfres::BfresError,
     },
+    /// The portable mesh or the selected template layout is unsupported.
+    #[error("the static mesh: {0}")]
+    Mesh(&'static str),
     /// A skin's image the caller cannot read.
     #[error("the skin's image for {texture} cannot be read")]
     ImageUnreadable {
@@ -237,6 +240,7 @@ impl AssetsError {
         match self {
             AssetsError::SkinCount { .. } => "assets.skin_count",
             AssetsError::CopiedModel(_) => "assets.copied_model",
+            AssetsError::Mesh(_) => "assets.static_mesh",
             AssetsError::SkinNameTooLong => "assets.skin_name_too_long",
             AssetsError::CopiedModelRename { .. } => "assets.copied_model_rename",
             AssetsError::ImageUnreadable { .. } => "assets.image_unreadable",
@@ -280,6 +284,20 @@ fn skin_format(how: SkinFormat, orig: Option<&bntx::Info>) -> u32 {
     }
 }
 
+/// Map stored channels to their first logical occurrence in the exported RGBA image.
+fn png_channels(original: [u8; 4]) -> [u8; 4] {
+    original.map(|channel| match channel {
+        2..=5 => 2 + original.iter().position(|&c| c == channel).unwrap() as u8,
+        constant => constant,
+    })
+}
+
+#[test]
+fn packed_normal_channels_use_the_exported_png_order() {
+    assert_eq!(png_channels([2, 5, 0, 1]), [2, 3, 0, 1]);
+    assert_eq!(png_channels([2, 2, 2, 2]), [2, 2, 2, 2]);
+}
+
 /// A skin's files, from the copied actor's model (decompressed) and its FmdbName: each texture's
 /// `Tex/<project>_<n>.bntx`, then the model's copy `Model/<project>.<fmdb>.bfres`. `read` gives a file by its path:
 /// `"Tex/<name>.bntx"` (the game's texture, decompressed, as the layers serve it; `None`: the game has none) or a
@@ -292,9 +310,20 @@ pub fn skin(
     project: &str,
     fmdb: &str,
     textures: &[SkinTexture],
+    read: impl FnMut(&str) -> Option<Vec<u8>>,
+) -> Result<Vec<Made>, AssetsError> {
+    skin_mesh(model, project, fmdb, textures, None, read)
+}
+
+pub(crate) fn skin_mesh(
+    model: &[u8],
+    project: &str,
+    fmdb: &str,
+    textures: &[SkinTexture],
+    mesh: Option<(&str, &[u8])>,
     mut read: impl FnMut(&str) -> Option<Vec<u8>>,
 ) -> Result<Vec<Made>, AssetsError> {
-    if textures.is_empty() || textures.len() > SKINS {
+    if (textures.is_empty() && mesh.is_none()) || textures.len() > SKINS {
         return Err(AssetsError::SkinCount { max: SKINS });
     }
     let info = bfres::info(model).map_err(AssetsError::CopiedModel)?;
@@ -312,6 +341,10 @@ pub fn skin(
         textures.iter().zip(&names).map(|(t, n)| (t.texture.as_str(), n.as_str())).collect();
     let copy = bfres::rename_textures(model, &renames, Some(&file_name))
         .map_err(|why| AssetsError::CopiedModelRename { file: info.file.clone(), why })?;
+    let copy = match mesh {
+        Some((shape, bytes)) => bfres::static_mesh(&copy, bytes, shape).map_err(AssetsError::Mesh)?,
+        None => copy,
+    };
     let mut made = Vec::with_capacity(textures.len() + 1);
     for (t, name) in textures.iter().zip(&names) {
         let orig = read(&format!("Tex/{}.bntx", cut(&t.texture, 127)));
@@ -319,7 +352,7 @@ pub fn skin(
         let oi = orig.as_deref().and_then(bntx::info);
         let png = png.ok_or_else(|| AssetsError::ImageUnreadable { texture: t.texture.clone() })?;
         let img = png::decode_rgba(&png, SIDE).map_err(|why| AssetsError::Image { texture: t.texture.clone(), why })?;
-        let comp = oi.as_ref().map_or([2, 3, 4, 5], |o| o.comp);
+        let comp = oi.as_ref().map_or([2, 3, 4, 5], |o| png_channels(o.comp));
         let data = bntx::from_rgba(name, skin_format(t.format, oi.as_ref()), comp, &img.rgba, img.width, img.height)
             .map_err(|why| AssetsError::Texture { texture: t.texture.clone(), why })?;
         made.push(Made { path: format!("Tex/{}.bntx", cut(name, 150)), data });

@@ -429,7 +429,7 @@ impl Content {
         let actor_info = table == "ActorInfo";
         for e in &self.decls {
             let project = format!("{}_{}", self.word, e.id);
-            let skin = e.json.get("skin").is_some();
+            let skin = e.json.get("skin").is_some() || e.json.get("mesh").is_some();
             let model = self.model_of_decl(o, &e.json);
             if e.kind == Kind::ChangeActor {
                 // (a changed game actor: its own row's paths set, its model's names first)
@@ -1141,7 +1141,8 @@ impl Content {
         let mut spec = format!("longshot content pack 1\nname {}\nfrom {from}\n", e.name);
         let model = self.model_of_decl(o, &e.json);
         let skin = e.json.get("skin").and_then(Json::as_object);
-        let (mi, trees) = self.component_patches(o, e, &mut spec, model.is_some() || skin.is_some());
+        let mesh = e.json.get("mesh").is_some();
+        let (mi, trees) = self.component_patches(o, e, &mut spec, model.is_some() || skin.is_some() || mesh);
         // (a routine of this actor's: its schedule a component of its own, a copy of the file the actor it
         // copies names, changed; the pack builder takes that file from the RomFS where the pack has none)
         let routine = schedules.iter().map(|(i, s)| (&routines[*i], s)).find(|(r, _)| r.actor == e.name);
@@ -1168,15 +1169,15 @@ impl Content {
         if let Some(anims) = e.json.get("animations").and_then(Json::as_array) {
             self.animation_patch(o, e, &mut spec, anims);
         }
-        if let Some(skin) = skin {
-            self.skin_patch(o, e, &mut spec, skin, mi);
+        if skin.is_some() || mesh {
+            self.skin_patch(o, e, &mut spec, skin.unwrap_or_default(), mi);
         }
         o.emit(format!("packs/{}.txt", e.name), Buf(spec.into_bytes()));
     }
 
     /// The patches of an actor's "params" and "components" (each one's spec line, then its patch), but for the
-    /// ModelInfo component when the actor has a model or a skin (`model_info_later`): that one's changes, and the
-    /// trees the values name (at most 64).
+    /// ModelInfo component when the actor has a model, a skin or a mesh (`model_info_later`): that one's changes,
+    /// and the trees the values name (at most 64).
     fn component_patches<'d>(
         &'d self,
         o: &mut Out<'_>,
@@ -1268,10 +1269,14 @@ impl Content {
         o.emit(format!("packs/{}/AnimationRef.json", e.name), p);
     }
 
-    /// A skin's ModelInfo component: its project, the params' changes of it, and each texture's image.
+    /// A skin's or a mesh's ModelInfo component: its project, the params' changes of it, the mesh's shape and each
+    /// texture's image.
     fn skin_patch(&self, o: &mut Out<'_>, e: &Decl, spec: &mut String, skin: &[(String, Json)], mi: Option<&Json>) {
         let project = format!("{}_{}", self.word, e.id);
         spec.push_str(&format!("component ModelInfoRef packs/{}/ModelInfoRef.json\nskin-model {project}\n", e.name));
+        if let Some(shape) = e.json.get("mesh").and_then(|m| str_field(m, "shape")) {
+            spec.push_str(&format!("mesh {shape} meshes/{}.lsmesh\n", e.name));
+        }
         for (k, (texture, m)) in skin.iter().enumerate() {
             spec.push_str(&format!("skin {texture} {} skins/{}/{k}.png\n", skin_format(m), e.name));
         }
@@ -1331,6 +1336,9 @@ impl Content {
     fn assets(&self, o: &mut Out<'_>) {
         for e in &self.decls {
             if e.kind.packed() {
+                if let Some(file) = e.json.get("mesh").and_then(|m| str_field(m, "file")) {
+                    o.copy(format!("meshes/{}.lsmesh", e.name), file);
+                }
                 // (a skin's images, for the pack's step)
                 for (k, (_, m)) in e.json.get("skin").and_then(Json::as_object).unwrap_or_default().iter().enumerate() {
                     o.copy(format!("skins/{}/{k}.png", e.name), skin_file(m).unwrap_or_default());

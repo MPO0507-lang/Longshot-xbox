@@ -56,6 +56,10 @@ export type ContentActor = {
    *  (`{ Mt_Body_Animal_Cucco_Alb: "skins/red_body.png" }`, at most 32): the model and the textures are made on the
    *  player's PC from their game (docs/modding/assets.md#skins). Not with `model`. */
   readonly skin?: { readonly [texture: string]: ContentSkinImage };
+  /** A static mesh of the mod's (`.lsmesh`, as `scripts/blender_static_mesh.py` exports it) drawn by one shape of the
+   *  copied model, with that shape's material (`{ file: "models/table.lsmesh", shape: "pCube6_low__Mt_Cloth_Bed_A1" }`):
+   *  the model is made on the player's PC from their game (docs/modding/assets.md#static-meshes). Not with `model`. */
+  readonly mesh?: { readonly file: string; readonly shape: string };
   /** Animation files of the mod's (`.anim.bfres`, as `Longshot.exe mod anim` makes them from glTF, or `.anim.bfres.zs`; at
    *  most 8), put in its Animation component's AnimationResources before the game's (`order: "first"`, when left out)
    *  or after them (`"last"`): an animation named as one the actor plays already can take its place
@@ -369,7 +373,7 @@ slot's actors, and `icon` is its icon there, a PNG made the game's icon texture 
 yet seen in a game run. `slot: { id }` assigns an independent shortcut row and a named + menu pane. The layout supplies the pane \
 (docs/modding/content.md#a-slot-and-an-icon-in-the-pause-menu)."""
 params = [
-  { name = "def", type = "value", doc = """The item: `{ id, from, name?, description?, params?, rows?, pouch?, model?, skin?, animations?, icon?, slot? }` \
+  { name = "def", type = "value", doc = """The item: `{ id, from, name?, description?, params?, rows?, pouch?, model?, skin?, mesh?, animations?, icon?, slot? }` \
 (docs/modding/content.md#items)""" },
 ]
 ts = "item(def: ContentItem): string"
@@ -384,7 +388,7 @@ doc = """A new actor (an enemy, a character, an object): a copy of an existing a
 with the component parameters, table rows and model the mod changes, or the copied model with the mod's images as its \
 textures (`skin`). Its behaviour is the actor it copies."""
 params = [
-  { name = "def", type = "value", doc = "The actor: `{ id, from, params?, rows?, model?, skin?, animations?, components?, add?, remove?, scripts? }` (docs/modding/content.md#actors)" },
+  { name = "def", type = "value", doc = "The actor: `{ id, from, params?, rows?, model?, skin?, mesh?, animations?, components?, add?, remove?, scripts? }` (docs/modding/content.md#actors)" },
 ]
 ts = "actor(def: ContentActor): string"
 returns = { type = "string", doc = "The actor's game name, such as `Enemy_M1a2b3c4d_RedOctorok`." }

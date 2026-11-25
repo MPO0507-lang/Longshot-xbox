@@ -494,6 +494,13 @@ pub struct Skin {
     pub project: String,
     /// The textures, in the spec's order (none: no skin).
     pub textures: Vec<SkinTexture>,
+    /// Selected template shape and staged LSMESH1 path.
+    pub mesh: Option<(String, String)>,
+}
+
+/// A path inside a stage's folder that stays inside it: parts between `/`, none empty, `.` or `..`, no `\` or `:`.
+pub(crate) fn rel_ok(rel: &str) -> bool {
+    !rel.is_empty() && !rel.contains(['\\', ':']) && rel.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
 }
 
 /// A spec's skin lines read (any text: they need no `longshot content pack 1` line). [`PackError::BadSkin`] when a
@@ -516,6 +523,19 @@ pub fn skin(spec: &[u8]) -> Result<Skin, PackError> {
                 return Err(PackError::BadSkin);
             }
             p.clone_into(&mut out.project);
+        } else if let Some(p) = raw.strip_prefix(b"mesh ") {
+            let (shape, file) =
+                std::str::from_utf8(p).ok().and_then(|p| p.split_once(' ')).ok_or(PackError::BadSkin)?;
+            if shape.is_empty()
+                || shape.len() > 127
+                || !file.starts_with("meshes/")
+                || !file.ends_with(".lsmesh")
+                || !rel_ok(file)
+                || out.mesh.is_some()
+            {
+                return Err(PackError::BadSkin);
+            }
+            out.mesh = Some((shape.to_owned(), file.to_owned()));
         } else if let Some(p) = raw.strip_prefix(b"skin ") {
             let p = std::str::from_utf8(p).map_err(|_| PackError::BadSkin)?;
             let (texture, more) = p.split_once(' ').ok_or(PackError::BadSkin)?;
@@ -527,7 +547,7 @@ pub fn skin(spec: &[u8]) -> Result<Skin, PackError> {
             out.textures.push(SkinTexture { texture: texture.to_owned(), format, file: file.to_owned() });
         }
     }
-    if !out.textures.is_empty() && out.project.is_empty() {
+    if (!out.textures.is_empty() || out.mesh.is_some()) && out.project.is_empty() {
         return Err(PackError::BadSkin);
     }
     Ok(out)
