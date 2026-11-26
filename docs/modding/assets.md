@@ -125,8 +125,6 @@ shape names and malformed files are refused. Generated models and textures are c
 invalidates the cache.
 
 
-The animation converter accepts `--rotation euler` for rigs that use Euler tracks. It defaults to quaternion rotation.
-
 ## Models
 
 ```ts
