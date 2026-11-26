@@ -26,7 +26,8 @@ class AtlasRig:
                 if not all(math.isfinite(v) for row in world for v in row):
                     raise ValueError(f'{bone.name}: non-finite bind matrix')
                 scale = world.to_scale()
-                if min(scale) <= 0 or max(scale)-min(scale) > 1e-5 or world.determinant() <= 0:
+                # An exported rig's bind matrices carry rounding noise of a few parts in 100,000.
+                if min(scale) <= 0 or max(scale)-min(scale) > 1e-4 or world.determinant() <= 0:
                     raise ValueError(f'{bone.name}: apply non-uniform or mirrored rig transforms before combining')
                 parent = bone.parent.name if bone.parent else None
                 if bone.name in self.bones:
