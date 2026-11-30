@@ -56,6 +56,7 @@ pub(super) fn check(c: &Content, k: Kind, src: Src<'_>) -> Result<Checked, Decla
         Kind::Patrol => patrol_ok(c, d),
         Kind::Schedule => schedule_ok(c, d),
         Kind::Alias => alias_ok(c, d),
+        Kind::Talk => super::talk::talk_ok(c, d, &localized_ok),
     };
     name.map(|name| Checked { name, own_id }).map_err(|why| DeclareError::Invalid { why })
 }
@@ -1215,7 +1216,7 @@ pub(super) fn schedule_file(d: &Json) -> String {
 }
 
 /// Whether an actor's kit names the component `stem` (changed, added or taken away).
-fn kit_names(d: &Json, stem: &str) -> bool {
+pub(super) fn kit_names(d: &Json, stem: &str) -> bool {
     let changed = ["params", "components"]
         .iter()
         .any(|l| d.get(l).and_then(Json::as_object).unwrap_or_default().iter().any(|(k, _)| ref_stem(k) == stem));
@@ -1431,6 +1432,14 @@ pub(super) fn own_flag_ok(c: &Content, flag: &str, what: &str) -> R {
         bail!("{what}: \"{flag}\" is no bool flag of this mod's, declared before it");
     }
     Ok(())
+}
+
+/// A bool flag a condition or a change names.
+pub(super) fn cond_flag_ok(c: &Content, v: Option<&Json>, what: &str) -> R {
+    let Some(flag) = v.and_then(Json::as_str).filter(|f| flag_ref_ok(f)) else {
+        bail!("{what}: a flag is a bool: the game's by its name, or a content flag (\":Id\")");
+    };
+    own_flag_ok(c, flag, what)
 }
 
 /// One list of actions: a schedule's own (`whose`: "a schedule's"), or a state's ("a schedule's state 2's").
