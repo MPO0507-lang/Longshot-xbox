@@ -46,7 +46,10 @@ mod raw;
 mod vectors;
 
 pub use declare::is_zs;
-pub use outputs::{Game, GameAction, GameFiles, GameModel, GameSchedule, Output, OutputError, OutputFile, RUN_CLIPS};
+pub use outputs::{
+    Game, GameAction, GameFiles, GameModel, GameSchedule, Output, OutputError, OutputFile, RUN_CLIPS, WAIT_CLIPS,
+    WALK_CLIPS, animation_path,
+};
 
 use strict_json::JsonError;
 

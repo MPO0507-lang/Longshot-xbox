@@ -602,9 +602,9 @@ fn flow_conflicts(uses: &[PatchUse<'_>], max: u64, checks: &mut u64, out: &mut V
     }
 }
 
-/// An add at an array's end (a keys op whose last part is `-`).
+/// An add at an array's end (a keys op whose last part is `-`, or a row's whose path inside the row ends so).
 fn appends(o: &PatchOp) -> bool {
-    o.op == OpKind::Add && o.key.is_none() && o.parts.last().is_some_and(|p| p == "-")
+    o.op == OpKind::Add && (o.key.is_none() || o.parts.len() > 1) && o.parts.last().is_some_and(|p| p == "-")
 }
 
 fn same_effect(a: &PatchOp, b: &PatchOp) -> bool {
