@@ -622,6 +622,10 @@ impl Loader {
         if disk.kind(&dir.join("plan.json")) == Some(EntryKind::File) {
             return Some((dir, None));
         }
+        // (what a map of the mod's has wrong where Link walks, and its exits and entrances: said once, as it is made)
+        for line in self.ground_notes(root, c, &outputs).into_iter().chain(c.way_notes()) {
+            warn(&format!("mods: {id}: content: {line}"));
+        }
         let mut written = 0;
         // (an alias not made: its folder is left without its plan, made again at the next start, as a full disk or a
         // locked file may have stopped it)
@@ -664,6 +668,24 @@ impl Loader {
             written += 1;
         }
         Some((dir, Some(written)))
+    }
+
+    /// What is wrong on the grounds of the mod's maps that are made of its models. (A model that cannot be read is said where
+    /// its collision is made.)
+    fn ground_notes(&self, root: &Path, c: &Content, outputs: &[content::plan::Output]) -> Vec<String> {
+        use content::assets::recipe::{Recipe, collision_spec};
+        let mut out = Vec::new();
+        for o in outputs {
+            let OutputFile::Copy { from } = &o.file else { continue };
+            let Some(Recipe::Collision { spec, file }) = Recipe::parse(from) else { continue };
+            let model = self.cfg.disk.read_inside(root, file, ASSET_MAX).ok();
+            if let (Some(spec), Some(model)) = (collision_spec(spec), model)
+                && let Ok(shape) = content::collision::shape(&spec, &model)
+            {
+                out.extend(c.ground_notes(content::plan::ground::map_of(&spec), &shape));
+            }
+        }
+        out
     }
 
     /// One copied or made output: one of the player's own game files (`game:<RomFS path>`, an alias), a file of the

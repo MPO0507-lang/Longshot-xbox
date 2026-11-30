@@ -42,11 +42,13 @@
 
 mod curve;
 mod declare;
+pub mod ground;
 mod maps;
 mod outputs;
 mod raw;
 #[cfg(test)]
 mod vectors;
+mod ways;
 
 pub use declare::is_zs;
 pub use maps::{Arrival, Exit};

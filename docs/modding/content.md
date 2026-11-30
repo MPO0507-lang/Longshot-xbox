@@ -1265,6 +1265,17 @@ against: an actor you copy that it has no pack of, a map file it lacks, is in `p
 not there is the stage's error (`error`); without it every name is the model `<name>.<name>`. Your `bool`, `int`, `uint` and
 `enum` flags are in the fake game's flags from the start (`game.flag(name)`), as they are in the game's.
 
+## Your map's ground, checked as it is made
+
+Of a [map of yours](#maps) made of a model, the stage says in the log's `content:` lines what its ground has wrong, once,
+as it is made: an entrance with no ground under it, or well above it; an exit, a character or a door that cannot be walked
+to from the entrances; and where Link can walk off the ground with nothing below (not at an exit of yours). It walks the
+model in cells of half a metre, up ledges of at most 2.2 m, down any fall that ends on ground, through
+water: an estimate of what Link can do, so read its lines as places to look at. It says too an exit with an entrance inside
+its box (Link would be taken on as he arrives), and more entrances that are always there, near each other, than the game
+holds. None of them stops your content. For a map of the game's, and for what a moving thing blocks, the
+[walk-check](examples/walk-check) example draws the same over the game as you play.
+
 ## What is not yet
 
 Not made by this Longshot yet (its game side is the Rust rewrite's; the C before it made them):
