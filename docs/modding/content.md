@@ -426,8 +426,8 @@ place({ id: "Torch", map: cave, age: "none", actor: "Obj_Torch_A_01", position: 
 A map of your own has the sky, the light and the rules of one of the game's (`like`), with its baked light, and **empty
 layouts**: what is in it is what you place, your models as actors among it. `collision` is its ground: a static compound
 body (`.bphsc`), which a tool of yours makes (Longshot has none yet); without one the map has no ground. `params` changes
-its parameters after the copy. It needs an [entrance](#entrances-and-exits) to be reached by. It has no grass, no height
-fog and no people's paths of the map it is like: those are tied to that map's ground.
+its parameters after the copy. It needs an [entrance](#entrances-and-exits) to be reached by. It has no grass ([plants](#plants) of yours apart),
+no height fog and no people's paths of the map it is like: those are tied to that map's ground.
 
 Made from reading the game's own maps (their table rows, parameters and baked light). With the game, a map is refused at
 the content stage when the game has no map table Longshot reads: nothing could travel to it. **Preview**: a game run has
@@ -731,6 +731,25 @@ other mod's has it: `<folder>/<name>.msbt` (a folder of letters, digits and `_`,
 `<folder>/<word>_<name>.msbt`. Its texts are as `text` takes them. The game reads a message file only where its own
 data names it (an event flow, a component of an actor), so it is for your own actors and events: **Preview**, as no game
 run has shown the game reading a new one yet.
+
+## Plants
+
+```ts
+import { plants } from "longshot/content";
+
+plants({ id: "Lawn", map: "SomeVillage", age: "child", kind: "turf", plant: 0,
+  points: [[4, 40.1, 2], [4.4, 40.1, 2.3], [5, 40.1, 1.8]] });
+```
+
+The game's grass, moss, stones and undergrowth are not actors: a map lists each tuft's place, and the renderer draws them
+in their thousands, swaying and parting for Link. `plants` adds to a map's own list, at your `points` (each on the ground:
+they do not fall to it), and gives a [map of yours](#maps) lists of its own. `plant` is which of the kind's it is, one the map has
+(a map of yours: the map it is `like`); the error names those it has. Each takes its size and its colours from one
+of the game's, spread over them. A map without foliage has nothing to go by, and is refused.
+
+A file of the game's with your plants in it is served whole: two mods with plants of one kind in one map, the one lower in the list
+wins. **Preview**: files made by these rules by hand have been seen in the game; made by `plants`, a game run has yet to
+confirm it.
 
 ## Typed patches
 

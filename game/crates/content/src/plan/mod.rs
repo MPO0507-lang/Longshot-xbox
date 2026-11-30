@@ -44,6 +44,7 @@ mod curve;
 mod declare;
 mod maps;
 mod outputs;
+mod plants;
 mod raw;
 #[cfg(test)]
 mod vectors;
@@ -130,10 +131,12 @@ pub enum Kind {
     Entrance,
     /// `content.exit`: a box that takes Link to an entrance.
     Exit,
+    /// `content.plants`: the game's plants placed.
+    Plants,
 }
 
 impl Kind {
-    const ALL: [Kind; 20] = [
+    const ALL: [Kind; 21] = [
         Kind::Item,
         Kind::Actor,
         Kind::Model,
@@ -154,6 +157,7 @@ impl Kind {
         Kind::Map,
         Kind::Entrance,
         Kind::Exit,
+        Kind::Plants,
     ];
 
     /// Its name as the content module and the plan write it ("item", "changeActor" ...).
@@ -180,6 +184,7 @@ impl Kind {
             Kind::Map => "map",
             Kind::Entrance => "entrance",
             Kind::Exit => "exit",
+            Kind::Plants => "plants",
         }
     }
 
