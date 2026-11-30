@@ -150,6 +150,8 @@ struct ArrivalAsk {
     /// The flags it changed: each one's hash, the value it had and the value it was given (put back when not taken).
     undo: Vec<(u32, bool, bool)>,
     to: Arrived,
+    /// The entrance with its mod's name, kept with the save once Link is there.
+    name: String,
     /// An exit's.
     exit: bool,
     frames: i64,
@@ -322,8 +324,14 @@ impl Services {
 
     /// A travel to a mod's entrance asked for: its flag set, and the flags of the map's other entrances cleared
     /// ([`flags_cleared`]: in the map Link is in, the entrance he stands at keeps its own). What it changed is put back
-    /// when the travel is not taken ([`Services::arrivals_settle`]). Why not, when it cannot be asked for.
-    fn arrival_ask(&self, a: &content::plan::Arrival, exit: bool) -> Result<game_core::travel::Ticket, &'static str> {
+    /// when the travel is not taken ([`Services::arrivals_settle`]). `name`: the entrance with its mod's, kept with the
+    /// save once the travel is taken. Why not, when it cannot be asked for.
+    pub(crate) fn arrival_ask(
+        &self,
+        name: &str,
+        a: &content::plan::Arrival,
+        exit: bool,
+    ) -> Result<game_core::travel::Ticket, &'static str> {
         let mgr = game_core::flags::GameData::current().ok_or("no save is loaded")?;
         let child = game_core::travel::situation().is_none_or(|s| s.child);
         let map = a.maps[usize::from(!child)].as_deref().ok_or("the entrance has no map for Link's age")?;
@@ -361,7 +369,8 @@ impl Services {
             w.arrivals.remove(0);
         }
         let to = Arrived { map: map.to_owned(), flag: a.flag.clone() };
-        w.arrivals.push(ArrivalAsk { ticket, undo, to, exit, frames: 0 });
+        let name = name.to_owned();
+        w.arrivals.push(ArrivalAsk { ticket, undo, to, name, exit, frames: 0 });
         Ok(ticket)
     }
 
@@ -385,6 +394,7 @@ impl Services {
                     "not taken: Link was not in play (a menu, an event, a load) for 30 s".to_owned()
                 }
                 Some(Ok(())) => {
+                    self.arrival_asked(a.name, &a.to.map);
                     self.world.borrow_mut().arrived = Some(a.to);
                     continue;
                 }
@@ -430,7 +440,7 @@ impl Services {
         }
         let Some((id, exit)) = inside else { return };
         let asked = match self.content_arrival(&id, &exit.to) {
-            Some(a) => self.arrival_ask(&a, true).map(|_| ()),
+            Some(a) => self.arrival_ask(&Self::arrival_name(&id, &exit.to), &a, true).map(|_| ()),
             None => Err("no such entrance (its mod is off, or has none of that id)"),
         };
         match asked {
@@ -443,6 +453,8 @@ impl Services {
     /// taken settled.
     pub(crate) fn world_step(&mut self, main: &MainThread) {
         self.arrivals_settle();
+        self.arrivals_step(main);
+        self.adventure_step(main);
         self.exits_step();
         let running = !self.running.get_mut().is_empty();
         let frame = self.frame_no();
@@ -846,7 +858,7 @@ impl WorldApi for Services {
                 "{shown:?} is no entrance of a mod's (content.entrance): \":Id\" of this one's, \"owner/name:Id\" another's"
             )));
         };
-        match self.arrival_ask(&a, false) {
+        match self.arrival_ask(&Self::arrival_name(cx.mod_id, entrance), &a, false) {
             Ok(ticket) => self.travel_queue(cx, Some(ticket), false, resolve::world_travel_to, promise),
             Err(why) => resolve::world_travel_to(promise, travel_json(false, None, Some(why))),
         }

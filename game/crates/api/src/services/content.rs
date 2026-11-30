@@ -256,6 +256,24 @@ impl Services {
             .collect()
     }
 
+    /// Whether a mod's content is followed as it is played: the mod runs, or has no script to (its content module alone).
+    fn content_on(&self, id: &ModId) -> bool {
+        let runs = self.running.borrow().contains_key(id);
+        runs || self.manifest(id.as_str()).is_some_and(|m| m.entry.is_none() && m.content.is_some())
+    }
+
+    /// Whether a mod's content has an entrance.
+    pub(crate) fn content_has_arrivals(&self) -> bool {
+        self.content.borrow().added.values().any(|c| c.arrivals().next().is_some())
+    }
+
+    /// The running mods' adventures, each with its mod.
+    pub(crate) fn content_adventures(&self) -> Vec<(ModId, content::plan::Adventure)> {
+        let s = self.content.borrow();
+        let on = s.added.iter().filter(|(id, _)| self.content_on(id));
+        on.filter_map(|(id, c)| c.adventure().map(|a| (id.clone(), a))).collect()
+    }
+
     /// The running stage ends with nothing kept: its module failed.
     pub fn content_abort(&self) {
         let mut s = self.content.borrow_mut();
@@ -333,8 +351,7 @@ impl Services {
     /// The running mods' exits, each with its mod.
     pub(crate) fn content_exits(&self) -> Vec<(ModId, content::plan::Exit)> {
         let s = self.content.borrow();
-        let running = self.running.borrow();
-        let on = s.added.iter().filter(|(id, _)| running.contains_key(*id));
+        let on = s.added.iter().filter(|(id, _)| self.content_on(id));
         on.flat_map(|(id, c)| c.exits().map(move |e| (id.clone(), e))).collect()
     }
 
@@ -599,6 +616,9 @@ impl ContentApi for Services {
     }
     fn exit(&self, _cx: &mut CallCx<'_>, def: &Json) -> ApiResult<String> {
         self.declare("exit", def.as_str())
+    }
+    fn adventure(&self, _cx: &mut CallCx<'_>, def: &Json) -> ApiResult<String> {
+        self.declare("adventure", def.as_str())
     }
     fn patch(&self, _cx: &mut CallCx<'_>, def: &Json) -> ApiResult<()> {
         self.declare("patch", def.as_str()).map(|_| ())

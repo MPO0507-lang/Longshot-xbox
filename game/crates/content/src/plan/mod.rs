@@ -40,6 +40,7 @@
 //!   the files its sync reads read ([`Content::reads`]: each RomFS path and the hash of what it was read from), which
 //!   the loader checks before it takes the plan.
 
+pub mod adventure;
 mod curve;
 mod declare;
 mod maps;
@@ -48,6 +49,7 @@ mod raw;
 #[cfg(test)]
 mod vectors;
 
+pub use adventure::Adventure;
 pub use declare::is_zs;
 pub use maps::{Arrival, Exit};
 pub use outputs::{Game, GameAction, GameFiles, GameModel, GameSchedule, Output, OutputError, OutputFile, RUN_CLIPS};
@@ -130,10 +132,12 @@ pub enum Kind {
     Entrance,
     /// `content.exit`: a box that takes Link to an entrance.
     Exit,
+    /// `content.adventure`: a new game of the mod's own.
+    Adventure,
 }
 
 impl Kind {
-    const ALL: [Kind; 20] = [
+    const ALL: [Kind; 21] = [
         Kind::Item,
         Kind::Actor,
         Kind::Model,
@@ -154,6 +158,7 @@ impl Kind {
         Kind::Map,
         Kind::Entrance,
         Kind::Exit,
+        Kind::Adventure,
     ];
 
     /// Its name as the content module and the plan write it ("item", "changeActor" ...).
@@ -180,6 +185,7 @@ impl Kind {
             Kind::Map => "map",
             Kind::Entrance => "entrance",
             Kind::Exit => "exit",
+            Kind::Adventure => "adventure",
         }
     }
 

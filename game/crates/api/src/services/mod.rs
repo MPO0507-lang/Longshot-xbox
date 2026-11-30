@@ -40,6 +40,7 @@ use crate::storage::{Scope, Storage, StorageConfig};
 use crate::value::Value;
 
 pub mod actors;
+mod adventure;
 pub mod animations;
 pub mod audio;
 pub mod audio_mix;
@@ -185,6 +186,7 @@ pub struct Services {
     map: RefCell<map::MapService>,
     title_menu: RefCell<title_menu::TitleMenuService>,
     progress: RefCell<progress::ProgressService>,
+    adventure: RefCell<adventure::AdventureService>,
     settings_host: RefCell<settings_host::SettingsHostService>,
     mods_host: RefCell<mods_host::ModsHostService>,
     memory: RefCell<memory::MemoryService>,
@@ -284,6 +286,7 @@ impl Services {
             map: RefCell::default(),
             title_menu: RefCell::default(),
             progress: RefCell::default(),
+            adventure: RefCell::default(),
             settings_host: RefCell::default(),
             mods_host: RefCell::default(),
             memory: RefCell::default(),
