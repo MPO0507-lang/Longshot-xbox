@@ -86,6 +86,7 @@ fn script_name(name: &str) -> bool {
 struct Facts {
     mals: Vec<String>,
     tables: [Option<String>; 3],
+    maps: Option<String>,
     flags: Option<String>,
     pouch: Option<String>,
 }
@@ -114,6 +115,7 @@ fn facts(rom: &dyn Rom) -> Facts {
     Facts {
         mals,
         tables: prefix.map(|p| last_of(rom, "RSDB", p, ".rstbl.byml.zs")),
+        maps: last_of(rom, "RSDB", "GameBancInfo.Product.", ".rstbl.byml.zs"),
         flags: last_of(rom, "GameData", "GameDataList.Product.", ".byml.zs"),
         pouch: [POUCH_TABLE.to_owned(), format!("{POUCH_TABLE}.zs")].into_iter().find(|p| rom.game_size(p).is_some()),
     }
@@ -175,6 +177,11 @@ impl GameFiles for GameRom<'_> {
         let doc = content::byml::Document::read(&bytes)
             .map_err(|e| format!("the game's schedule {file} cannot be read ({e})"))?;
         Ok(GameSchedule::read(file, doc.root.as_ref()))
+    }
+
+    fn list(&self, dir: &str) -> Vec<String> {
+        let files = self.0.game_list(dir).unwrap_or_default().into_iter();
+        files.filter(|(_, is_dir)| !is_dir).map(|(n, _)| n).collect()
     }
 
     fn runs(&self, actor: &str) -> Result<bool, String> {
@@ -511,6 +518,7 @@ impl Loader {
             actor_info: f.tables[0].as_deref(),
             game_actor_info: f.tables[1].as_deref(),
             pouch_actor_info: f.tables[2].as_deref(),
+            banc_info: f.maps.as_deref(),
             game_data_list: f.flags.as_deref(),
             pouch_table: f.pouch.as_deref(),
             files: Some(&game_rom),
