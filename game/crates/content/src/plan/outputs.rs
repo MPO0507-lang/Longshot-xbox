@@ -3,6 +3,7 @@
 
 use std::f64::consts::PI;
 
+use super::checks;
 use super::curve;
 use super::declare::{
     Action, RANGE_KEYS, State, TABLES, anim_file, anim_from, anim_game, anim_last, holds_hands, icon_file,
@@ -653,13 +654,15 @@ impl Content {
         b.s("}");
     }
 
-    /// What to say of a character that would look wrong without it: one that walks with no clip of a walk, or stands
-    /// with none of standing. Read from the player's game, so made when the outputs are.
+    /// What to say of content that would go wrong in the game ([`checks`]), and of a character that would look wrong: one
+    /// that walks with no clip of a walk, or stands with none of standing. Read from the player's game, so made when the
+    /// outputs are.
     #[must_use]
     pub fn notes(&self, g: &Game<'_>) -> Vec<String> {
         const HOW: &str = "a copy takes those of a game actor with the same skeleton: \"animations: [{ from: ... }]\"";
         let mut out = Vec::new();
         let Some(files) = g.files.filter(|f| f.reads_files()) else { return out };
+        out.extend(checks::notes(self, files));
         let anims = self.all_animations(g, false).unwrap_or_default();
         let routines = self.routines();
         // (each character once: the walkers of the routines, and the new actors with a schedule)
@@ -2251,7 +2254,7 @@ fn srt_hash(v: &[f64; 9]) -> u32 {
 }
 
 /// Three numbers of a list (scaled), the missing ones `dflt`.
-fn numbers(v: Option<&Json>, scale: f64, dflt: f64) -> [f64; 3] {
+pub(super) fn numbers(v: Option<&Json>, scale: f64, dflt: f64) -> [f64; 3] {
     let mut out = [dflt; 3];
     for (o, m) in out.iter_mut().zip(v.and_then(Json::as_array).unwrap_or_default()) {
         *o = m.as_f64().unwrap_or(0.0) * scale;

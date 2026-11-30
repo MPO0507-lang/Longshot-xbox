@@ -1268,6 +1268,12 @@ against: an actor you copy that it has no pack of, a map file it lacks, is in `p
 not there is the stage's error (`error`); without it every name is the model `<name>.<name>`. Your `bool`, `int`, `uint` and
 `enum` flags are in the fake game's flags from the start (`game.flag(name)`), as they are in the game's.
 
+## What the log says of your content
+
+Beside what is refused, the stage says at each start what would go wrong in the game, in the log's `content:` lines: a
+placement of an actor the game does not have, a character with no walk or no way of standing, a walker placed far from its
+path, and a home's door that is not in the map. None of them stops your content.
+
 ## What is not yet
 
 Not made by this Longshot yet (its game side is the Rust rewrite's; the C before it made them):

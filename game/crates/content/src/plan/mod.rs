@@ -38,6 +38,7 @@
 //!   the files its sync reads read ([`Content::reads`]: each RomFS path and the hash of what it was read from), which
 //!   the loader checks before it takes the plan.
 
+mod checks;
 mod curve;
 mod declare;
 mod outputs;
