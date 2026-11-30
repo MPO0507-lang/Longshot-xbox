@@ -829,6 +829,19 @@ nothing (`has("game.songPlayed")` is false).
 it into a save. For a value kept with the playthrough, use [`storage.save.flags`](storage.md#save-flags) (kept beside the
 save, the game never reads it), or, for one of your placements, a saved flag (below).
 
+### Flags that follow the clock
+
+```ts
+const night = flag({ id: "Night", kind: "bool", bind: { hours: [20, 6] } });   // true from 20:00 to 6:00
+```
+
+A bool flag with `bind: { hours: [from, to] }` is set by Longshot while the game's clock is in those hours (over midnight
+where the second is the earlier), in play and while a map loads, so a map comes up as the hour has it: an event flow of
+yours branches on it as on `"ocarina.sung"`, with nothing waiting on your script. Longshot follows the clock for a mod
+that runs a script (its `main`); a mod of content alone has its hour flags left at their default for now. From a script
+the time is `state().timeOfDay`, the hours as they pass `hourPassed` (`longshot/game`), and `world.setTime` and
+`world.holdTime` set and hold it.
+
 ### Saved flags
 
 ```ts

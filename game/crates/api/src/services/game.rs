@@ -15,7 +15,7 @@ use game_sites::MainThread;
 
 use crate::bindings::{
     ActorInfo, Age, EventId, FilterId, FlagChange, FlagsChange, GameApi, GameFlagsApi, GameMode, GamePaused, GameState,
-    MagicMeter, MapLoaded, MapLoading, PlayerApi, PlayerAttention, PlayerChanges, PlayerStat, PlayerState,
+    HourPassed, MagicMeter, MapLoaded, MapLoading, PlayerApi, PlayerAttention, PlayerChanges, PlayerStat, PlayerState,
     PositionOptions, SaveWriting, Song, SongPlayed, SongSource, TextShown, Vec3,
 };
 use crate::call::{CallCx, ModId, Promise};
@@ -48,6 +48,8 @@ pub(crate) struct GameEvents {
     texts_on: bool,
     /// The flags bound to `"ocarina.sung"` as last handed to the game side.
     song_binds: Vec<u32>,
+    /// The time of day as the last frame that read it saw it: `None` with no baseline (nothing listened, the title).
+    hours_seen: Option<f64>,
 }
 
 /// Placements' flags `game.flags.placement` keeps where it found, at most (a read after the first is one entry).
@@ -361,6 +363,7 @@ impl Services {
         let saves = !listens(self, EventId::GameSaveWriting).is_empty() && self.feature_by_name("game.saveWriting");
         let pauses = !listens(self, EventId::GamePaused).is_empty();
         let songs = !listens(self, EventId::GameSongPlayed).is_empty() && self.feature_by_name("game.songPlayed");
+        let hours = !listens(self, EventId::GameHourPassed).is_empty();
         if songs != game_core::ocarina::watch_on() {
             game_core::ocarina::watch(songs);
         }
@@ -465,6 +468,21 @@ impl Services {
                 (!changes.is_empty()).then(|| FlagsChange { frame, changes }.to_value())
             };
             scripts.fire_each(main, self, EventId::GameFlagsChanged as u16, &mut each);
+        }
+        if !hours {
+            self.game_events.borrow_mut().hours_seen = None;
+        } else if self.game_mode() == GameMode::Title {
+            // (another save's clock is no passing of this one's)
+            self.game_events.borrow_mut().hours_seen = None;
+        } else if let Some(now) = game_core::state::hours() {
+            // (a load's frames with no clock read are passed over: what passed meanwhile is told after it)
+            let was = self.game_events.borrow_mut().hours_seen.replace(now);
+            let passed = was.map(|was| super::world::hours_passed(was, now)).unwrap_or_default();
+            let jumped = passed.len() > 1;
+            for hour in passed {
+                let p = HourPassed { frame, hour, jumped };
+                scripts.fire(main, self, EventId::GameHourPassed as u16, &p.to_value(), None);
+            }
         }
     }
 
