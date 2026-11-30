@@ -616,13 +616,24 @@ impl Content {
                 }
             }
         }
-        for (fi, file) in files.iter().enumerate() {
-            let mut b = Buf::default();
-            let mut any = 0;
+        let start = |b: &mut Buf, file: &str| {
             b.s("{\"description\": \"the content stage: placements\", \"target\": ");
             b.js(file);
             b.s(", \"placements\": [");
+        };
+        for (fi, file) in files.iter().enumerate() {
+            let mut b = Buf::default();
+            let mut any = 0;
+            let mut part = 0;
+            start(&mut b, file);
             for e in self.decls.iter().filter(|e| e.kind == Kind::Place && files_of(e).contains(file)) {
+                // (a patch file has a largest size: a map of many has several)
+                if any == PLACEMENTS {
+                    b.s("\n]}\n");
+                    o.emit(format!("patches/place-{fi}-{part}.json"), std::mem::take(&mut b));
+                    (part, any) = (part + 1, 0);
+                    start(&mut b, file);
+                }
                 let t = numbers(e.json.get("position"), 1.0, 0.0);
                 let r = numbers(e.json.get("rotation"), PI / 180.0, 0.0);
                 let s = numbers(e.json.get("scale"), 1.0, 1.0);
@@ -648,7 +659,8 @@ impl Content {
             }
             b.s("\n]}\n");
             if any > 0 {
-                o.emit(format!("patches/place-{fi}.json"), b);
+                let part = if part > 0 { format!("-{part}") } else { String::new() };
+                o.emit(format!("patches/place-{fi}{part}.json"), b);
             }
         }
     }
@@ -1483,6 +1495,9 @@ impl Content {
     }
 }
 
+/// Placements of one patch, at most: a patch file is at most [`crate::patch::MAX`] bytes.
+const PLACEMENTS: usize = 1500;
+
 /// A routine's schedule as an actor's own AIScheduleRef component: its spec line and its patch.
 fn schedule_patch(o: &mut Out<'_>, e: &Decl, spec: &mut String, routine: &Routine<'_>, schedule: &GameSchedule) {
     spec.push_str(&format!("component AIScheduleRef packs/{}/AIScheduleRef.json\n", e.name));
@@ -1904,6 +1919,27 @@ mod tests {
         assert_eq!(setting.get("WaitMovePostTalkTime"), Some(&Node::Int(0)));
         assert_eq!(setting.get("IsTurnToTargetFromVeryClose"), Some(&Node::Bool(false)));
         assert_eq!(setting.get("MovingAS"), None, "a walk is the game's own gait: nothing names it");
+    }
+
+    #[test]
+    fn many_placements_are_several_patches() {
+        let mut c = Content::new("a/b", "");
+        for n in 0..3100 {
+            let def = format!(
+                r#"{{"id": "P{n}", "map": "M", "age": "child", "actor": "Obj_A", "position": [{n}, 0, 0], "rotation": [0, 45, 0]}}"#
+            );
+            c.declare("place", def.as_bytes()).unwrap();
+        }
+        let out = c.outputs(&Game::default()).unwrap();
+        let mut count = 0;
+        for path in ["patches/place-0-0.json", "patches/place-0-1.json", "patches/place-0-2.json"] {
+            let Some(Output { file: OutputFile::Bytes(text), .. }) = out.iter().find(|o| o.path == path) else {
+                panic!("no {path}")
+            };
+            assert!(text.len() < crate::patch::MAX, "{path} is {} bytes", text.len());
+            count += crate::patch::Patch::parse(text).unwrap().ops.len();
+        }
+        assert_eq!(count, 3100);
     }
 
     #[test]
