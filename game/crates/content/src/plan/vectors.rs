@@ -89,6 +89,7 @@ fn the_vectors() {
             actor_info: table("ActorInfo"),
             game_actor_info: table("GameActorInfo"),
             pouch_actor_info: table("PouchActorInfo"),
+            banc_info: table("GameBancInfo"),
             game_data_list: game.get("flags").and_then(Json::as_str),
             pouch_table: None,
             files: Some(&models),

@@ -56,6 +56,9 @@ pub(super) fn check(c: &Content, k: Kind, src: Src<'_>) -> Result<Checked, Decla
         Kind::Patrol => patrol_ok(c, d),
         Kind::Schedule => schedule_ok(c, d),
         Kind::Alias => alias_ok(c, d),
+        Kind::Map => super::maps::map_ok(c, d),
+        Kind::Entrance => super::maps::entrance_ok(c, d),
+        Kind::Exit => super::maps::exit_ok(c, d),
     };
     name.map(|name| Checked { name, own_id }).map_err(|why| DeclareError::Invalid { why })
 }
@@ -640,12 +643,37 @@ fn change_actor_ok(c: &Content, d: &Json, own_id: &mut String) -> R<String> {
     Ok(actor.to_owned())
 }
 
-fn number_list(v: Option<&Json>, n: usize) -> bool {
+pub(super) fn number_list(v: Option<&Json>, n: usize) -> bool {
     v.and_then(Json::as_array)
         .is_some_and(|a| a.len() == n && a.iter().all(|m| m.as_f64().is_some_and(|x| (-1e7..=1e7).contains(&x))))
 }
 
 /// The map file a placement goes into, for its age (`adult`) and layer.
+/// A map's name as a declaration gives it: the game's word for it (`SomeVillage`, its two ages' maps), and for a map of no
+/// age its name, with its folder where that is another (`DreamWorld/SomeStage`).
+pub(super) fn map_name_ok(map: &str, age: Option<&str>) -> bool {
+    match map.split_once('/') {
+        None => game_name_ok(map),
+        Some((folder, name)) => age == Some("none") && game_name_ok(folder) && game_name_ok(name),
+    }
+}
+
+/// The files of a map's placements a declaration is in, a child's first: `age` child, adult, both (when left out), or
+/// none (a map of no age has one).
+pub(super) fn map_files(map: &str, age: Option<&str>, layer: Option<&str>) -> Vec<String> {
+    if age == Some("none") {
+        let (folder, name) = map.split_once('/').unwrap_or((map, map));
+        let layer = if layer == Some("static") { "Static" } else { "Dynamic" };
+        return vec![format!("Banc/{folder}/{name}_{layer}.bcett.byml.zs")];
+    }
+    let of = |adult: bool| place_file(map, adult, layer);
+    match age {
+        Some("child") => vec![of(false)],
+        Some("adult") => vec![of(true)],
+        _ => vec![of(false), of(true)],
+    }
+}
+
 pub(super) fn place_file(map: &str, adult: bool, layer: Option<&str>) -> String {
     let age = if adult { "Adult" } else { "Child" };
     let layer = if layer == Some("static") { "Static" } else { "Dynamic" };
@@ -653,10 +681,11 @@ pub(super) fn place_file(map: &str, adult: bool, layer: Option<&str>) -> String 
 }
 
 fn place_ok(c: &Content, d: &Json) -> R<String> {
-    const KNOWN: &[&str] = &["id", "map", "actor", "position", "rotation", "scale", "params", "age", "layer"];
+    const KNOWN: &[&str] =
+        &["id", "map", "actor", "position", "rotation", "scale", "params", "age", "layer", "name", "when"];
     only(d, KNOWN, "a placement")?;
     let (age, layer) = (str_field(d, "age"), str_field(d, "layer"));
-    let Some(map) = str_field(d, "map").filter(|m| game_name_ok(m)) else {
+    let Some(map) = str_field(d, "map").filter(|m| map_name_ok(m, age)) else {
         bail!("a placement's \"map\" is a map's name (SomeField)");
     };
     let Some(actor) = str_field(d, "actor").filter(|a| game_name_ok(a)) else {
@@ -685,14 +714,47 @@ fn place_ok(c: &Content, d: &Json) -> R<String> {
     if d.get("params").is_some_and(|p| p.as_object().is_none()) {
         bail!("a placement's \"params\" is an object (its Dynamic)");
     }
-    if d.get("age").is_some() && !matches!(age, Some("child" | "adult" | "both")) {
-        bail!("a placement's \"age\" is \"child\", \"adult\" or \"both\"");
+    if d.get("age").is_some() && !matches!(age, Some("child" | "adult" | "both" | "none")) {
+        bail!("a placement's \"age\" is \"child\", \"adult\" or \"both\", or \"none\" (a map of no age)");
     }
     if d.get("layer").is_some() && !matches!(layer, Some("dynamic" | "static")) {
         bail!("a placement's \"layer\" is \"dynamic\" or \"static\"");
     }
-    let file = place_file(map, age == Some("adult"), layer);
+    if d.get("name").is_some_and(|n| !n.as_str().is_some_and(game_name_ok)) {
+        bail!("a placement's \"name\" is its own name in the map (letters, digits and _)");
+    }
+    if let Some(w) = d.get("when") {
+        let what = "a placement's \"when\"";
+        if w.as_object().is_none() {
+            bail!("{what} is {{ flag, not }}");
+        }
+        only(w, &["flag", "not"], what)?;
+        when_flag_ok(c, w.get("flag"), what)?;
+        if w.get("not").is_some_and(|n| n.as_bool().is_none()) {
+            bail!("{what}: \"not\" is true (there while the flag is clear) or false");
+        }
+    }
+    let file = map_files(map, age, layer).swap_remove(0);
     Ok(format!("0x{:016x}", place_hash(&c.mod_id, &file, str_field(d, "id").unwrap_or_default())))
+}
+
+/// A placement's `when` flag: a bool, the game's by its name or one of this mod's declared before it (`":Id"`).
+fn when_flag_ok(c: &Content, v: Option<&Json>, what: &str) -> R {
+    let flag = v.and_then(Json::as_str).filter(|f| {
+        !f.is_empty()
+            && f.len() < 256
+            && f.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'/' | b'-'))
+            && crate::evfl::flag_name("a/b", f).is_some()
+    });
+    let Some(flag) = flag else {
+        bail!("{what}: a flag is a bool: the game's by its name, or a content flag (\":Id\")");
+    };
+    if let Some(id) = flag.strip_prefix(':')
+        && !c.decls.iter().any(|e| e.kind == Kind::Flag && e.id == id && str_field(&e.json, "kind") == Some("bool"))
+    {
+        bail!("{what}: \"{flag}\" is no bool flag of this mod's, declared before it");
+    }
+    Ok(())
 }
 
 /// A placement's id as items.checked and content.read.placements give it: 16 hex digits, "0x" before them or not;
@@ -810,14 +872,7 @@ pub(super) fn path_closed(d: &Json) -> bool {
 /// first.
 pub(super) fn path_files(d: &Json) -> Vec<String> {
     let (map, age) = (str_field(d, "map").unwrap_or_default(), str_field(d, "age"));
-    let mut v = Vec::new();
-    if age != Some("adult") {
-        v.push(place_file(map, false, Some("static")));
-    }
-    if age != Some("child") {
-        v.push(place_file(map, true, Some("static")));
-    }
-    v
+    map_files(map, age, Some("static"))
 }
 
 /// A path through a map (`{ id, map, age, points, closed, curve }`): one of the game's Guide rails, made of the mod's
@@ -825,11 +880,11 @@ pub(super) fn path_files(d: &Json) -> Vec<String> {
 fn path_ok(c: &Content, d: &Json) -> R<String> {
     only(d, &["id", "map", "age", "points", "closed", "curve"], "a path")?;
     const POINT: &str = "[x, y, z], or { at: [x, y, z], corner, wait, animation, face }";
-    if !str_field(d, "map").is_some_and(game_name_ok) {
+    if !str_field(d, "map").is_some_and(|m| map_name_ok(m, str_field(d, "age"))) {
         bail!("a path's \"map\" is a map's name (SomeVillage)");
     }
-    if d.get("age").is_some() && !matches!(str_field(d, "age"), Some("child" | "adult" | "both")) {
-        bail!("a path's \"age\" is \"child\", \"adult\" or \"both\"");
+    if d.get("age").is_some() && !matches!(str_field(d, "age"), Some("child" | "adult" | "both" | "none")) {
+        bail!("a path's \"age\" is \"child\", \"adult\" or \"both\", or \"none\" (a map of no age)");
     }
     if d.get("closed").is_some_and(|c| c.as_bool().is_none()) {
         bail!("a path's \"closed\" is true (a circuit: its last point leads back to its first) or false");
@@ -956,7 +1011,7 @@ pub(super) fn routine_actions(kind: Kind, d: &Json) -> Vec<Action<'_>> {
 
 /// The map file a schedule is in: its placement's, its path's and its places'.
 pub(super) fn schedule_file(d: &Json) -> String {
-    place_file(str_field(d, "map").unwrap_or_default(), str_field(d, "age") == Some("adult"), Some("static"))
+    map_files(str_field(d, "map").unwrap_or_default(), str_field(d, "age"), Some("static")).swap_remove(0)
 }
 
 /// Whether an actor's kit names the component `stem` (changed, added or taken away).
@@ -1015,8 +1070,8 @@ fn walker_ok(c: &Content, d: &Json, what: &str, file: &str, kind: Kind) -> R<Str
             bail!("{what}'s placement {name} is this mod's placement of {}, not of {actor}", cut(placed, 63));
         }
         let (age, layer) = (str_field(&p.json, "age"), str_field(&p.json, "layer"));
-        let its = place_file(str_field(&p.json, "map").unwrap_or_default(), age == Some("adult"), layer);
-        if !matches!(age, Some("child" | "adult")) || its != file {
+        let its = map_files(str_field(&p.json, "map").unwrap_or_default(), age, layer);
+        if !matches!(age, Some("child" | "adult" | "none")) || its != [file] {
             bail!(
                 "{what}'s placement {name} is not in the map's file of rails ({file}): a placement that walks is \
                  placed with layer \"static\" and one age"
@@ -1052,7 +1107,7 @@ fn patrol_ok(c: &Content, d: &Json) -> R<String> {
     let Some(path) = path else {
         bail!("a patrol's \"path\" is a path's id that content.path gave, declared before it");
     };
-    if !matches!(str_field(&path.json, "age"), Some("child" | "adult")) {
+    if !matches!(str_field(&path.json, "age"), Some("child" | "adult" | "none")) {
         bail!(
             "a patrol's path is of one age (\"child\" or \"adult\"): the placement that walks it is in one of the \
              map's two files"
@@ -1069,11 +1124,14 @@ fn patrol_ok(c: &Content, d: &Json) -> R<String> {
 /// to a place, from its hour until the next one's.
 fn schedule_ok(c: &Content, d: &Json) -> R<String> {
     only(d, &["actor", "placement", "map", "age", "actions"], "a schedule")?;
-    if !str_field(d, "map").is_some_and(game_name_ok) {
+    if !str_field(d, "map").is_some_and(|m| map_name_ok(m, str_field(d, "age"))) {
         bail!("a schedule's \"map\" is a map's name (SomeVillage)");
     }
-    if !matches!(str_field(d, "age"), Some("child" | "adult")) {
-        bail!("a schedule's \"age\" is \"child\" or \"adult\": the placement is in one of the map's two files");
+    if !matches!(str_field(d, "age"), Some("child" | "adult" | "none")) {
+        bail!(
+            "a schedule's \"age\" is \"child\" or \"adult\": the placement is in one of the map's two files (\"none\": a \
+             map of no age)"
+        );
     }
     let file = schedule_file(d);
     let list = d.get("actions").and_then(Json::as_array).filter(|l| (1..=SCHEDULE_ACTIONS).contains(&l.len()));

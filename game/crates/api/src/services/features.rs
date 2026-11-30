@@ -318,8 +318,8 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "player.setSpeedRate" | "player.clearSpeedRate" => {
             player_has(game_core::player::field::PRESENT) && SPEED_SITES.iter().all(|s| placed(s))
         }
-        "player.setAge" | "world" | "world.destinations" | "world.travel" | "world.states" | "world.state"
-        | "world.setState" => true,
+        "player.setAge" | "world" | "world.destinations" | "world.travel" | "world.travelTo" | "world.states"
+        | "world.state" | "world.setState" => true,
         // (the closest-point call, the manager's variable and the update's site found in this build: game_core::nav)
         "nav" | "nav.closest" => game_core::nav::features() & game_core::nav::CLOSEST != 0,
         // (the query, its filter and both step sites found in this build: game_core::rays)

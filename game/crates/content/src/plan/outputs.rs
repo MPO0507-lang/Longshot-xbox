@@ -5,10 +5,11 @@ use std::f64::consts::PI;
 
 use super::curve;
 use super::declare::{
-    Action, TABLES, anim_file, anim_last, icon_file, model_texture_file, own_actor, own_place, path_closed, path_files,
-    path_knots, path_stops, place_file, ref_stem, routine_actions, schedule_file, skin_file, skin_format,
+    Action, TABLES, anim_file, anim_last, icon_file, map_files, model_texture_file, own_actor, own_place, path_closed,
+    path_files, path_knots, path_stops, ref_stem, routine_actions, schedule_file, skin_file, skin_format,
     texture_name_of,
 };
+use super::maps;
 use super::raw::Src;
 use super::{Content, Decl, Kind, WAIT_FRAMES, anchor_hash, count, path_hash, path_point_hash, place_hash, str_field};
 use crate::byml::{Document, Node};
@@ -26,6 +27,8 @@ pub struct Game<'a> {
     pub game_actor_info: Option<&'a str>,
     /// See `actor_info`.
     pub pouch_actor_info: Option<&'a str>,
+    /// The map table's path (GameBancInfo; `None`: no row of a map's is made).
+    pub banc_info: Option<&'a str>,
     /// The flag list ("GameData/GameDataList.Product.110.byml.zs"); `None`: no flags patch is made.
     pub game_data_list: Option<&'a str>,
     /// The pause menu's table ("UI/Pouch/PouchTable/PouchTable.game__ui__PouchTable.bgyml"); `None` none.
@@ -56,6 +59,10 @@ pub trait GameFiles {
     /// `AnimationResources`) has the clip a schedule's `MovingAS: "Run"` plays ([`RUN_CLIPS`]); or why it cannot be
     /// told (no such actor).
     fn runs(&self, actor: &str) -> Result<bool, String>;
+    /// The files of a folder of the game's RomFS, by name.
+    fn list(&self, _dir: &str) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// The clip a run plays: every one of the game's actors whose schedule asks for `MovingAS: "Run"` has one of these in
@@ -164,7 +171,7 @@ pub enum OutputFile {
     /// Its bytes.
     Bytes(Vec<u8>),
     /// A file to copy or make: a path in the mod's folder, or a recipe the writer makes it by (`bntx:<format>:<png>`,
-    /// `bwav:<loop>:<file>`, `zs:<file>`: host/modapi/content.c's).
+    /// `bwav:<loop>:<file>`, `zs:<file>`, and `game:<path>`, one of the game's).
     Copy {
         /// The path or recipe.
         from: String,
@@ -207,6 +214,14 @@ pub enum OutputError {
         /// Why (the reader's, or "this build reads no game models").
         why: String,
     },
+    /// A map of the mod's could not be made.
+    #[error("content.map {map}: {why}")]
+    Map {
+        /// The map's name.
+        map: String,
+        /// Why (the game has no map it is like, its params do not fit).
+        why: String,
+    },
     /// A patrol or a schedule names a placement or an actor the game does not have so.
     #[error("content.{kind} of the placement {placement}: {why}")]
     Patrol {
@@ -227,6 +242,7 @@ impl OutputError {
             OutputError::NoPouchTable { .. } => "plan.no_pouch_table",
             OutputError::NoSlot { .. } => "plan.no_slot",
             OutputError::ModelOf { .. } => "plan.model_of",
+            OutputError::Map { .. } => "plan.map",
             OutputError::Patrol { .. } => "plan.patrol",
         }
     }
@@ -397,6 +413,12 @@ impl Content {
         self.walk_patches(&mut o, &routines);
         self.schedule_patches(&mut o, &routines, &schedules);
         self.flags_patch(&mut o, g);
+        for (path, text) in maps::patches(self, g) {
+            o.emit(path, Buf(text.into_bytes()));
+        }
+        for (path, file) in maps::files(self, g)? {
+            o.files.push(Output { path, file });
+        }
         self.pack_specs(&mut o, &routines, &schedules);
         self.tree_specs(&mut o);
         self.assets(&mut o);
@@ -598,15 +620,7 @@ impl Content {
         // (each map file the placements go into, once, in their order: a child's, then an adult's)
         let files_of = |e: &Decl| -> Vec<String> {
             let (age, layer) = (str_field(&e.json, "age"), str_field(&e.json, "layer"));
-            let map = str_field(&e.json, "map").unwrap_or_default();
-            let mut v = Vec::new();
-            if age != Some("adult") {
-                v.push(place_file(map, false, layer));
-            }
-            if age != Some("child") {
-                v.push(place_file(map, true, layer));
-            }
-            v
+            map_files(str_field(&e.json, "map").unwrap_or_default(), age, layer)
         };
         let mut files: Vec<String> = Vec::new();
         for e in self.decls.iter().filter(|e| e.kind == Kind::Place) {
@@ -639,6 +653,18 @@ impl Content {
                 }
                 if e.json.get("scale").is_some() {
                     b.s(&format!(", \"Scale\": {}", triple(&s)));
+                }
+                if let Some(n) = str_field(&e.json, "name") {
+                    b.s(&format!(", \"Name\": \"{n}\""));
+                }
+                // (there by a flag: the game's own way for it)
+                if let Some(w) = e.json.get("when") {
+                    let flag = str_field(w, "flag").unwrap_or_default();
+                    let flag = crate::evfl::flag_name(&self.mod_id, flag).unwrap_or_default();
+                    let not = w.get("not").and_then(Json::as_bool).unwrap_or(false);
+                    b.s(", \"Presence\": {\"FlagName\": ");
+                    b.js(&flag);
+                    b.s(&format!(", \"IsCheckLazy\": false, \"IsNegation\": {not}}}"));
                 }
                 if let Some(p) = e.json.get("params").filter(|p| count(p) > 0) {
                     b.s(", \"Dynamic\": ");
@@ -1093,11 +1119,8 @@ impl Content {
                 let Some(pl) = self.decls.iter().find(|p| p.kind == Kind::Place && p.id == e.id) else { continue };
                 let (age, layer) = (str_field(&pl.json, "age"), str_field(&pl.json, "layer"));
                 let map = str_field(&pl.json, "map").unwrap_or_default();
-                for adult in [false, true] {
-                    if (adult && age == Some("child")) || (!adult && age == Some("adult")) {
-                        continue;
-                    }
-                    let key = format!("0x{:016x}", place_hash(&self.mod_id, &place_file(map, adult, layer), &pl.id));
+                for file in map_files(map, age, layer) {
+                    let key = format!("0x{:016x}", place_hash(&self.mod_id, &file, &pl.id));
                     b.s(if any > 0 { ",\n  " } else { "\n  " });
                     any += 1;
                     flag_op(&mut b, e.src(), &key);
@@ -1107,6 +1130,11 @@ impl Content {
             b.s(if any > 0 { ",\n  " } else { "\n  " });
             any += 1;
             flag_op(&mut b, e.src(), &e.name);
+        }
+        for op in maps::flag_ops(self) {
+            b.s(if any > 0 { ",\n  " } else { "\n  " });
+            any += 1;
+            b.s(&op);
         }
         b.s("\n]}\n");
         if any > 0 {
@@ -1635,14 +1663,14 @@ fn sound_from(e: &Decl) -> String {
 
 /// The game's SRTHash of a placement is not known (docs/dev/reference/content.md): this is the FNV-1a 32 of its scale,
 /// rotation and position as floats' bytes.
-fn srt_hash(v: &[f64; 9]) -> u32 {
+pub(super) fn srt_hash(v: &[f64; 9]) -> u32 {
     v.iter()
         .flat_map(|x| (*x as f32).to_le_bytes())
         .fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
 }
 
 /// Three numbers of a list (scaled), the missing ones `dflt`.
-fn numbers(v: Option<&Json>, scale: f64, dflt: f64) -> [f64; 3] {
+pub(super) fn numbers(v: Option<&Json>, scale: f64, dflt: f64) -> [f64; 3] {
     let mut out = [dflt; 3];
     for (o, m) in out.iter_mut().zip(v.and_then(Json::as_array).unwrap_or_default()) {
         *o = m.as_f64().unwrap_or(0.0) * scale;
@@ -1650,7 +1678,7 @@ fn numbers(v: Option<&Json>, scale: f64, dflt: f64) -> [f64; 3] {
     out
 }
 
-fn triple(v: &[f64; 3]) -> String {
+pub(super) fn triple(v: &[f64; 3]) -> String {
     format!("[{}, {}, {}]", fmt_g9(v[0]), fmt_g9(v[1]), fmt_g9(v[2]))
 }
 
