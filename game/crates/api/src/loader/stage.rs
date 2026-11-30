@@ -216,7 +216,7 @@ fn recipe_file(from: &str) -> &str {
     if let Some(f) = from.strip_prefix("zs:") {
         return f;
     }
-    for r in ["bntx:", "bwav:"] {
+    for r in ["bntx:", "bwav:", "collision:"] {
         if let Some(rest) = from.strip_prefix(r) {
             return rest.split_once(':').map_or("", |(_, f)| f);
         }
@@ -655,7 +655,8 @@ impl Loader {
     /// One copied or made output: one of the player's own game files (`game:<RomFS path>`, an alias), a file of the
     /// mod's as it is (`<file>`), as a zstd frame (`zs:<file>`), a PNG or KTX2
     /// made a BNTX texture (`bntx:<bc7|rgba8>-<srgb|unorm>:<file>`), or a WAV or Ogg Vorbis sound made the game's
-    /// stream at `rel` (`bwav:<game|none|sample>:<file>`: its channels, and its loop as asked).
+    /// stream at `rel` (`bwav:<game|none|sample>:<file>`: its channels, and its loop as asked), or a model made a map's
+    /// collision (`collision:<spec>:<file>`).
     fn make_copy(
         &self,
         root: &Path,
@@ -703,6 +704,12 @@ impl Loader {
                     content::assets::bwav::from_sound(&pcm.samples, usize::from(pcm.channels), pcm.rate, stream, how)
                         .map_err(|e| format!("{file}: {e}"))?;
                 return if rom.write(path, &bwav, false) { Ok(()) } else { Err("it cannot be written".into()) };
+            }
+            Some(content::assets::recipe::Recipe::Collision { spec, file }) => {
+                let like = content::collision::TEMPLATE;
+                let template = rom.game(like).ok_or_else(|| format!("the game has no {like} for it to be made of"))?;
+                let made = content::assets::recipe::make_collision(spec, file, &template, &read(file)?)?;
+                return if rom.write(path, &made, true) { Ok(()) } else { Err("it cannot be written".into()) };
             }
             _ => {}
         }

@@ -29,6 +29,7 @@
 //!   `recipe.json`, an upscale recipe's job.
 //! - [`text`]: the game's message files (MSBT), a text's control tags, and texts patches applied to a text archive.
 //! - [`read`]: what content.read reads of the game's data: table rows, documents, placements and texts.
+//! - [`collision`]: a map's collision (`.bphsc`) made of a mod's model.
 //! - [`ainb`]: behaviour trees (AINB) read, shown as JSON and changed in place, and a content stage's tree with its new nodes.
 //! - [`pack`]: a new actor's pack (or a game actor's, changed in place) made from its content-stage spec.
 //! - [`plan`]: the content stage: a mod's declarations checked and named, and the patches, pack specs and files made of them.
@@ -41,6 +42,7 @@ pub mod bars;
 mod bin;
 pub mod binpatch;
 pub mod byml;
+pub mod collision;
 /// CRC-32 (the `mod-archive` crate's, which its zip reader checks entries with).
 pub use mod_archive::crc;
 pub mod evfl;
