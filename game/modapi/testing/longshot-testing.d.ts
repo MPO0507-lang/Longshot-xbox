@@ -3,7 +3,7 @@
 // `Longshot.exe mod test`: game/crates/modtool/src/testing_game/); `Longshot.exe mod types` writes this file into a
 // mod's types/ folder (types/longshot-testing.d.ts). Types only: a test imports them with `import type`.
 declare module "longshot/testing" {
-  import type { ActorInfo, ActorQuery, Age, ErrorName, Feature, GameState, GrantResult, ItemReason, LiftState,
+  import type { ActorInfo, ActorQuery, Age, ErrorName, Feature, FlowStepKind, GameState, GrantResult, ItemReason, LiftState,
     PadButton, PadButtons, Permission, PlayerState, Rotation, Song, SongSource, Stick, Value, Vec3,
     Version } from "longshot";
 
@@ -1020,6 +1020,16 @@ declare module "longshot/testing" {
      *  `[16, n]`, 10 another BoolExp, 3 and, 4 or, 5 not). Set an Enum flag's value by name:
      *  `setFlag(name, "Step01", { kind: "enum" })`. */
     setGameDataList(list: { enums?: Record<string, string[]>; boolExps?: Record<string, (string | number)[][]> }): this;
+    /** An event flow takes a step, as the game's flow runner tells one: flowStep at the next frame, while a mod listens.
+     *  `kind` "action" (the default) or "query"; `params` numbers, booleans, texts or arrays of one of those; a
+     *  query's `answer` (0 when not given). */
+    flowStep(step: { flow?: string; event?: string; kind?: FlowStepKind; actor?: string; actorSub?: string; name: string;
+      params?: Record<string, Value>; answer?: number }): this;
+    /** The game's event manager starts playing an event (`entry` defaults to `flow`): eventStarted at the next frame,
+     *  and an event playing before it ended in the same frame. */
+    startEvent(flow: string, entry?: string): this;
+    /** The event playing ends: eventEnded at the next frame. */
+    endEvent(): this;
     /** One of the mod's declared settings (mod.toml "settings") changed as by the player in the Mods tab (null: its
      *  default): settings.changed (by "player") and useSetting see it at the next frame. Not one of its values: throws. */
     setSetting(id: string, value: Value): this;
