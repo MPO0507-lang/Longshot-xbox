@@ -5,7 +5,7 @@
 //! hands to the renderer and the host.
 
 /// The fields' hash (`LS_SETTINGS_LAYOUT`): a snapshot of another layout is refused.
-pub const LAYOUT: u64 = 0xa19f12d352ef3410;
+pub const LAYOUT: u64 = 0x5e61a249c95068e3;
 /// The bytes of a device's id field, its NUL included.
 pub const ID_BYTES: usize = 512;
 
@@ -200,7 +200,6 @@ pub struct LsSettings {
     pub controller_menu_button: i32,
     pub compact_menu_key: i32,
     pub command_palette_key: i32,
-    pub ground_mist_off: i32,
     pub hdr: i32,
     pub hdr_paper_white: i32,
     pub hdr_peak_brightness: i32,
@@ -342,7 +341,7 @@ pub struct LsSettings {
 }
 
 /// Each setting the snapshot holds: (its key, its codec, its readers, restart).
-pub static SETTINGS: [(&str, &str, &[&str], bool); 316] = [
+pub static SETTINGS: [(&str, &str, &[&str], bool); 315] = [
     ("output_device", "device", &["host"], false),
     ("audio_output", "int", &["host"], true),
     ("microphone", "mic", &["host"], false),
@@ -520,7 +519,6 @@ pub static SETTINGS: [(&str, &str, &[&str], bool); 316] = [
     ("controller_menu_button", "int", &["renderer", "host"], false),
     ("compact_menu_key", "int", &["renderer", "host"], false),
     ("command_palette_key", "int", &["renderer", "host"], false),
-    ("ground_mist_off", "int", &["renderer"], false),
     ("hdr", "int", &["renderer"], false),
     ("hdr_paper_white", "int", &["renderer"], false),
     ("hdr_peak_brightness", "int", &["renderer"], false),
@@ -852,7 +850,6 @@ impl LsSettings {
             controller_menu_button: 0,
             compact_menu_key: 0,
             command_palette_key: 0,
-            ground_mist_off: 0,
             hdr: 0,
             hdr_paper_white: 0,
             hdr_peak_brightness: 0,
@@ -1174,7 +1171,6 @@ impl LsSettings {
             "controller_menu_button" => self.controller_menu_button = v,
             "compact_menu_key" => self.compact_menu_key = v,
             "command_palette_key" => self.command_palette_key = v,
-            "ground_mist_off" => self.ground_mist_off = v,
             "hdr" => self.hdr = v,
             "hdr_paper_white" => self.hdr_paper_white = v,
             "hdr_peak_brightness" => self.hdr_peak_brightness = v,
@@ -1498,7 +1494,6 @@ impl LsSettings {
             "controller_menu_button" => self.controller_menu_button,
             "compact_menu_key" => self.compact_menu_key,
             "command_palette_key" => self.command_palette_key,
-            "ground_mist_off" => self.ground_mist_off,
             "hdr" => self.hdr,
             "hdr_paper_white" => self.hdr_paper_white,
             "hdr_peak_brightness" => self.hdr_peak_brightness,

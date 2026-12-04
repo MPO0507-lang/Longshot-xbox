@@ -58,6 +58,17 @@ TEST_CASE("no list is an empty table") {
     T(table({})->empty());
 }
 
+TEST_CASE("draw skips follow the current hooks") {
+    const auto t = table({hook(GAME_HOOK_SKIP_DRAWS, 20), hook(GAME_HOOK_SKIP_DRAWS, 10),
+                          hook(GAME_HOOK_SKIP_DRAWS, 20), hook(GAME_HOOK_SKIP_DRAWS, 0)});
+    T(!t->empty());
+    T(t->skipped_draws == std::vector<uint64_t>{10, 20});
+    T(t->skips_draws(10) && t->skips_draws(20) && !t->skips_draws(15));
+    T(t->refused.size() == 1);
+    const auto next = table({hook(GAME_HOOK_SKIP_DRAWS, 20)}, 2);
+    T(!next->skips_draws(10) && next->skips_draws(20));
+}
+
 TEST_CASE("a constant word is scaled where it is positive") {
     constexpr uint64_t radius = 0x1111, fade = 0x2222, other = 0x3333;
     const auto t = table({constant(radius, 3, 75, 4.0f, 1), constant(fade, 3, 46, 4.0f, -1), constant(fade, 3, 47, 4.0f, -1)});
