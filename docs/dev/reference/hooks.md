@@ -894,4 +894,5 @@ ABI, but not as a site of the table:
   map pictures bind its id on the place icon's panes with the game's own bind (`map.paneBind`), as they do a game
   texture found by name (`game_core::map`'s `pictures/host.rs`).
 - **The SDK's functions** are hooked by symbol (`edits::entry_hooks`, from `host/`'s `ENTRY_HOOK_SYM` lines), not by
-  the table: they are found by name in every build.
+  the table: they are found by name in every build. An `ENTRY_HOOK_SYM_AT` also receives the resolved guest entry
+  for a lifted comparison on the same context.
