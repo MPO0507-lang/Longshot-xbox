@@ -14,9 +14,9 @@ use std::rc::Rc;
 use game_sites::MainThread;
 
 use crate::bindings::{
-    ActorInfo, Age, EventId, FilterId, FlagChange, FlagsChange, GameApi, GameFlagsApi, GameMode, GamePaused, GameState,
-    MagicMeter, MapLoaded, MapLoading, PlayerApi, PlayerAttention, PlayerChanges, PlayerStat, PlayerState,
-    PositionOptions, SaveWriting, Song, SongPlayed, SongSource, TextShown, Vec3,
+    ActorInfo, Age, EventId, FadeColor, FadeOptions, FadeState, FilterId, FlagChange, FlagsChange, GameApi, GameFlagsApi,
+    GameMode, GamePaused, GameState, MagicMeter, MapLoaded, MapLoading, PlayerApi, PlayerAttention, PlayerChanges,
+    PlayerStat, PlayerState, PositionOptions, SaveWriting, Song, SongPlayed, SongSource, TextShown, Vec3,
 };
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
@@ -585,6 +585,51 @@ impl GameApi for Services {
 
     fn pause(&self, cx: &mut CallCx<'_>) -> ApiResult<Handle> {
         self.game_pause(cx)
+    }
+
+    fn fade_out(&self, cx: &mut CallCx<'_>, options: &FadeOptions) -> ApiResult<bool> {
+        self.game_fade(cx, true, options)
+    }
+
+    fn fade_in(&self, cx: &mut CallCx<'_>, options: &FadeOptions) -> ApiResult<bool> {
+        self.game_fade(cx, false, options)
+    }
+
+    fn fade_state(&self, cx: &mut CallCx<'_>) -> ApiResult<Option<FadeState>> {
+        cx.main()?;
+        use game_core::call::fade::State as S;
+        let state = game_core::call::fade::state(&mut game_core::call::OwnThread).ok().flatten();
+        Ok(state.map(|s| match s {
+            S::Clear => FadeState::Clear,
+            S::FadingOut => FadeState::FadingOut,
+            S::Out => FadeState::Out,
+            S::FadingIn => FadeState::FadingIn,
+        }))
+    }
+}
+
+impl Services {
+    /// `fadeOut` / `fadeIn`: in play only, the game's own fade played as its flows' fade steps play it.
+    fn game_fade(&self, cx: &CallCx<'_>, out: bool, o: &FadeOptions) -> ApiResult<bool> {
+        cx.main()?;
+        if self.game_mode() != GameMode::Play {
+            return Ok(false);
+        }
+        let speed = o.speed.unwrap_or(1);
+        let speeds = i64::from(game_core::call::fade::SPEEDS);
+        if !(0..speeds).contains(&speed) {
+            return Err(ApiError::argument(format!("speed {speed}: the game's speeds are 0 to {}", speeds - 1)));
+        }
+        let fade = game_core::call::fade::Fade {
+            out,
+            color: match o.color.unwrap_or(FadeColor::Black) {
+                FadeColor::Black => 0,
+                FadeColor::White => 1,
+            },
+            speed: speed as u32,
+            instant: o.instant.unwrap_or(false),
+        };
+        Ok(game_core::call::fade::fade(&mut game_core::call::OwnThread, fade).unwrap_or(false))
     }
 }
 
