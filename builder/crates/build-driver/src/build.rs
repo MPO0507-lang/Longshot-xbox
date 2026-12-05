@@ -319,6 +319,8 @@ fn finished_files(
     let shaderc = ["LICENSE.shaderc", "LICENSE.glslang", "LICENSE.spirv-tools", "LICENSE.spirv-headers"];
     // (RenHDrum's: linked into the game's Rust, host/rumble_renhdrum.c)
     for (vendor, licences) in [
+        ("arm-optimized-routines", &["LICENSE"][..]),
+        ("musl", &["COPYRIGHT"][..]),
         ("reshade_fx", &["LICENSE.md"][..]),
         ("stb_image", &["LICENSE"][..]),
         ("shaderc", &shaderc[..]),
@@ -340,6 +342,10 @@ fn finished_files(
     let display_font = p.root.join("builder/crates/ui/fonts");
     for name in ["LongshotDisplay-OFL.txt", "LongshotDisplay-SOURCE.md"] {
         files.push((display_font.join(name), p.out.join("data/licenses/longshot-display").join(name)));
+    }
+    let sun = p.root.join("game/crates/libm/SUN-NOTICES");
+    if sun.is_file() {
+        files.push((sun, p.out.join("data/licenses/musl/SUN-NOTICES")));
     }
     Ok((files, game_dir.join(exe_name)))
 }

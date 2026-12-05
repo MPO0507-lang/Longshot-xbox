@@ -19,6 +19,7 @@ fn spellings(part: &str) -> Option<&'static [&'static str]> {
         "MIT" => &["MIT"],
         "Apache-2.0" => &["Apache"],
         "Public domain" => &["public domain", "Public domain"],
+        "Sun permissive" => &["Sun Microsystems permissive"],
         _ => return None,
     })
 }
