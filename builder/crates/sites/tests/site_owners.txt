@@ -12,7 +12,9 @@
 # update (sound.systemHeld) after sound.systemUpdate, 2026-12-09; camera.followSpeed (#3618) after navi.turnHeading, 2026-12-08;
 # the model LOD coefficient's readers (lod.modelCoefRead1-8, #3929) in place of its stores (lod.modelStartCoefDocked and
 # lod.modelStartCoefHandheld), 2026-12-12; the map screens' map.* sites and navi.voiceTick (game_core::map) after
-# pauseButtons.gone, 2026-12-13.
+# pauseButtons.gone, 2026-12-13;
+# the physics kernels' physics.* sites (HOS_NATIVE_PHYSICS) after occ.rasterEnd,
+# 2026-12-05.
 
 text.letterStep	system/text
 opening.request	core
@@ -96,6 +98,14 @@ cloth.bones	core
 cloth.bonesEnd	core
 occ.raster	core
 occ.rasterEnd	core
+physics.vertexBox	core
+physics.worldBox	core
+physics.bodyBox	core
+physics.contact	core
+physics.epaBox	core
+physics.support	core
+physics.relXf	core
+physics.triangle	core
 movie.frameCount	core
 render.sceneFormat	core
 rules.lifeHit	core
