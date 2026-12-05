@@ -31,7 +31,7 @@ WIRED = {
     # (read once at the start of each audio frame; each Rust kernel gives its C loop's bits, and the voices', filters'
     # and limiter's state is the same fields either way: host/tests/audio/native_dsp.c flips it every frame)
     "HOS_NATIVE_AUDIO_DSP": "host/nn_audio.c",
-    # The exact geometry leaves keep no state between calls.
+    # The leaves and damping keep no state between native answers. Check mode's observers skip the A/B reader.
     "HOS_NATIVE_GLUE": "game/crates/glue/src/lib.rs",
     "HOS_NATIVE_OCC_RASTER": "game/crates/occ-raster/src/lib.rs",
     "HOS_OS_YIELD": "host/hos_thread.c",
