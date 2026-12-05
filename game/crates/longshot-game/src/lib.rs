@@ -156,6 +156,7 @@ pub extern "C" fn game_init() -> c_int {
     runtime::arm_title_skip(&loader);
     // (the mods' ExeFS patches built in behind switches: set as their mods are at this start)
     switches::apply(&loader, &game_dir);
+    bounds::refresh_patch_ranges();
     // (the mods' content modules, before the layers: their outputs are served as the mods' own files)
     let rom = Arc::new(content::merge::HostRom::new());
     runtime::content_stage(&mut loader, &saves, &rom);
