@@ -239,17 +239,57 @@ fn longshot_builder_builds_it() {
     for old in ["--cli", "--prepare", "--fetch-", "--accept-nvidia", "AppImage", "LongshotBuilder", "make_game"] {
         assert!(!text.contains(old), "{old}");
     }
-    // (each tick but Compile all shaders adds an upscaler and the license it is fetched under)
+    // (each tick but Compile all shaders adds an upscaler, longshot-builder's --upscaler, and a tick that shows a license
+    // the license it is fetched under, --accept-licenses; a tick that shows none, as Linux's FSR 4 which fetches
+    // nothing, accepts none)
     for option in prepare["options"].as_array().unwrap() {
         if option["id"] == "all_shaders" {
             continue;
         }
         let a = strs(&option["args"]);
         let even: Vec<&str> = a.iter().step_by(2).copied().collect();
-        assert_eq!(even, ["--upscaler", "--accept-licenses"], "{}", option["id"]);
+        let licensed = option.get("license").is_some();
+        let want: &[&str] = if licensed { &["--upscaler", "--accept-licenses"] } else { &["--upscaler"] };
+        assert_eq!(even, want, "{}", option["id"]);
         assert!(["dlss", "fsr4", "xess"].contains(&a[1]));
-        assert!(["nvidia", "amd", "intel"].contains(&a[3]));
+        if licensed {
+            assert!(["nvidia", "amd", "intel"].contains(&a[3]));
+        }
     }
+    // (the ticks add to an empty list: --upscaler none, so no tick at all clears the profile's upscalers)
+    assert_eq!(index_after(&args, "--upscaler"), "none");
+}
+
+#[test]
+fn fsr4_on_windows_and_linux() {
+    // (AMD FSR 4: the tick adds longshot-builder's --upscaler fsr4. On Windows it also fetches AMD's runtime under
+    // --accept-licenses amd, once AMD's license is accepted, its license the one scripts/fetch.py's pin names. On Linux
+    // AMD publishes no runtime, so no license is asked or recorded, and the player picks a Vulkan FSR 4 library that the
+    // launcher puts in the game folder under the name gpu/vk/vk_fsr4.cpp loads there)
+    let manifest = manifest();
+    let option =
+        |id: &str| manifest["prepare"]["options"].as_array().unwrap().iter().find(|o| o["id"] == id).unwrap().clone();
+    let (windows, linux) = (option("fsr4"), option("fsr4_linux"));
+    assert_eq!(windows["os"], json!(["windows"]));
+    assert_eq!(windows["args"], json!(["--upscaler", "fsr4", "--accept-licenses", "amd"]));
+    let fetch = read("scripts/fetch.py");
+    let commit = fetch.split("\nFSR_COMMIT = \"").nth(1).and_then(|r| r.get(..40)).expect("fetch.py's FSR_COMMIT");
+    let url = format!(
+        "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/{commit}/Kits/FidelityFX/docs/license.md"
+    );
+    assert_eq!(windows["license"]["url"], url.as_str());
+    assert_eq!(linux["os"], json!(["linux"]));
+    assert_eq!(linux["args"], json!(["--upscaler", "fsr4"]));
+    assert!(linux.get("license").is_none());
+    let library = manifest["inputs"].as_array().unwrap().iter().find(|i| i["id"] == "fsr4_library").unwrap();
+    assert_eq!(library["optional"], true);
+    assert_eq!(library["formats"], json!([{"type": "file", "extensions": ["so"]}]));
+    let out = manifest["folders"]["game"][0]["path"].as_str().unwrap();
+    assert_eq!(format!("{{install}}/{}", library["into"].as_str().unwrap()), out);
+    let name = library["name"].as_str().unwrap();
+    assert!(read("gpu/vk/vk_fsr4.cpp").contains(&format!("kLoader = \"{name}\"")));
+    // (nothing passes the library on the command line: the game finds it in its folder)
+    assert!(!manifest.to_string().contains("{input:fsr4_library}"));
 }
 
 #[test]
