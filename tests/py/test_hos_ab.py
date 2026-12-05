@@ -32,6 +32,7 @@ WIRED = {
     # and limiter's state is the same fields either way: host/tests/audio/native_dsp.c flips it every frame)
     "HOS_NATIVE_AUDIO_DSP": "host/nn_audio.c",
     "HOS_NATIVE_OCC_RASTER": "game/crates/occ-raster/src/lib.rs",
+    # Read at each installed VFX head. Only check mode retains pending comparisons.
     "HOS_NATIVE_VFX": "game/crates/vfx/src/lib.rs",
     "HOS_OS_YIELD": "host/hos_thread.c",
     "HOS_STEP_SHOWN": "host/nn_vi.c",
