@@ -28,6 +28,9 @@ WIRED = {
     "HOS_COLLECT_SUMMARY": "host/rx_backend.c",
     "HOS_COLLECT_WIDE": "host/rx_backend.c",
     "HOS_GAME_BARRIER_WAIT": "game/crates/game-core/src/fixes/barrier.rs",
+    # (read at each call of the animation's hooks on the plain path; a call is answered alone, the host kernel giving the
+    # lifted routine's exact bytes, and nothing is kept between two calls)
+    "HOS_NATIVE_ANIMATION": "game/crates/animation/src/lib.rs",
     # (read once at the start of each audio frame; each Rust kernel gives its C loop's bits, and the voices', filters'
     # and limiter's state is the same fields either way: host/tests/audio/native_dsp.c flips it every frame)
     "HOS_NATIVE_AUDIO_DSP": "host/nn_audio.c",
