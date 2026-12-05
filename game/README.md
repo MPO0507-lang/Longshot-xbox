@@ -91,6 +91,7 @@ where things are.
 | `crates/game-sites` | The hook-site runtime and the frame phases |
 | `crates/game-core` | The game, typed: addresses, structs, game calls, game services, the core fixes |
 | `crates/cloth` | The Havok cloth on host kernels (`HOS_NATIVE_CLOTH`): the kernels' C++ (`kernels/`, written from [specs](../docs/dev/reference/native-cloth/README.md)) and the hooks on the `cloth.*` sites |
+| `crates/native-hook` | What a native area's hooks share (cloth's, and the areas after it): the registers at the site, checked guest memory, the float status, check mode's copies and compares, the counts and the declines' reasons ([its README](crates/native-hook/README.md)) |
 | `crates/occ-raster` | The software occlusion rasterizer and Hi-Z pyramid (f_808226e0) on host code (`HOS_NATIVE_OCC_RASTER`): an AVX2 / scalar kernel that gives the game's bits, and the hook on the `occ.raster` site |
 | `crates/hos-sync` | nn::os's mutexes, condition variables, events, semaphores and reader/writer locks on host code (`HOS_NATIVE_SYNC_FAST`): their objects, the lookup by guest address and the waits, which `host/nn_os_sync.c` calls (`host/nn_os_sync_native.h`); linked by `longshot-rs`, not by the game side |
 | `crates/hos-audio-dsp` | The audio renderer's mixing loops on host code (`HOS_NATIVE_AUDIO_DSP`): the kernels `host/nn_audio.c` calls (`host/audio_dsp.h`), each giving its C loop's bits |
