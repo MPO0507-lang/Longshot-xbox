@@ -1152,5 +1152,15 @@
  "Auto (3x)": "Automático (3x)",
  "Auto (4x)": "Automático (4x)",
  "Restore Original for all distances and simulated grass on this page.": "Restaurar ajustes originales — Distancia de visión y vegetación + Hierba simulada",
- "Restore Auto for all distances and simulated grass on this page.": "Restaurar recomendaciones — Distancia de visión y vegetación + Hierba simulada"
+ "Restore Auto for all distances and simulated grass on this page.": "Restaurar recomendaciones — Distancia de visión y vegetación + Hierba simulada",
+ "Controller health": "Estado del mando",
+ "Status": "Estado",
+ "Low battery": "Batería baja",
+ "Slow updates": "Lectura lenta",
+ "Low battery + slow updates": "Batería baja + lectura lenta",
+ "Controller battery and updates look healthy.": "La batería y la lectura del mando parecen correctas.",
+ "The controller used last reports low battery. Try fresh batteries or a USB cable.": "El último mando usado indica batería baja. Prueba con pilas nuevas o un cable USB.",
+ "Reading the controllers keeps taking over 10 ms, which may add input lag.": "Leer los mandos sigue tardando más de 10 ms, así que la respuesta puede retrasarse.",
+ "The controller used last reports low battery, and reading the controllers keeps taking over 10 ms, which may add input lag.": "El último mando usado indica batería baja, y leer los mandos sigue tardando más de 10 ms, así que la respuesta puede retrasarse.",
+ "Whether the controller used last reports low battery, and whether reading the controllers keeps taking over 10 ms.": "Si el último mando usado indica batería baja y si leer los mandos sigue tardando más de 10 ms."
 }

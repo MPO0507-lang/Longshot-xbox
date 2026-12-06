@@ -1144,5 +1144,15 @@
  "Auto (3x)": "Auto (3x)",
  "Auto (4x)": "Auto (4x)",
  "Restore Original for all distances and simulated grass on this page.": "Restaurar configurações originais — Distância de visão e vegetação + Grama simulada",
- "Restore Auto for all distances and simulated grass on this page.": "Restaurar recomendações — Distância de visão e vegetação + Grama simulada"
+ "Restore Auto for all distances and simulated grass on this page.": "Restaurar recomendações — Distância de visão e vegetação + Grama simulada",
+ "Controller health": "Estado do controle",
+ "Status": "Estado",
+ "Low battery": "Bateria fraca",
+ "Slow updates": "Leitura lenta",
+ "Low battery + slow updates": "Bateria fraca + leitura lenta",
+ "Controller battery and updates look healthy.": "A bateria e a leitura do controle parecem normais.",
+ "The controller used last reports low battery. Try fresh batteries or a USB cable.": "O último controle usado informa bateria fraca. Experimente pilhas novas ou um cabo USB.",
+ "Reading the controllers keeps taking over 10 ms, which may add input lag.": "Ler os controles continua levando mais de 10 ms, então os comandos podem atrasar.",
+ "The controller used last reports low battery, and reading the controllers keeps taking over 10 ms, which may add input lag.": "O último controle usado informa bateria fraca, e ler os controles continua levando mais de 10 ms, então os comandos podem atrasar.",
+ "Whether the controller used last reports low battery, and whether reading the controllers keeps taking over 10 ms.": "Se o último controle usado informa bateria fraca e se ler os controles continua levando mais de 10 ms."
 }

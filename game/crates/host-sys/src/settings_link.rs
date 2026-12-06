@@ -9,7 +9,7 @@
 use crate::settings_abi::LsSettings;
 
 /// `LS_CAPS_LAYOUT`: moves on with any change of [`LsCapabilities`] or [`LsRendererStatus`].
-pub const CAPS_LAYOUT: u32 = 24;
+pub const CAPS_LAYOUT: u32 = 25;
 /// `LS_RES_VALUES`: the Render resolution row's values, each with its 3D size in [`LsRendererStatus::render_size`].
 pub const RES_VALUES: usize = 10;
 /// `LS_CAPS_SIZES`: the output sizes, at most.
@@ -369,6 +369,7 @@ pub struct LsRendererStatus {
     pub render_thread: u8,
     pub hdr_native: u8,
     pub vibration: u8,
+    pub pad_health: u8,
     pub menu_open: u8,
     pub input_held: u8,
     pub dynres: u8,
@@ -445,6 +446,7 @@ impl Default for LsRendererStatus {
             render_thread: 0,
             hdr_native: 0,
             vibration: 0,
+            pad_health: 0,
             menu_open: 0,
             input_held: 0,
             dynres: 0,
@@ -1322,6 +1324,7 @@ mod tests {
                 "render_thread",
                 "hdr_native",
                 "vibration",
+                "pad_health",
                 "menu_open",
                 "input_held",
                 "dynres",

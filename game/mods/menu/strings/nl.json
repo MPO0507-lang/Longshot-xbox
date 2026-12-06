@@ -1137,5 +1137,15 @@
  "Auto (3x)": "Auto (3x)",
  "Auto (4x)": "Auto (4x)",
  "Restore Original for all distances and simulated grass on this page.": "Oorspronkelijke instellingen herstellen — Zichtafstand en begroeiing + Gesimuleerd gras",
- "Restore Auto for all distances and simulated grass on this page.": "Aanbevolen instellingen herstellen — Zichtafstand en begroeiing + Gesimuleerd gras"
+ "Restore Auto for all distances and simulated grass on this page.": "Aanbevolen instellingen herstellen — Zichtafstand en begroeiing + Gesimuleerd gras",
+ "Controller health": "Controllerstatus",
+ "Status": "Status",
+ "Low battery": "Batterij bijna leeg",
+ "Slow updates": "Trage uitlezing",
+ "Low battery + slow updates": "Batterij bijna leeg + trage uitlezing",
+ "Controller battery and updates look healthy.": "Batterij en uitlezing van de controller zien er goed uit.",
+ "The controller used last reports low battery. Try fresh batteries or a USB cable.": "De laatst gebruikte controller meldt een bijna lege batterij. Probeer nieuwe batterijen of een USB-kabel.",
+ "Reading the controllers keeps taking over 10 ms, which may add input lag.": "Het uitlezen van de controllers duurt steeds langer dan 10 ms, dus de invoer kan vertraagd zijn.",
+ "The controller used last reports low battery, and reading the controllers keeps taking over 10 ms, which may add input lag.": "De laatst gebruikte controller meldt een bijna lege batterij, en het uitlezen van de controllers duurt steeds langer dan 10 ms, dus de invoer kan vertraagd zijn.",
+ "Whether the controller used last reports low battery, and whether reading the controllers keeps taking over 10 ms.": "Of de laatst gebruikte controller een bijna lege batterij meldt, en of het uitlezen van de controllers steeds langer dan 10 ms duurt."
 }

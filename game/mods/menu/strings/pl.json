@@ -1144,5 +1144,15 @@
  "Auto (3x)": "Auto (3x)",
  "Auto (4x)": "Auto (4x)",
  "Restore Original for all distances and simulated grass on this page.": "Przywróć ustawienia oryginalne — Zasięg widzenia i roślinność + Symulowana trawa",
- "Restore Auto for all distances and simulated grass on this page.": "Przywróć zalecane — Zasięg widzenia i roślinność + Symulowana trawa"
+ "Restore Auto for all distances and simulated grass on this page.": "Przywróć zalecane — Zasięg widzenia i roślinność + Symulowana trawa",
+ "Controller health": "Stan kontrolera",
+ "Status": "Stan",
+ "Low battery": "Słaba bateria",
+ "Slow updates": "Wolny odczyt",
+ "Low battery + slow updates": "Słaba bateria + wolny odczyt",
+ "Controller battery and updates look healthy.": "Bateria i odczyt kontrolera wyglądają dobrze.",
+ "The controller used last reports low battery. Try fresh batteries or a USB cable.": "Ostatnio używany kontroler zgłasza słabą baterię. Spróbuj nowych baterii lub kabla USB.",
+ "Reading the controllers keeps taking over 10 ms, which may add input lag.": "Odczyt kontrolerów wciąż trwa ponad 10 ms, więc sterowanie może się opóźniać.",
+ "The controller used last reports low battery, and reading the controllers keeps taking over 10 ms, which may add input lag.": "Ostatnio używany kontroler zgłasza słabą baterię, a odczyt kontrolerów wciąż trwa ponad 10 ms, więc sterowanie może się opóźniać.",
+ "Whether the controller used last reports low battery, and whether reading the controllers keeps taking over 10 ms.": "Czy ostatnio używany kontroler zgłasza słabą baterię i czy odczyt kontrolerów wciąż trwa ponad 10 ms."
 }

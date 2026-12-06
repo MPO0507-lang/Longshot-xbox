@@ -7,3 +7,4 @@ ls_test(sdl_init_once SOURCES init_once.c CUTS sdl_init_once ${sdl_c})
 ls_test(sdl_mouse_buttons SOURCES mouse_buttons.c CUTS sdl_vk sdl_keys_update ${sdl_c})
 ls_test(sdl_pad_diag SOURCES pad_diag.c CUTS sdl_diag_h sdl_diag_state sdl_diag_c sdl_diag_pad sdl_diag_connect sdl_diag_disconnect
         sdl_diag_open_fail ${sdl_c})
+ls_test(sdl_pad_health SOURCES pad_health.c NO_DOCTEST FLAGS -std=c11 WARN)

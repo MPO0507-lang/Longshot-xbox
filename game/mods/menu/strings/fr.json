@@ -1146,5 +1146,15 @@
  "Auto (3x)": "Auto (3x)",
  "Auto (4x)": "Auto (4x)",
  "Restore Original for all distances and simulated grass on this page.": "Rétablir les réglages d’origine — Distance de vue et végétation + Herbe simulée",
- "Restore Auto for all distances and simulated grass on this page.": "Rétablir les recommandations — Distance de vue et végétation + Herbe simulée"
+ "Restore Auto for all distances and simulated grass on this page.": "Rétablir les recommandations — Distance de vue et végétation + Herbe simulée",
+ "Controller health": "État de la manette",
+ "Status": "État",
+ "Low battery": "Batterie faible",
+ "Slow updates": "Lecture lente",
+ "Low battery + slow updates": "Batterie faible + lecture lente",
+ "Controller battery and updates look healthy.": "La batterie et la lecture de la manette semblent correctes.",
+ "The controller used last reports low battery. Try fresh batteries or a USB cable.": "La dernière manette utilisée signale une batterie faible. Essayez des piles neuves ou un câble USB.",
+ "Reading the controllers keeps taking over 10 ms, which may add input lag.": "La lecture des manettes prend sans cesse plus de 10 ms : les commandes peuvent avoir du retard.",
+ "The controller used last reports low battery, and reading the controllers keeps taking over 10 ms, which may add input lag.": "La dernière manette utilisée signale une batterie faible, et la lecture des manettes prend sans cesse plus de 10 ms : les commandes peuvent avoir du retard.",
+ "Whether the controller used last reports low battery, and whether reading the controllers keeps taking over 10 ms.": "Indique si la dernière manette utilisée signale une batterie faible, et si la lecture des manettes prend sans cesse plus de 10 ms."
 }

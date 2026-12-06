@@ -212,6 +212,7 @@ preset.
 | | Xbox direct: hit accents | 0% to 100%, in steps of 5 (shown while Xbox direct rumble is On) | 50% |
 | | Xbox direct: trigger rumble | 0% to 100%, in steps of 5 (shown while Xbox direct rumble is On) | 20% |
 | | Minimap button | Off, D-pad down. Hold for 0.35 s during gameplay to show or hide the minimap. This takes precedence over D-pad down Toggle. A tap changes boots on release. The profile remembers the choice. Off follows the in-game interface setting. | Off |
+| | Controller health | a read-only status line in the Controls menu (not an in-game popup): OK, Low battery (the controller used last runs on its battery at 15% or less), Slow updates (reading the controllers took over 10 ms six times in 5 seconds; clears after 15 seconds without), or both | OK |
 | | Controller menu button | None, Home, Back left (GL), Back right (GR), Touchpad | Home |
 | | Keyboard | Auto (ignores the keyboard while a controller is connected), On, Off (ignores it too, except in the menu with no controller connected); F1 and the enabled Insert shortcut always open the menu. A Steam Deck played in Desktop Mode outside Steam wants Auto: Steam Input's Desktop layout sends its stick and buttons to the game as the arrow keys, Enter, Esc and Tab | On |
 | | Mouse camera | As the stick, Native, Off | Native |

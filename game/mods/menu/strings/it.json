@@ -1145,5 +1145,15 @@
  "Auto (3x)": "Auto (3x)",
  "Auto (4x)": "Auto (4x)",
  "Restore Original for all distances and simulated grass on this page.": "Ripristina impostazioni originali — Distanza visiva e vegetazione + Erba simulata",
- "Restore Auto for all distances and simulated grass on this page.": "Ripristina consigliati — Distanza visiva e vegetazione + Erba simulata"
+ "Restore Auto for all distances and simulated grass on this page.": "Ripristina consigliati — Distanza visiva e vegetazione + Erba simulata",
+ "Controller health": "Stato del controller",
+ "Status": "Stato",
+ "Low battery": "Batteria scarica",
+ "Slow updates": "Lettura lenta",
+ "Low battery + slow updates": "Batteria scarica + lettura lenta",
+ "Controller battery and updates look healthy.": "Batteria e lettura del controller sembrano a posto.",
+ "The controller used last reports low battery. Try fresh batteries or a USB cable.": "L'ultimo controller usato segnala la batteria scarica. Prova batterie nuove o un cavo USB.",
+ "Reading the controllers keeps taking over 10 ms, which may add input lag.": "Leggere i controller richiede di continuo più di 10 ms, quindi i comandi possono avere ritardo.",
+ "The controller used last reports low battery, and reading the controllers keeps taking over 10 ms, which may add input lag.": "L'ultimo controller usato segnala la batteria scarica, e leggere i controller richiede di continuo più di 10 ms, quindi i comandi possono avere ritardo.",
+ "Whether the controller used last reports low battery, and whether reading the controllers keeps taking over 10 ms.": "Se l'ultimo controller usato segnala la batteria scarica e se leggere i controller richiede di continuo più di 10 ms."
 }
