@@ -1202,6 +1202,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
+name = "crowd"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "game-sites",
+ "host-sys",
+ "native-hook",
+]
+
+[[package]]
 name = "crunchy"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2011,6 +2021,7 @@ version = "0.1.0"
 dependencies = [
  "build-assets",
  "cloth",
+ "crowd",
  "game-sites",
  "guest",
  "host-sys",
@@ -3325,6 +3336,7 @@ dependencies = [
  "build-driver",
  "cloth",
  "content",
+ "crowd",
  "effect-compiler",
  "game-core",
  "game-sites",

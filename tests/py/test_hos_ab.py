@@ -31,6 +31,9 @@ WIRED = {
     # (read once at the start of each audio frame; each Rust kernel gives its C loop's bits, and the voices', filters'
     # and limiter's state is the same fields either way: host/tests/audio/native_dsp.c flips it every frame)
     "HOS_NATIVE_AUDIO_DSP": "host/nn_audio.c",
+    # (read at each call of the crowd's three hooks on the plain path; a call is answered alone, the host kernel giving the
+    # lifted routine's exact bytes, and nothing is kept between two calls)
+    "HOS_NATIVE_CROWD": "game/crates/crowd/src/lib.rs",
     "HOS_NATIVE_OCC_RASTER": "game/crates/occ-raster/src/lib.rs",
     "HOS_OS_YIELD": "host/hos_thread.c",
     "HOS_STEP_SHOWN": "host/nn_vi.c",
