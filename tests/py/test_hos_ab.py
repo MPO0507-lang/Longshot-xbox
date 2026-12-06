@@ -32,8 +32,6 @@ WIRED = {
     # and limiter's state is the same fields either way: host/tests/audio/native_dsp.c flips it every frame)
     "HOS_NATIVE_AUDIO_DSP": "host/nn_audio.c",
     "HOS_NATIVE_OCC_RASTER": "game/crates/occ-raster/src/lib.rs",
-    # (read as each box test begins; the two paths return the same result and neither writes to guest memory)
-    "HOS_NATIVE_VISIBILITY": "game/crates/visibility/src/lib.rs",
     "HOS_OS_YIELD": "host/hos_thread.c",
     "HOS_STEP_SHOWN": "host/nn_vi.c",
     "RX_VK_PRESENT_PACE": "gpu/vk/vk_replay.cpp",
