@@ -360,6 +360,16 @@ replace = [["            pad_used(i, sig, v, pull, now);   /*", "            hos
 source = "host/pad_sdl.c"
 between = ["        state_switch2_pro = status_pad >= 0", "        for (int i = 0; i < MAX_PADS; i++)"]
 
+# (trigger_threshold, #3290: the row's press point on both scales, and xinput_poll's own branch)
+[trigger_threshold]
+source = "host/nn_hid.c"
+parts = [{between = ["#define TRIGGER_THRESHOLD_MAX", "\n"]}, {block = "int hos_trigger_pressed_sdl("},
+         {block = "int hos_trigger_pressed_xinput("}]
+
+[trigger_xinput]
+source = "host/nn_hid.c"
+block = "static int xinput_poll("
+
 # (ui_keys_by_keycode: display_sdl.c's key tables)
 [ui_key_vk]
 source = "host/posix/display_sdl.c"

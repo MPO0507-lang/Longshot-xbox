@@ -61,6 +61,9 @@ ls_test(touchpad_menu SOURCES touchpad_menu.c NO_DOCTEST CUTS pad_buttons_enum p
 # (the Controller page's back buttons: named for the controller used last)
 ls_test(paddle_names SOURCES paddle_names.c NO_DOCTEST CUTS stick_range pad_used pad_used_poll pad_used_pick pad_used_switch2 FLAGS -std=gnu11 -Wno-unused-function WARN)
 ls_test(trigger_rest SOURCES trigger_rest.c NO_DOCTEST CUTS pad_axes_enum trigger_pull trigger_bits FLAGS -std=gnu11 WARN)
+# (the Trigger threshold row, #3290: the press point on both scales, its clamps, and the rest rule's own bound)
+ls_test(trigger_threshold SOURCES trigger_threshold.cpp CUTS input_api_pad pad_axes_enum trigger_threshold trigger_xinput trigger_pull trigger_bits
+        FLAGS -Wno-unused-function WARN)
 ls_test(ui_keys_by_keycode SOURCES ui_keys.c NO_DOCTEST CUTS ui_key_vk INCLUDES "${REPO}/host/posix" FLAGS -std=c11 NEEDS linux)
 ls_test(walk_key SOURCES walk_key.c NO_DOCTEST CUTS walk_head walk_code walk_read_input ARGS defaults .
         DEFINES _CRT_SECURE_NO_WARNINGS FLAGS -std=gnu11 "SHELL:-include \"${REPO}/gpu/vk/compat/longshot_env.h\"" -Wno-unused-function WARN)
