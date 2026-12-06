@@ -1148,5 +1148,7 @@
  "Auto (3x)": "Automático (3x)",
  "Auto (4x)": "Automático (4x)",
  "Restore Original for all distances and simulated grass on this page.": "Restaurar ajustes originales — Distancia de visión y vegetación + Hierba simulada",
- "Restore Auto for all distances and simulated grass on this page.": "Restaurar recomendaciones — Distancia de visión y vegetación + Hierba simulada"
+ "Restore Auto for all distances and simulated grass on this page.": "Restaurar recomendaciones — Distancia de visión y vegetación + Hierba simulada",
+ "Trigger threshold": "Umbral del gatillo",
+ "How far the L2 and R2 triggers (ZL and ZR) must be pulled before the game counts them as pressed, in percent of their travel. 0% presses at the slightest pull; 90%, the most, needs nearly a full one. 25%, the default, is the press point the game has always used. Lower values can press from a worn or noisy trigger.": "Cuánto hay que apretar los gatillos L2 y R2 (ZL y ZR) antes de que el juego los cuente como pulsados, en porcentaje de su recorrido. 0 % pulsa con el más mínimo toque; 90 %, el máximo, necesita apretarlo casi del todo. 25 %, el valor predeterminado, es el punto de pulsación que el juego siempre ha usado. Los valores más bajos pueden activar con un gatillo desgastado o ruidoso."
 }

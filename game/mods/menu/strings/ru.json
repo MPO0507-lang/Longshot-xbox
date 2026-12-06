@@ -1153,5 +1153,7 @@
  "Auto (3x)": "Авто (3x)",
  "Auto (4x)": "Авто (4x)",
  "Restore Original for all distances and simulated grass on this page.": "Вернуть исходные настройки — Дальность обзора и растительность + Симуляция травы",
- "Restore Auto for all distances and simulated grass on this page.": "Вернуть рекомендуемые настройки — Дальность обзора и растительность + Симуляция травы"
+ "Restore Auto for all distances and simulated grass on this page.": "Вернуть рекомендуемые настройки — Дальность обзора и растительность + Симуляция травы",
+ "Trigger threshold": "Порог триггеров",
+ "How far the L2 and R2 triggers (ZL and ZR) must be pulled before the game counts them as pressed, in percent of their travel. 0% presses at the slightest pull; 90%, the most, needs nearly a full one. 25%, the default, is the press point the game has always used. Lower values can press from a worn or noisy trigger.": "Насколько нужно нажать триггеры L2 и R2 (ZL и ZR), чтобы игра засчитала их нажатыми, в процентах их хода. 0 % срабатывает от малейшего нажатия; 90 %, максимум, требует почти полного нажатия. 25 %, значение по умолчанию, — это порог, который игра использовала всегда. Меньшие значения могут срабатывать от изношенного или шумного триггера."
 }

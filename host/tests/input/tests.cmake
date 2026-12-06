@@ -23,7 +23,7 @@ ls_test(input_movie SOURCES input_movie.cpp movie_format.c movie_glue.c NO_DOCTE
 ls_test(keyboard_option SOURCES keyboard_option.cpp CUTS kmo_policy ko_key FLAGS -Wno-unused-function WARN)
 ls_test(gyro_rearm SOURCES gyro_rearm.c NO_DOCTEST CUTS input_gyro_rearm FLAGS -std=c11 -Wno-unused-function WARN)
 # (batch 27-28)
-ls_test(aim_invert SOURCES aim_invert.c NO_DOCTEST CUTS input_api_sw_bind input_api_pad input_api_keys aim_touchpad aim_hid aim_hid_range aim_hid_pads aim_pad_block FLAGS -std=c11 -Wno-unused-function WARN)
+ls_test(aim_invert SOURCES aim_invert.c NO_DOCTEST CUTS input_api_sw_bind input_api_pad input_api_keys aim_touchpad aim_hid aim_hid_range trigger_threshold aim_hid_pads aim_pad_block FLAGS -std=c11 -Wno-unused-function WARN)
 ls_test(alt_enter_kmap SOURCES alt_enter.c NO_DOCTEST DEFINES ALT_CASE=0 FLAGS -std=c11 WARN)
 ls_test(alt_syschar_game SOURCES alt_enter.c NO_DOCTEST CUTS alt_syschar_game DEFINES ALT_CASE=1 FLAGS -std=c11 WARN)
 ls_test(alt_syschar_pop SOURCES alt_enter.c NO_DOCTEST CUTS alt_syschar_pop DEFINES ALT_CASE=2 FLAGS -std=c11 WARN)
@@ -60,7 +60,7 @@ ls_test(text_keyboard_keys SOURCES text_policy_keys.c NO_DOCTEST CUTS text_enums
 ls_test(touchpad_menu SOURCES touchpad_menu.c NO_DOCTEST CUTS pad_buttons_enum pad_buttons_poll FLAGS -std=gnu11 -Wno-unused-function WARN)
 # (the Controller page's back buttons: named for the controller used last)
 ls_test(paddle_names SOURCES paddle_names.c NO_DOCTEST CUTS stick_range pad_used pad_used_poll pad_used_pick pad_used_switch2 FLAGS -std=gnu11 -Wno-unused-function WARN)
-ls_test(trigger_rest SOURCES trigger_rest.c NO_DOCTEST CUTS pad_axes_enum trigger_pull trigger_bits FLAGS -std=gnu11 WARN)
+ls_test(trigger_rest SOURCES trigger_rest.c NO_DOCTEST CUTS pad_axes_enum trigger_pull trigger_threshold trigger_bits FLAGS -std=gnu11 WARN)
 # (the Trigger threshold row, #3290: the press point on both scales, its clamps, and the rest rule's own bound)
 ls_test(trigger_threshold SOURCES trigger_threshold.cpp CUTS input_api_pad pad_axes_enum trigger_threshold trigger_xinput trigger_pull trigger_bits
         FLAGS -Wno-unused-function WARN)
@@ -69,11 +69,11 @@ ls_test(walk_key SOURCES walk_key.c NO_DOCTEST CUTS walk_head walk_code walk_rea
         DEFINES _CRT_SECURE_NO_WARNINGS FLAGS -std=gnu11 "SHELL:-include \"${REPO}/gpu/vk/compat/longshot_env.h\"" -Wno-unused-function WARN)
 # (batch 35-36: XInput read off the game's thread; XInput beside SDL in Windows' Xbox mode, #3399)
 set(xi_flags -std=c11 "SHELL:-include \"${REPO}/gpu/vk/compat/longshot_env.h\"" -Wno-unused-function -Wno-unused-variable WARN)
-ls_test(xinput_thread SOURCES xinput_thread.c NO_DOCTEST CUTS input_api_sw_bind input_api_pad input_api_keys xinput_touchpad xinput_pads
+ls_test(xinput_thread SOURCES xinput_thread.c NO_DOCTEST CUTS input_api_sw_bind input_api_pad input_api_keys xinput_touchpad trigger_threshold xinput_pads
         DEFINES _POSIX_C_SOURCE=200809L FLAGS ${xi_flags} NEEDS unix TIMEOUT 60)
-ls_test(xinput_xbox_mode SOURCES xinput_xbox_mode.c NO_DOCTEST CUTS input_api_sw_bind input_api_pad input_api_keys xinput_touchpad xinput_pads
+ls_test(xinput_xbox_mode SOURCES xinput_xbox_mode.c NO_DOCTEST CUTS input_api_sw_bind input_api_pad input_api_keys xinput_touchpad trigger_threshold xinput_pads
         FLAGS ${xi_flags})
-ls_test(xinput_xbox_mode_no_api SOURCES xinput_xbox_mode.c NO_DOCTEST CUTS input_api_sw_bind input_api_pad input_api_keys xinput_touchpad xinput_pads
+ls_test(xinput_xbox_mode_no_api SOURCES xinput_xbox_mode.c NO_DOCTEST CUTS input_api_sw_bind input_api_pad input_api_keys xinput_touchpad trigger_threshold xinput_pads
         ARGS no-api FLAGS ${xi_flags})
 # (batch 37: Hold/Toggle press edges)
 ls_test(hold_toggle SOURCES hold_toggle.cpp WARN)

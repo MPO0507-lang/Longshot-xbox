@@ -39,6 +39,8 @@ static void hos_log_at(int level, const char *fmt, ...) {
     va_end(ap);
 }
 #include "cut/trigger_pull.inc"
+#include "cut/trigger_threshold.inc"   /* (the press point: this check is about the rest rule, so its own 25%) */
+#define HOS_SETTING(field, otherwise) (otherwise)
 static int64_t clock_ns = 1000000000LL;
 static uint64_t poll(int lt, int rt) {   /* (one poll, 4 ms after the last: the trigger bits) */
     const int i = 0;

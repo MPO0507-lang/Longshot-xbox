@@ -1152,5 +1152,7 @@
  "Auto (3x)": "자동 (3x)",
  "Auto (4x)": "자동 (4x)",
  "Restore Original for all distances and simulated grass on this page.": "게임 원래 설정 복원 — 가시거리 및 식생 + 풀 시뮬레이션",
- "Restore Auto for all distances and simulated grass on this page.": "권장 설정 복원 — 가시거리 및 식생 + 풀 시뮬레이션"
+ "Restore Auto for all distances and simulated grass on this page.": "권장 설정 복원 — 가시거리 및 식생 + 풀 시뮬레이션",
+ "Trigger threshold": "트리거 임계값",
+ "How far the L2 and R2 triggers (ZL and ZR) must be pulled before the game counts them as pressed, in percent of their travel. 0% presses at the slightest pull; 90%, the most, needs nearly a full one. 25%, the default, is the press point the game has always used. Lower values can press from a worn or noisy trigger.": "게임이 L2/R2 트리거(ZL/ZR)를 눌린 것으로 인식하기 전에 얼마나 당겨야 하는지, 이동 범위에 대한 백분율입니다. 0%는 아주 살짝만 당겨도 눌리고, 90%(최대)는 거의 끝까지 당겨야 합니다. 기본값 25%는 게임이 지금까지 사용해 온 누름 지점입니다. 값을 낮추면 마모되었거나 노이즈가 있는 트리거에서도 눌린 것으로 처리될 수 있습니다."
 }

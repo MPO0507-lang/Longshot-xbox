@@ -1142,5 +1142,7 @@
  "Auto (3x)": "Auto (3x)",
  "Auto (4x)": "Auto (4x)",
  "Restore Original for all distances and simulated grass on this page.": "Rétablir les réglages d’origine — Distance de vue et végétation + Herbe simulée",
- "Restore Auto for all distances and simulated grass on this page.": "Rétablir les recommandations — Distance de vue et végétation + Herbe simulée"
+ "Restore Auto for all distances and simulated grass on this page.": "Rétablir les recommandations — Distance de vue et végétation + Herbe simulée",
+ "Trigger threshold": "Seuil de gâchette",
+ "How far the L2 and R2 triggers (ZL and ZR) must be pulled before the game counts them as pressed, in percent of their travel. 0% presses at the slightest pull; 90%, the most, needs nearly a full one. 25%, the default, is the press point the game has always used. Lower values can press from a worn or noisy trigger.": "À quel point il faut presser les gâchettes L2 et R2 (ZL et ZR) pour que le jeu les compte comme enfoncées, en pourcentage de leur course. 0 % réagit au moindre effleurement ; 90 %, le maximum, demande une pression presque complète. 25 %, la valeur par défaut, est le seuil que le jeu a toujours utilisé. Des valeurs plus basses peuvent déclencher avec une gâchette usée ou bruyante."
 }

@@ -77,6 +77,7 @@ const LsSettings *game_settings(void) { return 0; }
 uint32_t hos_hold_toggles(const LsSettings *s) { (void)s; return (uint32_t)setting_value("hold_toggles", 0); }
 static const signed char pad_default[HOS_SW_N] = {1, 0, 3, 2, 7, 8, 9, 10, 15, 16, 6, 4, 13, 11, 14, 12};
 #include "host/stick_filter.h"
+#include "cut/trigger_threshold.inc"
 #include "cut/aim_hid.inc"
 static volatile LONG pad_left_raw[2];
 #include "cut/aim_hid_range.inc"

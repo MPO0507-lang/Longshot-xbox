@@ -3,7 +3,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_SETTINGS_LAYOUT 0x5e61a249c95068e3ull   /* the fields' hash: a snapshot of another is refused */
+#define LS_SETTINGS_LAYOUT 0x2e70d348b4262fe9ull   /* the fields' hash: a snapshot of another is refused */
 #define LS_SETTINGS_ID_BYTES 512
 
 /* The game's settings a native side reads, as the game holds them now: the renderer gets one at its start and at
@@ -44,6 +44,7 @@ typedef struct LsSettings {
     int32_t keyboard;                        /* keyboard (controls: host) */
     int32_t stick_dead_zone_percent;         /* stick_dead_zone_percent (controls: host) */
     int32_t stick_range;                     /* stick_range (controls: host) */
+    int32_t trigger_threshold;               /* trigger_threshold (controls: host) */
     int32_t vibration;                       /* vibration (controls: renderer, host) */
     int32_t rumble_strength;                 /* rumble_strength (controls: host) */
     int32_t dualsense_hd_haptics;            /* dualsense_hd_haptics (controls: host) */
@@ -364,6 +365,7 @@ typedef struct LsSettings {
     X(keyboard, "keyboard") \
     X(stick_dead_zone_percent, "stick_dead_zone_percent") \
     X(stick_range, "stick_range") \
+    X(trigger_threshold, "trigger_threshold") \
     X(vibration, "vibration") \
     X(rumble_strength, "rumble_strength") \
     X(dualsense_hd_haptics, "dualsense_hd_haptics") \
