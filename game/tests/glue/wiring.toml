@@ -1,0 +1,4 @@
+[[rule]]
+file = "game/crates/glue/build.rs"
+has = ['"-ffp-contract=off"', '"-fno-strict-aliasing"', '.std("gnu11")', 'file("kernels/glue_kernels.c")']
+why = "The digest checks must compile the same leaf source with the same floating-point and aliasing flags as the game."
