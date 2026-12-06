@@ -84,6 +84,16 @@ between = ["static int commit_wait(void *p, SIZE_T size)", "/* A crash nothing h
 source = "host/mkw_glue.c"
 between = ["    AddVectoredExceptionHandler(1, commit_on_touch);", "    AddVectoredExceptionHandler(0, report_fatal);"]
 
+# The first-touch handler and just its two dependencies, with real Windows memory APIs.
+[hook_read_touch]
+source = "host/mkw_glue.c"
+parts = [{block = "static int commit_wait("}, {block = "static void commit_refused("}, {block = "static LONG CALLBACK commit_on_touch("}]
+
+[[hook_read_touch.mutant]]
+name = "first touch commits only one page"
+replace = [["VirtualAlloc(GP(guest & ~0xFFFFULL), 0x10000, MEM_COMMIT, PAGE_READWRITE)", "VirtualAlloc(GP(guest & ~0xFFFULL), 0x1000, MEM_COMMIT, PAGE_READWRITE)"]]
+output = 'state\(p \+ chunk - 1\) == MEM_COMMIT'
+
 # (batch 33-34: the render-target pool's size)
 [memory_rt_pool]
 source = "host/nn_applet.c"
