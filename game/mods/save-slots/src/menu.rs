@@ -503,6 +503,34 @@ pub fn on_list_begin(cx: &mut SiteCx<'_, '_>) -> i32 {
     cx.next()
 }
 
+/// The records of the manager's active array, in its order, as the entries read them, and each one's address; `None`
+/// when the manager is not there and ready or a record cannot be read.
+fn list_records(mgr: u64) -> Option<(Vec<ListRec>, Vec<u64>)> {
+    if mgr == 0 || mem::read::<u8>(mgr, l::MGR_STATE) != Some(l::MGR_READY) {
+        return None;
+    }
+    let mq = mem::read::<u8>(mgr, l::MGR_MQ_MODE).unwrap_or(0) != 0;
+    let arr = mgr + if mq { l::MGR_MQ } else { l::MGR_NORMAL };
+    let n = mem::read::<i32>(arr, 0).unwrap_or(0);
+    let ptrs = mem::read_ptr(arr, 8).unwrap_or(0);
+    if !(1..=128).contains(&n) || ptrs == 0 {
+        return None;
+    }
+    let mut recs = Vec::with_capacity(n as usize);
+    let mut at = Vec::with_capacity(n as usize);
+    for i in 0..n as u64 {
+        let r = mem::read_ptr(ptrs, 8 * i).unwrap_or(0);
+        mem::at(r, 0, l::REC_LIST_READ)?;
+        at.push(r);
+        recs.push(ListRec {
+            slot: mem::read::<i32>(r, l::REC_SLOT).unwrap_or(-1),
+            usable: mem::read::<u8>(r, l::REC_USABLE).unwrap_or(0) & 1 != 0,
+            autosave: mem::read::<u8>(r, l::REC_AUTOSAVE).unwrap_or(0),
+        });
+    }
+    Some((recs, at))
+}
+
 fn begin(g: &mut GuestCtx<'_>) {
     set(State::Idle); // (a Save left before its close: begun again)
     let new_file = crate::newsave::take_asked();
@@ -513,31 +541,7 @@ fn begin(g: &mut GuestCtx<'_>) {
         log::once("save menu: the caption node's graph is not Save.module as read: the game's confirm");
         return;
     }
-    let mgr = slots::caption_manager();
-    if mgr == 0 || mem::read::<u8>(mgr, l::MGR_STATE) != Some(l::MGR_READY) {
-        return;
-    }
-    let mq = mem::read::<u8>(mgr, l::MGR_MQ_MODE).unwrap_or(0) != 0;
-    let arr = mgr + if mq { l::MGR_MQ } else { l::MGR_NORMAL };
-    let n = mem::read::<i32>(arr, 0).unwrap_or(0);
-    let ptrs = mem::read_ptr(arr, 8).unwrap_or(0);
-    if !(1..=128).contains(&n) || ptrs == 0 {
-        return;
-    }
-    let mut recs = Vec::with_capacity(n as usize);
-    let mut at = Vec::with_capacity(n as usize);
-    for i in 0..n as u64 {
-        let r = mem::read_ptr(ptrs, 8 * i).unwrap_or(0);
-        if mem::at(r, 0, l::REC_LIST_READ).is_none() {
-            return;
-        }
-        at.push(r);
-        recs.push(ListRec {
-            slot: mem::read::<i32>(r, l::REC_SLOT).unwrap_or(-1),
-            usable: mem::read::<u8>(r, l::REC_USABLE).unwrap_or(0) & 1 != 0,
-            autosave: mem::read::<u8>(r, l::REC_AUTOSAVE).unwrap_or(0),
-        });
-    }
+    let Some((recs, at)) = list_records(slots::caption_manager()) else { return };
     let shown: Vec<String> = recs.iter().map(|r| format!("{}:{}:{}", r.slot, u8::from(r.usable), r.autosave)).collect();
     log::debug(format!("save menu: the records (slot:usable:autosave): {}", shown.join(" ")));
     let (list, new_slot) = entries(&recs);
@@ -1016,5 +1020,70 @@ mod tests {
         assert_eq!(load_length(0, 99), 6);
         assert_eq!(load_length(4, 6), 6, "the game's own list (6): as it is");
         assert_eq!(load_length(99, 99), 99);
+    }
+
+    /// #3509: the game makes each caption record's "CaptionData" heap (`+0x20`) out of one parent it sized for its own
+    /// 12 records, so with 50 a quest only the first 13 made (normal slots 0 to 12) get one; a save in a record without
+    /// one is drawn as a blank card that cannot be loaded. 50 normal records as the game leaves them at boot (record i
+    /// the slot i), the first 13 with a heap.
+    #[test]
+    fn a_new_save_never_goes_into_a_record_without_a_caption_heap() {
+        const MGR: u64 = 0x8500_0000;
+        const PTRS: u64 = MGR + 0x400;
+        const RECS: u64 = 0x8501_0000;
+        const HEAPS: u64 = 0x8504_0000;
+        const STRIDE: u64 = 0x600;
+        const CAPTION_HEAP: u64 = 0x20;
+        host_sys::fake::reset();
+        host_sys::fake::map(0x8500_0000, 0x5_0000);
+        // each record's save: none, a manual save or an autosave
+        let place = |save: &dyn Fn(u64) -> Option<u8>| {
+            for i in 0..50u64 {
+                let rec = RECS + STRIDE * i;
+                assert!(mem::write::<u64>(PTRS, 8 * i, rec) && mem::write::<u8>(rec, l::REC_STATE, l::REC_READY));
+                assert!(mem::write::<u32>(rec, l::REC_SLOT, i as u32));
+                assert!(mem::write::<u64>(rec, CAPTION_HEAP, if i < 13 { HEAPS + 0x100 * i } else { 0 }));
+                assert!(mem::write::<u8>(rec, l::REC_USABLE, if save(i).is_some() { 0xff } else { 0xfc }));
+                assert!(mem::write::<u8>(rec, l::REC_AUTOSAVE, save(i).unwrap_or(0)));
+            }
+        };
+        assert!(mem::write::<u8>(MGR, l::MGR_STATE, l::MGR_READY) && mem::write::<u8>(MGR, l::MGR_MQ_MODE, 0));
+        assert!(mem::write::<u32>(MGR, l::MGR_NORMAL, 50) && mem::write::<u32>(MGR, l::MGR_NORMAL + 4, 50));
+        assert!(mem::write::<u64>(MGR, l::MGR_NORMAL + 8, PTRS));
+
+        // the 13 records with a heap all hold a save, the 37 others none: no room for a new one
+        place(&|i| (i < 13).then_some(0));
+        let (recs, _) = list_records(MGR).expect("the records read");
+        let (list, new) = entries(&recs);
+        assert_eq!(list.len(), 13);
+        assert_eq!(
+            new, -1,
+            "Save as New picked slot {new}, whose record has no caption heap (+0x20 = 0): its card would be blank (#3509)"
+        );
+        assert_eq!(
+            slots::has_free(MGR),
+            Some(false),
+            "only records without a caption heap are unused: the list is full, no Save as New (#3509)"
+        );
+
+        // one record with a heap unused (the others autosaves): the new save goes there, as before
+        place(&|i| (i < 12).then_some(1));
+        let (recs, _) = list_records(MGR).expect("the records read");
+        assert_eq!(entries(&recs).1, 12, "the free slot whose record has a heap");
+        assert_eq!(slots::has_free(MGR), Some(true));
+
+        // a manual save in a record without a heap (made before): a blank card, not one to save over
+        place(&|i| match i {
+            0..=5 => Some(0),
+            20 => Some(0),
+            _ => None,
+        });
+        let (recs, _) = list_records(MGR).expect("the records read");
+        let slots: Vec<i32> = entries(&recs).0.iter().map(|e| e.1).collect();
+        assert_eq!(
+            slots,
+            [0, 1, 2, 3, 4, 5],
+            "the Save's list offers a save whose record has no caption heap: saved over, it stays a blank card (#3509)"
+        );
     }
 }

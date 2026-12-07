@@ -213,6 +213,42 @@ fn clock_now(g: &mut GuestCtx<'_>, frame: u64) -> Option<[u32; 6]> {
 
 // ---- the choosers' glue (engine callbacks: outcome sites)
 
+/// An autosave's choice: its slot (-1 none), the autosaves held and the limit kept, for the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Auto {
+    slot: i32,
+    autos: usize,
+    limit: i32,
+}
+
+/// The autosave's slot over the records of slots `0..n` of the manager's active array: each usable record's "later
+/// than the clock" asked of `later` (the game's `saves.dateLater` of its address; `None`, refused: no choice), then
+/// [`choose::choose_auto`] with `auto_limit` autosaves kept (the game's 6, 5 beside a manual save).
+fn auto_choice(
+    mgr: u64,
+    n: usize,
+    rq: AutoReq,
+    now: &Now,
+    auto_limit: i32,
+    many_manual: bool,
+    mut later: impl FnMut(u64) -> Option<bool>,
+) -> Option<Auto> {
+    let (mut recs, at) = read_records(mgr, n);
+    for (r, &a) in recs.iter_mut().zip(&at) {
+        // (the game asks of the newest alone; asking of each changes nothing)
+        if r.usable {
+            r.in_future = later(a)?;
+        }
+    }
+    let mut limit = auto_limit.max(1);
+    if !many_manual && choose::first_manual(&recs) != -1 {
+        limit -= 1; // (the game's 6, 5 beside a manual save)
+    }
+    let slot = choose::choose_auto(&recs, rq, now, usize::try_from(limit).unwrap_or(1), many_manual);
+    let autos = recs.iter().filter(|r| r.usable && r.autosave == 1).count();
+    Some(Auto { slot, autos, limit })
+}
+
 /// `save.chooseAuto` (Save_ChooseSlot's entry, can return; x0 the request): the autosave's slot over N, written where
 /// the game writes it (`req+0`, `req+4 = 3`), and the function returns. The game's own while the run's counts are the
 /// game's, or the manager is not ready, or a call is refused.
@@ -228,32 +264,22 @@ pub fn on_choose_auto(cx: &mut SiteCx<'_, '_>) -> i32 {
     }
     let n = config::slot_count() as usize;
     let many_manual = n as i32 > l::GAME_SLOTS;
-    let (mut recs, at) = read_records(mgr, n);
     let fr = frame(g);
     let Some(place) = place_now(g, fr) else { return 0 };
     let Some(date) = clock_now(g, fr) else { return 0 };
     let now = Now { date, place };
-    for (r, &a) in recs.iter_mut().zip(&at) {
-        // (the game asks of the newest alone; asking of each changes nothing)
-        if !r.usable {
-            continue;
-        }
-        let Ok(later) = call::at_sp(g, Location::saves_dateLater, fr, &[a]) else { return 0 };
-        r.in_future = later & 1 != 0;
-    }
     let rq = AutoReq {
         near_place: mem::read::<u8>(req, l::REQ_FLAGS).unwrap_or(0) >> 4 & 1 != 0,
         window: mem::read::<u32>(req, l::REQ_WINDOW).unwrap_or(0),
     };
-    let mut limit = config::auto_limit().max(1);
-    if !many_manual && choose::first_manual(&recs) != -1 {
-        limit -= 1; // (the game's 6, 5 beside a manual save)
-    }
-    let slot = choose::choose_auto(&recs, rq, &now, usize::try_from(limit).unwrap_or(1), many_manual);
+    let later = |a: u64| call::at_sp(g, Location::saves_dateLater, fr, &[a]).ok().map(|v| v & 1 != 0);
+    let Some(Auto { slot, autos, limit }) = auto_choice(mgr, n, rq, &now, config::auto_limit(), many_manual, later)
+    else {
+        return 0;
+    };
     if !(mem::write::<u32>(req, l::REQ_SLOT, slot as u32) && mem::write::<u8>(req, l::REQ_STATE, l::REQ_CHOSEN)) {
         return 0; // (the request cannot be written: the game's own choice)
     }
-    let autos = recs.iter().filter(|r| r.usable && r.autosave == 1).count();
     log::say(format!(
         "save slots: an autosave into slot_{slot:02} ({autos} autosaves of {limit} kept, {n} slots; same-place {}, window {} s)",
         u8::from(rq.near_place),
@@ -280,6 +306,11 @@ pub fn picked() -> i32 {
     }
 }
 
+/// The records the manual save's slot is chosen over: those of slots `0..n` of the manager's active array.
+fn manual_records(mgr: u64, n: usize) -> Vec<Rec> {
+    read_records(mgr, n).0
+}
+
 /// `save.chooseManual` (the manual save query's evaluate, can return; x0 the node): the slot written to the node's
 /// output (the pick, else the game's rule over N), with the game's notice of a changed value, and the function returns.
 pub fn on_choose_manual(cx: &mut SiteCx<'_, '_>) -> i32 {
@@ -299,11 +330,11 @@ pub fn on_choose_manual(cx: &mut SiteCx<'_, '_>) -> i32 {
     }
     let n = config::slot_count() as usize;
     let pick = picked();
-    let (recs, _) = read_records(mgr, n);
+    let recs = manual_records(mgr, n);
     let manual = recs.iter().any(|r| r.usable && r.autosave != 1);
     let autos = recs.iter().filter(|r| r.usable && r.autosave == 1).count();
     let mut place = String::new();
-    if pick < 0 && !manual && autos == n {
+    if pick < 0 && !manual && autos == recs.len() {
         // (asked when all n are autosaves)
         let fr = frame(g);
         let Some(p) = place_now(g, fr) else { return 0 };
@@ -328,6 +359,17 @@ pub fn on_choose_manual(cx: &mut SiteCx<'_, '_>) -> i32 {
 
 // ---- after a save, and the cards
 
+/// The record a save into `slot` refreshes, of the first `num` places of an array: the usable one that holds the slot,
+/// else the first unused one; `None` when there is neither.
+fn refresh_record(ptrs: u64, num: u64, slot: u32) -> Option<u64> {
+    let place = |i: u64| mem::read_ptr(ptrs, 8 * i).unwrap_or(0);
+    let usable = |r: u64| mem::read::<u8>(r, l::REC_USABLE).unwrap_or(0) & 1 != 0;
+    (0..num)
+        .map(place)
+        .find(|&r| r != 0 && usable(r) && mem::read::<u32>(r, l::REC_SLOT) == Some(slot))
+        .or_else(|| (0..num).map(place).find(|&r| r != 0 && !usable(r)))
+}
+
 /// `save.captionRefresh` (the refresh's entry, can return; x0 points at the slot just saved): the game looks for that
 /// slot's record among the first 6 places only, else the first unused one; past 6 it refreshed a null record. Done
 /// here over all N: the record found refreshed, the latest slot set, the arrays sorted again, and "a save exists".
@@ -342,12 +384,7 @@ pub fn on_caption_refresh(cx: &mut SiteCx<'_, '_>) -> i32 {
     let (Some(slot), true) = (mem::read::<u32>(at, 0), mgr != 0) else { return 0 };
     let Some((num, ptrs)) = active_array(mgr) else { return 0 };
     let num = u64::from(num).min(n as u64);
-    let place = |i: u64| mem::read_ptr(ptrs, 8 * i).unwrap_or(0);
-    let usable = |r: u64| mem::read::<u8>(r, l::REC_USABLE).unwrap_or(0) & 1 != 0;
-    let rec = (0..num)
-        .map(place)
-        .find(|&r| r != 0 && usable(r) && mem::read::<u32>(r, l::REC_SLOT) == Some(slot))
-        .or_else(|| (0..num).map(place).find(|&r| r != 0 && !usable(r)));
+    let rec = refresh_record(ptrs, num, slot);
     let Some(rec) = rec else {
         log::say(format!(
             "save slots: no caption record for slot_{slot:02} after its save ({num} places): its card is not refreshed"
@@ -386,6 +423,111 @@ pub fn on_card_fill(cx: &mut SiteCx<'_, '_>) -> i32 {
 mod tests {
     use super::*;
 
+    const MGR: u64 = 0x8600_0000;
+    const PTRS: u64 = MGR + 0x400;
+    const RECS: u64 = 0x8601_0000;
+    const STRIDE: u64 = 0x600;
+    /// A record's address (record i of the boot's order), and its caption heap's (the first 13 made have one, #3509).
+    const fn rec_at(i: u64) -> u64 {
+        RECS + STRIDE * i
+    }
+    const HEAP: u64 = 0x8604_0000;
+    const CAPTION_HEAP: u64 = 0x20;
+
+    /// One caption record laid out: its slot, a caption heap or none, and its save (none, a manual save 0 or an
+    /// autosave 1, saved in the year `age`: a larger one newer).
+    #[derive(Clone, Copy)]
+    struct Lay {
+        slot: u32,
+        heap: bool,
+        save: Option<u8>,
+        age: u32,
+    }
+
+    /// The game's record `i` at boot: slot i, a heap when i < 13, no save.
+    fn boot(i: u32) -> Lay {
+        Lay { slot: i, heap: i < 13, save: None, age: 0 }
+    }
+
+    /// A manager in its ready state, its normal array the records `lay` in that order (record `k` at [`rec_at`]`(k)`);
+    /// no Master Quest record.
+    fn manager(lay: &[Lay]) {
+        host_sys::fake::reset();
+        host_sys::fake::map(MGR, 0x5_0000);
+        assert!(mem::write::<u8>(MGR, l::MGR_STATE, l::MGR_READY) && mem::write::<u8>(MGR, l::MGR_MQ_MODE, 0));
+        assert!(mem::write::<u32>(MGR, l::MGR_NORMAL, lay.len() as u32));
+        assert!(mem::write::<u32>(MGR, l::MGR_NORMAL + 4, lay.len() as u32));
+        assert!(mem::write::<u64>(MGR, l::MGR_NORMAL + 8, PTRS) && mem::write::<u32>(MGR, l::MGR_MQ, 0));
+        for (k, r) in lay.iter().enumerate() {
+            let rec = rec_at(k as u64);
+            assert!(mem::write::<u64>(PTRS, 8 * k as u64, rec) && mem::write::<u8>(rec, l::REC_STATE, l::REC_READY));
+            assert!(mem::write::<u32>(rec, l::REC_SLOT, r.slot));
+            assert!(mem::write::<u64>(rec, CAPTION_HEAP, if r.heap { HEAP + 0x100 * k as u64 } else { 0 }));
+            assert!(mem::write::<u8>(rec, l::REC_USABLE, if r.save.is_some() { 0xff } else { 0xfc }));
+            assert!(mem::write::<u8>(rec, l::REC_AUTOSAVE, r.save.unwrap_or(0)));
+            assert!(mem::write::<u32>(rec, l::REC_DATE, r.age));
+        }
+    }
+
+    /// The autosave's slot over the manager as [`on_choose_auto`] reads it (50 slots, no date later than now).
+    fn auto_slot(auto_limit: i32) -> i32 {
+        let now = Now::default();
+        auto_choice(MGR, 50, AutoReq::default(), &now, auto_limit, true, |_| Some(false)).expect("chosen").slot
+    }
+
+    /// #3509: 10 manual saves and 3 autosaves in the 13 records with a caption heap (made before), 37 records without
+    /// one unused: the autosave takes an autosave's slot, not a record without a heap.
+    #[test]
+    fn an_autosave_never_goes_into_a_record_without_a_caption_heap() {
+        let lay: Vec<Lay> = (0..50)
+            .map(|i| match i {
+                0..10 => Lay { save: Some(0), age: 2000 + i, ..boot(i) },
+                10..13 => Lay { save: Some(1), age: 2000 + i, ..boot(i) },
+                _ => boot(i),
+            })
+            .collect();
+        manager(&lay);
+        let slot = auto_slot(6);
+        assert!(
+            (0..13).contains(&slot),
+            "the autosave went into slot {slot}, whose record has no caption heap: a blank card (#3509)"
+        );
+        assert_eq!(slot, 10, "the oldest autosave's, as with every slot held");
+    }
+
+    /// #3509: a manual save with no pick (the game's own confirm) goes over the first manual save in the array, the
+    /// newest: one made before in a record without a caption heap is passed over for one with a heap.
+    #[test]
+    fn a_manual_save_never_goes_into_a_record_without_a_caption_heap() {
+        let mut lay = vec![Lay { save: Some(0), age: 2030, ..boot(20) }];
+        lay.extend((0..13).map(|i| Lay { save: Some(if i < 7 { 0 } else { 1 }), age: 2000 + i, ..boot(i) }));
+        lay.extend((13..50).filter(|&i| i != 20).map(boot));
+        manager(&lay);
+        let slot = choose::choose_manual(&manual_records(MGR, 50), "", -1);
+        assert!(
+            (0..13).contains(&slot),
+            "the manual save went over slot {slot}, whose record has no caption heap: a blank card (#3509)"
+        );
+    }
+
+    /// #3509: after a save into a slot no record holds, the refresh takes an unused record with a caption heap before
+    /// one without, whatever their order in the array (here a record without a heap first).
+    #[test]
+    fn the_refresh_after_a_new_save_takes_a_record_with_a_caption_heap() {
+        let mut lay: Vec<Lay> = (0..12).map(|i| Lay { save: Some(0), age: 2000 + i, ..boot(i) }).collect();
+        lay.push(boot(13));
+        lay.push(boot(12));
+        lay.extend((14..50).map(boot));
+        manager(&lay);
+        assert_eq!(refresh_record(PTRS, 50, 3), Some(rec_at(3)), "a slot's own usable record");
+        let rec = refresh_record(PTRS, 50, 12).expect("a record");
+        assert_eq!(
+            rec,
+            rec_at(13),
+            "the save into slot 12 refreshed the record at {rec:#x}, which has no caption heap: a blank card (#3509)"
+        );
+    }
+
     #[test]
     fn a_place_string_is_cut_as_the_game_cuts_it() {
         host_sys::fake::reset();
@@ -404,5 +546,90 @@ mod tests {
         assert_eq!(picked(), 7, "asked twice for one save");
         set_picked(-3);
         assert_eq!(picked(), -1, "a negative pick is none");
+    }
+
+    /// A save written into the record of `slot` as the game leaves it at boot (record i, slot i): an autosave (1) or a
+    /// manual save (0), saved in the year `age`, its place under the place test or not (`protect`; the current place
+    /// is empty, so every such record is protected).
+    fn save_into(slot: i32, save: u8, age: u32, protect: bool) {
+        let rec = rec_at(slot as u64);
+        assert!(mem::write::<u8>(rec, l::REC_USABLE, 0xff) && mem::write::<u8>(rec, l::REC_AUTOSAVE, save));
+        assert!(mem::write::<u8>(rec, l::REC_FLAG_1435, u8::from(protect)) && mem::write::<u32>(rec, l::REC_DATE, age));
+    }
+
+    /// Whether the record of `slot` holds an autosave.
+    fn holds_autosave(slot: i32) -> bool {
+        let rec = rec_at(slot as u64);
+        mem::read::<u8>(rec, l::REC_USABLE).is_some_and(|u| u & 1 != 0)
+            && mem::read::<u8>(rec, l::REC_AUTOSAVE) == Some(1)
+    }
+
+    /// #3509: a fresh quest played on autosaves alone before its first manual save. However many autosaves are kept,
+    /// they leave one slot with a caption heap free, and the first manual save (the game's own confirm, no pick) goes
+    /// into it: never past the slots with a heap (a blank card), never over an autosave.
+    #[test]
+    fn autosaves_alone_leave_the_first_manual_save_a_slot_with_a_caption_heap() {
+        for protect in [false, true] {
+            for limit in [6, 12, 13, 40] {
+                manager(&(0..50).map(boot).collect::<Vec<_>>());
+                for step in 0..60u32 {
+                    let slot = auto_slot(limit);
+                    if slot < 0 {
+                        continue; // (every autosave protected at a full list: the game writes none either)
+                    }
+                    if !protect {
+                        assert!(
+                            (0..13).contains(&slot),
+                            "autosaves kept {limit}, step {step}: an autosave into slot {slot}, which has no caption \
+                             heap: a blank card (#3509)"
+                        );
+                    }
+                    save_into(slot, 1, 2000 + step, protect);
+                }
+                let slot = choose::choose_manual(&manual_records(MGR, 50), "", -1);
+                assert!(
+                    (0..13).contains(&slot),
+                    "autosaves kept {limit} (protected: {protect}): the first manual save into slot {slot}, which has \
+                     no caption heap: a blank card (#3509)"
+                );
+                assert!(
+                    !holds_autosave(slot),
+                    "autosaves kept {limit} (protected: {protect}): the first manual save over the autosave in slot \
+                     {slot}: the slot left for it was taken"
+                );
+            }
+        }
+    }
+
+    /// #3509: autosaves made before hold every slot with a caption heap (a run without the cap, or more autosaves
+    /// kept than those slots): an ordinary Save (no pick) never saves over one of them unasked. It goes where the game
+    /// sent it before, the first slot no save holds.
+    #[test]
+    fn an_ordinary_save_never_replaces_an_autosave_unasked() {
+        manager(&(0..50).map(boot).collect::<Vec<_>>());
+        for s in 0..13 {
+            save_into(s, 1, 2000 + s as u32, false);
+        }
+        let slot = choose::choose_manual(&manual_records(MGR, 50), "", -1);
+        assert!(!holds_autosave(slot), "the manual save went over the autosave in slot {slot} with no choice asked");
+        assert_eq!(slot, 13, "where the game sent it before: the first slot no save holds");
+    }
+
+    /// #3509: the cap on the slots with a caption heap never keeps an autosave the game would write. Eight manual
+    /// saves and five autosaves hold the 13 slots with a heap, six autosaves kept and all five protected by the place
+    /// rule: below their limit, the game writes the autosave into the first free slot (13, past the heaps, blank, as
+    /// before). Six of them at the limit: the game's own rules refuse it, and none is written.
+    #[test]
+    fn an_autosave_below_its_limit_is_written_where_the_game_writes_it() {
+        manager(&(0..50).map(boot).collect::<Vec<_>>());
+        for s in 0..13 {
+            save_into(s, u8::from(s >= 8), 2000 + s as u32, s >= 8);
+        }
+        assert_eq!(auto_slot(6), 13, "five protected autosaves of six kept: the game writes this one, so must we");
+        manager(&(0..50).map(boot).collect::<Vec<_>>());
+        for s in 0..13 {
+            save_into(s, u8::from(s >= 7), 2000 + s as u32, s >= 7);
+        }
+        assert_eq!(auto_slot(6), -1, "six protected autosaves of six kept: the game writes none, nor do we");
     }
 }
