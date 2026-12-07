@@ -103,6 +103,25 @@ ts = "component(actor: string, name: string): Promise<Value | null>"
 
 
 [[function]]
+name = "param"
+since = "0.1"
+permission = "content.read"
+contexts = ["mod"]
+doc = """One of the game's parameter files whole, as a value: a BYML or BGYML file of the RomFS by its path, as the \
+layers serve it after the mods' changes (`Banc/BancBasedResource/MapParam/KokiriForest_Child.bgyml.zs`, \
+`UI/Map/MapCaptureInfo.bgyml`), its dictionaries as objects and arrays as arrays, as `row` gives values. For what the \
+game keeps in a file of its own rather than a table, an actor's pack or a map's placements: a map screen's markers and \
+the projection its pictures were made with, read from the player's own game at run time. Null when the game has no \
+file there. A `.zs` file is decompressed with the game's dictionaries. A file over 256 KiB as JSON is LimitError; one \
+that cannot be read or is no BYML is HostError."""
+params = [
+  { name = "path", type = "string", doc = "The file's path in the RomFS, its extension `.byml`, `.bgyml`, `.byml.zs` or `.bgyml.zs`: parts of letters, digits, `.`, `_` and `-` split by `/`, at most 256 bytes." },
+]
+returns = { type = "value", async = true, doc = "The file's values, or null." }
+throws = ["LimitError"]
+ts = "param(path: string): Promise<Value | null>"
+
+[[function]]
 name = "placements"
 since = "0.1"
 permission = "content.read"

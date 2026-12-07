@@ -487,6 +487,11 @@ impl ContentReadApi for Services {
         self.read_enqueue(ReadJob::Component { actor, name: name.to_owned() }, promise, resolve::content_read_component)
     }
 
+    fn param(&self, _cx: &mut CallCx<'_>, path: &str, promise: Promise) -> ApiResult<()> {
+        param_path_ok(path).map_err(ApiError::argument)?;
+        self.read_enqueue(ReadJob::Param { path: path.to_owned() }, promise, resolve::content_read_param)
+    }
+
     fn placements(
         &self,
         _cx: &mut CallCx<'_>,
@@ -513,6 +518,30 @@ impl ContentReadApi for Services {
         };
         self.read_enqueue(job, promise, resolve::content_read_placements)
     }
+}
+
+/// The extensions of a parameter file `content.read.param` reads.
+const PARAM_EXTENSIONS: [&str; 4] = [".byml", ".bgyml", ".byml.zs", ".bgyml.zs"];
+
+/// Whether `path` names a parameter file `content.read.param` reads: 1 to 256 bytes, parts of letters, digits, `.`,
+/// `_` and `-` split by `/`, none empty, `.` or `..`, ending in one of [`PARAM_EXTENSIONS`]; `Err` says why not.
+fn param_path_ok(path: &str) -> Result<(), String> {
+    let shown: String = path.chars().take(80).collect();
+    if path.is_empty() || path.len() > 256 {
+        return Err("a parameter file is a RomFS path of 1 to 256 bytes".into());
+    }
+    for part in path.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return Err(format!("\"{shown}\": a RomFS path has no empty, \".\" or \"..\" part, and no leading '/'"));
+        }
+        if !part.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)) {
+            return Err(format!("\"{shown}\": a RomFS path is made of letters, digits, '.', '_', '-' and '/'"));
+        }
+    }
+    if !PARAM_EXTENSIONS.iter().any(|e| path.ends_with(e)) {
+        return Err(format!("\"{shown}\": a parameter file ends .byml, .bgyml, .byml.zs or .bgyml.zs"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -571,6 +600,33 @@ mod tests {
         );
         go.join().unwrap();
         assert!(services.content_reads_settle(Duration::ZERO), "nothing waits after it");
+    }
+
+    #[test]
+    fn a_param_is_a_byml_file_of_the_romfs() {
+        for ok in [
+            "Banc/BancBasedResource/MapParam/KokiriForest_Child.bgyml.zs",
+            "UI/Map/MapCaptureInfo.bgyml",
+            "RSDB/x.byml",
+            "a.byml.zs",
+        ] {
+            assert_eq!(param_path_ok(ok), Ok(()), "{ok}");
+        }
+        for bad in [
+            "",
+            "/UI/a.bgyml",
+            "UI//a.bgyml",
+            "UI/../a.bgyml",
+            "UI/./a.bgyml",
+            "UI/a b.bgyml",
+            "UI/a.bntx.zs",
+            "Pack/Actor/X.pack.zs",
+            "UI/a.bgyml/",
+            "UI/a:b.bgyml",
+        ] {
+            assert!(param_path_ok(bad).is_err(), "{bad:?}");
+        }
+        assert!(param_path_ok(&format!("{}.byml", "a".repeat(256))).is_err(), "too long");
     }
 
     #[test]

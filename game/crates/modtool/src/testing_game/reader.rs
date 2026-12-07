@@ -233,6 +233,8 @@ impl ContentReader for FakeReader {
                     serde_json::to_string(&matched).expect("fixture placements serialize")
                 }))
             }
+            // (the fake game has no parameter files: a test gives its mod's reads a reader of its own)
+            ReadJob::Param { .. } => Ok(None),
         }
     }
 }

@@ -643,6 +643,11 @@ pub enum ReadJob {
         /// The component's reference (`Life`).
         name: String,
     },
+    /// One of the game's parameter files whole (`content.read.param`).
+    Param {
+        /// Its RomFS path, checked (`.byml`, `.bgyml`, either `.zs`).
+        path: String,
+    },
     /// A map's placements, filtered.
     Placements {
         /// The map.

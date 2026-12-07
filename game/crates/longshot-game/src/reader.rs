@@ -305,6 +305,32 @@ impl RomfsReader {
         .flatten()
     }
 
+    /// One of the game's parameter files whole as JSON (`content.read.param`): the file the layers serve, a `.zs` one
+    /// decompressed (its frame's own dictionary, else the game's named ones its files use: `zs.zsdic`, then the map
+    /// files' `bcett.byml.zsdic`). `None`: no file there.
+    fn param(rel: &str) -> Result<Option<String>, Failure> {
+        let host = |m: String| (ErrorClass::Host, m);
+        if !served_exists(rel) {
+            return Ok(None);
+        }
+        let data = if let Some(path) = content::layers::LAYERS.file(rel) {
+            if rel.ends_with(".zs") { crate::host::zs_read_file(&path, FILE_MAX) } else { std::fs::read(&path).ok() }
+        } else if rel.ends_with(".zs") {
+            [None, Some("zs.zsdic"), Some("bcett.byml.zsdic")]
+                .into_iter()
+                .find_map(|named| host_sys::romfs::read_zs_named(rel, FILE_MAX, named))
+        } else {
+            host_sys::romfs::read(rel, FILE_MAX)
+        };
+        let data = data.ok_or_else(|| host(format!("{rel}: it cannot be read or decompressed")))?;
+        content::read::doc_json(&data).map(Some).map_err(|e| match e {
+            content::read::ReadError::DocTooLarge { .. } => {
+                (ErrorClass::Limit, format!("{rel}: its values are over 256 KiB as JSON"))
+            }
+            other => host(format!("{rel}: {other}")),
+        })
+    }
+
     fn placements(map: &str, param: Option<&str>, actor: Option<&str>, whole: bool) -> Result<Option<String>, Failure> {
         let host = |m: String| (ErrorClass::Host, m);
         let folders = banc_folders().map_err(|why| host(format!("map {map}: {why}")))?;
@@ -443,6 +469,7 @@ impl ContentReader for RomfsReader {
                 Ok(json_text(self.map_name(&archive, map, *tags)))
             }
             ReadJob::Component { actor, name } => Ok(self.component(actor, name)),
+            ReadJob::Param { path } => Self::param(path),
             ReadJob::Placements { map, param, actor, whole } => {
                 Self::placements(map, param.as_deref(), actor.as_deref(), *whole)
             }
