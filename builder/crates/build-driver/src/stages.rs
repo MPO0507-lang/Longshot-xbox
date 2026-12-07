@@ -674,6 +674,16 @@ mod tests {
         String::from_utf8(out).unwrap()
     }
 
+    /// The function of `src` that `head` begins, read as code (code_of), its spaces out (a call wrapped over lines, as
+    /// rustfmt does, without the comma before its `)`), to its body's closing brace.
+    fn fn_code(src: &str, head: &str) -> String {
+        let at = src.find(head).unwrap_or_else(|| panic!("no {head}"));
+        let f: String = code_of(&src[at..]).split_whitespace().collect();
+        let f = f.replace(",)", ")");
+        let open = f.find('{').expect("a body");
+        f[..block_end(&f, open)].to_string()
+    }
+
     /// In `code`, the index just past the `}` that closes the `{` at `open`, braces in strings skipped.
     fn block_end(code: &str, open: usize) -> usize {
         let (b, mut depth, mut i, mut in_str) = (code.as_bytes(), 0i32, open, false);
@@ -725,9 +735,7 @@ mod tests {
         // (build.rs build, read as code, its comments, strings' text and spaces out: the check a statement of the function
         // itself, right after check_places, before the work folder is made, locked or written)
         let src = include_str!("build.rs");
-        let f = &src[src.find("pub fn build(").expect("build in build.rs")..];
-        let f: String = code_of(&f[..f.find("\n}\n").expect("build's end") + 2]).split_whitespace().collect();
-        let f = f.replace(",)", ")");
+        let f = fn_code(src, "pub fn build(");
         let open = f.find('{').unwrap();
         let check = statement_of(&f, open, "stages::check_tree_module_abi(&p.root)?;");
         let places = "folder::check_places(&p.out,&p.work.dir,&apart,&o.game)?;";
@@ -778,6 +786,12 @@ mod tests {
             ("#define A64_MODULE_ABI 3 /* (the marks'\n   summary) */\n", Some(3)),
             ("#define A64_MODULE_ABI \\\n3\n", Some(3)),
             ("static const char* s = \"/*\";\n#define A64_MODULE_ABI 3\n", Some(3)),
+            ("#define A64_MODULE_ABI 3\n// (a note) \\\\\r\n\n#define A64_MODULE_ABI 2\n", None),
+            ("// (a note) \\\\\r\n\n#define A64_MODULE_ABI 2\n", Some(2)),
+            ("%:define A64_MODULE_ABI 2\n", Some(2)),
+            ("#if 0\n#define A64_MODULE_ABI 3\n#endif\n%:define A64_MODULE_ABI 2\n", None),
+            ("#define A64_MODULE_ABI\n#define A64_MODULE_ABI 3\n", None),
+            ("#define A64_MODULE_ABI(x) 2\n#define A64_MODULE_ABI 3\n", None),
             ("#define\x0bA64_MODULE_ABI\x0c3\r\n", Some(3)),
             ("#define A64_MODULE_ABI 3 /* (a) */ /* (b) */ // (the summary)\n", Some(3)),
         ] {
@@ -804,13 +818,14 @@ mod tests {
         // compile; commented out, past the block (which would refuse a renderer alone an older lift it never reads), or
         // either under a condition of its own, fails)
         let src = include_str!("build.rs");
-        let f = &src[src.find("pub fn compile_only(").expect("compile_only in build.rs")..];
-        let f: String = code_of(&f[..f.find("\n}\n").expect("compile_only's end") + 2]).split_whitespace().collect();
-        let f = f.replace(",)", ")"); // (a call wrapped over lines, as rustfmt does, ends its arguments with a comma)
+        let f = fn_code(src, "pub fn compile_only(");
         let at = |s: &str| f.find(s).unwrap_or_else(|| panic!("compile_only no longer has {s}: {f}"));
         let gate_head = "ifmatches!(c.mode,build_compile::Mode::Game|build_compile::Mode::GameOnly){";
-        // (the game's block a statement of compile_only itself: not under a condition of its own, a mode given say)
+        // (the game's block a statement of compile_only itself: not under a condition of its own, a mode given say; the
+        // mode it reads set once, before it, from the one asked, the game's by default)
         let gate = statement_of(&f, f.find('{').unwrap(), gate_head);
+        let mode = statement_of(&f, f.find('{').unwrap(), "c.mode=mode.unwrap_or(build_compile::Mode::Game);");
+        assert!(mode < gate && f.matches("c.mode=").count() == 1, "the mode not set once before the game's block: {f}");
         let gate_end = block_end(&f, gate + gate_head.len() - 1);
         let check = statement_of(&f, gate + gate_head.len() - 1, "stages::check_module_abi(&p.work.gen_dir,&p.root)?;");
         let compile = at("st.compile.compile(&c,r)");
