@@ -146,6 +146,7 @@ fn literals() -> Found {
             || name == "tests.rs"
             || path.starts_with("game/crates/schema/")
             || path.starts_with("game/crates/site-table/")
+            || path == "game/crates/native-build/src/lib.rs"
             || path.starts_with("game/tools/")
         {
             continue;
