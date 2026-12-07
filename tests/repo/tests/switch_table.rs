@@ -139,14 +139,15 @@ fn literals() -> Found {
         }
     }
     // (the game's Rust: a whole literal in code, not in a comment and not in a test module; the schema crate, the site
-    // tables' reader and build scripts hold names as data, not reads)
+    // tables' reader and build scripts hold names as data, not reads. Native-build is for the native areas' build
+    // scripts, so its environment reads configure the build.)
     for path in walk("game", &[".rs"], &SKIP_DIRS) {
         let name = path.rsplit('/').next().unwrap();
         if name == "build.rs"
             || name == "tests.rs"
             || path.starts_with("game/crates/schema/")
             || path.starts_with("game/crates/site-table/")
-            || path == "game/crates/native-build/src/lib.rs"
+            || path.starts_with("game/crates/native-build/")
             || path.starts_with("game/tools/")
         {
             continue;
