@@ -44,6 +44,8 @@ type FakeRegsFn = Rc<dyn Fn(u64, &crate::call::Registers) -> crate::call::Return
 
 #[derive(Default)]
 struct Host {
+    /// The float arguments of the last call made with any (`game_call_more`'s), for a test to read.
+    floats: Vec<f32>,
     /// Guest memory: each mapped range (never moved once made, so pointers into it stay valid until the next reset).
     regions: Vec<Region>,
     marks: Vec<(u64, u64)>,
@@ -242,6 +244,18 @@ pub(crate) fn call_regs(addr: u64, sp: u64, regs: &crate::call::Registers) -> Op
 
 pub(crate) fn has_function(addr: u64) -> bool {
     with(|h| h.functions.contains_key(&addr) || h.regs_functions.contains_key(&addr))
+}
+
+/// The float arguments the last call given any had (s0 up): empty when none was.
+#[must_use]
+pub fn last_floats() -> Vec<f32> {
+    with(|h| h.floats.clone())
+}
+
+pub(crate) fn set_floats(floats: &[f32]) {
+    if !floats.is_empty() {
+        with(|h| h.floats = floats.to_vec());
+    }
 }
 
 pub(crate) fn call(_ctx: *mut Ctx, addr: u64, args: &[u64]) -> Option<CallResult> {
