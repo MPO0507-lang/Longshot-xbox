@@ -44,6 +44,78 @@ pub const BOX_TRANSFORM_BYTES: u64 = 0x4c;
 /// The minimum and maximum corners.
 pub const BOX_BYTES: usize = 32;
 
+/// The routine that files the world's bodies for the frame: its item walk and its pair loop (kit `loops`).
+pub mod loops {
+    /// The routine's entry.
+    pub const FILE_BODIES: u64 = 0x806b_0e80;
+    /// The routine's code (1,746 instructions in the lift's function table). The pair loop calls nothing; the whole
+    /// routine is the piece's code, so a patch anywhere in it (its set-up of the loop's registers included) leaves the
+    /// loop translated.
+    pub const FILE_BODIES_CODE: u64 = 1746 * 4;
+
+    // The registers at the pair loop's two heads.
+    /// The world.
+    pub const OWNER: usize = 19;
+    /// The frame record: the current layer is kept below it.
+    pub const FRAME_POINTER: usize = 29;
+    /// The element list's cell of the element visited next.
+    pub const CELL: usize = 8;
+    /// The bytes of the cells left, this one included (8 a cell).
+    pub const CELL_BYTES: usize = 9;
+    /// The layer (selects the lane block while the current layer is below 4).
+    pub const LAYER: usize = 7;
+    /// The first value of a pair node's first double word.
+    pub const PAIR_SEED: usize = 28;
+    /// The one-count loop's lane count (signed: negative visits no lane).
+    pub const LANE_COUNT: usize = 18;
+    /// The other loop's first lane mask; lane `j`'s is the register after it by `j` (bit 0 clear: visited).
+    pub const LANE_MASKS: usize = 10;
+    /// Lanes in a lane block.
+    pub const LANES: usize = 8;
+    /// The current layer's double word, below the frame record.
+    pub const CURRENT_LAYER_BELOW_FRAME: u64 = 0x30;
+    /// A cell of the element list.
+    pub const CELL_STRIDE: u64 = 8;
+
+    // What the pair loop writes, for check mode's list of regions: the world's pool and its pair list.
+    /// The world's pool cell: the address of a double word holding the pool's address.
+    pub const POOL_CELL: u64 = 0x80;
+    /// The pool's pair count (signed word); its capacity is the word after it.
+    pub const PAIR_COUNT: u64 = 0x30;
+    /// The pool's pair slot array's address.
+    pub const PAIR_SLOTS: u64 = 0x38;
+    /// The pool's first free pair node.
+    pub const PAIR_FREE: u64 = 0x40;
+    /// A pair node, and a pair slot.
+    pub const PAIR_NODE: u64 = 8;
+
+    // The registers at the item walk's head (the walk is unwired: no site row).
+    /// The entry visited next.
+    pub const ENTRY: usize = 16;
+    /// The entries left, this one included.
+    pub const COUNT: usize = 15;
+    /// The first list header.
+    pub const SLOTS: usize = 10;
+    /// The bytes between list headers.
+    pub const SLOT_STRIDE: usize = 26;
+    /// The paired object's cell is this register plus 8 times [`OTHER_INDEX`].
+    pub const OTHER_BASE: usize = 11;
+    /// See [`OTHER_BASE`].
+    pub const OTHER_INDEX: usize = 8;
+    /// The id put second in the second pair.
+    pub const SELF_ID: usize = 20;
+    /// The id an idle record receives.
+    pub const IDLE_ID: usize = 21;
+    /// The style used for a record's style byte 0xff.
+    pub const STYLE_DEFAULT: usize = 27;
+    /// An item's code.
+    pub const ITEM_CODE: usize = 25;
+    /// The first value of an item's third double word.
+    pub const ITEM_SEED: usize = 23;
+    /// Bit 0 clear: each active record files the second pair too.
+    pub const SECOND_PAIR: usize = 14;
+}
+
 pub mod damping {
     // Live registers at the site reached after the two power calls.
     pub const VELOCITY: usize = 19;

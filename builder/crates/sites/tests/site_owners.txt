@@ -98,6 +98,9 @@ cloth.skin	core
 cloth.skinEnd	core
 cloth.bones	core
 cloth.bonesEnd	core
+glue.pairs	core
+glue.pairsOther	core
+glue.pairsEnd	core
 occ.raster	core
 occ.rasterEnd	core
 physics.vertexBox	core

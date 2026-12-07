@@ -20,10 +20,12 @@ pub(crate) enum Decline {
     Narrow,
     UnitValue,
     Patched,
+    LoopCount,
+    LoopAlias,
 }
 
 impl Decline {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 12] = [
         Self::FloatControl,
         Self::Range,
         Self::Image,
@@ -34,6 +36,8 @@ impl Decline {
         Self::Narrow,
         Self::UnitValue,
         Self::Patched,
+        Self::LoopCount,
+        Self::LoopAlias,
     ];
 
     fn why(self) -> Why {
@@ -48,6 +52,8 @@ impl Decline {
             Self::Narrow => "flush-to-zero rounding boundary",
             Self::UnitValue => "damping unit value differs from one",
             Self::Patched => "patched or unknown code",
+            Self::LoopCount => "a loop's count 0 or above 2^31",
+            Self::LoopAlias => "a store over bytes the next iteration reads",
         };
         let cls = if matches!(self, Self::Kernel | Self::Narrow) { Class::Kernel } else { Class::Call };
         Why { what, cls }
@@ -64,7 +70,9 @@ const PREDICTED: usize = AFTER_REASONS + 1;
 const LOOP_COMPARED: usize = AFTER_REASONS + 2;
 const LOOP_MISMATCH: usize = AFTER_REASONS + 3;
 const COVERED: usize = AFTER_REASONS + 4;
-const COUNTS: usize = AFTER_REASONS + 5;
+/// A loop's part answers: the first elements done, the rest left to the translated loop.
+const PARTS: usize = AFTER_REASONS + 5;
+const COUNTS: usize = AFTER_REASONS + 6;
 type Counts = [[i64; COUNTS]; Piece::COUNT];
 static TOTALS: Totals<{ Piece::COUNT }, COUNTS> = Totals::new();
 
@@ -152,6 +160,51 @@ pub(crate) fn damping_frame_mismatch() {
     TOTALS.add(Piece::Damping as usize, LOOP_MISMATCH, 1);
 }
 
+/// A loop answered in part.
+pub(crate) fn part(piece: Piece) {
+    if LOCAL.with(|local| local.count(piece, PARTS)) {
+        flush();
+    }
+}
+
+/// A loop's answer predicted in check mode, to be compared where the translated loop gets to.
+pub(crate) fn predicted(piece: Piece) {
+    LOCAL.with(|local| local.add(piece, PREDICTED, 1));
+}
+
+/// A check-mode arrival at a loop's head while the translated loop runs a prediction's elements.
+pub(crate) fn covered(piece: Piece) {
+    LOCAL.with(|local| local.add(piece, COVERED, 1));
+}
+
+/// A loop's prediction compared; a mismatch goes into the totals at once.
+pub(crate) fn compared(piece: Piece, mismatch: bool) {
+    LOCAL.with(|local| local.add(piece, LOOP_COMPARED, 1));
+    if mismatch {
+        TOTALS.add(piece as usize, LOOP_MISMATCH, 1);
+    }
+}
+
+/// A loop's check counts: calls answered, part answers, covered arrivals, compared, not compared, mismatches.
+#[cfg(test)]
+pub(crate) fn loop_counts(piece: Piece) -> [i64; 6] {
+    let row = snapshot()[piece as usize];
+    [
+        row[..FIRST_REASON].iter().sum(),
+        row[PARTS],
+        row[COVERED],
+        row[LOOP_COMPARED],
+        row[PREDICTED] - row[LOOP_COMPARED],
+        row[LOOP_MISMATCH],
+    ]
+}
+
+/// A piece's calls declined for `why`.
+#[cfg(test)]
+pub(crate) fn declined(piece: Piece, why: Decline) -> i64 {
+    snapshot()[piece as usize][FIRST_REASON + why as usize]
+}
+
 #[cfg(test)]
 pub(crate) fn damping_check_counts() -> [i64; 5] {
     let row = snapshot()[Piece::Damping as usize];
@@ -176,11 +229,22 @@ fn log(counts: &Counts, groups: &[&Group]) {
         let mut part = format!(
             " {}: calls {}, answered {}, declined {}",
             piece.name(),
-            answered + declined + row[COVERED],
+            answered + declined + row[COVERED] + row[PARTS],
             answered,
             declined
         );
-        if matches!(piece, Piece::Damping) {
+        if matches!(piece, Piece::Pairs | Piece::Items) {
+            part.push_str(&format!(", part {}", row[PARTS]));
+            if mode == "check" {
+                part.push_str(&format!(
+                    ", covered {}, compared {}, not compared {}, mismatches {}",
+                    row[COVERED],
+                    row[LOOP_COMPARED],
+                    (row[PREDICTED] - row[LOOP_COMPARED]).max(0),
+                    row[LOOP_MISMATCH]
+                ));
+            }
+        } else if matches!(piece, Piece::Damping) {
             part.push_str(&format!(", particles answered {}", row[PARTICLES]));
             if mode == "check" {
                 part.push_str(&format!(

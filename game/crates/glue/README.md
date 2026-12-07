@@ -3,7 +3,7 @@
 The [reference](../../../docs/dev/reference/native-glue/README.md) describes the behavioral kits and the
 provenance of the kernels. The engine would install each piece from `GROUPS` in `src/lib.rs`.
 
-**No piece is wired since `main`'s #2235** (`LONGSHOT_FP_NATIVE`, `main` @ `fe0f4577d`): its lifted float code lost
+**No geometry piece is wired since `main`'s #2235** (`LONGSHOT_FP_NATIVE`, `main` @ `fe0f4577d`): its lifted float code lost
 the per-operation NaN checks and got faster than each geometry kernel. Measured on an offline bench (`main`'s own
 object of the routine against this branch's kernel, 2,000 kit cases, 51 interleaved rounds, medians), in ns a call,
 the kernel alone against `main` @ `fe0f4577d`'s lift:
@@ -17,8 +17,7 @@ the kernel alone against `main` @ `fe0f4577d`'s lift:
 
 The two quaternion entries' kernel alone is faster than the lift, but a hook must run it inside
 `native_hook::fp::at_default` (below, about 7 ns a call on the bench PC), and with that it is slower. Their site rows
-are removed, so the lifted routines pay no site flag check; `callbacks()` installs nothing and the shutdown summary is
-not written, whatever `HOS_NATIVE_GLUE` says. Damping is off while a stack-residue reader through guessed callers
+are removed, so the lifted routines pay no site flag check; the geometry routines run lifted in every mode. Damping is off while a stack-residue reader through guessed callers
 remains unresolved; its site rows are removed too. The kernels, the hooks and their tests stay: the tests drive each
 hook through the handler its mode would install.
 
@@ -64,6 +63,46 @@ on) found no byte the box transform or the primary quaternion entry reads that i
 call (none either for the unwired quaternion copy and point transform). So those hooks read only bytes their routine
 reads. Check mode's copies of a destination go through the guarded `host_sys::mem::copy_out`, which fails instead of
 faulting. Damping is off and its reads were not audited; a wiring trial audits them first.
+
+## The pair loop
+
+`f_806b0e80` files the world's bodies for the frame; its two loops hold most of its work ([kit](../../../docs/dev/reference/native-glue/loops/SPEC.md)).
+The pair loop is wired at both of its heads (`glue.pairs`, the lanes from a lane count; `glue.pairsOther`, from eight
+lane masks), `src/loops.rs`. Each head is the target of its loop's back edge, so the hook runs on every arrival and the
+kernel answers for the rest of the loop: done (the routine goes on after the loop, answer 1), part (the loop's element
+cell and byte count set to the element the kernel stopped before, answer 0) or declined (answer 0). In the game every
+call is answered whole; a part or a decline comes only before an element where the routine itself faults.
+
+- The kernel reads guest memory in place, through the guest window, and hands its stores back as lists of runs. A list
+  is checked whole before any of it is stored (inside the window, outside the game's loaded image); a list that fails
+  stores nothing, and what the call's earlier lists stored is put back from the old bytes kept as each run is stored, so
+  the call is declined with guest memory as it was. Every page stored on is marked for the write watch.
+- After the loop the routine reads only x19 to x29 and SP, which the loop leaves as they are: a done answer writes no
+  register. No flag is handed back: the head and the way out set the flags before they read any. The loop does no
+  float arithmetic; FPSR is left as given.
+- The routine holds its world's mutex around the loop (taken before the set-up, released at the way out); the hooks
+  neither take nor release it.
+- **Check mode.** The kernel reads back what it stored earlier in the same call (the pool's count and free list), so it
+  cannot run into copies of guest memory: at the head it runs on guest memory, under the routine's mutex as the
+  translated loop does, and everything it stored is put back from the kept old bytes before the callback returns 0.
+  The regions the loop can write on the call are listed from its inputs before the kernel runs (the pool's pair count
+  and free-list head, the slots from the count up, and the free list's first nodes, as many as the call can file
+  pairs), never from what the kernel stored; their bytes after the kernel are the prediction, and a kernel store outside
+  them is a mismatch of its own. `glue.pairsEnd`, before the instruction after the loop and installed only in check
+  mode, reads the regions again and compares them, x19 to x29, SP, v8 to v15 and FPSR with the head's, and logs every
+  difference. A part answer is compared at the head when the translated loop arrives at its element. A prediction that
+  never reaches its way out is counted "not compared".
+- **Patched code** runs translated: the piece's code is the whole routine (`layout.rs`), so an ExeFS patch that writes
+  any of it leaves the loop translated, counted "patched or unknown code". A patch that touches a signature, a guard or
+  a site point is refused by the builder.
+- Counts: `pairs: calls, answered, declined, part` (check mode adds covered arrivals, compared, not compared and
+  mismatches), and the declines by reason at shutdown.
+
+Offline (2026-12-07), the kernel's pair loop measured about 2,985 ns a pass against main's lift at about 3,120 ns on the
+kit's bench (both heads); the hook's own cost is not in those numbers.
+
+**The item walk** (`glue.items` in `GROUPS`, `loops::items`): slower (535 against 510 ns a pass), left unwired. Its
+kernel and its adapter stay buildable and tested here; it has no site row and no callback is installed.
 
 ## Hook timing (before #2235)
 

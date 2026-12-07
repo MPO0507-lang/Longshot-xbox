@@ -17,7 +17,7 @@ const IDENTITY: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1
 
 /// A test's hold on the shared state. libtest runs each test on a thread of its own, and a thread's table goes into the
 /// totals when the thread ends, after the test has let go: so the table is emptied first, before the lock goes.
-struct Test {
+pub(crate) struct Test {
     _lock: MutexGuard<'static, ()>,
 }
 
@@ -27,7 +27,7 @@ impl Drop for Test {
     }
 }
 
-fn setup(value: &str) -> Test {
+pub(crate) fn setup(value: &str) -> Test {
     static TEST: Mutex<()> = Mutex::new(());
     let lock = TEST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     fake::reset();
@@ -35,6 +35,8 @@ fn setup(value: &str) -> Test {
     MODE.store(UNREAD, std::sync::atomic::Ordering::Relaxed);
     stats::reset();
     crate::damping::reset_report();
+    crate::loops::reset_pending();
+    crate::loops::set_test_window(None);
     // (a build whose patches write none of the leaves' code: each test that wants another sets it)
     host_sys::info::set_exefs_writes(Some(vec![]));
     forget_code();
@@ -42,7 +44,9 @@ fn setup(value: &str) -> Test {
 }
 
 fn forget_code() {
-    for code in [&leaves::BOX_CODE, &leaves::MATRIX_CODE, &leaves::MATRIX_COPY_CODE, &leaves::POINT_CODE] {
+    for code in
+        [&leaves::BOX_CODE, &leaves::MATRIX_CODE, &leaves::MATRIX_COPY_CODE, &leaves::POINT_CODE, &crate::loops::CODE]
+    {
         code.forget();
     }
 }
@@ -70,7 +74,10 @@ fn entry(site: &str) -> &'static crate::Entry {
 
 // No piece is wired (since main's #2235): each test drives a leaf through the handler its mode would install. They use
 // the context without inspecting the site ID.
-fn run(site: &str, context: &mut Ctx) -> i32 {
+pub(crate) fn run(site: &str, context: &mut Ctx) -> i32 {
+    if let Some((_, callback)) = callbacks().into_iter().find(|&(name, _)| name == site) {
+        return callback.run_for_test(SiteId::by_name(site).expect("site"), context);
+    }
     let entry = entry(site);
     assert!(!entry.wired);
     entry.handler(crate::mode(), false).run_for_test(offline_site(), context)
@@ -342,28 +349,17 @@ fn ab_off_runs_the_lift() {
 }
 
 #[test]
-fn no_glue_entry_is_installed() {
-    // Since main's #2235 its lift is faster than every geometry kernel, and damping is held: no site, no callback, and
-    // no report at the end, whatever the switch says.
-    for site in [
-        "glue.boxTransform",
-        "glue.matrixQuat",
-        "glue.matrixQuatCopy",
-        "glue.qsPoint",
-        "glue.damping",
-        "glue.dampingStep",
-        "glue.dampingEnd",
-    ] {
+fn only_pair_loops_are_installed() {
+    for site in ["glue.boxTransform", "glue.matrixQuat", "glue.matrixQuatCopy", "glue.qsPoint",
+                 "glue.damping", "glue.dampingStep", "glue.dampingEnd", "glue.items"] {
         assert!(SiteId::by_name(site).is_none(), "{site} would add a flag check to the lift");
     }
-    assert!(crate::GROUPS.iter().flat_map(|group| group.entries).all(|entry| !entry.wired));
-    for mode in ["0", "1", "check"] {
+    for (mode, end) in [("1", None), ("check", Some("glue.pairsEnd"))] {
         let _lock = setup(mode);
-        fake::set_switch("HOS_AB", "HOS_NATIVE_GLUE=0");
-        fake::set_switch("HOS_FRAME_COST", "1");
-        assert!(callbacks().is_empty(), "HOS_NATIVE_GLUE={mode}");
-        end();
-        assert!(fake::log_lines().is_empty(), "HOS_NATIVE_GLUE={mode}: {:?}", fake::log_lines());
+        let installed: Vec<_> = callbacks().into_iter().map(|(name, _)| name).collect();
+        let mut expected = vec!["glue.pairs", "glue.pairsOther"];
+        expected.extend(end);
+        assert_eq!(installed, expected);
     }
 }
 

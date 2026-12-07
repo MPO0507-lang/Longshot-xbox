@@ -6,6 +6,7 @@ fn main() {
     println!("cargo:rerun-if-changed=kernels");
     let mut build = kernel();
     build.clone().file("kernels/glue_kernels.c").compile("glue_kernels");
+    build.clone().file("kernels/glue_loops.c").compile("glue_loops");
 
     // Clang's strict FP model lowers arithmetic to constrained operations. The damping kernel changes
     // MXCSR, and those operations must stay between the environment change and its restoration.

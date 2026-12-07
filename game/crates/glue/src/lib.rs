@@ -4,6 +4,7 @@
 mod damping;
 mod layout;
 mod leaves;
+mod loops;
 mod stats;
 
 use std::sync::{
@@ -20,10 +21,12 @@ enum Piece {
     MatrixQuat,
     QsPoint,
     Damping,
+    Pairs,
+    Items,
 }
 
 impl Piece {
-    const COUNT: usize = 4;
+    const COUNT: usize = 6;
 
     fn name(self) -> &'static str {
         match self {
@@ -31,6 +34,8 @@ impl Piece {
             Self::MatrixQuat => "matrix-quat",
             Self::QsPoint => "qs-point",
             Self::Damping => "damping",
+            Self::Pairs => "pairs",
+            Self::Items => "items",
         }
     }
 }
@@ -123,6 +128,38 @@ const GROUPS: &[Group] = &[
         }],
         observers: &[("glue.dampingStep", damping::on_step), ("glue.dampingEnd", damping::on_end)],
     },
+    Group {
+        piece: Piece::Pairs,
+        entries: &[
+            Entry {
+                wired: true,
+                name: "glue.pairs",
+                on: Handler::Fn(loops::pairs::<false, false>),
+                ab: Handler::Fn(loops::pairs::<false, true>),
+                check: loops::check_pairs::<false>,
+            },
+            Entry {
+                wired: true,
+                name: "glue.pairsOther",
+                on: Handler::Fn(loops::pairs::<true, false>),
+                ab: Handler::Fn(loops::pairs::<true, true>),
+                check: loops::check_pairs::<true>,
+            },
+        ],
+        observers: &[("glue.pairsEnd", loops::check_out)],
+    },
+    Group {
+        piece: Piece::Items,
+        entries: &[Entry {
+            // Slower (535 against 510 ns a pass) than main's lift: left unwired, with no site row.
+            wired: false,
+            name: "glue.items",
+            on: Handler::Fn(loops::items::<false>),
+            ab: Handler::Fn(loops::items::<true>),
+            check: loops::items_unchecked,
+        }],
+        observers: &[],
+    },
 ];
 
 fn enabled_groups() -> impl Iterator<Item = &'static Group> {
@@ -176,13 +213,19 @@ fn native_enabled() -> bool {
 }
 
 fn counted(handler: Handler) -> Handler {
-    let Handler::C(callback) = handler else { return handler };
     // A shared handler uses the dispatcher, which records the site's hits and cost.
-    Handler::Shared(Arc::new(move |cx| {
-        // SAFETY: the engine site's context is live for the call, and the callback only reads it.
-        unsafe { callback(cx.guest().as_raw()) }
-    }))
+    match handler {
+        Handler::C(callback) => Handler::Shared(Arc::new(move |cx| {
+            // SAFETY: the engine site's context is live for the call, and the callback only reads it.
+            unsafe { callback(cx.guest().as_raw()) }
+        })),
+        Handler::Fn(callback) => Handler::Shared(Arc::new(callback)),
+        Handler::Shared(_) => handler,
+    }
 }
+
+#[cfg(feature = "fake")]
+pub use loops::{set_test_window, take_stored_runs};
 
 /// The engine installs these at startup. The whole-function checks run the lift through the entry itself.
 #[must_use]
