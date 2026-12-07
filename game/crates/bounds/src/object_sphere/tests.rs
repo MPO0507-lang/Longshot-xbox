@@ -18,7 +18,7 @@ const ENT: u64 = 0x2000;
 const OWNER: u64 = 0x2400;
 const SETTINGS: u64 = 0x2600;
 const FIRST: u64 = 0x3000;
-const METHOD: u64 = 0x8123_4560;
+const METHOD: u64 = 0x00ab_cdef_0120;
 const STATE_WORD: u64 = 0x0123_4567_89ab_cd10;
 const MARKS_WORD: u32 = 0x1234_1f00 & !0x800 & !8;
 // Fields of the records (SPEC.md 2).
@@ -313,19 +313,20 @@ fn planted_faults_and_lifted_differences_are_caught_in_check_mode() {
             assert!(logs.iter().any(|(_, s)| s.contains(&format!("MISMATCH {name}"))), "{name}: {logs:?}");
         }
     }
-    // The lift's own differences in what the walk reads: a pointer passing through, a counter, FPSR, a frame byte.
+    // The lift's own differences: a pointer passing through, a counter, the frame pointer, FPSR, a frame byte.
     let lifted = translated(base, false);
     let mut c = case(base, "check", false);
     fire(COUNTER.1, &mut c);
     put_state(base, &mut c, &lifted);
     c.x[22] ^= 1;
     c.x[27] ^= 1;
+    c.x[29] ^= 1;
     c.vreg[ZERO][1] ^= 1;
     c.fpsr ^= 1;
     fake::write(base + SP + 0x500, &[0x11]);
     fire(END_SITE, &mut c);
     let logs = fake::log_lines();
-    for name in ["x22 host", "x27 host", "v14 host", "FPSR host", "frame (SP) word at +0x500"] {
+    for name in ["x22 host", "x27 host", "x29 host", "v14 host", "FPSR host", "frame (SP) word at +0x500"] {
         assert!(logs.iter().any(|(_, s)| s.contains(&format!("MISMATCH {name}"))), "{name}");
     }
 }

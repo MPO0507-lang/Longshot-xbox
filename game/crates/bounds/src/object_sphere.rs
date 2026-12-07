@@ -214,7 +214,7 @@ impl Expected {
 
     /// Every difference at the way out, said in words, a word of memory at a time.
     fn differences(&self, got: &Regs, mismatch: &mut impl FnMut(String)) {
-        for difference in native_hook::check::kept_differences(&self.regs, got, LIVE_X, LIVE_V) {
+        for difference in native_hook::check::kept_differences(&self.regs, got, CHECKED_X, LIVE_V) {
             mismatch(difference);
         }
         let mut compare = |what: &str, at: u64, want: &[u8]| {

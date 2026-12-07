@@ -97,10 +97,14 @@ pub mod object_sphere {
     pub const CENTER_X: usize = 29;
     pub const CENTER_Z: usize = 30;
     pub const CENTER_Y: usize = 31;
-    /// What the rest of the routine reads after the stretch (check mode compares these whole): the registers above,
-    /// the record pointers that pass through it, and SP.
+    /// The x registers the rest of the routine reads after the stretch: the ones above, the record pointers that pass
+    /// through it, and SP.
     pub const LIVE_X: u32 =
         1 << FIRST_VIEWER | 1 << OBJECT | 1 << SYSTEM | 1 << 22 | 1 << VIEWERS_END | 0b111 << 26 | 1 << 31;
+    /// Check mode compares those and the callee-saved registers the stretch passes through untouched (x24, x25, the
+    /// frame pointer).
+    pub const CHECKED_X: u32 = LIVE_X | 1 << 24 | 1 << 25 | 1 << 29;
+    /// The vector registers the rest of the routine reads after the stretch (compared whole).
     pub const LIVE_V: u32 =
         1 << RADIUS | 1 << HEIGHT_REACH | 1 << MARGIN | 1 << ZERO | 1 << CENTER_X | 1 << CENTER_Z | 1 << CENTER_Y;
     /// The object record's two words the pass stores.

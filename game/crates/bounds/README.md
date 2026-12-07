@@ -67,7 +67,8 @@ flush-to-zero boundary class, a null view, and a read that would see a word the 
 In check mode the jump computes the answer and writes nothing; the translated pass runs. The way out
 (`bounds.objectSphereEnd`, installed only in check mode, reached again once a viewer) compares the first arrival after
 an answered pass on the same guest context: the registers the rest of the routine reads, whole (the ones the hook sets
-and the record pointers and SP that pass through), FPSR, every byte of the frame `[SP, SP + 0x9a0)` and the object's
+and the record pointers and SP that pass through), the callee-saved registers the stretch leaves (x24, x25, the frame
+pointer), FPSR, every byte of the frame `[SP, SP + 0x9a0)` and the object's
 span from the mark word to the end of the state word, each against its bytes at the jump with the predicted stores
 laid over them. A prediction a second pass replaces before its way out is counted as not compared.
 
