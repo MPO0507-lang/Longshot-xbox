@@ -799,6 +799,21 @@ int main(void) {
     c.x[0] = 0xfff010;   /* (page 0xfff, the last: group 15's byte, the summary's last) */
     f_80001000(&c);
     if (!(a64_dirty[0xfff] && a64_dirty[4096 + 15] && set() == 2)) return 3;
+#if BITMAP
+    /* (the bitmap's gate: a mark of 0x1ff and 0x200 with one of them the GPU's marks both and the first page's group;
+       with neither, nothing) */
+    for (int only = 0; only < 3; only++) {
+        memset(a64_dirty, 0, sizeof a64_dirty);
+        memset(a64_gpu_pages, 0, sizeof a64_gpu_pages);
+        if (only < 2) {
+            const int page = only == 0 ? 0x1ff : 0x200;
+            a64_gpu_pages[page >> 3] |= (uint8_t)(1u << (page & 7));
+        }
+        c.x[0] = 0x1ff800;
+        f_80002000(&c);
+        if (only < 2 ? !(a64_dirty[0x1ff] && a64_dirty[0x200] && a64_dirty[4096 + 1] && set() == 3) : set() != 0) return 4 + only;
+    }
+#endif
     return 0;
 }
 "#;
@@ -809,7 +824,7 @@ int main(void) {
         std::fs::write(dir.join("h.c"), harness).unwrap();
         let exe = dir.join("t");
         let built = std::process::Command::new(clang)
-            .args(["-O1", "-Wno-override-module", "-mcx16"])
+            .args(["-O1", "-Wno-override-module", "-mcx16", if mark_bitmap { "-DBITMAP=1" } else { "-DBITMAP=0" }])
             .arg(dir.join("h.c"))
             .arg(dir.join("f.ll"))
             .arg("-o")

@@ -434,6 +434,28 @@ pub fn check_hot_split_as(gen_dir: &Path, on: Option<&str>, skip: Option<&str>) 
     }
 }
 
+/// A compile alone of a lift made before (`compile --only`, mise's build-dev): refused, with the reason, where that lift's
+/// runtime header speaks another game module ABI than this tree's (rt/a64.h A64_MODULE_ABI: the tables it lays out, which
+/// the host is compiled against and reads), which would otherwise fail in the compile on a name the old header lacks, or
+/// build a game that refuses its own module. No lift there: left to the compile's own errors.
+pub fn check_module_abi(gen_dir: &Path) -> Result<()> {
+    check_module_abi_as(gen_dir, lift::whole::module_abi_here())
+}
+
+/// [`check_module_abi`] against the ABI `here`.
+pub fn check_module_abi_as(gen_dir: &Path, here: u32) -> Result<()> {
+    match lift::whole::module_abi_of(gen_dir) {
+        Some(made) if made != here => Err(Error::format(
+            "the lift in gen/",
+            format!(
+                "it was made for the game module's ABI {made} (gen/rt/a64.h A64_MODULE_ABI), this tree's runtime speaks {here}: \
+                 lift again"
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// The texts of the lift `ask` asks for, made when the compile needs one (`session`: the lift's, when it ran now).
 pub fn lift_texts(ask: &LiftAsk, session: Option<Arc<lift::whole::Session>>) -> Result<Option<Arc<LiftTexts>>> {
     unicode_switches(&crate::env_os)?;
@@ -525,6 +547,33 @@ impl Stages<'static> {
 mod tests {
     use super::{LiftAsk, fp_nan_mid, fp_native_on, lift_options_from, lift_texts_from, unicode_switches};
     use std::collections::BTreeSet;
+
+    #[test]
+    fn a_compile_alone_refuses_a_lift_of_another_module_abi() {
+        // (a work folder lifted on a tree of the older table, ABI 2, then compiled alone by this tree's host: refused,
+        // naming both ABIs; the same ABI, or no lift there, passes)
+        let gen_dir = std::env::temp_dir().join(format!("build-driver-module-abi-{}", std::process::id()));
+        let rt = gen_dir.join("rt");
+        std::fs::create_dir_all(&rt).unwrap();
+        let here = lift::whole::module_abi_here();
+        assert!(super::check_module_abi_as(&gen_dir, here).is_ok(), "no lift: left to the compile");
+        std::fs::write(
+            rt.join("a64.h"),
+            format!("/* ... */\n#define A64_MODULE_ABI {}   /* (the older table) */\n", here - 1),
+        )
+        .unwrap();
+        let e = super::check_module_abi_as(&gen_dir, here).unwrap_err().to_string();
+        assert!(
+            e.contains(&format!("ABI {}", here - 1))
+                && e.contains(&format!("speaks {here}"))
+                && e.contains("lift again"),
+            "{e}"
+        );
+        std::fs::write(rt.join("a64.h"), format!("#define A64_MODULE_ABI {here}\n")).unwrap();
+        let same = super::check_module_abi_as(&gen_dir, here);
+        let _ = std::fs::remove_dir_all(&gen_dir);
+        assert!(same.is_ok(), "the same ABI: compiled");
+    }
 
     #[test]
     fn the_float_middle_path_is_read_by_value_with_its_list_of_functions_left_out() {

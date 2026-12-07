@@ -301,6 +301,24 @@ pub fn hot_split_of(gen_dir: &Path) -> Option<Option<BTreeSet<u64>>> {
     )
 }
 
+/// The game module's ABI a runtime header speaks (`#define A64_MODULE_ABI <n>`, rt/a64.h): None, no such line.
+pub fn module_abi(a64_h: &str) -> Option<u32> {
+    a64_h
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("#define A64_MODULE_ABI ")?.split_whitespace().next()?.parse().ok())
+}
+
+/// The game module's ABI of the lift in `gen_dir`, by the runtime header it wrote (gen/rt/a64.h): None, none there.
+pub fn module_abi_of(gen_dir: &Path) -> Option<u32> {
+    module_abi(&std::fs::read_to_string(gen_dir.join("rt").join("a64.h")).ok()?)
+}
+
+/// The game module's ABI this builder's lift writes (its own rt/a64.h, [`files::RUNTIME`]).
+pub fn module_abi_here() -> u32 {
+    let h = files::RUNTIME.iter().find(|(n, _)| *n == "a64.h").map(|(_, t)| *t).unwrap_or_default();
+    module_abi(h).expect("rt/a64.h defines A64_MODULE_ABI")
+}
+
 /// The gen/ files a lift writes besides the units.
 const OTHER_FILES: &[&str] = &[
     "table.c",
