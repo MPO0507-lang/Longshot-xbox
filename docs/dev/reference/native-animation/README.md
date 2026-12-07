@@ -1,4 +1,4 @@
-# Native animation: seven pieces of the skeletal animation
+# Native animation: nine pieces of the skeletal animation
 
 The `BRIEF*` and `*-as-given*` files stay as given to record what each kernel writer received, and each kit's `SPEC.md` and `INTERFACE.md` are the current reference.
 
@@ -22,6 +22,8 @@ the Rust of `game/crates/animation/src/` (`lib.rs`'s top comment is the short ve
 | A model's skinning matrix palette (`palette`) | the two loops of f_81500200 | unwired | the palette, x10 |
 | The bones' world matrices (`world`) | f_81501180, whole | unwired | the world matrices of the bones given |
 | The bones' records to local matrices (`bones`) | f_814f9460, whole | `animation.bones` (entry, can return) | the output records |
+| A pass over a list of curve drivers: their sum, and the bone angle inputs it fills (`pose`) | the four driver-list sums of f_801d99a0 | `animation.poseSumA` to `D` (a jump over each loop) | the fills' bytes; the sum's register and the set-up's constants the routine reads after the loop |
+| The bones below a changed bone marked "model transform stale" (`pose`) | the two descendant scans of f_801d99a0 | `animation.poseScanE`, `F` (a jump over each loop) | the flag bytes and the skeleton's "all current" byte |
 
 These routines run on the game's worker threads (the animation stage and the NPC jobs). The unwired pieces and any
 call the curves' or the bone matrices' kernel declines run lifted.
@@ -115,6 +117,26 @@ header words), and reads bytes between them that the routine skips; an audit aga
 every page they touch read by the routine on that call. The rotation rows' hook reads only bytes the routine reads,
 audited the same way. The crate's README says how each hook reads.
 
+- **The pose stretches** (f_801d99a0, 14,411 instructions, which the lifter splits into pieces) are each entered at
+  the block that sets its loop up, which the routine reaches only by falling through from its test that the loop
+  has work, so a hook runs once a pass. A sum's hook binds the modifier state (x19), the driver list (x24) and the
+  pass's count (w0); a scan's the skeleton, the first bone and the id count. Each hook stores its kernel's runs and, for
+  a sum, sets the sum's register (v14 at the first two sums, v8 at the last two) and the constants the skipped set-up
+  loads that the code after the loop reads (1.0, 3.0, the pair of 2^-23 in two lanes; the whole register, its other
+  lanes zero). How the rest was found dead: a backward data-flow pass over the whole routine (every register, vector
+  registers by 32-bit lane, the condition flags, the frame's bytes addressed from SP and x29), from each way out,
+  against what the stretch can write (every instruction reachable from the site short of the way out, a call's
+  clobbers included; for the scans the path the kernel answers, the stale-child branch it declines left out). Live at
+  a way out and written in the stretch: only the sum's register, and the low 32 bits of the vector registers the loop
+  saves and restores (v8, v10 to v12, v14 by site), which the hook leaves as they were; the integer registers live
+  there (x19, x21 to x24, x29, SP; for a scan x0 or x9, x8, x19, x22, x23, x28, x29, SP) are written nowhere in the
+  stretch; the flags are dead. An argument register a later call is handed without the code setting it is not that
+  call's argument, as for the whole functions. In the frame, one local the first two sums write is read later in the
+  routine on a path from their ways out that the data-flow pass, which ignores branch conditions, reports; with the
+  value the routine tests on both sides of that path followed along it, every path to that read writes the local
+  first. The loops' other frame stores (their spills, a block handed to a callee) are written again before any read
+  after the way out. Check mode in the game compares everything above but the frame, which the hook does not touch.
+
 ## The hooks are hook sites
 
 [hooks.md](../hooks.md) defines the forms. The two `animation.*` rows of `game/sites/sites.toml`, `animation.curves`
@@ -131,6 +153,14 @@ and `animation.bones`, say what each is and where it is in the supported build.
   rotation rows an `entry` site (signature and guards at its reads of the two coefficient cells and its first store of
   the rows), `animation.palette` a `jump` just after the call that returns the palette's buffer, to the loops' way out,
   and `animation.paletteEnd`, a `before` site at the way out, check mode's compare of the palette.
+- The pose stretches are six `jump` sites in f_801d99a0, from each loop's set-up block to its single way out (the
+  jump's edge crosses the lifter's pieces of the routine as any edge does: the split comes after the edits).
+  `animation.poseSumA`'s signature finds the routine (its set-up: the constants it loads, the count kept, the list's
+  flag read; six words); the others are placed `within` it at their offsets. Each site's guards are the words that
+  keep or read what its callback binds (the state's `mov` at the entry, the list's first read, the count's store or
+  compare; a scan's compare of its first bone with its count, the first bone kept, the skeleton read) and the way
+  out's first word: five to eight words a site.
+- The pose stretches' `animation.pose*End` callbacks are installed only in check mode.
 
 A code mod and these sites: the crate's README.
 
@@ -241,10 +271,19 @@ repository: they need the game).
 | `palette` | `anim_palette.c` | `2026-12-05_084726_codex_anim-c-sol-1e39916f` (Codex, gpt-6.2-sol) | `01a246ac-99c6-7352-aa22-3ab29ec457c1` |
 | `world` | `anim_world.c` | `2026-12-09_053239_codex_speed-impl-world` (Codex, gpt-6.2-astra), sped up by `2026-12-09_200424_codex_sol-world` (Codex, gpt-6.2-sol; retired: `2026-12-05_162955_codex_world-fresh-astra-ced550ef`, gpt-6.2-astra) | `01a25a93-b4c2-7013-80d7-bf6c5e092ba7`, `01a25db1-d2d6-7af3-acf5-5a6f3d1ed331` |
 | `bones` | `anim_bones.c` | `2026-12-05_093205_codex_bones-sol-9a6a2dda` (Codex, gpt-6.2-sol) | `01a246d5-7ba9-7a62-a066-232f8fa5d77f` |
+| `pose` | `anim_pose.c` | `2026-12-07_050616_claude_pose-fresh-opus-675124a2` (Claude Code headless, Claude Opus 5.5) | `ce30d70a-cf25-44f1-a9b0-3cc906042f80` |
 
 Each of the 2026-12-05 runs took 8 to 21 minutes and passed its check (four seeds of 20,000 cases a routine,
 flush-to-zero off and on, every build the interface names, data at 64 GB and just below 2^39). The kernels are in the
 crate as they were written (line endings aside).
+- The pose kit (`pose`) was written on 2026-12-07 by a Claude Fable 5.2 session (a Claude Code subagent of the
+  project's main session), which read the routine; its spec was reviewed by a separate, clean Claude Opus 5.5 session.
+  The kernel was then written by a fresh headless Claude Opus 5.5 session that saw only `SPEC.md`, `INTERFACE.md`,
+  `HARNESS.md` (the check's description) and the headers, in its own folder, and the check's output; `pose/BRIEF.md` is
+  its prompt. The kit's files in its folder were the ones in `pose/` here. The kit's `pose_libm.h`, which the kernel
+  calls for the arc cosine and the arc tangent, is musl 1.2.5's (FreeBSD msun's) `acosf`, `atanf` and `atan2f` with
+  the SDK build's fused steps written as fused operations, under its own notice (Sun Microsystems' permission and
+  musl's MIT licence), nothing taken from the game.
 
 ## What was proven
 
@@ -290,6 +329,19 @@ crate as they were written (line endings aside).
    entered at the game's word for its FZ with one of the 64 flag combinations: 0 mismatches, 16,154 to 16,260
    answered a seed (x86-64-v3), no plain case declined, every call of the flush boundary class declined. The hooks' run against Unicorn (2) and the in-game check (3) are
    owed on these kernels.
+5. **The pose stretches' hooks against the game's loops**: the crate's own pose callbacks (on the stand-in host, through
+   `game_sites::Handler`), each case of the pose kit's generator run at every place the routine holds its loop (four
+   sums, two scans) in Unicorn on the user's dump, the registers taken at the site's own instruction: seeds 11 and 31,
+   20,000 cases a routine, the data at 64 GB and just below 2^39, the sums' FPCR 0 and FZ in turn: 0 mismatches in each
+   of the four runs, the hook answering 54,680 to 54,684 of the 80,000 sum calls and 29,412 to 29,552 of the 40,000 scan
+   calls a run (the kit's reference kernel answers in the same proportion; the rest are the kit's declines, among them
+   every case it requires declined). The proof itself catches a hook that leaves the set-up's constants unset (every
+   answered sum) or stores all but the last run (6,234 of 12,602 answered calls). A case the hook answered: the loop
+   finished in Unicorn; every byte of the case's 64 KiB of data equal to Unicorn's after the loop; the hook's registers
+   as given but what it hands back, which equals Unicorn's at the way out (the whole register); the low 32 bits of the
+   registers that live through the loop and the integer registers the routine reads after it equal between the site and
+   Unicorn's way out; NZCV and FPSR as given. A declined case: nothing written, every register as given; a case the kit
+   says must be declined, declined. Not run in the game yet.
 
 The checks are not in this repository: they need a dump of the game.
 
@@ -297,8 +349,9 @@ The checks are not in this repository: they need a dump of the game.
 
 1. `cargo test -p animation`: the hooks on the stand-in host (what each stores and hands back against its kernel on
    the same bytes, the declines and their reasons, `HOS_AB`, flush-to-zero, check mode's compare and the planted faults
-   it must catch (a wrong byte, a write left out, a write added, a wrong x10), the counts' lines, the interfaces'
-   layout). Where a site is placed is checked by `cargo test -p sites` and `longshot-builder dev sites`.
+   it must catch (a wrong byte, a write left out, a write added, a wrong x10; for the pose stretches a byte off, a run
+   left out, the sum, a constant, a live register and FPCR), the counts' lines, the interfaces' layout). Where a site
+   is placed is checked by `cargo test -p sites` and `longshot-builder dev sites`.
 2. A build, then the game with `HOS_NATIVE_ANIMATION=check` where many models move (the Market): every `MISMATCHES`
    count in the `animation` lines must be 0; the `animation declines` lines at the close say why calls ran lifted.
 3. Speed: main against the change, and the change with `HOS_NATIVE_ANIMATION=0` against main;
@@ -308,6 +361,8 @@ The checks are not in this repository: they need a dump of the game.
 
 - A code mod that changes these routines away from the words the sites check is not seen at run time: the kernels
   would still answer for them.
+- The pose stretches have not been timed against main's lift (the run's baseline tool refuses a stretch in a routine the
+  lifter splits); their in-game check run and CPU A/B are owed.
 - On by default, as the cloth. The in-game check (0 mismatches) and the CPU A/B (−0.95 %) above were run before the
   fix round's bone and rotation-row reads and before the curves' new kernel; both are owed again on the current head.
 - The Rust not yet built on a Linux system (its C compiled for Linux, the crate's build checked with Linux's target on
