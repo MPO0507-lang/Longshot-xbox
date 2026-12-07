@@ -1182,8 +1182,8 @@ pub fn compile_only(
     // (a compile of the lift's units: the hot split's switch as the lift was made with it)
     if matches!(c.mode, build_compile::Mode::Game | build_compile::Mode::GameOnly) {
         stages::check_hot_split(&p.work.gen_dir)?;
-        // (and its runtime header's module ABI as this tree's: the host is compiled against it)
-        stages::check_module_abi(&p.work.gen_dir)?;
+        // (and its runtime header's module ABI as the compiled tree's: that tree's host is compiled against it)
+        stages::check_module_abi(&p.work.gen_dir, &p.root)?;
     }
     // (the units' texts the lift did not write, made again as the compile needs them; only where it compiles the
     // lifted units, so that the lift's switches are not read, nor refused, for the renderer alone or a dry run)

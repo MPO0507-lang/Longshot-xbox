@@ -435,11 +435,21 @@ pub fn check_hot_split_as(gen_dir: &Path, on: Option<&str>, skip: Option<&str>) 
 }
 
 /// A compile alone of a lift made before (`compile --only`, mise's build-dev): refused, with the reason, where that lift's
-/// runtime header speaks another game module ABI than this tree's (rt/a64.h A64_MODULE_ABI: the tables it lays out, which
-/// the host is compiled against and reads), which would otherwise fail in the compile on a name the old header lacks, or
-/// build a game that refuses its own module. No lift there: left to the compile's own errors.
-pub fn check_module_abi(gen_dir: &Path) -> Result<()> {
-    check_module_abi_as(gen_dir, lift::whole::module_abi_here())
+/// runtime header speaks another game module ABI than the tree at `root` (the one compiled: [`tree_module_abi`]), whose
+/// host is compiled against the lift's header and reads the tables it lays out; it would otherwise fail in the compile on
+/// a name the old header lacks, or build a game that refuses its own module. No lift there: left to the compile's own
+/// errors.
+pub fn check_module_abi(gen_dir: &Path, root: &Path) -> Result<()> {
+    check_module_abi_as(gen_dir, tree_module_abi(root))
+}
+
+/// The game module's ABI the tree at `root` speaks: its runtime header's (builder/rt/a64.h A64_MODULE_ABI), which its host
+/// is written against; for a tree without one, this builder's own (the lift's, [`lift::whole::module_abi_here`]).
+pub fn tree_module_abi(root: &Path) -> u32 {
+    std::fs::read_to_string(root.join("builder").join("rt").join("a64.h"))
+        .ok()
+        .and_then(|h| lift::whole::module_abi(&h))
+        .unwrap_or_else(lift::whole::module_abi_here)
 }
 
 /// [`check_module_abi`] against the ABI `here`.
@@ -548,7 +558,8 @@ mod tests {
     use super::{LiftAsk, fp_nan_mid, fp_native_on, lift_options_from, lift_texts_from, unicode_switches};
     use std::collections::BTreeSet;
 
-    /// Rust code without its `//` and `/* */` comments, its `"..."` strings (escapes and all) as written.
+    /// Rust code without its `//` and `/* */` comments (block comments nest, as Rust's do), its `"..."` strings (escapes
+    /// and all) as written.
     fn code_of(src: &str) -> String {
         let (b, mut out, mut i) = (src.as_bytes(), Vec::new(), 0);
         while i < b.len() {
@@ -565,7 +576,21 @@ mod tests {
                     i += 1;
                 }
             } else if b[i..].starts_with(b"/*") {
-                i = src[i + 2..].find("*/").map_or(b.len(), |e| i + 2 + e + 2);
+                let mut depth = 0;
+                while i < b.len() {
+                    if b[i..].starts_with(b"/*") {
+                        depth += 1;
+                        i += 2;
+                    } else if b[i..].starts_with(b"*/") {
+                        depth -= 1;
+                        i += 2;
+                        if depth == 0 {
+                            break;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
                 out.push(b' ');
             } else {
                 out.push(b[i]);
@@ -609,7 +634,7 @@ mod tests {
         let gate_head = "ifmatches!(c.mode,build_compile::Mode::Game|build_compile::Mode::GameOnly){";
         let gate = at(gate_head);
         let gate_end = block_end(&f, gate + gate_head.len() - 1);
-        let check = at("stages::check_module_abi(&p.work.gen_dir)?;");
+        let check = at("stages::check_module_abi(&p.work.gen_dir,&p.root)?;");
         let compile = at("st.compile.compile(&c,r)");
         assert!(
             gate < check && check < gate_end && gate_end <= compile,
@@ -642,6 +667,29 @@ mod tests {
         let same = super::check_module_abi_as(&gen_dir, here);
         let _ = std::fs::remove_dir_all(&gen_dir);
         assert!(same.is_ok(), "the same ABI: compiled");
+    }
+
+    #[test]
+    fn a_compile_alone_checks_the_lift_against_the_tree_it_compiles() {
+        // (`--root` another checkout, of the older table: its lift of the same ABI passes, as its host is written against
+        // it, and one of this builder's ABI is refused; a tree without a runtime header: this builder's own)
+        let d = std::env::temp_dir().join(format!("build-driver-tree-abi-{}", std::process::id()));
+        let (root, gen_dir) = (d.join("tree"), d.join("work").join("gen"));
+        std::fs::create_dir_all(root.join("builder").join("rt")).unwrap();
+        std::fs::create_dir_all(gen_dir.join("rt")).unwrap();
+        let here = lift::whole::module_abi_here();
+        let older = format!("#define A64_MODULE_ABI {}\n", here - 1);
+        assert_eq!(super::tree_module_abi(&root), here, "no header in the tree: the builder's own");
+        std::fs::write(root.join("builder").join("rt").join("a64.h"), &older).unwrap();
+        assert_eq!(super::tree_module_abi(&root), here - 1, "the tree's own header");
+        std::fs::write(gen_dir.join("rt").join("a64.h"), &older).unwrap();
+        let same = super::check_module_abi(&gen_dir, &root);
+        std::fs::write(gen_dir.join("rt").join("a64.h"), format!("#define A64_MODULE_ABI {here}\n")).unwrap();
+        let other = super::check_module_abi(&gen_dir, &root);
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(same.is_ok(), "the older tree's own lift: compiled, {same:?}");
+        let e = other.unwrap_err().to_string();
+        assert!(e.contains(&format!("ABI {here}")) && e.contains(&format!("speaks {}", here - 1)), "{e}");
     }
 
     #[test]

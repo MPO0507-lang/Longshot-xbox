@@ -447,8 +447,9 @@ fn a_call_of_a_setjmp_owner_takes_a_host_setjmp() {
 }
 
 #[test]
-fn a_host_store_on_the_gpu_bitmap_marks_when_its_last_page_is_the_gpu_s() {
-    // (A64_MARK as the lifted code marks: a store from a page the GPU does not map into one it does marks both)
+fn a_host_store_on_the_gpu_bitmap_marks_when_either_of_its_pages_is_the_gpu_s() {
+    // (A64_MARK as the lifted code marks: a store from a page the GPU does not map into one it does marks both, and one
+    // from a page it maps into one it does not, each with its group's summary)
     let Some(cc) = clang() else { return };
     let d = scratch("mark-bitmap");
     let rt = d.join("rt");
@@ -469,6 +470,9 @@ fn a_host_store_on_the_gpu_bitmap_marks_when_its_last_page_is_the_gpu_s() {
              a64_gpu_pages[0x20] = 1; /* page 0x100, group 1's first */\n\
              A64_MARK(0xfff00, 0x200); /* page 0xff (group 0) into 0x100 (group 1) */\n\
              ok = ok && a64_dirty[0xff] && a64_dirty[0x100] && a64_dirty[A64_DIRTY_PAGES + 1];\n\
+             a64_gpu_pages[0x3f] = 0x80; /* page 0x1ff (group 1's last) the GPU's, page 0x200 (group 2's first) not */\n\
+             A64_MARK(0x1fff00, 0x200); /* from page 0x1ff into 0x200: its first page alone the GPU's */\n\
+             ok = ok && a64_dirty[0x1ff] && a64_dirty[0x200] && a64_dirty[A64_DIRTY_PAGES + 2];\n\
              return !ok;\n}\n",
     )
     .unwrap();
