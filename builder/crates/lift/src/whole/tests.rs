@@ -857,6 +857,90 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
     let Some(cc) = clang() else { return };
     // (a line as LLVM reads it, for its ordering: comments, attached metadata (alias scopes and the like), `volatile`
     // and `weak` dropped: a weak compare-exchange may fail spuriously, as STXR may)
+    // (where a pointer of a body's lines points into rt/a64.h's dirty-page table, @a64_dirty: None, not into it; Ok((false,
+    // page)) the mark of page index `page` (A64_DIRTY_AT: `and (lshr <address>, 12), <pages - 1>`); Ok((true, page)) the
+    // summary byte of that page's group, past the marks (A64_DIRTY_SUM: the marks' size plus `lshr <page>, 8`); Err, into
+    // it at an offset these checks do not read. The offset is read as the sum of its terms, however LLVM writes the
+    // additions: a getelementptr chain, a constant getelementptr as the base, an array type's leading 0, `add` or `or
+    // disjoint` (Clang 18 and Clang 23 differ in each); no flag is asked for)
+    fn dirty_target(lines: &[String], p: &str) -> Option<Result<(bool, String), String>> {
+        let def = |n: &str| lines.iter().find_map(|l| l.strip_prefix(n).and_then(|r| r.strip_prefix(" = ")));
+        // (a getelementptr's base and its byte offsets' terms, from what follows `getelementptr`)
+        fn gep(g: &str) -> Option<(String, Vec<String>)> {
+            let mut g = g.trim_start();
+            while let Some(r) = ["inbounds ", "nuw ", "nusw "].iter().find_map(|f| g.strip_prefix(f)) {
+                g = r.trim_start();
+            }
+            let (ty, after) = g.split_once(", ptr ")?;
+            let (base, mut terms, tail) = match after.strip_prefix("getelementptr ") {
+                Some(c) => {
+                    let (open, close) = (c.find('(')?, c.rfind(')')?);
+                    let (b, t) = gep(&format!("{} {}", &c[..open], &c[open + 1..close]))?;
+                    (b, t, &c[close + 1..])
+                }
+                None => {
+                    let (b, t) = after.split_once(',').unwrap_or((after, ""));
+                    (b.trim().to_string(), Vec::new(), t)
+                }
+            };
+            let mut own: Vec<String> =
+                tail.split(',').filter_map(|i| i.split_whitespace().last()).map(String::from).collect();
+            // (an array of bytes' leading index steps over whole arrays: 0 only; any other element is not read)
+            if ty.starts_with('[') && ty.ends_with(" x i8]") && own.first().map(String::as_str) == Some("0") {
+                own.remove(0);
+            } else if ty != "i8" {
+                own.push(format!("?{ty}"));
+            }
+            terms.extend(own);
+            Some((base, terms))
+        }
+        let words = |n: &str| def(n.trim_end_matches(',')).map(|r| r.split_whitespace().collect::<Vec<_>>());
+        let mut terms = Vec::new();
+        let mut p = p.to_string();
+        let reached = (0..8).any(|_| {
+            let Some((base, t)) = def(&p).and_then(|r| r.strip_prefix("getelementptr ")).and_then(gep) else {
+                return false;
+            };
+            terms.extend(t);
+            p = base;
+            p == "@a64_dirty"
+        });
+        if !reached && p != "@a64_dirty" {
+            return None;
+        }
+        // (the terms summed: constants added up, `add` and `or disjoint` opened, what is left the offset's values)
+        let (mut sum, mut values) = (0u64, Vec::new());
+        while let Some(t) = terms.pop() {
+            if let Ok(c) = t.parse::<u64>() {
+                sum += c;
+                continue;
+            }
+            let w = words(&t).unwrap_or_default();
+            let adds = w.first() == Some(&"add") || w[..w.len().min(2)] == ["or", "disjoint"];
+            match w.iter().position(|&x| x == "i64") {
+                Some(i) if adds && t.starts_with('%') && w.len() == i + 3 && values.len() + terms.len() < 8 => {
+                    terms.extend([w[i + 1].trim_end_matches(','), w[i + 2]].map(String::from))
+                }
+                _ => values.push(t),
+            }
+        }
+        let mask = (llvm::abi::DIRTY_PAGES - 1).to_string();
+        let page = |n: &str| match words(n).as_deref() {
+            Some(["and", "i64", x, m]) if *m == mask => matches!(words(x).as_deref(), Some(["lshr", "i64", _, "12"])),
+            _ => false,
+        };
+        let shift = llvm::abi::DIRTY_SUM_SHIFT.to_string();
+        Some(match (sum, &values[..]) {
+            (0, [v]) if page(v.as_str()) => Ok((false, v.clone())),
+            (s, [g]) if s == llvm::abi::DIRTY_PAGES => match words(g.as_str()).as_deref() {
+                Some(["lshr", "i64", v, n]) if *n == shift && page(v) => {
+                    Ok((true, v.trim_end_matches(',').to_string()))
+                }
+                _ => Err(format!("the marks' size plus {g}")),
+            },
+            _ => Err(format!("{sum} plus {values:?}")),
+        })
+    }
     fn tidy(l: &str) -> String {
         let l = l.split(';').next().unwrap_or("").split(", !").next().unwrap_or("");
         l.split_whitespace().filter(|w| !["volatile", "weak"].contains(w)).collect::<Vec<_>>().join(" ")
@@ -953,37 +1037,14 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
             let at = text.find(&format!(" @t_{name}(")).unwrap_or_else(|| panic!("no t_{name}"));
             let body = &text[at..at + text[at..].find("\n}\n").expect("the function's end")];
             let lines: Vec<String> = body.lines().skip(1).map(tidy).collect();
-            // (a pointer into the dirty-page table: a getelementptr on @a64_dirty, or on such a pointer, as LLVM splits the
-            // marks' summary's address, past the marks, into the group's offset and the marks' size; each nuw, an offset
-            // that cannot go back below the table's start or the summary's. Some(true): the summary's, its chain adding
-            // the marks' size (rt/a64.h A64_DIRTY_SUM); Some(false): a page's mark)
-            let into = |p: &str| -> Option<bool> {
-                let (mut p, mut sum) = (p.to_string(), false);
-                let size = llvm::abi::DIRTY_PAGES.to_string();
-                for _ in 0..4 {
-                    let def = format!("{p} = getelementptr ");
-                    let l = lines.iter().find(|l| l.starts_with(&def))?;
-                    let w: Vec<&str> = l.split_whitespace().collect();
-                    // (its own flags, after `getelementptr`: not a constant base's)
-                    let own = w.iter().skip(3).take_while(|x| ["inbounds", "nuw", "nusw"].contains(x));
-                    if !own.clone().any(|&x| x == "nuw") {
-                        return None;
-                    }
-                    sum |= w.iter().any(|x| x.trim_end_matches([',', ')']) == size);
-                    if w.contains(&"@a64_dirty,") {
-                        return Some(sum);
-                    }
-                    match w.iter().position(|&x| x == "ptr").and_then(|i| w.get(i + 1)) {
-                        Some(base) if base.starts_with('%') => p = base.trim_end_matches(',').to_string(),
-                        _ => return None,
-                    }
+            let marks = |p: &str| dirty_target(&lines, p).is_some();
+            // (each block's page marks and summary bytes: (the line's place, the page))
+            let mut table: std::collections::BTreeMap<&str, [Vec<(usize, String)>; 2]> = Default::default();
+            let (mut loaded, mut swapped, mut from, mut block) = (Vec::new(), Vec::new(), Vec::new(), "");
+            for (at, line) in lines.iter().enumerate() {
+                if let Some(label) = line.strip_suffix(':') {
+                    block = label;
                 }
-                None
-            };
-            let marks = |p: &str| into(p).is_some();
-            let (mut loaded, mut swapped, mut marked, mut summed, mut from) =
-                (Vec::new(), Vec::new(), 0, 0, Vec::new());
-            for line in &lines {
                 let t: Vec<&str> = line.split_whitespace().collect();
                 if t.iter().any(|w| ["call", "invoke", "callbr"].contains(w)) {
                     // (a call's accesses are not in this body: the check would miss them)
@@ -1009,7 +1070,12 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
                         swapped.push(ty)
                     }
                     ["store", "atomic", "i8", "1,", "ptr", p, "release,", "align", "1"] if marks(p) => {
-                        if into(p) == Some(true) { summed += 1 } else { marked += 1 }
+                        match dirty_target(&lines, p) {
+                            Some(Ok((sum, page))) => table.entry(block).or_default()[sum as usize].push((at, page)),
+                            why => panic!(
+                                "t_{name} {module:?}: a mark at an offset these checks do not read ({why:?}): {line}"
+                            ),
+                        }
                     }
                     _ => panic!("t_{name} {module:?}: {line}"),
                 }
@@ -1023,9 +1089,24 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
                 let skipped = reached(&lines, &|l| l == load.as_str(), &|l| l.starts_with("ret "));
                 assert!(!skipped, "t_{name} {module:?}: a return without {load}:\n{body}");
             }
+            let marked: usize = table.values().map(|[pages, _]| pages.len()).sum();
             assert_eq!(marked > 0, *marking, "t_{name} {module:?}: its marks:\n{body}");
-            // (each mark's summary stores beside its page marks: A64_MARK's two of each)
-            assert_eq!(summed, marked, "t_{name} {module:?}: its marks' summary bytes:\n{body}");
+            // (in each block that marks, its page marks and then the summary bytes of the same pages' groups: A64_MARK's
+            // two of each, a summary on no other path than its pages' marks, and after them)
+            for (b, [pages, sums]) in &table {
+                let of = |v: &Vec<(usize, String)>| {
+                    let mut p: Vec<String> = v.iter().map(|(_, p)| p.clone()).collect();
+                    p.sort_unstable();
+                    p
+                };
+                assert_eq!(
+                    of(pages),
+                    of(sums),
+                    "t_{name} {module:?}: block {b}: the summary bytes of other pages:\n{body}"
+                );
+                let after = pages.iter().map(|(at, _)| at).max() < sums.iter().map(|(at, _)| at).min();
+                assert!(after, "t_{name} {module:?}: block {b}: a summary byte before a page's mark:\n{body}");
+            }
             // (each load its own address: LDXP's second doubleword is not its first again)
             let mut distinct = from.clone();
             distinct.sort_unstable();
