@@ -343,6 +343,10 @@ BROKEN_C = [
 ]
 # (the switches wired to hos_ab_value, one a line in name order, each with why a flip between two of its reads is safe)
 WIRED = {
+    # (read at each walk of the write marks: every page marked before the walk is found, in the same order, either way, and
+    # no mark is lost; the writers set the groups' bytes whatever it is, so a walk with it on after walks without it reads
+    # the groups those left set once, for nothing: tests/test_collect_summary.py)
+    "HOS_COLLECT_SUMMARY": "host/rx_backend.c",
     # (read at each walk of the write marks; the pages found, their order and the marks cleared are the same either way)
     "HOS_COLLECT_WIDE": "host/rx_backend.c",
     # (read at each barrier sleep and each OR's wake; the game's loop looks at its masks again after a wait or a sleep alike,

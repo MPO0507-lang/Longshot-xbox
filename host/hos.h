@@ -113,6 +113,9 @@ static inline void hos_mark_written_here(const void *p, size_t n) {
     if (!n || (uintptr_t)p < (uintptr_t)A64_MEM || a >= HOS_GUEST_SPACE) return;
     for (uintptr_t q = a >> 12; q <= (a + n - 1) >> 12 && q < A64_DIRTY_PAGES; q++)
         __atomic_store_n(&A64_DIRTY[q], 1, __ATOMIC_RELEASE);
+    /* (then the summary bytes of their groups, after the marks: rt/a64.h A64_DIRTY_SUM) */
+    for (uintptr_t g = (a >> 12) >> A64_DIRTY_SUM_SHIFT; g <= ((a + n - 1) >> 12) >> A64_DIRTY_SUM_SHIFT && g < A64_DIRTY_SUMS; g++)
+        __atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + g], 1, __ATOMIC_RELEASE);
 }
 #define HOS_WRITTEN(p, n) hos_mark_written_here((p), (n))
 #elif defined(A64_WRITE_TRACK) && !defined(__EMSCRIPTEN__)

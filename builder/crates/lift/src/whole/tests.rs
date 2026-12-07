@@ -459,18 +459,26 @@ fn a_host_store_on_the_gpu_bitmap_marks_when_its_last_page_is_the_gpu_s() {
     let c = d.join("m.c");
     std::fs::write(
         &c,
-        "#include \"a64.h\"\n#include <stdint.h>\nuint8_t a64_dirty[A64_DIRTY_PAGES];\n\
+        "#include \"a64.h\"\n#include <stdint.h>\nuint8_t a64_dirty[A64_DIRTY_BYTES];\n\
          uint8_t a64_gpu_pages[A64_DIRTY_PAGES / 8];\n\
          int main(void) {\n    a64_gpu_pages[0] = 2; /* page 1 the GPU's, page 0 not */\n\
              A64_MARK(0x0f00, 0x200); /* from page 0 into page 1 */\n\
              A64_MARK(0x2f00, 0x200); /* pages 2 and 3, neither the GPU's */\n\
-             return !(a64_dirty[0] && a64_dirty[1] && !a64_dirty[2] && !a64_dirty[3]);\n}\n",
+             int ok = a64_dirty[0] && a64_dirty[1] && !a64_dirty[2] && !a64_dirty[3];\n\
+             ok = ok && a64_dirty[A64_DIRTY_PAGES] && !a64_dirty[A64_DIRTY_PAGES + 1]; /* group 0's summary alone */\n\
+             a64_gpu_pages[0x20] = 1; /* page 0x100, group 1's first */\n\
+             A64_MARK(0xfff00, 0x200); /* page 0xff (group 0) into 0x100 (group 1) */\n\
+             ok = ok && a64_dirty[0xff] && a64_dirty[0x100] && a64_dirty[A64_DIRTY_PAGES + 1];\n\
+             return !ok;\n}\n",
     )
     .unwrap();
     let exe = d.join("m");
     let r = Command::new(&cc).args(["-O1", "-mcx16", "-I"]).arg(&rt).arg(&c).arg("-o").arg(&exe).output().unwrap();
     assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
-    assert!(Command::new(&exe).status().unwrap().success(), "both pages marked, and only those");
+    assert!(
+        Command::new(&exe).status().unwrap().success(),
+        "both pages marked, and only those, with their groups' summary"
+    );
     let _ = std::fs::remove_dir_all(&d);
 }
 

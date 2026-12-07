@@ -693,8 +693,82 @@ fn a_mark_on_the_gpu_bitmap_asks_for_both_its_pages() {
     m.add(&f, Runs::default());
     let text = m.finish();
     assert_eq!(text.matches("getelementptr inbounds i8, ptr @a64_gpu_pages").count(), 2, "{text}");
-    assert_eq!(text.matches("ptr @a64_dirty, i64").count(), 2, "one mark of two pages: {text}");
+    assert_eq!(text.matches("ptr @a64_dirty, i64").count(), 3, "one mark of two pages and its group's summary: {text}");
     compiles(&text);
+}
+
+#[test]
+fn a_mark_sets_its_pages_then_its_first_page_s_group_byte() {
+    // (the marks' summary, rt/a64.h A64_DIRTY_SUM: after the marks in the same table, a byte per 256 pages; a mark sets the
+    // byte of its first page's group alone, which answers for the next group's first page too: host/rx_backend.c)
+    let Some(clang) = clang() else { return };
+    if !(cfg!(target_arch = "x86_64") && cfg!(target_os = "linux")) {
+        return;
+    }
+    let opts = Options { polls: false, mark_bitmap: false, dirty_pages: 4096, ..Options::default() };
+    let mut m = Module::new(opts);
+    for (entry, bytes) in [(0x8000_1000u64, 8u32), (0x8000_2000, 4096)] {
+        let mut f = Function::new(entry);
+        let b0 = f.start;
+        let a = f.push(b0, Op::Get(Loc::X(0)));
+        f.push(b0, Op::Mark { addr: a, bytes });
+        f.terminate(b0, Term::Return);
+        f.verify().unwrap();
+        m.add(&f, Runs::default());
+    }
+    let text = m.finish();
+    assert!(text.contains("@a64_dirty = external global [4112 x i8]"), "the marks and their summary: {text}");
+    let harness = r#"
+#include <stdint.h>
+#include <string.h>
+typedef struct { uint64_t x[32], pc; uint8_t nzcv[4]; int halted; uint64_t v[32][2]; uint8_t rest[864 - 784]; } Ctx;
+uint8_t a64_dirty[4096 + 16];
+void f_80001000(Ctx *);
+void f_80002000(Ctx *);
+static int set(void) { int n = 0; for (int i = 0; i < 4096 + 16; i++) n += a64_dirty[i] != 0; return n; }
+int main(void) {
+    Ctx c;
+    memset(&c, 0, sizeof c);
+    c.x[0] = 0x1ff010;   /* (8 bytes in page 0x1ff, group 1) */
+    f_80001000(&c);
+    if (!(a64_dirty[0x1ff] && a64_dirty[4096 + 1] && set() == 2)) return 1;
+    memset(a64_dirty, 0, sizeof a64_dirty);
+    c.x[0] = 0x1ff800;   /* (4 KB from page 0x1ff, group 1, into 0x200, group 2's first) */
+    f_80002000(&c);
+    if (!(a64_dirty[0x1ff] && a64_dirty[0x200] && a64_dirty[4096 + 1] && !a64_dirty[4096 + 2] && set() == 3)) return 2;
+    memset(a64_dirty, 0, sizeof a64_dirty);
+    c.x[0] = 0xfff010;   /* (page 0xfff, the last: group 15's byte, the summary's last) */
+    f_80001000(&c);
+    if (!(a64_dirty[0xfff] && a64_dirty[4096 + 15] && set() == 2)) return 3;
+    return 0;
+}
+"#;
+    let dir = std::env::temp_dir().join(format!("longshot-builder-llvm-summary-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f.ll"), &text).unwrap();
+    std::fs::write(dir.join("h.c"), harness).unwrap();
+    let exe = dir.join("t");
+    let built = std::process::Command::new(clang)
+        .args(["-O1", "-Wno-override-module", "-mcx16"])
+        .arg(dir.join("h.c"))
+        .arg(dir.join("f.ll"))
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    let ran = built.status.success().then(|| std::process::Command::new(&exe).status().unwrap());
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    assert_eq!(
+        ran.and_then(|s| s.code()),
+        Some(0),
+        "the marks, then the first page's group's byte (exit code: which case)"
+    );
+    // (the order: the group's byte after both marks, a release store too)
+    let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s}: {text}"));
+    let sum = text.rfind("ptr @a64_dirty, i64").unwrap();
+    assert!(text[..sum].matches("ptr @a64_dirty, i64").count() >= 2 && at("lshr i64") < sum, "{text}");
+    assert!(text[sum..].contains("store atomic i8 1, ptr") && text[sum..].contains("release"), "{text}");
 }
 
 #[test]
@@ -817,6 +891,7 @@ fn the_abi_is_the_runtime_s_a64_config_h() {
     };
     assert_eq!(define("A64_HOST_BASE"), abi::MEMORY_BASE);
     assert_eq!(define("A64_DIRTY_PAGES"), abi::DIRTY_PAGES);
+    assert_eq!(define("A64_DIRTY_SUM_SHIFT"), u64::from(abi::DIRTY_SUM_SHIFT));
     assert_eq!(define("A64_MARK_BITMAP") == 1, abi::MARK_BITMAP);
     assert_eq!(define("A64_POLLING") == 1, abi::POLLS);
     assert!(Options::default().abi_differs().is_empty());

@@ -1,0 +1,480 @@
+"""The write marks' summary (rt/a64.h A64_DIRTY_SUM, host/rx_backend.c collect_sum) loses no mark and finds what
+collect_in finds.
+
+collect_in, the summary walk (collect_summary_wanted, marks_any, collect_sum) and hos_mark_written (host/hos_mem.c) are cut
+out of the source and compiled against rt/a64.h itself, its config scaled to 65,536 pages (256 groups), with three
+writers: the C macro A64_MARK (both pages' groups), hos_mark_written (every group of a range), and the lifted code's
+mark as builder/crates/llvm `mark` writes it (the two pages' marks, then the first page's group's byte alone; the Rust
+tests check the IR). The checks:
+- random marks by the three writers, random ranges (sorted and disjoint as the renderer gives them, aligned or not,
+  short, sharing a page, near page 0 and the table's end, past the guest's end; and out of order, which takes
+  collect_in's own walk): the summary walk's pages, their order and the marks it leaves are a plain walk's; after it every
+  mark left has its group's byte set (or the group before's, for a group's first page); a second walk over every page
+  finds exactly the marks left; capture-shaped ranges, then the whole table, as the renderer walks them;
+- a mark published in the middle of a walk (after each group's byte taken, and after each page taken, in turn): it is
+  taken in this walk or left for the next, never lost and never taken twice; the case of a group taken by one range,
+  the next range sharing its page, and a mark published in the group before;
+- four threads (three writers bumping a page's version before they mark it, two walks) for half a second: once the
+  writers stop and a last walk runs, every page's latest version was read by a walk after its mark was taken;
+- HOS_COLLECT_SUMMARY: on unset, off by the switches' one rule, logged once;
+- the checks catch seven mutations of the code (each fixture must fail): the window without the next group's first page;
+  no byte set back for a mark left; a group shared by two ranges walked for the first alone; the rule for a group before
+  the last taken dropped; the byte read and cleared after the walk, not taken before it; hos_mark_written without its
+  groups; A64_MARK without its groups.
+
+python -I -B tests/test_collect_summary.py [--cc gcc]
+"""
+import argparse
+import os
+import platform
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+RUN_ALL_ARGS = ["--cc", "{cc}"]
+RUN_ALL_SKIP = {"windows": "the fixture's threads are POSIX's (pthread): the code is the same C on every OS"}
+
+ROOT = Path(__file__).resolve().parents[1]
+OFF = ("", "0", "false", "off", "no")
+
+FIXTURE = r"""
+#define _POSIX_C_SOURCE 200112L
+#define _GNU_SOURCE
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include "a64.h"            /* (rt/a64.h itself, its a64_config.h scaled: A64_DIRTY_PAGES 0x10000) */
+#include "longshot_env.h"   /* (env_value_off: the switches' one rule) */
+
+uint8_t a64_dirty[A64_DIRTY_BYTES];
+uint8_t a64_gpu_pages[A64_DIRTY_PAGES / 8];
+#define HOS_GUEST_SPACE (A64_DIRTY_PAGES << 12)
+static uint64_t guest_size = A64_DIRTY_PAGES << 12;
+static uint64_t hos_guest_size(void) { return guest_size; }
+static int logged;
+static char log_line[256];
+void hos_log(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(log_line, sizeof log_line, fmt, ap);
+    va_end(ap);
+    logged++;
+}
+static int hos_ab_value(const char *name, int normal) { (void)name; return normal; }
+void *hos_xrealloc(void *old, size_t size, const char *what) {
+    void *p = realloc(old, size);
+    if (!p) { printf("out of memory: %s\n", what); exit(2); }
+    return p;
+}
+
+/* hos_mark_written, as host/hos_mem.c has it */
+@MARK_WRITTEN@
+static void host_mark(uint64_t guest, uint64_t n) { hos_mark_written((const uint8_t *)A64_MEM + guest, n); }
+
+/* the lifted code's mark, as builder/crates/llvm `mark` writes it: the marks of its first and last pages, then the byte of
+   the first page's group alone, release stores in that order */
+static void lifted_mark(uint64_t a, uint64_t n) {
+    const uint64_t first = A64_DIRTY_AT(a), last = A64_DIRTY_AT(a + n - 1);
+    __atomic_store_n(&A64_DIRTY[first], 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&A64_DIRTY[last], 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + (first >> A64_DIRTY_SUM_SHIFT)], 1, __ATOMIC_RELEASE);
+}
+
+/* the seams: after the seam_k-th group byte taken (kind 1) or page taken (kind 0), a mark published at seam_page by the
+   lifted code's mark (what a store on another thread does at that point of the walk) */
+static int seam_kind = -1, seam_k, seam_n;
+static uint64_t seam_page;
+static inline uint8_t seam_exchange(uint8_t *m, uint8_t v) {
+    const uint8_t old = __atomic_exchange_n(m, v, __ATOMIC_ACQUIRE);
+    if (old && seam_kind == 0 && ++seam_n == seam_k) lifted_mark(seam_page << 12 | 0x10, 8);
+    return old;
+}
+static inline uint8_t seam_fetch_and(uint8_t *m, uint8_t v) {
+    const uint8_t old = __atomic_fetch_and(m, v, __ATOMIC_ACQUIRE);
+    if (old && seam_kind == 1 && ++seam_n == seam_k) lifted_mark(seam_page << 12 | 0x10, 8);
+    return old;
+}
+
+#define __atomic_exchange_n(m, v, o) seam_exchange((m), (v))
+#define __atomic_fetch_and(m, v, o) seam_fetch_and((m), (v))
+@MARKS_CLEAR_256@
+@VECTOR@
+@COLLECT_IN@
+@SUMMARY@
+#undef __atomic_exchange_n
+#undef __atomic_fetch_and
+
+static uint64_t rng = 0x9E3779B97F4A7C15ull;
+static uint64_t rnd(void) {
+    rng ^= rng << 13, rng ^= rng >> 7, rng ^= rng << 17;
+    return rng;
+}
+static int bad;
+#define FAIL(...) do { printf(__VA_ARGS__); printf("\n"); bad = 1; return; } while (0)
+
+/* (the plain walk: every page of every range, in order, over a copy of the marks) */
+static size_t plain(const uint64_t (*ranges)[2], int n, uint8_t *left, uint32_t *out) {
+    size_t k = 0;
+    for (int r = 0; r < n; r++) {
+        const uint64_t hi = ranges[r][1] < guest_size ? ranges[r][1] : guest_size;
+        uint64_t p1 = (hi + 4095) >> 12;
+        if (p1 > A64_DIRTY_PAGES) p1 = A64_DIRTY_PAGES;
+        for (uint64_t p = ranges[r][0] >> 12; p < p1; p++)
+            if (left[p]) left[p] = 0, out[k++] = (uint32_t)p;
+    }
+    return k;
+}
+/* (every mark set has its group's byte, or the group before's for a group's first page) */
+static int64_t uncovered(void) {
+    for (uint64_t p = 0; p < A64_DIRTY_PAGES; p++) {
+        if (!a64_dirty[p]) continue;
+        const uint64_t c = p >> A64_DIRTY_SUM_SHIFT;
+        if (a64_dirty[A64_DIRTY_PAGES + c]) continue;
+        if (!(p & ((1u << A64_DIRTY_SUM_SHIFT) - 1)) && c && a64_dirty[A64_DIRTY_PAGES + c - 1]) continue;
+        return (int64_t)p;
+    }
+    return -1;
+}
+static uint8_t left[A64_DIRTY_PAGES];
+static uint32_t expect[A64_DIRTY_PAGES], got[A64_DIRTY_PAGES];
+static uint64_t ranges[64][2];
+#define CR ((const uint64_t (*)[2])ranges)
+static int64_t walk(const uint64_t (*r)[2], int n, uint32_t *out) {
+    uint32_t *pages = 0;
+    const int64_t k = collect_sum(r, n, &pages);
+    if (k > 0 && out) memcpy(out, pages, (size_t)k * sizeof *out);
+    free(pages);
+    return k;
+}
+/* (a store of up to 4 KB by one of the three writers, as the game's would be) */
+static void write_one(uint64_t page, int how) {
+    const uint64_t a = page << 12 | (rnd() & 4095), n = 1 + (how == 2 ? rnd() % 4096 : rnd() % 16);
+    if (a + n > A64_DIRTY_PAGES << 12) return;
+    if (how == 0) A64_MARK(a, n);
+    else if (how == 1) host_mark(a, (rnd() % 3 ? n : n + (rnd() % 64) * 4096));
+    else lifted_mark(a, n);
+}
+
+static void random_rounds(void) {
+    for (int round = 0; round < 3000 && !bad; round++) {
+        memset(a64_dirty, 0, sizeof a64_dirty);
+        const int density = round % 8;
+        const uint64_t count = density == 0 ? 0 : (1ull << (density * 2 - 1));
+        for (uint64_t i = 0; i < count; i++) {
+            uint64_t page = rnd() % A64_DIRTY_PAGES;
+            if (round % 6 == 1) page = (page & ~0xffull) | (rnd() % 2 ? 0xff : 0);   /* (at a group's edge) */
+            write_one(page, (int)(rnd() % 3));
+        }
+        if (round % 9 == 4)   /* (bytes set with no mark: a group read for nothing, harmless) */
+            for (int i = 0; i < 20; i++) a64_dirty[A64_DIRTY_PAGES + rnd() % A64_DIRTY_SUMS] = 1;
+        guest_size = round % 7 == 3 ? (rnd() % A64_DIRTY_PAGES) << 12 | (rnd() & 4095) : A64_DIRTY_PAGES << 12;
+        const int n = (int)(rnd() % 24);
+        const int shape = round % 13;   /* (4: near page 0; 9: at the table's end; 11: out of order) */
+        uint64_t at = shape == 4 ? rnd() % 70 : shape == 9 ? A64_DIRTY_PAGES - 1 - rnd() % 600 : rnd() % 4096;
+        for (int r = 0; r < n; r++) {
+            const uint64_t len = shape == 4 ? rnd() % 100 : round % 3 == 0 ? rnd() % 300 : rnd() % 9000;
+            if (shape == 11) at = rnd() % A64_DIRTY_PAGES;
+            ranges[r][0] = at << 12 | (round % 2 ? rnd() & 4095 : 0);
+            ranges[r][1] = (at + len) << 12 | (round % 2 ? rnd() & 4095 : 0);
+            if (ranges[r][1] < ranges[r][0]) ranges[r][1] = ranges[r][0];
+            if (shape == 9 && r == n - 1) ranges[r][1] = (A64_DIRTY_PAGES + rnd() % 70) << 12;
+            /* (the next range: after this one's end, sometimes in the same page, or a few pages on) */
+            at = (ranges[r][1] >> 12) + (round % 5 == 2 ? 0 : rnd() % 400);
+        }
+        memcpy(left, a64_dirty, A64_DIRTY_PAGES);
+        const size_t k = plain(CR, n, left, expect);
+        const int64_t found = walk(CR, n, got);
+        if ((size_t)found != k || (k && memcmp(got, expect, k * sizeof *got)))
+            FAIL("round %d: the summary walk found %lld pages, the plain walk %zu, or other pages or in another order", round,
+                 (long long)found, k);
+        if (memcmp(a64_dirty, left, A64_DIRTY_PAGES)) FAIL("round %d: the summary walk left other marks than the plain walk", round);
+        const int64_t u = uncovered();
+        if (u >= 0) FAIL("round %d: page %lld's mark left with no group byte: the next walk would not find it", round, (long long)u);
+        /* (then the whole table, as the collection after a capture) */
+        const uint64_t all[1][2] = {{0, A64_DIRTY_PAGES << 12}};
+        memcpy(left, a64_dirty, A64_DIRTY_PAGES);
+        const size_t k2 = plain(all, 1, left, expect);
+        const int64_t found2 = walk(all, 1, got);
+        if ((size_t)found2 != k2 || (k2 && memcmp(got, expect, k2 * sizeof *got)))
+            FAIL("round %d: the walk after it found %lld pages, %zu marks were left", round, (long long)found2, k2);
+    }
+    guest_size = A64_DIRTY_PAGES << 12;
+    if (!bad) printf("random rounds: the summary walk finds the plain walk's pages and leaves its marks, each covered\n");
+}
+
+/* (a mark published at a seam of the walk: taken in it, or left for the next, once in all) */
+static void seams(void) {
+    long schedules = 0;
+    for (int round = 0; round < 400 && !bad; round++) {
+        memset(a64_dirty, 0, sizeof a64_dirty);
+        const int n = 1 + (int)(rnd() % 3);
+        uint64_t at = rnd() % 2000;
+        for (int r = 0; r < n; r++) {
+            const uint64_t len = 1 + rnd() % 900;
+            ranges[r][0] = at << 12, ranges[r][1] = (at + len) << 12 | (rnd() % 2 ? 0x800 : 0);
+            at = (ranges[r][1] >> 12) + (rnd() % 3 ? 0 : rnd() % 50);
+        }
+        const uint64_t lo = ranges[0][0] >> 12, hi = (ranges[n - 1][1] + 4095) >> 12;
+        for (int i = 1 + (int)(rnd() % 8); i > 0; i--) write_one(lo + rnd() % (hi - lo), (int)(rnd() % 3));
+        static uint8_t base[A64_DIRTY_BYTES];
+        memcpy(base, a64_dirty, sizeof base);
+        memcpy(left, a64_dirty, A64_DIRTY_PAGES);
+        const size_t k = plain(CR, n, left, expect);
+        for (int kind = 0; kind < 2; kind++) {
+            for (int s = 1; s <= 12; s++) {
+                uint64_t q = lo + rnd() % (hi - lo);
+                if (s == 1) q = lo;
+                if (base[q]) continue;
+                memcpy(a64_dirty, base, sizeof base);
+                seam_kind = kind, seam_k = s, seam_n = 0, seam_page = q;
+                uint32_t *pages = 0;
+                const int64_t n1 = collect_sum(CR, n, &pages);
+                seam_kind = -1;
+                const int published = seam_n >= s;
+                int q1 = 0;
+                size_t e = 0;
+                for (int64_t i = 0; i < n1; i++) {
+                    if (pages[i] == q) { q1++; continue; }
+                    if (e >= k || pages[i] != expect[e]) { free(pages); FAIL("seam %d after %d: a page found out of the plain walk's order", kind, s); }
+                    e++;
+                }
+                free(pages);
+                if (e != k) FAIL("seam %d after %d (page %llu): %zu of the %zu pages marked before the walk found", kind, s,
+                                 (unsigned long long)q, e, k);
+                pages = 0;
+                const int64_t n2 = collect_sum(CR, n, &pages);
+                int q2 = 0;
+                for (int64_t i = 0; i < n2; i++) q2 += pages[i] == q;
+                const int other = n2 - q2;
+                free(pages);
+                int in_range = 0;
+                for (int r = 0; r < n; r++)
+                    in_range |= q >= ranges[r][0] >> 12 && q < (ranges[r][1] + 4095) >> 12;
+                if (published && in_range && q1 + q2 != 1)
+                    FAIL("seam %d after %d: page %llu published in the walk, found %d times in it and %d in the next", kind, s,
+                         (unsigned long long)q, q1, q2);
+                if (!(published && in_range) && q1 + q2)
+                    FAIL("seam %d after %d: page %llu found, not published in the ranges", kind, s, (unsigned long long)q);
+                if (other) FAIL("seam %d after %d: the next walk found %d pages no one marked", kind, s, other);
+                schedules++;
+            }
+        }
+    }
+    /* (one range takes groups c and c + 1 and ends at c + 1's first page; the next starts there; a mark marked before the
+       walk lies in the next range's part of c + 1; after c + 1's byte is taken, a store marks a page of c: the next range
+       must still walk its part of c + 1) */
+    if (!bad) {
+        memset(a64_dirty, 0, sizeof a64_dirty);
+        const uint64_t c = 10, edge = (c + 1) << A64_DIRTY_SUM_SHIFT;
+        ranges[0][0] = (c << A64_DIRTY_SUM_SHIFT) << 12, ranges[0][1] = edge << 12 | 0x100;   /* (into the edge page) */
+        ranges[1][0] = edge << 12 | 0x200, ranges[1][1] = (edge + 300) << 12;
+        lifted_mark((c << A64_DIRTY_SUM_SHIFT | 5) << 12, 8);   /* (group c) */
+        lifted_mark((edge + 2) << 12, 8);                       /* (group c + 1) */
+        lifted_mark((edge + 50) << 12, 8);                      /* (group c + 1, the next range's) */
+        seam_kind = 1, seam_k = 2, seam_n = 0, seam_page = (c << A64_DIRTY_SUM_SHIFT) + 9;
+        uint32_t *pages = 0;
+        const int64_t n1 = collect_sum(CR, 2, &pages);
+        seam_kind = -1;
+        int found50 = 0;
+        for (int64_t i = 0; i < n1; i++) found50 |= pages[i] == edge + 50;
+        free(pages);
+        if (!found50) FAIL("a group shared by two ranges, a store in the group before it: page %llu, marked before the walk, "
+                           "not found", (unsigned long long)(edge + 50));
+    }
+    if (!bad) printf("seams: %ld schedules, a mark published in a walk taken in it or in the next, once\n", schedules);
+}
+
+/* (four threads: three writers that bump a page's version and then mark it, the walks; after the writers stop and a last
+   walk, every page's latest version was read after its mark was taken) */
+static uint32_t version[A64_DIRTY_PAGES], seen[A64_DIRTY_PAGES];
+static int stop;
+static uint64_t writer_seed[3] = {1, 2, 3};
+static void *writer(void *arg) {
+    uint64_t s = *(uint64_t *)arg * 0x9E3779B97F4A7C15ull | 1;
+    while (!__atomic_load_n(&stop, __ATOMIC_RELAXED)) {
+        s ^= s << 13, s ^= s >> 7, s ^= s << 17;
+        const uint64_t page = (s >> 8) % 8192;
+        __atomic_fetch_add(&version[page], 1, __ATOMIC_RELAXED);
+        if (s & 1) lifted_mark(page << 12 | (s & 0xff0), 8 + ((s >> 3) & 4095));
+        else host_mark(page << 12, 1 + ((s >> 5) & 8191));
+    }
+    return 0;
+}
+static void take_all(const uint64_t (*r)[2], int n) {
+    uint32_t *pages = 0;
+    const int64_t k = collect_sum(r, n, &pages);
+    for (int64_t i = 0; i < k; i++) {
+        const uint32_t v = __atomic_load_n(&version[pages[i]], __ATOMIC_RELAXED);
+        if (v > seen[pages[i]]) seen[pages[i]] = v;
+    }
+    free(pages);
+}
+static void *walker(void *arg) {
+    static const uint64_t parts[3][2] = {{0, 900ull << 12}, {(900ull << 12) | 0x800, 3000ull << 12}, {3100ull << 12, 8192ull << 12}};
+    const uint64_t all[1][2] = {{0, 8192ull << 12}};
+    const int capture = *(int *)arg;
+    while (!__atomic_load_n(&stop, __ATOMIC_RELAXED)) {
+        if (capture) take_all(parts, 3);
+        else take_all(all, 1);
+    }
+    return 0;
+}
+static void threads(void) {
+    memset(a64_dirty, 0, sizeof a64_dirty);
+    pthread_t w[3], s[2];
+    int kinds[2] = {1, 0};
+    for (int i = 0; i < 3; i++) pthread_create(&w[i], 0, writer, &writer_seed[i]);
+    for (int i = 0; i < 2; i++) pthread_create(&s[i], 0, walker, &kinds[i]);
+    struct timespec t = {0, 500000000};
+    nanosleep(&t, 0);
+    __atomic_store_n(&stop, 1, __ATOMIC_RELAXED);
+    for (int i = 0; i < 3; i++) pthread_join(w[i], 0);
+    for (int i = 0; i < 2; i++) pthread_join(s[i], 0);
+    const uint64_t all[1][2] = {{0, 8192ull << 12}};
+    take_all(all, 1);
+    long pages = 0;
+    for (uint64_t p = 0; p < 8192; p++) {
+        if (!version[p]) continue;
+        pages++;
+        /* (a host_mark of a range marks pages after its first: their versions were not bumped, so seen may run ahead) */
+        if (seen[p] < version[p]) FAIL("threads: page %llu written up to version %u, the walks read %u", (unsigned long long)p,
+                                       version[p], seen[p]);
+    }
+    printf("threads: %ld pages written by three threads beside two walks, the latest of each read\n", pages);
+}
+
+int main(int argc, char **argv) {
+    const char *mode = argc > 1 ? argv[1] : "all";
+    memset(a64_gpu_pages, 0xff, sizeof a64_gpu_pages);   /* (every page the GPU's: every store marks) */
+    if (!strcmp(mode, "switch")) {   /* (the switch, as the environment sets it; argv[2]: 1 if it must be on) */
+        const int on = collect_summary_wanted(), again = collect_summary_wanted();
+        const char *want = argv[2][0] == '1' ? "mem: the write marks' summary: a group of 256 marks read where its byte is set"
+                                             : "mem: the write marks' summary: off, every mark of the ranges read";
+        if (on != (argv[2][0] == '1') || again != on || logged != 1 || strncmp(log_line, want, strlen(want))) {
+            printf("HOS_COLLECT_SUMMARY: %d, logged %d times: \"%s\"\n", on, logged, log_line);
+            return 1;
+        }
+        return 0;
+    }
+    random_rounds();
+    if (!bad) seams();
+    if (!bad) threads();
+    return bad;
+}
+"""
+
+
+def block(text, marker):
+    start = text.index(marker)
+    end = text.index("{", start) + 1
+    depth = 1
+    while depth:
+        depth += (text[end] == "{") - (text[end] == "}")
+        end += 1
+    return text[start:end]
+
+
+def fixture(backend, mem):
+    at = backend.index("/* (the vector walk, on x86-64 and arm64:")
+    s0 = backend.index("/* The summary walk (HOS_COLLECT_SUMMARY")
+    return (FIXTURE.replace("@MARK_WRITTEN@", block(mem, "void hos_mark_written(const void *p, size_t n) {"))
+            .replace("@MARKS_CLEAR_256@", block(backend, "static inline int marks_clear_256("))
+            .replace("@VECTOR@", backend[at:backend.index("static int64_t collect_in(", at)])
+            .replace("@COLLECT_IN@", block(backend, "static int64_t collect_in("))
+            .replace("@SUMMARY@", backend[s0:backend.index("static int64_t collect_sum(", s0)]
+                     + block(backend, "static int64_t collect_sum(")))
+
+
+# (each must fail the fixture: what the checks are there for)
+MUTATIONS = {
+    "the window without the next group's first page": ("backend", "w0 + g + 1 < A64_DIRTY_PAGES ? w0 + g + 1", "w0 + g < A64_DIRTY_PAGES ? w0 + g", 2),
+    "no byte set back for a mark left": ("backend", "if (marks_any(w0, w1)) __atomic_store_n(", "if (0 && marks_any(w0, w1)) __atomic_store_n(", 1),
+    "a group two ranges share walked for the first alone": ("backend", "if (!ntaken || c != last) {", "{", 1),
+    "the rule for a group before the last taken dropped": ("backend", "if (ntaken && c < last) continue;", "", 1),
+    "the byte cleared after the walk": ("backend", "if (marks_any(w0, w1)) __atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + taken[i]], 1,",
+                                        "__atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + taken[i]], 0,", 1,
+                                        "!__atomic_fetch_and(s, 0, __ATOMIC_ACQUIRE)", "!__atomic_load_n(s, __ATOMIC_ACQUIRE)"),
+    "hos_mark_written without its groups": ("mem", "__atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + g], 1, __ATOMIC_RELEASE);", ";", 1),
+    "A64_MARK without its groups": ("a64", "__atomic_store_n(&A64_DIRTY_SUM(A64_DIRTY_AT(a)), 1, __ATOMIC_RELEASE), \\",
+                                    "(void)0, \\", 2, "__atomic_store_n(&A64_DIRTY_SUM(A64_DIRTY_AT((a) + (n) - 1)), 1, __ATOMIC_RELEASE)",
+                                    "(void)0"),
+}
+
+
+def build(cc, tmp, name, backend, mem, a64, config):
+    d = Path(tmp) / name
+    d.mkdir()
+    (d / "a64.h").write_text(a64, encoding="utf-8")
+    (d / "a64_config.h").write_text(config, encoding="utf-8")
+    c = d / "fixture.c"
+    c.write_text(fixture(backend, mem), encoding="utf-8")
+    exe = d / "fixture"
+    x86 = platform.machine().lower() in ("x86_64", "amd64")
+    r = subprocess.run([cc, "-O1", "-std=gnu11", *(["-mcx16"] if x86 else []), "-pthread", "-Wall", "-Wno-unused-function", "-I", str(d),
+                        "-I", str(ROOT / "gpu" / "vk" / "compat"), str(c), "-o", str(exe)], capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(f"{name}: the fixture did not build:\n{r.stderr}")
+    return exe
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--cc", default="gcc")
+    a = p.parse_args()
+    if sys.platform == "win32":
+        print("SKIP: the fixture's threads are POSIX's")
+        return 0
+    backend = (ROOT / "host" / "rx_backend.c").read_text(encoding="utf-8")
+    mem = (ROOT / "host" / "hos_mem.c").read_text(encoding="utf-8")
+    a64 = (ROOT / "builder" / "rt" / "a64.h").read_text(encoding="utf-8")
+    config = (ROOT / "builder" / "rt" / "a64_config.h").read_text(encoding="utf-8")
+    assert "#define A64_DIRTY_PAGES 0x8000000ULL" in config
+    config = config.replace("#define A64_DIRTY_PAGES 0x8000000ULL", "#define A64_DIRTY_PAGES 0x10000ULL")
+    # (the writers' order, as the scan needs it: the marks first, then their group's byte)
+    mark = a64[a64.index("#elif A64_MARK_BITMAP"):a64.index("#endif", a64.index("#elif A64_MARK_BITMAP"))]
+    for variant in mark.split("#else"):   # (with the GPU page bitmap, and without)
+        assert variant.index("A64_DIRTY_SUM(") > variant.rindex("&A64_DIRTY[A64_DIRTY_AT("), "A64_MARK: its groups' bytes after its marks"
+    mw = block(mem, "void hos_mark_written(const void *p, size_t n) {")
+    assert mw.index("A64_DIRTY_PAGES + g") > mw.index("&A64_DIRTY[q]"), "hos_mark_written: its groups' bytes after its marks"
+    with tempfile.TemporaryDirectory(prefix="collect-summary-") as tmp:
+        exe = build(a.cc, tmp, "as-built", backend, mem, a64, config)
+        r = subprocess.run([str(exe)], capture_output=True, text=True, env={k: v for k, v in os.environ.items() if k != "HOS_COLLECT_SUMMARY"})
+        print(r.stdout, end="")
+        if r.returncode:
+            print("FAIL: the summary walk")
+            return 1
+        for value in (None, "1", "on", "0", "off", "false", "no", " No ", ""):
+            env = {k: v for k, v in os.environ.items() if k != "HOS_COLLECT_SUMMARY"}
+            if value is not None:
+                env["HOS_COLLECT_SUMMARY"] = value
+            on = value is None or value.strip().lower() not in OFF
+            r = subprocess.run([str(exe), "switch", "1" if on else "0"], capture_output=True, text=True, env=env)
+            if r.returncode:
+                print(f"FAIL: HOS_COLLECT_SUMMARY={value!r}: {r.stdout.strip()}")
+                return 1
+        print("HOS_COLLECT_SUMMARY: on unset, off by the switches' one rule, logged once")
+        for i, (name, m) in enumerate(MUTATIONS.items()):
+            files = {"backend": backend, "mem": mem, "a64": a64}
+            which, old, new, count = m[:4]
+            assert files[which].count(old) == count, f"{name}: the mutation's text is gone: {old}"
+            files[which] = files[which].replace(old, new)
+            if len(m) > 4:
+                assert files[which].count(m[4]) >= 1, f"{name}: the mutation's second text is gone: {m[4]}"
+                files[which] = files[which].replace(m[4], m[5])
+            exe = build(a.cc, tmp, f"mutation-{i}", files["backend"], files["mem"], files["a64"], config)
+            r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=300)
+            if r.returncode == 0:
+                print(f"FAIL: the checks do not catch: {name}")
+                return 1
+            print(f"caught: {name}: {r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.returncode}")
+    print("write marks' summary: all checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
