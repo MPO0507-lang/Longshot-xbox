@@ -38,9 +38,10 @@ const S_MARGIN: u64 = 0x78;
 const S_SET: [u64; 3] = [0xaf, 0xb6, 0xb7];
 const M: f32 = 1.4;
 
+/// The unwired sites have no rows, so no `SiteId`: the callbacks use only the context, and run under a wired site's.
 fn fire(name: &str, c: &mut Ctx) -> i32 {
-    let (_, callback) = crate::callbacks().into_iter().find(|(site, _)| *site == name).unwrap();
-    Handler::Fn(callback).run_for_test(SiteId::by_name(name).unwrap(), c)
+    let (_, callback) = crate::unwired_callbacks().into_iter().find(|(site, _)| *site == name).unwrap();
+    Handler::Fn(callback).run_for_test(SiteId::by_name(crate::MODEL_BOX.site).unwrap(), c)
 }
 
 fn f32s(at: u64, values: &[f32]) {
@@ -353,13 +354,20 @@ fn a_prediction_left_pending_stays_not_compared_and_another_thread_does_not_take
 #[test]
 fn modes_install_the_jump_and_only_check_mode_its_way_out() {
     let _lock = TEST.lock().unwrap();
-    let names = || crate::callbacks().into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+    // Unwired: no site rows (an off site still costs the lift a flag check), and nothing installed in any mode.
+    for site in [COUNTER.1, END_SITE] {
+        assert!(SiteId::by_name(site).is_none(), "{site} would add a flag check to the lift");
+    }
+    let installed = || crate::callbacks().into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+    let names = || crate::unwired_callbacks().into_iter().map(|(n, _)| n).collect::<Vec<_>>();
     setup("0", BASES[0]);
     assert!(names().is_empty());
     setup("1", BASES[0]);
     assert!(names().contains(&COUNTER.1) && !names().contains(&END_SITE));
+    assert!(!installed().contains(&COUNTER.1));
     setup("check", BASES[0]);
     assert!(names().contains(&COUNTER.1) && names().contains(&END_SITE));
+    assert!(!installed().contains(&COUNTER.1) && !installed().contains(&END_SITE));
     // HOS_AB: the native pass is switched off between calls.
     let mut c = case(BASES[0], "1", false);
     fake::set_switch("HOS_AB", "HOS_NATIVE_BOUNDS=0,3,60");

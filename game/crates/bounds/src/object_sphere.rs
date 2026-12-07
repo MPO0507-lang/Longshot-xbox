@@ -289,6 +289,9 @@ fn compare(cx: &mut SiteCx) -> i32 {
     0
 }
 
+/// The jump and, in check mode, its way out. Unwired: slower than main's lift (100.63 against 67.43 ns a pass), so
+/// `callbacks` installs neither and the sites have no rows; the tests install them on the stand-in host.
+#[cfg_attr(not(test), allow(dead_code, reason = "measured slower than main's lift; kept for offline checks"))]
 pub(super) fn install(mut sites: Vec<(&'static str, SiteFn)>, mode: Mode, ab: bool) -> Vec<(&'static str, SiteFn)> {
     sites.push((
         COUNTER.1,

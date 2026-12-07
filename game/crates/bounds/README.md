@@ -1,6 +1,6 @@
 # Native model bounds
 
-The engine registers whole-function entries for model box and bounding sphere, plus a jump site for the object pass's bounding sphere. Transform-history rotation is unwired ([below](#unwired-since-2235)): its kernel, callbacks and tests stay, but its sites are not in the site table, so the game runs its translated code. The C kernels in `kernels/` were written from the [behavioural kits](../../../docs/dev/reference/native-bounds/README.md). `HOS_NATIVE_BOUNDS` selects native execution, translation (`0`), or comparison (`check`).
+The engine registers whole-function entries for model box and bounding sphere. The object pass's bounding-sphere stretch is unwired. Transform-history rotation is unwired ([below](#unwired-since-2235)): its kernel, callbacks and tests stay, but its sites are not in the site table, so the game runs its translated code. The C kernels in `kernels/` were written from the [behavioural kits](../../../docs/dev/reference/native-bounds/README.md). `HOS_NATIVE_BOUNDS` selects native execution, translation (`0`), or comparison (`check`).
 
 An ExeFS patch that touches a signature, guard or site point can prevent placement. At game initialization the build's patch manifest identifies affected routines. Each hook leaves its work to translation if the manifest is unavailable or a patch intersects its code. The model-box check also covers the shape-of-mesh class function, the mesh-box class function and the matrix transform. The object sphere's also covers the fast paths of the three settings readers its stretch calls. Other bounds hooks can continue to answer.
 
@@ -22,6 +22,10 @@ Median nanoseconds per ordinary call on one core, with total CPU below 10% in ev
 | Bounding sphere | 825.40 | 820.48 | 486.13 | Enabled then; unwired after #2235, wired again on a new kernel ([below](#unwired-since-2235)) |
 | Rotation through return | 404.16 | 418.17 | 398.90 | Enabled then; unwired since #2235 |
 | Sphere merge | 19.61 | 19.85 | 67.92 | slower (67.92 against 19.61), left unwired |
+| Object sphere (a pass) | 67.43 | 71.01 | 100.63 | slower (100.63 against 67.43 ns a pass), left unwired |
+
+The object sphere's row is the production-hook timing of 2026-12-07 (three interleaved trials, a quiet PC); its
+section below describes the hook as written.
 
 All three enabled hooks beat main in every run. Main here is the pinned main before #2235. The table gives medians only. The runs' spreads are not recorded here. Rotation's margin is 5.26 ns (1.3%). The earlier direct-read timings were 403.62 ns for model box, 346.31 ns for bounding sphere, 395.64 ns for rotation and 48.52 ns for sphere merge. Guarded reads still cost time on each piece.
 
@@ -44,6 +48,11 @@ The four unwired sites (`bounds.rotation` with its zero-angle resume and two che
 **Bounding sphere, wired again (2026-12-10).** A new kernel (`kernels/bsphere/bounds_bsphere.c`), written by separate implementer sessions from the revised kit alone ([reference](../../../docs/dev/reference/native-bounds/README.md)), is faster than main's lift through the production hook: 305.41 against 421.40 ns a call (main @ `0ffba5481`'s own object of the routine against the branch's lift with the site and the release callback; 320 ordinary inputs on which main, the site off and the callback agree on every observable byte, each answered; MXCSR as a game thread's for the case's FZ; one core; three trials of 28 interleaved rounds, medians, the callback faster than main in every trial; load 6 to 7 %). The site off costs 444.72. The kernel alone, in the kit's paired bench against main's object of the routine: 146.50 against 544.02 ns a call. The kit's check, four seeds of 20,000 cases plus its directed cases at x86-64-v3, v2 and the baseline: 0 mismatches, every outcome the reference's. The revised kit enters the kernel at the game's own float control for the call's FZ (MXCSR `0x9FC0` under FZ, `0x1F80` without), so plain SSE arithmetic flushes as the game does; it requires a decline where an add or subtract gives a result the flush turns into zero, since the routine raises Underflow there.
 
 ## The object's bounding sphere
+
+**Left unwired**: slower (100.63 against 67.43 ns a pass) than main's lift. The kernel, the hook, its tests and its
+proof stay; `bounds.objectSphere` and `bounds.objectSphereEnd` have no rows in `game/sites/sites.toml` (an off site
+still costs the lift a flag check) and `callbacks` installs neither. The tests install them on the stand-in host
+(`unwired_callbacks`). A later, wider rewrite can call the kernel directly or put the rows back.
 
 `bounds.objectSphere` is a `jump` site in the bounds update's object pass (kit `rotloops`): from the store of the
 object's new state word to the first step of the viewer walk. It does not overlap rotation's stretch, which lies later

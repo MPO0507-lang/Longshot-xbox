@@ -342,7 +342,7 @@ fn every_callback() -> Vec<(&'static str, SiteFn)> {
     if mode == Mode::Off {
         return Vec::new();
     }
-    let ab = mode == Mode::On && host_sys::paths::switch("HOS_AB").is_some_and(|v| v.starts_with("HOS_NATIVE_BOUNDS="));
+    let ab = ab_plan(mode);
     let sites = PIECES
         .iter()
         .map(|p| {
@@ -360,7 +360,24 @@ fn every_callback() -> Vec<(&'static str, SiteFn)> {
         .collect();
     #[cfg(feature = "fake")]
     let sites = rotation::install(sites, mode, ab);
-    object_sphere::install(sites, mode, ab)
+    // The object sphere is slower than main's lift (100.63 against 67.43 ns a pass): left unwired, with no site rows.
+    sites
+}
+
+/// Whether an A/B plan for bounds selects the callbacks that read its live side.
+fn ab_plan(mode: Mode) -> bool {
+    mode == Mode::On && host_sys::paths::switch("HOS_AB").is_some_and(|v| v.starts_with("HOS_NATIVE_BOUNDS="))
+}
+
+/// The unwired object sphere's callbacks as `callbacks` would install them, for the tests, which drive them on the
+/// stand-in host (its sites have no rows: `SiteId::by_name` has none for them).
+#[cfg(test)]
+fn unwired_callbacks() -> Vec<(&'static str, SiteFn)> {
+    let mode = mode();
+    if mode == Mode::Off {
+        return Vec::new();
+    }
+    object_sphere::install(Vec::new(), mode, ab_plan(mode))
 }
 
 /// Log the final counts for every piece.

@@ -73,7 +73,7 @@ fn modes_and_residual_worker_counts() {
     setup("0", 1 << 36);
     assert!(callbacks().is_empty());
     setup("1", 1 << 36);
-    assert_eq!(callbacks().len(), 3);
+    assert_eq!(callbacks().len(), 2);
     fake::set_switch("HOS_AB", "HOS_NATIVE_BOUNDS=0,3,60");
     let (_, installed) = callbacks().into_iter().find(|(name, _)| *name == MODEL_BOX.site).unwrap();
     let site = SiteId::by_name(MODEL_BOX.site).unwrap();
