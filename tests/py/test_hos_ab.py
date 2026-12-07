@@ -31,7 +31,7 @@ WIRED = {
     # (read once at the start of each audio frame; each Rust kernel gives its C loop's bits, and the voices', filters'
     # and limiter's state is the same fields either way: host/tests/audio/native_dsp.c flips it every frame)
     "HOS_NATIVE_AUDIO_DSP": "host/nn_audio.c",
-    # (read at each call of the effect area's two trigger hooks on the plain path; a call is answered alone, the host
+    # (read at each call of the effect area's emitter axes hook on the plain path; a call is answered alone, the host
     # kernel giving the lifted routine's exact bytes, and nothing is kept between two calls)
     "HOS_NATIVE_FX": "game/crates/fx/src/lib.rs",
     "HOS_NATIVE_OCC_RASTER": "game/crates/occ-raster/src/lib.rs",
