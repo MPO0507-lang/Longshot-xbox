@@ -10,9 +10,9 @@ use game_sites::{Handler, SiteId};
 use host_sys::{Ctx, fake};
 
 use crate::layout::{
-    OCC_BOXES, OCC_COUNT, OCC_CURSOR, OCC_FLAGS_CELL, OCC_HALF, OCC_INDEX, OCC_JOB, OCC_PROJECTION, OCC_RECORD_BYTES,
-    OCC_RECORDS, OCC_RECORDS_AT, OCC_RECORDS_COUNTER, OCC_RELOAD, OCC_RELOAD_REG, OCC_TAG, OCC_VIEW, OCC_VOLUME,
-    OCC_VOLUME_SLOT, VIEW_PROJECTION,
+    BOX_TEST, OCC_BOXES, OCC_COUNT, OCC_CURSOR, OCC_FLAGS_CELL, OCC_HALF, OCC_INDEX, OCC_JOB, OCC_PROJECTION,
+    OCC_RECORD_BYTES, OCC_RECORDS, OCC_RECORDS_AT, OCC_RECORDS_COUNTER, OCC_RELOAD, OCC_RELOAD_REG, OCC_TAG, OCC_VIEW,
+    OCC_VOLUME, OCC_VOLUME_SLOT, VIEW_PROJECTION,
 };
 use crate::occloops::{
     self, BoxesCall, BoxesKernel, BoxesOut, RECORDS_BYTES, RecordsKernel, RecordsOut, TEST_KERNELS, TEST_NO_COPY,
@@ -268,7 +268,7 @@ fn box_loop_declines_leave_everything() {
         }
         assert!(fake::marks().is_empty());
         // the code patched (the box test the loop calls): stands aside
-        host_sys::info::set_exefs_writes(Some(vec![(0x8002_9250, 0x8002_9254)]));
+        host_sys::info::set_exefs_writes(Some(vec![(BOX_TEST + 0x10, BOX_TEST + 0x14)]));
         occloops::forget_stock();
         let mut raw = b.ctx();
         assert_eq!(run("visibility.occBoxes", &mut raw), 0);
