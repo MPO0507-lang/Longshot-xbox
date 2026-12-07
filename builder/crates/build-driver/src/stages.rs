@@ -603,14 +603,15 @@ mod tests {
         let (b, mut out, mut i) = (src.as_bytes(), Vec::new(), 0);
         let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
         while i < b.len() {
-            // (a raw string: r, then #s, then a quote, the r not part of a name (a b before it is the string's))
-            let raw_at =
-                if b[i] == b'r' && (i == 0 || !ident(b[i - 1]) || (b[i - 1] == b'b' && (i < 2 || !ident(b[i - 2])))) {
-                    let hashes = b[i + 1..].iter().take_while(|&&c| c == b'#').count();
-                    (b.get(i + 1 + hashes) == Some(&b'"')).then_some(hashes)
-                } else {
-                    None
-                };
+            // (a raw string: r, then #s, then a quote, the r not part of a name (a b or c before it is the string's))
+            let raw_at = if b[i] == b'r'
+                && (i == 0 || !ident(b[i - 1]) || (matches!(b[i - 1], b'b' | b'c') && (i < 2 || !ident(b[i - 2]))))
+            {
+                let hashes = b[i + 1..].iter().take_while(|&&c| c == b'#').count();
+                (b.get(i + 1 + hashes) == Some(&b'"')).then_some(hashes)
+            } else {
+                None
+            };
             if let Some(hashes) = raw_at {
                 let close: Vec<u8> = std::iter::once(b'"').chain(std::iter::repeat_n(b'#', hashes)).collect();
                 let body = i + 2 + hashes;
@@ -701,9 +702,32 @@ mod tests {
             (r###"x(r#"y "{" z"#); w"###, r#"x(""); w"#),
             (r"let q = '\''; let b = '{'; f(q)", "let q = '_'; let b = '_'; f(q)"),
             ("fn f<'a>(s: &'a str) {}", "fn f<'a>(s: &'a str) {}"),
+            (r###"let m = cr#"x "}" y"#; let n = br"}"; z"###, r#"let m = c""; let n = b""; z"#),
         ] {
             assert_eq!(code_of(src), code, "{src:?}");
         }
+    }
+
+    /// In `f` (code, its spaces out), the assignments to `lhs`: `lhs=`, not `lhs==`, and `lhs` not the end of a longer
+    /// name or path.
+    fn assignments(f: &str, lhs: &str) -> usize {
+        let before = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
+        let set = format!("{lhs}=");
+        f.match_indices(&set)
+            .filter(|&(at, _)| {
+                !f[..at].chars().next_back().is_some_and(before) && !f[at + set.len()..].starts_with('=')
+            })
+            .count()
+    }
+
+    #[test]
+    fn fn_code_and_assignments_read_the_code() {
+        // (a doc comment and a string naming the function are not it, nor a brace in a comment or a string its end)
+        let src = "/// `pub fn g() { x }`\nfn h() { let s = \"pub fn g() {\"; }\npub fn g(a: u8) {\n    // }\n    \
+                   let b = \"}\";\n    c.mode = 1;\n}\n";
+        assert_eq!(fn_code(src, "pub fn g("), "pubfng(a:u8){letb=\"\";c.mode=1;}");
+        // (an assignment counted; a comparison, another value's field, a longer path, not)
+        assert_eq!(assignments("c.mode=m;ifc.mode==g{}probe_c.mode=d;x.c.mode=e;", "c.mode"), 1);
     }
 
     /// In `code`, the index just past the `}` that closes the `{` at `open`, braces in strings skipped.
@@ -825,6 +849,9 @@ mod tests {
             ("#define A64_MODULE_ABI 3\n#if A64_MODULE_ABI != 3\n#error\n#endif\n", None),
             ("#define A64_MODULE_ABI 3\n#undef A64_MODULE_ABI\n", None),
             ("#define A64_MODULE_ABI_OLD 2\n#define A64_MODULE_ABI 3\n", Some(3)),
+            ("#define A64_MODULE_ABI 3\n// note\r#undef A64_MODULE_ABI\r#define A64_MODULE_ABI 2\n", None),
+            ("// note\r#define A64_MODULE_ABI 2\r", Some(2)),
+            ("#define \\\n\rA64_MODULE_ABI 2\n\r", Some(2)),
             (
                 "/* ls_game_module(A64_MODULE_ABI) */\n#define A64_MODULE_ABI 3   /* (A64_MODULE_ABI, the table's) */\n",
                 Some(3),
@@ -860,8 +887,7 @@ mod tests {
         // mode it reads set once, before it, from the one asked, the game's by default)
         let gate = statement_of(&f, f.find('{').unwrap(), gate_head);
         let mode = statement_of(&f, f.find('{').unwrap(), "c.mode=mode.unwrap_or(build_compile::Mode::Game);");
-        let sets = f.match_indices("c.mode=").filter(|&(at, _)| !f[at + "c.mode=".len()..].starts_with('=')).count();
-        assert!(mode < gate && sets == 1, "the mode not set once before the game's block: {f}");
+        assert!(mode < gate && assignments(&f, "c.mode") == 1, "the mode not set once before the game's block: {f}");
         let gate_end = block_end(&f, gate + gate_head.len() - 1);
         let check = statement_of(&f, gate + gate_head.len() - 1, "stages::check_module_abi(&p.work.gen_dir,&p.root)?;");
         let compile = at("st.compile.compile(&c,r)");
