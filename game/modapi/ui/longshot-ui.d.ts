@@ -347,7 +347,11 @@ declare module "longshot/ui" {
   export function Text(props: NodeProps & { maxLines?: number; part?: "value"; children?: string | number | boolean | null | undefined |
     readonly (string | number | boolean | null | undefined)[] }): UiNode;
   /** A PNG of the mod's folder, its pixels times tint ("#ffffff": as it is). */
-  export function Image(props: NodeProps & { src: string; fit?: "contain" | "cover" | "fill" | "none"; tint?: Color }): UiNode;
+  /** A picture: a PNG of the mod's own folder (src), or one of the game's own UI textures (game: its path under UI/
+   *  without .bntx.zs, "UI/CustomTex/Map/Field/KokiriForest_Child_00"), read from the player's game; the mod never sees
+   *  its pixels. A Canvas's image command takes the same texture as the src "game:" and its path. */
+  export function Image(props: NodeProps & ({ src: string; game?: never } | { game: string; src?: never }) &
+    { fit?: "contain" | "cover" | "fill" | "none"; tint?: Color }): UiNode;
   /** A built-in icon (name), in the text's colour (or tint) and size; or the game's own picture of an item (item, its name
    *  as items.held() gives it: "Item_Bomb"), in that square, tinted only when tint is given. */
   export function Icon(props: NodeProps & ({ name: IconName; item?: never } | { item: string; name?: never }) &

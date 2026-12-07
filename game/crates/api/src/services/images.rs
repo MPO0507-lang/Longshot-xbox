@@ -53,6 +53,11 @@ pub const IMAGE_FILE_BYTES: usize = 4 << 20;
 pub const IMAGE_SIDE: u32 = 2048;
 /// One image decoded (RGBA8), at most bytes.
 pub const IMAGE_BYTES: usize = 4 << 20;
+/// One of the game's own textures decoded (`<Image game>`), at most bytes: the mod's whole budget ([`IMAGES_BYTES`]),
+/// so a full-detail map (2000 x 1440: 11 MiB) shows whole, one at a time beside a mod's small images.
+pub const GAME_TEXTURE_BYTES: usize = IMAGES_BYTES;
+/// A game texture's path, at most bytes.
+pub const GAME_TEXTURE_PATH: usize = 200;
 /// A mod's images decoded, all together, at most bytes.
 pub const IMAGES_BYTES: usize = 16 << 20;
 /// A `src`'s bytes, at most.
@@ -86,13 +91,42 @@ pub fn path_ok(p: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether `src` is one UI takes: a PNG of the mod's folder ([`path_ok`]) or an item's icon (`item:` and its name,
-/// [`item_ok`]: an Icon's `item`).
+/// Whether `src` is one UI takes: a PNG of the mod's folder ([`path_ok`]), an item's icon (`item:` and its name,
+/// [`item_ok`]: an Icon's `item`) or one of the game's UI textures (`game:` and its path, [`game_texture_ok`]: an
+/// Image's `game`).
 pub fn ui_src_ok(src: &str) -> Result<(), String> {
     if let Some(n) = src.strip_prefix(game_ui::ops::ITEM_PREFIX) {
         return item_ok(n);
     }
+    if let Some(p) = src.strip_prefix(game_ui::ops::GAME_PREFIX) {
+        return game_texture_ok(p);
+    }
     path_ok(src)
+}
+
+/// Whether `path` names one of the game's UI textures as `<Image game>` takes it: under `UI/`, parts of a-z, A-Z, 0-9,
+/// '.', '_' and '-' split by '/', none empty, "." or "..", at most [`GAME_TEXTURE_PATH`] bytes, without its
+/// `.bntx.zs` (`UI/CustomTex/Map/Field/KokiriForest_Child_00`); `Err` says why not.
+pub fn game_texture_ok(path: &str) -> Result<(), String> {
+    let shown: String = path.chars().take(80).collect();
+    if path.is_empty() || path.len() > GAME_TEXTURE_PATH {
+        return Err(format!("a game texture is a path of 1 to {GAME_TEXTURE_PATH} bytes under UI/"));
+    }
+    if !path.starts_with("UI/") {
+        return Err(format!("\"{shown}\": a game texture is one of the game's UI textures, its path under UI/"));
+    }
+    for part in path.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return Err(format!("\"{shown}\": no empty, \".\" or \"..\" part in a game texture's path"));
+        }
+        if !part.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)) {
+            return Err(format!("\"{shown}\": a game texture's path is made of a-z, A-Z, 0-9, '.', '_', '-' and '/'"));
+        }
+    }
+    if path.to_ascii_lowercase().ends_with(".bntx.zs") || path.to_ascii_lowercase().ends_with(".bntx") {
+        return Err(format!("\"{shown}\": a game texture is named without its .bntx.zs"));
+    }
+    Ok(())
 }
 
 /// Whether `name` is an item's name as `<Icon item>` takes it (an actor's of the game's: letters, digits and '_', 1 to
@@ -114,6 +148,8 @@ enum Source {
     File(String),
     /// The game's icon of an item, by the item's name.
     Item(String),
+    /// One of the game's UI textures, by its path.
+    Game(String),
 }
 
 impl std::fmt::Display for Source {
@@ -121,6 +157,7 @@ impl std::fmt::Display for Source {
         match self {
             Source::File(p) => f.write_str(p),
             Source::Item(n) => write!(f, "(the icon of {n})"),
+            Source::Game(p) => write!(f, "(the game's texture {p})"),
         }
     }
 }
@@ -144,6 +181,8 @@ enum Work {
     File { root: Option<PathBuf>, path: String, disk: Arc<dyn Disk> },
     /// The game's icon of an item.
     Item { name: String, icons: Option<Arc<dyn ItemIcons>> },
+    /// One of the game's UI textures.
+    Game { path: String, icons: Option<Arc<dyn ItemIcons>> },
 }
 
 /// One image to decode: what the thread reads, and where it puts its answer.
@@ -161,6 +200,22 @@ impl Job {
                 let (w, h, px) = icons.icon(name)?;
                 if w == 0 || h == 0 || w > IMAGE_SIDE || h > IMAGE_SIDE || px.len() != (w as usize) * (h as usize) * 4 {
                     return Err(format!("its icon is {w} x {h} pixels: not one the mods' UI shows"));
+                }
+                return Ok((w, h, px));
+            }
+            Work::Game { path, icons } => {
+                let Some(icons) = icons else { return Err("this game has no reader of its textures".into()) };
+                let (w, h, px) = icons.texture(path)?;
+                if w == 0 || h == 0 || w > IMAGE_SIDE || h > IMAGE_SIDE || px.len() != (w as usize) * (h as usize) * 4 {
+                    return Err(format!(
+                        "it is {w} x {h} pixels: not one the mods' UI shows (at most {IMAGE_SIDE} a side)"
+                    ));
+                }
+                if px.len() > GAME_TEXTURE_BYTES {
+                    return Err(format!(
+                        "it is {} bytes decoded, over the {GAME_TEXTURE_BYTES} a game texture may",
+                        px.len()
+                    ));
                 }
                 return Ok((w, h, px));
             }
@@ -258,6 +313,10 @@ impl ImageSet {
         if let Some(n) = src.strip_prefix(game_ui::ops::ITEM_PREFIX) {
             return self.item(n);
         }
+        if let Some(p) = src.strip_prefix(game_ui::ops::GAME_PREFIX) {
+            game_texture_ok(p)?;
+            return self.of(Source::Game(p.to_owned()));
+        }
         path_ok(src)?;
         self.of(Source::File(src.to_owned()))
     }
@@ -339,6 +398,7 @@ impl ImageSet {
                     State::New => {
                         let work = match &e.source {
                             Source::Item(name) => Work::Item { name: name.clone(), icons: from.icons.cloned() },
+                            Source::Game(path) => Work::Game { path: path.clone(), icons: from.icons.cloned() },
                             _ => Work::File {
                                 root: from.root.cloned(),
                                 path: e.source.to_string(),
@@ -489,6 +549,14 @@ mod more_tests {
         fn icon(&self, item: &str) -> Result<(u32, u32, Vec<u8>), String> {
             if item == "Item_Bomb" { Ok((2, 1, vec![9; 8])) } else { Err("the game has no icon of that name".into()) }
         }
+
+        fn texture(&self, path: &str) -> Result<(u32, u32, Vec<u8>), String> {
+            match path {
+                "UI/CustomTex/Map/Field/Test_00" => Ok((3, 2, vec![7; 24])),
+                "UI/CustomTex/Map/Field/Huge_00" => Ok((2048, 2048, vec![0; 2048 * 2048 * 4])),
+                _ => Err("the game has no texture of that name".into()),
+            }
+        }
     }
 
     #[test]
@@ -510,5 +578,63 @@ mod more_tests {
         assert_eq!((v.state, v.w, v.h), (image_state::READY, 2, 1));
         assert_eq!(s.view(none).map(|v| v.state), Some(image_state::FAILED));
         assert_eq!(s.bytes(), 8);
+    }
+
+    #[test]
+    fn a_game_texture_is_a_path_under_ui_without_its_extension() {
+        for ok in ["UI/CustomTex/Map/Field/KokiriForest_Child_00", "UI/Tex/Icon/Item_Bomb"] {
+            assert_eq!(game_texture_ok(ok), Ok(()), "{ok}");
+            assert_eq!(ui_src_ok(&format!("game:{ok}")), Ok(()), "{ok}");
+        }
+        for bad in [
+            "",
+            "CustomTex/Map/Field/X",
+            "/UI/X",
+            "UI//X",
+            "UI/../Pack/X",
+            "UI/./X",
+            "UI/X.bntx.zs",
+            "UI/X.bntx",
+            "UI/a b",
+            "UI/X:Y",
+        ] {
+            assert!(game_texture_ok(bad).is_err(), "{bad:?}");
+        }
+        assert!(game_texture_ok(&format!("UI/{}", "a".repeat(GAME_TEXTURE_PATH))).is_err(), "too long");
+    }
+
+    #[test]
+    fn a_game_texture_is_read_through_the_games_reader_and_capped() {
+        host_sys::fake::reset();
+        let disk: Arc<dyn Disk> = Arc::new(MemDisk::new());
+        let icons: Arc<dyn ItemIcons> = Arc::new(Icons);
+        let mut s = ImageSet::default();
+        let map = s.get("game:UI/CustomTex/Map/Field/Test_00").unwrap();
+        assert_eq!(s.get("game:UI/CustomTex/Map/Field/Test_00").unwrap(), map, "one image a texture");
+        assert_ne!(s.item("Item_Bomb").unwrap(), map);
+        let none = s.get("game:UI/CustomTex/Map/Field/Nothing_00").unwrap();
+        // (2048 x 2048 is 16 MiB decoded: as much as a game texture may be, and the whole of the mod's images)
+        let huge = s.get("game:UI/CustomTex/Map/Field/Huge_00").unwrap();
+        assert!(s.get("game:Pack/Actor/X").is_err(), "outside UI/");
+        let from = Sources { root: None, disk: &disk, icons: Some(&icons) };
+        s.frame("me/a", &from);
+        s.settle();
+        assert!(s.frame("me/a", &from));
+        let v = s.view(map).unwrap();
+        assert_eq!((v.state, v.w, v.h), (image_state::READY, 3, 2));
+        assert_eq!(s.view(none).map(|v| v.state), Some(image_state::FAILED));
+        // the mod's budget holds the huge texture or the rest, never both past 16 MiB
+        assert!(s.bytes() <= IMAGES_BYTES);
+        let huge_state = s.view(huge).map(|v| v.state);
+        assert!(huge_state == Some(image_state::READY) || huge_state == Some(image_state::FAILED));
+
+        // a game with no reader of its textures says so
+        let mut t = ImageSet::default();
+        let id = t.get("game:UI/CustomTex/Map/Field/Test_00").unwrap();
+        let bare = Sources { root: None, disk: &disk, icons: None };
+        t.frame("me/b", &bare);
+        t.settle();
+        t.frame("me/b", &bare);
+        assert_eq!(t.view(id).map(|v| v.state), Some(image_state::FAILED));
     }
 }

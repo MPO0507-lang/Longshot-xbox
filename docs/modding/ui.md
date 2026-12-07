@@ -661,6 +661,14 @@ names it, its place a dark cell until then (and when it cannot be read: the log 
 box (`"contain"`, the default, `"cover"`, `"fill"`, `"none"`); `tint` multiplies its pixels. Caps: a side at most 2,048
 pixels, 4 MiB decoded, a mod's images 16 MiB together and 64 at once.
 
+`<Image game>` is **one of the game's own UI textures**, read from the player's game as `<Icon item>` reads an item's
+icon: its path under `UI/` in the RomFS without its `.bntx.zs` (`game="UI/CustomTex/Map/Field/KokiriForest_Child_00"`,
+a map screen's picture), its first plain 2D texture at full size. The mod never sees its pixels and ships none of them;
+a Canvas's `image` command takes it as the src `"game:"` and the path, so pins drawn on a Canvas can sit on the game's
+own map. One may be as large as a mod's images all together (16 MiB decoded, 2048 pixels a side): a full-detail map
+shows whole, one at a time beside a mod's small pictures. A path outside `UI/`, or one the game has no texture of, fails
+like a missing file, saying why.
+
 `<Icon name>` is a **built-in icon** in the text's colour (or `tint`) and size: `heart`, `heart-empty`, `rupee`, the
 arrows, `check`, `cross`, `plus`, `minus`, `gear`, `star`, `map-pin`, `info`, `warning`, `clock`, `eye`, `lock`, `bell`,
 `home`, `search`, `person`, `flag`, `sword`, `shield`, `key`, `dot`, `circle`, `square`, and the chevrons

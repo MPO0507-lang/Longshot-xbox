@@ -718,6 +718,14 @@ pub trait ItemIcons: Send + Sync {
     /// The icon of the item `item` (an actor's name, checked by the caller): its width, height and RGBA8 pixels, or
     /// why there is none.
     fn icon(&self, item: &str) -> Result<(u32, u32, Vec<u8>), String>;
+
+    /// One of the game's own UI textures for `<Image game>`: the file `<path>.bntx.zs` the game is served (`path`
+    /// under `UI/`, checked by the caller), its first plain 2D texture's level 0 as RGBA8. A host that reads none
+    /// says so.
+    fn texture(&self, path: &str) -> Result<(u32, u32, Vec<u8>), String> {
+        let _ = path;
+        Err("this game has no reader of its textures".into())
+    }
 }
 
 /// What the renderer draws of what mods ask of it. A feature it does not draw is absent (`has()` false, its calls

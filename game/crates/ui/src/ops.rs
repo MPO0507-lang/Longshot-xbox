@@ -572,6 +572,10 @@ pub const MAX_ID: u32 = 0x7FFF_FFFF;
 /// An Icon's `src` for the game's icon of an item: this, then the item's name (no path of a mod's file has a ':').
 pub const ITEM_PREFIX: &str = "item:";
 
+/// An Image's `src` for one of the game's own UI textures (`<Image game>`): this, then the texture's path in the RomFS
+/// under `UI/`, without its `.bntx.zs` (`UI/CustomTex/Map/Field/KokiriForest_Child_00`).
+pub const GAME_PREFIX: &str = "game:";
+
 /// A slot's hash: its owner's mod id and its name (FNV-1a over both, a 0 between), what a slot's filler and the slot
 /// itself are matched by.
 #[must_use]
@@ -897,6 +901,18 @@ impl NodeProps {
                     } else {
                         let s: Arc<str> = Arc::from(format!("{ITEM_PREFIX}{}", text(v, k, 63)?));
                         src(&s).map_err(|e| format!("item: {e}"))?;
+                        Some(s)
+                    };
+                }
+                "game" => {
+                    // (one of the game's own UI textures, an image the main thread reads: its src is "game:" and the
+                    // texture's path)
+                    only(&[K::Image])?;
+                    self.src = if off {
+                        None
+                    } else {
+                        let s: Arc<str> = Arc::from(format!("{GAME_PREFIX}{}", text(v, k, 200)?));
+                        src(&s).map_err(|e| format!("game: {e}"))?;
                         Some(s)
                     };
                 }
@@ -1470,6 +1486,28 @@ mod tests {
             t.apply(Kind::Tabs, json!({"titles": long(caps::TITLES)}).as_object().unwrap(), &no_src).is_err(),
             "a Tabs' titles count among its props' bytes"
         );
+    }
+
+    #[test]
+    fn an_images_game_texture_is_its_src() {
+        let mut p = NodeProps::default();
+        p.apply(
+            Kind::Image,
+            json!({"game": "UI/CustomTex/Map/Field/KokiriForest_Child_00"}).as_object().unwrap(),
+            &no_src,
+        )
+        .unwrap();
+        assert_eq!(p.src.as_deref(), Some("game:UI/CustomTex/Map/Field/KokiriForest_Child_00"));
+        p.apply(Kind::Image, json!({"game": null}).as_object().unwrap(), &no_src).unwrap();
+        assert_eq!(p.src, None, "null takes it away");
+        let mut q = NodeProps::default();
+        assert!(
+            q.apply(Kind::Icon, json!({"game": "UI/X"}).as_object().unwrap(), &no_src).is_err(),
+            "an Image's alone"
+        );
+        let refuse = |s: &str| -> R { if s.ends_with("Bad") { Err("refused".into()) } else { Ok(()) } };
+        let e = q.apply(Kind::Image, json!({"game": "UI/Bad"}).as_object().unwrap(), &refuse).unwrap_err();
+        assert!(e.contains("game:") && e.contains("refused"), "{e}");
     }
 
     #[test]
