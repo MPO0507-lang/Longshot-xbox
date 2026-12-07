@@ -16,6 +16,8 @@ The quaternion kernel alone is faster than the lift; a hook must enter it at the
 (`native_hook::fp::at_default`, about 7 ns a call), and with that it is slower. Their site rows are removed and the
 crate installs nothing; the kernels, the hooks and their tests remain for offline work and a later wiring.
 
+The world's pair loop is wired at both heads (the [loops kit](loops/SPEC.md)). Its item walk stays unwired.
+
 ## Provenance
 
 Grok session `01a24852-2833-7471-acf7-be5f185fc29f` wrote the current leaves kernel in a fresh clean-room run.
@@ -33,6 +35,41 @@ A separate Opus session wrote the [damping kit](damping/SPEC.md). Grok session
 `01a248b6-793a-7160-8b49-d1a97b408327` wrote the current kernel from the amended kit and pass/fail feedback.
 The fresh clean-room kernel replaces the amendment-pass source through the same
 [interface](damping/INTERFACE.md). An independent exactness gate passed all 16 configurations.
+
+The [loops kit](loops/SPEC.md) (the item walk and the pair loop of `f_806b0e80`) was written by a Claude Opus 5.5
+session (a Claude Code subagent of the run's main session) from the game's routine; a separate clean Claude Opus 5.5
+session reviewed the spec, and its findings were answered in the spec before the kernel was written. The kernel
+(`game/crates/glue/kernels/glue_loops.c`) was written by Claude Opus 5.5 headless session
+`694cf399-bc95-4ece-9d24-3ad3ccccdf5b`, which saw only `SPEC.md`, `INTERFACE.md`, the check's own description and the
+header, and the check's pass / fail output, under the [implementer's brief](loops/BRIEF.md); it goes in as that
+session wrote it. Its exact gate (the game's routine in an Arm emulator on the developer's dump, both loops, four
+seeds of 20,000 cases, FPCR 0 and flush to zero, the data at 64 GB and just below 2^39, x86-64-v3 and plain x86-64,
+only the pages the routine touches present) passed with 0 mismatches, and three deliberately broken kernels failed it.
+The check and its cases stay outside this repository.
+
+## The pair loop
+
+The routine files the world's bodies for the frame. Its pair loop visits each element of the world's element list (a
+pair of bodies) and, for each lane of the eight, files the pair of the two bodies' lane records in the world's pair
+list when both are active. It has two heads, one where a lane count gives the lanes and one where eight lane masks
+give them; each is a `jump` site at the head (`glue.pairs`, `glue.pairsOther`), and the kernel answers for the rest of
+the loop from the element the loop is at. What the hooks hand back, check mode and the counts:
+`game/crates/glue/README.md`, "The pair loop".
+
+**The hooks against the game's routine** (2026-12-07). The crate's own callbacks on the stand-in host against the
+routine in an Arm emulator on the developer's dump, on the kit's cases: seeds 11 and 31, 20,000 cases each at 64 GB
+and just below 2^39, FPCR 0 and flush to zero, 160,000 cases (59 left out, whose routine touches a page outside the
+case's data: the stand-in's window is that data alone). On the plain path, 0 mismatches: 125,054 calls answered whole,
+9,041 in part and 25,846 declined (the stop and count kinds); a done answer leaves every register as given and stores
+exactly the routine's bytes, every stored page marked; after a part answer or a decline the routine run on from the
+head ends as the routine does, and every ordinary case the routine completes is answered whole. In check mode, the
+head stores nothing and changes no register; the way out compared 125,054 predictions with the routine's end state, 0
+mismatches, and reported all 5,001 differences planted in what the routine left (a stored byte, a bit of x19 to x29
+or SP, an FPSR flag). Game-free, the crate's tests plant broken kernels (a dropped store, a stray store) that check
+mode reports, and a refused second list that puts back the first.
+
+The item walk's kernel is exact but slower than main's lift (535 against 510 ns a pass), so it is left unwired: its
+adapter stays buildable and tested, with no site row.
 
 ## What the hooks preserve
 
