@@ -2,6 +2,11 @@
 //! driver-list sums and its two descendant scans, each hooked at the block that sets its loop up (a `jump` site to the
 //! loop's single way out), so a hook runs once a pass, never once a turn of the loop.
 //!
+//! Wired: sum b alone ([`WIRED`]). The production-hook timing (ns a pass, against main's lift) found sum a slower
+//! (430.49 against 419.93), sum d slower (447.09 against 399.03), scan e slower (302.91 against 148.49) and scan f
+//! slower (302.82 against 169.07); sum c was not timed. Those five are left unwired: no site rows, nothing installed.
+//! Their hooks below stay, tested on the stand-in host, for a later rewrite.
+//!
 //! - **The sum** (`animation.poseSumA` to `D`): at the site the routine has the modifier state in x19, the driver list
 //!   in x24 and the pass's driver count in w0. The kernel sums the drivers' curves and returns the fills' runs (a
 //!   bone's three angle inputs and its cache flag byte); the hook stores them in order, then sets what the rest of the
@@ -127,10 +132,16 @@ pub(crate) const END_NAMES: [&str; SITES] = [
     "animation.poseScanFEnd",
 ];
 
-/// Which way-out sites this build's lift placed (the build's site table, not the rows' presence in the host's).
+/// The sites wired, a bit each as [`ENDS_MISSING`] numbers them: sum b alone (`animation.poseSumB`, 445.21 against
+/// main's 457.52 ns a pass). The others are slower than main's lift, or not timed (sum c), and left unwired: no site
+/// rows, nothing installed (`crate::UNWIRED_POSE`).
+pub(crate) const WIRED: u8 = 1 << 1;
+
+/// Which wired way-out sites this build's lift did not place (the build's site table, not the rows' presence in the
+/// host's).
 pub(crate) fn ends_missing() -> u8 {
     let mut m = 0u8;
-    for (i, n) in END_NAMES.iter().enumerate() {
+    for (i, n) in END_NAMES.iter().enumerate().filter(|&(i, _)| WIRED >> i & 1 != 0) {
         if SiteId::by_name(n).is_none() || game_sites::placed_in_build(n) != Some(true) {
             m |= 1 << i;
         }

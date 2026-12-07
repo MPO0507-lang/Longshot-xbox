@@ -59,11 +59,21 @@ table above's.
 | palette | 300.3 | 298.2 | 285.3 | wired (unwired since #2235, above) |
 | bones | 8,523.0 | 8,554.2 | 1,652.6 | wired |
 | world | 565.4 | 570.0 | 469.3 | wired (unwired since #2235, above) |
-| poseSum, poseScan | | | | wired, not timed yet |
+| poseSumA (a pass) | 419.93 | 420.03 | 430.49 | slower (430.49 against 419.93 ns a pass), left unwired |
+| poseSumB (a pass) | 457.52 | 466.40 | 445.21 | wired |
+| poseSumC | | | | not timed, left unwired |
+| poseSumD (a pass) | 399.03 | 396.41 | 447.09 | slower (447.09 against 399.03 ns a pass), left unwired |
+| poseScanE (a pass) | 148.49 | 162.13 | 302.91 | slower (302.91 against 148.49 ns a pass), left unwired |
+| poseScanF (a pass) | 169.07 | 203.60 | 302.82 | slower (302.82 against 169.07 ns a pass), left unwired |
 
-The pose stretches of `f_801d99a0` (the four driver-list sums and the two descendant scans) have no production-hook
-timing yet: the run's baseline tool refuses a stretch inside a routine the lifter splits, which this one is. The
-in-game measurement decides.
+The pose stretches of `f_801d99a0` (the four driver-list sums and the two descendant scans) were timed on 2026-12-07
+with a cut of the routine's IR at each stretch, entered at its head and left at its way out, the same for main, off
+and on (three interleaved trials, seven for sum a; the median of the trial medians; a quiet PC). Sum c's way out was
+not mapped in main's IR in the time box, so it was not timed. Only sum b beats main's lift and is wired
+(`animation.poseSumB`, its way out `animation.poseSumBEnd` in check mode). The other five are left unwired: no rows
+in `game/sites/sites.toml` (an off site still costs the lift a flag check), nothing installed (`UNWIRED_POSE` in
+`src/lib.rs`, `pose::WIRED`); their hooks and kernels stay, and the tests run them on the stand-in host. A later,
+wider rewrite can call them directly or put their rows back.
 
 TSC brackets on the original callbacks put counter publication at 89 ns for blend, 78 for blendQuat,
 81 for rotRows, 86 for curves and 93 for palette. A plain call now publishes only its changed counters under
@@ -134,8 +144,8 @@ predate the reads taken before the kernel and the copy of the result.
   the rotation rows), `src/curves.rs`, `src/world.rs` and `src/bones.rs` are each piece's own: its arguments, its
   writes, the regions it may write.
 - `src/palette.rs`: the palette's loops (a jump over them; unwired, no site) and check mode's compare at their way out.
-- `src/pose.rs`: the pose evaluator's six stretches in `f_801d99a0` (jump sites: four sums, two scans), what each hands
-  back, and check mode's compares at their ways out; `src/pose_tests.rs` their tests.
+- `src/pose.rs`: the pose evaluator's six stretches in `f_801d99a0` (four sums, two scans; sum b's the one jump site
+  wired), what each hands back, and check mode's compares at their ways out; `src/pose_tests.rs` their tests.
 - `src/stats.rs`: the counts (a call's published whole into its thread's table; a thread's table merged into the
   retired totals when it ends; one coherent snapshot for every line), the `animation` lines and the
   `animation declines` lines, over `native-hook`'s clock, lines and tables.

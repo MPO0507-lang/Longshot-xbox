@@ -52,6 +52,10 @@ fn mapped() {
 
 /// The site's callback run on `c`, as the hook would.
 fn run(site: &str, c: &mut Ctx) -> i32 {
+    if let Some(&(_, f)) = crate::UNWIRED_POSE.iter().find(|(s, _)| *s == site) {
+        // An unwired site has no row, so no id: its callback reads the guest context alone, so the wired sum's id does.
+        return Handler::Fn(f).run_for_test(SiteId::by_name("animation.poseSumB").expect("a site of the table"), c);
+    }
     let f = crate::callbacks().into_iter().find(|(s, _)| *s == site).unwrap_or_else(|| panic!("{site}: no callback")).1;
     Handler::Fn(f).run_for_test(SiteId::by_name(site).expect("a site of the table"), c)
 }
@@ -189,16 +193,27 @@ fn apply(runs: &[PoseWrite]) {
 }
 
 #[test]
-fn the_switch_installs_the_pose_sites_and_check_mode_their_ways_out() {
+fn the_switch_installs_the_wired_pose_site_and_check_mode_its_way_out() {
     let _g = test_start(Mode::On);
     let on: Vec<&str> = crate::callbacks().iter().map(|(s, _)| *s).collect();
-    for s in pose::SITE_NAMES {
-        assert!(on.contains(&s), "{s}");
-    }
-    assert!(pose::END_NAMES.iter().all(|e| !on.contains(e)), "the ways out only in check mode");
     crate::MODE.store(Mode::Check as u8, Relaxed);
     let check: Vec<&str> = crate::callbacks().iter().map(|(s, _)| *s).collect();
-    assert!(pose::END_NAMES.iter().all(|e| check.contains(e)));
+    let unwired: Vec<&str> = crate::UNWIRED_POSE.iter().map(|(s, _)| *s).collect();
+    for (i, (s, e)) in pose::SITE_NAMES.into_iter().zip(pose::END_NAMES).enumerate() {
+        if pose::WIRED >> i & 1 != 0 {
+            assert!(on.contains(&s) && check.contains(&s), "{s}");
+            assert!(!on.contains(&e) && check.contains(&e), "{e}: the way out only in check mode");
+            assert!(SiteId::by_name(s).is_some() && SiteId::by_name(e).is_some(), "{s}");
+        } else {
+            // Unwired: no row (an off site still costs the lift a flag check), nothing installed in any mode.
+            for n in [s, e] {
+                assert!(!on.contains(&n) && !check.contains(&n), "{n}");
+                assert!(SiteId::by_name(n).is_none(), "{n} would add a flag check to the lift");
+                assert!(unwired.contains(&n), "{n}: its callback kept");
+            }
+        }
+    }
+    assert_eq!(pose::WIRED, 1 << 1, "sum b alone");
     assert_eq!(pose::ENDS_MISSING.load(Relaxed), 0);
 }
 
@@ -484,7 +499,8 @@ fn a_build_without_a_way_out_compares_nothing_there() {
     // (a build of these addresses whose lift placed no way out for the first scan: as the start found it)
     pose::ENDS_MISSING.store(1 << 4, Relaxed);
     let mut c = scan_call(0);
-    let id = SiteId::by_name("animation.poseScanE").expect("a site of the table");
+    // (the scan is unwired, with no row: the wired sum's id; the callback reads the guest context alone)
+    let id = SiteId::by_name("animation.poseSumB").expect("a site of the table");
     assert_eq!(Handler::Fn(pose::on_scan_e).run_for_test(id, &mut c), 0);
     let s = |x| stats::total(Piece::PoseScan, x);
     assert_eq!((s(S::Native), s(S::Unchecked), s(S::Pending)), (1, 1, 0));
