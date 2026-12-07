@@ -694,7 +694,35 @@ fn a_mark_on_the_gpu_bitmap_asks_for_both_its_pages() {
     let text = m.finish();
     assert_eq!(text.matches("getelementptr inbounds i8, ptr @a64_gpu_pages").count(), 2, "{text}");
     assert_eq!(text.matches("ptr @a64_dirty, i64").count(), 3, "one mark of two pages and its group's summary: {text}");
+    summary_stored_last(&text, Options::default().dirty_pages);
     compiles(&text);
+}
+
+/// In each function of `text`, the marks' summary byte is stored after both page marks, each a release store: its pointer
+/// is the one indexed by the first page's group plus the marks' count (`dirty_pages`).
+fn summary_stored_last(text: &str, dirty_pages: u64) {
+    for body in text.split("define ").skip(1) {
+        let group = body.lines().find_map(|l| l.trim().strip_suffix(", 8")?.split_once(" = lshr i64 ")).map(|(g, _)| g);
+        let group = group.unwrap_or_else(|| panic!("no group computed: {body}"));
+        let sum_at = body
+            .lines()
+            .find_map(|l| l.trim().strip_suffix(&format!("add i64 {group}, {dirty_pages}"))?.strip_suffix(" = "));
+        let sum_at = sum_at.unwrap_or_else(|| panic!("no summary index from {group}: {body}"));
+        let sum_p = body
+            .lines()
+            .find_map(|l| l.trim().strip_suffix(&format!("ptr @a64_dirty, i64 {sum_at}"))?.split_once(" = "))
+            .map(|(p, _)| p);
+        let sum_p = sum_p.unwrap_or_else(|| panic!("no summary pointer from {sum_at}: {body}"));
+        let stores: Vec<&str> =
+            body.lines().map(str::trim).filter(|l| l.starts_with("store atomic i8 1, ptr ")).collect();
+        assert_eq!(stores.len(), 3, "two marks and the summary: {body}");
+        assert_eq!(
+            stores[2],
+            format!("store atomic i8 1, ptr {sum_p} release, align 1"),
+            "the summary's store last: {body}"
+        );
+        assert!(stores[..2].iter().all(|s| s.contains(" release") && !s.contains(&format!("ptr {sum_p} "))), "{body}");
+    }
 }
 
 #[test]
@@ -775,29 +803,9 @@ int main(void) {
         Some(0),
         "the marks, then the first page's group's byte (exit code: which case)"
     );
-    // (the order, which the bytes at the end do not show: in each function the group's byte is stored after both marks,
-    // a release store; its pointer is the one indexed by the group plus the marks' count)
-    for body in text.split("define ").skip(1) {
-        let group = body.lines().find_map(|l| l.trim().strip_suffix(", 8")?.split_once(" = lshr i64 ")).map(|(g, _)| g);
-        let group = group.unwrap_or_else(|| panic!("no group computed: {body}"));
-        let sum_at =
-            body.lines().find_map(|l| l.trim().strip_suffix(&format!("add i64 {group}, 4096"))?.strip_suffix(" = "));
-        let sum_at = sum_at.unwrap_or_else(|| panic!("no summary index from {group}: {body}"));
-        let sum_p = body
-            .lines()
-            .find_map(|l| l.trim().strip_suffix(&format!("ptr @a64_dirty, i64 {sum_at}"))?.split_once(" = "))
-            .map(|(p, _)| p);
-        let sum_p = sum_p.unwrap_or_else(|| panic!("no summary pointer from {sum_at}: {body}"));
-        let stores: Vec<&str> =
-            body.lines().map(str::trim).filter(|l| l.starts_with("store atomic i8 1, ptr ")).collect();
-        assert_eq!(stores.len(), 3, "two marks and the summary: {body}");
-        assert_eq!(
-            stores[2],
-            format!("store atomic i8 1, ptr {sum_p} release, align 1"),
-            "the summary's store last: {body}"
-        );
-        assert!(stores[..2].iter().all(|s| s.contains(" release") && !s.contains(&format!("ptr {sum_p} "))), "{body}");
-    }
+    // (the order, which the bytes at the end do not show; a_mark_on_the_gpu_bitmap_asks_for_both_its_pages checks it with
+    // the GPU page bitmap, the lift's own path)
+    summary_stored_last(&text, 4096);
 }
 
 #[test]

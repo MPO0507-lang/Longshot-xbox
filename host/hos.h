@@ -111,11 +111,16 @@ int hos_mem_region(uint64_t addr, uint64_t size);      /* (hos_mem.c) the contro
 static inline void hos_mark_written_here(const void *p, size_t n) {
     const uintptr_t a = (uintptr_t)p - (uintptr_t)A64_MEM;
     if (!n || (uintptr_t)p < (uintptr_t)A64_MEM || a >= HOS_GUEST_SPACE) return;
-    for (uintptr_t q = a >> 12; q <= (a + n - 1) >> 12 && q < A64_DIRTY_PAGES; q++)
-        __atomic_store_n(&A64_DIRTY[q], 1, __ATOMIC_RELEASE);
-    /* (then the summary bytes of their groups, after the marks: rt/a64.h A64_DIRTY_SUM) */
-    for (uintptr_t g = (a >> 12) >> A64_DIRTY_SUM_SHIFT; g <= ((a + n - 1) >> 12) >> A64_DIRTY_SUM_SHIFT && g < A64_DIRTY_SUMS; g++)
+    uintptr_t q = a >> 12, last = (a + n - 1) >> 12;
+    if (last >= A64_DIRTY_PAGES) last = A64_DIRTY_PAGES - 1;
+    /* (group by group: the marks of the pages its window holds, up to the next group's first page, then its summary byte,
+       rt/a64.h A64_DIRTY_SUM, before any later page's mark. A walk that takes the byte then sees no mark of this range
+       that the window does not read: host/rx_backend.c collect_sum) */
+    for (uintptr_t g = q >> A64_DIRTY_SUM_SHIFT; q <= last && g < A64_DIRTY_SUMS; g++) {
+        const uintptr_t next = (g + 1) << A64_DIRTY_SUM_SHIFT, end = next < last ? next : last;
+        for (; q <= end; q++) __atomic_store_n(&A64_DIRTY[q], 1, __ATOMIC_RELEASE);
         __atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + g], 1, __ATOMIC_RELEASE);
+    }
 }
 #define HOS_WRITTEN(p, n) hos_mark_written_here((p), (n))
 #elif defined(A64_WRITE_TRACK) && !defined(__EMSCRIPTEN__)

@@ -86,8 +86,13 @@ void *hos_xrealloc(void *old, size_t size, const char *what) {
    would not show it, so the order every writer asks for is checked as it is asked, as the takes' is below. Byte stores
    into the table, by every writer cut in below and A64_MARK where it is used) */
 static int weak_mark;
+static int store_log_on;   /* (writers_order: the table's indices stored to, in order) */
+static size_t store_log_n;
+static uint32_t store_log[4096];
 static inline void seam_store(uint8_t *m, uint8_t v, int o) {
     if (v && m >= a64_dirty && m < a64_dirty + A64_DIRTY_BYTES && o != __ATOMIC_RELEASE && o != __ATOMIC_SEQ_CST) weak_mark = 1;
+    if (store_log_on && v && m >= a64_dirty && m < a64_dirty + A64_DIRTY_BYTES && store_log_n < 4096)
+        store_log[store_log_n++] = (uint32_t)(m - a64_dirty);
     __atomic_store_n(m, v, __ATOMIC_RELEASE);
 }
 #define __atomic_store_n(m, v, o) \
@@ -401,6 +406,57 @@ static void seams(void) {
    the page passes it where another walk read that page's newer version through an older mark, so a page's report is
    checked by the single-threaded rounds and the seams, against a plain walk) */
 static uint32_t version[A64_DIRTY_PAGES], seen[A64_DIRTY_PAGES];
+/* the bulk writers' order, range by range: each group's byte stored after the marks of the range's pages its window holds
+   (up to the next group's first page) and before any later page's mark. A walk that takes a group's byte sees every mark
+   stored before it; a later page's mark among them, which the window does not read, would be left for no walk to find
+   while the writer is between the two (sol round 7: pages 255-257, group 0's byte published, group 1's not yet). And
+   every page of the range marked, with a byte after its mark whose window holds it */
+static void writers_order(void) {
+    static const uint64_t cases[][2] = {{255, 257}, {200, 256}, {256, 256}, {0, 600}, {511, 513}, {767, 1030}, {5, 5},
+                                        {A64_DIRTY_PAGES - 300, A64_DIRTY_PAGES - 1}};
+    const uint64_t w = (uint64_t)1 << A64_DIRTY_SUM_SHIFT;
+    for (int writer = 0; writer < 2; writer++)
+        for (size_t c = 0; c < sizeof cases / sizeof *cases; c++) {
+            const uint64_t p0 = cases[c][0], p1 = cases[c][1];
+            const char *name = writer ? "hos_mark_written_here" : "hos_mark_written";
+            memset(a64_dirty, 0, sizeof a64_dirty);
+            store_log_n = 0, store_log_on = 1;
+            (writer ? host_mark_here : host_mark)(p0 << 12, ((p1 - p0) << 12) + 4096);
+            store_log_on = 0;
+            for (size_t i = 0; i < store_log_n; i++) {
+                if (store_log[i] < A64_DIRTY_PAGES) continue;
+                const uint64_t g = store_log[i] - A64_DIRTY_PAGES, w0 = g * w, w1 = w0 + w;   /* (its window: w0..w1) */
+                for (size_t j = 0; j < i; j++)
+                    if (store_log[j] < A64_DIRTY_PAGES && store_log[j] > w1)
+                        FAIL("writers: %s over pages %llu..%llu: group %llu's byte stored after page %u's mark, past its "
+                             "window: a walk that takes the byte sees a mark it does not read", name, (unsigned long long)p0,
+                             (unsigned long long)p1, (unsigned long long)g, store_log[j]);
+                for (uint64_t q = p0 > w0 ? p0 : w0; q <= (p1 < w1 ? p1 : w1); q++) {
+                    int before = 0;
+                    for (size_t j = 0; j < i; j++) before |= store_log[j] == q;
+                    if (!before)
+                        FAIL("writers: %s over pages %llu..%llu: group %llu's byte stored before page %llu's mark, which its "
+                             "window holds", name, (unsigned long long)p0, (unsigned long long)p1, (unsigned long long)g,
+                             (unsigned long long)q);
+                }
+            }
+            for (uint64_t q = p0; q <= p1; q++) {
+                int marked = 0, after = 0;
+                for (size_t i = 0; i < store_log_n; i++) {
+                    if (store_log[i] == q) marked = 1;
+                    else if (marked && store_log[i] >= A64_DIRTY_PAGES) {
+                        const uint64_t w0 = (store_log[i] - A64_DIRTY_PAGES) * w;
+                        after |= q >= w0 && q <= w0 + w;
+                    }
+                }
+                if (!marked || !after)
+                    FAIL("writers: %s over pages %llu..%llu: page %llu %s", name, (unsigned long long)p0, (unsigned long long)p1,
+                         (unsigned long long)q, marked ? "marked with no group's byte after it whose window holds it" : "not marked");
+            }
+        }
+    memset(a64_dirty, 0, sizeof a64_dirty);
+}
+
 static int stop;
 static uint64_t writer_seed[3] = {1, 2, 3};
 static void *writer(void *arg) {
@@ -496,7 +552,8 @@ int main(int argc, char **argv) {
         }
         return !callbacks_pick(on);
     }
-    random_rounds();
+    writers_order();
+    if (!bad) random_rounds();
     if (!bad) seams();
     if (!bad) threads();
     if (!bad && !callbacks_pick(1)) bad = 1;
@@ -545,6 +602,25 @@ def fixture(backend, mem, hos):
                      + block(backend, "static int64_t host_collect_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) {")))
 
 
+# (the bulk writers, hos_mem.c's and hos.h's alike: group by group, then as they were before sol round 7)
+NEW_WRITER = """    uintptr_t q = a >> 12, last = (a + n - 1) >> 12;
+    if (last >= A64_DIRTY_PAGES) last = A64_DIRTY_PAGES - 1;
+    /* (group by group: the marks of the pages its window holds, up to the next group's first page, then its summary byte,
+       rt/a64.h A64_DIRTY_SUM, before any later page's mark. A walk that takes the byte then sees no mark of this range
+       that the window does not read: host/rx_backend.c collect_sum) */
+    for (uintptr_t g = q >> A64_DIRTY_SUM_SHIFT; q <= last && g < A64_DIRTY_SUMS; g++) {
+        const uintptr_t next = (g + 1) << A64_DIRTY_SUM_SHIFT, end = next < last ? next : last;
+        for (; q <= end; q++) __atomic_store_n(&A64_DIRTY[q], 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + g], 1, __ATOMIC_RELEASE);
+    }
+"""
+OLD_WRITER = """    for (uintptr_t q = a >> 12; q <= (a + n - 1) >> 12 && q < A64_DIRTY_PAGES; q++)
+        __atomic_store_n(&A64_DIRTY[q], 1, __ATOMIC_RELEASE);
+    /* (then the summary bytes of their groups, after the marks: rt/a64.h A64_DIRTY_SUM) */
+    for (uintptr_t g = (a >> 12) >> A64_DIRTY_SUM_SHIFT; g <= ((a + n - 1) >> 12) >> A64_DIRTY_SUM_SHIFT && g < A64_DIRTY_SUMS; g++)
+        __atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + g], 1, __ATOMIC_RELEASE);
+"""
+
 # (each must fail the fixture: what the checks are there for)
 MUTATIONS = {
     "the window without the next group's first page": ("backend", "w0 + g + 1 < A64_DIRTY_PAGES ? w0 + g + 1", "w0 + g < A64_DIRTY_PAGES ? w0 + g", 2),
@@ -563,6 +639,13 @@ MUTATIONS = {
     "hos_mark_written_here without its groups": ("hos", "__atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + g], 1, __ATOMIC_RELEASE);", ";", 1),
     "the host's callbacks with the walks swapped": ("backend", "collect_summary_wanted() ? collect_sum(ranges, n, pages) : collect_in(ranges, n, pages)",
                                                     "collect_summary_wanted() ? collect_in(ranges, n, pages) : collect_sum(ranges, n, pages)", 2),
+    "hos_mark_written's groups' bytes after all its marks (sol round 7's order)": ("mem", NEW_WRITER, OLD_WRITER, 1),
+    "hos_mark_written_here's groups' bytes after all its marks": ("hos", NEW_WRITER, OLD_WRITER, 1),
+    "hos_mark_written's group byte before its window's marks": (
+        "mem", "        for (; q <= end; q++) __atomic_store_n(&A64_DIRTY[q], 1, __ATOMIC_RELEASE);\n"
+               "        __atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + g], 1, __ATOMIC_RELEASE);\n",
+        "        __atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + g], 1, __ATOMIC_RELEASE);\n"
+        "        for (; q <= end; q++) __atomic_store_n(&A64_DIRTY[q], 1, __ATOMIC_RELEASE);\n", 1),
     "hos_mark_written's page marks relaxed": ("mem", "__atomic_store_n(&A64_DIRTY[q], 1, __ATOMIC_RELEASE);",
                                               "__atomic_store_n(&A64_DIRTY[q], 1, __ATOMIC_RELAXED);", 1),
     "hos_mark_written_here's group bytes relaxed": ("hos", "__atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + g], 1, __ATOMIC_RELEASE);",
