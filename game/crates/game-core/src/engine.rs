@@ -217,6 +217,9 @@ fn features() -> Vec<EngineCallback> {
     v.extend(cloth::callbacks().into_iter().map(|(site, f)| rust(site, f)));
     // ---- the software occlusion rasterizer on host code (HOS_NATIVE_OCC_RASTER: none when it is 0) ----
     v.extend(occ_raster::callbacks().into_iter().map(|(site, f)| rust(site, f)));
+    // ---- the visibility job's occlusion stretches on host code (HOS_NATIVE_VISIBILITY: none when it is 0; check
+    // mode's compares with it) ----
+    v.extend(visibility::callbacks().into_iter().map(|(site, f)| rust(site, f)));
     v
 }
 

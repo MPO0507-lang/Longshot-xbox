@@ -2017,6 +2017,7 @@ dependencies = [
  "occ-raster",
  "serde_json",
  "thiserror 2.0.21",
+ "visibility",
 ]
 
 [[package]]
@@ -3355,6 +3356,7 @@ dependencies = [
  "sysmod-widescreen",
  "thiserror 2.0.21",
  "toml 1.2.2+spec-1.1.0",
+ "visibility",
 ]
 
 [[package]]

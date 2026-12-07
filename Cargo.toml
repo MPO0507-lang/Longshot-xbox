@@ -134,6 +134,7 @@ cloth = { path = "game/crates/cloth" }
 native-hook = { path = "game/crates/native-hook" }
 native-build = { path = "game/crates/native-build" }
 occ-raster = { path = "game/crates/occ-raster" }
+visibility = { path = "game/crates/visibility" }
 hos-sync = { path = "game/crates/hos-sync" }
 # (the audio renderer's mixing loops, which host/nn_audio.c calls: HOS_NATIVE_AUDIO_DSP)
 hos-audio-dsp = { path = "game/crates/hos-audio-dsp" }

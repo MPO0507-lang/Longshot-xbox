@@ -192,6 +192,8 @@ pub extern "C" fn game_shutdown() {
     cloth::end();
     // (HOS_NATIVE_OCC_RASTER=check: the compares' last counts in the log)
     occ_raster::end();
+    // (HOS_NATIVE_VISIBILITY: the visibility job's stretches' last counts and declines in the log)
+    visibility::end();
 }
 
 /// Frees memory the game side handed to the host or the renderer (a JSON answer of the control bridge's).

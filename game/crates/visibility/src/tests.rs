@@ -157,7 +157,7 @@ fn declines_a_host_float_mode_other_than_the_game_threads_for_the_call() {
     assert_eq!(run_at(FLUSH, Mode::On, &mut raw), 0);
     unchanged_except_result(&before, &raw, HEAP);
     assert_eq!(run_at(native_hook::fp::DEFAULT, Mode::On, &mut raw), 1);
-    end(Mode::On);
+    end_box_test(Mode::On);
     assert!(fake::log_lines().iter().any(|(_, line)| line.contains("host float mode") && line.contains("calls 2")));
 }
 
