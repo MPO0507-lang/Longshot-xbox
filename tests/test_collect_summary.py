@@ -550,7 +550,8 @@ def main():
     assert mh.index("A64_DIRTY_PAGES + g") > mh.index("&A64_DIRTY[q]"), "hos_mark_written_here: its groups' bytes after its marks"
     with tempfile.TemporaryDirectory(prefix="collect-summary-") as tmp:
         exe = build(a.cc, tmp, "as-built", backend, mem, hos, a64, config)
-        r = subprocess.run([str(exe)], capture_output=True, text=True, env={k: v for k, v in os.environ.items() if k != "HOS_COLLECT_SUMMARY"})
+        clean = {k: v for k, v in os.environ.items() if k != "HOS_COLLECT_SUMMARY"}   # (the switch unset: on, as the checks expect)
+        r = subprocess.run([str(exe)], capture_output=True, text=True, env=clean)
         print(r.stdout, end="")
         if r.returncode:
             print("FAIL: the summary walk")
@@ -574,7 +575,7 @@ def main():
                 assert files[which].count(m[4]) >= 1, f"{name}: the mutation's second text is gone: {m[4]}"
                 files[which] = files[which].replace(m[4], m[5])
             exe = build(a.cc, tmp, f"mutation-{i}", files["backend"], files["mem"], files["hos"], files["a64"], config)
-            r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=300)
+            r = subprocess.run([str(exe)], capture_output=True, text=True, env=clean, timeout=300)
             if r.returncode == 0:
                 print(f"FAIL: the checks do not catch: {name}")
                 return 1
