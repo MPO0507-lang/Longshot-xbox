@@ -13,7 +13,8 @@
 # the model LOD coefficient's readers (lod.modelCoefRead1-8, #3929) in place of its stores (lod.modelStartCoefDocked and
 # lod.modelStartCoefHandheld), 2026-12-12; the map screens' map.* sites and navi.voiceTick (game_core::map) after
 # pauseButtons.gone, 2026-12-13.
-# The animation kernels' animation.* sites (HOS_NATIVE_ANIMATION) after occ.rasterEnd, 2026-12-05.
+# The animation kernels' animation.* sites (HOS_NATIVE_ANIMATION) after occ.rasterEnd, 2026-12-05;
+# animation.pass (HOS_NATIVE_ANIMATION_PASS) after animation.bones, 2026-12-06.
 
 text.letterStep	system/text
 opening.request	core
@@ -99,6 +100,7 @@ occ.raster	core
 occ.rasterEnd	core
 animation.curves	core
 animation.bones	core
+animation.pass	core
 movie.frameCount	core
 render.sceneFormat	core
 rules.lifeHit	core

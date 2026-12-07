@@ -1,8 +1,9 @@
 //! The animation kernels (`kernels/*.c`, C written from the specs in docs/dev/reference/native-animation/) compiled
 //! into this crate, so they reach the game inside `liblongshot_rs.a` with the Rust that calls them.
 //!
-//! One file a kit ([`KERNELS`] for the game, [`OFFLINE`] for offline tests). Plain C (gnu11) that needs no runtime:
-//! SSE and AVX intrinsics, MXCSR read and put back. No contraction of products into sums (the specs round each product apart from its sum unless they say
+//! One file a kit ([`KERNELS`] for the game, [`OFFLINE`] for offline tests). Plain C (gnu11): SSE and AVX intrinsics,
+//! MXCSR read and put back; of the C library only `setjmp`/`longjmp`, which the model pass leaves on a decline with.
+//! No contraction of products into sums (the specs round each product apart from its sum unless they say
 //! "fused"), no strict aliasing (the kernels read guest bytes through casts).
 //!
 //! Compiler and CPU level as `native-build` gives them to every native area (its crate docs): clang
@@ -12,17 +13,21 @@
 //! build declines them all); the world and bone kernels answer at any level (their fused steps computed exactly
 //! without the instruction).
 
-/// The wired kernels, one bone's curves and the bone matrices.
-const KERNELS: &[&str] = &["kernels/anim_curves.c", "kernels/anim_bones.c"];
-/// The unwired kernels and the C layout probe for the offline tests.
-const OFFLINE: &[&str] =
-    &["kernels/anim_rotations.c", "kernels/anim_palette.c", "kernels/anim_world.c", "kernels/layout.c"];
+/// The wired kernels and the rotation routines the model pass calls.
+const KERNELS: &[&str] =
+    &["kernels/anim_curves.c", "kernels/anim_bones.c", "kernels/anim_pass.c", "kernels/anim_rotations.c"];
+/// The remaining unwired kernels and the C layout probe for the offline tests.
+const OFFLINE: &[&str] = &["kernels/anim_palette.c", "kernels/anim_world.c", "kernels/layout.c"];
 
 fn main() {
     let mut b = cc::Build::new();
     b.std("gnu11").flag("-ffp-contract=off").flag("-fno-strict-aliasing").opt_level(2).warnings(false);
     native_build::at_game_level(&mut b);
     native_build::use_clang(&mut b, "animation");
+    // The model pass leaves on a decline with `longjmp`, inside its own C frames. mingw's default `longjmp` unwinds
+    // through Windows' exception tables (about 1,400 ns a decline, measured); this names its plain one, which puts
+    // the saved registers back (about 35 ns). Other targets' headers do not read it.
+    b.define("__USE_MINGW_SETJMP_NON_SEH", None);
     b.files(KERNELS);
     if std::env::var_os("CARGO_FEATURE_FAKE").is_some() {
         b.files(OFFLINE);

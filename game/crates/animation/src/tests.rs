@@ -319,13 +319,18 @@ fn the_switch_decides_the_callbacks() {
         assert!(SiteId::by_name(site).is_none(), "{site}: unwired, no site");
     }
     crate::MODE.store(Mode::Check as u8, Relaxed);
+    crate::PASS_MODE.store(Mode::Check as u8, Relaxed);
     let mut check: Vec<&str> = crate::callbacks().iter().map(|(s, _)| *s).collect();
     // every animation site of the table has its callback, and every callback names a site of the table
     let mut table: Vec<&str> = SiteId::all().map(SiteId::name).filter(|n| n.starts_with("animation.")).collect();
     table.sort_unstable();
     check.sort_unstable();
     assert_eq!(table, check);
-    assert_eq!(check, ["animation.bones", "animation.curves"], "check mode installs no compare of an unwired piece");
+    assert_eq!(
+        check,
+        ["animation.bones", "animation.curves", "animation.pass"],
+        "check mode installs no compare of an unwired piece"
+    );
 }
 
 #[test]
