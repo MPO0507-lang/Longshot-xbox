@@ -309,9 +309,9 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
    read another writer's later store to the byte is the CPU's model (x86-64's TSO; on arm64 a release store is ordered
    after the writer's own stores, and coherence orders the two stores to the byte), the same that orders a page's data
    before the exchange of a mark two writers stored, not C11's release sequence, which a plain store from another thread
-   ends. marks_any reads the marks as collect_in's word tests do (a memcpy, a plain read of bytes the writers store
-   atomically, see the vector walk above); it only decides whether to set the byte back, and a mark it misses was stored
-   after the read, so with its byte after it, which then stays set */
+   ends (a writer's read-modify-write of the byte would carry it, at the cost of a locked instruction in every lifted
+   store). marks_any reads the marks in the vector walk's loads, as collect_in does; it only decides whether to set the
+   byte back, and a mark it misses was stored after the read, so with its byte after it, which then stays set */
 static int collect_summary_wanted(void) {
     static int summary_on = -1;
     int summary = __atomic_load_n(&summary_on, __ATOMIC_RELAXED);
@@ -326,8 +326,14 @@ static int collect_summary_wanted(void) {
     /* (exact either way, so HOS_AB may flip it between walks: host/hos_ab.c) */
     return hos_ab_value("HOS_COLLECT_SUMMARY", summary);
 }
-/* (any mark of pages [p, p1) set? At most a window's 257) */
+/* (any mark of pages [p, p1) set? At most a window's 257. In the vector walk's loads where it is built (asm reads, which
+   race nothing in the C model: see the vector walk's comment), whether or not HOS_COLLECT_VECTOR has the walk use them;
+   elsewhere as the word walk's tests read the marks) */
 static int marks_any(uint64_t p, uint64_t p1) {
+#if HOS_MARKS_VECTOR
+    for (; p < p1; p += 64)
+        if (marks_from(p, p1)) return 1;
+#else
     for (; p + 8 <= p1; p += 8) {
         uint64_t w;
         memcpy(&w, &A64_DIRTY[p], 8);
@@ -335,6 +341,7 @@ static int marks_any(uint64_t p, uint64_t p1) {
     }
     for (; p < p1; p++)
         if (__atomic_load_n(&A64_DIRTY[p], __ATOMIC_RELAXED)) return 1;
+#endif
     return 0;
 }
 static int64_t collect_sum(const uint64_t (*ranges)[2], int nranges, uint32_t **pages) {

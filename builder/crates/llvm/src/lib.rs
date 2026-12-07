@@ -349,11 +349,12 @@ impl Module {
         if let Some(name) = &self.source_filename {
             let _ = writeln!(out, "source_filename = \"{}\"", name.replace(['\\', '"'], "_"));
         }
-        // (the marks, then their summary: rt/a64.h A64_DIRTY_BYTES)
+        // (the marks, then their summary: rt/a64.h A64_DIRTY_BYTES; a byte for a part group too, as a test's small table
+        // has: the runtime's is whole groups)
         let _ = writeln!(
             out,
             "@a64_dirty = external global [{} x i8]",
-            self.opts.dirty_pages + (self.opts.dirty_pages >> abi::DIRTY_SUM_SHIFT)
+            self.opts.dirty_pages + self.opts.dirty_pages.div_ceil(1 << abi::DIRTY_SUM_SHIFT)
         );
         if self.opts.mark_bitmap {
             let _ = writeln!(out, "@a64_gpu_pages = external global [{} x i8]", self.opts.dirty_pages / 8);

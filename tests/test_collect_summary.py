@@ -1,10 +1,10 @@
 """The write marks' summary (rt/a64.h A64_DIRTY_SUM, host/rx_backend.c collect_sum) loses no mark and finds what
 collect_in finds.
 
-collect_in, the summary walk (collect_summary_wanted, marks_any, collect_sum) and hos_mark_written (host/hos_mem.c) are cut
-out of the source and compiled against rt/a64.h itself, its config scaled to 65,536 pages (256 groups), with three
-writers: the C macro A64_MARK (both pages' groups), hos_mark_written (every group of a range), and the lifted code's
-mark as builder/crates/llvm `mark` writes it (the two pages' marks, then the first page's group's byte alone; the Rust
+collect_in, the summary walk (collect_summary_wanted, marks_any, collect_sum), hos_mark_written (host/hos_mem.c) and
+hos_mark_written_here (host/hos.h, the game module's own hooks) are cut out of the source and compiled against rt/a64.h
+itself, its config scaled to 65,536 pages (256 groups), with four writers: the C macro A64_MARK (both pages' groups),
+hos_mark_written and hos_mark_written_here (every group of a range), and the lifted code's mark as builder/crates/llvm `mark` writes it (the two pages' marks, then the first page's group's byte alone; the Rust
 tests check the IR). The checks:
 - random marks by the three writers, random ranges (sorted and disjoint as the renderer gives them, aligned or not,
   short, sharing a page, near page 0 and the table's end, past the guest's end; and out of order, which takes
@@ -12,17 +12,19 @@ tests check the IR). The checks:
   mark left has its group's byte set (or the group before's, for a group's first page); a second walk over every page
   finds exactly the marks left; each group the ranges met has its byte set after the walk only where its window holds a
   mark (what makes the next walk skip it); every take (a group's byte, a page's mark) asks for acquire;
-- a mark published in the middle of a walk (after each group's byte taken, and after each page taken, in turn): it is
-  taken in this walk or left for the next, never lost and never taken twice; the case of a group taken by one range,
+- a mark published in the middle of a walk (after each group's byte taken, after each page taken, and after each
+  taken group's window read for marks left and found empty, in turn): it is taken in this walk or left for the next with
+  its group's byte set, never lost and never taken twice; the case of a group taken by one range,
   the next range sharing its page, and a mark published in the group before;
 - five threads (three writers bumping a page's version before they mark it, two walks) for half a second: once the
   writers stop and two last walks run, every page's latest version was read by a walk after a mark of it was taken, and
   no mark of the walked pages is left (a mark whose group's byte was lost);
 - HOS_COLLECT_SUMMARY: on unset, off by the switches' one rule, logged once;
-- the checks catch eight mutations of the code (each fixture must fail): the window without the next group's first page;
+- the checks catch ten mutations of the code (each fixture must fail): the window without the next group's first page;
   no byte set back for a mark left; a group shared by two ranges walked for the first alone; the rule for a group before
-  the last taken dropped; the group's byte taken relaxed; the group's byte read, not cleared; hos_mark_written without
-  its groups; A64_MARK without its groups.
+  the last taken dropped; the group's byte taken relaxed; the group's byte read, not cleared; the group's byte read, and
+  cleared only where its window was found empty; hos_mark_written without its groups; hos_mark_written_here without its
+  groups; A64_MARK without its groups.
 
 python -I -B tests/test_collect_summary.py [--cc gcc]
 """
@@ -74,9 +76,12 @@ void *hos_xrealloc(void *old, size_t size, const char *what) {
     return p;
 }
 
-/* hos_mark_written, as host/hos_mem.c has it */
+/* hos_mark_written, as host/hos_mem.c has it, and hos_mark_written_here, as host/hos.h has it for the game module's
+   own hooks */
 @MARK_WRITTEN@
+@MARK_HERE@
 static void host_mark(uint64_t guest, uint64_t n) { hos_mark_written((const uint8_t *)A64_MEM + guest, n); }
+static void host_mark_here(uint64_t guest, uint64_t n) { hos_mark_written_here((const uint8_t *)A64_MEM + guest, n); }
 
 /* the lifted code's mark, as builder/crates/llvm `mark` writes it: the marks of its first and last pages, then the byte of
    the first page's group alone, release stores in that order */
@@ -88,9 +93,13 @@ static void lifted_mark(uint64_t a, uint64_t n) {
 }
 
 /* the seams: after the seam_k-th group byte taken (kind 1) or page taken (kind 0), a mark published at seam_page by the
-   lifted code's mark (what a store on another thread does at that point of the walk) */
+   lifted code's mark (what a store on another thread does at that point of the walk); kind 2, after the seam_k-th
+   taken group's window read for marks left and found empty, a mark published in that window (below the summary walk's
+   cut: a walk that cleared a byte only once it found the window empty would strand it) */
 static int seam_kind = -1, seam_k, seam_n;
 static uint64_t seam_page;
+static uint64_t seam_published;   /* (kind 2: the page it published, in the window found empty; ~0: none) */
+static uint8_t base[A64_DIRTY_BYTES];   /* (the seams' marks before the walk) */
 /* (a take weaker than acquire: the marks and the data a page's take makes visible would not be ordered after it on arm64;
    x86 would not show it, so the order the walk asks for is checked as it is asked) */
 static int weak_take;
@@ -139,15 +148,15 @@ static size_t plain(const uint64_t (*ranges)[2], int n, uint8_t *left, uint32_t 
     }
     return k;
 }
-/* (every mark set has its group's byte, or the group before's for a group's first page) */
+/* (a page's mark covered: its group's byte set, or the group before's for a group's first page) */
+static int covered(uint64_t p) {
+    const uint64_t c = p >> A64_DIRTY_SUM_SHIFT;
+    return a64_dirty[A64_DIRTY_PAGES + c] || (!(p & ((1u << A64_DIRTY_SUM_SHIFT) - 1)) && c && a64_dirty[A64_DIRTY_PAGES + c - 1]);
+}
+/* (every mark set covered) */
 static int64_t uncovered(void) {
-    for (uint64_t p = 0; p < A64_DIRTY_PAGES; p++) {
-        if (!a64_dirty[p]) continue;
-        const uint64_t c = p >> A64_DIRTY_SUM_SHIFT;
-        if (a64_dirty[A64_DIRTY_PAGES + c]) continue;
-        if (!(p & ((1u << A64_DIRTY_SUM_SHIFT) - 1)) && c && a64_dirty[A64_DIRTY_PAGES + c - 1]) continue;
-        return (int64_t)p;
-    }
+    for (uint64_t p = 0; p < A64_DIRTY_PAGES; p++)
+        if (a64_dirty[p] && !covered(p)) return (int64_t)p;
     return -1;
 }
 static uint8_t left[A64_DIRTY_PAGES];
@@ -161,12 +170,13 @@ static int64_t walk(const uint64_t (*r)[2], int n, uint32_t *out) {
     free(pages);
     return k;
 }
-/* (a store of up to 4 KB by one of the three writers, as the game's would be) */
+/* (a store of up to 4 KB by one of the four writers, as the game's would be) */
 static void write_one(uint64_t page, int how) {
     const uint64_t a = page << 12 | (rnd() & 4095), n = 1 + (how == 2 ? rnd() % 4096 : rnd() % 16);
     if (a + n > A64_DIRTY_PAGES << 12) return;
     if (how == 0) A64_MARK(a, n);
     else if (how == 1) host_mark(a, (rnd() % 3 ? n : n + (rnd() % 64) * 4096));
+    else if (how == 3) host_mark_here(a, (rnd() % 3 ? n : n + (rnd() % 64) * 4096));
     else lifted_mark(a, n);
 }
 
@@ -178,7 +188,7 @@ static void random_rounds(void) {
         for (uint64_t i = 0; i < count; i++) {
             uint64_t page = rnd() % A64_DIRTY_PAGES;
             if (round % 6 == 1) page = (page & ~0xffull) | (rnd() % 2 ? 0xff : 0);   /* (at a group's edge) */
-            write_one(page, (int)(rnd() % 3));
+            write_one(page, (int)(rnd() % 4));
         }
         if (round % 9 == 4)   /* (bytes set with no mark: a group read for nothing, harmless) */
             for (int i = 0; i < 20; i++) a64_dirty[A64_DIRTY_PAGES + rnd() % A64_DIRTY_SUMS] = 1;
@@ -248,22 +258,25 @@ static void seams(void) {
             at = (ranges[r][1] >> 12) + (rnd() % 3 ? 0 : rnd() % 50);
         }
         const uint64_t lo = ranges[0][0] >> 12, hi = (ranges[n - 1][1] + 4095) >> 12;
-        for (int i = 1 + (int)(rnd() % 8); i > 0; i--) write_one(lo + rnd() % (hi - lo), (int)(rnd() % 3));
-        static uint8_t base[A64_DIRTY_BYTES];
+        for (int i = 1 + (int)(rnd() % 8); i > 0; i--) write_one(lo + rnd() % (hi - lo), (int)(rnd() % 4));
         memcpy(base, a64_dirty, sizeof base);
         memcpy(left, a64_dirty, A64_DIRTY_PAGES);
         const size_t k = plain(CR, n, left, expect);
-        for (int kind = 0; kind < 2; kind++) {
+        for (int kind = 0; kind < 3; kind++) {
             for (int s = 1; s <= 12; s++) {
                 uint64_t q = lo + rnd() % (hi - lo);
                 if (s == 1) q = lo;
-                if (base[q]) continue;
+                if (kind < 2 && base[q]) continue;
                 memcpy(a64_dirty, base, sizeof base);
-                seam_kind = kind, seam_k = s, seam_n = 0, seam_page = q;
+                seam_kind = kind, seam_k = s, seam_n = 0, seam_page = q, seam_published = ~0ull;
                 uint32_t *pages = 0;
                 const int64_t n1 = collect_sum(CR, n, &pages);
                 seam_kind = -1;
-                const int published = seam_n >= s;
+                if (kind == 2) q = seam_published;   /* (the page it published: none if no window was found empty) */
+                const int published = seam_n >= s && q != ~0ull;
+                if (published && a64_dirty[q] && !covered(q))
+                    FAIL("seam %d after %d: page %llu published in the walk, its mark left with no group byte after it", kind, s,
+                         (unsigned long long)q);
                 int q1 = 0;
                 size_t e = 0;
                 for (int64_t i = 0; i < n1; i++) {
@@ -329,7 +342,8 @@ static void *writer(void *arg) {
         const uint64_t page = (s >> 8) % 8192;
         __atomic_fetch_add(&version[page], 1, __ATOMIC_RELAXED);
         if (s & 1) lifted_mark(page << 12 | (s & 0xff0), 8 + ((s >> 3) & 4095));
-        else host_mark(page << 12, 1 + ((s >> 5) & 8191));
+        else if (s & 2) host_mark(page << 12, 1 + ((s >> 5) & 8191));
+        else host_mark_here(page << 12, 1 + ((s >> 5) & 8191));
     }
     return 0;
 }
@@ -413,15 +427,32 @@ def block(text, marker):
     return text[start:end]
 
 
-def fixture(backend, mem):
+# (seam kind 2, between marks_any and collect_sum: after the seam_k-th taken group's window is found empty, a mark
+# published in it, at a page with no mark before the walk)
+SEAM2 = """
+static inline int seam_marks_any(uint64_t p, uint64_t p1) {
+    const int any = marks_any(p, p1);
+    if (!any && seam_kind == 2 && ++seam_n == seam_k)
+        for (uint64_t i = 0; i < p1 - p; i++) {
+            const uint64_t q = p + (seam_page + i) % (p1 - p);
+            if (!base[q]) { seam_published = q; lifted_mark(q << 12 | 0x10, 8); break; }
+        }
+    return any;
+}
+#define marks_any seam_marks_any
+"""
+
+
+def fixture(backend, mem, hos):
     at = backend.index("/* (the vector walk, on x86-64 and arm64:")
     s0 = backend.index("/* The summary walk (HOS_COLLECT_SUMMARY")
     return (FIXTURE.replace("@MARK_WRITTEN@", block(mem, "void hos_mark_written(const void *p, size_t n) {"))
+            .replace("@MARK_HERE@", block(hos, "static inline void hos_mark_written_here(const void *p, size_t n) {"))
             .replace("@MARKS_CLEAR_256@", block(backend, "static inline int marks_clear_256("))
             .replace("@VECTOR@", backend[at:backend.index("static int64_t collect_in(", at)])
             .replace("@COLLECT_IN@", block(backend, "static int64_t collect_in("))
-            .replace("@SUMMARY@", backend[s0:backend.index("static int64_t collect_sum(", s0)]
-                     + block(backend, "static int64_t collect_sum(")))
+            .replace("@SUMMARY@", backend[s0:backend.index("static int64_t collect_sum(", s0)] + SEAM2
+                     + block(backend, "static int64_t collect_sum(") + "\n#undef marks_any\n"))
 
 
 # (each must fail the fixture: what the checks are there for)
@@ -432,20 +463,25 @@ MUTATIONS = {
     "the rule for a group before the last taken dropped": ("backend", "if (ntaken && c < last) continue;", "", 1),
     "the group's byte taken relaxed": ("backend", "!__atomic_fetch_and(s, 0, __ATOMIC_ACQUIRE)", "!__atomic_fetch_and(s, 0, __ATOMIC_RELAXED)", 1),
     "the group's byte read, not cleared": ("backend", "!__atomic_fetch_and(s, 0, __ATOMIC_ACQUIRE)", "!__atomic_load_n(s, __ATOMIC_ACQUIRE)", 1),
+    "the group's byte read, cleared where its window was found empty": (
+        "backend", "!__atomic_fetch_and(s, 0, __ATOMIC_ACQUIRE)", "!__atomic_load_n(s, __ATOMIC_ACQUIRE)", 1,
+        "if (marks_any(w0, w1)) __atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + taken[i]], 1, __ATOMIC_RELEASE);",
+        "if (!marks_any(w0, w1)) __atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + taken[i]], 0, __ATOMIC_RELEASE);"),
     "hos_mark_written without its groups": ("mem", "__atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + g], 1, __ATOMIC_RELEASE);", ";", 1),
+    "hos_mark_written_here without its groups": ("hos", "__atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + g], 1, __ATOMIC_RELEASE);", ";", 1),
     "A64_MARK without its groups": ("a64", "__atomic_store_n(&A64_DIRTY_SUM(A64_DIRTY_AT(a)), 1, __ATOMIC_RELEASE), \\",
                                     "(void)0, \\", 2, "__atomic_store_n(&A64_DIRTY_SUM(A64_DIRTY_AT((a) + (n) - 1)), 1, __ATOMIC_RELEASE)",
                                     "(void)0"),
 }
 
 
-def build(cc, tmp, name, backend, mem, a64, config):
+def build(cc, tmp, name, backend, mem, hos, a64, config):
     d = Path(tmp) / name
     d.mkdir()
     (d / "a64.h").write_text(a64, encoding="utf-8")
     (d / "a64_config.h").write_text(config, encoding="utf-8")
     c = d / "fixture.c"
-    c.write_text(fixture(backend, mem), encoding="utf-8")
+    c.write_text(fixture(backend, mem, hos), encoding="utf-8")
     exe = d / "fixture"
     x86 = platform.machine().lower() in ("x86_64", "amd64")
     r = subprocess.run([cc, "-O1", "-std=gnu11", *(["-mcx16"] if x86 else []), "-pthread", "-Wall", "-Wno-unused-function", "-I", str(d),
@@ -464,6 +500,7 @@ def main():
         return 0
     backend = (ROOT / "host" / "rx_backend.c").read_text(encoding="utf-8")
     mem = (ROOT / "host" / "hos_mem.c").read_text(encoding="utf-8")
+    hos = (ROOT / "host" / "hos.h").read_text(encoding="utf-8")
     a64 = (ROOT / "builder" / "rt" / "a64.h").read_text(encoding="utf-8")
     config = (ROOT / "builder" / "rt" / "a64_config.h").read_text(encoding="utf-8")
     assert "#define A64_DIRTY_PAGES 0x8000000ULL" in config
@@ -474,8 +511,10 @@ def main():
         assert variant.index("A64_DIRTY_SUM(") > variant.rindex("&A64_DIRTY[A64_DIRTY_AT("), "A64_MARK: its groups' bytes after its marks"
     mw = block(mem, "void hos_mark_written(const void *p, size_t n) {")
     assert mw.index("A64_DIRTY_PAGES + g") > mw.index("&A64_DIRTY[q]"), "hos_mark_written: its groups' bytes after its marks"
+    mh = block(hos, "static inline void hos_mark_written_here(const void *p, size_t n) {")
+    assert mh.index("A64_DIRTY_PAGES + g") > mh.index("&A64_DIRTY[q]"), "hos_mark_written_here: its groups' bytes after its marks"
     with tempfile.TemporaryDirectory(prefix="collect-summary-") as tmp:
-        exe = build(a.cc, tmp, "as-built", backend, mem, a64, config)
+        exe = build(a.cc, tmp, "as-built", backend, mem, hos, a64, config)
         r = subprocess.run([str(exe)], capture_output=True, text=True, env={k: v for k, v in os.environ.items() if k != "HOS_COLLECT_SUMMARY"})
         print(r.stdout, end="")
         if r.returncode:
@@ -492,14 +531,14 @@ def main():
                 return 1
         print("HOS_COLLECT_SUMMARY: on unset, off by the switches' one rule, logged once")
         for i, (name, m) in enumerate(MUTATIONS.items()):
-            files = {"backend": backend, "mem": mem, "a64": a64}
+            files = {"backend": backend, "mem": mem, "hos": hos, "a64": a64}
             which, old, new, count = m[:4]
             assert files[which].count(old) == count, f"{name}: the mutation's text is gone: {old}"
             files[which] = files[which].replace(old, new)
             if len(m) > 4:
                 assert files[which].count(m[4]) >= 1, f"{name}: the mutation's second text is gone: {m[4]}"
                 files[which] = files[which].replace(m[4], m[5])
-            exe = build(a.cc, tmp, f"mutation-{i}", files["backend"], files["mem"], files["a64"], config)
+            exe = build(a.cc, tmp, f"mutation-{i}", files["backend"], files["mem"], files["hos"], files["a64"], config)
             r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=300)
             if r.returncode == 0:
                 print(f"FAIL: the checks do not catch: {name}")

@@ -698,6 +698,17 @@ fn a_mark_on_the_gpu_bitmap_asks_for_both_its_pages() {
 }
 
 #[test]
+fn a_table_of_fewer_pages_than_a_group_still_holds_its_group_s_byte() {
+    // (a mark of page 0 stores its group's byte at index dirty_pages: the table declared holds it)
+    let opts = Options { polls: false, mark_bitmap: false, dirty_pages: 128, ..Options::default() };
+    let text = Module::new(opts).finish();
+    assert!(text.contains("@a64_dirty = external global [129 x i8]"), "{text}");
+    let opts = Options { polls: false, mark_bitmap: false, dirty_pages: 4096 + 1, ..Options::default() };
+    let text = Module::new(opts).finish();
+    assert!(text.contains("@a64_dirty = external global [4114 x i8]"), "{text}");
+}
+
+#[test]
 fn a_mark_sets_its_pages_then_its_first_page_s_group_byte() {
     // (the marks' summary, rt/a64.h A64_DIRTY_SUM: after the marks in the same table, a byte per 256 pages; a mark sets the
     // byte of its first page's group alone, which answers for the next group's first page too: host/rx_backend.c)

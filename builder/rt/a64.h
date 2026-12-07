@@ -88,6 +88,9 @@ extern uint8_t a64_gpu_pages[A64_DIRTY_PAGES / 8];
    pages and the next group's first page (builder/crates/llvm `mark` sets the first page's group's alone). The C below
    and host code (hos_mark_written) set the byte of every group they mark a page of */
 #define A64_DIRTY_SUMS (A64_DIRTY_PAGES >> A64_DIRTY_SUM_SHIFT)
+#if A64_DIRTY_PAGES % (1 << A64_DIRTY_SUM_SHIFT)
+#error "the marks' table is a whole number of the summary's groups"
+#endif
 #define A64_DIRTY_BYTES (A64_DIRTY_PAGES + A64_DIRTY_SUMS)
 #define A64_DIRTY_SUM(page) (A64_DIRTY[A64_DIRTY_PAGES + ((page) >> A64_DIRTY_SUM_SHIFT)])
 #if defined(A64_NO_MARKS)
