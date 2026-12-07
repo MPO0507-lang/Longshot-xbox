@@ -381,6 +381,11 @@ contents). Its id is made of your mod's id, the map's file and your id, so it is
 names it as `<map>/<its id without 0x>` when the game saves it as a check. **New maps** are not possible: a map is terrain,
 baked collision and lighting nobody can make yet.
 
+**`bakeable: true`** has the map's baked light looked up for the placement, as for the game's own scenery (`Land_`
+pieces): their light maps are kept by placement id in the map's `Bake/Scene` files. It is for a mod that ships a map's bake
+itself, its own `romfs/Bake` and `romfs/Tex` with light for its placements' ids (made by a tool of its own, outside the
+game); without it a `Land_` piece is drawn with no baked light, near black indoors.
+
 ## Changing the game's placements
 
 ```ts
