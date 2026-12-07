@@ -1032,6 +1032,61 @@ shape = "event"
 thread = "worker"
 builds.e0f3ccfa = { fn = "f_808226e0", within = "occ.raster", offset = 0x117c }   # (the way on)
 
+# The per-model visibility job's occlusion stretches on host code (HOS_NATIVE_VISIBILITY; game/crates/visibility).
+[[site]]
+name = "visibility.occRecords"
+engine = "hos_site_visibility_occ_records"
+doc = "The visibility job's 33 per-pass frame records are about to be set (the frame at SP): non-zero, the host set them"
+at = "jump"
+shape = "data"
+thread = "worker"
+# e0f3ccfa: the per-model visibility job, f_8009bb80: the records' set-up after the part-count test, reached by falling
+# through; the signature pins the records' base in the frame. The guard: the loop's exit and the first step after it,
+# where the site jumps to.
+signature_offset = 0x100
+signature = "b5000008/ff00001f 9280e6e8 910623e9 5280008a"
+guards = [
+    { offset = 0x1b8, signature = "54000001/ff00001f 53030cc9" },
+]
+builds.e0f3ccfa = { fn = "f_8009bb80", offset = 0x104, to = 0x1bc }   # (the records' set-up) # (the way out)
+
+[[site]]
+name = "visibility.occRecordsEnd"
+engine = "hos_site_visibility_occ_records_end"
+doc = "The visibility job's frame records are set (their way out)"
+at = "before"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_8009bb80", within = "visibility.occRecords", offset = 0x1bc }   # (the way out)
+
+[[site]]
+name = "visibility.occBoxes"
+engine = "hos_site_visibility_occ_boxes"
+doc = "A part's box loop is about to start (x21 the view, w22 the boxes, x25 the volume, x27 the first box): non-zero, the host did the loop"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x21:ptr:view", "w22:u32:count", "x25:ptr:volume", "x27:ptr:boxes"]
+# e0f3ccfa: the per-model visibility job, f_8009bb80: the end of the box loop's set-up (the count, the empty part's skip
+# to the way out, the projection pair's slot in the frame and the box index's start), before the alignment that
+# precedes the loop's head; the site is reached once a pass, by falling through. The guard: the way out, which loads
+# the loop's registers and the cursor back from the frame.
+signature_offset = 0x4d9c
+signature = "79406916 34000016/ff00001f 911752a8 2a1f03fa f9003fe8"
+guards = [
+    { offset = 0x5eec, signature = "b9415bfa f940a7f9 a943dffc f94027f6 f9406bfb" },
+]
+builds.e0f3ccfa = { fn = "f_8009bb80", offset = 0x4db0, to = 0x5eec }   # (the loop's way in) # (the way out)
+
+[[site]]
+name = "visibility.occBoxesEnd"
+engine = "hos_site_visibility_occ_boxes_end"
+doc = "A part's box loop has ended (its way out)"
+at = "before"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_8009bb80", within = "visibility.occBoxes", offset = 0x5eec }   # (the way out)
+
 # A movie's frame count above a 60 cap (issue 1742; game_core::video).
 [[site]]
 name = "movie.frameCount"

@@ -1,29 +1,45 @@
-//! The read-only box-against-view kernel and its unwired hook for offline checks.
-#![cfg(feature = "fake")]
+//! The visibility area's native pieces.
+//!
+//! - `HOS_NATIVE_VISIBILITY`: two stretches of the per-model visibility job, the box loop and the frame records, on
+//!   host code where it gives the game's bits ([`callbacks`], [`end`]; the `occloops` module's docs).
+//! - The read-only box-against-view kernel and its unwired hook for offline checks (`box_test_callback`,
+//!   `end_box_test`), built with `fake`: no site places it.
 #![allow(unsafe_code)]
 
 mod layout;
+mod occ_stats;
+mod occloops;
+#[cfg(feature = "fake")]
 mod stats;
 
-use core::cell::Cell;
-use core::ffi::c_int;
+pub use occloops::{callbacks, end, mode};
 
+#[cfg(feature = "fake")]
+use core::{cell::Cell, ffi::c_int};
+
+#[cfg(feature = "fake")]
 use game_sites::{SiteCx, SiteFn};
+#[cfg(feature = "fake")]
 use guest::NULL_PAGE_END;
+#[cfg(feature = "fake")]
 use native_hook::{Regs, check, mem, regs};
 
 pub use native_hook::Mode;
 
+#[cfg(feature = "fake")]
 use crate::layout::{
     BOX_ARG, BOX_BYTES, BOX_TEST, BOX_WORD, CARRIED_VECTORS, CORNER_BYTES, FIRST_PLANE, FIRST_PLANE_END, MAX_PLANES,
     PLANE_COUNT, PLANE_STRIDE, VISIBLE_RESULT, VOLUME_ARG, VOLUME_BYTES,
 };
+#[cfg(feature = "fake")]
 use crate::stats::{Outcome, Reason};
 
+#[cfg(feature = "fake")]
 thread_local! {
     static INSIDE: Cell<bool> = const { Cell::new(false) };
 }
 
+#[cfg(feature = "fake")]
 #[repr(C)]
 #[derive(Default)]
 struct BoxResult {
@@ -32,18 +48,21 @@ struct BoxResult {
     why: c_int,
 }
 
+#[cfg(feature = "fake")]
 type Kernel = unsafe extern "C" fn(*const u8, u64, *const u8, c_int, *mut BoxResult) -> c_int;
 
+#[cfg(feature = "fake")]
 unsafe extern "C" {
     fn vis_box_80029240(volume: *const u8, volume_n: u64, bounds: *const u8, fz: c_int, res: *mut BoxResult) -> c_int;
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "fake"))]
 thread_local! {
     static TEST_KERNEL: Cell<Kernel> = const { Cell::new(vis_box_80029240) };
 }
 
 /// The visibility entry callback for a harness that places the box test site.
+#[cfg(feature = "fake")]
 #[must_use]
 pub fn box_test_callback(mode: Mode) -> Option<SiteFn> {
     match mode {
@@ -53,13 +72,15 @@ pub fn box_test_callback(mode: Mode) -> Option<SiteFn> {
     }
 }
 
-/// Report the last counts and decline reasons at shutdown.
-pub fn end(mode: Mode) {
+/// Report the box test's last counts and decline reasons at shutdown.
+#[cfg(feature = "fake")]
+pub fn end_box_test(mode: Mode) {
     if mode != Mode::Off {
         stats::end(mode);
     }
 }
 
+#[cfg(feature = "fake")]
 fn on_box_test(cx: &mut SiteCx<'_, '_>) -> i32 {
     let outcome = match answer(cx) {
         Err(reason) => Outcome::Declined(reason),
@@ -72,6 +93,7 @@ fn on_box_test(cx: &mut SiteCx<'_, '_>) -> i32 {
     i32::from(matches!(outcome, Outcome::Native))
 }
 
+#[cfg(feature = "fake")]
 fn check_box_test(cx: &mut SiteCx<'_, '_>) -> i32 {
     if INSIDE.get() {
         return 0;
@@ -84,6 +106,7 @@ fn check_box_test(cx: &mut SiteCx<'_, '_>) -> i32 {
     i32::from(matches!(outcome, Outcome::Compared { .. }))
 }
 
+#[cfg(feature = "fake")]
 fn answer(cx: &mut SiteCx<'_, '_>) -> Result<u32, Reason> {
     // SAFETY: the helper gives us this hook's context; only the running guest thread uses its FPCR.
     let fpcr = unsafe { (*regs::ctx(cx)).fpcr };
@@ -172,10 +195,12 @@ fn answer(cx: &mut SiteCx<'_, '_>) -> Result<u32, Reason> {
     Ok(1)
 }
 
+#[cfg(feature = "fake")]
 fn set_count(volume: &mut [u8; VOLUME_BYTES as usize], count: i32) {
     volume[PLANE_COUNT..PLANE_COUNT + 4].copy_from_slice(&count.to_le_bytes());
 }
 
+#[cfg(feature = "fake")]
 fn run_box(volume: &[u8], bounds: &[u8; BOX_BYTES as usize], fz: c_int) -> Result<u32, Reason> {
     let mut result = BoxResult::default();
     #[cfg(not(test))]
@@ -198,6 +223,7 @@ fn run_box(volume: &[u8], bounds: &[u8; BOX_BYTES as usize], fz: c_int) -> Resul
     Ok(result.visible)
 }
 
+#[cfg(feature = "fake")]
 fn host_float_mode(fz: c_int) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
@@ -215,6 +241,7 @@ fn host_float_mode(fz: c_int) -> bool {
     }
 }
 
+#[cfg(feature = "fake")]
 fn compare(cx: &mut SiteCx<'_, '_>, visible: u32) -> Outcome {
     let before = Regs::of(cx);
     let raw = regs::ctx(cx);
@@ -230,6 +257,7 @@ fn compare(cx: &mut SiteCx<'_, '_>, visible: u32) -> Outcome {
     Outcome::Compared { mismatch: compare_answer(&before, &Regs::of(cx), visible) }
 }
 
+#[cfg(feature = "fake")]
 fn compare_answer(before: &Regs, lifted: &Regs, visible: u32) -> bool {
     let result_diff = lifted.x[VISIBLE_RESULT] != u64::from(visible);
     let preserved_diff = check::seen_diff(before, lifted, CARRIED_VECTORS);
@@ -247,5 +275,8 @@ fn compare_answer(before: &Regs, lifted: &Regs, visible: u32) -> bool {
     mismatch
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "fake"))]
 mod tests;
+
+#[cfg(test)]
+mod occ_tests;

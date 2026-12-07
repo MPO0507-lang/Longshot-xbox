@@ -135,7 +135,7 @@ fn declines_unsupported_calls_without_writing() {
     fake::write_u32(volume_at + FIRST_PLANE_END - 4, 1.0_f32.to_bits());
     assert_eq!(run(&mut raw), 1);
     unchanged_except_result(&before, &raw, 0);
-    end(Mode::On);
+    end_box_test(Mode::On);
     let log = fake::log_lines();
     for detail in ["guest FPCR", "volume range", "box range", "plane range"] {
         assert!(log.iter().any(|(_, line)| line.starts_with("visibility declines box test") && line.contains(detail)));
@@ -299,7 +299,7 @@ fn defers_a_product_that_rounds_up_to_the_minimum_normal_with_fz() {
     let before = state(&raw);
     assert_eq!(run(&mut raw), 0);
     unchanged_except_result(&before, &raw, HEAP);
-    end(Mode::On);
+    end_box_test(Mode::On);
     assert!(fake::log_lines().iter().any(|(_, line)| line.contains("FZ rounding boundary (kernel): calls 1")));
 }
 
@@ -361,7 +361,7 @@ fn check_keeps_the_lift_and_catches_a_planted_fault() {
         assert_eq!(raw.x[VISIBLE_RESULT], 1);
         assert_eq!(raw.fpsr, before.fpsr);
     }
-    end(Mode::Check);
+    end_box_test(Mode::Check);
     let log = fake::log_lines();
     assert_eq!(log.iter().filter(|(_, line)| line.contains("MISMATCH (return): host 0, lifted 1")).count(), 1);
     assert!(log.iter().any(|(_, line)| line.contains("compared 4, not compared 1, MISMATCHES 3")));
@@ -413,11 +413,11 @@ fn shutdown_counts_include_calls_from_live_and_joined_workers() {
         let _ = stop_rx.recv();
     });
     ready_rx.recv().unwrap();
-    end(Mode::On);
+    end_box_test(Mode::On);
     let while_live = fake::log_lines().len();
     stop_tx.send(()).unwrap();
     worker.join().unwrap();
-    end(Mode::On);
+    end_box_test(Mode::On);
     let log = fake::log_lines();
     for report in [&log[..while_live], &log[while_live..]] {
         assert!(report.iter().any(|(_, line)| line.contains("box test: calls 2 (native 1, declined 1)")));
