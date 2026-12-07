@@ -884,8 +884,9 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
   relative to the game's, `{ $mul: 2 }` in `components` is simpler: it is computed on the player's PC.
 - **`placements(map, { param, actor })`** (each with its `file`, which `change` names): the actors placed in one of the game's maps (`state().map`'s name:
   `KokiriForest_Child`, `InsideTheDekuTree`), from its `Banc/.../<map>_Dynamic` and `_Static` files as the layers serve
-  them: each `{ id, actor, layer, file, name?, position, params }`, `name` the placement's `Name` when it has one (a
-  Gossip Stone's message label), `id` the placement id that `items.checked` names a check by and
+  them: each `{ id, actor, layer, file, name?, position, scale?, rotation?, params }`, `name` the placement's `Name`
+  when it has one (a Gossip Stone's message label), `scale` and `rotation` its `Scale` and `Rotate` when it has them
+  (a volume's size and turn: a `LocationArea`'s, the zones a map's areas are split by), `id` the placement id that `items.checked` names a check by and
   `rules.rewards` takes, `params` its placement's parameters (a chest's `Drop__DropActor`). `param` keeps the ones
   whose parameters have that key, `actor` those of that actor (`Obj_GossipStone_A_01`). `null` when there is no such
   map. This is how a randomizer or a tracker learns the

@@ -602,7 +602,7 @@ pub enum PartEnd {
     Done,
 }
 
-/// A placement's Translate, three finite numbers (ints, uints, floats or doubles), as `[x,y,z]`.
+/// A placement's Translate (or Scale, or Rotate), three finite numbers (ints, uints, floats or doubles), as `[x,y,z]`.
 fn position(x: &Doc<'_>, off: u32) -> Option<String> {
     let off = off as usize;
     if !x.fits(off, 4 + 4 + 12) || x.d[off] != 0xC0 || x.rd(off + 1, 3) != 3 {
@@ -684,10 +684,11 @@ fn placement_links(x: &Doc<'_>, o: &mut Out, actor: u32) {
 /// comma-separated).
 ///
 /// Each is `{"id": 16 lower-case hex digits, "actor", "layer", "file" (when given), "name" (its Name string, when it
-/// has one: a Gossip Stone's is its message's label), "position": [x, y, z], "params": its Dynamic as JSON, {} without
-/// one, "links": linked placement ids when there are any}`. An actor without a Gyaml or a Hash, with a Hash of 0, or with a Translate that is not three finite numbers
-/// is left out (a [`PlacementQuery::whole`] read fails instead); one without a Translate is at [0, 0, 0]. On an error
-/// `json` holds what was made before it.
+/// has one: a Gossip Stone's is its message's label), "position": [x, y, z], "scale" and "rotation": its Scale and
+/// Rotate as [x, y, z] (each when it has one), "params": its Dynamic as JSON, {} without one, "links": linked
+/// placement ids when there are any}`. An actor without a Gyaml or a Hash, with a Hash of 0, or with a Translate that
+/// is not three finite numbers is left out (a [`PlacementQuery::whole`] read fails instead); one without a Translate
+/// is at [0, 0, 0]. On an error `json` holds what was made before it.
 pub fn placements_part(
     data: &[u8],
     q: &PlacementQuery<'_>,
@@ -742,6 +743,13 @@ pub fn placements_part(
             }
             continue;
         };
+        // (its Scale and Rotate, when it has them as three finite numbers: a volume's size and turn, such as a
+        // LocationArea's. Unlike the Translate, one that cannot be read leaves the placement in, without it)
+        let vec3 = |key: &[u8]| match x.dict_get(a, key) {
+            Some((0xC0, v)) => position(&x, v),
+            _ => None,
+        };
+        let (scale, rotation) = (vec3(b"Scale"), vec3(b"Rotate"));
         let dynamic = x.dict_get(a, b"Dynamic").filter(|&(dt, _)| dt == 0xC1);
         if let Some(p) = q.param
             && !dynamic.is_some_and(|(_, dv)| x.dict_get(dv, p.as_bytes()).is_some())
@@ -765,6 +773,14 @@ pub fn placements_part(
         }
         o.put(",\"position\":");
         o.put(&pos);
+        if let Some(sc) = &scale {
+            o.put(",\"scale\":");
+            o.put(sc);
+        }
+        if let Some(r) = &rotation {
+            o.put(",\"rotation\":");
+            o.put(r);
+        }
         placement_links(&x, &mut o, a);
         o.put(",\"params\":");
         match dynamic {
@@ -1092,6 +1108,31 @@ mod tests {
             d.insert("Dynamic", Node::Dict(dy));
         }
         Node::Dict(d)
+    }
+
+    #[test]
+    fn placements_carry_scale_and_rotation() {
+        let mut a = Dict::new();
+        a.insert("Gyaml", Node::string("Obj_Area"));
+        a.insert("Hash", Node::UInt64(0x33));
+        a.insert("Translate", Node::Array([4.0f32, 0.0, -2.0].iter().map(|&v| Node::Float(v)).collect()));
+        a.insert("Scale", Node::Array([9.5f32, 10.0, 7.75].iter().map(|&v| Node::Float(v)).collect()));
+        a.insert("Rotate", Node::Array([0.0f32, 1.5, 0.0].iter().map(|&v| Node::Float(v)).collect()));
+        let mut b = Dict::new(); // a Scale that is not three numbers: left out, the placement kept
+        b.insert("Gyaml", Node::string("Obj_Odd"));
+        b.insert("Hash", Node::UInt64(0x44));
+        b.insert("Scale", Node::Array(vec![Node::Float(1.0)]));
+        let mut root = Dict::new();
+        root.insert("Actors", Node::Array(vec![Node::Dict(a), Node::Dict(b)]));
+        let data = doc(Node::Dict(root));
+        let q = PlacementQuery { layer: "static", file: None, param: None, actor: None, whole: false };
+        let (mut json, mut count) = (String::new(), 0);
+        placements_json(&data, &q, &mut json, &mut count).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(
+            json,
+            r#"{"id":"0000000000000033","actor":"Obj_Area","layer":"static","position":[4,0,-2],"scale":[9.5,10,7.75],"rotation":[0,1.5,0],"params":{}},{"id":"0000000000000044","actor":"Obj_Odd","layer":"static","position":[0,0,0],"params":{}}"#
+        );
     }
 
     #[test]
