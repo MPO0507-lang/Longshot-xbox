@@ -19,12 +19,13 @@ tests check the IR). The checks:
 - five threads (three writers bumping a page's version before they mark it, two walks) for half a second: once the
   writers stop and two last walks run, every page's latest version was read by a walk after a mark of it was taken, and
   no mark of the walked pages is left (a mark whose group's byte was lost);
-- HOS_COLLECT_SUMMARY: on unset, off by the switches' one rule, logged once;
-- the checks catch ten mutations of the code (each fixture must fail): the window without the next group's first page;
+- HOS_COLLECT_SUMMARY: on unset, off by the switches' one rule, logged once; the host's two callbacks (host_collect,
+  host_collect_in) take the summary walk when it is on and collect_in when it is off;
+- the checks catch eleven mutations of the code (each fixture must fail): the window without the next group's first page;
   no byte set back for a mark left; a group shared by two ranges walked for the first alone; the rule for a group before
   the last taken dropped; the group's byte taken relaxed; the group's byte read, not cleared; the group's byte read, and
   cleared only where its window was found empty; hos_mark_written without its groups; hos_mark_written_here without its
-  groups; A64_MARK without its groups.
+  groups; the host's callbacks with the walks swapped; A64_MARK without its groups.
 
 python -I -B tests/test_collect_summary.py [--cc gcc]
 """
@@ -125,6 +126,13 @@ static inline uint8_t seam_fetch_and(uint8_t *m, uint8_t v, int o) {
 @VECTOR@
 @COLLECT_IN@
 @SUMMARY@
+/* (the host's callbacks, as rx_backend.c has them: the GPU's ranges here one, pages [0, 64)) */
+static int hos_gpu_guest_ranges(uint64_t (*r)[2], int max) {
+    (void)max;
+    r[0][0] = 0, r[0][1] = 64ull << 12;
+    return 1;
+}
+@CALLBACKS@
 #undef __atomic_exchange_n
 #undef __atomic_fetch_and
 
@@ -331,7 +339,10 @@ static void seams(void) {
 }
 
 /* (five threads: three writers that bump a page's version and then mark it, two walks; after the writers stop and two
-   last walks, every page's latest version was read after a mark of it was taken, and no mark of the walked pages is left) */
+   last walks, every page's latest version was read after a mark of it was taken, and no mark of the walked pages is left.
+   It checks what the GPU needs, the latest data read, with the real atomics: a walk that cleared a mark and did not report
+   the page passes it where another walk read that page's newer version through an older mark, so a page's report is
+   checked by the single-threaded rounds and the seams, against a plain walk) */
 static uint32_t version[A64_DIRTY_PAGES], seen[A64_DIRTY_PAGES];
 static int stop;
 static uint64_t writer_seed[3] = {1, 2, 3};
@@ -396,6 +407,25 @@ static void threads(void) {
     printf("threads: %ld pages written by three threads beside two walks, the latest of each read\n", pages);
 }
 
+/* (the host's two callbacks pick the walk by the switch: the summary walk takes the group's byte, collect_in leaves it) */
+static int callbacks_pick(int on) {
+    const uint64_t r[1][2] = {{0, 64ull << 12}};
+    for (int which = 0; which < 2; which++) {
+        memset(a64_dirty, 0, sizeof a64_dirty);
+        lifted_mark(3ull << 12 | 0x10, 8);
+        uint32_t *pages = 0;
+        const int64_t n = which ? host_collect(&pages) : host_collect_in(r, 1, &pages);
+        const int ok = n == 1 && pages[0] == 3 && !a64_dirty[3] && a64_dirty[A64_DIRTY_PAGES] == !on;
+        free(pages);
+        if (!ok) {
+            printf("%s with HOS_COLLECT_SUMMARY %s: %lld pages, the group's byte %s\n", which ? "host_collect" : "host_collect_in",
+                   on ? "on" : "off", (long long)n, a64_dirty[A64_DIRTY_PAGES] ? "left set" : "taken");
+            return 0;
+        }
+    }
+    return 1;
+}
+
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "all";
     memset(a64_gpu_pages, 0xff, sizeof a64_gpu_pages);   /* (every page the GPU's: every store marks) */
@@ -407,11 +437,12 @@ int main(int argc, char **argv) {
             printf("HOS_COLLECT_SUMMARY: %d, logged %d times: \"%s\"\n", on, logged, log_line);
             return 1;
         }
-        return 0;
+        return !callbacks_pick(on);
     }
     random_rounds();
     if (!bad) seams();
     if (!bad) threads();
+    if (!bad && !callbacks_pick(1)) bad = 1;
     return bad;
 }
 """
@@ -452,7 +483,9 @@ def fixture(backend, mem, hos):
             .replace("@VECTOR@", backend[at:backend.index("static int64_t collect_in(", at)])
             .replace("@COLLECT_IN@", block(backend, "static int64_t collect_in("))
             .replace("@SUMMARY@", backend[s0:backend.index("static int64_t collect_sum(", s0)] + SEAM2
-                     + block(backend, "static int64_t collect_sum(") + "\n#undef marks_any\n"))
+                     + block(backend, "static int64_t collect_sum(") + "\n#undef marks_any\n")
+            .replace("@CALLBACKS@", block(backend, "static int64_t host_collect(uint32_t **pages) {") + "\n"
+                     + block(backend, "static int64_t host_collect_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) {")))
 
 
 # (each must fail the fixture: what the checks are there for)
@@ -469,6 +502,8 @@ MUTATIONS = {
         "if (!marks_any(w0, w1)) __atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + taken[i]], 0, __ATOMIC_RELEASE);"),
     "hos_mark_written without its groups": ("mem", "__atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + g], 1, __ATOMIC_RELEASE);", ";", 1),
     "hos_mark_written_here without its groups": ("hos", "__atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + g], 1, __ATOMIC_RELEASE);", ";", 1),
+    "the host's callbacks with the walks swapped": ("backend", "collect_summary_wanted() ? collect_sum(ranges, n, pages) : collect_in(ranges, n, pages)",
+                                                    "collect_summary_wanted() ? collect_in(ranges, n, pages) : collect_sum(ranges, n, pages)", 2),
     "A64_MARK without its groups": ("a64", "__atomic_store_n(&A64_DIRTY_SUM(A64_DIRTY_AT(a)), 1, __ATOMIC_RELEASE), \\",
                                     "(void)0, \\", 2, "__atomic_store_n(&A64_DIRTY_SUM(A64_DIRTY_AT((a) + (n) - 1)), 1, __ATOMIC_RELEASE)",
                                     "(void)0"),

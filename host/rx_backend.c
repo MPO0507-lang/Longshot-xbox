@@ -302,6 +302,11 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
    have taken it (a page not yet passed whose group was passed). Ranges out of order, or overlapping, take collect_in's
    own walk. The byte's clearing before the read is why walks must not overlap: one walk at a time here (the renderer's
    capture_scan and memory_collect_written already take one lock, collect_mu; this one holds the host to it whoever calls).
+   What a walk promises: a store is published to the walks once its writer has set its group's byte, and a walk finds
+   every store published before it starts. A page's mark seen alone (host_page_written) before its byte is set is a store
+   not yet published, as a store whose mark is not yet set is for collect_in: the first walk after its byte finds it. The
+   renderer's one reader of marks alone, late_read_same (gpu/vk/vk_memory.cpp), takes a set mark as a reason to wait as
+   before, and waits on no walk to report it.
    The bytes read: one per 256 marks, about 1/256 of collect_in's, where few groups are written; on a Steam Deck the
    marks of the GPU's ~2 GB did not stay in the 4 MB cache between walks.
    The order is the marks' own: many writers store 1 to a group's byte as they do to a page's mark, and the take reads
@@ -413,7 +418,9 @@ static int64_t host_collect(uint32_t **pages) {
 static int64_t host_collect_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) {
     return collect_summary_wanted() ? collect_sum(ranges, n, pages) : collect_in(ranges, n, pages);
 }
-/* (version 97) one page's mark, read and left as it is (the collection reads and clears them: collect_in) */
+/* (version 97) one page's mark, read and left as it is (the collection reads and clears them: collect_in, collect_sum; a
+   mark set here may be a store whose group's byte is not set yet, which the first walk after it finds: see the summary
+   walk's comment) */
 static int host_page_written(uint64_t page) {
     if (page >= A64_DIRTY_PAGES || page >= (hos_guest_size() + 4095) >> 12) return -1;
     return __atomic_load_n(&A64_DIRTY[page], __ATOMIC_ACQUIRE) ? 1 : 0;
