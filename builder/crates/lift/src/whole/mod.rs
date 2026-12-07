@@ -301,16 +301,18 @@ pub fn hot_split_of(gen_dir: &Path) -> Option<Option<BTreeSet<u64>>> {
     )
 }
 
-/// The game module's ABI a runtime header speaks (`#define A64_MODULE_ABI <n>`, rt/a64.h): None, no such line.
+/// The game module's ABI a runtime header speaks (`#define A64_MODULE_ABI <n>`, rt/a64.h, with any spaces or tabs the
+/// preprocessor allows around `#`, `define` and the name): None, no such line.
 pub fn module_abi(a64_h: &str) -> Option<u32> {
-    a64_h
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("#define A64_MODULE_ABI ")?.split_whitespace().next()?.parse().ok())
-}
-
-/// The game module's ABI of the lift in `gen_dir`, by the runtime header it wrote (gen/rt/a64.h): None, none there.
-pub fn module_abi_of(gen_dir: &Path) -> Option<u32> {
-    module_abi(&std::fs::read_to_string(gen_dir.join("rt").join("a64.h")).ok()?)
+    let word = |s: &str, w: &str| -> Option<String> {
+        let rest = s.strip_prefix(w)?;
+        rest.starts_with([' ', '\t']).then(|| rest.trim_start().to_string())
+    };
+    a64_h.lines().find_map(|l| {
+        let l = l.trim_start().strip_prefix('#')?.trim_start();
+        let n = word(&word(l, "define")?, "A64_MODULE_ABI")?;
+        n.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+    })
 }
 
 /// The game module's ABI this builder's lift writes (its own rt/a64.h, [`files::RUNTIME`]).

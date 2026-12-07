@@ -440,15 +440,16 @@ pub fn check_hot_split_as(gen_dir: &Path, on: Option<&str>, skip: Option<&str>) 
 /// a name the old header lacks, or build a game that refuses its own module. No lift there: left to the compile's own
 /// errors.
 pub fn check_module_abi(gen_dir: &Path, root: &Path) -> Result<()> {
-    check_module_abi_as(gen_dir, tree_module_abi(root))
+    check_module_abi_as(gen_dir, tree_module_abi(root)?)
 }
 
-/// A build (lift, then compile): refused before anything is made where the tree at `root` speaks another game module ABI
+/// A build (lift, then compile): refused beside check_places (before its lock and anything the build makes; the log the
+/// command opened before has the refusal) where the tree at `root` speaks another game module ABI
 /// ([`tree_module_abi`]) than this builder's lift writes (its own rt/a64.h, [`lift::whole::module_abi_here`]), since the
 /// tree's host is compiled against the lift's header and would build a module whose tables it does not keep as the runtime
 /// reads them (a tree before the marks' summary would mark pages and not their groups).
 pub fn check_tree_module_abi(root: &Path) -> Result<()> {
-    let (tree, here) = (tree_module_abi(root), lift::whole::module_abi_here());
+    let (tree, here) = (tree_module_abi(root)?, lift::whole::module_abi_here());
     if tree == here {
         return Ok(());
     }
@@ -463,17 +464,32 @@ pub fn check_tree_module_abi(root: &Path) -> Result<()> {
 }
 
 /// The game module's ABI the tree at `root` speaks: its runtime header's (builder/rt/a64.h A64_MODULE_ABI), which its host
-/// is written against; for a tree without one, this builder's own (the lift's, [`lift::whole::module_abi_here`]).
-pub fn tree_module_abi(root: &Path) -> u32 {
-    std::fs::read_to_string(root.join("builder").join("rt").join("a64.h"))
-        .ok()
-        .and_then(|h| lift::whole::module_abi(&h))
-        .unwrap_or_else(lift::whole::module_abi_here)
+/// is written against; for a tree without one, this builder's own (the lift's, [`lift::whole::module_abi_here`]). A header
+/// there without an ABI the builder can read: refused, not taken as this builder's.
+pub fn tree_module_abi(root: &Path) -> Result<u32> {
+    let h = root.join("builder").join("rt").join("a64.h");
+    Ok(header_module_abi(&h, "the tree to build")?.unwrap_or_else(lift::whole::module_abi_here))
+}
+
+/// The game module's ABI the runtime header at `path` speaks: None, no such file; refused (`what`, with the path), a file
+/// that cannot be read or has no A64_MODULE_ABI the builder can read, as a check would otherwise pass on it.
+fn header_module_abi(path: &Path, what: &str) -> Result<Option<u32>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Error::format(what, format!("{} could not be read: {e}", path.display()))),
+    };
+    lift::whole::module_abi(&text).map(Some).ok_or_else(|| {
+        Error::format(
+            what,
+            format!("{} has no A64_MODULE_ABI the builder can read (#define A64_MODULE_ABI <n>)", path.display()),
+        )
+    })
 }
 
 /// [`check_module_abi`] against the ABI `here`.
 pub fn check_module_abi_as(gen_dir: &Path, here: u32) -> Result<()> {
-    match lift::whole::module_abi_of(gen_dir) {
+    match header_module_abi(&gen_dir.join("rt").join("a64.h"), "the lift in gen/")? {
         Some(made) if made != here => Err(Error::format(
             "the lift in gen/",
             format!(
@@ -641,7 +657,8 @@ mod tests {
     }
 
     /// `code` (as code_of gives it, its spaces out) has `call` once, as a statement of the block opened at `open` itself:
-    /// at its start or after another statement, with every block between them closed (not under a condition of its own).
+    /// at its start or after another statement, with every block between them closed (not under a condition of its own),
+    /// and not inside a string.
     /// Returns where it is.
     fn statement_of(code: &str, open: usize, call: &str) -> usize {
         let at = code.find(call).unwrap_or_else(|| panic!("no {call} in {code}"));
@@ -659,14 +676,15 @@ mod tests {
             }
             i += 1;
         }
+        assert!(!in_str, "{call} inside a string, not code: {code}");
         assert!(depth == 0 && matches!(b[at - 1], b';' | b'{' | b'}'), "{call} under a condition of its own: {code}");
         at
     }
 
     #[test]
-    fn a_build_checks_the_tree_s_module_abi_before_anything_is_made() {
+    fn a_build_checks_the_tree_s_module_abi_before_its_work_folder() {
         // (build.rs build, read as code, its comments and spaces out: the check a statement of the function itself, before
-        // its work folder is made)
+        // its work folder is made and locked)
         let src = include_str!("build.rs");
         let f = &src[src.find("pub fn build(").expect("build in build.rs")..];
         let f: String = code_of(&f[..f.find("\n}\n").expect("build's end") + 2]).split_whitespace().collect();
@@ -693,6 +711,34 @@ mod tests {
         assert!(none.is_ok() && same.is_ok(), "{none:?} {same:?}");
         let e = older.unwrap_err().to_string();
         assert!(e.contains(&format!("ABI {}", here - 1)) && e.contains(&format!("writes {here}")), "{e}");
+    }
+
+    #[test]
+    fn a_header_s_module_abi_is_read_in_any_spelling_and_one_not_read_is_refused() {
+        // (the preprocessor's spellings of the line, each read; a header with no such line, in the tree or in gen/, refused
+        // with its path, not taken as this builder's ABI or as no lift)
+        for (h, n) in [
+            ("#define A64_MODULE_ABI 2\n", Some(2)),
+            ("  #  define\tA64_MODULE_ABI\t3   /* (the summary) */\n", Some(3)),
+            ("# define A64_MODULE_ABI 2\n", Some(2)),
+            ("#define A64_MODULE_ABIX 2\n#define A64_MODULE_ABI_OLD 4\n", None),
+            ("#definedA64_MODULE_ABI 2\n", None),
+            ("// #define A64_MODULE_ABI 2 is not a definition\n", None),
+        ] {
+            assert_eq!(lift::whole::module_abi(h), n, "{h:?}");
+        }
+        let d = std::env::temp_dir().join(format!("build-driver-abi-unread-{}", std::process::id()));
+        let (root, gen_dir) = (d.join("tree"), d.join("gen"));
+        std::fs::create_dir_all(root.join("builder").join("rt")).unwrap();
+        std::fs::create_dir_all(gen_dir.join("rt")).unwrap();
+        std::fs::write(root.join("builder").join("rt").join("a64.h"), "#pragma once\n").unwrap();
+        std::fs::write(gen_dir.join("rt").join("a64.h"), "#pragma once\n").unwrap();
+        let tree = super::check_tree_module_abi(&root);
+        let lift = super::check_module_abi_as(&gen_dir, lift::whole::module_abi_here());
+        let _ = std::fs::remove_dir_all(&d);
+        let (tree, lift) = (tree.unwrap_err().to_string(), lift.unwrap_err().to_string());
+        assert!(tree.contains("has no A64_MODULE_ABI") && tree.contains("a64.h"), "{tree}");
+        assert!(lift.contains("has no A64_MODULE_ABI") && lift.contains("a64.h"), "{lift}");
     }
 
     #[test]
@@ -754,9 +800,9 @@ mod tests {
         std::fs::create_dir_all(gen_dir.join("rt")).unwrap();
         let here = lift::whole::module_abi_here();
         let older = format!("#define A64_MODULE_ABI {}\n", here - 1);
-        assert_eq!(super::tree_module_abi(&root), here, "no header in the tree: the builder's own");
+        assert_eq!(super::tree_module_abi(&root).unwrap(), here, "no header in the tree: the builder's own");
         std::fs::write(root.join("builder").join("rt").join("a64.h"), &older).unwrap();
-        assert_eq!(super::tree_module_abi(&root), here - 1, "the tree's own header");
+        assert_eq!(super::tree_module_abi(&root).unwrap(), here - 1, "the tree's own header");
         std::fs::write(gen_dir.join("rt").join("a64.h"), &older).unwrap();
         let same = super::check_module_abi(&gen_dir, &root);
         std::fs::write(gen_dir.join("rt").join("a64.h"), format!("#define A64_MODULE_ABI {here}\n")).unwrap();
