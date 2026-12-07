@@ -420,6 +420,11 @@ pub fn join_listed(names: &[String], cap: usize) -> String {
     s
 }
 
+/// Textures the game makes as it starts, with no file of their own, that its models name: a model of a mod's may name
+/// them as the game's do. `CmnTex_BakeLightDefault`: the light map a baked `Land_` model's `bake1` sampler names until the
+/// map's bake gives it one.
+pub const ENGINE_TEXTURES: &[&str] = &["CmnTex_BakeLightDefault"];
+
 /// A mod's model for an actor whose new pack is `pack`: a BFRES 10 of one model named `fmdb` (the file's `<fmdb>`,
 /// the ModelInfo's FmdbName; `None`: not checked), each texture its materials name one `has_texture` says the mod
 /// gives or the game has (`None`: not checked). Ok with the bones the actor's components name (in `pack`) that its
@@ -440,7 +445,7 @@ pub fn model_check(
         return Err(AssetsError::NoBones);
     }
     if let Some(has) = has_texture
-        && let Some(t) = bfres::first_texture_without(model, has)
+        && let Some(t) = bfres::first_texture_without(model, &mut |t: &str| ENGINE_TEXTURES.contains(&t) || has(t))
     {
         return Err(AssetsError::MissingTexture { texture: cut(&t, 150).to_owned() });
     }
@@ -747,6 +752,13 @@ mod tests {
             model_check(&m, None, Some(&mut no), None),
             Err(AssetsError::MissingTexture { texture: "Tex_A".into() })
         );
+    }
+
+    #[test]
+    fn model_check_takes_the_textures_the_game_makes() {
+        let m = bfres("Wall", "P.Wall", &["CmnTex_BakeLightDefault"], &["Root"], 0);
+        let mut no = |_: &str| false;
+        assert_eq!(model_check(&m, None, Some(&mut no), None), Ok(Vec::new()));
     }
 
     #[test]
