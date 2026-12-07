@@ -460,19 +460,22 @@ fn a_host_store_on_the_gpu_bitmap_marks_when_either_of_its_pages_is_the_gpu_s() 
     let c = d.join("m.c");
     std::fs::write(
         &c,
-        "#include \"a64.h\"\n#include <stdint.h>\nuint8_t a64_dirty[A64_DIRTY_BYTES];\n\
+        "#include \"a64.h\"\n#include <stdint.h>\n#include <string.h>\nuint8_t a64_dirty[A64_DIRTY_BYTES];\n\
          uint8_t a64_gpu_pages[A64_DIRTY_PAGES / 8];\n\
          int main(void) {\n    a64_gpu_pages[0] = 2; /* page 1 the GPU's, page 0 not */\n\
              A64_MARK(0x0f00, 0x200); /* from page 0 into page 1 */\n\
              A64_MARK(0x2f00, 0x200); /* pages 2 and 3, neither the GPU's */\n\
              int ok = a64_dirty[0] && a64_dirty[1] && !a64_dirty[2] && !a64_dirty[3];\n\
              ok = ok && a64_dirty[A64_DIRTY_PAGES] && !a64_dirty[A64_DIRTY_PAGES + 1]; /* group 0's summary alone */\n\
+             memset(a64_dirty, 0, sizeof a64_dirty); /* each store across groups on a clean table */\n\
              a64_gpu_pages[0x20] = 1; /* page 0x100, group 1's first */\n\
-             A64_MARK(0xfff00, 0x200); /* page 0xff (group 0) into 0x100 (group 1) */\n\
-             ok = ok && a64_dirty[0xff] && a64_dirty[0x100] && a64_dirty[A64_DIRTY_PAGES + 1];\n\
+             A64_MARK(0xfff00, 0x200); /* page 0xff (group 0) into 0x100 (group 1): its last page alone the GPU's */\n\
+             ok = ok && a64_dirty[0xff] && a64_dirty[0x100] && a64_dirty[A64_DIRTY_PAGES] && a64_dirty[A64_DIRTY_PAGES + 1];\n\
+             memset(a64_dirty, 0, sizeof a64_dirty);\n\
+             a64_gpu_pages[0x20] = 0;\n\
              a64_gpu_pages[0x3f] = 0x80; /* page 0x1ff (group 1's last) the GPU's, page 0x200 (group 2's first) not */\n\
              A64_MARK(0x1fff00, 0x200); /* from page 0x1ff into 0x200: its first page alone the GPU's */\n\
-             ok = ok && a64_dirty[0x1ff] && a64_dirty[0x200] && a64_dirty[A64_DIRTY_PAGES + 2];\n\
+             ok = ok && a64_dirty[0x1ff] && a64_dirty[0x200] && a64_dirty[A64_DIRTY_PAGES + 1] && a64_dirty[A64_DIRTY_PAGES + 2];\n\
              return !ok;\n}\n",
     )
     .unwrap();

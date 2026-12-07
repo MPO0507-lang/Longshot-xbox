@@ -462,6 +462,8 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     let mut apart = vec![("work folder", p.work.dir.as_path()), ("store", &p.stores.root), (folder::TOOLS, &p.root)];
     apart.extend(base.map(|b| ("base game folder", b)));
     folder::check_places(&p.out, &p.work.dir, &apart, &o.game)?;
+    // (the tree's host compiled against this builder's lift: one game module ABI)
+    stages::check_tree_module_abi(&p.root)?;
     std::fs::create_dir_all(&p.work.dir).at(&p.work.dir)?;
     let _lock = build_core::lock::WorkLock::take(&p.work.dir)?;
     let _game_lock = build_core::lock::GameLock::take(&p.out)?;
