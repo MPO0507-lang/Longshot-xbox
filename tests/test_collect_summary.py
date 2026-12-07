@@ -11,7 +11,8 @@ tests check the IR). The checks:
   collect_in's own walk): the summary walk's pages, their order and the marks it leaves are a plain walk's; after it every
   mark left has its group's byte set (or the group before's, for a group's first page); a second walk over every page
   finds exactly the marks left; each group the ranges met has its byte set after the walk only where its window holds a
-  mark (what makes the next walk skip it); every take (a group's byte, a page's mark) asks for acquire;
+  mark (what makes the next walk skip it); every take (a group's byte, a page's mark) asks for acquire, and every
+  writer's store (a page's mark, a group's byte) for release;
 - a mark published in the middle of a walk (after each group's byte taken, after each page taken, and after each
   taken group's window read for marks left and found empty, in turn): it is taken in this walk or left for the next with
   its group's byte set, never lost and never taken twice; the case of a group taken by one range,
@@ -23,11 +24,12 @@ tests check the IR). The checks:
   no mark of the walked pages is left (a mark whose group's byte was lost);
 - HOS_COLLECT_SUMMARY: on unset, off by the switches' one rule, logged once; the host's two callbacks (host_collect,
   host_collect_in) take the summary walk when it is on and collect_in when it is off;
-- the checks catch twelve mutations of the code (each fixture must fail): the window without the next group's first page;
+- the checks catch fifteen mutations of the code (each fixture must fail): the window without the next group's first page;
   no byte set back for a mark left; a group shared by two ranges walked for the first alone; the rule for a group before
   the last taken dropped; the next group's part from its window's first page; the group's byte taken relaxed; the group's byte read, not cleared; the group's byte read, and
   cleared only where its window was found empty; hos_mark_written without its groups; hos_mark_written_here without its
-  groups; the host's callbacks with the walks swapped; A64_MARK without its groups.
+  groups; the host's callbacks with the walks swapped; hos_mark_written's page marks relaxed; hos_mark_written_here's
+  group bytes relaxed; A64_MARK's first mark relaxed; A64_MARK without its groups.
 
 python -I -B tests/test_collect_summary.py [--cc gcc]
 """
@@ -78,6 +80,18 @@ void *hos_xrealloc(void *old, size_t size, const char *what) {
     if (!p) { printf("out of memory: %s\n", what); exit(2); }
     return p;
 }
+
+/* (a mark or a group's byte stored weaker than release: a walk on arm64 that takes the mark may read the page's data from
+   before the store it marks, and the group's byte set after it then points the next walk at a mark already taken; x86
+   would not show it, so the order every writer asks for is checked as it is asked, as the takes' is below. Byte stores
+   into the table, by every writer cut in below and A64_MARK where it is used) */
+static int weak_mark;
+static inline void seam_store(uint8_t *m, uint8_t v, int o) {
+    if (v && m >= a64_dirty && m < a64_dirty + A64_DIRTY_BYTES && o != __ATOMIC_RELEASE && o != __ATOMIC_SEQ_CST) weak_mark = 1;
+    __atomic_store_n(m, v, __ATOMIC_RELEASE);
+}
+#define __atomic_store_n(m, v, o) \
+    _Generic((m), uint8_t *: seam_store((uint8_t *)(m), (uint8_t)(v), (o)), default: __atomic_store_n((m), (v), (o)))
 
 /* hos_mark_written, as host/hos_mem.c has it, and hos_mark_written_here, as host/hos.h has it for the game module's
    own hooks */
@@ -231,6 +245,7 @@ static void random_rounds(void) {
         const int64_t u = uncovered();
         if (u >= 0) FAIL("round %d: page %lld's mark left with no group byte: the next walk would not find it", round, (long long)u);
         if (weak_take) FAIL("round %d: a group's byte or a page's mark taken with an order weaker than acquire", round);
+        if (weak_mark) FAIL("round %d: a page's mark or a group's byte stored with an order weaker than release", round);
         int in_order = 1;   /* (ranges out of order, overlapping or reversed take collect_in's walk, which leaves the bytes) */
         for (int r = 0; r < n; r++) in_order &= ranges[r][1] >= ranges[r][0] && (!r || ranges[r][0] >= ranges[r - 1][1]);
         if (in_order && round % 9 != 4)   /* (and no byte set for nothing: each group the ranges met is decided) */
@@ -548,6 +563,12 @@ MUTATIONS = {
     "hos_mark_written_here without its groups": ("hos", "__atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + g], 1, __ATOMIC_RELEASE);", ";", 1),
     "the host's callbacks with the walks swapped": ("backend", "collect_summary_wanted() ? collect_sum(ranges, n, pages) : collect_in(ranges, n, pages)",
                                                     "collect_summary_wanted() ? collect_in(ranges, n, pages) : collect_sum(ranges, n, pages)", 2),
+    "hos_mark_written's page marks relaxed": ("mem", "__atomic_store_n(&A64_DIRTY[q], 1, __ATOMIC_RELEASE);",
+                                              "__atomic_store_n(&A64_DIRTY[q], 1, __ATOMIC_RELAXED);", 1),
+    "hos_mark_written_here's group bytes relaxed": ("hos", "__atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + g], 1, __ATOMIC_RELEASE);",
+                                                    "__atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + g], 1, __ATOMIC_RELAXED);", 1),
+    "A64_MARK's first mark relaxed": ("a64", "(__atomic_store_n(&A64_DIRTY[A64_DIRTY_AT(a)], 1, __ATOMIC_RELEASE)",
+                                      "(__atomic_store_n(&A64_DIRTY[A64_DIRTY_AT(a)], 1, __ATOMIC_RELAXED)", 2),
     "A64_MARK without its groups": ("a64", "__atomic_store_n(&A64_DIRTY_SUM(A64_DIRTY_AT(a)), 1, __ATOMIC_RELEASE), \\",
                                     "(void)0, \\", 2, "__atomic_store_n(&A64_DIRTY_SUM(A64_DIRTY_AT((a) + (n) - 1)), 1, __ATOMIC_RELEASE)",
                                     "(void)0"),
