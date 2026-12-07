@@ -154,6 +154,17 @@ export type ContentPlace = {
   readonly name?: string;
   /** It is there only while a bool flag is set (`not`: clear): the game's by its name, this mod's by its id (`":Id"`). */
   readonly when?: { readonly flag: string; readonly not?: boolean };
+  /** Its links to others of the mod's placements (`place()`'s results, declared before it, of the same map, age and
+   *  layer), at most 16: the game's `Reference` links, as a dungeon's door has to its locks. */
+  readonly links?: readonly string[];
+  /** The game's logic module it plays a part in, which ties it to the others (a door, its locks): the module's name
+   *  (`DungeonDoorSingleWithChainLockSet_de9c`), this placement's part in it (`as`) and the others', each a placement as
+   *  in `links`. The map file's AI group, in a static layer as the game's are. */
+  readonly logic?: {
+    readonly module: string;
+    readonly as: string;
+    readonly parts: { readonly [part: string]: string };
+  };
 };
 export type ContentMap = {
   /** The mod's own name for it: a letter, then letters and digits, at most 24. */
@@ -517,7 +528,7 @@ doc = """An actor placed in a map: the game's own or the mod's, at a position, w
 parameters, under a placement id made of the mod's id. A check (`items.checked`) of it names that id."""
 params = [
   { name = "def", type = "value", doc = """The placement: `{ id, map, actor, position, rotation?, scale?, params?, age?, \
-layer?, name?, when? }` (docs/modding/content.md#placements)""" },
+layer?, name?, when?, links?, logic? }` (docs/modding/content.md#placements)""" },
 ]
 ts = "place(def: ContentPlace): string"
 returns = { type = "string", doc = "The placement id, `0x` and 16 hex digits (the child's, when it is placed for both ages)." }

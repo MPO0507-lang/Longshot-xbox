@@ -385,6 +385,26 @@ names it as `<map>/<its id without 0x>` when the game saves it as a check.
 - **`age: "none"`**: a map of no age (a dungeon, an interior, one of [your own](#maps)): its name is the map's own,
   `SageRoom`, with its folder where that is another (`DreamWorld/DinolfosStage`).
 - **`name`**: its own name in the map, by which the game's events find it (`DestinationAnchor`s have one).
+- **`links: [id, ...]`** and **`logic: { module, as, parts }`**: the game's way of tying placements into one thing, a
+  dungeon's locked door and its locks. `links` are its `Reference` links to others of your placements (`place()`'s
+  results, declared before it, in the same map, age and layer); `logic` names the game's logic module that plays them
+  (`DungeonDoorSingleWithChainLockSet_de9c`), this placement's part in it (`as`) and the others' (`parts`). It is the map
+  file's AI group, as the game's are, so place them with `layer: "static"`. The parts' names, where each part stands and
+  what the door's `params` and `name` are come from a dungeon of the game's that has the same set: copy them from its
+  static file.
+
+```ts
+const at = { map: temple, age: "none", layer: "static" } as const;
+const lockA = place({ ...at, id: "Lock1a", actor: "Obj_DoorChainLock_A_01", position: [x1, y, z1], rotation: [0, yaw, 0] });
+const lockB = place({ ...at, id: "Lock1b", actor: "Obj_DoorChainLock_A_01", position: [x2, y, z2], rotation: [0, yaw + 180, 0] });
+const push = place({ ...at, id: "Push1", actor: "PushAirWall_DoorFront", position: [x3, y, z3], rotation: [0, yaw, 0],
+  params: { MoveTime: 20, StartPosRate: [0, 0, -1] } });
+place({ ...at, id: "Door1", actor: door, position: [x, y, z], rotation: [0, yaw, 0], name: "DungeonDoor",
+  params: { DefaultDungeonRoomIndex: 0, NomralEvent: "...", OpenChainEvent: "..." },
+  links: [lockA, lockB, push],
+  logic: { module: "DungeonDoorSingleWithChainLockSet_de9c", as: "DoorLocator_Dungeon_2733",
+           parts: { ChainLockLocator_Door_48e3: lockA, ChainLockLocator_Door_d579: lockB, PushAirWall_DoorFront_f87c: push } } });
+```
 
 ## Entrances and exits
 

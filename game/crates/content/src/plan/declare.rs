@@ -681,8 +681,10 @@ pub(super) fn place_file(map: &str, adult: bool, layer: Option<&str>) -> String 
 }
 
 fn place_ok(c: &Content, d: &Json) -> R<String> {
-    const KNOWN: &[&str] =
-        &["id", "map", "actor", "position", "rotation", "scale", "params", "age", "layer", "name", "when"];
+    const KNOWN: &[&str] = &[
+        "id", "map", "actor", "position", "rotation", "scale", "params", "age", "layer", "name", "when", "links",
+        "logic",
+    ];
     only(d, KNOWN, "a placement")?;
     let (age, layer) = (str_field(d, "age"), str_field(d, "layer"));
     let Some(map) = str_field(d, "map").filter(|m| map_name_ok(m, age)) else {
@@ -734,8 +736,65 @@ fn place_ok(c: &Content, d: &Json) -> R<String> {
             bail!("{what}: \"not\" is true (there while the flag is clear) or false");
         }
     }
-    let file = map_files(map, age, layer).swap_remove(0);
-    Ok(format!("0x{:016x}", place_hash(&c.mod_id, &file, str_field(d, "id").unwrap_or_default())))
+    let files = map_files(map, age, layer);
+    // (a link or a logic module's part: a placement of this mod's declared before, in the same files)
+    let beside = |v: &Json, what: &str| -> R {
+        let own = v.as_str().filter(|s| placement_id(s).is_some()).and_then(|s| own_place(c, s));
+        let Some(own) = own else {
+            bail!("{what} is a placement of this mod's declared before it: place()'s result");
+        };
+        let (a, l) = (str_field(&own.json, "age"), str_field(&own.json, "layer"));
+        if map_files(str_field(&own.json, "map").unwrap_or_default(), a, l) != files {
+            bail!("{what} is in the same map, age and layer as the placement");
+        }
+        Ok(())
+    };
+    if let Some(ls) = d.get("links") {
+        let what = "a placement's \"links\"";
+        let Some(ls) = ls.as_array().filter(|l| (1..=LINKS).contains(&l.len())) else {
+            bail!("{what} is a list of 1 to {LINKS} placements");
+        };
+        for l in ls {
+            beside(l, &format!("each of {what}"))?;
+        }
+    }
+    if let Some(g) = d.get("logic") {
+        let what = "a placement's \"logic\"";
+        if g.as_object().is_none() {
+            bail!("{what} is {{ module, as, parts }}");
+        }
+        only(g, &["module", "as", "parts"], what)?;
+        if str_field(g, "module").and_then(module_base).is_none() {
+            bail!("{what}: \"module\" is a game logic module's name, ending in _ and 4 hex digits (SomeDoorSet_de9c)");
+        }
+        let Some(part) = str_field(g, "as").filter(|a| game_name_ok(a)) else {
+            bail!("{what}: \"as\" is the placement's part in the module (DoorLocator_Dungeon_2733)");
+        };
+        let parts = g.get("parts").and_then(Json::as_object);
+        let Some(parts) = parts.filter(|p| (1..=LINKS).contains(&p.len())) else {
+            bail!("{what}: \"parts\" is {{ part: placement }}, 1 to {LINKS} of the module's other parts");
+        };
+        for (k, v) in parts {
+            if !game_name_ok(k) || k == part {
+                bail!(
+                    "{what}: a part is the module's name of it (ChainLockLocator_Door_48e3), not the placement's own"
+                );
+            }
+            beside(v, &format!("{what}'s part {}", cut(k, 63)))?;
+        }
+    }
+    Ok(format!("0x{:016x}", place_hash(&c.mod_id, &files[0], str_field(d, "id").unwrap_or_default())))
+}
+
+/// The most links a placement has, and parts a logic module has besides it.
+const LINKS: usize = 16;
+
+/// A logic module's folder: its name less its `_` and 4 hex digits (`SomeDoorSet` of `SomeDoorSet_de9c`), `None` when
+/// the name is not one.
+pub(super) fn module_base(m: &str) -> Option<&str> {
+    let (base, tail) = m.rsplit_once('_')?;
+    let hex = tail.len() == 4 && tail.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
+    (hex && game_name_ok(m) && !base.is_empty()).then_some(base)
 }
 
 /// A placement's `when` flag: a bool, the game's by its name or one of this mod's declared before it (`":Id"`).

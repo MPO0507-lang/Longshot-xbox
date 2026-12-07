@@ -631,6 +631,9 @@ fn apply_place(doc: &mut Document, op: &PatchOp) -> Result<(), Why> {
         .as_mut()
         .and_then(Node::as_dict_mut)
         .ok_or("the file is not a map's placements (a dictionary of Actors)")?;
+    if op.group {
+        return add_group(root, op);
+    }
     if let Some(rail) = op.rail {
         return follow(root, op.hash, rail);
     }
@@ -717,6 +720,32 @@ fn apply_place(doc: &mut Document, op: &PatchOp) -> Result<(), Why> {
             Ok(())
         }
     }
+}
+
+/// An AI group added to the file's `AiGroups` (a static layout's): its `Hash` the op's, each reference's `Reference`
+/// (a placement's hash, or the logic instance's own) written as `"0x"` text and made a uint64.
+fn add_group(root: &mut Dict, op: &PatchOp) -> Result<(), Why> {
+    if root.get("AiGroups").is_none() {
+        root.insert("AiGroups", Node::Array(Vec::new()));
+    }
+    let groups = root.get_mut("AiGroups").and_then(Node::as_array_mut).ok_or("the file's AiGroups is not an array")?;
+    if groups.iter().any(|g| place_hash(g) == Some(op.hash)) {
+        return Err("the file has an AI group of that hash already");
+    }
+    let mut g = convert(op.raw.as_ref().ok_or(WRONG)?, kind::DICT)?;
+    let d = g.as_dict_mut().ok_or(WRONG)?;
+    for r in d.get_mut("References").and_then(Node::as_array_mut).into_iter().flatten() {
+        let hash = r.get("Reference").and_then(Node::text).and_then(super::parse::hash_text);
+        match (hash, r.as_dict_mut()) {
+            (Some(h), Some(r)) => {
+                r.set("Reference", Node::UInt64(h));
+            }
+            _ => return Err("a group's reference has \"Reference\", a hash: \"0x\" and up to 16 hex digits"),
+        }
+    }
+    d.set("Hash", Node::UInt64(op.hash));
+    groups.push(g);
+    Ok(())
 }
 
 // ---- rails: the root's Rails an array of dictionaries, each with its Hash and its Points
@@ -1506,6 +1535,45 @@ mod tests {
         assert_eq!(links[1].get("Src"), Some(&Node::UInt64(0x1)));
         assert_eq!(links[1].get("Name"), Some(&Node::string("Reference")));
         assert_eq!(villager.get("MoveRadius"), Some(&Node::Float(6.0)));
+    }
+
+    #[test]
+    fn an_ai_group_and_placements_linked_as_added() {
+        let mut d = doc(dict(vec![("Actors", Node::Array(Vec::new()))]));
+        let a = run(
+            &mut d,
+            r#"{"target": "m", "placements": [
+              {"op": "add", "hash": "0x2", "value": {"Gyaml": "Obj_Lock", "Translate": [0, 0, 0]}},
+              {"op": "add", "hash": "0x1", "value": {"Gyaml": "Obj_Door", "Translate": [0, 0, 0],
+                "Links": [{"Dst": "0x2", "Gyaml": "Reference", "Name": "Reference", "Src": "0x1"}]}},
+              {"op": "add", "hash": "0xa1", "group": true, "value": {"References": [
+                {"Id": "Lock_1", "Path": "Lock_1", "Reference": "0x2"},
+                {"Id": "Door_1", "Path": "Door_1", "Reference": "0x1"},
+                {"Id": "AiGroup", "InstanceName": "Set_1", "Logic": "Logic/Module/Set/Set.logic.module.ain", "Path": "AiGroup",
+                 "Reference": "0xfedcba9876543210"}]}},
+              {"op": "add", "hash": "0xa1", "group": true, "value": {"References": []}},
+              {"op": "add", "hash": "0xa2", "group": true, "value": {"References": [{"Id": "X", "Reference": 5}]}}]}"#,
+        );
+        assert_eq!(a.applied, 3);
+        assert_eq!(
+            whys(&a),
+            [
+                "the file has an AI group of that hash already",
+                "a group's reference has \"Reference\", a hash: \"0x\" and up to 16 hex digits"
+            ]
+        );
+        let r = d.root.unwrap();
+        let door = &r.get("Actors").unwrap().as_array().unwrap()[1];
+        let link = &door.get("Links").unwrap().as_array().unwrap()[0];
+        assert_eq!(link.get("Dst"), Some(&Node::UInt64(0x2)));
+        assert_eq!(link.get("Src"), Some(&Node::UInt64(0x1)));
+        let groups = r.get("AiGroups").unwrap().as_array().unwrap();
+        assert_eq!(groups.len(), 1, "the group refused leaves nothing");
+        assert_eq!(groups[0].get("Hash"), Some(&Node::UInt64(0xa1)));
+        let refs = groups[0].get("References").unwrap().as_array().unwrap();
+        assert_eq!(refs[0].get("Reference"), Some(&Node::UInt64(0x2)));
+        assert_eq!(refs[2].get("Reference"), Some(&Node::UInt64(0xfedc_ba98_7654_3210)));
+        assert_eq!(refs[2].get("Logic"), Some(&Node::string("Logic/Module/Set/Set.logic.module.ain")));
     }
 
     fn flag_list() -> Document {

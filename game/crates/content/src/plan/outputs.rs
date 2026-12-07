@@ -5,8 +5,8 @@ use std::f64::consts::PI;
 
 use super::curve;
 use super::declare::{
-    Action, TABLES, anim_file, anim_last, icon_file, map_files, model_texture_file, own_actor, own_place, path_closed,
-    path_files, path_knots, path_stops, ref_stem, routine_actions, schedule_file, skin_file, skin_format,
+    Action, TABLES, anim_file, anim_last, icon_file, map_files, model_texture_file, module_base, own_actor, own_place,
+    path_closed, path_files, path_knots, path_stops, ref_stem, routine_actions, schedule_file, skin_file, skin_format,
     texture_name_of,
 };
 use super::maps;
@@ -670,13 +670,52 @@ impl Content {
                     b.s(", \"Dynamic\": ");
                     b.s(e.raw(p));
                 }
+                // (links to the mod's own placements, in this file: the game's `Reference` links)
+                let own = place_hash(&self.mod_id, file, &e.id);
+                if let Some(ls) = e.json.get("links").and_then(Json::as_array) {
+                    b.s(", \"Links\": [");
+                    for (i, l) in ls.iter().enumerate() {
+                        let dst = self.place_in(l, file);
+                        let sep = if i > 0 { ", " } else { "" };
+                        b.s(&format!(
+                            "{sep}{{\"Dst\": \"0x{dst:016x}\", \"Gyaml\": \"Reference\", \"Name\": \"Reference\", \"Src\": \"0x{own:016x}\"}}"
+                        ));
+                    }
+                    b.s("]");
+                }
                 b.s("}}");
+                // (its logic module: an AI group of the file, the placement and its parts the group's references)
+                if let Some(g) = e.json.get("logic") {
+                    let module = str_field(g, "module").unwrap_or_default();
+                    let base = module_base(module).unwrap_or_default();
+                    let hash = place_hash(&self.mod_id, file, &format!("{}.Logic", e.id));
+                    b.s(&format!(
+                        ",\n  {{\"op\": \"add\", \"hash\": \"0x{hash:016x}\", \"group\": true, \"value\": {{\"InstanceName\": \"{module}_{:04x}\", \"Logic\": \"Logic/Module/{base}/{module}.logic.module.ain\", \"References\": [",
+                        hash & 0xffff
+                    ));
+                    let mut refs = vec![(str_field(g, "as").unwrap_or_default(), own)];
+                    for (k, v) in g.get("parts").and_then(Json::as_object).into_iter().flatten() {
+                        refs.push((k.as_str(), self.place_in(v, file)));
+                    }
+                    for (i, (id, r)) in refs.iter().enumerate() {
+                        let sep = if i > 0 { ", " } else { "" };
+                        b.s(&format!("{sep}{{\"Id\": \"{id}\", \"Path\": \"{id}\", \"Reference\": \"0x{r:016x}\"}}"));
+                    }
+                    b.s("]}}");
+                }
             }
             b.s("\n]}\n");
             if any > 0 {
                 o.emit(format!("patches/place-{fi}.json"), b);
             }
         }
+    }
+
+    /// A placement of this mod's that another names (`place()`'s result: its hash in the first of its files), its hash
+    /// in `file`: a placement of both ages has one in each.
+    fn place_in(&self, id: &Json, file: &str) -> u64 {
+        let own = id.as_str().and_then(|s| own_place(self, s));
+        own.map(|p| place_hash(&self.mod_id, file, &p.id)).unwrap_or_default()
     }
 
     /// The changes of the game's placements: a patch of set ops for each map file they change, in their order.
@@ -1932,6 +1971,84 @@ mod tests {
         assert_eq!(setting.get("WaitMovePostTalkTime"), Some(&Node::Int(0)));
         assert_eq!(setting.get("IsTurnToTargetFromVeryClose"), Some(&Node::Bool(false)));
         assert_eq!(setting.get("MovingAS"), None, "a walk is the game's own gait: nothing names it");
+    }
+
+    #[test]
+    fn a_placement_links_its_parts_and_plays_its_logic_module() {
+        let mut c = Content::new("a/b", "");
+        let lock = |id: &str| {
+            format!(
+                r#"{{"id": "{id}", "map": "M", "age": "both", "layer": "static", "actor": "Obj_Lock", "position": [0, 0, 0]}}"#
+            )
+        };
+        let a = c.declare("place", lock("LockA").as_bytes()).unwrap();
+        let b = c.declare("place", lock("LockB").as_bytes()).unwrap();
+        let door = format!(
+            r#"{{"id": "Door", "map": "M", "age": "both", "layer": "static", "actor": "Obj_Door", "position": [0, 0, 0],
+                "name": "DungeonDoor", "links": ["{a}", "{b}"],
+                "logic": {{"module": "DoorSet_de9c", "as": "DoorLocator_2733", "parts": {{"Lock_48e3": "{a}", "Lock_d579": "{b}"}}}}}}"#
+        );
+        c.declare("place", door.as_bytes()).unwrap();
+        let refused = [
+            (r#""links": []"#, "is a list of 1 to 16 placements"),
+            (r#""links": ["0x0000000000000077"]"#, "a placement of this mod's declared before it"),
+            (r#""logic": {"module": "DoorSet", "as": "D", "parts": {"L": "0x1"}}"#, "ending in _ and 4 hex digits"),
+            (r#""logic": {"module": "DoorSet_de9c", "as": "D", "parts": {}}"#, "1 to 16 of the module's other parts"),
+            (r#""logic": {"module": "DoorSet_de9c", "as": "D", "parts": {"D": "0x1"}}"#, "not the placement's own"),
+        ];
+        for (more, why) in refused {
+            let def = format!(
+                r#"{{"id": "X", "map": "M", "age": "both", "layer": "static", "actor": "Obj_A", "position": [0, 0, 0], {more}}}"#
+            );
+            let e = c.declare("place", def.as_bytes()).unwrap_err();
+            assert!(e.to_string().contains(why), "{more}: {e}");
+        }
+        let other = format!(
+            r#"{{"id": "Y", "map": "M", "age": "child", "layer": "static", "actor": "Obj_A", "position": [0, 0, 0], "links": ["{a}"]}}"#
+        );
+        let e = c.declare("place", other.as_bytes()).unwrap_err();
+        assert!(e.to_string().contains("in the same map, age and layer"), "{e}");
+        let out = c.outputs(&Game::default()).unwrap();
+        // (each age's file: its own hashes, the links and references to the placements in it)
+        for (i, file) in
+            ["Banc/M/M_Child_Static.bcett.byml.zs", "Banc/M/M_Adult_Static.bcett.byml.zs"].iter().enumerate()
+        {
+            let mut map = byml(dict(vec![("Actors", Node::Array(Vec::new()))]));
+            let path = format!("patches/place-{i}.json");
+            let Some(Output { file: OutputFile::Bytes(b), .. }) = out.iter().find(|o| o.path == path) else {
+                panic!("no {path}")
+            };
+            let text = String::from_utf8(b.clone()).unwrap();
+            assert!(text.contains(file), "{text}");
+            applied(&mut map, text.as_bytes());
+            let root = map.root.unwrap();
+            let h = |id: &str| Node::UInt64(place_hash("a/b", file, id));
+            let actors = root.get("Actors").unwrap().as_array().unwrap();
+            let door = &actors[2];
+            assert_eq!(door.get("Hash"), Some(&h("Door")));
+            let links = door.get("Links").unwrap().as_array().unwrap();
+            assert_eq!(links.len(), 2);
+            assert_eq!(links[0].get("Dst"), Some(&h("LockA")));
+            assert_eq!(links[1].get("Dst"), Some(&h("LockB")));
+            assert_eq!(links[0].get("Src"), Some(&h("Door")));
+            assert_eq!(links[0].get("Name"), Some(&Node::String("Reference".into())));
+            let groups = root.get("AiGroups").unwrap().as_array().unwrap();
+            assert_eq!(groups.len(), 1);
+            assert_eq!(groups[0].get("Hash"), Some(&h("Door.Logic")));
+            let logic = "Logic/Module/DoorSet/DoorSet_de9c.logic.module.ain";
+            assert_eq!(groups[0].get("Logic"), Some(&Node::String(logic.into())));
+            let refs = groups[0].get("References").unwrap().as_array().unwrap();
+            let ids: Vec<_> = refs.iter().map(|r| (r.get("Id").cloned(), r.get("Reference").cloned())).collect();
+            let s = |v: &str| Some(Node::String(v.into()));
+            assert_eq!(
+                ids,
+                [
+                    (s("DoorLocator_2733"), Some(h("Door"))),
+                    (s("Lock_48e3"), Some(h("LockA"))),
+                    (s("Lock_d579"), Some(h("LockB")))
+                ]
+            );
+        }
     }
 
     #[test]

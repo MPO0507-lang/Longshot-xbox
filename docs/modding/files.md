@@ -256,6 +256,21 @@ Its `Links` leads to that placement, in place of its link to a placement of the 
 of each kind) or added when it has none, and its `MoveRadius` reaches it. A content module's
 [`schedule`](content.md#a-schedule) writes these.
 
+An `add` with `"group": true` adds an **AI group** to the file (a static file's `AiGroups`): a logic module of the
+game's and the placements that play its parts, as a dungeon's locked door and its locks.
+
+```json
+{ "op": "add", "hash": "0x5a7e00c3d1f2a4b6", "group": true,
+  "value": { "InstanceName": "DungeonDoorSingleWithChainLockSet_de9c_a4b6",
+             "Logic": "Logic/Module/DungeonDoorSingleWithChainLockSet/DungeonDoorSingleWithChainLockSet_de9c.logic.module.ain",
+             "References": [ { "Id": "DoorLocator_Dungeon_2733", "Path": "DoorLocator_Dungeon_2733",
+                               "Reference": "0x1234567890abcdef" } ] } }
+```
+
+Its `Hash` is the op's (a hash the file has a group of already does not add) and each reference's `Reference` names a
+placement by its hash. A placement's `Links` (`Dst`, `Src`: hashes) are written with it, in its `add`'s value. A content
+module's [`place`](content.md#placements) writes these, with its `logic` and `links`.
+
 **Rails of a map** (`"rails"`): a map's static file also lists its rails, the lines its actors move along (a walker's
 path, a moving platform's), each named by its 64-bit `Hash`.
 

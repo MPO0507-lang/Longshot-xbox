@@ -240,6 +240,9 @@ pub struct PatchOp {
     pub rail: Option<u64>,
     /// A placements set's `"link"`: the placement of the file this one is linked to from now on.
     pub link: Option<u64>,
+    /// A placements add's `"group": true`: an AI group of the file (its `AiGroups`: a logic module and the placements
+    /// that play its parts), the hash the group's, not a placement.
+    pub group: bool,
     /// A row add's row copied.
     pub from: Option<String>,
     /// A keyed set's or remove's `"where"`: the rows, placements or rails it changes, found as it is applied. Its key
@@ -282,6 +285,7 @@ impl PatchOp {
             hash: 0,
             rail: None,
             link: None,
+            group: false,
             from: None,
             select: None,
             relative: None,
