@@ -1036,6 +1036,39 @@ fn either_bit(lines: &[&str], cond: &str) -> bool {
     bits[0] != bits[1] && a.len() == 1 && b.len() == 1 && a != b
 }
 
+/// The line that defines `name` (`name = ...`), or "".
+fn def_of<'a>(lines: &[&'a str], name: &str) -> &'a str {
+    lines.iter().copied().find(|l| l.strip_prefix(name).is_some_and(|r| r.starts_with(" = "))).unwrap_or("")
+}
+
+/// The page a summary byte's index answers for (rt/a64.h A64_DIRTY_SUM: the marks' size plus the page's group), or None
+/// where `index` is not a summary byte's.
+fn summary_page<'a>(lines: &[&'a str], index: &str) -> Option<&'a str> {
+    let group = shaped(def_of(lines, index), &format!("%_ = add i64 %_, {}", Options::default().dirty_pages))?[1];
+    Some(shaped(def_of(lines, group), &format!("%_ = lshr i64 %_, {}", abi::DIRTY_SUM_SHIFT))?[1])
+}
+
+/// Of a `width`-byte mark's two page indices, its first byte's: the one whose address the other's adds `width - 1` to
+/// (a page index is `and i64 (lshr i64 <address>, 12), <pages - 1>`).
+fn first_page<'a>(lines: &[&'a str], a: &'a str, b: &'a str, width: u64) -> Option<&'a str> {
+    let mask = Options::default().dirty_pages - 1;
+    let address = |p: &str| {
+        let x = shaped(def_of(lines, p), &format!("%_ = and i64 %_, {mask}"))?[1];
+        Some(shaped(def_of(lines, x), "%_ = lshr i64 %_, 12")?[1])
+    };
+    let (at_a, at_b) = (address(a)?, address(b)?);
+    let adds = |last: &str, first: &str| {
+        shaped(def_of(lines, last), &format!("%_ = add i64 {first}, {}", width - 1)).is_some()
+    };
+    if adds(at_b, at_a) {
+        Some(a)
+    } else if adds(at_a, at_b) {
+        Some(b)
+    } else {
+        None
+    }
+}
+
 fn shaped<'a>(line: &'a str, shape: &str) -> Option<Vec<&'a str>> {
     let mut names = Vec::new();
     let mut rest = line;
@@ -1208,13 +1241,15 @@ fn each_ordered_op_is_written_with_its_ordering() {
         pages.push(page.unwrap_or_else(|| panic!("{p}: not into the dirty-page table:\n{text}")));
     }
     assert_eq!(plain_marks(&lines), Vec::<&str>::new(), "{text}");
-    // (its first byte's page and its last's: two indices; then the marks' summary's byte, the first page's group's, past
-    // the marks: rt/a64.h A64_DIRTY_SUM)
-    assert!(pages.len() == 3 && pages[0] != pages[1], "{pages:?}: not two pages and their summary:\n{text}");
-    let def = |name: &str| lines.iter().copied().find(|l| l.starts_with(&format!("{name} = "))).unwrap_or("");
-    let sum = shaped(def(pages[2]), &format!("%_ = add i64 %_, {}", Options::default().dirty_pages));
-    let group = sum.and_then(|n| shaped(def(n[1]), &format!("%_ = lshr i64 {}, {}", pages[0], abi::DIRTY_SUM_SHIFT)));
-    assert!(group.is_some(), "{}: not the summary byte of the first page's group:\n{text}", pages[2]);
+    // (its first byte's page and its last's: two page indices; then the marks' summary's byte, the first page's group's,
+    // past the marks (rt/a64.h A64_DIRTY_SUM), after both)
+    let (sums, marked): (Vec<usize>, Vec<usize>) =
+        (0..pages.len()).partition(|&k| summary_page(&lines, pages[k]).is_some());
+    assert!(marked.len() == 2 && sums.len() == 1, "{pages:?}: not two pages and their summary:\n{text}");
+    let first = first_page(&lines, pages[marked[0]], pages[marked[1]], 8);
+    assert!(first.is_some(), "{pages:?}: not a mark's first page and its last:\n{text}");
+    assert_eq!(summary_page(&lines, pages[sums[0]]), first, "not the summary byte of the first page's group:\n{text}");
+    assert!(sums[0] > marked[1], "the summary's byte before a page's mark:\n{text}");
     assert!(Options::default().mark_bitmap, "the bitmap's branch is checked below");
     let branch =
         (last..named[wants.len()]).find_map(|i| shaped(lines[i], "br i1 %_, label %_, label %_").map(|n| (i, n)));
@@ -1340,11 +1375,21 @@ fn each_ordered_op_is_written_with_its_ordering() {
                 .collect();
             let ok = into.len() == n && into.iter().all(Option::is_some);
             assert!(ok, "a mark's store not into @a64_dirty:\n{text}");
-            let mut pages: Vec<&str> = into.into_iter().flatten().collect();
+            // (and the summary's byte, the first page's group's, after both: one more store, not a page)
+            let width = widths[branches];
+            let indices: Vec<&str> = into.into_iter().flatten().collect();
+            let (sums, mut pages): (Vec<&str>, Vec<&str>) =
+                indices.iter().partition(|i| summary_page(&lines, i).is_some());
+            let first = (pages.len() == 2).then(|| first_page(&lines, pages[0], pages[1], width as u64)).flatten();
+            assert!(first.is_some(), "a {width}-byte mark without its first page and its last:\n{text}");
+            let sum_last = indices.last().is_some_and(|i| sums.contains(i));
+            assert!(
+                sums.len() == 1 && summary_page(&lines, sums[0]) == first && sum_last,
+                "a {width}-byte mark without its first page's summary byte after its pages:\n{text}"
+            );
             pages.sort_unstable();
             pages.dedup();
-            let width = widths[branches];
-            assert!(width == 1 || pages.len() >= 2, "a {width}-byte mark of one page:\n{text}");
+            assert!(pages.len() == 2, "a {width}-byte mark of one page:\n{text}");
             (in_blocks, from, last_join, branches) = (in_blocks + n, join, join, branches + 1);
         }
         assert_eq!(branches, widths.len(), "a mark without its branch (and its stores):\n{text}");

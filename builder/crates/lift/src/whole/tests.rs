@@ -954,24 +954,29 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
             let body = &text[at..at + text[at..].find("\n}\n").expect("the function's end")];
             let lines: Vec<String> = body.lines().skip(1).map(tidy).collect();
             // (a pointer into the dirty-page table: a getelementptr on @a64_dirty, or on such a pointer, as LLVM splits the
-            // marks' summary's address, past the marks, into the group's offset and the marks' size)
-            let marks = |p: &str| {
-                let mut p = p.to_string();
+            // marks' summary's address, past the marks, into the group's offset and the marks' size. Some(true): the
+            // summary's, its chain adding the marks' size (rt/a64.h A64_DIRTY_SUM); Some(false): a page's mark)
+            let into = |p: &str| -> Option<bool> {
+                let (mut p, mut sum) = (p.to_string(), false);
+                let size = llvm::abi::DIRTY_PAGES.to_string();
                 for _ in 0..4 {
                     let def = format!("{p} = getelementptr ");
-                    let Some(l) = lines.iter().find(|l| l.starts_with(&def)) else { return false };
+                    let l = lines.iter().find(|l| l.starts_with(&def))?;
                     let w: Vec<&str> = l.split_whitespace().collect();
+                    sum |= w.iter().any(|x| x.trim_end_matches([',', ')']) == size);
                     if w.contains(&"@a64_dirty,") {
-                        return true;
+                        return Some(sum);
                     }
                     match w.iter().position(|&x| x == "ptr").and_then(|i| w.get(i + 1)) {
                         Some(base) if base.starts_with('%') => p = base.trim_end_matches(',').to_string(),
-                        _ => return false,
+                        _ => return None,
                     }
                 }
-                false
+                None
             };
-            let (mut loaded, mut swapped, mut marked, mut from) = (Vec::new(), Vec::new(), 0, Vec::new());
+            let marks = |p: &str| into(p).is_some();
+            let (mut loaded, mut swapped, mut marked, mut summed, mut from) =
+                (Vec::new(), Vec::new(), 0, 0, Vec::new());
             for line in &lines {
                 let t: Vec<&str> = line.split_whitespace().collect();
                 if t.iter().any(|w| ["call", "invoke", "callbr"].contains(w)) {
@@ -997,7 +1002,9 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
                     [_, "=", "cmpxchg", "ptr", _, ty, _, ty2, _, "seq_cst", "seq_cst,", "align", _] if ty == ty2 => {
                         swapped.push(ty)
                     }
-                    ["store", "atomic", "i8", "1,", "ptr", p, "release,", "align", "1"] if marks(p) => marked += 1,
+                    ["store", "atomic", "i8", "1,", "ptr", p, "release,", "align", "1"] if marks(p) => {
+                        if into(p) == Some(true) { summed += 1 } else { marked += 1 }
+                    }
                     _ => panic!("t_{name} {module:?}: {line}"),
                 }
             }
@@ -1011,6 +1018,8 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
                 assert!(!skipped, "t_{name} {module:?}: a return without {load}:\n{body}");
             }
             assert_eq!(marked > 0, *marking, "t_{name} {module:?}: its marks:\n{body}");
+            // (each mark's summary stores beside its page marks: A64_MARK's two of each)
+            assert_eq!(summed, marked, "t_{name} {module:?}: its marks' summary bytes:\n{body}");
             // (each load its own address: LDXP's second doubleword is not its first again)
             let mut distinct = from.clone();
             distinct.sort_unstable();
