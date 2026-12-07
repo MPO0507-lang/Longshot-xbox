@@ -1048,21 +1048,19 @@ fn summary_page<'a>(lines: &[&'a str], index: &str) -> Option<&'a str> {
     Some(shaped(def_of(lines, group), &format!("%_ = lshr i64 %_, {}", abi::DIRTY_SUM_SHIFT))?[1])
 }
 
-/// Of a `width`-byte mark's two page indices, its first byte's: the one whose address the other's adds `width - 1` to
-/// (a page index is `and i64 (lshr i64 <address>, 12), <pages - 1>`).
-fn first_page<'a>(lines: &[&'a str], a: &'a str, b: &'a str, width: u64) -> Option<&'a str> {
+/// Of a `width`-byte mark at `addr`'s two page indices, its first byte's: the one whose address is `addr` itself, the
+/// other's `addr` plus `width - 1` (a page index is `and i64 (lshr i64 <address>, 12), <pages - 1>`).
+fn first_page<'a>(lines: &[&'a str], a: &'a str, b: &'a str, width: u64, addr: &str) -> Option<&'a str> {
     let mask = Options::default().dirty_pages - 1;
     let address = |p: &str| {
         let x = shaped(def_of(lines, p), &format!("%_ = and i64 %_, {mask}"))?[1];
         Some(shaped(def_of(lines, x), "%_ = lshr i64 %_, 12")?[1])
     };
     let (at_a, at_b) = (address(a)?, address(b)?);
-    let adds = |last: &str, first: &str| {
-        shaped(def_of(lines, last), &format!("%_ = add i64 {first}, {}", width - 1)).is_some()
-    };
-    if adds(at_b, at_a) {
+    let adds = |last: &str| shaped(def_of(lines, last), &format!("%_ = add i64 {addr}, {}", width - 1)).is_some();
+    if at_a == addr && adds(at_b) {
         Some(a)
-    } else if adds(at_a, at_b) {
+    } else if at_b == addr && adds(at_a) {
         Some(b)
     } else {
         None
@@ -1246,7 +1244,7 @@ fn each_ordered_op_is_written_with_its_ordering() {
     let (sums, marked): (Vec<usize>, Vec<usize>) =
         (0..pages.len()).partition(|&k| summary_page(&lines, pages[k]).is_some());
     assert!(marked.len() == 2 && sums.len() == 1, "{pages:?}: not two pages and their summary:\n{text}");
-    let first = first_page(&lines, pages[marked[0]], pages[marked[1]], 8);
+    let first = first_page(&lines, pages[marked[0]], pages[marked[1]], 8, &n(at));
     assert!(first.is_some(), "{pages:?}: not a mark's first page and its last:\n{text}");
     assert_eq!(summary_page(&lines, pages[sums[0]]), first, "not the summary byte of the first page's group:\n{text}");
     assert!(sums[0] > marked[1], "the summary's byte before a page's mark:\n{text}");
@@ -1380,7 +1378,9 @@ fn each_ordered_op_is_written_with_its_ordering() {
             let indices: Vec<&str> = into.into_iter().flatten().collect();
             let (sums, mut pages): (Vec<&str>, Vec<&str>) =
                 indices.iter().partition(|i| summary_page(&lines, i).is_some());
-            let first = (pages.len() == 2).then(|| first_page(&lines, pages[0], pages[1], width as u64)).flatten();
+            let addr = format!("%v{}", at.0);
+            let first =
+                (pages.len() == 2).then(|| first_page(&lines, pages[0], pages[1], width as u64, &addr)).flatten();
             assert!(first.is_some(), "a {width}-byte mark without its first page and its last:\n{text}");
             let sum_last = indices.last().is_some_and(|i| sums.contains(i));
             assert!(

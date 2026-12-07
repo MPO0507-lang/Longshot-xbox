@@ -954,8 +954,9 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
             let body = &text[at..at + text[at..].find("\n}\n").expect("the function's end")];
             let lines: Vec<String> = body.lines().skip(1).map(tidy).collect();
             // (a pointer into the dirty-page table: a getelementptr on @a64_dirty, or on such a pointer, as LLVM splits the
-            // marks' summary's address, past the marks, into the group's offset and the marks' size. Some(true): the
-            // summary's, its chain adding the marks' size (rt/a64.h A64_DIRTY_SUM); Some(false): a page's mark)
+            // marks' summary's address, past the marks, into the group's offset and the marks' size; each nuw, an offset
+            // that cannot go back below the table's start or the summary's. Some(true): the summary's, its chain adding
+            // the marks' size (rt/a64.h A64_DIRTY_SUM); Some(false): a page's mark)
             let into = |p: &str| -> Option<bool> {
                 let (mut p, mut sum) = (p.to_string(), false);
                 let size = llvm::abi::DIRTY_PAGES.to_string();
@@ -963,6 +964,11 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
                     let def = format!("{p} = getelementptr ");
                     let l = lines.iter().find(|l| l.starts_with(&def))?;
                     let w: Vec<&str> = l.split_whitespace().collect();
+                    // (its own flags, after `getelementptr`: not a constant base's)
+                    let own = w.iter().skip(3).take_while(|x| ["inbounds", "nuw", "nusw"].contains(x));
+                    if !own.clone().any(|&x| x == "nuw") {
+                        return None;
+                    }
                     sum |= w.iter().any(|x| x.trim_end_matches([',', ')']) == size);
                     if w.contains(&"@a64_dirty,") {
                         return Some(sum);
