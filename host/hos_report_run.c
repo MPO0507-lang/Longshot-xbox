@@ -49,3 +49,23 @@ const char *hos_report_run_id(void) {
     }
     return id;
 }
+
+int hos_random_bytes(void *out, size_t n) {
+    unsigned char *p = (unsigned char *)out;
+#ifdef _WIN32
+    while (n) {   /* (RtlGenRandom takes a ULONG) */
+        const ULONG k = n > 0x40000000u ? 0x40000000u : (ULONG)n;
+        if (!RtlGenRandom(p, k)) return 0;
+        p += k, n -= k;
+    }
+    return 1;
+#else
+    while (n) {
+        const ssize_t k = getrandom(p, n, 0);
+        if (k < 0 && errno == EINTR) continue;
+        if (k <= 0) return 0;
+        p += k, n -= (size_t)k;
+    }
+    return 1;
+#endif
+}
