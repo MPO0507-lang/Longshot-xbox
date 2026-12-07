@@ -6,7 +6,7 @@
 //! there. The kernel answers for the rest of the loop from the element the loop is at:
 //!
 //! - done: its stores are in guest memory; the callback answers 1 and the routine goes on after the loop, which reads
-//!   none of the loop's registers (the kit's PORT notes: only x19 to x29 and SP, which the loop leaves as they are);
+//!   none of the loop's registers (of the registers, only x19 to x29 and SP, which the loop leaves as they are);
 //! - part: the first `done` elements are done; the callback sets the loop's two registers to element `done` and
 //!   answers 0, and the translated loop runs that element from the head (arriving at the head again after it);
 //! - declined: nothing stored; the translated loop runs the element.
@@ -21,8 +21,8 @@
 //!
 //! The routine holds its world's mutex around the pair loop; nothing here takes or releases it.
 //!
-//! **Check mode** runs the kernel at the head and compares at the way out (`glue.pairsEnd`, before the instruction after
-//! the loop, installed only in check mode). The kernel reads guest memory in place and reads back what it stored
+//! **Check mode** runs the kernel at the head and compares at the way out (`glue.pairsEnd`, before the instruction
+//! after the loop, installed only in check mode). The kernel reads guest memory in place and reads back what it stored
 //! earlier in the call (the pool's count and free list), so it cannot run into copies: it runs on guest memory, under
 //! the routine's mutex as the translated loop does, and every byte it stored is put back from the kept old bytes
 //! before the callback returns 0. The prediction is the bytes, after the kernel, of every region the loop can write on
@@ -513,7 +513,8 @@ enum Until {
 
 /// A prediction, made at a head and compared where the translated loop gets to. The loop calls nothing and leaves only
 /// by its way out, so a guest thread's next arrival at the way out (or at the element of a part answer) is this pass's:
-/// a prediction is matched by its guest thread's context alone, and the frame pointer and SP are compared with the rest.
+/// a prediction is matched by its guest thread's context alone, and the frame pointer and SP are compared with the
+/// rest.
 struct Pending {
     context: usize,
     until: Until,
