@@ -549,6 +549,23 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
+    fn a_compile_alone_checks_its_lift_s_module_abi_before_it_compiles() {
+        // (build.rs compile_only: the check for the game's compiles, beside the hot split's, before the compile; read as
+        // code, its spaces out)
+        let src = include_str!("build.rs");
+        let f = &src[src.find("pub fn compile_only(").expect("compile_only in build.rs")..];
+        let f: String = f[..f.find("\n}\n").expect("compile_only's end")].split_whitespace().collect();
+        let at = |s: &str| f.find(s).unwrap_or_else(|| panic!("compile_only no longer has {s}: {f}"));
+        let gate = at("ifmatches!(c.mode,build_compile::Mode::Game|build_compile::Mode::GameOnly){");
+        let check = at("stages::check_module_abi(&p.work.gen_dir)?;");
+        let compile = at("st.compile.compile(&c,r)");
+        assert!(
+            gate < check && check < compile,
+            "the module ABI's check is not inside the game's gate before the compile: {f}"
+        );
+    }
+
+    #[test]
     fn a_compile_alone_refuses_a_lift_of_another_module_abi() {
         // (a work folder lifted on a tree of the older table, ABI 2, then compiled alone by this tree's host: refused,
         // naming both ABIs; the same ABI, or no lift there, passes)
