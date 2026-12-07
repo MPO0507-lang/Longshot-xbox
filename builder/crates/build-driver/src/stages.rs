@@ -593,19 +593,18 @@ mod tests {
     use super::{LiftAsk, fp_nan_mid, fp_native_on, lift_options_from, lift_texts_from, unicode_switches};
     use std::collections::BTreeSet;
 
-    /// Rust code without its `//` and `/* */` comments (block comments nest, as Rust's do), its `"..."` strings (escapes
-    /// and all) as written.
+    /// Rust code without its `//` and `/* */` comments (block comments nest, as Rust's do), each `"..."` string (escapes
+    /// and all) left as `""`.
     fn code_of(src: &str) -> String {
         let (b, mut out, mut i) = (src.as_bytes(), Vec::new(), 0);
         while i < b.len() {
             if b[i] == b'"' {
-                let from = i;
                 i += 1;
                 while i < b.len() && b[i] != b'"' {
                     i += if b[i] == b'\\' { 2 } else { 1 };
                 }
                 i = (i + 1).min(b.len());
-                out.extend_from_slice(&b[from..i]);
+                out.extend_from_slice(b"\"\""); // (its text out: code quoted in a message is not code)
             } else if b[i..].starts_with(b"//") {
                 while i < b.len() && b[i] != b'\n' {
                     i += 1;
@@ -683,16 +682,21 @@ mod tests {
 
     #[test]
     fn a_build_checks_the_tree_s_module_abi_before_its_work_folder() {
-        // (build.rs build, read as code, its comments and spaces out: the check a statement of the function itself, before
-        // its work folder is made and locked)
+        // (build.rs build, read as code, its comments, strings' text and spaces out: the check a statement of the function
+        // itself, right after check_places, before the work folder is made, locked or written)
         let src = include_str!("build.rs");
         let f = &src[src.find("pub fn build(").expect("build in build.rs")..];
         let f: String = code_of(&f[..f.find("\n}\n").expect("build's end") + 2]).split_whitespace().collect();
         let f = f.replace(",)", ")");
         let open = f.find('{').unwrap();
         let check = statement_of(&f, open, "stages::check_tree_module_abi(&p.root)?;");
-        let made = f.find("std::fs::create_dir_all(&p.work.dir)").expect("build makes its work folder");
-        assert!(check < made, "the tree's ABI checked after the work folder is made: {f}");
+        let places = "folder::check_places(&p.out,&p.work.dir,&apart,&o.game)?;";
+        assert!(f[..check].ends_with(places), "the tree's ABI not checked right after check_places: {f}");
+        for made in ["std::fs::create_dir_all(&p.work.dir)", "WorkLock::take(", "GameLock::take(", "write_if_changed("]
+        {
+            let at = f.find(made).unwrap_or_else(|| panic!("build no longer has {made}: {f}"));
+            assert!(check < at, "{made} before the tree's ABI is checked: {f}");
+        }
     }
 
     #[test]
@@ -724,6 +728,13 @@ mod tests {
             ("#define A64_MODULE_ABIX 2\n#define A64_MODULE_ABI_OLD 4\n", None),
             ("#definedA64_MODULE_ABI 2\n", None),
             ("// #define A64_MODULE_ABI 2 is not a definition\n", None),
+            ("#define A64_MODULE_ABI 3 - 1\n", None),
+            ("#define A64_MODULE_ABI 3 /* (then) */ - 1\n", None),
+            ("#define A64_MODULE_ABI (3)\n", None),
+            ("#define A64_MODULE_ABI 3u\n", None),
+            ("#define A64_MODULE_ABI 3 - 1\n#define A64_MODULE_ABI 3\n", None),
+            ("#define\x0bA64_MODULE_ABI\x0c3\r\n", Some(3)),
+            ("#define A64_MODULE_ABI 3 /* (a) */ /* (b) */ // (the summary)\n", Some(3)),
         ] {
             assert_eq!(lift::whole::module_abi(h), n, "{h:?}");
         }

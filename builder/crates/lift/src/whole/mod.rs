@@ -301,18 +301,33 @@ pub fn hot_split_of(gen_dir: &Path) -> Option<Option<BTreeSet<u64>>> {
     )
 }
 
-/// The game module's ABI a runtime header speaks (`#define A64_MODULE_ABI <n>`, rt/a64.h, with any spaces or tabs the
-/// preprocessor allows around `#`, `define` and the name): None, no such line.
+/// The preprocessor's spaces within a directive (and a CRLF line's carriage return).
+fn pp_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\x0b' | '\x0c' | '\r')
+}
+
+/// A64_MODULE_ABI's value as its line gives it: a plain number with nothing but comments after it. Anything else (an
+/// expression such as `3 - 1`, a suffix, parentheses) is not read, so that a check refuses it rather than misread it.
+fn abi_value(v: &str) -> Option<u32> {
+    let digits = v.len() - v.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let mut rest = v[digits..].trim_start_matches(pp_space);
+    while let Some(r) = rest.strip_prefix("/*") {
+        rest = r.split_once("*/")?.1.trim_start_matches(pp_space);
+    }
+    (digits > 0 && (rest.is_empty() || rest.starts_with("//"))).then(|| v[..digits].parse().ok())?
+}
+
+/// The game module's ABI a runtime header speaks (`#define A64_MODULE_ABI <n>`, rt/a64.h, with the spaces the preprocessor
+/// allows around `#`, `define` and the name): None, no such line, or its value not a plain number ([`abi_value`]).
 pub fn module_abi(a64_h: &str) -> Option<u32> {
     let word = |s: &str, w: &str| -> Option<String> {
         let rest = s.strip_prefix(w)?;
-        rest.starts_with([' ', '\t']).then(|| rest.trim_start().to_string())
+        rest.starts_with(pp_space).then(|| rest.trim_start_matches(pp_space).to_string())
     };
     a64_h.lines().find_map(|l| {
-        let l = l.trim_start().strip_prefix('#')?.trim_start();
-        let n = word(&word(l, "define")?, "A64_MODULE_ABI")?;
-        n.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
-    })
+        let l = l.trim_start_matches(pp_space).strip_prefix('#')?.trim_start_matches(pp_space);
+        Some(abi_value(&word(&word(l, "define")?, "A64_MODULE_ABI")?))
+    })?
 }
 
 /// The game module's ABI this builder's lift writes (its own rt/a64.h, [`files::RUNTIME`]).
