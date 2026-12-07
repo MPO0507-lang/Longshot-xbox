@@ -10,6 +10,7 @@
 #include "physics_support.h"
 #include "physics_relxf.h"
 #include "physics_triangle.h"
+#include "physics_epasetup.h"
 
 #define F(t, f) (uint64_t)offsetof(t, f)
 
@@ -32,4 +33,8 @@ const uint64_t physics_layout[] = {
     F(PhysicsSupportCall, range),
     sizeof(PhysicsRelXfCall), F(PhysicsRelXfCall, flush_to_zero), F(PhysicsRelXfCall, range),
     sizeof(PhysicsTriangleCall), F(PhysicsTriangleCall, range), F(PhysicsTriangleCall, writable),
+    sizeof(EpaSetupCall), F(EpaSetupCall, flush_to_zero), F(EpaSetupCall, view), F(EpaSetupCall, image),
+    sizeof(EpaSetupFace), F(EpaSetupFace, vertex), F(EpaSetupFace, path), F(EpaSetupFace, edge_link),
+    F(EpaSetupFace, anchor), F(EpaSetupFace, inverse_length), F(EpaSetupFace, snapped), F(EpaSetupFace, residual),
+    sizeof(EpaSetupOut), F(EpaSetupOut, mark), F(EpaSetupOut, faces), F(EpaSetupOut, face),
 };

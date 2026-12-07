@@ -100,6 +100,7 @@ occ.raster	core
 occ.rasterEnd	core
 physics.vertexBox	core
 physics.epaBox	core
+physics.epaSetup	core
 movie.frameCount	core
 render.sceneFormat	core
 rules.lifeHit	core

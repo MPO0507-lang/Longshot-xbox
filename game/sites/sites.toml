@@ -1032,8 +1032,8 @@ shape = "event"
 thread = "worker"
 builds.e0f3ccfa = { fn = "f_808226e0", within = "occ.raster", offset = 0x117c }   # (the way on)
 
-# The physics boxes on host kernels with HOS_NATIVE_PHYSICS (game/crates/physics).
-# A kernel gives the game's exact results or declines and lets the lifted code run. Two native pieces: the lift writes each
+# The physics boxes and EPA plane set-up on host kernels with HOS_NATIVE_PHYSICS (game/crates/physics).
+# A kernel gives the game's exact results or declines and lets the lifted code run. Three native pieces: the lift writes each
 # routine as a thin wrapper that calls the area's adapter directly (behind the area's byte, hos_native_physics), in the
 # build its entry names alone and only where no ExeFS patch of the build writes the routine.
 
@@ -1070,6 +1070,20 @@ guards = [
     { offset = 0x0, signature = "90000008/9f00001f 91274108" },   # (the initial bound's address)
 ]
 builds.e0f3ccfa = { fn = "f_8170a4e0" }
+
+[[site]]
+name = "physics.epaSetup"
+native = "physics"
+doc = "The expanding polytope's new faces are about to be built and their planes computed (x0 the solver state); the area's adapter answers or runs the lifted routine"
+can_return = true
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:state"]
+# e0f3ccfa: the EPA plane set-up, f_8173a5c0 (two calls, in the EPA's expansion routines), with the plane step f_8173a830
+# it calls, which the kernel absorbs. The signature is its first reads of the state: the vertex count, the horizon.
+signature_offset = 0x24
+signature = "b940c008 b94d540a"   # (the vertex count read; the horizon count read)
+builds.e0f3ccfa = { fn = "f_8173a5c0" }
 
 # A movie's frame count above a 60 cap (issue 1742; game_core::video).
 [[site]]

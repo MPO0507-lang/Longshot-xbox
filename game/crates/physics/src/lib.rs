@@ -21,13 +21,16 @@
 //! | support | `f_817472e0` | a small convex shape's support point along a direction | [`support`] |
 //! | relative placement | `f_817036a0` | one transform expressed in another's frame | [`relxf`] |
 //! | triangle | `f_80171a90` | a mesh face turned into a triangle shape | [`triangle`] |
+//! | EPA plane set-up | `f_8173a5c0` (with `f_8173a830`) | the expanding polytope's new faces and their planes | [`epasetup`] |
 //!
 //! What a hook hands back: what a caller can see of the routine, and nothing else: the memory it writes, its return
-//! value (the triangle set-up's shape address in x0; the others return nothing) and the callee-saved registers, which
+//! value (the triangle set-up's shape address in x0; the EPA plane set-up keeps x0, the state's address; the others
+//! return nothing) and the callee-saved registers, which
 //! the hook leaves as they were, as the routine does. Its scratch registers and the flags are dead at its return: no
 //! caller reads one before writing it (docs/dev/reference/native-physics/README.md says how that was found, routine
 //! by routine). The pieces leave nothing below the stack pointer that later code reads: five have no frame;
-//! for the world box, the body box update and the contact set-up no reader of their frames' bytes was found.
+//! for the world box, the body box update, the contact set-up and the EPA plane set-up no reader of their frames' bytes
+//! was found.
 //!
 //! Each piece is a hook site (docs/dev/reference/hooks.md): the `physics.*` rows of `game/sites/sites.toml`, the wired
 //! ones native rows. The switch is read once at start ([`start`], from `game_core::engine::install`) into the area's
@@ -56,6 +59,7 @@ mod bodybox;
 #[cfg(all(test, feature = "fake"))]
 mod contact;
 mod epabox;
+mod epasetup;
 mod ffi;
 mod layout;
 #[cfg(all(test, feature = "fake"))]
@@ -174,10 +178,37 @@ pub unsafe extern "C" fn native_check_physics_epaBox(c: *mut Ctx, body: whole::B
     whole::check_entry::<epabox::EpaBox>(c, body);
 }
 
+/// The EPA plane set-up's check entry.
+///
+/// # Safety
+///
+/// As [`native_check_physics_vertexBox`].
+#[unsafe(no_mangle)]
+#[allow(non_snake_case)]
+pub unsafe extern "C" fn native_check_physics_epaSetup(c: *mut Ctx, body: whole::Body) {
+    whole::check_entry::<epasetup::EpaSetup>(c, body);
+}
+
+/// The EPA plane set-up's direct entry over the hook's answer.
+///
+/// # Safety
+///
+/// As [`native_check_physics_vertexBox`].
+#[unsafe(no_mangle)]
+#[allow(non_snake_case)]
+pub unsafe extern "C" fn native_physics_epaSetup(c: *mut Ctx, body: whole::Body) {
+    // SAFETY: the wrapper handed us its context and the routine's own body.
+    unsafe { whole::plain_entry::<epasetup::EpaSetup>(c, body) }
+}
+
 /// The wired pieces, by site: their adapters and check entries are what the game runs; their hooks behind a site's
 /// callback are the adapters' reference in the tests.
 pub(crate) const WIRED: &[(&str, SiteFn)] =
-    &[("physics.vertexBox", vbox::on_vbox), ("physics.epaBox", epabox::on_epabox)];
+    &[
+        ("physics.vertexBox", vbox::on_vbox),
+        ("physics.epaBox", epabox::on_epabox),
+        ("physics.epaSetup", epasetup::on_epasetup),
+    ];
 
 /// The pieces whose hooks are kept for tests. Their site rows are absent so the lift adds no flag check.
 #[cfg(test)]

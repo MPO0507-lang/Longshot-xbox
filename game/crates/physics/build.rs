@@ -6,8 +6,8 @@
 //! from its sum), no strict aliasing (the kernels read guest bytes through casts).
 //!
 //! Clang, at the game's CPU level: `native_build`'s rule (its crate docs say it in full). `use_clang` builds them with
-//! clang whatever compiler the rest of the build is given (four of the kernels read the x86 float control, MXCSR, and
-//! put it back, three of them setting it for a stretch, and they were proven as clang builds them); `at_game_level`
+//! clang whatever compiler the rest of the build is given (five of the kernels read the x86 float control, MXCSR, and
+//! put it back, four of them setting it for a stretch, and they were proven as clang builds them); `at_game_level`
 //! builds them for the level the Rust of the game is built for, the target's baseline when cargo has none (a crate's
 //! own tests). Each kernel is exact at x86-64 and at x86-64-v3 (its interface asks both), and none is built for a level
 //! of its own: nothing above the target's baseline is reachable without a `-Ctarget-cpu` that allows it.
@@ -24,8 +24,8 @@
 //! over the stand-in host for the crate's tests (`NATIVE_HOOK_FAKE`, its symbols `fake_native_...`, which nothing of the
 //! game names, so the game's link never takes that object).
 
-/// The game's kernels: the convex vertex box and the EPA points box.
-const KERNELS: &[&str] = &["kernels/physics_vbox.c", "kernels/physics_epabox.c"];
+/// The game's kernels: the convex vertex box, the EPA points box and the EPA plane set-up.
+const KERNELS: &[&str] = &["kernels/physics_vbox.c", "kernels/physics_epabox.c", "kernels/physics_epasetup.c"];
 /// The kernels exercised by offline tests.
 const OFFLINE: &[&str] = &[
     "kernels/physics_worldbox.c",
@@ -40,8 +40,10 @@ const OFFLINE: &[&str] = &[
 const ADAPTERS: &str = "kernels/physics_native.c";
 
 /// The kernels that write MXCSR without `#pragma STDC FENV_ACCESS ON`, compiled with
-/// `-ffp-model=strict` (the crate's rule above): the convex vertex box, the body box update, the relative placement.
-const FENV: &[&str] = &["kernels/physics_vbox.c", "kernels/physics_bodybox.c", "kernels/physics_relxf.c"];
+/// `-ffp-model=strict` (the crate's rule above): the convex vertex box, the body box update, the relative placement,
+/// the EPA plane set-up.
+const FENV: &[&str] =
+    &["kernels/physics_vbox.c", "kernels/physics_bodybox.c", "kernels/physics_relxf.c", "kernels/physics_epasetup.c"];
 
 fn main() {
     let fake = std::env::var_os("CARGO_FEATURE_FAKE").is_some();

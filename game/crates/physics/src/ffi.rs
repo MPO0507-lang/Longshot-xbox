@@ -1,10 +1,10 @@
 //! The kernels' C interfaces (`kernels/physics_*.h`), field for field, by meaning. Each struct is checked against the C
 //! compiler's layout of it (`kernels/layout.c`) by the test below.
 //!
-//! Every kernel but the contact set-up's makes its own guest stores on a done call (through the resolvers it is given,
-//! after it has read every input and decided), and none on a decline; the contact set-up's returns its stores for the
-//! hook to make. Each reports the float status it would raise in `raised` (the contact set-up has none): the IEEE
-//! flags never (it is told they are all set already, [`crate::FPSR_IN`]), the body box update QC.
+//! Every kernel but the contact set-up's and the EPA plane set-up's makes its own guest stores on a done call (through
+//! the resolvers it is given, after it has read every input and decided), and none on a decline; those two return
+//! their stores for the hook to make. Each reports the float status it would raise in `raised` (the contact set-up has
+//! none): the IEEE flags never (it is told they are all set already, [`crate::FPSR_IN`]), the body box update QC.
 
 use core::ffi::{c_int, c_void};
 
@@ -260,6 +260,70 @@ pub const TRIANGLE_WHY: [&str; 4] = [
     "a value outside the class it answers, or flush-to-zero's boundary",
 ];
 
+// ---- physics_epasetup.h: the EPA plane set-up ----
+
+/// The face slots, vertices and horizon entries of the state's arrays (`EPA_SETUP_FACES`, `EPA_SETUP_VERTICES`,
+/// `EPA_SETUP_ENTRIES`).
+pub const EPA_SETUP_FACES: usize = 128;
+pub const EPA_SETUP_ENTRIES: usize = 4 * EPA_SETUP_FACES;
+
+#[repr(C)]
+pub struct EpaSetupCall {
+    pub state: u64,
+    pub table: u64,
+    pub table_cell: u64,
+    pub flush_to_zero: u32,
+    pub status_already_set: u32,
+    /// Views of guest data (`EpaSetupView`: the kernel only reads through them).
+    pub view: Range,
+    /// Views of bytes in the game's image (the same resolver: the image lies in the window).
+    pub image: Range,
+}
+
+/// One face a done call builds: what the hook stores for it (its record's three entries, the horizon entry's link, its
+/// rows; the two double rows on the double-precision path only).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct EpaSetupFace {
+    pub face: i32,
+    pub link: [u16; 3],
+    pub vertex: [u8; 3],
+    pub path: u8,
+    pub edge: i32,
+    pub edge_link: u16,
+    pub anchor: [u32; 4],
+    pub normal: [u32; 4],
+    pub inverse_length: u32,
+    pub distance: u32,
+    pub tolerance: u32,
+    pub snapped: [u64; 4],
+    pub residual: [u64; 4],
+}
+
+/// Everything a done call writes, in the order the hook stores it (the kit's INTERFACE.md, "What a done call leaves").
+#[repr(C)]
+pub struct EpaSetupOut {
+    pub took_fresh: u32,
+    pub fresh_index: i32,
+    pub retired: u32,
+    pub retired_face: [i32; EPA_SETUP_FACES],
+    pub mark: i32,
+    pub spare: i32,
+    pub head: i32,
+    pub closing_index: i32,
+    pub closing_value: i32,
+    pub faces: u32,
+    pub face: [EpaSetupFace; EPA_SETUP_FACES],
+}
+
+/// `EPA_SETUP_*` by -code: the reasons the kernel declines.
+pub const EPASETUP_WHY: [&str; 4] = [
+    "(none)",
+    "a range it reads not available",
+    "a count, an index or an overlap outside the class it answers",
+    "a value outside the class it answers, or flush-to-zero's boundary",
+];
+
 /// What a kernel's reason is said as when its code is not in its list.
 pub const NO_REASON: &str = "(a code the kernel does not list)";
 
@@ -278,12 +342,13 @@ unsafe extern "C" {
     pub fn physics_relxf(call: *const RelXfCall, raised: *mut u32) -> c_int;
     #[cfg(test)]
     pub fn physics_triangle(call: *const TriangleCall, raised: *mut u32) -> c_int;
+    pub fn physics_epasetup(call: *const EpaSetupCall, out: *mut EpaSetupOut, raised: *mut u32) -> c_int;
     #[cfg(test)]
     static physics_layout: [u64; LAYOUT_WORDS];
 }
 
 #[cfg(test)]
-const LAYOUT_WORDS: usize = 52;
+const LAYOUT_WORDS: usize = 68;
 
 #[cfg(test)]
 mod tests {
@@ -346,6 +411,22 @@ mod tests {
             size_of::<TriangleCall>(),
             offset_of!(TriangleCall, range),
             offset_of!(TriangleCall, writable),
+            size_of::<EpaSetupCall>(),
+            offset_of!(EpaSetupCall, flush_to_zero),
+            offset_of!(EpaSetupCall, view),
+            offset_of!(EpaSetupCall, image),
+            size_of::<EpaSetupFace>(),
+            offset_of!(EpaSetupFace, vertex),
+            offset_of!(EpaSetupFace, path),
+            offset_of!(EpaSetupFace, edge_link),
+            offset_of!(EpaSetupFace, anchor),
+            offset_of!(EpaSetupFace, inverse_length),
+            offset_of!(EpaSetupFace, snapped),
+            offset_of!(EpaSetupFace, residual),
+            size_of::<EpaSetupOut>(),
+            offset_of!(EpaSetupOut, mark),
+            offset_of!(EpaSetupOut, faces),
+            offset_of!(EpaSetupOut, face),
         ]
         .map(|v| v as u64)
     }

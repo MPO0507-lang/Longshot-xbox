@@ -30,6 +30,8 @@ pub(crate) const RELXF_FN: u64 = 0x8170_36a0;
 /// The triangle set-up of the narrow phase: `physics.triangle`'s.
 #[cfg(test)]
 pub(crate) const TRIANGLE_FN: u64 = 0x8017_1a90;
+/// The EPA plane set-up (with the plane step `f_8173a830` it calls, which its kernel absorbs): `physics.epaSetup`'s.
+pub(crate) const EPASETUP_FN: u64 = 0x8173_a5c0;
 
 // ---- the module's data the kernels are given (read at each call, never pinned) ----
 
@@ -56,6 +58,10 @@ pub(crate) const SUPPORT_ROUND_CELL: u64 = 0x84cb_8120;
 /// The triangle set-up's unit pair (two singles, read-only data).
 #[cfg(test)]
 pub(crate) const TRIANGLE_UNIT: u64 = 0x83eb_0a30;
+/// The EPA plane set-up's constant table (its single-precision plane's scale and factor, read-only data) and the cell
+/// holding the second table's address (its double-precision plane's scale).
+pub(crate) const EPASETUP_TABLE: u64 = 0x83eb_33a0;
+pub(crate) const EPASETUP_TABLE_CELL: u64 = 0x84cb_e428;
 
 /// The body box's three shape box routines, by what the registry's row names for the shape's type.
 #[cfg(test)]
@@ -271,9 +277,39 @@ pub(crate) const SHAPE_FIELDS: u64 = 26;
 #[cfg(test)]
 pub(crate) const SHAPE_FIELDS_BYTES: usize = 82;
 
+// ---- the EPA plane set-up's: the solver state (x0), the span of it a call reads and writes, and the fields its
+// stores go to (the kit's SPEC.md section 1; offsets from the state) ----
+
+pub(crate) const EPASETUP_STATE_X: usize = 0;
+/// The span: from the threshold to the spare count's end.
+pub(crate) const EPASETUP_SPAN_START: u64 = 0x68;
+pub(crate) const EPASETUP_SPAN_END: u64 = 0x4de8;
+/// The first face slot never used, and the face records (16 bytes, four entries of four: the link in bytes 0 and 1,
+/// the vertex in byte 2).
+pub(crate) const EPA_MARK: u64 = 0xd58;
+pub(crate) const EPA_RECORDS: u64 = 0xd60;
+/// A face's rows: its anchor and normal (16 bytes), its inverse length, distance and tolerance (singles), its path
+/// byte, its snapped normal and residual (four doubles, on the double-precision path only).
+pub(crate) const EPA_ANCHORS: u64 = 0x1560;
+pub(crate) const EPA_NORMALS: u64 = 0x1d60;
+pub(crate) const EPA_INVERSE: u64 = 0x2560;
+pub(crate) const EPA_DISTANCE: u64 = 0x2760;
+pub(crate) const EPA_TOLERANCE: u64 = 0x2960;
+pub(crate) const EPA_PATH: u64 = 0x2b60;
+pub(crate) const EPA_SNAPPED: u64 = 0x2be0;
+pub(crate) const EPA_RESIDUAL: u64 = 0x3be0;
+/// The spare list's head, the next list (a word a face), the spare count.
+pub(crate) const EPA_HEAD: u64 = 0x4be0;
+pub(crate) const EPA_NEXT: u64 = 0x4be4;
+pub(crate) const EPA_SPARE: u64 = 0x4de4;
+/// A retired face's distance (a very large negative single, the face no longer part of the polytope).
+pub(crate) const EPA_RETIRED_DISTANCE: u32 = 0xff7f_ffee;
+
 // ---- the stack below the stack pointer at entry the routines and their callees use (their frames, written before
 // their inputs are read) ----
 
 /// The body box update's own frame (304 bytes) and the deepest it absorbs below it, the world box's (112 bytes).
 #[cfg(test)]
 pub(crate) const BODYBOX_FRAME: u64 = 304 + 112;
+/// The EPA plane set-up's frame (96 bytes: its saved registers); the plane step it calls has none.
+pub(crate) const EPASETUP_FRAME: u64 = 0x60;

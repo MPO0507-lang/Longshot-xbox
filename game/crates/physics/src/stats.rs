@@ -33,9 +33,10 @@ pub(crate) enum Piece {
     Support,
     RelXf,
     Triangle,
+    EpaSetup,
 }
 
-pub(crate) const PIECES: usize = 8;
+pub(crate) const PIECES: usize = 9;
 
 impl Piece {
     pub const ALL: [Piece; PIECES] = [
@@ -47,6 +48,7 @@ impl Piece {
         Piece::Support,
         Piece::RelXf,
         Piece::Triangle,
+        Piece::EpaSetup,
     ];
 
     /// As the log names it: the piece and its game routine.
@@ -60,6 +62,7 @@ impl Piece {
             "support f_817472e0",
             "relative placement f_817036a0",
             "triangle f_80171a90",
+            "epa set-up f_8173a5c0",
         ][self as usize]
     }
 
@@ -74,6 +77,7 @@ impl Piece {
             Piece::Support => &ffi::SUPPORT_WHY,
             Piece::RelXf => &ffi::RELXF_WHY,
             Piece::Triangle => &ffi::TRIANGLE_WHY,
+            Piece::EpaSetup => &ffi::EPASETUP_WHY,
         }
     }
 }

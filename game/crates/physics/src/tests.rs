@@ -19,7 +19,7 @@ use crate::layout::{
     BODYBOX_FN, BOX_BYTES, CONSTANTS_CELL, CONTACT_FN, EPA_BOX_X, EPA_COUNT_X, EPA_POINTS_X, EPA_TRANSFORM_X,
     EPABOX_FN, INITIAL_BOUND, RELXF_FN, SHAPE_TABLE_CELL, SUPPORT_FN, SUPPORT_GROUPING, SUPPORT_LABELS,
     SUPPORT_ROUND_CELL, SUPPORT_THREE_WAY, TRIANGLE_FN, TRIANGLE_UNIT, VBOX_BOX_X, VBOX_DESCRIPTOR_X, VBOX_FN,
-    VBOX_TRANSFORM_X, WORLDBOX_FN,
+    VBOX_TRANSFORM_X, WORLDBOX_FN, EPASETUP_FN, EPASETUP_TABLE, EPASETUP_TABLE_CELL,
 };
 use crate::stats::{self, Piece, Reason, S};
 use crate::whole::{FAULT, Fault};
@@ -38,6 +38,8 @@ const OUTSIDE: u64 = 1 << 39;
 const DATA_PAGE: u64 = 0x83eb_0000;
 const CELLS_PAGE: u64 = 0x84ca_0000;
 const ROUND_PAGE: u64 = 0x84cb_8000;
+/// The EPA plane set-up's table cell's page.
+const EPA_CELL_PAGE: u64 = 0x84cb_e000;
 
 const CONSTANTS: u64 = HEAP + 0x600;
 const TRANSFORM: u64 = HEAP + 0x200;
@@ -56,6 +58,7 @@ fn world() {
         fake::map(DATA_PAGE, 0x1_0000);
         fake::map(CELLS_PAGE, 0x1_0000);
         fake::map(ROUND_PAGE, 0x1000);
+        fake::map(EPA_CELL_PAGE, 0x1000);
     }
     // (the game's image as the host reports it: the module's data in it, the heap and the stacks outside)
     fake::set_image_span(0x8000_0000, 0x8500_0000);
@@ -82,6 +85,12 @@ fn world() {
     );
     fake::write(TRIANGLE_UNIT, &f32s(&[1.0, 1.0]));
     fake::write_u64(SHAPE_TABLE_CELL, SHAPE_TABLE);
+    // the EPA plane set-up's constants: the single-precision plane's scale and factor, the second table (in the image's
+    // data) with the double-precision plane's scale
+    fake::write(EPASETUP_TABLE + 0x60, &f32s(&[1.0, 0.0]));
+    fake::write(EPASETUP_TABLE + 0xd0, &f32s(&[1.0, 0.0, 0.0, 0.0]));
+    fake::write_u64(EPASETUP_TABLE_CELL, EPA_TABLE2);
+    fake::write(EPA_TABLE2 + 0x60, &f32s(&[1.0, 0.0, 0.0, 0.0]));
     // (the build's ExeFS patches: none)
     host_sys::info::set_exefs_writes(Some(Vec::new()));
 }
@@ -503,6 +512,116 @@ fn contact_kernel(c: &Ctx) -> (c_int, c_int) {
     (r, why)
 }
 
+// ---- the EPA plane set-up: a state whose horizon has three edges, its fields at the kit's offsets (SPEC.md 1) ----
+
+/// The solver state (just below the window's top, above the stack pointer); its span; the second constant table.
+const EPA_STATE: u64 = TOP + 0x9000;
+const EPA_SPAN: u64 = EPA_STATE + 0x68;
+const EPA_SPAN_BYTES: usize = 0x4d80;
+const EPA_TABLE2: u64 = DATA_PAGE + 0x4000;
+
+/// The state's fields.
+const EPA_T: u64 = 0x68;
+const EPA_VERTICES: u64 = 0x8d0;
+const EPA_NEXT: u64 = 0x4be4;
+
+/// Every span byte 0xaa, then a call that takes two fresh slots (spare 1, horizon 3, mark 10, the spare list 5 then
+/// 10): new faces 10, 11 and 5 on horizon entries 80, 85 and 90 (faces 20 to 22), the new vertex 7 over the unit axes'
+/// three points. With the threshold `t`, face 10 (squared normal 3) takes the double-precision plane when `t` is 3 or
+/// more; faces 11 and 5 (9) when it is 9 or more.
+fn epasetup_at(t: f32) -> Ctx {
+    world();
+    let s = EPA_STATE;
+    fake::write(EPA_SPAN, &[0xaa; EPA_SPAN_BYTES]);
+    fake::write(s + EPA_T, &f32s(&[t, 0.0]));
+    fake::write(s + 0x90, &f32s(&[0.5, 0.25, 0.125, 0.0]));
+    fake::write(s + 0xa0, &f32s(&[1024.0; 4]));
+    fake::write(s + 0xb0, &f32s(&[1.0e-3]));
+    fake::write_u32(s + 0xc0, 8);
+    for (v, xyz) in [(1, [1.0, 0.0, 0.0]), (2, [0.0, 1.0, 0.0]), (3, [-2.0, 0.0, 0.0]), (7, [0.0, 0.0, 1.0])] {
+        fake::write(s + EPA_VERTICES + 16 * v, &f32s(&[xyz[0], xyz[1], xyz[2], 0.0]));
+    }
+    // the horizon: entry 80 (vertex 1, the next entry's vertex 2), 85 (2, then 3), 90 (3, then 1)
+    fake::write_u32(s + 0xcd0, 80);
+    fake::write(s + 0xcd4 + 2, &85i16.to_le_bytes());
+    fake::write(s + 0xcd4 + 4, &90i16.to_le_bytes());
+    for (e, v) in [(80, 1), (81, 2), (85, 2), (86, 3), (90, 3), (88, 1)] {
+        fake::write(s + 0xd60 + 4 * e + 2, &[v]);
+    }
+    fake::write_u32(s + 0xd54, 3);
+    fake::write_u32(s + 0xd58, 10);
+    fake::write_u32(s + 0x4be0, 5);
+    fake::write_u32(s + EPA_NEXT + 4 * 5, 10);
+    fake::write_u32(s + 0x4de4, 1);
+    let mut c = ctx();
+    c.x[0] = s;
+    c
+}
+
+fn epasetup_call() -> Ctx {
+    epasetup_at(5.0)
+}
+
+/// The kernel on the call, and when done its stores made as the kit's interface lists them, in its order.
+fn epasetup_kernel(c: &Ctx) -> c_int {
+    let call = ffi::EpaSetupCall {
+        state: c.x[0],
+        table: EPASETUP_TABLE,
+        table_cell: EPASETUP_TABLE_CELL,
+        flush_to_zero: 0,
+        status_already_set: 0x9f,
+        view: resolve,
+        image: resolve,
+    };
+    // SAFETY: integers only: zero bytes are a valid value.
+    let mut o: Box<ffi::EpaSetupOut> = unsafe { Box::new_zeroed().assume_init() };
+    let mut raised = 0;
+    // SAFETY: the stand-in's resolver; the kernel writes only `o` and `raised`.
+    let r = unsafe { ffi::physics_epasetup(&call, &raw mut *o, &mut raised) };
+    if r != 1 {
+        return r;
+    }
+    let s = c.x[0];
+    let w = |at: u64, v: u32| fake::write_u32(s + at, v);
+    if o.took_fresh != 0 {
+        let j = o.fresh_index as u64;
+        w(EPA_NEXT + 4 * j, j as u32 + 1);
+        w(EPA_NEXT + 4 * (j + 1), j as u32 + 2);
+        w(0xd58, o.mark as u32);
+        w(0x4de4, o.spare as u32);
+    }
+    for &h in &o.retired_face[..o.retired as usize] {
+        fake::write(s + 0x1d60 + 16 * h as u64, &[0; 16]);
+        w(0x2760 + 4 * h as u64, 0xff7f_ffee);
+    }
+    if o.retired != 0 {
+        w(0x4de4, o.spare as u32);
+        w(0x4be0, o.head as u32);
+    }
+    w(EPA_NEXT + 4 * o.closing_index as u64, o.closing_value as u32);
+    for f in &o.face[..o.faces as usize] {
+        let i = f.face as u64;
+        for k in 0..3 {
+            fake::write(s + 0xd60 + 16 * i + 4 * k as u64, &f.link[k].to_le_bytes());
+            fake::write(s + 0xd60 + 16 * i + 4 * k as u64 + 2, &[f.vertex[k]]);
+        }
+        fake::write(s + 0xd60 + 4 * f.edge as u64, &f.edge_link.to_le_bytes());
+        let words = |v: &[u32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+        fake::write(s + 0x1560 + 16 * i, &words(&f.anchor));
+        fake::write(s + 0x1d60 + 16 * i, &words(&f.normal));
+        fake::write(s + 0x2b60 + i, &[f.path]);
+        w(0x2560 + 4 * i, f.inverse_length);
+        w(0x2960 + 4 * i, f.tolerance);
+        w(0x2760 + 4 * i, f.distance);
+        if f.path != 0 {
+            let doubles = |v: &[u64]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+            fake::write(s + 0x2be0 + 32 * i, &doubles(&f.snapped));
+            fake::write(s + 0x3be0 + 32 * i, &doubles(&f.residual));
+        }
+    }
+    r
+}
+
 // ---- the regions each call may write (for the comparisons here) ----
 
 fn regions_of(site: &str) -> Vec<(u64, usize)> {
@@ -513,6 +632,7 @@ fn regions_of(site: &str) -> Vec<(u64, usize)> {
         "physics.triangle" => vec![(TRI + 26, 82), (VERTS, 48), (PLANES, 64), (MARKS + 3, 5)],
         "physics.bodyBox" => vec![(BODY, 192), (BLOCK, 4), (BLOCK + 32 + 0x20, 32)],
         "physics.contact" => vec![(SOLVER_RECORD, 0x60), (CACHE + 0x10, 0x20)],
+        "physics.epaSetup" => vec![(EPA_SPAN, EPA_SPAN_BYTES)],
         _ => unreachable!(),
     }
 }
@@ -542,7 +662,7 @@ fn kernel_bytes(site: &str, c: &Ctx, kernel: impl Fn(&Ctx) -> c_int) -> Vec<Vec<
 /// Each piece's site, call and kernel.
 type Case = (&'static str, Piece, fn() -> Ctx, fn(&Ctx) -> c_int);
 
-const CASES: [Case; 8] = [
+const CASES: [Case; 9] = [
     ("physics.vertexBox", Piece::VertexBox, vbox_call, vbox_kernel),
     ("physics.worldBox", Piece::WorldBox, worldbox_call, worldbox_kernel),
     ("physics.bodyBox", Piece::BodyBox, || bodybox_call(100.0), |c| bodybox_kernel(c).0),
@@ -551,6 +671,7 @@ const CASES: [Case; 8] = [
     ("physics.support", Piece::Support, support_call, support_kernel),
     ("physics.relXf", Piece::RelXf, relxf_call, relxf_kernel),
     ("physics.triangle", Piece::Triangle, triangle_call, triangle_kernel),
+    ("physics.epaSetup", Piece::EpaSetup, epasetup_call, epasetup_kernel),
 ];
 
 /// The registers a hook may change: x0 (the triangle's result) and FPSR (QC); the rest as given.
@@ -576,7 +697,7 @@ fn the_switch_sets_the_areas_byte_and_hos_ab_flips_it_on_the_plain_path() {
         assert_eq!(crate::hos_native_physics.load(Relaxed), byte, "{m:?}");
     }
     let names: Vec<&str> = crate::WIRED.iter().map(|(s, _)| *s).collect();
-    assert_eq!(names, ["physics.vertexBox", "physics.epaBox"]);
+    assert_eq!(names, ["physics.vertexBox", "physics.epaBox", "physics.epaSetup"]);
     for &(n, _, _) in crate::UNWIRED {
         assert!(SiteId::by_name(n).is_none(), "{n}: an unwired site still costs a flag check");
     }
@@ -640,6 +761,8 @@ fn each_hook_writes_its_kernels_bytes_and_hands_back_only_its_result() {
             "physics.contact" => i == 0x36 || i == 0x37,
             // (the shape's span: the four fields the call writes, the rest never)
             "physics.triangle" => ![(0, 2), (22, 8), (34, 4), (78, 4)].iter().any(|&(o, l)| o <= i && i < o + l),
+            // (the state's span, marked page by page where the call stored: its own test)
+            "physics.epaSetup" => true,
             _ => false,
         };
         assert!((0..n as u64).all(|i| unwritten(i) || covered(a + i)), "{site}: {a:#x} not marked whole");
@@ -670,7 +793,8 @@ impl CloneRegs for Ctx {
 fn each_hook_declines_an_input_outside_the_window_and_writes_nothing() {
     // (the call's first input argument moved to 2^39, where nothing can be mapped)
     let input = |site: &str| match site {
-        "physics.vertexBox" | "physics.worldBox" | "physics.epaBox" | "physics.support" | "physics.triangle" => 0,
+        "physics.vertexBox" | "physics.worldBox" | "physics.epaBox" | "physics.support" | "physics.triangle"
+        | "physics.epaSetup" => 0,
         "physics.relXf" => 1,
         "physics.bodyBox" => 1,
         "physics.contact" => 1,
@@ -785,6 +909,7 @@ fn routine(site: &str) -> u64 {
         "physics.support" => SUPPORT_FN,
         "physics.relXf" => RELXF_FN,
         "physics.triangle" => TRIANGLE_FN,
+        "physics.epaSetup" => EPASETUP_FN,
         _ => unreachable!(),
     }
 }
@@ -800,7 +925,12 @@ fn check_each(fault: Option<fn(Piece) -> Fault>, lifted_off: bool) -> Vec<(Piece
             // (the lifted routine leaves one byte otherwise)
             want[0][0] ^= 1;
         }
-        let x0 = if site == "physics.triangle" { TRI } else { 0x77 };
+        // (x0 as the routine leaves it where the hook hands it back: the triangle's shape, the EPA set-up's state)
+        let x0 = match site {
+            "physics.triangle" => TRI,
+            "physics.epaSetup" => EPA_STATE,
+            _ => 0x77,
+        };
         lifted(routine(site), regions_of(site), want.clone(), x0);
         FAULT.set(fault.map(|f| f(piece)));
         let mut c = make();
@@ -1417,4 +1547,133 @@ fn the_check_entries_compare_with_the_body_they_are_given() {
             assert_eq!(stats::total(piece, S::Mismatch), mismatches, "{site}, {fault:?} {body_off}");
         }
     }
+}
+
+/// The EPA plane set-up's path byte, a face's first snapped double, a word of the state.
+fn epa_path(face: u64) -> u8 {
+    fake::read(EPA_STATE + 0x2b60 + face, 1)[0]
+}
+
+fn epa_snapped(face: u64) -> Vec<u8> {
+    fake::read(EPA_STATE + 0x2be0 + 32 * face, 8)
+}
+
+#[test]
+fn the_epa_setup_answers_both_planes_the_retire_step_and_the_closing_walk() {
+    // (the threshold between the faces' squared normals: face 10 on the double-precision plane, 11 and 5 not)
+    let _g = test_start(Mode::On);
+    let mut c = epasetup_call();
+    answers_as_its_kernel("physics.epaSetup", Piece::EpaSetup, &mut c, epasetup_kernel);
+    assert_eq!((epa_path(10), epa_path(11), epa_path(5)), (1, 0, 0), "the paths");
+    assert_ne!(epa_snapped(10), [0xaa; 8], "face 10's snapped row stored");
+    assert_eq!(epa_snapped(11), [0xaa; 8], "face 11's snapped row left alone");
+    drop(_g);
+
+    // every face on the double-precision plane, then every one on the single
+    for (t, path) in [(100.0, 1), (0.0, 0)] {
+        let _g = test_start(Mode::On);
+        let mut c = epasetup_at(t);
+        answers_as_its_kernel("physics.epaSetup", Piece::EpaSetup, &mut c, epasetup_kernel);
+        assert_eq!((epa_path(10), epa_path(11), epa_path(5)), (path, path, path), "t {t}");
+    }
+
+    // spare 5 over a horizon of 3: faces 30 and 31 retired from the list 30 to 34, the ring 32 to 34 closed by walking
+    // it (the slot below the mark, 39, does not link to the mark)
+    let _g = test_start(Mode::On);
+    let mut c = epasetup_call();
+    let s = EPA_STATE;
+    fake::write_u32(s + 0x4de4, 5);
+    fake::write_u32(s + 0x4be0, 30);
+    for f in 30..34 {
+        fake::write_u32(s + EPA_NEXT + 4 * f, f as u32 + 1);
+    }
+    fake::write_u32(s + 0xd58, 40);
+    answers_as_its_kernel("physics.epaSetup", Piece::EpaSetup, &mut c, epasetup_kernel);
+    assert_eq!(fake::read(s + 0x2760 + 4 * 30, 4), 0xff7f_ffeeu32.to_le_bytes(), "face 30 retired");
+    assert_eq!(fake::read(s + EPA_NEXT + 4 * 34, 4), 32u32.to_le_bytes(), "the ring closed on the new head");
+    assert_eq!(fake::read(s + 0x4be0, 4), 32u32.to_le_bytes(), "the new head");
+    assert_eq!(fake::read(s + 0x4de4, 4), 3u32.to_le_bytes(), "spare at the horizon's count");
+    assert_eq!(fake::read(s + EPA_NEXT + 4 * 39, 4), [0xaa; 4], "no fresh slot taken");
+}
+
+#[test]
+fn the_epa_setup_marks_the_pages_it_stores_on_and_no_other() {
+    // (every face on the single-precision plane: the residual rows' page holds no store)
+    let _g = test_start(Mode::On);
+    let mut c = epasetup_at(0.0);
+    let before = fake::read(EPA_SPAN, EPA_SPAN_BYTES);
+    assert_eq!(run("physics.epaSetup", &mut c), 1);
+    let after = fake::read(EPA_SPAN, EPA_SPAN_BYTES);
+    let page = |i: usize| (EPA_SPAN + i as u64) >> 12;
+    let mut stored: Vec<u64> = (0..EPA_SPAN_BYTES).filter(|&i| before[i] != after[i]).map(page).collect();
+    stored.dedup();
+    let mut marked: Vec<u64> = Vec::new();
+    for (m, l) in fake::marks() {
+        assert!(EPA_SPAN <= m && m + l <= EPA_SPAN + EPA_SPAN_BYTES as u64, "{m:#x}+{l} marked outside the span");
+        assert_eq!(m >> 12, (m + l - 1) >> 12, "a mark a page");
+        marked.push(m >> 12);
+    }
+    marked.sort_unstable();
+    assert_eq!(marked, stored, "the pages marked are the pages stored on");
+    assert!(!marked.contains(&((EPA_STATE + 0x3be0) >> 12)), "the residual rows' page holds no store");
+}
+
+#[test]
+fn the_epa_setup_declines_with_nothing_written() {
+    let decline = |c: &mut Ctx, why: Reason, what: &str| {
+        let r = regions_of("physics.epaSetup");
+        let before = snapshot(&r);
+        let given = c.clone_regs();
+        assert_eq!(run("physics.epaSetup", c), 0, "{what}: answered");
+        assert_eq!(snapshot(&r), before, "{what}: a declined call wrote");
+        same_but_result("physics.epaSetup", &given, c);
+        assert_eq!(c.x[0], given.x[0], "{what}");
+        stats::commit();
+        assert_eq!(stats::total_why(Piece::EpaSetup, why), 1, "{what}: not its reason");
+    };
+    // a horizon count above the face slots
+    let _g = test_start(Mode::On);
+    let mut c = epasetup_call();
+    fake::write_u32(EPA_STATE + 0xd54, 200);
+    decline(&mut c, Reason::Kernel(2), "a horizon of 200");
+    drop(_g);
+    // a NaN in the new vertex, which every new face's plane reads
+    let _g = test_start(Mode::On);
+    let mut c = epasetup_call();
+    fake::write(EPA_STATE + EPA_VERTICES + 16 * 7, &NAN_IN.to_le_bytes());
+    decline(&mut c, Reason::Kernel(3), "a NaN vertex");
+    drop(_g);
+    // the second table's cell pointing outside the window: the double-precision plane's scale cannot be read
+    let _g = test_start(Mode::On);
+    let mut c = epasetup_call();
+    fake::write_u64(EPASETUP_TABLE_CELL, OUTSIDE);
+    decline(&mut c, Reason::Kernel(1), "the second table outside the window");
+    drop(_g);
+    // the state's span over the routine's frame (the 96 bytes below the stack pointer, written before the state is read)
+    let _g = test_start(Mode::On);
+    let mut c = epasetup_call();
+    c.x[0] = SP - 0x4000;
+    decline(&mut c, Reason::Kernel(1), "the span over the frame");
+    drop(_g);
+    // the state in the game's image
+    let _g = test_start(Mode::On);
+    let mut c = epasetup_call();
+    c.x[0] = DATA_PAGE + 0x8000;
+    let image = fake::read(DATA_PAGE + 0x8000, 0x4de8);
+    decline(&mut c, Reason::Output, "the state in the image");
+    assert_eq!(fake::read(DATA_PAGE + 0x8000, 0x4de8), image);
+}
+
+#[test]
+fn check_mode_compares_the_epa_setups_state_address() {
+    // (the lifted routine leaves x0 as it found it; a kernel answer handing back another is a difference)
+    let _g = test_start(Mode::Check);
+    let c0 = epasetup_call();
+    let want = kernel_bytes("physics.epaSetup", &c0, epasetup_kernel);
+    lifted(EPASETUP_FN, regions_of("physics.epaSetup"), want, EPA_STATE);
+    FAULT.set(Some(Fault::X0(Piece::EpaSetup)));
+    let mut c = epasetup_call();
+    assert_eq!(run("physics.epaSetup", &mut c), 1);
+    stats::commit();
+    assert_eq!(stats::total(Piece::EpaSetup, S::Mismatch), 1, "x0 one off: not caught");
 }
