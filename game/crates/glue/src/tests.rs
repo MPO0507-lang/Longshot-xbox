@@ -78,9 +78,19 @@ pub(crate) fn run(site: &str, context: &mut Ctx) -> i32 {
     if let Some((_, callback)) = callbacks().into_iter().find(|&(name, _)| name == site) {
         return callback.run_for_test(SiteId::by_name(site).expect("site"), context);
     }
-    let entry = entry(site);
-    assert!(!entry.wired);
-    entry.handler(crate::mode(), false).run_for_test(offline_site(), context)
+
+    // Exercise unwired entries, and the observers of a group none of whose entries is wired, through their handlers.
+    // They use the context without inspecting the site ID.
+    let entry = crate::GROUPS.iter().flat_map(|group| group.entries).find(|entry| entry.name == site);
+    let handler = if let Some(entry) = entry {
+        assert!(!entry.wired);
+        entry.handler(crate::mode(), false)
+    } else {
+        let group = crate::GROUPS.iter().find(|group| group.observers.iter().any(|&(name, _)| name == site)).unwrap();
+        assert!(group.entries.iter().all(|entry| !entry.wired));
+        Handler::Fn(group.observers.iter().find(|&&(name, _)| name == site).unwrap().1)
+    };
+    handler.run_for_test(offline_site(), context)
 }
 
 fn context(args: [u64; 3], fz: bool) -> Ctx {
@@ -349,17 +359,20 @@ fn ab_off_runs_the_lift() {
 }
 
 #[test]
-fn only_pair_loops_are_installed() {
-    for site in ["glue.boxTransform", "glue.matrixQuat", "glue.matrixQuatCopy", "glue.qsPoint",
-                 "glue.damping", "glue.dampingStep", "glue.dampingEnd", "glue.items"] {
+fn no_glue_entry_is_installed() {
+    for site in [
+        "glue.boxTransform", "glue.matrixQuat", "glue.matrixQuatCopy", "glue.qsPoint",
+        "glue.damping", "glue.dampingStep", "glue.dampingEnd", "glue.items",
+        "glue.pairs", "glue.pairsOther", "glue.pairsEnd",
+    ] {
         assert!(SiteId::by_name(site).is_none(), "{site} would add a flag check to the lift");
     }
-    for (mode, end) in [("1", None), ("check", Some("glue.pairsEnd"))] {
+    for mode in ["0", "1", "check"] {
         let _lock = setup(mode);
         let installed: Vec<_> = callbacks().into_iter().map(|(name, _)| name).collect();
-        let mut expected = vec!["glue.pairs", "glue.pairsOther"];
-        expected.extend(end);
-        assert_eq!(installed, expected);
+        assert!(installed.is_empty(), "HOS_NATIVE_GLUE={mode}");
+        end();
+        assert!(fake::log_lines().is_empty(), "HOS_NATIVE_GLUE={mode}: {:?}", fake::log_lines());
     }
 }
 
@@ -370,6 +383,17 @@ fn frame_cost_counts_a_leaf_through_the_dispatcher() {
     assert!(matches!(leaf, Handler::C(_)));
     let counted = crate::counted(leaf);
     assert!(matches!(counted, Handler::Shared(_)));
+    // A Rust callback (the unwired pair loop's heads) is counted the same way.
+    let heads: Vec<_> = crate::GROUPS
+        .iter()
+        .flat_map(|group| group.entries)
+        .filter(|entry| entry.name.starts_with("glue.pairs"))
+        .collect();
+    assert_eq!(heads.len(), 2);
+    for entry in heads {
+        assert!(matches!(entry.on, Handler::Fn(_)));
+        assert!(matches!(crate::counted(entry.on.clone()), Handler::Shared(_)));
+    }
 
     map();
     fake::write(TRANSFORM, &bytes(IDENTITY));

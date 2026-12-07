@@ -1005,58 +1005,6 @@ shape = "event"
 thread = "worker"
 builds.e0f3ccfa = { fn = "f_81ce6500", within = "cloth.bones", offset = 0x35c }   # (the loop's way out)
 
-[[site]]
-name = "glue.pairs"
-engine = "hos_site_glue_pairs"
-doc = "The world's pair loop, the lanes from a lane count (f_806b0e80): non-zero, the host filed the rest of the loop's pairs"
-at = "jump"
-shape = "data"
-thread = "worker"
-args = ["x19:ptr:world", "x8:ptr:cell", "x9:u64:cellBytes", "x7:u64:layer", "w18:u32:laneCount", "x28:u64:pairSeed", "x29:ptr:frame"]
-# e0f3ccfa: the loop's head (its first element load); the guards: the current layer below the frame, the layer's
-# block, the lane count's sign, the world's pool cell, the pair seed's store, the element step and the bytes left.
-signature_offset = 0xd98
-signature = "f940010a a940294b"
-guards = [
-    { offset = 0xdac, signature = "f85d03ad" },
-    { offset = 0xdb8, signature = "8b07196c" },
-    { offset = 0xdc8, signature = "9a8a318a 37f80012/fff8001f" },
-    { offset = 0xdf8, signature = "f940426c" },
-    { offset = 0xe24, signature = "f90001fc" },
-    { offset = 0x1204, signature = "91002108 f1002129" },
-]
-builds.e0f3ccfa = { fn = "f_806b0e80", offset = 0xd98, to = 0x16b8 }   # (the loop's head) # (the way out, before the mutex's release)
-
-[[site]]
-name = "glue.pairsOther"
-engine = "hos_site_glue_pairs_other"
-doc = "The world's pair loop, the lanes from eight lane masks (f_806b0e80): non-zero, the host filed the rest of the loop's pairs"
-at = "jump"
-shape = "data"
-thread = "worker"
-args = ["x19:ptr:world", "x8:ptr:cell", "x9:u64:cellBytes", "x7:u64:layer", "w10:u32:laneMask0", "w17:u32:laneMask7", "x28:u64:pairSeed", "x29:ptr:frame"]
-# e0f3ccfa: the other head; the guards: the current layer, the layer's block and the first lane's mask test, the last
-# lane's, the world's pool cell, the pair seed's store, the element step and the bytes left.
-signature_offset = 0x1258
-signature = "f9400100 a9400012"
-guards = [
-    { offset = 0x126c, signature = "f85d03a2" },
-    { offset = 0x1284, signature = "8b071801 9a803020 3700000a/fff8001f" },
-    { offset = 0x1628, signature = "37000011/fff8001f f9401e41" },
-    { offset = 0x12b8, signature = "f9404261" },
-    { offset = 0x12e4, signature = "f900009c" },
-    { offset = 0x16ac, signature = "91002108 f1002129" },
-]
-builds.e0f3ccfa = { fn = "f_806b0e80", offset = 0x1258, to = 0x16b8 }   # (the other head) # (the way out)
-
-[[site]]
-name = "glue.pairsEnd"
-engine = "hos_site_glue_pairs_end"
-doc = "The world's pair loop has ended (its way out): check mode compares the host's prediction"
-at = "before"
-shape = "event"
-thread = "worker"
-builds.e0f3ccfa = { fn = "f_806b0e80", within = "glue.pairs", offset = 0x16b8 }   # (the way out)
 
 # The software occlusion rasterizer and Hi-Z pyramid on host code (HOS_NATIVE_OCC_RASTER; game/crates/occ-raster).
 [[site]]

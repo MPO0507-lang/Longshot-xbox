@@ -16,7 +16,7 @@ The quaternion kernel alone is faster than the lift; a hook must enter it at the
 (`native_hook::fp::at_default`, about 7 ns a call), and with that it is slower. Their site rows are removed and the
 crate installs nothing; the kernels, the hooks and their tests remain for offline work and a later wiring.
 
-The world's pair loop is wired at both heads (the [loops kit](loops/SPEC.md)). Its item walk stays unwired.
+The world's pair loop and item walk remain available for offline tests (the [loops kit](loops/SPEC.md)).
 
 ## Provenance
 
@@ -55,6 +55,9 @@ list when both are active. It has two heads, one where a lane count gives the la
 give them; each is a `jump` site at the head (`glue.pairs`, `glue.pairsOther`), and the kernel answers for the rest of
 the loop from the element the loop is at. What the hooks hand back, check mode and the counts:
 `game/crates/glue/README.md`, "The pair loop".
+
+**Left unwired** (production-hook timing, 2026-12-07): `glue.pairs` slower (3,240.62 against 1,254.73 ns a pass),
+`glue.pairsOther` slower (3,510.66 against 1,177.49 ns a pass); no site rows, nothing installed, the hooks kept.
 
 **The hooks against the game's routine** (2026-12-07). The crate's own callbacks on the stand-in host against the
 routine in an Arm emulator on the developer's dump, on the kit's cases: seeds 11 and 31, 20,000 cases each at 64 GB

@@ -132,14 +132,16 @@ const GROUPS: &[Group] = &[
         piece: Piece::Pairs,
         entries: &[
             Entry {
-                wired: true,
+                // Slower (3,240.62 against 1,254.73 ns a pass) than main's lift: left unwired, with no site row.
+                wired: false,
                 name: "glue.pairs",
                 on: Handler::Fn(loops::pairs::<false, false>),
                 ab: Handler::Fn(loops::pairs::<false, true>),
                 check: loops::check_pairs::<false>,
             },
             Entry {
-                wired: true,
+                // Slower (3,510.66 against 1,177.49 ns a pass) than main's lift: left unwired, with no site row.
+                wired: false,
                 name: "glue.pairsOther",
                 on: Handler::Fn(loops::pairs::<true, false>),
                 ab: Handler::Fn(loops::pairs::<true, true>),

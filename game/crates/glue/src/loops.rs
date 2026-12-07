@@ -2,6 +2,10 @@
 //! its heads (`glue.pairs`, where every element visits the lanes a lane count gives, and `glue.pairsOther`, where eight
 //! lane masks give them), and the item walk, whose kernel stays here unwired.
 //!
+//! Both loops are left unwired, slower than main's lift (the pair loop 3,240.62 against 1,254.73 ns a pass at
+//! `glue.pairs`, 3,510.66 against 1,177.49 at `glue.pairsOther`; the item walk 535 against 510): no site rows, no
+//! callback installed. The hooks below are kept, and tested on the stand-in host, for a later rewrite.
+//!
 //! Each site is at its loop's head, which the loop's back edge reaches too, so the callback runs on every arrival
 //! there. The kernel answers for the rest of the loop from the element the loop is at:
 //!

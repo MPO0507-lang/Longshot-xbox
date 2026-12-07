@@ -275,8 +275,10 @@ fn the_ab_readers_off_side_runs_the_translated_loop() {
     let before = w.bytes();
     fake::set_switch("HOS_AB", "HOS_NATIVE_GLUE=0");
     fake::set_ab(crate::SWITCH, Some(0));
-    let (_, handler) = crate::callbacks().into_iter().find(|(name, _)| *name == "glue.pairs").unwrap();
-    let site = SiteId::by_name("glue.pairs").unwrap();
+    // The head is unwired (no site row): its A/B handler is driven directly, as the engine would install it.
+    let entry = crate::GROUPS.iter().flat_map(|group| group.entries).find(|entry| entry.name == "glue.pairs").unwrap();
+    let handler = entry.handler(crate::mode(), true);
+    let site = SiteId::by_name("glue.boxTransform").unwrap();
     assert_eq!(handler.run_for_test(site, &mut w.context(false)), 0);
     assert_eq!(w.bytes(), before);
     fake::set_ab(crate::SWITCH, None);

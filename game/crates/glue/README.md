@@ -66,12 +66,22 @@ faulting. Damping is off and its reads were not audited; a wiring trial audits t
 
 ## The pair loop
 
-`f_806b0e80` files the world's bodies for the frame; its two loops hold most of its work ([kit](../../../docs/dev/reference/native-glue/loops/SPEC.md)).
-The pair loop is wired at both of its heads (`glue.pairs`, the lanes from a lane count; `glue.pairsOther`, from eight
-lane masks), `src/loops.rs`. Each head is the target of its loop's back edge, so the hook runs on every arrival and the
-kernel answers for the rest of the loop: done (the routine goes on after the loop, answer 1), part (the loop's element
-cell and byte count set to the element the kernel stopped before, answer 0) or declined (answer 0). In the game every
-call is answered whole; a part or a decline comes only before an element where the routine itself faults.
+`f_806b0e80` files the world's bodies for the frame; its two loops hold most of its work
+([kit](../../../docs/dev/reference/native-glue/loops/SPEC.md)).
+
+**Left unwired.** The production-hook timing (2026-12-07, a quiet PC, three interleaved trials, ns a pass) measured
+both heads slower than main's lift: `glue.pairs` slower (3,240.62 against 1,254.73 ns a pass), left unwired;
+`glue.pairsOther` slower (3,510.66 against 1,177.49 ns a pass), left unwired. The heads, their way out
+(`glue.pairsEnd`) and their kernel stay here, off: `wired: false` in `GROUPS`, no site rows (an off site still costs
+the lift a flag check), no callback installed. The tests drive the handlers directly on the stand-in host. A later,
+wider rewrite can call the kernel directly or put the rows back. What follows describes the hooks as written.
+
+The pair loop's hooks sit at both of its heads
+(`glue.pairs`, the lanes from a lane count; `glue.pairsOther`, from eight lane masks), `src/loops.rs`. Each head
+is the target of its loop's back edge, so the hook runs on every arrival and the kernel answers for the rest of the
+loop: done (the routine goes on after the loop, answer 1), part (the loop's element cell and byte count set to the
+element the kernel stopped before, answer 0) or declined (answer 0). In the game every call is answered whole; a part
+or a decline comes only before an element where the routine itself faults.
 
 - The kernel reads guest memory in place, through the guest window, and hands its stores back as lists of runs. A list
   is checked whole before any of it is stored (inside the window, outside the game's loaded image); a list that fails
