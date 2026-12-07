@@ -727,7 +727,7 @@ mod tests {
                    let b = \"}\";\n    c.mode = 1;\n}\n";
         assert_eq!(fn_code(src, "pub fn g("), "pubfng(a:u8){letb=\"\";c.mode=1;}");
         // (an assignment counted; a comparison, another value's field, a longer path, not)
-        assert_eq!(assignments("c.mode=m;ifc.mode==g{}probe_c.mode=d;x.c.mode=e;", "c.mode"), 1);
+        assert_eq!(assignments("c.mode=m;letg=c.mode==h;ifc.mode==g{}probe_c.mode=d;x.c.mode=e;", "c.mode"), 1);
     }
 
     /// In `code`, the index just past the `}` that closes the `{` at `open`, braces in strings skipped.
@@ -852,6 +852,12 @@ mod tests {
             ("#define A64_MODULE_ABI 3\n// note\r#undef A64_MODULE_ABI\r#define A64_MODULE_ABI 2\n", None),
             ("// note\r#define A64_MODULE_ABI 2\r", Some(2)),
             ("#define \\\n\rA64_MODULE_ABI 2\n\r", Some(2)),
+            ("#define \\\r\nA64_MODULE_ABI 2\r\n", Some(2)),
+            ("// a \\\r\n\r#define A64_MODULE_ABI 2\n", Some(2)),
+            (
+                "#define A64_MODULE_ABI 3\n// a \\\r\n\r#undef A64_MODULE_ABI\n// b \\\r\n\r#define A64_MODULE_ABI 2\n",
+                None,
+            ),
             (
                 "/* ls_game_module(A64_MODULE_ABI) */\n#define A64_MODULE_ABI 3   /* (A64_MODULE_ABI, the table's) */\n",
                 Some(3),

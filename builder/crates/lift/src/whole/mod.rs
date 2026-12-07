@@ -307,12 +307,23 @@ fn pp_space(c: char) -> bool {
 }
 
 /// A C header as the preprocessor's first phases leave it (Clang's, which compiles it): a UTF-8 byte order mark at its
-/// start dropped; each line end Clang takes (LF, CR, CRLF, LFCR) one LF; line splices (a backslash, any spaces or tabs after it, then the line's end, LF or CRLF) joined in one
+/// start dropped; each line end one LF, read left to right as Clang reads the one after a splice's backslash (a CR and an
+/// LF together, either first, one line end; any other CR or LF one alone); line splices (a backslash, any spaces or tabs after it, then the line's end, LF or CRLF) joined in one
 /// pass (a backslash a splice leaves before a line's end is not spliced again); each comment (`/* */`, over as many lines
 /// as it spans, and `//`) a space; string and character literals as written.
 fn c_code(text: &str) -> String {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let text = text.replace("\r\n", "\n").replace("\n\r", "\n").replace('\r', "\n");
+    let mut ends = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\r' || c == '\n' {
+            chars.next_if(|&d| (d == '\r' || d == '\n') && d != c); // (a pair's second half: the same line end)
+            ends.push('\n');
+        } else {
+            ends.push(c);
+        }
+    }
+    let text = ends;
     let mut spliced = String::with_capacity(text.len());
     let mut rest = text.as_str();
     while let Some(at) = rest.find('\\') {
