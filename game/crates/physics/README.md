@@ -82,7 +82,7 @@ from the preceding hook-cost round.
 | vertexBox | 158.09 | 157.97 | 71.12 | wired |
 | worldBox | 76.29 | 78.53 | 53.69 | wired until main's #2235; slower since through the production hook (below), left unwired |
 | support | 39.25 | 39.01 | 77.04 | slower (77.04 against 39.25), left unwired; the kernel alone too since #2235 (below) |
-| epaSetup | | | | wired; its production-hook timing is still to be taken |
+| epaSetup | | | | wired after #2235; timed through the production hook since (below) |
 
 Since `main`'s #2235 (`LONGSHOT_FP_NATIVE`: the lifted float code without its per-operation NaN checks, two to five
 times faster), the baseline bench (main's own object of each routine against the branch's kernel alone, 2,000 kit
@@ -103,6 +103,10 @@ counted. It is left unwired: its kernel, its hook (with its guard) and the tests
 | Piece | Hook (on) | `main` @ `fe0f4577d` | Verdict |
 |---|---:|---:|---|
 | worldBox | 51.30 | 43.00 | slower (51.30 against 43.00 ns a call, the production hook against `main` @ `fe0f4577d`'s lift), left unwired |
+
+The EPA plane set-up, before the direct-call port, was timed through the production hook on a quiet PC against main's lift:
+faster (295.46 against 317.38 ns a call). In check mode in the child Market (2026-12-07) it compared 885,543 calls:
+0 mismatches, none declined.
 
 The wired pieces have native rows in `game/sites/sites.toml` (and their lines in `builder/crates/sites/tests/
 site_owners.txt`). An unwired piece has neither, so its lifted routine is lifted as without this.

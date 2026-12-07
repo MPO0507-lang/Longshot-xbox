@@ -210,20 +210,21 @@ either wording).
    around the state makes a store the hook drops or adds show as a difference. A kernel with one tolerance bit wrong
    and a hook that drops the horizon entry's link each show mismatches (349 to 402 and 1,095 to 1,149 a setting of
    2,000).
-3. **In the game** (2026-12-06, before the EPA plane set-up was added: its check-mode run is still to come): a build of
-   all nine native areas merged (`native/all`), every native switch at `check`, a few minutes each in the child Market
-   and the child Kakariko: **0 mismatches** in both runs. In the Market the vertex box answered 1,820,327 calls, the
-   world box 868,075, the EPA box 49,344 and the relative placement 583,126, all of their calls; Kakariko the same
-   pattern. The contact set-up, still installed in that build, answered none of its calls, and its site was removed (see
+3. **In the game** (2026-12-06, before the EPA plane set-up was added): a build of all nine native areas merged
+   (`native/all`), every native switch at `check`, a few minutes each in the child Market and the child Kakariko:
+   **0 mismatches** in both runs. In the Market the vertex box answered 1,820,327 calls, the world box 868,075, the EPA
+   box 49,344 and the relative placement 583,126, all of their calls; Kakariko the same pattern. The contact set-up,
+   still installed in that build, answered none of its calls, and its site was removed (see
    [Contact in play](../../../../game/crates/physics/README.md#contact-in-play)); the body box was off. The relative
    placement was unwired after `main`'s #2235 (slower as a bare kernel, above), and the world box too (slower
-   through the production hook, above).
+   through the production hook, above). The EPA plane set-up in check mode in the child Market (2026-12-07): 885,543
+   calls compared, **0 mismatches**, none declined.
 4. **CPU in the game** (before the EPA plane set-up was added): the merged build with `HOS_AB` flipping
    `HOS_NATIVE_PHYSICS` within one run, the frame rate capped at 60, the game process's CPU time split by A/B side, the
    child Market: **−0.17 %** with the switch on (mean of three runs, before `main`'s #2235), within what this method
    resolves (an A/A run varies by about ±1 %). Offline, through the production hook, each of the pieces wired before it
-   takes less time a call than main's lift
-   ([hook costs](../../../../game/crates/physics/README.md#hook-costs)).
+   takes less time a call than main's lift ([hook costs](../../../../game/crates/physics/README.md#hook-costs)); the
+   EPA plane set-up, timed on a quiet PC, is faster (295.46 against 317.38 ns a call).
 
 The checks are not in this repository: they need a dump of the game.
 
