@@ -1,0 +1,633 @@
+//! The catalog made from the player's RomFS, file by file (the game's own readers: BYML, SARC, MSBT), through
+//! [`Files`].
+//!
+//! - **Which flags there are:** `GameData/GameDataList.Product.<n>.byml.zs` (the last by name): [`Raw::from_list`].
+//! - **Their names:** every file under `Event/EventFlow` and `Logic` (about 2,700), their strings hashed and matched
+//!   ([`Raw::name_from`]). About a quarter of the Bools and nearly half of the Enums get one.
+//! - **The areas' title cards** (`IsVisitLocation.<area>`): the rows of `RSDB/Location`.
+//! - **The chapters that wait for another:** the rows of `RSDB/Challenge` (`DependFlagName`).
+//! - **Chests and collectibles:** every map (`Banc/<folder>/*.bcett.byml.zs`): its `Obj_TBox...` actors, each with
+//!   what it gives (`Drop__OverwriteDropActor`, else `Drop__DropActor`) and its "opened" switch,
+//!   `IsTreasureBoxOpen.<placement id in decimal>` (the chest's AI names it so at run time; the one model with none is
+//!   the placement's Bool64); its Gold Skulltulas and pieces of heart, each its placement's Bool64.
+//! - **The words:** the text archive of the player's language (`Mals/`): each chapter's quest log
+//!   (`ChallengeMsg/Info_<chapter>.msbt`: `Name`, each step's label and `<step>_NextAction`), the items' names
+//!   (`ActorMsg/PouchContent.msbt`, ...: `<actor>_Name`) and the areas' (`LocationMsg/Location.msbt`, by folder).
+
+use std::collections::{BTreeMap, HashMap};
+
+use content::byml::{Document, Node};
+
+use crate::catalog::{Area, Catalog, Chapter, Chest, Collectible, Depend, Flag, Group, GroupStep, Kind, Placed, Step, Stones, VERSION};
+use crate::groups::{self, GROUPS};
+use crate::raw::Raw;
+
+/// The player's RomFS as the extract reads it.
+pub trait Files: Sync {
+    /// A folder's entries: each its name and whether it is a folder. Empty when there is no such folder.
+    fn list(&self, dir: &str) -> Vec<(String, bool)>;
+
+    /// A file's bytes, decoded when it is a `.zs` (with the game's dictionaries), `None` when it cannot be read.
+    fn read(&self, rel: &str) -> Option<Vec<u8>>;
+
+    /// Each of `rels` read and given to `each` with its index, in their order (a file not read is skipped). The game reads
+    /// several at once; the default reads one after another.
+    fn read_each(&self, rels: &[String], each: &mut dyn FnMut(usize, &[u8])) {
+        for (i, r) in rels.iter().enumerate() {
+            if let Some(b) = self.read(r) {
+                each(i, &b);
+            }
+        }
+    }
+}
+
+/// The places the item names are in, in the archive.
+const NAME_FILES: [&str; 3] = ["ActorMsg/PouchContent.msbt", "ActorMsg/Enemy.msbt", "ActorMsg/Npc.msbt"];
+/// The place names' file.
+const LOCATION_FILE: &str = "LocationMsg/Location.msbt";
+
+/// The files of `dir` and its folders (4 deep), as paths, sorted.
+fn walk(files: &dyn Files, dir: &str, depth: u32, out: &mut Vec<String>) {
+    for (name, is_dir) in files.list(dir) {
+        let path = format!("{dir}/{name}");
+        if is_dir {
+            if depth < 4 {
+                walk(files, &path, depth + 1, out);
+            }
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+/// The last file of `dir` (by name) whose name begins `stem` and ends `tail`: the highest version of a table.
+fn last_of(files: &dyn Files, dir: &str, stem: &str, tail: &str) -> Option<String> {
+    files
+        .list(dir)
+        .into_iter()
+        .filter(|(n, d)| !d && n.starts_with(stem) && n.ends_with(tail))
+        .map(|(n, _)| n)
+        .max()
+        .map(|n| format!("{dir}/{n}"))
+}
+
+/// A text archive's messages by file and label, plain (their tags left out).
+#[derive(Default)]
+struct Texts(HashMap<String, HashMap<String, String>>);
+
+impl Texts {
+    fn read(bytes: &[u8]) -> Texts {
+        let mut out = HashMap::new();
+        let Ok(members) = content::sarc::members(bytes) else { return Texts(out) };
+        for m in members {
+            let Some(name) = m.name_str().filter(|n| n.ends_with(".msbt")) else { continue };
+            let Ok(msbt) = content::text::Msbt::read(m.data) else { continue };
+            let labels = msbt
+                .entries
+                .iter()
+                .filter_map(|e| {
+                    let label = String::from_utf8_lossy(e.label.as_ref()?).into_owned();
+                    let text = content::read::plain(&e.text, msbt.encoding).replace('\n', " ");
+                    Some((label, text.trim().to_owned()))
+                })
+                .collect();
+            out.insert(name.to_owned(), labels);
+        }
+        Texts(out)
+    }
+
+    fn get(&self, file: &str, label: &str) -> Option<&str> {
+        self.0.get(file)?.get(label).map(String::as_str).filter(|t| !t.is_empty())
+    }
+
+    /// An item's name: `<actor>_Name` in the name files, or under its other spellings (`Weapon_X` as `Item_X`).
+    fn item(&self, actor: &str) -> Option<String> {
+        let mut spellings = vec![actor.to_owned()];
+        for p in ["Weapon_", "Armor_Adult_", "Armor_Child_"] {
+            if let Some(rest) = actor.strip_prefix(p) {
+                spellings.push(format!("Item_{rest}"));
+            }
+        }
+        spellings.iter().find_map(|s| NAME_FILES.iter().find_map(|f| self.get(f, &format!("{s}_Name")))).map(str::to_owned)
+    }
+}
+
+/// A placed actor of a map.
+struct Actor {
+    gyaml: String,
+    id: u64,
+    drop: Option<String>,
+}
+
+/// A map file's actors (its `Actors` list): each one's actor name, placement id and drop.
+fn actors(bytes: &[u8]) -> Vec<Actor> {
+    let Ok(doc) = Document::read(bytes) else { return Vec::new() };
+    let Some(list) = doc.root.as_ref().and_then(|r| r.get("Actors")).and_then(Node::as_array) else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|a| {
+            let gyaml = a.get("Gyaml")?.text()?.to_owned();
+            let id = match a.get("Hash")? {
+                Node::UInt64(v) => *v,
+                Node::Int64(v) => *v as u64,
+                _ => return None,
+            };
+            let dynamic = a.get("Dynamic");
+            let drop = dynamic
+                .and_then(|d| d.get("Drop__OverwriteDropActor").or_else(|| d.get("Drop__DropActor")))
+                .and_then(Node::text)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned);
+            Some(Actor { gyaml, id, drop })
+        })
+        .collect()
+}
+
+/// What the extract keeps while it reads: the raw flags, and the catalog's flags made of those the pages need.
+struct Made {
+    raw: Raw,
+    flags: Vec<Flag>,
+    of_raw: HashMap<usize, usize>,
+    chapters: Vec<Chapter>,
+    chapter_of: HashMap<usize, usize>,
+}
+
+impl Made {
+    /// Raw flag `i` in the catalog: its index there.
+    fn refer(&mut self, i: usize) -> usize {
+        if let Some(&f) = self.of_raw.get(&i) {
+            return f;
+        }
+        let r = &self.raw.flags[i];
+        let f = self.flags.len();
+        self.flags.push(Flag { key: r.key, kind: r.kind, name: r.name.clone().unwrap_or_default(), chapter: None });
+        self.of_raw.insert(i, f);
+        f
+    }
+
+    /// The chapter of the Enum named `name`, made once: `None` when this game has no such Enum.
+    fn chapter(&mut self, name: &str) -> Option<usize> {
+        let i = self.raw.find_name(Kind::Enum, name)?;
+        if let Some(&c) = self.chapter_of.get(&i) {
+            return Some(c);
+        }
+        if self.raw.flags[i].values.is_empty() {
+            return None;
+        }
+        self.raw.set_name(i, name);
+        let flag = self.refer(i);
+        let steps = self.raw.flags[i]
+            .values
+            .iter()
+            .map(|v| Step { name: v.clone(), hash: crate::hash(v.as_bytes()), done: String::new(), next: String::new() })
+            .collect();
+        let c = self.chapters.len();
+        self.chapters.push(Chapter { flag, title: String::new(), steps });
+        self.flags[flag].chapter = Some(c);
+        self.chapter_of.insert(i, c);
+        Some(c)
+    }
+}
+
+/// The catalog from the player's RomFS: `archive` is the text archive of the player's language (`Mals/...sarc.zs`, none:
+/// no words), `inventory` the Inventory editor's items (`game_core::travel::INVENTORY_ITEMS`). With it, the lines to log
+/// (what was found, what was not). `Err` when the game's list of flags cannot be read.
+pub fn extract(files: &dyn Files, archive: Option<&str>, inventory: &[&str]) -> Result<(Catalog, Vec<String>), String> {
+    let mut notes = Vec::new();
+    let list = last_of(files, "GameData", "GameDataList.Product.", ".byml.zs").ok_or("no GameData/GameDataList")?;
+    let raw = files.read(&list).and_then(|b| Raw::from_list(&b)).ok_or_else(|| format!("{list} was not read"))?;
+    let mut m = Made { raw, flags: Vec::new(), of_raw: HashMap::new(), chapters: Vec::new(), chapter_of: HashMap::new() };
+
+    // the names, from the event flows' and logic's strings
+    let mut named = Vec::new();
+    walk(files, "Event/EventFlow", 0, &mut named);
+    walk(files, "Logic", 0, &mut named);
+    named.sort();
+    files.read_each(&named, &mut |_, b| {
+        m.raw.name_from(b);
+    });
+    notes.push(format!(
+        "{} flags of a slot's save, {} named from {} files",
+        m.raw.flags.len(),
+        m.raw.named,
+        named.len()
+    ));
+
+    // the areas' title cards seen: IsVisitLocation.<location> for each row of RSDB/Location
+    let mut visits = 0;
+    if let Some(rows) = last_of(files, "RSDB", "Location.", ".rstbl.byml.zs").and_then(|p| files.read(&p)) {
+        const ROW: &[u8] = b"Work/Location/";
+        let mut i = 0;
+        while let Some(at) = rows[i..].windows(ROW.len()).position(|w| w == ROW) {
+            let start = i + at + ROW.len();
+            let end = rows[start..].iter().take(61).position(|&c| c == b'.').map(|n| start + n);
+            if let Some(end) = end.filter(|&e| e > start)
+                && let Ok(loc) = std::str::from_utf8(&rows[start..end])
+            {
+                let name = format!("IsVisitLocation.{loc}");
+                if let Some(f) = m.raw.find_name(Kind::Bool, &name) {
+                    visits += usize::from(m.raw.set_name(f, &name));
+                }
+            }
+            i = start;
+        }
+    }
+    notes.push(format!("{visits} areas' title cards (IsVisitLocation)"));
+
+    // the groups' chapters: the step each ends at, the step an earlier group of the same chapter ends at
+    let mut groups: Vec<Group> = Vec::new();
+    for def in GROUPS {
+        let mut steps: Vec<GroupStep> = Vec::new();
+        for s in def.steps {
+            let Some(c) = m.chapter(s.chapter) else {
+                notes.push(format!("{}'s chapter {} is not in this game's data", def.label, s.chapter));
+                continue;
+            };
+            let len = m.chapters[c].steps.len();
+            let to = s.to.and_then(|t| m.chapters[c].steps.iter().position(|v| v.name == t)).unwrap_or(len - 1);
+            let from = groups
+                .iter()
+                .flat_map(|g| &g.steps)
+                .filter(|p| p.chapter == c && p.to < to)
+                .map(|p| p.to)
+                .max()
+                .unwrap_or(0);
+            steps.push(GroupStep { chapter: c, to, from });
+        }
+        groups.push(Group {
+            key: def.key.to_owned(),
+            label: def.label.to_owned(),
+            side: def.side,
+            steps,
+            flags: Vec::new(),
+            chests: Vec::new(),
+            opens: Vec::new(),
+            rewards: def.rewards.iter().map(|r| (*r).to_owned()).collect(),
+            shown: Vec::new(),
+        });
+    }
+
+    // the Three Spiritual Stones' steps
+    let stones = (|| {
+        let door = m.chapter("Step_DoorOfTime")?;
+        let fire = m.chapter("Step_Get_StoneOfFire")?;
+        let water = m.chapter("Step_Get_StoneOfWater")?;
+        let at = |n: &str| m.chapters[door].steps.iter().position(|s| s.name == n);
+        Some(Stones {
+            door,
+            fire,
+            water,
+            step02: at("Step02")?,
+            step21: at("Step2_1"),
+            srep211: at("Srep2_1_1"),
+            step22: at("Step2_2"),
+            step03: at("Step03")?,
+        })
+    })();
+
+    // the chapters that wait for another (RSDB/Challenge: each row's __RowId Work/Challenge/<chapter>.<...> and its
+    // DependFlagName <chapter>_IsCompleted_Exp)
+    let mut depends = Vec::new();
+    if let Some(bytes) = last_of(files, "RSDB", "Challenge.", ".rstbl.byml.zs").and_then(|p| files.read(&p))
+        && let Ok(doc) = Document::read(&bytes)
+        && let Some(rows) = doc.root.as_ref().and_then(Node::as_array)
+    {
+        for row in rows {
+            let id = row.get("__RowId").and_then(Node::text).and_then(|t| t.strip_prefix("Work/Challenge/"));
+            let dep = row.get("DependFlagName").and_then(Node::text).and_then(|t| t.strip_suffix("_IsCompleted_Exp"));
+            let (Some(id), Some(dep)) = (id, dep) else { continue };
+            let Some((name, _)) = id.split_once('.') else { continue };
+            let (Some(c), Some(on)) = (m.chapter(&format!("Step_{name}")), m.chapter(&format!("Step_{dep}"))) else {
+                continue;
+            };
+            if let Some(ready) = m.chapters[c].steps.iter().position(|s| s.name == "Ready").filter(|&r| r > 0) {
+                depends.push(Depend { chapter: c, on, ready });
+            }
+        }
+    }
+    notes.push(format!("{} chapters wait for another (RSDB/Challenge)", depends.len()));
+
+    // each group's kept switches, by name
+    let mut owned = vec![false; m.raw.flags.len()];
+    for i in 0..m.raw.flags.len() {
+        let r = &m.raw.flags[i];
+        if r.kind != Kind::Bool || !r.kept() {
+            continue;
+        }
+        let Some(g) = r.name.as_deref().and_then(groups::group_of) else { continue };
+        let f = m.refer(i);
+        groups[g].flags.push(f);
+        owned[i] = true;
+    }
+    for &i in m.chapter_of.keys() {
+        owned[i] = true;
+    }
+
+    // every map's chests and collectibles: a chest is its folder's group's, or the overworld's
+    let mut maps = Vec::new();
+    for (folder, is_dir) in files.list("Banc") {
+        if !is_dir {
+            continue;
+        }
+        for (name, d) in files.list(&format!("Banc/{folder}")) {
+            if !d && name.ends_with(".bcett.byml.zs") {
+                maps.push((folder.clone(), name));
+            }
+        }
+    }
+    maps.sort();
+    let rels: Vec<String> = maps.iter().map(|(f, n)| format!("Banc/{f}/{n}")).collect();
+    let mut chests: Vec<Chest> = Vec::new();
+    let mut areas: BTreeMap<String, Area> = BTreeMap::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut found: Vec<(usize, Vec<Actor>)> = Vec::new();
+    files.read_each(&rels, &mut |i, b| found.push((i, actors(b))));
+    for (i, list) in found {
+        let (folder, file) = &maps[i];
+        let map = file.split('.').next().unwrap_or(file);
+        let map = map.strip_suffix("_Dynamic").or_else(|| map.strip_suffix("_Static")).unwrap_or(map);
+        let area = areas.entry(folder.clone()).or_insert_with(|| Area {
+            folder: folder.clone(),
+            name: String::new(),
+            chests: Vec::new(),
+            placed: Vec::new(),
+        });
+        for a in list {
+            // (an actor in two maps' files, its Dynamic and Static or a child's and an adult's: once)
+            if !seen.insert(a.id) {
+                continue;
+            }
+            if a.gyaml.starts_with("Obj_TBox") {
+                let name = format!("IsTreasureBoxOpen.{}", a.id);
+                let raw_flag = match m.raw.find_name(Kind::Bool, &name) {
+                    Some(f) => {
+                        m.raw.set_name(f, &name);
+                        Some(f)
+                    }
+                    None => m.raw.find(Kind::Bool64, a.id),
+                };
+                let Some(rf) = raw_flag else { continue };
+                let flag = m.refer(rf);
+                owned[rf] = true;
+                let key = a.drop.as_deref().and_then(|d| groups::chest_key(d, inventory));
+                let matters = !a.drop.as_deref().is_some_and(groups::collectible)
+                    && (key.as_deref().is_some_and(|k| !groups::COUNTED.contains(&k))
+                        || a.drop.as_deref().is_some_and(|d| d.starts_with("Item_Dungeon_")));
+                let c = chests.len();
+                chests.push(Chest { flag, item: a.drop.unwrap_or_default(), area: folder.clone(), key, matters });
+                area.chests.push(c);
+                if let Some(g) = groups::group_of_area(folder) {
+                    groups[g].chests.push(c);
+                }
+                continue;
+            }
+            let kind = if groups::SKULLTULA_ACTORS.contains(&a.gyaml.as_str()) {
+                Collectible::Skulltula
+            } else if a.gyaml.starts_with(groups::HEART_PREFIX) || groups::HEART_ACTORS.contains(&a.gyaml.as_str()) {
+                Collectible::Heart
+            } else {
+                continue;
+            };
+            let Some(rf) = m.raw.find(Kind::Bool64, a.id) else { continue };
+            let flag = m.refer(rf);
+            owned[rf] = true;
+            area.placed.push(Placed { flag, kind, map: map.to_owned() });
+        }
+    }
+    // an overworld chest that gives a group's reward opens with it (the first group that names it)
+    for (c, chest) in chests.iter().enumerate() {
+        if groups::group_of_area(&chest.area).is_some() {
+            continue;
+        }
+        let Some(key) = &chest.key else { continue };
+        if let Some(g) = groups.iter().position(|g| g.rewards.contains(key)) {
+            groups[g].opens.push(c);
+        }
+    }
+
+    // the rest of each group's named flags: listed with it, left as they are by its switch
+    let mut shown = 0;
+    for i in 0..m.raw.flags.len() {
+        let r = &m.raw.flags[i];
+        if owned[i] || r.kind == Kind::Bool64 {
+            continue;
+        }
+        let Some(name) = r.name.as_deref() else { continue };
+        if name.starts_with("HaveTalked") || name.starts_with("IsVisitLocation.") {
+            continue;
+        }
+        let Some(g) = groups::shown_group(name) else { continue };
+        let f = m.refer(i);
+        groups[g].shown.push(f);
+        shown += 1;
+    }
+    notes.push(format!("{shown} flags shown with their groups, left as they are (rooms, fights, records)"));
+
+    // the words, in the player's language
+    let texts = archive.and_then(|a| files.read(a)).map(|b| Texts::read(&b)).unwrap_or_default();
+    let mut worded = 0;
+    for ch in &mut m.chapters {
+        let name = m.flags[ch.flag].name.trim_start_matches("Step_").to_owned();
+        let file = format!("ChallengeMsg/Info_{name}.msbt");
+        if !texts.0.contains_key(&file) {
+            continue;
+        }
+        worded += 1;
+        ch.title = texts.get(&file, "Name").unwrap_or_default().to_owned();
+        for s in &mut ch.steps {
+            s.done = texts.get(&file, &s.name).unwrap_or_default().to_owned();
+            s.next = texts.get(&file, &format!("{}_NextAction", s.name)).unwrap_or_default().to_owned();
+        }
+    }
+    notes.push(format!("the quest log's words for {worded} chapters ({})", archive.unwrap_or("no text archive")));
+    let mut items = BTreeMap::new();
+    let wanted = groups.iter().flat_map(|g| g.rewards.iter().cloned()).chain(chests.iter().map(|c| c.item.clone()));
+    for item in wanted {
+        if item.is_empty() || items.contains_key(&item) {
+            continue;
+        }
+        if let Some(n) = texts.item(&item) {
+            items.insert(item, n);
+        }
+    }
+    for a in areas.values_mut() {
+        a.name = texts.get(LOCATION_FILE, &a.folder).unwrap_or(&a.folder).to_owned();
+    }
+    // the areas with something to collect: the groups' first, in the story's order, then the rest by folder
+    let mut ordered: Vec<Area> = Vec::new();
+    for def in GROUPS {
+        for &f in def.areas {
+            if let Some(a) = areas.remove(f) {
+                ordered.push(a);
+            }
+        }
+    }
+    ordered.extend(areas.into_values());
+    ordered.retain(|a| !a.chests.is_empty() || !a.placed.is_empty());
+
+    let (sk, hp) = ordered.iter().flat_map(|a| &a.placed).fold((0, 0), |(s, h), p| match p.kind {
+        Collectible::Skulltula => (s + 1, h),
+        Collectible::Heart => (s, h + 1),
+    });
+    notes.push(format!(
+        "{} groups; {} chests in {} areas, {} of them matter to the story; {sk} Gold Skulltulas, {hp} pieces of heart placed",
+        groups.len(),
+        chests.len(),
+        ordered.len(),
+        chests.iter().filter(|c| c.matters).count(),
+    ));
+    let mut flags = m.flags;
+    // (the names found after a flag was taken into the catalog: a chest's, a chapter's)
+    for (&i, &f) in &m.of_raw {
+        if let Some(n) = &m.raw.flags[i].name {
+            flags[f].name.clone_from(n);
+        }
+    }
+    Ok((
+        Catalog {
+            version: VERSION,
+            language: archive.unwrap_or_default().to_owned(),
+            flags,
+            chapters: m.chapters,
+            groups,
+            chests,
+            areas: ordered,
+            depends,
+            stones,
+            items,
+        },
+        notes,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::raw::tests::{h, list};
+    use content::byml::Dict;
+
+    /// A RomFS in memory, its files already decoded.
+    #[derive(Default)]
+    struct Mem(BTreeMap<String, Vec<u8>>);
+
+    impl Files for Mem {
+        fn list(&self, dir: &str) -> Vec<(String, bool)> {
+            let prefix = format!("{dir}/");
+            let mut out: Vec<(String, bool)> = Vec::new();
+            for p in self.0.keys() {
+                let Some(rest) = p.strip_prefix(&prefix) else { continue };
+                let entry = match rest.split_once('/') {
+                    Some((d, _)) => (d.to_owned(), true),
+                    None => (rest.to_owned(), false),
+                };
+                if !out.contains(&entry) {
+                    out.push(entry);
+                }
+            }
+            out
+        }
+        fn read(&self, rel: &str) -> Option<Vec<u8>> {
+            self.0.get(rel).cloned()
+        }
+    }
+
+    fn map(actors: &[(&str, u64, Option<&str>)]) -> Vec<u8> {
+        let list = actors
+            .iter()
+            .map(|&(g, id, drop)| {
+                let mut d = Dict::new();
+                d.insert("Gyaml", Node::string(g));
+                d.insert("Hash", Node::UInt64(id));
+                if let Some(drop) = drop {
+                    let mut dy = Dict::new();
+                    dy.insert("Drop__DropActor", Node::string(drop));
+                    d.insert("Dynamic", Node::Dict(dy));
+                }
+                Node::Dict(d)
+            })
+            .collect();
+        let mut root = Dict::new();
+        root.insert("Actors", Node::Array(list));
+        Document { big_endian: false, version: 7, root: Some(Node::Dict(root)) }.write().unwrap()
+    }
+
+    fn romfs() -> Mem {
+        let steps: &[&str] = &["NotReady", "Ready", "Step01", "Complete"];
+        let mut fs = Mem::default();
+        fs.0.insert(
+            "GameData/GameDataList.Product.100.byml.zs".into(),
+            list(&[
+                (Kind::Enum, h("Step_SageOfForest"), 0, 0, steps),
+                (Kind::Enum, h("Step_SageOfFire"), 0, 0, steps),
+                (Kind::Bool, h("ForestTemple_OpenDoor"), 0, 0, &[]),
+                (Kind::Bool, h("ForestTemple_IsInBattle"), 0, 1, &[]),
+                (Kind::Bool, h("IsTreasureBoxOpen.77"), 0, 0, &[]),
+                (Kind::Bool, h("IsTreasureBoxOpen.78"), 0, 0, &[]),
+                (Kind::Bool, h("IsVisitLocation.ForestTemple"), 0, 0, &[]),
+                (Kind::Bool64, 0x99, 0, 0, &[]),
+                (Kind::Bool64, 0x9a, 0, 0, &[]),
+            ]),
+        );
+        fs.0.insert(
+            "Event/EventFlow/Dm.bfevfl".into(),
+            b"ForestTemple_OpenDoor SageOfForest_IsAfter_Step01 ForestTemple_IsInBattle".to_vec(),
+        );
+        fs.0.insert("Logic/A/B.ainb".into(), b"..SageOfFire_IsCompleted_Exp..".to_vec());
+        fs.0.insert(
+            "RSDB/Location.Product.100.rstbl.byml.zs".into(),
+            b"..Work/Location/ForestTemple.game__location__Location.gyml..".to_vec(),
+        );
+        let mut row = Dict::new();
+        row.insert("__RowId", Node::string("Work/Challenge/SageOfFire.game__challenge__Challenge.gyml"));
+        row.insert("DependFlagName", Node::string("SageOfForest_IsCompleted_Exp"));
+        fs.0.insert(
+            "RSDB/Challenge.Product.100.rstbl.byml.zs".into(),
+            Document { big_endian: false, version: 7, root: Some(Node::Array(vec![Node::Dict(row)])) }.write().unwrap(),
+        );
+        fs.0.insert(
+            "Banc/ForestTemple/ForestTemple_Dynamic.bcett.byml.zs".into(),
+            map(&[
+                ("Obj_TBox_A_01", 77, Some("Item_Range_Bow")),
+                ("Obj_TBox_A_01", 78, Some("Item_Rupee_Red")),
+                ("Enemy_Skulltula_Gold", 0x99, None),
+            ]),
+        );
+        fs.0.insert(
+            "Banc/KokiriForest/KokiriForest_Child_Dynamic.bcett.byml.zs".into(),
+            map(&[("Obj_Heart_Piece", 0x9a, None), ("Enemy_Skulltula_Gold", 0x9b, None)]),
+        );
+        fs
+    }
+
+    #[test]
+    fn the_catalog_names_groups_chests_and_collectibles() {
+        let fs = romfs();
+        let (cat, notes) = extract(&fs, None, &["Weapon_Range_Bow"]).unwrap();
+        assert!(notes.iter().any(|n| n.contains("1 areas' title cards")), "{notes:?}");
+        let forest = cat.groups.iter().find(|g| g.key == "forest_temple").unwrap();
+        let names = |fs: &[usize]| fs.iter().map(|&f| cat.flags[f].name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&forest.flags), ["ForestTemple_OpenDoor", "IsVisitLocation.ForestTemple"]);
+        assert_eq!(names(&forest.shown), ["ForestTemple_IsInBattle"], "a fight's: shown, not set");
+        assert_eq!(forest.chests.len(), 2);
+        let bow = &cat.chests[forest.chests[0]];
+        assert_eq!((bow.key.as_deref(), bow.matters), (Some("Weapon_Range_Bow"), true));
+        assert_eq!(cat.flags[bow.flag].name, "IsTreasureBoxOpen.77");
+        assert!(!cat.chests[forest.chests[1]].matters, "rupees do not matter to the story");
+        let ch = &cat.chapters[forest.steps[0].chapter];
+        assert_eq!((cat.flags[ch.flag].name.as_str(), forest.steps[0].to), ("Step_SageOfForest", 3));
+        assert_eq!(cat.depends.len(), 1, "the fire waits for the forest");
+        assert_eq!(cat.areas.iter().map(|a| a.folder.as_str()).collect::<Vec<_>>(), ["ForestTemple", "KokiriForest"]);
+        let kokiri = &cat.areas[1];
+        assert_eq!(kokiri.placed.len(), 1, "a skulltula with no flag in the list is left");
+        assert_eq!((kokiri.placed[0].kind, kokiri.placed[0].map.as_str()), (Collectible::Heart, "KokiriForest_Child"));
+        assert_eq!(cat.areas[0].placed[0].kind, Collectible::Skulltula);
+        let back = Catalog::from_json(&cat.to_json()).unwrap();
+        assert_eq!(back, cat, "the cache gives the same catalog back");
+    }
+
+    #[test]
+    fn no_list_no_catalog() {
+        assert!(extract(&Mem::default(), None, &[]).is_err());
+    }
+}

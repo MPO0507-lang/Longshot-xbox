@@ -41,6 +41,7 @@ members = [
     "game/crates/game-sites",
     "game/crates/schema",
     "game/crates/content",
+    "game/crates/progress",
     "game/crates/api",
     "game/crates/script",
     "game/crates/mod-format",
@@ -122,6 +123,7 @@ occ-raster = { path = "game/crates/occ-raster" }
 game-sites = { path = "game/crates/game-sites" }
 schema = { path = "game/crates/schema" }
 content = { path = "game/crates/content" }
+progress = { path = "game/crates/progress" }
 api = { path = "game/crates/api" }
 script = { path = "game/crates/script" }
 longshot-game = { path = "game/crates/longshot-game" }

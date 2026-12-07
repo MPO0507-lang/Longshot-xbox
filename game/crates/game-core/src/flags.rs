@@ -481,6 +481,23 @@ impl GameData {
         None
     }
 
+    /// Writes a Bool64bitKey flag's value in place, its entry found as [`bool64`](Self::bool64) finds it: the game has
+    /// no setter of its own for this kind (its queue's drain has no part for it, so its own writes are in place too).
+    /// `Err(NoFlag)` when the game's data has no entry of `id` (the game adds one the first time the placement loads or
+    /// is done): nothing is written then. (The error names the id's low 32 bits.)
+    pub fn set_bool64(self, id: u64, value: bool, cursor: &mut Bool64Cursor) -> Result<(), FlagError> {
+        let none = FlagError::NoFlag(id as u32);
+        self.bool64(id, cursor).ok_or(none)?;
+        let i = cursor.0.ok_or(none)?;
+        let entries = mem::read::<u64>(self.0, layout::BOOL64_AT + 8).ok_or(none)?;
+        let at = u64::from(i) * layout::BOOL64_STRIDE;
+        if mem::write::<u8>(entries, at + layout::BOOL64_VALUE, u8::from(value)) {
+            Ok(())
+        } else {
+            Err(FlagError::NotWritten(id as u32))
+        }
+    }
+
     /// A container's header, read whole and checked (its table and entries mapped, its size at most 1 << 22, its
     /// count at most its size): what the changes scan works from. A scan reads it again after a pass, to know the
     /// pass saw one table.
@@ -663,6 +680,25 @@ mod tests {
         fake::write(at + 12, &[0]);
         assert_eq!(g.bool64(0xabcd, &mut cursor), Some(false), "read at the cursor");
         assert_eq!(g.bool64(0x1234, &mut Bool64Cursor::default()), None);
+    }
+
+    #[test]
+    fn a_bool64_is_written_in_its_entry_and_only_there() {
+        fake::reset();
+        fake::map(MGR, 0x1000);
+        fake::map(ENTRIES, 0x2000);
+        fake::write_u32(MGR + layout::BOOL64_AT, 300);
+        fake::write_u64(MGR + layout::BOOL64_AT + 8, ENTRIES);
+        let at = ENTRIES + 270 * 16;
+        fake::write_u64(at, 0xabcd);
+        let g = GameData::at(MGR);
+        let mut cursor = Bool64Cursor::default();
+        assert!(g.set_bool64(0xabcd, true, &mut cursor).is_ok());
+        assert_eq!(g.bool64(0xabcd, &mut Bool64Cursor::default()), Some(true), "its value set");
+        assert_eq!(fake::read(at + 13, 3), vec![0, 0, 0], "nothing after its value written");
+        assert!(g.set_bool64(0xabcd, false, &mut cursor).is_ok());
+        assert_eq!(g.bool64(0xabcd, &mut cursor), Some(false));
+        assert!(matches!(g.set_bool64(0x1234, true, &mut Bool64Cursor::default()), Err(FlagError::NoFlag(0x1234))));
     }
 
     #[test]
