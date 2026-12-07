@@ -1649,7 +1649,8 @@ fn the_epa_setup_declines_with_nothing_written() {
     fake::write_u64(EPASETUP_TABLE_CELL, OUTSIDE);
     decline(&mut c, Reason::Kernel(1), "the second table outside the window");
     drop(_g);
-    // the state's span over the routine's frame (the 96 bytes below the stack pointer, written before the state is read)
+    // the state's span over the routine's frame (the 96 bytes below the stack pointer, written before the state is
+    // read)
     let _g = test_start(Mode::On);
     let mut c = epasetup_call();
     c.x[0] = SP - 0x4000;

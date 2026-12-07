@@ -25,12 +25,12 @@
 //!
 //! What a hook hands back: what a caller can see of the routine, and nothing else: the memory it writes, its return
 //! value (the triangle set-up's shape address in x0; the EPA plane set-up keeps x0, the state's address; the others
-//! return nothing) and the callee-saved registers, which
-//! the hook leaves as they were, as the routine does. Its scratch registers and the flags are dead at its return: no
-//! caller reads one before writing it (docs/dev/reference/native-physics/README.md says how that was found, routine
-//! by routine). The pieces leave nothing below the stack pointer that later code reads: five have no frame;
-//! for the world box, the body box update, the contact set-up and the EPA plane set-up no reader of their frames' bytes
-//! was found.
+//! return nothing) and the callee-saved registers, which the hook leaves as they were, as the routine does. Its
+//! scratch registers and the flags are dead at its return: no caller reads one before writing it
+//! (docs/dev/reference/native-physics/README.md says how that was found, routine by routine). The pieces leave
+//! nothing below the stack pointer that later code reads: five have no frame; the EPA plane set-up's holds only the
+//! registers it saves and restores; for the world box, the body box update and the contact set-up no reader of their
+//! frames' bytes was found.
 //!
 //! Each piece is a hook site (docs/dev/reference/hooks.md): the `physics.*` rows of `game/sites/sites.toml`, the wired
 //! ones native rows. The switch is read once at start ([`start`], from `game_core::engine::install`) into the area's

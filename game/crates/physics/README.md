@@ -1,6 +1,6 @@
 # physics
 
-The convex vertex set's box and the EPA points' box run on host kernels with `HOS_NATIVE_PHYSICS` (on by default),
+The convex vertex set's box, the EPA points' box and the EPA plane set-up run on host kernels with `HOS_NATIVE_PHYSICS` (on by default),
 called by the lift directly: their rows are native ones (`native = "physics"`), so the lift writes each routine as a thin
 wrapper that reads the area's byte and calls the piece's adapter, and runs the routine's own body on any call the adapter
 declines ([native pieces](../../../docs/dev/reference/hooks.md#native-pieces)).
@@ -10,17 +10,17 @@ See [Native physics](../../../docs/dev/reference/native-physics/README.md) for t
 
 - `kernels/`: the kernels, C written from the specs, one file a kit (`physics_vbox.c`, `physics_worldbox.c`,
   `physics_bodybox.c`, `physics_contact.c`, `physics_epabox.c`, `physics_support.c`, `physics_relxf.c`,
-  `physics_triangle.c`), each with its interface header (the call's arguments and results by meaning). `build.rs`
-  compiles the wired kernels with `cc` (clang and the game's CPU level by `native-build`, gnu11, no contraction, no
-  strict aliasing) into `liblongshot_rs.a`. The `fake` feature adds the unwired kernels, hooks and `kernels/layout.c`
-  for the game-free tests. The layout fixture measures the interfaces for `src/ffi.rs`'s test.
+  `physics_triangle.c`, `physics_epasetup.c`), each with its interface header (the call's arguments and results by
+  meaning). `build.rs` compiles the wired kernels with `cc` (clang and the game's CPU level by `native-build`, gnu11,
+  no contraction, no strict aliasing) into `liblongshot_rs.a`. The `fake` feature adds the unwired kernels, hooks and
+  `kernels/layout.c` for the game-free tests. The layout fixture measures the interfaces for `src/ffi.rs`'s test.
 - `kernels/physics_native.c`: the wired pieces' adapters, `native_physics_vertexBox` and `native_physics_epaBox`, which
   the lift's wrappers call: the gate, the box outside the game's image, the initial bound, the kernel (the vertex box's
   at MXCSR's default word), the box's pages marked; C over `native-hook`'s `include/native_hook.h`. Built twice: for
   the game, and over the stand-in host for the tests (`fake_native_...`).
 - `src/lib.rs`: the switch into the area's byte `hos_native_physics` (`start()`, from `game_core::engine::install`;
   bound to `HOS_AB` on the plain path), the wired pieces' check entries (`native_check_physics_vertexBox`,
-  `native_check_physics_epaBox`), the float-mode gate, the guest-memory resolvers the hooks give the kernels (the
+  `native_check_physics_epaBox`, `native_check_physics_epaSetup`), the float-mode gate, the guest-memory resolvers the hooks give the kernels (the
   routine's own frame refused; outputs outside the game's loaded image), and `end()` at the close. `WIRED` keeps the
   wired pieces' hooks behind a site's callback, their adapters' reference in the tests; `UNWIRED` the other hooks, for
   game-free tests.
@@ -30,8 +30,9 @@ See [Native physics](../../../docs/dev/reference/native-physics/README.md) for t
   check entry runs with the routine's own body the lift's wrapper gives it.
 - `src/shadow.rs`: check mode's private copies: a checked call's kernel runs on copies of the memory it is given, so
   the lifted routine runs on memory the kernel never touched. `src/vbox.rs`, `worldbox.rs`, `bodybox.rs`, `contact.rs`, `epabox.rs`, `support.rs`,
-  `relxf.rs` and `triangle.rs` are each piece's own: its arguments, the module's data it is given, the regions it may
-  write.
+  `relxf.rs`, `triangle.rs` and `epasetup.rs` are each piece's own: its arguments, the module's data it is given, the
+  regions it may write. The contact set-up's and the EPA plane set-up's kernels write no guest memory: their hooks
+  make the stores the kernel returns, in the routine's order.
 - `src/stats.rs`: the counts (a call's published whole into its thread's table; a thread's table merged into the
   retired totals when it ends; one coherent snapshot for every line), the `physics` lines and the `physics declines`
   lines, over `native-hook`'s clock, lines and tables.
@@ -81,6 +82,7 @@ from the preceding hook-cost round.
 | vertexBox | 158.09 | 157.97 | 71.12 | wired |
 | worldBox | 76.29 | 78.53 | 53.69 | wired until main's #2235; slower since through the production hook (below), left unwired |
 | support | 39.25 | 39.01 | 77.04 | slower (77.04 against 39.25), left unwired; the kernel alone too since #2235 (below) |
+| epaSetup | | | | wired; its production-hook timing is still to be taken |
 
 Since `main`'s #2235 (`LONGSHOT_FP_NATIVE`: the lifted float code without its per-operation NaN checks, two to five
 times faster), the baseline bench (main's own object of each routine against the branch's kernel alone, 2,000 kit
@@ -167,14 +169,15 @@ The proof would cover modifiers that read or change that state, as well as fault
 `build.rs` builds the kernels by `native-build`'s rule (its crate docs): with clang whatever C compiler the rest of the
 build is given (the one cargo is given when it is clang, else the clang the game's build takes; MSVC refused), at the
 game's CPU level (the target's baseline when cargo has no `-Ctarget-cpu`). The kernels were written and proven with
-clang. Four of them read the x86 float control (MXCSR) and put it back: the relative placement sets flush to zero for a
-stretch (on a flush-to-zero call), the EPA box sets its own working control, the vertex box clears flush to zero where
-the host had it set, and the body box changes nothing in between. Each of them keeps its float operations inside that
-stretch: the EPA box with `#pragma STDC FENV_ACCESS ON`, the relative placement, the vertex box and the body box by
-`build.rs` compiling them with `-ffp-model=strict` (its `FENV` list), which clang documents as that pragma over the
-whole file; `-ffp-contract=off` still follows it. A kernel that writes MXCSR goes in that list or carries the pragma.
-Each kernel is exact at x86-64 and at x86-64-v3 (its interface asks both), and none is built for a level of its own, so
-none needs a CPU check.
+clang. Five of them read the x86 float control (MXCSR) and put it back: the relative placement sets flush to zero for a
+stretch (on a flush-to-zero call), the EPA plane set-up too (when its first pass under FZ met a subnormal; it reads
+MXCSR's status flags to tell), the EPA box sets its own working control, the vertex box clears flush to zero where the
+host had it set, and the body box changes nothing in between. Each of them keeps its float operations inside that
+stretch: the EPA box with `#pragma STDC FENV_ACCESS ON`, the relative placement, the EPA plane set-up, the vertex box
+and the body box by `build.rs` compiling them with `-ffp-model=strict` (its `FENV` list), which clang documents as that
+pragma over the whole file; `-ffp-contract=off` still follows it. A kernel that writes MXCSR goes in that list or
+carries the pragma. Each kernel is exact at x86-64 and at x86-64-v3 (its interface asks both), and none is built for a
+level of its own, so none needs a CPU check.
 
 ## The float status
 
@@ -187,8 +190,9 @@ lifted code's.
 
 The host's float control (MXCSR): since `main`'s #2235 a game thread's MXCSR has FTZ and DAZ set while the guest runs
 with FZ (`0x9FC0`), where the offline proofs entered the kernels at the default word, `0x1F80`. The vertex box (it keeps
-the caller's rounding), the world box (it leaves MXCSR alone; unwired, its hook keeps the guard) and the relative
-placement (it ORs FTZ and DAZ into the caller's word; unwired, its hook keeps the guard) are each called inside `native_hook::fp::at_default`: the kernel runs at `0x1F80`, the word its proof had,
+the caller's rounding), the world box (it leaves MXCSR alone; unwired, its hook keeps the guard), the EPA plane set-up
+(it ORs FTZ and DAZ into the caller's word) and the relative placement (it ORs FTZ and DAZ into the caller's word;
+unwired, its hook keeps the guard) are each called inside `native_hook::fp::at_default`: the kernel runs at `0x1F80`, the word its proof had,
 and the caller's whole word is put back after, on the plain path and in check mode; check mode's lifted run stays
 outside it. Without it the world box answered calls in its flush boundary class that its spec says it declines (a
 product whose exact value lies just below the smallest normal flushes to zero under FTZ instead of rounding up to it,
@@ -221,7 +225,8 @@ patch mods"), and at run time (native-hook's README, "Patched code runs translat
   leaves that patch file out (the Mods tab says "cannot be applied"), whatever `HOS_NATIVE_PHYSICS` is.
 - A patch that writes any other byte of a wired piece's code goes in, and that piece stands aside, decided when the
   lift runs: the lift writes the piece's wrapper only where no patch of the build (the image's `patch_ranges`) writes a
-  byte of its routine or of any routine it reaches by a direct call or a tail call, and lifts the routine as it would
+  byte of its routine or a routine it reaches by a direct call or a tail call (the EPA plane set-up's plane step
+  `f_8173a830` among them), and lifts the routine as it would
   without the row otherwise (its log says `lift: native: physics.<piece>: ... runs translated`), in every mode. Nothing
   is asked during the run.
 - The unwired support callback also checks its grouping policy (the module's data its kernel follows) against the
@@ -249,7 +254,8 @@ entries given the routine's body (no mismatch, and the planted faults caught), w
 kernel on the same bytes (guest memory at 64 GB and just below 2^39), each hook's decline of an input outside the window
 with nothing written, an output in the game's image declined before any store, the float-mode gate, `HOS_AB`, flush to
 zero, a game thread's float control (each wired piece's answer and bytes at MXCSR `0x9FC0` as at `0x1F80`, the caller's
-word back, the unwired world box's flush boundary class declined by its hook), a NaN the vertex box's or the relative placement's arithmetic
+word back, the unwired world box's flush boundary class declined by its hook), the EPA plane set-up's two planes,
+retire step and closing walk, the pages it marks and its declines by reason, a NaN the vertex box's or the relative placement's arithmetic
 makes declined with nothing written (a NaN the vertex box carries through, and an infinity the placement makes,
 answered), the body box's QC and its frame, the frames' alignment and reach, the body box's unreadable block and its
 lookup over its writes, the support point's patched policy, the marks of exactly what was written, check mode's

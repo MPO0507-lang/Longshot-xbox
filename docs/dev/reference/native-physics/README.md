@@ -2,10 +2,11 @@
 
 The `BRIEF*` and `*-as-given*` files stay as given to record what each kernel writer received, and each kit's `SPEC.md` and `INTERFACE.md` are the current reference.
 
-Two routines of the game's physics run on host kernels behind `HOS_NATIVE_PHYSICS`: the box of a convex vertex set and
-the box of the EPA's points. Six more kernels remain available for offline checks. Each kernel was written from a
-behavioural spec, and each hook answers a whole function and hands back only what a caller can see. The kernels are in `game/crates/physics/kernels/`.
-The crate's `build.rs` compiles them into the game's Rust. The hooks are in `game/crates/physics/src/`.
+Three routines of the game's physics run on host kernels behind `HOS_NATIVE_PHYSICS`: the box of a convex vertex set,
+the box of the EPA's points and the EPA's plane set-up (the expanding polytope's new faces and their planes). Six more
+kernels remain available for offline checks. Each kernel was written from a behavioural spec, and each hook answers a
+whole function and hands back only what a caller can see. The kernels are in `game/crates/physics/kernels/`. The
+crate's `build.rs` compiles them into the game's Rust. The hooks are in `game/crates/physics/src/`.
 
 ## The pieces
 
@@ -19,6 +20,7 @@ The crate's `build.rs` compiles them into the game's Rust. The hooks are in `gam
 | Support (`support`) | f_817472e0, whole | Unwired | the support point and its label (16 bytes) |
 | Relative placement (`relxf`) | f_817036a0, whole | Unwired | the 80-byte placement |
 | Triangle (`triangle`) | f_80171a90, whole | Unwired | the shape's vertex, plane and mark arrays, four of its fields and the shape address in x0 |
+| EPA plane set-up (`epasetup`) | f_8173a5c0 with the plane step f_8173a830 it calls, whole | `physics.epaSetup` | the bytes of the solver state the routine stores (the new faces' records, rows and links, the spare list's words); x0 as given (the state, which the routine keeps) |
 
 Every installed site is an `entry` site that can return. Declined calls and unwired routines run lifted.
 
@@ -62,6 +64,8 @@ What the routines leave below the stack pointer, and whether anything reads it:
 
 - the vertex box, the EPA box, the support point, the relative placement and the triangle set-up are leaves with no
   frame: they leave nothing there;
+- the EPA plane set-up's frame (96 bytes) holds only the registers it saves, which it restores before it returns;
+  the plane step it calls has no frame;
 - the world box (112 bytes: its composed transform and saved registers), the body box update (a 304-byte frame, its
   callees' below) and the contact set-up (0x1e0 bytes): a probe that ran each routine from its kit's cases and then
   the code after its return (its callers and theirs), recording every load of a byte the frame left before something
@@ -70,8 +74,8 @@ What the routines leave below the stack pointer, and whether anything reads it:
 - the hooks with a frame check it before anything: the stack pointer 16-byte aligned, the frame wholly in the window
   and outside the game's image (else the routine runs lifted, faulting where the Arm would), and decline a call whose
   input or output meets it (the body box's hook through its resolvers over 416 bytes below the stack pointer, its frame
-  and the deepest callee it absorbs; the world box's and the contact set-up's kernels themselves, given the stack
-  pointer).
+  and the deepest callee it absorbs; the EPA plane set-up's through its resolvers over its 96 bytes; the world box's and
+  the contact set-up's kernels themselves, given the stack pointer).
 
 The hooks check, before anything is written, what each kernel's interface leaves to its caller: every range read or
 written in the guest window (64-bit addresses, by the host's range check), nothing written in the game's loaded image
@@ -89,8 +93,8 @@ commit a page, and a word they cannot copy declines the call (the crate's README
 
 ## The hooks are hook sites
 
-[hooks.md](../hooks.md) defines the forms. The two native physics entry rows of `game/sites/sites.toml` say what each is
-and where it is in the supported build. Each signature is the routine's first reads of its arguments (at most four
+[hooks.md](../hooks.md) defines the forms. The three native physics entry rows of `game/sites/sites.toml` say what each
+is and where it is in the supported build. Each signature is the routine's first reads of its arguments (at most four
 words, each found once in the image). The vertex box's and the EPA box's guard is the initial bound's address being
 formed (two words: the page's, its page bits masked, and the low bits'). An unwired piece has no row. An ExeFS patch that changes any of those words is refused by the clash check, as for the other rows.
 The adapters and hooks name addresses from the supported build (`src/layout.rs`), and the lift writes the wired
@@ -136,6 +140,7 @@ hooks' (`src/layout.rs`), not the kits'.
 | `support` | Codex gpt-6.2-astra, session `01a246e6-ce20-7a71-bda8-0bc45c306b06` |
 | `relxf` | Codex gpt-6.2-astra, session `01a24704-ef08-7eb1-9fd9-d856e6f8c693` |
 | `triangle` | Claude Opus, a kit-writing agent of the run (`p2-kit-triangle`, no session id recorded) |
+| `epasetup` | a Claude Opus 5.5 session (a Claude Code subagent of the run's main session, no session id recorded); the spec reviewed by a separate, clean Claude Opus 5.5 session, whose findings the kit writer checked against the routine and took (its wording fixes, the constants kept outside the state, the order of the views) |
 
 The flush-to-zero class above was added to the vertex box's (its product decline), the world box's, the body box's,
 the support point's, the relative placement's and the triangle's kits by a separate Claude Opus agent of the run (no
@@ -143,12 +148,12 @@ session id recorded), which had read the routines as a kit writer does and wrote
 decline and the EPA box's class were their own kit writers'; the contact set-up's spec already keeps every value of a
 done call away from the boundary (its section 1.3).
 
-The kernels were then written on 2026-12-05, each by a separate, fresh run given only its kit (`SPEC.md`,
-`INTERFACE.md`, the header, the check's description) and the check's output: pass or fail, and for a mismatch the
-case's inputs, the expected bytes and the kernel's, the same feedback the cloth's kernels were written with (#2036).
-None was given game code, its disassembly or a dump; the expected bytes of a failed case are the only game results a
-run could see, and only through that output. `BRIEF.md` in each folder holds the prompt of every pass that wrote the
-kernel, first pass first.
+The kernels were then written on 2026-12-05 (the EPA plane set-up's on 2026-12-07), each by a separate, fresh run given
+only its kit (`SPEC.md`, `INTERFACE.md`, the header, the check's description) and the check's output: pass or fail, and
+for a mismatch the case's inputs, the expected bytes and the kernel's, the same feedback the cloth's kernels were
+written with (#2036). None was given game code, its disassembly or a dump; the expected bytes of a failed case are the
+only game results a run could see, and only through that output. `BRIEF.md` in each folder holds the prompt of every
+pass that wrote the kernel, first pass first.
 
 The specs hold no instruction words, registers or addresses of the routines, but they do name numeric values the
 routines compute with, as part of the behaviour: single encodings such as the body box's `SPEED_SCALE` and
@@ -170,6 +175,7 @@ replaced that kernel. The support speed pass used the fresh Grok kernel from `su
 | `physics_support.c` | Codex gpt-6.2-astra, `supspeed-fresh-astra-1`. Speed pass on the fresh kernel from the amended kit | `01a2494e-b63e-7ec1-ac86-b873de5f28a1` |
 | `physics_relxf.c` | Grok grok-4.7: `relxf-fresh-grok-b4e2eb8d`, a single fresh pass from the amended kit | `01a2489c-1bb3-7601-a9b7-e5c4326c929f` |
 | `physics_triangle.c` | Codex gpt-6.2-sol: `triangle-fresh-sol-76d908a2`, a single fresh pass from the amended kit | `01a2483e-2ad8-7bb1-806b-c53e74b930a2` |
+| `physics_epasetup.c` | Claude Opus 5.5, a headless session (2026-12-07) that saw only `SPEC.md`, `INTERFACE.md`, `HARNESS.md`, the header and the check's output | `f328f5c3-4767-4849-a04c-7f7376b3e42e` |
 
 Kit writer and kernel writer were never the same session. The kernels went into this crate as the runs left them (the
 headers are the kits' current ones, whose comments name each decline's class; line ends made LF).
@@ -186,7 +192,10 @@ either wording).
    FPCR 0 and FZ, data at 64 GB and just below 2^39, the x86-64-v3 and plain x86-64 builds: 0 mismatches (the world box
    on its check as it stood, then no answer to the flush-to-zero class on the amended one), and each kit's planted
    faults caught by its check (the support point's check extended for ties of subnormal products under flush to
-   zero). The support speed pass subsequently passed all 16 configurations in its exactness gate.
+   zero). The support speed pass subsequently passed all 16 configurations in its exactness gate. The EPA plane
+   set-up's (2026-12-07): the same gate, 16 configurations of 20,000 cases, 0 mismatches; every call its interface
+   says must be answered answered, no call of its flush-to-zero class answered, and its check's write set (the bytes
+   stored, each exactly once where the routine writes it) equal to the routine's.
 2. **The hooks against the game's routines**: the crate's own callbacks (on the stand-in host, through
    `game_sites::Handler`), started from every state the kits' checks start the game's routine from (their case
    generators and probes, both float modes, both placements), against Unicorn running the game's routine from the
@@ -195,19 +204,25 @@ either wording).
    equal to the Arm's; every other register as given; FPSR as given, ORed with QC where the Arm raised it. Declined:
    nothing written, every register as given. A call the Arm faults on is never answered. A broken copy of each kernel
    (a corner, a word or a write wrong or dropped) shows mismatches through the same path. The support hook proof
-   used the original fresh kernel.
-3. **In the game** (2026-12-06): a build of all nine native areas merged (`native/all`), every native switch at
-   `check`, a few minutes each in the child Market and the child Kakariko: **0 mismatches** in both runs. In the
-   Market the vertex box answered 1,820,327 calls, the world box 868,075, the EPA box 49,344 and the relative placement
-   583,126, all of their calls; Kakariko the same pattern. The contact set-up, still installed in that build, answered
-   none of its calls, and its site was removed (see
+   used the original fresh kernel. The EPA plane set-up's hook (2026-12-07) the same way, its hook making the kernel's
+   stores into the state itself: seeds 11 and 31, 20,000 cases a setting (both float modes, both placements), 0
+   mismatches (46,678 and 46,770 calls answered of 80,000, none the Arm faults on); the kit's arena of random bytes
+   around the state makes a store the hook drops or adds show as a difference. A kernel with one tolerance bit wrong
+   and a hook that drops the horizon entry's link each show mismatches (349 to 402 and 1,095 to 1,149 a setting of
+   2,000).
+3. **In the game** (2026-12-06, before the EPA plane set-up was added: its check-mode run is still to come): a build of
+   all nine native areas merged (`native/all`), every native switch at `check`, a few minutes each in the child Market
+   and the child Kakariko: **0 mismatches** in both runs. In the Market the vertex box answered 1,820,327 calls, the
+   world box 868,075, the EPA box 49,344 and the relative placement 583,126, all of their calls; Kakariko the same
+   pattern. The contact set-up, still installed in that build, answered none of its calls, and its site was removed (see
    [Contact in play](../../../../game/crates/physics/README.md#contact-in-play)); the body box was off. The relative
    placement was unwired after `main`'s #2235 (slower as a bare kernel, above), and the world box too (slower
    through the production hook, above).
-4. **CPU in the game**: the merged build with `HOS_AB` flipping `HOS_NATIVE_PHYSICS` within one run, the frame rate
-   capped at 60, the game process's CPU time split by A/B side, the child Market: **−0.17 %** with the switch on (mean
-   of three runs, before `main`'s #2235), within what this method resolves (an A/A run varies by about ±1 %). Offline,
-   through the production hook, each wired piece takes less time a call than main's lift
+4. **CPU in the game** (before the EPA plane set-up was added): the merged build with `HOS_AB` flipping
+   `HOS_NATIVE_PHYSICS` within one run, the frame rate capped at 60, the game process's CPU time split by A/B side, the
+   child Market: **−0.17 %** with the switch on (mean of three runs, before `main`'s #2235), within what this method
+   resolves (an A/A run varies by about ±1 %). Offline, through the production hook, each of the pieces wired before it
+   takes less time a call than main's lift
    ([hook costs](../../../../game/crates/physics/README.md#hook-costs)).
 
 The checks are not in this repository: they need a dump of the game.
@@ -220,7 +235,8 @@ The checks are not in this repository: they need a dump of the game.
    unknown code, the support point's patched policy, the marks of what each call wrote, check mode's compare on every piece and the planted faults it must catch: a wrong
    byte, a dropped write, a lifted routine that differs or that finds its memory touched, a wrong x0, a missing QC; a
    call it could not copy left uncompared, one detailed line for two mismatches, a nested call's counts; another game
-   build, the counts' lines, the interfaces' layout). Where a site is placed is
+   build, the counts' lines, the interfaces' layout; the EPA plane set-up's two planes, retire step and closing walk,
+   the pages it marks, its declines by reason and its x0 in check mode). Where a site is placed is
    checked by `cargo test -p sites` and `longshot-builder dev sites`.
 2. A build, then the game with `HOS_NATIVE_PHYSICS=check` where bodies collide (the child Market: its crowd, the
    player against walls and the ground): every `MISMATCHES` count in the `physics` lines must be 0; the

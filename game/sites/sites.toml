@@ -1079,8 +1079,9 @@ can_return = true
 shape = "data"
 thread = "worker"
 args = ["x0:ptr:state"]
-# e0f3ccfa: the EPA plane set-up, f_8173a5c0 (two calls, in the EPA's expansion routines), with the plane step f_8173a830
-# it calls, which the kernel absorbs. The signature is its first reads of the state: the vertex count, the horizon.
+# e0f3ccfa: the EPA plane set-up, f_8173a5c0 (two calls, in the EPA's expansion routines), with the plane step
+# f_8173a830 it calls, which the kernel absorbs. The signature is its first reads of the state: the vertex count, the
+# horizon count.
 signature_offset = 0x24
 signature = "b940c008 b94d540a"   # (the vertex count read; the horizon count read)
 builds.e0f3ccfa = { fn = "f_8173a5c0" }
