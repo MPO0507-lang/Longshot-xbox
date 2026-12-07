@@ -10,17 +10,19 @@ tests check the IR). The checks:
   short, sharing a page, near page 0 and the table's end, past the guest's end; and out of order, which takes
   collect_in's own walk): the summary walk's pages, their order and the marks it leaves are a plain walk's; after it every
   mark left has its group's byte set (or the group before's, for a group's first page); a second walk over every page
-  finds exactly the marks left; capture-shaped ranges, then the whole table, as the renderer walks them;
+  finds exactly the marks left; each group the ranges met has its byte set after the walk only where its window holds a
+  mark (what makes the next walk skip it); every take (a group's byte, a page's mark) asks for acquire;
 - a mark published in the middle of a walk (after each group's byte taken, and after each page taken, in turn): it is
   taken in this walk or left for the next, never lost and never taken twice; the case of a group taken by one range,
   the next range sharing its page, and a mark published in the group before;
-- four threads (three writers bumping a page's version before they mark it, two walks) for half a second: once the
-  writers stop and a last walk runs, every page's latest version was read by a walk after its mark was taken;
+- five threads (three writers bumping a page's version before they mark it, two walks) for half a second: once the
+  writers stop and two last walks run, every page's latest version was read by a walk after a mark of it was taken, and
+  no mark of the walked pages is left (a mark whose group's byte was lost);
 - HOS_COLLECT_SUMMARY: on unset, off by the switches' one rule, logged once;
-- the checks catch seven mutations of the code (each fixture must fail): the window without the next group's first page;
+- the checks catch eight mutations of the code (each fixture must fail): the window without the next group's first page;
   no byte set back for a mark left; a group shared by two ranges walked for the first alone; the rule for a group before
-  the last taken dropped; the byte read and cleared after the walk, not taken before it; hos_mark_written without its
-  groups; A64_MARK without its groups.
+  the last taken dropped; the group's byte taken relaxed; the group's byte read, not cleared; hos_mark_written without
+  its groups; A64_MARK without its groups.
 
 python -I -B tests/test_collect_summary.py [--cc gcc]
 """
@@ -89,19 +91,27 @@ static void lifted_mark(uint64_t a, uint64_t n) {
    lifted code's mark (what a store on another thread does at that point of the walk) */
 static int seam_kind = -1, seam_k, seam_n;
 static uint64_t seam_page;
-static inline uint8_t seam_exchange(uint8_t *m, uint8_t v) {
+/* (a take weaker than acquire: the marks and the data a page's take makes visible would not be ordered after it on arm64;
+   x86 would not show it, so the order the walk asks for is checked as it is asked) */
+static int weak_take;
+static inline void seam_order(int o) {
+    if (o != __ATOMIC_ACQUIRE && o != __ATOMIC_ACQ_REL && o != __ATOMIC_SEQ_CST) weak_take = 1;
+}
+static inline uint8_t seam_exchange(uint8_t *m, uint8_t v, int o) {
+    seam_order(o);
     const uint8_t old = __atomic_exchange_n(m, v, __ATOMIC_ACQUIRE);
     if (old && seam_kind == 0 && ++seam_n == seam_k) lifted_mark(seam_page << 12 | 0x10, 8);
     return old;
 }
-static inline uint8_t seam_fetch_and(uint8_t *m, uint8_t v) {
+static inline uint8_t seam_fetch_and(uint8_t *m, uint8_t v, int o) {
+    seam_order(o);
     const uint8_t old = __atomic_fetch_and(m, v, __ATOMIC_ACQUIRE);
     if (old && seam_kind == 1 && ++seam_n == seam_k) lifted_mark(seam_page << 12 | 0x10, 8);
     return old;
 }
 
-#define __atomic_exchange_n(m, v, o) seam_exchange((m), (v))
-#define __atomic_fetch_and(m, v, o) seam_fetch_and((m), (v))
+#define __atomic_exchange_n(m, v, o) seam_exchange((m), (v), (o))
+#define __atomic_fetch_and(m, v, o) seam_fetch_and((m), (v), (o))
 @MARKS_CLEAR_256@
 @VECTOR@
 @COLLECT_IN@
@@ -195,6 +205,24 @@ static void random_rounds(void) {
         if (memcmp(a64_dirty, left, A64_DIRTY_PAGES)) FAIL("round %d: the summary walk left other marks than the plain walk", round);
         const int64_t u = uncovered();
         if (u >= 0) FAIL("round %d: page %lld's mark left with no group byte: the next walk would not find it", round, (long long)u);
+        if (weak_take) FAIL("round %d: a group's byte or a page's mark taken with an order weaker than acquire", round);
+        int in_order = 1;   /* (ranges out of order, overlapping or reversed take collect_in's walk, which leaves the bytes) */
+        for (int r = 0; r < n; r++) in_order &= ranges[r][1] >= ranges[r][0] && (!r || ranges[r][0] >= ranges[r - 1][1]);
+        if (in_order && round % 9 != 4)   /* (and no byte set for nothing: each group the ranges met is decided) */
+            for (int r = 0; r < n; r++) {
+                const uint64_t hi = ranges[r][1] < guest_size ? ranges[r][1] : guest_size;
+                uint64_t p1 = (hi + 4095) >> 12;
+                if (p1 > A64_DIRTY_PAGES) p1 = A64_DIRTY_PAGES;
+                for (uint64_t p = ranges[r][0] >> 12; p < p1; p++) {
+                    const uint64_t c = p >> A64_DIRTY_SUM_SHIFT, w0 = c << A64_DIRTY_SUM_SHIFT;
+                    const uint64_t w1 = w0 + 257 < A64_DIRTY_PAGES ? w0 + 257 : A64_DIRTY_PAGES;
+                    int any = 0;
+                    for (uint64_t q = w0; q < w1; q++) any |= a64_dirty[q];
+                    if (a64_dirty[A64_DIRTY_PAGES + c] && !any)
+                        FAIL("round %d: group %llu's byte left set with no mark in its window: the walk saves nothing", round,
+                             (unsigned long long)c);
+                }
+            }
         /* (then the whole table, as the collection after a capture) */
         const uint64_t all[1][2] = {{0, A64_DIRTY_PAGES << 12}};
         memcpy(left, a64_dirty, A64_DIRTY_PAGES);
@@ -289,8 +317,8 @@ static void seams(void) {
     if (!bad) printf("seams: %ld schedules, a mark published in a walk taken in it or in the next, once\n", schedules);
 }
 
-/* (four threads: three writers that bump a page's version and then mark it, the walks; after the writers stop and a last
-   walk, every page's latest version was read after its mark was taken) */
+/* (five threads: three writers that bump a page's version and then mark it, two walks; after the writers stop and two
+   last walks, every page's latest version was read after a mark of it was taken, and no mark of the walked pages is left) */
 static uint32_t version[A64_DIRTY_PAGES], seen[A64_DIRTY_PAGES];
 static int stop;
 static uint64_t writer_seed[3] = {1, 2, 3};
@@ -310,7 +338,9 @@ static void take_all(const uint64_t (*r)[2], int n) {
     const int64_t k = collect_sum(r, n, &pages);
     for (int64_t i = 0; i < k; i++) {
         const uint32_t v = __atomic_load_n(&version[pages[i]], __ATOMIC_RELAXED);
-        if (v > seen[pages[i]]) seen[pages[i]] = v;
+        uint32_t s = __atomic_load_n(&seen[pages[i]], __ATOMIC_RELAXED);
+        while (v > s && !__atomic_compare_exchange_n(&seen[pages[i]], &s, v, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+        }
     }
     free(pages);
 }
@@ -337,6 +367,10 @@ static void threads(void) {
     for (int i = 0; i < 2; i++) pthread_join(s[i], 0);
     const uint64_t all[1][2] = {{0, 8192ull << 12}};
     take_all(all, 1);
+    take_all(all, 1);
+    for (uint64_t p = 0; p < 8192; p++)
+        if (a64_dirty[p]) FAIL("threads: page %llu's mark left after the writers stopped and two walks of every page: its group's "
+                               "byte was lost", (unsigned long long)p);
     long pages = 0;
     for (uint64_t p = 0; p < 8192; p++) {
         if (!version[p]) continue;
@@ -396,9 +430,8 @@ MUTATIONS = {
     "no byte set back for a mark left": ("backend", "if (marks_any(w0, w1)) __atomic_store_n(", "if (0 && marks_any(w0, w1)) __atomic_store_n(", 1),
     "a group two ranges share walked for the first alone": ("backend", "if (!ntaken || c != last) {", "{", 1),
     "the rule for a group before the last taken dropped": ("backend", "if (ntaken && c < last) continue;", "", 1),
-    "the byte cleared after the walk": ("backend", "if (marks_any(w0, w1)) __atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + taken[i]], 1,",
-                                        "__atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + taken[i]], 0,", 1,
-                                        "!__atomic_fetch_and(s, 0, __ATOMIC_ACQUIRE)", "!__atomic_load_n(s, __ATOMIC_ACQUIRE)"),
+    "the group's byte taken relaxed": ("backend", "!__atomic_fetch_and(s, 0, __ATOMIC_ACQUIRE)", "!__atomic_fetch_and(s, 0, __ATOMIC_RELAXED)", 1),
+    "the group's byte read, not cleared": ("backend", "!__atomic_fetch_and(s, 0, __ATOMIC_ACQUIRE)", "!__atomic_load_n(s, __ATOMIC_ACQUIRE)", 1),
     "hos_mark_written without its groups": ("mem", "__atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + g], 1, __ATOMIC_RELEASE);", ";", 1),
     "A64_MARK without its groups": ("a64", "__atomic_store_n(&A64_DIRTY_SUM(A64_DIRTY_AT(a)), 1, __ATOMIC_RELEASE), \\",
                                     "(void)0, \\", 2, "__atomic_store_n(&A64_DIRTY_SUM(A64_DIRTY_AT((a) + (n) - 1)), 1, __ATOMIC_RELEASE)",

@@ -9,7 +9,7 @@
 #ifndef FAKE_BASE
 #define FAKE_BASE A64_HOST_BASE
 #endif
-static uint8_t dirty[A64_DIRTY_PAGES], gpu_pages[A64_DIRTY_PAGES / 8];
+static uint8_t dirty[A64_DIRTY_BYTES], gpu_pages[A64_DIRTY_PAGES / 8];   /* (the marks and their summary) */
 static _Thread_local uint64_t callee;
 static void fn(Ctx *A64_NOESC c) { c->x[0] = 42; }
 static A64Fn lookup(uint64_t a) { return a == 0x80001000 ? fn : NULL; }

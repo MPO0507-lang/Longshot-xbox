@@ -303,7 +303,15 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
    own walk. The byte's clearing before the read is why walks must not overlap: one walk at a time here (the renderer's
    capture_scan and memory_collect_written already take one lock, collect_mu; this one holds the host to it whoever calls).
    The bytes read: one per 256 marks, about 1/256 of collect_in's, where few groups are written; on a Steam Deck the
-   marks of the GPU's ~2 GB did not stay in the 4 MB cache between walks */
+   marks of the GPU's ~2 GB did not stay in the 4 MB cache between walks.
+   The order is the marks' own: many writers store 1 to a group's byte as they do to a page's mark, and the take reads
+   one of those stores, as a page's exchange reads one writer's mark. What orders a writer's marks before the take that
+   read another writer's later store to the byte is the CPU's model (x86-64's TSO; on arm64 a release store is ordered
+   after the writer's own stores, and coherence orders the two stores to the byte), the same that orders a page's data
+   before the exchange of a mark two writers stored, not C11's release sequence, which a plain store from another thread
+   ends. marks_any reads the marks as collect_in's word tests do (a memcpy, a plain read of bytes the writers store
+   atomically, see the vector walk above); it only decides whether to set the byte back, and a mark it misses was stored
+   after the read, so with its byte after it, which then stays set */
 static int collect_summary_wanted(void) {
     static int summary_on = -1;
     int summary = __atomic_load_n(&summary_on, __ATOMIC_RELAXED);
