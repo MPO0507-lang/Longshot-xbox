@@ -370,9 +370,4 @@ save.listClose	system/save-slots
 save.fileSlot	system/save-slots
 save.fileSlotOther	system/save-slots
 save.fileSlotThird	system/save-slots
-bounds.boundingSphere	core
 bounds.modelBox	core
-bounds.rotation	core
-bounds.rotationAcosEnd	core
-bounds.rotationZero	core
-bounds.rotationZeroEnd	core
