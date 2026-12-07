@@ -306,16 +306,19 @@ fn pp_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\x0b' | '\x0c' | '\r')
 }
 
-/// A C header as the preprocessor's first phases leave it: line splices (a backslash ending a line, LF or CRLF) joined in
-/// one pass (a backslash a splice leaves before a line's end is not spliced again), each comment (`/* */`, over as many
-/// lines as it spans, and `//`) a space, string and character literals as written.
+/// A C header as the preprocessor's first phases leave it (Clang's, which compiles it): a UTF-8 byte order mark at its
+/// start dropped; line splices (a backslash, any spaces or tabs after it, then the line's end, LF or CRLF) joined in one
+/// pass (a backslash a splice leaves before a line's end is not spliced again); each comment (`/* */`, over as many lines
+/// as it spans, and `//`) a space; string and character literals as written.
 fn c_code(text: &str) -> String {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut spliced = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('\\') {
         spliced.push_str(&rest[..at]);
         let after = &rest[at + 1..];
-        rest = match after.strip_prefix("\r\n").or_else(|| after.strip_prefix('\n')) {
+        let line_end = after.trim_start_matches([' ', '\t', '\x0b', '\x0c']);
+        rest = match line_end.strip_prefix("\r\n").or_else(|| line_end.strip_prefix('\n')) {
             Some(next) => next,
             None => {
                 spliced.push('\\');
@@ -357,31 +360,30 @@ fn c_code(text: &str) -> String {
 }
 
 /// The game module's ABI a runtime header speaks (rt/a64.h), read as the preprocessor's first phases leave it
-/// ([`c_code`]): exactly one `#define A64_MODULE_ABI <n>` (`#` or its digraph `%:`, the spaces a directive allows around
-/// it, `define` and the name), its value a plain number. None where there is no such definition, more than one (one with
-/// no value, or function-like, counts), or a value that is not a plain number (an expression such as `3 - 1`, a suffix,
-/// parentheses), so that a check refuses the header rather than misread it. (Conditional compilation is not followed: a
-/// definition is read wherever it stands, and two anywhere are refused.)
+/// ([`c_code`]; its comments may name it): the name A64_MODULE_ABI used once in its code, by its one definition,
+/// `#define A64_MODULE_ABI <n>` (`#` or its digraph `%:`, the spaces a directive allows around it, `define` and the name),
+/// `<n>` a plain decimal number (no leading 0, which C reads as octal). None for anything else: no such definition, the
+/// name used anywhere else in the header's code (a second definition, in any branch, an `#undef`, a condition on it), or a
+/// value that is not a plain decimal number (an expression such as `3 - 1`, a suffix, parentheses), so that a check
+/// refuses the header rather than misread it.
 pub fn module_abi(a64_h: &str) -> Option<u32> {
-    // (`w` then a space; for the name, also the line's end or a parenthesis: a definition all the same)
-    let word = |s: &str, w: &str, name: bool| -> Option<String> {
-        let rest = s.strip_prefix(w)?;
-        let ends = rest.is_empty() || (name && rest.starts_with('('));
-        (rest.starts_with(pp_space) || ends).then(|| rest.trim_start_matches(pp_space).to_string())
-    };
+    const NAME: &str = "A64_MODULE_ABI";
     let code = c_code(a64_h);
-    let mut defined = code.lines().filter_map(|l| {
-        let l = l.trim_start_matches(pp_space);
-        let l = l.strip_prefix('#').or_else(|| l.strip_prefix("%:"))?.trim_start_matches(pp_space);
-        let v = word(&word(l, "define", false)?, "A64_MODULE_ABI", true)?;
-        let v = v.trim_end_matches(pp_space);
-        Some((!v.is_empty() && v.bytes().all(|c| c.is_ascii_digit())).then(|| v.parse().ok()).flatten())
-    });
-    let first = defined.next()?;
-    if defined.next().is_some() {
+    let ident = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+    let mut uses = code
+        .match_indices(NAME)
+        .map(|(at, _)| at)
+        .filter(|&at| !ident(code[..at].chars().next_back()) && !ident(code[at + NAME.len()..].chars().next()));
+    let at = uses.next()?;
+    if uses.next().is_some() {
         return None;
     }
-    first
+    let line = &code[code[..at].rfind('\n').map_or(0, |n| n + 1)..code[at..].find('\n').map_or(code.len(), |e| at + e)];
+    let l = line.trim_start_matches(pp_space);
+    let l = l.strip_prefix('#').or_else(|| l.strip_prefix("%:"))?.trim_start_matches(pp_space);
+    let l = l.strip_prefix("define")?.strip_prefix(pp_space)?.trim_start_matches(pp_space);
+    let v = l.strip_prefix(NAME)?.strip_prefix(pp_space)?.trim_matches(pp_space);
+    (v.bytes().all(|c| c.is_ascii_digit()) && !v.starts_with('0')).then(|| v.parse().ok())?
 }
 
 /// The game module's ABI this builder's lift writes (its own rt/a64.h, [`files::RUNTIME`]).

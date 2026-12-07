@@ -482,7 +482,10 @@ fn header_module_abi(path: &Path, what: &str) -> Result<Option<u32>> {
     lift::whole::module_abi(&text).map(Some).ok_or_else(|| {
         Error::format(
             what,
-            format!("{} has no A64_MODULE_ABI the builder can read (#define A64_MODULE_ABI <n>)", path.display()),
+            format!(
+                "{} has no A64_MODULE_ABI the builder can read (#define A64_MODULE_ABI <n>, the name's one use in its code)",
+                path.display()
+            ),
         )
     })
 }
@@ -619,7 +622,8 @@ mod tests {
             } else if b[i] == b'\'' {
                 // (a character literal: an escape, or one character, then its closing quote; else a lifetime's quote)
                 let len = if b.get(i + 1) == Some(&b'\\') {
-                    b[i + 2..].iter().position(|&c| c == b'\'').map(|e| e + 3)
+                    // (the escaped character, then the closing quote: '\'' too)
+                    b.get(i + 3..).and_then(|r| r.iter().position(|&c| c == b'\'')).map(|e| e + 4)
                 } else {
                     src[i + 1..]
                         .chars()
@@ -674,14 +678,32 @@ mod tests {
         String::from_utf8(out).unwrap()
     }
 
-    /// The function of `src` that `head` begins, read as code (code_of), its spaces out (a call wrapped over lines, as
-    /// rustfmt does, without the comma before its `)`), to its body's closing brace.
+    /// The function that `head` begins, found in `src` read as code (code_of: a comment or a string naming it is not it),
+    /// its spaces out (a call wrapped over lines, as rustfmt does, without the comma before its `)`), to its body's closing
+    /// brace.
     fn fn_code(src: &str, head: &str) -> String {
-        let at = src.find(head).unwrap_or_else(|| panic!("no {head}"));
-        let f: String = code_of(&src[at..]).split_whitespace().collect();
-        let f = f.replace(",)", ")");
+        let squash = |s: &str| s.split_whitespace().collect::<String>();
+        let code = squash(&code_of(src)).replace(",)", ")");
+        let head = squash(head);
+        assert_eq!(code.matches(&head).count(), 1, "{head} not once in the code");
+        let f = &code[code.find(&head).unwrap()..];
         let open = f.find('{').expect("a body");
-        f[..block_end(&f, open)].to_string()
+        f[..block_end(f, open)].to_string()
+    }
+
+    #[test]
+    fn code_of_reads_rust_as_code() {
+        // (comments out, nested ones too; strings' text out, raw ones too; character literals as '_', an escaped quote
+        // too; a lifetime kept)
+        for (src, code) in [
+            ("a /* b /* c */ d */ e // f\ng", "a   e \ng"),
+            (r#"x("y{"); z"#, r#"x(""); z"#),
+            (r###"x(r#"y "{" z"#); w"###, r#"x(""); w"#),
+            (r"let q = '\''; let b = '{'; f(q)", "let q = '_'; let b = '_'; f(q)"),
+            ("fn f<'a>(s: &'a str) {}", "fn f<'a>(s: &'a str) {}"),
+        ] {
+            assert_eq!(code_of(src), code, "{src:?}");
+        }
     }
 
     /// In `code`, the index just past the `}` that closes the `{` at `open`, braces in strings skipped.
@@ -794,6 +816,19 @@ mod tests {
             ("#define A64_MODULE_ABI(x) 2\n#define A64_MODULE_ABI 3\n", None),
             ("#define\x0bA64_MODULE_ABI\x0c3\r\n", Some(3)),
             ("#define A64_MODULE_ABI 3 /* (a) */ /* (b) */ // (the summary)\n", Some(3)),
+            ("#define \\ \nA64_MODULE_ABI 2\n", Some(2)),
+            ("#if 0\n#define A64_MODULE_ABI 3\n#endif\n#define \\\t\nA64_MODULE_ABI 2\n", None),
+            ("\u{feff}#define A64_MODULE_ABI 2\n", Some(2)),
+            ("\u{feff}#define A64_MODULE_ABI 2\n#if 0\n#define A64_MODULE_ABI 3\n#endif\n", None),
+            ("#define A64_MODULE_ABI 010\n", None),
+            ("#define A64_MODULE_ABI 0\n", None),
+            ("#define A64_MODULE_ABI 3\n#if A64_MODULE_ABI != 3\n#error\n#endif\n", None),
+            ("#define A64_MODULE_ABI 3\n#undef A64_MODULE_ABI\n", None),
+            ("#define A64_MODULE_ABI_OLD 2\n#define A64_MODULE_ABI 3\n", Some(3)),
+            (
+                "/* ls_game_module(A64_MODULE_ABI) */\n#define A64_MODULE_ABI 3   /* (A64_MODULE_ABI, the table's) */\n",
+                Some(3),
+            ),
         ] {
             assert_eq!(lift::whole::module_abi(h), n, "{h:?}");
         }
@@ -825,7 +860,8 @@ mod tests {
         // mode it reads set once, before it, from the one asked, the game's by default)
         let gate = statement_of(&f, f.find('{').unwrap(), gate_head);
         let mode = statement_of(&f, f.find('{').unwrap(), "c.mode=mode.unwrap_or(build_compile::Mode::Game);");
-        assert!(mode < gate && f.matches("c.mode=").count() == 1, "the mode not set once before the game's block: {f}");
+        let sets = f.match_indices("c.mode=").filter(|&(at, _)| !f[at + "c.mode=".len()..].starts_with('=')).count();
+        assert!(mode < gate && sets == 1, "the mode not set once before the game's block: {f}");
         let gate_end = block_end(&f, gate + gate_head.len() - 1);
         let check = statement_of(&f, gate + gate_head.len() - 1, "stages::check_module_abi(&p.work.gen_dir,&p.root)?;");
         let compile = at("st.compile.compile(&c,r)");
