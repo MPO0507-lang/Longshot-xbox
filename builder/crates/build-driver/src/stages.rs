@@ -593,12 +593,52 @@ mod tests {
     use super::{LiftAsk, fp_nan_mid, fp_native_on, lift_options_from, lift_texts_from, unicode_switches};
     use std::collections::BTreeSet;
 
-    /// Rust code without its `//` and `/* */` comments (block comments nest, as Rust's do), each `"..."` string (escapes
-    /// and all) left as `""`.
+    /// Rust code without its `//` and `/* */` comments (block comments nest, as Rust's do), each string left as `""` (a
+    /// `"..."` with its escapes, a raw `r#"..."#` with any number of `#`, either with a `b` before it) and each character
+    /// literal as `'_'` (a lifetime's `'` kept).
     fn code_of(src: &str) -> String {
         let (b, mut out, mut i) = (src.as_bytes(), Vec::new(), 0);
+        let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
         while i < b.len() {
-            if b[i] == b'"' {
+            // (a raw string: r, then #s, then a quote, the r not part of a name (a b before it is the string's))
+            let raw_at =
+                if b[i] == b'r' && (i == 0 || !ident(b[i - 1]) || (b[i - 1] == b'b' && (i < 2 || !ident(b[i - 2])))) {
+                    let hashes = b[i + 1..].iter().take_while(|&&c| c == b'#').count();
+                    (b.get(i + 1 + hashes) == Some(&b'"')).then_some(hashes)
+                } else {
+                    None
+                };
+            if let Some(hashes) = raw_at {
+                let close: Vec<u8> = std::iter::once(b'"').chain(std::iter::repeat_n(b'#', hashes)).collect();
+                let body = i + 2 + hashes;
+                i = b[body..]
+                    .windows(close.len())
+                    .position(|w| w == close.as_slice())
+                    .map_or(b.len(), |e| body + e + close.len());
+                out.extend_from_slice(b"\"\"");
+            } else if b[i] == b'\'' {
+                // (a character literal: an escape, or one character, then its closing quote; else a lifetime's quote)
+                let len = if b.get(i + 1) == Some(&b'\\') {
+                    b[i + 2..].iter().position(|&c| c == b'\'').map(|e| e + 3)
+                } else {
+                    src[i + 1..]
+                        .chars()
+                        .next()
+                        .map(char::len_utf8)
+                        .filter(|&n| b.get(i + 1 + n) == Some(&b'\''))
+                        .map(|n| n + 2)
+                };
+                match len {
+                    Some(n) => {
+                        out.extend_from_slice(b"'_'");
+                        i += n;
+                    }
+                    None => {
+                        out.push(b'\'');
+                        i += 1;
+                    }
+                }
+            } else if b[i] == b'"' {
                 i += 1;
                 while i < b.len() && b[i] != b'"' {
                     i += if b[i] == b'\\' { 2 } else { 1 };
@@ -733,6 +773,11 @@ mod tests {
             ("#define A64_MODULE_ABI (3)\n", None),
             ("#define A64_MODULE_ABI 3u\n", None),
             ("#define A64_MODULE_ABI 3 - 1\n#define A64_MODULE_ABI 3\n", None),
+            ("#define A64_MODULE_ABI 2\n#define A64_MODULE_ABI 2\n", None),
+            ("/*\n#define A64_MODULE_ABI 3\n*/\n#define A64_MODULE_ABI 2\n", Some(2)),
+            ("#define A64_MODULE_ABI 3 /* (the marks'\n   summary) */\n", Some(3)),
+            ("#define A64_MODULE_ABI \\\n3\n", Some(3)),
+            ("static const char* s = \"/*\";\n#define A64_MODULE_ABI 3\n", Some(3)),
             ("#define\x0bA64_MODULE_ABI\x0c3\r\n", Some(3)),
             ("#define A64_MODULE_ABI 3 /* (a) */ /* (b) */ // (the summary)\n", Some(3)),
         ] {
@@ -754,17 +799,18 @@ mod tests {
 
     #[test]
     fn a_compile_alone_checks_its_lift_s_module_abi_before_it_compiles() {
-        // (build.rs compile_only, read as code, its comments and spaces out: the check inside the block for the game's
-        // compiles itself, beside the hot split's, and that block before the compile; commented out, past the block (which
-        // would refuse a renderer alone an older lift it never reads), or under a condition of its own (a mode of the two
-        // left out), fails)
+        // (build.rs compile_only, read as code, its comments, strings' text and spaces out: the check inside the block for
+        // the game's compiles itself, beside the hot split's, that block a statement of the function itself, before the
+        // compile; commented out, past the block (which would refuse a renderer alone an older lift it never reads), or
+        // either under a condition of its own, fails)
         let src = include_str!("build.rs");
         let f = &src[src.find("pub fn compile_only(").expect("compile_only in build.rs")..];
-        let f: String = code_of(&f[..f.find("\n}\n").expect("compile_only's end")]).split_whitespace().collect();
+        let f: String = code_of(&f[..f.find("\n}\n").expect("compile_only's end") + 2]).split_whitespace().collect();
         let f = f.replace(",)", ")"); // (a call wrapped over lines, as rustfmt does, ends its arguments with a comma)
         let at = |s: &str| f.find(s).unwrap_or_else(|| panic!("compile_only no longer has {s}: {f}"));
         let gate_head = "ifmatches!(c.mode,build_compile::Mode::Game|build_compile::Mode::GameOnly){";
-        let gate = at(gate_head);
+        // (the game's block a statement of compile_only itself: not under a condition of its own, a mode given say)
+        let gate = statement_of(&f, f.find('{').unwrap(), gate_head);
         let gate_end = block_end(&f, gate + gate_head.len() - 1);
         let check = statement_of(&f, gate + gate_head.len() - 1, "stages::check_module_abi(&p.work.gen_dir,&p.root)?;");
         let compile = at("st.compile.compile(&c,r)");

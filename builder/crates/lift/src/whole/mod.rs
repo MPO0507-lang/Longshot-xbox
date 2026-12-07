@@ -306,28 +306,63 @@ fn pp_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\x0b' | '\x0c' | '\r')
 }
 
-/// A64_MODULE_ABI's value as its line gives it: a plain number with nothing but comments after it. Anything else (an
-/// expression such as `3 - 1`, a suffix, parentheses) is not read, so that a check refuses it rather than misread it.
-fn abi_value(v: &str) -> Option<u32> {
-    let digits = v.len() - v.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-    let mut rest = v[digits..].trim_start_matches(pp_space);
-    while let Some(r) = rest.strip_prefix("/*") {
-        rest = r.split_once("*/")?.1.trim_start_matches(pp_space);
+/// A C header as the preprocessor's first phases leave it: line splices (a backslash ending a line) joined, each comment
+/// (`/* */`, over as many lines as it spans, and `//`) a space, string and character literals as written.
+fn c_code(text: &str) -> String {
+    let text = text.replace("\\\r\n", "").replace("\\\n", "");
+    let (b, mut out, mut i) = (text.as_bytes(), Vec::new(), 0);
+    while i < b.len() {
+        match b[i] {
+            q @ (b'"' | b'\'') => {
+                let from = i;
+                i += 1;
+                while i < b.len() && b[i] != q && b[i] != b'\n' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                i = (i + 1).min(b.len());
+                out.extend_from_slice(&b[from..i]);
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                i = text[i + 2..].find("*/").map_or(b.len(), |e| i + 2 + e + 2);
+                out.push(b' ');
+            }
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+                out.push(b' ');
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
     }
-    (digits > 0 && (rest.is_empty() || rest.starts_with("//"))).then(|| v[..digits].parse().ok())?
+    String::from_utf8(out).unwrap_or_default()
 }
 
-/// The game module's ABI a runtime header speaks (`#define A64_MODULE_ABI <n>`, rt/a64.h, with the spaces the preprocessor
-/// allows around `#`, `define` and the name): None, no such line, or its value not a plain number ([`abi_value`]).
+/// The game module's ABI a runtime header speaks (rt/a64.h), read as the preprocessor's first phases leave it
+/// ([`c_code`]): exactly one `#define A64_MODULE_ABI <n>` (the spaces a directive allows around `#`, `define` and the
+/// name), its value a plain number. None where there is no such definition, more than one, or a value that is not a plain
+/// number (an expression such as `3 - 1`, a suffix, parentheses), so that a check refuses the header rather than misread
+/// it. (Conditional compilation is not followed: a definition is read wherever it stands.)
 pub fn module_abi(a64_h: &str) -> Option<u32> {
     let word = |s: &str, w: &str| -> Option<String> {
         let rest = s.strip_prefix(w)?;
         rest.starts_with(pp_space).then(|| rest.trim_start_matches(pp_space).to_string())
     };
-    a64_h.lines().find_map(|l| {
+    let code = c_code(a64_h);
+    let mut defined = code.lines().filter_map(|l| {
         let l = l.trim_start_matches(pp_space).strip_prefix('#')?.trim_start_matches(pp_space);
-        Some(abi_value(&word(&word(l, "define")?, "A64_MODULE_ABI")?))
-    })?
+        let v = word(&word(l, "define")?, "A64_MODULE_ABI")?;
+        let v = v.trim_end_matches(pp_space);
+        Some((!v.is_empty() && v.bytes().all(|c| c.is_ascii_digit())).then(|| v.parse().ok()).flatten())
+    });
+    let first = defined.next()?;
+    if defined.next().is_some() {
+        return None;
+    }
+    first
 }
 
 /// The game module's ABI this builder's lift writes (its own rt/a64.h, [`files::RUNTIME`]).
