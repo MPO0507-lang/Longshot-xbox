@@ -548,20 +548,72 @@ mod tests {
     use super::{LiftAsk, fp_nan_mid, fp_native_on, lift_options_from, lift_texts_from, unicode_switches};
     use std::collections::BTreeSet;
 
+    /// Rust code without its `//` and `/* */` comments, its `"..."` strings (escapes and all) as written.
+    fn code_of(src: &str) -> String {
+        let (b, mut out, mut i) = (src.as_bytes(), Vec::new(), 0);
+        while i < b.len() {
+            if b[i] == b'"' {
+                let from = i;
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                i = (i + 1).min(b.len());
+                out.extend_from_slice(&b[from..i]);
+            } else if b[i..].starts_with(b"//") {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            } else if b[i..].starts_with(b"/*") {
+                i = src[i + 2..].find("*/").map_or(b.len(), |e| i + 2 + e + 2);
+                out.push(b' ');
+            } else {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8(out).unwrap()
+    }
+
+    /// In `code`, the index just past the `}` that closes the `{` at `open`, braces in strings skipped.
+    fn block_end(code: &str, open: usize) -> usize {
+        let (b, mut depth, mut i, mut in_str) = (code.as_bytes(), 0i32, open, false);
+        while i < b.len() {
+            match (in_str, b[i]) {
+                (true, b'\\') => i += 1,
+                (_, b'"') => in_str = !in_str,
+                (false, b'{') => depth += 1,
+                (false, b'}') => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return i + 1;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        panic!("no end to the block at {open}: {code}")
+    }
+
     #[test]
     fn a_compile_alone_checks_its_lift_s_module_abi_before_it_compiles() {
-        // (build.rs compile_only: the check for the game's compiles, beside the hot split's, before the compile; read as
-        // code, its spaces out)
+        // (build.rs compile_only, read as code, its comments and spaces out: the check inside the block for the game's
+        // compiles, beside the hot split's, and that block before the compile; commented out, or past the block (which
+        // would refuse a renderer alone an older lift it never reads), fails)
         let src = include_str!("build.rs");
         let f = &src[src.find("pub fn compile_only(").expect("compile_only in build.rs")..];
-        let f: String = f[..f.find("\n}\n").expect("compile_only's end")].split_whitespace().collect();
+        let f: String = code_of(&f[..f.find("\n}\n").expect("compile_only's end")]).split_whitespace().collect();
+        let f = f.replace(",)", ")"); // (a call wrapped over lines, as rustfmt does, ends its arguments with a comma)
         let at = |s: &str| f.find(s).unwrap_or_else(|| panic!("compile_only no longer has {s}: {f}"));
-        let gate = at("ifmatches!(c.mode,build_compile::Mode::Game|build_compile::Mode::GameOnly){");
+        let gate_head = "ifmatches!(c.mode,build_compile::Mode::Game|build_compile::Mode::GameOnly){";
+        let gate = at(gate_head);
+        let gate_end = block_end(&f, gate + gate_head.len() - 1);
         let check = at("stages::check_module_abi(&p.work.gen_dir)?;");
         let compile = at("st.compile.compile(&c,r)");
         assert!(
-            gate < check && check < compile,
-            "the module ABI's check is not inside the game's gate before the compile: {f}"
+            gate < check && check < gate_end && gate_end <= compile,
+            "the module ABI's check is not inside the game's compiles' block, before the compile: {f}"
         );
     }
 
