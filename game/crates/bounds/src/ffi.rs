@@ -89,6 +89,37 @@ pub struct RotationResult {
     pub ends: u32,
 }
 
+/// A guest span as the object-sphere kernel reads it (`BoundsRotloopsView`): a host pointer or null.
+pub type RotloopsView = unsafe extern "C" fn(at: u64, n: u64) -> *const core::ffi::c_void;
+#[repr(C)]
+pub struct RotloopsCall {
+    pub object: u64,
+    pub system: u64,
+    pub state: u64,
+    pub viewers_end: u64,
+    pub listener_method: u64,
+    pub fz: i32,
+    pub view: RotloopsView,
+}
+#[derive(Default, Clone, Copy)]
+#[repr(C)]
+pub struct RotloopsResult {
+    pub center: [u32; 3],
+    pub radius: u32,
+    pub height_reach: u32,
+    pub ground_reach: u32,
+    pub far_reach_sq: u32,
+    pub half_height: u32,
+    pub margin: u32,
+    pub bias: u32,
+    pub marks: u32,
+    pub marks_written: u32,
+    pub first_viewer: u64,
+}
+unsafe extern "C" {
+    pub fn bounds_rotloops(call: &RotloopsCall, out: &mut RotloopsResult, reason: &mut i32) -> i32;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,6 +183,32 @@ mod tests {
             axis_scaled,
             negative,
             ends
+        );
+        check_layout!(
+            RotloopsCall,
+            bounds_layout_RotloopsCall,
+            object,
+            system,
+            state,
+            viewers_end,
+            listener_method,
+            fz,
+            view
+        );
+        check_layout!(
+            RotloopsResult,
+            bounds_layout_RotloopsResult,
+            center,
+            radius,
+            height_reach,
+            ground_reach,
+            far_reach_sq,
+            half_height,
+            margin,
+            bias,
+            marks,
+            marks_written,
+            first_viewer
         );
     }
 }

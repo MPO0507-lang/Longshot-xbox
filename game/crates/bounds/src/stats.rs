@@ -1,7 +1,7 @@
 //! Each worker writes its own counts. The registry keeps a live worker's readable through shutdown, including its last
 //! call; a worker that exits folds its counts into the totals of exited workers and leaves the registry, so the registry
 //! holds only the threads alive now.
-use super::{ERRORS, Error, PIECES, ROTATION_COUNTER, placed};
+use super::{ERRORS, Error, OBJECT_SPHERE_COUNTER, PIECES, ROTATION_COUNTER, placed};
 use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use native_hook::{
     declines::{Class, Key, Table, Why},
@@ -16,13 +16,15 @@ const COMPARED: usize = 1;
 const MISMATCH: usize = 2;
 const EXPECTED: usize = 3;
 const REASON: usize = 4;
+/// The model box, the bounding sphere, the rotation step and the object sphere.
+const PIECE_ROWS: usize = 4;
 // Each cell has exactly one writer at a time: the thread which registered this table, or (the exited totals) whoever
 // holds the registry's lock. Relaxed publication keeps the last partial batch visible even while that thread is idle.
 #[derive(Default)]
-struct Counts([[AtomicI64; REASON + ERRORS.len()]; 3]);
+struct Counts([[AtomicI64; REASON + ERRORS.len()]; PIECE_ROWS]);
 impl Counts {
     const fn new() -> Self {
-        Self([const { [const { AtomicI64::new(0) }; REASON + ERRORS.len()] }; 3])
+        Self([const { [const { AtomicI64::new(0) }; REASON + ERRORS.len()] }; PIECE_ROWS])
     }
     fn get(&self, piece: usize, count: usize) -> i64 {
         self.0[piece][count].load(Relaxed)
@@ -97,7 +99,7 @@ pub fn compare(id: usize, differs: bool) {
         }
     });
 }
-#[cfg(feature = "fake")]
+/// A stretch's answer made in check mode, to be compared at its way out.
 pub fn expect_exit(id: usize) {
     with_counts(|t| t.add(id, EXPECTED, 1));
 }
@@ -106,7 +108,7 @@ pub fn log(final_counts: bool) {
     let mut line = Lines::new("bounds".to_owned());
     let rotation = cfg!(feature = "fake").then_some(ROTATION_COUNTER);
     // Only the wired pieces: an unwired piece is never called.
-    for (id, site) in PIECES.iter().map(|p| (p.slot, p.site)).chain(rotation).filter(|&(_, site)| placed(site)) {
+    for (id, site) in PIECES.iter().map(|p| (p.slot, p.site)).chain(rotation).chain([OBJECT_SPHERE_COUNTER]).filter(|&(_, site)| placed(site)) {
         let sum = |s| workers.sum(id, s);
         let mut table = Table::default();
         for error in ERRORS {
@@ -127,6 +129,7 @@ pub fn log(final_counts: bool) {
                 Error::Other => "other",
                 Error::Patch => "patched or unknown code",
                 Error::NoLift => "lift unavailable",
+                Error::Value => "nan or infinity",
             };
             table.keys.push(Key { why: Why { what, cls: Class::Call }, calls, records: calls, captured: 0 });
             table.declined += calls;
@@ -142,7 +145,7 @@ pub fn log(final_counts: bool) {
             sum(COMPARED),
             sum(MISMATCH)
         );
-        if id == ROTATION_COUNTER.0 {
+        if id == ROTATION_COUNTER.0 || id == OBJECT_SPHERE_COUNTER.0 {
             use std::fmt::Write as _;
             write!(counts, " not compared {}", sum(EXPECTED) - sum(COMPARED)).expect("write to a string");
         }
@@ -180,6 +183,18 @@ pub fn test_registered(counts: usize) -> bool {
 
 #[cfg(test)]
 pub fn rotation_checks() -> [i64; 3] {
+    stretch_checks(ROTATION_COUNTER.0)
+}
+
+/// A stretch's answers made in check mode, compared, and mismatched, over every worker.
+#[cfg(test)]
+pub fn stretch_checks(id: usize) -> [i64; 3] {
     let workers = registry();
-    [EXPECTED, COMPARED, MISMATCH].map(|k| workers.sum(ROTATION_COUNTER.0, k))
+    [EXPECTED, COMPARED, MISMATCH].map(|k| workers.sum(id, k))
+}
+
+/// A piece's calls answered and declined for `why`, over every worker.
+#[cfg(test)]
+pub fn test_reason(id: usize, why: Option<Error>) -> i64 {
+    registry().sum(id, why.map_or(ANSWER, |e| REASON + e as usize))
 }

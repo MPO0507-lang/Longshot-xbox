@@ -1,6 +1,6 @@
 [package]
 name = "bounds"
-description = "Native model boxes, bounding spheres and transform rotation"
+description = "Native model boxes, bounding spheres, transform rotation and object spheres"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

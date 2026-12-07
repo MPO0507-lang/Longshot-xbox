@@ -4,6 +4,7 @@ mod ffi;
 mod input;
 mod layout;
 mod model;
+mod object_sphere;
 mod palette;
 mod pieces;
 #[cfg(feature = "fake")]
@@ -31,8 +32,10 @@ enum Error {
     Other,
     NoLift,
     Patch,
+    /// A NaN or an infinity in the arithmetic (the object sphere's kernel declines those).
+    Value,
 }
-const ERRORS: [Error; 12] = [
+const ERRORS: [Error; 13] = [
     Error::Gate,
     Error::Range,
     Error::Image,
@@ -45,6 +48,7 @@ const ERRORS: [Error; 12] = [
     Error::Other,
     Error::NoLift,
     Error::Patch,
+    Error::Value,
 ];
 
 #[derive(Default)]
@@ -121,6 +125,7 @@ const BOUNDING_SPHERE: Piece = Piece {
 // its translated code. Its callbacks stay for the crate's tests.
 const PIECES: &[&Piece] = &[&MODEL_BOX, &BOUNDING_SPHERE];
 const ROTATION_COUNTER: (usize, &str) = (2, "bounds.rotation");
+const OBJECT_SPHERE_COUNTER: (usize, &str) = (3, "bounds.objectSphere");
 
 static STOCK: AtomicU8 = AtomicU8::new(0);
 
@@ -135,6 +140,9 @@ pub fn refresh_patch_ranges() {
     #[cfg(feature = "fake")]
     if host_sys::info::exefs_overlaps(layout::ROTATION_CODE) == Some(false) {
         stock |= 1 << ROTATION_COUNTER.0;
+    }
+    if host_sys::info::exefs_overlaps(layout::OBJECT_SPHERE_CODE) == Some(false) {
+        stock |= 1 << OBJECT_SPHERE_COUNTER.0;
     }
     STOCK.store(stock, Relaxed);
 }
@@ -352,7 +360,7 @@ fn every_callback() -> Vec<(&'static str, SiteFn)> {
         .collect();
     #[cfg(feature = "fake")]
     let sites = rotation::install(sites, mode, ab);
-    sites
+    object_sphere::install(sites, mode, ab)
 }
 
 /// Log the final counts for every piece.

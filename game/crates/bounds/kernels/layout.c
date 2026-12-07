@@ -4,6 +4,7 @@
 #include "sphere/bounds_kernels.h"
 #include "bsphere/bounds_bsphere.h"
 #include "rot/bounds_rot.h"
+#include "rotloops/bounds_rotloops.h"
 
 const size_t bounds_layout_BoxCall[] = {
     sizeof(BoundsBoxCall), _Alignof(BoundsBoxCall),
@@ -82,6 +83,30 @@ const size_t bounds_layout_RotationResult[] = {
     offsetof(BoundsRotResult, axis_scaled),
     offsetof(BoundsRotResult, negative),
     offsetof(BoundsRotResult, ends),
+};
+const size_t bounds_layout_RotloopsCall[] = {
+    sizeof(BoundsRotloopsCall), _Alignof(BoundsRotloopsCall),
+    offsetof(BoundsRotloopsCall, object),
+    offsetof(BoundsRotloopsCall, system),
+    offsetof(BoundsRotloopsCall, state),
+    offsetof(BoundsRotloopsCall, viewers_end),
+    offsetof(BoundsRotloopsCall, listener_method),
+    offsetof(BoundsRotloopsCall, fz),
+    offsetof(BoundsRotloopsCall, view),
+};
+const size_t bounds_layout_RotloopsResult[] = {
+    sizeof(BoundsRotloopsResult), _Alignof(BoundsRotloopsResult),
+    offsetof(BoundsRotloopsResult, center),
+    offsetof(BoundsRotloopsResult, radius),
+    offsetof(BoundsRotloopsResult, height_reach),
+    offsetof(BoundsRotloopsResult, ground_reach),
+    offsetof(BoundsRotloopsResult, far_reach_sq),
+    offsetof(BoundsRotloopsResult, half_height),
+    offsetof(BoundsRotloopsResult, margin),
+    offsetof(BoundsRotloopsResult, bias),
+    offsetof(BoundsRotloopsResult, marks),
+    offsetof(BoundsRotloopsResult, marks_written),
+    offsetof(BoundsRotloopsResult, first_viewer),
 };
 /* Use the same compiler and flags as the kernel, including custom CPU targets. */
 int bounds_has_native_rotation(void) {

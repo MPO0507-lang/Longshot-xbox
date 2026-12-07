@@ -6,7 +6,7 @@ fn main() {
     native_build::use_clang(&mut build, "bounds");
     native_build::at_game_level(&mut build);
     build.std("gnu11").flag("-ffp-contract=off").flag("-fno-strict-aliasing").flag("-fno-exceptions").opt_level(2);
-    for file in ["box/bounds_kernels.c", "bsphere/bounds_bsphere.c"] {
+    for file in ["box/bounds_kernels.c", "bsphere/bounds_bsphere.c", "rotloops/bounds_rotloops.c"] {
         build.file(format!("kernels/{file}"));
     }
     if std::env::var_os("CARGO_FEATURE_FAKE").is_some() {

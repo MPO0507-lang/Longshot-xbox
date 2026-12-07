@@ -1,8 +1,8 @@
 # Native model bounds
 
-The engine registers whole-function entries for model box and bounding sphere. Transform-history rotation is unwired ([below](#unwired-since-2235)): its kernel, callbacks and tests stay, but its sites are not in the site table, so the game runs its translated code. The C kernels in `kernels/` were written from the [behavioural kits](../../../docs/dev/reference/native-bounds/README.md). `HOS_NATIVE_BOUNDS` selects native execution, translation (`0`), or comparison (`check`).
+The engine registers whole-function entries for model box and bounding sphere, plus a jump site for the object pass's bounding sphere. Transform-history rotation is unwired ([below](#unwired-since-2235)): its kernel, callbacks and tests stay, but its sites are not in the site table, so the game runs its translated code. The C kernels in `kernels/` were written from the [behavioural kits](../../../docs/dev/reference/native-bounds/README.md). `HOS_NATIVE_BOUNDS` selects native execution, translation (`0`), or comparison (`check`).
 
-An ExeFS patch that touches a signature, guard or site point can prevent placement. At game initialization the build's patch manifest identifies affected routines. Each hook leaves its work to translation if the manifest is unavailable or a patch intersects its code. The model-box check also covers the shape-of-mesh class function, the mesh-box class function and the matrix transform. Other bounds hooks can continue to answer.
+An ExeFS patch that touches a signature, guard or site point can prevent placement. At game initialization the build's patch manifest identifies affected routines. Each hook leaves its work to translation if the manifest is unavailable or a patch intersects its code. The model-box check also covers the shape-of-mesh class function, the mesh-box class function and the matrix transform. The object sphere's also covers the fast paths of the three settings readers its stretch calls. Other bounds hooks can continue to answer.
 
 ## Guarded production hooks
 
@@ -42,6 +42,34 @@ In the game (2026-12-06), with all three pieces wired, every native area merged 
 The four unwired sites (`bounds.rotation` with its zero-angle resume and two check-mode exits) are out of `game/sites/sites.toml`, so the lift places nothing there and pays no site cost. `callbacks` installs only the pieces whose sites the table has, and the counts log only those. The `fake` feature builds rotation's callbacks and kernel for the crate's offline tests, on model box's site ID.
 
 **Bounding sphere, wired again (2026-12-10).** A new kernel (`kernels/bsphere/bounds_bsphere.c`), written by separate implementer sessions from the revised kit alone ([reference](../../../docs/dev/reference/native-bounds/README.md)), is faster than main's lift through the production hook: 305.41 against 421.40 ns a call (main @ `0ffba5481`'s own object of the routine against the branch's lift with the site and the release callback; 320 ordinary inputs on which main, the site off and the callback agree on every observable byte, each answered; MXCSR as a game thread's for the case's FZ; one core; three trials of 28 interleaved rounds, medians, the callback faster than main in every trial; load 6 to 7 %). The site off costs 444.72. The kernel alone, in the kit's paired bench against main's object of the routine: 146.50 against 544.02 ns a call. The kit's check, four seeds of 20,000 cases plus its directed cases at x86-64-v3, v2 and the baseline: 0 mismatches, every outcome the reference's. The revised kit enters the kernel at the game's own float control for the call's FZ (MXCSR `0x9FC0` under FZ, `0x1F80` without), so plain SSE arithmetic flushes as the game does; it requires a decline where an add or subtract gives a result the flush turns into zero, since the routine raises Underflow there.
+
+## The object's bounding sphere
+
+`bounds.objectSphere` is a `jump` site in the bounds update's object pass (kit `rotloops`): from the store of the
+object's new state word to the first step of the viewer walk. It does not overlap rotation's stretch, which lies later
+in the same routine; each has its own sites, stock check and counter line. The kernel (`kernels/rotloops/`) takes the
+object, the system record, the new state word, the viewer list's end marker and the expected listener method (an image
+cell, read in place), and reads guest memory through a view callback: a host pointer straight into the guest window
+(`native_hook::mem::host`), null at or below the guest null guard (`0x100000`, as `hook_read`), outside the window, or
+on the routine's frame (`[SP, SP + 0x9a0)`), which no record may share. The kernel asks only for spans on pages the
+routine reads on that call (its kit's rule, which its offline gate checked page by page), so a direct load commits a
+page exactly where the lifted load would.
+
+When it answers, the hook stores the state word, the mark word when the pass stores it, and the routine's working
+copies in its frame (the centre and radius in three lane orders and as splats, the reaches, the bias and three
+constant words), marks them for the write watch, and sets what the walk reads: the first viewer, the walk's three
+counters, and the radius, height reach, margin, a zero and the centre in whole vector registers (upper bits zero). It
+leaves NZCV, FPSR and every other register as they are. Before the kernel runs, it declines on the float control, on
+patched code, and on a store span (the object's mark-to-state span or the frame's) outside the window or inside the
+game image; the kernel declines on the routine's other ways out, the parent lookups, NaNs and infinities, the
+flush-to-zero boundary class, a null view, and a read that would see a word the pass stored.
+
+In check mode the jump computes the answer and writes nothing; the translated pass runs. The way out
+(`bounds.objectSphereEnd`, installed only in check mode, reached again once a viewer) compares the first arrival after
+an answered pass on the same guest context: the registers the rest of the routine reads, whole (the ones the hook sets
+and the record pointers and SP that pass through), FPSR, every byte of the frame `[SP, SP + 0x9a0)` and the object's
+span from the mark word to the end of the state word, each against its bytes at the jump with the predicted stores
+laid over them. A prediction a second pass replaces before its way out is counted as not compared.
 
 ## The float control
 

@@ -72,3 +72,60 @@ pub mod rotation {
     /// Frame offsets and source lanes of the three words saved by the rotation step.
     pub const ROT_SPILLS: [(usize, usize); 3] = [(0x104, 8), (0xe8, 11), (0xec, 10)];
 }
+
+/// The object's bounding sphere: one stretch of the bounds update's object pass (kit `rotloops`), from the store of the
+/// object's new state word to the viewer walk, and the fast paths of the three settings readers the stretch calls.
+pub const OBJECT_SPHERE_CODE: &[(u64, u64)] =
+    &[(0x8002_1ca0 + 0xb04, 0xeac - 0xb04), (0x8002_9010, 0x5c), (0x8002_1be0, 0x5c), (0x8002_90d0, 0x5c)];
+
+pub mod object_sphere {
+    /// The image cell holding the address of the listener method the pass expects.
+    pub const LISTENER_CELL: u64 = 0x84ca_82f0;
+    /// Registers at the way in: the new state word, the object record, the system record, the viewer list's end marker.
+    pub const STATE: usize = 8;
+    pub const OBJECT: usize = 20;
+    pub const SYSTEM: usize = 21;
+    pub const VIEWERS_END: usize = 23;
+    /// Registers at the way out: the first viewer, and the walk's three counters with their starting values.
+    pub const FIRST_VIEWER: usize = 19;
+    pub const WALK: [(usize, u64); 3] = [(26, 0), (27, 1), (28, 0x7fc0_0000)];
+    /// Vector registers at the way out (each written whole, the upper 96 bits zero).
+    pub const RADIUS: usize = 8;
+    pub const HEIGHT_REACH: usize = 10;
+    pub const MARGIN: usize = 11;
+    pub const ZERO: usize = 14;
+    pub const CENTER_X: usize = 29;
+    pub const CENTER_Z: usize = 30;
+    pub const CENTER_Y: usize = 31;
+    /// What the rest of the routine reads after the stretch (check mode compares these whole): the registers above,
+    /// the record pointers that pass through it, and SP.
+    pub const LIVE_X: u32 =
+        1 << FIRST_VIEWER | 1 << OBJECT | 1 << SYSTEM | 1 << 22 | 1 << VIEWERS_END | 0b111 << 26 | 1 << 31;
+    pub const LIVE_V: u32 =
+        1 << RADIUS | 1 << HEIGHT_REACH | 1 << MARGIN | 1 << ZERO | 1 << CENTER_X | 1 << CENTER_Z | 1 << CENTER_Y;
+    /// The object record's two words the pass stores.
+    pub const OBJECT_STATE: u64 = 0xb8;
+    pub const OBJECT_MARKS: u64 = 0x6c;
+    /// The routine's frame from SP, which no record may share, and the span of it the pass stores in.
+    pub const FRAME: u64 = 0x9a0;
+    pub const FRAME_FIRST: usize = 0x88;
+    pub const FRAME_END: usize = 0x998;
+    /// The frame's working copies (offsets from SP).
+    pub const HALF_HEIGHT: usize = 0x88;
+    pub const ZERO_WORDS: [usize; 3] = [0x98, 0xc8, 0x12c];
+    /// The centre and radius as four lanes, in three lane orders: y z r x, x y z r, z r x y.
+    pub const SPHERE_YZRX: usize = 0xa0;
+    pub const SPHERE_XYZR: usize = 0xb0;
+    pub const SPHERE_ZRXY: usize = 0xd0;
+    pub const FAR_REACH_SQ: usize = 0xe4;
+    pub const BIAS: usize = 0xe8;
+    pub const GROUND_REACH: usize = 0xec;
+    pub const CENTER_Z_WORD: usize = 0x104;
+    pub const ONE_WORD: usize = 0x120;
+    /// Each centre coordinate four times: z, y, x.
+    pub const SPLAT_ZYX: usize = 0x130;
+    /// Each centre coordinate followed by twelve zero bytes: x, y, z.
+    pub const SINGLE_XYZ: usize = 0x170;
+    /// The centre, the radius, then the centre's x and y again.
+    pub const SPHERE_SIX: usize = 0x980;
+}

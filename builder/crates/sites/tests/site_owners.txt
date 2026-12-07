@@ -382,3 +382,5 @@ save.fileSlotOther	system/save-slots
 save.fileSlotThird	system/save-slots
 bounds.boundingSphere	core
 bounds.modelBox	core
+bounds.objectSphere	core
+bounds.objectSphereEnd	core
