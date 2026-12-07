@@ -1133,7 +1133,7 @@ fn each_ordered_op_is_written_with_its_ordering() {
     }
     // (last: a mark may branch, on the GPU's pages)
     f.push(b, Op::Mark { addr: at, bytes: 8 });
-    let marks = 2;
+    let marks = 3; // (a mark's two pages' stores, then its group's summary byte's: rt/a64.h A64_DIRTY_SUM)
     f.terminate(b, Term::Return);
     f.verify().unwrap();
     let opts = Options::default();
@@ -1208,8 +1208,13 @@ fn each_ordered_op_is_written_with_its_ordering() {
         pages.push(page.unwrap_or_else(|| panic!("{p}: not into the dirty-page table:\n{text}")));
     }
     assert_eq!(plain_marks(&lines), Vec::<&str>::new(), "{text}");
-    // (its first byte's page and its last's: two indices)
-    assert!(pages.len() == 2 && pages[0] != pages[1], "{pages:?}: one page marked twice:\n{text}");
+    // (its first byte's page and its last's: two indices; then the marks' summary's byte, the first page's group's, past
+    // the marks: rt/a64.h A64_DIRTY_SUM)
+    assert!(pages.len() == 3 && pages[0] != pages[1], "{pages:?}: not two pages and their summary:\n{text}");
+    let def = |name: &str| lines.iter().copied().find(|l| l.starts_with(&format!("{name} = "))).unwrap_or("");
+    let sum = shaped(def(pages[2]), &format!("%_ = add i64 %_, {}", Options::default().dirty_pages));
+    let group = sum.and_then(|n| shaped(def(n[1]), &format!("%_ = lshr i64 {}, {}", pages[0], abi::DIRTY_SUM_SHIFT)));
+    assert!(group.is_some(), "{}: not the summary byte of the first page's group:\n{text}", pages[2]);
     assert!(Options::default().mark_bitmap, "the bitmap's branch is checked below");
     let branch =
         (last..named[wants.len()]).find_map(|i| shaped(lines[i], "br i1 %_, label %_, label %_").map(|n| (i, n)));

@@ -953,9 +953,23 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
             let at = text.find(&format!(" @t_{name}(")).unwrap_or_else(|| panic!("no t_{name}"));
             let body = &text[at..at + text[at..].find("\n}\n").expect("the function's end")];
             let lines: Vec<String> = body.lines().skip(1).map(tidy).collect();
+            // (a pointer into the dirty-page table: a getelementptr on @a64_dirty, or on such a pointer, as LLVM splits the
+            // marks' summary's address, past the marks, into the group's offset and the marks' size)
             let marks = |p: &str| {
-                let def = format!("{p} = getelementptr ");
-                lines.iter().any(|l| l.starts_with(&def) && l.split_whitespace().any(|w| w == "@a64_dirty,"))
+                let mut p = p.to_string();
+                for _ in 0..4 {
+                    let def = format!("{p} = getelementptr ");
+                    let Some(l) = lines.iter().find(|l| l.starts_with(&def)) else { return false };
+                    let w: Vec<&str> = l.split_whitespace().collect();
+                    if w.contains(&"@a64_dirty,") {
+                        return true;
+                    }
+                    match w.iter().position(|&x| x == "ptr").and_then(|i| w.get(i + 1)) {
+                        Some(base) if base.starts_with('%') => p = base.trim_end_matches(',').to_string(),
+                        _ => return false,
+                    }
+                }
+                false
             };
             let (mut loaded, mut swapped, mut marked, mut from) = (Vec::new(), Vec::new(), 0, Vec::new());
             for line in &lines {
