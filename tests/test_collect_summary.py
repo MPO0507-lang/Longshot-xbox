@@ -15,15 +15,17 @@ tests check the IR). The checks:
 - a mark published in the middle of a walk (after each group's byte taken, after each page taken, and after each
   taken group's window read for marks left and found empty, in turn): it is taken in this walk or left for the next with
   its group's byte set, never lost and never taken twice; the case of a group taken by one range,
-  the next range sharing its page, and a mark published in the group before;
+  the next range sharing its page, and a mark published in the group before; a page marked before the walk and marked
+  again right after its take (random, and at the page two taken groups' windows share): found once in the walk and once
+  in the next;
 - five threads (three writers bumping a page's version before they mark it, two walks) for half a second: once the
   writers stop and two last walks run, every page's latest version was read by a walk after a mark of it was taken, and
   no mark of the walked pages is left (a mark whose group's byte was lost);
 - HOS_COLLECT_SUMMARY: on unset, off by the switches' one rule, logged once; the host's two callbacks (host_collect,
   host_collect_in) take the summary walk when it is on and collect_in when it is off;
-- the checks catch eleven mutations of the code (each fixture must fail): the window without the next group's first page;
+- the checks catch twelve mutations of the code (each fixture must fail): the window without the next group's first page;
   no byte set back for a mark left; a group shared by two ranges walked for the first alone; the rule for a group before
-  the last taken dropped; the group's byte taken relaxed; the group's byte read, not cleared; the group's byte read, and
+  the last taken dropped; the next group's part from its window's first page; the group's byte taken relaxed; the group's byte read, not cleared; the group's byte read, and
   cleared only where its window was found empty; hos_mark_written without its groups; hos_mark_written_here without its
   groups; the host's callbacks with the walks swapped; A64_MARK without its groups.
 
@@ -96,10 +98,11 @@ static void lifted_mark(uint64_t a, uint64_t n) {
 /* the seams: after the seam_k-th group byte taken (kind 1) or page taken (kind 0), a mark published at seam_page by the
    lifted code's mark (what a store on another thread does at that point of the walk); kind 2, after the seam_k-th
    taken group's window read for marks left and found empty, a mark published in that window (below the summary walk's
-   cut: a walk that cleared a byte only once it found the window empty would strand it) */
+   cut: a walk that cleared a byte only once it found the window empty would strand it); kind 3, after the seam_k-th page
+   taken, that page marked again (a walk that gave a page a part twice would take it twice) */
 static int seam_kind = -1, seam_k, seam_n;
 static uint64_t seam_page;
-static uint64_t seam_published;   /* (kind 2: the page it published, in the window found empty; ~0: none) */
+static uint64_t seam_published;   /* (kinds 2 and 3: the page it published; ~0: none) */
 static uint8_t base[A64_DIRTY_BYTES];   /* (the seams' marks before the walk) */
 /* (a take weaker than acquire: the marks and the data a page's take makes visible would not be ordered after it on arm64;
    x86 would not show it, so the order the walk asks for is checked as it is asked) */
@@ -111,6 +114,10 @@ static inline uint8_t seam_exchange(uint8_t *m, uint8_t v, int o) {
     seam_order(o);
     const uint8_t old = __atomic_exchange_n(m, v, __ATOMIC_ACQUIRE);
     if (old && seam_kind == 0 && ++seam_n == seam_k) lifted_mark(seam_page << 12 | 0x10, 8);
+    if (old && seam_kind == 3 && ++seam_n == seam_k) {
+        seam_published = (uint64_t)(m - a64_dirty);
+        lifted_mark(seam_published << 12 | 0x10, 8);
+    }
     return old;
 }
 static inline uint8_t seam_fetch_and(uint8_t *m, uint8_t v, int o) {
@@ -270,7 +277,7 @@ static void seams(void) {
         memcpy(base, a64_dirty, sizeof base);
         memcpy(left, a64_dirty, A64_DIRTY_PAGES);
         const size_t k = plain(CR, n, left, expect);
-        for (int kind = 0; kind < 3; kind++) {
+        for (int kind = 0; kind < 4; kind++) {
             for (int s = 1; s <= 12; s++) {
                 uint64_t q = lo + rnd() % (hi - lo);
                 if (s == 1) q = lo;
@@ -280,21 +287,25 @@ static void seams(void) {
                 uint32_t *pages = 0;
                 const int64_t n1 = collect_sum(CR, n, &pages);
                 seam_kind = -1;
-                if (kind == 2) q = seam_published;   /* (the page it published: none if no window was found empty) */
+                if (kind >= 2) q = seam_published;   /* (the page it published: none if no window was found empty, or
+                                                        fewer pages were taken) */
                 const int published = seam_n >= s && q != ~0ull;
                 if (published && a64_dirty[q] && !covered(q))
                     FAIL("seam %d after %d: page %llu published in the walk, its mark left with no group byte after it", kind, s,
                          (unsigned long long)q);
                 int q1 = 0;
-                size_t e = 0;
+                size_t e = 0, kq = 0;   /* (kind 3: q was marked before the walk too; the plain walk's other pages compared) */
+                for (size_t i = 0; kind == 3 && i < k; i++) kq += expect[i] == q;
                 for (int64_t i = 0; i < n1; i++) {
                     if (pages[i] == q) { q1++; continue; }
+                    while (kind == 3 && e < k && expect[e] == q) e++;
                     if (e >= k || pages[i] != expect[e]) { free(pages); FAIL("seam %d after %d: a page found out of the plain walk's order", kind, s); }
                     e++;
                 }
                 free(pages);
+                while (kind == 3 && e < k && expect[e] == q) e++;
                 if (e != k) FAIL("seam %d after %d (page %llu): %zu of the %zu pages marked before the walk found", kind, s,
-                                 (unsigned long long)q, e, k);
+                                 (unsigned long long)q, e - kq, k - kq);
                 pages = 0;
                 const int64_t n2 = collect_sum(CR, n, &pages);
                 int q2 = 0;
@@ -303,12 +314,18 @@ static void seams(void) {
                 free(pages);
                 int in_range = 0;
                 for (int r = 0; r < n; r++)
-                    in_range |= q >= ranges[r][0] >> 12 && q < (ranges[r][1] + 4095) >> 12;
-                if (published && in_range && q1 + q2 != 1)
-                    FAIL("seam %d after %d: page %llu published in the walk, found %d times in it and %d in the next", kind, s,
-                         (unsigned long long)q, q1, q2);
-                if (!(published && in_range) && q1 + q2)
-                    FAIL("seam %d after %d: page %llu found, not published in the ranges", kind, s, (unsigned long long)q);
+                    in_range += q >= ranges[r][0] >> 12 && q < (ranges[r][1] + 4095) >> 12;
+                if (kind == 3) {   /* (a page in one range: walked once, so its new mark is the next walk's) */
+                    if (published && in_range == 1 && (q1 != 1 || q2 != 1))
+                        FAIL("seam 3 after %d: page %llu, taken and marked again in the walk, found %d times in it and %d in the "
+                             "next (once each)", s, (unsigned long long)q, q1, q2);
+                } else {
+                    if (published && in_range && q1 + q2 != 1)
+                        FAIL("seam %d after %d: page %llu published in the walk, found %d times in it and %d in the next", kind,
+                             s, (unsigned long long)q, q1, q2);
+                    if (!(published && in_range) && q1 + q2)
+                        FAIL("seam %d after %d: page %llu found, not published in the ranges", kind, s, (unsigned long long)q);
+                }
                 if (other) FAIL("seam %d after %d: the next walk found %d pages no one marked", kind, s, other);
                 schedules++;
             }
@@ -334,6 +351,31 @@ static void seams(void) {
         free(pages);
         if (!found50) FAIL("a group shared by two ranges, a store in the group before it: page %llu, marked before the walk, "
                            "not found", (unsigned long long)(edge + 50));
+    }
+    /* (one range over groups c and c + 1, both taken: c's window ends at c + 1's first page, where c + 1's begins; that
+       page, marked before the walk, is marked again right after its take: walked once, it is found once in this walk and
+       once in the next) */
+    if (!bad) {
+        memset(a64_dirty, 0, sizeof a64_dirty);
+        const uint64_t c = 20, edge = (c + 1) << A64_DIRTY_SUM_SHIFT;
+        ranges[0][0] = (c << A64_DIRTY_SUM_SHIFT) << 12, ranges[0][1] = (edge + 100) << 12;
+        lifted_mark((c << A64_DIRTY_SUM_SHIFT | 5) << 12, 8);   /* (group c) */
+        lifted_mark(edge << 12, 8);                             /* (group c + 1's first page) */
+        seam_kind = 3, seam_k = 2, seam_n = 0, seam_published = ~0ull;
+        uint32_t *pages = 0;
+        const int64_t n1 = collect_sum(CR, 1, &pages);
+        seam_kind = -1;
+        int q1 = 0, q2 = 0;
+        for (int64_t i = 0; i < n1; i++) q1 += pages[i] == edge;
+        free(pages);
+        pages = 0;
+        const int64_t n2 = collect_sum(CR, 1, &pages);
+        for (int64_t i = 0; i < n2; i++) q2 += pages[i] == edge;
+        free(pages);
+        if (seam_published != edge || q1 != 1 || q2 != 1)
+            FAIL("the page two groups' windows share (page %llu), marked again after its take: found %d times in the walk and "
+                 "%d in the next (once each)", (unsigned long long)edge, q1, q2);
+        schedules++;
     }
     if (!bad) printf("seams: %ld schedules, a mark published in a walk taken in it or in the next, once\n", schedules);
 }
@@ -494,6 +536,8 @@ MUTATIONS = {
     "no byte set back for a mark left": ("backend", "if (marks_any(w0, w1)) __atomic_store_n(", "if (0 && marks_any(w0, w1)) __atomic_store_n(", 1),
     "a group two ranges share walked for the first alone": ("backend", "if (!ntaken || c != last) {", "{", 1),
     "the rule for a group before the last taken dropped": ("backend", "if (ntaken && c < last) continue;", "", 1),
+    "the next group's part from its window's first page (a page given two parts)": (
+        "backend", "if (a >= b) continue;\n            next = b;", "if (a >= b) continue;", 1),
     "the group's byte taken relaxed": ("backend", "!__atomic_fetch_and(s, 0, __ATOMIC_ACQUIRE)", "!__atomic_fetch_and(s, 0, __ATOMIC_RELAXED)", 1),
     "the group's byte read, not cleared": ("backend", "!__atomic_fetch_and(s, 0, __ATOMIC_ACQUIRE)", "!__atomic_load_n(s, __ATOMIC_ACQUIRE)", 1),
     "the group's byte read, cleared where its window was found empty": (
