@@ -2,7 +2,7 @@
 
 The skeletal animation hooks run by default under `HOS_NATIVE_ANIMATION`. Each wired kernel gives
 the game's result bit for bit. A declined call runs lifted. The
-[animation reference](../../../docs/dev/reference/native-animation/README.md) describes the seven kernels and their proofs. The `fake` feature adds the unwired kernels and hooks for offline tests.
+[animation reference](../../../docs/dev/reference/native-animation/README.md) describes the nine kernels and their proofs. The `fake` feature adds the unwired kernels and hooks for offline tests.
 
 ## Wired and unwired
 
@@ -59,6 +59,11 @@ table above's.
 | palette | 300.3 | 298.2 | 285.3 | wired (unwired since #2235, above) |
 | bones | 8,523.0 | 8,554.2 | 1,652.6 | wired |
 | world | 565.4 | 570.0 | 469.3 | wired (unwired since #2235, above) |
+| poseSum, poseScan | | | | wired, not timed yet |
+
+The pose stretches of `f_801d99a0` (the four driver-list sums and the two descendant scans) have no production-hook
+timing yet: the run's baseline tool refuses a stretch inside a routine the lifter splits, which this one is. The
+in-game measurement decides.
 
 TSC brackets on the original callbacks put counter publication at 89 ns for blend, 78 for blendQuat,
 81 for rotRows, 86 for curves and 93 for palette. A plain call now publishes only its changed counters under
@@ -115,7 +120,9 @@ predate the reads taken before the kernel and the copy of the result.
 ## Main parts
 
 - `kernels/`: the kernels, C written from the specs, one file a kit (`anim_rotations.c`: the two blends and the
-  rotation rows; `anim_curves.c`; `anim_palette.c`; `anim_world.c`; `anim_bones.c`), each with its interface header
+  rotation rows; `anim_curves.c`; `anim_palette.c`; `anim_world.c`; `anim_bones.c`; `anim_pose.c`: the pose
+  evaluator's driver-list sum and descendant scan, with the kit's `pose_libm.h`, musl's arc cosine and arc tangent
+  under their own notice), each with its interface header
   (the calls' arguments and results by meaning). `build.rs` compiles them with `cc` (clang only, gnu11, no
   contraction, no strict aliasing, at the game's x86-64 level) into this crate, so they reach the game inside
   `liblongshot_rs.a`; `kernels/layout.c` measures the interfaces for `src/ffi.rs`'s test.
@@ -127,6 +134,8 @@ predate the reads taken before the kernel and the copy of the result.
   the rotation rows), `src/curves.rs`, `src/world.rs` and `src/bones.rs` are each piece's own: its arguments, its
   writes, the regions it may write.
 - `src/palette.rs`: the palette's loops (a jump over them; unwired, no site) and check mode's compare at their way out.
+- `src/pose.rs`: the pose evaluator's six stretches in `f_801d99a0` (jump sites: four sums, two scans), what each hands
+  back, and check mode's compares at their ways out; `src/pose_tests.rs` their tests.
 - `src/stats.rs`: the counts (a call's published whole into its thread's table; a thread's table merged into the
   retired totals when it ends; one coherent snapshot for every line), the `animation` lines and the
   `animation declines` lines, over `native-hook`'s clock, lines and tables.
@@ -149,7 +158,9 @@ the game's level.
 
 What each kernel needs to answer: the rotations, the curves and the palette SSE4.1 and FMA (their specs round each
 fused step once); a build without them declines every one of their calls and the lifted code runs. The world and
-bone kernels answer in any x86-64 build (their fused steps computed exactly without the instruction). A release's
+bone kernels answer in any x86-64 build (their fused steps computed exactly without the instruction). The pose sum
+needs FMA for a pass that evaluates a curve or fills a bone (without it the pass declines, `build`); the pose scan has
+no float operation and answers in any build. A release's
 x86-64-v3 has both. The tests check either: built at x86-64-v3 the answers, at the baseline (a plain `cargo test`) the
 declines.
 
@@ -196,7 +207,7 @@ exact bits.
 
 A piece's hook answers only where its code is the game's own (`native-hook`'s README, "Patched code runs translated"): no
 ExeFS patch of the build writes a byte of its routine, or of the routines its kernel computes in place of calling them
-(the curves' key searches and evaluators, the bone matrices' import stub for the SDK's `sqrtf`), or of the callers the
+(the curves' key searches and evaluators, the bone matrices' import stub for the SDK's `sqrtf`, the pose sum's property reads, handle tests, segment walk, angle fill and library stubs), or of the callers the
 kits name (the world matrices' caller `f_81500960`, the bone matrices' thunk `f_802c8380`), as the build's
 patch ranges say (the game module carries them). The palette's span is all of `f_81500200`, the code around its loops included, as the hook's
 answer rests on what that code leaves and reads. Each span runs from the routine's entry to the next function's in the
@@ -209,7 +220,7 @@ What a patch meets, file by file, when the build collects it (`build-driver`'s `
 patch mods"):
 
 - A patch that writes any word an `animation.*` site is found or placed by (its signature words, its guard words, the
-  entry of its whole function: the curves' and the bone matrices'), or that makes a signature match a second place,
+  entry of its whole function: the curves' and the bone matrices', or the pose stretches' entry and way out), or that makes a signature match a second place,
   is refused whole: the build leaves that patch file out (the Mods tab says "cannot be applied"), whatever
   `HOS_NATIVE_ANIMATION` is.
 - A patch that writes any other word of the wired routines, or of what their kernels absorb, goes in, and the pieces
@@ -231,5 +242,6 @@ On the stand-in host, game-free: which callbacks the switch installs, what each 
 kernel on the same bytes (guest memory at 64 GB and just below 2^39), the declines and their reasons, each wired
 piece's hook run lifted when a patch writes the last byte of its code or the build gives no patch list, `HOS_AB`,
 flush-to-zero, check mode's compare catching planted faults (a wrong byte, a write left out, a write added, a wrong
-x10), the counts' lines, and the interfaces' layout against the C compiler's. Exactness against the game's own
+x10; at the pose loops' ways out a byte off, a run left out, the sum, a constant, a live register, FPCR), the counts'
+lines, and the interfaces' layout against the C compiler's. Exactness against the game's own
 routines is held offline in an Arm emulator: it needs the game.

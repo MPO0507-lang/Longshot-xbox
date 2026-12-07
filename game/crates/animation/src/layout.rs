@@ -35,6 +35,8 @@ pub(crate) const SQRTF_STUB: u64 = 0x83c6_1d40;
 /// site).
 #[cfg(test)]
 pub(crate) const PALETTE_FN: u64 = 0x8150_0200;
+/// The pose evaluator's bone-modifier routine the pose stretches are in (`animation.poseSum*`, `animation.poseScan*`).
+pub(crate) const POSE_FN: u64 = 0x801d_99a0;
 
 // ---- the code each wired piece stands in for (`native_hook::Stock`: a patched byte runs the piece lifted) ----
 //
@@ -90,10 +92,38 @@ pub(crate) static BONES_CODE: native_hook::Stock =
     native_hook::Stock::guarded(BONES_SPANS, || game_sites::mod_sites_clear("animation.bones", BONES_FN, BONES_SPANS));
 const BONES_SPANS: &[(u64, u64)] = &[(BONES_FN, 0x430), (BONES_THUNK_FN, 0x10), (SQRTF_STUB, 0x10)];
 
+/// `f_801d99a0` (14,411 instructions), the pose evaluator's bone-modifier routine, whose four driver-list sums the
+/// sum kernel stands in for, then what the sum's kernel computes in place of calling it on the calls it answers: the
+/// list's segment walk `f_80021a20` (16 instructions); the drivers' and setup objects' property reads `f_8032a6b0`,
+/// `f_8032a710`, `f_8032d090`, `f_8032d0f0`, `f_8032d150`, `f_8032d1b0` (23 instructions each) and the handle tests they
+/// make, `f_837f5660` (44), `f_837f57c0` (47), `f_837f5c30` (47); the fill's rotation to three angles `f_8052f020`
+/// (243); and the three import stubs of main's the fill calls into the library (`f_83c61d20`, `f_83c61d40`,
+/// `f_83c61d90`, 4 instructions each; the second is `sqrtf`'s, as [`BONES_CODE`] says). The routine's code around the
+/// stretches is in the span too, as the hooks' answers rest on what that code leaves and reads.
+pub(crate) static POSE_SUM_CODE: native_hook::Stock = native_hook::Stock::new(&[
+    (POSE_FN, 0xe130),
+    (0x8002_1a20, 0x40),
+    (0x8032_a6b0, 0x60),
+    (0x8032_a710, 0x70),
+    (0x8032_d090, 0x60),
+    (0x8032_d0f0, 0x60),
+    (0x8032_d150, 0x60),
+    (0x8032_d1b0, 0x60),
+    (0x8052_f020, 0x3d0),
+    (0x837f_5660, 0xb0),
+    (0x837f_57c0, 0xc0),
+    (0x837f_5c30, 0xc0),
+    (0x83c6_1d20, 0x10),
+    (SQRTF_STUB, 0x10),
+    (0x83c6_1d90, 0x10),
+]);
+/// `f_801d99a0`, whose two descendant scans the scan kernel stands in for (they call nothing on the calls it answers).
+pub(crate) static POSE_SCAN_CODE: native_hook::Stock = native_hook::Stock::new(&[(POSE_FN, 0xe130)]);
+
 /// Every wired piece's code (the tests forget each answer between cases).
 #[cfg(test)]
-pub(crate) static CODE: [&native_hook::Stock; 5] =
-    [&ROT_ROWS_CODE, &CURVES_CODE, &PALETTE_CODE, &WORLD_CODE, &BONES_CODE];
+pub(crate) static CODE: [&native_hook::Stock; 7] =
+    [&ROT_ROWS_CODE, &CURVES_CODE, &PALETTE_CODE, &WORLD_CODE, &BONES_CODE, &POSE_SUM_CODE, &POSE_SCAN_CODE];
 
 // ---- the library's data cells (each holds the guest address of a table the game owns) ----
 
@@ -247,3 +277,105 @@ pub(crate) const OUT_BODY: usize = 0x10;
 /// (each row's lane 3; bones SPEC.md 3.14 and 4); a record the two-row way stops at its zero tests keeps its old rows.
 pub(crate) const OUT_ROWS: usize = 0x20;
 pub(crate) const OUT_TRANSLATION: usize = 0x50;
+
+// ---- the pose evaluator's stretches in f_801d99a0, at their sites (pose PORT.md) ----
+
+/// One driver-list sum's site: the registers the routine keeps the modifier state, the driver list and the pass's
+/// driver count in there (the count 32-bit), the register the sum is in at the way out, and what the rest of the
+/// routine reads after it in registers the skipped set-up writes (each a float constant, the whole register: its other
+/// lanes zero) and in registers whose low 32 bits pass through the loop unchanged.
+pub(crate) struct SumSite {
+    pub name: &'static str,
+    pub state_x: usize,
+    pub list_x: usize,
+    pub count_x: usize,
+    pub sum_v: usize,
+    pub set: &'static [(usize, [u32; 4])],
+    pub through_v: &'static [usize],
+}
+
+/// 1.0, 3.0 and the two-lane 2^-23 the set-ups load (float bits).
+const ONE: u32 = 0x3f80_0000;
+const THREE: u32 = 0x4040_0000;
+const EPS: u32 = 0x3400_0000;
+
+/// The four sums, in the routine's order (pose PORT.md, "The sites").
+pub(crate) const SUMS: [SumSite; 4] = [
+    SumSite {
+        name: "animation.poseSumA",
+        state_x: 19,
+        list_x: 24,
+        count_x: 0,
+        sum_v: 14,
+        set: &[(13, [ONE, 0, 0, 0]), (15, [EPS, EPS, 0, 0])],
+        through_v: &[8, 11, 12],
+    },
+    SumSite {
+        name: "animation.poseSumB",
+        state_x: 19,
+        list_x: 24,
+        count_x: 0,
+        sum_v: 14,
+        set: &[(15, [THREE, 0, 0, 0])],
+        through_v: &[10, 11, 12],
+    },
+    SumSite {
+        name: "animation.poseSumC",
+        state_x: 19,
+        list_x: 24,
+        count_x: 0,
+        sum_v: 8,
+        set: &[(10, [THREE, 0, 0, 0]), (15, [ONE, 0, 0, 0])],
+        through_v: &[14],
+    },
+    SumSite {
+        name: "animation.poseSumD",
+        state_x: 19,
+        list_x: 24,
+        count_x: 0,
+        sum_v: 8,
+        set: &[(15, [ONE, 0, 0, 0])],
+        through_v: &[11, 12, 14],
+    },
+];
+
+/// One descendant scan's site: the registers the routine keeps the skeleton, the first bone (64-bit, signed) and the
+/// hierarchy's id count (32-bit) in there.
+pub(crate) struct ScanSite {
+    pub name: &'static str,
+    pub skeleton_x: usize,
+    pub first_x: usize,
+    pub count_x: usize,
+}
+
+/// The two scans, in the routine's order.
+pub(crate) const SCANS: [ScanSite; 2] = [
+    ScanSite { name: "animation.poseScanE", skeleton_x: 0, first_x: 10, count_x: 9 },
+    ScanSite { name: "animation.poseScanF", skeleton_x: 8, first_x: 11, count_x: 10 },
+];
+
+/// The integer registers the rest of the routine reads after each sum's way out, all as at the site (none of them
+/// written by the loop): x19, x21 to x24, the frame x29 and SP.
+pub(crate) const SUM_LIVE_X: u32 = 1 << 19 | 0xf << 21 | 1 << 29 | 1 << 31;
+/// The same after each scan's way out: x19, x22, x23, x28, x29, SP, with the skeleton's register and the scan's
+/// caller's (x0 and x8 at the first; x8 and x9 at the second); and the low 32 bits of v14 after the first.
+pub(crate) const SCAN_LIVE_X: [u32; 2] = [
+    1 | 1 << 8 | 1 << 19 | 3 << 22 | 1 << 28 | 1 << 29 | 1 << 31,
+    3 << 8 | 1 << 19 | 3 << 22 | 1 << 28 | 1 << 29 | 1 << 31,
+];
+pub(crate) const SCAN_THROUGH_V: [&[usize]; 2] = [&[14], &[]];
+
+/// The modifier state's input cache records (count u32, array u64; records of 0x28 bytes, the first 12 of each a
+/// fill's output) and its cache flag bytes (count u32, array u64; one a bone): what a sum may write.
+pub(crate) const STATE_CACHE_N: u64 = 0x50;
+pub(crate) const STATE_CACHE: u64 = 0x58;
+pub(crate) const CACHE_RECORD: u64 = 0x28;
+pub(crate) const STATE_FLAGS_N: u64 = 0x60;
+pub(crate) const STATE_FLAGS: u64 = 0x68;
+/// The skeleton's bone flag bytes (count u32, array u64) and its "all model transforms current" byte: what a scan
+/// may write.
+pub(crate) const SKEL_FLAGS_N: u64 = 0x60;
+pub(crate) const SKEL_FLAGS: u64 = 0x68;
+pub(crate) const SKEL_CURRENT: u64 = 0x70;
+/// The most records or flag bytes check mode copies a region of (a larger one is not compared).
+pub(crate) const POSE_CHECK_MAX: u64 = 8192;

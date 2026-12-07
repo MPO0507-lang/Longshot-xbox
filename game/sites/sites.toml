@@ -1111,6 +1111,158 @@ guards = [
 ]
 builds.e0f3ccfa = { fn = "f_814f9460" }
 
+# e0f3ccfa: the pose evaluator's bone-modifier routine f_801d99a0 (g3d's bone modifiers: curve drivers and look-at
+# chains; called from f_801d7ac0 twice and f_837f4b90 once). Its four driver-list sums and its two descendant scans
+# are each a jump from the block that sets its loop up, entered once a pass, to the loop's single way out; the
+# poseSum*End and poseScan*End sites at the ways out are check mode's compares. poseSumA's signature finds the routine
+# (its first sum's set-up: the constants it loads, the count kept, the list's flag read); each site's guards are the
+# words that keep or read the registers its callback reads (the state in x19, the list in x24, the count in w0; a
+# scan's skeleton, first bone and count) and the way out's first read.
+[[site]]
+name = "animation.poseSumA"
+engine = "hos_site_animation_pose_sum_a"
+doc = "A pass of the pose evaluator's driver-list sum is about to start (x19 the modifier state, x24 the list, w0 the drivers): non-zero, the host did it (v14 the sum)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:state", "x24:ptr:list", "w0:i32:count"]
+signature_offset = 0x330
+signature = "0f01668f 2f00e40e aa1f03f4 2a0003fc 1e2e100d 3941bb08"   # (the set-up's constants, the count kept, the list read)
+guards = [
+    { offset = 0x40, signature = "aa0003f3" },     # (the state kept from the entry)
+    { offset = 0x1174, signature = "3941bf08" },   # (the way out reads the list)
+]
+builds.e0f3ccfa = { fn = "f_801d99a0", offset = 0x330, to = 0x1174 }   # (the set-up) # (the loop's way out)
+
+[[site]]
+name = "animation.poseSumAEnd"
+engine = "hos_site_animation_pose_sum_a_end"
+doc = "A pass of the pose evaluator's driver-list sum has ended (its way out)"
+at = "before"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_801d99a0", within = "animation.poseSumA", offset = 0x1174 }
+
+[[site]]
+name = "animation.poseSumB"
+engine = "hos_site_animation_pose_sum_b"
+doc = "A pass of the pose evaluator's driver-list sum is about to start (x19 the modifier state, x24 the list, w0 the drivers): non-zero, the host did it (v14 the sum)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:state", "x24:ptr:list", "w0:i32:count"]
+guards = [
+    { offset = 0x1278, signature = "2f00e40e 1e21100f 2a0003fc aa1f03f4 1e2e100d 3941bb08" },   # (the set-up)
+    { offset = 0x24b0, signature = "3941bf08" },                                              # (the way out)
+]
+builds.e0f3ccfa = { fn = "f_801d99a0", within = "animation.poseSumA", offset = 0x1278, to = 0x24b0 }
+
+[[site]]
+name = "animation.poseSumBEnd"
+engine = "hos_site_animation_pose_sum_b_end"
+doc = "A pass of the pose evaluator's driver-list sum has ended (its way out)"
+at = "before"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_801d99a0", within = "animation.poseSumA", offset = 0x24b0 }
+
+[[site]]
+name = "animation.poseSumC"
+engine = "hos_site_animation_pose_sum_c"
+doc = "A pass of the pose evaluator's driver-list sum is about to start (x19 the modifier state, x24 the list, w0 the drivers): non-zero, the host did it (v8 the sum)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:state", "x24:ptr:list", "w0:i32:count"]
+guards = [
+    { offset = 0x2e10, signature = "b9008be0 7100041f 5400000b/ff00001f 2f00e408 1e21100a" },   # (the count kept)
+    { offset = 0x2e34, signature = "3941bb08" },                                              # (the list read)
+    { offset = 0x5318, signature = "3941bf08" },                                              # (the way out)
+]
+builds.e0f3ccfa = { fn = "f_801d99a0", within = "animation.poseSumA", offset = 0x2e1c, to = 0x5318 }
+
+[[site]]
+name = "animation.poseSumCEnd"
+engine = "hos_site_animation_pose_sum_c_end"
+doc = "A pass of the pose evaluator's driver-list sum has ended (its way out)"
+at = "before"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_801d99a0", within = "animation.poseSumA", offset = 0x5318 }
+
+[[site]]
+name = "animation.poseSumD"
+engine = "hos_site_animation_pose_sum_d"
+doc = "A pass of the pose evaluator's driver-list sum is about to start (x19 the modifier state, x24 the list, w0 the drivers): non-zero, the host did it (v8 the sum)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:state", "x24:ptr:list", "w0:i32:count"]
+guards = [
+    { offset = 0x549c, signature = "b9008be0 7100041f 5400000b/ff00001f 90000008/9f00001f 2f00e408 1e2e100f" },   # (the count kept)
+    { offset = 0x54bc, signature = "3941bb08" },                                                                # (the list read)
+    { offset = 0x707c, signature = "3941bf08" },                                                                # (the way out)
+]
+builds.e0f3ccfa = { fn = "f_801d99a0", within = "animation.poseSumA", offset = 0x54a8, to = 0x707c }
+
+[[site]]
+name = "animation.poseSumDEnd"
+engine = "hos_site_animation_pose_sum_d_end"
+doc = "A pass of the pose evaluator's driver-list sum has ended (its way out)"
+at = "before"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_801d99a0", within = "animation.poseSumA", offset = 0x707c }
+
+[[site]]
+name = "animation.poseScanE"
+engine = "hos_site_animation_pose_scan_e"
+doc = "The pose evaluator's descendant scan is about to start (x0 the skeleton, x10 the first bone, w9 the id count): non-zero, the host did it"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:skeleton", "x10:i64:first", "w9:i32:count"]
+guards = [
+    { offset = 0x2618, signature = "6b09015f 5400000a/ff00001f aa0a03eb" },   # (first against the count; first kept)
+    { offset = 0x2628, signature = "f940040c" },                             # (the skeleton read)
+    { offset = 0x26e8, signature = "b9402009" },                             # (the way out)
+]
+builds.e0f3ccfa = { fn = "f_801d99a0", within = "animation.poseSumA", offset = 0x2620, to = 0x26e8 }
+
+[[site]]
+name = "animation.poseScanEEnd"
+engine = "hos_site_animation_pose_scan_e_end"
+doc = "The pose evaluator's descendant scan has ended (its way out)"
+at = "before"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_801d99a0", within = "animation.poseSumA", offset = 0x26e8 }
+
+[[site]]
+name = "animation.poseScanF"
+engine = "hos_site_animation_pose_scan_f"
+doc = "The pose evaluator's descendant scan is about to start (x8 the skeleton, x11 the first bone, w10 the id count): non-zero, the host did it"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x8:ptr:skeleton", "x11:i64:first", "w10:i32:count"]
+guards = [
+    { offset = 0x7408, signature = "6b0a017f 5400000a/ff00001f 9000000e/9f00001f" },   # (first against the count)
+    { offset = 0x7424, signature = "aa0b03ef" },                                     # (first kept)
+    { offset = 0x7438, signature = "f9400510" },                                     # (the skeleton read)
+    { offset = 0x76b0, signature = "b940210a" },                                     # (the way out)
+]
+builds.e0f3ccfa = { fn = "f_801d99a0", within = "animation.poseSumA", offset = 0x7410, to = 0x76b0 }
+
+[[site]]
+name = "animation.poseScanFEnd"
+engine = "hos_site_animation_pose_scan_f_end"
+doc = "The pose evaluator's descendant scan has ended (its way out)"
+at = "before"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_801d99a0", within = "animation.poseSumA", offset = 0x76b0 }
+
 # A movie's frame count above a 60 cap (issue 1742; game_core::video).
 [[site]]
 name = "movie.frameCount"

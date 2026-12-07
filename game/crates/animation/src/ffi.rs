@@ -157,6 +157,65 @@ pub const BONES_WHY: [&str; 7] = [
     "no fused multiply-add in this build",
 ];
 
+// ---- anim_pose.h: the pose evaluator's driver-list sum and descendant scan ----
+
+/// `PoseRange`: the host pointer of guest bytes `[a, a + n)`, or null.
+pub type PoseRange = unsafe extern "C" fn(a: u64, n: u64) -> *const u8;
+/// `PoseStore`: 1 when `[a, a + n)` may be stored (all mapped, none in the game's image).
+pub type PoseStore = unsafe extern "C" fn(a: u64, n: u64) -> c_int;
+
+/// `PoseWrite`: one run of bytes an answer writes (`n` from 1 to 12).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct PoseWrite {
+    pub at: u64,
+    pub n: u32,
+    pub bytes: [u8; 12],
+}
+
+/// `PoseSumCall`: one pass of the driver-list sum.
+#[repr(C)]
+pub struct PoseSumCall {
+    pub state: u64,
+    pub list: u64,
+    pub count: u32,
+    pub fz: c_int,
+    pub stack: u64,
+    pub range: PoseRange,
+    pub store: PoseStore,
+    pub writes: *mut PoseWrite,
+    pub room: u32,
+}
+
+/// `PoseScanCall`: one descendant scan.
+#[repr(C)]
+pub struct PoseScanCall {
+    pub skeleton: u64,
+    pub first: i64,
+    pub count: u32,
+    pub stack: u64,
+    pub range: PoseRange,
+    pub store: PoseStore,
+    pub writes: *mut PoseWrite,
+    pub room: u32,
+}
+
+/// The pose kernels' reasons (`POSE_*`, by code: `POSE_REASON_NAMES`).
+pub const POSE_WHY: [&str; 12] = [
+    "(none)",
+    "a range the loop reads not mapped",
+    "a range the loop writes not mapped, or in the game's image",
+    "a range over the loop's own stack, a fill's output over what it reads, or the scan's writes inside what it reads",
+    "the driver list a live link to another list",
+    "a property inherited from a live parent",
+    "an input of a kind the kernel does not fill, not in the cache",
+    "a curve of a kind the kernel does not evaluate",
+    "a bone transform the skeleton has not brought up to date",
+    "a float outside the class the kernel answers",
+    "no fused multiply-add in this build",
+    "more runs than the room, a list chain too deep, or a scan outside its limits",
+];
+
 /// The reason of a kernel that gives none (the blends, the rotation rows, the curves, the palette).
 pub const DECLINED: &str = "declined by its spec (a value, a range or an overlap)";
 
@@ -191,6 +250,15 @@ unsafe extern "C" {
     pub fn anim_world(call: *const WorldCall, o: *mut WorldOut, why: *mut c_int) -> c_int;
     /// Bone records to matrices (bones SPEC.md).
     pub fn anim_bone_matrices(call: *const BonesCall, res: *mut BonesResult, why: *mut c_int) -> c_int;
+    /// One pass of the pose evaluator's driver-list sum (pose SPEC.md sections 3 to 5).
+    pub fn anim_pose_driver_sum(
+        call: *const PoseSumCall,
+        sum: *mut u32,
+        write_count: *mut u32,
+        why: *mut c_int,
+    ) -> c_int;
+    /// The pose evaluator's descendant scan (pose SPEC.md section 6).
+    pub fn anim_pose_descendant_scan(call: *const PoseScanCall, write_count: *mut u32, why: *mut c_int) -> c_int;
 }
 
 #[cfg(test)]
@@ -210,7 +278,7 @@ pub fn kernels_fma() -> bool {
 }
 
 #[cfg(test)]
-const LAYOUT_N: usize = 42;
+const LAYOUT_N: usize = 63;
 
 /// The structs' sizes and offsets and the headers' values, as Rust has them, in `kernels/layout.c`'s order.
 #[cfg(test)]
@@ -262,6 +330,27 @@ fn rust_layout() -> [(&'static str, u64); LAYOUT_N] {
         ("ANIM_BONES_POSE_COUNT", L::BONES_COUNT),
         ("ANIM_BONES_IN_WEIGHT", o(L::IN_WEIGHT)),
         ("ANIM_BONES_OUT_SCALE", o(L::OUT_BODY)),
+        ("sizeof PoseWrite", o(size_of::<PoseWrite>())),
+        ("pose write n", o(offset_of!(PoseWrite, n))),
+        ("pose write bytes", o(offset_of!(PoseWrite, bytes))),
+        ("sizeof PoseSumCall", o(size_of::<PoseSumCall>())),
+        ("sum list", o(offset_of!(PoseSumCall, list))),
+        ("sum count", o(offset_of!(PoseSumCall, count))),
+        ("sum fz", o(offset_of!(PoseSumCall, fz))),
+        ("sum stack", o(offset_of!(PoseSumCall, stack))),
+        ("sum range", o(offset_of!(PoseSumCall, range))),
+        ("sum store", o(offset_of!(PoseSumCall, store))),
+        ("sum writes", o(offset_of!(PoseSumCall, writes))),
+        ("sum room", o(offset_of!(PoseSumCall, room))),
+        ("sizeof PoseScanCall", o(size_of::<PoseScanCall>())),
+        ("scan first", o(offset_of!(PoseScanCall, first))),
+        ("scan count", o(offset_of!(PoseScanCall, count))),
+        ("scan stack", o(offset_of!(PoseScanCall, stack))),
+        ("scan range", o(offset_of!(PoseScanCall, range))),
+        ("scan store", o(offset_of!(PoseScanCall, store))),
+        ("scan writes", o(offset_of!(PoseScanCall, writes))),
+        ("scan room", o(offset_of!(PoseScanCall, room))),
+        ("POSE_NREASONS", o(POSE_WHY.len())),
     ]
 }
 

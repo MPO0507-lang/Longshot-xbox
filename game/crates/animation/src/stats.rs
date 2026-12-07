@@ -32,13 +32,24 @@ pub(crate) enum Piece {
     Palette,
     World,
     Bones,
+    PoseSum,
+    PoseScan,
 }
 
-pub(crate) const PIECES: usize = 7;
+pub(crate) const PIECES: usize = 9;
 
 impl Piece {
-    pub const ALL: [Piece; PIECES] =
-        [Piece::Blend, Piece::BlendQuat, Piece::RotRows, Piece::Curves, Piece::Palette, Piece::World, Piece::Bones];
+    pub const ALL: [Piece; PIECES] = [
+        Piece::Blend,
+        Piece::BlendQuat,
+        Piece::RotRows,
+        Piece::Curves,
+        Piece::Palette,
+        Piece::World,
+        Piece::Bones,
+        Piece::PoseSum,
+        Piece::PoseScan,
+    ];
 
     /// As the log names it: the piece and its game routine.
     pub fn name(self) -> &'static str {
@@ -50,6 +61,8 @@ impl Piece {
             "palette f_81500200",
             "world f_81501180",
             "bones f_814f9460",
+            "pose sum f_801d99a0",
+            "pose scan f_801d99a0",
         ][self as usize]
     }
 
@@ -58,6 +71,7 @@ impl Piece {
         match self {
             Piece::World => &ffi::WORLD_WHY,
             Piece::Bones => &ffi::BONES_WHY,
+            Piece::PoseSum | Piece::PoseScan => &ffi::POSE_WHY,
             _ => &[ffi::DECLINED],
         }
     }
@@ -80,7 +94,8 @@ pub(crate) enum S {
     Unchecked,
     /// Check mode: calls whose results differed.
     Mismatch,
-    /// Check mode: the palette loops' answers waiting for their way out (counted as not compared at the close).
+    /// Check mode: the loops' answers (the palette's, the pose stretches') waiting for their way out (counted as not
+    /// compared at the close).
     Pending,
 }
 
@@ -111,8 +126,8 @@ pub(crate) enum Reason {
 const NAMED: usize = 7;
 /// The hook's own reasons.
 const HOOK_REASONS: usize = 7;
-/// The most codes a kernel has ([`ffi::WORLD_WHY`], [`ffi::BONES_WHY`]).
-const KERNEL_CODES: usize = 9;
+/// The most codes a kernel has ([`ffi::POSE_WHY`]).
+const KERNEL_CODES: usize = 12;
 /// The hook's reasons, then one a kernel code, then the codes outside the kernel's list.
 const REASONS: usize = HOOK_REASONS + KERNEL_CODES + 1;
 const COUNTS: usize = NAMED + REASONS;

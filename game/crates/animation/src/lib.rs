@@ -13,17 +13,21 @@
 //! | palette | the two loops of `f_81500200` | a model's skinning matrix palette | unwired ([`palette`]) |
 //! | world | `f_81501180` | the bones' world matrices from their parents | unwired ([`world`]) |
 //! | bones | `f_814f9460` | the bones' blended records to their local matrices | entry, can return ([`bones`]) |
+//! | pose sum | the four driver-list sums of `f_801d99a0` | a pass over a list of curve drivers: their sum, and the bone angle inputs it fills | a jump over each loop ([`pose`]) |
+//! | pose scan | the two descendant scans of `f_801d99a0` | the bones below a changed one marked "model transform stale" | a jump over each loop ([`pose`]) |
 //!
 //! What a hook hands back: what is read after it, and nothing else. A whole function: the memory it writes and its
 //! return value (the rotation rows' 1 in x0; the others return nothing); everything else it leaves (its scratch
 //! registers, the flags) is dead at its return: no caller reads one before writing it (docs/dev/reference/
 //! native-animation/README.md says how that was found, routine by routine). The palette's loops: the palette, and x10,
-//! the one register the rest of `f_81500200` reads of what the loops leave.
+//! the one register the rest of `f_81500200` reads of what the loops leave. The pose stretches: the runs their kernels
+//! return, and for a sum the sum and the set-up's constants that the rest of `f_801d99a0` reads ([`pose`]).
 //!
 //! Each wired hook is a hook site (docs/dev/reference/hooks.md): the `animation.*` rows of `game/sites/sites.toml` (the
 //! curves and the bone matrices). The callbacks are engine callbacks ([`callbacks`], installed at start by
 //! `game_core::engine`). An unwired piece has no site and no callback; its hook is run by the tests alone (the
 //! palette's, a jump over the loops, with check mode's compare at their way out).
+//! The pose stretches' `animation.pose*End` callbacks are installed only in check mode.
 //!
 //! A wired piece answers only when the module reports the expected site and the code spans in [`layout`] are clear
 //! of ExeFS writes and placed mod hooks. `native_hook::Stock` caches the result on the first call. A patched span, a
@@ -35,8 +39,9 @@
 //! - `check`: the kernel's answer kept aside, the lifted code run for real, and both compared: a whole function at its
 //!   return (every byte of every destination the routine may write, found from its arguments, against the kernel's
 //!   answer laid over the entry bytes; x0 where the routine sets or keeps it, the callee-saved registers, FPSR), the
-//!   palette's loops at their way out (the palette, x10, the registers that live through them, FPCR, FPSR). The lifted
-//!   result is the one kept. Slow: for a look in the game.
+//!   palette's loops at their way out (the palette, x10, the registers that live through them, FPCR, FPSR), the pose
+//!   stretches at theirs (every byte of the regions the loop may write, the registers the rest of the routine reads,
+//!   FPCR, FPSR). The lifted result is the one kept. Slow: for a look in the game.
 //!
 //! The float status, as the cloth's ([`gate_open`], [`FPSR_IN`]): the kernels run behind the float-mode gate (FPCR at
 //! its default but FZ), FZ as the guest thread has it (the world and bone kernels take it, the curves' kernel runs under
@@ -57,6 +62,7 @@ mod ffi;
 mod layout;
 #[cfg(all(test, feature = "fake"))]
 mod palette;
+mod pose;
 #[cfg(all(test, feature = "fake"))]
 mod rotations;
 mod stats;
@@ -129,6 +135,15 @@ fn mode_at_call() -> Mode {
                     ", on by default; =0 runs it lifted"
                 }
             ));
+            let missing = pose::ENDS_MISSING.load(Relaxed);
+            if mode == Mode::Check && missing != 0 {
+                let names: Vec<&str> =
+                    (0..pose::END_NAMES.len()).filter(|i| missing >> i & 1 != 0).map(|i| pose::END_NAMES[i]).collect();
+                host_sys::log::info(&format!(
+                    "animation: this build places no {}: those pose loops' answers are not compared",
+                    names.join(", ")
+                ));
+            }
         }
     }
     mode_of(m)
@@ -152,13 +167,35 @@ pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
         return v;
     }
     v.extend_from_slice(ENGINE);
+    if m == Mode::Check {
+        pose::ENDS_MISSING.store(pose::ends_missing(), Relaxed);
+        v.extend_from_slice(POSE_ENDS);
+    }
     v
 }
 
-/// The pieces that beat the lift: the curves (on their kernel of 2026-12-09) and the bone matrices. Unwired, slower than
-/// `main` @ `fe0f4577d`'s lift (#2235), their kernels and hooks kept and tested: the two blends, the world matrices (the
-/// kernel alone, offline bench), the rotation rows and the palette's loops (the production hook).
-const ENGINE: &[(&str, SiteFn)] = &[("animation.curves", curves::on_curves), ("animation.bones", bones::on_bones)];
+/// The pieces that beat the lift in the production-hook timing, and the pose stretches (not timed yet: the in-game
+/// measurement decides, docs/dev/reference/native-animation/README.md).
+const ENGINE: &[(&str, SiteFn)] = &[
+    ("animation.curves", curves::on_curves),
+    ("animation.bones", bones::on_bones),
+    ("animation.poseSumA", pose::on_sum_a),
+    ("animation.poseSumB", pose::on_sum_b),
+    ("animation.poseSumC", pose::on_sum_c),
+    ("animation.poseSumD", pose::on_sum_d),
+    ("animation.poseScanE", pose::on_scan_e),
+    ("animation.poseScanF", pose::on_scan_f),
+];
+
+/// Check mode's compares at the pose loops' ways out.
+const POSE_ENDS: &[(&str, SiteFn)] = &[
+    ("animation.poseSumAEnd", pose::on_sum_a_end),
+    ("animation.poseSumBEnd", pose::on_sum_b_end),
+    ("animation.poseSumCEnd", pose::on_sum_c_end),
+    ("animation.poseSumDEnd", pose::on_sum_d_end),
+    ("animation.poseScanEEnd", pose::on_scan_e_end),
+    ("animation.poseScanFEnd", pose::on_scan_f_end),
+];
 
 /// At the close (the game's shutdown): the run's counts, and a line a piece with the reasons calls ran lifted.
 pub fn end() {
@@ -287,6 +324,9 @@ pub(crate) fn test_start(m: Mode) -> std::sync::MutexGuard<'static, ()> {
     END_MISSING.store(0, Relaxed);
     stats::reset();
     palette::PENDING.set(None);
+    pose::PENDING.set(None);
+    pose::KERNELS.set((pose::real_sum, pose::real_scan));
+    pose::ENDS_MISSING.store(0, Relaxed);
     rotations::KERNELS.set(rotations::Kernels::REAL);
     curves::KERNEL.set(curves::real_kernel);
     palette::KERNEL.set(palette::real_kernel);
@@ -295,5 +335,7 @@ pub(crate) fn test_start(m: Mode) -> std::sync::MutexGuard<'static, ()> {
     g
 }
 
+#[cfg(test)]
+mod pose_tests;
 #[cfg(test)]
 mod tests;

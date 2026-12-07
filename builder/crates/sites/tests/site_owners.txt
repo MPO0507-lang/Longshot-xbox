@@ -16,6 +16,7 @@
 # the physics kernels' physics.* sites (HOS_NATIVE_PHYSICS) after occ.rasterEnd,
 # 2026-12-05.
 # The animation kernels' animation.* sites (HOS_NATIVE_ANIMATION) after occ.rasterEnd, 2026-12-05.
+# The pose evaluator's animation.pose* sites after animation.bones, 2026-12-07.
 
 text.letterStep	system/text
 opening.request	core
@@ -103,6 +104,18 @@ physics.vertexBox	core
 physics.epaBox	core
 animation.curves	core
 animation.bones	core
+animation.poseSumA	core
+animation.poseSumAEnd	core
+animation.poseSumB	core
+animation.poseSumBEnd	core
+animation.poseSumC	core
+animation.poseSumCEnd	core
+animation.poseSumD	core
+animation.poseSumDEnd	core
+animation.poseScanE	core
+animation.poseScanEEnd	core
+animation.poseScanF	core
+animation.poseScanFEnd	core
 movie.frameCount	core
 render.sceneFormat	core
 rules.lifeHit	core

@@ -10,10 +10,11 @@
 //! ([`native_build::at_game_level`]). No kernel is built above that level: the rotations, curves and palette kernels
 //! answer only where the build has SSE4.1 and FMA (each declines every call otherwise, as its spec says, so a baseline
 //! build declines them all); the world and bone kernels answer at any level (their fused steps computed exactly
-//! without the instruction).
+//! without the instruction); the pose sum answers without FMA only a pass that fills nothing and evaluates no curve,
+//! and the pose scan, which has no float operation, at any level.
 
-/// The wired kernels, one bone's curves and the bone matrices.
-const KERNELS: &[&str] = &["kernels/anim_curves.c", "kernels/anim_bones.c"];
+/// The wired kernels, the curves, bone matrices and pose evaluator.
+const KERNELS: &[&str] = &["kernels/anim_curves.c", "kernels/anim_bones.c", "kernels/anim_pose.c"];
 /// The unwired kernels and the C layout probe for the offline tests.
 const OFFLINE: &[&str] =
     &["kernels/anim_rotations.c", "kernels/anim_palette.c", "kernels/anim_world.c", "kernels/layout.c"];
