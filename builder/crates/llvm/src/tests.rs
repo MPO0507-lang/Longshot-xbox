@@ -699,11 +699,27 @@ fn a_mark_on_the_gpu_bitmap_asks_for_both_its_pages() {
 }
 
 /// In each function of `text`, the marks' summary byte is stored after both page marks, each a release store: its pointer
-/// is the one indexed by the first page's group plus the marks' count (`dirty_pages`).
+/// is the one indexed by the first page's group plus the marks' count (`dirty_pages`). The first page is the mark's
+/// address's own (`lshr` 12 of the address whose `add` of the mark's length less one gives the last page's), masked.
 fn summary_stored_last(text: &str, dirty_pages: u64) {
     for body in text.split("define ").skip(1) {
-        let group = body.lines().find_map(|l| l.trim().strip_suffix(", 8")?.split_once(" = lshr i64 ")).map(|(g, _)| g);
-        let group = group.unwrap_or_else(|| panic!("no group computed: {body}"));
+        let lines: Vec<&str> = body.lines().map(str::trim).collect();
+        let def = |rhs: &str| lines.iter().find_map(|l| l.strip_suffix(rhs)?.strip_suffix(" = "));
+        let addr = lines.iter().find_map(|l| {
+            let (end, rest) = l.split_once(" = add i64 ")?;
+            lines
+                .iter()
+                .any(|m| m.ends_with(&format!("= lshr i64 {end}, 12")))
+                .then(|| rest.split_once(", ").map(|(a, _)| a))?
+        });
+        let addr = addr.unwrap_or_else(|| panic!("no mark's address: {body}"));
+        let first = def(&format!("lshr i64 {addr}, 12")).unwrap_or_else(|| panic!("no first page from {addr}: {body}"));
+        let first_page = lines
+            .iter()
+            .find_map(|l| l.split_once(&format!(" = and i64 {first}, ")).map(|(p, _)| p))
+            .unwrap_or_else(|| panic!("no first page masked from {first}: {body}"));
+        let group = def(&format!("lshr i64 {first_page}, 8"));
+        let group = group.unwrap_or_else(|| panic!("no group computed from the first page {first_page}: {body}"));
         let sum_at = body
             .lines()
             .find_map(|l| l.trim().strip_suffix(&format!("add i64 {group}, {dirty_pages}"))?.strip_suffix(" = "));
@@ -744,30 +760,34 @@ fn a_mark_sets_its_pages_then_its_first_page_s_group_byte() {
     if !(cfg!(target_arch = "x86_64") && cfg!(target_os = "linux")) {
         return;
     }
-    let opts = Options { polls: false, mark_bitmap: false, dirty_pages: 4096, ..Options::default() };
-    let mut m = Module::new(opts);
-    for (entry, bytes) in [(0x8000_1000u64, 8u32), (0x8000_2000, 4096)] {
-        let mut f = Function::new(entry);
-        let b0 = f.start;
-        let a = f.push(b0, Op::Get(Loc::X(0)));
-        f.push(b0, Op::Mark { addr: a, bytes });
-        f.terminate(b0, Term::Return);
-        f.verify().unwrap();
-        m.add(&f, Runs::default());
-    }
-    let text = m.finish();
-    assert!(text.contains("@a64_dirty = external global [4112 x i8]"), "the marks and their summary: {text}");
-    let harness = r#"
+    // (both of the lift's paths: without the GPU page bitmap, and with it, every page a GPU page)
+    for mark_bitmap in [false, true] {
+        let opts = Options { polls: false, mark_bitmap, dirty_pages: 4096, ..Options::default() };
+        let mut m = Module::new(opts);
+        for (entry, bytes) in [(0x8000_1000u64, 8u32), (0x8000_2000, 4096)] {
+            let mut f = Function::new(entry);
+            let b0 = f.start;
+            let a = f.push(b0, Op::Get(Loc::X(0)));
+            f.push(b0, Op::Mark { addr: a, bytes });
+            f.terminate(b0, Term::Return);
+            f.verify().unwrap();
+            m.add(&f, Runs::default());
+        }
+        let text = m.finish();
+        assert!(text.contains("@a64_dirty = external global [4112 x i8]"), "the marks and their summary: {text}");
+        let harness = r#"
 #include <stdint.h>
 #include <string.h>
 typedef struct { uint64_t x[32], pc; uint8_t nzcv[4]; int halted; uint64_t v[32][2]; uint8_t rest[864 - 784]; } Ctx;
 uint8_t a64_dirty[4096 + 16];
+uint8_t a64_gpu_pages[4096 / 8];
 void f_80001000(Ctx *);
 void f_80002000(Ctx *);
 static int set(void) { int n = 0; for (int i = 0; i < 4096 + 16; i++) n += a64_dirty[i] != 0; return n; }
 int main(void) {
     Ctx c;
     memset(&c, 0, sizeof c);
+    memset(a64_gpu_pages, 0xff, sizeof a64_gpu_pages);   /* (with the bitmap: every page a GPU page; unread without it) */
     c.x[0] = 0x1ff010;   /* (8 bytes in page 0x1ff, group 1) */
     f_80001000(&c);
     if (!(a64_dirty[0x1ff] && a64_dirty[4096 + 1] && set() == 2)) return 1;
@@ -782,30 +802,31 @@ int main(void) {
     return 0;
 }
 "#;
-    let dir = std::env::temp_dir().join(format!("longshot-builder-llvm-summary-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("f.ll"), &text).unwrap();
-    std::fs::write(dir.join("h.c"), harness).unwrap();
-    let exe = dir.join("t");
-    let built = std::process::Command::new(clang)
-        .args(["-O1", "-Wno-override-module", "-mcx16"])
-        .arg(dir.join("h.c"))
-        .arg(dir.join("f.ll"))
-        .arg("-o")
-        .arg(&exe)
-        .output()
-        .unwrap();
-    let ran = built.status.success().then(|| std::process::Command::new(&exe).status().unwrap());
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    assert_eq!(
-        ran.and_then(|s| s.code()),
-        Some(0),
-        "the marks, then the first page's group's byte (exit code: which case)"
-    );
-    // (the order, which the bytes at the end do not show; a_mark_on_the_gpu_bitmap_asks_for_both_its_pages checks it with
-    // the GPU page bitmap, the lift's own path)
-    summary_stored_last(&text, 4096);
+        let dir =
+            std::env::temp_dir().join(format!("longshot-builder-llvm-summary-{}-{mark_bitmap}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("f.ll"), &text).unwrap();
+        std::fs::write(dir.join("h.c"), harness).unwrap();
+        let exe = dir.join("t");
+        let built = std::process::Command::new(clang)
+            .args(["-O1", "-Wno-override-module", "-mcx16"])
+            .arg(dir.join("h.c"))
+            .arg(dir.join("f.ll"))
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .unwrap();
+        let ran = built.status.success().then(|| std::process::Command::new(&exe).status().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        assert_eq!(
+            ran.and_then(|s| s.code()),
+            Some(0),
+            "the marks, then the first page's group's byte, bitmap {mark_bitmap} (exit code: which case)"
+        );
+        // (the order, which the bytes at the end do not show)
+        summary_stored_last(&text, 4096);
+    }
 }
 
 #[test]

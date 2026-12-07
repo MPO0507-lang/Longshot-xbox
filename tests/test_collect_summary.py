@@ -3,7 +3,8 @@ collect_in finds.
 
 collect_in, the summary walk (collect_summary_wanted, marks_any, collect_sum), hos_mark_written (host/hos_mem.c) and
 hos_mark_written_here (host/hos.h, the game module's own hooks) are cut out of the source and compiled against rt/a64.h
-itself, its config scaled to 65,536 pages (256 groups), with four writers: the C macro A64_MARK (both pages' groups),
+itself, its config scaled to 65,536 pages (256 groups), twice: with the GPU page bitmap as the config ships it, and
+without it (A64_MARK's two branches). Four writers: the C macro A64_MARK (both pages' groups),
 hos_mark_written and hos_mark_written_here (every group of a range), and the lifted code's mark as builder/crates/llvm `mark` writes it (the two pages' marks, then the first page's group's byte alone; the Rust
 tests check the IR). The checks:
 - random marks by the three writers, random ranges (sorted and disjoint as the renderer gives them, aligned or not,
@@ -24,12 +25,15 @@ tests check the IR). The checks:
   no mark of the walked pages is left (a mark whose group's byte was lost);
 - HOS_COLLECT_SUMMARY: on unset, off by the switches' one rule, logged once; the host's two callbacks (host_collect,
   host_collect_in) take the summary walk when it is on and collect_in when it is off;
-- the checks catch fifteen mutations of the code (each fixture must fail): the window without the next group's first page;
+- the checks catch twenty mutations of the code (each fixture must fail): the window without the next group's first page;
   no byte set back for a mark left; a group shared by two ranges walked for the first alone; the rule for a group before
   the last taken dropped; the next group's part from its window's first page; the group's byte taken relaxed; the group's byte read, not cleared; the group's byte read, and
   cleared only where its window was found empty; hos_mark_written without its groups; hos_mark_written_here without its
   groups; the host's callbacks with the walks swapped; hos_mark_written's page marks relaxed; hos_mark_written_here's
-  group bytes relaxed; A64_MARK's first mark relaxed; A64_MARK without its groups.
+  group bytes relaxed; A64_MARK's first mark relaxed; A64_MARK without the GPU page bitmap: its first group's byte
+  relaxed (run on the build without it); A64_MARK without its groups; each bulk writer's groups' bytes after all its
+  marks; hos_mark_written's group byte before its window's marks; a bulk range that ends on a group's first page leaving
+  that group's byte.
 
 python -I -B tests/test_collect_summary.py [--cc gcc]
 """
@@ -661,6 +665,9 @@ MUTATIONS = {
                                                     "__atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + g], 1, __ATOMIC_RELAXED);", 1),
     "A64_MARK's first mark relaxed": ("a64", "(__atomic_store_n(&A64_DIRTY[A64_DIRTY_AT(a)], 1, __ATOMIC_RELEASE)",
                                       "(__atomic_store_n(&A64_DIRTY[A64_DIRTY_AT(a)], 1, __ATOMIC_RELAXED)", 2),
+    "A64_MARK without the GPU page bitmap: its first group's byte relaxed": (
+        "a64", "\n                        __atomic_store_n(&A64_DIRTY_SUM(A64_DIRTY_AT(a)), 1, __ATOMIC_RELEASE), \\",
+        "\n                        __atomic_store_n(&A64_DIRTY_SUM(A64_DIRTY_AT(a)), 1, __ATOMIC_RELAXED), \\", 1),
     "A64_MARK without its groups": ("a64", "__atomic_store_n(&A64_DIRTY_SUM(A64_DIRTY_AT(a)), 1, __ATOMIC_RELEASE), \\",
                                     "(void)0, \\", 2, "__atomic_store_n(&A64_DIRTY_SUM(A64_DIRTY_AT((a) + (n) - 1)), 1, __ATOMIC_RELEASE)",
                                     "(void)0"),
@@ -697,6 +704,10 @@ def main():
     config = (ROOT / "builder" / "rt" / "a64_config.h").read_text(encoding="utf-8")
     assert "#define A64_DIRTY_PAGES 0x8000000ULL" in config
     config = config.replace("#define A64_DIRTY_PAGES 0x8000000ULL", "#define A64_DIRTY_PAGES 0x10000ULL")
+    # (A64_MARK's two branches: with the GPU page bitmap, as the config ships it, and without it, A64_MARK_BITMAP 0)
+    bitmap_on = "#define A64_MARK_BITMAP 1 "
+    assert config.count(bitmap_on) == 1, "a64_config.h: A64_MARK_BITMAP is no longer 1"
+    configs = {"bitmap": config, "no bitmap": config.replace(bitmap_on, "#define A64_MARK_BITMAP 0 ")}
     # (the writers' order, as the scan needs it: the marks first, then their group's byte)
     mark = a64[a64.index("#elif A64_MARK_BITMAP"):a64.index("#endif", a64.index("#elif A64_MARK_BITMAP"))]
     for variant in mark.split("#else"):   # (with the GPU page bitmap, and without)
@@ -706,13 +717,14 @@ def main():
     mh = block(hos, "static inline void hos_mark_written_here(const void *p, size_t n) {")
     assert mh.index("A64_DIRTY_PAGES + g") > mh.index("&A64_DIRTY[q]"), "hos_mark_written_here: its groups' bytes after its marks"
     with tempfile.TemporaryDirectory(prefix="collect-summary-") as tmp:
-        exe = build(a.cc, tmp, "as-built", backend, mem, hos, a64, config)
         clean = {k: v for k, v in os.environ.items() if k != "HOS_COLLECT_SUMMARY"}   # (the switch unset: on, as the checks expect)
-        r = subprocess.run([str(exe)], capture_output=True, text=True, env=clean)
-        print(r.stdout, end="")
-        if r.returncode:
-            print("FAIL: the summary walk")
-            return 1
+        for which, cfg in configs.items():
+            exe = build(a.cc, tmp, "as-built-" + which.replace(" ", "-"), backend, mem, hos, a64, cfg)
+            r = subprocess.run([str(exe)], capture_output=True, text=True, env=clean)
+            print(f"({which}) " + r.stdout, end="")
+            if r.returncode:
+                print(f"FAIL: the summary walk, A64_MARK with {which}")
+                return 1
         for value in (None, "1", "on", "0", "off", "false", "no", " No ", ""):
             env = {k: v for k, v in os.environ.items() if k != "HOS_COLLECT_SUMMARY"}
             if value is not None:
@@ -731,7 +743,8 @@ def main():
             if len(m) > 4:
                 assert files[which].count(m[4]) >= 1, f"{name}: the mutation's second text is gone: {m[4]}"
                 files[which] = files[which].replace(m[4], m[5])
-            exe = build(a.cc, tmp, f"mutation-{i}", files["backend"], files["mem"], files["hos"], files["a64"], config)
+            cfg = configs["no bitmap" if name.startswith("A64_MARK without the GPU page bitmap") else "bitmap"]
+            exe = build(a.cc, tmp, f"mutation-{i}", files["backend"], files["mem"], files["hos"], files["a64"], cfg)
             r = subprocess.run([str(exe)], capture_output=True, text=True, env=clean, timeout=300)
             if r.returncode == 0:
                 print(f"FAIL: the checks do not catch: {name}")
