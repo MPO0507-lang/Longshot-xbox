@@ -453,6 +453,12 @@ static void writers_order(void) {
                     FAIL("writers: %s over pages %llu..%llu: page %llu %s", name, (unsigned long long)p0, (unsigned long long)p1,
                          (unsigned long long)q, marked ? "marked with no group's byte after it whose window holds it" : "not marked");
             }
+            /* (every group from the first page's to the last's, as A64_MARK sets its pages' groups: a range that ends on a
+               group's first page sets that group's byte too, and test_libc_hooks compares the two writers' tables) */
+            for (uint64_t g = p0 / w; g <= p1 / w; g++)
+                if (!a64_dirty[A64_DIRTY_PAGES + g])
+                    FAIL("writers: %s over pages %llu..%llu: group %llu's byte not set", name, (unsigned long long)p0,
+                         (unsigned long long)p1, (unsigned long long)g);
         }
     memset(a64_dirty, 0, sizeof a64_dirty);
 }
@@ -605,10 +611,11 @@ def fixture(backend, mem, hos):
 # (the bulk writers, hos_mem.c's and hos.h's alike: group by group, then as they were before sol round 7)
 NEW_WRITER = """    uintptr_t q = a >> 12, last = (a + n - 1) >> 12;
     if (last >= A64_DIRTY_PAGES) last = A64_DIRTY_PAGES - 1;
-    /* (group by group: the marks of the pages its window holds, up to the next group's first page, then its summary byte,
-       rt/a64.h A64_DIRTY_SUM, before any later page's mark. A walk that takes the byte then sees no mark of this range
-       that the window does not read: host/rx_backend.c collect_sum) */
-    for (uintptr_t g = q >> A64_DIRTY_SUM_SHIFT; q <= last && g < A64_DIRTY_SUMS; g++) {
+    /* (group by group, each group of the range from its first page's to its last's: the marks of the pages its window
+       holds, up to the next group's first page, then its summary byte, rt/a64.h A64_DIRTY_SUM, before any later page's
+       mark. A walk that takes the byte then sees no mark of this range that the window does not read: host/rx_backend.c
+       collect_sum. A range that ends on a group's first page sets that group's byte too, as A64_MARK does) */
+    for (uintptr_t g = q >> A64_DIRTY_SUM_SHIFT; g <= last >> A64_DIRTY_SUM_SHIFT && g < A64_DIRTY_SUMS; g++) {
         const uintptr_t next = (g + 1) << A64_DIRTY_SUM_SHIFT, end = next < last ? next : last;
         for (; q <= end; q++) __atomic_store_n(&A64_DIRTY[q], 1, __ATOMIC_RELEASE);
         __atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + g], 1, __ATOMIC_RELEASE);
@@ -641,6 +648,8 @@ MUTATIONS = {
                                                     "collect_summary_wanted() ? collect_in(ranges, n, pages) : collect_sum(ranges, n, pages)", 2),
     "hos_mark_written's groups' bytes after all its marks (sol round 7's order)": ("mem", NEW_WRITER, OLD_WRITER, 1),
     "hos_mark_written_here's groups' bytes after all its marks": ("hos", NEW_WRITER, OLD_WRITER, 1),
+    "hos_mark_written: a range that ends on a group's first page leaves that group's byte": (
+        "mem", "g <= last >> A64_DIRTY_SUM_SHIFT && g < A64_DIRTY_SUMS; g++) {", "q <= last && g < A64_DIRTY_SUMS; g++) {", 1),
     "hos_mark_written's group byte before its window's marks": (
         "mem", "        for (; q <= end; q++) __atomic_store_n(&A64_DIRTY[q], 1, __ATOMIC_RELEASE);\n"
                "        __atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + g], 1, __ATOMIC_RELEASE);\n",
