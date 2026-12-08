@@ -76,6 +76,9 @@ export interface ProgressHostCatalog {
   readonly areas: readonly ProgressHostArea[];
   /** The items' names in the player's language, by their actor names. */
   readonly items: { readonly [actor: string]: string };
+  /** The other named flags (in `flags`), no group's, chest's or collectible's: the areas seen, the events played, the
+   *  talks had; to sort by their names' families and set by hand. */
+  readonly rest: readonly number[];
 }
 /** The values now: each flag's (a chapter's as its step's index; null not known: no save, or a placement the save has
  *  not met yet), and each group's state (0 not done, 1 part done, 2 done; -1 not known). */

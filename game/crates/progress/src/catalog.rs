@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 /// The catalog's shape: a cache of another is made again (raise it with any change to what the extract finds or how).
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// A flag's kind: which container of the game's keeps it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -229,6 +229,10 @@ pub struct Catalog {
     pub stones: Option<Stones>,
     /// The items the pages name (rewards, what chests give), each by its actor name: its name in the player's language.
     pub items: BTreeMap<String, String>,
+    /// The other named flags of a slot's save (in [`Catalog::flags`]), no group's, chest's or collectible's: the
+    /// areas seen, the events played, the talks had; the page sorts them by their names' families, to set by hand.
+    #[serde(default)]
+    pub rest: Vec<usize>,
 }
 
 impl Catalog {

@@ -498,6 +498,20 @@ pub fn extract(files: &dyn Files, archive: Option<&str>, inventory: &[&str]) -> 
         ordered.len(),
         chests.iter().filter(|c| c.matters).count(),
     ));
+    // every other named flag (not a Bool64: a chest's or a collectible's, written in place): listed apart, by hand
+    let mut rest = Vec::new();
+    for i in 0..m.raw.flags.len() {
+        let r = &m.raw.flags[i];
+        if r.kind == Kind::Bool64 || m.of_raw.contains_key(&i) {
+            continue;
+        }
+        let Some(name) = r.name.as_deref() else { continue };
+        if name.starts_with("IsTreasureBoxOpen.") || groups::collectible(name) {
+            continue;
+        }
+        rest.push(m.refer(i));
+    }
+    notes.push(format!("{} other named flags, by hand", rest.len()));
     let mut flags = m.flags;
     // (the names found after a flag was taken into the catalog: a chest's, a chapter's)
     for (&i, &f) in &m.of_raw {
@@ -517,6 +531,7 @@ pub fn extract(files: &dyn Files, archive: Option<&str>, inventory: &[&str]) -> 
             depends,
             stones,
             items,
+            rest,
         },
         notes,
     ))
@@ -586,13 +601,15 @@ mod tests {
                 (Kind::Bool, h("IsTreasureBoxOpen.77"), 0, 0, &[]),
                 (Kind::Bool, h("IsTreasureBoxOpen.78"), 0, 0, &[]),
                 (Kind::Bool, h("IsVisitLocation.ForestTemple"), 0, 0, &[]),
+                (Kind::Bool, h("SomeTown_EventSeen"), 0, 0, &[]),
+                (Kind::Bool, h("SomeTown_NeverNamed"), 0, 0, &[]),
                 (Kind::Bool64, 0x99, 0, 0, &[]),
                 (Kind::Bool64, 0x9a, 0, 0, &[]),
             ]),
         );
         fs.0.insert(
             "Event/EventFlow/Dm.bfevfl".into(),
-            b"ForestTemple_OpenDoor SageOfForest_IsAfter_Step01 ForestTemple_IsInBattle".to_vec(),
+            b"ForestTemple_OpenDoor SageOfForest_IsAfter_Step01 ForestTemple_IsInBattle SomeTown_EventSeen".to_vec(),
         );
         fs.0.insert("Logic/A/B.ainb".into(), b"..SageOfFire_IsCompleted_Exp..".to_vec());
         fs.0.insert(
@@ -643,6 +660,7 @@ mod tests {
         assert_eq!(kokiri.placed.len(), 1, "a skulltula with no flag in the list is left");
         assert_eq!((kokiri.placed[0].kind, kokiri.placed[0].map.as_str()), (Collectible::Heart, "KokiriForest_Child"));
         assert_eq!(cat.areas[0].placed[0].kind, Collectible::Skulltula);
+        assert_eq!(names(&cat.rest), ["SomeTown_EventSeen"], "no group's, named: listed apart; unnamed: left");
         let back = Catalog::from_json(&cat.to_json()).unwrap();
         assert_eq!(back, cat, "the cache gives the same catalog back");
     }

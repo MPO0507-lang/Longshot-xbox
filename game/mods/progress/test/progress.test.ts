@@ -4,7 +4,7 @@
 // (game/crates/progress), the reads and writes api::services::progress_host's.
 
 import type { ProgressHostCatalog, ProgressHostValues } from "longshot/progress-host";
-import { STATES, areaRows, chestLabel, flagKey, groupKey, groupSections, groupTitle, keyOf, readable, stateText, totals,
+import { OPTION_BYTES, STATES, areaCount, areaRows, chestLabel, fit, flagKey, groupKey, groupSections, groupTitle, keyOf, readable, stateText, totals,
   wholePick } from "../src/view.ts";
 
 type Game = any;
@@ -119,6 +119,28 @@ export default {
       ["~Piece of heart 1 (KokiriForest_Child)", "~Gold Skulltula 1 (KokiriForest_Adult)"]);
     assert.equal(kokiri.items[0]!.disabled, true, "a placement the save has not met: not to be set yet");
     assert.equal(chestLabel(CAT, 0, (s) => s), "Chest: Fairy Bow");
+    // (a shut area's title counts without its rows: the same as its rows say)
+    assert.deepEqual(areaCount(CAT, VALUES, CAT.areas[0]!), [forest.done, forest.items.length]);
+    assert.deepEqual(areaCount(CAT, VALUES, CAT.areas[1]!), [kokiri.done, kokiri.items.length]);
+    assert.deepEqual(areaCount(CAT, null, CAT.areas[0]!), [0, 3], "no save: none done");
+  },
+
+  "a text cut to the UI's bytes at a character, with an ellipsis; a short one left as it is": async (_g: Game, assert: Assert) => {
+    const bytes = (x: string) => unescape(encodeURIComponent(x)).length;   // (UTF-8's bytes, no TextEncoder needed)
+    assert.equal(fit("Go to the forest.", OPTION_BYTES), "Go to the forest.");
+    const long = "Speak with the Great Deku Tree's sprout about the forest temple and the sage. ".repeat(3);
+    const cut = fit(long, OPTION_BYTES);
+    assert.ok(bytes(cut) <= OPTION_BYTES && cut.endsWith("…"), `${bytes(cut)} bytes`);
+    const wide = "森の神殿でサリアに会い、賢者の目覚めを見届ける。".repeat(4);
+    const cutWide = fit(wide, OPTION_BYTES);
+    assert.ok(bytes(cutWide) <= OPTION_BYTES && wide.startsWith(cutWide.slice(0, -1)), `${bytes(cutWide)} bytes, whole characters`);
+    // (a chapter whose step says a long sentence: its options fit, the help says it whole)
+    const cat = { ...CAT, chapters: CAT.chapters.map((c, i) => i === 0
+      ? { ...c, steps: c.steps.map((s) => ({ ...s, done: long })) } : c) };
+    const rows = groupSections(cat, VALUES, 0, (x) => x)[0]!.items;
+    for (const r of rows)
+      for (const l of (r as { levels?: string[] }).levels ?? [])
+        assert.ok(bytes(l) <= OPTION_BYTES, `${r.label}: an option of ${bytes(l)} bytes`);
   },
 
   "the pages fill the menu's two slots, and say why they list nothing": { fake: true, run: async (game: Game, assert: Assert) => {

@@ -17,10 +17,10 @@ import { mount, useSyncExternalStore } from "longshot/ui";
 import type { UiNode } from "longshot/ui";
 import { Checklist, Column, Fact, Note, Section } from "longshot/ui/kit";
 import * as progress from "longshot/progress-host";
-import type { ProgressHostCatalog, ProgressHostValues } from "longshot/progress-host";
+import type { ProgressHostArea, ProgressHostCatalog, ProgressHostValues } from "longshot/progress-host";
 import { t } from "longshot/i18n";
 import log from "longshot/log";
-import { SLOTS, areaRows, groupSections, groupTitle, keyOf, stateText, totals, wholePick } from "./view.ts";
+import { SLOTS, areaCount, areaRows, groupSections, groupTitle, keyOf, stateText, totals, wholePick } from "./view.ts";
 
 /** The menu whose slots the pages fill. */
 const MENU = "system/menu";
@@ -89,6 +89,9 @@ function change(key: string, value: number) {
 // (read again whenever the game says something moved: the catalog made, a save loaded or left, the Debug tools turned
 //  on or off, a value changed while the menu is open)
 progress.changed.on(() => read());
+// (and once now: a script started again (a reload, a restart after faults) is not told what the game told the one
+//  before it, so it reads what is there already: a catalog made, a save played)
+read();
 
 /** What a page says while it has nothing to list, or no save to change. */
 function Lines({ n }: { n: Now }): UiNode {
@@ -99,19 +102,30 @@ function Lines({ n }: { n: Now }): UiNode {
     else if (!n.state.tools)
       lines.push(t("Turn on the Debug tools to use this page."));
     else
-      lines.push(t("Reading the game's files for this page: once for each game version and language."));
+      lines.push(t("Reading the game's files for this page (once per game version)."));
   } else if (!n.state.play) {
     lines.push(t("Load a save to see and change its progress."));
   }
   return <>{lines.map((l) => <Note key={l} tone="muted">{l}</Note>)}</>;
 }
 
-function GroupSection({ cat, values, g }: { cat: ProgressHostCatalog; values: ProgressHostValues | null; g: number }):
-  UiNode {
+type Of = { cat: ProgressHostCatalog; values: ProgressHostValues | null };
+
+// (a section's rows are made in a component of their own: a shut Section does not draw its children, so a part's rows
+//  cost nothing until the player opens it. Made for every part at once, the first flush ran past the script's 5 ms)
+function GroupRows({ cat, values, g }: Of & { g: number }): UiNode {
+  return <Checklist sections={groupSections(cat, values, g, t)} onChange={change} />;
+}
+
+function AreaRows({ cat, values, a }: Of & { a: ProgressHostArea }): UiNode {
+  return <Checklist sections={[{ items: areaRows(cat, values, a, t).items }]} onChange={change} />;
+}
+
+function GroupSection({ cat, values, g }: Of & { g: number }): UiNode {
   const group = cat.groups[g]!;
   return (
     <Section id={`progress:${group.key}`} title={groupTitle(group, t)} value={stateText(values?.groups[g], t)} shut>
-      <Checklist sections={groupSections(cat, values, g, t)} onChange={change} />
+      <GroupRows cat={cat} values={values} g={g} />
     </Section>
   );
 }
@@ -151,15 +165,12 @@ function CollectiblesPage(): UiNode {
         <Fact label={t("Chests")} value={count(sum.chest)} />
       </Section>
       <Section title={t("Areas")} collapsible={false}>
-        {cat.areas.map((a) => {
-          const rows = areaRows(cat, n.values, a, t);
-          return (
-            <Section key={a.folder} id={`collectibles:${a.folder}`} title={a.name}
-              value={`${rows.done} / ${rows.items.length}`} shut>
-              <Checklist sections={[{ items: rows.items }]} onChange={change} />
-            </Section>
-          );
-        })}
+        {cat.areas.map((a) => (
+          <Section key={a.folder} id={`collectibles:${a.folder}`} title={a.name} value={count(areaCount(cat, n.values, a))}
+            shut>
+            <AreaRows cat={cat} values={n.values} a={a} />
+          </Section>
+        ))}
       </Section>
     </Column>
   );

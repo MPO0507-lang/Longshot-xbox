@@ -58,20 +58,47 @@ export function wholePick(state: number, picked: number): boolean {
   return state !== 2;
 }
 
+/** The most UTF-8 bytes a pick's option may take (longshot/ui's options) and a row's label (its name). */
+export const OPTION_BYTES = 128;
+export const LABEL_BYTES = 256;
+
+/** A text cut to at most `max` UTF-8 bytes, at a character, ending in "…" when cut (the quest log's sentences can be
+ *  longer than a pick's option may be: the UI refuses the whole row then). */
+export function fit(text: string, max: number): string {
+  // (one pass: where the text stops fitting whole (`end`), and where a cut leaving room for the 3 bytes of "…" ends)
+  let bytes = 0;
+  let room = 0;
+  let end = 0;
+  for (const ch of text) {
+    const c = ch.codePointAt(0)!;
+    bytes += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+    if (bytes > max)
+      return `${text.slice(0, room).trimEnd()}…`;
+    end += ch.length;
+    if (bytes <= max - 3)
+      room = end;
+  }
+  return text;
+}
+
 /** A flag's row: a chapter's steps to pick from, a count, or a switch; not known (no save, or a placement the save has
  *  not met yet) it is shown off and cannot be changed. */
 function flagRow(cat: ProgressHostCatalog, values: ProgressHostValues | null, f: number, label: string, tr: Tr,
   help?: string): ChecklistItem {
   const flag = cat.flags[f]!;
+  label = fit(label, LABEL_BYTES);
   const v = values?.flags[f] ?? null;
   const unknown = v === null;
   const why = unknown ? tr("Not in this save yet: load a save, or visit its area first.") : undefined;
   if (flag.chapter !== undefined) {
     const ch = cat.chapters[flag.chapter]!;
     const step = Math.max(0, Math.min(ch.steps.length - 1, v ?? 0));
-    const next = ch.steps[step]?.next;
+    const at = ch.steps[step];
+    const option = (s: { done?: string; name: string }, i: number) => fit(`${i}. ${s.done || s.name}`, OPTION_BYTES);
+    // (its help: the step it is at in full (an option may be cut), then what comes next)
+    const said = [at?.done, at?.next].filter((x) => x).join(" ");
     return { key: flagKey(f), kind: "level", label, value: step, disabled: unknown,
-      levels: ch.steps.map((s, i) => `${i}. ${s.done || s.name}`), help: why ?? (next ? next : help) };
+      levels: ch.steps.map(option), help: why ?? (said || help) };
   }
   if (flag.kind === "int")
     return { key: flagKey(f), kind: "count", label, value: v ?? 0, min: 0, max: 999, disabled: unknown, help: why ?? help };
@@ -128,6 +155,19 @@ export function totals(cat: ProgressHostCatalog, values: ProgressHostValues | nu
     }
   }
   return out;
+}
+
+/** How many of an area's Gold Skulltulas, pieces of heart and chests are done, of how many: its title's value, counted
+ *  without making its rows (they are made only while it is open). */
+export function areaCount(cat: ProgressHostCatalog, values: ProgressHostValues | null, a: ProgressHostArea):
+  [number, number] {
+  const done = (f: number) => (values?.flags[f] ?? 0) === 1;
+  let n = 0;
+  for (const p of a.placed)
+    n += done(p.flag) ? 1 : 0;
+  for (const c of a.chests)
+    n += done(cat.chests[c]!.flag) ? 1 : 0;
+  return [n, a.placed.length + a.chests.length];
 }
 
 /** An area's rows: its Gold Skulltulas, its pieces of heart (each numbered, its map named where the area has several),
