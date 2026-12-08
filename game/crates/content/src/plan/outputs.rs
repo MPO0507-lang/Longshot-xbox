@@ -2328,7 +2328,8 @@ impl Content {
                     // (the mod's sound made the game's stream: "bwav:<loop>:<file>")
                     o.copy(format!("romfs/Sound/Resource/Stream/{}.bwav", e.name), sound_from(e));
                 }
-                Kind::Item => {
+                // (a changed actor's icon: the game's own item's, under its own name)
+                Kind::Item | Kind::ChangeActor => {
                     if let Some(icon) = e.json.get("icon") {
                         // (the icon and its shadow, each a PNG made a BNTX named as its file)
                         let (main, shadow) = (icon_file(icon, false), icon_file(icon, true));
@@ -2732,6 +2733,27 @@ mod tests {
         assert!(text.contains(&format!("\"hash\": \"{id}\"")), "the child's file's hash is the declaration's: {text}");
         assert!(text.contains("\"Translate\": [1, 2, 3]"), "{text}");
         assert_eq!(out.last().unwrap().path, "plan.json");
+    }
+
+    #[test]
+    fn a_changed_items_icon_is_the_games_file_of_its_name() {
+        let mut c = Content::new("local/sun-pearl", "USen");
+        let def = br#"{"actor": "Item_AlarmCucco", "icon": {"file": "i/pearl.png", "shadow": "i/pearl-sh.png"}}"#;
+        assert_eq!(c.declare("changeActor", def).unwrap(), "Item_AlarmCucco");
+        let out = c.outputs(&Game::default()).unwrap();
+        let file = |p: &str| out.iter().find(|o| o.path == p).map(|o| o.file.clone());
+        assert_eq!(
+            file("romfs/UI/Tex/Icon/Item_AlarmCucco.bntx.zs"),
+            Some(OutputFile::Copy { from: "bntx:bc7-srgb:i/pearl.png".into() })
+        );
+        assert_eq!(
+            file("romfs/UI/Tex/IconSh/Item_AlarmCucco_Sh.bntx.zs"),
+            Some(OutputFile::Copy { from: "bntx:bc7-srgb:i/pearl-sh.png".into() })
+        );
+        // (an icon is a .png of the mod's, as an item's)
+        let mut c = Content::new("local/sun-pearl", "USen");
+        let e = c.declare("changeActor", br#"{"actor": "Item_AlarmCucco", "icon": "pearl.jpg"}"#).unwrap_err();
+        assert!(e.to_string().contains(".png"), "{e}");
     }
 
     #[test]

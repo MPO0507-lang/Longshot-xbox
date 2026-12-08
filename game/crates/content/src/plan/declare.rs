@@ -741,7 +741,7 @@ fn modelof_ok(d: &Json) -> R<String> {
 /// name.
 fn change_actor_ok(c: &Content, d: &Json, own_id: &mut String) -> R<String> {
     const KNOWN: &[&str] =
-        &["actor", "model", "skin", "components", "add", "remove", "gameParams", "rows", "animations"];
+        &["actor", "model", "skin", "components", "add", "remove", "gameParams", "rows", "animations", "icon"];
     let what = "a changed actor";
     only(d, KNOWN, what)?;
     let Some(actor) = str_field(d, "actor").filter(|a| game_name_ok(a)) else {
@@ -758,8 +758,8 @@ fn change_actor_ok(c: &Content, d: &Json, own_id: &mut String) -> R<String> {
     }
     if count(d) < 2 {
         bail!(
-            "a changed actor changes something: \"model\", \"skin\", \"components\", \"add\", \"remove\", \"rows\" or \
-             \"animations\""
+            "a changed actor changes something: \"model\", \"skin\", \"components\", \"add\", \"remove\", \"rows\", \
+             \"animations\" or \"icon\""
         );
     }
     model_named_ok(c, d, what)?;
@@ -768,6 +768,8 @@ fn change_actor_ok(c: &Content, d: &Json, own_id: &mut String) -> R<String> {
     skin_ok(c, d, what, &id)?;
     anims_ok(d, what)?;
     rows_ok(d, what, true, "ActorInfo, GameActorInfo or PouchActorInfo")?;
+    // (an item of the game's taken over: its pause-menu icon, the menu's file of its name, in place of the game's)
+    icon_ok(d.get("icon"))?;
     *own_id = id;
     Ok(actor.to_owned())
 }
@@ -777,11 +779,23 @@ fn number_list(v: Option<&Json>, n: usize) -> bool {
         .is_some_and(|a| a.len() == n && a.iter().all(|m| m.as_f64().is_some_and(|x| (-1e7..=1e7).contains(&x))))
 }
 
-/// The map file a placement goes into, for its age (`adult`) and layer.
+/// The map file a placement goes into, for its age (`adult`) and layer. A map of a mod's own (`content.map`'s name,
+/// `M<8 hex digits>_<id>`, of any mod) has one file of each layer for both ages, in its mod's folder, as the map's
+/// output writes them: `Banc/<word>/<name>_Static.bcett.byml.zs`.
 pub(super) fn place_file(map: &str, adult: bool, layer: Option<&str>) -> String {
-    let age = if adult { "Adult" } else { "Child" };
     let layer = if layer == Some("static") { "Static" } else { "Dynamic" };
+    if let Some(word) = mod_map_word(map) {
+        return format!("Banc/{word}/{map}_{layer}.bcett.byml.zs");
+    }
+    let age = if adult { "Adult" } else { "Child" };
     format!("Banc/{map}/{map}_{age}_{layer}.bcett.byml.zs")
+}
+
+/// The word of a map of a mod's own (`M1a2b3c4d_Hollow`: `M1a2b3c4d`), the folder of its files; `None` for the game's.
+pub(super) fn mod_map_word(map: &str) -> Option<&str> {
+    let b = map.as_bytes();
+    let hex = b.get(1..9).is_some_and(|h| h.iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')));
+    (b.len() > 10 && b[0] == b'M' && hex && b[9] == b'_').then(|| &map[..9])
 }
 
 fn place_ok(c: &Content, d: &Json) -> R<String> {
@@ -949,6 +963,8 @@ pub(super) fn path_files(d: &Json) -> Vec<String> {
     if age != Some("child") {
         v.push(place_file(map, true, Some("static")));
     }
+    // (a mod's map: one file for both ages)
+    v.dedup();
     v
 }
 
@@ -2174,6 +2190,56 @@ mod tests {
         assert!(bad(&mut c, other).contains("is another mod's: a mod schedules its own and the game's"));
         let both = c.declare("path", br#"{"id": "Both", "map": "Village", "points": [[0, 0, 0], [4, 0, 0]]}"#).unwrap();
         assert!(bad(&mut c, patrol(&both, "")).starts_with("a patrol's path is of one age"));
+    }
+
+    #[test]
+    fn a_mods_own_map_takes_placements_paths_and_schedules_in_its_files() {
+        assert_eq!(mod_map_word("M2af290fe_Emberfall"), Some("M2af290fe"));
+        for game in ["Village", "MainField", "M2af290fe", "M2af290fe_", "MZZZZZZZZ_Map", "Mine_Shaft_A"] {
+            assert_eq!(mod_map_word(game), None, "{game}");
+        }
+        for adult in [false, true] {
+            assert_eq!(
+                place_file("M2af290fe_Emberfall", adult, Some("static")),
+                "Banc/M2af290fe/M2af290fe_Emberfall_Static.bcett.byml.zs"
+            );
+        }
+        assert_eq!(
+            place_file("M2af290fe_Emberfall", false, None),
+            "Banc/M2af290fe/M2af290fe_Emberfall_Dynamic.bcett.byml.zs"
+        );
+        assert_eq!(place_file("Village", true, Some("static")), "Banc/Village/Village_Adult_Static.bcett.byml.zs");
+        let mut c = Content::new("a/npcs", "");
+        let map = "M2af290fe_Emberfall";
+        let both = c
+            .declare("path", format!(r#"{{"id": "Round", "map": "{map}", "points": [[0, 0, 0], [4, 0, 0]]}}"#).as_bytes())
+            .unwrap();
+        let rail = c
+            .declare(
+                "path",
+                format!(r#"{{"id": "Walk", "map": "{map}", "age": "child", "points": [[0, 0, 0], [4, 0, 2]]}}"#).as_bytes(),
+            )
+            .unwrap();
+        let file = "Banc/M2af290fe/M2af290fe_Emberfall_Static.bcett.byml.zs";
+        for p in [&both, &rail] {
+            let d = c.decls.iter().find(|e| e.kind == Kind::Path && &e.name == p).unwrap();
+            assert_eq!(path_files(&d.json), [file]);
+        }
+        let npc = c.declare("actor", br#"{"id": "Diver", "from": "Npc_Zora_002"}"#).unwrap();
+        let at = c
+            .declare(
+                "place",
+                format!(r#"{{"id": "DiverAt", "map": "{map}", "age": "child", "layer": "static", "actor": "{npc}",
+                    "position": [6.5, 0, 9]}}"#)
+                .as_bytes(),
+            )
+            .unwrap();
+        assert_eq!(at, format!("0x{:016x}", place_hash("a/npcs", file, "DiverAt")));
+        let day = format!(
+            r#"{{"actor": "{npc}", "placement": "{at}", "map": "{map}", "age": "child",
+                "actions": [{{"at": "6:00", "go": [6.5, 0, 9], "face": 90}}, {{"at": "19:00", "walk": "{rail}"}}]}}"#
+        );
+        assert_eq!(c.declare("schedule", day.as_bytes()).unwrap(), at);
     }
 
     #[test]

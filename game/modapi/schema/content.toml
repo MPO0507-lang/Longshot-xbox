@@ -293,6 +293,9 @@ export type ContentActorChange = {
   readonly rows?: ContentRows;
   /** Animation files of the mod's (at most 8), put in its Animation component's AnimationResources, as `actor()`'s. */
   readonly animations?: readonly (string | { readonly file: string; readonly order?: "first" | "last" })[];
+  /** An item of the game's taken over: its icon in the pause menu, a .png of the mod's made the game's icon texture of
+   *  the actor's own name (`UI/Tex/Icon/<actor>`), or `{ file, shadow }`, as `item()`'s. Preview. */
+  readonly icon?: string | { readonly file: string; readonly shadow?: string };
 };
 export type ContentFlag = {
   /** The mod's own name for it: a letter, then letters and digits, at most 24. A `bool64` flag's is the id of one of the
@@ -635,13 +638,13 @@ since = "0.1"
 permission = "content.add"
 contexts = ["content"]
 doc = """Changes one of the game's own actors: `actor()`'s kit (a model, a skin, components changed, added and taken away, \
-its rows, animations) applied to the game's actor's own pack under its own name, so every one the game places changes \
+its rows, animations; an item's icon) applied to the game's actor's own pack under its own name, so every one the game places changes \
 (docs/modding/content.md#changing-the-games-actors). Not `change.actor`: `change` is the function that changes a \
 placement. Two mods changing one place of one actor (a component's path, a row's field) are a conflict, named in the \
 log and on both mods' lines; the one lower in the list is used. One `changeActor` an actor a mod; a mod's own actor is \
 changed in its `actor()`."""
 params = [
-  { name = "def", type = "value", doc = """The change: `{ actor, model?, skin?, components?, add?, remove?, gameParams?, rows?, animations? }` \
+  { name = "def", type = "value", doc = """The change: `{ actor, model?, skin?, components?, add?, remove?, gameParams?, rows?, animations?, icon? }` \
 (docs/modding/content.md#changing-the-games-actors)""" },
 ]
 ts = "changeActor(def: ContentActorChange): string"
