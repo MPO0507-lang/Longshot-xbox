@@ -13,7 +13,10 @@ followed where it fits; on Windows (the page file, no OOM killer) the waits' mar
 no marker is create; RX_VK_LOAD wins over all of them; a --prepare-shaders run leaves the marker aside and measures
 nothing. The brake too (programs_start_over, programs_start_brake, programs_start_measure, with the private memory a
 stand-in): past the RAM's room it stays braked, and writes what start would have taken; precompile_run's use of it is
-checked in its source.
+checked in its source. And the window's close (programs_start_closed) against the render thread's start, each in a process
+of its own with the close on a thread of its own: a close before the start is armed leaves the cost file as it was and the
+title then writes nothing; a close between the title's or the brake's read of the private memory and its write leaves what
+the close put back.
 
 Run: python -I tests/test_load_marker_small_ram.py [--cxx g++]
 """
@@ -53,6 +56,7 @@ static const auto& settings_start() {
 #include <cstdlib>
 #include <mutex>
 #include <string>
+#include <thread>
 
 static std::string g_marker;
 static uint32_t g_ram_mb;
@@ -76,7 +80,12 @@ std::atomic<bool> struck_last_session{false};
 // (the PC: Windows or Linux, and the process's private memory as programs_start_over reads it)
 static bool on_windows = false;
 static uint64_t g_private_mb = 0;
-uint64_t private_mb() { return g_private_mb; }
+// (what runs on another thread as the render thread reads the private memory: the window's close, at that point)
+static void (*g_on_sample)() = nullptr;
+uint64_t private_mb() {
+    if (void (*f)() = g_on_sample) g_on_sample = nullptr, f();
+    return g_private_mb;
+}
 bool precompile_wanted() { return true; }
 bool programs_load_at_create() { return load_mode.load() == 1; }
 struct { std::atomic<long long> load_pipes_cold{0}, load_computes_cold{0}; } census;
@@ -84,6 +93,7 @@ struct { std::atomic<long long> load_pipes_cold{0}, load_computes_cold{0}; } cen
 
 MAIN = r"""
 #define CHECK(c, why) do { if (!(c)) { std::fprintf(stderr, "FAIL: %s\n", why); std::exit(1); } } while (0)
+static bool g_one_process = false;   // (race(): the close stays, as in the game)
 // (cost: what longshot_load_start_cost.txt holds, -1 no file)
 static bool start_with(const char* marker, uint32_t ram_mb, const char* env, long cost = -1) {
     std::remove(g_marker.c_str());
@@ -95,14 +105,58 @@ static bool start_with(const char* marker, uint32_t ram_mb, const char* env, lon
     g_ram_mb = ram_mb;
     g_log.clear();
     start_by_marker = false, start_room_mb = 0;   // (one decision a process; here one each call)
+    if (!g_one_process) start_closed = false;   // (one close a process too: here each call a start of its own)
     if (env) setenv_portable("RX_VK_LOAD", env); else unsetenv_portable("RX_VK_LOAD");
     programs_load_decide(true);
     return load_mode.load() == 1;   // (create)
 }
+// (the window's thread, on Linux SDL's, closing while the render thread starts: its own thread, run to its end there)
+static void close_on_window_thread() { std::thread(programs_start_closed).join(); }
+static uint32_t cost_now() { return load_default::start_cost_read(load_default::start_cost_path(g_marker)); }
+// (a close against the render thread's start, in a process of its own as in the game: once closed, closed for good. The
+// review of #3370: the close came first, or between the title's read of the private memory and its write, and the next start
+// on 16 GB took the close for a start that died)
+static int race(const std::string& when) {
+    g_one_process = true;
+    if (when == "close-before-arm") {   // (the window closed while the device was made: programs_load_decide after it)
+        close_on_window_thread();
+        CHECK(!start_with("waits", 16384, nullptr, 900), "the waits' marker not followed with a 900 MB start");
+        CHECK(cost_now() == 900, "a start armed after the close: its 0 left for the next start");
+        CHECK(!start_with("waits", 16384, nullptr), "the waits' marker not followed with no start measured");
+        CHECK(cost_now() == load_default::kCostNone, "a first start armed after the close: its 0 left for the next start");
+        g_private_mb = 2000;
+        programs_start_measure(true);
+        g_private_mb = 2500;
+        programs_start_measure(false);   // (the title reached after the close: a part of the loads, not a start's cost)
+        CHECK(cost_now() == load_default::kCostNone, "the title after the close wrote what a part of the loads took");
+    } else if (when == "close-in-title") {   // (the close between the title's read of the private memory and its write)
+        CHECK(!start_with("waits", 16384, nullptr, 900) && cost_now() == 0, "the start not armed");
+        g_private_mb = 2000;
+        programs_start_measure(true);
+        g_private_mb = 2500;
+        g_on_sample = close_on_window_thread;
+        programs_start_measure(false);
+        CHECK(cost_now() == 900, "the title wrote over what the close put back");
+    } else if (when == "close-in-brake") {   // (the same against the brake's)
+        CHECK(!start_with("waits", 16384, nullptr, 900) && cost_now() == 0, "the start not armed");
+        g_private_mb = 2000;
+        programs_start_measure(true);
+        g_private_mb = 3100;
+        CHECK(programs_start_over(), "not braked past the RAM's room");
+        g_on_sample = close_on_window_thread;
+        programs_start_brake();
+        CHECK(cost_now() == 900, "the brake wrote over what the close put back");
+    } else {
+        return 2;
+    }
+    std::printf("load marker on small RAM, %s: ok\n", when.c_str());
+    return 0;
+}
 int main(int argc, char** argv) {
-    if (argc != 2) return 2;
+    if (argc != 2 && argc != 3) return 2;
     g_marker = std::string(argv[1]) + "/longshot_load_start.txt";
     unsetenv_portable("RX_VK_PROGRAM_CACHE_ZSTD");
+    if (argc == 3) return race(argv[2]);
     CHECK(start_with(nullptr, 16279, nullptr), "no marker: not create");
     // the bug: a settings change's marker on a 16 GB PC took every later start to start mode
     CHECK(start_with("lacked", 16279, nullptr),
@@ -338,9 +392,11 @@ def main():
         src.write_text(PRELUDE + PORTABLE_ENV + start_state + decide + "\n" + closed + "\n" + brake + "\n" + state + wait + "\n" +
                        note + "\n" + MAIN, encoding="utf-8")
         exe = Path(tmp) / "decide"
-        subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+        subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-pthread",
                         "-D_CRT_SECURE_NO_WARNINGS", "-I", str(ROOT / "gpu/vk"), str(src), "-o", str(exe)], check=True)
         subprocess.run([str(exe), tmp], check=True, timeout=60)
+        for when in ("close-before-arm", "close-in-title", "close-in-brake"):
+            subprocess.run([str(exe), tmp, when], check=True, timeout=60)
 
 
 if __name__ == "__main__":

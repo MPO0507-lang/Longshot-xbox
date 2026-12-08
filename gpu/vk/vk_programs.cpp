@@ -427,7 +427,13 @@ uint32_t start_room_mb = 0;
 bool start_by_marker = false;
 // (a start the marker took that has not reached the title: its 0 is on file, and the cost it found there, to put back if the
 // game is closed before the title in order: programs_start_closed)
-std::atomic<bool> start_open{false};
+// (longshot_load_start_cost.txt has one lock: programs_load_decide arms it, programs_start_brake and programs_start_measure
+// finish it, programs_start_closed puts it back, and once closed none of them writes it again. On Linux the window's thread
+// closes while the render thread is still starting (the review of #3370): armed after the close, its 0 stayed, and the next
+// start took a close for a start that died)
+std::mutex start_mu;
+bool start_closed = false;   // (start_mu)
+bool start_open = false;     // (start_mu)
 uint32_t start_cost_found = load_default::kCostNone;
 
 }   // namespace
@@ -457,8 +463,13 @@ void programs_load_decide(bool native_mesh) {
     // (a start the marker took here says so first: one that dies before the title leaves this, and the next is create. Braked
     // at the RAM's room, except the waits' marker's on Windows, whose memory spills into the page file: marker_counts)
     if (!c.create && marker && !asked && !preparing) {   // (a preparation's loads are no start: programs_start_measure)
-        load_default::start_cost_write(cost_path, 0);
-        start_cost_found = cost_mb, start_open.store(true, std::memory_order_relaxed);
+        {   // (closed already: the file stays as it was)
+            std::lock_guard lk(start_mu);
+            if (!start_closed) {
+                load_default::start_cost_write(cost_path, 0);
+                start_cost_found = cost_mb, start_open = true;
+            }
+        }
         start_by_marker = ram_mb != 0 && !(on_windows && kind == load_default::Marker::kWaits);
         start_room_mb = mkwvk::ram_budget::plan(ram_mb, 0, false).room_mb;
     }
@@ -479,8 +490,13 @@ void programs_start_brake() {
     // (what start would have taken is more than this: the next starts judge it by that, and load programs at create)
     const uint32_t mb = (uint32_t)std::clamp<uint64_t>(std::max<uint64_t>(now > before ? now - before : 0, start_room_mb + 1ull), 1,
                                                        UINT32_MAX - 1);
-    start_open.store(false, std::memory_order_relaxed);
-    const bool wrote = load_default::start_cost_write(load_default::start_cost_path(load_fallback_path()), mb);
+    bool wrote = false;
+    {
+        std::lock_guard lk(start_mu);
+        if (start_closed) return;   // (closed: programs_start_closed put back what this start found)
+        start_open = false;
+        wrote = load_default::start_cost_write(load_default::start_cost_path(load_fallback_path()), mb);
+    }
     logf("vk: programs before the title stopped at %u MB of private memory, past the %u MB this PC's RAM has room for "
          "(ram_budget.h): the pipelines not made yet are made when first drawn, and the next starts load programs when the game "
          "makes them%s", mb, start_room_mb, wrote ? "" : " (longshot_load_start_cost.txt did not write: they try start again)");
@@ -497,20 +513,31 @@ void programs_start_measure(bool begin) {
     if (!before || !now) return;
     const uint32_t mb = (uint32_t)std::clamp<uint64_t>(now > before ? now - before : 1, 1, UINT32_MAX - 1);
     const std::string path = load_default::start_cost_path(load_fallback_path());
-    start_open.store(false, std::memory_order_relaxed);
-    const bool wrote = load_default::start_cost_write(path, mb);
+    bool wrote = false;
+    {   // (closed while the loads ran: what they took is a part, and the close put back what the start found)
+        std::lock_guard lk(start_mu);
+        if (start_closed) return;
+        start_open = false;
+        wrote = load_default::start_cost_write(path, mb);
+    }
     logf("vk: every listed program before the title took %u MB of private memory (%llu MB to %llu MB)%s", mb,
          (unsigned long long)before, (unsigned long long)now, wrote ? "" : "; longshot_load_start_cost.txt did not write");
 }
 void programs_start_closed() {
-    if (!start_open.exchange(false, std::memory_order_relaxed)) return;
-    start_before_mb.store(0, std::memory_order_relaxed);   // (the title, reached while the close waits, measures nothing)
     const std::string path = load_default::start_cost_path(load_fallback_path());
-    // (a start that died and was tried again (start_by_marker's RAM, marker_counts) puts the death back: 0, not kCostDied's
-    // UINT32_MAX MB, which no RAM has room for)
-    const bool back = start_cost_found == load_default::kCostNone
-                          ? std::remove(path.c_str()) == 0
-                          : load_default::start_cost_write(path, start_cost_found == load_default::kCostDied ? 0 : start_cost_found);
+    bool back = false;
+    {
+        std::lock_guard lk(start_mu);
+        start_closed = true;   // (from here no start arms the file, and the title or the brake writes nothing)
+        if (!start_open) return;
+        start_open = false;
+        start_before_mb.store(0, std::memory_order_relaxed);   // (the loads the close stops brake nothing)
+        // (a start that died and was tried again (start_by_marker's RAM, marker_counts) puts the death back: 0, not
+        // kCostDied's UINT32_MAX MB, which no RAM has room for)
+        back = start_cost_found == load_default::kCostNone
+                   ? std::remove(path.c_str()) == 0
+                   : load_default::start_cost_write(path, start_cost_found == load_default::kCostDied ? 0 : start_cost_found);
+    }
     logf("vk: closed during the loads before the title: not a start that died, %s", back
              ? "longshot_load_start_cost.txt as it was before it"
              : "longshot_load_start_cost.txt could not be put back (the next starts load programs when the game makes them)");
