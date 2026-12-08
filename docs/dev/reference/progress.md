@@ -42,9 +42,14 @@ read once per game version and language.
   (`Drop__OverwriteDropActor`, else `Drop__DropActor`; `gives`: one of the Inventory editor's items, an amount of rupees
   or ammunition by the game's words for it, a piece of heart, or its dungeon's `DungeonInfo.<area>.SmallKeyNum`,
   `IsGetMap`, `IsGetCompass` or `IsGetBossKey`) and its "opened" switch `IsTreasureBoxOpen.<placement id>` (the
-  one chest model with none has its placement's Bool64); its Gold Skulltulas and pieces of heart, each its placement's
-  Bool64. A chest matters to the story when it gives one of the Inventory editor's items or a dungeon's key, map or
-  compass.
+  one chest model with none has its placement's Bool64); its Gold Skulltulas and pieces of heart lying in the world, each
+  its placement's Bool64. A chest matters to the story when it gives one of the Inventory editor's items or a dungeon's
+  key, map or compass. The game's 36 pieces of heart are the maps' `HeartPieceAnchor` markers: one beside each piece
+  lying in the world, each heart chest, and each reward (a mini-game's, a scrub's, the frogs'), whose
+  `HeartPieceAnchor_GameDataPath` names the reward's Bool switch; Collectibles counts the three kinds.
+- **The prizes no chest gives:** a mini-game's or a reward's switch and what it gives (the cuccos' bottle, the scales,
+  the quivers, bullet, bomb, stick and nut bags, the Skulltula House's wallets and Stone of Agony), a table in
+  `groups.rs` (`PRIZES`) read from the event flows that hand them over; only the items the Inventory editor gives.
 - **The words:** the text archive of the player's language (`Mals/<code>.Product.<n>.sarc.zs`): each chapter's quest log
   (`ChallengeMsg/Info_<chapter>.msbt`: its title, each step's words and what to do next), the items' names
   (`ActorMsg/PouchContent.msbt`, ...) and the areas' (`LocationMsg/Location.msbt`, by folder; a dungeon's group is named
@@ -90,8 +95,16 @@ Step02 and Step03 as each stone's chapter is done.
 A chest's or a collectible's row ticked gives what it holds, and unticked takes it back: its item (as the Inventory
 pages give it), its amount (rupees, ammunition, a Gold Skulltula's token, in the Inventory pages' steps), a piece of
 heart (the Debug tools' `HEART_PIECE_ACTION`: four make a heart, Link's most life 4 more in quarters; one taken from
-none takes a heart back and leaves three), or its dungeon's key, map, compass or boss key (the game's setters). The
-items, amounts and pieces go through the Debug tools' queue, so only while they are on.
+none takes a heart back and leaves three), or its dungeon's key, map, compass or boss key (the game's setters). A
+prize's switch ticked gives its prize the same way, an upgrade's (a quiver, a bag) the next size up, and unticked takes
+it (the biggest size held) back. The items, amounts and pieces go through the Debug tools' queue, so only while they are
+on.
+
+A placement's Bool64 is in a save only once the game has made its entry (the first time its map loads, or it is
+collected), and the game has no setter that adds one: until then its row says it is not in this save yet.
+
+Progress's search field finds the parts, side quests and flags a word is in (their names, their sections, what they
+give), from an index made a slice a frame (`SEARCH_STEP` things) so the script stays within its time.
 
 Changes are made only while a save is played (`state().play`: the game in play or paused).
 

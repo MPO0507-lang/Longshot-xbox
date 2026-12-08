@@ -11,11 +11,14 @@ mods' UI in two slots of the Insert menu (`progress` and `collectibles` of `syst
   flows (the catalog's `home`), not from the flags' names; a row's help says what sets it there and where else the game
   uses it. The flags no part lists have a page for each area (by the same places), and pages for the talks and the flags
   no file uses. The menu's header shows the page's title, and its Back goes up to the list.
-- **Collectibles:** how many Gold Skulltulas, pieces of heart lying in the world and chests are done, each a filter
+- **Collectibles:** how many Gold Skulltulas, pieces of heart (all 36: lying in the world, in chests, and the
+  rewards) and chests are done, each a filter
   (picked, the areas show that kind alone; several picked, those), then each area with them, a row each. A placement
   the save has not met yet (its map never loaded) cannot be set until it has.
 - A chest's or a collectible's row ticked gives what it holds (its item, its rupees or ammunition, a Gold Skulltula's
-  token, a piece of heart, its dungeon's key, map, compass or boss key), unticked takes it back.
+  token, a piece of heart, its dungeon's key, map, compass or boss key), unticked takes it back; so does a mini-game's
+  or a reward's switch whose prize no chest gives (a bottle, a scale, the next quiver or bag, a wallet).
+- **Search:** Progress's field above the list finds the parts, side quests and flags a word is in.
 
 What the pages list (`longshot/progress-host`'s catalog) is made by the game from the player's own files, once per game
 version and language, and kept in the game folder's `cache/progress/`. The pages never poll: they read the values again
