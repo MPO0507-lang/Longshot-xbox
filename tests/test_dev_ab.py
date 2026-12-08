@@ -653,7 +653,7 @@ class CommandPath(unittest.TestCase):
             session.log.assert_not_called()
             self.assertIn("copy and analysis", result["timing"])
 
-    def run_after_the_menu_read(self, reads, boundary_ns, hour=None, events=None):
+    def run_after_the_menu_read(self, reads, boundary_ns, hour=None, events=None, warm=True, settle_delay=0):
         """run_one with the menu read at boundary_ns on the host's clock, and reads(n) the trace's rows at its n-th read
         after that one: where the measured window started, how many reads there were after the menu's, the run's result"""
         import longshot_bridge
@@ -683,9 +683,11 @@ class CommandPath(unittest.TestCase):
                 return {}
             game.must.side_effect = must
             game.cheat.side_effect = lambda action: events.append(("cheat", action))
+            clock = [0]
             def settled(_rows):
                 events.append("settled")
-                return True
+                clock[0] += settle_delay
+                return warm
             def read_trace(path):
                 if after[0] is None:
                     return [{"at_ns": "0", "ms": "50"}]
@@ -696,13 +698,34 @@ class CommandPath(unittest.TestCase):
             def window(rows, start, seconds):
                 starts.append(start)
                 return real_window(rows, start, seconds)
+            def sleep(seconds):
+                clock[0] += seconds
             with mock.patch.object(longshot_bridge, "start_session", return_value=session), \
-                 mock.patch.object(drive, "Game", return_value=game), mock.patch.object(ab.time, "sleep"), \
+                 mock.patch.object(drive, "Game", return_value=game), \
+                 mock.patch.object(ab.time, "sleep", side_effect=sleep), \
+                 mock.patch.object(ab.time, "monotonic", side_effect=lambda: clock[0]), \
                  mock.patch.object(ab.time, "perf_counter_ns", return_value=boundary_ns), \
                  mock.patch.object(ab, "read_trace", side_effect=read_trace), mock.patch.object(ab, "settled", side_effect=settled), \
                  mock.patch.object(ab, "window", side_effect=window), mock.patch.object(ab.shutil, "copyfile"):
                 result = ab.run_one(p, "A", 1, pinned)
             return starts, after[0], result
+
+    def test_run_refuses_to_measure_when_warmup_times_out(self):
+        rows = [{"at_ns": "6000000000", "ms": "50"}, {"at_ns": "15000000000", "ms": "50"}]
+        starts, menu_reads, result = self.run_after_the_menu_read(lambda _n: rows, 5000000000, warm=False)
+        self.assertIn("warm-up did not settle", result.get("error", ""))
+        self.assertEqual(result["timing"]["warm-up"], ab.WARM_MAX_S)
+        self.assertIsNone(menu_reads)
+        self.assertEqual(starts, [])
+        summary = ab.summarise(plan(), [result])
+        self.assertIsNone(summary["verdict"])
+        self.assertEqual(summary["problems"], [result["line"]])
+
+    def test_run_refuses_warmup_that_settles_after_deadline(self):
+        rows = [{"at_ns": "6000000000", "ms": "50"}, {"at_ns": "15000000000", "ms": "50"}]
+        starts, _, result = self.run_after_the_menu_read(lambda _n: rows, 5000000000, settle_delay=ab.WARM_MAX_S)
+        self.assertIn("warm-up did not settle", result.get("error", ""))
+        self.assertEqual(starts, [])
 
     def test_run_measures_from_after_the_menu_read(self):
         # (the trace is written every 60 frames, each frame stamped before it is written: a batch of frames from before the
