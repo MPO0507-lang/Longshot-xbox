@@ -1,4 +1,4 @@
-//! `mod catalog [folder] [--out DIR] [--game DIR] [--renderer FILE] [--actors A,B,...]`: the game's models and textures a campaign
+//! `mod catalog [folder] [--out DIR] [--game DIR] [--renderer FILE] [--actors A,B,...] [--maps M,N,...]`: the game's models and textures a campaign
 //! (or any mod) names, read from the player's own game into a local catalog for Blender: `game/models/<Actor>.glb`
 //! (each shape's first LOD, its materials pointing at the textures), `game/textures/<Tex>.png`, and `index.json`.
 //! Made on this PC from the player's own game: like `mod data`'s output it never goes in a mod, a package or a
@@ -9,7 +9,9 @@
 //! The names are gathered from the folder's own files: every identifier-like word of its text files (`.ts`, `.js`,
 //! `.json`, `.py`, `.toml`, `.md`) and of its `.glb`s' JSON that is an actor of the game's `ActorInfo` (whose model is
 //! then written) or a texture of its `Tex/`. So an `actor = "<Actor>"` empty, a `look`, a `game_material(..., "<Tex>")`
-//! are all found with no rule per key. `--actors` adds names (a map's actors, an overlay's).
+//! are all found with no rule per key. `--actors` adds names. `--maps` adds whole game maps (`KakarikoVillage_Child`:
+//! its `Banc/<folder>/<map>_Static` and `_Dynamic` placements) as `game/maps/<map>.json`, each placement's actor and
+//! its place, turn and size, and their actors' models: an overlay to lay a campaign's map out against.
 //!
 //! The textures are decoded by the game's own renderer library (`longshot_vk`'s `mkwvk_texture_decode`, no Vulkan
 //! needed), found beside the game (`--renderer` to name it). Without it the models are still written, untextured.
@@ -47,7 +49,7 @@ const RENDERER: &str = "longshot_vk.so";
 
 /// Runs `mod catalog`.
 pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
-    let a = Args::parse("catalog", args, &[], &["--out", "--game", "--renderer", "--actors"])?;
+    let a = Args::parse("catalog", args, &[], &["--out", "--game", "--renderer", "--actors", "--maps"])?;
     // (`--game`: a built game's folder (a runtime) to read from, its romfs index there or in its `data/`, in place of
     // the builder's own: a builder run from elsewhere (a development build) reads the game all the same)
     let game = a.value("--game").map(game_folder).transpose()?;
@@ -101,6 +103,22 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
     gather(&dir, 0, &mut words);
     if let Some(list) = a.value("--actors") {
         words.extend(list.split(',').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()));
+    }
+    // (whole game maps: their placements, their actors added)
+    std::fs::create_dir_all(target.join("game/maps")).map_err(|e| Error::io(&target, e))?;
+    let mut index_maps = serde_json::Map::new();
+    for map in a.value("--maps").into_iter().flat_map(|l| l.split(',')).map(str::trim).filter(|m| !m.is_empty()) {
+        let placed = map_placements(&mut reader, map)?;
+        for p in &placed {
+            if let Some(actor) = p["actor"].as_str() {
+                words.insert(actor.to_owned());
+            }
+        }
+        let rel = format!("game/maps/{map}.json");
+        let doc = json!({"map": map, "notice": gamedata::NOTICE, "placements": placed});
+        let text = serde_json::to_string(&doc).map_err(|e| Error::Failed(e.to_string()))? + "\n";
+        super::pack::write_whole(&target.join(&rel), text.as_bytes())?;
+        index_maps.insert(map.to_owned(), json!({"file": rel, "placements": placed.len()}));
     }
     let actors: Vec<String> = words.iter().filter(|w| actors_known.contains(*w)).cloned().collect();
     let mut textures: BTreeSet<String> =
@@ -216,6 +234,7 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
         "game": stamp,
         "actors": index_actors,
         "textures": index_textures,
+        "maps": index_maps,
         "missing": missing,
     });
     let text = serde_json::to_string_pretty(&index).map_err(|e| Error::Failed(e.to_string()))? + "\n";
@@ -231,6 +250,56 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
     ));
     out.result(json!({"folder": target.display().to_string(), "made": made, "kept": kept, "missing": missing}));
     Ok(())
+}
+
+/// A game map's folder under `Banc/`: its name without its age and its variant (`KakarikoVillage_Adult_Alternative`
+/// is in `KakarikoVillage`).
+fn map_folder(map: &str) -> String {
+    let base = map.trim_end_matches("_Alternative").trim_end_matches("_MQ");
+    base.trim_end_matches("_Child").trim_end_matches("_Adult").to_owned()
+}
+
+/// A game map's placements, its `_Static` file's then its `_Dynamic`'s: each `{"actor", "layer": "static"|"dynamic",
+/// "position": [x, y, z], "rotate": [x, y, z] (radians, the game's), "scale": [x, y, z]}` (`rotate` and `scale` the
+/// game's defaults when the placement has none: 0 and 1).
+fn map_placements(reader: &mut super::data::Reader<'_>, map: &str) -> Result<Vec<Value>> {
+    let folder = map_folder(map);
+    let mut out = Vec::new();
+    let mut found = false;
+    for layer in ["Static", "Dynamic"] {
+        let rel = format!("Banc/{folder}/{map}_{layer}.bcett.byml.zs");
+        if !reader.under(&format!("Banc/{folder}")).contains(&rel) {
+            continue;
+        }
+        found = true;
+        let doc = reader.byml(&rel)?;
+        let three = |v: &Value, d: f64| -> Value {
+            match v.as_array() {
+                Some(a) if a.len() == 3 => json!(a.iter().map(|n| n.as_f64().unwrap_or(d)).collect::<Vec<_>>()),
+                // (a uniform size written as one number)
+                _ => {
+                    let n = v.as_f64().unwrap_or(d);
+                    json!([n, n, n])
+                }
+            }
+        };
+        for p in doc["Actors"].as_array().into_iter().flatten() {
+            let Some(actor) = p["Gyaml"].as_str() else { continue };
+            out.push(json!({
+                "actor": actor,
+                "layer": layer.to_ascii_lowercase(),
+                "position": three(&p["Translate"], 0.0),
+                "rotate": three(&p["Rotate"], 0.0),
+                "scale": three(&p["Scale"], 1.0),
+            }));
+        }
+    }
+    if !found {
+        return Err(Error::Failed(format!(
+            "--maps {map}: no such map (Banc/{folder}/{map}_Static or _Dynamic): `mod data --lists maps` names them"
+        )));
+    }
+    Ok(out)
 }
 
 /// The textures an actor's entry named in the index already written.
@@ -515,6 +584,14 @@ mod tests {
         assert_eq!(v["materials"][0]["extras"]["game_texture"], "Pot_Alb");
         assert_eq!(v["accessors"][0]["count"], 3);
         assert_eq!(bin.map_or(0, <[u8]>::len) % 4, 0);
+    }
+
+    #[test]
+    fn a_map_s_folder_is_its_name_without_age_or_variant() {
+        assert_eq!(map_folder("KakarikoVillage_Child"), "KakarikoVillage");
+        assert_eq!(map_folder("KakarikoVillage_Adult_Alternative"), "KakarikoVillage");
+        assert_eq!(map_folder("DekuTree_Child_MQ"), "DekuTree");
+        assert_eq!(map_folder("GoronCity"), "GoronCity");
     }
 
     #[test]

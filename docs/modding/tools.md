@@ -333,14 +333,17 @@ Result: `{"file", "bones"}`.
 ### catalog
 
 ```text
-Longshot.exe mod catalog [folder] [--out DIR] [--game DIR] [--actors A,B,...] [--renderer FILE]
+Longshot.exe mod catalog [folder] [--out DIR] [--game DIR] [--actors A,B,...] [--maps M,N,...] [--renderer FILE]
 ```
 
 The game's models and textures a mod names, from **your own copy of the game**, as a local catalog for Blender: a map's
 `actor = "<Actor>"` empties and its `game_texture` materials then show the game's own model and picture while you work
 (the Blender side is the campaign's tools). The names are gathered from the mod's own files with no rule per key: every
 word of its text files (`.ts`, `.js`, `.json`, `.py`, `.toml`, `.md`) and of its `.glb`s' JSON that is an actor of the
-game's `ActorInfo` or a texture of its `Tex/` (`vendor/`, `node_modules/`, `dist/` left out); `--actors` adds names. The game is read where the builder has your game's files (as [`data`](#data) reads them), or in
+game's `ActorInfo` or a texture of its `Tex/` (`vendor/`, `node_modules/`, `dist/` left out); `--actors` adds names. `--maps` adds whole game maps (as `mod data --lists maps`
+names them, `KakarikoVillage_Child`): `game/maps/<map>.json`, each placement of its `_Static` and `_Dynamic` files with
+its actor, its layer, its place, turn (radians) and size, and all their actors' models: an overlay to lay a mod's map
+out against. The game is read where the builder has your game's files (as [`data`](#data) reads them), or in
 `--game`'s folder (a built game's: its romfs index there or in its `data/`).
 
 It writes `game/models/<Actor>.glb` (each shape's first LOD in the model's space, a material each, its albedo
@@ -352,7 +355,7 @@ already written from the same game is not made again. `--out` defaults to the bu
 game's, so **never commit or ship it**: its `index.json` carries the same notice, and `check` and `pack` refuse a folder
 holding it, every file under it.
 
-Result: `{"folder", "made", "kept", "missing"}`.
+Result: `{"folder", "made", "kept", "missing"}`; `index.json` names the maps too (`"maps": {map: {"file", "placements"}}`).
 
 ### sites port
 

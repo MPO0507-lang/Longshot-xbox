@@ -283,13 +283,13 @@ impl<'r> Reader<'r> {
     }
 
     /// A BYML document read as the game's `content.read` gives it (JSON).
-    fn byml(&mut self, rel: &str) -> Result<Value> {
+    pub(crate) fn byml(&mut self, rel: &str) -> Result<Value> {
         let bytes = self.read(rel)?;
         let text = content::read::doc_json_max(&bytes, DOC_JSON).map_err(|e| Error::Failed(format!("{rel}: {e}")))?;
         serde_json::from_str(&text).map_err(|e| Error::Failed(format!("{rel}: {e}")))
     }
 
-    fn under(&self, dir: &str) -> Vec<String> {
+    pub(crate) fn under(&self, dir: &str) -> Vec<String> {
         self.files.iter().filter(|f| in_dir(f, dir)).cloned().collect()
     }
 
