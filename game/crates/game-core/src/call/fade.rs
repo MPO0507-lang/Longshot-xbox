@@ -104,7 +104,7 @@ pub struct Fade {
     /// The colour preset and the speed preset to set first; `None` sets nothing, so the fade keeps the colour and
     /// speed it has (what the last fade, the game's or a mod's, set). A colour of `None` is the colour the fade shows
     /// now (its colour animation's frame: not always the last asked for, which `fade.set` leaves alone while the fade
-    /// opens), black when it has none.
+    /// opens); when that can't be read nothing is set.
     pub look: Option<(Option<u32>, u32)>,
     /// At once instead of played.
     pub instant: bool,
@@ -196,11 +196,15 @@ pub fn fade(caller: &mut impl Caller, f: Fade) -> Result<bool, GameCallError> {
     }
     let Some(o) = find(caller)? else { return Ok(false) };
     if let Some((color, speed)) = f.look {
+        // (a colour not given is the one shown; when that can't be read nothing is set, so the fade keeps its own
+        // colour rather than turning black)
         let color = match color {
-            Some(c) => c,
-            None => shown_color(caller, o)?.unwrap_or(0),
+            Some(c) => Some(c),
+            None => shown_color(caller, o)?,
         };
-        set(caller, o, color, speed.min(SPEEDS - 1))?;
+        if let Some(color) = color {
+            set(caller, o, color, speed.min(SPEEDS - 1))?;
+        }
     }
     match (f.out, f.instant) {
         (true, false) => open(caller, o, 1)?,
@@ -328,6 +332,10 @@ mod tests {
         shows(0.0);
         assert_eq!(fade(&mut g, Fade { out: false, look: Some((None, 0)), instant: false }), Ok(true));
         assert_eq!(sets.borrow()[3], 0);
+        // (no colour animation found: nothing set, the fade keeps its own colour, and it still closes)
+        fake::add_function(ANIM_FIND, |_| CallResult::default());
+        assert_eq!(fade(&mut g, Fade { out: false, look: Some((None, 0)), instant: false }), Ok(true));
+        assert_eq!(sets.borrow().len(), 4, "no set without the colour shown");
     }
 
     /// The fade covers the screen once an open is asked for, before the layout takes it at its next update (its state

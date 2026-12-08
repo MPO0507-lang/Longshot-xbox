@@ -192,10 +192,11 @@ called on the main thread at the mod's call, in play only:
 | Step | What the code does |
 |---|---|
 | The fade layout | the UI manager `[[fade.uiManager]]`'s lookup `fade.uiLookup(manager, 0xf7450aa2)` (`f_826caf30`); 0: no fade now (false) |
-| Colour and speed | `fade.set(layout, color, speed, 0, 0)` (`f_833fb780`): sets the layout's "Color" animation frame (0 black, 1 white) and its speed preset (0 to 4, from tables at +0x2b0 / +0x2d8); only field writes, which the layout's update reads. A `fadeIn` given neither colour nor speed skips it: the layout keeps the colour and speed of the last set (the game's or a mod's) |
+| Colour and speed | `fade.set(layout, color, speed, 0, 0)` (`f_833fb780`): sets the layout's "Color" animation frame (0 black, 1 white) and its speed preset (0 to 4, from tables at +0x2b0 / +0x2d8); only field writes, which the layout's update reads. A `fadeIn` given neither colour nor speed skips it: the layout keeps the colour and speed of the last set (the game's or a mod's). The setter leaves the colour alone while the layout opens, so a `fadeIn` given a speed alone sets the colour the layout shows: its "Color" controller's frame, found as `fade.set` finds it (the animator at +0x28, `fade.animFind(animator, fade.colorName)` (`f_8045d870`), the frame the f32 at +0x18 of the controller's +0x20); nothing is set when it can't be read |
 | Out | the layout's vtable +0x28 (open) with 1 (played) or 3 (at once), as `ExecuteEventFadeOut*` / `SeqExecuteEventFadeOut` |
 | In | vtable +0x30 (close) with -1 (played) or -4 (at once), as `ExecuteEventFadeIn` |
 | `fadeState` | the layout's byte +0x1a6: 0 clear, 1 opening, 2 shown, 3 closing |
+| The request | the layout's byte +0x1a5, taken at its next update: above 0 an open, below 0 a close. The vtable's open (`f_804d6100`) keeps the higher of the pending request and its own, its close (`f_802f6990`) the lower, so a close replaces a pending open |
 
 Seen in game (`dev.py game-tests`, a save in play, the calls made on `sead::MainThread`): out with speed 1 went 0 → 1
 (opening) → 2 (shown) in about 64 frames; a played in went 3 (closing) → 0 (clear); in at once went to 0 the next frame. The game's flows call the
@@ -205,4 +206,5 @@ leaves the request (+0x1a5) that the layout's next update takes.
 The addresses are named locations in `game/sites/sites.toml` (`fade.*`, the lift checks them; `game_core::locations`),
 the hash, vtable slots and state byte in `game_core::layout::fade`. A mod's `fadeOut` is its live effect (the service's
 `Provided::fade`, until any mod's `fadeIn` or another mod's `fadeOut`): when the mod stops, `fade_release` closes the
-layout (played, no set) if it is still opening or shown and the game is in play.
+layout (played, no set) if it is still opening or shown, or an open is asked for and not yet taken (the request byte:
+a mod stopped in the same pass as its `fadeOut`), and the game is in play.
