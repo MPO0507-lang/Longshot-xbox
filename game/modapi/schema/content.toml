@@ -160,7 +160,7 @@ export type ContentModelGltf = {
    *  `<project>.<fmdb>`. A model of one shape, or name the shape with `wears`. */
   readonly from: string;
   /** The shape of `from` the mesh goes in: the one whose material wears this texture
-   *  (`CmnTex_Rock_Goron_Block_T_Alb`). Its other shapes are drawn as nothing. A rigid shape (not weighted to bones). */
+   *  (`CmnTex_Rock_Goron_Block_T_Alb`). Its other shapes are drawn as nothing. A rigid shape (not weighted to several bones: one in its bone's space, or each vertex on one bone, as the items' models are). */
   readonly wears?: string;
   /** Textures of `from`'s named, each, another texture of the game's that its material samples instead:
    *  `{ Road_Kakariko_Soil_A_Alb: "CmnTex_Map_CityPartsWoodA_Alb" }` (at most 32). Nothing is made or shipped: the

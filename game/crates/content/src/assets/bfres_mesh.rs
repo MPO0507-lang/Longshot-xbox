@@ -82,15 +82,16 @@ pub enum MeshError {
         /// The texture.
         texture: String,
     },
-    /// The shape is skinned to several bones (its vertices weighted): a rigid shape is taken.
-    #[error("the copied model's shape is skinned (weighted to bones): a rigid one is put in so far")]
+    /// The shape is skinned to several bones (its vertices weighted): a rigid shape is taken, in its bone's space or
+    /// on one bone (`_i0`).
+    #[error("the copied model's shape is skinned (weighted to several bones): a rigid one is put in so far")]
     Skinned,
 }
 
 /// The converter's version, in a made model's key: a change to how a mesh is read or written makes every mesh again
 /// (2: a glTF's UVs kept on a part with no texture; 3: 32-bit positions and UVs past 8; 4: any shape of the model, the pool added to; 5: an attribute the mesh does not
-/// give is the shape's most common value).
-pub const VERSION: u32 = 5;
+/// give is the shape's most common value; 6: a shape on one bone (skin count 1) taken).
+pub const VERSION: u32 = 6;
 
 const POOL_OBJECT: usize = 0x120;
 /// A position (metres) or UV past this makes the mesh's positions and UVs 32-bit floats (a half float's step there
@@ -189,9 +190,29 @@ fn encode(format: u32, v: [f32; 4], out: &mut [u8]) -> bool {
                 out[4 * k..4 * k + 4].copy_from_slice(&v[k].to_le_bytes());
             }
         }
+        // integers (a bone index, `_i0`): each component its value, rounded
+        f if is_int(f) => {
+            let (n, w) = match f >> 8 {
+                0x02 => (1, 1),
+                0x09 => (2, 1),
+                0x0A => (1, 2),
+                0x0B => (4, 1),
+                0x12 => (2, 2),
+                _ => (1, 4),
+            };
+            for k in 0..n {
+                let q = (v[k].round() as i64).to_le_bytes();
+                out[w * k..w * k + w].copy_from_slice(&q[..w]);
+            }
+        }
         _ => return false,
     }
     true
+}
+
+/// An unsigned or signed integer format (a bone index, `_i0`): 8, 8_8, 16, 8_8_8_8, 16_16 or 32.
+fn is_int(format: u32) -> bool {
+    matches!(format & 0xFF, 0x03 | 0x04) && matches!(format >> 8, 0x02 | 0x09 | 0x0A | 0x0B | 0x12 | 0x14)
 }
 
 /// The bytes one attribute of `format` takes.
@@ -200,6 +221,11 @@ fn size_of(format: u32) -> usize {
         0x1505 => 8,
         0x1805 => 12,
         0x1705 => 8,
+        f if is_int(f) => match f >> 8 {
+            0x02 => 1,
+            0x09 | 0x0A => 2,
+            _ => 4,
+        },
         _ => 4,
     }
 }
@@ -226,7 +252,7 @@ fn value(name: &str, m: &Mesh, i: usize) -> [f32; 4] {
 }
 
 /// One shape of a game model, as a mesh put in it sees it: the textures its material names, its vertex count, and its
-/// skin count (0: rigid in its bone's space, the one kind [`replace_mesh_for`] takes; 1: rigid, each vertex on one bone;
+/// skin count (0: rigid in its bone's space; 1: rigid, each vertex on one bone: both kinds [`replace_mesh_for`] takes;
 /// 2 and more: weighted).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShapeInfo {
@@ -377,7 +403,10 @@ pub fn replace_mesh_for(model: &[u8], mesh: &Mesh, texture: Option<&str>) -> Res
         None => return Err(MeshError::Shapes { fvtx: nvtx, fshp: nshp }),
     };
     let fshp = shps + FSHP_SIZE * u64::from(target);
-    if b[(fshp + 0x5A) as usize] != 0 {
+    // (0: rigid in the shape's bone's space; 1: rigid, each vertex on the bone its `_i0` names, which the mesh's
+    // vertices take from the shape's own, as any attribute the mesh does not give: the item models' shapes; 2 and
+    // more: weighted, refused)
+    if b[(fshp + 0x5A) as usize] > 1 {
         return Err(MeshError::Skinned);
     }
     let vi = r16(b, fshp + 0x56);
@@ -644,6 +673,21 @@ mod tests {
     }
 
     #[test]
+    fn a_bone_index_in_the_integer_formats() {
+        for (format, size) in [(0x0203, 1), (0x0903, 2), (0x0A03, 2), (0x0B03, 4), (0x1203, 4), (0x1403, 4), (0x0B04, 4)] {
+            assert_eq!(size_of(format), size, "{format:#06x}");
+            let mut o = [0xAAu8; 8];
+            assert!(encode(format, [0.0; 4], &mut o), "{format:#06x}");
+            assert!(o[..size].iter().all(|&x| x == 0), "{format:#06x}: {o:?}");
+            assert_eq!(o[size], 0xAA, "{format:#06x}: past its size");
+        }
+        let mut o = [0u8; 4];
+        assert!(encode(0x0B03, [1.0, 2.0, 3.0, 4.0], &mut o));
+        assert_eq!(o, [1, 2, 3, 4]);
+        assert!(!encode(0x0B05, [0.0; 4], &mut o), "8_8_8_8 float is no format of a model's");
+    }
+
+    #[test]
     fn the_most_common_value_of_an_attribute() {
         // (three vertices of 8 bytes, the attribute the 4 bytes at 4: two black, one white)
         let mut b = vec![0u8; 24];
@@ -729,6 +773,20 @@ mod tests {
         let out = replace_mesh_for(&donor, &cube(), Some(&wears)).unwrap();
         crate::assets::bfres::info(&out).unwrap();
         std::fs::write(dst, out).unwrap();
+    }
+
+    /// The cube put in a game model of one shape rigid on one bone (skin count 1: an item's, `LONGSHOT_DONOR_ONE_BONE`,
+    /// a decompressed `.bfres` of the developer's own game): taken, the shape still on its bone, with the cube's
+    /// vertices (its bone index the shape's own, as any attribute the cube does not give).
+    #[test]
+    fn a_cube_in_a_shape_on_one_bone() {
+        let Ok(src) = std::env::var("LONGSHOT_DONOR_ONE_BONE") else { return };
+        let donor = std::fs::read(src).unwrap();
+        let before = shapes(&donor).unwrap();
+        let one = before.iter().find(|s| s.skin == 1 && !s.textures.is_empty()).unwrap_or_else(|| panic!("{before:?}"));
+        let out = replace_mesh_for(&donor, &cube(), Some(&one.textures[0])).unwrap();
+        let after = shapes(&out).unwrap();
+        assert!(after.iter().any(|s| s.skin == 1 && s.vertices == cube().positions.len() as u32), "{after:?}");
     }
 
     /// The shapes of a game model the developer names (`LONGSHOT_DONOR_MODEL`): one at least, each with its vertices.
