@@ -16,7 +16,8 @@ What it does:
   - each game run is one job of the PC's queue in timing mode (the control bridge's supervisor started through
     `dev.py queue run --mode timing`), started once, from a save in a user folder of the run's own, the title skipped by
     the game's Skip title screen row, the scene reached with the Debug tab's teleport and age switch, then a warm-up
-    until no frame waits for a pipeline or a shader, then --seconds measured from the frame trace (RX_VK_FRAME_TRACE);
+    until no frame waits for a pipeline or a shader, then --seconds measured from the frame trace (RX_VK_FRAME_TRACE).
+    If the warm-up times out, the run fails and there is no comparison verdict;
   - --route ROUTE (assets/routes/, scripts/devtools/routes.py): the route's repository save instead of a scene, and after
     the warm-up the route played over the control bridge (its `play`, put back at every --sync-th update, 1 by default):
     the measured stretch is the route, the same moving input on both sides; a run whose replay diverged (Link past 1 m
@@ -597,14 +598,13 @@ def run_line(r):
         return "%s%d: FAILED: %s" % (r["side"], r["k"], r["error"])
     if r.get("ab"):
         d = r["ab"].get("diff") or {}
-        return "%s%d: %d frames, side 0 %.1f fps, side 1 %.1f fps, %+.2f%%%s" % (
+        return "%s%d: %d frames, side 0 %.1f fps, side 1 %.1f fps, %+.2f%%" % (
             r["side"], r["k"], sum(s.get("frames", 0) for s in r["ab"]["sides"].values()),
-            r["ab"]["sides"]["0"].get("fps", 0), r["ab"]["sides"]["1"].get("fps", 0), d.get("fps_pct", 0),
-            "" if r["warm"] else " (the warm-up never settled)") + noisy_suffix(r)
+            r["ab"]["sides"]["0"].get("fps", 0), r["ab"]["sides"]["1"].get("fps", 0), d.get("fps_pct", 0)) + noisy_suffix(r)
     s = r["stats"]
-    return "%s%d: %d frames in %d s, %.1f fps, median %.2f ms, p99 %.2f ms, 1%% low %.1f fps, %d cold frames%s" % (
-        r["side"], r["k"], s["frames"], r["seconds"], s["fps"], s["median_ms"], s["p99_ms"], s["low1_fps"], r["cold"],
-        "" if r["warm"] else " (the warm-up never settled)") + noisy_suffix(r)
+    return "%s%d: %d frames in %d s, %.1f fps, median %.2f ms, p99 %.2f ms, 1%% low %.1f fps, %d cold frames" % (
+        r["side"], r["k"], s["frames"], r["seconds"], s["fps"], s["median_ms"], s["p99_ms"], s["low1_fps"],
+        r["cold"]) + noisy_suffix(r)
 
 
 def noisy_suffix(r):
@@ -754,11 +754,16 @@ def run_one(plan, side, k, pinned):
         lap(clock, "teleport")
         phase = "warm-up"
         t0 = time.monotonic()
-        while time.monotonic() - t0 < WARM_MAX_S:
+        deadline = t0 + WARM_MAX_S
+        while time.monotonic() < deadline:
             time.sleep(1)
-            if time.monotonic() - t0 >= plan["warmup"] and settled(read_trace(trace)):
+            if (time.monotonic() - t0 >= plan["warmup"] and settled(read_trace(trace))
+                    and time.monotonic() <= deadline):
                 r["warm"] = True
                 break
+        else:
+            raise drive.Failed("warm-up did not settle within %d s: need %d s of frame trace without cold frames" %
+                               (WARM_MAX_S, QUIET_S))
         if scene["hour"] is not None:   # (the clock ran through the warm-up, whose length differs run to run: set it again)
             g.cheat(route.TIME_ACTION + scene["hour"])
             time.sleep(2)
@@ -1017,7 +1022,7 @@ def add_commands(sub):
     p.add_argument("--seconds", type=int, default=60, help="measured a run (default %(default)s)")
     p.add_argument("--runs", type=int, default=3, help="pairs of runs, or HOS_AB runs (default %(default)s)")
     p.add_argument("--warmup", type=int, default=10, help="seconds of warm-up at least, then until no frame waits for a "
-                                                            "pipeline (at most %d)" % WARM_MAX_S)
+                                                            "pipeline (fail the run after %d s)" % WARM_MAX_S)
     p.add_argument("--options", metavar="FILE", help="the options file to pin (default: none, every row at its default)")
     p.add_argument("--dynamic", action="store_true", help="keep the Render resolution at Auto, the game's dynamic resolution "
                                                           "(default: 67%% where the options file leaves it at Auto, so the "
