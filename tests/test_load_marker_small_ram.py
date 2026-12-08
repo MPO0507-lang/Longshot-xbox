@@ -16,7 +16,7 @@ stand-in): past the RAM's room it stays braked, and writes what start would have
 checked in its source. And the window's close (programs_start_closed) against the render thread's start, each in a process
 of its own with the close on a thread of its own: a close before the start is armed leaves the cost file as it was and the
 title then writes nothing; a close between the title's or the brake's read of the private memory and its write leaves what
-the close put back.
+the close put back; after a close the brake still stops the loads at the RAM's room, and writes nothing.
 
 Run: python -I tests/test_load_marker_small_ram.py [--cxx g++]
 """
@@ -144,6 +144,15 @@ static int race(const std::string& when) {
         g_private_mb = 3100;
         CHECK(programs_start_over(), "not braked past the RAM's room");
         g_on_sample = close_on_window_thread;
+        programs_start_brake();
+        CHECK(cost_now() == 900, "the brake wrote over what the close put back");
+    } else if (when == "close-keeps-brake") {   // (the loads the close waits for, up to 10 s, still stop at the RAM's room)
+        CHECK(!start_with("waits", 16384, nullptr, 900) && cost_now() == 0, "the start not armed");
+        g_private_mb = 2000;
+        programs_start_measure(true);
+        close_on_window_thread();
+        g_private_mb = 3100;
+        CHECK(programs_start_over(), "a close let the loads it waits for run past the RAM's room");
         programs_start_brake();
         CHECK(cost_now() == 900, "the brake wrote over what the close put back");
     } else {
@@ -395,7 +404,7 @@ def main():
         subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-pthread",
                         "-D_CRT_SECURE_NO_WARNINGS", "-I", str(ROOT / "gpu/vk"), str(src), "-o", str(exe)], check=True)
         subprocess.run([str(exe), tmp], check=True, timeout=60)
-        for when in ("close-before-arm", "close-in-title", "close-in-brake"):
+        for when in ("close-before-arm", "close-in-title", "close-in-brake", "close-keeps-brake"):
             subprocess.run([str(exe), tmp, when], check=True, timeout=60)
 
 

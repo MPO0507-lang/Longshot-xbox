@@ -530,8 +530,7 @@ void programs_start_closed() {
         std::lock_guard lk(start_mu);
         start_closed = true;   // (from here no start arms the file, and the title or the brake writes nothing)
         if (!start_open) return;
-        start_open = false;
-        start_before_mb.store(0, std::memory_order_relaxed);   // (the loads the close stops brake nothing)
+        start_open = false;   // (the brake still stops the loads the close waits for: it only writes nothing now)
         // (a start that died and was tried again (start_by_marker's RAM, marker_counts) puts the death back: 0, not
         // kCostDied's UINT32_MAX MB, which no RAM has room for)
         back = start_cost_found == load_default::kCostNone
