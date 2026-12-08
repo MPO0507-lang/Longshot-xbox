@@ -165,6 +165,7 @@ narration.play();                                                   // ...back u
 
 `audio.stopMusic()` stops the game's in-game music as its own events do (a cutscene that wants silence, a boss's room
 before the fight): the game's own stop, not a volume, so the music is suspended and picks up again when let go.
+The example needs `audio.game` and `state.read` (`after` reads the game's time).
 
 ```js
 import { after } from "longshot/game";
