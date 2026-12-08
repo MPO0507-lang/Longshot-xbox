@@ -920,12 +920,19 @@ impl Trust {
 
     /// Everything the player accepted for `id` and granted it (its code, its unsafe permissions) forgotten: a
     /// replaced mod is asked again.
-    pub fn forget(&mut self, id: &str) {
-        let n = self.list.mods.len();
-        self.list.mods.retain(|m| m.id != id);
-        if self.list.mods.len() != n {
-            self.text = Some(self.list.write_trust().into_bytes());
+    ///
+    /// # Errors
+    /// `refused` when the rest would be too large for the file's readers even written compact (`trust::write`): the file
+    /// is then kept as it was.
+    pub fn forget(&mut self, id: &str) -> Result<()> {
+        let mut list = self.list.clone();
+        list.mods.retain(|m| m.id != id);
+        if list.mods.len() != self.list.mods.len() {
+            let out = trust::write(&list).map_err(|e| ProfileError::Refused(format!("{id}: {e}")))?;
+            self.list = list;
+            self.text = Some(out.into_bytes());
         }
+        Ok(())
     }
 
     /// Written in place (never a new file moved over it: the sandbox's read rule is on the file).
@@ -1138,7 +1145,7 @@ mod tests {
         assert_eq!(full.len(), max - 1);
         std::fs::write(s.path().join(TRUST_FILE), &full).unwrap();
         let mut t = Trust::read(s.path()).unwrap();
-        let _ = t.forget("x/gone");
+        t.forget("x/gone").expect("the rest fits written compact");
         let out = t.text.clone().unwrap();
         assert!(out.len() < max, "{} bytes", out.len());
         let list = ModsList::parse(&out).unwrap();

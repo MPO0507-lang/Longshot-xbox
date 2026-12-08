@@ -190,6 +190,13 @@ pub fn edit(text: Option<&[u8]>, id: &str, from: &str, key: &str, value: &str) -
     } else {
         e.set_raw(key, value);
     }
+    write(&list)
+}
+
+/// The list as the trust file's text, as every writer of the file writes it ([`edit`], the mod tools' `Trust::forget`):
+/// formatted, compact ([`compact`]) when that would be [`LIST_MAX`] bytes or more, and refused when too large even so
+/// ([`TrustError::TooLarge`]), the file then kept as it was.
+pub fn write(list: &ModsList) -> Result<String, TrustError> {
     let mut out = list.write_trust();
     if out.len() >= LIST_MAX {
         out = compact(&out);
