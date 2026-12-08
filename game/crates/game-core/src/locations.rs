@@ -62,8 +62,6 @@ locations! {
     /// The event function that asks the pickup window to show an item (the window the game shows over Link when he
     /// picks one up: the item's picture and how many he has).
     items_pickUpWindow = "items.pickUpWindow",
-    /// The UI's screens: a slot holding the holder of the manager the pickup window is found in.
-    items_uiScreens = "items.uiScreens",
     /// The manager's look-up of one of its screens by its key (the manager, the key).
     items_uiScreen = "items.uiScreen",
 

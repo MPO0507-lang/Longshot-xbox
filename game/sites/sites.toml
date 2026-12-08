@@ -3479,9 +3479,6 @@ builds.e0f3ccfa = { data = 0x83f0a6d8 }
 name = "items.pickUpWindow"       # (the event action that asks the pickup window to show an item, as a chest's event does)
 builds.e0f3ccfa = { fn = "f_810355d0" }
 [[location]]
-name = "items.uiScreens"          # (the slot the action reads the UI's screens through)
-builds.e0f3ccfa = { data = 0x84c9e098 }
-[[location]]
 name = "items.uiScreen"           # (a screen of the UI's, by its key: the action's own look-up)
 builds.e0f3ccfa = { fn = "f_81035510" }
 # the actors (game_core::actors) and Link (game_core::player)
@@ -3947,7 +3944,7 @@ builds.e0f3ccfa = { fn = "f_80a8afe0" }
 name = "saves.pauseMessages"      # (the pause overlay's message file, {"LayoutMsg/MenuOverlay_00"}: its guides' Guide_Select ...)
 builds.e0f3ccfa = { data = 0x84c08df8 }
 [[location]]
-name = "saves.screenMgrRef"       # (the slot holding the UI's screen manager: [[this]] the manager, its index at +0x48)
+name = "saves.screenMgrRef"       # (the slot holding the UI's screen manager: [[this]] the manager, its index at +0x48; the save slots' and the pickup window's look-up)
 builds.e0f3ccfa = { data = 0x84c9e098 }
 [[location]]
 name = "saves.uiModuleRef"        # (the slot holding the UI module: [[this]] the module, its screen loader at +0xf0)

@@ -203,7 +203,7 @@ pub fn features() -> Features {
         show: Location::items_addOrRemove.func().is_some()
             && Location::items_pickUpWindow.func().is_some()
             && Location::items_uiScreen.func().is_some()
-            && Location::items_uiScreens.addr() != 0,
+            && Location::saves_screenMgrRef.addr() != 0,
     }
 }
 
@@ -765,9 +765,14 @@ fn poll_report(main: &MainThread, songs: &Songs) -> Report {
 /// (`game_items_ready`).
 #[must_use]
 pub fn ready() -> bool {
+    crate::state::read().is_some_and(|s| ready_in(&s))
+}
+
+/// [`ready`] of a state already read (one read a frame serves both a caller's load check and this).
+#[must_use]
+pub fn ready_in(s: &crate::state::State) -> bool {
     // (a field not read counts as not so, as the C's state record had it: 0)
-    crate::state::read()
-        .is_some_and(|s| s.mode == crate::state::Mode::Play && s.event != Some(true) && s.loading != Some(true))
+    s.mode == crate::state::Mode::Play && s.event != Some(true) && s.loading != Some(true)
 }
 
 /// A guest pointer's slot's value, `None` when unreadable or 0: the game's singletons, read through their slots.
@@ -820,7 +825,7 @@ fn item_event(caller: &mut impl Caller, name: &str, delta: i32) -> Option<u64> {
 /// not made yet, the window is not among them, or the call could not be made. The UI's holder and its manager are
 /// copied, never read in place: they come and go with the UI.
 fn pick_up_screen(caller: &mut impl Caller) -> Option<u64> {
-    let holder = slot(Location::items_uiScreens)?;
+    let holder = slot(Location::saves_screenMgrRef)?;
     let manager = mem::copy::<u64>(holder, 0).filter(|&m| m != 0)?;
     let frame = caller.stack_pointer()?.checked_sub(layout::COUNT_FRAME)? & !0xf;
     call::items::ui_screen(caller, frame, manager, layout::PICKUP_SCREEN_KEY).ok().filter(|&s| s != 0)
@@ -887,10 +892,10 @@ pub fn shows(name: &str) -> bool {
 /// Link with the item's picture and how many he has, through the event action OneShotRequestOpenPickUpWindow, as a
 /// chest's event shows its content once it has given it. The window shows it after its own short wait, as for an item
 /// he picks up. `Ok(true)`: asked. `Ok(false)`: not now, the window is busy or cannot be told, or no guest thread (try
-/// at a later frame). `Err(Refused)`: this build cannot, or the item is no pouch content ([`shows`]). `stuck`: ask
-/// though the window looks busy, when the caller has seen its fields stay as they are (a window left in a map
-/// change: a request runs it again).
-pub fn show(main: &MainThread, name: &str, stuck: bool) -> Result<bool, GiveError> {
+/// at a later frame). `Err(Refused)`: this build cannot, or the item is no pouch content ([`shows`]). `checked`: the
+/// caller read the window at this frame ([`window_now`]) and found it free, or stuck (its fields as they were for a
+/// while: a window left in a map change, which a request runs again), so it is asked without a second look-up.
+pub fn show(main: &MainThread, name: &str, checked: bool) -> Result<bool, GiveError> {
     let _ = main;
     if !shows(name) || !features().show {
         return Err(GiveError::Refused);
@@ -902,9 +907,8 @@ pub fn show(main: &MainThread, name: &str, stuck: bool) -> Result<bool, GiveErro
     if own.stack_pointer().is_none() {
         return Ok(false);
     }
-    match window(&mut own) {
-        Some(w) if w.free() || stuck => (),
-        _ => return Ok(false),
+    if !checked && !window(&mut own).is_some_and(|w| w.free()) {
+        return Ok(false);
     }
     let Some(event) = item_event(&mut own, name, 1) else {
         return Ok(false);
@@ -1303,7 +1307,7 @@ mod tests {
         fake::map(STACK, 0x2000);
         fake::write_u64(SCREENS_SLOT, HOLDER);
         fake::write_u64(HOLDER, MANAGER);
-        locations::set(Location::items_uiScreens, SCREENS_SLOT);
+        locations::set(Location::saves_screenMgrRef, SCREENS_SLOT);
         fake::add_function(LOOK_UP, |a| {
             let found = a[0] == MANAGER && a[1] == layout::PICKUP_SCREEN_KEY;
             CallResult { x0: if found { SCREEN } else { 0 }, ..CallResult::default() }
@@ -1326,19 +1330,19 @@ mod tests {
         raw.x[31] = STACK + 0xf08;
         let mut g = GuestCtx::new(&mut raw);
         // (its timers run below 0 once it has shown an item: free)
-        window(0, 0.0, [-77.5, -40.0]);
+        window(0, 0.0, [-30.0, -40.0]);
         assert_eq!(window_free(&mut g), Some(true));
-        window(1, 0.0, [-77.5, -40.0]);
+        window(1, 0.0, [-30.0, -40.0]);
         assert_eq!(window_free(&mut g), Some(false), "a request waits");
-        window(0, 19.0, [-77.5, -40.0]);
+        window(0, 19.0, [-30.0, -40.0]);
         assert_eq!(window_free(&mut g), Some(false), "a request's wait is left");
-        window(0, 0.0, [14.5, -40.0]);
+        window(0, 0.0, [8.0, -40.0]);
         assert_eq!(window_free(&mut g), Some(false), "it shows an item");
-        window(0, 0.0, [-77.5, 3.0]);
+        window(0, 0.0, [-30.0, 3.0]);
         assert_eq!(window_free(&mut g), Some(false), "its second timer runs");
-        window(0, f32::NAN, [-77.5, -40.0]);
+        window(0, f32::NAN, [-30.0, -40.0]);
         assert_eq!(window_free(&mut g), Some(false), "a NaN is no free window");
-        window(0, 0.0, [-77.5, -40.0]);
+        window(0, 0.0, [-30.0, -40.0]);
         fake::write_u64(HOLDER, 0);
         assert_eq!(window_free(&mut g), None, "the UI's manager is not made yet");
         fake::write_u64(HOLDER, MANAGER + 8);
@@ -1363,7 +1367,7 @@ mod tests {
             Location::items_addOrRemove,
             Location::items_pickUpWindow,
             Location::items_uiScreen,
-            Location::items_uiScreens,
+            Location::saves_screenMgrRef,
         ] {
             all();
             locations::set(missing, 0);
@@ -1392,16 +1396,20 @@ mod tests {
         locations::set(Location::items_pickUpWindow, WINDOW);
         fake::set_own_sp(Some(STACK + 0xf08));
         let main = MainThread::for_tests();
-        window(0, 0.0, [-77.5, -77.5]);
+        window(0, 0.0, [-30.0, -30.0]);
         assert_eq!(show(&main, "Item_Bomb", false), Ok(true));
-        window(0, 0.0, [14.5, 14.5]);
+        window(0, 0.0, [8.0, 8.0]);
         assert_eq!(show(&main, "Item_Arrow", false), Ok(false), "busy: not asked");
-        assert_eq!(window_now(&main), Some(Window { pending: 0, delay: 0.0, showing: [14.5, 14.5] }));
+        assert_eq!(window_now(&main), Some(Window { pending: 0, delay: 0.0, showing: [8.0, 8.0] }));
         window(0, 0.0, [-1.0, -1.0]);
         assert_eq!(show(&main, "Item_Arrow", false), Ok(true));
         // (left in a map change while it showed: its timers stay above 0, and a request asked as stuck runs it again)
         window(0, 0.0, [8.5, 8.5]);
-        assert_eq!(show(&main, "Item_Seed", true), Ok(true), "stuck: asked though busy");
+        assert_eq!(
+            show(&main, "Item_Seed", true),
+            Ok(true),
+            "checked by the caller (stuck): asked though busy, not read again"
+        );
         assert_eq!(ASKED.with_borrow(Clone::clone), ["Item_Bomb", "Item_Arrow", "Item_Seed"]);
         assert_eq!(show(&main, "Item Bomb", false), Err(GiveError::Refused), "no item name");
         assert_eq!(

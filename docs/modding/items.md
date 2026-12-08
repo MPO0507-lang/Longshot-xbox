@@ -92,16 +92,20 @@ granted.on((e) => {
 });
 ```
 
-- **`show: true` puts up the game's own pickup window** once the item is given: the window over Link with the item's
-  picture and how many he has now, as when he picks one up (a rupee given this way shows the wallet's new count).
-  The game shows one at a time: each waits until the window shows nothing, then appears after the game's own short
-  wait, and never before the game has been in play for a second (out of a load, a cutscene or other event): given
-  while a map is being arrived in, it appears a second after the arrival is over. A song or a dungeon item (flags,
-  which the window has no picture for), a grant that waited for room, or one given again after a restart (the window
-  is not kept in the queue's file) or after a save is loaded shows none, and a window that waited 30 seconds for its turn, or whose mod stopped, is let
-  go. A map's load lets go of the windows not shown yet, as the game's own window for a pickup cut off by a loading
-  zone is not shown after. The item is given whether or not its window shows. In the fake game, `game.pickUpWindows` lists the windows
-  shown (`{ item, frame }`).
+- **`show: true` asks for the game's own pickup window** once the item is given: the window over Link with the item's
+  picture and how many he has now, as when he picks one up (a rupee given this way shows the wallet's new count). It is
+  best effort: the item is given whether or not its window shows.
+  - The game shows one at a time: each waits until the window shows nothing, and until the game has been in play, out
+    of a load and an event (a cutscene, a map's arrival), for 60 frames in a row; then the game's own short wait
+    before it appears. The waits are counted in frames, so they last longer at a lower frame rate.
+  - At most 16 windows wait; one more is not shown (the log says so once). A window that waited 1,800 frames for its
+    turn is let go, and so are the windows not shown yet at a map's load (as the game's own window for a pickup cut off
+    by a loading zone) and those of a mod that stops.
+  - None shows for a song or a dungeon item (flags, which the window has no picture for), a grant that waited for room,
+    one given again (a save loaded, the game's next start: the window is not kept in the queue's file, and a window is
+    for the moment you asked), or on a game build Longshot cannot find the window in (its locations absent).
+  - Windows in a row are each cut short by the next, as the game's own pickups made in a row are.
+  - In the fake game, `game.pickUpWindows` lists the windows shown (`{ item, frame }`).
 - `pending()` says how many of your grants wait.
 - `remove(item, { count })` takes items from Link at the call (count 1 to 999, one when left out; a song by unlearning
   it), in play only: elsewhere it takes nothing and returns `false`. Nothing is queued, a load does not give it back,

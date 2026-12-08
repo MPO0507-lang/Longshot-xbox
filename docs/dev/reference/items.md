@@ -63,9 +63,9 @@ is (`items::item_event`): it reads only the name, through the pointer at `+0x20`
 
 The window takes one item at a time, and a request it takes while it shows one is dropped, not shown after. So the
 service (`api::services::items`, `show_one`) keeps the windows waiting, oldest first (16 at most, each let go after 30
-seconds or when its mod no longer grants), and asks for one only when `items::window_free` says the window is free: its
-screen, found as the action finds it (the manager in `items.uiScreens`' holder, its look-up `items.uiScreen` by the
-window's key), has no request waiting (`PICKUP_PENDING`), no wait left (`PICKUP_DELAY`) and its two show timers at 0 or
+seconds or when its mod no longer grants), and asks for one only when the window is free (`items::window_now`,
+`Window::free`): its screen, found as the action finds it (the manager in `saves.screenMgrRef`'s holder, the slot the
+save slots use too, its look-up `items.uiScreen` by the window's key), has no request waiting (`PICKUP_PENDING`), no wait left (`PICKUP_DELAY`) and its two show timers at 0 or
 below (`PICKUP_SHOWING`; they run down below 0 after an item has shown), and only once the game has been in play, out
 of a load and an event (`items::ready`), for `SHOW_SETTLE_FRAMES` (60) frames in a row. The action asks the window for
 its own short wait before it shows the item, as the game's own pickups do.
@@ -78,18 +78,17 @@ frames: each arrival that stopped the window had the request in that gap, and ea
 arrival's event had ended. The 60 frames are a margin past that gap, not a measured bound.
 
 What runs showed (build e0f3ccfa, 2026-12-07, Windows): a pickup Link makes goes through the same request with the
-same wait, counted down by the window each frame, then the window shows and its timers run for about 110 frames. While
+same wait, counted down by the window each frame, then the window shows and its timers run down for about two seconds. While
 a map is being arrived in the window does not run: a request made then waits, and is shown once the arrival is over
 (about 4 seconds after a teleport's start). A full wallet shows the game's own message instead of the window.
 
 A map change while the window runs stops it: one left while it showed an item, or with a request waiting, keeps its
 fields as they were through later map changes, until a request comes, which runs it again. Seen in the game on
-2026-12-08 for the game's own pickups too: a rupee's window left part way (timers at -60.5) stayed so for 16 seconds,
-and the next rupee Link picked up was shown at once. Left with its timers above 0, the window would look busy for good,
+2026-12-08 for the game's own pickups too: a rupee's window left part way stayed so for 16 seconds, and the next rupee
+Link picked up was shown at once. Left with its timers above 0, the window would look busy for good,
 so the service watches it while windows wait: one that looks busy with none of its fields changing for
 `SHOW_STUCK_FRAMES` (30) frames of settled play is asked anyway (`items::show`'s `stuck`). One that runs changes them
-every frame. The request's own wait (20 frames) outlasts what is left of the timers (14.5 at most), so the item is
-shown, not dropped.
+every frame. The request's own wait outlasts what is left of the timers, so the item is shown, not dropped.
 
 A map's load lets go of the windows still waiting (`show_one`, while `state` reads loading): they were for the map
 left, and the game's own window for a pickup cut off by a loading zone is not shown after either. Carried over, the
@@ -97,13 +96,22 @@ next map's arrival showed the one left behind before its own (three windows in a
 arrival).
 
 A window is for the moment its mod asked, so a grant given later shows none: one the game had no room for
-(`Given::Full`, given once there is room), one put back to queued because a save was loaded (`given_back`), and one
-read back from the file at the game's next start (`show` is not in the file). A mod's reload reads as a save loaded
+(`Given::Full`, given once there is room), one put back to queued because a save was loaded or its playthrough saved
+into another slot, one whose mod stopped before it was given, and one read back from the file at the game's next start
+(`show` is not in the file). `show` is used up when the game takes the grant (`taken`), even when no window can be
+queued for it. A mod's reload reads as a save loaded
 (its undo puts flags back) and gives again every grant of it since the last save: with their windows, one test's mode
-switch showed 18 in a row before `given_back` let go of them.
+switch showed 18 in a row before that.
+
+What drops the windows waiting: a load the game was seen to make drops them all, and the window's watch (the settling
+and the stuck count) starts again; it is handled in the poll, before the frame's grant is given, so a window a mod asks
+for in `storage.save.loaded` is the new playthrough's and is kept. A load only guessed from the flags (which a give
+can cause too) drops only the windows whose grants went back to queued. A mod that stops, or no longer holds
+`items.grant`, takes its windows with it, also when it was the last mod watching the items. A build without the
+window's locations (`Features.show` false) queues none.
 
 Windows in a row are each cut short by the next: the next is asked once the timers reach 0, while the last is still
-on screen (its timers run on to -77.5), which is when the game's controller takes a request, so the game's own pickups
+on screen (its timers run on below 0), which is when the game's controller takes a request, so the game's own pickups
 made in a row do the same. A batch of 20 green rupees showed 16 (the most that wait) in about 11 seconds.
 
 ## The rules' tables

@@ -289,6 +289,18 @@ thread_local! {
     static POUCH: std::cell::RefCell<HashMap<String, i32>> = std::cell::RefCell::new(HashMap::new());
     /// The pickup window: its screen (0 none), the item a request asked for, and the windows shown (item, frame).
     static PICKUP: std::cell::RefCell<PickUp> = std::cell::RefCell::new(PickUp::default());
+    /// Rupees added since the last frame, put into the wallet at the next (the pouch's add has no world at hand).
+    static WALLET_ADDS: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+/// A rupee's worth, for the fake wallet (a test's choice of values: green 1, blue 5, red 20, any other 50).
+fn rupee_worth(name: &str) -> i64 {
+    match name {
+        "Obj_Rupee_Green" => 1,
+        "Obj_Rupee_Blue" => 5,
+        "Obj_Rupee_Red" => 20,
+        _ => 50,
+    }
 }
 
 /// The fake pickup window, run as the game's: a request waits [`PICKUP_WAIT`] frames, is then shown (its timers set to
@@ -318,12 +330,13 @@ fn pick_up_window_map_change() {
     PICKUP.with_borrow_mut(|p| p.stopped |= busy);
 }
 
-/// Frames the fake window waits before it shows a request (the game's: its own short wait).
-const PICKUP_WAIT: f32 = 20.0;
-/// The fake window's show timers when it shows an item (the game's: 13.5 to 14.5).
-const PICKUP_SHOWN: f32 = 14.5;
-/// Where the fake window's show timers stop running down (the game's).
-const PICKUP_END: f32 = -77.5;
+/// Frames the fake window waits before it shows a request. A test's own value, as are the two below: only their order
+/// matters (a request's wait longer than what is left of the timers, the timers running past 0 to an end below it).
+pub(crate) const PICKUP_WAIT: f32 = 12.0;
+/// The fake window's show timers when it shows an item.
+pub(crate) const PICKUP_SHOWN: f32 = 10.0;
+/// Where the fake window's show timers stop running down.
+const PICKUP_END: f32 = -40.0;
 
 /// One frame of the fake pickup window, over its screen's fields (`game_core::layout::items`' `PICKUP_*`).
 fn pick_up_window_frame(frame: u64) {
@@ -397,7 +410,9 @@ fn mem_text(at: u64) -> String {
 fn pouch_add(cell: u64, text: u64, name: &str, delta: i32, reason: game_core::items::Reason) {
     let n = held(name);
     // (a rupee goes to the wallet, as the game's: its pouch count stays 0, while the add is reported)
-    if !name.starts_with("Obj_Rupee_") {
+    if name.starts_with("Obj_Rupee_") {
+        WALLET_ADDS.set(WALLET_ADDS.get() + i64::from(delta.max(0)) * rupee_worth(name));
+    } else {
         POUCH.with_borrow_mut(|p| p.insert(name.to_owned(), (n + delta).clamp(0, game_core::layout::items::COUNT_MAX)));
     }
     if delta <= 0 {
@@ -952,7 +967,7 @@ impl World {
         let manager = self.alloc(8);
         let holder = self.alloc(8);
         host_sys::fake::write_u64(holder, manager);
-        self.global(Location::items_uiScreens, holder);
+        self.global(Location::saves_screenMgrRef, holder);
         let look = self.alloc(8);
         host_sys::fake::add_function(look, move |a| {
             use game_core::layout::items as li;
@@ -1627,6 +1642,10 @@ impl World {
     /// What the game does from now on: the load flag, the event, the map left on the title screen; a pause stops
     /// Link's update (it reads paused at once: his last update a second ago).
     pub fn set_mode(&mut self, mode: Mode) {
+        // (a load begins: the pickup window left busy stops there, as at a map change)
+        if mode == Mode::Loading && self.mode != Mode::Loading {
+            pick_up_window_map_change();
+        }
         self.mode = mode;
         self.set_flag_hash(ls::FLAG_LOADING_BANC, &FlagValue::Bool(mode == Mode::Loading));
         host_sys::fake::write_u64(self.events + ls::EVENTMGR_EVENT.offset(), u64::from(mode == Mode::Movie));
@@ -2170,7 +2189,18 @@ impl World {
         if game_core::items::watching() {
             self.pick_up();
         }
-        pick_up_window_frame(self.frame);
+        // (the rupees the pouch's add sent to the wallet since the last frame, up to the wallet's size when it has one)
+        let adds = WALLET_ADDS.replace(0);
+        if adds > 0 {
+            let now = self.number(Self::RUPEES).unwrap_or(0);
+            let max = self.number(Self::MAX_RUPEES).unwrap_or(i64::MAX);
+            self.set_number(Self::RUPEES, now.saturating_add(adds).min(max));
+        }
+        // (the window runs while the game plays: in a load or an event (a map's arrival) it holds still, as the
+        // game's does)
+        if self.mode == Mode::Play {
+            pick_up_window_frame(self.frame);
+        }
         // (each actor's update, while the game plays: what the site `actors.update` records; Link is a GameActor too,
         // updated each frame he plays)
         if matches!(self.mode, Mode::Play | Mode::Movie) {
