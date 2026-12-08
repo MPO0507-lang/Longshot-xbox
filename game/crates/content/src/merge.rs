@@ -1147,7 +1147,11 @@ impl Step<'_, '_, '_> {
         if kept.is_empty() {
             return;
         }
-        let Some(mut made) = self.apply(target, &base, &kept, parts) else { return };
+        // (a copy's patch has no ops: the source served as it is, of any kind (a map's baked light, its collision), the
+        // target's other patches applied over it)
+        let ops: Vec<&Read> = kept.iter().copied().filter(|r| !r.patch.copy).collect();
+        let made = if ops.is_empty() { Some(base.clone()) } else { self.apply(target, &base, &ops, parts) };
+        let Some(mut made) = made else { return };
         // (a flow made from another file is named after its own file: the game finds a flowchart by the name its
         // event's row gives, `Work/Event/EventFlow/<name>.evfc`)
         if source != target && crate::evfl::is_flow(&made) {
@@ -2319,6 +2323,58 @@ mod tests {
         assert_eq!(field(&game, "Life"), Node::Int(4), "the game's file is left as it is");
         assert!(b.find(&layers::key("Param/None.bgyml")).is_none());
         assert_eq!(out.counts[&1].patch_failed, 1, "the patch whose from the game lacks");
+    }
+
+    #[test]
+    fn a_copy_serves_a_game_file_of_any_kind_under_another_name_and_the_target_s_patches_apply_over_it() {
+        let mut rom = rebalance_game();
+        const BAKE: &str = "Bake/Light/Village.bklight";
+        let baked: Vec<u8> = (0u8..=255).cycle().take(4000).collect();
+        rom.game.insert(BAKE.into(), baked.clone());
+        let mut parts = Parts::default();
+        // (no BYML: served as it is)
+        patch(
+            &rom,
+            &mut parts,
+            1,
+            "patches/bake.json",
+            r#"{"target": "Bake/Light/Hollow.bklight", "from": "Bake/Light/Village.bklight", "copy": true}"#,
+        );
+        // (a BYML copied, a patch of the copy's name over it, in another file)
+        const NEW: &str = "Param/Brave.bgyml";
+        patch(
+            &rom,
+            &mut parts,
+            1,
+            "patches/a.json",
+            &format!(r#"{{"target": "{NEW}", "from": "{OCTOROK}", "copy": true}}"#),
+        );
+        patch(
+            &rom,
+            &mut parts,
+            1,
+            "patches/b.json",
+            &format!(r#"{{"target": "{NEW}", "ops": [{{"op": "set", "path": "Life", "value": 9}}]}}"#),
+        );
+        // (a copy of a file the game lacks: nothing)
+        patch(
+            &rom,
+            &mut parts,
+            1,
+            "patches/c.json",
+            r#"{"target": "Param/None.bgyml", "from": "Param/Missing.bgyml", "copy": true}"#,
+        );
+        let layers = Layers::new();
+        let mut b = layers.builder();
+        let out = merge(&mut b, &parts, &rom, Path::new("/g/modcache"), &name);
+        let made = |t: &str| rom.host(b.find(&layers::key(t)).unwrap().made().unwrap(), false).unwrap();
+        assert_eq!(made("Bake/Light/Hollow.bklight"), baked, "the copy is the game's file, byte for byte");
+        assert_eq!(field(&made(NEW), "Life"), Node::Int(9), "the patch of its name applies over the copy");
+        assert_eq!(field(&made(NEW), "Speed"), Node::Float(1.0));
+        assert_eq!(field(&rom.game(OCTOROK).unwrap(), "Life"), Node::Int(4), "the game's file is left as it is");
+        assert!(b.find(&layers::key("Param/None.bgyml")).is_none());
+        assert_eq!(out.counts[&1].patch_failed, 1, "the copy of what the game lacks");
+        assert_eq!(out.counts[&1].patch_bad, 0);
     }
 
     #[test]

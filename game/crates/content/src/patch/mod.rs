@@ -48,6 +48,9 @@
 //!   bool64), `"default"`, `"values"` (an enum's names), `"reset"`; a bool64 is a saved flag (`"saved": true`) named by
 //!   its 64-bit key. See [`FlagKind`] and the C header's long comment, kept in docs/modding/files.md.
 //!
+//! - `"copy": true`, with `"from"` and no ops: the target is `from`'s file as it is served, of any kind (not only BYML):
+//!   a file of a map made of a game map's, under its own name. Other patches of the same target apply over the copy.
+//!
 //! - `"flow"`: new events in an event flow (`Event/EventFlow/<name>.bfevfl.zs`), by the flow's own event names:
 //!   `action` (`"id"`, `"actor"`, `"action"`, `"params"`, `"next"`), `branch` (`"id"`, `"before"`, `"flag"`,
 //!   `"then"`), `switch`, `subflow` (`"id"`, `"flowchart"`, `"entry"`, `"params"`, `"next"`), `entry` and `actor`.
@@ -271,6 +274,9 @@ pub struct Patch {
     /// A texts patch's `"replace"`: its sets change only labels the file has (a label it lacks is an op that does not
     /// apply, not a label added). A mod's game language's texts are these (docs/modding/i18n.md#game-languages).
     pub replace: bool,
+    /// `"copy": true` (with `"from"`, and no ops): the target is the file `from` serves, as it is, whatever its kind (a
+    /// map's baked light, its collision): a map of a mod's own made of a game map's files under its own name.
+    pub copy: bool,
 }
 
 /// Why a patch file is refused. Each message is the C's: where (a line of the file, or the op's number), then what.

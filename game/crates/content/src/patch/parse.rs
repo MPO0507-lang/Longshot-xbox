@@ -941,8 +941,9 @@ pub(super) fn parse(text: &[u8]) -> Result<Patch, PatchError> {
     let line = 1 + text.iter().filter(|&&c| c == b'\n').count();
     let file = |why: String| PatchError::File { line, why };
     let Value::Obj(m) = &root else { return Err(file("the file is not one JSON object".to_owned())) };
-    const KNOWN: [&str; 13] = [
+    const KNOWN: [&str; 14] = [
         "target",
+        "copy",
         "from",
         "ops",
         "rows",
@@ -959,8 +960,8 @@ pub(super) fn parse(text: &[u8]) -> Result<Patch, PatchError> {
     for (k, _) in m {
         if !allowed(k, &KNOWN) {
             return Err(file(format!(
-                "the key \"{}\" is not target, from, ops, rows, placements, texts, flags, rails, flow, column, file, \
-                 create or replace",
+                "the key \"{}\" is not target, from, copy, ops, rows, placements, texts, flags, rails, flow, column, \
+                 file, create or replace",
                 cut(k, 60)
             )));
         }
@@ -1031,6 +1032,28 @@ pub(super) fn parse(text: &[u8]) -> Result<Patch, PatchError> {
             ));
         }
     };
+    // (a copy: the target is `from`'s file as it is; no ops of any kind)
+    match root.get("copy") {
+        None | Some(Value::Bool(false)) => {}
+        Some(Value::Bool(true)) if from.is_some() && present.is_empty() && column.is_none() => {
+            return Ok(Patch {
+                target: target.clone(),
+                from,
+                ops: Vec::new(),
+                kind: PatchKind::Keys,
+                column: None,
+                file: None,
+                create: false,
+                replace: false,
+                copy: true,
+            });
+        }
+        Some(_) => {
+            return Err(file(
+                "\"copy\": true makes the target a copy of \"from\" (which it needs), with no ops".to_owned(),
+            ));
+        }
+    }
     let ops = match ops {
         Some(Value::Arr(v)) if !v.is_empty() => v,
         _ => return Err(file(format!("no \"{}\" (an array of one op or more)", kind.key()))),
@@ -1065,6 +1088,7 @@ pub(super) fn parse(text: &[u8]) -> Result<Patch, PatchError> {
         file: file_member.and_then(Value::as_str).map(str::to_owned),
         create: create == Some(&Value::Bool(true)),
         replace: replace == Some(&Value::Bool(true)),
+        copy: false,
     })
 }
 
@@ -1104,9 +1128,22 @@ mod tests {
         assert_eq!(err("[1]"), "line 1: the file is not one JSON object");
         assert_eq!(
             err("{\"target\": \"a\",\n \"x\": 1}"),
-            "line 2: the key \"x\" is not target, from, ops, rows, placements, texts, flags, rails, flow, column, file, \
-             create or replace"
+            "line 2: the key \"x\" is not target, from, copy, ops, rows, placements, texts, flags, rails, flow, column, \
+             file, create or replace"
         );
+        let copy = Patch::parse(br#"{"target": "Bake/B.bin", "from": "Bake/A.bin", "copy": true}"#).unwrap();
+        assert!(copy.copy && copy.ops.is_empty() && copy.from.as_deref() == Some("Bake/A.bin"));
+        for bad in [
+            r#"{"target": "Bake/B.bin", "copy": true}"#,
+            r#"{"target": "Bake/B.bin", "from": "Bake/A.bin", "copy": 1}"#,
+            r#"{"target": "Bake/B.bin", "from": "Bake/A.bin", "copy": true, "ops": [{"op": "remove", "path": "a"}]}"#,
+        ] {
+            assert_eq!(
+                err(bad),
+                "line 1: \"copy\": true makes the target a copy of \"from\" (which it needs), with no ops",
+                "{bad}"
+            );
+        }
         assert_eq!(
             err(r#"{"target": "a", "ops": [], "rows": []}"#),
             "line 1: one kind of ops a file: ops, rows, placements, texts, flags, rails or flow"

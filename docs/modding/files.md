@@ -119,6 +119,17 @@ them as left out.)
     end). Without `type`, a whole number is an int, another number a float, an object a dictionary, an array an array.
   - `remove` takes the value at `path` out.
 - Any other key is an error, except `description` and keys starting with `$`.
+- **A copy.** `"copy": true` with `"from"` (and no ops) makes the target a copy of the file `from` names, of any kind
+  (not only BYML: a map's baked light, its collision, its navmesh), when neither the game nor a mod has the target:
+  the player's copy of that file, served under the target's path, the game's own left as it is. Other patches of the
+  same target (in other patch files, or other mods') apply over the copy. A map of your own made of a game map's files
+  under its own name is made this way (docs/modding/content.md#maps). Nothing of the game is in the patch file.
+
+  ```json
+  { "target": "Phive/NavMesh/M1a2b3c4d_Hollow.Nin_Ounce_NVN2.bphnm.zs",
+    "from": "Phive/NavMesh/KakarikoVillage_Child.Nin_Ounce_NVN2.bphnm.zs", "copy": true }
+  ```
+
 - An op that does not apply (its path is not in the file, its value does not fit) is left out, the others are applied,
   and the log and the Mods tab say so. A file that is not a patch file is named, with the line and what is wrong.
 
