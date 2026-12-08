@@ -1119,7 +1119,8 @@ fn code_accepted_without_its_grant_is_granted_it_at_the_next_start() {
     assert_eq!(trust_entry(&disk, "local/changed", "/p/mods/local~changed").1, None);
     // (the change is made from the file as it is: a yes taken back since leaves nothing to grant)
     disk.put("/p/trust.json", "{\"mods\":[]}");
-    assert!(!l.trust_grant("local/freecam", &hash, false, &["exefs".to_owned()]));
+    let change = TrustChange { id: "local/freecam".into(), hash, accept: false, grants: vec!["exefs".into()] };
+    assert_eq!(l.trust_grant(&[change]), [Kept::No]);
     assert_eq!(disk.text("/p/trust.json").as_deref(), Some("{\"mods\":[]}"), "nothing written");
 }
 
