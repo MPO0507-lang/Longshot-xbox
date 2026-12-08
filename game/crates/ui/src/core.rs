@@ -2252,9 +2252,9 @@ impl Core {
                     _ => height - m - size[1],
                 };
             // The next root can use different bounds. Stack from the placed edge in screen pixels.
-            let y = hud_stack.get(&region).map_or(anchor_y, |edge| {
-                if row == 2 { anchor_y.min(*edge - size[1]) } else { anchor_y.max(*edge) }
-            });
+            let y = hud_stack
+                .get(&region)
+                .map_or(anchor_y, |edge| if row == 2 { anchor_y.min(*edge - size[1]) } else { anchor_y.max(*edge) });
             hud_stack.insert(region, if row == 2 { y - 12.0 } else { y + size[1] + 12.0 });
             if r.at != [x, y] {
                 r.at = [x, y];
