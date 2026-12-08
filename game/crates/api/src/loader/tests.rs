@@ -1356,6 +1356,85 @@ fn an_unsafe_revocation_waits_for_the_edit_lock_and_is_kept() {
     }
 }
 
+/// A change of a mod's unsafe grants is made in its entry as the file holds it when written, not as it was when asked:
+/// a grant another change made since (the Accept's `exefs`) stays, and only what the change took back goes.
+#[test]
+fn a_queued_change_of_grants_keeps_what_another_change_added_since() {
+    let from = "content:sha256:1";
+    let text =
+        format!("{{\"mods\":[{{\"id\":\"a/peek\",\"from\":\"{from}\",\"granted\":[\"exefs\",\"memory.read\"]}}]}}");
+    let job = |before: &str, value: &str| super::TrustJob {
+        path: PathBuf::from("/p/trust.json"),
+        id: "a/peek".into(),
+        from: from.into(),
+        key: "granted".into(),
+        value: value.into(),
+        before: before.into(),
+        confined: false,
+    };
+    // (memory.read taken back while the Accept added exefs)
+    assert_eq!(super::granted_now(Some(text.as_bytes()), &job("[\"memory.read\"]", "[]")), "[\"exefs\"]");
+    // (hooks.unsafe granted: the rest kept, it after them)
+    assert_eq!(
+        super::granted_now(Some(text.as_bytes()), &job("[\"memory.read\"]", "[\"memory.read\",\"hooks.unsafe\"]")),
+        "[\"exefs\",\"memory.read\",\"hooks.unsafe\"]"
+    );
+    // (no entry yet: the change alone)
+    assert_eq!(super::granted_now(None, &job("[]", "[\"memory.read\"]")), "[\"memory.read\"]");
+}
+
+/// The Mods tab says a mod's change of its unsafe grants was not saved until a later change of that mod is: another
+/// mod's change saved since does not hide it, and the failed value is not taken as asked (the next change of it is
+/// made, compared with the file).
+#[test]
+fn a_failed_change_of_grants_is_said_until_that_mod_is_saved() {
+    let mem = Arc::new(MemDisk::new());
+    let mut entries = Vec::new();
+    for id in ["a/peek", "b/peek"] {
+        let dir = format!("/p/mods/{id}");
+        mem.put(format!("{dir}/mod.toml"), script_mod(id, "\"memory.read\""));
+        mem.put(format!("{dir}/main.js"), "");
+        entries
+            .push(format!("{{\"id\":\"{id}\",\"from\":\"{}\",\"granted\":[\"memory.read\"]}}", disk_from(&*mem, &dir)));
+    }
+    mem.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/peek\",\"on\":true},{\"id\":\"b/peek\",\"on\":true}]}");
+    mem.put("/p/trust.json", format!("{{\"mods\":[{}]}}", entries.join(",")));
+    let has = |id: &str| trust_entry(&mem, id, &format!("/p/mods/{id}")).1.is_some_and(|g| g.contains("memory.read"));
+    let main = MainThread::for_tests();
+    let locks = Arc::new(Locks::new(&mem, true));
+    let mut cfg = config(&mem, &[]);
+    cfg.disk = Arc::clone(&locks) as Arc<dyn Disk>;
+    let (mut l, mut services) = started_on(&mem, cfg);
+    let permission = |id: &str, on| Edit::Permission { id: id.into(), name: "memory.read".into(), on };
+    let said = |l: &Loader| l.list_note().contains("trust.json");
+    // (a/peek's revocation fails while the lock stays held)
+    l.tab().edit(permission("a/peek", false));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !said(&l) && std::time::Instant::now() < until {
+        l.frame(&main, &mut services, &mut Scripts::default());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(said(&l) && has("a/peek"), "not saved, and said");
+    // (b/peek's saved once the lock is free: a/peek's failure still said)
+    locks.held.store(false, std::sync::atomic::Ordering::Relaxed);
+    l.tab().edit(permission("b/peek", false));
+    frames_until(&mut l, &main, &mut services, || !has("b/peek"));
+    for _ in 0..5 {
+        l.frame(&main, &mut services, &mut Scripts::default());
+    }
+    assert!(!has("b/peek") && said(&l), "another mod's save does not hide a/peek's failure");
+    // (a/peek taken back again: made, not skipped as asked already, and the note goes)
+    l.tab().edit(permission("a/peek", true));
+    l.frame(&main, &mut services, &mut Scripts::default());
+    l.tab().edit(permission("a/peek", false));
+    frames_until(&mut l, &main, &mut services, || !has("a/peek"));
+    for _ in 0..5 {
+        l.frame(&main, &mut services, &mut Scripts::default());
+    }
+    assert!(!has("a/peek"), "a/peek's revocation made: {:?}", mem.text("/p/trust.json"));
+    assert!(!said(&l), "saved: nothing said");
+}
+
 /// A confined game cannot write the trust file: its in-game grant is the builder's to keep, asked at once, with no wait
 /// for the profile's edit lock on the frame thread first (another program holding it would hold the frame too).
 #[test]
