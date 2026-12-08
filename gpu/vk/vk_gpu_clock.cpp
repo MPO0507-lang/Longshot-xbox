@@ -11,6 +11,7 @@
 // its own (adapt_start).
 #include "vk_gpu_clock.h"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
@@ -218,10 +219,14 @@ struct DrmStart {
         char name[16] = "";
         Version v{};
         v.name = name, v.name_len = sizeof name - 1;
-        if (ioctl(fd, kIoctlVersion, (void*)&v) != 0 || v.name_len != 6 || memcmp(name, "amdgpu", 6) != 0) {
-            const int e = errno;
-            logf("vk: GPU clock: the driver's own: %s is not amdgpu's node (%s)", node_path,
-                 v.name_len && v.name_len < sizeof name ? name : strerror(e));
+        if (ioctl(fd, kIoctlVersion, (void*)&v) != 0) {
+            logf("vk: GPU clock: the driver's own: %s did not say its driver (%s)", node_path, strerror(errno));
+            ::close(fd);
+            return -1;
+        }
+        if (v.name_len != 6 || memcmp(name, "amdgpu", 6) != 0) {
+            logf("vk: GPU clock: the driver's own: %s is not amdgpu's node (its driver: %.*s%s)", node_path,
+                 (int)std::min(v.name_len, sizeof name - 1), name, v.name_len > sizeof name - 1 ? "..." : "");
             ::close(fd);
             return -1;
         }

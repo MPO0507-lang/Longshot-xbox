@@ -638,9 +638,12 @@ void open_cases() {
         check(c.ok ? fd == kFd : fd == -1, fmt("open, %s: answered %d", c.what, fd));
         calls_are(fmt("open, %s", c.what), c.want);
         // (the node refused before its driver is asked, or its driver not amdgpu: each said)
-        const bool by_driver = c.want.size() > 2 && c.want[2] == kVersion;
+        const bool by_driver = c.want.size() > 2 && c.want[2] == kVersion, unsaid = !strcmp(c.what, "its name refused");
         if (!c.ok)
-            check(logged(by_driver ? "is not amdgpu's node" : "is not usable as the device's render node"), fmt("open, %s: logged", c.what));
+            check(logged(unsaid      ? "did not say its driver (Invalid argument)"
+                         : by_driver ? "is not amdgpu's node (its driver: "
+                                     : "is not usable as the device's render node"),
+                  fmt("open, %s: logged", c.what));
         if (c.ok) check(logs.empty(), "open: nothing logged");
     }
     for (const auto& c : cases) {
