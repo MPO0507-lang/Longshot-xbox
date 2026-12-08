@@ -4754,6 +4754,8 @@ fn build_layers(
                 // (the map hold's flag, added to the game's flag list: game.holdMap)
                 let flags = stage::last_of(rom, "GameData", "GameDataList.Product.", ".byml.zs");
                 parts.patches.extend(flags.and_then(|t| crate::map_hold::flag_patch(&t, layer, cache_dir)));
+                // (a travel's arrival held while the flag is: game.holdMap)
+                parts.patches.extend(crate::map_hold::arrival_patch(layer, cache_dir));
                 merged = Some(content::merge::merge(b, &parts, rom, cache_dir, &name));
                 // (the after-load graph that can hold a map's loading screen: game.holdMap)
                 crate::map_hold::layer(b, rom, cache_dir, again);

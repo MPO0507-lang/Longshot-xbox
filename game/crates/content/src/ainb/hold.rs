@@ -25,7 +25,8 @@
 //! as the graph goes by, so a wait anywhere on those ways changes the game's way: before `IsSkipBootEvent`'s choice a
 //! new game with its opening skipped went down the opening's way, black; before the choice on the arrival's starter
 //! (`SeqQueryEventSubstituteStarterMgrTryGetActor`) the arrival's walk never started and its screen stayed black
-//! (both played 2026-12-08). Holding those needs the event itself held, not the graph.
+//! (both played 2026-12-08). Those are held by the event itself instead: the arrival's flow waits on the same flag
+//! at its start, under its own black fade (`api::map_hold::arrival_patch`).
 //!
 //! **The flag** is Longshot's own, [`FLAG`]: a session bool added to the game's flag list beside the graph (the host's
 //! flags patch, `api::map_hold`), false unless the host sets it. The host sets it only after a load is over and clears

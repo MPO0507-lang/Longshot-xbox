@@ -5,7 +5,8 @@
 //! and no title ever starts). With no hold the changed graph goes on as the game's, one update later. A graph of
 //! another shape: logged, the layers' copy served, and holds then keep nothing up. The flag it waits on is Longshot's
 //! own, added to the game's flag list by a typed patch of the merge ([`flag_patch`], as a mod's content adds its
-//! flags). On by default: `LONGSHOT_MAP_HOLD=0` leaves both out.
+//! flags). A travel's arrival, whose event the graph does not wait on, waits itself: a flow patch of its event
+//! ([`arrival_patch`]). On by default: `LONGSHOT_MAP_HOLD=0` leaves them out.
 
 use std::path::Path;
 
@@ -43,6 +44,56 @@ fn made_flag_patch(target: &str, layer: usize, cache_dir: &Path) -> Option<conte
         layer,
         name: "longshot/map-hold-flag.json".to_owned(),
         host: cache_dir.join("map-hold/flag.json"),
+        text: Some(text),
+    })
+}
+
+/// The flow of a travel's arrival (a doorway's, and a new game that begins at an arrival point: `content.map`'s
+/// starts), whose start the after-load graph's way with an event does not wait on (`content::ainb::hold`: a wait on
+/// those ways changes the way the game takes). The arrival itself waits instead: at its first event, while the hold's
+/// flag is set, the event's own fade goes black at once and the flow waits a frame at a time; when the flag clears, it
+/// fades in and goes on as the game's (Link's walk in, the camera handed back). Under the loading screen as it closes
+/// there is then black, not the map, until the mods' things are in it. With the flag clear (no hold, or none held) the
+/// flow only checks it once and goes on as the game's. The game's own fade and wait actions, with their params as the
+/// flow's own events have them.
+pub(crate) const ARRIVAL_FLOW: &str = "Event/EventFlow/Dm_SY_BancChangeArrive.bfevfl.zs";
+/// The arrival's entry point that the mods' doorways and a new game's arrival play (the flow's first).
+const ARRIVAL_ENTRY: &str = "EntryPoint0";
+
+/// The flow patch that holds a travel's arrival ([`ARRIVAL_FLOW`]), as the merge's patch of layer `layer`.
+pub(crate) fn arrival_patch(layer: usize, cache_dir: &Path) -> Option<content::merge::PatchFile> {
+    if off() {
+        return None;
+    }
+    made_arrival_patch(layer, cache_dir)
+}
+
+fn made_arrival_patch(layer: usize, cache_dir: &Path) -> Option<content::merge::PatchFile> {
+    let flag = content::ainb::hold::FLAG;
+    let entry = format!("@{ARRIVAL_ENTRY}");
+    let text = serde_json::to_vec(&serde_json::json!({
+        "description": "Longshot: a travel's arrival held while a map's loading screen is (game.holdMap)",
+        "target": ARRIVAL_FLOW,
+        "flow": [
+            // (the way out: faded in, then the arrival's first event as the game's)
+            {"op": "action", "id": "HoldFadeIn", "actor": "UISystemActor", "action": "EventEventFadeIn",
+             "params": {"Color": 0, "IsNoPlayAnime": false, "IsWaitEnd": false, "Length": 1}, "next": entry},
+            // (a frame's wait, then the flag again: while it is set, the wait again)
+            {"op": "action", "id": "HoldWait", "actor": "EventSystemActor", "action": "EventWait",
+             "params": {"Frames": 1, "IsWaitEnd": true}, "next": "HoldFadeIn"},
+            {"op": "branch", "id": "HoldStill", "before": "HoldFadeIn", "flag": flag, "then": "HoldWait"},
+            // (the way in: black at once, then the wait)
+            {"op": "action", "id": "HoldFadeOut", "actor": "UISystemActor", "action": "EventEventFadeOut",
+             "params": {"Color": 0, "IsNoPlayAnime": true, "IsWaitEnd": true, "Length": 0}, "next": "HoldWait"},
+            // (at the entry point's start, and after the way out: held while the flag is set)
+            {"op": "branch", "id": "Held", "before": entry, "flag": flag, "then": "HoldFadeOut"},
+        ],
+    }))
+    .ok()?;
+    Some(content::merge::PatchFile {
+        layer,
+        name: "longshot/map-hold-arrival.json".to_owned(),
+        host: cache_dir.join("map-hold/arrival.json"),
         text: Some(text),
     })
 }
@@ -103,5 +154,15 @@ mod tests {
         assert_eq!(read.ops.len(), 1);
         assert_eq!(read.ops[0].flag, Some(content::patch::FlagKind::Bool));
         assert_eq!(read.ops[0].key.as_deref(), Some(content::ainb::hold::FLAG));
+    }
+
+    #[test]
+    fn the_arrival_patch_is_a_flow_patch_of_the_arrival() {
+        let p = made_arrival_patch(2, Path::new("/c")).expect("made");
+        assert_eq!((p.layer, p.host.as_path()), (2, Path::new("/c/map-hold/arrival.json")));
+        let read = content::patch::Patch::parse(p.text.as_deref().unwrap()).expect("a patch");
+        assert_eq!(read.target, ARRIVAL_FLOW);
+        assert_eq!(read.kind, content::patch::PatchKind::Flow);
+        assert_eq!(read.ops.len(), 5);
     }
 }
