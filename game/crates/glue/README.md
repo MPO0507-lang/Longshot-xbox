@@ -29,7 +29,7 @@ When a piece is wired again (its `wired` in `GROUPS` and its site row):
 - `HOS_NATIVE_GLUE=check` runs both implementations and keeps the lifted result. It logs the first mismatch
   at each entry and counts all mismatches. The shutdown summary includes calls answered and declines by reason.
 
-Patched code runs translated (native-hook's README): each entry answers only while the build's `exefs_ranges.txt` says
+Patched code runs translated (native-hook's README): each entry answers only while the build's patch ranges (in the game module) say
 no ExeFS patch writes a byte of its routine (each a leaf, so its code is that one routine; `src/layout.rs` gives the
 lengths and where they come from). Patched, or an older build with no ranges: every call runs lifted and is counted as
 declined, "patched or unknown code". It asks once, on the entry's first call.
