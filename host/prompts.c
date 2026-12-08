@@ -965,18 +965,18 @@ static int startup_guide_files(const char *locale, char paths[3][MAX_PATH]) {
     if (!geom) return 0;
     snprintf(path, sizeof path, "%sprompts/guides.bin", dir);
     uint8_t *meta = read_all(path, "HPGD", &meta_size);
+    int guide_pads[HOS_SW_N];
     if (meta && game_base(dir, "Common.blarc", LAYOUTS_ROMFS, &lay_base) &&
         game_base(dir, "Common.bntx", TEXTURES_ROMFS, &tex_base)) {
-        hos_prompts_current_binds(guide.bindings);
-        int own[HOS_SW_N];
+        hos_prompts_guide_binds(guide.bindings, guide_pads);
         guide.page = game_prompts_guide_prepare(lay_base, tex_base, meta, (size_t)meta_size,
-            geom, (size_t)geom_size, texture_bind(guide.face, guide.bindings, own), lock);
+            geom, (size_t)geom_size, guide_pads, lock);
     }
     free(meta);
     free(geom);
     if (!guide.page) return 0;
     const int room = snprintf(paths[0], MAX_PATH, "%sSystemGuide.sarc.zs", made) < MAX_PATH;
-    const int ready = room && game_prompts_guide_texts(locale, paths[0], guide.face, guide.bindings) &&
+    const int ready = room && game_prompts_guide_texts(locale, paths[0], guide.face, guide_pads) &&
                       build_textures_for(paths[1], MAX_PATH, &guide) && build_layouts_for(paths[2], MAX_PATH, &guide);
     if (ready) {
         startup_guide_face = guide.face;
