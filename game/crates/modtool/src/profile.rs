@@ -1116,6 +1116,36 @@ mod tests {
   "game": "/g/game.nup"
 }"#;
 
+    /// A mod's trust forgotten from a compact trust file just under the size limit leaves a file its readers read (the
+    /// game's, the builder's): the rest is not written formatted past the limit.
+    #[test]
+    fn forgetting_a_mod_keeps_a_compact_trust_file_readable() {
+        let s = Scratch::new("trust-forget-limit");
+        let max = api::loader::list::LIST_MAX;
+        let (f, pad) = (format!("content:sha256:{}", "1".repeat(64)), format!("content:sha256:{}", "2".repeat(64)));
+        let hash = format!("sha256:{}", "a".repeat(64));
+        // (many small entries, whose formatting outweighs the one taken out, and a padding entry: compact, 1 MiB - 1)
+        let mut text = trust::edit(None, "x/gone", &f, "accepted", &hash).unwrap();
+        for k in 0..200 {
+            text = trust::edit(Some(text.as_bytes()), &format!("x/{k}"), &f, "accepted", &hash).unwrap();
+        }
+        let padded = |n: usize| {
+            let net = format!("[\"net:https://{}.example\"]", "a".repeat(n));
+            trust::compact(&trust::edit(Some(text.as_bytes()), "pad/x", &pad, "net", &net).unwrap())
+        };
+        let base = padded(0).len();
+        let full = padded(max - 1 - base);
+        assert_eq!(full.len(), max - 1);
+        std::fs::write(s.path().join(TRUST_FILE), &full).unwrap();
+        let mut t = Trust::read(s.path()).unwrap();
+        let _ = t.forget("x/gone");
+        let out = t.text.clone().unwrap();
+        assert!(out.len() < max, "{} bytes", out.len());
+        let list = ModsList::parse(&out).unwrap();
+        assert!(list.entry("x/gone").is_none(), "forgotten");
+        assert!(list.entry("x/7").is_some() && list.entry("pad/x").is_some(), "the rest kept");
+    }
+
     #[test]
     fn unknown_keys_and_order_are_kept() {
         let s = Scratch::new("profile-keep");
