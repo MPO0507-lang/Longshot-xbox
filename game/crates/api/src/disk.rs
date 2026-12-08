@@ -109,7 +109,23 @@ pub trait Disk: Send + Sync {
     fn remove_dir(&self, path: &Path) -> bool;
     /// The folder and every one above it made.
     fn make_dirs(&self, path: &Path) -> bool;
+    /// The profile folder `profile`'s edit lock (`launcher_profile::edit_lock`, the launcher's and the builder's), held
+    /// while the returned value lives: `None` when another edit held it for the whole wait, or it can't be made. A disk
+    /// no other program edits (the tests') needs none: held at once.
+    fn edit_lock(&self, profile: &Path) -> Option<EditLock> {
+        let _ = profile;
+        Some(EditLock { _guard: None })
+    }
 }
+
+/// A profile's edit lock while it lives ([`Disk::edit_lock`]).
+pub struct EditLock {
+    _guard: Option<launcher_profile::EditGuard>,
+}
+
+/// How long the game waits for another program's edit of the profile: less than theirs, so a frame's edit gives up
+/// sooner (it is kept for the run and asked again at the next start).
+pub const EDIT_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// A part of a path inside a mod: what every system can hold as a name, and nothing that leaves the folder or names a
 /// device (`CON`, `NUL`, `COM1`, ..., with any extension, and with a superscript digit).
@@ -251,6 +267,10 @@ impl Disk for OsDisk {
         };
         // (on the disk before it says written: the trust file holds the player's answers)
         f.write_all(data).is_ok() && f.flush().is_ok() && f.set_len(data.len() as u64).is_ok() && f.sync_all().is_ok()
+    }
+
+    fn edit_lock(&self, profile: &Path) -> Option<EditLock> {
+        launcher_profile::EditGuard::take(profile, EDIT_WAIT).ok().map(|g| EditLock { _guard: Some(g) })
     }
 
     fn rename(&self, from: &Path, to: &Path) -> bool {

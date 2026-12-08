@@ -49,9 +49,7 @@ What that means, plainly:
 A mod with **its own hook sites** (a `sites.toml` in its folder) changes the game's code, like an ExeFS patch:
 
 1. It is off until you accept its warning: turn it on in the Mods tab and read it. You are asked again whenever its sites
-   change. Accepting it also grants its code's own permission, when its `mod.toml` requires it: `hooks.unsafe` for its
-   sites, `exefs` for its ExeFS code. Its Permissions page shows them granted (they have no switch of their own); the
-   memory permissions are still the permission prompt's to ask.
+   change.
 2. Its sites go into the game at the next build: **Restart to apply** in the Mods tab (the builder builds and starts it again, a few minutes). Until then
    the Mods tab says "Waits for a build", and none of the mod loads (a mod with its script and without its hooks is a
    broken mod).
@@ -262,7 +260,9 @@ The other unsafe code route is the one emulator mods already use, and it needs n
 
 - **An emulator mod's** `exefs/` folder (no `mod.toml`) is read as emulators read it.
 - **A manifest mod's** `exefs/` folder is its code under the permission `exefs`: the build applies it only when its
-  `mod.toml` asks for `exefs` and the player accepted its warning for the mod's code as it is now. Its hash is then
+  `mod.toml` asks for `exefs` and the player accepted its warning for the mod's code as it is now. That yes grants
+  `exefs` too, kept in the trust file beside it: the mod's Permissions page shows it granted (a required permission has
+  no switch of its own), and a yes given before the Mods tab granted it is granted it at the next start. Its hash is then
   over every code file: its `sites.toml` (if any) and its patch files, each as its name from the mod's folder
   (`exefs/<file>`), a 0 byte, its size (8 bytes, little-endian) and its bytes, in the order of the names' bytes, all
   through one SHA-256. Without the permission its `exefs/` is not read. `exefs_patches.txt` lists its files under its id.

@@ -1102,12 +1102,16 @@ fn code_accepted_without_its_grant_is_granted_it_at_the_next_start() {
     assert!(l.tests_on());
     assert_eq!(disk.text("/p/trust.json").as_deref(), Some(alone.as_str()), "the test mode writes nothing");
     // (a start of the player's game: the yes grants it now)
-    let (l, _) = started_on(&disk, config(&disk, &[]));
+    let (mut l, _) = started_on(&disk, config(&disk, &[]));
     assert_eq!(granted_row(&l, "local/freecam"), (false, vec!["exefs".to_owned()]), "accepted before: granted now");
     assert_eq!(granted_row(&l, "local/changed"), (true, vec![]), "its code changed: asked again, nothing granted");
     let (_, granted) = trust_entry(&disk, "local/freecam", "/p/mods/local~freecam");
     assert_eq!(granted.as_deref(), Some("[\"exefs\"]"), "kept");
     assert_eq!(trust_entry(&disk, "local/changed", "/p/mods/local~changed").1, None);
+    // (the change is made from the file as it is: a yes taken back since leaves nothing to grant)
+    disk.put("/p/trust.json", "{\"mods\":[]}");
+    assert!(!l.trust_grant("local/freecam", &hash, false, &["exefs".to_owned()]));
+    assert_eq!(disk.text("/p/trust.json").as_deref(), Some("{\"mods\":[]}"), "nothing written");
 }
 
 /// A yes to a mod's code grants `exefs`, and nothing more: not `hooks.unsafe` for its `sites.toml` (a table may name
