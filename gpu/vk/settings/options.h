@@ -29,7 +29,8 @@ struct Options {
     int hdr = 0;          // (longshot) HDR10 out (vk_framegen.cpp framegen_hdr): 0 off, 1 the SDR picture expanded, 2 the game's own (native) HDR; when the display has it (the swapchain made again at once)
     int resolution = 0;   // the 3D's (Render resolution): 0 Auto (the game's dynamic resolution), else a share of the output,
                           // 1..6 = 100%, 75%, 67%, 50%, 58%, 33% (upscaler_rows.h; the hook sites dynres.*, render.fixedScale*)
-    int drs_min_scale = 2; // (longshot) Dynamic resolution minimum floor: 0 33%, 1 42%, 2 50% (default) (drs.h)
+    int drs_min_scale = 2; // (longshot) Dynamic resolution minimum floor: 0 33%, 1 42%, 2 50% (default), 3 58%, 4 67%, 5 75% (drs.h)
+    int drs_target = 0;    // (longshot) Dynamic resolution target: 0 Auto (cap / V-Sync), else drs.h target_fps_for_option
     int upscale = 0;      // to the window (Window scaling filter, saved as upscaling): 0 off (the plain copy), 1 Catmull-Rom, 2 Lanczos
     int reflex = 0;       // NVIDIA Reflex: 0 off, 1 on, 2 on + boost (vk_reflex.cpp; NVIDIA GPUs with VK_NV_low_latency2)
     int dlss = 0;         // the Upscaler (its name from before FSR: options files and the tests' stand-ins keep it): 0 the game's
@@ -143,6 +144,8 @@ void record_overlays(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h
 /// (headless shots, RX_VK_SHOT_MENU) What record_overlays draws over the window, the same way, over another image:
 /// TRANSFER_DST_OPTIMAL before and after, R8G8B8A8_UNORM with colour-attachment use, view a view of it
 void record_overlays_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h, int colour_vision = 0);
+bool test_hud_enabled();
+bool record_test_capture(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h);
 /// (longshot) The start-up screen while the shaders are prepared (vk_main.cpp, vk_progress.h), drawn by record_overlays under the
 /// counter and the menu. Null takes it away.
 struct StartupView;
