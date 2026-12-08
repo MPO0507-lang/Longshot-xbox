@@ -2986,8 +2986,6 @@ mod tests {
         assert_eq!(at(1000.0, 340.0), odd_below, "... and the one below grown up to meet it");
     }
 
-    /// The tests that read or write the process's menu state ([`MAP_PAGE`]) run one at a time.
-
     /// A menu screen of that vtable, with nothing in it.
     fn screen(at: u64, vtable: u64) -> u64 {
         host_sys::fake::write_u64(at, vtable);

@@ -151,8 +151,8 @@ impl api::services::host::ItemIcons for ItemIcons {
         let (w, h, mut rgba) = ui_texture(&texture.info, &texture.bytes)?;
         if texture.info.format >> 8 == 0x1d {
             // The stock button materials use the BC4 channel as coverage over a solid colour.
-            for pixel in rgba.chunks_exact_mut(4) {
-                pixel.copy_from_slice(&[255, 255, 255, pixel[0]]);
+            for pixel in rgba.as_chunks_mut::<4>().0 {
+                *pixel = [255, 255, 255, pixel[0]];
             }
         }
         Ok((w, h, rgba))
