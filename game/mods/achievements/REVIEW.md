@@ -15,6 +15,14 @@ This branch contains the achievement catalog, persisted progress, translations, 
 
 The shared host still compares placement flags while consumers need live checks. Story and rematch flags lack comprehensive write notifications, so Achievements samples them during play. Replacing those reads needs verified write hooks for the relevant game paths.
 
+## 2026-12-08 review of the Windows build
+
+Compared the source of the Windows build at `429f387c5` with main at `02d8671c1`. Review verdict is request changes.
+
+- [ ] **P2. Preserve which playthrough a purchase belongs to.** The receipt handler writes to the current save when the grant is delivered. A native purchase queued before a load can reach that handler after storage has switched to the new playthrough. The host drains its item queue even after detecting a load. Check both loading a different slot and reverting to the previous save of the same slot.
+- [ ] **P2. Bound the persisted history of mod achievements.** All earned IDs share a single storage value with a 256 KiB limit. The limit on active registrations leaves room for more historical entries as mods update or are replaced. When that shared value fills, even a new built-in award or Gold fails to save.
+- [x] Corrected the pagination button's UI module import. Confirmed hot reload, mod startup, and retroactive unlocks on Windows with the Achievements Dev profile. A standalone rebuild and the regression suites are still pending.
+
 ## Review and verification
 
 - [ ] Verify retroactive credit on a copied save, immediate unlocks from placement events, and recovery from a transient placement read failure.
