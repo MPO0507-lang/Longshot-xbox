@@ -3727,10 +3727,11 @@ uint64_t keep_cap() {
     return keep_gone.load(std::memory_order_acquire) ? 0 : cap;
 }
 /// Whether `t`'s image is one a copy can stand for: decoded ASTC kept as BC3 or BC7, from its blocks as hashed (a whole upload,
-/// nothing the GPU drew), one plain 2D image
+/// nothing the GPU drew), one plain 2D image; not one made again as BC3 (bc_remake) whose upload has failed so far, which holds
+/// nothing yet under the old blocks' hash
 bool keep_shape(const Texture& t) {
-    return t.astc && t.bc && t.blocks_hash && !t.gpu_written && t.image && !t.sparse && t.type == VK_IMAGE_TYPE_2D &&
-           t.depth == 1 && t.samples == VK_SAMPLE_COUNT_1_BIT &&
+    return t.astc && t.bc && t.blocks_hash && !t.gpu_written && t.image && !t.image_empty && !t.sparse &&
+           t.type == VK_IMAGE_TYPE_2D && t.depth == 1 && t.samples == VK_SAMPLE_COUNT_1_BIT &&
            (t.format == VK_FORMAT_BC3_UNORM_BLOCK || t.format == VK_FORMAT_BC7_UNORM_BLOCK);
 }
 /// Each level's copy, all its layers, one after the other in the buffer; `total`: their bytes
