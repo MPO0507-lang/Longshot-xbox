@@ -49,8 +49,10 @@ const AIM_REACH = 60;
 const RETRY = 30;
 /** Frames between the checks for callers that stopped. */
 const CHECK_EVERY = 60;
-/** The field of view in first person: a quarter wider than the game's (its own is made for a camera behind Link). */
-const FOV_SCALE = 1.25;
+/** The field of view in first person, in degrees: fixed, a quarter wider than the game's own at rest (50); the game's
+ *  widens to 55 and back as Link turns and starts to move, which in first person reads as the view zooming at each
+ *  tap. */
+const FOV = 62.5;
 
 const requests = new Set<string>();
 
@@ -116,7 +118,7 @@ const keepStick = () => pad.intercept((draft) => {
  *  facing the game's (its aim camera turns him). False when another mod holds the camera. */
 function takeView(forAim = false): boolean {
   try {
-    const override = camera.override({ attach: "world", look: forAim ? "fixed" : "input",
+    const override = camera.override({ attach: "world", look: forAim ? "fixed" : "input", fov: FOV,
       ...(has("camera.override.near") ? { near: 0.2 } : {}),
       ...(!forAim && has("camera.override.drivePlayerFacing") ? { drivePlayerFacing: true } : {}) });
     view = { override, stick: forAim ? null : keepStick(), aim: forAim };
@@ -129,8 +131,6 @@ function takeView(forAim = false): boolean {
       log.info(`first person: the camera is not free (${err})`);
     return false;
   }
-  if (has("camera.setFovScale"))
-    camera.setFovScale(FOV_SCALE);
   log.info("first person: on");
   return true;
 }
@@ -142,8 +142,6 @@ function giveView(why: string) {
   view.stick?.off();
   view.override.release();
   view = null;
-  if (has("camera.setFovScale"))
-    camera.setFovScale(1);
 }
 
 /** View bobbing, made by the mod rather than read from his head (whose idle and walk animations sway it): while
