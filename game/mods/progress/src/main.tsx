@@ -23,7 +23,7 @@ import * as progress from "longshot/progress-host";
 import type { ProgressHostArea, ProgressHostCatalog, ProgressHostValues } from "longshot/progress-host";
 import { t } from "longshot/i18n";
 import log from "longshot/log";
-import { after } from "longshot/time";
+import { after, every } from "longshot/time";
 import {
   COLLECTIBLE_KINDS, SLOTS, areaCount, areaRows, groupTitle, hubSections, hubs, keyOf, nameOf, needsUses, partSections,
   sectionCount, sectionRows, stateText, storyRows, totals, wholePick,
@@ -71,9 +71,36 @@ function read() {
   if (!moved)
     return;
   now = { state, catalog, values };
+  dotsWhile(!catalog && state.reading);
   for (const f of heard)
     f();
 }
+
+// (while the game reads its files for the catalog, a dot more every DOTS_S under the page's line, so a slow first
+//  read (seconds, once per game version) does not look hung. It ticks only then: nothing runs once the catalog is made)
+const DOTS_S = 0.4;
+let dots = 0;
+let ticking: { off(): void } | null = null;
+const dotsHeard = new Set<() => void>();
+function dotsWhile(reading: boolean) {
+  if (reading && !ticking) {
+    ticking = every(DOTS_S, () => {
+      dots = (dots + 1) % 4;
+      for (const f of dotsHeard)
+        f();
+    });
+  } else if (!reading && ticking) {
+    ticking.off();
+    ticking = null;
+    dots = 0;
+  }
+}
+const dotsSubscribe = (f: () => void) => {
+  dotsHeard.add(f);
+  return () => {
+    dotsHeard.delete(f);
+  };
+};
 
 /** A row changed by the player: a whole part done or not done, or one flag. */
 function change(key: string, value: number) {
@@ -101,20 +128,29 @@ progress.changed.on(() => read());
 //  before it, so it reads what is there already: a catalog made, a save played)
 read();
 
+/** The dots under the reading line: one more each tick, then none again (drawn alone: a tick draws nothing else). */
+function Dots(): UiNode {
+  const n = useSyncExternalStore(dotsSubscribe, () => dots);
+  return <Note tone="muted">{".".repeat(n) || "\u00a0"}</Note>;
+}
+
 /** What a page says while it has nothing to list, or no save to change. */
 function Lines({ n }: { n: Now }): UiNode {
   const lines: string[] = [];
+  let reading = false;
   if (!n.catalog) {
     if (n.state.why)
       lines.push(n.state.why);
     else if (!n.state.tools)
       lines.push(t("Turn on the Debug tools to use this page."));
-    else
+    else {
       lines.push(t("Reading the game's files for this page (once per game version)."));
+      reading = true;
+    }
   } else if (!n.state.play) {
     lines.push(t("Load a save to see and change its progress."));
   }
-  return <>{lines.map((l) => <Note key={l} tone="muted">{l}</Note>)}</>;
+  return <>{lines.map((l) => <Note key={l} tone="muted">{l}</Note>)}{reading ? <Dots /> : null}</>;
 }
 
 type Of = { cat: ProgressHostCatalog; values: ProgressHostValues | null };
