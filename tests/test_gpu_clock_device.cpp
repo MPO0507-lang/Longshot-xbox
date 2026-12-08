@@ -390,8 +390,8 @@ bool code_threads_end(int count, int ms) {
     return code_threads_ended.load() >= count;
 }
 // (a line another thread writes after the call the test saw: looked for until it comes, up to 5 s)
-bool logged_soon(const char* part) {
-    for (int i = 0; i < 100 && !logged(part); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+bool logged_soon(const char* part, int ms = 5000) {
+    for (int i = 0; i < ms / 50 && !logged(part); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
     return logged(part);
 }
 // (the calls end with `last`, up to `ms`)
@@ -666,7 +666,8 @@ void request_cases() {
     n = stream();
     d.held(gpu_clock::Choice{gpu_clock::STANDARD, "test", false}, "auto");
     calls_are("held, the level set elsewhere meanwhile: the level read again", seq({level_read(n, 48)}));
-    check(logged("now reads manual, set elsewhere meanwhile") && !logged("asked while the game runs"),
+    check(logged("now reads manual (set elsewhere meanwhile, or the driver did not take it): it stays as it is") &&
+              !logged("asked while the game runs"),
           "held, the level set elsewhere meanwhile: logged so");
 }
 
@@ -863,9 +864,23 @@ void whole_cases() {
     mkwvk::gpu_clock_device_created(true);
     calls_are("the Deck, Auto, the level set elsewhere after the state: no rule's thread",
               seq({vk_props(), level_read(n, 48), kOpen, kFstat, kAlloc, pstate(gpu_clock::STANDARD), level_read(n + 1, 48)}));
-    check(logged("now reads manual, set elsewhere meanwhile: it stays theirs, and the rule does not start") &&
-              !mkwvk::gpu_clock_adapting.load(),
+    check(logged("now reads manual (set elsewhere meanwhile, or the driver did not take it): it stays as it is, and the rule "
+                 "does not start") && !mkwvk::gpu_clock_adapting.load(),
           "the Deck, Auto, the level set elsewhere after the state: logged, no rule's thread");
+    // (the Deck, Auto, the level not read back after the state: no rule's thread either; the standard stays)
+    device(0x1002, kDeck, true, true, kAuto);
+    {
+        System gone;
+        gone.reads = {"auto", "(none)"};
+        reset(gone);
+    }
+    n = stream();
+    mkwvk::gpu_clock_device_created(true);
+    calls_are("the Deck, Auto, the level not read back after the state: no rule's thread",
+              seq({vk_props(), level_read(n, 48), kOpen, kFstat, kAlloc, pstate(gpu_clock::STANDARD),
+                   fmt("fopen %s r (none)", kLevelPath)}));
+    check(logged("the rule not started (the level not read back)") && !mkwvk::gpu_clock_adapting.load(),
+          "the Deck, Auto, the level not read back after the state: logged, no rule's thread");
 
     // (SteamDeck=0 on another integrated AMD GPU, Adaptive: not the Deck)
     setenv("SteamDeck", "0", 1);
@@ -997,7 +1012,8 @@ void whole_cases() {
                       pstate(gpu_clock::PEAK, kFd, 41),
                       seq({fmt("fopen %s r (none)", l129.c_str()), level_read(n, 48, l129.c_str()), pstate(gpu_clock::PEAK, kFd, 41)}));
     check(logged("could not be read; the standard state stays until it can be"), "the rule's thread: the failed read logged");
-    check(logged_soon("adaptive: peak"), "the rule's thread: its change logged");
+    // (the change's log comes after its hold is timed: the clock is moved on only after it, up to 30 s for a loaded machine)
+    must(logged_soon("adaptive: peak", 30000), "the rule's thread: its change logged within 30 s");
     std::this_thread::sleep_for(std::chrono::milliseconds(1600));   // (three ticks after it)
     check(mkwvk::gpu_clock_adapting.load(), "the rule's thread: still running after its change");
     // (the peak's hold, 30 s, passed on the rule's clock, the game no longer waiting: its try of the standard, the level

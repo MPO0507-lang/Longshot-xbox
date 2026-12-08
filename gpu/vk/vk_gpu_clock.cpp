@@ -99,7 +99,7 @@ struct DrmIo {
     bool set(unsigned state) {
         Ctx q{};
         q.in.op = kOpSetStablePstate, q.in.ctx_id = id, q.in.flags = state;
-        if (ioctl(fd, kIoctlAmdgpuCtx, &q) == 0) return true;
+        if (ioctl(fd, kIoctlAmdgpuCtx, (void*)&q) == 0) return true;
         err = errno;
         return false;
     }
@@ -116,8 +116,9 @@ struct DrmIo {
     }
     static void changed(unsigned want, const gpu_clock::Adapt& a, int changes) {
         if (want == gpu_clock::PEAK)
-            logf("vk: GPU clock: adaptive: peak (the game waited for the GPU %.1f%% of its last look at the standard state; the "
-                 "standard tried again in %.0f s), change %d", a.share * 100, a.hold / 1e9, changes);
+            logf("vk: GPU clock: adaptive: peak (the last look at the standard state scored %.1f%% waiting for the GPU, each "
+                 "tick counted up to %.0f%%; the standard tried again in %.0f s), change %d", a.share * 100,
+                 gpu_clock::Adapt::kTickCap * 100, a.hold / 1e9, changes);
         else
             logf("vk: GPU clock: adaptive: standard (tried after %.0f s at the peak), change %d", a.hold / 1e9, changes);
     }
@@ -204,7 +205,7 @@ struct DrmStart {
     bool context(int fd, uint32_t& id) const {
         Ctx a{};
         a.in.op = kOpAllocCtx;
-        if (ioctl(fd, kIoctlAmdgpuCtx, &a) != 0) {
+        if (ioctl(fd, kIoctlAmdgpuCtx, (void*)&a) != 0) {
             logf("vk: GPU clock: the driver's own: no amdgpu context on %s (%s)", node_path, strerror(errno));
             return false;
         }
@@ -216,27 +217,30 @@ struct DrmStart {
     static bool state(int fd, uint32_t id, unsigned pstate) {
         Ctx a{};
         a.in.op = kOpSetStablePstate, a.in.ctx_id = id, a.in.flags = pstate;
-        if (ioctl(fd, kIoctlAmdgpuCtx, &a) != 0) {
+        if (ioctl(fd, kIoctlAmdgpuCtx, (void*)&a) != 0) {
             logf("vk: GPU clock: the driver's own: amdgpu refused the %s power state (%s)", gpu_clock::name(pstate), strerror(errno));
             return false;
         }
         return true;
     }
     static void close(int fd) { ::close(fd); }
-    bool held(const gpu_clock::Choice& c, const char* level) const {   // (false: the level read back is someone else's)
+    // (false: the level read back is not the state asked, or could not be read: the rule's thread does not start)
+    bool held(const gpu_clock::Choice& c, const char* level) const {
         char now[48] = "";
         read_line(path, now, sizeof now);
         if (now[0] && strcmp(now, c.pstate == gpu_clock::PEAK ? "profile_peak" : "profile_standard")) {   // (set between the two)
-            logf("vk: GPU clock: amdgpu's %s power state asked (%s), but the power level now reads %s, set elsewhere meanwhile: it "
-                 "stays theirs%s", gpu_clock::name(c.pstate), c.why, now, c.adapt ? ", and the rule does not start" : "");
+            logf("vk: GPU clock: amdgpu's %s power state asked (%s), but the power level now reads %s (set elsewhere meanwhile, or "
+                 "the driver did not take it): it stays as it is%s", gpu_clock::name(c.pstate), c.why, now,
+                 c.adapt ? ", and the rule does not start" : "");
             return false;
         }
         // (asked, and the level as amdgpu reads it back: amdgpu's older power management takes some states as asked without
         // setting their clocks)
         logf("vk: GPU clock: amdgpu's %s power state asked while the game runs%s (%s; the power level %s -> %s). RX_VK_GPU_CLOCK=0 "
-             "leaves the clocks to the driver", gpu_clock::name(c.pstate), c.adapt ? ", then the peak where the game waits for the GPU" : "",
+             "leaves the clocks to the driver", gpu_clock::name(c.pstate),
+             !c.adapt ? "" : now[0] ? ", then the peak where the game waits for the GPU" : ", the rule not started (the level not read back)",
              c.why, level ? level : "not read", now[0] ? now : "not read");
-        return true;
+        return now[0] != 0;
     }
     void adapt(int fd, uint32_t id, unsigned pstate) const { adapt_start(fd, id, path, pstate); }
 };
