@@ -67,7 +67,10 @@ frames, at a map's load or when its mod no longer grants), and asks for one only
 `Window::free`): its screen, found as the action finds it (the manager in `saves.screenMgrRef`'s holder, the slot the
 save slots use too, its look-up `items.uiScreen` by the window's key), has no request waiting (`PICKUP_PENDING`), no wait left (`PICKUP_DELAY`) and its two show timers at 0 or
 below (`PICKUP_SHOWING`; they run down below 0 after an item has shown), and only once the game has been in play, out
-of a load and an event (`items::ready`), for `SHOW_SETTLE_FRAMES` (60) frames in a row. The action asks the window for
+of a load and an event (`items::ready`), for `SHOW_SETTLE_FRAMES` (60) frames in a row while windows wait. The count
+starts again whenever nothing waits or no window can be asked (no mod watching the items, or a build without the
+window), so the frames of play before a load are never counted into its arrival; and with nothing waiting the game's
+state is not read for the window at all. The action asks the window for
 its own short wait before it shows the item, as the game's own pickups do.
 
 Why the settling: a map's arrival reads as play, with no load and no event, for a few frames between the load's end and

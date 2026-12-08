@@ -1516,7 +1516,7 @@ update.on(() => log.info(JSON.stringify(stats.mods().map((m) => [m.id, m.frameMs
 /// `items.grant`'s `show`: once each item is given the game's pickup window shows it, one at a time, each asked once
 /// the window shows nothing (the fake window, as the game's, drops a request it takes while it shows an item); a
 /// grant without it shows none; a rupee shows one though its pouch count never moves (it goes to the wallet); none is
-/// asked until the game has been in play a moment (out of an event); a map's load lets go of the windows waiting, and
+/// asked until the game has been in play a moment (out of an event), counted from the window queued; a map's load lets go of the windows waiting, and
 /// the window left in it while it showed (its fields stay as they were, through a load longer than a request's wait) is
 /// asked anyway once seen stuck; a reward made as a save is loaded shows, while the play before's waiting window does
 /// not; a mod stopped, or whose `items.grant` is taken back (its `items.read` kept), takes its windows still waiting with
@@ -1608,6 +1608,16 @@ save.loaded.on(() => {
     assert.deepEqual(game.pickUpWindows.map((w) => w.item), ["Item_Bomb"]);
     assert.deepEqual(game.grants.map((g) => g.state), ["given"], "given at once, shown later");
   },
+  "the settling counts from the window queued, not from play before it": async (game, assert) => {
+    game.enterMap("test-field");
+    game.saveGame(0);
+    await game.frames(200);
+    game.setSetting("items", "Item_Bomb");
+    await game.frames(40);
+    assert.deepEqual(game.pickUpWindows, [], "long in play, yet asked only 60 settled frames after it was queued");
+    await game.frames(100);
+    assert.deepEqual(game.pickUpWindows.map((w) => w.item), ["Item_Bomb"]);
+  },
   "a map left mid-window: the windows waiting go, and the next map's still show": async (game, assert) => {
     game.enterMap("test-field");
     game.saveGame(0);
@@ -1668,7 +1678,7 @@ save.loaded.on(() => {
     for t in &r.tests {
         assert!(!t.status.failed(), "{}: {}", t.name, t.message);
     }
-    assert_eq!(r.tests.len(), 7, "{r:#?}");
+    assert_eq!(r.tests.len(), 8, "{r:#?}");
 }
 
 /// `items.grant`'s queue per save slot: a grant made while slot 0 is played waits while slot 1 is, and is given once

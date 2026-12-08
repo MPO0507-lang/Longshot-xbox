@@ -78,7 +78,8 @@ const RECENT: usize = 64;
 pub const SHOWS_MAX: usize = 16;
 /// Frames a pickup window waits for its turn before it is let go (it would show long after the item came).
 pub const SHOW_WAIT_FRAMES: i64 = 1800;
-/// Frames the game must have been in play, out of a load and an event, before a pickup window is asked: a map's
+/// Frames the game must have been in play, out of a load and an event, while windows wait (counted again from the
+/// first one queued, so no count from before a load is carried into its arrival) before a pickup window is asked: a map's
 /// arrival reads as play for a few frames between its load and its arrival event, and a request taken then stopped the
 /// window until the next save load (seen in the game, 2026-12-08).
 pub const SHOW_SETTLE_FRAMES: i64 = 60;
@@ -553,7 +554,7 @@ impl ItemsService {
         }
         if certain {
             self.shows.clear();
-            (self.settled, self.window_seen, self.window_same) = (0, None, 0);
+            self.unsettle();
         } else {
             self.shows.retain(|s| !gone.contains(&s.tag));
         }
@@ -578,6 +579,11 @@ impl ItemsService {
                 "items: {SHOWS_MAX} pickup windows wait, the most kept: {count} {item} from {owner} shows none"
             ));
         }
+    }
+
+    /// The window's watch let go: the settled frames counted again from 0, the window's last reading forgotten.
+    fn unsettle(&mut self) {
+        (self.settled, self.window_seen, self.window_same) = (0, None, 0);
     }
 
     /// A mod stopped: its windows go, and its grants still queued will show none (given at its next start, long after
@@ -692,6 +698,11 @@ impl Services {
                 self.show_one(main);
             }
         }
+        // (no window can be asked for: the settling starts again with the next window queued, so a count from before
+        // a map's load is never carried into its arrival)
+        if !(watch && f.show) {
+            self.items.get_mut().unsettle();
+        }
         let it = self.items.get_mut();
         if it.dirty {
             it.write(disk.as_ref());
@@ -791,10 +802,15 @@ impl Services {
     }
 
     /// Shows the oldest pickup window waiting, when the window is free (or stuck: [`SHOW_STUCK_FRAMES`]) and the game
-    /// has been in play for [`SHOW_SETTLE_FRAMES`]. A map's load lets go of the windows waiting, and so does a wait of
+    /// has been in play for [`SHOW_SETTLE_FRAMES`] in a row while windows wait (counted from the first one queued). A map's load lets go of the windows waiting, and so does a wait of
     /// [`SHOW_WAIT_FRAMES`]; the others wait their turn. (A window whose mod no longer grants goes in `items_step`.)
     fn show_one(&mut self, main: &MainThread) {
         let it = self.items.get_mut();
+        // (nothing waits: no read of the game's state, and the settling starts when a window is queued)
+        if it.shows.is_empty() {
+            it.unsettle();
+            return;
+        }
         let frames = it.frames;
         // (a map loads: the windows not shown yet were for the map left, as the game's own window for a pickup cut off
         // by a loading zone is not shown after)

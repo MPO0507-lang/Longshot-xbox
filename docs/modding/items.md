@@ -96,8 +96,8 @@ granted.on((e) => {
   picture and how many he has now, as when he picks one up (a rupee given this way shows the wallet's new count). It is
   best effort: the item is given whether or not its window shows.
   - The game shows one at a time: each waits until the window shows nothing, and until the game has been in play, out
-    of a load and an event (a cutscene, a map's arrival), for 60 frames in a row; then the game's own short wait
-    before it appears. The waits are counted in frames, so they last longer at a lower frame rate.
+    of a load and an event (a cutscene, a map's arrival), for 60 frames in a row since the first window waiting was
+    queued (about a second at 60 frames a second); then the game's own short wait before it appears. The waits are counted in frames, so they last longer at a lower frame rate.
   - At most 16 windows wait; one more is not shown (the log says so once). A window that waited 1,800 frames for its
     turn is let go, and so are the windows not shown yet at a map's load (as the game's own window for a pickup cut off
     by a loading zone) and those of a mod that stops.
