@@ -28,6 +28,7 @@
 //! schema; the changes are then made in place over that file, and may name the new nodes by their ids.
 
 pub mod add;
+pub mod hold;
 pub mod model;
 pub mod newgame;
 pub mod title;

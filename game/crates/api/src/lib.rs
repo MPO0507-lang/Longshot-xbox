@@ -86,6 +86,8 @@ pub mod title_media;
 #[cfg(feature = "runtime")]
 pub mod title_skip;
 #[cfg(feature = "runtime")]
+pub mod map_hold;
+#[cfg(feature = "runtime")]
 pub mod value;
 #[cfg(feature = "runtime")]
 pub mod watch;

@@ -4751,7 +4751,12 @@ fn build_layers(
         match rom {
             Some(rom) => {
                 let name = |l: usize| names.get(l).cloned().unwrap_or_default();
+                // (the map hold's flag, added to the game's flag list: game.holdMap)
+                let flags = stage::last_of(rom, "GameData", "GameDataList.Product.", ".byml.zs");
+                parts.patches.extend(flags.and_then(|t| crate::map_hold::flag_patch(&t, layer, cache_dir)));
                 merged = Some(content::merge::merge(b, &parts, rom, cache_dir, &name));
+                // (the after-load graph that can hold a map's loading screen: game.holdMap)
+                crate::map_hold::layer(b, rom, cache_dir, again);
             }
             None if !parts.is_empty() => {
                 warn("mods: the mods' member files and typed patches are not applied: this run reads no game files");

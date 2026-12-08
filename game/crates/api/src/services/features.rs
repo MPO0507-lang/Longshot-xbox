@@ -217,6 +217,8 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         // (the clock's own set, ExecuteWmSetTime's call, found in this build)
         "game.setTime" => state_has(st::MODE | st::TIME_OF_DAY) && game_core::layout::debug::SET_TIME.exists(),
         "game.mapLoading" | "game.mapLoaded" => state_has(st::LOADING | st::MAP),
+        // (the map watch's loads, and the game's flags the after-load graph waits on: api::map_hold)
+        "game.holdMap" => state_has(st::LOADING | st::MAP) && game_core::locations::Location::flags_setBool.func().is_some(),
         "game.flags.set" => game_core::locations::Location::flags_setBool.func().is_some(),
         "game.pause" => state_has(st::MODE) && game_core::pause::features() & game_core::pause::feature::HOLD != 0,
         "player" | "player.state" => player_has(game_core::player::field::PRESENT),

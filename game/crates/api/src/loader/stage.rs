@@ -91,7 +91,7 @@ struct Facts {
 }
 
 /// The last file by name of a folder of the game's whose name starts with `prefix` and ends with `suffix`.
-fn last_of(rom: &dyn Rom, dir: &str, prefix: &str, suffix: &str) -> Option<String> {
+pub(crate) fn last_of(rom: &dyn Rom, dir: &str, prefix: &str, suffix: &str) -> Option<String> {
     rom.game_list(dir)?
         .into_iter()
         .filter(|(n, is_dir)| !is_dir && n.starts_with(prefix) && n.ends_with(suffix) && n.len() < 100)

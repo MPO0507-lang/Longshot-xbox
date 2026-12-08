@@ -202,6 +202,7 @@ impl Services {
         e: game_core::watch::MapEvent,
         frame: i64,
     ) {
+        self.map_hold_event(matches!(e, game_core::watch::MapEvent::Loaded { .. }));
         let (id, payload) = match e {
             game_core::watch::MapEvent::Loading { from } => {
                 (EventId::GameMapLoading, MapLoading { frame, from: (!from.is_empty()).then_some(from) }.to_value())
@@ -431,6 +432,10 @@ impl GameApi for Services {
 
     fn pause(&self, cx: &mut CallCx<'_>) -> ApiResult<Handle> {
         self.game_pause(cx)
+    }
+
+    fn hold_map(&self, cx: &mut CallCx<'_>) -> ApiResult<Handle> {
+        self.map_hold_take(cx)
     }
 
     fn set_time(&self, cx: &mut CallCx<'_>, hours: f64) -> ApiResult<bool> {
