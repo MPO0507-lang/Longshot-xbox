@@ -732,7 +732,7 @@ presetExempt = true
 shownIf = "dynamic_resolution"
 shownIn = [1]
 abi = ["renderer"]
-place = { tab = "graphics", after = "handheld_profile", order = 36 }
+place = { tab = "graphics", section = "resolution", order = 36 }
 
 [[settings]]
 id = "resolution"
