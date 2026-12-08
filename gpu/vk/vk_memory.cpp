@@ -8944,7 +8944,7 @@ void memory_end_submission(VkCommandBuffer cmd, uint64_t part) {
                 static int logged;
                 if (logged++ < 8) logf("vk: write-back diff: no chunk table free (%zu chunks): this one copied whole", chunks.size());
             }
-            if (filled) transfer_barrier(cmd);   // (the shadows' pages from guest memory, and stamp blocks come back filled, before the pass)
+            if (filled) transfer_barrier(cmd);   // (the shadows' pages from guest memory before the pass reads them)
             if (t) {
                 memcpy(t->map, chunks.data(), chunks.size() * sizeof(WbdChunk));
                 if (any_stamps) {   // (the stamps' addresses after the chunks: shaders/wb_diff.comp reads them there)
