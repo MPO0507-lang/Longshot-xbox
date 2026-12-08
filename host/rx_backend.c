@@ -324,26 +324,27 @@ static int collect_summary_wanted(void) {
         const char *e = getenv("HOS_COLLECT_SUMMARY");
         int unread = -1;
         summary = !(e && env_value_off(e));   /* (the switches' one rule: =0, false, off, no or empty turn it off) */
-        if (__atomic_compare_exchange_n(&summary_on, &unread, summary, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
-            hos_log("mem: the write marks' summary: %s", summary ? "a group of 256 marks read where its byte is set (HOS_COLLECT_SUMMARY=0: every mark)"
-                                                                 : "off, every mark of the ranges read (HOS_COLLECT_SUMMARY=0)");
+        if (__atomic_compare_exchange_n(&summary_on, &unread, summary, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+            /* (where HOS_AB names the switch, a walk may take the other side: the line says so, not this walk's choice) */
+            const char *ab = getenv("HOS_AB");
+            const int in_ab = ab && !strncmp(ab, "HOS_COLLECT_SUMMARY=", 20);
+            hos_log("mem: the write marks' summary: %s%s",
+                    summary ? "a group of 256 marks read where its byte is set (HOS_COLLECT_SUMMARY=0: every mark)"
+                            : "off, every mark of the ranges read (HOS_COLLECT_SUMMARY=0)",
+                    in_ab ? "; that is its normal value: HOS_AB alternates it between walks" : "");
+        }
     }
     /* (exact either way, so HOS_AB may flip it between walks: host/hos_ab.c) */
     return hos_ab_value("HOS_COLLECT_SUMMARY", summary);
 }
 /* (any mark of pages [p, p1) set? At most a window's 257. In the vector walk's loads where it is built (asm reads, which
    race nothing in the C model: see the vector walk's comment), whether or not HOS_COLLECT_VECTOR has the walk use them;
-   elsewhere as the word walk's tests read the marks) */
+   elsewhere one relaxed atomic load a mark, as writers store them atomically) */
 static int marks_any(uint64_t p, uint64_t p1) {
 #if HOS_MARKS_VECTOR
     for (; p < p1; p += 64)
         if (marks_from(p, p1)) return 1;
 #else
-    for (; p + 8 <= p1; p += 8) {
-        uint64_t w;
-        memcpy(&w, &A64_DIRTY[p], 8);
-        if (w) return 1;
-    }
     for (; p < p1; p++)
         if (__atomic_load_n(&A64_DIRTY[p], __ATOMIC_RELAXED)) return 1;
 #endif

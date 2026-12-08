@@ -78,7 +78,8 @@ void hos_log(const char *fmt, ...) {
     va_end(ap);
     logged++;
 }
-static int hos_ab_value(const char *name, int normal) { (void)name; return normal; }
+/* (FIXTURE_AB_FLIP set: the A/B's other side for every walk) */
+static int hos_ab_value(const char *name, int normal) { (void)name; return getenv("FIXTURE_AB_FLIP") ? !normal : normal; }
 void *hos_xrealloc(void *old, size_t size, const char *what) {
     void *p = realloc(old, size);
     if (!p) { printf("out of memory: %s\n", what); exit(2); }
@@ -468,6 +469,7 @@ static void writers_order(void) {
 }
 
 static int stop;
+static long writes_made, walks_made[2];   /* (made while the others ran: before stop) */
 static uint64_t writer_seed[3] = {1, 2, 3};
 static void *writer(void *arg) {
     uint64_t s = *(uint64_t *)arg * 0x9E3779B97F4A7C15ull | 1;
@@ -478,6 +480,7 @@ static void *writer(void *arg) {
         if (s & 1) lifted_mark(page << 12 | (s & 0xff0), 8 + ((s >> 3) & 4095));
         else if (s & 2) host_mark(page << 12, 1 + ((s >> 5) & 8191));
         else host_mark_here(page << 12, 1 + ((s >> 5) & 8191));
+        __atomic_fetch_add(&writes_made, 1, __ATOMIC_RELAXED);
     }
     return 0;
 }
@@ -499,6 +502,7 @@ static void *walker(void *arg) {
     while (!__atomic_load_n(&stop, __ATOMIC_RELAXED)) {
         if (capture) take_all(parts, 3);
         else take_all(all, 1);
+        if (!__atomic_load_n(&stop, __ATOMIC_RELAXED)) __atomic_fetch_add(&walks_made[capture], 1, __ATOMIC_RELAXED);
     }
     return 0;
 }
@@ -508,11 +512,20 @@ static void threads(void) {
     int kinds[2] = {1, 0};
     for (int i = 0; i < 3; i++) pthread_create(&w[i], 0, writer, &writer_seed[i]);
     for (int i = 0; i < 2; i++) pthread_create(&s[i], 0, walker, &kinds[i]);
-    struct timespec t = {0, 500000000};
+    /* (500 ms at least, then until the writers and both walkers have made progress side by side, up to 60 s: a thread
+       held up past the stop would leave the checks below to the two serial walks) */
+    struct timespec t = {0, 500000000}, tick = {0, 10000000};
     nanosleep(&t, 0);
+    for (int i = 0; i < 6000 && (__atomic_load_n(&writes_made, __ATOMIC_RELAXED) < 10000 ||
+                                 __atomic_load_n(&walks_made[0], __ATOMIC_RELAXED) < 20 ||
+                                 __atomic_load_n(&walks_made[1], __ATOMIC_RELAXED) < 20); i++)
+        nanosleep(&tick, 0);
     __atomic_store_n(&stop, 1, __ATOMIC_RELAXED);
     for (int i = 0; i < 3; i++) pthread_join(w[i], 0);
     for (int i = 0; i < 2; i++) pthread_join(s[i], 0);
+    if (writes_made < 10000 || walks_made[0] < 20 || walks_made[1] < 20)
+        FAIL("threads: %ld writes, %ld and %ld walks while the others ran: not side by side", writes_made, walks_made[1],
+             walks_made[0]);
     const uint64_t all[1][2] = {{0, 8192ull << 12}};
     take_all(all, 1);
     take_all(all, 1);
@@ -527,7 +540,8 @@ static void threads(void) {
         if (seen[p] < version[p]) FAIL("threads: page %llu written up to version %u, the walks read %u", (unsigned long long)p,
                                        version[p], seen[p]);
     }
-    printf("threads: %ld pages written by three threads beside two walks, the latest of each read\n", pages);
+    printf("threads: %ld pages written by three threads beside two walks (%ld writes, %ld and %ld walks side by side), the "
+           "latest of each read\n", pages, writes_made, walks_made[1], walks_made[0]);
 }
 
 /* (the host's two callbacks pick the walk by the switch: the summary walk takes the group's byte, collect_in leaves it) */
@@ -561,6 +575,15 @@ int main(int argc, char **argv) {
             return 1;
         }
         return !callbacks_pick(on);
+    }
+    if (!strcmp(mode, "switch-ab")) {   /* (HOS_COLLECT_SUMMARY=0 with HOS_AB naming it, the walk on its other side) */
+        const int on = collect_summary_wanted();
+        if (on != 1 || logged != 1 || !strstr(log_line, "off, every mark of the ranges read") ||
+            !strstr(log_line, "that is its normal value: HOS_AB alternates it between walks")) {
+            printf("HOS_COLLECT_SUMMARY=0 under HOS_AB: %d, logged %d times: \"%s\"\n", on, logged, log_line);
+            return 1;
+        }
+        return 0;
     }
     writers_order();
     if (!bad) random_rounds();
@@ -674,7 +697,7 @@ MUTATIONS = {
 }
 
 
-def build(cc, tmp, name, backend, mem, hos, a64, config):
+def build(cc, tmp, name, backend, mem, hos, a64, config, defines=()):
     d = Path(tmp) / name
     d.mkdir()
     (d / "a64.h").write_text(a64, encoding="utf-8")
@@ -684,7 +707,7 @@ def build(cc, tmp, name, backend, mem, hos, a64, config):
     exe = d / "fixture"
     x86 = platform.machine().lower() in ("x86_64", "amd64")
     r = subprocess.run([cc, "-O1", "-std=gnu11", *(["-mcx16"] if x86 else []), "-pthread", "-Wall", "-Wno-unused-function", "-I", str(d),
-                        "-I", str(ROOT / "gpu" / "vk" / "compat"), str(c), "-o", str(exe)], capture_output=True, text=True)
+                        "-I", str(ROOT / "gpu" / "vk" / "compat"), *defines, str(c), "-o", str(exe)], capture_output=True, text=True)
     if r.returncode:
         sys.exit(f"{name}: the fixture did not build:\n{r.stderr}")
     return exe
@@ -725,6 +748,19 @@ def main():
             if r.returncode:
                 print(f"FAIL: the summary walk, A64_MARK with {which}")
                 return 1
+        # (the word walk alone, as another compiler or CPU builds it: HOS_MARKS_VECTOR 0)
+        word = build(a.cc, tmp, "as-built-word-walk", backend, mem, hos, a64, configs["bitmap"], ("-DHOS_MARKS_VECTOR=0",))
+        r = subprocess.run([str(word)], capture_output=True, text=True, env=clean)
+        print("(word walk) " + r.stdout, end="")
+        if r.returncode:
+            print("FAIL: the summary walk, the word walk alone (HOS_MARKS_VECTOR 0)")
+            return 1
+        env = dict(clean, HOS_COLLECT_SUMMARY="0", HOS_AB="HOS_COLLECT_SUMMARY=1,1,0", FIXTURE_AB_FLIP="1")
+        r = subprocess.run([str(exe), "switch-ab"], capture_output=True, text=True, env=env)
+        if r.returncode:
+            print(f"FAIL: {r.stdout.strip()}")
+            return 1
+        print("HOS_COLLECT_SUMMARY=0 under HOS_AB: the first walk's log names the normal value and the A/B")
         for value in (None, "1", "on", "0", "off", "false", "no", " No ", ""):
             env = {k: v for k, v in os.environ.items() if k != "HOS_COLLECT_SUMMARY"}
             if value is not None:
