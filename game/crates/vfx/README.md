@@ -113,8 +113,8 @@ anywhere in a routine, so a wired piece answers only where no patch of the build
 for (`game/crates/native-hook/README.md`, "Patched code runs translated"): the routine and every routine the kernel
 absorbs, `*_CODE` in `src/layout.rs`. Those are creation's sort; and the velocity getters, attribute store, stream writer, random methods, the generator's
 import veneer and binding cell and the SDK generator. Each wired piece asks once, on its first call
-(`native_hook::Stock`), before it reads guest memory. A patched piece, or a build that does not say (no
-`exefs_ranges.txt`), runs translated, in check mode too, and counts the calls as declined ("patched or unknown code").
+(`native_hook::Stock`), before it reads guest memory. A patched piece, or a build that does not say (a game
+module without patch ranges), runs translated, in check mode too, and counts the calls as declined ("patched or unknown code").
 Allocation, release and generator dispatch still execute in the game.
 
 Velocity asks the same of the 22 fixed basis ranges, which are data: a patch there declines only the world and cone

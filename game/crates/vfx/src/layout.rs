@@ -208,7 +208,7 @@ pub const VELOCITY_DIRECT: [u64; 3] = [0, 0xc, 0x28];
 // The code each wired piece stands in for (native-hook's README, "Patched code runs translated"): its routine and every
 // routine its kernel absorbs rather than calls through the game, (start, bytes) each. Which routines: the piece's kit
 // (its port notes). Each length is the routine's instruction count in the lift's function table (`functions.txt`: start,
-// instructions), times 4. The build's patches write only main (`exefs_ranges.txt` holds offsets in main), so the spans in
+// instructions), times 4. The build's patches write only main (the module's patch ranges are offsets in main), so the spans in
 // the SDK never meet one today; they are listed all the same, so each list is the whole code its kernel replaces.
 /// The library sort both creation stretches call and their kernels replace whole (1261 instructions).
 const CREATE_SORT: (u64, u64) = (0x812f_2f40, 0x13b4);

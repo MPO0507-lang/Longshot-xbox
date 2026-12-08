@@ -104,7 +104,7 @@ fn forget_stock() {
     }
 }
 
-/// A call whose code a patch of the build writes, or a build that does not say (no `exefs_ranges.txt`): translated.
+/// A call whose code a patch of the build writes, or a build that does not say (no patch ranges in the game module): translated.
 const PATCHED: &str = "patched or unknown code";
 const REASONS: [&str; 25] = [
     "fpcr",
