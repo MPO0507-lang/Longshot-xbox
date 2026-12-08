@@ -99,6 +99,10 @@ QueryGenericIsGameCameraLockOn tests) came on, and null from the frame both went
 second run. Not an actor's attention sender's own state: every actor with a prompt has one (hearts and rupees too,
 valid with a client), so it says nothing about Z-targeting alone and is not read.
 
+With ZL held by hand on a Peahat larva in Hyrule Field (from `market-entrance`, on the copied presence check) while
+Link walked away from it, twice: the lock-on held while the distance grew (read every 2 s, last 8.6 m and 11.7 m),
+then the game dropped it, and `player.target()` and `player.attention()` both read null from the same frame.
+
 ### What Navi attends to
 
 `player.attention()` is `game_core::player::attention`, read as the game's QueryNaviGetAttentionActorLink
@@ -552,7 +556,7 @@ also after a map change; turned off in play, the next hit landed.
 - Whether the game freezes far actors, and how far: such an actor is removed and spawned again with a new key.
 - The fields marked read from the code (`lifter`, `target`, `action`, velocity, ground) on a few actors.
 - `player.target()` and `player.attention()` on an enemy that dies or is removed while locked on (a save with a
-  sword), and on one that moves out of range while locked on.
+  sword).
 - `player.attention()` with Navi in a mode other than 4.
 - `sourceKind` and `damageType` on Linux.
 - `actors.guarded` on Linux.
