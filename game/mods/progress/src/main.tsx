@@ -347,7 +347,7 @@ function CollectiblesPage(): UiNode {
     return next;
   });
   const names: Record<CollectibleKind, string> = { skulltula: t("Gold Skulltulas"),
-    heart: t("Pieces of heart in the world"), chest: t("Chests") };
+    heart: t("Pieces of Heart"), chest: t("Chests") };
   const shown = cat.areas.map((a) => [a, areaCount(cat, n.values, a, picked)] as const).filter(([, c]) => c[1] > 0);
   return (
     <Column>
