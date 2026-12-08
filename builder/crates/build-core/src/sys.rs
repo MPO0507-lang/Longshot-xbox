@@ -1149,6 +1149,9 @@ mod tests {
     /// or the holder ("holder": it holds [`HOLD_MB`] until its input ends).
     const ROLE: &str = "BUILD_CORE_TEST_TREE_ROLE";
     const HOLD_MB: usize = 256;
+    /// One at a time: the process list is kept 100 ms for all, and a list another test read between a parent's start
+    /// and its holder's would count the holder's memory for none.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// Not a test alone: [`a_tree_reading_counts_what_a_descendant_holds`] starts this test's program on it, with
     /// [`ROLE`].
@@ -1179,6 +1182,7 @@ mod tests {
 
     #[test]
     fn a_tree_reading_counts_what_a_descendant_holds() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
         use std::io::BufRead;
         // (a list read now, before the parent starts, as the gate's reading of another job leaves one)
         let _ = tree_resident(std::process::id());
@@ -1201,6 +1205,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_compiler_s_reading_keeps_the_peak_after_its_memory_is_given_back() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
         use std::io::{BufRead, Write};
         let mut parent = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["sys::tests::tree_holder", "--exact", "--ignored", "--nocapture", "--test-threads=1"])
@@ -1226,6 +1231,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_driver_s_console_host_is_no_compiler() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
         use std::io::BufRead;
         // (started as the builder starts a compiler, with no window: Windows gives it a console host, conhost.exe, as
         // a child. The holder starts nothing itself, as llvm-mingw's driver before its compiler or after it ended)

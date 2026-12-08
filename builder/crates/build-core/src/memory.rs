@@ -102,6 +102,15 @@ impl Ticket<'_> {
             l.pid = Some(pid);
         }
     }
+
+    /// The job's process has ended (and been waited for): its pid is no longer read, as Windows may give it to another
+    /// process while the ticket is still held.
+    pub fn ended(&self) {
+        let mut r = self.gate.running.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(l) = r.leases.get_mut(&self.id) {
+            l.pid = None;
+        }
+    }
 }
 
 impl Drop for Ticket<'_> {

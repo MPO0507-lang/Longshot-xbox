@@ -372,6 +372,9 @@ pub fn compile(u: &Unit, base: Option<&str>, keys: &Keys, ticket: Option<&Ticket
             // (killed, its pipes close and the threads reading them end)
             let _ = child.kill();
             let _ = child.wait();
+            if let Some(t) = ticket {
+                t.ended();
+            }
             let (_, said) = (out.join(), err.join().unwrap_or_default());
             if let Some(f) = feed {
                 let _ = f.join();
@@ -384,6 +387,9 @@ pub fn compile(u: &Unit, base: Option<&str>, keys: &Keys, ticket: Option<&Ticket
         *peak = learnt(*peak, t.elapsed(), || build_core::memory::compiler_mb(pid));
         std::thread::sleep(Duration::from_millis(200));
     };
+    if let Some(t) = ticket {
+        t.ended();
+    }
     let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
     if let Some(f) = feed {
         let _ = f.join();
