@@ -20,7 +20,8 @@
 //!   stops the build.
 //!
 //! `image.json` says what is where: the modules, their segments and bss, the hooks, the unresolved imports, each
-//! module's init array (relocated), and the exported functions.
+//! module's init array (relocated), the exported functions, and the offsets in main the patches write
+//! (`patch_ranges`).
 
 use build_core::{Error, IoContext, Result};
 use game_files::modules::TOTAL_MAX;
@@ -80,6 +81,10 @@ pub struct Image {
     pub exports: Vec<(String, u64)>,
     /// What the ExeFS patches did.
     pub patched: Applied,
+    /// The offsets in main any taken patch file writes ([`patches::write_ranges`]: switched files too, whatever their
+    /// switch), sorted, apart, half-open. `image.json`'s `patch_ranges`: the lift writes them into the game module with
+    /// the code (`gen/image.c`), where the native hooks read them.
+    pub patch_ranges: Vec<(u64, u64)>,
 }
 
 /// A symbol's host function name: `imp_` and its letters, digits and underscores, any other character an underscore.
@@ -296,6 +301,7 @@ impl Image {
             init_arrays: Vec::new(),
             exports: Vec::new(),
             patched,
+            patch_ranges: patches::write_ranges(files),
         };
         // (the first definition of each name, over the modules in load order)
         let mut defined: HashMap<&str, (usize, usize)> = HashMap::new();
@@ -485,6 +491,7 @@ impl Image {
                 ),
             ),
             ("exports", V::Map(self.exports.iter().map(|(s, a)| (s.clone(), n(*a))).collect())),
+            ("patch_ranges", V::Arr(self.patch_ranges.iter().map(|&(lo, hi)| V::Arr(vec![n(lo), n(hi)])).collect())),
         ]);
         let mut out = String::with_capacity(4 << 20);
         top.write(&mut out);
@@ -685,6 +692,39 @@ mod tests {
         assert_eq!((back.base(), back.end()), (img.base, img.end));
         assert!(back.in_code(CODE_39BIT + 0x1000) && !back.in_code(CODE_39BIT + 0x1100));
         assert_eq!(back.hooks().len(), 2);
+        assert_eq!(back.patch_ranges(), Some(&[][..]), "no patch taken: known, none");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The offsets the taken patches write go into image.json (game-files' write_ranges: a switched file's whatever
+    /// its switch, one not taken left out), and the lift reads them back with the image; an image.json without the
+    /// list says nothing (not known), never "no patch".
+    #[test]
+    fn the_patch_ranges_travel_with_the_image() {
+        let patch = |on, switch, writes: &[u64]| game_files::patches::PatchFile {
+            mod_name: "a".into(),
+            file: "E0.ips".into(),
+            hash: "0".into(),
+            kind: game_files::patches::Kind::Data,
+            note: String::new(),
+            on,
+            writes: writes.iter().map(|&o| (o, 0xAB)).collect(),
+            switch,
+        };
+        let files =
+            [patch(true, None, &[0x40, 0x41]), patch(false, Some(0), &[0x42, 0x80]), patch(false, None, &[0x90])];
+        let img = Image::build(vec![module("rtld"), module("main")], &files, &Options::default()).unwrap();
+        assert_eq!(img.patch_ranges, [(0x40, 0x43), (0x80, 0x81)]);
+        assert_eq!(img.patch_ranges, game_files::patches::write_ranges(&files));
+        let d = std::env::temp_dir().join(format!("image-patch-ranges-{}", std::process::id()));
+        img.write(&d).unwrap();
+        assert_eq!(crate::Image::load(&d).unwrap().patch_ranges(), Some(&[(0x40, 0x43), (0x80, 0x81)][..]));
+        // (an image.json from before the list)
+        let json = d.join("image.json");
+        let text = std::fs::read_to_string(&json).unwrap();
+        let at = text.find(",\n\"patch_ranges\"").unwrap();
+        std::fs::write(&json, format!("{}\n}}", &text[..at])).unwrap();
+        assert_eq!(crate::Image::load(&d).unwrap().patch_ranges(), None);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

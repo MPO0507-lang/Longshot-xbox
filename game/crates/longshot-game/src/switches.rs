@@ -16,8 +16,17 @@ pub static hos_patch_on: [AtomicU8; 256] = [const { AtomicU8::new(1) }; 256];
 /// The switches set and their bytes written: on the host's main thread at `game_init`, after the loader's scan and
 /// before the guest's first instruction. How many bytes were written.
 pub fn apply(loader: &Loader, game_dir: &Path) -> usize {
-    host_sys::info::set_exefs_writes(read_ranges(game_dir));
-    apply_at_start(game_dir, |id| loader.switch_on(id), &hos_patch_on)
+    start(game_dir, |id| loader.switch_on(id), &hos_patch_on)
+}
+
+/// [`apply`]'s work: the build's patch ranges published for the native hooks (the game module's own, never a file of
+/// the game folder: [`patch_ranges`]), then the switches set.
+fn start(game_dir: &Path, on: impl Fn(&str) -> bool, flags: &[AtomicU8; 256]) -> usize {
+    host_sys::info::set_exefs_writes(patch_ranges(
+        host_sys::info::module_patch_offsets(),
+        host_sys::info::main_image(),
+    ));
+    apply_at_start(game_dir, on, flags)
 }
 
 fn apply_at_start(game_dir: &Path, on: impl Fn(&str) -> bool, flags: &[AtomicU8; 256]) -> usize {
@@ -111,25 +120,16 @@ mod tests {
     }
 }
 
-/// The build's patch ranges (`api::loader::EXEFS_RANGES`, the builder's `game_files::patches::ranges_text`), as
-/// addresses; none (every range unknown, so the hooks that ask leave their code to the translation) when the file is
-/// absent (an older build), too large or not the build's.
-fn read_ranges(game: &Path) -> Option<Vec<(u64, u64)>> {
-    use std::io::Read;
-    const MAX: u64 = 16 << 20;
-    let mut text = String::new();
-    let file = std::fs::File::open(game.join(api::loader::EXEFS_RANGES)).ok()?;
-    if file.take(MAX + 1).read_to_string(&mut text).ok()? as u64 > MAX {
-        return None;
-    }
-    parse_ranges(&text, host_sys::info::main_image())
-}
-fn parse_ranges(text: &str, image: host_sys::info::MainImage) -> Option<Vec<(u64, u64)>> {
+/// The build's patch ranges as addresses, from the offsets in main the game module holds
+/// (`host_sys::info::module_patch_offsets`: the lift's `gen/image.c`, the builder's
+/// `game_files::patches::write_ranges`).
+/// None (every range unknown, so the hooks that ask leave their code to the translation) when the module does not say,
+/// the build has no main, or a range is empty or past main.
+fn patch_ranges(offsets: Option<Vec<(u64, u64)>>, image: host_sys::info::MainImage) -> Option<Vec<(u64, u64)>> {
     if image.size == 0 {
         return None;
     }
-    let items: Vec<(u64, u64)> = serde_json::from_str(text.lines().next()?.strip_prefix("patch-ranges-v1 ")?).ok()?;
-    items
+    offsets?
         .into_iter()
         .map(|(lo, hi)| {
             if lo >= hi || hi > image.size {
@@ -143,20 +143,42 @@ fn parse_ranges(text: &str, image: host_sys::info::MainImage) -> Option<Vec<(u64
 #[cfg(test)]
 mod patch_ranges_tests {
     use super::*;
+    use host_sys::info::MainImage;
+
     #[test]
-    fn the_ranges_file_can_attest_to_an_empty_set() {
-        let image = host_sys::info::MainImage { base: 100, size: 24, code_end: 10 };
-        let parse = |s: &str| parse_ranges(s, image);
-        assert_eq!(parse("patch-ranges-v1 []"), Some(vec![]));
-        assert_eq!(parse("patch-ranges-v1 [[2,8],[20,24]]\n"), Some(vec![(102, 108), (120, 124)]));
-        for bad in [
-            "",
-            "# list\npatch-ranges-v1 []",
-            "patch-ranges-v1 [",
-            "patch-ranges-v1 [[3,3]]",
-            "patch-ranges-v1 [[2,25]]",
-        ] {
-            assert_eq!(parse(bad), None);
+    fn the_module_s_offsets_become_addresses_in_main() {
+        let image = MainImage { base: 100, size: 24, code_end: 10 };
+        assert_eq!(patch_ranges(Some(vec![]), image), Some(vec![]), "no patch: known");
+        assert_eq!(patch_ranges(Some(vec![(2, 8), (20, 24)]), image), Some(vec![(102, 108), (120, 124)]));
+        assert_eq!(patch_ranges(None, image), None, "a module that does not say");
+        for bad in [vec![(3, 3)], vec![(4, 2)], vec![(2, 25)], vec![(2, 8), (20, 25)]] {
+            assert_eq!(patch_ranges(Some(bad.clone()), image), None, "{bad:?}");
         }
+        assert_eq!(patch_ranges(Some(vec![]), MainImage::default()), None, "no main");
+        let high = MainImage { base: u64::MAX - 4, size: 24, code_end: 0 };
+        assert_eq!(patch_ranges(Some(vec![(2, 8)]), high), None, "past 2^64");
+    }
+
+    /// The case a range file beside the game had: a rollback, or an install stopped part way, left another build's
+    /// list in the game folder, "no patch" where this build's module is patched. The start reads the module's own
+    /// list and nothing of the folder, so the patched routine stays translated; a module that does not say leaves
+    /// every routine unknown whatever the folder holds.
+    #[test]
+    fn another_build_s_empty_range_file_cannot_make_patched_code_stock() {
+        let dir = std::env::temp_dir().join(format!("longshot-patch-ranges-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("exefs_ranges.txt"), "patch-ranges-v1 []\n").unwrap();
+        let flags = [const { AtomicU8::new(0) }; 256];
+        let routine = [(0x8000_1010, 0x20)];
+        host_sys::fake::reset();
+        host_sys::fake::set_main_image(MainImage { base: 0x8000_0000, size: 0x2000, code_end: 0x1800 });
+        host_sys::fake::set_module_patch_offsets(Some(vec![(0x1020, 0x1024)]));
+        start(&dir, |_| true, &flags);
+        assert_eq!(host_sys::info::exefs_overlaps(&routine), Some(true), "this build's patch is seen");
+        assert_eq!(host_sys::info::exefs_overlaps(&[(0x8000_1000, 0x10)]), Some(false), "beside it: stock");
+        host_sys::fake::set_module_patch_offsets(None);
+        start(&dir, |_| true, &flags);
+        assert_eq!(host_sys::info::exefs_overlaps(&routine), None, "a module that does not say: unknown");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

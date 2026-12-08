@@ -1,13 +1,15 @@
-/* host/game_module.c as it is over dlopen, run on fake game modules: fixture_main(<module path or "-">, <expect: ok, or
+/* host/game_module.c run on fake game modules: fixture_main(<module path or "-">, <expect: ok, or
    a piece of the refusal's sentence>). module.cpp builds the fakes and runs it. */
 #include "hos.h"
 #include "game_host.h"
-#include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 #include <windows.h>
+
+#ifndef _WIN32
+#include <dlfcn.h>
+#include <unistd.h>
 
 static char load_error[512];
 HMODULE LoadLibraryA(LPCSTR name) {
@@ -25,11 +27,24 @@ DWORD GetModuleFileNameA(HMODULE m, LPSTR out, DWORD cap) {
     return (DWORD)n;
 }
 const char *hos_load_error(void) { return load_error; }
+#endif
 
 int fixture_main(int argc, char **argv) {
     if (argc != 3) return 2;
-    if (strcmp(argv[1], "-")) setenv("LONGSHOT_GAME_MODULE", argv[1], 1);
+    if (strcmp(argv[1], "-")) {
+#ifdef _WIN32
+        if (_putenv_s("LONGSHOT_GAME_MODULE", argv[1])) return 2;
+#else
+        if (setenv("LONGSHOT_GAME_MODULE", argv[1], 1)) return 2;
+#endif
+    }
     char why[1024] = "";
+    const uint64_t *ranges = (const uint64_t *)1;
+    const int64_t unloaded = hos_patch_ranges(&ranges);   /* (before the load: the module has said nothing) */
+    if (unloaded != -1 || ranges) {
+        printf("FAIL: patch ranges before any module loaded\n");
+        return 1;
+    }
     const int ok = hos_game_module_load(why, sizeof why);
     if (strcmp(argv[2], "ok")) {
         if (ok || !strstr(why, argv[2])) {
@@ -54,14 +69,23 @@ int fixture_main(int argc, char **argv) {
                      !strcmp(hos_main_build_id, "fakebuild") && hos_main_base == 0x80004000ULL && im->module_count == 1 &&
                      hos_game_lookup(0x80001000) != NULL && hos_game_lookup(0x1234) == NULL && c.x[0] == 42 &&
                      hos_site_callee_get() == 0x80005678 && names && !strcmp(names[0], "a.place") && at[0] == 0x80002000 &&
-                     A64_DIRTY != NULL && A64_GPU_PAGES != NULL && hos_game_module_apart();
+                     A64_DIRTY != NULL && A64_GPU_PAGES != NULL && hos_game_module_apart() &&
+                     hos_patch_ranges(&ranges) == 2 && ranges &&
+                     ranges[0] == 0x40 && ranges[1] == 0x44 && ranges[2] == 0x100 && ranges[3] == 0x108;
     if (!good) {
         printf("FAIL: %s loaded, but the runtime's view of it is wrong\n", argv[1]);
         return 1;
     }
     A64_DIRTY[3] = 1;   /* (the module's own marks, written through the runtime's pointer) */
     typedef int (*Marked)(void);
-    const Marked marked = (Marked)dlsym(dlopen(hos_game_module_path(), RTLD_NOW | RTLD_NOLOAD), "fake_page_marked");
+#ifdef _WIN32
+    wchar_t wide[1024];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, hos_game_module_path(), -1, wide, 1024)) return 1;
+    const HMODULE module = GetModuleHandleW(wide);
+#else
+    const HMODULE module = dlopen(hos_game_module_path(), RTLD_NOW | RTLD_NOLOAD);
+#endif
+    const Marked marked = module ? (Marked)(void *)GetProcAddress(module, "fake_page_marked") : NULL;
     if (!marked || !marked()) {
         printf("FAIL: a mark the runtime set is not the module's\n");
         return 1;

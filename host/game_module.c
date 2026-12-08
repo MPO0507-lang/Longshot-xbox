@@ -43,6 +43,12 @@ void hos_game_icall(Ctx *c, uint64_t target) { game.icall(c, target); }
 uint64_t hos_site_callee_get(void) { return game.site_callee_get(); }
 void hos_site_callee_set(uint64_t callee) { game.site_callee_set(callee); }
 const char *const *hos_locations_resolved(const uint64_t **at) { return game.locations(at); }
+/* (the module's own patch ranges, never a file beside it: a rollback or a stopped install cannot pair this code with
+   another build's. -1, and *at NULL, before the load and for a module whose image does not say) */
+int64_t hos_patch_ranges(const uint64_t **at) {
+    *at = game.image ? game.image->patch_ranges : NULL;
+    return *at ? game.image->patch_range_count : -1;
+}
 int hos_game_module_apart(void) { return loaded == 2; }
 static char module_path[1024];
 const char *hos_game_module_path(void) { return loaded == 2 ? module_path : NULL; }
