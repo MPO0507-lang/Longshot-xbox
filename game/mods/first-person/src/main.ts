@@ -60,11 +60,15 @@ let retryAt = 0;
 let aimHeld = 0;
 let aimGone = AIM_AFTER;
 let aiming = false;
+/** While Link aims: a view at his eyes that looks where the game's aim camera looks (the game has the stick and the
+ *  mouse, and aims with them), so the shot goes where the view looks. */
+let aimView: CameraOverride | null = null;
 
-/** Play, paused or a map's load: the view is kept (a cutscene and the title screen are the game's). */
+/** Play, paused, a map's load or an event (a door, a transition, a cutscene): the view is kept, on Link wherever he
+ *  is (the game draws its own view while he is not in play); the title screen is the game's. */
 const wanted = () => {
   const mode = game.state()?.mode;
-  return requests.size > 0 && (mode === "play" || mode === "paused" || mode === "loading");
+  return requests.size > 0 && (mode === "play" || mode === "paused" || mode === "loading" || mode === "movie");
 };
 const bobbing = () => settings.get("first_person_bobbing") === true;
 
@@ -124,15 +128,15 @@ function onLink(link: { key: string; actor: Actor }) {
   }
 }
 
-function giveView() {
+function giveView(why: string) {
   if (!view)
     return;
+  log.info(`first person: off (${why})`);
   view.stick.off();
   view.override.release();
   view = null;
   if (anchor)
     anchor.following = false;
-  log.info("first person: off");
 }
 
 /** The anchor gone (a map change, the game took it, it broke): the eye back on Link, and a new one made next. */
@@ -146,7 +150,7 @@ function dropAnchor() {
   remove(was.key);
   if (was.following && view) {
     // (a view that followed the anchor is the game's once it goes: made again on Link)
-    giveView();
+    giveView("the anchor went");
     takeView();
   }
 }
@@ -194,6 +198,38 @@ function readAim() {
     aiming = false;
 }
 
+/** The aim's view: taken once, then turned each frame to the game's own camera's direction (camera.state's
+ *  gamePosition to gameTarget, which the game builds under the override). */
+function aimAlong() {
+  const s = camera.state();
+  const from = has("camera.state.gamePosition") ? s?.gamePosition : null;
+  const to = has("camera.state.gameTarget") ? s?.gameTarget : null;
+  if (!aimView) {
+    const link = list({ type: "Player", limit: 1 })[0];
+    if (!link || !from)
+      return;
+    try {
+      aimView = camera.override({ attach: "player", look: "fixed", offset: STEADY_EYE,
+        ...(has("camera.override.near") ? { near: 0.2 } : {}) });
+    } catch (err) {
+      log.info(`first person: the camera is not free to aim (${err})`);
+      return;
+    }
+    aimView.follow(link.actor);
+    aimView.setOffset(STEADY_EYE);
+  }
+  if (from && to) {
+    const [x, y, z] = [to.x - from.x, to.y - from.y, to.z - from.z];
+    const deg = 180 / Math.PI;
+    aimView.setAngles(Math.atan2(x, z) * deg, Math.max(-80, Math.min(80, Math.atan2(y, Math.hypot(x, z)) * deg)));
+  }
+}
+
+function endAim() {
+  aimView?.release();
+  aimView = null;
+}
+
 function showLink() {
   if (hidden)
     setVisible(hidden.actor, true);
@@ -203,16 +239,18 @@ function showLink() {
 /** Each frame, and at each change: the view, the anchor and Link as the requests, the mode and the aim want them. */
 function tick() {
   if (!wanted()) {
-    giveView();
+    endAim();
+    giveView("no request, or the title screen");
     dropAnchor();
     showLink();
     return;
   }
   if (aiming) {
-    giveView();
-    showLink();
+    giveView("Link aims");
+    aimAlong();
     return;
   }
+  endAim();
   const link = list({ type: "Player", limit: 1 })[0];
   if (!link?.position)
     return;   // (a load: the override stays, and the game draws its own view until Link is back)

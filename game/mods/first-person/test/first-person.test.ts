@@ -81,18 +81,20 @@ export default {
     assert.equal(game.camera.view?.overridden, false, "no request: off");
   },
 
-  "a cutscene has the game's view, and the view comes back after it": async (game, assert) => {
+  "an event (a door, a transition) keeps first person; the title screen gives the camera back": async (game, assert) => {
     const ask = caller(game);
     await inPlay(game);
     ask("enable");
     await game.frames(3);
-    assert.equal(game.camera.view?.overridden, true, "on in play");
     game.setState({ mode: "movie" });
     await game.frames(2);
-    assert.equal(game.camera.view?.overridden, false, "the cutscene's view");
+    assert.equal(game.claims.camera, "system/first-person", "an event: the camera kept");
     game.setState({ mode: "play" });
-    await game.frames(3);
-    assert.equal(game.camera.view?.overridden, true, "on again after it");
+    await game.frames(2);
+    assert.equal(game.camera.view?.overridden, true, "on after it");
+    game.toTitle();
+    await game.frames(2);
+    assert.equal(game.claims.camera ?? null, null, "the title screen: given back");
   },
 
   "with bobbing, the anchor gone (broken, taken by the game) keeps first person, and a new one is made": async (game, assert) => {
@@ -110,25 +112,20 @@ export default {
     assert.notEqual(game.spawned.live[0]?.testKey, first!.testKey, "a new anchor");
   },
 
-  "an aim (an item button held, or ZR) has the game's view and stick, and the view comes back after": async (game, assert) => {
+  "an aim (an item button held, or ZR) stays first person, looking where the game's aim camera looks": async (game, assert) => {
     const ask = caller(game);
     await inPlay(game);
     ask("enable");
     await game.frames(3);
     game.input.setPad({ buttons: { x: true } });
-    await game.frames(2);
-    assert.equal(game.camera.view?.overridden, true, "a tap: still first person");
-    await game.frames(8);
-    assert.equal(game.camera.view?.overridden, false, "held: the game's own view");
-    assert.equal(game.claims.camera ?? null, null, "the camera given back while it aims");
+    await game.frames(10);
+    const v = game.camera.view!;
+    assert.equal(v.overridden, true, "aiming: still first person");
+    // (the game's camera, inPlay's, looks along -z)
+    assert.ok(v.target.z < v.position.z && Math.abs(v.target.x - v.position.x) < 0.01, `along the game's aim: ${JSON.stringify(v)}`);
     game.input.setPad({ buttons: { x: false } });
-    await game.frames(5);
-    assert.equal(game.camera.view?.overridden, false, "just let go: the shot's moment the game's");
     await game.frames(30);
-    assert.equal(game.camera.view?.overridden, true, "the aim over: the view again");
-    game.input.setPad({ buttons: { zr: true } });
-    await game.frames(2);
-    assert.equal(game.camera.view?.overridden, false, "ZR: at once");
+    assert.equal(game.camera.view?.overridden, true, "the aim over: the view as before");
   },
 
   "another mod's camera: the request waits": async (game, assert) => {
