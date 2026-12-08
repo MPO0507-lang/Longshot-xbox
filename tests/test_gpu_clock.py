@@ -115,8 +115,9 @@ def log_then(where, text, cond, stmt):
         raise SystemExit(where + ": " + cond + " no longer a log line and " + stmt + ", alone: " + block)
 
 
-def drop_log_lines(code):
-    """Code without its logf(...) statements (literals already blank)"""
+def drop_log_lines(code, mark=""):
+    """Code without its log statements, `logf(...);` alone (literals already blank), each given as mark; a logf call with
+    more after it in its statement (`logf(...), close(fd);`) is code, kept"""
     out, i = [], 0
     while m := re.search(r"\blogf\s*\(", code[i:]):
         out.append(code[i:i + m.start()])
@@ -124,7 +125,9 @@ def drop_log_lines(code):
         while depth:
             depth += (code[j] == "(") - (code[j] == ")")
             j += 1
-        i = code.index(";", j) + 1
+        end = re.match(r"\s*;", code[j:])
+        out.append(mark if end else code[i + m.start():j])
+        i = j + end.end() if end else j
     return "".join(out) + code[i:]
 
 
@@ -134,12 +137,18 @@ def shape(text):
     the braces, statement ends and words of control in order, a block of one statement read as that statement (comments
     out, literals blank)"""
     blank = LITERAL.sub('""', text)
-    calls = Counter(c for c in re.findall(r"\b([A-Za-z_]\w*)\s*\(", blank)
-                    if c not in ("if", "while", "switch", "for", "return", "sizeof", "catch", "logf"))
+    calls = Counter(c for c in re.findall(r"\b([A-Za-z_]\w*)\s*\(|\(\s*(?:::\s*)?([A-Za-z_]\w*)\s*\)\s*\(", blank)
+                    for c in c if c and c not in ("if", "while", "switch", "for", "return", "sizeof", "catch", "logf"))
     code = drop_log_lines(blank)
     conds = re.findall(r"\bconst\s+bool\b[^;]*;", code)
     control = r"\b(?:if|else|switch|case|default|for|while|do|goto|return|break|continue|try|catch|throw)\b"
-    bones = " ".join(re.findall(control + r"|[{};]", re.sub(r"\bconst\s+bool\b[^;]*;", " ", code)))
+    # (a log line in the skeleton as L, then gone with any braces that held only log lines: braces around a log line pass)
+    marked = re.sub(r"\bconst\s+bool\b[^;]*;", " ", drop_log_lines(blank, " @L@ "))
+    bones = " ".join(re.findall(control + r"|[{};]|@L@", marked))
+    done = None
+    while bones != done:
+        done, bones = bones, re.sub(r"\{ (?:@L@ )+\}", "", bones).replace("  ", " ").strip()
+    bones = " ".join(w for w in bones.split() if w != "@L@")
     done = None
     while bones != done:
         done, bones = bones, re.sub(r"\{ ((?:\w+ )*;) \}", r"\1", bones)
@@ -154,7 +163,7 @@ def shape(text):
         named += len(re.findall(r"(?:\bbool\s+|,\s*)\w+\s*=(?!=)", "".join(top)))
     words = re.findall(r"\b(?:if|else|switch|case|default|for|while|do|goto|return|and|or|not|not_eq|bitand|bitor|xor|and_eq|"
                        r"or_eq|xor_eq|try|catch|throw|break|continue|close|true|false|nullptr|static|thread_local|extern)\b", code)
-    ops = re.findall(r"&&|\|\||\|=|&=|\^=|\+=|-=|\*=|/=|<<=|>>=|\+\+|--|==|!=|<=|>=|!|\?", code)
+    ops = re.findall(r"<<=|>>=|->|::|&&|\|\||<<|>>|<=|>=|==|!=|\+\+|--|[-+*/%&|^]=|[-+*/%&|^~!<>?:]", code)
     return (code.count(";") - sum(c.count(";") for c in conds), len(re.findall(one, code)) - named,
             dict(sorted(Counter(words).items())), dict(sorted(Counter(ops).items())), dict(sorted(calls.items())), bones)
 
@@ -327,35 +336,35 @@ def check_source():
     for marker, want in (
             ("bool read_line(const char* path, char* out, size_t n) {",
              (5, 2, {"false": 1, "if": 2, "nullptr": 1, "return": 2},
-              {"!": 1, "!=": 1},
+              {"!": 1, "!=": 1, "*": 3},
               {"fclose": 1, "fgets": 1, "fopen": 1, "read_line": 1, "strcspn": 1},
               "{ ; if return ; ; if ; return ; }")),
             ("struct DrmIo {",
              (12, 5, {"else": 1, "false": 1, "if": 2, "return": 5, "static": 5, "true": 1},
-              {"==": 2},
+              {"&": 2, "*": 2, "::": 4, "<": 1, "==": 2, ">": 1},
               {"changed": 1, "data": 1, "gpu_clock_now": 1, "ioctl": 1, "level": 1, "load": 1, "name": 4, "now": 1,
                "read_line": 1, "refused": 1, "set": 1, "strerror": 1, "theirs": 1, "unread": 1, "waited": 1},
-              "{ ; ; ; ; return ; return ; return ; { { } ; ; if return ; ; return ; } { } { } { } { if "
-              "else } }")),
+              "{ ; ; ; ; return ; return ; return ; { { } ; ; if return ; ; return ; } { if else } }")),
             ("void adapt_start(int fd, uint32_t id, const char* path, unsigned start) {",
              (13, 0, {"break": 4, "case": 4, "catch": 1, "do": 1, "false": 2, "switch": 1, "true": 1, "try": 1, "while": 1},
-              {},
+              {"&": 1, "*": 1, ":": 4, "::": 19, "<": 1, ">": 1},
               {"adapt_start": 1, "data": 1, "detach": 1, "milliseconds": 1, "no_worker": 1, "size": 1,
                "sleep_for": 1, "snprintf": 1, "store": 3, "strerror": 1, "thread": 1, "tick": 1, "w": 1, "what": 4},
               "{ ; { { } } ; ; try { { ; do ; while ; ; } ; } catch { ; switch { case break ; case break "
               "; case break ; case break ; } } }")),
             ("struct DrmStart {",
              (30, 10, {"close": 3, "false": 3, "if": 6, "return": 10, "static": 4, "true": 3},
-              {"!": 2, "!=": 4, ">=": 1, "||": 3},
+              {"!": 2, "!=": 4, "&": 8, "*": 3, "-": 1, "::": 5, "<": 1, ">=": 1, "|": 1, "||": 3},
               {"S_ISCHR": 1, "adapt": 1, "adapt_start": 1, "close": 3, "context": 1, "fstat": 1, "held": 1,
                "ioctl": 2, "level": 1, "makedev": 1, "name": 2, "node": 1, "open": 2, "own": 1, "read_line": 2,
                "render_thread": 1, "replay_render_thread_on": 1, "snprintf": 2, "state": 1, "strerror": 3,
                "vkGetPhysicalDeviceProperties2": 1},
-              "{ ; { } ; ; { if { { } ; ; ; } if return ; ; ; return ; } return ; return ; { } { ; { } ; "
-              "if { if ; return ; } return ; } { { } ; ; if return ; ; return ; } { { } ; ; if return ; return ; } ; { ; ; } ; }")),
+              "{ ; { } ; ; { if { { } ; ; ; } if return ; ; ; return ; } return ; return ; { ; { } ; if "
+              "{ if ; return ; } return ; } { { } ; ; if return ; ; return ; } { { } ; ; if return ; "
+              "return ; } ; { ; ; } ; }")),
             ("void gpu_clock_device_created(bool drm) {",
              (8, 5, {"nullptr": 1},
-              {"==": 2},
+              {"&": 1, "::": 3, "==": 2},
               {"getenv": 1, "gpu_clock_device_created": 1, "setting_word": 1, "settings_start": 1, "start": 1,
                "steam_deck": 1},
               "{ ; ; ; ; ; { } ; { } ; ; }"))):
