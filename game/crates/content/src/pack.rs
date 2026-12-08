@@ -655,11 +655,16 @@ fn cut(s: &str, max: usize) -> &str {
 
 struct Build<'a> {
     base: &'a [u8],
+    /// `base`'s names and hashes, read once.
+    names: sarc::Names<'a>,
     /// The new actor's name.
     name: &'a str,
     puts: Vec<(String, Vec<u8>)>,
-    /// The files a change went through, each copied once: `(copy, source)`.
+    /// The files a change went through, each copied once: `(copy, source)`, named before the copy is made.
     copies: Vec<(String, String)>,
+    /// The names the spec's lines put later (each component's file under the new name, the files each add copies from
+    /// its donor, each tree's member, the ActorParam): never a copy's.
+    reserved: Vec<String>,
 }
 
 impl Build<'_> {
@@ -680,20 +685,27 @@ impl Build<'_> {
         let bytes = doc.write().map_err(|_| PackError::FileTooLarge { name: name.to_owned() })?;
         self.put_file(name, bytes)
     }
-    /// The name of `m`'s copy: the one it was given already, else the first free of `m` under the new actor's name,
-    /// with `m`'s own name added, with its hash added. A name is free when no other file was copied or made under it
-    /// and the pack has no other member of it (a changed game actor's own file, which other files may name). `None`
-    /// when `m` has no type or none is free.
+    /// The name of `m`'s copy: the one it was given already (`m` itself when it is a copy, reached through a
+    /// reference an earlier change set), else the first free of `m` under the new actor's name, with `m`'s own name
+    /// added, with its hash added. A name is free when no other file is copied, made or to be made under it, and the
+    /// pack can take it: `m` itself where the pack has it once (replaced), else a new member's name by SARC's rules
+    /// whose hash no member of the pack and no other file put has (so never a changed game actor's own file, which
+    /// other files may name). `None` when `m` has no type or none is free.
     fn copy_name(&self, m: &str) -> Option<String> {
-        if let Some((copy, _)) = self.copies.iter().find(|(_, source)| source == m) {
+        if let Some((copy, _)) = self.copies.iter().find(|(copy, source)| source == m || copy == m) {
             return Some(copy.clone());
         }
         let folder = m.rfind('/').map_or(0, |s| s + 1);
         let stem = &m[folder..folder + m[folder..].find('.')?];
+        let others = || {
+            let copies = self.copies.iter().map(|(c, _)| c.as_str());
+            copies.chain(self.puts.iter().map(|(n, _)| n.as_str())).chain(self.reserved.iter().map(String::as_str))
+        };
         let free = |c: &String| {
-            !self.copies.iter().any(|(copy, _)| copy == c)
-                && self.put_index(c).is_none()
-                && (c == m || raw_member(self.base, c).is_none())
+            if others().any(|o| o == c) {
+                return false;
+            }
+            if c == m { self.names.count(c) == 1 } else { self.names.new_ok(c, others()) }
         };
         [
             renamed(m, self.name),
@@ -903,6 +915,10 @@ fn patch_doc(b: &mut Build<'_>, doc: &mut Document, p: &Patch, what: &str, depth
         let Some((copy, work)) = b.copy_name(&m).and_then(|c| member_work(&c).map(|w| (c, w))) else {
             return Err(PackError::MadeTwice { name: renamed(&m, b.name).unwrap_or_default() });
         };
+        // (its name kept from here: a file it names, copied while it is changed, never takes it too)
+        if !b.copies.iter().any(|(c, _)| *c == copy) {
+            b.copies.push((copy.clone(), m.clone()));
+        }
         // (this same file changed already, through another path)
         let prior = b.put_index(&copy);
         let sub = match prior {
@@ -935,10 +951,7 @@ fn patch_doc(b: &mut Build<'_>, doc: &mut Document, p: &Patch, what: &str, depth
         match prior {
             // (the earlier copy replaced)
             Some(i) => b.puts[i].1 = sub.write().map_err(|_| PackError::FileTooLarge { name: copy.clone() })?,
-            None => {
-                b.put_doc(&copy, &sub)?;
-                b.copies.push((copy.clone(), m.clone()));
-            }
+            None => b.put_doc(&copy, &sub)?,
         }
         // doc's references (each op's path up to the reference) name the copy
         for (op, d) in p.ops[k..].iter().zip(&mut done[k..]) {
@@ -1034,14 +1047,14 @@ pub fn tree_bones(pack: &[u8]) -> Vec<String> {
 
 // ---- the files a component copied from another actor's pack needs
 
-/// The member `m` of the donor's pack copied into the new one with its parents and the files it names, each one the
-/// new pack lacks.
-fn copy_needs(b: &mut Build<'_>, donor: &[u8], m: &str, depth: usize) -> Result<(), PackError> {
-    if b.put_index(m).is_some() || raw_member(b.base, m).is_some() {
+/// The members an add copies from the donor's pack: `m` with its parents and the files it names, each one `base` lacks,
+/// in `out` (once each).
+fn needs_of(base: &[u8], donor: &[u8], m: &str, depth: usize, out: &mut Vec<String>) -> Result<(), PackError> {
+    if out.iter().any(|o| o == m) || raw_member(base, m).is_some() {
         return Ok(());
     }
     let d = raw_member(donor, m).ok_or_else(|| PackError::NotInDonor { member: m.to_owned() })?;
-    b.put_file(m, d.to_vec())?;
+    out.push(m.to_owned());
     if depth >= 8 || d.len() < 2 || !(d.starts_with(b"YB") || d.starts_with(b"BY")) {
         return Ok(());
     }
@@ -1060,7 +1073,21 @@ fn copy_needs(b: &mut Build<'_>, donor: &[u8], m: &str, depth: usize) -> Result<
         } else if let Some(sub) = is_work_gyml(Some(n)).as_deref().and_then(work_member)
             && raw_member(donor, &sub).is_some()
         {
-            copy_needs(b, donor, &sub, depth + 1)?;
+            needs_of(base, donor, &sub, depth + 1, out)?;
+        }
+    }
+    Ok(())
+}
+
+/// The members [`needs_of`] finds copied into the new pack, each one no earlier add put.
+fn copy_needs(b: &mut Build<'_>, donor: &[u8], m: &str) -> Result<(), PackError> {
+    let mut needs = Vec::new();
+    needs_of(b.base, donor, m, 0, &mut needs)?;
+    for n in needs {
+        if b.put_index(&n).is_none()
+            && let Some(d) = raw_member(donor, &n)
+        {
+            b.put_file(&n, d.to_vec())?;
         }
     }
     Ok(())
@@ -1084,7 +1111,35 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
         version: src.version,
         root: Some(if in_place { src.root.unwrap_or(Node::Null) } else { Node::Dict(Dict::new()) }),
     };
-    let mut b = Build { base, name: &s.name, puts: Vec::new(), copies: Vec::new() };
+    let names = sarc::Names::of(base).ok_or(PackError::PackUnreadable)?;
+    // the names the lines put, kept from the copies a change makes; each add's donor pack, read once
+    let mut reserved = vec![new_param.clone()];
+    let mut donors: Vec<Option<Vec<u8>>> = Vec::with_capacity(s.lines.len());
+    for l in &s.lines {
+        let mut donor = None;
+        match l.kind {
+            LineKind::Component => {
+                if let Some((m, _)) = resolve_ref(base, &s.from, &l.reference)
+                    && let Some(n) = renamed(&m, &s.name)
+                {
+                    reserved.push(n);
+                }
+            }
+            LineKind::AddFrom => {
+                donor = read(&format!("pack:{}", l.arg));
+                if let Some(d) = &donor
+                    && let Some((m, _)) = resolve_ref(d, &l.arg, &l.reference).filter(|(m, _)| !m.is_empty())
+                {
+                    // (a donor lacking it is the add's error, below)
+                    let _ = needs_of(base, d, &m, 0, &mut reserved);
+                }
+            }
+            LineKind::Tree => reserved.push(l.arg2.clone()),
+            LineKind::AddFile | LineKind::Remove => {}
+        }
+        donors.push(donor);
+    }
+    let mut b = Build { base, names, name: &s.name, puts: Vec::new(), copies: Vec::new(), reserved };
     // the Components dictionary, taken out of the document while the lines change it and put back after
     let mut had_components = false;
     let mut comps = Dict::new();
@@ -1102,7 +1157,7 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
         }
         _ => return Err(PackError::ActorParamNotDict { actor: s.from.clone() }),
     }
-    for l in s.lines.iter().filter(|l| l.kind != LineKind::Tree) {
+    for (l, donor) in s.lines.iter().zip(&donors).filter(|(l, _)| l.kind != LineKind::Tree) {
         let no_component = || PackError::NoComponent { actor: s.from.clone(), reference: l.reference.clone() };
         let (reference, value) = match l.kind {
             LineKind::Remove => {
@@ -1125,13 +1180,14 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
                 (l.reference.clone(), format!("?{}", l.arg))
             }
             LineKind::AddFrom => {
-                let donor = read(&format!("pack:{}", l.arg))
+                let donor = donor
+                    .as_deref()
                     .ok_or_else(|| PackError::NoDonorPack { donor: l.arg.clone(), reference: l.reference.clone() })?;
                 let (from_member, used) =
-                    resolve_ref(&donor, &l.arg, &l.reference).filter(|(m, _)| !m.is_empty()).ok_or_else(|| {
+                    resolve_ref(donor, &l.arg, &l.reference).filter(|(m, _)| !m.is_empty()).ok_or_else(|| {
                         PackError::NoDonorComponent { donor: l.arg.clone(), reference: l.reference.clone() }
                     })?;
-                copy_needs(&mut b, &donor, &from_member, 0)?;
+                copy_needs(&mut b, donor, &from_member)?;
                 (used, format!("?{from_member}"))
             }
             // the copied file, changed, under the new name

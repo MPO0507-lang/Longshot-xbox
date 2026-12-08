@@ -328,6 +328,56 @@ fn name_ok(s: &str) -> bool {
     s.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
+/// An archive's names and hashes, read once: what a new member's name must not meet for [`put`] to add it.
+pub struct Names<'a> {
+    key: u32,
+    /// Each name and how many members have it, by name.
+    names: Vec<(&'a [u8], usize)>,
+    /// Every member's hash as the archive has it, sorted (a member without a name too).
+    hashes: Vec<u32>,
+}
+
+impl<'a> Names<'a> {
+    /// `None` when it is not a SARC archive or a member lies outside it.
+    #[must_use]
+    pub fn of(p: &'a [u8]) -> Option<Names<'a>> {
+        let l = layout(p)?;
+        let mut all = Vec::with_capacity(l.count);
+        let mut hashes = Vec::with_capacity(l.count);
+        for i in 0..l.count {
+            let r = raw(p, &l, i)?;
+            hashes.push(r.hash);
+            all.extend(r.name);
+        }
+        all.sort_unstable();
+        hashes.sort_unstable();
+        let mut names: Vec<(&[u8], usize)> = Vec::with_capacity(all.len());
+        for n in all {
+            match names.last_mut() {
+                Some((last, k)) if *last == n => *k += 1,
+                _ => names.push((n, 1)),
+            }
+        }
+        Some(Names { key: l.key, names, hashes })
+    }
+
+    /// How many members of `name` the archive holds ([`put`] replaces a member only when it is one).
+    #[must_use]
+    pub fn count(&self, name: &str) -> usize {
+        self.names.binary_search_by(|(n, _)| (*n).cmp(name.as_bytes())).map_or(0, |i| self.names[i].1)
+    }
+
+    /// Whether [`put`] would add `name` as a new member, with `others` (the names put with it) added too: a name of
+    /// [`put`]'s rules that the archive lacks, whose hash by the archive's key no member of it and none of `others` has.
+    pub fn new_ok<'o>(&self, name: &str, others: impl IntoIterator<Item = &'o str>) -> bool {
+        if !name_ok(name) || self.count(name) > 0 {
+            return false;
+        }
+        let h = name_hash(name.as_bytes(), self.key);
+        self.hashes.binary_search(&h).is_err() && others.into_iter().all(|o| name_hash(o.as_bytes(), self.key) != h)
+    }
+}
+
 /// The extension of a name: what follows the last '.' of its last part, the dot included ("" none).
 ///
 /// (The C's comment said its first '.', but its code took the last; the code is kept, as it decided the archives
