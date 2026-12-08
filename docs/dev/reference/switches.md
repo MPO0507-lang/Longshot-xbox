@@ -494,6 +494,7 @@ the vibration's stream (`hos_pad_speaker_fill`); otherwise the speaker opens its
 | `RX_VK_SKIP_PROG=<prefix>,...` | Leave out draws of these programs (`-`: none) |
 | `RX_VK_SKIP_CODE=<prefix>,...` | Leave out draws of programs with a stage whose native code key (the log's "its code:") starts with a prefix. For a task + mesh program, its models go with it: to get past a hang in a culling task shader, `RX_VK_MESH_NOCULL` ([below](#mesh-shaders)) keeps them |
 | `RX_VK_NAN_GUARD=0` | No NaN guard on float colour outputs |
+| `RX_VK_INDEX_UINT8=0` | 8-bit index buffers are not asked of the driver, as on a card that lacks them (RADV before GCN 3: HD 7000, R9 2xx/3xx, R7 2xx/3xx). The draws' 8-bit indices are then widened to 16 bits on the CPU (`u8_indices_widened` in `gpu/vk/vk_draw.cpp`; the log says `vk: 8-bit indices are widened`), as they are on those cards by default, so any GPU can test that path. |
 
 ### Shaders and pipelines
 
