@@ -11487,10 +11487,11 @@ uint8_t* u8_scratch_for(uint64_t n) {
     return s.data();
 }
 
-/// (longshot) An indirect draw's records copied into the stream for its widening (U8Widened's args, records, gpu_count): the
-/// indices they reach (first index + count of each that draws), or 0: none, past 16M, records outside the game's pools or
-/// written by the GPU before the draw (u8_gpu_written), or no room
-uint64_t u8_records(const DrawArgs& d, bool count_buffer_bound, U8Widened& w) {
+/// (longshot) An indirect draw's records read for its widening, into the thread's scratch (its first bytes of them: the
+/// stream gets them only once the draw's indices are read too, u8_indices_widened), with U8Widened's records and gpu_count:
+/// the indices they reach (first index + count of each that draws), or 0: none, past 16M, records outside the game's pools
+/// or written by the GPU before the draw (u8_gpu_written)
+uint64_t u8_records(const DrawArgs& d, bool count_buffer_bound, U8Widened& w, uint64_t& bytes_read) {
     if (d.max < 0 || d.stride < 0) return 0;
     const uint64_t stride = (uint64_t)std::max(d.stride, 20);
     uint32_t records = (uint32_t)std::max(d.max, 1);
@@ -11517,11 +11518,8 @@ uint64_t u8_records(const DrawArgs& d, bool count_buffer_bound, U8Widened& w) {
             if (end > kU8MaxIndices) return 0;
         }
     }
-    const uint64_t at = stream_alloc(bytes, 16);
-    if (at == UINT64_MAX) return 0;
-    std::memcpy(cur->mapped + at, copy, bytes);   // (the very bytes scanned: the copy the GPU runs)
-    w.args.buffer = cur->stream, w.args.offset = at, w.args.size = bytes;
     w.records = records;
+    bytes_read = bytes;
     return end;
 }
 
@@ -11530,7 +11528,7 @@ uint64_t u8_records(const DrawArgs& d, bool count_buffer_bound, U8Widened& w) {
 /// title and the game were black with sound. Read as submitted, as the quads' indices are, into the thread's scratch
 /// (u8_scratch) and widened into the stream a piece at a time; with primitive restart on, 0xFF stays a restart (0xFFFF).
 /// Indices or records outside the game's pools, or that the GPU writes before the draw, are not read: the draw is left out,
-/// as before (u8_in_pools, u8_gpu_written). An indirect draw's records: u8_records
+/// as before (u8_in_pools, u8_gpu_written), with nothing put in the stream. An indirect draw's records: u8_records
 U8Widened u8_indices_widened(const DrawArgs& d, bool restart, bool count_buffer_bound = true) {
     struct Trim {   // (a scratch past 1 MB let go once the draw is widened: a 16M-index draw's is not kept for good)
         ~Trim() { if (u8_scratch().size() > (1u << 20)) std::vector<uint8_t>().swap(u8_scratch()); }
@@ -11538,9 +11536,9 @@ U8Widened u8_indices_widened(const DrawArgs& d, bool restart, bool count_buffer_
     static std::atomic<bool> told{false};
     if (!told.exchange(true)) logf("vk: 8-bit indices are widened to 16 bits on the CPU (this card has no 8-bit index buffers)");
     U8Widened w;
-    uint64_t n = 0;
+    uint64_t n = 0, record_bytes = 0;   // (an indirect draw's records, at the scratch's start: u8_records)
     if (d.indirect) {
-        n = u8_records(d, count_buffer_bound, w);
+        n = u8_records(d, count_buffer_bound, w, record_bytes);
     } else if (d.count >= 0) {
         n = (uint64_t)std::max(d.count, 1);
         if (n > kU8MaxIndices) n = 0;
@@ -11550,8 +11548,15 @@ U8Widened u8_indices_widened(const DrawArgs& d, bool restart, bool count_buffer_
         u8_gpu_written_left_out("indices");
         return {};
     }
-    uint8_t* const src = u8_scratch_for(n);
-    if (!memory_read_as_submitted(d.ibuf, src, n)) return {};
+    uint8_t* const scratch = u8_scratch_for(record_bytes + n);   // (grown keeping the records read)
+    const uint8_t* const src = scratch + record_bytes;
+    if (!memory_read_as_submitted(d.ibuf, scratch + record_bytes, n)) return {};
+    if (record_bytes) {   // (the very records scanned, the copy the GPU runs: in the stream only now the draw is widened)
+        const uint64_t ra = stream_alloc(record_bytes, 16);
+        if (ra == UINT64_MAX) return {};
+        std::memcpy(cur->mapped + ra, scratch, record_bytes);
+        w.args.buffer = cur->stream, w.args.offset = ra, w.args.size = record_bytes;
+    }
     const uint64_t at = stream_alloc(n * 2, 16);
     if (at == UINT64_MAX) return {};
     uint8_t* const slice = cur->mapped + at;
