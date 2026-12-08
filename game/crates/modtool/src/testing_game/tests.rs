@@ -1513,6 +1513,98 @@ update.on(() => log.info(JSON.stringify(stats.mods().map((m) => [m.id, m.frameMs
     passes(&s, "insp");
 }
 
+/// `items.grant`'s `show`: once each item is given the game's pickup window shows it, one at a time, each asked once
+/// the window shows nothing (the fake window, as the game's, drops a request it takes while it shows an item); a
+/// grant without it shows none; a rupee shows one though its pouch count never moves (it goes to the wallet); none is
+/// asked until the game has been in play a moment (out of an event); a map's load lets go of the windows waiting, and
+/// the window left in it while it showed (its fields stay as they were) is asked anyway once seen stuck; a mod stopped
+/// takes its windows still waiting with it.
+#[test]
+fn a_grant_with_show_puts_up_the_pickup_window_one_at_a_time() {
+    let s = Scratch::new("grant-show");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/g", "name": "G", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["items.grant"], "multiplayer": "all",
+  "settings": [{ "id": "items", "type": "text", "label": "Items" }] }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"import { grant } from "longshot/items";
+import settings, { changed } from "longshot/settings";
+changed.on(() => {
+  for (const item of settings.get("items").split(" "))
+    void grant(item.replace("!", ""), { count: 2, show: !item.endsWith("!") }).catch(() => {});
+});"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "each shown in turn": async (game, assert) => {
+    game.enterMap("test-field");
+    game.saveGame(0);
+    await game.frames(1);
+    game.setSetting("items", "Item_Bomb Item_Arrow Item_Seed! Obj_Rupee_Red");
+    await game.frames(600);
+    assert.deepEqual(game.pickUpWindows.map((w) => w.item), ["Item_Bomb", "Item_Arrow", "Obj_Rupee_Red"], "the third had no show");
+    const [a, b] = game.pickUpWindows.map((w) => w.frame);
+    // (the second waits for the first's timers to run out: 14 frames, then its own 20 frames' wait)
+    assert.ok(b - a >= 14 + 20, `${a} then ${b}`);
+    assert.deepEqual(game.grants.map((g) => g.state), ["given", "given", "given", "given"]);
+  },
+  "a window waits until the game has been in play a moment": async (game, assert) => {
+    game.enterMap("test-field");
+    game.saveGame(0);
+    await game.frames(100);
+    game.setState({ mode: "movie" });
+    game.setSetting("items", "Item_Bomb");
+    await game.frames(100);
+    assert.deepEqual(game.pickUpWindows, [], "none in an event");
+    game.setState({ mode: "play" });
+    await game.frames(40);
+    assert.deepEqual(game.pickUpWindows, [], "none in the first frames of play");
+    await game.frames(100);
+    assert.deepEqual(game.pickUpWindows.map((w) => w.item), ["Item_Bomb"]);
+    assert.deepEqual(game.grants.map((g) => g.state), ["given"], "given at once, shown later");
+  },
+  "a map left mid-window: the windows waiting go, and the next map's still show": async (game, assert) => {
+    game.enterMap("test-field");
+    game.saveGame(0);
+    await game.frames(1);
+    game.setSetting("items", "Item_Bomb Item_Arrow");
+    for (let i = 0; i < 200 && game.pickUpWindows.length === 0; i++) await game.frames(1);
+    assert.deepEqual(game.pickUpWindows.map((w) => w.item), ["Item_Bomb"], "the first shows");
+    // (left while it shows: the fake window, as the game's, stops with its timers part way)
+    game.setState({ mode: "loading" });
+    await game.frames(10);
+    game.enterMap("test-forest");
+    game.setSetting("items", "Item_Seed");
+    await game.frames(300);
+    assert.deepEqual(game.pickUpWindows.map((w) => w.item), ["Item_Bomb", "Item_Seed"], "the arrow went with its map");
+    assert.deepEqual(game.grants.map((g) => g.state), ["given", "given", "given"], "each given");
+  },
+  "a mod switched off takes its waiting windows": async (game, assert) => {
+    game.enterMap("test-field");
+    game.saveGame(0);
+    await game.frames(1);
+    game.setSetting("items", "Item_Bomb Item_Arrow");
+    for (let i = 0; i < 200 && game.pickUpWindows.length === 0; i++) await game.frames(1);
+    assert.deepEqual(game.pickUpWindows.map((w) => w.item), ["Item_Bomb"]);
+    game.stop();
+    await game.frames(300);
+    assert.deepEqual(game.pickUpWindows.map((w) => w.item), ["Item_Bomb"], "the second went with its mod");
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    for t in &r.tests {
+        assert!(!t.status.failed(), "{}: {}", t.name, t.message);
+    }
+    assert_eq!(r.tests.len(), 4, "{r:#?}");
+}
+
 /// `items.grant`'s queue per save slot: a grant made while slot 0 is played waits while slot 1 is, and is given once
 /// slot 0 is loaded again; one made on a new game not saved yet takes the slot of the first save.
 #[test]

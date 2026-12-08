@@ -63,13 +63,14 @@ import { grant } from "longshot/items";
 // needs "items.grant" in mod.toml's permissions, and "multiplayer": "all" or "host"
 const result = await grant("Item_Bomb", { count: 5, key: "ap-item-42" });   // "given" once it arrived, or "known"
 void grant("Item_Melody_SariaSong");                                        // one, with no key: no need to wait
+void grant("Obj_Rupee_Red", { show: true });                                // the game's pickup window shows it
 ```
 
 `grant(item, options)` answers with a **Promise** that settles when the grant is done: `"given"` once the item has
 reached Link (at the frame after its `granted`), `"known"` at once when a grant with this key was made before, and
 `"dropped"` when the game takes nothing of that name. A pouch with no room keeps it waiting, the Promise too. It takes
-an options record, `{ count, key }` ([GrantOptions](reference.md#grantoptions-record)):
-both may be left out (one, no key), and so may the record. `count` is 1 to 999; a `key` is 1 to 200 bytes. A name that
+an options record, `{ count, key, show }` ([GrantOptions](reference.md#grantoptions-record)):
+each may be left out (one, no key, no window), and so may the record. `count` is 1 to 999; a `key` is 1 to 200 bytes. A name that
 is not an item's name is `UnknownNameError`; a count or key out of range `ArgumentError`; a full queue (65,536 grants)
 `LimitError`. An item a mod's [content module](content.md) added is named by its id, `"owner/name:Rupee7"`, or
 `":Rupee7"` for the mod's own (its game name, `Obj_M37444242_Rupee7`, works too); `held` takes the same.
@@ -91,6 +92,16 @@ granted.on((e) => {
 });
 ```
 
+- **`show: true` puts up the game's own pickup window** once the item is given: the window over Link with the item's
+  picture and how many he has now, as when he picks one up (a rupee given this way shows the wallet's new count).
+  The game shows one at a time: each waits until the window shows nothing, then appears after the game's own short
+  wait, and never before the game has been in play for a second (out of a load, a cutscene or other event): given
+  while a map is being arrived in, it appears a second after the arrival is over. A song or a dungeon item (flags,
+  which the window has no picture for), a grant that waited for room, or one given again after a restart (the window
+  is not kept in the queue's file) or after a save is loaded shows none, and a window that waited 30 seconds for its turn, or whose mod stopped, is let
+  go. A map's load lets go of the windows not shown yet, as the game's own window for a pickup cut off by a loading
+  zone is not shown after. The item is given whether or not its window shows. In the fake game, `game.pickUpWindows` lists the windows
+  shown (`{ item, frame }`).
 - `pending()` says how many of your grants wait.
 - `remove(item, { count })` takes items from Link at the call (count 1 to 999, one when left out; a song by unlearning
   it), in play only: elsewhere it takes nothing and returns `false`. Nothing is queued, a load does not give it back,

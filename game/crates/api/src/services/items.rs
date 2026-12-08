@@ -74,6 +74,28 @@ pub const UNREPORTED_FRAMES: i64 = 600;
 pub const EVERY_SLOT: i32 = -1;
 /// Grants a save dropped kept by tag, for an add reported after the save.
 const RECENT: usize = 64;
+/// Pickup windows waiting to be shown, at most (the game shows one at a time); more are not shown.
+pub const SHOWS_MAX: usize = 16;
+/// Frames a pickup window waits for its turn before it is let go (it would show long after the item came).
+pub const SHOW_WAIT_FRAMES: i64 = 1800;
+/// Frames the game must have been in play, out of a load and an event, before a pickup window is asked: a map's
+/// arrival reads as play for a few frames between its load and its arrival event, and a request taken then stopped the
+/// window until the next save load (seen in the game, 2026-12-08).
+pub const SHOW_SETTLE_FRAMES: i64 = 60;
+/// Frames of settled play the pickup window may look busy with none of its fields changing before it is taken as
+/// stuck and asked anyway: a window left in a map change keeps its fields as they were (a request waiting, or its
+/// timers part way) and does not run until a request comes; one that runs changes them every frame.
+pub const SHOW_STUCK_FRAMES: i64 = 30;
+
+/// A pickup window to show, for a grant given with `show` (not kept in the file: a grant given again after a restart,
+/// or after a save is loaded, shows none).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Show {
+    owner: String,
+    item: String,
+    /// The frame its grant was given.
+    at: i64,
+}
 
 /// A grant's state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +141,8 @@ pub struct Grant {
     from_tests: bool,
     /// Given, and the game's add of it reported (its `items.granted` fired).
     reported: bool,
+    /// The game's pickup window shows it once given (`GrantOptions.show`; not kept in the file).
+    show: bool,
     promise: Option<Promise>,
 }
 
@@ -137,6 +161,7 @@ impl Grant {
             told_full: false,
             from_tests: false,
             reported: false,
+            show: false,
             promise: None,
         }
     }
@@ -262,6 +287,16 @@ pub(crate) struct ItemsService {
     last_serial: u32,
     /// After a reload storage had not yet seen: its serial then and the frame giving waits until.
     hold: Option<(u32, i64)>,
+    /// Pickup windows to show, oldest first.
+    shows: Vec<Show>,
+    /// Said that the pickup windows waiting were the most kept.
+    told_shows_full: bool,
+    /// Frames in a row the game has been in play, out of a load and an event ([`SHOW_SETTLE_FRAMES`]).
+    settled: i64,
+    /// The pickup window as last read while windows waited, and for how many frames in a row it read so
+    /// ([`SHOW_STUCK_FRAMES`]).
+    window_seen: Option<game_core::items::Window>,
+    window_same: i64,
     pub(crate) path: Option<PathBuf>,
 }
 
@@ -496,6 +531,24 @@ impl ItemsService {
         }
     }
 
+    /// A save was loaded (`certain`: seen loaded, not guessed from its flags): the grants given since the last save
+    /// wait to be given again, all of them, or when not certain only those given [`GIVEN_GRACE_FRAMES`] ago or more.
+    /// Returns how many went back and how many stayed given.
+    fn given_back(&mut self, certain: bool) -> (usize, usize) {
+        let (mut back, mut kept) = (0, 0);
+        for g in self.grants.iter_mut().filter(|g| g.state == GrantState::Given) {
+            if !certain && self.frames - g.given_at < GIVEN_GRACE_FRAMES {
+                kept += 1;
+            } else {
+                g.state = GrantState::Queued;
+                // (given again for the load, not asked again by the mod: its window was for the moment it asked)
+                g.show = false;
+                back += 1;
+            }
+        }
+        (back, kept)
+    }
+
     /// Whether giving may go on this frame: not while a save loaded (`reloaded`) is one storage has not yet seen
     /// (its save `serial` the same as at the last step), up to [`RELOAD_WAIT_FRAMES`].
     fn may_give(&mut self, serial: u32, reloaded: bool) -> bool {
@@ -591,6 +644,13 @@ impl Services {
                 let now = self.storage.get_mut().slot(main);
                 self.give_one(main, &grant_ids, now);
             }
+            // (a save loaded: the windows waiting were for the play before it)
+            if reloaded {
+                self.items.get_mut().shows.clear();
+            }
+            if f.show {
+                self.show_one(main, &grant_ids);
+            }
         }
         let it = self.items.get_mut();
         if it.dirty {
@@ -653,15 +713,7 @@ impl Services {
             it.unreported.retain(|(t, _, _, _)| !late.contains(t));
         }
         for certain in seen.reloaded {
-            let (mut back, mut kept) = (0, 0);
-            for g in it.grants.iter_mut().filter(|g| g.state == GrantState::Given) {
-                if !certain && it.frames - g.given_at < GIVEN_GRACE_FRAMES {
-                    kept += 1;
-                } else {
-                    g.state = GrantState::Queued;
-                    back += 1;
-                }
-            }
+            let (back, kept) = it.given_back(certain);
             if kept > 0 {
                 host_sys::log::info(
                     "items: the flags changed as a load changes them, with no save loaded, just after a grant was given: the grants given since stay given",
@@ -698,6 +750,51 @@ impl Services {
         }
     }
 
+    /// Shows the oldest pickup window waiting, when the window is free (or stuck: [`SHOW_STUCK_FRAMES`]) and the game
+    /// has been in play for [`SHOW_SETTLE_FRAMES`]. A map's load lets go of the windows waiting. A window whose mod no longer grants (stopped, or its permission taken back) goes, as one
+    /// that waited [`SHOW_WAIT_FRAMES`]; the others wait their turn.
+    fn show_one(&mut self, main: &MainThread, granting: &[ModId]) {
+        let it = self.items.get_mut();
+        let frames = it.frames;
+        // (a map loads: the windows not shown yet were for the map left, as the game's own window for a pickup cut off
+        // by a loading zone is not shown after)
+        let loading = game_core::state::read()
+            .is_some_and(|s| s.mode == game_core::state::Mode::Loading || s.loading == Some(true));
+        if loading {
+            it.shows.clear();
+        }
+        it.shows.retain(|s| granting.iter().any(|m| m.as_str() == s.owner) && frames - s.at <= SHOW_WAIT_FRAMES);
+        if it.shows.len() < SHOWS_MAX {
+            it.told_shows_full = false;
+        }
+        it.settled = if game_core::items::ready() { it.settled.saturating_add(1) } else { 0 };
+        if it.shows.is_empty() || it.settled < SHOW_SETTLE_FRAMES {
+            it.window_seen = None;
+            return;
+        }
+        let Some(w) = game_core::items::window_now(main) else {
+            it.window_seen = None;
+            return;
+        };
+        if it.window_seen == Some(w) {
+            it.window_same = it.window_same.saturating_add(1);
+        } else {
+            it.window_seen = Some(w);
+            it.window_same = 0;
+        }
+        let stuck = !w.free() && it.window_same >= SHOW_STUCK_FRAMES;
+        if !w.free() && !stuck {
+            return;
+        }
+        match game_core::items::show(main, &it.shows[0].item, stuck) {
+            Ok(true) | Err(_) => {
+                it.shows.remove(0);
+                it.window_seen = None;
+            }
+            Ok(false) => (),
+        }
+    }
+
     fn give_one(&mut self, main: &MainThread, granting: &[ModId], now: Option<i32>) {
         let it = self.items.get_mut();
         let frames = it.frames;
@@ -721,6 +818,8 @@ impl Services {
             Ok(game_core::items::Given::Full) => {
                 g.retry = frames + FULL_RETRY_FRAMES;
                 g.tag = 0;
+                // (given once there is room, maybe long after: its window was for the moment it was asked)
+                g.show = false;
                 if !g.told_full {
                     g.told_full = true;
                     host_sys::log::info(&format!(
@@ -730,7 +829,23 @@ impl Services {
                 }
             }
             Ok(game_core::items::Given::Taken(added)) => {
-                (g.state, g.given_at, g.reported) = (GrantState::Given, frames, false);
+                g.state = GrantState::Given;
+                g.given_at = frames;
+                g.reported = false;
+                // (a window for what the game took: none for a song or a dungeon item, flags the window has no
+                // picture for. Not by `added`: a rupee goes to the wallet, so its pouch count never moves, and a
+                // pouch with no room is `Full`, not here)
+                if g.show && game_core::items::shows(&g.item) {
+                    if it.shows.len() < SHOWS_MAX {
+                        it.shows.push(Show { owner: g.owner.clone(), item: g.item.clone(), at: frames });
+                    } else if !it.told_shows_full {
+                        it.told_shows_full = true;
+                        host_sys::log::info(&format!(
+                            "items: {SHOWS_MAX} pickup windows wait, the most kept: {} {} from {} shows none",
+                            g.count, g.item, g.owner
+                        ));
+                    }
+                }
                 // (what the game added, not what the grant asked: a song known already adds none, so a stop takes
                 // back none of what the player earned)
                 let (owner, item, count) = (ModId::new(g.owner.as_str()), g.item.clone(), added.unsigned_abs());
@@ -877,6 +992,7 @@ impl ItemsApi for Services {
         let mut g = Grant::new(owner, &name, i32::try_from(count).unwrap_or(1), &key, GrantState::Queued);
         g.slot = slot;
         g.from_tests = test;
+        g.show = options.show.unwrap_or(false);
         g.promise = Some(promise);
         it.grants.push(g);
         it.dirty = true;
@@ -1096,7 +1212,7 @@ mod tests {
         let mut h = Host(std::sync::Arc::default());
         let mut cx = CallCx::on_main(&main, &id, &mut h);
         let mut grant = |key: &str| {
-            let opts = GrantOptions { count: None, key: Some(key.into()) };
+            let opts = GrantOptions { count: None, key: Some(key.into()), show: None };
             let p = cx.host.promise();
             ItemsApi::grant(&s, &mut cx, "Item_Bomb", &opts, p)
         };
@@ -1133,7 +1249,7 @@ mod tests {
             let id = ModId::new(caller);
             let mut cx = CallCx::on_main(&main, &id, &mut h);
             let p = cx.host.promise();
-            let opts = GrantOptions { count: None, key: Some(key.into()) };
+            let opts = GrantOptions { count: None, key: Some(key.into()), show: None };
             ItemsApi::grant(&s, &mut cx, "Item_Bomb", &opts, p).unwrap();
         }
         let it = s.items.get_mut();
@@ -1192,7 +1308,7 @@ mod tests {
             let id = ModId::new("tests:me/mod");
             let mut cx = CallCx::on_main(&main, &id, &mut h);
             let p = cx.host.promise();
-            let opts = GrantOptions { count: None, key: Some("k".into()) };
+            let opts = GrantOptions { count: None, key: Some("k".into()), show: None };
             ItemsApi::grant(&s, &mut cx, "Item_Bomb", &opts, p).unwrap();
         }
         let g = &mut s.items.get_mut().grants[0];
@@ -1227,7 +1343,7 @@ mod tests {
         for n in 0..=RECENT {
             let mut cx = CallCx::on_main(&main, &id, &mut h);
             let p = cx.host.promise();
-            let opts = GrantOptions { count: None, key: Some(format!("k{n}")) };
+            let opts = GrantOptions { count: None, key: Some(format!("k{n}")), show: None };
             ItemsApi::grant(&s, &mut cx, "Item_Bomb", &opts, p).unwrap();
         }
         for (n, g) in s.items.get_mut().grants.iter_mut().enumerate() {
@@ -1254,7 +1370,7 @@ mod tests {
         {
             let mut cx = CallCx::on_main(&main, &id, &mut h);
             let p = cx.host.promise();
-            let opts = GrantOptions { count: None, key: Some("k".into()) };
+            let opts = GrantOptions { count: None, key: Some("k".into()), show: None };
             ItemsApi::grant(&s, &mut cx, "Item_Bomb", &opts, p).unwrap();
         }
         let g = &mut s.items.get_mut().grants[0];
@@ -1303,7 +1419,7 @@ mod tests {
         {
             let mut cx = CallCx::on_main(&main, &id, &mut h);
             let p = cx.host.promise();
-            let opts = GrantOptions { count: None, key: Some("k".into()) };
+            let opts = GrantOptions { count: None, key: Some("k".into()), show: None };
             ItemsApi::grant(&s, &mut cx, "Item_Bomb", &opts, p).unwrap();
         }
         let g = &mut s.items.get_mut().grants[0];
@@ -1327,7 +1443,7 @@ mod tests {
             let id = ModId::new(caller);
             let mut cx = CallCx::on_main(&main, &id, &mut h);
             let p = cx.host.promise();
-            let opts = GrantOptions { count: None, key: Some(key.into()) };
+            let opts = GrantOptions { count: None, key: Some(key.into()), show: None };
             ItemsApi::grant(&s, &mut cx, "Item_Bomb", &opts, p).unwrap();
         }
         let it = s.items.get_mut();
@@ -1348,7 +1464,7 @@ mod tests {
             let id = ModId::new(caller);
             let mut cx = CallCx::on_main(&main, &id, &mut h);
             let p = cx.host.promise();
-            let opts = GrantOptions { count: None, key: Some("k".into()) };
+            let opts = GrantOptions { count: None, key: Some("k".into()), show: None };
             ItemsApi::grant(&s, &mut cx, "Item_Bomb", &opts, p).unwrap();
         }
         let rows: Vec<_> = s.items.get_mut().grants.iter().map(|g| g.from_tests).collect();
@@ -1369,7 +1485,7 @@ mod tests {
             let id = ModId::new(caller);
             let mut cx = CallCx::on_main(&main, &id, &mut h);
             let p = cx.host.promise();
-            let opts = GrantOptions { count: None, key: Some(key.into()) };
+            let opts = GrantOptions { count: None, key: Some(key.into()), show: None };
             ItemsApi::grant(&s, &mut cx, "Item_Bomb", &opts, p).unwrap();
         }
         let it = s.items.get_mut();
@@ -1395,7 +1511,7 @@ mod tests {
             let id = ModId::new(caller);
             let mut cx = CallCx::on_main(&main, &id, &mut h);
             let p = cx.host.promise();
-            let opts = GrantOptions { count: None, key: Some(key.into()) };
+            let opts = GrantOptions { count: None, key: Some(key.into()), show: None };
             ItemsApi::grant(s, &mut cx, "Item_Bomb", &opts, p).unwrap();
         };
         grant(&s, "me/mod", "mod");
@@ -1446,13 +1562,29 @@ mod tests {
     }
 
     #[test]
+    fn a_grant_given_again_for_a_load_shows_no_window_again() {
+        let mut it = ItemsService { frames: 1000, ..ItemsService::default() };
+        for (key, at) in [("old", 10), ("new", 900)] {
+            let mut g = Grant::new("me/mod", "Item_Bomb", 1, key, GrantState::Given);
+            g.given_at = at;
+            g.show = true;
+            it.grants.push(g);
+        }
+        assert_eq!(it.given_back(false), (1, 1), "a guess keeps the grant just given");
+        let rows: Vec<_> = it.grants.iter().map(|g| (g.key.as_str(), g.state, g.show)).collect();
+        assert_eq!(rows, [("old", GrantState::Queued, false), ("new", GrantState::Given, true)]);
+        assert_eq!(it.given_back(true), (1, 0), "a load seen takes it back too");
+        assert!(it.grants.iter().all(|g| g.state == GrantState::Queued && !g.show));
+    }
+
+    #[test]
     fn a_grant_off_the_main_thread_is_refused() {
         let s = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
         let id = ModId::new("me/mod");
         let mut h = Host(std::sync::Arc::default());
         let p = h.promise();
         let mut cx = CallCx::elsewhere(Context::Worker, &id, &mut h);
-        let opts = GrantOptions { count: None, key: Some("k".into()) };
+        let opts = GrantOptions { count: None, key: Some("k".into()), show: None };
         assert!(ItemsApi::grant(&s, &mut cx, "Item_Bomb", &opts, p).is_err());
         assert!(ItemsApi::pending(&s, &mut cx).is_err());
         assert!(s.items.borrow().grants.is_empty());

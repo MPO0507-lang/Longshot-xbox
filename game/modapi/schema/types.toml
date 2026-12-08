@@ -532,6 +532,7 @@ not have is an ArgumentError."""
 fields = [
   { name = "count", type = "int", doc = "How many, 1 to 999; 1 when left out." },
   { name = "key", type = "string", doc = "A key that makes the grant once only (such as a multiworld item's index), 1 to 200 bytes; left out, the grant has none." },
+  { name = "show", type = "bool", doc = "`true`: once the item is given, the game's own pickup window shows it over Link (its picture and how many he has), as when he picks one up; one at a time, each when the window is free. A song or a dungeon item (flags, which the window has no picture for), an item he had no room for (it waits) or a grant the game gave back after a restart shows none. Left out or `false`: none, as before." },
 ]
 
 [[record]]
