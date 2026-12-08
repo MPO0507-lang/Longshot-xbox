@@ -13,6 +13,11 @@ too where the source has them:
 - an indirect draw is widened as far as the records it runs reach (first index + count, records of no instances aside;
   its count buffer, when one is bound, limits them), every record read, in pieces of at most 64 KB: 4097 records, only the
   last one drawing, included;
+- indices or records the GPU writes before the draw, in work guest memory does not have yet (memory_gpu_written: one
+  in the submission being recorded, or in an earlier one not done), are not widened from guest memory: the CPU would
+  read stale ones, and an indirect draw could run records reaching past what was widened. Such a draw is left out, as
+  before, nothing allocated, and said in the log. A count the GPU writes is not read: every record up to the draw's
+  most is widened for. The GPU's own addresses are asked a page at a time, as the guest pages they map to;
 - quads and draws without indices are drawn as before.
 No game or GPU required.
 
@@ -33,7 +38,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves t
 from srccut import between, block  # noqa: E402
 
 # (the widening's helpers, cut where the source has them: main has none of them)
-HELPERS = ["bool restart_in_use(", "bool u8_gpu_written(", "uint64_t u8_indices_read(", "BufferRef u8_indices_widened("]
+HELPERS = ["bool restart_in_use(", "bool u8_gpu_written(", "void u8_gpu_written_left_out(", "uint64_t u8_indices_read(",
+           "BufferRef u8_indices_widened("]
 
 FIXTURE = r'''#include <algorithm>
 #include <atomic>
@@ -78,20 +84,41 @@ struct Targets {};
 namespace stub {
 static struct { bool index_uint8 = false; } dev;
 
-// (guest memory, as submitted: the game's indices, records and counts)
+// (guest memory, as submitted: the game's indices, records and counts. Addresses from 2^40 are the GPU's own, mapped a
+// page at a time: page k of them is guest page kMapped[k], pages apart, as the game's GPU mappings can be)
 static std::vector<uint8_t> guest(18u << 20);
+static constexpr uint64_t kGpuVa = 1ull << 40;
+static constexpr uint64_t kMapped[4] = {0x200000, 0x204000, 0x202000, 0x206000};
+static struct {
+    uint64_t gpu_guest(uint64_t a) const {
+        if (a < kGpuVa) return a;
+        const uint64_t page = (a - kGpuVa) >> 12;
+        return page < 4 ? kMapped[page] + (a & 4095) : 0;
+    }
+} host_, *host = &host_;
 static int reads;
 static uint64_t max_read;
 static bool memory_read_as_submitted(uint64_t gpu, void* dst, uint64_t n) {
     reads++, max_read = std::max(max_read, n);
-    if (gpu > guest.size() || n > guest.size() - gpu) return false;
-    std::memcpy(dst, guest.data() + gpu, n);
+    for (uint64_t at = 0; at < n;) {
+        const uint64_t bytes = gpu < kGpuVa ? n : std::min<uint64_t>(n - at, 4096 - ((gpu + at) & 4095));
+        const uint64_t g = host->gpu_guest(gpu + at);
+        if ((gpu >= kGpuVa && !g) || g > guest.size() || bytes > guest.size() - g) return false;
+        std::memcpy(static_cast<uint8_t*>(dst) + at, guest.data() + g, bytes);
+        at += bytes;
+    }
     return true;
 }
-// (GPU writes that guest memory may not have yet: none here; the checks of them come with their fix)
-static bool memory_gpu_writes_any() { return false; }
-static int memory_gpu_written(uint64_t, uint64_t) { return 0; }
-static struct { uint64_t gpu_guest(uint64_t a) const { return a; } } host_, *host = &host_;
+// (GPU writes that guest memory may not have yet, in guest addresses: 1 one in the submission being recorded, 2 one in an
+// earlier submission the GPU has not done, as vk_memory.cpp's memory_gpu_written says)
+struct GpuWrite { uint64_t lo, hi; int when; };
+static std::vector<GpuWrite> gpu_writes;
+static bool memory_gpu_writes_any() { return !gpu_writes.empty(); }
+static int memory_gpu_written(uint64_t guest, uint64_t size) {
+    for (const GpuWrite& w : gpu_writes)
+        if (guest < w.hi && w.lo < guest + size) return w.when;
+    return 0;
+}
 
 // (the game's memory as bound: one VkBuffer at the address)
 static VkBuffer const kGame = reinterpret_cast<VkBuffer>(0x6a);
@@ -276,6 +303,48 @@ int main() {
     std::memcpy(guest.data() + 0x40000, &n, 4);
     CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && dc.counted && rec.used - ib.offset == 30004 * 2);
     d.indirect = 0, d.count_addr = 0, d.max = 0;
+
+    // (bytes the GPU writes before the draw, in work guest memory does not have yet: the CPU would widen stale ones, and an
+    // indirect draw would run records past what was widened into the stream after it. Such a draw is left out, as before,
+    // nothing allocated, and said; a count the GPU writes is not read: every record up to the draw's most is widened for)
+    for (int i = 0; i < 256; i++) guest[0x100 + i] = (uint8_t)i;
+    d.ibuf = 0x100, d.count = 64, d.prim = NVN_DRAW_PRIMITIVE_TRIANGLES;
+    gpu_writes = {{0x1000, 0x2000, 1}};   // (elsewhere: drawn)
+    CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && ib.buffer == kStream && index_at(63) == 63);
+    int said = logged;
+    for (int when : {1, 2}) {   // (in this submission, or in an earlier one not done)
+        gpu_writes = {{0x13f, 0x140, when}};   // (its last index)
+        CHECK(!run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && stream_allocs == 0);
+    }
+    CHECK(logged > said);
+    gpu_writes = {{0x140, 0x150, 1}};   // (just past its indices: drawn)
+    CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false));
+    d.indirect = 0x400, d.max = 2, d.stride = 20, d.count = 0;
+    record(0x400, 6, 1, 0);
+    record(0x414, 8, 1, 4);
+    gpu_writes = {{0x420, 0x424, 1}};   // (the second record's first index)
+    CHECK(!run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && stream_allocs == 0);
+    gpu_writes = {{0x10a, 0x10b, 2}};   // (an index the records reach)
+    CHECK(!run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && stream_allocs == 0);
+    d.count_addr = 0x600;   // (the count the GPU writes: it may run both records, whatever guest memory's count says)
+    n = 1;
+    std::memcpy(guest.data() + 0x600, &n, 4);
+    gpu_writes = {};
+    CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && dc.counted && rec.used - ib.offset == 6 * 2);
+    gpu_writes = {{0x600, 0x604, 1}};
+    CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && dc.counted && rec.used - ib.offset == 12 * 2);
+    for (uint32_t i = 0; i < 12; i++) CHECK(index_at(i) == i);
+    d.indirect = 0, d.count_addr = 0, d.max = 0;
+    // (the GPU's own addresses: each page asked as the guest page it maps to)
+    for (int i = 0; i < 0x2000; i++) guest[kMapped[i >> 12] + (i & 4095)] = (uint8_t)(i * 7);
+    d.ibuf = kGpuVa + 0xff0, d.count = 0x40;   // (two pages: kMapped[0]'s end, kMapped[1]'s start)
+    gpu_writes = {};
+    CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && index_at(0) == (uint8_t)(0xff0 * 7) && index_at(0x20) == (uint8_t)(0x1010 * 7));
+    gpu_writes = {{kMapped[1] + 0x20, kMapped[1] + 0x21, 1}};   // (on the second page only)
+    CHECK(!run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false));
+    gpu_writes = {{kMapped[2], kMapped[2] + 0x1000, 1}};   // (a page it does not read)
+    CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false));
+    gpu_writes = {};
 
     // (quads and draws without indices: as before)
     d.prim = NVN_DRAW_PRIMITIVE_QUADS, d.ibuf = 0x100, d.count = 8;
