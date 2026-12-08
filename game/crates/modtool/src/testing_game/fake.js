@@ -1100,9 +1100,11 @@
       get paused() { return call("paused"); },
       get hudHidden() { return call("hudHidden"); },
       get actionPrompt() { return call("actionPrompt"); },
+      get skipPromptShown() { return call("skipPromptShown"); },
       allowPause(on = true) { call("allowPause", !!on); return self(); },
       allowHideHud(on = true) { call("allowHideHud", !!on); return self(); },
       allowActionPrompt(on = true) { call("allowActionPrompt", !!on); return self(); },
+      allowSkipPrompt(on = true) { call("allowSkipPrompt", !!on); return self(); },
       get audio() {
         return {
           get plays() { return call("audio").plays; },

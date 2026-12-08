@@ -438,6 +438,10 @@ impl GameApi for Services {
         self.map_hold_take(cx)
     }
 
+    fn skip_prompt(&self, cx: &mut CallCx<'_>) -> ApiResult<Handle> {
+        self.skip_prompt_open(cx)
+    }
+
     fn set_time(&self, cx: &mut CallCx<'_>, hours: f64) -> ApiResult<bool> {
         cx.main()?;
         if !(hours.is_finite() && (0.0..24.0).contains(&hours)) {

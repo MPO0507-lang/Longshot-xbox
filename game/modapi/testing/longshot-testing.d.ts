@@ -825,6 +825,12 @@ declare module "longshot/testing" {
     /** The action ring takes a mod's prompt (showActionPrompt) there (the default) or not (false: a game build without
      *  the ring's sites, where showActionPrompt throws NotAvailableError). */
     allowActionPrompt(on?: boolean): this;
+    /** Whether the game's skip prompt shows over a mod's scene (game.skipPrompt: the top face button shows it while
+     *  one is open, Plus while it shows skips; setPad presses them). */
+    readonly skipPromptShown: boolean;
+    /** The game's skip prompt there (the default) or not (false: a game build without its screen, where
+     *  game.skipPrompt throws NotAvailableError). */
+    allowSkipPrompt(on?: boolean): this;
     /** The game's own pause (its pause menu, or the game over screen) held or let go: game.paused tells it at the next
      *  frame. state().mode is the test's to set (setState). */
     setGamePaused(on?: boolean): this;

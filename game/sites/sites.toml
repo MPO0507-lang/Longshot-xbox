@@ -3974,6 +3974,9 @@ builds.e0f3ccfa = { fn = "f_80bcd3c0" }
 name = "saves.screenOpened"       # (whether a screen is open: (screen), bit 0; SeqExecuteOpenScreen's update waits on it)
 builds.e0f3ccfa = { fn = "f_80a887f0" }
 [[location]]
+name = "skip.screenFind"          # (the skip prompt's screen by its name's hash: (manager, hash), the screens' index found and cast to UIEventSkipScreen, 0 none; the game's event skip controller's)
+builds.e0f3ccfa = { fn = "f_828a87d0" }
+[[location]]
 name = "saves.confirmSetup"       # (the save confirm set up: (screen, &mode, is title); SeqOneShotSetSaveLoadScreen's)
 builds.e0f3ccfa = { fn = "f_83425410" }
 [[location]]

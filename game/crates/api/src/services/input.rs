@@ -290,7 +290,9 @@ impl Services {
             || self.held_by_any_p(Permission::InputRead)
             || self.held_by_any_p(Permission::InputWrite)
             || self.camera.get_mut().wants_stick()
-            || self.title_screen_wants_pad();
+            || self.title_screen_wants_pad()
+            // (an open skip prompt hears the player's buttons as held: game.skipPrompt)
+            || self.skip_prompts_open();
         // (the UI's world roots and placed sounds use the view too)
         let want_camera = [Permission::StateRead, Permission::CameraWrite, Permission::UiHud, Permission::Audio]
             .into_iter()

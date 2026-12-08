@@ -353,6 +353,8 @@ locations! {
     saves_screenClosed = "saves.screenClosed",
     /// Whether a screen is open.
     saves_screenOpened = "saves.screenOpened",
+    /// The game's skip prompt's screen (UIEventSkipScreen) found: (manager, its name's hash).
+    skip_screenFind = "skip.screenFind",
     /// The save confirm set up.
     saves_confirmSetup = "saves.confirmSetup",
     /// A screen button wait entered.

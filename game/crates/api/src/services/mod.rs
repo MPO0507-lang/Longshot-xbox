@@ -45,6 +45,7 @@ pub mod audio;
 pub mod audio_mix;
 pub mod camera;
 pub mod map_hold;
+pub mod skip_prompt;
 pub mod content;
 pub mod curve;
 mod dev;
@@ -165,6 +166,7 @@ pub struct Services {
     dev: RefCell<dev::Dev>,
     camera: RefCell<camera::CameraService>,
     map_holds: RefCell<map_hold::MapHolds>,
+    skip_prompts: RefCell<skip_prompt::SkipPrompts>,
     input: RefCell<input::InputService>,
     items: RefCell<items::ItemsService>,
     rules: RefCell<rules::RulesService>,
@@ -252,6 +254,7 @@ impl Services {
             dev: RefCell::default(),
             camera: RefCell::default(),
             map_holds: RefCell::default(),
+            skip_prompts: RefCell::default(),
             input: RefCell::default(),
             items: RefCell::new(items::ItemsService::with_path(items_file)),
             rules: RefCell::default(),

@@ -233,6 +233,8 @@ pub struct World {
     /// The pause manager's entries and the HUD's layer.
     pause_entries: u64,
     hud_layer: u64,
+    /// The game's skip prompt's screen (`game.skipPrompt`): its phase byte says whether it shows.
+    skip_screen: u64,
     /// The stack Link's update calls the game on.
     link_sp: u64,
     /// The time played, as the play clock counts it.
@@ -430,6 +432,7 @@ impl World {
             texts_opened: Vec::new(),
             texts: Vec::new(),
             hud_layer: 0,
+            skip_screen: 0,
             spawns: Vec::new(),
             play_ns: 0,
             life_table: 0,
@@ -954,6 +957,7 @@ impl World {
         self.link_sp = link_stack + 0x10000 - 0x100;
         self.make_spawn();
         self.make_pause();
+        self.make_skip_prompt();
         self.make_attach();
         self.make_anim();
     }
@@ -1205,6 +1209,52 @@ impl World {
                 host_sys::fake::write_u32(at, u32::from(on));
             }
         }
+    }
+
+    /// The game's skip prompt (`game.skipPrompt`, game_core::skip_prompt): the UI's screen manager, the prompt's
+    /// screen found by its name's hash, its open and close (its table's), and the closed test, as fake functions; the
+    /// screen's phase byte is 2 while it shows, 0 closed.
+    fn make_skip_prompt(&mut self) {
+        use game_core::skip_prompt as sp;
+        let mgr = self.alloc(0x40);
+        let holder = self.alloc(8);
+        host_sys::fake::write_u64(holder, mgr);
+        self.global(Location::saves_screenMgrRef, holder);
+        let screen = self.alloc(0x400);
+        let table = self.alloc(0x40);
+        host_sys::fake::write_u64(screen, table);
+        let phase = screen + sp::PHASE;
+        let open = self.alloc(8);
+        host_sys::fake::add_function(open, move |_| {
+            host_sys::fake::write(phase, &[2]);
+            host_sys::call::CallResult::default()
+        });
+        let close = self.alloc(8);
+        host_sys::fake::add_function(close, move |_| {
+            host_sys::fake::write(phase, &[0]);
+            host_sys::call::CallResult::default()
+        });
+        host_sys::fake::write_u64(table + sp::OPEN_SLOT, open);
+        host_sys::fake::write_u64(table + sp::CLOSE_SLOT, close);
+        let find = self.alloc(8);
+        host_sys::fake::add_function(find, move |a| {
+            let found = a.get(1).is_some_and(|&h| h & 0xffff_ffff == u64::from(sp::SCREEN_HASH));
+            host_sys::call::CallResult { x0: if found { screen } else { 0 }, ..Default::default() }
+        });
+        locations::set(Location::skip_screenFind, find);
+        let closed = self.alloc(8);
+        host_sys::fake::add_function(closed, move |_| {
+            let p = host_sys::fake::read(phase, 1).first().copied().unwrap_or(0);
+            host_sys::call::CallResult { x0: u64::from(p == 0), ..Default::default() }
+        });
+        locations::set(Location::saves_screenClosed, closed);
+        self.skip_screen = screen;
+    }
+
+    /// Whether the game's skip prompt shows (`game.skipPromptShown`).
+    pub fn skip_prompt_shown(&self) -> bool {
+        self.skip_screen != 0
+            && host_sys::fake::read(self.skip_screen + game_core::skip_prompt::PHASE, 1).first() == Some(&2)
     }
 
     /// The game shows or hides its own HUD (`game.setGameHudShown`: a cutscene hides it).

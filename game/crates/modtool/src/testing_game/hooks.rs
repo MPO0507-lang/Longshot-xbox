@@ -813,6 +813,7 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         }
         "paused" => Ok(json!(game_core::pause::held())),
         "hudHidden" => Ok(json!(!g.world.hud_shown())),
+        "skipPromptShown" => Ok(json!(g.world.skip_prompt_shown())),
         "actionPrompt" => Ok(game_core::action_prompt::shown()
             .map_or(J::Null, |(button, command)| json!({ "button": button, "command": command }))),
         // (the Insert menu: the renderer's declarations and the Mods tab a test gives, testing_game::menu)
@@ -918,6 +919,12 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         "allowHideHud" => {
             if a.as_bool() == Some(false) {
                 World::lack(game_core::locations::Location::pause_layerSetVisible);
+            }
+            Ok(J::Null)
+        }
+        "allowSkipPrompt" => {
+            if a.as_bool() == Some(false) {
+                World::lack(game_core::locations::Location::skip_screenFind);
             }
             Ok(J::Null)
         }

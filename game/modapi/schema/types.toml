@@ -2850,6 +2850,36 @@ doc = "What `titleScreen.focusChanged` carries."
 fields = [{ name = "focused", type = "bool", doc = "It has the focus now." }]
 
 [[handle]]
+name = "SkipPrompt"
+since = "0.1"
+release = "close"
+doc = "The game's skip prompt over the mod's cutscene (`game.skipPrompt`): the player shows it and skips with the game's own buttons."
+
+[[handle.function]]
+name = "close"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = "Closes the prompt (the scene is over): it goes if it shows, and `skipped` no longer fires. A second close, or one after a skip, does nothing."
+
+[[handle.event]]
+name = "skipped"
+since = "0.1"
+permission = "none"
+phase = "acquire"
+order = 36
+payload = "SkipPromptEvent"
+doc = "The player skipped the scene: Plus pressed while the prompt showed. It fires once; the prompt is gone and closed after it."
+
+[[record]]
+name = "SkipPromptEvent"
+since = "0.1"
+doc = "What a skip prompt's `skipped` carries."
+fields = [
+  { name = "frame", type = "int", doc = "The game frame it happened in (`Frame.frame`)." },
+]
+
+[[handle]]
 name = "MapHold"
 since = "0.1"
 release = "release"

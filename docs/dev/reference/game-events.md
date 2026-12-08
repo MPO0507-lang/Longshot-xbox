@@ -12,6 +12,7 @@ is [Game events](../../modding/game-events.md) in the modding docs.
 | Link's numbers: position, velocity, life, rupees, wallet | `game/crates/game-core/src/player.rs`, `game/crates/game-core/src/layout/player.rs` |
 | The texts a message box shows | `game/crates/game-core/src/texts.rs`, `game/crates/game-core/src/layout/texts.rs` |
 | The pause manager behind `paused` | [Camera: the game's pause manager](camera.md#the-games-pause-manager) |
+| The game's skip prompt over a mod's scene (`game.skipPrompt`) | `game/crates/game-core/src/skip_prompt.rs`, `game/crates/api/src/services/skip_prompt.rs` |
 | Which features a build has | `game/crates/api/src/services/features.rs` |
 | The checks | `cargo test -p api`, `cargo test -p game-core` |
 
@@ -25,6 +26,18 @@ game is read.
   `Sequence_CurrentBanc` (both read by `game_core::state`). The map left is the last one read while nothing loaded and the
   game was not on the title screen. A load that starts and ends between two polls, or a map changed with no load
   seen, is told as both events.
+- **A skip prompt** (`game.skipPrompt`) is the game's own over a mod's cutscene. Over the game's events the prompt
+  is its event skip controller's (a table at `0x84b41598`, its per-frame update `f_80592700`): the top face button
+  (sead bit 3) shows `UIEventSkipScreen` (the layout `EventSkip_00`: "Skip" and Plus's icon at the bottom right) for
+  180 of the game's frames, and Plus (bit 10) while it shows skips (the event fades out and takes its short edge; one
+  tap does it, played 2026-12-08). That controller updates only while one of the game's events plays (a trace of
+  plain play never enters it), so a mod's scene has none: `game_core::skip_prompt` does what it does with the same
+  screen, found with the controller's own find (`skip.screenFind`, `f_828a87d0`: the screens' index by the name's
+  hash, cast to UIEventSkipScreen) through the UI's screen manager (`saves.screenMgrRef`), its guide kind set as the
+  controller's `f_833fbed0` sets it (`+0x2b8`, 9 for a press), opened and closed with the screen's own `+0x28 (1)` and
+  `+0x30 (-1)`. The services step it each frame in the acquire phase while a prompt is open, with the player's
+  buttons read before any mod's filter (a scene keeps the controller from the game); an open prompt turns the pad
+  watch on. The fake game has the screen (`skipPromptShown`, `allowSkipPrompt(false)` for a build without it).
 - **A map's hold** (`game.holdMap`) keeps the loading screen up after a load. The game's after-load graph
   (`Sequence/AfterChangeBanc.module.ainb`) sets `Sequence_IsLoadingBanc` false (`mapLoaded`), runs
   `SceneBeginning.module`, then every way through it reaches the one node that releases the `SceneBeginning` pause, and

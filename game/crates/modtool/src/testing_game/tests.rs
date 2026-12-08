@@ -441,6 +441,99 @@ fn a_press_reaches_the_game_through_the_runner_s_pad_filter() {
     assert_eq!(t.status, Status::Passed, "{t:?}");
 }
 
+/// `game.skipPrompt` in the fake game: the prompt's screen shown by the top face button while one is open, Plus while
+/// it shows skips (its `skipped` fired once, the prompt gone and closed), the buttons heard though the mod keeps the
+/// controller from the game; a held Plus from before is no skip; a closed prompt takes the screen away; a game without
+/// the screen has no feature.
+#[test]
+fn a_skip_prompt_is_shown_and_skipped_with_the_game_s_own_buttons() {
+    let s = Scratch::new("skip-prompt");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/skip", "name": "Skip", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read", "camera.write", "input.write"] }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"
+import { has } from "longshot";
+import * as game from "longshot/game";
+import { pad } from "longshot/input";
+import log from "longshot/log";
+let prompt = null;
+let opened = 0;
+log.info(`has: ${has("game.skipPrompt")}`);
+game.update.on(() => {
+  if (prompt || opened > 1 || !has("game.skipPrompt") || game.state().mode !== "play") return;
+  opened++;
+  // (the scene keeps the controller from the game; B, read from its draft, ends it: the prompt closed)
+  const hold = pad.intercept((d) => {
+    if (d.buttons.b && prompt) { prompt.close(); prompt = null; hold.off(); log.info("closed"); }
+    d.cancel();
+  });
+  prompt = game.skipPrompt();
+  prompt.skipped.on(() => { log.info("skipped"); hold.off(); prompt = null; });
+});
+"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "shown and skipped": async (game, assert) => {
+    game.enterMap("test-field");
+    await game.frames(3);
+    assert.equal(game.skipPromptShown, false, "not until the player asks");
+    game.input.setPad({ buttons: { plus: true } });
+    await game.frames(2);
+    game.input.setPad({ buttons: { x: true, plus: false } });
+    await game.frames(2);
+    assert.equal(game.skipPromptShown, true, "the top face button shows it");
+    assert.equal(game.input.gameReads.buttons.x, false, "the mod keeps the controller");
+    game.input.setPad({ buttons: { x: false, plus: true } });
+    await game.frames(2);
+    assert.equal(game.skipPromptShown, false, "gone");
+    const said = game.logs.map((l) => l.text);
+    assert.ok(said.includes("has: true") && said.filter((t) => t === "skipped").length === 1, said.join(" | "));
+    game.input.setPad({ buttons: { plus: false } });
+  },
+  "it goes by itself, and with the prompt closed": async (game, assert) => {
+    game.enterMap("test-field");
+    await game.frames(3);
+    game.input.setPad({ buttons: { x: true } });
+    await game.frames(2);
+    game.input.setPad({ buttons: { x: false } });
+    assert.equal(game.skipPromptShown, true);
+    await game.frames(200);
+    assert.equal(game.skipPromptShown, false, "three seconds on");
+    game.input.setPad({ buttons: { x: true } });
+    await game.frames(2);
+    game.input.setPad({ buttons: { x: false } });
+    assert.equal(game.skipPromptShown, true, "shown again");
+    game.input.setPad({ buttons: { b: true } });
+    await game.frames(2);
+    game.input.setPad({ buttons: { b: false } });
+    assert.equal(game.skipPromptShown, false, "closed: taken away");
+  },
+  "a game without its screen": async (game, assert) => {
+    game.allowSkipPrompt(false);
+    game.enterMap("test-field");
+    await game.frames(3);
+    assert.ok(game.logs.some((l) => l.text === "has: false"), JSON.stringify(game.logs));
+    game.input.setPad({ buttons: { x: true } });
+    await game.frames(2);
+    assert.equal(game.skipPromptShown, false, "no prompt");
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    for name in ["shown and skipped", "it goes by itself, and with the prompt closed", "a game without its screen"] {
+        let t = status_of(&r, name);
+        assert_eq!(t.status, Status::Passed, "{name}: {t:?}");
+    }
+}
+
 /// A test's own code holds the mod's grants, no more (it held the runner's alone: not the mod's `ui.hud`, and
 /// `items.grant` the mod never declared); the runner's setup API holds its own beside them for its calls.
 #[test]

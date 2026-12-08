@@ -196,3 +196,19 @@ first, and the screen goes as the game has it (a hold there is kept until its mo
 `LONGSHOT_MAP_HOLD=0` leaves the game's side out (a hold is then taken and holds nothing)."""
 returns = { type = "MapHold", doc = "The hold, live until it is released, its load's screen goes, or the mod stops." }
 throws = ["ContextError", "LimitError"]
+
+[[function]]
+name = "skipPrompt"
+since = "0.1"
+permission = "camera.write"
+contexts = ["mod"]
+doc = """Lets the player skip the mod's cutscene the game's own way: the game's skip prompt over it, as over the game's \
+own events. While a prompt is open, the player's top face button shows "Skip" and its button at the bottom right \
+(the game's own screen, EventSkip_00), and Plus while it shows skips: the prompt's `skipped` fires and the prompt \
+goes. Unpressed, it goes by itself after three seconds, and the top face button shows it again. The buttons are read \
+as the player holds them, before any mod's filter, so a scene that keeps the controller from the game \
+(`pad.intercept`) still hears them. The mod ends its scene on `skipped`, and closes the prompt as the scene ends. \
+In play only: elsewhere ContextError. Any number of mods may have one open (no claim), 8 in all; one press skips \
+every open one."""
+returns = { type = "SkipPrompt", doc = "The prompt, open until it is closed, it is skipped, or the mod stops." }
+throws = ["ContextError", "LimitError", "NotAvailableError"]

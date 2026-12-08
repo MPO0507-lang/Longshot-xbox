@@ -52,6 +52,7 @@ pub mod rewards;
 pub mod rules;
 pub mod save_now;
 pub mod session;
+pub mod skip_prompt;
 pub mod skips;
 pub mod songs;
 pub mod spawn;
