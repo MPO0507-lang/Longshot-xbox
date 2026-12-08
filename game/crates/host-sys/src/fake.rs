@@ -69,6 +69,8 @@ struct Host {
     main_image: crate::info::MainImage,
     image_span: (u64, u64),
     patch_ranges: Option<Vec<(u64, u64)>>,
+    /// The game module's patch offsets in main ([`set_module_patch_offsets`]).
+    module_patch_offsets: Option<Vec<(u64, u64)>>,
     /// `hook_read` takes the window's bytes with nothing mapped as zeros, as the host does
     /// ([`set_unmapped_reads_zero`]).
     unmapped_reads_zero: bool,
@@ -381,6 +383,15 @@ pub(crate) fn set_patch_ranges(ranges: Option<Vec<(u64, u64)>>) {
 }
 pub(crate) fn with_patch_ranges<T>(f: impl FnOnce(Option<&[(u64, u64)]>) -> T) -> T {
     with(|h| f(h.patch_ranges.as_deref()))
+}
+
+/// Sets the offsets in main the game module says the build's ExeFS patches write (`info::module_patch_offsets`):
+/// `None`, a module that does not say (the default, until the next [`reset`]).
+pub fn set_module_patch_offsets(offsets: Option<Vec<(u64, u64)>>) {
+    with(|h| h.module_patch_offsets = offsets);
+}
+pub(crate) fn module_patch_offsets() -> Option<Vec<(u64, u64)>> {
+    with(|h| h.module_patch_offsets.clone())
 }
 
 /// Whether `mem::hook_read` reads the guest window's bytes with nothing mapped as zeros, as the host does (on Windows a

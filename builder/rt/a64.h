@@ -160,7 +160,7 @@ uint32_t a64_far_count(void);   /* how many far host functions have a module-loc
 /* ---- the game module: what the lift made for one game build, with the lift runtime, loaded by the runtime ------ */
 /* The image's boot constants (gen/image.c, the lift's): its span, each module's segments as svcQueryMemory reports
    them, each module's DT_INIT in load order, the entry points, the main thread's stack, priority and core, main's
-   build id and extent, the SDK thread entry's hooks */
+   build id and extent, the SDK thread entry's hooks, and the offsets in main the build's ExeFS patches write */
 typedef struct A64Image {
     uint64_t image_base, image_end;
     uint64_t main_stack_size;
@@ -180,13 +180,19 @@ typedef struct A64Image {
     int32_t region_count;
     const uint64_t *region_addr, *region_size;
     const unsigned char *region_perm;
+    /* the offsets in main any ExeFS patch of the build writes (game-files' write_ranges, image.json's patch_ranges):
+       patch_range_count [start, end) pairs, sorted and apart, two words each. In the module with the code they
+       describe, so the native hooks never take another build's (host/game_module.c hos_patch_ranges). patch_ranges
+       NULL: not known (an image made without them; a zeroed stand-in), never "no patch" */
+    int64_t patch_range_count;
+    const uint64_t *patch_ranges;
 } A64Image;
 
 /* The module's one export, ls_game_module(A64_MODULE_ABI): this table, or NULL for an ABI it does not speak. The
    runtime reads it once at load (host/game_module.c); nothing in it is hot. A64_MODULE_ABI changes with the table's
    layout and with anything else the runtime and the module must agree on that a64_config.h does not hold (A64Image's
-   layout among it: the region table above). */
-#define A64_MODULE_ABI 3   /* (3: the marks' table holds their summary after them, A64_DIRTY_BYTES) */
+   layout among it: the region table and the patch ranges above). */
+#define A64_MODULE_ABI 4   /* (3 added the marks' summary; 4 adds the image's patch ranges) */
 typedef struct A64Module {
     uint32_t abi, size;                  /* A64_MODULE_ABI, sizeof(A64Module) */
     A64Fn (*lookup)(uint64_t addr);

@@ -329,8 +329,6 @@ impl Patches {
     pub(crate) fn update_lists(&mut self, main: &nso::Nso) {
         self.applied = self.files.iter().filter(|f| f.takes()).count();
         self.list = if self.files.is_empty() { String::new() } else { patches::list_text(&self.files) };
-        // (written with every build, the empty set too: a game folder without it is an older build's)
-        self.ranges = patches::ranges_text(&self.files);
         self.switches = game_files::switches::table_text(main, &self.files).unwrap_or_default();
     }
 }
