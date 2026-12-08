@@ -1325,13 +1325,14 @@ void temporal_prewarm(VkCommandBuffer cmd) {
     if (!engine.ok) return;
     if (!make_pipelines()) return;
     (void)make_actor_pipeline();
-    // (the size the scene will have, which the evaluation below runs at: the output's for DLAA; for DLSS at a fixed Render
-    // resolution step, the size the game draws at that share (upscaler_rows.h share_size), which every gameplay frame brings;
-    // with Auto the full size, which its scaled mode's range holds (vk_dlss.cpp prepare), since Auto starts each area at full
-    // size. A DLSS feature first evaluated at a larger size than play brings stays as slow as at that size: preset M at
+    // (the size the scene will have, which the evaluation below runs at: the output's for DLAA; for DLSS the size the game
+    // draws at the scale it is given (effective_resolution_scale, as vk_replay.cpp hands it on: a fixed Render resolution
+    // step, or under Auto the host's dynamic resolution's first stop, 11/12 for DLSS, drs.h initial_stop), by
+    // upscaler_rows.h share_size; the full size only for the game's own dynamic resolution (Auto with RX_VK_DRS=0), whose
+    // scaled mode's range holds it (vk_dlss.cpp prepare). A DLSS feature first evaluated at a larger size than play brings stays as slow as at that size: preset M at
     // 3840x2160 from 2560x1440 took 7.3 ms of GPU an evaluation for the whole run, 4.1 ms when first evaluated at 2560x1440)
     const bool native = ur::full_scale(mode);
-    const int scale = native ? 0 : effective_resolution_scale();   // (1/10000 of the output; 0: Auto)
+    const int scale = native ? 0 : effective_resolution_scale();   // (1/10000 of the output; 0: the game's own dynamic size)
     uint32_t rw = ow, rh = oh;
     if (scale > 0 && scale < 10000) ur::share_size(ow, oh, scale / 10000.0f, rw, rh);
     struct Disturbed {
