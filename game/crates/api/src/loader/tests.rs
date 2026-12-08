@@ -1073,7 +1073,11 @@ fn accepting_a_mods_exefs_code_grants_it_exefs() {
 #[test]
 fn code_accepted_without_its_grant_is_granted_it_at_the_next_start() {
     let disk = Arc::new(MemDisk::new());
-    let mods = [("local~freecam", "local/freecam", "PATCHEOF"), ("local~changed", "local/changed", "NEWBYTES")];
+    let mods = [
+        ("local~freecam", "local/freecam", "PATCHEOF"),
+        ("local~other", "local/other", "PATCHEOF"),
+        ("local~changed", "local/changed", "NEWBYTES"),
+    ];
     let hash = code_hash(&[("exefs/0123456789abcdef.ips".into(), b"PATCHEOF".to_vec())]);
     let mut entries = Vec::new();
     let mut list = Vec::new();
@@ -1101,9 +1105,14 @@ fn code_accepted_without_its_grant_is_granted_it_at_the_next_start() {
     let (l, _) = started_on(&disk, cfg);
     assert!(l.tests_on());
     assert_eq!(disk.text("/p/trust.json").as_deref(), Some(alone.as_str()), "the test mode writes nothing");
-    // (a start of the player's game: the yes grants it now)
-    let (mut l, _) = started_on(&disk, config(&disk, &[]));
+    // (a start of the player's game: the yes grants it now, both mods in one change of the file, one lock)
+    let locks = Arc::new(Locks::new(&disk, false));
+    let mut cfg = config(&disk, &[]);
+    cfg.disk = Arc::clone(&locks) as Arc<dyn Disk>;
+    let (mut l, _) = started_on(&disk, cfg);
+    assert_eq!(locks.taken.load(std::sync::atomic::Ordering::Relaxed), 1, "the lock taken once for both");
     assert_eq!(granted_row(&l, "local/freecam"), (false, vec!["exefs".to_owned()]), "accepted before: granted now");
+    assert_eq!(granted_row(&l, "local/other"), (false, vec!["exefs".to_owned()]));
     assert_eq!(granted_row(&l, "local/changed"), (true, vec![]), "its code changed: asked again, nothing granted");
     let (_, granted) = trust_entry(&disk, "local/freecam", "/p/mods/local~freecam");
     assert_eq!(granted.as_deref(), Some("[\"exefs\"]"), "kept");
@@ -1114,42 +1123,54 @@ fn code_accepted_without_its_grant_is_granted_it_at_the_next_start() {
     assert_eq!(disk.text("/p/trust.json").as_deref(), Some("{\"mods\":[]}"), "nothing written");
 }
 
-/// A disk whose profile's edit lock another program holds for the whole wait.
-struct LockHeld(Arc<MemDisk>);
+/// A disk whose profile's edit lock another program holds for the whole wait (`held`), else free, counting the times
+/// it is taken.
+struct Locks {
+    mem: Arc<MemDisk>,
+    held: bool,
+    taken: std::sync::atomic::AtomicUsize,
+}
 
-impl Disk for LockHeld {
+impl Locks {
+    fn new(mem: &Arc<MemDisk>, held: bool) -> Self {
+        Locks { mem: Arc::clone(mem), held, taken: std::sync::atomic::AtomicUsize::new(0) }
+    }
+}
+
+impl Disk for Locks {
     fn read(&self, path: &Path, limit: usize) -> Result<Vec<u8>, crate::disk::DiskError> {
-        self.0.read(path, limit)
+        self.mem.read(path, limit)
     }
     fn read_inside(&self, root: &Path, rel: &str, limit: usize) -> Result<Vec<u8>, crate::disk::DiskError> {
-        self.0.read_inside(root, rel, limit)
+        self.mem.read_inside(root, rel, limit)
     }
     fn list(&self, dir: &Path) -> Option<Vec<crate::disk::Entry>> {
-        self.0.list(dir)
+        self.mem.list(dir)
     }
     fn kind(&self, path: &Path) -> Option<EntryKind> {
-        self.0.kind(path)
+        self.mem.kind(path)
     }
     fn write_atomic(&self, path: &Path, data: &[u8]) -> bool {
-        self.0.write_atomic(path, data)
+        self.mem.write_atomic(path, data)
     }
     fn write_in_place(&self, path: &Path, data: &[u8]) -> bool {
-        self.0.write_in_place(path, data)
+        self.mem.write_in_place(path, data)
     }
     fn rename(&self, from: &Path, to: &Path) -> bool {
-        self.0.rename(from, to)
+        self.mem.rename(from, to)
     }
     fn remove_file(&self, path: &Path) -> bool {
-        self.0.remove_file(path)
+        self.mem.remove_file(path)
     }
     fn remove_dir(&self, path: &Path) -> bool {
-        self.0.remove_dir(path)
+        self.mem.remove_dir(path)
     }
     fn make_dirs(&self, path: &Path) -> bool {
-        self.0.make_dirs(path)
+        self.mem.make_dirs(path)
     }
     fn edit_lock(&self, _profile: &Path) -> Option<EditLock> {
-        None
+        self.taken.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        (!self.held).then(EditLock::none)
     }
 }
 
@@ -1171,7 +1192,7 @@ fn the_trust_file_waits_for_the_profiles_edit_lock() {
     let main = MainThread::for_tests();
     // (the game's disk: the system's under the mod store's and the system mods', each passing the lock on)
     let disk: Arc<dyn Disk> = Arc::new(crate::system_disk::SystemDisk::new(
-        Arc::new(crate::store_disk::StoreDisk::new(Arc::new(LockHeld(Arc::clone(&mem))), Path::new("/s"))),
+        Arc::new(crate::store_disk::StoreDisk::new(Arc::new(Locks::new(&mem, true)), Path::new("/s"))),
         Path::new("/g/system_mods"),
         Vec::new(),
     ));
