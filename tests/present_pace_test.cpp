@@ -152,7 +152,7 @@ int main() {
     }
     {   // (without Threaded rendering, own_thread_wait: the game's own thread waits 2 ms at its drain of the presenter. Its
         // presents a period apart (it holds its cap: the wait was spare time): paced on. 18.7 ms apart (it missed its cap):
-        // let go within 16 frames)
+        // let go within 16 frames. The 2 ms is fixed: the line's own wait does not come back into the game's intervals here)
         CHECK(own_thread_wait(2 * kMs, kP60, 0, kP60) == 0 && own_thread_wait(2 * kMs, 2 * kP60, kP60, 0) == 0);
         Line l;
         int64_t t0 = 0;

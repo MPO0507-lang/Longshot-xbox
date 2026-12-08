@@ -70,7 +70,9 @@ struct Line {
 
 /// Without Threaded rendering, the game's wait in its present as `due` takes it: its own thread's `wait` at the drain of
 /// the presenter, only when its present at `game_at` came over 5 % later than the period after the one before at
-/// `game_last` (the game missed its cap: the wait held it). A game that holds its cap had that time to spare, and would
+/// `game_last` (the game missed its cap. The wait is made after that present, in its present_image, and holds the next one:
+/// the interval before it stands for the one it lengthens, the same while the game stays below its cap; `due`'s smoothing
+/// over 16 frames takes a change). A game that holds its cap had that time to spare, and would
 /// have waited it at its window acquire all the same: the line keeps pacing it (counted, the line's own wait, and FIFO's
 /// wait for the showing above the cap's refresh, could let go a game that holds its cap)
 inline int64_t own_thread_wait(int64_t wait, int64_t game_at, int64_t game_last, int64_t period) {

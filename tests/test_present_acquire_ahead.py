@@ -556,7 +556,9 @@ int main() {
     //     the game's own thread's: its drain before the acquire waits for the present before, that present's pacing included,
     //     and that wait is the frame's where the game missed its 60 cap (its presents over 17.5 ms apart); none where the game
     //     holds its cap (it had the time to spare: present_pace.h own_thread_wait) or the presenter is idle there. On the
-    //     render thread: the job's, as before
+    //     render thread: the job's, as before. Not modelled: the loop the pacer closes in the game (its own wait in the next
+    //     drain, and so in the game's next interval): the presenter takes a fixed 7 ms here; the in-game runs' "let go" counts
+    //     (the `vk: present pacer:` line) are the check of it
     {
         presenter_takes_ns = 7 * kMs, cap_period = 16666666;
         struct Case { bool rt; int mode; int64_t work, job, want; const char* what; };
