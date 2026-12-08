@@ -1265,6 +1265,35 @@ fn the_trust_file_waits_for_the_profiles_edit_lock() {
     assert_eq!(mem.text("/p/trust.json").as_deref(), Some("{\"mods\":[]}"), "the Accept waits too");
 }
 
+/// An unsafe permission granted in the game (a switch on the mod's page, the prompt's yes) is kept in the trust file
+/// only under the profile's edit lock, as the Accept's is: while another program holds it, the file is not written
+/// (another program's change in between would be undone); once it is free, the grant is kept.
+#[test]
+fn an_unsafe_grant_in_the_game_waits_for_the_profiles_edit_lock() {
+    let mem = Arc::new(MemDisk::new());
+    let dir = "/p/mods/a/peek";
+    mem.put(format!("{dir}/mod.toml"), script_mod("a/peek", "\"memory.read\""));
+    mem.put(format!("{dir}/main.js"), "");
+    mem.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/peek\",\"on\":true}]}");
+    let main = MainThread::for_tests();
+    for held in [true, false] {
+        mem.put("/p/trust.json", "{\"mods\":[]}");
+        let locks = Arc::new(Locks::new(&mem, held));
+        let mut cfg = config(&mem, &[]);
+        cfg.disk = Arc::clone(&locks) as Arc<dyn Disk>;
+        let (mut l, mut services) = started_on(&mem, cfg);
+        let before = locks.taken.load(std::sync::atomic::Ordering::Relaxed);
+        l.tab().edit(Edit::Permission { id: "a/peek".into(), name: "memory.read".into(), on: true });
+        l.frame(&main, &mut services, &mut Scripts::default());
+        if held {
+            assert_eq!(mem.text("/p/trust.json").as_deref(), Some("{\"mods\":[]}"), "held: the file not written");
+        } else {
+            assert_eq!(trust_entry(&mem, "a/peek", dir).1.as_deref(), Some("[\"memory.read\"]"), "free: kept");
+        }
+        assert!(locks.taken.load(std::sync::atomic::Ordering::Relaxed) > before, "held {held}: the lock asked for");
+    }
+}
+
 /// A yes to a mod's code grants `exefs`, and nothing more: not `hooks.unsafe` for its `sites.toml` (a table may name
 /// only the game's own sites), nor `memory.write`, which the code warning does not name. Those stay the permission
 /// prompt's, after the Accept and at a start from the hash alone.
