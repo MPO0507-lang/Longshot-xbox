@@ -1,4 +1,4 @@
-# Proposal for native equipment and magic APIs
+# Native equipment and magic APIs
 
 Hyrule HUD Suite, a port of PixelSage's HUD mods, is the first use case for these APIs. The same operations should work for an accessible equipment menu, a read-only inventory tracker, or a magic HUD. Mods use the existing HUD and input APIs to implement their own layout, bindings and carousel behaviour.
 
@@ -12,26 +12,29 @@ Hyrule HUD Suite, a port of PixelSage's HUD mods, is the first use case for thes
 
 | Capability | Contract |
 | --- | --- |
-| Native eligibility | Query the current selection and eligibility of specific actors for a supported slot. Distinguish eligibility to select from readiness to use where the native game treats them separately. Apply native age and context restrictions. Examples include bow and ammunition checks for arrows and casting restrictions for spells. |
-| Equip or clear a slot | Set a supported slot to an eligible actor, or clear it where the native game permits. Run the native change and its notification. Report the resulting selection or a refusal. Setting the current value again leaves it as it is. |
-| Assign a native usable item | Select an eligible actor for a supported native item slot through the game's assignment operation. Confirming updates the native selection and icon. The player can then use it normally. Arrows and fairy spells are the first test cases. Keep distinct slot kinds if the game uses different assignment paths. |
-| Check and change accessory wear | Use the shared eligibility and slot assignment operations for carried masks. A separate checked wear operation sets the assigned accessory's worn state to the requested value. Preserve pouch ownership, the mask loan and quest progress. Shop availability belongs to the shop's inventory service if a future caller needs it. |
+| Native eligibility | `items.equipmentEligible(slot, actor)` checks the native Equipment list for swords, shields and tunics. The accessory slot checks whether one of the eight standard masks is carried, since those masks share a pouch slot. `items.nativeItemEligible(actor)` checks the Quick Select candidates and `items.nativeItemSelected(actor)` reads the active assignment. Casting and firing still follow the game's usual rules. |
+| Equip or clear a slot | `items.setEquipment(slot, actor)` and `items.clearEquipment(slot)` use the native equipment change path. Slots are `weapon`, `shield`, `tunic` and `accessory`. |
+| Assign a native usable item | `items.selectNativeItem(actor)` selects an eligible actor using the same operation as the native wheel. Use `Weapon_Range_Bow` for the plain bow, `Item_Arrow_Fire`, `Item_Arrow_Ice` and `Item_Arrow_Light` for the elemental bow choices, and the spell actor IDs for fairy magic. The setter returns success when the native selection getter reports the matching item. |
+| Change accessory wear | `items.setAccessoryWorn(worn)` sets the assigned mask's worn state through the native accessory operation and change notification. The assignment and pouch contents remain available. |
+| Hide a Quick Select entry | `items.setQuickSelectHidden(actor, hidden)` affects the native wheel on its next list build. Each mod owns its requests, so any active owner can keep a row hidden. Removing a request restores the row when no owner still hides it. |
 
-Run mutations on the owning game thread and recheck native eligibility at execution time. Reject stale queued requests after a change of player, age or map. For in-play requests, verify that pause, a cutscene, or a save load has not taken ownership of the action. Use the resulting native state to refresh the HUD after an accepted request.
+Equipment mutations run on the game thread in gameplay. Longshot resolves the native actor and checks the current play context again before issuing a change. The wheel filter is scoped to the wheel's call into the shared list builder. Its visibility rules leave the pause inventory, item counts and the active assignment available.
 
-`items.nativeSelected` already observes the native selection used by the custom-item integration. Verify whether the arrow and spell assignments pass through that routine and whether its item identifier can be resolved there. Confirming a native item from a script needs a supported call and eligibility checks. [Current custom-item support](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/2528) · [Native selection site](../../../game/sites/sites.toml)
+Check `items.nativeItemSelected(actor)` to mark the active choice. For example, the native candidate query can report Ice Arrow ineligible after it has already been selected.
+
+The wheel commits at `f_833e98f0` through the function already named by the `items.nativeSelected` site. The native actor lookup maps an actor to its usable-item ID before calling that function. The same path handles the bow, each elemental arrow and all three fairy spells. For mask wear, the D-pad action calls `f_833c7760` for pouch category 9. The equipment menu uses `f_833cc230` to notify the game of changes. [Current custom-item support](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/2528) · [Native hook table](../../../game/sites/sites.toml)
 
 ## Magic meter
 
 | Capability | Contract |
 | --- | --- |
-| Live meter snapshot | Read current and maximum usable magic and whether the meter is acquired. Expose a refill or consumption phase only if the game can report it consistently. HUDs and gameplay mods can share the snapshot. |
-| Checked refill | Offer a native refill bounded by capacity, available only for an acquired meter in a valid gameplay state. Keep the meter and HUD in sync. Infinite Magic can decide when to refill. |
-| Native full-meter highlight | Give a mod a scoped visual request. Apply it while the acquired meter is full with positive capacity, preserve the game's ordinary activation glow, and remove the request when its owner releases it or stops. |
+| Live meter snapshot | `player.magic()` reads current and maximum usable magic and whether the meter is acquired. |
+| Checked refill | `player.refillMagic()` restores the meter to its current capacity and uses the native refill animation when the magic component can take it. |
+| Native full-meter highlight | `player.setFullMagicHighlight(enabled)` holds a mod-owned visual request while the acquired meter is full. The game's own highlights continue normally. |
 
 ## Public upstream anchors
 
-PixelSage's sources give these main-relative offsets for game update `v131072`, build `E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348`. Verify the routine and its arguments before declaring a [Longshot hook site](hooks.md). The bow and spell assignment paths still need investigation.
+PixelSage's sources give these main-relative anchors for game update `v131072`, build `E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348`. The corresponding game addresses are declared in the [Longshot hook table](../../../game/sites/sites.toml) for this build.
 
 | Routine or site | Offset | Source |
 | --- | --- | --- |
@@ -48,6 +51,7 @@ Infinite Magic adapts MelianLuthien's Wayfarer. [Hyrule Magic credits](https://g
 - As child and adult Link, compare the eligible gear to the native menu. Equip and clear eligible gear. Verify that a rejection leaves the native selection as it was and that a successful change also refreshes the HUD. Repeat a successful request and confirm the state stays the same.
 - Exercise the read queries from a script with read permission alone. Verify that the script can distinguish unsupported features, unavailable game state and empty slots and that mutation requires write permission.
 - Select each arrow type and fairy spell. Verify the resulting native icon, then fire or cast normally. Check ownership, ammunition and casting restrictions, and confirm selecting alone spends neither resource.
+- Hide an owned arrow or spell, then reopen the wheel. Verify its tile disappears and returns when the request is released. Check that the item's count, eligibility, and pause-menu inventory entry are preserved.
 - Assign a carried mask, toggle wear, and clear the assignment. Confirm a locked mask is rejected and the native D-pad Up action still works. Check that the loan and trade quest survive a save and reload.
 - Queue an in-play change just before pause, load, or a cutscene. Confirm the request is rejected and the previous selection is preserved. Verify cancellation and controller release in the suite's integration tests.
 - Test magic before acquisition, at partial and full charge, and after the meter upgrade. Verify spell and Lens of Truth use, the native activation highlight and the meter after disabling either magic feature.

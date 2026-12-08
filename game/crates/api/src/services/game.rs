@@ -13,9 +13,9 @@ use std::collections::BTreeSet;
 use game_sites::MainThread;
 
 use crate::bindings::{
-    ActorInfo, Age, EventId, FilterId, FlagChange, GameApi, GameFlagsApi, GameMode, GamePaused, GameState, MapLoaded,
-    MapLoading, PlayerApi, PlayerAttention, PlayerChanges, PlayerStat, PlayerState, SaveWriting, Song, SongPlayed,
-    SongSource, TextShown, Vec3,
+    ActorInfo, Age, EventId, FilterId, FlagChange, GameApi, GameFlagsApi, GameMode, GamePaused, GameState, MagicMeter,
+    MapLoaded, MapLoading, PlayerApi, PlayerAttention, PlayerChanges, PlayerStat, PlayerState, SaveWriting, Song,
+    SongPlayed, SongSource, TextShown, Vec3,
 };
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
@@ -551,6 +551,25 @@ impl GameFlagsApi for Services {
 }
 
 impl PlayerApi for Services {
+    fn magic(&self, cx: &mut CallCx<'_>) -> ApiResult<Option<MagicMeter>> {
+        let _ = cx.main()?;
+        Ok(game_core::magic::read().map(|meter| MagicMeter {
+            current: i64::from(meter.current),
+            capacity: i64::from(meter.capacity),
+            acquired: meter.capacity > 0,
+        }))
+    }
+
+    fn refill_magic(&self, cx: &mut CallCx<'_>) -> ApiResult<bool> {
+        let _ = cx.main()?;
+        Ok(game_core::magic::refill())
+    }
+
+    fn set_full_magic_highlight(&self, cx: &mut CallCx<'_>, enabled: bool) -> ApiResult<()> {
+        game_core::magic::highlight(cx.mod_id.as_str(), enabled);
+        Ok(())
+    }
+
     fn state(&self, _cx: &mut CallCx<'_>) -> ApiResult<Option<PlayerState>> {
         let p = game_core::player::read();
         if !p.present {
