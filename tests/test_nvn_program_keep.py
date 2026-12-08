@@ -92,7 +92,7 @@ made, the kept code never let go, let go while a queue's state binds it, kept wh
 the program a recording bound once not noted, the renderer's release not keeping the code, the present not letting it go, the
 kept code never taken, a live read raced by the release taken, a submit's copy counted after the copy, a stage that did not read
 at the release losing the others (nothing kept), the bound-once note matching one serial only, that note the last serial bound
-and not the highest, the kept control section not taken for a compute layout, a kept program's layout not let go at the replay's turn for its release, the release read by gpu_read (faults in, commits
+and not the highest, the kept control section not taken for a compute layout, a kept program's layout not let go at the replay's turn for its release, the release's bytes lowered past the kept code, the release read by gpu_read (faults in, commits
 and reads given-back pages; no virtual pool), the release's copy without the pool's mapping held, the code by serial left when
 the kept code goes, the release's read writing a dump, the live counts by slot (another serial's recording keeps the code), the release's copy
 taking pages the game gave back that still read, and taking them when given back during the copy, and a bind again by the
@@ -986,6 +986,13 @@ int main(int argc, char **argv) {
         const CsLayout l = cs_layout(state);
         CHECK(l.ssbo == 3, "FAIL: own code: the dispatch after the release lays program %#llx's buffers out for %u storage buffers, "
               "the code it runs was lowered from a control section with 3", (unsigned long long)p, l.ssbo);
+        {   // (and the code the dispatch runs is that code: its control section's layout is the dispatch's)
+            std::lock_guard lk(shader_mu);
+            const Code *c = stage_code(5);
+            CHECK(c && c->control[0xb2] == l.ssbo, "FAIL: own code: the dispatch after the release runs code whose control "
+                  "section has %u storage buffers, and lays program %#llx's buffers out for %u", c ? c->control[0xb2] : 0u,
+                  (unsigned long long)p, l.ssbo);
+        }
         if (!fails)
             std::printf("PASS: %s: a kept compute program's layout, first asked %s, is the control section of the code it "
                         "runs after the replay's turn for its release\n", k,
@@ -1232,6 +1239,8 @@ BROKEN = [
     ("    code.control = bytes.control;\n", "", "cs_rewritten", "code"),   # (no control section with the code)
     ("    if (held) cs_layout_forget(p->serial);", "    (void)held;", "cs_order", "code"),   # (not let go at the turn)
     ("    if (held) cs_layout_forget(p->serial);", "    (void)held;", "cs_order_live", "code"),
+    ("        if (!it->second.lowered.empty()) return v = it->second.lowered, true;\n",   # (the release's bytes lowered past the
+     "        if (false) return v = it->second.lowered, true;\n", "cs_order", "code"),   # kept code: the layout the kept code's)
     ("return host->nvn_program_bound(s) == 2 || bound(s); };", "return true; };", "reuse", "memory"),
     ("return host->nvn_program_bound(s) == 2 || bound(s); };", "return host->nvn_program_bound(s) == 2; };", "queue", "code"),
     ("return host->nvn_program_bound(s) == 2 || bound(s); };", "return host->nvn_program_bound(s) || bound(s); };", "queue",
