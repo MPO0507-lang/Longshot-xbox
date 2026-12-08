@@ -52,9 +52,10 @@ child process each:
     released: its code is not kept past the next present.
   - compute: a compute program, released after a recording bound it, its control section then written with another layout: the
     first dispatch after the release has the code and the buffer layout of the control section read at the release.
-  - cs_order: a dispatch lowers a compute program's code; its control section is then written with another layout and the
-    program released before any dispatch asked its layout. Asked between the release and the replay's turn for it (the
-    release's bytes), then after that turn: the layout is the control section of the code the dispatch runs.
+  - cs_order, cs_order_live: a dispatch lowers a compute program's code; its control section is then written with another
+    layout and the program released. Its layout first asked between the release and the replay's turn for it (the
+    release's bytes; cs_order), or before the release (a live read of the written section; cs_order_live), then after that
+    turn: the layout is the control section of the code the dispatch runs.
   - evicted: the replay forgot the release (4096 releases since: PR 3346's rebound skips the bind); the draw after the release
     makes the code by serial from the kept bytes, and the present that lets the kept bytes go lets that code go too.
   - dump: with RX_VK_DUMP_STAGES (a directory in the check's own temporary one), the read at the release writes no file; the
@@ -91,7 +92,7 @@ made, the kept code never let go, let go while a queue's state binds it, kept wh
 the program a recording bound once not noted, the renderer's release not keeping the code, the present not letting it go, the
 kept code never taken, a live read raced by the release taken, a submit's copy counted after the copy, a stage that did not read
 at the release losing the others (nothing kept), the bound-once note matching one serial only, that note the last serial bound
-and not the highest, the kept control section not taken for a compute layout, a kept program's layout cached by serial, the release read by gpu_read (faults in, commits
+and not the highest, the kept control section not taken for a compute layout, a kept program's layout not let go at the replay's turn for its release, the release read by gpu_read (faults in, commits
 and reads given-back pages; no virtual pool), the release's copy without the pool's mapping held, the code by serial left when
 the kept code goes, the release's read writing a dump, the live counts by slot (another serial's recording keeps the code), the release's copy
 taking pages the game gave back that still read, and taking them when given back during the copy, and a bind again by the
@@ -523,8 +524,10 @@ using NvnState = State;
 static State state;   // (the replay's: the default queue's state and the others')
 static std::unordered_map<uint64_t, State> qstates;
 @CODES@
+void cs_layout_forget(uint64_t serial);   // (vk_bank.cpp's, cut below)
 @RELEASED@
 static const uint8_t *seed_cs_control = nullptr;   // (vk_bank.cpp's: none here)
+namespace {   // (vk_bank.cpp's, which the cut closes)
 @BANK@
 static std::mutex replay_mu;
 @PAYLOAD@
@@ -960,7 +963,8 @@ int main(int argc, char **argv) {
                         torn ? "its read at the release failed" : "a control section written before the release");
         return fails ? 1 : 0;
     }
-    if (!std::strcmp(k, "cs_order")) {   // (the release between a dispatch's lowering and the first look at its layout)
+    if (!std::strcmp(k, "cs_order") || !std::strcmp(k, "cs_order_live")) {   // (a dispatch's lowering, then its section written)
+        const bool live = !std::strcmp(k, "cs_order_live");   // (the first look before the release: a live read)
         fx_stage(D_CODE, D_CTL, D_TAG, D_CTL_TAG);
         stage_type(D_CTL, 5);
         fx_mem[D_CTL + 0xb2] = 3;   // (3 storage buffers)
@@ -970,10 +974,12 @@ int main(int argc, char **argv) {
         replay_until(1);
         draws(D_TAG, D_CTL_TAG, "the first dispatch", 5);   // (its code lowered, its layout not asked)
         fx_mem[D_CTL + 0xb2] = 7;   // (its control section written, still one: the release reads 7 storage buffers)
+        CsLayout first;
+        if (live) first = cs_layout(state);   // (the first look before the release: the written section, live)
         fx_set_shaders(B_CODE, B_CTL);   // (then the program released: the replay's turn for it still to come)
-        const CsLayout first = cs_layout(state);   // (the first look: the release's bytes)
-        CHECK(first.ssbo == 7, "FAIL: the look between the release and the replay's turn for it found %u storage buffers, "
-              "not the release's 7", first.ssbo);
+        if (!live) first = cs_layout(state);   // (the first look after it: the release's bytes)
+        CHECK(first.ssbo == 7, "FAIL: the first look (%s) found %u storage buffers, not the written section's 7",
+              live ? "before the release" : "between the release and the replay's turn for it", first.ssbo);
         fx_submit(r);
         replay_until(2);   // (the release, then the recording again)
         draws(D_TAG, D_CTL_TAG, "the dispatch after the release", 5);
@@ -981,8 +987,9 @@ int main(int argc, char **argv) {
         CHECK(l.ssbo == 3, "FAIL: own code: the dispatch after the release lays program %#llx's buffers out for %u storage buffers, "
               "the code it runs was lowered from a control section with 3", (unsigned long long)p, l.ssbo);
         if (!fails)
-            std::printf("PASS: %s: a kept compute program's layout, first asked between its release and the replay's turn "
-                        "for it, is the control section of the code it runs after that turn\n", k);
+            std::printf("PASS: %s: a kept compute program's layout, first asked %s, is the control section of the code it "
+                        "runs after the replay's turn for its release\n", k,
+                        live ? "before its release (a live read)" : "between its release and the replay's turn for it");
         return fails ? 1 : 0;
     }
     if (!std::strcmp(k, "evicted")) {
@@ -1169,6 +1176,7 @@ CASES = [
     ("cs_torn", {}, None), ("cs_torn", KEEP_OFF, "code"),
     ("cs_rewritten", {}, None), ("cs_rewritten", KEEP_OFF, "code"),
     ("cs_order", {}, None), ("cs_order", KEEP_OFF, "code"),
+    ("cs_order_live", {}, None), ("cs_order_live", KEEP_OFF, "code"),
     ("evicted", {}, None), ("evicted", KEEP_OFF, "code"),
     ("dump", DUMP, None),
     ("unbound", {}, None), ("unbound", KEEP_OFF, None),
@@ -1222,8 +1230,8 @@ BROKEN = [
      "        if (st == stage) return std::memcpy(ctl, b.control.data(), kControlSize), 1;\n    }\n"
      "    for (const SharedCode& c : it->second.lowered)   //", "cs_rewritten", "code"),
     ("    code.control = bytes.control;\n", "", "cs_rewritten", "code"),   # (no control section with the code)
-    ("    if (kept >= 0) return kept ? cs_layout_of(kc + 0x58) : CsLayout{};\n",   # (a kept program's layout cached by serial)
-     "    if (kept >= 0) l = kept ? cs_layout_of(kc + 0x58) : CsLayout{};\n", "cs_order", "code"),
+    ("    if (held) cs_layout_forget(p->serial);", "    (void)held;", "cs_order", "code"),   # (not let go at the turn)
+    ("    if (held) cs_layout_forget(p->serial);", "    (void)held;", "cs_order_live", "code"),
     ("return host->nvn_program_bound(s) == 2 || bound(s); };", "return true; };", "reuse", "memory"),
     ("return host->nvn_program_bound(s) == 2 || bound(s); };", "return host->nvn_program_bound(s) == 2; };", "queue", "code"),
     ("return host->nvn_program_bound(s) == 2 || bound(s); };", "return host->nvn_program_bound(s) || bound(s); };", "queue",
@@ -1359,7 +1367,7 @@ def sources():
                                                 "int kept_control(", "KeptDropped program_kept_drop("))
     replay = (REPLAY.replace("@SHADER_HEAD@", head).replace("@LOWER@", lower).replace("@CODES@", codes)
               .replace("@RELEASED@", released)
-              .replace("@BANK@", between(bank, "struct CsLayout {", "} // namespace"))
+              .replace("@BANK@", between(bank, "struct CsLayout {", "/// (EvilOOT) where the bound compute program's storage"))
               .replace("@PAYLOAD@", between(vk, "[[gnu::noinline, gnu::cold]] void payload_short(", "int64_t st_barriers")
                                        + between(vk, "/// (longshot) A released program", "/// The state ops"))
               .replace("@DO_RELEASED@", block(vk, "void do_program_released(const nvn_prog* p) {"))

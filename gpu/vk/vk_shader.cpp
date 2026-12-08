@@ -84,6 +84,7 @@ extern thread_local bool g_gm_port_this;
 namespace mkwvk {
 struct NvnState;
 uint32_t compute_ssbo_table(const NvnState& s, uint32_t* count, uint32_t* layout_end);   // (vk_bank.cpp)
+void cs_layout_forget(uint64_t serial);   // (vk_bank.cpp)
 bool seed_cs_buffer_word(uint32_t offset);   // (vk_bank.cpp)
 bool key_listed(const char* hex, const char* var);   // (below)
 // (longshot) Why a movie upscaler's network is not translated on a card that cannot run it as the console does: a trace line, not a failure
@@ -3032,10 +3033,14 @@ void program_released(const nvn_prog* p) {
     std::lock_guard lk(shader_mu);
     const auto it = codes.find(p->serial);
     if (it == codes.end()) return;
+    bool held;
     {   // (kept: the code the draws before the release made, for those after it)
         std::lock_guard kl(kept_mu);
-        if (const auto k = kept.find(p->serial); k != kept.end() && k->second.lowered.empty()) k->second.lowered = it->second;
+        const auto k = kept.find(p->serial);
+        held = k != kept.end();
+        if (k != kept.end() && k->second.lowered.empty()) k->second.lowered = it->second;
     }
+    if (held) cs_layout_forget(p->serial);   // (its compute layout from here on: that code's control section, kept_control)
     codes.erase(it);
 }
 ProgramKept program_keep(const nvn_prog* p) {
