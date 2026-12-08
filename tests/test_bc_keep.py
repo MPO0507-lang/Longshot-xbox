@@ -30,7 +30,9 @@ def check_source():
         if needle not in src:
             raise SystemExit("vk_texture.cpp no longer has: " + needle)
     shape = block(src, "bool keep_shape(const Texture& t) {")
-    for needle in ("t.blocks_hash", "!t.gpu_written", "t.bc"):
+    # (!t.image_empty: an image made again as BC3 (bc_remake) whose upload failed still has the old blocks' hash, and nothing in it)
+    for needle in ("t.blocks_hash", "!t.gpu_written", "t.bc", "!t.image_empty", "!t.sparse",
+                   "t.format == VK_FORMAT_BC3_UNORM_BLOCK", "t.format == VK_FORMAT_BC7_UNORM_BLOCK"):
         if needle not in shape:
             raise SystemExit("keep_shape no longer checks " + needle)
     cap = block(src, "uint64_t keep_cap() {")
