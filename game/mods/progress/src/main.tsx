@@ -15,7 +15,7 @@
 // values again when the game says they moved (progressHost's `changed`), and at once after a change of their own.
 // TSX, compiled by the game as it loads it.
 
-import { mount, useMemo, useState, useSyncExternalStore } from "longshot/ui";
+import { memo, mount, useMemo, useState, useSyncExternalStore } from "longshot/ui";
 import type { UiNode } from "longshot/ui";
 import { Button, Checklist, Column, Link, Note, Row, Section } from "longshot/ui/kit";
 import { event } from "longshot/mods";
@@ -155,6 +155,20 @@ function Lines({ n }: { n: Now }): UiNode {
 
 type Of = { cat: ProgressHostCatalog; values: ProgressHostValues | null };
 
+// (each part of a page is drawn again only when its own values change: longshot/ui renders a little of a page each
+//  frame (its slice of the script's time), so a tick that drew both pages whole again showed a second late, and what was
+//  pressed after it, a section shut, waited behind it)
+
+/** The values of `flags` as one text: what a part of a page is compared by. */
+function valuesOf(values: ProgressHostValues | null, flags: readonly number[]): string {
+  if (!values)
+    return "";
+  let out = "";
+  for (const f of flags)
+    out += `${values.flags[f] ?? "-"},`;
+  return out;
+}
+
 // (no `page` on these boxes: one with no Scroll of its own takes the menu's, whose page keeps its own place there, and
 //  the two turned the Scroll to each other's place every frame: the scroll jumped, and the focus was not kept in view)
 // (which page of Progress shows: its list, a part of the story or a side quest, or a family of the other flags. The
@@ -241,30 +255,50 @@ function SectionRows({ cat, values, sec }: Of & { sec: PageSection }): UiNode {
   return <Checklist sections={[{ items: sectionRows(cat, values, sec, t, uses) }]} onChange={change} />;
 }
 
-function StoryRows({ cat, values, g }: Of & { g: number }): UiNode {
+const storyFlags = (cat: ProgressHostCatalog, g: number) => cat.groups[g]!.steps.map((s) => cat.chapters[s.chapter]!.flag);
+const StoryRows = memo(function StoryRows({ cat, values, g }: Of & { g: number }): UiNode {
   return <Checklist sections={[{ items: storyRows(cat, values, g, t) }]} onChange={change} />;
-}
+}, (x, y) => x.cat === y.cat && x.g === y.g && x.values?.groups[x.g] === y.values?.groups[y.g]
+  && valuesOf(x.values, storyFlags(x.cat, x.g)) === valuesOf(y.values, storyFlags(y.cat, y.g)));
 
 function AreaRows({ cat, values, a, picked }: Of & { a: ProgressHostArea; picked: ReadonlySet<CollectibleKind> }):
   UiNode {
   return <Checklist sections={[{ items: areaRows(cat, values, a, t, picked).items }]} onChange={change} />;
 }
 
+const areaFlags = (cat: ProgressHostCatalog, a: ProgressHostArea) =>
+  [...a.placed.map((p) => p.flag), ...a.chests.map((c) => cat.chests[c]!.flag)];
+
+/** An area of Collectibles, shut until the player opens it, how many are done as its value. */
+const AreaSection = memo(function AreaSection({ cat, values, a, picked, count }:
+  Of & { a: ProgressHostArea; picked: ReadonlySet<CollectibleKind>; count: string }): UiNode {
+  return (
+    <Section id={`collectibles:${a.folder}`} title={a.name} value={count} shut>
+      <AreaRows cat={cat} values={values} a={a} picked={picked} />
+    </Section>
+  );
+}, (x, y) => x.cat === y.cat && x.a === y.a && x.picked === y.picked && x.count === y.count
+  && valuesOf(x.values, areaFlags(x.cat, x.a)) === valuesOf(y.values, areaFlags(y.cat, y.a)));
+
+const sectionFlags = (cat: ProgressHostCatalog, sec: PageSection) =>
+  [...sec.flags, ...sec.chests.map((c) => cat.chests[c]!.flag)];
+
 /** A section of a page, shut until the player opens it, how many are on as its value. */
-function PageSectionOf({ cat, values, sec }: Of & { sec: PageSection }): UiNode {
+const PageSectionOf = memo(function PageSectionOf({ cat, values, sec }: Of & { sec: PageSection }): UiNode {
   const [on, of] = sectionCount(cat, values, sec);
   return (
     <Section id={sec.key} title={sec.named ? sec.title : t(sec.title)} value={`${on} / ${of}`} shut>
       <SectionRows cat={cat} values={values} sec={sec} />
     </Section>
   );
-}
+}, (x, y) => x.cat === y.cat && x.sec.key === y.sec.key
+  && valuesOf(x.values, sectionFlags(x.cat, x.sec)) === valuesOf(y.values, sectionFlags(y.cat, y.sec)));
 
 /** A part's page: its story (the whole part, its chapters' steps), then its chests, then its flags by the place the
  *  game sets them at (its rooms in order, its cutscenes), the boss's last. */
 function PartPage({ cat, values, g }: Of & { g: number }): UiNode {
   const group = cat.groups[g]!;
-  const secs = partSections(cat, g, t);
+  const secs = useMemo(() => partSections(cat, g, t), [cat, g]);
   return (
     <Column>
       <Section id={`progress:${group.key}:story`} title={t("Story")} value={stateText(values?.groups[g], t)}>
@@ -276,7 +310,7 @@ function PartPage({ cat, values, g }: Of & { g: number }): UiNode {
 }
 
 function HubPage({ cat, values, hub }: Of & { hub: Hub }): UiNode {
-  const secs = hubSections(cat, hub, t);
+  const secs = useMemo(() => hubSections(cat, hub, t), [cat, hub]);
   return (
     <Column>
       {secs.map((sec) => <PageSectionOf key={sec.key} cat={cat} values={values} sec={sec} />)}
@@ -284,9 +318,24 @@ function HubPage({ cat, values, hub }: Of & { hub: Hub }): UiNode {
   );
 }
 
+/** How many of each of the other flags' pages' flags are on, as one text ("" while they are not made). */
+function hubCounts(cat: ProgressHostCatalog, values: ProgressHostValues | null): string {
+  const made = hubsMade?.cat === cat ? hubsMade.hubs : null;
+  if (!made)
+    return "";
+  let out = "";
+  for (const hub of made) {
+    let on = 0;
+    for (const f of hub.flags)
+      on += (values?.flags[f] ?? 0) > 0 ? 1 : 0;
+    out += `${on},`;
+  }
+  return out;
+}
+
 /** Progress's list: a link to each part of the story and each side quest (its state as its value), then to the other
  *  flags' pages, an area's each, the talks, the shared cutscenes (how many are on). */
-function PartsList({ cat, values }: Of): UiNode {
+const PartsList = memo(function PartsList({ cat, values }: Of & { made: boolean }): UiNode {
   const of = (side: boolean) => cat.groups.map((g, i) => (g.side === side ? i : -1)).filter((i) => i >= 0);
   const link = (g: number) => (
     <Link key={cat.groups[g]!.key} label={groupTitle(cat.groups[g]!, t)} value={stateText(values?.groups[g], t)}
@@ -310,7 +359,8 @@ function PartsList({ cat, values }: Of): UiNode {
       ) : null}
     </Column>
   );
-}
+}, (x, y) => x.cat === y.cat && x.made === y.made && sameList(x.values?.groups, y.values?.groups)
+  && hubCounts(x.cat, x.values) === hubCounts(y.cat, y.values));
 
 function ProgressPage(): UiNode {
   const n = useSyncExternalStore(subscribe, snapshot);
@@ -326,7 +376,7 @@ function ProgressPage(): UiNode {
       <Lines n={n} />
       {to && "part" in to && cat.groups[to.part] ? <PartPage cat={cat} values={n.values} g={to.part} />
         : hub ? <HubPage cat={cat} values={n.values} hub={hub} />
-        : <PartsList cat={cat} values={n.values} />}
+        : <PartsList cat={cat} values={n.values} made={hubsMade?.cat === cat} />}
     </Column>
   );
 }
@@ -365,9 +415,7 @@ function CollectiblesPage(): UiNode {
       </Section>
       <Section title={t("Areas")} collapsible={false}>
         {shown.map(([a, c]) => (
-          <Section key={a.folder} id={`collectibles:${a.folder}`} title={a.name} value={count(c)} shut>
-            <AreaRows cat={cat} values={n.values} a={a} picked={picked} />
-          </Section>
+          <AreaSection key={a.folder} cat={cat} values={n.values} a={a} picked={picked} count={count(c)} />
         ))}
       </Section>
     </Column>
