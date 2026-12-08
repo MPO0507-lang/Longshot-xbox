@@ -57,5 +57,8 @@ slot (`HOS_START_SLOT`) alone starts none. The game's title graph (`Sequence/Nor
 save branch goes from the title's setup straight to the saved-game load, and once the title has started the save is \
 picked as the file list's card picks it; the game then loads it its own way. The save is the launcher's slot, else \
 the newest one the file list can load (slot_00 to slot_05 with its `progress.sav` and `caption.sav`). `none` when \
-no skip was asked for; `refused` (`why` says why) when nothing changed and the title shows."""
+no skip was asked for; `refused` (`why` says why) when nothing changed and the title shows. A run that needs no save \
+sets the mod's hidden `start` to `new` for itself alone (`LONGSHOT_SET=system/skip-title:start=new`): the graph's \
+two branches, with a save and without, then go straight to the game's new game, no save is chosen (`slot` and `save` \
+null) and the skip ends `started`."""
 returns = { type = "TitleSkip", doc = "The skip's state now, a fresh record." }

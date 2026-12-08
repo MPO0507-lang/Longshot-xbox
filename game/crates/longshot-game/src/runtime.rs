@@ -111,10 +111,23 @@ pub fn choose_saves(loader: &Loader) -> profiles::Run {
 
 /// The title skip (`api::title_skip`), armed at `game_init` before the game reads its title: when a loading system
 /// mod's `system.titleSkip` toggle is on for this start (the run's own value, else its options line, else its
-/// default). The launcher's slot alone arms nothing.
+/// default). The launcher's slot alone arms nothing. That mod's hidden `start` set to `new` for the run alone
+/// (`LONGSHOT_SET` or `--set`, never its options line) arms a new game in its place ([`api::title_skip::new_game`]).
 pub fn arm_title_skip(loader: &Loader) {
     let options: Arc<dyn api::settings::OptionsFile> = crate::options::early_doc();
-    let on = loader.rows().iter().filter(|r| r.system && loader.loads(&r.id)).any(|r| {
+    let skippers = || {
+        loader.rows().iter().filter(|r| r.system && loader.loads(&r.id)).filter(|r| {
+            loader.manifest(&r.id).is_some_and(|m| m.system.as_ref().is_some_and(|s| s.title_skip.is_some()))
+        })
+    };
+    let new = skippers().any(|r| {
+        crate::run_set::get(&r.id, api::title_skip::NEW_GAME_KEY).is_some_and(|v| v.trim() == api::title_skip::NEW_GAME)
+    });
+    if new {
+        api::title_skip::new_game();
+        return;
+    }
+    let on = skippers().any(|r| {
         let Some(m) = loader.manifest(&r.id) else { return false };
         let Some(key) = m.system.as_ref().and_then(|s| s.title_skip.clone()) else { return false };
         let text = crate::mod_tests::setting_switch(&r.id, &key)

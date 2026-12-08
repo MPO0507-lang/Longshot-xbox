@@ -208,6 +208,11 @@ setting each are these now: `system/cheats:debug_tools=1` (was `HOS_GAME_CHEATS=
 `system/cheats:heart_protection=1` (`HOS_GAME_PROTECT_HEARTS=1`), `system/skip-title:skip_opening=1`
 (`HOS_SKIP_OPENING=1`) and `system/discord:appId=<id>` (`HOS_DISCORD_APP_ID`).
 
+A run that needs no save starts a new game with no title screen, file list or question, whether the profile has saves
+or not: `system/skip-title:start=new` (a hidden setting kept for the run alone; with `skip_opening=1` too it starts in
+Kokiri Forest with no opening). The title graph's two branches, with a save and without, go from its setup straight to
+the game's own new game (`content::ainb::title::new_game`); `storage.saves.titleSkip()` ends `started`.
+
 ## The longshot/mods API for system mods
 
 ```ts
