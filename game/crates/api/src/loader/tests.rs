@@ -1736,6 +1736,50 @@ fn a_revocation_made_while_another_write_is_part_way_is_kept() {
     assert!(!has("a/one"), "a/one's revocation kept: {:?}", mem.text("/p/trust.json"));
 }
 
+/// The loader's view of the trust file is not lost to a reading without the lock that finds another program's write
+/// part way (a change that never got the lock is read again after it): a file that is not a list then leaves the view
+/// as it was, and a revocation made after it is kept.
+#[test]
+fn a_reading_part_way_through_another_programs_write_keeps_the_view() {
+    let mem = Arc::new(MemDisk::new());
+    for id in ["a/one", "b/two"] {
+        mem.put(format!("/p/mods/{id}/mod.toml"), script_mod(id, "\"memory.read\""));
+        mem.put(format!("/p/mods/{id}/main.js"), "");
+    }
+    mem.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/one\",\"on\":true},{\"id\":\"b/two\",\"on\":true}]}");
+    let whole = format!(
+        "{{\"mods\":[{{\"id\":\"b/two\",\"from\":\"{}\",\"granted\":[\"memory.read\"]}}]}}",
+        disk_from(&*mem, "/p/mods/b/two")
+    );
+    mem.put("/p/trust.json", whole.clone());
+    let has = |id: &str| trust_entry(&mem, id, &format!("/p/mods/{id}")).1.is_some_and(|g| g.contains("memory.read"));
+    let main = MainThread::for_tests();
+    let locks = Arc::new(Locks::new(&mem, false));
+    let mut cfg = config(&mem, &[]);
+    cfg.disk = Arc::clone(&locks) as Arc<dyn Disk>;
+    let (mut l, mut services) = started_on(&mem, cfg);
+    // (another program holds the lock and is part way through its write: a/one's grant never gets the lock)
+    locks.held.store(true, std::sync::atomic::Ordering::Relaxed);
+    let mut torn = whole.clone().into_bytes();
+    torn.truncate(whole.len() / 2);
+    mem.put("/p/trust.json", torn);
+    l.tab().edit(Edit::Permission { id: "a/one".into(), name: "memory.read".into(), on: true });
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    l.frame(&main, &mut services, &mut Scripts::default());
+    while !l.trust_queued.is_empty() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        l.frame(&main, &mut services, &mut Scripts::default());
+    }
+    assert!(l.trust_queued.is_empty(), "a/one's change answered");
+    // (the other program's write done, the lock let go: b/two's grant taken back)
+    mem.put("/p/trust.json", whole);
+    locks.held.store(false, std::sync::atomic::Ordering::Relaxed);
+    l.tab().edit(Edit::Permission { id: "b/two".into(), name: "memory.read".into(), on: false });
+    l.frame(&main, &mut services, &mut Scripts::default());
+    assert_eq!(l.trust_close(std::time::Duration::from_secs(5)), 0);
+    assert!(!has("b/two"), "b/two's revocation kept: {:?}", mem.text("/p/trust.json"));
+}
+
 /// The game's close finishes the trust writer: a change waiting for the profile's edit lock waits no more (said not
 /// kept, the file as it was), and one that can be written is written before the close returns, never cut short.
 #[test]
