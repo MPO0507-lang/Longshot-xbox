@@ -336,7 +336,7 @@ export default {
       await game.frames(20, { dt: 0.2 });
       assert.ok(!ids().includes("first-container-from-pieces"), "a stale total with a nonempty piece meter does not count");
 
-      game.setHeld("Obj_Heart_Piece", 0).enterMap("test-village");
+      game.setHeld("Obj_Heart_Piece", 0);
       await game.waitFor(() => ids().includes("first-container-from-pieces"), 180);
       assert.deepEqual(game.faults, []);
     },
@@ -734,6 +734,38 @@ export default {
     assert.equal(sidebarHighlight(0, "pause-toast-settings"), 3);
     assert.equal(sidebarHighlight(0, undefined), 0);
     assert.equal(sidebarHighlight(1, "achievements-green"), 1);
+  },
+
+  "refreshes tracked placement flags when the native watcher takes a new baseline": {
+    fake: true,
+    run: async (game, assert) => {
+      game.setSetting("achievements_enabled", true).setSetting("notifications", false);
+      game.contentData({ placements: testPlacements });
+      game.loadSlot(0).enterMap("test-field");
+      await game.frames(65);
+      assert.equal(game.storedData("profile")?.unlocked, undefined);
+      for (let index = 0; index < 65; index++) {
+        game.checkPlace((0x10000 + index).toString(16).padStart(16, "0"));
+      }
+      game.checkPlace(hammerChest);
+      await game.waitFor(() => game.storedData("profile")?.unlocked !== undefined, 120);
+      assert.deepEqual(game.storedData("profile")?.unlocked, { revision: 2, ids: ["megaton-hammer"] });
+      assert.deepEqual(game.faults, []);
+    },
+  },
+
+  "records a purchase made in the game update immediately after opting in": {
+    fake: true,
+    run: async (game, assert) => {
+      game.contentData({ placements: testPlacements });
+      game.loadSlot(0).enterMap("test-field");
+      await game.frames(10);
+      game.setSetting("achievements_enabled", true);
+      game.takeItem("Weapon_Shield_Deku", 1, "bought");
+      await game.waitFor(() => game.storedData("save")?.["purchased-equipment"] !== undefined, 60);
+      assert.deepEqual(game.storedData("save")?.["purchased-equipment"], ["deku-shield"]);
+      assert.deepEqual(game.faults, []);
+    },
   },
 
   "credits a previously opened Hammer chest without carrying the Hammer": {

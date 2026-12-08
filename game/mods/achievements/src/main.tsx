@@ -3,7 +3,7 @@ import type { Subscription } from "longshot";
 import { read } from "longshot/content";
 import { flags, mapLoaded, paused, pauseMenu, state, update } from "longshot/game";
 import { lang, t } from "longshot/i18n";
-import { checked, granted, held } from "longshot/items";
+import { checked, checksReset, granted, held } from "longshot/items";
 import log from "longshot/log";
 import player from "longshot/player";
 import settings from "longshot/settings";
@@ -214,6 +214,7 @@ let pageUpdate: Subscription | undefined;
 let startupAwards: string[] | undefined;
 let startupToast: Subscription | undefined;
 const subscriptions: Subscription[] = [];
+let queuedReconcile: Subscription | undefined;
 let progress = new Map<string, number>();
 let visibleCatalog: readonly Achievement[] = catalog;
 
@@ -552,9 +553,8 @@ function observeStoryHealth(map: string | null, periodic: boolean): void {
   const maxLife = player.state()?.maxLife;
   if (maxLife == null) return;
   // Map and player state settle separately. Confirm health on successive periodic checks.
-  if (healthSample?.map === map && healthSample.maxLife === maxLife && mainWorldMaxHearts !== maxLife / 4) {
+  if (healthSample?.map === map && healthSample.maxLife === maxLife) {
     mainWorldMaxHearts = maxLife / 4;
-    inventory.delete("Obj_Heart_Piece");
   }
   healthSample = { map, maxLife };
 }
@@ -571,7 +571,7 @@ function playerProgress(checks: CollectibleChecks, onStoryMap: boolean): Record<
   if (heartPieces === 3 && onStoryMap && mainWorldMaxHearts !== null && bossContainers !== null
     && containers.length === 8 && containers.every((flag) => flag !== null) && mainWorldMaxHearts === 4 + bossContainers) {
     const link = player.state();
-    if (link?.heartPieces === 4 && link.maxLife === mainWorldMaxHearts * 4 && inventoryHeld("Obj_Heart_Piece") === 0) {
+    if (link?.heartPieces === 4 && link.maxLife === mainWorldMaxHearts * 4 && held("Obj_Heart_Piece") === 0) {
       heartPieces = 4;
     }
   }
@@ -635,6 +635,14 @@ function reconcile(periodic = false): void {
     signature = updated;
     queuePageUpdate();
   }
+}
+
+function queueReconcile(): void {
+  // Item grants and placement baseline resets can arrive in the same frame.
+  queuedReconcile ??= after(0, () => {
+    queuedReconcile = undefined;
+    reconcile();
+  });
 }
 
 function recordAwards(awards: readonly string[]): void {
@@ -743,22 +751,26 @@ function syncEnabled(): void {
       mapLoaded.on(() => {
         bossTimes = undefined;
         inventory.clear();
-        reconcile();
+        queueReconcile();
       }),
       paused.on(({ paused: nowPaused }) => {
         if (!nowPaused) {
           inventory.clear();
-          reconcile();
+          queueReconcile();
         }
+      }),
+      checksReset.on(() => {
+        inventory.clear();
+        resetSavedPlacements();
+        queueReconcile();
       }),
       checked.on(({ id, resets }) => {
         if (resets) return;
         const skulltula = collectibles?.skulltulas.has(id);
         if (!skulltula && !rewardPlacementIds.has(id) && !heartPlacementIds.has(id)) return;
         savedPlacementValues.set(id, true);
-        if (heartPlacementIds.has(id)) inventory.delete("Obj_Heart_Piece");
         if (skulltula && savedPlacementsReady) (collectedSkulltulas ??= new Set()).add(id);
-        reconcile();
+        queueReconcile();
       }),
       granted.on(({ item, reason }) => {
         if (settings.get(enableSetting) !== true) return;
@@ -768,12 +780,10 @@ function syncEnabled(): void {
         if (bought && state().mode !== "title") {
           const previous = purchases();
           if (!previous.includes(bought)) save.set(purchasesKey, [...previous, bought]);
-          reconcile();
-        } else if (changed) {
-          reconcile();
         }
+        if (changed) queueReconcile();
       }),
-      // Some story flags have no hook. Sample them without re-reading inventory or placement flags.
+      // Some story flags have no hook. Placement checks and equipment fallbacks use their snapshots.
       every(1, () => {
         if (pruneRegistrations()) refreshModCatalog();
         reconcile(true);
@@ -800,6 +810,8 @@ function syncEnabled(): void {
     placementRetry?.off();
     placementRetry = undefined;
     placementRetryDelay = 1;
+    queuedReconcile?.off();
+    queuedReconcile = undefined;
     resetSavedPlacements();
     toastGeneration++;
     toastQueue = Promise.resolve();

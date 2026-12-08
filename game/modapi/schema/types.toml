@@ -548,6 +548,14 @@ fields = [
 ]
 
 [[record]]
+name = "ItemChecksReset"
+since = "0.1"
+doc = "What `items.checksReset` carries: the placement watcher took a new baseline."
+fields = [
+  { name = "frame", type = "int", doc = "The game frame the new baseline was taken in (`Frame.frame`)." },
+]
+
+[[record]]
 name = "ItemGrantedEvent"
 since = "0.1"
 doc = "What `items.granted` carries: an item reached Link's inventory."

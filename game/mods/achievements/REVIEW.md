@@ -8,7 +8,7 @@ This branch contains the achievement catalog, persisted progress, translations, 
 
 ## P2 fixes
 
-- [x] Tie the native item watch to active item-event subscriptions or grant support. Holding the read permission alone no longer starts the watch. The Achievements mod backfills placement flags in batches for the active save and then uses placement events. Inventory fallbacks refresh on item events and game transitions.
+- [x] Tie the native item watch to active item-event subscriptions or grant support. Holding the read permission alone no longer starts the watch. The Achievements mod backfills placement flags in batches for the active save and then uses placement events. A native baseline reset triggers another backfill if individual events were skipped. Equipment fallbacks refresh on item events and game transitions.
 - [x] Paginate the settings catalog. Up to 160 cards are mounted at once, leaving room under the renderer's 2,000-node mod budget for pause and toast UI. The pagination test exercises the last page and a preview toast.
 - [x] Retry failed placement data reads with backoff and reuse successful responses, including empty maps. Newly discovered placements join the active save's backfill.
 - [x] Accept the existing fallback Gold presentation.

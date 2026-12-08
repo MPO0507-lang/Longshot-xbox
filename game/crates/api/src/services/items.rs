@@ -33,8 +33,8 @@ use std::path::PathBuf;
 use game_sites::MainThread;
 
 use crate::bindings::{
-    EventId, GrantOptions, GrantResult, ItemCheckedEvent, ItemGrantedEvent, ItemReason, ItemsApi, Permission,
-    RemoveOptions,
+    EventId, GrantOptions, GrantResult, ItemCheckedEvent, ItemChecksReset, ItemGrantedEvent, ItemReason, ItemsApi,
+    Permission, RemoveOptions,
 };
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
@@ -240,6 +240,7 @@ pub(crate) struct ItemsService {
     frames: i64,
     /// Storage's save serial at the last step.
     last_serial: u32,
+    checks_reset: bool,
     /// After a reload storage had not yet seen: its serial then and the frame giving waits until.
     hold: Option<(u32, i64)>,
     pub(crate) path: Option<PathBuf>,
@@ -292,6 +293,7 @@ struct Seen {
     /// Each event, with an add's tag (0: none).
     out: Vec<(EventId, crate::value::Value, u32)>,
     reloaded: Vec<bool>,
+    checks_reset: bool,
     saved: usize,
 }
 
@@ -301,6 +303,9 @@ impl game_core::items::Sink for Seen {
         let map = if c.map.is_ascii() { c.map.clone() } else { String::new() };
         let ev = ItemCheckedEvent { location: format!("{map}/{id}"), map, id, resets: c.resets };
         self.out.push((EventId::ItemsChecked, ev.to_value(), 0));
+    }
+    fn checks_reset(&mut self) {
+        self.checks_reset = true;
     }
     fn granted(&mut self, g: &game_core::items::Grant) {
         // (the mod and key are filled from the queue by tag, below)
@@ -513,12 +518,35 @@ impl Services {
         item.to_owned()
     }
 
+    fn items_listened(&self, scripts: &dyn ScriptHost) -> bool {
+        self.held_by_any_p(Permission::ItemsRead)
+            && (scripts.listened(EventId::ItemsChecked as u16)
+                || scripts.listened(EventId::ItemsChecksReset as u16)
+                || scripts.listened(EventId::ItemsGranted as u16))
+    }
+
+    /// Apply changes in subscriptions made later in the frame, before the next game update.
+    pub(crate) fn items_sync_watch(&self, main: &MainThread, scripts: &dyn ScriptHost) {
+        let f = game_core::items::features();
+        let watch = (f.checked || f.granted || f.give || f.held)
+            && (self.held_by_any_p(Permission::ItemsGrant) || self.items_listened(scripts));
+        game_core::items::watch(main, watch);
+    }
+
+    /// Placement baselines reset at most once per item poll, after its individual events have been delivered.
+    pub(crate) fn items_checks_reset(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
+        if std::mem::take(&mut self.items.get_mut().checks_reset) && scripts.listened(EventId::ItemsChecksReset as u16)
+        {
+            let ev = ItemChecksReset { frame: self.frame_no() };
+            scripts.fire(main, self, EventId::ItemsChecksReset as u16, &ev.to_value(), None);
+        }
+    }
+
     /// The items' frame, after `update`: the service's events, then one grant given; the file written when it
     /// changed.
     pub(crate) fn items_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
         // (no list made while no running mod may grant: the frame's usual case)
-        let read = self.held_by_any_p(Permission::ItemsRead)
-            && (scripts.listened(EventId::ItemsChecked as u16) || scripts.listened(EventId::ItemsGranted as u16));
+        self.items_sync_watch(main, scripts);
         let grant_ids: Vec<ModId> = if self.held_by_any_p(Permission::ItemsGrant) {
             self.running_ids().into_iter().filter(|id| self.holds_p(id, Permission::ItemsGrant)).collect()
         } else {
@@ -526,8 +554,6 @@ impl Services {
         };
         let grant = !grant_ids.is_empty();
         let f = game_core::items::features();
-        let has = f.checked || f.granted || f.give || f.held;
-        let watch = (read || grant) && has;
         let disk = std::sync::Arc::clone(&self.disk);
         self.items.get_mut().frames += 1;
         // (what became of the slots: followed whether or not a mod grants now, as the file holds their grants)
@@ -539,10 +565,7 @@ impl Services {
                 it.slot_changed(c);
             }
         }
-        if watch != game_core::items::watching() {
-            game_core::items::watch(main, watch);
-        }
-        if watch {
+        if game_core::items::watching() {
             if grant {
                 let now = self.storage.get_mut().slot(main);
                 let it = self.items.get_mut();
@@ -556,6 +579,7 @@ impl Services {
             let mut seen = Seen::default();
             game_core::items::poll(main, &mut seen);
             let reloaded = !seen.reloaded.is_empty();
+            self.items.get_mut().checks_reset = seen.checks_reset;
             self.items_apply(seen, main, scripts);
             let serial = self.storage.get_mut().save_serial();
             if self.items.get_mut().may_give(serial, reloaded) && grant && f.give {

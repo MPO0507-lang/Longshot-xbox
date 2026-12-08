@@ -161,6 +161,9 @@ pub trait Sink {
         let _ = check;
     }
 
+    /// The placement baseline was replaced without emitting individual checks.
+    fn checks_reset(&mut self) {}
+
     /// An item reached Link.
     fn granted(&mut self, grant: &Grant) {
         let _ = grant;
@@ -356,6 +359,9 @@ static SAVES: AtomicU32 = AtomicU32::new(0);
 
 fn record(g: Grant) {
     let mut r = RECORDED.lock().unwrap_or_else(PoisonError::into_inner);
+    if !WATCHING.load(Ordering::Acquire) {
+        return;
+    }
     if r.grants.len() < layout::RECORDED_MAX {
         r.grants.push(g);
     } else {
@@ -603,8 +609,8 @@ fn sites() -> &'static [(Option<SiteId>, game_sites::SiteFn); 3] {
     })
 }
 
-/// The watch on or off (`game_items_watch`). On: the sites on, the flags compared from the next poll (its first takes
-/// the copy and reports nothing). Off: the sites off and the copies dropped.
+/// The watch on or off (`game_items_watch`). On: take a starting snapshot and turn on the sites.
+/// Off: turn off the sites and discard observations that have no remaining consumer.
 pub fn watch(main: &MainThread, on: bool) {
     if on == WATCHING.load(Ordering::Relaxed) {
         return;
@@ -617,6 +623,15 @@ pub fn watch(main: &MainThread, on: bool) {
         p.song_was = [None; crate::layout::songs::SONGS_MAX];
         p.song_tag = [0; crate::layout::songs::SONGS_MAX];
         p.song_taken = [false; crate::layout::songs::SONGS_MAX];
+        if let Some(mgr) = GameData::current() {
+            let p = &mut *p;
+            if let Some(entries) = bool64_now(mgr, &mut p.buf) {
+                p.scan.pass(entries, &p.buf, "", &mut |_| {});
+            }
+            for (known, &hash) in p.song_was.iter_mut().zip(&songs().flags) {
+                *known = mgr.bool(hash);
+            }
+        }
         WATCHING.store(true, Ordering::Release);
     }
     for (site, f) in sites() {
@@ -629,6 +644,9 @@ pub fn watch(main: &MainThread, on: bool) {
         WATCHING.store(false, Ordering::Release);
         p.scan.drop_copy();
         p.buf = Vec::new();
+        let mut recorded = RECORDED.lock().unwrap_or_else(PoisonError::into_inner);
+        recorded.grants.clear();
+        recorded.dropped = 0;
     }
 }
 
@@ -654,6 +672,7 @@ fn bool64_now(mgr: GameData, buf: &mut Vec<u8>) -> Option<u64> {
 struct Report {
     saved: bool,
     checks: Vec<Check>,
+    checks_reset: bool,
     reloaded: Option<bool>,
     grants: Vec<Grant>,
     lost: u32,
@@ -671,6 +690,9 @@ pub fn poll(main: &MainThread, sink: &mut impl Sink) {
     }
     for c in &r.checks {
         sink.checked(c);
+    }
+    if r.checks_reset {
+        sink.checks_reset();
     }
     if let Some(certain) = r.reloaded {
         sink.reloaded(certain);
@@ -712,8 +734,11 @@ fn poll_report(main: &MainThread, songs: &Songs) -> Report {
             // (save.load said so: the copy taken anew, nothing reported)
             p.scan.drop_copy();
             p.scan.pass(entries, &p.buf, &map, &mut |_| {});
-        } else if p.scan.pass(entries, &p.buf, &map, &mut |c| out.checks.push(c)) == ScanOutcome::Reloaded {
-            reloaded = true;
+            out.checks_reset = true;
+        } else {
+            let outcome = p.scan.pass(entries, &p.buf, &map, &mut |c| out.checks.push(c));
+            out.checks_reset = outcome != ScanOutcome::Compared;
+            reloaded = outcome == ScanOutcome::Reloaded;
         }
     }
 
