@@ -445,6 +445,10 @@ fn bone_hooks_stand_aside_during_the_pass_reference_only() {
         c.x[0] = STATE + 24;
         c.x[1] = OUT;
         let before = stats::total(Piece::Bones, S::Calls);
+        // Another fiber can reach the same continuation on this host worker.
+        let mut other = Ctx::zeroed();
+        end_reference(&mut other);
+        assert_eq!(stats::total(Piece::Pass, S::Pending), 1);
         assert_eq!(leaf(&mut c), 0);
         assert_eq!(stats::total(Piece::Bones, S::Calls), before);
         c.x[1] = MODEL;

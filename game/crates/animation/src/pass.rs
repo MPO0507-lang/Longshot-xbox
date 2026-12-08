@@ -629,7 +629,11 @@ pub(crate) fn on_pass(cx: &mut SiteCx<'_, '_>) -> i32 {
 /// The check-only before site. The remainder sees the translated primary part's original result.
 pub(crate) fn on_pass_end(cx: &mut SiteCx<'_, '_>) -> i32 {
     use crate::stats::{self, S};
-    let Some(want) = PENDING.take() else { return 0 };
+    let context = crate::ctx(cx).cast_const();
+    let want = PENDING.with_borrow_mut(|slot| {
+        if slot.as_ref().is_some_and(|p| p.context == context) { slot.take() } else { None }
+    });
+    let Some(want) = want else { return 0 };
     let got = Regs::of(cx);
     let regs = &want.regs;
     let live = (1 << BINDINGS_X) | (1 << 12) | (1 << MODEL_X) | (1 << 29) | (1 << 31);
