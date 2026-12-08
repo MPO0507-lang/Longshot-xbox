@@ -9,14 +9,14 @@ const PAD_BASE: u32 = 0xf700;
 const FACE_CODES: u32 = 32;
 const LIMIT: usize = 32 << 20;
 
-// Native Guide roles in binding-table order. The two stick icons use the game's fixed stick artwork.
+// Native Guide roles in binding-table order.
 const ROLES: [(&str, char, char); 16] = [
     ("A", 'R', '\u{e040}'),
     ("B", 'R', '\u{e041}'),
     ("X", 'R', '\u{e042}'),
     ("Y", 'R', '\u{e043}'),
-    ("LStick", 'L', '\u{e056}'),
-    ("RStick", 'R', '\u{e057}'),
+    ("LStick", 'L', '\u{e05e}'),
+    ("RStick", 'R', '\u{e05f}'),
     ("L", 'L', '\u{e044}'),
     ("R", 'R', '\u{e045}'),
     ("ZL", 'L', '\u{e046}'),
@@ -38,9 +38,6 @@ fn fixed_icons(source: &[u8], face: i32, binds: &[i32; 16]) -> Option<Vec<u8>> {
         return None;
     }
     for (index, ((name, side, original), &pad)) in ROLES.iter().copied().zip(binds).enumerate() {
-        if matches!(index, 4 | 5) {
-            continue;
-        }
         let label = format!("{PREFIX}{name}_00-T_Icon{side}_00");
         let entry = messages.find(label.as_bytes())?;
         let bytes = &mut messages.entries[entry].text;
@@ -49,8 +46,17 @@ fn fixed_icons(source: &[u8], face: i32, binds: &[i32; 16]) -> Option<Vec<u8>> {
             return None;
         }
         let glyph = bytes.get_mut(..3)?;
-        if (0..game_core::prompts::PAD_ART_N).contains(&pad) {
-            let fixed = char::from_u32(PAD_BASE + FACE_CODES * face as u32 + pad as u32)?;
+        let fixed = match index {
+            // The solver always places the movement and camera rows on their analog sticks.
+            // The font also carries the untouched "any direction" stock glyphs (STICK_GAME in game-core).
+            4 => Some('\u{f8d6}'),
+            5 => Some('\u{f8dd}'),
+            _ if (0..game_core::prompts::PAD_ART_N).contains(&pad) => {
+                char::from_u32(PAD_BASE + FACE_CODES * face as u32 + pad as u32)
+            }
+            _ => None,
+        };
+        if let Some(fixed) = fixed {
             let mut utf8 = [0; 4];
             glyph.copy_from_slice(fixed.encode_utf8(&mut utf8).as_bytes());
         } else {
@@ -114,6 +120,9 @@ mod tests {
         assert_eq!(after.get(format!("{PREFIX}X_00-T_IconR_00").as_bytes()).unwrap().text, "\u{f76c}\0".as_bytes());
         for role in ["Y_00-T_IconR_00", "L_00-T_IconL_00"] {
             assert_eq!(after.get(format!("{PREFIX}{role}").as_bytes()).unwrap().text, b"   \0");
+        }
+        for (role, glyph) in [("LStick_00-T_IconL_00", "\u{f8d6}\0"), ("RStick_00-T_IconR_00", "\u{f8dd}\0")] {
+            assert_eq!(after.get(format!("{PREFIX}{role}").as_bytes()).unwrap().text, glyph.as_bytes());
         }
         let mismatched = format!("{PREFIX}X_00-T_IconR_00");
         before.set(&mismatched, "wrong role", Tags::game()).unwrap();

@@ -1116,11 +1116,42 @@ static int prepare_prompt(int which, char path[MAX_PATH]) {
     return *state == 2;
 }
 
+static char prompt_paths[3][MAX_PATH];
+static char guide_locale[MAX_PATH], guide_paths[3][MAX_PATH];
+static volatile LONG guide_state;   /* 0 unchecked, 1 preparing, 2 ready, 3 use the standard files */
+
+static int prompt_archive(const char *key) {
+    if (!strcmp(key, FONT_PATH)) return 0;
+    if (!strcmp(key, TEXTURES_PATH)) return 1;
+    if (!strcmp(key, LAYOUTS_PATH)) return 2;
+    return -1;
+}
+
+static int guide_locale_key(const char *key, size_t n) {
+    return n > 13 && !strncmp(key, "mals/", 5) && !strchr(key + 5, '/') && !strcmp(key + n - 8, ".sarc.zs");
+}
+
+/* Accepted Guide resources stay paired until restart, even if a mod adds a replacement while it runs. */
+int hos_prompts_startup_file(const char *key, char *out, size_t cap) {
+    const int which = prompt_archive(key);
+    if (which < 0 && !guide_locale_key(key, strlen(key))) return 0;
+    LONG state = InterlockedCompareExchange(&guide_state, 0, 0);
+    while (state == 1) {
+        Sleep(1);
+        state = InterlockedCompareExchange(&guide_state, 0, 0);
+    }
+    if (state != 2 || (which < 0 && strcmp(key, guide_locale))) return 0;
+    const char *path = which == 0 ? prompt_paths[0] : guide_paths[which < 0 ? 0 : which];
+    const size_t size = strlen(path) + 1;
+    if (size > cap) return 0;
+    memcpy(out, path, size);
+    return 1;
+}
+
 /* mods.c: the file for a RomFS path the prompts replace (key: lower case, '/'), 1 with one. mod: a mod's file for it, or NULL.
    A mod's own wins, but for the size table: that gets our entries merged in (sizes) */
 int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap) {
     volatile LONG *const state = romfs_state;
-    static char path[3][MAX_PATH];
     const size_t kn = strlen(key);
     if (!strncmp(key, SIZES_PATH, sizeof SIZES_PATH - 1) && kn > 14 && !strcmp(key + kn - 14, ".rsizetable.zs")) {
         char dir[MAX_PATH];   /* (the game's own size table with room for the font, larger than its: own_sizes) */
@@ -1130,36 +1161,32 @@ int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap) {
         if (mod) return sizes(key, mod, out, cap) > 0;
         return own_sizes(key, out, cap) > 0;
     }
-    const int which = !strcmp(key, FONT_PATH) ? 0 : !strcmp(key, TEXTURES_PATH) ? 1 : !strcmp(key, LAYOUTS_PATH) ? 2 : -1;
-    const int locale = kn > 13 && !strncmp(key, "mals/", 5) && !strchr(key + 5, '/') && !strcmp(key + kn - 8, ".sarc.zs");
+    const int which = prompt_archive(key);
+    if (which == 0 && hos_prompts_startup_file(key, out, cap)) return 1;
+    const int locale = guide_locale_key(key, kn);
     if (locale || which > 0) {
-        static volatile LONG guide;   /* 0 unchecked, 1 preparing, 2 ready, 3 use the standard files */
-        static char guide_locale[MAX_PATH], guide_paths[3][MAX_PATH];
-        if (InterlockedCompareExchange(&guide, 1, 0) == 0) {
+        if (InterlockedCompareExchange(&guide_state, 1, 0) == 0) {
             const char *overlay = getenv("HOS_FS_OVERLAY");
-            const char *const files[] = {FONT_PATH, TEXTURES_PATH, LAYOUTS_PATH};
+            const char *const files[] = {key, FONT_PATH, TEXTURES_PATH, LAYOUTS_PATH};
             int ready = 0;
             if (locale && !mod && kn < sizeof guide_locale && (!overlay || !*overlay) &&
                 !hos_mods_replaces_any(files, sizeof files / sizeof files[0]) &&
-                prepare_prompt(0, path[0]) && startup_guide_files(key, guide_paths)) {
+                prepare_prompt(0, prompt_paths[0]) && startup_guide_files(key, guide_paths)) {
                 memcpy(guide_locale, key, kn + 1);
+                InterlockedExchange(&state[1], 2);
+                InterlockedExchange(&state[2], 2);
                 ready = 1;
             }
-            InterlockedExchange(&guide, ready ? 2 : 3);
+            InterlockedExchange(&guide_state, ready ? 2 : 3);
         }
-        while (guide == 1) Sleep(1);
-        if (guide == 2 && !mod && (which > 0 || !strcmp(key, guide_locale))) {
-            if (which > 0) InterlockedCompareExchange(&state[which], 2, 0);
-            snprintf(out, cap, "%s", guide_paths[which > 0 ? which : 0]);
-            return 1;
-        }
+        if (hos_prompts_startup_file(key, out, cap)) return 1;
     }
     if (which < 0) return 0;
     if (mod) {   /* (the mod's file: the same whatever the face, as one none was served for) */
         InterlockedCompareExchange(&state[which], 3, 0);
         return 0;
     }
-    if (!prepare_prompt(which, path[which])) return 0;
-    snprintf(out, cap, "%s", path[which]);
+    if (!prepare_prompt(which, prompt_paths[which])) return 0;
+    snprintf(out, cap, "%s", prompt_paths[which]);
     return 1;
 }
