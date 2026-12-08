@@ -479,9 +479,12 @@ pub struct Loader {
     trust_saver: Option<TrustSaver>,
     /// The mods whose last change of the trust file could not be kept: the Mods tab says so.
     trust_failed: Vec<String>,
-    /// The last value asked of each mod's copy's key of the trust file (its [`copy_key`], key, value): what the next
-    /// change of that copy compares with. Another copy (the mod updated while the game runs) starts from the file.
-    trust_queued: Vec<(String, String, String)>,
+    /// The changes of the trust file asked and not answered yet, the newest of each mod's copy's key (its
+    /// [`copy_key`], key, value, its sequence): what the next change of that copy compares with while one is on its
+    /// way. None: the file, as the loader last read it.
+    trust_queued: Vec<(String, String, String, u64)>,
+    /// The sequence of the last change of the trust file asked ([`TrustJob::seq`]).
+    trust_seq: u64,
     /// The tab's order and switches when the list was last read or written: what differs is this run's change.
     synced: Vec<(String, bool)>,
     /// The `"granted"` lists the player's answers gave in this run, written into each entry at every write.
@@ -750,6 +753,8 @@ struct TrustJob {
     file_from: Option<Option<String>>,
     /// The game is confined: it cannot write the file, and the builder is asked.
     confined: bool,
+    /// Its place in the order changes were asked: the newest of its copy's key is the one the loader still waits for.
+    seq: u64,
 }
 
 /// What came of a change of the trust file.
@@ -792,6 +797,16 @@ struct TrustState {
     left: usize,
     writing: bool,
     stopped: bool,
+    /// The close's deadline, published as it starts: no write is admitted from it on, whether or not the close has
+    /// woken to stop them yet.
+    deadline: Option<std::time::Instant>,
+}
+
+impl TrustState {
+    /// Whether a write may start `now`: not once the close stopped them, nor past its deadline.
+    fn admits(&self, now: std::time::Instant) -> bool {
+        !self.stopped && self.deadline.is_none_or(|d| now < d)
+    }
 }
 
 impl TrustShared {
@@ -816,7 +831,7 @@ impl TrustShared {
     /// ([`Self::done`]), or until it was refused ([`Self::refused`]).
     fn begin_write(&self) -> bool {
         let mut st = self.state();
-        if st.stopped {
+        if !st.admits(std::time::Instant::now()) {
             return false;
         }
         st.writing = true;
@@ -839,6 +854,7 @@ impl TrustShared {
         let grace = until + self.grace();
         let mut said = false;
         let mut st = self.state();
+        st.deadline = Some(st.deadline.map_or(until, |d| d.min(until)));
         while st.left > 0 {
             let now = std::time::Instant::now();
             if now < until {
@@ -876,21 +892,24 @@ impl TrustShared {
 /// still waits.
 const WRITE_STUCK: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// The trust writers this process started: what the game's close finishes ([`trust_flush`]).
-static TRUST_WRITERS: std::sync::Mutex<Vec<std::sync::Weak<TrustShared>>> = std::sync::Mutex::new(Vec::new());
+/// The trust writers this process started: what the game's close finishes ([`trust_flush`]); and whether the close
+/// began, after which a writer starts already stopped (one lock: a writer is either in the list the close finishes, or
+/// sees the close).
+static TRUST_WRITERS: std::sync::Mutex<(Vec<std::sync::Weak<TrustShared>>, bool)> =
+    std::sync::Mutex::new((Vec::new(), false));
 
-/// The game is closing (or restarting): each trust writer stops waiting for the profile's edit lock, finishes the change
-/// it is writing (never cut short: the file is never left part written), and says in the log each change it could not
-/// keep (a revocation the player made then holds for the run that ends, and the file keeps what it held). Waits `wait`
-/// at most. Any thread.
+/// The game is closing (or restarting): each trust writer stops waiting for the profile's edit lock, starts no write
+/// after `wait`, and says in the log each change it could not keep (a revocation the player made then holds for the run
+/// that ends, and the file keeps what it held). A write under way at the deadline is waited for until it returns, its
+/// putting back included, however long past `wait` (said in the log past [`WRITE_STUCK`]), so the file is never left
+/// part written by a normal close; an end the system forces (the host's watchdog) can still cut it. Any thread.
 pub fn trust_flush(wait: std::time::Duration) {
     let until = std::time::Instant::now() + wait;
-    let writers: Vec<Arc<TrustShared>> = TRUST_WRITERS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter()
-        .filter_map(std::sync::Weak::upgrade)
-        .collect();
+    let writers: Vec<Arc<TrustShared>> = {
+        let mut all = TRUST_WRITERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        all.1 = true;
+        all.0.iter().filter_map(std::sync::Weak::upgrade).collect()
+    };
     for w in writers {
         let left = w.close(until);
         if left > 0 {
@@ -928,8 +947,13 @@ impl TrustSaver {
             })
             .ok()?;
         let mut writers = TRUST_WRITERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        writers.retain(|w| w.strong_count() > 0);
-        writers.push(Arc::downgrade(&shared));
+        if writers.1 {
+            // (the game's close began: a writer started after it writes nothing)
+            shared.closing.store(true, std::sync::atomic::Ordering::Relaxed);
+            shared.state().stopped = true;
+        }
+        writers.0.retain(|w| w.strong_count() > 0);
+        writers.0.push(Arc::downgrade(&shared));
         Some(TrustSaver { jobs, done, pending: 0, shared })
     }
 }
@@ -1108,6 +1132,7 @@ impl Loader {
             trust_saver: None,
             trust_failed: Vec::new(),
             trust_queued: Vec::new(),
+            trust_seq: 0,
             synced: Vec::new(),
             granted_now: Vec::new(),
             want_start: false,
@@ -2424,11 +2449,7 @@ impl Loader {
             log(&format!("mods: {id}: {key} not kept: no copy of it the trust file can name"));
             return;
         };
-        let copy = copy_key(id, &from);
-        match self.trust_queued.iter_mut().find(|(q, k, _)| *q == copy && k == key) {
-            Some(q) => q.2 = value.to_owned(),
-            None => self.trust_queued.push((copy, key.to_owned(), value.to_owned())),
-        }
+        let seq = self.trust_ask(&copy_key(id, &from), key, value);
         let job = TrustJob {
             path,
             id: id.to_owned(),
@@ -2438,8 +2459,20 @@ impl Loader {
             before: before.to_owned(),
             file_from: self.row(id).and_then(|i| self.rows[i].bound_from.clone()),
             confined: (self.cfg.sandboxed)(),
+            seq,
         };
         self.trust_send(job);
+    }
+
+    /// A change of a copy's key asked: the newest on its way, with the next sequence.
+    fn trust_ask(&mut self, copy: &str, key: &str, value: &str) -> u64 {
+        self.trust_seq += 1;
+        let seq = self.trust_seq;
+        match self.trust_queued.iter_mut().find(|(q, k, _, _)| q == copy && k == key) {
+            Some(q) => (q.2, q.3) = (value.to_owned(), seq),
+            None => self.trust_queued.push((copy.to_owned(), key.to_owned(), value.to_owned(), seq)),
+        }
+        seq
     }
 
     /// A change of the trust file given to its writer (started at the first), or made here when there is none.
@@ -2503,13 +2536,16 @@ impl Loader {
     /// is on its way: the next change is compared with the file.
     fn trust_saved(&mut self, job: &TrustJob, saved: TrustSaved) {
         let id = job.id.as_str();
-        if saved == TrustSaved::Kept {
+        let copy = copy_key(id, &job.from);
+        let at = self.trust_queued.iter().position(|(q, k, _, _)| *q == copy && *k == job.key);
+        // (the newest asked of its copy's key: nothing of it waits now, and its next change is compared with the file)
+        let newest = at.filter(|&i| self.trust_queued[i].3 == job.seq);
+        if let Some(i) = newest {
+            self.trust_queued.remove(i);
+        }
+        if saved == TrustSaved::Kept || saved == TrustSaved::Stale {
+            // (Stale: a replacement's entry left as it is)
             self.trust_failed.retain(|f| f != id);
-        } else if saved == TrustSaved::Stale {
-            // (a replacement's entry left as it is: nothing of this mod waits, and its next change is compared with the
-            // file)
-            self.trust_failed.retain(|f| f != id);
-            self.trust_queued.retain(|(q, k, v)| !(*q == copy_key(id, &job.from) && *k == job.key && *v == job.value));
         } else {
             log(&format!(
                 "mods: {id}: the change of its unsafe permissions could not be kept in the trust file: it holds for this \
@@ -2521,28 +2557,27 @@ impl Loader {
             if !(job.confined && widens) && !self.trust_failed.iter().any(|f| f == id) {
                 self.trust_failed.push(id.to_owned());
             }
-            let copy = copy_key(id, &job.from);
-            let newer =
-                self.trust_queued.iter().find(|(q, k, _)| *q == copy && *k == job.key).map(|(_, _, v)| v.clone());
-            match newer {
-                // (a newer change of the mod is on its way, made from this one's value: one more after it, from what
-                // this one was asked from to the latest, so what this one took back is not left in the file)
-                Some(latest) if latest != job.value => {
-                    let again = TrustJob {
-                        path: job.path.clone(),
-                        id: job.id.clone(),
-                        from: job.from.clone(),
-                        key: job.key.clone(),
-                        value: latest,
-                        before: job.before.clone(),
-                        file_from: job.file_from.clone(),
-                        confined: job.confined,
-                    };
-                    self.trust_send(again);
-                }
-                _ => self
-                    .trust_queued
-                    .retain(|(q, k, v)| !(*q == copy_key(id, &job.from) && *k == job.key && *v == job.value)),
+            // (a newer change of the copy is on its way, made from this one's value: one more after it, from what this one
+            // was asked from to the latest, so what this one took back is not left in the file. A newer one of this one's
+            // value makes this change itself)
+            if newest.is_none()
+                && let Some(i) = at
+                && self.trust_queued[i].2 != job.value
+            {
+                let latest = self.trust_queued[i].2.clone();
+                let seq = self.trust_ask(&copy, &job.key, &latest);
+                let again = TrustJob {
+                    path: job.path.clone(),
+                    id: job.id.clone(),
+                    from: job.from.clone(),
+                    key: job.key.clone(),
+                    value: latest,
+                    before: job.before.clone(),
+                    file_from: job.file_from.clone(),
+                    confined: job.confined,
+                    seq,
+                };
+                self.trust_send(again);
             }
         }
         self.read_trust();
@@ -2553,10 +2588,11 @@ impl Loader {
     /// write from now on, and written now: the unsafe tier's in the trust file, the rest in `profile.json`.
     fn grants_save(&mut self, id: &str, all: &str) {
         let unsafe_now = trust::granted(None, Some(all)).unwrap_or_else(|| "[]".into());
-        // (the last change asked of the trust file, which a change still being made has not reached yet; else the file)
+        // (the last change asked of the trust file while one is on its way, which the file has not reached yet; else the
+        // file)
         let copy = self.row(id).and_then(|i| self.rows[i].from.as_deref()).map(|f| copy_key(id, f));
-        let had = match self.trust_queued.iter().find(|(q, k, _)| copy.as_ref() == Some(q) && k == "granted") {
-            Some((_, _, v)) => v.clone(),
+        let had = match self.trust_queued.iter().find(|(q, k, _, _)| copy.as_ref() == Some(q) && k == "granted") {
+            Some((_, _, v, _)) => v.clone(),
             None => {
                 trust::granted(None, self.trusted(id).and_then(|e| e.raw("granted"))).unwrap_or_else(|| "[]".into())
             }

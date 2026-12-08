@@ -1182,6 +1182,8 @@ struct Locks {
     /// Each write in place of the trust file takes this long (ms) once it has begun, `writes` counting those begun.
     stall_ms: std::sync::atomic::AtomicU64,
     writes: std::sync::atomic::AtomicUsize,
+    /// Each read of the trust file takes this long (ms).
+    read_stall_ms: std::sync::atomic::AtomicU64,
 }
 
 impl Locks {
@@ -1192,12 +1194,18 @@ impl Locks {
             taken: std::sync::atomic::AtomicUsize::new(0),
             stall_ms: std::sync::atomic::AtomicU64::new(0),
             writes: std::sync::atomic::AtomicUsize::new(0),
+            read_stall_ms: std::sync::atomic::AtomicU64::new(0),
         }
     }
 }
 
 impl Disk for Locks {
     fn read(&self, path: &Path, limit: usize) -> Result<Vec<u8>, crate::disk::DiskError> {
+        // (the trust file's reads alone: a job that reaches its write late)
+        if path.ends_with("trust.json") {
+            let ms = self.read_stall_ms.load(std::sync::atomic::Ordering::Relaxed);
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
         self.mem.read(path, limit)
     }
     fn read_inside(&self, root: &Path, rel: &str, limit: usize) -> Result<Vec<u8>, crate::disk::DiskError> {
@@ -1383,6 +1391,7 @@ fn a_queued_change_of_grants_keeps_what_another_change_added_since() {
         before: before.into(),
         file_from: None,
         confined: false,
+        seq: 0,
     };
     // (memory.read taken back while the Accept added exefs)
     assert_eq!(super::granted_now(Some(text.as_bytes()), &job("[\"memory.read\"]", "[]")), "[\"exefs\"]");
@@ -1604,6 +1613,46 @@ fn the_close_waits_for_a_write_under_way_past_its_grace() {
     assert_eq!(l.trust_close(std::time::Duration::from_millis(100)), 0, "the write under way finished");
     assert!(t.elapsed() >= std::time::Duration::from_millis(1000), "waited past the grace: {:?}", t.elapsed());
     assert_eq!(trust_entry(&mem, "a/peek", dir).1.as_deref(), Some("[\"memory.read\"]"), "the file whole, written");
+}
+
+/// The close's deadline admits no write from it on, even before the close has woken to stop them: the rule a write's
+/// admission checks under the writer's lock.
+#[test]
+fn no_trust_write_is_admitted_past_the_closes_deadline() {
+    let now = std::time::Instant::now();
+    let mut st = super::TrustState::default();
+    assert!(st.admits(now), "no close: admitted");
+    st.deadline = Some(now + std::time::Duration::from_millis(10));
+    assert!(st.admits(now), "before the deadline");
+    assert!(!st.admits(now + std::time::Duration::from_millis(20)), "past it, the close not woken yet: refused");
+    st.deadline = None;
+    st.stopped = true;
+    assert!(!st.admits(now), "stopped");
+}
+
+/// A change that reaches its write only after the close's deadline (its read of the file slow) starts none: the file is
+/// as it was, and no write is begun after the close returned.
+#[test]
+fn a_change_reaching_its_write_past_the_closes_deadline_writes_nothing() {
+    let mem = Arc::new(MemDisk::new());
+    let dir = "/p/mods/a/peek";
+    mem.put(format!("{dir}/mod.toml"), script_mod("a/peek", "\"memory.read\""));
+    mem.put(format!("{dir}/main.js"), "");
+    mem.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/peek\",\"on\":true}]}");
+    mem.put("/p/trust.json", "{\"mods\":[]}");
+    let main = MainThread::for_tests();
+    let locks = Arc::new(Locks::new(&mem, false));
+    let mut cfg = config(&mem, &[]);
+    cfg.disk = Arc::clone(&locks) as Arc<dyn Disk>;
+    let (mut l, mut services) = started_on(&mem, cfg);
+    locks.read_stall_ms.store(400, std::sync::atomic::Ordering::Relaxed);
+    l.tab().edit(Edit::Permission { id: "a/peek".into(), name: "memory.read".into(), on: true });
+    // (the frame's own reads of the file are slow too: the job is on its way once the frame returns)
+    l.frame(&main, &mut services, &mut Scripts::default());
+    assert_eq!(l.trust_close(std::time::Duration::from_millis(50)), 1, "given up at the deadline");
+    std::thread::sleep(std::time::Duration::from_millis(900));
+    assert_eq!(locks.writes.load(std::sync::atomic::Ordering::Relaxed), 0, "no write begun after the deadline");
+    assert_eq!(mem.text("/p/trust.json").as_deref(), Some("{\"mods\":[]}"), "the file as it was");
 }
 
 /// The game's close finishes the trust writer: a change waiting for the profile's edit lock waits no more (said not
