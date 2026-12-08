@@ -629,14 +629,28 @@ mod imp {
         static LIST: std::sync::Mutex<Pairs> = std::sync::Mutex::new(None);
         let mut list = LIST.lock().unwrap_or_else(|p| p.into_inner());
         if !list.as_ref().is_some_and(|(at, _, all)| current(*at, all, pid, compiler)) {
-            let pairs = processes()
-                .into_iter()
-                .filter(|(_, _, name)| !name.eq_ignore_ascii_case("conhost.exe"))
-                .map(|(p, parent, _)| (p, parent))
-                .collect();
-            *list = Some((std::time::Instant::now(), filetime_now(), pairs));
+            let (cutoff, pairs) = read_list(filetime_now, processes);
+            // (the age is the walk's end: the list is kept 100 ms from when it was complete)
+            *list = Some((std::time::Instant::now(), cutoff, pairs));
         }
         list.as_ref().map(|(_, at, all)| (all.clone(), *at)).unwrap_or_default()
+    }
+
+    /// The FILETIME to cut at, then the process list as `snapshot` gives it (each pid and its parent's, without the
+    /// console hosts). The cut comes BEFORE the snapshot is taken and walked: a process that ended during the walk may
+    /// have its pid taken before a cut read after it, and the process that took it would pass [`made_before`] under the
+    /// parent the list gives that pid. Made after the cut, it is never counted.
+    pub(super) fn read_list(
+        clock: impl FnOnce() -> u64,
+        snapshot: impl FnOnce() -> Vec<(u32, u32, String)>,
+    ) -> (u64, Vec<(u32, u32)>) {
+        let cutoff = clock();
+        let pairs = snapshot()
+            .into_iter()
+            .filter(|(_, _, name)| !name.eq_ignore_ascii_case("conhost.exe"))
+            .map(|(p, parent, _)| (p, parent))
+            .collect();
+        (cutoff, pairs)
     }
 
     /// Whether a process list read at `at` (each pid and its parent's) still serves for `pid`'s tree: under 100 ms
@@ -1274,5 +1288,37 @@ mod tests {
         let taken = |p: u32| held(p).map(|(b, made)| (b, if p == 2 { 200 } else { made }));
         assert_eq!(imp::tree_sum(1, &all, |p| imp::made_before(150, taken(p))), Some(10), "a pid taken since the list");
         assert_eq!(imp::tree_sum(1, &all, |p| imp::made_before(1000, held(p))), Some(60), "made before it: counted");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_pid_taken_while_the_process_list_is_walked_is_not_counted() {
+        use std::cell::Cell;
+        // (a clock that moves on 100 each time it is read or the snapshot is walked, from 1000; 1 the driver, 2 its compiler with 300
+        // bytes, 3 under that. 3 ends during the walk and its pid goes to a process holding 900, made after the walk
+        // began, at 1150: it passes the age check against its parent 2 and, with the cut read after the walk, at 1200, the cut too)
+        let now = Cell::new(1000u64);
+        let clock = || {
+            now.set(now.get() + 100);
+            now.get()
+        };
+        let snapshot = || {
+            let list =
+                vec![(1, 0, "clang++.exe".to_string()), (2, 1, "clang.exe".to_string()), (3, 2, "x".to_string())];
+            now.set(now.get() + 100); // (the walk takes time; 3 ended and its pid was taken at this moment)
+            list
+        };
+        let held = |p: u32| match p {
+            1 => Some((10, 1000)),
+            2 => Some((300, 1050)),
+            3 => Some((900, 1150)), // (the replacement, made while the list was walked)
+            _ => None,
+        };
+        let (cut, all) = imp::read_list(clock, snapshot);
+        assert_eq!(
+            imp::tree_sum(1, &all, |p| if p == 1 { held(p) } else { imp::made_before(cut, held(p)) }),
+            Some(310),
+            "the process made while the list was walked is not 3 (counted, 1210)"
+        );
     }
 }
