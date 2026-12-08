@@ -38,6 +38,16 @@ namespace {
 // (the made-up system: the render node's file and its checks, amdgpu's answers, the power level's file)
 constexpr int kFd = 900;   // (the render node's descriptor)
 constexpr unsigned long kCtxIoctl = 0xC0106442UL;   // (DRM_IOCTL_AMDGPU_CTX: _IOWR('d', 0x42, 16 bytes), as the kernel has it)
+constexpr unsigned long kVersionIoctl = 0xC0406400UL;   // (DRM_IOCTL_VERSION: _IOWR('d', 0x00, 64 bytes) on a 64-bit system)
+static_assert(sizeof(void*) != 8 || mkwvk::kIoctlVersion == kVersionIoctl, "vk_gpu_clock.cpp's DRM_IOCTL_VERSION");
+#if __has_include(<drm/drm.h>)
+#include <drm/drm.h>
+#include <cstddef>
+static_assert(DRM_IOCTL_VERSION == mkwvk::kIoctlVersion && sizeof(struct drm_version) == sizeof(mkwvk::Version) &&
+                  offsetof(struct drm_version, name_len) == offsetof(mkwvk::Version, name_len) &&
+                  offsetof(struct drm_version, name) == offsetof(mkwvk::Version, name),
+              "vk_gpu_clock.cpp's Version is the kernel's struct drm_version");
+#endif
 const char* const kLevelPath = "/sys/dev/char/226:128/device/power_dpm_force_performance_level";
 const char* const kNodePath = "/dev/dri/renderD128";
 struct System {
@@ -51,6 +61,7 @@ struct System {
     bool open_fails = false, fstat_fails = false, is_char = true, wrong_device = false, wrong_major = false;
     mode_t mode = 0666;                 // (the render node's permissions: 0660 where a group gives the access)
     bool ctx_refused = false, state_refused = false;
+    std::string driver = "amdgpu";      // (the node's driver's name, as DRM_IOCTL_VERSION gives it; empty: the call refused)
     bool level_file = true, level_empty = false;
     std::string level = "auto";
     bool has_primary = true;            // (the primary node too, 226:0, as the Deck's GPU has it)
@@ -199,6 +210,13 @@ int __wrap_ioctl(int fd, unsigned long req, ...) {
 }
 // (the made-up driver: its answer, and its level changed by a state asked)
 int ioctl_answer(int fd, unsigned long req, const uint32_t* in, unsigned char* arg) {
+    if (fd == sys.fd && req == kVersionIoctl) {   // (DRM's own: the driver's name, as much as the caller made room for)
+        if (sys.driver.empty()) return errno = EINVAL, -1;
+        mkwvk::Version* v = (mkwvk::Version*)(void*)arg;
+        memcpy(v->name, sys.driver.data(), std::min(v->name_len, sys.driver.size()));
+        v->name_len = sys.driver.size();
+        return 0;
+    }
     if (fd != sys.fd || req != kCtxIoctl) {
         errno = ENOTTY;
         return -1;
@@ -479,11 +497,13 @@ std::vector<std::string> seq(std::initializer_list<std::string> parts) {   // (e
     return v;
 }
 const std::string kOpen = fmt("open %s %#x", kNodePath, O_RDWR | O_CLOEXEC), kFstat = fmt("fstat %d", kFd),
-                  kClose = fmt("close %d", kFd), kAlloc = fmt("ioctl %d %#lx op=1 flags=0 ctx=0 prio=0", kFd, kCtxIoctl);
+                  kClose = fmt("close %d", kFd), kAlloc = fmt("ioctl %d %#lx op=1 flags=0 ctx=0 prio=0", kFd, kCtxIoctl),
+                  kVersion = fmt("ioctl %d %#lx op=0 flags=0 ctx=0 prio=0", kFd, kVersionIoctl);
 std::string pstate(unsigned flags, int fd = kFd, uint32_t ctx = 7) {
     return fmt("ioctl %d %#lx op=6 flags=%u ctx=%u prio=0", fd, kCtxIoctl, flags, ctx);
 }
 std::string alloc_on(int fd) { return fmt("ioctl %d %#lx op=1 flags=0 ctx=0 prio=0", fd, kCtxIoctl); }
+std::string version_on(int fd) { return fmt("ioctl %d %#lx op=0 flags=0 ctx=0 prio=0", fd, kVersionIoctl); }
 std::string vk_props() {
     return fmt("vkGetPhysicalDeviceProperties2 %p sType %d", (void*)mkwvk::dev.physical, (int)VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2);
 }
@@ -602,7 +622,11 @@ void open_cases() {
         {"not a character device", [](System& s) { s.is_char = false; }, false, {kOpen, kFstat, kClose}},
         {"another device", [](System& s) { s.wrong_device = true; }, false, {kOpen, kFstat, kClose}},
         {"another major number, the same minor", [](System& s) { s.wrong_major = true; }, false, {kOpen, kFstat, kClose}},
-        {"the render node", [](System&) {}, true, {kOpen, kFstat}},
+        {"another driver's node (virtio-gpu)", [](System& s) { s.driver = "virtio_gpu"; }, false, {kOpen, kFstat, kVersion, kClose}},
+        {"a driver's name longer than the room", [](System& s) { s.driver = "amdgpu_but_longer_than_sixteen"; }, false,
+         {kOpen, kFstat, kVersion, kClose}},
+        {"its name refused", [](System& s) { s.driver = ""; }, false, {kOpen, kFstat, kVersion, kClose}},
+        {"the render node", [](System&) {}, true, {kOpen, kFstat, kVersion}},
     };
     for (const auto& c : cases) {
         System s;
@@ -613,7 +637,10 @@ void open_cases() {
         const int fd = d.open();
         check(c.ok ? fd == kFd : fd == -1, fmt("open, %s: answered %d", c.what, fd));
         calls_are(fmt("open, %s", c.what), c.want);
-        if (!c.ok) check(logged("is not usable as the device's render node"), fmt("open, %s: logged", c.what));
+        // (the node refused before its driver is asked, or its driver not amdgpu: each said)
+        const bool by_driver = c.want.size() > 2 && c.want[2] == kVersion;
+        if (!c.ok)
+            check(logged(by_driver ? "is not amdgpu's node" : "is not usable as the device's render node"), fmt("open, %s: logged", c.what));
         if (c.ok) check(logs.empty(), "open: nothing logged");
     }
     for (const auto& c : cases) {
@@ -626,8 +653,13 @@ void open_cases() {
         reset(s);
         const int fd = d.open();
         check(c.ok ? fd == 0 : fd == -1, fmt("open on descriptor 0, %s: answered %d", c.what, fd));
-        calls_are(fmt("open on descriptor 0, %s", c.what), c.ok ? std::vector<std::string>{kOpen, "fstat 0"}
-                                                                  : std::vector<std::string>{kOpen, "fstat 0", "close 0"});
+        std::vector<std::string> want;   // (the same calls, on descriptor 0)
+        for (const auto& w : c.want)
+            want.push_back(w == kFstat     ? "fstat 0"
+                           : w == kVersion ? version_on(0)
+                           : w == kClose   ? "close 0"
+                                           : w);
+        calls_are(fmt("open on descriptor 0, %s", c.what), want);
     }
     System second;
     second.minor = 129;
@@ -635,14 +667,14 @@ void open_cases() {
     const mkwvk::DrmStart d129 = started();
     reset(second);
     check(d129.open() == kFd, "open, a second render node (226:129): the node");
-    calls_are("open, a second render node (226:129)", {fmt("open /dev/dri/renderD129 %#x", O_RDWR | O_CLOEXEC), kFstat});
+    calls_are("open, a second render node (226:129)", {fmt("open /dev/dri/renderD129 %#x", O_RDWR | O_CLOEXEC), kFstat, kVersion});
     System group;
     group.mode = 0660;
     reset(group);
     const mkwvk::DrmStart dg = started();
     reset(group);
     check(dg.open() == kFd, "open, a render node of mode 0660 (a group's access): the node");
-    calls_are("open, a render node of mode 0660", {kOpen, kFstat});
+    calls_are("open, a render node of mode 0660", {kOpen, kFstat, kVersion});
     System s;
     s.open_fails = true;
     reset(s);
@@ -777,7 +809,7 @@ void whole_cases() {
     reset();
     int n = stream();
     mkwvk::gpu_clock_device_created(true);
-    calls_are("an AMD GPU, Peak: held", seq({vk_props(), level_read(n, 48), kOpen, kFstat, kAlloc, pstate(gpu_clock::PEAK),
+    calls_are("an AMD GPU, Peak: held", seq({vk_props(), level_read(n, 48), kOpen, kFstat, kVersion, kAlloc, pstate(gpu_clock::PEAK),
                                               level_read(n + 1, 48)}));
     check(logged("(RX_VK_GPU_CLOCK=peak; the power level auto -> profile_peak)"), "Peak: the held log, the level before and after");
     check(!mkwvk::gpu_clock_adapting.load(), "Peak: no rule's thread");
@@ -786,14 +818,14 @@ void whole_cases() {
     reset(refused);
     n = stream();
     mkwvk::gpu_clock_device_created(true);
-    calls_are("Peak, no context: the file closed", seq({vk_props(), level_read(n, 48), kOpen, kFstat, kAlloc, kClose}));
+    calls_are("Peak, no context: the file closed", seq({vk_props(), level_read(n, 48), kOpen, kFstat, kVersion, kAlloc, kClose}));
     refused = System();
     refused.state_refused = true;
     reset(refused);
     n = stream();
     mkwvk::gpu_clock_device_created(true);
     calls_are("Peak, the state refused: the file closed",
-              seq({vk_props(), level_read(n, 48), kOpen, kFstat, kAlloc, pstate(gpu_clock::PEAK), kClose}));
+              seq({vk_props(), level_read(n, 48), kOpen, kFstat, kVersion, kAlloc, pstate(gpu_clock::PEAK), kClose}));
     refused = System();
     refused.wrong_device = true;
     reset(refused);
@@ -805,7 +837,7 @@ void whole_cases() {
     reset();
     n = stream();
     mkwvk::gpu_clock_device_created(true);
-    calls_are("an AMD GPU, Standard: held", seq({vk_props(), level_read(n, 48), kOpen, kFstat, kAlloc,
+    calls_are("an AMD GPU, Standard: held", seq({vk_props(), level_read(n, 48), kOpen, kFstat, kVersion, kAlloc,
                                                   pstate(gpu_clock::STANDARD), level_read(n + 1, 48)}));
 
     // (Auto and Adaptive leave a level someone chose alone; Peak and Standard, asked for, hold theirs over it)
@@ -840,7 +872,7 @@ void whole_cases() {
     n = stream();
     mkwvk::gpu_clock_device_created(true);
     calls_are("the Deck, Auto, descriptor 0: the rule's start on it",
-              seq({vk_props(), level_read(n, 48), kOpen, "fstat 0", alloc_on(0), pstate(gpu_clock::STANDARD, 0),
+              seq({vk_props(), level_read(n, 48), kOpen, "fstat 0", version_on(0), alloc_on(0), pstate(gpu_clock::STANDARD, 0),
                    level_read(n + 1, 48), "pthread_create refused", level_read(n + 2, 48), pstate(gpu_clock::PEAK, 0)}));
 
     // (the Deck with the render thread, Auto or Adaptive: the peak held, no rule's thread (its waits are not the GPU's alone))
@@ -852,7 +884,7 @@ void whole_cases() {
         n = stream();
         mkwvk::gpu_clock_device_created(true);
         calls_are(fmt("the Deck, %s, the render thread: the peak held", what),
-                  seq({vk_props(), level_read(n, 48), kOpen, kFstat, kAlloc, pstate(gpu_clock::PEAK), level_read(n + 1, 48)}));
+                  seq({vk_props(), level_read(n, 48), kOpen, kFstat, kVersion, kAlloc, pstate(gpu_clock::PEAK), level_read(n + 1, 48)}));
         check(logged("with the render thread"), fmt("the Deck, %s, the render thread: logged", what));
         check(!mkwvk::gpu_clock_adapting.load(), fmt("the Deck, %s, the render thread: no rule's thread", what));
         mkwvk::render_thread = false;
@@ -868,7 +900,7 @@ void whole_cases() {
     n = stream();
     mkwvk::gpu_clock_device_created(true);
     calls_are("SteamDeck=1 on an integrated AMD GPU, Adaptive: the Deck's rule",
-              seq({vk_props(), level_read(n, 48), kOpen, kFstat, kAlloc, pstate(gpu_clock::STANDARD), level_read(n + 1, 48),
+              seq({vk_props(), level_read(n, 48), kOpen, kFstat, kVersion, kAlloc, pstate(gpu_clock::STANDARD), level_read(n + 1, 48),
                    "pthread_create refused", level_read(n + 2, 48), pstate(gpu_clock::PEAK)}));
     unsetenv("SteamDeck");
 
@@ -884,7 +916,7 @@ void whole_cases() {
     n = stream();
     mkwvk::gpu_clock_device_created(true);
     calls_are("the Deck by its PCI device, its name not found, Adaptive: the Deck's rule",
-              seq({vk_props(), level_read(n, 48), kOpen, kFstat, kAlloc, pstate(gpu_clock::STANDARD), level_read(n + 1, 48),
+              seq({vk_props(), level_read(n, 48), kOpen, kFstat, kVersion, kAlloc, pstate(gpu_clock::STANDARD), level_read(n + 1, 48),
                    "pthread_create refused", level_read(n + 2, 48), pstate(gpu_clock::PEAK)}));
     mkwvk::dev.props.deviceID = 0;
 
@@ -899,7 +931,7 @@ void whole_cases() {
     n = stream();
     mkwvk::gpu_clock_device_created(true);
     calls_are("the Deck, Auto, the level set elsewhere after the state: no rule's thread",
-              seq({vk_props(), level_read(n, 48), kOpen, kFstat, kAlloc, pstate(gpu_clock::STANDARD), level_read(n + 1, 48)}));
+              seq({vk_props(), level_read(n, 48), kOpen, kFstat, kVersion, kAlloc, pstate(gpu_clock::STANDARD), level_read(n + 1, 48)}));
     check(logged("now reads manual (set elsewhere meanwhile, or the driver did not take it): it stays as it is, and the rule "
                  "does not start") && !mkwvk::gpu_clock_adapting.load(),
           "the Deck, Auto, the level set elsewhere after the state: logged, no rule's thread");
@@ -913,7 +945,7 @@ void whole_cases() {
     n = stream();
     mkwvk::gpu_clock_device_created(true);
     calls_are("the Deck, Auto, the level not read back after the state: no rule's thread",
-              seq({vk_props(), level_read(n, 48), kOpen, kFstat, kAlloc, pstate(gpu_clock::STANDARD),
+              seq({vk_props(), level_read(n, 48), kOpen, kFstat, kVersion, kAlloc, pstate(gpu_clock::STANDARD),
                    fmt("fopen %s r (none)", kLevelPath)}));
     check(logged("the rule not started (the level not read back)") && !mkwvk::gpu_clock_adapting.load(),
           "the Deck, Auto, the level not read back after the state: logged, no rule's thread");
@@ -947,7 +979,7 @@ void whole_cases() {
         n = stream();
         mkwvk::gpu_clock_device_created(true);
         calls_are(fmt("the Deck, Auto, no thread%s", refuse ? ", the peak refused" : ""),
-                  seq({vk_props(), level_read(n, 48), kOpen, kFstat, kAlloc, pstate(gpu_clock::STANDARD), level_read(n + 1, 48),
+                  seq({vk_props(), level_read(n, 48), kOpen, kFstat, kVersion, kAlloc, pstate(gpu_clock::STANDARD), level_read(n + 1, 48),
                        "pthread_create refused", level_read(n + 2, 48), pstate(gpu_clock::PEAK)}));
         check(logged(refuse ? "no thread for it" : "the peak held instead"), fmt("no thread%s: logged", refuse ? ", refused" : ""));
         check(!mkwvk::gpu_clock_adapting.load(), "no thread: no rule's thread");
@@ -961,7 +993,7 @@ void whole_cases() {
         mkwvk::gpu_clock_device_created(true);
         const bool unread = !strcmp(meanwhile, "(none)");
         calls_are(fmt("the Deck, Auto, no thread, the level %s before the fallback", unread ? "not read" : "the player's"),
-                  seq({vk_props(), level_read(n, 48), kOpen, kFstat, kAlloc, pstate(gpu_clock::STANDARD), level_read(n + 1, 48),
+                  seq({vk_props(), level_read(n, 48), kOpen, kFstat, kVersion, kAlloc, pstate(gpu_clock::STANDARD), level_read(n + 1, 48),
                        "pthread_create refused",
                        unread ? fmt("fopen %s r (none)", kLevelPath) : level_read(n + 2, 48)}));
         check(logged(unread ? "could not be read: the standard state stays" : "someone else's: it stays theirs"),
@@ -980,7 +1012,7 @@ void whole_cases() {
         const int ended = code_threads_ended.load();
         mkwvk::gpu_clock_device_created(true);
         calls_are("the Deck, Auto, descriptor 0: the standard state, then the rule's thread",
-                  seq({vk_props(), level_read(n, 48), kOpen, "fstat 0", alloc_on(0), pstate(gpu_clock::STANDARD, 0),
+                  seq({vk_props(), level_read(n, 48), kOpen, "fstat 0", version_on(0), alloc_on(0), pstate(gpu_clock::STANDARD, 0),
                        level_read(n + 1, 48), "pthread_create"}));
         System zs = z;
         zs.level = "profile_standard";
@@ -1020,7 +1052,7 @@ void whole_cases() {
     mkwvk::gpu_clock_device_created(true);
     calls_are("the Deck, Auto: the standard state, then the rule's thread",
               seq({vk_props(), level_read(n, 48, l129.c_str()), fmt("open /dev/dri/renderD129 %#x", O_RDWR | O_CLOEXEC), kFstat,
-                   kAlloc, pstate(gpu_clock::STANDARD, kFd, 41), level_read(n + 1, 48, l129.c_str()), "pthread_create"}));
+                   kVersion, kAlloc, pstate(gpu_clock::STANDARD, kFd, 41), level_read(n + 1, 48, l129.c_str()), "pthread_create"}));
     check(mkwvk::gpu_clock_adapting.load(), "the Deck, Auto: the rule's thread runs");
     // (the game then waits for the GPU most of each tick, timed as the renderer's entries time their waits: the rule moves
     // to the peak after its settling and two looks, about 5 s. Its calls: the level read first (still the standard the start

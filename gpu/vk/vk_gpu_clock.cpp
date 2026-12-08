@@ -69,6 +69,20 @@ constexpr uint32_t kOpAllocCtx = 1;          // (AMDGPU_CTX_OP_ALLOC_CTX)
 constexpr uint32_t kOpSetStablePstate = 6;   // (AMDGPU_CTX_OP_SET_STABLE_PSTATE)
 // (DRM_IOWR(DRM_COMMAND_BASE + DRM_AMDGPU_CTX, union drm_amdgpu_ctx): DRM_IOCTL_BASE 'd', DRM_COMMAND_BASE 0x40, DRM_AMDGPU_CTX 2)
 const unsigned long kIoctlAmdgpuCtx = _IOWR('d', 0x40 + 0x02, Ctx);
+// (struct drm_version and DRM_IOCTL_VERSION, DRM_IOWR(0x00, struct drm_version), as the kernel's include/uapi/drm/drm.h has
+// them: DRM's own call, which every DRM driver answers with its name. Asked before amdgpu's context, whose number is a
+// driver's own (DRM_COMMAND_BASE + 2): another driver's node, such as virtio-gpu's in a virtual machine under RADV's
+// native context, may give that number to a call of its own)
+struct Version {
+    int major, minor, patch;
+    size_t name_len;
+    char* name;
+    size_t date_len;
+    char* date;
+    size_t desc_len;
+    char* desc;
+};
+const unsigned long kIoctlVersion = _IOWR('d', 0x00, Version);
 
 bool read_line(const char* path, char* out, size_t n) {
     FILE* f = fopen(path, "r");
@@ -198,6 +212,17 @@ struct DrmStart {
             st.st_rdev != makedev((unsigned)props.renderMajor, (unsigned)props.renderMinor)) {
             logf("vk: GPU clock: the driver's own: %s is not usable as the device's render node (%s)", node_path, fd < 0 ? strerror(errno) : "");
             if (fd >= 0) ::close(fd);
+            return -1;
+        }
+        // (the node's driver by name: amdgpu's alone is asked amdgpu's context)
+        char name[16] = "";
+        Version v{};
+        v.name = name, v.name_len = sizeof name - 1;
+        if (ioctl(fd, kIoctlVersion, (void*)&v) != 0 || v.name_len != 6 || memcmp(name, "amdgpu", 6) != 0) {
+            const int e = errno;
+            logf("vk: GPU clock: the driver's own: %s is not amdgpu's node (%s)", node_path,
+                 v.name_len && v.name_len < sizeof name ? name : strerror(e));
+            ::close(fd);
             return -1;
         }
         return fd;

@@ -593,17 +593,18 @@ int main() {
         Adapt a;
         a.change(PEAK, 0);
         a.step(Adapt::kHoldNs, 0);   // (the try of the standard: the hold was 30 s)
-        int64_t t = Adapt::kHoldNs, w = 0;
+        int64_t t = Adapt::kHoldNs, w = 0, back = -1;   // (back: the tick the peak came back at)
         const int64_t ticks[] = {500, 500, 1500, 500, 500, 500, 500, 500, 500};   // (one tick a second late: back at 5.5 s)
-        for (int64_t ms : ticks) t += ms * 1'000'000, w += ms * 150'000, a.step(t, w);
-        expect(a.state == PEAK && t - Adapt::kHoldNs == 5'500'000'000 && a.hold == 2 * Adapt::kHoldNs,
+        for (int64_t ms : ticks) t += ms * 1'000'000, w += ms * 150'000, a.step(t, w), back = back < 0 && a.state == PEAK ? t : back;
+        expect(a.state == PEAK && back - Adapt::kHoldNs == 5'500'000'000 && a.hold == 2 * Adapt::kHoldNs,
                "adaptive: a try back at the peak in 5.5 s came straight back: the hold doubled");
         Adapt b;
         b.change(PEAK, 0);
         b.step(Adapt::kHoldNs, 0);
-        t = Adapt::kHoldNs, w = 0;
-        for (int i = 0; i < 13; i++) t += 500'000'000, w += (i >= 1 && i <= 4 ? 25 : 75) * 1'000'000, b.step(t, w);   // (one look of 5 %)
-        expect(b.state == PEAK && t - Adapt::kHoldNs == 6'500'000'000 && b.hold == Adapt::kHoldNs,
+        t = Adapt::kHoldNs, w = 0, back = -1;
+        for (int i = 0; i < 13; i++)
+            t += 500'000'000, w += (i >= 1 && i <= 4 ? 25 : 75) * 1'000'000, b.step(t, w), back = back < 0 && b.state == PEAK ? t : back;   // (one look of 5 %)
+        expect(b.state == PEAK && back - Adapt::kHoldNs == 6'500'000'000 && b.hold == Adapt::kHoldNs,
                "adaptive: a try back at the peak in 6.5 s, after a look below the line, had held: the hold stays 30 s");
     }
     {   // (the standard's log: the time at the peak, the hold's 30 s, or 40 s where the level was not read for 10 s after it)
@@ -624,20 +625,20 @@ int main() {
         Adapt a;
         a.change(PEAK, 0);
         a.step(Adapt::kHoldNs, 0);
-        int64_t t = Adapt::kHoldNs, w = 0;
+        int64_t t = Adapt::kHoldNs, w = 0, back = -1;   // (back: the tick the peak came back at)
         const int64_t ticks[] = {500, 500, 500, 500, 500, 500, 500, 500, 2500};
-        for (int64_t ms : ticks) t += ms * 1'000'000, w += ms * 150'000, a.step(t, w);
-        expect(a.state == PEAK && t - Adapt::kHoldNs == 6'500'000'000 && a.hold == Adapt::kHoldNs,
+        for (int64_t ms : ticks) t += ms * 1'000'000, w += ms * 150'000, a.step(t, w), back = back < 0 && a.state == PEAK ? t : back;
+        expect(a.state == PEAK && back - Adapt::kHoldNs == 6'500'000'000 && a.hold == Adapt::kHoldNs,
                "adaptive: a try back at the peak in 6.5 s, every look above the line: the hold stays 30 s");
     }
     {   // (a try back at the peak in 6.0 s exactly, a tick 1.5 s late: straight back, the hold doubled)
         Adapt a;
         a.change(PEAK, 0);
         a.step(Adapt::kHoldNs, 0);
-        int64_t t = Adapt::kHoldNs, w = 0;
+        int64_t t = Adapt::kHoldNs, w = 0, back = -1;   // (back: the tick the peak came back at)
         const int64_t ticks[] = {500, 500, 500, 500, 500, 500, 500, 500, 2000};
-        for (int64_t ms : ticks) t += ms * 1'000'000, w += ms * 150'000, a.step(t, w);
-        expect(a.state == PEAK && t - Adapt::kHoldNs == Adapt::kTryNs && a.hold == 2 * Adapt::kHoldNs,
+        for (int64_t ms : ticks) t += ms * 1'000'000, w += ms * 150'000, a.step(t, w), back = back < 0 && a.state == PEAK ? t : back;
+        expect(a.state == PEAK && back - Adapt::kHoldNs == Adapt::kTryNs && a.hold == 2 * Adapt::kHoldNs,
                "adaptive: a try back at the peak in 6.0 s exactly came straight back");
     }
     {   // (a change not made, the level not read: what the looks saw is dropped, so a scene that waits for the CPU by the
