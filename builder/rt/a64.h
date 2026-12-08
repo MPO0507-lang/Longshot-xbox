@@ -191,8 +191,10 @@ typedef struct A64Image {
 /* The module's one export, ls_game_module(A64_MODULE_ABI): this table, or NULL for an ABI it does not speak. The
    runtime reads it once at load (host/game_module.c); nothing in it is hot. A64_MODULE_ABI changes with the table's
    layout and with anything else the runtime and the module must agree on that a64_config.h does not hold (A64Image's
-   layout among it: the region table and the patch ranges above). */
-#define A64_MODULE_ABI 4   /* (3 added the marks' summary; 4 adds the image's patch ranges) */
+   layout among it: the region table, the patch ranges and the marks' summary above). */
+#define A64_MODULE_ABI 4   /* (3: the marks' table holds their summary after them, A64_DIRTY_BYTES; 4: A64Image carries
+                              the patch ranges, in the module with the code they describe. Both changes are in this
+                              header, so the number is past the 3 each side took alone) */
 typedef struct A64Module {
     uint32_t abi, size;                  /* A64_MODULE_ABI, sizeof(A64Module) */
     A64Fn (*lookup)(uint64_t addr);
