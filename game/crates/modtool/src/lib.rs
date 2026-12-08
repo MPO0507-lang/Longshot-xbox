@@ -32,6 +32,7 @@ pub mod media;
 mod moddir;
 pub mod modhook;
 mod mods_state;
+mod progress_ops;
 pub use mods_state::{LoadingMod, loading_mods, trust_from};
 mod native;
 pub mod net;
@@ -233,6 +234,8 @@ fn dispatch(command: &str, rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out)
             Ok(())
         }
         "gc" => cmd::install::run(Op::Gc, rest, cx, out),
+        "save-progress" => cmd::install::run(Op::SaveProgress, rest, cx, out),
+        "save-progress-mark" => cmd::install::run(Op::SaveProgressMark, rest, cx, out),
         other => match cmd::live::named(other) {
             Some(c) => cmd::live::run(c, rest, cx, out),
             None => Err(Error::Usage(format!("no command {other} (mod help lists them)"))),

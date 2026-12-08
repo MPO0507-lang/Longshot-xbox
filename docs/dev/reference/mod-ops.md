@@ -154,6 +154,20 @@ Accept"); only Accept writes it, an unsafe one into `trust.json`'s `granted`, a 
 `granted`. What it writes into `trust.json` is bound to the copy of the mod the player was shown (the entry's `"from"`,
 [the trust file](sandbox.md#the-trust-file)), checked again under the lock; another copy of the id holds none of it.
 
+### A save's progress
+
+The Progress catalogue (`game/crates/progress/data/catalogue.tsv`, read by the crate `progress`) against a save slot of
+the profile, for the launcher's Progress page: the game reads the same catalogue for the live save (`longshot/progress`,
+[its guide](../../modding/progress.md)), so the two agree. The slot's file is
+`<profile>/saves/save/<uid>/slot_NN/progress.sav` (the newest, when there are several uids).
+
+| Op | Args | Result | Game |
+|---|---|---|---|
+| `save_progress` | `slot` (0 to 99), `language` (optional, `en` by default) | `{file, chapters: [text], places: {key: text}, lines: [{id, chapter, place, area, kind, reward, name, gives, needs, detail, state, can_mark}]}`: every line of the catalogue in its order, named by its `id` (`longshot/progress`' ids), its texts in that language (English where it has none; `gives`, `needs` and `detail` empty when the line has none) and its `state` in that save (`done`, `available` or `locked`); `not_found` when the slot has no save | no |
+| `save_progress_mark` | `slot`, `line` (a line's `id`) | `{backup}`: the line marked done as the game would have it (what the game writes for it, the catalogue's effects); the save first copied to `<profile>/saves/progress-backups/`, then replaced whole. `bad_args` for an id the catalogue lacks. Refused (`refused`) while the game plays the profile or the launcher changes its saves (its save lock, `.longshot-save-transfer.lock`, the one the builder's play and the launcher's transfers hold, is taken for the write, so neither starts meanwhile), while the game has a save journal to replay, or its `saves/save-work/` can't be read (`saves/save-work/*.journal`: it would put its own save back over the mark at its next start), for a line done already, not available yet or whose effects are not known | no |
+
+`mod save-progress <slot> [language]` and `mod save-progress-mark <slot> <id>` are the same from the command line.
+
 ## The game's side
 
 The game holds its channel for the whole run ([`builder_link`](../../../game/crates/longshot-game/src/builder_link.rs)):
