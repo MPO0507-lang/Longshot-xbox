@@ -223,6 +223,64 @@ fn value(name: &str, m: &Mesh, i: usize) -> [f32; 4] {
     }
 }
 
+/// One shape of a game model, as a mesh put in it sees it: the textures its material names, its vertex count, and its
+/// skin count (0: rigid in its bone's space, the one kind [`replace_mesh_for`] takes; 1: rigid, each vertex on one bone;
+/// 2 and more: weighted).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShapeInfo {
+    /// The textures its material names.
+    pub textures: Vec<String>,
+    /// Its vertices.
+    pub vertices: u32,
+    /// Its skin count.
+    pub skin: u8,
+}
+
+/// The shapes of `model` (a game model, decompressed), in their order: which one a mesh can be put in.
+pub fn shapes(model: &[u8]) -> Result<Vec<ShapeInfo>, MeshError> {
+    super::bfres::info(model).map_err(|e| MeshError::Model(e.to_string()))?;
+    let b = model;
+    let len = b.len() as u64;
+    let fits = |at: u64, k: u64| at <= len && len - at >= k;
+    let name_at = |p: u64| -> String {
+        if !fits(p, 2) {
+            return String::new();
+        }
+        let l = u64::from(r16(b, p));
+        if fits(p + 2, l) {
+            String::from_utf8_lossy(&b[(p + 2) as usize..(p + 2 + l) as usize]).into_owned()
+        } else {
+            String::new()
+        }
+    };
+    let fmdl = r64(b, 0x28);
+    let (nvtx, nshp, nmat) = (r16(b, fmdl + 0x68), r16(b, fmdl + 0x6A), r16(b, fmdl + 0x6C));
+    let (vtxs, shps, mats) = (r64(b, fmdl + 0x20), r64(b, fmdl + 0x28), r64(b, fmdl + 0x38));
+    if !fits(vtxs, FVTX_SIZE * u64::from(nvtx))
+        || !fits(shps, FSHP_SIZE * u64::from(nshp))
+        || !fits(mats, FMAT_SIZE * u64::from(nmat))
+    {
+        return Err(MeshError::PastEnd);
+    }
+    let mut out = Vec::with_capacity(nshp as usize);
+    for k in 0..u64::from(nshp) {
+        let fshp = shps + FSHP_SIZE * k;
+        let m = r16(b, fshp + 0x52);
+        let mut textures = Vec::new();
+        if m < nmat {
+            let at = mats + FMAT_SIZE * u64::from(m);
+            let (arr, c) = (r64(b, at + 0x20), u64::from(b[(at + 0xA2) as usize]));
+            if fits(arr, 8 * c) {
+                textures = (0..c).map(|i| name_at(r64(b, arr + 8 * i))).collect();
+            }
+        }
+        let vi = r16(b, fshp + 0x56);
+        let vertices = if vi < nvtx { r32(b, vtxs + FVTX_SIZE * u64::from(vi) + 0x50) } else { 0 };
+        out.push(ShapeInfo { textures, vertices, skin: b[(fshp + 0x5A) as usize] });
+    }
+    Ok(out)
+}
+
 /// The copy of `model` (a game model, decompressed) with `mesh` in place of its one shape's vertices and indices: see
 /// [`replace_mesh_for`].
 pub fn replace_mesh(model: &[u8], mesh: &Mesh) -> Result<Vec<u8>, MeshError> {
@@ -596,6 +654,14 @@ mod tests {
         let info = crate::assets::bfres::info(&out).unwrap();
         assert_eq!(info.models, 1);
         std::fs::write(dst, out).unwrap();
+    }
+
+    /// The shapes of a game model the developer names (`LONGSHOT_DONOR_MODEL`): one at least, each with its vertices.
+    #[test]
+    fn the_shapes_of_a_donor_model_of_the_developer_s_game() {
+        let Ok(src) = std::env::var("LONGSHOT_DONOR_MODEL") else { return };
+        let shapes = shapes(&std::fs::read(src).unwrap()).unwrap();
+        assert!(!shapes.is_empty() && shapes.iter().all(|s| s.vertices > 0), "{shapes:?}");
     }
 
     /// A grid of `n` x `n` quads, 1 m each, its UVs 0..n (past 0..1: a float UV).

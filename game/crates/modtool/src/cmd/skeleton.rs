@@ -7,7 +7,10 @@
 //! The file is made of the game's model, so it is the player's alone: `--out` must end in `.skeleton.gltf`, which `mod
 //! pack` and the store leave out ([`crate::files`]). The default is `<model>.skeleton.gltf` here.
 //!
-//! The result (`--output json`): `{"file", "bones"}`.
+//! It also says each of the model's shapes' skin count, textures and vertices: a glTF mesh is put in a rigid one (skin
+//! 0) by `model({ gltf, from })`.
+//!
+//! The result (`--output json`): `{"file", "bones", "shapes": [{"vertices", "skin", "textures"}]}`.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -62,6 +65,21 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
         .unpack(&raw, &rel)
         .map_err(|e| Error::Failed(format!("{rel}: it does not decompress ({e})")))?;
     let bones = content::assets::bfres::skeleton(&bytes).map_err(|e| Error::Failed(format!("{rel}: {e}")))?;
+    // (its shapes: which one a glTF mesh can be put in, `model({ gltf, from })`: a rigid one, skin 0)
+    let shapes = content::assets::bfres_mesh::shapes(&bytes).unwrap_or_default();
+    for (k, s) in shapes.iter().enumerate() {
+        let kind = match s.skin {
+            0 => "rigid: model({ gltf, from }) takes it",
+            1 => "rigid on one bone each vertex: not taken yet",
+            _ => "weighted to bones: not taken",
+        };
+        out.line(format!(
+            "shape {k}: {} vertices, skin {} ({kind}); textures {}",
+            s.vertices,
+            s.skin,
+            s.textures.join(", ")
+        ));
+    }
     let doc = gltf(&bones);
     let text = serde_json::to_string_pretty(&doc).map_err(|e| Error::Failed(e.to_string()))? + "\n";
     super::pack::write_whole(&target, text.as_bytes())?;
@@ -70,7 +88,9 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
         target.display(),
         bones.len()
     ));
-    out.result(json!({"file": target.display().to_string(), "bones": bones.len()}));
+    let shapes: Vec<Value> =
+        shapes.iter().map(|s| json!({"vertices": s.vertices, "skin": s.skin, "textures": s.textures})).collect();
+    out.result(json!({"file": target.display().to_string(), "bones": bones.len(), "shapes": shapes}));
     Ok(())
 }
 
