@@ -915,7 +915,8 @@ development folder's `store/`):
   and Cargo.lock, what their build scripts and `include_*!` read (`game/`, `third_party/quickjs-ng`,
   `third_party/fonts`, `third_party/oxc-runtime`, `docs/modding/template`, `assets/longshot.png`,
   `tests/mod_vectors`, `tools.lock`, `gen/shaders/` and every file its `STAMP` names), the toolchain
-  (`rustc -vV`, `cargo -V`), the target, the C compilers cargo is given, and the variables that change a Rust build
+  (`rustc -vV`, `cargo -V`), the target, the C compilers cargo is given (the native areas' kernels' clang,
+  `LONGSHOT_KERNEL_CLANG`, among them: the toolchain's), and the variables that change a Rust build
   (`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_PROFILE_*`, `CARGO_TARGET_*` but `CARGO_TARGET_DIR`, `LONGSHOT_GLSLANG`,
   `LONGSHOT_REQUIRE_SHADERS`), and the Rust store's own format (`longshot-rs store v2`, not the object store's
   `compile/v1/`). It names no folder: any checkout, any commit, whose Rust is the same links the stored library, and no
