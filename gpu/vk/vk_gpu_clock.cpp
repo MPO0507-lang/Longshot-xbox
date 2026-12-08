@@ -194,7 +194,7 @@ struct DrmStart {
         struct stat st{};
         if (fd < 0 || fstat(fd, &st) != 0 || !S_ISCHR(st.st_mode) ||
             st.st_rdev != makedev((unsigned)props.renderMajor, (unsigned)props.renderMinor)) {
-            logf("vk: GPU clock: the driver's own: %s is not the device's render node (%s)", node_path, fd < 0 ? strerror(errno) : "");
+            logf("vk: GPU clock: the driver's own: %s is not usable as the device's render node (%s)", node_path, fd < 0 ? strerror(errno) : "");
             if (fd >= 0) ::close(fd);
             return -1;
         }
@@ -236,7 +236,8 @@ void gpu_clock_device_created(bool drm) {
     const VkPhysicalDeviceProperties& p = dev.props;
     gpu_clock::Facts f;
     f.amd = p.vendorID == 0x1002;
-    f.deck = gpu_clock::steam_deck(p.deviceName, getenv("SteamDeck"), p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
+    f.deck = gpu_clock::steam_deck(p.deviceName, getenv("SteamDeck"), p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU,
+                                   p.vendorID, p.deviceID);
     f.auto_adapt = dev.policy.gpu_clock_adapt;   // (device_policy.h: the Deck's own APU, on Linux)
     // (the gpu_clock setting, RX_VK_GPU_CLOCK, as the switch's text: Auto none, Off "0", Peak "peak", Standard "standard",
     // Adaptive "adaptive")

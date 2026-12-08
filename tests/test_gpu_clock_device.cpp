@@ -174,7 +174,7 @@ int ioctl_answer(int fd, unsigned long req, const uint32_t* in, unsigned char* a
 int __wrap_ioctl(int fd, unsigned long req, ...) {
     va_list ap;
     va_start(ap, req);
-    unsigned char* arg = va_arg(ap, unsigned char*);
+    unsigned char* arg = (unsigned char*)va_arg(ap, void*);   // (as glibc's ioctl reads it: the request's pointer)
     va_end(ap);
     uint32_t in[4] = {};
     if (req == kCtxIoctl) memcpy(in, arg, sizeof in);
@@ -361,6 +361,15 @@ void check(bool ok, const std::string& what) {
         failures++;
     }
 }
+// (a rule's thread that missed its deadline may still run: the test stops here, before another case or the teardown
+// can meet it)
+void must(bool ok, const std::string& what) {
+    if (ok) return;
+    printf("FAIL  %s (stopped here: the rule's thread may still run)\n", what.c_str());
+    fflush(stdout);
+    fflush(stderr);
+    _exit(1);
+}
 std::string joined(const std::vector<std::string>& v) {
     std::string s;
     for (const auto& x : v) s += "\n        " + x;
@@ -543,7 +552,7 @@ void open_cases() {
         const int fd = d.open();
         check(c.ok ? fd == kFd : fd == -1, fmt("open, %s: answered %d", c.what, fd));
         calls_are(fmt("open, %s", c.what), c.want);
-        if (!c.ok) check(logged("is not the device's render node"), fmt("open, %s: logged", c.what));
+        if (!c.ok) check(logged("is not usable as the device's render node"), fmt("open, %s: logged", c.what));
         if (c.ok) check(logs.empty(), "open: nothing logged");
     }
     for (const auto& c : cases) {
@@ -667,6 +676,7 @@ void drm_io_cases() {
 void device(uint32_t vendor, const char* name, bool integrated, bool adapt_policy, int32_t setting) {
     mkwvk::dev.physical = (VkPhysicalDevice)0x1234;
     mkwvk::dev.props.vendorID = vendor;
+    mkwvk::dev.props.deviceID = 0;   // (the Deck's own by its name in these cases; by its PCI device in one)
     snprintf(mkwvk::dev.props.deviceName, sizeof mkwvk::dev.props.deviceName, "%s", name);
     mkwvk::dev.props.deviceType = integrated ? VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU : VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
     mkwvk::dev.policy.gpu_clock_adapt = adapt_policy;
@@ -790,6 +800,22 @@ void whole_cases() {
                    "pthread_create refused", level_read(n + 2, 48), pstate(gpu_clock::PEAK)}));
     unsetenv("SteamDeck");
 
+    // (the Deck whose name libdrm did not find ("AMD Unknown"): known by its PCI device, Sephiroth 0x1435; Adaptive, no
+    // thread to be had: the Deck's rule)
+    device(0x1002, "AMD Unknown (RADV VANGOGH)", true, false, kAdaptive);
+    mkwvk::dev.props.deviceID = 0x1435;
+    {
+        System nt;
+        nt.no_thread = true;
+        reset(nt);
+    }
+    n = stream();
+    mkwvk::gpu_clock_device_created(true);
+    calls_are("the Deck by its PCI device, its name not found, Adaptive: the Deck's rule",
+              seq({vk_props(), level_read(n, 48), kOpen, kFstat, kAlloc, pstate(gpu_clock::STANDARD), level_read(n + 1, 48),
+                   "pthread_create refused", level_read(n + 2, 48), pstate(gpu_clock::PEAK)}));
+    mkwvk::dev.props.deviceID = 0;
+
     // (SteamDeck=0 on another integrated AMD GPU, Adaptive: not the Deck)
     setenv("SteamDeck", "0", 1);
     device(0x1002, "AMD Radeon 780M (RADV PHOENIX)", true, false, kAdaptive);
@@ -866,10 +892,10 @@ void whole_cases() {
                     return 0;
                 });
         });
-        const bool ended_ok = code_threads_end(ended + 1, 30000);
+        must(code_threads_end(ended + 1, 30000), "descriptor 0, the peak refused: the rule's thread ended within 30 s");
         halt.store(true);
         waits.join();
-        check(ended_ok && !mkwvk::gpu_clock_adapting.load(), "descriptor 0, the peak refused: the rule's thread ended");
+        check(!mkwvk::gpu_clock_adapting.load(), "descriptor 0, the peak refused: the rule's thread ended");
         calls_are("descriptor 0, the peak refused: the level read, the peak asked on descriptor 0, nothing closed",
                   seq({level_read(n, 48), pstate(gpu_clock::PEAK, 0)}));
         check(logged("amdgpu refused the peak"), "descriptor 0, the peak refused: logged");
@@ -913,7 +939,7 @@ void whole_cases() {
                 return 0;
             });
     });
-    calls_reach(pstate(gpu_clock::PEAK, kFd, 41), 30000);   // (up to 30 s, for a loaded machine)
+    must(calls_reach(pstate(gpu_clock::PEAK, kFd, 41), 30000), "the rule's thread: the peak within 30 s");   // (a loaded machine)
     stop.store(true);
     game.join();
     calls_are("the rule's thread: a read that failed, no change; the level read, then the peak on the start's file and context",
@@ -931,7 +957,7 @@ void whole_cases() {
     }
     n = stream();
     skew.store(31000000000LL);
-    calls_reach(pstate(gpu_clock::STANDARD, kFd, 41), 10000);
+    must(calls_reach(pstate(gpu_clock::STANDARD, kFd, 41), 10000), "the rule's thread: the standard within 10 s of the hold");
     calls_are("the rule's thread, the peak's hold passed: the level read, then its try of the standard",
               seq({level_read(n, 48, l129.c_str()), pstate(gpu_clock::STANDARD, kFd, 41)}));
     check(logged_soon("adaptive: standard"), "the rule's thread: its try of the standard logged");
@@ -949,10 +975,10 @@ void whole_cases() {
                 return 0;
             });
     });
-    const bool ended_ok = code_threads_end(ended + 1, 30000);   // (to its return)
+    must(code_threads_end(ended + 1, 30000), "the rule's thread: ended within 30 s by a level someone else set");   // (to its return)
     stop.store(true);
     again.join();
-    check(ended_ok && !mkwvk::gpu_clock_adapting.load(), "the rule's thread: ended by a level someone else set");
+    check(!mkwvk::gpu_clock_adapting.load(), "the rule's thread: ended by a level someone else set");
     calls_are("the rule's thread, a level someone else set: read, then nothing", seq({level_read(n, 48, l129.c_str())}));
     check(logged("it stays theirs"), "the rule's thread: its end logged");
     // (its ticks half a second apart: each of its sleeps 500 ms, and a tick (a read of the clock) after each)

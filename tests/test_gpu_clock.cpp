@@ -177,6 +177,12 @@ int main() {
 
     expect(deck_apu("AMD Custom GPU 0932 (RADV VANGOGH)") && !deck_apu("AMD Radeon 780M (RADV PHOENIX)") && !deck_apu(nullptr),
            "the Deck's own APU by its name only");
+    expect(steam_deck("AMD Unknown (RADV VANGOGH)", nullptr, true, 0x1002, 0x1435) &&
+               steam_deck("AMD Unknown (RADV VANGOGH)", nullptr, true, 0x1002, 0x163F),
+           "the Deck OLED and LCD by their PCI devices, the name not found");
+    expect(!steam_deck("AMD Unknown (RADV VANGOGH)", nullptr, true, 0x1002, 0x1436) &&
+               !steam_deck("Another GPU", nullptr, true, 0x10DE, 0x1435) && !deck_apu(nullptr, 0x8086, 0x163F),
+           "another device, or the same number of another vendor, is not the Deck");
     Facts unset;
     unset.amd = true, unset.deck = true, unset.auto_adapt = true, unset.level = "auto";
     expect(choose(unset).pstate == STANDARD && choose(unset).adapt && looked_at(unset),
