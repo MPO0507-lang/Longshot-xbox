@@ -54,12 +54,16 @@ pub fn keep_mask(wide_menus: i64) -> u32 {
     if wide_menus != 0 { KEEP_ALL & !MENUS } else { KEEP_ALL }
 }
 
+pub(crate) fn centred_menus(wide_menus: i64) -> bool {
+    matches!(wide_menus, 1 | 2)
+}
+
 /// The sides at a present, by the Ultrawide menus row, the picture's `margin` and what the watches saw. Without
 /// either watch (`None`) there are no sides.
 #[must_use]
 pub fn decide(wide_menus: i64, margin: f32, seen: Option<Seen>) -> Sides {
     // (3, Extended: the menus at their own size with their side panes at the screen's edges: no sides of their own)
-    let centred = wide_menus == 1 || wide_menus == 2;
+    let centred = centred_menus(wide_menus);
     let Some(seen) = seen else { return Sides::NONE };
     let possible = centred && margin > 0.0;
     let menu = !seen.world && !seen.wheel;

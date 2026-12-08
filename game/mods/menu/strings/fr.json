@@ -1042,5 +1042,12 @@
  "Game saved.": "Partie enregistrée.",
  "The game couldn't be saved now.": "Impossible d'enregistrer la partie maintenant.",
  "OK": "OK",
- "Saves your progress now, as an autosave.": "Enregistre votre progression maintenant, en sauvegarde automatique."
+ "Saves your progress now, as an autosave.": "Enregistre votre progression maintenant, en sauvegarde automatique.",
+ "Enable achievements": "Activer les succès",
+ "Track and award achievements, and show the Achievements page in the pause menu. Turning this off keeps your earned achievements.": "Suit et débloque les succès et affiche leur page dans le menu de pause. Désactiver cette option conserve les succès déjà obtenus.",
+ "Top right": "En haut à droite",
+ "Top left": "En haut à gauche",
+ "Bottom right": "En bas à droite",
+ "Bottom left": "En bas à gauche",
+ "Big": "Grande"
 }

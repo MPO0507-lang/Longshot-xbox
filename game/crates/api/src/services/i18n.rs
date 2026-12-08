@@ -464,7 +464,7 @@ impl I18n {
 impl Services {
     /// The menu's language this frame ([`menu_lang`], read once a frame: a read asks the renderer for its status, and a
     /// tab's drawing makes many lookups).
-    fn lang_now(&self) -> String {
+    pub(super) fn lang_now(&self) -> String {
         let frame = self.frame_no.get();
         let mut i = self.i18n.borrow_mut();
         match &i.lang {
@@ -724,6 +724,18 @@ mod tests {
         i.gone(&other);
         assert!(i.done.is_empty());
         assert_eq!(i.done_n, 0);
+    }
+
+    #[test]
+    fn missing_text_is_rechecked_when_the_mod_folder_is_registered() {
+        let disk = Arc::new(crate::disk::MemDisk::new());
+        disk.put("mods/achievements/strings/en.json", br#"{"browser.title":"Achievements"}"#.to_vec());
+        let services = Services::for_tests(disk);
+        let id = ModId::new("system/achievements");
+        assert_eq!(services.text_for(&id, "browser.title", None), "browser.title");
+
+        services.set_mod_root(&id, Some("mods/achievements".into()));
+        assert_eq!(services.text_for(&id, "browser.title", None), "Achievements");
     }
 
     #[test]

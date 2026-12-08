@@ -148,7 +148,8 @@ pub struct Services {
     /// Settings.
     pub settings: RefCell<Settings>,
     manifests: RefCell<BTreeMap<ModId, Arc<ModManifest>>>,
-    running: RefCell<BTreeMap<ModId, bool>>,
+    running: RefCell<BTreeMap<ModId, (bool, u32)>>,
+    next_instance: u32,
     log: RefCell<longshot::LogState>,
     /// The running mods in the order they started (the load order): timers and events go in it. Shared, so that a
     /// step that walks it while it calls the mods (who may start or stop one) takes it for one count, not a copy.
@@ -236,6 +237,7 @@ impl Services {
             settings: RefCell::new(Settings::new(cfg.options, cfg.setting_switch)),
             manifests: RefCell::new(BTreeMap::new()),
             running: RefCell::new(BTreeMap::new()),
+            next_instance: 1,
             log: RefCell::default(),
             load_order: RefCell::default(),
             frame_no: Cell::new(0),
@@ -344,6 +346,12 @@ impl Services {
         self.running.borrow().contains_key(id)
     }
 
+    /// The current activation of a mod, if it is running.
+    #[must_use]
+    pub fn mod_instance(&self, id: &str) -> Option<u32> {
+        self.running.borrow().get(id).map(|&(_, instance)| instance)
+    }
+
     /// The ids of the mods that run now, in id order.
     #[must_use]
     pub fn running_ids(&self) -> Vec<ModId> {
@@ -353,7 +361,7 @@ impl Services {
     /// Whether a running mod is one of Longshot's system mods.
     #[must_use]
     pub fn is_system(&self, id: &ModId) -> bool {
-        self.running.borrow().get(id).copied().unwrap_or(false)
+        self.running.borrow().get(id).is_some_and(|&(system, _)| system)
     }
 
     /// Whether a mod holds a permission now (by its schema name).
@@ -387,7 +395,8 @@ impl Services {
         }
         let settings = self.settings.get_mut();
         settings.attach(main, storage, id.as_str(), m);
-        self.running.get_mut().insert(id.clone(), system);
+        self.running.get_mut().insert(id.clone(), (system, self.next_instance));
+        self.next_instance = self.next_instance.wrapping_add(1);
         self.hooks_starting(id, m);
         let order = Rc::make_mut(self.load_order.get_mut());
         order.retain(|o| o != id);

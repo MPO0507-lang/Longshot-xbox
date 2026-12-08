@@ -1050,5 +1050,12 @@
  "Game saved.": "ゲームをセーブしました。",
  "The game couldn't be saved now.": "今はセーブできません。",
  "OK": "OK",
- "Saves your progress now, as an autosave.": "今の進行状況をオートセーブとして保存します。"
+ "Saves your progress now, as an autosave.": "今の進行状況をオートセーブとして保存します。",
+ "Enable achievements": "実績を有効にする",
+ "Track and award achievements, and show the Achievements page in the pause menu. Turning this off keeps your earned achievements.": "実績を記録・解除し、一時停止メニューに実績ページを表示します。無効にしても解除済みの実績は保持されます。",
+ "Top right": "右上",
+ "Top left": "左上",
+ "Bottom right": "右下",
+ "Bottom left": "左下",
+ "Big": "大"
 }

@@ -529,7 +529,8 @@ void tell_fonts() {
         return !out.empty();
     });
     int given = 0;
-    for (const char* name : {"ClarimoUDPE-Regular", "ClarimoUDPE-DemiBold", "CetraDisplayPro-Medium"}) {
+    for (const char* name : {"ClarimoUDPE-Regular", "ClarimoUDPE-DemiBold", "CetraDisplayPro-Medium",
+                             "CetraDisplayPro-Regular"}) {
         const std::vector<unsigned char> bytes = open ? reader.read(name) : std::vector<unsigned char>{};
         if (!bytes.empty()) host->ui_font(bytes.data(), bytes.size()), given++;   // (copied: in memory only, never written)
     }

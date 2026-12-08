@@ -197,8 +197,11 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
     match name {
         // (all of its sites, not any of them)
         "game.pauseMenu" | "game.pauseMenu.addButton" => game_core::pause_buttons::available(),
+        "game.pauseMenu.achievementTab" => game_core::menus::achievement_tab_available(),
         "game.flags"
         | "game.flags.get"
+        | "game.flags.getByHash"
+        | "game.flags.getFloatByHash"
         | "game.flags.has"
         | "game.flags.placement"
         | "game.flags.evaluate"

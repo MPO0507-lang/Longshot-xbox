@@ -25,7 +25,11 @@
 //! never waits for it either: a focus change it cannot hand over at once is kept (the latest only) for the mouse to
 //! take, right after its own call into the game returns or at its next update.
 
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+pub(crate) mod header;
+pub(crate) mod projection;
+mod slide;
+
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
 
 use game_sites::{SiteCx, SiteFn};
@@ -34,6 +38,11 @@ use crate::call::{Caller, menus as call};
 use crate::fixes::high_fps::{hex, switch_on};
 use crate::layout::menus as layout;
 use crate::mem;
+
+#[cfg(test)]
+use projection::PauseViewport;
+pub use projection::{game_hud_bounds, set_pause_projection};
+use projection::{pause_header_height, pause_layout_fit, pause_picture_aspect, pause_picture_size, pause_viewport};
 
 /// The host's mouse buttons (`HOS_MOUSE_*`, gpu/vk/vk_api.h), as [`host_sys::mouse::Pointer::pressed`] gives them.
 const MOUSE_LEFT: u32 = 1;
@@ -156,7 +165,7 @@ fn each_entry(screen: u64, max: usize, mut f: impl FnMut(u64)) -> usize {
 
 /// A rectangle in the layout's units.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
-struct Rect {
+pub(crate) struct Rect {
     x0: f32,
     y0: f32,
     x1: f32,
@@ -414,7 +423,7 @@ fn guide_tap(key: u32) -> Option<&'static str> {
 }
 
 /// A pane's box on the screen (its rectangle through its matrix, as a button's box), `None` when it has none.
-fn pane_rect(pane: u64) -> Option<Rect> {
+pub(crate) fn pane_rect(pane: u64) -> Option<Rect> {
     let m = peek_f32s::<12>(pane.wrapping_add(layout::BOX_MATRIX))?;
     let b = peek_f32s::<4>(pane.wrapping_add(layout::BOX_RECT))?;
     let (sx, sy, tx, ty) = (m[0], m[4], m[9], m[10]);
@@ -623,6 +632,21 @@ fn tab_at(x: f32, y: f32) -> i32 {
     -1
 }
 
+/// The L and R signs beside the expanded header. Its five tab cells are tested separately.
+fn achievement_tab_control_at(x: f32, y: f32) -> i32 {
+    if !(900.0..=1080.0).contains(&y) {
+        return -1;
+    }
+    let x = x / tab_spread();
+    if (-1100.0 - header::LEFT_ICON_OUTSET..-917.0).contains(&x) {
+        TAB_L
+    } else if (918.0..=1100.0).contains(&x) {
+        TAB_R
+    } else {
+        -1
+    }
+}
+
 /// The panel's tab bar (Key Items, Threads of Time, Map; L and R) across: its tabs 520 apart, Map's highlight measured
 /// from the panel as shown (as [`tab_at`]'s) 259 to 784, the others as wide; the boxes meet halfway between the tabs,
 /// and the L and R signs (at -990 and 990) take the bar past them. A spread bar's places are taken back as
@@ -659,6 +683,360 @@ static TICKS: AtomicU32 = AtomicU32::new(0);
 static MAP_PAGE: AtomicBool = AtomicBool::new(false);
 /// The game's HUD screen, kept as the screens are seen.
 static HUD_SCREEN: AtomicU64 = AtomicU64::new(0);
+
+// The prototype inserts one view between the game's Items (2) and System (3).
+// Native page changes still go through their normal shoulder-button requests.
+const ITEMS: i32 = 2;
+const SYSTEM: i32 = 3;
+const ACHIEVEMENTS: i32 = 3;
+pub(crate) const ACHIEVEMENT_PAGE_STEP: f32 = 4280.0;
+const PUBLIC_SYSTEM: i32 = 4;
+const TAB_LEASE_NS: i64 = 300_000_000;
+static TAB_LEASE: AtomicI64 = AtomicI64::new(0);
+static PAUSE_FRONT: AtomicI64 = AtomicI64::new(0);
+static PAUSE_TAB_VISIBLE: AtomicBool = AtomicBool::new(false);
+static NATIVE_PAGE: AtomicI32 = AtomicI32::new(-1);
+const NO_TAB_REQUEST: i32 = -1;
+const CANCEL_TAB_REQUEST: i32 = -2;
+const RESET_TAB_REQUEST: i32 = -3;
+const CROSSING_ACK_NS: i64 = 500_000_000;
+const TAB_STEP_NS: i64 = 250_000_000;
+static TAB_REQUEST: AtomicI32 = AtomicI32::new(NO_TAB_REQUEST);
+static AFTER_ITEMS: AtomicI32 = AtomicI32::new(NO_TAB_REQUEST);
+static ACHIEVEMENTS_SELECTED: AtomicBool = AtomicBool::new(false);
+static PAUSE_TAB_CUE: AtomicI32 = AtomicI32::new(0);
+static ACHIEVEMENT_SHOULDER_READY_NS: AtomicI64 = AtomicI64::new(0);
+
+const SHOULDER_LEFT: u64 = 1 << host_sys::input::HID_BITS[4];
+const SHOULDER_RIGHT: u64 = 1 << host_sys::input::HID_BITS[5];
+const PAUSE_BUTTON: u64 = 1 << host_sys::input::HID_BITS[8];
+static UI_PAUSE_BUTTONS: AtomicU64 = AtomicU64::new(0);
+
+const ACHIEVEMENT_TAB_SITES: [&str; 3] = ["menu.focus", "menu.update", "ui.panePlaced"];
+
+/// Whether the game's build places the fifth page's layout, lifecycle and animation hooks.
+#[must_use]
+pub fn achievement_tab_available() -> bool {
+    cfg!(windows)
+        && crate::pause_buttons::available()
+        && ACHIEVEMENT_TAB_SITES.iter().all(|site| game_sites::placed(site))
+}
+
+pub(crate) fn pause_scene_started(screen: u64) {
+    header::scene_started(screen);
+    slide::scene_started(screen);
+}
+
+pub(crate) fn pause_scene_gone(screen: u64) {
+    header::scene_gone(screen);
+    slide::scene_gone(screen);
+    if PAUSE_SCREEN.compare_exchange(screen, 0, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+        PAUSE_FRONT.store(0, Ordering::Relaxed);
+    }
+}
+
+pub(crate) fn achievement_tab_enabled(now: i64) -> bool {
+    let lease = TAB_LEASE.load(Ordering::Relaxed);
+    lease != 0 && now - lease < TAB_LEASE_NS
+}
+
+fn pause_in_front(now: i64) -> bool {
+    let front = PAUSE_FRONT.load(Ordering::Relaxed);
+    front != 0 && now - front < MENU_UP_NS
+}
+
+/// The mod owns the tab between Items and System while the native pause screen is still in front.
+pub fn achievement_tab_focused() -> bool {
+    achievement_tab_focused_at(host_sys::time::now_ns())
+}
+
+fn achievement_tab_focused_at(now: i64) -> bool {
+    ACHIEVEMENTS_SELECTED.load(Ordering::Relaxed)
+        && pause_in_front(now)
+        && achievement_tab_enabled(now)
+        && (header::Animation::header().opacity > 0.0 || slide::body_animation(pause_screen()).opacity > 0.0)
+}
+
+fn achievement_shoulder_cooling_down(now: i64) -> bool {
+    now < ACHIEVEMENT_SHOULDER_READY_NS.load(Ordering::Relaxed) && pause_in_front(now) && achievement_tab_enabled(now)
+}
+
+fn capture_ui_buttons(captured: &AtomicU64, held: u64, sent: u64) -> u64 {
+    let previous = captured
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |current| Some((current & held) | sent))
+        .unwrap_or_else(|current| current);
+    sent & !previous
+}
+
+/// Whether the UI still needs to track the release of a captured pause control.
+#[must_use]
+pub fn achievement_buttons_captured() -> bool {
+    UI_PAUSE_BUTTONS.load(Ordering::Acquire) != 0
+}
+
+/// The overlay owns these presses until the physical controls are released, even after it gives input back to
+/// the native pause screen. The guest cannot detect those releases while the overlay is taking its input.
+pub fn capture_achievement_ui_buttons(held: u64, sent: u64) -> u64 {
+    let pressed = capture_ui_buttons(&UI_PAUSE_BUTTONS, held, sent);
+    if pressed & PAUSE_BUTTON != 0 {
+        // The overlay owns the bound input while it has focus. Give the native menu its usual Plus press.
+        host_sys::input::tap("0:PLUS/80");
+        return 0;
+    }
+    let shoulders = pressed & (SHOULDER_LEFT | SHOULDER_RIGHT);
+    if shoulders != 0 && achievement_shoulder_cooling_down(host_sys::time::now_ns()) {
+        pressed & !shoulders
+    } else {
+        pressed
+    }
+}
+
+/// Route the game's shoulder presses and keep any overlay-owned button consumed until release.
+/// The native menu's own taps are added by the host after this filter.
+pub fn achievement_shoulders(buttons: u64, overlay_focused: bool) -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    static CAPTURED: AtomicU64 = AtomicU64::new(0);
+
+    let held = buttons & (SHOULDER_LEFT | SHOULDER_RIGHT);
+    let pressed = held & !LAST.swap(held, Ordering::Relaxed);
+    let mut captured = CAPTURED.load(Ordering::Relaxed) & held;
+    let ui_owned = UI_PAUSE_BUTTONS.load(Ordering::Acquire);
+    let pending = ACHIEVEMENT_SHOULDER_READY_NS.load(Ordering::Relaxed) != 0;
+    let now = if overlay_focused || pending { host_sys::time::now_ns() } else { 0 };
+    let focused = overlay_focused && achievement_tab_focused_at(now);
+    // The native menu needs the rest of the cooldown after the overlay gives up focus.
+    let cooling_down = pending && achievement_shoulder_cooling_down(now);
+    if focused || cooling_down {
+        captured |= held;
+    }
+    if focused && !cooling_down {
+        match pressed & !ui_owned {
+            SHOULDER_LEFT => choose_pause_tab(ITEMS),
+            SHOULDER_RIGHT => choose_pause_tab(PUBLIC_SYSTEM),
+            _ => {}
+        }
+    }
+    CAPTURED.store(captured, Ordering::Relaxed);
+    buttons & !(captured | ui_owned)
+}
+
+fn public_page(native: i32) -> i32 {
+    if native == SYSTEM { PUBLIC_SYSTEM } else { native }
+}
+
+fn choose_pause_tab(tab: i32) {
+    select_pause_tab(tab, false);
+}
+
+fn reset_pause_tab_navigation() {
+    ACHIEVEMENT_SHOULDER_READY_NS.store(0, Ordering::Relaxed);
+    AFTER_ITEMS.store(NO_TAB_REQUEST, Ordering::Relaxed);
+    PAUSE_TAB_CUE.store(0, Ordering::Relaxed);
+    TAB_REQUEST.store(RESET_TAB_REQUEST, Ordering::Relaxed);
+}
+
+fn select_pause_tab(tab: i32, from_native_move: bool) {
+    if tab < 0 {
+        ACHIEVEMENTS_SELECTED.store(false, Ordering::Relaxed);
+        PAUSE_TAB_VISIBLE.store(false, Ordering::Relaxed);
+        slide::suspend_placement();
+        slide::reset();
+        reset_pause_tab_navigation();
+        return;
+    }
+    let native = NATIVE_PAGE.load(Ordering::Relaxed);
+    let was_open = ACHIEVEMENTS_SELECTED.load(Ordering::Relaxed);
+    let sliding_achievements = was_open || slide::owns_motion() || slide::crossing();
+    let before_items = (0..ITEMS).contains(&native);
+    let via_items = (tab == ACHIEVEMENTS && before_items && !sliding_achievements)
+        || ((0..ITEMS).contains(&tab) && sliding_achievements);
+    let opening_achievements = tab == ACHIEVEMENTS && !via_items;
+    if was_open != opening_achievements {
+        // Use the stock tab navigator's interval across both sides of the overlay's input handoff.
+        ACHIEVEMENT_SHOULDER_READY_NS.store(host_sys::time::now_ns() + TAB_STEP_NS, Ordering::Relaxed);
+    }
+    AFTER_ITEMS.store(if via_items { tab } else { NO_TAB_REQUEST }, Ordering::Relaxed);
+    ACHIEVEMENTS_SELECTED.store(opening_achievements, Ordering::Relaxed);
+    let request = match tab {
+        ACHIEVEMENTS if via_items => ITEMS,
+        ACHIEVEMENTS => {
+            slide::select(ACHIEVEMENTS);
+            CANCEL_TAB_REQUEST
+        }
+        0..=PUBLIC_SYSTEM => {
+            if sliding_achievements {
+                slide::select(if via_items { ITEMS } else { tab });
+            }
+            if via_items {
+                ITEMS
+            } else if tab == PUBLIC_SYSTEM {
+                SYSTEM
+            } else {
+                tab
+            }
+        }
+        _ => CANCEL_TAB_REQUEST,
+    };
+    // The native menu plays its own cue when it changes pages. Only the moves that happen over a
+    // stationary native page need the cue here.
+    let cue = pause_tab_cue(native, was_open, tab, request, from_native_move);
+    if cue != 0 {
+        PAUSE_TAB_CUE.store(cue, Ordering::Relaxed);
+    }
+    TAB_REQUEST.store(request, Ordering::Relaxed);
+}
+
+fn pause_tab_cue(native: i32, was_open: bool, tab: i32, request: i32, from_native_move: bool) -> i32 {
+    if tab == ACHIEVEMENTS && !was_open && !from_native_move {
+        return match native {
+            ITEMS => 1,
+            SYSTEM => -1,
+            _ => 0,
+        };
+    }
+    if was_open && tab >= 0 && request == native {
+        return (tab - ACHIEVEMENTS).signum();
+    }
+    0
+}
+
+/// The Achievements prototype's tab. Its registration expires when its system mod stops polling.
+pub fn achievement_tab(select: Option<i64>, native_visible: bool) -> i64 {
+    let now = host_sys::time::now_ns();
+    if select == Some(-1) {
+        if TAB_LEASE.swap(0, Ordering::Relaxed) != 0 {
+            choose_pause_tab(-1);
+        }
+        return -1;
+    }
+    TAB_LEASE.store(now, Ordering::Relaxed);
+    let visible = native_visible && pause_in_front(now);
+    let was_visible = PAUSE_TAB_VISIBLE.swap(visible, Ordering::Relaxed);
+    if !visible {
+        if was_visible {
+            // The chosen tab survives closing the menu. Its in-flight animation and requests do not.
+            slide::suspend_placement();
+            slide::reset();
+            reset_pause_tab_navigation();
+        }
+        return -1;
+    }
+    if select == Some(-2) && ACHIEVEMENTS_SELECTED.load(Ordering::Relaxed) {
+        // Use the same Back press as the native pause prompt and let the game animate the close.
+        host_sys::input::tap("0:B/80");
+    } else if let Some(tab @ 0..=4) = select {
+        choose_pause_tab(tab as i32);
+    }
+    i64::from(if ACHIEVEMENTS_SELECTED.load(Ordering::Relaxed) {
+        ACHIEVEMENTS
+    } else {
+        public_page(NATIVE_PAGE.load(Ordering::Relaxed))
+    })
+}
+
+/// Whether the Achievements parchment is crossing the picture and the opacity of its foreground.
+#[must_use]
+pub fn achievement_content() -> (bool, f32) {
+    let (offset, opacity) = slide::achievement_layers();
+    (offset.is_some(), opacity)
+}
+
+/// Whether the game's pause layout is drawing the Achievements sidebar beneath the tab header.
+#[must_use]
+pub fn achievement_native_paper() -> bool {
+    slide::native_paper()
+}
+
+const PAUSE_HEADER_HEIGHT: f32 = 52.0;
+
+/// The rendered page centre relative to the middle of the pause menu, in overlay UI pixels.
+#[must_use]
+pub fn achievement_page_offset(width: f32, height: f32) -> Option<f32> {
+    let scale = (width / 1920.0).min(height / 1080.0);
+    let viewport = pause_viewport(width, height);
+    slide::achievement_layers().0.map(|x| x * viewport.pixels_per_unit[0] / scale)
+}
+
+/// The tab strip's top and spread width, and the unspread page width, in virtual window pixels.
+#[must_use]
+pub fn achievement_header(width: f32, height: f32) -> (f32, f32, f32) {
+    let (top, span) = pause_header_in_picture(width, height, pause_picture_aspect());
+    (top, (span * tab_spread()).round(), span * (1920.0 / 972.0))
+}
+
+/// The two native layers the mod draws over, with their current animation in virtual window pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct AchievementPauseLayer {
+    /// Whether the game's root and animated group are visible.
+    pub shown: bool,
+    /// Inherited opacity at the game pane.
+    pub opacity: f32,
+    /// The animated vertical displacement from the resting position.
+    pub offset: f32,
+}
+
+/// The native header and body, sampled by the mod UI as it builds its next frame.
+#[must_use]
+pub fn achievement_pause_layers(width: f32, height: f32) -> [AchievementPauseLayer; 2] {
+    let scale = (width / 1920.0).min(height / 1080.0);
+    let viewport = pause_viewport(width, height);
+    let pixels_per_y = if scale > 0.0 { viewport.pixels_per_unit[1] / scale } else { 0.0 };
+    [header::Animation::header(), slide::body_animation(pause_screen())].map(|animation| AchievementPauseLayer {
+        shown: animation.shown,
+        opacity: animation.opacity,
+        offset: -animation.y * pixels_per_y,
+    })
+}
+
+/// The rendered achievement filters and parchment in virtual window pixels.
+#[must_use]
+pub fn achievement_panel_rects(width: f32, height: f32) -> (Option<[[f32; 4]; 4]>, Option<[f32; 4]>) {
+    let Some((buttons, board)) = crate::pause_buttons::achievement_panel_bounds() else {
+        return (None, None);
+    };
+    let viewport = pause_viewport(width, height);
+    let scale = (width / 1920.0).min(height / 1080.0);
+    let projected = |bounds| viewport.project_visible_rect(bounds?, scale);
+    let buttons = match buttons.map(projected) {
+        [Some(all), Some(unlocked), Some(locked), Some(toast)] => Some([all, unlocked, locked, toast]),
+        _ => None,
+    };
+    let board = projected(board).map(|[left, top, width, height]| {
+        // The controller parchment's capture is fitted again around its centre on narrow pictures.
+        let (_, fit) = pause_layout_fit();
+        let inset = (1.0 - fit) * 0.5;
+        [left + width * inset, top + height * inset, width * fit, height * fit]
+    });
+    (buttons, board)
+}
+
+fn pause_header_in_picture(width: f32, height: f32, aspect: f32) -> (f32, f32) {
+    let scale = (width / 1920.0).min(height / 1080.0);
+    let size = pause_picture_size(width, height, aspect);
+    let menu_h = pause_header_height(size);
+    let menu_top = ((height - size[1]) * 0.5).floor() + (size[1] - menu_h) * 0.5;
+    let centre_y = (menu_top + menu_h * (42.0 / 1080.0)) / scale;
+    ((centre_y - PAUSE_HEADER_HEIGHT * 0.5).round(), (menu_h / scale * 0.9).round())
+}
+
+fn achievement_tab_at(x: f32, y: f32, width: f32, height: f32, header: AchievementPauseLayer) -> Option<i32> {
+    let scale = (width / 1920.0).min(height / 1080.0);
+    if scale <= 0.0 {
+        return None;
+    }
+    let (top, span, _) = achievement_header(width, height);
+    if header.opacity == 0.0 {
+        return None;
+    }
+    let from_left = (x - width * 0.5) / scale + span * 0.5;
+    let from_top = y / scale - top - header.offset;
+    if !(0.0..span).contains(&from_left) || !(0.0..PAUSE_HEADER_HEIGHT).contains(&from_top) {
+        return None;
+    }
+    // Same visible cell widths as the mod's pause navigation, with a little more room for Achievements.
+    let percent = from_left * 100.0 / span;
+    [20.0, 40.0, 59.0, 81.0, 100.0].iter().position(|&end| percent < end).map(|i| i as i32)
+}
 
 fn pause_screen() -> u64 {
     PAUSE_SCREEN.load(Ordering::Relaxed)
@@ -862,6 +1240,8 @@ struct Mouse {
     tab_pages: i32,
     tab_from: i32,
     goal_ns: i64,
+    /// The destination and time of an injected shoulder press across the Achievements slot.
+    pending_crossing: Option<(i32, i64)>,
     /// The last pane f_802ed660 was handed.
     focused_button: u64,
     /// The button the mouse asked the focus for, until it has it.
@@ -901,6 +1281,7 @@ impl Mouse {
             tab_pages: 0,
             tab_from: -9,
             goal_ns: 0,
+            pending_crossing: None,
             focused_button: 0,
             asked: 0,
             page_now: -1,
@@ -970,13 +1351,35 @@ impl Mouse {
         if screen != pause_screen() {
             PAUSE_SCREEN.store(screen, Ordering::Relaxed);
             TICKS.store(0, Ordering::Relaxed);
+            self.pending_crossing = None;
         }
         let obj = pane_owner(pane);
         self.focused_button = pane;
         self.asked = 0;
         let page = page_name(obj);
         if let Some(i) = layout::PAGES.iter().position(|p| *p == page) {
+            let previous = self.page_now;
             self.page_now = i as i32;
+            NATIVE_PAGE.store(self.page_now, Ordering::Relaxed);
+            if matches!((previous, self.page_now), (ITEMS, SYSTEM) | (SYSTEM, ITEMS)) {
+                let sent = self.acknowledge_crossing(self.page_now);
+                if PAUSE_TAB_VISIBLE.load(Ordering::Relaxed) && achievement_tab_enabled(host_sys::time::now_ns()) {
+                    if sent {
+                        let request = TAB_REQUEST.load(Ordering::Relaxed);
+                        let goal = if request == NO_TAB_REQUEST { self.tab_goal } else { request };
+                        if goal >= 0 {
+                            if (goal - previous).signum() == (self.page_now - previous).signum() {
+                                slide::cross_to(public_page(self.page_now));
+                            } else {
+                                // A new click asked to stay at or go back through the source page.
+                                slide::select(public_page(previous));
+                            }
+                        }
+                    } else if self.tab_goal < 0 && !ACHIEVEMENTS_SELECTED.load(Ordering::Relaxed) {
+                        select_pause_tab(ACHIEVEMENTS, true);
+                    }
+                }
+            }
         }
         if trace() {
             host_sys::log::info(&format!(
@@ -1025,6 +1428,87 @@ impl Mouse {
         }
     }
 
+    fn acknowledge_crossing(&mut self, destination: i32) -> bool {
+        self.pending_crossing.take_if(|(target, _)| *target == destination).is_some()
+    }
+
+    fn turn_tabs(&mut self, cur: i32, now: i64) {
+        // A tab clicked (the pause menu's, the panel's): L or R one at a time toward it, the next once the page has
+        // come and settled (0.25 s: a press while a page slides in is lost); given up after 4 s.
+        if cur != self.last_cur {
+            self.last_cur = cur;
+            self.arrive_ns = now;
+        }
+        if self.tab_goal >= 0 && (cur < 0 || now - self.goal_ns > 4_000_000_000) {
+            self.tab_goal = -1;
+        }
+        if self.tab_pages == 4
+            && let Some((_, sent)) = self.pending_crossing
+        {
+            if now - sent < CROSSING_ACK_NS {
+                return;
+            }
+            self.pending_crossing = None;
+            self.tab_from = -9;
+        }
+        if self.tab_goal >= 0 {
+            if cur == self.tab_goal {
+                self.tab_goal = -1;
+            } else if cur != self.tab_from && now - self.arrive_ns > TAB_STEP_NS {
+                let d = self.tab_goal - cur;
+                if self.tab_pages == 4 && achievement_tab_enabled(now) {
+                    if slide::crossing() {
+                        return;
+                    }
+                    let next = cur + d.signum();
+                    if matches!((cur, next), (ITEMS, SYSTEM) | (SYSTEM, ITEMS)) {
+                        self.pending_crossing = Some((next, now));
+                    }
+                }
+                // (the panel: 75 ms, not into the next page)
+                let tap = match (self.tab_pages == 4, d < 0) {
+                    (true, true) => "0:L/120",
+                    (true, false) => "0:R/120",
+                    (false, true) => "0:L/75",
+                    (false, false) => "0:R/75",
+                };
+                host_sys::input::tap(tap);
+                if trace() {
+                    let way = if d < 0 { "L" } else { "R" };
+                    host_sys::log::info(&format!("menu: tab: page {cur} toward {}: {way}", self.tab_goal));
+                }
+                self.tab_from = cur;
+            }
+        }
+    }
+
+    fn advance_pause_tabs(&mut self, now: i64, expanded: bool) {
+        // When navigating between Achievements and tabs before Items, reach Items before continuing
+        // through Equipment and Collection or starting the slide into Achievements.
+        if expanded && AFTER_ITEMS.load(Ordering::Relaxed) >= 0 && self.page_now == ITEMS && slide::at_items() {
+            let next = AFTER_ITEMS.swap(NO_TAB_REQUEST, Ordering::Relaxed);
+            if next >= 0 {
+                choose_pause_tab(next);
+            }
+        }
+
+        let target = TAB_REQUEST.swap(NO_TAB_REQUEST, Ordering::Relaxed);
+        if matches!(target, CANCEL_TAB_REQUEST | RESET_TAB_REQUEST) {
+            self.tab_goal = -1;
+            if target == RESET_TAB_REQUEST || !expanded {
+                self.pending_crossing = None;
+            }
+        } else if expanded && target >= 0 {
+            (self.tab_goal, self.tab_pages, self.goal_ns, self.tab_from) = (target, 4, now, -9);
+            self.last_cur = self.page_now;
+            self.arrive_ns = now - TAB_STEP_NS - 1;
+        }
+        // The outgoing Achievements page can still own the pointer while its native neighbour is requested.
+        if expanded {
+            self.turn_tabs(self.page_now, now);
+        }
+    }
+
     /// The mouse on the screen in front (`mouse_tick_locked`).
     #[allow(clippy::too_many_lines, reason = "the C's one pass over the mouse, kept in its order")]
     #[allow(clippy::cast_precision_loss, reason = "pixels and the layout's units")]
@@ -1037,6 +1521,12 @@ impl Mouse {
             return;
         }
         host_sys::mouse::game_menu();
+        let now = host_sys::time::now_ns();
+        let pause = screen == pause_screen();
+        let expanded_pause = pause && achievement_tab_enabled(now);
+        if pause {
+            self.advance_pause_tabs(now, expanded_pause);
+        }
         let Some(p) = host_sys::mouse::game_pointer() else {
             // (outside the window or under the Insert menu: a release there is not seen, so no click on return)
             self.ldown = false;
@@ -1046,10 +1536,38 @@ impl Mouse {
         let (mut px, mut py, w, h, mut pressed, wheel) = (p.x, p.y, p.width, p.height, p.pressed, p.wheel);
         // (the cursor hidden while the pad is in use: the wheel only, no pointing)
         let hidden = p.hidden;
-        let pause = screen == pause_screen();
-        let scale = (3840.0 / w as f32).max(2160.0 / h as f32);
-        self.hit.x = (px - w / 2) as f32 * scale;
-        self.hit.y = (h / 2 - py) as f32 * scale;
+        let viewport = expanded_pause.then(|| pause_viewport(w as f32, h as f32));
+        let on_picture = viewport.is_none_or(|v| v.contains(px as f32, py as f32));
+        if !on_picture {
+            pressed &= !MOUSE_LEFT;
+        }
+        if expanded_pause
+            && pressed & MOUSE_LEFT != 0
+            && let Some(tab) = achievement_tab_at(
+                px as f32,
+                py as f32,
+                w as f32,
+                h as f32,
+                achievement_pause_layers(w as f32, h as f32)[0],
+            )
+        {
+            choose_pause_tab(tab);
+            return;
+        }
+        if expanded_pause && slide::crossing() {
+            self.ldown = false;
+            self.ldrag = false;
+            return;
+        }
+        let layout_point = |x: i32, y: i32| {
+            if let Some(viewport) = viewport {
+                viewport.layout_point(x as f32, y as f32)
+            } else {
+                let scale = (3840.0 / w as f32).max(2160.0 / h as f32);
+                ((x - w / 2) as f32 * scale, (h / 2 - y) as f32 * scale)
+            }
+        };
+        (self.hit.x, self.hit.y) = layout_point(px, py);
         self.hit.hit = 0;
         let mut moved = !hidden && (px != self.last_x || py != self.last_y);
         if !hidden {
@@ -1064,7 +1582,7 @@ impl Mouse {
         // The pause menu's Items page: the chosen item's model at the right, turned left and right by the right stick:
         // a drag there turns it, off the buttons; the page's slots at the left (to x about 100), the tabs above (y
         // 900), the prompts below (-960).
-        let item_model = pause && self.page_now == 2;
+        let item_model = pause && self.page_now == ITEMS;
         if page >= 0 || item_model {
             let held = host_sys::mouse::left_held();
             let was_down = self.ldown;
@@ -1117,13 +1635,12 @@ impl Mouse {
                 self.llx = px;
                 self.lly = py;
             } else if self.ldown && was_down {
-                if !self.ldrag {
+                if !self.ldrag && on_picture {
                     // (a click: where it was pressed)
                     pressed |= MOUSE_LEFT;
                     px = self.lx0;
                     py = self.ly0;
-                    self.hit.x = (px - w / 2) as f32 * scale;
-                    self.hit.y = (h / 2 - py) as f32 * scale;
+                    (self.hit.x, self.hit.y) = layout_point(px, py);
                 }
                 if trace() {
                     let what = if self.ldrag { "the drag's end" } else { "a click" };
@@ -1251,7 +1768,12 @@ impl Mouse {
         }
         // a click on the tabs: L or R pressed as many times as the pages between (one at a time, as the pages slide)
         if pause && pressed & MOUSE_LEFT != 0 && self.hit.hit == 0 {
-            let tab = tab_at(self.hit.x, self.hit.y);
+            let tab = if let Some(viewport) = viewport {
+                let (x, y) = viewport.tab_point(px as f32, py as f32);
+                achievement_tab_control_at(x, y)
+            } else {
+                tab_at(self.hit.x, self.hit.y)
+            };
             if tab == TAB_L || tab == TAB_R {
                 host_sys::input::tap(if tab == TAB_L { "0:L/120" } else { "0:R/120" });
             } else if tab >= 0 && self.page_now >= 0 && tab != self.page_now {
@@ -1266,36 +1788,7 @@ impl Mouse {
                 ));
             }
         }
-        // A tab clicked (the pause menu's, the panel's): L or R one at a time toward it, the next once the page has
-        // come and settled (0.25 s: a press while a page slides in is lost); given up after 4 s.
-        let cur = if pause { self.page_now } else { page };
-        if cur != self.last_cur {
-            self.last_cur = cur;
-            self.arrive_ns = now;
-        }
-        if self.tab_goal >= 0 && (cur < 0 || now - self.goal_ns > 4_000_000_000) {
-            self.tab_goal = -1;
-        }
-        if self.tab_goal >= 0 {
-            if cur == self.tab_goal {
-                self.tab_goal = -1;
-            } else if cur != self.tab_from && now - self.arrive_ns > 250_000_000 {
-                let d = self.tab_goal - cur;
-                // (the panel: 75 ms, not into the next page)
-                let tap = match (self.tab_pages == 4, d < 0) {
-                    (true, true) => "0:L/120",
-                    (true, false) => "0:R/120",
-                    (false, true) => "0:L/75",
-                    (false, false) => "0:R/75",
-                };
-                host_sys::input::tap(tap);
-                if trace() {
-                    let way = if d < 0 { "L" } else { "R" };
-                    host_sys::log::info(&format!("menu: tab: page {cur} toward {}: {way}", self.tab_goal));
-                }
-                self.tab_from = cur;
-            }
-        }
+        self.turn_tabs(if pause { self.page_now } else { page }, now);
         if keys {
             self.key_items(c, screen, &mut pressed, moved, now);
         }
@@ -1806,8 +2299,34 @@ pub fn tick(c: &mut impl Caller, screen: u64) {
         return;
     }
     let now = host_sys::time::now_ns();
+    let lease = TAB_LEASE.load(Ordering::Relaxed);
+    if lease != 0
+        && now - lease >= TAB_LEASE_NS
+        && TAB_LEASE.compare_exchange(lease, 0, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+    {
+        choose_pause_tab(-1);
+    }
+    let tabs_enabled = achievement_tab_enabled(now);
+    let achievements_open = tabs_enabled && ACHIEVEMENTS_SELECTED.load(Ordering::Relaxed);
+    let overlay_shown = header::update(screen, now, tabs_enabled, achievements_open);
+    let layers = slide::update(screen, now, tabs_enabled, achievements_open);
+    if screen == pause_screen() {
+        crate::pause_buttons::update_achievement_panel(
+            c,
+            screen,
+            layers.parchment_x,
+            layers.content_opacity,
+            tabs_enabled,
+            achievements_open,
+        );
+    }
     let (mine, gone, panel) = lock(&SCREENS).update(screen, now, true);
     // (a turn dropped even when no screen owns the mouse, so it cannot survive closing and reopening the panel)
+    if mine {
+        PAUSE_FRONT.store(if screen == pause_screen() { now } else { 0 }, Ordering::Relaxed);
+    } else if gone {
+        PAUSE_FRONT.store(0, Ordering::Relaxed);
+    }
     if !panel || host_sys::movie::playing() {
         PANEL_CANCEL.store(true, Ordering::Relaxed);
     }
@@ -1828,6 +2347,16 @@ pub fn tick(c: &mut impl Caller, screen: u64) {
         }
     } else if mine {
         mouse_tick(c, screen);
+    }
+    if overlay_shown && pause_in_front(now) && !host_sys::movie::playing() {
+        let cue = PAUSE_TAB_CUE.swap(0, Ordering::Relaxed);
+        if cue != 0 {
+            // Call with the overlay being updated by this worker, never with a cached guest address.
+            let dispatched = call::pause_tab_sound(c, screen, cue > 0);
+            if trace() {
+                host_sys::log::info(&format!("menu: achievement tab cue {cue}: dispatched={dispatched}"));
+            }
+        }
     }
     if screen == pause_screen() {
         TICKS.fetch_add(1, Ordering::Relaxed);
@@ -1861,8 +2390,133 @@ pub(crate) const ENGINE_CALLBACKS: &[(&str, SiteFn)] = &[
 ];
 
 #[cfg(test)]
+static MENU_STATE: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    static PAUSE_TAB_TEST: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn a_shoulder_from_the_overlay_stays_captured_when_the_tab_closes() {
+        let captured = AtomicU64::new(0);
+        assert_eq!(capture_ui_buttons(&captured, SHOULDER_LEFT, SHOULDER_LEFT), SHOULDER_LEFT);
+        assert_eq!(capture_ui_buttons(&captured, SHOULDER_LEFT, 0), 0);
+        assert_eq!(captured.load(Ordering::Acquire), SHOULDER_LEFT);
+        assert_eq!(capture_ui_buttons(&captured, 0, 0), 0);
+        assert_eq!(captured.load(Ordering::Acquire), 0);
+        assert_eq!(capture_ui_buttons(&captured, SHOULDER_LEFT, SHOULDER_LEFT), SHOULDER_LEFT);
+    }
+
+    #[test]
+    fn back_from_achievements_asks_the_native_pause_menu_to_close() {
+        let _guard = lock(&PAUSE_TAB_TEST);
+        host_sys::fake::reset();
+        host_sys::fake::set_now(1);
+        PAUSE_FRONT.store(1, Ordering::Relaxed);
+
+        achievement_tab(Some(-2), true);
+        let inactive_taps = host_sys::fake::taps();
+        achievement_tab(Some(i64::from(ACHIEVEMENTS)), true);
+        let transition_on_close = slide::highlight_tab();
+        let during_close = achievement_tab(Some(-2), true);
+        let active_taps = host_sys::fake::taps();
+        let after_close = achievement_tab(None, false);
+        let transition_after_close = slide::highlight_tab();
+        let reopened = achievement_tab(None, true);
+
+        PAUSE_FRONT.store(0, Ordering::Relaxed);
+        achievement_tab(Some(-1), false);
+
+        assert!(inactive_taps.is_empty());
+        assert_eq!(active_taps, ["0:B/80"]);
+        assert_eq!(during_close, i64::from(ACHIEVEMENTS));
+        assert_eq!(after_close, -1);
+        assert_eq!(transition_on_close, Some(ACHIEVEMENTS));
+        assert_eq!(transition_after_close, None);
+        assert_eq!(reopened, i64::from(ACHIEVEMENTS));
+    }
+
+    #[test]
+    fn overlay_pause_press_reaches_the_game_once_and_stays_captured_until_release() {
+        let _guard = lock(&PAUSE_TAB_TEST);
+        host_sys::fake::reset();
+
+        let nav = capture_achievement_ui_buttons(PAUSE_BUTTON, PAUSE_BUTTON);
+        let held = achievement_shoulders(PAUSE_BUTTON, false);
+        capture_achievement_ui_buttons(PAUSE_BUTTON, PAUSE_BUTTON);
+        let taps = host_sys::fake::taps();
+        capture_achievement_ui_buttons(0, 0);
+        let next_press = achievement_shoulders(PAUSE_BUTTON, false);
+
+        assert_eq!(nav, 0);
+        assert_eq!(held, 0);
+        assert_eq!(taps, ["0:PLUS/80"]);
+        assert_eq!(next_press, PAUSE_BUTTON);
+    }
+
+    #[test]
+    fn achievements_uses_the_native_gap_between_shoulder_presses() {
+        let _guard = lock(&PAUSE_TAB_TEST);
+        host_sys::fake::reset();
+        host_sys::fake::set_now(1);
+        PAUSE_FRONT.store(1, Ordering::Relaxed);
+        achievement_tab(Some(i64::from(ACHIEVEMENTS)), true);
+
+        host_sys::fake::advance(60_000_000);
+        let early_overlay = capture_achievement_ui_buttons(SHOULDER_LEFT, SHOULDER_LEFT);
+        capture_achievement_ui_buttons(0, 0);
+        host_sys::fake::set_now(1 + TAB_STEP_NS);
+        PAUSE_FRONT.store(1 + TAB_STEP_NS, Ordering::Relaxed);
+        achievement_tab(None, true);
+        let ready_overlay = capture_achievement_ui_buttons(SHOULDER_LEFT, SHOULDER_LEFT);
+        capture_achievement_ui_buttons(0, 0);
+
+        achievement_tab(Some(i64::from(ITEMS)), true);
+        host_sys::fake::advance(60_000_000);
+        let early_native = achievement_shoulders(SHOULDER_LEFT | 1, false);
+        host_sys::fake::set_now(1 + 2 * TAB_STEP_NS);
+        PAUSE_FRONT.store(1 + 2 * TAB_STEP_NS, Ordering::Relaxed);
+        achievement_tab(None, true);
+        let still_held = achievement_shoulders(SHOULDER_LEFT, false);
+        achievement_shoulders(0, false);
+        let fresh_press = achievement_shoulders(SHOULDER_LEFT, false);
+
+        achievement_shoulders(0, false);
+        PAUSE_FRONT.store(0, Ordering::Relaxed);
+        achievement_tab(Some(-1), false);
+
+        assert_eq!(early_overlay, 0);
+        assert_eq!(ready_overlay, SHOULDER_LEFT);
+        assert_eq!(early_native, 1, "other controls still pass through");
+        assert_eq!(still_held, 0, "an early press must be released");
+        assert_eq!(fresh_press, SHOULDER_LEFT);
+    }
+
+    #[test]
+    fn only_a_move_without_a_native_page_change_adds_a_cue() {
+        assert_eq!(pause_tab_cue(ITEMS, false, ACHIEVEMENTS, CANCEL_TAB_REQUEST, false), 1);
+        assert_eq!(pause_tab_cue(SYSTEM, false, ACHIEVEMENTS, CANCEL_TAB_REQUEST, false), -1);
+        assert_eq!(pause_tab_cue(SYSTEM, false, ACHIEVEMENTS, CANCEL_TAB_REQUEST, true), 0);
+        assert_eq!(pause_tab_cue(ITEMS, true, ITEMS, ITEMS, false), -1);
+        assert_eq!(pause_tab_cue(SYSTEM, true, PUBLIC_SYSTEM, SYSTEM, false), 1);
+        assert_eq!(pause_tab_cue(SYSTEM, true, ITEMS, ITEMS, false), 0);
+        assert_eq!(pause_tab_cue(ITEMS, true, PUBLIC_SYSTEM, SYSTEM, false), 0);
+    }
+
+    #[test]
+    fn a_click_back_waits_for_the_inflight_native_tab_press() {
+        let mut mouse = Mouse::new();
+        mouse.tab_goal = ITEMS;
+        mouse.tab_pages = 4;
+        mouse.pending_crossing = Some((SYSTEM, 1));
+        mouse.turn_tabs(ITEMS, 2);
+        assert_eq!(mouse.tab_goal, ITEMS);
+        assert!(!mouse.acknowledge_crossing(ITEMS));
+        assert!(mouse.acknowledge_crossing(SYSTEM));
+        assert_eq!(mouse.tab_goal, ITEMS);
+    }
 
     #[test]
     fn a_guide_s_key_taps_its_button_and_the_last_fill_wins() {
@@ -1974,6 +2628,8 @@ mod tests {
         assert_eq!(tab_at(708.0, 1000.0), 3);
         assert_eq!(tab_at(1014.0, 1000.0), TAB_R);
         assert_eq!(tab_at(0.0, 0.0), -1);
+        assert_eq!(achievement_tab_control_at(-1120.0, 1000.0), TAB_L);
+        assert_eq!(tab_at(-1120.0, 1000.0), -1);
         assert!(on_back_prompt(1700.0, -1000.0));
         assert!(!on_back_prompt(1700.0, -900.0));
     }
@@ -2047,6 +2703,60 @@ mod tests {
     }
 
     #[test]
+    fn the_achievement_caption_follows_the_letterboxed_header() {
+        let _alone = lock(&MENU_STATE);
+        set_tab_spread(1.0);
+        assert_eq!(pause_header_in_picture(1280.0, 720.0, 16.0 / 9.0), (16.0, 972.0));
+        assert_eq!(pause_header_in_picture(1280.0, 720.0, 3440.0 / 1440.0), (143.0, 724.0));
+        assert_eq!(pause_header_in_picture(720.0, 720.0, 16.0 / 9.0), (435.0, 972.0));
+        assert_eq!(pause_header_in_picture(1600.0, 900.0, 4.0 / 3.0), (141.0, 729.0));
+        let viewport = PauseViewport::new(1600.0, 900.0, 4.0 / 3.0, [1.185, 0.8889]);
+        let (x, y) = viewport.tab_point(1021.0, 139.0);
+        assert_eq!(tab_at(x, y), SYSTEM);
+    }
+
+    #[test]
+    fn the_expanded_pause_header_spreads_with_the_native_tabs() {
+        let _alone = lock(&MENU_STATE);
+        let spread = 1.34375_f32; // 3440 × 1440 at Ultrawide menus: Extended.
+        set_tab_spread(1.0);
+        let centred = achievement_header(3440.0, 1440.0);
+        set_tab_spread(spread);
+        let extended = achievement_header(3440.0, 1440.0);
+        set_tab_spread(1.0);
+
+        assert_eq!(centred.0, extended.0, "the vertical placement is unchanged");
+        // The native renderer spreads both end captions past the old centre-only click strip.
+        assert_eq!(extended.1, (centred.1 * spread).round());
+        assert_eq!(extended.2, centred.2, "spreading the header does not enlarge the page or text");
+    }
+
+    #[test]
+    fn both_outer_tabs_and_achievements_take_the_click_at_their_native_captions() {
+        let _alone = lock(&MENU_STATE);
+        let [w, h] = [3440.0, 1440.0];
+        let header = AchievementPauseLayer { shown: true, opacity: 1.0, offset: 0.0 };
+        let spread = 1.34375;
+        set_tab_spread(spread);
+        let tabs = [-792.0, -396.0, 0.0, 388.8, 792.0].map(|x| {
+            let px = w * 0.5 + x * spread * h / 2160.0;
+            achievement_tab_at(px, 55.0, w, h, header)
+        });
+        set_tab_spread(1.0);
+        assert_eq!(tabs, [Some(0), Some(1), Some(ITEMS), Some(ACHIEVEMENTS), Some(PUBLIC_SYSTEM)]);
+    }
+
+    #[test]
+    fn a_parked_achievement_panel_is_not_published_to_the_ui() {
+        let viewport = PauseViewport::new(3440.0, 1440.0, 3440.0 / 1440.0, [1.0, 1.0]);
+        let scale = 1440.0 / 1080.0;
+        let parked = Rect { x0: 29_000.0, x1: 30_000.0, y0: 350.0, y1: 530.0 };
+        let entering = Rect { x0: -2100.0, x1: -1700.0, y0: 350.0, y1: 530.0 };
+        assert_eq!(viewport.project_visible_rect(parked, scale), None);
+        assert!(viewport.project_visible_rect(entering, scale).is_some());
+    }
+
+    #[test]
     fn an_item_key_ends_where_a_name_cannot_go_on() {
         assert_eq!(item_of_key(b"Item_Medal_Fire"), Some(8));
         assert_eq!(item_of_key(b"Item_Medal_Fire.x"), Some(8), "a length-held string: what follows is not the name's");
@@ -2066,6 +2776,27 @@ mod tests {
         host_sys::fake::write(0x8000_0200, b"ab\x01\0");
         assert_eq!(text_at(0x8000_0200, 64), "-");
         assert_eq!(text_at(0x10, 64), "-");
+    }
+
+    #[test]
+    fn native_pause_bounds_follow_the_drawn_projection() {
+        let button = Rect { x0: -1600.0, x1: -880.0, y0: 360.0, y1: 540.0 };
+        let wide_aspect = 2560.0 / 1080.0;
+        let project_pause_rect = |rect, width: f32, height: f32, aspect, projection| {
+            let scale = (width / 1920.0).min(height / 1080.0);
+            PauseViewport::new(width, height, aspect, projection).project_rect(rect, scale)
+        };
+        let close = |actual: [f32; 4], expected: [f32; 4]| {
+            for (value, wanted) in actual.into_iter().zip(expected) {
+                assert!((value - wanted).abs() < 0.1, "{actual:?} != {expected:?}");
+            }
+        };
+        close(project_pause_rect(button, 1920.0, 1080.0, 16.0 / 9.0, [1.0, 1.0]), [160.0, 270.0, 360.0, 90.0]);
+        close(project_pause_rect(button, 2560.0, 1080.0, wide_aspect, [1.0, 1.0]), [213.333, 270.0, 480.0, 90.0]);
+        close(project_pause_rect(button, 2560.0, 1080.0, wide_aspect, [0.75, 1.0]), [480.0, 270.0, 360.0, 90.0]);
+        let extended = Rect { x0: button.x0 - 640.0, x1: button.x1 - 640.0, ..button };
+        close(project_pause_rect(extended, 2560.0, 1080.0, wide_aspect, [0.75, 1.0]), [160.0, 270.0, 360.0, 90.0]);
+        close(project_pause_rect(button, 2560.0, 1080.0, 16.0 / 9.0, [1.0, 1.0]), [480.0, 270.0, 360.0, 90.0]);
     }
 
     #[test]
@@ -2245,7 +2976,6 @@ mod tests {
     }
 
     /// The tests that read or write the process's menu state ([`MAP_PAGE`]) run one at a time.
-    static MENU_STATE: Mutex<()> = Mutex::new(());
 
     /// A menu screen of that vtable, with nothing in it.
     fn screen(at: u64, vtable: u64) -> u64 {

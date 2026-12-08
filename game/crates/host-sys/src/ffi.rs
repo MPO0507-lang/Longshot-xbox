@@ -341,6 +341,10 @@ unsafe extern "C" {
     pub fn hos_vk_take_key_press(key: c_int) -> c_int;
     /// The pads' and the controls' buttons now, by position (HOS_PAD_*).
     pub fn hos_pad_raw() -> u32;
+    /// The UI's filtered left stick, as signed 16-bit X and Y fields (up is positive).
+    pub fn hos_menu_left_stick() -> u32;
+    /// Split touchpad presses currently held: bit 0 for Map and bit 1 for Pause.
+    pub fn hos_pad_touch_presses() -> c_int;
     /// 1 when the Keyboard row (Auto, On, Off) lets this key count.
     pub fn hos_keyboard_counts(vk: c_int) -> c_int;
     /// The face of the prompts in use (HOS_PROMPT_*).

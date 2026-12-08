@@ -1,0 +1,510 @@
+{
+  "progress": "Odblokowane zwykłe osiągnięcia: {unlocked}/{total}",
+  "all": "Wszystkie",
+  "locked": "Zablokowane",
+  "unlocked": "Odblokowane",
+  "{name} (Mod Achievement)": "{name} (Osiągnięcie z moda)",
+  "pause": {
+    "collection": "Kolekcja",
+    "equipment": "Wyposażenie",
+    "items": "Przedmioty",
+    "achievements": "Osiągnięcia",
+    "system": "System",
+    "toastSettings": "Powiadomienia",
+    "allProgress": "{name} ({unlocked}/{total})",
+    "toast": {
+      "notifications": "Pokazuj powiadomienia",
+      "toast_corner": "Róg",
+      "toast_size": "Rozmiar",
+      "toast_duration": "Czas",
+      "toast_animation": "Animuj powiadomienia",
+      "toast_details": "Pokazuj opis"
+    }
+  },
+  "browser": {
+    "title": "Osiągnięcia",
+    "tab": "{name} ({count})",
+    "tier": {
+      "green": "◆ Zielona",
+      "blue": "◆ Niebieska",
+      "red": "◆ Czerwona",
+      "gold": "◆ Złota"
+    },
+    "noneUnlocked": "Nie odblokowano jeszcze żadnych osiągnięć.",
+    "noneLocked": "Odblokowano wszystkie osiągnięcia."
+  },
+  "awards": "Odblokowane osiągnięcia: {count}",
+  "toast": {
+    "hudTitle": "Powiadomienia o osiągnięciach",
+    "previewTitle": "Podgląd",
+    "batch": "Otwórz Osiągnięcia, aby zobaczyć, co odblokowano."
+  },
+  "tier": {
+    "green": "◆ Zielona rupia",
+    "blue": "◆ Niebieska rupia",
+    "red": "◆ Czerwona rupia",
+    "gold": "◆ Złota rupia"
+  },
+  "achievement": {
+    "forest-beans": {
+      "title": "Korzenie w lesie",
+      "description": "Posadź jedną fasolę w Lesie Kokiri i po jednej na obu poletkach w Zagubionych Lasach.",
+      "hint": "Szukaj miękkiej ziemi w pobliżu domu i pośród rozgałęzionych leśnych ścieżek."
+    },
+    "megaton-hammer": {
+      "title": "Zdobądź młot",
+      "description": "Zdobądź przedmiot „Młot megatonowy”.",
+      "hint": "Poszukaj próby na czas wysoko w wulkanicznej świątyni."
+    },
+    "zeldas-lullaby": {
+      "title": "Królewska melodia",
+      "description": "Naucz się melodii „Kołysanka Zeldy”.",
+      "hint": "Zostań do samego końca pierwszej audiencji u rodziny królewskiej."
+    },
+    "fairy-death-mountain": {
+      "title": "Wielka Wróżka z Góry Śmierci",
+      "description": "Otrzymaj „Płomień Din” na szczycie Góry Śmierci.",
+      "hint": "U szczytu górskiego szlaku poszukaj ukrytego otworu."
+    },
+    "fairy-zoras-fountain": {
+      "title": "Wielka Wróżka ze Źródła Zorów",
+      "description": "Otrzymaj „Podmuch Farory” w Źródle Zorów.",
+      "hint": "Idź brzegiem za wodnym królestwem i sprawdź odległe zakamarki."
+    },
+    "fairy-desert-colossus": {
+      "title": "Wielka Wróżka z Pustynnego Kolosa",
+      "description": "Otrzymaj miłość Nayru przy Pustynnym Kolosie.",
+      "hint": "Po drugiej stronie pustyni obejrzyj mury w pobliżu palm."
+    },
+    "fairy-death-mountain-crater": {
+      "title": "Wielka Wróżka z krateru",
+      "description": "Podwój zapas magii w kraterze Góry Śmierci.",
+      "hint": "W kraterze poszukaj zablokowanych bocznych przejść, gdy zniesiesz żar."
+    },
+    "fairy-ganons-castle": {
+      "title": "Wielka Wróżka spod zamku Ganona",
+      "description": "Podwój obronę poza zamkiem Ganona.",
+      "hint": "Przed ostatecznym starciem wróć do zablokowanych przejść na zewnątrz twierdzy."
+    },
+    "all-great-fairies": {
+      "title": "Odnajdź wszystkie Wielkie Wróżki",
+      "description": "Otrzymaj błogosławieństwo każdej z {target} Wielkich Wróżek w jednym zapisie."
+    },
+    "skulltulas-100": {
+      "title": "Wszystkie żetony złotych Skulltul",
+      "description": "Zbierz wszystkie żetony złotych Skulltul ({target}) w jednym zapisie."
+    },
+    "get-every-achievement": {
+      "title": "Wszystkie podstawowe osiągnięcia",
+      "description": "Zdobądź wszystkie osiągnięcia z zielonymi, niebieskimi i czerwonymi rupiami z podstawowego katalogu."
+    },
+    "slingshot": {
+      "title": "Zdobądź „Wróżkowa proca”",
+      "description": "Zdobądź przedmiot „Wróżkowa proca”.",
+      "hint": "Poszukaj w pierwszym lochu czegoś, co pozwoli trafić odległe cele."
+    },
+    "bomb-bag": {
+      "title": "Zdobądź „Sakwa na bomby”",
+      "description": "Zdobądź przedmiot „Sakwa na bomby”.",
+      "hint": "Jako dziecko zbadaj pierwszy loch w górach."
+    },
+    "boomerang": {
+      "title": "Zdobądź bumerang",
+      "description": "Zdobądź bumerang.",
+      "hint": "Przeszukaj boczne przejścia w ostatnim lochu dziecięcej wyprawy."
+    },
+    "bow": {
+      "title": "Zdobądź „Wróżkowy łuk”",
+      "description": "Zdobądź przedmiot „Wróżkowy łuk”.",
+      "hint": "Po powrocie do znajomych lasów zbadaj ukrytą głęboko świątynię."
+    },
+    "hookshot": {
+      "title": "Zdobądź „Hakownica”",
+      "description": "Zdobądź przedmiot „Hakownica”.",
+      "hint": "Jako dorosły podążaj śladem dozorcy cmentarza."
+    },
+    "longshot": {
+      "title": "Zdobądź „Dalekosiężnica”",
+      "description": "Ulepsz „Hakownica”, aby zdobyć „Dalekosiężnica”.",
+      "hint": "Poszukaj ulepszenia w zalanej świątyni, w której zmienia się poziom wody."
+    },
+    "lens-of-truth": {
+      "title": "Zdobądź „Okulary prawdy”",
+      "description": "Zdobądź przedmiot „Okulary prawdy”.",
+      "hint": "Odwiedź ponownie znajomą wioskę jako dziecko i zajrzyj pod jej ulice."
+    },
+    "fairy-ocarina": {
+      "title": "Zdobądź „Wróżkowa okaryna”",
+      "description": "Zdobądź przedmiot „Wróżkowa okaryna”.",
+      "hint": "Przed wyjściem z domu znajdź czas dla przyjaciółki czekającej przy przejściu."
+    },
+    "ocarina-of-time": {
+      "title": "Zdobądź „Okaryna Czasu”",
+      "description": "Zdobądź przedmiot „Okaryna Czasu”.",
+      "hint": "Po zebraniu trzech świętych skarbów wróć w stronę przejścia przy zamku."
+    },
+    "fire-arrows": {
+      "title": "Zdobądź „Ognista strzała”",
+      "description": "Zdobądź przedmiot „Ognista strzała”.",
+      "hint": "Gdy jezioro wróci do dawnego stanu, przeczytaj napis wyryty przy brzegu."
+    },
+    "ice-arrows": {
+      "title": "Zdobądź „Lodowa strzała”",
+      "description": "Zdobądź przedmiot „Lodowa strzała”.",
+      "hint": "Kiedy pustynni strażnicy ci zaufają, odszukaj ich opcjonalną próbę zręczności."
+    },
+    "light-arrows": {
+      "title": "Zdobądź „Świetlista strzała”",
+      "description": "Zdobądź przedmiot „Świetlista strzała”.",
+      "hint": "Po zadaniach w świątyniach odpowiedz na wezwanie do znajomego sanktuarium."
+    },
+    "kokiri-sword": {
+      "title": "Zdobądź miecz Kokiri",
+      "description": "Zdobądź miecz Kokiri.",
+      "hint": "Poszukaj małego przejścia za placem ćwiczeń w rodzinnej wiosce."
+    },
+    "master-sword": {
+      "title": "Zdobądź „Mistrzowski Miecz”",
+      "description": "Zdobądź przedmiot „Mistrzowski Miecz”.",
+      "hint": "Stare sanktuarium blisko stolicy skrywa więcej, niż sugeruje wejście."
+    },
+    "giants-knife": {
+      "title": "Nóż olbrzyma",
+      "description": "Kup kruche ostrze lub ukończ zadanie wymian prowadzące do zdobycia Miecza Wielgorona.",
+      "hint": "Kiedy dorośniesz, sprawdź, co ma do zaoferowania pewien kowal."
+    },
+    "biggoron-sword": {
+      "title": "Zdobądź „Miecz Wielgorona”",
+      "description": "Zdobądź przedmiot „Miecz Wielgorona”.",
+      "hint": "Kontynuuj wymiany jako dorosły, także po kilku pierwszych."
+    },
+    "deku-shield": {
+      "title": "Zdobądź „Tarcza Deku”",
+      "description": "Zdobądź przedmiot „Tarcza Deku”.",
+      "hint": "Przed pierwszym lochem sprawdź ofertę wiejskiego sklepu."
+    },
+    "hylian-shield": {
+      "title": "Zdobądź „Hyliańska tarcza”",
+      "description": "Zdobądź przedmiot „Hyliańska tarcza”.",
+      "hint": "Przed wyprawą w góry poszukaj w mieście solidniejszego ekwipunku."
+    },
+    "mirror-shield": {
+      "title": "Zdobądź „Lustrzana tarcza”",
+      "description": "Zdobądź przedmiot „Lustrzana tarcza”.",
+      "hint": "Wróć jako dorosły do pustynnej świątyni i zbadaj jej drugą stronę."
+    },
+    "goron-tunic": {
+      "title": "Zdobądź „Gorońska tunika”",
+      "description": "Zdobądź przedmiot „Gorońska tunika”.",
+      "hint": "Jako dorosły poszukaj w górskiej osadzie szybko poruszającego się mieszkańca."
+    },
+    "zora-tunic": {
+      "title": "Zdobądź „Zorańska tunika”",
+      "description": "Zdobądź przedmiot „Zorańska tunika”.",
+      "hint": "Gdy jako dorosły odwiedzisz zamarzniętą krainę, sprawdź, kto nadal potrzebuje pomocy."
+    },
+    "iron-boots": {
+      "title": "Zdobądź „Żelazne buciory”",
+      "description": "Zdobądź przedmiot „Żelazne buciory”.",
+      "hint": "Zbadaj lodową jaskinię przy zamarzniętych szlakach wodnych."
+    },
+    "hover-boots": {
+      "title": "Zdobądź „Lewitujące buty”",
+      "description": "Zdobądź przedmiot „Lewitujące buty”.",
+      "hint": "Na początku świątyni, w której ściany mogą mylić, poszukaj skarbu."
+    },
+    "goron-bracelet": {
+      "title": "Zdobądź „Gorońska bransoleta”",
+      "description": "Zdobądź przedmiot „Gorońska bransoleta”.",
+      "hint": "Zjednaj sobie przywódcę górskiej osady dzięki temu, czego dowiedziałeś się w podróży."
+    },
+    "silver-gauntlets": {
+      "title": "Zdobądź srebrne rękawice",
+      "description": "Zdobądź srebrne rękawice.",
+      "hint": "Odwiedź pustynne ruiny jako dziecko, mimo że część przejść pozostaje niedostępna."
+    },
+    "golden-gauntlets": {
+      "title": "Zdobądź złote rękawice",
+      "description": "Zdobądź złote rękawice.",
+      "hint": "Przygotowując się do finału, zbadaj najmroczniejszą próbę ostatniej twierdzy."
+    },
+    "silver-scale": {
+      "title": "Zdobądź „Srebrna łuska”",
+      "description": "Zdobądź przedmiot „Srebrna łuska”.",
+      "hint": "Spróbuj wyzwania nurkowego podczas dziecięcej wizyty w wodnym królestwie."
+    },
+    "golden-scale": {
+      "title": "Zdobądź „Złota łuska”",
+      "description": "Zdobądź przedmiot „Złota łuska”.",
+      "hint": "Jako dorosły przynieś wędkarzowi wyjątkową zdobycz."
+    },
+    "gerudo-token": {
+      "title": "Zdobądź „Gerudiański glejt”",
+      "description": "Zdobądź przedmiot „Gerudiański glejt”.",
+      "hint": "Pomóż ludziom więzionym przez strażników twierdzy."
+    },
+    "fairy-hyrule-castle": {
+      "title": "Wielka Wróżka z zamku Hyrule",
+      "description": "Zdobądź ulepszony wirujący atak.",
+      "hint": "Jako dziecko obejrzyj podejrzane kamienie przy granicy terenów zamkowych."
+    },
+    "bottle-cuccos": {
+      "title": "Zaginione Cucco",
+      "description": "Zdobądź butelkę w Kakariko.",
+      "hint": "Pomóż komuś z wioski zebrać to, co się rozbiegło."
+    },
+    "bottle-talon": {
+      "title": "Nagroda z rancza",
+      "description": "Zdobądź butelkę na ranczu Lon Lon.",
+      "hint": "Podczas wizyty jako dziecko wypróbuj zabawę ranczera w jego domu."
+    },
+    "bottle-ruto": {
+      "title": "List Ruto",
+      "description": "Znajdź list Ruto, aby otrzymać butelkę.",
+      "hint": "Jako dziecko zajrzyj pod powierzchnię jeziora w miejscu, gdzie łączą się szlaki wodne."
+    },
+    "bottle-potion-shop": {
+      "title": "Nagroda sklepikarza",
+      "description": "Zdobądź butelkę od sprzedawcy mikstur.",
+      "hint": "Odwiedź kogoś, kto sporządza lekarstwa, i dowiedz się, czego potrzebuje."
+    },
+    "bottle-poe-collector": {
+      "title": "Kolekcjoner duchów Poe",
+      "description": "Zdobądź butelkę od kolekcjonera duchów Poe.",
+      "hint": "Jako dorosły sprawdź, co przyjmuje kolekcjoner przy bramie miasta."
+    },
+    "first-boss-container": {
+      "title": "Pierwsze całe serce od bossa",
+      "description": "Zdobądź po raz pierwszy „Pojemnik z serduszkiem” po pokonaniu bossa."
+    },
+    "first-heart-piece": {
+      "title": "Pierwszy fragment serca",
+      "description": "Znajdź po raz pierwszy „Fragment serduszka”."
+    },
+    "first-container-from-pieces": {
+      "title": "Serce w czterech częściach",
+      "description": "Złóż pierwsze całe serce z fragmentów."
+    },
+    "ten-hearts": {
+      "title": "Dziesięć serc",
+      "description": "Zwiększ maksymalną liczbę serc do 10, wliczając trzy początkowe."
+    },
+    "max-hearts": {
+      "title": "Pełne serca",
+      "description": "Osiągnij maksymalny limit 20 serc."
+    },
+    "first-bean": {
+      "title": "Posadź magiczną fasolę",
+      "description": "Posadź pierwszą magiczną fasolę."
+    },
+    "two-beans": {
+      "title": "Dwa pędy",
+      "description": "Posadź magiczną fasolę na dwóch różnych poletkach."
+    },
+    "secret-bean": {
+      "title": "Pęd na piasku",
+      "description": "Posadź magiczną fasolę przy Pustynnym Kolosie.",
+      "hint": "Nawet na suchej ziemi może kryć się kawałek miękkiego gruntu."
+    },
+    "all-beans": {
+      "title": "Posadź wszystkie magiczne fasole",
+      "description": "Posadź „Magiczna fasolka” na każdym z {target} poletek w jednym zapisie."
+    },
+    "first-fairy-thought": {
+      "title": "Pierwsza myśl wróżki",
+      "description": "Znajdź pierwszą myśl wróżki."
+    },
+    "ten-fairy-thoughts": {
+      "title": "Dziesięć myśli wróżek",
+      "description": "Znajdź 10 różnych myśli wróżek."
+    },
+    "all-fairy-thoughts": {
+      "title": "Wszystkie myśli wróżek",
+      "description": "Przeczytaj wszystkie myśli wróżek ({target}) w jednym zapisie."
+    },
+    "first-mask-sale": {
+      "title": "Pierwsza sprzedana maska",
+      "description": "Sprzedaj swoją pierwszą maskę."
+    },
+    "mask-of-truth": {
+      "title": "Maska prawdy",
+      "description": "Ukończ zadanie związane z handlem maskami.",
+      "hint": "Pewien sklepikarz potrzebuje pomocy w znalezieniu klientów."
+    },
+    "first-skulltula": {
+      "title": "Pierwszy żeton złotej Skulltuli",
+      "description": "Zbierz pierwszy żeton złotej Skulltuli."
+    },
+    "skulltulas-10": {
+      "title": "Dziesięć żetonów złotych Skulltul",
+      "description": "Zbierz 10 żetonów złotych Skulltul."
+    },
+    "all-bottles": {
+      "title": "Zbierz wszystkie butelki",
+      "description": "Zdobądź wszystkie butelki przyznawane w nagrodę ({target}) w jednym zapisie."
+    },
+    "all-tools": {
+      "title": "Znajdź wszystkie narzędzia",
+      "description": "Zbierz wszystkie pozycje z listy narzędzi i zaklęć ({target}) w jednym zapisie. Ulepszone wersje liczą się osobno."
+    },
+    "all-equipment": {
+      "title": "Znajdź całe wyposażenie",
+      "description": "Zbierz wszystkie pozycje z listy wyposażenia ({target}), w tym ulepszone wersje, w jednym zapisie."
+    },
+    "all-songs": {
+      "title": "Naucz się wszystkich pieśni",
+      "description": "Naucz się wszystkich pieśni z katalogu osiągnięć ({target}) w jednym zapisie."
+    },
+    "sarias-song": {
+      "title": "Naucz się melodii „Melodia Sarii”",
+      "description": "Naucz się melodii „Melodia Sarii”.",
+      "hint": "Po wizycie na zamku wróć do lasu i odszukaj przyjaciółkę, która tam została."
+    },
+    "song-of-time": {
+      "title": "Naucz się melodii „Melodia czasu”",
+      "description": "Naucz się melodii „Melodia czasu”.",
+      "hint": "Zwróć uwagę na lekcję pozostawioną na koniec dziecięcej wyprawy."
+    },
+    "song-of-storms": {
+      "title": "Naucz się melodii „Melodia burz”",
+      "description": "Naucz się melodii „Melodia burz”.",
+      "hint": "Porozmawiaj z wiejskim muzykiem jako dorosły."
+    },
+    "eponas-song": {
+      "title": "Naucz się melodii „Melodia Epony”",
+      "description": "Naucz się melodii „Melodia Epony”.",
+      "hint": "Spędź czas na ranczu jako dziecko i posłuchaj śpiewaczki, która dobrze zna konie."
+    },
+    "suns-song": {
+      "title": "Naucz się melodii „Melodia słońca”",
+      "description": "Naucz się melodii „Melodia słońca”.",
+      "hint": "Szukaj dawnej lekcji w miejscu, gdzie wioska czci zmarłych."
+    },
+    "scarecrows-song": {
+      "title": "Naucz się melodii „Melodia stracha na wróble”",
+      "description": "Naucz się melodii „Melodia stracha na wróble”.",
+      "hint": "Ktoś nad jeziorem ma zaskakująco dobrą pamięć do melodii."
+    },
+    "minuet-of-forest": {
+      "title": "Naucz się melodii „Leśny menuet”",
+      "description": "Naucz się melodii „Leśny menuet”.",
+      "hint": "Wróć na znaną z dzieciństwa polanę w głębi lasu."
+    },
+    "bolero-of-fire": {
+      "title": "Naucz się melodii „Ogniste bolero”",
+      "description": "Naucz się melodii „Ogniste bolero”.",
+      "hint": "Jako dorosły udaj się szlakiem prowadzącym do świątyni wewnątrz krateru."
+    },
+    "serenade-of-water": {
+      "title": "Naucz się melodii „Wodna serenada”",
+      "description": "Naucz się melodii „Wodna serenada”.",
+      "hint": "Przejdź przez lodową jaskinię i sprawdź, kto czeka na końcu."
+    },
+    "nocturne-of-shadow": {
+      "title": "Naucz się melodii „Nokturn cienia”",
+      "description": "Naucz się melodii „Nokturn cienia”.",
+      "hint": "Po ukończeniu kilku świątyń wróć do wioski przy cmentarzu."
+    },
+    "requiem-of-spirit": {
+      "title": "Naucz się melodii „Requiem dusz”",
+      "description": "Naucz się melodii „Requiem dusz”.",
+      "hint": "Poszukaj wskazówek, gdy jako dorosły po raz pierwszy dotrzesz na drugi kraniec pustyni."
+    },
+    "prelude-of-light": {
+      "title": "Naucz się melodii „Świetliste preludium”",
+      "description": "Naucz się melodii „Świetliste preludium”.",
+      "hint": "Po pierwszej świątyni ukończonej jako dorosły wróć do sanktuarium, w którym zmieniła się twoja podróż."
+    }
+  },
+  "bossStory": {
+    "title": "Pokonaj {name}",
+    "description": "Wygraj to starcie w trakcie zwykłej rozgrywki.",
+    "hint": {
+      "gohma": "Sprawdź, co czai się w głębi starego drzewa.",
+      "king-dodongo": "Zbadaj najgłębszą komnatę jaskini.",
+      "barinade": "Podążaj przejściem do serca żywego lochu.",
+      "phantom-ganon": "Przyjrzyj się obrazom w leśnej świątyni.",
+      "volvagia": "Wejdź do komnaty pod świątynią ognia.",
+      "morpha": "Odszukaj źródło ruchu w świątyni wody.",
+      "bongo-bongo": "Przekrocz ostatni próg pod cmentarzem.",
+      "twinrova": "Zbadaj komnatę na końcu pustynnej świątyni.",
+      "wolfos": "Podążaj leśną ścieżką w stronę znajomej polany.",
+      "lizalfos": "Wypatruj dwóch szermierzy w jaskini.",
+      "big-octo": "Podążaj tropem wewnątrz żywego lochu.",
+      "stalfos-forest": "Poszukaj strzeżonej komnaty w głębi leśnej świątyni.",
+      "meg": "Podążaj za ostatnim błądzącym światłem w świątyni.",
+      "flare-dancer": "Odszukaj strzeżone komnaty w wulkanicznej świątyni.",
+      "white-wolfos": "Przejdź lodowym korytarzem do ostatniej komnaty.",
+      "dark-link": "Zbadaj komnaty pod jeziorem.",
+      "dead-hand": "Zbadaj komnaty pod starą wiejską studnią.",
+      "stalfos-shadow": "Zachowaj czujność podczas zwiedzania podziemi pod cmentarzem.",
+      "gerudo-thief": "Podążaj za wołaniem o pomoc wewnątrz twierdzy.",
+      "dinolfos": "Poszukaj strzeżonych wyzwań wzdłuż górskiego szlaku.",
+      "iron-knuckle-silver": "Zbadaj pustynną świątynię w dziecięcej postaci.",
+      "iron-knuckle-nabooru": "Zbadaj ostatnią strzeżoną komnatę w pustynnej świątyni.",
+      "iron-knuckle-pair": "Wspinaj się dalej przez strzeżoną wieżę.",
+      "ganondorf": "Dotrzyj do komnaty na szczycie wieży.",
+      "ganon": "Doprowadź historię do ostatniej bitwy."
+    }
+  },
+  "bossTime": {
+    "reveal": "Pokonaj tego przeciwnika w fabule, aby odkryć warunki zdobycia osiągnięcia.",
+    "hiddenTrial": "Próba na czas",
+    "title": {
+      "gold": "{name} - Złoty czas",
+      "master": "{name} - Mistrzowski czas"
+    },
+    "goal": {
+      "gold": "Osiągnij docelowy czas na złoto.",
+      "master": "Osiągnij docelowy czas mistrzowski."
+    },
+    "comparison": "Najlepszy czas {time} · Cel {target}",
+    "trial": {
+      "spiritual-stones": "Próba duchowych kamieni",
+      "five-sages": "Próba pięciu mędrców",
+      "hero-of-time": "Próba Herosa Czasu"
+    },
+    "variantName": "{name} ({variant})",
+    "variant": {
+      "forest": "Świątynia Lasu",
+      "shadow": "Świątynia Cienia",
+      "silver": "Srebrny",
+      "nabooru": "Nabooru"
+    }
+  },
+  "count": "{current} / {target}",
+  "hidden": {
+    "title": "Ukryte osiągnięcie",
+    "description": "Warunek pojawi się po zdobyciu osiągnięcia."
+  },
+  "gold": {
+    "unlocked": "Ostatnie osiągnięcie odblokowane",
+    "locked": "Ostatnie osiągnięcie"
+  },
+  "Achievements": "Osiągnięcia",
+  "Enable achievements": "Włącz osiągnięcia",
+  "Close Achievements": "Zamknij Osiągnięcia",
+  "Show toast on achievement unlock": "Powiadamiaj o odblokowaniu osiągnięcia",
+  "Toast corner": "Róg powiadomienia",
+  "Toast size": "Rozmiar powiadomienia",
+  "Toast duration": "Czas wyświetlania",
+  "Animate toasts": "Animuj powiadomienia",
+  "Show achievement description": "Pokazuj opis osiągnięcia",
+  "Top right": "Górny prawy",
+  "Top left": "Górny lewy",
+  "Bottom right": "Dolny prawy",
+  "Bottom left": "Dolny lewy",
+  "Small": "Mały",
+  "Middle": "Średni",
+  "Big": "Duży",
+  "Short": "Krótki",
+  "Standard": "Standardowy",
+  "Long": "Długi",
+  "Track and award achievements, and show the Achievements page in the pause menu. Turning this off keeps your earned achievements.": "Rejestruje i przyznaje osiągnięcia oraz wyświetla ich stronę w menu pauzy. Zdobyte osiągnięcia zostają zachowane po wyłączeniu.",
+  "Show a pop-up when you earn an achievement. The preview buttons still work when this is off.": "Wyświetla powiadomienie o zdobyciu osiągnięcia. Przyciski podglądu działają także przy wyłączonych powiadomieniach.",
+  "Scale the toast card, gem, and text together.": "Zmienia razem rozmiar powiadomienia, rupii i tekstu.",
+  "How long the toast stays on the screen. The final Gold toast stays visible a little longer.": "Ustawia czas widoczności powiadomienia. Ostatnie złote powiadomienie pozostaje widoczne nieco dłużej.",
+  "Slide and fade the toast in and out. Turn this off for an instant appearance.": "Powiadomienia wsuwają się i zanikają. Wyłącz animację, aby pojawiały się od razu.",
+  "Track game milestones and earn Green, Blue, Red and Gold Rupee achievements.": "Zaliczaj etapy gry i zdobywaj osiągnięcia w kolorach zielonej, niebieskiej, czerwonej i złotej rupii.",
+  "Show the description below the achievement title. Turn this off for a smaller toast.": "Wyświetla opis pod tytułem osiągnięcia. Wyłącz tę opcję, aby powiadomienie było mniejsze."
+}

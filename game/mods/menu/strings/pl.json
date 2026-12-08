@@ -1040,5 +1040,12 @@
  "Game saved.": "Zapisano grę.",
  "The game couldn't be saved now.": "Nie można teraz zapisać gry.",
  "OK": "OK",
- "Saves your progress now, as an autosave.": "Zapisuje teraz postępy jako zapis automatyczny."
+ "Saves your progress now, as an autosave.": "Zapisuje teraz postępy jako zapis automatyczny.",
+ "Enable achievements": "Włącz osiągnięcia",
+ "Track and award achievements, and show the Achievements page in the pause menu. Turning this off keeps your earned achievements.": "Rejestruje i przyznaje osiągnięcia oraz wyświetla ich stronę w menu pauzy. Zdobyte osiągnięcia zostają zachowane po wyłączeniu.",
+ "Top right": "Górny prawy",
+ "Top left": "Górny lewy",
+ "Bottom right": "Dolny prawy",
+ "Bottom left": "Dolny lewy",
+ "Big": "Duży"
 }

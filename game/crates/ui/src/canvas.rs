@@ -132,7 +132,7 @@ pub enum Cmd {
         /// Across `at`.
         align: TextAlign,
         /// Bold.
-        bold: bool,
+        weight: f32,
         /// An outline in this colour round it, for a text over any ground (`None`: none).
         shadow: Option<Color>,
         /// The fonts tried first (its 10th item, `"ui"` or `"game"`; left out or null: the UI's).
@@ -199,7 +199,7 @@ const FORMS: [&str; 8] = [
     "[\"line\", x1, y1, x2, y2, color, lineWidth]",
     "[\"circle\", x, y, r, fill, stroke, lineWidth]",
     "[\"path\", [x0, y0, x1, y1, ...], fill, stroke, lineWidth, closed, fillTo]",
-    "[\"text\", x, y, text, color, size, align, bold, shadow, font, shadowWidth, shadowRing, dropColor, dropY, tabular]",
+    "[\"text\", x, y, text, color, size, align, weight, shadow, font, shadowWidth, shadowRing, dropColor, dropY, tabular]",
     "[\"image\", src, x, y, w, h, tint, fit]",
     "[\"clip\", x, y, w, h]",
     "[\"unclip\"]",
@@ -514,15 +514,18 @@ fn one(list: &mut CanvasList, c: &Value, k: usize, depth: &mut usize, blob: &[f3
                 Some("end") => TextAlign::End,
                 _ => return Err(format!("command {k} (text): align is \"start\", \"center\" or \"end\"")),
             };
-            let Some(Value::Bool(bold)) = a.get(7) else {
-                return Err(format!("command {k} (text): bold is true or false"));
+            let weight = match a.get(7) {
+                Some(Value::Bool(false)) => 400.0,
+                Some(Value::Bool(true)) => 700.0,
+                _ => n(7, 100.0, 900.0, "weight")?,
             };
             let shadow = col(8, "shadow")?;
             let font = match a.get(9) {
                 None | Some(Value::Null) => TextFont::Ui,
                 Some(Value::String(f)) if f == "ui" => TextFont::Ui,
                 Some(Value::String(f)) if f == "game" => TextFont::Game,
-                _ => return Err(format!("command {k} (text): font is \"ui\" or \"game\"")),
+                Some(Value::String(f)) if f == "gameDisplay" => TextFont::GameDisplay,
+                _ => return Err(format!("command {k} (text): font is \"ui\", \"game\" or \"gameDisplay\"")),
             };
             // (the outline's step, virtual px, null: a 28th of the size; its ring, all eight steps round, not the four
             //  diagonals; a drop shadow, a copy straight down in its colour, under the text and over the outline)
@@ -549,21 +552,7 @@ fn one(list: &mut CanvasList, c: &Value, k: usize, depth: &mut usize, blob: &[f3
             };
             let first = list.text.len();
             list.text.push_str(t);
-            Cmd::Text {
-                at,
-                first,
-                len: t.len(),
-                color,
-                size,
-                align,
-                bold: *bold,
-                shadow,
-                font,
-                step,
-                ring,
-                drop,
-                tabular,
-            }
+            Cmd::Text { at, first, len: t.len(), color, size, align, weight, shadow, font, step, ring, drop, tabular }
         }
         "image" => {
             let Some(src) = a.get(1).and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= SRC_BYTES) else {
@@ -969,12 +958,12 @@ pub fn paint(
                     stroke_polyline(&pts, *closed, line * scale, c, &mut mesh);
                 }
             }
-            Cmd::Text { at, first, len, color, size, align, bold, shadow, font, step, ring, drop, tabular } => {
+            Cmd::Text { at, first, len, color, size, align, weight, shadow, font, step, ring, drop, tabular } => {
                 mesh.flush(out, cur);
                 let Some(t) = list.text.get(*first..first.saturating_add(*len)) else { continue };
                 let style = TextStyle {
                     size: *size,
-                    weight: if *bold { 700.0 } else { 400.0 },
+                    weight: *weight,
                     wrap: false,
                     font: *font,
                     tabular: *tabular,
@@ -995,17 +984,7 @@ pub fn paint(
                     //  its size, a pixel at least, unless its own step is given)
                     let o = step.map_or((size / 28.0 * scale).max(1.0), |s| s * scale);
                     const DIAGONALS: [(f32, f32); 4] = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)];
-                    const RING: [(f32, f32); 8] = [
-                        (-1.0, -1.0),
-                        (0.0, -1.0),
-                        (1.0, -1.0),
-                        (-1.0, 0.0),
-                        (1.0, 0.0),
-                        (-1.0, 1.0),
-                        (0.0, 1.0),
-                        (1.0, 1.0),
-                    ];
-                    for (dx, dy) in if *ring { &RING[..] } else { &DIAGONALS[..] } {
+                    for (dx, dy) in if *ring { &text::OUTLINE_RING[..] } else { &DIAGONALS[..] } {
                         text::paint(&l, [at[0] + dx * o, at[1] + dy * o], w, sh, cur, atlas, out);
                     }
                 }
@@ -1091,15 +1070,18 @@ mod tests {
     }
 
     #[test]
-    fn a_text_s_font_is_the_ui_s_or_the_game_s() {
+    fn a_canvas_text_can_use_the_game_display_font() {
         let l = parsed(
             r##"[["text",0,0,"a","ink",20,"start",false,null,"game"],["text",0,0,"b","ink",20,"start",false,null],
-                ["text",0,0,"c","ink",20,"start",false,null,null],["text",0,0,"d","ink",20,"start",false,null,"ui"]]"##,
+                ["text",0,0,"c","ink",20,"start",false,null,null],["text",0,0,"d","ink",20,"start",false,null,"ui"],
+                ["text",0,0,"e","ink",20,"start",500,null,"gameDisplay"]]"##,
         )
         .unwrap();
         let fonts: Vec<TextFont> =
             l.cmds.iter().filter_map(|c| if let Cmd::Text { font, .. } = c { Some(*font) } else { None }).collect();
-        assert_eq!(fonts, [TextFont::Game, TextFont::Ui, TextFont::Ui, TextFont::Ui]);
+        assert_eq!(fonts, [TextFont::Game, TextFont::Ui, TextFont::Ui, TextFont::Ui, TextFont::GameDisplay]);
+        assert!(matches!(l.cmds[4], Cmd::Text { weight: 500.0, .. }));
+        assert!(parsed(r##"[["text",0,0,"a","ink",20,"start",99,null,"gameDisplay"]]"##).is_err());
         let e = parsed(r##"[["text",0,0,"a","ink",20,"start",false,null,"Comic Sans"]]"##).unwrap_err();
         assert!(e.contains("font is"), "{e}");
     }

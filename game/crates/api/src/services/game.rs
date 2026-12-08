@@ -463,6 +463,15 @@ impl GameFlagsApi for Services {
         Ok(flag_name(cx.mod_id, name).is_some_and(|n| matches!(flag_value(flag_hash(&n)), Ok(Some(_)))))
     }
 
+    fn get_by_hash(&self, _cx: &mut CallCx<'_>, hash: i64) -> ApiResult<Option<i64>> {
+        Ok(u32::try_from(hash).ok().and_then(|hash| flag_value(hash).ok().flatten()))
+    }
+
+    fn get_float_by_hash(&self, _cx: &mut CallCx<'_>, hash: i64) -> ApiResult<Option<f64>> {
+        let value = u32::try_from(hash).ok().and_then(|hash| game_core::flags::GameData::current()?.float(hash));
+        Ok(value.map(f64::from))
+    }
+
     fn evaluate(&self, _cx: &mut CallCx<'_>, name: &str) -> ApiResult<Option<bool>> {
         use super::flag_exps::Lookup;
         let table = match super::flag_exps::table() {

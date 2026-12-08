@@ -85,8 +85,8 @@ pub enum Payload {
     Pointer(f32, f32, &'static str),
     /// `{first, last}`.
     Range(u32, u32),
-    /// `{label, help}`.
-    Help(String, String),
+    /// `{label, help, activeKey}` (the last is empty off a focused or hovered control).
+    Help(String, String, String),
     /// `{from, to}`: an item's index before and after.
     Places(u32, u32),
 }

@@ -709,6 +709,53 @@ pub trait InPlace: Send + Sync {
     fn visit(&self, row: usize, visit: &mut super::hooks::HookVisit) -> Option<game_sites::modsite::Answer>;
 }
 
+/// A stock System page decoration the experimental Achievements page can draw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PauseArt {
+    /// The System page's patterned sidebar.
+    Parchment,
+    /// The thin button's opaque footprint.
+    ButtonFace,
+    /// The thin button's grain layer.
+    ButtonGrain,
+    /// The thin button's outer frame.
+    ButtonBorder,
+    /// The thin button's ornamental corners.
+    ButtonCorners,
+    /// The thin button's focus mask.
+    ButtonFocus,
+    /// The flourish between groups of controls.
+    Divider,
+}
+
+impl PauseArt {
+    pub(crate) fn from_src(src: &str) -> Option<Self> {
+        [
+            Self::Parchment,
+            Self::ButtonFace,
+            Self::ButtonGrain,
+            Self::ButtonBorder,
+            Self::ButtonCorners,
+            Self::ButtonFocus,
+            Self::Divider,
+        ]
+        .into_iter()
+        .find(|art| art.src() == src)
+    }
+
+    pub(crate) fn src(self) -> &'static str {
+        match self {
+            Self::Parchment => "pause-art:parchment",
+            Self::ButtonFace => "pause-art:button-face",
+            Self::ButtonGrain => "pause-art:button-grain",
+            Self::ButtonBorder => "pause-art:button-border",
+            Self::ButtonCorners => "pause-art:button-corners",
+            Self::ButtonFocus => "pause-art:button-focus",
+            Self::Divider => "pause-art:divider",
+        }
+    }
+}
+
 /// The game's own item icons, for `<Icon item>` (`images.rs`): an item's icon in the pause menu's textures, a mod's
 /// new item's too (the file the game is served), made RGBA8 by the renderer's decoder. Called on the images' thread;
 /// the pixels go to the renderer alone, never to a script.
@@ -716,6 +763,11 @@ pub trait ItemIcons: Send + Sync {
     /// The icon of the item `item` (an actor's name, checked by the caller): its width, height and RGBA8 pixels, or
     /// why there is none.
     fn icon(&self, item: &str) -> Result<(u32, u32, Vec<u8>), String>;
+
+    /// A pause menu decoration made RGBA8 for the renderer.
+    fn pause_art(&self, _art: PauseArt) -> Result<(u32, u32, Vec<u8>), String> {
+        Err("this game has no reader for its System page artwork".into())
+    }
 }
 
 /// What the renderer draws of what mods ask of it. A feature it does not draw is absent (`has()` false, its calls

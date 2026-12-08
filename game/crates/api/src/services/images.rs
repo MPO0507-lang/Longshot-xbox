@@ -18,7 +18,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use crate::disk::Disk;
-use crate::services::host::ItemIcons;
+use crate::services::host::{ItemIcons, PauseArt};
 
 /// `MKWVK_UI_IMAGE_*`: an image's state as a frame shows it.
 pub mod image_state {
@@ -114,6 +114,7 @@ enum Source {
     File(String),
     /// The game's icon of an item, by the item's name.
     Item(String),
+    Pause(PauseArt),
 }
 
 impl std::fmt::Display for Source {
@@ -121,6 +122,7 @@ impl std::fmt::Display for Source {
         match self {
             Source::File(p) => f.write_str(p),
             Source::Item(n) => write!(f, "(the icon of {n})"),
+            Source::Pause(art) => f.write_str(art.src()),
         }
     }
 }
@@ -141,9 +143,20 @@ type Answer = Result<(u32, u32, Vec<u8>), String>;
 /// What the thread does for one image.
 enum Work {
     /// A PNG of the mod's folder.
-    File { root: Option<PathBuf>, path: String, disk: Arc<dyn Disk> },
+    File {
+        root: Option<PathBuf>,
+        path: String,
+        disk: Arc<dyn Disk>,
+    },
     /// The game's icon of an item.
-    Item { name: String, icons: Option<Arc<dyn ItemIcons>> },
+    Item {
+        name: String,
+        icons: Option<Arc<dyn ItemIcons>>,
+    },
+    Pause {
+        art: PauseArt,
+        icons: Option<Arc<dyn ItemIcons>>,
+    },
 }
 
 /// One image to decode: what the thread reads, and where it puts its answer.
@@ -158,11 +171,13 @@ impl Job {
         let (root, path, disk) = match &self.work {
             Work::Item { name, icons } => {
                 let Some(icons) = icons else { return Err("this game has no reader of its item icons".into()) };
-                let (w, h, px) = icons.icon(name)?;
-                if w == 0 || h == 0 || w > IMAGE_SIDE || h > IMAGE_SIDE || px.len() != (w as usize) * (h as usize) * 4 {
-                    return Err(format!("its icon is {w} x {h} pixels: not one the mods' UI shows"));
-                }
-                return Ok((w, h, px));
+                return checked_game_image(icons.icon(name)?);
+            }
+            Work::Pause { art, icons } => {
+                let Some(icons) = icons else {
+                    return Err("this game has no reader for its System page artwork".into());
+                };
+                return checked_game_image(icons.pause_art(*art)?);
             }
             Work::File { root, path, disk } => (root, path, disk),
         };
@@ -177,6 +192,14 @@ impl Job {
         }
         Ok((img.width, img.height, img.rgba))
     }
+}
+
+fn checked_game_image(image: (u32, u32, Vec<u8>)) -> Answer {
+    let (w, h, ref pixels) = image;
+    if w == 0 || h == 0 || w > IMAGE_SIDE || h > IMAGE_SIDE || pixels.len() != (w as usize) * (h as usize) * 4 {
+        return Err(format!("its image is {w} x {h} pixels: not one the mods' UI shows"));
+    }
+    Ok(image)
 }
 
 /// The one decoding thread, made at the first job; `None` when it could not be made.
@@ -257,6 +280,9 @@ impl ImageSet {
     pub fn get(&mut self, src: &str) -> Result<u32, String> {
         if let Some(n) = src.strip_prefix(game_ui::ops::ITEM_PREFIX) {
             return self.item(n);
+        }
+        if let Some(art) = PauseArt::from_src(src) {
+            return self.of(Source::Pause(art));
         }
         path_ok(src)?;
         self.of(Source::File(src.to_owned()))
@@ -339,11 +365,10 @@ impl ImageSet {
                     State::New => {
                         let work = match &e.source {
                             Source::Item(name) => Work::Item { name: name.clone(), icons: from.icons.cloned() },
-                            _ => Work::File {
-                                root: from.root.cloned(),
-                                path: e.source.to_string(),
-                                disk: Arc::clone(from.disk),
-                            },
+                            Source::Pause(art) => Work::Pause { art: *art, icons: from.icons.cloned() },
+                            Source::File(path) => {
+                                Work::File { root: from.root.cloned(), path: path.clone(), disk: Arc::clone(from.disk) }
+                            }
                         };
                         let job = Arc::new(Job { work, label: e.source.to_string(), answer: Mutex::new(None) });
                         // (a fake game's ([`set_inline`], `mod test`) decodes it here, its answer taken below in

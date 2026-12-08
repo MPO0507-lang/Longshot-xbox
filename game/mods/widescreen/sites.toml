@@ -218,19 +218,6 @@ signature = "b9403008 fd401403"   # (ldr w8, [x0, #0x30]; ldr d3, [x0, #0x28])
 builds.e0f3ccfa = { fn = "f_8154caa0", offset = 0x334 }
 
 [[site]]
-name = "ui.panePlaced"
-engine = "hos_site_ui_pane_placed"
-doc = "A pane's translation has been stored (stur d3, [x19, #0x4c]; x19 the pane), before its stored transform is read back"
-at = "after"
-shape = "data"
-thread = "worker"
-hot = true
-args = ["x19:ptr:pane"]
-signature_offset = 0x3c4
-signature = "fc04c263 a94347f0"   # (stur d3, [x19, #0x4c]; ldp x16, x17, [sp, #0x30])
-builds.e0f3ccfa = { fn = "f_8154caa0", offset = 0x3c4 }
-
-[[site]]
 name = "ui.paneSize"
 engine = "hos_site_ui_pane_size"
 doc = "A pane's size as drawn has been loaded (ldp s0, s1, [x0, #0x58]; x0 the pane)"

@@ -1,0 +1,510 @@
+{
+  "progress": "{unlocked} von {total} regulären Erfolgen freigeschaltet",
+  "all": "Alle",
+  "locked": "Offen",
+  "unlocked": "Freigeschaltet",
+  "{name} (Mod Achievement)": "{name} (Mod-Erfolg)",
+  "pause": {
+    "collection": "Sammlung",
+    "equipment": "Ausrüstung",
+    "items": "Gegenstände",
+    "achievements": "Erfolge",
+    "system": "System",
+    "toastSettings": "Meldungen",
+    "allProgress": "{name} ({unlocked}/{total})",
+    "toast": {
+      "notifications": "Erfolgsmeldungen anzeigen",
+      "toast_corner": "Ecke",
+      "toast_size": "Größe",
+      "toast_duration": "Dauer",
+      "toast_animation": "Meldungen animieren",
+      "toast_details": "Beschreibung anzeigen"
+    }
+  },
+  "browser": {
+    "title": "Erfolge",
+    "tab": "{name} ({count})",
+    "tier": {
+      "green": "◆ Grün",
+      "blue": "◆ Blau",
+      "red": "◆ Rot",
+      "gold": "◆ Gold"
+    },
+    "noneUnlocked": "Noch keine Erfolge freigeschaltet.",
+    "noneLocked": "Alle Erfolge freigeschaltet."
+  },
+  "awards": "{count} Erfolge freigeschaltet",
+  "toast": {
+    "hudTitle": "Erfolgsmeldungen",
+    "previewTitle": "Vorschau",
+    "batch": "In der Erfolgsübersicht siehst du, was du freigeschaltet hast."
+  },
+  "tier": {
+    "green": "◆ Grüner Rubin",
+    "blue": "◆ Blauer Rubin",
+    "red": "◆ Roter Rubin",
+    "gold": "◆ Goldener Rubin"
+  },
+  "achievement": {
+    "forest-beans": {
+      "title": "Wurzeln im Wald",
+      "description": "Pflanze eine Bohne im Kokiri-Wald und je eine an den beiden Stellen in den Verlorenen Wäldern.",
+      "hint": "Suche weiche Erde nahe deiner Heimat und entlang der verzweigten Waldpfade."
+    },
+    "megaton-hammer": {
+      "title": "Hammer erhalten",
+      "description": "Erhalte den Stahlhammer.",
+      "hint": "Suche weit oben in einem vulkanischen Tempel nach einer Aufgabe mit Zeitlimit."
+    },
+    "zeldas-lullaby": {
+      "title": "Die königliche Melodie",
+      "description": "Lerne Zeldas Wiegenlied.",
+      "hint": "Verfolge deine erste königliche Audienz bis zum Ende."
+    },
+    "fairy-death-mountain": {
+      "title": "Die Große Fee des Todesbergs",
+      "description": "Empfange „Dins Feuerinferno“ auf dem Gipfel des Todesbergs.",
+      "hint": "Suche nach einer verborgenen Öffnung, wenn du den Gipfel des Bergpfads erreichst."
+    },
+    "fairy-zoras-fountain": {
+      "title": "Die Große Fee von Zoras Quelle",
+      "description": "Empfange Farores Donnersturm an Zoras Quelle.",
+      "hint": "Folge dem Ufer hinter dem Wasserreich und sieh in seinen entlegenen Winkeln nach."
+    },
+    "fairy-desert-colossus": {
+      "title": "Die Große Fee des Wüstenkolosses",
+      "description": "Empfange Nayrus Umarmung am Wüstenkoloss.",
+      "hint": "Sieh auf der anderen Seite der Wüste bei den Mauern nahe den Palmen nach."
+    },
+    "fairy-death-mountain-crater": {
+      "title": "Die Große Fee des Todeskraters",
+      "description": "Verdopple deine Magie im Todeskrater.",
+      "hint": "Suche im Krater nach versperrten Nebenwegen, sobald du die Hitze aushältst."
+    },
+    "fairy-ganons-castle": {
+      "title": "Die Große Fee vor Ganons Schloss",
+      "description": "Verdopple deine Abwehr vor Ganons Schloss.",
+      "hint": "Kehre vor dem letzten Kampf zu den versperrten Wegen außerhalb der Festung zurück."
+    },
+    "all-great-fairies": {
+      "title": "Alle Großen Feen finden",
+      "description": "Empfange in einem Spielstand den Segen aller {target} Großen Feen."
+    },
+    "skulltulas-100": {
+      "title": "Alle Goldenen Skulltula-Symbole",
+      "description": "Sammle in einem Spielstand alle {target} Symbole der Goldenen Skulltulas."
+    },
+    "get-every-achievement": {
+      "title": "Alle Grunderfolge",
+      "description": "Schalte alle grünen, blauen und roten Rubin-Erfolge des Grundkatalogs frei."
+    },
+    "slingshot": {
+      "title": "Feen-Schleuder erhalten",
+      "description": "Erhalte: Feen-Schleuder.",
+      "hint": "Suche im ersten Labyrinth nach etwas, das entfernte Ziele erreichbar macht."
+    },
+    "bomb-bag": {
+      "title": "Bombentasche erhalten",
+      "description": "Erhalte: Bombentasche.",
+      "hint": "Erkunde als Kind das erste Labyrinth am Berg."
+    },
+    "boomerang": {
+      "title": "Bumerang erhalten",
+      "description": "Erhalte: Bumerang.",
+      "hint": "Durchsuche die Seitengänge im letzten Labyrinth deiner Kindheit."
+    },
+    "bow": {
+      "title": "Feenbogen erhalten",
+      "description": "Erhalte: Feenbogen.",
+      "hint": "Wenn du in den vertrauten Wald zurückkehrst, erkunde tief darin den Tempel."
+    },
+    "hookshot": {
+      "title": "Wurfhaken erhalten",
+      "description": "Erhalte „Wurfhaken“.",
+      "hint": "Folge als Erwachsener den Spuren des Friedhofswärters."
+    },
+    "longshot": {
+      "title": "Fern-Wurfhaken erhalten",
+      "description": "Erhalte „Fern-Wurfhaken“ als Verbesserung für „Wurfhaken“.",
+      "hint": "Suche nach einer Verbesserung im überfluteten Tempel mit wechselndem Wasserstand."
+    },
+    "lens-of-truth": {
+      "title": "Augen der Wahrheit erhalten",
+      "description": "Erhalte „Augen der Wahrheit“.",
+      "hint": "Besuche als Kind ein vertrautes Dorf erneut und sieh unter seinen Straßen nach."
+    },
+    "fairy-ocarina": {
+      "title": "Feen-Okarina erhalten",
+      "description": "Erhalte: Feen-Okarina.",
+      "hint": "Nimm dir vor dem Aufbruch Zeit für die Freundin, die am Übergang auf dich wartet."
+    },
+    "ocarina-of-time": {
+      "title": "Okarina der Zeit erhalten",
+      "description": "Erhalte: Okarina der Zeit.",
+      "hint": "Bringst du alle drei heiligen Schätze zusammen, kehre zum Übergang vor dem Schloss zurück."
+    },
+    "fire-arrows": {
+      "title": "Feuerpfeile erhalten",
+      "description": "Erhalte: Feuerpfeile.",
+      "hint": "Lies nach der Wiederherstellung des Sees die Inschrift am Ufer."
+    },
+    "ice-arrows": {
+      "title": "Eispfeile erhalten",
+      "description": "Erhalte: Eispfeile.",
+      "hint": "Wenn dir die Wüstenwachen vertrauen, stelle dich ihrer freiwilligen Geschicklichkeitsprüfung."
+    },
+    "light-arrows": {
+      "title": "Lichtpfeile erhalten",
+      "description": "Erhalte: Lichtpfeile.",
+      "hint": "Folge nach den Tempelaufgaben dem Ruf zurück an einen vertrauten heiligen Ort."
+    },
+    "kokiri-sword": {
+      "title": "Kokiri-Schwert erhalten",
+      "description": "Erhalte: Kokiri-Schwert.",
+      "hint": "Suche jenseits des Übungsplatzes im Heimatdorf nach einem kleinen Durchgang."
+    },
+    "master-sword": {
+      "title": "Master-Schwert erhalten",
+      "description": "Erhalte: Master-Schwert.",
+      "hint": "In der alten Stätte nahe der Hauptstadt steckt mehr, als der Eingang vermuten lässt."
+    },
+    "giants-knife": {
+      "title": "Langschwert",
+      "description": "Kaufe die zerbrechliche Klinge oder schließe die Tauschaufgabe für das Biggoron-Schwert ab.",
+      "hint": "Ein Schmied hat vielleicht etwas für dich, wenn du älter bist."
+    },
+    "biggoron-sword": {
+      "title": "Biggoron-Schwert erhalten",
+      "description": "Erhalte: Biggoron-Schwert.",
+      "hint": "Verfolge die Tauschgeschäfte als Erwachsener über die ersten Schritte hinaus."
+    },
+    "deku-shield": {
+      "title": "Deku-Schild erhalten",
+      "description": "Erhalte: Deku-Schild.",
+      "hint": "Sieh vor dem ersten Labyrinth nach, was der Dorfladen anbietet."
+    },
+    "hylian-shield": {
+      "title": "Hylia-Schild erhalten",
+      "description": "Erhalte: Hylia-Schild.",
+      "hint": "Besorge dir in der Stadt bessere Ausrüstung, bevor du den Bergweg nimmst."
+    },
+    "mirror-shield": {
+      "title": "Spiegelschild erhalten",
+      "description": "Erhalte: Spiegelschild.",
+      "hint": "Kehre als Erwachsener in den Wüstentempel zurück und erkunde seine andere Seite."
+    },
+    "goron-tunic": {
+      "title": "Goronengewand erhalten",
+      "description": "Erhalte „Goronengewand“.",
+      "hint": "Halte als Erwachsener nach einem schnell fahrenden Bewohner der Bergsiedlung Ausschau."
+    },
+    "zora-tunic": {
+      "title": "Zora-Gewand erhalten",
+      "description": "Erhalte „Zora-Gewand“.",
+      "hint": "Sieh bei einem Besuch im vereisten Reich als Erwachsener nach, wer noch Hilfe braucht."
+    },
+    "iron-boots": {
+      "title": "Eisenstiefel erhalten",
+      "description": "Erhalte: Eisenstiefel.",
+      "hint": "Erkunde die Eishöhle in der Nähe der gefrorenen Wasserwege."
+    },
+    "hover-boots": {
+      "title": "Gleitstiefel erhalten",
+      "description": "Erhalte: Gleitstiefel.",
+      "hint": "Suche früh im Tempel nach einem Schatz, wo dich die Wände täuschen können."
+    },
+    "goron-bracelet": {
+      "title": "Goronen-Armband erhalten",
+      "description": "Erhalte: Goronen-Armband.",
+      "hint": "Gewinne den Anführer der Bergsiedlung mit etwas, das du auf deinen Reisen gelernt hast."
+    },
+    "silver-gauntlets": {
+      "title": "Silberhandschuhe erhalten",
+      "description": "Erhalte: Silberhandschuhe.",
+      "hint": "Erkunde als Kind die Ruinen in der Wüste, auch wenn manche Wege noch unerreichbar sind."
+    },
+    "golden-gauntlets": {
+      "title": "Goldhandschuhe erhalten",
+      "description": "Erhalte: Goldhandschuhe.",
+      "hint": "Stelle dich vor dem Ende der dunkelsten Prüfung der letzten Festung."
+    },
+    "silver-scale": {
+      "title": "Silberne Schuppe erhalten",
+      "description": "Erhalte: Silberne Schuppe.",
+      "hint": "Versuche dich als Kind an der Tauchprüfung im Wasserreich."
+    },
+    "golden-scale": {
+      "title": "Goldene Schuppe erhalten",
+      "description": "Erhalte: Goldene Schuppe.",
+      "hint": "Bring dem Angler als Erwachsener einen außergewöhnlichen Fang."
+    },
+    "gerudo-token": {
+      "title": "Gerudo-Passierschein erhalten",
+      "description": "Erhalte „Gerudo-Passierschein“.",
+      "hint": "Nimm dir Zeit für die Menschen, die von den Festungswachen festgehalten werden."
+    },
+    "fairy-hyrule-castle": {
+      "title": "Die Große Fee von Schloss Hyrule",
+      "description": "Erhalte die verbesserte Wirbelattacke.",
+      "hint": "Untersuche als Kind verdächtiges Mauerwerk am Rand des Schlossgeländes."
+    },
+    "bottle-cuccos": {
+      "title": "Die entlaufenen Hühner",
+      "description": "Verdiene dir die Flasche in Kakariko.",
+      "hint": "Hilf einer Person im Dorf, das Entlaufene wieder einzufangen."
+    },
+    "bottle-talon": {
+      "title": "Eine Belohnung von der Farm",
+      "description": "Verdiene dir die Flasche auf der Lon-Lon-Farm.",
+      "hint": "Probiere bei einem Besuch als Kind das Spiel des Farmbesitzers im Haus aus."
+    },
+    "bottle-ruto": {
+      "title": "Rutos Brief",
+      "description": "Finde Rutos Brief, um eine Flasche zu erhalten.",
+      "hint": "Sieh als Kind dort unter die Wasseroberfläche, wo die Wasserwege zusammenlaufen."
+    },
+    "bottle-potion-shop": {
+      "title": "Lohn aus dem Trankladen",
+      "description": "Verdiene dir die Flasche im Trankladen.",
+      "hint": "Besuche jemanden, der Heilmittel herstellt, und finde heraus, was benötigt wird."
+    },
+    "bottle-poe-collector": {
+      "title": "Der Geistersammler",
+      "description": "Verdiene dir die Flasche beim Geistersammler.",
+      "hint": "Sieh als Erwachsener nach, was der Sammler am Stadttor annimmt."
+    },
+    "first-boss-container": {
+      "title": "Erster Herzcontainer eines Bosses",
+      "description": "Erhalte deinen ersten vollen Herzcontainer von einem besiegten Boss."
+    },
+    "first-heart-piece": {
+      "title": "Erstes Herzteil",
+      "description": "Finde dein erstes Herzteil."
+    },
+    "first-container-from-pieces": {
+      "title": "Ein Herz in vier Teilen",
+      "description": "Vervollständige deinen ersten Herzcontainer aus Herzteilen."
+    },
+    "ten-hearts": {
+      "title": "Zehn Herzen",
+      "description": "Erhöhe deine maximale Lebensenergie auf 10 Herzen. Die drei Startherzen zählen mit."
+    },
+    "max-hearts": {
+      "title": "Volle Herzen",
+      "description": "Erreiche das Maximum von 20 Herzen."
+    },
+    "first-bean": {
+      "title": "Eine Wundererbse pflanzen",
+      "description": "Pflanze deine erste Wundererbse."
+    },
+    "two-beans": {
+      "title": "Zwei Keimlinge",
+      "description": "Pflanze Wundererbsen an zwei verschiedenen Stellen."
+    },
+    "secret-bean": {
+      "title": "Ein Keimling im Sand",
+      "description": "Pflanze am Wüstenkoloss eine Wundererbse.",
+      "hint": "Selbst in trockenem Land kann es weiche Erde geben."
+    },
+    "all-beans": {
+      "title": "Alle Wundererbsen pflanzen",
+      "description": "Bepflanze in einem Spielstand alle {target} Stellen mit „Wundererbsen“."
+    },
+    "first-fairy-thought": {
+      "title": "Erster Feengedanke",
+      "description": "Finde deinen ersten Feengedanken."
+    },
+    "ten-fairy-thoughts": {
+      "title": "Zehn Feengedanken",
+      "description": "Finde 10 verschiedene Feengedanken."
+    },
+    "all-fairy-thoughts": {
+      "title": "Alle Feengedanken finden",
+      "description": "Lies in einem Spielstand alle {target} Feengedanken."
+    },
+    "first-mask-sale": {
+      "title": "Erster Maskenverkauf",
+      "description": "Verkaufe deine erste Maske."
+    },
+    "mask-of-truth": {
+      "title": "Maske der Wahrheit",
+      "description": "Schließe die Aufgabe rund um den Maskenhandel ab.",
+      "hint": "Ein Händler braucht Hilfe bei der Suche nach Kundschaft."
+    },
+    "first-skulltula": {
+      "title": "Erstes Symbol einer Goldenen Skulltula",
+      "description": "Sammle dein erstes Symbol einer Goldenen Skulltula."
+    },
+    "skulltulas-10": {
+      "title": "Zehn Goldene-Skulltula-Symbole",
+      "description": "Sammle 10 Symbole der Goldenen Skulltulas."
+    },
+    "all-bottles": {
+      "title": "Alle Flaschen sammeln",
+      "description": "Erhalte in einem Spielstand alle {target} Flaschenbelohnungen."
+    },
+    "all-tools": {
+      "title": "Alle Werkzeuge finden",
+      "description": "Sammle in einem Spielstand alle {target} erfassten Werkzeuge und Zauber. Jede Ausbaustufe zählt einzeln."
+    },
+    "all-equipment": {
+      "title": "Die gesamte Ausrüstung finden",
+      "description": "Sammle in einem Spielstand alle {target} erfassten Ausrüstungsgegenstände einschließlich ihrer Ausbaustufen."
+    },
+    "all-songs": {
+      "title": "Alle Lieder lernen",
+      "description": "Lerne in einem Spielstand alle {target} Lieder aus dem Erfolgskatalog."
+    },
+    "sarias-song": {
+      "title": "Salias Lied lernen",
+      "description": "Lerne: Salias Lied.",
+      "hint": "Kehre nach dem Schlossbesuch in den Wald zurück und finde die Freundin, die dort blieb."
+    },
+    "song-of-time": {
+      "title": "Hymne der Zeit lernen",
+      "description": "Lerne: Hymne der Zeit.",
+      "hint": "Achte auf die Lektion, die am Ende deiner Kindheitsreise für dich bestimmt ist."
+    },
+    "song-of-storms": {
+      "title": "Hymne des Sturms lernen",
+      "description": "Lerne: Hymne des Sturms.",
+      "hint": "Sprich als Erwachsener mit dem Musiker im Dorf."
+    },
+    "eponas-song": {
+      "title": "Eponas Lied lernen",
+      "description": "Lerne: Eponas Lied.",
+      "hint": "Verbringe als Kind Zeit auf der Farm und hör der Sängerin zu, die die Pferde kennt."
+    },
+    "suns-song": {
+      "title": "Hymne der Sonne lernen",
+      "description": "Lerne: Hymne der Sonne.",
+      "hint": "Suche nach einer alten Lektion an dem Ort, an dem das Dorf seiner Toten gedenkt."
+    },
+    "scarecrows-song": {
+      "title": "Vogelscheuchenpolka lernen",
+      "description": "Lerne „Vogelscheuchenpolka“.",
+      "hint": "Jemand am See hat ein erstaunlich gutes Gedächtnis für Melodien."
+    },
+    "minuet-of-forest": {
+      "title": "Menuett des Waldes lernen",
+      "description": "Lerne: Menuett des Waldes.",
+      "hint": "Kehre zu der Lichtung tief im Wald zurück, die du als Kind kennengelernt hast."
+    },
+    "bolero-of-fire": {
+      "title": "Bolero des Feuers lernen",
+      "description": "Lerne: Bolero des Feuers.",
+      "hint": "Folge als Erwachsener dem Pfad zum Tempel im Krater."
+    },
+    "serenade-of-water": {
+      "title": "Serenade des Wassers lernen",
+      "description": "Lerne: Serenade des Wassers.",
+      "hint": "Durchquere die Eishöhle und sieh nach, wer am anderen Ende wartet."
+    },
+    "nocturne-of-shadow": {
+      "title": "Nocturne des Schattens lernen",
+      "description": "Lerne: Nocturne des Schattens.",
+      "hint": "Kehre nach mehreren abgeschlossenen Tempelaufgaben in das Dorf am Friedhof zurück."
+    },
+    "requiem-of-spirit": {
+      "title": "Requiem des Geistes lernen",
+      "description": "Lerne „Requiem des Geistes“.",
+      "hint": "Suche Rat, wenn du als Erwachsener erstmals die andere Seite der Wüste erreichst."
+    },
+    "prelude-of-light": {
+      "title": "Kantate des Lichts lernen",
+      "description": "Lerne: Kantate des Lichts.",
+      "hint": "Kehre nach deinem ersten Tempel als Erwachsener an den heiligen Ort zurück, an dem sich deine Reise änderte."
+    }
+  },
+  "bossStory": {
+    "title": "Besiege {name}",
+    "description": "Gewinne diesen Kampf im normalen Spielverlauf.",
+    "hint": {
+      "gohma": "Erkunde, was in den Tiefen des alten Baums lauert.",
+      "king-dodongo": "Erkunde den tiefsten Raum der Höhle.",
+      "barinade": "Folge dem Gang bis ins Herz des lebenden Dungeons.",
+      "phantom-ganon": "Sieh dir die Gemälde im Waldtempel genauer an.",
+      "volvagia": "Betritt die Kammer unter dem Feuertempel.",
+      "morpha": "Suche nach der Quelle der Bewegung im Wassertempel.",
+      "bongo-bongo": "Überschreite die letzte Schwelle unter dem Friedhof.",
+      "twinrova": "Erkunde die Kammer am anderen Ende des Wüstentempels.",
+      "wolfos": "Folge dem Waldpfad zu einer vertrauten Lichtung.",
+      "lizalfos": "Halte in der Höhle nach zwei Schwertkämpfern Ausschau.",
+      "big-octo": "Folge der Spur durch einen lebendigen Dungeon.",
+      "stalfos-forest": "Suche tief im Waldtempel nach einem bewachten Raum.",
+      "meg": "Folge dem letzten wandernden Licht im Tempel.",
+      "flare-dancer": "Suche im Vulkantempel nach bewachten Räumen.",
+      "white-wolfos": "Folge dem eisigen Gang bis zur letzten Kammer.",
+      "dark-link": "Erkunde die Räume unter dem See.",
+      "dead-hand": "Durchsuche die Räume unter dem alten Dorfbrunnen.",
+      "stalfos-shadow": "Bleib wachsam, wenn du den Bereich unter dem Friedhof erkundest.",
+      "gerudo-thief": "Folge den Hilferufen in der Festung.",
+      "dinolfos": "Suche entlang des Bergpfads nach bewachten Herausforderungen.",
+      "iron-knuckle-silver": "Erkunde den Wüstentempel als Kind.",
+      "iron-knuckle-nabooru": "Erkunde den letzten bewachten Raum im Wüstentempel.",
+      "iron-knuckle-pair": "Steige im bewachten Turm weiter hinauf.",
+      "ganondorf": "Erreiche die Kammer an der Spitze des Turms.",
+      "ganon": "Verfolge die Geschichte bis zum letzten Kampf."
+    }
+  },
+  "bossTime": {
+    "reveal": "Besiege diesen Gegner in der Handlung, um die Bedingungen für den Erfolg aufzudecken.",
+    "hiddenTrial": "Prüfung auf Zeit",
+    "title": {
+      "gold": "{name} - Goldzeit",
+      "master": "{name} - Meisterzeit"
+    },
+    "goal": {
+      "gold": "Erreiche die Gold-Zielzeit.",
+      "master": "Erreiche die Meister-Zielzeit."
+    },
+    "comparison": "Bestzeit {time} · Ziel {target}",
+    "trial": {
+      "spiritual-stones": "Prüfung der drei heiligen Steine",
+      "five-sages": "Prüfung der fünf Weisen",
+      "hero-of-time": "Prüfung des Helden der Zeit"
+    },
+    "variantName": "{name} ({variant})",
+    "variant": {
+      "forest": "Waldtempel",
+      "shadow": "Schattentempel",
+      "silver": "Silber",
+      "nabooru": "Naboru"
+    }
+  },
+  "count": "{current} / {target}",
+  "hidden": {
+    "title": "Verborgener Erfolg",
+    "description": "Die Voraussetzung wird nach dem Freischalten angezeigt."
+  },
+  "gold": {
+    "unlocked": "Letzter Erfolg freigeschaltet",
+    "locked": "Letzter Erfolg"
+  },
+  "Achievements": "Erfolge",
+  "Enable achievements": "Erfolge aktivieren",
+  "Close Achievements": "Erfolge schließen",
+  "Show toast on achievement unlock": "Beim Freischalten eine Meldung anzeigen",
+  "Toast corner": "Ecke der Meldung",
+  "Toast size": "Meldungsgröße",
+  "Toast duration": "Anzeigedauer",
+  "Animate toasts": "Meldungen animieren",
+  "Show achievement description": "Erfolgsbeschreibung anzeigen",
+  "Top right": "Oben rechts",
+  "Top left": "Oben links",
+  "Bottom right": "Unten rechts",
+  "Bottom left": "Unten links",
+  "Small": "Klein",
+  "Middle": "Mittel",
+  "Big": "Groß",
+  "Short": "Kurz",
+  "Standard": "Standard",
+  "Long": "Lang",
+  "Track and award achievements, and show the Achievements page in the pause menu. Turning this off keeps your earned achievements.": "Erfolge erfassen und freischalten und die Erfolgsseite im Pausenmenü anzeigen. Bereits freigeschaltete Erfolge bleiben beim Ausschalten erhalten.",
+  "Show a pop-up when you earn an achievement. The preview buttons still work when this is off.": "Beim Freischalten eines Erfolgs eine Meldung anzeigen. Die Vorschau funktioniert auch bei ausgeschalteten Meldungen.",
+  "Scale the toast card, gem, and text together.": "Die Meldung, den Rubin und den Text gemeinsam skalieren.",
+  "How long the toast stays on the screen. The final Gold toast stays visible a little longer.": "Legt fest, wie lange die Meldung sichtbar bleibt. Die letzte Goldmeldung bleibt etwas länger sichtbar.",
+  "Slide and fade the toast in and out. Turn this off for an instant appearance.": "Meldungen gleiten ein und werden ein- und ausgeblendet. Ohne Animation erscheinen sie sofort.",
+  "Track game milestones and earn Green, Blue, Red and Gold Rupee achievements.": "Halte deine Spielfortschritte fest und verdiene grüne, blaue, rote und goldene Rubine.",
+  "Show the description below the achievement title. Turn this off for a smaller toast.": "Zeigt die Beschreibung unter dem Erfolgstitel an. Schalte diese Option für eine kleinere Meldung aus."
+}

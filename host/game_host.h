@@ -416,6 +416,10 @@ int hos_window_menu_mouse(int free, int esc_opened);
 int hos_vk_take_key_press(int key);
 /* The pads' and the controls' buttons now, by position (HOS_PAD_*). */
 uint32_t hos_pad_raw(void);
+/* The UI's filtered left stick, as signed 16-bit X and Y fields (up is positive). */
+uint32_t hos_menu_left_stick(void);
+/* Split touchpad presses currently held: bit 0 for Map and bit 1 for Pause. */
+int hos_pad_touch_presses(void);
 /* 1 when the Keyboard row (Auto, On, Off) lets this key count. */
 int hos_keyboard_counts(int vk);
 /* The face of the prompts in use (HOS_PROMPT_*). */

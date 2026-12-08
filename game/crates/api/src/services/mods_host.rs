@@ -17,7 +17,7 @@ use game_sites::MainThread;
 use serde_json::{Value as J, json};
 
 use crate::bindings::{ModsHostApi, ModsHostProfileChanged, ModsHostStateChanged, Permission};
-use crate::call::{CallCx, Promise};
+use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult};
 use crate::loader::{ACCEPT_ELSEWHERE, Edit, PageStatus, TabRow, TabSnapshot};
 use crate::manifest::SettingType;
@@ -36,6 +36,7 @@ pub const SET_MODS_MAX: usize = 256;
 pub const SAFE_START_WHY: &str = "Started without mods (safe start)";
 /// What it says before the loader is there.
 pub const CLOSED_WHY: &str = "The Mods tab is not ready: the game has no list of mods yet.";
+const ACHIEVEMENTS: &str = "system/achievements";
 
 /// What the service remembers between frames: the snapshot and the channel last told.
 #[derive(Default)]
@@ -55,6 +56,7 @@ pub(crate) struct TabMemo {
     builder: bool,
     safe_start: u8,
     cheats: Vec<CheatLine>,
+    language: String,
     /// The tab without its pages' screen effects, and each mod's page's id (none: no page).
     base: J,
     pages: Vec<Option<String>>,
@@ -80,12 +82,14 @@ pub fn status_name(s: PageStatus) -> &'static str {
 
 /// A setting's row as the mod reads it.
 #[must_use]
-pub fn setting_json(r: &SettingRow) -> J {
+fn setting_json(r: &SettingRow, say: &impl Fn(&str) -> String) -> J {
     let s = &r.spec;
     let value: J = serde_json::from_str(&r.value).unwrap_or(J::Null);
     let (ty, options, min, max, step, unit, max_length, secret) = match &s.kind {
         SettingType::Toggle => ("toggle", Vec::new(), None, None, None, None, None, false),
-        SettingType::Choice { options } => ("choice", options.clone(), None, None, None, None, None, false),
+        SettingType::Choice { options } => {
+            ("choice", options.iter().map(|option| say(option)).collect(), None, None, None, None, None, false)
+        }
         SettingType::Slider { min, max, step, unit } => {
             ("slider", Vec::new(), Some(*min), Some(*max), Some(*step), unit.clone(), None, false)
         }
@@ -103,7 +107,8 @@ pub fn setting_json(r: &SettingRow) -> J {
     // (a secret's value never leaves: the page shows it empty)
     let value = if secret { J::String(String::new()) } else { value };
     json!({
-        "id": s.id, "label": s.label, "help": s.help, "type": ty, "options": options, "min": min, "max": max,
+        "id": s.id, "label": say(&s.label), "help": s.help.as_deref().map(say), "type": ty,
+        "options": options, "min": min, "max": max,
         "step": step, "unit": unit, "maxLength": max_length, "secret": secret, "value": value,
         "isDefault": r.is_default, "editable": r.editable,
     })
@@ -116,13 +121,14 @@ fn permission_json(p: &PermissionRow) -> J {
 
 /// A row of the list as the mod reads it.
 #[must_use]
-pub fn row_json(r: &TabRow) -> J {
+fn row_json(r: &TabRow, achievements_text: &impl Fn(&str) -> String) -> J {
+    let say = |key: &str| if r.id == ACHIEVEMENTS { achievements_text(key) } else { key.to_owned() };
     let page = r.page.as_ref().map(|p| {
         json!({
-            "id": p.id, "name": p.name, "version": p.version, "author": p.author, "state": p.state,
+            "id": p.id, "name": say(&p.name), "version": p.version, "author": p.author, "state": p.state,
             "status": status_name(p.status), "live": p.live, "canRestart": p.can_restart,
-            "settings": p.settings.iter().map(setting_json).collect::<Vec<_>>(),
-            "debugKey": p.debug_key.as_ref().map(setting_json),
+            "settings": p.settings.iter().map(|setting| setting_json(setting, &say)).collect::<Vec<_>>(),
+            "debugKey": p.debug_key.as_ref().map(|setting| setting_json(setting, &str::to_owned)),
             "permissions": p.permissions.iter().map(permission_json).collect::<Vec<_>>(),
             "changes": p.changes,
         })
@@ -167,13 +173,31 @@ fn cheat_json(i: usize, c: &CheatLine) -> J {
 
 /// The whole tab as the mod reads it.
 #[must_use]
-pub fn tab_json(s: &TabSnapshot, builder: bool, safe_start: u8, sandbox: &str, cheats: &[CheatLine]) -> J {
+fn tab_json(
+    s: &TabSnapshot,
+    builder: bool,
+    safe_start: u8,
+    sandbox: &str,
+    cheats: &[CheatLine],
+    achievements_text: &impl Fn(&str) -> String,
+) -> J {
+    // The feature switch stays in Gameplay, outside the Mods tab and its search and keybind lists.
+    let achievements_off = s.rows.iter().any(|r| {
+        r.system
+            && r.id == ACHIEVEMENTS
+            && r.page
+                .as_ref()
+                .is_some_and(|p| p.settings.iter().any(|s| s.spec.id == "achievements_enabled" && s.value == "false"))
+    });
+    let shown = |id: &str| !achievements_off || id != ACHIEVEMENTS;
     let keybinds: Vec<J> = s
         .shared
         .keybinds
         .iter()
+        .filter(|k| shown(&k.mod_id))
         .map(|k| {
-            json!({ "modId": k.mod_id, "action": k.action, "label": k.label, "key": k.key, "pad": k.pad,
+            let label = if k.mod_id == ACHIEVEMENTS { achievements_text(&k.label) } else { k.label.clone() };
+            json!({ "modId": k.mod_id, "action": k.action, "label": label, "key": k.key, "pad": k.pad,
                 "setting": k.setting, "clashes": k.clashes })
         })
         .collect();
@@ -226,7 +250,7 @@ pub fn tab_json(s: &TabSnapshot, builder: bool, safe_start: u8, sandbox: &str, c
             "asked": asked })
     });
     json!({
-        "mods": s.rows.iter().map(row_json).collect::<Vec<_>>(),
+        "mods": s.rows.iter().filter(|r| shown(&r.id)).map(|r| row_json(r, achievements_text)).collect::<Vec<_>>(),
         "changed": s.changed, "rebuild": s.rebuild, "listBad": s.list_bad, "unsaved": s.unsaved,
         "builder": builder, "safeStart": safe_start, "sandbox": sandbox,
         "reload": { "later": s.restart_later },
@@ -391,16 +415,18 @@ impl Services {
     /// `tab()`'s answer: the memo's when nothing it was made from changed, else made again (and remembered).
     fn mods_tab_json(&self) -> ApiResult<Json> {
         let Some(h) = self.mods_tab_host() else {
-            return Json::from_value(&tab_json(&TabSnapshot::default(), false, 0, "", &[]));
+            return Json::from_value(&tab_json(&TabSnapshot::default(), false, 0, "", &[], &str::to_owned));
         };
         let snap = h.snapshot(host_sys::settings_link::menu_open());
         let (builder, safe_start, cheats) = (h.builder(), h.safe_start(), h.cheats());
+        let language = self.lang_now();
         let mut sv = self.mods_host.borrow_mut();
         let memo = sv.tab.take().filter(|m| {
             (Arc::ptr_eq(&m.snap, &snap) || *m.snap == *snap)
                 && m.builder == builder
                 && m.safe_start == safe_start
                 && m.cheats == cheats
+                && m.language == language
         });
         let (base, pages) = match memo {
             Some(m) => {
@@ -414,7 +440,9 @@ impl Services {
                 (m.base, m.pages)
             }
             None => {
-                let base = tab_json(&snap, builder, safe_start, &h.sandbox(), &cheats);
+                let id = ModId::new(ACHIEVEMENTS);
+                let say = |key: &str| self.text_for(&id, key, None);
+                let base = tab_json(&snap, builder, safe_start, &h.sandbox(), &cheats, &say);
                 let pages = base.get("mods").and_then(J::as_array).map_or_else(Vec::new, |mods| {
                     mods.iter()
                         .map(|m| m.get("page").and_then(|p| p.get("id")).and_then(J::as_str).map(str::to_owned))
@@ -433,7 +461,7 @@ impl Services {
             }
         }
         let out = Json::from_value(&t)?;
-        sv.tab = Some(TabMemo { snap, builder, safe_start, cheats, base, pages, effects, out: out.clone() });
+        sv.tab = Some(TabMemo { snap, builder, safe_start, cheats, language, base, pages, effects, out: out.clone() });
         Ok(out)
     }
 
@@ -455,11 +483,13 @@ impl Services {
         }
         let snap = host.snapshot(open);
         let channel = channel_now;
+        let language = self.lang_now();
         let st = self.mods_host.get_mut();
         // (moved: its content, not only a new snapshot: the loader builds one at every frame the tab is read, and a
         // stateChanged a frame had the tab read and drawn again at every frame, 2 ms of its script each)
-        let moved =
-            st.seen.as_ref().is_none_or(|s| !Arc::ptr_eq(s, &snap) && **s != *snap) || st.channel != Some(channel);
+        let moved = st.seen.as_ref().is_none_or(|s| !Arc::ptr_eq(s, &snap) && **s != *snap)
+            || st.channel != Some(channel)
+            || st.tab.as_ref().is_some_and(|tab| tab.language != language);
         let code = snap.rebuild != st.rebuild;
         let profile = st.seen.is_some() && (snap.changed != st.changed || code);
         st.changed = snap.changed;

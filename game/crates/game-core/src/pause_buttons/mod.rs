@@ -14,10 +14,14 @@
 //! other's.
 //! - `pauseButtons.gone`: the screen destroyed: its buttons forgotten.
 //!
-//! The page is made when the game makes its pause screen, so a button added or removed shows from the next time it
-//! does.
+//! The page is made when the game makes its pause screen. An occupied slot gets a control that can be reused after a
+//! mod reload, while a slot with no control waits for the next screen.
 
 pub mod layout;
+mod native_panel;
+
+pub(crate) use native_panel::{achievement_panel_bounds, update_achievement_panel};
+pub use native_panel::{achievement_panel_ready, set_achievement_button_focus, set_achievement_labels};
 
 use std::sync::{Mutex, PoisonError};
 
@@ -88,18 +92,20 @@ const SLOT_BYTES: u64 = 0x80;
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Button {
     key: u64,
+    owner: String,
     label: String,
     /// Shown on the page, or hidden there ([`show`]).
     visible: bool,
 }
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 struct Page {
     screen: u64,
     /// Each slot's part and the button whose it is (0, none), and the pane that shows the part.
     parts: [u64; SLOTS],
     panes: [u64; SLOTS],
     keys: [u64; SLOTS],
+    owners: [Option<String>; SLOTS],
     /// Whether the cursor is on each, as its control's state last changed.
     cursor: [bool; SLOTS],
     /// A button's label changed since the page was given it.
@@ -128,6 +134,7 @@ static STATE: Mutex<State> = Mutex::new(State {
         parts: [0; SLOTS],
         panes: [0; SLOTS],
         keys: [0; SLOTS],
+        owners: [None, None],
         cursor: [false; SLOTS],
         relabel: false,
     },
@@ -163,10 +170,17 @@ pub fn relabel(key: u64, label: &str) {
 
 /// Puts a button of `key` (not 0) in the first free slot: false when every slot is taken.
 #[must_use]
-pub fn add(key: u64, label: &str) -> bool {
+pub fn add(key: u64, owner: &str, label: &str) -> bool {
     let mut s = state();
-    let Some(free) = s.buttons.iter_mut().find(|b| b.is_none()) else { return false };
-    *free = Some(Button { key, label: cut(label), visible: true });
+    let Some(slot) = s.buttons.iter().position(Option::is_none) else { return false };
+    s.buttons[slot] = Some(Button { key, owner: owner.to_owned(), label: cut(label), visible: true });
+    if s.page.owners[slot].as_deref() == Some(owner) {
+        // A live reload replaces the handle while the pause screen keeps the control.
+        s.counted[slot] = host_sys::input::pad_menu_presses(slot as i32 + 1);
+        s.page.keys[slot] = key;
+        s.page.relabel = true;
+        draw(&s);
+    }
     true
 }
 
@@ -257,7 +271,7 @@ pub fn frame(playing: bool) -> Vec<u64> {
 
 /// The edited copy of the layout at `at`, or 0 when it is not the layout known. The copies are kept by what the layout
 /// holds: another loaded where an earlier one was gets its own, and the same one again the copy made before.
-fn edited(at: u64) -> u64 {
+fn edited(at: u64, edit: fn(&[u8], u64) -> Option<Vec<u8>>, feature: &str) -> u64 {
     let mut head = [0u8; 12];
     if !mem::read_bytes(at, 0, &mut head) {
         return 0;
@@ -280,19 +294,17 @@ fn edited(at: u64) -> u64 {
         return copy;
     }
     // (checked before any memory is taken, which is never given back; the copy's pointers are to the copy's own)
-    let copy = layout::add_slots(&offsets, 0)
+    let copy = edit(&offsets, 0)
         .filter(|new| new.len() <= size + COPY_ROOM)
         .and_then(|_| {
             let to = host_sys::mem::sys_alloc((size + COPY_ROOM) as u64, 0x100)?;
             layout::rebase(&mut old, at, to);
-            let new = layout::add_slots(&old, to)?;
+            let new = edit(&old, to)?;
             mem::write_bytes(to, 0, &new).then_some(to)
         })
         .unwrap_or(0);
     if copy == 0 {
-        host_sys::log::warn(
-            "pause menu: its System page's layout is not the one known: the mods' buttons are not shown",
-        );
+        host_sys::log::warn(&format!("pause menu: the layout did not match {feature}"));
     }
     state().layouts.push((hash, copy));
     copy
@@ -309,7 +321,8 @@ fn memory() -> Option<u64> {
     if kept != 0 {
         return Some(kept);
     }
-    let m = host_sys::mem::sys_alloc(SLOT_BYTES * SLOTS as u64, 16)?;
+    let count = SLOTS + native_panel::BUTTONS;
+    let m = host_sys::mem::sys_alloc(SLOT_BYTES * count as u64, 16)?;
     for (slot, name) in layout::NAMES.iter().enumerate() {
         mem::write_bytes(m + SLOT_BYTES * slot as u64, NAME_AT, name.as_bytes()).then_some(())?;
     }
@@ -319,6 +332,14 @@ fn memory() -> Option<u64> {
 
 /// The label given to each text box of the part (the text and its shadow).
 fn set_label(c: &mut impl Caller, part: u64, at: u64, label: &str) -> Result<(), GameCallError> {
+    let tree = call1(c, PART_LAYOUT, "a part's layout", &[part + PART_BODY])?;
+    if tree != 0 {
+        set_layout_label(c, tree, at, label)?;
+    }
+    Ok(())
+}
+
+fn set_layout_label(c: &mut impl Caller, tree: u64, at: u64, label: &str) -> Result<bool, GameCallError> {
     let mut text = [0u8; LABEL_MAX + 1];
     text[..label.len()].copy_from_slice(label.as_bytes());
     let record = at + RECORD_AT;
@@ -327,20 +348,18 @@ fn set_label(c: &mut impl Caller, part: u64, at: u64, label: &str) -> Result<(),
         && mem::write::<u32>(record, 8, label.len() as u32)
         && mem::write::<u64>(record, 16, u64::MAX))
     {
-        return Ok(());
-    }
-    let tree = call1(c, PART_LAYOUT, "a part's layout", &[part + PART_BODY])?;
-    if tree == 0 {
-        return Ok(());
+        return Ok(false);
     }
     let panes = mem::read::<u16>(tree, LAYOUT_COUNT).unwrap_or(0).min(64);
+    let mut found = false;
     for i in 0..panes {
         let pane = call1(c, LAYOUT_PANE, "a layout's pane", &[tree, u64::from(i)])?;
         if pane != 0 && mem::read::<u32>(pane, PANE_FLAGS).is_some_and(|f| (f >> 22) & 0xf == TEXT_BOX) {
             call1(c, SET_TEXT, "a text box's text", &[pane, record, 0])?;
+            found = true;
         }
     }
-    Ok(())
+    Ok(found)
 }
 
 /// Shows each taken slot of the page and makes its button. A slot with none stays as the layout has it: hidden.
@@ -372,7 +391,11 @@ fn make(c: &mut impl Caller, system: u64, heap: u64) -> Result<(), GameCallError
         {
             let mut s = state();
             s.page.parts[slot] = part;
-            s.page.keys[slot] = button.key;
+            s.page.owners[slot] = Some(button.owner.clone());
+            s.page.keys[slot] = s.buttons[slot]
+                .as_ref()
+                .filter(|current| current.owner == button.owner)
+                .map_or(button.key, |current| current.key);
         }
         let made = call1(c, BUTTON_NEW, "a button's constructor", &[object, part])
             .and_then(|_| call1(c, BUTTON_INIT, "a button's set-up", &[object, heap]));
@@ -380,15 +403,22 @@ fn make(c: &mut impl Caller, system: u64, heap: u64) -> Result<(), GameCallError
             let mut s = state();
             s.page.parts[slot] = 0;
             s.page.keys[slot] = 0;
+            s.page.owners[slot] = None;
             return Err(e);
         }
         // (shown only now that there is a button behind it)
-        {
+        let label = {
             let mut s = state();
             s.page.panes[slot] = pane;
             draw(&s);
+            s.buttons[slot]
+                .as_ref()
+                .filter(|current| current.key == s.page.keys[slot])
+                .map(|current| current.label.clone())
+        };
+        if let Some(label) = label {
+            set_label(c, part, at, &label)?;
         }
-        set_label(c, part, at, &button.label)?;
     }
     Ok(())
 }
@@ -400,11 +430,21 @@ pub(crate) fn on_layout(cx: &mut SiteCx<'_, '_>) -> i32 {
     let g = cx.guest();
     let (data, name) = (g.x(0), g.x(25));
     let mut b = [0u8; 16];
-    if data != 0 && mem::read_bytes(name, 0, &mut b) && &b == b"PaSystemMenu_00\0" {
-        let copy = edited(data);
-        if copy != 0 {
-            g.set_x(0, copy);
-        }
+    if data == 0 || !mem::read_bytes(name, 0, &mut b) {
+        return 0;
+    }
+    let copy = if &b == b"PaSystemMenu_00\0" {
+        edited(data, layout::add_slots, "the System button extension")
+    } else if b.starts_with(b"PlusMenu_00\0")
+        && crate::menus::achievement_tab_available()
+        && crate::menus::achievement_tab_enabled(host_sys::time::now_ns())
+    {
+        edited(data, layout::add_achievement_page, "the independent Achievements page")
+    } else {
+        0
+    };
+    if copy != 0 {
+        g.set_x(0, copy);
     }
     0
 }
@@ -413,6 +453,10 @@ pub(crate) fn on_layout(cx: &mut SiteCx<'_, '_>) -> i32 {
 pub(crate) fn on_screen(cx: &mut SiteCx<'_, '_>) -> i32 {
     let screen = cx.guest().x(0);
     state().page = Page { screen, ..Page::default() };
+    native_panel::reset(screen);
+    if crate::menus::achievement_tab_available() {
+        crate::menus::pause_scene_started(screen);
+    }
     0
 }
 
@@ -423,6 +467,7 @@ pub(crate) fn on_page(cx: &mut SiteCx<'_, '_>) -> i32 {
     if let Err(e) = make(g, system, heap) {
         host_sys::log::warn(&format!("pause menu: the mods' buttons were not made: {e}"));
     }
+    native_panel::prepare();
     0
 }
 
@@ -456,7 +501,7 @@ fn relabel_page(c: &mut impl Caller) -> Result<(), GameCallError> {
         if !std::mem::take(&mut s.page.relabel) {
             return Ok(());
         }
-        (s.page, s.buttons.clone(), s.memory)
+        (s.page.clone(), s.buttons.clone(), s.memory)
     };
     for (slot, &part) in page.parts.iter().enumerate() {
         let Some(button) = buttons.iter().flatten().find(|b| b.key == page.keys[slot]) else { continue };
@@ -470,10 +515,15 @@ fn relabel_page(c: &mut impl Caller) -> Result<(), GameCallError> {
 /// `pauseButtons.gone` (entry): a screen (x0) being destroyed.
 pub(crate) fn on_gone(cx: &mut SiteCx<'_, '_>) -> i32 {
     let screen = cx.guest().x(0);
+    if screen == 0 {
+        return 0;
+    }
+    crate::menus::pause_scene_gone(screen);
     let mut s = state();
-    if screen != 0 && screen == s.page.screen {
+    if screen == s.page.screen {
         s.page = Page::default();
         publish(&s);
+        native_panel::reset(0);
     }
     0
 }
@@ -492,25 +542,32 @@ mod tests {
         {
             let mut s = state();
             s.buttons = [None, None];
+            s.page = Page::default();
             s.counted = [0; SLOTS];
             s.playing = 0;
         }
-        assert!(add(5, "Five"));
-        assert!(add(6, &"é".repeat(40)));
-        state().page = Page { screen: 7, parts: [0x10, 0x20], keys: [5, 6], ..Page::default() };
+        assert!(add(5, "test/five", "Five"));
+        assert!(add(6, "test/six", &"é".repeat(40)));
+        state().page = Page {
+            screen: 7,
+            parts: [0x10, 0x20],
+            keys: [5, 6],
+            owners: [Some("test/five".into()), Some("test/six".into())],
+            ..Page::default()
+        };
         one
     }
 
     #[test]
     fn two_slots_and_their_labels() {
         let _one = two_on_a_page();
-        assert!(!add(7, "Seven"), "both slots taken");
+        assert!(!add(7, "test/seven", "Seven"), "both slots taken");
         assert_eq!(state().buttons[1].as_ref().unwrap().label.len(), LABEL_MAX, "cut at a whole letter");
         relabel(5, "Cinq");
         assert_eq!(state().buttons[0].as_ref().unwrap().label, "Cinq");
         assert!(state().page.relabel, "given to the page at its next state change");
         remove(5);
-        assert!(add(7, "Seven"), "a slot freed");
+        assert!(add(7, "test/seven", "Seven"), "a slot freed");
     }
 
     #[test]
@@ -559,6 +616,29 @@ mod tests {
         assert!(frame(false).is_empty(), "a hidden button is not pressed");
         show(5, true);
         assert_eq!(mem::read::<u32>(0x80_0000, PANE_FLAGS), Some(0x4b));
+    }
+
+    #[test]
+    fn a_reloaded_button_reuses_its_pane_without_inheriting_presses() {
+        let _one = two_on_a_page();
+        let pane = 0x80_0000;
+        host_sys::fake::map(pane, 0x100);
+        host_sys::fake::write_u32(pane + PANE_FLAGS, VISIBLE);
+        state().page.panes[1] = pane;
+        note(0x20, true);
+        assert!(host_sys::fake::press_menu_button());
+
+        remove(6);
+        assert_eq!(mem::read::<u32>(pane, PANE_FLAGS), Some(0));
+        assert!(add(7, "test/seven", "Another mod"));
+        assert_eq!(mem::read::<u32>(pane, PANE_FLAGS), Some(0));
+        remove(7);
+        assert!(add(8, "test/six", "Reloaded"));
+
+        assert_eq!(mem::read::<u32>(pane, PANE_FLAGS), Some(VISIBLE));
+        assert!(frame(false).is_empty(), "the old button's press was dropped");
+        assert!(host_sys::fake::press_menu_button());
+        assert_eq!(frame(false), [8]);
     }
 
     #[test]

@@ -92,6 +92,9 @@ if (minimap) await minimap.addPin({ x: 1, y: 2 });
 `load(id)` takes a mod named in `dependencies` (optional, above all: `"? ana/minimap >= 1.1.0"`) and resolves at the next
 serial phase with an object of its exports, each an async function, or `null` when that mod is not running. A mod that is
 not a dependency is refused with `ArgumentError`. `running(id)` says whether a mod is running now.
+`instance(id)` returns a number for that run, or null when the mod is stopped. A restart changes the number, so it
+can be used to identify live registrations even when the mod restarts between checks. Instance numbers last for the
+current game session only.
 
 ### System mods as libraries
 
@@ -133,6 +136,38 @@ if (!r.shown) log.info(`not in the status: ${r.reason}`);
   as the game runs the one its build ships: `game.systemMod("discord")` is its game (its log, its settings), and
   `game.systemMod("discord", { off: true })` the player having switched it off. See the
   [discord-status example](examples/discord-status).
+
+### Registering achievements
+
+Declare the Achievements system mod as a dependency in your `mod.toml`.
+
+```toml
+dependencies = ["system/achievements >= 0.2.0"]
+```
+
+Register each achievement when your mod starts. Report the **current total** after the activity changes or after loading a save. If the total comes from your mod's own tracking, keep it in your save data and report it again when that save loads.
+
+```ts
+import { register, reportProgress } from "mod:system/achievements";
+
+await register({
+  id: "win-three-races",
+  tier: "blue",
+  title: "Three Race Wins",
+  description: "Win three races in one save.",
+  target: 3,
+});
+
+await reportProgress("win-three-races", 2); // The player has two wins in this save.
+```
+
+- Use a permanent ID within your mod. Longshot prefixes it with your mod's ID automatically. Both calls use the ID you chose, such as `win-three-races`. Passing that ID to `register` again updates the definition and keeps its earned state.
+- Choose `green`, `blue` or `red`. Mod achievements appear alongside the other achievements in the pause menu. The details panel adds **(Mod Achievement)**. Gold follows Longshot's built-in catalog.
+- `target` defaults to 1. `track` shows the counter and defaults to true for targets above 1. `hidden: true` conceals the title, description and counter until earned. An optional `hint` supplies spoiler-free text while locked. Pass your own localized display text and register the same ID again to update it.
+- `reportProgress` takes a nonnegative whole number. It accepts lower totals and caps totals at the target. It returns `false` while the player's **Enable achievements** setting is off. Report again on a later update if progress should still count when enabled. A report that reaches the target persists the unlock once for the current player profile. The displayed progress starts fresh when a save loads.
+- Entries are shown while the registering mod is running. Previously earned unlocks return when the mod registers again. The API allows up to 64 entries per mod and 256 total mod entries.
+
+The [Rupee Achievement example](examples/achievement-registration) adds an achievement, reads Link's current rupees and exercises the API in the fake game.
 
 ### Who is calling, and guarded exports
 
@@ -302,7 +337,7 @@ The native object's members, which the fake game has too (it runs the same engin
 | `context`, `self` | `"mod"` or `"worker"`; the mod's id |
 | `onDeliver(fn)` | What arrives is `fn(kind, ...)` at a serial phase: `event` (name, data, from), `registry` (name), `net-message` (socket, text, bytes), `net-close` (socket, code, reason, error), `ipc-open` (connection), `ipc-data`
 (connection, bytes), `ipc-closed` (connection, reason, error), `worker-message` (worker, value), `worker-error` (worker, message, stopped), `worker-exit` (worker), and in a worker `parent-message` (value) |
-| `running(id)`, `caller()`, `callerHas(p)`, `checkPermission(p)` | As above; `checkPermission` throws `ArgumentError` for a name that is not a permission |
+| `running(id)`, `instance(id)`, `caller()`, `callerHas(p)`, `checkPermission(p)` | As above; `checkPermission` throws `ArgumentError` for a name that is not a permission |
 | `load(id)`, `call(id, name, args)` | Promises: the export names (or null), a call's answer |
 | `listen(name, on)`, `emit(local, data)` | The event names this mod hears; an event of its own, queued |
 | `regAdd`, `regRemove`, `regList`, `regWatch` | A registry's entries, and whether this mod hears its changes |

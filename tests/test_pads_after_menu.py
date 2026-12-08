@@ -196,7 +196,7 @@ def main():
         block(hid, "static void pads_read("),
         # (read_input's `down`, the buttons down at this read, which the cut block fills for the player's input check below it;
         #  deck_builtin_input is read_input's local the cut block passes to pads_read)
-        "static void game_pads(uint64_t *buttons, int32_t stick[4]) {\n    uint64_t down = 0;\n    int deck_builtin_input = 0;\n    (void)deck_builtin_input;\n    " + pads + "\n    (void)down;\n}",
+        "static void game_pads(uint64_t *buttons, int32_t stick[4]) {\n    uint64_t down = 0;\n    int deck_builtin_input = 0;\n    int32_t menu_stick[4] = {0};\n    (void)deck_builtin_input;\n    " + pads + "\n    (void)down;\n}",
         MAIN))
     with tempfile.TemporaryDirectory(prefix="longshot-pads-after-menu-") as tmp:
         src = Path(tmp) / "t.c"

@@ -346,7 +346,10 @@ impl Fonts {
         }
         let near = |w: &[f32]| w.iter().map(|x| (x - weight).abs()).fold(f32::INFINITY, f32::min);
         let mut host: Vec<&(String, Vec<f32>)> = self.host.iter().collect();
-        host.sort_by(|a, b| near(&a.1).total_cmp(&near(&b.1))); // (stable: the host's order among equals)
+        let prefer_display = |name: &str| font == TextFont::GameDisplay && name.starts_with("Cetra");
+        host.sort_by(|a, b| {
+            prefer_display(&b.0).cmp(&prefer_display(&a.0)).then_with(|| near(&a.1).total_cmp(&near(&b.1)))
+        });
         let mut names: Vec<FontFamilyName<'static>> =
             host.iter().map(|h| FontFamilyName::Named(Cow::Owned(h.0.clone()))).collect();
         names.extend(
@@ -470,6 +473,8 @@ pub enum TextFont {
     /// The host's first ([`Fonts::add`]: the game's menu fonts, read from the player's own files), the one whose weight
     /// is nearest the text's first, then the UI's: the UI's alone when the host gave none.
     Game,
+    /// The game's Cetra display family first, as the native pause menu uses for its controls.
+    GameDisplay,
     /// The Longshot Display face first, for the engine's wordmark.
     Display,
 }
@@ -742,6 +747,10 @@ impl TextLayout {
         if box_width.is_finite() { (box_width - self.align_width()) * k } else { 0.0 }
     }
 }
+
+/// A glyph outline samples its eight neighbors before drawing the original glyph.
+pub(crate) const OUTLINE_RING: [(f32, f32); 8] =
+    [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)];
 
 /// `layout` drawn with its top-left at `origin` (target px) in a box `box_width` wide (target px, for its alignment),
 /// in `color` (linear, premultiplied), cut to `clip`: a quad a glyph, through the atlas.

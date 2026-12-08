@@ -1102,6 +1102,9 @@ void game_ocarina_notes(uint64_t held, int mic);
 // ([`game_core::menus::buttons`]). The input thread.
 void game_menu_input(uint64_t buttons);
 
+// Pause tab input before the host adds the native menu's taps.
+uint64_t game_achievement_shoulders(uint64_t buttons);
+
 // The host's `GetSystemTick` was called (`host/hos_thread.c`), returning to `lr` with `x19` as the caller left it:
 // the game side finds its graphics module at that module's frame-end clock read, for the real-time step. Any game
 // thread.
@@ -1205,6 +1208,9 @@ void game_settings_changed(char *out, size_t cap);
 
 // Whether the Insert menu is open, 1 or 0. Any thread.
 int game_insert_menu_open(void);
+
+// Give Achievements' stick the same repeat, glyphs and focus rules as the renderer's D-pad.
+uint32_t game_ui_pad_raw(void);
 
 // A present's start, before the renderer takes the UI's keys: the menu's keys and buttons taken and acted on
 // (`flags`: `MKW_UI_BEGIN_*`). `MKW_UI_SHELL_*`; `reserved`: eight words, a bit a virtual-key code that is the game's

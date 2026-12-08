@@ -190,6 +190,8 @@ pub const RULES: &[(&str, &str, Rule)] = &[
     // changes, a capture each and the picture drawing it, kept at their size)
     ("PlusMenu_00", "N_MenuChange_00", Rule::Strip),
     ("PlusMenu_00", "N_MenuChange_01", Rule::Strip),
+    // The Achievements part slides as a whole. Anchor its contents at its resting position.
+    ("PlusMenu_00", "Pa_Achievements_00", Rule::Slide),
     ("PlusMenu_00", "N_DreamInfo_00", Rule::Pages),
     ("PlusMenu_00", "P_MenuBg_00", Rule::Split),
     ("PlusMenu_00", "N_3DFade_00", Rule::Keep),

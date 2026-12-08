@@ -1040,5 +1040,12 @@
  "Game saved.": "Spiel gespeichert.",
  "The game couldn't be saved now.": "Das Spiel kann jetzt nicht gespeichert werden.",
  "OK": "OK",
- "Saves your progress now, as an autosave.": "Speichert deinen Fortschritt jetzt als automatischen Speicherstand."
+ "Saves your progress now, as an autosave.": "Speichert deinen Fortschritt jetzt als automatischen Speicherstand.",
+ "Enable achievements": "Erfolge aktivieren",
+ "Track and award achievements, and show the Achievements page in the pause menu. Turning this off keeps your earned achievements.": "Erfolge erfassen und freischalten und die Erfolgsseite im Pausenmenü anzeigen. Bereits freigeschaltete Erfolge bleiben beim Ausschalten erhalten.",
+ "Top right": "Oben rechts",
+ "Top left": "Oben links",
+ "Bottom right": "Unten rechts",
+ "Bottom left": "Unten links",
+ "Big": "Groß"
 }

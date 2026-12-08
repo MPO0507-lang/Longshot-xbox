@@ -39,6 +39,12 @@ pub const FIRST_PANE: usize = PANES.len();
 /// The added panes' (and their parts') names, a slot each.
 pub const NAMES: [&str; SLOTS] = ["Pa_Button_05", "Pa_Button_06"];
 
+pub(crate) const ACHIEVEMENT_PAGE: (u64, &str) = (40, "Pa_Achievements_00");
+pub(crate) const PARKED_X: f32 = 32768.0;
+
+const PANE_X: usize = 0x1c;
+const PANE_PARENT: usize = 0x28;
+
 const PANE_SIZE: usize = 0x44;
 const PANE_Y: usize = 0x20;
 const PANE_END: usize = 0x34;
@@ -128,6 +134,73 @@ fn append(out: &mut Vec<u8>, data: &[u8], align: usize) -> usize {
     let at = out.len();
     out.extend_from_slice(data);
     at
+}
+
+/// Add the Achievements page as its own part of the top-level pause scene.
+pub(crate) fn add_achievement_page(layout: &[u8], base: u64) -> Option<Vec<u8>> {
+    let (page_index, name) = ACHIEVEMENT_PAGE;
+    let page_index = usize::try_from(page_index).ok()?;
+    let panes = dict(layout, PANE_DICT, base)?;
+    let parts = dict(layout, PART_DICT, base)?;
+    let original = 25;
+    let parent = 9;
+    if size_of(layout)? != layout.len() || panes.n != page_index || panes.name(layout, original)? != b"Pa_System_00" {
+        return None;
+    }
+    let pane_at = panes.item(layout, original)?;
+    let mut pane = layout.get(pane_at..pane_at + PANE_SIZE)?.to_vec();
+    let part_index = (u32_at(&pane, PANE_PART)? >> 16) as usize;
+    if part_index + 1 != parts.n || parts.name(layout, part_index)? != b"Pa_System_00" {
+        return None;
+    }
+    let part_at = parts.item(layout, part_index)?;
+    if u32_at(layout, part_at + PART_PANE)? as usize != original {
+        return None;
+    }
+
+    let mut out = layout.to_vec();
+    let end = u32::try_from(page_index + 1).ok()?;
+    for (i, name) in [(0, "RootPane"), (1, "N_All_00"), (parent, "N_InOut_00")] {
+        let subtree = panes.item(layout, i)? + PANE_END;
+        if panes.name(layout, i)? != name.as_bytes() || u32_at(layout, subtree)? as usize != page_index {
+            return None;
+        }
+        put_u32(&mut out, subtree, end)?;
+    }
+
+    let name_at = append(&mut out, &[name.as_bytes(), b"\0"].concat(), 1);
+    let old_index = format!("{original}\0");
+    let new_index = append(&mut out, format!("{page_index}\0").as_bytes(), 1);
+    put_u32(&mut pane, PANE_X, PARKED_X.to_bits())?;
+    put_u32(&mut pane, PANE_PARENT, parent as u32)?;
+    put_u32(&mut pane, PANE_END, end)?;
+    put_u32(&mut pane, PANE_PART, (u32::try_from(parts.n).ok()? << 16) | 0xffff)?;
+    let new_pane = append(&mut out, &pane, 4);
+
+    let part_end = (part_at + 0xa0).min(layout.len());
+    let mut part = layout.get(part_at..part_end)?.to_vec();
+    let new_part = append(&mut out, &[], 8);
+    for o in (0..part.len().saturating_sub(7)).step_by(8) {
+        let Some(v) = ptr_at(&part, o, base) else { continue };
+        if (part_at..part_end).contains(&v) {
+            put_ptr(&mut part, o, v - part_at + new_part, base)?;
+        } else if v != 0 && layout.get(v..).is_some_and(|rest| rest.starts_with(old_index.as_bytes())) {
+            put_ptr(&mut part, o, new_index, base)?;
+        }
+    }
+    put_u32(&mut part, PART_PANE, u32::try_from(page_index).ok()?)?;
+    out.extend_from_slice(&part);
+    for (dict, record) in [(&panes, new_pane), (&parts, new_part)] {
+        for (i, added) in [base + name_at as u64, base + record as u64, 0].into_iter().enumerate() {
+            let at = dict.tables[i];
+            let mut column = layout.get(at..at + 8 * dict.n)?.to_vec();
+            column.extend_from_slice(&added.to_le_bytes());
+            let column_at = append(&mut out, &column, 8);
+            put_ptr(&mut out, dict.at + 8 * i, column_at, base)?;
+        }
+        put_u32(&mut out, dict.at + 24, u32::try_from(dict.n + 1).ok()?)?;
+    }
+    finish_layout(out)
 }
 
 /// The layout with [`SLOTS`] more buttons below the last, hidden; `None` when it is not the layout known.
@@ -223,6 +296,10 @@ pub fn add_slots(layout: &[u8], base: u64) -> Option<Vec<u8>> {
             put_u32(&mut out, end_at, u32::try_from(PANES.len() + SLOTS).ok()?)?;
         }
     }
+    finish_layout(out)
+}
+
+fn finish_layout(mut out: Vec<u8>) -> Option<Vec<u8>> {
     let size = u32::try_from(out.len()).ok()?;
     put_u32(&mut out, FILE_SIZE, size)?;
     // (the string pool's chunk, `BFSI`: its size takes in what was appended)

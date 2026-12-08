@@ -533,6 +533,15 @@ pub fn menu_open() -> bool {
     }
 }
 
+/// `HOS_RENDER_MENU_OPEN` in the renderer's status (`gpu/vk/vk_api.h`).
+pub const RENDER_MENU_OPEN: u8 = 4;
+
+/// Whether the renderer is drawing the Insert menu. A mod window can hold the input without opening it.
+#[must_use]
+pub fn insert_menu_open(status: Option<&LsRendererStatus>) -> bool {
+    status.is_some_and(|s| s.render_state & RENDER_MENU_OPEN != 0)
+}
+
 /// The game's settings as the host reads them now (the latest snapshot, `game_settings()`); `None` before the game's
 /// first. The fake game's: the last one [`apply`] handed over.
 #[must_use]

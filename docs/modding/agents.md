@@ -62,7 +62,21 @@ Longshot has it, with its documentation: read it before guessing a name, and pre
    package is needed. `mod publish` adds a release to a repo's index, and `mod pack` makes an `.lsmod` only for a
    file handed out or hosted ([Your first mod](getting-started.md#9-check-and-share-it)).
 
-Keep the mod's folder under version control (`git init` in it).
+Keep the mod's folder under version control (`git init` in it). For installing a mod from a source or a package, see
+[Using mods](../user/using-mods.md).
+
+## Achievements
+
+Use the [public achievement API](mods-together.md#registering-achievements) to put your mod's goals in the pause
+menu. Follow the [Rupee Achievement example](examples/achievement-registration) for registration, progress reports
+and tests. Report the active save's total and keep each ID stable across releases. Gold follows Longshot's built-in catalog.
+
+Use [item events](items.md), [saved flags](reference.md#flagsget) and [mod storage](storage.md) where they fit your
+goals. The [Item Tracker](examples/item-tracker/README.md) and [Flag Tracker](examples/flag-tracker/README.md) show
+how to read and persist that progress.
+
+For contributions to Longshot's base catalog, see the separate
+[built-in achievement guide](../../game/mods/achievements/README.md#add-a-built-in-achievement).
 
 ## Watching the running game
 

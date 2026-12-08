@@ -15,6 +15,7 @@ use game_ui::core::Msg;
 use game_ui::draw::{FrameC, FrameView};
 use game_ui::events::Event;
 use game_ui::input::{Input, InputC, Output, OutputC};
+use game_ui::ops::{Change, Surface};
 use game_ui::style::SizeToken;
 use game_ui::thread::UiThread;
 
@@ -46,10 +47,31 @@ pub fn sink() -> Option<Arc<dyn UiSink>> {
 #[derive(Debug)]
 pub struct Sink;
 
+static FOCUS_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn invalidate_focus() {
+    FOCUS_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    crate::menu_input::clear_achievement_focus();
+}
+
+fn window_requests_focus(message: &Msg) -> bool {
+    match message {
+        Msg::Batch { changes, .. } => {
+            changes.iter().any(|change| matches!(change, Change::Mount(_, Surface::Window { focus: true })))
+        }
+        Msg::Gone(_) | Msg::CloseOn { .. } => true,
+        _ => false,
+    }
+}
+
 impl UiSink for Sink {
     fn send(&self, m: Msg) {
         if let Some(t) = thread() {
-            t.lock().unwrap_or_else(PoisonError::into_inner).send(m);
+            let t = t.lock().unwrap_or_else(PoisonError::into_inner);
+            if window_requests_focus(&m) {
+                invalidate_focus();
+            }
+            t.send(m);
         }
     }
 
@@ -97,6 +119,11 @@ struct AskViews(Vec<game_ui::input::PopoutAskC>);
 
 // SAFETY: their titles point into `Presents::asked`, which changes only under [`Presents`]' lock, with them.
 unsafe impl Send for AskViews {}
+
+fn focus_owner(output: &Output, focus_epoch: u64) -> Option<&str> {
+    // The UI thread answers with the last input it has processed. A click may still be changing the owner.
+    (output.focus_epoch == focus_epoch).then_some(output.focus_owner.as_deref()).flatten()
+}
 
 /// The one [`Presents`], locked for a whole present.
 fn presents() -> &'static Mutex<Presents> {
@@ -149,6 +176,7 @@ unsafe fn input_of(c: &InputC) -> Input {
         compose_caret: usize::try_from(c.compose_caret).ok(),
         // (the page hosted is the menu's to say: menu_input)
         host: None,
+        game_hud_bounds: None,
         taken: (c.flags & game_ui::input::flag::TAKEN != 0).then_some(c.taken),
         // (version 12: the windows the host shows popped out, the one the pointer is in, the one with the focus)
         popouts: if c.version >= 12 {
@@ -167,6 +195,7 @@ unsafe fn input_of(c: &InputC) -> Input {
         // (version 14: where the wheel turned, and the present's number the output answers with)
         wheel_at: (c.version >= 16 && c.flags & game_ui::input::flag::WHEEL_AT != 0).then_some(c.wheel_at),
         serial: if c.version >= 16 { c.serial } else { 0 },
+        focus_epoch: 0,
     }
 }
 
@@ -216,9 +245,23 @@ pub unsafe extern "C" fn game_ui_present(
     // (where the menu's page goes: in the frame's card, its tabs and its power menu in the banner, the page's room
     //  ending at the hint bar's top; compact, when the player's is)
     let mut inp = inp;
+    if inp.pressed & game_ui::input::button::LEFT != 0 {
+        invalidate_focus();
+    }
+    let focus_epoch = FOCUS_EPOCH.load(std::sync::atomic::Ordering::Relaxed);
+    inp.focus_epoch = focus_epoch;
+    #[allow(clippy::cast_precision_loss, reason = "window dimensions are small")]
+    let hud_bounds =
+        game_core::menus::game_hud_bounds(width as f32, height as f32, crate::sysmods::wide_menus_centred());
+    inp.game_hud_bounds = Some(hud_bounds);
     // (the menu's: its page hosted, its moves, its unit; the renderer knows none of it)
-    let (unit, safe, share) =
-        if input.is_null() { (0.0, 0.0, 1.0) } else { crate::menu_input::input(&mut inp, width, height) };
+    let focus_in = inp.focus_in;
+    let (unit, safe, share) = if input.is_null() {
+        (0.0, 0.0, 1.0)
+    } else {
+        let owner = focus_owner(&p.asked, focus_epoch);
+        crate::menu_input::input(&mut inp, width, height, owner)
+    };
     let settings = host_sys::settings_link::now();
     let compact = settings.as_ref().is_some_and(|s| s.compact_menu != 0);
     if let Some(h) = inp.host.as_mut().filter(|h| h.surface == 1 && unit > 0.0) {
@@ -285,7 +328,7 @@ pub unsafe extern "C" fn game_ui_present(
     let (frame, o) = g.present_with(msgs, inp, width, height);
     let hosted = frame.is_some_and(|f| f.roots.iter().any(|r| r.kind == game_ui::draw::root::HOSTED));
     p.hosted = hosted;
-    crate::menu_input::presented(hosted, &o);
+    crate::menu_input::presented(hosted, focus_in, focus_owner(&o, focus_epoch), &o);
     let view = frame.map(|f| View(f.view()));
     drop(g);
     // (the compact key or button: the Compact menu row flipped, once for each ask)
@@ -363,6 +406,13 @@ mod handover_tests {
         })
         .join()
         .unwrap()
+    }
+
+    #[test]
+    fn a_pending_focus_change_invalidates_the_previous_windows_focus() {
+        let o = Output { focus_owner: Some("system/achievements".into()), focus_epoch: 7, ..Output::default() };
+        assert_eq!(focus_owner(&o, 7), Some("system/achievements"));
+        assert_eq!(focus_owner(&o, 8), None);
     }
 
     #[test]

@@ -175,9 +175,11 @@ fn payload(p: &Payload) -> Value {
             ("y".into(), Value::Number(f64::from(*y))),
             ("kind".into(), Value::String((*k).into())),
         ]),
-        Payload::Help(l, h) => {
-            Value::Record(vec![("label".into(), Value::String(l.clone())), ("help".into(), Value::String(h.clone()))])
-        }
+        Payload::Help(l, h, active) => Value::Record(vec![
+            ("label".into(), Value::String(l.clone())),
+            ("help".into(), Value::String(h.clone())),
+            ("activeKey".into(), Value::String(active.clone())),
+        ]),
         Payload::Range(f, l) => {
             Value::Record(vec![("first".into(), Value::Int(i64::from(*f))), ("last".into(), Value::Int(i64::from(*l)))])
         }
@@ -321,7 +323,15 @@ impl Services {
             let Some(u) = g.mods.get_mut(id) else { return Err("the mod has no UI".into()) };
             let mut hud = u.hud.clone();
             mounts_read(&mut batch, &mut hud);
-            let c = u.shadow.commit_with(&batch, blob, grants, &|s| images::ui_src_ok(s)).map_err(|e| e.to_string())?;
+            let c = u
+                .shadow
+                .commit_with(&batch, blob, grants, &|s| {
+                    if id.as_str() == "system/achievements" && super::host::PauseArt::from_src(s).is_some() {
+                        return Ok(());
+                    }
+                    images::ui_src_ok(s)
+                })
+                .map_err(|e| e.to_string())?;
             u.ops = u.ops.saturating_add(batch.as_array().map_or(0, |a| a.len() as u64));
             for ch in &c {
                 match ch {
@@ -832,7 +842,7 @@ mod tests {
         let mut services = Services::for_tests(Arc::new(MemDisk::default()));
         let main = MainThread::for_tests();
         let id = ModId::new("system/menu");
-        services.running.borrow_mut().insert(id.clone(), true);
+        services.running.borrow_mut().insert(id.clone(), (true, 0));
         services.ui.borrow_mut().mods.insert(id.clone(), UiMod::default());
         *services.load_order.borrow_mut() = Rc::new(vec![id.clone()]);
         let mut scripts = RecordingScripts { calls: Vec::new() };
@@ -857,7 +867,7 @@ mod tests {
         let mut services = Services::for_tests(Arc::new(MemDisk::default()));
         let main = MainThread::for_tests();
         let id = ModId::new("me/hud");
-        services.running.borrow_mut().insert(id.clone(), false);
+        services.running.borrow_mut().insert(id.clone(), (false, 0));
         services.ui.borrow_mut().mods.insert(id.clone(), UiMod::default());
         *services.load_order.borrow_mut() = Rc::new(vec![id.clone()]);
         let mut scripts = RecordingScripts { calls: Vec::new() };
@@ -944,7 +954,7 @@ mod tests {
             let mut services = Services::for_tests(Arc::new(MemDisk::default()));
             let main = MainThread::for_tests();
             let id = ModId::new("system/menu");
-            services.running.borrow_mut().insert(id.clone(), true);
+            services.running.borrow_mut().insert(id.clone(), (true, 0));
             services.ui.borrow_mut().mods.insert(id.clone(), UiMod::default());
             *services.load_order.borrow_mut() = Rc::new(vec![id.clone()]);
             let mut scripts = LeafOnFlush { commit_on: CallbackId(1), calls: Vec::new() };
@@ -963,7 +973,7 @@ mod tests {
             let mut services = Services::for_tests(Arc::new(MemDisk::default()));
             let main = MainThread::for_tests();
             let id = ModId::new("system/menu");
-            services.running.borrow_mut().insert(id.clone(), true);
+            services.running.borrow_mut().insert(id.clone(), (true, 0));
             services.ui.borrow_mut().mods.insert(id.clone(), UiMod::default());
             *services.load_order.borrow_mut() = Rc::new(vec![id.clone()]);
             let mut scripts = LeafOnFlush { commit_on: CallbackId(2), calls: Vec::new() };

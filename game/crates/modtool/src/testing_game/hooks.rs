@@ -800,7 +800,12 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(json!({ "frames": ms, "maxMs": max }))
         }
         "menuOpen" => {
-            host_sys::fake::set_renderer_option(1, i32::from(a.as_bool().unwrap_or(true)));
+            let open = a.as_bool().unwrap_or(true);
+            host_sys::fake::set_renderer_option(1, i32::from(open));
+            super::menu::with_status(|status| {
+                let flag = host_sys::settings_link::RENDER_MENU_OPEN;
+                status.render_state = (status.render_state & !flag) | (u8::from(open) * flag);
+            });
             Ok(J::Null)
         }
         "menuUpscaler" => {

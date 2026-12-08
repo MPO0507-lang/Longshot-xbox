@@ -27,6 +27,24 @@ throws = ["UnknownNameError"]
 unknown_name = { list = "flags", param = "name" }
 
 [[function]]
+name = "getByHash"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = """A stored game flag by its unsigned 32-bit hash, as used in GameDataList. Null if the flag is unknown or the game's data is not ready. A switch reads 0 or 1. This is read-only."""
+params = [{ name = "hash", type = "int", doc = "The unsigned 32-bit flag hash." }]
+returns = { type = "int?", doc = "The current flag value, if available." }
+
+[[function]]
+name = "getFloatByHash"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = "A stored Float flag by its unsigned 32-bit hash. Null for an unknown hash, an unavailable flag or a nonfinite value. This is read-only."
+params = [{ name = "hash", type = "int", doc = "The unsigned 32-bit flag hash." }]
+returns = { type = "number?", doc = "The current floating-point value, if available." }
+
+[[function]]
 name = "has"
 since = "0.1"
 permission = "state.read"

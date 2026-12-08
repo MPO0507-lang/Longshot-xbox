@@ -583,15 +583,17 @@ impl P<'_, '_> {
                 if let Some(e) = self.cx.texts.get(&(self.doc.serial, id)).filter(|_| !self.cut_away(clip)) {
                     let padx = padding[0] * s;
                     let pady = padding[2] * s;
-                    text::paint(
-                        &e.layout,
-                        [inside[0] + padx, (inside[1] + pady).round()],
-                        inside[2] - inside[0] - (padding[0] + padding[1]) * s,
-                        ink,
-                        clip,
-                        self.cx.atlas,
-                        &mut self.out.list,
-                    );
+                    let origin = [inside[0] + padx, (inside[1] + pady).round()];
+                    let width = inside[2] - inside[0] - (padding[0] + padding[1]) * s;
+                    if let Some(color) = props.outline_color {
+                        let outline = fade(theme.color(color), a);
+                        let step = (1.25 * s).max(1.0);
+                        for (dx, dy) in text::OUTLINE_RING {
+                            let at = [origin[0] + dx * step, origin[1] + dy * step];
+                            text::paint(&e.layout, at, width, outline, clip, self.cx.atlas, &mut self.out.list);
+                        }
+                    }
+                    text::paint(&e.layout, origin, width, ink, clip, self.cx.atlas, &mut self.out.list);
                 }
             }
             Kind::Image | Kind::Icon if kind == Kind::Image || props.src.is_some() => {
@@ -776,7 +778,7 @@ impl P<'_, '_> {
                     crate::icons::paint(icon, r, col(ColorToken::Muted), clip, &mut self.out.list);
                 }
             }
-            Kind::Tabs => {
+            Kind::Tabs if !props.external_titles => {
                 let tab = self.cx.widgets.tab_of(key, &props);
                 // (the hosted page's top Tabs: its titles across the host's banner, in a list of their own, unclipped)
                 let (inside, strip, clip) = match bar {
@@ -940,14 +942,17 @@ impl P<'_, '_> {
             self.node(k, shift2, a, cut, &inner);
         }
         self.inert -= u32::from(props.inert);
-        // (a Scroll's or List's scrollbar, the launcher's: thin, sand at half, at its end; with the pointer only (the
-        //  keys and the pad scroll by the focus), dragged 1:1 (Core's Drag::Scroll))
+        // (a Scroll's or List's thumb: with the pointer only; the keys and the pad scroll by moving focus.
+        //  A supplied colour uses its own alpha; the default is the launcher's sand at half opacity.)
         if scrolls && self.cx.pointer {
             let off = self.cx.widgets.scroll.get(&key).map_or(0.0, |o| o[1]);
             if let Some(&(_, view, content)) = self.out.extents.iter().rev().find(|e| e.0 == id)
                 && let Some(t) = scrollbar_thumb(inside, view[1], content[1], off, s)
             {
-                self.shape(t, fade(sand(theme), 0.5 * a), [(t[2] - t[0]) * 0.5; 4], ([0.0; 4], [0.0; 4]), cut);
+                let color = props
+                    .scrollbar_color
+                    .map_or_else(|| fade(sand(theme), 0.5 * a), |color| fade(theme.color(color), a));
+                self.shape(t, color, [(t[2] - t[0]) * 0.5; 4], ([0.0; 4], [0.0; 4]), cut);
             }
         }
     }

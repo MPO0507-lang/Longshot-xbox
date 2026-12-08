@@ -600,7 +600,7 @@ export function Button(p: {
  *  too); onChange(!value) when pressed */
 export function Checkbox(p: {
   label?: string; value: boolean; onChange?: (value: boolean) => void; disabled?: boolean; help?: string;
-  focusKey?: string; autoFocus?: boolean; onReset?: () => void; style?: StyleRef; labelled?: boolean;
+  focusKey?: string; autoFocus?: boolean; onReset?: () => void; style?: StyleRef; labelled?: boolean; labelStyle?: StyleRef;
 }): UiNode {
   const press = p.onChange ? () => p.onChange?.(!p.value) : undefined;
   if (p.label === undefined || p.labelled === false) {
@@ -616,7 +616,7 @@ export function Checkbox(p: {
   return (
     <Pressable style={withStyle([s.field, s.fieldPress], p.style)} focusRow selected={p.value} disabled={p.disabled} label={p.label}
       help={p.help} focusKey={p.focusKey} autoFocus={p.autoFocus} onReset={p.onReset} onPress={press}>
-      <Text style={s.fieldLabel} maxLines={1}>{p.label}</Text>
+      <Text style={withStyle(s.fieldLabel, p.labelStyle)} maxLines={1}>{p.label}</Text>
       <Box style={s.fieldCompact}><Box style={s.check}><Icon name="check" style={s.checkMark} /></Box></Box>
     </Pressable>
   );

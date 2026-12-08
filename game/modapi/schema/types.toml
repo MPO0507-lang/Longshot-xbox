@@ -2735,3 +2735,63 @@ phase = "acquire"
 order = 31
 payload = "PauseMenuPress"
 doc = "The player chose the button (A, or a click)."
+
+[[record]]
+name = "AchievementTabOptions"
+since = "0.1"
+options = true
+doc = "An action for the local Achievements pause tab prototype."
+fields = [
+  { name = "select", type = "int", doc = "The tab to select, -2 to close the pause menu from Achievements or -1 to unregister the tab." },
+  { name = "buttonFocus", type = "int", doc = "The focused Achievements sidebar button, from All (0) to Toast Settings (3), or -1 for none." },
+  { name = "allLabel", type = "string", doc = "The native All button's localized label." },
+  { name = "unlockedLabel", type = "string", doc = "The native Unlocked button's localized label." },
+  { name = "lockedLabel", type = "string", doc = "The native Locked button's localized label." },
+  { name = "toastLabel", type = "string", doc = "The native Toast Settings button's localized label." },
+]
+
+[[record]]
+name = "AchievementPaneRect"
+since = "0.1"
+doc = "A native Achievements pane's rendered bounds in virtual window pixels."
+fields = [
+  { name = "left", type = "number", doc = "The left edge." },
+  { name = "top", type = "number", doc = "The top edge." },
+  { name = "width", type = "number", doc = "The rendered width." },
+  { name = "height", type = "number", doc = "The rendered height." },
+]
+
+[[record]]
+name = "AchievementSidebarRects"
+since = "0.1"
+doc = "The rendered bounds of the four native Achievements sidebar buttons."
+fields = [
+  { name = "all", type = "AchievementPaneRect", doc = "The All button." },
+  { name = "unlocked", type = "AchievementPaneRect", doc = "The Unlocked button." },
+  { name = "locked", type = "AchievementPaneRect", doc = "The Locked button." },
+  { name = "toastSettings", type = "AchievementPaneRect", doc = "The Toast Settings button." },
+]
+
+[[record]]
+name = "AchievementTabState"
+since = "0.1"
+doc = "The active pause tab and the position of the Achievements page in virtual UI pixels."
+fields = [
+  { name = "index", type = "int", doc = "The active tab index, or -1 outside the pause menu." },
+  { name = "top", type = "number", doc = "The tab strip's top." },
+  { name = "width", type = "number", doc = "The width of the centered tab strip." },
+  { name = "pageWidth", type = "number", doc = "The width of the visible pause canvas." },
+  { name = "pageOffset", type = "number", doc = "The Achievements page's horizontal offset from the pause canvas center." },
+  { name = "headerOpacity", type = "number", doc = "The native tab header's inherited opacity, or zero when hidden." },
+  { name = "headerOffset", type = "number", doc = "The animated vertical offset of the native tab header in virtual UI pixels." },
+  { name = "bodyOpacity", type = "number", doc = "The native pause page's inherited opacity, or zero when hidden." },
+  { name = "bodyOffset", type = "number", doc = "The animated vertical offset of the native pause page in virtual UI pixels." },
+  { name = "parchmentVisible", type = "bool", doc = "The Achievements parchment is travelling through the displayed pause page." },
+  { name = "contentOpacity", type = "number", doc = "The fade of the Achievements buttons and lists, separately from their parchment." },
+  { name = "nativePaper", type = "bool", doc = "The game is supplying the moving sidebar parchment." },
+  { name = "nativeButtons", type = "bool", doc = "The game is drawing the native thin-button components." },
+  { name = "sidebarRects", type = "AchievementSidebarRects?", doc = "The four native button bounds, or null until visible." },
+  { name = "boardRect", type = "AchievementPaneRect?", doc = "The native parchment's bounds, or null until visible." },
+  { name = "nativeButtonFocus", type = "bool", doc = "The Achievements page has its own native button focus animations." },
+  { name = "nativeBoard", type = "bool", doc = "The game is drawing the System parchment board behind the catalog." },
+]

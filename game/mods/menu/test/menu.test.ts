@@ -423,7 +423,7 @@ const PLACED: Record<string, readonly string[]> = {
     "microphone_gain", "test_microphone", "= microphone_level",
   ],
   gameplay: [
-    "game_speed", "fast_forward_trigger", "fast_forward_speed",
+    "achievements_enabled", "game_speed", "fast_forward_trigger", "fast_forward_speed",
     "pause_in_background", "field_of_view", "text_speed", "text_size", "skip_title_screen", "save_autosaves",
     "area_name_banner", "skip_opening", "> discord_settings", "bug_report", "save", "restart", "quit", "# interface",
     "menu_size", "compact_menu", "menu_theme", "game_language", "menu_language",
@@ -564,9 +564,10 @@ const FOUND = {
   hud: [{ modId: "local/plain-test", key: "meter", label: "Meter" }],
 };
 
-/** The system mods' settings that are no row of the menu, and why: each looked at when it is added. (A hidden setting,
- *  `hidden = true`, is none: the menu is never handed it, and its manifest refuses it a place.) */
-const NOT_ROWS: Record<string, string> = {};
+/** Achievements renders these settings in its own pause page. They have no row in the Insert menu. */
+const NOT_ROWS = new Set([
+  "notifications", "toast_corner", "toast_size", "toast_duration", "toast_animation", "toast_details",
+].map((key) => "system/achievements:" + key));
 /** The kinds the menu has no input for when they have no place: a mod's keybind is rebound on the Mods tab's Keybinds
  *  page, every mod's together (a placed one, the Compact menu key, is a row of its own). */
 const NOT_ROW_KINDS = new Set(["keybind"]);
@@ -623,8 +624,6 @@ export default {
     const on = new Map(PANELS.map((p) => [p.key, new Set(panelOf(p.key).entries.flatMap((e) =>
       typeof e === "string" ? [e] : "link" in e ? [e.link] : "own" in e ? [e.own] : []))]));
     for (const d of decls) {
-      if (d.key in NOT_ROWS)
-        continue;
       // (a row of a section a page holds (`from`), or placed by one there, is laid out on that page)
       const holder = PANELS.find((p) => p.from && p.from.tab === d.page && panelOf(p.key).entries.includes(d.key));
       const panel = holder ?? PANELS.find((p) => p.key === d.page);
@@ -641,11 +640,11 @@ export default {
             `${d.mod}: ${d.key}'s anchor ${JSON.stringify(anchor)} is no row of ${panel.key}`);
       assert.ok(on.get(panel.key)?.has(d.key), `${d.mod}: ${d.key}: laid out on ${panel.key}`);
     }
-    for (const u of game.menu.unplacedSettings() as { mod: string; key: string; kind: string }[])
-      assert.ok(u.key in NOT_ROWS || NOT_ROW_KINDS.has(u.kind), `${u.mod}: ${u.key} has no place: no tab shows it`);
-    for (const k of Object.keys(NOT_ROWS))
-      assert.ok([...decls, ...game.menu.unplacedSettings()].some((d: { key: string }) => d.key === k),
-        `NOT_ROWS: ${k} is no system mod's setting any more: take it off`);
+    const unplaced = game.menu.unplacedSettings() as { mod: string; key: string; kind: string }[];
+    for (const u of unplaced)
+      assert.ok(NOT_ROWS.has(u.mod + ":" + u.key) || NOT_ROW_KINDS.has(u.kind), `${u.mod}: ${u.key} has no place: no tab shows it`);
+    for (const key of NOT_ROWS)
+      assert.ok(unplaced.some((u) => u.mod + ":" + u.key === key), `NOT_ROWS: ${key} is no longer an unplaced setting`);
     assert.ok(links().some((l) => l.link === "controls_page"), "the Controls page's link is controls_page");
   },
 

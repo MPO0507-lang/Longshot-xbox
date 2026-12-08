@@ -788,9 +788,10 @@ fn property(k: &str, v: &Value) -> R<Prop> {
         "wordSpacing" => Prop::WordSpacing(num(v, k, -64.0, 64.0)?),
         // (the digits all one width: the font's tabular figures, OpenType tnum)
         "fontVariantNumeric" => Prop::Tabular(word(v, k, &["normal", "tabular"])? == "tabular"),
-        // (the fonts tried first: the UI's, the game's, or the engine's display face)
-        "font" => Prop::Font(match word(v, k, &["ui", "game", "display"])? {
+        // (the UI face, the game's menu faces or Cetra display, or the Longshot wordmark)
+        "font" => Prop::Font(match word(v, k, &["ui", "game", "gameDisplay", "display"])? {
             "game" => crate::text::TextFont::Game,
+            "gameDisplay" => crate::text::TextFont::GameDisplay,
             "display" => crate::text::TextFont::Display,
             _ => crate::text::TextFont::Ui,
         }),

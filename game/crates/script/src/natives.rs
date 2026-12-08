@@ -106,6 +106,7 @@ const fn ui(group: NativeGroup, name: &'static str, length: i32, call: NativeFn)
 /// The game's native members: the ones whose service side the API has (the module's documentation lists the rest).
 pub static NATIVES: &[NativeSpec] = &[
     tg("running", 1, false, running),
+    tg("instance", 1, false, instance),
     tg("claimant", 1, false, claimant),
     tg("claims", 0, false, claims),
     tg("load", 1, true, together::load),
@@ -321,6 +322,12 @@ fn require(s: &Services, cx: &CallCx<'_>, permission: &str) -> ApiResult<()> {
 fn running(s: &Services, _cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {
     let id = text_arg(args, 0, "the mod's id")?;
     Ok(Value::Bool(s.runs(&ModId::new(id))))
+}
+
+/// `instance(id)`: the current activation, or null when stopped.
+fn instance(s: &Services, _cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {
+    let id = text_arg(args, 0, "the mod's id")?;
+    Ok(s.mod_instance(id).map_or(Value::Null, |instance| Value::Int(i64::from(instance))))
 }
 
 /// `claimant(claim)`: the mod that holds it, else one that declares it, else null.
@@ -927,6 +934,41 @@ mod tests {
         let id = [Value::String("me/b".into())];
         assert_eq!(restart(&s, &mut cx, &id).map_err(|e| e.class), Err(ErrorClass::Permission));
         assert_eq!(reload(&s, &mut cx, &id).map_err(|e| e.class), Err(ErrorClass::Permission));
+    }
+
+    #[test]
+    fn each_start_gets_a_new_mod_instance() {
+        use api::manifest::{Reader, parse};
+        use api::perms::Grants;
+        use std::sync::Arc;
+
+        host_sys::fake::reset();
+        let main = game_sites::MainThread::for_tests();
+        let mut s = Services::for_tests(Arc::new(api::disk::MemDisk::new()));
+        let mod_id = ModId::new("me/a");
+        let manifest = Arc::new(
+            parse(
+                br#"{"id":"me/a","name":"Fixture","version":"1.0.0","api":"0.1","runtime":"js","entry":"src/main.ts"}"#,
+                Reader::Player,
+            )
+            .unwrap(),
+        );
+        let grants = Grants::from_names([]);
+        let settlements = std::sync::Arc::new(api::call::Settlements::default());
+        let mut host = TestHost { settlements: &settlements };
+        let mut cx = CallCx::on_main(&main, &mod_id, &mut host);
+        let id = [Value::String("me/a".into())];
+
+        assert_eq!(instance(&s, &mut cx, &id), Ok(Value::Null));
+        s.mod_starting(&main, &mod_id, &manifest, &grants, false);
+        let first = instance(&s, &mut cx, &id).unwrap();
+        assert!(matches!(first, Value::Int(_)));
+        s.mod_stopped(&main, &mod_id);
+        assert_eq!(instance(&s, &mut cx, &id), Ok(Value::Null));
+        s.mod_starting(&main, &mod_id, &manifest, &grants, false);
+        let second = instance(&s, &mut cx, &id).unwrap();
+        assert!(matches!(second, Value::Int(_)));
+        assert_ne!(first, second);
     }
 
     #[test]

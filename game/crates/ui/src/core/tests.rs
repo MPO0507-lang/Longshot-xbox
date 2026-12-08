@@ -28,6 +28,32 @@ impl Ui {
 }
 
 #[test]
+fn game_hud_bounds_move_corner_roots_without_resizing_the_window() {
+    let mut u = Ui::new();
+    u.commit(json!([
+        ["style", 1, {"size": {"width": 400, "height": 80}, "background": "$surface"}],
+        ["create", 1, "Box", {"style": 1}],
+        ["mount", 1, "hud", {"region": "top-right", "margin": 24, "gameBounds": true}],
+        ["create", 2, "Box", {"style": 1}],
+        ["mount", 2, "hud", {"region": "bottom-left", "margin": 24, "gameBounds": true}],
+        ["create", 3, "Box", {"style": 1}],
+        ["mount", 3, "hud", {"region": "top-left", "margin": 24}]
+    ]));
+
+    let letterboxed = Input { game_hud_bounds: Some([160.0, 90.0, 1600.0, 900.0]), ..Input::default() };
+    u.tick(&letterboxed).expect("the letterboxed layout");
+    assert_eq!(u.core.layout_of(1, 1), Some([1336.0, 114.0, 400.0, 80.0]));
+    assert_eq!(u.core.layout_of(1, 2), Some([184.0, 886.0, 400.0, 80.0]));
+    assert_eq!(u.core.layout_of(1, 3), Some([24.0, 24.0, 400.0, 80.0]));
+    assert!(u.tick(&letterboxed).is_none());
+
+    let extended = Input { game_hud_bounds: Some([0.0, 90.0, 1920.0, 900.0]), ..Input::default() };
+    u.tick(&extended).expect("the bounds moved within the same window");
+    assert_eq!(u.core.layout_of(1, 1), Some([1496.0, 114.0, 400.0, 80.0]));
+    assert_eq!(u.core.layout_of(1, 2), Some([24.0, 886.0, 400.0, 80.0]));
+}
+
+#[test]
 fn an_idle_tree_makes_no_frame_and_paints_nothing() {
     let mut u = Ui::new();
     u.commit(json!([["style", 1, {"padding": 8, "background": "$surface", "borderRadius": 6}],
@@ -107,6 +133,31 @@ fn window(u: &mut Ui) {
 }
 
 #[test]
+fn up_and_down_stay_in_the_focus_group_but_left_and_right_cross_it() {
+    let mut u = Ui::new();
+    u.commit(json!([
+        ["style", 1, {"flexDirection": "row", "gap": 60}],
+        ["style", 2, {"size": {"width": 100, "height": 42}}],
+        ["style", 3, {"flexDirection": "column", "padding": {"top": 96}}],
+        ["style", 4, {"flexDirection": "column"}],
+        ["create", 1, "Window", {"style": 1}],
+        ["create", 2, "Box", {"style": 4, "verticalFocusGroup": "filters"}],
+        ["create", 3, "Pressable", {"style": 2, "onPress": true, "label": "All", "autoFocus": true}],
+        ["create", 4, "Pressable", {"style": 2, "onPress": true, "label": "Locked"}],
+        ["create", 5, "Box", {"style": 3, "verticalFocusGroup": "catalog"}],
+        ["create", 6, "Pressable", {"style": 2, "onPress": true, "label": "Entry"}],
+        ["insert", 2, 3, 0], ["insert", 2, 4, 0], ["insert", 5, 6, 0],
+        ["insert", 1, 2, 0], ["insert", 1, 5, 0], ["mount", 1, "window", {"focus": true}]
+    ]));
+    u.tick(&Input::default());
+    assert_eq!(u.core.focused().1, Some((1, 3)));
+    for (nav, expected) in [(navb::DOWN, 4), (navb::DOWN, 4), (navb::RIGHT, 6), (navb::UP, 6), (navb::LEFT, 4)] {
+        u.tick(&Input { nav, ..Input::default() });
+        assert_eq!(u.core.focused().1, Some((1, expected)), "direction {nav}");
+    }
+}
+
+#[test]
 fn a_window_mounted_with_the_focus_walks_by_the_controller() {
     let mut u = Ui::new();
     window(&mut u);
@@ -169,6 +220,53 @@ fn a_lists_row_clicked_is_selected_and_pressed() {
     let e = u.core.take_events();
     assert!(e.iter().any(|e| e.node == 2 && e.kind == Ev::Change && e.payload == Payload::Number(1.0)), "{e:?}");
     assert!(e.iter().any(|e| e.node == 2 && e.kind == Ev::Press && e.payload == Payload::Number(1.0)), "{e:?}");
+}
+
+#[test]
+fn moving_between_lists_clears_the_old_selection_and_aligns_a_row_without_scrolling() {
+    let mut u = Ui::new();
+    u.commit(json!([
+        ["style", 1, {"flexDirection": "row", "gap": 60}],
+        ["style", 2, {"size": {"width": 120, "height": 160}}],
+        ["style", 3, {"size": {"width": 120, "height": 80}}],
+        ["create", 1, "Window", {"style": 1}],
+        ["create", 2, "List", {"style": 2, "count": 20, "itemSize": 40, "alignSelectionOnFocus": true,
+            "autoFocus": true, "onBlur": true, "onChange": true}],
+        ["create", 3, "List", {"style": 2, "count": 20, "itemSize": 40, "alignSelectionOnFocus": true,
+            "onBlur": true, "onChange": true}],
+        ["create", 4, "List", {"style": 3, "count": 2, "itemSize": 40, "alignSelectionOnFocus": true,
+            "onChange": true}],
+        ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["insert", 1, 4, 0], ["mount", 1, "window", {"focus": true}]
+    ]));
+    u.tick(&Input::default());
+    let left = (1, 2);
+    let middle = (1, 3);
+    let right = (1, 4);
+    assert_eq!(u.core.focused().1, Some(left));
+    u.core.widgets.scroll.insert(left, [0.0, 400.0]);
+    u.core.widgets.scroll.insert(middle, [0.0, 160.0]);
+    u.core.widgets.list.insert(left, (12, None));
+    u.core.take_events();
+    u.tick(&Input { nav: navb::RIGHT, ..Input::default() });
+    assert_eq!(u.core.focused().1, Some(middle));
+    assert!(!u.core.widgets.list.contains_key(&left));
+    assert_eq!(u.core.widgets.list.get(&middle), Some(&(6, None)));
+    let events = u.core.take_events();
+    assert!(events.iter().any(|e| e.node == 2 && e.kind == Ev::Blur));
+    assert!(events.iter().any(|e| e.node == 3 && e.kind == Ev::Change && e.payload == Payload::Number(6.0)));
+
+    u.tick(&Input { nav: navb::LEFT, ..Input::default() });
+    assert_eq!(u.core.focused().1, Some(left));
+    assert_eq!(u.core.widgets.list.get(&left), Some(&(12, None)));
+    assert_eq!(u.core.scroll_now(left), 400.0);
+    assert_eq!(u.core.scroll_now(middle), 160.0);
+    assert!(!u.core.widgets.list.contains_key(&middle));
+
+    u.tick(&Input { nav: navb::RIGHT, ..Input::default() });
+    u.tick(&Input { nav: navb::RIGHT, ..Input::default() });
+    assert_eq!(u.core.focused().1, Some(right));
+    assert_eq!(u.core.widgets.list.get(&right), Some(&(1, None)), "the opposite height is below the short list");
+    assert_eq!(u.core.scroll_now(right), 0.0);
 }
 
 #[test]
@@ -2050,6 +2148,25 @@ fn the_list_of_a_fillers_choice_low_in_its_scroll_turns_up_inside_it() {
 }
 
 #[test]
+fn external_tab_hit_targets_follow_the_supplied_widths() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "Pause"}],
+        ["create", 2, "Tabs", {
+            "titles": ["Collection", "Equipment", "Items", "Achievements", "System"],
+            "externalTitles": [20, 20, 19, 22, 19],
+            "onChange": true
+        }],
+        ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    u.tick(&Input::default());
+    let hit = u.core.hit((1, 2)).unwrap().clone();
+    let [l, t, r, _] = hit.rect;
+    for (fraction, expected) in [(0.58, 2), (0.595, 3), (0.805, 3), (0.82, 4)] {
+        assert_eq!(u.core.tab_at(&hit, [l + (r - l) * fraction, t + 2.0]), Some(expected));
+    }
+}
+
+#[test]
 fn tab_titles_take_their_texts_width_and_scroll_to_the_selected_one_when_they_pass_the_strip() {
     let mut f = crate::text::Fonts::new();
     let titles: Vec<Arc<str>> = ["NFC", "A much longer title", "Mods"].into_iter().map(Arc::from).collect();
@@ -3835,8 +3952,8 @@ fn a_box_that_asks_hears_the_help_of_the_control_the_player_is_at_in_its_root() 
     let mut u = Ui::new();
     u.commit(json!([["style", 1, {"size": {"width": 300, "height": 60}}],
         ["create", 1, "Window", {"title": "W"}],
-        ["create", 2, "Pressable", {"style": 1, "label": "First", "help": "Does one thing.", "onPress": true}],
-        ["create", 3, "Pressable", {"style": 1, "label": "Second", "onPress": true}],
+        ["create", 2, "Pressable", {"style": 1, "label": "First", "help": "Does one thing.", "focusKey": "first", "onPress": true}],
+        ["create", 3, "Pressable", {"style": 1, "label": "Second", "focusKey": "second", "onPress": true}],
         ["create", 4, "Box", {"onHelp": true}],
         ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["insert", 1, 4, 0], ["mount", 1, "window", {"focus": true}]]));
     u.tick(&Input::default());
@@ -3848,9 +3965,9 @@ fn a_box_that_asks_hears_the_help_of_the_control_the_player_is_at_in_its_root() 
             .map(|e| e.payload)
             .collect::<Vec<_>>()
     };
-    assert_eq!(helps(&mut u), vec![Payload::Help("First".into(), "Does one thing.".into())], "the first control's");
+    assert_eq!(helps(&mut u), vec![Payload::Help("First".into(), "Does one thing.".into(), "first".into())]);
     u.tick(&Input { nav: navb::DOWN, ..Input::default() });
-    assert_eq!(helps(&mut u), vec![Payload::Help("Second".into(), String::new())], "the next's, with no help");
+    assert_eq!(helps(&mut u), vec![Payload::Help("Second".into(), String::new(), "second".into())]);
     u.tick(&Input { nav: navb::DOWN, ..Input::default() });
     assert!(helps(&mut u).is_empty(), "no change, nothing told");
     // (with the pointer: the control under it, the focus left where it was)
@@ -3858,7 +3975,11 @@ fn a_box_that_asks_hears_the_help_of_the_control_the_player_is_at_in_its_root() 
     let over = Input { pointer: first, flags: flag::POINTER_IN, ..Input::default() };
     u.tick(&Input { pointer: [first[0] + 40.0, first[1]], flags: flag::POINTER_IN, ..Input::default() });
     u.tick(&over);
-    assert_eq!(helps(&mut u).last(), Some(&Payload::Help("First".into(), "Does one thing.".into())), "the pointer's");
+    assert_eq!(helps(&mut u).last(), Some(&Payload::Help("First".into(), "Does one thing.".into(), "first".into())));
+    u.tick(&Input { pointer: [0.0, 0.0], flags: flag::POINTER_IN, ..Input::default() });
+    assert_eq!(helps(&mut u).last(), Some(&Payload::Help("Second".into(), String::new(), String::new())));
+    u.tick(&Input { nav: navb::DOWN, ..Input::default() });
+    assert_eq!(helps(&mut u).last(), Some(&Payload::Help("Second".into(), String::new(), "second".into())));
 }
 
 #[test]

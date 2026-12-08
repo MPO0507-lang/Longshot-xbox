@@ -668,11 +668,22 @@ impl Services {
 
     /// A mod's folder, its files read from it (the loader sets it as the mod starts).
     pub fn set_mod_root(&self, id: &ModId, root: Option<std::path::PathBuf>) {
-        let mut g = self.gfx.borrow_mut();
-        match root {
-            Some(r) => g.roots.insert(id.clone(), r),
-            None => g.roots.remove(id),
+        let changed = {
+            let mut gfx = self.gfx.borrow_mut();
+            if gfx.roots.get(id) == root.as_ref() {
+                false
+            } else {
+                match root {
+                    Some(root) => gfx.roots.insert(id.clone(), root),
+                    None => gfx.roots.remove(id),
+                };
+                true
+            }
         };
+        if changed {
+            // Settings can look up a mod's labels before its script starts and has a folder.
+            self.i18n.borrow_mut().gone(id);
+        }
     }
 
     /// A mod's folder.

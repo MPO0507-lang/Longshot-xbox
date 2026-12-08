@@ -21,3 +21,12 @@ open."""
 params = [{ name = "options", type = "PauseMenuButtonOptions", doc = "The button's text." }]
 returns = { type = "PauseMenuButton", doc = "The button, live until it is released or the mod stops." }
 throws = ["LimitError"]
+
+[[function]]
+name = "achievementTab"
+since = "0.1"
+permission = "ui.pausemenu"
+contexts = ["mod"]
+doc = """Internal to the Achievements pause tab prototype. Polls the active tab or selects one. The returned index is -1 outside the primary pause menu, or 0 Collection, 1 Equipment, 2 Items, 3 Achievements or 4 System."""
+params = [{ name = "options", type = "AchievementTabOptions", optional = true, doc = "The action, if taking one." }]
+returns = { type = "AchievementTabState", doc = "The active tab and the strip's placement in the window." }

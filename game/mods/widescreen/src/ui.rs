@@ -531,6 +531,14 @@ impl Ui {
         game_core::menus::set_system_overlay_units(overlay_units);
         // (... and the tabs' clicks: the tab bars spread as the plan spreads them, Extended)
         game_core::menus::set_tab_spread(if ui.menus { ui.mwx() } else { 1.0 });
+        // The pause panes use the HUD projection in Full width too. KEEP_COMMON controls a separate screen.
+        let pause_scale = |q: f32| if q > 0.0 { q } else { 1.0 };
+        let right_extension = if keep_mask & KEEP_COMMON != 0 && ui.qx > 0.0 && ui.qx < 1.0 {
+            CANVAS_HALF * (1.0 / ui.qx - 1.0)
+        } else {
+            ui.mex
+        };
+        game_core::menus::set_pause_projection(pause_scale(ui.qx), pause_scale(ui.qy), ui.mex, right_extension, ui.fit);
         let mut line = None;
         let changed = self.last != Some(now);
         if changed {

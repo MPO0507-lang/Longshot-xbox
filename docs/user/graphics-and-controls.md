@@ -148,7 +148,8 @@ preset.
 | | Microphone gain | 0% to 400%, in steps of 10: the game's own input level, without changing the system's volume | 100% |
 | | Test microphone | Start/stop capture; the Microphone level line under it shows the level while it runs | Stopped |
 | | Microphone level | A live bar, shown while Test microphone runs: the level after the gain | |
-| Gameplay | Game speed | Per frame, Real time | Real time |
+| Gameplay | Enable achievements | Off, On. Tracks achievements and adds a pause-menu tab on supported Windows builds. The catalog is available under Insert → Mods → Built in → Achievements. Turning it off keeps earned achievements. | Off |
+| | Game speed | Per frame, Real time | Real time |
 | | Fast-forward trigger | Off, ZL, ZR, ZL + ZR, F2 | Off |
 | | Fast-forward speed | 150% to 400%, in steps of 50% | 200% |
 | | Pause in background | Off, On: the game stops while another window has the focus or its window is minimised (no picture, no sound, the processor and graphics card nearly idle) and goes on where it was when you come back. Turns Mute in background on and Controller in background off, and keeps them so while on | Off |

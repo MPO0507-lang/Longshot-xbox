@@ -1,0 +1,510 @@
+{
+  "progress": "{unlocked} of {total} regular achievements unlocked",
+  "all": "All",
+  "locked": "Locked",
+  "unlocked": "Unlocked",
+  "{name} (Mod Achievement)": "{name} (Mod Achievement)",
+  "pause": {
+    "collection": "Collection",
+    "equipment": "Equipment",
+    "items": "Items",
+    "achievements": "Achievements",
+    "system": "System",
+    "toastSettings": "Toast Settings",
+    "allProgress": "{name} ({unlocked}/{total})",
+    "toast": {
+      "notifications": "Show unlock toasts",
+      "toast_corner": "Corner",
+      "toast_size": "Size",
+      "toast_duration": "Duration",
+      "toast_animation": "Animate toasts",
+      "toast_details": "Show description"
+    }
+  },
+  "browser": {
+    "title": "Achievements",
+    "tab": "{name} ({count})",
+    "tier": {
+      "green": "◆ Green",
+      "blue": "◆ Blue",
+      "red": "◆ Red",
+      "gold": "◆ Gold"
+    },
+    "noneUnlocked": "No achievements unlocked yet.",
+    "noneLocked": "All achievements unlocked."
+  },
+  "awards": "{count} achievements unlocked",
+  "toast": {
+    "hudTitle": "Achievement toasts",
+    "previewTitle": "Preview Toast",
+    "batch": "Open Achievements to see what you unlocked."
+  },
+  "tier": {
+    "green": "◆ Green Rupee",
+    "blue": "◆ Blue Rupee",
+    "red": "◆ Red Rupee",
+    "gold": "◆ Gold Rupee"
+  },
+  "achievement": {
+    "forest-beans": {
+      "title": "Roots in the Forest",
+      "description": "Plant one bean in Kokiri Forest and one in each of the two Lost Woods plots.",
+      "hint": "Look for soft soil both near home and along the branching paths in the woods."
+    },
+    "megaton-hammer": {
+      "title": "Acquire the Hammer",
+      "description": "Obtain the Megaton Hammer.",
+      "hint": "Look for a timed challenge high inside a volcanic temple."
+    },
+    "zeldas-lullaby": {
+      "title": "The Royal Melody",
+      "description": "Learn Zelda's Lullaby.",
+      "hint": "Follow your first audience with royalty all the way through."
+    },
+    "fairy-death-mountain": {
+      "title": "Found the Great Fairy of Death Mountain",
+      "description": "Receive Din’s Fire at the summit of Death Mountain.",
+      "hint": "Search for a hidden opening when you reach the summit of the mountain trail."
+    },
+    "fairy-zoras-fountain": {
+      "title": "Found the Great Fairy of Zora’s Fountain",
+      "description": "Receive Farore’s Wind at Zora’s Fountain.",
+      "hint": "Follow the shore beyond the water kingdom and inspect its far corners."
+    },
+    "fairy-desert-colossus": {
+      "title": "Found the Great Fairy of the Desert Colossus",
+      "description": "Receive Nayru’s Love at the Desert Colossus.",
+      "hint": "On the far side of the desert, inspect the walls near the palms."
+    },
+    "fairy-death-mountain-crater": {
+      "title": "Found the Great Fairy of Death Mountain Crater",
+      "description": "Receive double magic in Death Mountain Crater.",
+      "hint": "Look for blocked side passages in the crater once you can stand the heat."
+    },
+    "fairy-ganons-castle": {
+      "title": "Found the Great Fairy of Ganon’s Castle",
+      "description": "Receive double defense outside Ganon’s Castle.",
+      "hint": "Before the final fight, revisit the blocked passages outside the stronghold."
+    },
+    "all-great-fairies": {
+      "title": "Find All the Great Fairies",
+      "description": "Receive a blessing from each of the {target} Great Fairies in one save."
+    },
+    "skulltulas-100": {
+      "title": "All Gold Skulltula Tokens",
+      "description": "Collect all {target} Gold Skulltula Tokens in one save."
+    },
+    "get-every-achievement": {
+      "title": "Earn all base achievements",
+      "description": "Earn all Green, Blue and Red Rupee achievements in the base catalog."
+    },
+    "slingshot": {
+      "title": "Acquire “Fairy Slingshot”",
+      "description": "Obtain the Fairy Slingshot.",
+      "hint": "Search your first dungeon for help with targets beyond arm’s reach."
+    },
+    "bomb-bag": {
+      "title": "Acquire the Bomb Bag",
+      "description": "Obtain a Bomb Bag.",
+      "hint": "Explore the mountain’s first dungeon during childhood."
+    },
+    "boomerang": {
+      "title": "Acquire the Boomerang",
+      "description": "Obtain the Boomerang.",
+      "hint": "Search the side passages in the last dungeon of the childhood journey."
+    },
+    "bow": {
+      "title": "Acquire “Fairy Bow”",
+      "description": "Obtain the Fairy Bow.",
+      "hint": "When you return to familiar woods, explore the temple deep inside."
+    },
+    "hookshot": {
+      "title": "Acquire the Hookshot",
+      "description": "Obtain the Hookshot.",
+      "hint": "After growing up, look for the graveyard caretaker’s trail."
+    },
+    "longshot": {
+      "title": "Acquire the Longshot",
+      "description": "Upgrade from “Hookshot” to “Longshot”.",
+      "hint": "Look for an upgrade in a flooded temple where the water level changes."
+    },
+    "lens-of-truth": {
+      "title": "Acquire “Lenses of Truth”",
+      "description": "Obtain “Lenses of Truth”.",
+      "hint": "Revisit a familiar village as a child and look beneath its streets."
+    },
+    "fairy-ocarina": {
+      "title": "Acquire the Fairy Ocarina",
+      "description": "Obtain the Fairy Ocarina.",
+      "hint": "Before leaving home, make time for the friend who waits at the crossing."
+    },
+    "ocarina-of-time": {
+      "title": "Acquire the Ocarina of Time",
+      "description": "Obtain the Ocarina of Time.",
+      "hint": "Once the three sacred treasures are together, return toward the castle crossing."
+    },
+    "fire-arrows": {
+      "title": "Acquire Fire Arrows",
+      "description": "Obtain Fire Arrows.",
+      "hint": "After a lake is restored, read the words carved near its shore."
+    },
+    "ice-arrows": {
+      "title": "Acquire Ice Arrows",
+      "description": "Obtain Ice Arrows.",
+      "hint": "Once the desert guards trust you, seek out their optional test of skill."
+    },
+    "light-arrows": {
+      "title": "Acquire Light Arrows",
+      "description": "Obtain Light Arrows.",
+      "hint": "When the temple quests are done, heed the call to return to a familiar sanctuary."
+    },
+    "kokiri-sword": {
+      "title": "Acquire the Kokiri Sword",
+      "description": "Obtain the Kokiri Sword.",
+      "hint": "Look beyond the practice area in your starting village for a small passage."
+    },
+    "master-sword": {
+      "title": "Acquire the Master Sword",
+      "description": "Obtain the Master Sword.",
+      "hint": "The old sanctuary near the capital holds more than its entrance suggests."
+    },
+    "giants-knife": {
+      "title": "Giant's Knife",
+      "description": "Buy the breakable blade or complete the Biggoron Sword trading quest.",
+      "hint": "A swordsmith may have something for you once you’re older."
+    },
+    "biggoron-sword": {
+      "title": "Acquire “Biggoron Sword”",
+      "description": "Obtain “Biggoron Sword”.",
+      "hint": "Follow the adult trading chain beyond its first few exchanges."
+    },
+    "deku-shield": {
+      "title": "Acquire a Deku Shield",
+      "description": "Obtain the Deku Shield.",
+      "hint": "Before taking on the first dungeon, check what the village shop is selling."
+    },
+    "hylian-shield": {
+      "title": "Acquire a Hylian Shield",
+      "description": "Obtain a Hylian Shield.",
+      "hint": "Look for sturdier supplies in town before taking the mountain road."
+    },
+    "mirror-shield": {
+      "title": "Acquire the Mirror Shield",
+      "description": "Obtain the Mirror Shield.",
+      "hint": "Return to the desert temple as an adult and explore its other side."
+    },
+    "goron-tunic": {
+      "title": "Acquire the Goron Tunic",
+      "description": "Obtain the Goron Tunic.",
+      "hint": "When you’re older, look for a fast-moving resident of the mountain settlement."
+    },
+    "zora-tunic": {
+      "title": "Acquire the Zora Tunic",
+      "description": "Obtain the Zora Tunic.",
+      "hint": "On an adult visit to the frozen domain, see who still needs your help."
+    },
+    "iron-boots": {
+      "title": "Acquire the Iron Boots",
+      "description": "Obtain the Iron Boots.",
+      "hint": "Explore the icy cavern near the frozen waterways."
+    },
+    "hover-boots": {
+      "title": "Acquire the Hover Boots",
+      "description": "Obtain the Hover Boots.",
+      "hint": "Look for treasure early in the temple where the walls can fool you."
+    },
+    "goron-bracelet": {
+      "title": "Acquire the Goron Bracelet",
+      "description": "Obtain the Goron Bracelet.",
+      "hint": "Win over the mountain settlement’s leader with what you’ve learned on your travels."
+    },
+    "silver-gauntlets": {
+      "title": "Acquire the Silver Gauntlets",
+      "description": "Obtain the Silver Gauntlets.",
+      "hint": "Explore the desert ruins as a child, even if some passages are still out of reach."
+    },
+    "golden-gauntlets": {
+      "title": "Acquire the Golden Gauntlets",
+      "description": "Obtain the Golden Gauntlets.",
+      "hint": "Investigate the last stronghold’s darkest trial when preparing for the end."
+    },
+    "silver-scale": {
+      "title": "Acquire the Silver Scale",
+      "description": "Obtain the Silver Scale.",
+      "hint": "Try the diving challenge on a childhood visit to the water kingdom."
+    },
+    "golden-scale": {
+      "title": "Acquire the Golden Scale",
+      "description": "Obtain the Golden Scale.",
+      "hint": "Bring an exceptional catch to the angler once you’re older."
+    },
+    "gerudo-token": {
+      "title": "Acquire “Gerudo Pass”",
+      "description": "Obtain “Gerudo Pass”.",
+      "hint": "Make time to help the people held by the fortress guards."
+    },
+    "fairy-hyrule-castle": {
+      "title": "Found the Great Fairy of Hyrule Castle",
+      "description": "Receive the Spin Attack upgrade.",
+      "hint": "Check suspicious stonework along the edge of the castle grounds during childhood."
+    },
+    "bottle-cuccos": {
+      "title": "The Lost Cuccos",
+      "description": "Earn the Kakariko bottle reward.",
+      "hint": "Help a village resident round up what wandered off."
+    },
+    "bottle-talon": {
+      "title": "A Ranch Reward",
+      "description": "Earn the bottle reward at Lon Lon Ranch.",
+      "hint": "Try the rancher’s indoor game when you visit as a child."
+    },
+    "bottle-ruto": {
+      "title": "Ruto’s Letter",
+      "description": "Find Ruto’s Letter to obtain a bottle.",
+      "hint": "Look below the lake’s surface during childhood, where the waterways meet."
+    },
+    "bottle-potion-shop": {
+      "title": "A Shopkeeper’s Reward",
+      "description": "Earn the bottle reward from the potion shopkeeper.",
+      "hint": "Visit a shopkeeper who makes remedies and see what they need."
+    },
+    "bottle-poe-collector": {
+      "title": "The Poe Collector",
+      "description": "Earn the bottle reward from the Poe Collector.",
+      "hint": "After coming of age, see what the collector near the town gates will accept."
+    },
+    "first-boss-container": {
+      "title": "First Boss Heart Container",
+      "description": "Obtain your first full Heart Container from a defeated boss."
+    },
+    "first-heart-piece": {
+      "title": "First Piece of Heart",
+      "description": "Find your first Piece of Heart."
+    },
+    "first-container-from-pieces": {
+      "title": "A Heart in Four Pieces",
+      "description": "Complete your first Heart Container using Pieces of Heart."
+    },
+    "ten-hearts": {
+      "title": "Ten Hearts",
+      "description": "Raise your maximum health to 10 hearts, including the three you started with."
+    },
+    "max-hearts": {
+      "title": "Full Hearts",
+      "description": "Reach the maximum of 20 hearts."
+    },
+    "first-bean": {
+      "title": "Plant a Magic Bean",
+      "description": "Plant your first Magic Bean."
+    },
+    "two-beans": {
+      "title": "A Pair of Sprouts",
+      "description": "Plant Magic Beans in two different plots."
+    },
+    "secret-bean": {
+      "title": "A Sprout in the Sand",
+      "description": "Plant a Magic Bean at the Desert Colossus.",
+      "hint": "Even dry country can shelter a patch of soft soil."
+    },
+    "all-beans": {
+      "title": "Plant Every Magic Bean",
+      "description": "Use “Magic Beans” to plant all {target} plots in one save."
+    },
+    "first-fairy-thought": {
+      "title": "First Fairy Thought",
+      "description": "Find your first Fairy Thought."
+    },
+    "ten-fairy-thoughts": {
+      "title": "Ten Fairy Thoughts",
+      "description": "Find 10 different Fairy Thoughts."
+    },
+    "all-fairy-thoughts": {
+      "title": "Find All Fairy Thoughts",
+      "description": "Read all {target} Fairy Thoughts in one save."
+    },
+    "first-mask-sale": {
+      "title": "First Mask Sale",
+      "description": "Sell your first mask."
+    },
+    "mask-of-truth": {
+      "title": "Mask of Truth",
+      "description": "Complete the mask-trading quest.",
+      "hint": "A shopkeeper needs help finding customers."
+    },
+    "first-skulltula": {
+      "title": "First Gold Skulltula Token",
+      "description": "Collect your first Gold Skulltula Token."
+    },
+    "skulltulas-10": {
+      "title": "Ten Gold Skulltula Tokens",
+      "description": "Collect 10 Gold Skulltula Tokens."
+    },
+    "all-bottles": {
+      "title": "Collect Every Bottle",
+      "description": "Earn a bottle from each of the {target} reward sources in one save."
+    },
+    "all-tools": {
+      "title": "Find Every Tool",
+      "description": "Collect all {target} tracked tools and spells in one save. Catalog upgrades count separately."
+    },
+    "all-equipment": {
+      "title": "Find All Equipment",
+      "description": "Collect all {target} equipment entries in the achievement catalog in one save."
+    },
+    "all-songs": {
+      "title": "Learn Every Song",
+      "description": "Learn all {target} songs in the achievement catalog in one save."
+    },
+    "sarias-song": {
+      "title": "Learn Saria’s Song",
+      "description": "Learn Saria’s Song.",
+      "hint": "After visiting the castle, return to the woods and find the friend who stayed behind."
+    },
+    "song-of-time": {
+      "title": "Learn Song of Time",
+      "description": "Learn the Song of Time.",
+      "hint": "Pay attention to the lesson left for you at the end of the childhood quest."
+    },
+    "song-of-storms": {
+      "title": "Learn Song of Storms",
+      "description": "Learn the Song of Storms.",
+      "hint": "Speak with the village musician once you’re older."
+    },
+    "eponas-song": {
+      "title": "Learn Epona’s Song",
+      "description": "Learn Epona’s Song.",
+      "hint": "Spend time at the ranch as a child and listen to a singer who knows the horses."
+    },
+    "suns-song": {
+      "title": "Learn Sun’s Song",
+      "description": "Learn the Sun’s Song.",
+      "hint": "Look for an old lesson where the village honors its dead."
+    },
+    "scarecrows-song": {
+      "title": "Learn “Scarecrow Song”",
+      "description": "Learn “Scarecrow Song”.",
+      "hint": "Someone by the lake has a surprisingly good memory for tunes."
+    },
+    "minuet-of-forest": {
+      "title": "Learn “Minuet of the Forest”",
+      "description": "Learn “Minuet of the Forest”.",
+      "hint": "Return to the clearing you knew as a child, deep in the woods."
+    },
+    "bolero-of-fire": {
+      "title": "Learn Bolero of Fire",
+      "description": "Learn the Bolero of Fire.",
+      "hint": "Follow the adult route toward the temple inside the crater."
+    },
+    "serenade-of-water": {
+      "title": "Learn Serenade of Water",
+      "description": "Learn the Serenade of Water.",
+      "hint": "Continue through the icy cavern to see who is waiting at the far end."
+    },
+    "nocturne-of-shadow": {
+      "title": "Learn Nocturne of Shadow",
+      "description": "Learn the Nocturne of Shadow.",
+      "hint": "With several temple quests behind you, revisit the village by the graveyard."
+    },
+    "requiem-of-spirit": {
+      "title": "Learn Requiem of Spirit",
+      "description": "Learn the Requiem of Spirit.",
+      "hint": "Look for guidance when you first reach the far side of the desert as an adult."
+    },
+    "prelude-of-light": {
+      "title": "Learn Prelude of Light",
+      "description": "Learn the Prelude of Light.",
+      "hint": "After your first adult temple quest, return to the sanctuary where your journey changed."
+    }
+  },
+  "bossStory": {
+    "title": "Defeat {name}",
+    "description": "Win this encounter during normal play.",
+    "hint": {
+      "gohma": "Look for what lurks in the depths of the old tree.",
+      "king-dodongo": "Explore the deepest room of the cavern.",
+      "barinade": "Follow the passage to the heart of the living dungeon.",
+      "phantom-ganon": "Take a closer look at the paintings in the forest temple.",
+      "volvagia": "Enter the chamber beneath the fire temple.",
+      "morpha": "Search for the source of the movement in the water temple.",
+      "bongo-bongo": "Cross the last threshold beneath the graveyard.",
+      "twinrova": "Explore the chamber at the far end of the desert temple.",
+      "wolfos": "Follow the forest path toward a familiar clearing.",
+      "lizalfos": "Look for the two sword fighters in the cavern.",
+      "big-octo": "Follow the trail inside a living dungeon.",
+      "stalfos-forest": "Look for a guarded room deep in the forest temple.",
+      "meg": "Follow the last of the temple’s wandering lights.",
+      "flare-dancer": "Find the guarded rooms inside the volcanic temple.",
+      "white-wolfos": "Follow the frozen passage to its last chamber.",
+      "dark-link": "Investigate the rooms below the lake.",
+      "dead-hand": "Search the rooms below the village’s old well.",
+      "stalfos-shadow": "Stay alert as you explore beneath the graveyard.",
+      "gerudo-thief": "Follow the calls for help inside the fortress.",
+      "dinolfos": "Look for guarded challenges along the mountain trail.",
+      "iron-knuckle-silver": "Explore the desert temple as a child.",
+      "iron-knuckle-nabooru": "Explore the last guarded room in the desert temple.",
+      "iron-knuckle-pair": "Keep climbing through the guarded tower.",
+      "ganondorf": "Reach the chamber at the top of the tower.",
+      "ganon": "See the story through to its final battle."
+    }
+  },
+  "bossTime": {
+    "reveal": "Defeat this foe in the story to reveal achievement conditions.",
+    "hiddenTrial": "Timed trial",
+    "title": {
+      "gold": "{name} - Gold Time",
+      "master": "{name} - Master Time"
+    },
+    "goal": {
+      "gold": "Meet the Gold time target.",
+      "master": "Meet the Master time target."
+    },
+    "comparison": "Best time {time} · Target {target}",
+    "trial": {
+      "spiritual-stones": "Trial of the Spiritual Stones",
+      "five-sages": "Trial of the Five Sages",
+      "hero-of-time": "Trial of the Hero of Time"
+    },
+    "variantName": "{name} ({variant})",
+    "variant": {
+      "forest": "Forest Temple",
+      "shadow": "Shadow Temple",
+      "silver": "Silver",
+      "nabooru": "Nabooru"
+    }
+  },
+  "count": "{current} / {target}",
+  "hidden": {
+    "title": "Hidden achievement",
+    "description": "The requirement is revealed when you earn it."
+  },
+  "gold": {
+    "unlocked": "Final achievement unlocked",
+    "locked": "Final achievement"
+  },
+  "Enable achievements": "Enable achievements",
+  "Close Achievements": "Close Achievements",
+  "Show toast on achievement unlock": "Show toast on achievement unlock",
+  "Toast corner": "Toast corner",
+  "Toast size": "Toast size",
+  "Toast duration": "Toast duration",
+  "Animate toasts": "Animate toasts",
+  "Show achievement description": "Show achievement description",
+  "Top right": "Top right",
+  "Top left": "Top left",
+  "Bottom right": "Bottom right",
+  "Bottom left": "Bottom left",
+  "Small": "Small",
+  "Middle": "Middle",
+  "Big": "Big",
+  "Short": "Short",
+  "Standard": "Standard",
+  "Long": "Long",
+  "Track and award achievements, and show the Achievements page in the pause menu. Turning this off keeps your earned achievements.": "Track and award achievements, and show the Achievements page in the pause menu. Turning this off keeps your earned achievements.",
+  "Show a pop-up when you earn an achievement. The preview buttons still work when this is off.": "Show a pop-up when you earn an achievement. The preview buttons still work when this is off.",
+  "Scale the toast card, gem, and text together.": "Scale the toast card, gem, and text together.",
+  "How long the toast stays on the screen. The final Gold toast stays visible a little longer.": "How long the toast stays on the screen. The final Gold toast stays visible a little longer.",
+  "Slide and fade the toast in and out. Turn this off for an instant appearance.": "Slide and fade the toast in and out. Turn this off for an instant appearance.",
+  "Track game milestones and earn Green, Blue, Red and Gold Rupee achievements.": "Track game milestones and earn Green, Blue, Red and Gold Rupee achievements.",
+  "Achievements": "Achievements",
+  "Show the description below the achievement title. Turn this off for a smaller toast.": "Show the description below the achievement title. Turn this off for a smaller toast."
+}

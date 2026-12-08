@@ -1033,5 +1033,12 @@
  "Game saved.": "Spel opgeslagen.",
  "The game couldn't be saved now.": "Het spel kan nu niet worden opgeslagen.",
  "OK": "OK",
- "Saves your progress now, as an autosave.": "Slaat je voortgang nu op, als automatische opslag."
+ "Saves your progress now, as an autosave.": "Slaat je voortgang nu op, als automatische opslag.",
+ "Enable achievements": "Prestaties inschakelen",
+ "Track and award achievements, and show the Achievements page in the pause menu. Turning this off keeps your earned achievements.": "Houdt prestaties bij, kent ze toe en toont de prestatiespagina in het pauzemenu. Bij uitschakelen blijven behaalde prestaties bewaard.",
+ "Top right": "Rechtsboven",
+ "Top left": "Linksboven",
+ "Bottom right": "Rechtsonder",
+ "Bottom left": "Linksonder",
+ "Big": "Groot"
 }

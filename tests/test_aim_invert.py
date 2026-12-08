@@ -202,7 +202,7 @@ def main():
         hid[hid.index("static volatile LONG xinput_pads_now;"):hid.index("static void pads_read(")],
         "static int32_t pad_aim[2];", block(hid, "static void pads_stick_in("),
         block(hid, "static void pads_read("), block(hid, "static void aim_invert("),
-        "static void game_pads(uint64_t *buttons, int32_t stick[4]) {\n    uint64_t down = 0;\n    int deck_builtin_input = 0;\n"
+        "static void game_pads(uint64_t *buttons, int32_t stick[4]) {\n    uint64_t down = 0;\n    int deck_builtin_input = 0;\n    int32_t menu_stick[4] = {0};\n"
         "    (void)deck_builtin_input;\n    " + pad_block + "\n    (void)down;\n}",
         MAIN))
     with tempfile.TemporaryDirectory(prefix="longshot-aim-invert-") as tmp:

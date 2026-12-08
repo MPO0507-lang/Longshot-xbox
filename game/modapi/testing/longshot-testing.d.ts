@@ -939,7 +939,7 @@ declare module "longshot/testing" {
       components?: { readonly [actor: string]: { readonly [reference: string]: unknown } };
       /** what read.placements(map) answers: the maps' placements (a map not given answers null) */
       placements?: { readonly [map: string]: readonly { readonly id: string; readonly actor: string; readonly layer?: "dynamic" | "static";
-        readonly position?: readonly [number, number, number]; readonly params?: { readonly [key: string]: unknown } }[] };
+        readonly position?: readonly [number, number, number]; readonly links?: readonly string[]; readonly params?: { readonly [key: string]: unknown } }[] };
       /** the Banc/ folder each map's files are in, for read.mapName (a map not given: its placements' folder) */
       maps?: { readonly [map: string]: string };
     }): this;
@@ -1006,7 +1006,7 @@ declare module "longshot/testing" {
      *  map change no load was seen for (mapLoading and mapLoaded together). */
     enterMap(map: string, options?: { age?: Age; timeOfDay?: number }): this;
     toTitle(): this;
-    setFlag(name: string | number, value: number, options?: { kind?: FlagKind }): this;
+    setFlag(name: string | number, value: boolean | number | string, options?: { kind?: FlagKind }): this;
     /** A flag's value now (after the mod's writes), or undefined when the fake game has no such flag. */
     flag(name: string | number): number | undefined;
     /** The ocarina recognises a song, played on the note buttons (the default) or heard on the microphone: the running

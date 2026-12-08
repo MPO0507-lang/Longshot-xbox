@@ -1,0 +1,510 @@
+{
+  "progress": "Succès ordinaires débloqués : {unlocked}/{total}",
+  "all": "Tous",
+  "locked": "Verrouillés",
+  "unlocked": "Débloqués",
+  "{name} (Mod Achievement)": "{name} (Succès du mod)",
+  "pause": {
+    "collection": "Collection",
+    "equipment": "Équipement",
+    "items": "Objets",
+    "achievements": "Succès",
+    "system": "Système",
+    "toastSettings": "Notifications",
+    "allProgress": "{name} ({unlocked}/{total})",
+    "toast": {
+      "notifications": "Afficher les notifications",
+      "toast_corner": "Coin",
+      "toast_size": "Taille",
+      "toast_duration": "Durée",
+      "toast_animation": "Animer les notifications",
+      "toast_details": "Afficher la description"
+    }
+  },
+  "browser": {
+    "title": "Succès",
+    "tab": "{name} ({count})",
+    "tier": {
+      "green": "◆ Vert",
+      "blue": "◆ Bleu",
+      "red": "◆ Rouge",
+      "gold": "◆ Or"
+    },
+    "noneUnlocked": "Aucun succès débloqué pour le moment.",
+    "noneLocked": "Tous les succès sont débloqués."
+  },
+  "awards": "{count} succès débloqués",
+  "toast": {
+    "hudTitle": "Notifications de succès",
+    "previewTitle": "Aperçu",
+    "batch": "Ouvre les Succès pour voir ce que tu as débloqué."
+  },
+  "tier": {
+    "green": "◆ Rubis vert",
+    "blue": "◆ Rubis bleu",
+    "red": "◆ Rubis rouge",
+    "gold": "◆ Rubis doré"
+  },
+  "achievement": {
+    "forest-beans": {
+      "title": "Des racines dans les bois",
+      "description": "Plante un haricot dans la forêt Kokiri et un dans chacune des deux parcelles des bois Perdus.",
+      "hint": "Cherche de la terre meuble près de chez toi et le long des chemins qui se séparent dans les bois."
+    },
+    "megaton-hammer": {
+      "title": "Obtenir le marteau",
+      "description": "Obtiens la masse des Titans.",
+      "hint": "Cherche une épreuve chronométrée tout en haut d’un temple volcanique."
+    },
+    "zeldas-lullaby": {
+      "title": "La mélodie royale",
+      "description": "Apprends la berceuse de Zelda.",
+      "hint": "Reste jusqu’au bout de ta première audience royale."
+    },
+    "fairy-death-mountain": {
+      "title": "La grande fée du mont du Péril",
+      "description": "Reçois le feu de Din au sommet du mont du Péril.",
+      "hint": "Cherche une ouverture cachée au sommet du chemin de montagne."
+    },
+    "fairy-zoras-fountain": {
+      "title": "La grande fée de la fontaine Zora",
+      "description": "Reçois le vent de Farore à la fontaine Zora.",
+      "hint": "Suis la rive au-delà du royaume aquatique et inspecte ses recoins."
+    },
+    "fairy-desert-colossus": {
+      "title": "La grande fée du colosse du Désert",
+      "description": "Reçois l’amour de Nayru au colosse du Désert.",
+      "hint": "De l’autre côté du désert, inspecte les murs près des palmiers."
+    },
+    "fairy-death-mountain-crater": {
+      "title": "La grande fée du cratère",
+      "description": "Double ta magie dans le cratère du Péril.",
+      "hint": "Cherche des passages latéraux obstrués dans le cratère une fois la chaleur supportable."
+    },
+    "fairy-ganons-castle": {
+      "title": "La grande fée du château de Ganon",
+      "description": "Double ta défense à l’extérieur du château de Ganon.",
+      "hint": "Avant le dernier combat, retourne voir les passages obstrués à l’extérieur de la forteresse."
+    },
+    "all-great-fairies": {
+      "title": "Trouver toutes les grandes fées",
+      "description": "Reçois la bénédiction des {target} grandes fées dans une même sauvegarde."
+    },
+    "skulltulas-100": {
+      "title": "Tous les symboles de Skulltula d’or",
+      "description": "Ramasse les {target} symboles de Skulltulas d’or dans une même sauvegarde."
+    },
+    "get-every-achievement": {
+      "title": "Tous les succès de base",
+      "description": "Obtiens tous les succès Rubis verts, bleus et rouges du catalogue de base."
+    },
+    "slingshot": {
+      "title": "Obtenir le lance-pierre des fées",
+      "description": "Obtiens le lance-pierre des fées.",
+      "hint": "Fouille ton premier donjon pour trouver de quoi atteindre les cibles éloignées."
+    },
+    "bomb-bag": {
+      "title": "Obtenir un sac de bombes",
+      "description": "Obtiens un sac de bombes.",
+      "hint": "Explore enfant le premier donjon de la montagne."
+    },
+    "boomerang": {
+      "title": "Obtenir le boomerang",
+      "description": "Obtiens le boomerang.",
+      "hint": "Fouille les passages latéraux du dernier donjon de ton enfance."
+    },
+    "bow": {
+      "title": "Obtenir l’arc des fées",
+      "description": "Obtiens l’arc des fées.",
+      "hint": "De retour dans les bois familiers, explore le temple qui se cache au plus profond."
+    },
+    "hookshot": {
+      "title": "Obtenir le grappin",
+      "description": "Obtiens le grappin.",
+      "hint": "À l’âge adulte, suis les traces du gardien du cimetière."
+    },
+    "longshot": {
+      "title": "Obtenir le super grappin",
+      "description": "Améliore ton grappin pour obtenir le super grappin.",
+      "hint": "Cherche une amélioration dans un temple inondé au niveau d’eau changeant."
+    },
+    "lens-of-truth": {
+      "title": "Obtenir « Lunettes de vérité »",
+      "description": "Obtiens « Lunettes de vérité ».",
+      "hint": "Retourne enfant dans un village familier et fouille sous ses rues."
+    },
+    "fairy-ocarina": {
+      "title": "Obtenir l’ocarina des fées",
+      "description": "Obtiens l’ocarina des fées.",
+      "hint": "Avant de quitter la maison, prends le temps de voir l’amie qui t’attend au passage."
+    },
+    "ocarina-of-time": {
+      "title": "Obtenir l’Ocarina du Temps",
+      "description": "Obtiens l’Ocarina du Temps.",
+      "hint": "Une fois les trois trésors sacrés réunis, reviens vers le passage près du château."
+    },
+    "fire-arrows": {
+      "title": "Obtenir « Flèche de feu »",
+      "description": "Obtiens « Flèche de feu ».",
+      "hint": "Quand le lac est rétabli, lis l’inscription gravée près de la rive."
+    },
+    "ice-arrows": {
+      "title": "Obtenir « Flèche de glace »",
+      "description": "Obtiens « Flèche de glace ».",
+      "hint": "Quand les gardes du désert te font confiance, cherche leur épreuve d’adresse facultative."
+    },
+    "light-arrows": {
+      "title": "Obtenir « Flèche de lumière »",
+      "description": "Obtiens « Flèche de lumière ».",
+      "hint": "Une fois les quêtes des temples terminées, réponds à l’appel qui te ramène dans un sanctuaire familier."
+    },
+    "kokiri-sword": {
+      "title": "Obtenir l’épée Kokiri",
+      "description": "Obtiens l’épée Kokiri.",
+      "hint": "Cherche un petit passage au-delà de la zone d’entraînement de ton village."
+    },
+    "master-sword": {
+      "title": "Obtenir l’épée de légende",
+      "description": "Obtiens l’épée de légende.",
+      "hint": "L’ancien sanctuaire près de la capitale cache plus que son entrée ne le laisse croire."
+    },
+    "giants-knife": {
+      "title": "Lame des géants",
+      "description": "Achète la lame fragile ou termine la quête des échanges de l’épée de Biggoron.",
+      "hint": "Une fois adulte, vois si un forgeron a quelque chose à te proposer."
+    },
+    "biggoron-sword": {
+      "title": "Obtenir l’épée de Biggoron",
+      "description": "Obtiens l’épée de Biggoron.",
+      "hint": "À l’âge adulte, poursuis les échanges au-delà des premières étapes."
+    },
+    "deku-shield": {
+      "title": "Obtenir le bouclier Mojo",
+      "description": "Obtiens le bouclier Mojo.",
+      "hint": "Avant le premier donjon, regarde ce que vend la boutique du village."
+    },
+    "hylian-shield": {
+      "title": "Obtenir « Bouclier d'Hylia »",
+      "description": "Obtiens « Bouclier d'Hylia ».",
+      "hint": "Cherche du matériel plus solide en ville avant de prendre la route de la montagne."
+    },
+    "mirror-shield": {
+      "title": "Obtenir le bouclier miroir",
+      "description": "Obtiens le bouclier miroir.",
+      "hint": "Retourne adulte au temple du désert et explore son autre côté."
+    },
+    "goron-tunic": {
+      "title": "Obtenir la tunique Goron",
+      "description": "Obtiens la tunique Goron.",
+      "hint": "Une fois adulte, cherche un habitant qui se déplace vite dans le village de montagne."
+    },
+    "zora-tunic": {
+      "title": "Obtenir la tunique Zora",
+      "description": "Obtiens la tunique Zora.",
+      "hint": "Quand tu visites le domaine gelé à l’âge adulte, regarde qui a encore besoin d’aide."
+    },
+    "iron-boots": {
+      "title": "Obtenir les bottes de plomb",
+      "description": "Obtiens les bottes de plomb.",
+      "hint": "Explore la grotte glacée près des cours d’eau gelés."
+    },
+    "hover-boots": {
+      "title": "Obtenir les bottes des airs",
+      "description": "Obtiens les bottes des airs.",
+      "hint": "Cherche un trésor au début du temple où les murs ont de quoi te tromper."
+    },
+    "goron-bracelet": {
+      "title": "Obtenir le bracelet Goron",
+      "description": "Obtiens le bracelet Goron.",
+      "hint": "Mets le chef du village de montagne de ton côté avec ce que tu as appris en voyage."
+    },
+    "silver-gauntlets": {
+      "title": "Obtenir les gantelets d’argent",
+      "description": "Obtiens les gantelets d’argent.",
+      "hint": "Explore enfant les ruines du désert, même si certains passages restent hors de portée."
+    },
+    "golden-gauntlets": {
+      "title": "Obtenir les gantelets d’or",
+      "description": "Obtiens les gantelets d’or.",
+      "hint": "Explore l’épreuve la plus sombre de la dernière forteresse en te préparant pour la fin."
+    },
+    "silver-scale": {
+      "title": "Obtenir l’écaille d’argent",
+      "description": "Obtiens l’écaille d’argent.",
+      "hint": "Essaie l’épreuve de plongée dans le royaume aquatique quand tu y vas enfant."
+    },
+    "golden-scale": {
+      "title": "Obtenir l’écaille d’or",
+      "description": "Obtiens l’écaille d’or.",
+      "hint": "Apporte une prise exceptionnelle au pêcheur quand tu es adulte."
+    },
+    "gerudo-token": {
+      "title": "Obtenir « Permis gerudo »",
+      "description": "Obtiens « Permis gerudo ».",
+      "hint": "Prends le temps d’aider les personnes que les gardes de la forteresse retiennent."
+    },
+    "fairy-hyrule-castle": {
+      "title": "La grande fée du château d’Hyrule",
+      "description": "Obtiens l’attaque circulaire améliorée.",
+      "hint": "Inspecte enfant les pierres suspectes à la lisière du domaine du château."
+    },
+    "bottle-cuccos": {
+      "title": "Les cocottes perdues",
+      "description": "Remporte le flacon du village Cocorico.",
+      "hint": "Aide une personne du village à rassembler ce qui s’est échappé."
+    },
+    "bottle-talon": {
+      "title": "Un prix du ranch",
+      "description": "Remporte le flacon du ranch Lon Lon.",
+      "hint": "Essaie le jeu du fermier dans sa maison quand tu y vas enfant."
+    },
+    "bottle-ruto": {
+      "title": "La lettre de Ruto",
+      "description": "Trouve la lettre de Ruto pour obtenir un flacon.",
+      "hint": "Regarde sous la surface du lac quand tu es enfant, là où se rejoignent les voies d’eau."
+    },
+    "bottle-potion-shop": {
+      "title": "La récompense du marchand",
+      "description": "Gagne le flacon du marchand de potions.",
+      "hint": "Rends visite à une personne qui prépare des remèdes et découvre ce qu’il lui faut."
+    },
+    "bottle-poe-collector": {
+      "title": "Le collectionneur d’esprits",
+      "description": "Gagne le flacon du collectionneur d’esprits.",
+      "hint": "À l’âge adulte, découvre ce qu’accepte le collectionneur près des portes de la ville."
+    },
+    "first-boss-container": {
+      "title": "Premier réceptacle de boss",
+      "description": "Obtiens ton premier réceptacle de cœur entier après avoir vaincu un boss."
+    },
+    "first-heart-piece": {
+      "title": "Premier quart de cœur",
+      "description": "Trouve ton premier exemplaire de « Fragment de cœur »."
+    },
+    "first-container-from-pieces": {
+      "title": "Un cœur en quatre morceaux",
+      "description": "Assemble ton premier réceptacle de cœur avec des quarts de cœur."
+    },
+    "ten-hearts": {
+      "title": "Dix cœurs",
+      "description": "Porte ta vie maximale à 10 cœurs en comptant les trois de départ."
+    },
+    "max-hearts": {
+      "title": "Le plein de cœurs",
+      "description": "Atteins le maximum de 20 cœurs."
+    },
+    "first-bean": {
+      "title": "Planter un haricot magique",
+      "description": "Plante ton premier haricot magique."
+    },
+    "two-beans": {
+      "title": "Deux jeunes pousses",
+      "description": "Plante des haricots magiques dans deux parcelles différentes."
+    },
+    "secret-bean": {
+      "title": "Une pousse dans le sable",
+      "description": "Plante un haricot magique au colosse du Désert.",
+      "hint": "Même une terre aride peut cacher un coin de sol meuble."
+    },
+    "all-beans": {
+      "title": "Planter tous les haricots",
+      "description": "Plante « Haricot magique » dans chacune des {target} parcelles d’une même sauvegarde."
+    },
+    "first-fairy-thought": {
+      "title": "Première pensée de fée",
+      "description": "Trouve ta première pensée de fée."
+    },
+    "ten-fairy-thoughts": {
+      "title": "Dix pensées de fée",
+      "description": "Trouve 10 pensées de fée différentes."
+    },
+    "all-fairy-thoughts": {
+      "title": "Toutes les pensées de fée",
+      "description": "Lis les {target} pensées de fée dans une même sauvegarde."
+    },
+    "first-mask-sale": {
+      "title": "Première vente de masque",
+      "description": "Vends ton premier masque."
+    },
+    "mask-of-truth": {
+      "title": "Masque de vérité",
+      "description": "Termine la quête des échanges de masques.",
+      "hint": "Un commerçant a besoin d’aide pour trouver des clients."
+    },
+    "first-skulltula": {
+      "title": "Premier symbole de Skulltula d’or",
+      "description": "Ramasse ton premier symbole de Skulltula d’or."
+    },
+    "skulltulas-10": {
+      "title": "Dix symboles de Skulltula d’or",
+      "description": "Ramasse 10 symboles de Skulltulas d’or."
+    },
+    "all-bottles": {
+      "title": "Obtenir tous les flacons",
+      "description": "Obtiens les {target} flacons offerts en récompense dans une même sauvegarde."
+    },
+    "all-tools": {
+      "title": "Trouver tous les outils",
+      "description": "Réunis dans une même sauvegarde les {target} outils et sorts du catalogue. Chaque version améliorée compte séparément."
+    },
+    "all-equipment": {
+      "title": "Trouver tout l’équipement",
+      "description": "Réunis dans une même sauvegarde les {target} pièces d’équipement du catalogue, y compris leurs versions améliorées."
+    },
+    "all-songs": {
+      "title": "Apprendre tous les chants",
+      "description": "Apprends dans une même sauvegarde les {target} chants du catalogue des succès."
+    },
+    "sarias-song": {
+      "title": "Apprendre le chant de Saria",
+      "description": "Apprends le chant de Saria.",
+      "hint": "Après ta visite au château, retourne dans les bois et retrouve l’amie qui y est restée."
+    },
+    "song-of-time": {
+      "title": "Apprendre le chant du Temps",
+      "description": "Apprends le chant du Temps.",
+      "hint": "Prête attention à la leçon qui t’est laissée à la fin de ta quête d’enfant."
+    },
+    "song-of-storms": {
+      "title": "Apprendre le chant des Tempêtes",
+      "description": "Apprends le chant des Tempêtes.",
+      "hint": "Parle au musicien du village quand tu es adulte."
+    },
+    "eponas-song": {
+      "title": "Apprendre le chant d’Épona",
+      "description": "Apprends le chant d’Épona.",
+      "hint": "Passe du temps au ranch quand tu es enfant et écoute une chanteuse qui connaît les chevaux."
+    },
+    "suns-song": {
+      "title": "Apprendre le chant du Soleil",
+      "description": "Apprends le chant du Soleil.",
+      "hint": "Cherche une ancienne leçon là où le village honore ses morts."
+    },
+    "scarecrows-song": {
+      "title": "Apprendre le chant de l’Épouvantail",
+      "description": "Apprends le chant de l’Épouvantail.",
+      "hint": "Au bord du lac, quelqu’un a une mémoire étonnante pour les mélodies."
+    },
+    "minuet-of-forest": {
+      "title": "Apprendre le menuet des Bois",
+      "description": "Apprends le menuet des Bois.",
+      "hint": "Retourne à la clairière que tu as connue enfant au plus profond des bois."
+    },
+    "bolero-of-fire": {
+      "title": "Apprendre le boléro du Feu",
+      "description": "Apprends le boléro du Feu.",
+      "hint": "Suis à l’âge adulte le chemin vers le temple à l’intérieur du cratère."
+    },
+    "serenade-of-water": {
+      "title": "Apprendre la sérénade de l’Eau",
+      "description": "Apprends la sérénade de l’Eau.",
+      "hint": "Traverse la grotte glacée pour voir qui attend à l’autre bout."
+    },
+    "nocturne-of-shadow": {
+      "title": "Apprendre le nocturne de l’Ombre",
+      "description": "Apprends le nocturne de l’Ombre.",
+      "hint": "Après plusieurs quêtes de temple, revisite le village près du cimetière."
+    },
+    "requiem-of-spirit": {
+      "title": "Apprendre le requiem des Esprits",
+      "description": "Apprends le requiem des Esprits.",
+      "hint": "Demande conseil en arrivant de l’autre côté du désert pour la première fois à l’âge adulte."
+    },
+    "prelude-of-light": {
+      "title": "Apprendre le prélude de la Lumière",
+      "description": "Apprends le prélude de la Lumière.",
+      "hint": "Après ton premier temple à l’âge adulte, retourne au sanctuaire où ton voyage a changé."
+    }
+  },
+  "bossStory": {
+    "title": "Vaincre {name}",
+    "description": "Remporte ce combat au cours de ta partie.",
+    "hint": {
+      "gohma": "Cherchez ce qui rôde au plus profond du vieil arbre.",
+      "king-dodongo": "Explorez la salle la plus profonde de la caverne.",
+      "barinade": "Suivez le passage jusqu’au cœur du donjon vivant.",
+      "phantom-ganon": "Examinez les tableaux du temple de la forêt.",
+      "volvagia": "Entrez dans la salle sous le temple du feu.",
+      "morpha": "Cherchez l’origine des mouvements dans le temple de l’eau.",
+      "bongo-bongo": "Franchissez le dernier seuil sous le cimetière.",
+      "twinrova": "Explorez la salle au fond du temple du désert.",
+      "wolfos": "Suivez le sentier de la forêt jusqu’à une clairière familière.",
+      "lizalfos": "Cherchez deux épéistes dans la caverne.",
+      "big-octo": "Suivez la piste dans un donjon vivant.",
+      "stalfos-forest": "Cherchez une salle gardée au fond du temple de la forêt.",
+      "meg": "Suivez la dernière lumière errante du temple.",
+      "flare-dancer": "Trouvez les salles gardées du temple volcanique.",
+      "white-wolfos": "Suivez le passage gelé jusqu’à la dernière salle.",
+      "dark-link": "Explore les salles sous le lac.",
+      "dead-hand": "Explorez les salles sous le vieux puits du village.",
+      "stalfos-shadow": "Reste sur tes gardes en explorant sous le cimetière.",
+      "gerudo-thief": "Suivez les appels à l’aide dans la forteresse.",
+      "dinolfos": "Cherche des épreuves gardées le long du chemin de montagne.",
+      "iron-knuckle-silver": "Explorez le temple du désert en tant qu’enfant.",
+      "iron-knuckle-nabooru": "Explorez la dernière salle gardée du temple du désert.",
+      "iron-knuckle-pair": "Poursuis ton ascension dans la tour gardée.",
+      "ganondorf": "Atteignez la salle au sommet de la tour.",
+      "ganon": "Poursuivez l’histoire jusqu’au combat final."
+    }
+  },
+  "bossTime": {
+    "reveal": "Battez cet adversaire dans l’histoire pour découvrir les conditions du succès.",
+    "hiddenTrial": "Épreuve chronométrée",
+    "title": {
+      "gold": "{name} - Temps or",
+      "master": "{name} - Temps maître"
+    },
+    "goal": {
+      "gold": "Atteignez le temps cible de la médaille d’or.",
+      "master": "Atteignez le temps cible de la médaille de maître."
+    },
+    "comparison": "Meilleur temps {time} · Objectif {target}",
+    "trial": {
+      "spiritual-stones": "Épreuve des trois pierres ancestrales",
+      "five-sages": "Épreuve des cinq Sages",
+      "hero-of-time": "Épreuve du Héros du temps"
+    },
+    "variantName": "{name} ({variant})",
+    "variant": {
+      "forest": "Temple de la Forêt",
+      "shadow": "Temple de l’Ombre",
+      "silver": "Argenté",
+      "nabooru": "Nabooru"
+    }
+  },
+  "count": "{current} / {target}",
+  "hidden": {
+    "title": "Succès caché",
+    "description": "La condition est révélée lorsque tu décroches ce succès."
+  },
+  "gold": {
+    "unlocked": "Succès final débloqué",
+    "locked": "Succès final"
+  },
+  "Achievements": "Succès",
+  "Enable achievements": "Activer les succès",
+  "Close Achievements": "Fermer les Succès",
+  "Show toast on achievement unlock": "Notifier quand un succès est débloqué",
+  "Toast corner": "Coin de la notification",
+  "Toast size": "Taille de la notification",
+  "Toast duration": "Durée de la notification",
+  "Animate toasts": "Animer les notifications",
+  "Show achievement description": "Afficher la description du succès",
+  "Top right": "En haut à droite",
+  "Top left": "En haut à gauche",
+  "Bottom right": "En bas à droite",
+  "Bottom left": "En bas à gauche",
+  "Small": "Petite",
+  "Middle": "Moyenne",
+  "Big": "Grande",
+  "Short": "Courte",
+  "Standard": "Standard",
+  "Long": "Longue",
+  "Track and award achievements, and show the Achievements page in the pause menu. Turning this off keeps your earned achievements.": "Suit et débloque les succès et affiche leur page dans le menu de pause. Désactiver cette option conserve les succès déjà obtenus.",
+  "Show a pop-up when you earn an achievement. The preview buttons still work when this is off.": "Affiche une notification quand tu décroches un succès. Les aperçus fonctionnent même si les notifications sont désactivées.",
+  "Scale the toast card, gem, and text together.": "Redimensionne ensemble la notification, le rubis et le texte.",
+  "How long the toast stays on the screen. The final Gold toast stays visible a little longer.": "Règle la durée d’affichage de la notification. La notification dorée finale reste visible un peu plus longtemps.",
+  "Slide and fade the toast in and out. Turn this off for an instant appearance.": "Les notifications glissent et apparaissent ou disparaissent en fondu. Désactive l’animation pour les afficher immédiatement.",
+  "Track game milestones and earn Green, Blue, Red and Gold Rupee achievements.": "Suis tes progrès et gagne des succès Rubis verts, bleus, rouges et dorés.",
+  "Show the description below the achievement title. Turn this off for a smaller toast.": "Affiche la description sous le titre du succès. Désactive cette option pour une notification plus petite."
+}

@@ -1,8 +1,8 @@
 """Every text a player sees has a translation in every language the game ships: the Insert menu's rows as the mods'
 mod.toml declare them (label, help, choices, hints, hintWhen, textWhen, noteWhen, lockedWhen, restartWhen, confirm,
 verb, unit, defaultText, restartLabel; a text of paragraphs a text each) in the menu system mod's strings/
-(game/mods/menu/strings, keyed by the English); the t("...") texts of the menu and Mods tab system mods in their own
-strings/; the permissions' words (game/modapi/schema/api.toml `told`, and the risk names) in the Mods tab's, which shows
+(game/mods/menu/strings, keyed by the English); the Achievements settings on its own page in its strings/;
+the t("...") texts of the menu and Mods tab system mods in their own strings/; the permissions' words (game/modapi/schema/api.toml `told`, and the risk names) in the Mods tab's, which shows
 them; the engine's own texts (tr("...") in game/crates/longshot-game: the menu frame's prompts, the fallback menu) in
 game/strings. A text left in English on purpose is a name (NAMES), a developer tool's (DEVELOPER: the Debug tab, the
 recordings page, the developer, FPS counter and mod inspector mods), a place or item name of the cheats (the game's own
@@ -96,8 +96,8 @@ def paragraphs(text):
 
 
 def row_texts():
-    """{text: [where]}: every text of a shown row that is not a developer tool's"""
-    out = {}
+    """Shown setting texts by the catalog that displays them."""
+    out = {"menu": set(), "achievements": set()}
     for folder in mod_manifest.folders(MODS):
         mod = os.path.basename(folder)
         if mod in DEVELOPER_MODS:
@@ -118,9 +118,13 @@ def row_texts():
                 for e in v if isinstance(v, list) else [v] if isinstance(v, dict) else []:
                     if isinstance(e, dict) and isinstance(e.get("text"), str):
                         texts.append(e["text"])
-            for t in texts:
-                for p in paragraphs(t):
-                    out.setdefault(p, []).append("%s %s" % (mod, s["id"]))
+            words = {paragraph for text in texts for paragraph in paragraphs(text)}
+            # The Gameplay toggle is shown by the Insert menu and on the mod's page. The other
+            # Achievements settings are translated by their owner for that page and its keybinds.
+            if mod != "achievements" or place:
+                out["menu"].update(words)
+            if mod == "achievements":
+                out["achievements"].update(words)
     return out
 
 
@@ -163,10 +167,13 @@ class I18nCompleteTests(unittest.TestCase):
         return out
 
     def test_rows_are_translated(self):
-        texts = {t for t in row_texts() if wordy(t) and t not in NAMES}
-        missing = self.missing(texts, MODS / "menu" / "strings", lambda t, lang: lang in SAME_WORD.get(t, ()))
-        self.assertFalse(missing, "rows' texts with no translation (translate them in game/mods/menu/strings, or, "
-                         "for a name, put it on NAMES):\n" + "\n".join(missing))
+        for mod, rows in row_texts().items():
+            with self.subTest(mod=mod):
+                texts = {t for t in rows if wordy(t) and t not in NAMES}
+                self.assertTrue(texts)
+                folder = MODS / mod / "strings"
+                missing = self.missing(texts, folder, lambda t, lang: mod == "menu" and lang in SAME_WORD.get(t, ()))
+                self.assertFalse(missing, f"rows' texts with no translation in {folder}:\n" + "\n".join(missing))
 
     def test_menu_and_mods_tab_texts_are_translated(self):
         for mod in ("menu", "mods-tab"):
@@ -197,7 +204,7 @@ class I18nCompleteTests(unittest.TestCase):
         self.assertFalse(missing, "engine texts with no translation in game/strings:\n" + "\n".join(missing))
 
     def test_lists_are_current(self):
-        shown = set(row_texts())
+        shown = row_texts()["menu"]
         self.assertFalse(sorted(set(SAME_WORD) - shown), "SAME_WORD texts no row shows")
         self.assertFalse(sorted(NAMES - shown), "NAMES no row shows")
         tables = catalog(MODS / "menu" / "strings")

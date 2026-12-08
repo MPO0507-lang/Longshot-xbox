@@ -746,6 +746,14 @@ static uint64_t pad_after_menu;     /* (the pads' inputs the Insert menu had, 1 
 static uint64_t pad_raw_game;       /* (pads_read: the last read's inputs without the menu's Back+Start chord) */
 uint32_t hos_pad_raw(void) { return (uint32_t)pad_raw_now; }
 
+/* Filtered left-stick axes the UI can read even while it takes input away from the guest. */
+static uint32_t menu_left_stick;
+uint32_t hos_menu_left_stick(void) { return __atomic_load_n(&menu_left_stick, __ATOMIC_RELAXED); }
+static void publish_menu_stick(const int32_t stick[4]) {
+    const uint32_t axes = (uint16_t)stick[0] | (uint32_t)(uint16_t)stick[1] << 16;
+    __atomic_store_n(&menu_left_stick, axes, __ATOMIC_RELAXED);
+}
+
 /* Apply the Insert menu's Stick dead zone to each stick as a pair, for XInput and SDL.
    Keep both components outside the circle so the filter does not snap toward an axis. */
 void hos_filter_stick(int16_t x, int16_t y, int zone, int32_t out[2]) {
@@ -1415,6 +1423,8 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     /* (longshot) HOS_CONTROL: the control bridge's presses (host/control.c); one that asked to be exclusive keeps the
        player's devices out while it lasts */
     const int control_exclusive = hos_control_input(buttons, stick);
+    int32_t menu_stick[4];
+    memcpy(menu_stick, stick, sizeof menu_stick);
     if (control_exclusive) {
         sprint_excluded = 1;
         hud_shortcut(0, 0);
@@ -1469,6 +1479,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
             uint64_t pb = 0;
             int32_t ps[4] = {0};
             pads_read(&pb, ps, NULL);
+            stick_max(menu_stick, ps);
             *buttons |= pb;
             pads_stick_in(stick, ps);   /* (as in front: a scripted or bridge tilt already in stick stays as it is) */
             sprint_now = pad_sprint_down();
@@ -1489,6 +1500,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
         uint64_t pb = 0;
         int32_t ps[4] = {0};
         pads_read(&pb, ps, &deck_builtin_input);
+        stick_max(menu_stick, ps);
         down = pb;
         static int menu_was;
         const int menu = hos_input_held();
@@ -1598,6 +1610,7 @@ done:
        the pads alone (Controller in background) turned it, and the native camera put its angles back each frame, so the
        stick only wiggled it (Longshot #3334) */
     hos_mouse_native_stick(stick[2] != 0 || stick[3] != 0);
+    publish_menu_stick(menu_stick);
     return;   /* (the report still needs this snapshot for oc_pad_word) */
 }
 
@@ -1657,14 +1670,16 @@ static void npad_states(Ctx *c) {
         static const char *env;
         static int looked;
         if (!looked) looked = 1, env = getenv("HOS_INPUT_BACKGROUND");
+        int32_t menu_stick[4] = {0};
         if (game_in_front() || pads_in_background(env, PADS_IN_BACKGROUND_SETTING)) {
             uint64_t menu_buttons = 0;
-            int32_t menu_stick[4] = {0, 0, 0, 0};
             pads_read(&menu_buttons, menu_stick, NULL);
         }
+        publish_menu_stick(menu_stick);
     }
     if (connected && !played) {
         read_input(&buttons, &taps, stick);
+        buttons = game_achievement_shoulders(buttons);
         const int sprint_enabled = sprint_frame;
         const int synthetic_sprint = buttons >> B_SPRINT & 1;
         buttons &= ~(1ULL << B_SPRINT);

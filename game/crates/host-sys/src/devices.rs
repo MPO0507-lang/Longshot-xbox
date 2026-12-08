@@ -379,6 +379,35 @@ pub fn pad_raw() -> u32 {
     }
 }
 
+/// Filtered left-stick axes for the UI, with up positive.
+#[must_use]
+pub fn menu_left_stick() -> [i16; 2] {
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: a value call.
+        let [xl, xh, yl, yh] = unsafe { crate::ffi::hos_menu_left_stick() }.to_le_bytes();
+        [i16::from_le_bytes([xl, xh]), i16::from_le_bytes([yl, yh])]
+    }
+    #[cfg(feature = "fake")]
+    {
+        [0; 2]
+    }
+}
+
+/// Whether a PlayStation controller's touchpad is held as Pause under the split touchpad setting.
+#[must_use]
+pub fn touchpad_pause_held() -> bool {
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: a value call, supported on any thread.
+        unsafe { crate::ffi::hos_pad_touch_presses() & 2 != 0 }
+    }
+    #[cfg(feature = "fake")]
+    {
+        false
+    }
+}
+
 /// Whether the key is down, whoever's the input is.
 #[must_use]
 pub fn key_held(vk: i32) -> bool {

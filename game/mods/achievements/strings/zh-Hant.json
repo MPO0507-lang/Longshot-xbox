@@ -1,0 +1,510 @@
+{
+  "progress": "已解鎖 {unlocked}/{total} 項普通成就",
+  "all": "全部",
+  "locked": "未解鎖",
+  "unlocked": "已解鎖",
+  "{name} (Mod Achievement)": "{name}（模組成就）",
+  "pause": {
+    "collection": "收藏",
+    "equipment": "裝備",
+    "items": "道具",
+    "achievements": "成就",
+    "system": "系統",
+    "toastSettings": "通知設置",
+    "allProgress": "{name} ({unlocked}/{total})",
+    "toast": {
+      "notifications": "顯示解鎖通知",
+      "toast_corner": "位置",
+      "toast_size": "大小",
+      "toast_duration": "顯示時間",
+      "toast_animation": "通知動畫",
+      "toast_details": "顯示說明"
+    }
+  },
+  "browser": {
+    "title": "成就",
+    "tab": "{name} ({count})",
+    "tier": {
+      "green": "◆ 綠色",
+      "blue": "◆ 藍色",
+      "red": "◆ 紅色",
+      "gold": "◆ 金色"
+    },
+    "noneUnlocked": "尚未解鎖任何成就。",
+    "noneLocked": "已解鎖全部成就。"
+  },
+  "awards": "已解鎖 {count} 項成就",
+  "toast": {
+    "hudTitle": "成就通知",
+    "previewTitle": "預覽",
+    "batch": "打開“成就”查看已解鎖的內容。"
+  },
+  "tier": {
+    "green": "◆ 綠色盧比",
+    "blue": "◆ 藍色盧比",
+    "red": "◆ 紅色盧比",
+    "gold": "◆ 金色盧比"
+  },
+  "achievement": {
+    "forest-beans": {
+      "title": "在森林扎根",
+      "description": "在科奇利森林的一塊地裡種一顆豆，並在迷失森林的兩塊地裡各種一顆豆。",
+      "hint": "在家附近和分岔的林間小路旁，找找鬆軟的泥土。"
+    },
+    "megaton-hammer": {
+      "title": "獲得巨錘",
+      "description": "獲得萬噸鎚。",
+      "hint": "在火山神殿高處尋找一項限時試煉。"
+    },
+    "zeldas-lullaby": {
+      "title": "王家的旋律",
+      "description": "學會薩爾達搖籃曲。",
+      "hint": "完成你第一次覲見王族的全過程。"
+    },
+    "fairy-death-mountain": {
+      "title": "死亡之山的大妖精",
+      "description": "在死亡之山山頂獲得迪熒之火。",
+      "hint": "沿山路登頂後，找找隱藏的入口。"
+    },
+    "fairy-zoras-fountain": {
+      "title": "卓拉之泉的大妖精",
+      "description": "在卓拉之泉獲得花柔之風。",
+      "hint": "沿水之王國以外的岸邊前行，查看遠處的角落。"
+    },
+    "fairy-desert-colossus": {
+      "title": "沙漠巨像的大妖精",
+      "description": "在沙漠巨像獲得娜如之愛。",
+      "hint": "到沙漠另一邊後，查看棕櫚樹附近的牆壁。"
+    },
+    "fairy-death-mountain-crater": {
+      "title": "火山口的大妖精",
+      "description": "在死亡之山火山口將魔力提升至兩倍。",
+      "hint": "能抵禦熱氣之後，到火山口尋找堵住的岔路。"
+    },
+    "fairy-ganons-castle": {
+      "title": "蓋儂城堡的大妖精",
+      "description": "在蓋儂城堡外將防禦力提升至兩倍。",
+      "hint": "最後一戰之前，再去查看要塞外那些堵住的通道。"
+    },
+    "all-great-fairies": {
+      "title": "尋找所有大妖精",
+      "description": "在同一個存檔中獲得全部{target}位大妖精的祝福。"
+    },
+    "skulltulas-100": {
+      "title": "全部黃金蜘蛛徽章",
+      "description": "在同一個存檔中收集全部{target}枚黃金蜘蛛徽章。"
+    },
+    "get-every-achievement": {
+      "title": "達成全部基礎成就",
+      "description": "達成基礎目錄中的全部綠色、藍色和紅色盧比成就。"
+    },
+    "slingshot": {
+      "title": "獲得妖精彈弓",
+      "description": "獲得妖精彈弓。",
+      "hint": "在第一個迷宮裡找找能幫你擊中遠處目標的道具。"
+    },
+    "bomb-bag": {
+      "title": "獲得炸彈袋",
+      "description": "獲得炸彈袋。",
+      "hint": "童年時探索山上的第一個迷宮。"
+    },
+    "boomerang": {
+      "title": "獲得迴旋鏢",
+      "description": "獲得迴旋鏢。",
+      "hint": "搜查童年旅程最後一個迷宮的岔路。"
+    },
+    "bow": {
+      "title": "獲得妖精之弓",
+      "description": "獲得妖精之弓。",
+      "hint": "回到熟悉的森林後，探索藏在深處的神殿。"
+    },
+    "hookshot": {
+      "title": "獲得鉤索",
+      "description": "獲得鉤索。",
+      "hint": "成年後，循著墓地看守留下的蹤跡前進。"
+    },
+    "longshot": {
+      "title": "獲得長鉤索",
+      "description": "將鉤索升級為長鉤索。",
+      "hint": "在水位會變化的水淹的神殿裡尋找道具的升級。"
+    },
+    "lens-of-truth": {
+      "title": "獲得真實眼鏡",
+      "description": "獲得真實眼鏡。",
+      "hint": "童年時重訪熟悉的村莊，到街道下方找找。"
+    },
+    "fairy-ocarina": {
+      "title": "獲得妖精之笛",
+      "description": "獲得妖精之笛。",
+      "hint": "離家前，去見見在通道旁等你的朋友。"
+    },
+    "ocarina-of-time": {
+      "title": "獲得時之笛",
+      "description": "獲得時之笛。",
+      "hint": "集齊三件聖物後，回到通往城堡的路口。"
+    },
+    "fire-arrows": {
+      "title": "獲得火箭",
+      "description": "獲得火箭。",
+      "hint": "湖水恢復後，讀一讀岸邊的刻字。"
+    },
+    "ice-arrows": {
+      "title": "獲得冰箭",
+      "description": "獲得冰箭。",
+      "hint": "贏得沙漠守衛的信任後，去找那項可以自由參加的技巧試煉。"
+    },
+    "light-arrows": {
+      "title": "獲得光箭",
+      "description": "獲得光箭。",
+      "hint": "完成神殿的任務後，聽從呼喚，回到熟悉的聖所。"
+    },
+    "kokiri-sword": {
+      "title": "獲得科奇里之劍",
+      "description": "獲得科奇里之劍。",
+      "hint": "在故鄉村莊練習場的另一頭找一條窄道。"
+    },
+    "master-sword": {
+      "title": "獲得大師之劍",
+      "description": "獲得大師之劍。",
+      "hint": "王城附近的古老聖所藏著比入口所見更多的東西。"
+    },
+    "giants-knife": {
+      "title": "巨人小刀",
+      "description": "購買這把易折的刀刃，或完成獲得大鼓隆之劍的交換任務。",
+      "hint": "長大後，看看鐵匠有什麼可賣的。"
+    },
+    "biggoron-sword": {
+      "title": "獲得大鼓隆之劍",
+      "description": "獲得大鼓隆之劍。",
+      "hint": "成年後別在最初幾次交易後停下，繼續以物易物。"
+    },
+    "deku-shield": {
+      "title": "獲得德庫木盾",
+      "description": "獲得德庫木盾。",
+      "hint": "進入第一個迷宮前，去村裡的店看看。"
+    },
+    "hylian-shield": {
+      "title": "獲得海利亞盾",
+      "description": "獲得海利亞盾。",
+      "hint": "走山路前，先在城裡尋找更結實的裝備。"
+    },
+    "mirror-shield": {
+      "title": "獲得鏡盾",
+      "description": "獲得鏡盾。",
+      "hint": "成年後回到沙漠神殿，探索它的另一邊。"
+    },
+    "goron-tunic": {
+      "title": "獲得鼓隆服",
+      "description": "獲得鼓隆服。",
+      "hint": "成年後，在山上的村落里找一位行動飛快的居民。"
+    },
+    "zora-tunic": {
+      "title": "獲得卓拉服",
+      "description": "獲得卓拉服。",
+      "hint": "成年後訪問冰封的領地，看看還有誰需要幫忙。"
+    },
+    "iron-boots": {
+      "title": "獲得重鐵靴",
+      "description": "獲得重鐵靴。",
+      "hint": "探索冰封水道附近的冰洞。"
+    },
+    "hover-boots": {
+      "title": "獲得浮空靴",
+      "description": "獲得浮空靴。",
+      "hint": "在牆壁會欺騙你的神殿裡，進門不遠處尋找寶物。"
+    },
+    "goron-bracelet": {
+      "title": "獲得鼓隆手環",
+      "description": "獲得鼓隆手環。",
+      "hint": "用在旅途中學到的東西贏得山上村落首領的認可。"
+    },
+    "silver-gauntlets": {
+      "title": "獲得銀手套",
+      "description": "獲得銀手套。",
+      "hint": "以孩童的姿態探索沙漠遺跡，即使有些地方還進不去。"
+    },
+    "golden-gauntlets": {
+      "title": "獲得金手套",
+      "description": "獲得金手套。",
+      "hint": "在為決戰做準備時，調查最後一座要塞中最黑暗的試煉。"
+    },
+    "silver-scale": {
+      "title": "獲得銀色鱗片",
+      "description": "獲得銀色鱗片。",
+      "hint": "童年時去水之王國的潛水試煉試試身手。"
+    },
+    "golden-scale": {
+      "title": "獲得金色鱗片",
+      "description": "獲得金色鱗片。",
+      "hint": "成年後，給釣魚人帶去一條出色的漁獲。"
+    },
+    "gerudo-token": {
+      "title": "獲得格魯德許可證",
+      "description": "獲得格魯德許可證。",
+      "hint": "幫助那些被要塞守衛扣押的人。"
+    },
+    "fairy-hyrule-castle": {
+      "title": "海拉魯城堡的大妖精",
+      "description": "獲得回旋斬升級。",
+      "hint": "童年時查看城堡外圍可疑的石牆。"
+    },
+    "bottle-cuccos": {
+      "title": "走失的咕咕雞",
+      "description": "在卡卡利科村獲得作為獎勵的瓶子。",
+      "hint": "幫村民找回跑散的東西。"
+    },
+    "bottle-talon": {
+      "title": "牧場的獎勵",
+      "description": "在隆隆牧場獲得作為獎勵的瓶子。",
+      "hint": "童年去牧場時，試試牧場主在屋內準備的遊戲。"
+    },
+    "bottle-ruto": {
+      "title": "露朵的信",
+      "description": "找到露朵的信以獲得瓶子。",
+      "hint": "童年時，到水路交匯的湖裡看看水下有什麼。"
+    },
+    "bottle-potion-shop": {
+      "title": "店主的獎勵",
+      "description": "從藥水店主那裡獲得作為獎勵的瓶子。",
+      "hint": "拜訪製作藥劑的人，看看對方需要什麼。"
+    },
+    "bottle-poe-collector": {
+      "title": "幽靈收藏家",
+      "description": "從幽靈收藏家那裡獲得作為獎勵的瓶子。",
+      "hint": "成年後，去城門附近問問收藏家願意收什麼。"
+    },
+    "first-boss-container": {
+      "title": "首個首領心之容器",
+      "description": "打敗首領，贏得首個完整的心之容器。"
+    },
+    "first-heart-piece": {
+      "title": "首塊心之碎片",
+      "description": "找到第一塊心之碎片。"
+    },
+    "first-container-from-pieces": {
+      "title": "四塊碎片合成一顆心",
+      "description": "用心之碎片合成第一個心之容器。"
+    },
+    "ten-hearts": {
+      "title": "十顆心",
+      "description": "將生命值上限提高到10顆，包含初始的3顆。"
+    },
+    "max-hearts": {
+      "title": "生命值上限全滿",
+      "description": "達到20顆心的最高上限。"
+    },
+    "first-bean": {
+      "title": "種下魔法豆",
+      "description": "種下第一顆魔法豆。"
+    },
+    "two-beans": {
+      "title": "兩棵嫩芽",
+      "description": "在兩塊不同的地裡種下魔法豆。"
+    },
+    "secret-bean": {
+      "title": "沙中的嫩芽",
+      "description": "在沙漠巨像種一顆魔法豆。",
+      "hint": "乾旱的地方也可能藏著一小塊鬆軟的泥土。"
+    },
+    "all-beans": {
+      "title": "種下全部魔法豆",
+      "description": "在同一個存檔中的{target}塊地裡各種一顆「魔豆」。"
+    },
+    "first-fairy-thought": {
+      "title": "首次發現妖精思緒",
+      "description": "找到第一條妖精思緒。"
+    },
+    "ten-fairy-thoughts": {
+      "title": "十條妖精思緒",
+      "description": "找到10條不同的妖精思緒。"
+    },
+    "all-fairy-thoughts": {
+      "title": "全部妖精思緒",
+      "description": "在同一個存檔中閱讀全部{target}條妖精思緒。"
+    },
+    "first-mask-sale": {
+      "title": "首次賣出面具",
+      "description": "賣出你的第一個面具。"
+    },
+    "mask-of-truth": {
+      "title": "真實面具",
+      "description": "完成面具交易任務。",
+      "hint": "有位店主需要幫忙尋找顧客。"
+    },
+    "first-skulltula": {
+      "title": "首枚黃金蜘蛛徽章",
+      "description": "收集第一枚黃金蜘蛛徽章。"
+    },
+    "skulltulas-10": {
+      "title": "十枚黃金蜘蛛徽章",
+      "description": "收集10枚黃金蜘蛛徽章。"
+    },
+    "all-bottles": {
+      "title": "收集所有瓶子",
+      "description": "在同一個存檔中領取全部{target}份瓶子獎勵。"
+    },
+    "all-tools": {
+      "title": "找齊所有工具",
+      "description": "在同一個存檔中集齊計入成就的{target}項道具和法術。各升級版本分別計數。"
+    },
+    "all-equipment": {
+      "title": "找齊所有裝備",
+      "description": "在同一個存檔中集齊計入成就的{target}件裝備，包括各升級版本。"
+    },
+    "all-songs": {
+      "title": "學會所有歌曲",
+      "description": "在同一個存檔中學會成就目錄裡的全部{target}首歌曲。"
+    },
+    "sarias-song": {
+      "title": "學會莎莉亞之歌",
+      "description": "學會莎莉亞之歌。",
+      "hint": "造訪城堡之後回到森林，尋找留在那裡的朋友。"
+    },
+    "song-of-time": {
+      "title": "學會時之歌",
+      "description": "學會時之歌。",
+      "hint": "留心童年旅程結束時為你留下的教導。"
+    },
+    "song-of-storms": {
+      "title": "學會暴風雨之歌",
+      "description": "學會暴風雨之歌。",
+      "hint": "成年後去和村裡的樂師聊聊。"
+    },
+    "eponas-song": {
+      "title": "學會伊波娜之歌",
+      "description": "學會伊波娜之歌。",
+      "hint": "童年時在牧場待一會，聽聽熟悉馬匹的人唱歌。"
+    },
+    "suns-song": {
+      "title": "學會太陽之歌",
+      "description": "學會太陽之歌。",
+      "hint": "到村民紀念逝者的地方尋找古老的教導。"
+    },
+    "scarecrows-song": {
+      "title": "學會稻草人之歌",
+      "description": "學會稻草人之歌。",
+      "hint": "湖邊有人能把曲調記得出奇牢。"
+    },
+    "minuet-of-forest": {
+      "title": "學會森之小步舞曲",
+      "description": "學會森之小步舞曲。",
+      "hint": "回到童年認識的那片林中空地，它就在森林深處。"
+    },
+    "bolero-of-fire": {
+      "title": "學會火之波麗露舞曲",
+      "description": "學會火之波麗露舞曲。",
+      "hint": "成年後，沿著通往火山口內神殿的路前進。"
+    },
+    "serenade-of-water": {
+      "title": "學會水之小夜曲",
+      "description": "學會水之小夜曲。",
+      "hint": "穿過冰洞，看看盡頭有誰在等你。"
+    },
+    "nocturne-of-shadow": {
+      "title": "學會闇之夢幻曲",
+      "description": "學會闇之夢幻曲。",
+      "hint": "完成幾座神殿的試煉後，再去墓地旁的村莊看看。"
+    },
+    "requiem-of-spirit": {
+      "title": "學會魂之慰靈曲",
+      "description": "學會魂之慰靈曲。",
+      "hint": "成年後第一次來到沙漠另一邊時，找找能為你指路的人。"
+    },
+    "prelude-of-light": {
+      "title": "學會光之前奏曲",
+      "description": "學會光之前奏曲。",
+      "hint": "成年後完成首座神殿的試煉，再回到旅途發生轉折的聖所。"
+    }
+  },
+  "bossStory": {
+    "title": "擊敗{name}",
+    "description": "在一般遊玩中贏得這場戰鬥。",
+    "hint": {
+      "gohma": "尋找潛伏在古樹深處的敵人。",
+      "king-dodongo": "探索洞窟最深處的房間。",
+      "barinade": "沿著通道前往這座活迷宮的中心。",
+      "phantom-ganon": "仔細查看森林神殿裡的畫。",
+      "volvagia": "進入火之神殿下方的房間。",
+      "morpha": "在水之神殿尋找水流擾動的源頭。",
+      "bongo-bongo": "跨過墓地下的最後一道門檻。",
+      "twinrova": "探索沙漠神殿盡頭的房間。",
+      "wolfos": "沿著林間小路走向熟悉的空地。",
+      "lizalfos": "在洞窟裡尋找兩名劍士。",
+      "big-octo": "在活生生的迷宮中沿著蹤跡尋找。",
+      "stalfos-forest": "到森林神殿深處尋找有人把守的房間。",
+      "meg": "跟隨神殿中最後一道遊盪的光。",
+      "flare-dancer": "尋找火山神殿裡有人把守的房間。",
+      "white-wolfos": "沿著結冰的通道走到最後一間房。",
+      "dark-link": "調查湖底的房間。",
+      "dead-hand": "搜查村莊古井下的房間。",
+      "stalfos-shadow": "探索墓地下方時保持警覺。",
+      "gerudo-thief": "循著求救聲深入堡壘。",
+      "dinolfos": "沿著山路尋找有人把守的試煉。",
+      "iron-knuckle-silver": "以孩童的身分探索沙漠神殿。",
+      "iron-knuckle-nabooru": "探索沙漠神殿最後一間有人把守的房間。",
+      "iron-knuckle-pair": "繼續登上有人把守的高塔。",
+      "ganondorf": "抵達高塔頂端的房間。",
+      "ganon": "推進劇情，直到最後一戰。"
+    }
+  },
+  "bossTime": {
+    "reveal": "在劇情中擊敗這個敵人，即可揭曉成就達成條件。",
+    "hiddenTrial": "計時試煉",
+    "title": {
+      "gold": "{name} - 金牌用時",
+      "master": "{name} - 大師用時"
+    },
+    "goal": {
+      "gold": "達到金牌目標用時。",
+      "master": "達到大師目標用時。"
+    },
+    "comparison": "最佳用時 {time} · 目標 {target}",
+    "trial": {
+      "spiritual-stones": "連續戰鬥考驗 「三顆精靈石」",
+      "five-sages": "連續戰鬥考驗 「五賢者覺醒」",
+      "hero-of-time": "連續戰鬥考驗 「時之勇者覺醒～決戰」"
+    },
+    "variantName": "{name}（{variant}）",
+    "variant": {
+      "forest": "森林神殿",
+      "shadow": "闇之神殿",
+      "silver": "銀色",
+      "nabooru": "娜波露"
+    }
+  },
+  "count": "{current} / {target}",
+  "hidden": {
+    "title": "隱藏成就",
+    "description": "解鎖後顯示達成條件。"
+  },
+  "gold": {
+    "unlocked": "最終成就已解鎖",
+    "locked": "最終成就"
+  },
+  "Achievements": "成就",
+  "Enable achievements": "啟用成就",
+  "Close Achievements": "關閉成就",
+  "Show toast on achievement unlock": "解鎖成就時顯示通知",
+  "Toast corner": "通知位置",
+  "Toast size": "通知大小",
+  "Toast duration": "通知顯示時間",
+  "Animate toasts": "通知動畫",
+  "Show achievement description": "顯示成就說明",
+  "Top right": "右上角",
+  "Top left": "左上角",
+  "Bottom right": "右下角",
+  "Bottom left": "左下角",
+  "Small": "小",
+  "Middle": "中",
+  "Big": "大",
+  "Short": "短",
+  "Standard": "標準",
+  "Long": "長",
+  "Track and award achievements, and show the Achievements page in the pause menu. Turning this off keeps your earned achievements.": "記錄並授予成就，在暫停菜單中顯示成就頁面。停用後仍會保留已獲得的成就。",
+  "Show a pop-up when you earn an achievement. The preview buttons still work when this is off.": "解鎖成就時顯示通知。即使關閉通知，也可以使用預覽按鈕。",
+  "Scale the toast card, gem, and text together.": "統一縮放通知卡片、盧比圖標和文字。",
+  "How long the toast stays on the screen. The final Gold toast stays visible a little longer.": "設置通知在屏幕上的顯示時間。最終金色盧比通知的顯示時間稍長。",
+  "Slide and fade the toast in and out. Turn this off for an instant appearance.": "讓通知滑動並淡入淡出。關閉後會立即顯示。",
+  "Track game milestones and earn Green, Blue, Red and Gold Rupee achievements.": "記錄冒險中的重要進展，解鎖綠色、藍色、紅色和金色盧比成就。",
+  "Show the description below the achievement title. Turn this off for a smaller toast.": "在成就標題下方顯示說明。關閉後通知會更小。"
+}

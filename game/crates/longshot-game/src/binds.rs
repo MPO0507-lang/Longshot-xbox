@@ -75,6 +75,12 @@ pub extern "C" fn game_binds_generation() -> u32 {
     GENERATION.load(Ordering::Acquire)
 }
 
+/// Take the published bindings together, so both slots use the same settings snapshot.
+pub(crate) fn snapshot() -> Option<GameBinds> {
+    let _opened = doc(); // (the first read may come before game_init: opening publishes)
+    *PUBLISHED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The bindings now, copied into `out`. Any thread.
 ///
 /// # Safety
@@ -84,8 +90,7 @@ pub extern "C" fn game_binds_generation() -> u32 {
 pub unsafe extern "C" fn game_binds_read(out: *mut GameBinds) {
     // SAFETY: the caller's contract.
     let Some(out) = (unsafe { out.as_mut() }) else { return };
-    let _opened = doc(); // (the first read may come before game_init: opening publishes)
-    if let Some(copy) = *PUBLISHED.lock().unwrap_or_else(PoisonError::into_inner) {
+    if let Some(copy) = snapshot() {
         *out = copy;
     }
 }

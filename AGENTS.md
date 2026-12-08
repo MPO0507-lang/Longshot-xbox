@@ -59,6 +59,8 @@ everyone. This page is what an agent does on top.
 | Discovering project commands | `mise tasks`; [setup](docs/dev/setup.md), [developing](docs/dev/developing.md) |
 | Choosing or claiming work | [From claim to merge](docs/dev/developing.md#from-claim-to-merge), from the open issues (highest severity first); the [team-updates skill](https://git.magicbean.dev/MagicBeanDev/Tooling/src/branch/main/skills/team-updates/SKILL.md) before claiming |
 | Before starting or claiming a change | the [prior-work skill](.claude/skills/prior-work/SKILL.md) |
+| Adding a built-in achievement | [Catalog and verification guide](game/mods/achievements/README.md#add-a-built-in-achievement) |
+| Reviewing Achievements | [Achievements review checklist](game/mods/achievements/REVIEW.md) |
 | Building, running or testing a change | [developing](docs/dev/developing.md) |
 | What a change must meet (switches, code rules, PRs) | [standards](docs/dev/standards.md) |
 | Fixing a bug | the [fix-with-test skill](.claude/skills/fix-with-test/SKILL.md) |

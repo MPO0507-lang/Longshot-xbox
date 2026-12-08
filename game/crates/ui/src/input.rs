@@ -361,6 +361,10 @@ pub struct Output {
     pub hints: Option<Arc<[crate::ops::Hint]>>,
     /// The focused control's name for a host's status: its `label`, else a Tabs' shown title, else its `focusKey`.
     pub focus: Option<Arc<str>>,
+    /// The mod whose window has input focus.
+    pub focus_owner: Option<Arc<str>>,
+    /// The last focus-changing input or message processed with this tick.
+    pub focus_epoch: u64,
     /// A control has the focus (in the window with it): the host's hint bar shows only then.
     pub focused: bool,
     /// The system cursor's shape for what is under the pointer ([`cursor`]).
@@ -451,6 +455,8 @@ pub struct Input {
     pub compose_caret: Option<usize>,
     /// The page the renderer hosts this present.
     pub host: Option<crate::core::Host>,
+    /// The rendered game area for HUD roots that follow the menu layout, in window pixels.
+    pub game_hud_bounds: Option<[f32; 4]>,
     /// The serial of the last frame whose texture changes the renderer took (`None`: none yet), for
     /// [`crate::thread::UiThread::present`].
     pub taken: Option<u64>,
@@ -460,6 +466,8 @@ pub struct Input {
     pub pointer_in: u64,
     /// The popped-out window with the system's focus (its key; 0: none): the keys and the text are its.
     pub focus_in: u64,
+    /// The host's serial for pointer presses and messages that can change window focus.
+    pub focus_epoch: u64,
     /// What was typed while another system window had the focus, in presents merged into this one ([`Input::absorb`]),
     /// kept aside by that focus, in order: given back if a present merged later has that focus again, else never
     /// delivered. The UI reads only `nav`, `keys`, `repeat_keys` and `text`.
@@ -613,9 +621,11 @@ impl Input {
             && self.buttons == last.buttons
             && self.flags == last.flags
             && self.host == last.host
+            && self.game_hud_bounds == last.game_hud_bounds
             && self.popouts == last.popouts
             && self.pointer_in == last.pointer_in
             && self.focus_in == last.focus_in
+            && self.focus_epoch == last.focus_epoch
     }
 
     /// Held: a [`flag`].

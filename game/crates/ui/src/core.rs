@@ -344,6 +344,7 @@ pub struct Core {
     size: [u32; 2],
     scale: f32,
     screen: [f32; 2],
+    game_hud_bounds: [f32; 4],
     serial: u64,
     hud_hidden: bool,
     /// A page was hosted in this tick (the host opened it by a key or a button): the pointer's place this tick is no
@@ -408,6 +409,8 @@ pub struct Core {
     help_over: Option<Key>,
     /// The control whose help was last told to the `onHelp` Boxes of its root.
     helped: Option<Key>,
+    /// The control actually hovered or focused when help was last sent.
+    help_active: Option<Key>,
     /// The Scrolls and Lists that follow their end the player scrolled away from it.
     unfollowed: std::collections::HashSet<Key>,
     /// Each Scroll's `selected` child last scrolled into view.
@@ -570,6 +573,7 @@ impl Core {
             size: [0, 0],
             scale: 1.0,
             screen: [1920.0, 1080.0],
+            game_hud_bounds: [0.0, 0.0, 1920.0, 1080.0],
             serial: 0,
             hud_hidden: false,
             hosted_now: false,
@@ -605,6 +609,7 @@ impl Core {
             again: false,
             help_over: None,
             helped: None,
+            help_active: None,
             unfollowed: std::collections::HashSet::new(),
             revealed: HashMap::new(),
             work: Work::default(),
@@ -1380,6 +1385,11 @@ impl Core {
                 d.all_dirty = true;
             }
         }
+        let hud_bounds = input
+            .game_hud_bounds
+            .map_or([0.0, 0.0, self.screen[0], self.screen[1]], |bounds| bounds.map(|px| px / self.scale));
+        let hud_bounds_changed = hud_bounds != self.game_hud_bounds;
+        self.game_hud_bounds = hud_bounds;
         if input.glyphs != self.glyphs {
             // (each ButtonPrompt is as wide as its cap's text, which the glyphs choose)
             self.glyphs = input.glyphs;
@@ -1493,6 +1503,7 @@ impl Core {
             self.dense = None;
         }
         let shown_changed = hidden
+            || hud_bounds_changed
             || clocked
             || dense
             || before.4 != after.4
@@ -2223,7 +2234,7 @@ impl Core {
             }
         }
         // (HUD roots of a region stacked; the player's region for it first)
-        if let Some(Surface::Hud { region, anchor, margin, .. }) = surface
+        if let Some(Surface::Hud { region, anchor, margin, game_bounds, .. }) = surface
             && let Some(r) = self.roots.get_mut(k)
         {
             let region = self.hud_places.get(k).and_then(|p| p.0).filter(|r| *r < 9).unwrap_or(region);
@@ -2231,14 +2242,20 @@ impl Core {
             let m = f32::from(margin);
             let col = f32::from(anchor.unwrap_or(region % 3));
             let row = region / 3;
-            let x = m + (self.screen[0] - 2.0 * m - size[0]) * col * 0.5;
-            let used = hud_stack.entry(region).or_insert(0.0);
-            let y = match row {
-                0 => m + *used,
-                1 => (self.screen[1] - size[1]) * 0.5 + *used,
-                _ => self.screen[1] - m - size[1] - *used,
-            };
-            *used += size[1] + 12.0;
+            let [left, top, width, height] =
+                if game_bounds { self.game_hud_bounds } else { [0.0, 0.0, self.screen[0], self.screen[1]] };
+            let x = left + m + (width - 2.0 * m - size[0]) * col * 0.5;
+            let anchor_y = top
+                + match row {
+                    0 => m,
+                    1 => (height - size[1]) * 0.5,
+                    _ => height - m - size[1],
+                };
+            // The next root can use different bounds. Stack from the placed edge in screen pixels.
+            let y = hud_stack.get(&region).map_or(anchor_y, |edge| {
+                if row == 2 { anchor_y.min(*edge - size[1]) } else { anchor_y.max(*edge) }
+            });
+            hud_stack.insert(region, if row == 2 { y - 12.0 } else { y + size[1] + 12.0 });
             if r.at != [x, y] {
                 r.at = [x, y];
                 r.dirty = true;
@@ -2567,17 +2584,20 @@ impl Core {
 
     /// The control whose help shows (the focused one, or with the pointer the one under it) told to the Boxes of its
     /// root, and of the root before, that asked (`onHelp`), when it changes.
-    fn tell_help(&mut self) {
-        let now = self.help_over.filter(|_| !self.ring).or_else(|| self.window_focus.and(self.focus));
-        if now == self.helped {
+    fn tell_help(&mut self, input: &Input) {
+        let focused = self.window_focus.and(self.focus);
+        let now = self.help_over.filter(|_| !self.ring).or(focused);
+        let active = if self.ring { focused } else { self.hover.filter(|_| input.has(flag::POINTER_IN)) };
+        if now == self.helped && active == self.help_active {
             return;
         }
         let was = std::mem::replace(&mut self.helped, now);
+        let was_active = std::mem::replace(&mut self.help_active, active);
         let texts = now.and_then(|k| self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1))).map(|n| {
             (n.props.label.as_deref().unwrap_or("").to_owned(), n.props.help.as_deref().unwrap_or("").to_owned())
         });
         let mut told = Vec::new();
-        for k in [was, now].into_iter().flatten() {
+        for k in [was, now, was_active, active].into_iter().flatten() {
             let Some(d) = self.mods.get(&k.0) else { continue };
             let root = d.root_of(k.1);
             // (the root's: what shows now when it is the root now's control is in, else nothing)
@@ -2586,6 +2606,10 @@ impl Core {
             } else {
                 Default::default()
             };
+            let active_key = active
+                .filter(|a| a.0 == k.0 && d.root_of(a.1) == root)
+                .and_then(|a| d.nodes.get(&a.1)?.props.focus_key.as_deref())
+                .unwrap_or("");
             for (id, n) in &d.nodes {
                 if n.props.want & want::HELP != 0
                     && d.root_of(*id) == root
@@ -2593,7 +2617,7 @@ impl Core {
                     && self.events.len() < crate::caps::EVENTS
                 {
                     told.push((k.0, *id));
-                    let payload = Payload::Help(label.clone(), help.clone());
+                    let payload = Payload::Help(label.clone(), help.clone(), active_key.to_owned());
                     self.events.push(Event { mod_serial: k.0, node: *id, kind: Ev::Help, payload });
                 }
             }
@@ -2601,7 +2625,7 @@ impl Core {
     }
 
     fn finish_output(&mut self, input: &Input) {
-        self.tell_help();
+        self.tell_help(input);
         let mut f = 0;
         let over = self.window_at(input.pointer).is_some();
         if over && input.has(flag::POINTER_IN) {
@@ -2665,6 +2689,8 @@ impl Core {
             label: helped.as_ref().and_then(|p| p.label.clone()),
             help: helped.as_ref().and_then(|p| p.help.clone()),
             focus: props.as_ref().and_then(|p| focus_name(p)),
+            focus_owner: self.window_focus.and_then(|k| self.mods.get(&k.0)).map(|d| Arc::clone(&d.id)),
+            focus_epoch: input.focus_epoch,
             hints: self.hints_in(),
             focused: self.window_focus.and(self.focus).is_some(),
             compacts: self.compacts,
@@ -3308,6 +3334,20 @@ impl Core {
         None
     }
 
+    /// The closest vertical focus group, shared by a container's focusable descendants.
+    fn vertical_focus_group(&self, hit: &Hit) -> Option<(u32, &str)> {
+        let doc = self.mods.get(&hit.serial)?;
+        let mut id = hit.id;
+        for _ in 0..crate::caps::DEPTH {
+            let node = doc.nodes.get(&id)?;
+            if let Some(group) = &node.props.vertical_focus_group {
+                return Some((hit.serial, group));
+            }
+            id = node.parent;
+        }
+        None
+    }
+
     /// The control focused last in one of the pages that root `w` and its slots' fillers show (innermost last), if it
     /// is there.
     fn remembered(&self, w: Key) -> Option<Key> {
@@ -3373,6 +3413,10 @@ impl Core {
             return;
         }
         if let Some(was) = self.focus {
+            if self.hit(was).is_some_and(|h| h.props.align_selection_on_focus) {
+                self.widgets.list.remove(&was);
+                self.widgets.easing.remove(&was);
+            }
             self.post_if(was, want::BLUR, Ev::Blur, Payload::None);
             self.dirty_root_of(was);
         }
@@ -4013,6 +4057,23 @@ impl Core {
         if h.props.options.is_empty() || p[1] < h.rect[1] || p[1] >= h.rect[1] + strip {
             return None;
         }
+        if h.props.external_titles {
+            let width = h.rect[2] - h.rect[0];
+            if width <= 0.0 || p[0] < h.rect[0] || p[0] >= h.rect[2] {
+                return None;
+            }
+            let fraction = (p[0] - h.rect[0]) / width;
+            let widths = &h.props.external_title_widths;
+            if widths.len() == h.props.options.len() {
+                let x = fraction * widths.iter().sum::<f32>();
+                let mut end = 0.0;
+                return widths.iter().position(|w| {
+                    end += w;
+                    x < end
+                });
+            }
+            return Some((fraction * h.props.options.len() as f32) as usize);
+        }
         let rtl = self
             .roots
             .iter()
@@ -4247,9 +4308,7 @@ impl Core {
                     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                     let row = (y / h.props.item_size).floor() as u32;
                     if row < h.props.count && self.widgets.selected_of(k, &h.props) != Some(row) {
-                        self.widgets.list.insert(k, (row, h.props.selected_index));
-                        self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(f64::from(row)));
-                        self.dirty_root_of(k);
+                        self.select_list_row(&h, row);
                     }
                 }
             }
@@ -4647,8 +4706,7 @@ impl Core {
                 let step = if inp.nav & navb::UP != 0 { -1 } else { 1 };
                 let sel = self.widgets.selected_of(k, &p);
                 if let Some(n) = nav::list_step(sel, p.count, step) {
-                    self.widgets.list.insert(k, (n, p.selected_index));
-                    self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(f64::from(n)));
+                    self.select_list_row(h, n);
                     // (the item reached scrolled into view, whether it is rendered yet or not)
                     let view = h.rect[3] - h.rect[1];
                     #[allow(clippy::cast_precision_loss)]
@@ -4658,7 +4716,6 @@ impl Core {
                     if d != 0.0 {
                         self.ease_scroll(k, self.scroll_target(k) + d);
                     }
-                    self.dirty_root_of(k);
                     return true;
                 }
             }
@@ -4707,12 +4764,15 @@ impl Core {
         self.tab_focus = None;
         // (not the banner's menu: the tab bar's last stop, reached from it alone. Up and Down into a search over the
         //  rows reach its field, not the button beside it (its focus key's ":keys"): Right reaches that)
-        let into_search = matches!(dir, Dir::Up | Dir::Down) && !cur.is_some_and(Hit::is_search);
+        let vertical = matches!(dir, Dir::Up | Dir::Down);
+        let group = if vertical { cur.and_then(|hit| self.vertical_focus_group(hit)) } else { None };
+        let into_search = vertical && !cur.is_some_and(Hit::is_search);
         let side = |h: &Hit| h.is_search() && h.props.focus_key.as_deref().is_some_and(|k| k.ends_with(":keys"));
         let focusable: Vec<&Hit> = hits
             .iter()
             .filter(|h| (h.kind.focusable() && !h.props.disabled || h.kind == Kind::List) && !h.props.banner)
             .filter(|h| !(into_search && side(h)))
+            .filter(|h| group.is_none_or(|group| self.vertical_focus_group(h) == Some(group)))
             .collect();
         let items: Vec<Item> = focusable
             .iter()
@@ -4738,9 +4798,48 @@ impl Core {
             .collect();
         let at = cur.and_then(|c| focusable.iter().position(|h| (h.serial, h.id) == (c.serial, c.id)));
         if let Some(to) = nav::nav_focus(&items, at, dir).and_then(|i| focusable.get(i)) {
-            let k = (to.serial, to.id);
-            self.set_focus(Some(k));
+            let row =
+                if !vertical && to.props.align_selection_on_focus { self.aligned_list_row(cur, to) } else { None };
+            self.set_focus(Some((to.serial, to.id)));
+            if let Some(row) = row {
+                self.select_list_row(to, row);
+            }
         }
+    }
+
+    fn select_list_row(&mut self, hit: &Hit, row: u32) {
+        let k = (hit.serial, hit.id);
+        self.widgets.list.insert(k, (row, hit.props.selected_index));
+        self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(f64::from(row)));
+        self.dirty_root_of(k);
+    }
+
+    /// Map the old selection's on-screen height into the destination list's current viewport.
+    /// Clamp to a visible row when the destination is shorter or scrolled to a different position.
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn aligned_list_row(&self, from: Option<&Hit>, to: &Hit) -> Option<u32> {
+        let to_key = (to.serial, to.id);
+        let last_row = to.props.count.checked_sub(1)? as f32;
+        let size = to.props.item_size;
+        if size <= 0.0 || to.visible[1] >= to.visible[3] {
+            return None;
+        }
+        let y = from.map_or(to.visible[1], |from| {
+            let key = (from.serial, from.id);
+            let midpoint = (from.visible[1] + from.visible[3]) * 0.5;
+            if from.kind == Kind::List
+                && let Some(row) = self.widgets.selected_of(key, &from.props).filter(|&i| i < from.props.count)
+            {
+                let center = (row as f32 + 0.5) * from.props.item_size - self.scroll_now(key);
+                (from.rect[1] + center * self.scale_of(key)).max(from.visible[1]).min(from.visible[3])
+            } else {
+                midpoint
+            }
+        });
+        let index = |y| ((y - to.rect[1]) / self.scale_of(to_key) + self.scroll_now(to_key)) / size;
+        let first = index(to.visible[1]).floor().max(0.0);
+        let last = (index(to.visible[3]).ceil() - 1.0).min(last_row);
+        (first <= last).then(|| index(y).floor().clamp(first, last) as u32)
     }
 
     /// A tab chosen by the player; `to_panel`: its panel's first control takes the focus once it shows (the tab keys and
@@ -5092,16 +5191,20 @@ impl Core {
                     json!({ "op": "path", "points": pts, "fill": c(fill), "fillTo": c(fill_to), "stroke": c(stroke),
                         "lineWidth": line, "closed": closed })
                 }
-                Cmd::Text { at, first, len, color, size, align, bold, shadow, font, step, ring, drop, tabular } => {
+                Cmd::Text { at, first, len, color, size, align, weight, shadow, font, step, ring, drop, tabular } => {
                     let text = list.text.get(*first..first.saturating_add(*len)).unwrap_or_default();
                     let align = match align {
                         TextAlign::Center => "center",
                         TextAlign::End => "end",
                         _ => "start",
                     };
-                    let font = if *font == crate::text::TextFont::Game { "game" } else { "ui" };
+                    let font = match font {
+                        crate::text::TextFont::Ui | crate::text::TextFont::Display => "ui",
+                        crate::text::TextFont::Game => "game",
+                        crate::text::TextFont::GameDisplay => "gameDisplay",
+                    };
                     json!({ "op": "text", "x": at[0], "y": at[1], "text": text, "color": c(color), "size": size,
-                        "align": align, "bold": bold, "shadow": c(shadow), "font": font, "shadowWidth": step,
+                        "align": align, "bold": *weight >= 700.0, "weight": weight, "shadow": c(shadow), "font": font, "shadowWidth": step,
                         "shadowRing": ring, "tabular": tabular, "dropShadow": drop.as_ref().map(|(dc, y)| json!({ "color": c(&Some(*dc)), "y": y })) })
                 }
                 Cmd::Image { src, rect, tint, fit } => {

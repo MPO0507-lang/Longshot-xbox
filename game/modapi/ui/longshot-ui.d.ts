@@ -50,12 +50,12 @@ declare module "longshot/ui" {
     bars(parts: readonly (Float32Array | Float64Array)[], o: { colors: readonly DrawColor[]; w: number; floor: number;
       ceil?: number; scale?: number; n?: number; x0?: number }): void;
     /** y is the text's top; x its start, middle or end (align). */
-    text(text: string | number, o: { x: number; y: number; color?: DrawColor; size?: TextSize; weight?: Weight;
+    text(text: string | number, o: { x: number; y: number; color?: DrawColor; size?: TextSize; weight?: Weight | number;
       align?: "start" | "center" | "end";
       /** An outline in this colour round the text, drawn by the game: legible over any ground. */
       shadow?: DrawColor;
-      /** The fonts tried first, as a style's `font`: "ui" (the default) or "game", the game's menu fonts. */
-      font?: "ui" | "game";
+      /** The fonts tried first, as a style's `font`. */
+      font?: "ui" | "game" | "gameDisplay";
       /** The outline's step, virtual px from the text to each copy of it in `shadow`'s colour (0 to 16; left out: a
        *  28th of the size, a pixel at least). */
       shadowWidth?: number;
@@ -71,7 +71,7 @@ declare module "longshot/ui" {
     clip(o: { x: number; y: number; w: number; h: number }, fn: (d: Draw) => void): void;
     /** An estimate of a text's size (the game's font is not the mod's to read): to place things beside a text, or use
      *  text's align to centre it exactly. */
-    measure(text: string | number, o?: { size?: TextSize; weight?: Weight; font?: "ui" | "game"; tabular?: boolean }): Size;
+    measure(text: string | number, o?: { size?: TextSize; weight?: Weight | number; font?: "ui" | "game" | "gameDisplay"; tabular?: boolean }): Size;
   }
   export interface PointerEvent {
     readonly x: number;
@@ -191,8 +191,9 @@ declare module "longshot/ui" {
     wordSpacing?: number;
     /** The fonts tried first: "ui", the UI's own (Atkinson Hyperlegible Next, the default), or "game", the game's
      *  menu fonts from the player's own files (the one nearest the text's weight first; the UI's where the files have
-     *  none). A letter the first lacks comes from the rest, as any text's. Inherited, as the other text properties. */
-    font?: "ui" | "game";
+     *  none), or "gameDisplay", which prefers the game's Cetra display family. A letter the first lacks comes from
+     *  the rest. Inherited, as the other text properties. */
+    font?: "ui" | "game" | "gameDisplay";
     /** "tabular": every digit as wide as the others, the font's tabular figures (where it has them): a number that
      *  changes does not shift. Inherited. */
     fontVariantNumeric?: "normal" | "tabular";
@@ -282,6 +283,8 @@ declare module "longshot/ui" {
   }
   export interface NodeProps {
     style?: StyleRef;
+    /** Up and Down stay within this named group of controls. It applies to this node and its descendants. */
+    verticalFocusGroup?: string;
     /** The hints the Insert menu's controller bar shows while the focus is in this node (the focus's nearest
      *  `hints` wins; at most 8), before the bar's own of other actions. */
     hints?: readonly Hint[];
@@ -340,11 +343,12 @@ declare module "longshot/ui" {
     part?: "track" | "fill" | "handle"; builtinTheme?: boolean;
     onReorder?: (move: { from: number; to: number }) => void; onGrab?: (item: number) => void; reorderSplit?: number;
     /** The label and help of the control the player is at in this root (the focused one, or with the pointer the one
-     *  under it), as they change; both "" for none. The kit's HelpLine shows them. */
-    onHelp?: (help: { label: string; help: string }) => void;
+     *  under it), as they change; both "" for none. The kit's HelpLine shows them. ActiveKey is the actual focusKey
+     *  under the pointer in pointer mode, or of the focused control in keyboard/controller mode. */
+    onHelp?: (help: { label: string; help: string; activeKey?: string }) => void;
   }): UiNode;
-  /** Text: its children, strings and numbers. maxLines cuts it with an ellipsis. */
-  export function Text(props: NodeProps & { maxLines?: number; part?: "value"; children?: string | number | boolean | null | undefined |
+  /** Text: its children, strings and numbers. maxLines cuts it with an ellipsis. outlineColor gives its glyphs a thin outline. */
+  export function Text(props: NodeProps & { maxLines?: number; outlineColor?: Color; part?: "value"; children?: string | number | boolean | null | undefined |
     readonly (string | number | boolean | null | undefined)[] }): UiNode;
   /** A PNG of the mod's folder, its pixels times tint ("#ffffff": as it is). */
   export function Image(props: NodeProps & { src: string; fit?: "contain" | "cover" | "fill" | "none"; tint?: Color }): UiNode;
@@ -368,10 +372,14 @@ declare module "longshot/ui" {
     render: (item: T, index: number) => UiNode;
     keyOf?: (item: T, index: number) => Key;
     selected?: number;
+    /** Left and Right select the visible row across from the old focus. Leaving clears the selection and keeps the scroll offset. */
+    alignSelectionOnFocus?: boolean;
     onPress?: (item: T, index: number) => void;
     onChange?: (index: number, item: T) => void;
     /** The rows that show (with some to spare) changed. */
     onRange?: (range: { first: number; last: number }) => void;
+    /** The scrollbar thumb's colour. */
+    scrollbarColor?: Color;
     /** "end": kept at its end while it is there (a log's newest row in view). */
     follow?: "none" | "end";
   }
@@ -401,7 +409,7 @@ declare module "longshot/ui" {
   /** What scrolls. follow "end": kept at its end while it is there (a log); selected: a child kept in view, by its
    *  index, scrolled to each time it changes. page: as a Box's. */
   export function Scroll(props: NodeProps & ChildrenProps & CursorProps & { axis?: "block" | "inline" | "both";
-    follow?: "none" | "end"; selected?: number; page?: string }): UiNode;
+    follow?: "none" | "end"; selected?: number; page?: string; scrollbarColor?: Color }): UiNode;
   /** A before and after split: its two children over each other, each shown on its side of a divider the player drags
    *  (the mouse, or Left and Right while it has the focus): value 0 (all after) to 1 (all before). */
   export function Compare(props: NodeProps & ChildrenProps & CursorProps & { value: number; onChange?: (value: number) => void;
@@ -473,7 +481,8 @@ declare module "longshot/ui" {
   /** The kit's Tabs (import it from longshot/ui/kit); its look is still the engine's. Their titles, their panels as
    *  children (the selected one shown); without selected it keeps its own. */
   export function TabsBase(props: NodeProps & ChildrenProps & CursorProps & { titles: readonly string[]; selected?: number;
-    onChange?: (index: number) => void }): UiNode;
+    /** The host draws the strip. Use true for equal hit targets or give the titles' relative widths. */
+    externalTitles?: boolean | readonly number[]; onChange?: (index: number) => void }): UiNode;
 
   // ---- making elements, mounting them ----
 
@@ -492,6 +501,8 @@ declare module "longshot/ui" {
     /** A HUD root's place across its cell (default its column's), and its virtual px from the screen's edges (32). */
     anchor?: "start" | "center" | "end";
     margin?: number;
+    /** Anchor a HUD root to the game picture, following the Ultrawide menus mode. */
+    gameBounds?: boolean;
     /** A slot's owner (its mod's id) and name. */
     mod?: string;
     name?: string;
@@ -676,7 +687,7 @@ declare module "longshot/ui/kit" {
    *  `label` only its name for the help card (in a row the mod lays out, such as a Field's). */
   export function Checkbox(props: {
     label?: string; value: boolean; onChange?: (value: boolean) => void; disabled?: boolean; help?: string;
-    focusKey?: string; autoFocus?: boolean; onReset?: () => void; style?: StyleRef; labelled?: boolean;
+    focusKey?: string; autoFocus?: boolean; onReset?: () => void; style?: StyleRef; labelled?: boolean; labelStyle?: StyleRef;
   }): UiNode;
   /** One of `options` by its index `value` (-1: none): with the keys and the pad Left and Right step through them and A
    *  opens the list; with the pointer, a dropdown. */

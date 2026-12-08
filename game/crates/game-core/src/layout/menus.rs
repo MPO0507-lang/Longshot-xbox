@@ -96,6 +96,43 @@ pub const SYSTEM_OVERLAY_VTABLE: u64 = 0x84c0_f4a0;
 pub const SYSTEM_OVERLAY_GUIDES: (u64, u64) = (0x2b8, 0x2c0);
 /// The pause menu's overlay (`MenuOverlay_00`).
 pub const PAUSE_OVERLAY_VTABLE: u64 = 0x84c0_8aa0;
+/// The overlay's layout, pane array, and layout resource (with its layout and pane names).
+pub const OVERLAY_TABLE: Field<u64> = Field::new(0x80);
+/// The overlay's array of live panes.
+pub const OVERLAY_PANES: Field<u64> = Field::new(0x100);
+/// The resource from which the overlay was built.
+pub const OVERLAY_RESOURCE: Field<u64> = Field::new(0xf8);
+/// The overlay resource's layout name.
+pub const OVERLAY_NAME: Field<u64> = Field::new(0x18);
+/// The overlay resource's names in the live pane order.
+pub const OVERLAY_PANE_NAMES: Field<u64> = Field::new(0x20);
+/// The stride of the live pane array.
+pub const OVERLAY_PANE_SIZE: u64 = 0xb0;
+/// A pane's x relative to its parent, used when recalculating the transform.
+pub const OVERLAY_PANE_OWN_X: Field<f32> = Field::new(0x6c);
+/// The count of panes in a live layout table.
+pub const OVERLAY_PANE_COUNT: Field<u16> = Field::new(0x13c);
+/// A category pane's attached part data.
+pub const OVERLAY_PANE_PART: Field<u64> = Field::new(8);
+/// The live category sublayout embedded in the attached part data.
+pub const OVERLAY_PART_SUBLAYOUT: u64 = 0xa8;
+/// A pane's local turn about the screen normal, in radians.
+pub const OVERLAY_PANE_OWN_TURN: Field<f32> = Field::new(0x68);
+/// A pane's position up relative to its parent.
+pub const OVERLAY_PANE_OWN_Y: Field<f32> = Field::new(0x70);
+/// A picture pane's width before its transform.
+pub const OVERLAY_PANE_WIDTH: Field<f32> = Field::new(0x58);
+/// The flag requesting a new pane rectangle.
+pub const OVERLAY_DIRTY_RECT: u32 = 4;
+/// The flag requesting a new pane transform.
+pub const OVERLAY_DIRTY_TRANSFORM: u32 = 0x40;
+/// The MenuOverlay_00 caption parts in pane order, with their stock and five-tab x coordinates.
+pub const PAUSE_CAPTIONS: [(&str, f32, f32); 4] = [
+    ("Pa_Category_00", -690.0, -792.0),
+    ("Pa_Category_01", -230.0, -396.0),
+    ("Pa_Category_02", 230.0, 0.0),
+    ("Pa_Category_03", 690.0, 792.0),
+];
 /// ... its guides made (i32) and its guide panes.
 pub const PAUSE_OVERLAY_GUIDES: (u64, u64) = (0x338, 0x340);
 /// A pane's flags (bit 0: shown) and its alpha as drawn.
@@ -124,6 +161,8 @@ pub const ITEM_LISTS: [u64; 2] = [4, 3];
 
 /// The focus setter (screen, button, flag), as the game's screens call it (f_80795090).
 pub const FOCUS_SET: GameFn = GameFn(0x8088_ffc0);
+/// Menu screen's SLink event by key, as called on MenuOverlay_00 by SeqOneShotStartSound.
+pub const SCREEN_SOUND_EVENT: GameFn = GameFn(0x8045_e400);
 /// The item database's list (db, which).
 pub const ITEM_LIST: GameFn = GameFn(0x80a8_f690);
 /// An entry's key, step one (f_8002a520).

@@ -68,6 +68,12 @@ pub(crate) fn forced() -> bool {
     FORCE.load(Ordering::Relaxed) != 0
 }
 
+/// Whether HUD panels aligned with the menus should use their centred 16:9 area.
+#[must_use]
+pub fn menus_centred() -> bool {
+    RUNNING.load(Ordering::Acquire) && sides::centred_menus(WIDE_MENUS.load(Ordering::Relaxed))
+}
+
 /// Each present (`host_wide_sides`, on the presenting thread): the screens kept whole by the Ultrawide menus row (or
 /// `forced`: the host's `HOS_WIDE_KEEP`), the HUD's layout planned for the picture's shape, and the menu sides the
 /// renderer shows ([`sides::decide`], with `world`: the scene mod's; [`Sides::NONE`] while the mod is off).
@@ -140,6 +146,7 @@ pub(crate) fn release() {
     picture::set_keep_mask(picture::KEEP_ALL);
     game_core::menus::set_system_overlay_units(1.0);
     game_core::menus::set_tab_spread(1.0);
+    game_core::menus::set_pause_projection(1.0, 1.0, 0.0, 0.0, 1.0);
     QX.store(0, Ordering::Relaxed);
     QY.store(0, Ordering::Relaxed);
 }

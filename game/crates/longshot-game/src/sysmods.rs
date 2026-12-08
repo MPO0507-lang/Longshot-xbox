@@ -227,6 +227,12 @@ pub unsafe extern "C" fn hos_wide_ui_tick(out: *mut GameWideSides) {
     }
 }
 
+/// Whether HUD panels aligned with the pause menu should use its centred 16:9 area.
+#[must_use]
+pub(crate) fn wide_menus_centred() -> bool {
+    sysmod_widescreen::state::menus_centred()
+}
+
 /// The HUD toggle's key was pressed (`host/nn_hid.c`): the gameplay HUD hidden or shown again. Nothing while the
 /// widescreen mod is off.
 #[unsafe(no_mangle)]

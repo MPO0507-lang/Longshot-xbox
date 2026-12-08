@@ -51,6 +51,13 @@ pub extern "C" fn game_menu_input(buttons: u64) {
     game_core::menus::buttons(buttons);
 }
 
+/// Pause tab input before the host adds the native menu's taps.
+#[unsafe(no_mangle)]
+pub extern "C" fn game_achievement_shoulders(buttons: u64) -> u64 {
+    let allow = crate::menu_input::achievements_owns_input() && !api::services::menu_input::is_open();
+    game_core::menus::achievement_shoulders(buttons, allow)
+}
+
 // ---- the frame (host/nn_vi.c, host/hos_thread.c) ----
 
 /// The host's `GetSystemTick` was called (`host/hos_thread.c`), returning to `lr` with `x19` as the caller left it:

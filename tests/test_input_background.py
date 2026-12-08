@@ -29,7 +29,8 @@ Every Npad state is checked to carry the buttons alone, with no stick direction 
 them, the left stick pushed forward (bit 17) reached the game's controllers as a held D-pad bit, and A pressed while
 running forward did not roll (sprint's cases: A with the stick fully forward). stick-directions: each stick pushed all the
 way in each direction and diagonal with A held, and the D-pad's four with the stick forward: the buttons alone, and the
-D-pad still reaches the state.
+D-pad still reaches the state. The Achievements case checks the stick published for the UI and the native taps
+that still reach the game while its physical shoulder input is consumed.
 
 python -I -B tests/test_input_background.py [--cc gcc]
 """
@@ -57,7 +58,7 @@ CASES = ("foreground", "script-background", "script-background-switch", "headles
          "no-script-background", "exclusive-foreground", "exclusive-background", "pads-env", "pads-menu", "pads-off",
          "frame-hold", "live-frame", "reuse-frame", "wall", "zero", "empty", "hold-toggle", "hold-mouse", "hold-background", "walk-toggle",
          "hold-taps", "menu-side-buttons", "screen-buttons", "deck-mouse", "deck-motion", "item-choice-motion", "held-input", "sprint-toggle",
-         "stick-directions", "background-stick", "background-stick-exclusive")
+         "stick-directions", "background-stick", "background-stick-exclusive", "achievements-input")
 
 
 def main():
@@ -167,6 +168,8 @@ uint64_t game_hookshot_input(uint64_t buttons, int pull, int deep_fire, int canc
     (void)pull, (void)deep_fire, (void)cancel, (void)blocked;
     return buttons;
 }
+static uint64_t achievement_consumed;
+uint64_t game_achievement_shoulders(uint64_t buttons) { return buttons & ~achievement_consumed; }
 static void host_drag_read(int32_t stick[4]) { (void)stick; }
 static void player_used(void) { player_stamps++; }
 static int flight_mode(void) { return -1; }   /* (the Debug tools off: no flight, no free camera) */
@@ -187,6 +190,8 @@ static void game_menu_input(uint64_t buttons) { (void)buttons; }   /* (the panel
         block(hid, "static int mouse_vk_slot("), re.search(r"^static int mouse_armed\[5\], mouse_counts\[5\];.*(\nstatic uint32_t mouse_carried;.*)?", hid, re.M).group(0),
         block(hid, "static void mouse_buttons_arm_screen("), block(hid, "static void mouse_buttons_arm("), block(hid, "static int bound_down("),
         block(hid, "static uint64_t hud_pad_mask("), block(hid, "static void hud_shortcut("),
+        "static uint32_t menu_left_stick;", block(hid, "uint32_t hos_menu_left_stick("),
+        block(hid, "static void publish_menu_stick("),
         block(hid, "static void oc_notes("), block(hid, "static uint64_t oc_pad_word("),
         block(hid, "static int flight_jump_shortcut("), read,
         # (HOS_STICK_LOG's line for each press of Action with the stick held: off here, npad_states calls it)
@@ -223,7 +228,7 @@ static void game_menu_input(uint64_t buttons) { (void)buttons; }   /* (the panel
             + ([] if os.name == "nt" else ["-lm"]))   # (sqrt, the stick's length: libm is its own library on Linux)
         for case in ((a.case,) if a.case else CASES):
             case_env = dict(env)
-            if case not in ("live-background", "no-script-background", "live-frame", "reuse-frame", "hold-toggle", "hold-mouse", "hold-background", "walk-toggle", "hold-taps", "menu-side-buttons", "screen-buttons", "deck-mouse", "deck-motion", "item-choice-motion", "held-input", "sprint-toggle", "stick-directions", "background-stick", "background-stick-exclusive"):
+            if case not in ("live-background", "no-script-background", "live-frame", "reuse-frame", "hold-toggle", "hold-mouse", "hold-background", "walk-toggle", "hold-taps", "menu-side-buttons", "screen-buttons", "deck-mouse", "deck-motion", "item-choice-motion", "held-input", "sprint-toggle", "stick-directions", "background-stick", "background-stick-exclusive", "achievements-input"):
                 case_env["HOS_INPUT_SCRIPT"] = "0:A+LUP/200"
             if case == "background-stick-exclusive":   # (the script's own press, the run kept to it, #3334)
                 case_env["HOS_INPUT_SCRIPT"] = "0:RRIGHT/200"

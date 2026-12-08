@@ -1,0 +1,510 @@
+{
+  "progress": "通常の実績を{total}件中{unlocked}件解除済み",
+  "all": "すべて",
+  "locked": "未解除",
+  "unlocked": "解除済み",
+  "{name} (Mod Achievement)": "{name}（MOD実績）",
+  "pause": {
+    "collection": "コレクション",
+    "equipment": "装備",
+    "items": "アイテム",
+    "achievements": "実績",
+    "system": "システム",
+    "toastSettings": "通知設定",
+    "allProgress": "{name} ({unlocked}/{total})",
+    "toast": {
+      "notifications": "解除通知を表示",
+      "toast_corner": "表示位置",
+      "toast_size": "サイズ",
+      "toast_duration": "表示時間",
+      "toast_animation": "通知をアニメーション表示",
+      "toast_details": "説明を表示"
+    }
+  },
+  "browser": {
+    "title": "実績",
+    "tab": "{name} ({count})",
+    "tier": {
+      "green": "◆ 緑",
+      "blue": "◆ 青",
+      "red": "◆ 赤",
+      "gold": "◆ 金"
+    },
+    "noneUnlocked": "まだ実績を解除していません。",
+    "noneLocked": "すべての実績を解除しました。"
+  },
+  "awards": "実績を{count}件解除",
+  "toast": {
+    "hudTitle": "実績の通知",
+    "previewTitle": "プレビュー",
+    "batch": "「実績」を開くと、解除した内容を確認できます。"
+  },
+  "tier": {
+    "green": "◆ 緑ルピー",
+    "blue": "◆ 青ルピー",
+    "red": "◆ 赤ルピー",
+    "gold": "◆ 金ルピー"
+  },
+  "achievement": {
+    "forest-beans": {
+      "title": "森に根を張る",
+      "description": "コキリの森の1か所と迷いの森の2か所に、豆を1つずつ植える。",
+      "hint": "故郷の近くや森の分かれ道をたどり、やわらかい土を探そう。"
+    },
+    "megaton-hammer": {
+      "title": "ハンマーを入手",
+      "description": "メガトンハンマーを手に入れる。",
+      "hint": "火山の神殿の高い場所で、制限時間のある試練を探そう。"
+    },
+    "zeldas-lullaby": {
+      "title": "王家のメロディー",
+      "description": "ゼルダの子守歌を覚える。",
+      "hint": "王家の人物との最初の謁見を最後まで見届けよう。"
+    },
+    "fairy-death-mountain": {
+      "title": "デスマウンテンの大妖精",
+      "description": "デスマウンテンの山頂でディンの炎を授かる。",
+      "hint": "山道の頂上に着いたら、隠された入口を探そう。"
+    },
+    "fairy-zoras-fountain": {
+      "title": "ゾーラの泉の大妖精",
+      "description": "ゾーラの泉でフロルの風を授かる。",
+      "hint": "水の里を抜けた先の岸辺をたどり、奥まった場所を調べよう。"
+    },
+    "fairy-desert-colossus": {
+      "title": "砂漠の巨像の大妖精",
+      "description": "砂漠の巨像でネールの愛を授かる。",
+      "hint": "砂漠を渡りきったら、ヤシの木のそばの壁を調べよう。"
+    },
+    "fairy-death-mountain-crater": {
+      "title": "火口の大妖精",
+      "description": "デスマウンテン火口で魔力を2倍にする。",
+      "hint": "熱さに耐えられるようになったら、火口でふさがれた脇道を探そう。"
+    },
+    "fairy-ganons-castle": {
+      "title": "ガノン城の大妖精",
+      "description": "ガノン城の外で防御力を2倍にする。",
+      "hint": "最後の戦いの前に、砦の外でふさがれた通路をもう一度調べよう。"
+    },
+    "all-great-fairies": {
+      "title": "すべての大妖精を見つける",
+      "description": "同じセーブデータで、{target}人すべての大妖精から力を授かる。"
+    },
+    "skulltulas-100": {
+      "title": "黄金のスタルチュラのしるし100個",
+      "description": "同じセーブデータで、黄金のスタルチュラのしるしを{target}個すべて集める。"
+    },
+    "get-every-achievement": {
+      "title": "基本実績をすべて解除",
+      "description": "基本カタログの緑・青・赤ルピー実績をすべて解除する。"
+    },
+    "slingshot": {
+      "title": "妖精のパチンコを入手",
+      "description": "妖精のパチンコを手に入れる。",
+      "hint": "最初のダンジョンで、離れた的に届く道具を探そう。"
+    },
+    "bomb-bag": {
+      "title": "バクダン袋を入手",
+      "description": "バクダン袋を手に入れる。",
+      "hint": "子ども時代に、山で最初に訪れるダンジョンを探索しよう。"
+    },
+    "boomerang": {
+      "title": "ブーメランを入手",
+      "description": "ブーメランを手に入れる。",
+      "hint": "子ども時代の最後のダンジョンで脇道を調べよう。"
+    },
+    "bow": {
+      "title": "妖精の弓を入手",
+      "description": "妖精の弓を手に入れる。",
+      "hint": "なじみの森に戻ったら、その奥にある神殿を探索しよう。"
+    },
+    "hookshot": {
+      "title": "フックショットを入手",
+      "description": "フックショットを手に入れる。",
+      "hint": "大人になったら、墓守の足跡をたどってみよう。"
+    },
+    "longshot": {
+      "title": "ロングフックを入手",
+      "description": "フックショットをロングフックに強化する。",
+      "hint": "水位が変わる水没した神殿で、道具を強化できないか探そう。"
+    },
+    "lens-of-truth": {
+      "title": "まことのメガネを入手",
+      "description": "まことのメガネを手に入れる。",
+      "hint": "子どもの姿でなじみの村を再訪し、通りの下を調べよう。"
+    },
+    "fairy-ocarina": {
+      "title": "妖精のオカリナを入手",
+      "description": "妖精のオカリナを手に入れる。",
+      "hint": "故郷を出る前に、通り道で待つ友達に会おう。"
+    },
+    "ocarina-of-time": {
+      "title": "時のオカリナを入手",
+      "description": "時のオカリナを手に入れる。",
+      "hint": "三つの聖なる宝がそろったら、城へ通じる場所に戻ろう。"
+    },
+    "fire-arrows": {
+      "title": "炎の矢を入手",
+      "description": "炎の矢を手に入れる。",
+      "hint": "湖が元に戻ったら、岸辺に刻まれた言葉を読もう。"
+    },
+    "ice-arrows": {
+      "title": "氷の矢を入手",
+      "description": "氷の矢を手に入れる。",
+      "hint": "砂漠の見張りに認められたら、腕試しができる場所を探そう。"
+    },
+    "light-arrows": {
+      "title": "光の矢を入手",
+      "description": "光の矢を手に入れる。",
+      "hint": "神殿の試練を終えたら、呼び声に従い、なじみの聖域へ戻ろう。"
+    },
+    "kokiri-sword": {
+      "title": "コキリの剣を入手",
+      "description": "コキリの剣を手に入れる。",
+      "hint": "故郷の村の練習場の先で、狭い通り道を探そう。"
+    },
+    "master-sword": {
+      "title": "マスターソードを入手",
+      "description": "マスターソードを手に入れる。",
+      "hint": "都の近くにある古い聖域には、入口からは分からないものが隠れている。"
+    },
+    "giants-knife": {
+      "title": "巨人のナイフ",
+      "description": "折れやすい大剣を買うか、ダイゴロン刀を手に入れるわらしべイベントをクリアする。",
+      "hint": "大人になったら、鍛冶職人の商品を見てみよう。"
+    },
+    "biggoron-sword": {
+      "title": "ダイゴロン刀を入手",
+      "description": "ダイゴロン刀を手に入れる。",
+      "hint": "大人になって続けている物々交換は、何度か交換した後も続けてみよう。"
+    },
+    "deku-shield": {
+      "title": "デクの盾を入手",
+      "description": "デクの盾を手に入れる。",
+      "hint": "最初のダンジョンに向かう前に、村の店をのぞいてみよう。"
+    },
+    "hylian-shield": {
+      "title": "ハイリアの盾を入手",
+      "description": "ハイリアの盾を手に入れる。",
+      "hint": "山道に入る前に、町で丈夫な装備を探そう。"
+    },
+    "mirror-shield": {
+      "title": "ミラーシールドを入手",
+      "description": "ミラーシールドを手に入れる。",
+      "hint": "大人の姿で砂漠の神殿に戻り、反対側を探索しよう。"
+    },
+    "goron-tunic": {
+      "title": "ゴロンの服を入手",
+      "description": "ゴロンの服を手に入れる。",
+      "hint": "大人になったら、山の集落をすばやく移動する住人を探そう。"
+    },
+    "zora-tunic": {
+      "title": "ゾーラの服を入手",
+      "description": "ゾーラの服を手に入れる。",
+      "hint": "大人の姿で凍った里を訪れ、まだ助けを必要としている者がいないか確かめよう。"
+    },
+    "iron-boots": {
+      "title": "ヘビィブーツを入手",
+      "description": "ヘビィブーツを手に入れる。",
+      "hint": "凍った水路の近くにある氷の洞窟を探索しよう。"
+    },
+    "hover-boots": {
+      "title": "ホバーブーツを入手",
+      "description": "ホバーブーツを手に入れる。",
+      "hint": "壁に惑わされる神殿の入口近くで、宝を探そう。"
+    },
+    "goron-bracelet": {
+      "title": "ゴロンのうでわを入手",
+      "description": "ゴロンのうでわを手に入れる。",
+      "hint": "旅で覚えたことを使い、山の集落の長に認めてもらおう。"
+    },
+    "silver-gauntlets": {
+      "title": "銀のグローブを入手",
+      "description": "銀のグローブを手に入れる。",
+      "hint": "子どもの姿で砂漠の遺跡を探索しよう。まだ通れない道があっても大丈夫。"
+    },
+    "golden-gauntlets": {
+      "title": "金のグローブを入手",
+      "description": "金のグローブを手に入れる。",
+      "hint": "決戦に備えて、最後の砦で最も暗い試練を調べよう。"
+    },
+    "silver-scale": {
+      "title": "銀のウロコを入手",
+      "description": "銀のウロコを手に入れる。",
+      "hint": "子ども時代に水の里を訪れたら、素潜りに挑戦しよう。"
+    },
+    "golden-scale": {
+      "title": "金のウロコを入手",
+      "description": "金のウロコを手に入れる。",
+      "hint": "大人になったら、釣り人にひときわ大きな獲物を見せよう。"
+    },
+    "gerudo-token": {
+      "title": "ゲルドの許可証を入手",
+      "description": "ゲルドの許可証を手に入れる。",
+      "hint": "砦の見張りにとらわれた人々を助けよう。"
+    },
+    "fairy-hyrule-castle": {
+      "title": "ハイラル城の大妖精",
+      "description": "回転斬りの強化を授かる。",
+      "hint": "子どもの姿で城の敷地の外れにある怪しい石組みを調べよう。"
+    },
+    "bottle-cuccos": {
+      "title": "逃げ出したコッコ",
+      "description": "カカリコ村で報酬のビンを手に入れる。",
+      "hint": "村人を手伝って、逃げ出したものを集めよう。"
+    },
+    "bottle-talon": {
+      "title": "牧場のごほうび",
+      "description": "ロンロン牧場で報酬のビンを手に入れる。",
+      "hint": "子ども時代に牧場を訪れたら、屋内でできる遊びに挑戦しよう。"
+    },
+    "bottle-ruto": {
+      "title": "ルトの手紙",
+      "description": "ルトの手紙を見つけ、ビンを手に入れる。",
+      "hint": "子どもの姿で、水路が合流する湖の水中を調べよう。"
+    },
+    "bottle-potion-shop": {
+      "title": "店主のごほうび",
+      "description": "クスリ屋の店主から報酬のビンを手に入れる。",
+      "hint": "薬を作る店主を訪ね、何が必要か聞いてみよう。"
+    },
+    "bottle-poe-collector": {
+      "title": "ポウの収集家",
+      "description": "ポウの収集家から報酬のビンを手に入れる。",
+      "hint": "大人になったら、城下町の門近くにいる収集家が何を受け取るか確かめよう。"
+    },
+    "first-boss-container": {
+      "title": "ボスから初のハートの器",
+      "description": "ボスを倒し、初めてハートの器を手に入れる。"
+    },
+    "first-heart-piece": {
+      "title": "初めてのハートのかけら",
+      "description": "ハートのかけらを初めて見つける。"
+    },
+    "first-container-from-pieces": {
+      "title": "4つのかけらでハートの器",
+      "description": "ハートのかけらで初めてハートの器を完成させる。"
+    },
+    "ten-hearts": {
+      "title": "ハート10個",
+      "description": "最初の3個を含め、ハートの上限を10個にする。"
+    },
+    "max-hearts": {
+      "title": "ハートが最大",
+      "description": "ハートの上限を最大の20個にする。"
+    },
+    "first-bean": {
+      "title": "魔法のマメを植える",
+      "description": "初めて魔法のマメを植える。"
+    },
+    "two-beans": {
+      "title": "二つの芽",
+      "description": "2か所の土に魔法のマメを植える。"
+    },
+    "secret-bean": {
+      "title": "砂漠の芽",
+      "description": "砂漠の巨像に魔法のマメを植える。",
+      "hint": "乾いた土地にも、やわらかい土が隠れていることがある。"
+    },
+    "all-beans": {
+      "title": "すべての場所に魔法のマメを植える",
+      "description": "同じセーブデータで、{target}か所すべてに「魔法のマメ」を植える。"
+    },
+    "first-fairy-thought": {
+      "title": "初めての妖精の思い",
+      "description": "妖精の思いを初めて見つける。"
+    },
+    "ten-fairy-thoughts": {
+      "title": "妖精の思い10個",
+      "description": "異なる妖精の思いを10個見つける。"
+    },
+    "all-fairy-thoughts": {
+      "title": "すべての妖精の思い",
+      "description": "同じセーブデータで、妖精の思いを{target}個すべて読む。"
+    },
+    "first-mask-sale": {
+      "title": "初めての仮面販売",
+      "description": "初めて仮面を売る。"
+    },
+    "mask-of-truth": {
+      "title": "まことの仮面",
+      "description": "仮面の売買イベントをクリアする。",
+      "hint": "お客さんを探すのに困っている店主がいます。"
+    },
+    "first-skulltula": {
+      "title": "初めての黄金のスタルチュラのしるし",
+      "description": "黄金のスタルチュラのしるしを1個集める。"
+    },
+    "skulltulas-10": {
+      "title": "黄金のスタルチュラのしるし10個",
+      "description": "黄金のスタルチュラのしるしを10個集める。"
+    },
+    "all-bottles": {
+      "title": "すべてのビンを集める",
+      "description": "同じセーブデータで、報酬のビンを{target}つすべて手に入れる。"
+    },
+    "all-tools": {
+      "title": "すべての道具を見つける",
+      "description": "同じセーブデータで、実績の対象となる道具と魔法を{target}種類すべて集める。強化前と強化後は別々に数える。"
+    },
+    "all-equipment": {
+      "title": "すべての装備を見つける",
+      "description": "同じセーブデータで、強化版を含む実績の対象装備を{target}種類すべて集める。"
+    },
+    "all-songs": {
+      "title": "すべての歌を覚える",
+      "description": "同じセーブデータで、実績の対象となる歌を{target}曲すべて覚える。"
+    },
+    "sarias-song": {
+      "title": "サリアの歌を覚える",
+      "description": "サリアの歌を覚える。",
+      "hint": "城を訪れた後、森に戻って、そこに残った友達を探そう。"
+    },
+    "song-of-time": {
+      "title": "時の歌を覚える",
+      "description": "時の歌を覚える。",
+      "hint": "子ども時代の冒険の終わりに伝えられる教えに耳を傾けよう。"
+    },
+    "song-of-storms": {
+      "title": "嵐の歌を覚える",
+      "description": "嵐の歌を覚える。",
+      "hint": "大人になったら村の音楽家に話しかけよう。"
+    },
+    "eponas-song": {
+      "title": "エポナの歌を覚える",
+      "description": "エポナの歌を覚える。",
+      "hint": "子ども時代に牧場を訪れ、馬に詳しい歌い手の声を聞こう。"
+    },
+    "suns-song": {
+      "title": "太陽の歌を覚える",
+      "description": "太陽の歌を覚える。",
+      "hint": "村人が亡くなった者をしのぶ場所で、古い教えを探そう。"
+    },
+    "scarecrows-song": {
+      "title": "カカシの歌を覚える",
+      "description": "カカシの歌を覚える。",
+      "hint": "湖のほとりに、聞いたメロディーをよく覚えている者がいる。"
+    },
+    "minuet-of-forest": {
+      "title": "森のメヌエットを覚える",
+      "description": "森のメヌエットを覚える。",
+      "hint": "深い森の奥、子どものころ知った広場へ戻ろう。"
+    },
+    "bolero-of-fire": {
+      "title": "炎のボレロを覚える",
+      "description": "炎のボレロを覚える。",
+      "hint": "大人になったら、火口の中の神殿へ向かう道を進もう。"
+    },
+    "serenade-of-water": {
+      "title": "水のセレナーデを覚える",
+      "description": "水のセレナーデを覚える。",
+      "hint": "氷の洞窟を進み、最奥で誰が待っているか確かめよう。"
+    },
+    "nocturne-of-shadow": {
+      "title": "闇のノクターンを覚える",
+      "description": "闇のノクターンを覚える。",
+      "hint": "いくつかの神殿を攻略したら、墓地のそばにある村を再訪しよう。"
+    },
+    "requiem-of-spirit": {
+      "title": "魂のレクイエムを覚える",
+      "description": "魂のレクイエムを覚える。",
+      "hint": "大人の姿で初めて砂漠を渡りきったら、導きを求めよう。"
+    },
+    "prelude-of-light": {
+      "title": "光のプレリュードを覚える",
+      "description": "光のプレリュードを覚える。",
+      "hint": "大人になって最初の神殿を攻略したら、旅の転機となった聖域に戻ろう。"
+    }
+  },
+  "bossStory": {
+    "title": "{name}を倒す",
+    "description": "通常のプレイでこの戦いに勝利する。",
+    "hint": {
+      "gohma": "古い大樹の奥に潜むものを探そう。",
+      "king-dodongo": "洞窟のいちばん奥にある部屋を調べよう。",
+      "barinade": "生きたダンジョンの中心へ続く通路を進もう。",
+      "phantom-ganon": "森の神殿にある絵をよく調べよう。",
+      "volvagia": "炎の神殿の下にある部屋へ入ろう。",
+      "morpha": "水の神殿で、水の動きの原因を探ろう。",
+      "bongo-bongo": "墓地の下にある最後の扉をくぐろう。",
+      "twinrova": "砂漠の神殿の最奥にある部屋を調べよう。",
+      "wolfos": "森の小道を進み、見覚えのある広場を目指そう。",
+      "lizalfos": "洞窟で二人の剣士を探そう。",
+      "big-octo": "生き物の中にあるダンジョンで足取りを追おう。",
+      "stalfos-forest": "森の神殿の奥で、見張りのいる部屋を探そう。",
+      "meg": "神殿にさまよう最後の光を追おう。",
+      "flare-dancer": "火山の神殿で、見張りのいる部屋を探そう。",
+      "white-wolfos": "凍った通路を進み、最後の部屋へ向かおう。",
+      "dark-link": "湖の下にある部屋を調べよう。",
+      "dead-hand": "村の古井戸の下にある部屋を調べよう。",
+      "stalfos-shadow": "墓地の下を探索するときは油断しないように。",
+      "gerudo-thief": "砦の中から聞こえる助けを呼ぶ声をたどろう。",
+      "dinolfos": "山道をたどり、見張りのいる試練を探そう。",
+      "iron-knuckle-silver": "子どもの姿で砂漠の神殿を探索しよう。",
+      "iron-knuckle-nabooru": "砂漠の神殿で、最後の見張りがいる部屋を探索しよう。",
+      "iron-knuckle-pair": "見張りのいる塔をさらに上ろう。",
+      "ganondorf": "塔の最上階にある部屋へたどり着こう。",
+      "ganon": "物語を進め、最後の戦いに勝利しよう。"
+    }
+  },
+  "bossTime": {
+    "reveal": "物語でこの敵を倒すと、実績の達成条件が明らかになります。",
+    "hiddenTrial": "タイムアタックの試練",
+    "title": {
+      "gold": "{name} - ゴールドタイム",
+      "master": "{name} - マスタータイム"
+    },
+    "goal": {
+      "gold": "ゴールドの目標タイムを達成する。",
+      "master": "マスターの目標タイムを達成する。"
+    },
+    "comparison": "ベスト {time}・目標 {target}",
+    "trial": {
+      "spiritual-stones": "連戦の試練 『3つの精霊石』",
+      "five-sages": "連戦の試練 『五賢者の覚醒』",
+      "hero-of-time": "連戦の試練 『時の勇者の目覚め～決戦』"
+    },
+    "variantName": "{name}（{variant}）",
+    "variant": {
+      "forest": "森の神殿",
+      "shadow": "闇の神殿",
+      "silver": "銀",
+      "nabooru": "ナボール"
+    }
+  },
+  "count": "{current} / {target}",
+  "hidden": {
+    "title": "隠し実績",
+    "description": "達成すると解除条件が表示されます。"
+  },
+  "gold": {
+    "unlocked": "最後の実績を解除",
+    "locked": "最後の実績"
+  },
+  "Achievements": "実績",
+  "Enable achievements": "実績を有効にする",
+  "Close Achievements": "実績を閉じる",
+  "Show toast on achievement unlock": "実績解除時に通知を表示",
+  "Toast corner": "通知の表示位置",
+  "Toast size": "通知のサイズ",
+  "Toast duration": "通知の表示時間",
+  "Animate toasts": "通知をアニメーション表示",
+  "Show achievement description": "実績の説明を表示",
+  "Top right": "右上",
+  "Top left": "左上",
+  "Bottom right": "右下",
+  "Bottom left": "左下",
+  "Small": "小",
+  "Middle": "中",
+  "Big": "大",
+  "Short": "短い",
+  "Standard": "標準",
+  "Long": "長い",
+  "Track and award achievements, and show the Achievements page in the pause menu. Turning this off keeps your earned achievements.": "実績を記録・解除し、一時停止メニューに実績ページを表示します。無効にしても解除済みの実績は保持されます。",
+  "Show a pop-up when you earn an achievement. The preview buttons still work when this is off.": "実績解除時に通知を表示します。通知を無効にしてもプレビューは使えます。",
+  "Scale the toast card, gem, and text together.": "通知カード、ルピー、テキストをまとめて拡大・縮小します。",
+  "How long the toast stays on the screen. The final Gold toast stays visible a little longer.": "通知が画面に表示される時間を設定します。最後の金ルピーの通知は少し長く表示されます。",
+  "Slide and fade the toast in and out. Turn this off for an instant appearance.": "通知をスライドとフェードで表示・非表示にします。無効にするとすぐに表示します。",
+  "Track game milestones and earn Green, Blue, Red and Gold Rupee achievements.": "冒険の節目を記録して、緑・青・赤・金ルピーの実績を解除しましょう。",
+  "Show the description below the achievement title. Turn this off for a smaller toast.": "実績名の下に説明を表示します。無効にすると通知が小さくなります。"
+}

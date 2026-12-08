@@ -1054,5 +1054,12 @@
  "Game saved.": "Игра сохранена.",
  "The game couldn't be saved now.": "Сейчас не удаётся сохранить игру.",
  "OK": "ОК",
- "Saves your progress now, as an autosave.": "Сохраняет ваш прогресс сейчас в автосохранение."
+ "Saves your progress now, as an autosave.": "Сохраняет ваш прогресс сейчас в автосохранение.",
+ "Enable achievements": "Включить достижения",
+ "Track and award achievements, and show the Achievements page in the pause menu. Turning this off keeps your earned achievements.": "Отслеживает и выдаёт достижения и добавляет их страницу в меню паузы. Уже полученные достижения сохраняются при отключении.",
+ "Top right": "Вверху справа",
+ "Top left": "Вверху слева",
+ "Bottom right": "Внизу справа",
+ "Bottom left": "Внизу слева",
+ "Big": "Большой"
 }

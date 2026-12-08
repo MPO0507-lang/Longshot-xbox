@@ -64,7 +64,6 @@ uint32_t hos_gpu_maps_generation(void);
 uint32_t nvn_vmap_generation(void);
 uint64_t hos_reserved_cpus(void);   /* hos_thread.c */
 extern float hos_aspect_ratio;      /* hos_main.c: the guest camera aspect applied at startup, or 0 */
-uint32_t hos_pad_raw(void);         /* nn_hid.c: the gamepads and the controls, for the Insert menu */
 int game_builder_perf_send(const char *path);   /* (game/game.h: the builder's ops, over the game's channel) */
 int game_builder_bug_report(const char *version, const char *gpu, const char *options, const void *picture, size_t size,
                             char *dir, size_t cap);
@@ -605,7 +604,7 @@ static const MkwVkHost vk_host = {
     .reserved_cpus = hos_reserved_cpus,
     .collect_written_in = host_collect_in,
     .watch_guest_writes = host_watch_guest_writes,
-    .pad_raw = hos_pad_raw,
+    .pad_raw = game_ui_pad_raw,
     .binding = game_binding,
     .aspect_ratio = host_aspect_ratio,
     .take_key_press = host_take_key_press,

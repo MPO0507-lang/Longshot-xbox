@@ -11,6 +11,9 @@ declare module "longshot/mods" {
   /** Whether a mod is running now: it loaded, its script started, and it has not stopped. */
   export function running(id: string): boolean;
 
+  /** This run's instance number, or null when the mod is stopped. It changes on restart and is valid for this game session. */
+  export function instance(id: string): number | null;
+
   /**
    * The mod whose call into one of this mod's exports is running now, or null outside such a call. Set while the
    * export's function runs (its synchronous part: read it before the first `await`).
@@ -309,7 +312,8 @@ declare module "longshot/mods" {
   }
 
   const namespace: {
-    readonly self: typeof self; readonly running: typeof running; readonly caller: typeof caller;
+    readonly self: typeof self; readonly running: typeof running; readonly instance: typeof instance;
+    readonly caller: typeof caller;
     readonly load: typeof load; readonly guard: typeof guard; readonly event: typeof event; readonly emit: typeof emit;
     readonly registry: typeof registry; readonly command: typeof command; readonly claimant: typeof claimant;
     readonly claims: typeof claims;

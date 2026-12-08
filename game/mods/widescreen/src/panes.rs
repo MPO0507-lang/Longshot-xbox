@@ -659,7 +659,7 @@ mod tests {
     use super::fake::FakeMem;
     use super::*;
     use crate::hud::DEFAULT_PLACEMENT;
-    use crate::ui::TickIn;
+    use crate::ui::{TYPE_PART, TickIn};
 
     const HUD: u64 = 0x1000;
     const ROOT: u64 = 0x1_0000;
@@ -699,6 +699,42 @@ mod tests {
         ui.placed(mem, ROOT, 0, Scope::default());
         for p in [HEARTS, MAP, MIDDLE] {
             ui.placed(mem, p, ROOT, Scope::default());
+        }
+    }
+
+    #[test]
+    fn a_sliding_achievements_page_keeps_its_parchment_at_the_same_offset() {
+        const PLUS_MENU: u64 = 0x2000;
+        const PAGE: u64 = 0x2_00b0;
+        const BOARD: u64 = 0x2_0160;
+        let mut ui = Ui::new();
+        let mut mem = FakeMem::default();
+        mem.add(ROOT, PLUS_MENU, ("PlusMenu_00", "RootPane"), [0.0, 0.0, 3840.0, 2160.0]);
+        mem.add(PAGE, PLUS_MENU, ("PlusMenu_00", "Pa_Achievements_00"), [0.0, 0.0, 3000.0, 1400.0]);
+        mem.panes.get_mut(&PAGE).unwrap().flags = TYPE_PART << 22;
+        mem.add(BOARD, 0x3000, ("PaSystemMenu_00", "Pa_SystemController_00"), [500.0, 0.0, 800.0, 1400.0]);
+        let screen = TickIn {
+            ratio: 32.0 / 9.0,
+            hud_layout: 0,
+            menus_extended: true,
+            keep_mask: 0x1f,
+            keep_forced: false,
+            placements: [DEFAULT_PLACEMENT; 3],
+        };
+        ui.tick(&screen, &mem);
+        assert!(ui.shape().menus);
+        for x in [0.0, -1200.0, -1800.0, 1800.0, 1200.0, 0.0] {
+            for _ in 0..2 {
+                mem.set_x(PAGE, x);
+                ui.placed(&mut mem, ROOT, 0, Scope::default());
+                ui.placed(&mut mem, PAGE, ROOT, Scope::default());
+                let board_x = mem.x(PAGE) + 500.0;
+                mem.set_x(BOARD, board_x);
+                ui.placed(&mut mem, BOARD, PAGE, Scope::default());
+                ui.tick(&screen, &mem);
+            }
+            assert!(ui.node(PAGE).is_some_and(|page| page.in_menu));
+            assert_eq!(mem.x(BOARD), x + 500.0);
         }
     }
 

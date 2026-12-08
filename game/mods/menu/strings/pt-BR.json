@@ -1040,5 +1040,12 @@
  "Game saved.": "Jogo salvo.",
  "The game couldn't be saved now.": "Não foi possível salvar o jogo agora.",
  "OK": "OK",
- "Saves your progress now, as an autosave.": "Salva seu progresso agora, como salvamento automático."
+ "Saves your progress now, as an autosave.": "Salva seu progresso agora, como salvamento automático.",
+ "Enable achievements": "Ativar conquistas",
+ "Track and award achievements, and show the Achievements page in the pause menu. Turning this off keeps your earned achievements.": "Acompanha e concede conquistas e mostra a página delas no menu de pausa. Desativar a opção preserva as conquistas obtidas.",
+ "Top right": "Superior direito",
+ "Top left": "Superior esquerdo",
+ "Bottom right": "Inferior direito",
+ "Bottom left": "Inferior esquerdo",
+ "Big": "Grande"
 }

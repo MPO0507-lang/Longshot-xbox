@@ -127,7 +127,9 @@ function render(): void {
   //  the bottom, so the texts are the old margin from every edge)
   //  (under the menu's banner while it is open: padded down to it)
   //  (each Canvas is wider by its sides (counter.ts Plan side), where the texts' outlines are: padded that much less)
-  const old = marginOf(l), room = Math.min(pl.room, old), margin = old - room, at = `${l.corner},${margin}`;
+  const old = marginOf(l), room = Math.min(pl.room, old), margin = old - room;
+  // The Insert banner follows the window. In the game the counter shares the HUD's fitted picture.
+  const gameBounds = l.under === null, at = `${l.corner},${margin},${gameBounds}`;
   const top = l.under !== null ? Math.max(0, Math.round(l.under - old)) : 0, across = Math.max(0, room - pl.side);
   const el = <Box style={{ flexDirection: "column", alignItems: l.corner & 1 ? "flexStart" : "flexEnd",
     padding: { left: across, right: across, top, bottom: room } }}>{head}{graph}{body}</Box>;
@@ -138,7 +140,7 @@ function render(): void {
     placed = at;
     // (hideWithGame false: a rate is wanted in cutscenes and movies too, where the game hides its own HUD)
     shown = mount(el, { surface: "hud", id: "counter", title: "FPS counter", region: REGION[l.corner],
-      anchor: l.corner & 1 ? "start" : "end", margin, hideWithGame: false });
+      anchor: l.corner & 1 ? "start" : "end", margin, gameBounds, hideWithGame: false });
   }
 }
 

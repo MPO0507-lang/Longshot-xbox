@@ -185,6 +185,8 @@ pub enum Surface {
         anchor: Option<u8>,
         /// Virtual px from the screen's edges (default 32).
         margin: u16,
+        /// Anchor to the rendered game's menu area.
+        game_bounds: bool,
     },
     /// A World root (its root a `World`): over its point of the world, as the main thread places it.
     World,
@@ -400,6 +402,8 @@ pub struct NodeProps {
     /// An input's name: the host's help box's title (the Insert menu's), and what a screen reader would say.
     pub label: Option<Arc<str>>,
     pub focus_key: Option<Arc<str>>,
+    /// The named group in which this node and its descendants move vertically.
+    pub vertical_focus_group: Option<Arc<str>>,
     pub auto_focus: bool,
     /// A Box's `focusRow`: it is the row of the control inside it, the focus's highlight drawn on it in the keys' and
     /// the pad's mode (a settings row: its label and its control), the pointer's hover still on the control alone.
@@ -415,6 +419,8 @@ pub struct NodeProps {
     /// `hints`: what the host's controller bar shows while the focus is in it (its nearest given wins).
     pub hints: Option<Arc<[Hint]>>,
     pub max_lines: Option<u32>,
+    /// An optional thin outline on a Text node's glyphs.
+    pub outline_color: Option<crate::style::Color>,
     pub src: Option<Arc<str>>,
     pub fit: Fit,
     pub icon: Option<u16>,
@@ -428,6 +434,8 @@ pub struct NodeProps {
     pub slot_of: Option<Arc<str>>,
     pub count: u32,
     pub item_size: f32,
+    /// A List selects the visible row across from the old focus when entered sideways.
+    pub align_selection_on_focus: bool,
     pub first: u32,
     /// A Slider's value, a Choice's index.
     pub value: f64,
@@ -439,12 +447,18 @@ pub struct NodeProps {
     pub commit_on_release: bool,
     /// A Choice's options, a Tabs' titles.
     pub options: Arc<[Arc<str>]>,
+    /// A Tabs strip whose titles are drawn by its host.
+    pub external_titles: bool,
+    /// Relative pointer target widths of external titles. Empty gives equal targets.
+    pub external_title_widths: Arc<[f32]>,
     pub pad: bool,
     pub placeholder: Option<Arc<str>>,
     pub max_length: Option<u32>,
     pub multiline: bool,
     pub axis: Axis,
     pub follow_end: bool,
+    /// The Scroll or List's thumb colour. Absent uses the theme's sand at half opacity.
+    pub scrollbar_color: Option<crate::style::Color>,
     /// A Slider's unit, after its value.
     pub unit: Option<Arc<str>>,
     /// A Slider's value shown times this (`displayScale`), with as many decimals as it has (`0.1`: 40 shows as
@@ -710,6 +724,9 @@ impl NodeProps {
                     input()?;
                     self.focus_key = if off { None } else { Some(text(v, k, 128)?) };
                 }
+                "verticalFocusGroup" => {
+                    self.vertical_focus_group = if off { None } else { Some(text(v, k, 128)?) };
+                }
                 "autoFocus" => {
                     input()?;
                     self.auto_focus = !off && boolean(v, k)?;
@@ -786,6 +803,15 @@ impl NodeProps {
                     } else {
                         self.selected_index = if off { None } else { Some(int(v, k, 0, caps::LIST_ITEMS)?) };
                     }
+                }
+                "outlineColor" => {
+                    only(&[K::Text])?;
+                    self.outline_color = if off {
+                        None
+                    } else {
+                        let color = v.as_str().ok_or("outlineColor is a colour")?;
+                        Some(crate::style::parse_color(color)?)
+                    };
                 }
                 "maxLines" => {
                     only(&[K::Text])?;
@@ -923,6 +949,10 @@ impl NodeProps {
                     let n = if off { 0.0 } else { number(v, k, 1.0, 4096.0)? as f32 };
                     self.item_size = n;
                 }
+                "alignSelectionOnFocus" => {
+                    only(&[K::List])?;
+                    self.align_selection_on_focus = !off && boolean(v, k)?;
+                }
                 "first" => {
                     only(&[K::List])?;
                     self.first = if off { 0 } else { int(v, k, 0, caps::LIST_ITEMS)? };
@@ -960,6 +990,23 @@ impl NodeProps {
                 "options" | "titles" => {
                     only(if k == "options" { &[K::Choice, K::Slider] } else { &[K::Tabs] })?;
                     self.options = if off { Arc::from([]) } else { texts(v, k)? };
+                }
+                "externalTitles" => {
+                    only(&[K::Tabs])?;
+                    if let Some(widths) = v.as_array() {
+                        if widths.is_empty() || widths.len() > caps::OPTIONS {
+                            return Err(format!("{k}: expected one to {} widths", caps::OPTIONS));
+                        }
+                        self.external_title_widths = widths
+                            .iter()
+                            .map(|w| number(w, k, 0.01, 1000.0).map(|w| w as f32))
+                            .collect::<R<Vec<_>>>()?
+                            .into();
+                        self.external_titles = true;
+                    } else {
+                        self.external_title_widths = Arc::from([]);
+                        self.external_titles = !off && boolean(v, k)?;
+                    }
                 }
                 "pad" => {
                     only(&[K::Keybind])?;
@@ -1010,6 +1057,16 @@ impl NodeProps {
                 "fullscreen" => {
                     only(&[K::Window])?;
                     self.fullscreen = !off && boolean(v, k)?;
+                }
+                "scrollbarColor" => {
+                    only(&[K::Scroll, K::List])?;
+                    self.scrollbar_color = if off {
+                        None
+                    } else {
+                        let color =
+                            v.as_str().ok_or("scrollbarColor is a colour: \"#rrggbb\", \"#rrggbbaa\" or a token")?;
+                        Some(crate::style::parse_color(color)?)
+                    };
                 }
                 "follow" => {
                     only(&[K::Scroll, K::List])?;
@@ -1104,6 +1161,7 @@ impl NodeProps {
         let s = |o: &Option<Arc<str>>| o.as_ref().map_or(0, |s| s.len() + 16);
         s(&self.help)
             + s(&self.focus_key)
+            + s(&self.vertical_focus_group)
             + s(&self.page)
             + s(&self.src)
             + s(&self.text)
@@ -1198,7 +1256,7 @@ fn surface(name: &Value, opts: Option<&Value>) -> R<Surface> {
         Some(_) => return Err("its options are an object or null".into()),
     };
     let allowed: &[&str] = match name.as_str() {
-        Some("hud") => &["region", "hideWithGame", "id", "title", "anchor", "margin"],
+        Some("hud") => &["region", "hideWithGame", "id", "title", "anchor", "margin", "gameBounds"],
         Some("window") => &["focus"],
         Some("settings" | "debug" | "world") => &[],
         Some("slot") => &["hash"],
@@ -1234,6 +1292,7 @@ fn surface(name: &Value, opts: Option<&Value>) -> R<Surface> {
                 None | Some(Value::Null) => 32,
                 Some(m) => u16::try_from(int(m, "margin", 0, 512)?).unwrap_or(32),
             },
+            game_bounds: get("gameBounds").map(|v| boolean(v, "gameBounds")).transpose()?.unwrap_or(false),
         },
         Some("world") => Surface::World,
         Some("slot") => Surface::Slot {
@@ -1437,7 +1496,10 @@ mod tests {
             ["mount", 2, "hud", {"region": "top-right"}]]);
         let ops = parse(&b).unwrap();
         assert_eq!(ops.len(), 4);
-        assert_eq!(ops[3], Op::Mount(2, Surface::Hud { region: 2, alone: false, anchor: None, margin: 32 }));
+        assert_eq!(
+            ops[3],
+            Op::Mount(2, Surface::Hud { region: 2, alone: false, anchor: None, margin: 32, game_bounds: false })
+        );
         let bad = json!([["create", 1, "Box", null], ["create", 2, "Div", null]]);
         let e = parse(&bad).unwrap_err();
         assert_eq!((e.at, e.op), (1, "create"));

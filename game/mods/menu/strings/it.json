@@ -1041,5 +1041,12 @@
  "Game saved.": "Partita salvata.",
  "The game couldn't be saved now.": "Impossibile salvare la partita ora.",
  "OK": "OK",
- "Saves your progress now, as an autosave.": "Salva subito i tuoi progressi, come salvataggio automatico."
+ "Saves your progress now, as an autosave.": "Salva subito i tuoi progressi, come salvataggio automatico.",
+ "Enable achievements": "Abilita gli obiettivi",
+ "Track and award achievements, and show the Achievements page in the pause menu. Turning this off keeps your earned achievements.": "Registra e assegna gli obiettivi e mostra la relativa pagina nel menu di pausa. Disattivando l’opzione manterrai gli obiettivi ottenuti.",
+ "Top right": "In alto a destra",
+ "Top left": "In alto a sinistra",
+ "Bottom right": "In basso a destra",
+ "Bottom left": "In basso a sinistra",
+ "Big": "Grande"
 }

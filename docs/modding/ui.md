@@ -689,8 +689,9 @@ area under its line: the same colour, less opaque; the colours are blended as th
 colour's transparent passes through a darker one); `d.text`'s `shadow` outlines a text in a colour, for a HUD's text over any ground: four copies of it a step
 off on the diagonals, the step a 28th of its size unless `shadowWidth` gives it (virtual px), eight round it with
 `shadowRing`, and `dropShadow: { color, y }` adds a copy straight down, over the outline. Its `font` (and
-`d.measure`'s) is a style's `font`, `"ui"` or `"game"`, and `tabular: true` its `fontVariantNumeric: "tabular"`; its
-size is 2 to 96 virtual px (a text kept 12 pixels high whatever the window is 3 virtual px on an 8K screen). `onDraw`
+`d.measure`'s) takes the same values as a style's `font` (`"ui"`, `"game"` or `"gameDisplay"`). `weight`
+accepts `"regular"`, `"bold"`, or a number from 100 to 900. `tabular: true` matches `fontVariantNumeric: "tabular"`.
+The text's size is 2 to 96 virtual px (a text kept 12 pixels high whatever the window is 3 virtual px on an 8K screen). `onDraw`
 runs when the Canvas renders, and its list is sent only when it changed, so a still canvas costs nothing a frame. An
 element kept and given again (`const plot = <Canvas .../>` made once, then `{plot}` in each render) is not looked at
 again, nor anything under it: the cheap way to redraw one part of a HUD every frame and leave the rest. Change a kept
@@ -759,6 +760,9 @@ closed page costs nothing a frame.
 A HUD root hides while the game hides its own HUD (a cutscene, a movie) and shows with it again, unless it is mounted
 with `hideWithGame: false` (a speedrun timer). A mod's own `hideGameHud()` does not hide the mods' HUD. World roots
 hide with it too; windows do not.
+
+Set `gameBounds: true` on a HUD mount to place it against the fitted game picture. With either centred Ultrawide
+menus mode, the anchor uses the middle 16:9 area. Full width and Extended use the whole fitted picture.
 
 ### The game's action ring: showActionPrompt
 

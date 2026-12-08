@@ -6,7 +6,8 @@ use game_core::pause_buttons;
 use game_sites::MainThread;
 
 use crate::bindings::{
-    EventId, GameMode, GamePauseMenuApi, HandleType, PauseMenuButtonApi, PauseMenuButtonOptions, PauseMenuPress,
+    AchievementPaneRect, AchievementSidebarRects, AchievementTabOptions, AchievementTabState, EventId, GameMode,
+    GamePauseMenuApi, HandleType, PauseMenuButtonApi, PauseMenuButtonOptions, PauseMenuPress,
 };
 use crate::call::{CallCx, ModId};
 use crate::error::{ApiError, ApiResult};
@@ -73,6 +74,73 @@ fn label_ok(label: &str) -> ApiResult<()> {
 }
 
 impl GamePauseMenuApi for Services {
+    fn achievement_tab(&self, cx: &mut CallCx<'_>, options: &AchievementTabOptions) -> ApiResult<AchievementTabState> {
+        cx.main()?;
+        if cx.mod_id.as_str() != "system/achievements" {
+            return Err(ApiError::permission("ui.pausemenu"));
+        }
+        if let (Some(all), Some(unlocked), Some(locked), Some(toast)) =
+            (&options.all_label, &options.unlocked_label, &options.locked_label, &options.toast_label)
+        {
+            let labels = [all.clone(), unlocked.clone(), locked.clone(), toast.clone()];
+            if labels.iter().any(|label| label.is_empty() || label.chars().any(char::is_control)) {
+                return Err(ApiError::argument("Achievement button labels must be on one line"));
+            }
+            pause_buttons::set_achievement_labels(labels);
+        }
+        let [w, h] = game_ui::core::picture().unwrap_or([1920, 1080]);
+        let [header, body] = game_core::menus::achievement_pause_layers(w as f32, h as f32);
+        let index = game_core::menus::achievement_tab(options.select, header.shown || body.shown);
+        if let Some(focus) = options.button_focus {
+            let button = match focus {
+                -1 => None,
+                0..=3 => Some(focus as usize),
+                _ => return Err(ApiError::argument("The Achievements button focus must be from -1 to 3")),
+            };
+            pause_buttons::set_achievement_button_focus(button);
+        }
+        let (native_buttons, native_button_focus, native_board) = pause_buttons::achievement_panel_ready();
+        let (parchment_visible, content_opacity) = game_core::menus::achievement_content();
+        let (top, width, page_width) = game_core::menus::achievement_header(w as f32, h as f32);
+        let page_offset = game_core::menus::achievement_page_offset(w as f32, h as f32)
+            .unwrap_or_else(|| if index == 3 { 0.0 } else { page_width * 2.0 });
+        let (button_rects, board_rect) = if index >= 0 && native_buttons {
+            game_core::menus::achievement_panel_rects(w as f32, h as f32)
+        } else {
+            (None, None)
+        };
+        let pane_rect = |[left, top, width, height]: [f32; 4]| AchievementPaneRect {
+            left: f64::from(left),
+            top: f64::from(top),
+            width: f64::from(width),
+            height: f64::from(height),
+        };
+        Ok(AchievementTabState {
+            index,
+            top: f64::from(top),
+            width: f64::from(width),
+            page_width: f64::from(page_width),
+            page_offset: f64::from(page_offset),
+            header_opacity: f64::from(header.opacity),
+            header_offset: f64::from(header.offset),
+            body_opacity: f64::from(body.opacity),
+            body_offset: f64::from(body.offset),
+            parchment_visible: index >= 0 && parchment_visible,
+            content_opacity: if index == 3 { f64::from(content_opacity) } else { 0.0 },
+            native_paper: index >= 0 && game_core::menus::achievement_native_paper(),
+            native_buttons: index >= 0 && native_buttons,
+            sidebar_rects: button_rects.map(|[all, unlocked, locked, toast_settings]| AchievementSidebarRects {
+                all: pane_rect(all),
+                unlocked: pane_rect(unlocked),
+                locked: pane_rect(locked),
+                toast_settings: pane_rect(toast_settings),
+            }),
+            board_rect: board_rect.map(pane_rect),
+            native_button_focus: index >= 0 && native_button_focus,
+            native_board: index >= 0 && native_board,
+        })
+    }
+
     fn add_button(&self, cx: &mut CallCx<'_>, options: &PauseMenuButtonOptions) -> ApiResult<Handle> {
         let main = cx.main()?;
         let label = &options.label;
@@ -90,7 +158,7 @@ impl GamePauseMenuApi for Services {
                 ))
             };
             let h = p.buttons.insert(&id, LiveKey::default()).ok_or_else(full)?;
-            if !pause_buttons::add(key_of(h), label) {
+            if !pause_buttons::add(key_of(h), id.as_str(), label) {
                 p.buttons.remove(&id, h);
                 return Err(full());
             }

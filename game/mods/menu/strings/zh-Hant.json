@@ -1050,5 +1050,12 @@
  "Game saved.": "遊戲已儲存。",
  "The game couldn't be saved now.": "目前無法儲存遊戲。",
  "OK": "確定",
- "Saves your progress now, as an autosave.": "立即將進度儲存為自動存檔。"
+ "Saves your progress now, as an autosave.": "立即將進度儲存為自動存檔。",
+ "Enable achievements": "啟用成就",
+ "Track and award achievements, and show the Achievements page in the pause menu. Turning this off keeps your earned achievements.": "記錄并授予成就，在暫停菜單中顯示成就頁面。停用后仍會保留已獲得的成就。",
+ "Top right": "右上角",
+ "Top left": "左上角",
+ "Bottom right": "右下角",
+ "Bottom left": "左下角",
+ "Big": "大"
 }

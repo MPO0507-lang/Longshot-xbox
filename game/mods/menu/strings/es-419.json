@@ -1046,5 +1046,12 @@
  "Game saved.": "Partida guardada.",
  "The game couldn't be saved now.": "No se pudo guardar la partida ahora.",
  "OK": "Aceptar",
- "Saves your progress now, as an autosave.": "Guarda tu progreso ahora, como autoguardado."
+ "Saves your progress now, as an autosave.": "Guarda tu progreso ahora, como autoguardado.",
+ "Enable achievements": "Activar logros",
+ "Track and award achievements, and show the Achievements page in the pause menu. Turning this off keeps your earned achievements.": "Registra y concede logros y muestra su página en el menú de pausa. Al desactivar la opción conservas los logros conseguidos.",
+ "Top right": "Arriba a la derecha",
+ "Top left": "Arriba a la izquierda",
+ "Bottom right": "Abajo a la derecha",
+ "Bottom left": "Abajo a la izquierda",
+ "Big": "Grande"
 }

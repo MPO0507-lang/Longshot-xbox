@@ -417,6 +417,7 @@
     },
     reload(id) { inMod("reload()"); return native.reload(modId("reload()", id)); },
     running(id) { inMod("running()"); return native.running(text("longshot/mods running()", id, "the mod's id")); },
+    instance(id) { inMod("instance()"); return native.instance(text("longshot/mods instance()", id, "the mod's id")); },
     caller() { inMod("caller()"); return native.caller(); },
     load,
     guard,

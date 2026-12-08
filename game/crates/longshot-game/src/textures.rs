@@ -13,6 +13,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use api::disk::OsDisk;
+use api::services::host::PauseArt;
 use api::textures::{self, Decoded, Game, Served};
 use content::layers::LAYERS;
 
@@ -120,8 +121,8 @@ fn icon_file(item: &str) -> String {
     format!("UI/Tex/Icon/{item}.bntx.zs")
 }
 
-/// How long an item's icon waits for the renderer's decoder (the images' thread, never the game's).
-const ICON_DECODER_WAIT: Duration = Duration::from_secs(30);
+/// How long UI art waits for the renderer's decoder (the images' thread, never the game's).
+const UI_DECODER_WAIT: Duration = Duration::from_secs(30);
 
 /// The game's item icons for `<Icon item>` (`api::services::host::ItemIcons`): the file the game is served for the
 /// item's icon, its first plain 2D texture's level 0 made RGBA8 by the renderer's decoder. Nothing of it is kept or
@@ -138,22 +139,73 @@ impl api::services::host::ItemIcons for ItemIcons {
             .find(|t| t.kind == content::textures::Kind::Plain2d)
             .ok_or_else(|| "its icon file holds no picture Longshot reads".to_owned())?;
         let data = t.bytes(&b).ok_or_else(|| "its icon file is cut short".to_owned())?;
-        let since = Instant::now();
-        loop {
-            match host_sys::textures::decode(t.format, t.width, t.height, t.gobs, data) {
-                host_sys::textures::Decoded::Done(rgba) => return Ok((t.width, t.height, rgba)),
-                host_sys::textures::Decoded::NotTaken => {
-                    return Err(format!("its icon's format {:#x} is not one the decoder takes", t.format));
-                }
-                host_sys::textures::Decoded::Bad => return Err("its icon's data is shorter than its size".into()),
-                host_sys::textures::Decoded::Never => return Err("the renderer did not load: no decoder".into()),
-                host_sys::textures::Decoded::Later if since.elapsed() >= ICON_DECODER_WAIT => {
-                    return Err("the renderer's decoder did not start in time".into());
-                }
-                host_sys::textures::Decoded::Later => std::thread::sleep(Duration::from_millis(100)),
+        ui_texture(&t, data)
+    }
+
+    fn pause_art(&self, art: PauseArt) -> Result<(u32, u32, Vec<u8>), String> {
+        let textures = PAUSE_TEXTURES.get_or_init(load_pause_art);
+        let texture = textures
+            .iter()
+            .find(|t| t.art == art)
+            .ok_or_else(|| "the game's System page texture is missing".to_owned())?;
+        let (w, h, mut rgba) = ui_texture(&texture.info, &texture.bytes)?;
+        if texture.info.format >> 8 == 0x1d {
+            // The stock button materials use the BC4 channel as coverage over a solid colour.
+            for pixel in rgba.chunks_exact_mut(4) {
+                pixel.copy_from_slice(&[255, 255, 255, pixel[0]]);
             }
         }
+        Ok((w, h, rgba))
     }
+}
+
+fn ui_texture(t: &content::textures::Brti, data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    let since = Instant::now();
+    loop {
+        match host_sys::textures::decode(t.format, t.width, t.height, t.gobs, data) {
+            host_sys::textures::Decoded::Done(rgba) => return Ok((t.width, t.height, rgba)),
+            host_sys::textures::Decoded::NotTaken => {
+                return Err(format!("its texture format {:#x} is not one the decoder takes", t.format));
+            }
+            host_sys::textures::Decoded::Bad => return Err("its texture data is shorter than its size".into()),
+            host_sys::textures::Decoded::Never => return Err("the renderer did not load: no decoder".into()),
+            host_sys::textures::Decoded::Later if since.elapsed() >= UI_DECODER_WAIT => {
+                return Err("the renderer's decoder did not start in time".into());
+            }
+            host_sys::textures::Decoded::Later => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+}
+
+struct PauseTexture {
+    art: PauseArt,
+    info: content::textures::Brti,
+    bytes: Box<[u8]>,
+}
+
+static PAUSE_TEXTURES: OnceLock<Vec<PauseTexture>> = OnceLock::new();
+
+fn load_pause_art() -> Vec<PauseTexture> {
+    const ARCHIVE: &str = "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs";
+    const NAMES: [(&str, PauseArt); 7] = [
+        ("SystemMenuBg_00", PauseArt::Parchment),
+        ("BtnThinBase_00", PauseArt::ButtonFace),
+        ("BtnThinBase_05", PauseArt::ButtonGrain),
+        ("BtnThinBase_04", PauseArt::ButtonBorder),
+        ("BtnThinBase_02", PauseArt::ButtonCorners),
+        ("BtnThinBase_01", PauseArt::ButtonFocus),
+        ("OptionSeparateMark_00", PauseArt::Divider),
+    ];
+    let Some(archive) = HostGame::new().read_served(ARCHIVE) else { return Vec::new() };
+    content::textures::brtis(&archive, archive.len() as u64)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|info| {
+            let &(_, art) = NAMES.iter().find(|(name, _)| *name == info.name)?;
+            let bytes = info.bytes(&archive)?.into();
+            Some(PauseTexture { art, info, bytes })
+        })
+        .collect()
 }
 
 fn log(lines: Vec<(bool, String)>) {

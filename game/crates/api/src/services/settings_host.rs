@@ -1045,7 +1045,7 @@ pub fn status_json(s: Option<&host_sys::settings_link::LsRendererStatus>) -> J {
             "levels": s.map_or([0, 0], |s| [s.mic_levels[0].clamp(0, 1000), s.mic_levels[1].clamp(0, 1000)]),
         },
         "upscaler": s.and_then(|s| upscaler_id(s.upscaler)),
-        "menuOpen": host_sys::settings_link::menu_open(),
+        "menuOpen": link::insert_menu_open(s),
     })
 }
 
@@ -1494,8 +1494,8 @@ impl Services {
         self.dynamic_resolution_follow();
         let rows = self.menu_rows();
         let generation = generation_of(&rows);
-        let menu_open = host_sys::settings_link::menu_open();
         let status = self.status_raw();
+        let menu_open = status["menuOpen"].as_bool().unwrap_or(false);
         let told = json!({ "generation": generation, "menuOpen": menu_open, "status": status });
         let mut tell = Vec::new();
         {
@@ -1658,10 +1658,11 @@ impl SettingsHostApi for Services {
                 "open",
             ]
         };
+        let status = link::status();
         Json::from_value(&json!({
             "channel": why.is_none(), "why": why, "ops": ops, "generation": generation_of(&self.menu_rows()),
-            "menuOpen": host_sys::settings_link::menu_open(),
-            "upscaler": link::status().and_then(|s| upscaler_id(s.upscaler)),
+            "menuOpen": link::insert_menu_open(status.as_ref()),
+            "upscaler": status.and_then(|s| upscaler_id(s.upscaler)),
         }))
     }
 
@@ -2022,6 +2023,20 @@ pub(crate) static FAKE_RENDERER: std::sync::Mutex<()> = std::sync::Mutex::new(()
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_input_capturing_mod_window_does_not_open_the_insert_banner() {
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        host_sys::fake::reset();
+        host_sys::fake::set_renderer_option(1, 1);
+        let mut status = host_sys::settings_link::LsRendererStatus { input_held: 1, ..Default::default() };
+        let captured = status_json(Some(&status))["menuOpen"].as_bool();
+        status.render_state = link::RENDER_MENU_OPEN;
+        let insert = status_json(Some(&status))["menuOpen"].as_bool();
+        host_sys::fake::reset();
+        assert_eq!(captured, Some(false), "a focused mod window has no Insert menu banner");
+        assert_eq!(insert, Some(true), "the actual Insert menu still has its banner");
+    }
+
     #[test]
     fn device_selection_keeps_the_displayed_device_when_the_list_changes() {
         use crate::manifest::{Reader, Version, parse_toml};
@@ -2977,7 +2992,7 @@ mod tests {
         services.settings.borrow_mut().fire(&main, &mut services.storage.borrow_mut(), &[]);
         let menu = ModId::new("system/menu");
         services.perms.get_mut().started(menu.as_str(), crate::perms::Grants::from_names(["settings.host"]));
-        services.running.get_mut().insert(menu.clone(), true);
+        services.running.get_mut().insert(menu.clone(), (true, 0));
 
         let free = LsCapabilities { n_sizes: 2, ..LsCapabilities::default() };
         let mut locked = free.clone();

@@ -226,7 +226,7 @@
     flexDirection: ["row", "column", "rowReverse", "columnReverse"], flexWrap: ["noWrap", "wrap", "wrapReverse"],
     gridAutoFlow: ["row", "column", "rowDense", "columnDense"], fontStyle: ["normal", "italic"],
     textAlign: ["start", "end", "left", "right", "center", "justify"], textWrapMode: ["wrap", "noWrap"],
-    font: ["ui", "game"], fontVariantNumeric: ["normal", "tabular"],
+    font: ["ui", "game", "gameDisplay"], fontVariantNumeric: ["normal", "tabular"],
   };
   const OVERFLOW = ["visible", "clip", "hidden", "scroll"];
   const STYLE_COLORS = ["background", "borderColor", "accent", "color"];
@@ -1600,14 +1600,14 @@
   const SURFACE_OF = { Window: "window", World: "world" };
   const SURFACES = ["hud", "window", "settings", "debug", "world", "slot"];
   const MOUNT_OPTS = ["surface", "open", "focus", "hideWithGame", "region", "id", "title", "anchor", "margin", "mod",
-    "name", "for"];
+    "name", "for", "gameBounds"];
   const REGIONS = ["top-left", "top", "top-right", "left", "center", "right", "bottom-left", "bottom", "bottom-right"];
 
   function mountOpts(r, f) {
     const o = {};
     // (a HUD root's region is the mount's, its root any element)
     if (r.surface === "hud") {
-      for (const k of ["region", "id", "title", "anchor", "margin"])
+      for (const k of ["region", "id", "title", "anchor", "margin", "gameBounds"])
         if (r.opts[k] !== undefined)
           o[k] = r.opts[k];
       if (r.opts.hideWithGame === false)
@@ -1759,6 +1759,8 @@
     if (o.hideWithGame !== undefined && typeof o.hideWithGame !== "boolean")
       throw new TypeErrorC("mount()'s hideWithGame is true (the default: a HUD root hidden while the game hides its own HUD) "
         + "or false");
+    if (o.gameBounds !== undefined && typeof o.gameBounds !== "boolean")
+      throw new TypeErrorC("mount()'s gameBounds is true or false");
     if (o.surface !== undefined && !SURFACES.includes(o.surface))
       throw new TypeErrorC("mount()'s surface is " + SURFACES.slice(0, -1).map((x) => "\"" + x + "\"").join(", ")
         + " or \"" + SURFACES[SURFACES.length - 1] + "\"");
@@ -1781,7 +1783,7 @@
     }
     wire();
     const r = { element: el, opts: { surface: o.surface, mod: o.mod, name: o.name, focus: o.focus, hideWithGame: o.hideWithGame,
-      region: o.region, id: o.id, title: o.title, anchor: o.anchor, margin: o.margin, for: o.for },
+      region: o.region, id: o.id, title: o.title, anchor: o.anchor, margin: o.margin, for: o.for, gameBounds: o.gameBounds },
       open: !!o.open, id: 0, shown: false, surface: null, dead: false, debugOpen: false };
     r.fiber = newFiber(ROOT_F, null, "", null, null);
     r.fiber.root = r;
@@ -2395,7 +2397,8 @@
         throw new TypeErrorC("d.text: align is \"start\", \"center\" or \"end\"");
       drawPush(this, ["text", drawNum("text", "x", o.x, -C, C), drawNum("text", "y", o.y, -C, C), text,
         o.color === undefined ? INK : drawColor("text", "color", o.color), textSize("text", o.size), align,
-        o.weight === "bold", o.shadow === undefined ? null : drawColor("text", "shadow", o.shadow), drawFont("text", o.font),
+        typeof o.weight === "number" ? drawNum("text", "weight", o.weight, 100, 900) : o.weight === "bold",
+        o.shadow === undefined ? null : drawColor("text", "shadow", o.shadow), drawFont("text", o.font),
         o.shadowWidth === undefined || o.shadowWidth === null ? null : drawNum("text", "shadowWidth", o.shadowWidth, 0, 16),
         o.shadowRing === true, ...(o.dropShadow === undefined || o.dropShadow === null ? NO_DROP : dropShadow(o.dropShadow)),
         o.tabular === true]);
@@ -2489,7 +2492,8 @@
       //  as the host measures at a virtual px a pixel)
       const at = size < 6 ? 6 : size;
       const font = drawFont("measure", o && o.font), def = { fontSize: at,
-        fontWeight: o && o.weight === "bold" ? "bold" : "normal" };
+        fontWeight: typeof o?.weight === "number" ? drawNum("measure", "weight", o.weight, 100, 900)
+          : o?.weight === "bold" ? "bold" : "normal" };
       if (font !== null)
         def.font = font;
       if (o && o.tabular === true)
@@ -2540,13 +2544,13 @@
       throw new TypeErrorC("d.text: dropShadow is { color, y }");
     return [drawColor("text", "dropShadow.color", v.color), drawNum("text", "dropShadow.y", v.y, -16, 16)];
   }
-  /** A Canvas text's font: "ui" (the UI's own, the default) or "game" (the game's menu fonts first); null left out */
+  /** A Canvas text's font: the same choices as a Text style; null left out. */
   function drawFont(fn, v) {
     if (v === undefined || v === null)
       return null;
-    if (v === "ui" || v === "game")
+    if (v === "ui" || v === "game" || v === "gameDisplay")
       return v;
-    throw new TypeErrorC("d." + fn + ": font is \"ui\" or \"game\"");
+    throw new TypeErrorC("d." + fn + ": font is \"ui\", \"game\" or \"gameDisplay\"");
   }
 
   const TEXT_SIZES = { small: 21, body: 27, large: 32, title: 36 };

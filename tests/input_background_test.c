@@ -16,6 +16,7 @@ static int hud_on_mouse, hud_toggles;   /* (the HUD key on the middle button; th
 static int held_keys[256], walk_mode, walk_speed;
 static int player_stamps;   /* (host/nn_hid.c player_used: the input the game menus' cursor hides by; held_input_case) */
 static uint64_t physical_buttons;
+static int32_t physical_lstick;
 static int physical_deck_builtin;   /* (the Deck's built-in controls give gameplay input: its mouse must not) */
 static int32_t physical_rstick;     /* (the right stick they give, which Steam's Desktop layout also drives the mouse with) */
 static int32_t physical_rystick;    /* (the right stick's Y alone: a fix reading only its X passed the X case, #3334) */
@@ -137,7 +138,13 @@ int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
 void pads_read(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
     /* The physical backend boundary is a spy; actual routing merges its result with the script below. */
     if (deck_builtin_input) *deck_builtin_input = physical_deck_builtin;
-    if (controls_case) { *buttons |= physical_buttons; stick[2] = physical_rstick; stick[3] = physical_rystick; return; }
+    if (controls_case) {
+        *buttons |= physical_buttons;
+        stick[0] = physical_lstick;
+        stick[2] = physical_rstick;
+        stick[3] = physical_rystick;
+        return;
+    }
     pad_merges++; *buttons |= 1ULL << B_B; stick[0] = -12000; stick[2] = 8000;
 }
 static void binds_fresh(void) {}
@@ -830,6 +837,22 @@ static void frame_clock_case(const char *name) {
     CHECK(origin_logs == (wall ? 0 : 1));
 }
 
+static void achievements_input_case(void) {
+    const uint64_t l = 1ULL << B_L;
+    front = controls_case = menu_open = 1;
+    physical_lstick = -18000;
+    packet(0, 0, 0, 0);
+    CHECK(hos_menu_left_stick() == (uint16_t)physical_lstick);
+
+    menu_open = 0;
+    physical_buttons = l;
+    packet(l, physical_lstick, 0, 0);
+    achievement_consumed = l;
+    packet(0, physical_lstick, 0, 0);
+    hos_hid_tap("0:L/80");
+    packet(l, physical_lstick, 0, 0);
+}
+
 int main(int argc, char **argv) {
     CHECK(argc == 2);
     CHECK(!pads_in_background(NULL, 0));   /* out of the box: the window in front only */
@@ -876,6 +899,11 @@ int main(int argc, char **argv) {
     if (!strcmp(name, "deck-motion")) {
         deck_motion_case();
         puts("PASS: the Deck's built-in controls' right stick is the camera once, not the mouse's motion as well; the pointer is still taken in");
+        free(memory); return 0;
+    }
+    if (!strcmp(name, "achievements-input")) {
+        achievements_input_case();
+        puts("PASS: the UI still receives the menu stick and the guest still receives native shoulder taps");
         free(memory); return 0;
     }
     if (!strcmp(name, "stick-directions")) {

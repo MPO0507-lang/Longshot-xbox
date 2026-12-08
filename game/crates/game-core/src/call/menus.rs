@@ -5,11 +5,24 @@ use guest::CallOpts;
 
 use crate::call::{self, Caller, GameCallError};
 use crate::layout::menus as layout;
+use crate::mem;
 
 /// The game's focus setter on a button: whether it took it (x0's bit 0).
 pub fn set_focus(c: &mut impl Caller, screen: u64, button: u64) -> Result<bool, GameCallError> {
     let f = call::fixed(layout::FOCUS_SET, "the menus' focus setter")?;
     Ok(c.call(f, &[screen, button, 0])? & 1 != 0)
+}
+
+/// Plays the original directional cue from the PlusMenu sequence for a tab move added by Achievements.
+pub fn pause_tab_sound(c: &mut impl Caller, overlay: u64, right: bool) -> bool {
+    let Ok(f) = call::fixed(layout::SCREEN_SOUND_EVENT, "pause overlay sound event") else {
+        return false;
+    };
+    let Some(sp) = c.stack_pointer().and_then(|sp| sp.checked_sub(16)).map(|sp| sp & !15) else {
+        return false;
+    };
+    let key = if right { b"mc_TabToRight\0".as_slice() } else { b"mc_TabToLeft\0".as_slice() };
+    mem::write_bytes(sp, 0, key) && c.call_at(f, sp, &[overlay, sp]).is_ok()
 }
 
 /// One of the item database's lists (f_80a8f690).

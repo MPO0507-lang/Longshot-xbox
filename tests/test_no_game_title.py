@@ -51,6 +51,19 @@ ALLOWED_SPANS = re.compile("|".join((
     r"`HOS_O{2}T_[A-Z_*]*`",          # those switches in switches.md's list of the gone ones, by the names players set
 )))
 
+# Exact references the Achievements catalog needs. Use a path-specific allowance so the check still
+# catches the game's title in unrelated prose.
+ACHIEVEMENT_STRINGS = re.compile("|".join((
+    _Z.lower() + r"s-lullaby",  # the player's existing achievement ID
+    _Z + r"(?:s Wiegenlied|'s wiegelied)\b",  # the game's German and Dutch song names
+    r"(?:nana de |Arrullo de |berceuse de |ninnananna di |Acalanto da )" + _Z + r"\b",  # other local song names
+)))
+ACHIEVEMENT_INSTRUMENT = re.compile(r"(?:Acquire|Obtain) the " + _O + r" of Time\b")  # the item as named in-game
+ACHIEVEMENT_SOURCES = re.compile(
+    r"https://gamewith\.ai/legend-of-" + _Z.lower() + "-" + _O.lower()
+    + r"-of-time/en/(?:bosses(?:/stalfos|/iron-knuckle)?|articles/hall-of-fallen-foes)(?=\))"
+)  # the published medal tables cited by the guide
+
 SKIP_DIRS = {".git", ".jj", "third_party", "node_modules", "target", "work", ".venv", "dist", "__pycache__"}
 
 
@@ -75,6 +88,14 @@ def tracked():
 
 def hits(rel, text):
     text = ALLOWED_SPANS.sub("", text)
+    if rel.startswith("game/mods/achievements/strings/"):
+        text = ACHIEVEMENT_STRINGS.sub("", text)
+        if rel.endswith("/en.json"):
+            text = ACHIEVEMENT_INSTRUMENT.sub("", text)
+    elif rel == "game/mods/achievements/src/catalog.ts":
+        text = text.replace(_Z.lower() + "s-lullaby", "")
+    elif rel == "game/mods/achievements/README.md":
+        text = ACHIEVEMENT_SOURCES.sub("", text)
     return ["%s:%d: %s" % (rel, text.count("\n", 0, m.start()) + 1, m.group(0)) for m in TITLE.finditer(text)]
 
 
@@ -102,6 +123,12 @@ class NoGameTitle(unittest.TestCase):
             found += hits(rel, text)
         self.assertEqual(found, [], "say \"the game\" (or name the game's things neutrally), or add an exception "
                                     "with its reason")
+
+    def test_achievement_names_are_scoped(self):
+        names = "Acquire the " + _O + " of Time; " + _Z.lower() + "s-lullaby"
+        self.assertFalse(hits("game/mods/achievements/strings/en.json", names))
+        self.assertTrue(hits("README-example.md", names))
+        self.assertTrue(hits("game/mods/achievements/strings/en.json", _Z + " Notes"))
 
     def test_allowed_files_exist(self):
         self.assertEqual([f for f in ALLOWED_FILES if not (ROOT / f).is_file()], [])

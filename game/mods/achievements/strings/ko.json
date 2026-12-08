@@ -1,0 +1,510 @@
+{
+  "progress": "일반 업적 {total}개 중 {unlocked}개 달성",
+  "all": "전체",
+  "locked": "미달성",
+  "unlocked": "달성",
+  "{name} (Mod Achievement)": "{name} (모드 업적)",
+  "pause": {
+    "collection": "수집품",
+    "equipment": "장비",
+    "items": "아이템",
+    "achievements": "업적",
+    "system": "시스템",
+    "toastSettings": "알림 설정",
+    "allProgress": "{name} ({unlocked}/{total})",
+    "toast": {
+      "notifications": "업적 알림 표시",
+      "toast_corner": "위치",
+      "toast_size": "크기",
+      "toast_duration": "표시 시간",
+      "toast_animation": "알림 효과 사용",
+      "toast_details": "설명 표시"
+    }
+  },
+  "browser": {
+    "title": "업적",
+    "tab": "{name} ({count})",
+    "tier": {
+      "green": "◆ 초록색",
+      "blue": "◆ 파란색",
+      "red": "◆ 빨간색",
+      "gold": "◆ 금색"
+    },
+    "noneUnlocked": "아직 달성한 업적이 없습니다.",
+    "noneLocked": "모든 업적을 달성했습니다."
+  },
+  "awards": "업적 {count}개 달성",
+  "toast": {
+    "hudTitle": "업적 알림",
+    "previewTitle": "미리 보기",
+    "batch": "업적 메뉴에서 달성한 업적을 확인하세요."
+  },
+  "tier": {
+    "green": "◆ 초록 루피",
+    "blue": "◆ 파란 루피",
+    "red": "◆ 빨간 루피",
+    "gold": "◆ 금색 루피"
+  },
+  "achievement": {
+    "forest-beans": {
+      "title": "숲에 뿌리내리기",
+      "description": "코키리의 숲 한 곳과 미로숲 두 곳에 콩을 하나씩 심으세요.",
+      "hint": "고향 근처와 갈라지는 숲길을 따라 부드러운 흙을 찾아보세요."
+    },
+    "megaton-hammer": {
+      "title": "해머 획득",
+      "description": "메가톤 해머를 획득하세요.",
+      "hint": "화산 신전의 높은 곳에서 시간제한이 있는 시험을 찾아보세요."
+    },
+    "zeldas-lullaby": {
+      "title": "왕가의 선율",
+      "description": "젤다의 자장가를 배우세요.",
+      "hint": "왕가 인물과의 첫 만남을 끝까지 지켜보세요."
+    },
+    "fairy-death-mountain": {
+      "title": "데스마운틴의 대요정",
+      "description": "데스마운틴 정상에서 딘의 불꽃을 받으세요.",
+      "hint": "산길 정상에 도착하면 숨겨진 입구를 찾아보세요."
+    },
+    "fairy-zoras-fountain": {
+      "title": "조라의 샘의 대요정",
+      "description": "조라의 샘에서 펠의 바람을 받으세요.",
+      "hint": "물의 왕국 너머의 물가를 따라 구석을 살펴보세요."
+    },
+    "fairy-desert-colossus": {
+      "title": "사막의 거상의 대요정",
+      "description": "사막의 거상에서 넬의 사랑을 받으세요.",
+      "hint": "사막 건너편에서 야자수 근처의 벽을 조사해 보세요."
+    },
+    "fairy-death-mountain-crater": {
+      "title": "분화구의 대요정",
+      "description": "데스마운틴 분화구에서 마력을 두 배로 늘리세요.",
+      "hint": "더위를 견딜 수 있게 되면 분화구에서 막힌 옆길을 찾아보세요."
+    },
+    "fairy-ganons-castle": {
+      "title": "가논 성의 대요정",
+      "description": "가논 성 밖에서 방어력을 두 배로 늘리세요.",
+      "hint": "마지막 싸움 전에 요새 밖에 있는 막힌 길을 다시 찾아보세요."
+    },
+    "all-great-fairies": {
+      "title": "모든 대요정 찾기",
+      "description": "하나의 저장 파일에서 대요정 {target}명 모두에게 축복을 받으세요."
+    },
+    "skulltulas-100": {
+      "title": "황금 스탈튤라 증표 모두 모으기",
+      "description": "하나의 저장 파일에서 황금 스탈튤라 증표 {target}개를 모두 모으세요."
+    },
+    "get-every-achievement": {
+      "title": "기본 업적 모두 달성",
+      "description": "기본 목록에 있는 초록색, 파란색, 빨간색 루피 업적을 모두 달성하세요."
+    },
+    "slingshot": {
+      "title": "요정의 새총 획득",
+      "description": "요정의 새총 획득하기.",
+      "hint": "첫 번째 던전에서 먼 표적을 맞힐 수 있는 도구를 찾아보세요."
+    },
+    "bomb-bag": {
+      "title": "폭탄 주머니 획득",
+      "description": "폭탄 주머니 획득하기.",
+      "hint": "어린 시절에 산에서 처음 만나는 던전을 탐험해 보세요."
+    },
+    "boomerang": {
+      "title": "부메랑 획득",
+      "description": "부메랑 획득하기.",
+      "hint": "어린 시절에 들어가는 마지막 던전에서 옆길을 살펴보세요."
+    },
+    "bow": {
+      "title": "요정의 활 획득",
+      "description": "요정의 활 획득하기.",
+      "hint": "익숙한 숲으로 돌아오면 깊은 곳에 있는 신전을 탐험해 보세요."
+    },
+    "hookshot": {
+      "title": "후크샷 획득",
+      "description": "후크샷 획득하기.",
+      "hint": "어른이 된 뒤 묘지 관리인의 흔적을 따라가 보세요."
+    },
+    "longshot": {
+      "title": "롱샷 획득",
+      "description": "‘후크샷’에서 ‘롱샷’으로 강화하세요.",
+      "hint": "수위가 변하는 물에 잠긴 신전에서 도구를 강화할 방법을 찾아보세요."
+    },
+    "lens-of-truth": {
+      "title": "진실의 렌즈 획득",
+      "description": "진실의 렌즈 획득하기.",
+      "hint": "어린 모습으로 익숙한 마을을 찾아가 길 아래를 살펴보세요."
+    },
+    "fairy-ocarina": {
+      "title": "요정의 오카리나 획득",
+      "description": "요정의 오카리나 획득하기.",
+      "hint": "집을 떠나기 전에 건널목에서 기다리는 친구를 만나 보세요."
+    },
+    "ocarina-of-time": {
+      "title": "시간의 오카리나 획득",
+      "description": "시간의 오카리나 획득하기.",
+      "hint": "신성한 보물 세 개를 모았으면 성으로 통하는 길목으로 돌아가 보세요."
+    },
+    "fire-arrows": {
+      "title": "불의 화살 획득",
+      "description": "불의 화살 획득하기.",
+      "hint": "호수가 원래 모습을 되찾으면 물가에 새겨진 글을 읽어 보세요."
+    },
+    "ice-arrows": {
+      "title": "얼음의 화살 획득",
+      "description": "얼음의 화살 획득하기.",
+      "hint": "사막 경비병들의 신뢰를 얻으면 선택해서 도전할 수 있는 솜씨 시험을 찾아보세요."
+    },
+    "light-arrows": {
+      "title": "빛의 화살 획득",
+      "description": "빛의 화살 획득하기.",
+      "hint": "신전의 모험을 마쳤으면 익숙한 성소로 돌아오라는 부름을 따르세요."
+    },
+    "kokiri-sword": {
+      "title": "코키리의 검 획득",
+      "description": "코키리의 검 획득하기.",
+      "hint": "고향 마을의 연습장 너머에서 작은 통로를 찾아보세요."
+    },
+    "master-sword": {
+      "title": "마스터 소드 획득",
+      "description": "마스터 소드 획득하기.",
+      "hint": "수도 근처의 오래된 성소에는 입구에서 보이는 것보다 더 많은 것이 숨겨져 있습니다."
+    },
+    "giants-knife": {
+      "title": "거인도",
+      "description": "부러지기 쉬운 검을 구입하거나 빅고론도 교환 퀘스트를 완료하세요.",
+      "hint": "어른이 되면 대장장이가 무엇을 파는지 알아보세요."
+    },
+    "biggoron-sword": {
+      "title": "빅고론도 획득",
+      "description": "빅고론도 획득하기.",
+      "hint": "어른이 되어 시작한 물물교환을 처음 몇 단계만 하고 멈추지 마세요."
+    },
+    "deku-shield": {
+      "title": "데크의 방패 획득",
+      "description": "데크의 방패 획득하기.",
+      "hint": "첫 번째 던전에 들어가기 전에 마을 상점에서 무엇을 파는지 확인해 보세요."
+    },
+    "hylian-shield": {
+      "title": "하일리아의 방패 획득",
+      "description": "하일리아의 방패 획득하기.",
+      "hint": "산길로 가기 전에 마을에서 좀 더 튼튼한 장비를 찾아보세요."
+    },
+    "mirror-shield": {
+      "title": "미러 실드 획득",
+      "description": "미러 실드 획득하기.",
+      "hint": "어른의 모습으로 사막 신전에 돌아와 반대편을 탐험해 보세요."
+    },
+    "goron-tunic": {
+      "title": "고론의 옷 획득",
+      "description": "고론의 옷 획득하기.",
+      "hint": "어른이 된 뒤 산마을에서 빠르게 움직이는 주민을 찾아보세요."
+    },
+    "zora-tunic": {
+      "title": "조라의 옷 획득",
+      "description": "조라의 옷 획득하기.",
+      "hint": "어른이 된 뒤 얼어붙은 마을을 찾아가 도움을 기다리는 사람이 있는지 확인해 보세요."
+    },
+    "iron-boots": {
+      "title": "헤비 부츠 획득",
+      "description": "헤비 부츠 획득하기.",
+      "hint": "얼어붙은 물길 근처의 얼음 동굴을 탐험해 보세요."
+    },
+    "hover-boots": {
+      "title": "호버 부츠 획득",
+      "description": "호버 부츠 획득하기.",
+      "hint": "벽이 눈을 속이는 신전의 초입에서 보물을 찾아보세요."
+    },
+    "goron-bracelet": {
+      "title": "고론의 팔찌 획득",
+      "description": "고론의 팔찌 획득하기.",
+      "hint": "여행에서 배운 것으로 산마을의 지도자에게 인정받아 보세요."
+    },
+    "silver-gauntlets": {
+      "title": "은 글러브 획득",
+      "description": "은 글러브 획득하기.",
+      "hint": "아직 갈 수 없는 길이 있어도 어린 모습으로 사막 유적을 탐험해 보세요."
+    },
+    "golden-gauntlets": {
+      "title": "금 글러브 획득",
+      "description": "금 글러브 획득하기.",
+      "hint": "마지막 싸움을 준비하며 최후의 요새에 있는 가장 어두운 시험을 살펴보세요."
+    },
+    "silver-scale": {
+      "title": "은 비늘 획득",
+      "description": "은 비늘 획득하기.",
+      "hint": "어린 모습으로 물의 왕국에서 잠수 시험에 도전해 보세요."
+    },
+    "golden-scale": {
+      "title": "금 비늘 획득",
+      "description": "금 비늘 획득하기.",
+      "hint": "어른이 되면 낚시꾼에게 특별히 큰 물고기를 가져가 보세요."
+    },
+    "gerudo-token": {
+      "title": "겔드 허가증 획득",
+      "description": "겔드 허가증 획득하기.",
+      "hint": "요새 경비병들에게 붙잡힌 사람들을 도와주세요."
+    },
+    "fairy-hyrule-castle": {
+      "title": "하이랄 성의 대요정",
+      "description": "회전베기를 강화하세요.",
+      "hint": "어린 모습으로 성 부지 가장자리의 수상한 돌벽을 확인해 보세요."
+    },
+    "bottle-cuccos": {
+      "title": "길 잃은 꼬꼬",
+      "description": "카카리코 마을에서 보상으로 병을 받으세요.",
+      "hint": "마을 주민을 도와 달아난 것들을 모으세요."
+    },
+    "bottle-talon": {
+      "title": "목장의 보상",
+      "description": "론론 목장에서 보상으로 병을 받으세요.",
+      "hint": "어린 시절에 목장을 방문하면 목장 주인이 실내에서 여는 놀이에 도전해 보세요."
+    },
+    "bottle-ruto": {
+      "title": "루토의 편지",
+      "description": "루토의 편지를 찾아 병을 얻으세요.",
+      "hint": "어린 모습으로 물길이 만나는 호수의 물속을 살펴보세요."
+    },
+    "bottle-potion-shop": {
+      "title": "상점 주인의 보상",
+      "description": "물약 상점 주인에게 보상으로 병을 받으세요.",
+      "hint": "약을 만드는 상인을 찾아가 필요한 것이 무엇인지 알아보세요."
+    },
+    "bottle-poe-collector": {
+      "title": "포우 수집가",
+      "description": "포우 수집가에게 보상으로 병을 받으세요.",
+      "hint": "어른이 된 뒤 성문 근처 수집가가 무엇을 받는지 알아보세요."
+    },
+    "first-boss-container": {
+      "title": "보스 처치로 첫 하트 그릇",
+      "description": "보스를 쓰러뜨려 첫 ‘생명의 그릇’을 얻으세요."
+    },
+    "first-heart-piece": {
+      "title": "첫 하트 조각",
+      "description": "첫 번째 하트 조각을 찾으세요."
+    },
+    "first-container-from-pieces": {
+      "title": "하트 조각 네 개",
+      "description": "하트 조각으로 첫 번째 하트 그릇을 완성하세요."
+    },
+    "ten-hearts": {
+      "title": "하트 열 개",
+      "description": "처음 받은 하트 세 개를 포함해 최대 하트를 10개로 늘리세요."
+    },
+    "max-hearts": {
+      "title": "최대 하트",
+      "description": "최대치인 하트 20개에 도달하세요."
+    },
+    "first-bean": {
+      "title": "마법의 콩 심기",
+      "description": "첫 번째 마법의 콩을 심으세요."
+    },
+    "two-beans": {
+      "title": "두 개의 새싹",
+      "description": "서로 다른 두 곳에 마법의 콩을 심으세요."
+    },
+    "secret-bean": {
+      "title": "모래 속 새싹",
+      "description": "사막의 거상에서 마법의 콩을 심으세요.",
+      "hint": "메마른 땅에도 부드러운 흙이 숨어 있을 수 있습니다."
+    },
+    "all-beans": {
+      "title": "마법의 콩 모두 심기",
+      "description": "하나의 저장 파일에서 {target}곳 모두에 ‘마법의 콩’을 심으세요."
+    },
+    "first-fairy-thought": {
+      "title": "첫 요정의 생각",
+      "description": "첫 번째 요정의 생각을 찾으세요."
+    },
+    "ten-fairy-thoughts": {
+      "title": "요정의 생각 열 개",
+      "description": "서로 다른 요정의 생각을 10개 찾으세요."
+    },
+    "all-fairy-thoughts": {
+      "title": "요정의 생각 모두 찾기",
+      "description": "하나의 저장 파일에서 요정의 생각 {target}개를 모두 읽으세요."
+    },
+    "first-mask-sale": {
+      "title": "첫 가면 판매",
+      "description": "처음으로 가면을 판매하세요."
+    },
+    "mask-of-truth": {
+      "title": "진실의 가면",
+      "description": "가면 거래 퀘스트를 완료하세요.",
+      "hint": "손님을 찾는 데 도움이 필요한 가게 주인이 있습니다."
+    },
+    "first-skulltula": {
+      "title": "첫 황금 스탈튤라 증표",
+      "description": "첫 번째 황금 스탈튤라 증표를 모으세요."
+    },
+    "skulltulas-10": {
+      "title": "황금 스탈튤라 증표 열 개",
+      "description": "황금 스탈튤라 증표 10개를 모으세요."
+    },
+    "all-bottles": {
+      "title": "모든 병 모으기",
+      "description": "하나의 저장 파일에서 보상으로 받는 병 {target}개를 모두 획득하세요."
+    },
+    "all-tools": {
+      "title": "모든 도구 찾기",
+      "description": "하나의 저장 파일에서 업적에 포함된 도구와 마법 {target}개를 모두 획득하세요. 강화판은 각각 따로 계산됩니다."
+    },
+    "all-equipment": {
+      "title": "모든 장비 찾기",
+      "description": "하나의 저장 파일에서 강화판을 포함해 업적에 해당하는 장비 {target}개를 모두 획득하세요."
+    },
+    "all-songs": {
+      "title": "모든 노래 배우기",
+      "description": "하나의 저장 파일에서 업적 목록에 있는 노래 {target}곡을 모두 배우세요."
+    },
+    "sarias-song": {
+      "title": "사리아의 노래 배우기",
+      "description": "사리아의 노래 배우기.",
+      "hint": "성을 방문한 뒤 숲으로 돌아가 그곳에 남은 친구를 찾아보세요."
+    },
+    "song-of-time": {
+      "title": "시간의 노래 배우기",
+      "description": "시간의 노래 배우기.",
+      "hint": "어린 시절 모험의 마지막에 전해지는 가르침에 귀를 기울이세요."
+    },
+    "song-of-storms": {
+      "title": "폭풍의 노래 배우기",
+      "description": "폭풍의 노래 배우기.",
+      "hint": "어른이 되면 마을의 음악가에게 말을 걸어 보세요."
+    },
+    "eponas-song": {
+      "title": "에포나의 노래 배우기",
+      "description": "에포나의 노래 배우기.",
+      "hint": "어린 모습으로 목장에서 시간을 보내며 말을 잘 아는 이의 노래를 들어 보세요."
+    },
+    "suns-song": {
+      "title": "태양의 노래 배우기",
+      "description": "태양의 노래 배우기.",
+      "hint": "마을 사람들이 죽은 이를 기리는 곳에서 오래된 가르침을 찾아보세요."
+    },
+    "scarecrows-song": {
+      "title": "허수아비의 노래 배우기",
+      "description": "허수아비의 노래 배우기.",
+      "hint": "호숫가에 멜로디를 놀라울 만큼 잘 기억하는 이가 있습니다."
+    },
+    "minuet-of-forest": {
+      "title": "숲의 미뉴에트 배우기",
+      "description": "숲의 미뉴에트 배우기.",
+      "hint": "숲 깊은 곳에서 어린 시절 알았던 빈터로 돌아가 보세요."
+    },
+    "bolero-of-fire": {
+      "title": "화염의 볼레로 배우기",
+      "description": "화염의 볼레로 배우기.",
+      "hint": "어른의 모습으로 분화구 안 신전으로 이어지는 길을 따라가 보세요."
+    },
+    "serenade-of-water": {
+      "title": "물의 세레나데 배우기",
+      "description": "물의 세레나데 배우기.",
+      "hint": "얼음 동굴을 지나 안쪽에서 누가 기다리는지 확인해 보세요."
+    },
+    "nocturne-of-shadow": {
+      "title": "어둠의 녹턴 배우기",
+      "description": "어둠의 녹턴 배우기.",
+      "hint": "신전을 몇 곳 탐험한 뒤 공동묘지 옆의 마을을 다시 찾아가 보세요."
+    },
+    "requiem-of-spirit": {
+      "title": "영혼의 레퀴엠 배우기",
+      "description": "영혼의 레퀴엠 배우기.",
+      "hint": "어른이 되어 처음으로 사막 반대편에 다다르면 길 안내를 구해 보세요."
+    },
+    "prelude-of-light": {
+      "title": "빛의 프렐류드 배우기",
+      "description": "빛의 프렐류드 배우기.",
+      "hint": "어른이 된 뒤 첫 신전의 모험을 마치면 여정에 변화가 일어난 성소로 돌아가 보세요."
+    }
+  },
+  "bossStory": {
+    "title": "{name} 쓰러뜨리기",
+    "description": "일반 플레이에서 이 전투를 이기세요.",
+    "hint": {
+      "gohma": "오래된 나무 깊은 곳에 숨어 있는 것을 찾아보세요.",
+      "king-dodongo": "동굴 가장 깊은 곳의 방을 탐험하세요.",
+      "barinade": "통로를 따라 살아 있는 던전의 중심부로 가 보세요.",
+      "phantom-ganon": "숲의 신전에 있는 그림을 자세히 살펴보세요.",
+      "volvagia": "불의 신전 아래에 있는 방으로 들어가세요.",
+      "morpha": "물의 신전에서 움직임이 시작된 곳을 찾아보세요.",
+      "bongo-bongo": "묘지 아래의 마지막 문턱을 넘으세요.",
+      "twinrova": "사막 신전 맨 끝의 방을 탐험하세요.",
+      "wolfos": "숲길을 따라 익숙한 공터로 가 보세요.",
+      "lizalfos": "동굴에서 검을 든 두 상대를 찾아보세요.",
+      "big-octo": "살아 있는 던전 안에서 흔적을 따라가 보세요.",
+      "stalfos-forest": "숲의 신전 깊은 곳에서 적이 지키는 방을 찾아보세요.",
+      "meg": "신전에서 마지막으로 떠도는 빛을 따라가 보세요.",
+      "flare-dancer": "화산 신전에서 적이 지키는 방을 찾아보세요.",
+      "white-wolfos": "얼어붙은 통로 끝에 있는 방으로 가 보세요.",
+      "dark-link": "호수 아래의 방들을 조사해 보세요.",
+      "dead-hand": "마을의 오래된 우물 아래에 있는 방들을 살펴보세요.",
+      "stalfos-shadow": "묘지 아래를 탐험할 때는 방심하지 마세요.",
+      "gerudo-thief": "요새 안에서 들리는 구조 요청을 따라가 보세요.",
+      "dinolfos": "산길을 따라 적이 지키는 시험을 찾아보세요.",
+      "iron-knuckle-silver": "어린 모습으로 사막의 신전을 탐험해 보세요.",
+      "iron-knuckle-nabooru": "사막 신전에서 적이 지키는 마지막 방을 탐험해 보세요.",
+      "iron-knuckle-pair": "적이 지키는 탑을 계속 올라가 보세요.",
+      "ganondorf": "탑 꼭대기의 방에 도달하세요.",
+      "ganon": "이야기를 진행해 마지막 전투까지 마치세요."
+    }
+  },
+  "bossTime": {
+    "reveal": "이야기에서 이 적을 쓰러뜨리면 업적 달성 조건이 공개됩니다.",
+    "hiddenTrial": "시간제한 시련",
+    "title": {
+      "gold": "{name} - 골드 기록",
+      "master": "{name} - 마스터 기록"
+    },
+    "goal": {
+      "gold": "골드 목표 기록을 달성한다.",
+      "master": "마스터 목표 기록을 달성한다."
+    },
+    "comparison": "최고 기록 {time} · 목표 {target}",
+    "trial": {
+      "spiritual-stones": "연전의 시련 『3개의 정령석』",
+      "five-sages": "연전의 시련 『다섯 현자의 각성』",
+      "hero-of-time": "연전의 시련 『시간의 용사의 각성 ~ 결전』"
+    },
+    "variantName": "{name} ({variant})",
+    "variant": {
+      "forest": "숲의 신전",
+      "shadow": "어둠의 신전",
+      "silver": "은색",
+      "nabooru": "나보르"
+    }
+  },
+  "count": "{current} / {target}",
+  "hidden": {
+    "title": "숨겨진 업적",
+    "description": "업적을 달성하면 조건이 공개됩니다."
+  },
+  "gold": {
+    "unlocked": "마지막 업적 달성",
+    "locked": "마지막 업적"
+  },
+  "Achievements": "업적",
+  "Enable achievements": "업적 사용",
+  "Close Achievements": "업적 닫기",
+  "Show toast on achievement unlock": "업적을 달성하면 알림 표시",
+  "Toast corner": "알림 위치",
+  "Toast size": "알림 크기",
+  "Toast duration": "알림 표시 시간",
+  "Animate toasts": "알림 효과 사용",
+  "Show achievement description": "업적 설명 표시",
+  "Top right": "오른쪽 위",
+  "Top left": "왼쪽 위",
+  "Bottom right": "오른쪽 아래",
+  "Bottom left": "왼쪽 아래",
+  "Small": "작음",
+  "Middle": "중간",
+  "Big": "큼",
+  "Short": "짧게",
+  "Standard": "표준",
+  "Long": "길게",
+  "Track and award achievements, and show the Achievements page in the pause menu. Turning this off keeps your earned achievements.": "업적을 추적하고 달성을 기록하며 일시 정지 메뉴에 업적 페이지를 표시합니다. 끄더라도 이미 달성한 업적은 유지됩니다.",
+  "Show a pop-up when you earn an achievement. The preview buttons still work when this is off.": "업적을 달성할 때 알림을 표시합니다. 알림을 꺼도 미리 보기는 사용할 수 있습니다.",
+  "Scale the toast card, gem, and text together.": "알림 카드와 루피, 글자의 크기를 함께 조절합니다.",
+  "How long the toast stays on the screen. The final Gold toast stays visible a little longer.": "알림이 화면에 표시되는 시간을 설정합니다. 마지막 금색 루피 알림은 조금 더 오래 표시됩니다.",
+  "Slide and fade the toast in and out. Turn this off for an instant appearance.": "알림이 움직이면서 서서히 나타나고 사라집니다. 끄면 즉시 표시됩니다.",
+  "Track game milestones and earn Green, Blue, Red and Gold Rupee achievements.": "모험의 이정표를 기록하고 초록색, 파란색, 빨간색, 금색 루피 업적을 달성하세요.",
+  "Show the description below the achievement title. Turn this off for a smaller toast.": "업적 제목 아래에 설명을 표시합니다. 끄면 알림이 작아집니다."
+}
