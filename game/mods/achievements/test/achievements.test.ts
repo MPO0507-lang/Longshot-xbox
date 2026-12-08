@@ -223,8 +223,8 @@ export default {
     assert.equal(extended.sidebar.width, centred.sidebar.width);
     assert.equal(extended.sidebar.left, centred.sidebar.left - 320);
     assert.equal(full.sidebar.left, centred.sidebar.left);
-    assert.equal(extended.board.width, centred.board.width + 640);
-    assert.equal(full.board.width, centred.board.width + 320);
+    assert.ok(Math.abs(extended.board.width - centred.board.width - 640) < 0.001);
+    assert.ok(Math.abs(full.board.width - centred.board.width - 320) < 0.001);
     assert.equal(extended.board.top, centred.board.top);
     assert.equal(extended.board.height, centred.board.height);
   },

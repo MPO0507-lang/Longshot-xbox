@@ -972,7 +972,7 @@ pub fn achievement_page_extensions(width: f32, height: f32) -> [f32; 2] {
         return [0.0; 2];
     }
     let pixels = pause_viewport(width, height).pixels_per_unit[0] / scale;
-    [pause_extension(), pause_layout_fit().0].map(|extension| extension.max(0.0) * pixels)
+    [projection::pause_extension(), pause_layout_fit().0].map(|extension| extension.max(0.0) * pixels)
 }
 
 /// The two native layers the mod draws over, with their current animation in virtual window pixels.
