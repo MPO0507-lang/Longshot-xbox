@@ -95,7 +95,7 @@ name = "checksReset"
 since = "0.1"
 permission = "items.read"
 phase = "acquire"
-order = 33
+order = 34
 payload = "ItemChecksReset"
 doc = """The watch took a new baseline for placement flags, such as after a save load or a bulk change.
 Individual placement checks are skipped in that poll. A tracker can refresh its saved placement flags here."""

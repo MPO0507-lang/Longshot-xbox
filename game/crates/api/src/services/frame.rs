@@ -79,6 +79,8 @@ impl Services {
         // (actors.guarded at order 32; placement baseline resets at 33)
         game_sites::cost_step!("services.guarded", self.guarded_step(main, scripts));
         game_sites::cost_step!("services.item_checks_reset", self.items_checks_reset(main, scripts));
+        // (the Progress catalogue's states read, a part a frame, and progress.changed at 35)
+        game_sites::cost_step!("services.progress", self.progress_step(main, scripts));
         // (the calls between mods, their answers, events and registries, the network's and the workers' deliveries)
         game_sites::cost_step!("services.together", self.together_step(main, scripts));
         // (each mod's requestFlush once, in load order, after the together step)
@@ -164,6 +166,9 @@ impl ApiServices for Services {
         self
     }
     fn stats(&self) -> &dyn bindings::StatsApi {
+        self
+    }
+    fn progress(&self) -> &dyn bindings::ProgressApi {
         self
     }
     fn i18n(&self) -> &dyn bindings::I18nApi {

@@ -78,6 +78,7 @@ pub mod output;
 pub mod pad_routes;
 mod pause_menu;
 pub mod poses;
+mod progress;
 pub mod recordings;
 pub mod renderer_reasons;
 pub mod restart_note;
@@ -169,6 +170,7 @@ pub struct Services {
     world: RefCell<world::WorldService>,
     nav: RefCell<nav::NavService>,
     pause_menu: RefCell<pause_menu::PauseMenuService>,
+    progress: RefCell<progress::ProgressService>,
     settings_host: RefCell<settings_host::SettingsHostService>,
     mods_host: RefCell<mods_host::ModsHostService>,
     memory: RefCell<memory::MemoryService>,
@@ -254,6 +256,7 @@ impl Services {
             world: RefCell::default(),
             nav: RefCell::default(),
             pause_menu: RefCell::default(),
+            progress: RefCell::default(),
             settings_host: RefCell::default(),
             mods_host: RefCell::default(),
             memory: RefCell::default(),

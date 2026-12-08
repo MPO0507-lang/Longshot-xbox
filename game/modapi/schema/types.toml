@@ -300,6 +300,44 @@ fields = [
 ]
 
 [[enum]]
+name = "ProgressState"
+since = "0.1"
+doc = "A line of the Progress catalogue in the save being played (`longshot/progress`)."
+values = [
+  { name = "done", doc = "Done." },
+  { name = "available", doc = "Not done, and every need of one of its paths met: it can be got now." },
+  { name = "locked", doc = "Not done, and none of its paths has every need met yet." },
+]
+
+[[record]]
+name = "ProgressLineChange"
+since = "0.1"
+doc = "A line of the Progress catalogue whose state changed."
+fields = [
+  { name = "id", type = "string", doc = "The line's id (`catalogue()`'s)." },
+  { name = "state", type = "ProgressState", doc = "Its state now." },
+  { name = "previous", type = "ProgressState?", doc = "Its state before; null at the first read after a save was loaded." },
+]
+
+[[record]]
+name = "ProgressChange"
+since = "0.1"
+doc = "What `progress.changed` carries: the lines whose state changed since the read before."
+fields = [
+  { name = "frame", type = "int", doc = "The game frame the read ended in (`Frame.frame`)." },
+  { name = "lines", type = "list<ProgressLineChange>", doc = "Each line whose state changed, in the catalogue's order." },
+]
+
+[[record]]
+name = "ProgressTextOptions"
+since = "0.1"
+options = true
+doc = "The options of `progress.text`. Never null: leave a field out instead."
+fields = [
+  { name = "language", type = "string", doc = "A language of the menu (`en`, `fr`, `pt-BR`, `zh-Hant`); left out, the menu's." },
+]
+
+[[enum]]
 name = "Song"
 since = "0.1"
 doc = "An ocarina song, in the game's own order (game/crates/game-core/src/ocarina.rs)."

@@ -130,6 +130,7 @@ dependencies = [
  "mods-stamp",
  "named-enum",
  "profile-mods",
+ "progress",
  "schema",
  "serde",
  "serde_json",

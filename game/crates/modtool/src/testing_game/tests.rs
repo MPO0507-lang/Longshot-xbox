@@ -568,6 +568,77 @@ export default {
     assert_eq!(status_of(&r, "a list's changes in one call").status, Status::Passed, "{r:#?}");
 }
 
+/// `longshot/progress` on the fake game: the catalogue and its texts, the states read at a save's first call, and
+/// `changed` telling only the lines a flag or a placement moved, once a read sees it; beside it, a load's
+/// `items.checksReset` and `storage.save.loaded`'s `playthroughId`.
+#[test]
+fn the_progress_states_follow_the_save_and_tell_their_changes() {
+    let s = Scratch::new("progress-states");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/p", "name": "P", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read", "items.read", "storage"] }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"import { update } from "longshot/game";
+import { checksReset } from "longshot/items";
+import { catalogue, changed, states, text } from "longshot/progress";
+import { save } from "longshot/storage";
+import log from "longshot/log";
+const FALL = "heart.gerudo_valley.waterfall", POE = "chest.hyrule_field.north_poe_chest";
+const lines = catalogue(), ids = lines.map((l) => l.id);
+log.info(`catalogue ${ids.length > 400} ${lines[ids.indexOf(FALL)].placements} ${text(POE, { language: "fr" }) !== text(POE, { language: "en" })} ${text("no.such.key")}`);
+changed.on((e) => {
+  const mine = e.lines.filter((l) => l.id === FALL || l.id === POE).map((l) => `${l.id} ${l.previous}->${l.state}`);
+  log.info(`changed ${e.lines.length === ids.length ? "all" : "some"} ${mine.join(", ")}`);
+});
+checksReset.on(() => log.info("reset"));
+save.loaded.on((e) => log.info(`loaded ${typeof e.playthroughId}`));
+let n = 0;
+update.on(() => {
+  if (++n !== 3) return;
+  const st = states();
+  log.info(`states ${st.length === ids.length} ${st[ids.indexOf(FALL)]} ${st[ids.indexOf(POE)]}`);
+});"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "states and their changes": async (game, assert) => {
+    game.enterMap("test-field");
+    game.saveGame(0);
+    game.loadSlot(0);
+    await game.frames(90);
+    game.setFlag("IsGet.Weapon_Sword_Master", true);
+    await game.frames(90);
+    game.checkPlace("dfd66c63357cdea7");
+    game.setFlag("IsTreasureBoxOpen.9891111455604007674", true);
+    await game.frames(90);
+    // (the slot loaded again: its saved values back, the items' watch told of it, the states told as a whole)
+    game.loadSlot(0);
+    await game.frames(90);
+    const said = (p) => game.logs.map((l) => l.text).filter((t) => t.startsWith(p));
+    const all = game.logs.map((l) => l.text).join("\n");
+    assert.deepEqual(said("catalogue "), ["catalogue true dfd66c63357cdea7 true null"], all);
+    assert.deepEqual(said("states "), ["states true available locked"], all);
+    assert.deepEqual(said("changed "), [
+      "changed all heart.gerudo_valley.waterfall null->available, chest.hyrule_field.north_poe_chest null->locked",
+      "changed some chest.hyrule_field.north_poe_chest locked->available",
+      "changed some heart.gerudo_valley.waterfall available->done, chest.hyrule_field.north_poe_chest available->done",
+      "changed all heart.gerudo_valley.waterfall null->available, chest.hyrule_field.north_poe_chest null->locked",
+    ], all);
+    assert.ok(said("reset").length >= 1, all);
+    assert.ok(said("loaded ").includes("loaded string"), all);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "states and their changes").status, Status::Passed, "{r:#?}");
+}
+
 #[test]
 fn songs_played_their_filter_and_a_flag_bound_to_how() {
     let s = a_mod(

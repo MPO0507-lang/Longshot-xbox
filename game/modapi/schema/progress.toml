@@ -1,0 +1,74 @@
+# The module "longshot/progress": the Progress catalogue, what there is to do in the game, and each line's state in the
+# save being played, evaluated by the game once for every mod (api::services::progress over the crate progress, which
+# the launcher's modtool ops read too, so the two agree). Read-only. Docs: docs/modding/progress.md.
+
+[namespace]
+name = "progress"
+since = "0.1"
+doc = """The Progress catalogue: what there is to do in the game (the story's steps, chests, Pieces of Heart, Gold \
+Skulltulas, quests, trades...), each line with a named id, and its state in the save being played: done, available \
+(it can be got now) or locked. The game reads the save's values for the catalogue itself, a few times a second at \
+most and only while a mod asks, and works the states out once for every mod; the launcher reads the same catalogue \
+for a save slot. See the [progress guide](progress.md)."""
+
+[[function]]
+name = "catalogue"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = """Every line of the catalogue, in its order (the order of `states()`), the same for the whole run: \
+`{ id, kind, area, place, chapter, reward, placements, needs }`. `id` is the line's named id, \
+`<kind>.<area>.<name>` (`chest.forest_temple.boss_key_chest`), stable: keep it to name the line (in saved data, \
+an achievement). Its texts are strings by key, read with `text`: its name under its id, and `<id>.reward`, \
+`<id>.needs` and `<id>.detail` when it has them. `kind`: `story`, `quest`, `minigame`, `trade`, `chest`, `heart`, \
+`fairy`, `bean`, `poe` or `skulltula`. `area`: the game's map key it happens in (`ForestTemple`, as `GameState.map` \
+begins); `place`: where the catalogue lists it (an area key, `Story` or `SideQuests`). `chapter`: the story's chapter it \
+belongs to, from 0 (`text("chapter.<n>")`). `reward`: what it gives, `item`, `heart`, `skulltula`, `fairy`, \
+`rupees`, `dungeon`, `upgrade` or `other`. `placements`: the placement ids (16 hex digits, `content.read.placements`' \
+`id`) where a map has the thing, possibly none. `needs`: what it takes, as the catalogue writes it: a list of paths \
+(one is enough), each a list of requirements (all needed), each a list of tests (one is enough), each a test's text \
+(`bool IsGet.Weapon_Bow 0`); empty when it takes nothing."""
+returns = { type = "value", doc = "The lines, a list of records." }
+ts = "catalogue(): { id: string; kind: string; area: string; place: string; chapter: number; reward: string; placements: string[]; needs: string[][][] }[]"
+
+[[function]]
+name = "text"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = """A text of the catalogue by its key: a line's name by its id, `<id>.reward`, `<id>.needs`, `<id>.detail`, \
+`chapter.<n>`, `place.<area>`, `kind.<kind>` or `reward.<reward>`. In the menu's language, or the one asked for, and \
+in English where that language has no text for it (the catalogue's texts are in English and French for now). Null \
+for a key the catalogue does not have. An area's name as the game itself writes it is `content.read.mapName`'s."""
+params = [
+  { name = "key", type = "string", doc = "The text's key." },
+  { name = "options", type = "ProgressTextOptions", optional = true, doc = "The language; left out, the menu's." },
+]
+returns = { type = "string?", doc = "The text, or null." }
+
+[[function]]
+name = "states"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = """Each line's state in the save being played, in the catalogue's order (`catalogue()`'s): `done`, `available` \
+(not done, and every need of one of its paths met: it can be got now) or `locked`. Null with no save loaded (the \
+title screen). The states of the game's values read last, at most 3 s old: the first call after a save is loaded, or \
+after 3 s without a read, reads the game's values for the whole catalogue at once, in that frame; any other call \
+answers from the last read and starts a new one, spread over the next few frames (one a second at most, whatever the \
+calls), whose changes `changed` tells. While an area loads, the last read's states."""
+returns = { type = "value", doc = "The states, a list of strings; or null." }
+ts = "states(): (\"done\" | \"available\" | \"locked\")[] | null"
+
+[[event]]
+name = "changed"
+since = "0.1"
+permission = "state.read"
+phase = "acquire"
+order = 35
+payload = "ProgressChange"
+doc = """Lines' states changed. While a mod listens, the game reads the save's values for the catalogue once a \
+second, spread over a few frames (some 64 flags a frame, then the placements), and works the states out again only \
+when a value read differs: nothing between, and nothing while no mod listens or calls `states()`. The first read \
+after a save is loaded tells every line (its `previous` null): the save's states as a whole. A change shows up to a \
+second and a few frames after the game made it."""
