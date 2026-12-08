@@ -112,6 +112,7 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
     let mut index_maps = previous_maps(&target);
     let mut wanted: Vec<String> =
         a.value("--maps").into_iter().flat_map(|l| l.split(',')).map(str::trim).filter(|m| !m.is_empty()).map(str::to_owned).collect();
+    let named: BTreeSet<String> = wanted.iter().cloned().collect();
     if a.has("--all-maps") {
         // (every map of the game, child and adult and each variant: `mod data --lists maps`'s names)
         wanted.extend(reader.map_names());
@@ -119,7 +120,16 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
     wanted.sort();
     wanted.dedup();
     for map in wanted.iter().map(String::as_str) {
-        let placed = map_placements(&mut reader, map)?;
+        let placed = match map_placements(&mut reader, map) {
+            Ok(placed) => placed,
+            // (a map of the game's list with no placements of its own (a boss's stage kept in another map's folder):
+            // passed over by --all-maps, said; a map named in --maps still fails)
+            Err(e) if !named.contains(map) => {
+                eprintln!("mod catalog: --all-maps: {map} passed over: {e}");
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
         for p in &placed {
             if let Some(actor) = p["actor"].as_str() {
                 words.insert(actor.to_owned());
