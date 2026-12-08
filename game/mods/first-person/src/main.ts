@@ -28,8 +28,10 @@ import settings, { changed, readChanged } from "longshot/settings";
 const TOOLS = "system/cheats:debug_tools";
 /** The player's own request, the row's. */
 const PLAYER = "";
-/** The eye from Link's feet, in metres: where his head's bone is when he stands still, a little up. */
-const STEADY_EYE = { x: 0, y: 1.05, z: 0 };
+/** The eye over Link's feet, in metres: where his head's bone is when he stands still, a little up. */
+const EYE_HEIGHT = 1.05;
+/** How far Link goes from the eye before it follows him, in metres: a tap's step and a turn's lurch stay within it. */
+const LEASH = 0.12;
 /** View bobbing: metres up and down at a run; radians of the stride a metre walked; a frame's step at a
  *  run (in metres), for the bob's full size. */
 const BOB_HEIGHT = 0.04;
@@ -112,7 +114,7 @@ const keepStick = () => pad.intercept((draft) => {
  *  facing the game's (its aim camera turns him). False when another mod holds the camera. */
 function takeView(forAim = false): boolean {
   try {
-    const override = camera.override({ attach: "player", look: forAim ? "fixed" : "input", offset: STEADY_EYE,
+    const override = camera.override({ attach: "world", look: forAim ? "fixed" : "input",
       ...(has("camera.override.near") ? { near: 0.2 } : {}),
       ...(!forAim && has("camera.override.drivePlayerFacing") ? { drivePlayerFacing: true } : {}) });
     view = { override, stick: forAim ? null : keepStick(), aim: forAim };
@@ -145,32 +147,37 @@ function giveView(why: string) {
 /** View bobbing, made by the mod rather than read from his head (whose idle and walk animations sway it): while
  *  Link moves, the eye rises and falls twice a stride, more the faster he goes, and settles
  *  back to level when he stops. */
-let bob = { phase: 0, size: 0, speed: 0, last: null as { x: number; z: number } | null, floor: NaN };
+let bob = { phase: 0, size: 0, speed: 0, last: null as { x: number; z: number } | null, floor: NaN,
+  at: null as { x: number; z: number } | null };
 
-function bobEye(v: View, feet: { x: number; y: number; z: number }) {
+/** The eye placed each frame, in the world: over Link's feet, but held still until he is LEASH metres from it (a tap's
+ *  short step, the lurch of a turn, moves no view), then kept LEASH from him as he walks, rigid, with no easing to
+ *  float; its height over his feet's, which jitter a few centimetres as he walks, smoothed a little; and the bob. */
+function placeEye(v: View, feet: { x: number; y: number; z: number }) {
   const moved = bob.last ? Math.hypot(feet.x - bob.last.x, feet.z - bob.last.z) : 0;
   bob.last = { x: feet.x, z: feet.z };
-  // (his feet's height jitters a few centimetres a frame as he walks: the eye's height smoothed over it, a step or a
-  //  slope followed within a few frames, and a drop of more than half a metre at once)
-  if (!(Math.abs(feet.y - bob.floor) < 0.5))
+  // (a frame's step of more than a metre is a teleport or a map change: everything starts again there)
+  const jump = moved > 1;
+  if (jump || !bob.at || !(Math.abs(feet.y - bob.floor) < 0.5)) {
+    bob.at = { x: feet.x, z: feet.z };
     bob.floor = feet.y;
-  bob.floor += (feet.y - bob.floor) * 0.2;
-  const level = bob.floor - feet.y;
-  // (a frame's step of more than a metre is a teleport or a map change, not a stride; the speed smoothed, as one
-  //  frame's step is uneven)
-  bob.speed += ((moved > 1 ? 0 : moved) - bob.speed) * 0.1;
+  }
+  const away = Math.hypot(feet.x - bob.at.x, feet.z - bob.at.z);
+  if (away > LEASH) {
+    const k = (away - LEASH) / away;
+    bob.at = { x: bob.at.x + (feet.x - bob.at.x) * k, z: bob.at.z + (feet.z - bob.at.z) * k };
+  }
+  bob.floor += (feet.y - bob.floor) * 0.5;
+  // (the speed smoothed, as one frame's step is uneven)
+  bob.speed += ((jump ? 0 : moved) - bob.speed) * 0.1;
   const want = bobbing() && !v.aim ? Math.min(bob.speed / BOB_RUN, 1) : 0;
   bob.size += (want - bob.size) * 0.05;
-  bob.phase = (bob.phase + bob.speed * BOB_PER_METRE) % (4 * Math.PI);
-  if (bob.size < 0.001 && want === 0) {
+  if (bob.size < 0.001 && want === 0)
     bob.size = 0;
-    v.override.setOffset({ x: STEADY_EYE.x, y: STEADY_EYE.y + level, z: STEADY_EYE.z });
-    return;
-  }
-  // (a smooth wave, down at each footfall: up and down only, as a sway across read as the view swinging)
-  v.override.setOffset({ x: STEADY_EYE.x,
-    y: STEADY_EYE.y + level - (1 - Math.cos(2 * bob.phase)) * 0.5 * BOB_HEIGHT * bob.size,
-    z: STEADY_EYE.z });
+  bob.phase = (bob.phase + bob.speed * BOB_PER_METRE) % (4 * Math.PI);
+  // (a smooth wave, down at each footfall, up and down only)
+  const dip = (1 - Math.cos(2 * bob.phase)) * 0.5 * BOB_HEIGHT * bob.size;
+  v.override.setPosition({ x: bob.at.x, y: bob.floor + EYE_HEIGHT - dip, z: bob.at.z });
 }
 
 /** The aim's buttons: an item button held a little while, or ZR (the aim's own). */
@@ -220,7 +227,7 @@ function aim(v: View, feet: { x: number; y: number; z: number }) {
     });
   }
   const p = aimPoint ?? far;
-  const eye = { x: feet.x, y: feet.y + STEADY_EYE.y, z: feet.z };
+  const eye = { x: feet.x, y: feet.y + EYE_HEIGHT, z: feet.z };
   const [x, y, z] = [p.x - eye.x, p.y - eye.y, p.z - eye.z];
   const deg = 180 / Math.PI;
   v.override.setAngles(Math.atan2(x, z) * deg, Math.max(-80, Math.min(80, Math.atan2(y, Math.hypot(x, z)) * deg)));
@@ -265,7 +272,7 @@ function tick() {
     if (setVisible(link.actor, false))
       hidden = { key: link.key, actor: link.actor };
   }
-  bobEye(v, link.position);
+  placeEye(v, link.position);
   if (view?.aim)   // (onLink may have made the view again)
     aim(view, link.position);
 }
