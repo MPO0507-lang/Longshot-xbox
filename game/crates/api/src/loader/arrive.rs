@@ -168,7 +168,7 @@ impl Loader {
         }
         let Some(path) = self.cfg.list_path() else { return };
         let list = self.cfg.disk.read(&path, super::list::LIST_MAX - 1).ok().and_then(|t| ModsList::parse(&t).ok());
-        self.read_trust();
+        self.reread_trust();
         let Some((candidates, copies)) = self.look() else { return };
         self.leave(list.as_ref());
         self.retire(services);

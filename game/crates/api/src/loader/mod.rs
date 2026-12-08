@@ -2283,13 +2283,43 @@ impl Loader {
         trust::entry(&self.trust, id, self.from_of(id)?)
     }
 
-    /// The profile's `trust.json`, read again (at the start, and after a yes is kept): nothing of a file that is not a
+    /// The profile's `trust.json`, read at the scan: nothing of a file that is not a
     /// list. In the game's test mode too (read, never written): an unsafe permission is granted a tested mod only when
     /// the player granted it there.
     fn read_trust(&mut self) {
         self.trust_path = self.cfg.trust_path();
         let text = self.trust_path.as_ref().and_then(|p| self.cfg.disk.read(p, list::LIST_MAX - 1).ok());
         self.trust_seen(text.as_deref());
+    }
+
+    /// The trust file read again while the game runs, without the profile's edit lock (a builder's change, a change
+    /// that never got the lock, a rescan): one that is not a list, or cannot be read, may be another program's write
+    /// part way, and leaves the view as it was (taking every grant as none would skip a revocation made after it); one
+    /// gone is none. The scan's reading ([`Self::read_trust`]) takes nothing of a file that is not a list.
+    fn reread_trust(&mut self) {
+        self.trust_path = self.cfg.trust_path();
+        let Some(p) = self.trust_path.clone() else {
+            self.trust = ModsList::default();
+            return;
+        };
+        let why = match self.cfg.disk.read(&p, list::LIST_MAX - 1) {
+            Err(DiskError::Missing) => {
+                self.trust = ModsList::default();
+                return;
+            }
+            Err(why) => why.to_string(),
+            Ok(text) => match ModsList::parse(&text) {
+                Ok(t) => {
+                    self.trust = t;
+                    return;
+                }
+                Err(why) => why.to_string(),
+            },
+        };
+        log(&format!(
+            "mods: {} read again is not a list or cannot be read ({why}): the trust as last read is kept",
+            p.display()
+        ));
     }
 
     /// The loader's view of the trust file from its text (`None`: none, or not readable): nothing of one that is not a
@@ -2613,7 +2643,7 @@ impl Loader {
         // (the file as the writer left it under the lock; read again only when it saw none there)
         match seen {
             Some(text) => self.trust_seen(text.as_deref()),
-            None => self.read_trust(),
+            None => self.reread_trust(),
         }
         self.tab_dirty = true;
     }
@@ -3552,7 +3582,7 @@ impl Loader {
             self.textures_changed = true;
         }
         if due.rescan {
-            self.read_trust();
+            self.reread_trust();
             self.code_status();
             self.publish(services);
             log("mods: the mods' files changed: their code is checked against the build's");
