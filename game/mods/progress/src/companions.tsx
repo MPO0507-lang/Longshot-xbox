@@ -166,7 +166,9 @@ let cornerStates: State[] | null = null;
 /** The language the panel and the marks are in */
 let shownLang = "";
 
-function tick(c: Catalogue): void {
+/** `changed`: a read of the game found a value changed (onChange): shown now, with no read started and no tick counted
+ *  in play */
+function tick(c: Catalogue, changed = false): void {
   // (the language changed in the menu: the panel shown again and the marks mounted again, in it)
   if (lang() !== shownLang) {
     shownLang = lang();
@@ -180,7 +182,8 @@ function tick(c: Catalogue): void {
   const cornerMode = Number(settings.get("progress_corner"));
   const marksOn = settings.get("progress_marks") === true;
   const g = state();
-  inPlay = g.mode === "play" ? inPlay + 1 : 0;
+  if (!changed)
+    inPlay = g.mode === "play" ? inPlay + 1 : 0;
   if (corner?.isMounted && (g.mode === "title" || (cornerMode !== CORNER_ALWAYS && cornerWasAlways))) {
     corner.unmount();
     corner = null;
@@ -191,7 +194,7 @@ function tick(c: Catalogue): void {
       clearMarks();
     return;
   }
-  const now = statesNow(c);
+  const now = statesNow(c, !changed);
   if (!now)
     return;
   const area = hereNow(c);
@@ -238,7 +241,7 @@ void loaded.then((c) => {
       startLoop(c);
   });
   // (a read of the game found a value changed: the panel and the marks show it on the next frame, with its own time)
-  onChange(() => after(0, () => tick(c)));
+  onChange(() => after(0, () => tick(c, true)));
   gameName(c, STORY);   // (the areas' names asked for now, so they are there when the panel first shows)
   startLoop(c);
 });

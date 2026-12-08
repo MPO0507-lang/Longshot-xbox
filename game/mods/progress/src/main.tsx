@@ -138,11 +138,12 @@ const s = styles({
 function useGame(c: Catalogue): { states: State[] | null; here: string } {
   const [now, setNow] = useState(() => ({ states: statesNow(c), here: hereNow(c) }));
   useEffect(() => {
-    const read = (): void => {
-      const states = statesNow(c), here = hereNow(c);
+    // (`start` false: a change found shown, no read started)
+    const read = (start: boolean): void => {
+      const states = statesNow(c, start), here = hereNow(c);
       setNow((was) => (was.states === states && was.here === here ? was : { states, here }));
     };
-    const sub = every(READ_EVERY, read), change = onChange(read);
+    const sub = every(READ_EVERY, () => read(true)), change = onChange(() => read(false));
     return () => {
       sub.off();
       change.off();

@@ -59,20 +59,30 @@ let values: Values | null = null;
 let lastFlags: readonly (number | null)[] = [];
 let lastIds: readonly (boolean | null)[] = [];
 let version = 0;
-/** A read of the game under way, a part a frame */
-let reading = false;
+/** When the read under way started (0: none), and its number: a map's load, the title screen or a read taken for lost
+ *  (a callback of it that ran out of its time ends it, unseen) give it up, its next step sees another number */
+let readingAt = 0;
+let readNo = 0;
+/** A read under way longer than this is taken for lost; values older than this are read again whole, at once (a window
+ *  opened after the companions were off for minutes shows the game of now, not that of then) */
+const READ_LOST_MS = 1000;
+const STALE_MS = 3000;
+let valuesAt = 0;
 /** The flags one frame of a read asks for (flags.getMany), the placements coming in a frame of their own */
 const READ_PART = 64;
 
 const same = <T>(a: readonly T[], b: readonly T[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
 
 function keep(c: Catalogue, fv: readonly (number | null)[], iv: readonly (boolean | null)[]): boolean {
-  if (values && same(fv, lastFlags) && same(iv, lastIds))
+  if (values && same(fv, lastFlags) && same(iv, lastIds)) {
+    valuesAt = Date.now();
     return false;
+  }
   values = { flags: new Map(c.flags.map((f, i) => [f, fv[i]])), ids: new Map(c.ids.map((id, i) => [id, iv[i]])) };
   lastFlags = fv;
   lastIds = iv;
   version++;
+  valuesAt = Date.now();
   return true;
 }
 
@@ -80,11 +90,14 @@ function keep(c: Catalogue, fv: readonly (number | null)[], iv: readonly (boolea
  *  placements): read whole in one frame, the two calls took most of a millisecond of the game's main thread at once,
  *  each second, enough to lower a fast PC's 1 % low. A change found is told to `onChange`'s readers. */
 function readSpread(c: Catalogue): void {
-  reading = true;
+  readingAt = Date.now();
+  const no = ++readNo;
   const fv: (number | null)[] = [];
   const step = (): void => {
+    if (no !== readNo)
+      return;
     if (state().mode === "title") {
-      reading = false;
+      readingAt = 0;
       return;
     }
     if (fv.length < c.flags.length) {
@@ -92,7 +105,7 @@ function readSpread(c: Catalogue): void {
       after(0, step);
       return;
     }
-    reading = false;
+    readingAt = 0;
     if (keep(c, fv, flags.placements(c.ids)))
       for (const fn of onChangeFns)
         fn();
@@ -105,15 +118,19 @@ function readSpread(c: Catalogue): void {
  *  whole list of them compared every frame) cost each frame of the game's main thread, for a window and a panel that
  *  read a few times a second. So the first call reads the game whole, at once; each later one starts a read spread
  *  over the next frames (none while one is under way) and gives the values read last: a change shows once that read
- *  ends (`onChange`). After a map's load or the title screen the first call reads whole again (another save's, maybe) */
-export function readValues(c: Catalogue): Values | null {
+ *  ends (`onChange`). After a map's load or the title screen, or values STALE_MS old, the first call reads whole again
+ *  (another save's, maybe). `start` false gives the values read last and starts no read: `onChange`'s readers, so the
+ *  game's changes (rupees counted up a frame at a time) do not set how often it is read */
+export function readValues(c: Catalogue, start = true): Values | null {
   if (state().mode === "title") {
     values = null;
     return null;
   }
-  if (!values)
+  if (!values || (start && Date.now() - valuesAt > STALE_MS)) {
+    readNo++;
+    readingAt = 0;
     keep(c, flags.getMany(c.flags), flags.placements(c.ids));
-  else if (!reading)
+  } else if (start && (!readingAt || Date.now() - readingAt > READ_LOST_MS))
     readSpread(c);
   return values;
 }
@@ -132,8 +149,8 @@ let kept: { version: number; states: State[] } | null = null;
 
 /** Every line's state now, or null with no save loaded: the same array as long as none of the game's values changed
  *  (the states are worked out again only then: about 0.6 ms) */
-export function statesNow(c: Catalogue): State[] | null {
-  const v = readValues(c);
+export function statesNow(c: Catalogue, start = true): State[] | null {
+  const v = readValues(c, start);
   if (!v)
     return null;
   if (kept?.version !== version)
@@ -175,7 +192,9 @@ void loaded.then((c) => {
     return;
   mapLoaded.on(() => {
     positionsMap = "";
-    values = null;   // (another save's maybe: the next read is a whole one, at once)
+    values = null;   // (another save's maybe: the next read is a whole one, at once, and the one under way ends)
+    readNo++;
+    readingAt = 0;
   });
 });
 

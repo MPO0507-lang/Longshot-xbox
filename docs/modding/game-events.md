@@ -112,7 +112,7 @@ flagsChanged.on((e) => { for (const c of e.changes) log.info(`${c.flag}: ${c.pre
 - A content flag named by its id (`":Seen"`) is told by its game name, as `flagChanged` tells it.
 - Each flag listed costs the frame one read of the game's flags, every frame, whether it changed or not, for as long as
   the listener is on: list only the flags the mod needs. A mod that shows its flags a few times a second (a tracker's
-  window) costs less reading them whole with `flags.getMany` when it shows them, as the Progress mod does.
+  window) costs less reading them with `flags.getMany` when it shows them, as the Progress mod does (a part a frame).
 
 ## Songs
 

@@ -309,6 +309,34 @@ export default {
     assert.ok(!game.ui.text().includes("Waterfall"), "its place checked, it leaves what is feasible");
   },
 
+  // (a read is spread over some 7 frames: another save loaded in the middle of one must not show the one before's flags;
+  //  the fake game reads this chest's flag after the load whichever frame it comes at, so the mix itself is not seen here)
+  "a save loaded while a read is under way shows the loaded save's values at the next read, and keeps them": async (game, assert) => {
+    game.enterMap("GerudoValley");
+    game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
+    await catalogueRead(game);
+    game.setSetting("progress_corner", 0);
+    game.setSetting("progress_marks", false);
+    await game.frames(1);
+    await pressKey(game);
+    // (the load at each frame of the window's READ_EVERY, 15 at the fake game's 60: some of them inside a read)
+    for (let k = 0; k < 15; k++) {
+      game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
+      await game.frames(40 + k);
+      assert.ok(game.ui.text().includes("Cliff Chest"), `${k}: before the load, ${game.ui.text().slice(0, 300)}`);
+      game.setState({ mode: "loading" });
+      await game.frames(1);   // (the load seen, game.mapLoaded comes as it ends)
+      game.setFlag(CLIFF_CHEST, 1, { kind: "bool" });
+      game.enterMap("GerudoValley");
+      // (the next read after the load, within READ_EVERY, is a whole one: the read under way at the load is given up)
+      await game.frames(18);
+      for (let f = 0; f < 30; f++) {
+        assert.ok(!game.ui.text().includes("Cliff Chest"), `${k}: the loaded save's chest, opened, ${18 + f} frames after the load`);
+        await game.frames(1);
+      }
+    }
+  },
+
   "a flag that changes on the frame after the window's first read shows at its next read": async (game, assert) => {
     game.enterMap("GerudoValley");
     game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
