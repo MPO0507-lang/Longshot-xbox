@@ -212,6 +212,14 @@ export default {
       game.enterMap("test-field").loadSlot(0).setPlayer({ rupees: 0 });
       await game.waitFor(() => full.logs.some(({ text }) => text === "Registration limit reached"), 500);
       assert.ok(game.ui.text().includes("Carry Ten Rupees"));
+      assert.ok(!game.ui.text().includes("Test achievement 63"));
+      game.ui.activate(game.ui.find({ focusKey: "catalog-next" }));
+      await game.waitFor(() => game.ui.text().includes("Test achievement 63"), 60);
+      assert.ok(!game.ui.text().includes("Carry Ten Rupees"));
+      game.ui.activate(game.ui.find({ focusKey: "preview-green" }));
+      await game.waitFor(() => game.ui.nodes("hud").length > 0, 60);
+      game.ui.activate(game.ui.find({ focusKey: "catalog-previous" }));
+      await game.waitFor(() => game.ui.text().includes("Carry Ten Rupees"), 60);
 
       stopped.stop();
       game.setPlayer({ rupees: 1 });
@@ -328,7 +336,7 @@ export default {
       await game.frames(20, { dt: 0.2 });
       assert.ok(!ids().includes("first-container-from-pieces"), "a stale total with a nonempty piece meter does not count");
 
-      game.setHeld("Obj_Heart_Piece", 0);
+      game.setHeld("Obj_Heart_Piece", 0).enterMap("test-village");
       await game.waitFor(() => ids().includes("first-container-from-pieces"), 180);
       assert.deepEqual(game.faults, []);
     },

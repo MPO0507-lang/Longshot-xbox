@@ -21,6 +21,10 @@
       "toast_details": "Beschreibung anzeigen"
     }
   },
+  "catalog": {
+    "previous": "Vorherige Seite",
+    "next": "Nächste Seite"
+  },
   "browser": {
     "title": "Erfolge",
     "tab": "{name} ({count})",

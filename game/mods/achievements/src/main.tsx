@@ -1,7 +1,7 @@
 import { ArgumentError, has, LimitError } from "longshot";
 import type { Subscription } from "longshot";
 import { read } from "longshot/content";
-import { flags, mapLoaded, pauseMenu, state, update } from "longshot/game";
+import { flags, mapLoaded, paused, pauseMenu, state, update } from "longshot/game";
 import { lang, t } from "longshot/i18n";
 import { checked, granted, held } from "longshot/items";
 import log from "longshot/log";
@@ -9,7 +9,7 @@ import player from "longshot/player";
 import settings from "longshot/settings";
 import { profile, save } from "longshot/storage";
 import { after, every } from "longshot/time";
-import { Box, Canvas, createCanvas, memo, mount, styles, Text } from "longshot/ui";
+import { Box, Button, Canvas, createCanvas, memo, mount, styles, Text, useState } from "longshot/ui";
 import type { Mounted } from "longshot/ui";
 import { destinations } from "longshot/world";
 import { catalog, goldId, hasAllBaseAchievements, newAwards, progressReader, trackedItems } from "./catalog.ts";
@@ -29,6 +29,11 @@ const key = "unlocked";
 const purchasesKey = "purchased-equipment";
 const placementScanCancelled = Symbol("achievement placement scan cancelled");
 let loadingPlacements: symbol | undefined;
+let placementsReady = false;
+let placementRetry: Subscription | undefined;
+let placementRetryDelay = 1;
+const placementReads = new Map<string, Awaited<ReturnType<typeof read.placements>>>();
+const placementFailures = new Set<string>();
 let rewardChests: Map<string, Set<string>> | undefined;
 let rewardPlacementIds: ReadonlySet<string> = new Set();
 let collectibles: CollectibleChecks | undefined;
@@ -37,6 +42,17 @@ let heartPlacementIds: ReadonlySet<string> = new Set();
 let savedPlacementsReady = false;
 let collectedSkulltulas: Set<string> | undefined;
 let savedPlacementScan: Subscription | undefined;
+const savedPlacementValues = new Map<string, boolean | null>();
+const inventory = new Map<string, number>();
+const shopItemNames = new Set(shopRewardItems.values());
+
+function inventoryHeld(item: string): number | null {
+  const cached = inventory.get(item);
+  if (cached !== undefined) return cached;
+  const count = held(item);
+  if (count !== null) inventory.set(item, count);
+  return count;
+}
 
 async function readWhenAvailable<T>(request: () => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt++) {
@@ -50,16 +66,28 @@ async function readWhenAvailable<T>(request: () => Promise<T>): Promise<T> {
 }
 
 function loadPlacements(): void {
-  if (loadingPlacements || rewardChests) return;
+  if (loadingPlacements || placementsReady) return;
   const scan = Symbol();
   loadingPlacements = scan;
-  const placements = (map: string, filter: { param: string } | { actor: string }) => {
+  const previousReads = placementReads.size;
+  let incomplete = false;
+  const placements = async (map: string, filter: { param: string } | { actor: string }) => {
     if (loadingPlacements !== scan) throw placementScanCancelled;
-    return read.placements(map, filter);
+    const id = map + ":" + ("param" in filter ? "param:" + filter.param : filter.actor);
+    const cached = placementReads.get(id);
+    if (cached !== undefined) return cached;
+    const result = await read.placements(map, filter);
+    if (loadingPlacements !== scan) throw placementScanCancelled;
+    placementReads.set(id, result);
+    return result;
   };
   const failed = (message: string, error: unknown) => {
     if (loadingPlacements !== scan || error === placementScanCancelled) throw placementScanCancelled;
-    log.warn(message + String(error));
+    incomplete = true;
+    if (!placementFailures.has(message)) {
+      placementFailures.add(message);
+      log.warn(message + String(error));
+    }
   };
   void Promise.all([
     readRewardChests(
@@ -74,11 +102,32 @@ function loadPlacements(): void {
   ]).then(([chests, checks]) => {
     if (loadingPlacements !== scan) return;
     loadingPlacements = undefined;
+    placementsReady = !incomplete;
+    if (incomplete) {
+      placementRetry = after(placementRetryDelay, () => {
+        placementRetry = undefined;
+        loadPlacements();
+      });
+      placementRetryDelay = Math.min(60, placementRetryDelay * 4);
+    }
+    const changed = placementReads.size !== previousReads;
+    if (placementsReady) {
+      placementReads.clear();
+      placementFailures.clear();
+    }
+    if (rewardChests && !changed) return;
     rewardChests = chests;
     rewardPlacementIds = new Set([...chests.values()].flatMap((ids) => [...ids]));
     collectibles = checks;
     heartPlacementIds = new Set([...checks.bossContainers, ...checks.heartPieces]);
-    collectibleIds = [...new Set([...checks.skulltulas, ...heartPlacementIds])];
+    const ids = [...new Set([...checks.skulltulas, ...heartPlacementIds, ...rewardPlacementIds])];
+    if (ids.length !== collectibleIds.length) {
+      // Retry the backfill for newly discovered placements. Reads already made in this save remain valid.
+      savedPlacementScan?.off();
+      savedPlacementScan = undefined;
+      savedPlacementsReady = false;
+    }
+    collectibleIds = ids;
     log.debug("Loaded " + rewardPlacementIds.size + " achievement chest placements, "
       + checks.skulltulas.size + " Gold Skulltulas, " + checks.bossContainers.size + " boss Heart Containers, and "
       + (checks.heartPieces.size + checks.heartPieceFlags.size) + " Piece of Heart flag candidates.");
@@ -95,14 +144,12 @@ function resetSavedPlacements(): void {
   savedPlacementScan = undefined;
   savedPlacementsReady = false;
   collectedSkulltulas = undefined;
+  savedPlacementValues.clear();
 }
 
 function readSavedPlacements(checks: CollectibleChecks): void {
   if (!collectibleIds.length || savedPlacementScan || savedPlacementsReady) return;
   const ids = collectibleIds.values();
-  const collected = new Set<string>();
-  let knownSkulltulas = false;
-
   function scan(): void {
     savedPlacementScan = undefined;
     const game = state();
@@ -111,16 +158,20 @@ function readSavedPlacements(checks: CollectibleChecks): void {
     for (let index = 0; index < 20; index++) {
       const next = ids.next();
       if (next.done) {
+        const collected = new Set<string>();
+        let knownSkulltulas = false;
+        for (const id of checks.skulltulas) {
+          const done = savedPlacementValues.get(id);
+          knownSkulltulas ||= done != null;
+          if (done === true) collected.add(id);
+        }
         if (knownSkulltulas) collectedSkulltulas = collected;
         savedPlacementsReady = true;
         reconcile();
         return;
       }
-      const done = flags.placement(next.value);
-      if (checks.skulltulas.has(next.value)) {
-        knownSkulltulas ||= done !== null;
-        if (done === true) collected.add(next.value);
-      }
+      const id = next.value;
+      if (!savedPlacementValues.has(id)) savedPlacementValues.set(id, flags.placement(id));
     }
     savedPlacementScan = after(0, scan);
   }
@@ -153,6 +204,7 @@ const s = styles({
   list: { flexDirection: "column", gap: "$space.3", padding: "$space.4" },
   group: { flexDirection: "column", gap: "$space.2" },
   name: { fontWeight: 700 },
+  paging: { flexDirection: "row", alignItems: "center", gap: "$space.2" },
 });
 
 const enableSetting = "achievements_enabled";
@@ -239,9 +291,17 @@ const SettingsAchievementCard = memo(function SettingsAchievementCard({ entry, t
   return achievementCard(entry, earned, progress, undefined, false, time, actorName);
 });
 
-function achievementPage() {
+// Leave room in the shared mod node budget for the pause tab and HUD, even with a full registration catalog.
+const settingsPageSize = 160;
+
+function SettingsCatalog() {
+  const [requestedPage, setPage] = useState(0);
   const unlocked = visibleCatalog.filter(({ id }) => earned.has(id));
   const locked = visibleCatalog.filter(({ id }) => !earned.has(id));
+  const pageCount = Math.max(1, Math.ceil(visibleCatalog.length / settingsPageSize));
+  const index = Math.min(requestedPage, pageCount - 1);
+  const start = index * settingsPageSize;
+  const end = start + settingsPageSize;
   const language = lang();
   const card = (entry: Achievement, unlocked: boolean) => (
     <SettingsAchievementCard key={entry.id} entry={entry} unlocked={unlocked} hidden={isHidden(entry, earned)} count={progress.get(entry.id)}
@@ -251,13 +311,23 @@ function achievementPage() {
     <Box style={s.list}>
       <Text style={s.name}>{t("progress", { unlocked: unlocked.length, total: visibleCatalog.length })}</Text>
       <ToastPreviewButtons />
+      {pageCount > 1 && (
+        <Box style={s.paging}>
+          <Button focusKey="catalog-previous" label={t("catalog.previous")} disabled={index === 0}
+            onPress={() => setPage(index - 1)}>‹</Button>
+          <Text>{t("count", { current: index + 1, target: pageCount })}</Text>
+          <Button focusKey="catalog-next" label={t("catalog.next")} disabled={index + 1 === pageCount}
+            onPress={() => setPage(index + 1)}>›</Button>
+        </Box>
+      )}
       <Box style={s.group}>
         <Text style={s.name}>{t("unlocked")}</Text>
-        {unlocked.map((entry) => card(entry, true))}
+        {unlocked.slice(start, end).map((entry) => card(entry, true))}
       </Box>
       <Box style={s.group}>
         <Text style={s.name}>{t("locked")}</Text>
-        {locked.map((entry) => card(entry, false))}
+        {locked.slice(Math.max(0, start - unlocked.length), Math.max(0, end - unlocked.length))
+          .map((entry) => card(entry, false))}
       </Box>
     </Box>
   );
@@ -268,7 +338,7 @@ function queuePageUpdate(): void {
   // Batch catalog redraws and keep them off the frame that writes a group of new awards.
   pageUpdate = after(0, () => {
     pageUpdate = undefined;
-    page?.update(achievementPage());
+    page?.update(<SettingsCatalog />);
     if (browser?.isMounted) browser.update(catalogView());
   });
 }
@@ -482,24 +552,26 @@ function observeStoryHealth(map: string | null, periodic: boolean): void {
   const maxLife = player.state()?.maxLife;
   if (maxLife == null) return;
   // Map and player state settle separately. Confirm health on successive periodic checks.
-  if (healthSample?.map === map && healthSample.maxLife === maxLife) {
+  if (healthSample?.map === map && healthSample.maxLife === maxLife && mainWorldMaxHearts !== maxLife / 4) {
     mainWorldMaxHearts = maxLife / 4;
+    inventory.delete("Obj_Heart_Piece");
   }
   healthSample = { map, maxLife };
 }
 
 function playerProgress(checks: CollectibleChecks, onStoryMap: boolean): Record<Stat, number | null> {
   let heartPieces = savedPlacementsReady || !heartPlacementIds.size ? countSavedHearts([
-    ...Array.from(checks.heartPieces, (id) => flags.placement(id)),
+    ...Array.from(checks.heartPieces, (id) => savedPlacementValues.get(id) ?? null),
     ...Array.from(checks.heartPieceFlags, (name) => flags.has(name) ? flags.get(name) === 1 : null),
   ]) : null;
-  const containers = savedPlacementsReady ? Array.from(checks.bossContainers, (id) => flags.placement(id)) : [];
+  const containers = savedPlacementsReady
+    ? Array.from(checks.bossContainers, (id) => savedPlacementValues.get(id) ?? null) : [];
   const bossContainers = countSavedHearts(containers);
   // Recover a missed fourth pickup only when three saved rewards and the current story health agree.
   if (heartPieces === 3 && onStoryMap && mainWorldMaxHearts !== null && bossContainers !== null
     && containers.length === 8 && containers.every((flag) => flag !== null) && mainWorldMaxHearts === 4 + bossContainers) {
     const link = player.state();
-    if (link?.heartPieces === 4 && link.maxLife === mainWorldMaxHearts * 4 && held("Obj_Heart_Piece") === 0) {
+    if (link?.heartPieces === 4 && link.maxLife === mainWorldMaxHearts * 4 && inventoryHeld("Obj_Heart_Piece") === 0) {
       heartPieces = 4;
     }
   }
@@ -526,17 +598,17 @@ function reconcile(periodic = false): void {
   const refreshTimes = !bossTimes || game.map === "EnemyMuseum" || game.map === "BossRushIntervalRoom";
   if (refreshTimes) bossTimes = readBossTimes(readFlag, (hash) => decodedFlags.getFloatByHash?.(hash) ?? null);
   const read = progressReader({
-    held,
+    held: inventoryHeld,
     flag: readFlag,
     bossTime: (challenge) => bossTimes?.get(challenge),
     reward: (id) => {
       if (bought.includes(id)) return 1;
       if (!rewardChests) return null;
       for (const placement of rewardChests.get(id) ?? []) {
-        if (flags.placement(placement) === true) return 1;
+        if (savedPlacementValues.get(placement) === true) return 1;
       }
       const shopItem = shopRewardItems.get(id);
-      return !practice && shopItem !== undefined && (held(shopItem) ?? 0) > 0 ? 1 : 0;
+      return !practice && shopItem !== undefined && (inventoryHeld(shopItem) ?? 0) > 0 ? 1 : 0;
     },
     stat: (stat) => stats[stat],
   });
@@ -602,6 +674,7 @@ function onSaveLoaded(): void {
   mainWorldMaxHearts = null;
   healthSample = undefined;
   bossTimes = undefined;
+  inventory.clear();
   resetSavedPlacements();
   progress = new Map();
   signature = "";
@@ -663,36 +736,44 @@ function syncEnabled(): void {
     if (state().mode !== "play" || save.slot() !== null) startupAwards = [];
     shownLanguage = lang();
     if (pruneRegistrations()) refreshModCatalog();
-    page = mount(achievementPage(), { surface: "settings" });
+    page = mount(<SettingsCatalog />, { surface: "settings" });
     subscriptions.push(
       update.on(syncPresentation),
       save.loaded.on(onSaveLoaded),
       mapLoaded.on(() => {
         bossTimes = undefined;
+        inventory.clear();
         reconcile();
       }),
-      checked.on(({ id, resets }) => {
-        if (resets) return;
-        if (collectibles?.skulltulas.has(id)) {
-          if (collectedSkulltulas) collectedSkulltulas.add(id);
-          else resetSavedPlacements();
-          reconcile();
-        } else if (rewardPlacementIds.has(id) || heartPlacementIds.has(id)) {
+      paused.on(({ paused: nowPaused }) => {
+        if (!nowPaused) {
+          inventory.clear();
           reconcile();
         }
       }),
+      checked.on(({ id, resets }) => {
+        if (resets) return;
+        const skulltula = collectibles?.skulltulas.has(id);
+        if (!skulltula && !rewardPlacementIds.has(id) && !heartPlacementIds.has(id)) return;
+        savedPlacementValues.set(id, true);
+        if (heartPlacementIds.has(id)) inventory.delete("Obj_Heart_Piece");
+        if (skulltula && savedPlacementsReady) (collectedSkulltulas ??= new Set()).add(id);
+        reconcile();
+      }),
       granted.on(({ item, reason }) => {
         if (settings.get(enableSetting) !== true) return;
+        const changed = trackedItems.has(item) || shopItemNames.has(item) || item === "Obj_Heart_Piece";
+        if (changed) inventory.delete(item);
         const bought = purchasedReward(item, reason);
         if (bought && state().mode !== "title") {
           const previous = purchases();
           if (!previous.includes(bought)) save.set(purchasesKey, [...previous, bought]);
           reconcile();
-        } else if (trackedItems.has(item) || item === "Obj_Heart_Piece") {
+        } else if (changed) {
           reconcile();
         }
       }),
-      // Re-read durable flags that change without a pickup event.
+      // Some story flags have no hook. Sample them without re-reading inventory or placement flags.
       every(1, () => {
         if (pruneRegistrations()) refreshModCatalog();
         reconcile(true);
@@ -716,6 +797,9 @@ function syncEnabled(): void {
     startupToast = undefined;
     startupAwards = undefined;
     loadingPlacements = undefined;
+    placementRetry?.off();
+    placementRetry = undefined;
+    placementRetryDelay = 1;
     resetSavedPlacements();
     toastGeneration++;
     toastQueue = Promise.resolve();
@@ -726,6 +810,7 @@ function syncEnabled(): void {
     resetModProgress();
     progress = new Map();
     signature = "";
+    inventory.clear();
     mainWorldMaxHearts = null;
     healthSample = undefined;
     bossTimes = undefined;

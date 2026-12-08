@@ -21,6 +21,10 @@
       "toast_details": "Afficher la description"
     }
   },
+  "catalog": {
+    "previous": "Page précédente",
+    "next": "Page suivante"
+  },
   "browser": {
     "title": "Succès",
     "tab": "{name} ({count})",

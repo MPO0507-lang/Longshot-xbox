@@ -21,6 +21,10 @@
       "toast_details": "Mostrar descrição"
     }
   },
+  "catalog": {
+    "previous": "Página anterior",
+    "next": "Próxima página"
+  },
   "browser": {
     "title": "Conquistas",
     "tab": "{name} ({count})",

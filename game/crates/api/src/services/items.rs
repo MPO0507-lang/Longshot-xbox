@@ -1,7 +1,7 @@
 //! `longshot/items` (items.c): the item service's events, and the mods' grants with their queue kept on the PC.
 //!
-//! **Events.** While a running mod holds `items.read` or `items.grant`, game-core's item service watches and is polled after
-//! `update`: each check fires `items.checked`, each add `items.granted`, in the order the game made them.
+//! **Events.** The game-core item watch runs for active item event listeners or mods that can grant items. After
+//! `update`, each check fires `items.checked`, each add `items.granted`, in the order the game made them.
 //!
 //! **Grants.** `grant(item, { count, key })` queues (mod, item, count, key) in one of three states: queued (waits; one
 //! grant a frame is given when the game can take one and its mod runs), given (the game took it since its last save: a
@@ -517,7 +517,8 @@ impl Services {
     /// changed.
     pub(crate) fn items_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
         // (no list made while no running mod may grant: the frame's usual case)
-        let read = self.held_by_any_p(Permission::ItemsRead);
+        let read = self.held_by_any_p(Permission::ItemsRead)
+            && (scripts.listened(EventId::ItemsChecked as u16) || scripts.listened(EventId::ItemsGranted as u16));
         let grant_ids: Vec<ModId> = if self.held_by_any_p(Permission::ItemsGrant) {
             self.running_ids().into_iter().filter(|id| self.holds_p(id, Permission::ItemsGrant)).collect()
         } else {

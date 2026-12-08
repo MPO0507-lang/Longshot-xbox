@@ -21,6 +21,10 @@
       "toast_details": "显示说明"
     }
   },
+  "catalog": {
+    "previous": "上一页",
+    "next": "下一页"
+  },
   "browser": {
     "title": "成就",
     "tab": "{name} ({count})",

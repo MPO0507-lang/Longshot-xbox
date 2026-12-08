@@ -21,6 +21,10 @@
       "toast_details": "Toon beschrijving"
     }
   },
+  "catalog": {
+    "previous": "Vorige pagina",
+    "next": "Volgende pagina"
+  },
   "browser": {
     "title": "Prestaties",
     "tab": "{name} ({count})",

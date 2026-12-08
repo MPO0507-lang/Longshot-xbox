@@ -196,6 +196,9 @@ impl ScriptHost for Beside<'_> {
     fn filter(&mut self, main: &MainThread, services: &mut Services, filter: u16, draft: Value) -> Option<Value> {
         self.inner.filter(main, services, filter, draft)
     }
+    fn listened(&self, event: u16) -> bool {
+        self.inner.listened(event)
+    }
     fn filter_subscribed(&self, filter: u16) -> usize {
         self.inner.filter_subscribed(filter)
     }

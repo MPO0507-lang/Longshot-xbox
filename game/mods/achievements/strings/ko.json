@@ -21,6 +21,10 @@
       "toast_details": "설명 표시"
     }
   },
+  "catalog": {
+    "previous": "이전 페이지",
+    "next": "다음 페이지"
+  },
   "browser": {
     "title": "업적",
     "tab": "{name} ({count})",

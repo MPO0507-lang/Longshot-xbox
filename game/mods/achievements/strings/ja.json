@@ -21,6 +21,10 @@
       "toast_details": "説明を表示"
     }
   },
+  "catalog": {
+    "previous": "前のページ",
+    "next": "次のページ"
+  },
   "browser": {
     "title": "実績",
     "tab": "{name} ({count})",

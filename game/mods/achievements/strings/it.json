@@ -21,6 +21,10 @@
       "toast_details": "Mostra la descrizione"
     }
   },
+  "catalog": {
+    "previous": "Pagina precedente",
+    "next": "Pagina successiva"
+  },
   "browser": {
     "title": "Obiettivi",
     "tab": "{name} ({count})",
