@@ -114,7 +114,7 @@ class TargetImagePoolTests(unittest.TestCase):
         self.assertIn("return wait > pool_idle_base && !target_pool::idle_out(frame_no, p.since, wait);", held)
         self.assertIn("return u->second.wait(pool_idle_base, p.bytes);", block(self.tex, "uint64_t pool_wait(const Pooled& p)"))
         hold = block(self.tex, "bool pool_dynamic_hold()")
-        self.assertIn('target_pool::dynamic_hold_on(getenv("RX_VK_DYNAMIC_TARGET_POOL_HOLD"))', hold)
+        self.assertIn('env_on_or("RX_VK_DYNAMIC_TARGET_POOL_HOLD", 1)', hold)   # (the switches' one rule: on unset)
         take = block(self.tex, "bool pool_take(uint64_t key, VkImage& image")
         self.assertIn("if (pool_dynamic_hold()) pool_use[key].last_seen = frame_no;", take)
         destroy = block(self.tex, "void pool_destroy(Pooled& p)")

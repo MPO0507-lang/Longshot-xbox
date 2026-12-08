@@ -19,8 +19,8 @@
    own procs (program builders, native images, sparse tile layouts, recording modes). The SDK's exports reach the
    same functions as the proc table (nvn2_dispatch, from gen/nvn2_exports.c). */
 #include "hos.h"
-#include "shadow_slot.h"
-#include <stdatomic.h>   /* (the storage a character's shadow map reserves) */
+#include "shadow_slot.h"   /* (the storage a character's shadow map reserves) */
+#include <stdatomic.h>
 #include "scene_format.h"   /* (the scene's light in RGBA16F with PsychoV35) */
 #include "../gpu/render/rx_nvn.h"
 #include "../gpu/vk/vk_api.h"
@@ -727,7 +727,7 @@ int hos_site_shadow_character_side(Ctx *c) {
     static _Atomic int on = -1;
     int v = atomic_load_explicit(&on, memory_order_relaxed);
     if (v < 0) {
-        v = hos_shadow_side_on(getenv("HOS_SHADOW_SIDE"));
+        v = env_on_or("HOS_SHADOW_SIDE", 1);
         int unset = -1;
         if (atomic_compare_exchange_strong(&on, &unset, v) && v)
             hos_log("nvn: a character's shadow map side is rounded up to a multiple of %d (HOS_SHADOW_SIDE)", HOS_SHADOW_SIDE_STEP);

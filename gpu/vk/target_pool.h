@@ -10,7 +10,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
-#include <cstring>
 #include <deque>
 #include <utility>
 #include <vector>
@@ -54,18 +53,6 @@ inline constexpr uint64_t kHoldWait = 100;                // (the wait of a shap
 inline constexpr double kHoldCurve = 2.0;                 // (a shape in use half the window waits a quarter of kHoldWait)
 inline constexpr uint64_t kHoldSmallBytes = 16ull << 20;  // (under it an image waits kHoldSmallBytes / its bytes times longer)
 inline constexpr double kHoldBoostMax = 10.0;             // (that factor at most)
-
-/// RX_VK_DYNAMIC_TARGET_POOL_HOLD: on unless 0, false, off or no, in any case (off: images go after the base wait, as before #2843)
-inline bool dynamic_hold_on(const char* e) {
-    if (!e) return true;
-    const auto is = [e](const char* w) {
-        size_t i = 0;
-        for (; e[i] && w[i]; i++)
-            if ((e[i] | 0x20) != w[i]) return false;
-        return !e[i] && !w[i];
-    };
-    return !(is("0") || is("false") || is("off") || is("no"));
-}
 
 /// One shape's use over the last kHoldWindow presents
 struct Use {

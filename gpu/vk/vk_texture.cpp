@@ -458,11 +458,11 @@ void pool_unindex(std::list<Pooled>::iterator it) {
     if (auto at = std::find(c->second.begin(), c->second.end(), it); at != c->second.end()) c->second.erase(at);
     if (c->second.empty()) by_class.erase(c);
 }
-// (longshot) RX_VK_DYNAMIC_TARGET_POOL_HOLD, on unless 0: the dynamic hold keeps a shape's images by its use and their size
+// (longshot) RX_VK_DYNAMIC_TARGET_POOL_HOLD, on unless set off (longshot_env.h: empty, 0, false, off or no): the dynamic hold keeps a shape's images by its use and their size
 // (target_pool.h Use). A shape that comes back hundreds of presents later finds its images still there
 bool pool_dynamic_hold() {
     static const bool v = [] {
-        const bool on = target_pool::dynamic_hold_on(getenv("RX_VK_DYNAMIC_TARGET_POOL_HOLD"));
+        const bool on = env_on_or("RX_VK_DYNAMIC_TARGET_POOL_HOLD", 1);
         if (on)
             logf("vk: render target pool: the dynamic hold: an image may wait %llu x (presents in use of the last %llu)^%.2f "
                  "presents, %.1f times that at most the smaller it is under %llu MB (RX_VK_DYNAMIC_TARGET_POOL_HOLD=0: off)",
