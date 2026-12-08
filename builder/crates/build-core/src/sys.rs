@@ -586,7 +586,7 @@ mod imp {
         // need on top of the free memory, which already lacks what the job holds, and learnt no peak)
         // (the process list kept 100 ms: the gate asks for every running job at each decision)
         let (all, at) = list(pid, false);
-        tree_sum(pid, &all, |p| made_before(at, held(p)))
+        tree_sum(pid, &all, |p| if p == pid { held(p) } else { made_before(at, held(p)) })
     }
 
     /// [`tree_resident`] for a compiler: None when no child of `pid` is counted, even in a list read just now (the
@@ -595,12 +595,13 @@ mod imp {
     /// low, and a peak learnt from a trimmed reading would let the gate admit too many compilers next build.
     pub(super) fn compiler_resident(pid: u32) -> Option<u64> {
         let (all, at) = list(pid, true);
-        compiler_sum(pid, &all, |p| made_before(at, held_peak(p)))
+        compiler_sum(pid, &all, |p| if p == pid { held_peak(p) } else { made_before(at, held_peak(p)) })
     }
 
     /// `reading` of a process only if it was made before the process list was read (`at`, FILETIME): a pid the list
     /// shows for a process that ended since, and that another process has taken within the 100 ms the list is kept, is
-    /// not the list's process (it would be counted under the parent the list gives it).
+    /// not the list's process (it would be counted under the parent the list gives it). Not asked of the root: the builder's handle on
+    /// it keeps its pid from being taken, and a clock set back would otherwise hide it.
     pub(super) fn made_before(at: u64, reading: Option<(u64, u64)>) -> Option<(u64, u64)> {
         reading.filter(|&(_, made)| made < at)
     }
@@ -640,9 +641,8 @@ mod imp {
 
     /// Whether a process list read at `at` (each pid and its parent's) still serves for `pid`'s tree: under 100 ms
     /// old, and showing `pid`; for a `compiler`'s peak, showing a child of `pid` (one that shows none may be from
-    /// before the compiler or its child started: read again, else a short compile learns the driver's few MB as its
-    /// peak). The gate's reading of what a job holds needs no child: a job with none (the shader preparation's game)
-    /// would read the list again at each of the gate's decisions, and one read before the child started counts less
+    /// before the compiler or its child started: read again, or that compile's peak would not be read at all). The gate's
+    /// reading of what a job holds needs no child: a job with none (the shader preparation's game) would read the list again at each of the gate's decisions, and one read before the child started counts less
     /// held, the careful side.
     pub(super) fn current(at: std::time::Instant, all: &[(u32, u32)], pid: u32, compiler: bool) -> bool {
         at.elapsed() < std::time::Duration::from_millis(100)
