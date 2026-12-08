@@ -80,6 +80,8 @@ void hos_log(const char *fmt, ...) {
 }
 /* (FIXTURE_AB_FLIP set: the A/B's other side for every walk) */
 static int hos_ab_value(const char *name, int normal) { (void)name; return getenv("FIXTURE_AB_FLIP") ? !normal : normal; }
+/* (FIXTURE_AB_NAMES set: this run's A/B names the switch, as host/hos_ab.c answers once its plan is taken) */
+static int hos_ab_names(const char *name) { return getenv("FIXTURE_AB_NAMES") && !strcmp(name, "HOS_COLLECT_SUMMARY"); }
 void *hos_xrealloc(void *old, size_t size, const char *what) {
     void *p = realloc(old, size);
     if (!p) { printf("out of memory: %s\n", what); exit(2); }
@@ -469,9 +471,10 @@ static void writers_order(void) {
 }
 
 static int stop;
-static long writes_made, walks_made[2];   /* (made while the others ran: before stop) */
+static long writes_made[3], walks_made[2];   /* (made while the others ran: before stop) */
 static uint64_t writer_seed[3] = {1, 2, 3};
 static void *writer(void *arg) {
+    long *made = &writes_made[*(uint64_t *)arg - 1];
     uint64_t s = *(uint64_t *)arg * 0x9E3779B97F4A7C15ull | 1;
     while (!__atomic_load_n(&stop, __ATOMIC_RELAXED)) {
         s ^= s << 13, s ^= s >> 7, s ^= s << 17;
@@ -480,7 +483,7 @@ static void *writer(void *arg) {
         if (s & 1) lifted_mark(page << 12 | (s & 0xff0), 8 + ((s >> 3) & 4095));
         else if (s & 2) host_mark(page << 12, 1 + ((s >> 5) & 8191));
         else host_mark_here(page << 12, 1 + ((s >> 5) & 8191));
-        __atomic_fetch_add(&writes_made, 1, __ATOMIC_RELAXED);
+        if (!__atomic_load_n(&stop, __ATOMIC_RELAXED)) __atomic_fetch_add(made, 1, __ATOMIC_RELAXED);
     }
     return 0;
 }
@@ -510,22 +513,32 @@ static void threads(void) {
     memset(a64_dirty, 0, sizeof a64_dirty);
     pthread_t w[3], s[2];
     int kinds[2] = {1, 0};
-    for (int i = 0; i < 3; i++) pthread_create(&w[i], 0, writer, &writer_seed[i]);
-    for (int i = 0; i < 2; i++) pthread_create(&s[i], 0, walker, &kinds[i]);
+    for (int i = 0; i < 3; i++)
+        if (pthread_create(&w[i], 0, writer, &writer_seed[i])) {
+            FAIL("threads: writer %d did not start", i);
+            exit(1);
+        }
+    for (int i = 0; i < 2; i++)
+        if (pthread_create(&s[i], 0, walker, &kinds[i])) {
+            FAIL("threads: walker %d did not start", i);
+            exit(1);
+        }
     /* (500 ms at least, then until the writers and both walkers have made progress side by side, up to 60 s: a thread
        held up past the stop would leave the checks below to the two serial walks) */
     struct timespec t = {0, 500000000}, tick = {0, 10000000};
     nanosleep(&t, 0);
-    for (int i = 0; i < 6000 && (__atomic_load_n(&writes_made, __ATOMIC_RELAXED) < 10000 ||
+    for (int i = 0; i < 6000 && (__atomic_load_n(&writes_made[0], __ATOMIC_RELAXED) < 3000 ||
+                                 __atomic_load_n(&writes_made[1], __ATOMIC_RELAXED) < 3000 ||
+                                 __atomic_load_n(&writes_made[2], __ATOMIC_RELAXED) < 3000 ||
                                  __atomic_load_n(&walks_made[0], __ATOMIC_RELAXED) < 20 ||
                                  __atomic_load_n(&walks_made[1], __ATOMIC_RELAXED) < 20); i++)
         nanosleep(&tick, 0);
     __atomic_store_n(&stop, 1, __ATOMIC_RELAXED);
     for (int i = 0; i < 3; i++) pthread_join(w[i], 0);
     for (int i = 0; i < 2; i++) pthread_join(s[i], 0);
-    if (writes_made < 10000 || walks_made[0] < 20 || walks_made[1] < 20)
-        FAIL("threads: %ld writes, %ld and %ld walks while the others ran: not side by side", writes_made, walks_made[1],
-             walks_made[0]);
+    if (writes_made[0] < 3000 || writes_made[1] < 3000 || writes_made[2] < 3000 || walks_made[0] < 20 || walks_made[1] < 20)
+        FAIL("threads: %ld, %ld and %ld writes, %ld and %ld walks while the others ran: not side by side", writes_made[0],
+             writes_made[1], writes_made[2], walks_made[1], walks_made[0]);
     const uint64_t all[1][2] = {{0, 8192ull << 12}};
     take_all(all, 1);
     take_all(all, 1);
@@ -540,8 +553,8 @@ static void threads(void) {
         if (seen[p] < version[p]) FAIL("threads: page %llu written up to version %u, the walks read %u", (unsigned long long)p,
                                        version[p], seen[p]);
     }
-    printf("threads: %ld pages written by three threads beside two walks (%ld writes, %ld and %ld walks side by side), the "
-           "latest of each read\n", pages, writes_made, walks_made[1], walks_made[0]);
+    printf("threads: %ld pages written by three threads beside two walks (%ld, %ld and %ld writes, %ld and %ld walks side by "
+           "side), the latest of each read\n", pages, writes_made[0], writes_made[1], writes_made[2], walks_made[1], walks_made[0]);
 }
 
 /* (the host's two callbacks pick the walk by the switch: the summary walk takes the group's byte, collect_in leaves it) */
@@ -576,10 +589,10 @@ int main(int argc, char **argv) {
         }
         return !callbacks_pick(on);
     }
-    if (!strcmp(mode, "switch-ab")) {   /* (HOS_COLLECT_SUMMARY=0 with HOS_AB naming it, the walk on its other side) */
-        const int on = collect_summary_wanted();
-        if (on != 1 || logged != 1 || !strstr(log_line, "off, every mark of the ranges read") ||
-            !strstr(log_line, "that is its normal value: HOS_AB alternates it between walks")) {
+    if (!strcmp(mode, "switch-ab")) {   /* (HOS_COLLECT_SUMMARY=0; argv[2]: 1 if the A/B names it, its walk on its other side) */
+        const int named = argv[2][0] == '1', on = collect_summary_wanted();
+        if (on != named || logged != 1 || !strstr(log_line, "off, every mark of the ranges read") ||
+            !strstr(log_line, "HOS_AB alternates it between walks") != !named) {
             printf("HOS_COLLECT_SUMMARY=0 under HOS_AB: %d, logged %d times: \"%s\"\n", on, logged, log_line);
             return 1;
         }
@@ -755,12 +768,16 @@ def main():
         if r.returncode:
             print("FAIL: the summary walk, the word walk alone (HOS_MARKS_VECTOR 0)")
             return 1
-        env = dict(clean, HOS_COLLECT_SUMMARY="0", HOS_AB="HOS_COLLECT_SUMMARY=1,1,0", FIXTURE_AB_FLIP="1")
-        r = subprocess.run([str(exe), "switch-ab"], capture_output=True, text=True, env=env)
-        if r.returncode:
-            print(f"FAIL: {r.stdout.strip()}")
-            return 1
-        print("HOS_COLLECT_SUMMARY=0 under HOS_AB: the first walk's log names the normal value and the A/B")
+        # (an A/B that names the switch, and one the parser refused, HOS_AB=HOS_COLLECT_SUMMARY=off: no A/B, no word of one)
+        for named in (1, 0):
+            env = dict(clean, HOS_COLLECT_SUMMARY="0", HOS_AB="HOS_COLLECT_SUMMARY=1,1,0" if named else "HOS_COLLECT_SUMMARY=off")
+            if named:
+                env.update(FIXTURE_AB_FLIP="1", FIXTURE_AB_NAMES="1")
+            r = subprocess.run([str(exe), "switch-ab", str(named)], capture_output=True, text=True, env=env)
+            if r.returncode:
+                print(f"FAIL: {r.stdout.strip()}")
+                return 1
+        print("HOS_COLLECT_SUMMARY=0 under HOS_AB: the first walk's log names the A/B where it runs, and not where it was refused")
         for value in (None, "1", "on", "0", "off", "false", "no", " No ", ""):
             env = {k: v for k, v in os.environ.items() if k != "HOS_COLLECT_SUMMARY"}
             if value is not None:

@@ -325,9 +325,9 @@ static int collect_summary_wanted(void) {
         int unread = -1;
         summary = !(e && env_value_off(e));   /* (the switches' one rule: =0, false, off, no or empty turn it off) */
         if (__atomic_compare_exchange_n(&summary_on, &unread, summary, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
-            /* (where HOS_AB names the switch, a walk may take the other side: the line says so, not this walk's choice) */
-            const char *ab = getenv("HOS_AB");
-            const int in_ab = ab && !strncmp(ab, "HOS_COLLECT_SUMMARY=", 20);
+            /* (where this run's A/B names the switch, a walk may take the other side: the line says so, not this walk's
+               choice; an HOS_AB the parser refused runs no A/B, and says so itself) */
+            const int in_ab = hos_ab_names("HOS_COLLECT_SUMMARY");
             hos_log("mem: the write marks' summary: %s%s",
                     summary ? "a group of 256 marks read where its byte is set (HOS_COLLECT_SUMMARY=0: every mark)"
                             : "off, every mark of the ranges read (HOS_COLLECT_SUMMARY=0)",
