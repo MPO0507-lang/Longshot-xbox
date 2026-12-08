@@ -130,7 +130,7 @@ static int race(const std::string& when) {
         programs_start_measure(false);   // (the title reached after the close: a part of the loads, not a start's cost)
         CHECK(cost_now() == load_default::kCostNone, "the title after the close wrote what a part of the loads took");
     } else if (when == "close-in-title") {   // (the close between the title's read of the private memory and its write)
-        CHECK(!start_with("waits", 16384, nullptr, 900) && cost_now() == 0, "the start not armed");
+        CHECK(!start_with("waits", 16384, nullptr, 900) && cost_now() == load_default::kCostDied, "the start not armed");
         g_private_mb = 2000;
         programs_start_measure(true);
         g_private_mb = 2500;
@@ -138,7 +138,7 @@ static int race(const std::string& when) {
         programs_start_measure(false);
         CHECK(cost_now() == 900, "the title wrote over what the close put back");
     } else if (when == "close-in-brake") {   // (the same against the brake's)
-        CHECK(!start_with("waits", 16384, nullptr, 900) && cost_now() == 0, "the start not armed");
+        CHECK(!start_with("waits", 16384, nullptr, 900) && cost_now() == load_default::kCostDied, "the start not armed");
         g_private_mb = 2000;
         programs_start_measure(true);
         g_private_mb = 3100;
@@ -147,7 +147,7 @@ static int race(const std::string& when) {
         programs_start_brake();
         CHECK(cost_now() == 900, "the brake wrote over what the close put back");
     } else if (when == "close-keeps-brake") {   // (the loads the close waits for, up to 10 s, still stop at the RAM's room)
-        CHECK(!start_with("waits", 16384, nullptr, 900) && cost_now() == 0, "the start not armed");
+        CHECK(!start_with("waits", 16384, nullptr, 900) && cost_now() == load_default::kCostDied, "the start not armed");
         g_private_mb = 2000;
         programs_start_measure(true);
         close_on_window_thread();
