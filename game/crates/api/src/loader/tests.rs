@@ -1370,6 +1370,7 @@ fn a_queued_change_of_grants_keeps_what_another_change_added_since() {
         key: "granted".into(),
         value: value.into(),
         before: before.into(),
+        file_from: None,
         confined: false,
     };
     // (memory.read taken back while the Accept added exefs)
@@ -1493,7 +1494,7 @@ fn a_queued_change_for_a_replaced_copy_leaves_the_new_copys_entry() {
     let taken = locks.taken.load(std::sync::atomic::Ordering::Relaxed);
     // (the lock taken again once free: the change made, or left)
     frames_until(&mut l, &main, &mut services, || {
-        locks.taken.load(std::sync::atomic::Ordering::Relaxed) > taken + 1
+        locks.taken.load(std::sync::atomic::Ordering::Relaxed) > taken
             || mem.text("/p/trust.json").as_deref() != Some(replaced.as_str())
     });
     for _ in 0..20 {
@@ -1501,6 +1502,56 @@ fn a_queued_change_for_a_replaced_copy_leaves_the_new_copys_entry() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert_eq!(mem.text("/p/trust.json").as_deref(), Some(replaced.as_str()), "the new copy's entry as it was");
+}
+
+/// The first unsafe grant made in the game after a mod was updated is kept: the file's entry still names the old copy,
+/// and is the new copy's to take over (never taken as a replacement's left as it is).
+#[test]
+fn a_grant_after_an_update_takes_over_the_old_copys_entry() {
+    let mem = Arc::new(MemDisk::new());
+    let dir = "/p/mods/a/peek";
+    mem.put(format!("{dir}/mod.toml"), script_mod("a/peek", "\"memory.read\""));
+    mem.put(format!("{dir}/main.js"), "");
+    mem.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/peek\",\"on\":true}]}");
+    let old = format!("content:sha256:{}", "3".repeat(64));
+    mem.put("/p/trust.json", format!("{{\"mods\":[{{\"id\":\"a/peek\",\"from\":\"{old}\",\"granted\":[]}}]}}"));
+    let main = MainThread::for_tests();
+    let (mut l, mut services) = started_on(&mem, config(&mem, &[]));
+    l.tab().edit(Edit::Permission { id: "a/peek".into(), name: "memory.read".into(), on: true });
+    l.frame(&main, &mut services, &mut Scripts::default());
+    assert_eq!(l.trust_close(std::time::Duration::from_secs(5)), 0);
+    assert_eq!(trust_entry(&mem, "a/peek", dir).1.as_deref(), Some("[\"memory.read\"]"), "the new copy's, granted");
+}
+
+/// The game's close finishes the trust writer: a change waiting for the profile's edit lock waits no more (said not
+/// kept, the file as it was), and one that can be written is written before the close returns, never cut short.
+#[test]
+fn closing_the_game_finishes_the_trust_writer() {
+    let mem = Arc::new(MemDisk::new());
+    let dir = "/p/mods/a/peek";
+    mem.put(format!("{dir}/mod.toml"), script_mod("a/peek", "\"memory.read\""));
+    mem.put(format!("{dir}/main.js"), "");
+    mem.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/peek\",\"on\":true}]}");
+    let has = |mem: &MemDisk| trust_entry(mem, "a/peek", dir).1.is_some_and(|g| g.contains("memory.read"));
+    let main = MainThread::for_tests();
+    for held in [true, false] {
+        mem.put("/p/trust.json", "{\"mods\":[]}");
+        let locks = Arc::new(Locks::new(&mem, held));
+        let mut cfg = config(&mem, &[]);
+        cfg.disk = Arc::clone(&locks) as Arc<dyn Disk>;
+        let (mut l, mut services) = started_on(&mem, cfg);
+        l.tab().edit(Edit::Permission { id: "a/peek".into(), name: "memory.read".into(), on: true });
+        l.frame(&main, &mut services, &mut Scripts::default());
+        let t = std::time::Instant::now();
+        let left = l.trust_close(std::time::Duration::from_secs(5));
+        assert_eq!(left, 0, "held {held}: every change finished or given up");
+        if held {
+            assert!(t.elapsed() < std::time::Duration::from_secs(2), "no more waits for the lock: {:?}", t.elapsed());
+            assert!(!has(&mem), "held: the file as it was");
+        } else {
+            assert!(has(&mem), "free: written before the close returned");
+        }
+    }
 }
 
 /// A confined game cannot write the trust file: its in-game grant is the builder's to keep, asked at once, with no wait
@@ -1522,6 +1573,8 @@ fn a_confined_games_unsafe_grant_takes_no_edit_lock() {
     let before = locks.taken.load(std::sync::atomic::Ordering::Relaxed);
     l.tab().edit(Edit::Permission { id: "a/peek".into(), name: "memory.read".into(), on: true });
     l.frame(&main, &mut services, &mut Scripts::default());
+    // (the change made off the frame: finished before the lock is counted)
+    assert_eq!(l.trust_close(std::time::Duration::from_secs(5)), 0);
     assert_eq!(locks.taken.load(std::sync::atomic::Ordering::Relaxed), before, "no edit lock waited for");
     assert_eq!(mem.text("/p/trust.json").as_deref(), Some("{\"mods\":[]}"), "not the game's to write");
 }
