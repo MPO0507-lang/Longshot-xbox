@@ -154,13 +154,14 @@ starts in has). A helper would take its cuts from the plan, not from `maybe_spli
 ## Checking
 
 - `python -I -B tests/test_part_plan.py --cxx clang++`: the walk, cut from the source, on op streams against a model of
-  the replay, and the replay's hook (`plan_at`) op by op, with 21 controls that must fail (a snapshot one op late, no
+  the replay, and the replay's hook (`plan_at`) op by op, with 24 controls that must fail (a snapshot one op late, no
   stop at a wait, uniform updates of no bytes counted, the walk's queries noted for the part, a live condition taken as
   exact, a condition's words not read (either word, or a snapped one's own), no cut exact, a draw that opens no pass, a
   plain draw that is not drawn taken to begin a part, a clear of no channels that opens one, no 512-draw ceiling, the
   before-draw rule ignored, `grid` compared, the walk after a wait begun one op late or from a count of 0, a cut at a
   wait not checked, skip-tail's part end counted after its dispatch, the legacy part lengths with `RX_VK_PART_ADAPTIVE`
-  on, a cut the check compares with nothing); and the source census, `NvnState`'s members against the compare's list,
+  on, a cut the check compares with nothing, a batched draw that opens the pass, the batch's room ignored, a drawn
+  batch that leaves the pass closed); and the source census, `NvnState`'s members against the compare's list,
   every state op in `apply_state` alone and `plan_at` once an op, with 2 controls (a member left out, a state op handled
   in `replay()` itself).
 - In the game: `RX_VK_PART_PLAN=check`, then the summary lines; `=check-fault` must report differences (where the game
