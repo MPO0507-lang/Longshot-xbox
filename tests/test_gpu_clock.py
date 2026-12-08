@@ -323,7 +323,8 @@ def build_and_run(cxx, exe, extra=()):
 # (the system's calls tests/test_gpu_clock_device.cpp records: each reference to one goes to its __wrap_)
 WRAPPED = ("open", "fstat", "ioctl", "close", "fopen", "fgets", "fclose", "openat", "open64", "creat", "read", "write",
            "pread", "pwrite", "dup", "dup2", "dup3", "fcntl", "syscall", "fopen64", "fdopen", "freopen", "fread", "fgetc",
-           "getc", "getline", "fstatat", "stat", "lstat", "pthread_create")
+           "getc", "getline", "fstatat", "stat", "lstat", "access", "faccessat", "euidaccess", "eaccess", "statx", "readlink",
+           "readlinkat", "opendir", "realpath", "pthread_create")
 
 
 def device_run(cxx, tmp):
@@ -338,7 +339,9 @@ def device_run(cxx, tmp):
     exe = tmp / "gpu-clock-device"
     # (warnings shown, not refused: the renderer's source is built here as its behaviour is checked, not under flags stricter
     # than its own build's)
-    subprocess.run([cxx, "-std=c++20", "-Wall", "-O0", "-U_FORTIFY_SOURCE", "-pthread",
+    # (libstdc++ linked into the test: std::thread calls pthread_create from inside it, which --wrap reaches only there;
+    # the test checks that it does)
+    subprocess.run([cxx, "-std=c++20", "-Wall", "-O0", "-U_FORTIFY_SOURCE", "-pthread", "-static-libstdc++", "-static-libgcc",
                     "-I", str(vk),
                     str(ROOT / "tests/test_gpu_clock_device.cpp"), "-o", str(exe),
                     "-Wl," + ",".join("--wrap=" + w for w in WRAPPED)], check=True)

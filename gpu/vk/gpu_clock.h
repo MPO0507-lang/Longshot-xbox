@@ -92,7 +92,7 @@ inline Choice choose(const Facts& f) {
     if (e && strcmp(e, "1")) return {NONE, "RX_VK_GPU_CLOCK is not 0, 1, peak, standard or adaptive"};
     if (!(e ? f.deck : f.auto_adapt))   // (unset: where the device policy says, the Deck's own APU on Linux; another handheld
                                         // with SteamDeck=1 was not measured)
-        return {NONE, "measured on the Steam Deck only (RX_VK_GPU_CLOCK=1, adaptive or peak asks for it here)"};
+        return {NONE, "measured on the Steam Deck only (peak or standard holds a state here)"};
     if (!f.level) return {NONE, "the GPU's power level could not be read"};
     if (strcmp(f.level, "auto")) return {NONE, "the GPU's power level was chosen (not auto): it stays"};
     return e ? adapt_or_peak(f, "RX_VK_GPU_CLOCK=1 on the Steam Deck's APU",

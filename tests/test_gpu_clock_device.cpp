@@ -16,12 +16,16 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
 #include <sys/sysmacros.h>
 
 #include "vk_gpu_clock.cpp"
@@ -40,7 +44,7 @@ struct System {
     bool no_thread = false;         // (pthread_create refuses: a task limit)
     bool has_render = true;
     int64_t major = 226, minor = 128;   // (the render node's numbers VK_EXT_physical_device_drm gives)
-    bool open_fails = false, fstat_fails = false, is_char = true, wrong_device = false;
+    bool open_fails = false, fstat_fails = false, is_char = true, wrong_device = false, wrong_major = false;
     bool ctx_refused = false, state_refused = false;
     bool level_file = true, level_empty = false;
     std::string level = "auto";
@@ -124,7 +128,7 @@ int __wrap_fstat(int fd, struct stat* st) {
     }
     memset(st, 0, sizeof *st);
     st->st_mode = sys.is_char ? S_IFCHR | 0666 : S_IFREG | 0644;
-    st->st_rdev = sys.wrong_device ? makedev(226, 129) : makedev(226, 128);
+    st->st_rdev = sys.wrong_device ? makedev(226, 129) : sys.wrong_major ? makedev(227, 128) : makedev(226, 128);
     return 0;
 }
 int __wrap_ioctl(int fd, unsigned long req, ...) {
@@ -214,6 +218,15 @@ int __wrap_pthread_create(pthread_t* t, const pthread_attr_t* a, void* (*f)(void
 NOT_OURS(int, openat, (int, const char*, int, ...), -1)
 NOT_OURS(int, open64, (const char*, int, ...), -1)
 NOT_OURS(int, creat, (const char*, mode_t), -1)
+NOT_OURS(int, access, (const char*, int), -1)
+NOT_OURS(int, faccessat, (int, const char*, int, int), -1)
+NOT_OURS(int, euidaccess, (const char*, int), -1)
+NOT_OURS(int, eaccess, (const char*, int), -1)
+NOT_OURS(int, statx, (int, const char*, int, unsigned, void*), -1)
+NOT_OURS(ssize_t, readlink, (const char*, char*, size_t), -1)
+NOT_OURS(ssize_t, readlinkat, (int, const char*, char*, size_t), -1)
+NOT_OURS(DIR*, opendir, (const char*), nullptr)
+NOT_OURS(char*, realpath, (const char*, char*), nullptr)
 NOT_OURS(ssize_t, read, (int, void*, size_t), -1)
 NOT_OURS(ssize_t, write, (int, const void*, size_t), -1)
 NOT_OURS(ssize_t, pread, (int, void*, size_t, off_t), -1)
@@ -292,6 +305,24 @@ mkwvk::DrmStart started() {
     return s;
 }
 
+// (the harness itself: std::thread makes its thread inside libstdc++, where --wrap reaches only with libstdc++ linked into
+// the test (tests/test_gpu_clock.py links it statically). Unwrapped, the no-thread cases would make real threads)
+void harness_cases() {
+    System none;
+    none.no_thread = true;
+    reset(none);
+    bool refused = false;
+    try {
+        std::thread th([] {});
+        th.join();
+    } catch (const std::system_error&) {
+        refused = true;
+    }
+    check(refused, "the harness: std::thread's pthread_create wrapped (libstdc++ linked into the test)");
+    calls_are("the harness: a thread refused", {"pthread_create refused"});
+    reset();
+}
+
 void read_line_cases() {
     char out[48];
     System s;
@@ -357,6 +388,7 @@ void open_cases() {
         {"fstat refused", [](System& s) { s.fstat_fails = true; }, false, {kOpen, kFstat, kClose}},
         {"not a character device", [](System& s) { s.is_char = false; }, false, {kOpen, kFstat, kClose}},
         {"another device", [](System& s) { s.wrong_device = true; }, false, {kOpen, kFstat, kClose}},
+        {"another major number, the same minor", [](System& s) { s.wrong_major = true; }, false, {kOpen, kFstat, kClose}},
         {"the render node", [](System&) {}, true, {kOpen, kFstat}},
     };
     for (const auto& c : cases) {
@@ -548,6 +580,31 @@ void whole_cases() {
         calls_are(fmt("the Deck, setting %d, a level someone chose: left alone", setting), seq({vk_props(), level_read(n, 48)}));
         check(logged("it stays"), fmt("the Deck, setting %d, a level someone chose: logged", setting));
     }
+    // (the Deck with the render thread, Auto: the peak held, no rule's thread (its waits are not the GPU's alone))
+    device(0x1002, kDeck, true, true, kAuto);
+    mkwvk::render_thread = true;
+    reset();
+    n = stream();
+    mkwvk::gpu_clock_device_created(true);
+    calls_are("the Deck, Auto, the render thread: the peak held",
+              seq({vk_props(), level_read(n, 48), kOpen, kFstat, kAlloc, pstate(gpu_clock::PEAK), level_read(n + 1, 48)}));
+    check(!mkwvk::gpu_clock_adapting.load(), "the Deck, the render thread: no rule's thread");
+    mkwvk::render_thread = false;
+
+    // (SteamDeck=1 on another integrated AMD GPU, Adaptive: the Deck's rule; with no thread to be had, the peak after the
+    // standard, as on the Deck)
+    setenv("SteamDeck", "1", 1);
+    device(0x1002, "AMD Radeon 780M (RADV PHOENIX)", true, false, kAdaptive);
+    System none_here;
+    none_here.no_thread = true;
+    reset(none_here);
+    n = stream();
+    mkwvk::gpu_clock_device_created(true);
+    calls_are("SteamDeck=1 on an integrated AMD GPU, Adaptive: the Deck's rule",
+              seq({vk_props(), level_read(n, 48), kOpen, kFstat, kAlloc, pstate(gpu_clock::STANDARD), level_read(n + 1, 48),
+                   "pthread_create refused", level_read(n + 2, 48), pstate(gpu_clock::PEAK)}));
+    unsetenv("SteamDeck");
+
     // (SteamDeck=1 counts on an integrated GPU alone: a discrete one with Adaptive is not the Deck)
     setenv("SteamDeck", "1", 1);
     device(0x1002, "AMD Radeon RX 6600 (RADV NAVI23)", false, false, kAdaptive);
@@ -611,11 +668,14 @@ void whole_cases() {
     calls_are("the rule's thread: the level read, then the peak on the start's file and context",
               seq({level_read(n, 48), pstate(gpu_clock::PEAK)}));
     check(logged("adaptive: peak"), "the rule's thread: its change logged");
+    std::this_thread::sleep_for(std::chrono::milliseconds(1600));   // (three ticks after it)
+    check(mkwvk::gpu_clock_adapting.load(), "the rule's thread: still running after its change");
 }
 
 } // namespace
 
 int main() {
+    harness_cases();
     read_line_cases();
     node_cases();
     open_cases();
