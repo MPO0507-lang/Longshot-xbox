@@ -551,6 +551,7 @@ static std::atomic<int64_t> st_held_releases{0};
 static void sync_drain(int) {}
 @LOCKED@
 extern "C" void program_released_locked_c(const nvn_prog *p) { program_released_locked(p); }
+static constexpr bool kReal = true;   // (apply_state<true>: the replay, not plan_run's walk ahead of it)
 static void replay(const uint8_t *p, State &s) {
     for (;;) {
         nvn_op_hdr h;
@@ -1328,7 +1329,8 @@ def sources():
     replay = (REPLAY.replace("@SHADER_HEAD@", head).replace("@LOWER@", lower).replace("@CODES@", codes)
               .replace("@RELEASED@", released)
               .replace("@BANK@", between(bank, "struct CsLayout {", "} // namespace"))
-              .replace("@PAYLOAD@", between(vk, "[[gnu::noinline, gnu::cold]] void payload_short(", "int64_t st_barriers"))
+              .replace("@PAYLOAD@", between(vk, "[[gnu::noinline, gnu::cold]] void payload_short(", "int64_t st_barriers")
+                                       + between(vk, "/// (longshot) A released program", "/// The state ops"))
               .replace("@DO_RELEASED@", block(vk, "void do_program_released(const nvn_prog* p) {"))
               .replace("@LOCKED@", block(vk, "void program_released_locked(const nvn_prog* p) {"))
               .replace("@PROGRAM@", block(vk, "case NOP_BIND_PROGRAM: {")))
