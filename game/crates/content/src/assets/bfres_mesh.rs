@@ -87,8 +87,8 @@ pub enum MeshError {
 /// The converter's version, in a made model's key: a change to how a mesh is read or written makes every mesh again
 /// (2: a glTF's UVs kept on a part with no texture; 3: 32-bit positions and UVs past 8; 4: any shape of the model, the pool added to; 5: an attribute the mesh does not
 /// give is the shape's most common value; 6: a shape on one bone (skin count 1) taken; 7: a weighted shape taken, every
-/// vertex on its most common bones and weights).
-pub const VERSION: u32 = 7;
+/// vertex on its most common bones and weights; 8: on the bone most of the shape's vertices are mainly on).
+pub const VERSION: u32 = 8;
 
 const POOL_OBJECT: usize = 0x120;
 /// A position (metres) or UV past this makes the mesh's positions and UVs 32-bit floats (a half float's step there
@@ -258,7 +258,7 @@ fn value(name: &str, m: &Mesh, i: usize) -> [f32; 4] {
 
 /// One shape of a game model, as a mesh put in it sees it: the textures its material names, its vertex count, and its
 /// skin count (0: rigid in its bone's space; 1: rigid, each vertex on one bone; 2 and more: weighted. [`replace_mesh_for`]
-/// takes each: the mesh's vertices on the shape's most common bones and weights).
+/// takes each: a weighted one's mesh wholly on the bone most of its vertices are mainly on).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShapeInfo {
     /// The textures its material names.
@@ -341,6 +341,35 @@ fn most_common(b: &[u8], at: usize, stride: usize, n: usize, size: usize) -> Opt
     count.into_iter().max_by(|x, y| x.1.cmp(&y.1).then(y.0.cmp(x.0))).map(|(v, _)| v.to_vec())
 }
 
+/// The bone most of a weighted shape's vertices are mainly on: the most common first component of their `_i0` (`size`
+/// bytes each, `width` a component, at `at`, the next vertex `stride` on); a tie the lowest. A letter's body, not the
+/// flap that folds: the pair of bones a vertex names varies along a fold, its main one does not.
+fn main_bone(b: &[u8], at: usize, stride: usize, n: usize, width: usize) -> Option<u32> {
+    if n == 0 || width == 0 || stride < width {
+        return None;
+    }
+    let end = at.checked_add((n - 1).checked_mul(stride)?)?.checked_add(width)?;
+    if end > b.len() {
+        return None;
+    }
+    let mut count: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+    for i in 0..n {
+        let mut v = [0u8; 4];
+        v[..width].copy_from_slice(&b[at + i * stride..at + i * stride + width]);
+        *count.entry(u32::from_le_bytes(v)).or_default() += 1;
+    }
+    count.into_iter().max_by(|x, y| x.1.cmp(&y.1).then(y.0.cmp(&x.0))).map(|(v, _)| v)
+}
+
+/// A component's bytes in an integer format (`is_int`): 1 for 8, 8_8 and 8_8_8_8, 2 for 16 and 16_16, 4 for 32.
+fn int_width(format: u32) -> usize {
+    match format >> 8 {
+        0x02 | 0x09 | 0x0B => 1,
+        0x0A | 0x12 => 2,
+        _ => 4,
+    }
+}
+
 /// A mesh of one shape (0x60 bytes): its name, FVTX, meshes, boxes and spheres; +0x52 its material, +0x56 its vertex
 /// buffer, +0x5A its vertices' bone count (0: rigid), +0x5B its meshes (LODs).
 const FSHP_SIZE: u64 = 0x60;
@@ -408,10 +437,9 @@ pub fn replace_mesh_for(model: &[u8], mesh: &Mesh, texture: Option<&str>) -> Res
         None => return Err(MeshError::Shapes { fvtx: nvtx, fshp: nshp }),
     };
     let fshp = shps + FSHP_SIZE * u64::from(target);
-    // (0: rigid in the shape's bone's space; 1: rigid, each vertex on the bone its `_i0` names; 2 and more: weighted,
-    // its bones `_i0` and weights `_w0`. The mesh's vertices take these from the shape's own, as any attribute the mesh
-    // does not give: each vertex where most of the shape's are, the whole mesh moving with those bones, as a still
-    // item's (Zelda's Letter) does not)
+    // (0: rigid in the shape's bone's space; 1: rigid, each vertex on the bone its `_i0` names, the shape's most common;
+    // 2 and more: weighted, its bones `_i0` and weights `_w0`: each vertex wholly on the bone most of the shape's are
+    // mainly on (Zelda's Letter's body, not its folding flaps), the whole mesh moving with it)
     let vi = r16(b, fshp + 0x56);
     if vi >= nvtx {
         return Err(MeshError::PastEnd);
@@ -446,6 +474,18 @@ pub fn replace_mesh_for(model: &[u8], mesh: &Mesh, texture: Option<&str>) -> Res
         || mesh.uvs.iter().any(|u| u.iter().any(|c| c.abs() > WIDE));
     let mut layout = Vec::with_capacity(nattr);
     let mut next = 0usize;
+    // (a weighted shape: every vertex of the mesh wholly on the bone most of the shape's are mainly on, its `_i0`'s
+    // first component; the bones and weights are not each attribute's most common value, which may be a fold's pair)
+    let weighted = b[(fshp + 0x5A) as usize] >= 2;
+    let main = (0..nattr)
+        .map(|k| attrs + 0x10 * k as u64)
+        .find(|&a| name_at(r64(b, a)) == "_i0")
+        .filter(|_| weighted && own_at != usize::MAX)
+        .and_then(|a| {
+            let format = r32(b, a + 8);
+            is_int(format).then_some(())?;
+            main_bone(b, own_at + r16(b, a + 0xC) as usize, own_stride, own_n, int_width(format))
+        });
     for k in 0..nattr {
         let a = attrs + 0x10 * k as u64;
         let name = name_at(r64(b, a));
@@ -476,6 +516,15 @@ pub fn replace_mesh_for(model: &[u8], mesh: &Mesh, texture: Option<&str>) -> Res
         let own = match name.as_str() {
             "_p0" | "_n0" | "_t0" | "_u0" => None,
             _ if own_at == usize::MAX => None,
+            i if main.is_some() && i.starts_with("_i") => {
+                let mut v = vec![0u8; size_of(format)];
+                let bone = main.unwrap_or(0) as f32;
+                encode(format, [bone; 4], &mut v).then_some(v)
+            }
+            w if main.is_some() && w.starts_with("_w") => {
+                let mut v = vec![0u8; size_of(format)];
+                encode(format, if w == "_w0" { [1.0, 0.0, 0.0, 0.0] } else { [0.0; 4] }, &mut v).then_some(v)
+            }
             _ => most_common(b, own_at + own_offset, own_stride, own_n, size_of(format)),
         };
         layout.push((name, format, offset, own));
@@ -801,6 +850,16 @@ mod tests {
         let out = replace_mesh_for(&donor, &cube(), Some(&w.textures[0])).unwrap();
         let after = shapes(&out).unwrap();
         assert!(after.iter().any(|s| s.skin == w.skin && s.vertices == cube().positions.len() as u32), "{after:?}");
+    }
+
+    #[test]
+    fn the_main_bone_of_a_weighted_shape() {
+        // (three vertices of 4 bytes: bones (3, 0), (0, 1), (0, 2): the pair (0, x) varies, its main bone 0 does not)
+        let b = [3, 0, 0xFF, 0, 0, 1, 0x80, 0x7F, 0, 2, 0x80, 0x7F];
+        assert_eq!(main_bone(&b, 0, 4, 3, 1), Some(0));
+        assert_eq!(main_bone(&b, 0, 4, 1, 1), Some(3));
+        assert_eq!(main_bone(&b, 0, 4, 4, 1), None);
+        assert_eq!((int_width(0x0903), int_width(0x1203), int_width(0x1403)), (1, 2, 4));
     }
 
     #[test]
