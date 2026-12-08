@@ -36,8 +36,6 @@ pub use version::{Dep, DepKind, DepOp, Version, id_valid};
 
 /// Names in `"exports"`, at most.
 pub const EXPORTS_MAX: usize = 256;
-/// Paths in `"shares"`, at most.
-pub const SHARES_MAX: usize = 64;
 /// Origins in `"net"` (and `net:` permissions together), at most.
 pub const NET_MAX: usize = 64;
 /// Other mods' settings in `"reads"`, at most.
@@ -230,9 +228,6 @@ pub struct ModManifest {
     pub replaces: Vec<String>,
     /// The entry module's named exports other mods may call (spec 9.8).
     pub exports: Vec<String>,
-    /// Its source files a mod that depends on it imports and runs as its own (`"shares"`): each a file of its folder
-    /// (`src/catalog.ts`) or a folder of them (`src/core/`, ending in `/`), docs/modding/mods-together.md#shared-source.
-    pub shares: Vec<String>,
     /// The origins it may reach.
     pub net: Vec<String>,
     /// (system mods) the local endpoints it may connect to.
@@ -546,12 +541,8 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
         Some(_) if runtime.is_none() => return bad("entry", "an entry without a runtime"),
         Some(s) if !path_ok(s) => return bad("entry", format!("\"{}\" is not a path inside the mod", short(s, 80))),
         Some(s) => Some(s.to_owned()),
-        // (a library that only shares source runs nothing of its own: its dependents run its files)
-        None if runtime.is_some()
-            && content.is_none()
-            && !root.get("shares").and_then(J::as_array).is_some_and(|a| !a.is_empty()) =>
-        {
-            return bad("entry", "missing (a mod with a runtime needs one, a content module, or shared source)");
+        None if runtime.is_some() && content.is_none() => {
+            return bad("entry", "missing (a mod with a runtime needs one, or a content module)");
         }
         None => None,
     };
@@ -638,7 +629,6 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
             return bad("exports", "exports without a runtime (only a script exports)");
         }
     }
-    let shares = read_shares(root.get("shares"), runtime.is_some())?;
     // net: the origins it may reach. Each is a permission too, net:<origin> (net:* for "*"): required unless the
     // manifest lists it in optionalPermissions; added to permissions here, so the grant, the Mods tab and the resolver
     // see one list. A net: permission listed without a "net" entry declares its origin as well.
@@ -884,7 +874,6 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
         claims,
         replaces,
         exports,
-        shares,
         net,
         ipc,
         reads,
@@ -1075,26 +1064,6 @@ fn read_campaign_title_screen(v: Option<&J>) -> Result<CampaignTitleScreen, Mani
     Ok(CampaignTitleScreen { logo, video, music })
 }
 
-/// `"shares"`: the source files a dependent imports from this mod (`import { f } from "mod:<id>/<path>"`), each a
-/// file of the mod's folder or a folder ending in `/` whose files are all shared.
-fn read_shares(v: Option<&J>, script: bool) -> Result<Vec<String>, ManifestError> {
-    let Some(v) = v else { return Ok(Vec::new()) };
-    let list = strings("shares", v, |s| path_ok(s.strip_suffix('/').unwrap_or(s)), "a path inside the mod's folder")?;
-    if list.len() > SHARES_MAX {
-        return bad("shares", format!("more than {SHARES_MAX} paths"));
-    }
-    if !list.is_empty() && !script {
-        return bad("shares", "shared source without a runtime (only a script mod shares its source)");
-    }
-    Ok(list)
-}
-
-/// Whether `path` (a file of the mod's folder, no leading `/`) is one of `shares`: named, or inside a shared folder.
-#[must_use]
-pub fn shared(shares: &[String], path: &str) -> bool {
-    shares.iter().any(|s| if s.ends_with('/') { path.starts_with(s.as_str()) } else { s == path })
-}
-
 /// `"anchor"`: a folder inside the campaign this mod is a submod of, read by `longshot/files` as if it were the
 /// mod's own. A library mod's data belongs to the campaign it is bundled in, not to the mod (docs/modding/campaigns.md).
 fn read_anchor(v: Option<&J>) -> Result<Option<String>, ManifestError> {
@@ -1267,22 +1236,6 @@ mod tests {
         assert_eq!(parse(t.as_bytes(), Reader::Player).unwrap_err().field, "id");
         let s = parse(t.as_bytes(), Reader::System).unwrap();
         assert_eq!(s.system, Some(SystemBlock { always: true, required: true, title_skip: None }));
-    }
-
-    #[test]
-    fn shares_are_paths_inside_the_mod_files_or_folders() {
-        const JS: &str = ",\"api\":\"0.1\",\"runtime\":\"js\",\"entry\":\"src/main.ts\"";
-        let m0 = m(&format!("{JS},\"shares\":[\"src/catalog.ts\",\"src/core/\"]")).unwrap();
-        assert_eq!(m0.shares, ["src/catalog.ts", "src/core/"]);
-        assert!(shared(&m0.shares, "src/catalog.ts") && shared(&m0.shares, "src/core/data/read.ts"));
-        assert!(!shared(&m0.shares, "src/main.ts") && !shared(&m0.shares, "src/catalog.tsx"));
-        for bad in ["\"../x.ts\"", "\"/x.ts\"", "\"a//b.ts\"", "\"c:x.ts\"", "\"\"", "7"] {
-            assert_eq!(m(&format!("{JS},\"shares\":[{bad}]")).unwrap_err().field, "shares", "{bad}");
-        }
-        assert_eq!(m(",\"shares\":[\"a.ts\"]").unwrap_err().field, "shares", "only a script shares");
-        let only = m(",\"api\":\"0.1\",\"runtime\":\"js\",\"shares\":[\"src/\"]").unwrap();
-        assert!(only.entry.is_none() && !only.has_script(), "a library of shared source alone: no entry");
-        assert!(m("").unwrap().shares.is_empty());
     }
 
     #[test]

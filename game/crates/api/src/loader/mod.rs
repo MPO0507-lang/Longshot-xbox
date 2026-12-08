@@ -3249,8 +3249,7 @@ impl Loader {
             self.rows[i].start_grants = m.all_permissions().map(|(p, _)| p.clone()).collect();
             return true;
         }
-        // (a library of shared source alone starts too: nothing of its own runs, its files are its dependents')
-        if m.entry.as_deref().is_none_or(str::is_empty) && m.content.is_none() && m.shares.is_empty() {
+        if m.entry.as_deref().is_none_or(str::is_empty) && m.content.is_none() {
             self.rows[i].set(State::Cannot, "mod.toml names no \"entry\" module");
             return false;
         }
@@ -3337,22 +3336,19 @@ impl Loader {
                 false
             }
             Ok(root) => {
-                // (its shared source, for the mods after it that import it: docs/modding/mods-together.md#shared-source)
-                services
-                    .set_shared_source(&ModId::new(self.rows[i].id.as_str()), Some((root.clone(), m.shares.clone())));
                 self.rows[i].root = Some(root);
                 if let Some(anchored) = self.anchored_root(i, &m) {
                     // A library mod reads its data from the campaign that brings it, not from its own folder.
                     services.set_files_root(&ModId::new(self.rows[i].id.as_str()), anchored);
                 }
                 if m.entry.is_none() && self.found[c].native.is_none() {
-                    // (a content module or shared source and no script: its content is added, its files served, its
-                    // shared source its dependents', nothing runs)
-                    let what = match &m.content {
-                        Some(c) => format!("its content module only: {c}"),
-                        None => format!("its shared source only: {}", m.shares.join(", ")),
-                    };
-                    log(&format!("mods: {} {}: loads ({what})", self.rows[i].id, m.version));
+                    // (a content module and no script: its content is added, its files served, nothing runs)
+                    log(&format!(
+                        "mods: {} {}: loads (its content module only: {})",
+                        self.rows[i].id,
+                        m.version,
+                        m.content.as_deref().unwrap_or("")
+                    ));
                     self.rows[i].set(State::Content, "");
                     return true;
                 }

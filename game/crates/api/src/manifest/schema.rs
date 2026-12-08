@@ -17,7 +17,7 @@ use super::setting::{
 };
 use super::{
     ANCHOR_MAX, CAMPAIGN_DESCRIPTION_MAX, CAMPAIGN_TITLE_MAX, EXPORTS_MAX, IPC_MAX, NET_MAX, READS_MAX, SAVE_FLAG_ID,
-    SAVE_FLAGS_MAX, SHARES_MAX,
+    SAVE_FLAGS_MAX,
 };
 use crate::bindings::Permission;
 
@@ -829,13 +829,6 @@ fn properties() -> J {
             json!({"type": "string", "maxLength": ANCHOR_MAX, "pattern": path_pattern(), "description":
                 "A folder inside the campaign this mod is a submod of: longshot/files reads from it instead of the \
                  mod's own folder (docs/modding/campaigns.md)"}),
-        ),
-        (
-            "shares",
-            json!({"type": "array", "maxItems": SHARES_MAX, "uniqueItems": true, "items": {"type": "string",
-                "maxLength": 1024}, "description": "Its source files a mod that depends on it imports and runs as its \
-                own (`import { f } from \"mod:<id>/<path>\"`): each a file of its folder, or a folder ending in `/` \
-                (docs/modding/mods-together.md#shared-source)"}),
         ),
         ("system", system()),
         ("native", json!({"not": {}, "description": NATIVE_GONE})),

@@ -199,79 +199,9 @@ fn walk(dir: &Path, rel: &str, depth: usize, out: &mut Vec<Shipped>) -> Result<(
     Ok(())
 }
 
-/// A mod's required dependencies that share source, found where a test and `mod check` find the mods beside it: the campaign
-/// it is a submod of (its folder, its `mods/`), its own `mods/` (a campaign's submods), and the folders beside its own.
-/// Each found: its id, folder and shares.
-pub fn shared_dependencies(root: &Path, m: &api::manifest::ModManifest) -> Vec<(String, PathBuf, Vec<String>)> {
-    let wanted: Vec<&str> = m.dependencies.iter().filter(|d| d.kind.needs()).map(|d| d.id.as_str()).collect();
-    if wanted.is_empty() {
-        return Vec::new();
-    }
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    let mut list = |d: &Path| {
-        if let Ok(rd) = std::fs::read_dir(d) {
-            let mut v: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-            v.sort();
-            dirs.extend(v);
-        }
-    };
-    list(&root.join("mods"));
-    if let Some(parent) = root.parent() {
-        list(parent);
-        // (a submod's campaign: two up from mods/<name>)
-        if let Some(campaign) = parent.parent() {
-            dirs.push(campaign.to_path_buf());
-        }
-    }
-    let mut out = Vec::new();
-    for d in dirs {
-        let Ok(Some(file)) = api::manifest::file::read(&d, usize::MAX) else { continue };
-        let Ok(text) = file.json() else { continue };
-        let Ok(lib) = api::manifest::parse(&text, api::manifest::Reader::Player) else { continue };
-        if wanted.contains(&lib.id.as_str()) && !lib.shares.is_empty() && !out.iter().any(|(id, _, _)| *id == lib.id) {
-            out.push((lib.id.clone(), d, lib.shares.clone()));
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_campaign_s_inline_library_comes_before_an_installed_copy_beside_it() {
-        let s = crate::testing::Scratch::new("shared-inline-first");
-        let lib = |dir: &str| {
-            s.write(
-                &format!("{dir}/mod.toml"),
-                "id = \"mooki/story.data\"\nname = \"Data\"\nversion = \"0.1.0\"\napi = \"0.1\"\nruntime = \"js\"\n\
-                 shares = [\"src/\"]\n",
-            );
-        };
-        // (an installed copy of the campaign's library, beside the campaign: its folder name sorts first)
-        lib("a-copy");
-        lib("story/mods/data");
-        let campaign = "id = \"mooki/story\"\nname = \"Story\"\nversion = \"0.1.0\"\napi = \"0.1\"\nruntime = \"js\"\n\
-                        entry = \"main.ts\"\nsaves = \"separate\"\ndependencies = [\"mooki/story.data\"]\n\n[campaign]\ntitle = \"Story\"\n";
-        s.write("story/mod.toml", campaign);
-        let read = |dir: &Path| {
-            let f = api::manifest::file::read(dir, usize::MAX).unwrap().unwrap();
-            api::manifest::parse(&f.json().unwrap(), api::manifest::Reader::Player).unwrap()
-        };
-        let story = s.path().join("story");
-        let found = shared_dependencies(&story, &read(&story));
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].1, story.join("mods/data"), "the campaign's own, inline");
-        // (and from another of its submods)
-        s.write(
-            "story/mods/look/mod.toml",
-            "id = \"mooki/story.look\"\nname = \"Look\"\nversion = \"0.1.0\"\napi = \"0.1\"\nruntime = \"js\"\n\
-             entry = \"main.ts\"\ndependencies = [\"mooki/story.data\"]\n",
-        );
-        let look = story.join("mods/look");
-        assert_eq!(shared_dependencies(&look, &read(&look))[0].1, story.join("mods/data"));
-    }
 
     #[test]
     fn what_ships() {

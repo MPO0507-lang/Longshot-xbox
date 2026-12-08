@@ -169,9 +169,6 @@ pub(crate) struct TogetherService {
     /// The same manifests in the order they were set: the frame's check walks it beside the loader's rows, with no
     /// look-up by id.
     resolved_order: Vec<Arc<ModManifest>>,
-    /// Each loading mod that shares source (`"shares"`): its folder and what it shares, set by the loader before the
-    /// content stage (a dependent's content module imports it too).
-    shared: BTreeMap<ModId, (std::path::PathBuf, Vec<String>)>,
 }
 
 impl Default for TogetherService {
@@ -186,7 +183,6 @@ impl Default for TogetherService {
             mods: BTreeMap::new(),
             resolved: BTreeMap::new(),
             resolved_order: Vec::new(),
-            shared: BTreeMap::new(),
         }
     }
 }
@@ -362,61 +358,6 @@ impl Services {
             ));
         }
         self.linked(id).map(|m| m.exports.clone()).ok_or_else(|| format!("import \"mod:{id}\": {id} does not load"))
-    }
-
-    /// A loading mod's shared source (`"shares"`): its folder and the paths it shares; `None` (or no paths) for none.
-    /// The loader sets it for every loading mod before the content stage.
-    pub fn set_shared_source(&self, id: &ModId, source: Option<(std::path::PathBuf, Vec<String>)>) {
-        let mut t = self.together.borrow_mut();
-        match source.filter(|(_, paths)| !paths.is_empty()) {
-            Some(s) => t.shared.insert(id.clone(), s),
-            None => t.shared.remove(id),
-        };
-    }
-
-    /// `import "mod:<id>/<path>"` of `importer` checked: the folder of the library's that holds `path`, or why not
-    /// (thrown as a `ReferenceError`). The file runs as the importer's own code (its permissions, its files): taken in
-    /// a mod's entry and its content module, refused in a worker, and unless `id` is a required or unordered
-    /// dependency of the importer's manifest that shares `path` (docs/modding/mods-together.md#shared-source). A test
-    /// (`tests:<id>`) imports what its mod does.
-    /// `path` `None`: the library's folder once the dependency is checked, its shares not looked at (the importer
-    /// finds the file a specifier names there first, then asks again with its path).
-    pub fn share_ok(
-        &self,
-        importer: &ModId,
-        context: Context,
-        id: &str,
-        path: Option<&str>,
-    ) -> Result<std::path::PathBuf, String> {
-        let spec = format!("mod:{id}/{}", path.unwrap_or("..."));
-        if context == Context::Worker {
-            return Err(format!("import \"{spec}\" in a worker: a worker imports its own mod's files only"));
-        }
-        if !id_valid(id) {
-            return Err(format!("import \"{spec}\": not a mod's id (owner/name) and a path"));
-        }
-        let own = ModId::new(importer.as_str().strip_prefix("tests:").unwrap_or(importer.as_str()));
-        if !matches!(self.dep_kind(&own, id), Some(DepKind::Required | DepKind::Unordered)) {
-            return Err(format!(
-                "import \"{spec}\": {id} is not one of {own}'s dependencies (an optional one is not imported: it may \
-                 not be there)"
-            ));
-        }
-        let t = self.together.borrow();
-        let Some((root, shares)) = t.shared.get(&ModId::new(id)) else {
-            return Err(format!(
-                "import \"{spec}\": {id} shares no source (its manifest's \"shares\"), or it does not load"
-            ));
-        };
-        if let Some(path) = path
-            && !crate::manifest::shared(shares, path)
-        {
-            return Err(format!(
-                "import \"{spec}\": {id} does not share {path} (it shares {})",
-                shares.iter().map(|s| format!("\"{s}\"")).collect::<Vec<_>>().join(", ")
-            ));
-        }
-        Ok(root.clone())
     }
 
     /// Whether a mod holds a permission by its manifest's name (`items.grant`, `net:wss://x.org`, `net:*`): what an

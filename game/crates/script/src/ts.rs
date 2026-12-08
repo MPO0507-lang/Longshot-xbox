@@ -222,8 +222,7 @@ pub fn check_folder(compiler: &Compiler, root: &Path, trusted: bool) -> Result<(
 /// A TypeScript module of mod `m` (`name`: "/src/main.ts") compiled, then compiled again as a module: the time it took
 /// counts in no budget (its deadline moved on by it), and its map kept for its stack lines.
 pub(crate) fn compile_for(m: &ModState, name: &str, src: &str) -> JsResult<Val> {
-    // (a file of the mod's own, "/src/x.ts"; or another mod's shared source, "mod:<id>/src/x.ts", by that name)
-    let rel = name.strip_prefix('/').unwrap_or(name);
+    let rel = &name[1..];
     let w0 = host_sys::time::now_ns();
     let compiler = std::sync::Arc::clone(&m.shared.ts);
     match compiler.compile(rel, src, m.system) {

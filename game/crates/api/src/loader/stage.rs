@@ -37,7 +37,7 @@ use super::{Loader, RowKind, log, warn};
 use crate::bindings::Permission;
 use crate::call::ModId;
 use crate::disk::EntryKind;
-use crate::manifest::{DepKind, ModManifest};
+use crate::manifest::ModManifest;
 use crate::perms::Grants;
 use crate::script::{ContentModule, ContentRunner};
 use crate::services::Services;
@@ -234,7 +234,6 @@ impl Loader {
     /// content was added.
     pub fn content_stage(&mut self, services: &mut Services, runner: &mut dyn ContentRunner, rom: &dyn Rom) -> usize {
         self.scan();
-        self.shared_sources(services);
         let mut added = 0;
         for i in 0..self.rows.len() {
             let r = &self.rows[i];
@@ -272,33 +271,7 @@ impl Loader {
         }
         let Some(m) = self.manifest(id) else { return false };
         let Some(module) = m.content.clone() else { return false };
-        // (a hot reload's stage has services of its own: the libraries' shared source put there as at the start)
-        self.shared_sources(services);
         self.stage_one(services, runner, rom, i, &m, &module)
-    }
-
-    /// Every loading mod's shared source (`"shares"`) put where the content modules' imports find it: a library's may
-    /// be imported by a mod staged before the library's own content module, or by one when the library has none.
-    fn shared_sources(&mut self, services: &Services) {
-        for i in 0..self.rows.len() {
-            let r = &self.rows[i];
-            if !r.is_manifest()
-                || r.chosen.is_none()
-                || !self.loads(&r.id)
-                || matches!(r.kind, RowKind::NativeSystem(_))
-            {
-                continue;
-            }
-            let Some(m) = self.manifest(&r.id) else { continue };
-            if m.shares.is_empty() {
-                continue;
-            }
-            let id = ModId::new(r.id.as_str());
-            match self.stage_root(i) {
-                Ok(root) => services.set_shared_source(&id, Some((root, m.shares.clone()))),
-                Err(why) => warn(&format!("mods: {id}: its shared source is not reached: {why}")),
-            }
-        }
     }
 
     /// What a content module may use: everything its manifest requires granted (a system mod: all it lists).
@@ -342,8 +315,7 @@ impl Loader {
 
     /// The plan's key: the mod's script files and mod.toml by content, its other files by path, size and last write,
     /// its settings marked `restart` by value, and a library mod's anchored folder (the campaign's data it reads) the
-    /// same way: a campaign whose data changed runs the module again. And the shared source of the mods it depends on
-    /// (each one's script files): a library whose shared code changed runs its dependents' modules again.
+    /// same way: a campaign whose data changed runs the module again.
     fn plan_key(&self, services: &Services, id: &ModId, root: &Path, anchored: Option<&Path>, m: &ModManifest) -> u64 {
         let mut h = mix_str(SEED, "longshot content plan 1");
         h = mix_str(mix_str(h, crate::bindings::API_VERSION), "content 1");
@@ -372,27 +344,6 @@ impl Loader {
             for n in names {
                 h = mix_str(h, &n);
                 h = match self.cfg.disk.read_inside(data, &n, SCRIPT_MAX) {
-                    Ok(b) => mix(h, &b),
-                    Err(_) => mix_str(h, "(unreadable)"),
-                };
-            }
-        }
-        for d in m.dependencies.iter().filter(|d| matches!(d.kind, DepKind::Required | DepKind::Unordered)) {
-            let Some(lib) = self.manifest(&d.id).filter(|l| !l.shares.is_empty()) else { continue };
-            // (a package's folder once unpacked, else the mod's folder)
-            let Some(lib_root) = self.row(&d.id).and_then(|i| {
-                self.rows[i].root.clone().or_else(|| self.rows[i].chosen.map(|c| self.found[c].path.clone()))
-            }) else {
-                continue;
-            };
-            h = mix_str(mix_str(h, "shares"), &d.id);
-            let (mut names, mut others) = (Vec::new(), 0u64);
-            self.key_walk(&lib_root, "", 0, &mut names, &mut others);
-            names.retain(|n| crate::manifest::shared(&lib.shares, n));
-            names.sort();
-            for n in names {
-                h = mix_str(h, &n);
-                h = match self.cfg.disk.read_inside(&lib_root, &n, SCRIPT_MAX) {
                     Ok(b) => mix(h, &b),
                     Err(_) => mix_str(h, "(unreadable)"),
                 };

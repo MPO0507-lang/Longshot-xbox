@@ -461,8 +461,7 @@ fn link(m: &ModDir, shipped: &[Shipped], start: &str, content: bool, report: &mu
                 continue;
             }
             if spec.starts_with("mod:") {
-                // (another mod's shared source runs in the content module as the mod's own code: its imports are its)
-                if content && script::modules::shared_spec(spec).is_none() {
+                if content {
                     refuse(format!("imports \"{spec}\" in the content module: no other mod runs yet (spec 6.2)"));
                 }
                 continue;

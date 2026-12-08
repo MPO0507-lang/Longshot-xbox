@@ -378,13 +378,9 @@ impl Session {
             controls: Vec::new(),
             answers: Vec::new(),
         };
-        // (the mod's manifest, and the shared source of the dependencies found beside it, before its test files load:
-        // their static imports of `mod:<id>/<path>` link then, before any game.addMod)
+        // (the mod's manifest, before its test files load)
         let id = ModId::new(manifest_for_systems.id.as_str());
         services.set_manifest(&id, Some(Arc::clone(&manifest_for_systems)));
-        for (dep, dir, shares) in crate::files::shared_dependencies(root, &manifest_for_systems) {
-            services.set_shared_source(&ModId::new(dep.as_str()), Some((dir, shares)));
-        }
         Self { main, services, scripts, game: Rc::new(RefCell::new(game)), rings, echoed: 0, echoed_tests: 0 }
     }
 
@@ -547,24 +543,6 @@ impl Session {
         };
         resolved.push((id.clone(), Arc::clone(&manifest)));
         self.services.set_resolved(resolved);
-        // (every mod's shared source where its dependents' imports find it, as the loader puts it before the content
-        // stage: the tested mod's, and each added beside it, before any of them starts)
-        self.services.set_shared_source(&id, Some((root.clone(), manifest.shares.clone())));
-        // (and, as the loader finds every installed mod's, the shared source of each added mod's own dependencies found
-        // beside it: an added mod's imports resolve through its own dependencies, not only the tested mod's)
-        let added: Vec<(ModId, PathBuf, Arc<ModManifest>)> = self
-            .game
-            .borrow()
-            .added
-            .iter()
-            .map(|a| (ModId::new(a.id.as_str()), a.root.clone(), Arc::clone(&a.manifest)))
-            .collect();
-        for (a, r, m) in added {
-            for (dep, dir, shares) in crate::files::shared_dependencies(&r, &m) {
-                self.services.set_shared_source(&ModId::new(dep.as_str()), Some((dir, shares)));
-            }
-            self.services.set_shared_source(&a, Some((r, m.shares.clone())));
-        }
         self.start_systems();
         super::beside::start_stand_ins(&self.main, &mut self.services, &self.game);
         self.start_added(false, true);
@@ -767,8 +745,7 @@ impl Session {
         let system = id.as_str().starts_with("system/");
         self.services.perms.get_mut().listed(id.as_str(), Some(list.as_str()), system);
         self.services.set_mod_root(id, Some(root.clone()));
-        // (its manifest before its content stage, as the loader has it: its dependencies are what its content module
-        // may import, `mod:<id>/<path>`)
+        // (its manifest before its content stage, as the loader has it)
         self.services.set_manifest(id, Some(Arc::clone(m)));
         if let Some(folder) = &m.anchor {
             // (a campaign's submod beside it: anchored at the campaign, the tested mod or one added)
