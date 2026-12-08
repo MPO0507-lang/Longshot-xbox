@@ -5084,6 +5084,7 @@ impl Core {
             .cmds
             .iter()
             .map(|cmd| match cmd {
+                Cmd::PixelRect { rect, color } => json!({ "op": "pixelRect", "rect": rect, "color": color }),
                 Cmd::Rect { rect, fill, stroke, line, radius } => {
                     let (x, y, w, h) = wh(rect);
                     json!({ "op": "rect", "x": x, "y": y, "w": w, "h": h, "fill": c(fill), "stroke": c(stroke),
