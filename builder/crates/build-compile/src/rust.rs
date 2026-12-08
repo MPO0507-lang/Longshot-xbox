@@ -313,7 +313,9 @@ pub fn cc_env(
     s: &crate::options::Settings,
 ) -> Vec<(String, OsString)> {
     let mut env = compilers_env(target, tc, s);
-    env.push((KERNEL_CLANG.to_owned(), tc.cc.clone().into_os_string()));
+    // (absolute: cargo runs the build scripts from their own crate folders, where a path relative to the builder's
+    // folder, `LONGSHOT_LLVM=tools/llvm`'s, would not be found; the file name kept, so a wrapper keeps its name)
+    env.push((KERNEL_CLANG.to_owned(), kernel_clang(&tc.cc).into_os_string()));
     if let Some(dir) = shaderc_dir(target, s) {
         env.push(("SHADERC_LIB_DIR".into(), dir));
     }
@@ -329,6 +331,12 @@ pub fn cc_env(
         }
     }
     env
+}
+
+/// The clang the kernels take ([`KERNEL_CLANG`]): the toolchain's, made absolute against the builder's folder
+/// (`std::path::absolute`: no symlink resolved, the file name kept); as it is when that fails.
+fn kernel_clang(cc: &Path) -> PathBuf {
+    std::path::absolute(cc).unwrap_or_else(|_| cc.to_path_buf())
 }
 
 /// The `SHADERC_LIB_DIR` the shaderc crate is given: the tool's library folder for this system. For another system's
@@ -582,7 +590,8 @@ mod tests {
         {
             let cc = cc_env(target, tc, &s);
             let kernel: Vec<_> = cc.iter().filter(|(k, _)| k == KERNEL_CLANG).collect();
-            assert_eq!(kernel, [&(KERNEL_CLANG.to_owned(), OsString::from("/pinned/llvm/bin/clang"))], "{target:?}");
+            let want = kernel_clang(Path::new("/pinned/llvm/bin/clang")).into_os_string();
+            assert_eq!(kernel, [&(KERNEL_CLANG.to_owned(), want)], "{target:?}");
             let inputs = crate::rust_store::Inputs { files: Default::default(), manifest: String::new() };
             let mut other = tc.clone();
             other.cc = PathBuf::from("/other/clang");
@@ -594,6 +603,24 @@ mod tests {
         }
         let linux = cc_env(Target::Linux, &linux_toolchain(Vec::new()), &s);
         assert!(!linux.iter().any(|(k, _)| k.starts_with("CC_")), "the rest keeps the PATH's compiler: {linux:?}");
+    }
+
+    /// A clang the toolchain found through a relative folder (`LONGSHOT_LLVM=tools/llvm`) reaches the kernels'
+    /// build scripts absolute, against the builder's folder, its file name kept: cargo runs them from elsewhere.
+    #[test]
+    fn a_relative_clang_reaches_the_kernels_absolute() {
+        let s = crate::options::Settings::from_lookup(|_| None);
+        let mut tc = linux_toolchain(Vec::new());
+        tc.cc = PathBuf::from("tools").join("llvm").join("bin").join("clang");
+        let cc = cc_env(Target::Linux, &tc, &s);
+        let (_, got) = cc.iter().find(|(k, _)| k == KERNEL_CLANG).expect("the kernels' clang");
+        let got = PathBuf::from(got);
+        assert!(got.is_absolute(), "{got:?}");
+        assert_eq!(got, std::env::current_dir().unwrap().join(&tc.cc));
+        assert_eq!(got.file_name(), tc.cc.file_name());
+        let mut abs = tc.clone();
+        abs.cc = PathBuf::from("/pinned/llvm/bin/clang");
+        assert_eq!(kernel_clang(&abs.cc), std::path::absolute(&abs.cc).unwrap(), "an absolute one as it is");
     }
 
     /// A flag with a space (a sysroot under a folder with one) or a Windows path stays one flag.
