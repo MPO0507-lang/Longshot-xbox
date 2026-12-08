@@ -6,6 +6,8 @@ replay (the same state ops, conditions read from a fake guest memory) gives the 
 
   - placement: a part ends after the first dispatch past 32 draws, then past 120, and at 512 draws inside a pass (the ceiling)
   - before_draw: where a part ends only before a plain draw, the planned part begins with the next plain draw that is drawn
+  - fallback batch (RX_VK_FALLBACK_OVERLAP): a mesh draw the batch takes opens no pass; a full batch, or an op that is not
+    state, draws it first and the pass opens
   - same state: at every planned cut, the plan's NvnState, ubo gens and uniform update count equal the replay's
   - conditions: one the game snapped at its submit leaves the cuts exact; one that reads live memory makes the cuts after
     it inexact, and the walk reads it as memory is
@@ -199,16 +201,17 @@ static int replay_model(const Stream& st, size_t from, const NvnState& s0, const
     }
 }
 
+static PartPlan plan;
 static void fresh(bool want_before_draw = false) {
     std::fill(mem.begin(), mem.end(), 0);
     rec_parts = 0, part_work = 0, part_end_wanted = false, pass_open_now = false, before_draw = want_before_draw;
     occ_pending.clear();
     occ_on_now = false;
     occ_part_lo = UINT64_MAX, occ_part_hi = 0;
+    plan.fallback_capacity = 0;
 }
 std::atomic<int64_t> st_skip_tail_splits{0};
 int part_plan_mode() { return 1; }
-static PartPlan plan;
 static NvnState s0;
 static const uint64_t gens0[8] = {1, 2, 3, 4, 5, 6, 7, 8};
 
@@ -239,6 +242,41 @@ static void placement() {
     CHECK(plan.stop == nullptr, "a stop with no wait");
     const int d = replay_model(st, 0, s0, gens0, plan);
     CHECK(d == 0, "%d cuts differ from the replay (-1: one not reached)", d);
+}
+
+/// RX_VK_FALLBACK_OVERLAP's batch as the walk models it: a direct mesh draw it queues opens no pass; one the batch has no
+/// room for, or an op that is not state, draws the batch first (the pass opens). 30 dispatches, a mesh draw, an op, a mesh
+/// draw: the part's 32nd op is the second mesh draw, and it ends there only while no pass is open
+static void fallback_batch_case() {
+    static NvnState s;
+    std::memcpy(&s, &s0, sizeof s);
+    s.has_prog = true;
+    const uint8_t data[16] = {1};
+    const nvn_p_update_ub ub{0x500, 16};
+    struct Case { uint32_t capacity; bool state_between; bool cut_at_mesh; const char* what; };
+    for (const Case& c : {Case{8, true, true, "queued, a texture bind between"},
+                          Case{8, false, false, "a uniform update between draws the batch"},
+                          Case{1, true, false, "a batch of one: the second draws the first"},
+                          Case{0, true, false, "no batching"}}) {
+        fresh();
+        plan.fallback_capacity = c.capacity;
+        Stream st;
+        for (int i = 0; i < 30; i++) st.dispatch();
+        st.mesh();
+        if (c.state_between) st.tex(1, 2);
+        else st.raw(NOP_UPDATE_UB, &ub, sizeof ub, data, 16);
+        st.mesh();
+        const size_t after = st.tex(2, 3);
+        st.draws(5);
+        st.dispatch();
+        const size_t last = st.end();
+        plan_run(plan, s, gens0, st.at(0), nullptr, false);
+        CHECK(plan.n == 1 && plan.cuts[0].at == st.at(c.cut_at_mesh ? after : last),
+              "%s: the part does not end %s (%d cuts)", c.what, c.cut_at_mesh ? "after the second mesh draw" : "after the dispatch",
+              (int)plan.n);
+        const int d = replay_model(st, 0, s, gens0, plan);
+        CHECK(d == 0, "%s: %d cuts differ from the replay", c.what, d);
+    }
 }
 
 static void before_draw_case() {
@@ -519,6 +557,7 @@ int main() {
     placement();
     adaptive();
     before_draw_case();
+    fallback_batch_case();
     conditions();
     wait();
     uniform_updates();
@@ -589,7 +628,10 @@ VARIANTS = {
                             "    if (plan.stop && p == plan.stop + ((const nvn_op_hdr*)plan.stop)->size) plan_start(plan, s, p, end);"),
     "tail-at-the-next-op": ("plan_real_cut(plan, i < tail ? plan.op : p);", "plan_real_cut(plan, p);"),
     "clear-mask-ignored": ("(payload<nvn_p_clear_color>(a, avail).mask & 0xF)", "true"),
-    "draw-no-pass": ("            if (drawn) pass = true;", "            (void)drawn;"),
+    "draw-no-pass": ("            else if (drawn) pass = true;", "            else (void)drawn;"),
+    "queued-draw-opens-pass": ("            if (queue) deferred++;", "            if (queue) deferred++, pass = true;"),
+    "batch-room-ignored": ("[&] { return deferred < plan.fallback_capacity; }", "[&] { return true; }"),
+    "batch-drawn-no-pass": ("            deferred = 0;\n            pass = true;", "            deferred = 0;"),
     "no-ceiling": ("(work >= lim.max || !pass)", "(!pass)"),
     "legacy-thresholds": ("part_threshold(parts, lim.first, lim.min, lim.max, part_ramps(mode))",
                           "part_threshold(parts, lim.first, lim.min, lim.max, false)"),

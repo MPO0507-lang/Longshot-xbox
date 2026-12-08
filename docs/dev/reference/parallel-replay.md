@@ -104,7 +104,14 @@ textures: the control.
 - **The render pass** is a model in the walk: a draw that is recorded, or a clear of some channel (its target taken as
   bound), opens it; a barrier, a dispatch, a copy, a buffer or texture clear and an event signal end it. Where the
   replay's op returns early (a draw with no target to draw to, say) the two can differ: the check counts the cuts where
-  the replay's pass was open and the plan's was not.
+  the replay's pass was open and the plan's was not. Where the mesh fallback's draws go in batches
+  (`RX_VK_FALLBACK_OVERLAP`, at the size this recording took), a direct mesh draw waits in the batch and opens no pass;
+  a draw the batch has no room for, or an op that is not state, draws the batch first and opens it (the walk takes
+  every direct one as batched, at the size the recording took when the walk began). The replay's pass can also be
+  closed where the walk's is open: an `afterDraw` effect ends it after its draw, `RX_VK_BARRIER_EVERY_DRAW` before
+  each draw (a batched one is then left with none), and a part begun after `HOS_AB` flipped `RX_VK_FALLBACK_OVERLAP`
+  batches at the other size. Each moves a cut, never the state at one: the check counts the replay's part ends that
+  were not planned.
 - **Conditions.** A render condition the game snapped at its submit carries its words: the cuts after it stay exact. One
   it did not snap reads live guest memory as the replay comes to it, and the stream, the GPU and the replay's own
   write-backs may write that memory before then: counter reports and the occlusion counts written over them

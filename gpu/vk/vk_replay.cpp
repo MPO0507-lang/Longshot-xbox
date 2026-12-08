@@ -45,7 +45,6 @@
 #endif
 #include "vk_antilag.h"
 #include "vk_draw.h"
-#include "fallback_overlap.h"
 #include "mesh_conv.h"   // (RX_VK_MESH_CONV=2: the indirect mesh draws after a barrier of the game's, scanned there)
 #include "vk_dump.h"
 #include "vk_paths.h"   // (log_path: the frame trace in the game folder's logs/)
@@ -2325,13 +2324,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
     static const bool plan_on = part_plan_mode() != 0;   // (RX_VK_PART_PLAN)
     PartPlan& plan = part_plan;
     if (plan_on) {
-        plan.fallback_capacity = 0;
-        if (batches && !rt::on() && fallback_batch_room(false)) {
-            // Match mesh_conv_begin_recording's batch size, including the recording's A/B setting.
-            static const int asked = std::clamp(env_int("RX_VK_FALLBACK_OVERLAP", 8), 0, 16);
-            const int draws = std::clamp(host && host->ab_value ? host->ab_value("RX_VK_FALLBACK_OVERLAP", asked) : asked, 0, 16);
-            if (draws >= 2) plan.fallback_capacity = 1u << fallback_overlap::slice_shift((uint32_t)draws);
-        }
+        plan.fallback_capacity = fallback_batch_capacity();   // (RX_VK_FALLBACK_OVERLAP: as this recording batches)
         plan_start(plan, s, p, end);
     }
     for (;;) {
