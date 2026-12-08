@@ -147,7 +147,7 @@ fn mode_at_call() -> Mode {
         let mode = mode_of(m);
         if mode != Mode::Off {
             host_sys::log::info(&format!(
-                "animation: the skeletal animation maths on the host ({SWITCH}{})",
+                "animation: the curves and the bone matrices on the host ({SWITCH}{})",
                 if mode == Mode::Check {
                     "=check: each call compared with the lifted code, which is kept"
                 } else {

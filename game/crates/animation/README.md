@@ -1,9 +1,10 @@
 # animation
 
-The skeletal animation hooks run by default under `HOS_NATIVE_ANIMATION`, and a model's whole animation pass under
-`HOS_NATIVE_ANIMATION_PASS` ([The model pass](#the-model-pass)). Each wired kernel gives the game's result bit for
-bit. A declined call runs lifted. The [animation reference](../../../docs/dev/reference/native-animation/README.md)
-describes the eight kernels and their proofs. The `fake` feature adds the unwired hooks and layout probe for offline tests.
+The curves and the bone-matrix hooks run by default under `HOS_NATIVE_ANIMATION`. The other leaf pieces have no sites.
+`HOS_NATIVE_ANIMATION_PASS` independently enables the [primary part of the model pass](#the-model-pass).
+Set both `HOS_NATIVE_ANIMATION=0` and `HOS_NATIVE_ANIMATION_PASS=0` to turn off all native animation. The
+[animation reference](../../../docs/dev/reference/native-animation/README.md) describes the eight kernels and their
+proofs. A declined call runs lifted. The `fake` feature adds the unwired hooks and layout probe for offline tests.
 
 ## Wired and unwired
 
