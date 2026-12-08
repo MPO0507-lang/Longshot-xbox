@@ -171,6 +171,8 @@ int __wrap_fstat(int fd, struct stat* st) {
     return 0;
 }
 int ioctl_answer(int fd, unsigned long req, const uint32_t* in, unsigned char* arg);
+extern std::atomic<int64_t> skew;
+std::atomic<int64_t> skew_at_standard{-1};   // (the clock's skew when the standard was last asked: the time at the peak it makes)
 int __wrap_ioctl(int fd, unsigned long req, ...) {
     va_list ap;
     va_start(ap, req);
@@ -178,6 +180,7 @@ int __wrap_ioctl(int fd, unsigned long req, ...) {
     va_end(ap);
     uint32_t in[4] = {};
     if (req == kCtxIoctl) memcpy(in, arg, sizeof in);
+    if (req == kCtxIoctl && in[0] == 6 && in[1] == 1) skew_at_standard.store(skew.load());
     const int r = ioctl_answer(fd, req, in, arg);
     const int e = errno;
     record(fmt("ioctl %d %#lx op=%u flags=%u ctx=%u prio=%d", fd, req, in[0], in[1], in[2], (int32_t)in[3]));
@@ -490,17 +493,18 @@ void harness_cases() {
     }
     check(refused, "the harness: std::thread's pthread_create wrapped (libstdc++ linked into the test)");
     calls_are("the harness: a thread refused", {"pthread_create refused"});
-    // (against the real clock read around it: an unwrapped clock moves no more than the time that passed, however long)
-    timespec r0{}, r1{};
-    __real_clock_gettime(CLOCK_MONOTONIC, &r0);
-    const int64_t before = mkwvk::gpu_clock_now();
-    skew.store(1000000000);
-    const int64_t after = mkwvk::gpu_clock_now();
+    // (one reading of the waits' clock against the real clock read right after it, both from the same origin: 10 s ahead
+    // with the wrap's skew; no more than 0 without it, the real reading being the later one. Only a 10 s pause between the
+    // two would fail it wrapped; nothing passes it unwrapped)
+    skew.store(10000000000);
+    const int64_t wrapped = mkwvk::gpu_clock_now();
+    timespec r{};
+    __real_clock_gettime(CLOCK_MONOTONIC, &r);
     skew.store(0);
-    __real_clock_gettime(CLOCK_MONOTONIC, &r1);
-    const int64_t passed = (int64_t(r1.tv_sec) - r0.tv_sec) * 1000000000 + (r1.tv_nsec - r0.tv_nsec);
-    check(after - before > passed, "the harness: the waits' clock moved by the wrap of clock_gettime, past the time that passed "
-                                   "(libstdc++ linked into the test)");
+    const int64_t real = int64_t(r.tv_sec) * 1000000000 + r.tv_nsec -
+                         (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+                             mkwvk::gpu_clock_origin.time_since_epoch()).count();
+    check(wrapped - real > 0, "the harness: the waits' clock moved by the wrap of clock_gettime (libstdc++ linked into the test)");
     {
         std::lock_guard lk(slept_mu);
         slept.clear();
@@ -1042,8 +1046,11 @@ void whole_cases() {
     // (the change's log comes after its call: up to 30 s for a loaded machine, as the peak's; the time at the peak 31 s and
     // what passed meanwhile, not the hold's 30)
     must(logged_soon("adaptive: standard", 30000), "the rule's thread: its try of the standard logged within 30 s");
-    check(logged_number("adaptive: standard (tried after ") >= 31,
-          "the rule's thread: the standard's log says the time at the peak (31 s and more), not the hold's 30");
+    // (31 s and more where the standard was asked with the skew; 30 s and more where the hold passed before it, the test
+    // thread held up)
+    const long at_peak = skew_at_standard.load() >= 31000000000LL ? 31 : 30;
+    check(logged_number("adaptive: standard (tried after ") >= at_peak,
+          "the rule's thread: the standard's log says the time at the peak, not the hold's 30");
     // (then a level someone else set, and the game waiting again: the rule reads it before the peak, leaves it theirs and
     // ends: nothing asked, nothing closed (the context and the file last as long as the process))
     System elsewhere = held;

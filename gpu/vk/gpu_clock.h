@@ -159,16 +159,17 @@ struct Adapt {
     bool trying = false;        // (the standard is a try, after the peak)
     int64_t hold = kHoldNs;     // (the peak's hold before the next try)
     double share = 0;           // (the last look's share, for the log)
-    int64_t held_for = 0;       // (the last change's time in the state it left, for the log)
+    int64_t held_for = 0;       // (the last change's time in the state it left, to the change made, for the log)
+    int64_t held_from = 0;      // (when the state the last change left was set)
 
     unsigned change(unsigned to, int64_t now) {
         trying = to == STANDARD && state == PEAK;
-        held_for = now - since;
+        held_from = since, held_for = now - since;
         state = to, since = now, looking = false, ups = 0;
         return to;
     }
     /// The change step asked for was made at now (its hold and its settling from there)
-    void applied(int64_t now) { since = now; }
+    void applied(int64_t now) { since = now, held_for = now - held_from; }
     /// The change step asked for was not made (the level not read): the rule as before that tick, its looks begun again
     /// (what they saw is old by the time the level can be read), its hold and its try kept; that tick's waits dropped (the
     /// next tick counts from it)

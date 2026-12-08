@@ -612,6 +612,10 @@ int main() {
         const Adapt before = a;
         expect(a.step(Adapt::kHoldNs, 0) == STANDARD && a.held_for == Adapt::kHoldNs,
                "adaptive: the standard tried after the hold, its time at the peak 30 s");
+        Adapt late = a;
+        late.applied(Adapt::kHoldNs + 3'000'000'000);
+        expect(late.held_for == Adapt::kHoldNs + 3'000'000'000 && late.since == Adapt::kHoldNs + 3'000'000'000,
+               "adaptive: the standard made 3 s after the tick that asked it: its time at the peak 33 s");
         a.not_made(before);
         expect(a.step(Adapt::kHoldNs + 10'000'000'000, 0) == STANDARD && a.held_for == Adapt::kHoldNs + 10'000'000'000,
                "adaptive: the standard tried 10 s after the hold (the level not read meanwhile), its time at the peak 40 s");
