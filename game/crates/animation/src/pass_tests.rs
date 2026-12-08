@@ -45,7 +45,8 @@ const OUT: u64 = TOP + 0x100;
 /// The stack pointer at the call: far from the data (the 64 KiB below it are the pass's frames).
 const SP: u64 = HEAP + 0x100_0000;
 /// The part of the game's image that holds the library's cells: one range of the window, as the loaded image is.
-const IMAGE: (u64, u64) = (0x84ca_0000, 0x84ce_0000);
+const IMAGE: (u64, u64) =
+    (PASS_LIBRARY.primary_class_cell & !0xffff, (PASS_LIBRARY.pose_observer_cells[1] + 0x10000) & !0xffff);
 /// A primary class method (made up).
 const CLASS_METHOD: u64 = 0x1234_5678;
 
@@ -594,6 +595,8 @@ fn broken_list(call: &PassCall, runs: &mut u32, why: &mut c_int) -> c_int {
         5 => PassRun { at: u64::MAX, bytes: byte, n: 2 },
         // in the game's image
         6 => PassRun { at: IMAGE.0 + 0x10, bytes: byte, n: 1 },
+        // a mapped range in a different worker's stack
+        7 => PassRun { at: HEAP + 0x1f80, bytes: byte, n: 1 },
         // more runs than the list holds
         _ => {
             *runs = PASS_MAX_RUNS as u32 + 1;
@@ -613,7 +616,8 @@ fn a_list_with_a_run_it_cannot_publish_is_refused_whole() {
     model();
     fake::map(SP - 0x1000, 0x1000);
     pass::KERNEL.set(broken_list);
-    for k in 0..8 {
+    fake::set_guest_stacks(&[(HEAP + 0x1f80, 0x10)]);
+    for k in 0..9 {
         LIST_FAULT.set(k);
         pass::forget_declined();
         let mut c = call(7);
@@ -635,6 +639,18 @@ fn a_list_with_a_run_it_cannot_publish_is_refused_whole() {
     pass::KERNEL.set(pass::real_kernel);
     pass::forget_declined();
     let mut c = call(7);
+    assert_eq!(run(&mut c), 1);
+}
+
+#[test]
+fn model_data_overlapping_another_guest_stack_declines() {
+    let _g = test_start_pass(Mode::On);
+    let mut c = call(7);
+    fake::set_guest_stacks(&[(MODEL + 64, 1)]);
+    assert_eq!(run(&mut c), 0);
+    assert!(pass::last_writes().is_empty());
+    fake::set_guest_stacks(&[]);
+    pass::forget_declined();
     assert_eq!(run(&mut c), 1);
 }
 

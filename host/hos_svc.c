@@ -416,7 +416,7 @@ void a64_svc(Ctx *c, uint32_t imm) {
         if (c->x[1] < hos_heap_size)   /* (longshot: as nn::os::SetMemoryHeapSize, hos_mem.c) */
             hos_pages_mark_given_back(HOS_HEAP_BASE + c->x[1], hos_heap_size - c->x[1], 1);
         else if (c->x[1] > hos_heap_size) hos_pages_mark_given_back(HOS_HEAP_BASE + hos_heap_size, c->x[1] - hos_heap_size, 0);
-        hos_heap_size = c->x[1];
+        __atomic_store_n(&hos_heap_size, c->x[1], __ATOMIC_RELAXED);
         hos_output_page_change_end();
         c->x[0] = R_OK;
         c->x[1] = HOS_HEAP_BASE;

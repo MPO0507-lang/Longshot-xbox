@@ -228,6 +228,7 @@ void hos_pages_mark_given_back(uint64_t a, uint64_t n, int back);   /* (longshot
 int hos_pages_given_back(uint64_t a, uint64_t n);   /* (hos_mem.c) 1: a page of [a, a + n) given back and not mapped again */
 int hos_regions(uint64_t (*out)[2], int cap);   /* the regions: {start, end}, at most cap; how many */
 void hos_mem_init(uint64_t image_end);
+void hos_hook_stack_change(uint64_t at, uint64_t n, int add);   /* register or release a thread or fiber stack */
 int hos_output_page_change_begin(uint64_t addr, uint64_t size);
 void hos_output_page_change_end(void);
 void hos_output_boot_region(uint64_t *addr, uint64_t *size);

@@ -29,6 +29,8 @@ unsafe extern "C" {
     /// Copies guest bytes on pages the lifted routine reads on that call, including first touch. Declines below guest
     /// 0x100000 or unless the whole range fits the guest window.
     pub fn hos_hook_read(a: u64, dst: *mut c_void, n: u64) -> c_int;
+    /// Nonzero when the whole span is mapped guest data outside every registered thread and fiber stack.
+    pub fn hos_hook_data_range(at: u64, n: u64) -> c_int;
     /// Sleeps while the guest word at `a` holds `expected`, at most `ms` (`u32::MAX`: no limit): 1 woken or changed, 0
     /// the time ran out (or no wait on this system, or no word there).
     pub fn hos_guest_wait32(a: u64, expected: u32, ms: u32) -> c_int;
