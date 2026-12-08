@@ -11,7 +11,9 @@ mod simplify;
 mod split;
 
 pub use marks::{MarkStats, share_marks};
-pub use simplify::{SimplifyStats, dead_values, dead_writes, forward, share_pure, simplify};
+pub use simplify::{
+    SimplifyStats, dead_values, dead_writes, dead_writes_with, forward, share_pure, simplify, simplify_with,
+};
 pub use split::{BACK_WEIGHT, SYNC_WEIGHT, SplitOptions, cost, split};
 
 #[cfg(test)]

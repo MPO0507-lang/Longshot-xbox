@@ -24,7 +24,7 @@
 //! nothing (the host may write any register), nor does a host call with the context (a hook's callback, an entry
 //! hook). `Options::callee_saved` off syncs every location at a call.
 
-use mir::{BlockId, Function, Loc, Op, Value};
+use mir::{BlockId, Function, Liveness, Loc, Op, Value};
 use std::collections::HashMap;
 
 /// What is spilled before and reloaded after each call or SVC.
@@ -40,7 +40,7 @@ pub(crate) struct Sync {
     pub exit: Vec<Vec<Loc>>,
 }
 
-pub(crate) fn sync(f: &Function, callee_saved: bool) -> Sync {
+pub(crate) fn sync_with(f: &Function, liveness: &Liveness<'_>) -> Sync {
     let nb = f.block_count();
     let block = |b: usize| f.block(BlockId(b as u32));
     let term = |b: usize| block(b).term.as_ref().expect("a verified function");
@@ -51,15 +51,49 @@ pub(crate) fn sync(f: &Function, callee_saved: bool) -> Sync {
             preds[s].push(b);
         }
     }
-    let exits: Vec<bool> = (0..nb).map(|b| term(b).exposes_state()).collect();
+    let exit_mask: Vec<u128> = (0..nb).map(|b| liveness.term_exit_mask(term(b))).collect();
     let start = f.start.0 as usize;
 
-    // dirty, forwards
-    // (one instruction's effect on the dirty set: after a call none is, the callee wrote the context)
+    // 1. live, backwards: exact locations needed after each call (including pass-through to Return/Tail), so we know
+    //    each call's spill mask before running the forward dirty pass.
+    let mut live_in = vec![0u128; nb];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for b in (0..nb).rev() {
+            let mut live = exit_mask[b] | succs[b].iter().fold(0, |acc, &s| acc | live_in[s]);
+            for &v in block(b).insts.iter().rev() {
+                live = liveness.live_before_op(&f.inst(v).op, live);
+            }
+            if live != live_in[b] {
+                live_in[b] = live;
+                changed = true;
+            }
+        }
+    }
+    let mut call_spill: HashMap<Value, u128> = HashMap::new();
+    for b in 0..nb {
+        let mut live = exit_mask[b] | succs[b].iter().fold(0, |acc, &s| acc | live_in[s]);
+        for &v in block(b).insts.iter().rev() {
+            let op = &f.inst(v).op;
+            if op.exposes_state() {
+                call_spill.insert(v, liveness.call_spill_mask(op, live));
+            }
+            live = liveness.live_before_op(op, live);
+        }
+    }
+
+    // 2. dirty, forwards
+    // (a plain guest call keeps callee-saved slots dirty if they were not spilled before it, so a later call or exit
+    // that needs them still spills them)
+    let kept = liveness.kept;
     let dirty_step = |v: Value, d: u128| -> u128 {
         match f.inst(v).op {
             Op::Set(loc, _) => d | loc.bit(),
-            ref op if op.exposes_state() => 0,
+            ref op if op.exposes_state() => {
+                let keeps = if op.keeps_callee_saved() { kept } else { 0 };
+                (d & keeps) & !call_spill[&v]
+            }
             _ => d,
         }
     };
@@ -81,12 +115,10 @@ pub(crate) fn sync(f: &Function, callee_saved: bool) -> Sync {
         }
     }
 
-    // read, backwards
+    // 3. read, backwards
     let read_out = |b: usize, read_in: &[u128]| -> u128 {
         let mut r = succs[b].iter().fold(0, |acc, &s| acc | read_in[s]);
-        if exits[b] {
-            r |= dirty_out[b];
-        }
+        r |= dirty_out[b] & exit_mask[b];
         r
     };
     // (the dirty set before each instruction of a block, for the calls' spills)
@@ -100,8 +132,6 @@ pub(crate) fn sync(f: &Function, callee_saved: bool) -> Sync {
         out
     };
     let dirty_at: Vec<Vec<u128>> = (0..nb).map(dirty_before).collect();
-    // (what a guest call gives back as it was)
-    let kept = if callee_saved { (19..=29).map(|n| Loc::X(n).bit()).fold(Loc::Sp.bit(), |acc, b| acc | b) } else { 0 };
     let read_through = |b: usize, mut r: u128, around: Option<&mut Around>| -> u128 {
         let mut around = around;
         for (i, &v) in block(b).insts.iter().enumerate().rev() {
@@ -109,10 +139,10 @@ pub(crate) fn sync(f: &Function, callee_saved: bool) -> Sync {
                 Op::Get(loc) => r |= loc.bit(),
                 Op::Set(loc, _) => r &= !loc.bit(),
                 ref op if op.exposes_state() => {
-                    // (a call reads everything and may write everything but what it keeps: the dirty slots spilled
-                    // before it, the slots read after it reloaded)
+                    // (spilled before the call: the dirty slots it or its pass-through needs; reloaded after it: the
+                    // slots read after it that it does not keep)
                     let keeps = if op.keeps_callee_saved() { kept } else { 0 };
-                    let spill = dirty_at[b][i];
+                    let spill = dirty_at[b][i] & call_spill[&v];
                     if let Some(a) = around.as_deref_mut() {
                         a.insert(v, (Loc::from_bits(spill), Loc::from_bits(r & !keeps)));
                     }
@@ -142,5 +172,9 @@ pub(crate) fn sync(f: &Function, callee_saved: bool) -> Sync {
     }
     // (a piece of a split function may be entered at any of its entries: what any of them reads)
     let entry = f.entries.iter().fold(read_in[start], |acc, b| acc | read_in[b.0 as usize]);
-    Sync { entry: Loc::from_bits(entry), around, exit: (0..nb).map(|b| Loc::from_bits(dirty_out[b])).collect() }
+    Sync {
+        entry: Loc::from_bits(entry),
+        around,
+        exit: (0..nb).map(|b| Loc::from_bits(dirty_out[b] & exit_mask[b])).collect(),
+    }
 }

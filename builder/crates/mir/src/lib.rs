@@ -1667,6 +1667,131 @@ impl Function {
     }
 }
 
+/// Every location bit set (72 locations in a `u128`).
+pub const ALL_LOCS: u128 = u128::MAX;
+
+/// The calling convention's callee-saved locations that a plain guest call keeps in its caller's slots: X19 to X29 and
+/// SP.
+pub const CALLEE_SAVED_LOCS: u128 = (((1u128 << 11) - 1) << 19) | (1u128 << 31);
+
+/// What a callee reads on entry and may leave untouched on return, as [`Loc::bit`] sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CalleeSummary {
+    /// Locations the callee (or its callees) may read before writing.
+    pub reads: u128,
+    /// Locations that may pass from entry to a [`Term::Return`] without being overwritten.
+    pub may_preserve: u128,
+}
+
+impl CalleeSummary {
+    /// The conservative summary: reads everything and may preserve everything.
+    pub const ALL: CalleeSummary = CalleeSummary { reads: ALL_LOCS, may_preserve: ALL_LOCS };
+}
+
+/// Lookup for a direct callee's [`CalleeSummary`].
+pub trait CalleeLiveness: Sync {
+    /// Summary for the direct guest callee at `target`.
+    fn callee(&self, target: u64) -> CalleeSummary;
+}
+
+impl<F: Fn(u64) -> CalleeSummary + Sync> CalleeLiveness for F {
+    fn callee(&self, target: u64) -> CalleeSummary {
+        self(target)
+    }
+}
+
+struct AllCallees;
+
+impl CalleeLiveness for AllCallees {
+    fn callee(&self, _target: u64) -> CalleeSummary {
+        CalleeSummary::ALL
+    }
+}
+
+/// Whole-program register liveness for one function, used by dead-write elimination (`passes`) and context syncing
+/// (`llvm`).
+pub struct Liveness<'a> {
+    /// Locations live on [`Term::Return`] of this function (must include [`CALLEE_SAVED_LOCS`] when callee-saved is on).
+    pub ret_live: u128,
+    /// Locations an indirect call ([`Op::CallIndirect`]) may read before writing.
+    pub blr_reads: u128,
+    /// Locations kept in caller slots across plain guest calls ([`CALLEE_SAVED_LOCS`] when callee-saved is on, else 0).
+    pub kept: u128,
+    /// Summary lookup for a direct guest callee ([`Op::Call`], [`Dest::Tail`], or devirtualised [`Op::CallIndirect`]).
+    pub callee: &'a dyn CalleeLiveness,
+}
+
+impl Liveness<'static> {
+    /// Conservative liveness: every location live at every call and exit.
+    pub fn all() -> Liveness<'static> {
+        Liveness::all_with_kept(false)
+    }
+
+    /// Conservative liveness with [`CALLEE_SAVED_LOCS`] kept across plain guest calls when `callee_saved` is on.
+    pub fn all_with_kept(callee_saved: bool) -> Liveness<'static> {
+        Liveness {
+            ret_live: ALL_LOCS,
+            blr_reads: ALL_LOCS,
+            kept: if callee_saved { CALLEE_SAVED_LOCS } else { 0 },
+            callee: &AllCallees,
+        }
+    }
+}
+
+impl Liveness<'_> {
+    /// Locations that must be valid in `Ctx` before `op` when `live_after` are live immediately after `op`.
+    /// Meaningful only when `op.exposes_state()` is true.
+    pub fn call_spill_mask(&self, op: &Op, live_after: u128) -> u128 {
+        match *op {
+            Op::Call { target } => {
+                let s = self.callee.callee(target);
+                s.reads | ((live_after & !self.kept) & s.may_preserve)
+            }
+            Op::CallIndirect { usual, .. } => {
+                let extra = usual.map_or(0, |u| self.callee.callee(u.callee).reads);
+                self.blr_reads | extra | (live_after & !self.kept)
+            }
+            Op::SetjmpCall { .. } | Op::Svc { .. } | Op::HostCall { .. } => ALL_LOCS,
+            _ => 0,
+        }
+    }
+
+    /// Locations live immediately before `op` when `live_after` are live immediately after `op`.
+    pub fn live_before_op(&self, op: &Op, live_after: u128) -> u128 {
+        match *op {
+            Op::Set(loc, _) => live_after & !loc.bit(),
+            Op::Get(loc) => live_after | loc.bit(),
+            ref op if op.exposes_state() => {
+                let keeps = if op.keeps_callee_saved() { self.kept } else { 0 };
+                (live_after & keeps) | self.call_spill_mask(op, live_after)
+            }
+            _ => live_after,
+        }
+    }
+
+    /// Locations that must be spilled to `Ctx` when leaving via `term` (0 if every edge stays inside the function).
+    pub fn term_exit_mask(&self, term: &Term) -> u128 {
+        match term {
+            Term::Return => self.ret_live,
+            Term::IndirectJump(_) | Term::Trap { .. } | Term::Switch { .. } => ALL_LOCS,
+            Term::Jump(e) => self.dest_exit_mask(e.to),
+            Term::Branch { then, otherwise, .. } => self.dest_exit_mask(then.to) | self.dest_exit_mask(otherwise.to),
+        }
+    }
+
+    /// Locations that must be spilled to `Ctx` on an edge to `dest` (0 for an internal block).
+    pub fn dest_exit_mask(&self, dest: Dest) -> u128 {
+        match dest {
+            Dest::Block(_) => 0,
+            Dest::Tail(target) => {
+                let s = self.callee.callee(target);
+                s.reads | ((self.ret_live & !self.kept) & s.may_preserve) | self.kept
+            }
+            Dest::BadTarget(_) | Dest::Version { .. } | Dest::Piece { .. } => ALL_LOCS,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

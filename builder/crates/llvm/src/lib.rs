@@ -16,8 +16,8 @@
 //! where it is true; the middle path's two are `alwaysinline`, so they are code of the slow path itself.
 
 use mir::{
-    BinOp, BlockId, Callee, Dest, Edge, FBinOp, FCast, FClass, FPred, FUnOp, Flag, Function, Global, HostArg, Loc, Op,
-    Order, Pred, Reduce, Rmw, Space, Table, Term, Type, UnOp, Value,
+    BinOp, BlockId, Callee, Dest, Edge, FBinOp, FCast, FClass, FPred, FUnOp, Flag, Function, Global, HostArg, Liveness,
+    Loc, Op, Order, Pred, Reduce, Rmw, Space, Table, Term, Type, UnOp, Value,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -260,10 +260,17 @@ impl Module {
 
     /// `f` added, with what a profile says of its runs. `f` must verify (Function::verify).
     pub fn add(&mut self, f: &Function, runs: Runs<'_>) {
+        let liveness = Liveness::all_with_kept(self.opts.callee_saved);
+        self.add_with_liveness(f, runs, &liveness);
+    }
+
+    /// [`Module::add`] using whole-program [`Liveness`] to omit dead context spills and reloads.
+    pub fn add_with_liveness(&mut self, f: &Function, runs: Runs<'_>, liveness: &Liveness<'_>) {
         if f.symbol().is_none() {
             self.defined.insert(f.entry);
         }
         self.symbols.insert(f.name());
+        let helper_live = Liveness::all_with_kept(self.opts.callee_saved);
         for (_, h) in f.helpers() {
             // (a middle path's helpers are inline; the helper itself is the same text with one or without: a function
             // left without it, in the same module, calls the helper alone)
@@ -279,13 +286,13 @@ impl Module {
                         let kept = cfg!(debug_assertions).then(|| Box::new(mir::Helper { mid: None, ..m.clone() }));
                         self.helpers.insert(m.name.clone(), kept);
                         self.mid |= inline;
-                        let text = FnWriter::new(self, &m.body, Runs::default()).write_helper(m, inline);
+                        let text = FnWriter::new(self, &m.body, Runs::default(), &helper_live).write_helper(m, inline);
                         self.body.push_str(&text);
                     }
                 }
             }
         }
-        let text = FnWriter::new(self, f, runs).write();
+        let text = FnWriter::new(self, f, runs, liveness).write();
         self.body.push_str(&text);
     }
 
@@ -592,7 +599,7 @@ struct FnWriter<'m, 'f> {
 }
 
 impl<'m, 'f> FnWriter<'m, 'f> {
-    fn new(m: &'m mut Module, f: &'f Function, runs: Runs<'f>) -> FnWriter<'m, 'f> {
+    fn new(m: &'m mut Module, f: &'f Function, runs: Runs<'f>, liveness: &Liveness<'_>) -> FnWriter<'m, 'f> {
         let mut used = BTreeSet::new();
         for (_, b) in f.blocks() {
             for &v in &b.insts {
@@ -604,7 +611,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 }
             }
         }
-        let sync = sync::sync(f, m.opts.callee_saved);
+        let sync = sync::sync_with(f, liveness);
         FnWriter {
             m,
             f,

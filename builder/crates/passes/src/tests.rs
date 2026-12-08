@@ -696,3 +696,63 @@ fn the_passes_keep_every_ordered_access_and_barrier_in_order() {
     simplify(&mut f);
     assert!(!plain(&f), "the passes drop a dead plain load\n{f}");
 }
+
+#[test]
+fn dead_writes_with_liveness_drops_dead_call_and_return_writes_and_keeps_passthrough() {
+    use mir::{CALLEE_SAVED_LOCS, CalleeSummary, Flag, Liveness};
+
+    // Leaf callee 0x2000 reads only X0 and overwrites X0 (may_preserve = !X0).
+    // Outlined helper 0x3000 reads nothing and preserves X9 (may_preserve = ALL).
+    let callee_fn = |t: u64| match t {
+        0x2000 => CalleeSummary { reads: Loc::X(0).bit(), may_preserve: !Loc::X(0).bit() },
+        0x3000 => CalleeSummary { reads: 0, may_preserve: u128::MAX },
+        _ => CalleeSummary::ALL,
+    };
+    let live = Liveness {
+        ret_live: Loc::X(0).bit() | CALLEE_SAVED_LOCS,
+        blr_reads: u128::MAX,
+        kept: CALLEE_SAVED_LOCS,
+        callee: &callee_fn,
+    };
+
+    let mut f = Function::new(PC);
+    let b = f.start;
+    let k1 = f.push(b, Op::Const { ty: Type::I64, value: 1 });
+    let k2 = f.push(b, Op::Const { ty: Type::I64, value: 2 });
+    let k3 = f.push(b, Op::Const { ty: Type::I64, value: 3 });
+    let t = f.push(b, Op::Const { ty: Type::I1, value: 1 });
+    // Dead before leaf 0x2000: X9, X30, Flag::Z; Live: X0 (read by 0x2000), X19 (kept & returned)
+    f.push(b, Op::Set(Loc::X(9), k1));
+    f.push(b, Op::Set(Loc::X(30), k2));
+    f.push(b, Op::Set(Loc::Flag(Flag::Z), t));
+    f.push(b, Op::Set(Loc::X(0), k1));
+    f.push(b, Op::Set(Loc::X(19), k3));
+    f.push(b, Op::Call { target: 0x2000 });
+    // Live across outlined helper 0x3000 via pass-through: X10 is set before 0x3000 and read after it.
+    f.push(b, Op::Set(Loc::X(10), k2));
+    f.push(b, Op::Call { target: 0x3000 });
+    let x10 = f.push(b, Op::Get(Loc::X(10)));
+    f.push(b, Op::Set(Loc::X(0), x10));
+    // Dead at return: X11, Flag::N
+    f.push(b, Op::Set(Loc::X(11), k1));
+    f.push(b, Op::Set(Loc::Flag(Flag::N), t));
+    f.terminate(b, Term::Return);
+    f.verify().unwrap();
+
+    simplify_with(&mut f, &live);
+    f.verify().unwrap();
+    let written: std::collections::BTreeSet<Loc> = f
+        .blocks()
+        .flat_map(|(_, b)| {
+            b.insts.iter().filter_map(|&v| if let Op::Set(loc, _) = f.inst(v).op { Some(loc) } else { None })
+        })
+        .collect();
+    assert!(written.contains(&Loc::X(0)), "live arg + return X0 kept:\n{f}");
+    assert!(written.contains(&Loc::X(19)), "callee-saved X19 kept:\n{f}");
+    assert!(written.contains(&Loc::X(10)), "pass-through X10 across outlined helper kept:\n{f}");
+    assert!(!written.contains(&Loc::X(9)), "dead X9 before leaf call dropped:\n{f}");
+    assert!(!written.contains(&Loc::X(30)), "dead X30 before leaf call dropped:\n{f}");
+    assert!(!written.contains(&Loc::X(11)), "dead X11 at return dropped:\n{f}");
+    assert!(!written.contains(&Loc::Flag(Flag::Z)), "dead Z flag before leaf call dropped:\n{f}");
+    assert!(!written.contains(&Loc::Flag(Flag::N)), "dead N flag at return dropped:\n{f}");
+}

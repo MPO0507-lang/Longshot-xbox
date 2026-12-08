@@ -10,7 +10,7 @@
 //!    function or goes to the host: a call, an SVC, a return, a tail call, a trap, an indirect jump.
 //! 4. [`dead_values`]: an instruction that only makes a value nobody reads goes.
 
-use mir::{BlockId, Function, Loc, Op, Value};
+use mir::{ALL_LOCS, BlockId, Function, Liveness, Loc, Op, Value};
 use std::collections::HashMap;
 
 /// What [`simplify`] removed.
@@ -37,9 +37,14 @@ impl std::ops::AddAssign for SimplifyStats {
 
 /// `f` simplified ([`forward`], [`share_pure`], [`dead_writes`], [`dead_values`]); what went.
 pub fn simplify(f: &mut Function) -> SimplifyStats {
+    simplify_with(f, &Liveness::all())
+}
+
+/// [`simplify`] using whole-program [`Liveness`] at calls and exits.
+pub fn simplify_with(f: &mut Function, liveness: &Liveness<'_>) -> SimplifyStats {
     let forwarded = forward(f);
     let shared = share_pure(f);
-    SimplifyStats { forwarded, shared, dead_writes: dead_writes(f), dead_values: dead_values(f) }
+    SimplifyStats { forwarded, shared, dead_writes: dead_writes_with(f, liveness), dead_values: dead_values(f) }
 }
 
 /// Each block's pure ops that an earlier pure op of the block computes already (the same op, of the same operands
@@ -126,25 +131,22 @@ pub fn forward(f: &mut Function) -> usize {
     n
 }
 
-const ALL: u128 = u128::MAX;
-
 /// The writes of a location that nothing reads before it is written again, removed. How many.
 pub fn dead_writes(f: &mut Function) -> usize {
+    dead_writes_with(f, &Liveness::all())
+}
+
+/// [`dead_writes`] using whole-program [`Liveness`] at calls and exits.
+pub fn dead_writes_with(f: &mut Function, liveness: &Liveness<'_>) -> usize {
     let nb = f.block_count();
     let succs = f.succs();
-    let exits: Vec<bool> =
-        (0..nb).map(|b| f.block(BlockId(b as u32)).term.as_ref().is_some_and(|t| t.exposes_state())).collect();
+    let exit_mask: Vec<u128> = (0..nb)
+        .map(|b| f.block(BlockId(b as u32)).term.as_ref().map_or(ALL_LOCS, |t| liveness.term_exit_mask(t)))
+        .collect();
 
-    // a block's effect, backwards: what it reads before writing (gen) and what it writes first (kill), up to its first
-    // call or SVC from the end, before which everything is read
     let live_before = |f: &Function, b: usize, mut live: u128| -> u128 {
         for &v in f.block(BlockId(b as u32)).insts.iter().rev() {
-            match f.inst(v).op {
-                Op::Set(loc, _) => live &= !loc.bit(),
-                Op::Get(loc) => live |= loc.bit(),
-                ref op if op.exposes_state() => live = ALL,
-                _ => {}
-            }
+            live = liveness.live_before_op(&f.inst(v).op, live);
         }
         live
     };
@@ -153,7 +155,7 @@ pub fn dead_writes(f: &mut Function) -> usize {
     while changed {
         changed = false;
         for b in (0..nb).rev() {
-            let out = if exits[b] { ALL } else { succs[b].iter().fold(0, |acc, &s| acc | live_in[s]) };
+            let out = exit_mask[b] | succs[b].iter().fold(0, |acc, &s| acc | live_in[s]);
             let new = live_before(f, b, out);
             if new != live_in[b] {
                 live_in[b] = new;
@@ -164,22 +166,18 @@ pub fn dead_writes(f: &mut Function) -> usize {
 
     let mut removed = 0;
     for b in 0..nb {
-        let mut live = if exits[b] { ALL } else { succs[b].iter().fold(0, |acc, &s| acc | live_in[s]) };
+        let mut live = exit_mask[b] | succs[b].iter().fold(0, |acc, &s| acc | live_in[s]);
         let insts = f.block(BlockId(b as u32)).insts.clone();
         let mut kept = Vec::with_capacity(insts.len());
         for &v in insts.iter().rev() {
-            match f.inst(v).op {
-                Op::Set(loc, _) => {
-                    if live & loc.bit() == 0 {
-                        removed += 1;
-                        continue;
-                    }
-                    live &= !loc.bit();
-                }
-                Op::Get(loc) => live |= loc.bit(),
-                ref op if op.exposes_state() => live = ALL,
-                _ => {}
+            let op = &f.inst(v).op;
+            if let Op::Set(loc, _) = *op
+                && live & loc.bit() == 0
+            {
+                removed += 1;
+                continue;
             }
+            live = liveness.live_before_op(op, live);
             kept.push(v);
         }
         kept.reverse();

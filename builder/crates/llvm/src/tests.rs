@@ -1267,3 +1267,82 @@ fn each_ordered_op_is_written_with_its_ordering() {
         compiles(&text);
     }
 }
+
+#[test]
+fn sync_with_liveness_omits_phantom_reloads_and_preserves_dirty_kept_and_passthrough() {
+    use mir::{CALLEE_SAVED_LOCS, CalleeSummary, Liveness};
+
+    // 1. Diamond branch where only one arm uses scratch X9 (dead at RET): neither spilled at RET nor reloaded at entry!
+    let mut f = Function::new(0x8000_9000);
+    let b0 = f.start;
+    let b1 = f.add_block(0x8000_9004);
+    let b2 = f.add_block(0x8000_9008);
+    let x0 = f.push(b0, Op::Get(Loc::X(0)));
+    let z = f.push(b0, Op::Const { ty: Type::I64, value: 0 });
+    let cond = f.push(b0, Op::Cmp(Pred::Ne, x0, z));
+    f.terminate(
+        b0,
+        Term::Branch { cond, then: Edge::new(Dest::Block(b1), false), otherwise: Edge::new(Dest::Block(b2), false) },
+    );
+    let one = f.push(b1, Op::Const { ty: Type::I64, value: 1 });
+    f.push(b1, Op::Set(Loc::X(9), one));
+    let x9 = f.push(b1, Op::Get(Loc::X(9)));
+    f.push(b1, Op::Set(Loc::X(0), x9));
+    f.terminate(b1, Term::Jump(Edge::new(Dest::Block(b2), false)));
+    f.terminate(b2, Term::Return);
+    f.verify().unwrap();
+
+    let no_callees = |_: u64| CalleeSummary::ALL;
+    let liveness = Liveness {
+        ret_live: Loc::X(0).bit() | CALLEE_SAVED_LOCS,
+        blr_reads: u128::MAX,
+        kept: CALLEE_SAVED_LOCS,
+        callee: &no_callees,
+    };
+    let s = sync::sync_with(&f, &liveness);
+    assert!(!s.entry.contains(&Loc::X(9)), "diamond scratch X9 must not cause phantom entry reload: {:?}", s.entry);
+    assert!(!s.exit[b2.0 as usize].contains(&Loc::X(9)), "dead X9 must not spill at RET: {:?}", s.exit[b2.0 as usize]);
+    assert!(s.exit[b2.0 as usize].contains(&Loc::X(0)), "live X0 must spill at RET: {:?}", s.exit[b2.0 as usize]);
+
+    // 2. Dirty X19 skipped before leaf call (0x1000) that does not read X19, then STILL spilled before call (0x2000)
+    //    that DOES read X19; AND X0 set before leaf call (0x1000, preserves X0) and returned at RET is spilled before
+    //    0x1000, not reloaded after 0x1000, and not spilled again at RET.
+    let mut g = Function::new(0x8000_9100);
+    let gb = g.start;
+    let k1 = g.push(gb, Op::Const { ty: Type::I64, value: 42 });
+    let k2 = g.push(gb, Op::Const { ty: Type::I64, value: 123 });
+    g.push(gb, Op::Set(Loc::X(19), k1));
+    g.push(gb, Op::Set(Loc::X(0), k2));
+    let c1 = g.push(gb, Op::Call { target: 0x1000 });
+    let c2 = g.push(gb, Op::Call { target: 0x2000 });
+    g.terminate(gb, Term::Return);
+    g.verify().unwrap();
+
+    let callees = |t: u64| match t {
+        // 0x1000: touches neither X19 nor X0 (may preserve both)
+        0x1000 => CalleeSummary { reads: 0, may_preserve: Loc::X(0).bit() | Loc::X(19).bit() },
+        // 0x2000: reads X19, preserves X0
+        0x2000 => CalleeSummary { reads: Loc::X(19).bit(), may_preserve: Loc::X(0).bit() | Loc::X(19).bit() },
+        _ => CalleeSummary::ALL,
+    };
+    let glive = Liveness {
+        ret_live: Loc::X(0).bit() | CALLEE_SAVED_LOCS,
+        blr_reads: u128::MAX,
+        kept: CALLEE_SAVED_LOCS,
+        callee: &callees,
+    };
+    let gs = sync::sync_with(&g, &glive);
+    let (sp1, rl1) = &gs.around[&c1];
+    let (sp2, rl2) = &gs.around[&c2];
+    assert!(!sp1.contains(&Loc::X(19)), "X19 not read by 0x1000 should not spill before c1: {sp1:?}");
+    assert!(sp1.contains(&Loc::X(0)), "pass-through return X0 must spill before c1: {sp1:?}");
+    assert!(rl1.is_empty(), "nothing read locally after c1, so no reload: {rl1:?}");
+    assert!(sp2.contains(&Loc::X(19)), "dirty X19 kept across c1 must spill before c2: {sp2:?}");
+    assert!(rl2.is_empty(), "nothing read locally after c2: {rl2:?}");
+    assert!(gs.exit[gb.0 as usize].is_empty(), "both X0 and X19 are clean in Ctx by RET: {:?}", gs.exit[gb.0 as usize]);
+
+    let mut m = Module::new(Options::default());
+    m.add_with_liveness(&f, Runs::default(), &liveness);
+    m.add_with_liveness(&g, Runs::default(), &glive);
+    compiles(&m.finish());
+}

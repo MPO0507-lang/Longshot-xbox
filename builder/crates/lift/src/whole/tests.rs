@@ -218,10 +218,10 @@ fn an_unchanged_lift_is_skipped_and_a_change_rewrites_its_units() {
     assert_eq!(again.how, How::Unchanged);
     assert_eq!(again.units.len(), 2);
 
-    // (a site in f1: its unit alone is lifted again, with the site's hook)
+    // (a site in f1: f1 becomes conservative, so its direct caller f0 lifts again too to keep entry-hook state live)
     o.tables = Some(site_tables(&dir, "entry"));
     let edited = run(&o, &quiet()).unwrap();
-    assert_eq!((edited.how, edited.units_lifted, edited.edited), (How::Lifted, 1, 1));
+    assert_eq!((edited.how, edited.units_lifted, edited.edited), (How::Lifted, 2, 1));
     let unit = std::fs::read_to_string(o.gen_dir.join(format!("lifted_{F1:08x}.ll"))).unwrap();
     assert!(unit.contains("@hos_site_on_t_one"), "{unit}");
     let listed = std::fs::read_to_string(o.gen_dir.join(EDITS_FILE)).unwrap();

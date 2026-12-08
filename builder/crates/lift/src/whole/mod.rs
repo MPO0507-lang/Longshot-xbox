@@ -15,6 +15,7 @@
 pub mod edits;
 pub mod files;
 pub mod host;
+pub mod liveness;
 pub mod mod_sites;
 pub mod store;
 pub mod switches;
@@ -504,6 +505,8 @@ pub struct Session {
     build: String,
     profile: Option<profile::Profile>,
     hashes: BTreeMap<u64, u64>,
+    /// Whole-program register liveness across the discovered call graph.
+    liveness: liveness::WholeLiveness,
     planned: Vec<Unit>,
     /// The whole lift's key.
     key: String,
@@ -564,6 +567,11 @@ impl Session {
             }
             _ => (None, BTreeSet::new()),
         };
+        let liveness =
+            liveness::WholeLiveness::compute(&image, &plan, &edits, &switched, o.codegen.callee_saved, o.jobs);
+        if !liveness.summary_line.is_empty() {
+            r.log(liveness.summary_line.clone());
+        }
         let mut s = Session {
             o: o.clone(),
             image,
@@ -573,6 +581,7 @@ impl Session {
             build,
             profile,
             hashes,
+            liveness,
             planned: Vec::new(),
             key,
             fp_nan_mid: Mutex::new(Default::default()),
@@ -600,6 +609,7 @@ impl Session {
             if let Some(skip) = s.o.hot_split.as_ref().filter(|_| hot.contains(&entry)) {
                 text.push_str(if skip.contains(&entry) { "\nhot_split left out" } else { "\nhot_split" });
             }
+            s.liveness.key_text(entry, &mut text);
             build_core::key::sha1_hex(text.as_bytes())
         };
         let list: Vec<(u64, u64)> = s.plan.functions.iter().map(|(&e, f)| (e, f.len() as u64)).collect();
@@ -734,6 +744,7 @@ impl Session {
             for &form in &lifted.unsupported {
                 *unsupported.entry(form).or_default() += 1;
             }
+            let liveness = self.liveness.for_function(entry);
             for f in lifted.functions_mut().chain(&mut versions) {
                 if self.o.fp_native {
                     native += sem::native(f);
@@ -742,7 +753,7 @@ impl Session {
                     marks += passes::share_marks(f);
                 }
                 if !self.o.no_simplify {
-                    simplified += passes::simplify(f);
+                    simplified += passes::simplify_with(f, &liveness);
                 }
                 if mid {
                     nan_mid += sem::nan_mid(f);
@@ -768,7 +779,7 @@ impl Session {
                 // same code but for the words its switches write. With the switches off by default, a version is what
                 // runs: without the counts it lost its branch weights, its entry count and its hot or cold placement)
                 for f in &body {
-                    m.add(f, runs);
+                    m.add_with_liveness(f, runs, &liveness);
                 }
             }
             if let Some(w) = &lifted.wrapper {
