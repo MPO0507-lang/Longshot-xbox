@@ -409,9 +409,12 @@ pub fn keyboard_counts(vk: i32) -> bool {
     }
 }
 
-/// (the stand-in host) The system keyboard's layout [`keyboard_layout`] gives (-1: none yet).
 #[cfg(feature = "fake")]
-pub static FAKE_KEYBOARD_LAYOUT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+thread_local! {
+    /// (the stand-in host) The system keyboard's layout [`keyboard_layout`] gives (-1: none yet), per thread: the
+    /// tests run side by side.
+    pub static FAKE_KEYBOARD_LAYOUT: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+}
 
 /// The system keyboard's layout (`binds::KEYBOARDS`: 0 QWERTY, also where the keys are read by their place, as on
 /// Linux): the Keyboard layout setting's Auto. `None` on Windows until a window of the game's is in front: the layout
@@ -425,13 +428,15 @@ pub fn keyboard_layout() -> Option<i64> {
         unsafe { crate::ffi::hos_keyboard_layout() }
     };
     #[cfg(feature = "fake")]
-    let layout = FAKE_KEYBOARD_LAYOUT.load(std::sync::atomic::Ordering::Relaxed);
+    let layout = FAKE_KEYBOARD_LAYOUT.get();
     (layout >= 0).then(|| i64::from(layout))
 }
 
-/// (the stand-in host) Whether [`keys_by_place`] says the keys are read by their place.
 #[cfg(feature = "fake")]
-pub static FAKE_KEYS_BY_PLACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    /// (the stand-in host) Whether [`keys_by_place`] says the keys are read by their place, per thread.
+    pub static FAKE_KEYS_BY_PLACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// Whether the keys are read by their place on the keyboard, whatever its layout (Linux, the Steam Deck): there the
 /// default keys stay at QWERTY's places, whichever keyboard the Keyboard layout setting names.
@@ -443,7 +448,7 @@ pub fn keys_by_place() -> bool {
     }
     #[cfg(feature = "fake")]
     {
-        FAKE_KEYS_BY_PLACE.load(std::sync::atomic::Ordering::Relaxed)
+        FAKE_KEYS_BY_PLACE.get()
     }
 }
 

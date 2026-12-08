@@ -713,17 +713,19 @@ impl DocOptions {
     /// Windows' Auto before a window of the game's is in front is owed instead, the keys left as the file has them, and
     /// laid out at the game's frame once one is ([`Self::keyboard_when_owed`]). True when the keys were laid out.
     fn keyboard_layout(&self) -> bool {
+        // (the bindings held from the row's value read to the keys laid out: a choice the menu makes meanwhile, on its
+        // thread, lays its keyboard out after this, not before)
+        let mut held = lock(&self.binds);
         let Some(keyboard) = self.keyboard() else {
             self.keyboard_owed.store(true, Ordering::Release);
-            crate::binds::set_keyboard(self.with_binds(binds::Table::keyboard));
+            crate::binds::set_keyboard(held.keyboard());
             return false;
         };
         self.keyboard_owed.store(false, Ordering::Release);
-        let laid_out = self.with_binds(binds::Table::keyboard) != usize::try_from(keyboard).unwrap_or(0);
+        let laid_out = held.keyboard() != usize::try_from(keyboard).unwrap_or(0);
         if laid_out {
             host_sys::log::info(&format!("game: the default keys laid out for keyboard {keyboard} (Keyboard layout)"));
             let sprint = self.sprint_on();
-            let mut held = lock(&self.binds);
             held.set_keyboard(keyboard, sprint);
             // (what the next start reads from the file with this key_layout and no line more, as load_binds reads it)
             let layout = held.keyboard().to_string();
@@ -742,7 +744,7 @@ impl DocOptions {
                 self.dirty.store(true, Ordering::Release);
             }
         }
-        crate::binds::set_keyboard(self.with_binds(binds::Table::keyboard));
+        crate::binds::set_keyboard(held.keyboard());
         laid_out
     }
 
@@ -1664,10 +1666,9 @@ mod tests {
     #[test]
     fn the_first_start_takes_the_system_keyboard_and_a_choice_made_since_stays() {
         use binds::{Set, control};
-        use std::sync::atomic::Ordering::Relaxed;
         let _one = lock(&FAKE_LINK);
         let move_up = |d: &DocOptions| d.with_binds(|t| t.binding(Set::Key, 16, 0));
-        host_sys::devices::FAKE_KEYBOARD_LAYOUT.store(1, Relaxed);
+        host_sys::devices::FAKE_KEYBOARD_LAYOUT.set(1);
         let d = doc("sprint=1\nkey_x=71,0\n", &[]);
         assert_eq!(move_up(&d), i32::from(b'Z'), "Auto: the system's AZERTY, Z Q S D");
         assert_eq!(d.with_binds(|t| t.binding(Set::Key, control::X, 0)), 71, "the player's G stays");
@@ -1683,7 +1684,7 @@ mod tests {
         let launcher = doc(&d.text().replace("keyboard_layout=1", "keyboard_layout=3"), &[]);
         assert_eq!(launcher.with_binds(|t| t.binding(Set::Key, control::ZL, 0)), i32::from(b'Y'), "QWERTZ's Y");
         // (Auto again, the system's keyboard now QWERTY: W A S D again)
-        host_sys::devices::FAKE_KEYBOARD_LAYOUT.store(0, Relaxed);
+        host_sys::devices::FAKE_KEYBOARD_LAYOUT.set(0);
         launcher.set_line("keyboard_layout", "0");
         assert_eq!(move_up(&next_start(&launcher)), i32::from(b'W'));
     }
@@ -1691,14 +1692,13 @@ mod tests {
     #[test]
     fn the_first_start_with_an_xbox_pad_writes_no_pad_line() {
         use host_sys::fake::set_pad_device;
-        use std::sync::atomic::Ordering::Relaxed;
         let _one = lock(&FAKE_LINK);
         // (Auto layout preset reads the PC layout from the pad; the next start reads the same, so no pad_ line differs)
         set_pad_device(1);
-        host_sys::devices::FAKE_KEYBOARD_LAYOUT.store(1, Relaxed);
+        host_sys::devices::FAKE_KEYBOARD_LAYOUT.set(1);
         let d = doc("", &[]);
         let text = d.text();
-        host_sys::devices::FAKE_KEYBOARD_LAYOUT.store(0, Relaxed);
+        host_sys::devices::FAKE_KEYBOARD_LAYOUT.set(0);
         set_pad_device(0);
         assert!(text.contains("key_layout=1") && !text.contains("pad_"), "{text}");
     }
@@ -1706,18 +1706,17 @@ mod tests {
     #[test]
     fn the_first_start_writes_a_default_key_the_file_holds_and_one_left_empty() {
         use binds::Set;
-        use std::sync::atomic::Ordering::Relaxed;
         let _one = lock(&FAKE_LINK);
         let key = |d: &DocOptions, control| d.with_binds(|t| t.binding(Set::Key, control, 0));
         let (move_up, move_left) = (16, 18);
-        host_sys::devices::FAKE_KEYBOARD_LAYOUT.store(1, Relaxed);
+        host_sys::devices::FAKE_KEYBOARD_LAYOUT.set(1);
         // (Move left's US A in the file, as a rebind on an older build wrote every key; the player's Z on X)
         let d = doc("key_move_left=65,0\nkey_x=90,0\n", &[]);
         assert_eq!(key(&d, move_left), i32::from(b'Q'), "AZERTY's Q");
         assert_eq!(key(&d, move_up), 0, "Z is the player's: Move up left empty");
         assert!(!d.text().contains("key_move_down"), "{}", d.text());
         let next = next_start(&d);
-        host_sys::devices::FAKE_KEYBOARD_LAYOUT.store(0, Relaxed);
+        host_sys::devices::FAKE_KEYBOARD_LAYOUT.set(0);
         assert_eq!(key(&next, move_left), i32::from(b'Q'), "the file's A not read back as the player's");
         assert_eq!(key(&next, move_up), 0, "Move up still empty, not back on Z");
     }
@@ -1725,15 +1724,14 @@ mod tests {
     #[test]
     fn a_layout_chosen_on_windows_lays_nothing_out_where_keys_are_read_by_place() {
         use binds::Set;
-        use std::sync::atomic::Ordering::Relaxed;
         let _one = lock(&FAKE_LINK);
         let move_up = |d: &DocOptions| d.with_binds(|t| t.binding(Set::Key, 16, 0));
-        host_sys::devices::FAKE_KEYBOARD_LAYOUT.store(0, Relaxed);
+        host_sys::devices::FAKE_KEYBOARD_LAYOUT.set(0);
         let windows = doc("keyboard_layout=2\n", &[]);
         assert_eq!(move_up(&windows), i32::from(b'Z'), "AZERTY chosen on Windows");
-        host_sys::devices::FAKE_KEYS_BY_PLACE.store(true, Relaxed);
+        host_sys::devices::FAKE_KEYS_BY_PLACE.set(true);
         let linux = next_start(&windows);
-        host_sys::devices::FAKE_KEYS_BY_PLACE.store(false, Relaxed);
+        host_sys::devices::FAKE_KEYS_BY_PLACE.set(false);
         assert_eq!(move_up(&linux), i32::from(b'W'), "the same profile on Linux: QWERTY's places");
         assert_eq!(linux.line("keyboard_layout").as_deref(), Some("2"), "the choice kept");
         assert_eq!(move_up(&next_start(&linux)), i32::from(b'Z'), "and laid out again back on Windows");
@@ -1749,32 +1747,39 @@ mod tests {
         let _one = lock(&FAKE_LINK);
         let move_up = |d: &DocOptions| d.with_binds(|t| t.binding(Set::Key, 16, 0));
         // (the launching app types AZERTY; the game's window, not in front yet, says nothing)
-        host_sys::devices::FAKE_KEYBOARD_LAYOUT.store(-1, Relaxed);
+        host_sys::devices::FAKE_KEYBOARD_LAYOUT.set(-1);
         let us = doc("sprint=1\n", &[]);
         assert_eq!(move_up(&us), i32::from(b'W'), "nothing laid out before the game's window");
         us.keyboard_when_owed();
         assert_eq!(move_up(&us), i32::from(b'W'), "still owed");
         // (the game's window in front, on US QWERTY: W A S D, nothing written)
-        host_sys::devices::FAKE_KEYBOARD_LAYOUT.store(0, Relaxed);
+        host_sys::devices::FAKE_KEYBOARD_LAYOUT.set(0);
         us.keyboard_when_owed();
         assert_eq!(move_up(&us), i32::from(b'W'));
         assert!(!us.text().contains("key_layout") && !us.keyboard_owed.load(Relaxed), "{}", us.text());
         // (the other way round: the game's window types AZERTY: laid out then, and written for the next start)
-        host_sys::devices::FAKE_KEYBOARD_LAYOUT.store(-1, Relaxed);
+        host_sys::devices::FAKE_KEYBOARD_LAYOUT.set(-1);
         let fr = doc("sprint=1\n", &[]);
-        host_sys::devices::FAKE_KEYBOARD_LAYOUT.store(1, Relaxed);
+        host_sys::devices::FAKE_KEYBOARD_LAYOUT.set(1);
         fr.keyboard_when_owed();
-        host_sys::devices::FAKE_KEYBOARD_LAYOUT.store(0, Relaxed);
+        host_sys::devices::FAKE_KEYBOARD_LAYOUT.set(0);
         assert_eq!(move_up(&fr), i32::from(b'Z'), "AZERTY's Z, once the game's window says it");
         assert!(fr.text().contains("key_layout=1"), "{}", fr.text());
         // (Auto chosen through the control bridge with no window of the game's in front: owed, not the other app's)
-        host_sys::devices::FAKE_KEYBOARD_LAYOUT.store(-1, Relaxed);
+        host_sys::devices::FAKE_KEYBOARD_LAYOUT.set(-1);
         let bridge = doc("keyboard_layout=2\n", &[]);
         bridge.set_line("keyboard_layout", "0");
         assert_eq!(move_up(&bridge), i32::from(b'Z'), "AZERTY's keys kept while Auto is owed");
-        host_sys::devices::FAKE_KEYBOARD_LAYOUT.store(0, Relaxed);
+        host_sys::devices::FAKE_KEYBOARD_LAYOUT.set(0);
         bridge.keyboard_when_owed();
         assert_eq!(move_up(&bridge), i32::from(b'W'), "the game's window's US keyboard");
+        // (the game's frame is what calls it: the game's own document is no test's, so read from its source)
+        let src = include_str!("settings_now.rs");
+        let frame = &src[src.find("pub fn frame() -> bool {").expect("frame")..];
+        assert!(
+            frame[..frame.find("\n}\n").expect("its end")].contains("doc.keyboard_when_owed();"),
+            "frame lays it out"
+        );
     }
 
     /// A Keyboard layout the launcher replaces while the game was closed: the default keys laid out once, for the
@@ -1783,13 +1788,12 @@ mod tests {
     #[test]
     fn a_layout_the_launcher_replaces_never_empties_a_default_on_the_way() {
         use binds::{Set, control};
-        use std::sync::atomic::Ordering::Relaxed;
         let _one = lock(&FAKE_LINK);
         let move_up = |d: &DocOptions| d.with_binds(|t| t.binding(Set::Key, 16, 0));
         // (AZERTY chosen, nothing laid out yet (the file comes from Linux); Move up's W written, the player's Z on X)
-        host_sys::devices::FAKE_KEYS_BY_PLACE.store(true, Relaxed);
+        host_sys::devices::FAKE_KEYS_BY_PLACE.set(true);
         let linux = doc("keyboard_layout=2\nkey_move_up=87,0\nkey_x=90,0\n", &[]);
-        host_sys::devices::FAKE_KEYS_BY_PLACE.store(false, Relaxed);
+        host_sys::devices::FAKE_KEYS_BY_PLACE.set(false);
         let dir = scratch("launcher-layout");
         let file = dir.join("settings.toml");
         std::fs::write(&file, linux.file_text()).expect("written");

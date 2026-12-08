@@ -107,6 +107,8 @@ pub struct LayoutCx<'a> {
     pub sizing: &'a dyn Fn(u32) -> Option<[Option<f32>; 2]>,
     /// The controller's glyphs the ButtonPrompts show (`paint::prompt_text`).
     pub glyphs: u32,
+    /// The tab keys' names the keys' prompts show ("Q E" on a US keyboard).
+    pub tab_keys: &'a str,
     /// A Slider's value while it is dragged and not yet the mod's (`commitOnRelease`, or a frame ahead of the mod).
     pub pending: &'a dyn Fn(u32) -> Option<f64>,
 }
@@ -352,7 +354,7 @@ impl Build<'_, '_, '_, '_> {
                 // (as wide as the cap's text it shows now (the keys' or the pad's glyphs, a key's name), bold at its size
                 //  as a filled cap draws it, and half an em of room; a glyph's cap at least an em, square with the
                 //  style's padding and min size. 1.5 em high)
-                let t = crate::paint::prompt_text(p.action, p.key_name.as_deref(), self.cx.glyphs);
+                let t = crate::paint::prompt_text(p.action, p.key_name.as_deref(), self.cx.tab_keys, self.cx.glyphs);
                 let ts = TextStyle { size: mine.font_size, weight: 700.0, wrap: false, ..TextStyle::default() };
                 let tw = text::layout(self.cx.fonts, t, &ts, 1.0).size().0;
                 let w = (tw + 0.5 * mine.font_size).max(mine.font_size);

@@ -120,6 +120,8 @@ pub struct PaintCx<'a> {
     pub caret_on: bool,
     /// The controller's glyphs (`MkwUiInput.glyphs`).
     pub glyphs: u32,
+    /// The tab keys' names the keys' prompts and a hosted page's banner show ("Q E" on a US keyboard).
+    pub tab_keys: &'a str,
     /// The window's title (its mod's name with the window's), when the root is a window.
     pub title: Option<String>,
     /// The window's box left of its close box, while its host can pop windows out ([`crate::input::flag::POPOUTS`]):
@@ -711,7 +713,7 @@ impl P<'_, '_> {
                 }
             }
             Kind::ButtonPrompt => {
-                let t = prompt_text(props.action, props.key_name.as_deref(), self.cx.glyphs);
+                let t = prompt_text(props.action, props.key_name.as_deref(), self.cx.tab_keys, self.cx.glyphs);
                 // (its style's cap when it gives a fill (drawn above with its box), its text in its ink at its size; else a
                 //  light cap of its own: a sunken fill and a fine edge)
                 if fill[3] > 0.0 {
@@ -786,7 +788,8 @@ impl P<'_, '_> {
                 if let Some(b) = bar {
                     std::mem::swap(&mut self.out.list, &mut self.out.bar);
                     // (the tab keys' caps either side, as the menu's own banner shows them)
-                    let caps = if self.cx.glyphs == 0 { ["Q", "E"] } else { ["LB", "RB"] };
+                    let keys = self.cx.tab_keys.split_once(' ').map_or(["Q", "E"], |(p, n)| [p, n]);
+                    let caps = if self.cx.glyphs == 0 { keys } else { ["LB", "RB"] };
                     // (a one-letter cap square, a longer one wider)
                     let ch = 32.0 * s;
                     let (cw, room) = (if caps[0].chars().count() == 1 { ch } else { 44.0 * s }, 16.0 * s);
@@ -1013,9 +1016,10 @@ pub fn slider_text(p: &NodeProps, value: f64) -> Option<String> {
 }
 
 /// What a ButtonPrompt shows for its action and the controller's glyphs (0 keyboard, 1 Xbox, 2 PlayStation, 3
-/// Switch, 4 Steam Deck): a key cap's text until the glyph fonts are wired (game/DESIGN.md, open questions).
+/// Switch, 4 Steam Deck): a key cap's text until the glyph fonts are wired (game/DESIGN.md, open questions). `tabs`:
+/// the tab keys' names on the Keyboard layout's keyboard ("Q E" on a US one).
 #[must_use]
-pub fn prompt_text(a: Action, key: Option<&str>, glyphs: u32) -> &str {
+pub fn prompt_text<'a>(a: Action, key: Option<&'a str>, tabs: &'a str, glyphs: u32) -> &'a str {
     let pad = glyphs != 0;
     match a {
         Action::Confirm => {
@@ -1042,7 +1046,7 @@ pub fn prompt_text(a: Action, key: Option<&str>, glyphs: u32) -> &str {
             if pad {
                 "LB RB"
             } else {
-                "Q E"
+                tabs
             }
         }
         Action::Compact => {

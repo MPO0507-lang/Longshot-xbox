@@ -351,6 +351,8 @@ pub struct Core {
     hosted_now: bool,
     /// The controller's glyphs this tick's prompts show and are laid out for (`Input::glyphs`).
     glyphs: u32,
+    /// The previous and next tab keys' names the keys' prompts show ("Q E" on a US keyboard: [`tab_keys`]).
+    tab_keys: String,
     last: Input,
     caret_t: f32,
     out: Output,
@@ -489,6 +491,15 @@ pub fn picture() -> Option<[u32; 2]> {
     (w > 0 && h > 0).then_some([w, h])
 }
 
+/// The previous and next tab keys' names, as the keys' prompts and a hosted page's banner show them: the keys at a US
+/// keyboard's Q and E places on the Keyboard layout's keyboard (`places`' last two, 0: that letter), "A E" on AZERTY.
+fn tab_keys(places: [u16; 6]) -> String {
+    let name = |vk: u16, us: &str| {
+        if vk == 0 { us.to_owned() } else { crate::widgets::key_name(vk).unwrap_or_else(|| us.to_owned()) }
+    };
+    format!("{} {}", name(places[4], "Q"), name(places[5], "E"))
+}
+
 /// A focused control's name for a host's status: its `label`, else a Tabs' shown title, else its `focusKey`.
 fn focus_name(p: &crate::ops::NodeProps) -> Option<Arc<str>> {
     p.label
@@ -574,6 +585,7 @@ impl Core {
             hud_hidden: false,
             hosted_now: false,
             glyphs: 0,
+            tab_keys: tab_keys([0; 6]),
             last: Input::default(),
             caret_t: 0.0,
             out: Output::default(),
@@ -1380,9 +1392,11 @@ impl Core {
                 d.all_dirty = true;
             }
         }
-        if input.glyphs != self.glyphs {
-            // (each ButtonPrompt is as wide as its cap's text, which the glyphs choose)
+        let tabs = tab_keys(input.places);
+        if input.glyphs != self.glyphs || tabs != self.tab_keys {
+            // (each ButtonPrompt is as wide as its cap's text, which the glyphs and the tab keys' names choose)
             self.glyphs = input.glyphs;
+            self.tab_keys = tabs;
             for d in self.mods.values_mut() {
                 d.all_dirty = true;
             }
@@ -2815,6 +2829,7 @@ impl Core {
             bar_tabs,
             sizing: &sizing,
             glyphs: self.glyphs,
+            tab_keys: &self.tab_keys,
             pending: &pending,
         };
         let rt = &mut self.roots.entry(k).or_default().tree;
@@ -2964,6 +2979,7 @@ impl Core {
             editor,
             caret_on,
             glyphs: self.glyphs,
+            tab_keys: &self.tab_keys,
             title,
             popout,
             bar,

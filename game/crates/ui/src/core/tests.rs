@@ -1048,6 +1048,20 @@ fn a_hosted_pages_keys_are_at_the_keyboard_layouts_places() {
     assert_eq!(u.core.menu_key_nav(0x57, hosted, [0; 6]), navb::UP, "a held W repeats up with none given");
 }
 
+/// The tab keys' caps (the keys' Tabs prompt, a hosted page's banner) name the keys that change tabs on the Keyboard
+/// layout's keyboard: AZERTY's A, not the Q that moves left there.
+#[test]
+fn the_tab_keys_caps_name_the_keyboard_layouts_keys() {
+    let mut u = Ui::new();
+    assert_eq!(u.core.tab_keys, "Q E", "none given: a US keyboard's");
+    let azerty = [0x5A, 0x51, 0x53, 0x44, 0x41, 0x45];
+    let _ = u.core.tick(&Input { places: azerty, ..Input::default() }, 1280, 720);
+    assert_eq!(u.core.tab_keys, "A E");
+    assert_eq!(crate::paint::prompt_text(crate::ops::Action::Tabs, None, &u.core.tab_keys, 0), "A E");
+    assert_eq!(crate::paint::prompt_text(crate::ops::Action::Tabs, None, &u.core.tab_keys, 1), "LB RB", "a pad's");
+    assert_eq!(tab_keys([0xBC, 0x41, 0x4F, 0x45, 0xDE, 0xBE]), "' .", "Dvorak");
+}
+
 /// One highlight, by the input's mode: with the keys and the pad the focus lights its whole row (a focusRow Box);
 /// with the pointer only the control under it shows, never the row.
 #[test]
