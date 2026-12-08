@@ -144,7 +144,8 @@ The barrier bookkeeping is the recording thread's own (`vk_work.h`: `work_epoch`
     invalidation, wait for nothing (`parts_unordered`: they name no command buffer, and what they read the caller's own
     wait has made sure of);
   - the queue: a thread about to take `dev.present_mu` waits for every part handed over first (`QueueMutex`; not its
-    `try_lock`, whose one caller, the DLSS Frame Gen exit, waits for them itself within its 2 s); the presenter thread,
+    `try_lock`, whose callers do not need them: the DLSS Frame Gen exit, which waits for them itself within its 2 s, and
+    a poll's flush with the render thread off, which looked at them without waiting, `queue_flush_for(.., 0)`); the presenter thread,
     a deferred present (`present_commit`) and Reflex's latency sleep do not. The recorder says when it is blocked on that
     lock, and a holder of it blocked on the presents' queue locks says so too: a thread the recorder waits for, either
     way, never waits for the recorder in turn (`queue_escaped`, counted and logged once; at the device's destruction it
