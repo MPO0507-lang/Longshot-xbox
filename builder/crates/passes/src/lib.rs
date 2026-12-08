@@ -7,10 +7,12 @@
 //! - [`split()`]: a function too big for the compiler cut into pieces at block boundaries.
 
 mod marks;
+mod polls;
 mod simplify;
 mod split;
 
 pub use marks::{MarkStats, share_marks};
+pub use polls::prune_polls;
 pub use simplify::{SimplifyStats, dead_values, dead_writes, forward, share_pure, simplify};
 pub use split::{BACK_WEIGHT, SYNC_WEIGHT, SplitOptions, cost, split};
 

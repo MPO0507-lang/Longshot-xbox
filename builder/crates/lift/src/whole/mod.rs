@@ -738,6 +738,7 @@ impl Session {
                 if self.o.fp_native {
                     native += sem::native(f);
                 }
+                passes::prune_polls(f);
                 if !self.o.mark_each {
                     marks += passes::share_marks(f);
                 }

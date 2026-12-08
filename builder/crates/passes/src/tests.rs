@@ -696,3 +696,62 @@ fn the_passes_keep_every_ordered_access_and_barrier_in_order() {
     simplify(&mut f);
     assert!(!plain(&f), "the passes drop a dead plain load\n{f}");
 }
+
+#[test]
+fn prune_polls_drops_acyclic_backward_edges_and_keeps_cycles() {
+    // CFG:
+    //   b0 (entry) -> branch(b1, b2)
+    //   b1 (shared epilogue, low PC) -> return
+    //   b2 (high PC, cold) -> jump b1 (poll=true, ACYCLIC!)
+    //   Plus a 2-block loop b3 -> b4 -> b3 (poll=true, CYCLIC) and self-loop b4 -> b4 (poll=true, CYCLIC)
+    let mut f = Function::new(PC);
+    let b0 = f.start;
+    let b1 = f.add_block(PC + 4);
+    let b2 = f.add_block(PC + 100);
+    let b3 = f.add_block(PC + 16);
+    let b4 = f.add_block(PC + 20);
+
+    let z0 = f.push(b0, Op::Get(Loc::Flag(mir::Flag::Z)));
+    f.terminate(
+        b0,
+        Term::Branch {
+            cond: z0,
+            then: Edge::new(Dest::Block(b2), false),
+            otherwise: Edge::new(Dest::Block(b3), false),
+        },
+    );
+    f.terminate(b1, Term::Return);
+    // (acyclic backward jump to lower-PC epilogue b1)
+    f.terminate(b2, Term::Jump(Edge::new(Dest::Block(b1), true)));
+    // (switch with one acyclic backward edge to b1 and one cyclic edge into b4)
+    let x0 = f.push(b3, Op::Get(Loc::X(0)));
+    f.terminate(
+        b3,
+        Term::Switch {
+            value: x0,
+            cases: vec![(PC + 4, Edge::new(Dest::Block(b1), true)), (PC + 20, Edge::new(Dest::Block(b4), false))],
+        },
+    );
+    let z4 = f.push(b4, Op::Get(Loc::Flag(mir::Flag::Z)));
+    f.terminate(
+        b4,
+        Term::Branch { cond: z4, then: Edge::new(Dest::Block(b3), true), otherwise: Edge::new(Dest::Block(b4), true) },
+    );
+    f.verify().unwrap();
+
+    let removed = prune_polls(&mut f);
+    f.verify().unwrap();
+    assert_eq!(removed, 2, "both acyclic backward edges to b1 must be cleared:\n{f}");
+    assert_eq!(f.block(b2).term, Some(Term::Jump(Edge::new(Dest::Block(b1), false))));
+    if let Some(Term::Switch { cases, .. }) = &f.block(b3).term {
+        assert!(!cases[0].1.poll, "acyclic switch edge to b1 cleared");
+    } else {
+        panic!("expected switch");
+    }
+    if let Some(Term::Branch { then, otherwise, .. }) = &f.block(b4).term {
+        assert!(then.poll, "2-block cycle back-edge kept");
+        assert!(otherwise.poll, "1-block self-loop back-edge kept");
+    } else {
+        panic!("expected branch");
+    }
+}

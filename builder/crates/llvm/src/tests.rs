@@ -1267,3 +1267,51 @@ fn each_ordered_op_is_written_with_its_ordering() {
         compiles(&text);
     }
 }
+
+#[test]
+fn polled_back_edges_share_one_poll_block_and_call_cold_preserve_most_thunk() {
+    let mut f = Function::new(0x8000_1000);
+    let b0 = f.start;
+    let b1 = f.add_block(0x8000_1004);
+    let b2 = f.add_block(0x8000_1008);
+    let z0 = f.push(b0, Op::Get(Loc::Flag(Flag::Z)));
+    f.terminate(
+        b0,
+        Term::Branch {
+            cond: z0,
+            then: Edge::new(Dest::Block(b1), false),
+            otherwise: Edge::new(Dest::Block(b2), false),
+        },
+    );
+    let z1 = f.push(b1, Op::Get(Loc::Flag(Flag::Z)));
+    f.terminate(
+        b1,
+        Term::Branch { cond: z1, then: Edge::new(Dest::Block(b0), true), otherwise: Edge::new(Dest::Block(b2), false) },
+    );
+    f.terminate(b2, Term::Jump(Edge::new(Dest::Block(b0), true)));
+    f.verify().unwrap();
+
+    let mut m = Module::new(Options::default());
+    m.add(&f, Runs::default());
+    let text = m.finish();
+    assert!(text.contains("define internal preserve_mostcc void @lifter.poll() #8"), "{text}");
+    assert!(text.contains("attributes #8 = { nounwind uwtable cold noinline optsize }"), "{text}");
+    assert_eq!(
+        text.matches("call preserve_mostcc void @lifter.poll()").count(),
+        1,
+        "two polled back-edges to b0 must share one poll block:\n{text}"
+    );
+    assert_eq!(text.matches("\np0:\n").count(), 1, "shared poll block p0:\n{text}");
+    assert!(text.contains("!{!\"branch_weights\", i32 1, i32 2000}"), "unlikely weight on poll branch:\n{text}");
+    compiles(&text);
+
+    // (a module with no polls emits neither @lifter.poll nor attributes #8)
+    let mut g = Function::new(0x8000_2000);
+    g.terminate(g.start, Term::Return);
+    g.verify().unwrap();
+    let mut m2 = Module::new(Options::default());
+    m2.add(&g, Runs::default());
+    let text2 = m2.finish();
+    assert!(!text2.contains("@lifter.poll"), "{text2}");
+    assert!(!text2.contains("attributes #8"), "{text2}");
+}

@@ -416,6 +416,13 @@ impl Module {
                 list.join(", ")
             );
         }
+        if self.runtime.contains("a64_poll_cur") {
+            // (one cold preserve_mostcc thunk per module so every loop back-edge keeps all caller-saved GPRs live
+            // across the poll check without changing a64_poll_cur's C ABI)
+            out.push_str(
+                "define internal preserve_mostcc void @lifter.poll() #8 {\n  call void @a64_poll_cur()\n  ret void\n}\n",
+            );
+        }
         out.push_str(&self.body);
         out.push_str("attributes #0 = { nounwind uwtable }\n");
         out.push_str("attributes #1 = { nounwind uwtable cold }\n");
@@ -425,6 +432,9 @@ impl Module {
         if self.mid {
             out.push_str("attributes #5 = { nounwind willreturn alwaysinline memory(none) }\n");
             out.push_str("attributes #6 = { nounwind willreturn memory(none) }\n");
+        }
+        if self.runtime.contains("a64_poll_cur") {
+            out.push_str("attributes #8 = { nounwind uwtable cold noinline optsize }\n");
         }
         out.push_str("!0 = !{!\"branch_weights\", i32 2000, i32 1}\n");
         for (i, m) in self.meta.iter().enumerate() {
@@ -581,6 +591,8 @@ struct FnWriter<'m, 'f> {
     sites: u32,
     /// The blocks the edges that need code of their own go through: their label and their edge.
     trampolines: Vec<(String, Edge)>,
+    /// Blocks targeted by at least one polled intra-function edge: all polled back-edges to `b` share one `%p{b}` block.
+    poll_targets: BTreeSet<BlockId>,
     /// The label of the LLVM block being written (a phi names its predecessors by it).
     at: String,
     /// What a profile says of its runs.
@@ -615,6 +627,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             cur: 0,
             sites: 0,
             trampolines: Vec::new(),
+            poll_targets: BTreeSet::new(),
             at: "entry".into(),
             runs,
             counters: Vec::new(),
@@ -761,6 +774,11 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 self.label(&label);
                 self.edge_code(edge);
             }
+        }
+        for b in std::mem::take(&mut self.poll_targets) {
+            self.label(&format!("p{}", b.0));
+            self.poll();
+            self.line(format!("br label %b{}", b.0));
         }
         self.out.push_str("}\n\n");
         if self.m.unit.is_some() && !self.f.wrapper {
@@ -1654,10 +1672,14 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         }
     }
 
-    /// The label an edge's branch goes to: its block's, or a trampoline's that does the edge's work first.
+    /// The label an edge's branch goes to: its block's, a shared per-target poll block, or a trampoline's.
     fn edge_label(&mut self, e: Edge) -> String {
         match e.to {
             Dest::Block(b) if !(e.poll && self.m.opts.polls) => format!("%b{}", b.0),
+            Dest::Block(b) => {
+                self.poll_targets.insert(b);
+                format!("%p{}", b.0)
+            }
             _ => {
                 let t = self.temp();
                 let label = format!("e{}", &t[2..]);
@@ -1704,18 +1726,20 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         }
     }
 
-    /// A64_POLL: when the context's interrupt flag is set, clear it and hand the core on.
+    /// A64_POLL: when the context's interrupt flag is set, clear it and hand the core on through the cold
+    /// `preserve_mostcc` thunk `@lifter.poll`.
     fn poll(&mut self) {
         self.m.runtime.insert("a64_poll_cur");
         let p = self.ctx_ptr(ctx::POLL);
         let (flag, set) = (self.temp(), self.temp());
         let (yes, done) = (self.fresh_label(), self.fresh_label());
+        let weights = self.m.unlikely();
         self.line(format!("{flag} = load atomic i32, ptr {p} monotonic, align 4"));
         self.line(format!("{set} = icmp ne i32 {flag}, 0"));
-        self.line(format!("br i1 {set}, label %{yes}, label %{done}"));
+        self.line(format!("br i1 {set}, label %{yes}, label %{done}, !prof {weights}"));
         self.label(&yes);
         self.line(format!("store atomic i32 0, ptr {p} monotonic, align 4"));
-        self.line("call void @a64_poll_cur()");
+        self.line("call preserve_mostcc void @lifter.poll()");
         self.line(format!("br label %{done}"));
         self.label(&done);
     }
