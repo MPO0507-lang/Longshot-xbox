@@ -11429,21 +11429,54 @@ void bind_index(VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize offset, VkInd
     cb.ib = {b, (uint64_t)offset, (uint32_t)type, true};
 }
 
+/// (longshot) Whether the GPU writes any of [gpu, gpu + n) in work whose bytes guest memory may not have yet: in the
+/// submission being recorded, or in an earlier one it has not done (memory_gpu_written; noted on a card without 8-bit index
+/// buffers, vk_memory.cpp). The widening reads guest memory as submitted, so such indices or records would be stale ones.
+/// The GPU's own addresses are asked a page at a time, as the guest pages they map to (pages apart, as
+/// mapped_submitted_read_locked reads them); one past the end of the address space counts as written
+bool u8_gpu_written(uint64_t gpu, uint64_t n) {
+    if (!n || !memory_gpu_writes_any()) return false;
+    if (gpu > UINT64_MAX - n) return true;
+    if (gpu < (1ull << 40)) return memory_gpu_written(gpu, n) != 0;
+    for (uint64_t at = 0; at < n;) {
+        const uint64_t bytes = std::min<uint64_t>(n - at, 4096 - ((gpu + at) & 4095));
+        if (const uint64_t guest = host->gpu_guest(gpu + at); guest && memory_gpu_written(guest, bytes)) return true;
+        at += bytes;
+    }
+    return false;
+}
+/// (longshot) A draw left out because the GPU writes its 8-bit indices or records before it (u8_gpu_written): said the
+/// first 4 times, then at each power of two
+void u8_gpu_written_left_out(const char* what) {
+    static std::atomic<int64_t> n{0};
+    const int64_t k = n.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (k <= 4 || (k & (k - 1)) == 0)
+        logf("vk: a draw with 8-bit indices left out: the GPU writes its %s before it, which widening them on the CPU cannot "
+             "read (%lld so far)", what, (long long)k);
+}
+
 /// (longshot) How many 8-bit indices a draw reads from its index buffer: its count, or for an indirect draw the furthest its
 /// records reach (first index + count), as submitted: every record it may run, read in pieces of 64 KB at most, as many as
-/// its count buffer counts when one is bound (count_buffer_bound). 0: none read, or more than 16M
+/// its count buffer counts when one is bound (count_buffer_bound) and the GPU does not write it (else up to its most). 0:
+/// none read, more than 16M, or records the GPU writes before the draw (u8_gpu_written)
 uint64_t u8_indices_read(const DrawArgs& d, bool count_buffer_bound = true) {
     constexpr uint64_t kMaxIndices = 1u << 24;
     if (!d.indirect) {
+        if (d.count < 0) return 0;
         const uint64_t count = (uint64_t)std::max(d.count, 1);
         return count <= kMaxIndices ? count : 0;
     }
     if (d.max < 0 || d.stride < 0) return 0;
     const uint64_t stride = (uint64_t)std::max(d.stride, 20);
     uint32_t records = (uint32_t)std::max(d.max, 1);
-    if (uint32_t n = 0; count_buffer_bound && d.count_addr && memory_read_as_submitted(d.count_addr, &n, 4))
+    if (uint32_t n = 0; count_buffer_bound && d.count_addr && !u8_gpu_written(d.count_addr, 4) &&
+                        memory_read_as_submitted(d.count_addr, &n, 4))
         records = std::min(records, n);
     if (!records) return 0;
+    if (u8_gpu_written(d.indirect, (uint64_t)(records - 1) * stride + 20)) {
+        u8_gpu_written_left_out("indirect records");
+        return 0;
+    }
     constexpr uint64_t kChunkBytes = 64 * 1024;
     uint8_t raw[kChunkBytes];
     uint64_t end = 0;
@@ -11467,12 +11500,17 @@ uint64_t u8_indices_read(const DrawArgs& d, bool count_buffer_bound = true) {
 
 /// (longshot) A draw's 8-bit indices as 16-bit ones in the recording's stream, for a card without 8-bit index buffers: RADV
 /// has none before GCN 3 (HD 7000, R9 270-390, R7 260-360), where these draws were left out and the title and the game were
-/// black with sound. Read as submitted, as the quads' indices are; with primitive restart on, 0xFF stays a restart (0xFFFF)
+/// black with sound. Read as submitted, as the quads' indices are; with primitive restart on, 0xFF stays a restart (0xFFFF).
+/// Indices or records the GPU writes before the draw are not read: the draw is left out, as before (u8_gpu_written)
 BufferRef u8_indices_widened(const DrawArgs& d, bool restart, bool count_buffer_bound = true) {
     static std::atomic<bool> told{false};
     if (!told.exchange(true)) logf("vk: 8-bit indices are widened to 16 bits on the CPU (this card has no 8-bit index buffers)");
     const uint64_t n = u8_indices_read(d, count_buffer_bound);
     if (!n) return {};
+    if (u8_gpu_written(d.ibuf, n)) {
+        u8_gpu_written_left_out("indices");
+        return {};
+    }
     std::vector<uint8_t> raw((size_t)n);
     if (!memory_read_as_submitted(d.ibuf, raw.data(), n)) return {};
     const uint64_t at = stream_alloc(n * 2, 16);

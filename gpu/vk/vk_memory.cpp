@@ -1176,7 +1176,8 @@ bool gpu_pages_on() {
 // from the mirrors at each part's end or written there in place. Not covered: a range memory_note_gpu_write noted where
 // the GPU writes past what is copied back (its pool keeps its mirror: gpu_only), once its submission is done. Kept for good,
 // such a range would bind in place memory the game fills again itself, the rewritten uniforms the snapshot is for. Noted
-// only with the snapshot on (uniform_snapshot_on: nothing else asks)
+// only where something asks: the snapshot on (uniform_snapshot_on), or a card without 8-bit index buffers (dev.index_uint8
+// off: vk_draw.cpp's u8_gpu_written, since the widening of their indices reads them and the indirect records as submitted)
 struct GpuWrite { uint64_t lo, hi, value; };   // ([lo, hi) in guest memory; its submission's timeline value: UINT64_MAX while it is the one recorded)
 thread_local std::vector<GpuWrite> gpu_writes;   // (by lo, apart: merged where they meet, under the later submission's value)
 thread_local uint64_t gpu_writes_lo = UINT64_MAX, gpu_writes_hi = 0;   // (all of them within: most uniforms are elsewhere)
@@ -1194,8 +1195,8 @@ void memory_gpu_writes_begin() {
     gpu_writes_lo = lo, gpu_writes_hi = hi, gpu_writes_value = 0;
 }
 void memory_gpu_writes_note(uint64_t guest, uint64_t size) {
-    static const bool on = uniform_snapshot_on();
-    if (!on || !guest || !size) return;
+    static const bool snapshot = uniform_snapshot_on();
+    if ((!snapshot && dev.index_uint8) || !guest || !size) return;
     uint64_t lo = guest, hi = guest + size;
     gpu_writes_lo = std::min(gpu_writes_lo, lo), gpu_writes_hi = std::max(gpu_writes_hi, hi);
     gpu_writes_value = std::max(gpu_writes_value, mem_rec_value);
