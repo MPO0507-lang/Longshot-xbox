@@ -293,6 +293,14 @@ pub fn image_c(image: &Image, npdm: &Npdm) -> String {
     let _ = writeln!(s, "static const uint64_t region_addr[] = {{{}}};", or_zero(region_addr, "0"));
     let _ = writeln!(s, "static const uint64_t region_size[] = {{{}}};", or_zero(region_size, "0"));
     let _ = writeln!(s, "static const unsigned char region_perm[] = {{{}}};", or_zero(region_perm, "0"));
+    // (the offsets in main the build's ExeFS patches write, as the image's build gave them: in the module with the code
+    // they describe, so a hook never reads another build's. Not known (an image.json without them): a null pointer)
+    let patched = image.patch_ranges();
+    if let Some(ranges) = patched {
+        let words: Vec<String> =
+            ranges.iter().flat_map(|&(lo, hi)| [format!("{lo:#x}ULL"), format!("{hi:#x}ULL")]).collect();
+        let _ = writeln!(s, "static const uint64_t patch_ranges[] = {{{}}};", or_zero(words, "0"));
+    }
     let (main_base, main_size, code_end) = match main {
         Some(m) => {
             let ro = m.segments.iter().find(|s| s.name == ".rodata").map(|s| s.addr).unwrap_or(m.base + m.size);
@@ -336,6 +344,8 @@ pub fn image_c(image: &Image, npdm: &Npdm) -> String {
     field(&mut s, "region_addr", "region_addr".into());
     field(&mut s, "region_size", "region_size".into());
     field(&mut s, "region_perm", "region_perm".into());
+    field(&mut s, "patch_range_count", patched.map_or(0, <[_]>::len).to_string());
+    field(&mut s, "patch_ranges", if patched.is_some() { "patch_ranges".into() } else { "0".into() });
     s.push_str("};\n");
     s
 }
@@ -400,5 +410,29 @@ mod tests {
         assert!(c.contains(".region_addr = region_addr,"), "{c}");
         assert!(c.contains(".region_size = region_size,"), "{c}");
         assert!(c.contains(".region_perm = region_perm,"), "{c}");
+        // (an image.json without the patch ranges: not known, a null pointer the game reads as such)
+        assert!(c.contains(".patch_range_count = 0,") && c.contains(".patch_ranges = 0,"), "{c}");
+        assert!(!c.contains("static const uint64_t patch_ranges[]"), "{c}");
+    }
+
+    /// The patch ranges the image's build gave go into the module with the code: each `[start, end)` as two words, and
+    /// none taken a known empty list (a pointer, its count 0), never the null pointer of "not known".
+    #[test]
+    fn image_c_holds_the_patch_ranges_the_image_gives() {
+        let main = || vec![module("main", 0x8000_0000, 0x3000, 0x8000_0000, 0x8000_1000, 0x8000_2000)];
+        let with = |ranges| {
+            image_c(
+                &Image::new(0x8000_0000, vec![0; 0x3000], main()).unwrap().with_patch_ranges(ranges),
+                &Npdm::default(),
+            )
+        };
+        let c = with(Some(vec![(0x40, 0x43), (0x1800, 0x1810)]));
+        assert!(c.contains("static const uint64_t patch_ranges[] = {0x40ULL, 0x43ULL, 0x1800ULL, 0x1810ULL};"), "{c}");
+        assert!(c.contains(".patch_range_count = 2,") && c.contains(".patch_ranges = patch_ranges,"), "{c}");
+        let c = with(Some(Vec::new()));
+        assert!(c.contains("static const uint64_t patch_ranges[] = {0};"), "{c}");
+        assert!(c.contains(".patch_range_count = 0,") && c.contains(".patch_ranges = patch_ranges,"), "{c}");
+        let c = with(None);
+        assert!(c.contains(".patch_range_count = 0,") && c.contains(".patch_ranges = 0,"), "{c}");
     }
 }

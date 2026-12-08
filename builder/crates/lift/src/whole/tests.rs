@@ -361,6 +361,46 @@ fn the_store_gives_a_lift_to_another_folder() {
     assert_eq!(run(&o, &quiet()).unwrap().how, How::Unchanged);
 }
 
+/// The patch ranges are the image's (image.json, in the lift's key): gen/image.c holds the ones of the image lifted,
+/// so the module the compile links has them beside its code. Another build's ranges (a patch gone, the list empty) is
+/// another key: neither gen/ nor the store gives a lift of the old ranges for it, and the units, whose code is the
+/// same, are kept.
+#[test]
+fn the_patch_ranges_go_into_the_module_with_the_code_they_describe() {
+    let dir = scratch("ranges");
+    let mut o = options(&dir);
+    o.store = Some(dir.join("store"));
+    let json = o.image.join("image.json");
+    let plain = std::fs::read_to_string(&json).unwrap();
+    let with = |ranges: &str| {
+        let at = plain.rfind('}').unwrap();
+        std::fs::write(&json, format!("{}, \"patch_ranges\": {ranges}}}", &plain[..at])).unwrap();
+    };
+    with("[[32, 36]]");
+    let patched = run(&o, &quiet()).unwrap();
+    let image_c = |o: &LiftOptions| std::fs::read_to_string(o.gen_dir.join("image.c")).unwrap();
+    assert!(image_c(&o).contains("patch_ranges[] = {0x20ULL, 0x24ULL};"), "{}", image_c(&o));
+    assert!(image_c(&o).contains(".patch_range_count = 1,"), "{}", image_c(&o));
+    with("[]");
+    let empty = run(&o, &quiet()).unwrap();
+    assert_ne!(empty.key, patched.key);
+    assert_eq!((empty.how, empty.units_lifted), (How::Lifted, 0), "the code is the same: the units kept");
+    assert!(image_c(&o).contains("patch_ranges[] = {0};") && image_c(&o).contains(".patch_range_count = 0,"));
+    // (back to the patched image: the store's lift of it, its own ranges with it)
+    with("[[32, 36]]");
+    o.gen_dir = dir.join("gen2");
+    let again = run(&o, &quiet()).unwrap();
+    assert_eq!((again.how, again.key), (How::Restored, patched.key));
+    assert!(image_c(&o).contains("patch_ranges[] = {0x20ULL, 0x24ULL};"), "{}", image_c(&o));
+    // (an image.json from before the list: not known, a null pointer)
+    std::fs::write(&json, &plain).unwrap();
+    run(&o, &quiet()).unwrap();
+    assert!(image_c(&o).contains(".patch_ranges = 0,"), "{}", image_c(&o));
+    if let Some(cc) = clang() {
+        compiles(&cc, &o.gen_dir.join("image.c"), &o.gen_dir.join("rt"));
+    }
+}
+
 #[test]
 fn a_site_table_with_no_sites_lifts_the_same_files() {
     // (parity gate 1's game-free half, docs/dev/reference/parity-gates.md: the files written with a site table present
