@@ -151,6 +151,12 @@ uint64_t recomp_fpe_div32(Ctx *c, uint64_t a, uint64_t b);
    the whole run; null (and `*at` null) for a build without the table. */
 const char *const *hos_locations_resolved(const uint64_t **at);
 
+/* ---- the build's ExeFS patches, for the native hooks (host/game_module.c) */
+/* The offsets in main the build's ExeFS patches write, as the game module holds them (the lift's
+   gen/image.c): how many [start, end) pairs, sorted and apart, and the 2 * count words in `*at`, alive
+   for the whole run; -1 (and `*at` null) when the module does not say. */
+int64_t hos_patch_ranges(const uint64_t **at);
+
 /* ---- the host's features on the game's sites */
 /* host/mouse_native.c: 1 while the native mouse camera is on (the menu's Mouse camera). */
 int hos_mouse_cam_on(void);

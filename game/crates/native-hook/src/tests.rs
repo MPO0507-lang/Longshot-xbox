@@ -414,7 +414,7 @@ fn a_piece_is_stock_only_where_the_build_says_no_patch_writes_its_code() {
     let piece = Stock::new(&CODE);
     fake::reset();
     host_sys::info::set_exefs_writes(None);
-    assert!(!piece.is_stock(), "no ranges (an older build): not known to be stock");
+    assert!(!piece.is_stock(), "no ranges (a module that does not say): not known to be stock");
     let cases = [
         (vec![], true),
         (vec![(0x8000_103f, 0x8000_1040)], false),
