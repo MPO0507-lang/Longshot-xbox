@@ -10,6 +10,7 @@ import argparse
 import re
 from collections import Counter
 import subprocess
+import sys
 import tomllib
 import tempfile
 from pathlib import Path
@@ -108,31 +109,6 @@ def body(text, marker):
     return text[start:end]
 
 
-def without_logs(code):
-    """Code with its log lines out (drop_log_lines), and the braces that held only log lines (literals blank)"""
-    code, done = drop_log_lines(LITERAL.sub('""', code), " @L@ "), None
-    while code != done:
-        done, code = code, re.sub(r"\{\s*(?:@L@\s*)+\}", " ", code)
-    return code.replace("@L@", " ")
-
-
-def then_only(where, text, cond, stmt):
-    """cond in text, its statement stmt alone (log lines aside), with or without braces"""
-    flat, c = squash(without_logs(text)), squash(cond)
-    at = flat.find(c)
-    rest = flat[at + len(c):] if at >= 0 else ""
-    if at < 0 or not (rest.startswith(squash(stmt)) or rest.startswith("{" + squash(stmt) + "}")):
-        raise SystemExit(where + ": no longer " + cond + " " + stmt + " alone")
-
-
-def log_then(where, text, cond, stmt):
-    """cond in text, its block log lines and then stmt, nothing else (no other statement, no condition inside it)"""
-    block = body(text, cond + " {")
-    code = block[block.index("{"):]
-    if not ("logf(" in squash(code) and flat(without_logs(code)) == flat("{" + stmt + "}")):
-        raise SystemExit(where + ": " + cond + " no longer a log line and " + stmt + ", alone: " + block)
-
-
 LOG_CALLS = ("strerror", "name", "what")   # (what a log line's arguments may call: an error's text, a state's name)
 
 
@@ -162,37 +138,6 @@ def drop_log_lines(code, mark=""):
 
 
 NAMED = r"(?:^|(?<=[;{}]))\s*\bconst\s+bool\b[^;]*;"   # (a named condition: a statement `const bool x = ..., y = ...;`)
-
-
-def open_conditions(opened):
-    """DrmStart::open's node check where it is evaluated, each named condition written out in its place: (its first if's
-    condition (or that if's own declaration's value), [each named condition's value, a `const bool` statement before
-    it: evaluated where it is declared, whether the if reads it or not])"""
-    code = LITERAL.sub('""', opened)
-    names = {}
-    for decl in re.findall(NAMED, code):
-        decl = re.sub(r"^\s*const\s+bool\s+", "", decl).rstrip(";")
-        depth, cut = 0, [0]
-        for i, ch in enumerate(decl):
-            depth += (ch in "([{") - (ch in ")]}")
-            if ch == "," and depth == 0:
-                cut.append(i + 1)
-        for a, b in zip(cut, cut[1:] + [len(decl) + 1]):
-            name, _, value = decl[a:b - 1].partition("=")
-            names[name.strip()] = value.strip()
-    at = code.index("if (", code.index("::open("))
-    j, depth = at + 4, 1
-    while depth:
-        depth += (code[j] == "(") - (code[j] == ")")
-        j += 1
-    cond = code[at + 4:j - 1].strip()
-    own = re.fullmatch(r"const\s+bool\s+\w+\s*=(?!=)\s*(.*)", cond, re.S)
-    cond = own.group(1) if own else cond
-    def expand(text):
-        for _ in range(len(names) + 1):
-            text = re.sub(r"\b\w+\b", lambda w: "(" + names[w.group(0)] + ")" if w.group(0) in names else w.group(0), text)
-        return text
-    return expand(cond), [expand(v) for v in names.values()]
 
 
 def shape(text):
@@ -284,177 +229,14 @@ def check_source():
     if squash(timed[timed.index("{"):]) != squash(whole):
         raise SystemExit("gpu_clock_timed: no longer the span's begin, the wait and its end alone: " + timed)
 
+    # (vk_gpu_clock.cpp, the units that talk to the system: their behaviour is tests/test_gpu_clock_device.cpp's, which builds
+    # the file itself against a made-up device and system and checks every call each unit makes, in each case, with its
+    # arguments: the request's number and layout, the files opened and closed, each answer heeded, the paths whole for any
+    # render node, the rule's thread asking on the start's file and context. Here only that it is still the file that test
+    # builds, gpu_clock_adapting the flag the renderer reads)
     clock = source("gpu/vk/vk_gpu_clock.cpp")
-    need("vk_gpu_clock.cpp", clock, ["static_assert(sizeof(Ctx) == 16", "kOpAllocCtx = 1;", "kOpSetStablePstate = 6;",
-                                     "const unsigned long kIoctlAmdgpuCtx = _IOWR('d', 0x40 + 0x02, Ctx);", "O_RDWR | O_CLOEXEC",
-                                     "std::atomic<bool> gpu_clock_adapting{false};"])
-    # (the request's fields in the kernel's order, which tests/test_gpu_clock.cpp checks against <drm/amdgpu_drm.h>)
-    if squash("struct CtxIn { uint32_t op, flags, ctx_id; int32_t priority; };") not in squash(clock):
-        raise SystemExit("vk_gpu_clock.cpp: CtxIn is no longer op, flags, ctx_id, priority, the kernel's order")
-    if squash("struct { uint32_t ctx_id, pad; } alloc;") not in squash(clock):   # (the context's number first, as the kernel's)
-        raise SystemExit("vk_gpu_clock.cpp: CtxOut's alloc is no longer ctx_id, pad, the kernel's order")
-    # (the level's file read as it is: read-only, the caller's room, closed; a line's end cut)
-    in_order("read_line", body(clock, "bool read_line(const char* path, char* out, size_t n) {"),
-             'FILE* f = fopen(path, "r");', "if (!f) return false;", "const bool ok = fgets(out, (int)n, f) != nullptr;",
-             "fclose(f);", 'if (ok) out[strcspn(out, "\\r\\n")] = 0;', "return ok;")
-    # (the files closed where it is said, nowhere else: the node's file once where it is not the node, and DrmStart::close
-    # for the start's refusals; the file the thread asks on stays open with the process)
-    closes = re.findall(r"(?<![\w.>])(?:::)?close\s*\(", clock)
-    if len(closes) != 3 or len(re.findall(r"\bfclose\s*\(", clock)) != 1:
-        raise SystemExit("vk_gpu_clock.cpp: a file closed other than in DrmStart::open's refusal, DrmStart::close and read_line")
-
-    # (the start: gpu_clock::start, which tests/test_gpu_clock.cpp runs with a made-up device, decides and orders what is
-    # asked of the device. What no made-up device can check is checked here, call by call with its arguments: the device's
-    # facts handed to it, and the system's calls DrmStart, adapt_start and DrmIo make; their logic is the made-up device's
-    # to test, or a reviewer's. f.auto_adapt's line is tests/test_device_policy.py's, with the policy's other sites)
-    created = body(clock, "void gpu_clock_device_created(bool drm) {")
-    need("gpu_clock_device_created", created, [
-        "const VkPhysicalDeviceProperties& p = dev.props;", "f.amd = p.vendorID == 0x1002;",
-        'f.deck = gpu_clock::steam_deck(p.deviceName, getenv("SteamDeck"), p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);',
-        'f.env = setting_word(settings_start().gpu_clock, {nullptr, "0", "peak", "standard", "adaptive"});'])
-    # (every fact set before the start is given them, the setting among them: unset, Auto's rule)
-    start_at = squash(created).find(squash("gpu_clock::start(io, f);"))
-    for fact in ("f.amd =", "f.deck =", "f.auto_adapt =", "f.env =", "DrmStart io{drm};"):
-        if not 0 <= squash(created).find(squash(fact)) < start_at:
-            raise SystemExit("gpu_clock_device_created: " + fact + " not before gpu_clock::start(io, f);")
-    # (DrmStart: the render node from VK_EXT_physical_device_drm and both paths made from it, the level read, the node's file
-    # opened and checked to be that node, amdgpu's context made and the state asked on it, the file closed)
-    drm = body(clock, "struct DrmStart {")
-    need("DrmStart", drm, ["VkPhysicalDeviceDrmPropertiesEXT props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};",
-                           "char path[kLevelPath]", "node_path[kNodePath]"])
-    in_order("DrmStart::node", body(drm, "bool node() {"), "if (drm) {",
-             "VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};", "p2.pNext = &props;",
-             "vkGetPhysicalDeviceProperties2(dev.physical, &p2);", "if (!props.hasRender)",
-             'snprintf(path, sizeof path, "/sys/dev/char/%lld:%lld/device/power_dpm_force_performance_level", '
-             "(long long)props.renderMajor, (long long)props.renderMinor);",
-             'snprintf(node_path, sizeof node_path, "/dev/dri/renderD%lld", (long long)props.renderMinor);', "return true;")
-    need("DrmStart::level", body(drm, "bool level(char* out, size_t n) const {"), ["return read_line(path, out, n);"])
-    need("DrmStart::render_thread", body(drm, "static bool render_thread() {"), ["return replay_render_thread_on();"])
-    # (each call's result read as written, however the checks are put together: a file not opened, not stated, not a
-    # character device, or another device's is not the node; closed if opened; -1 then, the file otherwise)
-    opened = body(drm, "int open() const {")
-    in_order("DrmStart::open", opened, "const int fd = ::open(node_path, O_RDWR | O_CLOEXEC);", "fd < 0", "fstat(fd, &st) != 0",
-             "!S_ISCHR(st.st_mode)", "st.st_rdev != makedev((unsigned)props.renderMajor, (unsigned)props.renderMinor)",
-             "fd >= 0", "::close(fd);", "return -1;", "return fd;")
-    if squash(opened).count("close(") != 1:   # (the node's file closed only where it is not the node: the start asks on it)
-        raise SystemExit("DrmStart::open: closes the file other than when it is not the node")
-    # (each check after the open's behind the one before it, by ||: fstat only on an opened file, st read only once stated)
-    # (with the named conditions written out, wherever the checks are evaluated: the if's condition the four checks in
-    # this order, one chain of || with nothing but parentheses beside them; a named condition (evaluated where it is
-    # declared) with any of them, the first of them so, each behind the one before it)
-    checks = [squash(n) for n in ("fd < 0", "fstat(fd, &st) != 0", "!S_ISCHR(st.st_mode)",
-                                  "st.st_rdev != makedev((unsigned)props.renderMajor, (unsigned)props.renderMinor)")]
-
-    def chained(text, whole):
-        """How many of the checks text is, as the start of the chain (0: not so)"""
-        at, k = 0, 0
-        for n in checks:
-            found = token_find(text, n, at)
-            gap = text[at:found] if found >= 0 else None
-            if gap is None or not re.fullmatch(r"\(*" if k == 0 else r"\)*\|\|\(*", gap):
-                break
-            at, k = found + len(n), k + 1
-        return k if k and re.fullmatch(r"\)*", text[at:]) and (k == len(checks) or not whole) else 0
-    cond, named = open_conditions(opened)
-    for text, whole in [(squash(cond), True)] + [(squash(v), False) for v in named]:
-        if (whole or any(token_find(text, n) >= 0 for n in checks)) and not chained(text, whole):
-            raise SystemExit("DrmStart::open: the node's checks no longer one chain of ||, each behind the one before it "
-                             "where it is evaluated: " + text)
-    # (and the close and the -1 under the first if, the node's check: not under another condition after it)
-    need("DrmStart::open's check", body(opened, "if ("), ["if (fd >= 0) ::close(fd);", "return -1;"])
-    if re.search(r"&&|\band\b", LITERAL.sub('""', opened)):   # (any one of the four makes it not the node: none joined to another)
-        raise SystemExit("DrmStart::open: a check of the node joined to another by &&")
-    # (each request's answer heeded: a refusal answers false, before the answer that it was made)
-    context = body(drm, "bool context(int fd, uint32_t& id) const {")
-    in_order("DrmStart::context", context, "Ctx a{};", "a.in.op = kOpAllocCtx;",
-             "if (ioctl(fd, kIoctlAmdgpuCtx, &a) != 0)", "return false;", "id = a.out.alloc.ctx_id;", "return true;")
-    state = body(drm, "static bool state(int fd, uint32_t id, unsigned pstate) {")
-    in_order("DrmStart::state", state, "Ctx a{};", "a.in.op = kOpSetStablePstate, a.in.ctx_id = id, a.in.flags = pstate;",
-             "if (ioctl(fd, kIoctlAmdgpuCtx, &a) != 0)", "return false;", "return true;")
-    for where, code in (("DrmStart::context", context), ("DrmStart::state", state)):
-        if "close(" in squash(code):   # (a refusal answers false and the start closes the file, once)
-            raise SystemExit(where + ": closes the file the start goes on asking on")
-        log_then(where, code, "if (ioctl(fd, kIoctlAmdgpuCtx, &a) != 0)", "return false;")   # (whatever the errno)
-    log_then("DrmStart::node", body(drm, "bool node() {"), "if (!props.hasRender)", "return false;")
-    # (the level read again after the start's request, from the level's path: the log says what the driver took)
-    in_order("DrmStart::held", body(drm, "void held(const gpu_clock::Choice& c, const char* level) const {"),
-             "read_line(path, now, sizeof now);", "logf(", 'level ? level : "not read", now[0] ? now : "not read");')
-    need("DrmStart::close", body(drm, "static void close(int fd) {"), ["::close(fd);"])
-    need("DrmStart::adapt", body(drm, "void adapt(int fd, uint32_t id, unsigned pstate) const {"),
-         ["adapt_start(fd, id, path, pstate);"])
-    # (the rule's thread: gpu_clock::Worker ticked every half second until it ends, the waits timed from before it starts
-    # until it ends; the level's path handed to the thread's Io by value (an empty one would read no level, ever); no
-    # thread: gpu_clock::no_worker, the waits no longer timed)
-    adapt = body(clock, "void adapt_start(int fd, uint32_t id, const char* path, unsigned start) {")
-    if "close(" in squash(adapt):   # (the file and the context stay open for the thread: closed, the clock goes back)
-        raise SystemExit("adapt_start: closes the file the thread asks on")
-    in_order("adapt_start", adapt,
-             "gpu_clock_adapting.store(true, std::memory_order_relaxed);", "DrmIo io{fd, id, {}};",
-             'snprintf(io.path.data(), io.path.size(), "%s", path);', "std::thread([io, start]() mutable {",
-             "gpu_clock::Worker<DrmIo> w(io, start);",
-             "do std::this_thread::sleep_for(std::chrono::milliseconds(500)); while (w.tick());", "gpu_clock_adapting.store(false, std::memory_order_relaxed);", "}).detach();",
-             "} catch (const std::exception& e) {",   # (std::system_error among them: no thread, the peak)
-             "gpu_clock_adapting.store(false, std::memory_order_relaxed);", "gpu_clock::no_worker(io, start)")
-    # (the paths' room, for any render node's numbers: a level's path cut short in the thread's copy reads no level, ever)
-    need("vk_gpu_clock.cpp", clock, ["constexpr size_t kLevelPath = 96, kNodePath = 48;",
-                                     'static_assert(kLevelPath >= sizeof "/sys/dev/char/4294967295:4294967295/device/'
-                                     'power_dpm_force_performance_level" && kNodePath >= sizeof "/dev/dri/renderD4294967295",'])
-    # (DrmIo, the thread's: its clock and the waits' total in ns, 64 bits; the level read from its own copy of the path; the
-    # state asked on the file and context start left open, its errno kept)
-    io = body(clock, "struct DrmIo {")
-    need("DrmIo", io, ["int fd;", "uint32_t id;", "Ctx q{};", "std::array<char, kLevelPath> path;", "static int64_t now() { return gpu_clock_now(); }",
-                       "static int64_t waited() { return gpu_clock_waits.total.load(std::memory_order_relaxed); }",
-                       "return read_line(path.data(), out, n);"])
-    asks = body(io, "bool set(unsigned state) {")
-    in_order("DrmIo::set", asks, "q.in.op = kOpSetStablePstate, q.in.ctx_id = id, q.in.flags = state;",
-             "if (ioctl(fd, kIoctlAmdgpuCtx, &q) == 0)", "return true;", "err = errno;", "return false;")
-    then_only("DrmIo::set", asks, "if (ioctl(fd, kIoctlAmdgpuCtx, &q) == 0)", "return true;")   # (made: true, whatever errno says)
-    # (the descriptor as the ioctl's argument alone: start's, 0 among them, is valid; nothing in set() decides on it)
-    if len(re.findall(r"\bfd\b", without_logs(asks))) != 1:
-        raise SystemExit("DrmIo::set: the descriptor used other than as the ioctl's: " + asks)
-    # (and nothing more in the units that talk to the system than the calls checked above, each as reviewed: their shape,
-    # the statements, assignments and words of control they have. A statement, a guard, a close or an assignment added to
-    # one changes it; reformatting, braces, comments, a log line or a condition given a name does not. A reviewed change
-    # of these units updates its numbers here)
-    for marker, want in (
-            ("bool read_line(const char* path, char* out, size_t n) {",
-             (5, 2, {"false": 1, "if": 2, "nullptr": 1, "return": 2},
-              {"!": 1, "!=": 1, "*": 3, ",": 6},
-              {"fclose": 1, "fgets": 1, "fopen": 1, "read_line": 1, "strcspn": 1},
-              "{ ; if return ; ; if ; return ; }")),
-            ("struct DrmIo {",
-             (12, 5, {"else": 1, "false": 1, "if": 2, "return": 5, "static": 5, "true": 1},
-              {"&": 2, "*": 2, ",": 12, "::": 4, "<": 1, "==": 2, ">": 1},
-              {"changed": 1, "data": 1, "gpu_clock_now": 1, "ioctl": 1, "level": 1, "load": 1, "name": 4, "now": 1,
-               "read_line": 1, "refused": 1, "set": 1, "strerror": 1, "theirs": 1, "unread": 1, "waited": 1},
-              "{ ; ; ; ; return ; return ; return ; { { } ; ; if return ; ; return ; } { if else } }")),
-            ("void adapt_start(int fd, uint32_t id, const char* path, unsigned start) {",
-             (13, 0, {"break": 4, "case": 4, "catch": 1, "do": 1, "false": 2, "switch": 1, "true": 1, "try": 1, "while": 1},
-              {"&": 1, "*": 1, ",": 14, ":": 4, "::": 19, "<": 1, ">": 1},
-              {"adapt_start": 1, "data": 1, "detach": 1, "milliseconds": 1, "no_worker": 1, "size": 1,
-               "sleep_for": 1, "snprintf": 1, "store": 3, "strerror": 1, "thread": 1, "tick": 1, "w": 1, "what": 4},
-              "{ ; { { } } ; ; try { { ; do ; while ; ; } ; } catch { ; switch { case break ; case break "
-              "; case break ; case break ; } } }")),
-            ("struct DrmStart {",
-             (30, 10, {"close": 3, "false": 3, "if": 6, "return": 10, "static": 4, "true": 3},
-              {"!": 2, "!=": 4, "&": 8, "*": 3, ",": 33, "-": 1, "::": 5, "<": 1, ">=": 1, "|": 1, "||": 3},
-              {"S_ISCHR": 1, "adapt": 1, "adapt_start": 1, "close": 3, "context": 1, "fstat": 1, "held": 1,
-               "ioctl": 2, "level": 1, "makedev": 1, "name": 2, "node": 1, "open": 2, "own": 1, "read_line": 2,
-               "render_thread": 1, "replay_render_thread_on": 1, "snprintf": 2, "state": 1, "strerror": 3,
-               "vkGetPhysicalDeviceProperties2": 1},
-              "{ ; { } ; ; { if { { } ; ; ; } if return ; ; ; return ; } return ; return ; { ; { } ; if "
-              "{ if ; return ; } return ; } { { } ; ; if return ; ; return ; } { { } ; ; if return ; "
-              "return ; } ; { ; ; } ; }")),
-            ("void gpu_clock_device_created(bool drm) {",
-             (8, 5, {"nullptr": 1},
-              {"&": 1, ",": 8, "::": 3, "==": 2},
-              {"getenv": 1, "gpu_clock_device_created": 1, "setting_word": 1, "settings_start": 1, "start": 1,
-               "steam_deck": 1},
-              "{ ; ; ; ; ; { } ; { } ; ; }"))):
-        got = shape(body(clock, marker))
-        if got != want:
-            raise SystemExit(f"vk_gpu_clock.cpp: {marker} has another shape than reviewed (statements, assignments, words, "
-                             f"operators): {got}, not {want}")
+    need("vk_gpu_clock.cpp", clock, ['#include "vk_internal.h"', "std::atomic<bool> gpu_clock_adapting{false};",
+                                     "void gpu_clock_device_created(bool drm) {"])
 
     # (its documentation is the gpu_clock setting's help (system/renderer-settings, RX_VK_GPU_CLOCK's SETTING row in
     # gpu/vk/switches.def), which names the values that hold a clock, and its switch values map to them)
@@ -538,6 +320,31 @@ def build_and_run(cxx, exe, extra=()):
     subprocess.run([str(exe)], check=True)
 
 
+# (the system's calls tests/test_gpu_clock_device.cpp records: each reference to one goes to its __wrap_)
+WRAPPED = ("open", "fstat", "ioctl", "close", "fopen", "fgets", "fclose", "openat", "open64", "creat", "read", "write",
+           "pread", "pwrite", "dup", "dup2", "dup3", "fcntl", "syscall", "fopen64", "fdopen", "freopen", "fread", "fgetc",
+           "getc", "getline", "fstatat", "stat", "lstat", "pthread_create")
+
+
+def device_run(cxx, tmp):
+    """Build and run tests/test_gpu_clock_device.cpp: gpu/vk/vk_gpu_clock.cpp as it is, beside tests/gpu_clock_device's
+    made-up renderer headers (so that its includes find them), its calls to the system linked to the test's recorder"""
+    vk = tmp / "device"
+    (vk / "settings").mkdir(parents=True)
+    for name in ("vk_gpu_clock.cpp", "vk_gpu_clock.h", "gpu_clock.h", "setting_text.h"):
+        (vk / name).write_bytes((ROOT / "gpu/vk" / name).read_bytes())
+    for name in ("vk_internal.h", "settings/settings.h"):
+        (vk / name).write_bytes((ROOT / "tests/gpu_clock_device" / name).read_bytes())
+    exe = tmp / "gpu-clock-device"
+    # (warnings shown, not refused: the renderer's source is built here as its behaviour is checked, not under flags stricter
+    # than its own build's)
+    subprocess.run([cxx, "-std=c++20", "-Wall", "-O0", "-U_FORTIFY_SOURCE", "-pthread",
+                    "-I", str(vk),
+                    str(ROOT / "tests/test_gpu_clock_device.cpp"), "-o", str(exe),
+                    "-Wl," + ",".join("--wrap=" + w for w in WRAPPED)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default="g++")
@@ -545,6 +352,10 @@ def main():
     check_source()
     with tempfile.TemporaryDirectory(prefix="gpu-clock-") as tmp:
         build_and_run(args.cxx, Path(tmp) / "gpu-clock")
+        if sys.platform.startswith("linux"):   # (the device code is Linux's alone: vk_gpu_clock.cpp's #ifdef __linux__)
+            device_run(args.cxx, Path(tmp))
+        else:
+            print("gpu clock: the device code's run is Linux's alone (vk_gpu_clock.cpp); not run here")
         # (the same with an amdgpu_drm.h from before the stable power states: the check must still build there)
         drm_dir = system_drm_dir(args.cxx)
         if drm_dir is None:
