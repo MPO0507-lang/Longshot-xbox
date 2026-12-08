@@ -341,6 +341,12 @@ pub fn is_tree(dir: &Path) -> bool {
     ["host", "game", "gpu/vk", "third_party", "assets"].iter().all(|d| dir.join(d).is_dir())
 }
 
+/// The first folder above the program `exe` (through its links: fs::canonicalize) that is the builder's tree.
+fn tree_above(exe: &Path) -> Option<PathBuf> {
+    let exe = std::fs::canonicalize(exe).ok()?;
+    exe.ancestors().skip(1).find(|d| is_tree(d)).map(Path::to_path_buf)
+}
+
 /// The builder's tree: `given`, else `LONGSHOT_ROOT`, else the sources the program carries, unpacked into the cache
 /// (a release's: crate::sources), else the first folder at or above the program's own that is one (a checkout's
 /// program is under `target/<profile>/`).
@@ -363,9 +369,8 @@ pub fn tree_root(given: Option<&Path>, get: impl Fn(&str) -> Option<String>) -> 
     if !crate::sources::embedded().is_empty() {
         return Ok(crate::sources::unpack_embedded(&cache_root(crate::env_os))?.dir);
     }
-    let exe = std::env::current_exe().ok().and_then(|e| std::fs::canonicalize(e).ok());
-    if let Some(found) = exe.as_deref().and_then(|e| e.ancestors().skip(1).find(|d| is_tree(d))) {
-        return Ok(found.to_path_buf());
+    if let Some(found) = std::env::current_exe().ok().and_then(|e| tree_above(&e)) {
+        return Ok(found);
     }
     Err(Error::player(
         "tools_incomplete",
@@ -512,6 +517,23 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn the_tree_above_the_program_is_taken_in_its_plain_spelling() {
+        // (a developer's longshot-builder started without --root or LONGSHOT_ROOT finds its checkout above itself;
+        // fs::canonicalize spells it \\?\X:\... on Windows, and clang found no header beside a source of the tree,
+        // so every one of them failed to compile)
+        let dir = crate::scratch("tree-above");
+        for d in ["host", "game", "gpu/vk", "third_party", "assets", "target/release"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let exe = dir.join("target/release/longshot-builder.exe");
+        std::fs::write(&exe, b"").unwrap();
+        let found = tree_above(&exe).expect("the tree above the program");
+        assert!(!found.to_string_lossy().starts_with(r"\\?\"), "{}", found.display());
+        assert_eq!(std::fs::canonicalize(&found).unwrap(), std::fs::canonicalize(&dir).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
