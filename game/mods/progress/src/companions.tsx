@@ -12,7 +12,7 @@ import type { Mounted, UiNode } from "longshot/ui";
 import { mapLoaded, state } from "longshot/game";
 import { state as playerState } from "longshot/player";
 import settings from "longshot/settings";
-import { after, every } from "longshot/time";
+import { after, every, now } from "longshot/time";
 import { lang, t } from "longshot/i18n";
 import { gameName, hereNow, loaded, onChange, positionsNow, statesNow } from "./shared";
 import { KIND_ICONS, STORY, conditions, marks, nextStep, parts, text } from "./view";
@@ -225,9 +225,9 @@ const LOOP_LOST_MS = 5000;
 
 function startLoop(c: Catalogue): void {
   loop?.off();
-  lastTick = Date.now();
+  lastTick = now();
   loop = every(COMPANION_EVERY, () => {
-    lastTick = Date.now();
+    lastTick = now();
     tick(c);
   });
 }
@@ -237,7 +237,7 @@ void loaded.then((c) => {
     return;
   mapLoaded.on(() => {
     clearMarks();
-    if (Date.now() - lastTick > LOOP_LOST_MS)
+    if (now() - lastTick > LOOP_LOST_MS)
       startLoop(c);
   });
   // (a read of the game found a value changed: the panel and the marks show it on the next frame, with its own time)

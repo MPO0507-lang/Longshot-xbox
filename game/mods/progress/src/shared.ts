@@ -32,7 +32,8 @@ export const loaded: Promise<Catalogue | null> = files.text("data/catalogue.tsv"
           catalogue = r.value;
           break;
         }
-        if (Date.now() - start >= READ_MS)
+        // (the wall clock, which moves within a callback; set back meanwhile, it yields too)
+        if (Math.abs(Date.now() - start) >= READ_MS)
           return;
       }
     } catch (e) {

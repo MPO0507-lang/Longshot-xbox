@@ -448,9 +448,12 @@ export default {
     await game.frames(240);
     assert.equal(changes(game), was, said(game, READER).join(" | "));
     assert.deepEqual(game.watched, { flags: 0, items: false }, JSON.stringify(game.watched));
-    // (its call reads the game: the count moved, told, and the next call has it)
-    ask(READER);
-    await game.frames(20);
+    // (its call reads the game: the count moved, told, and the next call has it. The calls start a read a second at
+    //  most, on the real clock: asked every 30 frames until one did)
+    for (let i = 0; i < 40 && changes(game) === was; i++) {
+      ask(READER);
+      await game.frames(30);
+    }
     assert.equal(changes(game), was + 1, said(game, READER).join(" | "));
     ask(READER);
     await game.frames(5);
@@ -464,6 +467,10 @@ export default {
     game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
     await game.frames(120);
     assert.equal(changes(game), was + 2, said(game, READER).join(" | "));
+    // (a flag only a line's needs read: the panel's reads find it changed, but no count moves, so nothing is told)
+    game.setFlag("IsGet.Item_Hookshot", 1, { kind: "bool" });
+    await game.frames(240);
+    assert.equal(changes(game), was + 2, "a change that moves no count: " + said(game, READER).join(" | "));
   },
 
   "a mod without state.read is refused the counts": async (game, assert) => {

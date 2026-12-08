@@ -434,6 +434,7 @@ in the whole game and area by area, and the event `system/progress:changed` when
 // mod.toml: permissions = ["state.read"], dependencies = ["? system/progress >= 0.2.0"]
 import { event } from "longshot/mods";
 import { mapLoaded } from "longshot/game";
+import { every } from "longshot/time";
 import { totals } from "mod:system/progress";
 
 async function check(): Promise<void> {
@@ -445,6 +446,7 @@ async function check(): Promise<void> {
 }
 event("system/progress:changed").on(() => void check());
 mapLoaded.on(() => void check());   // a save loaded: its counts
+every(5, () => void check());       // the player's Progress panel and labels may be off: then only a call reads
 ```
 
 - **The answer**: `{ chapter, all, areas }`. `all` and each `areas[key]` are counts by kind, each `{ done, total }`:
@@ -452,11 +454,13 @@ mapLoaded.on(() => void check());   // a save loaded: its counts
   `trade`, `fairy` (Great Fairies), `bean`, `poe` (Big Poes); a kind an area has none of is left out. An area's key is
   the window's: a map's name to its first `_` (`GerudoValley`, `ForestTemple`; `read.mapName(key)` names it in the
   player's language), and `Story` the story's steps. `chapter` is the story's current chapter, 0 the first. The counts
-  are those of the window, from the same catalogue (`game/mods/progress/data/catalogue.tsv`).
+  are those of the window, from the same catalogue (`game/mods/progress/data/catalogue.tsv`); a catalogue Progress
+  cannot read rejects the call (`ModCallError`, `threw`, its message saying why), unlike `null`, no save.
 - **When it moves.** Progress reads the game only when its window (4 times a second), its side panel or its labels
   (each second, in play) or a call of `totals()` asks; it watches nothing between reads, so nothing costs the game a
   frame. `changed` (no data) comes after such a read moved a count: a chest opened shows within a second with the
-  panel or the labels on, else at the next call. A call gives the values read last, at most 3 s old: older, it reads
+  panel or the labels on; with both off and the window closed, nothing comes until a mod calls, so poll too. A call
+  gives the values read last, at most 3 s old: older, it reads
   the game again first (about a millisecond, counted to the caller), else it starts a read whose change `changed`
   tells (one a second at most, however often the mods call). Call it at a load, on `changed`, or on a timer of a few
   seconds, not each frame.
