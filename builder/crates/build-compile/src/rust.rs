@@ -303,12 +303,17 @@ fn remap_flags(target: Target, src: &Path, cc: &[(String, OsString)]) -> Vec<(St
 /// the Rust store's key.
 ///
 /// And the mods' shader compiler's library ([`shaderc_dir`]).
+///
+/// And for every target, the clang the toolchain found ([`KERNEL_CLANG`]): the native areas' kernels are built with it
+/// (game/crates/native-build), whatever compiler the rest takes, GCC on a Linux PC without the sysroot included. In
+/// these variables, it is in the Rust store's key too: another clang builds the library again.
 pub fn cc_env(
     target: Target,
     tc: &crate::toolchain::Toolchain,
     s: &crate::options::Settings,
 ) -> Vec<(String, OsString)> {
     let mut env = compilers_env(target, tc, s);
+    env.push((KERNEL_CLANG.to_owned(), tc.cc.clone().into_os_string()));
     if let Some(dir) = shaderc_dir(target, s) {
         env.push(("SHADERC_LIB_DIR".into(), dir));
     }
@@ -383,6 +388,10 @@ fn compilers_env(
     }
     env
 }
+
+/// The variable [`cc_env`] gives cargo with the toolchain's clang: the native areas' kernels' compiler (native-build's
+/// `BUILDER_CLANG`, read by their build scripts before any lookup of their own).
+pub const KERNEL_CLANG: &str = "LONGSHOT_KERNEL_CLANG";
 
 /// Tells `cc` (and the cmake crate, through it) to read `*FLAGS` as shell words, not split at each space.
 const SHELL_ESCAPED: &str = "CC_SHELL_ESCAPED_FLAGS";
@@ -543,13 +552,48 @@ mod tests {
             OsString::from("--driver-mode=g++ --sysroot=/pinned/sysroot")
         );
         if Target::this_system() == Target::Linux {
-            assert!(cc_env(Target::Linux, &linux_toolchain(Vec::new()), &s).is_empty());
+            let none: Vec<_> = cc_env(Target::Linux, &linux_toolchain(Vec::new()), &s);
+            assert_eq!(
+                none,
+                [(KERNEL_CLANG.to_owned(), OsString::from("/pinned/llvm/bin/clang"))],
+                "the kernels' alone"
+            );
             let mut own = s.clone();
             own.shaderc = Some("/t/shaderc".into());
             assert_eq!(shaderc_dir(Target::Linux, &own), Some(OsString::from("/t/shaderc/lib")));
             assert_eq!(shaderc_dir(Target::WindowsGnu, &own), Some(OsString::new()), "never Linux's for Windows' game");
         }
         assert_eq!(env["CC_SHELL_ESCAPED_FLAGS"], OsString::from("1"));
+    }
+
+    /// The native areas' kernels are built with the clang the toolchain found, on every target: a Linux build without
+    /// the sysroot (GCC on the PATH, clang in the emsdk's default folder) gives cargo no C compiler, and the kernels
+    /// still get the builder's clang. It is in the Rust store's key: another clang, another library.
+    #[test]
+    fn the_kernels_take_the_toolchain_s_clang() {
+        assert_eq!(KERNEL_CLANG, native_build::BUILDER_CLANG, "the variable native-build reads");
+        let s = crate::options::Settings::from_lookup(|_| None);
+        let mut windows = linux_toolchain(Vec::new());
+        windows.windows = true;
+        windows.mingw = Some(PathBuf::from("/no/llvm-mingw"));
+        let sysroot = linux_toolchain(vec!["--sysroot=/pinned/sysroot".into()]);
+        for (target, tc) in
+            [(Target::Linux, &linux_toolchain(Vec::new())), (Target::Linux, &sysroot), (Target::WindowsGnu, &windows)]
+        {
+            let cc = cc_env(target, tc, &s);
+            let kernel: Vec<_> = cc.iter().filter(|(k, _)| k == KERNEL_CLANG).collect();
+            assert_eq!(kernel, [&(KERNEL_CLANG.to_owned(), OsString::from("/pinned/llvm/bin/clang"))], "{target:?}");
+            let inputs = crate::rust_store::Inputs { files: Default::default(), manifest: String::new() };
+            let mut other = tc.clone();
+            other.cc = PathBuf::from("/other/clang");
+            assert_ne!(
+                inputs.key("t", target.triple(), &cc, &[]),
+                inputs.key("t", target.triple(), &cc_env(target, &other, &s), &[]),
+                "{target:?}: another clang is another library"
+            );
+        }
+        let linux = cc_env(Target::Linux, &linux_toolchain(Vec::new()), &s);
+        assert!(!linux.iter().any(|(k, _)| k.starts_with("CC_")), "the rest keeps the PATH's compiler: {linux:?}");
     }
 
     /// A flag with a space (a sysroot under a folder with one) or a Windows path stays one flag.
