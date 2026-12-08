@@ -10,6 +10,8 @@ export type Reader = {
   held(item: string): number | null;
   /** A flag's value; null when this build does not know the name or the game's flags are not made yet. */
   flag(name: string): number | null;
+  /** Whether one of `items` arrived in this run for `reason` (`granted`'s). */
+  got(items: readonly string[], reason: string): boolean;
 };
 
 /** The sum of the counts of `names`; null as soon as one is not known. */
@@ -30,6 +32,8 @@ export function value(read: Reader, c: Condition): number | null {
     return read.held(c.item);
   if ("flag" in c)
     return read.flag(c.flag);
+  if ("got" in c)
+    return read.got(c.got, c.reason) ? 1 : 0;
   if (c.count === "bottles")
     return sum(read, BOTTLES);
   if (c.count === "milk")

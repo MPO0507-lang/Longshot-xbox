@@ -1,19 +1,22 @@
-// The achievements, one row each, in the order of the RetroAchievements base set for the N64 game: the 51 of its 97
-// that the game side can see happen (the 46 others, and why: docs/user/achievements.md). Only the milestones are
+// The achievements, one row each, in the order of the RetroAchievements base set for the N64 game: the 57 of its 97
+// that a mod can see happen (the 40 others, and why: README.md, "Not tracked yet"). Only the milestones are
 // shared: every title, description and icon is Longshot's own.
 //
 // A row is met when all of its conditions hold (`all`), or any of them (`any`: a bag's tiers, where the bigger one
 // counts too). A condition is an item Link holds (`held`, by the game's own pouch names, `Longshot.exe mod data`'s
 // items), a flag of the game (`longshot/game`'s flags, by the game's own names), or one of three counts this mod adds
 // up itself: `bottles` (every bottle Link holds, whatever is in it), `milk` (the bottles of milk among them) and `songs`
-// (the twelve songs learned). `atLeast` is 1 when left out.
+// (the twelve songs learned). `atLeast` is 1 when left out. `got` is an item seen arriving this run, for that
+// `reason` (`longshot/items`' `granted`: `pickedUp` for a chest's or the ground's, not a shop's `bought`), for a
+// milestone the inventory alone cannot tell.
 //
 // Icons: images/<id>.png once unlocked, images/<id>_locked.png before (scripts/make_achievement_icons.py draws them).
 
 export type Condition =
   | { item: string; atLeast?: number }
   | { flag: string; atLeast?: number }
-  | { count: "bottles" | "milk" | "songs"; atLeast?: number };
+  | { count: "bottles" | "milk" | "songs"; atLeast?: number }
+  | { got: string[]; reason: string };
 
 export type Achievement = { id: string; title: string; description: string } &
   ({ all: Condition[] } | { any: Condition[] });
@@ -34,6 +37,7 @@ export const ACHIEVEMENTS: readonly Achievement[] = [
   { id: "temple_water", title: "Water Temple", description: "Complete the Water Temple and receive the Water Medallion.", all: [{ item: "Item_Medal_Water" }] },
   { id: "temple_shadow", title: "Shadow Temple", description: "Complete the Shadow Temple and receive the Shadow Medallion.", all: [{ item: "Item_Medal_Shadow" }] },
   { id: "gerudo_card", title: "Honorary Gerudo", description: "Earn the Gerudo's Card.", all: [{ item: "Item_Token_Gerudo" }] },
+  { id: "deku_nuts_biggest", title: "Biggest Deku Nut Bag", description: "Get your second Deku Nut capacity upgrade.", all: [{ item: "Item_NutBag_Large" }] },
   { id: "silver_gauntlets", title: "Silver Strength", description: "Find the Silver Gauntlets in the Spirit Temple.", any: [{ item: "Armor_Adult_Gauntlet_Silver" }, { item: "Armor_Adult_Gauntlet_Gold" }] },
   { id: "temple_spirit", title: "Spirit Temple", description: "Complete the Spirit Temple and receive the Spirit Medallion.", all: [{ item: "Item_Medal_Spirit" }] },
   { id: "light_arrow", title: "Arrows of Light", description: "Meet Princess Zelda once more and receive the Light Arrow.", all: [{ item: "Item_Arrow_Light" }] },
@@ -41,15 +45,20 @@ export const ACHIEVEMENTS: readonly Achievement[] = [
   { id: "bullet_bag_big", title: "Big Bullet Bag", description: "Win your first Bullet Bag upgrade at a target range.", any: [{ item: "Item_BulletBag_Medium" }, { item: "Item_BulletBag_Large" }] },
   { id: "milk", title: "Fresh from the Farm", description: "Fill a bottle with milk.", all: [{ count: "milk" }] },
   { id: "bullet_bag_biggest", title: "Biggest Bullet Bag", description: "Win your second Bullet Bag upgrade at a target range.", all: [{ item: "Item_BulletBag_Large" }] },
+  { id: "deku_sticks_big", title: "Big Deku Stick Bag", description: "Get your first Deku Stick capacity upgrade.", any: [{ item: "Item_StickBag_Medium" }, { item: "Item_StickBag_Large" }] },
+  { id: "hylian_shield_free", title: "Finders Keepers", description: "Find a Hylian Shield without paying for it.", all: [{ got: ["Weapon_Shield_Hylian"], reason: "pickedUp" }] },
   { id: "bomb_bag_big", title: "Big Bomb Bag", description: "Win your first Bomb Bag upgrade.", any: [{ item: "Item_BombBag_Medium" }, { item: "Item_BombBag_Large" }] },
   { id: "bomb_bag_biggest", title: "Biggest Bomb Bag", description: "Win your second Bomb Bag upgrade.", all: [{ item: "Item_BombBag_Large" }] },
   { id: "bombchus", title: "Fuse on Wheels", description: "Get some Bombchus.", all: [{ item: "Item_Bombchu" }] },
   { id: "dins_fire", title: "Din's Fire", description: "Receive Din's Fire.", all: [{ item: "Item_DinFire" }] },
+  { id: "deku_nuts_big", title: "Big Deku Nut Bag", description: "Get your first Deku Nut capacity upgrade.", any: [{ item: "Item_NutBag_Medium" }, { item: "Item_NutBag_Large" }] },
   { id: "magic_bean", title: "Plant It and See", description: "Get a Magic Bean.", all: [{ item: "Item_MagicBean" }] },
   { id: "silver_scale", title: "Deep Diver", description: "Win the Silver Scale in Zora's Domain.", any: [{ item: "Item_Scale_Silver" }, { item: "Item_Scale_Gold" }] },
   { id: "farores_wind", title: "Farore's Wind", description: "Receive Farore's Wind.", all: [{ item: "Item_FaroreWind" }] },
+  { id: "deku_sticks_biggest", title: "Biggest Deku Stick Bag", description: "Get your second Deku Stick capacity upgrade.", all: [{ item: "Item_StickBag_Large" }] },
   { id: "mask_of_truth", title: "Seeing Through Lies", description: "Finish the mask shop's errands and earn the Mask of Truth.", all: [{ item: "Armor_Child_Mask_Truth" }] },
   { id: "hookshot", title: "Grappling Hook", description: "Get the Hookshot.", any: [{ item: "Item_Hookshot" }, { item: "Item_Longshot" }] },
+  { id: "scarecrow_song", title: "A Song of Your Own", description: "Teach the scarecrow a tune, and hear it played back.", all: [{ item: "Item_Melody_ScarecrowSong" }] },
   { id: "big_poes", title: "Ghost Buster", description: "Defeat ten Big Poes.", all: [{ flag: "DefeatedEnemyNum.Enemy_Poe_Big", atLeast: 10 }] },
   { id: "all_bottles", title: "Bottled Up", description: "Hold all five bottles.", all: [{ count: "bottles", atLeast: 5 }] },
   { id: "quiver_big", title: "Big Quiver", description: "Win your first quiver upgrade.", any: [{ item: "Item_Quiver_Medium" }, { item: "Item_Quiver_Large" }] },

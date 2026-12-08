@@ -15,6 +15,8 @@ function itemNames(): string[] {
     for (const c of "all" in a ? a.all : a.any)
       if ("item" in c)
         names.add(c.item);
+      else if ("got" in c)
+        c.got.forEach((item) => names.add(item));
   return [...names];
 }
 
@@ -25,7 +27,7 @@ export default {
     run: async (game, assert) => {
       await game.start();
       await game.frames(120);
-      assert.ok(game.logs.some((l) => /^achievements: \d+ of 51 unlocked$/.test(l.text)), "its start line");
+      assert.ok(game.logs.some((l) => /^achievements: \d+ of 57 unlocked$/.test(l.text)), "its start line");
       const unknown = flagNames().filter((name) => game.flag(name) === null);
       assert.deepEqual(unknown, [], "every flag known");
       assert.deepEqual(game.logs.filter((l) => l.level === "warn").map((l) => l.text), [], "no flag it cannot read");

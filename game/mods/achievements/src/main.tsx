@@ -1,4 +1,4 @@
-// Achievements, a system mod: 51 milestones of the game (list.ts, in the RetroAchievements set's order, in Longshot's
+// Achievements, a system mod: 57 milestones of the game (list.ts, in the RetroAchievements set's order, in Longshot's
 // own words and icons), each unlocked once on this PC, with a pop-up as one is earned and a page in the Mods tab
 // that lists them all. TypeScript, through the public API alone: the items Link holds and the game's flags
 // (state.read, items.read), the mod's own storage (storage), a HUD root (ui.hud) and its page (ui.settings).
@@ -51,12 +51,14 @@ function loadUnlocked(): Record<string, string> {
 let unlocked = loadUnlocked();
 let paused = false;          // (a debug tool was on in this run)
 let due = true;              // (a check at the next frame in play)
+const arrived = new Set<string>();   // ("<item> <reason>" of each item granted in this run, for the `got` rows)
 let toast: Mounted | null = null;
 
 /** The game's reads, with the flags this build does not know read as null (and said once). */
 const flagKnown = new Map<string, boolean>();
 const reader: Reader = {
   held: (item) => held(item),
+  got: (items, reason) => items.some((item) => arrived.has(`${item} ${reason}`)),
   flag(name) {
     let known = flagKnown.get(name);
     if (known === undefined) {
@@ -121,7 +123,8 @@ update.on(() => {
 every(1, () => {
   due = true;
 });
-granted.on(() => {
+granted.on((e) => {
+  arrived.add(`${e.item} ${e.reason}`);
   due = true;
 });
 readChanged.on(({ mod, id }) => {

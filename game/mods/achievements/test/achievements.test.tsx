@@ -23,11 +23,14 @@ async function play(game: FakeGame) {
 }
 
 const tests: Record<string, Test> = {
-  "51 rows, each id once, in the RetroAchievements set's order": async (_game, assert) => {
-    assert.equal(ACHIEVEMENTS.length, 51);
-    assert.equal(new Set(ACHIEVEMENTS.map((a) => a.id)).size, 51, "ids unique");
+  "57 rows, each id once, in the RetroAchievements set's order": async (_game, assert) => {
+    assert.equal(ACHIEVEMENTS.length, 57);
+    assert.equal(new Set(ACHIEVEMENTS.map((a) => a.id)).size, 57, "ids unique");
     assert.equal(ACHIEVEMENTS[0].id, "stone_forest");
-    assert.equal(ACHIEVEMENTS[50].id, "golden_scale");
+    assert.equal(ACHIEVEMENTS[56].id, "golden_scale");
+    const at = (id: string) => ACHIEVEMENTS.findIndex((a) => a.id === id);
+    assert.ok(at("deku_sticks_big") < at("hylian_shield_free") && at("hylian_shield_free") < at("deku_nuts_big") &&
+      at("deku_nuts_big") < at("deku_sticks_biggest") && at("deku_sticks_biggest") < at("scarecrow_song"), "the set's order");
     assert.equal(SONGS.length, 12);
     assert.ok(BOTTLES.includes("Item_Bottle_Milk") && BOTTLES.includes("Item_Bottle_HalfMilk"), "milk is a bottle");
     for (const a of ACHIEVEMENTS)
@@ -53,6 +56,22 @@ const tests: Record<string, Test> = {
     game.setHeld("Item_BombBag_Large", 1);
     await play(game);
     assert.deepEqual(unlockLines(game), ["bomb_bag_big", "bomb_bag_biggest"]);
+  },
+
+  "the Deku Stick and Deku Nut bags, and the scarecrow's song": async (game, assert) => {
+    game.setHeld("Item_StickBag_Medium", 1).setHeld("Item_NutBag_Large", 1).setHeld("Item_Melody_ScarecrowSong", 1);
+    await play(game);
+    assert.deepEqual(unlockLines(game), ["deku_nuts_biggest", "deku_sticks_big", "deku_nuts_big", "scarecrow_song"]);
+  },
+
+  "a Hylian Shield found unlocks, one bought does not": async (game, assert) => {
+    await play(game);
+    game.takeItem("Weapon_Shield_Hylian", 1, "bought");
+    await game.frames(3);
+    assert.deepEqual(unlockLines(game), [], "bought");
+    game.takeItem("Weapon_Shield_Hylian", 1, "pickedUp");
+    await game.frames(3);
+    assert.deepEqual(unlockLines(game), ["hylian_shield_free"], "found");
   },
 
   "the counts: bottles, milk and songs": async (game, assert) => {
@@ -108,7 +127,7 @@ const tests: Record<string, Test> = {
     game.setHeld("Item_Stone_Forest", 1);
     await play(game);
     assert.deepEqual(unlockLines(game), [], "not unlocked again");
-    assert.ok(game.logs.some((l) => l.text === "achievements: 1 of 51 unlocked"));
+    assert.ok(game.logs.some((l) => l.text === "achievements: 1 of 57 unlocked"));
   },
 
   "the pop-up names one, or counts more than three": async (game, assert) => {
@@ -136,7 +155,7 @@ const tests: Record<string, Test> = {
     await play(game);
     game.ui.host("system/achievements");
     await game.frames(3);
-    assert.ok(game.ui.find("1 of 51 unlocked"), "the count");
+    assert.ok(game.ui.find("1 of 57 unlocked"), "the count");
     assert.equal(game.ui.findAll("Achievement alerts").length, 0, "the switch not on the page: the game lists it above");
     assert.ok(game.ui.find("Kokiri's Emerald") && game.ui.find("Free the Great Deku Tree from its curse."));
     const { missed } = game.ui.reachable();

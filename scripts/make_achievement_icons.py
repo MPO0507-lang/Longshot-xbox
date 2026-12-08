@@ -168,6 +168,10 @@ def sack(kind, tier):
         out += [("dark", disc(0.50, 0.63, 0.09)), ("dark", line(0.55, 0.55, 0.60, 0.49, 0.025))]
     elif kind == "arrow":
         out += [("dark", line(0.38, 0.74, 0.62, 0.50, 0.035)), ("dark", poly((0.62, 0.50), (0.56, 0.50), (0.62, 0.56)))]
+    elif kind == "stick":   # (two crossed sticks)
+        out += [("dark", line(0.40, 0.74, 0.60, 0.50, 0.03)), ("dark", line(0.60, 0.74, 0.40, 0.50, 0.03))]
+    elif kind == "nut":   # (one nut, its seam across)
+        out += [("dark", disc(0.50, 0.63, 0.085)), ("shade", rect(0.42, 0.62, 0.58, 0.64))]
     else:
         out += [("dark", disc(x, y, 0.035)) for x, y in ((0.43, 0.60), (0.53, 0.58), (0.48, 0.68), (0.58, 0.67))]
     for k in range(tier):   # (one star for Big, two for Biggest)
@@ -344,6 +348,7 @@ ITEMS = {   # (id: badge colour, emblem)
     "gerudo_card": ((170, 80, 120), card), "mask_of_truth": ((90, 110, 150), mask),
     "bombchus": ((140, 60, 60), bombchu), "magic_bean": ((90, 130, 50), bean), "double_defense": ((180, 60, 80), heart),
     "dins_fire": ((200, 70, 40), flame), "farores_wind": ((50, 150, 80), wind), "nayrus_love": ((60, 100, 200), crystal),
+    "hylian_shield_free": ((50, 90, 160), shield), "scarecrow_song": ((150, 110, 70), note),
     "fire_arrow": ((200, 80, 40), arrow), "ice_arrow": ((60, 150, 200), arrow), "light_arrow": ((210, 180, 70), arrow),
 }
 
@@ -368,10 +373,12 @@ def design(id_):
     if id_.startswith("temple_"):
         return {"temple_forest": (48, 128, 64), "temple_fire": (192, 64, 40), "temple_water": (40, 104, 196),
                 "temple_shadow": (96, 64, 140), "temple_spirit": (204, 120, 48)}[id_], temple()
-    m = re.fullmatch(r"(bomb_bag|quiver|bullet_bag)_(big|biggest)", id_)
+    m = re.fullmatch(r"(bomb_bag|quiver|bullet_bag|deku_sticks|deku_nuts)_(big|biggest)", id_)
     if m:
-        kind = {"bomb_bag": "bomb", "quiver": "arrow", "bullet_bag": "seeds"}[m.group(1)]
-        return {"bomb": (88, 96, 120), "arrow": (128, 100, 60), "seeds": (110, 130, 60)}[kind], sack(kind, 1 if m.group(2) == "big" else 2)
+        kind = {"bomb_bag": "bomb", "quiver": "arrow", "bullet_bag": "seeds", "deku_sticks": "stick", "deku_nuts": "nut"}[m.group(1)]
+        colour = {"bomb": (88, 96, 120), "arrow": (128, 100, 60), "seeds": (110, 130, 60), "stick": (120, 96, 56),
+                  "nut": (136, 104, 64)}[kind]
+        return colour, sack(kind, 1 if m.group(2) == "big" else 2)
     m = re.fullmatch(r"skulltula_(\d+)", id_)
     if m:
         return (150, 120, 40), token(int(m.group(1)))

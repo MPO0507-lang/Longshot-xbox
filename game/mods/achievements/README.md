@@ -2,9 +2,9 @@
 
 A system mod.
 
-51 milestones of the game, each unlocked once on this PC, with a pop-up as one is earned and a page in the Mods tab
+57 milestones of the game, each unlocked once on this PC, with a pop-up as one is earned and a page in the Mods tab
 that lists them all. The list follows the RetroAchievements base set for the N64 game, one row for each of its
-achievements that the game side can see happen and in its order; only the milestones are shared: every title,
+achievements that a mod can see happen and in its order; only the milestones are shared: every title,
 description and icon here is Longshot's own.
 
 - **When it checks:** once a second while the game is in play, and at the next frame after an item reaches Link's pouch.
@@ -17,7 +17,7 @@ description and icon here is Longshot's own.
   unlocks for the rest of it, and the page says why.
 - **The pop-up:** a HUD root at the top right for 5 seconds, each achievement just earned with its icon; more than three
   at once show as one line, "N achievements unlocked". The player may move or hide it in the Mods tab's HUD layout.
-- **The page:** the mod's page in the Mods tab, under the game's own Achievement alerts row: "N of 51 unlocked", and every achievement
+- **The page:** the mod's page in the Mods tab, under the game's own Achievement alerts row: "N of 57 unlocked", and every achievement
   with its icon, title, description and the day it was earned. Only the rows on screen are made.
 
 ## Settings and keys
@@ -45,6 +45,8 @@ None.
 `src/list.ts`. A row is met when all of its conditions hold, or any of them for a bag's tiers (a bigger one counts for
 the smaller). Item names are the game's own pouch names (`Longshot.exe mod data`'s items); three counts are the mod's
 own: the bottles Link holds whatever is in them, the milk among them (full or half), and the twelve songs learned.
+One row (Finders Keepers) needs to know how an item came: a Hylian Shield seen arriving in this run as a chest's
+or the ground's (`granted`'s reason `pickedUp`), not a shop's (`bought`); the inventory alone cannot tell.
 
 | # | Achievement | Description | Unlocks when Link holds |
 |---|---|---|---|
@@ -63,51 +65,65 @@ own: the bottles Link holds whatever is in them, the milk among them (full or ha
 | 13 | **Water Temple** | Complete the Water Temple and receive the Water Medallion. | `Item_Medal_Water` |
 | 14 | **Shadow Temple** | Complete the Shadow Temple and receive the Shadow Medallion. | `Item_Medal_Shadow` |
 | 15 | **Honorary Gerudo** | Earn the Gerudo's Card. | `Item_Token_Gerudo` |
-| 16 | **Silver Strength** | Find the Silver Gauntlets in the Spirit Temple. | `Armor_Adult_Gauntlet_Silver` or `Armor_Adult_Gauntlet_Gold` |
-| 17 | **Spirit Temple** | Complete the Spirit Temple and receive the Spirit Medallion. | `Item_Medal_Spirit` |
-| 18 | **Arrows of Light** | Meet Princess Zelda once more and receive the Light Arrow. | `Item_Arrow_Light` |
-| 19 | **The Evil King Sealed** | Defeat Ganon. | flag `DefeatedEnemyNum.Enemy_DungeonBoss_Ganon` |
-| 20 | **Big Bullet Bag** | Win your first Bullet Bag upgrade at a target range. | `Item_BulletBag_Medium` or `Item_BulletBag_Large` |
-| 21 | **Fresh from the Farm** | Fill a bottle with milk. | milk (counted) |
-| 22 | **Biggest Bullet Bag** | Win your second Bullet Bag upgrade at a target range. | `Item_BulletBag_Large` |
-| 23 | **Big Bomb Bag** | Win your first Bomb Bag upgrade. | `Item_BombBag_Medium` or `Item_BombBag_Large` |
-| 24 | **Biggest Bomb Bag** | Win your second Bomb Bag upgrade. | `Item_BombBag_Large` |
-| 25 | **Fuse on Wheels** | Get some Bombchus. | `Item_Bombchu` |
-| 26 | **Din's Fire** | Receive Din's Fire. | `Item_DinFire` |
-| 27 | **Plant It and See** | Get a Magic Bean. | `Item_MagicBean` |
-| 28 | **Deep Diver** | Win the Silver Scale in Zora's Domain. | `Item_Scale_Silver` or `Item_Scale_Gold` |
-| 29 | **Farore's Wind** | Receive Farore's Wind. | `Item_FaroreWind` |
-| 30 | **Seeing Through Lies** | Finish the mask shop's errands and earn the Mask of Truth. | `Armor_Child_Mask_Truth` |
-| 31 | **Grappling Hook** | Get the Hookshot. | `Item_Hookshot` or `Item_Longshot` |
-| 32 | **Ghost Buster** | Defeat ten Big Poes. | flag `DefeatedEnemyNum.Enemy_Poe_Big` ≥ 10 |
-| 33 | **Bottled Up** | Hold all five bottles. | bottles (counted) ≥ 5 |
-| 34 | **Big Quiver** | Win your first quiver upgrade. | `Item_Quiver_Medium` or `Item_Quiver_Large` |
-| 35 | **Fireproof** | Get the Goron Tunic. | `Armor_Adult_Goron` |
-| 36 | **Flaming Arrows** | Get the Fire Arrow. | `Item_Arrow_Fire` |
-| 37 | **Eye for the Hidden** | Get the Lens of Truth. | `Item_GlassTruth` |
-| 38 | **A Blade That Won't Break** | Get Biggoron's Sword. | `Weapon_Sword_Biggoron` |
-| 39 | **Biggest Quiver** | Win your second quiver upgrade. | `Item_Quiver_Large` |
-| 40 | **Frozen Arrows** | Clear the Gerudo Training Ground and claim its prize. | `Item_Arrow_Ice` |
-| 41 | **Crystal Barrier** | Receive Nayru's Love. | `Item_NayruLove` |
-| 42 | **Maestro** | Learn all twelve songs. | songs (counted) ≥ 12 |
-| 43 | **Heart of a Hero** | Grow to all twenty hearts. | flag `PlayerStatus.MaxLife` ≥ 80 |
-| 44 | **Tough as Stone** | Halve the damage you take. | `Item_FairyBless_DefenseDouble` |
-| 45 | **Spider Hunter** | Collect 10 Gold Skulltula Tokens. | `Item_Token_Gold` ≥ 10 |
-| 46 | **Spider Tracker** | Collect 20 Gold Skulltula Tokens. | `Item_Token_Gold` ≥ 20 |
-| 47 | **Spider Stalker** | Collect 30 Gold Skulltula Tokens. | `Item_Token_Gold` ≥ 30 |
-| 48 | **Spider Slayer** | Collect 40 Gold Skulltula Tokens. | `Item_Token_Gold` ≥ 40 |
-| 49 | **Spider Bane** | Collect 50 Gold Skulltula Tokens. | `Item_Token_Gold` ≥ 50 |
-| 50 | **Curse Lifted** | Collect all 100 Gold Skulltula Tokens. | `Item_Token_Gold` ≥ 100 |
-| 51 | **Deeper Diver** | Land a big fish as an adult and win the Golden Scale. | `Item_Scale_Gold` |
+| 16 | **Biggest Deku Nut Bag** | Get your second Deku Nut capacity upgrade. | `Item_NutBag_Large` |
+| 17 | **Silver Strength** | Find the Silver Gauntlets in the Spirit Temple. | `Armor_Adult_Gauntlet_Silver` or `Armor_Adult_Gauntlet_Gold` |
+| 18 | **Spirit Temple** | Complete the Spirit Temple and receive the Spirit Medallion. | `Item_Medal_Spirit` |
+| 19 | **Arrows of Light** | Meet Princess Zelda once more and receive the Light Arrow. | `Item_Arrow_Light` |
+| 20 | **The Evil King Sealed** | Defeat Ganon. | flag `DefeatedEnemyNum.Enemy_DungeonBoss_Ganon` |
+| 21 | **Big Bullet Bag** | Win your first Bullet Bag upgrade at a target range. | `Item_BulletBag_Medium` or `Item_BulletBag_Large` |
+| 22 | **Fresh from the Farm** | Fill a bottle with milk. | milk (counted) |
+| 23 | **Biggest Bullet Bag** | Win your second Bullet Bag upgrade at a target range. | `Item_BulletBag_Large` |
+| 24 | **Big Deku Stick Bag** | Get your first Deku Stick capacity upgrade. | `Item_StickBag_Medium` or `Item_StickBag_Large` |
+| 25 | **Finders Keepers** | Find a Hylian Shield without paying for it. | `Weapon_Shield_Hylian` arriving `pickedUp` (a chest's or the ground's, not bought) |
+| 26 | **Big Bomb Bag** | Win your first Bomb Bag upgrade. | `Item_BombBag_Medium` or `Item_BombBag_Large` |
+| 27 | **Biggest Bomb Bag** | Win your second Bomb Bag upgrade. | `Item_BombBag_Large` |
+| 28 | **Fuse on Wheels** | Get some Bombchus. | `Item_Bombchu` |
+| 29 | **Din's Fire** | Receive Din's Fire. | `Item_DinFire` |
+| 30 | **Big Deku Nut Bag** | Get your first Deku Nut capacity upgrade. | `Item_NutBag_Medium` or `Item_NutBag_Large` |
+| 31 | **Plant It and See** | Get a Magic Bean. | `Item_MagicBean` |
+| 32 | **Deep Diver** | Win the Silver Scale in Zora's Domain. | `Item_Scale_Silver` or `Item_Scale_Gold` |
+| 33 | **Farore's Wind** | Receive Farore's Wind. | `Item_FaroreWind` |
+| 34 | **Biggest Deku Stick Bag** | Get your second Deku Stick capacity upgrade. | `Item_StickBag_Large` |
+| 35 | **Seeing Through Lies** | Finish the mask shop's errands and earn the Mask of Truth. | `Armor_Child_Mask_Truth` |
+| 36 | **Grappling Hook** | Get the Hookshot. | `Item_Hookshot` or `Item_Longshot` |
+| 37 | **A Song of Your Own** | Teach the scarecrow a tune, and hear it played back. | `Item_Melody_ScarecrowSong` |
+| 38 | **Ghost Buster** | Defeat ten Big Poes. | flag `DefeatedEnemyNum.Enemy_Poe_Big` ≥ 10 |
+| 39 | **Bottled Up** | Hold all five bottles. | bottles (counted) ≥ 5 |
+| 40 | **Big Quiver** | Win your first quiver upgrade. | `Item_Quiver_Medium` or `Item_Quiver_Large` |
+| 41 | **Fireproof** | Get the Goron Tunic. | `Armor_Adult_Goron` |
+| 42 | **Flaming Arrows** | Get the Fire Arrow. | `Item_Arrow_Fire` |
+| 43 | **Eye for the Hidden** | Get the Lens of Truth. | `Item_GlassTruth` |
+| 44 | **A Blade That Won't Break** | Get Biggoron's Sword. | `Weapon_Sword_Biggoron` |
+| 45 | **Biggest Quiver** | Win your second quiver upgrade. | `Item_Quiver_Large` |
+| 46 | **Frozen Arrows** | Clear the Gerudo Training Ground and claim its prize. | `Item_Arrow_Ice` |
+| 47 | **Crystal Barrier** | Receive Nayru's Love. | `Item_NayruLove` |
+| 48 | **Maestro** | Learn all twelve songs. | songs (counted) ≥ 12 |
+| 49 | **Heart of a Hero** | Grow to all twenty hearts. | flag `PlayerStatus.MaxLife` ≥ 80 |
+| 50 | **Tough as Stone** | Halve the damage you take. | `Item_FairyBless_DefenseDouble` |
+| 51 | **Spider Hunter** | Collect 10 Gold Skulltula Tokens. | `Item_Token_Gold` ≥ 10 |
+| 52 | **Spider Tracker** | Collect 20 Gold Skulltula Tokens. | `Item_Token_Gold` ≥ 20 |
+| 53 | **Spider Stalker** | Collect 30 Gold Skulltula Tokens. | `Item_Token_Gold` ≥ 30 |
+| 54 | **Spider Slayer** | Collect 40 Gold Skulltula Tokens. | `Item_Token_Gold` ≥ 40 |
+| 55 | **Spider Bane** | Collect 50 Gold Skulltula Tokens. | `Item_Token_Gold` ≥ 50 |
+| 56 | **Curse Lifted** | Collect all 100 Gold Skulltula Tokens. | `Item_Token_Gold` ≥ 100 |
+| 57 | **Deeper Diver** | Land a big fish as an adult and win the Golden Scale. | `Item_Scale_Gold` |
 
 ### Not tracked yet
 
-The set's other 46 each need a signal this list does not read yet: bosses fought a certain way (20: before an attack,
-without being hit, without an item or a healing fairy, with three hearts, against a timer; the game finished with every
-map, compass and boss key, or with none), side quests and minigames with no item of their own (21), capacity upgrades
-for Deku Sticks and Deku Nuts (4), and the Hylian Shield gotten for free (1). Main's API now reports most of what they
-need (`actors.died` and `actors.damaged`, `items.granted`'s reason, `items.checked`, `game.songPlayed`, quest steps by
-`flags.enumValue`); each one is added once a game run has shown its signal.
+The set's other 40, by what each would need:
+
+- **Boss fights fought a certain way** (20): before an attack, without being hit, without an item or a healing fairy,
+  with three hearts, against a timer; the game finished with every map, compass and boss key, or with none. The API
+  reports what most need (`actors.died`, `actors.damaged`, Link's hearts and equipment); each is added once a game run
+  has shown its signal.
+- **Side quests and minigames with no item of their own** (18): Rise and Shine!!, Who Let the Dogs Out, Troublemaker,
+  Super Cucco Catching, You Can Be a Star, Catch Me If You Can, Cuccos' Revenge, Walking on a Tightrope, You Spin Me
+  Round, Last Breath, Lifestyle and Stones, Ghost Chaser, Jump Over, Kiss That Frog, The Fabulous Froggish Tenors, Wind
+  Runner, Mischievous Hero, Accomplished Angler. This version has their people and minigames (their texts are in the
+  game's messages), but no flag of theirs has a known name yet (the game's files name its flags by hash only), and
+  `textShown`, which could see their lines, is not in the game yet.
+- **Probably not in this version** (2): Money Solves Everything (no text about paying the castle's gate guard), and
+  Fishing Lessons as RetroAchievements words it (this version weighs its fish in centimetres, not pounds).
 
 ## Icons
 

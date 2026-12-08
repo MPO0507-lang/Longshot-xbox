@@ -2,7 +2,7 @@
 id = "system/achievements"
 name = "Achievements"
 version = "1.0.0"
-description = "51 milestones of the game, each unlocked once on this PC, with a pop-up as one is earned and a list of them all."
+description = "57 milestones of the game, each unlocked once on this PC, with a pop-up as one is earned and a list of them all."
 author = "Longshot"
 license = "GPL-3.0-or-later"
 api = "0.1"
