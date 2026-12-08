@@ -93,6 +93,7 @@ int main(int count, char **values) {
         assert(starts == 1);
     } else {
         if (!strcmp(scenario, "early archive")) open_as(LAYOUTS_PATH, NULL, "stock2");
+        if (!strcmp(scenario, "early font override")) open_as(FONT_PATH, "custom.bfotf.zs", NULL);
         reject = !strcmp(scenario, "staging fails");
         replaced = !strcmp(scenario, "overridden resources");
         const char *mod_locale = !strcmp(scenario, "custom locale") ? "custom.sarc.zs" : NULL;
@@ -122,7 +123,8 @@ def main() -> None:
         tool = folder / ("guide_admission.exe" if sys.platform == "win32" else "guide_admission")
         unit.write_text(FIXTURE + selector + CHECKS, encoding="utf-8")
         subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Werror", str(unit), "-o", str(tool)], check=True)
-        for case in ("admit", "early archive", "staging fails", "overridden resources", "custom locale", "filesystem overlay"):
+        for case in ("admit", "early archive", "early font override", "staging fails",
+                     "overridden resources", "custom locale", "filesystem overlay"):
             env = os.environ.copy()
             env.pop("HOS_FS_OVERLAY", None)
             if case == "filesystem overlay":

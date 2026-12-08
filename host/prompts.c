@@ -1164,7 +1164,8 @@ int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap) {
     const int which = prompt_archive(key);
     if (which == 0 && hos_prompts_startup_file(key, out, cap)) return 1;
     const int locale = guide_locale_key(key, kn);
-    if (locale || which > 0) {
+    // An early font override also rules out the later Guide: the font might already be in the game.
+    if (locale || which > 0 || (which == 0 && mod)) {
         if (InterlockedCompareExchange(&guide_state, 1, 0) == 0) {
             const char *overlay = getenv("HOS_FS_OVERLAY");
             const char *const files[] = {key, FONT_PATH, TEXTURES_PATH, LAYOUTS_PATH};

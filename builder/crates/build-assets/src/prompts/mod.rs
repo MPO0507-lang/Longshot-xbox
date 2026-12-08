@@ -75,7 +75,7 @@ pub fn wrap(key: u32, otf: &[u8]) -> Vec<u8> {
 }
 
 /// The recipes' versions: raised when the same inputs would make another output ([`crate::cache`]).
-const FONT_RECIPE: &str = "prompts font 1";
+const FONT_RECIPE: &str = "prompts font 2"; // The Guide's stock stick aliases are available in every pack.
 const PS5_MARK_RECIPE: &str = "larger face marks 1";
 const TEXTURES_RECIPE: &str = "prompts textures 2"; // (2: each entry's flags, the N64 / GameCube notes)
 const LAYOUT_RECIPE: &str = "prompts layouts 5"; // (5: the System Guide outputs)
