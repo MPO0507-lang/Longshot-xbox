@@ -220,8 +220,20 @@ fn write_cache(file: &PathBuf, key: &str, cat: &Catalog) {
     }
 }
 
-/// The catalog as the script reads it: the flags' keys (a placement's 64-bit id is past a script's numbers) and what
-/// only the plans need left out.
+/// A flag's kind as one letter of the script's `flags.kind`.
+fn kind_letter(k: Kind) -> char {
+    match k {
+        Kind::Bool => 'b',
+        Kind::Int => 'i',
+        Kind::Enum => 'e',
+        Kind::Bool64 => 'B',
+    }
+}
+
+/// The catalog as the script reads it, in one call within a callback's budget: the flags as columns (their names, their
+/// kinds as one string, their homes), not an object each (3,000 objects cost the call some 12 ms); what sets each and
+/// where else it is used left to [`ProgressHostApi::uses`]; a chest's gifts as whether it has any; the flags' keys (a
+/// placement's 64-bit id is past a script's numbers) and what only the plans need left out.
 fn script_json(cat: &Catalog) -> ApiResult<Json> {
     let mut v =
         serde_json::to_value(cat).map_err(|e| ApiError::host(format!("the catalog could not be written: {e}")))?;
@@ -229,19 +241,24 @@ fn script_json(cat: &Catalog) -> ApiResult<Json> {
         for k in ["version", "language", "depends", "stones"] {
             o.remove(k);
         }
-        if let Some(J::Array(flags)) = o.get_mut("flags") {
-            for f in flags.iter_mut().filter_map(J::as_object_mut) {
-                f.remove("key");
-            }
-        }
+        let names: Vec<&str> = cat.flags.iter().map(|f| f.name.as_str()).collect();
+        let kinds: String = cat.flags.iter().map(|f| kind_letter(f.kind)).collect();
+        let homes: Vec<i64> = cat.flags.iter().map(|f| f.home.map_or(-1, |h| h as i64)).collect();
+        o.insert("flags".into(), json!({ "name": names, "kind": kinds, "home": homes }));
         if let Some(J::Array(chests)) = o.get_mut("chests") {
             for c in chests.iter_mut().filter_map(J::as_object_mut) {
                 c.remove("key");
+                if c.remove("gives").is_some() {
+                    c.insert("gives".into(), J::Bool(true));
+                }
             }
         }
     }
     Json::tree(v)
 }
+
+/// The most flags one `uses` call takes.
+const USES_MAX: usize = 4096;
 
 /// The catalog of `src`: the cache's when it has one of the same files, else made from the RomFS (and kept).
 fn make(src: &Source) -> Made {
@@ -611,6 +628,31 @@ impl ProgressHostApi for Services {
         Json::tree(json!({ "flags": flags, "groups": groups }))
     }
 
+    fn uses(&self, _cx: &mut CallCx<'_>, flags: &Json) -> ApiResult<Json> {
+        let r = Self::progress_ready("uses")?;
+        let cat = &r.catalog;
+        let list = match flags.to_value()? {
+            J::Array(a) if a.len() <= USES_MAX => a,
+            J::Array(a) => {
+                return Err(ApiError::argument(format!("progressHost.uses: {} flags, at most {USES_MAX}", a.len())));
+            }
+            _ => return Err(ApiError::argument("progressHost.uses: a list of flags")),
+        };
+        let out = list
+            .iter()
+            .map(|v| {
+                let f = v.as_u64().and_then(|i| cat.flags.get(usize::try_from(i).ok()?)).ok_or_else(|| {
+                    ApiError::argument(format!(
+                        "progressHost.uses: no flag {v} (the catalog lists {})",
+                        cat.flags.len()
+                    ))
+                })?;
+                Ok(json!({ "by": f.by, "also": f.also }))
+            })
+            .collect::<ApiResult<Vec<J>>>()?;
+        Json::tree(J::Array(out))
+    }
+
     fn set(&self, _cx: &mut CallCx<'_>, flag: i64, value: i64) -> ApiResult<bool> {
         let r = Self::progress_ready("set")?;
         let cat = &r.catalog;
@@ -705,9 +747,18 @@ mod tests {
         Catalog {
             version: progress::catalog::VERSION,
             flags: vec![
-                Flag { key: 0xdead_beef, kind: Kind::Bool, name: "IsTreasureBoxOpen.7".into(), ..Flag::default() },
+                Flag {
+                    key: 0xdead_beef,
+                    kind: Kind::Bool,
+                    name: "IsTreasureBoxOpen.7".into(),
+                    home: Some(0),
+                    by: "ActorLogicTreasureBox".into(),
+                    also: vec![1],
+                    ..Flag::default()
+                },
                 Flag { key: 0x1234_5678_9abc_def0, kind: Kind::Bool64, ..Flag::default() },
             ],
+            places: vec!["A_Level_Room_1".into(), "Dm_A_0010".into()],
             chests: vec![Chest {
                 flag: 0,
                 item: "Item_Range_Bow".into(),
@@ -724,12 +775,21 @@ mod tests {
     fn the_script_gets_no_keys_past_its_numbers() {
         let j = script_json(&catalog()).expect("written");
         let t = j.as_tree().expect("a tree");
-        assert!(t["flags"].as_array().unwrap().iter().all(|f| f.get("key").is_none()), "{t}");
+        assert_eq!(t["flags"], json!({ "name": ["IsTreasureBoxOpen.7", ""], "kind": "bB", "home": [0, -1] }), "{t}");
         assert!(t["chests"][0].get("key").is_none());
         assert_eq!(t["chests"][0]["item"], "Item_Range_Bow");
+        assert_eq!(t["chests"][0]["gives"], true, "whether it gives, not what");
         for gone in ["version", "language", "depends", "stones"] {
             assert!(t.get(gone).is_none(), "{gone}");
         }
+    }
+
+    #[test]
+    fn a_chest_that_gives_nothing_says_so_by_leaving_gives_out() {
+        let mut cat = catalog();
+        cat.chests[0].gives.clear();
+        let j = script_json(&cat).expect("written");
+        assert!(j.as_tree().expect("a tree")["chests"][0].get("gives").is_none());
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 import type { ChecklistItem } from "longshot/ui/kit";
 import type {
-  ProgressHostArea, ProgressHostCatalog, ProgressHostGift, ProgressHostGroup, ProgressHostValues,
+  ProgressHostArea, ProgressHostCatalog, ProgressHostGroup, ProgressHostUse, ProgressHostValues,
 } from "longshot/progress-host";
 
 /** A text in the player's language (longshot/i18n's t). */
@@ -26,6 +26,21 @@ export function keyOf(key: string): { group: number } | { flag: number } | null 
   if (!Number.isInteger(n) || n < 0)
     return null;
   return key.startsWith("g:") ? { group: n } : key.startsWith("f:") ? { flag: n } : null;
+}
+
+/** Flag `f`'s name in the game ("" a placement's flag's). */
+export const nameOf = (cat: ProgressHostCatalog, f: number) => cat.flags.name[f] ?? "";
+
+/** Flag `f`'s home: where the game uses it most, its index in `places`; undefined none. */
+function homeOf(cat: ProgressHostCatalog, f: number): number | undefined {
+  const h = cat.flags.home[f] ?? -1;
+  return h >= 0 ? h : undefined;
+}
+
+/** The chapter flag `f` is, its index in `chapters`; undefined none. */
+function chapterOf(cat: ProgressHostCatalog, f: number): number | undefined {
+  const c = cat.chapters.findIndex((ch) => ch.flag === f);
+  return c >= 0 ? c : undefined;
 }
 
 /** A flag's game name in words: its parts (by `_` and `.`) apart, each split where a capital starts a word
@@ -81,13 +96,13 @@ export function fit(text: string, max: number): string {
  *  not met yet) it is shown off and cannot be changed. */
 function flagRow(cat: ProgressHostCatalog, values: ProgressHostValues | null, f: number, label: string, tr: Tr,
   help?: string): ChecklistItem {
-  const flag = cat.flags[f]!;
   label = fit(label, LABEL_BYTES);
   const v = values?.flags[f] ?? null;
   const unknown = v === null;
   const why = unknown ? tr("Not in this save yet: load a save, or visit its area first.") : undefined;
-  if (flag.chapter !== undefined) {
-    const ch = cat.chapters[flag.chapter]!;
+  const chapter = chapterOf(cat, f);
+  if (chapter !== undefined) {
+    const ch = cat.chapters[chapter]!;
     const step = Math.max(0, Math.min(ch.steps.length - 1, v ?? 0));
     const at = ch.steps[step];
     const option = (s: { done?: string; name: string }, i: number) => fit(`${i}. ${s.done || s.name}`, OPTION_BYTES);
@@ -96,7 +111,7 @@ function flagRow(cat: ProgressHostCatalog, values: ProgressHostValues | null, f:
     return { key: flagKey(f), kind: "level", label, value: step, disabled: unknown,
       levels: ch.steps.map(option), help: why ?? (said || help) };
   }
-  if (flag.kind === "int")
+  if (cat.flags.kind[f] === "i")
     return { key: flagKey(f), kind: "count", label, value: v ?? 0, min: 0, max: 999, disabled: unknown, help: why ?? help };
   return { key: flagKey(f), kind: "check", label, value: v === 1, disabled: unknown, help: why ?? help };
 }
@@ -120,7 +135,7 @@ export function storyRows(cat: ProgressHostCatalog, values: ProgressHostValues |
   }];
   for (const s of group.steps) {
     const ch = cat.chapters[s.chapter]!;
-    items.push(flagRow(cat, values, ch.flag, ch.title || readable(cat.flags[ch.flag]!.name), tr));
+    items.push(flagRow(cat, values, ch.flag, ch.title || readable(nameOf(cat, ch.flag)), tr));
   }
   return items;
 }
@@ -264,15 +279,15 @@ export function placeSections(cat: ProgressHostCatalog, flags: readonly number[]
   const talks: number[] = [];
   const none: number[] = [];
   for (const f of flags) {
-    const flag = cat.flags[f]!;
-    if (flag.name.startsWith(VISITED))
+    const home = homeOf(cat, f);
+    if (nameOf(cat, f).startsWith(VISITED))
       visited.push(f);
-    else if (flag.home === undefined || cat.places?.[flag.home] === undefined)
+    else if (home === undefined || cat.places?.[home] === undefined)
       none.push(f);
-    else if (placeOf(cat.places[flag.home]!, tr, flows.has(flag.home)).kind === "talk")
+    else if (placeOf(cat.places[home]!, tr, flows.has(home)).kind === "talk")
       talks.push(f);
     else
-      by.set(flag.home, [...(by.get(flag.home) ?? []), f]);
+      by.set(home, [...(by.get(home) ?? []), f]);
   }
   const places = [...by.keys()].map((p) => [p, placeOf(cat.places![p]!, tr, flows.has(p))] as const)
     .sort(([, a], [, b]) => a.order - b.order || a.key.localeCompare(b.key));
@@ -295,7 +310,7 @@ export function placeSections(cat: ProgressHostCatalog, flags: readonly number[]
 export function partSections(cat: ProgressHostCatalog, g: number, tr: Tr): PageSection[] {
   const group = cat.groups[g]!;
   const all = [...group.flags, ...group.shown];
-  const strip = prefixOf(all.map((f) => cat.flags[f]!.name));
+  const strip = prefixOf(all.map((f) => nameOf(cat, f)));
   const key = `progress:${group.key}`;
   const chests = [...group.chests, ...group.opens];
   const first = chests.length ? [{ key: `${key}:@chests`, title: "Chests", flags: [], chests, strip }] : [];
@@ -308,14 +323,19 @@ function areaName(cat: ProgressHostCatalog, folder: string): string {
 }
 
 /** What a chest's or a collectible's row does besides its flag, for its help: what it gives when ticked. */
-function givesHelp(gives: readonly ProgressHostGift[] | undefined, tr: Tr): string {
-  return gives?.length ? tr("Ticked gives what it holds, unticked takes it back (while the Debug tools are on).") : "";
+function givesHelp(gives: true | undefined, tr: Tr): string {
+  return gives ? tr("Ticked gives what it holds, unticked takes it back (while the Debug tools are on).") : "";
 }
 
+/** Whether a section's rows say what sets each flag and where else it is used (progressHost's `uses`, asked for these
+ *  rows alone: the catalog leaves it out): all but the areas seen. */
+export const needsUses = (sec: PageSection) => sec.rows !== "visited" && sec.flags.length > 0;
+
 /** A section's rows: its chests (what each gives), then its flags, each its name in words (without the start the
- *  section leaves out); its help what sets it, where else the game uses it, and its name in the game. */
-export function sectionRows(cat: ProgressHostCatalog, values: ProgressHostValues | null, sec: PageSection, tr: Tr):
-  ChecklistItem[] {
+ *  section leaves out); its help what sets it and where else the game uses it (`uses`, one for each of its flags in
+ *  their order), and its name in the game. */
+export function sectionRows(cat: ProgressHostCatalog, values: ProgressHostValues | null, sec: PageSection, tr: Tr,
+  uses: readonly ProgressHostUse[] = []): ChecklistItem[] {
   const flows = new Set(cat.flows ?? []);
   const place = (p: number) => placeOf(cat.places?.[p] ?? "", tr, flows.has(p));
   const rows: ChecklistItem[] = sec.chests.map((c) => {
@@ -324,20 +344,22 @@ export function sectionRows(cat: ProgressHostCatalog, values: ProgressHostValues
       givesHelp(chest.gives, tr)].filter((x) => x).join(" ");
     return flagRow(cat, values, chest.flag, chestLabel(cat, c, tr), tr, help || undefined);
   });
-  for (const f of sec.flags) {
-    const flag = cat.flags[f]!;
+  for (const [i, f] of sec.flags.entries()) {
+    const name = nameOf(cat, f);
     if (sec.rows === "visited") {
-      rows.push(flagRow(cat, values, f, areaName(cat, flag.name.slice(VISITED.length)), tr,
-        `${tr("Set when its title card shows.")} ${flag.name}`));
+      rows.push(flagRow(cat, values, f, areaName(cat, name.slice(VISITED.length)), tr,
+        `${tr("Set when its title card shows.")} ${name}`));
       continue;
     }
-    const also = (flag.also ?? []).map(place).map((p) => p.area && p.kind !== "talk" && p.kind !== "event"
+    const use = uses[i];
+    const also = (use?.also ?? []).map(place).map((p) => p.area && p.kind !== "talk" && p.kind !== "event"
       ? `${readable(p.area)} ${p.title}` : p.title);
-    const set = setBy(flag.by);
-    const whose = sec.rows === "mixed" && flag.home !== undefined ? `${tr("Talk:")} ${place(flag.home).title}.` : "";
-    const help = [whose, set ? tr(set) : "", also.length ? `${tr("Also used in:")} ${also.join(", ")}.` : "", flag.name]
+    const set = setBy(use?.by);
+    const home = homeOf(cat, f);
+    const whose = sec.rows === "mixed" && home !== undefined ? `${tr("Talk:")} ${place(home).title}.` : "";
+    const help = [whose, set ? tr(set) : "", also.length ? `${tr("Also used in:")} ${also.join(", ")}.` : "", name]
       .filter((x) => x).join(" ");
-    rows.push(flagRow(cat, values, f, readable(stripped(flag.name, sec.strip)), tr, help));
+    rows.push(flagRow(cat, values, f, readable(stripped(name, sec.strip)), tr, help));
   }
   return rows;
 }
@@ -373,16 +395,17 @@ export function hubs(cat: ProgressHostCatalog): Hub[] {
   const by = new Map<string, number[]>();
   const add = (k: string, f: number) => by.set(k, [...(by.get(k) ?? []), f]);
   for (const f of cat.rest ?? []) {
-    const flag = cat.flags[f]!;
-    if (flag.name.startsWith(VISITED)) {
-      add(flag.name.slice(VISITED.length), f);
+    const name = nameOf(cat, f);
+    if (name.startsWith(VISITED)) {
+      add(name.slice(VISITED.length), f);
       continue;
     }
-    if (flag.home === undefined) {
+    const home = homeOf(cat, f);
+    if (home === undefined) {
       add("@none", f);
       continue;
     }
-    const p = placeOf(cat.places?.[flag.home] ?? "", undefined, flows.has(flag.home));
+    const p = placeOf(cat.places?.[home] ?? "", undefined, flows.has(home));
     add(p.kind === "talk" ? "@talks" : p.area && p.area !== "SY" ? p.area : "@shared", f);
   }
   const special: Record<string, string> = { "@talks": "Talks", "@shared": "Shared cutscenes and system",
@@ -413,7 +436,7 @@ export function hubSections(cat: ProgressHostCatalog, hub: Hub, tr: Tr): PageSec
     return placeSections(cat, hub.flags, hub.key.startsWith("@") ? "" : hub.key, key, tr);
   const by = new Map<string, number[]>();
   for (const f of hub.flags) {
-    const first = partsOf(cat.flags[f]!.name)[0] ?? "";
+    const first = partsOf(nameOf(cat, f))[0] ?? "";
     by.set(first, [...(by.get(first) ?? []), f]);
   }
   return [...by].sort((a, b) => b[1].length - a[1].length).map(([first, flags]) => ({ key: `${key}:${first}`,

@@ -17,20 +17,22 @@ or not done). The engine says when any of it moved (`changed`), so the pages nev
 only Longshot's own system mods may hold. A change is made only while a save is played (`state().play`); the game takes \
 a switch or a chapter's step at its next update."""
 ts_types = """
-/** A flag the pages list: its kind and its name in the game (a placement's flag has none). */
-export interface ProgressHostFlag {
-  readonly kind: "bool" | "int" | "enum" | "bool64";
-  readonly name: string;
-  /** The chapter it is (an `enum`'s), its index in `chapters`. */
-  readonly chapter?: number;
-  /** Where the game uses it most, its index in `places`: where it is set, else where a cutscene's or a talk's flow
-   *  names it, else where it is read. */
-  readonly home?: number;
-  /** What sets it there: an actor's logic and its actor (`ActorLogicTreasureBox`,
-   *  `HoldActorObserverBySensorHitInfo(Player)`), or a logic module (`Gimmick_TreasureBoxAppear_Any_Magic`). */
-  readonly by?: string;
+/** The flags the pages list, as columns (a flag is its index in each): its name in the game (a placement's flag has
+ *  none: ""), its kind as one letter (`b` a switch, `i` a count, `e` a chapter's step, `B` a placement's switch), and
+ *  its home: where the game uses it most, its index in `places` (where it is set, else where a cutscene's or a talk's
+ *  flow names it, else where it is read), -1 none. What sets it there and its other places: `uses`. */
+export interface ProgressHostFlags {
+  readonly name: readonly string[];
+  readonly kind: string;
+  readonly home: readonly number[];
+}
+/** What sets a flag at its home and where else the game uses it (`uses`). */
+export interface ProgressHostUse {
+  /** An actor's logic and its actor (`ActorLogicTreasureBox`, `HoldActorObserverBySensorHitInfo(Player)`), or a logic
+   *  module (`Gimmick_TreasureBoxAppear_Any_Magic`); "" when nothing there sets it. */
+  readonly by: string;
   /** Its other places, in `places` (four at most). */
-  readonly also?: readonly number[];
+  readonly also: readonly number[];
 }
 /** A chapter of the story or of a side quest: its flag, its title and its steps in the quest log's words. */
 export interface ProgressHostChapter {
@@ -67,16 +69,10 @@ export interface ProgressHostChest {
   readonly area: string;
   /** It gives a key item, or a dungeon's key, map or compass. */
   readonly matters: boolean;
-  /** What its row gives when ticked and takes back when unticked: one of the Inventory editor's items, an amount of a
-   *  counted one (rupees, ammunition), one of `flags` (a dungeon's map, compass or boss key set, its small keys added to),
-   *  a piece of heart. */
-  readonly gives?: readonly ProgressHostGift[];
+  /** Its row gives what it holds when ticked and takes it back when unticked (an item, an amount of a counted one, a
+   *  dungeon's key, map or compass, a piece of heart); left out when it holds nothing the pages give. */
+  readonly gives?: true;
 }
-export type ProgressHostGift =
-  | { readonly kind: "have"; readonly item: string }
-  | { readonly kind: "count"; readonly item: string; readonly n: number }
-  | { readonly kind: "flag"; readonly flag: number; readonly n: number }
-  | { readonly kind: "heartPiece" };
 export interface ProgressHostArea {
   readonly folder: string;
   /** Its name in the player's language. */
@@ -86,7 +82,7 @@ export interface ProgressHostArea {
 }
 /** What the pages list, made from the player's game files. */
 export interface ProgressHostCatalog {
-  readonly flags: readonly ProgressHostFlag[];
+  readonly flags: ProgressHostFlags;
   readonly chapters: readonly ProgressHostChapter[];
   readonly groups: readonly ProgressHostGroup[];
   readonly chests: readonly ProgressHostChest[];
@@ -144,6 +140,19 @@ as made until the game has taken it). Null until the catalog is ready. Read it w
 when `changed` fires."""
 returns = { type = "value", doc = "`{ flags, groups }` (`ProgressHostValues`), or null." }
 ts = "values(): ProgressHostValues | null"
+
+[[function]]
+name = "uses"
+since = "0.1"
+permission = "progress.host"
+contexts = ["mod"]
+doc = """What sets each of `flags` at its home and where else the game uses it, in their order: what a page's rows say of them, asked for the rows shown (the catalog leaves it out, to be read in one call)."""
+params = [
+  { name = "flags", type = "value", doc = "The flags, by their indices in the catalog's `flags` (4096 at most)." },
+]
+returns = { type = "value", doc = "`ProgressHostUse` for each." }
+throws = ["ArgumentError"]
+ts = "uses(flags: readonly number[]): readonly ProgressHostUse[]"
 
 [[function]]
 name = "set"

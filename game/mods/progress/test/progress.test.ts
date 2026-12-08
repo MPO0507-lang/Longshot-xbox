@@ -3,36 +3,45 @@
 // the menu's two slots. The catalog the game makes from the player's files is the progress crate's to test
 // (game/crates/progress), the reads and writes api::services::progress_host's.
 
-import type { ProgressHostCatalog, ProgressHostValues } from "longshot/progress-host";
+import type { ProgressHostCatalog, ProgressHostUse, ProgressHostValues } from "longshot/progress-host";
 import { OPTION_BYTES, STATES, areaCount, areaRows, chestLabel, fit, flagKey, groupKey, groupTitle, hubSections, hubs, keyOf,
-  partSections, placeOf, readable, sectionCount, sectionRows, setBy, stateText, storyRows, totals, wholePick } from "../src/view.ts";
+  needsUses, partSections, placeOf, readable, sectionCount, sectionRows, setBy, stateText, storyRows, totals,
+  wholePick } from "../src/view.ts";
 
 type Game = any;
 type Assert = any;
 
 const tr = (s: string) => `~${s}`;
 
+// (the tests' flags one object each, as the game keeps them: the catalog has them as columns, what sets each and where
+//  else it is used is `uses`)
+type TestFlag = { kind: "b" | "i" | "e" | "B"; name: string; home?: number; by?: string; also?: number[] };
+const FLAGS: TestFlag[] = [
+  { kind: "e", name: "Step_SageOfForest" },
+  { kind: "b", name: "ForestTemple_OpenDoor", home: 0, by: "HoldDungeonRoomQueryIsInCurrentRoom", also: [2] },
+  { kind: "b", name: "IsTreasureBoxOpen.77" },
+  { kind: "b", name: "IsTreasureBoxOpen.78" },
+  { kind: "b", name: "ForestTemple_IsInBattle", home: 3, by: "ActorLogicEventRequestActor" },
+  { kind: "B", name: "" },
+  { kind: "B", name: "" },
+  { kind: "B", name: "" },
+  { kind: "i", name: "Counter" },
+  { kind: "b", name: "ForestTemple_Room3Torch", home: 1, by: "Gimmick_FocusOnGimmick_Torch" },
+  { kind: "b", name: "Mido_Talked", home: 4 },
+  { kind: "b", name: "KokiriForest_A", home: 5 },
+  { kind: "b", name: "KokiriForest_B", home: 5 },
+  { kind: "b", name: "KokiriForest_C", home: 6 },
+  { kind: "b", name: "KokiriForest_D", home: 5 },
+  { kind: "b", name: "LostWoods_Seen", home: 7 },
+  { kind: "b", name: "Lonely_Unused" },
+  { kind: "b", name: "IsVisitLocation.ForestTemple" },
+];
+/** progressHost.uses of `flags`, from the tests' flags. */
+const usesOf = (flags: readonly number[]): ProgressHostUse[] =>
+  flags.map((f) => ({ by: FLAGS[f]!.by ?? "", also: FLAGS[f]!.also ?? [] }));
+
 const CAT: ProgressHostCatalog = {
-  flags: [
-    { kind: "enum", name: "Step_SageOfForest", chapter: 0 },
-    { kind: "bool", name: "ForestTemple_OpenDoor", home: 0, by: "HoldDungeonRoomQueryIsInCurrentRoom", also: [2] },
-    { kind: "bool", name: "IsTreasureBoxOpen.77" },
-    { kind: "bool", name: "IsTreasureBoxOpen.78" },
-    { kind: "bool", name: "ForestTemple_IsInBattle", home: 3, by: "ActorLogicEventRequestActor" },
-    { kind: "bool64", name: "" },
-    { kind: "bool64", name: "" },
-    { kind: "bool64", name: "" },
-    { kind: "int", name: "Counter" },
-    { kind: "bool", name: "ForestTemple_Room3Torch", home: 1, by: "Gimmick_FocusOnGimmick_Torch" },
-    { kind: "bool", name: "Mido_Talked", home: 4 },
-    { kind: "bool", name: "KokiriForest_A", home: 5 },
-    { kind: "bool", name: "KokiriForest_B", home: 5 },
-    { kind: "bool", name: "KokiriForest_C", home: 6 },
-    { kind: "bool", name: "KokiriForest_D", home: 5 },
-    { kind: "bool", name: "LostWoods_Seen", home: 7 },
-    { kind: "bool", name: "Lonely_Unused" },
-    { kind: "bool", name: "IsVisitLocation.ForestTemple" },
-  ],
+  flags: { name: FLAGS.map((f) => f.name), kind: FLAGS.map((f) => f.kind).join(""), home: FLAGS.map((f) => f.home ?? -1) },
   places: ["ForestTemple_Level_Room_12", "ForestTemple_Level_Room_3", "Dm_ForestTemple_0010", "ForestTempleBoss_Level_Room_01",
     "Npc_Mido", "KokiriForest_Level_Area_02", "Dm_KokiriForest_0100", "LostWoods_Level_Area_01"],
   flows: [2, 4, 6],
@@ -46,7 +55,7 @@ const CAT: ProgressHostCatalog = {
     { key: "epona", label: "Epona", side: true, steps: [], flags: [], chests: [], opens: [], rewards: [], shown: [] },
   ],
   chests: [
-    { flag: 2, item: "Item_Range_Bow", area: "ForestTemple", matters: true, gives: [{ kind: "have", item: "Weapon_Range_Bow" }] },
+    { flag: 2, item: "Item_Range_Bow", area: "ForestTemple", matters: true, gives: true },
     { flag: 3, item: "TBox_Rupee_Red", area: "ForestTemple", matters: false },
   ],
   areas: [
@@ -113,11 +122,16 @@ export default {
     assert.equal(chests[0]!.label, "~Chest: Fairy Bow", "the item's name in the player's language");
     assert.equal(chests[1]!.label, "~Chest: Rupee Red", "no name: the drop's own, tidied");
     assert.equal((chests[0] as any).value, true);
-    const [door] = sectionRows(CAT, VALUES, secs[2]!, tr);
+    const [door] = sectionRows(CAT, VALUES, secs[2]!, tr, usesOf(secs[2]!.flags));
     assert.equal(door!.label, "Open Door", "named in words, without the part's area");
     assert.equal(door!.help, "~Set when Link enters the room. ~Also used in: Forest Temple ~Cutscene 0010. ForestTemple_OpenDoor",
       "what sets it, where else the game uses it, its name in the game");
-    const [counter] = sectionRows(CAT, VALUES, secs[3]!, tr);
+    const [bare] = sectionRows(CAT, VALUES, secs[2]!, tr);
+    assert.equal(bare!.help, "ForestTemple_OpenDoor", "its uses not read (the call failed): its name alone");
+    assert.ok(needsUses(secs[2]!), "a place's rows say what sets each");
+    assert.ok(!needsUses(all[0]!), "the areas seen say it themselves: no call");
+    assert.ok(!needsUses(secs[0]!), "chests alone: no call");
+    const [counter] = sectionRows(CAT, VALUES, secs[3]!, tr, usesOf(secs[3]!.flags));
     assert.equal((counter as any).kind, "count");
     assert.equal((counter as any).value, 4);
     assert.equal(counter!.help, "Counter", "nothing known of it: its name alone");
@@ -150,7 +164,7 @@ export default {
       [["KokiriForest", "Kokiri Forest", 4], ["@other", "Other places", 1], ["@talks", "Talks", 1], ["@none", "Not used by the game's files", 1]]);
     const kokiri = hubSections(CAT, all[0]!, tr);
     assert.deepEqual(kokiri.map((s) => [s.title, s.flags]), [["~Area 2", [11, 12, 14]], ["~Cutscene 0100", [13]]]);
-    assert.equal(sectionRows(CAT, VALUES, kokiri[0]!, tr)[0]!.label, "A", "without the area's name");
+    assert.equal(sectionRows(CAT, VALUES, kokiri[0]!, tr, usesOf(kokiri[0]!.flags))[0]!.label, "A", "without the area's name");
   },
 
   "a game name in words": async (_g: Game, assert: Assert) => {
@@ -161,7 +175,7 @@ export default {
   },
 
   "with no save, every row is shown off and cannot be changed": async (_g: Game, assert: Assert) => {
-    const rows = [...storyRows(CAT, null, 0, tr), ...partSections(CAT, 0, tr).flatMap((s) => sectionRows(CAT, null, s, tr))];
+    const rows = [...storyRows(CAT, null, 0, tr), ...partSections(CAT, 0, tr).flatMap((s) => sectionRows(CAT, null, s, tr, usesOf(s.flags)))];
     assert.ok(rows.every((r) => r.disabled === true), "no values: nothing to change");
     assert.equal((rows[0] as any).value, 0);
   },

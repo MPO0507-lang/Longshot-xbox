@@ -55,6 +55,12 @@ its files read on 8 threads (about a second), and keeps it in the game folder's 
 its first line the key it was made for: the GameDataList's and the archive's names and sizes and the catalog's
 `VERSION` (raise it with any change to what the extract finds). A later start, or another language, reads its own file.
 
+`catalog()` gives the script its catalog in one call, which a callback's 5 ms of CPU must hold: the flags as columns
+(`name`, `kind` as one letter each, `home`; an object for each of some 3,000 flags made the call cost about 15 ms on the
+3900X, against 2 ms as columns), a chest's gifts as whether it has any (`gives: true`), and no keys. What sets each flag
+and its other places (`by`, `also`) are `uses(flags)`, which a section of the pages asks for its own flags when the
+player opens it.
+
 ## Values and changes
 
 `values()` reads every listed flag as `game.flags` does (a Bool64 from the save's sorted list, its entry's place kept), a

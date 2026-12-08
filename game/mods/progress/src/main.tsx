@@ -15,7 +15,7 @@
 // values again when the game says they moved (progressHost's `changed`), and at once after a change of their own.
 // TSX, compiled by the game as it loads it.
 
-import { mount, useState, useSyncExternalStore } from "longshot/ui";
+import { mount, useMemo, useState, useSyncExternalStore } from "longshot/ui";
 import type { UiNode } from "longshot/ui";
 import { Button, Checklist, Column, Link, Note, Row, Section } from "longshot/ui/kit";
 import { event } from "longshot/mods";
@@ -24,8 +24,8 @@ import type { ProgressHostArea, ProgressHostCatalog, ProgressHostValues } from "
 import { t } from "longshot/i18n";
 import log from "longshot/log";
 import {
-  COLLECTIBLE_KINDS, SLOTS, areaCount, areaRows, groupTitle, hubSections, hubs, keyOf, partSections, sectionCount,
-  sectionRows, stateText, storyRows, totals, wholePick,
+  COLLECTIBLE_KINDS, SLOTS, areaCount, areaRows, groupTitle, hubSections, hubs, keyOf, nameOf, needsUses, partSections,
+  sectionCount, sectionRows, stateText, storyRows, totals, wholePick,
 } from "./view.ts";
 import type { CollectibleKind, Hub, PageSection } from "./view.ts";
 
@@ -85,7 +85,7 @@ function change(key: string, value: number) {
       const made = progress.group(k.group, done);
       log.info(`progress: ${now.catalog.groups[k.group]?.key} ${done ? "done" : "not done"}: ${made < 0 ? "no save is played" : `${made} changes`}`);
     } else if (!progress.set(k.flag, value)) {
-      log.info(`progress: flag ${now.catalog.flags[k.flag]?.name || k.flag} not set now`);
+      log.info(`progress: flag ${nameOf(now.catalog, k.flag) || k.flag} not set now`);
     }
   } catch (e) {
     log.warn(`progress: ${String(e)}`);
@@ -168,9 +168,20 @@ const atSubscribe = (f: () => void) => {
 };
 
 // (a section's rows are made in a component of their own: a shut Section does not draw its children, so its rows cost
-//  nothing until the player opens it. Made for every part at once, the first flush ran past the script's 5 ms)
+//  nothing until the player opens it. Made for every part at once, the first flush ran past the script's 5 ms. What
+//  sets each flag and where else it is used is asked for here, once while it is open: the catalog leaves it out, as
+//  an object for each of 3,000 flags made its one call cost some 15 ms)
 function SectionRows({ cat, values, sec }: Of & { sec: PageSection }): UiNode {
-  return <Checklist sections={[{ items: sectionRows(cat, values, sec, t) }]} onChange={change} />;
+  const uses = useMemo(() => {
+    try {
+      return needsUses(sec) ? progress.uses(sec.flags) : [];
+    } catch (e) {
+      // (the catalog being made again, for another language: the rows say less until the pages read it)
+      log.warn(`progress: ${String(e)}`);
+      return [];
+    }
+  }, [cat, sec.key]);
+  return <Checklist sections={[{ items: sectionRows(cat, values, sec, t, uses) }]} onChange={change} />;
 }
 
 function StoryRows({ cat, values, g }: Of & { g: number }): UiNode {
