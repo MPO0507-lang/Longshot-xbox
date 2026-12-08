@@ -119,6 +119,9 @@ struct Meta {
     hooks: Vec<Hook>,
     #[serde(default)]
     exports: BTreeMap<String, u64>,
+    /// None: an image.json from before the list (not known).
+    #[serde(default)]
+    patch_ranges: Option<Vec<(u64, u64)>>,
 }
 
 /// The image: memory from `base` to `end`, and what the metadata says of it.
@@ -131,6 +134,7 @@ pub struct Image {
     hooks: Vec<Hook>,
     exports: BTreeMap<String, u64>,
     inits: Vec<u64>,
+    patch_ranges: Option<Vec<(u64, u64)>>,
 }
 
 impl Image {
@@ -155,7 +159,9 @@ impl Image {
         metas.sort_by_key(|m| m.module.base);
         let inits = metas.iter().map(|m| m.init).collect();
         let modules = metas.into_iter().map(|m| m.module).collect();
-        Ok(Image::new(meta.base, mem, modules)?.with_tables(meta.hooks, meta.exports, inits))
+        Ok(Image::new(meta.base, mem, modules)?
+            .with_tables(meta.hooks, meta.exports, inits)
+            .with_patch_ranges(meta.patch_ranges))
     }
 
     /// An image of `mem` from `base`, with these modules (each module's `.text` within the memory), kept in address
@@ -177,7 +183,7 @@ impl Image {
             )));
         }
         let inits = vec![0; modules.len()];
-        Ok(Image { base, mem, modules, code, hooks: Vec::new(), exports: BTreeMap::new(), inits })
+        Ok(Image { base, mem, modules, code, hooks: Vec::new(), exports: BTreeMap::new(), inits, patch_ranges: None })
     }
 
     /// This image with the metadata's tables: the host's functions at guest addresses, the exported symbols, and each
@@ -193,6 +199,19 @@ impl Image {
     /// Each module's DT_INIT, an absolute address (0 for none), in module (address) order.
     pub fn inits(&self) -> &[u64] {
         &self.inits
+    }
+
+    /// The offsets in main the build's ExeFS patches write (`image.json`'s `patch_ranges`, game-files' `write_ranges`:
+    /// half-open, sorted, apart; empty when no patch is taken), as the image's build gave them; `None` when its
+    /// `image.json` has no list (not known). The lift writes them into `gen/image.c`, beside the code they describe.
+    pub fn patch_ranges(&self) -> Option<&[(u64, u64)]> {
+        self.patch_ranges.as_deref()
+    }
+
+    /// This image with these patch ranges ([`Image::patch_ranges`]).
+    pub fn with_patch_ranges(mut self, ranges: Option<Vec<(u64, u64)>>) -> Image {
+        self.patch_ranges = ranges;
+        self
     }
 
     /// The first address.
