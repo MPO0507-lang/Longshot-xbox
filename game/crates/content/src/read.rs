@@ -634,6 +634,44 @@ fn position(x: &Doc<'_>, off: u32) -> Option<String> {
     Some(b)
 }
 
+/// Writes the nonzero destination ids in a placement's Links in the same hex form as its own id.
+fn placement_links(x: &Doc<'_>, o: &mut Out, actor: u32) {
+    let Some((0xC0, offset)) = x.dict_get(actor, b"Links") else { return };
+    let offset = offset as usize;
+    if !x.fits(offset, 4) || x.d[offset] != 0xC0 {
+        return;
+    }
+    let count = x.rd(offset + 1, 3) as usize;
+    let values = offset + 4 + ((count + 3) & !3);
+    if !x.fits(offset + 4, count) || !x.fits(values, count * 4) {
+        return;
+    }
+    let mut started = false;
+    for i in 0..count {
+        if o.failed.is_some() {
+            return;
+        }
+        if x.d[offset + 4 + i] != 0xC1 {
+            continue;
+        }
+        let Some((kind, value)) = x.dict_get(x.rd(values + 4 * i, 4), b"Dst") else { continue };
+        let id = match kind {
+            0xD4 | 0xD5 if x.fits(value as usize, 8) => x.rd64(value as usize),
+            0xD1 | 0xD3 => u64::from(value),
+            _ => continue,
+        };
+        if id == 0 {
+            continue;
+        }
+        o.put(if started { "," } else { ",\"links\":[" });
+        o.put(&format!("\"{id:016x}\""));
+        started = true;
+    }
+    if started {
+        o.put("]");
+    }
+}
+
 /// A map's placements file (`Banc/.../<map>_Dynamic.bcett.byml`, decompressed: a dictionary whose `"Actors"` is an
 /// array of dictionaries, each with `"Gyaml"` its actor, `"Hash"` its 64-bit placement id, `"Translate"` its position
 /// and `"Dynamic"` its parameters) as members of a JSON array appended to `json`, from the Actors' entry `next` on,
@@ -643,7 +681,7 @@ fn position(x: &Doc<'_>, off: u32) -> Option<String> {
 ///
 /// Each is `{"id": 16 lower-case hex digits, "actor", "layer", "file" (when given), "name" (its Name string, when it
 /// has one: a Gossip Stone's is its message's label), "position": [x, y, z], "params": its Dynamic as JSON, {} without
-/// one}`. An actor without a Gyaml or a Hash, with a Hash of 0, or with a Translate that is not three finite numbers
+/// one, "links": linked placement ids when there are any}`. An actor without a Gyaml or a Hash, with a Hash of 0, or with a Translate that is not three finite numbers
 /// is left out; one without a Translate is at [0, 0, 0]. On an error `json` holds what was made before it.
 pub fn placements_part(
     data: &[u8],
@@ -721,6 +759,7 @@ pub fn placements_part(
         }
         o.put(",\"position\":");
         o.put(&pos);
+        placement_links(&x, &mut o, a);
         o.put(",\"params\":");
         match dynamic {
             Some((dt, dv)) => node(&x, &mut o, dt, dv, 1),
@@ -1084,6 +1123,25 @@ mod tests {
         let (mut json, mut count) = (String::new(), 0);
         placements_json(&data, &c, &mut json, &mut count).unwrap();
         assert!(json.starts_with(r#"{"id":"0000000000000022""#));
+    }
+
+    #[test]
+    fn placements_expose_links_as_lossless_hex_ids() {
+        let mut actor = Dict::new();
+        actor.insert("Gyaml", Node::string("Obj_A"));
+        actor.insert("Hash", Node::UInt64(0x10));
+        let link = |id| {
+            let mut fields = Dict::new();
+            fields.insert("Dst", Node::UInt64(id));
+            Node::Dict(fields)
+        };
+        actor.insert("Links", Node::Array(vec![link(0xfedc_ba98_7654_3210), link(0), link(0x20)]));
+        let mut root = Dict::new();
+        root.insert("Actors", Node::Array(vec![Node::Dict(actor)]));
+        let (mut json, mut count) = (String::new(), 0);
+        placements_json(&doc(Node::Dict(root)), &PlacementQuery::default(), &mut json, &mut count).unwrap();
+        assert_eq!(count, 1);
+        assert!(json.contains(r#""links":["fedcba9876543210","0000000000000020"]"#), "{json}");
     }
 
     #[test]

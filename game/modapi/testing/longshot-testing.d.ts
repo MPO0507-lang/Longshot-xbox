@@ -943,7 +943,7 @@ declare module "longshot/testing" {
       components?: { readonly [actor: string]: { readonly [reference: string]: unknown } };
       /** what read.placements(map) answers: the maps' placements (a map not given answers null) */
       placements?: { readonly [map: string]: readonly { readonly id: string; readonly actor: string; readonly layer?: "dynamic" | "static";
-        readonly position?: readonly [number, number, number]; readonly params?: { readonly [key: string]: unknown } }[] };
+        readonly position?: readonly [number, number, number]; readonly links?: readonly string[]; readonly params?: { readonly [key: string]: unknown } }[] };
       /** the Banc/ folder each map's files are in, for read.mapName (a map not given: its placements' folder) */
       maps?: { readonly [map: string]: string };
     }): this;

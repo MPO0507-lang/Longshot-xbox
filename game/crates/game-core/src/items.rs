@@ -21,7 +21,7 @@
 //! The dungeon items (`Item_Dungeon_<Map|Compass|BossKey|SmallKey>_<dungeon>`) are no pouch contents either: the game
 //! keeps them in its `DungeonInfo.<dungeon>` flags, which give, held and take read and write.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::cell::RefCell;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -141,6 +141,8 @@ pub struct Grant {
     pub reason: Reason,
     /// 0: the game's own; else the tag [`give`] was given.
     pub tag: u32,
+    /// Its place relative to the game's save observations, sampled when the add began.
+    pub observed_at: u64,
 }
 
 /// A place checked (the C's `GameItemCheck`).
@@ -160,6 +162,9 @@ pub trait Sink {
     fn checked(&mut self, check: &Check) {
         let _ = check;
     }
+
+    /// The placement baseline was replaced without emitting individual checks.
+    fn checks_reset(&mut self) {}
 
     /// An item reached Link.
     fn granted(&mut self, grant: &Grant) {
@@ -349,13 +354,25 @@ struct Recorded {
 }
 
 static RECORDED: Mutex<Recorded> = Mutex::new(Recorded { grants: Vec::new(), dropped: 0 });
-static WATCHING: AtomicBool = AtomicBool::new(false);
+/// Odd epochs have active hooks. Each start or stop invalidates in-flight records from other epochs.
+static WATCH_EPOCH: AtomicU32 = AtomicU32::new(0);
 /// save.load reached, and save requests let through (counters, any thread).
 static LOADS: AtomicU32 = AtomicU32::new(0);
 static SAVES: AtomicU32 = AtomicU32::new(0);
+/// The observations' counter ([`observation`]).
+static OBSERVATIONS: AtomicU64 = AtomicU64::new(0);
 
-fn record(g: Grant) {
+/// Order an item add or save note relative to the other observations from the game's threads.
+#[must_use]
+pub fn observation() -> u64 {
+    OBSERVATIONS.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+fn record(g: Grant, epoch: u32) {
     let mut r = RECORDED.lock().unwrap_or_else(PoisonError::into_inner);
+    if epoch & 1 == 0 || WATCH_EPOCH.load(Ordering::Acquire) != epoch {
+        return;
+    }
     if r.grants.len() < layout::RECORDED_MAX {
         r.grants.push(g);
     } else {
@@ -367,6 +384,7 @@ fn record(g: Grant) {
 /// return pops.
 #[derive(Default)]
 struct Adds {
+    epoch: u32,
     open: Vec<Grant>,
     depth: usize,
     /// [`give`]'s tag while it calls the game on this thread.
@@ -380,28 +398,33 @@ thread_local! {
 }
 
 /// items.pouchAdd, the add's entry: x1 the name's string, w3 the count, w4 the game's reason.
-fn site_add(g: &mut GuestCtx<'_>) {
+fn site_add(g: &mut GuestCtx<'_>, epoch: u32) {
     let text = mem::read::<u64>(g.x(1), 0).unwrap_or(0);
     let item = String::from_utf8_lossy(&guest_text(text, layout::ITEM_CAP - 1)).into_owned();
     let count = g.w(3) as i32;
     let reason = Reason::of_game(g.w(4));
     ADDS.with_borrow_mut(|a| {
+        if a.epoch != epoch {
+            a.epoch = epoch;
+            a.depth = 0;
+            a.open.clear();
+        }
         let d = a.depth;
         a.depth += 1;
         // (deeper than the game goes: counted, not recorded)
         if d < layout::ADD_DEPTH {
             a.open.truncate(d);
-            a.open.push(Grant { item, count, reason, tag: a.tag });
+            a.open.push(Grant { item, count, reason, tag: a.tag, observed_at: observation() });
         }
     });
 }
 
 /// items.pouchAdded, the add's return: w0 bit 0 whether it added.
-fn site_added(g: &mut GuestCtx<'_>) {
+fn site_added(g: &mut GuestCtx<'_>, epoch: u32) {
     let added = g.x(0) & 1 != 0;
     let done = ADDS.with_borrow_mut(|a| {
         // (the site was turned on during this add: its entry was not seen)
-        if a.depth == 0 {
+        if a.epoch != epoch || a.depth == 0 {
             return None;
         }
         a.depth -= 1;
@@ -413,23 +436,28 @@ fn site_added(g: &mut GuestCtx<'_>) {
     });
     if let Some(open) = done
         && added
-        && WATCHING.load(Ordering::Relaxed)
         && open.count > 0
         && !open.item.is_empty()
     {
-        record(open);
+        record(open, epoch);
     }
 }
 
 /// The items.pouchAdd site's callback (on while the items are watched).
 pub(crate) fn on_items_pouch_add(cx: &mut SiteCx<'_, '_>) -> i32 {
-    site_add(cx.guest());
+    let epoch = WATCH_EPOCH.load(Ordering::Acquire);
+    if epoch & 1 != 0 {
+        site_add(cx.guest(), epoch);
+    }
     0
 }
 
 /// The items.pouchAdded site's callback (on while the items are watched).
 pub(crate) fn on_items_pouch_added(cx: &mut SiteCx<'_, '_>) -> i32 {
-    site_added(cx.guest());
+    let epoch = WATCH_EPOCH.load(Ordering::Acquire);
+    if epoch & 1 != 0 {
+        site_added(cx.guest(), epoch);
+    }
     0
 }
 
@@ -442,7 +470,7 @@ pub(crate) fn on_save_load(_cx: &mut SiteCx<'_, '_>) -> i32 {
 /// The save trace's note of a save request it let through (`game_items_note_save`: the save.request site's callback
 /// calls it). Any thread.
 pub fn note_save() {
-    if WATCHING.load(Ordering::Relaxed) {
+    if watching() {
         SAVES.fetch_add(1, Ordering::Release);
     }
 }
@@ -603,11 +631,14 @@ fn sites() -> &'static [(Option<SiteId>, game_sites::SiteFn); 3] {
     })
 }
 
-/// The watch on or off (`game_items_watch`). On: the sites on, the flags compared from the next poll (its first takes
-/// the copy and reports nothing). Off: the sites off and the copies dropped.
+/// The watch on or off (`game_items_watch`). On: take a starting snapshot and turn on the sites.
+/// Off: turn off the sites and discard observations that have no remaining consumer.
 pub fn watch(main: &MainThread, on: bool) {
-    if on == WATCHING.load(Ordering::Relaxed) {
+    if on == watching() {
         return;
+    }
+    if !on {
+        WATCH_EPOCH.fetch_add(1, Ordering::Release);
     }
     let mut p = POLL.borrow(main);
     if on {
@@ -617,7 +648,16 @@ pub fn watch(main: &MainThread, on: bool) {
         p.song_was = [None; crate::layout::songs::SONGS_MAX];
         p.song_tag = [0; crate::layout::songs::SONGS_MAX];
         p.song_taken = [false; crate::layout::songs::SONGS_MAX];
-        WATCHING.store(true, Ordering::Release);
+        if let Some(mgr) = GameData::current() {
+            let p = &mut *p;
+            if let Some(entries) = bool64_now(mgr, &mut p.buf) {
+                p.scan.pass(entries, &p.buf, "", &mut |_| {});
+            }
+            for (known, &hash) in p.song_was.iter_mut().zip(&songs().flags) {
+                *known = mgr.bool(hash);
+            }
+        }
+        WATCH_EPOCH.fetch_add(1, Ordering::Release);
     }
     for (site, f) in sites() {
         // (a site this host lacks: that part of the watch is off)
@@ -626,16 +666,18 @@ pub fn watch(main: &MainThread, on: bool) {
         }
     }
     if !on {
-        WATCHING.store(false, Ordering::Release);
         p.scan.drop_copy();
         p.buf = Vec::new();
+        let mut recorded = RECORDED.lock().unwrap_or_else(PoisonError::into_inner);
+        recorded.grants.clear();
+        recorded.dropped = 0;
     }
 }
 
 /// Whether the items are watched (`game_items_watching`).
 #[must_use]
 pub fn watching() -> bool {
-    WATCHING.load(Ordering::Acquire)
+    WATCH_EPOCH.load(Ordering::Acquire) & 1 != 0
 }
 
 /// The container now, into `buf`: its entries' guest address, `None` when there is none (no save loaded).
@@ -654,6 +696,7 @@ fn bool64_now(mgr: GameData, buf: &mut Vec<u8>) -> Option<u64> {
 struct Report {
     saved: bool,
     checks: Vec<Check>,
+    checks_reset: bool,
     reloaded: Option<bool>,
     grants: Vec<Grant>,
     lost: u32,
@@ -662,7 +705,7 @@ struct Report {
 /// At the acquire phase: the save asked for, the checks, a reload and the adds since the last poll, in their order, to
 /// `sink` (`game_items_poll`). Nothing when not watching.
 pub fn poll(main: &MainThread, sink: &mut impl Sink) {
-    if !WATCHING.load(Ordering::Acquire) {
+    if !watching() {
         return;
     }
     let r = poll_report(main, songs());
@@ -671,6 +714,9 @@ pub fn poll(main: &MainThread, sink: &mut impl Sink) {
     }
     for c in &r.checks {
         sink.checked(c);
+    }
+    if r.checks_reset {
+        sink.checks_reset();
     }
     if let Some(certain) = r.reloaded {
         sink.reloaded(certain);
@@ -712,8 +758,11 @@ fn poll_report(main: &MainThread, songs: &Songs) -> Report {
             // (save.load said so: the copy taken anew, nothing reported)
             p.scan.drop_copy();
             p.scan.pass(entries, &p.buf, &map, &mut |_| {});
-        } else if p.scan.pass(entries, &p.buf, &map, &mut |c| out.checks.push(c)) == ScanOutcome::Reloaded {
-            reloaded = true;
+            out.checks_reset = true;
+        } else {
+            let outcome = p.scan.pass(entries, &p.buf, &map, &mut |c| out.checks.push(c));
+            out.checks_reset = outcome != ScanOutcome::Compared;
+            reloaded = outcome == ScanOutcome::Reloaded;
         }
     }
 
@@ -732,7 +781,16 @@ fn poll_report(main: &MainThread, songs: &Songs) -> Report {
     }
     for (i, &is) in now.iter().enumerate() {
         if !reloaded && is == Some(true) && p.song_was[i] == Some(false) {
-            record(Grant { item: songs.names[i].clone(), count: 1, reason: Reason::Learned, tag: p.song_tag[i] });
+            record(
+                Grant {
+                    item: songs.names[i].clone(),
+                    count: 1,
+                    reason: Reason::Learned,
+                    tag: p.song_tag[i],
+                    observed_at: observation(),
+                },
+                WATCH_EPOCH.load(Ordering::Acquire),
+            );
             p.song_tag[i] = 0;
         }
         if reloaded {
@@ -894,7 +952,10 @@ fn dungeon_change(d: Dungeon, name: &str, delta: i32, tag: u32) -> Result<i32, G
     if delta > 0 {
         // (reported to the next poll as the pouch's adds are: the grant's tag)
         if given > 0 {
-            record(Grant { item: name.to_owned(), count: given, reason: Reason::Script, tag });
+            record(
+                Grant { item: name.to_owned(), count: given, reason: Reason::Script, tag, observed_at: observation() },
+                WATCH_EPOCH.load(Ordering::Acquire),
+            );
         }
     }
     Ok(given)
@@ -905,7 +966,7 @@ fn dungeon_change(d: Dungeon, name: &str, delta: i32, tag: u32) -> Result<i32, G
 /// add's tag be the inner one's, so a pouch content is not given or taken there (not now: the next frame can); a song
 /// or a dungeon item, which are flags, still is.
 fn adding_here() -> bool {
-    ADDS.with_borrow(|a| a.depth > 0)
+    ADDS.with_borrow(|a| a.depth > 0 && a.epoch == WATCH_EPOCH.load(Ordering::Acquire))
 }
 
 /// Gives Link `count` of the item named (`game_items_give`; the acquire phase, [`ready`]): a pouch content through
@@ -964,7 +1025,7 @@ fn give_of(main: &MainThread, songs: &Songs, name: &str, count: i32, tag: u32) -
     // ready. With the add site on (the service watched) a finish with no add of its tag is a full pouch
     match status {
         None => Err(GiveError::NotNow),
-        Some(layout::STATUS_DONE) if added || !WATCHING.load(Ordering::Relaxed) => {
+        Some(layout::STATUS_DONE) if added || !watching() => {
             Ok(Given::Taken(pouch_moved(before, pouch_count(&mut own, name), count)))
         }
         Some(layout::STATUS_DONE) => Ok(Given::Full),
@@ -1117,11 +1178,11 @@ mod tests {
         let none = Songs { names: Vec::new(), flags: Vec::new() };
         let mut raw = guest::Ctx::zeroed();
         let mut g = GuestCtx::new(&mut raw);
-        site_add(&mut g);
+        site_add(&mut g, WATCH_EPOCH.load(Ordering::Acquire));
         assert_eq!(take_of(&main, &none, "Item_Bomb", 1), Err(GiveError::NotNow));
         assert!(matches!(give_of(&main, &none, "Item_Bomb", 1, 3), Err(GiveError::NotNow)));
         assert_eq!(ADDS.with_borrow(|a| (a.depth, a.tag)), (1, 0), "the add under way untouched");
-        site_added(&mut g);
+        site_added(&mut g, WATCH_EPOCH.load(Ordering::Acquire));
         assert!(!adding_here(), "its return seen: gives and takes go to the game again");
         ADDS.with_borrow_mut(|a| *a = Adds::default());
     }
@@ -1131,16 +1192,29 @@ mod tests {
         let mut raw = guest::Ctx::zeroed();
         let mut g = GuestCtx::new(&mut raw);
         ADDS.with_borrow_mut(|a| a.tag = 7);
-        site_add(&mut g);
-        site_add(&mut g);
+        site_add(&mut g, WATCH_EPOCH.load(Ordering::Acquire));
+        site_add(&mut g, WATCH_EPOCH.load(Ordering::Acquire));
         g.set_x(0, 0);
-        site_added(&mut g);
+        site_added(&mut g, WATCH_EPOCH.load(Ordering::Acquire));
         assert!(!ADDS.with_borrow(|a| a.added), "the inner add did not add");
         g.set_x(0, 1);
-        site_added(&mut g);
+        site_added(&mut g, WATCH_EPOCH.load(Ordering::Acquire));
         assert!(ADDS.with_borrow(|a| a.added), "the outer one did");
-        site_added(&mut g);
+        site_added(&mut g, WATCH_EPOCH.load(Ordering::Acquire));
         assert_eq!(ADDS.with_borrow(|a| a.depth), 0, "a return with no entry seen is left");
+        ADDS.with_borrow_mut(|a| *a = Adds::default());
+    }
+
+    #[test]
+    fn rearming_ignores_an_unmatched_pouch_add_from_an_older_watch() {
+        let mut raw = guest::Ctx::zeroed();
+        let mut g = GuestCtx::new(&mut raw);
+        site_add(&mut g, 1);
+        site_added(&mut g, 3);
+        site_add(&mut g, 3);
+        assert_eq!(ADDS.with_borrow(|a| a.depth), 1);
+        site_added(&mut g, 3);
+        assert_eq!(ADDS.with_borrow(|a| a.depth), 0);
         ADDS.with_borrow_mut(|a| *a = Adds::default());
     }
 

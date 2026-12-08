@@ -371,6 +371,7 @@ since = "0.1"
 doc = "What `storage.save.loaded` carries: which slot's data is current now."
 fields = [
   { name = "slot", type = "int?", doc = "The slot's number, from 0, or null: a new game not saved yet, or the title screen." },
+  { name = "playthroughId", type = "string", doc = "The current playthrough's identity for this session. A load or revert creates a new identity even in the same slot." },
 ]
 
 [[record]]
@@ -569,6 +570,14 @@ fields = [
 ]
 
 [[record]]
+name = "ItemChecksReset"
+since = "0.1"
+doc = "What `items.checksReset` carries: the placement watcher took a new baseline."
+fields = [
+  { name = "frame", type = "int", doc = "The game frame the new baseline was taken in (`Frame.frame`)." },
+]
+
+[[record]]
 name = "ItemGrantedEvent"
 since = "0.1"
 doc = "What `items.granted` carries: an item reached Link's inventory."
@@ -578,6 +587,8 @@ fields = [
   { name = "reason", type = "ItemReason", doc = "Why, as the game gave it." },
   { name = "mod", type = "string?", doc = "The mod whose `items.grant` this was; nothing when the game gave it." },
   { name = "key", type = "string?", doc = "The key that mod gave the grant, when it gave one." },
+  { name = "currentSave", type = "bool", doc = "The item belongs to the currently loaded playthrough." },
+  { name = "pendingPlaythroughId", type = "string?", doc = "When the item was observed after a load that has not been applied to storage yet, the identity to match in storage.save.loaded. Otherwise null." },
 ]
 
 # ---- handles (docs/modding/api-schema.md#handles): what a script holds by reference (an id, a generation and a type in
