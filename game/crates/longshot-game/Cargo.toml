@@ -43,7 +43,9 @@ sysmod-voice-language.workspace = true
 sysmod-widescreen.workspace = true
 
 [build-dependencies]
-content.workspace = true
+# (the file formats alone, without the feature `runtime` and so without the host: build.rs makes the UI marks with its
+# PNG reader and writer, and a build script cannot link the host's functions, which only the game defines)
+content = { path = "../content", default-features = false }
 # (the manifest's reader alone, no runtime: build.rs checks each built-in mod's mod.json with it)
 api = { path = "../api", default-features = false }
 # (the built-in Rust mods' folders, walked once: schema::system_mods::native_folders)

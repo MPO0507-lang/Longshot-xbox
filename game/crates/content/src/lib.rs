@@ -4,6 +4,10 @@
 //! game/DESIGN.md says what this crate owns and how it fits with the others. It reaches the host only through
 //! `host-sys`, holds no `unsafe`, and is used by `api`'s services (files, content, reload) and its loader.
 //!
+//! Only the parts on the RomFS layers reach the host ([`texts`], [`layers`], [`merge`], [`restbl`]): they are the
+//! feature `runtime`, on by default. Without it the crate is the file formats alone and links no host function, so a
+//! build script can use it (`longshot-game`'s makes the UI marks with [`assets::png`]).
+//!
 //! Every file format here is read from bytes that may come from a mod, so nothing in them is trusted: each reader
 //! checks every offset and keeps the limits the C kept, and refuses with a typed error whose message is the C's.
 //!
@@ -42,14 +46,18 @@ pub mod byml;
 pub use mod_archive::crc;
 pub mod evfl;
 pub mod json;
+#[cfg(feature = "runtime")]
 pub mod layers;
+#[cfg(feature = "runtime")]
 pub mod merge;
 pub mod pack;
 pub mod patch;
 pub mod plan;
 pub mod read;
+#[cfg(feature = "runtime")]
 pub mod restbl;
 pub mod sarc;
 pub mod text;
+#[cfg(feature = "runtime")]
 pub mod texts;
 pub mod textures;

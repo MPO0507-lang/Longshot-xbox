@@ -79,7 +79,7 @@ Dependencies point one way:
 
 ```
 host-sys  <-  guest  <-  game-sites  <-  game-core
-host-sys  <-  content
+host-sys  <-  content (its feature `runtime`; without it, the formats alone: longshot-game's build script)
 game-core, game-sites, content  <-  api  <-  script
 api (and guest, for a site handler's registers)  <-  game/mods/*
 everything  <-  longshot-game  <-  longshot-rs
