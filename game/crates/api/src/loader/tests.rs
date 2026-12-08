@@ -1184,6 +1184,22 @@ struct Locks {
     writes: std::sync::atomic::AtomicUsize,
     /// Each read of the trust file takes this long (ms).
     read_stall_ms: std::sync::atomic::AtomicU64,
+    /// The trust writer's reads of the trust file wait while this is set, `reads_held` counting those that waited.
+    read_hold: std::sync::atomic::AtomicBool,
+    reads_held: std::sync::atomic::AtomicUsize,
+    /// The trust file's write of this number (1 the first) leaves the file part new, part old (its new bytes over the
+    /// old, uncut), and waits there while `tear_hold` is set (`torn` set while it waits), then finishes; 0 none.
+    tear_at: std::sync::atomic::AtomicUsize,
+    tear_hold: std::sync::atomic::AtomicBool,
+    torn: std::sync::atomic::AtomicBool,
+}
+
+/// Waits (ten seconds at most) until `done`.
+fn wait_until(done: impl Fn() -> bool) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !done() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
 }
 
 impl Locks {
@@ -1195,6 +1211,11 @@ impl Locks {
             stall_ms: std::sync::atomic::AtomicU64::new(0),
             writes: std::sync::atomic::AtomicUsize::new(0),
             read_stall_ms: std::sync::atomic::AtomicU64::new(0),
+            read_hold: std::sync::atomic::AtomicBool::new(false),
+            reads_held: std::sync::atomic::AtomicUsize::new(0),
+            tear_at: std::sync::atomic::AtomicUsize::new(0),
+            tear_hold: std::sync::atomic::AtomicBool::new(false),
+            torn: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -1205,6 +1226,12 @@ impl Disk for Locks {
         if path.ends_with("trust.json") {
             let ms = self.read_stall_ms.load(std::sync::atomic::Ordering::Relaxed);
             std::thread::sleep(std::time::Duration::from_millis(ms));
+            if std::thread::current().name() == Some("mods-trust")
+                && self.read_hold.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                self.reads_held.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                wait_until(|| !self.read_hold.load(std::sync::atomic::Ordering::Relaxed));
+            }
         }
         self.mem.read(path, limit)
     }
@@ -1223,9 +1250,19 @@ impl Disk for Locks {
     fn write_in_place(&self, path: &Path, data: &[u8]) -> bool {
         // (the trust file's writes alone: the profile's own are the frame's)
         if path.ends_with("trust.json") {
-            self.writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let n = self.writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             let ms = self.stall_ms.load(std::sync::atomic::Ordering::Relaxed);
             std::thread::sleep(std::time::Duration::from_millis(ms));
+            if n == self.tear_at.load(std::sync::atomic::Ordering::Relaxed) {
+                // (the new bytes over the old, not yet cut: what a reader without the lock sees part way)
+                let mut torn = data.to_vec();
+                let old = self.mem.get(path).unwrap_or_default();
+                torn.extend_from_slice(old.get(data.len()..).unwrap_or_default());
+                torn.extend_from_slice(b"}]");
+                self.mem.put(path, torn);
+                self.torn.store(true, std::sync::atomic::Ordering::Relaxed);
+                wait_until(|| !self.tear_hold.load(std::sync::atomic::Ordering::Relaxed));
+            }
         }
         self.mem.write_in_place(path, data)
     }
@@ -1645,14 +1682,58 @@ fn a_change_reaching_its_write_past_the_closes_deadline_writes_nothing() {
     let mut cfg = config(&mem, &[]);
     cfg.disk = Arc::clone(&locks) as Arc<dyn Disk>;
     let (mut l, mut services) = started_on(&mem, cfg);
-    locks.read_stall_ms.store(400, std::sync::atomic::Ordering::Relaxed);
+    // (the writer's read of the file held until the close's deadline has passed)
+    locks.read_hold.store(true, std::sync::atomic::Ordering::Relaxed);
     l.tab().edit(Edit::Permission { id: "a/peek".into(), name: "memory.read".into(), on: true });
-    // (the frame's own reads of the file are slow too: the job is on its way once the frame returns)
     l.frame(&main, &mut services, &mut Scripts::default());
-    assert_eq!(l.trust_close(std::time::Duration::from_millis(50)), 1, "given up at the deadline");
-    std::thread::sleep(std::time::Duration::from_millis(900));
+    wait_until(|| locks.reads_held.load(std::sync::atomic::Ordering::Relaxed) > 0);
+    assert_eq!(l.trust_close(std::time::Duration::from_millis(1)), 1, "given up at the deadline");
+    locks.read_hold.store(false, std::sync::atomic::Ordering::Relaxed);
+    // (the change answered once its read returns: closed already, it waits no more)
+    assert_eq!(l.trust_close(std::time::Duration::from_secs(5)), 0);
     assert_eq!(locks.writes.load(std::sync::atomic::Ordering::Relaxed), 0, "no write begun after the deadline");
     assert_eq!(mem.text("/p/trust.json").as_deref(), Some("{\"mods\":[]}"), "the file as it was");
+}
+
+/// A revocation made while another mod's change is part way through its write is kept: the loader takes its view of
+/// the file from what the writer wrote under the lock, never from a reading without it, which could find the file part
+/// written, take the saved grant as none, and skip the revocation.
+#[test]
+fn a_revocation_made_while_another_write_is_part_way_is_kept() {
+    let mem = Arc::new(MemDisk::new());
+    for id in ["a/one", "b/two"] {
+        mem.put(format!("/p/mods/{id}/mod.toml"), script_mod(id, "\"memory.read\""));
+        mem.put(format!("/p/mods/{id}/main.js"), "");
+    }
+    mem.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/one\",\"on\":true},{\"id\":\"b/two\",\"on\":true}]}");
+    mem.put(
+        "/p/trust.json",
+        format!(
+            "{{\"mods\":[{{\"id\":\"b/two\",\"from\":\"{}\",\"granted\":[\"memory.read\"]}}]}}",
+            disk_from(&*mem, "/p/mods/b/two")
+        ),
+    );
+    let has = |id: &str| trust_entry(&mem, id, &format!("/p/mods/{id}")).1.is_some_and(|g| g.contains("memory.read"));
+    let main = MainThread::for_tests();
+    let locks = Arc::new(Locks::new(&mem, false));
+    let mut cfg = config(&mem, &[]);
+    cfg.disk = Arc::clone(&locks) as Arc<dyn Disk>;
+    let (mut l, mut services) = started_on(&mem, cfg);
+    // (a/one granted, then b/two's grant taken back: b/two's write, the second, held part way)
+    locks.tear_at.store(2, std::sync::atomic::Ordering::Relaxed);
+    locks.tear_hold.store(true, std::sync::atomic::Ordering::Relaxed);
+    l.tab().edit(Edit::Permission { id: "a/one".into(), name: "memory.read".into(), on: true });
+    l.tab().edit(Edit::Permission { id: "b/two".into(), name: "memory.read".into(), on: false });
+    l.frame(&main, &mut services, &mut Scripts::default());
+    wait_until(|| locks.torn.load(std::sync::atomic::Ordering::Relaxed));
+    // (a/one's answer taken while the file is part written, and its grant taken back)
+    l.frame(&main, &mut services, &mut Scripts::default());
+    l.tab().edit(Edit::Permission { id: "a/one".into(), name: "memory.read".into(), on: false });
+    l.frame(&main, &mut services, &mut Scripts::default());
+    locks.tear_hold.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(l.trust_close(std::time::Duration::from_secs(5)), 0);
+    assert!(!has("b/two"), "b/two's revocation kept: {:?}", mem.text("/p/trust.json"));
+    assert!(!has("a/one"), "a/one's revocation kept: {:?}", mem.text("/p/trust.json"));
 }
 
 /// The game's close finishes the trust writer: a change waiting for the profile's edit lock waits no more (said not
