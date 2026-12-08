@@ -439,6 +439,7 @@ static std::unordered_map<uint64_t, State> qstates;
 @PAYLOAD@
 @RELEASED@
 @HANDLES@
+static constexpr bool kReal = true;   // (apply_state<true>: the replay, not plan_run's walk ahead of it)
 static void replay(const uint8_t *p, State &s) {
     for (;;) {
         nvn_op_hdr h;
@@ -446,6 +447,7 @@ static void replay(const uint8_t *p, State &s) {
         if (h.op == NOP_END) return;
         const uint8_t *a = p + 8;
         const uint32_t avail = h.size - 8;
+        const uint32_t op = h.op;   // (apply_state's name for it)
         switch (h.op) {
         @PROGRAM@
         @TEX@
@@ -1036,7 +1038,8 @@ def sources():
                          "'{ std::lock_guard lk(replay_mu); bench_frame(presents); SlowWatch slow(\"present\"); "
                          "frame_submits.clear(); release_rebound(); PROF(PROF_PRESENT);', a line each at one indent, after a "
                          "finished statement at the function's own level, in no #if")
-    replay = (REPLAY.replace("@PAYLOAD@", between(vk, "[[gnu::noinline, gnu::cold]] void payload_short(", "int64_t st_barriers"))
+    replay = (REPLAY.replace("@PAYLOAD@", between(vk, "[[gnu::noinline, gnu::cold]] void payload_short(", "int64_t st_barriers")
+                                     + between(vk, "/// (longshot) A released program", "/// The state ops"))
               .replace("@RELEASED@", block(vk, "void do_program_released(const nvn_prog* p) {"))
               .replace("@HANDLES@", block(vk, "bool handles_unchanged("))
               .replace("@PROGRAM@", block(vk, "case NOP_BIND_PROGRAM: {"))
