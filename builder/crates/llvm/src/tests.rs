@@ -1383,8 +1383,10 @@ fn each_ordered_op_is_written_with_its_ordering() {
                 (pages.len() == 2).then(|| first_page(&lines, pages[0], pages[1], width as u64, &addr)).flatten();
             assert!(first.is_some(), "a {width}-byte mark without its first page and its last:\n{text}");
             let sum_last = indices.last().is_some_and(|i| sums.contains(i));
+            // (one group's byte answers for a mark of two pages at most: the marks pass's shared marks span 4 KB at most
+            // (passes/src/marks.rs SPAN); a wider one, which no pass makes, is only checked for its stores above)
             assert!(
-                sums.len() == 1 && summary_page(&lines, sums[0]) == first && sum_last,
+                width > 4096 || (sums.len() == 1 && summary_page(&lines, sums[0]) == first && sum_last),
                 "a {width}-byte mark without its first page's summary byte after its pages:\n{text}"
             );
             pages.sort_unstable();

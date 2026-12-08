@@ -185,7 +185,7 @@ static void parser(void) {
     const int lines = loglines;
     CHECK(!hos_ab_setup(NULL, T0) && !hos_ab_setup("", T0) && loglines == lines);   /* (unset: nothing said) */
     CHECK(!hos_ab_setup("HOS_X=1,0", T0) && hos_ab_side() == -1 && hos_ab_frame(T0, T0 + S(30)) == -1);
-    CHECK(!hos_ab_setup("HOS_X=off", T0) && !hos_ab_names("HOS_X"));   /* (a plan refused names nothing) */
+    CHECK(!hos_ab_setup("HOS_X=off", T0) && !hos_ab_names("HOS_X", 0));   /* (a plan refused names nothing) */
     CHECK(hos_ab_tick(T0 + S(30)) == INT64_MAX && hos_ab_side() == -1);
 }
 
@@ -194,10 +194,12 @@ static void schedule(void) {
     ab_reset();
     CHECK(hos_ab_setup("HOS_COLLECT_WIDE=0,3,20", T0) && strstr(logbuf, "HOS_COLLECT_WIDE alternates every 3.0 s"));
     CHECK(hos_ab_side() == -1);
-    CHECK(hos_ab_names("HOS_COLLECT_WIDE") && !hos_ab_names("HOS_COLLECT_WID") && !hos_ab_names("HOS_COLLECT_WIDER"));
+    int named_value = -1;
+    CHECK(hos_ab_names("HOS_COLLECT_WIDE", &named_value) && named_value == 0 && !hos_ab_names("HOS_COLLECT_WID", 0) &&
+          !hos_ab_names("HOS_COLLECT_WIDER", 0));
     /* (the plan kept, its thread not started: hos_ab_start clears on, and no A/B runs) */
     __atomic_store_n(&ab.on, 0, __ATOMIC_RELEASE);
-    CHECK(!hos_ab_names("HOS_COLLECT_WIDE"));
+    CHECK(!hos_ab_names("HOS_COLLECT_WIDE", 0));
     __atomic_store_n(&ab.on, 1, __ATOMIC_RELEASE);
     fake_now = T0;
     CHECK(hos_ab_tick(T0) == T0 + S(20));

@@ -1250,7 +1250,6 @@ pub fn run_with(o: &LiftOptions, r: &Reporter) -> Result<(LiftOutcome, Option<Ar
         ("functions.txt".into(), functions_text),
         (EDITS_FILE.into(), s.edits.list_text()),
     ];
-    out.extend(files::RUNTIME.iter().map(|(n, t)| (format!("rt/{n}"), (*t).to_string())));
     match &o.npdm {
         Some(p) => {
             let npdm =
@@ -1268,6 +1267,10 @@ pub fn run_with(o: &LiftOptions, r: &Reporter) -> Result<(LiftOutcome, Option<Ar
         fsx::remove_file(&o.gen_dir.join("profile_map.txt"))?;
     }
     out.push((UNITS_FILE.into(), units::list_text(&all)));
+    // (the runtime's files last, after units.txt: their a64.h says the module's ABI the compile checks the tree against
+    // (build-driver check_module_abi), so a lift stopped before the end leaves the last lift's header with the last
+    // lift's units, refused as a whole where the ABI changed, never this lift's header over the units of another ABI)
+    out.extend(files::RUNTIME.iter().map(|(n, t)| (format!("rt/{n}"), (*t).to_string())));
     mod_sites::write(&o.gen_dir, s.edits.mod_list.as_deref())?;
     for (name, text) in &out {
         fsx::write_if_changed(&o.gen_dir.join(name), text.as_bytes())?;

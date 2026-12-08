@@ -61,6 +61,7 @@ FIXTURE = r"""
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 #include "a64.h"            /* (rt/a64.h itself, its a64_config.h scaled: A64_DIRTY_PAGES 0x10000) */
 #include "longshot_env.h"   /* (env_value_off: the switches' one rule) */
 
@@ -80,8 +81,14 @@ void hos_log(const char *fmt, ...) {
 }
 /* (FIXTURE_AB_FLIP set: the A/B's other side for every walk) */
 static int hos_ab_value(const char *name, int normal) { (void)name; return getenv("FIXTURE_AB_FLIP") ? !normal : normal; }
-/* (FIXTURE_AB_NAMES set: this run's A/B names the switch, as host/hos_ab.c answers once its plan is taken) */
-static int hos_ab_names(const char *name) { return getenv("FIXTURE_AB_NAMES") && !strcmp(name, "HOS_COLLECT_SUMMARY"); }
+/* (FIXTURE_AB_NAMES set: this run's A/B names the switch with that value, as host/hos_ab.c answers once its plan is
+   taken) */
+static int hos_ab_names(const char *name, int *value) {
+    const char *v = getenv("FIXTURE_AB_NAMES");
+    if (!v || strcmp(name, "HOS_COLLECT_SUMMARY")) return 0;
+    if (value) *value = atoi(v);
+    return 1;
+}
 void *hos_xrealloc(void *old, size_t size, const char *what) {
     void *p = realloc(old, size);
     if (!p) { printf("out of memory: %s\n", what); exit(2); }
@@ -471,7 +478,9 @@ static void writers_order(void) {
 }
 
 static int stop;
-static long writes_made[3], walks_made[2];   /* (made while the others ran: before stop) */
+/* (side by side: a writer's writes made while a walk ran, a walker's walks that found pages and had writes made during
+   them; both before stop) */
+static long writes_made[3], walks_made[2], walking, writes_beside;
 static uint64_t writer_seed[3] = {1, 2, 3};
 static void *writer(void *arg) {
     long *made = &writes_made[*(uint64_t *)arg - 1];
@@ -483,11 +492,14 @@ static void *writer(void *arg) {
         if (s & 1) lifted_mark(page << 12 | (s & 0xff0), 8 + ((s >> 3) & 4095));
         else if (s & 2) host_mark(page << 12, 1 + ((s >> 5) & 8191));
         else host_mark_here(page << 12, 1 + ((s >> 5) & 8191));
-        if (!__atomic_load_n(&stop, __ATOMIC_RELAXED)) __atomic_fetch_add(made, 1, __ATOMIC_RELAXED);
+        if (!__atomic_load_n(&stop, __ATOMIC_RELAXED) && __atomic_load_n(&walking, __ATOMIC_SEQ_CST)) {
+            __atomic_fetch_add(made, 1, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&writes_beside, 1, __ATOMIC_SEQ_CST);
+        }
     }
     return 0;
 }
-static void take_all(const uint64_t (*r)[2], int n) {
+static int64_t take_all(const uint64_t (*r)[2], int n) {
     uint32_t *pages = 0;
     const int64_t k = collect_sum(r, n, &pages);
     for (int64_t i = 0; i < k; i++) {
@@ -497,31 +509,39 @@ static void take_all(const uint64_t (*r)[2], int n) {
         }
     }
     free(pages);
+    return k;
 }
 static void *walker(void *arg) {
     static const uint64_t parts[3][2] = {{0, 900ull << 12}, {(900ull << 12) | 0x800, 3000ull << 12}, {3100ull << 12, 8192ull << 12}};
     const uint64_t all[1][2] = {{0, 8192ull << 12}};
     const int capture = *(int *)arg;
     while (!__atomic_load_n(&stop, __ATOMIC_RELAXED)) {
-        if (capture) take_all(parts, 3);
-        else take_all(all, 1);
-        if (!__atomic_load_n(&stop, __ATOMIC_RELAXED)) __atomic_fetch_add(&walks_made[capture], 1, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&walking, 1, __ATOMIC_SEQ_CST);
+        const long w0 = __atomic_load_n(&writes_beside, __ATOMIC_SEQ_CST);
+        const int64_t k = capture ? take_all(parts, 3) : take_all(all, 1);
+        const long w1 = __atomic_load_n(&writes_beside, __ATOMIC_SEQ_CST);
+        __atomic_fetch_sub(&walking, 1, __ATOMIC_SEQ_CST);
+        if (k > 0 && w1 > w0 && !__atomic_load_n(&stop, __ATOMIC_RELAXED))
+            __atomic_fetch_add(&walks_made[capture], 1, __ATOMIC_RELAXED);
     }
     return 0;
 }
 static void threads(void) {
     memset(a64_dirty, 0, sizeof a64_dirty);
     pthread_t w[3], s[2];
-    int kinds[2] = {1, 0};
+    static int kinds[2] = {1, 0};   /* (static: a thread started reads it whatever happens to this frame) */
+    /* (a thread that did not start: the process ends here, the others running, with nothing of this frame freed) */
     for (int i = 0; i < 3; i++)
         if (pthread_create(&w[i], 0, writer, &writer_seed[i])) {
-            FAIL("threads: writer %d did not start", i);
-            exit(1);
+            printf("threads: writer %d did not start\n", i);
+            fflush(stdout);
+            _exit(1);
         }
     for (int i = 0; i < 2; i++)
         if (pthread_create(&s[i], 0, walker, &kinds[i])) {
-            FAIL("threads: walker %d did not start", i);
-            exit(1);
+            printf("threads: walker %d did not start\n", i);
+            fflush(stdout);
+            _exit(1);
         }
     /* (500 ms at least, then until the writers and both walkers have made progress side by side, up to 60 s: a thread
        held up past the stop would leave the checks below to the two serial walks) */
@@ -589,11 +609,13 @@ int main(int argc, char **argv) {
         }
         return !callbacks_pick(on);
     }
-    if (!strcmp(mode, "switch-ab")) {   /* (HOS_COLLECT_SUMMARY=0; argv[2]: 1 if the A/B names it, its walk on its other side) */
-        const int named = argv[2][0] == '1', on = collect_summary_wanted();
-        if (on != named || logged != 1 || !strstr(log_line, "off, every mark of the ranges read") ||
-            !strstr(log_line, "HOS_AB alternates it between walks") != !named) {
-            printf("HOS_COLLECT_SUMMARY=0 under HOS_AB: %d, logged %d times: \"%s\"\n", on, logged, log_line);
+    if (!strcmp(mode, "switch-ab")) {   /* (under HOS_AB; argv[2]: the walk's side, 1 the summary; argv[3]: 1 if the log
+                                           names the A/B; argv[4]: the switch's normal value, 1 on) */
+        const int on = collect_summary_wanted(), normal = argv[4][0] == '1';
+        const char *said = normal ? "a group of 256 marks read where its byte is set" : "off, every mark of the ranges read";
+        if (on != (argv[2][0] == '1') || logged != 1 || !strstr(log_line, said) ||
+            !strstr(log_line, "HOS_AB alternates it between walks") != (argv[3][0] != '1')) {
+            printf("HOS_COLLECT_SUMMARY under HOS_AB: %d, logged %d times: \"%s\"\n", on, logged, log_line);
             return 1;
         }
         return 0;
@@ -750,6 +772,15 @@ def main():
         assert variant.index("A64_DIRTY_SUM(") > variant.rindex("&A64_DIRTY[A64_DIRTY_AT("), "A64_MARK: its groups' bytes after its marks"
     mw = block(mem, "void hos_mark_written(const void *p, size_t n) {")
     assert mw.index("A64_DIRTY_PAGES + g") > mw.index("&A64_DIRTY[q]"), "hos_mark_written: its groups' bytes after its marks"
+    # (the lift writes its runtime files after units.txt: an interrupted lift leaves the last lift's a64.h, whose module ABI
+    # the compile checks, with the last lift's units, never this lift's header over units of another ABI)
+    lift = (ROOT / "builder" / "crates" / "lift" / "src" / "whole" / "mod.rs").read_text(encoding="utf-8")
+    units_at = lift.index("out.push((UNITS_FILE.into(), units::list_text(&all)));")
+    assert lift.count('out.extend(files::RUNTIME.iter().map(|(n, t)| (format!("rt/{n}"), (*t).to_string())));') == 1, \
+        "the lift: its runtime files written once"
+    assert lift.index('out.extend(files::RUNTIME.iter()') > units_at, "the lift: its runtime files after units.txt"
+    assert lift.index("for (name, text) in &out {", units_at) > lift.index('out.extend(files::RUNTIME.iter()'), \
+        "the lift: its files written in the order out has them"
     mh = block(hos, "static inline void hos_mark_written_here(const void *p, size_t n) {")
     assert mh.index("A64_DIRTY_PAGES + g") > mh.index("&A64_DIRTY[q]"), "hos_mark_written_here: its groups' bytes after its marks"
     with tempfile.TemporaryDirectory(prefix="collect-summary-") as tmp:
@@ -768,16 +799,22 @@ def main():
         if r.returncode:
             print("FAIL: the summary walk, the word walk alone (HOS_MARKS_VECTOR 0)")
             return 1
-        # (an A/B that names the switch, and one the parser refused, HOS_AB=HOS_COLLECT_SUMMARY=off: no A/B, no word of one)
-        for named in (1, 0):
-            env = dict(clean, HOS_COLLECT_SUMMARY="0", HOS_AB="HOS_COLLECT_SUMMARY=1,1,0" if named else "HOS_COLLECT_SUMMARY=off")
-            if named:
-                env.update(FIXTURE_AB_FLIP="1", FIXTURE_AB_NAMES="1")
-            r = subprocess.run([str(exe), "switch-ab", str(named)], capture_output=True, text=True, env=env)
+        # (the log names the A/B where its value is the other side: off normally and 1 in the A/B; not where the parser
+        # refused the plan (HOS_AB=HOS_COLLECT_SUMMARY=off: no A/B), nor where both sides are on (the A/B's value 1 over
+        # the default): (HOS_COLLECT_SUMMARY, HOS_AB, the fixture's A/B, the walk's side, the A/B named, the normal value)
+        cases = [("0", "HOS_COLLECT_SUMMARY=1,1,0", {"FIXTURE_AB_FLIP": "1", "FIXTURE_AB_NAMES": "1"}, "1", "1", "0"),
+                 ("0", "HOS_COLLECT_SUMMARY=off", {}, "0", "0", "0"),
+                 (None, "HOS_COLLECT_SUMMARY=1", {"FIXTURE_AB_NAMES": "1"}, "1", "0", "1")]
+        for value, ab_text, fixture_ab, side, named, normal in cases:
+            env = dict(clean, HOS_AB=ab_text, **fixture_ab)
+            if value is not None:
+                env["HOS_COLLECT_SUMMARY"] = value
+            r = subprocess.run([str(exe), "switch-ab", side, named, normal], capture_output=True, text=True, env=env)
             if r.returncode:
-                print(f"FAIL: {r.stdout.strip()}")
+                print(f"FAIL: HOS_COLLECT_SUMMARY={value!r}, HOS_AB={ab_text}: {r.stdout.strip()}")
                 return 1
-        print("HOS_COLLECT_SUMMARY=0 under HOS_AB: the first walk's log names the A/B where it runs, and not where it was refused")
+        print("HOS_COLLECT_SUMMARY under HOS_AB: the first walk's log names the A/B where its value is the other side, and "
+              "not where it was refused or both sides are the same")
         for value in (None, "1", "on", "0", "off", "false", "no", " No ", ""):
             env = {k: v for k, v in os.environ.items() if k != "HOS_COLLECT_SUMMARY"}
             if value is not None:
