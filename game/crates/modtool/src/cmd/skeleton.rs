@@ -65,13 +65,13 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
         .unpack(&raw, &rel)
         .map_err(|e| Error::Failed(format!("{rel}: it does not decompress ({e})")))?;
     let bones = content::assets::bfres::skeleton(&bytes).map_err(|e| Error::Failed(format!("{rel}: {e}")))?;
-    // (its shapes: which one a glTF mesh can be put in, `model({ gltf, from })`: a rigid one, skin 0)
+    // (its shapes: which one a glTF mesh can be put in, `model({ gltf, from })`: any, by its skin count)
     let shapes = content::assets::bfres_mesh::shapes(&bytes).unwrap_or_default();
     for (k, s) in shapes.iter().enumerate() {
         let kind = match s.skin {
-            0 => "rigid: model({ gltf, from }) takes it",
-            1 => "rigid on one bone each vertex: not taken yet",
-            _ => "weighted to bones: not taken",
+            0 => "rigid in its bone's space",
+            1 => "rigid on one bone each vertex",
+            _ => "weighted to bones: a mesh put in it is on their most common bones and weights",
         };
         out.line(format!(
             "shape {k}: {} vertices, skin {} ({kind}); textures {}",
