@@ -669,7 +669,10 @@ fn model_ok(c: &Content, d: &Json) -> R<String> {
 /// `skin` the images in place of that model's textures.
 fn gltf_model_ok(c: &Content, d: &Json) -> R<String> {
     let what = "a glTF model";
-    only(d, &["id", "gltf", "from", "wears", "gameTextures", "skin"], what)?;
+    only(d, &["id", "gltf", "from", "wears", "gameTextures", "skin", "color"], what)?;
+    if d.get("color").is_some() && str_field(d, "color").and_then(hex_color).is_none() {
+        bail!("a glTF model's \"color\" is its vertices' colour, \"#rrggbb\" or \"#rrggbbaa\" (\"#dbc7a3\")");
+    }
     if let Some(g) = d.get("gameTextures") {
         let tex = |t: &Json| t.as_str().is_some_and(|t| !t.is_empty() && t.len() < 128 && game_name_ok(t));
         let ok = g.as_object().is_some_and(|o| {
@@ -1703,6 +1706,13 @@ fn lights_ok(l: &Json) -> R<()> {
         }
     }
     Ok(())
+}
+
+/// `#rrggbb` (alpha 255) or `#rrggbbaa` as four 0..255 values.
+pub(super) fn hex_color(c: &str) -> Option<[u8; 4]> {
+    let h = c.strip_prefix('#').filter(|h| matches!(h.len(), 6 | 8) && h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    let v = |i: usize| h.get(i..i + 2).map_or(Some(255), |x| u8::from_str_radix(x, 16).ok());
+    Some([v(0)?, v(2)?, v(4)?, v(6)?])
 }
 
 /// `#rrggbb` as three 0..1 values.

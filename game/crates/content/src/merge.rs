@@ -1668,7 +1668,12 @@ impl Step<'_, '_, '_> {
                 &sk.project,
                 &fmdb,
                 &sk.textures,
-                &crate::assets::Reshape { mesh: sk.mesh.as_deref(), wears: sk.wears.as_deref(), game: &sk.game },
+                &crate::assets::Reshape {
+                    mesh: sk.mesh.as_deref(),
+                    wears: sk.wears.as_deref(),
+                    game: &sk.game,
+                    color: sk.color,
+                },
                 read,
             )
         };

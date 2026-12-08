@@ -6,8 +6,8 @@ use std::f64::consts::PI;
 use super::curve;
 use super::declare::navmesh_carrier_id;
 use super::declare::{
-    Action, TABLES, anim_file, anim_last, icon_file, model_texture_file, own_actor, own_place, path_closed, path_files,
-    path_knots, path_stops, place_file, ref_stem, routine_actions, schedule_file, skin_file, skin_format,
+    Action, TABLES, anim_file, anim_last, hex_color, icon_file, model_texture_file, own_actor, own_place, path_closed,
+    path_files, path_knots, path_stops, place_file, ref_stem, routine_actions, schedule_file, skin_file, skin_format,
     texture_name_of,
 };
 use super::raw::Src;
@@ -2278,6 +2278,9 @@ impl Content {
         if let Some(t) = m.and_then(|m| str_field(&m.json, "wears")) {
             spec.push_str(&format!("skin-wears {t}\n"));
         }
+        if let Some([r, g, b, a]) = m.and_then(|m| str_field(&m.json, "color")).and_then(hex_color) {
+            spec.push_str(&format!("skin-color {r} {g} {b} {a}\n"));
+        }
         for (from, to) in m.and_then(|m| m.json.get("gameTextures")).and_then(Json::as_object).unwrap_or_default() {
             if let Some(to) = to.as_str() {
                 spec.push_str(&format!("skin-game {from} {to}\n"));
@@ -2977,6 +2980,8 @@ mod tests {
         assert!(c.declare("model", br#"{"id": "E", "gltf": "a.glb", "from": "Obj_A", "gameTextures": {}}"#).is_err());
         assert!(c.declare("model", br#"{"id": "F", "gltf": "a.glb", "from": "Obj_A", "wears": "a/b"}"#).is_err());
         assert!(c.declare("model", br#"{"id": "G", "gltf": "a.glb", "from": "Obj_A.Obj_B.Obj_C"}"#).is_err());
+        assert!(c.declare("model", br#"{"id": "H", "gltf": "a.glb", "from": "Obj_A", "color": "dbc7a3"}"#).is_err());
+        assert!(c.declare("model", br##"{"id": "I", "gltf": "a.glb", "from": "Obj_A", "color": "#dbc7a"}"##).is_err());
         // (a model's <project>.<fmdb> longer than one name: each part is one)
         let long = br#"{"id": "Paving", "gltf": "a.glb", "from": "Land_FireTemple_PavingStone_A.Land_FireTemple_Common_PavingStone_A_04"}"#;
         assert!(c.declare("model", long).is_ok(), "a 69-byte project.fmdb");
@@ -2987,8 +2992,8 @@ mod tests {
         let m = c
             .declare(
                 "model",
-                br#"{"id": "Wall", "gltf": "look/wall.glb", "from": "Obj_Stone_A", "wears": "Soil_Alb",
-                     "gameTextures": {"Soil_Alb": "CmnTex_Wood_Alb", "Soil_Nrm": "CmnTex_Wood_Nrm"}}"#,
+                br##"{"id": "Wall", "gltf": "look/wall.glb", "from": "Obj_Stone_A", "wears": "Soil_Alb",
+                     "gameTextures": {"Soil_Alb": "CmnTex_Wood_Alb", "Soil_Nrm": "CmnTex_Wood_Nrm"}, "color": "#dbc7a3"}"##,
             )
             .unwrap();
         let a = c
@@ -2999,6 +3004,7 @@ mod tests {
         let OutputFile::Bytes(t) = &spec.file else { panic!("a file") };
         let sk = crate::pack::skin(t).unwrap();
         assert_eq!(sk.wears.as_deref(), Some("Soil_Alb"));
+        assert_eq!(sk.color, Some([0xdb, 0xc7, 0xa3, 0xff]), "the tint, its alpha 255");
         assert_eq!(
             sk.game,
             [

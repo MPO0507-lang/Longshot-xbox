@@ -344,6 +344,8 @@ pub struct Reshape<'a> {
     /// Textures of the model's named other textures of the game's instead (`(its texture, the game's)`): its
     /// material then samples those, nothing made.
     pub game: &'a [(String, String)],
+    /// One colour (RGBA 0..255) every vertex of the mesh is, in the shape's vertex colour (`_c0`), where it has one.
+    pub color: Option<[u8; 4]>,
 }
 
 /// [`skin`], and reshaped (`r`): with a mesh, the model is the mod's mesh in the game model's own material, drawn by
@@ -382,7 +384,8 @@ pub fn skin_mesh(
     let model = match r.mesh {
         Some(file) => {
             let data = read(file).ok_or_else(|| AssetsError::MeshUnreadable { file: file.to_owned() })?;
-            let m = gltf_mesh(&data).map_err(|why| AssetsError::Mesh { file: file.to_owned(), why })?;
+            let mut m = gltf_mesh(&data).map_err(|why| AssetsError::Mesh { file: file.to_owned(), why })?;
+            m.color = r.color.map(|c| c.map(|k| f32::from(k) / 255.0));
             meshed = bfres_mesh::replace_mesh_for(model, &m, r.wears)
                 .map_err(|why| AssetsError::Mesh { file: file.to_owned(), why: why.to_string() })?;
             meshed.as_slice()

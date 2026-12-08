@@ -116,6 +116,11 @@ const wall = model({
   (`Tex/<name>.bntx.zs` in the player's game; at most 32). Nothing is made or shipped. A texture the player's game lacks
   leaves the model's own there, and the log says so. A map made of the game's textures (a campaign's look) is drawn
   this way: one model a material, its pieces placed as static actors.
+- **`color`** (`"#rrggbb"` or `"#rrggbbaa"`) is written in every vertex's colour (`_c0`) where the shape has one. The
+  game's town walls, roofs and many rocks take their tint from it, over a neutral albedo: a model `from` such a shape
+  (a one-shape rock of the flagstone's kind, `Land_LakeHrl_Rock_B.Land_LakeHrl_Rock_B_01`) wearing any game textures
+  is drawn tinted as its author chose. Left out, the vertices take the shape's own most common colour. On a shape whose
+  material reads `_c0` as something else (a blend of two layers, a mask) it changes that, not a tint: look in the game.
 - **`wears`** picks the shape of a `from` with several: the one whose material names that texture. Its other shapes
   are drawn as nothing. Without it, `from` is a model of one shape.
 - Any shape, its vertices one buffer: rigid in its bone's space (the maps' pieces), each vertex on one bone (most

@@ -71,8 +71,9 @@ bounds are the mod's: the model's one shape, or the one whose material names the
   only kind written), +0x5B its meshes' count (LODs). A material (0xB0 each from FMDL +0x38) names its textures at
   +0x20, their count a u8 at +0xA2.
 - **The vertex layout is the shape's own** (FVTX +0x08 attributes, 0x10 each: name, format, offset, buffer): each
-  attribute is written from the mesh by its name (`_p0` position, `_n0` normal, `_t0` tangent, `_u0` UV, `_c0` white,
-  anything else such as the `bake` UV 0). Formats written: 0x1505 16x4 float, 0x1205 16x2 float, 0x1201 16x2 unorm,
+  attribute is written from the mesh by its name (`_p0` position, `_n0` normal, `_t0` tangent, `_u0` UV, `_c0` the
+  model's `color` (`skin-color`) when it has one, anything else, `_c0` without a colour among them, the shape's own
+  most common value as written). Formats written: 0x1505 16x4 float, 0x1205 16x2 float, 0x1201 16x2 unorm,
   0x1202 16x2 snorm, 0x0E02 10:10:10:2 snorm, 0x0B01/0x0B02 8x4, 0x1705/0x1805 32-bit floats. A UV past 0..1 makes a
   16x2 unorm UV a 16x2 float one. A position or UV past 8 makes `_p0` 0x1805 and `_u0` 0x1705, the attributes laid out
   again one after the other and the stride (FVTX +0x38's array) theirs: the game's vertex fetch takes the format from

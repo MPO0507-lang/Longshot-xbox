@@ -37,6 +37,9 @@ pub struct Mesh {
     pub uvs: Vec<[f32; 2]>,
     /// The triangles, three indices each.
     pub indices: Vec<u32>,
+    /// One colour every vertex's `_c0` is (RGBA, 0..1), where the shape has one: the tint the game's town materials
+    /// take from their vertex colour (none: the shape's own most common `_c0`).
+    pub color: Option<[f32; 4]>,
 }
 
 /// Why a mesh cannot be put in a copied model.
@@ -87,8 +90,9 @@ pub enum MeshError {
 /// The converter's version, in a made model's key: a change to how a mesh is read or written makes every mesh again
 /// (2: a glTF's UVs kept on a part with no texture; 3: 32-bit positions and UVs past 8; 4: any shape of the model, the pool added to; 5: an attribute the mesh does not
 /// give is the shape's most common value; 6: a shape on one bone (skin count 1) taken; 7: a weighted shape taken, every
-/// vertex on its most common bones and weights; 8: on the bone most of the shape's vertices are mainly on).
-pub const VERSION: u32 = 8;
+/// vertex on its most common bones and weights; 8: on the bone most of the shape's vertices are mainly on; 9: a mesh's
+/// colour in `_c0`).
+pub const VERSION: u32 = 9;
 
 const POOL_OBJECT: usize = 0x120;
 /// A position (metres) or UV past this makes the mesh's positions and UVs 32-bit floats (a half float's step there
@@ -251,7 +255,7 @@ fn value(name: &str, m: &Mesh, i: usize) -> [f32; 4] {
         }
         "_t0" => m.tangents[i],
         "_u0" => [m.uvs[i][0], m.uvs[i][1], 0.0, 0.0],
-        "_c0" => [1.0; 4],
+        "_c0" => m.color.unwrap_or([1.0; 4]),
         _ => [0.0; 4],
     }
 }
@@ -515,6 +519,7 @@ pub fn replace_mesh_for(model: &[u8], mesh: &Mesh, texture: Option<&str>) -> Res
         // (an attribute the mesh does not give keeps its format: the shape's most common value, as written)
         let own = match name.as_str() {
             "_p0" | "_n0" | "_t0" | "_u0" => None,
+            "_c0" if mesh.color.is_some() => None,
             _ if own_at == usize::MAX => None,
             i if main.is_some() && i.starts_with("_i") => {
                 let mut v = vec![0u8; size_of(format)];
@@ -871,6 +876,40 @@ mod tests {
         let out = replace_mesh_for(&donor, &cube(), Some(&one.textures[0])).unwrap();
         let after = shapes(&out).unwrap();
         assert!(after.iter().any(|s| s.skin == 1 && s.vertices == cube().positions.len() as u32), "{after:?}");
+    }
+
+    #[test]
+    fn a_mesh_s_colour_is_its_vertex_colour() {
+        let m = Mesh { color: Some([0.5, 0.25, 1.0, 1.0]), ..cube() };
+        assert_eq!(value("_c0", &m, 0), [0.5, 0.25, 1.0, 1.0]);
+        assert_eq!(value("_c0", &cube(), 0), [1.0; 4], "no colour: white");
+        let mut o = [0u8; 4];
+        assert!(encode(0x0B01, value("_c0", &m, 3), &mut o));
+        assert_eq!(o, [128, 64, 255, 255]);
+    }
+
+    /// The cube in a one-shape model the developer names whose shape has a vertex colour (`LONGSHOT_DONOR_TINTED`: the
+    /// game's Land_LakeHrl_Rock_B_01, decompressed), with a colour: every vertex's `_c0` that colour, not the shape's own.
+    #[test]
+    fn a_cube_tinted_in_a_shape_with_a_vertex_colour() {
+        let Ok(src) = std::env::var("LONGSHOT_DONOR_TINTED") else { return };
+        let donor = std::fs::read(src).unwrap();
+        let out = replace_mesh_for(&donor, &Mesh { color: Some([0.8, 0.4, 0.2, 1.0]), ..cube() }, None).unwrap();
+        let fmdl = r64(&out, 0x28);
+        let fvtx = r64(&out, fmdl + 0x20);
+        let (attrs, nattr) = (r64(&out, fvtx + 0x08), u64::from(out[fvtx as usize + 0x4C]));
+        let stride = r32(&out, r64(&out, fvtx + 0x38)) as usize;
+        let base = r64(&out, r64(&out, 0xB0) + 8) as usize + r32(&out, fvtx + 0x48) as usize;
+        let name = |p: u64| {
+            let l = r16(&out, p) as usize;
+            String::from_utf8_lossy(&out[p as usize + 2..p as usize + 2 + l]).into_owned()
+        };
+        let c0 = (0..nattr).map(|k| attrs + 0x10 * k).find(|&a| name(r64(&out, a)) == "_c0").expect("no _c0");
+        assert_eq!(r32(&out, c0 + 8), 0x0B01);
+        let off = r16(&out, c0 + 0xC) as usize;
+        for v in 0..cube().positions.len() {
+            assert_eq!(&out[base + v * stride + off..base + v * stride + off + 4], &[204, 102, 51, 255], "vertex {v}");
+        }
     }
 
     /// The shapes of a game model the developer names (`LONGSHOT_DONOR_MODEL`): one at least, each with its vertices.
