@@ -24,10 +24,31 @@ Compared the source of the Windows build at `429f387c5` with main at `02d8671c1`
 - [ ] Verify native and fallback pause visuals in game. Check stock button brightness, mouse exit, and parchment and content alignment in all Ultrawide menus modes.
 - [x] Corrected the pagination button's UI module import. Confirmed hot reload, mod startup, and retroactive unlocks on Windows with the Achievements Dev profile. A standalone rebuild and the regression suites are still pending.
 
+## 2026-12-08 review of Windows build cffc79df5
+
+Reviewed the Achievements-only diff against main at 02d8671c1. The Windows runtime was built and started with the Achievements Dev profile. Review verdict is request changes.
+
+- [x] **P2. Preserve purchases observed in the same frame as a save request.** The host captures the save snapshot before the item callback records the purchase. Verify persistence after reloading the first save or Save As destination without saving twice.
+- [x] **P2. Preserve built-in unlocks recorded by an earlier Achievements build.** Once the dedicated built-in history exists, startup omits awards that the earlier build subsequently adds to the legacy key. Reproduced using the migration logic. Verify an older build can record an award and the current build restores it on return, even with a different save loaded.
+
+The diff passes the whitespace check. Paired menu captures, full regression suites, and matched performance measurements are pending.
+
+## 2026-12-08 re-review of c8d5cc3c6
+
+Reviewed the Achievements-only branch against main at 02d8671c1. The two P2 save-history fixes passed their focused checks. The branch remains WIP.
+
+- [x] Shop receipts enter the save-note queue when the pouch accepts the purchase. Verified the first save, Save As, delayed commits, opt-out, return to title, and the case where a purchase finishes after the next slot has loaded.
+- [x] Merge built-in awards written by earlier builds and revalidate Gold. Verified that the prototype's five-fountain record does not grant the six-fountain award and that mod IDs stay outside the built-in history.
+- [ ] **P2. Restore the settings catalog after moving to page 2.** With 223 entries and all locked, the fake game advances to 2 / 2 but renders no cards. Reproduced on the previous and current revisions. Verify that page 2 and a return to page 1 show their cards with a preview toast available.
+- [ ] Resolve the four other existing Achievements fixture failures. They cover story and rematch titles, the title-to-save counter transition, and the retroactive Hammer display. The complete fake-game run had 43 passes, 5 failures, and 2 live-only skips. The same 5 failures reproduced with the pre-fix script.
+- [ ] Verify save-then-title timing in the native game. The unit-level title cutoff drops a purchase if its purchase and completed save both arrive in the first title acquire. A native route that reaches that ordering has yet to be confirmed.
+- [ ] Rerun the strict host suite with its required tools. The Windows run reported 678 passes, 253 failures, and 56 skips, with most failures caused by unavailable tools or header paths. The targeted rerun with pinned headers passed 6 checks on Windows. The remaining two controller fixtures passed on Linux.
+
+The Windows native storage run passed all 12 tests, the production game crate passed its compile check, and there were no diff whitespace errors. Live-game verification and matched performance measurements are pending.
+
 ## Review and verification
 
 - [ ] Verify retroactive credit on a copied save, immediate unlocks from placement events, and recovery from a transient placement read failure.
-- [ ] Follow up on purchases whose first item notification and native save request reach the same acquire phase. The save snapshot is captured before item callbacks run.
 - [ ] Verify the item watch turns off with Achievements disabled and no other consumers, and that grants still settle without listeners.
 - [ ] Trace the native writers for the remaining achievement flags to determine where change events can replace periodic reads.
 - [ ] Verify filter and controller navigation, pause scene recreation, toast placement, and opt-out in fullscreen, maximized and restored windows.
