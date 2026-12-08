@@ -199,14 +199,17 @@ int main() {
 
     expect(deck_apu("AMD Custom GPU 0932 (RADV VANGOGH)") && !deck_apu("AMD Radeon 780M (RADV PHOENIX)") && !deck_apu(nullptr),
            "the Deck's own APU by its name only");
-    expect(steam_deck("AMD Unknown (RADV VANGOGH)", nullptr, true, 0x1002, 0x1435) &&
-               steam_deck("AMD Unknown (RADV VANGOGH)", nullptr, true, 0x1002, 0x163F),
-           "the Deck OLED and LCD by their PCI devices, the name not found");
+    expect(steam_deck("AMD Unknown (RADV VANGOGH)", nullptr, true, 0x1002, 0x1435),
+           "the Deck OLED by its PCI device, the name not found");
+    expect(!steam_deck("AMD Unknown (RADV VANGOGH)", nullptr, true, 0x1002, 0x163F) &&
+               !deck_apu("AMD Radeon(TM) Graphics (RADV VANGOGH)", 0x1002, 0x163F) &&
+               deck_apu("AMD Custom GPU 0405 (RADV VANGOGH)", 0x1002, 0x163F),
+           "the LCD's 0x163F alone is not the Deck (the ROG Xbox Ally's Ryzen Z2 A has it too): the LCD by its name");
     expect(!steam_deck("AMD Unknown (RADV VANGOGH)", nullptr, true, 0x1002, 0x1436) &&
                !steam_deck("Another GPU", nullptr, true, 0x10DE, 0x1435) && !deck_apu(nullptr, 0x8086, 0x163F),
            "another device, or the same number of another vendor, is not the Deck");
-    expect(deck_apu("AMD Unknown (RADV VANGOGH)", 0x1002, 0x1435) && deck_apu("AMD Unknown (RADV VANGOGH)", 0x1002, 0x163F),
-           "deck_apu (device_policy.h's, Auto's): the Deck by its PCI devices too");
+    expect(deck_apu("AMD Unknown (RADV VANGOGH)", 0x1002, 0x1435) && !deck_apu("AMD Unknown (RADV VANGOGH)", 0x1002, 0x163F),
+           "deck_apu (device_policy.h's, Auto's): the OLED by its PCI device too, not 0x163F alone");
     Facts unset;
     unset.amd = true, unset.deck = true, unset.auto_adapt = true, unset.level = "auto";
     expect(choose(unset).pstate == STANDARD && choose(unset).adapt && looked_at(unset),
@@ -602,6 +605,16 @@ int main() {
         for (int i = 0; i < 13; i++) t += 500'000'000, w += (i >= 1 && i <= 4 ? 25 : 75) * 1'000'000, b.step(t, w);   // (one look of 5 %)
         expect(b.state == PEAK && t - Adapt::kHoldNs == 6'500'000'000 && b.hold == Adapt::kHoldNs,
                "adaptive: a try back at the peak in 6.5 s, after a look below the line, had held: the hold stays 30 s");
+    }
+    {   // (the standard's log: the time at the peak, the hold's 30 s, or 40 s where the level was not read for 10 s after it)
+        Adapt a;
+        a.change(PEAK, 0);
+        const Adapt before = a;
+        expect(a.step(Adapt::kHoldNs, 0) == STANDARD && a.held_for == Adapt::kHoldNs,
+               "adaptive: the standard tried after the hold, its time at the peak 30 s");
+        a.not_made(before);
+        expect(a.step(Adapt::kHoldNs + 10'000'000'000, 0) == STANDARD && a.held_for == Adapt::kHoldNs + 10'000'000'000,
+               "adaptive: the standard tried 10 s after the hold (the level not read meanwhile), its time at the peak 40 s");
     }
     {   // (a try back at the peak in 6.5 s, both looks above the line, a tick 2.5 s late: later than 6 s, so not straight back)
         Adapt a;

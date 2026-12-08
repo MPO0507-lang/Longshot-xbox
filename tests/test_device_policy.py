@@ -623,7 +623,8 @@ RULES = [
     # (the Deck whose name libdrm's amdgpu.ids did not give, "AMD Unknown": known by its PCI device, OLED and LCD, for Auto's
     # rule and as a handheld; the same number of another vendor is not the Deck)
     ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x1435; f.device_type = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU; f.driver_id = VK_DRIVER_ID_MESA_RADV; f.device_name = \"AMD Unknown (RADV VANGOGH)\"; return device_policy(f).gpu_clock_adapt && f.handheld(); }()", 1),
-    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x163F; f.device_type = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU; f.driver_id = VK_DRIVER_ID_MESA_RADV; f.device_name = \"AMD Unknown (RADV VANGOGH)\"; return device_policy(f).gpu_clock_adapt && f.handheld(); }()", 1),
+    # (not by the LCD's 0x163F alone, which the ROG Xbox Ally's Ryzen Z2 A has too)
+    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x163F; f.device_type = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU; f.driver_id = VK_DRIVER_ID_MESA_RADV; f.device_name = \"AMD Unknown (RADV VANGOGH)\"; return device_policy(f).gpu_clock_adapt || f.handheld(); }()", 0),
     ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x8086; f.device_id = 0x1435; f.device_type = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU; f.device_name = \"Another GPU\"; return f.deck_apu(); }()", 0),
     ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_type = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.device_name = \"AMD Custom GPU 0932\"; f.windows = true; return device_policy(f).gpu_clock_adapt; }()", 0),
     ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_type = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.device_name = \"AMD Custom GPU 0405\"; f.windows = true; return device_policy(f).gpu_clock_adapt; }()", 0),

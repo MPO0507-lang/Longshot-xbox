@@ -24,11 +24,12 @@ namespace gpu_clock {
 /// STANDARD a fixed middle clock (1100 MHz on the Deck), PEAK the profile's peak (1300 MHz on the Deck)
 enum Pstate : unsigned { NONE = 0, STANDARD = 1, PEAK = 4 };
 
-/// The Steam Deck's own APU by its name: LCD (Custom GPU 0405) or OLED (Custom GPU 0932); or, where the caller has them, by
-/// its PCI device: VanGogh 0x163F (LCD), Sephiroth 0x1435 (OLED) of AMD's 0x1002 (RADV's name is libdrm's amdgpu.ids
-/// lookup, "AMD Unknown" where that fails)
+/// The Steam Deck's own APU by its name: LCD (Custom GPU 0405) or OLED (Custom GPU 0932); or, where the caller has it, the
+/// OLED's by its PCI device, Sephiroth 0x1435 of AMD's 0x1002, Valve's own (RADV's name is libdrm's amdgpu.ids lookup, "AMD
+/// Unknown" where that fails). Not the LCD's VanGogh 0x163F alone: the ROG Xbox Ally's Ryzen Z2 A has it too (another
+/// revision, which Vulkan does not give), so an LCD whose name is not found is not taken for the Deck, as before
 inline bool deck_apu(const char* device_name, uint32_t vendor_id = 0, uint32_t device_id = 0) {
-    return (vendor_id == 0x1002 && (device_id == 0x163F || device_id == 0x1435)) ||
+    return (vendor_id == 0x1002 && device_id == 0x1435) ||
            (device_name && (strstr(device_name, "Custom GPU 0405") || strstr(device_name, "Custom GPU 0932")));
 }
 /// The Steam Deck's APU, or Steam's flag (SteamDeck=1) on an integrated GPU: as vk_main.cpp auto_profile's hw.handheld (Steam
@@ -158,9 +159,11 @@ struct Adapt {
     bool trying = false;        // (the standard is a try, after the peak)
     int64_t hold = kHoldNs;     // (the peak's hold before the next try)
     double share = 0;           // (the last look's share, for the log)
+    int64_t held_for = 0;       // (the last change's time in the state it left, for the log)
 
     unsigned change(unsigned to, int64_t now) {
         trying = to == STANDARD && state == PEAK;
+        held_for = now - since;
         state = to, since = now, looking = false, ups = 0;
         return to;
     }

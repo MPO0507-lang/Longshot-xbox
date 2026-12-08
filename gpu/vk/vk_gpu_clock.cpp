@@ -120,7 +120,7 @@ struct DrmIo {
                  "tick counted up to %.0f%%; the standard tried again in %.0f s), change %d", a.share * 100,
                  gpu_clock::Adapt::kTickCap * 100, a.hold / 1e9, changes);
         else
-            logf("vk: GPU clock: adaptive: standard (tried after %.0f s at the peak), change %d", a.hold / 1e9, changes);
+            logf("vk: GPU clock: adaptive: standard (tried after %.0f s at the peak), change %d", a.held_for / 1e9, changes);
     }
 };
 

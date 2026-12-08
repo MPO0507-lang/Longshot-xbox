@@ -86,7 +86,9 @@ int main() {
     // (a Deck whose name libdrm's amdgpu.ids did not give: by its PCI device, OLED and LCD; another device of the same name
     // is not one)
     check("Steam Deck OLED outside Steam, its name not found", I, "AMD Unknown (RADV VANGOGH)", nullptr, 1, 1, 8192, 0x1435);
-    check("Steam Deck LCD outside Steam, its name not found", I, "AMD Unknown (RADV VANGOGH)", nullptr, 1, 1, 8192, 0x163F);
+    // (not by the LCD's 0x163F alone, which the ROG Xbox Ally's Ryzen Z2 A has too: an LCD whose name is not found is not
+    // taken for the Deck)
+    check("0x163F outside Steam, its name not found (a Deck LCD, or a Ryzen Z2 A)", I, "AMD Unknown (RADV VANGOGH)", nullptr, 0, 1, 8192, 0x163F);
     check("another APU outside Steam, its name not found", I, "AMD Unknown (RADV VANGOGH)", nullptr, 0, 1, 8192, 0x1436);
     check("another integrated GPU under Steam's Gaming Mode", I, "AMD Radeon 780M (RADV PHOENIX)", "1", -1, 1, 8192);
     check("RX 7900 XTX under Steam's Gaming Mode (SteamDeck=1)", D, "AMD Radeon RX 7900 XTX (RADV NAVI31)", "1", 0, 5, 24560);

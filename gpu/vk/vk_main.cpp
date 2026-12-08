@@ -2259,8 +2259,9 @@ void auto_profile() {
     const char* deck = getenv("SteamDeck");
     hw.handheld = (deck && atoi(deck) == 1 && hw.integrated) || strstr(p.deviceName, "Custom GPU 0405") ||
                   strstr(p.deviceName, "Custom GPU 0932") ||
-                  (p.vendorID == 0x1002 && (p.deviceID == 0x163F || p.deviceID == 0x1435));   // (by its PCI device: "AMD Unknown"
-                                                                                               // where libdrm's amdgpu.ids lacks it)
+                  (p.vendorID == 0x1002 && p.deviceID == 0x1435);   // (the OLED by its PCI device: "AMD Unknown" where libdrm's
+                                                                     // amdgpu.ids lacks it; not the LCD's 0x163F, which the ROG
+                                                                     // Xbox Ally's Ryzen Z2 A has too: gpu_clock.h deck_apu)
     hw.dlss_built = dlss_built();
     hw.fsr4_built = fsr4_built();
     hw.xess_ready = xess_library_loaded();

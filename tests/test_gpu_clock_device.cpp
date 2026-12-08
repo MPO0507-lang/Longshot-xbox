@@ -434,6 +434,15 @@ bool logged(const char* part) {
         if (l.find(part) != std::string::npos) return true;
     return false;
 }
+// (the number a log line gives right after `part`, -1 where none)
+long logged_number(const char* part) {
+    std::lock_guard lk(mu);
+    for (const auto& l : logs) {
+        const size_t at = l.find(part);
+        if (at != std::string::npos) return strtol(l.c_str() + at + strlen(part), nullptr, 10);
+    }
+    return -1;
+}
 int stream() { return opened + 1; }   // (the number the next stream opened gets)
 std::string level_read(int n, int size, const char* path = kLevelPath) {
     return fmt("fopen %s r #%d", path, n) + "|" + fmt("fgets #%d %d", n, size) + "|" + fmt("fclose #%d", n);
@@ -481,11 +490,17 @@ void harness_cases() {
     }
     check(refused, "the harness: std::thread's pthread_create wrapped (libstdc++ linked into the test)");
     calls_are("the harness: a thread refused", {"pthread_create refused"});
+    // (against the real clock read around it: an unwrapped clock moves no more than the time that passed, however long)
+    timespec r0{}, r1{};
+    __real_clock_gettime(CLOCK_MONOTONIC, &r0);
     const int64_t before = mkwvk::gpu_clock_now();
     skew.store(1000000000);
     const int64_t after = mkwvk::gpu_clock_now();
     skew.store(0);
-    check(after - before >= 1000000000, "the harness: the waits' clock moved by the wrap of clock_gettime (libstdc++ linked into the test)");
+    __real_clock_gettime(CLOCK_MONOTONIC, &r1);
+    const int64_t passed = (int64_t(r1.tv_sec) - r0.tv_sec) * 1000000000 + (r1.tv_nsec - r0.tv_nsec);
+    check(after - before > passed, "the harness: the waits' clock moved by the wrap of clock_gettime, past the time that passed "
+                                   "(libstdc++ linked into the test)");
     {
         std::lock_guard lk(slept_mu);
         slept.clear();
@@ -1024,7 +1039,11 @@ void whole_cases() {
     calls_between_are("the rule's thread, the peak's hold passed: the level read, then its try of the standard",
                       pstate(gpu_clock::PEAK, kFd, 41), pstate(gpu_clock::STANDARD, kFd, 41),
                       seq({level_read(n + 1, 48, l129.c_str()), pstate(gpu_clock::STANDARD, kFd, 41)}));
-    check(logged_soon("adaptive: standard"), "the rule's thread: its try of the standard logged");
+    // (the change's log comes after its call: up to 30 s for a loaded machine, as the peak's; the time at the peak 31 s and
+    // what passed meanwhile, not the hold's 30)
+    must(logged_soon("adaptive: standard", 30000), "the rule's thread: its try of the standard logged within 30 s");
+    check(logged_number("adaptive: standard (tried after ") >= 31,
+          "the rule's thread: the standard's log says the time at the peak (31 s and more), not the hold's 30");
     // (then a level someone else set, and the game waiting again: the rule reads it before the peak, leaves it theirs and
     // ends: nothing asked, nothing closed (the context and the file last as long as the process))
     System elsewhere = held;

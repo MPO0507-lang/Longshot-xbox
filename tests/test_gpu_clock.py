@@ -258,6 +258,8 @@ def check_source():
                 "type": "choice", "options": ["Auto", "Off", "Peak", "Standard", "Adaptive"], "store": "options", "restart": True,
                 "presetExempt": True, "hidden": True, "abi": ["renderer"]}:
         raise SystemExit("renderer-settings: gpu_clock's keys are not the reviewed ones: " + repr(rest))
+    if not 0 < len(parsed.get("help", "").encode("utf-8")) <= 1024:   # (the manifest's HELP_MAX: the game's build refuses more)
+        raise SystemExit("renderer-settings: gpu_clock's help is 1 to 1,024 bytes (game/crates/api HELP_MAX)")
     if any(type(parsed[k]) is not bool for k in ("restart", "presetExempt", "hidden")):   # (1 == True in Python; not to the game)
         raise SystemExit("renderer-settings: gpu_clock's restart, presetExempt and hidden are booleans")
     rows = source("gpu/vk/switches.def")
