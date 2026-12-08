@@ -64,18 +64,6 @@ inline ModeWanted mode_wanted(int share) {
 /// later once the size dropped (119 ms, then 29.5 ms)
 inline bool dlaa_feature(bool full, bool native_aa, bool prefer_scaled) { return full && (native_aa || !prefer_scaled); }
 
-/// (longshot, RX_VK_DLSS_PREWARM) The render size the feature made ahead is first evaluated at, for an output of out pixels on
-/// one axis: the share a fixed Render resolution step gives (scale in 1/10000 of the output, as effective_resolution_scale), the
-/// size every gameplay frame brings; the full size for Auto (scale 0), whose areas start at full size, and for DLAA or 100 %.
-/// Never larger than the output, never 0. A DLSS feature first evaluated at a larger size than play brings stays as slow as at
-/// that size: preset M at 3840x2160 from 2560x1440 took 7.3 ms of GPU an evaluation for the whole run, 4.1 ms when first
-/// evaluated at 2560x1440 (RTX 4070 SUPER); 3.25 against 2.16 ms at 2560x1440 from 1920x1080
-inline uint32_t prewarm_render_size(uint32_t out, int scale) {
-    if (scale <= 0 || scale >= 10000) return out;
-    const uint32_t v = (uint32_t)((uint64_t)out * (uint32_t)scale / 10000);
-    return v ? v : 1;
-}
-
 /// The preset DLSS draws with while the DLSS model row is stepped through (vk_dlss.cpp prepare). The row goes K, M, L,
 /// NVIDIA's default, so K to L passes M, and a feature made for each preset passed over costs 20 to 35 ms of CPU and its
 /// video memory, which NGX keeps for some seconds after the feature is let go: issue 17's 12 GB card at 3440x1440 DLAA held
