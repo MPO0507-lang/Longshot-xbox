@@ -39,12 +39,21 @@ Reviewed the Achievements-only branch against main at 02d8671c1. The two P2 save
 
 - [x] Shop receipts enter the save-note queue when the pouch accepts the purchase. Verified the first save, Save As, delayed commits, opt-out, return to title, and the case where a purchase finishes after the next slot has loaded.
 - [x] Merge built-in awards written by earlier builds and revalidate Gold. Verified that the prototype's five-fountain record does not grant the six-fountain award and that mod IDs stay outside the built-in history.
-- [ ] **P2. Restore the settings catalog after moving to page 2.** With 223 entries and all locked, the fake game advances to 2 / 2 but renders no cards. Reproduced on the previous and current revisions. Verify that page 2 and a return to page 1 show their cards with a preview toast available.
-- [ ] Resolve the four other existing Achievements fixture failures. They cover story and rematch titles, the title-to-save counter transition, and the retroactive Hammer display. The complete fake-game run had 43 passes, 5 failures, and 2 live-only skips. The same 5 failures reproduced with the pre-fix script.
+- [x] **P2. Verify settings catalog paging and refresh.** The earlier check read a stale fake render after the page change. Presenting the frames showed the cards and exposed a separate refresh failure when the catalog changed while open. The updated catalog receives its current data as props, and the fixture verifies both page turns with the same preview toast visible.
+- [x] Rerun the four previously failing Achievements cases for story and rematch titles, title-to-save counters, and the retroactive Hammer display. All pass after the catalog refresh fix.
 - [ ] Verify save-then-title timing in the native game. The unit-level title cutoff drops a purchase if its purchase and completed save both arrive in the first title acquire. A native route that reaches that ordering has yet to be confirmed.
 - [ ] Rerun the strict host suite with its required tools. The Windows run reported 678 passes, 253 failures, and 56 skips, with most failures caused by unavailable tools or header paths. The targeted rerun with pinned headers passed 6 checks on Windows. The remaining two controller fixtures passed on Linux.
 
 The Windows native storage run passed all 12 tests, the production game crate passed its compile check, and there were no diff whitespace errors. Live-game verification and matched performance measurements are pending.
+
+## 2026-12-08 re-review of 809a0fc4a
+
+Reviewed the Achievements-only diff against main at 02d8671c1. The updated paging fixture failed on f33aa2b6b when a stopped mod's card stayed visible and passed after the same page received updated catalog props. It exercised page 1 to 2 and back with 223 entries and the same visible blank preview toast.
+
+- [x] Achievements fake-game suite. 48 passed and 2 live-only cases skipped.
+- [x] Registration example. All 3 tests passed.
+- [x] Mod check, locale completeness, settings-key check, and diff whitespace check. Updated the published declaration to match the existing QuotaError documentation.
+- [ ] Verify on the Windows runtime and complete the strict host and matched performance checks before opening the PR.
 
 ## Review and verification
 
