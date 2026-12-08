@@ -20,6 +20,7 @@ pub mod extract;
 pub mod groups;
 pub mod plan;
 pub mod raw;
+pub mod uses;
 
 pub use catalog::{
     Area, Catalog, Chapter, Chest, Collectible, Depend, Flag, Group, GroupStep, Kind, Placed, Step, Stones,

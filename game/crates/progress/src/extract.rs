@@ -23,6 +23,7 @@ use crate::catalog::{
 };
 use crate::groups::{self, GROUPS};
 use crate::raw::Raw;
+use crate::uses::Uses;
 
 /// The player's RomFS as the extract reads it.
 pub trait Files: Sync {
@@ -166,7 +167,7 @@ impl Made {
         }
         let r = &self.raw.flags[i];
         let f = self.flags.len();
-        self.flags.push(Flag { key: r.key, kind: r.kind, name: r.name.clone().unwrap_or_default(), chapter: None });
+        self.flags.push(Flag { key: r.key, kind: r.kind, name: r.name.clone().unwrap_or_default(), ..Flag::default() });
         self.of_raw.insert(i, f);
         f
     }
@@ -215,8 +216,13 @@ pub fn extract(files: &dyn Files, archive: Option<&str>, inventory: &[&str]) -> 
     walk(files, "Event/EventFlow", 0, &mut named);
     walk(files, "Logic", 0, &mut named);
     named.sort();
-    files.read_each(&named, &mut |_, b| {
-        m.raw.name_from(b);
+    // (and where each flag is used: the logic files' sets and reads, the flows' names)
+    let mut uses = Uses::default();
+    let mut hits = Vec::new();
+    files.read_each(&named, &mut |k, b| {
+        hits.clear();
+        m.raw.name_from_with(b, &mut hits);
+        uses.file(&m.raw, &named[k], b, &hits);
     });
     notes.push(format!(
         "{} flags of a slot's save, {} named from {} files",
@@ -512,6 +518,19 @@ pub fn extract(files: &dyn Files, archive: Option<&str>, inventory: &[&str]) -> 
         rest.push(m.refer(i));
     }
     notes.push(format!("{} other named flags, by hand", rest.len()));
+    let mut homed = 0;
+    for (&i, &f) in &m.of_raw {
+        if let Some((home, by, also)) = uses.home(i) {
+            let flag = &mut m.flags[f];
+            (flag.home, flag.by, flag.also) = (Some(home), by, also);
+            homed += 1;
+        }
+    }
+    notes.push(format!(
+        "{homed} of {} flags placed where the game uses them, at {} places",
+        m.flags.len(),
+        uses.places.len()
+    ));
     let mut flags = m.flags;
     // (the names found after a flag was taken into the catalog: a chest's, a chapter's)
     for (&i, &f) in &m.of_raw {
@@ -532,6 +551,7 @@ pub fn extract(files: &dyn Files, archive: Option<&str>, inventory: &[&str]) -> 
             stones,
             items,
             rest,
+            places: uses.places,
         },
         notes,
     ))
@@ -661,6 +681,10 @@ mod tests {
         assert_eq!((kokiri.placed[0].kind, kokiri.placed[0].map.as_str()), (Collectible::Heart, "KokiriForest_Child"));
         assert_eq!(cat.areas[0].placed[0].kind, Collectible::Skulltula);
         assert_eq!(names(&cat.rest), ["SomeTown_EventSeen"], "no group's, named: listed apart; unnamed: left");
+        // (where the game uses them: the flow that names them, its file's name)
+        let door = forest.flags[0];
+        assert_eq!(cat.flags[door].home.map(|p| cat.places[p].as_str()), Some("Dm"), "named by Event/EventFlow/Dm");
+        assert_eq!(cat.flags[bow.flag].home, None, "a chest's flag no file names");
         let back = Catalog::from_json(&cat.to_json()).unwrap();
         assert_eq!(back, cat, "the cache gives the same catalog back");
     }

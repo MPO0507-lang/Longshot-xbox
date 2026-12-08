@@ -626,8 +626,8 @@ mod tests {
         Catalog {
             version: progress::catalog::VERSION,
             flags: vec![
-                Flag { key: 0xdead_beef, kind: Kind::Bool, name: "IsTreasureBoxOpen.7".into(), chapter: None },
-                Flag { key: 0x1234_5678_9abc_def0, kind: Kind::Bool64, name: String::new(), chapter: None },
+                Flag { key: 0xdead_beef, kind: Kind::Bool, name: "IsTreasureBoxOpen.7".into(), ..Flag::default() },
+                Flag { key: 0x1234_5678_9abc_def0, kind: Kind::Bool64, ..Flag::default() },
             ],
             chests: vec![Chest {
                 flag: 0,

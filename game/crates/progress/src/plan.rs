@@ -253,7 +253,7 @@ mod tests {
     }
 
     fn flag(name: &str, kind: Kind) -> Flag {
-        Flag { key: u64::from(hash(name.as_bytes())), kind, name: name.into(), chapter: None }
+        Flag { key: u64::from(hash(name.as_bytes())), kind, name: name.into(), ..Flag::default() }
     }
 
     fn h(s: &str) -> i64 {

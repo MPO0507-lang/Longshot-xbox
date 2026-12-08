@@ -126,14 +126,16 @@ impl Raw {
         }
     }
 
-    /// A 32-bit-keyed flag of any kind named by `s`, when one hashes so: how many took the name.
-    fn try_name(&mut self, s: &[u8]) -> usize {
+    /// A 32-bit-keyed flag of any kind named by `s`, when one hashes so: how many took the name. Each one it names is
+    /// put in `hits` (named now or before: the file names it).
+    fn try_name(&mut self, s: &[u8], hits: &mut Vec<usize>) -> usize {
         let h = u64::from(hash(s));
         let Ok(text) = std::str::from_utf8(s) else { return 0 };
         let mut got = 0;
         for kind in [Kind::Bool, Kind::Int, Kind::Enum] {
             if let Some(i) = self.find(kind, h) {
                 got += usize::from(self.set_name(i, text));
+                hits.push(i);
             }
         }
         got
@@ -164,6 +166,12 @@ impl Raw {
     /// Enum also as `Step_` and each of the run's beginnings, [`try_chapter`](Self::try_chapter)). How many flags got a
     /// name.
     pub fn name_from(&mut self, d: &[u8]) -> usize {
+        self.name_from_with(d, &mut Vec::new())
+    }
+
+    /// [`Raw::name_from`], and every flag the file names put in `hits` (its index, once each, sorted; `hits` starts
+    /// empty): where the game uses it ([`crate::uses`]).
+    pub fn name_from_with(&mut self, d: &[u8], hits: &mut Vec<usize>) -> usize {
         let mut got = 0;
         let mut i = 0;
         while i < d.len() {
@@ -177,7 +185,7 @@ impl Raw {
             }
             let s = &d[i..j];
             if (4..=95).contains(&s.len()) {
-                got += self.try_name(s) + self.try_chapter(s);
+                got += self.try_name(s, hits) + self.try_chapter(s);
                 // (its parts: "HavePlayedEvent" and "Dm_Deku_BossIn" of the whole)
                 let mut a = 0;
                 for k in 0..=s.len() {
@@ -185,13 +193,15 @@ impl Raw {
                         continue;
                     }
                     if k - a >= 4 && k - a < s.len() {
-                        got += self.try_name(&s[a..k]);
+                        got += self.try_name(&s[a..k], hits);
                     }
                     a = k + 1;
                 }
             }
             i = j;
         }
+        hits.sort_unstable();
+        hits.dedup();
         got
     }
 

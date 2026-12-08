@@ -23,6 +23,14 @@ export interface ProgressHostFlag {
   readonly name: string;
   /** The chapter it is (an `enum`'s), its index in `chapters`. */
   readonly chapter?: number;
+  /** Where the game uses it most, its index in `places`: where it is set, else where a cutscene's or a talk's flow
+   *  names it, else where it is read. */
+  readonly home?: number;
+  /** What sets it there: an actor's logic and its actor (`ActorLogicTreasureBox`,
+   *  `HoldActorObserverBySensorHitInfo(Player)`), or a logic module (`Gimmick_TreasureBoxAppear_Any_Magic`). */
+  readonly by?: string;
+  /** Its other places, in `places` (four at most). */
+  readonly also?: readonly number[];
 }
 /** A chapter of the story or of a side quest: its flag, its title and its steps in the quest log's words. */
 export interface ProgressHostChapter {
@@ -79,6 +87,9 @@ export interface ProgressHostCatalog {
   /** The other named flags (in `flags`), no group's, chest's or collectible's: the areas seen, the events played, the
    *  talks had; to sort by their names' families and set by hand. */
   readonly rest: readonly number[];
+  /** The places the game uses the flags at, by their files' names: a room's or an area's logic
+   *  (`ForestTemple_Level_Room_12`), a cutscene's flow (`Dm_ForestTemple_0010`), a talk's (`Npc_Hylia_003_Adult`). */
+  readonly places: readonly string[];
 }
 /** The values now: each flag's (a chapter's as its step's index; null not known: no save, or a placement the save has
  *  not met yet), and each group's state (0 not done, 1 part done, 2 done; -1 not known). */

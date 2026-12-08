@@ -7,13 +7,14 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 /// The catalog's shape: a cache of another is made again (raise it with any change to what the extract finds or how).
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// A flag's kind: which container of the game's keeps it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     /// A switch.
+    #[default]
     Bool,
     /// A counter (32 bits, signed).
     Int,
@@ -40,7 +41,7 @@ impl Kind {
 }
 
 /// A flag the pages show or set.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Flag {
     /// Its hash (a Bool64's: the placement's id).
     pub key: u64,
@@ -51,6 +52,16 @@ pub struct Flag {
     /// The chapter it is (an Enum of the story's), its index in [`Catalog::chapters`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chapter: Option<usize>,
+    /// Where the game uses it most ([`crate::uses`]): where it is set, else where a flow names it, else where it is
+    /// read; its index in [`Catalog::places`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<usize>,
+    /// What sets it there (an actor's logic and its actor, a logic module): "" when it is not set there.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub by: String,
+    /// Its other places (four at most).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<usize>,
 }
 
 /// A step of a chapter: one of its Enum's values.
@@ -233,6 +244,10 @@ pub struct Catalog {
     /// areas seen, the events played, the talks had; the page sorts them by their names' families, to set by hand.
     #[serde(default)]
     pub rest: Vec<usize>,
+    /// The places the game uses the flags at, by their files' names ([`crate::uses::place_of`]): a room's or an
+    /// area's logic, a cutscene's or a talk's flow.
+    #[serde(default)]
+    pub places: Vec<String>,
 }
 
 impl Catalog {
