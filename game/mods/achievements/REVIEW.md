@@ -77,6 +77,11 @@ Reviewed the Achievements-only diff against main at 02d8671c1. The updated pagin
 - [x] Updated the expected owner for the shared ui.panePlaced site to core. All six repository site tests passed after the update.
 - [ ] The isolated Rust release run recorded 4,181 passes, nine failures, and seven ignored tests before the site fixture update. The compile-cache failure reproduced on main. The remaining build-tools, lifter, builder, and mod-inspection failures need follow-up before the host suite can be checked off.
 
+## 2026-12-08 Windows Rust workspace baseline comparison
+
+- [x] Reran each of the eight remaining release failures on main at 02d8671c1 and the PR at f9ad5ec40. Both used the same Windows LLVM-MinGW setup and separate Cargo targets. Every case failed at the same source location with the same assertion on both branches.
+- [ ] The shared failures remain open for a clean workspace run. They cover the compile cache, toolchain environment, AArch64 exclusive monitor fixture, four builder CLI fixtures, and the mod inspector, which reports 0.04 against the fixture's expected 0.25.
+
 ## Review and verification
 
 - [ ] Verify retroactive credit on a copied save, immediate unlocks from placement events, and recovery from a transient placement read failure.
