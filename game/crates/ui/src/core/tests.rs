@@ -4416,3 +4416,128 @@ fn the_power_button_is_red_on_a_red_fill_with_a_red_glow_and_says_exit() {
     let left = glyphs.iter().map(|q| q.rect[0]).fold(f32::INFINITY, f32::min);
     assert!(fill.is_some_and(|q| q.rect[0] < left), "the fill round the word too");
 }
+
+/// What a renderer holds of the atlas: each page's texels, as the frames it took made, changed and let go of them.
+#[derive(Default)]
+struct PageCopies {
+    pages: HashMap<u32, Vec<u8>>,
+}
+
+impl PageCopies {
+    /// Frame `f` taken: its pages made, changed and let go. Then each page it lists is as the atlas has it, and each
+    /// batch samples a page this renderer made.
+    fn take(&mut self, f: &Frame, atlas: &Atlas, at: &str) {
+        for id in &f.dropped_pages {
+            self.pages.remove(id);
+        }
+        for p in &f.pages {
+            if p.fresh {
+                self.pages.insert(p.id, vec![0; (p.width * p.height) as usize]);
+            }
+            let [x, y, w, h] = p.dirty;
+            if w == 0 {
+                continue;
+            }
+            let Some(t) = self.pages.get_mut(&p.id) else { panic!("{at}: page {} changed but never made", p.id) };
+            for r in 0..h as usize {
+                let to = (y as usize + r) * p.width as usize + x as usize;
+                t[to..to + w as usize].copy_from_slice(&p.pixels[r * w as usize..(r + 1) * w as usize]);
+            }
+        }
+        for p in &f.pages {
+            let live = atlas.page_pixels(p.id).expect("a page the frame lists is live");
+            let Some(t) = self.pages.get(&p.id) else { panic!("{at}: page {} listed but never made", p.id) };
+            let unsent = t.iter().zip(live).filter(|(a, b)| a != b).count();
+            assert_eq!(unsent, 0, "{at}: texels of page {} the renderer was never sent", p.id);
+        }
+        for b in &f.list.batches {
+            if b.texture & crate::draw::PAGE_BIT != 0 {
+                let id = b.texture & !crate::draw::PAGE_BIT;
+                assert!(self.pages.contains_key(&id), "{at}: a batch samples page {id}, never made");
+            }
+        }
+    }
+}
+
+/// Glyph quads in frame `f` (quads that sample an atlas page).
+fn glyph_quads(f: &Frame) -> u32 {
+    f.list.batches.iter().filter(|b| b.texture & crate::draw::PAGE_BIT != 0).map(|b| b.count).sum()
+}
+
+/// Menu-like text as a HUD root, in three sizes as a menu's title, rows and help (glyphs of many heights, so shelves
+/// of many heights): at each window size its glyphs are new keys (their size in quarter pixels).
+fn menu_text(u: &mut Ui) {
+    let lines = [
+        "Longshot",
+        "Skip title screen",
+        "Output resolution: Original",
+        "Game language: English (US)",
+        "Graphics Display Audio Controls Game Mods",
+        "Frame generation, sharpness and motion",
+        "Vertical sync, maximum frame rate",
+        "Window size and screen mode",
+    ];
+    let mut b = vec![
+        json!(["style", 1, {"flexDirection": "column"}]),
+        json!(["style", 2, {"fontSize": 40}]),
+        json!(["style", 3, {"fontSize": 26}]),
+        json!(["style", 4, {"fontSize": 18}]),
+        json!(["create", 1, "Box", {"style": 1}]),
+    ];
+    for (i, s) in lines.iter().enumerate() {
+        let id = 10 + i;
+        b.push(json!(["create", id, "Text", {"style": 2 + i % 3}]));
+        b.push(json!(["insert", 1, id, 0]));
+        b.push(json!(["text", id, s]));
+    }
+    b.push(json!(["mount", 1, "hud", null]));
+    u.commit(Value::Array(b));
+}
+
+/// The window's sizes as its edges are dragged back and forth: 200 sizes from 3765x1446 to 4324x1745 (as a drag
+/// logged in game, 2026-12-08), each scale a new text size unless one before had it.
+fn dragged_sizes() -> impl Iterator<Item = (u32, u32)> {
+    let mut x: u64 = 12345;
+    (0..200).map(move |_| {
+        x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        #[allow(clippy::cast_possible_truncation, reason = "below 560")]
+        (3765 + ((x >> 13) % 560) as u32, 1446 + ((x >> 33) % 300) as u32)
+    })
+}
+
+#[test]
+fn every_page_a_frame_draws_from_reaches_the_renderer_while_the_window_is_resized() {
+    // (the sizes' glyphs fill the atlas's 4 pages, then the page drawn from longest ago is evicted: the frame that
+    //  evicts one hands over its new page and what its paint drew on the others)
+    let mut u = Ui::new();
+    menu_text(&mut u);
+    let mut gpu = PageCopies::default();
+    let idle = Input::default();
+    for (w, h) in dragged_sizes() {
+        if let Some(f) = u.core.tick(&idle, w, h) {
+            gpu.take(&f, &u.core.atlas, &format!("{w}x{h}"));
+        }
+    }
+    assert!(u.core.atlas.stats().evictions > 0, "the sizes filled the atlas");
+}
+
+#[test]
+fn a_window_dragged_to_many_sizes_keeps_every_letter() {
+    // (the old sizes' glyphs fill every page; the newest size's land in what room each page has left, so each page
+    //  holds a glyph of this frame and none can be evicted: a glyph needing a new shelf finds no room, every frame)
+    let mut u = Ui::new();
+    menu_text(&mut u);
+    let idle = Input::default();
+    let want = glyph_quads(&u.core.tick(&idle, 3765, 1446).expect("the first frame"));
+    assert!(want > 150, "the text has its glyphs: {want}");
+    let mut drawn = want;
+    for (w, h) in dragged_sizes() {
+        // (the resize's frame, then the next present at that size)
+        for _ in 0..2 {
+            if let Some(f) = u.core.tick(&idle, w, h) {
+                drawn = glyph_quads(&f);
+            }
+        }
+        assert_eq!(drawn, want, "at {w}x{h}, glyphs drawn ({:?})", u.core.atlas.stats());
+    }
+}
