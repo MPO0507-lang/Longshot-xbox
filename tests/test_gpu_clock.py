@@ -72,10 +72,20 @@ def flat(text):
     return code
 
 
+def token_find(code, needle, start=0):
+    """Where needle is in code from start, as a whole token where it begins or ends with a word's character (`!= 0` is not
+    in `!= 0x1`); -1 when it is not"""
+    pattern = (r"(?<!\w)" if needle[:1].isalnum() or needle[:1] == "_" else "") + re.escape(needle) + \
+        (r"(?!\w)" if needle[-1:].isalnum() or needle[-1:] == "_" else "")
+    m = re.compile(pattern).search(code, start)
+    return m.start() if m else -1
+
+
 def need(where, text, needles):
-    """Each needle in text: as written, or as code (flat; a needle that is part of a literal is matched as written)"""
+    """Each needle in text, a whole token at its ends: as written, or as code (flat; a needle that is part of a literal is
+    matched as written)"""
     for needle in needles:
-        if needle not in text and flat(needle) not in flat(text):
+        if token_find(text, needle) < 0 and token_find(flat(text), flat(needle)) < 0:
             raise SystemExit(where + " no longer has: " + needle)
 
 
@@ -98,9 +108,17 @@ def body(text, marker):
     return text[start:end]
 
 
+def without_logs(code):
+    """Code with its log lines out (drop_log_lines), and the braces that held only log lines (literals blank)"""
+    code, done = drop_log_lines(LITERAL.sub('""', code), " @L@ "), None
+    while code != done:
+        done, code = code, re.sub(r"\{\s*(?:@L@\s*)+\}", " ", code)
+    return code.replace("@L@", " ")
+
+
 def then_only(where, text, cond, stmt):
     """cond in text, its statement stmt alone (log lines aside), with or without braces"""
-    flat, c = squash(drop_log_lines(LITERAL.sub('""', text))), squash(cond)
+    flat, c = squash(without_logs(text)), squash(cond)
     at = flat.find(c)
     rest = flat[at + len(c):] if at >= 0 else ""
     if at < 0 or not (rest.startswith(squash(stmt)) or rest.startswith("{" + squash(stmt) + "}")):
@@ -111,7 +129,7 @@ def log_then(where, text, cond, stmt):
     """cond in text, its block log lines and then stmt, nothing else (no other statement, no condition inside it)"""
     block = body(text, cond + " {")
     code = block[block.index("{"):]
-    if not (squash(code).startswith("{logf(") and flat(drop_log_lines(LITERAL.sub('""', code))) == flat("{" + stmt + "}")):
+    if not ("logf(" in squash(code) and flat(without_logs(code)) == flat("{" + stmt + "}")):
         raise SystemExit(where + ": " + cond + " no longer a log line and " + stmt + ", alone: " + block)
 
 
@@ -121,7 +139,7 @@ LOG_CALLS = ("strerror", "name", "what")   # (what a log line's arguments may ca
 def log_only(args):
     """Whether a log line's arguments only read: no assignment, increment or decrement, no call but LOG_CALLS' (nor one
     through an expression, `(&::close)(fd)`)"""
-    if re.search(r"(?<![=!<>])=(?!=)|\+\+|--|[-+*/%&|^]=|<<=|>>=|[)\]]\s*\(", args):
+    if re.search(r"(?<![=!<>])=(?!=)|\+\+|--|[-+*/%&|^]=|<<=|>>=|\b(?:and_eq|or_eq|xor_eq)\b|[)\]]\s*\(", args):
         return False
     return all(c.split("::")[-1] in LOG_CALLS + ("sizeof",) for c in re.findall(r"([A-Za-z_:][\w:]*)\s*\(", args))
 
@@ -143,6 +161,40 @@ def drop_log_lines(code, mark=""):
     return "".join(out) + code[i:]
 
 
+NAMED = r"(?:^|(?<=[;{}]))\s*\bconst\s+bool\b[^;]*;"   # (a named condition: a statement `const bool x = ..., y = ...;`)
+
+
+def open_conditions(opened):
+    """DrmStart::open's node check where it is evaluated, each named condition written out in its place: (its first if's
+    condition (or that if's own declaration's value), [each named condition's value, a `const bool` statement before
+    it: evaluated where it is declared, whether the if reads it or not])"""
+    code = LITERAL.sub('""', opened)
+    names = {}
+    for decl in re.findall(NAMED, code):
+        decl = re.sub(r"^\s*const\s+bool\s+", "", decl).rstrip(";")
+        depth, cut = 0, [0]
+        for i, ch in enumerate(decl):
+            depth += (ch in "([{") - (ch in ")]}")
+            if ch == "," and depth == 0:
+                cut.append(i + 1)
+        for a, b in zip(cut, cut[1:] + [len(decl) + 1]):
+            name, _, value = decl[a:b - 1].partition("=")
+            names[name.strip()] = value.strip()
+    at = code.index("if (", code.index("::open("))
+    j, depth = at + 4, 1
+    while depth:
+        depth += (code[j] == "(") - (code[j] == ")")
+        j += 1
+    cond = code[at + 4:j - 1].strip()
+    own = re.fullmatch(r"const\s+bool\s+\w+\s*=(?!=)\s*(.*)", cond, re.S)
+    cond = own.group(1) if own else cond
+    def expand(text):
+        for _ in range(len(names) + 1):
+            text = re.sub(r"\b\w+\b", lambda w: "(" + names[w.group(0)] + ")" if w.group(0) in names else w.group(0), text)
+        return text
+    return expand(cond), [expand(v) for v in names.values()]
+
+
 def shape(text):
     """A unit's shape as its effects read: its statements but log lines and named conditions (`const bool x = ...;`), its
     assignments, its words and operators of control, counted; the calls it makes, log lines' among them; and its skeleton,
@@ -152,10 +204,10 @@ def shape(text):
     calls = Counter(c for c in re.findall(r"\b([A-Za-z_]\w*)\s*\(|\(\s*(?:::\s*)?([A-Za-z_]\w*)\s*\)\s*\(", blank)
                     for c in c if c and c not in ("if", "while", "switch", "for", "return", "sizeof", "catch", "logf"))
     code = drop_log_lines(blank)
-    conds = re.findall(r"\bconst\s+bool\b[^;]*;", code)
+    conds = re.findall(NAMED, code)
     control = r"\b(?:if|else|switch|case|default|for|while|do|goto|return|break|continue|try|catch|throw)\b"
     # (a log line in the skeleton as L, then gone with any braces that held only log lines: braces around a log line pass)
-    marked = re.sub(r"\bconst\s+bool\b[^;]*;", " ", drop_log_lines(blank, " @L@ "))
+    marked = re.sub(NAMED, " ", drop_log_lines(blank, " @L@ "))
     bones = " ".join(re.findall(control + r"|[{};]|@L@", marked))
     done = None
     while bones != done:
@@ -177,6 +229,7 @@ def shape(text):
     words = re.findall(r"\b(?:if|else|switch|case|default|for|while|do|goto|return|and|or|not|not_eq|bitand|bitor|xor|and_eq|"
                        r"or_eq|xor_eq|try|catch|throw|break|continue|close|true|false|nullptr|static|thread_local|extern)\b", code)
     ops = re.findall(r"<<=|>>=|->|::|&&|\|\||<<|>>|<=|>=|==|!=|\+\+|--|[-+*/%&|^]=|[-+*/%&|^~!<>?:]", code)
+    named += len(re.findall(r"\(\s*const\s+bool\s+\w+\s*=(?!=)", code))   # (an if's own: `if (const bool x = ...)`)
     return (code.count(";") - sum(c.count(";") for c in conds), len(re.findall(one, code)) - named,
             dict(sorted(Counter(words).items())), dict(sorted((Counter(ops) + Counter({",": code.count(",") - commas})).items())),
             dict(sorted(calls.items())), bones)
@@ -187,7 +240,7 @@ def in_order(where, text, *needles):
     need(where, text, needles)
     at, code = 0, flat(text)
     for n in needles:
-        at = code.find(flat(n), at)
+        at = token_find(code, flat(n), at)
         if at < 0:
             raise SystemExit(where + ": not in this order: " + " < ".join(needles) + " (from: " + n + ")")
         at += len(flat(n))
@@ -286,11 +339,27 @@ def check_source():
     if squash(opened).count("close(") != 1:   # (the node's file closed only where it is not the node: the start asks on it)
         raise SystemExit("DrmStart::open: closes the file other than when it is not the node")
     # (each check after the open's behind the one before it, by ||: fstat only on an opened file, st read only once stated)
-    code = flat(opened)
-    marks = [code.find(flat(n)) for n in ("fd < 0", "fstat(fd, &st) != 0", "!S_ISCHR(st.st_mode)", "st.st_rdev != makedev(")]
-    if any(m < 0 for m in marks) or any("||" not in code[a:b] or ";" in code[a:b] and "||" not in code[code.rfind(";", a, b):b]
-                                       for a, b in zip(marks, marks[1:])):
-        raise SystemExit("DrmStart::open: a check of the node no longer behind the one before it (||)")
+    # (with the named conditions written out, wherever the checks are evaluated: the if's condition the four checks in
+    # this order, one chain of || with nothing but parentheses beside them; a named condition (evaluated where it is
+    # declared) with any of them, the first of them so, each behind the one before it)
+    checks = [squash(n) for n in ("fd < 0", "fstat(fd, &st) != 0", "!S_ISCHR(st.st_mode)",
+                                  "st.st_rdev != makedev((unsigned)props.renderMajor, (unsigned)props.renderMinor)")]
+
+    def chained(text, whole):
+        """How many of the checks text is, as the start of the chain (0: not so)"""
+        at, k = 0, 0
+        for n in checks:
+            found = token_find(text, n, at)
+            gap = text[at:found] if found >= 0 else None
+            if gap is None or not re.fullmatch(r"\(*" if k == 0 else r"\)*\|\|\(*", gap):
+                break
+            at, k = found + len(n), k + 1
+        return k if k and re.fullmatch(r"\)*", text[at:]) and (k == len(checks) or not whole) else 0
+    cond, named = open_conditions(opened)
+    for text, whole in [(squash(cond), True)] + [(squash(v), False) for v in named]:
+        if (whole or any(token_find(text, n) >= 0 for n in checks)) and not chained(text, whole):
+            raise SystemExit("DrmStart::open: the node's checks no longer one chain of ||, each behind the one before it "
+                             "where it is evaluated: " + text)
     # (and the close and the -1 under the first if, the node's check: not under another condition after it)
     need("DrmStart::open's check", body(opened, "if ("), ["if (fd >= 0) ::close(fd);", "return -1;"])
     if re.search(r"&&|\band\b", LITERAL.sub('""', opened)):   # (any one of the four makes it not the node: none joined to another)
@@ -341,7 +410,7 @@ def check_source():
              "if (ioctl(fd, kIoctlAmdgpuCtx, &q) == 0)", "return true;", "err = errno;", "return false;")
     then_only("DrmIo::set", asks, "if (ioctl(fd, kIoctlAmdgpuCtx, &q) == 0)", "return true;")   # (made: true, whatever errno says)
     # (the descriptor as the ioctl's argument alone: start's, 0 among them, is valid; nothing in set() decides on it)
-    if len(re.findall(r"\bfd\b", asks)) != 1:
+    if len(re.findall(r"\bfd\b", without_logs(asks))) != 1:
         raise SystemExit("DrmIo::set: the descriptor used other than as the ioctl's: " + asks)
     # (and nothing more in the units that talk to the system than the calls checked above, each as reviewed: their shape,
     # the statements, assignments and words of control they have. A statement, a guard, a close or an assignment added to
