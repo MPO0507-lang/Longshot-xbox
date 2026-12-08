@@ -134,7 +134,7 @@ collects it (`build-driver`'s `clashes::refuse`, hooks.md "ExeFS patch mods"), a
   translated, counted in its `fx declines` line as "code: patched or unknown code" (in check mode too, uncompared).
   A piece's code is its routine, whole (layout.rs's `EMITTER_CODE` and `ANGLE_CODE`: neither calls anything), and for
   the reverb the routine and the sample helper its kernel stands in for (`REVERB_CODE`); the lengths are the lift's
-  function table's. A build with no patch ranges (`exefs_ranges.txt`) is unknown: every call runs translated.
+  function table's. A game module with no patch ranges is unknown: every call runs translated.
 
 ## Used by / uses
 
