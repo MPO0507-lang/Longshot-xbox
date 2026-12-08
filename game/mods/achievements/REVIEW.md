@@ -4,7 +4,7 @@ Apply [Longshot's standards](../../../docs/dev/standards.md), the [PR template](
 
 ## Scope of this branch
 
-This branch contains the achievement catalog, persisted progress, translations, native pause tab and fallback, toast display, and the registration API. The supporting UI and native hooks are used by those features. Purchases, pickups, and save progress use the existing item and storage services. Shared save publication, grant receipts, and undo fixes are in a separate branch. The standalone ultrawide pause hitbox work remains parked.
+This branch contains the achievement catalog, persisted progress, translations, native pause tab and fallback, toast display, and the registration API. The supporting UI and native hooks are used by those features. Purchases, pickups, and save progress use the existing item and storage services.
 
 ## Review and verification
 
