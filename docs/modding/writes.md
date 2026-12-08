@@ -186,8 +186,8 @@ game's own map changes do (`world.travel("DeathMountainTrail_Adult", { entrance:
 is a name of 1 to 127 ASCII letters, digits, `_`, `-` or `.`. `player.setPosition` after `mapLoaded` puts him anywhere
 else a mod wants. A travel goes to the map of Link's age, but an entrance is the named map's own: one asked for with
 the other age's map is refused (`done: false`, `why` names the map of his age), when it is asked if his age is known
-then, else when it is sent. The game refuses a start position the map lacks (Link stays; the travel settles with
-`why`).
+then, else when it is sent. A start position the map lacks is not checked first: the game has been seen both to refuse
+it (Link stays; the travel settles with `why`) and to take the travel, Link arriving at the map's own arrival.
 
 **`{ event }` refuses the whole travel for now**: with it the call settles `done: false` (with `why`) at once and goes
 nowhere, the entrance included. No mod-chosen arrival event has been seen to start, and one that does not start leaves

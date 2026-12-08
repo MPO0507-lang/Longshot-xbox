@@ -646,8 +646,11 @@ impl WorldApi for Services {
             )));
         }
         // (the entrance is the named map's: checked again when the travel is sent, Link's age known then)
-        let arrive = (entrance.is_some() || event.is_some())
-            .then(|| game_core::travel::Entrance { map: map.to_owned(), start: entrance, boot: event });
+        let arrive = (entrance.is_some() || event.is_some()).then(|| game_core::travel::Entrance {
+            map: map.to_owned(),
+            start: entrance,
+            boot: event,
+        });
         // A travel goes to the map of Link's age. An entrance or event is the named map's own: in the other age's map
         // it may not be there, and an arrival event that is not there never plays, so the screen stays black after the
         // load. Such a travel is refused (done false), not sent.

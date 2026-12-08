@@ -542,8 +542,11 @@ impl Tools {
             travel::finish(t, Outcome::Refused(Refusal::RecordingPlays));
             arrive = None;
         }
-        // (a playback's teleport: the arrival recorded with it, as the live one was)
-        if let Some((map, start)) = host_sys::movie::action_entrance() {
+        // (a playback's teleport: the arrival recorded with it, as the live one was; given only with an action, so
+        // nothing is asked on the frames without one)
+        if code != 0
+            && let Some((map, start)) = host_sys::movie::action_entrance()
+        {
             arrive = Some(travel::Entrance { map, start: Some(start), boot: None });
         }
         if code != live {
@@ -589,7 +592,9 @@ impl Tools {
         }
         // (recording: the action at its frame, a teleport with its own arrival when it had one)
         let own = match (action, &arrive) {
-            (Some(Action::Teleport(_)), Some(travel::Entrance { map, start: Some(start), .. })) => Some((map.as_str(), start.as_str())),
+            (Some(Action::Teleport(_)), Some(travel::Entrance { map, start: Some(start), .. })) => {
+                Some((map.as_str(), start.as_str()))
+            }
             _ => None,
         };
         host_sys::movie::action_taken_at(taken, own);

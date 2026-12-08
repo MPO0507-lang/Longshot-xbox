@@ -83,7 +83,8 @@ pub fn action_entrance() -> Option<(String, String)> {
         let has = unsafe {
             crate::ffi::hos_input_movie_action_entrance(m.as_mut_ptr().cast(), 64, a.as_mut_ptr().cast(), 128)
         };
-        let text = |b: &[u8]| String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned();
+        let text =
+            |b: &[u8]| String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned();
         (has != 0).then(|| (text(&m), text(&a)))
     }
     #[cfg(feature = "fake")]

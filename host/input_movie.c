@@ -893,7 +893,7 @@ int hos_input_movie_action_entrance(char *map, int map_cap, char *at, int at_cap
    both given); 0 none) */
 void hos_input_movie_action_taken_at(int a, const char *map, const char *at) {
     if (!a || !__atomic_load_n(&S.rec, __ATOMIC_RELAXED)) return;
-    const int own = map && at && map[0] && at[0] && strlen(map) < MOVIE_ENTRANCE_MAP && strlen(at) < MOVIE_ENTRANCE_AT;
+    const int own = map && at && movie_entrance_name_ok(map, MOVIE_ENTRANCE_MAP) && movie_entrance_name_ok(at, MOVIE_ENTRANCE_AT);
     AcquireSRWLockExclusive(&movie_lock);
     if (S.rec && movie_on() && !S.held) {
         char line[96 + MOVIE_ENTRANCE_MAP + MOVIE_ENTRANCE_AT];

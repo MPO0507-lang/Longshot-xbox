@@ -44,11 +44,14 @@ LINES = {
     "frames": {"f", "cmd", "count", "reads", "read"},
     "view": {"f", "cmd", "n", "i", "yaw", "pitch"},
     "mark": {"f", "cmd", "n", "i", "pos", "face", "vel"},
-    "action": {"f", "cmd", "a"},
+    "action": {"f", "cmd", "a", "map", "at"},
     "option": {"f", "cmd", "id", "v"},
     "anchor": {"f", "cmd", "n", "gap"},
 }
-TEXT = {"bits", "buttons", "fl", "fc"}   # (the only strings a line may hold besides cmd: hex words and button names)
+TEXT = {"bits", "buttons", "fl", "fc"}   # (the only strings a line may hold besides cmd: hex words and button names...)
+# (... and a teleport's own arrival on an action line, a mod's entrance: its map and start, both or neither, each a name
+# of the set the API holds them to (host/input_movie.h's movie_entrance_name_ok), no room for anything else)
+ENTRANCE = {"map": re.compile(r"^[0-9A-Za-z_.-]{1,63}$"), "at": re.compile(r"^[0-9A-Za-z_.-]{1,127}$")}
 HEX = re.compile(r"^0x[0-9a-f]{1,16}$")
 BUTTONS = re.compile(r"^([A-Z]{1,5}|b[0-9]{1,2})(\+([A-Z]{1,5}|b[0-9]{1,2}))*$|^$")
 SAVE_NAME = re.compile(r"^[a-z0-9-]+$")
@@ -120,8 +123,14 @@ def check_lines(lines, saves=SAVES):
         extra = set(e) - LINES[cmd]
         if extra:
             problems.append("line %d (%s): fields a route does not hold: %s" % (n, cmd, ", ".join(sorted(extra))))
+        if cmd == "action" and ("map" in e) != ("at" in e):
+            problems.append("line %d (action): a teleport's entrance needs both map and at" % n)
         for k, v in e.items():
             if k == "cmd":
+                continue
+            if cmd == "action" and k in ENTRANCE:
+                if not isinstance(v, str) or not ENTRANCE[k].match(v):
+                    problems.append("line %d (action): %s is not an entrance's name" % (n, k))
                 continue
             if k in TEXT:
                 ok = isinstance(v, str) and (BUTTONS.match(v) if k == "buttons" else HEX.match(v))

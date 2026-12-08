@@ -745,7 +745,10 @@ impl Traveller {
             return Err(Refusal::NoSuchDestination);
         }
         if arrive.is_some() {
-            log::info(&format!("cheats: teleport to {} at the asker's entrance \"{start}\" (event \"{boot}\")", to.map));
+            log::info(&format!(
+                "cheats: teleport to {} at the asker's entrance \"{start}\" (event \"{boot}\")",
+                to.map
+            ));
         }
         let _ = mem::write_bytes(strings, layout::STRINGS_START_AT, &with_nul(&start));
         let _ = mem::write_bytes(strings, layout::STRINGS_BOOT_AT, &with_nul(&boot));
@@ -2547,7 +2550,10 @@ mod tests {
         // (an entrance named in another map than the one Link's age goes to: refused at the send, naming that map)
         fake::advance(TELEPORT_GAP_NS);
         let other = Entrance { map: "SomewhereElse".into(), ..at };
-        assert_eq!(t.teleport_at(&mut GuestCtx::new(&mut raw), 0, d, Some(other)), Err(Refusal::EntranceElsewhere(to.map)));
+        assert_eq!(
+            t.teleport_at(&mut GuestCtx::new(&mut raw), 0, d, Some(other)),
+            Err(Refusal::EntranceElsewhere(to.map))
+        );
         assert_eq!(game.requests.get(), 2, "nothing sent");
     }
 }

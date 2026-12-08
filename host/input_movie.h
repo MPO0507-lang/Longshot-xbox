@@ -472,6 +472,19 @@ static inline int movie_action_line(char *out, size_t cap, uint32_t f, int a) {
     return n > 0 && (size_t)n < cap ? n : 0;
 }
 
+/* (a name of an action's own arrival, "map" or "at": 1 to cap - 1 ASCII letters, digits, '_', '-' or '.', the set the
+   API's entrance names are held to, so the line needs no escapes and a route may hold it (scripts/devtools/routes.py)) */
+static inline int movie_entrance_name_ok(const char *s, size_t cap) {
+    size_t n = 0;
+    for (; s[n]; n++) {
+        const char c = s[n];
+        if (n + 1 >= cap || !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
+                              c == '-' || c == '.'))
+            return 0;
+    }
+    return n > 0;
+}
+
 /* (an action with its own arrival: a teleport to a mod's entrance, "map" and "at"; a reader before them takes the
    plain action) */
 static inline int movie_action_line_at(char *out, size_t cap, uint32_t f, int a, const char *map, const char *at) {
@@ -790,7 +803,9 @@ static inline int movie_parse_line(MovieTape *t, const char *line) {
         m.f = (uint32_t)f, m.a = (int32_t)a;
         /* (its own arrival: both or neither) */
         const int has_map = movie_json_text(line, "map", m.map, sizeof m.map), has_at = movie_json_text(line, "at", m.at, sizeof m.at);
-        if (has_map != has_at || (has_map && (!m.map[0] || !m.at[0]))) return -1;
+        if (has_map != has_at ||
+            (has_map && (!movie_entrance_name_ok(m.map, sizeof m.map) || !movie_entrance_name_ok(m.at, sizeof m.at))))
+            return -1;
         if (t->naction && m.f < t->action[t->naction - 1].f) return -1;
         return movie_push((void **)&t->action, &t->naction, &t->cap_action, sizeof m, &m) ? 1 : -1;
     }
