@@ -129,8 +129,8 @@ The barrier bookkeeping is the recording thread's own (`vk_work.h`: `work_epoch`
   - a wait on the recordings' timeline (a readback's part, a fence of one queue) waits for that recording's submit
     within its own time (`wait_rec_seq`: `wait_seq_submitted`; not submitted in time, it is a wait that timed out), so
     that a held batch's flush has it;
-  - a flush before a wait (`queue_flush_for`) waits for every part handed over first, within the wait's time (a poll:
-    not at all), and only then looks at what is held: a part still in the ring would be held after the flush, and with
+  - a flush before a wait (`queue_flush_for`) waits for every part handed over first, within the wait's time (a poll: not at all, but
+    `wait_rec_seq`'s with the render thread on), and only then looks at what is held: a part still in the ring would be held after the flush, and with
     `batch_submits` the wait would never come back. The driver's wait then gets what is left of the time, not all of it
     again. A wait for the parts that ends unmet (not a poll's: the game polls many times a frame, and each would send
     the batch) sends what is held itself if the queue's lock is free, and owes a flush to the part it waited for, which
@@ -145,7 +145,7 @@ The barrier bookkeeping is the recording thread's own (`vk_work.h`: `work_epoch`
     wait has made sure of);
   - the queue: a thread about to take `dev.present_mu` waits for every part handed over first (`QueueMutex`; not its
     `try_lock`, whose callers do not need them: the DLSS Frame Gen exit, which waits for them itself within its 2 s, and
-    a poll's flush with the render thread off, which looked at them without waiting, `queue_flush_for(.., 0)`); the presenter thread,
+    a flush with no time to settle them with the render thread off, `queue_flush_for(.., 0)`: a poll's, or the turn of `wait_inner`'s loop, whose own flush before the driver's wait takes the lock); the presenter thread,
     a deferred present (`present_commit`) and Reflex's latency sleep do not. The recorder says when it is blocked on that
     lock, and a holder of it blocked on the presents' queue locks says so too: a thread the recorder waits for, either
     way, never waits for the recorder in turn (`queue_escaped`, counted and logged once; at the device's destruction it
