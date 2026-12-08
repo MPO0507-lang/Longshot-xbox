@@ -290,4 +290,36 @@ fn a_failed_write_in_place_takes_away_the_file_it_made_and_says_when_nothing_was
     assert!(path.exists(), "one there before: kept");
     write_file_in_place(&path, b"{}").unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// A file with more bytes than a copy is kept of is not written: nothing of it changes.
+#[test]
+fn a_file_too_large_to_keep_a_copy_of_is_not_written() {
+    let d = scratch("in-place-large");
+    let path = d.join("settings.toml");
+    let big = vec![b'#'; usize::try_from(KEPT_MAX).unwrap() + 1];
+    std::fs::write(&path, &big).unwrap();
+    let e = write_file_in_place(&path, b"x = 1\n").unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::InvalidData, "{e}");
+    assert!(std::fs::read(&path).unwrap() == big, "as it was");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// A link whose target is not there is written through, its target made, as a write that follows links makes it;
+/// the link stays a link, and a failed write takes away the target it made, never the link.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_missing_file_is_written_through() {
+    let d = scratch("in-place-link");
+    let (link, target) = (d.join("settings.toml"), d.join("elsewhere.toml"));
+    std::os::unix::fs::symlink("elsewhere.toml", &link).unwrap();
+    let cut_fails = |p: &Path, make: bool| open_in_place(p, make).map(CutFails);
+    assert!(write_file_in_place_by(&link, b"x = 1\n", cut_fails).is_err());
+    assert!(!target.exists(), "the target it made taken away");
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "the link kept");
+    write_file_in_place(&link, b"x = 1\n").unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"x = 1\n");
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "still a link");
+    std::fs::remove_dir_all(&d).unwrap();
 }
