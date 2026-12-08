@@ -533,6 +533,8 @@ impl World {
         host_sys::fake::write_u64(link + lp::COMPONENTS.offset(), components);
         host_sys::fake::write_u64(components + lp::COMPONENTS_MOVEMENT.offset(), movement);
         host_sys::fake::write_u64(movement + lp::MOVEMENT_ACTOR.offset(), link);
+        // (his rotation, upright and facing +z: a camera rig on him reads his facing from it)
+        host_sys::fake::write(link + la::ROT.offset(), &floats(&game_core::actors::rotation_from_angles(0.0, 0.0, 0.0)));
         self.link = link;
         // (a live GameActor as the engine's handles name him, as any actor: his id, his state, his handle object)
         {
