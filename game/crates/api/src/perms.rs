@@ -629,6 +629,23 @@ impl Perms {
         Some(json)
     }
 
+    /// The player accepted a mod's code in the Mods tab: `required`, its code's own permission (the loader's
+    /// `code_grants`), is granted with that yes, now. The `"granted"` list to write when it changed. (A mod whose code
+    /// waits for the yes is held, so none runs with these grants before the next start.)
+    pub fn accepted(&mut self, id: &str, required: &[ManifestPermission]) -> Option<String> {
+        let mut inner = self.lock();
+        let g = inner.grants_of(id)?;
+        let mut changed = false;
+        for p in required {
+            if !g.granted.has(p) {
+                g.granted.insert(p.clone());
+                g.declined.remove(p);
+                changed = true;
+            }
+        }
+        changed.then(|| inner.granted_json(id))
+    }
+
     /// The menu's answer to the prompt (the menu's thread may call it through [`PermsMenu::answer`]).
     pub fn answer(&self, serial: u32, allow: bool) {
         self.menu().answer(serial, allow);

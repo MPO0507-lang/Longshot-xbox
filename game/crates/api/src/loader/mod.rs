@@ -595,6 +595,22 @@ fn native_not_here(man: &crate::mods::Manifest) -> Option<String> {
 const WAITS_BUILD: &str = "it waits for a build: its code goes into the game when the game is built again (Restart to \
                            apply in the Mods tab; a game Longshot Builder did not start, at its next start from the builder)";
 
+/// The permissions a yes to a mod's code grants with it, its code's own (#3316): those of its `mod.toml`'s required
+/// ones that its code files `files` (names) need: `hooks.unsafe` for its own hook sites (`sites.toml`), `exefs` for its
+/// `exefs/` patches and code modules. Never `memory.read`, `memory.write` or `native`: the code warning names none of
+/// them, and they are the permission prompt's to ask.
+fn code_grants(m: &ModManifest, files: &[String]) -> Vec<ManifestPermission> {
+    m.permissions
+        .iter()
+        .filter(|p| match p.to_string().as_str() {
+            "hooks.unsafe" => files.iter().any(|f| f == code_mods::SITES),
+            code_mods::EXEFS => files.iter().any(|f| f.starts_with("exefs/")),
+            _ => false,
+        })
+        .cloned()
+        .collect()
+}
+
 /// Where a confined game's player accepts a mod's code when the game has no builder channel to ask through.
 pub const ACCEPT_ELSEWHERE: &str = "Accept this mod's code in the launcher or with `Longshot.exe mod`.";
 
@@ -980,7 +996,9 @@ impl Loader {
     /// until the game's build has its code as it is now: its sites in the build's
     /// `mod_sites.txt` with this hash, and each patch file in `exefs_patches.txt` under its id with its bytes' hash. A
     /// build that could not place its sites (not found in this game, or left out with why) holds it with the build's
-    /// reason. A system mod's code is Longshot's own: never asked.
+    /// reason. A system mod's code is Longshot's own: never asked. A mod whose ExeFS code is accepted, accepted in the
+    /// Mods tab before its Accept granted `exefs` (#3316), is granted it, kept in the trust file: the only write this
+    /// pass makes, once a mod, and none in a confined game or the game's test mode.
     fn code_status(&mut self) {
         let read = |name: &str, max: usize| {
             self.cfg
@@ -1007,6 +1025,9 @@ impl Loader {
         let mut brought: Vec<String> = Vec::new();
         // (every manifest mod's patches, on or not: an exefs_patches set one of them has is imported)
         let mut converted: Vec<String> = Vec::new();
+        // (a mod whose ExeFS code is accepted and whose trust file entry lacks `exefs`: granted below, its grants as they
+        // were, then `exefs`)
+        let mut grant: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
         for i in order {
             if self.rows[i].system || !(self.rows[i].is_manifest() || self.plain_code_row(i)) {
                 continue;
@@ -1038,6 +1059,31 @@ impl Loader {
             let observe_only = self.observe_only(i, &names);
             let accepted = observe_only
                 || self.trusted(&id).and_then(|e| e.string("accepted")).flatten().is_some_and(|a| a == hash);
+            // (its ExeFS code accepted as it is now, `exefs` not kept with that yes: accepted in the Mods tab before the
+            // Accept granted it, #3316, and a required permission has no switch. `exefs` alone: its `exefs/` files
+            // are in the hash only when its manifest requires `exefs`, while a `hooks.unsafe` a newer manifest
+            // requires over the same `sites.toml` is the permission prompt's. Only a game that writes the trust file
+            // itself: a confined one's ask would be refused at every start. A mod added while the game runs shows it
+            // from the next start)
+            if !plain
+                && !observe_only
+                && accepted
+                && !(self.cfg.sandboxed)()
+                && !self.tests_on()
+                && let Some(m) = self.manifest(&id)
+            {
+                let had = trust::names(
+                    &trust::granted(None, self.trusted(&id).and_then(|e| e.raw("granted"))).unwrap_or_default(),
+                );
+                let lacks: Vec<String> = code_grants(&m, &names)
+                    .iter()
+                    .map(ToString::to_string)
+                    .filter(|p| p == code_mods::EXEFS && !had.contains(p))
+                    .collect();
+                if !lacks.is_empty() {
+                    grant.push((id.clone(), had, lacks));
+                }
+            }
             // (never a development mod's: the builder does not see it)
             if !plain && accepted && self.rows[i].enabled && !self.rows[i].dev {
                 brought.extend(patches);
@@ -1076,6 +1122,15 @@ impl Loader {
                     format!("not available for your game version: {note}")
                 });
             }
+        }
+        for (id, had, lacks) in grant {
+            let all: Vec<String> = had.iter().chain(&lacks).map(|n| format!("\"{n}\"")).collect();
+            let kept = self.trust_keep(&id, "granted", &format!("[{}]", all.join(",")));
+            log(&format!(
+                "mods: {id}: its ExeFS code is accepted: {} granted with that yes, as the Mods tab's Accept grants it{}",
+                lacks.join(", "),
+                if kept { "" } else { " (the trust file did not keep it: tried again at the next start)" }
+            ));
         }
     }
 
@@ -1117,9 +1172,6 @@ impl Loader {
         code_mods::code_files(&PackageRead(&*p), exefs)
     }
 
-    /// The player accepted a mod's code warning (the Mods tab, op 4): its hash kept in the trust file (a confined
-    /// game that cannot write it keeps the yes for this run). Its code is fixed at the start, so the mod stays held
-    /// until the game is built with its sites and started again.
     /// Whether the Mods tab can accept a mod's code: the game writes the trust file (it is not confined), or the
     /// builder's channel asks the player for it.
     #[must_use]
@@ -1127,7 +1179,11 @@ impl Loader {
         !(self.cfg.sandboxed)() || self.cfg.trust_request.is_some()
     }
 
-    fn accept(&mut self, id: &str) {
+    /// The player accepted a mod's code warning (the Mods tab, op 4): its hash kept in the trust file, and its code's own
+    /// permission ([`code_grants`]: `hooks.unsafe`, `exefs`) granted with it (a confined game asks the builder; one that
+    /// cannot write the file keeps the yes for this run). Its code is fixed at the start, so the mod
+    /// stays held until the game is built with its sites and started again.
+    fn accept(&mut self, services: &mut Services, id: &str) {
         let Some(i) = self.row(id) else { return };
         let Some(hash) = self.rows[i].code_hash.clone().filter(|_| self.rows[i].asks) else { return };
         if (self.cfg.sandboxed)() {
@@ -1144,6 +1200,15 @@ impl Loader {
             "mods: {id}: the player accepted its code's warning ({hash}){}: its code goes into the game when the game is built again",
             if kept { "" } else { ", for this run" }
         ));
+        // (its code's own permission, granted with the yes to the manifest as it is now: no switch on its page grants a
+        // required permission, and its code is not asked for again. Kept beside its hash, never without it)
+        let files: Vec<String> = self.code_files(i).into_iter().map(|(n, _)| n).collect();
+        let required = self.manifest(id).map(|m| code_grants(&m, &files)).unwrap_or_default();
+        if let Some(all) = services.perms.get_mut().accepted(id, &required)
+            && kept
+        {
+            self.grants_save(id, &all);
+        }
         let r = &mut self.rows[i];
         r.asks = false;
         r.waits_build = true;
@@ -3038,7 +3103,7 @@ impl Loader {
                     self.grants_save(&id, &save);
                 }
             }
-            Edit::Accept { id } => self.accept(&id),
+            Edit::Accept { id } => self.accept(services, &id),
             Edit::Answer { serial, allow } => services.perms.borrow().answer(serial, allow),
             Edit::Command { id, command, args } => match services.command_run(&id, &command, &args) {
                 Ok(()) => log(&format!("mods: {id}: the player ran its command {command}")),

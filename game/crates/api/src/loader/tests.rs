@@ -2957,9 +2957,11 @@ fn a_confined_game_sends_the_player_elsewhere_to_accept_code() {
     assert!(!l.accepts_here());
     let row = l.tab().snapshot(false).rows.iter().find(|r| r.id == "a/hook").unwrap().clone();
     assert!(row.warning.ends_with(ACCEPT_ELSEWHERE), "{}", row.warning);
-    l.accept("a/hook");
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    l.accept(&mut services, "a/hook");
     assert!(disk.get("/p/trust.json").is_none(), "nothing kept");
     assert!(l.rows()[l.row("a/hook").unwrap()].asks, "still asks");
+    assert!(services.perms.borrow().granted("a/hook").iter().next().is_none(), "nor its unsafe tier granted");
 }
 
 /// The tests' mod store (a real folder: the store is files), made once for the process: `owner/pinned` at 1.2.0 and

@@ -49,7 +49,9 @@ What that means, plainly:
 A mod with **its own hook sites** (a `sites.toml` in its folder) changes the game's code, like an ExeFS patch:
 
 1. It is off until you accept its warning: turn it on in the Mods tab and read it. You are asked again whenever its sites
-   change.
+   change. Accepting it also grants its code's own permission, when its `mod.toml` requires it: `hooks.unsafe` for its
+   sites, `exefs` for its ExeFS code. Its Permissions page shows them granted (they have no switch of their own); the
+   memory permissions are still the permission prompt's to ask.
 2. Its sites go into the game at the next build: **Restart to apply** in the Mods tab (the builder builds and starts it again, a few minutes). Until then
    the Mods tab says "Waits for a build", and none of the mod loads (a mod with its script and without its hooks is a
    broken mod).
