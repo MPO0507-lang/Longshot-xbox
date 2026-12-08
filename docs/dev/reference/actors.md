@@ -83,7 +83,10 @@ ids; QueryAttentionSystemLockOnCursorInfo (f_829d85d0) reads the same object's c
 `rules::link_state` on that link, in copies that never fault (`Reads::Copied`: the system updates on the job threads
 and may give records back meanwhile, and on Windows a plain read of a decommitted page would commit it): the id, the
 handle, the actor and its serial, then the handle again, so a link caught mid-change, or a handle given to another
-actor between the reads, reads as none rather than as the wrong actor. It is read at each call, not cached for the
+actor between the reads, reads as none rather than as the wrong actor. Link's presence check before it (his last
+updated actor still his: its vtable and its movement pointing back) is read in copies too (`now_actor_copied`), since a
+map change may give his records back within the presence window (the check's other callers, `player.state()`'s
+included, keep its bounded reads). It is read at each call, not cached for the
 frame, and the API names the actor through the list's `by_address` as the list is then (an actor spawned this frame is
 there from its `spawned` event on), so an actor the list does not have reads null. Whether Link locks on to an actor
 (distance, angle, an attention client turned off, a client whose files are wrong) is the game's, and only

@@ -341,22 +341,33 @@ pub fn number(mgr: GameData, flag: u32) -> Option<i64> {
     mgr.number(FlagKind::Int, flag)
 }
 
-/// Whether `actor` is Link's actor: his vtable, and his movement pointing back at him.
-fn is_link(actor: u64) -> bool {
+/// Whether `actor` is Link's actor: his vtable, and his movement pointing back at him, each field read with `read`.
+fn is_link_by(actor: u64, read: impl Fn(mem::Field<u64>, u64) -> Option<u64>) -> bool {
     let vtable = Location::actors_vtable.addr();
-    if vtable == 0 || layout::ACTOR_VTABLE.read(actor) != Some(vtable) {
+    if vtable == 0 || read(layout::ACTOR_VTABLE, actor) != Some(vtable) {
         return false;
     }
-    let Some(components) = layout::COMPONENTS.read(actor) else { return false };
-    let Some(movement) = layout::COMPONENTS_MOVEMENT.read(components) else { return false };
-    layout::MOVEMENT_ACTOR.read(movement) == Some(actor)
+    let Some(components) = read(layout::COMPONENTS, actor) else { return false };
+    let Some(movement) = read(layout::COMPONENTS_MOVEMENT, components) else { return false };
+    read(layout::MOVEMENT_ACTOR, movement) == Some(actor)
 }
 
-/// The last updated actor while it still is Link and was updated within [`PLAYER_PRESENT_NS`].
+/// The last updated actor while it still is Link and was updated within [`PLAYER_PRESENT_NS`]: bounded reads.
 fn now_actor() -> Option<u64> {
+    now_actor_by(|f, base| f.read(base))
+}
+
+/// [`now_actor`] in copies that never fault (`Field::copy`): for the reads made at any moment, which may meet his
+/// records given back by a map change within the presence window ([`target`], [`attention`]); on Windows a plain read
+/// of a decommitted page would commit it.
+fn now_actor_copied() -> Option<u64> {
+    now_actor_by(|f, base| f.copy(base))
+}
+
+fn now_actor_by(read: impl Fn(mem::Field<u64>, u64) -> Option<u64>) -> Option<u64> {
     let seen = seen_ns()?;
     let actor = with_seen(|l| l.actor.load(Ordering::Relaxed));
-    (host_sys::time::now_ns() - seen < PLAYER_PRESENT_NS && is_link(actor)).then_some(actor)
+    (host_sys::time::now_ns() - seen < PLAYER_PRESENT_NS && is_link_by(actor, read)).then_some(actor)
 }
 
 /// Link's actor while he is present, as [`read`] tells it (`game_player_actor`), `None` when he is not: for code that
@@ -369,12 +380,13 @@ pub fn actor() -> Option<u64> {
 /// The actor Link is locked on to now (Z-targeting), `None` when he is locked on to none, is not present, or the
 /// build does not name the attention system: the actor the attention system's lock-on link names
 /// ([`layout::ATTENTION_LOCK_ON`]), with its serial, as the game's own QueryAttentionSenderGetCheckIsLockedOn tests it
-/// (an id, the handle's the same, an actor there not being torn down: [`crate::actors::link_actor`]). Bounded reads, no
-/// lock, any thread, copies that never fault ([`linked`]): the system updates on the game's job threads, so it may be
-/// a frame late; a link read while it changes has a handle and an id that do not agree, and reads as none.
+/// (an id, the handle's the same, an actor there not being torn down, the handle again after the serial: [`linked`]).
+/// No lock, any thread, every read a copy that never faults, his presence check ([`now_actor_copied`]) included: the
+/// system updates on the game's job threads, so it may be a frame late; a link read while it changes has a handle and
+/// an id that do not agree, and reads as none.
 #[must_use]
 pub fn target() -> Option<crate::actors::ActorRef> {
-    now_actor()?;
+    now_actor_copied()?;
     let var = Location::player_attention.addr();
     if var == 0 {
         return None;
@@ -427,12 +439,12 @@ fn navi() -> Option<u64> {
 /// What Navi attends to now (`None` when nothing, Link is not present, or the build does not name her): the actor her
 /// attention link names ([`layout::NAVI_ATTENTION`]), as QueryNaviGetAttentionActorLink reads it, and the kind
 /// QueryNaviAttentionType answers. She attends to what Link can Z-target near him before the button is held, and to
-/// what he is locked on to while it is. Bounded reads, no lock, any thread: she updates on the game's threads, so a
-/// change may show a frame late; a link read while it changes reads as none. The kind is read after the link: when she
+/// what he is locked on to while it is. No lock, any thread, every read a copy that never faults (his presence check
+/// included, as [`target`]'s): she updates on the game's threads, so a change may show a frame late; a link read while it changes reads as none. The kind is read after the link: when she
 /// turns to another actor between the two reads, the kind may be the new one's for a frame.
 #[must_use]
 pub fn attention() -> Option<Attention> {
-    now_actor()?;
+    now_actor_copied()?;
     let part = navi()?;
     let target = linked(part.checked_add(layout::NAVI_ATTENTION)?)?;
     let mode = layout::NAVI_MODE.copy(part)?;
@@ -487,6 +499,13 @@ mod tests {
         fake::write_u64(LINK + 624, COMPONENTS);
         fake::write_u64(COMPONENTS + 800, MOVEMENT);
         fake::write_u64(MOVEMENT + 24, LINK);
+    }
+
+    /// [`is_link_by`] with bounded reads, checked to agree with the copied reads [`target`] and [`attention`] use.
+    fn is_link(actor: u64) -> bool {
+        let read = is_link_by(actor, |f, b| f.read(b));
+        assert_eq!(read, is_link_by(actor, |f, b| f.copy(b)), "bounded and copied reads agree");
+        read
     }
 
     fn put_floats(at: u64, v: [f32; 3]) {
