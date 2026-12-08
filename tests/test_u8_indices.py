@@ -15,7 +15,8 @@ helpers cut too where the source has them:
 - an indirect draw is widened as far as the records it runs reach (first index + count, records of no instances aside;
   its count buffer, when one is bound and the CPU can read it, limits them), and the GPU runs copies of those very records
   from the stream: records the game or the GPU changes after the widening read them reach no further than what was
-  widened (BeanBot's L3). 4097 records, only the last one drawing, included; records past 16 MB are left out unread;
+  widened (BeanBot's L3). 4097 records, only the last one drawing, included; records past 16 MB are left out unread.
+  A draw left out puts nothing in the stream: no record drawing, indices outside the pools or written by the GPU;
 - indices or records outside the game's pools are not read: the draw is left out, as binding them would leave it
   (BeanBot's L5: guest memory past a pool's end is unrelated bytes, or pages never touched). Pools that meet are read
   across;
@@ -350,7 +351,13 @@ int main(int argc, char** argv) {
     CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && widened() == 7 && dc.max == 1);
     d.max = 1, d.stride = 20;
     record(0x400, 0x10, 1, 0xFFFFFF00u);   // (reaching past 16M indices: left out)
-    CHECK(!run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && ib.binds == 0);
+    CHECK(!run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && ib.binds == 0 && stream_allocs == 0);
+    d.max = 3;   // (no record draws: nothing to widen, nothing put in the stream)
+    record(0x400, 6, 0, 0);
+    record(0x414, 0, 1, 0);
+    record(0x428, 0, 0, 9);
+    CHECK(!run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && stream_allocs == 0);
+    d.max = 1;
 
     // (4097 records, only the last one drawing: every record the draw runs is read)
     d.max = 4097, d.ibuf = 0x100000;
@@ -390,8 +397,8 @@ int main(int argc, char** argv) {
     record(0x414, 8, 1, 4);
     gpu_writes = {{0x420, 0x424, 1}};   // (the second record's first index)
     CHECK(!run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && stream_allocs == 0);
-    gpu_writes = {{0x10a, 0x10b, 2}};   // (an index the records reach)
-    CHECK(!run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && ib.binds == 0);
+    gpu_writes = {{0x10a, 0x10b, 2}};   // (an index the records reach: nothing put in the stream for the records either)
+    CHECK(!run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && ib.binds == 0 && stream_allocs == 0);
     d.count_addr = 0x600;   // (the count the GPU writes: it may run both records, whatever guest memory's count says)
     n = 1;
     std::memcpy(guest.data() + 0x600, &n, 4);
@@ -432,8 +439,10 @@ int main(int argc, char** argv) {
     record(0x414, 8, 1, 4);
     pools = {{0x100, 0x427}};   // (the second record's last byte past it)
     CHECK(!run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && reads == 0);
+    pools = {{0x100, 0x10b}, {0x400, 0x428}};   // (the records in a pool, the indices they reach past its end: nothing in the stream)
+    CHECK(!run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && stream_allocs == 0);
     default_pools();
-    CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && widened() == 12);
+    CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && widened() == 12 && stream_allocs == 2 && args_reach() == 12);
     d.indirect = 0, d.max = 0, d.stride = 0;
 
     // (quads and draws without indices: as before)
