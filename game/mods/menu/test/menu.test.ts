@@ -2588,12 +2588,17 @@ export default {
     await reread(game);
     assert.equal(chosen(), "Custom", `Custom chosen: ${JSON.stringify(options())}`);
     assert.ok(drawnKeys(game).includes("custom_output_size"), `its field under the row: ${drawnKeys(game)}`);
-    // (Reset from a just-picked Custom, the value already the default: the field gone, the default shown)
+    // (Reset from an empty Custom just picked, the value already the default: the field gone, the default shown)
+    game.menu.caps({ sizes: [[1280, 720, 1712, 720], [3840, 2160, 5120, 2160, "native"],
+      [5120, 2880, 5120, 2160, "native"], [5120, 2160, 5120, 2160, "native"], [0, 0, 0, 0, "custom"]] });
     game.menu.setRow("output_res", { value: 0 });
     await reread(game);
+    const picked = game.menu.asked.length;
     game.ui.change(input(game, "output_res"), 0);
     await reread(game);
     assert.equal(chosen(), "Custom", "Custom picked");
+    assert.deepEqual(game.menu.asked.slice(picked), [], "the pick of an empty Custom set nothing");
+    assert.ok(drawnKeys(game).includes("custom_output_size"), "its field asks for a size");
     game.ui.reset(input(game, "output_res"));
     await reread(game);
     assert.equal(chosen(), "2048x1152 (Original)", "Reset: the default");
