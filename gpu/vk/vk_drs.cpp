@@ -69,7 +69,7 @@ void upscale_input_largest(uint32_t ow, uint32_t oh, bool full, uint32_t& w, uin
         // (host/nn_vi.c: HOS_RES_SCALE is the fixed path's scale over the row's)
         if (const char* e = getenv("HOS_RES_SCALE"); e && *e) {
             const float v = (float)atof(e);
-            if (v > 0.0f && v < 1.0f) scale = (int)(v * 10000.0f + 0.5f);
+            if (v > 0.0f && v <= 1.0f) scale = (int)(v * 10000.0f + 0.5f);
         }
     }
     if (scale <= 0) return void(w = h = 0);   // (the game's own dynamic size)
