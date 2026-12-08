@@ -4541,3 +4541,80 @@ fn a_window_dragged_to_many_sizes_keeps_every_letter() {
         assert_eq!(drawn, want, "at {w}x{h}, glyphs drawn ({:?})", u.core.atlas.stats());
     }
 }
+
+#[test]
+fn the_menus_tab_titles_keep_their_page_while_other_text_fills_the_atlas() {
+    // (the hosted page's top Tabs' titles are drawn in its host's banner, a list of their own: while the page is kept,
+    //  another mod's HUD text drawn at a new size each frame fills the atlas, and the page drawn from longest ago is
+    //  evicted)
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Box", null],
+        ["create", 2, "Tabs", {"titles": ["Graphics", "Display", "Audio", "Controls", "Game", "Mods"]}],
+        ["create", 3, "Pressable", null], ["insert", 1, 2, 0], ["insert", 2, 3, 0], ["mount", 1, "settings", null]]));
+    let mut other = Shadow::default();
+    let mut hud = |u: &mut Ui, b: Value| {
+        let changes = other.commit(&b, ALL, &|_| Ok(())).expect("a batch the main thread keeps");
+        u.core.apply(Msg::Batch { mod_serial: 2, id: Arc::from("other"), name: Arc::from("Other"), changes });
+    };
+    hud(
+        &mut u,
+        json!([["style", 1, {"fontSize": 30}], ["create", 1, "Text", {"style": 1}],
+            ["text", 1, "Skip title screen, Original resolution"], ["mount", 1, "hud", null]]),
+    );
+    let host = Some(Host {
+        rect: [100.0, 100.0, 900.0, 700.0],
+        mod_id: "test".into(),
+        surface: 1,
+        bar: Some([0.0, 0.0, 1920.0, 80.0]),
+        fallback: None,
+        unhosted: None,
+        hint_bar: 0.0,
+        lift: false,
+        action: None,
+        density: 1.0,
+    });
+    let menu = Input { flags: flag::MENU_OPEN | flag::HOSTED, host, ..Input::default() };
+    let mut gpu = PageCopies::default();
+    let f = u.tick(&menu).expect("the first frame");
+    assert!(f.roots.iter().any(|g| g.kind == root::HOSTED_BAR && g.count > 0), "the titles in the banner");
+    gpu.take(&f, &u.core.atlas, "the first frame");
+    let paints = u.core.work.paints;
+    for i in 0..300u32 {
+        let size = 30.0 + f64::from(i) * 0.25;
+        hud(&mut u, json!([["style", 2 + i, {"fontSize": size}], ["set", 1, {"style": 2 + i}]]));
+        if let Some(f) = u.tick(&menu) {
+            gpu.take(&f, &u.core.atlas, &format!("the HUD text at {size} px"));
+        }
+    }
+    assert!(u.core.atlas.stats().evictions > 0, "the HUD's sizes filled the atlas");
+    assert!(u.core.work.paints - paints < 400, "the menu's page kept, not painted each frame");
+}
+
+#[test]
+fn a_root_whose_only_glyph_found_no_room_is_drawn_again_after_the_repack() {
+    // (another mod's root of one letter, painted after the menu in the frame that has no room: its glyph skipped, its
+    //  list samples no page, so a repack that paints again only the lists of the pages it let go leaves it blank)
+    let mut u = Ui::new();
+    menu_text(&mut u);
+    let mut other = Shadow::default();
+    let changes = other
+        .commit(
+            &json!([["style", 1, {"fontSize": 48}], ["create", 1, "Text", {"style": 1}], ["text", 1, "o"],
+                ["mount", 1, "hud", null]]),
+            ALL,
+            &|_| Ok(()),
+        )
+        .expect("a batch the main thread keeps");
+    u.core.apply(Msg::Batch { mod_serial: 2, id: Arc::from("other"), name: Arc::from("Other"), changes });
+    let idle = Input::default();
+    let want = glyph_quads(&u.core.tick(&idle, 3765, 1446).expect("the first frame"));
+    let mut drawn = want;
+    for (w, h) in dragged_sizes() {
+        for _ in 0..2 {
+            if let Some(f) = u.core.tick(&idle, w, h) {
+                drawn = glyph_quads(&f);
+            }
+        }
+        assert_eq!(drawn, want, "at {w}x{h}, glyphs drawn ({:?})", u.core.atlas.stats());
+    }
+}
