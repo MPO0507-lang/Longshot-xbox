@@ -15,7 +15,7 @@ import { lang, t } from "longshot/i18n";
 import { action } from "longshot/input";
 import { every } from "longshot/time";
 import { global as store } from "longshot/storage";
-import { brokenWhy, catalogueNow, gameName, hereNow, loaded, onCheck, statesNow } from "./shared";
+import { brokenWhy, catalogueNow, gameName, hereNow, loaded, statesNow } from "./shared";
 import { KIND_ICONS, KIND_NAMES, REWARDS, REWARD_NAMES, SHOWS, STORY, cell, conditions, current, groups, kindCount, nextStep,
   parts, text, zones } from "./view";
 import type { Catalogue, Show, State } from "./view";
@@ -142,11 +142,8 @@ function useGame(c: Catalogue): { states: State[] | null; here: string } {
       const states = statesNow(c), here = hereNow(c);
       setNow((was) => (was.states === states && was.here === here ? was : { states, here }));
     };
-    const sub = every(READ_EVERY, read), check = onCheck(read);
-    return () => {
-      sub.off();
-      check.off();
-    };
+    const sub = every(READ_EVERY, read);
+    return () => sub.off();
   }, []);
   return now;
 }

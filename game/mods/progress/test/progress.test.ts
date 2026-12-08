@@ -244,7 +244,7 @@ export default {
     assert.ok(game.ui.text().includes("Cliff Chest"), "All shows it again, done");
   },
 
-  "a place checked shows at once, and an area takes the game's own name when it has one": async (game, assert) => {
+  "a place checked shows at the window's next read, and an area takes the game's own name when it has one": async (game, assert) => {
     game.contentData({ texts: { USen: { "LocationMsg/Location.msbt": { GerudoValley: "Valley of the Gerudo" } } } });
     game.enterMap("GerudoValley");
     game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
@@ -265,11 +265,11 @@ export default {
       assert.ok(ends.length > 0 && Math.max(...ends) <= box.x + box.width - 12,
         `${focusKey}: rows end at ${Math.max(...ends)}, the scroll bar starts at ${box.x + box.width - 12}`);
     }
-    // (the window reads the game every READ_EVERY, 15 frames: items.checked has it drop the chest before that)
+    // (the window reads the game every READ_EVERY, 15 frames at the fake game's 60)
     game.setFlag(CLIFF_CHEST, 1, { kind: "bool" });
     game.checkPlace("dc0cbd0ac9f0b18a", { map: "GerudoValley" });
-    await game.frames(3);
-    assert.ok(!game.ui.text().includes("Cliff Chest"), "checked, it leaves what is feasible on the next frames");
+    await game.frames(20);
+    assert.ok(!game.ui.text().includes("Cliff Chest"), "checked, it leaves what is feasible at the window's next read");
   },
 
   // (the game's watches cost its main thread every frame: 365 flags followed and the save's whole list of places

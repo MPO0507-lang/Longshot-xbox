@@ -14,9 +14,11 @@ focus): a focused window gets no other action than the one that closes it, so th
   names, and placement ids; no game file.
 - `src/view.ts`: the rules (pure): the catalogue read (a part at a time), the lines' state from the game's values, the
   atlas's areas and groups, each line's value cell. `src/main.tsx`: the window. The catalogue is read at most 2 ms a
-  frame as the mod starts. The game's values are read whole (`flags.getMany`, `flags.placements`) at a save's load, a
-  map's and a place checked (`items.checked`), and kept up to date by `flagsChanged` on the catalogue's flags between;
-  open, the window looks at them every 0.25 s; closed, nothing runs. Inside Hyrule Field, Link's area (the lake, the
+  frame as the mod starts. The game's values are read whole (`flags.getMany`, `flags.placements`, at most once a
+  frame) when the window or a companion asks: open, the window every 0.25 s; in play, the corner panel and the marks
+  every second. Nothing of the game is watched between them (no `flagsChanged`, no `items.checked`): a watch costs the
+  game's main thread every frame, so a check shows up to a second later on the panel and the marks, and up to a
+  quarter of a second later in the window. Inside Hyrule Field, Link's area (the lake, the
   ranch or the field) is the one of the catalogue's line placed nearest him (`content.read.placements`): the game keeps
   no place of his to read there, its own place volumes only showing a banner.
 - `test/`: its tests, `Longshot.exe mod test game/mods/progress` (also run by `cargo test -p modtool`,

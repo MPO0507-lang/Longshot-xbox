@@ -1,12 +1,11 @@
 // What the window, the corner panel and the marks share: the catalogue, read once as the mod starts (the file off the
 // game's frame, then its lines at most READ_MS a frame: the whole of it takes more than a callback's 5 ms of CPU), and a
-// read of the game's values (two calls: flags.getMany, flags.placements), kept up to date by flagsChanged.
+// read of the game's values (two calls: flags.getMany, flags.placements), made when the window or a companion asks.
 
-import { ArgumentError, has } from "longshot";
-import { flags, flagsChanged, frame, mapLoaded, state } from "longshot/game";
+import { ArgumentError } from "longshot";
+import { flags, frame, mapLoaded, state } from "longshot/game";
 import { state as playerState } from "longshot/player";
 import files from "longshot/files";
-import { checked } from "longshot/items";
 import { read } from "longshot/content";
 import { lang } from "longshot/i18n";
 import { areaOf, catalogueSteps, nearestArea, placementIds, stateOf } from "./view";
@@ -52,71 +51,36 @@ export function brokenWhy(): string {
   return broken;
 }
 
-/** The game's values as read last; `version` moves on whenever one of them changed */
+/** The game's values as read last, the raw reads they were made from and the frame of that read; `version` moves on
+ *  whenever one of them changed */
 let values: Values | null = null;
-let valuesKey = "";
+let lastFlags: readonly (number | null)[] = [];
+let lastIds: readonly (boolean | null)[] = [];
+let readFrame = -1;
 let version = 0;
-/** flagsChanged follows the catalogue's flags: `values` stays the game's until a check or a load (`fresh` false) has
- *  it read whole again; without it, every read is a whole one */
-let watching = false;
-let fresh = false;
 
-/** What the game says now, or null with no save loaded */
+const same = <T>(a: readonly T[], b: readonly T[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
+
+/** What the game says now, or null with no save loaded: read whole (two calls: flags.getMany, flags.placements), at
+ *  most once a frame, and only when a reader asks (the window every READ_EVERY while open, the companions every
+ *  COMPANION_EVERY). Nothing of the game is watched between: a flag of the game's followed every frame (flagsChanged)
+ *  and the placements' done keys (items.checked, a copy of the game's whole list of them compared every frame) cost
+ *  each frame of the game's main thread, for a window and a panel that read a few times a second */
 export function readValues(c: Catalogue): Values | null {
-  if (state().mode === "title") {
-    fresh = false;
+  const g = state();
+  if (g.mode === "title")
     return null;
-  }
-  if (fresh && values)
+  if (values && g.frame === readFrame)
     return values;
+  readFrame = g.frame;
   const fv = flags.getMany(c.flags), iv = flags.placements(c.ids);
-  const key = [...fv, ...iv].join(",");
-  if (!values || key !== valuesKey) {
+  if (!values || !same(fv, lastFlags) || !same(iv, lastIds)) {
     values = { flags: new Map(c.flags.map((f, i) => [f, fv[i]])), ids: new Map(c.ids.map((id, i) => [id, iv[i]])) };
-    valuesKey = key;
+    lastFlags = fv;
+    lastIds = iv;
     version++;
   }
-  if (!asked) {
-    asked = true;
-    watch(c.flags.filter((_, i) => fv[i] !== null));
-  }
-  fresh = watching;
   return values;
-}
-
-/** flagsChanged was asked for (once, at the first read in play: the game's flags exist then) */
-let asked = false;
-
-/** Follows `names` (the catalogue's flags the game has: one it has not would have the whole list refused) with
- *  flagsChanged: one call a frame at most, with those that changed, the lines worked out again then */
-function watch(names: string[]): void {
-  // (without items.checked a placement's done key changes unsignalled: every read stays a whole one)
-  if (!has("game.flagsChanged") || !has("items.checked") || names.length === 0)
-    return;
-  try {
-    flagsChanged.on((e) => {
-      if (!values)
-        return;
-      for (const ch of e.changes)
-        values.flags.set(ch.flag, ch.value);
-      valuesKey = "";
-      version++;
-      for (const fn of onCheckFns)
-        fn();
-    }, { flags: names });
-    // (the game sets the watch at its next acquire and its first poll tells nothing: what changes before it goes
-    // unsignalled, so reads stay whole for two frames: the next one may still run before that acquire)
-    let left = 2;
-    const wait = frame.on(() => {
-      if (--left > 0)
-        return;
-      wait.off();
-      watching = true;
-    });
-  } catch {
-    // (other mods' flags filling the watch: every read a whole one, as before)
-    watching = false;
-  }
 }
 
 /** The lines' states and the version of the game's values they were worked out from, shared by the window and the
@@ -163,33 +127,11 @@ export function hereNow(c: Catalogue): string {
   return areaOf(g.map ?? null, g.savedPlace ?? null, near);
 }
 
-// ---- a place checked: read again at once ----
-
-const onCheckFns = new Set<() => void>();
-
-/** `fn` runs as soon as the player opens a chest or takes a Piece of Heart, a Gold Skulltula's token or anything whose
- *  done state the save keeps (items.checked), so the window and the companions show it then, not at their next read */
-export function onCheck(fn: () => void): { off(): void } {
-  onCheckFns.add(fn);
-  return { off: () => void onCheckFns.delete(fn) };
-}
-
 void loaded.then((c) => {
   if (!c)
     return;
   mapLoaded.on(() => {
-    fresh = false;
     positionsMap = "";
-  });
-  if (!has("items.checked"))
-    return;
-  checked.on((e) => {
-    // (a pot, grass or an enemy the game sets back by itself is no line of the catalogue's)
-    if (e.resets)
-      return;
-    fresh = false;   // (the placements' done keys are read again)
-    for (const fn of onCheckFns)
-      fn();
   });
 });
 
