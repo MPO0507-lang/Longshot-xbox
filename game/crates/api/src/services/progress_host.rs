@@ -131,7 +131,11 @@ impl Files for RomFiles {
     }
 
     fn read(&self, rel: &str) -> Option<Vec<u8>> {
-        if rel.ends_with(".zs") { host_sys::romfs::read_zs(rel, FILE_MAX) } else { host_sys::romfs::read(rel, FILE_MAX) }
+        if rel.ends_with(".zs") {
+            host_sys::romfs::read_zs(rel, FILE_MAX)
+        } else {
+            host_sys::romfs::read(rel, FILE_MAX)
+        }
     }
 
     /// Read on [`READERS`] threads (the host's RomFS index serves any thread), given in their order.
@@ -152,15 +156,16 @@ impl Files for RomFiles {
             let mut readers = 0;
             for n in 0..READERS {
                 let (tx, next) = (tx.clone(), &next);
-                let spawned = std::thread::Builder::new().name(format!("progress-read-{n}")).spawn_scoped(s, move || {
-                    loop {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(r) = rels.get(i) else { break };
-                        if tx.send((i, self.read(r))).is_err() {
-                            break;
+                let spawned =
+                    std::thread::Builder::new().name(format!("progress-read-{n}")).spawn_scoped(s, move || {
+                        loop {
+                            let i = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(r) = rels.get(i) else { break };
+                            if tx.send((i, self.read(r))).is_err() {
+                                break;
+                            }
                         }
-                    }
-                });
+                    });
                 readers += usize::from(spawned.is_ok());
             }
             drop(tx);
@@ -215,7 +220,8 @@ fn write_cache(file: &PathBuf, key: &str, cat: &Catalog) {
 /// The catalog as the script reads it: the flags' keys (a placement's 64-bit id is past a script's numbers) and what
 /// only the plans need left out.
 fn script_json(cat: &Catalog) -> ApiResult<Json> {
-    let mut v = serde_json::to_value(cat).map_err(|e| ApiError::host(format!("the catalog could not be written: {e}")))?;
+    let mut v =
+        serde_json::to_value(cat).map_err(|e| ApiError::host(format!("the catalog could not be written: {e}")))?;
     if let Some(o) = v.as_object_mut() {
         for k in ["version", "language", "depends", "stones"] {
             o.remove(k);
@@ -557,7 +563,10 @@ impl ProgressHostApi for Services {
             (_, Some(c)) => {
                 let steps = &cat.chapters[c].steps;
                 let s = usize::try_from(value).ok().and_then(|s| steps.get(s)).ok_or_else(|| {
-                    ApiError::argument(format!("progressHost.set: chapter {c} has no step {value} ({} steps)", steps.len()))
+                    ApiError::argument(format!(
+                        "progressHost.set: chapter {c} has no step {value} ({} steps)",
+                        steps.len()
+                    ))
                 })?;
                 i64::from(s.hash)
             }
@@ -620,7 +629,13 @@ mod tests {
                 Flag { key: 0xdead_beef, kind: Kind::Bool, name: "IsTreasureBoxOpen.7".into(), chapter: None },
                 Flag { key: 0x1234_5678_9abc_def0, kind: Kind::Bool64, name: String::new(), chapter: None },
             ],
-            chests: vec![Chest { flag: 0, item: "Item_Range_Bow".into(), area: "A".into(), key: Some("Weapon_Range_Bow".into()), matters: true }],
+            chests: vec![Chest {
+                flag: 0,
+                item: "Item_Range_Bow".into(),
+                area: "A".into(),
+                key: Some("Weapon_Range_Bow".into()),
+                matters: true,
+            }],
             ..Catalog::default()
         }
     }

@@ -169,11 +169,8 @@ pub fn plan(cat: &Catalog, g: usize, done: bool, values: &dyn Values) -> Vec<Cha
             let v = |f: usize| p.get(f);
             step_now(cat, s.chapter, &v)
         };
-        let mut target = if done {
-            now.map_or(s.to, |n| n.max(s.to))
-        } else {
-            now.filter(|&n| n < s.from).unwrap_or(s.from)
-        };
+        let mut target =
+            if done { now.map_or(s.to, |n| n.max(s.to)) } else { now.filter(|&n| n < s.from).unwrap_or(s.from) };
         if !done {
             let v = |f: usize| p.get(f);
             target = rest_step(cat, s.chapter, target, &v);
@@ -310,7 +307,13 @@ mod tests {
                     key: Some("Weapon_Range_Bow".into()),
                     matters: true,
                 },
-                Chest { flag: 4, item: "Item_Rupee_Red".into(), area: "ForestTemple".into(), key: None, matters: false },
+                Chest {
+                    flag: 4,
+                    item: "Item_Rupee_Red".into(),
+                    area: "ForestTemple".into(),
+                    key: None,
+                    matters: false,
+                },
             ],
             depends: vec![Depend { chapter: 1, on: 0, ready: 1 }],
             ..Catalog::default()
@@ -328,14 +331,17 @@ mod tests {
         let v = |f: usize| read.get(&f).copied();
         assert_eq!(state(&cat, 0, &v), Some(GroupState::NotDone));
         let p = plan(&cat, 0, true, &v);
-        assert_eq!(p, vec![
-            Change::Flag { flag: 0, value: h("Complete") },
-            Change::Flag { flag: 1, value: h("Ready") },
-            Change::Flag { flag: 2, value: 1 },
-            Change::Flag { flag: 3, value: 1 },
-            Change::Item { item: "Weapon_Range_Bow".into(), have: true },
-            Change::Item { item: "Item_Hookshot".into(), have: true },
-        ]);
+        assert_eq!(
+            p,
+            vec![
+                Change::Flag { flag: 0, value: h("Complete") },
+                Change::Flag { flag: 1, value: h("Ready") },
+                Change::Flag { flag: 2, value: 1 },
+                Change::Flag { flag: 3, value: 1 },
+                Change::Item { item: "Weapon_Range_Bow".into(), have: true },
+                Change::Item { item: "Item_Hookshot".into(), have: true },
+            ]
+        );
         assert!(!p.iter().any(|c| matches!(c, Change::Flag { flag: 4, .. })), "a rupee chest is left");
     }
 
@@ -346,12 +352,15 @@ mod tests {
         let v = |f: usize| read.get(&f).copied();
         assert_eq!(state(&cat, 0, &v), Some(GroupState::Done));
         let p = plan(&cat, 0, false, &v);
-        assert_eq!(p[..4], [
-            Change::Flag { flag: 0, value: h("NotReady") },
-            Change::Flag { flag: 1, value: h("NotReady") },
-            Change::Flag { flag: 2, value: 0 },
-            Change::Flag { flag: 3, value: 0 },
-        ]);
+        assert_eq!(
+            p[..4],
+            [
+                Change::Flag { flag: 0, value: h("NotReady") },
+                Change::Flag { flag: 1, value: h("NotReady") },
+                Change::Flag { flag: 2, value: 0 },
+                Change::Flag { flag: 3, value: 0 },
+            ]
+        );
         let part = values(&[(0, h("Complete")), (2, 0)]);
         let v = |f: usize| part.get(&f).copied();
         assert_eq!(state(&cat, 0, &v), Some(GroupState::Part));

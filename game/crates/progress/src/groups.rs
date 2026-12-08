@@ -213,20 +213,30 @@ pub const GROUPS: &[GroupDef] = &[
         &[],
     ),
     side("epona", "Epona", &[step("Step_Get_Epona")], &["LonLonRanch"], &["Item_Melody_EponaSong"]),
-    side("biggorons_sword", "Biggoron's Sword", &[step("Step_SubEvent_GetSwordBigGoron")], &[], &[
-        "Weapon_Sword_Biggoron",
-    ]),
+    side(
+        "biggorons_sword",
+        "Biggoron's Sword",
+        &[step("Step_SubEvent_GetSwordBigGoron")],
+        &[],
+        &["Weapon_Sword_Biggoron"],
+    ),
     side("masks", "Masks", &[step("Step_SubEvent_MaskSalesman")], &[], &[]),
     side("scarecrow", "Scarecrow", &[step("Step_SubEvent_GetScarecrow")], &[], &[]),
     side("song_of_storms", "Song of Storms", &[step("Step_SubEvent_GetStormSong")], &[], &["Item_Melody_StormSong"]),
-    side("great_fairies", "Great Fairies", &[step("Step_Meet_GreatFairy")], &[], &[
-        "Item_FairyBless_MP",
-        "Item_FairyBless_MPDouble",
-        "Item_FairyBless_DefenseDouble",
-        "Item_DinFire",
-        "Item_FaroreWind",
-        "Item_NayruLove",
-    ]),
+    side(
+        "great_fairies",
+        "Great Fairies",
+        &[step("Step_Meet_GreatFairy")],
+        &[],
+        &[
+            "Item_FairyBless_MP",
+            "Item_FairyBless_MPDouble",
+            "Item_FairyBless_DefenseDouble",
+            "Item_DinFire",
+            "Item_FaroreWind",
+            "Item_NayruLove",
+        ],
+    ),
     side("fire_arrows", "Fire Arrows", &[step("Step_SubEvent_GetFireArrow")], &[], &["Item_Arrow_Fire"]),
     side("ice_arrows", "Ice Arrows", &[step("Step_SubEvent_GetIceArrow")], &[], &["Item_Arrow_Ice"]),
     side("gerudo_training_ground", "Gerudo Training Ground", &[], &["GerudoTrainingGround"], &[]),
@@ -412,7 +422,11 @@ mod tests {
         assert_eq!(named("ForestTempleX_Door"), None, "a word, not a beginning");
         assert_eq!(named("HavePlayedEvent.Dm_PhantomGanon_Start"), Some("forest_temple"), "the boss's word");
         assert_eq!(named("SageOfWater_EscapeFromWaterTemple"), Some("water_temple"), "the chapter's last group");
-        assert_eq!(named("GetSwordBigGoron_TalkedToKing"), Some("biggorons_sword"), "a side quest's, without SubEvent_");
+        assert_eq!(
+            named("GetSwordBigGoron_TalkedToKing"),
+            Some("biggorons_sword"),
+            "a side quest's, without SubEvent_"
+        );
         assert_eq!(named("IsVisitLocation.ForestTemple"), Some("forest_temple"));
         assert_eq!(named("IsVisitLocation.KokiriForest"), None, "an overworld area's title card");
     }

@@ -461,9 +461,9 @@ const PLACED: Record<string, readonly string[]> = {
   ],
   // (the cheats, on Debug's Cheats page, grouped; the inventory's pages after it)
   cheats: [
-    "debug_tools", "> inventory", "# link", "heart_protection", "damage_taken", "invincible", "movement_speed", "switch_age",
-    "# movement", "no-clip_flight", "double-tap_to_fly", "free_camera", "mark_position", "return_to_mark", "# world", "set_time",
-    "clock_hour", "teleport", "teleport_to",
+    "debug_tools", "> inventory", "> progress", "> collectibles", "# link", "heart_protection", "damage_taken",
+    "invincible", "movement_speed", "switch_age", "# movement", "no-clip_flight", "double-tap_to_fly", "free_camera",
+    "mark_position", "return_to_mark", "# world", "set_time", "clock_hour", "teleport", "teleport_to",
   ],
   inventory: [
     "> inv_equipment", "> inv_items", "> inv_masks", "> inv_upgrades", "> inv_quest",
@@ -2068,8 +2068,8 @@ export default {
     assert.equal(focusedKey(game), "debug_tools", "and the focus on it");
     await show(true);
     const [enable, ...rest] = wantKeys("cheats");
-    assert.deepEqual(drawnKeys(game), ["@back", enable, "inventory", ...rest],
-      "on: the inventory's link and every cheat, without leaving the page");
+    assert.deepEqual(drawnKeys(game), ["@back", enable, "inventory", "progress", "collectibles", ...rest],
+      "on: the inventory's, progress' and collectibles' links and every cheat, without leaving the page");
     await focusOn(game, "free_camera");
     await show(false);
     assert.deepEqual(drawnKeys(game), ["@back", "debug_tools"], "off again");

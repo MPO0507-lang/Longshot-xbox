@@ -78,7 +78,7 @@ impl Raw {
             for e in list {
                 let Some(key) = e.get("Hash").and_then(whole) else { continue };
                 // (a slot's progress.sav only: the options, the caption and the account are not progress)
-                if e.get("SaveFileIndex").and_then(whole).map_or(true, |f| f != 0) {
+                if e.get("SaveFileIndex").and_then(whole) != Some(0) {
                     continue;
                 }
                 let reset = e.get("ResetTypeValue").and_then(whole).unwrap_or(0) as u32;

@@ -18,7 +18,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use content::byml::{Document, Node};
 
-use crate::catalog::{Area, Catalog, Chapter, Chest, Collectible, Depend, Flag, Group, GroupStep, Kind, Placed, Step, Stones, VERSION};
+use crate::catalog::{
+    Area, Catalog, Chapter, Chest, Collectible, Depend, Flag, Group, GroupStep, Kind, Placed, Step, Stones, VERSION,
+};
 use crate::groups::{self, GROUPS};
 use crate::raw::Raw;
 
@@ -108,7 +110,10 @@ impl Texts {
                 spellings.push(format!("Item_{rest}"));
             }
         }
-        spellings.iter().find_map(|s| NAME_FILES.iter().find_map(|f| self.get(f, &format!("{s}_Name")))).map(str::to_owned)
+        spellings
+            .iter()
+            .find_map(|s| NAME_FILES.iter().find_map(|f| self.get(f, &format!("{s}_Name"))))
+            .map(str::to_owned)
     }
 }
 
@@ -180,7 +185,12 @@ impl Made {
         let steps = self.raw.flags[i]
             .values
             .iter()
-            .map(|v| Step { name: v.clone(), hash: crate::hash(v.as_bytes()), done: String::new(), next: String::new() })
+            .map(|v| Step {
+                name: v.clone(),
+                hash: crate::hash(v.as_bytes()),
+                done: String::new(),
+                next: String::new(),
+            })
             .collect();
         let c = self.chapters.len();
         self.chapters.push(Chapter { flag, title: String::new(), steps });
@@ -197,7 +207,8 @@ pub fn extract(files: &dyn Files, archive: Option<&str>, inventory: &[&str]) -> 
     let mut notes = Vec::new();
     let list = last_of(files, "GameData", "GameDataList.Product.", ".byml.zs").ok_or("no GameData/GameDataList")?;
     let raw = files.read(&list).and_then(|b| Raw::from_list(&b)).ok_or_else(|| format!("{list} was not read"))?;
-    let mut m = Made { raw, flags: Vec::new(), of_raw: HashMap::new(), chapters: Vec::new(), chapter_of: HashMap::new() };
+    let mut m =
+        Made { raw, flags: Vec::new(), of_raw: HashMap::new(), chapters: Vec::new(), chapter_of: HashMap::new() };
 
     // the names, from the event flows' and logic's strings
     let mut named = Vec::new();
@@ -311,7 +322,7 @@ pub fn extract(files: &dyn Files, archive: Option<&str>, inventory: &[&str]) -> 
 
     // each group's kept switches, by name
     let mut owned = vec![false; m.raw.flags.len()];
-    for i in 0..m.raw.flags.len() {
+    for (i, own) in owned.iter_mut().enumerate() {
         let r = &m.raw.flags[i];
         if r.kind != Kind::Bool || !r.kept() {
             continue;
@@ -319,7 +330,7 @@ pub fn extract(files: &dyn Files, archive: Option<&str>, inventory: &[&str]) -> 
         let Some(g) = r.name.as_deref().and_then(groups::group_of) else { continue };
         let f = m.refer(i);
         groups[g].flags.push(f);
-        owned[i] = true;
+        *own = true;
     }
     for &i in m.chapter_of.keys() {
         owned[i] = true;
@@ -409,9 +420,9 @@ pub fn extract(files: &dyn Files, archive: Option<&str>, inventory: &[&str]) -> 
 
     // the rest of each group's named flags: listed with it, left as they are by its switch
     let mut shown = 0;
-    for i in 0..m.raw.flags.len() {
+    for (i, &own) in owned.iter().enumerate() {
         let r = &m.raw.flags[i];
-        if owned[i] || r.kind == Kind::Bool64 {
+        if own || r.kind == Kind::Bool64 {
             continue;
         }
         let Some(name) = r.name.as_deref() else { continue };
