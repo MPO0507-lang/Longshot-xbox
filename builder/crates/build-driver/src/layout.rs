@@ -341,10 +341,12 @@ pub fn is_tree(dir: &Path) -> bool {
     ["host", "game", "gpu/vk", "third_party", "assets"].iter().all(|d| dir.join(d).is_dir())
 }
 
-/// The first folder above the program `exe` (through its links: fs::canonicalize) that is the builder's tree.
+/// The first folder above the program `exe` (through its links: fs::canonicalize) that is the builder's tree, spelt
+/// plain on Windows: canonicalize gives `\\?\X:\...`, and clang finds no header beside a source of a tree spelt so.
 fn tree_above(exe: &Path) -> Option<PathBuf> {
     let exe = std::fs::canonicalize(exe).ok()?;
-    exe.ancestors().skip(1).find(|d| is_tree(d)).map(Path::to_path_buf)
+    let found = exe.ancestors().skip(1).find(|d| is_tree(d))?.to_path_buf();
+    Some(if cfg!(windows) { plain(found) } else { found })
 }
 
 /// The builder's tree: `given`, else `LONGSHOT_ROOT`, else the sources the program carries, unpacked into the cache
