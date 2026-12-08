@@ -99,8 +99,8 @@ def body(text, marker):
 
 
 def then_only(where, text, cond, stmt):
-    """cond in text, its statement stmt alone, with or without braces"""
-    flat, c = squash(text), squash(cond)
+    """cond in text, its statement stmt alone (log lines aside), with or without braces"""
+    flat, c = squash(drop_log_lines(LITERAL.sub('""', text))), squash(cond)
     at = flat.find(c)
     rest = flat[at + len(c):] if at >= 0 else ""
     if at < 0 or not (rest.startswith(squash(stmt)) or rest.startswith("{" + squash(stmt) + "}")):
@@ -130,9 +130,19 @@ def drop_log_lines(code):
 
 def shape(text):
     """A unit's shape as its effects read: its statements but log lines and named conditions (`const bool x = ...;`), its
-    assignments, and its words and operators of control, counted (comments out, literals blank)"""
-    code = drop_log_lines(LITERAL.sub('""', text))
+    assignments, its words and operators of control, counted; the calls it makes, log lines' among them; and its skeleton,
+    the braces, statement ends and words of control in order, a block of one statement read as that statement (comments
+    out, literals blank)"""
+    blank = LITERAL.sub('""', text)
+    calls = Counter(c for c in re.findall(r"\b([A-Za-z_]\w*)\s*\(", blank)
+                    if c not in ("if", "while", "switch", "for", "return", "sizeof", "catch", "logf"))
+    code = drop_log_lines(blank)
     conds = re.findall(r"\bconst\s+bool\b[^;]*;", code)
+    control = r"\b(?:if|else|switch|case|default|for|while|do|goto|return|break|continue|try|catch|throw)\b"
+    bones = " ".join(re.findall(control + r"|[{};]", re.sub(r"\bconst\s+bool\b[^;]*;", " ", code)))
+    done = None
+    while bones != done:
+        done, bones = bones, re.sub(r"\{ ((?:\w+ )*;) \}", r"\1", bones)
     one = r"(?<![=!<>+\-*/%&|^])=(?!=)"   # (an assignment: not ==, !=, <=, >= nor a compound one)
     # (a named condition's own `name =`s aside; an assignment inside its value counts as any other)
     named = 0
@@ -143,10 +153,10 @@ def shape(text):
             top.append(ch if depth == 0 or ch in "([{" and depth == 1 else " ")
         named += len(re.findall(r"(?:\bbool\s+|,\s*)\w+\s*=(?!=)", "".join(top)))
     words = re.findall(r"\b(?:if|else|switch|case|default|for|while|do|goto|return|and|or|not|not_eq|bitand|bitor|xor|and_eq|"
-                       r"or_eq|xor_eq|try|catch|throw|break|continue|close|true|false|nullptr)\b", code)
+                       r"or_eq|xor_eq|try|catch|throw|break|continue|close|true|false|nullptr|static|thread_local|extern)\b", code)
     ops = re.findall(r"&&|\|\||\|=|&=|\^=|\+=|-=|\*=|/=|<<=|>>=|\+\+|--|==|!=|<=|>=|!|\?", code)
     return (code.count(";") - sum(c.count(";") for c in conds), len(re.findall(one, code)) - named,
-            dict(sorted(Counter(words).items())), dict(sorted(Counter(ops).items())))
+            dict(sorted(Counter(words).items())), dict(sorted(Counter(ops).items())), dict(sorted(calls.items())), bones)
 
 
 def in_order(where, text, *needles):
@@ -252,6 +262,12 @@ def check_source():
              "fd >= 0", "::close(fd);", "return -1;", "return fd;")
     if squash(opened).count("close(") != 1:   # (the node's file closed only where it is not the node: the start asks on it)
         raise SystemExit("DrmStart::open: closes the file other than when it is not the node")
+    # (each check after the open's behind the one before it, by ||: fstat only on an opened file, st read only once stated)
+    code = flat(opened)
+    marks = [code.find(flat(n)) for n in ("fd < 0", "fstat(fd, &st) != 0", "!S_ISCHR(st.st_mode)", "st.st_rdev != makedev(")]
+    if any(m < 0 for m in marks) or any("||" not in code[a:b] or ";" in code[a:b] and "||" not in code[code.rfind(";", a, b):b]
+                                       for a, b in zip(marks, marks[1:])):
+        raise SystemExit("DrmStart::open: a check of the node no longer behind the one before it (||)")
     # (and the close and the -1 under the first if, the node's check: not under another condition after it)
     need("DrmStart::open's check", body(opened, "if ("), ["if (fd >= 0) ::close(fd);", "return -1;"])
     if re.search(r"&&|\band\b", LITERAL.sub('""', opened)):   # (any one of the four makes it not the node: none joined to another)
@@ -310,13 +326,39 @@ def check_source():
     # of these units updates its numbers here)
     for marker, want in (
             ("bool read_line(const char* path, char* out, size_t n) {",
-             (5, 2, {"false": 1, "if": 2, "nullptr": 1, "return": 2}, {"!": 1, "!=": 1})),
-            ("struct DrmIo {", (12, 5, {"else": 1, "false": 1, "if": 2, "return": 5, "true": 1}, {"==": 2})),
+             (5, 2, {"false": 1, "if": 2, "nullptr": 1, "return": 2},
+              {"!": 1, "!=": 1},
+              {"fclose": 1, "fgets": 1, "fopen": 1, "read_line": 1, "strcspn": 1},
+              "{ ; if return ; ; if ; return ; }")),
+            ("struct DrmIo {",
+             (12, 5, {"else": 1, "false": 1, "if": 2, "return": 5, "static": 5, "true": 1},
+              {"==": 2},
+              {"changed": 1, "data": 1, "gpu_clock_now": 1, "ioctl": 1, "level": 1, "load": 1, "name": 4, "now": 1,
+               "read_line": 1, "refused": 1, "set": 1, "strerror": 1, "theirs": 1, "unread": 1, "waited": 1},
+              "{ ; ; ; ; return ; return ; return ; { { } ; ; if return ; ; return ; } { } { } { } { if "
+              "else } }")),
             ("void adapt_start(int fd, uint32_t id, const char* path, unsigned start) {",
-             (13, 0, {"break": 4, "case": 4, "catch": 1, "do": 1, "false": 2, "switch": 1, "true": 1, "try": 1, "while": 1}, {})),
-            ("struct DrmStart {", (30, 10, {"close": 3, "false": 3, "if": 6, "return": 10, "true": 3},
-                                   {"!": 2, "!=": 4, ">=": 1, "||": 3})),
-            ("void gpu_clock_device_created(bool drm) {", (8, 5, {"nullptr": 1}, {"==": 2}))):
+             (13, 0, {"break": 4, "case": 4, "catch": 1, "do": 1, "false": 2, "switch": 1, "true": 1, "try": 1, "while": 1},
+              {},
+              {"adapt_start": 1, "data": 1, "detach": 1, "milliseconds": 1, "no_worker": 1, "size": 1,
+               "sleep_for": 1, "snprintf": 1, "store": 3, "strerror": 1, "thread": 1, "tick": 1, "w": 1, "what": 4},
+              "{ ; { { } } ; ; try { { ; do ; while ; ; } ; } catch { ; switch { case break ; case break "
+              "; case break ; case break ; } } }")),
+            ("struct DrmStart {",
+             (30, 10, {"close": 3, "false": 3, "if": 6, "return": 10, "static": 4, "true": 3},
+              {"!": 2, "!=": 4, ">=": 1, "||": 3},
+              {"S_ISCHR": 1, "adapt": 1, "adapt_start": 1, "close": 3, "context": 1, "fstat": 1, "held": 1,
+               "ioctl": 2, "level": 1, "makedev": 1, "name": 2, "node": 1, "open": 2, "own": 1, "read_line": 2,
+               "render_thread": 1, "replay_render_thread_on": 1, "snprintf": 2, "state": 1, "strerror": 3,
+               "vkGetPhysicalDeviceProperties2": 1},
+              "{ ; { } ; ; { if { { } ; ; ; } if return ; ; ; return ; } return ; return ; { } { ; { } ; "
+              "if { if ; return ; } return ; } { { } ; ; if return ; ; return ; } { { } ; ; if return ; return ; } ; { ; ; } ; }")),
+            ("void gpu_clock_device_created(bool drm) {",
+             (8, 5, {"nullptr": 1},
+              {"==": 2},
+              {"getenv": 1, "gpu_clock_device_created": 1, "setting_word": 1, "settings_start": 1, "start": 1,
+               "steam_deck": 1},
+              "{ ; ; ; ; ; { } ; { } ; ; }"))):
         got = shape(body(clock, marker))
         if got != want:
             raise SystemExit(f"vk_gpu_clock.cpp: {marker} has another shape than reviewed (statements, assignments, words, "
