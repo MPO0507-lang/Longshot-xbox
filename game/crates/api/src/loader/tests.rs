@@ -1179,6 +1179,9 @@ struct Locks {
     mem: Arc<MemDisk>,
     held: std::sync::atomic::AtomicBool,
     taken: std::sync::atomic::AtomicUsize,
+    /// Each write in place of the trust file takes this long (ms) once it has begun, `writes` counting those begun.
+    stall_ms: std::sync::atomic::AtomicU64,
+    writes: std::sync::atomic::AtomicUsize,
 }
 
 impl Locks {
@@ -1187,6 +1190,8 @@ impl Locks {
             mem: Arc::clone(mem),
             held: std::sync::atomic::AtomicBool::new(held),
             taken: std::sync::atomic::AtomicUsize::new(0),
+            stall_ms: std::sync::atomic::AtomicU64::new(0),
+            writes: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 }
@@ -1208,6 +1213,12 @@ impl Disk for Locks {
         self.mem.write_atomic(path, data)
     }
     fn write_in_place(&self, path: &Path, data: &[u8]) -> bool {
+        // (the trust file's writes alone: the profile's own are the frame's)
+        if path.ends_with("trust.json") {
+            self.writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let ms = self.stall_ms.load(std::sync::atomic::Ordering::Relaxed);
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
         self.mem.write_in_place(path, data)
     }
     fn rename(&self, from: &Path, to: &Path) -> bool {
@@ -1491,16 +1502,8 @@ fn a_queued_change_for_a_replaced_copy_leaves_the_new_copys_entry() {
     );
     mem.put("/p/trust.json", replaced.clone());
     locks.held.store(false, std::sync::atomic::Ordering::Relaxed);
-    let taken = locks.taken.load(std::sync::atomic::Ordering::Relaxed);
-    // (the lock taken again once free: the change made, or left)
-    frames_until(&mut l, &main, &mut services, || {
-        locks.taken.load(std::sync::atomic::Ordering::Relaxed) > taken
-            || mem.text("/p/trust.json").as_deref() != Some(replaced.as_str())
-    });
-    for _ in 0..20 {
-        l.frame(&main, &mut services, &mut Scripts::default());
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    // (the writer finished: the change made, or left)
+    assert_eq!(l.trust_close(std::time::Duration::from_secs(5)), 0);
     assert_eq!(mem.text("/p/trust.json").as_deref(), Some(replaced.as_str()), "the new copy's entry as it was");
 }
 
@@ -1521,6 +1524,59 @@ fn a_grant_after_an_update_takes_over_the_old_copys_entry() {
     l.frame(&main, &mut services, &mut Scripts::default());
     assert_eq!(l.trust_close(std::time::Duration::from_secs(5)), 0);
     assert_eq!(trust_entry(&mem, "a/peek", dir).1.as_deref(), Some("[\"memory.read\"]"), "the new copy's, granted");
+}
+
+/// A replacement's entry the loader has read already (the mod replaced and its new copy accepted while the old copy
+/// stays loaded until a restart) is not the old copy's to take over: a grant made for the old copy then leaves it.
+#[test]
+fn a_grant_for_a_loaded_old_copy_leaves_the_replacements_entry_seen_since() {
+    let mem = Arc::new(MemDisk::new());
+    let dir = "/p/mods/a/peek";
+    mem.put(format!("{dir}/mod.toml"), script_mod("a/peek", "\"memory.read\""));
+    mem.put(format!("{dir}/main.js"), "");
+    mem.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/peek\",\"on\":true}]}");
+    let old = disk_from(&*mem, dir);
+    mem.put("/p/trust.json", format!("{{\"mods\":[{{\"id\":\"a/peek\",\"from\":\"{old}\",\"granted\":[]}}]}}"));
+    let main = MainThread::for_tests();
+    let (mut l, mut services) = started_on(&mem, config(&mem, &[]));
+    let replaced = format!(
+        "{{\"mods\":[{{\"id\":\"a/peek\",\"from\":\"content:sha256:{}\",\"accepted\":\"sha256:{}\",\"granted\":[\"memory.read\"]}}]}}",
+        "4".repeat(64),
+        "c".repeat(64)
+    );
+    mem.put("/p/trust.json", replaced.clone());
+    // (the loader reads the file again, as a rescan or another kept change has it: the replacement's entry seen)
+    l.read_trust();
+    l.tab().edit(Edit::Permission { id: "a/peek".into(), name: "memory.read".into(), on: true });
+    l.frame(&main, &mut services, &mut Scripts::default());
+    assert_eq!(l.trust_close(std::time::Duration::from_secs(5)), 0);
+    assert_eq!(mem.text("/p/trust.json").as_deref(), Some(replaced.as_str()), "the replacement's entry as it was");
+}
+
+/// A write under way when the game's close stops waiting is finished before the close returns, however long it takes:
+/// the file is never left part written at exit. Only changes not started by then are given up.
+#[test]
+fn the_close_waits_for_a_write_under_way_past_its_deadline() {
+    let mem = Arc::new(MemDisk::new());
+    let dir = "/p/mods/a/peek";
+    mem.put(format!("{dir}/mod.toml"), script_mod("a/peek", "\"memory.read\""));
+    mem.put(format!("{dir}/main.js"), "");
+    mem.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/peek\",\"on\":true}]}");
+    mem.put("/p/trust.json", "{\"mods\":[]}");
+    let main = MainThread::for_tests();
+    let locks = Arc::new(Locks::new(&mem, false));
+    locks.stall_ms.store(1500, std::sync::atomic::Ordering::Relaxed);
+    let mut cfg = config(&mem, &[]);
+    cfg.disk = Arc::clone(&locks) as Arc<dyn Disk>;
+    let (mut l, mut services) = started_on(&mem, cfg);
+    l.tab().edit(Edit::Permission { id: "a/peek".into(), name: "memory.read".into(), on: true });
+    l.frame(&main, &mut services, &mut Scripts::default());
+    frames_until(&mut l, &main, &mut services, || locks.writes.load(std::sync::atomic::Ordering::Relaxed) > 0);
+    // (the write under way: a deadline far shorter than it)
+    let t = std::time::Instant::now();
+    assert_eq!(l.trust_close(std::time::Duration::from_millis(100)), 0, "the write under way finished");
+    assert!(t.elapsed() >= std::time::Duration::from_millis(1000), "waited past the deadline: {:?}", t.elapsed());
+    assert_eq!(trust_entry(&mem, "a/peek", dir).1.as_deref(), Some("[\"memory.read\"]"), "the file whole, written");
 }
 
 /// The game's close finishes the trust writer: a change waiting for the profile's edit lock waits no more (said not
