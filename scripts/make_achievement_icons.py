@@ -354,7 +354,7 @@ ITEMS = {   # (id: badge colour, emblem)
 
 
 SONG_COLOURS = {
-    "song_zelda": (124, 72, 168), "song_epona": (176, 104, 52), "song_saria": (64, 150, 72), "song_sun": (222, 168, 40),
+    "song_lullaby": (124, 72, 168), "song_epona": (176, 104, 52), "song_saria": (64, 150, 72), "song_sun": (222, 168, 40),
     "song_time": (52, 104, 190), "song_storms": (76, 92, 116), "song_minuet": (44, 140, 60), "song_bolero": (200, 64, 40),
     "song_serenade": (40, 120, 200), "song_nocturne": (110, 60, 150), "song_requiem": (214, 120, 40), "song_prelude": (220, 196, 80)}
 
@@ -364,7 +364,7 @@ def design(id_):
     if id_ in ITEMS:   # (first: "stone_of_agony" is not one of the stones)
         colour, emblem = ITEMS[id_]
         return colour, emblem()
-    if id_ == "ocarina_of_time":
+    if id_ == "royal_ocarina":
         return (52, 96, 184), ocarina()
     if id_.startswith("stone_"):
         return {"stone_forest": (40, 150, 80), "stone_fire": (196, 52, 56), "stone_water": (48, 120, 210)}[id_], gem()

@@ -23,11 +23,11 @@ export type Achievement = { id: string; title: string; description: string } &
 
 export const ACHIEVEMENTS: readonly Achievement[] = [
   { id: "stone_forest", title: "Kokiri's Emerald", description: "Free the Great Deku Tree from its curse.", all: [{ item: "Item_Stone_Forest" }] },
-  { id: "song_zelda", title: "An Audience with the Princess", description: "Meet Princess Zelda and learn the royal family's song.", all: [{ item: "Item_Melody_ZeldaLullaby" }] },
+  { id: "song_lullaby", title: "An Audience with the Princess", description: "Meet the princess and learn the royal family's song.", all: [{ item: "Item_Melody_ZeldaLullaby" }] },
   { id: "goron_bracelet", title: "Strong Grip", description: "Cheer up Darunia and receive his gift.", any: [{ item: "Item_Gauntlet_Goron" }, { item: "Armor_Adult_Gauntlet_Silver" }, { item: "Armor_Adult_Gauntlet_Gold" }] },
   { id: "stone_fire", title: "Goron's Ruby", description: "Clear Dodongo's Cavern for the Gorons.", all: [{ item: "Item_Stone_Fire" }] },
   { id: "stone_water", title: "Zora's Sapphire", description: "Rescue Princess Ruto from Lord Jabu-Jabu.", all: [{ item: "Item_Stone_Water" }] },
-  { id: "ocarina_of_time", title: "Ocarina of Time", description: "Catch the royal family's treasure as Zelda flees the castle.", all: [{ item: "Item_Ocarina_Time" }] },
+  { id: "royal_ocarina", title: "The Royal Ocarina", description: "Catch the royal family's treasure as the princess flees the castle.", all: [{ item: "Item_Ocarina_Time" }] },
   { id: "master_sword", title: "Blade of Evil's Bane", description: "Draw the Master Sword and wake seven years later.", all: [{ item: "Weapon_Sword_Master" }] },
   { id: "ride_epona", title: "Saddle Up", description: "Ride Epona across Hyrule Field.", any: [{ flag: "GetEpona_IsRideEpona" }, { flag: "Get_Epona_RidingEpona" }] },
   { id: "temple_forest", title: "Forest Temple", description: "Complete the Forest Temple and receive the Forest Medallion.", all: [{ item: "Item_Medal_Forest" }] },
@@ -40,7 +40,7 @@ export const ACHIEVEMENTS: readonly Achievement[] = [
   { id: "deku_nuts_biggest", title: "Biggest Deku Nut Bag", description: "Get your second Deku Nut capacity upgrade.", all: [{ item: "Item_NutBag_Large" }] },
   { id: "silver_gauntlets", title: "Silver Strength", description: "Find the Silver Gauntlets in the Spirit Temple.", any: [{ item: "Armor_Adult_Gauntlet_Silver" }, { item: "Armor_Adult_Gauntlet_Gold" }] },
   { id: "temple_spirit", title: "Spirit Temple", description: "Complete the Spirit Temple and receive the Spirit Medallion.", all: [{ item: "Item_Medal_Spirit" }] },
-  { id: "light_arrow", title: "Arrows of Light", description: "Meet Princess Zelda once more and receive the Light Arrow.", all: [{ item: "Item_Arrow_Light" }] },
+  { id: "light_arrow", title: "Arrows of Light", description: "Meet the princess once more and receive the Light Arrow.", all: [{ item: "Item_Arrow_Light" }] },
   { id: "ganon", title: "The Evil King Sealed", description: "Defeat Ganon.", all: [{ flag: "DefeatedEnemyNum.Enemy_DungeonBoss_Ganon" }] },
   { id: "bullet_bag_big", title: "Big Bullet Bag", description: "Win your first Bullet Bag upgrade at a target range.", any: [{ item: "Item_BulletBag_Medium" }, { item: "Item_BulletBag_Large" }] },
   { id: "milk", title: "Fresh from the Farm", description: "Fill a bottle with milk.", all: [{ count: "milk" }] },

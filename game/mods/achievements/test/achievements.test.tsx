@@ -79,10 +79,10 @@ const tests: Record<string, Test> = {
     for (const song of SONGS.slice(0, 11))
       game.setHeld(song, 1);
     await play(game);
-    assert.deepEqual(unlockLines(game), ["song_zelda", "milk"], "four bottles, eleven songs");
+    assert.deepEqual(unlockLines(game), ["song_lullaby", "milk"], "four bottles, eleven songs");
     game.setHeld("Item_Bottle_Bug", 1).setHeld(SONGS[11], 1);
     await game.frames(65);
-    assert.deepEqual(unlockLines(game), ["song_zelda", "milk", "all_bottles", "all_songs"]);
+    assert.deepEqual(unlockLines(game), ["song_lullaby", "milk", "all_bottles", "all_songs"]);
   },
 
   "the game's flags: Ganon, ten Big Poes, twenty hearts": async (game, assert) => {

@@ -51,11 +51,11 @@ or the ground's (`granted`'s reason `pickedUp`), not a shop's (`bought`); the in
 | # | Achievement | Description | Unlocks when Link holds |
 |---|---|---|---|
 | 1 | **Kokiri's Emerald** | Free the Great Deku Tree from its curse. | `Item_Stone_Forest` |
-| 2 | **An Audience with the Princess** | Meet Princess Zelda and learn the royal family's song. | `Item_Melody_ZeldaLullaby` |
+| 2 | **An Audience with the Princess** | Meet the princess and learn the royal family's song. | `Item_Melody_ZeldaLullaby` |
 | 3 | **Strong Grip** | Cheer up Darunia and receive his gift. | `Item_Gauntlet_Goron` or `Armor_Adult_Gauntlet_Silver` or `Armor_Adult_Gauntlet_Gold` |
 | 4 | **Goron's Ruby** | Clear Dodongo's Cavern for the Gorons. | `Item_Stone_Fire` |
 | 5 | **Zora's Sapphire** | Rescue Princess Ruto from Lord Jabu-Jabu. | `Item_Stone_Water` |
-| 6 | **Ocarina of Time** | Catch the royal family's treasure as Zelda flees the castle. | `Item_Ocarina_Time` |
+| 6 | **The Royal Ocarina** | Catch the royal family's treasure as the princess flees the castle. | `Item_Ocarina_Time` |
 | 7 | **Blade of Evil's Bane** | Draw the Master Sword and wake seven years later. | `Weapon_Sword_Master` |
 | 8 | **Saddle Up** | Ride Epona across Hyrule Field. | flag `GetEpona_IsRideEpona` or flag `Get_Epona_RidingEpona` |
 | 9 | **Forest Temple** | Complete the Forest Temple and receive the Forest Medallion. | `Item_Medal_Forest` |
@@ -68,7 +68,7 @@ or the ground's (`granted`'s reason `pickedUp`), not a shop's (`bought`); the in
 | 16 | **Biggest Deku Nut Bag** | Get your second Deku Nut capacity upgrade. | `Item_NutBag_Large` |
 | 17 | **Silver Strength** | Find the Silver Gauntlets in the Spirit Temple. | `Armor_Adult_Gauntlet_Silver` or `Armor_Adult_Gauntlet_Gold` |
 | 18 | **Spirit Temple** | Complete the Spirit Temple and receive the Spirit Medallion. | `Item_Medal_Spirit` |
-| 19 | **Arrows of Light** | Meet Princess Zelda once more and receive the Light Arrow. | `Item_Arrow_Light` |
+| 19 | **Arrows of Light** | Meet the princess once more and receive the Light Arrow. | `Item_Arrow_Light` |
 | 20 | **The Evil King Sealed** | Defeat Ganon. | flag `DefeatedEnemyNum.Enemy_DungeonBoss_Ganon` |
 | 21 | **Big Bullet Bag** | Win your first Bullet Bag upgrade at a target range. | `Item_BulletBag_Medium` or `Item_BulletBag_Large` |
 | 22 | **Fresh from the Farm** | Fill a bottle with milk. | milk (counted) |
