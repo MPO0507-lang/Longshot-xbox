@@ -768,19 +768,10 @@ pub fn list_text(files: &[PatchFile]) -> String {
     lines.join("\n") + "\n"
 }
 
-/// `exefs_ranges.txt` in the game folder ([`ranges_text`]; the game's `api::loader::EXEFS_RANGES`).
-pub const RANGES_FILE: &str = "exefs_ranges.txt";
-
-/// [`RANGES_FILE`]'s text: [`write_ranges`] on one line, `patch-ranges-v1 [[start,end],...]` (offsets in main), `[]`
-/// when no patch is taken. A file of its own, not a line of `exefs_patches.txt`: the game's loader reads that list
-/// only up to its size limit, and the ranges must never push it past.
-pub fn ranges_text(files: &[PatchFile]) -> String {
-    let ranges: Vec<String> = write_ranges(files).iter().map(|(start, end)| format!("[{start},{end}]")).collect();
-    format!("patch-ranges-v1 [{}]\n", ranges.join(","))
-}
-
-/// The half-open offsets in main covered by any patch taken into this build.
-/// Switched files are included regardless of their current setting.
+/// The half-open offsets in main covered by any patch taken into this build, sorted and apart (empty: no patch).
+/// Switched files are included regardless of their current setting. The image's build keeps them (`image.json`'s
+/// `patch_ranges`) and the lift writes them into the game module beside the code (`gen/image.c`), where the native
+/// hooks read them: no file of the game folder, which another build's could stand in for.
 pub fn write_ranges(files: &[PatchFile]) -> Vec<(u64, u64)> {
     let mut spans = Vec::new();
     for f in files.iter().filter(|f| f.takes()) {
@@ -1220,14 +1211,10 @@ mod patch_ranges_tests {
             writes: offsets.iter().map(|&a| (a, 42)).collect(),
         };
         assert!(write_ranges(&[]).is_empty());
-        assert_eq!(ranges_text(&[]), "patch-ranges-v1 []\n");
         assert_eq!(
             write_ranges(&[file(true, None, &[4, 5, 17]), file(false, Some(0), &[5, 6, 7]), file(false, None, &[8])]),
             vec![(4, 8), (17, 18)]
         );
-        assert_eq!(
-            ranges_text(&[file(true, None, &[4, 5, 17]), file(false, None, &[8])]),
-            "patch-ranges-v1 [[4,6],[17,18]]\n"
-        );
+        assert_eq!(write_ranges(&[file(true, None, &[4, 5, 17]), file(false, None, &[8])]), vec![(4, 6), (17, 18)]);
     }
 }

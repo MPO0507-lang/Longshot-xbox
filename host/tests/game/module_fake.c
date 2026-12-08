@@ -19,9 +19,15 @@ static uint64_t callee_get(void) { return callee; }
 static void callee_set(uint64_t v) { callee = v; }
 static const uint64_t inits[] = {0x80000010ULL};
 static const char *const names[] = {"main"};
+#ifdef FAKE_WRONG_PATCH_RANGE
+static const uint64_t patch_ranges[] = {0x40ULL, 0x44ULL, 0x100ULL, 0x109ULL};
+#else
+static const uint64_t patch_ranges[] = {0x40ULL, 0x44ULL, 0x100ULL, 0x108ULL};
+#endif
 static const A64Image image = {.image_base = 0x80000000ULL, .image_end = 0x80100000ULL, .module_count = 1,
                                .module_init = inits, .module_name = names, .program_id = 0x0100ULL,
-                               .main_build_id = "fakebuild", .main_base = 0x80004000ULL};
+                               .main_build_id = "fakebuild", .main_base = 0x80004000ULL,
+                               .patch_range_count = 2, .patch_ranges = patch_ranges};
 static const char *const location_names[] = {"a.place", 0};
 static const uint64_t location_at[] = {0x80002000ULL};
 __attribute__((unused)) static const char *const *locations(const uint64_t **at) { if (at) *at = location_at; return location_names; }
