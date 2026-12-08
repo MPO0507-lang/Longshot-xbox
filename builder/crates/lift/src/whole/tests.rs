@@ -1038,6 +1038,44 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
             let body = &text[at..at + text[at..].find("\n}\n").expect("the function's end")];
             let lines: Vec<String> = body.lines().skip(1).map(tidy).collect();
             let marks = |p: &str| dirty_target(&lines, p).is_some();
+            // (the wrapper's guest address, its second parameter, and the bytes its store writes: A64_MARK's two pages are
+            // its first byte's and its last's)
+            let head = body.lines().next().and_then(|d| d.split_once(&format!("@t_{name}("))).map(|(_, ps)| ps);
+            let a =
+                head.and_then(|ps| ps.split_whitespace().filter(|w| w.starts_with('%')).nth(1)).expect("its address");
+            let a = a.trim_end_matches([',', ')']);
+            let width: u64 = match name.split_once('_') {
+                Some(("stxp", n)) => 2 * n.parse::<u64>().unwrap(),
+                Some((_, n)) => n.parse().unwrap(),
+                None => unreachable!(),
+            };
+            let def = |n: &str| lines.iter().find_map(|l| l.strip_prefix(n).and_then(|r| r.strip_prefix(" = ")));
+            let words = |n: &str| def(n.trim_end_matches(',')).map(|r| r.split_whitespace().collect::<Vec<_>>());
+            // (a page index, `and (lshr X, 12), <pages - 1>`: X as the address plus a constant, the constant taken modulo
+            // the bits the index reads (2^39), as LLVM may set the others freely; None, X from anything else)
+            let offset = |page: &str| -> Option<u64> {
+                let bits = (llvm::abi::DIRTY_PAGES << 12) - 1;
+                let w = words(page)?;
+                let x = match w[..] {
+                    ["and", "i64", x, _] => x.trim_end_matches(','),
+                    _ => return None,
+                };
+                let w = words(x)?;
+                let x = match w[..] {
+                    ["lshr", "i64", x, "12"] => x.trim_end_matches(','),
+                    _ => return None,
+                };
+                if x == a {
+                    return Some(0);
+                }
+                let w = words(x)?;
+                let plain: Vec<&str> = w.iter().copied().filter(|f| !["nuw", "nsw"].contains(f)).collect();
+                let (y, k) = match (&plain[..], &w[..]) {
+                    (["add", "i64", y, k], _) | (_, ["or", "disjoint", "i64", y, k]) => (*y, *k),
+                    _ => return None,
+                };
+                (y.trim_end_matches(',') == a).then(|| k.parse::<i64>().ok().map(|k| k as u64 & bits)).flatten()
+            };
             // (each block's page marks and summary bytes: (the line's place, the page))
             let mut table: std::collections::BTreeMap<&str, [Vec<(usize, String)>; 2]> = Default::default();
             let (mut loaded, mut swapped, mut from, mut block) = (Vec::new(), Vec::new(), Vec::new(), "");
@@ -1053,9 +1091,20 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
                         "t_{name} {module:?}: calls out: {line}"
                     );
                 }
-                // (a plain store into the dirty-page table: a mark without its ordering)
-                if let ["store", _, _, "ptr", p, ..] = t[..] {
-                    let plain = marks(p.trim_end_matches(','));
+                // (a plain store into the dirty-page table: a mark without its ordering, or a mark or summary byte
+                // cleared. Its pointer a value, or a constant getelementptr written in the store itself: read as the same
+                // getelementptr given a name)
+                if t.first() == Some(&"store") && t.get(1) != Some(&"atomic") {
+                    let op = line.split_once(", ptr ").map_or("", |(_, r)| r);
+                    let plain = match op.strip_prefix("getelementptr ") {
+                        Some(c) => {
+                            let (open, close) = (c.find('(').expect("a constant's ("), c.rfind(')').expect("its )"));
+                            let mut named = lines.clone();
+                            named.push(format!("%inline.ptr = getelementptr {}{}", &c[..open], &c[open + 1..close]));
+                            dirty_target(&named, "%inline.ptr").is_some()
+                        }
+                        None => marks(op.split_whitespace().next().unwrap_or("").trim_end_matches(',')),
+                    };
                     assert!(!plain, "t_{name} {module:?}: a plain store into the dirty-page table: {line}");
                 }
                 if !["atomic", "cmpxchg", "fence"].iter().any(|w| line.contains(w)) {
@@ -1106,6 +1155,14 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
                 );
                 let after = pages.iter().map(|(at, _)| at).max() < sums.iter().map(|(at, _)| at).min();
                 assert!(after, "t_{name} {module:?}: block {b}: a summary byte before a page's mark:\n{body}");
+                // (A64_MARK's two page marks, of its first byte's page and its last's: not one pair, nor a page past it)
+                let mut got: Vec<Option<u64>> = pages.iter().map(|(_, p)| offset(p)).collect();
+                got.sort_unstable();
+                assert_eq!(
+                    got,
+                    vec![Some(0), Some(width - 1)],
+                    "t_{name} {module:?}: block {b}: the page marks are not its first byte's and its last's:\n{body}"
+                );
             }
             // (each load its own address: LDXP's second doubleword is not its first again)
             let mut distinct = from.clone();
