@@ -30,7 +30,9 @@ VK = ROOT / "gpu/vk"
 RULE = r"""
 #include <cstdio>
 #include "dlss_checks.h"
+#include "upscaler_rows.h"
 namespace dc = mkwvk::dlss_checks;
+namespace ur = mkwvk::upscaler_rows;
 int main() {
     int bad = 0;
     auto check = [&](const char* what, bool ok) { if (!ok) std::printf("FAIL: %s\n", what), bad++; };
@@ -44,6 +46,15 @@ int main() {
     // the scaled modes' ranges hold the full size at 2560x1440 (MaxQuality's 1280x720 to 2560x1440): taken by it
     dc::ModeRange r[2] = {{1280, 720, 2560, 1440}, {854, 480, 1280, 720}}, took;
     check("full size in MaxQuality's range", dc::mode_for(2560, 1440, 2560, 1440, r, 2, &took) == 0);
+    // the prewarm's evaluation at the size the game draws at a fixed step's share (share_size, its twelfth), as play brings
+    auto share = [](uint32_t ow, uint32_t oh, int scale, uint32_t w, uint32_t h) {
+        uint32_t sw = 0, sh = 0;
+        ur::share_size(ow, oh, scale / 10000.0f, sw, sh);
+        return sw == w && sh == h;
+    };
+    check("Quality at 3840x2160: 2560x1440", share(3840, 2160, 6667, 2560, 1440));
+    check("75 % at 2560x1440: 1920x1080", share(2560, 1440, 7500, 1920, 1080));
+    check("58 % at 2048x1152: the game's 1195x672", share(2048, 1152, 5833, 1195, 672));
     if (bad) return 1;
     std::puts("dlss prewarm: ok");
     return 0;
