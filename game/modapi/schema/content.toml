@@ -414,6 +414,17 @@ export type ContentMap = {
    *  and actors alone. Its carrier, an actor of the game's that makes a navmesh of its body (the Shadow Temple's
    *  paddle ship, with no AI), is added with the map and placed out of sight under it; its body stops no one. */
   readonly navmesh?: true | { readonly areas?: readonly (readonly [number, number, number])[][] };
+  /** Its point lights, the game's own (its locational lights: what lights the game's maps' lamps, doors and lava):
+   *  `position` in the game's space, `color` `"#rrggbb"`, `intensity` as the game's (a door's highlight 3, a lantern's
+   *  tens, a lava pool's 500), `radius` the light's size in metres (0.2), `flicker` a fire's flicker. They light every
+   *  model the game draws there, the map's actors and a look made of game models. At most 256; always on. */
+  readonly lights?: readonly {
+    readonly position: readonly [number, number, number];
+    readonly color: string;
+    readonly intensity: number;
+    readonly radius?: number;
+    readonly flicker?: boolean;
+  }[];
   /** Its grass: the game's own **turf** (the short grass of Hyrule Field, the foliage system's, not an actor) laid on
    *  its `solids`' tops, in a foliage scene of its own. `from` the game's foliage scene whose turf settings and blades
    *  it takes (default `"HyruleField_Child"`); `areas` (1 to 256) rectangles of grass: `position` the centre (its y
