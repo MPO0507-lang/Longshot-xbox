@@ -1929,7 +1929,25 @@ fn map_ok(c: &Content, d: &Json) -> R<String> {
     }
     let mut pieces = 0.0;
     for (k, b) in solids.iter().enumerate() {
-        only(b, &["position", "size", "turn", "navmesh"], "a map's solid")?;
+        only(b, &["position", "size", "turn", "navmesh", "presets"], "a map's solid")?;
+        // (the game's material presets of its surface, by name: checked against the player's game's physics settings
+        // as the map is made)
+        if let Some(p) = b.get("presets") {
+            let names = p.as_array().filter(|l| (1..=8).contains(&l.len())).filter(|l| {
+                l.iter().all(|n| {
+                    n.as_str().is_some_and(|n| {
+                        (1..=64).contains(&n.len())
+                            && n.starts_with(|c: char| c.is_ascii_alphabetic())
+                            && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    })
+                })
+            });
+            if names.is_none() {
+                bail!(
+                    "a map's solids[{k}].presets is one to eight of the game's material presets by name (\"Material_Lava\", \"Floor_Abyss\")"
+                );
+            }
+        }
         if b.get("navmesh").is_some_and(|n| n.as_bool() != Some(false)) {
             bail!("a map's solids[{k}].navmesh is false: no navmesh on it (a counter, a forge), still in the way");
         }

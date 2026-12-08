@@ -114,10 +114,12 @@ fn turf_of(
         .and_then(Json::as_array)
         .unwrap_or_default()
         .iter()
-        .map(|b| Solid {
-            centre: floats(b.get("position")),
-            size: floats(b.get("size")),
-            turn: b.get("turn").and_then(Json::as_f64).unwrap_or(0.0).to_radians(),
+        .map(|b| {
+            Solid::ground(
+                floats(b.get("position")),
+                floats(b.get("size")),
+                b.get("turn").and_then(Json::as_f64).unwrap_or(0.0).to_radians(),
+            )
         })
         .collect();
     let ground = |x: f64, z: f64, near: f64| -> Option<f64> {
@@ -1189,11 +1191,11 @@ impl Content {
                     .unwrap_or_default()
                     .iter()
                     .map(|b| {
-                        let s = Solid {
-                            centre: floats(b.get("position")),
-                            size: floats(b.get("size")),
-                            turn: b.get("turn").and_then(Json::as_f64).unwrap_or(0.0).to_radians(),
-                        };
+                        let s = Solid::ground(
+                            floats(b.get("position")),
+                            floats(b.get("size")),
+                            b.get("turn").and_then(Json::as_f64).unwrap_or(0.0).to_radians(),
+                        );
                         (s, b.get("navmesh").and_then(Json::as_bool) != Some(false))
                     })
                     .collect();
@@ -1235,24 +1237,42 @@ impl Content {
             // (its collision: the solids as the compound the game loads a map's static collision from; a map with none
             // has none, the base's being of the base's own scene)
             // (its water: boxes written in the same compound, where the game's maps keep theirs)
-            let boxes = |key: &str| -> Vec<Solid> {
-                e.json
-                    .get(key)
-                    .and_then(Json::as_array)
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|b| Solid {
-                        centre: floats(b.get("position")),
-                        size: floats(b.get("size")),
-                        turn: b.get("turn").and_then(Json::as_f64).unwrap_or(0.0).to_radians(),
-                    })
-                    .collect()
-            };
-            let solids = boxes("solids");
+            // (a solid naming the game's material presets is of their surface (the game's lava, a pit's floor), read
+            // from the player's game's physics settings; a stand-in without the game has none: the ground's)
+            let config = g
+                .files
+                .filter(|f| f.reads_files())
+                .and_then(|f| crate::phive::shapes::Config::of_game(&|p| f.file(p)).ok());
+            let solids_error = |why| OutputError::Solids { map: name.to_owned(), why };
+            let solids = e
+                .json
+                .get("solids")
+                .and_then(Json::as_array)
+                .unwrap_or_default()
+                .iter()
+                .map(|b| {
+                    let s = Solid::ground(
+                        floats(b.get("position")),
+                        floats(b.get("size")),
+                        b.get("turn").and_then(Json::as_f64).unwrap_or(0.0).to_radians(),
+                    );
+                    let presets: Vec<&str> = b
+                        .get("presets")
+                        .and_then(Json::as_array)
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(Json::as_str)
+                        .collect();
+                    match (&config, presets.is_empty()) {
+                        (Some(c), false) => Ok(Solid { surface: c.surface(&presets)?, ..s }),
+                        _ => Ok(s),
+                    }
+                })
+                .collect::<Result<Vec<Solid>, String>>()
+                .map_err(solids_error)?;
             if !solids.is_empty() || !bodies.is_empty() {
                 let actor = place_hash(&self.mod_id, &file, &format!("{}/solids", e.id));
-                let bytes = static_compound(name, actor, &solids, &bodies, &waters)
-                    .map_err(|why| OutputError::Solids { map: name.to_owned(), why })?;
+                let bytes = static_compound(name, actor, &solids, &bodies, &waters).map_err(solids_error)?;
                 o.emit(format!("romfs/Phive/StaticCompoundBody/{word}/{name}.Nin_Ounce_NVN2.bphsc.zs"), Buf(bytes));
             }
             // (a new game begins in it: at the game's pick of its arrivals, or at the one it names)
@@ -4956,6 +4976,19 @@ mod map_tests {
         assert!(refused(r#"[{"position": [0, 0, 0], "size": [1, 1, 1], "solid": true}]"#).contains("solid"));
         assert!(refused(r#"[{"position": [0, 0, 0], "size": [5000, 1, 5000]}]"#).contains("too big together"));
         assert_eq!(refused(r#"[{"position": [0, 0, 0], "size": [3000, 1, 3000]}]"#), "", "a 3 km floor");
+        // (the game's material presets of its surface, by name: the game's lava, a pit's floor)
+        assert_eq!(refused(r#"[{"position": [0, 0, 0], "size": [1, 1, 1], "presets": ["Material_Lava"]}]"#), "");
+        let abyss = r#"[{"position": [0, 0, 0], "size": [9, 1, 9], "presets": ["Material_Stone", "Floor_Abyss"], "navmesh": false}]"#;
+        assert_eq!(refused(abyss), "", "a pit's floor out of the navmesh");
+        assert!(
+            refused(r#"[{"position": [0, 0, 0], "size": [1, 1, 1], "presets": []}]"#).contains("solids[0].presets")
+        );
+        assert!(
+            refused(r#"[{"position": [0, 0, 0], "size": [1, 1, 1], "presets": "Material_Lava"}]"#).contains("presets")
+        );
+        assert!(
+            refused(r#"[{"position": [0, 0, 0], "size": [1, 1, 1], "presets": ["Lava pool!"]}]"#).contains("presets")
+        );
     }
 
     #[test]

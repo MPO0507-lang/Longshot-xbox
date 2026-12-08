@@ -394,12 +394,17 @@ export type ContentMap = {
   /** Its floors and walls (at most 4096): invisible solid boxes, written as the map's collision. `position` the box's
    *  centre, `size` its width, height and depth in metres (more than 0, at most 10000), `turn` degrees about the up
    *  axis. Together at most 4096 pieces of 50 m. `navmesh: false`: no navmesh on it (a counter, a forge), still in
-   *  the way of the map's `navmesh`. */
+   *  the way of the map's `navmesh`. `presets`: the game's material presets its surface is of, by name, as its
+   *  physics settings (`Phive/Config/PhiveConfig.byml`'s `MaterialPresetCollection`) and its own bodies name them:
+   *  `["Material_Lava"]` the game's lava (Link burnt and thrown out), `["Material_Stone", "Floor_Abyss"]` a pit's
+   *  floor (Link landing on it falls out, back where he last stood); one a name the game has not stops the map.
+   *  Left out: the ground's (stone). */
   readonly solids?: readonly {
     readonly position: readonly [number, number, number];
     readonly size: readonly [number, number, number];
     readonly turn?: number;
     readonly navmesh?: false;
+    readonly presets?: readonly string[];
   }[];
   /** Its water (at most 256): boxes Link swims in and a `water` ray hits, written in its collision as the game's maps
    *  write theirs (a map with waters has solids too). `position` the box's centre, `size` its width, height and depth

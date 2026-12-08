@@ -40,7 +40,7 @@ mod schema;
 pub mod shapes;
 mod tagfile;
 
-/// A solid box: its centre, its size (metres), its turn about the up axis (radians).
+/// A solid box: its centre, its size (metres), its turn about the up axis (radians), its surface.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Solid {
     /// Its centre, in the map's metres.
@@ -49,6 +49,17 @@ pub struct Solid {
     pub size: [f64; 3],
     /// Its turn about the up axis, in radians (as a placement's rotation: x' = x cos + z sin).
     pub turn: f64,
+    /// What it is and hits: [`shapes::Surface::GROUND`], or that of the game's material presets it names (the
+    /// game's lava, a pit's floor: [`shapes::Config::surface`]).
+    pub surface: shapes::Surface,
+}
+
+impl Solid {
+    /// A box of the ground's surface.
+    #[must_use]
+    pub fn ground(centre: [f64; 3], size: [f64; 3], turn: f64) -> Solid {
+        Solid { centre, size, turn, surface: shapes::Surface::GROUND }
+    }
 }
 
 /// A box of water as the game's maps write theirs: one a water plane actor's, which makes its body from it.
@@ -104,11 +115,26 @@ pub fn static_compound(
         persistence: u8,
         actor: usize,
     }
+    // (the solids' meshes, those of each surface apart, the ground's first: one property a mesh)
     let mut surfaces = vec![shapes::Surface::GROUND];
-    let mut made: Vec<Made> = mesh::meshes(solids)?
-        .into_iter()
-        .map(|m| Made { mesh: m, surface: 0, layer: LAYER, persistence: 1, actor: 0 })
-        .collect();
+    for s in solids {
+        if !surfaces.contains(&s.surface) {
+            surfaces.push(s.surface);
+        }
+    }
+    let mut made: Vec<Made> = Vec::new();
+    for (k, surface) in surfaces.clone().iter().enumerate() {
+        let these: Vec<Solid> = solids.iter().filter(|s| s.surface == *surface).copied().collect();
+        if !these.is_empty() {
+            made.extend(mesh::meshes(&these)?.into_iter().map(|m| Made {
+                mesh: m,
+                surface: k,
+                layer: LAYER,
+                persistence: 1,
+                actor: 0,
+            }));
+        }
+    }
     for (k, p) in placed.iter().enumerate() {
         for b in &p.bodies {
             let surface = surfaces.iter().position(|s| *s == b.surface).unwrap_or_else(|| {
@@ -368,11 +394,11 @@ pub fn body_box(quads: &[shapes::Quad]) -> Solid {
     let (lo, hi) = span(turn);
     let m = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
     let (s, co) = turn.sin_cos();
-    Solid {
-        centre: [co * m[0] + s * m[2], m[1], -s * m[0] + co * m[2]],
-        size: [0, 1, 2].map(|k| (hi[k] - lo[k]).max(0.01)),
+    Solid::ground(
+        [co * m[0] + s * m[2], m[1], -s * m[0] + co * m[2]],
+        [0, 1, 2].map(|k| (hi[k] - lo[k]).max(0.01)),
         turn,
-    }
+    )
 }
 
 /// Where a navmesh's carrier stands for `quads` (in the map): under the middle of them, `depth` metres below the

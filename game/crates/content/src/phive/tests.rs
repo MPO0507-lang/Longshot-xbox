@@ -7,7 +7,7 @@ use super::{Placed, Solid, Water, shapes, static_compound};
 use crate::byml::{Dict, Node};
 
 fn solid(centre: [f64; 3], size: [f64; 3], turn: f64) -> Solid {
-    Solid { centre, size, turn }
+    Solid::ground(centre, size, turn)
 }
 
 /// The vertices of a mesh in the map's metres.
@@ -565,6 +565,27 @@ fn an_object_s_bodies_are_on_its_entity_s_layer_one_a_surface() {
 }
 
 #[test]
+fn a_solid_of_other_presets_is_a_body_of_its_own_property_the_ground_s_first() {
+    // (a pool of the game's lava beside the ground: the ground's mesh, then the lava's, each its property; one actor,
+    //  the map's, one group, the ground's layer)
+    let lava = shapes::Surface { material: 9, sub: 0, tags: 0x4, ..shapes::Surface::GROUND };
+    let solids = [
+        Solid { surface: lava, ..solid([5.0, 99.9, 0.0], [2.0, 0.3, 16.0], 0.0) },
+        solid([0.0, 97.5, 0.0], [40.0, 1.0, 40.0], 0.0),
+    ];
+    let f = static_compound("Mc1_Hollow", 2, &solids, &[], &[]).unwrap();
+    let off = |i: usize| u32::from_le_bytes(f[12 + 4 * i..16 + 4 * i].try_into().unwrap()) as usize;
+    let u32_at = |at: usize| u32::from_le_bytes(f[at..at + 4].try_into().unwrap());
+    let counts: Vec<u32> = (0..8).map(|k| u32_at(off(0) + 49152 + 4 * k)).collect();
+    assert_eq!(counts, [2, 0, 1, 0, 1, 2, 2, 2]);
+    assert_eq!((u32_at(off(4) + 12), u32_at(off(4) + 20 + 12)), (0, 1), "the ground's mesh first, the lava's second");
+    assert_eq!((u32_at(off(5)), u32_at(off(5) + 16)), (7, 9), "the ground's stone, the lava's material");
+    let g = static_compound("Mc1_Hollow", 2, &solids[1..], &[], &[]).unwrap();
+    let g_off = u32::from_le_bytes(g[12..16].try_into().unwrap()) as usize;
+    assert_eq!(u32::from_le_bytes(g[g_off + 49176..g_off + 49180].try_into().unwrap()), 1, "the ground's alone: one");
+}
+
+#[test]
 fn a_placed_actor_is_an_actor_of_the_compound_holding_its_bodies() {
     let floor = [solid([0.0, 97.5, 0.0], [40.0, 1.0, 40.0], 0.0)];
     let wood = shapes::Surface { material: 14, sub: 0, tags: 0, layers: 0x39_afff, sublayers: 0x07ff_ffff_eeff_ffff };
@@ -656,7 +677,7 @@ fn a_mesh_shape_s_own_file_is_read_back_as_its_quads_and_properties() {
 
 #[test]
 fn a_bodys_box_is_its_smallest_about_the_up_axis() {
-    let b = Solid { centre: [10.0, 101.0, -4.0], size: [6.0, 2.0, 1.0], turn: 30f64.to_radians() };
+    let b = Solid::ground([10.0, 101.0, -4.0], [6.0, 2.0, 1.0], 30f64.to_radians());
     let p = super::mesh::corners(b.centre, b.size, b.turn);
     let quads: Vec<super::shapes::Quad> = super::mesh::FACES.iter().map(|f| f.map(|i| p[i as usize])).collect();
     let got = super::body_box(&quads);
