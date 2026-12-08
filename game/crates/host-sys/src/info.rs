@@ -153,10 +153,38 @@ pub fn main_image() -> MainImage {
     }
 }
 
+/// The offsets in main the build's ExeFS patches write (half-open `(start, end)`, as game-files' `write_ranges` gives
+/// them), as the loaded game module holds them: the lift writes them into `gen/image.c` beside the code they describe,
+/// so no file of the game folder (another build's, after a rollback or a stopped install) can stand in for them.
+/// `None` when the module does not say (a module lifted from an image without them), or before it loads.
+#[must_use]
+pub fn module_patch_offsets() -> Option<Vec<(u64, u64)>> {
+    #[cfg(not(feature = "fake"))]
+    {
+        let mut at: *const u64 = core::ptr::null();
+        // SAFETY: the host fills `at` with the module's static table (2 * n words, alive for the run) or null.
+        let n = unsafe { crate::ffi::hos_patch_ranges(&raw mut at) };
+        let n = usize::try_from(n).ok()?;
+        if at.is_null() {
+            return None;
+        }
+        // SAFETY: `n` pairs of words at `at`, the module's own, never written.
+        let words = unsafe { core::slice::from_raw_parts(at, n.checked_mul(2)?) };
+        Some(words.as_chunks::<2>().0.iter().map(|&[lo, hi]| (lo, hi)).collect())
+    }
+    #[cfg(feature = "fake")]
+    {
+        crate::fake::module_patch_offsets()
+    }
+}
+
 // Published once, at game_init (`switches::apply`), on the host's main thread before any guest thread runs; read
 // without a lock by hooks on every thread. Unset reads as unknown.
 #[cfg(not(feature = "fake"))]
-static EXEFS_WRITES: std::sync::OnceLock<Option<Box<[(u64, u64)]>>> = std::sync::OnceLock::new();
+static EXEFS_WRITES: std::sync::OnceLock<Writes> = std::sync::OnceLock::new();
+/// The published list: sorted, disjoint `[lo, hi)` guest intervals, or unknown.
+#[cfg(not(feature = "fake"))]
+type Writes = Option<Box<[(u64, u64)]>>;
 
 /// Publish a build's sorted, disjoint patch intervals in guest coordinates, or unknown (`None`, also for a list that is
 /// not sorted and disjoint). The game publishes once, at its start: a later call is ignored (the stand-in host takes
@@ -172,8 +200,8 @@ pub fn set_exefs_writes(ranges: Option<Vec<(u64, u64)>>) {
 }
 
 /// Whether any build-time ExeFS patch could write a byte in these (address, length) spans: `None` (unknown) before the
-/// list is published, when the build left none (`exefs_ranges.txt`), or when a span wraps. No lock: a hook may ask on every
-/// call.
+/// list is published, when the game module does not say ([`module_patch_offsets`]), or when a span wraps. No lock: a
+/// hook may ask on every call.
 #[must_use]
 pub fn exefs_overlaps(spans: &[(u64, u64)]) -> Option<bool> {
     #[cfg(feature = "fake")]
