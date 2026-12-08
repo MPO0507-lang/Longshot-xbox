@@ -1141,15 +1141,22 @@ fn the_starts_grants_keep_the_trust_file_readable() {
         "/p/profile.json",
         "{\"mods\":[{\"id\":\"local/freecam\",\"on\":true},{\"id\":\"local/other\",\"on\":true}]}",
     );
-    // (what one grant adds to the file, and a padding entry that leaves room for one and a half)
+    // (what one grant adds to the file compact, as an edit writes one near the limit, and a padding entry that leaves
+    // room for one and a half)
     let one = text.clone().unwrap();
     let from = disk_from(&*disk, "/p/mods/local~freecam");
-    let grant =
-        trust::edit(Some(one.as_bytes()), "local/freecam", &from, "granted", "[\"exefs\"]").unwrap().len() - one.len();
+    let with = trust::edit(Some(one.as_bytes()), "local/freecam", &from, "granted", "[\"exefs\"]").unwrap();
+    let grant = trust::compact(&with).len() - trust::compact(&one).len();
     let pad = format!("content:sha256:{}", "2".repeat(64));
     let padded = |n: usize| {
-        trust::edit(Some(one.as_bytes()), "pad/x", &pad, "net", &format!("[\"net:https://{}.example\"]", "a".repeat(n)))
-            .unwrap()
+        let t = trust::edit(
+            Some(one.as_bytes()),
+            "pad/x",
+            &pad,
+            "net",
+            &format!("[\"net:https://{}.example\"]", "a".repeat(n)),
+        );
+        trust::compact(&t.unwrap())
     };
     let base = padded(0).len();
     let full = padded(list::LIST_MAX - 1 - grant - grant / 2 - base);

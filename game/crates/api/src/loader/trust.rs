@@ -157,8 +157,10 @@ pub fn value_ok(key: &str, value: &str) -> bool {
 /// The file's text (`None` or empty: none yet) with the entry of `id`'s copy `from` ([`entry`]) having `key` set to
 /// `value` (`"accepted"`: the hash, written as a JSON string; `"granted"`, `"net"`: the JSON array as it is), as the
 /// new text. An entry of the id for another copy, or of none, is started again: what it held is dropped. A new text of
-/// [`LIST_MAX`] bytes or more is refused ([`TrustError::TooLarge`]): every reader takes nothing from such a file, so
-/// writing it would lose every yes it holds.
+/// [`LIST_MAX`] bytes or more is written compact ([`compact`]: the same list, no whitespace between its tokens), so a
+/// change that narrows a compact file just under the limit still fits (unless writing an id or a key again makes it
+/// longer: a control character another program wrote as `\n` is written `\u000a`); one too large even so is refused
+/// ([`TrustError::TooLarge`]): every reader takes nothing from such a file, so writing it would lose every yes it holds.
 pub fn edit(text: Option<&[u8]>, id: &str, from: &str, key: &str, value: &str) -> Result<String, TrustError> {
     if !id_ok(id) {
         return Err(TrustError::Id);
@@ -188,11 +190,38 @@ pub fn edit(text: Option<&[u8]>, id: &str, from: &str, key: &str, value: &str) -
     } else {
         e.set_raw(key, value);
     }
-    let out = list.write_trust();
+    let mut out = list.write_trust();
+    if out.len() >= LIST_MAX {
+        out = compact(&out);
+    }
     if out.len() >= LIST_MAX {
         return Err(TrustError::TooLarge(out.len()));
     }
     Ok(out)
+}
+
+/// JSON text `text` with no whitespace between its tokens: the same values, the strings as they were.
+#[must_use]
+pub fn compact(text: &str) -> String {
+    let (mut out, mut string, mut escaped) = (String::with_capacity(text.len()), false, false);
+    for c in text.chars() {
+        if string {
+            // (a string's escaped character is its own, a quote too: only an unescaped quote ends it)
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                string = false;
+            }
+        } else if c == '"' {
+            string = true;
+        } else if c.is_whitespace() {
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Two `"granted"` arrays as one (JSON text each, `None` none): `listed`'s names that are not the trust file's
@@ -467,9 +496,11 @@ mod tests {
     #[test]
     fn a_change_that_would_make_the_file_too_large_to_read_is_refused() {
         let (f, pad) = (from('1'), from('2'));
+        // (the file compact, as an edit writes one near the limit: the size the limit is held to)
         let padded = |n: usize| {
             let one = edit(None, "mooki/x", &f, "accepted", &format!("sha256:{}", "a".repeat(64))).unwrap();
             edit(Some(one.as_bytes()), "pad/x", &pad, "net", &format!("[\"net:https://{}.example\"]", "a".repeat(n)))
+                .map(|t| compact(&t))
         };
         let base = padded(0).unwrap().len();
         // (one byte under the limit: a change that adds nothing passes, one that adds any is refused)
@@ -491,26 +522,19 @@ mod tests {
     fn a_grant_taken_back_from_a_compact_file_at_the_limit_is_kept() {
         let (f, pad) = (from('1'), from('2'));
         // (a file as another program writes it: no whitespace between its tokens)
-        let squeeze = |t: &str| {
-            let (mut out, mut string, mut escaped) = (String::new(), false, false);
-            for c in t.chars() {
-                if string {
-                    escaped = !escaped && c == '\\';
-                    string = escaped || c != '"';
-                } else if c == '"' {
-                    string = true;
-                } else if c.is_whitespace() {
-                    continue;
-                }
-                out.push(c);
-            }
-            out
-        };
+        let squeeze = |t: &str| compact(t);
+        // (a string's escapes are its own: an escaped quote does not end it, its spaces stay)
+        assert_eq!(compact("{ \"a \\\" b\" : [ \" x \\\\\" , 1 ] }"), "{\"a \\\" b\":[\" x \\\\\",1]}");
         let padded = |n: usize| {
             let one = edit(None, "mooki/x", &f, "granted", "[\"memory.read\",\"memory.write\"]").unwrap();
-            let two =
-                edit(Some(one.as_bytes()), "pad/x", &pad, "net", &format!("[\"net:https://{}.example\"]", "a".repeat(n)))
-                    .unwrap();
+            let two = edit(
+                Some(one.as_bytes()),
+                "pad/x",
+                &pad,
+                "net",
+                &format!("[\"net:https://{}.example\"]", "a".repeat(n)),
+            )
+            .unwrap();
             squeeze(&two)
         };
         let base = padded(0).len();
