@@ -650,16 +650,22 @@ pub(crate) fn settings(rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> 
             None => user_dir(|k| std::env::var(k).ok()).unwrap_or_else(|| st.places.game_dir.join("user")),
         },
     };
-    if writes
-        && let Some(p) = &profile
-        && build_core::lock::ProfileLock::held(p)
-    {
-        return Err(OpError::new(
-            "game_running",
-            format!("{id}: the game is running for this profile: change its settings in the game's Mods tab"),
-        )
-        .into());
-    }
+    // (a change holds the profile's play lock until it is written: no game starts for the profile meanwhile, whose own
+    // settings write would race this one. Held already: the game is running, and changes them itself)
+    let _play = match (writes, profile.as_deref()) {
+        (true, Some(p)) => match build_core::lock::ProfileLock::take(p) {
+            Ok(Some(lock)) => Some(lock),
+            Ok(None) => {
+                return Err(OpError::new(
+                    "game_running",
+                    format!("{id}: the game is running for this profile: change its settings in the game's Mods tab"),
+                )
+                .into());
+            }
+            Err(e) => return Err(Error::Failed(format!("{id}: the profile's play lock: {e}"))),
+        },
+        _ => None,
+    };
     let os: Arc<dyn Disk> = Arc::new(OsDisk);
     let disk: Arc<dyn Disk> = if writes { Arc::new(mods_state::FileDisk(os)) } else { Arc::new(ReadOnly(os)) };
     let mut storage = storage(&user, profile.as_deref(), disk);
