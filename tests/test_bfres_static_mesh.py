@@ -11,7 +11,15 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-def fixture():
+
+
+def u32_of(data, at):
+    return struct.unpack_from('<I', data, at)[0]
+
+
+def fixture(rigid_lods=False):
+    """rigid_lods: Body is rigid with two LODs, laid out as the game's rigid multi-LOD shapes are: one bounding sphere,
+    then the LODs' sub-mesh tables right after it (the sphere at 0x760, the tables at 0x770 and 0x778)."""
     b = bytearray(0x3120)
     ptrs = [[] for _ in range(6)]
     def w(fmt, at, *v): struct.pack_into('<' + fmt, b, at, *v)
@@ -42,24 +50,31 @@ def fixture():
     b[0x280:0x284] = b'FMAT'
     for i, name in enumerate(('Body', 'Hidden')):
         s, m, sub = 0x400 + 0x60 * i, 0x660 + 0x38 * i, 0x700 + 8 * i
+        lods = [(m, sub)]
+        if rigid_lods and i == 0:
+            lods = [(0xc00, 0x770), (0xc38, 0x778)]
         b[s:s+4] = b'FSHP'
         ptr(s + 16, 0x500)
-        ptr(s + 24, m)
+        ptr(s + 24, lods[0][0])
         ptr(s + 32, 0x270)
-        ptr(s + 56, 0x720)
+        ptr(s + 56, 0xc80 if rigid_lods and i == 0 else 0x720)
         ptr(s + 64, 0x760)
-        w('HBB', s + 0x58, 1, 4, 1)
-        ptr(m, sub)
-        ptr(m + 8, 0x3000, 4)
-        ptr(m + 24, 0x790)
-        w('4IH', m + 0x24, 3, 1, 3, 0, 1)
-        w('II', sub, 0, 3)
+        if rigid_lods and i == 0:
+            w('HBB', s + 0x58, 0, 0, len(lods))
+        else:
+            w('HBB', s + 0x58, 1, 4, 1)
+        for m, sub in lods:
+            ptr(m, sub)
+            ptr(m + 8, 0x3000, 4)
+            ptr(m + 24, 0x790)
+            w('4IH', m + 0x24, 3, 1, 3, 0, 1)
+            w('II', sub, 0, 3)
     b[0x500:0x504] = b'FVTX'
     ptr(0x508, 0x580)
     ptr(0x518, 0x3000, 4)
     ptr(0x530, 0x620)
     ptr(0x538, 0x630)
-    w('IBBHIB', 0x548, 0x1000, 6, 1, 0, 3, 4)
+    w('IBBHIB', 0x548, 0x1000, 6, 1, 0, 3, 0 if rigid_lods else 4)
     w('I', 0x620, 96)
     w('I', 0x630, 32)
     w('I', 0x790, 6)
@@ -164,6 +179,15 @@ def main():
             assert struct.unpack_from('<3f', rebound, 0xaa4) == (2, 3, 4)
             if weights == 4:
                 assert struct.unpack_from('<12f', rebound, 0x330) == (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0)
+        # A rigid shape with two LODs: its one sphere holds the mesh's bounds, and the sub-mesh tables after it keep
+        # each LOD's draw (a sphere written per LOD once overwrote them: the table vanished up close in the game).
+        assert run(fixture(rigid_lods=True), mesh) == 'ok'
+        lodded = (tmp / 'out').read_bytes()
+        assert struct.unpack_from('<4I', lodded, 0x770) == (0, 3, 0, 3), 'each LOD draws the imported triangle'
+        assert u32_of(lodded, 0xc00 + 44) == 3 and u32_of(lodded, 0xc38 + 44) == 3
+        assert struct.unpack_from('<3f', lodded, 0x760) == (1, 1.5, 0)
+        assert abs(struct.unpack_from('<f', lodded, 0x76c)[0] - math.sqrt(3.25)) < 1e-6
+        assert struct.unpack_from('<6f', lodded, 0xc80 + 48) == (1, 1.5, 0, 1, 1.5, 0), 'the second LOD has its boxes'
         bad_sources = [mesh[:8], mesh[:-1], mesh + b'x']
         for off, fmt, value in ((8, 'I', 200001), (12, 'I', 2), (16, 'f', math.nan), (16, 'f', math.inf), (len(mesh) - 4, 'I', 3)):
             bad = bytearray(mesh)

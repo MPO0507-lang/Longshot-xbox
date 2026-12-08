@@ -216,18 +216,22 @@ fn update_draws(
             }
             put_u32(out, size, count * 4);
             let box_at = d.table(shape + 0x38, boxes + 24 * (n + 1))? + boxes;
-            let sphere_offset = if weights == 0 { 16 * lod } else { 0 };
-            let sphere = d.table(shape + 0x40, sphere_offset + 16)? + sphere_offset;
             for i in 0..=n {
                 for c in 0..3 {
                     put_u32(out, box_at + 24 * i + 4 * c, g.center[c].to_bits());
                     put_u32(out, box_at + 24 * i + 12 + 4 * c, g.half[c].to_bits());
                 }
             }
-            for c in 0..3 {
-                put_u32(out, sphere + 4 * c, g.center[c].to_bits())
+            // A shape has one bounding sphere, whatever its LOD count: in the game's rigid multi-LOD models the LODs'
+            // sub-mesh tables follow it, so a sphere written per LOD overwrote the near LODs' draw counts. Every LOD
+            // draws the same mesh here, so the one sphere holds them all.
+            if lod == 0 {
+                let sphere = d.table(shape + 0x40, 16)?;
+                for c in 0..3 {
+                    put_u32(out, sphere + 4 * c, g.center[c].to_bits())
+                }
+                put_u32(out, sphere + 12, radius.to_bits());
             }
-            put_u32(out, sphere + 12, radius.to_bits());
             boxes += 24 * (n + 1);
         }
     }

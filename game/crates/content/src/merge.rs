@@ -1738,8 +1738,9 @@ impl Step<'_, '_, '_> {
             self.say(&line);
             return;
         }
-        // (the key: the spec, the model as served, each image's bytes and each game texture as served)
-        let mut key = mix(mix_str(mix(SEED, b"longshot content skin 2"), &fmdb), spec);
+        // (the key: the spec, the model as served, each image's bytes and each game texture as served; the seed's number
+        // goes up when the same inputs make a different model: 3, a rigid multi-LOD shape's mesh keeps its near LODs)
+        let mut key = mix(mix_str(mix(SEED, b"longshot content skin 3"), &fmdb), spec);
         key = mix(key, &self.identity(&model_rel).to_le_bytes());
         let mesh = if let Some((shape, file)) = &sk.mesh {
             let Some(bytes) = self.rom.host(&np.dir.join(file), false) else {
