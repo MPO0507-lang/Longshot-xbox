@@ -14,6 +14,7 @@
 
 import {
   Box, ChoiceBase, Scroll, Slot, memo, mount, styles, useEffect, useMemo, useReducer, useRef, useState,
+  useSyncExternalStore,
 } from "longshot/ui";
 import type { UiNode } from "longshot/ui";
 import { Link, Page, PageBody, Pages, SubPage, Tabs } from "longshot/ui/kit";
@@ -23,7 +24,7 @@ import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
 import { showing, useDecls, warm, useMenu, useRows, useStatus, useStatusOf } from "longshot/settings-host/store";
 import { t } from "longshot/i18n";
 import log from "longshot/log";
-import { BIND_PAGES, MODS_SLOT, MODS_TAB, SHOWN_WITH_ROWS, START, isChecklist, pageKeys, pickOf, slotOf, sourceOf, tabShown }
+import { BIND_PAGES, MODS_SLOT, MODS_TAB, SHOWN_WITH_ROWS, SLOT_FILLERS, START, isChecklist, pageKeys, pickOf, slotOf, sourceOf, tabShown }
   from "./view.ts";
 import type { View } from "./view.ts";
 import type { ModsPlace } from "./mods.ts";
@@ -52,6 +53,30 @@ function step(v: View, a: Act): View {
 
 /** The menu's event `goto`, heard by system/mods-tab (`system/menu:goto`). */
 const modsGoto = event<ModsPlace>("goto");
+
+// (a slot whose filler opens pages of its own in it (layout.ts `filler`): the title of the one it shows, by slot, as
+//  its event `slotPage` says; the header's Back asks it to go up one, as the menu's event `slotBack`)
+const slotTitles = new Map<string, string>();
+const slotHeard = new Set<() => void>();
+const slotBack = event<{ slot: string }>("slotBack");
+for (const [slot, filler] of SLOT_FILLERS) {
+  event<{ slot: string; title: string | null }>(`${filler}:slotPage`).on((e) => {
+    if (e.slot !== slot || (slotTitles.get(slot) ?? null) === (e.title || null))
+      return;
+    if (e.title)
+      slotTitles.set(slot, e.title);
+    else
+      slotTitles.delete(slot);
+    for (const f of slotHeard)
+      f();
+  });
+}
+const slotSubscribe = (f: () => void) => {
+  slotHeard.add(f);
+  return () => {
+    slotHeard.delete(f);
+  };
+};
 
 /** The page whose declarations a page shows (the Keyboard and Controller pages: the Controls page's). */
 const readOf = (page: string) => (BIND_PAGES[page] ? "controls_page" : sourceOf(pickOf(page)?.page ?? page));
@@ -140,6 +165,7 @@ function SettingsPageOf({ page, tab, label, shown, open, go, end, target, search
     if (open && shown && decls)
       showing(keys);
   }, [keys, open, shown]);
+  const inner = useSyncExternalStore(slotSubscribe, () => (slot ? slotTitles.get(slot) ?? null : null));
   if (!decls)
     return null;
   const pick = pickOf(page);
@@ -160,8 +186,9 @@ function SettingsPageOf({ page, tab, label, shown, open, go, end, target, search
       {/* (the page stays drawn under the results, hidden, so it is there at once when the search ends) */}
       <Box style={search?.searching ? own.gone : own.rows}>
         {tab ? rows : (
-          <SubPage back={t("Back")} title={decls.find((d) => d.kind === "page" && d.key === page)?.label ?? label}
-            onBack={() => go({ kind: "back" })}>{rows}</SubPage>
+          <SubPage back={t("Back")}
+            title={inner ?? decls.find((d) => d.kind === "page" && d.key === page)?.label ?? label}
+            onBack={() => (inner && slot ? slotBack.emit({ slot }) : go({ kind: "back" }))}>{rows}</SubPage>
         )}
         {about}
       </Box>

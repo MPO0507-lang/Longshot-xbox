@@ -112,10 +112,9 @@ export function chestLabel(cat: ProgressHostCatalog, c: number, tr: Tr): string 
   return `${tr("Chest")}: ${item}`;
 }
 
-/** A group's rows: the whole part (Not done, Part done, Done), each chapter's step, its switches and chests; then, in a
- *  section of their own, its other flags (where Link is in its maps, a room's switches, a fight), set only by hand. */
-export function groupSections(cat: ProgressHostCatalog, values: ProgressHostValues | null, g: number, tr: Tr):
-  { title?: string; id?: string; items: ChecklistItem[] }[] {
+/** A part's story rows: the whole part (Not done, Part done, Done), then each of its chapters' step. */
+export function storyRows(cat: ProgressHostCatalog, values: ProgressHostValues | null, g: number, tr: Tr):
+  ChecklistItem[] {
   const group = cat.groups[g]!;
   const state = values?.groups[g] ?? -1;
   const items: ChecklistItem[] = [{
@@ -127,15 +126,197 @@ export function groupSections(cat: ProgressHostCatalog, values: ProgressHostValu
     const ch = cat.chapters[s.chapter]!;
     items.push(flagRow(cat, values, ch.flag, ch.title || readable(cat.flags[ch.flag]!.name), tr));
   }
-  for (const f of group.flags)
-    items.push(namedRow(cat, values, f, tr));
-  for (const c of [...group.chests, ...group.opens]) {
-    const chest = cat.chests[c]!;
-    items.push(flagRow(cat, values, chest.flag, chestLabel(cat, c, tr), tr,
-      chest.matters ? tr("A chest the story needs: opened when the part is done.") : undefined));
+  return items;
+}
+
+/** A section of a part's or a family's page: its flags and chests, a row each, under a title of their own. */
+export interface PageSection {
+  readonly key: string;
+  /** Its title, in English (the page translates it), or a name's part in words. */
+  readonly title: string;
+  readonly flags: readonly number[];
+  readonly chests: readonly number[];
+  /** The start of its flags' names their rows leave out (the part's area: "ForestTemple"). */
+  readonly strip: string;
+}
+
+/** The kinds of a part's flags, each a section, by words of their names, in the page's order; the first that a name
+ *  matches takes it. The boss's goes last on the page, after the rest of the part. */
+export const KINDS: readonly { readonly key: string; readonly title: string; readonly test: RegExp }[] = [
+  { key: "navi", title: "Navi's help", test: /NaviHelp/i },
+  { key: "chests", title: "Chests", test: /TreasureChest|TreasureBox|TBox/ },
+  { key: "keys", title: "Keys and locks", test: /SmallKey|BossKey|Lock(Op|Open|ed)|KeyDoor|KeyHole/i },
+  { key: "boss", title: "Boss", test: /(?<!Middle)Boss(?!Key)|LastBattle/ },
+  { key: "switches", title: "Switches", test: /Switch|Eyeball|EyeSwitch|Torch|Lever|Pressed|Button/ },
+  { key: "fights", title: "Fights", test: /Defeat|Battle|Enemy|MiddleBoss|Miniboss|Appear(Wolfos|Enemy)/ },
+  { key: "places", title: "Rooms entered", test: /^IsVisitLocation|(^|_)In$|_In_|Enter|Arrive/ },
+];
+
+/** A name's parts, by `_` and `.`. */
+const partsOf = (name: string) => name.split(/[._]+/).filter((p) => p.length > 0);
+
+/** The first part most of the names begin with (a part's area: "ForestTemple"), when a third of them do; else "". */
+export function prefixOf(names: readonly string[]): string {
+  const n = new Map<string, number>();
+  for (const name of names) {
+    const first = partsOf(name)[0];
+    if (first)
+      n.set(first, (n.get(first) ?? 0) + 1);
   }
-  const shown = group.shown.map((f) => namedRow(cat, values, f, tr));
-  return [{ items }, { title: tr("Other flags"), id: `progress:shown:${group.key}`, items: shown }];
+  let best = "";
+  let most = 0;
+  for (const [p, c] of n)
+    if (c > most) {
+      best = p;
+      most = c;
+    }
+  return most * 3 >= names.length && most > 1 ? best : "";
+}
+
+/** A name with `strip` and its `_` or `.` taken off its start. */
+export function stripped(name: string, strip: string): string {
+  return strip && name.length > strip.length && name.startsWith(strip) && /[._]/.test(name[strip.length]!)
+    ? name.slice(strip.length + 1) : name;
+}
+
+/** Flags no kind took, gathered by the parts of their names they share (with `strip` off): a part three or more of
+ *  them have makes a section (the most shared first), each flag in the first of its parts' sections; the rest, and a
+ *  section left with fewer than three, under "Other". */
+export function shared(cat: ProgressHostCatalog, flags: readonly number[], strip: string, keyPrefix: string):
+  PageSection[] {
+  const partsOfFlag = flags.map((f) => [...new Set(partsOf(stripped(cat.flags[f]!.name, strip))
+    .filter((p) => !/^\d+$/.test(p)))]);
+  const count = new Map<string, number>();
+  for (const ps of partsOfFlag)
+    for (const p of ps)
+      count.set(p, (count.get(p) ?? 0) + 1);
+  const order = [...count].filter(([, c]) => c >= 3).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([p]) => p);
+  const rank = new Map(order.map((p, i) => [p, i]));
+  const by = new Map<string, number[]>();
+  const other: number[] = [];
+  flags.forEach((f, i) => {
+    const best = partsOfFlag[i]!.filter((p) => rank.has(p)).sort((a, b) => rank.get(a)! - rank.get(b)!)[0];
+    if (best === undefined)
+      other.push(f);
+    else
+      by.set(best, [...(by.get(best) ?? []), f]);
+  });
+  const out: PageSection[] = [];
+  for (const p of order) {
+    const fs = by.get(p);
+    if (!fs)
+      continue;
+    if (fs.length < 3)
+      other.push(...fs);
+    else
+      out.push({ key: `${keyPrefix}:${p}`, title: readable(p), flags: fs, chests: [], strip });
+  }
+  if (other.length)
+    out.push({ key: `${keyPrefix}:@other`, title: "Other", flags: other, chests: [], strip });
+  return out;
+}
+
+/** A part's page, after its story: its flags by kind (Navi's help, chests, keys and locks, switches, fights, rooms
+ *  entered), what is left gathered by the parts of their names they share, and the boss's last. */
+export function partSections(cat: ProgressHostCatalog, g: number): PageSection[] {
+  const group = cat.groups[g]!;
+  const all = [...group.flags, ...group.shown];
+  const strip = prefixOf(all.map((f) => cat.flags[f]!.name));
+  const byKind = new Map<string, number[]>(KINDS.map((k) => [k.key, []]));
+  const left: number[] = [];
+  for (const f of all) {
+    const name = stripped(cat.flags[f]!.name, strip);
+    const kind = KINDS.find((k) => k.test.test(name));
+    if (kind)
+      byKind.get(kind.key)!.push(f);
+    else
+      left.push(f);
+  }
+  const key = `progress:${group.key}`;
+  const of = (k: string, chests: readonly number[] = []): PageSection[] => {
+    const flags = byKind.get(k)!;
+    return flags.length || chests.length
+      ? [{ key: `${key}:${k}`, title: KINDS.find((x) => x.key === k)!.title, flags, chests, strip }] : [];
+  };
+  return [
+    ...of("navi"), ...of("chests", [...group.chests, ...group.opens]), ...of("keys"), ...of("switches"),
+    ...of("fights"), ...of("places"), ...shared(cat, left, strip, key), ...of("boss"),
+  ];
+}
+
+/** A section's rows: its chests (what each gives), then its flags, each its name in words (without the start the
+ *  section leaves out), the game's own name as its help. */
+export function sectionRows(cat: ProgressHostCatalog, values: ProgressHostValues | null, sec: PageSection, tr: Tr):
+  ChecklistItem[] {
+  const rows: ChecklistItem[] = sec.chests.map((c) => {
+    const chest = cat.chests[c]!;
+    return flagRow(cat, values, chest.flag, chestLabel(cat, c, tr), tr,
+      chest.matters ? tr("A chest the story needs: opened when the part is done.") : undefined);
+  });
+  for (const f of sec.flags) {
+    const name = cat.flags[f]!.name;
+    rows.push(flagRow(cat, values, f, readable(stripped(name, sec.strip)), tr, name));
+  }
+  return rows;
+}
+
+/** How many of a section's switches and chests are on, of how many (a count is on above 0, a chapter past its first
+ *  step): its title's value. */
+export function sectionCount(cat: ProgressHostCatalog, values: ProgressHostValues | null, sec: PageSection):
+  [number, number] {
+  const on = (f: number) => (values?.flags[f] ?? 0) > 0;
+  let n = 0;
+  for (const c of sec.chests)
+    n += on(cat.chests[c]!.flag) ? 1 : 0;
+  for (const f of sec.flags)
+    n += on(f) ? 1 : 0;
+  return [n, sec.chests.length + sec.flags.length];
+}
+
+/** The catalog's other flags (no part's), by family: their names' first part (`IsVisitLocation.KokiriForest`,
+ *  `HasPlayedEvent_...`); a family of fewer than four goes under "Other". The known ones titled in words. */
+export interface Family {
+  readonly key: string;
+  readonly title: string;
+  readonly flags: readonly number[];
+}
+
+/** The families' titles, in English, by their names' first part. */
+const FAMILY_TITLES: Readonly<Record<string, string>> = {
+  IsVisitLocation: "Places visited",
+  HasPlayedEvent: "Events seen",
+  HaveTalked: "Talks had",
+  HaveTalkedTo: "Talks had",
+};
+
+export function families(cat: ProgressHostCatalog): Family[] {
+  const by = new Map<string, number[]>();
+  for (const f of cat.rest ?? []) {
+    const first = partsOf(cat.flags[f]!.name)[0] ?? "";
+    by.set(first, [...(by.get(first) ?? []), f]);
+  }
+  const out: Family[] = [];
+  const other: number[] = [];
+  for (const [key, flags] of [...by].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))) {
+    if (flags.length < 4)
+      other.push(...flags);
+    else
+      out.push({ key, title: FAMILY_TITLES[key] ?? readable(key), flags });
+  }
+  if (other.length)
+    out.push({ key: "@other", title: "Other", flags: other });
+  return out;
+}
+
+/** A family's page: its flags gathered by the parts of their names they share, the family's name left out of their
+ *  rows; a small family one section. */
+export function familySections(cat: ProgressHostCatalog, fam: Family): PageSection[] {
+  const strip = fam.key === "@other" ? "" : fam.key;
+  const key = `progress:family:${fam.key}`;
+  if (fam.flags.length <= 24)
+    return [{ key, title: fam.title, flags: fam.flags, chests: [], strip }];
+  return shared(cat, fam.flags, strip, key);
 }
 
 /** How many of each kind there are and how many are done: Gold Skulltulas, pieces of heart, chests. */

@@ -42,6 +42,11 @@ export interface Panel {
   /** A page a system mod draws: the name of the menu's slot it fills, under the page's title (the Cheats' Progress and
    *  Collectibles, system/progress). */
   readonly slot?: string;
+  /** The mod that fills `slot`, when it opens pages of its own in it (a part of the story): it tells the menu each
+   *  one's title as its event `slotPage` ({ slot, title }; null: back at its top), which the header shows; the header's
+   *  Back (and the Back key) then asks it to go up a page, as the menu's event `slotBack` ({ slot }), and leaves the
+   *  page only from its top. */
+  readonly filler?: string;
 }
 
 /** The tabs, in the strip's order (the Mods tab's body is system/mods-tab's slot). */
@@ -195,7 +200,7 @@ export const PAGES: readonly Panel[] = [
     { heading: "songs", label: "Songs" },
     { heading: "other", label: "Other" },
   ] },
-  { key: "progress", label: "Progress", slot: "progress", entries: [] },
+  { key: "progress", label: "Progress", slot: "progress", filler: "system/progress", entries: [] },
   { key: "collectibles", label: "Collectibles", slot: "collectibles", entries: [] },
   { key: "controls_keys", label: "Keyboard", entries: [] },
   { key: "controls_pad", label: "Controller", entries: [] },

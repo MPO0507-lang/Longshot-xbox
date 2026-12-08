@@ -15,12 +15,17 @@
 
 import { mount, useSyncExternalStore } from "longshot/ui";
 import type { UiNode } from "longshot/ui";
-import { Checklist, Column, Fact, Note, Section } from "longshot/ui/kit";
+import { Checklist, Column, Fact, Link, Note, Section } from "longshot/ui/kit";
+import { event } from "longshot/mods";
 import * as progress from "longshot/progress-host";
 import type { ProgressHostArea, ProgressHostCatalog, ProgressHostValues } from "longshot/progress-host";
 import { t } from "longshot/i18n";
 import log from "longshot/log";
-import { SLOTS, areaCount, areaRows, groupSections, groupTitle, keyOf, stateText, totals, wholePick } from "./view.ts";
+import {
+  SLOTS, areaCount, areaRows, families, familySections, groupTitle, keyOf, partSections, sectionCount, sectionRows,
+  stateText, storyRows, totals, wholePick,
+} from "./view.ts";
+import type { Family, PageSection } from "./view.ts";
 
 /** The menu whose slots the pages fill. */
 const MENU = "system/menu";
@@ -111,40 +116,135 @@ function Lines({ n }: { n: Now }): UiNode {
 
 type Of = { cat: ProgressHostCatalog; values: ProgressHostValues | null };
 
-// (a section's rows are made in a component of their own: a shut Section does not draw its children, so a part's rows
-//  cost nothing until the player opens it. Made for every part at once, the first flush ran past the script's 5 ms)
-function GroupRows({ cat, values, g }: Of & { g: number }): UiNode {
-  return <Checklist sections={groupSections(cat, values, g, t)} onChange={change} />;
+// (no `page` on these boxes: one with no Scroll of its own takes the menu's, whose page keeps its own place there, and
+//  the two turned the Scroll to each other's place every frame: the scroll jumped, and the focus was not kept in view)
+// (which page of Progress shows: its list, a part of the story or a side quest, or a family of the other flags. The
+//  menu's header shows its title and its Back asks to go up (system/menu's slotBack), so Back leaves Progress only from
+//  its list)
+type At = { readonly part: number } | { readonly family: string } | null;
+let at: At = null;
+const atHeard = new Set<() => void>();
+const slotPage = event<{ slot: string; title: string | null }>("slotPage");
+
+function titleOf(to: At): string | null {
+  const cat = now.catalog;
+  if (!to || !cat)
+    return null;
+  if ("part" in to)
+    return cat.groups[to.part] ? groupTitle(cat.groups[to.part]!, t) : null;
+  const fam = families(cat).find((f) => f.key === to.family);
+  return fam ? t(fam.title) : null;
+}
+
+function go(to: At) {
+  at = to;
+  slotPage.emit({ slot: SLOTS.progress, title: titleOf(at) });
+  for (const f of atHeard)
+    f();
+}
+
+event<{ slot: string }>("system/menu:slotBack").on((e) => {
+  if (e.slot === SLOTS.progress)
+    go(null);
+});
+// (a script started again is at its list: the menu's header told so)
+slotPage.emit({ slot: SLOTS.progress, title: null });
+
+const atSubscribe = (f: () => void) => {
+  atHeard.add(f);
+  return () => {
+    atHeard.delete(f);
+  };
+};
+
+// (a section's rows are made in a component of their own: a shut Section does not draw its children, so its rows cost
+//  nothing until the player opens it. Made for every part at once, the first flush ran past the script's 5 ms)
+function SectionRows({ cat, values, sec }: Of & { sec: PageSection }): UiNode {
+  return <Checklist sections={[{ items: sectionRows(cat, values, sec, t) }]} onChange={change} />;
+}
+
+function StoryRows({ cat, values, g }: Of & { g: number }): UiNode {
+  return <Checklist sections={[{ items: storyRows(cat, values, g, t) }]} onChange={change} />;
 }
 
 function AreaRows({ cat, values, a }: Of & { a: ProgressHostArea }): UiNode {
   return <Checklist sections={[{ items: areaRows(cat, values, a, t).items }]} onChange={change} />;
 }
 
-function GroupSection({ cat, values, g }: Of & { g: number }): UiNode {
-  const group = cat.groups[g]!;
+/** A section of a part's or a family's page, shut until the player opens it, how many are on as its value. */
+function PageSectionOf({ cat, values, sec }: Of & { sec: PageSection }): UiNode {
+  const [on, of] = sectionCount(cat, values, sec);
   return (
-    <Section id={`progress:${group.key}`} title={groupTitle(group, t)} value={stateText(values?.groups[g], t)} shut>
-      <GroupRows cat={cat} values={values} g={g} />
+    <Section id={sec.key} title={t(sec.title)} value={`${on} / ${of}`} shut>
+      <SectionRows cat={cat} values={values} sec={sec} />
     </Section>
+  );
+}
+
+/** A part's page: its story (the whole part, its chapters' steps), then its flags by kind, the boss's last. */
+function PartPage({ cat, values, g }: Of & { g: number }): UiNode {
+  const group = cat.groups[g]!;
+  const secs = partSections(cat, g);
+  return (
+    <Column>
+      <Section id={`progress:${group.key}:story`} title={t("Story")} value={stateText(values?.groups[g], t)}>
+        <StoryRows cat={cat} values={values} g={g} />
+      </Section>
+      {secs.map((sec) => <PageSectionOf key={sec.key} cat={cat} values={values} sec={sec} />)}
+    </Column>
+  );
+}
+
+function FamilyPage({ cat, values, fam }: Of & { fam: Family }): UiNode {
+  const secs = familySections(cat, fam);
+  return (
+    <Column>
+      {secs.map((sec) => <PageSectionOf key={sec.key} cat={cat} values={values} sec={sec} />)}
+    </Column>
+  );
+}
+
+/** Progress's list: a link to each part of the story and each side quest (its state as its value), then to each
+ *  family of the other flags (how many are on). */
+function PartsList({ cat, values }: Of): UiNode {
+  const of = (side: boolean) => cat.groups.map((g, i) => (g.side === side ? i : -1)).filter((i) => i >= 0);
+  const link = (g: number) => (
+    <Link key={cat.groups[g]!.key} label={groupTitle(cat.groups[g]!, t)} value={stateText(values?.groups[g], t)}
+      focusKey={`@part:${cat.groups[g]!.key}`} onPress={() => go({ part: g })} />
+  );
+  const fams = families(cat);
+  return (
+    <Column>
+      <Section title={t("Story")} collapsible={false}>{of(false).map(link)}</Section>
+      <Section title={t("Side quests")} collapsible={false}>{of(true).map(link)}</Section>
+      {fams.length ? (
+        <Section title={t("Everything else")} collapsible={false}>
+          {fams.map((fam) => {
+            const on = fam.flags.filter((f) => (values?.flags[f] ?? 0) > 0).length;
+            return (
+              <Link key={fam.key} label={t(fam.title)} value={`${on} / ${fam.flags.length}`}
+                focusKey={`@family:${fam.key}`} onPress={() => go({ family: fam.key })} />
+            );
+          })}
+        </Section>
+      ) : null}
+    </Column>
   );
 }
 
 function ProgressPage(): UiNode {
   const n = useSyncExternalStore(subscribe, snapshot);
+  const to = useSyncExternalStore(atSubscribe, () => at);
   const cat = n.catalog;
   if (!cat)
     return <Column><Lines n={n} /></Column>;
-  const of = (side: boolean) => cat.groups.map((g, i) => (g.side === side ? i : -1)).filter((i) => i >= 0);
+  const fam = to && "family" in to ? families(cat).find((f) => f.key === to.family) : undefined;
   return (
     <Column>
       <Lines n={n} />
-      <Section title={t("Story")} collapsible={false}>
-        {of(false).map((g) => <GroupSection key={cat.groups[g]!.key} cat={cat} values={n.values} g={g} />)}
-      </Section>
-      <Section title={t("Side quests")} collapsible={false}>
-        {of(true).map((g) => <GroupSection key={cat.groups[g]!.key} cat={cat} values={n.values} g={g} />)}
-      </Section>
+      {to && "part" in to && cat.groups[to.part] ? <PartPage cat={cat} values={n.values} g={to.part} />
+        : fam ? <FamilyPage cat={cat} values={n.values} fam={fam} />
+        : <PartsList cat={cat} values={n.values} />}
     </Column>
   );
 }

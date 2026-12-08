@@ -35,6 +35,9 @@ export const countPageOf = (d: SettingsHostDecl): string | undefined =>
 export const isChecklist = (page: string): boolean => PAGES.some((p) => p.key === page && p.checklist === true);
 /** The slot a system mod fills on a page (layout.ts `slot`), undefined for a page of rows. */
 export const slotOf = (page: string): string | undefined => PAGES.find((p) => p.key === page)?.slot;
+/** The slots whose filler opens pages of its own in them (layout.ts `filler`): slot, filler. */
+export const SLOT_FILLERS: readonly (readonly [string, string])[] = PAGES.flatMap((p) => (p.slot && p.filler
+  ? [[p.slot, p.filler] as const] : []));
 
 /** "3 / 11": how many of the rows are on (a toggle on, a count or a level past 0), of those shown; "" while any is not
  *  read, locked, or none is shown. */
