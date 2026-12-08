@@ -42,6 +42,8 @@ const AIM_REACH = 60;
 const RETRY = 30;
 /** Frames between the checks for callers that stopped. */
 const CHECK_EVERY = 60;
+/** The field of view in first person: a quarter wider than the game's (its own is made for a camera behind Link). */
+const FOV_SCALE = 1.25;
 
 const requests = new Set<string>();
 
@@ -118,6 +120,8 @@ function takeView(forAim = false): boolean {
     log.info(`first person: the camera is not free (${err})`);
     return false;
   }
+  if (has("camera.setFovScale"))
+    camera.setFovScale(FOV_SCALE);
   log.info("first person: on");
   return true;
 }
@@ -129,6 +133,8 @@ function giveView(why: string) {
   view.stick?.off();
   view.override.release();
   view = null;
+  if (has("camera.setFovScale"))
+    camera.setFovScale(1);
 }
 
 /** The eye on this map's Link: on his head bone with bobbing, else at eye height from his feet. */
