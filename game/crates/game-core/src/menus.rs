@@ -964,6 +964,17 @@ pub fn achievement_header(width: f32, height: f32) -> (f32, f32, f32) {
     (top, (span * tab_spread()).round(), span * (1920.0 / 972.0))
 }
 
+/// Space beyond the central pause canvas at each side, in virtual UI pixels.
+#[must_use]
+pub fn achievement_page_extensions(width: f32, height: f32) -> [f32; 2] {
+    let scale = (width / 1920.0).min(height / 1080.0);
+    if scale <= 0.0 {
+        return [0.0; 2];
+    }
+    let pixels = pause_viewport(width, height).pixels_per_unit[0] / scale;
+    [pause_extension(), pause_layout_fit().0].map(|extension| extension.max(0.0) * pixels)
+}
+
 /// The two native layers the mod draws over, with their current animation in virtual window pixels.
 #[derive(Clone, Copy, Debug)]
 pub struct AchievementPauseLayer {

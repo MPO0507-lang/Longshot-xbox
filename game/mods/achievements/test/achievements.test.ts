@@ -7,7 +7,7 @@ import { beanChecks, bottleChecks, fairyChecks, fairyThoughtChecks, scarecrowSon
 import { bossChallenges, bossStoryId, formattedBossTime, readBossTimes } from "../src/boss-challenges.ts";
 import { catalog, countsTowardGold, goldId, newAwards, progressReader } from "../src/catalog.ts";
 import type { ProgressSource } from "../src/catalog.ts";
-import { rowCounter, selectedAchievementTitle, sidebarHighlight } from "../src/browser.tsx";
+import { pausePanelGeometry, rowCounter, selectedAchievementTitle, sidebarHighlight } from "../src/browser.tsx";
 import { rupeeTiers } from "../src/toast.tsx";
 import { purchasedReward, readCollectibleChecks, readRewardChests } from "../src/rewards.ts";
 
@@ -86,21 +86,21 @@ export default {
       const previouslyEarned = [...regularIds.filter((id) => id !== added), "example/bonus-award"];
       game.seedStorage("profile", { unlocked: { revision: 2, ids: [...previouslyEarned, goldId] } });
       await game.frames(2);
-      assert.deepEqual(game.storedData("profile")?.unlocked, { revision: 2, ids: previouslyEarned });
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], { revision: 2, ids: previouslyEarned });
 
       game.enterMap("test-field").checkPlace(skulltulaPlacements[0]!.id);
       await game.waitFor(() => {
-        const unlocked = game.storedData("profile")?.unlocked as { ids: string[] } | undefined;
+        const unlocked = game.storedData("profile")?.["unlocked-base"] as { ids: string[] } | undefined;
         return unlocked?.ids.includes(goldId);
       }, 180);
       const completed = { revision: 2, ids: [...previouslyEarned, added, goldId] };
-      assert.deepEqual(game.storedData("profile")?.unlocked, completed);
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], completed);
       assert.deepEqual(game.logs.filter(({ text }) => text.startsWith("Unlocked achievement: ")).map(({ text }) => text),
         ["Unlocked achievement: " + added, "Unlocked achievement: " + goldId]);
 
       game.fresh();
       await game.frames(2);
-      assert.deepEqual(game.storedData("profile")?.unlocked, completed);
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], completed);
     },
   },
 
@@ -112,7 +112,7 @@ export default {
       const quest = "Step_SubEvent_MaskSalesman";
       const mask = "Armor_Child_Mask_Truth";
       const previouslyEarned = regularIds.filter((id) => id !== firstSale && id !== truth);
-      const unlocked = () => (game.storedData("profile")?.unlocked as { ids: string[] }).ids;
+      const unlocked = () => (game.storedData("profile")?.["unlocked-base"] as { ids: string[] }).ids;
       assert.equal(catalog.find(({ id }) => id === firstSale)?.tier, "blue");
       assert.equal(catalog.find(({ id }) => id === truth)?.tier, "red");
       game.setSetting("achievements_enabled", true);
@@ -181,14 +181,52 @@ export default {
 
       game.checkPlace(skulltulaPlacements[0]!.id);
       await game.frames(32);
-      assert.deepEqual((game.storedData("profile")?.unlocked as { ids: string[] }).ids,
+      assert.deepEqual((game.storedData("profile")?.["unlocked-base"] as { ids: string[] }).ids,
         [...regularIds.filter((id) => id !== added), added, goldId]);
 
       game.setPlayer({ rupees: 10 });
       await game.frames(20, { dt: 0.1 });
-      assert.deepEqual((game.storedData("profile")?.unlocked as { ids: string[] }).ids,
-        [...regularIds.filter((id) => id !== added), added, goldId, "local/achievement-example:ten-rupees"]);
+      assert.deepEqual((game.storedData("profile")?.["unlocked-base"] as { ids: string[] }).ids,
+        [...regularIds.filter((id) => id !== added), added, goldId]);
+      assert.equal(game.storedData("profile")?.["mod-award:local/achievement-example:ten-rupees"], true);
     },
+  },
+
+  "reads historical mod unlocks independently from the base award snapshot": {
+    fake: true,
+    run: async (game, assert) => {
+      game.setSetting("achievements_enabled", true);
+      const oldId = "local/achievement-example:ten-rupees";
+      const legacy = { revision: 2, ids: ["first-skulltula", oldId] };
+      game.seedStorage("profile", { unlocked: legacy });
+      game.addMod("../../../docs/modding/examples/achievement-registration");
+      game.contentData({ placements: testPlacements });
+      game.ui.host("system/achievements", "settings");
+      game.enterMap("test-field").setPlayer({ rupees: 10, maxRupees: 99 });
+      await game.waitFor(() => game.ui.text().includes("Carry Ten Rupees"), 120);
+      await game.frames(20, { dt: 0.1 });
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], { revision: 2, ids: ["first-skulltula"] });
+      assert.deepEqual(game.storedData("profile")?.unlocked, legacy);
+      assert.equal(game.storedData("profile")?.["mod-award:" + oldId], undefined, "already earned in the legacy value");
+      assert.deepEqual(game.faults, []);
+    },
+  },
+
+  "keeps the catalog aligned as the ultrawide pause area changes": (_game, assert) => {
+    const page = {
+      index: 3, top: 16, width: 972, pageWidth: 1920, pageOffset: 0,
+      nativePaper: false, nativeButtons: false, nativeButtonFocus: false, nativeBoard: false,
+    };
+    const centred = pausePanelGeometry(page, 2560, 1080);
+    const extended = pausePanelGeometry({ ...page, leftExtension: 320, rightExtension: 320 }, 2560, 1080);
+    const full = pausePanelGeometry({ ...page, rightExtension: 320 }, 2560, 1080);
+    assert.equal(extended.sidebar.width, centred.sidebar.width);
+    assert.equal(extended.sidebar.left, centred.sidebar.left - 320);
+    assert.equal(full.sidebar.left, centred.sidebar.left);
+    assert.equal(extended.board.width, centred.board.width + 640);
+    assert.equal(full.board.width, centred.board.width + 320);
+    assert.equal(extended.board.top, centred.board.top);
+    assert.equal(extended.board.height, centred.board.height);
   },
 
   "appends the mod label to the selected achievement title": {
@@ -277,14 +315,14 @@ export default {
       game.setPlayer({ maxLife: 16, life: 16, heartPieces: 3 });
       game.takeItem("Obj_Heart_Piece", 1, "script");
       await game.frames(8, { dt: 0.2 });
-      assert.equal(game.storedData("profile")?.unlocked, undefined);
+      assert.equal(game.storedData("profile")?.["unlocked-base"], undefined);
       game.setPlayer({ heartPieces: 4 });
       await game.frames(8, { dt: 0.2 });
-      assert.equal(game.storedData("profile")?.unlocked, undefined);
+      assert.equal(game.storedData("profile")?.["unlocked-base"], undefined);
 
       game.checkPlace(bossPickup);
-      await game.waitFor(() => game.storedData("profile")?.unlocked !== undefined, 60);
-      assert.deepEqual(game.storedData("profile")?.unlocked, { revision: 2, ids: ["first-boss-container"] });
+      await game.waitFor(() => game.storedData("profile")?.["unlocked-base"] !== undefined, 60);
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], { revision: 2, ids: ["first-boss-container"] });
     },
   },
 
@@ -296,13 +334,13 @@ export default {
       game.loadSlot(0).checkPlace(bossPickup).checkPlace(heartPickup).checkPlace(heartChest);
       game.setFlag("HeartReward1", true).setFlag("HeartReward2", false);
       game.enterMap("test-field").setPlayer({ maxLife: 12, life: 12, heartPieces: 0 });
-      await game.waitFor(() => game.storedData("profile")?.unlocked !== undefined, 180);
-      assert.deepEqual(game.storedData("profile")?.unlocked, {
+      await game.waitFor(() => game.storedData("profile")?.["unlocked-base"] !== undefined, 180);
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], {
         revision: 2, ids: ["first-boss-container", "first-heart-piece"],
       });
       game.setFlag("HeartReward2", true);
       await game.frames(8, { dt: 0.2 });
-      assert.deepEqual(game.storedData("profile")?.unlocked, {
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], {
         revision: 2, ids: ["first-boss-container", "first-heart-piece", "first-container-from-pieces"],
       });
       assert.deepEqual(game.faults, []);
@@ -320,7 +358,7 @@ export default {
       }));
       const maps = Object.fromEntries(dungeons.map((name, i) => [name, [pickups[i]!]]));
       game.contentData({ placements: { ...heartPlacements, ...maps } });
-      const ids = () => (game.storedData("profile")?.unlocked as { ids: string[] } | undefined)?.ids ?? [];
+      const ids = () => (game.storedData("profile")?.["unlocked-base"] as { ids: string[] } | undefined)?.ids ?? [];
       game.loadSlot(0).setHeld("Obj_Heart_Piece", 0).checkPlace(heartPickup).checkPlace(heartChest)
         .setFlag("HeartReward1", 1, { kind: "bool" })
         .setFlag("HeartReward2", 0, { kind: "bool" })
@@ -356,16 +394,16 @@ export default {
       } });
       game.loadSlot(0).enterMap("test-field");
       flags.forEach((name, index) => game.setFlag(name, index < 3));
-      await game.waitFor(() => game.storedData("profile")?.unlocked !== undefined, 180);
-      assert.deepEqual(game.storedData("profile")?.unlocked, { revision: 2, ids: ["first-heart-piece"] });
+      await game.waitFor(() => game.storedData("profile")?.["unlocked-base"] !== undefined, 180);
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], { revision: 2, ids: ["first-heart-piece"] });
 
       game.loadSlot(1);
       flags.forEach((name, index) => game.setFlag(name, index === 3));
       await game.frames(8, { dt: 0.2 });
-      assert.deepEqual(game.storedData("profile")?.unlocked, { revision: 2, ids: ["first-heart-piece"] });
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], { revision: 2, ids: ["first-heart-piece"] });
       flags.forEach((name) => game.setFlag(name, true));
       await game.frames(8, { dt: 0.2 });
-      assert.deepEqual(game.storedData("profile")?.unlocked, {
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], {
         revision: 2, ids: ["first-heart-piece", "first-container-from-pieces"],
       });
     },
@@ -411,7 +449,7 @@ export default {
       const blue = "boss-big-octo-gold-time";
       const story = "Get_StoneOfWater_BigOctoDefeat";
       const rematch = "DreamWorld_TimeTrial.Enemy_MiddleBoss_BigOcto";
-      const unlocked = () => (game.storedData("profile")?.unlocked as { ids: string[] } | undefined)?.ids ?? [];
+      const unlocked = () => (game.storedData("profile")?.["unlocked-base"] as { ids: string[] } | undefined)?.ids ?? [];
       game.setSetting("notifications", false);
       game.contentData({ placements: testPlacements });
       game.ui.host("system/achievements", "settings");
@@ -443,7 +481,7 @@ export default {
     fake: true,
     run: async (game, assert) => {
       game.setSetting("achievements_enabled", true);
-      const unlocked = () => (game.storedData("profile")?.unlocked as { ids: string[] } | undefined)?.ids ?? [];
+      const unlocked = () => (game.storedData("profile")?.["unlocked-base"] as { ids: string[] } | undefined)?.ids ?? [];
       game.setSetting("notifications", false);
       game.contentData({ placements: testPlacements });
       game.loadSlot(0).setPlayer({ maxLife: 36 }).enterMap("test-field");
@@ -540,7 +578,7 @@ export default {
       const green = "boss-gohma-story-clear";
       const gold = "boss-gohma-gold-time";
       const master = "boss-gohma-master-time";
-      const earned = () => game.storedData("profile")?.unlocked;
+      const earned = () => game.storedData("profile")?.["unlocked-base"];
       game.contentData({ placements: testPlacements });
       game.ui.host("system/achievements", "settings");
       game.loadSlot(0).enterMap("test-field");
@@ -597,12 +635,12 @@ export default {
       game.contentData({ placements: testPlacements });
       game.loadSlot(0).enterMap("test-field").takeItem("Item_Token_Gold", 100, "script");
       for (const { id } of skulltulaPlacements.slice(0, 9)) game.checkPlace(id);
-      await game.waitFor(() => game.storedData("profile")?.unlocked !== undefined, 120);
-      assert.deepEqual(game.storedData("profile")?.unlocked, { revision: 2, ids: ["first-skulltula"] });
+      await game.waitFor(() => game.storedData("profile")?.["unlocked-base"] !== undefined, 120);
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], { revision: 2, ids: ["first-skulltula"] });
 
       game.checkPlace(skulltulaPlacements[9]!.id);
       await game.frames(3);
-      assert.deepEqual(game.storedData("profile")?.unlocked, { revision: 2, ids: ["first-skulltula", "skulltulas-10"] });
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], { revision: 2, ids: ["first-skulltula", "skulltulas-10"] });
     },
   },
 
@@ -620,7 +658,7 @@ export default {
       for (const { id } of skulltulaPlacements) game.checkPlace(id);
       game.enterMap("test-field");
       await game.frames(32);
-      assert.deepEqual(game.storedData("profile")?.unlocked, {
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], {
         revision: 2, ids: [...earned, "megaton-hammer", "first-skulltula", "skulltulas-10", "skulltulas-100", goldId],
       });
       const toastText = () => game.ui.nodes("hud").filter((node) => node.kind === "Text").map((node) => node.text);
@@ -718,13 +756,13 @@ export default {
       game.setState({ mode: "title" });
       await game.frames(20, { dt: 0.1 });
       assert.ok(!game.ui.text().includes("1 / 100"));
-      assert.deepEqual(game.storedData("profile")?.unlocked, { revision: 2, ids: ["first-skulltula"] });
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], { revision: 2, ids: ["first-skulltula"] });
 
       game.loadSlot(1).enterMap("test-field");
       await game.frames(40);
       game.checkPlace(skulltulaPlacements[1]!.id);
       await game.waitFor(() => game.ui.text().includes("1 / 100"), 180);
-      assert.deepEqual(game.storedData("profile")?.unlocked, { revision: 2, ids: ["first-skulltula"] });
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], { revision: 2, ids: ["first-skulltula"] });
     },
   },
 
@@ -733,7 +771,8 @@ export default {
     assert.equal(sidebarHighlight(-1, undefined), -1);
     assert.equal(sidebarHighlight(0, "pause-toast-settings"), 3);
     assert.equal(sidebarHighlight(0, undefined), 0);
-    assert.equal(sidebarHighlight(1, "achievements-green"), 1);
+    assert.equal(sidebarHighlight(0, ""), -1);
+    assert.equal(sidebarHighlight(1, "achievements-green"), -1);
   },
 
   "refreshes tracked placement flags when the native watcher takes a new baseline": {
@@ -743,13 +782,13 @@ export default {
       game.contentData({ placements: testPlacements });
       game.loadSlot(0).enterMap("test-field");
       await game.frames(65);
-      assert.equal(game.storedData("profile")?.unlocked, undefined);
+      assert.equal(game.storedData("profile")?.["unlocked-base"], undefined);
       for (let index = 0; index < 65; index++) {
         game.checkPlace((0x10000 + index).toString(16).padStart(16, "0"));
       }
       game.checkPlace(hammerChest);
-      await game.waitFor(() => game.storedData("profile")?.unlocked !== undefined, 120);
-      assert.deepEqual(game.storedData("profile")?.unlocked, { revision: 2, ids: ["megaton-hammer"] });
+      await game.waitFor(() => game.storedData("profile")?.["unlocked-base"] !== undefined, 120);
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], { revision: 2, ids: ["megaton-hammer"] });
       assert.deepEqual(game.faults, []);
     },
   },
@@ -777,7 +816,7 @@ export default {
       for (const { id } of skulltulaPlacements.slice(0, 10)) game.checkPlace(id);
       game.ui.host("system/achievements", "settings");
       await game.frames(2);
-      assert.equal(game.storedData("profile")?.unlocked, undefined);
+      assert.equal(game.storedData("profile")?.["unlocked-base"], undefined);
       await game.frames(65);
       const lockedText = game.ui.text();
       assert.ok(lockedText.includes("Hidden achievement"));
@@ -804,7 +843,7 @@ export default {
       assert.ok(!lockedText.includes("{target}"), "Show the catalog's actual collection targets");
       game.enterMap("test-field");
       await game.frames(32);
-      assert.deepEqual(game.storedData("profile")?.unlocked, { revision: 2, ids: ["megaton-hammer", "first-skulltula", "skulltulas-10"] });
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], { revision: 2, ids: ["megaton-hammer", "first-skulltula", "skulltulas-10"] });
       assert.equal(game.storedData("global")?.unlocked, undefined);
       const page = game.ui.text();
       assert.ok(page.includes("Acquire the Hammer"));
@@ -834,7 +873,7 @@ export default {
         .setHeld("Weapon_Shield_Mirror", 1)
         .enterMap("test-field");
       await game.frames(40);
-      assert.deepEqual(game.storedData("profile")?.unlocked, {
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], {
         revision: 2,
         ids: ["deku-shield", "hylian-shield", "goron-tunic", "zora-tunic"],
       });
@@ -851,14 +890,14 @@ export default {
       game.takeItem("Item_Hammer", 1, "script");
       game.takeItem("Weapon_Shield_Mirror", 1, "script");
       await game.frames(32);
-      assert.equal(game.storedData("profile")?.unlocked, undefined);
+      assert.equal(game.storedData("profile")?.["unlocked-base"], undefined);
       game.checkPlace(hammerChest);
       await game.frames(3);
-      assert.deepEqual(game.storedData("profile")?.unlocked, { revision: 2, ids: ["megaton-hammer"] });
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], { revision: 2, ids: ["megaton-hammer"] });
       game.takeItem("Weapon_Shield_Deku", 1, "bought");
       game.takeItem("Weapon_Shield_Hylian", 1, "bought");
       await game.frames(3);
-      assert.deepEqual(game.storedData("profile")?.unlocked, {
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], {
         revision: 2,
         ids: ["megaton-hammer", "deku-shield", "hylian-shield"],
       });
@@ -900,11 +939,11 @@ export default {
       game.contentData({ placements: testPlacements });
       game.checkPlace(hylianShieldChest);
       game.loadSlot(0).enterMap("test-field");
-      await game.waitFor(() => game.storedData("profile")?.unlocked !== undefined, 180);
-      assert.deepEqual(game.storedData("profile")?.unlocked, { revision: 2, ids: ["hylian-shield"] });
+      await game.waitFor(() => game.storedData("profile")?.["unlocked-base"] !== undefined, 180);
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], { revision: 2, ids: ["hylian-shield"] });
       game.checkPlace(dekuShieldChest);
       await game.frames(3);
-      assert.deepEqual(game.storedData("profile")?.unlocked, { revision: 2, ids: ["hylian-shield", "deku-shield"] });
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], { revision: 2, ids: ["hylian-shield", "deku-shield"] });
       assert.equal(game.storedData("save")?.["purchased-equipment"], undefined);
     },
   },
@@ -926,7 +965,7 @@ export default {
         assert.ok(game.ui.canvas(gem).some((command) => command.op === "path"));
         await game.frames(28, { dt: 0.2 });
       }
-      assert.equal(game.storedData("profile")?.unlocked, undefined);
+      assert.equal(game.storedData("profile")?.["unlocked-base"], undefined);
       assert.deepEqual(game.faults, []);
     },
   },
@@ -968,8 +1007,8 @@ export default {
       game.checkPlace(hammerChest);
       game.enterMap("test-field");
       game.ui.host("system/achievements", "settings");
-      await game.waitFor(() => game.storedData("profile")?.unlocked !== undefined, 180);
-      assert.deepEqual(game.storedData("profile")?.unlocked, { revision: 2, ids: ["megaton-hammer"] });
+      await game.waitFor(() => game.storedData("profile")?.["unlocked-base"] !== undefined, 180);
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], { revision: 2, ids: ["megaton-hammer"] });
       const preview = () => game.ui.nodes("hud").find((node) => !node.parent);
       assert.equal(preview(), undefined);
       game.ui.activate(game.ui.find({ focusKey: "preview-red" }));
@@ -1028,13 +1067,13 @@ export default {
       game.enterMap("test-field");
       game.ui.host("system/achievements", "settings");
       await game.frames(8);
-      assert.equal(game.storedData("profile")?.unlocked, undefined);
+      assert.equal(game.storedData("profile")?.["unlocked-base"], undefined);
       assert.equal(game.ui.nodes("hud").length, 0);
       assert.ok(!game.ui.text().includes("Preview Toast"));
 
       game.setSetting("achievements_enabled", true);
-      await game.waitFor(() => game.storedData("profile")?.unlocked !== undefined, 120);
-      assert.deepEqual(game.storedData("profile")?.unlocked, { revision: 2, ids: ["megaton-hammer"] });
+      await game.waitFor(() => game.storedData("profile")?.["unlocked-base"] !== undefined, 120);
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], { revision: 2, ids: ["megaton-hammer"] });
       await game.waitFor(() => game.ui.nodes("hud").length > 0, 420);
       assert.ok(game.ui.text().includes("Preview Toast"));
 
@@ -1045,15 +1084,15 @@ export default {
       await game.frames(8, { dt: 0.2 });
       assert.equal(game.ui.nodes("hud").length, 0);
       assert.ok(!game.ui.text().includes("Preview Toast"));
-      assert.deepEqual(game.storedData("profile")?.unlocked, { revision: 2, ids: ["megaton-hammer"] });
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], { revision: 2, ids: ["megaton-hammer"] });
 
       game.setSetting("achievements_enabled", true);
       await game.waitFor(() => {
-        const unlocked = game.storedData("profile")?.unlocked as { ids: string[] } | undefined;
+        const unlocked = game.storedData("profile")?.["unlocked-base"] as { ids: string[] } | undefined;
         return unlocked?.ids.includes("skulltulas-10");
       }, 60);
       assert.ok(game.ui.text().includes("Preview Toast"));
-      assert.deepEqual(game.storedData("profile")?.unlocked, {
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], {
         revision: 2, ids: ["megaton-hammer", "first-skulltula", "skulltulas-10"],
       });
       assert.deepEqual(game.faults, []);

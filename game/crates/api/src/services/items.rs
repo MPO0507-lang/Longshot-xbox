@@ -290,11 +290,16 @@ pub(crate) fn reason_game_value(r: ItemReason) -> Option<u32> {
 /// What a poll saw, gathered so the events fire with no borrow held.
 #[derive(Default)]
 struct Seen {
-    /// Each event, with an add's tag (0: none).
-    out: Vec<(EventId, crate::value::Value, u32)>,
+    /// The events observed by the native poll, in order.
+    out: Vec<ItemEvent>,
     reloaded: Vec<bool>,
     checks_reset: bool,
     saved: usize,
+}
+
+enum ItemEvent {
+    Check(ItemCheckedEvent),
+    Grant { event: ItemGrantedEvent, tag: u32, observed_at: u64 },
 }
 
 impl game_core::items::Sink for Seen {
@@ -302,7 +307,7 @@ impl game_core::items::Sink for Seen {
         let id = format!("{:016x}", c.id);
         let map = if c.map.is_ascii() { c.map.clone() } else { String::new() };
         let ev = ItemCheckedEvent { location: format!("{map}/{id}"), map, id, resets: c.resets };
-        self.out.push((EventId::ItemsChecked, ev.to_value(), 0));
+        self.out.push(ItemEvent::Check(ev));
     }
     fn checks_reset(&mut self) {
         self.checks_reset = true;
@@ -315,8 +320,9 @@ impl game_core::items::Sink for Seen {
             reason: reason(g.reason),
             r#mod: None,
             key: None,
+            current_save: false,
         };
-        self.out.push((EventId::ItemsGranted, ev.to_value(), g.tag));
+        self.out.push(ItemEvent::Grant { event: ev, tag: g.tag, observed_at: g.observed_at });
     }
     fn reloaded(&mut self, certain: bool) {
         self.reloaded.push(certain);
@@ -591,35 +597,30 @@ impl Services {
     }
 
     fn items_apply(&mut self, seen: Seen, main: &MainThread, scripts: &mut dyn ScriptHost) {
-        for (ev, mut v, tag) in seen.out {
-            let mut settle = None;
-            if ev == EventId::ItemsGranted
-                && let crate::value::Value::Record(fields) = &mut v
-            {
-                let it = self.items.get_mut();
-                let mine = (tag != 0).then(|| it.grants.iter().position(|g| g.tag == tag)).flatten();
-                let (who, key) = match mine {
-                    Some(i) => (
-                        Some(it.grants[i].owner.clone()),
-                        (!it.grants[i].key.is_empty()).then(|| it.grants[i].key.clone()),
-                    ),
-                    None => (it.recent.iter().find(|(t, _)| tag != 0 && *t == tag).map(|(_, m)| m.clone()), None),
-                };
-                for (k, val) in fields.iter_mut() {
-                    if k == "mod" {
-                        *val = who.clone().map_or(crate::value::Value::Null, crate::value::Value::String);
-                    } else if k == "key" {
-                        *val = key.clone().map_or(crate::value::Value::Null, crate::value::Value::String);
+        for event in seen.out {
+            match event {
+                ItemEvent::Check(check) => {
+                    scripts.fire(main, self, EventId::ItemsChecked as u16, &check.to_value(), None);
+                }
+                ItemEvent::Grant { mut event, tag, observed_at } => {
+                    event.current_save = self.storage.get_mut().item_is_current(observed_at);
+                    let it = self.items.get_mut();
+                    let mine = (tag != 0).then(|| it.grants.iter().position(|g| g.tag == tag)).flatten();
+                    (event.r#mod, event.key) = match mine {
+                        Some(i) => (
+                            Some(it.grants[i].owner.clone()),
+                            (!it.grants[i].key.is_empty()).then(|| it.grants[i].key.clone()),
+                        ),
+                        None => (it.recent.iter().find(|(t, _)| tag != 0 && *t == tag).map(|(_, m)| m.clone()), None),
+                    };
+                    scripts.fire(main, self, EventId::ItemsGranted as u16, &event.to_value(), None);
+                    // (after granted's listeners: both seen at this frame)
+                    if let Some(i) = mine
+                        && let Some(g) = self.items.get_mut().grants.get_mut(i)
+                    {
+                        g.settle(GrantResult::Given);
                     }
                 }
-                settle = mine;
-            }
-            scripts.fire(main, self, ev as u16, &v, None);
-            // (after granted's listeners: both seen at this frame)
-            if let Some(i) = settle
-                && let Some(g) = self.items.get_mut().grants.get_mut(i)
-            {
-                g.settle(GrantResult::Given);
             }
         }
         let it = self.items.get_mut();

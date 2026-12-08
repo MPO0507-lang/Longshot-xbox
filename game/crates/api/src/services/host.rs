@@ -714,6 +714,8 @@ pub trait InPlace: Send + Sync {
 pub enum PauseArt {
     /// The System page's patterned sidebar.
     Parchment,
+    /// The System controller guide's parchment texture.
+    Board,
     /// The thin button's opaque footprint.
     ButtonFace,
     /// The thin button's grain layer.
@@ -724,6 +726,8 @@ pub enum PauseArt {
     ButtonCorners,
     /// The thin button's focus mask.
     ButtonFocus,
+    /// The soft halo behind a focused thin button.
+    ButtonFocusHalo,
     /// The flourish between groups of controls.
     Divider,
 }
@@ -732,11 +736,13 @@ impl PauseArt {
     pub(crate) fn from_src(src: &str) -> Option<Self> {
         [
             Self::Parchment,
+            Self::Board,
             Self::ButtonFace,
             Self::ButtonGrain,
             Self::ButtonBorder,
             Self::ButtonCorners,
             Self::ButtonFocus,
+            Self::ButtonFocusHalo,
             Self::Divider,
         ]
         .into_iter()
@@ -746,11 +752,13 @@ impl PauseArt {
     pub(crate) fn src(self) -> &'static str {
         match self {
             Self::Parchment => "pause-art:parchment",
+            Self::Board => "pause-art:board",
             Self::ButtonFace => "pause-art:button-face",
             Self::ButtonGrain => "pause-art:button-grain",
             Self::ButtonBorder => "pause-art:button-border",
             Self::ButtonCorners => "pause-art:button-corners",
             Self::ButtonFocus => "pause-art:button-focus",
+            Self::ButtonFocusHalo => "pause-art:button-focus-halo",
             Self::Divider => "pause-art:divider",
         }
     }

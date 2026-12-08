@@ -26,7 +26,8 @@ import type { ToastTier } from "./toast.tsx";
 import { ownedId, pruneRegistrations, registerDefinition, registrations } from "./mod-achievements.ts";
 import type { ModAchievementDefinition } from "./index.ts";
 
-const key = "unlocked";
+const baseAwardKey = "unlocked-base";
+const modAwardKey = (id: string) => "mod-award:" + id;
 const purchasesKey = "purchased-equipment";
 const placementScanCancelled = Symbol("achievement placement scan cancelled");
 let loadingPlacements: symbol | undefined;
@@ -185,17 +186,30 @@ function purchases(): readonly string[] {
   return Array.isArray(values) ? values.filter((value) => typeof value === "string") : [];
 }
 const revision = 2;
-const stored = profile.get(key);
-const legacyAwards = Array.isArray(stored);
-const ids = legacyAwards ? stored : stored && typeof stored === "object" && "ids" in stored ? stored.ids : null;
-const earned = new Set(Array.isArray(ids) ? ids.filter((entry) => typeof entry === "string") : []);
-if (legacyAwards) {
-  // The prototype granted this with the five-fountain check.
-  earned.delete("all-great-fairies");
+function savedAwards(value: ReturnType<typeof profile.get>): string[] {
+  const ids = Array.isArray(value) ? value : value && typeof value === "object" && "ids" in value ? value.ids : null;
+  return Array.isArray(ids) ? ids.filter((entry): entry is string => typeof entry === "string") : [];
 }
-const retractGold = earned.has(goldId) && !hasAllBaseAchievements(earned);
-if (retractGold) earned.delete(goldId);
-if (legacyAwards || retractGold) profile.set(key, { revision, ids: [...earned] });
+
+// Keep the original value readable by older builds. New mod awards use individual keys and
+// the built-in catalog has its own bounded write. Only load a mod's history when it registers.
+const legacy = profile.get("unlocked");
+const legacyIds = savedAwards(legacy);
+const legacyModAwards = new Set(legacyIds.filter((id) => id.includes(":")));
+const storedBase = profile.get(baseAwardKey);
+const baseAwardIds = new Set([...catalog.map(({ id }) => id), goldId]);
+const earnedBase = new Set(savedAwards(storedBase ?? legacy).filter((id) => baseAwardIds.has(id)));
+if (storedBase === null && Array.isArray(legacy)) {
+  // The prototype granted this with the five-fountain check.
+  earnedBase.delete("all-great-fairies");
+}
+const retractGold = earnedBase.has(goldId) && !hasAllBaseAchievements(earnedBase);
+if (retractGold) earnedBase.delete(goldId);
+const earned = new Set(earnedBase);
+function saveBaseAwards(ids: Iterable<string>): void {
+  profile.set(baseAwardKey, { revision, ids: [...ids] });
+}
+if ((storedBase === null && legacy !== null) || retractGold) saveBaseAwards(earnedBase);
 
 const decodedFlags = flags as typeof flags & {
   getByHash?(hash: number): number | null;
@@ -241,6 +255,7 @@ export function register(definition: ModAchievementDefinition): string {
   let catalogChanged = pruneRegistrations();
   try {
     const { entry } = registerDefinition(definition);
+    if (legacyModAwards.has(entry.id) || profile.has(modAwardKey(entry.id))) earned.add(entry.id);
     catalogChanged ||= !visibleCatalog.includes(entry);
     return entry.id;
   } finally {
@@ -259,14 +274,20 @@ export function reportProgress(id: string, count: number): boolean {
 
   const { entry } = registration;
   const next = Math.min(count, entry.target);
-  const awards = next === entry.target && !earned.has(key) ? [key] : [];
-  recordAwards(awards);
-  if (registration.count !== next || awards.length) {
+  const awarded = next === entry.target && !earned.has(key);
+  if (awarded) {
+    // Reserve the built-in key before filling the profile with external awards.
+    if (!profile.has(baseAwardKey)) saveBaseAwards(earnedBase);
+    profile.set(modAwardKey(key), true);
+    earned.add(key);
+    log.info("Unlocked achievement: " + key);
+  }
+  if (registration.count !== next || awarded) {
     registration.count = next;
     if (entry.track) progress = new Map(progress).set(key, next);
     queuePageUpdate();
   }
-  if (awards.length) notifyAwards(awards, false);
+  if (awarded) notifyAwards([key], false);
   return true;
 }
 
@@ -375,6 +396,7 @@ function showPauseTab(next: PauseTabState, relabel = false): void {
   const headerMoved = shownPage.top !== top || shownPage.width !== width || shownPage.pageWidth !== pageWidth
     || shownPage.headerOffset !== next.headerOffset || shownPage.headerOpacity !== next.headerOpacity;
   const pageMoved = shownPage.pageWidth !== pageWidth || shownPage.pageOffset !== pageOffset
+    || shownPage.leftExtension !== next.leftExtension || shownPage.rightExtension !== next.rightExtension
     || shownPage.bodyOffset !== next.bodyOffset || shownPage.bodyOpacity !== next.bodyOpacity
     || shownPage.parchmentVisible !== next.parchmentVisible || shownPage.contentOpacity !== next.contentOpacity;
   const nativeLayersChanged = shownPage.nativePaper !== next.nativePaper || shownPage.nativeButtons !== next.nativeButtons
@@ -648,8 +670,9 @@ function queueReconcile(): void {
 
 function recordAwards(awards: readonly string[]): void {
   if (!awards.length) return;
-  profile.set(key, { revision, ids: [...earned, ...awards] });
+  saveBaseAwards([...earnedBase, ...awards]);
   for (const id of awards) {
+    earnedBase.add(id);
     earned.add(id);
     log.info("Unlocked achievement: " + id);
   }
@@ -773,14 +796,17 @@ function syncEnabled(): void {
         if (skulltula && savedPlacementsReady) (collectedSkulltulas ??= new Set()).add(id);
         queueReconcile();
       }),
-      granted.on(({ item, reason }) => {
+      granted.on(({ item, reason, currentSave }) => {
         if (settings.get(enableSetting) !== true) return;
         const changed = trackedItems.has(item) || shopItemNames.has(item) || item === "Obj_Heart_Piece";
         if (changed) inventory.delete(item);
         const bought = purchasedReward(item, reason);
-        if (bought && state().mode !== "title") {
-          const previous = purchases();
-          if (!previous.includes(bought)) save.set(purchasesKey, [...previous, bought]);
+        if (bought && currentSave) {
+          const game = state();
+          if (game.mode === "play" && !game.loading) {
+            const previous = purchases();
+            if (!previous.includes(bought)) save.set(purchasesKey, [...previous, bought]);
+          }
         }
         if (changed) queueReconcile();
       }),
@@ -790,6 +816,7 @@ function syncEnabled(): void {
         reconcile(true);
       }),
     );
+    syncPresentation();
     reconcile();
   } else {
     pauseButton?.release();

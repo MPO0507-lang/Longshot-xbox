@@ -21,7 +21,7 @@
 //! The dungeon items (`Item_Dungeon_<Map|Compass|BossKey|SmallKey>_<dungeon>`) are no pouch contents either: the game
 //! keeps them in its `DungeonInfo.<dungeon>` flags, which give, held and take read and write.
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::cell::RefCell;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -141,6 +141,8 @@ pub struct Grant {
     pub reason: Reason,
     /// 0: the game's own; else the tag [`give`] was given.
     pub tag: u32,
+    /// Its place relative to the game's save observations, sampled when the add began.
+    pub observed_at: u64,
 }
 
 /// A place checked (the C's `GameItemCheck`).
@@ -357,6 +359,13 @@ static WATCH_EPOCH: AtomicU32 = AtomicU32::new(0);
 /// save.load reached, and save requests let through (counters, any thread).
 static LOADS: AtomicU32 = AtomicU32::new(0);
 static SAVES: AtomicU32 = AtomicU32::new(0);
+static OBSERVATIONS: AtomicU64 = AtomicU64::new(0);
+
+/// Order an item add or save note relative to the other observations from the game's threads.
+#[must_use]
+pub fn observation() -> u64 {
+    OBSERVATIONS.fetch_add(1, Ordering::Relaxed) + 1
+}
 
 fn record(g: Grant, epoch: u32) {
     let mut r = RECORDED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -404,7 +413,7 @@ fn site_add(g: &mut GuestCtx<'_>, epoch: u32) {
         // (deeper than the game goes: counted, not recorded)
         if d < layout::ADD_DEPTH {
             a.open.truncate(d);
-            a.open.push(Grant { item, count, reason, tag: a.tag });
+            a.open.push(Grant { item, count, reason, tag: a.tag, observed_at: observation() });
         }
     });
 }
@@ -772,7 +781,13 @@ fn poll_report(main: &MainThread, songs: &Songs) -> Report {
     for (i, &is) in now.iter().enumerate() {
         if !reloaded && is == Some(true) && p.song_was[i] == Some(false) {
             record(
-                Grant { item: songs.names[i].clone(), count: 1, reason: Reason::Learned, tag: p.song_tag[i] },
+                Grant {
+                    item: songs.names[i].clone(),
+                    count: 1,
+                    reason: Reason::Learned,
+                    tag: p.song_tag[i],
+                    observed_at: observation(),
+                },
                 WATCH_EPOCH.load(Ordering::Acquire),
             );
             p.song_tag[i] = 0;
@@ -937,7 +952,7 @@ fn dungeon_change(d: Dungeon, name: &str, delta: i32, tag: u32) -> Result<i32, G
         // (reported to the next poll as the pouch's adds are: the grant's tag)
         if given > 0 {
             record(
-                Grant { item: name.to_owned(), count: given, reason: Reason::Script, tag },
+                Grant { item: name.to_owned(), count: given, reason: Reason::Script, tag, observed_at: observation() },
                 WATCH_EPOCH.load(Ordering::Acquire),
             );
         }

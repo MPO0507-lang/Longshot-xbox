@@ -70,24 +70,28 @@ impl Cursor {
         if ANIMATION_COMPONENT.read_ptr(animation) != Some(part) {
             return None;
         }
-        let params = |index, name| {
-            let picture = PICTURE_DATA.read_ptr(table.pane(index, name)?)?;
+        let params = |name| {
+            let picture = PICTURE_DATA.read_ptr(table.named(name)?)?;
             MATERIAL_PARAMS.read_ptr(PICTURE_MATERIAL.read_ptr(picture)?)
         };
         Some(Self {
             animation,
-            group: table.pane(16, "N_Cursor_00")?,
-            halo: params(20, "P_CursorEff_00")?,
-            line: params(21, "P_CursorLine_00")?,
+            group: table.named("N_Cursor_00")?,
+            halo: params("P_CursorEff_00")?,
+            line: params("P_CursorLine_00")?,
         })
     }
 
     fn set_focused_material(self) {
         // Match the native focused button's white line and halo. CursorLoop continues to
         // animate the other parameters in these Achievements-owned materials.
-        let _ = CURSOR_HALO_STRENGTH.write(self.halo, 1.0);
+        if CURSOR_HALO_STRENGTH.read(self.halo) != Some(1.0) {
+            let _ = CURSOR_HALO_STRENGTH.write(self.halo, 1.0);
+        }
         for param in CURSOR_LINE_PARAMS {
-            let _ = param.write(self.line, 0.0);
+            if param.read(self.line) != Some(0.0) {
+                let _ = param.write(self.line, 0.0);
+            }
         }
     }
 }
@@ -100,7 +104,7 @@ struct Board {
     scale_x: f32,
     width: f32,
     height: f32,
-    ornaments: [u64; 8],
+    ornaments: [Option<u64>; 8],
 }
 
 type PanelBounds = ([Option<crate::menus::Rect>; BUTTONS], Option<crate::menus::Rect>);
@@ -225,19 +229,16 @@ fn update_focus(c: &mut impl Caller, screen: u64, active: bool) {
                 // Supply the one field the switch reads. The animation belongs to our existing layout.
                 WIDGET_CURSOR_LOOP.write(sp, cursors[index].animation).then_some(())?;
                 c.call_at(switch_cursor, sp, &[sp, u64::from(focused)]).ok()?;
-                if focused {
-                    cursors[index].set_focused_material();
-                }
             }
         }
         for (index, cursor) in cursors.into_iter().enumerate() {
             let focused = current == Some(index);
             let visible = mem::read::<u32>(cursor.group, l::GUIDE_PANE_FLAGS).is_some_and(|flags| flags & 1 != 0);
+            if focused {
+                cursor.set_focused_material();
+                fade_control(cursor.group, 1.0);
+            }
             if focused != visible {
-                if focused {
-                    // The newly instantiated cursor group starts transparent.
-                    let _ = PANE_LOCAL_ALPHA.write(cursor.group, 1.0);
-                }
                 call1(c, SET_PANE_VISIBLE, "pane visibility", &[cursor.group, u64::from(focused)]).ok()?;
             }
         }
@@ -322,24 +323,23 @@ fn parchment(pane: u64) -> Option<Board> {
     // P_BG_00 draws into C_Base_00, then P_Base_00 composites it. Keep the two panes and their capture,
     // leaving the game's mask, grain and torn edges in the original material.
     let ornaments = [
-        (2, "N_CapGuide_00"),
-        (4, "N_CapGuideSh_00"),
-        (8, "A_Title_00"),
-        (12, "Pa_Controller_00"),
-        (13, "N_Guide_00"),
-        (26, "P_ReCapGuide_00"),
-        (27, "P_Guide_00"),
-        (28, "N_Basic_00"),
-    ];
-    let ornaments: [u64; 8] =
-        ornaments.into_iter().map(|(i, name)| table.pane(i, name)).collect::<Option<Vec<_>>>()?.try_into().ok()?;
+        "N_CapGuide_00",
+        "N_CapGuideSh_00",
+        "A_Title_00",
+        "Pa_Controller_00",
+        "N_Guide_00",
+        "P_ReCapGuide_00",
+        "P_Guide_00",
+        "N_Basic_00",
+    ]
+    .map(|name| table.named(name));
     let board = Board { part: pane, image, x, scale_x, width, height, ornaments };
     hide_guide_art(board);
     Some(board)
 }
 
 fn hide_guide_art(board: Board) {
-    for pane in board.ornaments {
+    for pane in board.ornaments.into_iter().flatten() {
         draw_pane(pane, false);
         if PANE_LOCAL_ALPHA.read(pane) != Some(0.0) {
             let _ = PANE_LOCAL_ALPHA.write(pane, 0.0);

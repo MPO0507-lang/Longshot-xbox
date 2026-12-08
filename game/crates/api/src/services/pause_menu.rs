@@ -102,6 +102,7 @@ impl GamePauseMenuApi for Services {
         let (native_buttons, native_button_focus, native_board) = pause_buttons::achievement_panel_ready();
         let (parchment_visible, content_opacity) = game_core::menus::achievement_content();
         let (top, width, page_width) = game_core::menus::achievement_header(w as f32, h as f32);
+        let [left_extension, right_extension] = game_core::menus::achievement_page_extensions(w as f32, h as f32);
         let page_offset = game_core::menus::achievement_page_offset(w as f32, h as f32)
             .unwrap_or_else(|| if index == 3 { 0.0 } else { page_width * 2.0 });
         let (button_rects, board_rect) = if index >= 0 && native_buttons {
@@ -120,6 +121,8 @@ impl GamePauseMenuApi for Services {
             top: f64::from(top),
             width: f64::from(width),
             page_width: f64::from(page_width),
+            left_extension: f64::from(left_extension),
+            right_extension: f64::from(right_extension),
             page_offset: f64::from(page_offset),
             header_opacity: f64::from(header.opacity),
             header_offset: f64::from(header.offset),

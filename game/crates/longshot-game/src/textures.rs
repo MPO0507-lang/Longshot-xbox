@@ -187,13 +187,15 @@ static PAUSE_TEXTURES: OnceLock<Vec<PauseTexture>> = OnceLock::new();
 
 fn load_pause_art() -> Vec<PauseTexture> {
     const ARCHIVE: &str = "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs";
-    const NAMES: [(&str, PauseArt); 7] = [
+    const NAMES: [(&str, PauseArt); 9] = [
         ("SystemMenuBg_00", PauseArt::Parchment),
+        ("Paper_00", PauseArt::Board),
         ("BtnThinBase_00", PauseArt::ButtonFace),
         ("BtnThinBase_05", PauseArt::ButtonGrain),
         ("BtnThinBase_04", PauseArt::ButtonBorder),
         ("BtnThinBase_02", PauseArt::ButtonCorners),
-        ("BtnThinBase_01", PauseArt::ButtonFocus),
+        ("OptionBtnThinCursorLine_00", PauseArt::ButtonFocus),
+        ("OptionBtnThinCursorGlow_00", PauseArt::ButtonFocusHalo),
         ("OptionSeparateMark_00", PauseArt::Divider),
     ];
     let Some(archive) = HostGame::new().read_served(ARCHIVE) else { return Vec::new() };

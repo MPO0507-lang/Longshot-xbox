@@ -19,8 +19,9 @@ The shared host still compares placement flags while consumers need live checks.
 
 Compared the source of the Windows build at `429f387c5` with main at `02d8671c1`. Review verdict is request changes.
 
-- [ ] **P2. Preserve which playthrough a purchase belongs to.** The receipt handler writes to the current save when the grant is delivered. A native purchase queued before a load can reach that handler after storage has switched to the new playthrough. The host drains its item queue even after detecting a load. Check both loading a different slot and reverting to the previous save of the same slot.
-- [ ] **P2. Bound the persisted history of mod achievements.** All earned IDs share a single storage value with a 256 KiB limit. The limit on active registrations leaves room for more historical entries as mods update or are replaced. When that shared value fills, even a new built-in award or Gold fails to save.
+- [x] **P2. Preserve which playthrough a purchase belongs to.** The host stamps item adds and save notes in observation order. The purchase handler accepts only a receipt that belongs to the currently loaded playthrough. Save As keeps the current playthrough.
+- [x] **P2. Bound the persisted history of mod achievements.** Built-in awards have a reserved profile key. New mod awards use individual keys. The old history is read for migrated profiles, including when a mod registers an achievement it had already awarded.
+- [ ] Verify native and fallback pause visuals in game. Check stock button brightness, mouse exit, and parchment and content alignment in all Ultrawide menus modes.
 - [x] Corrected the pagination button's UI module import. Confirmed hot reload, mod startup, and retroactive unlocks on Windows with the Achievements Dev profile. A standalone rebuild and the regression suites are still pending.
 
 ## Review and verification

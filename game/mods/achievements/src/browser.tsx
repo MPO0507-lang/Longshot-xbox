@@ -25,8 +25,9 @@ const pauseTabWidths = [20, 20, 19, 22, 19] as const;
 const sidebarFocusKeys = ["filter-all", "filter-unlocked", "filter-locked", "pause-toast-settings"] as const;
 
 export function sidebarHighlight(focused: number, activeKey: string | undefined): number {
-  const hovered = sidebarFocusKeys.findIndex((key) => key === activeKey);
-  return hovered < 0 ? focused : hovered;
+  // Before the renderer reports an active control, honor the first controller focus.
+  // An empty key is an explicit pointer exit, even if a controller focus is still remembered.
+  return activeKey === undefined ? focused : sidebarFocusKeys.findIndex((key) => key === activeKey);
 }
 const dividerInk = "#40301c";
 const guideInk = "#fffcc6";
@@ -45,7 +46,6 @@ const s = styles({
   window: { background: "$surfaceSunken" },
   pauseWindow: { background: "#00000000" },
   pauseClip: { position: "absolute", inset: { left: 0, right: 0 }, flexDirection: "column", alignItems: "center" },
-  pauseCanvas: { position: "relative", size: { height: "100%" }, overflow: "hidden" },
   pauseBody: {
     flexDirection: "column", size: { width: "100%", height: "100%" },
     font: "gameDisplay", color: "#2e1d10",
@@ -56,9 +56,7 @@ const s = styles({
     position: "absolute", inset: { left: 0, top: 0 },
     size: { width: "100%", height: 52 }, background: "#00000000",
   },
-  pausePanel: { flexDirection: "row", flexGrow: 1, minSize: { height: 0 } },
   sidebar: { position: "relative", flexShrink: 0, flexDirection: "column", alignItems: "center" },
-  sidebarPaper: { position: "absolute", inset: { left: 0 }, size: { width: "100%" } },
   sidebarControls: { flexDirection: "column", size: { width: "75%" } },
   sidebarGold: { flexDirection: "column", alignItems: "center", size: { width: "100%" } },
   // Keep the hit target available while the native button draws underneath it.
@@ -74,7 +72,8 @@ const s = styles({
   buttonArt: { position: "absolute", size: { width: "101.111%", height: "111.111%" } },
   buttonGrain: { opacity: 0.12, press: { opacity: 0.26 } },
   buttonSelected: { opacity: 0, selected: { opacity: 0.13 }, hover: { opacity: 0.19 } },
-  buttonFocus: { scale: 1.05, opacity: 0, transition: { opacity: 0.09 } },
+  buttonFocus: { opacity: 0, transition: { opacity: 0.09 } },
+  buttonFocusHalo: { scale: 1.12 },
   buttonFocusVisible: { opacity: 1 },
   filterText: {
     size: { width: "84.167%" }, color: "#fffde3", font: "gameDisplay", fontWeight: 400,
@@ -366,6 +365,7 @@ export type PausePaneRect = { left: number; top: number; width: number; height: 
 
 export type PauseTabState = {
   index: number; top: number; width: number; pageWidth: number; pageOffset: number;
+  leftExtension?: number; rightExtension?: number;
   headerOpacity?: number; headerOffset?: number; bodyOpacity?: number; bodyOffset?: number;
   parchmentVisible?: boolean; contentOpacity?: number;
   nativePaper: boolean; nativeButtons: boolean; nativeButtonFocus: boolean; nativeBoard: boolean;
@@ -380,7 +380,7 @@ type PrimaryPage = {
 };
 
 function PauseButton({
-  label, focusKey, autoFocus, selected, highlighted, height, fontSize, native, nativeFocus, onFocus, onBlur, onPress,
+  label, focusKey, autoFocus, selected, highlighted, height, fontSize, native, nativeFocus, hasStockHalo, onFocus, onBlur, onPress,
 }: {
   label: string;
   focusKey: string;
@@ -390,6 +390,7 @@ function PauseButton({
   fontSize: number;
   native: boolean;
   nativeFocus: boolean;
+  hasStockHalo: boolean;
   highlighted: boolean;
   onFocus: () => void;
   onBlur: () => void;
@@ -414,8 +415,14 @@ function PauseButton({
         )}
       </Pressable>
       {!nativeFocus && (
-        <Image src="pause-art:button-focus" tint="#eff4ff" fit="fill"
-          style={[...art, s.buttonFocus, highlighted && s.buttonFocusVisible]} />
+        <>
+          {hasStockHalo && (
+            <Image src="pause-art:button-focus-halo" tint="#fffde3" fit="fill"
+              style={[...art, s.buttonFocus, s.buttonFocusHalo, highlighted && s.buttonFocusVisible]} />
+          )}
+          <Image src="pause-art:button-focus" tint="#fffde3" fit="fill"
+            style={[...art, s.buttonFocus, highlighted && s.buttonFocusVisible]} />
+        </>
       )}
     </Box>
   );
@@ -438,41 +445,56 @@ function ToastOption({ id }: { id: (typeof toastOptions)[number] }) {
   );
 }
 
-function pauseGeometry(position: PauseTabState) {
-  const picture = screen();
-  const screenHeight = picture ? picture.height / picture.scale : 1080;
+export function pausePanelGeometry(position: PauseTabState, screenWidth: number, screenHeight: number) {
+  const scale = position.pageWidth / 1920;
   const canvasHeight = position.pageWidth * 9 / 16;
   const canvasTop = (screenHeight - canvasHeight) / 2;
-  const scale = position.pageWidth / 1920;
+  const canvasLeft = (screenWidth - position.pageWidth) / 2;
   const bodyOffset = position.bodyOffset ?? 0;
   const bodyTop = Math.max(position.top + 98 * scale, canvasTop + canvasHeight * 0.19) + bodyOffset;
-  return { canvasHeight, canvasTop, scale, bodyOffset, bodyTop };
+  const bodyBottom = screenHeight - canvasTop + bodyOffset;
+  const sidebar = {
+    left: canvasLeft + position.pageWidth * 0.028 - (position.leftExtension ?? 0),
+    top: canvasTop + bodyOffset,
+    width: position.pageWidth * 0.25,
+    height: canvasHeight,
+  };
+  const boardLeft = sidebar.left + sidebar.width + position.pageWidth * 0.031;
+  const boardRight = canvasLeft + position.pageWidth * 0.969 + (position.rightExtension ?? 0);
+  const board: PausePaneRect = {
+    left: boardLeft,
+    top: bodyTop + 12 * scale,
+    width: Math.max(0, boardRight - boardLeft),
+    height: Math.max(0, bodyBottom - bodyTop - 76 * scale),
+  };
+  return { canvasHeight, canvasTop, scale, bodyOffset, bodyTop, sidebar, board };
+}
+
+function pauseGeometry(position: PauseTabState) {
+  const picture = screen();
+  return pausePanelGeometry(position, picture ? picture.width / picture.scale : 1920,
+    picture ? picture.height / picture.scale : 1080);
 }
 
 function PauseParchment({ position }: { position: PauseTabState }) {
   if (!(position.parchmentVisible ?? position.index === 3) || (position.nativePaper && position.nativeBoard)) return null;
-  const { canvasHeight, canvasTop, scale, bodyOffset, bodyTop } = pauseGeometry(position);
+  const { canvasTop, bodyOffset, bodyTop, sidebar, board } = pauseGeometry(position);
+  const place = ({ left, top, width, height }: PausePaneRect): StyleRef => ({
+    position: "absolute",
+    inset: { left: left + position.pageOffset, top: top - bodyTop },
+    size: { width, height },
+  });
   return (
     <Box inert style={[s.pauseClip, { inset: { top: bodyTop, bottom: canvasTop - bodyOffset }, opacity: position.bodyOpacity ?? 1 }]}>
-      <Box style={[s.pauseCanvas, { size: { width: position.pageWidth } }]}>
-        <Box style={{
-          position: "absolute", inset: { top: 0, bottom: 0, left: 0, right: 0 },
-          translate: { x: position.pageOffset },
-        }}>
-          {!position.nativePaper && (
-            <Image src="pause-art:parchment" fit="fill" style={[s.sidebarPaper, {
-              inset: { left: position.pageWidth * 0.028, top: canvasTop + bodyOffset - bodyTop },
-              size: { width: position.pageWidth * 0.25, height: canvasHeight },
-            }]} />
-          )}
-          {!position.nativeBoard && (
-            <Box style={[s.catalogFallback, {
-              position: "absolute",
-              inset: { left: position.pageWidth * 0.309, right: position.pageWidth * 0.031, top: 12 * scale, bottom: 64 * scale },
-            }]} />
+      {!position.nativePaper && <Image src="pause-art:parchment" fit="fill" style={place(sidebar)} />}
+      {!position.nativeBoard && (
+        <Box style={[s.catalogFallback, place(board)]}>
+          {position.leftExtension !== undefined && (
+            <Image src="pause-art:board" fit="fill"
+              style={{ position: "absolute", inset: { left: 0, top: 0 }, size: { width: "100%", height: "100%" } }} />
           )}
         </Box>
-      </Box>
+      )}
     </Box>
   );
 }
@@ -544,8 +566,8 @@ function AchievementBrowser(
     { name: "locked", empty: "browser.noneLocked", rows: entries.filter(({ id }) => !earned.has(id)) },
   ];
   if (primary && position) {
-    const { canvasHeight, canvasTop, scale, bodyOffset, bodyTop } = pauseGeometry(position);
-    const boardRect = position.boardRect;
+    const { canvasHeight, canvasTop, scale, bodyOffset, bodyTop, sidebar: sidebarRect, board } = pauseGeometry(position);
+    const boardRect = position.boardRect ?? board;
     const buttonTop = Math.max(12, canvasHeight * 0.302 + canvasTop + bodyOffset - bodyTop);
     const nativeUnitScale = canvasHeight / 2160;
     const buttonHeight = 180 * nativeUnitScale;
@@ -557,7 +579,8 @@ function AchievementBrowser(
     const button = (index: number, height: number) => (
       <PauseButton label={sidebarLabels[index]} focusKey={sidebarFocusKeys[index]} autoFocus={index === 0}
         selected={index === activeButton} highlighted={canUseBody && index === highlightedSidebarButton}
-        height={height} fontSize={buttonFont} native={position.nativeButtons} nativeFocus={nativeFocus}
+        height={height} fontSize={buttonFont} native={position.nativeButtons && !!nativeRects}
+        nativeFocus={nativeFocus && !!nativeRects} hasStockHalo={position.leftExtension !== undefined}
         onFocus={() => setSidebarFocus(index)}
         onBlur={() => setSidebarFocus((current) => current === index ? -1 : current)}
         onPress={index === 3 ? () => setShowToastSettings(true) : () => selectFilter(index)} />
@@ -584,7 +607,7 @@ function AchievementBrowser(
     const body = contentOpacity > 0 && (
       <Box inert={!canUseBody}
         style={[s.pauseClip, { inset: { top: bodyTop, bottom: canvasTop - bodyOffset }, opacity: bodyOpacity * contentOpacity }]}
-        onHelp={canUseBody ? ({ activeKey }) => setSidebarActiveKey(activeKey) : undefined}>
+        onHelp={canUseBody ? ({ activeKey }) => setSidebarActiveKey(activeKey ?? "") : undefined}>
         {nativeRects?.map(({ left, top, width, height }, index) => (
           <Box key={index} style={{ flexDirection: "column", position: "absolute", inset: { left, top: top - bodyTop }, size: { width, height } }}>
             {button(index, height)}
@@ -598,44 +621,31 @@ function AchievementBrowser(
             {gold}
           </Box>
         )}
-        <Box style={[s.pauseCanvas, { size: { width: position.pageWidth } }]}>
-          <Box style={[s.pauseBody, {
-            padding: { left: position.pageWidth * 0.028, right: position.pageWidth * 0.031 },
+        {!nativeRects && (
+          <Box style={[s.sidebar, {
+            position: "absolute",
+            inset: { left: sidebarRect.left, top: buttonTop },
+            size: { width: sidebarRect.width },
           }]}>
-            <Box style={[s.pausePanel, { gap: position.pageWidth * 0.031 }]}>
-              <Box style={[s.sidebar, { size: { width: position.pageWidth * 0.25 }, padding: { top: buttonTop } }]}>
-                {!nativeRects && <Box style={[s.sidebarControls, { gap: 4 * scale }]}>
-                  {lists.map(({ name }, index) => <Box key={name} style={s.filterFrame}>{button(index, buttonHeight)}</Box>)}
-                  <Box style={[s.sidebarDivider, { size: { height: 47 * scale } }]}>
-                    {!position.nativeButtons && (
-                      <>
-                        <Box style={s.dividerRail} />
-                        <Image src="pause-art:divider" fit="fill" tint={dividerInk}
-                          style={{ flexShrink: 0, size: { width: 171 * scale, height: 60 * scale } }} />
-                        <Box style={s.dividerRail} />
-                      </>
-                    )}
-                  </Box>
-                  {button(3, buttonHeight)}
-                  <Box style={[s.sidebarGold, { padding: { top: 62 * nativeUnitScale } }]}>{gold}</Box>
-                </Box>}
+            <Box style={[s.sidebarControls, { gap: 4 * scale }]}>
+              {lists.map(({ name }, index) => <Box key={name} style={s.filterFrame}>{button(index, buttonHeight)}</Box>)}
+              <Box style={[s.sidebarDivider, { size: { height: 47 * scale } }]}>
+                <Box style={s.dividerRail} />
+                <Image src="pause-art:divider" fit="fill" tint={dividerInk}
+                  style={{ flexShrink: 0, size: { width: 171 * scale, height: 60 * scale } }} />
+                <Box style={s.dividerRail} />
               </Box>
-              {!boardRect && (
-                <Box style={[s.catalogColumn, s.fill, { padding: { top: 12 * scale, bottom: 64 * scale } }]}>
-                  {catalogBody}
-                </Box>
-              )}
+              {button(3, buttonHeight)}
+              <Box style={[s.sidebarGold, { padding: { top: 62 * nativeUnitScale } }]}>{gold}</Box>
             </Box>
           </Box>
-        </Box>
-        {boardRect && (
-          <Box style={[s.catalogColumn, {
-            position: "absolute", inset: { left: boardRect.left, top: boardRect.top - bodyTop },
-            size: { width: boardRect.width, height: boardRect.height },
-          }]}>
-            {catalogBody}
-          </Box>
         )}
+        <Box style={[s.catalogColumn, s.pauseBody, {
+          position: "absolute", inset: { left: boardRect.left, top: boardRect.top - bodyTop },
+          size: { width: boardRect.width, height: boardRect.height },
+        }]}>
+          {catalogBody}
+        </Box>
       </Box>
     );
     return (
