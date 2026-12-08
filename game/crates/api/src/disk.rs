@@ -111,16 +111,27 @@ pub trait Disk: Send + Sync {
     fn make_dirs(&self, path: &Path) -> bool;
     /// The profile folder `profile`'s edit lock (`launcher_profile::edit_lock`, the launcher's and the builder's), held
     /// while the returned value lives: `None` when another edit held it for the whole wait, or it can't be made. A disk
-    /// no other program edits (the tests') needs none: held at once.
-    fn edit_lock(&self, profile: &Path) -> Option<EditLock> {
-        let _ = profile;
-        Some(EditLock { _guard: None })
+    /// over another passes it on; one no other program edits (the tests') needs none ([`EditLock::none`]). No default,
+    /// so no disk over the system's leaves it out unseen.
+    fn edit_lock(&self, profile: &Path) -> Option<EditLock>;
+    /// Whether it writes at all (`false`: a reading of the profile that never changes it, as the mod tools' `installed`
+    /// is): what would only be tried and fail is not.
+    fn writes(&self) -> bool {
+        true
     }
 }
 
 /// A profile's edit lock while it lives ([`Disk::edit_lock`]).
 pub struct EditLock {
     _guard: Option<launcher_profile::EditGuard>,
+}
+
+impl EditLock {
+    /// None to hold: a disk no other program edits.
+    #[must_use]
+    pub fn none() -> EditLock {
+        EditLock { _guard: None }
+    }
 }
 
 /// How long the game waits for another program's edit of the profile: less than theirs, so a frame's edit gives up
@@ -502,6 +513,10 @@ impl Disk for MemDisk {
             n.insert(p, MemNode::Dir);
             true
         })
+    }
+
+    fn edit_lock(&self, _profile: &Path) -> Option<EditLock> {
+        Some(EditLock::none())
     }
 }
 

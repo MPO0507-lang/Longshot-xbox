@@ -1108,7 +1108,7 @@ impl Loader {
     /// ([`Loader::trust_grant`]), once. Not in a confined game (the builder refuses a grant added) or the test mode,
     /// nor while the game runs (a mod added then is granted at the next start).
     fn grant_accepted_code(&mut self) {
-        if (self.cfg.sandboxed)() || self.tests_on() {
+        if (self.cfg.sandboxed)() || self.tests_on() || !self.cfg.disk.writes() {
             return;
         }
         let due: Vec<(String, String, Vec<String>)> = self
