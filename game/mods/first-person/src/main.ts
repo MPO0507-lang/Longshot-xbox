@@ -30,8 +30,10 @@ const TOOLS = "system/cheats:debug_tools";
 const PLAYER = "";
 /** The eye over Link's feet, in metres: where his head's bone is when he stands still, a little up. */
 const EYE_HEIGHT = 1.05;
-/** How far Link goes from the eye before it follows him, in metres: a tap's step and a turn's lurch stay within it. */
-const LEASH = 0.12;
+/** Degrees Link turns in a frame that are a spin on the spot (a tap's turn; the view's own turning, which turns him
+ *  as he walks, is far slower), and the frames the eye holds still after one. */
+const SPIN = 10;
+const HOLD = 4;
 /** View bobbing: metres up and down at a run; radians of the stride a metre walked; a frame's step at a
  *  run (in metres), for the bob's full size. */
 const BOB_HEIGHT = 0.04;
@@ -148,25 +150,38 @@ function giveView(why: string) {
  *  Link moves, the eye rises and falls twice a stride, more the faster he goes, and settles
  *  back to level when he stops. */
 let bob = { phase: 0, size: 0, speed: 0, last: null as { x: number; z: number } | null, floor: NaN,
-  at: null as { x: number; z: number } | null };
+  at: null as { x: number; z: number } | null, yaw: NaN, hold: 0, catching: false,
+  step: { x: 0, z: 0 } };
 
-/** The eye placed each frame, in the world: over Link's feet, but held still until he is LEASH metres from it (a tap's
- *  short step, the lurch of a turn, moves no view), then kept LEASH from him as he walks, rigid, with no easing to
- *  float; its height over his feet's, which jitter a few centimetres as he walks, smoothed a little; and the bob. */
-function placeEye(v: View, feet: { x: number; y: number; z: number }) {
-  const moved = bob.last ? Math.hypot(feet.x - bob.last.x, feet.z - bob.last.z) : 0;
+/** The eye placed each frame, in the world, over Link's feet: exactly there, with no lag, except while he spins on the
+ *  spot (a tap's turn, which shuffles his feet about ten centimetres and back), when it holds still, and catches up
+ *  within a few frames after; its height over his feet's, which jitter a few centimetres as he walks, smoothed a
+ *  little; and the bob. */
+function placeEye(v: View, feet: { x: number; y: number; z: number }, yaw: number) {
+  bob.step = bob.last ? { x: feet.x - bob.last.x, z: feet.z - bob.last.z } : { x: 0, z: 0 };
+  const moved = Math.hypot(bob.step.x, bob.step.z);
   bob.last = { x: feet.x, z: feet.z };
+  const spun = Number.isNaN(bob.yaw) ? 0 : Math.abs(((yaw - bob.yaw + 540) % 360) - 180);
+  bob.yaw = yaw;
+  bob.hold = spun > SPIN ? HOLD : Math.max(0, bob.hold - 1);
   // (a frame's step of more than a metre is a teleport or a map change: everything starts again there)
   const jump = moved > 1;
   if (jump || !bob.at || !(Math.abs(feet.y - bob.floor) < 0.5)) {
     bob.at = { x: feet.x, z: feet.z };
     bob.floor = feet.y;
   }
-  const away = Math.hypot(feet.x - bob.at.x, feet.z - bob.at.z);
-  if (away > LEASH) {
-    const k = (away - LEASH) / away;
-    bob.at = { x: bob.at.x + (feet.x - bob.at.x) * k, z: bob.at.z + (feet.z - bob.at.z) * k };
+  // (the view is drawn after Link's frame, a step on from where the mod reads him: the eye a step ahead, so it is
+  //  on him with no lag)
+  const ahead = jump ? feet : { x: feet.x + bob.step.x, y: feet.y, z: feet.z + bob.step.z };
+  if (bob.hold > 0)
+    bob.catching = true;
+  else if (bob.catching) {
+    // (after a spin: to where his feet went, over a few frames)
+    bob.at = { x: bob.at.x + (ahead.x - bob.at.x) * 0.3, z: bob.at.z + (ahead.z - bob.at.z) * 0.3 };
+    bob.catching = Math.hypot(ahead.x - bob.at.x, ahead.z - bob.at.z) > 0.005;
   }
+  else
+    bob.at = { x: ahead.x, z: ahead.z };
   bob.floor += (feet.y - bob.floor) * 0.5;
   // (the speed smoothed, as one frame's step is uneven)
   bob.speed += ((jump ? 0 : moved) - bob.speed) * 0.1;
@@ -272,7 +287,7 @@ function tick() {
     if (setVisible(link.actor, false))
       hidden = { key: link.key, actor: link.actor };
   }
-  placeEye(v, link.position);
+  placeEye(v, link.position, link.rotation?.yaw ?? 0);
   if (view?.aim)   // (onLink may have made the view again)
     aim(view, link.position);
 }
