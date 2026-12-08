@@ -117,62 +117,39 @@ predate the reads taken before the kernel and the copy of the result.
 
 ## The model pass
 
-`src/pass.rs` hooks `f_802c7420`, a model's whole skeletal animation pass (the `animation.pass` site, an entry that can
-return), on `kernels/anim_pass.c`. The kernel samples the model's clips, blends its layers, builds or scatters its bones
-and clears the secondary and material records' flags. It does the curves and the bone matrices itself, and the blends
-and the rotation rows too where its own paths cover the values, calling the crate's blend and rotation-row kernels for
-the rest. When it answers, the curves' and the bone-matrix hooks inside the pass (the leaf pieces wired) are not
-reached; when it declines, the lifted pass runs with those hooks as `HOS_NATIVE_ANIMATION` says. `HOS_NATIVE_ANIMATION_PASS=0` installs no callback for it, `check`
-compares it, and `HOS_AB` may flip it, apart from the leaf pieces.
+`animation.pass` is a worker jump inside the model routine. The binding-source observer runs first. At the site
+the hook reads the model, binding source and primary mask bit. Its kernel samples the clips, blends layers and
+builds or scatters bone matrices, and does the curves and the bone matrices itself. For a pose observer it compares
+only the method the current path would call with that entry's default identity. A nondefault method leaves the
+primary part to the game. When it answers, the curves' and the bone-matrix hooks inside the pass (the leaf pieces
+wired) are not reached; when it declines, the lifted primary part runs with those hooks as `HOS_NATIVE_ANIMATION`
+says.
 
-The kernel fetches guest memory in bulk, computes on its own copy and hands back a list; nothing it does before it
-returns reaches the game. For the call the hook gives it:
+A worker lends the kernel a 1 MiB aligned store and room for 8,192 runs. It allocates these fallibly after the
+code, FPCR and declined-model checks. The kernel reads guest spans in place and stages its writes in that store.
+The host checks each span against mapped guest memory and all registered thread and fiber stacks.
+Before publishing anything, the hook validates every run's source, destination and size. It copies each run,
+marks the written pages and returns a nonzero answer. The jump then reaches the secondary part. A decline
+returns zero and the translated primary part executes on the original memory. The pending list, secondary
+targets and material records execute in the game on both paths. The hook restores the caller's MXCSR.
 
-- **view**: the guest's own bytes of a span the kernel asks for, in place and read only, as they are when the call
-  begins. One check of the whole span (inside the window, outside the pass's stack frames: the 64 KiB below the stack
-  pointer) and one pointer, with no copy. The kernel asks for whole spans (a page, an array), a few a pass. A span the
-  hook cannot give makes the kernel decline.
-- **the image**: the game's loaded image, readable in place without asking (the method tables and the coefficient
-  tables are there).
-- **a store** of 1 MiB, the thread's, where the kernel keeps its own copy of what the pass changes, so that later
-  layers and the bones see the pass's earlier writes.
-- **a list** of up to 8,192 runs. On an answer the kernel fills it with exactly the bytes the pass writes: for each
-  run a guest address, a length and the bytes, which lie in the store.
+The decline memory keys on the model, binding source and primary mask bit. A persistent decline skips seven
+matching calls before retry. A transient decline retries on the next call. In plain mode `HOS_AB` may flip
+the switch. Setting `HOS_NATIVE_ANIMATION_PASS=0` installs neither pass callback.
 
-When the kernel answers, the hook checks the whole list before it stores anything: each run at least a byte, its bytes
-inside the store, its guest range inside the window (no wrap), outside the game's image and the pass's stack frames.
-(Most runs follow one another on a page: a page that passes whole is remembered and the next runs inside it take their
-pointers from it.) A list with a run that fails publishes nothing and the lifted pass runs from its entry, counted as
-a decline. Then each run is stored and each page's span of runs is marked for the renderer's write watch. A decline
-publishes nothing: the lifted pass runs on memory as it was.
+**Check mode.** The jump callback stages the expected bytes without publishing them, snapshots possible
+destinations from the input graph, and returns zero. The same invocation executes the translated primary
+part from the site, with the curves' and the bone callbacks suppressed for that reference. The check-only before site
+`animation.passEnd` compares the result before pending, secondary or material work can overwrite it.
+It checks the selection and pose fields, clips, layers, caches, accumulators, object status and output bones,
+including scatter indices named by the bindings. It also checks the continuation's live registers, saved frame
+arguments and floating-point controls and status. An incomplete snapshot or an entry that never reaches its
+comparison counts as unchecked. The game continues with its own result.
 
-A decline found by the kernel comes after the kernel's work up to that point, so the hook remembers it: a model (with
-its bindings' source and passes) whose pass declined runs lifted at once, without the kernel, for its next seven
-calls, and the eighth tries the kernel again (`again` in the declines line). An answer forgets the model. Reasons that
-may pass with the call (a layer to bind again, which the lifted pass does; the class guard's first initialisation; a
-value of that frame outside the kernel's class) are tried again at the next call. Check mode runs the kernel on every
-call. The memory is 64 models a thread, by address.
-
-**Reads.** On a call it answers, the hook reads guest memory only on pages the game's routine also reads on that call
-(or in the game image, which is always committed). A view may cover bytes the routine skips, but never a page the
-routine neither reads nor writes on that call, so the hook cannot commit memory or fault where the routine would not.
-The views are the kernel's (its interface keeps them on the pass's pages); the hook itself reads no guest
-memory to answer (check mode reads the regions it compares). Writes match the routine's byte for byte. The offline
-proof compared, on every answered call, the bytes the hook published with the bytes the routine stored and the pages
-of every view with the pages the routine read (seeds 11 and 31, the data at 64 GB and just below 2^39, FZ off and on,
-20,000 cases each).
-
-Check mode compares every byte the pass may write, found from the model's graph at entry (the selection fields, the
-pose header, every layer's flags, clip clock, curve cache records and results, each bound object's status, its
-skeleton's output bones' header words and bodies, the accumulators, the pending count, the secondary and material
-records' flags), against the kernel's answer laid over the entry bytes. A published byte outside those is a mismatch in
-itself.
-
-The pass is not yet timed in the game. Offline, through this hook, on the bench's models (48 to 80 bones), a pass
-took 7,881 ns with every curve to evaluate and 2,608 ns with the curves cached, against main's 17,904 and 9,324 and
-the leaf hooks' (five then wired) 16,583 and 5,143 (one trial of 7 rounds, the PC not quiet: the full-rule timing is
-owed). Of the 7,881 ns the kernel is 6,238, the list's check 502, storing it 904. An answered pass there asks about 8
-views and publishes about 217 runs; on the kit's models (one to eight bones) about 2 views and 23 runs.
+On an answered call each view lies on pages the routine reads or writes or inside the loaded image. The
+Unicorn proof checks the pages viewed and the bytes published, including stores of unchanged values.
+The pass kernel was written from the public kit by a fresh Claude Fable 5.2 session and passed
+`run/gates/animpass-widen-fable-1`. See the [spec and provenance](../../../docs/dev/reference/native-animation/README.md#the-model-pass).
 
 ## Main parts
 
@@ -265,21 +242,23 @@ ExeFS patch of the build writes a byte of its routine, or of the routines its ke
 (the curves' key searches and evaluators, the bone matrices' import stub for the SDK's `sqrtf`), or of the callers the
 kits name (the world matrices' caller `f_81500960`, the bone matrices' thunk `f_802c8380`), as the build's
 patch ranges say (the game module carries them). The palette's span is all of `f_81500200`, the code around its loops included, as the hook's
-answer rests on what that code leaves and reads. The model pass's spans are the pass and every routine of main its
-kernel stands in for, 41 in all: the routines the game's pass ran on the returning cases of its kit (80,000 generated
-models in the emulator, a hook on every block) and the curve evaluators those models did not reach. Each span runs from
-the routine's entry to the next function's in the lift's function table (`layout.rs`). The module's location table
-must also confirm the expected leaf animation site and show no placed mod hook in the leaf's spans. The check covers
-worker sites even before a subscriber enables them. A piece caches its checks on its first call. A patch, an
-overlapping mod hook, or missing build metadata leaves the affected calls lifted and adds to the `animation declines`
-count for "code: patched or unknown code".
+answer rests on what that code leaves and reads. The model pass protects the routine through the start of its secondary
+part and every routine its primary kernel absorbs, including the default pose methods. The loaded module's resolved
+site locations identify placed mod hooks in those spans. Either a placed mod hook or an ExeFS patch there runs the
+primary part translated. The remainder runs translated on every call.
+
+Each leaf span runs from the routine's entry to the next function's in the lift's function table (`layout.rs`).
+The module's location table must confirm the expected leaf animation site and show no placed mod hook in those
+spans, even before a subscriber enables the worker hook. A piece caches its checks on its first call. A patch,
+an overlapping mod hook, or missing build metadata leaves the affected calls lifted and adds to the
+`animation declines` count for "code: patched or unknown code".
 
 What a patch meets, file by file, when the build collects it (`build-driver`'s `clashes::refuse`, hooks.md "ExeFS
 patch mods"):
 
 - A patch that writes any word an `animation.*` site is found or placed by (its signature words, its guard words, the
-  entry of its whole function: the curves', the bone matrices' and the model pass's), or that makes a signature
-  match a second place, is refused whole: the build leaves that patch file out (the Mods tab says "cannot be applied"),
+  entry, jump and compare points of the curves', the bone matrices' and the model pass's sites), or that makes a
+  signature match a second place, is refused whole: the build leaves that patch file out (the Mods tab says "cannot be applied"),
   whatever `HOS_NATIVE_ANIMATION` is.
 - A patch that writes any other word of the wired routines, or of what their kernels absorb (for the model pass,
   every routine it reaches: the clip samplers, the blends, the rotation rows, the bone matrices and what they

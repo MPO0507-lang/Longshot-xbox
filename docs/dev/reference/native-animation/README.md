@@ -1,11 +1,11 @@
-# Native animation: seven pieces of the skeletal animation, and the whole model pass
+# Native animation: seven pieces of the skeletal animation, and the primary part of the model pass
 
 The `BRIEF*` and `*-as-given*` files stay as given to record what each kernel writer received, and each kit's `SPEC.md` and `INTERFACE.md` are the current reference.
 
 The game's skeletal animation (NintendoWare g3d's, under every animated model: the player, the townspeople, the
 enemies) runs two pieces on host kernels behind `HOS_NATIVE_ANIMATION`, a bone's curves and the bone matrices. The two
 additive blends, the rotation rows, the palette and the world matrices have kernels and hooks but are unwired: each is
-slower than `main`'s lift (below, "Unwired"). A model's whole animation pass, which calls those pieces, runs on one more
+slower than `main`'s lift (below, "Unwired"). The primary part of the model pass runs on one more
 kernel behind its own switch, `HOS_NATIVE_ANIMATION_PASS` ([The model pass](#the-model-pass)).
 The kernels were written from behavioural specs, and each hook hands back only what is read after it.
 This page says how the kernels were made, how they are hooked, what was proven, and how to test a change. The kernels
@@ -23,7 +23,7 @@ the Rust of `game/crates/animation/src/` (`lib.rs`'s top comment is the short ve
 | A model's skinning matrix palette (`palette`) | the two loops of f_81500200 | unwired | the palette, x10 |
 | The bones' world matrices (`world`) | f_81501180, whole | unwired | the world matrices of the bones given |
 | The bones' records to local matrices (`bones`) | f_814f9460, whole | `animation.bones` (entry, can return) | the output records |
-| A model's whole animation pass (`pass`) | f_802c7420, whole | `animation.pass` (entry, can return) | every byte the pass writes |
+| Primary model pass (`pass`) | primary part of the model pass | `animation.pass` (jump), `animation.passEnd` (before, check only) | the primary part's writes |
 
 These routines run on the game's worker threads (the animation stage and the NPC jobs). The unwired pieces and any
 call the curves', the bone matrices' or the model pass's kernel declines run lifted.
@@ -298,75 +298,32 @@ The checks are not in this repository: they need a dump of the game.
 
 ## The model pass
 
-f_802c7420 is a model's whole skeletal animation pass: for each bound skeleton group it samples the layers' clips where
-their clocks moved (each bone's curves), blends several layers into the pose's accumulators and normalises them, builds
-the bones' local matrices, or scatters one layer's results straight into the output bones; then it clears the flags of
-the secondary and material records. Its kernel, `kernels/anim_pass.c`, does all of that itself (calling the crate's
-blend and rotation-row kernels for the values its own paths do not cover), so when the pass answers the curves' and
-the bone-matrix sites inside it (the leaf sites wired) are not reached; when it declines (game code to call, a value
-outside its class, a range it may not touch), the lifted pass runs from its entry with those hooks as
-`HOS_NATIVE_ANIMATION` says.
-
-- **The site**: `animation.pass`, an entry that can return. Its signature is the routine's keeping of the model, its
-  read of the bindings' source and its keeping of the passes (three words at +0x34); its guard, its read of the model's
-  animation state and the test that ends a model with none (two words at +0).
-- **What it hands back**: memory only. The pass returns nothing. Four of its 21 call sites (in f_802ca820, f_82c3d740,
-  f_83b08450 and f_826c4b00) were walked from the return over the game's code, both ways at each branch and two levels
-  up: no caller-saved register and no flag is read before it is written. The kit's port notes found the same for all 21.
-- **The interface**: the kernel reads guest memory in whole spans the hook serves in place (`view`: one check and one
-  pointer a span, a few a pass; the game image is readable without asking), keeps its own copy of what the pass
-  changes in a store the hook lends it, and returns the bytes the pass writes as one list of runs. The hook checks the
-  whole list, then publishes it, or nothing. A model whose pass declined runs lifted without the kernel for its next
-  seven calls (the crate's README, "The model pass").
-- **Reads.** On a call it answers, the hook reads guest memory only on pages the game's routine also reads or writes
-  on that call (or in the game image, which is always committed). A view may cover bytes the routine skips, but never
-  a page the routine would not touch, so the hook cannot commit memory or fault where the routine would not. Writes
-  match the routine's byte for byte.
-- **Code mods.** The pass answers only where its code is the game's own, as the other pieces: its spans are the pass
-  and every routine of main its kernel stands in for (41: the routines the game's pass ran on the returning cases of
-  its kit, 80,000 generated models in Unicorn with a hook on every block, and the curve evaluators those models did not
-  reach). A patch of any of them runs the pass lifted. The method entries it reads from the game's tables are compared
-  with the ones it knows besides: a mod that swaps a table entry runs lifted.
+The primary part samples the model's clips, blends its layers and produces the bound skeletons' local bone
+matrices. It does the curves and the bone matrices itself, so when it answers those sites (the leaf sites wired)
+are not reached; when it declines, the lifted primary part runs with those hooks as `HOS_NATIVE_ANIMATION` says.
+The game runs the binding-source observer before the jump site and processes pending, secondary and
+material work after it. A successful callback publishes the primary part's byte runs and jumps to the secondary
+part. The two default pose methods perform no work. Any other method in the slot the current path needs
+requires translated execution. The crate README describes admission, the read and write rules and check mode.
 
 ### How it was made
 
-The kit (`pass/SPEC.md`, `pass/INTERFACE.md`, the header `anim_pass.h`) was started by a Codex session (gpt-6.2-astra,
-`01a24abe-7695-7b81-90b4-579b48d08696`), which stopped when its disk filled; a Claude Opus 5.5 worker of the project's
-run finished it and proved its reference, and another Claude Opus 5.5 worker amended it on 2026-12-06 so that an
-editable view publishes only bytes the pass writes and reads stay on the pass's pages. That interface took a request
-of the hook for each field, and the hook's share cost more than the kernel saved (a fresh model's pass measured
-24,256 ns through it against main's 17,840). A third Claude Opus 5.5 worker amended the kit the same day for bulk
-access: whole spans served in place, the image readable without asking, a private store, and the writes returned as
-one list.
-
-The kernel was written by a fresh Claude Fable 5.2 session (`5ead0b70-3f3a-4a16-9b52-1c9e0456771b`) given only the
-kit's public files (`SPEC.md`, `INTERFACE.md`, the headers, the check's description) and the check's output;
-`pass/BRIEF.md` is its prompt. Its session log shows it opened those files and its own, and one file outside its
-folder: the saved output of its own check run. It passed the kit's check: four seeds of 20,000 models, the data at
-64 GB and just below 2^39, flush-to-zero off and on, both builds the interface names, 640,000 comparisons of values,
-the bytes written and the pages read, 0 mismatches; the same check run again apart from the session passed too. The
-kernel is in the crate as it was written (line endings aside). It leaves on a decline with `longjmp`; the crate's
-build names mingw's plain one for it (`build.rs`), which the proof below ran with.
+A separate session wrote the behavioural kit and amended it on 2026-12-08 to define the primary part.
+A fresh Claude Fable 5.2 session saw only the public kit files and the gate's results and wrote the kernel
+from that specification. The crate uses the gated file byte for byte and links its own curve, rotation and
+bone kernels. The gate is `run/gates/animpass-widen-fable-1`. The public [spec](pass/SPEC.md),
+[interface](pass/INTERFACE.md) and [kernel brief](pass/BRIEF.md) describe its contract.
 
 ### What was proven
 
-- **The hook against the game's pass**: the crate's callback on the stand-in host, fed the kit's own cases and its
-  Unicorn run of the game's pass on the user's dump: seeds 11 and 31, 20,000 models each, the data at 64 GB and just
-  below 2^39, flush-to-zero off and on, two rounds: 0 mismatches in 320,000 cases, 11,522 answered a run. A run that
-  keeps the hook's memory of declined models across cases (the kit reuses model addresses) is exact too. An answered
-  case: the routine returned and needed no decline, every byte of the 64 KiB data arena equal to Unicorn's, the bytes
-  the hook published exactly the bytes the routine stored (stores of unchanged values included), every page the kernel
-  viewed one the routine read or wrote or the game image, the registers and the stack untouched. A declined case:
-  nothing written. Three altered copies of the hook were caught by the same proof (seed 12, 3,000 models, 1,726
-  answered): one that left the last run of the list unstored (1,652 cases failed, as values), one that stored each run
-  a byte longer (1,652, as the write set) and one that stored a run that follows another on its page 8 bytes away
-  (1,513, as values).
-- **The bench's models**: the 128 ordinary models of the production timing (the kit bench's recipe: one and two
-  layers, fresh and cached clocks, 48 to 80 bones, both placements, FZ) through the same proof: 128 answered, 0
-  mismatches.
-- **Check mode**: the crate's tests plant a wrong byte, a byte the pass never writes published with its own value, and
-  a write left out; each is a mismatch.
-- **In the game**: owed (a check run, and the CPU time against main).
+The offline driver stops Unicorn at the jump and calls the production callback with the registers and
+memory at that point. It checks the primary part's bytes and write set, the pages viewed and the original
+registers and stack. Unicorn continues from the jump target on an answer or the site on a decline. Its
+final arena, caller stack, preserved registers, saturation bit, image and stop are compared with an
+uninterrupted run of the whole routine. The proof covers 20,000 cases per combination of two seeds, two
+guest data placements, both float flush modes and the baseline and x86-64-v3 builds. It also replays the
+recorded fixtures, exercises the decline memory and checks that dropping, widening or redirecting a store
+fails the comparison. In-game comparisons and CPU measurements for the cut are pending.
 
 ## Testing
 
@@ -382,8 +339,6 @@ build names mingw's plain one for it (`build.rs`), which the proof below ran wit
 
 ## Open points
 
-- A code mod that changes these routines away from the words the sites check is not seen at run time: the kernels
-  would still answer for them.
 - On by default, as the cloth. The in-game check (0 mismatches) and the CPU A/B (−0.95 %) above were run before the
   fix round's bone and rotation-row reads and before the curves' new kernel; both are owed again on the current head.
 - The Rust not yet built on a Linux system (its C compiled for Linux, the crate's build checked with Linux's target on

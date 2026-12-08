@@ -226,7 +226,7 @@ pub const PASS_WHY: [&str; 10] = [
     "two ranges of the model over each other in different roles",
     "more than the kernel holds (bones, layers, groups, its storage, its run list)",
     "a class guard not yet initialised",
-    "game code to call (an observer, a method other than the known ones, pending work, a target)",
+    "game code to call (a nondefault pose observer or an unknown method)",
     "a value outside the class it answers",
     "an operation this build cannot do",
     "a layer to bind again",
@@ -267,7 +267,7 @@ unsafe extern "C" {
     pub fn anim_world(call: *const WorldCall, o: *mut WorldOut, why: *mut c_int) -> c_int;
     /// Bone records to matrices (bones SPEC.md).
     pub fn anim_bone_matrices(call: *const BonesCall, res: *mut BonesResult, why: *mut c_int) -> c_int;
-    /// A model's whole animation pass (pass SPEC.md).
+    /// The primary part of a model's animation pass (pass SPEC.md).
     pub fn anim_model_pass(call: *const PassCall, run_count: *mut u32, reason: *mut c_int) -> c_int;
 }
 

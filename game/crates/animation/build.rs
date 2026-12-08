@@ -13,7 +13,7 @@
 //! build declines them all); the world and bone kernels answer at any level (their fused steps computed exactly
 //! without the instruction).
 
-/// The wired kernels and the rotation routines the model pass calls.
+/// The wired kernels and the rotation routines used by the primary part of the model pass.
 const KERNELS: &[&str] =
     &["kernels/anim_curves.c", "kernels/anim_bones.c", "kernels/anim_pass.c", "kernels/anim_rotations.c"];
 /// The remaining unwired kernels and the C layout probe for the offline tests.

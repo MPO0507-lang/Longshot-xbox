@@ -1,7 +1,5 @@
-//! `HOS_NATIVE_ANIMATION`: the game's skeletal animation maths (NintendoWare g3d's, under every animated model) on host
-//! code, bit for bit. On by default; `HOS_NATIVE_ANIMATION=0` runs all of it lifted. `HOS_NATIVE_ANIMATION_PASS`, its
-//! own switch, does the same for a model's whole animation pass, which calls the pieces below itself ([`pass`]): on by
-//! default, `=0` runs the pass lifted (its pieces then as `HOS_NATIVE_ANIMATION` says).
+//! The curves and the bone-matrix hooks run under `HOS_NATIVE_ANIMATION`. The primary part of the model pass runs under
+//! `HOS_NATIVE_ANIMATION_PASS`. Both default on. Setting both switches to zero turns off all native animation.
 //!
 //! The pieces (the kernels are `kernels/anim_*.c`, each written from a behavioural spec:
 //! docs/dev/reference/native-animation/):
@@ -15,7 +13,7 @@
 //! | palette | the two loops of `f_81500200` | a model's skinning matrix palette | unwired ([`palette`]) |
 //! | world | `f_81501180` | the bones' world matrices from their parents | unwired ([`world`]) |
 //! | bones | `f_814f9460` | the bones' blended records to their local matrices | entry, can return ([`bones`]) |
-//! | model pass | `f_802c7420` | a model's whole skeletal animation pass (its clips sampled, layers blended, bones built or scattered) | entry, can return ([`pass`]) |
+//! | model pass | primary part | the primary skeleton groups after the binding observer | jump, compare at the secondary part ([`pass`]) |
 //!
 //! What a hook hands back: what is read after it, and nothing else. A whole function: the memory it writes and its
 //! return value (the rotation rows' 1 in x0; the others return nothing); everything else it leaves (its scratch
@@ -24,7 +22,7 @@
 //! the one register the rest of `f_81500200` reads of what the loops leave.
 //!
 //! Each wired hook is a hook site (docs/dev/reference/hooks.md): the `animation.*` rows of `game/sites/sites.toml` (the
-//! curves and the bone matrices). The callbacks are engine callbacks ([`callbacks`], installed at start by
+//! curves, the bone matrices, the primary pass and its compare site). The callbacks are engine callbacks ([`callbacks`], installed at start by
 //! `game_core::engine`). An unwired piece has no site and no callback; its hook is run by the tests alone (the
 //! palette's, a jump over the loops, with check mode's compare at their way out).
 //!
@@ -128,7 +126,7 @@ pub fn mode() -> Mode {
     mode_of(mode_bits())
 }
 
-/// `HOS_NATIVE_ANIMATION_PASS`, read once: the whole model pass, apart from the leaf pieces.
+/// `HOS_NATIVE_ANIMATION_PASS`, read once: the primary model pass, independent of the curves and the bone-matrix hook.
 #[must_use]
 pub fn pass_mode() -> Mode {
     mode_of(bits_of(&PASS_MODE, PASS_SWITCH))
@@ -164,7 +162,7 @@ fn pass_mode_at_call() -> Mode {
     let m = bits_of(&PASS_MODE, PASS_SWITCH);
     if first_call(&PASS_MODE, m) && mode_of(m) != Mode::Off {
         host_sys::log::info(&format!(
-            "animation: a model's whole animation pass on the host ({PASS_SWITCH}{})",
+            "animation: the primary part of a model's animation pass on the host ({PASS_SWITCH}{})",
             if mode_of(m) == Mode::Check {
                 "=check: each call compared with the lifted code, which is kept"
             } else {

@@ -183,9 +183,8 @@ pub(crate) struct Expected {
 
 impl Expected {
     /// The destinations (with every range the answer writes, should one fall outside them) copied now, before the
-    /// lifted routine runs, then the answer's bytes laid over them. A destination of the inputs that cannot be read is
-    /// left out (the routine cannot write it either); `None` (not compared) only when a range the answer writes
-    /// cannot be read.
+    /// lifted routine runs, then the answer's bytes laid over them. For the pass, an incomplete graph or any
+    /// unreadable destination gives `None` (unchecked). Other pieces may omit unreadable, unwritten regions.
     pub(crate) fn new<W: Whole>(entry: &Regs, s: &W::Staged) -> Option<Self> {
         let mut writes: Vec<(u64, Vec<u8>)> = Vec::new();
         W::writes(s, &mut |at, b| writes.push((at, b.to_vec())));

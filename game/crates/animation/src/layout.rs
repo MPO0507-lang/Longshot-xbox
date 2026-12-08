@@ -328,27 +328,25 @@ const PASS_SPANS: &[(u64, u64)] = &[
     (0x83c6_2360, 0x10),
 ];
 
-/// The stack the pass and what it calls may use below the stack pointer at its entry: data there is declined (the
-/// routine's own frames would be written over it).
+/// Saved frame slots the continuation reads at the cut.
 pub(crate) const FRAME_MODEL: u64 = 48;
 pub(crate) const FRAME_PASSES: u64 = 60;
 pub(crate) const FRAME_BINDINGS_BELOW_FP: u64 = 8;
+/// Room below the site stack pointer for the primary part and its callees.
 pub(crate) const PASS_FRAME: u64 = 0x1_0000;
 
 /// The guest fields check mode follows to find what the pass may write (SPEC.md, "Objects and masks"). The model's
 /// animation state; the binding source's object cell array.
 pub(crate) const MODEL_STATE: u64 = 64;
 pub(crate) const BIND_CELLS: u64 = 40;
-/// The state's group count, its embedded pose header, its layers (count, array), its secondary records
-/// (count, array), its material records (count, array).
+/// Primary descriptor count, clip bindings and the state's group, pose and layer fields.
 pub(crate) const STATE_DESCRIPTORS: u64 = 144;
 pub(crate) const CLIP_BINDINGS: u64 = 88;
 pub(crate) const STATE_GROUPS: u64 = 8;
 pub(crate) const STATE_POSE: u64 = 24;
 pub(crate) const STATE_LAYERS: u64 = 56;
 pub(crate) const STATE_LAYER_ARRAY: u64 = 64;
-/// The state's selection fields the pass sets: the selected object (8 bytes), group (2), layer (2), and the pending
-/// count byte the secondary pass clears.
+/// The selected object, group and layer written by the primary part.
 pub(crate) const STATE_SELECTED_OBJECT: u64 = 232;
 pub(crate) const STATE_SELECTED_GROUP: u64 = 244;
 pub(crate) const STATE_SELECTED_LAYER: u64 = 252;
