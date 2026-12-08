@@ -21,6 +21,7 @@ pub mod items;
 pub mod magic;
 pub mod materials;
 pub mod menus;
+pub mod music;
 pub mod nav;
 pub mod output;
 pub mod pad;
