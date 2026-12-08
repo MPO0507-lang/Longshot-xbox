@@ -14,6 +14,7 @@
 #include <atomic>
 #include <chrono>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <system_error>
@@ -59,6 +60,11 @@ System sys;
 std::mutex mu;
 std::vector<std::string> calls, logs;
 int opened = 0;                 // (the streams opened so far: each by its number in the trace, from 1)
+// (the clock's skew when the standard was first asked after a peak, in this case: the time at the peak its log says; -1
+// before. A later try's skew is not the logged one's)
+std::atomic<int64_t> skew_at_standard{-1};
+std::atomic<bool> peak_asked{false};
+std::map<FILE*, std::unique_ptr<std::string>> stream_bytes;   // (a made-up stream's bytes, freed at its fclose)
 std::map<FILE*, int> streams;   // (the streams open now, by their numbers; a closed one's address may come back for another)
 std::map<FILE*, int> gone;      // (the streams closed, by their numbers, until the address comes back)
 std::string level_text;         // (the level file's bytes as the last fopen gave them)
@@ -80,6 +86,7 @@ void reset(const System& s = System()) {
     std::lock_guard lk(mu);
     sys = s;
     calls.clear(), logs.clear();
+    skew_at_standard.store(-1), peak_asked.store(false);
 }
 
 } // namespace
@@ -172,7 +179,6 @@ int __wrap_fstat(int fd, struct stat* st) {
 }
 int ioctl_answer(int fd, unsigned long req, const uint32_t* in, unsigned char* arg);
 extern std::atomic<int64_t> skew;
-std::atomic<int64_t> skew_at_standard{-1};   // (the clock's skew when the standard was last asked: the time at the peak it makes)
 int __wrap_ioctl(int fd, unsigned long req, ...) {
     va_list ap;
     va_start(ap, req);
@@ -180,7 +186,11 @@ int __wrap_ioctl(int fd, unsigned long req, ...) {
     va_end(ap);
     uint32_t in[4] = {};
     if (req == kCtxIoctl) memcpy(in, arg, sizeof in);
-    if (req == kCtxIoctl && in[0] == 6 && in[1] == 1) skew_at_standard.store(skew.load());
+    if (req == kCtxIoctl && in[0] == 6 && in[1] == 4) peak_asked.store(true);
+    if (req == kCtxIoctl && in[0] == 6 && in[1] == 1 && peak_asked.load()) {
+        int64_t unset = -1;
+        skew_at_standard.compare_exchange_strong(unset, skew.load());
+    }
     const int r = ioctl_answer(fd, req, in, arg);
     const int e = errno;
     record(fmt("ioctl %d %#lx op=%u flags=%u ctx=%u prio=%d", fd, req, in[0], in[1], in[2], (int32_t)in[3]));
@@ -247,11 +257,12 @@ FILE* __wrap_fopen(const char* path, const char* mode) {
     }
     const bool ours = level_path && file;
     FILE* f = nullptr;
+    std::unique_ptr<std::string> bytes;
     if (ours) {
-        static std::vector<std::string*> keep;   // (each stream's bytes, alive as long as the stream may be)
-        keep.push_back(new std::string(empty ? "" : text + "\n"));
-        f = keep.back()->empty() ? __real_fopen("/dev/null", "r") : fmemopen(keep.back()->data(), keep.back()->size(), "r");
+        bytes = std::make_unique<std::string>(empty ? "" : text + "\n");   // (the stream's bytes, alive until its fclose)
+        f = bytes->empty() ? __real_fopen("/dev/null", "r") : fmemopen(bytes->data(), bytes->size(), "r");
     }
+    if (f && bytes) stream_bytes[f] = std::move(bytes);
     const int n = f ? ++opened : 0;
     if (f) streams[f] = n, gone.erase(f);
     calls.push_back(f ? fmt("fopen %s %s #%d", path, mode, n) : fmt("fopen %s %s (none)", path, mode));
@@ -280,7 +291,10 @@ int __wrap_fclose(FILE* f) {
         gone[f] = streams[f];
         streams.erase(f);
     }
-    return __real_fclose(f);
+    const int r = __real_fclose(f);
+    std::lock_guard lk(mu);
+    stream_bytes.erase(f);   // (after the stream is closed: its bytes no longer read)
+    return r;
 }
 // (a thread: the harness's own, and the rule's unless the case has none to give)
 int __real_pthread_create(pthread_t* t, const pthread_attr_t* a, void* (*f)(void*), void* arg);
@@ -1046,8 +1060,8 @@ void whole_cases() {
     // (the change's log comes after its call: up to 30 s for a loaded machine, as the peak's; the time at the peak 31 s and
     // what passed meanwhile, not the hold's 30)
     must(logged_soon("adaptive: standard", 30000), "the rule's thread: its try of the standard logged within 30 s");
-    // (31 s and more where the standard was asked with the skew; 30 s and more where the hold passed before it, the test
-    // thread held up)
+    // (31 s and more where the first standard after the peak was asked with the skew; 30 s and more where the hold passed
+    // before it, the test thread held up)
     const long at_peak = skew_at_standard.load() >= 31000000000LL ? 31 : 30;
     check(logged_number("adaptive: standard (tried after ") >= at_peak,
           "the rule's thread: the standard's log says the time at the peak, not the hold's 30");
