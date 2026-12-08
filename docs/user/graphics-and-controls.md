@@ -150,6 +150,7 @@ preset.
 | | Autosaves to keep | 1 to 40: how many autosaves are kept before the oldest is replaced; manual saves have no limit (after a restart; [Saves](saves.md)) | 6 |
 | | Disable low health warning | Off, On (stops the beep and Link's red flash at low health. The hearts still glow.) | Off |
 | | Area name banner | Off, On (the place's name at the top of the screen for a few seconds as you enter a new area) | Off |
+| | Achievement alerts | Off, On (a pop-up at the top right for a few seconds as you earn an achievement; the list is the Achievements mod's page, in the Mods tab) | On |
 | | Skip opening | Off, On (skips the new-game opening: the story movie and the fairy waking your character; later cutscenes and the title screen stay) | Off |
 | | Discord status | Opens the Discord status page ([Discord status](#discord-status)): Status text, Picture, Picture's text, Discord application id, Let mods set my Discord status (Off, On) | |
 | | Bug report | Saves a report into a new folder in `diagnostics/bug-reports` (`bug-reports` before 4.0) | |

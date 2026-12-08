@@ -149,7 +149,7 @@ and played are required:
 | `system/mods-tab` | the Mods tab, where the player switches mods and answers permission prompts: without it a mod switched off could only come back through the launcher |
 
 Every other system mod is optional (Widescreen UI, Shadows, Grass, HDR, Scene, Camera centering, Controller speaker,
-Sprint and walk, Cheats, Area names, the text mods, the Discord status, the mod inspector and the rest): off, it does
+Sprint and walk, Cheats, Area names, Achievements, the text mods, the Discord status, the mod inspector and the rest): off, it does
 not start, and its settings' rows leave the menu (their values are kept for when it is on again). Scene is optional
 though Widescreen UI reads it: with Scene off the world counts as drawn, so the output effects run as in play and the
 Ultrawide menus row's sides do not show; the picture, the HUD and the game play as before. An optional mod's settings that the

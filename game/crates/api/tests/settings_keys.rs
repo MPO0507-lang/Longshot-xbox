@@ -19,6 +19,7 @@ fn root() -> PathBuf {
 /// (a key: the value its row saves, as players' files hold them; longshot-game's settings_now tests read this table's
 /// lines, `    ("key", ...`)
 const FROZEN: &[(&str, &str)] = &[
+    ("achievement_alerts", "game:ACHIEVEMENTS"), // (new with the achievements system mod's pop-up)
     ("amd_anti-lag_2", "&opts.antilag"),
     ("anisotropic_filtering", "&opts.anisotropy"),
     ("area_name_banner", "game:AREA_NAMES"), // (new with the area names system mod's banner)

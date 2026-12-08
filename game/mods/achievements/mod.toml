@@ -1,0 +1,26 @@
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+id = "system/achievements"
+name = "Achievements"
+version = "1.0.0"
+description = "51 milestones of the game, each unlocked once on this PC, with a pop-up as one is earned and a list of them all."
+author = "Longshot"
+license = "GPL-3.0-or-later"
+api = "0.1"
+runtime = "js"
+entry = "src/main.tsx"
+permissions = ["state.read", "items.read", "settings.read", "storage", "ui.hud", "ui.settings"]
+reads = ["system/cheats:debug_tools"]
+system = { enabled = "always" }
+
+[game]
+builds = ["*"]
+
+[[settings]]
+id = "achievement_alerts"
+type = "toggle"
+label = "Achievement alerts"
+help = "Shows a pop-up at the top right for a few seconds when you earn an achievement."
+default = true
+place = { tab = "gameplay", order = 520, before = "bug_report" }
+store = "options"
+presetExempt = true

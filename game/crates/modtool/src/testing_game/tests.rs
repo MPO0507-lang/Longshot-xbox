@@ -1847,7 +1847,7 @@ fn timed(test: &str) -> bool {
 fn passed_floor(name: &str) -> usize {
     match name {
         "menu" | "mods-tab" | "crt" | "colour-vision" | "colour-adjust" | "area-names" | "mod-inspector"
-        | "fps-counter" | "benchmark" | "controller-speaker" | "progress" => 5,
+        | "fps-counter" | "benchmark" | "controller-speaker" | "progress" | "achievements" => 5,
         "skip-title" => 4,
         _ => 1,
     }
