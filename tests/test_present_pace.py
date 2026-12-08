@@ -65,7 +65,7 @@ def wiring():
 
 def unit(cxx, tmp):
     exe = Path(tmp, "present_pace_test")
-    subprocess.run([cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-I", str(ROOT / "gpu" / "vk"),
+    subprocess.run([cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "gpu" / "vk"),
                     str(ROOT / "tests" / "present_pace_test.cpp"), "-o", str(exe)], check=True)
     out = subprocess.run([str(exe)], capture_output=True, text=True)
     print(out.stdout.strip())
