@@ -485,6 +485,46 @@ mod tests {
         assert_eq!(record(Some(full.as_bytes()), &request("mooki/x", "granted", "[]"), &of).unwrap_err().code(), 7);
     }
 
+    /// A grant taken back from a compact file just under the limit is kept, though the file written the usual way would
+    /// pass it: what narrows the file always fits (the builder's narrowing of a confined game's ask, the game's own).
+    #[test]
+    fn a_grant_taken_back_from_a_compact_file_at_the_limit_is_kept() {
+        let (f, pad) = (from('1'), from('2'));
+        // (a file as another program writes it: no whitespace between its tokens)
+        let squeeze = |t: &str| {
+            let (mut out, mut string, mut escaped) = (String::new(), false, false);
+            for c in t.chars() {
+                if string {
+                    escaped = !escaped && c == '\\';
+                    string = escaped || c != '"';
+                } else if c == '"' {
+                    string = true;
+                } else if c.is_whitespace() {
+                    continue;
+                }
+                out.push(c);
+            }
+            out
+        };
+        let padded = |n: usize| {
+            let one = edit(None, "mooki/x", &f, "granted", "[\"memory.read\",\"memory.write\"]").unwrap();
+            let two =
+                edit(Some(one.as_bytes()), "pad/x", &pad, "net", &format!("[\"net:https://{}.example\"]", "a".repeat(n)))
+                    .unwrap();
+            squeeze(&two)
+        };
+        let base = padded(0).len();
+        let full = padded(LIST_MAX - 1 - base);
+        assert_eq!(full.len(), LIST_MAX - 1);
+        let of = |_: &str| Some(from('1'));
+        let (_, _, out) = record(Some(full.as_bytes()), &request("mooki/x", "granted", "[\"memory.read\"]"), &of)
+            .expect("a grant taken back is kept");
+        assert!(out.len() < LIST_MAX, "{} bytes", out.len());
+        let list = ModsList::parse(out.as_bytes()).unwrap();
+        assert_eq!(entry(&list, "mooki/x", &f).unwrap().raw("granted"), Some("[\"memory.read\"]"));
+        assert!(list.entry("pad/x").is_some(), "the rest of the file as it was");
+    }
+
     #[test]
     fn its_place() {
         let p = std::path::Path::new("/p/ana");
