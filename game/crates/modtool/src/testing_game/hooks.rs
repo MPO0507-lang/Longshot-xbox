@@ -354,6 +354,9 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         "toTitle" => {
             g.world.set_mode(Mode::Title);
             g.world.set_link(false);
+            // (no lock-on and nothing for Navi to attend to on the title: back in play, both are set again)
+            g.world.set_target(None);
+            g.world.set_attention(None, 0);
             Ok(J::Null)
         }
         "setState" => {

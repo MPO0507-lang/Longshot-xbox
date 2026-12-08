@@ -1051,6 +1051,7 @@
         return self();
       },
       setAttention(key, kind) {
+        finite(kind, "setAttention: the kind");
         call("setAttention", { key: key ?? null, kind: kind ?? null });
         return self();
       },

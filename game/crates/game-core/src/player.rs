@@ -100,8 +100,36 @@ pub struct Player {
 }
 
 /// The last update's actor and when it was (both written by it, read by anyone: each whole).
-static ACTOR: AtomicU64 = AtomicU64::new(0);
-static SEEN_NS: AtomicI64 = AtomicI64::new(0);
+struct LastSeen {
+    actor: AtomicU64,
+    ns: AtomicI64,
+}
+
+impl LastSeen {
+    const fn new() -> Self {
+        Self { actor: AtomicU64::new(0), ns: AtomicI64::new(0) }
+    }
+}
+
+#[cfg(not(any(test, feature = "fake")))]
+static LAST_SEEN: LastSeen = LastSeen::new();
+
+// (a fake game's memory and clock are its thread's, and so is its Link: the tests run fake games side by side)
+#[cfg(any(test, feature = "fake"))]
+std::thread_local! {
+    static LAST_SEEN: LastSeen = const { LastSeen::new() };
+}
+
+fn with_seen<R>(f: impl FnOnce(&LastSeen) -> R) -> R {
+    #[cfg(not(any(test, feature = "fake")))]
+    {
+        f(&LAST_SEEN)
+    }
+    #[cfg(any(test, feature = "fake"))]
+    {
+        LAST_SEEN.with(f)
+    }
+}
 /// [`progress`]'s counts, -1 until counted.
 static TOKENS: AtomicI32 = AtomicI32::new(-1);
 static PIECES: AtomicI32 = AtomicI32::new(-1);
@@ -117,9 +145,9 @@ pub fn progress(tokens: Option<u32>, pieces: Option<u32>) {
 
 /// Link's update, after its checks (`game_player_seen`): his actor, his air peak as his own thread has it, and now.
 pub fn seen(actor: u64) {
-    ACTOR.store(actor, Ordering::Relaxed);
+    with_seen(|l| l.actor.store(actor, Ordering::Relaxed));
     sample_air_peak(actor);
-    SEEN_NS.store(host_sys::time::now_ns(), Ordering::Release);
+    with_seen(|l| l.ns.store(host_sys::time::now_ns(), Ordering::Release));
 }
 
 /// His air peak as his last update's site sampled it, with the actor it is his for: written by [`sample_air_peak`]
@@ -175,7 +203,7 @@ fn sample_air_peak(actor: u64) {
 /// When Link's update last ran, the host's clock in ns (`game_player_seen_ns`): `None` never.
 #[must_use]
 pub fn seen_ns() -> Option<i64> {
-    Some(SEEN_NS.load(Ordering::Acquire)).filter(|&t| t != 0)
+    Some(with_seen(|l| l.ns.load(Ordering::Acquire))).filter(|&t| t != 0)
 }
 
 /// A pointer field to follow: read whole, 8-aligned, not 0 (a torn record's is anything).
@@ -327,7 +355,7 @@ fn is_link(actor: u64) -> bool {
 /// The last updated actor while it still is Link and was updated within [`PLAYER_PRESENT_NS`].
 fn now_actor() -> Option<u64> {
     let seen = seen_ns()?;
-    let actor = ACTOR.load(Ordering::Relaxed);
+    let actor = with_seen(|l| l.actor.load(Ordering::Relaxed));
     (host_sys::time::now_ns() - seen < PLAYER_PRESENT_NS && is_link(actor)).then_some(actor)
 }
 
@@ -342,8 +370,8 @@ pub fn actor() -> Option<u64> {
 /// build does not name the attention system: the actor the attention system's lock-on link names
 /// ([`layout::ATTENTION_LOCK_ON`]), with its serial, as the game's own QueryAttentionSenderGetCheckIsLockedOn tests it
 /// (an id, the handle's the same, an actor there not being torn down: [`crate::actors::link_actor`]). Bounded reads, no
-/// lock, any thread: the system updates on the game's job threads, so it may be a frame late; a link read while it
-/// changes has a handle and an id that do not agree, and reads as none.
+/// lock, any thread, copies that never fault ([`linked`]): the system updates on the game's job threads, so it may be
+/// a frame late; a link read while it changes has a handle and an id that do not agree, and reads as none.
 #[must_use]
 pub fn target() -> Option<crate::actors::ActorRef> {
     now_actor()?;
@@ -351,10 +379,19 @@ pub fn target() -> Option<crate::actors::ActorRef> {
     if var == 0 {
         return None;
     }
-    let system = mem::read::<u64>(var, 0).filter(|&p| p != 0 && p & 7 == 0)?;
-    let address = crate::actors::link_actor(system.checked_add(layout::ATTENTION_LOCK_ON)?)?;
-    let serial = crate::layout::actors::SERIAL.read(address)?;
-    Some(crate::actors::ActorRef { address, serial })
+    let system = mem::copy::<u64>(var, 0).filter(|&p| p != 0 && p & 7 == 0)?;
+    linked(system.checked_add(layout::ATTENTION_LOCK_ON)?)
+}
+
+/// The actor a link the game keeps on its own threads names now, with its serial: [`crate::rules::link_state`]'s test
+/// (the serial read while the handle still names the actor, so a handle given to another actor between the reads is
+/// none, not the new actor), in copies that never fault (the game may give the records back meanwhile: on Windows a
+/// plain read of a decommitted page would commit it).
+fn linked(link: u64) -> Option<crate::actors::ActorRef> {
+    match crate::rules::link_state(link, crate::rules::Reads::Copied) {
+        crate::rules::Linked::Actor { actor, serial } => Some(crate::actors::ActorRef { address: actor, serial }),
+        _ => None,
+    }
 }
 
 /// What Navi attends to now: the actor she flies to, which the target button would lock on to, and its kind.
@@ -374,31 +411,33 @@ fn navi() -> Option<u64> {
     if var == 0 || class == 0 {
         return None;
     }
-    let owner = mem::read::<u64>(var, 0).filter(|&p| p != 0 && p & 7 == 0)?;
-    let parts = layout::NAVI_OWNER_PARTS.read_ptr(owner)?;
-    if u64::from(layout::NAVI_PARTS_COUNT.read(parts)?) <= layout::NAVI_PART {
+    // (each pointer followed in a copy that never faults: the game may give the records back meanwhile)
+    let ptr = |base: u64, off: u64| mem::copy::<u64>(base, off).filter(|&p| p != 0 && p & 7 == 0);
+    let owner = ptr(var, 0)?;
+    let parts = ptr(owner, layout::NAVI_OWNER_PARTS.offset())?;
+    if u64::from(layout::NAVI_PARTS_COUNT.copy(parts)?) <= layout::NAVI_PART {
         return None;
     }
-    let array = layout::NAVI_PARTS.read_ptr(parts)?;
-    let part = mem::read_ptr(array, 8 * layout::NAVI_PART).filter(|&p| p & 7 == 0)?;
-    let vtable = mem::read_ptr(part, 0)?;
-    (mem::read::<u64>(vtable, 0)? == class).then_some(part)
+    let array = ptr(parts, layout::NAVI_PARTS.offset())?;
+    let part = ptr(array, 8 * layout::NAVI_PART)?;
+    let vtable = ptr(part, 0)?;
+    (mem::copy::<u64>(vtable, 0)? == class).then_some(part)
 }
 
 /// What Navi attends to now (`None` when nothing, Link is not present, or the build does not name her): the actor her
 /// attention link names ([`layout::NAVI_ATTENTION`]), as QueryNaviGetAttentionActorLink reads it, and the kind
 /// QueryNaviAttentionType answers. She attends to what Link can Z-target near him before the button is held, and to
 /// what he is locked on to while it is. Bounded reads, no lock, any thread: she updates on the game's threads, so a
-/// change may show a frame late; a link read while it changes reads as none.
+/// change may show a frame late; a link read while it changes reads as none. The kind is read after the link: when she
+/// turns to another actor between the two reads, the kind may be the new one's for a frame.
 #[must_use]
 pub fn attention() -> Option<Attention> {
     now_actor()?;
     let part = navi()?;
-    let address = crate::actors::link_actor(part.checked_add(layout::NAVI_ATTENTION)?)?;
-    let serial = crate::layout::actors::SERIAL.read(address)?;
-    let mode = layout::NAVI_MODE.read(part)?;
-    let kind = if mode == layout::NAVI_MODE_ATTEND { layout::NAVI_KIND.read(part)? } else { mode };
-    Some(Attention { target: crate::actors::ActorRef { address, serial }, kind })
+    let target = linked(part.checked_add(layout::NAVI_ATTENTION)?)?;
+    let mode = layout::NAVI_MODE.copy(part)?;
+    let kind = if mode == layout::NAVI_MODE_ATTEND { layout::NAVI_KIND.copy(part)? } else { mode };
+    Some(Attention { target, kind })
 }
 
 /// Link now (`game_player_read`). When he is not present, the position and velocity are not read; life, rupees and

@@ -80,14 +80,17 @@ and keeps it to use again.
 the id `u32::MAX` when none). An attention sender is "locked on" for the game when that link names its own actor:
 QueryAttentionSenderGetCheckIsLockedOn (f_80b52560) tests the id, then the link as `link_actor` does, then compares
 ids; QueryAttentionSystemLockOnCursorInfo (f_829d85d0) reads the same object's cursor points. The read is
-`link_actor` on that link and the actor's serial, at the acquire phase, with bounded reads (the system updates on the
-job threads: a link caught mid-change has a handle and an id that disagree, and reads as none); the API names the actor
-through the list's `by_address`, so an actor the list does not have reads null. Whether Link locks on to an actor
+`rules::link_state` on that link, in copies that never fault (`Reads::Copied`: the system updates on the job threads
+and may give records back meanwhile, and on Windows a plain read of a decommitted page would commit it): the id, the
+handle, the actor and its serial, then the handle again, so a link caught mid-change, or a handle given to another
+actor between the reads, reads as none rather than as the wrong actor. It is read at each call, not cached for the
+frame, and the API names the actor through the list's `by_address` as the list is then (an actor spawned this frame is
+there from its `spawned` event on), so an actor the list does not have reads null. Whether Link locks on to an actor
 (distance, angle, an attention client turned off, a client whose files are wrong) is the game's, and only
 `player.target()` with the target button held shows it.
 
 Runs (2026-12-08, `dev.py game-tests` from `kokiri-start`, Windows, this PC's NVIDIA GPU): with ZL held by hand on
-Saria, `player.target()` named her (`Npc_Kokiri_Saria_Child`) from the frame the game set the link (id 0x156) and
+Saria, `player.target()` named her (`Npc_Kokiri_Saria_Child`) from the frame the game set the link and
 the camera's own lock-on flag (bit 0x1000 of the halfword at +0x250 of the object at 0x84e40c08, what
 QueryGenericIsGameCameraLockOn tests) came on, and null from the frame both went off, twice in a run and again in a
 second run. Not an actor's attention sender's own state: every actor with a prompt has one (hearts and rupees too,
@@ -101,7 +104,9 @@ variable at the named location `player.naviOwner` holds, its +0x1f0 a parts tabl
 at index 34 when the count is above it and the part's vtable's slot 0 is the named function `player.naviClass` (the
 game's own class test). In that part, +0xa68 is an actor link to what she attends to (the next two links, +0xa80 and
 +0xa98, are not read: +0xa80 kept the last one after she left it). The kind is the u32 at +0xb48 while her mode (the
-u32 at +0x1084) is 4, the mode otherwise, as QueryNaviAttentionType answers. f_80ccf800's first test (the owner's
+u32 at +0x1084) is 4, the mode otherwise, as QueryNaviAttentionType answers. The walk and the link are read as the
+lock-on's are (copies, `link_state`, at each call); the kind is read after the link, so when she turns to another
+actor between the two reads the kind may be the new one's for a frame. f_80ccf800's first test (the owner's
 +0x430 object's +0x18 against a value it asks for, and a flag at the owner's +0x490, answering no part) is not
 repeated, and what it guards is not known yet.
 

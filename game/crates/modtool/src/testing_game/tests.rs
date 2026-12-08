@@ -149,7 +149,7 @@ fn the_lock_on_target_is_read_as_the_lists_actor() {
         "mod.toml",
         crate::testing::toml_of(
             r#"{ "id": "local/ztarget", "name": "Z", "version": "0.1.0", "api": "0.1", "runtime": "js",
-  "entry": "src/main.js", "multiplayer": "all", "permissions": ["actors.read"] }"#,
+  "entry": "src/main.js", "multiplayer": "all", "permissions": ["actors.read", "state.read"] }"#,
         ),
     );
     s.write("src/main.js", "");
@@ -157,6 +157,7 @@ fn the_lock_on_target_is_read_as_the_lists_actor() {
         "test/t.test.js",
         r#"import player from "longshot/player";
 import actors from "longshot/actors";
+import { update } from "longshot/game";
 export default {
   "locked on, then not": async (game, assert) => {
     game.enterMap("test-field").setPlayer({ position: { x: 0, y: 0, z: 0 } });
@@ -188,13 +189,39 @@ export default {
     game.toTitle();
     await game.frames(1);
     assert.equal(player.target(), null, "no Link on the title");
+    game.enterMap("test-field").setPlayer({ position: { x: 0, y: 0, z: 0 } });
+    await game.frames(1);
+    assert.equal(player.target(), null, "back in play: no lock-on until one is made again");
+    game.setTarget("kokiri");
+    await game.frames(1);
+    assert.equal(player.target()?.file, "Npc_Kokiri_Boy");
     assert.throws(() => game.setTarget("nobody"), /no actor "nobody"/);
+  },
+  "an actor spawned this frame: null at update, there from its spawned event": async (game, assert) => {
+    game.enterMap("test-field").setPlayer({ position: { x: 0, y: 0, z: 0 } });
+    await game.frames(1);
+    const seen = [];
+    const sub1 = update.on(() => seen.push(["update", player.target()?.file ?? null, player.attention()?.target.file ?? null]));
+    const sub2 = actors.spawned.on((e) => seen.push(["spawned " + e.file, player.target()?.file ?? null, player.attention()?.target.file ?? null]));
+    game.setActor("kokiri", { file: "Npc_Kokiri_Boy" });
+    game.setTarget("kokiri").setAttention("kokiri");
+    await game.frames(1);
+    sub1.off(); sub2.off();
+    assert.deepEqual(seen, [
+      ["update", null, null],
+      ["spawned Npc_Kokiri_Boy", "Npc_Kokiri_Boy", "Npc_Kokiri_Boy"],
+    ], "read before the list has it, then from its spawned event on, in the same frame");
   },
 };"#,
     );
     let r = run_dir(&s, None);
     assert_eq!(status_of(&r, "locked on, then not").status, Status::Passed, "{r:#?}");
     assert_eq!(status_of(&r, "none outside play").status, Status::Passed, "{r:#?}");
+    assert_eq!(
+        status_of(&r, "an actor spawned this frame: null at update, there from its spawned event").status,
+        Status::Passed,
+        "{r:#?}"
+    );
 }
 
 /// `player.attention()` through the script API: the fake game's Navi (`setAttention`) read as the list's snapshot of
@@ -250,8 +277,16 @@ export default {
     game.toTitle();
     await game.frames(1);
     assert.equal(player.attention(), null, "no Link on the title");
+    game.enterMap("test-field").setPlayer({ position: { x: 0, y: 0, z: 0 } });
+    await game.frames(1);
+    assert.equal(player.attention(), null, "back in play: nothing until Navi attends again");
+    game.setAttention("kokiri", 2);
+    await game.frames(1);
+    assert.equal(player.attention()?.kind, 2);
     assert.throws(() => game.setAttention("nobody"), /no actor "nobody"/);
     assert.throws(() => game.setAttention("kokiri", -1), /the kind/);
+    assert.throws(() => game.setAttention("kokiri", Infinity), /finite/);
+    assert.throws(() => game.setAttention("kokiri", NaN), /finite/);
   },
 };"#,
     );

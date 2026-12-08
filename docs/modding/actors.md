@@ -91,8 +91,8 @@ whether this build reads them), and both are **Preview**: read from the game's c
 `player.target()` (`longshot/player`, `actors.read`) is what Link is locked on to now: that actor's snapshot, as
 `info()` gives it, or null when he is locked on to nothing (the target button not held, or held with nothing to lock on
 to), when there is no Link, or for an actor the list does not have. It is the game's own lock-on (its attention
-system's), read at the frame's serial point, so a change may show a frame late. Whether Link locks on to an actor
-is the game's (how far, which way he faces). Feature `player.target`; **Preview**: the lock-on and its end seen in
+system's), read at each call through the list as it is then (as `info()` is), so a change may show a frame late.
+Whether Link locks on to an actor is the game's (how far, which way he faces). Feature `player.target`; **Preview**: the lock-on and its end seen in
 runs on Kokiri, Saria and a sign, enemies not yet.
 
 ```js
