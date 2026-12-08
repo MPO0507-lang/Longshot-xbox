@@ -26,6 +26,9 @@
 //! changed: one line a grant, `<q|g|s> <slot> <count> <mod id> <item> <key>`, the slot `-` for none, `*` for every slot
 //! and the key %-escaped and `-` for none. A line of five fields (an older file's, with no slot) reads as belonging to
 //! none, and a saved one with a key as known in every slot (`*`), so nothing granted before is granted twice in any slot.
+//!
+//! **A mod's tests** call as `tests:<id>` and hold their mod's grants: their grants and `pending()` are their mod's
+//! ([`owner_of`]), given while it runs, its keys theirs.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -495,6 +498,12 @@ fn knows(kept: Option<i32>, slot: Option<i32>) -> bool {
     kept == slot || kept == Some(EVERY_SLOT)
 }
 
+/// The mod whose grants a caller's are: a mod's tests (`tests:<id>`) grant as their mod, which is the one that runs (a
+/// grant queued for `tests:<id>` would wait for ever).
+fn owner_of(id: &ModId) -> &str {
+    id.as_str().strip_prefix("tests:").unwrap_or(id.as_str())
+}
+
 /// Whether a grant of `slot` is given while `now` is played: its own slot's playthrough, or it belongs to none.
 #[must_use]
 pub fn for_slot(slot: Option<i32>, now: Option<i32>) -> bool {
@@ -779,7 +788,7 @@ impl ItemsApi for Services {
         let slot = self.storage.borrow().slot(cx.main()?);
         let mut it = self.items.borrow_mut();
         it.load(self.disk.as_ref());
-        let owner = cx.mod_id.as_str();
+        let owner = owner_of(cx.mod_id);
         if !key.is_empty() {
             if it.grants.iter().any(|g| g.owner == owner && g.key == key && knows(g.slot, slot)) {
                 crate::bindings::resolve::items_grant(promise, GrantResult::Known);
@@ -816,7 +825,8 @@ impl ItemsApi for Services {
         let now = self.storage.borrow().slot(cx.main()?);
         let mut it = self.items.borrow_mut();
         it.load(self.disk.as_ref());
-        let mine = |g: &&Grant| g.state == GrantState::Queued && g.owner == cx.mod_id.as_str() && for_slot(g.slot, now);
+        let owner = owner_of(cx.mod_id);
+        let mine = |g: &&Grant| g.state == GrantState::Queued && g.owner == owner && for_slot(g.slot, now);
         Ok(it.grants.iter().filter(mine).count() as i64)
     }
 

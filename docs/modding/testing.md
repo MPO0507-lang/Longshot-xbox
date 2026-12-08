@@ -179,6 +179,9 @@ whatever your manifest lists; what it subscribes to (its pad filter, the events 
 This keeps a test from passing on a permission its mod lacks; it is no sandbox against a test's own code, which can
 reach those permissions through the setup API.
 
+A grant your tests make (`items.grant`, `game.give`) is your mod's, as if the mod had made it: in its queue
+(`game.grants`, `items.pending()`), its keys the mod's, given while the mod runs and holds `items.grant`.
+
 ## What a result says
 
 `results.json` holds every mod's tests: `{ "passed", "failed", "skipped", "exit", "mods": [{ "mod", "tests": [{ "file",
