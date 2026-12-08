@@ -253,13 +253,13 @@ pub(crate) const OUT_TRANSLATION: usize = 0x50;
 
 // ---- the whole model pass (f_802c7420) ----
 
-/// A model's whole skeletal animation pass: `animation.pass`' function.
+/// The routine containing the primary pass.
 pub(crate) const PASS_FN: u64 = 0x802c_7420;
 /// The model, the source of its object bindings, the passes asked for (the low 32 bits: bit 0 the skeletal groups,
-/// bit 1 the secondary bindings, bit 2 the material records).
-pub(crate) const MODEL_X: usize = 0;
+/// bits 1 and 2 belong to the remainder).
+pub(crate) const MODEL_X: usize = 25;
 pub(crate) const BINDINGS_X: usize = 1;
-pub(crate) const PASSES_X: usize = 2;
+pub(crate) const PASSES_X: usize = 27;
 
 /// The library the pass kernel is told of (`AnimPassLibrary`): the curves' dispatch, the cells it reads (the class
 /// guard's ready byte's cell, the primary class's method cell, the sampling, rotation-row and blend method tables'
@@ -280,19 +280,14 @@ pub(crate) static PASS_LIBRARY: crate::ffi::PassLibrary = crate::ffi::PassLibrar
     rotation_rows: ROT_ROWS_FN,
     blend_angles: 0x814f_59a0,
     blend_quaternions: 0x814f_5a60,
+    pose_observer_cells: [0x84cd_94e0, 0x84cd_94e8],
 };
 
-/// `f_802c7420` (982 instructions), then every routine of main the kernel stands in for: the routines the game's pass
-/// ran, by the lift's function table, on the cases of its kit that returned (80,000 generated models, the kit's
-/// oracle with a hook on every block; 33 routines of main with the pass itself), and the eight routines of
-/// [`CURVE_LIB`] those models' curves did not reach (the kernel evaluates all twelve). They are the pass's own
-/// helpers, the samplers, the curves and their evaluators, the blends, the rotation rows, the bone matrices and their
-/// thunk (every span of [`ROT_ROWS_CODE`], [`CURVES_CODE`] and [`BONES_CODE`] is here), the method entries
-/// [`PASS_LIBRARY`] names, and four of main's import stubs (`sqrtf`'s among them). The SDK's routines they reach are
-/// not main's: no patch can write them ([`BONES_CODE`]). Some of these run only on a pass the kernel declines (a
-/// layer bound again): a patch there runs the pass lifted too, which is the routine's own.
+/// The routine through the primary part's end, its absorbed helpers, the two default observer methods,
+/// and all supported curve, rotation, blend and bone implementations, including the bone thunk and sqrtf stub.
+/// The binding observer and the remainder execute in the game. Only main can receive an ExeFS patch.
 pub(crate) static PASS_CODE: native_hook::Stock = native_hook::Stock::new(&[
-    (PASS_FN, 0xf60),
+    (PASS_FN, 0x414),
     (0x802c_7350, 0x70),
     (0x802c_73c0, 0x60),
     (0x802c_8380, 0x10),
@@ -300,9 +295,6 @@ pub(crate) static PASS_CODE: native_hook::Stock = native_hook::Stock::new(&[
     (0x802c_83c0, 0xc0),
     (0x802c_8480, 0xa0),
     (0x802c_8520, 0x120),
-    (0x8051_32f0, 0x110),
-    (0x8075_3ee0, 0xf0),
-    (0x809b_cef0, 0x430),
     (0x814e_e4a0, 0x120),
     (0x814e_f080, 0x180),
     (0x814e_f200, 0x180),
@@ -326,17 +318,17 @@ pub(crate) static PASS_CODE: native_hook::Stock = native_hook::Stock::new(&[
     (0x814f_6c60, 0x240),
     (0x814f_7080, 0x2c0),
     (0x814f_9460, 0x430),
-    (0x814f_c680, 0x140),
-    (0x814f_c7c0, 0x2a0),
     (0x83ad_d930, 0x10),
-    (0x83c6_1ca0, 0x10),
-    (0x83c6_1cb0, 0x10),
+    (0x83ad_d940, 0x10),
     (0x83c6_1d40, 0x10),
     (0x83c6_2360, 0x10),
 ]);
 
 /// The stack the pass and what it calls may use below the stack pointer at its entry: data there is declined (the
 /// routine's own frames would be written over it).
+pub(crate) const FRAME_MODEL: u64 = 48;
+pub(crate) const FRAME_PASSES: u64 = 60;
+pub(crate) const FRAME_BINDINGS_BELOW_FP: u64 = 8;
 pub(crate) const PASS_FRAME: u64 = 0x1_0000;
 
 /// The guest fields check mode follows to find what the pass may write (SPEC.md, "Objects and masks"). The model's
@@ -349,16 +341,11 @@ pub(crate) const STATE_GROUPS: u64 = 8;
 pub(crate) const STATE_POSE: u64 = 24;
 pub(crate) const STATE_LAYERS: u64 = 56;
 pub(crate) const STATE_LAYER_ARRAY: u64 = 64;
-pub(crate) const STATE_SECONDARY: u64 = 72;
-pub(crate) const STATE_SECONDARY_ARRAY: u64 = 80;
-pub(crate) const STATE_MATERIAL: u64 = 104;
-pub(crate) const STATE_MATERIAL_ARRAY: u64 = 112;
 /// The state's selection fields the pass sets: the selected object (8 bytes), group (2), layer (2), and the pending
 /// count byte the secondary pass clears.
 pub(crate) const STATE_SELECTED_OBJECT: u64 = 232;
 pub(crate) const STATE_SELECTED_GROUP: u64 = 244;
 pub(crate) const STATE_SELECTED_LAYER: u64 = 252;
-pub(crate) const STATE_PENDING: u64 = 255;
 /// The pose header's accumulator records' address, count (u16) and flags (u32); one accumulator's bytes.
 pub(crate) const POSE_RECORDS: u64 = 0;
 pub(crate) const POSE_COUNT: u64 = 10;
@@ -388,8 +375,3 @@ pub(crate) const SKEL_OUTPUT: u64 = 24;
 pub(crate) const SKEL_BONES: u64 = 72;
 pub(crate) const OUTPUT: u64 = 96;
 pub(crate) const OUTPUT_BODY: u64 = 16;
-/// A secondary record's bytes and flags (u16); a material record's bytes and flags (u16).
-pub(crate) const SECONDARY: u64 = 32;
-pub(crate) const SECONDARY_FLAGS: u64 = 24;
-pub(crate) const MATERIAL: u64 = 168;
-pub(crate) const MATERIAL_FLAGS: u64 = 160;

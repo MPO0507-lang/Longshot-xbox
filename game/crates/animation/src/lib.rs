@@ -198,6 +198,9 @@ pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
     }
     if p != Mode::Off {
         v.push(("animation.pass", pass::on_pass as SiteFn));
+        if p == Mode::Check {
+            v.push(("animation.passEnd", pass::on_pass_end as SiteFn));
+        }
     }
     v
 }

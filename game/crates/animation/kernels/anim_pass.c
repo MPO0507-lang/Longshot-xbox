@@ -1,1893 +1,1863 @@
-/* anim_pass.c: host kernel for one model's whole skeletal animation pass (SPEC.md, INTERFACE.md).
+/* anim_pass.c: host kernel for the primary part of a model's skeletal animation pass (SPEC.md, INTERFACE.md).
 
-   Memory model: every guest data page the pass touches is viewed once, whole (one crossing a page). The first
-   write to a page copies it into the call's store together with a bitmap of the bytes written; later reads of the
-   page come from the copy, so the pass sees its own writes (the pages of the output bones, written almost whole,
-   skip the copy: see bone_page). The answer's runs are the bitmap's runs of set bits. */
+   Structure:
+   - guest memory is reached page by page: each 4 KiB page the pass touches is viewed once (image pages are read in
+     place without a view); a page the pass writes gets a private shadow copy in the call's store and a byte bitmap of
+     what the pass stored there. Reads go to the shadow once it exists, so the pass sees its own writes;
+   - the blended pose records (cleared whole by the pass before use) live in one private contiguous block;
+   - the answer's runs are the bitmap's runs of written bytes, plus the pose-record block;
+   - the curve, rotation, blend and bone-matrix steps are computed here from the appendices.
+   A decline is a sticky reason in the kernel state and a 0 return up the call chain (no longjmp). */
 #include "anim_pass.h"
 #include <string.h>
-#include <setjmp.h>
-#include <emmintrin.h>
-#if defined(__FMA__) && defined(__SSE4_1__) && defined(__AVX2__)
 #include <immintrin.h>
-#define HAVE_FUSED 1
+
+#if defined(__FMA__) && defined(__SSE4_1__) && defined(__AVX2__)
+#define FUSED 1
 #else
-#define HAVE_FUSED 0
+#define FUSED 0
 #endif
 
+#define NOINLINE __attribute__((noinline))
 #define LIKELY(x) __builtin_expect(!!(x), 1)
 #define UNLIKELY(x) __builtin_expect(!!(x), 0)
-#define NOINLINE __attribute__((noinline))
-#define INLINE static inline __attribute__((always_inline))
 
-#define PAGE 4096u
-#define SLOT (PAGE + 512u)            /* a private page and its written-bytes bitmap */
-#define MAX_PAGES 227u
-#define TAB 64u
-#define MAX_OCC 2048u
-#define THRESH 0x3727c5acu            /* 1e-5 as binary32 */
+#define NSLOT 256u
+#define NOV 64u
+#define MAXREG 128u
+#define MAX_GROUPS 512u
+#define MAX_BONES 256u
+#define MAX_RET 4096u
+#define ACC_BYTES (80u * MAX_BONES)                    /* 20480 */
+#define RET_BYTES (MAX_RET * 2u + MAX_RET * 4u)        /* 24576 */
+#define SHADOW_BYTES (4096u + 512u)
+#define FLAGMASK 0x0f800000u
+#define THRESH 1e-5f                                   /* bits 0x3727c5ac */
 
-typedef struct Pg {
-    uint64_t pn;       /* guest page number */
-    uint8_t *cur;      /* the page's current bytes: the view until the first write, then the private copy */
-    uint64_t *bits;    /* written-bytes bitmap (NULL while the page is not private) */
-    const uint8_t *view;   /* the page as the call began */
-    uint32_t sparse;   /* private without the copy: only the marked bytes of cur are current (see bone_page) */
-} Pg;
+typedef struct Reg { uint64_t s, e; uint32_t kind; } Reg;
+enum { RK_STATE = 1, RK_LAYER, RK_OBJ, RK_SKEL, RK_OUT, RK_ACC, RK_RES, RK_BIND, RK_HDR, RK_CACHE };
 
-typedef struct Ctx {
-    Pg *tab[TAB];
-    const uint8_t *img;
-    uint64_t img_base, img_bytes;
-    const AnimPassCall *call;
+typedef struct K {
+    const AnimPassCall *c;
     const AnimPassLibrary *lib;
+    AnimPassView view;
+    const uint8_t *image;
+    uint64_t ibase, ibytes;
+    uint8_t *store;
     uint64_t state;
-    uint8_t *store_next, *store_end;
-    Pg *bp[2];         /* the two bone pages used last (private), most recent first */
-    uint64_t clr_lo, clr_hi;   /* the pose records zeroed by this group: every byte of them is marked */
-    uint32_t npages;
-    int fz;
-    int reason;
-    uint8_t srch[8];   /* cached search-table decodes (image only): 0 unknown */
-    uint8_t evl[3][4]; /* cached evaluator decodes (image only): 0 unknown */
-    jmp_buf jb;
-    Pg dummy;
-    Pg pages[MAX_PAGES];
-} Ctx;
+    uint64_t acc_at;        /* guest address of the pose records, once cleared */
+    uint8_t *acc;           /* their private block */
+    uint32_t acc_n;         /* records written (the largest count cleared) */
+    uint32_t used;          /* store bytes handed out */
+    uint32_t nov, nsh, nreg;
+    int why, fz;
+    uint32_t twv;           /* which dispatch words are held (only words read in the image, which no write reaches) */
+    uint8_t twc[32];        /* what each one is */
+    /* The data pages the pass has touched, one a slot: slot (page number mod NSLOT), or one of NOV more when two
+       pages share it. key: the page number (all ones: empty); ro: its guest bytes in place (the view); sh: its private
+       shadow (4096 bytes and a 512-byte bitmap of the bytes the pass stored), NULL until the pass writes the page;
+       cur: the page's current bytes: the shadow once it exists, else the view. */
+    uint64_t key[NSLOT + NOV];
+    const uint8_t *cur[NSLOT + NOV];
+    const uint8_t *ro[NSLOT + NOV];
+    uint8_t *sh[NSLOT + NOV];
+    uint16_t shl[NSLOT + NOV];   /* the slots that have a shadow */
+    Reg reg[MAXREG];
+} K;
 
-static NOINLINE __attribute__((noreturn)) void fail(Ctx *c, int reason)
+/* ------------------------------------------------------------------------------------------------ small helpers */
+
+static inline uint16_t ld16(const void *p) { uint16_t v; __builtin_memcpy(&v, p, 2); return v; }
+static inline uint32_t ld32(const void *p) { uint32_t v; __builtin_memcpy(&v, p, 4); return v; }
+static inline uint64_t ld64(const void *p) { uint64_t v; __builtin_memcpy(&v, p, 8); return v; }
+static inline float ldf(const void *p) { float v; __builtin_memcpy(&v, p, 4); return v; }
+static inline void st32(void *p, uint32_t v) { __builtin_memcpy(p, &v, 4); }
+static inline void stf(void *p, float v) { __builtin_memcpy(p, &v, 4); }
+static inline uint32_t fb(float f) { uint32_t u; __builtin_memcpy(&u, &f, 4); return u; }
+static inline float bf(uint32_t u) { float f; __builtin_memcpy(&f, &u, 4); return f; }
+static inline float absf(float f) { return bf(fb(f) & 0x7fffffffu); }
+
+static NOINLINE int fail(K *k, int r) { if (!k->why) k->why = r; return 0; }
+
+/* ---------------------------------------------------------------------------------------------------- the pages */
+
+/* the slot of a data page, viewing the page on its first use; -1: declined */
+static NOINLINE int32_t slot_slow(K *k, uint64_t no)
 {
-    c->reason = reason;
-    longjmp(c->jb, 1);
-}
-
-/* ---- unaligned scalars ---- */
-INLINE uint64_t ld64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
-INLINE uint32_t ld32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
-INLINE uint32_t ld16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
-INLINE float ldf(const uint8_t *p) { float v; memcpy(&v, p, 4); return v; }
-INLINE void st32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
-INLINE void stf(uint8_t *p, float v) { memcpy(p, &v, 4); }
-INLINE uint32_t fbits(float f) { uint32_t v; memcpy(&v, &f, 4); return v; }
-INLINE float bitsf(uint32_t v) { float f; memcpy(&f, &v, 4); return f; }
-
-/* ---- pages ---- */
-/* complete a sparse page: its unmarked bytes come from the view */
-static NOINLINE void densify(Pg *p)
-{
-    uint32_t w, i;
-    for (w = 0; w < 64; w++) {
-        uint64_t m = p->bits[w];
-        uint8_t *d = p->cur + 64 * w;
-        const uint8_t *v = p->view + 64 * w;
-        if (m == ~0ull) continue;
-#if HAVE_FUSED
-        for (i = 0; i < 64; i += 32) {
-            const __m256i bit = _mm256_set1_epi64x((long long)0x8040201008040201ull);
-            __m256i bm = _mm256_shuffle_epi8(_mm256_set1_epi32((int)(uint32_t)(m >> i)),
-                _mm256_setr_epi64x(0, 0x0101010101010101ll, 0x0202020202020202ll, 0x0303030303030303ll));
-            __m256i sel = _mm256_cmpeq_epi8(_mm256_and_si256(bm, bit), bit);
-            __m256i x = _mm256_blendv_epi8(_mm256_loadu_si256((const __m256i *)(const void *)(v + i)),
-                                           _mm256_loadu_si256((const __m256i *)(const void *)(d + i)), sel);
-            _mm256_storeu_si256((__m256i *)(void *)(d + i), x);
-        }
-#else
-        for (i = 0; i < 64; i++) if (!((m >> i) & 1)) d[i] = v[i];
-#endif
-    }
-    p->sparse = 0;
-}
-
-static NOINLINE Pg *pg_slow(Ctx *c, uint64_t pn)
-{
-    Pg *p = c->pages;
-    uint32_t i, n = c->npages;
-    uint64_t at = pn << 12;
-    const void *v;
-    for (i = 0; i < n; i++, p++)
-        if (p->pn == pn) {
-            if (UNLIKELY(p->sparse)) densify(p);
-            c->tab[pn & (TAB - 1)] = p;
-            return p;
-        }
-    if (pn >> 52) fail(c, ANIM_PASS_RANGE);
-    if (at - c->img_base < c->img_bytes || c->img_base - at < PAGE) fail(c, ANIM_PASS_RANGE);
-    if (n == MAX_PAGES) fail(c, ANIM_PASS_ROOM);
-    v = c->call->view(at, PAGE);
-    if (!v) fail(c, ANIM_PASS_RANGE);
-    p->pn = pn; p->cur = (uint8_t *)(uintptr_t)v; p->bits = NULL;
-    p->view = (const uint8_t *)v; p->sparse = 0;
-    c->npages = n + 1;
-    c->tab[pn & (TAB - 1)] = p;
-    return p;
-}
-
-INLINE Pg *pg(Ctx *c, uint64_t pn)
-{
-    Pg *p = c->tab[pn & (TAB - 1)];
-    if (LIKELY(p->pn == pn)) return p;
-    return pg_slow(c, pn);
-}
-
-INLINE void copy_bytes(uint8_t *d, const uint8_t *s, uint32_t n)   /* n a multiple of 64 */
-{
-#if HAVE_FUSED
-    uint32_t i;
-    for (i = 0; i < n; i += 64) {
-        __m256i a = _mm256_loadu_si256((const __m256i *)(const void *)(s + i));
-        __m256i b = _mm256_loadu_si256((const __m256i *)(const void *)(s + i + 32));
-        _mm256_storeu_si256((__m256i *)(void *)(d + i), a);
-        _mm256_storeu_si256((__m256i *)(void *)(d + i + 32), b);
-    }
-#else
-    memcpy(d, s, n);
-#endif
-}
-
-/* make a page private. The bytes [zo, zo + zn) are about to be overwritten whole: they are not copied */
-static NOINLINE void pg_private_z(Ctx *c, Pg *p, uint32_t zo, uint32_t zn)
-{
-    uint8_t *m = c->store_next;
-    uint32_t a = zo & ~63u, b = (zo + zn + 63) & ~63u;
-    if ((size_t)(c->store_end - m) < SLOT) fail(c, ANIM_PASS_ROOM);
-    c->store_next = m + SLOT;
-    if (zn < 256) copy_bytes(m, p->cur, PAGE);
+    uint32_t i = (uint32_t)no & (NSLOT - 1), s;
+    if (k->key[i] == no) return (int32_t)i;
+    for (uint32_t j = 0; j < k->nov; j++) if (k->key[NSLOT + j] == no) return (int32_t)(NSLOT + j);
+    if (k->why) return -1;
+    if (k->key[i] == ~0ull) s = i;
     else {
-        copy_bytes(m, p->cur, a + 64);
-        copy_bytes(m + b - 64, p->cur + b - 64, PAGE - (b - 64));
+        if (k->nov >= NOV) { fail(k, ANIM_PASS_ROOM); return -1; }
+        s = NSLOT + k->nov;
     }
-    memset(m + PAGE, 0, 512);
-    p->cur = m;
-    p->bits = (uint64_t *)(void *)(m + PAGE);
+    const uint8_t *ro = (const uint8_t *)k->view(no << 12, 4096);
+    if (!ro) { fail(k, ANIM_PASS_RANGE); return -1; }
+    if (s >= NSLOT) k->nov++;
+    k->key[s] = no; k->cur[s] = ro; k->ro[s] = ro; k->sh[s] = NULL;
+    return (int32_t)s;
 }
 
-static NOINLINE void pg_private(Ctx *c, Pg *p) { pg_private_z(c, p, 0, 0); }
-
-INLINE void markbits(uint64_t *b, uint32_t o, uint32_t n)
+static NOINLINE int shadow(K *k, uint32_t s)
 {
-    uint32_t e = o + n - 1, w0 = o >> 6, w1 = e >> 6;
-    uint64_t m0 = ~0ull << (o & 63), m1 = ~0ull >> (63 - (e & 63));
-    if (LIKELY(w0 == w1)) b[w0] |= m0 & m1;
+    if (k->used + SHADOW_BYTES > ANIM_PASS_STORE_BYTES) return fail(k, ANIM_PASS_ROOM);
+    uint8_t *p = k->store + k->used;
+    k->used += SHADOW_BYTES;
+    memcpy(p, k->ro[s], 4096);
+    memset(p + 4096, 0, 512);
+    k->sh[s] = p; k->cur[s] = p;
+    k->shl[k->nsh++] = (uint16_t)s;
+    return 1;
+}
+static inline uint64_t *bm_of(K *k, uint32_t s) { return (uint64_t *)(void *)(k->sh[s] + 4096); }
+
+/* the general read: a span that crosses pages (copied piece by piece into tmp), the image (in place, no view), or a
+   page not in its own slot. inplace: the guest bytes themselves, never a shadow. */
+static NOINLINE const uint8_t *rd_slow(K *k, uint64_t a, uint32_t n, uint8_t *tmp, int inplace)
+{
+    uint32_t off = (uint32_t)a & 4095u;
+    if (off + n > 4096u) {
+        if (a + n < a) { fail(k, ANIM_PASS_RANGE); return NULL; }
+        uint32_t done = 0;
+        while (done < n) {
+            uint64_t x = a + done;
+            uint32_t c = 4096u - ((uint32_t)x & 4095u);
+            if (c > n - done) c = n - done;
+            const uint8_t *p = rd_slow(k, x, c, NULL, inplace);
+            if (!p) return NULL;
+            memcpy(tmp + done, p, c);
+            done += c;
+        }
+        return tmp;
+    }
+    uint64_t d = a - k->ibase;
+    if (d < k->ibytes) {
+        if (k->ibytes - d < n) { fail(k, ANIM_PASS_RANGE); return NULL; }
+        return k->image + d;
+    }
+    int32_t s = slot_slow(k, a >> 12);
+    if (s < 0) return NULL;
+    return (inplace ? k->ro[s] : k->cur[s]) + off;
+}
+
+/* the current bytes of [a, a + n): a pointer into a page when the span lies in one, else a copy in tmp */
+static inline const uint8_t *rd(K *k, uint64_t a, uint32_t n, uint8_t *tmp)
+{
+    uint32_t off = (uint32_t)a & 4095u, i = (uint32_t)(a >> 12) & (NSLOT - 1);
+    if (LIKELY(k->key[i] == (a >> 12)) && LIKELY(off + n <= 4096u)) return k->cur[i] + off;
+    return rd_slow(k, a, n, tmp, 0);
+}
+
+/* the guest bytes in place (never a private copy), for the fields the ready byte guards */
+static inline const uint8_t *rd_ro(K *k, uint64_t a, uint32_t n, uint8_t *tmp) { return rd_slow(k, a, n, tmp, 1); }
+
+static inline uint32_t g8(K *k, uint64_t a) { const uint8_t *p = rd(k, a, 1, NULL); return p ? p[0] : 0; }
+static inline uint32_t g16(K *k, uint64_t a) { uint8_t t[2]; const uint8_t *p = rd(k, a, 2, t); return p ? ld16(p) : 0; }
+static inline uint32_t g32(K *k, uint64_t a) { uint8_t t[4]; const uint8_t *p = rd(k, a, 4, t); return p ? ld32(p) : 0; }
+static inline uint64_t g64(K *k, uint64_t a) { uint8_t t[8]; const uint8_t *p = rd(k, a, 8, t); return p ? ld64(p) : 0; }
+static inline uint64_t g64_ro(K *k, uint64_t a) { uint8_t t[8]; const uint8_t *p = rd_ro(k, a, 8, t); return p ? ld64(p) : 0; }
+/* the same as g64, for a word that is usually in the image (a library cell, a method table) */
+static inline uint64_t g64i(K *k, uint64_t a)
+{
+    uint64_t d = a - k->ibase;
+    if (LIKELY(d < k->ibytes) && LIKELY(k->ibytes - d >= 8)) return ld64(k->image + d);
+    return g64(k, a);
+}
+
+static inline void mark(uint64_t *bm, uint32_t off, uint32_t n)
+{
+    uint32_t last = off + n - 1, w0 = off >> 6, w1 = last >> 6;
+    uint64_t m0 = ~0ull << (off & 63), m1 = ~0ull >> (63 - (last & 63));
+    if (w0 == w1) bm[w0] |= m0 & m1;
     else {
-        b[w0] |= m0;
-        for (w0++; w0 < w1; w0++) b[w0] = ~0ull;
-        b[w1] |= m1;
+        bm[w0] |= m0;
+        for (uint32_t w = w0 + 1; w < w1; w++) bm[w] = ~0ull;
+        bm[w1] |= m1;
     }
 }
 
-/* mark the bytes of mask m (bit i: byte o + i), all inside the page */
-INLINE void markmask(uint64_t *b, uint32_t o, uint32_t m)
+/* the stored bytes of a record of up to 96 bytes that lies in one page: bit i of lo, bit i - 64 of hi */
+static inline void mark_rec(uint64_t *bm, uint32_t off, uint64_t lo, uint64_t hi)
 {
-    uint32_t w = o >> 6, sh = o & 63;
-    b[w] |= (uint64_t)m << sh;
-    if (sh > 32) b[w + 1] |= (uint64_t)m >> (64 - sh);
-}
-
-/* mark a 96-byte span's bytes by pattern (bit i of hi:lo is byte o + i), all inside the page */
-INLINE void mark96(uint64_t *b, uint32_t o, uint64_t lo, uint64_t hi)
-{
-    uint32_t w = o >> 6, sh = o & 63;
-    unsigned __int128 m = (((unsigned __int128)hi << 64) | lo) << sh;
-    b[w] |= (uint64_t)m;
-    b[w + 1] |= (uint64_t)(m >> 64);
-    if (sh > 32) b[w + 2] |= hi >> (64 - sh);
-}
-#define BONE_LO 0xffffffffffff000full   /* an output bone's bytes [0, 4) and [16, 96) */
-#define BONE_HI 0x00000000ffffffffull
-#define BONE0_LO 0x00000000ffff000full  /* the same without the rows: [0, 4), [16, 32), [80, 96) */
-#define BONE0_HI 0x00000000ffff0000ull
-
-/* ---- output bones: a pass writes 84 of a bone's 96 bytes and reads only its flags word. Their pages turn private
-   without the copy ("sparse": the unmarked bytes are still in the view only) and stay out of the lookup table, so
-   every other access reaches them through pg_slow, which completes them first ---- */
-static NOINLINE Pg *bone_page(Ctx *c, uint64_t pn)
-{
-    Pg *p = c->pages;
-    uint32_t i, n = c->npages;
-    for (i = 0; i < n; i++, p++) if (p->pn == pn) break;
-    if (i == n) p = pg_slow(c, pn);
-    if (!p->bits) {
-        uint8_t *m = c->store_next;
-        if ((size_t)(c->store_end - m) < SLOT) fail(c, ANIM_PASS_ROOM);
-        c->store_next = m + SLOT;
-        memset(m + PAGE, 0, 512);
-        p->cur = m;
-        p->bits = (uint64_t *)(void *)(m + PAGE);
-        p->sparse = 1;
-        if (c->tab[pn & (TAB - 1)] == p) c->tab[pn & (TAB - 1)] = &c->dummy;
-    }
-    c->bp[1] = c->bp[0]; c->bp[0] = p;
-    return p;
-}
-
-INLINE Pg *bone_pg(Ctx *c, uint64_t pn)
-{
-    Pg *p = c->bp[0], *q = c->bp[1];
-    if (LIKELY(p->pn == pn)) return p;
-    if (LIKELY(q->pn == pn)) { c->bp[0] = q; c->bp[1] = p; return q; }
-    return bone_page(c, pn);
-}
-
-/* the current flags word of the bone at offset o of its page */
-INLINE uint32_t bone_word(Pg *p, uint32_t o)
-{
-    if (LIKELY(p->sparse)) {
-        uint32_t w = o >> 6, sh = o & 63, m = (uint32_t)(p->bits[w] >> sh);
-        if (UNLIKELY(sh > 60)) m |= (uint32_t)(p->bits[w + 1] << (64 - sh));
-        m &= 15;
-        if (LIKELY(m == 0)) return ld32(p->view + o);
-        if (UNLIKELY(m != 15)) densify(p);
-    }
-    return ld32(p->cur + o);
-}
-
-/* a bone that crosses pages: its flags word, and its bytes stored piece by piece */
-static NOINLINE uint32_t bone_word_x(Ctx *c, uint64_t a)
-{
-    uint8_t t[4];
-    uint32_t i;
-    for (i = 0; i < 4; i++) {
-        uint64_t x = a + i;
-        uint32_t o = (uint32_t)x & (PAGE - 1);
-        Pg *p = bone_pg(c, x >> 12);
-        t[i] = (!p->sparse || ((p->bits[o >> 6] >> (o & 63)) & 1)) ? p->cur[o] : p->view[o];
-    }
-    return ld32(t);
-}
-
-static NOINLINE void bone_put(Ctx *c, uint64_t a, const uint8_t *src, uint32_t n)
-{
-    while (n) {
-        uint32_t o = (uint32_t)a & (PAGE - 1), k = PAGE - o < n ? PAGE - o : n;
-        Pg *p = bone_pg(c, a >> 12);
-        memcpy(p->cur + o, src, k);
-        markbits(p->bits, o, k);
-        a += k; src += k; n -= k;
+    uint32_t s = off & 63;
+    uint64_t *b = bm + (off >> 6);
+    if (s == 0) { b[0] |= lo; if (hi) b[1] |= hi; }
+    else {
+        b[0] |= lo << s;
+        uint64_t m1 = (lo >> (64 - s)) | (hi << s);
+        if (m1) b[1] |= m1;
+        uint64_t m2 = hi >> (64 - s);
+        if (m2) b[2] |= m2;
     }
 }
 
-/* ---- reads: the current bytes [a, a+n); tmp receives a span that crosses pages ---- */
-static NOINLINE const uint8_t *rd_slow(Ctx *c, uint64_t a, uint32_t n, uint8_t *tmp)
+static NOINLINE int32_t wslot_slow(K *k, uint64_t a)
 {
-    uint64_t io = a - c->img_base;
-    uint32_t o = (uint32_t)a & (PAGE - 1), done;
-    if (io < c->img_bytes) {
-        if (c->img_bytes - io < n) fail(c, ANIM_PASS_RANGE);
-        return c->img + io;
-    }
-    if (o + n <= PAGE) return pg(c, a >> 12)->cur + o;
-    for (done = 0; done < n;) {
+    if (a - k->ibase < k->ibytes) { fail(k, ANIM_PASS_RANGE); return -1; }
+    int32_t s = slot_slow(k, a >> 12);
+    if (s < 0) return -1;
+    if (!k->sh[s] && !shadow(k, (uint32_t)s)) return -1;
+    return s;
+}
+/* the slot, with its shadow, of the page the pass is about to store into at a; -1: declined */
+static inline int32_t wslot(K *k, uint64_t a)
+{
+    uint32_t i = (uint32_t)(a >> 12) & (NSLOT - 1);
+    if (LIKELY(k->key[i] == (a >> 12)) && LIKELY(k->sh[i] != NULL)) return (int32_t)i;
+    return wslot_slow(k, a);
+}
+
+static NOINLINE int wr_cross(K *k, uint64_t a, const uint8_t *src, uint32_t n)
+{
+    if (a + n < a) return fail(k, ANIM_PASS_RANGE);
+    uint32_t done = 0;
+    while (done < n) {
         uint64_t x = a + done;
-        uint32_t k;
-        o = (uint32_t)x & (PAGE - 1);
-        k = PAGE - o < n - done ? PAGE - o : n - done;
-        memcpy(tmp + done, pg(c, x >> 12)->cur + o, k);
-        done += k;
+        uint32_t off = (uint32_t)x & 4095u, c = 4096u - off;
+        if (c > n - done) c = n - done;
+        int32_t s = wslot(k, x);
+        if (s < 0) return 0;
+        memcpy(k->sh[s] + off, src + done, c);
+        mark(bm_of(k, (uint32_t)s), off, c);
+        done += c;
     }
-    return tmp;
+    return 1;
 }
 
-INLINE const uint8_t *rd(Ctx *c, uint64_t a, uint32_t n, uint8_t *tmp)
+/* a store of the pass: n bytes at a (src is never guest memory or a shadow) */
+static inline int wr(K *k, uint64_t a, const void *src, uint32_t n)
 {
-    Pg *p = c->tab[(a >> 12) & (TAB - 1)];
-    uint32_t o = (uint32_t)a & (PAGE - 1);
-    if (LIKELY(p->pn == a >> 12 && o + n <= PAGE)) return p->cur + o;
-    return rd_slow(c, a, n, tmp);
-}
-
-/* a pointer only when the span sits in one page (or the image); NULL when it crosses pages (nothing is touched) */
-INLINE const uint8_t *rd1(Ctx *c, uint64_t a, uint32_t n)
-{
-    Pg *p = c->tab[(a >> 12) & (TAB - 1)];
-    uint32_t o = (uint32_t)a & (PAGE - 1);
-    if (LIKELY(p->pn == a >> 12 && o + n <= PAGE)) return p->cur + o;
-    if (o + n > PAGE && a - c->img_base >= c->img_bytes) return NULL;
-    return rd_slow(c, a, n, NULL);
-}
-
-INLINE uint64_t rd64(Ctx *c, uint64_t a) { uint8_t t[8]; return ld64(rd(c, a, 8, t)); }
-INLINE uint32_t rd32(Ctx *c, uint64_t a) { uint8_t t[4]; return ld32(rd(c, a, 4, t)); }
-INLINE uint32_t rd16(Ctx *c, uint64_t a) { uint8_t t[2]; return ld16(rd(c, a, 2, t)); }
-INLINE uint32_t rd8(Ctx *c, uint64_t a) { uint8_t t[1]; return *rd(c, a, 1, t); }
-INLINE float rdf(Ctx *c, uint64_t a) { uint8_t t[4]; return ldf(rd(c, a, 4, t)); }
-
-/* a library cell or method table word: in the image as a rule */
-INLINE uint64_t rimg64(Ctx *c, uint64_t a)
-{
-    uint64_t o = a - c->img_base;
-    if (LIKELY(o < c->img_bytes && c->img_bytes - o >= 8)) return ld64(c->img + o);
-    return rd64(c, a);
-}
-
-/* host bytes of an image span, or NULL when it is not all in the image */
-INLINE const uint8_t *img_span(Ctx *c, uint64_t a, uint64_t n)
-{
-    uint64_t o = a - c->img_base;
-    if (o < c->img_bytes && c->img_bytes - o >= n) return c->img + o;
-    return NULL;
-}
-
-/* ---- writes ---- */
-static NOINLINE void wr_slow(Ctx *c, uint64_t a, const void *src, uint32_t n)
-{
-    const uint8_t *s = (const uint8_t *)src;
-    while (n) {
-        uint32_t o = (uint32_t)a & (PAGE - 1), k = PAGE - o < n ? PAGE - o : n;
-        Pg *p = pg(c, a >> 12);
-        if (!p->bits) pg_private_z(c, p, o, k);
-        if (s) { memcpy(p->cur + o, s, k); s += k; }
-        else memset(p->cur + o, 0, k);
-        markbits(p->bits, o, k);
-        a += k; n -= k;
+    uint32_t off = (uint32_t)a & 4095u;
+    if (LIKELY(off + n <= 4096u)) {
+        int32_t s = wslot(k, a);
+        if (UNLIKELY(s < 0)) return 0;
+        __builtin_memcpy(k->sh[s] + off, src, n);
+        mark(bm_of(k, (uint32_t)s), off, n);
+        return 1;
     }
+    return wr_cross(k, a, (const uint8_t *)src, n);
 }
+static inline int w16(K *k, uint64_t a, uint16_t v) { return wr(k, a, &v, 2); }
+static inline int w32(K *k, uint64_t a, uint32_t v) { return wr(k, a, &v, 4); }
+static inline int w64(K *k, uint64_t a, uint64_t v) { return wr(k, a, &v, 8); }
 
-INLINE void wr(Ctx *c, uint64_t a, const void *src, uint32_t n)
+/* ------------------------------------------------------------------------------ typed ranges: disjoint or shared */
+
+static NOINLINE int reg(K *k, uint32_t kind, uint64_t s, uint64_t n)
 {
-    Pg *p = c->tab[(a >> 12) & (TAB - 1)];
-    uint32_t o = (uint32_t)a & (PAGE - 1);
-    if (LIKELY(p->pn == a >> 12 && p->bits && o + n <= PAGE)) {
-        memcpy(p->cur + o, src, n);
-        markbits(p->bits, o, n);
-        return;
+    if (!n) return 1;
+    uint64_t e = s + n;
+    if (e < s) return fail(k, ANIM_PASS_RANGE);
+    Reg *hit = NULL;
+    for (uint32_t i = 0; i < k->nreg; i++) {
+        Reg *r = &k->reg[i];
+        if (s < r->e && r->s < e) {
+            if (r->kind == kind && r->s == s) hit = r;
+            else return fail(k, ANIM_PASS_ALIAS);
+        }
     }
-    wr_slow(c, a, src, n);
+    if (hit) { if (e > hit->e) hit->e = e; return 1; }
+    if (k->nreg >= MAXREG) return fail(k, ANIM_PASS_ROOM);
+    Reg *r = &k->reg[k->nreg++];
+    r->s = s; r->e = e; r->kind = kind;
+    return 1;
 }
 
-INLINE void wr32(Ctx *c, uint64_t a, uint32_t v) { wr(c, a, &v, 4); }
-INLINE void wr16(Ctx *c, uint64_t a, uint32_t v) { uint16_t x = (uint16_t)v; wr(c, a, &x, 2); }
-INLINE void wr8(Ctx *c, uint64_t a, uint32_t v) { uint8_t x = (uint8_t)v; wr(c, a, &x, 1); }
-INLINE void wr64(Ctx *c, uint64_t a, uint64_t v) { wr(c, a, &v, 8); }
+/* do [a, a + an) and [b, b + bn) overlap (an, bn at least 1) */
+static inline int ovl(uint64_t a, uint64_t an, uint64_t b, uint64_t bn) { return (a + an - 1 - b) < (bn + an - 1); }
 
-static NOINLINE Pg *pgw_slow(Ctx *c, uint64_t a, uint32_t n)
+/* ------------------------------------------------------------------------------------- float acceptance (A, B) */
+
+static inline int okf(float f) { uint32_t u = fb(f) & 0x7fffffffu; return (u == 0) | ((u - 0x01000000u) < 0x7e800000u); }
+#define CK(x) (bad |= !okf(x))
+
+static inline float cmul(float a, float b, int *badp)
 {
-    Pg *p;
-    if (((uint32_t)a & (PAGE - 1)) + n > PAGE) return NULL;
-    p = pg(c, a >> 12);
-    if (!p->bits) pg_private(c, p);
+    float p = a * b;
+    *badp |= !okf(p) | ((p == 0.0f) & (a != 0.0f) & (b != 0.0f));
+    return p;
+}
+static inline float cdiv(float a, float b, int *badp)
+{
+    float q = a / b;
+    *badp |= (b == 0.0f) | !okf(q) | ((q == 0.0f) & (a != 0.0f));
+    return q;
+}
+/* four lanes at once: all-ones in each lane that is acceptable */
+#define M012 _mm_castsi128_ps(_mm_setr_epi32(-1, -1, -1, 0))
+#define ALL4 _mm_castsi128_ps(_mm_set1_epi32(-1))
+static inline __m128 vok(__m128 x)
+{
+    __m128i u = _mm_and_si128(_mm_castps_si128(x), _mm_set1_epi32(0x7fffffff));
+    __m128i s = _mm_add_epi32(u, _mm_set1_epi32(0x7f000000));
+    return _mm_castsi128_ps(_mm_or_si128(_mm_cmpgt_epi32(_mm_set1_epi32(-0x01800000), s), _mm_cmpeq_epi32(u, _mm_setzero_si128())));
+}
+/* a checked product: acceptable, and not a zero made of two nonzero factors */
+static inline __m128 vmulck(__m128 a, __m128 b, __m128 *ok)
+{
+    __m128 p = _mm_mul_ps(a, b), z = _mm_setzero_ps();
+    __m128 zr = _mm_or_ps(_mm_cmpneq_ps(p, z), _mm_or_ps(_mm_cmpeq_ps(a, z), _mm_cmpeq_ps(b, z)));
+    *ok = _mm_and_ps(*ok, _mm_and_ps(vok(p), zr));
     return p;
 }
 
-/* the private page holding all of [a, a+n) (edit at cur + offset, mark in bits); NULL when the span crosses pages */
-INLINE Pg *pgw(Ctx *c, uint64_t a, uint32_t n)
+/* the same acceptance, kept as three running words a lane and tested once at the end (vc_bad): mx, the largest
+   magnitude (must stay finite); lo, the smallest (magnitude - 1) of the values that may be zero (a nonzero one below
+   2^-125 wraps under the limit); pl, the smallest product word, where a product with a zero factor counts as all-ones
+   and any other must reach 2^-125 */
+#if FUSED
+#define UMIN(a, b) _mm_min_epu32((a), (b))
+#define SMAX(a, b) _mm_max_epi32((a), (b))
+#else
+static inline __m128i SMAX(__m128i a, __m128i b) { __m128i m = _mm_cmpgt_epi32(a, b); return _mm_or_si128(_mm_and_si128(m, a), _mm_andnot_si128(m, b)); }
+static inline __m128i UMIN(__m128i a, __m128i b)
 {
-    Pg *p = c->tab[(a >> 12) & (TAB - 1)];
-    if (LIKELY(p->pn == a >> 12 && p->bits && ((uint32_t)a & (PAGE - 1)) + n <= PAGE)) return p;
-    return pgw_slow(c, a, n);
+    const __m128i sg = _mm_set1_epi32((int)0x80000000u);
+    __m128i m = _mm_cmpgt_epi32(_mm_xor_si128(a, sg), _mm_xor_si128(b, sg));
+    return _mm_or_si128(_mm_and_si128(m, b), _mm_andnot_si128(m, a));
+}
+#endif
+typedef struct Vc { __m128i mx, lo, pl; } Vc;
+static inline void vc_init(Vc *c) { c->mx = _mm_setzero_si128(); c->lo = c->pl = _mm_set1_epi32(-1); }
+static inline __m128i vabs(__m128 x) { return _mm_and_si128(_mm_castps_si128(x), _mm_set1_epi32(0x7fffffff)); }
+static inline __m128i vdec(__m128i u) { return _mm_add_epi32(u, _mm_set1_epi32(-1)); }
+static inline __m128i veq0(__m128i u) { return _mm_cmpeq_epi32(u, _mm_setzero_si128()); }
+/* lanes whose unsigned word is under a small positive limit */
+static inline __m128i vunder(__m128i x, int lim)
+{
+    return _mm_andnot_si128(_mm_cmplt_epi32(x, _mm_setzero_si128()), _mm_cmplt_epi32(x, _mm_set1_epi32(lim)));
+}
+static inline int vc_bad(const Vc *c)
+{
+    __m128i b = _mm_cmpgt_epi32(c->mx, _mm_set1_epi32(0x7f7fffff));
+    b = _mm_or_si128(b, _mm_or_si128(vunder(c->lo, 0x00ffffff), vunder(c->pl, 0x01000000)));
+    return _mm_movemask_epi8(b) != 0;
 }
 
-INLINE int overlap(uint64_t a, uint64_t an, uint64_t b, uint64_t bn) { return a < b + bn && b < a + an; }
-
-/* ---- float admission (Appendices A and B, normalization) ---- */
-INLINE int okf(float x)
+#if FUSED
+static inline float cfma(float a, float b, float c, int *badp)
 {
-    uint32_t a = fbits(x) & 0x7fffffffu;
-    return a == 0 || a - 0x01000000u < 0x7e800000u;
-}
-#define CHK(x) do { if (UNLIKELY(!okf(x))) fail(c, ANIM_PASS_VALUE); } while (0)
-
-#if HAVE_FUSED
-INLINE float addc(Ctx *c, float a, float b) { float r = a + b; CHK(r); return r; }
-INLINE float subc(Ctx *c, float a, float b) { float r = a - b; CHK(r); return r; }
-INLINE float mulc(Ctx *c, float a, float b)
-{
-    float r = a * b;
-    if (UNLIKELY(!okf(r) || (r == 0 && a != 0 && b != 0))) fail(c, ANIM_PASS_VALUE);
+    float r = __builtin_fmaf(a, b, c);
+    int z = 0;
+    if (UNLIKELY(r == 0.0f)) z = ((double)a * (double)b + (double)c) != 0.0;
+    *badp |= !okf(r) | z;
     return r;
 }
-INLINE float divc(Ctx *c, float a, float b)
+/* a*b + c, lane by lane, under the fused acceptance rule (a zero result must be an exact zero) */
+static inline __m128 vfmack(__m128 a, __m128 b, __m128 c, __m128 *ok)
 {
-    float r;
-    if (UNLIKELY(b == 0)) fail(c, ANIM_PASS_VALUE);
-    r = a / b;
-    if (UNLIKELY(!okf(r) || (r == 0 && a != 0))) fail(c, ANIM_PASS_VALUE);
+    __m128 r = _mm_fmadd_ps(a, b, c);
+    __m128 nz = _mm_cmpneq_ps(r, _mm_setzero_ps());
+    if (_mm_movemask_ps(nz) != 15) {
+        __m256d e = _mm256_add_pd(_mm256_mul_pd(_mm256_cvtps_pd(a), _mm256_cvtps_pd(b)), _mm256_cvtps_pd(c));
+        __m256 ez = _mm256_castpd_ps(_mm256_cmp_pd(e, _mm256_setzero_pd(), _CMP_EQ_OQ));
+        __m128 ez4 = _mm_shuffle_ps(_mm256_castps256_ps128(ez), _mm256_extractf128_ps(ez, 1), _MM_SHUFFLE(2, 0, 2, 0));
+        *ok = _mm_and_ps(*ok, _mm_or_ps(ez4, nz));
+    }
+    *ok = _mm_and_ps(*ok, vok(r));
     return r;
 }
-INLINE float fmac(Ctx *c, float a, float b, float d)
+/* the same for three lanes (lane 3 holds a zero by construction and never needs the exact test) */
+static inline __m128 vfmack3(__m128 a, __m128 b, __m128 c, __m128 *ok)
+{
+    __m128 r = _mm_fmadd_ps(a, b, c);
+    __m128 nz = _mm_cmpneq_ps(r, _mm_setzero_ps());
+    if ((_mm_movemask_ps(nz) | 8) != 15) {
+        __m256d e = _mm256_add_pd(_mm256_mul_pd(_mm256_cvtps_pd(a), _mm256_cvtps_pd(b)), _mm256_cvtps_pd(c));
+        __m256 ez = _mm256_castpd_ps(_mm256_cmp_pd(e, _mm256_setzero_pd(), _CMP_EQ_OQ));
+        __m128 ez4 = _mm_shuffle_ps(_mm256_castps256_ps128(ez), _mm256_extractf128_ps(ez, 1), _MM_SHUFFLE(2, 0, 2, 0));
+        *ok = _mm_and_ps(*ok, _mm_or_ps(ez4, nz));
+    }
+    *ok = _mm_and_ps(*ok, vok(r));
+    return r;
+}
+typedef struct Vc8 { __m256i mx, lo, pl; } Vc8;
+static inline int vc8_bad(const Vc8 *c)
+{
+    const __m256i z = _mm256_setzero_si256();
+    __m256i b = _mm256_cmpgt_epi32(c->mx, _mm256_set1_epi32(0x7f7fffff));
+    b = _mm256_or_si256(b, _mm256_andnot_si256(_mm256_cmpgt_epi32(z, c->lo), _mm256_cmpgt_epi32(_mm256_set1_epi32(0x00ffffff), c->lo)));
+    b = _mm256_or_si256(b, _mm256_andnot_si256(_mm256_cmpgt_epi32(z, c->pl), _mm256_cmpgt_epi32(_mm256_set1_epi32(0x01000000), c->pl)));
+    return _mm256_movemask_epi8(b) != 0;
+}
+static inline float floor_f(float x) { __m128 v = _mm_set_ss(x); return _mm_cvtss_f32(_mm_round_ss(v, v, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC)); }
+static inline float rint_f(float x) { __m128 v = _mm_set_ss(x); return _mm_cvtss_f32(_mm_round_ss(v, v, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC)); }
+static inline float sqrt_f(float x) { return _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(x))); }
+#endif
+
+/* ----------------------------------------------------------------------------------- Appendix A: a bone's curves */
+#if FUSED
+
+static int search_int(K *k, uint64_t fa, uint32_t nk, float fw, uint8_t *r, float end, int is16, int *badp)
+{
+    int bad = 0;
+    if (nk == 0) return fail(k, ANIM_PASS_VALUE);
+    float x = is16 ? cmul(fw, 32.0f, &bad) : fw;
+    if (!(absf(x) < 2147483648.0f)) return fail(k, ANIM_PASS_VALUE);
+    int32_t w = (int32_t)floor_f(x);
+    int32_t last = (int32_t)nk - 1;
+#define E(i) (is16 ? (int32_t)(int16_t)g16(k, fa + 2ull * (uint32_t)(i)) : (int32_t)g8(k, fa + (uint32_t)(i)))
+#define LE(a, b) (is16 ? (a) <= (b) : (uint32_t)(a) <= (uint32_t)(b))
+#define FR(v) (is16 ? (float)(v) * 0.03125f : (float)(v))
+    int32_t el = E(last);
+    if (LE(el, w)) {
+        float f0 = FR(el), f1 = f0 + 1.0f;
+        CK(f1);
+        st32(r + 8, (uint32_t)last); r[0x1c] = 0; stf(r, f0); stf(r + 4, f1);
+        *badp |= bad;
+        return 1;
+    }
+    if (r[0x1c] == 1) {
+        int32_t i = (int32_t)ld32(r + 8);
+        if (i < 0 || i > (int32_t)nk) return fail(k, ANIM_PASS_VALUE);
+        int32_t ei = E(i);
+        if (ei == w || !LE(ei, w)) {
+            if (i - 1 >= 0) {
+                int32_t ep = E(i - 1);
+                if (LE(ep, w)) {
+                    st32(r + 4, ld32(r)); st32(r + 8, (uint32_t)(i - 1)); r[0x1c] = 0; stf(r, FR(ep));
+                    *badp |= bad;
+                    return 1;
+                }
+            }
+        } else if (i < last) {
+            int32_t e2 = E(i + 2);
+            if (!LE(e2, w)) {
+                st32(r, ld32(r + 4)); st32(r + 8, (uint32_t)(i + 1)); r[0x1c] = 0; stf(r + 4, FR(e2));
+                *badp |= bad;
+                return 1;
+            }
+        }
+    }
+    r[0x1c] = 0;
+    int32_t e0 = E(0);
+    uint32_t num = ((uint32_t)w - (uint32_t)e0) * nk;
+    int32_t den = (int32_t)((uint32_t)el - (uint32_t)e0);
+    int32_t e = den == 0 ? 0 : den == -1 ? (int32_t)(0u - num) : (int32_t)num / den;
+    if (e >= (int32_t)nk) {
+        float e1 = end + 1.0f;
+        CK(end); CK(e1);
+        st32(r + 8, (uint32_t)last); stf(r, end); stf(r + 4, e1);
+        *badp |= bad;
+        return 1;
+    }
+    if (e < 0) return fail(k, ANIM_PASS_VALUE);
+    int32_t i = e;
+    if (LE(E(i), w)) { while (i + 1 <= last && LE(E(i + 1), w)) i++; }
+    else { do { if (i == 0) return fail(k, ANIM_PASS_VALUE); i--; } while (!LE(E(i), w)); }
+    st32(r + 8, (uint32_t)i); stf(r, FR(E(i))); stf(r + 4, FR(E(i + 1)));
+    *badp |= bad;
+    return 1;
+#undef E
+#undef LE
+#undef FR
+}
+
+static int search_f32(K *k, uint64_t fa, uint32_t nk, float fw, uint8_t *r, float end, int *badp)
+{
+    int bad = 0;
+    if (nk == 0) return fail(k, ANIM_PASS_VALUE);
+    int32_t last = (int32_t)nk - 1;
+#define F(i) bf(g32(k, fa + 4ull * (uint32_t)(i)))
+    float fl = F(last);
+    CK(fl);
+    if (fw >= fl) {
+        float f1 = fl + 1.0f;
+        CK(f1);
+        st32(r + 8, (uint32_t)last); r[0x1c] = 0; stf(r, fl); stf(r + 4, f1);
+        *badp |= bad;
+        return 1;
+    }
+    float f0v = F(0);
+    CK(f0v);
+    if (r[0x1c] == 1) {
+        int32_t i = (int32_t)ld32(r + 8);
+        if (i < 0 || i > (int32_t)nk) return fail(k, ANIM_PASS_VALUE);
+        float fi = F(i);
+        CK(fi);
+        if (fi >= fw) {
+            if (i - 1 >= 0) {
+                float fp = F(i - 1);
+                CK(fp);
+                if (fw >= fp) {
+                    st32(r + 4, ld32(r)); st32(r + 8, (uint32_t)(i - 1)); r[0x1c] = 0; stf(r, fp);
+                    *badp |= bad;
+                    return 1;
+                }
+            }
+        } else if (i < last) {
+            float f2 = F(i + 2);
+            CK(f2);
+            if (!(f2 <= fw)) {
+                st32(r, ld32(r + 4)); st32(r + 8, (uint32_t)(i + 1)); r[0x1c] = 0; stf(r + 4, f2);
+                *badp |= bad;
+                return 1;
+            }
+        }
+    }
+    r[0x1c] = 0;
+    float a = fw - f0v;
+    CK(a);
+    float b = cmul(a, (float)nk, &bad);
+    float dn = fl - f0v;
+    CK(dn);
+    float q = cdiv(b, dn, &bad);
+    if (!(absf(q) < 2147483648.0f)) return fail(k, ANIM_PASS_VALUE);
+    int32_t e = (int32_t)q;
+    if (e >= (int32_t)nk) {
+        float e1 = end + 1.0f;
+        CK(end); CK(e1);
+        st32(r + 8, (uint32_t)last); stf(r, end); stf(r + 4, e1);
+        *badp |= bad;
+        return 1;
+    }
+    if (e < 0) return fail(k, ANIM_PASS_VALUE);
+    int32_t i = e;
+    float fi = F(i);
+    CK(fi);
+    if (fw >= fi) {
+        for (;;) {
+            if (i + 1 > last) return fail(k, ANIM_PASS_VALUE);
+            float fn = F(i + 1);
+            CK(fn);
+            if (fn <= fw) i++; else break;
+        }
+    } else {
+        do {
+            if (i == 0) return fail(k, ANIM_PASS_VALUE);
+            i--;
+            fi = F(i);
+            CK(fi);
+        } while (fw < fi);
+    }
+    st32(r + 8, (uint32_t)i); st32(r, g32(k, fa + 4ull * (uint32_t)i)); st32(r + 4, g32(k, fa + 4ull * (uint32_t)(i + 1)));
+    *badp |= bad;
+    return 1;
+#undef F
+}
+
+/* one value at a time through the running acceptance words (only lane 0 is tested: vc_bad0) */
+static inline __m128i sabs(float x) { return vabs(_mm_set_ss(x)); }
+static inline void sck(Vc *c, float x) { __m128i u = sabs(x); c->mx = SMAX(c->mx, u); c->lo = UMIN(c->lo, vdec(u)); }
+static inline float smul(Vc *c, float a, float b)
+{
+    float p = a * b;
+    __m128i up = sabs(p);
+    c->mx = SMAX(c->mx, up);
+    c->pl = UMIN(c->pl, _mm_or_si128(up, veq0(UMIN(sabs(a), sabs(b)))));
+    return p;
+}
+/* a quotient by zero is not finite; a zero or small quotient of a nonzero numerator is not accepted */
+static inline float sdiv(Vc *c, float a, float b)
+{
+    float q = a / b;
+    __m128i uq = sabs(q);
+    c->mx = SMAX(c->mx, uq);
+    c->pl = UMIN(c->pl, _mm_or_si128(uq, veq0(sabs(a))));
+    return q;
+}
+static inline float sfma(Vc *c, float a, float b, float d, int *badp)
 {
     float r = __builtin_fmaf(a, b, d);
-    if (UNLIKELY(!okf(r))) fail(c, ANIM_PASS_VALUE);
-    if (UNLIKELY(r == 0) && (double)a * (double)b + (double)d != 0) fail(c, ANIM_PASS_VALUE);
+    if (UNLIKELY(r == 0.0f)) *badp |= ((double)a * (double)b + (double)d) != 0.0;
+    sck(c, r);
     return r;
 }
-INLINE int32_t trunc32(Ctx *c, float x)
+static inline int vc_bad0(const Vc *c)
 {
-    if (UNLIKELY(!(__builtin_fabsf(x) < 2147483648.0f))) fail(c, ANIM_PASS_VALUE);
-    return (int32_t)x;
+    return ((uint32_t)_mm_cvtsi128_si32(c->mx) > 0x7f7fffffu) | ((uint32_t)_mm_cvtsi128_si32(c->lo) < 0x00ffffffu) |
+           ((uint32_t)_mm_cvtsi128_si32(c->pl) < 0x01000000u);
 }
-INLINE int32_t floor32(Ctx *c, float x)
+static inline float keyv(K *k, uint64_t ka, int kind, uint32_t i, float vs, float vo, Vc *c, int *badp)
 {
-    int32_t i;
-    if (UNLIKELY(!(__builtin_fabsf(x) < 2147483648.0f))) fail(c, ANIM_PASS_VALUE);
-    i = (int32_t)x;
-    if ((float)i > x) i--;
-    return i;
+    if (kind == 0) { float f = bf(g32(k, ka + 4ull * i)); sck(c, f); return f; }
+    float cf = kind == 1 ? (float)g16(k, ka + 2ull * i) : (float)g8(k, ka + i);
+    return sfma(c, cf, vs, vo, badp);
 }
 
-/* ---- Appendix A: one bone's curves ---- */
-/* Admission checks gathered four values at a time and looked at once, at the end of the bone: a value that fails
-   declines the pass, so nothing computed after it is kept. mn: the least (abs bits - 1), mx: the greatest abs bits */
-typedef struct Acc { __m128i mn, mx; } Acc;
-INLINE void acc4(Acc *k, __m128 v)
+static inline int rec_store(K *k, uint64_t ca, const uint8_t *r, uint32_t m)
 {
-    __m128i a = _mm_and_si128(_mm_castps_si128(v), _mm_set1_epi32(0x7fffffff));
-    k->mn = _mm_min_epu32(k->mn, _mm_sub_epi32(a, _mm_set1_epi32(1)));
-    k->mx = _mm_max_epu32(k->mx, a);
-}
-INLINE __m128 pack4(float a, float b, float d, float e)
-{
-    return _mm_movelh_ps(_mm_unpacklo_ps(_mm_set_ss(a), _mm_set_ss(b)), _mm_unpacklo_ps(_mm_set_ss(d), _mm_set_ss(e)));
-}
-INLINE int acc_bad(const Acc *k)
-{
-    __m128i lo = _mm_set1_epi32(0x00ffffff), hi = _mm_set1_epi32(0x7f7fffff);
-    return _mm_movemask_epi8(_mm_and_si128(_mm_cmpeq_epi32(_mm_min_epu32(k->mn, lo), lo),
-                                           _mm_cmpeq_epi32(_mm_max_epu32(k->mx, hi), hi))) != 0xffff;
-}
-/* a product and a quotient under the zero rules only (their values go to a gathered check) */
-INLINE float mulz(Ctx *c, float a, float b)
-{
-    float r = a * b;
-    if (UNLIKELY(r == 0) && a != 0 && b != 0) fail(c, ANIM_PASS_VALUE);
-    return r;
-}
-INLINE float divz(Ctx *c, float a, float b)
-{
-    float r;
-    if (UNLIKELY(b == 0)) fail(c, ANIM_PASS_VALUE);
-    r = a / b;
-    if (UNLIKELY(r == 0) && a != 0) fail(c, ANIM_PASS_VALUE);
-    return r;
-}
-typedef struct CRef { const uint8_t *p; uint64_t a; } CRef;
-INLINE uint32_t c32(Ctx *c, const CRef *r, uint32_t o) { return LIKELY(r->p != NULL) ? ld32(r->p + o) : rd32(c, r->a + o); }
-INLINE uint32_t c16(Ctx *c, const CRef *r, uint32_t o) { return LIKELY(r->p != NULL) ? ld16(r->p + o) : rd16(c, r->a + o); }
-INLINE uint64_t c64(Ctx *c, const CRef *r, uint32_t o) { return LIKELY(r->p != NULL) ? ld64(r->p + o) : rd64(c, r->a + o); }
-INLINE float cf(Ctx *c, const CRef *r, uint32_t o) { return bitsf(c32(c, r, o)); }
-
-/* the bone's written ranges: records [s1, e1), result [s2, e2); [lo, hi) spans both */
-typedef struct Wr { uint64_t s1, e1, s2, e2, lo, hi; } Wr;
-INLINE void chkrd(Ctx *c, const Wr *w, uint64_t a, uint64_t n)
-{
-    uint64_t e = a + n;
-    if (UNLIKELY(a < w->hi && w->lo < e) && ((a < w->e1 && w->s1 < e) || (a < w->e2 && w->s2 < e)))
-        fail(c, ANIM_PASS_ALIAS);
-}
-
-/* a table's function word at byte offset o; *inimg: both words came from the image */
-static uint64_t table_word(Ctx *c, const Wr *w, uint64_t cell, uint32_t o, int *inimg)
-{
-    uint64_t t, f;
-    const uint8_t *p = img_span(c, cell, 8);
-    *inimg = 1;
-    if (p) t = ld64(p); else { *inimg = 0; chkrd(c, w, cell, 8); t = rd64(c, cell); }
-    p = img_span(c, t + o, 8);
-    if (p) f = ld64(p); else { *inimg = 0; chkrd(c, w, t + o, 8); f = rd64(c, t + o); }
-    return f;
-}
-
-static NOINLINE uint32_t search_kind(Ctx *c, const Wr *w, uint32_t slot)
-{
-    const AnimCurveLib *l = &c->lib->curves;
-    int inimg;
-    uint64_t f = table_word(c, w, l->search_table, 16 * slot, &inimg);
-    uint32_t k = f == l->search_f32 ? 1 : f == l->search_s16 ? 2 : f == l->search_u8 ? 3 : 0;
-    if (!k) fail(c, ANIM_PASS_VALUE);
-    if (inimg) c->srch[slot] = (uint8_t)k;
-    return k;
-}
-
-/* evaluator code: family (0 cubic, 1 linear, 2 step) * 4 + key kind (0 float, 1 u16, 2 u8) + 1 */
-static NOINLINE uint32_t eval_kind(Ctx *c, const Wr *w, uint32_t tbl, uint32_t ktype)
-{
-    const AnimCurveLib *l = &c->lib->curves;
-    int inimg;
-    uint64_t cell = tbl == 0 ? l->cubic_table : tbl == 1 ? l->linear_table : l->step_table;
-    uint64_t f = table_word(c, w, cell, 16 * ktype, &inimg);
-    uint32_t k = f == l->cubic_f32 ? 1 : f == l->cubic_u16 ? 2 : f == l->cubic_u8 ? 3
-               : f == l->linear_f32 ? 5 : f == l->linear_u16 ? 6 : f == l->linear_u8 ? 7
-               : f == l->step_f32 ? 9 : f == l->step_u16 ? 10 : f == l->step_u8 ? 11 : 0;
-    if (!k) fail(c, ANIM_PASS_VALUE);
-    if (inimg) c->evl[tbl][ktype] = (uint8_t)k;
-    return k;
-}
-
-/* linear / step key k (kind 0 float, 1 u16, 2 u8), CHECKED */
-INLINE float lin_key(Ctx *c, const CRef *cr, uint64_t keys, const uint8_t *kp, uint32_t kind, int32_t k)
-{
-    if (kind == 0) { float v = kp ? ldf(kp + 4 * (uint32_t)k) : rdf(c, keys + 4ull * (uint32_t)k); CHK(v); return v; }
-    else {
-        float vs = cf(c, cr, 0x24), vo = cf(c, cr, 0x28);
-        float code = kind == 1 ? (float)(kp ? ld16(kp + 2 * (uint32_t)k) : rd16(c, keys + 2ull * (uint32_t)k))
-                               : (float)(kp ? kp[(uint32_t)k] : rd8(c, keys + (uint32_t)k));
-        CHK(vs); CHK(vo);
-        return fmac(c, code, vs, vo);
+    uint32_t off = (uint32_t)ca & 4095u;
+    if (LIKELY(off <= 4096u - 32u)) {
+        int32_t sl = wslot(k, ca);
+        if (UNLIKELY(sl < 0)) return 0;
+        __builtin_memcpy(k->sh[sl] + off, r, 32);
+        uint32_t s = off & 63;
+        uint64_t *b = bm_of(k, (uint32_t)sl) + (off >> 6);
+        b[0] |= (uint64_t)m << s;
+        if (s > 32) b[1] |= (uint64_t)m >> (64 - s);
+        return 1;
     }
+    for (uint32_t i = 0; i < 32;) {
+        if (!((m >> i) & 1)) { i++; continue; }
+        uint32_t j = i;
+        while (j < 32 && ((m >> j) & 1)) j++;
+        if (!wr(k, ca + i, r + i, j - i)) return 0;
+        i = j;
+    }
+    return 1;
 }
 
-#define ACC1(x) acc4(ak, _mm_set_ss(x))
-#define ACC2(x, y) acc4(ak, _mm_unpacklo_ps(_mm_set_ss(x), _mm_set_ss(y)))
-/* ak: the clip's gathered checks (the frame's own is the caller's); rpp: the record page in hand. The curve count */
-INLINE uint32_t bone_curves(Ctx *c, uint64_t anim, const uint8_t *hp, uint64_t result, uint64_t cache, float frame,
-                            Acc *ak, Pg **rpp)
+/* what a dispatch word is: a search (0 f32, 1 s16, 2 u8), or an evaluator (3 * family + key kind; family 0 cubic,
+   1 linear, 2 step; key kind 0 f32, 1 u16, 2 u8); 255: none of them */
+static uint32_t decode_word(const AnimCurveLib *cl, uint64_t w, int search)
 {
-    uint32_t n = hp ? hp[0x2e] : rd8(c, anim + 0x2e), i, minoff = ~0u, maxoff = 0, ro;
-    uint64_t curves;
-    const uint8_t *cvp;
-    Pg *resp;
-    Wr w;
-    if (!n) return 0;
-    curves = hp ? ld64(hp + 8) : rd64(c, anim + 8);
-    w.s1 = cache; w.e1 = cache + 32ull * n; w.s2 = result; w.e2 = result + 48;
-    if (w.e1 < w.s1 || w.e2 < w.s2 || curves + 0x30ull * n < curves) fail(c, ANIM_PASS_RANGE);
-    w.lo = w.s1 < w.s2 ? w.s1 : w.s2; w.hi = w.e1 > w.e2 ? w.e1 : w.e2;
-    /* (the header itself: the caller holds the whole header array against every result and record of the clip) */
-    chkrd(c, &w, curves, 0x30ull * n);
-    cvp = rd1(c, curves, 0x30 * n);
-    resp = pgw(c, result, 48);          /* every curve stores a value there */
-    ro = (uint32_t)result & (PAGE - 1);
-    for (i = 0; i < n; i++) {
-        uint64_t ra = cache + 32ull * i;
-        CRef cr;
-        uint8_t tmp[32];
-        const uint8_t *r;       /* the record's current bytes */
-        uint8_t *rw = NULL;     /* the record, editable (once something is stored) */
-        const uint8_t *kp = NULL;
-        Pg *rp;
-        uint32_t rof = (uint32_t)ra & (PAGE - 1);
-        int local;
-        uint32_t flags, ctype, nk = 0, off, searched = 0, fill = 0, code;
-        float start, end, fw, acc = 0.0f, f0, f1, v;
-        uint64_t keys;
-        int32_t idx, last;
+    if (search) return w == cl->search_f32 ? 0u : w == cl->search_s16 ? 1u : w == cl->search_u8 ? 2u : 255u;
+    return w == cl->cubic_f32 ? 0u : w == cl->cubic_u16 ? 1u : w == cl->cubic_u8 ? 2u :
+           w == cl->linear_f32 ? 3u : w == cl->linear_u16 ? 4u : w == cl->linear_u8 ? 5u :
+           w == cl->step_f32 ? 6u : w == cl->step_u16 ? 7u : w == cl->step_u8 ? 8u : 255u;
+}
+/* Appendix A, 6: entry o of a dispatch table; a word read in the image is looked up once a pass */
+static NOINLINE uint32_t tblcode_slow(K *k, uint32_t slot, uint64_t cell, uint32_t o, const uint64_t *wr_s, const uint64_t *wr_n, int *alias)
+{
+    uint64_t t = g64(k, cell), e = t + o;
+    *alias |= ovl(cell, 8, wr_s[0], wr_n[0]) | ovl(cell, 8, wr_s[1], wr_n[1]) | ovl(e, 8, wr_s[0], wr_n[0]) | ovl(e, 8, wr_s[1], wr_n[1]);
+    uint64_t w = g64(k, e);
+    uint32_t code = decode_word(&k->lib->curves, w, slot < 8);
+    uint64_t d1 = cell - k->ibase, d2 = e - k->ibase;
+    if (!k->why && d1 < k->ibytes && k->ibytes - d1 >= 8 && d2 < k->ibytes && k->ibytes - d2 >= 8) {
+        k->twc[slot] = (uint8_t)code;
+        k->twv |= 1u << slot;
+    }
+    return code;
+}
+static inline uint32_t tblcode(K *k, uint32_t tid, uint64_t cell, uint32_t o, const uint64_t *wr_s, const uint64_t *wr_n, int *alias)
+{
+    uint32_t slot = tid * 8 + (o >> 4);
+    if (LIKELY((k->twv >> slot) & 1)) return k->twc[slot];
+    return tblcode_slow(k, slot, cell, o, wr_s, wr_n, alias);
+}
 
-        cr.a = curves + 0x30ull * i;
-        cr.p = LIKELY(cvp != NULL) ? cvp + 0x30 * i : rd1(c, cr.a, 0x30);
-        flags = c16(c, &cr, 0x10);
-        if (i == 0 && (flags & 0x80)) fail(c, ANIM_PASS_VALUE);
-        if (!(flags & 0x4000)) fail(c, ANIM_PASS_VALUE);
-        ctype = (flags >> 4) & 15;
-        if (ctype > 3) fail(c, ANIM_PASS_VALUE);
-        off = c32(c, &cr, 0x14);
-        if (off > 44) fail(c, ANIM_PASS_ALIAS);
-        start = cf(c, &cr, 0x18); end = cf(c, &cr, 0x1c);
+/* a span inside one page, wholly in the image or wholly outside it: 1 and its bytes; 0: not such a span; -1: declined */
+static inline int span(K *k, uint64_t a, uint32_t n, const uint8_t **pp)
+{
+    if (((uint32_t)a & 4095u) + n > 4096u) return 0;
+    uint64_t d = a - k->ibase;
+    if (d < k->ibytes) {
+        if (k->ibytes - d < n) return 0;
+        *pp = k->image + d;
+        return 1;
+    }
+    if ((a + n - 1) - k->ibase < k->ibytes) return 0;
+    const uint8_t *p = rd(k, a, n, NULL);
+    if (!p) return -1;
+    *pp = p;
+    return 1;
+}
 
-        /* the wrap */
-        fw = frame;
-        if (frame > end || frame < start) {
-            int after = frame > end;
-            float len = subc(c, end, start);
-            float d = after ? subc(c, frame, start) : subc(c, start, frame);
-            float q = divc(c, d, len);
-            int32_t p = trunc32(c, q);
+/* Appendix A for the commonest curve, start to end: the frame inside the curve's span, no cached segment, the search
+   among binary32 frames from its estimate, then the linear evaluator on binary32 keys. 1: evaluated and stored;
+   0: not this case, or one the general code must decide (nothing stored; the only pages viewed are ones the general
+   code reads first too); -1: declined. cv: the curve; rs, rv: the record's and the result's shadows. */
+static inline int linear_fast(K *k, const uint8_t *cv, uint8_t *rs, uint64_t *rsbm, uint32_t coff, uint8_t *rv, uint64_t *rvbm,
+                              uint32_t roff, float frame, const uint64_t *ws, const uint64_t *wn)
+{
+    uint32_t flags = ld16(cv + 0x10), nk = ld16(cv + 0x12), off = ld32(cv + 0x14);
+    if (((flags >> 4) & 15) != 1) return 0;
+    uint32_t s1 = (flags & 3) + 3u * ((flags >> 10) & 1), s2 = 16u + ((flags >> 2) & 3);
+    if (!((k->twv >> s1) & (k->twv >> s2) & 1) || k->twc[s1] != 0 || k->twc[s2] != 3) return 0;
+    uint64_t fa = ld64(cv), ka = ld64(cv + 8);
+    float start = ldf(cv + 0x18), end = ldf(cv + 0x1c), fw = frame, f1o = ldf(rs + 4);
+    if (frame > end || frame < start || f1o > fw || rs[0x1c] == 1 || nk == 0) return 0;
+    if (ovl(fa, 4ull * (nk + 1), ws[0], wn[0]) | ovl(fa, 4ull * (nk + 1), ws[1], wn[1]) |
+        ovl(ka, 4ull * nk, ws[0], wn[0]) | ovl(ka, 4ull * nk, ws[1], wn[1])) return 0;
+    const uint8_t *F, *KP;
+    int sp = span(k, fa, 4u * nk, &F);
+    if (sp <= 0) return sp;
+    uint32_t last = nk - 1;
+    float fl = ldf(F + 4u * last);
+    if (fw >= fl) return 0;
+    float f0v = ldf(F);
+    float a = fw - f0v, b = a * (float)nk, dn = fl - f0v, q = b / dn;
+    if (!(absf(q) < 2147483648.0f)) return 0;
+    int32_t e = (int32_t)q;
+    if (e >= (int32_t)nk || e < 0) return 0;
+    uint32_t i = (uint32_t)e;
+    float fi = ldf(F + 4u * i);
+    Vc c;
+    vc_init(&c);
+    if (fw >= fi) {
+        for (;;) {
+            if (i + 1 > last) return 0;
+            float fn = ldf(F + 4u * (i + 1));
+            sck(&c, fn);
+            if (fn <= fw) i++; else break;
+        }
+    } else {
+        float fj = fi;
+        do {
+            if (i == 0) return 0;
+            i--;
+            fj = ldf(F + 4u * i);
+            sck(&c, fj);
+        } while (fw < fj);
+    }
+    sp = span(k, ka, 4u * nk, &KP);
+    if (sp <= 0) return sp;
+    uint32_t b0 = ld32(F + 4u * i), b1 = ld32(F + 4u * i + 4);
+    float f0 = bf(b0), f1 = bf(b1);
+    float g = ldf(KP + 4u * i), k1 = ldf(KP + 4u * i + 4);
+    float h = k1 - g, d = fw - f0, hd = h * d, den = f1 - f0, q2 = hd / den, v = g + q2, val = v + 0.0f;
+    /* every value the general code tests (the two frames kept were tested as the search passed them) */
+    __m128 x1 = _mm_setr_ps(start, end, f1o, fl), x2 = _mm_setr_ps(f0v, a, dn, g), x3 = _mm_setr_ps(k1, h, d, den), x4 = _mm_setr_ps(v, val, fi, 0.0f);
+    __m128i u1 = vabs(x1), u2 = vabs(x2), u3 = vabs(x3), u4 = vabs(x4);
+    c.mx = SMAX(SMAX(c.mx, SMAX(u1, u2)), SMAX(u3, u4));
+    c.lo = UMIN(UMIN(c.lo, UMIN(vdec(u1), vdec(u2))), UMIN(vdec(u3), vdec(u4)));
+    /* the two products and the two quotients: finite, and not zero or small unless a factor (the numerator) is zero */
+    __m128i up = vabs(_mm_setr_ps(b, q, hd, q2));
+    __m128i un = UMIN(vabs(_mm_setr_ps(a, b, h, hd)), vabs(_mm_setr_ps(1.0f, 1.0f, d, 1.0f)));
+    c.mx = SMAX(c.mx, up);
+    c.pl = _mm_or_si128(up, veq0(un));
+    if (vc_bad(&c)) return 0;
+    st32(rs, b0); st32(rs + 4, b1); st32(rs + 8, i); stf(rs + 0x0c, g); stf(rs + 0x10, h); rs[0x1c] = 1;
+    uint32_t sh = coff & 63;
+    rsbm[0] |= 0x100fffffull << sh;
+    if (sh > 32) rsbm[1] |= 0x100fffffull >> (64 - sh);
+    stf(rv + off, val);
+    uint32_t o = roff + off;
+    sh = o & 63;
+    rvbm[o >> 6] |= 0xfull << sh;
+    if (sh > 60) rvbm[(o >> 6) + 1] |= 0xfull >> (64 - sh);
+    return 1;
+}
+
+#undef CK
+#define CK(x) sck(&vc, (x))
+static int eval_bone(K *k, uint64_t hdr, uint32_t n, uint64_t cache, uint64_t result, float frame)
+{
+    const AnimCurveLib *cl = &k->lib->curves;
+    uint64_t curves = g64(k, hdr + 8);
+    const uint64_t ws[2] = { cache, result }, wn[2] = { 32ull * n, 48 };
+#define OVL(a, an) (ovl((a), (an), ws[0], wn[0]) | ovl((a), (an), ws[1], wn[1]))
+    int alias = OVL(hdr + 0x2e, 1) | OVL(hdr + 8, 8) | OVL(curves, 48ull * n) | ovl(ws[0], wn[0], ws[1], wn[1]);
+    int bad = !okf(frame);
+    Vc vc;
+    vc_init(&vc);
+    if (k->why) return 0;
+    /* the bone's result and its records, when each lies in one data page: their shadows, stored into directly */
+    uint32_t roff = (uint32_t)result & 4095u;
+    uint8_t *rv = NULL;
+    uint64_t *rvbm = NULL;
+    if (LIKELY(roff <= 4096u - 48u) && LIKELY(result - k->ibase >= k->ibytes)) {
+        int32_t sl = wslot(k, result);
+        if (sl < 0) return 0;
+        rv = k->sh[sl] + roff; rvbm = bm_of(k, (uint32_t)sl);
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        uint8_t ctmp[48], rtmp[32], r[32];
+        const uint8_t *cv = rd(k, curves + 48ull * i, 48, ctmp);
+        if (!cv) return 0;
+        uint32_t flags = ld16(cv + 0x10), nk = ld16(cv + 0x12), off = ld32(cv + 0x14);
+        uint64_t fa = ld64(cv), ka = ld64(cv + 8);
+        float start = ldf(cv + 0x18), end = ldf(cv + 0x1c);
+        float vscale = ldf(cv + 0x24), voffset = ldf(cv + 0x28), delta = ldf(cv + 0x2c);
+        if (i == 0 && (flags & 0x80)) return fail(k, ANIM_PASS_VALUE);
+        if (!(flags & 0x4000)) return fail(k, ANIM_PASS_VALUE);
+        uint32_t ctype = (flags >> 4) & 15;
+        if (ctype > 3) return fail(k, ANIM_PASS_VALUE);
+        if (off > 44) return fail(k, ANIM_PASS_ALIAS);
+        uint64_t ca = cache + 32ull * i;
+        uint32_t coff = (uint32_t)ca & 4095u;
+        uint8_t *rs = NULL;
+        uint64_t *rsbm = NULL;
+        if (LIKELY(coff <= 4096u - 32u) && LIKELY(ca - k->ibase >= k->ibytes)) {
+            int32_t sl = wslot(k, ca);
+            if (sl < 0) return 0;
+            rs = k->sh[sl] + coff; rsbm = bm_of(k, (uint32_t)sl) + (coff >> 6);
+            __builtin_memcpy(r, rs, 32);
+        } else {
+            const uint8_t *rp = rd(k, ca, 32, rtmp);
+            if (!rp) return 0;
+            __builtin_memcpy(r, rp, 32);
+        }
+        if (LIKELY(rs != NULL) && LIKELY(rv != NULL) && !(bad | alias)) {
+            int fr = linear_fast(k, cv, rs, rsbm, coff, rv, rvbm, roff, frame, ws, wn);
+            if (fr > 0) continue;
+            if (fr < 0) return 0;
+        }
+
+        CK(start); CK(end);
+        float fw, acc = 0.0f;
+        int after = frame > end, before = !after && frame < start;
+        if (after | before) {
+            float len = end - start;
+            float d = after ? frame - start : start - frame;
+            CK(len); CK(d);
+            float q = sdiv(&vc, d, len);
+            if (!(absf(q) < 2147483648.0f)) return fail(k, ANIM_PASS_VALUE);
+            int32_t p = (int32_t)q;
             float pf = (float)p;
-            float rem = fmac(c, -len, pf, d);
+            float rem = sfma(&vc, -len, pf, d, &bad);
             uint32_t m = after ? (flags >> 12) & 3 : (flags >> 8) & 3;
             if (m == 0) fw = after ? end : start;
             else if (m == 2) {
-                float fa = addc(c, start, rem), fb = subc(c, end, rem);
-                fw = (p & 1) ? fb : fa;
+                float a1 = start + rem, a2 = end - rem;
+                CK(a1); CK(a2);
+                fw = (p & 1) ? a2 : a1;
             } else {
+                fw = after ? start + rem : end - rem;
+                CK(fw);
                 if (m == 3) {
-                    float delta = cf(c, &cr, 0x2c), k;
-                    CHK(delta);
-                    k = after ? pf : (float)(int32_t)(-p - 1);
-                    acc = addc(c, mulc(c, delta, k), 0.0f);
+                    CK(delta);
+                    float kf = after ? pf : (float)(int32_t)(0u - (uint32_t)p - 1u);
+                    acc = smul(&vc, delta, kf) + 0.0f;
+                    CK(acc);
                 }
-                fw = after ? addc(c, start, rem) : subc(c, end, rem);
             }
-        }
+        } else fw = frame;
 
-        /* the record */
-        local = 0;
-        if (LIKELY(rof + 32 <= PAGE)) {
-            rp = *rpp;
-            if (UNLIKELY(rp->pn != ra >> 12)) *rpp = rp = pg(c, ra >> 12);
-            r = rp->cur + rof;
-        }
-        else { rp = NULL; local = 1; memset(tmp, 0, 32); memcpy(tmp, rd(c, ra, 29, tmp), 29); r = rw = tmp; }
-#define NEEDW() do { if (!rw) { if (!rp->bits) pg_private(c, rp); rw = rp->cur + rof; r = rw; } } while (0)
-
-        f1 = ldf(r + 4);
-        acc4(ak, pack4(start, end, f1, 0.0f));
-        {
-            int current = 0;
-            if (f1 > fw) { f0 = ldf(r); CHK(f0); current = fw >= f0; }
-            if (!current) {
-                float nf0, nf1;
-                int32_t nidx;
-                uint32_t nvalid = 0;
-                searched = 1;
-                if (ctype == 2) {
-                    float t = subc(c, fw, start);
-                    int32_t j = trunc32(c, t);
-                    float s = addc(c, start, (float)j);
-                    nidx = j; nf0 = s; nf1 = addc(c, s, 1.0f);
-                } else {
-                    uint32_t slot = (flags & 3) + 3 * ((flags >> 10) & 1);
-                    uint32_t sk = c->srch[slot];
-                    uint64_t fr;
-                    if (UNLIKELY(!sk)) sk = search_kind(c, &w, slot);
-                    nk = c16(c, &cr, 0x12);
-                    fr = c64(c, &cr, 0);
-                    if (nk == 0) fail(c, ANIM_PASS_VALUE);
-                    last = (int32_t)nk - 1;
-                    if (sk == 1) {
-#define FE(k) (fp ? ldf(fp + 4 * (uint32_t)(k)) : rdf(c, fr + 4ull * (uint32_t)(k)))
-                        float Fl, F0;
-                        const uint8_t *fp;
-                        chkrd(c, &w, fr, 4ull * (nk + 1));
-                        fp = rd1(c, fr, 4 * (nk + 1));
-                        Fl = FE(last);
-                        if (fw >= Fl) { ACC1(Fl); nidx = last; nf0 = Fl; nf1 = addc(c, Fl, 1.0f); goto found; }
-                        F0 = FE(0); ACC2(Fl, F0);
-                        if (r[0x1c] == 1) {
-                            int32_t k = (int32_t)ld32(r + 8);
-                            float Fi;
-                            if (k < 0 || k > (int32_t)nk) fail(c, ANIM_PASS_VALUE);
-                            Fi = FE(k); CHK(Fi);
-                            if (Fi >= fw) {
-                                if (k - 1 >= 0) {
-                                    float Fm = FE(k - 1); CHK(Fm);
-                                    if (fw >= Fm) { nf1 = ldf(r); nidx = k - 1; nf0 = Fm; goto found; }
-                                }
-                            } else if (k < last) {
-                                float Fp = FE(k + 2); CHK(Fp);
-                                if (!(Fp <= fw)) { nf0 = ldf(r + 4); nidx = k + 1; nf1 = Fp; goto found; }
-                            }
-                        }
-                        {
-                            float s1 = fw - F0, num = mulz(c, s1, (float)nk);
-                            float den = Fl - F0, qq = divz(c, num, den);
-                            int32_t e, k;
-                            acc4(ak, pack4(s1, num, den, qq));
-                            e = trunc32(c, qq);
-                            if (e >= (int32_t)nk) {
-                                float en = cf(c, &cr, 0x1c); CHK(en);
-                                nidx = last; nf0 = en; nf1 = addc(c, en, 1.0f); goto found;
-                            }
-                            if (e < 0) fail(c, ANIM_PASS_VALUE);
-                            k = e;
-                            {   /* F(k) and F(k + 1) stay in hand: each goes to the gathered check when it is read */
-                                float Fk = FE(k), Fh;
-                                ACC1(Fk);
-                                if (fw >= Fk) {
-                                    for (;;) {
-                                        if (k + 1 > last) fail(c, ANIM_PASS_VALUE);
-                                        Fh = FE(k + 1); ACC1(Fh);
-                                        if (Fh <= fw) { k++; Fk = Fh; } else break;
-                                    }
-                                } else {
-                                    do {
-                                        if (k == 0) fail(c, ANIM_PASS_VALUE);
-                                        k--;
-                                        Fh = Fk;
-                                        Fk = FE(k); ACC1(Fk);
-                                    } while (fw < Fk);
-                                }
-                                nidx = k; nf0 = Fk; nf1 = Fh;
-                            }
-                        }
-#undef FE
-                    } else {
-                        int is16 = sk == 2;
-#define EI(k) (is16 ? (int32_t)(int16_t)(fp ? ld16(fp + 2 * (uint32_t)(k)) : rd16(c, fr + 2ull * (uint32_t)(k))) \
-                    : (int32_t)(fp ? fp[(uint32_t)(k)] : rd8(c, fr + (uint32_t)(k))))
-#define LE(a, b) (is16 ? (a) <= (b) : (uint32_t)(a) <= (uint32_t)(b))
-#define FR(x) (is16 ? (float)(x) / 32.0f : (float)(x))
-                        float x = is16 ? mulc(c, fw, 32.0f) : fw;
-                        int32_t wv = floor32(c, x), el, e0;
-                        const uint8_t *fp;
-                        chkrd(c, &w, fr, (is16 ? 2ull : 1ull) * (nk + 1));
-                        fp = rd1(c, fr, (is16 ? 2u : 1u) * (nk + 1));
-                        el = EI(last);
-                        if (LE(el, wv)) { nidx = last; nf0 = FR(el); nf1 = addc(c, nf0, 1.0f); goto found; }
-                        if (r[0x1c] == 1) {
-                            int32_t k = (int32_t)ld32(r + 8), ek;
-                            if (k < 0 || k > (int32_t)nk) fail(c, ANIM_PASS_VALUE);
-                            ek = EI(k);
-                            if (ek == wv || !LE(ek, wv)) {
-                                if (k - 1 >= 0) {
-                                    int32_t em = EI(k - 1);
-                                    if (LE(em, wv)) { nf1 = ldf(r); nidx = k - 1; nf0 = FR(em); goto found; }
-                                }
-                            } else if (k < last) {
-                                int32_t ep = EI(k + 2);
-                                if (!LE(ep, wv)) { nf0 = ldf(r + 4); nidx = k + 1; nf1 = FR(ep); goto found; }
-                            }
-                        }
-                        e0 = EI(0);
-                        {
-                            int32_t num = (int32_t)(((uint32_t)wv - (uint32_t)e0) * nk);
-                            int32_t den = (int32_t)((uint32_t)el - (uint32_t)e0);
-                            int32_t e = den == 0 ? 0 : (den == -1 ? (int32_t)(0u - (uint32_t)num) : num / den), k, ek;
-                            if (e >= (int32_t)nk) {
-                                float en = cf(c, &cr, 0x1c); CHK(en);
-                                nidx = last; nf0 = en; nf1 = addc(c, en, 1.0f); goto found;
-                            }
-                            if (e < 0) fail(c, ANIM_PASS_VALUE);
-                            k = e;
-                            ek = EI(k);
-                            if (LE(ek, wv)) {
-                                while (k + 1 <= last) {
-                                    int32_t en = EI(k + 1);
-                                    if (LE(en, wv)) k++; else break;
-                                }
-                            } else {
-                                do {
-                                    if (k == 0) fail(c, ANIM_PASS_VALUE);
-                                    k--;
-                                    ek = EI(k);
-                                } while (!LE(ek, wv));
-                            }
-                            nidx = k;
-                            ek = EI(k); nf0 = FR(ek);
-                            ek = EI(k + 1); nf1 = FR(ek);
-                        }
-#undef EI
-#undef LE
-#undef FR
-                    }
-                }
-            found:
-                NEEDW();
-                stf(rw, nf0); stf(rw + 4, nf1); st32(rw + 8, (uint32_t)nidx); rw[0x1c] = (uint8_t)nvalid;
+        float f1 = ldf(r + 4);
+        CK(f1);
+        int current = 0;
+        if (f1 > fw) { float f0 = ldf(r); CK(f0); current = fw >= f0; }
+        uint32_t wm = 0;
+        if (!current) {
+            wm = 0x10000fffu;
+            if (ctype == 2) {
+                float t = fw - start;
+                CK(t);
+                if (!(absf(t) < 2147483648.0f)) return fail(k, ANIM_PASS_VALUE);
+                int32_t j = (int32_t)t;
+                float s = start + (float)j, s1 = s + 1.0f;
+                CK(s); CK(s1);
+                st32(r + 8, (uint32_t)j); r[0x1c] = 0; stf(r, s); stf(r + 4, s1);
+            } else {
+                uint32_t W = tblcode(k, 0, cl->search_table, 16u * (flags & 3) + 0x30u * ((flags >> 10) & 1), ws, wn, &alias);
+                if (k->why) return 0;
+                if (W == 0) {
+                    alias |= OVL(fa, 4ull * (nk + 1));
+                    if (!search_f32(k, fa, nk, fw, r, end, &bad)) return 0;
+                } else if (W == 1) {
+                    alias |= OVL(fa, 2ull * (nk + 1));
+                    if (!search_int(k, fa, nk, fw, r, end, 1, &bad)) return 0;
+                } else if (W == 2) {
+                    alias |= OVL(fa, 1ull * (nk + 1));
+                    if (!search_int(k, fa, nk, fw, r, end, 0, &bad)) return 0;
+                } else return fail(k, ANIM_PASS_CALLBACK);
+                if (k->why) return 0;
             }
         }
 
         /* the value */
-        if (ctype == 2) code = 5;
-        else {
-            uint32_t tbl = ctype == 3 ? 2 : ctype, kt = (flags >> 2) & 3;
-            code = c->evl[tbl][kt];
-            if (UNLIKELY(!code)) code = eval_kind(c, &w, tbl, kt);
+        uint32_t EV = 3;
+        if (ctype != 2) {
+            EV = tblcode(k, ctype == 0 ? 1u : ctype == 1 ? 2u : 3u, ctype == 0 ? cl->cubic_table : ctype == 1 ? cl->linear_table : cl->step_table, 16u * ((flags >> 2) & 3), ws, wn, &alias);
+            if (k->why) return 0;
+            if (EV > 8) return fail(k, ANIM_PASS_CALLBACK);
         }
-        code -= 1;
-        {
-            uint32_t fam = code >> 2, kind = code & 3;
-            if (fam == 0) {
-                float len, A0, A1, A2, A3, t, B, C;
-                f0 = ldf(r); f1 = ldf(r + 4);
-                CHK(f0); CHK(f1);
-                len = subc(c, f1, f0);
-                if (r[0x1c]) {
-                    A0 = ldf(r + 0x0c); A1 = ldf(r + 0x10); A2 = ldf(r + 0x14); A3 = ldf(r + 0x18);
-                    CHK(A0); CHK(A1); CHK(A2); CHK(A3);
-                } else {
-                    float val0, val1, sl0, sl1, dv;
-                    uint64_t ksz;
-                    nk = c16(c, &cr, 0x12);
-                    idx = (int32_t)ld32(r + 8); last = (int32_t)nk - 1;
-                    if (idx < 0 || idx > last) fail(c, ANIM_PASS_VALUE);
-                    keys = c64(c, &cr, 8);
-                    ksz = kind == 0 ? 8ull * nk : kind == 1 ? 8 + 4ull * nk : 8 + 2ull * nk;
-                    chkrd(c, &w, keys, ksz);
-                    kp = rd1(c, keys, (uint32_t)ksz);
-                    if (kind == 0) {
-                        uint64_t ka = keys + 8ull * (uint32_t)idx;
-                        const uint8_t *kq = kp ? kp + 8 * (uint32_t)idx : NULL;
-                        val0 = kq ? ldf(kq) : rdf(c, ka); CHK(val0);
-                        if (idx == last) { v = val0; goto value; }
-                        if (kq) { sl0 = ldf(kq + 4); val1 = ldf(kq + 8); sl1 = ldf(kq + 12); }
-                        else { sl0 = rdf(c, ka + 4); val1 = rdf(c, ka + 8); sl1 = rdf(c, ka + 12); }
-                        CHK(sl0); CHK(val1); CHK(sl1);
-                    } else {
-                        float vs = cf(c, &cr, 0x24), vo = cf(c, &cr, 0x28), ss, so;
-                        uint32_t st = kind == 1 ? 4 : 2;
-                        uint64_t ka = keys + 8 + (uint64_t)st * (uint32_t)idx;
-                        const uint8_t *kq = kp ? kp + 8 + st * (uint32_t)idx : NULL;
-#define KC(o) (kind == 1 ? (float)(kq ? ld16(kq + (o)) : rd16(c, ka + (o))) : (float)(kq ? kq[o] : rd8(c, ka + (o))))
-                        CHK(vs); CHK(vo);
-                        val0 = fmac(c, KC(0), vs, vo);
-                        if (idx == last) { v = val0; goto value; }
-                        if (kp) { ss = ldf(kp); so = ldf(kp + 4); } else { ss = rdf(c, keys); so = rdf(c, keys + 4); }
-                        CHK(ss); CHK(so);
-                        sl0 = fmac(c, KC(st / 2), ss, so);
-                        val1 = fmac(c, KC(st), vs, vo);
-                        sl1 = fmac(c, KC(st + st / 2), ss, so);
-#undef KC
-                    }
-                    dv = subc(c, val1, val0);
-                    A3 = fmac(c, dv, -2.0f, mulc(c, len, addc(c, sl0, sl1)));
-                    A2 = fmac(c, dv, 3.0f, -mulc(c, len, fmac(c, sl0, 2.0f, sl1)));
-                    A1 = mulc(c, len, sl0);
-                    A0 = val0;
-                    NEEDW();
-                    rw[0x1c] = 1;
-                    stf(rw + 0x0c, A0); stf(rw + 0x10, A1); stf(rw + 0x14, A2); stf(rw + 0x18, A3);
-                    fill = 16;
-                }
-                t = divc(c, subc(c, fw, f0), len);
-                B = fmac(c, A3, t, A2);
-                C = fmac(c, A1, t, A0);
-                v = fmac(c, mulc(c, t, B), t, C);
-            } else if (fam == 1) {
-                float g, h, k2 = 0.0f;   /* g, h and the next key k2 go to the gathered check below */
-                if (r[0x1c]) { g = ldf(r + 0x0c); h = ldf(r + 0x10); }
-                else {
-                    nk = c16(c, &cr, 0x12);
-                    idx = (int32_t)ld32(r + 8); last = (int32_t)nk - 1;
-                    if (idx < 0 || idx > last) fail(c, ANIM_PASS_VALUE);
-                    keys = c64(c, &cr, 8);
-                    chkrd(c, &w, keys, (kind == 0 ? 4ull : kind == 1 ? 2ull : 1ull) * nk);
-                    kp = rd1(c, keys, (kind == 0 ? 4u : kind == 1 ? 2u : 1u) * nk);
-                    if (kind == 0) {
-                        g = kp ? ldf(kp + 4 * (uint32_t)idx) : rdf(c, keys + 4ull * (uint32_t)idx);
-                        if (idx == last) { ACC1(g); v = g; goto value; }
-                        k2 = kp ? ldf(kp + 4 * (uint32_t)idx + 4) : rdf(c, keys + 4ull * (uint32_t)idx + 4);
-                    } else {
-                        g = lin_key(c, &cr, keys, kp, kind, idx);
-                        if (idx == last) { v = g; goto value; }
-                        k2 = lin_key(c, &cr, keys, kp, kind, idx + 1);
-                    }
-                    h = k2 - g;
-                    NEEDW();
-                    stf(rw + 0x0c, g); stf(rw + 0x10, h); rw[0x1c] = 1;
-                    fill = 8;
-                }
-                f0 = ldf(r); f1 = ldf(r + 4);
-                {
-                    float d1 = fw - f0, m = mulz(c, h, d1), d2 = f1 - f0, qv = divz(c, m, d2);
-                    v = g + qv;
-                    acc4(ak, pack4(d1, m, d2, qv));
-                    acc4(ak, pack4(f0, f1, v, g));
-                    ACC2(h, k2);
-                }
+        int fam = (int)(EV / 3u), kind = (int)(EV % 3u);
+        int valid = r[0x1c] != 0;
+        int32_t idx = (int32_t)ld32(r + 8), last = (int32_t)nk - 1;
+        float v;
+        if (!valid) {
+            if (idx < 0 || idx > last) return fail(k, ANIM_PASS_VALUE);
+            if (kind) { CK(vscale); CK(voffset); }
+        }
+        if (fam == 0) {
+            float f0 = ldf(r), f1c = ldf(r + 4);
+            CK(f0); CK(f1c);
+            float len = f1c - f0;
+            CK(len);
+            float A0, A1, A2, A3;
+            int at_last = 0;
+            if (valid) {
+                A0 = ldf(r + 0x0c); A1 = ldf(r + 0x10); A2 = ldf(r + 0x14); A3 = ldf(r + 0x18);
+                CK(A0); CK(A1); CK(A2); CK(A3);
             } else {
-                if (r[0x1c]) { v = ldf(r + 0x0c); CHK(v); }
+                float val0, sl0 = 0, val1 = 0, sl1 = 0;
+                uint8_t kt[16];
+                at_last = idx == last;
+                if (kind == 0) {
+                    alias |= OVL(ka, 8ull * nk);
+                    const uint8_t *kp = rd(k, ka + 8ull * (uint32_t)idx, at_last ? 4 : 16, kt);
+                    if (!kp) return 0;
+                    val0 = ldf(kp);
+                    CK(val0);
+                    if (!at_last) { sl0 = ldf(kp + 4); val1 = ldf(kp + 8); sl1 = ldf(kp + 12); CK(sl0); CK(val1); CK(sl1); }
+                } else {
+                    uint32_t sz = kind == 1 ? 2 : 1;
+                    alias |= OVL(ka, 8ull + 2ull * sz * nk);
+                    const uint8_t *kp = rd(k, ka + 8 + 2ull * sz * (uint32_t)idx, at_last ? sz : 4 * sz, kt);
+                    if (!kp) return 0;
+                    uint32_t c0, c1 = 0, c2 = 0, c3 = 0;
+                    if (kind == 1) { c0 = ld16(kp); if (!at_last) { c1 = ld16(kp + 2); c2 = ld16(kp + 4); c3 = ld16(kp + 6); } }
+                    else { c0 = kp[0]; if (!at_last) { c1 = kp[1]; c2 = kp[2]; c3 = kp[3]; } }
+                    val0 = sfma(&vc, (float)c0, vscale, voffset, &bad);
+                    if (!at_last) {
+                        uint8_t ht[8];
+                        const uint8_t *hp = rd(k, ka, 8, ht);
+                        if (!hp) return 0;
+                        float ss = ldf(hp), so = ldf(hp + 4);
+                        CK(ss); CK(so);
+                        sl0 = sfma(&vc, (float)c1, ss, so, &bad);
+                        val1 = sfma(&vc, (float)c2, vscale, voffset, &bad);
+                        sl1 = sfma(&vc, (float)c3, ss, so, &bad);
+                    }
+                }
+                if (at_last) { v = val0; A0 = A1 = A2 = A3 = 0; }
                 else {
-                    nk = c16(c, &cr, 0x12);
-                    idx = (int32_t)ld32(r + 8); last = (int32_t)nk - 1;
-                    if (idx < 0 || idx > last) fail(c, ANIM_PASS_VALUE);
-                    keys = c64(c, &cr, 8);
-                    chkrd(c, &w, keys, (kind == 0 ? 4ull : kind == 1 ? 2ull : 1ull) * nk);
-                    kp = rd1(c, keys, (kind == 0 ? 4u : kind == 1 ? 2u : 1u) * nk);
-                    v = lin_key(c, &cr, keys, kp, kind, idx);
-                    NEEDW();
-                    stf(rw + 0x0c, v); rw[0x1c] = 1;
-                    fill = 4;
+                    r[0x1c] = 1;
+                    float dv = val1 - val0;
+                    CK(dv);
+                    float s = sl0 + sl1;
+                    CK(s);
+                    float ls = smul(&vc, len, s);
+                    A3 = sfma(&vc, dv, -2.0f, ls, &bad);
+                    float f = sfma(&vc, sl0, 2.0f, sl1, &bad);
+                    float lf = smul(&vc, len, f);
+                    A2 = sfma(&vc, dv, 3.0f, -lf, &bad);
+                    A1 = smul(&vc, len, sl0);
+                    A0 = val0;
+                    stf(r + 0x0c, A0); stf(r + 0x10, A1); stf(r + 0x14, A2); stf(r + 0x18, A3);
+                    wm |= 0x1ffff000u;
                 }
             }
-        }
-    value:
-        v = v + acc; ACC1(v);
-        if (searched | fill) {
-            if (LIKELY(!local))
-                markmask(rp->bits, rof, (searched ? 0x10000fffu : 0u) | (fill ? (((1u << fill) - 1) << 12) | 0x10000000u : 0u));
+            if (!at_last) {
+                float d = fw - f0;
+                CK(d);
+                float t = sdiv(&vc, d, len);
+                float B = sfma(&vc, A3, t, A2, &bad);
+                float C = sfma(&vc, A1, t, A0, &bad);
+                float tb = smul(&vc, t, B);
+                v = sfma(&vc, tb, t, C, &bad);
+            }
+        } else if (fam == 1) {
+            float g, h = 0;
+            int at_last = 0;
+            if (valid) { g = ldf(r + 0x0c); h = ldf(r + 0x10); CK(g); CK(h); }
             else {
-                if (searched) wr_slow(c, ra, rw, 12);
-                if (fill) wr_slow(c, ra + 0x0c, rw + 0x0c, fill);
-                wr_slow(c, ra + 0x1c, rw + 0x1c, 1);
+                uint32_t sz = kind == 0 ? 4 : kind == 1 ? 2 : 1;
+                alias |= OVL(ka, (uint64_t)sz * nk);
+                g = keyv(k, ka, kind, (uint32_t)idx, vscale, voffset, &vc, &bad);
+                at_last = idx == last;
+                if (!at_last) {
+                    stf(r + 0x0c, g);
+                    h = keyv(k, ka, kind, (uint32_t)idx + 1, vscale, voffset, &vc, &bad) - g;
+                    CK(h);
+                    r[0x1c] = 1;
+                    stf(r + 0x10, h);
+                    wm |= 0x100ff000u;
+                }
+                if (k->why) return 0;
+            }
+            if (at_last) v = g;
+            else {
+                float f0 = ldf(r), f1c = ldf(r + 4);
+                CK(f0); CK(f1c);
+                float d = fw - f0;
+                CK(d);
+                float hd = smul(&vc, h, d);
+                float den = f1c - f0;
+                CK(den);
+                float q = sdiv(&vc, hd, den);
+                v = g + q;
+                CK(v);
+            }
+        } else {
+            if (valid) { v = ldf(r + 0x0c); CK(v); }
+            else {
+                uint32_t sz = kind == 0 ? 4 : kind == 1 ? 2 : 1;
+                alias |= OVL(ka, (uint64_t)sz * nk);
+                v = keyv(k, ka, kind, (uint32_t)idx, vscale, voffset, &vc, &bad);
+                if (k->why) return 0;
+                r[0x1c] = 1;
+                stf(r + 0x0c, v);
+                wm |= 0x1000f000u;
             }
         }
-        if (LIKELY(resp != NULL)) { stf(resp->cur + ro + off, v); markmask(resp->bits, ro + off, 0xfu); }
-        else wr32(c, result + off, fbits(v));
-        if (off < minoff) minoff = off;
-        if (off > maxoff) maxoff = off;
-#undef NEEDW
-    }
-    if (overlap(result + minoff, (uint64_t)maxoff + 4 - minoff, cache, 32ull * n)) fail(c, ANIM_PASS_ALIAS);
-    return n;
-}
-#undef ACC1
-#undef ACC2
-#endif /* HAVE_FUSED */
-
-/* ---- sampling a clip ---- */
-static void sample_clip(Ctx *c, uint64_t clip)
-{
-    float cur = rdf(c, rd64(c, clip + 8)), last = rdf(c, clip + 64);
-    uint32_t sel, count, k, nextj = 0;
-    uint64_t tbl, bw, hdrs = 0, results = 0, cache = 0, sum = 0;
-    const uint8_t *bwp, *hp = NULL;
-    int have = 0;
-#if HAVE_FUSED
-    Acc ak;
-    Pg *rpg = &c->dummy;
-    uint32_t ncv = 0;       /* curves evaluated */
-    ak.mn = _mm_set1_epi32(-1); ak.mx = _mm_setzero_si128();
-#endif
-    if (cur != cur || last != last) fail(c, ANIM_PASS_VALUE);
-    if (c->fz && (((fbits(cur) & 0x7fffffffu) - 1u < 0x007fffffu) || ((fbits(last) & 0x7fffffffu) - 1u < 0x007fffffu)))
-        fail(c, ANIM_PASS_VALUE);
-    if (cur == last) return;
-    sel = rd32(c, clip + 124);
-    tbl = rimg64(c, c->lib->sample_table_cell);
-    if (rimg64(c, tbl + 16 * (sel & 3)) != c->lib->sample_cached) fail(c, ANIM_PASS_CALLBACK);
-    count = rd16(c, clip + 100);
-    bw = count ? rd64(c, clip + 88) : 0;
-    bwp = count ? rd1(c, bw, 4 * count) : NULL;
-    for (k = 0; k < count; k++) {
-        uint32_t b = LIKELY(bwp != NULL) ? ld32(bwp + 4 * k) : rd32(c, bw + 4ull * k);
-        if (b & 0x40000000u) continue;
-        if (!have) {
-            int32_t cap = (int32_t)rd32(c, clip + 56), used = (int32_t)rd32(c, clip + 60);
-            if (!(used >= 1 && used <= cap)) fail(c, ANIM_PASS_CALLBACK);
-            hdrs = rd64(c, clip + 112); results = rd64(c, clip + 72); cache = rd64(c, clip + 48);
-            hp = rd1(c, hdrs, 56 * count);     /* one page: the bone's header is on it */
-            have = 1;
+        float val = v + acc;
+        CK(val);
+        if (bad | vc_bad0(&vc)) return fail(k, ANIM_PASS_VALUE);
+        if (alias) return fail(k, ANIM_PASS_ALIAS);
+        if (wm) {
+            if (LIKELY(rs != NULL)) {
+                __builtin_memcpy(rs, r, 32);
+                uint32_t sh = coff & 63;
+                rsbm[0] |= (uint64_t)wm << sh;
+                if (sh > 32) rsbm[1] |= (uint64_t)wm >> (64 - sh);
+            } else if (!rec_store(k, ca, r, wm)) return 0;
         }
-        if (LIKELY(hp != NULL)) for (; nextj < k; nextj++) sum += hp[56 * nextj + 46];
-        else for (; nextj < k; nextj++) sum += rd8(c, hdrs + 56ull * nextj + 46);
-#if HAVE_FUSED
-        ncv += bone_curves(c, hdrs + 56ull * k, hp ? hp + 56 * k : NULL, results + 48ull * k, cache + 32 * sum, cur,
-                           &ak, &rpg);
+        if (LIKELY(rv != NULL)) {
+            stf(rv + off, val);
+            uint32_t o = roff + off, sh = o & 63;
+            rvbm[o >> 6] |= 0xfull << sh;
+            if (sh > 60) rvbm[(o >> 6) + 1] |= 0xfull >> (64 - sh);
+        } else if (!wr(k, result + off, &val, 4)) return 0;
+    }
+    return 1;
+#undef OVL
+}
+#undef CK
+#define CK(x) (bad |= !okf(x))
+#endif /* FUSED */
+
+/* --------------------------------------------------------------------- sampling a clip (if its clock has changed) */
+
+static int sample(K *k, uint64_t C)
+{
+    uint8_t ct[128];
+    const uint8_t *cp = rd(k, C, 128, ct);
+    if (!cp) return 0;
+    uint64_t clk = ld64(cp + 8), cache = ld64(cp + 48), results = ld64(cp + 72), bind = ld64(cp + 88), hdrs = ld64(cp + 112);
+    int32_t cap = (int32_t)ld32(cp + 56), usedc = (int32_t)ld32(cp + 60);
+    uint32_t lb = ld32(cp + 64), n = ld16(cp + 100), sel = ld32(cp + 124);
+    uint32_t cb = g32(k, clk);
+    if (k->why) return 0;
+    uint32_t ca = cb & 0x7fffffffu, la = lb & 0x7fffffffu;
+    if (ca > 0x7f800000u || la > 0x7f800000u) return fail(k, ANIM_PASS_VALUE);
+    if (k->fz && ((ca && ca < 0x00800000u) || (la && la < 0x00800000u))) return fail(k, ANIM_PASS_VALUE);
+    if (cb == lb || (ca | la) == 0) return 1;
+
+    const AnimPassLibrary *lib = k->lib;
+    uint64_t tb = g64i(k, lib->sample_table_cell);
+    uint64_t fn = g64i(k, tb + 16u * (sel & 3));
+    if (k->why) return 0;
+    if (fn != lib->sample_cached) return fail(k, ANIM_PASS_CALLBACK);
+    if (n > MAX_BONES) return fail(k, ANIM_PASS_ROOM);
+    if (usedc >= 1 && usedc <= cap) {
+        uint64_t coff = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t b = g32(k, bind + 4ull * i);
+            uint64_t hdr = hdrs + 56ull * i;
+            uint32_t ncv = g8(k, hdr + 46);
+            if (k->why) return 0;
+            if (!(b & 0x40000000u) && ncv) {
+#if FUSED
+                if (!eval_bone(k, hdr, ncv, cache + 32ull * coff, results + 48ull * i, bf(cb))) return 0;
 #else
-        if (rd8(c, hdrs + 56ull * k + 46)) fail(c, ANIM_PASS_BUILD);
+                return fail(k, ANIM_PASS_BUILD);
 #endif
+            }
+            coff += ncv;
+        }
+        if (!reg(k, RK_HDR, hdrs, 56ull * n) || !reg(k, RK_CACHE, cache, 32ull * coff) ||
+            !reg(k, RK_RES, results, 48ull * n) || !reg(k, RK_BIND, bind, 4ull * n)) return 0;
+    } else {
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t b = g32(k, bind + 4ull * i);
+            if (k->why) return 0;
+            if (!(b & 0x40000000u)) return fail(k, ANIM_PASS_CALLBACK);
+        }
     }
-#if HAVE_FUSED
-    if (ncv) {    /* the frame, with every value the curves sent to the gathered check */
-        acc4(&ak, _mm_set_ss(cur));
-        if (UNLIKELY(acc_bad(&ak))) fail(c, ANIM_PASS_VALUE);
-    }
-#endif
-    if (have) {   /* the arrays read in bulk must lie apart from the results and records written */
-        uint64_t rn = 48ull * count, cn = 32 * sum + 32 * 255;
-        if (overlap(results, rn, hdrs, 56ull * count) || overlap(results, rn, bw, 4ull * count)
-            || overlap(cache, cn, hdrs, 56ull * count) || overlap(cache, cn, bw, 4ull * count))
-            fail(c, ANIM_PASS_ALIAS);
-    }
-    wr32(c, clip + 64, rd32(c, rd64(c, clip + 8)));
+    uint32_t nb = g32(k, g64(k, C + 8));
+    if (k->why) return 0;
+    return w32(k, C + 64, nb);
 }
 
-/* ---- Appendix B computed here: rotation rows and additive blends, several lanes at a time ----
-   Each fast routine answers only when every CHECKED value of the appendix is plainly acceptable (and writes nothing
-   otherwise); the caller then hands the bone to the supplied operation, which decides the rare cases exactly. */
-#if HAVE_FUSED
-#define SHF(v, a, b, d, e) _mm_shuffle_ps(v, v, _MM_SHUFFLE(e, d, b, a))
-#define M012 _mm_castsi128_ps(_mm_set_epi32(0, -1, -1, -1))
-INLINE __m128i abs4(__m128 v) { return _mm_and_si128(_mm_castps_si128(v), _mm_set1_epi32(0x7fffffff)); }
-INLINE __m256i abs8(__m256 v) { return _mm256_and_si256(_mm256_castps_si256(v), _mm256_set1_epi32(0x7fffffff)); }
-/* every lane: zero, or bits at least lo (a = abs bits) */
-INLINE int ge_or_zero4(__m128i a, uint32_t lo)
-{
-    __m128i k = _mm_set1_epi32((int)(lo - 1)), x = _mm_sub_epi32(a, _mm_set1_epi32(1));
-    return _mm_movemask_epi8(_mm_cmpeq_epi32(_mm_min_epu32(x, k), k)) == 0xffff;
-}
-/* every lane: zero, or bits in lo .. hi */
-INLINE int zero_or_in4(__m128i a, uint32_t lo, uint32_t hi)
-{
-    __m128i k = _mm_set1_epi32((int)(hi - lo));
-    __m128i in = _mm_cmpeq_epi32(_mm_max_epu32(_mm_sub_epi32(a, _mm_set1_epi32((int)lo)), k), k);
-    return _mm_movemask_ps(_mm_castsi128_ps(_mm_or_si128(in, _mm_cmpeq_epi32(a, _mm_setzero_si128())))) == 0xf;
-}
-INLINE int le4(__m128i a, uint32_t hi)
-{
-    __m128i k = _mm_set1_epi32((int)hi);
-    return _mm_movemask_epi8(_mm_cmpeq_epi32(_mm_max_epu32(a, k), k)) == 0xffff;
-}
-/* running "no lane is nonzero below 2^-125": the minimum of (abs bits - 1) stays at or above 0x00ffffff */
-#define TINY8(acc, v) acc = _mm256_min_epu32(acc, _mm256_sub_epi32(abs8(v), _mm256_set1_epi32(1)))
-INLINE int tiny_ok8(__m256i acc)
-{
-    __m256i k = _mm256_set1_epi32(0x00ffffff);
-    return _mm256_movemask_epi8(_mm256_cmpeq_epi32(_mm256_min_epu32(acc, k), k)) == -1;
-}
-INLINE int finite_ok8(__m256i amax)
-{
-    __m256i k = _mm256_set1_epi32(0x7f7fffff);
-    return _mm256_movemask_epi8(_mm256_cmpeq_epi32(_mm256_max_epu32(amax, k), k)) == -1;
-}
+/* -------------------------------------------------------------------- Appendix B: rows and additive contributions */
 
-typedef struct RotK { __m256 k0, k1, k2, k3, k4; } RotK;   /* sine coefficients in the low half, cosine in the high */
-static int rot_setup(RotK *k, const uint8_t *sc, const uint8_t *cc)
+/* the result's bytes the rotation and blend steps read: +0..+27, +32..+43, and +44..+47 for a quaternion */
+static NOINLINE const uint8_t *res_cross(K *k, uint64_t ra, uint8_t *tmp, int angles_only)
 {
-    int i;
-    for (i = 0; i < 5; i++) if (!okf(ldf(sc + 4 * i)) || !okf(ldf(cc + 4 * i))) return 0;
-    k->k0 = _mm256_set_m128(_mm_set1_ps(ldf(cc)), _mm_set1_ps(ldf(sc)));
-    k->k1 = _mm256_set_m128(_mm_set1_ps(ldf(cc + 4)), _mm_set1_ps(ldf(sc + 4)));
-    k->k2 = _mm256_set_m128(_mm_set1_ps(ldf(cc + 8)), _mm_set1_ps(ldf(sc + 8)));
-    k->k3 = _mm256_set_m128(_mm_set1_ps(ldf(cc + 12)), _mm_set1_ps(ldf(sc + 12)));
-    k->k4 = _mm256_set_m128(_mm_set1_ps(ldf(cc + 16)), _mm_set1_ps(ldf(sc + 16)));
-    return 1;
-}
-
-/* Appendix B 4.2, 4.3: rows from three angles (res: 44 readable bytes) */
-INLINE int rows_angle_fast(const uint8_t *res, uint8_t *out, const RotK *k)
-{
-    const __m128 sign = _mm_set1_ps(-0.0f), z = _mm_setzero_ps();
-    const __m128 PI = _mm_set1_ps(bitsf(0x40490fdbu)), HALFPI = _mm_set1_ps(bitsf(0x3fc90fdbu));
-    __m128 A = _mm_movelh_ps(_mm_castsi128_ps(_mm_loadl_epi64((const __m128i *)(const void *)(res + 0x20))),
-                             _mm_load_ss((const float *)(const void *)(res + 0x28)));
-    __m128 t = _mm_mul_ps(A, _mm_set1_ps(bitsf(0x3e22f983u)));
-    __m128 m = _mm_round_ps(t, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-    __m128 r = _mm_fnmadd_ps(_mm_set1_ps(bitsf(0x40c90fdbu)), m, A);
-    __m128 f1 = _mm_sub_ps(PI, r), fo1 = _mm_cmpgt_ps(r, HALFPI), f2, fo2, q, s, cv, P1, V, W, X1, Y1, X2, Y2, s0, c0;
-    __m256 q8, u;
-    __m256i cm;
-    r = _mm_blendv_ps(r, f1, fo1);
-    f2 = _mm_sub_ps(_mm_xor_ps(PI, sign), r);
-    fo2 = _mm_cmplt_ps(r, _mm_xor_ps(HALFPI, sign));
-    r = _mm_blendv_ps(r, f2, fo2);
-    q = _mm_mul_ps(r, r);
-    q8 = _mm256_set_m128(q, q);
-#define CHAIN(acc, v) acc = _mm256_max_epu32(acc, _mm256_sub_epi32(abs8(v), _mm256_set1_epi32(0x01000000)))
-    u = _mm256_fnmadd_ps(q8, k->k0, k->k1);
-    cm = _mm256_sub_epi32(abs8(u), _mm256_set1_epi32(0x01000000));
-    u = _mm256_fmsub_ps(q8, u, k->k2); CHAIN(cm, u);
-    u = _mm256_fmadd_ps(q8, u, k->k3); CHAIN(cm, u);
-    u = _mm256_fmsub_ps(q8, u, k->k4); CHAIN(cm, u);
-    u = _mm256_fmadd_ps(q8, u, _mm256_set1_ps(1.0f)); CHAIN(cm, u);
-#undef CHAIN
-    s = _mm_mul_ps(r, _mm256_castps256_ps128(u));
-    cv = _mm_xor_ps(_mm256_extractf128_ps(u, 1), _mm_and_ps(_mm_or_ps(fo1, fo2), sign));
-    {
-        __m256i kk = _mm256_set1_epi32(0x7e7fffff);
-        __m128i as = abs4(s), ac = abs4(cv);
-        __m128i cr = _mm_sub_epi32(ac, _mm_set1_epi32(0x2f800000)), ck = _mm_set1_epi32(0x20000000);
-        if (UNLIKELY(_mm256_movemask_epi8(_mm256_cmpeq_epi32(_mm256_max_epu32(cm, kk), kk)) != -1)) return 0;
-        if (UNLIKELY(!ge_or_zero4(abs4(A), 0x21800000u))) return 0;                 /* angles: 0 or >= 2^-60 */
-        if (UNLIKELY(!ge_or_zero4(as, 0x2f800000u) || !le4(as, 0x4f800000u))) return 0;   /* sines: 0 or 2^-32..2^32 */
-        if (UNLIKELY(_mm_movemask_epi8(_mm_cmpeq_epi32(_mm_max_epu32(cr, ck), ck)) != 0xffff)) return 0;
-        if (UNLIKELY(_mm_movemask_ps(_mm_and_ps(_mm_cmpeq_ps(s, z), _mm_cmpneq_ps(r, z))))) return 0;
+    memset(tmp, 0, 48);
+    uint8_t t[32];
+    const uint8_t *p = rd(k, ra, 28, t);
+    if (!p) return NULL;
+    memcpy(tmp, p, 28);
+    if (!(p = rd(k, ra + 32, 12, t))) return NULL;
+    memcpy(tmp + 32, p, 12);
+    if (!angles_only && (tmp[2] & 0x30)) {
+        if (!(p = rd(k, ra + 44, 4, t))) return NULL;
+        memcpy(tmp + 44, p, 4);
     }
-    {
-        __m128 th = _mm_unpackhi_ps(cv, s);                       /* c2 s2 . . */
-        __m128 c1 = _mm_insert_ps(z, cv, (1 << 6) | 0xe);         /* c1 0 0 0 */
-        __m128 ns1 = _mm_insert_ps(z, _mm_xor_ps(s, sign), (1 << 6) | 0xe);   /* -s1 0 0 0 */
-        P1 = _mm_mul_ps(_mm_shuffle_ps(cv, s, _MM_SHUFFLE(1, 1, 1, 1)), _mm_movelh_ps(th, th));
-        V = _mm_shuffle_ps(P1, c1, _MM_SHUFFLE(1, 0, 3, 2));      /* s1c2 s1s2 c1 0 */
-        W = _mm_castsi128_ps(_mm_move_epi64(_mm_castps_si128(SHF(th, 1, 0, 1, 0))));   /* s2 c2 0 0 */
-        s0 = SHF(s, 0, 0, 0, 0); c0 = SHF(cv, 0, 0, 0, 0);
-        X1 = _mm_mul_ps(V, s0); Y1 = _mm_mul_ps(W, c0);
-        X2 = _mm_mul_ps(V, c0); Y2 = _mm_mul_ps(W, s0);
-        _mm_storeu_ps((float *)(void *)out, _mm_movelh_ps(P1, ns1));
-        _mm_storeu_ps((float *)(void *)(out + 16),
-                      _mm_add_ps(X1, _mm_xor_ps(Y1, _mm_castsi128_ps(_mm_set_epi32(0, 0, 0, (int)0x80000000u)))));
-        _mm_storeu_ps((float *)(void *)(out + 32),
-                      _mm_add_ps(X2, _mm_xor_ps(Y2, _mm_castsi128_ps(_mm_set_epi32(0, 0, (int)0x80000000u, 0)))));
-    }
-    return 1;
+    return tmp;
+}
+static inline const uint8_t *res_get(K *k, uint64_t ra, uint8_t *tmp, int angles_only)
+{
+    uint32_t off = (uint32_t)ra & 4095u;
+    if (LIKELY(off <= 4096u - 48u)) return rd(k, ra, 48, tmp);
+    return res_cross(k, ra, tmp, angles_only);
 }
 
-/* Appendix B 4.1: rows from a quaternion (res: 48 readable bytes) */
-INLINE int rows_quat_fast(const uint8_t *res, uint8_t *out)
+/* Appendix B, 4.1: the three rows from a quaternion (lane 3 of each row is +0) */
+static inline void rows_quat_v(const uint8_t *res, __m128 *rw, Vc *c)
 {
     __m128 v = _mm_loadu_ps((const float *)(const void *)(res + 0x20));
-    __m128i a = abs4(v);
-    __m128 sq, A, Wq, S, D, P, M;
-    if (UNLIKELY(!zero_or_in4(a, 0x26800000u, 0x58800000u))) return 0;   /* 0 or 2^-50..2^50 */
-    sq = _mm_mul_ps(v, v); sq = _mm_add_ps(sq, sq);                         /* XX YY ZZ . */
-    A = _mm_mul_ps(SHF(v, 1, 2, 0, 3), v); A = _mm_add_ps(A, A);            /* YX ZY XZ . */
-    Wq = _mm_mul_ps(SHF(v, 2, 0, 1, 3), SHF(v, 3, 3, 3, 3)); Wq = _mm_add_ps(Wq, Wq);   /* ZQ XQ YQ . */
-    S = _mm_add_ps(SHF(sq, 2, 2, 1, 3), SHF(sq, 1, 0, 0, 3));
-    D = _mm_sub_ps(_mm_set1_ps(1.0f), S);
-    P = _mm_add_ps(A, Wq);
-    M = _mm_and_ps(_mm_sub_ps(A, Wq), M012);
-    _mm_storeu_ps((float *)(void *)out,                                      /* D0 P0 M2 0 */
-                  _mm_shuffle_ps(_mm_unpacklo_ps(D, P), M, _MM_SHUFFLE(3, 2, 1, 0)));
-    _mm_storeu_ps((float *)(void *)(out + 16),                               /* M0 D1 P1 0 */
-                  _mm_blend_ps(M, _mm_shuffle_ps(D, P, _MM_SHUFFLE(1, 1, 1, 1)), 6));
-    _mm_storeu_ps((float *)(void *)(out + 32),                               /* P2 M1 D2 0 */
-                  _mm_blend_ps(_mm_shuffle_ps(P, D, _MM_SHUFFLE(2, 2, 2, 2)), M, 10));
+    __m128 xyz = _mm_and_ps(v, M012);
+    __m128 yzx = _mm_shuffle_ps(xyz, xyz, _MM_SHUFFLE(3, 0, 2, 1));
+    __m128 zxy = _mm_shuffle_ps(xyz, xyz, _MM_SHUFFLE(3, 1, 0, 2));
+    __m128 qqq = _mm_shuffle_ps(v, v, _MM_SHUFFLE(3, 3, 3, 3));
+    __m128i uv = vabs(v), ux = _mm_castps_si128(_mm_and_ps(_mm_castsi128_ps(uv), M012));
+    __m128 sq = _mm_mul_ps(xyz, xyz), m1 = _mm_mul_ps(yzx, xyz), m2 = _mm_mul_ps(zxy, qqq);
+    __m128i lo = UMIN(c->lo, vdec(uv)), pl = c->pl;
+    pl = UMIN(pl, _mm_or_si128(vabs(sq), veq0(ux)));
+    pl = UMIN(pl, _mm_or_si128(vabs(m1), veq0(UMIN(_mm_shuffle_epi32(ux, _MM_SHUFFLE(3, 0, 2, 1)), ux))));
+    pl = UMIN(pl, _mm_or_si128(vabs(m2), veq0(UMIN(_mm_shuffle_epi32(ux, _MM_SHUFFLE(3, 1, 0, 2)), _mm_shuffle_epi32(uv, _MM_SHUFFLE(3, 3, 3, 3))))));
+    __m128 SQ = _mm_add_ps(sq, sq), M1 = _mm_add_ps(m1, m1), M2 = _mm_add_ps(m2, m2);
+    __m128 S = _mm_add_ps(_mm_shuffle_ps(SQ, SQ, _MM_SHUFFLE(3, 1, 2, 2)), _mm_shuffle_ps(SQ, SQ, _MM_SHUFFLE(3, 0, 0, 1)));
+    __m128 D = _mm_sub_ps(_mm_set1_ps(1.0f), S), P = _mm_add_ps(M1, M2), M = _mm_sub_ps(M1, M2);
+    /* the doubles, the sum of squares and 1 - S are never nonzero below 2^-125 once the products pass; a value that
+       is not finite reaches D, P or M */
+    __m128i uP = vabs(P), uM = vabs(M);
+    c->mx = SMAX(c->mx, SMAX(vabs(D), SMAX(uP, uM)));
+    c->lo = UMIN(lo, UMIN(vdec(uP), vdec(uM)));
+    c->pl = pl;
+    rw[0] = _mm_shuffle_ps(_mm_unpacklo_ps(D, P), M, _MM_SHUFFLE(3, 2, 1, 0));
+    rw[1] = _mm_shuffle_ps(_mm_shuffle_ps(M, D, _MM_SHUFFLE(1, 1, 0, 0)), P, _MM_SHUFFLE(3, 1, 2, 0));
+    rw[2] = _mm_shuffle_ps(_mm_shuffle_ps(P, M, _MM_SHUFFLE(1, 1, 2, 2)), _mm_shuffle_ps(D, P, _MM_SHUFFLE(3, 3, 2, 2)), _MM_SHUFFLE(2, 0, 2, 0));
+}
+
+#if FUSED
+/* Appendix B, 4.2 and 4.3: the three rows from three angles, one angle a lane (lane 3 an angle of zero). The ten
+   coefficients are checked by the caller when it loads them. */
+static inline void rows_angles_v(const uint8_t *res, const float *SC, const float *CC, __m128 *rw, __m128 *okp)
+{
+    __m128 ok = *okp;
+    const __m128 sgn = _mm_set1_ps(-0.0f), one = _mm_set1_ps(1.0f);
+    __m128 a = _mm_and_ps(_mm_loadu_ps((const float *)(const void *)(res + 0x20)), M012);
+    ok = _mm_and_ps(ok, vok(a));
+    __m128 t = vmulck(a, _mm_set1_ps(bf(0x3e22f983u)), &ok);
+    __m128 m = _mm_round_ps(t, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    ok = _mm_and_ps(ok, vok(m));
+    __m128 r = vfmack3(_mm_set1_ps(-bf(0x40c90fdbu)), m, a, &ok);
+    const __m128 PI = _mm_set1_ps(bf(0x40490fdbu)), HALFPI = _mm_set1_ps(bf(0x3fc90fdbu));
+    __m128 fo1 = _mm_cmpgt_ps(r, HALFPI);
+    r = _mm_blendv_ps(r, _mm_sub_ps(PI, r), fo1);
+    __m128 fo2 = _mm_cmplt_ps(r, _mm_xor_ps(HALFPI, sgn));
+    r = _mm_blendv_ps(r, _mm_sub_ps(_mm_xor_ps(PI, sgn), r), fo2);
+    __m128 fold = _mm_or_ps(fo1, fo2);
+    __m128 q = vmulck(r, r, &ok), nq = _mm_xor_ps(q, sgn);
+    __m128 u = vfmack3(nq, _mm_set1_ps(SC[0]), _mm_set1_ps(SC[1]), &ok);
+    u = vfmack3(q, u, _mm_set1_ps(-SC[2]), &ok);
+    u = vfmack3(q, u, _mm_set1_ps(SC[3]), &ok);
+    u = vfmack3(q, u, _mm_set1_ps(-SC[4]), &ok);
+    u = vfmack3(q, u, one, &ok);
+    __m128 s = vmulck(r, u, &ok);
+    __m128 c = vfmack3(nq, _mm_set1_ps(CC[0]), _mm_set1_ps(CC[1]), &ok);
+    c = vfmack3(q, c, _mm_set1_ps(-CC[2]), &ok);
+    c = vfmack3(q, c, _mm_set1_ps(CC[3]), &ok);
+    c = vfmack3(q, c, _mm_set1_ps(-CC[4]), &ok);
+    c = vfmack3(q, c, one, &ok);
+    c = _mm_xor_ps(c, _mm_and_ps(fold, sgn));
+    /* g = (c1c2, c1s2, s1c2, s1s2) */
+    __m128 hi = _mm_unpackhi_ps(c, s);                                              /* c2, s2, -, - */
+    __m128 g = vmulck(_mm_shuffle_ps(c, s, _MM_SHUFFLE(1, 1, 1, 1)), _mm_movelh_ps(hi, hi), &ok);
+    __m128 s0 = _mm_shuffle_ps(s, s, 0), c0 = _mm_shuffle_ps(c, c, 0);
+    __m128 x = _mm_and_ps(_mm_shuffle_ps(g, c, _MM_SHUFFLE(1, 1, 3, 2)), M012);     /* s1c2, s1s2, c1, +0 */
+    __m128 hs = _mm_unpackhi_ps(s, c);                                              /* s2, c2, -, - */
+    __m128 y = _mm_movelh_ps(hs, _mm_setzero_ps());                                 /* s2, c2, +0, +0 */
+    __m128 a1 = vmulck(x, s0, &ok), a2 = vmulck(x, c0, &ok), b1 = vmulck(y, c0, &ok), b2 = vmulck(y, s0, &ok);
+    b1 = _mm_xor_ps(b1, _mm_castsi128_ps(_mm_setr_epi32((int)0x80000000u, 0, 0, 0)));
+    b2 = _mm_xor_ps(b2, _mm_castsi128_ps(_mm_setr_epi32(0, (int)0x80000000u, 0, 0)));
+    __m128 ns = _mm_and_ps(_mm_xor_ps(s, sgn), M012);
+    rw[0] = _mm_shuffle_ps(g, ns, _MM_SHUFFLE(3, 1, 1, 0));
+    rw[1] = _mm_add_ps(a1, b1);
+    rw[2] = _mm_add_ps(a2, b2);
+    *okp = _mm_and_ps(ok, _mm_and_ps(vok(rw[1]), vok(rw[2])));
+}
+
+/* the two blend rows from three angles through the sine table (Appendix B, 2.2 and 2.3); tp: the table in place when
+   all of it is, else each entry is read where it lies */
+static inline int blend_rows_euler_v(K *k, const uint8_t *res, uint64_t table, const uint8_t *tp, __m128 *Up, __m128 *Vp, __m128 *okp)
+{
+    __m128 ok = *okp;
+    __m128 a = _mm_and_ps(_mm_loadu_ps((const float *)(const void *)(res + 0x20)), M012);
+    ok = _mm_and_ps(ok, vok(a));
+    __m128 t = vmulck(a, _mm_set1_ps(bf(0x4e22f983u)), &ok);
+    __m128 ta = _mm_and_ps(t, _mm_castsi128_ps(_mm_set1_epi32(0x7fffffff)));
+    if (UNLIKELY(_mm_movemask_ps(_mm_cmplt_ps(ta, _mm_set1_ps(9223372036854775808.0f))) != 15)) return fail(k, ANIM_PASS_VALUE);
+    float tf[4];
+    _mm_storeu_ps(tf, t);
+    int64_t n0 = (int64_t)tf[0], n1 = (int64_t)tf[1], n2 = (int64_t)tf[2];
+    uint32_t e0 = (uint32_t)(n0 >> 24) & 255u, e1 = (uint32_t)(n1 >> 24) & 255u, e2 = (uint32_t)(n2 >> 24) & 255u;
+    __m128 f = _mm_mul_ps(_mm_cvtepi32_ps(_mm_setr_epi32((int)(n0 & 0xffffff), (int)(n1 & 0xffffff), (int)(n2 & 0xffffff), 0)),
+                          _mm_set1_ps(1.0f / 16777216.0f));
+    const uint8_t *p0, *p1, *p2;
+    uint8_t tt[48];
+    if (LIKELY(tp != NULL)) { p0 = tp + 16u * e0; p1 = tp + 16u * e1; p2 = tp + 16u * e2; }
+    else {
+        p0 = rd(k, table + 16ull * e0, 16, tt); p1 = rd(k, table + 16ull * e1, 16, tt + 16); p2 = rd(k, table + 16ull * e2, 16, tt + 32);
+        if (!p0 || !p1 || !p2) return 0;
+    }
+    __m128 E0 = _mm_loadu_ps((const float *)(const void *)p0), E1 = _mm_loadu_ps((const float *)(const void *)p1);
+    __m128 E2 = _mm_loadu_ps((const float *)(const void *)p2), E3 = _mm_setzero_ps();
+    ok = _mm_and_ps(ok, _mm_and_ps(vok(E0), _mm_and_ps(vok(E1), vok(E2))));
+    _MM_TRANSPOSE4_PS(E0, E1, E2, E3);                       /* E0: C, E1: S, E2: dC, E3: dS, one angle a lane */
+    __m128 c = vfmack3(E2, f, E0, &ok), sn = vfmack3(E3, f, E1, &ok);
+    /* x1 = (pA, pF, pB, pC), x2 = (pD, pE, pG, 0) */
+    __m128 x1 = vmulck(_mm_shuffle_ps(sn, c, _MM_SHUFFLE(0, 1, 0, 0)), _mm_shuffle_ps(sn, c, _MM_SHUFFLE(2, 2, 2, 1)), &ok);
+    __m128 x2 = vmulck(c, _mm_shuffle_ps(sn, sn, _MM_SHUFFLE(3, 0, 2, 2)), &ok);
+    /* (U1, U2, V1, V2) = fma((pA, pC, pA, pD), (cos2, sin1, sin2, sin1), (-pD, pF, pC, -pG)) */
+    __m128 av = _mm_insert_ps(_mm_shuffle_ps(x1, x1, _MM_SHUFFLE(0, 0, 3, 0)), x2, (0 << 6) | (3 << 4));
+    __m128 bv = _mm_insert_ps(_mm_shuffle_ps(sn, sn, _MM_SHUFFLE(1, 2, 1, 1)), c, (2 << 6) | (0 << 4));
+    __m128 cv = _mm_shuffle_ps(x2, x1, _MM_SHUFFLE(3, 1, 2, 0));          /* pD, pG, pF, pC */
+    cv = _mm_shuffle_ps(cv, cv, _MM_SHUFFLE(1, 3, 2, 0));                 /* pD, pF, pC, pG */
+    cv = _mm_xor_ps(cv, _mm_castsi128_ps(_mm_setr_epi32((int)0x80000000u, 0, 0, (int)0x80000000u)));
+    __m128 F = vfmack(av, bv, cv, &ok);
+    __m128 u = _mm_shuffle_ps(x1, F, _MM_SHUFFLE(1, 0, 2, 2));            /* pB, pB, U1, U2 */
+    __m128 v = _mm_shuffle_ps(x2, F, _MM_SHUFFLE(3, 2, 1, 1));            /* pE, pE, V1, V2 */
+    *Up = _mm_and_ps(_mm_shuffle_ps(u, u, _MM_SHUFFLE(3, 3, 2, 0)), M012);
+    *Vp = _mm_and_ps(_mm_shuffle_ps(v, v, _MM_SHUFFLE(3, 3, 2, 0)), M012);
+    *okp = ok;
     return 1;
 }
 
-/* Appendix B 2.4: the weighted result added into the record (rows U, V given, lane 3 zero). The caller has the
-   weight acceptable and at least 1e-5 in size (wok). uv: the rows need the small-value look */
-INLINE int blend_tail(const uint8_t *res, uint8_t *rec, __m128 U, __m128 V, float w, int wok, int uv)
+/* Appendix B, 2.4, for a weight that is acceptable and not zero: the weighted result added into the private record */
+static inline void blend_tail_v(uint8_t *rec, const uint8_t *res, __m128 U, __m128 V, __m256 wv, float w, Vc8 *c, int *badp)
 {
-    __m128 Sc = _mm_and_ps(_mm_loadu_ps((const float *)(const void *)(res + 4)), M012);
-    __m128 Tr = _mm_and_ps(_mm_loadu_ps((const float *)(const void *)(res + 16)), M012);
-    __m256 ST = _mm256_set_m128(Tr, Sc), UV = _mm256_set_m128(V, U), w8 = _mm256_set1_ps(w);
-    __m256 R01 = _mm256_loadu_ps((const float *)(const void *)rec);
-    __m256 R23 = _mm256_loadu_ps((const float *)(const void *)(rec + 32));
-    __m256 P1 = _mm256_mul_ps(ST, w8), P2 = _mm256_mul_ps(UV, w8);
+    const __m256i z = _mm256_setzero_si256(), am = _mm256_set1_epi32(0x7fffffff), m1 = _mm256_set1_epi32(-1);
+    const __m256 m = _mm256_castsi256_ps(_mm256_setr_epi32(-1, -1, -1, 0, -1, -1, -1, 0));
+    __m256 ST = _mm256_and_ps(_mm256_insertf128_ps(_mm256_castps128_ps256(_mm_loadu_ps((const float *)(const void *)(res + 4))),
+                                                   _mm_loadu_ps((const float *)(const void *)(res + 16)), 1), m);
+    __m256 UV = _mm256_insertf128_ps(_mm256_castps128_ps256(U), V, 1);
+    __m256 R01 = _mm256_loadu_ps((const float *)(const void *)rec), R23 = _mm256_loadu_ps((const float *)(const void *)(rec + 32));
+    __m256 P1 = _mm256_mul_ps(ST, wv), P2 = _mm256_mul_ps(UV, wv);
     __m256 N01 = _mm256_add_ps(R01, P1), N23 = _mm256_add_ps(R23, P2);
-    __m256i tn = _mm256_sub_epi32(abs8(ST), _mm256_set1_epi32(1));
-    float ow = ldf(rec + 0x44), nw = w + ow;
-    if (uv) TINY8(tn, UV);
-    TINY8(tn, R01); TINY8(tn, R23); TINY8(tn, P1); TINY8(tn, P2); TINY8(tn, N01); TINY8(tn, N23);
-    if (UNLIKELY(!tiny_ok8(tn) || !finite_ok8(_mm256_max_epu32(abs8(N01), abs8(N23))))) return 0;
-    if (UNLIKELY(!wok || !okf(ow) || !okf(nw))) return 0;
+    /* the record holds zeros and sums this pass already accepted; a factor that is not finite makes the sum not
+       finite (the weight is finite and not zero, or the clip is declined anyway) */
+    __m256i uS = _mm256_and_si256(_mm256_castps_si256(ST), am), uP = _mm256_and_si256(_mm256_castps_si256(P1), am);
+    __m256i uU = _mm256_and_si256(_mm256_castps_si256(UV), am), uQ = _mm256_and_si256(_mm256_castps_si256(P2), am);
+    __m256i uN = _mm256_and_si256(_mm256_castps_si256(N01), am), uM = _mm256_and_si256(_mm256_castps_si256(N23), am);
+    __m256i pl = _mm256_min_epu32(_mm256_or_si256(_mm256_min_epu32(uS, uP), _mm256_cmpeq_epi32(uS, z)),
+                                  _mm256_or_si256(_mm256_min_epu32(uU, uQ), _mm256_cmpeq_epi32(uU, z)));
+    c->pl = _mm256_min_epu32(c->pl, pl);
+    c->lo = _mm256_min_epu32(c->lo, _mm256_min_epu32(_mm256_add_epi32(uN, m1), _mm256_add_epi32(uM, m1)));
+    c->mx = _mm256_max_epi32(c->mx, _mm256_max_epi32(uN, uM));
     _mm256_storeu_ps((float *)(void *)rec, N01);
     _mm256_storeu_ps((float *)(void *)(rec + 32), N23);
     st32(rec + 0x40, ld32(rec + 0x40) | ~ld32(res));
+    float nw = w + ldf(rec + 0x44);
+    *badp |= !okf(nw);
     stf(rec + 0x44, nw);
-    return 1;
+}
+#else
+/* Appendix B, 2.4: the weighted result added into the record's first 0x48 bytes (the record is private) */
+static void blend_tail(uint8_t *rec, const uint8_t *res, const float *U, const float *V, float w, int *badp)
+{
+    int bad = 0;
+    float z = 0.0f * w;
+    CK(w);
+    for (int j = 0; j < 3; j++) {
+        float sc = ldf(res + 4 + 4 * j), tr = ldf(res + 16 + 4 * j);
+        float r0 = ldf(rec + 4 * j), r1 = ldf(rec + 16 + 4 * j), r2 = ldf(rec + 32 + 4 * j), r3 = ldf(rec + 48 + 4 * j);
+        CK(sc); CK(tr); CK(r0); CK(r1); CK(r2); CK(r3);
+        float n0 = r0 + cmul(sc, w, &bad), n1 = r1 + cmul(tr, w, &bad), n2 = r2 + cmul(U[j], w, &bad), n3 = r3 + cmul(V[j], w, &bad);
+        CK(n0); CK(n1); CK(n2); CK(n3);
+        stf(rec + 4 * j, n0); stf(rec + 16 + 4 * j, n1); stf(rec + 32 + 4 * j, n2); stf(rec + 48 + 4 * j, n3);
+    }
+    for (int j = 0; j < 4; j++) {
+        float r = ldf(rec + 12 + 16 * j);
+        CK(r);
+        float nv = r + z;
+        CK(nv);
+        stf(rec + 12 + 16 * j, nv);
+    }
+    st32(rec + 0x40, ld32(rec + 0x40) | ~ld32(res));
+    float ow = ldf(rec + 0x44);
+    CK(ow);
+    float nw = w + ow;
+    CK(nw);
+    stf(rec + 0x44, nw);
+    *badp |= bad;
+}
+#endif
+
+/* Appendix B, 3: the two blend rows from a quaternion (lane 3 of each is +0) */
+static inline void blend_rows_quat_v(const uint8_t *res, __m128 *Up, __m128 *Vp, Vc *c)
+{
+    __m128 v = _mm_loadu_ps((const float *)(const void *)(res + 0x20)), dv = _mm_add_ps(v, v);
+    __m128i uv = vabs(v), ux = _mm_castps_si128(_mm_and_ps(_mm_castsi128_ps(uv), M012));
+    __m128 xyz = _mm_and_ps(v, M012), dxyz = _mm_and_ps(dv, M012);
+    __m128 dq = _mm_shuffle_ps(dv, dv, _MM_SHUFFLE(3, 3, 3, 3));
+    __m128 sq = _mm_mul_ps(xyz, dxyz);                                                                        /* xx, yy, zz */
+    __m128 m1 = _mm_mul_ps(_mm_shuffle_ps(xyz, xyz, _MM_SHUFFLE(3, 2, 2, 1)), _mm_shuffle_ps(dxyz, dxyz, _MM_SHUFFLE(3, 0, 1, 0))); /* yx, zy, zx */
+    __m128 m2 = _mm_mul_ps(_mm_shuffle_ps(xyz, xyz, _MM_SHUFFLE(3, 0, 2, 1)), dq);                            /* yq, zq, xq */
+    /* a doubled value is zero exactly when the value is, and is never nonzero below 2^-125 once the value passes */
+    __m128i lo = UMIN(c->lo, vdec(uv)), pl = c->pl;
+    pl = UMIN(pl, _mm_or_si128(vabs(sq), veq0(ux)));
+    pl = UMIN(pl, _mm_or_si128(vabs(m1), veq0(UMIN(_mm_shuffle_epi32(ux, _MM_SHUFFLE(3, 2, 2, 1)), _mm_shuffle_epi32(ux, _MM_SHUFFLE(3, 0, 1, 0))))));
+    pl = UMIN(pl, _mm_or_si128(vabs(m2), veq0(UMIN(_mm_shuffle_epi32(ux, _MM_SHUFFLE(3, 0, 2, 1)), _mm_shuffle_epi32(uv, _MM_SHUFFLE(3, 3, 3, 3))))));
+    __m128 T = _mm_sub_ps(_mm_set1_ps(1.0f), sq);                                                             /* t1, t0, - */
+    __m128 t, ua, ub, va, vb;
+    t = _mm_shuffle_ps(T, m1, _MM_SHUFFLE(2, 0, 1, 1));   ua = _mm_shuffle_ps(t, t, _MM_SHUFFLE(3, 3, 2, 0));    /* t0, yx, zx */
+    t = _mm_shuffle_ps(sq, m2, _MM_SHUFFLE(0, 1, 2, 2));  ub = _mm_shuffle_ps(t, t, _MM_SHUFFLE(3, 3, 2, 0));    /* zz, zq, yq */
+    t = _mm_shuffle_ps(m1, T, _MM_SHUFFLE(0, 0, 1, 0));   va = _mm_shuffle_ps(t, t, _MM_SHUFFLE(1, 1, 2, 0));    /* yx, t1, zy */
+    t = _mm_shuffle_ps(m2, sq, _MM_SHUFFLE(2, 2, 2, 1));  vb = _mm_shuffle_ps(t, t, _MM_SHUFFLE(1, 1, 2, 0));    /* zq, zz, xq */
+    ub = _mm_xor_ps(ub, _mm_castsi128_ps(_mm_setr_epi32((int)0x80000000u, (int)0x80000000u, 0, 0)));
+    vb = _mm_xor_ps(vb, _mm_castsi128_ps(_mm_setr_epi32(0, (int)0x80000000u, (int)0x80000000u, 0)));
+    __m128 U = _mm_and_ps(_mm_add_ps(ua, ub), M012), V = _mm_and_ps(_mm_add_ps(va, vb), M012);
+    /* 1 - a product is never nonzero below 2^-125; a value that is not finite reaches U or V */
+    __m128i uU = vabs(U), uV = vabs(V);
+    c->mx = SMAX(c->mx, SMAX(uU, uV));
+    c->lo = UMIN(lo, UMIN(vdec(uU), vdec(uV)));
+    c->pl = pl;
+    *Up = U; *Vp = V;
 }
 
-/* Appendix B 2: the additive blend from three angles (res: 44 readable bytes) */
-INLINE int blend_euler_fast(const uint8_t *res, uint8_t *rec, const uint8_t *sincos, float w, int wok)
-{
-    const __m128 z = _mm_setzero_ps();
-    __m128 A = _mm_movelh_ps(_mm_castsi128_ps(_mm_loadl_epi64((const __m128i *)(const void *)(res + 0x20))),
-                             _mm_load_ss((const float *)(const void *)(res + 0x28)));
-    __m128 t = _mm_mul_ps(A, _mm_set1_ps(bitsf(0x4e22f983u)));
-    __m128i n = _mm_cvttps_epi32(t), e, bad;
-    __m128 f, E0, E1, E2, f0, f1, f2, cs0, cs1, cs2, X, PA, PB, F1, F2, F3, FU, U, V;
-    if (UNLIKELY(!ge_or_zero4(abs4(A), 0x01000000u))) return 0;
-    if (UNLIKELY(_mm_movemask_epi8(_mm_cmpeq_epi32(n, _mm_set1_epi32((int)0x80000000u))))) {
-        long long n0 = _mm_cvttss_si64(t), n1 = _mm_cvttss_si64(SHF(t, 1, 1, 1, 1)), n2 = _mm_cvttss_si64(SHF(t, 2, 2, 2, 2));
-        if (n0 == (long long)0x8000000000000000ull || n1 == (long long)0x8000000000000000ull
-            || n2 == (long long)0x8000000000000000ull) return 0;
-        n = _mm_set_epi32(0, (int)n2, (int)n1, (int)n0);
-    }
-    e = _mm_slli_epi32(_mm_srli_epi32(n, 24), 4);
-    f = _mm_mul_ps(_mm_cvtepi32_ps(_mm_and_si128(n, _mm_set1_epi32(0x00ffffff))), _mm_set1_ps(5.9604644775390625e-8f));
-    E0 = _mm_loadu_ps((const float *)(const void *)(sincos + (uint32_t)_mm_cvtsi128_si32(e)));
-    E1 = _mm_loadu_ps((const float *)(const void *)(sincos + (uint32_t)_mm_extract_epi32(e, 1)));
-    E2 = _mm_loadu_ps((const float *)(const void *)(sincos + (uint32_t)_mm_extract_epi32(e, 2)));
-    f0 = SHF(f, 0, 0, 0, 0); f1 = SHF(f, 1, 1, 1, 1); f2 = SHF(f, 2, 2, 2, 2);
-    cs0 = _mm_fmadd_ps(_mm_movehl_ps(E0, E0), f0, E0);     /* c s . . */
-    cs1 = _mm_fmadd_ps(_mm_movehl_ps(E1, E1), f1, E1);
-    cs2 = _mm_fmadd_ps(_mm_movehl_ps(E2, E2), f2, E2);
-    /* a zero cosine or sine must be an exact zero: here only the plain case, a zero entry with a zero fraction */
-    bad = _mm_castps_si128(_mm_or_ps(_mm_or_ps(
-              _mm_andnot_ps(_mm_and_ps(_mm_cmpeq_ps(E0, z), _mm_cmpeq_ps(f0, z)), _mm_cmpeq_ps(cs0, z)),
-              _mm_andnot_ps(_mm_and_ps(_mm_cmpeq_ps(E1, z), _mm_cmpeq_ps(f1, z)), _mm_cmpeq_ps(cs1, z))),
-              _mm_andnot_ps(_mm_and_ps(_mm_cmpeq_ps(E2, z), _mm_cmpeq_ps(f2, z)), _mm_cmpeq_ps(cs2, z))));
-    if (UNLIKELY(_mm_movemask_ps(_mm_castsi128_ps(bad)) & 3)) return 0;
-    {   /* the table entries acceptable; cosines and sines 0 or 2^-60 .. 2^60 */
-        __m128i t1 = _mm_min_epu32(_mm_min_epu32(_mm_sub_epi32(abs4(E0), _mm_set1_epi32(1)),
-                                                 _mm_sub_epi32(abs4(E1), _mm_set1_epi32(1))),
-                                   _mm_sub_epi32(abs4(E2), _mm_set1_epi32(1)));
-        __m128i k = _mm_set1_epi32(0x00ffffff);
-        __m128i mx = _mm_max_epu32(_mm_max_epu32(abs4(E0), abs4(E1)), abs4(E2));
-        __m128 c01 = _mm_movelh_ps(cs0, cs1), c22 = _mm_movelh_ps(cs2, cs2);
-        if (UNLIKELY(_mm_movemask_epi8(_mm_cmpeq_epi32(_mm_min_epu32(t1, k), k)) != 0xffff)) return 0;
-        if (UNLIKELY(!le4(mx, 0x7f7fffffu))) return 0;
-        if (UNLIKELY(!ge_or_zero4(abs4(c01), 0x21800000u) || !le4(abs4(c01), 0x5d800000u))) return 0;
-        if (UNLIKELY(!ge_or_zero4(abs4(c22), 0x21800000u) || !le4(abs4(c22), 0x5d800000u))) return 0;
-    }
-    X = _mm_unpacklo_ps(cs0, cs1);                               /* c0 c1 s0 s1 */
-    PA = _mm_mul_ps(SHF(X, 1, 0, 0, 2), _mm_insert_ps(SHF(cs2, 0, 0, 1, 1), X, (3 << 6) | (3 << 4)));   /* pB pC pD pA */
-    PB = _mm_mul_ps(SHF(X, 1, 2, 2, 2), SHF(cs2, 1, 1, 0, 0));    /* pE pF pG . */
-    F1 = SHF(PA, 3, 3, 1, 2);                                     /* pA pA pC pD */
-    F2 = _mm_shuffle_ps(cs2, X, _MM_SHUFFLE(3, 3, 1, 0));         /* c2 s2 s1 s1 */
-    F3 = _mm_xor_ps(_mm_shuffle_ps(PA, PB, _MM_SHUFFLE(2, 1, 1, 2)),
-                    _mm_castsi128_ps(_mm_set_epi32((int)0x80000000u, 0, 0, (int)0x80000000u)));   /* -pD pC pF -pG */
-    FU = _mm_fmadd_ps(F1, F2, F3);                                /* U1 V1 U2 V2 */
-    if (UNLIKELY(_mm_movemask_ps(_mm_andnot_ps(
-            _mm_and_ps(_mm_or_ps(_mm_cmpeq_ps(F1, z), _mm_cmpeq_ps(F2, z)), _mm_cmpeq_ps(F3, z)), _mm_cmpeq_ps(FU, z)))))
-        return 0;
-    U = _mm_insert_ps(_mm_unpacklo_ps(PA, FU), FU, (2 << 6) | (2 << 4) | 0x8);                 /* pB U1 U2 0 */
-    V = _mm_insert_ps(_mm_unpacklo_ps(PB, _mm_movehdup_ps(FU)), FU, (3 << 6) | (2 << 4) | 0x8);   /* pE V1 V2 0 */
-    return blend_tail(res, rec, U, V, w, wok, 1);
-}
+/* ------------------------------------------------------------------------------------------------ direct output */
 
-/* Appendix B 3: the additive blend from a quaternion (res: 48 readable bytes, bits 4-5 of byte 2 not both clear) */
-INLINE int blend_quat_fast(const uint8_t *res, uint8_t *rec, float w, int wok)
+static int scatter(K *k, uint64_t C, uint64_t obj)
 {
-    __m128 v = _mm_loadu_ps((const float *)(const void *)(res + 0x20));
-    __m128i a = abs4(v);
-    __m128 dv, sq, m1, m2, t01, U, V;
-    if (UNLIKELY(!zero_or_in4(a, 0x26800000u, 0x58800000u))) return 0;   /* 0 or 2^-50..2^50 */
-    dv = _mm_add_ps(v, v);
-    sq = _mm_mul_ps(v, dv);                                                /* xx yy zz . */
-    m1 = _mm_mul_ps(SHF(v, 1, 2, 2, 3), SHF(dv, 0, 1, 0, 3));              /* yx zy zx . */
-    m2 = _mm_mul_ps(SHF(v, 1, 2, 0, 3), SHF(dv, 3, 3, 3, 3));              /* yq zq xq . */
-    t01 = _mm_sub_ps(_mm_set1_ps(1.0f), sq);                               /* t1 t0 . . */
-    U = _mm_add_ps(_mm_shuffle_ps(t01, m1, _MM_SHUFFLE(2, 0, 3, 1)),       /* t0 . yx zx */
-                   _mm_xor_ps(_mm_shuffle_ps(sq, m2, _MM_SHUFFLE(0, 1, 3, 2)),   /* zz . zq yq */
-                              _mm_castsi128_ps(_mm_set_epi32(0, (int)0x80000000u, 0, (int)0x80000000u))));
-    V = _mm_add_ps(_mm_shuffle_ps(t01, m1, _MM_SHUFFLE(1, 0, 3, 0)),       /* t1 . yx zy */
-                   _mm_xor_ps(_mm_shuffle_ps(sq, m2, _MM_SHUFFLE(2, 1, 3, 2)),   /* zz . zq xq */
-                              _mm_castsi128_ps(_mm_set_epi32((int)0x80000000u, 0, 0, (int)0x80000000u))));
-    U = _mm_and_ps(SHF(U, 0, 2, 3, 1), M012);                              /* t0-zz yx-zq zx+yq 0 */
-    V = _mm_and_ps(SHF(V, 2, 0, 3, 1), M012);                              /* yx+zq t1-zz zy-xq 0 */
-    /* The lanes are zero or within 2^-50 .. 2^50: every product is zero or at least 2^-99 in size, and a sum or
-       difference of two such values (or of 1 and one) is zero or at least 2^-122: no row value is small */
-    return blend_tail(res, rec, U, V, w, wok, 0);
-}
-#endif /* HAVE_FUSED */
-
-/* ---- direct output: a clip's rows scattered into the output bones ---- */
-static void scatter(Ctx *c, uint64_t clip, uint64_t obj)
-{
-    uint32_t sel = (rd32(c, clip + 124) >> 2) & 3, count, k;
-    uint64_t bw, results = 0, out = 0, sp = 0, cp = 0;
-    const uint8_t *bwp, *resp = NULL;
-    uint32_t lo = ~0u, hi = 0;
-    uint64_t bpn = ~0ull;           /* the bone page in hand */
-    Pg *bp = NULL;
-    int ready = 0, kstate = 0;      /* kstate: 0 coefficients not looked at, 1 fast, 2 supplied operation only */
-#if HAVE_FUSED
-    RotK rk;
-#endif
-    if (sel == 3) fail(c, ANIM_PASS_MODE);
-    count = rd16(c, clip + 100);
-    if (!count) return;
-    bw = rd64(c, clip + 88);
-    bwp = rd1(c, bw, 4 * count);
-    for (k = 0; k < count; k++) {
-        uint32_t b = LIKELY(bwp != NULL) ? ld32(bwp + 4 * k) : rd32(c, bw + 4ull * k), o, fl;
-        uint8_t rt[48], bt[96], rows[48], ct[40];
-        const uint8_t *res;
-        uint8_t *q;
-        uint64_t ba, ra;
-        Pg *pp;
-        int done = 0;
-        if ((b >> 31) || (b & 0x7fff) == 0x7fff) continue;
-        if (!ready) {
-            if (rimg64(c, c->lib->rotation_cells[sel]) != c->lib->rotation_rows) fail(c, ANIM_PASS_CALLBACK);
-            results = rd64(c, clip + 72);
-            resp = rd1(c, results, 48 * count);     /* one page: this result is on it */
-            out = rd64(c, rd64(c, obj + 248) + 24);
-            ready = 1;
-        }
-        b &= 0x7fff;
-        if (b < lo) lo = b;
-        if (b > hi) hi = b;
-        ba = out + 96ull * b;
-        ra = results + 48ull * k;
-        o = (uint32_t)ba & (PAGE - 1);
-        if (LIKELY(o + 96 <= PAGE)) {
-            if (UNLIKELY(ba >> 12 != bpn)) { bp = bone_pg(c, ba >> 12); bpn = ba >> 12; }
-            pp = bp; q = pp->cur + o; fl = bone_word(pp, o);
-        } else { pp = NULL; q = bt; fl = bone_word_x(c, ba); }
-        res = LIKELY(resp != NULL) ? resp + 48 * k : rd(c, ra, 44, rt);
-        if (res[2] & 0x30) {
-            if (UNLIKELY(!resp)) res = rd(c, ra, 48, rt);
-#if HAVE_FUSED
-            done = rows_quat_fast(res, q + 32);
-#endif
-            if (!done) {
-                if (!anim_rot_rows(res, rows, NULL, NULL)) fail(c, ANIM_PASS_VALUE);
-                memcpy(q + 32, rows, 48);
-            }
-        } else {
-            if (!kstate) {
-                sp = rimg64(c, c->lib->sine_polynomial_cell); cp = rimg64(c, c->lib->cosine_polynomial_cell);
-                kstate = 2;
-#if HAVE_FUSED
-                {
-                    const uint8_t *sc = img_span(c, sp, 20), *cc = img_span(c, cp, 20);
-                    if (sc && cc && rot_setup(&rk, sc, cc)) kstate = 1;
-                }
-#endif
-            }
-#if HAVE_FUSED
-            if (kstate == 1) done = rows_angle_fast(res, q + 32, &rk);
-#endif
-            if (!done) {
-                const uint8_t *sc = rd(c, sp, 20, ct), *cc = rd(c, cp, 20, ct + 20);
-                if (res != rt) { memcpy(rt, res, 44); memset(rt + 44, 0, 4); res = rt; }
-                if (!anim_rot_rows(res, rows, sc, cc)) fail(c, ANIM_PASS_VALUE);
-                memcpy(q + 32, rows, 48);
-            }
-        }
-        {   /* flags, then scale and translation, each followed by a zero word */
-            const __m128 m012 = _mm_castsi128_ps(_mm_set_epi32(0, -1, -1, -1));
-            __m128 sc = _mm_and_ps(_mm_loadu_ps((const float *)(const void *)(res + 4)), m012);
-            __m128 tr = _mm_and_ps(_mm_loadu_ps((const float *)(const void *)(res + 16)), m012);
-            st32(q, (fl & ~0x0f800000u) | (ld32(res) & 0x0f800000u));
-            _mm_storeu_ps((float *)(void *)(q + 16), sc);
-            _mm_storeu_ps((float *)(void *)(q + 80), tr);
-        }
-        if (LIKELY(pp != NULL)) mark96(pp->bits, o, BONE_LO, BONE_HI);
-        else { bone_put(c, ba, q, 4); bone_put(c, ba + 16, q + 16, 80); }
-    }
-    if (ready) {   /* the bones written must lie apart from the clip's own arrays */
-        uint64_t oa = out + 96ull * lo, on = 96ull * (hi - lo + 1);
-        if (overlap(oa, on, results, 48ull * count) || overlap(oa, on, bw, 4ull * count)
-            || overlap(oa, on, rd64(c, clip + 112), 56ull * count))
-            fail(c, ANIM_PASS_ALIAS);
-    }
-}
-
-/* ---- adding a weighted clip into the pose ---- */
-static void add_weighted(Ctx *c, uint64_t clip, uint64_t layer)
-{
-    uint64_t pose = c->state + 24, tbl, fn, bw, results, recs, sa = 0;
-    float w = rdf(c, layer + 16);
-    uint32_t pf, sel, count, k, pcount;
-    const uint8_t *sincos = NULL, *bwp, *resp;
-    int quat, apart, resp_ok, premarked, wok;
-    uint64_t rpn = ~0ull;           /* the record page in hand (private) */
-    Pg *rp = NULL;
-    if (w != w) fail(c, ANIM_PASS_VALUE);
-    if (__builtin_fabsf(w) < bitsf(THRESH)) return;
-    wok = okf(w);                   /* (at least 1e-5 in size from here on) */
-    pf = rd32(c, pose + 12) & ~8u;
-    wr32(c, pose + 12, pf);
-    if (rimg64(c, rimg64(c, clip) + 24) != c->lib->sample_if_changed) fail(c, ANIM_PASS_CALLBACK);
-    sample_clip(c, clip);
-    sel = (rd32(c, clip + 124) >> 2) & 3;
-    tbl = rimg64(c, c->lib->blend_table_cell);
-    fn = rimg64(c, tbl + (rd64(c, pose + 24) ? 96 : 0) + 48 * ((pf >> 2) & 1) + 16 * sel);
-    if (fn == c->lib->blend_angles) quat = 0;
-    else if (fn == c->lib->blend_quaternions) quat = 1;
-    else fail(c, ANIM_PASS_CALLBACK);
-    count = rd16(c, clip + 100);
-    if (!count) return;
-    bw = rd64(c, clip + 88);
-    results = rd64(c, clip + 72);
-    recs = rd64(c, pose);
-    pcount = rd16(c, pose + 10);
-    apart = !overlap(results, 48ull * count, recs, 80ull * pcount);
-    premarked = recs >= c->clr_lo && recs + 80ull * pcount <= c->clr_hi;
-    if (overlap(bw, 4ull * count, recs, 80ull * pcount)) fail(c, ANIM_PASS_ALIAS);
-    bwp = rd1(c, bw, 4 * count);
-    resp = NULL; resp_ok = 0;
-    for (k = 0; k < count; k++) {
-        uint32_t b = LIKELY(bwp != NULL) ? ld32(bwp + 4 * k) : rd32(c, bw + 4ull * k), idx, o = 0;
-        uint8_t rt[48], at[80];
-        const uint8_t *res;
-        uint8_t *q;
-        uint64_t aa, ra;
-        Pg *pp;
-        int done = 0, rq;
-        if ((b >> 31) || (b & 0x7fff) == 0x7fff) continue;
-        idx = b & 0x7fff;
-        if (idx >= pcount) fail(c, ANIM_PASS_ALIAS);
-        aa = recs + 80ull * idx;
-        ra = results + 48ull * k;
-        if (!apart && overlap(ra, 48, aa, 80)) fail(c, ANIM_PASS_ALIAS);
-        o = (uint32_t)aa & (PAGE - 1);
-        if (LIKELY(aa >> 12 == rpn && o + 72 <= PAGE)) pp = rp;
+    const AnimPassLibrary *lib = k->lib;
+    uint8_t ct[128];
+    const uint8_t *cp = rd(k, C, 128, ct);
+    if (!cp) return 0;
+    uint32_t sel = (ld32(cp + 124) >> 2) & 3, n = ld16(cp + 100);
+    uint64_t results = ld64(cp + 72), bind = ld64(cp + 88);
+    if (sel == 3) return fail(k, ANIM_PASS_MODE);
+    uint64_t ident = g64i(k, lib->rotation_cells[sel]);
+    uint64_t skel = g64(k, obj + 248);
+    uint64_t out = g64(k, skel + 24);
+    if (k->why) return 0;
+    if (n > MAX_BONES) return fail(k, ANIM_PASS_ROOM);
+    int have_coef = 0, bad = 0;
+    float SC[5], CC[5];
+    uint32_t top = 0;
+    __m128 ok = ALL4;
+    Vc vc;
+    vc_init(&vc);
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t b = g32(k, bind + 4ull * i);
+        if (k->why) return 0;
+        uint32_t idx = b & 0x7fffu;
+        if ((b >> 31) || idx == 0x7fffu) continue;
+        if (ident != lib->rotation_rows) return fail(k, ANIM_PASS_CALLBACK);
+        if (idx >= MAX_BONES) return fail(k, ANIM_PASS_ROOM);
+        uint8_t rt[48];
+        const uint8_t *res = res_get(k, results + 48ull * i, rt, 0);
+        if (!res) return 0;
+        __m128 rw[3];
+        if (res[2] & 0x30) rows_quat_v(res, rw, &vc);
         else {
-            pp = pgw(c, aa, 72);
-            if (pp) { rp = pp; rpn = aa >> 12; }
-        }
-        if (LIKELY(pp != NULL)) q = pp->cur + o;
-        else { memcpy(at, rd(c, aa, 72, at), 72); q = at; }
-        if (!resp_ok) { resp_ok = 1; if (apart) resp = rd1(c, results, 48 * count); }
-        res = LIKELY(resp != NULL) ? resp + 48 * k : rd(c, ra, 44, rt);
-        rq = quat && (res[2] & 0x30) != 0;
-        if (rq) {
-            if (UNLIKELY(!resp)) res = rd(c, ra, 48, rt);
-#if HAVE_FUSED
-            done = blend_quat_fast(res, q, w, wok);
-#endif
-            if (!done && !anim_blend_quat(res, q, NULL, w)) fail(c, ANIM_PASS_VALUE);
-        } else {
-            if (!sincos) {
-                sa = rimg64(c, c->lib->sine_table_cell);
-                sincos = img_span(c, sa, ANIM_SINCOS_BYTES);
-                if (!sincos) fail(c, ANIM_PASS_RANGE);
+#if FUSED
+            if (!have_coef) {
+                uint8_t t1[20], t2[20];
+                const uint8_t *sp = rd(k, g64(k, lib->sine_polynomial_cell), 20, t1);
+                if (!sp) return 0;
+                __builtin_memcpy(SC, sp, 20);
+                const uint8_t *cq = rd(k, g64(k, lib->cosine_polynomial_cell), 20, t2);
+                if (!cq) return 0;
+                __builtin_memcpy(CC, cq, 20);
+                for (int j = 0; j < 5; j++) { CK(SC[j]); CK(CC[j]); }
+                have_coef = 1;
             }
-#if HAVE_FUSED
-            done = blend_euler_fast(res, q, sincos, w, wok);
-#endif
-            if (!done) {
-                if (res != rt) { memcpy(rt, res, 44); memset(rt + 44, 0, 4); res = rt; }
-                if (!(quat ? anim_blend_quat(res, q, sincos, w) : anim_blend_euler(res, q, sincos, w)))
-                    fail(c, ANIM_PASS_VALUE);
-            }
-        }
-        if (LIKELY(pp != NULL)) { if (UNLIKELY(!premarked)) markbits(pp->bits, o, 72); }
-        else wr_slow(c, aa, q, 72);
-    }
-}
-
-/* ---- normalizing the pose ---- */
-static void normalize(Ctx *c)
-{
-    uint64_t pose = c->state + 24, recs = rd64(c, pose);
-    uint32_t n = rd16(c, pose + 10), pf = rd32(c, pose + 12), i, j;
-    float T = bitsf(THRESH);
-    int premarked = recs >= c->clr_lo && recs + 80ull * n <= c->clr_hi;
-    for (i = 0; i < n; i++) {
-        uint64_t ra = recs + 80ull * i;
-        const uint8_t *in = rd1(c, ra, 72);
-        float wt = in ? ldf(in + 68) : rdf(c, ra + 68);
-        Pg *pp;
-        if (__builtin_fabsf(wt) < T) continue;
-        CHK(wt);
-        pp = pgw(c, ra, 72);
-        if (!(pf & 1) && __builtin_fabsf(wt - 1.0f) >= T) {
-            float r = 1.0f / wt, f[8];
-            uint8_t tmp[32];
-            CHK(r);
-            memcpy(f, rd(c, ra, 32, tmp), 32);
-            for (j = 0; j < 8; j++) {
-                float x = f[j], p = x * r;
-                CHK(x); CHK(p);
-                if (p == 0 && x != 0) fail(c, ANIM_PASS_VALUE);
-                f[j] = p;
-            }
-            wr(c, ra, f, 32);
-        }
-        if (LIKELY(pp != NULL)) {
-            uint32_t o = ((uint32_t)ra & (PAGE - 1)) + 68;
-            st32(pp->cur + o, 0x3f800000u);
-            if (UNLIKELY(!premarked)) markmask(pp->bits, o, 0xfu);
-        } else wr32(c, ra + 68, 0x3f800000u);
-    }
-    wr32(c, pose + 12, (pf & ~0x18u) | 8u);
-}
-
-/* ---- Appendix C: accumulated records to local bone matrices ---- */
-#define SH(v, a, b, d, e) _mm_shuffle_ps(v, v, _MM_SHUFFLE(e, d, b, a))
-#define L012 _mm_set_epi32(0, -1, -1, -1)
-/* "some lane is nonzero and below 2^-125", gathered over a record's values (looked at only under flush-to-zero) */
-#if HAVE_FUSED
-typedef __m128i Tn;
-INLINE Tn tn_of(__m128 v) { return _mm_sub_epi32(_mm_and_si128(_mm_castps_si128(v), _mm_set1_epi32(0x7fffffff)), _mm_set1_epi32(1)); }
-INLINE Tn tn_or(Tn a, Tn b) { return _mm_min_epu32(a, b); }
-INLINE Tn tn_012(Tn a) { return _mm_or_si128(a, _mm_set_epi32(-1, 0, 0, 0)); }
-INLINE int tn_bad(Tn a)
-{
-    __m128i k = _mm_set1_epi32(0x00ffffff);
-    return _mm_movemask_epi8(_mm_cmpeq_epi32(_mm_min_epu32(a, k), k)) != 0xffff;
-}
+            rows_angles_v(res, SC, CC, rw, &ok);
 #else
-typedef __m128i Tn;
-INLINE Tn tn_of(__m128 v)
-{
-    __m128i a = _mm_and_si128(_mm_castps_si128(v), _mm_set1_epi32(0x7fffffff));
-    return _mm_and_si128(_mm_cmpgt_epi32(a, _mm_setzero_si128()), _mm_cmplt_epi32(a, _mm_set1_epi32(0x01000000)));
-}
-INLINE Tn tn_or(Tn a, Tn b) { return _mm_or_si128(a, b); }
-INLINE Tn tn_012(Tn a) { return _mm_and_si128(a, L012); }
-INLINE int tn_bad(Tn a) { return _mm_movemask_epi8(a) != 0; }
+            return fail(k, ANIM_PASS_BUILD);
 #endif
-
-/* one record that is not skipped, into the output record q (96 bytes, editable): first the moves */
-INLINE void bone_moves(const uint8_t *in, uint8_t *q, uint32_t fl)
-{
-    st32(q, (fl & ~0x0f800000u) | (~ld32(in + 0x40) & 0x0f800000u));
-    _mm_storeu_ps((float *)(void *)(q + 0x10), _mm_loadu_ps((const float *)(const void *)in));
-    _mm_storeu_ps((float *)(void *)(q + 0x50), _mm_loadu_ps((const float *)(const void *)(in + 0x10)));
+        }
+        uint32_t w0r = ld32(res);
+        __m128 scv = _mm_and_ps(_mm_loadu_ps((const float *)(const void *)(res + 4)), M012);
+        __m128 trv = _mm_and_ps(_mm_loadu_ps((const float *)(const void *)(res + 16)), M012);
+        uint64_t bone = out + 96ull * idx;
+        uint32_t off = (uint32_t)bone & 4095u;
+        if (LIKELY(off <= 4096u - 96u)) {
+            int32_t sl = wslot(k, bone);
+            if (UNLIKELY(sl < 0)) return 0;
+            uint8_t *d = k->sh[sl] + off;
+            uint64_t *bm = bm_of(k, (uint32_t)sl);
+            st32(d, (ld32(d) & ~FLAGMASK) | (w0r & FLAGMASK));
+            _mm_storeu_ps((float *)(void *)(d + 16), scv);
+            _mm_storeu_ps((float *)(void *)(d + 32), rw[0]);
+            _mm_storeu_ps((float *)(void *)(d + 48), rw[1]);
+            _mm_storeu_ps((float *)(void *)(d + 64), rw[2]);
+            _mm_storeu_ps((float *)(void *)(d + 80), trv);
+            mark_rec(bm, off, 0xffffffffffff000full, 0xffffffffull);
+        } else {
+            uint8_t buf[80];
+            _mm_storeu_ps((float *)(void *)buf, scv);
+            _mm_storeu_ps((float *)(void *)(buf + 16), rw[0]);
+            _mm_storeu_ps((float *)(void *)(buf + 32), rw[1]);
+            _mm_storeu_ps((float *)(void *)(buf + 48), rw[2]);
+            _mm_storeu_ps((float *)(void *)(buf + 64), trv);
+            uint32_t w0 = g32(k, bone);
+            if (k->why) return 0;
+            w0 = (w0 & ~FLAGMASK) | (w0r & FLAGMASK);
+            if (!w32(k, bone, w0) || !wr(k, bone + 16, buf, 80)) return 0;
+        }
+        if (idx + 1 > top) top = idx + 1;
+    }
+    if (bad || _mm_movemask_ps(ok) != 15 || vc_bad(&vc)) return fail(k, ANIM_PASS_VALUE);
+    if (!reg(k, RK_RES, results, 48ull * n) || !reg(k, RK_BIND, bind, 4ull * n) || !reg(k, RK_SKEL, skel + 24, 50) ||
+        !reg(k, RK_OUT, out, 96ull * top)) return 0;
+    return 1;
 }
 
-/* then the matrix. 1: rows stored; 0: the record stopped at a zero test (moves only); otherwise a decline reason,
-   negated */
-INLINE int bone_rows(const uint8_t *in, uint8_t *q, uint32_t mode, int fz)
+/* ---------------------------------------------------------------------------------------- the several-layer path */
+
+static int acc_clear(K *k, uint64_t rec, uint32_t bc)
 {
-    const __m128 z = _mm_setzero_ps();
-    __m128 r0, r1, r2;
-    Tn tn;
-    if (mode == 0) {
-        __m128 a = _mm_loadu_ps((const float *)(const void *)(in + 0x30));
-        __m128 pa = _mm_mul_ps(a, a), t, sa;
-        /* under flush-to-zero a square below the smallest normal is the Arm's +0 (a square never rounds up to it) */
-        if (fz) pa = _mm_and_ps(pa, _mm_cmpnlt_ps(pa, _mm_set1_ps(1.17549435e-38f)));
-        t = _mm_add_ps(_mm_movehl_ps(pa, pa), pa);
-        sa = _mm_add_ss(t, SH(t, 1, 1, 1, 1));
-        tn = tn_of(a);
-        if (_mm_cvtss_f32(sa) == 0.0f) return (fz && tn_bad(tn)) ? -ANIM_PASS_VALUE : 0;
-#if HAVE_FUSED
-        {
-            __m128 u = _mm_loadu_ps((const float *)(const void *)(in + 0x20));
-            __m128 g = _mm_mul_ps(SH(u, 1, 2, 0, 3), SH(a, 2, 0, 1, 3));
-            __m128 cc = _mm_fnmadd_ps(SH(a, 1, 2, 0, 3), SH(u, 2, 0, 1, 3), g);
-            __m128 pc = _mm_mul_ps(cc, cc);
-            __m128 t2 = _mm_add_ps(_mm_movehl_ps(pc, pc), pc);
-            __m128 sc = _mm_add_ss(t2, SH(t2, 1, 1, 1, 1));
-            __m128 l, il, n, m, h, e, en_lo, en_hi, mz_lo, mz_hi;
-            if (fz) tn = tn_or(tn_or(tn, tn_or(tn_of(u), tn_of(g))), tn_or(tn_or(tn_of(cc), tn_of(pc)), tn_of(_mm_movelh_ps(t2, sc))));
-            if (_mm_cvtss_f32(sc) == 0.0f) return (fz && tn_bad(tn)) ? -ANIM_PASS_VALUE : 0;
-            l = _mm_sqrt_ps(_mm_unpacklo_ps(sa, sc));
-            l = _mm_movelh_ps(l, l);                              /* la lc la lc */
-            il = _mm_div_ps(_mm_set1_ps(1.0f), l);
-            n = _mm_mul_ps(a, SH(il, 0, 0, 0, 0));
-            m = _mm_mul_ps(cc, SH(il, 1, 1, 1, 1));
-            h = _mm_mul_ps(SH(n, 1, 2, 0, 3), SH(m, 2, 0, 1, 3));
-            e = _mm_fnmadd_ps(SH(m, 1, 2, 0, 3), SH(n, 2, 0, 1, 3), h);
+    if (!bc) return 1;
+    if (k->acc_n && k->acc_at != rec) return fail(k, ANIM_PASS_ALIAS);
+    uint64_t n = 80ull * bc, end = rec + n;
+    if (end < rec) return fail(k, ANIM_PASS_RANGE);
+    for (uint64_t no = rec >> 12; no <= (end - 1) >> 12; no++) {
+        if ((no << 12) - k->ibase < k->ibytes || ((no << 12) + 4095) - k->ibase < k->ibytes) return fail(k, ANIM_PASS_RANGE);
+        if (slot_slow(k, no) < 0) return 0;
+    }
+    if (!reg(k, RK_ACC, rec, n)) return 0;
+    k->acc_at = rec;
+    memset(k->acc, 0, n);
+    if (bc > k->acc_n) k->acc_n = bc;
+    return 1;
+}
+
+static int add_clip(K *k, uint64_t L, uint32_t bc)
+{
+    const AnimPassLibrary *lib = k->lib;
+    uint64_t st = k->state, C = L + 24;
+    float w = bf(g32(k, L + 16));
+    if (k->why) return 0;
+    if (w != w) return fail(k, ANIM_PASS_VALUE);
+    if (absf(w) < THRESH) return 1;
+    uint32_t pf = g32(k, st + 36) & ~8u;
+    if (k->why || !w32(k, st + 36, pf)) return 0;
+    uint64_t mt = g64(k, C);
+    uint64_t m = g64i(k, mt + 24);
+    if (k->why) return 0;
+    if (m != lib->sample_if_changed) return fail(k, ANIM_PASS_CALLBACK);
+    if (!sample(k, C)) return 0;
+    uint8_t ct[128];
+    const uint8_t *cp = rd(k, C, 128, ct);
+    if (!cp) return 0;
+    uint32_t sel = (ld32(cp + 124) >> 2) & 3, n = ld16(cp + 100);
+    uint64_t results = ld64(cp + 72), bind = ld64(cp + 88);
+    uint64_t base = g64i(k, lib->blend_table_cell);
+    uint64_t aux = g64(k, st + 48);
+    uint64_t fn = g64i(k, base + (aux ? 96u : 0u) + 48u * ((pf >> 2) & 1) + 16u * sel);
+    if (k->why) return 0;
+    int quat;
+    if (fn == lib->blend_angles) quat = 0;
+    else if (fn == lib->blend_quaternions) quat = 1;
+    else return fail(k, ANIM_PASS_MODE);
+    if (n > MAX_BONES) return fail(k, ANIM_PASS_ROOM);
+    if (!reg(k, RK_RES, results, 48ull * n) || !reg(k, RK_BIND, bind, 4ull * n)) return 0;
+    int bad = !okf(w);
+    __m128 ok = ALL4;
+    Vc vc;
+    vc_init(&vc);
+#if FUSED
+    uint64_t table = 0;
+    const uint8_t *tp = NULL;
+    int have_table = 0;
+    __m256 wv = _mm256_set1_ps(w);
+    Vc8 vc8;
+    vc8.mx = _mm256_setzero_si256(); vc8.lo = vc8.pl = _mm256_set1_epi32(-1);
+#endif
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t b = g32(k, bind + 4ull * i);
+        if (k->why) return 0;
+        uint32_t idx = b & 0x7fffu;
+        if ((b >> 31) || idx == 0x7fffu) continue;
+        if (idx >= bc) return fail(k, ANIM_PASS_ALIAS);
+        uint8_t rt[48];
+        const uint8_t *res = res_get(k, results + 48ull * i, rt, !quat);
+        if (!res) return 0;
+        __m128 U, V;
+        if (quat && (res[2] & 0x30)) blend_rows_quat_v(res, &U, &V, &vc);
+        else {
+#if FUSED
+            if (!have_table) {
+                table = g64i(k, lib->sine_table_cell);
+                if (k->why) return 0;
+                uint64_t d = table - k->ibase;
+                if (d < k->ibytes && k->ibytes - d >= ANIM_SINCOS_BYTES) tp = k->image + d;
+                have_table = 1;
+            }
+            if (!blend_rows_euler_v(k, res, table, tp, &U, &V, &ok)) return 0;
+#else
+            return fail(k, ANIM_PASS_BUILD);
+#endif
+        }
+#if FUSED
+        blend_tail_v(k->acc + 80u * idx, res, U, V, wv, w, &vc8, &bad);
+#else
+        float Uf[4], Vf[4];
+        _mm_storeu_ps(Uf, U); _mm_storeu_ps(Vf, V);
+        blend_tail(k->acc + 80u * idx, res, Uf, Vf, w, &bad);
+#endif
+    }
+#if FUSED
+    if (vc8_bad(&vc8)) bad = 1;
+#endif
+    if (bad || _mm_movemask_ps(ok) != 15 || vc_bad(&vc)) return fail(k, ANIM_PASS_VALUE);
+    return 1;
+}
+
+static int normalize(K *k, uint32_t bc)
+{
+    int bad = 0;
+#if FUSED
+    const __m256i am = _mm256_set1_epi32(0x7fffffff);
+    __m256i mx = _mm256_setzero_si256(), pl = _mm256_set1_epi32(-1);
+#endif
+    for (uint32_t i = 0; i < bc; i++) {
+        uint8_t *r = k->acc + 80u * i;
+        float w = ldf(r + 68);
+        if (absf(w) < THRESH) continue;
+        float d = w - 1.0f;
+        if (absf(d) >= THRESH) {
+            float rc = 1.0f / w;
+            CK(rc);
+#if FUSED
+            /* the eight values are zeros and sums this pass accepted; the reciprocal is not zero */
+            __m256 x = _mm256_loadu_ps((const float *)(const void *)r), p = _mm256_mul_ps(x, _mm256_set1_ps(rc));
+            __m256i ux = _mm256_and_si256(_mm256_castps_si256(x), am), up = _mm256_and_si256(_mm256_castps_si256(p), am);
+            pl = _mm256_min_epu32(pl, _mm256_or_si256(up, _mm256_cmpeq_epi32(ux, _mm256_setzero_si256())));
+            mx = _mm256_max_epi32(mx, up);
+            _mm256_storeu_ps((float *)(void *)r, p);
+#else
+            for (int j = 0; j < 8; j++) {
+                float x = ldf(r + 4 * j), p = x * rc;
+                bad |= !okf(x) | !okf(p) | ((p == 0.0f) & (x != 0.0f) & (rc != 0.0f));
+                stf(r + 4 * j, p);
+            }
+#endif
+        }
+        stf(r + 68, 1.0f);
+    }
+#if FUSED
+    {
+        Vc8 c;
+        c.mx = mx; c.pl = pl; c.lo = _mm256_set1_epi32(-1);
+        bad |= vc8_bad(&c);
+    }
+#endif
+    if (bad) return fail(k, ANIM_PASS_VALUE);
+    uint32_t pf = (g32(k, k->state + 36) & ~0x18u) | 8u;
+    if (k->why) return 0;
+    return w32(k, k->state + 36, pf);
+}
+
+/* Appendix C: a kernel does not answer a NaN, nor under flush-to-zero a nonzero value below 2^-125. A NaN reaches the
+   last values of its step, which are the ones tested; the small values are tested one by one (TINY: the running
+   smallest magnitude - 1) */
+#define TINY(lo, x) ((lo) = UMIN((lo), vdec(vabs(x))))
+#define YZX(x) _mm_shuffle_ps((x), (x), _MM_SHUFFLE(3, 0, 2, 1))
+#define ZXY(x) _mm_shuffle_ps((x), (x), _MM_SHUFFLE(3, 1, 0, 2))
+
+static int matrices(K *k, uint32_t bc, uint64_t out)
+{
+    uint32_t mode = g32(k, k->state + 36) & 6u;
+    if (k->why) return 0;
+    int any = 0;
+    const int fz = k->fz;
+    __m128 bad = _mm_setzero_ps();
+    __m128i lo = _mm_set1_epi32(-1), lo3 = lo;
+    for (uint32_t i = 0; i < bc; i++) {
+        const uint8_t *in = k->acc + 80u * i;
+        if (absf(ldf(in + 0x44)) < THRESH) continue;
+        any = 1;
+        uint32_t fw = ~ld32(in + 0x40) & FLAGMASK;
+        __m128 scale = _mm_loadu_ps((const float *)(const void *)in), trans = _mm_loadu_ps((const float *)(const void *)(in + 16));
+        __m128 r0, r1, r2;
+        int stop = 0;
+        if (mode) {
+            __m128 v = _mm_loadu_ps((const float *)(const void *)(in + 0x20));
+            __m128 xyz = _mm_and_ps(v, M012);
+            __m128 sq = _mm_mul_ps(xyz, xyz), m1 = _mm_mul_ps(YZX(xyz), xyz);
+            __m128 m2 = _mm_mul_ps(ZXY(xyz), _mm_shuffle_ps(v, v, _MM_SHUFFLE(3, 3, 3, 3)));
+            __m128 SQ = _mm_add_ps(sq, sq), M1 = _mm_add_ps(m1, m1), M2 = _mm_add_ps(m2, m2);
+            __m128 S = _mm_add_ps(_mm_shuffle_ps(SQ, SQ, _MM_SHUFFLE(3, 1, 2, 2)), _mm_shuffle_ps(SQ, SQ, _MM_SHUFFLE(3, 0, 0, 1)));
+            __m128 D = _mm_sub_ps(_mm_set1_ps(1.0f), S), P = _mm_add_ps(M1, M2), M = _mm_sub_ps(M1, M2);
+            /* lane 3 of the products is a zero or a NaN, never small; the doubles, the sum of squares and 1 - S are
+               never small once the products pass */
+            bad = _mm_or_ps(bad, _mm_and_ps(_mm_or_ps(_mm_cmpunord_ps(D, P), _mm_cmpunord_ps(M, M)), M012));
+            if (fz) { TINY(lo, v); TINY(lo, sq); TINY(lo, m1); TINY(lo, m2); TINY(lo, P); TINY(lo, M); }
+            r0 = _mm_and_ps(_mm_shuffle_ps(_mm_unpacklo_ps(D, P), M, _MM_SHUFFLE(3, 2, 1, 0)), M012);
+            r1 = _mm_and_ps(_mm_shuffle_ps(_mm_shuffle_ps(M, D, _MM_SHUFFLE(1, 1, 0, 0)), P, _MM_SHUFFLE(3, 1, 2, 0)), M012);
+            r2 = _mm_and_ps(_mm_shuffle_ps(_mm_shuffle_ps(P, M, _MM_SHUFFLE(1, 1, 2, 2)), _mm_shuffle_ps(D, P, _MM_SHUFFLE(3, 3, 2, 2)), _MM_SHUFFLE(2, 0, 2, 0)), M012);
+        } else {
+#if FUSED
+            __m128 a = _mm_loadu_ps((const float *)(const void *)(in + 0x30)), u = _mm_loadu_ps((const float *)(const void *)(in + 0x20));
+            bad = _mm_or_ps(bad, _mm_cmpunord_ps(a, a));
+            __m128 pa = _mm_mul_ps(a, a);
             if (fz) {
-                tn = tn_or(tn, tn_or(tn_of(l), tn_of(il)));
-                tn = tn_or(tn, tn_012(tn_or(tn_or(tn_of(n), tn_of(m)), tn_or(tn_of(h), tn_of(e)))));
-                if (UNLIKELY(tn_bad(tn))) return -ANIM_PASS_VALUE;
+                TINY(lo, a);
+                /* under flush-to-zero a square below the smallest normal is a zero (its exact value is below 2^-126) */
+                pa = _mm_and_ps(pa, _mm_cmpge_ps(pa, _mm_set1_ps(bf(0x00800000u))));
             }
-            if (UNLIKELY(_mm_movemask_ps(_mm_or_ps(_mm_cmpunord_ps(n, m), _mm_cmpunord_ps(e, e))) & 7)) return -ANIM_PASS_VALUE;
-            en_lo = _mm_unpacklo_ps(e, n); en_hi = _mm_unpackhi_ps(e, n);
-            mz_lo = _mm_unpacklo_ps(m, z); mz_hi = _mm_unpackhi_ps(m, z);
-            r0 = _mm_movelh_ps(en_lo, mz_lo);
-            r1 = _mm_movehl_ps(mz_lo, en_lo);
-            r2 = _mm_movelh_ps(en_hi, mz_hi);
-            st32(q + 0x5c, 0);
-        }
+            __m128 t = _mm_add_ps(pa, _mm_shuffle_ps(pa, pa, _MM_SHUFFLE(1, 0, 3, 2)));      /* lanes 2, 3: pa2 + pa0, pa3 + pa1 */
+            __m128 hi = _mm_movehl_ps(t, t);
+            float sa = _mm_cvtss_f32(_mm_add_ss(hi, _mm_shuffle_ps(hi, hi, 1)));
+            r0 = r1 = r2 = _mm_setzero_ps();
+            if (sa == 0.0f) stop = 1;                    /* (a NaN sum has a NaN term, already counted) */
+            else {
+                __m128 g = _mm_mul_ps(YZX(u), ZXY(a));
+                __m128 c = _mm_fnmadd_ps(YZX(a), ZXY(u), g);
+                __m128 pc = _mm_mul_ps(c, c);
+                __m128 t2 = _mm_add_ps(pc, _mm_shuffle_ps(pc, pc, _MM_SHUFFLE(1, 0, 3, 2)));
+                __m128 hi2 = _mm_movehl_ps(t2, t2);
+                float sc = _mm_cvtss_f32(_mm_add_ss(hi2, _mm_shuffle_ps(hi2, hi2, 1)));
+                bad = _mm_or_ps(bad, _mm_cmpunord_ps(u, c));
+                if (fz) {
+                    TINY(lo, u); TINY(lo, t); TINY(lo, g); TINY(lo, c); TINY(lo, pc); TINY(lo, t2);
+                    TINY(lo, _mm_setr_ps(sa, sc, 0.0f, 0.0f));
+                }
+                if (sc == 0.0f) stop = 1;
+                else {
+                    __m128 l = _mm_sqrt_ps(_mm_setr_ps(sa, sc, 1.0f, 1.0f));
+                    __m128 il = _mm_div_ps(_mm_set1_ps(1.0f), l);
+                    if (fz) { TINY(lo, l); TINY(lo, il); }
+                    __m128 nn = _mm_mul_ps(a, _mm_shuffle_ps(il, il, _MM_SHUFFLE(0, 0, 0, 0)));
+                    __m128 mm = _mm_mul_ps(c, _mm_shuffle_ps(il, il, _MM_SHUFFLE(1, 1, 1, 1)));
+                    __m128 h = _mm_mul_ps(YZX(nn), ZXY(mm));
+                    __m128 e = _mm_fnmadd_ps(YZX(mm), ZXY(nn), h);
+                    bad = _mm_or_ps(bad, _mm_and_ps(_mm_cmpunord_ps(e, e), M012));
+                    if (fz) { TINY(lo3, nn); TINY(lo3, mm); TINY(lo3, h); TINY(lo3, e); }
+                    __m128 z = _mm_setzero_ps();
+                    r0 = e; r1 = nn; r2 = mm;
+                    _MM_TRANSPOSE4_PS(r0, r1, r2, z);            /* row j = (e[j], n[j], m[j], +0) */
+                    trans = _mm_and_ps(trans, M012);
+                }
+            }
 #else
-        return -ANIM_PASS_BUILD;
+            return fail(k, ANIM_PASS_BUILD);
 #endif
-    } else {
-        __m128 qv = _mm_loadu_ps((const float *)(const void *)(in + 0x20));
-        __m128 yzx = SH(qv, 1, 2, 0, 3), zxy = SH(qv, 2, 0, 1, 3);
-        __m128 A0 = _mm_mul_ps(yzx, qv), A = _mm_add_ps(A0, A0);
-        __m128 yxx = SH(qv, 1, 0, 0, 3), zzy = SH(qv, 2, 2, 1, 3);
-        __m128 B0 = _mm_mul_ps(yxx, yxx), B = _mm_add_ps(B0, B0);
-        __m128 C0 = _mm_mul_ps(zzy, zzy), C = _mm_add_ps(C0, C0);
-        __m128 S = _mm_add_ps(C, B), D = _mm_sub_ps(_mm_set1_ps(1.0f), S);
-        __m128 W0 = _mm_mul_ps(zxy, SH(qv, 3, 3, 3, 3)), W = _mm_add_ps(W0, W0);
-        __m128 P = _mm_add_ps(A, W), M = _mm_sub_ps(A, W);
-        float d[4], p[4], mm[4], row[12];
-        if (fz) {
-            tn = tn_or(tn_of(qv), tn_012(
-                 tn_or(tn_or(tn_or(tn_of(A0), tn_of(A)), tn_or(tn_of(B0), tn_of(B))),
-                 tn_or(tn_or(tn_or(tn_of(C0), tn_of(C)), tn_or(tn_of(S), tn_of(D))),
-                 tn_or(tn_or(tn_of(W0), tn_of(W)), tn_or(tn_of(P), tn_of(M)))))));
-            if (UNLIKELY(tn_bad(tn))) return -ANIM_PASS_VALUE;
         }
-        if (UNLIKELY(_mm_movemask_ps(_mm_or_ps(_mm_cmpunord_ps(D, P), _mm_cmpunord_ps(M, M))) & 7)) return -ANIM_PASS_VALUE;
-        _mm_storeu_ps(d, D); _mm_storeu_ps(p, P); _mm_storeu_ps(mm, M);
-        row[0] = d[0]; row[1] = p[0]; row[2] = mm[2]; row[3] = 0.0f;
-        row[4] = mm[0]; row[5] = d[1]; row[6] = p[1]; row[7] = 0.0f;
-        row[8] = p[2]; row[9] = mm[1]; row[10] = d[2]; row[11] = 0.0f;
-        r0 = _mm_loadu_ps(row); r1 = _mm_loadu_ps(row + 4); r2 = _mm_loadu_ps(row + 8);
-    }
-    _mm_storeu_ps((float *)(void *)(q + 0x20), r0);
-    _mm_storeu_ps((float *)(void *)(q + 0x30), r1);
-    _mm_storeu_ps((float *)(void *)(q + 0x40), r2);
-    return 1;
-}
-
-#if HAVE_FUSED
-/* two records at once, the two-row way: 1 with both records' rows stored, or 0 with nothing stored when either one
-   stops at a zero test or holds a value to decline (bone_rows then decides each) */
-INLINE int bone_rows2(const uint8_t *in0, const uint8_t *in1, uint8_t *q0, uint8_t *q1, int fz)
-{
-#define SH8(v, a, b, d, e) _mm256_permute_ps(v, _MM_SHUFFLE(e, d, b, a))
-#define LD2(o) _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_loadu_ps((const float *)(const void *)(in0 + (o)))), \
-                                    _mm_loadu_ps((const float *)(const void *)(in1 + (o))), 1)
-#define TN8(v) _mm256_sub_epi32(_mm256_and_si256(_mm256_castps_si256(v), _mm256_set1_epi32(0x7fffffff)), _mm256_set1_epi32(1))
-    const __m256 z = _mm256_setzero_ps();
-    __m256 a = LD2(0x30), u = LD2(0x20);
-    __m256 pa = _mm256_mul_ps(a, a), t, sa, g, cc, pc, t2, sc, l, il, n, m, h, e, en_lo, en_hi, mz_lo, mz_hi, r0, r1, r2;
-    if (fz) pa = _mm256_and_ps(pa, _mm256_cmp_ps(pa, _mm256_set1_ps(1.17549435e-38f), _CMP_NLT_US));
-    t = _mm256_add_ps(SH8(pa, 2, 3, 2, 3), pa);
-    sa = _mm256_add_ps(t, SH8(t, 1, 1, 1, 1));                      /* lane 0 of each half */
-    g = _mm256_mul_ps(SH8(u, 1, 2, 0, 3), SH8(a, 2, 0, 1, 3));
-    cc = _mm256_fnmadd_ps(SH8(a, 1, 2, 0, 3), SH8(u, 2, 0, 1, 3), g);
-    pc = _mm256_mul_ps(cc, cc);
-    t2 = _mm256_add_ps(SH8(pc, 2, 3, 2, 3), pc);
-    sc = _mm256_add_ps(t2, SH8(t2, 1, 1, 1, 1));                    /* lane 0 of each half */
-    if (UNLIKELY(_mm256_movemask_ps(_mm256_or_ps(_mm256_cmp_ps(sa, z, _CMP_EQ_OQ), _mm256_cmp_ps(sc, z, _CMP_EQ_OQ))) & 0x11))
-        return 0;
-    l = _mm256_sqrt_ps(SH8(_mm256_unpacklo_ps(sa, sc), 0, 1, 0, 1)); /* la lc la lc */
-    il = _mm256_div_ps(_mm256_set1_ps(1.0f), l);
-    n = _mm256_mul_ps(a, SH8(il, 0, 0, 0, 0));
-    m = _mm256_mul_ps(cc, SH8(il, 1, 1, 1, 1));
-    h = _mm256_mul_ps(SH8(n, 1, 2, 0, 3), SH8(m, 2, 0, 1, 3));
-    e = _mm256_fnmadd_ps(SH8(m, 1, 2, 0, 3), SH8(n, 2, 0, 1, 3), h);
-    if (fz) {
-        const __m256i k = _mm256_set1_epi32(0x00ffffff);
-        __m256i tn = _mm256_min_epu32(_mm256_min_epu32(TN8(a), TN8(u)), _mm256_min_epu32(TN8(g), TN8(cc)));
-        __m256i tm = _mm256_min_epu32(_mm256_min_epu32(TN8(n), TN8(m)), _mm256_min_epu32(TN8(h), TN8(e)));
-        tn = _mm256_min_epu32(tn, _mm256_min_epu32(TN8(pc), TN8(_mm256_shuffle_ps(t2, sc, _MM_SHUFFLE(0, 0, 1, 0)))));
-        tn = _mm256_min_epu32(tn, _mm256_min_epu32(TN8(l), TN8(il)));
-        tn = _mm256_min_epu32(tn, _mm256_or_si256(tm, _mm256_set_epi32(-1, 0, 0, 0, -1, 0, 0, 0)));
-        if (UNLIKELY(_mm256_movemask_epi8(_mm256_cmpeq_epi32(_mm256_min_epu32(tn, k), k)) != -1)) return 0;
-    }
-    if (UNLIKELY(_mm256_movemask_ps(_mm256_or_ps(_mm256_cmp_ps(n, m, _CMP_UNORD_Q), _mm256_cmp_ps(e, e, _CMP_UNORD_Q))) & 0x77))
-        return 0;
-    en_lo = _mm256_unpacklo_ps(e, n); en_hi = _mm256_unpackhi_ps(e, n);
-    mz_lo = _mm256_unpacklo_ps(m, z); mz_hi = _mm256_unpackhi_ps(m, z);
-    r0 = _mm256_shuffle_ps(en_lo, mz_lo, _MM_SHUFFLE(1, 0, 1, 0));
-    r1 = _mm256_shuffle_ps(en_lo, mz_lo, _MM_SHUFFLE(3, 2, 3, 2));
-    r2 = _mm256_shuffle_ps(en_hi, mz_hi, _MM_SHUFFLE(1, 0, 1, 0));
-    st32(q0 + 0x5c, 0); st32(q1 + 0x5c, 0);
-    _mm_storeu_ps((float *)(void *)(q0 + 0x20), _mm256_castps256_ps128(r0));
-    _mm_storeu_ps((float *)(void *)(q0 + 0x30), _mm256_castps256_ps128(r1));
-    _mm_storeu_ps((float *)(void *)(q0 + 0x40), _mm256_castps256_ps128(r2));
-    _mm_storeu_ps((float *)(void *)(q1 + 0x20), _mm256_extractf128_ps(r0, 1));
-    _mm_storeu_ps((float *)(void *)(q1 + 0x30), _mm256_extractf128_ps(r1, 1));
-    _mm_storeu_ps((float *)(void *)(q1 + 0x40), _mm256_extractf128_ps(r2, 1));
-    return 1;
-#undef SH8
-#undef LD2
-#undef TN8
-}
-#endif
-
-/* a record's rows, alone, and its marks (the record is in one page) */
-INLINE void bone_one(Ctx *c, const uint8_t *in, uint8_t *q, uint64_t *bits, uint32_t o, uint32_t mode, int fz)
-{
-    int r = bone_rows(in, q, mode, fz);
-    if (UNLIKELY(r < 0)) fail(c, -r);
-    if (LIKELY(r)) mark96(bits, o, BONE_LO, BONE_HI);
-    else mark96(bits, o, BONE0_LO, BONE0_HI);
-}
-
-INLINE void bone_loop(Ctx *c, uint64_t recs, uint64_t out, uint32_t count, uint32_t mode, int fz)
-{
-    float T = bitsf(THRESH);
-    uint32_t i;
-    uint64_t bpn = ~0ull;           /* the bone page in hand */
-    Pg *bp = NULL;
-    const uint8_t *pin = NULL;      /* a record waiting for another to share the arithmetic with: nothing of it */
-    uint8_t *pq = NULL;             /* is written before then */
-    uint64_t *pbits = NULL;
-    uint32_t po = 0, pfl = 0;
-    for (i = 0; i < count; i++) {
-        uint64_t ra = recs + 80ull * i, oa = out + 96ull * i;
-        uint8_t it[72], ot[96];
-        const uint8_t *in = rd1(c, ra, 72), *in1 = in;
-        uint8_t *q;
-        uint32_t o, fl;
-        Pg *pp;
-        if (__builtin_fabsf(in ? ldf(in + 0x44) : rdf(c, ra + 0x44)) < T) continue;
-        if (UNLIKELY(!in)) in = rd(c, ra, 72, it);
-        o = (uint32_t)oa & (PAGE - 1);
-        if (LIKELY(o + 96 <= PAGE)) {
-            if (UNLIKELY(oa >> 12 != bpn)) { bp = bone_pg(c, oa >> 12); bpn = oa >> 12; }
-            pp = bp; q = pp->cur + o; fl = bone_word(pp, o);
-        } else { pp = NULL; q = ot; fl = bone_word_x(c, oa); }
-        if (LIKELY(pp != NULL)) {
-#if HAVE_FUSED
-            if (mode == 0 && LIKELY(in1 != NULL)) {
-                if (!pin) { pin = in; pq = q; pbits = pp->bits; po = o; pfl = fl; continue; }
-                bone_moves(pin, pq, pfl);
-                bone_moves(in, q, fl);
-                if (LIKELY(bone_rows2(pin, in, pq, q, fz))) {
-                    mark96(pbits, po, BONE_LO, BONE_HI);
-                    mark96(pp->bits, o, BONE_LO, BONE_HI);
-                    pin = NULL;
-                    continue;
-                }
-                bone_one(c, pin, pq, pbits, po, mode, fz);
-                pin = NULL;
-                bone_one(c, in, q, pp->bits, o, mode, fz);
-                continue;
+        uint64_t bone = out + 96ull * i;
+        uint32_t off = (uint32_t)bone & 4095u;
+        if (LIKELY(off <= 4096u - 96u)) {
+            int32_t sl = wslot(k, bone);
+            if (UNLIKELY(sl < 0)) return 0;
+            uint8_t *d = k->sh[sl] + off;
+            uint64_t *bm = bm_of(k, (uint32_t)sl);
+            st32(d, (ld32(d) & ~FLAGMASK) | fw);
+            _mm_storeu_ps((float *)(void *)(d + 16), scale);
+            _mm_storeu_ps((float *)(void *)(d + 80), trans);
+            if (stop) mark_rec(bm, off, 0x00000000ffff000full, 0xffff0000ull);
+            else {
+                _mm_storeu_ps((float *)(void *)(d + 32), r0);
+                _mm_storeu_ps((float *)(void *)(d + 48), r1);
+                _mm_storeu_ps((float *)(void *)(d + 64), r2);
+                mark_rec(bm, off, 0xffffffffffff000full, 0xffffffffull);
             }
-#endif
-            bone_moves(in, q, fl);
-            bone_one(c, in, q, pp->bits, o, mode, fz);
         } else {
-            int r;
-            bone_moves(in, q, fl);
-            r = bone_rows(in, q, mode, fz);
-            if (UNLIKELY(r < 0)) fail(c, -r);
-            bone_put(c, oa, q, 4);
-            if (r) bone_put(c, oa + 0x10, q + 0x10, 0x50);
-            else { bone_put(c, oa + 0x10, q + 0x10, 0x10); bone_put(c, oa + 0x50, q + 0x50, 0x10); }
+            uint8_t buf[80];
+            _mm_storeu_ps((float *)(void *)buf, scale);
+            _mm_storeu_ps((float *)(void *)(buf + 16), r0);
+            _mm_storeu_ps((float *)(void *)(buf + 32), r1);
+            _mm_storeu_ps((float *)(void *)(buf + 48), r2);
+            _mm_storeu_ps((float *)(void *)(buf + 64), trans);
+            uint32_t w0 = g32(k, bone);
+            if (k->why) return 0;
+            w0 = (w0 & ~FLAGMASK) | fw;
+            if (!w32(k, bone, w0)) return 0;
+            if (stop) { if (!wr(k, bone + 0x10, buf, 16) || !wr(k, bone + 0x50, buf + 64, 16)) return 0; }
+            else if (!wr(k, bone + 0x10, buf, 80)) return 0;
         }
     }
-    if (pin) { bone_moves(pin, pq, pfl); bone_one(c, pin, pq, pbits, po, mode, fz); }
+    lo3 = _mm_or_si128(lo3, _mm_setr_epi32(0, 0, 0, -1));
+    if (_mm_movemask_ps(bad) | _mm_movemask_epi8(vunder(UMIN(lo, lo3), 0x00ffffff))) return fail(k, ANIM_PASS_VALUE);
+    if (any && !reg(k, RK_OUT, out, 96ull * bc)) return 0;
+    return 1;
 }
 
-static void bone_matrices(Ctx *c, uint64_t obj)
+/* ------------------------------------------------------------------------------------------- layers and groups */
+
+static inline uint64_t layer_at(K *k, uint32_t id)
 {
-    uint64_t pose = c->state + 24, recs = rd64(c, pose), out;
-    uint32_t count = rd16(c, pose + 10), mode = rd8(c, pose + 12) & 6;
-    if (!count) return;
-    out = rd64(c, rd64(c, obj + 248) + 24);
-    if (overlap(out, 96ull * count, pose, 32) || overlap(out, 96ull * count, recs, 80ull * count))
-        fail(c, ANIM_PASS_ALIAS);
-    if (c->fz) bone_loop(c, recs, out, count, mode, 1);
-    else bone_loop(c, recs, out, count, mode, 0);
+    uint32_t lc = g32(k, k->state + 56);
+    return g64(k, k->state + 64) + 176ull * (id < lc ? id : 0u);
 }
 
-/* ---- the primary pass ---- */
-static uint64_t layer_at(Ctx *c, uint32_t id)
+/* 0: declined; 1: not eligible; 2: eligible. *flags: the layer's flags after the update */
+static int eligibility(K *k, uint64_t L, uint32_t *flags)
 {
-    uint32_t n = rd32(c, c->state + 56);
-    return rd64(c, c->state + 64) + 176ull * (id < n ? id : 0);
-}
-
-static int eligible(Ctx *c, uint64_t L)
-{
-    uint32_t f = rd16(c, L + 172) & ~0x7c0u, n, di;
-    uint64_t rb, d;
-    wr16(c, L + 172, f);
-    if (f & 2) fail(c, ANIM_PASS_BINDING);
-    if (((f >> 2) ^ (f >> 5)) & 1) fail(c, ANIM_PASS_BINDING);
-    rb = rd64(c, L + 8);
-    if (rb && rd32(c, rb + 24) != rd32(c, L + 168)) fail(c, ANIM_PASS_BINDING);
-    di = (uint32_t)(int32_t)(int16_t)rd16(c, L + 2);
-    n = rd32(c, c->state + 144);
-    d = rd64(c, c->state + 152) + 40ull * (di < n ? di : 0);
-    return (rd8(c, d + 32) >> 2) & 1;
-}
-
-static void group_multi(Ctx *c, uint64_t G, uint32_t active, uint64_t obj)
-{
-    uint64_t st = c->state, pose = st + 24, ids;
-    uint16_t keep[MAX_OCC], direct[MAX_OCC];
-    uint32_t nkeep = 0, ndirect = 0, ni, cnt, p, pcount;
-    c->clr_lo = c->clr_hi = 0;
-    wr16(c, pose + 10, rd16(c, rd64(c, obj + 248) + 72));
-    wr32(c, pose + 12, rd32(c, pose + 12) | 8u);
-    pcount = rd16(c, pose + 10);
-    if (pcount) {
-        uint64_t recs = rd64(c, pose);
-        if (pcount > 4096) fail(c, ANIM_PASS_ROOM);
-        wr_slow(c, recs, NULL, 80 * pcount);
-        c->clr_lo = recs; c->clr_hi = recs + 80ull * pcount;
+    uint64_t st = k->state;
+    uint32_t fl = g16(k, L + 172) & ~0x07c0u;
+    if (k->why || !w16(k, L + 172, (uint16_t)fl)) return 0;
+    if ((fl & 2) || (((fl >> 2) ^ (fl >> 5)) & 1)) return fail(k, ANIM_PASS_BINDING);
+    uint64_t rb = g64(k, L + 8);
+    if (k->why) return 0;
+    if (rb) {
+        uint32_t rev = g32(k, rb + 24), saved = g32(k, L + 168);
+        if (k->why) return 0;
+        if (rev != saved) return fail(k, ANIM_PASS_BINDING);
     }
-    ni = rd32(c, G);
-    if ((int32_t)ni < 0) fail(c, ANIM_PASS_ROOM);
-    cnt = ni < active ? ni : active;
-    if (cnt > MAX_OCC) fail(c, ANIM_PASS_ROOM);
-    ids = cnt ? rd64(c, G + 8) : 0;
-    for (p = 0; p < cnt; p++) {
-        uint32_t id = rd16(c, ids + 2ull * p), f;
-        uint64_t L;
-        wr16(c, st + 252, id);
-        L = layer_at(c, id);
-        if (!eligible(c, L)) continue;
-        f = rd16(c, L + 172);
-        if (f & 8) fail(c, ANIM_PASS_MODE);
-        keep[nkeep++] = (uint16_t)id;
-        if (f & 1) direct[ndirect++] = (uint16_t)p;
-    }
-    if (nkeep) {
-        uint32_t pf = rd32(c, pose + 12), want, i;
-        want = (pf & 6) == 4 ? 2 : 2 * (rd8(c, st + 254) & 1);
-        if (want != ((pf >> 1) & 3)) fail(c, ANIM_PASS_MODE);
-        wr32(c, pose + 12, 16 + 2 * want);
-        for (i = 0; i < nkeep; i++) {
-            uint64_t L;
-            wr16(c, st + 252, keep[i]);
-            L = layer_at(c, keep[i]);
-            add_weighted(c, L + 24, L);
+    int32_t di = (int16_t)g16(k, L + 2);
+    uint32_t pc = g32(k, st + 144);
+    uint32_t d = (uint32_t)di < pc ? (uint32_t)di : 0u;
+    uint32_t df = g8(k, g64(k, st + 152) + 40ull * d + 32);
+    if (k->why) return 0;
+    if (!reg(k, RK_LAYER, L, 176)) return 0;
+    *flags = fl;
+    return (df & 4) ? 2 : 1;
+}
+
+static int observer(K *k, int entry)
+{
+    uint64_t ob = g64(k, k->state + 208);
+    if (k->why) return 0;
+    if (!ob) return 1;
+    uint64_t mt = g64(k, ob);
+    uint64_t e = g64i(k, mt + 8u * (uint32_t)entry);
+    uint64_t def = g64i(k, k->lib->pose_observer_cells[entry]);
+    if (k->why) return 0;
+    if (e != def) return fail(k, ANIM_PASS_CALLBACK);
+    return 1;
+}
+
+static int single(K *k, uint64_t G, uint64_t obj)
+{
+    uint32_t id = g16(k, g64(k, G + 8)), fl;
+    uint64_t L = layer_at(k, id);
+    if (k->why) return 0;
+    int e = eligibility(k, L, &fl);
+    if (e != 2) return e;
+    if (!sample(k, L + 24) || !observer(k, 0)) return 0;
+    return scatter(k, L + 24, obj);
+}
+
+static int multi(K *k, uint64_t G, uint64_t obj, uint32_t act)
+{
+    uint64_t st = k->state;
+    uint64_t skel = g64(k, obj + 248);
+    uint32_t bc = g16(k, skel + 72);
+    if (k->why || !w16(k, st + 34, (uint16_t)bc)) return 0;
+    uint32_t pf = g32(k, st + 36) | 8u;
+    if (k->why || !w32(k, st + 36, pf)) return 0;
+    if (bc > MAX_BONES) return fail(k, ANIM_PASS_ROOM);
+    uint64_t rec = g64(k, st + 24);
+    if (k->why || !reg(k, RK_SKEL, skel + 24, 50) || !acc_clear(k, rec, bc)) return 0;
+    uint32_t n = g32(k, G);
+    if (n > act) n = act;
+    uint64_t ids = g64(k, G + 8);
+    if (k->why) return 0;
+    if (n > MAX_RET) return fail(k, ANIM_PASS_ROOM);
+    uint16_t *ret = (uint16_t *)(void *)(k->store + ACC_BYTES);
+    uint32_t *dir = (uint32_t *)(void *)(k->store + ACC_BYTES + MAX_RET * 2u);
+    uint32_t nret = 0, ndir = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t id = g16(k, ids + 2ull * i), fl;
+        if (k->why || !w16(k, st + 252, (uint16_t)id)) return 0;
+        uint64_t L = layer_at(k, id);
+        if (k->why) return 0;
+        int e = eligibility(k, L, &fl);
+        if (!e) return 0;
+        if (e == 2) {
+            if (fl & 8) return fail(k, ANIM_PASS_MODE);
+            ret[nret++] = (uint16_t)id;
+            if (fl & 1) dir[ndir++] = i;
         }
-        normalize(c);
     }
-    if (rd64(c, st + 208)) fail(c, ANIM_PASS_CALLBACK);
-    bone_matrices(c, obj);
-    for (p = 0; p < ndirect; p++) {
-        uint64_t L = layer_at(c, direct[p]);
-        sample_clip(c, L + 24);
-        scatter(c, L + 24, obj);
+    if (nret) {
+        pf = g32(k, st + 36);
+        uint32_t want = (pf & 6u) == 4u ? 2u : 2u * (g8(k, st + 254) & 1u);
+        if (k->why) return 0;
+        if (want != ((pf >> 1) & 3u)) return fail(k, ANIM_PASS_MODE);
+        if (!w32(k, st + 36, 16u + 2u * want)) return 0;
+        for (uint32_t j = 0; j < nret; j++) {
+            if (!w16(k, st + 252, ret[j])) return 0;
+            uint64_t L = layer_at(k, ret[j]);
+            if (k->why || !add_clip(k, L, bc)) return 0;
+        }
+        if (!normalize(k, bc)) return 0;
     }
+    if (!observer(k, 1)) return 0;
+    uint64_t out = g64(k, skel + 24);
+    if (k->why || !matrices(k, bc, out)) return 0;
+    for (uint32_t j = 0; j < ndir; j++) {
+        uint64_t L = layer_at(k, dir[j]);
+        if (k->why || !sample(k, L + 24) || !scatter(k, L + 24, obj)) return 0;
+    }
+    return 1;
 }
 
-static void primary(Ctx *c)
+static int pass(K *k)
 {
-    uint64_t st = c->state, groups, bind = c->call->bindings;
-    uint32_t ng, g;
-    if ((int32_t)rd32(c, st + 144) <= 0) return;
-    ng = rd32(c, st + 8);
-    if ((int32_t)ng < 0) fail(c, ANIM_PASS_ROOM);
-    if (!ng) return;
-    if (ng > 65536) fail(c, ANIM_PASS_ROOM);
-    groups = rd64(c, st + 16);
-    for (g = 0; g < ng; g++) {
-        uint64_t G = groups + 24ull * g, obj, ra;
-        uint32_t active, sel, n2;
-        if (!rd16(c, G + 16)) continue;
-        obj = rd64(c, rd64(c, rd64(c, bind + 40) + 8ull * g));
-        ra = rimg64(c, c->lib->ready_cell);
-        if (!(rd8(c, ra) & 1)) fail(c, ANIM_PASS_INITIALIZATION);
+    const AnimPassCall *c = k->c;
+    const AnimPassLibrary *lib = k->lib;
+    uint64_t st = g64(k, c->model + 64);
+    if (k->why) return 0;
+    if (!st) return fail(k, ANIM_PASS_RANGE);
+    k->state = st;
+    if ((int32_t)g32(k, st + 144) <= 0) return !k->why;
+    uint32_t gc = g32(k, st + 8);
+    if (k->why) return 0;
+    if (gc == 0) return 1;
+    if (gc > MAX_GROUPS) return fail(k, ANIM_PASS_ROOM);
+    if (!reg(k, RK_STATE, st, 256)) return 0;
+    for (uint32_t g = 0; g < gc; g++) {
+        uint64_t G = g64(k, st + 16) + 24ull * g;
+        uint32_t act = g16(k, G + 16);
+        if (k->why) return 0;
+        if (!act) continue;
+        uint64_t cell = g64(k, g64(k, c->bindings + 40) + 8ull * g);
+        uint64_t obj = g64(k, cell);
+        uint8_t t1[1];
+        const uint8_t *rp = rd_ro(k, g64i(k, lib->ready_cell), 1, t1);
+        if (k->why || !rp) return 0;
+        uint8_t ready = __atomic_load_n(rp, __ATOMIC_ACQUIRE);
+        if (!(ready & 1)) return fail(k, ANIM_PASS_INITIALIZATION);
         if (!obj) continue;
-        if (rimg64(c, rimg64(c, obj)) != rimg64(c, c->lib->primary_class_cell)) fail(c, ANIM_PASS_CALLBACK);
-        wr16(c, obj + 18, rd16(c, obj + 18) | 0x100u);
-        wr64(c, st + 232, obj);
-        wr16(c, st + 244, g);
-        sel = rd16(c, st + 244);
-        n2 = rd32(c, st + 8);
-        G = rd64(c, st + 16) + 24ull * (sel < n2 ? sel : 0);
-        active = rd16(c, G + 16);
-        if (active == 1) {
-            uint64_t L = layer_at(c, rd16(c, rd64(c, G + 8)));
-            if (eligible(c, L)) {
-                sample_clip(c, L + 24);
-                if (rd64(c, st + 208)) fail(c, ANIM_PASS_CALLBACK);
-                scatter(c, L + 24, obj);
+        uint64_t first = g64_ro(k, g64_ro(k, obj));
+        uint64_t cls = g64_ro(k, lib->primary_class_cell);
+        if (k->why) return 0;
+        if (first != cls) return fail(k, ANIM_PASS_CALLBACK);
+        uint32_t status = g16(k, obj + 18) | 0x100u;
+        if (k->why || !w16(k, obj + 18, (uint16_t)status) || !w64(k, st + 232, obj) || !w16(k, st + 244, (uint16_t)g)) return 0;
+        if (!reg(k, RK_OBJ, obj, 256)) return 0;
+        if (!(act == 1 ? single(k, G, obj) : multi(k, G, obj, act))) return 0;
+    }
+    return !k->why;
+}
+
+/* ----------------------------------------------------------------------------------------------- the run list */
+
+static int emit(K *k, uint32_t *count)
+{
+    AnimPassRun *runs = k->c->runs;
+    uint32_t nr = 0;
+    if (k->acc_n) {
+        runs[nr].at = k->acc_at; runs[nr].bytes = k->acc; runs[nr].n = 80u * k->acc_n;
+        nr++;
+    }
+    for (uint32_t i = 0; i < k->nsh; i++) {
+        uint32_t sl = k->shl[i];
+        const uint8_t *sh = k->sh[sl];
+        const uint64_t *bm = bm_of(k, sl);
+        uint64_t pa = k->key[sl] << 12;
+        int32_t open = -1;
+        for (uint32_t wi = 0; wi < 64; wi++) {
+            uint64_t w = bm[wi];
+            uint32_t base = wi * 64;
+            if (open >= 0) {
+                if (w == ~0ull) continue;
+                uint32_t e = (uint32_t)__builtin_ctzll(~w);
+                if (nr >= ANIM_PASS_MAX_RUNS) return fail(k, ANIM_PASS_ROOM);
+                runs[nr].at = pa + (uint32_t)open; runs[nr].bytes = sh + open; runs[nr].n = base + e - (uint32_t)open;
+                nr++;
+                open = -1;
+                w &= ~0ull << e;
             }
-        } else group_multi(c, G, active, obj);
-    }
-}
-
-static void secondary(Ctx *c)
-{
-    uint64_t st = c->state, recs;
-    uint32_t cap = rd32(c, st + 128), pend = rd8(c, st + 255), n, i;
-    if ((cap < pend ? cap : pend) > 0) fail(c, ANIM_PASS_CALLBACK);
-    wr8(c, st + 255, 0);
-    n = rd32(c, st + 72);
-    if ((int32_t)n < 0) fail(c, ANIM_PASS_ROOM);
-    if (!n) return;
-    if (n > 65536) fail(c, ANIM_PASS_ROOM);
-    recs = rd64(c, st + 80);
-    for (i = 0; i < n; i++) {
-        uint64_t R = recs + 32ull * i;
-        int32_t type, index;
-        uint32_t idx, dn;
-        wr16(c, R + 24, rd16(c, R + 24) & ~0x38u);
-        type = (int16_t)rd16(c, R); index = (int16_t)rd16(c, R + 2);
-        if (type == -1 || index == -1) continue;
-        if (type) index += (int32_t)rd16(c, st + 174 + (uint64_t)(int64_t)(2 * type));
-        idx = (uint32_t)index;
-        dn = rd32(c, st + 160);
-        if (rd32(c, rd64(c, st + 168) + 24ull * (idx < dn ? idx : 0) + 8)) fail(c, ANIM_PASS_CALLBACK);
-    }
-}
-
-static void material(Ctx *c)
-{
-    uint64_t st = c->state, recs;
-    uint32_t n, i;
-    if ((int32_t)rd32(c, st + 192) <= 0) return;
-    n = rd32(c, st + 104);
-    if ((int32_t)n < 0) fail(c, ANIM_PASS_ROOM);
-    if (!n) return;
-    if (n > 65536) fail(c, ANIM_PASS_ROOM);
-    recs = rd64(c, st + 112);
-    for (i = 0; i < n; i++) {
-        uint64_t R = recs + 168ull * i;
-        int32_t type, index;
-        uint32_t idx, dn;
-        wr16(c, R + 160, rd16(c, R + 160) & ~0xeu);
-        type = (int16_t)rd16(c, R); index = (int16_t)rd16(c, R + 2);
-        if (type == -1 || index == -1) continue;
-        idx = (uint32_t)index;
-        dn = rd32(c, st + 192);
-        if ((int32_t)rd32(c, rd64(c, st + 200) + 32ull * (idx < dn ? idx : 0) + 8) > 0) fail(c, ANIM_PASS_CALLBACK);
-    }
-}
-
-/* ---- the answer's runs: the set bits of every private page's bitmap ---- */
-static uint32_t list_runs(Ctx *c)
-{
-    AnimPassRun *runs = c->call->runs;
-    uint32_t nr = 0, i, w, j;
-#define EMIT(s_, e_) do { if (UNLIKELY(nr == ANIM_PASS_MAX_RUNS)) fail(c, ANIM_PASS_ROOM); \
-        runs[nr].at = base + (s_); runs[nr].bytes = cur + (s_); runs[nr].n = (e_) - (s_); nr++; } while (0)
-    for (i = 0; i < c->npages; i++) {
-        Pg *p = &c->pages[i];
-        const uint64_t *b = p->bits;
-        const uint8_t *cur = p->cur;
-        uint64_t carry = 0, base = p->pn << 12;   /* carry: a run is open across the word boundary */
-        uint32_t st = 0;
-        if (!b) continue;
-        for (w = 0; w < 64; w += 4) {
-#if HAVE_FUSED
-            __m256i v = _mm256_loadu_si256((const __m256i *)(const void *)(b + w));
-            if (!carry && _mm256_testz_si256(v, v)) continue;
-#endif
-            for (j = w; j < w + 4; j++) {
-                uint64_t x = b[j], t = x ^ ((x << 1) | carry);
-                uint32_t o = j * 64;
-                if (carry && t) { EMIT(st, o + (uint32_t)__builtin_ctzll(t)); t &= t - 1; }
-                carry = x >> 63;
-                while (t) {
-                    uint32_t s0 = o + (uint32_t)__builtin_ctzll(t);
-                    t &= t - 1;
-                    if (t) { EMIT(s0, o + (uint32_t)__builtin_ctzll(t)); t &= t - 1; }
-                    else st = s0;
-                }
+            while (w) {
+                uint32_t s = (uint32_t)__builtin_ctzll(w);
+                uint64_t t = w + (w & (0ull - w));
+                if (t == 0) { open = (int32_t)(base + s); break; }
+                uint32_t e = (uint32_t)__builtin_ctzll(t);
+                if (nr >= ANIM_PASS_MAX_RUNS) return fail(k, ANIM_PASS_ROOM);
+                runs[nr].at = pa + base + s; runs[nr].bytes = sh + base + s; runs[nr].n = e - s;
+                nr++;
+                w &= t;
             }
         }
-        if (carry) EMIT(st, PAGE);
+        if (open >= 0) {
+            if (nr >= ANIM_PASS_MAX_RUNS) return fail(k, ANIM_PASS_ROOM);
+            runs[nr].at = pa + (uint32_t)open; runs[nr].bytes = sh + open; runs[nr].n = 4096u - (uint32_t)open;
+            nr++;
+        }
     }
-#undef EMIT
-    return nr;
-}
-
-static NOINLINE uint32_t run_pass(Ctx *c)
-{
-    const AnimPassCall *call = c->call;
-    c->state = rd64(c, call->model + 64);
-    if (!c->state) return 0;
-    if (rd64(c, call->bindings + 72)) fail(c, ANIM_PASS_CALLBACK);
-    if (call->passes & 1) primary(c);
-    if (call->passes & 2) secondary(c);
-    if (call->passes & 4) material(c);
-    return list_runs(c);
+    *count = nr;
+    return 1;
 }
 
 int anim_model_pass(const AnimPassCall *call, uint32_t *run_count, int *reason)
 {
-    Ctx c;
-    uint32_t i;
-    c.call = call; c.lib = call->library;
-    c.img = call->image; c.img_base = call->image_base; c.img_bytes = call->image_bytes;
-    c.store_next = call->store; c.store_end = call->store + ANIM_PASS_STORE_BYTES;
-    c.npages = 0; c.fz = call->fz; c.reason = ANIM_PASS_DONE; c.clr_lo = c.clr_hi = 0;
-    c.dummy.pn = ~0ull; c.dummy.cur = NULL; c.dummy.bits = NULL; c.dummy.view = NULL; c.dummy.sparse = 0;
-    for (i = 0; i < TAB; i++) c.tab[i] = &c.dummy;
-    c.bp[0] = c.bp[1] = &c.dummy;
-    memset(c.srch, 0, sizeof c.srch); memset(c.evl, 0, sizeof c.evl);
-    if (setjmp(c.jb)) {
-        *run_count = 0;
-        *reason = c.reason ? c.reason : ANIM_PASS_VALUE;
-        return 0;
-    }
-    *run_count = run_pass(&c);
-    *reason = ANIM_PASS_DONE;
-    return 1;
+    *run_count = 0;
+    if (!(call->passes & 1u)) { *reason = ANIM_PASS_DONE; return 1; }
+    K k;
+    k.c = call; k.lib = call->library; k.view = call->view;
+    k.image = call->image; k.ibase = call->image_base; k.ibytes = call->image_bytes;
+    k.store = call->store; k.state = 0;
+    k.acc_at = 0; k.acc = call->store; k.acc_n = 0;
+    k.used = ACC_BYTES + RET_BYTES;
+    k.nov = 0; k.nsh = 0; k.nreg = 0; k.why = 0; k.fz = call->fz != 0; k.twv = 0;
+    memset(k.key, 0xff, sizeof(uint64_t) * NSLOT);
+    if (pass(&k) && !k.why && emit(&k, run_count)) { *reason = ANIM_PASS_DONE; return 1; }
+    *run_count = 0;
+    *reason = k.why ? k.why : ANIM_PASS_RANGE;
+    return 0;
 }

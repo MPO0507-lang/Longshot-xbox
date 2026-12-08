@@ -328,7 +328,7 @@ fn the_switch_decides_the_callbacks() {
     assert_eq!(table, check);
     assert_eq!(
         check,
-        ["animation.bones", "animation.curves", "animation.pass"],
+        ["animation.bones", "animation.curves", "animation.pass", "animation.passEnd"],
         "check mode installs no compare of an unwired piece"
     );
 }

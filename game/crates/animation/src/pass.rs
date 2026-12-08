@@ -1,11 +1,6 @@
-//! A model's whole skeletal animation pass (`kernels/anim_pass.c`): `f_802c7420`, a whole function hooked at its
-//! entry, behind its own switch `HOS_NATIVE_ANIMATION_PASS`. Its arguments: the model (x0), the source of its object
-//! bindings (x1), the passes asked for (the low 32 bits of x2). It brings the model's bound skeletons up to their
-//! clips' clocks (each clip's curves sampled, the layers blended, the bones' local matrices built or scattered) and
-//! services the secondary and material records; it returns nothing, and the scratch registers and flags it leaves are
-//! read by no caller (docs/dev/reference/native-animation/pass/). The kernel does the curves, blends, rows and bone
-//! matrices itself: when the pass answers, their own hooks inside the routine are not reached; when it declines, the
-//! lifted pass runs and they apply as they would.
+//! The primary skeletal part of the model pass. The binding observer has already run. A successful jump
+//! publishes sampled clips, blended layers and bone outputs and continues at the secondary part. Pending,
+//! secondary and material processing use the game's own code. The kernel recognizes each default pose method.
 //!
 //! The kernel fetches guest memory in bulk and hands back a finished answer:
 //!
@@ -36,14 +31,7 @@ use native_hook::mem::mark;
 
 use crate::Mode;
 use crate::ffi::{self, PASS_MAX_RUNS, PASS_STORE_BYTES, PassCall, PassRun};
-use crate::layout::{
-    ACCUMULATOR, BIND_CELLS, BINDINGS_X, CACHE_BYTES, CLIP_CACHE, CLIP_CLOCK, CLIP_HEADER, CLIP_HEADERS, CLIP_RESULT,
-    CLIP_RESULT_COUNT, CLIP_RESULTS, HEADER_CURVE_COUNT, LAYER, LAYER_CLIP, LAYER_FLAGS, MATERIAL, MATERIAL_FLAGS,
-    MODEL_STATE, MODEL_X, OBJ_SKELETON, OBJ_STATUS, OUTPUT, OUTPUT_BODY, PASS_FN, PASS_FRAME, PASS_LIBRARY, PASSES_X,
-    POSE_COUNT, POSE_FLAGS, POSE_RECORDS, SECONDARY, SECONDARY_FLAGS, SKEL_BONES, SKEL_OUTPUT, STATE_GROUPS,
-    STATE_LAYER_ARRAY, STATE_LAYERS, STATE_MATERIAL, STATE_MATERIAL_ARRAY, STATE_PENDING, STATE_POSE, STATE_SECONDARY,
-    STATE_SECONDARY_ARRAY, STATE_SELECTED_GROUP, STATE_SELECTED_LAYER, STATE_SELECTED_OBJECT,
-};
+use crate::layout::*;
 use crate::stats::{Piece, Reason};
 use crate::whole::{self, Region, Ret, Whole, peek};
 
@@ -356,6 +344,9 @@ impl Whole for Pass {
     const FN: u64 = PASS_FN;
     const RET: Ret = Ret::Dead;
     const FRAME: u64 = PASS_FRAME;
+    fn frame_top(c: &Ctx) -> u64 {
+        c.x[29].saturating_add(16).max(c.x[31].saturating_add(FRAME_PASSES + 4))
+    }
     fn code() -> Option<&'static native_hook::Stock> {
         Some(&crate::layout::PASS_CODE)
     }
@@ -369,7 +360,7 @@ impl Whole for Pass {
     fn answer(c: &Ctx, s: &mut Answer) -> Result<(), Reason> {
         // (check mode runs the kernel on every call: it is what is compared)
         let memo = crate::pass_mode() == Mode::On;
-        let key = (c.x[MODEL_X], c.x[BINDINGS_X], c.x[PASSES_X] as u32);
+        let key = (c.x[MODEL_X], c.x[BINDINGS_X], c.x[PASSES_X] as u32 & 1);
         // (the declined-model memory first: a call it skips costs no more than this)
         if memo && again(key) {
             return Err(Reason::Again);
@@ -386,7 +377,7 @@ impl Whole for Pass {
         let call = PassCall {
             model: c.x[MODEL_X],
             bindings: c.x[BINDINGS_X],
-            passes: c.x[PASSES_X] as u32,
+            passes: key.2,
             fz: crate::fz(c.fpcr),
             library: &raw const PASS_LIBRARY,
             view,
@@ -445,8 +436,7 @@ const MAX_FOLLOWED: u64 = 1024;
 
 /// The regions the pass may write, from the model's graph at entry (SPEC.md): the selection fields and the pose header
 /// it sets; every layer's flags, clip clock, curve cache records and results; each bound object's status, its
-/// skeleton's output records (their header words and bodies) and the pose's accumulators; the pending count, and the
-/// secondary and material records' flags.
+/// skeleton's output records (their header words and bodies) and the pose's accumulators.
 fn destinations(model: u64, bind: u64, passes: u32) -> Vec<Region> {
     let u64_at = |a: u64| peek::<8>(a).map(u64::from_le_bytes);
     let u32_at = |a: u64| peek::<4>(a).map(u32::from_le_bytes);
@@ -507,21 +497,6 @@ fn destinations(model: u64, bind: u64, passes: u32) -> Vec<Region> {
             add(recs, ACCUMULATOR * bones, "the pose's accumulators");
         }
     }
-    if passes & 2 != 0 {
-        add(f(STATE_PENDING), 1, "the pending count");
-        if let Some(recs) = u64_at(f(STATE_SECONDARY_ARRAY)) {
-            for i in 0..count(STATE_SECONDARY) {
-                add(recs.wrapping_add(SECONDARY * i + SECONDARY_FLAGS), 2, "a secondary record's flags");
-            }
-        }
-    }
-    if passes & 4 != 0
-        && let Some(recs) = u64_at(f(STATE_MATERIAL_ARRAY))
-    {
-        for i in 0..count(STATE_MATERIAL) {
-            add(recs.wrapping_add(MATERIAL * i + MATERIAL_FLAGS), 2, "a material record's flags");
-        }
-    }
     v
 }
 
@@ -550,7 +525,82 @@ pub(crate) fn last_writes() -> Vec<(u64, u64)> {
     ANSWER.with_borrow(|s| s.stored.clone())
 }
 
-/// `animation.pass` (entry, can return), first in `f_802c7420`.
+/// The three saved arguments read again by the remainder (SP and FP are checked separately).
+fn saved_inputs(r: &Regs) -> Option<([u8; 8], [u8; 4], [u8; 8])> {
+    Some((
+        peek(r.x[31].checked_add(FRAME_MODEL)?)?,
+        peek(r.x[31].checked_add(FRAME_PASSES)?)?,
+        peek(r.x[29].checked_sub(FRAME_BINDINGS_BELOW_FP)?)?,
+    ))
+}
+
+/// The entry state and expected destinations waiting for this thread to reach the secondary part.
+struct Pending {
+    regs: Regs,
+    expected: whole::Expected,
+    saved: ([u8; 8], [u8; 4], [u8; 8]),
+}
+
+thread_local! {
+    static PENDING: RefCell<Option<Pending>> = const { RefCell::new(None) };
+}
+
+/// On the plain path a nonzero answer skips the translated primary part. In check mode keep the answer
+/// in host storage and return zero so the same invocation executes its original primary part.
 pub(crate) fn on_pass(cx: &mut SiteCx<'_, '_>) -> i32 {
-    whole::hook::<Pass>(cx)
+    use crate::stats::{self, S};
+    if crate::pass_mode() != Mode::Check {
+        return whole::hook::<Pass>(cx);
+    }
+    crate::pass_mode_at_call();
+    let k = Piece::Pass;
+    if PENDING.take().is_some() {
+        stats::count(k, S::Pending, -1);
+        stats::count(k, S::Unchecked, 1);
+    }
+    stats::count(k, S::Calls, 1);
+    let regs = Regs::of(cx);
+    // SAFETY: the callback owns its context, read only while staging the answer.
+    let c = unsafe { &*crate::ctx(cx) };
+    let answer = ANSWER.with_borrow_mut(|s| {
+        whole::answer::<Pass>(c, s)?;
+        Ok(whole::Expected::new::<Pass>(&regs, s))
+    });
+    match answer {
+        Ok(expected) => {
+            stats::count(k, S::Native, 1);
+            if let Some((expected, saved)) = expected.zip(saved_inputs(&regs)) {
+                PENDING.set(Some(Pending { regs, expected, saved }));
+                stats::count(k, S::Pending, 1);
+            } else {
+                stats::count(k, S::Unchecked, 1);
+            }
+        }
+        Err(why) => stats::lifted(k, why),
+    }
+    stats::call_done();
+    0
+}
+
+/// The check-only before site. The remainder sees the translated primary part's original result.
+pub(crate) fn on_pass_end(cx: &mut SiteCx<'_, '_>) -> i32 {
+    use crate::stats::{self, S};
+    let Some(want) = PENDING.take() else { return 0 };
+    let got = Regs::of(cx);
+    let regs = &want.regs;
+    let live = (1 << BINDINGS_X) | (1 << 12) | (1 << MODEL_X) | (1 << 29) | (1 << 31);
+    let diff = want
+        .expected
+        .diff()
+        .or_else(|| native_hook::check::kept_diff(regs, &got, live, 0))
+        .or_else(|| (regs.x[PASSES_X] as u32 != got.x[PASSES_X] as u32).then(|| "pass mask changed".into()))
+        .or_else(|| (saved_inputs(&got) != Some(want.saved)).then(|| "saved frame arguments changed".into()))
+        .or_else(|| (regs.fpcr != got.fpcr).then(|| "FPCR changed".into()));
+    stats::count(Piece::Pass, S::Pending, -1);
+    stats::count(Piece::Pass, S::Checked, 1);
+    if let Some(what) = diff {
+        stats::mismatch(Piece::Pass, &what);
+    }
+    stats::commit();
+    0
 }

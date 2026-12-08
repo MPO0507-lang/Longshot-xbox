@@ -177,6 +177,7 @@ pub struct PassLibrary {
     pub rotation_rows: u64,
     pub blend_angles: u64,
     pub blend_quaternions: u64,
+    pub pose_observer_cells: [u64; 2],
 }
 
 /// `AnimPassView`: the guest bytes `[a, a + n)` as they were when the call began, to read, or null.
@@ -287,7 +288,7 @@ pub fn kernels_fma() -> bool {
 }
 
 #[cfg(test)]
-const LAYOUT_N: usize = 63;
+const LAYOUT_N: usize = 64;
 
 /// The structs' sizes and offsets and the headers' values, as Rust has them, in `kernels/layout.c`'s order.
 #[cfg(test)]
@@ -344,6 +345,7 @@ fn rust_layout() -> [(&'static str, u64); LAYOUT_N] {
         ("rotation_cells", o(offset_of!(PassLibrary, rotation_cells))),
         ("sine_table_cell", o(offset_of!(PassLibrary, sine_table_cell))),
         ("blend_quaternions", o(offset_of!(PassLibrary, blend_quaternions))),
+        ("pose_observer_cells", o(offset_of!(PassLibrary, pose_observer_cells))),
         ("sizeof AnimPassCall", o(size_of::<PassCall>())),
         ("pass passes", o(offset_of!(PassCall, passes))),
         ("pass fz", o(offset_of!(PassCall, fz))),

@@ -101,6 +101,7 @@ occ.rasterEnd	core
 animation.curves	core
 animation.bones	core
 animation.pass	core
+animation.passEnd	core
 movie.frameCount	core
 render.sceneFormat	core
 rules.lifeHit	core

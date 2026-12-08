@@ -12,7 +12,7 @@ use game_sites::{Handler, SiteId};
 use host_sys::Ctx;
 use host_sys::fake;
 
-use crate::ffi::{self, PASS_MAX_RUNS, PASS_STORE_BYTES, PassCall, PassRun};
+use crate::ffi::{PASS_MAX_RUNS, PASS_STORE_BYTES, PassCall, PassRun};
 use crate::layout::{
     BLEND_FN, BLEND_QUAT_FN, BONES_CODE, CURVES_CODE, PASS_CODE, PASS_FN, PASS_LIBRARY, ROT_ROWS_CODE, ROT_ROWS_FN,
 };
@@ -45,7 +45,7 @@ const OUT: u64 = TOP + 0x100;
 /// The stack pointer at the call: far from the data (the 64 KiB below it are the pass's frames).
 const SP: u64 = HEAP + 0x100_0000;
 /// The part of the game's image that holds the library's cells: one range of the window, as the loaded image is.
-const IMAGE: (u64, u64) = (0x84ca_0000, 0x84cc_0000);
+const IMAGE: (u64, u64) = (0x84ca_0000, 0x84ce_0000);
 /// A primary class method (made up).
 const CLASS_METHOD: u64 = 0x1234_5678;
 
@@ -61,6 +61,7 @@ fn model() {
     if host_sys::mem::range(HEAP, 1).is_none() {
         fake::map(HEAP, 0x1_0000);
         fake::map(TOP, 0x1_0000);
+        fake::map(SP, 0x1000);
         fake::map(IMAGE.0, (IMAGE.1 - IMAGE.0) as usize);
     }
     fake::set_image_span(IMAGE.0, IMAGE.1);
@@ -108,11 +109,33 @@ fn model() {
     fake::write(OUT, &[0xcc; 96]);
 }
 
+/// The single-layer observer asks entry zero. Its other method deliberately differs from the default.
+fn pose_observer(opaque: bool) {
+    let observer = HEAP + 0xa00;
+    let table = observer + 16;
+    fake::write_u64(STATE + 208, observer);
+    fake::write_u64(observer, table);
+    fake::write_u64(table, if opaque { 9 } else { 7 });
+    fake::write_u64(table + 8, 99);
+    fake::write_u64(PASS_LIBRARY.pose_observer_cells[0], 7);
+}
+
+#[test]
+fn default_pose_method_answers_and_the_binding_observer_is_already_done() {
+    let _g = test_start_pass(Mode::On);
+    let mut c = call(7);
+    fake::write_u64(MODEL + 72, u64::MAX);
+    pose_observer(false);
+    assert_eq!(run(&mut c), 1);
+    assert_eq!(fake::read(STATE + 255, 1), [0xee]);
+}
+
 /// The pass's call on the model: `passes` asked for.
 fn call(passes: u64) -> Ctx {
     model();
     let mut c = Ctx::zeroed();
-    (c.x[0], c.x[1], c.x[2], c.x[31]) = (MODEL, MODEL, passes, SP);
+    (c.x[25], c.x[1], c.x[27], c.x[31]) = (MODEL, MODEL, passes, SP);
+    c.x[29] = SP + 0x400;
     c.x[19] = 0x1919;
     c
 }
@@ -133,16 +156,14 @@ fn output_bone() -> Vec<u8> {
     o[28..32].fill(0);
     o[80..92].copy_from_slice(&res[16..28]);
     o[92..96].fill(0);
-    let zero = [0u8; 20];
-    // SAFETY: the result's 48 bytes, the 48 bytes of rows, two 20-byte (unread) coefficient tables.
-    assert_eq!(unsafe { ffi::anim_rot_rows(res.as_ptr(), o[32..80].as_mut_ptr(), zero.as_ptr(), zero.as_ptr()) }, 1);
+    // The fixture's unit quaternion gives identity rows on both CPU levels.
+    o[32..80].copy_from_slice(&f32s(&[1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.]));
     o
 }
 
 /// The bytes the pass writes on the made-up model with all three passes asked: exactly these, no more.
 fn written() -> Vec<(u64, u64)> {
     let mut w = vec![(LAYER + 172, 2), (OBJ + 18, 2), (STATE + 232, 8), (STATE + 244, 2), (OUT, 4), (OUT + 16, 80)];
-    w.push((STATE + 255, 1));
     w.sort_unstable();
     w
 }
@@ -150,9 +171,6 @@ fn written() -> Vec<(u64, u64)> {
 #[test]
 fn the_pass_publishes_exactly_the_bytes_it_writes() {
     let _g = test_start_pass(Mode::On);
-    if !ffi::kernels_fma() {
-        return; // (the rows kernel declines without FMA: a_pass_needing_a_leaf_this_build_lacks_is_declined)
-    }
     let mut c = call(7);
     let entry = (c.x, c.vreg, c.fpsr);
     let want = output_bone();
@@ -161,7 +179,7 @@ fn the_pass_publishes_exactly_the_bytes_it_writes() {
     assert_eq!(fake::read(LAYER + 172, 2), 0x0024u16.to_le_bytes(), "the layer's flags, bits 6 to 10 cleared");
     assert_eq!(fake::read(OBJ + 18, 2), 0x0101u16.to_le_bytes(), "the object's status, bit 8 set");
     assert_eq!(fake::read(STATE + 232, 8), OBJ.to_le_bytes());
-    assert_eq!(fake::read(STATE + 244, 12), [0, 0, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0]);
+    assert_eq!(fake::read(STATE + 244, 12), [0, 0, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee]);
     assert_eq!(fake::read(OUT, 96), want);
     // (as byte ranges: a run stored in two parts is the same bytes)
     let mut published = pass::last_writes();
@@ -191,12 +209,12 @@ fn the_pass_publishes_exactly_the_bytes_it_writes() {
 }
 
 #[test]
-fn a_null_state_answers_with_nothing_written() {
+fn a_state_cleared_after_the_observer_declines_with_nothing_written() {
     let _g = test_start_pass(Mode::On);
     let mut c = call(7);
     fake::write_u64(MODEL + 64, 0);
     let before = fake::read(HEAP, 0x2000);
-    assert_eq!(run(&mut c), 1);
+    assert_eq!(run(&mut c), 0);
     assert_eq!(fake::read(HEAP, 0x2000), before);
     assert!(pass::last_writes().is_empty() && fake::marks().is_empty());
 }
@@ -213,9 +231,9 @@ fn a_declined_pass_writes_nothing_and_says_why() {
         assert_eq!((fake::read(HEAP, 0x2000), fake::read(TOP, 0x1000), c.x), (heap, top, x));
         assert!(fake::marks().is_empty());
     };
-    // an observer on the bindings' source: game code to call
+    // An opaque single-layer pose method needs guest code.
     let mut c = call(7);
-    fake::write_u64(MODEL + 72, 0x1234);
+    pose_observer(true);
     unchanged(&mut c);
     assert_eq!(stats::total_why(Piece::Pass, Reason::Kernel(5)), 1);
     // the class guard not ready
@@ -229,13 +247,11 @@ fn a_declined_pass_writes_nothing_and_says_why() {
     unchanged(&mut c);
     assert_eq!(stats::total_why(Piece::Pass, Reason::Gate), 1);
     // the object in the game's main module: its status may not be written, so the answer's list is refused whole
-    // (without FMA the rows kernel declines and the pass has no list: counted as a value, the interface's reason for
-    // a library operation with one failure result)
     let mut c = call(7);
     fake::set_main_image(host_sys::info::MainImage { base: OBJ & !0xfff, size: 0x1000, code_end: OBJ & !0xfff });
     unchanged(&mut c);
     fake::set_main_image(host_sys::info::MainImage { base: 0, size: 0, code_end: 0 });
-    let refused = if ffi::kernels_fma() { Reason::Output } else { Reason::Kernel(6) };
+    let refused = Reason::Output;
     assert_eq!(stats::total_why(Piece::Pass, refused), 1, "a run in the image refused");
     // the model's state in the pass's own stack frames
     let mut c = call(7);
@@ -285,7 +301,7 @@ fn patched_or_unknown_code_runs_the_pass_translated() {
         let marks = fake::marks().len();
         let answered = run(&mut c);
         if stock {
-            assert_eq!(answered, i32::from(ffi::kernels_fma()), "{what}");
+            assert_eq!(answered, 1, "{what}");
         } else {
             assert_eq!(answered, 0, "{what}");
             assert_eq!((fake::read(HEAP, 0x2000), fake::read(TOP, 0x1000), c.x), (heap, top, x), "{what}");
@@ -307,8 +323,10 @@ fn patched_or_unknown_code_runs_the_pass_translated() {
 fn a_model_whose_pass_declined_is_tried_again_every_eighth_call() {
     let _g = test_start_pass(Mode::On);
     let run_with = |observer: u64| {
-        let mut c = call(7);
-        fake::write_u64(MODEL + 72, observer);
+        let mut c = call(if observer == 0 { 1 } else { 7 });
+        if observer != 0 {
+            pose_observer(true);
+        }
         run(&mut c)
     };
     // the kernel declines (an observer); the next seven calls run lifted without it; the ninth tries it again
@@ -327,9 +345,6 @@ fn a_model_whose_pass_declined_is_tried_again_every_eighth_call() {
     fake::write(READY, &[0]);
     assert_eq!(run(&mut c), 0);
     assert_eq!(stats::total_why(Piece::Pass, Reason::Kernel(4)), 2);
-    if !ffi::kernels_fma() {
-        return;
-    }
     // the observer gone: lifted until the next try, then answered, and the model forgotten
     let _ = run_with(0x1234);
     for _ in 0..7 {
@@ -368,14 +383,14 @@ fn the_pass_has_its_own_switch() {
     assert_eq!(crate::pass_mode(), Mode::Check);
 }
 
-/// A lifted stand-in for the pass: writes `regions` (address, bytes).
-fn lifted(regions: Vec<(u64, Vec<u8>)>) {
-    fake::add_function(PASS_FN, move |_| {
-        for (a, b) in &regions {
-            fake::write(*a, b);
-        }
-        host_sys::call::CallResult { x0: 0, s0: 0.0, s1: 0.0 }
-    });
+/// The lift executes the primary part when the jump callback answers zero and reaches this before site.
+fn reference(c: &mut Ctx, regions: &[(u64, Vec<u8>)]) {
+    assert_eq!(run(c), 0);
+    for (at, bytes) in regions {
+        fake::write(*at, bytes);
+    }
+    let f = crate::callbacks().into_iter().find(|(name, _)| *name == "animation.passEnd").unwrap().1;
+    assert_eq!(Handler::Fn(f).run_for_test(SiteId::by_name("animation.passEnd").unwrap(), c), 0);
 }
 
 /// The call's list, as the kernel left it.
@@ -430,22 +445,18 @@ fn broken_dropped(call: &PassCall, runs: &mut u32, why: &mut c_int) -> c_int {
 #[test]
 fn check_mode_compares_every_write_and_catches_planted_faults() {
     let _g = test_start_pass(Mode::On);
-    if !ffi::kernels_fma() {
-        return;
-    }
     // the bytes the pass leaves, from the plain path
     let mut c = call(7);
     assert_eq!(run(&mut c), 1);
     let after = vec![(HEAP, fake::read(HEAP, 0x2000)), (TOP, fake::read(TOP, 0x1000))];
     crate::PASS_MODE.store(Mode::Check as u8, Relaxed);
-    lifted(after);
     let mut c = call(7);
-    assert_eq!(run(&mut c), 1, "check mode: the hook ran the lifted pass");
+    reference(&mut c, &after);
     assert_eq!((stats::total(Piece::Pass, S::Checked), stats::total(Piece::Pass, S::Mismatch)), (1, 0));
     for (k, broken) in [broken_value as pass::Kernel, broken_extra, broken_dropped].into_iter().enumerate() {
         pass::KERNEL.set(broken);
         let mut c = call(7);
-        assert_eq!(run(&mut c), 1);
+        reference(&mut c, &after);
         assert_eq!(stats::total(Piece::Pass, S::Mismatch), k as i64 + 1, "planted fault {k}");
     }
     let lines: Vec<String> = fake::log_lines().into_iter().map(|(_, l)| l).collect();
@@ -505,9 +516,6 @@ fn broken_list(call: &PassCall, runs: &mut u32, why: &mut c_int) -> c_int {
 #[test]
 fn a_list_with_a_run_it_cannot_publish_is_refused_whole() {
     let _g = test_start_pass(Mode::On);
-    if !ffi::kernels_fma() {
-        return;
-    }
     // (a mapped page inside the routine's stack frames, for the run there)
     model();
     fake::map(SP - 0x1000, 0x1000);

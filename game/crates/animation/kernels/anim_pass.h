@@ -17,6 +17,7 @@ typedef struct AnimPassLibrary {
     uint64_t sine_table_cell, sine_polynomial_cell, cosine_polynomial_cell;
     uint64_t sample_if_changed, sample_cached, rotation_rows;
     uint64_t blend_angles, blend_quaternions;
+    uint64_t pose_observer_cells[2];   /* the pose observer's two default method identities, held in these cells */
 } AnimPassLibrary;
 
 enum AnimPassReason {
@@ -40,9 +41,12 @@ typedef struct AnimPassRun {
 #define ANIM_PASS_STORE_BYTES (1u << 20)   /* the call's private storage */
 #define ANIM_PASS_MAX_RUNS 8192u           /* the room of the run list */
 
+/* One call at the hook's site: the primary part of a model's animation pass (SPEC.md, "Where the unit starts and ends").
+   The binding-source observer has already run as the game's code; the secondary and material records run as the
+   game's code after the answer is published. */
 typedef struct AnimPassCall {
     uint64_t model, bindings;
-    uint32_t passes;
+    uint32_t passes;        /* only bit 0 (the primary part) is read */
     int fz;
     const AnimPassLibrary *library;
     AnimPassView view;
@@ -55,9 +59,10 @@ typedef struct AnimPassCall {
     AnimPassRun *runs;
 } AnimPassCall;
 
-/* 1: answered, *reason = ANIM_PASS_DONE, *run_count runs in call->runs: exactly the bytes the pass writes, the runs
-   disjoint, their bytes in call->store; the caller validates the list and publishes it.
-   0: declined, *reason says why; nothing is published and the translated pass runs. */
+/* 1: answered, *reason = ANIM_PASS_DONE, *run_count runs in call->runs: exactly the bytes the primary part writes, the
+   runs disjoint, their bytes in call->store; the caller validates the list, publishes it and continues the translated
+   pass where the secondary part starts.
+   0: declined, *reason says why; nothing is published and the translated pass continues at the site. */
 int anim_model_pass(const AnimPassCall *call, uint32_t *run_count, int *reason);
 
 #ifdef __cplusplus

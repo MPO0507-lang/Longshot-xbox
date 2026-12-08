@@ -66,6 +66,10 @@ pub(crate) trait Whole {
     /// The stack it and its callees use below the stack pointer at entry (its frame written before its inputs are
     /// read): an input or an output there is declined. 0 for a leaf with no frame.
     const FRAME: u64;
+    /// The upper limit of the protected frame. A cut inside a frame also protects its live frame slots.
+    fn frame_top(c: &Ctx) -> u64 {
+        c.x[31]
+    }
     /// The routine's code and what its kernel computes in place of the routines it calls ([`crate::layout`]): the
     /// call runs translated unless it is the game's own. `None` for a piece installed on no site (the blends).
     fn code() -> Option<&'static native_hook::Stock>;
@@ -116,7 +120,7 @@ fn outputs_ok<W: Whole>(s: &W::Staged) -> bool {
 }
 
 /// The kernel's answer on the context `c` (staged), its outputs accepted, or why the call runs lifted.
-fn answer<W: Whole>(c: &Ctx, s: &mut W::Staged) -> Result<(), Reason> {
+pub(crate) fn answer<W: Whole>(c: &Ctx, s: &mut W::Staged) -> Result<(), Reason> {
     if W::code().is_some_and(|code| !code.is_stock()) {
         return Err(Reason::Patched);
     }
@@ -124,7 +128,8 @@ fn answer<W: Whole>(c: &Ctx, s: &mut W::Staged) -> Result<(), Reason> {
         return Err(Reason::Gate);
     }
     if W::FRAME != 0 {
-        crate::set_frame(c.x[31], W::FRAME);
+        let top = W::frame_top(c);
+        crate::set_frame(top, top.saturating_sub(c.x[31]).saturating_add(W::FRAME));
     }
     let r = W::answer(c, s).and_then(|()| if outputs_ok::<W>(s) { Ok(()) } else { Err(Reason::Output) });
     if W::FRAME != 0 {
@@ -169,7 +174,7 @@ pub(crate) fn hook<W: Whole>(cx: &mut SiteCx<'_, '_>) -> i32 {
 
 /// Check mode's expected bytes: each destination's entry bytes with the answer's writes laid over them in order; and
 /// the first range the answer writes that no destination covers (a mismatch in itself: the routine cannot write it).
-struct Expected {
+pub(crate) struct Expected {
     regions: Vec<(Region, Vec<u8>)>,
     outside: Option<(u64, usize)>,
 }
@@ -179,7 +184,7 @@ impl Expected {
     /// lifted routine runs, then the answer's bytes laid over them. A destination of the inputs that cannot be read is
     /// left out (the routine cannot write it either); `None` (not compared) only when a range the answer writes
     /// cannot be read.
-    fn new<W: Whole>(entry: &Regs, s: &W::Staged) -> Option<Self> {
+    pub(crate) fn new<W: Whole>(entry: &Regs, s: &W::Staged) -> Option<Self> {
         let mut writes: Vec<(u64, Vec<u8>)> = Vec::new();
         W::writes(s, &mut |at, b| writes.push((at, b.to_vec())));
         let mut all: Vec<(Region, bool)> = W::destinations(entry).into_iter().map(|d| (d, false)).collect();
@@ -230,7 +235,7 @@ impl Expected {
     }
 
     /// The first destination byte left otherwise, in words.
-    fn diff(&self) -> Option<String> {
+    pub(crate) fn diff(&self) -> Option<String> {
         if let Some((at, n)) = self.outside {
             return Some(format!("the host wrote {n} bytes at {at:#x}, outside every region the routine may write"));
         }
