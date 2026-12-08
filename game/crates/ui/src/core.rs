@@ -1486,7 +1486,8 @@ impl Core {
         // (a held item moved on: its list painted again)
         self.reorder_step(input, &order);
         let hidden = self.mark_dirty(&order);
-        let any_dirty = self.roots.values().any(|r| r.dirty || r.repaint);
+        // (a repack due: its frame comes, or a glyph that found no room stays missing)
+        let any_dirty = self.roots.values().any(|r| r.dirty || r.repaint) || self.atlas.repack_due();
         // (the density easing: the same lists, moved and scaled again, and once more as it ends)
         let dense = self.dense.is_some();
         if dense && self.dense_now().is_none() {
@@ -2087,20 +2088,28 @@ impl Core {
         hidden
     }
 
-    /// The atlas pages every kept list (and every exit's) draws from: this frame's too.
+    /// The atlas pages every exit's list and every kept list draws from: this frame's too. A repack due lets go of the
+    /// pages no exit draws from (an exit's list is not painted again) first; a kept list that drew from one is painted
+    /// again in this frame.
     fn touch_kept_pages(&mut self) {
         self.atlas.begin_frame();
-        for r in self.roots.values() {
-            if !r.dirty {
-                for t in &r.painted.list.textures {
-                    if let Texture::Page(p) = t {
-                        self.atlas.touch(*p);
-                    }
+        for g in &self.ghosts {
+            for t in &g.list.textures {
+                if let Texture::Page(p) = t {
+                    self.atlas.touch(*p);
                 }
             }
         }
-        for g in &self.ghosts {
-            for t in &g.list.textures {
+        let gone = self.atlas.repack();
+        for r in self.roots.values_mut() {
+            if r.dirty {
+                continue;
+            }
+            if r.painted.list.textures.iter().any(|t| matches!(t, Texture::Page(p) if gone.contains(p))) {
+                r.repaint = true;
+                continue;
+            }
+            for t in &r.painted.list.textures {
                 if let Texture::Page(p) = t {
                     self.atlas.touch(*p);
                 }
@@ -2286,16 +2295,18 @@ impl Core {
         }
     }
 
-    /// The atlas's new and evicted pages; an evicted page a kept list still draws from: those roots painted again
-    /// (and the pages that takes added).
+    /// The atlas's pages, with what changed of them, and those let go. A page let go that a kept list still draws from:
+    /// that root painted again first (until no more go), so the one take has every page this frame made or changed.
     fn take_pages(&mut self) -> (Vec<crate::draw::PageInfo>, Vec<u32>) {
-        let (pages, dropped_pages) = self.atlas.take();
-        if !dropped_pages.is_empty() {
+        let mut seen = 0;
+        while self.atlas.dropped().len() > seen {
+            let gone = self.atlas.dropped()[seen..].to_vec();
+            seen += gone.len();
             let again: Vec<Key> = self
                 .roots
                 .iter()
                 .filter(|(_, r)| {
-                    r.painted.list.textures.iter().any(|t| matches!(t, Texture::Page(p) if dropped_pages.contains(p)))
+                    r.painted.list.textures.iter().any(|t| matches!(t, Texture::Page(p) if gone.contains(p)))
                 })
                 .map(|(k, _)| *k)
                 .collect();
@@ -2303,24 +2314,7 @@ impl Core {
                 self.repaint(k);
             }
         }
-        let (mut pages, dropped_pages) = if dropped_pages.is_empty() {
-            (pages, dropped_pages)
-        } else {
-            let (more, also) = self.atlas.take();
-            let mut p = pages;
-            for m in more {
-                if let Some(x) = p.iter_mut().find(|x| x.id == m.id) {
-                    *x = m;
-                } else {
-                    p.push(m);
-                }
-            }
-            let mut d = dropped_pages;
-            d.extend(also);
-            (p, d)
-        };
-        pages.retain(|p| !dropped_pages.contains(&p.id));
-        (pages, dropped_pages)
+        self.atlas.take()
     }
 
     /// The frame: each shown root's lists and group (the exits of HUD roots after the HUD roots, the windows' last),
