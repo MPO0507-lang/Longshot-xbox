@@ -325,7 +325,9 @@ WRAPPED = ("open", "fstat", "ioctl", "close", "fopen", "fgets", "fclose", "opena
            "pread", "pwrite", "dup", "dup2", "dup3", "fcntl", "syscall", "fopen64", "fdopen", "freopen", "fread", "fgetc",
            "getc", "getline", "fstatat", "stat", "lstat", "access", "faccessat", "euidaccess", "eaccess", "statx", "readlink",
            "readlinkat", "opendir", "realpath", "lseek", "lseek64", "fsync", "fdatasync", "ftruncate", "readv", "writev",
-           "flock", "pthread_create", "clock_gettime")
+           "flock", "stat64", "lstat64", "fstat64", "fstatat64", "__xstat", "__xstat64", "__lxstat", "__lxstat64",
+           "__fxstat", "__fxstat64", "__fxstatat", "__fxstatat64", "clock_nanosleep", "usleep", "sleep", "pthread_create",
+           "clock_gettime", "nanosleep")
 
 
 def device_run(cxx, tmp):

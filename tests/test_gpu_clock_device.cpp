@@ -25,6 +25,7 @@
 #include <pthread.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <algorithm>
 #include <time.h>
 #include <unistd.h>
 #include <sys/sysmacros.h>
@@ -47,6 +48,7 @@ struct System {
     int64_t major = 226, minor = 128;   // (the render node's numbers VK_EXT_physical_device_drm gives, and its file's)
     uint32_t ctx_id = 7;                // (the context amdgpu makes)
     bool open_fails = false, fstat_fails = false, is_char = true, wrong_device = false, wrong_major = false;
+    mode_t mode = 0666;                 // (the render node's permissions: 0660 where a group gives the access)
     bool ctx_refused = false, state_refused = false;
     bool level_file = true, level_empty = false;
     std::string level = "auto";
@@ -129,11 +131,12 @@ int __wrap_fstat(int fd, struct stat* st) {
         return -1;
     }
     memset(st, 0, sizeof *st);
-    st->st_mode = sys.is_char ? S_IFCHR | 0666 : S_IFREG | 0644;
+    st->st_mode = sys.is_char ? S_IFCHR | sys.mode : S_IFREG | 0644;
     const unsigned major = (unsigned)sys.major, minor = (unsigned)sys.minor;
     st->st_rdev = sys.wrong_device ? makedev(major, minor + 1) : sys.wrong_major ? makedev(major + 1, minor) : makedev(major, minor);
     return 0;
 }
+int ioctl_answer(int fd, unsigned long req, const uint32_t* in, unsigned char* arg);
 int __wrap_ioctl(int fd, unsigned long req, ...) {
     va_list ap;
     va_start(ap, req);
@@ -141,7 +144,14 @@ int __wrap_ioctl(int fd, unsigned long req, ...) {
     va_end(ap);
     uint32_t in[4] = {};
     if (req == kCtxIoctl) memcpy(in, arg, sizeof in);
+    const int r = ioctl_answer(fd, req, in, arg);
+    const int e = errno;
     record(fmt("ioctl %d %#lx op=%u flags=%u ctx=%u prio=%d", fd, req, in[0], in[1], in[2], (int32_t)in[3]));
+    errno = e;
+    return r;
+}
+// (the made-up driver: its answer, and its level changed by a state asked)
+int ioctl_answer(int fd, unsigned long req, const uint32_t* in, unsigned char* arg) {
     if (fd != sys.fd || req != kCtxIoctl) {
         errno = ENOTTY;
         return -1;
@@ -160,6 +170,16 @@ int __wrap_ioctl(int fd, unsigned long req, ...) {
     }
     return errno = EINVAL, -1;
 }
+std::mutex slept_mu;
+std::vector<int64_t> slept;   // (each sleep asked, in ms: the test's threads' and the rule's)
+int __real_nanosleep(const struct timespec* req, struct timespec* rem);
+int __wrap_nanosleep(const struct timespec* req, struct timespec* rem) {
+    {
+        std::lock_guard lk(slept_mu);
+        slept.push_back(int64_t(req->tv_sec) * 1000 + req->tv_nsec / 1000000);
+    }
+    return __real_nanosleep(req, rem);
+}
 std::atomic<int64_t> skew{0};   // (ns added to the monotonic clock: the rule's time moved on)
 int __real_clock_gettime(clockid_t c, struct timespec* ts);
 int __wrap_clock_gettime(clockid_t c, struct timespec* ts) {
@@ -176,7 +196,8 @@ int __wrap_close(int fd) {
 }
 FILE* __wrap_fopen(const char* path, const char* mode) {
     std::lock_guard lk(mu);
-    const bool ours = !strcmp(path, kLevelPath) && sys.level_file;
+    const bool ours = path == fmt("/sys/dev/char/%lld:%lld/device/power_dpm_force_performance_level", (long long)sys.major,
+                                  (long long)sys.minor) && sys.level_file;
     FILE* f = nullptr;
     if (ours) {
         static std::vector<std::string*> keep;   // (each stream's bytes, alive as long as the stream may be)
@@ -240,6 +261,21 @@ NOT_OURS(ssize_t, readlink, (const char*, char*, size_t), -1)
 NOT_OURS(ssize_t, readlinkat, (int, const char*, char*, size_t), -1)
 NOT_OURS(DIR*, opendir, (const char*), nullptr)
 NOT_OURS(char*, realpath, (const char*, char*), nullptr)
+NOT_OURS(int, stat64, (const char*, void*), -1)
+NOT_OURS(int, lstat64, (const char*, void*), -1)
+NOT_OURS(int, fstat64, (int, void*), -1)
+NOT_OURS(int, fstatat64, (int, const char*, void*, int), -1)
+NOT_OURS(int, __xstat, (int, const char*, void*), -1)
+NOT_OURS(int, __xstat64, (int, const char*, void*), -1)
+NOT_OURS(int, __lxstat, (int, const char*, void*), -1)
+NOT_OURS(int, __lxstat64, (int, const char*, void*), -1)
+NOT_OURS(int, __fxstat, (int, int, void*), -1)
+NOT_OURS(int, __fxstat64, (int, int, void*), -1)
+NOT_OURS(int, __fxstatat, (int, int, const char*, void*, int), -1)
+NOT_OURS(int, __fxstatat64, (int, int, const char*, void*, int), -1)
+NOT_OURS(int, clock_nanosleep, (clockid_t, int, const void*, void*), -1)
+NOT_OURS(int, usleep, (unsigned), -1)
+NOT_OURS(unsigned, sleep, (unsigned), 0)
 NOT_OURS(off_t, lseek, (int, off_t, int), -1)
 NOT_OURS(off_t, lseek64, (int, off_t, int), -1)
 NOT_OURS(int, fsync, (int), -1)
@@ -315,8 +351,8 @@ bool logged(const char* part) {
     return false;
 }
 int stream() { return opened + 1; }   // (the number the next stream opened gets)
-std::string level_read(int n, int size) {
-    return fmt("fopen %s r #%d", kLevelPath, n) + "|" + fmt("fgets #%d %d", n, size) + "|" + fmt("fclose #%d", n);
+std::string level_read(int n, int size, const char* path = kLevelPath) {
+    return fmt("fopen %s r #%d", path, n) + "|" + fmt("fgets #%d %d", n, size) + "|" + fmt("fclose #%d", n);
 }
 std::vector<std::string> seq(std::initializer_list<std::string> parts) {   // (each part's | split into calls)
     std::vector<std::string> v;
@@ -366,6 +402,15 @@ void harness_cases() {
     const int64_t after = mkwvk::gpu_clock_now();
     skew.store(0);
     check(after - before >= 1000000000, "the harness: the waits' clock moved by the wrap of clock_gettime (libstdc++ linked into the test)");
+    {
+        std::lock_guard lk(slept_mu);
+        slept.clear();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    {
+        std::lock_guard lk(slept_mu);
+        check(slept.size() == 1 && slept[0] == 3, "the harness: a sleep seen by the wrap of nanosleep");
+    }
     reset();
 }
 
@@ -469,6 +514,13 @@ void open_cases() {
     reset(second);
     check(d129.open() == kFd, "open, a second render node (226:129): the node");
     calls_are("open, a second render node (226:129)", {fmt("open /dev/dri/renderD129 %#x", O_RDWR | O_CLOEXEC), kFstat});
+    System group;
+    group.mode = 0660;
+    reset(group);
+    const mkwvk::DrmStart dg = started();
+    reset(group);
+    check(dg.open() == kFd, "open, a render node of mode 0660 (a group's access): the node");
+    calls_are("open, a render node of mode 0660", {kOpen, kFstat});
     System s;
     s.open_fails = true;
     reset(s);
@@ -657,16 +709,20 @@ void whole_cases() {
               seq({vk_props(), level_read(n, 48), kOpen, "fstat 0", alloc_on(0), pstate(gpu_clock::STANDARD, 0),
                    level_read(n + 1, 48), "pthread_create refused", level_read(n + 2, 48), pstate(gpu_clock::PEAK, 0)}));
 
-    // (the Deck with the render thread, Auto: the peak held, no rule's thread (its waits are not the GPU's alone))
-    device(0x1002, kDeck, true, true, kAuto);
-    mkwvk::render_thread = true;
-    reset();
-    n = stream();
-    mkwvk::gpu_clock_device_created(true);
-    calls_are("the Deck, Auto, the render thread: the peak held",
-              seq({vk_props(), level_read(n, 48), kOpen, kFstat, kAlloc, pstate(gpu_clock::PEAK), level_read(n + 1, 48)}));
-    check(!mkwvk::gpu_clock_adapting.load(), "the Deck, the render thread: no rule's thread");
-    mkwvk::render_thread = false;
+    // (the Deck with the render thread, Auto or Adaptive: the peak held, no rule's thread (its waits are not the GPU's alone))
+    for (int32_t setting : {(int32_t)kAuto, (int32_t)kAdaptive}) {
+        const char* what = setting == kAuto ? "Auto" : "Adaptive";
+        device(0x1002, kDeck, true, true, setting);
+        mkwvk::render_thread = true;
+        reset();
+        n = stream();
+        mkwvk::gpu_clock_device_created(true);
+        calls_are(fmt("the Deck, %s, the render thread: the peak held", what),
+                  seq({vk_props(), level_read(n, 48), kOpen, kFstat, kAlloc, pstate(gpu_clock::PEAK), level_read(n + 1, 48)}));
+        check(logged("with the render thread"), fmt("the Deck, %s, the render thread: logged", what));
+        check(!mkwvk::gpu_clock_adapting.load(), fmt("the Deck, %s, the render thread: no rule's thread", what));
+        mkwvk::render_thread = false;
+    }
 
     // (SteamDeck=1 on another integrated AMD GPU, Adaptive: the Deck's rule; with no thread to be had, the peak after the
     // standard, as on the Deck)
@@ -713,12 +769,14 @@ void whole_cases() {
     device(0x1002, kDeck, true, true, kAuto);
     System ctx41;
     ctx41.ctx_id = 41;   // (amdgpu's id, whatever it is, is the one asked on)
+    ctx41.minor = 129;   // (and the second render node: its own level file, read by the thread too)
     reset(ctx41);
+    const std::string l129 = "/sys/dev/char/226:129/device/power_dpm_force_performance_level";
     n = stream();
     mkwvk::gpu_clock_device_created(true);
     calls_are("the Deck, Auto: the standard state, then the rule's thread",
-              seq({vk_props(), level_read(n, 48), kOpen, kFstat, kAlloc, pstate(gpu_clock::STANDARD, kFd, 41),
-                   level_read(n + 1, 48)}));
+              seq({vk_props(), level_read(n, 48, l129.c_str()), fmt("open /dev/dri/renderD129 %#x", O_RDWR | O_CLOEXEC), kFstat,
+                   kAlloc, pstate(gpu_clock::STANDARD, kFd, 41), level_read(n + 1, 48, l129.c_str())}));
     check(mkwvk::gpu_clock_adapting.load(), "the Deck, Auto: the rule's thread runs");
     // (the game then waits for the GPU most of each tick, timed as the renderer's entries time their waits: the rule moves
     // to the peak after its settling and two looks, about 5 s. Its calls: the level read first (still the standard the start
@@ -726,7 +784,12 @@ void whole_cases() {
     System held;
     held.level = "profile_standard";
     held.ctx_id = 41;
+    held.minor = 129;
     reset(held);
+    {
+        std::lock_guard lk(slept_mu);
+        slept.clear();
+    }
     n = stream();
     std::atomic<bool> stop{false};
     std::thread game([&] {
@@ -740,7 +803,7 @@ void whole_cases() {
     stop.store(true);
     game.join();
     calls_are("the rule's thread: the level read, then the peak on the start's file and context",
-              seq({level_read(n, 48), pstate(gpu_clock::PEAK, kFd, 41)}));
+              seq({level_read(n, 48, l129.c_str()), pstate(gpu_clock::PEAK, kFd, 41)}));
     check(logged_soon("adaptive: peak"), "the rule's thread: its change logged");
     std::this_thread::sleep_for(std::chrono::milliseconds(1600));   // (three ticks after it)
     check(mkwvk::gpu_clock_adapting.load(), "the rule's thread: still running after its change");
@@ -755,7 +818,34 @@ void whole_cases() {
     skew.store(31000000000LL);
     calls_reach(pstate(gpu_clock::STANDARD, kFd, 41), 10000);
     calls_are("the rule's thread, the peak's hold passed: the level read, then its try of the standard",
-              seq({level_read(n, 48), pstate(gpu_clock::STANDARD, kFd, 41)}));
+              seq({level_read(n, 48, l129.c_str()), pstate(gpu_clock::STANDARD, kFd, 41)}));
+    check(logged_soon("adaptive: standard"), "the rule's thread: its try of the standard logged");
+    // (then a level someone else set, and the game waiting again: the rule reads it before the peak, leaves it theirs and
+    // ends: nothing asked, nothing closed (the context and the file last as long as the process))
+    System elsewhere = held;
+    elsewhere.level = "manual";
+    reset(elsewhere);
+    n = stream();
+    stop.store(false);
+    std::thread again([&] {
+        while (!stop.load())
+            mkwvk::gpu_clock_timed(1, [] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(40));
+                return 0;
+            });
+    });
+    for (int i = 0; i < 600 && mkwvk::gpu_clock_adapting.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    stop.store(true);
+    again.join();
+    check(!mkwvk::gpu_clock_adapting.load(), "the rule's thread: ended by a level someone else set");
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));   // (past its last statement)
+    calls_are("the rule's thread, a level someone else set: read, then nothing", seq({level_read(n, 48, l129.c_str())}));
+    check(logged("it stays theirs"), "the rule's thread: its end logged");
+    // (its ticks half a second apart: every sleep in this case the test's own (40, 50, 1600 ms) or the rule's)
+    std::lock_guard lk(slept_mu);
+    const auto ticks = std::count(slept.begin(), slept.end(), 500);
+    const bool known = std::all_of(slept.begin(), slept.end(), [](int64_t ms) { return ms == 40 || ms == 50 || ms == 1600 || ms == 500; });
+    check(ticks >= 10 && known, fmt("the rule's thread: a tick every half second (%lld sleeps of 500 ms)", (long long)ticks));
 }
 
 } // namespace
