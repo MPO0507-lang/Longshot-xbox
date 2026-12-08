@@ -215,6 +215,9 @@ pub struct PassCall {
     pub runs: *mut PassRun,
 }
 
+/// `ANIM_PASS_ROOM`: more than the kernel holds; the hook counts under it a call whose storage the host could not give.
+pub const PASS_ROOM: c_int = 3;
+
 /// The pass kernel's reasons (`ANIM_PASS_*`, by code).
 pub const PASS_WHY: [&str; 10] = [
     "(none)",

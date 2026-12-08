@@ -536,3 +536,59 @@ fn a_list_with_a_run_it_cannot_publish_is_refused_whole() {
     let mut c = call(7);
     assert_eq!(run(&mut c), 1);
 }
+
+#[test]
+fn a_thread_allocates_the_pass_storage_only_when_a_call_reaches_the_kernel() {
+    let _g = test_start_pass(Mode::On);
+    // a patched routine, then a model the declined-model memory skips: no kernel, no storage
+    host_sys::info::set_exefs_writes(None);
+    PASS_CODE.forget();
+    let mut c = call(7);
+    assert_eq!(run(&mut c), 0);
+    assert!(!pass::has_storage());
+    host_sys::info::set_exefs_writes(Some(Vec::new()));
+    PASS_CODE.forget();
+    pass::KERNEL.set(broken_list);
+    LIST_FAULT.set(0);
+    let mut c = call(7);
+    assert_eq!(run(&mut c), 0);
+    assert!(pass::has_storage(), "the kernel ran: the storage is there");
+    pass::KERNEL.set(pass::real_kernel);
+}
+
+/// (the float flags test) The real kernel, entered after an inexact operation of the kernel's own raised a flag.
+fn raises_a_flag(call: &PassCall, runs: &mut u32, why: &mut c_int) -> c_int {
+    // SAFETY: the current word with the precision flag (bit 5) set: a valid word, the hook puts the caller's back.
+    unsafe { native_hook::fp::set_mxcsr(native_hook::fp::mxcsr() | 0x20) };
+    if DECLINE_AFTER_FLAG.get() {
+        *why = 6;
+        return 0;
+    }
+    pass::real_kernel(call, runs, why)
+}
+
+thread_local! {
+    static DECLINE_AFTER_FLAG: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn no_float_flag_of_the_kernel_reaches_the_caller() {
+    let _g = test_start_pass(Mode::On);
+    pass::KERNEL.set(raises_a_flag);
+    for decline in [false, true] {
+        DECLINE_AFTER_FLAG.set(decline);
+        pass::forget_declined();
+        for entry in [native_hook::fp::DEFAULT, 0x9FC0] {
+            // SAFETY: the default word, or FTZ and DAZ set (the game's threads under FZ); put back below.
+            unsafe { native_hook::fp::set_mxcsr(entry) };
+            let mut c = call(7);
+            run(&mut c);
+            let after = native_hook::fp::mxcsr();
+            // SAFETY: the default word.
+            unsafe { native_hook::fp::set_mxcsr(native_hook::fp::DEFAULT) };
+            assert_eq!(after, entry, "entered at {entry:#x}, declined {decline}: the caller's word, no flag");
+        }
+    }
+    pass::KERNEL.set(pass::real_kernel);
+}

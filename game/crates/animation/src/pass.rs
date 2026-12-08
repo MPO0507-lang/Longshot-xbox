@@ -26,6 +26,7 @@
 
 use core::cell::{Cell, RefCell};
 use core::ffi::{c_int, c_void};
+use core::mem::MaybeUninit;
 use std::thread::LocalKey;
 
 use game_sites::SiteCx;
@@ -80,9 +81,11 @@ fn kernel() -> Kernel {
 struct StorePage([u8; 4096]);
 
 /// A thread's storage for one call of the pass: lent to the kernel while it runs, read by the hook once it returned.
+/// Empty until the thread's first call that reaches the kernel ([`Answer::room`]).
 pub(crate) struct Answer {
-    /// The kernel's private storage (`ANIM_PASS_STORE_BYTES`): the bytes of the answer's runs lie in it.
-    store: Box<[StorePage]>,
+    /// The kernel's private storage (`ANIM_PASS_STORE_BYTES`): the bytes of the answer's runs lie in it. Not cleared:
+    /// the kernel's contents are undefined at entry, and the hook reads only the runs' bytes, which the kernel wrote.
+    store: Box<[MaybeUninit<StorePage>]>,
     /// The run list the kernel fills, and how many runs the last answer holds (none after a decline).
     runs: Box<[PassRun]>,
     count: usize,
@@ -96,16 +99,41 @@ pub(crate) struct Answer {
 }
 
 impl Answer {
+    /// No storage yet: a thread whose calls never reach the kernel (a patched routine, the gate, the declined-model
+    /// memory) allocates none.
     fn new() -> Self {
         Self {
-            store: vec![StorePage([0; 4096]); PASS_STORE_BYTES / 4096].into(),
-            runs: vec![PassRun { at: 0, bytes: core::ptr::null(), n: 0 }; PASS_MAX_RUNS].into(),
+            store: Box::default(),
+            runs: Box::default(),
             count: 0,
-            dst: Vec::with_capacity(PASS_MAX_RUNS),
+            dst: Vec::new(),
             image: [(0, 0); 2],
             #[cfg(any(test, feature = "fake"))]
             stored: Vec::new(),
         }
+    }
+
+    /// The store, the run list and the list's host pointers allocated (once a thread), each fallibly: `false` when
+    /// the host cannot give them (the call runs lifted).
+    fn room(&mut self) -> bool {
+        if !self.store.is_empty() {
+            return true;
+        }
+        let pages = PASS_STORE_BYTES / 4096;
+        let mut store: Vec<MaybeUninit<StorePage>> = Vec::new();
+        let mut runs: Vec<PassRun> = Vec::new();
+        let mut dst: Vec<*mut u8> = Vec::new();
+        if store.try_reserve_exact(pages).is_err()
+            || runs.try_reserve_exact(PASS_MAX_RUNS).is_err()
+            || dst.try_reserve_exact(PASS_MAX_RUNS).is_err()
+        {
+            return false;
+        }
+        // SAFETY: the capacity was reserved above, and `MaybeUninit` holds any bytes (the store is not cleared).
+        unsafe { store.set_len(pages) };
+        runs.resize(PASS_MAX_RUNS, PassRun { at: 0, bytes: core::ptr::null(), n: 0 });
+        (self.store, self.runs, self.dst) = (store.into_boxed_slice(), runs.into_boxed_slice(), dst);
+        true
     }
 
     /// A call's start: no answer.
@@ -339,9 +367,19 @@ impl Whole for Pass {
         &INSIDE
     }
     fn answer(c: &Ctx, s: &mut Answer) -> Result<(), Reason> {
+        // (check mode runs the kernel on every call: it is what is compared)
+        let memo = crate::pass_mode() == Mode::On;
+        let key = (c.x[MODEL_X], c.x[BINDINGS_X], c.x[PASSES_X] as u32);
+        // (the declined-model memory first: a call it skips costs no more than this)
+        if memo && again(key) {
+            return Err(Reason::Again);
+        }
         s.begin();
         #[cfg(any(test, feature = "fake"))]
         VIEWED.with_borrow_mut(Vec::clear);
+        if !s.room() {
+            return Err(Reason::Kernel(ffi::PASS_ROOM));
+        }
         // (the image in place, when its span is one range of the window; else the kernel is told of none)
         let (base, end) = s.image[0];
         let image = if end > base { native_hook::mem::host(base, end - base) } else { None };
@@ -358,16 +396,16 @@ impl Whole for Pass {
             store: s.store.as_mut_ptr().cast(),
             runs: s.runs.as_mut_ptr(),
         };
-        // (check mode runs the kernel on every call: it is what is compared)
-        let memo = crate::pass_mode() == Mode::On;
-        let key = (call.model, call.bindings, call.passes);
-        if memo && again(key) {
-            return Err(Reason::Again);
-        }
         RUNNING.set(true);
         let (mut listed, mut why): (u32, c_int) = (0, 0);
-        // (at the float control its proof had: native_hook::fp)
+        // (at the float control its proof had: native_hook::fp; and the caller's whole word back after, its flags too,
+        // on a thread already at the default word as well: no flag the kernel raises reaches the game)
+        let caller = native_hook::fp::mxcsr();
         let done = native_hook::fp::at_default(|| kernel()(&call, &mut listed, &mut why));
+        if native_hook::fp::mxcsr() != caller {
+            // SAFETY: the word this thread had before the kernel.
+            unsafe { native_hook::fp::set_mxcsr(caller) };
+        }
         RUNNING.set(false);
         // (the whole list checked here, while the routine's frame is set: nothing is stored yet)
         let accepted = done != 0 && s.accept(listed);
@@ -492,6 +530,12 @@ fn destinations(model: u64, bind: u64, passes: u32) -> Vec<Region> {
 #[cfg(any(test, feature = "fake"))]
 pub(crate) fn last_reads() -> Vec<(u64, u64)> {
     VIEWED.with_borrow(Clone::clone)
+}
+
+/// Whether this thread has allocated the pass's storage.
+#[cfg(test)]
+pub(crate) fn has_storage() -> bool {
+    ANSWER.with_borrow(|s| !s.store.is_empty())
 }
 
 /// The last call on this thread's requests and its list: views, runs listed (none when it declined).
