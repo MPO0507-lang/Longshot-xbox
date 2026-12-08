@@ -265,31 +265,46 @@ export default {
     },
   },
 
-  "removes a stopped mod's achievement after another mod reaches its registration limit": {
+  "pages through the catalog with a preview toast and removes stopped mods' entries": {
     fake: true,
     run: async (game, assert) => {
-      game.setSetting("achievements_enabled", true);
+      game.setSetting("achievements_enabled", true).setSetting("toast_duration", 2);
       const stopped = game.addMod("../../../docs/modding/examples/achievement-registration");
       const full = game.addMod("test/fixtures/full-owner");
       game.ui.host("system/achievements", "settings");
       game.enterMap("test-field").loadSlot(0).setPlayer({ rupees: 0 });
       await game.waitFor(() => full.logs.some(({ text }) => text === "Registration limit reached"), 500);
-      assert.ok(game.ui.text().includes("Carry Ten Rupees"));
-      assert.ok(!game.ui.text().includes("Test achievement 63"));
-      game.ui.activate(game.ui.find({ focusKey: "catalog-next" }));
-      await game.waitFor(() => game.ui.text().includes("Test achievement 63"), 60);
-      assert.ok(!game.ui.text().includes("Carry Ten Rupees"));
+      assert.ok(game.ui.text().includes("Carry Ten Rupees"), "Page 1 initially includes the example mod award");
+      assert.ok(!game.ui.text().includes("Test achievement 63"), "The last award is on page 2");
+      const preview = () => game.ui.nodes("hud").find((node) => !node.parent);
       game.ui.activate(game.ui.find({ focusKey: "preview-green" }));
-      await game.waitFor(() => game.ui.nodes("hud").length > 0, 60);
+      await game.waitFor(() => preview() !== undefined, 60);
+      const toast = preview()!;
+      assert.equal(game.ui.text(toast), "");
+      const gem = game.ui.find({ kind: "Canvas" }, { within: toast });
+      assert.ok(game.ui.canvas(gem).some((command) => command.op === "path"), "The preview draws its rupee");
+
+      // frames() presents the fake UI so its deferred card batches appear in the rendered tree.
+      game.ui.activate(game.ui.find({ focusKey: "catalog-next" }));
+      await game.frames(12);
+      assert.ok(game.ui.text().includes("2 / 2"), "The page indicator advances to 2 / 2");
+      assert.ok(game.ui.text().includes("Test achievement 63"), "Page 2 renders the last registered achievement");
+      assert.ok(!game.ui.text().includes("Carry Ten Rupees"), "Page 2 removes the page 1 cards");
+      assert.equal(preview()?.id, toast.id);
+
       game.ui.activate(game.ui.find({ focusKey: "catalog-previous" }));
-      await game.waitFor(() => game.ui.text().includes("Carry Ten Rupees"), 60);
+      await game.frames(12);
+      assert.ok(game.ui.text().includes("1 / 2"), "The page indicator returns to 1 / 2");
+      assert.ok(game.ui.text().includes("Carry Ten Rupees"), "Page 1 renders its cards again");
+      assert.ok(!game.ui.text().includes("Test achievement 63"), "Returning to page 1 removes the page 2 cards");
+      assert.equal(preview()?.id, toast.id);
 
       stopped.stop();
       game.setPlayer({ rupees: 1 });
       await game.frames(6, { dt: 0.001 });
-      assert.ok(full.logs.some(({ text }) => text.includes("64 achievements")));
+      assert.ok(full.logs.some(({ text }) => text.includes("64 achievements")), "The second mod still has its own registration limit");
       await game.frames(24, { dt: 0.1 });
-      assert.ok(!game.ui.text().includes("Carry Ten Rupees"));
+      assert.ok(!game.ui.text().includes("Carry Ten Rupees"), "Stopping the example mod removes its award");
     },
   },
 
