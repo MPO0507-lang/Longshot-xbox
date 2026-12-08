@@ -333,7 +333,7 @@ Result: `{"file", "bones"}`.
 ### catalog
 
 ```text
-Longshot.exe mod catalog [folder] [--out DIR] [--game DIR] [--actors A,B,...] [--maps M,N,...] [--renderer FILE]
+Longshot.exe mod catalog [folder] [--out DIR] [--game DIR] [--actors A,B,...] [--maps M,N,...] [--all-maps] [--renderer FILE]
 ```
 
 The game's models and textures a mod names, from **your own copy of the game**, as a local catalog for Blender: a map's
@@ -342,8 +342,10 @@ The game's models and textures a mod names, from **your own copy of the game**, 
 word of its text files (`.ts`, `.js`, `.json`, `.py`, `.toml`, `.md`) and of its `.glb`s' JSON that is an actor of the
 game's `ActorInfo` or a texture of its `Tex/` (`vendor/`, `node_modules/`, `dist/` left out); `--actors` adds names. `--maps` adds whole game maps (as `mod data --lists maps`
 names them, `KakarikoVillage_Child`): `game/maps/<map>.json`, each placement of its `_Static` and `_Dynamic` files with
-its actor, its layer, its place, turn (radians) and size, and all their actors' models: an overlay to lay a mod's map
-out against. The game is read where the builder has your game's files (as [`data`](#data) reads them), or in
+its actor, its `hash` (its `Hash`, `"0x"` and 16 hex digits: what a [placement patch](files.md#rows-placements-texts-flags-and-rails)
+names it by), its layer, its place, turn (radians) and size, and all their actors' models: an overlay to lay a mod's
+map out against. `--all-maps` adds every map the game has (child and adult, each variant); the maps a run before wrote
+stay in the index. The game is read where the builder has your game's files (as [`data`](#data) reads them), or in
 `--game`'s folder (a built game's: its romfs index there or in its `data/`).
 
 It writes `game/models/<Actor>.glb` (each shape's first LOD in the model's space, a material each, its albedo

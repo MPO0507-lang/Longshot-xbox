@@ -1,4 +1,5 @@
-//! `mod catalog [folder] [--out DIR] [--game DIR] [--renderer FILE] [--actors A,B,...] [--maps M,N,...]`: the game's models and textures a campaign
+//! `mod catalog [folder] [--out DIR] [--game DIR] [--renderer FILE] [--actors A,B,...] [--maps M,N,...] [--all-maps]`: the
+//! game's models and textures a campaign
 //! (or any mod) names, read from the player's own game into a local catalog for Blender: `game/models/<Actor>.glb`
 //! (each shape's first LOD, its materials pointing at the textures), `game/textures/<Tex>.png`, and `index.json`.
 //! Made on this PC from the player's own game: like `mod data`'s output it never goes in a mod, a package or a
@@ -11,7 +12,8 @@
 //! then written) or a texture of its `Tex/`. So an `actor = "<Actor>"` empty, a `look`, a `game_material(..., "<Tex>")`
 //! are all found with no rule per key. `--actors` adds names. `--maps` adds whole game maps (`KakarikoVillage_Child`:
 //! its `Banc/<folder>/<map>_Static` and `_Dynamic` placements) as `game/maps/<map>.json`, each placement's actor and
-//! its place, turn and size, and their actors' models: an overlay to lay a campaign's map out against.
+//! its `Hash`, its place, turn and size, and their actors' models: an overlay to lay a campaign's map out against.
+//! `--all-maps` adds every map of the game (child and adult, each variant). The maps written before stay in the index.
 //!
 //! The textures are decoded by the game's own renderer library (`longshot_vk`'s `mkwvk_texture_decode`, no Vulkan
 //! needed), found beside the game (`--renderer` to name it). Without it the models are still written, untextured.
@@ -49,7 +51,7 @@ const RENDERER: &str = "longshot_vk.so";
 
 /// Runs `mod catalog`.
 pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
-    let a = Args::parse("catalog", args, &[], &["--out", "--game", "--renderer", "--actors", "--maps"])?;
+    let a = Args::parse("catalog", args, &["--all-maps"], &["--out", "--game", "--renderer", "--actors", "--maps"])?;
     // (`--game`: a built game's folder (a runtime) to read from, its romfs index there or in its `data/`, in place of
     // the builder's own: a builder run from elsewhere (a development build) reads the game all the same)
     let game = a.value("--game").map(game_folder).transpose()?;
@@ -106,8 +108,17 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
     }
     // (whole game maps: their placements, their actors added)
     std::fs::create_dir_all(target.join("game/maps")).map_err(|e| Error::io(&target, e))?;
-    let mut index_maps = serde_json::Map::new();
-    for map in a.value("--maps").into_iter().flat_map(|l| l.split(',')).map(str::trim).filter(|m| !m.is_empty()) {
+    // (the maps written before and still there kept in the index: a run adds maps, it never forgets them)
+    let mut index_maps = previous_maps(&target);
+    let mut wanted: Vec<String> =
+        a.value("--maps").into_iter().flat_map(|l| l.split(',')).map(str::trim).filter(|m| !m.is_empty()).map(str::to_owned).collect();
+    if a.has("--all-maps") {
+        // (every map of the game, child and adult and each variant: `mod data --lists maps`'s names)
+        wanted.extend(reader.map_names());
+    }
+    wanted.sort();
+    wanted.dedup();
+    for map in wanted.iter().map(String::as_str) {
         let placed = map_placements(&mut reader, map)?;
         for p in &placed {
             if let Some(actor) = p["actor"].as_str() {
@@ -259,7 +270,8 @@ fn map_folder(map: &str) -> String {
     base.trim_end_matches("_Child").trim_end_matches("_Adult").to_owned()
 }
 
-/// A game map's placements, its `_Static` file's then its `_Dynamic`'s: each `{"actor", "layer": "static"|"dynamic",
+/// A game map's placements, its `_Static` file's then its `_Dynamic`'s: each `{"actor", "hash" ("0x" and 16 hex
+/// digits, its `Hash`: the name a placement patch gives it; null when it has none), "layer": "static"|"dynamic",
 /// "position": [x, y, z], "rotate": [x, y, z] (radians, the game's), "scale": [x, y, z]}` (`rotate` and `scale` the
 /// game's defaults when the placement has none: 0 and 1).
 fn map_placements(reader: &mut super::data::Reader<'_>, map: &str) -> Result<Vec<Value>> {
@@ -285,8 +297,15 @@ fn map_placements(reader: &mut super::data::Reader<'_>, map: &str) -> Result<Vec
         };
         for p in doc["Actors"].as_array().into_iter().flatten() {
             let Some(actor) = p["Gyaml"].as_str() else { continue };
+            // (its 64-bit Hash, the name a placement patch gives it: "0x" and 16 hex digits)
+            let hash = match &p["Hash"] {
+                Value::Number(n) => n.as_u64().or_else(|| n.as_i64().map(|i| i as u64)),
+                Value::String(t) => t.parse::<u64>().ok().or_else(|| u64::from_str_radix(t.trim_start_matches("0x"), 16).ok()),
+                _ => None,
+            };
             out.push(json!({
                 "actor": actor,
+                "hash": hash.map(|h| format!("0x{h:016x}")),
                 "layer": layer.to_ascii_lowercase(),
                 "position": three(&p["Translate"], 0.0),
                 "rotate": three(&p["Rotate"], 0.0),
@@ -300,6 +319,18 @@ fn map_placements(reader: &mut super::data::Reader<'_>, map: &str) -> Result<Vec
         )));
     }
     Ok(out)
+}
+
+/// The maps of the index already written whose files are still there.
+fn previous_maps(target: &Path) -> serde_json::Map<String, Value> {
+    std::fs::read(target.join("index.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| v["maps"].as_object().cloned())
+        .map(|m| {
+            m.into_iter().filter(|(_, e)| e["file"].as_str().is_some_and(|f| target.join(f).is_file())).collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The textures an actor's entry named in the index already written.

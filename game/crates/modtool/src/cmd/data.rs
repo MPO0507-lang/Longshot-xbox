@@ -418,6 +418,11 @@ impl<'r> Reader<'r> {
             .collect())
     }
 
+    /// Every map's name (`maps`' rows' names: child and adult, each variant).
+    pub(crate) fn map_names(&self) -> Vec<String> {
+        self.maps().iter().filter_map(|r| r.get("name").and_then(Value::as_str).map(str::to_owned)).collect()
+    }
+
     fn maps(&self) -> Vec<Row> {
         let age = |s: &str| {
             ["Child", "Adult"].into_iter().find(|a| s.ends_with(&format!("_{a}")) || s.contains(&format!("_{a}_")))
