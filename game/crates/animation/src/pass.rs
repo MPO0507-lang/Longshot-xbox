@@ -572,6 +572,7 @@ fn saved_inputs(r: &Regs) -> Option<([u8; 8], [u8; 4], [u8; 8])> {
 
 /// The entry state and expected destinations waiting for this thread to reach the secondary part.
 struct Pending {
+    context: *const Ctx,
     regs: Regs,
     expected: whole::Expected,
     saved: ([u8; 8], [u8; 4], [u8; 8]),
@@ -579,6 +580,13 @@ struct Pending {
 
 thread_local! {
     static PENDING: RefCell<Option<Pending>> = const { RefCell::new(None) };
+}
+
+/// The current guest invocation is executing a primary reference on this worker. A fiber using a
+/// different context, or a caller above an abandoned frame, is outside that reference.
+pub(crate) fn in_reference(c: &Ctx) -> bool {
+    PENDING
+        .with_borrow(|pending| pending.as_ref().is_some_and(|p| core::ptr::eq(p.context, c) && c.x[31] <= p.regs.x[31]))
 }
 
 /// On the plain path a nonzero answer skips the translated primary part. In check mode keep the answer
@@ -606,7 +614,7 @@ pub(crate) fn on_pass(cx: &mut SiteCx<'_, '_>) -> i32 {
         Ok(expected) => {
             stats::count(k, S::Native, 1);
             if let Some((expected, saved)) = expected.zip(saved_inputs(&regs)) {
-                PENDING.set(Some(Pending { regs, expected, saved }));
+                PENDING.set(Some(Pending { context: c, regs, expected, saved }));
                 stats::count(k, S::Pending, 1);
             } else {
                 stats::count(k, S::Unchecked, 1);

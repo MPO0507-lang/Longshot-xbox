@@ -405,8 +405,38 @@ fn reference(c: &mut Ctx, regions: &[(u64, Vec<u8>)]) {
     for (at, bytes) in regions {
         fake::write(*at, bytes);
     }
+    end_reference(c);
+}
+
+fn end_reference(c: &mut Ctx) {
     let f = crate::callbacks().into_iter().find(|(name, _)| *name == "animation.passEnd").unwrap().1;
     assert_eq!(Handler::Fn(f).run_for_test(SiteId::by_name("animation.passEnd").unwrap(), c), 0);
+}
+
+#[test]
+fn bone_hooks_stand_aside_during_the_pass_reference_only() {
+    let _g = test_start_pass(Mode::Check);
+    let id = SiteId::by_name("animation.bones").unwrap();
+    let leaf = |c: &mut Ctx| Handler::Fn(crate::bones::on_bones).run_for_test(id, c);
+    // A zero-bone pose is an ordinary answer at both CPU levels.
+    fake::add_function(crate::layout::BONES_FN, |_| host_sys::call::CallResult { x0: 0, s0: 0., s1: 0. });
+    for mode in [Mode::On, Mode::Check] {
+        crate::MODE.store(mode as u8, Relaxed);
+        let mut c = call(0);
+        assert_eq!(run(&mut c), 0);
+        c.x[0] = STATE + 24;
+        c.x[1] = OUT;
+        let before = stats::total(Piece::Bones, S::Calls);
+        assert_eq!(leaf(&mut c), 0);
+        assert_eq!(stats::total(Piece::Bones, S::Calls), before);
+        c.x[1] = MODEL;
+        end_reference(&mut c);
+        c.x[1] = OUT;
+        assert_eq!(leaf(&mut c), 1);
+        assert_eq!(stats::total(Piece::Bones, S::Calls), before + 1);
+    }
+    assert_eq!(stats::total(Piece::Bones, S::Checked), 1);
+    assert_eq!(stats::total(Piece::Pass, S::Mismatch), 0);
 }
 
 /// The call's list, as the kernel left it.
