@@ -27,6 +27,7 @@ Compared the source of the Windows build at `429f387c5` with main at `02d8671c1`
 ## Review and verification
 
 - [ ] Verify retroactive credit on a copied save, immediate unlocks from placement events, and recovery from a transient placement read failure.
+- [ ] Follow up on purchases whose first item notification and native save request reach the same acquire phase. The save snapshot is captured before item callbacks run.
 - [ ] Verify the item watch turns off with Achievements disabled and no other consumers, and that grants still settle without listeners.
 - [ ] Trace the native writers for the remaining achievement flags to determine where change events can replace periodic reads.
 - [ ] Verify filter and controller navigation, pause scene recreation, toast placement, and opt-out in fullscreen, maximized and restored windows.

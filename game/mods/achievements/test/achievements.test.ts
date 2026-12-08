@@ -83,8 +83,8 @@ export default {
       game.setSetting("achievements_enabled", true);
       const added = "first-skulltula";
       game.contentData({ placements: testPlacements });
-      const previouslyEarned = [...regularIds.filter((id) => id !== added), "example/bonus-award"];
-      game.seedStorage("profile", { unlocked: { revision: 2, ids: [...previouslyEarned, goldId] } });
+      const previouslyEarned = regularIds.filter((id) => id !== added);
+      game.seedStorage("profile", { unlocked: { revision: 2, ids: [...previouslyEarned, "example/bonus-award", goldId] } });
       await game.frames(2);
       assert.deepEqual(game.storedData("profile")?.["unlocked-base"], { revision: 2, ids: previouslyEarned });
 

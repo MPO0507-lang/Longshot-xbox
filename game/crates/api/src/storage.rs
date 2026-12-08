@@ -142,6 +142,14 @@ pub enum SlotChange {
     },
 }
 
+/// Where an item observation belongs relative to the working save.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ItemSave {
+    Previous,
+    Current,
+    PendingLoad,
+}
+
 /// The most slot changes kept between two reads of them (more are dropped, oldest first).
 const SLOT_CHANGES: usize = 64;
 
@@ -1032,7 +1040,9 @@ impl Inner {
 
     fn loaded(&mut self, slot: Option<i32>, observed_at: u64) {
         self.save_serial = self.save_serial.wrapping_add(1);
-        self.playthrough_start = observed_at;
+        // Title is sampled before the queued file notes. A late read cannot make an earlier
+        // item observation current again after the title has ended that playthrough.
+        self.playthrough_start = self.playthrough_start.max(observed_at);
         self.loaded_pending = true;
         self.loaded_slot = slot;
     }
@@ -1242,14 +1252,17 @@ impl Storage {
         self.lock().save_serial
     }
 
-    /// Whether an item was observed in the working save's playthrough. A load that has
-    /// already started on another thread can still be waiting for storage's next frame.
-    pub(crate) fn item_is_current(&self, observed_at: u64) -> bool {
+    /// An item observed after a file read can need the next storage frame to identify its owning save.
+    pub(crate) fn item_save(&self, observed_at: u64) -> ItemSave {
         if observed_at < self.lock().playthrough_start {
-            return false;
+            return ItemSave::Previous;
         }
         let notes = self.notes.shared.notes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        !notes.0.iter().any(|&(note, order)| matches!(note, Note::Read(_)) && observed_at >= order)
+        if notes.0.iter().any(|&(note, order)| matches!(note, Note::Read(_)) && observed_at >= order) {
+            ItemSave::PendingLoad
+        } else {
+            ItemSave::Current
+        }
     }
 
     /// Whether a playthrough's data is open (a slot loaded or saved, or play begun since the title screen).
@@ -1570,27 +1583,30 @@ mod tests {
         notes.note(Note::Read(0));
         s.frame(&main, 0, Some(false), &mut j);
         let first = game_core::items::observation();
-        assert!(s.item_is_current(first));
+        assert_eq!(s.item_save(first), ItemSave::Current);
 
         notes.note(Note::Read(1));
         let second = game_core::items::observation();
-        assert!(!s.item_is_current(second), "the file read is still pending");
+        assert_eq!(s.item_save(second), ItemSave::PendingLoad);
         s.frame(&main, SECOND, Some(false), &mut j);
-        assert!(!s.item_is_current(first), "a prior slot's purchase cannot write to this slot");
-        assert!(s.item_is_current(second));
+        assert_eq!(s.item_save(first), ItemSave::Previous);
+        assert_eq!(s.item_save(second), ItemSave::Current);
 
         notes.note(Note::Read(1));
         let after_revert = game_core::items::observation();
         s.frame(&main, 2 * SECOND, Some(false), &mut j);
-        assert!(!s.item_is_current(second), "reloading the same slot also discards its unsaved receipts");
-        assert!(s.item_is_current(after_revert));
+        assert_eq!(s.item_save(second), ItemSave::Previous);
+        assert_eq!(s.item_save(after_revert), ItemSave::Current);
 
         notes.note(Note::Request);
         notes.note(Note::Written(2));
         s.frame(&main, 3 * SECOND, Some(false), &mut j);
-        assert!(s.item_is_current(after_revert), "Save As keeps the same working playthrough");
+        assert_eq!(s.item_save(after_revert), ItemSave::Current, "Save As keeps the working playthrough");
+
+        notes.note(Note::Read(2));
+        let before_title = game_core::items::observation();
         s.frame(&main, 4 * SECOND, Some(true), &mut j);
-        assert!(!s.item_is_current(after_revert), "returning to the title ends the playthrough");
+        assert_eq!(s.item_save(before_title), ItemSave::Previous, "a queued read cannot undo a title cutoff");
     }
 
     #[test]

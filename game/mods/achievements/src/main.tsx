@@ -801,12 +801,9 @@ function syncEnabled(): void {
         const changed = trackedItems.has(item) || shopItemNames.has(item) || item === "Obj_Heart_Piece";
         if (changed) inventory.delete(item);
         const bought = purchasedReward(item, reason);
-        if (bought && currentSave) {
-          const game = state();
-          if (game.mode === "play" && !game.loading) {
-            const previous = purchases();
-            if (!previous.includes(bought)) save.set(purchasesKey, [...previous, bought]);
-          }
+        if (bought && currentSave && state().mode !== "title") {
+          const previous = purchases();
+          if (!previous.includes(bought)) save.set(purchasesKey, [...previous, bought]);
         }
         if (changed) queueReconcile();
       }),

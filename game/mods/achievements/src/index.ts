@@ -25,7 +25,7 @@ export type ModAchievementDefinition = Parameters<typeof register>[0];
 
 /**
  * Reports the absolute count for a registered local id. Returns false while achievements are disabled.
- * Reaching the target saves the unlock to the player profile.
+ * Reaching the target saves the unlock to the player profile. Throws QuotaError if its unlock history is full.
  */
 export function reportProgress(id: string, count: number): boolean {
   return reportAchievementProgress(id, count);

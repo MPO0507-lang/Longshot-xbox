@@ -165,7 +165,7 @@ await reportProgress("win-three-races", 2); // The player has two wins in this s
 - Choose `green`, `blue` or `red`. Mod achievements appear alongside the other achievements in the pause menu. The details panel adds **(Mod Achievement)**. Gold follows Longshot's built-in catalog.
 - `target` defaults to 1. `track` shows the counter and defaults to true for targets above 1. `hidden: true` conceals the title, description and counter until earned. An optional `hint` supplies spoiler-free text while locked. Pass your own localized display text and register the same ID again to update it.
 - `reportProgress` takes a nonnegative whole number. It accepts lower totals and caps totals at the target. It returns `false` while the player's **Enable achievements** setting is off. Report again on a later update if progress should still count when enabled. A report that reaches the target persists the unlock once for the current player profile. The displayed progress starts fresh when a save loads.
-- Entries are shown while the registering mod is running. Previously earned unlocks return when the mod registers again. The API allows up to 64 entries per mod and 256 total mod entries.
+- Entries are shown while the registering mod is running. Previously earned unlocks return when the mod registers again. The API allows up to 64 entries per mod and 256 total live mod entries. Unlock history uses the profile storage quota. A newly earned mod achievement rejects with `QuotaError` if the profile has used all its keys.
 
 The [Rupee Achievement example](examples/achievement-registration) adds an achievement, reads Link's current rupees and exercises the API in the fake game.
 
