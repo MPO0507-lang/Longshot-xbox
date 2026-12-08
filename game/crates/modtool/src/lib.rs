@@ -88,6 +88,9 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
                                         a glTF's animations as an animation file the game reads
     skeleton --model <ModelProjectName>.<FmdbName> [--out FILE.skeleton.gltf]
                                         a model's skeleton from your own game, to animate against (never ship it)
+    catalog [folder] [--out DIR] [--game DIR] [--actors A,B] [--renderer FILE]
+                                        the game's models and textures the mod names, from your own game, for
+                                        Blender (a local folder: never ship or commit it)
     sites port [folder] --to IMAGE [--from IMAGE] [--write] [--json]
                                         a mod's own sites (sites.toml) found in another game build, --write
                                         adding each one's builds entry (IMAGE: what a lift made of it)
@@ -185,6 +188,7 @@ fn dispatch(command: &str, rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out)
         "shaders" => cmd::shaders::run(rest, cx, out),
         "anim" => cmd::anim::run(rest, cx, out),
         "skeleton" => cmd::skeleton::run(rest, cx, out),
+        "catalog" => cmd::catalog::run(rest, cx, out),
         "sites" => cmd::sites::run(rest, cx, out),
         "publish" => cmd::publish::run(rest, cx, out),
         "data" => cmd::data::run(rest, cx, out),

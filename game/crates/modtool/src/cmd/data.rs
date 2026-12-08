@@ -41,7 +41,7 @@ const NAME_FILES: [&str; 3] = ["ActorMsg/PouchContent.msbt", "ActorMsg/Enemy.msb
 /// The place names' file (`content.read.mapName`'s).
 const LOCATION_FILE: &str = "LocationMsg/Location.msbt";
 
-type Row = Map<String, Value>;
+pub(crate) type Row = Map<String, Value>;
 
 /// Runs `mod data`.
 pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
@@ -254,12 +254,12 @@ fn obj(pairs: &[(&str, Value)]) -> Row {
     pairs.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect()
 }
 
-fn row_id(r: &Row) -> String {
+pub(crate) fn row_id(r: &Row) -> String {
     r.get("__RowId").and_then(Value::as_str).unwrap_or_default().to_owned()
 }
 
 /// The romfs's files as the lists read them: `.zs` files unpacked with the game's dictionaries.
-struct Reader<'r> {
+pub(crate) struct Reader<'r> {
     romfs: &'r dyn Romfs,
     files: Vec<String>,
     decoder: Decoder,
@@ -270,14 +270,14 @@ struct Reader<'r> {
 }
 
 impl<'r> Reader<'r> {
-    fn new(romfs: &'r dyn Romfs) -> Result<Self> {
+    pub(crate) fn new(romfs: &'r dyn Romfs) -> Result<Self> {
         let files = romfs.files().map_err(|e| Error::Failed(format!("the game's files: {e}")))?;
         let decoder = decoder(romfs)?;
         let rsdb = newest(&files, "RSDB", "rstbl.byml.zs");
         Ok(Self { romfs, files, decoder, rsdb, tables: BTreeMap::new(), texts: BTreeMap::new() })
     }
 
-    fn read(&mut self, rel: &str) -> Result<Vec<u8>> {
+    pub(crate) fn read(&mut self, rel: &str) -> Result<Vec<u8>> {
         let raw = self.romfs.read(rel).map_err(|e| Error::Failed(format!("{rel}: it cannot be read ({e})")))?;
         self.decoder.unpack(&raw, rel).map_err(|e| Error::Failed(format!("{rel}: it does not decompress ({e})")))
     }
@@ -294,7 +294,7 @@ impl<'r> Reader<'r> {
     }
 
     /// A table's rows (each a dictionary with its `__RowId`), read once.
-    fn table(&mut self, name: &str) -> Result<Vec<Row>> {
+    pub(crate) fn table(&mut self, name: &str) -> Result<Vec<Row>> {
         if let Some(t) = self.tables.get(name) {
             return Ok(t.clone());
         }

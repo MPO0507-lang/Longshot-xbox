@@ -330,6 +330,30 @@ must end in `.skeleton.gltf`: the file is made of your game's model, so **never 
 
 Result: `{"file", "bones"}`.
 
+### catalog
+
+```text
+Longshot.exe mod catalog [folder] [--out DIR] [--game DIR] [--actors A,B,...] [--renderer FILE]
+```
+
+The game's models and textures a mod names, from **your own copy of the game**, as a local catalog for Blender: a map's
+`actor = "<Actor>"` empties and its `game_texture` materials then show the game's own model and picture while you work
+(the Blender side is the campaign's tools). The names are gathered from the mod's own files with no rule per key: every
+word of its text files (`.ts`, `.js`, `.json`, `.py`, `.toml`, `.md`) and of its `.glb`s' JSON that is an actor of the
+game's `ActorInfo` or a texture of its `Tex/` (`vendor/`, `node_modules/`, `dist/` left out); `--actors` adds names. The game is read where the builder has your game's files (as [`data`](#data) reads them), or in
+`--game`'s folder (a built game's: its romfs index there or in its `data/`).
+
+It writes `game/models/<Actor>.glb` (each shape's first LOD in the model's space, a material each, its albedo
+`../textures/<Tex>.png`, the normal map's name in the material's extras: the game's hold two channels),
+`game/textures/<Tex>.png` (level 0, decoded by the game's own renderer library `longshot_vk` found beside the game, or
+`--renderer`; without it the models are written untextured) and `index.json` (name to file, what is missing). An entry
+already written from the same game is not made again. `--out` defaults to the builder's cache
+(`<cache>/catalog/<mod id>`) and is refused inside a mod's folder: like [`data`](#data)'s output the catalog is your
+game's, so **never commit or ship it**: its `index.json` carries the same notice, and `check` and `pack` refuse a folder
+holding it, every file under it.
+
+Result: `{"folder", "made", "kept", "missing"}`.
+
 ### sites port
 
 ```text

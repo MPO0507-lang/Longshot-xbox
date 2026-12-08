@@ -22,6 +22,7 @@
 pub mod bc7;
 pub mod bfres;
 pub mod bfres_mesh;
+pub mod bfres_read;
 pub mod bntx;
 pub mod bwav;
 pub mod gltf;

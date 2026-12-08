@@ -3571,6 +3571,7 @@ dependencies = [
  "image 0.1.0",
  "launcher-profile",
  "libc",
+ "libloading",
  "miniz_oxide 0.8.9",
  "mod-format",
  "mod-store",

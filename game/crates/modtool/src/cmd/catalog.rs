@@ -1,0 +1,536 @@
+//! `mod catalog [folder] [--out DIR] [--game DIR] [--renderer FILE] [--actors A,B,...]`: the game's models and textures a campaign
+//! (or any mod) names, read from the player's own game into a local catalog for Blender: `game/models/<Actor>.glb`
+//! (each shape's first LOD, its materials pointing at the textures), `game/textures/<Tex>.png`, and `index.json`.
+//! Made on this PC from the player's own game: like `mod data`'s output it never goes in a mod, a package or a
+//! repository. `index.json` carries [`gamedata::NOTICE`], so `mod check` and `mod pack` refuse any folder that holds
+//! the catalog, and `--out` is refused inside a mod's folder. The default place is the builder's cache
+//! (`<cache>/catalog/<mod id>`).
+//!
+//! The names are gathered from the folder's own files: every identifier-like word of its text files (`.ts`, `.js`,
+//! `.json`, `.py`, `.toml`, `.md`) and of its `.glb`s' JSON that is an actor of the game's `ActorInfo` (whose model is
+//! then written) or a texture of its `Tex/`. So an `actor = "<Actor>"` empty, a `look`, a `game_material(..., "<Tex>")`
+//! are all found with no rule per key. `--actors` adds names (a map's actors, an overlay's).
+//!
+//! The textures are decoded by the game's own renderer library (`longshot_vk`'s `mkwvk_texture_decode`, no Vulkan
+//! needed), found beside the game (`--renderer` to name it). Without it the models are still written, untextured.
+//! An entry already written for the same game is not read again (`.cache.json`: the game's stamp per entry).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use content::assets::bfres_read;
+use serde_json::{Value, json};
+
+use crate::args::Args;
+use crate::cx::BuilderCx;
+use crate::error::{Error, Result};
+use crate::gamedata;
+use crate::moddir::{self, ModDir};
+use crate::out::Out;
+
+/// The catalog's index shape.
+const SHAPE: u32 = 1;
+/// The model writer's version, in each model's stamp: a change of what a model is written as makes them again.
+const WRITER: u32 = 3;
+/// The text files a mod's names are gathered from.
+const TEXT_EXT: [&str; 7] = ["ts", "tsx", "js", "json", "py", "toml", "md"];
+/// The folders never walked.
+const SKIP_DIRS: [&str; 6] = ["node_modules", ".git", ".jj", "vendor", "dist", "catalog"];
+/// The largest file read for names.
+const TEXT_MAX: u64 = 16 << 20;
+/// The renderer library's file name.
+#[cfg(windows)]
+const RENDERER: &str = "longshot_vk.dll";
+#[cfg(not(windows))]
+const RENDERER: &str = "longshot_vk.so";
+
+/// Runs `mod catalog`.
+pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
+    let a = Args::parse("catalog", args, &[], &["--out", "--game", "--renderer", "--actors"])?;
+    // (`--game`: a built game's folder (a runtime) to read from, its romfs index there or in its `data/`, in place of
+    // the builder's own: a builder run from elsewhere (a development build) reads the game all the same)
+    let game = a.value("--game").map(game_folder).transpose()?;
+    let with_game;
+    let cx = match game {
+        Some(g) => {
+            with_game = BuilderCx {
+                profile_dir: cx.profile_dir.clone(),
+                game_input: cx.game_input.clone(),
+                version_dir: Some(g),
+                cache_dir: cx.cache_dir.clone(),
+                output: cx.output,
+                play: cx.play,
+                confirm: cx.confirm,
+            };
+            &with_game
+        }
+        None => cx,
+    };
+    let dir = moddir::folder(a.at_most("catalog", 1)?);
+    let m = ModDir::open(&dir)?;
+    let id = m.manifest()?.id.clone();
+    let target = a.value("--out").map_or_else(
+        || cx.cache_dir.join("catalog").join(id.replace('/', ".")),
+        |o| std::path::absolute(o).unwrap_or_else(|_| PathBuf::from(o)),
+    );
+    if let Some(md) = target.ancestors().find(|d| api::manifest::file::has(d)) {
+        return Err(Error::Failed(format!(
+            "--out {}: inside the mod {}: the catalog is your own game's models and textures, which never go in a \
+             mod's folder, a package or a repository",
+            target.display(),
+            md.display()
+        )));
+    }
+    let romfs = super::data::open_romfs(cx)?;
+    let mut reader = super::data::Reader::new(romfs.as_ref())?;
+    let info = reader.table("ActorInfo")?;
+    let models: BTreeMap<String, String> = info
+        .iter()
+        .filter_map(|r| {
+            let id = super::data::row_id(r);
+            let m = r.get("ModelProjectName").and_then(Value::as_str).filter(|m| !m.is_empty())?;
+            let f = r.get("FmdbName").and_then(Value::as_str).filter(|f| !f.is_empty());
+            Some((id, f.map_or_else(|| m.to_owned(), |f| format!("{m}.{f}"))))
+        })
+        .collect();
+    let actors_known: BTreeSet<String> = info.iter().map(super::data::row_id).collect();
+
+    // the names the folder uses
+    let mut words = BTreeSet::new();
+    gather(&dir, 0, &mut words);
+    if let Some(list) = a.value("--actors") {
+        words.extend(list.split(',').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()));
+    }
+    let actors: Vec<String> = words.iter().filter(|w| actors_known.contains(*w)).cloned().collect();
+    let mut textures: BTreeSet<String> =
+        words.iter().filter(|w| romfs.has(&format!("Tex/{w}.bntx.zs"))).cloned().collect();
+
+    let stamp = game_stamp(cx);
+    // (a model's stamp also says the writer's version: the textures are only the game's)
+    let model_stamp = format!("{stamp}:w{WRITER}");
+    let cache_file = target.join(".cache.json");
+    let mut cache: BTreeMap<String, String> =
+        std::fs::read(&cache_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let fresh = |cache: &BTreeMap<String, String>, key: &str, file: &Path| {
+        cache.get(key).is_some_and(|s| *s == stamp) && file.is_file()
+    };
+    std::fs::create_dir_all(target.join("game/models")).map_err(|e| Error::io(&target, e))?;
+    std::fs::create_dir_all(target.join("game/textures")).map_err(|e| Error::io(&target, e))?;
+
+    // the models
+    let mut index_actors = serde_json::Map::new();
+    let mut missing = Vec::new();
+    let (mut made, mut kept) = (0usize, 0usize);
+    for actor in &actors {
+        let Some(model) = models.get(actor) else {
+            index_actors.insert(actor.clone(), json!({"model": null}));
+            continue;
+        };
+        let rel = format!("Model/{model}.bfres.zs");
+        let file = target.join("game/models").join(format!("{actor}.glb"));
+        if !romfs.has(&rel) {
+            missing.push(rel);
+            continue;
+        }
+        let key = format!("model:{actor}");
+        let read = if cache.get(&key).is_some_and(|s| *s == model_stamp) && file.is_file() {
+            kept += 1;
+            None
+        } else {
+            let bytes = reader.read(&rel)?;
+            Some(bfres_read::read(&bytes).map_err(|e| Error::Failed(format!("{rel}: {e}")))?)
+        };
+        let names: Vec<String> = match &read {
+            Some(model) => {
+                let glb = glb(actor, model);
+                super::pack::write_whole(&file, &glb)?;
+                made += 1;
+                cache.insert(key, model_stamp.clone());
+                model.materials.iter().flat_map(|m| m.textures.clone()).collect()
+            }
+            // (kept: its textures from the index already written)
+            None => previous_textures(&target, actor),
+        };
+        let used: Vec<String> = names.into_iter().filter(|t| romfs.has(&format!("Tex/{t}.bntx.zs"))).collect();
+        textures.extend(used.iter().cloned());
+        index_actors.insert(
+            actor.clone(),
+            json!({"model": model, "file": format!("game/models/{actor}.glb"), "textures": used}),
+        );
+    }
+
+    // the textures
+    let decoder = Renderer::find(a.value("--renderer").map(Path::new), cx);
+    let mut index_textures = serde_json::Map::new();
+    let mut untextured = 0usize;
+    for tex in &textures {
+        let file = target.join("game/textures").join(format!("{tex}.png"));
+        let key = format!("texture:{tex}");
+        if fresh(&cache, &key, &file) {
+            index_textures.insert(tex.clone(), json!(format!("game/textures/{tex}.png")));
+            kept += 1;
+            continue;
+        }
+        let Some(dec) = &decoder else {
+            untextured += 1;
+            continue;
+        };
+        let rel = format!("Tex/{tex}.bntx.zs");
+        let b = reader.read(&rel)?;
+        let Some(t) = content::textures::brtis(&b, b.len() as u64)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|t| t.kind == content::textures::Kind::Plain2d)
+        else {
+            missing.push(format!("{rel} (no plain 2D picture)"));
+            continue;
+        };
+        let Some(data) = t.bytes(&b) else {
+            missing.push(format!("{rel} (cut short)"));
+            continue;
+        };
+        match dec.decode(t.format, t.width, t.height, t.gobs, data) {
+            Some(rgba) => {
+                let png = content::assets::png::encode_rgba(t.width, t.height, &rgba)
+                    .ok_or_else(|| Error::Failed(format!("{rel}: its PNG could not be made")))?;
+                super::pack::write_whole(&file, &png)?;
+                cache.insert(key, stamp.clone());
+                index_textures.insert(tex.clone(), json!(format!("game/textures/{tex}.png")));
+                made += 1;
+            }
+            None => missing.push(format!("{rel} (format {:#x} not decoded)", t.format)),
+        }
+    }
+    if decoder.is_none() && untextured > 0 {
+        out.line(format!(
+            "warning: no {RENDERER} found beside the game (--renderer FILE): {untextured} textures not written, the \
+             models untextured"
+        ));
+    }
+
+    let index = json!({
+        "catalog": SHAPE,
+        "notice": gamedata::NOTICE,
+        "mod": id,
+        "game": stamp,
+        "actors": index_actors,
+        "textures": index_textures,
+        "missing": missing,
+    });
+    let text = serde_json::to_string_pretty(&index).map_err(|e| Error::Failed(e.to_string()))? + "\n";
+    super::pack::write_whole(&target.join("index.json"), text.as_bytes())?;
+    let c = serde_json::to_string_pretty(&cache).map_err(|e| Error::Failed(e.to_string()))? + "\n";
+    super::pack::write_whole(&cache_file, c.as_bytes())?;
+    out.line(format!(
+        "wrote {}: {} actors, {} textures ({made} made, {kept} kept){} (made of your own game: never commit or ship it)",
+        target.display(),
+        index["actors"].as_object().map_or(0, serde_json::Map::len),
+        index["textures"].as_object().map_or(0, serde_json::Map::len),
+        if missing.is_empty() { String::new() } else { format!(", {} missing", missing.len()) },
+    ));
+    out.result(json!({"folder": target.display().to_string(), "made": made, "kept": kept, "missing": missing}));
+    Ok(())
+}
+
+/// The textures an actor's entry named in the index already written.
+fn previous_textures(target: &Path, actor: &str) -> Vec<String> {
+    std::fs::read(target.join("index.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| {
+            v["actors"][actor]["textures"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|t| t.as_str().map(str::to_owned)).collect())
+        })
+        .unwrap_or_default()
+}
+
+/// The folder of `--game DIR` holding the game's romfs index: DIR's own or its `data/`.
+fn game_folder(dir: &str) -> Result<PathBuf> {
+    let d = std::path::absolute(dir).unwrap_or_else(|_| PathBuf::from(dir));
+    [d.clone(), d.join("data")]
+        .into_iter()
+        .find(|p| p.join(game_files::romfs::INDEX_FILE).is_file() || p.join("romfs").is_dir())
+        .ok_or_else(|| {
+            Error::Failed(format!(
+                "--game {}: no game's files there ({} or romfs/, in it or in its data/)",
+                d.display(),
+                game_files::romfs::INDEX_FILE
+            ))
+        })
+}
+
+/// The game's stamp: the version folder's name and its romfs index's size and time (a new game build makes all again).
+fn game_stamp(cx: &BuilderCx<'_>) -> String {
+    let Some(v) = &cx.version_dir else { return "unknown".into() };
+    let idx = v.join(game_files::romfs::INDEX_FILE);
+    let meta = std::fs::metadata(&idx).ok();
+    let time = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    format!(
+        "{}:{}:{}",
+        v.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        meta.map_or(0, |m| m.len()),
+        time.map_or(0, |t| t.as_secs())
+    )
+}
+
+/// Every identifier-like word of the folder's text files and `.glb` JSON chunks.
+fn gather(dir: &Path, depth: usize, words: &mut BTreeSet<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(kind) = entry.file_type() else { continue };
+        let path = entry.path();
+        if kind.is_dir() {
+            if depth < 32 && !SKIP_DIRS.contains(&name.as_str()) && !name.starts_with('.') {
+                gather(&path, depth + 1, words);
+            }
+            continue;
+        }
+        if !kind.is_file() || entry.metadata().is_ok_and(|m| m.len() > TEXT_MAX) {
+            continue;
+        }
+        let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        let text = if TEXT_EXT.contains(&ext.as_str()) {
+            std::fs::read(&path).ok()
+        } else if ext == "glb" {
+            std::fs::read(&path).ok().and_then(|b| content::assets::gltf::glb(&b).ok().map(|(j, _)| j.to_vec()))
+        } else {
+            None
+        };
+        if let Some(t) = text {
+            for w in t.split(|c: &u8| !(c.is_ascii_alphanumeric() || *c == b'_')) {
+                if w.len() >= 4 && w.len() <= 96 && w.contains(&b'_') && w[0].is_ascii_alphabetic() {
+                    words.insert(String::from_utf8_lossy(w).into_owned());
+                }
+            }
+        }
+    }
+}
+
+/// A model as a binary glTF: one mesh, one primitive a shape, a material per game material (its albedo the
+/// `../textures/<Tex>.png` beside it), the shapes' names kept.
+pub(crate) fn glb(name: &str, m: &bfres_read::Model) -> Vec<u8> {
+    let mut bin: Vec<u8> = Vec::new();
+    let mut views = Vec::new();
+    let mut accessors = Vec::new();
+    let mut push = |bin: &mut Vec<u8>, bytes: &[u8], target: u32| -> usize {
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+        views.push(json!({"buffer": 0, "byteOffset": bin.len(), "byteLength": bytes.len(), "target": target}));
+        bin.extend_from_slice(bytes);
+        views.len() - 1
+    };
+    let mut prims = Vec::new();
+    for p in &m.primitives {
+        // (a shape whose material names no texture is a fade or effect shell the game draws over the model only in
+        // passing: left out, or it hides the model in Blender)
+        let textured = m.materials.get(p.material).is_some_and(|mat| !mat.textures.is_empty());
+        if p.positions.is_empty() || p.indices.is_empty() || !textured {
+            continue;
+        }
+        let f3 = |v: &[[f32; 3]]| v.iter().flat_map(|a| a.iter().flat_map(|c| c.to_le_bytes())).collect::<Vec<u8>>();
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for q in &p.positions {
+            for k in 0..3 {
+                lo[k] = lo[k].min(q[k]);
+                hi[k] = hi[k].max(q[k]);
+            }
+        }
+        let vp = push(&mut bin, &f3(&p.positions), 34962);
+        accessors.push(json!({"bufferView": vp, "componentType": 5126, "count": p.positions.len(), "type": "VEC3",
+            "min": lo, "max": hi}));
+        let pos = accessors.len() - 1;
+        let vn = push(&mut bin, &f3(&p.normals), 34962);
+        accessors.push(json!({"bufferView": vn, "componentType": 5126, "count": p.normals.len(), "type": "VEC3"}));
+        let nrm = accessors.len() - 1;
+        let uv: Vec<u8> = p.uvs.iter().flat_map(|a| a.iter().flat_map(|c| c.to_le_bytes())).collect();
+        let vu = push(&mut bin, &uv, 34962);
+        accessors.push(json!({"bufferView": vu, "componentType": 5126, "count": p.uvs.len(), "type": "VEC2"}));
+        let tex = accessors.len() - 1;
+        let idx: Vec<u8> = p.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        let vi = push(&mut bin, &idx, 34963);
+        accessors.push(json!({"bufferView": vi, "componentType": 5125, "count": p.indices.len(), "type": "SCALAR"}));
+        let ind = accessors.len() - 1;
+        let mut prim = json!({"attributes": {"POSITION": pos, "NORMAL": nrm, "TEXCOORD_0": tex}, "indices": ind,
+            "extras": {"shape": p.name}});
+        if p.material < m.materials.len() {
+            prim["material"] = json!(p.material);
+        }
+        prims.push(prim);
+    }
+    // the materials, their textures by file
+    let mut images: Vec<String> = Vec::new();
+    let image_of = |t: &str, images: &mut Vec<String>| -> usize {
+        images.iter().position(|i| i == t).unwrap_or_else(|| {
+            images.push(t.to_owned());
+            images.len() - 1
+        })
+    };
+    let materials: Vec<Value> = m
+        .materials
+        .iter()
+        .map(|mat| {
+            let mut v = json!({"name": mat.name, "extras": {"textures": mat.textures},
+                "pbrMetallicRoughness": {"metallicFactor": 0.0, "roughnessFactor": 0.9}});
+            if let Some(alb) = mat.albedo() {
+                v["pbrMetallicRoughness"]["baseColorTexture"] = json!({"index": image_of(alb, &mut images)});
+                v["extras"]["game_texture"] = json!(alb);
+            }
+            // (the game's normal maps hold two channels, x and y: a glTF normal map wants three, so it is named in
+            // extras only, for the Blender materials to rebuild z from)
+            if let Some(n) = mat.normal() {
+                v["extras"]["normal"] = json!(n);
+            }
+            v
+        })
+        .collect();
+    let doc = json!({
+        "asset": {"version": "2.0", "generator": "Longshot.exe mod catalog (made of your own game's model: never ship it)"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": name, "extras": {"catalog": 1, "actor": name}}],
+        "materials": materials,
+        "images": images.iter().map(|t| json!({"uri": format!("../textures/{t}.png"), "name": t})).collect::<Vec<_>>(),
+        "textures": (0..images.len()).map(|i| json!({"source": i, "sampler": 0})).collect::<Vec<_>>(),
+        "samplers": [{"wrapS": 10497, "wrapT": 10497}],
+        "accessors": accessors,
+        "bufferViews": views,
+        "buffers": [{"byteLength": bin.len()}],
+    });
+    // (a model with no drawn shape, only effect shells, is a node with no mesh: glTF wants a mesh's primitives)
+    let mut doc = doc;
+    if !prims.is_empty() {
+        doc["nodes"][0]["mesh"] = json!(0);
+        doc["meshes"] = json!([{"name": name, "primitives": prims}]);
+    }
+    let mut text = serde_json::to_vec(&doc).unwrap_or_default();
+    while !text.len().is_multiple_of(4) {
+        text.push(b' ');
+    }
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+    let total = 12 + 8 + text.len() + 8 + bin.len();
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(b"glTF");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"JSON");
+    out.extend_from_slice(&text);
+    out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"BIN\0");
+    out.extend_from_slice(&bin);
+    out
+}
+
+/// The game's own texture decoder, from its renderer library. (The builder's one foreign call: the decoder is the
+/// game's C++, loaded by name as the game's host loads it; allowed here only, for this one export.)
+struct Renderer {
+    _lib: libloading::Library,
+    decode: unsafe extern "C" fn(u32, u32, u32, u32, *const u8, u64, *mut u8) -> i32,
+}
+
+#[allow(unsafe_code)]
+impl Renderer {
+    /// The renderer named, else the one beside the game: the version folder's, its parents', the builder's own folder
+    /// and its `rt-*` runtimes.
+    fn find(named: Option<&Path>, cx: &BuilderCx<'_>) -> Option<Self> {
+        let mut places: Vec<PathBuf> = Vec::new();
+        if let Some(n) = named {
+            places.push(n.to_path_buf());
+        }
+        if let Some(v) = &cx.version_dir {
+            places.extend(v.ancestors().take(4).map(|d| d.join(RENDERER)));
+        }
+        if let Some(exe) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+            places.push(exe.join(RENDERER));
+            if let Ok(rd) = std::fs::read_dir(&exe) {
+                let mut rts: Vec<PathBuf> = rd
+                    .flatten()
+                    .filter(|e| e.file_name().to_string_lossy().starts_with("rt-"))
+                    .map(|e| e.path().join(RENDERER))
+                    .collect();
+                rts.sort();
+                places.extend(rts);
+            }
+        }
+        places.into_iter().filter(|p| p.is_file()).find_map(|p| {
+            // SAFETY: the game's own renderer library, loaded for its one self-contained decode export (no init
+            // runs it: gpu/vk/vk_api.h's mkwvk_texture_decode needs no Vulkan and no mkwvk_init).
+            let lib = unsafe { libloading::Library::new(&p) }.ok()?;
+            let decode = unsafe {
+                *lib.get::<unsafe extern "C" fn(u32, u32, u32, u32, *const u8, u64, *mut u8) -> i32>(
+                    b"mkwvk_texture_decode\0",
+                )
+                .ok()?
+            };
+            Some(Self { _lib: lib, decode })
+        })
+    }
+
+    /// Level 0 of a BNTX texture as RGBA8 (`None`: a format the decoder does not take, or data cut short).
+    fn decode(&self, format: u32, width: u32, height: u32, gobs: u32, data: &[u8]) -> Option<Vec<u8>> {
+        if width == 0 || height == 0 || width > 16384 || height > 16384 {
+            return None;
+        }
+        let mut rgba = vec![0u8; width as usize * height as usize * 4];
+        // SAFETY: rgba holds width * height * 4 bytes, data its len, as the export asks.
+        let r =
+            unsafe { (self.decode)(format, width, height, gobs, data.as_ptr(), data.len() as u64, rgba.as_mut_ptr()) };
+        (r == 1).then_some(rgba)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::Scratch;
+
+    #[test]
+    fn a_model_s_glb_reads_back() {
+        let m = bfres_read::Model {
+            materials: vec![bfres_read::Material {
+                name: "Mt".into(),
+                textures: vec!["Pot_Alb".into(), "Pot_Nrm".into()],
+            }],
+            primitives: vec![bfres_read::Primitive {
+                name: "Shape".into(),
+                material: 0,
+                positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                normals: vec![[0.0, 0.0, 1.0]; 3],
+                uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+                indices: vec![0, 1, 2],
+            }],
+        };
+        let g = glb("Obj_Pot", &m);
+        let (json, bin) = content::assets::gltf::glb(&g).expect("a glb");
+        let v: Value = serde_json::from_slice(json).unwrap();
+        assert_eq!(v["nodes"][0]["extras"]["catalog"], 1);
+        assert_eq!(v["images"][0]["uri"], "../textures/Pot_Alb.png");
+        assert_eq!(v["materials"][0]["extras"]["normal"], "Pot_Nrm");
+        assert_eq!(v["materials"][0]["extras"]["game_texture"], "Pot_Alb");
+        assert_eq!(v["accessors"][0]["count"], 3);
+        assert_eq!(bin.map_or(0, <[u8]>::len) % 4, 0);
+    }
+
+    #[test]
+    fn the_names_are_gathered_from_text_and_glb_but_not_vendor() {
+        let s = Scratch::new("catalog-names");
+        s.write(
+            "m/data/maps/a/make.py",
+            "empty(\"Rock\", actor=\"Land_Goron_Prop_A_75\")\ngame_material(\"x\", \"CmnTex_Rock_A_Alb\")",
+        );
+        s.write("m/vendor/x.js", "Obj_Vendor_Only_A");
+        s.write("m/src/a.ts", "const look = \"Npc_Goron_GON_001\";");
+        let mut w = BTreeSet::new();
+        gather(&s.path().join("m"), 0, &mut w);
+        assert!(
+            w.contains("Land_Goron_Prop_A_75") && w.contains("CmnTex_Rock_A_Alb") && w.contains("Npc_Goron_GON_001")
+        );
+        assert!(!w.contains("Obj_Vendor_Only_A"));
+    }
+}
