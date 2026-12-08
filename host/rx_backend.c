@@ -677,8 +677,8 @@ static const MkwVkHost vk_host = {
     .output_picture = host_output_picture,   /* (version 96, longshot) */
     .page_written = host_page_written,   /* (version 97, longshot: one page's write mark, for a read of a page under repair) */
     .ui_hits = hos_display_ui_hits,   /* (version 100, longshot: a click over a UI window is the UI's, the same files) */
-    .nvn_program_bound = nvn_program_bound,   /* (version 102, longshot: a released program's code kept while a recording binds it) */
-    .nvn_gpu_snapshot = nvn_gpu_snapshot,   /* (version 102, longshot: and read by a copy that holds the mapping, commits nothing) */
+    .nvn_program_bound = nvn_program_bound,   /* (version 103, longshot: a released program's code kept while a recording binds it) */
+    .nvn_gpu_snapshot = nvn_gpu_snapshot,   /* (version 103, longshot: and read by a copy that holds the mapping, commits nothing) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */
