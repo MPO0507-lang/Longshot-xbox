@@ -9,7 +9,7 @@ api = "0.1"
 runtime = "js"
 entry = "src/index.ts"
 exports = ["register", "reportProgress"]
-requires = ["items.held", "game.flags.placement", "content.read.placements", "world.destinations"]
+requires = ["items.held", "items.checksReset", "game.flags.placement", "content.read.placements", "world.destinations"]
 # Register after Longshot Options so hiding Achievements leaves the top row occupied.
 dependencies = ["? system/menu-button"]
 permissions = ["state.read", "content.read", "items.read", "storage", "ui.hud", "ui.settings", "ui.pausemenu", "ui.window", "input.read", "settings.read"]

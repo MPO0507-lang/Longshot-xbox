@@ -256,7 +256,7 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         | "world.overlapCapsule"
         | "world.overlapBox" => game_core::rays::features() & game_core::rays::SHAPES != 0,
         "items" => items.checked || items.granted || items.give || items.held,
-        "items.checked" => items.checked,
+        "items.checked" | "items.checksReset" => items.checked,
         "items.granted" => items.granted,
         "items.grant" | "items.pending" | "items.remove" => items.give,
         "items.held" => items.held,

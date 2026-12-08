@@ -131,7 +131,7 @@ function loadPlacements(): void {
     log.debug("Loaded " + rewardPlacementIds.size + " achievement chest placements, "
       + checks.skulltulas.size + " Gold Skulltulas, " + checks.bossContainers.size + " boss Heart Containers, and "
       + (checks.heartPieces.size + checks.heartPieceFlags.size) + " Piece of Heart flag candidates.");
-    reconcile();
+    queueReconcile();
   }).catch((error: unknown) => {
     if (loadingPlacements !== scan) return;
     loadingPlacements = undefined;

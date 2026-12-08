@@ -527,9 +527,7 @@ impl Services {
 
     /// Apply changes in subscriptions made later in the frame, before the next game update.
     pub(crate) fn items_sync_watch(&self, main: &MainThread, scripts: &dyn ScriptHost) {
-        let f = game_core::items::features();
-        let watch = (f.checked || f.granted || f.give || f.held)
-            && (self.held_by_any_p(Permission::ItemsGrant) || self.items_listened(scripts));
+        let watch = self.held_by_any_p(Permission::ItemsGrant) || self.items_listened(scripts);
         game_core::items::watch(main, watch);
     }
 
@@ -553,7 +551,6 @@ impl Services {
             Vec::new()
         };
         let grant = !grant_ids.is_empty();
-        let f = game_core::items::features();
         let disk = std::sync::Arc::clone(&self.disk);
         self.items.get_mut().frames += 1;
         // (what became of the slots: followed whether or not a mod grants now, as the file holds their grants)
@@ -582,7 +579,7 @@ impl Services {
             self.items.get_mut().checks_reset = seen.checks_reset;
             self.items_apply(seen, main, scripts);
             let serial = self.storage.get_mut().save_serial();
-            if self.items.get_mut().may_give(serial, reloaded) && grant && f.give {
+            if self.items.get_mut().may_give(serial, reloaded) && grant && game_core::items::features().give {
                 let now = self.storage.get_mut().slot(main);
                 self.give_one(main, &grant_ids, now);
             }
