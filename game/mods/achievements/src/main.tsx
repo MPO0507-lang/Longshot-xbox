@@ -320,8 +320,9 @@ const SettingsAchievementCard = memo(function SettingsAchievementCard({ entry, t
   return achievementCard(entry, earned, progress, undefined, false, time, actorName);
 });
 
-// Leave room in the shared mod node budget for the pause tab and HUD, even with a full registration catalog.
-const settingsPageSize = 160;
+// The Mods tab hosts the catalog at its full measured height. Leave room for wrapped descriptions
+// under the host's 16,384-unit layout limit while keeping the menu's existing scroll container.
+const settingsPageSize = 32;
 
 function SettingsCatalog({ entries, earned, progress, bossTimes, bossNames, language }: ReturnType<typeof catalogView> & {
   language: string;

@@ -1,5 +1,5 @@
 import { LimitError } from "longshot";
-import type { Tests } from "longshot/testing";
+import type { FakeGame, Tests } from "longshot/testing";
 import { read } from "longshot/content";
 import { flags } from "longshot/game";
 import { destinations } from "longshot/world";
@@ -10,6 +10,28 @@ import type { ProgressSource } from "../src/catalog.ts";
 import { pausePanelGeometry, rowCounter, selectedAchievementTitle, sidebarHighlight } from "../src/browser.tsx";
 import { rupeeTiers } from "../src/toast.tsx";
 import { readCollectibleChecks, readRewardChests } from "../src/rewards.ts";
+
+// Read rendered cards on every page, including achievements that move as they unlock.
+async function settingsCatalogTexts(game: FakeGame): Promise<string[]> {
+  const button = (focusKey: string) => game.ui.query({ focusKey });
+  const turn = async (direction: "previous" | "next"): Promise<boolean> => {
+    const control = button("catalog-" + direction);
+    if (!control || control.props?.disabled) return false;
+    game.ui.activate(control);
+    await game.frames(8);
+    return true;
+  };
+
+  await game.frames(8);
+  while (await turn("previous")) {
+    // Start at page 1 on each read.
+  }
+  const texts: string[] = [];
+  do {
+    texts.push(...game.ui.nodes("settings").flatMap(({ text }) => text === undefined ? [] : [text]));
+  } while (await turn("next"));
+  return texts;
+}
 
 const hammerChest = "0000000000000001";
 const dekuShieldChest = "0000000000000002";
@@ -120,8 +142,9 @@ export default {
       game.seedStorage("profile", { unlocked: { revision: 2, ids: previouslyEarned } });
       game.ui.host("system/achievements", "settings");
       game.setFlag(quest, "Step01", { kind: "enum" }).setHeld(mask, 1).enterMap("test-field");
-      await game.waitFor(() => game.ui.text().includes("A shopkeeper needs help finding customers."), 120);
-      assert.ok(!game.ui.text().includes("Mask of Truth"));
+      const lockedText = (await settingsCatalogTexts(game)).join(" ");
+      assert.ok(lockedText.includes("A shopkeeper needs help finding customers."));
+      assert.ok(!lockedText.includes("Mask of Truth"));
       assert.deepEqual(unlocked(), previouslyEarned);
 
       game.setFlag(quest, "Step02", { kind: "enum" });
@@ -175,7 +198,7 @@ export default {
       game.seedStorage("profile", { unlocked: { revision: 2, ids: regularIds.filter((id) => id !== added) } });
       game.ui.host("system/achievements", "settings");
       game.enterMap("test-field").setPlayer({ rupees: 0, maxRupees: 99 });
-      await game.waitFor(() => game.ui.text().includes("Carry Ten Rupees"), 120);
+      assert.ok((await settingsCatalogTexts(game)).includes("Carry Ten Rupees"));
       assert.ok(example.started);
       assert.ok(!game.logs.some(({ text }) => text === "Unlocked achievement: " + goldId));
 
@@ -298,7 +321,7 @@ export default {
       await game.frames(12);
       checkHeight();
       assert.ok(game.ui.text().includes("2 / " + pageCount), "The page indicator advances to page 2");
-      assert.ok(game.ui.nodes("settings").some(({ text }) => text === "Green Rupee" || text === "Blue Rupee" || text === "Red Rupee"),
+      assert.ok(game.ui.nodes("settings").filter(({ text }) => text?.endsWith(" Rupee")).length > 4,
         "Page 2 shows achievement cards");
       assert.ok(!game.ui.text().includes("Carry Ten Rupees"), "Page 2 removes the page 1 cards");
       assert.equal(preview()?.id, toast.id);
@@ -508,14 +531,17 @@ export default {
         .setFlag(rematch + ".HaveRecordedTime", 1, { kind: "bool" })
         .setFlag(rematch + ".BestTimeFrame", 3600, { kind: "float" })
         .enterMap("EnemyMuseum");
-      await game.waitFor(() => game.ui.text().includes("Defeat this foe in the story to reveal achievement conditions."), 180);
+      const hidden = (await settingsCatalogTexts(game)).join(" ");
+      assert.ok(hidden.includes("Defeat this foe in the story to reveal achievement conditions."));
       assert.deepEqual(unlocked(), []);
-      assert.ok(!game.ui.text().includes("Big Octo"));
+      assert.ok(!hidden.includes("Big Octo"));
 
       game.loadSlot(1).setFlag(story, 1, { kind: "bool" })
         .setFlag(rematch + ".HaveRecordedTime", 0, { kind: "bool" }).enterMap("InsideJabuJabuBelly");
-      await game.waitFor(() => game.ui.text().includes("Defeat Big Octo"), 180);
-      await game.waitFor(() => game.ui.text().includes("Big Octo - Master Time"), 180);
+      await game.waitFor(() => unlocked().includes(green), 180);
+      const revealed = await settingsCatalogTexts(game);
+      assert.ok(revealed.includes("Defeat Big Octo"));
+      assert.ok(revealed.includes("Big Octo - Master Time"));
       assert.deepEqual(unlocked(), [green]);
 
       game.loadSlot(0).setFlag(story, 0, { kind: "bool" })
@@ -633,33 +659,42 @@ export default {
       game.contentData({ placements: testPlacements });
       game.ui.host("system/achievements", "settings");
       game.loadSlot(0).enterMap("test-field");
-      await game.waitFor(() => game.ui.text().includes("Defeat this foe in the story to reveal achievement conditions."), 180);
-      assert.ok(!game.ui.text().includes("Gohma - Gold Time"));
-      assert.ok(!game.ui.text().includes("Best time — · Target 00:40"));
+      const hidden = await settingsCatalogTexts(game);
+      assert.ok(hidden.includes("Defeat this foe in the story to reveal achievement conditions."));
+      assert.ok(!hidden.includes("Gohma - Gold Time"));
+      assert.ok(!hidden.includes("Best time — · Target 00:40"));
       assert.equal(earned(), undefined);
 
       game.setFlag("Gohma_DefeatBoss", 1, { kind: "bool" });
-      await game.waitFor(() => game.ui.text().includes("Gohma - Gold Time"), 180);
-      await game.waitFor(() => game.ui.text().includes("Best time — · Target 00:40"), 180);
+      await game.frames(12, { dt: 0.1 });
+      const revealed = await settingsCatalogTexts(game);
+      assert.ok(revealed.includes("Gohma - Gold Time"));
+      assert.ok(revealed.includes("Best time — · Target 00:40"));
       assert.deepEqual(earned(), { revision: 2, ids: [green] });
 
       game.enterMap("EnemyMuseum").setFlag(record, 1, { kind: "bool" }).setFlag(best, 5415, { kind: "float" });
-      await game.waitFor(() => game.ui.text().includes("Best time 00:45 · Target 00:40"), 180);
-      assert.ok(game.ui.text().includes("Gohma - Gold Time"));
-      await game.waitFor(() => game.ui.text().includes("Best time 00:45 · Target 00:20"), 180);
+      await game.frames(12, { dt: 0.1 });
+      const missed = await settingsCatalogTexts(game);
+      assert.ok(missed.includes("Best time 00:45 · Target 00:40"));
+      assert.ok(missed.includes("Gohma - Gold Time"));
+      assert.ok(missed.includes("Best time 00:45 · Target 00:20"));
       assert.deepEqual(earned(), { revision: 2, ids: [green] });
 
       game.setFlag(best, 4800, { kind: "float" });
-      await game.waitFor(() => game.ui.text().includes("Best time 00:40 · Target 00:40"), 180);
+      await game.frames(12, { dt: 0.1 });
+      assert.ok((await settingsCatalogTexts(game)).includes("Best time 00:40 · Target 00:40"));
       assert.deepEqual(earned(), { revision: 2, ids: [green, gold] });
 
       game.setFlag(best, 2400, { kind: "float" });
-      await game.waitFor(() => game.ui.text().includes("Best time 00:20 · Target 00:20"), 180);
+      await game.frames(12, { dt: 0.1 });
+      assert.ok((await settingsCatalogTexts(game)).includes("Best time 00:20 · Target 00:20"));
       assert.deepEqual(earned(), { revision: 2, ids: [green, gold, master] });
 
       game.loadSlot(1).setFlag(record, 0, { kind: "bool" });
-      await game.waitFor(() => !game.ui.text().includes("Best time 00:20"), 180);
-      await game.waitFor(() => game.ui.text().includes("Best time — · Target 00:20"), 180);
+      await game.frames(12, { dt: 0.1 });
+      const reloaded = (await settingsCatalogTexts(game)).join(" ");
+      assert.ok(!reloaded.includes("Best time 00:20"));
+      assert.ok(reloaded.includes("Best time — · Target 00:20"));
       assert.deepEqual(earned(), { revision: 2, ids: [green, gold, master] });
     },
   },
@@ -708,7 +743,7 @@ export default {
       game.loadSlot(0).checkPlace(hammerChest);
       for (const { id } of skulltulaPlacements) game.checkPlace(id);
       game.enterMap("test-field");
-      await game.frames(32);
+      await game.waitFor(() => (game.storedData("profile")?.["unlocked-base"] as { ids: string[] })?.ids.includes(goldId), 180);
       assert.deepEqual(game.storedData("profile")?.["unlocked-base"], {
         revision: 2, ids: [...earned, "megaton-hammer", "first-skulltula", "skulltulas-10", "skulltulas-100", goldId],
       });
@@ -744,8 +779,8 @@ export default {
     run: async (game, assert) => {
       game.setSetting("achievements_enabled", true);
       game.ui.host("system/achievements", "settings");
-      await game.waitFor(() => game.ui.text().includes("Learn Every Song"), 120);
-      const texts = game.ui.nodes("settings").filter((node) => node.kind === "Text").map((node) => node.text);
+      const texts = await settingsCatalogTexts(game);
+      assert.ok(texts.includes("Learn Every Song"));
       const hints = texts.flatMap((text, index) => text === "Hidden achievement" ? [texts[index + 1]] : []);
       const reveal = "Defeat this foe in the story to reveal achievement conditions.";
       const timed = catalog.filter((entry) => entry.bossTiming?.challenge.storyClear);
@@ -799,18 +834,23 @@ export default {
       game.setSetting("achievements_enabled", true);
       game.contentData({ placements: testPlacements });
       game.ui.host("system/achievements", "settings");
+      // The fake game keeps its current flags when loading a slot that has never been saved.
+      game.saveGame(1);
       game.loadSlot(0).enterMap("test-field").checkPlace(skulltulaPlacements[0]!.id);
-      await game.waitFor(() => game.ui.text().includes("1 / 100"), 180);
+      await game.frames(40);
+      assert.ok((await settingsCatalogTexts(game)).includes("1 / 100"), "The first save shows one collected Skulltula.");
 
       game.setState({ mode: "title" });
       await game.frames(20, { dt: 0.1 });
-      assert.ok(!game.ui.text().includes("1 / 100"));
+      assert.ok(!(await settingsCatalogTexts(game)).includes("1 / 100"), "The title screen clears the previous save counter.");
       assert.deepEqual(game.storedData("profile")?.["unlocked-base"], { revision: 2, ids: ["first-skulltula"] });
 
       game.loadSlot(1).enterMap("test-field");
       await game.frames(40);
       game.checkPlace(skulltulaPlacements[1]!.id);
-      await game.waitFor(() => game.ui.text().includes("1 / 100"), 180);
+      await game.frames(20);
+      const secondSave = (await settingsCatalogTexts(game)).filter((text) => text.endsWith(" / 100"));
+      assert.deepEqual(secondSave, ["1 / 100"]);
       assert.deepEqual(game.storedData("profile")?.["unlocked-base"], { revision: 2, ids: ["first-skulltula"] });
     },
   },
@@ -867,7 +907,7 @@ export default {
       await game.frames(2);
       assert.equal(game.storedData("profile")?.["unlocked-base"], undefined);
       await game.frames(65);
-      const lockedText = game.ui.text();
+      const lockedText = (await settingsCatalogTexts(game)).join(" ");
       assert.ok(lockedText.includes("Hidden achievement"));
       const hammerHint = "Look for a timed challenge high inside a volcanic temple.";
       assert.ok(lockedText.includes(hammerHint));
@@ -894,7 +934,7 @@ export default {
       await game.frames(32);
       assert.deepEqual(game.storedData("profile")?.["unlocked-base"], { revision: 2, ids: ["megaton-hammer", "first-skulltula", "skulltulas-10"] });
       assert.equal(game.storedData("global")?.unlocked, undefined);
-      const page = game.ui.text();
+      const page = (await settingsCatalogTexts(game)).join(" ");
       assert.ok(page.includes("Acquire the Hammer"));
       assert.ok(page.includes("Obtain the Megaton Hammer."));
       assert.ok(!page.includes(hammerHint));
