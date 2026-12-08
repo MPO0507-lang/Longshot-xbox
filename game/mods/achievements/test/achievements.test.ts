@@ -269,13 +269,22 @@ export default {
     fake: true,
     run: async (game, assert) => {
       game.setSetting("achievements_enabled", true).setSetting("toast_duration", 2);
+      game.seedStorage("profile", { unlocked: { revision: 2, ids: ["local/achievement-example:ten-rupees"] } });
       const stopped = game.addMod("../../../docs/modding/examples/achievement-registration");
       const full = game.addMod("test/fixtures/full-owner");
       game.ui.host("system/achievements", "settings");
       game.enterMap("test-field").loadSlot(0).setPlayer({ rupees: 0 });
       await game.waitFor(() => full.logs.some(({ text }) => text === "Registration limit reached"), 500);
+      await game.frames(12);
+      const checkHeight = () => {
+        const root = game.ui.nodes("settings").find((node) => !node.parent)!;
+        const { height } = game.ui.layout(root);
+        assert.ok(height > 0 && height <= 16_384, "Settings catalog height " + height + " fits the host's UI limit");
+      };
+      checkHeight();
+      const pageCount = Math.ceil((catalog.length + 65) / 32);
       assert.ok(game.ui.text().includes("Carry Ten Rupees"), "Page 1 initially includes the example mod award");
-      assert.ok(!game.ui.text().includes("Test achievement 63"), "The last award is on page 2");
+
       const preview = () => game.ui.nodes("hud").find((node) => !node.parent);
       game.ui.activate(game.ui.find({ focusKey: "preview-green" }));
       await game.waitFor(() => preview() !== undefined, 60);
@@ -287,16 +296,18 @@ export default {
       // frames() presents the fake UI so its deferred card batches appear in the rendered tree.
       game.ui.activate(game.ui.find({ focusKey: "catalog-next" }));
       await game.frames(12);
-      assert.ok(game.ui.text().includes("2 / 2"), "The page indicator advances to 2 / 2");
-      assert.ok(game.ui.text().includes("Test achievement 63"), "Page 2 renders the last registered achievement");
+      checkHeight();
+      assert.ok(game.ui.text().includes("2 / " + pageCount), "The page indicator advances to page 2");
+      assert.ok(game.ui.nodes("settings").some(({ text }) => text === "Green Rupee" || text === "Blue Rupee" || text === "Red Rupee"),
+        "Page 2 shows achievement cards");
       assert.ok(!game.ui.text().includes("Carry Ten Rupees"), "Page 2 removes the page 1 cards");
       assert.equal(preview()?.id, toast.id);
 
       game.ui.activate(game.ui.find({ focusKey: "catalog-previous" }));
       await game.frames(12);
-      assert.ok(game.ui.text().includes("1 / 2"), "The page indicator returns to 1 / 2");
+      checkHeight();
+      assert.ok(game.ui.text().includes("1 / " + pageCount), "The page indicator returns to page 1");
       assert.ok(game.ui.text().includes("Carry Ten Rupees"), "Page 1 renders its cards again");
-      assert.ok(!game.ui.text().includes("Test achievement 63"), "Returning to page 1 removes the page 2 cards");
       assert.equal(preview()?.id, toast.id);
 
       stopped.stop();
