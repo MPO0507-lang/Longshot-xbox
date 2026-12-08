@@ -80,13 +80,16 @@ struct Shared {
     logs: BTreeMap<String, Vec<(String, String)>>,
     jobs: Vec<Job>,
     next_ticket: i32,
+    /// The jobs the main thread holds while it runs a step (out of `jobs`): their kind, their mod, and whether
+    /// their client let go of them meanwhile.
+    held: BTreeMap<i32, (Kind, String, bool)>,
 }
 
 /// Hot reload's watch, given by the first frame: `mod_reload` asks it from the bridge's thread.
 static WATCH: OnceLock<Arc<Watch>> = OnceLock::new();
 
 static SHARED: Mutex<Shared> =
-    Mutex::new(Shared { list: None, logs: BTreeMap::new(), jobs: Vec::new(), next_ticket: 0 });
+    Mutex::new(Shared { list: None, logs: BTreeMap::new(), jobs: Vec::new(), next_ticket: 0, held: BTreeMap::new() });
 
 fn lock() -> MutexGuard<'static, Shared> {
     SHARED.lock().unwrap_or_else(PoisonError::into_inner)
@@ -221,11 +224,11 @@ fn ask(kind: Kind, id: &str, arg: Option<String>) -> Result<i32, (String, String
     let mut g = lock();
     let live = |j: &Job| matches!(j.state, JobState::Asked | JobState::Running);
     // (one live test run at a time, and one eval a mod)
-    let busy = g.jobs.iter().any(|j| {
-        live(j)
-            && ((kind == Kind::Test && j.kind == Kind::Test)
-                || (kind == Kind::Eval && j.kind == Kind::Eval && j.id == id))
-    });
+    let clash = |k: Kind, m: &str| {
+        (kind == Kind::Test && k == Kind::Test) || (kind == Kind::Eval && k == Kind::Eval && m == id)
+    };
+    let busy = g.jobs.iter().any(|j| live(j) && clash(j.kind, &j.id))
+        || g.held.values().any(|(k, m, dropped)| !dropped && clash(*k, m));
     if busy {
         let why = if kind == Kind::Test {
             "a live test run is running: one at a time"
@@ -234,7 +237,7 @@ fn ask(kind: Kind, id: &str, arg: Option<String>) -> Result<i32, (String, String
         };
         return Err(("busy".into(), why.into()));
     }
-    if g.jobs.len() >= JOBS {
+    if g.jobs.len() + g.held.len() >= JOBS {
         return Err(("busy".into(), "too many mod commands waiting".into()));
     }
     g.next_ticket = g.next_ticket.wrapping_add(1).max(1);
@@ -257,6 +260,10 @@ fn ask(kind: Kind, id: &str, arg: Option<String>) -> Result<i32, (String, String
 fn job(ticket: i32) -> J {
     let mut g = lock();
     let Some(at) = g.jobs.iter().position(|j| j.ticket == ticket && j.state != JobState::Dropped) else {
+        // (in the main thread's hands for a step: still going, unless its client let go of it)
+        if g.held.get(&ticket).is_some_and(|(_, _, dropped)| !dropped) {
+            return json!({ "state": "waiting" });
+        }
         return refusal("failed", "the job was let go");
     };
     match &g.jobs[at].state {
@@ -276,6 +283,11 @@ fn job(ticket: i32) -> J {
 
 fn drop_job(ticket: i32) {
     let mut g = lock();
+    // (held by the main thread: let go of once it is put back)
+    if let Some((_, _, dropped)) = g.held.get_mut(&ticket) {
+        *dropped = true;
+        return;
+    }
     if let Some(at) = g.jobs.iter().position(|j| j.ticket == ticket) {
         match g.jobs[at].state {
             JobState::Asked | JobState::Done(_) => {
@@ -367,6 +379,7 @@ impl Jobs {
         scripts: &mut QuickJsHost,
     ) {
         let Some(j) = take(ticket) else { return };
+        forget(ticket);
         match j.kind {
             Kind::Test if j.phase == 1 => scripts.cancel_tests(),
             // (never left off)
@@ -387,19 +400,40 @@ impl Jobs {
     ) {
         let Some(mut j) = take(ticket) else { return };
         let done = run(main, &mut j, services, loader, scripts);
-        let mut g = lock();
         if let Some(d) = done {
             j.state = JobState::Done(d);
         }
-        g.jobs.push(j);
+        put_back(j);
     }
 }
 
 /// The job of that ticket taken out of the list while the main thread works on it (put back by its caller).
+/// A job taken out of the table for the main thread to work on, without the lock: held (its client's polls answered
+/// "waiting", a drop kept) until [`put_back`] or [`forget`].
 fn take(ticket: i32) -> Option<Job> {
     let mut g = lock();
     let at = g.jobs.iter().position(|j| j.ticket == ticket)?;
-    Some(g.jobs.remove(at))
+    let j = g.jobs.remove(at);
+    g.held.insert(ticket, (j.kind, j.id.clone(), false));
+    Some(j)
+}
+
+/// A taken job back in the table; one its client let go of meanwhile is forgotten (done) or let go (still running).
+fn put_back(mut j: Job) {
+    let mut g = lock();
+    let dropped = g.held.remove(&j.ticket).is_some_and(|(_, _, dropped)| dropped);
+    if dropped {
+        if matches!(j.state, JobState::Done(_) | JobState::Asked) {
+            return;
+        }
+        j.state = JobState::Dropped;
+    }
+    g.jobs.push(j);
+}
+
+/// A taken job the main thread is done with and keeps no reply of (let go).
+fn forget(ticket: i32) {
+    lock().held.remove(&ticket);
 }
 
 type Reply = Result<J, (String, String)>;
@@ -680,5 +714,29 @@ mod tests {
         }
         assert_eq!(job(t)["state"], "done");
         assert_eq!(job(t)["code"], "failed", "taken once");
+    }
+
+    #[test]
+    fn a_job_in_the_main_threads_hands_is_waiting_and_its_drop_is_kept() {
+        // (a poll while the main thread runs the job: waiting, never "let go", and the job collected once done)
+        let t = ask(Kind::Restart, "me/held", None).unwrap();
+        let mut j = take(t).unwrap();
+        assert_eq!(job(t)["state"], "waiting", "a job being run is waiting");
+        let other = ask(Kind::Restart, "me/held", None);
+        assert!(other.is_ok(), "restarts are not one at a time");
+        drop_job(other.unwrap());
+        j.state = JobState::Done(Ok(json!({ "mod": "me/held" })));
+        put_back(j);
+        assert_eq!(job(t)["state"], "done");
+        // (a drop while it runs: kept, the job forgotten once it comes back, nothing left over)
+        // (restarts: no gate of the game's switches, which other tests change)
+        let t = ask(Kind::Restart, "me/drop", None).unwrap();
+        let mut j = take(t).unwrap();
+        assert!(lock().held.contains_key(&t), "held while it runs (counted against the jobs at once)");
+        drop_job(t);
+        j.state = JobState::Done(Ok(json!({})));
+        put_back(j);
+        assert!(lock().jobs.iter().all(|j| j.ticket != t), "a dropped job is not kept once done");
+        assert_eq!(job(t)["code"], "failed");
     }
 }
