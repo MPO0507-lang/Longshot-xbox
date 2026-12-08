@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::sync::{Arc, LazyLock};
 
 use super::*;
-use crate::disk::MemDisk;
+use crate::disk::{EditLock, MemDisk};
 use crate::mods::{Manifest, ModCx, ModError};
 use crate::script::StartError;
 use crate::value::Value;
@@ -1112,6 +1112,86 @@ fn code_accepted_without_its_grant_is_granted_it_at_the_next_start() {
     disk.put("/p/trust.json", "{\"mods\":[]}");
     assert!(!l.trust_grant("local/freecam", &hash, false, &["exefs".to_owned()]));
     assert_eq!(disk.text("/p/trust.json").as_deref(), Some("{\"mods\":[]}"), "nothing written");
+}
+
+/// A disk whose profile's edit lock another program holds for the whole wait.
+struct LockHeld(Arc<MemDisk>);
+
+impl Disk for LockHeld {
+    fn read(&self, path: &Path, limit: usize) -> Result<Vec<u8>, crate::disk::DiskError> {
+        self.0.read(path, limit)
+    }
+    fn read_inside(&self, root: &Path, rel: &str, limit: usize) -> Result<Vec<u8>, crate::disk::DiskError> {
+        self.0.read_inside(root, rel, limit)
+    }
+    fn list(&self, dir: &Path) -> Option<Vec<crate::disk::Entry>> {
+        self.0.list(dir)
+    }
+    fn kind(&self, path: &Path) -> Option<EntryKind> {
+        self.0.kind(path)
+    }
+    fn write_atomic(&self, path: &Path, data: &[u8]) -> bool {
+        self.0.write_atomic(path, data)
+    }
+    fn write_in_place(&self, path: &Path, data: &[u8]) -> bool {
+        self.0.write_in_place(path, data)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> bool {
+        self.0.rename(from, to)
+    }
+    fn remove_file(&self, path: &Path) -> bool {
+        self.0.remove_file(path)
+    }
+    fn remove_dir(&self, path: &Path) -> bool {
+        self.0.remove_dir(path)
+    }
+    fn make_dirs(&self, path: &Path) -> bool {
+        self.0.make_dirs(path)
+    }
+    fn edit_lock(&self, _profile: &Path) -> Option<EditLock> {
+        None
+    }
+}
+
+/// The trust file is changed only under the profile's edit lock, through the game's disk as the game makes it: while
+/// another program holds it, neither the start's grant nor the Accept writes it (the Accept's yes and grant last the
+/// run).
+#[test]
+fn the_trust_file_waits_for_the_profiles_edit_lock() {
+    let mem = Arc::new(MemDisk::new());
+    let dir = "/p/mods/local~freecam";
+    exefs_mod(&mem, dir, "local/freecam", "PATCHEOF");
+    mem.put("/p/profile.json", "{\"mods\":[{\"id\":\"local/freecam\",\"on\":true}]}");
+    let hash = code_hash(&[("exefs/0123456789abcdef.ips".into(), b"PATCHEOF".to_vec())]);
+    let alone = format!(
+        "{{\"mods\":[{{\"id\":\"local/freecam\",\"from\":\"{}\",\"accepted\":\"{hash}\"}}]}}",
+        disk_from(&*mem, dir)
+    );
+    mem.put("/p/trust.json", alone.clone());
+    let main = MainThread::for_tests();
+    // (the game's disk: the system's under the mod store's and the system mods', each passing the lock on)
+    let disk: Arc<dyn Disk> = Arc::new(crate::system_disk::SystemDisk::new(
+        Arc::new(crate::store_disk::StoreDisk::new(Arc::new(LockHeld(Arc::clone(&mem))), Path::new("/s"))),
+        Path::new("/g/system_mods"),
+        Vec::new(),
+    ));
+    assert!(disk.edit_lock(Path::new("/p")).is_none(), "the system disk's answer, passed on");
+    let mut cfg = config(&mem, &[]);
+    cfg.disk = Arc::clone(&disk);
+    let (l, _) = started_on(&mem, cfg);
+    assert_eq!(granted_row(&l, "local/freecam"), (false, vec![]), "not granted: the file was not changed");
+    assert_eq!(mem.text("/p/trust.json").as_deref(), Some(alone.as_str()), "the start's grant waits");
+    // (a mod not accepted yet: the Accept keeps nothing, its yes and grant last the run)
+    mem.put("/p/trust.json", "{\"mods\":[]}");
+    let mut cfg = config(&mem, &[]);
+    cfg.disk = disk;
+    let mut services = Services::for_tests(Arc::clone(&mem) as Arc<dyn Disk>);
+    let mut l = Loader::new(cfg);
+    l.start(&main, &mut services);
+    l.tab().edit(Edit::Accept { id: "local/freecam".into() });
+    l.frame(&main, &mut services, &mut Scripts::default());
+    assert_eq!(granted_row(&l, "local/freecam"), (false, vec!["exefs".to_owned()]), "for this run");
+    assert_eq!(mem.text("/p/trust.json").as_deref(), Some("{\"mods\":[]}"), "the Accept waits too");
 }
 
 /// A yes to a mod's code grants `exefs`, and nothing more: not `hooks.unsafe` for its `sites.toml` (a table may name
@@ -3091,6 +3171,9 @@ impl Disk for InPlaceOnly {
     }
     fn make_dirs(&self, path: &Path) -> bool {
         self.0.make_dirs(path)
+    }
+    fn edit_lock(&self, profile: &Path) -> Option<EditLock> {
+        self.0.edit_lock(profile)
     }
 }
 

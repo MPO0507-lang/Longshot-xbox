@@ -509,6 +509,24 @@ impl Disk for MemDisk {
 mod tests {
     use super::*;
 
+    /// The system disk's edit lock is the profile's, the launcher's and the builder's: not taken while one of theirs
+    /// holds it, and theirs waits while the game's is held.
+    #[test]
+    fn the_system_disks_edit_lock_is_the_launchers() {
+        let dir = std::env::temp_dir().join(format!("longshot-edit-lock-{}", std::process::id()));
+        let theirs = launcher_profile::edit_lock(&dir).expect("the launcher's lock");
+        assert!(OsDisk.edit_lock(&dir).is_none(), "held by another program's edit: not taken");
+        drop(theirs);
+        let ours = OsDisk.edit_lock(&dir);
+        assert!(ours.is_some(), "free: taken");
+        assert!(
+            launcher_profile::EditGuard::take(&dir, std::time::Duration::from_millis(50)).is_err(),
+            "the launcher waits while it is held"
+        );
+        drop(ours);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn names_a_mod_file_may_have() {
         for ok in ["main.js", "a b", "con2.txt", "x.y.z"] {
