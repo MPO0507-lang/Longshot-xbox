@@ -38,7 +38,8 @@ held, or held with nothing to lock on to), no Link in play, or an actor `actors.
 lock-on, read from its attention system at each call and named through the actor list as it is then, as \
 `actors.info()` is (an actor spawned this frame is there from its `spawned` event on); the system updates on the \
 game's own threads, so a change may show a frame late. Preview: the lock-on and its end seen in runs on Kokiri, Saria, a sign and Peahat \
-larvae (switching between two); an enemy dying while locked on not yet."""
+larvae (switching between two; lost out of range with the button held; killed while locked on, null from the frame \
+after its life read 0); an enemy removed (not killed) while locked on not yet."""
 returns = { type = "ActorInfo?", doc = "The actor he is locked on to now, or null." }
 
 [[function]]
@@ -51,7 +52,7 @@ target button is held (what it would lock on to), and what he is locked on to wh
 it. Null: she attends to nothing, no Link in play, or an actor `actors.list()` does not have. Read from her own state \
 at each call, as the game's QueryNaviGetAttentionActorLink and QueryNaviAttentionType read it, and named through the \
 actor list as it is then, as `actors.info()` is (a change may show a frame late). Preview: seen in runs on Kokiri, Saria, a sign and Peahat larvae as Link came near and \
-went away."""
+went away; a larva killed while locked on read null from the frame its life read 0."""
 returns = { type = "PlayerAttention?", doc = "What she attends to now, or null." }
 
 [[function]]
