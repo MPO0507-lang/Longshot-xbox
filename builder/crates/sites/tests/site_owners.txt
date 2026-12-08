@@ -218,7 +218,7 @@ ring.command	core
 ui.paneDirty	core
 ui.paneNoParent	system/widescreen
 ui.paneParent	system/widescreen
-ui.panePlaced	system/widescreen
+ui.panePlaced	core
 ui.paneSize	system/widescreen
 ui.pictureConstants	system/widescreen
 ui.pictureDraw	system/widescreen
