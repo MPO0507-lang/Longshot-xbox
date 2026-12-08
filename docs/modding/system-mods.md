@@ -257,6 +257,9 @@ permission of the caller's (`guard`), keys what it keeps by `caller()`, and limi
   crate's build (its `build.rs`, at each build: the declarations are not checked in) puts them into the API's
   `longshot.d.ts`: a dependent's `types/` (`Longshot.exe mod types`) has `"mod:system/<name>"` with no portal and no
   path. A change of its exports is a `Longshot.exe mod types --lib`; the next build of the game's Rust takes it.
+- Two do now: the Discord status (`setActivity`, `clearActivity`, [below](#other-mods-and-the-discord-status)) and the
+  first-person view (`system/first-person`'s `enable`, `disable` and `isEnabled`,
+  [the camera's page](camera.md#following-an-actor-or-a-bone)).
 - The fake game runs this checkout's system mod beside a mod that depends on it (`game.systemMod(name)`; `{ off: true }`
   switched off), as the game runs its build's ([tools.md](tools.md)).
 

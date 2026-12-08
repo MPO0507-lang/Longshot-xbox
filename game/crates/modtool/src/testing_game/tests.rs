@@ -1103,6 +1103,13 @@ fn controller_speaker_passes_its_tests() {
     system_mod_passes_its_tests("controller-speaker");
 }
 
+/// First-person view (`game/mods/first-person`) passes its own tests on the fake game: its row, the anchor and the
+/// override it makes, a caller mod's requests, a map change and another mod's camera.
+#[test]
+fn first_person_passes_its_tests() {
+    system_mod_passes_its_tests("first-person");
+}
+
 /// The test of a made-up mod (`dir`'s mod.toml and src/main.js beside its other files) run alone: it must pass.
 fn passes(s: &Scratch, dir: &str) {
     let r = run(&s.path().join(dir), None, false, &mut |_| {}).expect("a run");

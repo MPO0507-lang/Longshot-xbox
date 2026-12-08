@@ -1,0 +1,29 @@
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+id = "system/first-person"
+name = "First-person view"
+version = "1.0.0"
+description = "See through Link's eyes: a cheat, and an API other mods turn on (enable, disable, isEnabled)."
+author = "Longshot"
+license = "GPL-3.0-or-later"
+api = "0.1"
+runtime = "js"
+entry = "src/main.ts"
+permissions = ["state.read", "camera.write", "actors.read", "actors.spawn", "actors.write", "input.write", "settings.read"]
+exports = ["enable", "disable", "isEnabled"]
+multiplayer = "all"
+reads = ["system/cheats:debug_tools"]
+system = { enabled = "always" }
+
+[game]
+builds = ["*"]
+
+[[settings]]
+id = "first_person"
+type = "toggle"
+label = "First-person view"
+help = "See through Link's eyes. The right stick looks around and Link walks where you look. Cutscenes and the game's own camera moments keep their view."
+default = false
+place = { tab = "cheats", section = "movement", after = "free_camera", order = 15 }
+store = "run"
+presetExempt = true
+shownIf = "system/cheats:debug_tools"

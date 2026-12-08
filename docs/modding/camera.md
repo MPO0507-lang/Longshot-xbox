@@ -153,6 +153,13 @@ frame of delay) and hiding a part of Link's model. Each needs something of the g
 anchor above stands in for the first, and an eye inside the head with `near` about 0.2 keeps the inside of it from
 being drawn for the second.
 
+Longshot's own first-person view is this recipe as a system mod, `system/first-person`
+([game/mods/first-person](../../game/mods/first-person)): the Cheats tab's First-person view row, and `enable()`,
+`disable()` and `isEnabled()` for any mod that names it in its `dependencies`. A mod that only wants the view calls
+`enable()` rather than building its own: the view is on while any mod's request stands, and it takes the camera's
+claim only while it is on. Its anchor is a hidden `Weapon_DekuStick`: a pot on Link's head broke in the game
+(2026-12-08), and showed its Pick Up prompt while it lasted.
+
 ## Tiled photos
 
 A rig's `lens` draws one part of the view at the screen's size, so a picture larger than the screen is taken a tile at
