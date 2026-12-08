@@ -265,6 +265,7 @@ inline const char* name(unsigned pstate) {
 /// driver left them (amdgpu sets the level only once the change is made, and may have set some of its limits before it
 /// failed: the Deck's vangogh_set_performance_level sets them one by one), as a held state's refused start does, since a
 /// request for that same level again is answered without a change
+constexpr int64_t kReadGapNs = 2000000;   // (Worker::tick: 2 ms between the clock's two reads at most, 0.4 % of a tick)
 template <class Io>
 struct Worker {
     Io& io;
@@ -279,7 +280,12 @@ struct Worker {
     bool tick() {
         const Adapt before = a;
         const unsigned held = a.state;
-        const unsigned want = a.step(io.now(), io.waited());
+        // (the waits' total read between two reads of the clock, retried while a pause of the thread came between them:
+        // waits counted in a tick whose time did not hold them would overstate its share; and in a fixed order, as a
+        // call's arguments are not)
+        int64_t t = io.now(), w = io.waited(), t2 = io.now();
+        for (int i = 0; i < 3 && t2 - t > kReadGapNs; i++) t = t2, w = io.waited(), t2 = io.now();
+        const unsigned want = a.step(t, w);
         if (want == held) return true;   // (no change: nothing asked of the driver)
         char level[48] = "";
         if (!io.level(level, sizeof level)) {

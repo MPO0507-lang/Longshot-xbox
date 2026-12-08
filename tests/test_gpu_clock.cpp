@@ -149,6 +149,19 @@ struct FakeStart {
     void adapt(int f, uint32_t id, unsigned p) { calls += 'a'; adapt_fd = f, adapt_id = id, adapted = p; }
 };
 
+// (FakeIo whose thread pauses 250 ms once, right after a read of the clock, the game's waits going on at `rate` meanwhile)
+struct PausingIo : FakeIo {
+    mutable int64_t pt = 0, pw = 0;
+    mutable bool pause_next = false;
+    double rate = 0.099;
+    int64_t now() const {
+        const int64_t r = pt;
+        if (pause_next) pause_next = false, pt += 250'000'000, pw += (int64_t)(rate * 250'000'000);
+        return r;
+    }
+    int64_t waited() const { return pw; }
+};
+
 // (a tick every half second as adapt_start makes them, the game waiting for the GPU share of each)
 static bool tick(gpu_clock::Worker<FakeIo>& wk, double share) {
     wk.io.t += 500'000'000;
@@ -183,6 +196,8 @@ int main() {
     expect(!steam_deck("AMD Unknown (RADV VANGOGH)", nullptr, true, 0x1002, 0x1436) &&
                !steam_deck("Another GPU", nullptr, true, 0x10DE, 0x1435) && !deck_apu(nullptr, 0x8086, 0x163F),
            "another device, or the same number of another vendor, is not the Deck");
+    expect(deck_apu("AMD Unknown (RADV VANGOGH)", 0x1002, 0x1435) && deck_apu("AMD Unknown (RADV VANGOGH)", 0x1002, 0x163F),
+           "deck_apu (device_policy.h's, Auto's): the Deck by its PCI devices too");
     Facts unset;
     unset.amd = true, unset.deck = true, unset.auto_adapt = true, unset.level = "auto";
     expect(choose(unset).pstate == STANDARD && choose(unset).adapt && looked_at(unset),
@@ -719,6 +734,19 @@ int main() {
         while (io.asked.size() == 3 && io.t < 110 * s) tick(wk, 0.12);
         expect(tried && back && io.asked.size() == 4 && io.asked[3].second == STANDARD && io.asked[3].first >= 101 * s,
                "worker: the standard's try timed from the change made: back at the peak 5.94 s after it, the hold doubled (60 s)");
+    }
+    {   // (a pause of the rule's thread between its read of the clock and its read of the waits, 250 ms at a tick of each
+        // look, the game waiting 9.9 % of the time throughout: the pause's waits are not charged to the tick before it,
+        // so the scene stays at the standard (sol round 76: read in that order once, its tick was 14.85 % and the look 10.3 %))
+        PausingIo io;
+        Worker<PausingIo> wk(io, STANDARD);
+        bool on = true;
+        for (int i = 1; on && i <= 240; i++) {
+            io.pt += 500'000'000, io.pw += (int64_t)(io.rate * 500'000'000);
+            io.pause_next = i % 4 == 1;
+            on = wk.tick();
+        }
+        expect(on && io.asked.empty(), "worker: a pause between the clock's read and the waits' read: 9.9 % waits stay at the standard");
     }
     {   // (a scene that waits for the CPU: nothing read, nothing asked)
         FakeIo io;

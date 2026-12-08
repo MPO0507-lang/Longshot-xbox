@@ -96,7 +96,7 @@ struct DeviceFacts {
     bool amd_win() const { return windows && driver_id == VK_DRIVER_ID_AMD_PROPRIETARY; }
     bool radv() const { return driver_id == VK_DRIVER_ID_MESA_RADV; }
     bool radv_gcn() const { return radv() && !storage_io16; }
-    bool deck_apu() const { return gpu_clock::deck_apu(device_name); }
+    bool deck_apu() const { return gpu_clock::deck_apu(device_name, vendor_id, device_id); }   // (by its PCI device too)
     bool handheld() const { return (steam_deck_env && integrated()) || deck_apu(); }   // (auto_profile's hw.handheld)
     GpuArch arch() const { return classify_gpu_arch(vendor_id, device_id, device_name, radv_gcn()); }
     const char* arch_name() const { return gpu_arch_name(arch()); }

@@ -207,7 +207,9 @@ struct DrmStart {
             logf("vk: GPU clock: the driver's own: no amdgpu context on %s (%s)", node_path, strerror(errno));
             return false;
         }
-        id = a.out.alloc.ctx_id;
+        CtxOut out;   // (the reply's bytes, copied out: a.in is the member last written here)
+        memcpy(&out, &a, sizeof out);
+        id = out.alloc.ctx_id;
         return true;
     }
     static bool state(int fd, uint32_t id, unsigned pstate) {
@@ -223,6 +225,11 @@ struct DrmStart {
     void held(const gpu_clock::Choice& c, const char* level) const {
         char now[48] = "";
         read_line(path, now, sizeof now);
+        if (now[0] && strcmp(now, c.pstate == gpu_clock::PEAK ? "profile_peak" : "profile_standard")) {   // (set between the two)
+            logf("vk: GPU clock: amdgpu's %s power state asked (%s), but the power level now reads %s, set elsewhere meanwhile: it "
+                 "stays theirs", gpu_clock::name(c.pstate), c.why, now);
+            return;
+        }
         logf("vk: GPU clock: amdgpu's %s power state held while the game runs%s (%s; the power level %s -> %s). RX_VK_GPU_CLOCK=0 "
              "leaves the clocks to the driver", gpu_clock::name(c.pstate), c.adapt ? ", then the peak where the game waits for the GPU" : "",
              c.why, level ? level : "not read", now[0] ? now : "not read");

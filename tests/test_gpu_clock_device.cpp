@@ -395,15 +395,25 @@ bool logged_soon(const char* part) {
     return logged(part);
 }
 // (the calls end with `last`, up to `ms`)
-bool calls_reach(const std::string& last, int ms) {
-    for (int i = 0; i < ms / 50; i++) {
+bool calls_reach(const std::string& last, int ms) {   // (the call anywhere in the trace: a thread may go on past it)
+    for (int i = 0;; i++) {
         {
             std::lock_guard lk(mu);
-            if (!calls.empty() && calls.back() == last) return true;
+            if (std::find(calls.begin(), calls.end(), last) != calls.end()) return true;
         }
+        if (i >= ms / 50) return false;
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
-    return false;
+}
+// (the trace up to and with the first `last`: what a thread did after it is the next check's)
+void calls_through_are(const std::string& what, const std::string& last, const std::vector<std::string>& want) {
+    std::lock_guard lk(mu);
+    const auto end = std::find(calls.begin(), calls.end(), last);
+    const std::vector<std::string> got(calls.begin(), end == calls.end() ? end : end + 1);
+    if (got != want) {
+        printf("FAIL  %s: the calls were%s\n      not%s\n", what.c_str(), joined(got).c_str(), joined(want).c_str());
+        failures++;
+    }
 }
 bool logged(const char* part) {
     std::lock_guard lk(mu);
@@ -628,11 +638,21 @@ void request_cases() {
     reset();
     mkwvk::DrmStart::close(kFd);
     calls_are("close", {kClose});
-    reset();
-    const int n = stream();
+    System peak_now;
+    peak_now.level = "profile_peak";
+    reset(peak_now);
+    int n = stream();
     d.held(gpu_clock::Choice{gpu_clock::PEAK, "test", false}, "auto");
     calls_are("held: the level read again", seq({level_read(n, 48)}));
-    check(logged("held while the game runs"), "held: logged");
+    check(logged("held while the game runs") && logged("auto -> profile_peak"), "held: logged");
+    System manual_now;
+    manual_now.level = "manual";   // (set elsewhere between the state's request and the read)
+    reset(manual_now);
+    n = stream();
+    d.held(gpu_clock::Choice{gpu_clock::STANDARD, "test", false}, "auto");
+    calls_are("held, the level set elsewhere meanwhile: the level read again", seq({level_read(n, 48)}));
+    check(logged("now reads manual, set elsewhere meanwhile") && !logged("held while the game runs"),
+          "held, the level set elsewhere meanwhile: logged so");
 }
 
 void drm_io_cases() {
@@ -942,8 +962,9 @@ void whole_cases() {
     must(calls_reach(pstate(gpu_clock::PEAK, kFd, 41), 30000), "the rule's thread: the peak within 30 s");   // (a loaded machine)
     stop.store(true);
     game.join();
-    calls_are("the rule's thread: a read that failed, no change; the level read, then the peak on the start's file and context",
-              seq({fmt("fopen %s r (none)", l129.c_str()), level_read(n, 48, l129.c_str()), pstate(gpu_clock::PEAK, kFd, 41)}));
+    calls_through_are("the rule's thread: a read that failed, no change; the level read, then the peak on the start's file and context",
+                      pstate(gpu_clock::PEAK, kFd, 41),
+                      seq({fmt("fopen %s r (none)", l129.c_str()), level_read(n, 48, l129.c_str()), pstate(gpu_clock::PEAK, kFd, 41)}));
     check(logged("could not be read; the standard state stays until it can be"), "the rule's thread: the failed read logged");
     check(logged_soon("adaptive: peak"), "the rule's thread: its change logged");
     std::this_thread::sleep_for(std::chrono::milliseconds(1600));   // (three ticks after it)
@@ -958,8 +979,8 @@ void whole_cases() {
     n = stream();
     skew.store(31000000000LL);
     must(calls_reach(pstate(gpu_clock::STANDARD, kFd, 41), 10000), "the rule's thread: the standard within 10 s of the hold");
-    calls_are("the rule's thread, the peak's hold passed: the level read, then its try of the standard",
-              seq({level_read(n, 48, l129.c_str()), pstate(gpu_clock::STANDARD, kFd, 41)}));
+    calls_through_are("the rule's thread, the peak's hold passed: the level read, then its try of the standard",
+                      pstate(gpu_clock::STANDARD, kFd, 41), seq({level_read(n, 48, l129.c_str()), pstate(gpu_clock::STANDARD, kFd, 41)}));
     check(logged_soon("adaptive: standard"), "the rule's thread: its try of the standard logged");
     // (then a level someone else set, and the game waiting again: the rule reads it before the peak, leaves it theirs and
     // ends: nothing asked, nothing closed (the context and the file last as long as the process))
