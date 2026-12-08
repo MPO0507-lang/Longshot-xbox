@@ -5,6 +5,10 @@ and the permission prompt, from the loader (`longshot/mods-host`), drawn with th
 slot `mods` of `system/menu`). docs/dev/reference/settings-declarations.md, The Mods tab system mod. The menu's search
 leads here by the event `system/menu:goto` (the same page, The menu's search).
 
+The tab is drawn from the Insert menu's first open on (`useMenu` of `longshot/settings-host/store`, hence
+`settings.host`), its first read a frame ahead of its drawing: at the game's start the loader fills the tab in, and
+reading and drawing it then, for nobody, ran past the 5 ms a built-in mod's callback may take.
+
 - `src/main.tsx`: the drawing (`longshot/ui` and its kit); `src/view.ts`: the texts and rules it draws by (pure), its
   own words in the menu's language through `longshot/i18n`'s `t`.
 - `test/`: its tests, `Longshot.exe mod test game/mods/mods-tab` (also run by `cargo test -p modtool`).

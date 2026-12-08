@@ -97,6 +97,30 @@ async function press(game: Game, k: string) {
 }
 
 export default {
+  "the tab costs nothing before the menu's first open, as the loader fills it at the start; then it is drawn": async (
+    game: Game, assert: Assert) => {
+    // (a campaign's many submods and Longshot's own mods, each with a page of settings)
+    const settings = (n: number) => Array.from({ length: n }, (_, k) => ({ key: `k${k}`, label: `Setting ${k}`,
+      help: "What it does.", kind: "toggle" }));
+    const mods = [
+      ...Array.from({ length: 35 }, (_, i) => ({ id: `system/s${i}`, name: `Built-in ${i}`, system: true,
+        page: { settings: settings(4) } })),
+      ...Array.from({ length: 17 }, (_, i) => ({ id: `local/part-${i}`, name: `Part ${i}`, detail: "A submod.",
+        page: { author: "x", state: "Running.", settings: settings(3) } })),
+    ];
+    const from = game.scriptTime.frames.length;
+    for (const n of [10, 30, mods.length]) {
+      game.modsTab.put({ mods: mods.slice(0, n) });
+      await game.frames(3);
+    }
+    const most = Math.max(0, ...(game.scriptTime.frames as number[]).slice(from));
+    assert.ok(most < 0.5 * game.cpuScale, `the menu closed, every frame's script under ${(0.5 * game.cpuScale).toFixed(2)} ms: ${most.toFixed(2)}`);
+    assert.equal(game.ui.nodes("slot").length, 0, "nothing drawn");
+    game.menu.open(true);
+    await drawn(game);
+    assert.ok(keys(game).includes("local/part-16"), `the list drawn once the menu opened: ${keys(game).join(", ")}`);
+  },
+
   "a bad list is said once: the loader's note says it, else the tab": async (game: Game, assert: Assert) => {
     const bad = "The profile's profile.json is not a list of mods, so your switches are not read (the log says why).";
     await start(game, { listBad: true, mods: [

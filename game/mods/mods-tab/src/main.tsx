@@ -22,6 +22,7 @@ import type { UiNode } from "longshot/ui";
 import { BuiltinTheme, Button, Checkbox, Choice, Column, Fact, Field, Keybind, Link, Note, Pages, ReorderList, Row, Section,
  Slider, SubPage, TextInput } from "longshot/ui/kit";
 import * as host from "longshot/mods-host";
+import { useMenu } from "longshot/settings-host/store";
 import type { ModsHostArg, ModsHostMod, ModsHostPermission, ModsHostSetting, ModsHostTab } from "longshot/mods-host";
 import log from "longshot/log";
 import { event } from "longshot/mods";
@@ -644,7 +645,7 @@ function Body({ cx, p }: { cx: Cx; p: Page }) {
 function ModsTab() {
   const [st, set] = useState<State>(START);
   const pages = useRef(new Map<string, Page>());
-  const tab = useHost(host.tab, [host.stateChanged, host.profileChanged]);
+  const tab = useHost(readTab, [host.stateChanged, host.profileChanged]);
   const state = useHost(host.state, [host.stateChanged, host.profileChanged]);
   cur.st = st;
   cur.set = set;
@@ -675,4 +676,28 @@ event<{ readonly page: Page; readonly focus: string }>("system/menu:goto").on((t
 
 // (the strings files read at the start, under its longer budget, not in the menu's first open)
 t("Keybinds");
-mount(<ModsTab />, { surface: "slot", mod: SLOT.mod, name: SLOT.name });
+/** The tab read ahead (`Opened`), taken by the next read in its place. */
+let ahead: ModsHostTab | null = null;
+const readTab = (): ModsHostTab => {
+  const got = ahead ?? host.tab();
+  ahead = null;
+  return got;
+};
+
+/** The tab, from the Insert menu's first open on (then kept, so the next opens show it at once): read in a frame of its
+ *  own, then drawn from the next. Before it nobody sees it, and at the game's start the loader fills it in: each change
+ *  a read of the whole tab and the list drawn again, milliseconds of a frame each, past the 5 ms a built-in mod's
+ *  callback may take; and a long tab's read and its drawing are milliseconds each. */
+function Opened() {
+  const { menuOpen } = useMenu();
+  const [drawn, setDrawn] = useState(false);
+  useFrame(() => {
+    if (menuOpen && !drawn) {
+      ahead = host.tab();
+      setDrawn(true);
+    }
+  });
+  return drawn ? <ModsTab /> : null;
+}
+
+mount(<Opened />, { surface: "slot", mod: SLOT.mod, name: SLOT.name });
