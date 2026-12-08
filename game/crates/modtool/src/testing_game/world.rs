@@ -2215,6 +2215,8 @@ impl World {
     /// A frame of `dt` seconds, before the mods' phase: the clock moved on, and Link's update (while he plays).
     pub fn frame(&mut self, dt: f64) {
         self.frame += 1;
+        // (the screen fade's update: a request held by deferFade is taken now, before the mods' phase)
+        game_core::call::fade::fake_update();
         // (at most an hour: a test's dt is checked by the caller's range)
         let ns = (dt.clamp(0.0, 3600.0) * 1e9).round();
         self.ns = self.ns.saturating_add(ns as i64);

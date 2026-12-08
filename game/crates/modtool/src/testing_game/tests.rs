@@ -1138,6 +1138,53 @@ update.on(() => {
     passes(&s, "t");
 }
 
+/// The game's fade layout takes a fade at its next update: a mod stopped after it asked for a `fadeOut` and before the
+/// layout took it has its open replaced by a close, so the screen never covers.
+#[test]
+fn a_mod_stopped_before_its_fade_is_taken_leaves_the_screen_clear() {
+    let s = Scratch::new("fade-pending");
+    s.write(
+        "t/mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read", "camera.write"] }"#,
+        ),
+    );
+    s.write(
+        "t/src/main.js",
+        r#"import { fadeOut, state, update } from "longshot/game";
+import log from "longshot/log";
+let n = 0;
+update.on(() => {
+  if (state().mode !== "play") return;
+  n += 1;
+  if (n === 1) log.info(`out ${fadeOut()}`);
+});"#,
+    );
+    s.write(
+        "t/test/t.test.js",
+        r#"export default {
+  "taken at the next update": async (game, assert) => {
+    game.deferFade(true).enterMap("test-field");
+    await game.frames(1);
+    assert.equal(game.fade().state, "clear", "asked for, not taken yet");
+    await game.frames(1);
+    assert.equal(game.fade().state, "out", "taken at the layout's next update");
+  },
+  "stopped in between": async (game, assert) => {
+    game.deferFade(true).enterMap("test-field");
+    await game.frames(1);
+    assert.ok(game.logs.some((l) => l.text === "out true"), "the mod asked for its fade");
+    assert.equal(game.fade().state, "clear", "asked for, not taken yet");
+    game.stop();
+    await game.frames(2);
+    assert.equal(game.fade().state, "clear", "the stop's close replaced the open: the screen never covers");
+  },
+};"#,
+    );
+    passes(&s, "t");
+}
+
 #[test]
 fn flags_settings_and_the_ui_as_the_mod_wrote_it() {
     let s = a_mod(

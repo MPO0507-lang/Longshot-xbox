@@ -923,6 +923,10 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                 .ok_or("dropFor(location): \"map/id\" or the id, 16 hex digits")?;
             Ok(json!(g.world.drop_for(id, item)))
         }
+        "deferFade" => {
+            game_core::call::fade::fake_defer(a.as_bool().ok_or("deferFade(on): true or false")?);
+            Ok(J::Null)
+        }
         "refuseSpawn" => {
             World::refuse_spawn(str_of(a, "refuseSpawn(name): the actor file's name")?);
             Ok(J::Null)

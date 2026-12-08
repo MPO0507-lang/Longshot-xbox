@@ -3992,6 +3992,12 @@ builds.e0f3ccfa = { fn = "f_826caf30" }
 [[location]]
 name = "fade.set"                 # (the fade layout's colour and speed preset for its next open or close)
 builds.e0f3ccfa = { fn = "f_833fb780" }
+[[location]]
+name = "fade.animFind"            # (an animator's controller by name: (animator, name) -> controller, 0 when none; fade.set's own lookup)
+builds.e0f3ccfa = { fn = "f_8045d870" }
+[[location]]
+name = "fade.colorName"           # (the name "Color", of the fade's colour animation, that fade.set hands fade.animFind)
+builds.e0f3ccfa = { data = 0x83d1c412 }
 
 # The values the data rules read (a rule site's `value`): each a C variable of the host's, volatile, defined by the
 # host's feature that owns it (`symbol`, of the C type `type`). game-sites' build.rs declares each; the lift's rule code

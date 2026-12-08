@@ -12,6 +12,28 @@ use crate::layout::fade as layout;
 use crate::locations::Location;
 use crate::mem;
 
+/// The colour preset the fade layout `fade` shows: its colour animation's frame, found as `fade.set` finds it.
+fn shown_color(caller: &mut impl Caller, fade: u64) -> Result<Option<u32>, GameCallError> {
+    let f = func(Location::fade_animFind)?;
+    let name = Location::fade_colorName.addr();
+    let Some(animator) = layout::ANIMATOR.read_ptr(fade) else { return Ok(None) };
+    let ctl = caller.call(f, &[animator, name])?;
+    let Some(holder) = layout::FRAME_HOLDER.read_ptr(ctl) else { return Ok(None) };
+    Ok(layout::FRAME.read(holder).filter(|f| f.is_finite() && *f >= 0.0).map(|f| f.round() as u32))
+}
+
+/// Whether the fade covers the screen or is about to: shown, opening, or an open asked for that the layout takes at
+/// its next update (the state byte is still clear then).
+pub fn covering(caller: &mut impl Caller) -> Result<bool, GameCallError> {
+    #[cfg(feature = "fake")]
+    if FAKE_STATE.get().is_some() {
+        return Ok(FAKE_PENDING.get() == Some(true) || matches!(FAKE_STATE.get(), Some(1 | 2)));
+    }
+    let Some(o) = find(caller)? else { return Ok(false) };
+    let shown = matches!(layout::STATE.read(o).and_then(State::of), Some(State::Out | State::FadingOut));
+    Ok(shown || layout::REQUEST.read(o).is_some_and(|r| r > 0))
+}
+
 /// The fade layout, `None` when the UI has none now.
 pub fn find(caller: &mut impl Caller) -> Result<Option<u64>, GameCallError> {
     let f = func(Location::fade_uiLookup)?;
@@ -80,8 +102,10 @@ pub struct Fade {
     /// To the colour (true) or back (false).
     pub out: bool,
     /// The colour preset and the speed preset to set first; `None` sets nothing, so the fade keeps the colour and
-    /// speed it has (what the last fade, the game's or a mod's, set).
-    pub look: Option<(u32, u32)>,
+    /// speed it has (what the last fade, the game's or a mod's, set). A colour of `None` is the colour the fade shows
+    /// now (its colour animation's frame: not always the last asked for, which `fade.set` leaves alone while the fade
+    /// opens), black when it has none.
+    pub look: Option<(Option<u32>, u32)>,
     /// At once instead of played.
     pub instant: bool,
 }
@@ -96,7 +120,9 @@ pub fn available() -> bool {
     if FAKE_STATE.get().is_some() {
         return true;
     }
-    Location::fade_uiLookup.func().is_some() && Location::fade_set.func().is_some()
+    Location::fade_uiLookup.func().is_some()
+        && Location::fade_set.func().is_some()
+        && Location::fade_animFind.func().is_some()
 }
 
 #[cfg(feature = "fake")]
@@ -105,6 +131,10 @@ thread_local! {
     static FAKE_STATE: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
     /// The fake game's fade's colour: the last set.
     static FAKE_COLOR: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The fake game's fade request not taken yet (open true, close false), while [`fake_defer`] holds requests.
+    static FAKE_PENDING: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// Whether the fake game's fade takes requests at its next update ([`fake_update`]) instead of at once.
+    static FAKE_DEFER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The fake game's fade now: its state and colour (0 black, 1 white: the last fade's that set one); `None` with no
@@ -120,6 +150,23 @@ pub fn fake_now() -> Option<(State, u32)> {
 pub fn fake_layout(present: bool) {
     FAKE_STATE.set(present.then_some(0));
     FAKE_COLOR.set(0);
+    FAKE_PENDING.set(None);
+    FAKE_DEFER.set(false);
+}
+
+/// The fake game's fade takes its requests at its next update ([`fake_update`]), as the game's layout does, instead
+/// of at once.
+#[cfg(feature = "fake")]
+pub fn fake_defer(defer: bool) {
+    FAKE_DEFER.set(defer);
+}
+
+/// The fake game's fade's update: it takes the request pending (a close replaces an open, as the game's setters do).
+#[cfg(feature = "fake")]
+pub fn fake_update() {
+    if let (Some(_), Some(out)) = (FAKE_STATE.get(), FAKE_PENDING.take()) {
+        FAKE_STATE.set(Some(if out { 2 } else { 0 }));
+    }
 }
 
 /// The fade's state now, `None` when the UI has no fade layout (before the title's UI is made).
@@ -137,14 +184,22 @@ pub fn state(caller: &mut impl Caller) -> Result<Option<State>, GameCallError> {
 pub fn fade(caller: &mut impl Caller, f: Fade) -> Result<bool, GameCallError> {
     #[cfg(feature = "fake")]
     if FAKE_STATE.get().is_some() {
-        FAKE_STATE.set(Some(if f.out { 2 } else { 0 }));
-        if let Some((color, _)) = f.look {
+        if FAKE_DEFER.get() {
+            FAKE_PENDING.set(Some(f.out)); // (the last request asked is the one taken, as the game's setters do here)
+        } else {
+            FAKE_STATE.set(Some(if f.out { 2 } else { 0 }));
+        }
+        if let Some((Some(color), _)) = f.look {
             FAKE_COLOR.set(color);
         }
         return Ok(true);
     }
     let Some(o) = find(caller)? else { return Ok(false) };
     if let Some((color, speed)) = f.look {
+        let color = match color {
+            Some(c) => c,
+            None => shown_color(caller, o)?.unwrap_or(0),
+        };
         set(caller, o, color, speed.min(SPEEDS - 1))?;
     }
     match (f.out, f.instant) {
@@ -168,6 +223,8 @@ mod tests {
     const UI_MANAGER: u64 = 0x84c9_e098;
     const LOOKUP: u64 = 0x826c_af30;
     const SET: u64 = 0x833f_b780;
+    const ANIM_FIND: u64 = 0x8045_d870;
+    const COLOR_NAME: u64 = 0x83d1_c412;
 
     /// A UI manager holding a fade layout whose vtable's open and close are fake functions.
     fn ui() {
@@ -176,6 +233,8 @@ mod tests {
         locations::set(Location::fade_uiManager, UI_MANAGER);
         locations::set(Location::fade_uiLookup, LOOKUP);
         locations::set(Location::fade_set, SET);
+        locations::set(Location::fade_animFind, ANIM_FIND);
+        locations::set(Location::fade_colorName, COLOR_NAME);
         fake::map(UI_MANAGER & !0xfff, 0x1000);
         fake::map(LAYOUT, 0x1000);
         let (holder, mgr, vt) = (LAYOUT + 0x800, LAYOUT + 0x900, LAYOUT + 0xa00);
@@ -203,9 +262,9 @@ mod tests {
         }
         let mut raw = guest::Ctx::zeroed();
         let mut g = guest::GuestCtx::new(&mut raw);
-        let out = Fade { out: true, look: Some((1, 9)), instant: false };
+        let out = Fade { out: true, look: Some((Some(1), 9)), instant: false };
         assert_eq!(fade(&mut g, out), Ok(true));
-        assert_eq!(fade(&mut g, Fade { out: false, look: Some((0, 1)), instant: true }), Ok(true));
+        assert_eq!(fade(&mut g, Fade { out: false, look: Some((Some(0), 1)), instant: true }), Ok(true));
         // (no look: nothing set, the fade keeps its white; closed played)
         assert_eq!(fade(&mut g, Fade { out: false, look: None, instant: false }), Ok(true));
         let a = asked.borrow();
@@ -226,7 +285,73 @@ mod tests {
         fake::add_function(SET, |_| panic!("no set without a layout"));
         let mut raw = guest::Ctx::zeroed();
         let mut g = guest::GuestCtx::new(&mut raw);
-        assert_eq!(fade(&mut g, Fade { out: true, look: Some((0, 1)), instant: false }), Ok(false));
+        assert_eq!(fade(&mut g, Fade { out: true, look: Some((Some(0), 1)), instant: false }), Ok(false));
         assert_eq!(state(&mut g), Ok(None));
+    }
+
+    /// The layout's colour animation, as `fade.set` finds it (its animator, the name "Color"), showing `frame`.
+    fn shows(frame: f32) {
+        let (animator, ctl, holder) = (LAYOUT + 0x100, LAYOUT + 0x200, LAYOUT + 0x300);
+        fake::write_u64(LAYOUT + layout::ANIMATOR.offset(), animator);
+        fake::write_u64(ctl + layout::FRAME_HOLDER.offset(), holder);
+        fake::write(holder + layout::FRAME.offset(), &frame.to_le_bytes());
+        fake::add_function(ANIM_FIND, move |a| {
+            assert_eq!(a[..2], [animator, COLOR_NAME]);
+            CallResult { x0: ctl, ..CallResult::default() }
+        });
+    }
+
+    /// A fade given a speed and no colour keeps the colour the layout shows, not the last one asked for: the game's
+    /// setter leaves the colour alone while the fade opens, so a black asked then is never shown.
+    #[test]
+    fn a_fade_with_no_colour_keeps_the_colour_the_layout_shows() {
+        ui();
+        let sets = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = sets.clone();
+        // (the setter, as the game's while the fade opens: it takes the speed, the colour stays)
+        fake::add_function(SET, move |a| {
+            seen.borrow_mut().push(a[1]);
+            CallResult::default()
+        });
+        for f in [0x9100_0000, 0x9100_0100] {
+            fake::add_function(f, |_| CallResult::default());
+        }
+        let mut raw = guest::Ctx::zeroed();
+        let mut g = guest::GuestCtx::new(&mut raw);
+        shows(1.0);
+        assert_eq!(fade(&mut g, Fade { out: true, look: Some((Some(1), 1)), instant: false }), Ok(true));
+        fake::write(LAYOUT + layout::STATE.offset(), &[1]);
+        assert_eq!(fade(&mut g, Fade { out: true, look: Some((Some(0), 1)), instant: false }), Ok(true));
+        fake::write(LAYOUT + layout::STATE.offset(), &[2]);
+        assert_eq!(fade(&mut g, Fade { out: false, look: Some((None, 0)), instant: false }), Ok(true));
+        assert_eq!(*sets.borrow(), [1, 0, 1], "black was asked for, white is shown: the fade comes back from white");
+        shows(0.0);
+        assert_eq!(fade(&mut g, Fade { out: false, look: Some((None, 0)), instant: false }), Ok(true));
+        assert_eq!(sets.borrow()[3], 0);
+    }
+
+    /// The fade covers the screen once an open is asked for, before the layout takes it at its next update (its state
+    /// byte still clear), and not when the request pending is a close.
+    #[test]
+    fn an_open_not_yet_taken_covers() {
+        ui();
+        let mut raw = guest::Ctx::zeroed();
+        let mut g = guest::GuestCtx::new(&mut raw);
+        let at = |state: u8, request: i8| {
+            fake::write(LAYOUT + layout::STATE.offset(), &[state]);
+            fake::write(LAYOUT + layout::REQUEST.offset(), &request.to_le_bytes());
+        };
+        at(0, 0);
+        assert_eq!(covering(&mut g), Ok(false), "clear, nothing asked");
+        at(0, 1);
+        assert_eq!(covering(&mut g), Ok(true), "clear, an open asked for: about to cover");
+        at(0, -1);
+        assert_eq!(covering(&mut g), Ok(false), "clear, a close asked for");
+        at(1, 0);
+        assert_eq!(covering(&mut g), Ok(true), "opening");
+        at(2, -1);
+        assert_eq!(covering(&mut g), Ok(true), "shown: the close pending is not taken yet");
+        at(3, 0);
+        assert_eq!(covering(&mut g), Ok(false), "closing");
     }
 }

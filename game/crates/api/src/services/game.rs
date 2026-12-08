@@ -62,8 +62,6 @@ pub(crate) struct Provided {
     /// The mod whose `fadeOut` covers the screen now, and its live effect: a mod that stops before its `fadeIn` has
     /// the screen brought back. A later fade of any mod's ends it.
     fade: Option<(ModId, LiveKey)>,
-    /// The colour of the last fade a mod set (0 black, 1 white): a `fadeIn` given a speed and no colour keeps it.
-    fade_color: u32,
 }
 
 impl Provided {
@@ -631,25 +629,19 @@ impl Services {
             FadeColor::White => 1,
         });
         let speed = o.speed.map(|s| s as u32);
-        // (a fadeIn given neither sets nothing: the fade comes back from the colour it has, at its speed)
+        // (a fadeIn given neither sets nothing: the fade comes back from the colour it has, at its speed; given a speed
+        // alone it keeps the colour the fade shows, which the game reads from the layout)
         let look = if !out && color.is_none() && speed.is_none() {
             None
         } else {
-            let kept = if out { 0 } else { self.provided.borrow().fade_color };
-            Some((color.unwrap_or(kept), speed.unwrap_or(1)))
+            Some((if out { Some(color.unwrap_or(0)) } else { color }, speed.unwrap_or(1)))
         };
         let fade = game_core::call::fade::Fade { out, look, instant: o.instant.unwrap_or(false) };
         if !game_core::call::fade::fade(&mut game_core::call::OwnThread, fade).unwrap_or(false) {
             return Ok(false);
         }
         let id = cx.mod_id.clone();
-        let held = {
-            let mut p = self.provided.borrow_mut();
-            if let Some((c, _)) = look {
-                p.fade_color = c;
-            }
-            p.fade.take()
-        };
+        let held = self.provided.borrow_mut().fade.take();
         if let Some((owner, key)) = held {
             if out && owner == id {
                 self.provided.borrow_mut().fade = Some((owner, key)); // (the same mod's fade again: it stands)
@@ -677,12 +669,13 @@ impl Services {
             }
             p.fade = None;
         }
-        use game_core::call::fade::{self, State};
+        use game_core::call::fade;
         if game_core::state::read().is_none_or(|s| s.mode != game_core::state::Mode::Play) {
             return;
         }
+        // (an open asked for and not yet taken counts: the close replaces it before the layout's next update)
         let mut c = game_core::call::OwnThread;
-        if matches!(fade::state(&mut c), Ok(Some(State::Out | State::FadingOut)))
+        if fade::covering(&mut c) == Ok(true)
             && fade::fade(&mut c, fade::Fade { out: false, look: None, instant: false }) == Ok(true)
         {
             host_sys::log::info(&format!("mods: {owner}: stopped with its screen fade out: the screen comes back"));

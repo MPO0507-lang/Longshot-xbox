@@ -1118,6 +1118,10 @@
         call("refuseSpawn", name);
         return self();
       },
+      deferFade(on) {
+        call("deferFade", on);
+        return self();
+      },
       get rulesPublished() { return call("rulesPublished"); },
       get speedRate() { return call("speedRate"); },
       selectUsable(item, { cancel = false } = {}) {
