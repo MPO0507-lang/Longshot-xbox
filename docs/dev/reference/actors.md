@@ -102,6 +102,9 @@ valid with a client), so it says nothing about Z-targeting alone and is not read
 With ZL held by hand on a Peahat larva in Hyrule Field (from `market-entrance`, on the copied presence check) while
 Link walked away from it, twice: the lock-on held while the distance grew (read every 2 s, last 8.6 m and 11.7 m),
 then the game dropped it, and `player.target()` and `player.attention()` both read null from the same frame.
+Killed with the Kokiri Sword while locked on, twice: in the frame the larva's life read 0, Navi's attention read null
+and `player.target()` still named it (life 0); from the next frame it read null too, and the actor left the list
+about 110 frames later.
 
 ### What Navi attends to
 
@@ -123,7 +126,8 @@ on the sign, 0 with none; the mode stayed 4. ZL then locked on (the lock-on link
 Navi's colour did not change with the kind: she turned red only while locked on. In Hyrule Field (from
 `market-entrance`), on the revised reads: the kind read 3 on Peahat larvae; ZL switched the lock-on between two of
 them, and Navi's link with it, in the same frames; letting go ended the lock-on while she still attended to the larva,
-and walking away ended her attention.
+and walking away ended her attention. In a short cutscene just after a lock-on her mode read 0 (so the kind read 0)
+while her link still named the larva; back in play it read 4 and the kind 3 again.
 
 ## Writes
 
@@ -555,9 +559,8 @@ also after a map change; turned off in play, the next hit landed.
 
 - Whether the game freezes far actors, and how far: such an actor is removed and spawned again with a new key.
 - The fields marked read from the code (`lifter`, `target`, `action`, velocity, ground) on a few actors.
-- `player.target()` and `player.attention()` on an enemy that dies or is removed while locked on (a save with a
-  sword).
-- `player.attention()` with Navi in a mode other than 4.
+- `player.target()` and `player.attention()` on an enemy removed (not killed) while locked on.
+- `player.attention()` with Navi in a mode other than 4 and 0 (0 seen in a cutscene).
 - `sourceKind` and `damageType` on Linux.
 - `actors.guarded` on Linux.
 - Writes: a life, a position and `shown` set on an Octorok hold, and a scripted hit kills it the game's way.
