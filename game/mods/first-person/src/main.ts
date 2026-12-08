@@ -145,11 +145,17 @@ function giveView(why: string) {
 /** View bobbing, made by the mod rather than read from his head (whose idle and walk animations sway it): while
  *  Link moves, the eye rises and falls twice a stride, more the faster he goes, and settles
  *  back to level when he stops. */
-let bob = { phase: 0, size: 0, speed: 0, last: null as { x: number; z: number } | null };
+let bob = { phase: 0, size: 0, speed: 0, last: null as { x: number; z: number } | null, floor: NaN };
 
 function bobEye(v: View, feet: { x: number; y: number; z: number }) {
   const moved = bob.last ? Math.hypot(feet.x - bob.last.x, feet.z - bob.last.z) : 0;
   bob.last = { x: feet.x, z: feet.z };
+  // (his feet's height jitters a few centimetres a frame as he walks: the eye's height smoothed over it, a step or a
+  //  slope followed within a few frames, and a drop of more than half a metre at once)
+  if (!(Math.abs(feet.y - bob.floor) < 0.5))
+    bob.floor = feet.y;
+  bob.floor += (feet.y - bob.floor) * 0.2;
+  const level = bob.floor - feet.y;
   // (a frame's step of more than a metre is a teleport or a map change, not a stride; the speed smoothed, as one
   //  frame's step is uneven)
   bob.speed += ((moved > 1 ? 0 : moved) - bob.speed) * 0.1;
@@ -158,12 +164,12 @@ function bobEye(v: View, feet: { x: number; y: number; z: number }) {
   bob.phase = (bob.phase + bob.speed * BOB_PER_METRE) % (4 * Math.PI);
   if (bob.size < 0.001 && want === 0) {
     bob.size = 0;
-    v.override.setOffset(STEADY_EYE);
+    v.override.setOffset({ x: STEADY_EYE.x, y: STEADY_EYE.y + level, z: STEADY_EYE.z });
     return;
   }
   // (a smooth wave, down at each footfall: up and down only, as a sway across read as the view swinging)
   v.override.setOffset({ x: STEADY_EYE.x,
-    y: STEADY_EYE.y - (1 - Math.cos(2 * bob.phase)) * 0.5 * BOB_HEIGHT * bob.size,
+    y: STEADY_EYE.y + level - (1 - Math.cos(2 * bob.phase)) * 0.5 * BOB_HEIGHT * bob.size,
     z: STEADY_EYE.z });
 }
 
