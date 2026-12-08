@@ -33,6 +33,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -167,6 +168,8 @@ struct State {
     world_models::List mlist;
     std::unordered_map<uint64_t, GpuMesh> gpu;
     bool mmade = false, mmake_failed = false;
+    bool premade_now = false;   // (premake_models running: its pipelines' log line says so)
+    bool premade = false;   // (premake_models tried: the scene's model pipelines made when models were first listed)
     VkDescriptorSetLayout mset = VK_NULL_HANDLE;
     VkPipelineLayout mlayout = VK_NULL_HANDLE;
     VkShaderModule mvert = VK_NULL_HANDLE, mfrag = VK_NULL_HANDLE;
@@ -566,6 +569,7 @@ VkPipeline model_pipeline_for(State& s, VkFormat format, bool write, bool layer 
     const int key = (int)format * 4 + (layer ? 2 : 0) + (write ? 1 : 0);
     if (auto it = s.mpipes.find(key); it != s.mpipes.end()) return it->second;
     VkPipeline pipe = VK_NULL_HANDLE;
+    const auto t0 = std::chrono::steady_clock::now();
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, s.mvert, "main"};
     stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, s.mfrag, "main"};
@@ -609,6 +613,12 @@ VkPipeline model_pipeline_for(State& s, VkFormat format, bool write, bool layer 
         if (extern_guarded_graphics(VK_NULL_HANDLE, &gi, &pipe) != VK_SUCCESS) pipe = VK_NULL_HANDLE;
     }
     if (!pipe) logf("vk: mods' world layer: its models' pipeline for the picture's format %d was not made", (int)format);
+    // (each made once: the log says when, so a play whose first model draw had to make one shows it)
+    else
+        logf("vk: mods' world layer: its models' pipeline made (format %d, %s, %s) in %.1f ms, %s", (int)format,
+             layer ? "into the scene's layer" : "over the picture", write ? "opaque" : "blended",
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
+             s.premade_now ? "before the models' first draw" : "at a draw");
     s.mpipes[key] = pipe;
     return pipe;
 }
@@ -898,6 +908,10 @@ bool draw_models(State& s, VkCommandBuffer cmd, const Texture* picture, VkImageV
 
 bool world_layer_any() { return any_on.load(std::memory_order_relaxed) != 0; }
 
+namespace {
+void premake_models(State& s);
+}
+
 void world_layer_poll() {
     if (!host || !host->game_world_draws) return;
     const GameWorldList* g = host->game_world_draws();
@@ -932,6 +946,7 @@ void world_layer_poll() {
     }
     if (s.mlist.items.empty() && s.depth.image) drop_img(s, s.depth);   // (no model: its depth image let go)
     any_set(kAnyModels, !s.mlist.items.empty() && !kill_switch());
+    if (!s.mlist.items.empty() && !kill_switch() && !scene_off()) premake_models(s);
     // (the images the list before named and this one does not: their textures dropped at the next rebuild)
     any_set(kAnyList, s.list.l.nitems > 0 && !kill_switch());
 }
@@ -1038,6 +1053,21 @@ bool make_compose(State& s) {
     if (!ok) return false;
     s.cmade = true, s.cmake_failed = false;
     return true;
+}
+
+/// (longshot) The scene path's model pipelines (the layer's two, RGBA16F, and the compose's) made when a mod's models are
+/// first listed: a map's look loads behind its loading screen, where no 3D scene is drawn, so made at their first draw
+/// they were compiled in play, the frame the screen went. Once (s.mu held); what it took logged
+void premake_models(State& s) {
+    if (s.premade) return;
+    s.premade = true, s.premade_now = true;
+    const auto t0 = std::chrono::steady_clock::now();
+    const bool ok = make_shared(s) && make_models_shared(s) && make_compose(s) &&
+                    model_pipeline_for(s, VK_FORMAT_R16G16B16A16_SFLOAT, true, true) &&
+                    model_pipeline_for(s, VK_FORMAT_R16G16B16A16_SFLOAT, false, true);
+    s.premade_now = false;
+    logf("vk: mods' world layer: the models' pipelines %s as their first models were listed, in %.1f ms", ok ? "made" : "not all made",
+         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 }
 
 /// The layer (RGBA16F, w x h: drawn into, then read by the compose), made again when the size changes
