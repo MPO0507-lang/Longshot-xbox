@@ -242,7 +242,6 @@ pub(crate) struct ItemsService {
     /// Storage's save serial at the last step.
     last_serial: u32,
     checks_reset: bool,
-    pending_purchases: Vec<ItemEvent>,
     /// After a reload storage had not yet seen: its serial then and the frame giving waits until.
     hold: Option<(u32, i64)>,
     pub(crate) path: Option<PathBuf>,
@@ -323,6 +322,7 @@ impl game_core::items::Sink for Seen {
             r#mod: None,
             key: None,
             current_save: false,
+            pending_playthrough_id: None,
         };
         self.out.push(ItemEvent::Grant { event: ev, tag: g.tag, observed_at: g.observed_at });
     }
@@ -534,11 +534,8 @@ impl Services {
     }
 
     /// Apply changes in subscriptions made later in the frame, before the next game update.
-    pub(crate) fn items_sync_watch(&mut self, main: &MainThread, scripts: &dyn ScriptHost) {
+    pub(crate) fn items_sync_watch(&self, main: &MainThread, scripts: &dyn ScriptHost) {
         let watch = self.held_by_any_p(Permission::ItemsGrant) || self.items_listened(scripts);
-        if !watch && game_core::items::watching() {
-            self.items.get_mut().pending_purchases.clear();
-        }
         game_core::items::watch(main, watch);
     }
 
@@ -602,19 +599,18 @@ impl Services {
     }
 
     fn items_apply(&mut self, seen: Seen, main: &MainThread, scripts: &mut dyn ScriptHost) {
-        let waiting = std::mem::take(&mut self.items.get_mut().pending_purchases);
-        for event in waiting.into_iter().chain(seen.out) {
+        for event in seen.out {
             match event {
                 ItemEvent::Check(check) => {
                     scripts.fire(main, self, EventId::ItemsChecked as u16, &check.to_value(), None);
                 }
                 ItemEvent::Grant { mut event, tag, observed_at } => {
                     let save = self.storage.get_mut().item_save(observed_at);
-                    if save == ItemSave::PendingLoad && event.reason == ItemReason::Bought {
-                        self.items.get_mut().pending_purchases.push(ItemEvent::Grant { event, tag, observed_at });
-                        continue;
+                    match save {
+                        ItemSave::Previous => (),
+                        ItemSave::Current => event.current_save = true,
+                        ItemSave::PendingLoad(id) => event.pending_playthrough_id = Some(id.to_string()),
                     }
-                    event.current_save = save == ItemSave::Current;
                     let it = self.items.get_mut();
                     let mine = (tag != 0).then(|| it.grants.iter().position(|g| g.tag == tag)).flatten();
                     (event.r#mod, event.key) = match mine {

@@ -147,7 +147,7 @@ pub enum SlotChange {
 pub(crate) enum ItemSave {
     Previous,
     Current,
-    PendingLoad,
+    PendingLoad(u64),
 }
 
 /// The most slot changes kept between two reads of them (more are dropped, oldest first).
@@ -1252,17 +1252,25 @@ impl Storage {
         self.lock().save_serial
     }
 
+    /// The observation that began the working save's playthrough.
+    pub(crate) fn playthrough_id(&self) -> u64 {
+        self.lock().playthrough_start
+    }
+
     /// An item observed after a file read can need the next storage frame to identify its owning save.
     pub(crate) fn item_save(&self, observed_at: u64) -> ItemSave {
-        if observed_at < self.lock().playthrough_start {
+        if observed_at < self.playthrough_id() {
             return ItemSave::Previous;
         }
         let notes = self.notes.shared.notes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if notes.0.iter().any(|&(note, order)| matches!(note, Note::Read(_)) && observed_at >= order) {
-            ItemSave::PendingLoad
-        } else {
-            ItemSave::Current
-        }
+        notes
+            .0
+            .iter()
+            .rev()
+            .find_map(|&(note, order)| {
+                (matches!(note, Note::Read(_)) && observed_at >= order).then_some(ItemSave::PendingLoad(order))
+            })
+            .unwrap_or(ItemSave::Current)
     }
 
     /// Whether a playthrough's data is open (a slot loaded or saved, or play begun since the title screen).
@@ -1587,8 +1595,11 @@ mod tests {
 
         notes.note(Note::Read(1));
         let second = game_core::items::observation();
-        assert_eq!(s.item_save(second), ItemSave::PendingLoad);
+        let ItemSave::PendingLoad(next_playthrough) = s.item_save(second) else {
+            panic!("the receipt belongs to a pending load");
+        };
         s.frame(&main, SECOND, Some(false), &mut j);
+        assert_eq!(s.playthrough_id(), next_playthrough);
         assert_eq!(s.item_save(first), ItemSave::Previous);
         assert_eq!(s.item_save(second), ItemSave::Current);
 

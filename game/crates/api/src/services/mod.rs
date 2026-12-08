@@ -444,13 +444,16 @@ impl Services {
 
     /// `storage.save.loaded` (order 1, after `frame`, before `update`), when the save's data changed.
     pub fn loaded_events(&mut self, main: &MainThread) -> Vec<Outgoing> {
-        self.storage
-            .get_mut()
+        let storage = self.storage.get_mut();
+        storage
             .take_loaded(main)
             .map(|slot| Outgoing {
                 path: "storage.save.loaded",
                 to: None,
-                payload: Value::Record(vec![("slot".into(), slot.map_or(Value::Null, |s| Value::Int(i64::from(s))))]),
+                payload: Value::Record(vec![
+                    ("slot".into(), slot.map_or(Value::Null, |s| Value::Int(i64::from(s)))),
+                    ("playthroughId".into(), Value::String(storage.playthrough_id().to_string())),
+                ]),
             })
             .into_iter()
             .collect()

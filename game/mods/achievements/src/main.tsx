@@ -181,9 +181,18 @@ function readSavedPlacements(checks: CollectibleChecks): void {
   savedPlacementScan = after(0, scan);
 }
 
+const purchasesAfterLoad = new Map<string, Set<string>>();
+
 function purchases(): readonly string[] {
   const values = save.get(purchasesKey);
   return Array.isArray(values) ? values.filter((value) => typeof value === "string") : [];
+}
+
+function recordPurchases(items: Iterable<string>): void {
+  if (!enabled || state().mode === "title") return;
+  const previous = purchases();
+  const next = new Set([...previous, ...items]);
+  if (next.size !== previous.length) save.set(purchasesKey, [...next]);
 }
 const revision = 2;
 function savedAwards(value: ReturnType<typeof profile.get>): string[] {
@@ -702,7 +711,10 @@ function notifyAwards(awards: readonly string[], startupReady: boolean): void {
   });
 }
 
-function onSaveLoaded(): void {
+function onSaveLoaded({ playthroughId }: { playthroughId: string }): void {
+  const receipts = purchasesAfterLoad.get(playthroughId);
+  purchasesAfterLoad.clear();
+  if (receipts) recordPurchases(receipts);
   mainWorldMaxHearts = null;
   healthSample = undefined;
   bossTimes = undefined;
@@ -796,14 +808,16 @@ function syncEnabled(): void {
         if (skulltula && savedPlacementsReady) (collectedSkulltulas ??= new Set()).add(id);
         queueReconcile();
       }),
-      granted.on(({ item, reason, currentSave }) => {
+      granted.on(({ item, reason, currentSave, pendingPlaythroughId }) => {
         if (settings.get(enableSetting) !== true) return;
         const changed = trackedItems.has(item) || shopItemNames.has(item) || item === "Obj_Heart_Piece";
         if (changed) inventory.delete(item);
         const bought = purchasedReward(item, reason);
-        if (bought && currentSave && state().mode !== "title") {
-          const previous = purchases();
-          if (!previous.includes(bought)) save.set(purchasesKey, [...previous, bought]);
+        if (bought && currentSave) recordPurchases([bought]);
+        else if (bought && pendingPlaythroughId) {
+          const receipts = purchasesAfterLoad.get(pendingPlaythroughId) ?? new Set<string>();
+          receipts.add(bought);
+          purchasesAfterLoad.set(pendingPlaythroughId, receipts);
         }
         if (changed) queueReconcile();
       }),
@@ -848,6 +862,7 @@ function syncEnabled(): void {
     progress = new Map();
     signature = "";
     inventory.clear();
+    purchasesAfterLoad.clear();
     mainWorldMaxHearts = null;
     healthSample = undefined;
     bossTimes = undefined;
