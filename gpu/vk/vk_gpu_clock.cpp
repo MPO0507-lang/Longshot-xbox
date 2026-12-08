@@ -176,7 +176,8 @@ struct DrmStart {
             vkGetPhysicalDeviceProperties2(dev.physical, &p2);
         }
         if (!props.hasRender) {
-            logf("vk: GPU clock: the driver's own (the device's render node is not known: no VK_EXT_physical_device_drm)");
+            logf(drm ? "vk: GPU clock: the driver's own (the device's render node is not known: its driver reports none)"
+                     : "vk: GPU clock: the driver's own (the device's render node is not known: no VK_EXT_physical_device_drm)");
             return false;
         }
         snprintf(path, sizeof path, "/sys/dev/char/%lld:%lld/device/power_dpm_force_performance_level", (long long)props.renderMajor,
@@ -222,17 +223,20 @@ struct DrmStart {
         return true;
     }
     static void close(int fd) { ::close(fd); }
-    void held(const gpu_clock::Choice& c, const char* level) const {
+    bool held(const gpu_clock::Choice& c, const char* level) const {   // (false: the level read back is someone else's)
         char now[48] = "";
         read_line(path, now, sizeof now);
         if (now[0] && strcmp(now, c.pstate == gpu_clock::PEAK ? "profile_peak" : "profile_standard")) {   // (set between the two)
             logf("vk: GPU clock: amdgpu's %s power state asked (%s), but the power level now reads %s, set elsewhere meanwhile: it "
-                 "stays theirs", gpu_clock::name(c.pstate), c.why, now);
-            return;
+                 "stays theirs%s", gpu_clock::name(c.pstate), c.why, now, c.adapt ? ", and the rule does not start" : "");
+            return false;
         }
-        logf("vk: GPU clock: amdgpu's %s power state held while the game runs%s (%s; the power level %s -> %s). RX_VK_GPU_CLOCK=0 "
+        // (asked, and the level as amdgpu reads it back: amdgpu's older power management takes some states as asked without
+        // setting their clocks)
+        logf("vk: GPU clock: amdgpu's %s power state asked while the game runs%s (%s; the power level %s -> %s). RX_VK_GPU_CLOCK=0 "
              "leaves the clocks to the driver", gpu_clock::name(c.pstate), c.adapt ? ", then the peak where the game waits for the GPU" : "",
              c.why, level ? level : "not read", now[0] ? now : "not read");
+        return true;
     }
     void adapt(int fd, uint32_t id, unsigned pstate) const { adapt_start(fd, id, path, pstate); }
 };

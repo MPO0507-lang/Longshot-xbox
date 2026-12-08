@@ -405,6 +405,19 @@ bool calls_reach(const std::string& last, int ms) {   // (the call anywhere in t
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
 }
+// (the trace after the first `first`, up to and with the first `last` after it)
+void calls_between_are(const std::string& what, const std::string& first, const std::string& last,
+                       const std::vector<std::string>& want) {
+    std::lock_guard lk(mu);
+    auto from = std::find(calls.begin(), calls.end(), first);
+    if (from != calls.end()) from++;
+    const auto end = std::find(from, calls.end(), last);
+    const std::vector<std::string> got(from, end == calls.end() ? end : end + 1);
+    if (got != want) {
+        printf("FAIL  %s: the calls were%s\n      not%s\n", what.c_str(), joined(got).c_str(), joined(want).c_str());
+        failures++;
+    }
+}
 // (the trace up to and with the first `last`: what a thread did after it is the next check's)
 void calls_through_are(const std::string& what, const std::string& last, const std::vector<std::string>& want) {
     std::lock_guard lk(mu);
@@ -511,13 +524,15 @@ void node_cases() {
     mkwvk::DrmStart s{false};
     check(!s.node(), "node: no VK_EXT_physical_device_drm, no node");
     calls_are("node, no VK_EXT_physical_device_drm", {});
-    check(logged("render node is not known"), "node: logged");
+    check(logged("render node is not known: no VK_EXT_physical_device_drm"), "node: logged");
     System no;
     no.has_render = false;
     reset(no);
     mkwvk::DrmStart t{true};
     check(!t.node(), "node: no render node, no node");
     calls_are("node, no render node", {vk_props()});
+    check(logged("render node is not known: its driver reports none") && !logged("no VK_EXT_physical_device_drm"),
+          "node, no render node: logged as the driver's answer, not as the extension missing");
     reset();
     mkwvk::DrmStart u{true};
     check(u.node(), "node: the render node");
@@ -644,14 +659,14 @@ void request_cases() {
     int n = stream();
     d.held(gpu_clock::Choice{gpu_clock::PEAK, "test", false}, "auto");
     calls_are("held: the level read again", seq({level_read(n, 48)}));
-    check(logged("held while the game runs") && logged("auto -> profile_peak"), "held: logged");
+    check(logged("asked while the game runs") && logged("auto -> profile_peak"), "held: logged");
     System manual_now;
     manual_now.level = "manual";   // (set elsewhere between the state's request and the read)
     reset(manual_now);
     n = stream();
     d.held(gpu_clock::Choice{gpu_clock::STANDARD, "test", false}, "auto");
     calls_are("held, the level set elsewhere meanwhile: the level read again", seq({level_read(n, 48)}));
-    check(logged("now reads manual, set elsewhere meanwhile") && !logged("held while the game runs"),
+    check(logged("now reads manual, set elsewhere meanwhile") && !logged("asked while the game runs"),
           "held, the level set elsewhere meanwhile: logged so");
 }
 
@@ -836,6 +851,22 @@ void whole_cases() {
                    "pthread_create refused", level_read(n + 2, 48), pstate(gpu_clock::PEAK)}));
     mkwvk::dev.props.deviceID = 0;
 
+    // (the Deck, Auto, a level set elsewhere between the state's request and its read back: said, and no rule's thread,
+    // which would take that level for its own)
+    device(0x1002, kDeck, true, true, kAuto);
+    {
+        System later;
+        later.reads = {"auto", "manual"};
+        reset(later);
+    }
+    n = stream();
+    mkwvk::gpu_clock_device_created(true);
+    calls_are("the Deck, Auto, the level set elsewhere after the state: no rule's thread",
+              seq({vk_props(), level_read(n, 48), kOpen, kFstat, kAlloc, pstate(gpu_clock::STANDARD), level_read(n + 1, 48)}));
+    check(logged("now reads manual, set elsewhere meanwhile: it stays theirs, and the rule does not start") &&
+              !mkwvk::gpu_clock_adapting.load(),
+          "the Deck, Auto, the level set elsewhere after the state: logged, no rule's thread");
+
     // (SteamDeck=0 on another integrated AMD GPU, Adaptive: not the Deck)
     setenv("SteamDeck", "0", 1);
     device(0x1002, "AMD Radeon 780M (RADV PHOENIX)", true, false, kAdaptive);
@@ -970,17 +1001,13 @@ void whole_cases() {
     std::this_thread::sleep_for(std::chrono::milliseconds(1600));   // (three ticks after it)
     check(mkwvk::gpu_clock_adapting.load(), "the rule's thread: still running after its change");
     // (the peak's hold, 30 s, passed on the rule's clock, the game no longer waiting: its try of the standard, the level
-    // read first (the peak it set), on the same file and context)
-    reset(held);
-    {
-        std::lock_guard lk(mu);
-        sys.level = "profile_peak";
-    }
-    n = stream();
+    // read first (the peak it set: the made-up driver's level follows the state), on the same file and context, its stream
+    // the next one. The trace is kept, not reset: a test thread held up past the hold would erase a try made meanwhile)
     skew.store(31000000000LL);
     must(calls_reach(pstate(gpu_clock::STANDARD, kFd, 41), 10000), "the rule's thread: the standard within 10 s of the hold");
-    calls_through_are("the rule's thread, the peak's hold passed: the level read, then its try of the standard",
-                      pstate(gpu_clock::STANDARD, kFd, 41), seq({level_read(n, 48, l129.c_str()), pstate(gpu_clock::STANDARD, kFd, 41)}));
+    calls_between_are("the rule's thread, the peak's hold passed: the level read, then its try of the standard",
+                      pstate(gpu_clock::PEAK, kFd, 41), pstate(gpu_clock::STANDARD, kFd, 41),
+                      seq({level_read(n + 1, 48, l129.c_str()), pstate(gpu_clock::STANDARD, kFd, 41)}));
     check(logged_soon("adaptive: standard"), "the rule's thread: its try of the standard logged");
     // (then a level someone else set, and the game waiting again: the rule reads it before the peak, leaves it theirs and
     // ends: nothing asked, nothing closed (the context and the file last as long as the process))

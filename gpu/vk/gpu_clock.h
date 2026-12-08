@@ -285,6 +285,7 @@ struct Worker {
         // call's arguments are not)
         int64_t t = io.now(), w = io.waited(), t2 = io.now();
         for (int i = 0; i < 3 && t2 - t > kReadGapNs; i++) t = t2, w = io.waited(), t2 = io.now();
+        if (t2 - t > kReadGapNs) return true;   // (still apart after the tries: this tick not counted, the next one's span holds it)
         const unsigned want = a.step(t, w);
         if (want == held) return true;   // (no change: nothing asked of the driver)
         char level[48] = "";
@@ -355,8 +356,9 @@ void start(Io& io, Facts f) {
         io.close(fd);   // (the context with it)
         return;
     }
-    io.held(c, f.level);   // (the file stays open, and the context on it, until the process ends)
-    if (c.adapt) io.adapt(fd, id, c.pstate);
+    // (the file stays open, and the context on it, until the process ends. The rule's thread only where the level read
+    // back is the state asked: one set elsewhere meanwhile the thread would take for its own)
+    if (io.held(c, f.level) && c.adapt) io.adapt(fd, id, c.pstate);
 }
 
 } // namespace gpu_clock

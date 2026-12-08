@@ -145,18 +145,27 @@ struct FakeStart {
         return state_ok;
     }
     void close(int f) { calls += 'x'; closed = f; }
-    void held(const gpu_clock::Choice&, const char* l) { calls += 'h'; held_level = l ? l : "(null)"; }
+    bool held_ok = true;   // (held's answer: false, the level read back someone else's)
+    bool held(const gpu_clock::Choice&, const char* l) {
+        calls += 'h';
+        held_level = l ? l : "(null)";
+        return held_ok;
+    }
     void adapt(int f, uint32_t id, unsigned p) { calls += 'a'; adapt_fd = f, adapt_id = id, adapted = p; }
 };
 
 // (FakeIo whose thread pauses 250 ms once, right after a read of the clock, the game's waits going on at `rate` meanwhile)
+// (pauses: the next reads of the clock's, in turn, each one's pause right after it)
 struct PausingIo : FakeIo {
     mutable int64_t pt = 0, pw = 0;
-    mutable bool pause_next = false;
+    mutable std::vector<int64_t> pauses;
     double rate = 0.099;
     int64_t now() const {
         const int64_t r = pt;
-        if (pause_next) pause_next = false, pt += 250'000'000, pw += (int64_t)(rate * 250'000'000);
+        if (!pauses.empty()) {
+            pt += pauses.front(), pw += (int64_t)(rate * pauses.front());
+            pauses.erase(pauses.begin());
+        }
         return r;
     }
     int64_t waited() const { return pw; }
@@ -743,10 +752,39 @@ int main() {
         bool on = true;
         for (int i = 1; on && i <= 240; i++) {
             io.pt += 500'000'000, io.pw += (int64_t)(io.rate * 500'000'000);
-            io.pause_next = i % 4 == 1;
+            io.pauses.clear();
+            if (i % 4 == 1) io.pauses = {250'000'000};
             on = wk.tick();
         }
         expect(on && io.asked.empty(), "worker: a pause between the clock's read and the waits' read: 9.9 % waits stay at the standard");
+    }
+    {   // (pauses at every try: three of 3 ms, then 250 ms before the last read of the waits, at a tick of each look; the
+        // reads still apart after the tries, the tick is not counted, and the scene stays at the standard (sol round 77:
+        // counted, its tick was 14.76 % and the look 10.29 %))
+        PausingIo io;
+        Worker<PausingIo> wk(io, STANDARD);
+        bool on = true;
+        for (int i = 1; on && i <= 240; i++) {
+            io.pt += 500'000'000, io.pw += (int64_t)(io.rate * 500'000'000);
+            io.pauses.clear();
+            if (i % 4 == 1) io.pauses = {3'000'000, 3'000'000, 3'000'000, 250'000'000};
+            on = wk.tick();
+        }
+        expect(on && io.asked.empty(), "worker: reads still apart after the tries: the tick not counted, 9.9 % waits stay at the standard");
+    }
+    {   // (a 3 ms pause after the first read of the clock at every tick, the game waiting 15 %: the second try reads close
+        // together, so the ticks count and the peak comes; read once only, every tick would be skipped)
+        PausingIo io;
+        io.rate = 0.15;
+        Worker<PausingIo> wk(io, STANDARD);
+        bool on = true;
+        for (int i = 1; on && i <= 40 && io.asked.empty(); i++) {
+            io.pt += 500'000'000, io.pw += (int64_t)(io.rate * 500'000'000);
+            io.pauses = {3'000'000};
+            on = wk.tick();
+        }
+        expect(on && io.asked.size() == 1 && io.asked[0].second == PEAK,
+               "worker: a short pause at every tick's first read: the tries read again, the ticks count, 15 % waits ask the peak");
     }
     {   // (a scene that waits for the CPU: nothing read, nothing asked)
         FakeIo io;
@@ -907,6 +945,11 @@ int main() {
                    io.held_level == "auto",
                "start, the Deck's Auto, its level auto: the node, the level and the render thread, then the standard asked on "
                "the context made on the node's file, held, kept open, and the rule's thread last");
+        FakeStart elsewhere;
+        elsewhere.held_ok = false;
+        start(elsewhere, deck);
+        expect(elsewhere.calls == "nlrfcsh" && elsewhere.asked == STANDARD && elsewhere.adapted == NONE && elsewhere.closed == -1,
+               "start, the Deck's Auto, the level read back someone else's: said, no rule's thread (it would take it for its own)");
         FakeStart rt;
         rt.rt = true;
         start(rt, deck);

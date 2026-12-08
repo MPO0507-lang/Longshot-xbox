@@ -55,7 +55,7 @@ static int setenv(const char* name, const char* value, int) { return _putenv_s(n
 static int unsetenv(const char* name) { return _putenv_s(name, ""); }
 #endif
 enum { VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU = 1, VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU = 2 };
-struct Props { int deviceType; char deviceName[256]; unsigned vendorID; };
+struct Props { int deviceType; char deviceName[256]; unsigned vendorID; unsigned deviceID; };
 static ::auto_settings::Hardware detect(const Props& p) {
     ::auto_settings::Hardware hw;
     hw.vendor = ::auto_settings::AMD;
@@ -63,9 +63,10 @@ static ::auto_settings::Hardware detect(const Props& p) {
     return hw;
 }
 static int fails;
-static void check(const char* what, int type, const char* name, const char* steamdeck, int handheld, int tier, unsigned vram) {
-    // (handheld -1: either; an integrated GPU is Minimum whichever)
-    Props p{type, {}, 0x1002};
+static void check(const char* what, int type, const char* name, const char* steamdeck, int handheld, int tier, unsigned vram,
+                  unsigned device = 0) {
+    // (handheld -1: either; an integrated GPU is Minimum whichever. device: the PCI device, 0 where the name tells it)
+    Props p{type, {}, 0x1002, device};
     std::snprintf(p.deviceName, sizeof p.deviceName, "%s", name);
     if (steamdeck) setenv("SteamDeck", steamdeck, 1); else unsetenv("SteamDeck");
     ::auto_settings::Hardware hw = detect(p);
@@ -82,6 +83,11 @@ int main() {
     const int I = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, D = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
     check("Steam Deck OLED", I, "AMD Custom GPU 0932 (RADV VANGOGH)", "1", 1, 1, 8192);
     check("Steam Deck LCD outside Steam", I, "AMD Custom GPU 0405 (RADV VANGOGH)", nullptr, 1, 1, 8192);
+    // (a Deck whose name libdrm's amdgpu.ids did not give: by its PCI device, OLED and LCD; another device of the same name
+    // is not one)
+    check("Steam Deck OLED outside Steam, its name not found", I, "AMD Unknown (RADV VANGOGH)", nullptr, 1, 1, 8192, 0x1435);
+    check("Steam Deck LCD outside Steam, its name not found", I, "AMD Unknown (RADV VANGOGH)", nullptr, 1, 1, 8192, 0x163F);
+    check("another APU outside Steam, its name not found", I, "AMD Unknown (RADV VANGOGH)", nullptr, 0, 1, 8192, 0x1436);
     check("another integrated GPU under Steam's Gaming Mode", I, "AMD Radeon 780M (RADV PHOENIX)", "1", -1, 1, 8192);
     check("RX 7900 XTX under Steam's Gaming Mode (SteamDeck=1)", D, "AMD Radeon RX 7900 XTX (RADV NAVI31)", "1", 0, 5, 24560);
     check("RX 7900 XTX on the desktop", D, "AMD Radeon RX 7900 XTX (RADV NAVI31)", nullptr, 0, 5, 24560);
