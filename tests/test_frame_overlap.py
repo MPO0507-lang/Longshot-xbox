@@ -8,7 +8,7 @@ back, and the GPU's time between recordings, idle and in upload command buffers,
 does: an early answer to the game's wait (RX_VK_FRAME_WAIT_EARLY), short first parts and a look of the render thread
 before it sleeps were each built, measured to gain nothing, and removed (the page has the numbers).
 
-The rules are compiled and run (tests/frame_overlap_test.cpp). And the source:
+The rules are compiled and run (tests/frame_overlap_test.cpp), along with the replay's upload timestamp readback. And the source:
 - the game's waits are wait(), parts end by maybe_split alone, and the render thread sleeps on its queue: none of the
   three removed things is back;
 - every recording is counted at its end, before its submit; a frame ends at its present's own recording;
@@ -25,7 +25,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from srccut import block  # noqa: E402
+from srccut import between, block  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -127,6 +127,95 @@ def check_source():
          "the presenter's own wait for the copy is not shorter than a drain's wait for the presenter")
 
 
+def check_upload_query(cxx, tmp):
+    replay = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
+    submit = block(replay, "void submit_recording(Recording& r,")
+    fixture = r'''
+#include <atomic>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include "gpu/vk/frame_overlap.h"
+namespace frame_overlap = mkwvk::frame_overlap;
+
+using VkQueryPool = int;
+constexpr int VK_NULL_HANDLE = 0, VK_SUCCESS = 0;
+constexpr int VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO = 1, VK_QUERY_TYPE_TIMESTAMP = 2;
+constexpr int VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT = 1, VK_QUERY_RESULT_64_BIT = 1;
+struct VkQueryPoolCreateInfo { int sType, queryType = 0, queryCount = 0; };
+struct Recording { int slot, upload; size_t upload_idx = 0; };
+constexpr int kRecordings = 2;
+Recording* up_rec = nullptr;
+bool fo_tracking() { return true; }
+void gprof_submitted(int, bool) {}
+void gpu_time_end(Recording&) {}
+struct { int device = 1; struct { struct { double timestampPeriod = 1; } limits; } props; } dev;
+bool pool_ok = true;
+int reads = 0;
+int vkCreateQueryPool(int, const VkQueryPoolCreateInfo*, void*, VkQueryPool* pool) {
+    *pool = 1;
+    return pool_ok ? VK_SUCCESS : -1;
+}
+void vkCmdResetQueryPool(int, VkQueryPool, uint32_t, uint32_t) {}
+void vkCmdWriteTimestamp2(int, int, VkQueryPool, uint32_t) {}
+int vkGetQueryPoolResults(int, VkQueryPool, uint32_t, uint32_t, size_t, uint64_t* value, uint64_t, int) {
+    ++reads;
+    *value = 150;  // Either this recording's stamp or the slot's old value.
+    return VK_SUCCESS;
+}
+'''
+    fixture += between(replay, "struct FoSlot {", "std::atomic<uint64_t> fo_present")
+    fixture += '''
+struct { int64_t read_tail_ns, touch_tail_ns, idle_ns[frame_overlap::kGapColumns],
+                 uploads_ns[frame_overlap::kGapColumns]; } fo_st{};
+'''
+    fixture += between(replay, "void fo_recording_begin(const Recording& r) {", "void fo_recording_end(const Recording& r) {")
+    fixture += block(replay, "void fo_collect(const Recording& r, const uint64_t* t) {")
+    fixture += "\nvoid finish(Recording& r, bool uploads) {\n"
+    fixture += between(submit, "    if (up_rec == &r)", "    host_read_barrier(r.cmd);") + "}\n"
+    fixture += r'''
+void check(const Recording& r, int expected_reads, int idle, int uploads) {
+    reads = 0;
+    fo_st = {};
+    fo.last_end = 100;
+    const uint64_t timestamps[] = {200, 250};
+    fo_collect(r, timestamps);
+    if (reads != expected_reads) {
+        std::fprintf(stderr, "FAIL: upload query reads: got %d, expected %d\n", reads, expected_reads);
+        std::exit(1);
+    }
+    assert(fo_st.idle_ns[0] == idle && fo_st.uploads_ns[0] == uploads);
+}
+int main() {
+    Recording empty{0, 10}, uploaded{1, 11};
+    fo_recording_begin(empty);
+    finish(empty, false);
+    check(empty, 0, 100, 0);
+    fo_recording_begin(uploaded);
+    finish(uploaded, true);
+    check(uploaded, 1, 50, 50);
+    fo_recording_begin(uploaded);
+    finish(uploaded, false);
+    check(uploaded, 0, 100, 0);
+
+    fo_up_pool = VK_NULL_HANDLE;
+    pool_ok = false;
+    fo_recording_begin(empty);
+    finish(empty, true);
+    pool_ok = true;
+    fo_recording_begin(uploaded);
+    check(empty, 0, 100, 0);
+}
+'''
+    src = tmp / "frame-overlap-upload.cpp"
+    exe = tmp / "frame-overlap-upload"
+    src.write_text(fixture, encoding="utf-8")
+    subprocess.run([cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT), str(src), "-o", str(exe)], check=True)
+    subprocess.run([str(exe)], check=True, timeout=60)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default="g++")
@@ -137,6 +226,7 @@ def main():
         subprocess.run([args.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", str(ROOT / "tests/frame_overlap_test.cpp"), "-o", str(exe)],
                        check=True)
         subprocess.run([str(exe)], check=True, timeout=60)
+        check_upload_query(args.cxx, Path(tmp))
     print("PASS: frame overlap counts what recordings do and where the GPU's time goes")
 
 
