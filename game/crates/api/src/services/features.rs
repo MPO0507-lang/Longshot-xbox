@@ -201,11 +201,14 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         | "game.flags.get"
         | "game.flags.has"
         | "game.flags.placement"
+        | "game.flags.getMany"
+        | "game.flags.placements"
         | "game.flags.evaluate"
         | "game.flags.enumValue"
         | "game.flags.enumValues"
         | "game.flags.text"
         | "game.flagChanged"
+        | "game.flagsChanged"
         | "game.paused"
         | "game.songPlayed" => true,
         "game.state" | "game.after" | "game.saveWriting" => state_has(st::MODE),
