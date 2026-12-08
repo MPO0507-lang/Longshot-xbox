@@ -73,6 +73,43 @@ down, 5 put down, 8 putting away, 9 put away; any other number is free. A change
 `thrown` and `dropped` events. A bomb put back in the bag is not deleted: the game hides it (`shown` false, put away)
 and keeps it to use again.
 
+### Link's lock-on
+
+`player.target()` is `game_core::player::target`: the attention system, an object the variable at the named location
+`player.attention` holds, keeps what Link is locked on to as an actor link at its +0xb68 (handle +0xb70, id +0xb78,
+the id `u32::MAX` when none). An attention sender is "locked on" for the game when that link names its own actor:
+QueryAttentionSenderGetCheckIsLockedOn (f_80b52560) tests the id, then the link as `link_actor` does, then compares
+ids; QueryAttentionSystemLockOnCursorInfo (f_829d85d0) reads the same object's cursor points. The read is
+`link_actor` on that link and the actor's serial, at the acquire phase, with bounded reads (the system updates on the
+job threads: a link caught mid-change has a handle and an id that disagree, and reads as none); the API names the actor
+through the list's `by_address`, so an actor the list does not have reads null. Whether Link locks on to an actor
+(distance, angle, an attention client turned off, a client whose files are wrong) is the game's, and only
+`player.target()` with the target button held shows it.
+
+Runs (2026-12-08, `dev.py game-tests` from `kokiri-start`, Windows, this PC's NVIDIA GPU): with ZL held by hand on
+Saria, `player.target()` named her (`Npc_Kokiri_Saria_Child`) from the frame the game set the link (id 0x156) and
+the camera's own lock-on flag (bit 0x1000 of the halfword at +0x250 of the object at 0x84e40c08, what
+QueryGenericIsGameCameraLockOn tests) came on, and null from the frame both went off, twice in a run and again in a
+second run. Not an actor's attention sender's own state: every actor with a prompt has one (hearts and rupees too,
+valid with a client), so it says nothing about Z-targeting alone and is not read.
+
+### What Navi attends to
+
+`player.attention()` is `game_core::player::attention`, read as the game's QueryNaviGetAttentionActorLink
+(f_82a8c810) and QueryNaviAttentionType (f_82a8b6e0) read it. Both find Navi through f_80ccf800: the object the
+variable at the named location `player.naviOwner` holds, its +0x1f0 a parts table (count +0x50, array +0x58), the part
+at index 34 when the count is above it and the part's vtable's slot 0 is the named function `player.naviClass` (the
+game's own class test). In that part, +0xa68 is an actor link to what she attends to (the next two links, +0xa80 and
++0xa98, are not read: +0xa80 kept the last one after she left it). The kind is the u32 at +0xb48 while her mode (the
+u32 at +0x1084) is 4, the mode otherwise, as QueryNaviAttentionType answers. f_80ccf800's first test (the owner's
++0x430 object's +0x18 against a value it asks for, and a flag at the owner's +0x490, answering no part) is not
+repeated, and what it guards is not known yet.
+
+Runs (2026-12-08, the same set-up): Link walked by hand, without the target button, near Kokiri 005 and 012, Saria and
+a sign: the link named each as he came near, and emptied as he went away; the kind read 1 on the Kokiri and Saria, 2
+on the sign, 0 with none; the mode stayed 4. ZL then locked on (the lock-on link above) to the actor the link named.
+Navi's colour did not change with the kind: she turned red only while locked on.
+
 ## Writes
 
 A write is never made from the main thread: the actor's update runs on the game's job threads through the acquire
@@ -503,6 +540,8 @@ also after a map change; turned off in play, the next hit landed.
 
 - Whether the game freezes far actors, and how far: such an actor is removed and spawned again with a new key.
 - The fields marked read from the code (`lifter`, `target`, `action`, velocity, ground) on a few actors.
+- `player.target()` on an enemy and on an actor locked on to while it moves away.
+- `player.attention()` on an enemy (its kind), and a mode other than 4.
 - `sourceKind` and `damageType` on Linux.
 - `actors.guarded` on Linux.
 - Writes: a life, a position and `shown` set on an Octorok hold, and a scripted hit kills it the game's way.

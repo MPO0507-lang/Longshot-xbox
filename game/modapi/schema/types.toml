@@ -1009,6 +1009,18 @@ fields = [
 ]
 
 [[record]]
+name = "PlayerAttention"
+since = "0.1"
+doc = "What Navi attends to (`player.attention()`): the actor Link can Z-target now, and its kind."
+fields = [
+  { name = "frame", type = "int", doc = "The game frame it was read in (`Frame.frame`)." },
+  { name = "target", type = "ActorInfo", doc = """The actor she flies to: what the target button would lock on to now, \
+or what Link is locked on to while it is held. Its snapshot, as `actors.info()` gives it.""" },
+  { name = "kind", type = "int", doc = """The game's kind of attention for it (its QueryNaviAttentionType): seen 1 on \
+Kokiri and Saria, 2 on a sign. The game names no kinds; other numbers (enemies) are not seen yet.""" },
+]
+
+[[record]]
 name = "ActorLiftEvent"
 since = "0.1"
 doc = "What `actors.lifted`, `actors.thrown` and `actors.dropped` carry."
