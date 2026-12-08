@@ -580,6 +580,7 @@ version = "0.1.0"
 dependencies = [
  "build-core",
  "lzma-rs",
+ "native-build",
  "serde",
  "serde_json",
  "sha1_smol",
