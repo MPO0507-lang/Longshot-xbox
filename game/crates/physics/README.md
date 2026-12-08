@@ -183,7 +183,7 @@ patch mods"), and at run time (native-hook's README, "Patched code runs translat
 - A patch that writes any other byte of a wired piece's code goes in, and that piece stands aside: each wired piece
   names its code (`layout.rs`'s `*_CODE`: the routine and any routine its kernel absorbs; the lengths are the lift's
   function table's) and asks once, on its first call, whether a patch
-  of the build may write a byte of it (native-hook's `Stock`). Patched, or a build without `exefs_ranges.txt` (the
+  of the build may write a byte of it (native-hook's `Stock`). Patched, or a game module without patch ranges (the
   host cannot tell), every call of that piece runs translated, in check mode too, counted as declined ("patched or
   unknown code"), before the hook reads any guest memory.
 - The unwired support callback also checks its grouping policy (the module's data its kernel follows) against the
