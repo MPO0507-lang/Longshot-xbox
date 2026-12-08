@@ -963,27 +963,51 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
         let op = op.strip_prefix("ptr ")?;
         Some(if op.contains('(') { op } else { op.split_whitespace().next()? })
     }
-    // (the object a pointer is made from, followed through GEPs' bases and casts: `@global`, or `%x` from an alloca;
-    // None, any other: an argument, a pointer read from memory, an integer's)
-    fn object(lines: &[String], p: &str) -> Option<String> {
-        let mut p = p.to_string();
-        for _ in 0..64 {
+    // (the objects a pointer may be made from, followed through GEPs' bases, casts, a select's values and a phi's:
+    // `@global`s and `%x`s from allocas; None where any is another: an argument, a pointer read from memory, an integer's)
+    fn objects(lines: &[String], p: &str) -> Option<Vec<String>> {
+        let (mut found, mut todo, mut seen) = (Vec::new(), vec![p.to_string()], Vec::new());
+        while let Some(p) = todo.pop() {
+            if seen.contains(&p) {
+                continue;
+            }
+            seen.push(p.clone());
             if let Some(at) = p.find('@') {
                 let g = &p[at..];
-                return Some(g[..g.find([',', ' ', ')']).unwrap_or(g.len())].to_string());
+                found.push(g[..g.find([',', ' ', ')']).unwrap_or(g.len())].to_string());
+                continue;
             }
             let d = def(lines, &p)?;
-            if d.starts_with("alloca ") {
-                return Some(p);
-            }
             let ops = store_ops(d);
-            p = match d.split_whitespace().next() {
-                Some("getelementptr") => pointer(ops.get(1)?)?.to_string(),
-                Some("bitcast" | "addrspacecast") => d.split_whitespace().nth(2)?.to_string(),
+            match d.split_whitespace().next() {
+                Some("alloca") => found.push(p),
+                Some("getelementptr") => todo.push(pointer(ops.get(1)?)?.to_string()),
+                Some("bitcast" | "addrspacecast") => todo.push(d.split_whitespace().nth(2)?.to_string()),
+                Some("select") => {
+                    for o in ops.get(1..)? {
+                        todo.push(pointer(o)?.to_string());
+                    }
+                }
+                Some("phi") => {
+                    for o in d.split('[').skip(1) {
+                        todo.push(o.split(',').next()?.trim().to_string());
+                    }
+                }
                 _ => return None,
-            };
+            }
         }
-        None
+        Some(found)
+    }
+    // (whether a text names the table: @a64_dirty itself, not another name that starts with it)
+    fn names_table(text: &str) -> bool {
+        text.match_indices("@a64_dirty")
+            .any(|(at, n)| !text[at + n.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || "-$._".contains(c)))
+    }
+    // (whether a value read from a global may point into the table: unless the global is a constant whose initializer
+    // names no table)
+    fn global_may(module: &str, g: &str) -> bool {
+        let init = module.lines().find_map(|l| l.strip_prefix(g).and_then(|r| r.strip_prefix(" = ")));
+        init.is_none_or(|i| !i.split_whitespace().any(|w| w == "constant") || names_table(i))
     }
     // (what a line of a body writes to memory, and where: a store's value, an exchange's new value, a read-modify-write's
     // operand)
@@ -1010,7 +1034,7 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
     // or an atomic's, which are not the table's address in these wrappers; a plain store's check)
     // (each value is walked once: `seen`, the values walked so far)
     fn into_table(lines: &[String], module: &str, p: &str, seen: &mut Vec<String>) -> bool {
-        if p.contains("@a64_dirty") {
+        if names_table(p) {
             return true;
         }
         if !p.starts_with('%') || seen.iter().any(|s| s == p) {
@@ -1024,12 +1048,20 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
             let Some(from) = store_ops(d).get(1).copied().and_then(pointer) else {
                 return true;
             };
-            let read = object(lines, from);
-            if let Some(g) = read.as_deref().filter(|o| o.starts_with('@')) {
-                let init = module.lines().find_map(|l| l.strip_prefix(g).and_then(|r| r.strip_prefix(" = ")));
-                return init.is_none_or(|i| !i.split_whitespace().any(|w| w == "constant") || i.contains("@a64_dirty"));
+            // (each object the address may be made from: a global by its initializer; constant globals alone, nothing more)
+            let read = objects(lines, from);
+            if let Some(os) = &read {
+                if os.iter().any(|o| o.starts_with('@') && global_may(module, o)) {
+                    return true;
+                }
+                if os.iter().all(|o| o.starts_with('@')) {
+                    return false;
+                }
             }
-            let apart = |q: &str| matches!((object(lines, q), &read), (Some(x), Some(y)) if x != *y);
+            let apart = |q: &str| match (objects(lines, q), &read) {
+                (Some(qs), Some(rs)) => qs.iter().all(|q| !rs.contains(q)),
+                _ => false,
+            };
             return lines.iter().filter_map(|l| written(l)).any(|(v, q)| !apart(q) && mentions(lines, module, v, seen));
         }
         let skip = ["call ", "tail call ", "musttail call ", "notail call ", "invoke ", "cmpxchg ", "atomicrmw "];
@@ -1046,7 +1078,7 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
     }
     // (whether a text names the table, or a value that may point into it)
     fn mentions(lines: &[String], module: &str, text: &str, seen: &mut Vec<String>) -> bool {
-        text.contains("@a64_dirty")
+        names_table(text)
             || text
                 .split(|c: char| c.is_whitespace() || ",[]()".contains(c))
                 .any(|w| into_table(lines, module, w, seen))
