@@ -323,22 +323,23 @@ const SettingsAchievementCard = memo(function SettingsAchievementCard({ entry, t
 // Leave room in the shared mod node budget for the pause tab and HUD, even with a full registration catalog.
 const settingsPageSize = 160;
 
-function SettingsCatalog() {
+function SettingsCatalog({ entries, earned, progress, bossTimes, bossNames, language }: ReturnType<typeof catalogView> & {
+  language: string;
+}) {
   const [requestedPage, setPage] = useState(0);
-  const unlocked = visibleCatalog.filter(({ id }) => earned.has(id));
-  const locked = visibleCatalog.filter(({ id }) => !earned.has(id));
-  const pageCount = Math.max(1, Math.ceil(visibleCatalog.length / settingsPageSize));
+  const unlocked = entries.filter(({ id }) => earned.has(id));
+  const locked = entries.filter(({ id }) => !earned.has(id));
+  const pageCount = Math.max(1, Math.ceil(entries.length / settingsPageSize));
   const index = Math.min(requestedPage, pageCount - 1);
   const start = index * settingsPageSize;
   const end = start + settingsPageSize;
-  const language = lang();
   const card = (entry: Achievement, unlocked: boolean) => (
     <SettingsAchievementCard key={entry.id} entry={entry} unlocked={unlocked} hidden={isHidden(entry, earned)} count={progress.get(entry.id)}
       time={bossTime(entry.bossTiming, bossTimes)} actorName={bossActorName(entry.bossStory ?? entry.bossTiming?.challenge, bossNames)} language={language} />
   );
   return (
     <Box style={s.list}>
-      <Text style={s.name}>{t("progress", { unlocked: unlocked.length, total: visibleCatalog.length })}</Text>
+      <Text style={s.name}>{t("progress", { unlocked: unlocked.length, total: entries.length })}</Text>
       <ToastPreviewButtons />
       {pageCount > 1 && (
         <Box style={s.paging}>
@@ -362,12 +363,16 @@ function SettingsCatalog() {
   );
 }
 
+function settingsCatalogElement() {
+  return <SettingsCatalog {...catalogView()} earned={new Set(earned)} bossNames={new Map(bossNames)} language={lang()} />;
+}
+
 function queuePageUpdate(): void {
   if ((!page && !browser?.isMounted) || pageUpdate) return;
   // Batch catalog redraws and keep them off the frame that writes a group of new awards.
   pageUpdate = after(0, () => {
     pageUpdate = undefined;
-    page?.update(<SettingsCatalog />);
+    page?.update(settingsCatalogElement());
     if (browser?.isMounted) browser.update(catalogView());
   });
 }
@@ -774,7 +779,7 @@ function syncEnabled(): void {
     if (state().mode !== "play" || save.slot() !== null) startupAwards = [];
     shownLanguage = lang();
     if (pruneRegistrations()) refreshModCatalog();
-    page = mount(<SettingsCatalog />, { surface: "settings" });
+    page = mount(settingsCatalogElement(), { surface: "settings" });
     subscriptions.push(
       update.on(syncPresentation),
       save.loaded.on(onSaveLoaded),
