@@ -8,7 +8,21 @@ use std::sync::Arc;
 
 use game_core::prompts::{BINDS, FontWrite};
 use sysmod_prompts::base::{Base, Run};
-use sysmod_prompts::guide::PreparedGuide;
+use sysmod_prompts::guide::{Placement, PreparedGuide};
+
+mod guide_text;
+
+unsafe extern "C" {
+    fn pg_prepare_startup(
+        geometry: *const u8,
+        size: usize,
+        bind: *const i32,
+        result: *mut Placement,
+        textures: *const *mut u8,
+        lengths: *const usize,
+        gobs: *const i32,
+    ) -> i32;
+}
 
 /// `game.h`'s `GamePromptsRun`: a run over a game file (its offset, length, place in the list chosen, bytes).
 #[repr(C)]
@@ -91,8 +105,24 @@ pub unsafe extern "C" fn game_prompts_guide_prepare(
     let metadata = unsafe { core::slice::from_raw_parts(metadata, metadata_size) };
     let geometry = unsafe { core::slice::from_raw_parts(geometry, geometry_size) };
     let bind = unsafe { &*bind.cast::<[i32; 16]>() };
-    PreparedGuide::prepare(metadata, geometry, bind, &layout, &textures)
-        .map_or(core::ptr::null(), |guide| Box::into_raw(Box::new(guide)).cast())
+    PreparedGuide::prepare(metadata, &layout, &textures, |placement, mut pictures, gobs| {
+        let lengths = pictures.each_ref().map(|pixels| pixels.len());
+        let pointers = pictures.each_mut().map(|pixels| pixels.as_mut_ptr());
+        // SAFETY: the five separate slices, their lengths and the logical pad positions match the solver's
+        // fixed array sizes. All remain valid during the call and the solver does not retain any of them.
+        unsafe {
+            pg_prepare_startup(
+                geometry.as_ptr(),
+                geometry.len(),
+                bind.as_ptr(),
+                placement,
+                pointers.as_ptr(),
+                lengths.as_ptr(),
+                gobs.as_ptr(),
+            ) != 0
+        }
+    })
+    .map_or(core::ptr::null(), |guide| Box::into_raw(Box::new(guide)).cast())
 }
 
 /// The count of Guide runs, and when `out` is supplied, append them in priority order after other prompt runs.
@@ -159,6 +189,27 @@ pub unsafe extern "C" fn game_prompts_guide_free(guide: *const c_void) {
         // SAFETY: the caller returns the ownership originally transferred by preparation.
         drop(unsafe { Box::from_raw(guide.cast_mut().cast::<PreparedGuide>()) });
     }
+}
+
+/// Write a locale archive whose Guide icons come from the startup binding snapshot.
+///
+/// # Safety
+/// `key` and `out` are NUL-terminated. `bind` holds 16 readable pad positions for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_prompts_guide_texts(
+    key: *const c_char,
+    out: *const c_char,
+    face: c_int,
+    bind: *const i32,
+) -> c_int {
+    if key.is_null() || out.is_null() || bind.is_null() {
+        return 0;
+    }
+    // SAFETY: the caller provides both NUL-terminated paths and the fixed-size pad binding table.
+    let (key, out, bind) =
+        unsafe { (core::ffi::CStr::from_ptr(key), core::ffi::CStr::from_ptr(out), &*bind.cast::<[i32; 16]>()) };
+    let (Ok(key), Ok(out)) = (key.to_str(), out.to_str()) else { return 0 };
+    c_int::from(guide_text::prepare_archive(key, std::path::Path::new(out), face, bind).is_some())
 }
 
 /// `n` bytes at `bytes` read as a `.base` (copied): the base, or null when they are not one.

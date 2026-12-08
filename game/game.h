@@ -1379,6 +1379,7 @@ const void *game_prompts_guide_prepare(const void *layout, const void *textures,
 size_t game_prompts_guide_runs(const void *guide, int layout, struct GamePromptsRun *out, size_t cap, uint32_t first);
 int game_prompts_guide_intersects(const void *guide, int layout, uint32_t off, uint32_t len);
 void game_prompts_guide_free(const void *guide);
+int game_prompts_guide_texts(const char *key, const char *out, int face, const int *bind);
 
 // The textures as served: their base and the runs written over it. 1 when they are a texture file known, and their
 // pool is looked for from now on.

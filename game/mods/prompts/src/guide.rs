@@ -23,26 +23,14 @@ const SECONDARY_TEXT_CENTRE: [f32; 2] = [-28.0, 28.0];
 const PRIMARY_HALF_WIDTH: f32 = 442.0 / 2.0;
 const SECONDARY_HALF_WIDTH: f32 = 530.0 / 2.0;
 
+/// Output filled by the native startup Guide solver, with the shape of `PgStartupPlacement`.
 #[repr(C)]
 #[derive(Default)]
-struct Placement {
+pub struct Placement {
     row_y: [f32; ROWS],
     strip_y: [f32; SOLVER_STRIPS],
     strip_h: [f32; SOLVER_STRIPS],
     row_side: [i8; ROWS],
-}
-
-// The guide coordinates and BC4 blocks use the existing standalone C solver.
-unsafe extern "C" {
-    fn pg_prepare_startup(
-        geometry: *const u8,
-        size: usize,
-        bind: *const i32,
-        result: *mut Placement,
-        textures: *const *mut u8,
-        lengths: *const usize,
-        gobs: *const i32,
-    ) -> i32;
 }
 
 struct Read<'a>(&'a [u8]);
@@ -102,10 +90,9 @@ impl PreparedGuide {
     /// Build both resources from the same binding table. The caller can use the game's Guide if either is unavailable.
     pub fn prepare(
         metadata: &[u8],
-        geometry: &[u8],
-        bind: &[i32; ROWS],
         layout: &Base,
         textures: &Base,
+        solve: impl FnOnce(&mut Placement, [&mut [u8]; TEXTURES], [i32; TEXTURES]) -> bool,
     ) -> Option<Self> {
         let assets = Assets::read(metadata, layout, textures)?;
         let mut placement = Placement::default();
@@ -117,22 +104,8 @@ impl PreparedGuide {
             pictures.push(Write { offset: t.offset, data });
         }
         let gobs: [i32; TEXTURES] = std::array::from_fn(|t| assets.textures[t].gobs);
-        let lengths: [usize; TEXTURES] = std::array::from_fn(|t| pictures[t].data.len());
-        let pointers: [*mut u8; TEXTURES] = std::array::from_fn(|t| pictures[t].data.as_mut_ptr());
-        // SAFETY: all arrays have the exact counts in prompt_guides.h. The five allocations are separate, have the
-        // declared lengths, and stay live throughout this call. The solver only reads the geometry and input positions.
-        if unsafe {
-            pg_prepare_startup(
-                geometry.as_ptr(),
-                geometry.len(),
-                bind.as_ptr(),
-                &mut placement,
-                pointers.as_ptr(),
-                lengths.as_ptr(),
-                gobs.as_ptr(),
-            )
-        } == 0
-        {
+        let [a, b, c, d, e] = pictures.as_mut_slice() else { return None };
+        if !solve(&mut placement, [&mut a.data, &mut b.data, &mut c.data, &mut d.data, &mut e.data], gobs) {
             return None;
         }
         let rows = assets.position(layout, &placement)?;

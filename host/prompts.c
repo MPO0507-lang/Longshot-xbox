@@ -951,10 +951,9 @@ static int build_layouts_for(char *out, size_t cap, const GuideStart *guide) {
 
 static int build_layouts(char *out, size_t cap) { return build_layouts_for(out, cap, NULL); }
 
-/* The first open of either shared archive prepares both before the game can consume one. Separate profiles and mod
-   overlays still go through the usual resource lookup. A missing or rejected Guide leaves that lookup to its builders. */
-static int startup_guide_pair(char texture_path[MAX_PATH], char layout_path[MAX_PATH]) {
-    char dir[MAX_PATH], path[MAX_PATH];
+/* The locale loads before the layouts and textures. Stage all three before exposing any one of them. */
+static int startup_guide_files(const char *locale, char paths[3][MAX_PATH]) {
+    char dir[MAX_PATH], path[MAX_PATH], made[MAX_PATH];
     GuideStart guide = {0};
     if (hos_mods_file(TEXTURES_ROMFS, path, sizeof path) || hos_mods_file(LAYOUTS_ROMFS, path, sizeof path) ||
         !setup(dir, sizeof dir, &guide.face) || guide.face == HOS_PROMPT_KEYBOARD) return 0;
@@ -974,8 +973,10 @@ static int startup_guide_pair(char texture_path[MAX_PATH], char layout_path[MAX_
     free(meta);
     free(geom);
     if (!guide.page) return 0;
-    const int ready = build_textures_for(texture_path, MAX_PATH, &guide) &&
-                      build_layouts_for(layout_path, MAX_PATH, &guide);
+    const int have = made_dir(made, sizeof made);
+    const int room = have && snprintf(paths[0], MAX_PATH, "%sSystemGuide.sarc.zs", made) < MAX_PATH;
+    const int ready = room && game_prompts_guide_texts(locale, paths[0], guide.face, guide.bindings) &&
+                      build_textures_for(paths[1], MAX_PATH, &guide) && build_layouts_for(paths[2], MAX_PATH, &guide);
     if (ready) {
         startup_guide_face = guide.face;
         __atomic_store_n(&startup_guide, guide.page, __ATOMIC_RELEASE);
@@ -1105,6 +1106,15 @@ static int build(char *out, size_t cap) {
     return ok;
 }
 
+static int prepare_prompt(int which, char path[MAX_PATH]) {
+    static int (*const builders[3])(char *, size_t) = {build, build_textures, build_layouts};
+    volatile LONG *const state = &romfs_state[which];
+    if (InterlockedCompareExchange(state, 1, 0) == 0)
+        InterlockedExchange(state, builders[which](path, MAX_PATH) ? 2 : 3);
+    while (*state == 1) Sleep(1);
+    return *state == 2;
+}
+
 /* mods.c: the file for a RomFS path the prompts replace (key: lower case, '/'), 1 with one. mod: a mod's file for it, or NULL.
    A mod's own wins, but for the size table: that gets our entries merged in (sizes) */
 int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap) {
@@ -1120,28 +1130,33 @@ int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap) {
         return own_sizes(key, out, cap) > 0;
     }
     const int which = !strcmp(key, FONT_PATH) ? 0 : !strcmp(key, TEXTURES_PATH) ? 1 : !strcmp(key, LAYOUTS_PATH) ? 2 : -1;
+    const int locale = kn > 13 && !strncmp(key, "mals/", 5) && !strchr(key + 5, '/') && !strcmp(key + kn - 8, ".sarc.zs");
+    if (locale || which > 0) {
+        static volatile LONG guide;   /* 0 unchecked, 1 preparing, 2 ready, 3 use the standard files */
+        static char guide_locale[MAX_PATH], guide_paths[3][MAX_PATH];
+        if (InterlockedCompareExchange(&guide, 1, 0) == 0) {
+            char file[MAX_PATH];
+            int ready = 0;
+            if (locale && !mod && kn < sizeof guide_locale && !hos_mods_file(FONT_PATH, file, sizeof file) &&
+                prepare_prompt(0, path[0]) && startup_guide_files(key, guide_paths)) {
+                memcpy(guide_locale, key, kn + 1);
+                ready = 1;
+            }
+            InterlockedExchange(&guide, ready ? 2 : 3);
+        }
+        while (guide == 1) Sleep(1);
+        if (guide == 2 && !mod && (which > 0 || !strcmp(key, guide_locale))) {
+            if (which > 0) InterlockedCompareExchange(&state[which], 2, 0);
+            snprintf(out, cap, "%s", guide_paths[which > 0 ? which : 0]);
+            return 1;
+        }
+    }
     if (which < 0) return 0;
     if (mod) {   /* (the mod's file: the same whatever the face, as one none was served for) */
         InterlockedCompareExchange(&state[which], 3, 0);
         return 0;
     }
-    if (which != 0) {
-        static volatile LONG pair;   /* 0 unchecked, 1 preparing both, 2 ready, 3 use the standard files */
-        static char guide_paths[2][MAX_PATH];
-        if (InterlockedCompareExchange(&pair, 1, 0) == 0)
-            InterlockedExchange(&pair, startup_guide_pair(guide_paths[0], guide_paths[1]) ? 2 : 3);
-        while (pair == 1) Sleep(1);
-        if (pair == 2) {
-            InterlockedCompareExchange(&state[which], 2, 0);
-            snprintf(out, cap, "%s", guide_paths[which - 1]);
-            return 1;
-        }
-    }
-    static int (*const builders[3])(char *, size_t) = {build, build_textures, build_layouts};
-    if (InterlockedCompareExchange(&state[which], 1, 0) == 0)
-        InterlockedExchange(&state[which], builders[which](path[which], MAX_PATH) ? 2 : 3);
-    while (state[which] == 1) Sleep(1);
-    if (state[which] != 2) return 0;
+    if (!prepare_prompt(which, path[which])) return 0;
     snprintf(out, cap, "%s", path[which]);
     return 1;
 }
