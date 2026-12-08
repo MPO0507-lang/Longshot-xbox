@@ -1519,7 +1519,8 @@ update.on(() => log.info(JSON.stringify(stats.mods().map((m) => [m.id, m.frameMs
 /// asked until the game has been in play a moment (out of an event); a map's load lets go of the windows waiting, and
 /// the window left in it while it showed (its fields stay as they were, through a load longer than a request's wait) is
 /// asked anyway once seen stuck; a reward made as a save is loaded shows, while the play before's waiting window does
-/// not; a mod stopped takes its windows still waiting with it, also when switched on again at once. The rupee's two go to
+/// not; a mod stopped, or whose `items.grant` is taken back (its `items.read` kept), takes its windows still waiting with
+/// it, also when switched on again at once. The rupee's two go to
 /// the wallet, not the pouch.
 #[test]
 fn a_grant_with_show_puts_up_the_pickup_window_one_at_a_time() {
@@ -1635,6 +1636,20 @@ save.loaded.on(() => {
     await game.frames(300);
     assert.deepEqual(game.pickUpWindows.map((w) => w.item), ["Item_Bomb"], "the second went with its mod");
   },
+  "items.grant taken back while a window waits, items.read kept: the window never shows": async (game, assert) => {
+    game.enterMap("test-field");
+    game.saveGame(0);
+    await game.frames(1);
+    game.setSetting("items", "Item_Bomb Item_Arrow");
+    for (let i = 0; i < 200 && game.pickUpWindows.length === 0; i++) await game.frames(1);
+    assert.deepEqual(game.pickUpWindows.map((w) => w.item), ["Item_Bomb"], "the first shows, the second waits");
+    // (the fake window's timers reach 0 ten frames after it showed: the arrow would be asked at that frame's step.
+    // Taken back just before it, as the loader applies a player's change before the items' step)
+    await game.frames(9);
+    game.revoke("items.grant");
+    await game.frames(300);
+    assert.deepEqual(game.pickUpWindows.map((w) => w.item), ["Item_Bomb"], "the arrow's window went with the permission");
+  },
   "a mod switched off and on again before its window's wait ran out: the old window stays gone": async (game, assert) => {
     game.enterMap("test-field");
     game.saveGame(0);
@@ -1653,7 +1668,7 @@ save.loaded.on(() => {
     for t in &r.tests {
         assert!(!t.status.failed(), "{}: {}", t.name, t.message);
     }
-    assert_eq!(r.tests.len(), 6, "{r:#?}");
+    assert_eq!(r.tests.len(), 7, "{r:#?}");
 }
 
 /// `items.grant`'s queue per save slot: a grant made while slot 0 is played waits while slot 1 is, and is given once

@@ -662,6 +662,9 @@ impl Services {
                 it.slot_changed(c);
             }
         }
+        // (a window whose mod no longer grants goes before anything is given or shown this frame, also when no mod
+        // watches the items any more: a permission taken back holds from the frame it is)
+        self.items.get_mut().shows.retain(|s| grant_ids.iter().any(|m| m.as_str() == s.owner));
         if watch != game_core::items::watching() {
             game_core::items::watch(main, watch);
         }
@@ -689,8 +692,6 @@ impl Services {
                 self.show_one(main);
             }
         }
-        // (a window whose mod no longer grants goes, also when no mod watches the items any more)
-        self.items.get_mut().shows.retain(|s| grant_ids.iter().any(|m| m.as_str() == s.owner));
         let it = self.items.get_mut();
         if it.dirty {
             it.write(disk.as_ref());

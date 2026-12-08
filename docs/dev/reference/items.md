@@ -62,8 +62,8 @@ has) to show the item once it is given: the event action OneShotRequestOpenPickU
 is (`items::item_event`): it reads only the name, through the pointer at `+0x20`, and writes the status.
 
 The window takes one item at a time, and a request it takes while it shows one is dropped, not shown after. So the
-service (`api::services::items`, `show_one`) keeps the windows waiting, oldest first (16 at most, each let go after 30
-seconds or when its mod no longer grants), and asks for one only when the window is free (`items::window_now`,
+service (`api::services::items`, `show_one`) keeps the windows waiting, oldest first (16 at most, each let go after `SHOW_WAIT_FRAMES` (1,800)
+frames, at a map's load or when its mod no longer grants), and asks for one only when the window is free (`items::window_now`,
 `Window::free`): its screen, found as the action finds it (the manager in `saves.screenMgrRef`'s holder, the slot the
 save slots use too, its look-up `items.uiScreen` by the window's key), has no request waiting (`PICKUP_PENDING`), no wait left (`PICKUP_DELAY`) and its two show timers at 0 or
 below (`PICKUP_SHOWING`; they run down below 0 after an item has shown), and only once the game has been in play, out
@@ -87,7 +87,7 @@ fields as they were through later map changes, until a request comes, which runs
 2026-12-08 for the game's own pickups too: a rupee's window left part way stayed so for 16 seconds, and the next rupee
 Link picked up was shown at once. Left with its timers above 0, the window would look busy for good,
 so the service watches it while windows wait: one that looks busy with none of its fields changing for
-`SHOW_STUCK_FRAMES` (30) frames of settled play is asked anyway (`items::show`'s `stuck`). One that runs changes them
+`SHOW_STUCK_FRAMES` (30) frames of settled play is asked anyway (`show_one`'s `stuck`; asked with `items::show`'s `checked`, as a free one is). One that runs changes them
 every frame. The request's own wait outlasts what is left of the timers, so the item is shown, not dropped.
 
 A map's load lets go of the windows still waiting (`show_one`, while `state` reads loading): they were for the map

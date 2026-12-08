@@ -928,6 +928,8 @@ impl World {
     /// game-core's game-call boundary: its counts by name, not the game's pouch in memory.)
     fn make_items(&mut self) {
         POUCH.with_borrow_mut(HashMap::clear);
+        // (a test that ended before its rupees reached the wallet leaves none for the next world)
+        WALLET_ADDS.set(0);
         for loc in [Location::items_pouch, Location::items_pouchState] {
             let inner = self.alloc(8);
             host_sys::fake::write_u64(inner, inner);
