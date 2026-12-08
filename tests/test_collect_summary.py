@@ -478,8 +478,9 @@ static void writers_order(void) {
 }
 
 static int stop;
-/* (side by side: a writer's writes made while a walk ran, a walker's walks that found pages and had writes made during
-   them; both before stop) */
+/* (a progress guard, not a proof of the interleavings (the seams test those, one by one): a writer's writes made while
+   a walker was in its walk's span, a walker's walks that found pages and had such writes made in that span; both before
+   stop) */
 static long writes_made[3], walks_made[2], walking, writes_beside;
 static uint64_t writer_seed[3] = {1, 2, 3};
 static void *writer(void *arg) {
@@ -781,6 +782,9 @@ def main():
     assert lift.index('out.extend(files::RUNTIME.iter()') > units_at, "the lift: its runtime files after units.txt"
     assert lift.index("for (name, text) in &out {", units_at) > lift.index('out.extend(files::RUNTIME.iter()'), \
         "the lift: its files written in the order out has them"
+    started = lift.index("let _ = std::fs::remove_file(o.gen_dir.join(KEY_FILE));")
+    assert lift.index('let _ = std::fs::remove_file(o.gen_dir.join("rt").join("a64.h"));', started) < \
+        lift.index("let session = Session::new(", started), "the lift: its runtime header taken out at its start"
     mh = block(hos, "static inline void hos_mark_written_here(const void *p, size_t n) {")
     assert mh.index("A64_DIRTY_PAGES + g") > mh.index("&A64_DIRTY[q]"), "hos_mark_written_here: its groups' bytes after its marks"
     with tempfile.TemporaryDirectory(prefix="collect-summary-") as tmp:
