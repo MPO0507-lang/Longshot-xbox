@@ -55,6 +55,14 @@ Reviewed the Achievements-only diff against main at 02d8671c1. The updated pagin
 - [x] Mod check, locale completeness, settings-key check, and diff whitespace check. Updated the published declaration to match the existing QuotaError documentation.
 - [ ] Verify on the Windows runtime and complete the strict host and matched performance checks before opening the PR.
 
+## 2026-12-08 Windows catalog paging verification
+
+- [x] Reproduced the Mods tab failing to open the 160-card Achievements page because its measured height exceeded the host's 16,384-unit layout limit. Limit the catalog to 32 entries per page and keep the Mods tab scroll area.
+- [x] Verified page 1 to 2 and back on the Windows runtime with 223 entries. The displayed cards changed, the page counter returned to 1 / 7, and the same Green preview toast stayed visible throughout. Achievements reported zero faults on this disposable profile.
+- [x] Reran the Achievements fake-game suite against the fix. All 48 tests passed and the two live-only cases were skipped. The regression checks hosted height on both pages and when returning to page 1. Mod check and diff whitespace check passed.
+
+- [x] Reran the full strict Windows host suite with pinned Vulkan and SPIR-V headers. It reported 766 passes, 165 failures, and 56 skips. The runner explicitly reported unavailable compilers or validation tools for 110 failures. The FPS overlay ordering check passed separately with the available Windows C++ compiler. A clean host run remains open.
+
 ## Review and verification
 
 - [ ] Verify retroactive credit on a copied save, immediate unlocks from placement events, and recovery from a transient placement read failure.
