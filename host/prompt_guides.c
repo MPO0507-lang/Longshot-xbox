@@ -31,6 +31,14 @@ const PgStripPane pg_strips[PG_STRIPS] = {
 };
 const int pg_nstrips = 11;
 static const float strip_h_game[PG_STRIPS] = {90, 90, 90, 90, 410, 90, 90, 90, 190, 290, 190};
+/* The game still shows and hides these panes with their original actions. Reserve them for those actions when a row
+   stays in their column before fitting groups that need a spare pane. */
+static const unsigned strip_actions[PG_STRIPS] = {
+    1u << SW_ZL, 1u << SW_L, 1u << SW_MINUS, 1u << SW_LS,
+    1u << SW_LEFT | 1u << SW_UP | 1u << SW_RIGHT | 1u << SW_DOWN,
+    1u << SW_ZR, 1u << SW_R, 1u << SW_PLUS,
+    1u << SW_A, 1u << SW_B | 1u << SW_X | 1u << SW_Y, 1u << SW_RS,
+};
 
 static uint32_t face_word(const uint8_t *data) {
     return (uint32_t)data[0] | (uint32_t)data[1] << 8 | (uint32_t)data[2] << 16 | (uint32_t)data[3] << 24;
@@ -913,39 +921,50 @@ static void strips(const Page *pg, PgLayout *out, int game) {
             if (pg_strips[i].side == s) panes[np++] = i;
         /* runs of groups, merged next to each other until the panes go round */
         float top[PG_ROWS], rows[PG_ROWS];
+        unsigned actions[PG_ROWS];
         int n = pg->nside[s];
         for (int i = 0; i < n; i++) {
             const Cluster *k = &pg->cl[pg->order[s][i]];
             top[i] = k->top, rows[i] = (float)k->nrows;
+            actions[i] = (unsigned)k->rows;
         }
         while (n > np) {
             int best = 0;
             for (int i = 1; i + 1 < n; i++)
                 if (rows[i] + rows[i + 1] < rows[best] + rows[best + 1]) best = i;
             rows[best] = (top[best] - top[best + 1]) / PITCH + rows[best + 1];
-            for (int i = best + 1; i + 1 < n; i++) top[i] = top[i + 1], rows[i] = rows[i + 1];
+            actions[best] |= actions[best + 1];
+            for (int i = best + 1; i + 1 < n; i++) {
+                top[i] = top[i + 1], rows[i] = rows[i + 1];
+                actions[i] = actions[i + 1];
+            }
             n--;
         }
-        int used[PG_STRIPS] = {0}, by[PG_ROWS];   /* (the biggest groups first: a pane drawn for their rows is theirs) */
+        int used[PG_STRIPS] = {0}, assigned[PG_ROWS] = {0}, by[PG_ROWS];
         for (int i = 0; i < n; i++) by[i] = i;
         for (int i = 1; i < n; i++)
             for (int j = i; j > 0 && rows[by[j]] > rows[by[j - 1]]; j--) {
                 const int t = by[j];
                 by[j] = by[j - 1], by[j - 1] = t;
             }
-        for (int q = 0; q < n; q++) {
-            const int i = by[q];
-            int pick = -1;
-            float score = 1e9f;
-            for (int j = 0; j < np; j++) {
-                if (used[j]) continue;
-                const float d = (float)pg_strips[panes[j]].rows - rows[i];
-                const float sc = d >= 0 ? d : 10 - d;   /* (a texture drawn for as many rows or more first) */
-                if (sc < score) score = sc, pick = j;
+        for (int own = 1; own >= 0; own--) {
+            for (int q = 0; q < n; q++) {
+                const int i = by[q];
+                if (assigned[i]) continue;
+                int pick = -1;
+                float score = 1e9f;
+                for (int j = 0; j < np; j++) {
+                    const int pane = panes[j];
+                    if (used[j] || (own && !(actions[i] & strip_actions[pane]))) continue;
+                    const float d = (float)pg_strips[pane].rows - rows[i];
+                    const float sc = d >= 0 ? d : 10 - d;   /* (a texture drawn for as many rows or more first) */
+                    if (sc < score) score = sc, pick = j;
+                }
+                if (pick < 0) continue;
+                used[pick] = assigned[i] = 1;
+                out->strip_y[panes[pick]] = top[i] - PITCH * (rows[i] - 1) / 2;
+                out->strip_h[panes[pick]] = PITCH * rows[i] - 10;
             }
-            used[pick] = 1;
-            out->strip_y[panes[pick]] = top[i] - PITCH * (rows[i] - 1) / 2;
-            out->strip_h[panes[pick]] = PITCH * rows[i] - 10;
         }
     }
 }

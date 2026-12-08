@@ -346,6 +346,14 @@ def main():
                     fails += 1
                     continue
                 bad = check(so, face, name, case, {s: binds.get(s) for s in SW}, lay)
+                if name == "xbox" and case == "default":
+                    # The game controls the visibility of the named backdrops. The Open Menu
+                    # row stays visible while either shoulder action can be locked.
+                    plus_strip, face_upper_strip = 7, 8
+                    if lay.strip_y[plus_strip] != lay.row_y[SW.index("plus")] or lay.strip_h[plus_strip] != 90:
+                        bad.append("Open Menu lost its own P_LinePlus_01 background")
+                    if lay.strip_h[face_upper_strip] != 0:
+                        bad.append("an idle shoulder group used the visible upper face-button background")
                 if case == 'right-stick-on-left' and lay.row_side[SW.index('rs')] != 0:
                     bad.append('the Rotate Camera and Reset Camera row did not move to the left')
                 for b in bad:
