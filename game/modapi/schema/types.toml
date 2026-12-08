@@ -828,6 +828,7 @@ options = true
 doc = "Where on the followed actor a camera override's eye is (`CameraOverride.follow`)."
 fields = [
   { name = "bone", type = "string", doc = "A bone of its model, by its name in the game's model (Link's `Head`), 1 to 63 bytes of printable ASCII; left out, the actor's feet. Link's API names (`head`) are taken too." },
+  { name = "heightOnly", type = "bool", doc = "Only the bone's height: across, the eye stays over the actor's feet, so a head that leans or sways as the actor walks moves the eye up and down alone (a first-person view's bob). Left out, false." },
 ]
 
 [[record]]

@@ -142,6 +142,7 @@ struct FollowBone {
     name: [u8; 64],
     len: u8,
     index: Option<u16>,
+    height_only: bool,
 }
 
 impl FollowBone {
@@ -156,7 +157,7 @@ fn follow_bone(name: &str) -> ApiResult<FollowBone> {
     if name.is_empty() || name.len() > 63 || !name.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(ApiError::argument(format!("a bone's name is 1 to 63 bytes of printable ASCII, given {name:?}")));
     }
-    let mut b = FollowBone { name: [0; 64], len: name.len() as u8, index: None };
+    let mut b = FollowBone { name: [0; 64], len: name.len() as u8, index: None, height_only: false };
     b.name[..name.len()].copy_from_slice(name.as_bytes());
     Ok(b)
 }
@@ -291,7 +292,9 @@ impl Override {
             },
             roll: r.roll,
             lens: r.lens,
-            bone: r.follow.and_then(|f| f.bone).and_then(|b| b.index).map_or(0, |i| u64::from(i) + 1),
+            bone: r.follow.and_then(|f| f.bone).and_then(|b| b.index.map(|i| (b, i))).map_or(0, |(b, i)| {
+                (u64::from(i) + 1) | if b.height_only { game_core::camera::BONE_HEIGHT } else { 0 }
+            }),
         }
     }
 
@@ -894,7 +897,10 @@ impl CameraApi for Services {
         options: &CameraFollowOptions,
     ) -> ApiResult<bool> {
         let main = cx.main()?;
-        let bone = options.bone.as_deref().map(follow_bone).transpose()?;
+        let mut bone = options.bone.as_deref().map(follow_bone).transpose()?;
+        if let Some(b) = bone.as_mut() {
+            b.height_only = options.height_only.unwrap_or(false);
+        }
         let a = game_core::actors::find(main, game_core::actors::Handle { id: actor.id, generation: actor.generation });
         self.follow_actor(cx.mod_id, view, a.as_ref(), bone)
     }

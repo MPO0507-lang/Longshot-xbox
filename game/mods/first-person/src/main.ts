@@ -2,8 +2,8 @@
 // on) and as an API other mods call (enable, disable, isEnabled: mod.d.ts). TypeScript over longshot/camera: an
 // override that follows Link at his eye height and looks by the right stick, the game's own camera turned with it
 // (drivePlayerFacing) so the left stick walks Link where the view looks, the game's right stick at rest meanwhile, and
-// Link's own model hidden (his hair reaches past any near plane). With View bobbing on, the eye is on his Head bone
-// (`follow(link, { bone: "Head" })`), as his walk moves it.
+// Link's own model hidden (his hair reaches past any near plane). View bobbing is the mod's own: the eye rises and
+// falls with his strides (his head bone sways with every idle and walk animation, which jerks a view on it).
 //
 // Each holder is a request: the player's row is one, each mod that called enable() another, until it calls disable()
 // or stops. The view is on while any request stands, in play, through a map's load and through events (the game draws
@@ -28,10 +28,14 @@ import settings, { changed, readChanged } from "longshot/settings";
 const TOOLS = "system/cheats:debug_tools";
 /** The player's own request, the row's. */
 const PLAYER = "";
-/** The eye from Link's feet, in metres, with no bobbing: where his head's bone is when he stands still, a little up. */
-const STEADY_EYE = { x: 0, y: 1.05, z: 0.1 };
-/** The eye from his Head bone, with bobbing. */
-const HEAD_EYE = { x: 0, y: 0.15, z: 0.1 };
+/** The eye from Link's feet, in metres: where his head's bone is when he stands still, a little up. */
+const STEADY_EYE = { x: 0, y: 1.05, z: 0 };
+/** View bobbing: metres up and down, and across, at a run; radians of the stride a metre walked; a frame's step at a
+ *  run (in metres), for the bob's full size. */
+const BOB_HEIGHT = 0.05;
+const BOB_SWAY = 0.025;
+const BOB_PER_METRE = 4.5;
+const BOB_RUN = 0.09;
 /** Frames an item button is held before it is an aim (a tap uses the item, and the view stays). */
 const AIM_HOLD = 6;
 /** Frames after the aim's buttons are let go before the view comes back (the shot, the game's camera settling). */
@@ -51,9 +55,6 @@ const requests = new Set<string>();
 interface View {
   override: CameraOverride;
   stick: Subscription | null;
-  /** Link's key it follows (a map change makes him again), and whether on his head bone. */
-  on: string | null;
-  bone: boolean;
   /** The aim's view: turned by the mod to the game's aim, the player's facing left to the game. */
   aim: boolean;
 }
@@ -77,9 +78,8 @@ const wanted = () => {
   const mode = game.state()?.mode;
   return requests.size > 0 && (mode === "play" || mode === "paused" || mode === "loading" || mode === "movie");
 };
-/** View bobbing: on Link's head bone (a build without bone views keeps the eye level). */
-// (the bone view is not placed right in the game yet: its matrices are not world space; level until it is)
-const bobbing = () => settings.get("first_person_bobbing") === true && has("camera.follow.bone");
+/** View bobbing, the row. */
+const bobbing = () => settings.get("first_person_bobbing") === true;
 
 /** Whether the view is on now. */
 export function isEnabled(): boolean {
@@ -116,7 +116,7 @@ function takeView(forAim = false): boolean {
     const override = camera.override({ attach: "player", look: forAim ? "fixed" : "input", offset: STEADY_EYE,
       ...(has("camera.override.near") ? { near: 0.2 } : {}),
       ...(!forAim && has("camera.override.drivePlayerFacing") ? { drivePlayerFacing: true } : {}) });
-    view = { override, stick: forAim ? null : keepStick(), on: null, bone: false, aim: forAim };
+    view = { override, stick: forAim ? null : keepStick(), aim: forAim };
   } catch (err) {
     // (a load or a scene's start refuses a new override for a few frames: tried again at the next; another mod's
     //  camera a little later)
@@ -143,25 +143,27 @@ function giveView(why: string) {
     camera.setFovScale(1);
 }
 
-/** The eye on this map's Link: on his head bone with bobbing, else at eye height from his feet. */
-function onLink(v: View, link: { key: string; actor: Actor }) {
-  const bone = bobbing() && !v.aim;
-  if (!bone) {
-    // (a view attached to Link is on whichever Link is in play, a new map's too, with no follow: one that followed
-    //  his head is made again so)
-    if (v.bone) {
-      giveView("bobbing off");
-      takeView(v.aim);
-    }
+/** View bobbing, made by the mod rather than read from his head (whose idle and walk animations sway it): while
+ *  Link moves, the eye rises and falls twice a stride and sways a little across, more the faster he goes, and settles
+ *  back to level when he stops. */
+let bob = { phase: 0, size: 0, last: null as { x: number; z: number } | null };
+
+function bobEye(v: View, feet: { x: number; y: number; z: number }) {
+  const moved = bob.last ? Math.hypot(feet.x - bob.last.x, feet.z - bob.last.z) : 0;
+  bob.last = { x: feet.x, z: feet.z };
+  // (a frame's step of more than a metre is a teleport or a map change, not a stride)
+  const step = moved > 1 ? 0 : moved;
+  const want = bobbing() && !v.aim ? Math.min(step / BOB_RUN, 1) : 0;
+  bob.size += (want - bob.size) * 0.15;
+  bob.phase = (bob.phase + step * BOB_PER_METRE) % (2 * Math.PI);
+  if (bob.size < 0.001 && want === 0) {
+    bob.size = 0;
+    v.override.setOffset(STEADY_EYE);
     return;
   }
-  if (v.on === link.key && v.bone)
-    return;
-  if (!v.override.follow(link.actor, { bone: "Head" }))
-    return;
-  v.override.setOffset(HEAD_EYE);
-  v.on = link.key;
-  v.bone = true;
+  v.override.setOffset({ x: Math.sin(bob.phase) * BOB_SWAY * bob.size,
+    y: STEADY_EYE.y + Math.abs(Math.sin(bob.phase)) * BOB_HEIGHT * bob.size - BOB_HEIGHT * bob.size * 0.5,
+    z: STEADY_EYE.z });
 }
 
 /** The aim's buttons: an item button held a little while, or ZR (the aim's own). */
@@ -256,7 +258,7 @@ function tick() {
     if (setVisible(link.actor, false))
       hidden = { key: link.key, actor: link.actor };
   }
-  onLink(v, link);
+  bobEye(v, link.position);
   if (view?.aim)   // (onLink may have made the view again)
     aim(view, link.position);
 }

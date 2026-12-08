@@ -159,8 +159,9 @@ Longshot's own first-person view is this recipe as a system mod, `system/first-p
 ([game/mods/first-person](../../game/mods/first-person)): the Cheats tab's First-person view row, and `enable()`,
 `disable()` and `isEnabled()` for any mod that names it in its `dependencies`. A mod that only wants the view calls
 `enable()` rather than building its own: the view is on while any mod's request stands, and it takes the camera's
-claim only while it is on. Its view is attached to Link at eye height, and with View bobbing on it follows his `Head`
-bone (`follow(link, { bone: "Head" })`), so no actor is spawned. It hides Link while it is on, widens the field of
+claim only while it is on. Its view is attached to Link at eye height, with no actor spawned. View bobbing is made by
+the mod (the eye rises and falls with his strides): a view on his `Head` bone (`follow(link, { bone: "Head",
+heightOnly: true })`) moved with every idle and walk animation, which a player feels as the view jerking. It hides Link while it is on, widens the field of
 view by a quarter, and keeps the view through loads and events. While Link aims (an item button held, or ZR) the game
 has the stick and the mouse, and the view looks at what the game's aim camera has in the middle of its picture (a ray
 along `gamePosition` to `gameTarget`).

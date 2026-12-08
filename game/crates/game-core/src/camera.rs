@@ -233,9 +233,13 @@ pub struct View {
     /// fills its views' projections ([`lens_rows`]), so culling keeps the game's whole view.
     pub lens: [f64; 3],
     /// With [`View::follow`] (or Link), a bone of its model the eye is on, by its index plus one (0: its feet): the
-    /// bone's place in the skeleton's world matrices as the game last made them, the facing still the actor's.
+    /// bone's place in the skeleton's world matrices as the game last made them, the facing still the actor's;
+    /// with [`BONE_HEIGHT`] set, only its height (across, the actor's feet).
     pub bone: u64,
 }
+
+/// In [`View::bone`]: only the bone's height is taken.
+pub const BONE_HEIGHT: u64 = 1 << 32;
 
 /// [`View::follow`] once the actor followed is gone: no actor is there.
 pub const FOLLOW_GONE: u64 = u64::MAX;
@@ -264,11 +268,13 @@ fn anchor_now(view: &View) -> Option<([f64; 3], f64)> {
         _ => return None,
     };
     let (feet, facing) = actor_place(actor)?;
-    if view.bone == 0 {
+    let index = view.bone & (BONE_HEIGHT - 1);
+    if index == 0 {
         return Some((feet, facing));
     }
     // (a bone not read now, its model between two: the feet, for that build)
-    Some((bone_place(actor, view.bone - 1, feet).unwrap_or(feet), facing))
+    let at = bone_place(actor, index - 1, feet).unwrap_or(feet);
+    Some((if view.bone & BONE_HEIGHT != 0 { [feet[0], at[1], feet[2]] } else { at }, facing))
 }
 
 /// A bone's place in the world: its world matrix's translation (the last of its four rows of four floats), in the
