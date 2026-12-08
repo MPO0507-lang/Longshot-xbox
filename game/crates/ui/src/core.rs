@@ -529,6 +529,14 @@ fn look_of(l: &crate::layout::Laid) -> Look {
     k
 }
 
+/// The atlas pages a painted root draws from: its list's, and its titles' drawn in the host's banner (`bar`).
+fn pages_of(p: &Painted) -> impl Iterator<Item = u32> + '_ {
+    p.list.textures.iter().chain(&p.bar.textures).filter_map(|t| match t {
+        Texture::Page(id) => Some(*id),
+        _ => None,
+    })
+}
+
 fn inside(r: [f32; 4], p: [f32; 2]) -> bool {
     p[0] >= r[0] && p[0] < r[2] && p[1] >= r[1] && p[1] < r[3]
 }
@@ -2088,9 +2096,9 @@ impl Core {
         hidden
     }
 
-    /// The atlas pages every exit's list and every kept list draws from: this frame's too. A repack due lets go of the
-    /// pages no exit draws from (an exit's list is not painted again) first; a kept list that drew from one is painted
-    /// again in this frame.
+    /// The atlas pages every exit's list and every kept list (its banner titles' too) draws from: this frame's too. A
+    /// repack due lets go of the pages no exit draws from (an exit's list is not painted again) first; then every kept
+    /// root is painted again in this frame, those whose glyphs all found no room too.
     fn touch_kept_pages(&mut self) {
         self.atlas.begin_frame();
         for g in &self.ghosts {
@@ -2100,19 +2108,17 @@ impl Core {
                 }
             }
         }
-        let gone = self.atlas.repack();
+        let repacked = !self.atlas.repack().is_empty();
         for r in self.roots.values_mut() {
             if r.dirty {
                 continue;
             }
-            if r.painted.list.textures.iter().any(|t| matches!(t, Texture::Page(p) if gone.contains(p))) {
+            if repacked {
                 r.repaint = true;
                 continue;
             }
-            for t in &r.painted.list.textures {
-                if let Texture::Page(p) = t {
-                    self.atlas.touch(*p);
-                }
+            for p in pages_of(&r.painted) {
+                self.atlas.touch(p);
             }
         }
     }
@@ -2305,9 +2311,7 @@ impl Core {
             let again: Vec<Key> = self
                 .roots
                 .iter()
-                .filter(|(_, r)| {
-                    r.painted.list.textures.iter().any(|t| matches!(t, Texture::Page(p) if gone.contains(p)))
-                })
+                .filter(|(_, r)| pages_of(&r.painted).any(|p| gone.contains(&p)))
                 .map(|(k, _)| *k)
                 .collect();
             for k in again {
