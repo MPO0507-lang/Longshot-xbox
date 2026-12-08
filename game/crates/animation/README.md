@@ -172,7 +172,7 @@ A piece's hook answers only where its code is the game's own (`native-hook`'s RE
 ExeFS patch of the build writes a byte of its routine, or of the routines its kernel computes in place of calling them
 (the curves' key searches and evaluators, the bone matrices' import stub for the SDK's `sqrtf`), or of the callers the
 kits name (the world matrices' caller `f_81500960`, the bone matrices' thunk `f_802c8380`), as the build's
-`exefs_ranges.txt` says. The palette's span is all of `f_81500200`, the code around its loops included, as the hook's
+patch ranges say (the game module carries them). The palette's span is all of `f_81500200`, the code around its loops included, as the hook's
 answer rests on what that code leaves and reads. Each span runs from the routine's entry to the next function's in the
 lift's function table (`layout.rs`). A piece asks once, on its first call, and keeps the answer; patched, or a build
 without the list, every call of it runs lifted and the `animation declines` line counts it as "code: patched or unknown
