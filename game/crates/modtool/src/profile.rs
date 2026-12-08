@@ -934,27 +934,21 @@ impl Trust {
         Ok(())
     }
 
-    /// Written in place (never a new file moved over it: the sandbox's read rule is on the file).
+    /// Written in place (never a new file moved over it: the sandbox's read rule is on the file), as the game writes it
+    /// (`launcher_profile::write_file_in_place`): on the disk before it says written, and a write that fails part way
+    /// leaves the file as it was, never part old and part new, which its readers would take nothing from.
     pub fn write(&self) -> Result<()> {
-        self.write_by(|path, make| {
-            std::fs::OpenOptions::new().read(true).write(true).create(make).truncate(false).open(path)
-        })
+        self.write_by(launcher_profile::open_in_place)
     }
 
-    /// [`Trust::write`] with the file opened by `open` (`make`: made when it is not there): a test's file that fails.
-    pub(crate) fn write_by<F: api::disk::InPlace>(
+    /// [`Trust::write`] with the file opened by `open` (`launcher_profile::open_in_place`'s arguments): a test's file
+    /// that fails.
+    pub(crate) fn write_by<F: launcher_profile::InPlace>(
         &self,
-        mut open: impl FnMut(&Path, bool) -> std::io::Result<F>,
+        open: impl FnMut(&Path, bool) -> std::io::Result<F>,
     ) -> Result<()> {
         let data = self.text.as_deref().unwrap_or_default();
-        // (on the disk before it says written: the file holds the player's answers)
-        let written = (|| {
-            let mut f = open(&self.path, true)?;
-            f.write_all(data)?;
-            f.cut(data.len() as u64)?;
-            f.sync()
-        })();
-        written.map_err(|e| ProfileError::io(&self.path, e))
+        launcher_profile::write_file_in_place_by(&self.path, data, open).map_err(|e| ProfileError::io(&self.path, e))
     }
 }
 
@@ -1323,7 +1317,7 @@ mod tests {
         }
     }
 
-    impl api::disk::InPlace for Flaky {
+    impl launcher_profile::InPlace for Flaky {
         fn cut(&mut self, len: u64) -> std::io::Result<()> {
             if matches!(self.fails, Some(Fails::Cut)) {
                 self.fails = None;
@@ -1343,7 +1337,7 @@ mod tests {
     /// The trust file opened as `Trust::write` opens it, failing once where `fails` says.
     fn flaky(fails: Option<Fails>) -> impl FnMut(&Path, bool) -> std::io::Result<Flaky> {
         move |path, make| {
-            let f = std::fs::OpenOptions::new().read(true).write(true).create(make).truncate(false).open(path)?;
+            let f = launcher_profile::open_in_place(path, make)?;
             Ok(Flaky { f, fails, written: 0 })
         }
     }
