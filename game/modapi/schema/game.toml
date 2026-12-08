@@ -191,9 +191,10 @@ still under the screen, and `state().mode` is `play`. The screen goes when every
 mods holding it stop, or 10 seconds after `mapLoaded` (a warning in the log); then the game goes on as it does after \
 any load. A hold taken at any other time, or after the screen went, is ContextError. Needs the map watch: the mod \
 listens to `mapLoading` or `mapLoaded`. Any number of mods may hold one load (no claim), 32 holds in all. A load \
-whose map starts with an event (a new game's opening, an entrance's arrival walk) is not held: the event shows \
-first, and the screen goes as the game has it (a hold there is kept until its mod lets go, and keeps nothing up). \
-`LONGSHOT_MAP_HOLD=0` leaves the game's side out (a hold is then taken and holds nothing)."""
+that arrives by a travel's arrival event (a doorway's walk in, a new game that begins at an arrival point) is held \
+by that event: it waits black at its start and fades in once the holds are let go. A new game's own opening is not \
+held: it shows first, and the screen goes as the game has it (a hold there is kept until its mod lets go, and keeps \
+nothing up). `LONGSHOT_MAP_HOLD=0` leaves the game's side out (a hold is then taken and holds nothing)."""
 returns = { type = "MapHold", doc = "The hold, live until it is released, its load's screen goes, or the mod stops." }
 throws = ["ContextError", "LimitError"]
 
