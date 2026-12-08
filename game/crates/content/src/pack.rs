@@ -1490,4 +1490,67 @@ mod tests {
         assert_eq!(tree_uses(&base, "LifeRef"), None);
         assert!(tree_bones(&base).is_empty());
     }
+
+    /// The modder's report (nightly-1227): an AttentionSender whose ClientList names three different
+    /// Attention/ClientParam files, each changed through its own path. Each must get its own copy.
+    #[test]
+    fn paths_through_several_files_of_one_type_make_a_copy_each() {
+        const SENDER: &str = "Component/AttentionSender/Npc_Donor.game__component__AttentionSender.bgyml";
+        let client = |n: &str| format!("Attention/ClientParam/{n}.game__attention__ClientParam.bgyml");
+        let work = |n: &str| format!("Work/Attention/ClientParam/{n}.game__attention__ClientParam.gyml");
+        let fan = |r: i32| dict(&[("CheckTypeAreaFan", dict(&[("AttentionFanRadius", Node::Int(r))]))]);
+        let other = |k: &str| dict(&[(k, dict(&[("X", Node::Int(1))]))]);
+        let param = file(dict(&[("Components", dict(&[("AttentionSenderRef", Node::string(&format!("?{SENDER}")))]))]));
+        let sender = file(dict(&[(
+            "ClientList",
+            Node::Array(vec![Node::string(&work("Talk")), Node::string(&work("Look")), Node::string(&work("Lock"))]),
+        )]));
+        let talk = file(dict(&[
+            ("ActionType", Node::string("Talk")),
+            ("AttentionType", Node::string("A")),
+            ("CheckList", Node::Array(vec![fan(1), other("CheckTypeLos"), fan(1)])),
+        ]));
+        let look = file(dict(&[
+            ("ActionType", Node::string("Look")),
+            ("AttentionType", Node::string("B")),
+            ("CheckList", Node::Array(vec![fan(2)])),
+        ]));
+        let lock = file(dict(&[
+            ("ActionType", Node::string("Lock")),
+            ("AttentionType", Node::string("C")),
+            ("CheckList", Node::Array(vec![other("CheckTypeDist"), other("CheckTypeAngle"), fan(3)])),
+        ]));
+        let (ct, cl, ck) = (client("Talk"), client("Look"), client("Lock"));
+        let base = sarc::build(&[
+            ("Actor/Npc_A.engine__actor__ActorParam.bgyml", &param),
+            (SENDER, &sender),
+            (ct.as_str(), &talk),
+            (cl.as_str(), &look),
+            (ck.as_str(), &lock),
+        ])
+        .unwrap();
+        let mut files = HashMap::new();
+        files.insert(
+            "p.json".to_owned(),
+            br#"{"target": "component", "ops": [
+                {"op": "set", "path": "ClientList/0/CheckList/2/CheckTypeAreaFan/AttentionFanRadius", "value": 20},
+                {"op": "set", "path": "ClientList/1/CheckList/0/CheckTypeAreaFan/AttentionFanRadius", "value": 20},
+                {"op": "set", "path": "ClientList/2/CheckList/2/CheckTypeAreaFan/AttentionFanRadius", "value": 20}]}"#
+                .to_vec(),
+        );
+        let spec = b"longshot content pack 1\nname Npc_A\nfrom Npc_A\ncomponent AttentionSender p.json\n";
+        let made = make(&base, spec, &mut reader(files)).unwrap();
+        let sent = read_member(&made, "Component/AttentionSender/Npc_A.game__component__AttentionSender.bgyml");
+        let Some(Node::Array(list)) = sent.get("ClientList") else { panic!("no ClientList") };
+        let names: Vec<&str> = list.iter().filter_map(Node::text).collect();
+        assert_eq!(names.len(), 3);
+        assert!(names[0] != names[1] && names[1] != names[2] && names[0] != names[2], "one copy each: {names:?}");
+        for (name, (action, fan_at)) in names.iter().zip([("Talk", 2), ("Look", 0), ("Lock", 2)]) {
+            let copy = read_member(&made, &work_member(name).unwrap());
+            assert_eq!(copy.get("ActionType").and_then(Node::text), Some(action), "{name} is {action}'s copy");
+            let Some(Node::Array(checks)) = copy.get("CheckList") else { panic!("{name} has no CheckList") };
+            let r = checks[fan_at].get("CheckTypeAreaFan").and_then(|f| f.get("AttentionFanRadius"));
+            assert_eq!(r, Some(&Node::Int(20)), "{name}'s own fan changed");
+        }
+    }
 }
