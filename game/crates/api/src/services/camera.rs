@@ -33,6 +33,8 @@ struct View {
     target: [f64; 3],
     /// Radians; `None` while none was seen.
     fov: Option<f64>,
+    /// The game's own eye and target, under any override.
+    game: ([f64; 3], [f64; 3]),
 }
 
 struct Override {
@@ -435,7 +437,7 @@ impl CameraService {
     fn read_view(&mut self) -> Option<View> {
         match game_core::camera::last() {
             game_core::camera::Last::Live(c) => {
-                let v = View { eye: c.eye, target: c.target, fov: c.fov().filter(|f| f.is_finite()) };
+                let v = View { eye: c.eye, target: c.target, fov: c.fov().filter(|f| f.is_finite()), game: (c.game_eye, c.game_target) };
                 self.seen = Some(v);
                 Some(v)
             }
@@ -893,6 +895,8 @@ impl CameraApi for Services {
             target: v3(v.target),
             fov,
             overridden: over.is_some(),
+            game_position: Some(v3(v.game.0)),
+            game_target: Some(v3(v.game.1)),
         }))
     }
 

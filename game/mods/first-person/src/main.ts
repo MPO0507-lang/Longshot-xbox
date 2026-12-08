@@ -37,12 +37,17 @@ const BOBBING = { bone: "Head", mode: "position" } as const;
 const RETRY = 30;
 /** Frames between the checks for callers that stopped. */
 const CHECK_EVERY = 60;
+/** The game's own camera this close to Link's eye, in metres, is its aim (a bow, the slingshot): the view steps aside. */
+const AIMING = 0.5;
+/** Back once the game's camera is this far again: farther than AIMING, so one at the edge does not flicker. */
+const AIMED = 0.9;
 
 const requests = new Set<string>();
 
 /** What the view holds while it is on. */
 interface On {
-  view: CameraOverride;
+  /** The view and the stick's filter: null while the game's own camera aims (its bow, its slingshot). */
+  view: { override: CameraOverride; stick: Subscription } | null;
   held: Subscription[];
   anchor: string;
   /** Link, hidden while the view is on (null: he could not be). */
@@ -112,31 +117,19 @@ async function start() {
       remove(key);
       return;
     }
-    let view: CameraOverride;
-    try {
-      view = camera.override({ look: "input", offset: EYE,
-        ...(has("camera.override.near") ? { near: 0.2 } : {}),
-        ...(has("camera.override.drivePlayerFacing") ? { drivePlayerFacing: true } : {}) });
-    } catch (err) {
-      // (another mod's camera holds the claim: tried again at the next check)
-      log.info(`first person: the camera is not free (${err})`);
+    const view = takeView(anchor.actor);
+    if (!view) {
       remove(key);
       return;
     }
-    view.follow(anchor.actor);
     // (Link's own model hidden: his hair reaches past any near plane and fills the view)
     const hid = setVisible(link.actor, false);
-    // (the rig reads the right stick before any filter; the game's camera gets it at rest)
-    const stick = pad.intercept((draft) => {
-      draft.right.x = 0;
-      draft.right.y = 0;
-    });
     // (the anchor gone, the game took it or it broke: the view off, and made again at the next try)
     const gone = () => {
       log.info("first person: the anchor went");
       stop();
     };
-    on = { view, held: [stick, died.on(gone, { key }), removed.on(gone, { key })], anchor: key, link: hid ? link.actor : null };
+    on = { view, held: [died.on(gone, { key }), removed.on(gone, { key })], anchor: key, link: hid ? link.actor : null };
     retryAt = 0;
     log.info("first person: on");
   } finally {
@@ -145,12 +138,63 @@ async function start() {
   sync();   // (a request that went during the spawn)
 }
 
+/** The camera and the right stick taken, the view on the anchor: null when another mod's camera holds the claim. */
+function takeView(anchor: Actor): On["view"] {
+  let override: CameraOverride;
+  try {
+    override = camera.override({ look: "input", offset: EYE,
+      ...(has("camera.override.near") ? { near: 0.2 } : {}),
+      ...(has("camera.override.drivePlayerFacing") ? { drivePlayerFacing: true } : {}) });
+  } catch (err) {
+    // (another mod's camera holds the claim: tried again at the next check)
+    log.info(`first person: the camera is not free (${err})`);
+    return null;
+  }
+  override.follow(anchor);
+  // (the rig reads the right stick before any filter; the game's camera gets it at rest)
+  const stick = pad.intercept((draft) => {
+    draft.right.x = 0;
+    draft.right.y = 0;
+  });
+  return { override, stick };
+}
+
+function giveView(view: On["view"]) {
+  view?.stick.off();
+  view?.override.release();
+}
+
+/** The game's aim (a bow, the slingshot) puts its own camera in Link's head: the camera and the stick given back to
+ *  it while it aims, so its view and its aiming work, and taken again once its camera is back behind him. The game's
+ *  camera is read as it builds it, under the override (`camera.state().gamePosition`). */
+function watchAim() {
+  if (!on)
+    return;
+  const eye = has("camera.state.gamePosition") ? camera.state()?.gamePosition : null;
+  const anchor = list({ key: on.anchor })[0];
+  if (!eye || !anchor?.position)
+    return;
+  const away = Math.hypot(eye.x - anchor.position.x, eye.y - anchor.position.y, eye.z - anchor.position.z);
+  if (on.view && away < AIMING) {
+    giveView(on.view);
+    on.view = null;
+    log.info("first person: the game aims, its view");
+  }
+  else if (!on.view && away > AIMED) {
+    on.view = takeView(anchor.actor);
+    if (!on.view)
+      stop();
+    else
+      log.info("first person: the aim over, the view again");
+  }
+}
+
 function stop() {
   if (!on)
     return;
   for (const h of on.held)
     h.off();
-  on.view.release();
+  giveView(on.view);
   if (on.link)
     setVisible(on.link, true);
   remove(on.anchor);
@@ -191,5 +235,6 @@ update.on(() => {
     for (const id of requests)
       if (id !== PLAYER && !running(id))
         requests.delete(id);
+  watchAim();
   sync();
 });

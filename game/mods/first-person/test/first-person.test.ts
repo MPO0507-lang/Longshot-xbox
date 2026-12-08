@@ -103,6 +103,23 @@ export default {
     assert.notEqual(game.spawned.live[0]?.testKey, first!.testKey, "a new anchor");
   },
 
+  "the game's aim (its camera in Link's head) has the game's view and stick, and the view comes back after": async (game, assert) => {
+    const ask = caller(game);
+    await inPlay(game);
+    ask("enable");
+    await game.frames(MADE);
+    assert.equal(game.camera.view?.overridden, true, "on");
+    const eye = game.spawned.live[0]!.position;
+    game.camera.set({ position: { x: eye.x, y: eye.y + 0.1, z: eye.z }, target: { x: eye.x, y: eye.y, z: eye.z - 5 } });
+    await game.frames(3);
+    assert.equal(game.camera.view?.overridden, false, "aiming: the game's own view");
+    assert.equal(game.claims.camera ?? null, null, "the camera given back while it aims");
+    assert.equal(game.spawned.live.length, 1, "the anchor kept for after");
+    game.camera.set({ position: { x: 0, y: 2, z: 5 }, target: { x: 0, y: 2, z: 0 } });
+    await game.frames(3);
+    assert.equal(game.camera.view?.overridden, true, "the aim over: the view again");
+  },
+
   "another mod's camera: the request waits": async (game, assert) => {
     const ask = caller(game);
     await inPlay(game);

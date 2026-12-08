@@ -22,6 +22,8 @@ update.on(() => {
 ```
 
 `position` is the eye and `target` the point it looks at, in metres along the game's axes (y up, as Link's position).
+With a mod's override on they are the override's; `gamePosition` and `gameTarget` are always the game's own camera, as
+the game builds it under the override (`has("camera.state.gamePosition")`; Preview, not yet seen in a game run).
 `fov` is the vertical field of view in degrees, after the player's field-of-view setting, or null while the game has not
 told it yet. It is the 16:9 picture's: on a screen narrower than 16:9 (16:10, 4:3) the game keeps that picture's width and
 shows more above and below it, for an override's `fov` too. The record is frozen and the same within a frame.
@@ -150,15 +152,18 @@ anchor with no collision of its own that matters (`actors.attach` says why a bre
 
 Not in this version (spec 9.10): a rig's own `bone` (a bone's place read where the game builds the view, with no
 frame of delay) and hiding a part of Link's model. Each needs something of the game Longshot cannot reach yet; the
-anchor above stands in for the first, and an eye inside the head with `near` about 0.2 keeps the inside of it from
-being drawn for the second.
+anchor above stands in for the first. For the second, `near` about 0.2 is not enough: Link's hair reaches past it and
+fills the view (a game run, 2026-12-08), so hide Link (`setVisible(link, false)`) while the view is on.
 
 Longshot's own first-person view is this recipe as a system mod, `system/first-person`
 ([game/mods/first-person](../../game/mods/first-person)): the Cheats tab's First-person view row, and `enable()`,
 `disable()` and `isEnabled()` for any mod that names it in its `dependencies`. A mod that only wants the view calls
 `enable()` rather than building its own: the view is on while any mod's request stands, and it takes the camera's
 claim only while it is on. Its anchor is a hidden `Weapon_DekuStick`: a pot on Link's head broke in the game
-(2026-12-08), and showed its Pick Up prompt while it lasted.
+(2026-12-08), and showed its Pick Up prompt while it lasted. It hides Link while it is on, and its View bobbing row
+puts the anchor on his `Head` bone (the walk moves it) or, off, on his `Root` bone at eye height. While the game aims
+(a bow, the slingshot), its own camera is in Link's head: the mod reads that from `gamePosition` and gives the camera
+and the right stick back until the aim is over.
 
 ## Tiled photos
 

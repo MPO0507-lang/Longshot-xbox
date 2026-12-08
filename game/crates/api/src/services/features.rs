@@ -309,7 +309,7 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "actors.guarded" => actors_have(Actors::LIFE),
         "actors.spawn" | "actors.remove" => game_core::spawn::features().spawn && actors_have(Actors::LIST),
         "actors.despawn" => game_core::spawn::features().despawn && actors_have(Actors::LIST),
-        "camera" | "camera.state" | "camera.state.fov" | "camera.override" => state_has(st::MODE),
+        "camera" | "camera.state" | "camera.state.fov" | "camera.state.gamePosition" | "camera.state.gameTarget" | "camera.override" => state_has(st::MODE),
         // (the core's lens: through camera.lens, above)
         "camera.setFovScale" => state_has(st::MODE),
         // (a rig's options: each through its site, above)

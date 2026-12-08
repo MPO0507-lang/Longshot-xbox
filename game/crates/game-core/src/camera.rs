@@ -50,6 +50,11 @@ pub struct Camera {
     pub matrix: [f32; 12],
     /// When the matrix was recorded; 0 while none was recorded since watching began.
     pub matrix_ns: i64,
+    /// The game's own eye, as its camera built it before any mod's override (the same as `eye` with none): the
+    /// game's aim (a bow, the slingshot) puts it in Link's head while a mod's view is drawn.
+    pub game_eye: [f64; 3],
+    /// What the game's own camera looks at, likewise.
+    pub game_target: [f64; 3],
 }
 
 impl Camera {
@@ -79,7 +84,7 @@ pub enum Last {
 
 // ---- the records ----
 
-const LAST_WORDS: usize = 15;
+const LAST_WORDS: usize = 21;
 const SET_WORDS: usize = 26;
 
 /// A record of `N` 8-byte words under a sequence count (odd while written).
@@ -141,7 +146,8 @@ impl<const N: usize> Seq<N> {
     }
 }
 
-// (a camera's words: the eye 0-2, the target 3-5, the fov 6, at_ns 7, the matrix two floats a word 8-13, matrix_ns 14)
+// (a camera's words: the eye 0-2, the target 3-5, the fov 6, at_ns 7, the matrix two floats a word 8-13, matrix_ns 14,
+//  the game's own eye 15-17 and target 18-20)
 fn camera_to_words(c: &Camera) -> [u64; LAST_WORDS] {
     let mut w = [0u64; LAST_WORDS];
     for (slot, v) in w.iter_mut().zip(c.eye.iter().chain(&c.target).chain([&c.fov])) {
@@ -152,6 +158,9 @@ fn camera_to_words(c: &Camera) -> [u64; LAST_WORDS] {
         *slot = u64::from(lo.to_bits()) | (u64::from(hi.to_bits()) << 32);
     }
     w[14] = c.matrix_ns as u64;
+    for (slot, v) in w[15..].iter_mut().zip(c.game_eye.iter().chain(&c.game_target)) {
+        *slot = v.to_bits();
+    }
     w
 }
 
@@ -164,6 +173,8 @@ fn camera_from_words(w: &[u64; LAST_WORDS]) -> Camera {
         at_ns: w[7] as i64,
         matrix: core::array::from_fn(|i| f32::from_bits((w[8 + i / 2] >> (32 * (i % 2))) as u32)),
         matrix_ns: w[14] as i64,
+        game_eye: [f(15), f(16), f(17)],
+        game_target: [f(18), f(19), f(20)],
     }
 }
 
@@ -531,11 +542,15 @@ impl Service {
         self.last.give(s);
     }
 
-    fn record(&self, w: u32, view: Option<([f64; 3], [f64; 3])>, angle: Option<f32>) {
+    /// `view`: the view drawn and the game's own (the same with no override).
+    #[allow(clippy::type_complexity)]
+    fn record(&self, w: u32, view: Option<(([f64; 3], [f64; 3]), ([f64; 3], [f64; 3]))>, angle: Option<f32>) {
         let Some((s, mut c)) = self.record_begin(w) else { return };
-        if let Some((eye, target)) = view {
+        if let Some(((eye, target), (game_eye, game_target))) = view {
             c.eye = eye;
             c.target = target;
+            c.game_eye = game_eye;
+            c.game_target = game_target;
             c.at_ns = host_sys::time::now_ns();
         }
         if let Some(a) = angle {
@@ -554,7 +569,7 @@ impl Service {
         self.facing_view.store(view_yaw.to_bits(), Ordering::Relaxed);
         if let Some(w) = self.watched() {
             // (with an override on, what the camera is now is the override's: the mods' camera state says so)
-            self.record(w, Some(over.unwrap_or((eye, target))), None);
+            self.record(w, Some((over.unwrap_or((eye, target)), (eye, target))), None);
         }
         over
     }
@@ -859,7 +874,8 @@ mod tests {
 
     #[test]
     fn the_records_round_trip_through_their_words() {
-        let mut c = Camera { eye: EYE, target: TARGET, fov: 0.9, at_ns: 77, matrix_ns: -3, ..Camera::default() };
+        let mut c = Camera { eye: EYE, target: TARGET, fov: 0.9, at_ns: 77, matrix_ns: -3, game_eye: TARGET, game_target: EYE,
+                             ..Camera::default() };
         for (i, m) in c.matrix.iter_mut().enumerate() {
             *m = i as f32 * 0.5 - 2.0;
         }
@@ -1051,8 +1067,11 @@ mod tests {
         assert_eq!(s.view_hook(EYE, TARGET), Some(([9.0; 3], [8.0; 3])));
         let Last::Live(c) = s.last() else { panic!("live") };
         assert_eq!((c.eye, c.fov), ([9.0; 3], 1.5), "the override's view is the camera now");
+        assert_eq!((c.game_eye, c.game_target), (EYE, TARGET), "the game's own view kept beside it");
         s.set(None);
         assert_eq!(s.view_hook(EYE, TARGET), None);
+        let Last::Live(c) = s.last() else { panic!("live") };
+        assert_eq!((c.eye, c.game_eye), (EYE, EYE), "no override: the two the same");
     }
 
     #[test]
@@ -1092,10 +1111,10 @@ mod tests {
         s.watch(false);
         s.watch(true);
         // (a hook that looked before the new watch began, writing after it)
-        s.record(old, Some((EYE, TARGET)), None);
+        s.record(old, Some(((EYE, TARGET), (EYE, TARGET))), None);
         assert_eq!(s.last(), Last::NotLive, "nothing recorded for the old watch");
         let now = s.watched().unwrap();
-        s.record(now, Some((EYE, TARGET)), None);
+        s.record(now, Some(((EYE, TARGET), (EYE, TARGET))), None);
         assert!(matches!(s.last(), Last::Live(_)));
     }
 

@@ -1377,6 +1377,8 @@ fields = [
   { name = "target", type = "Vec3", doc = "The point it looks at, in metres." },
   { name = "fov", type = "Degrees?", doc = "The vertical field of view, after the player's field-of-view setting; null until the game has built a projection since the camera was watched (or on a build without it).", feature = "camera.state.fov" },
   { name = "overridden", type = "bool", doc = "True while a mod's `camera.override` sets the view." },
+  { name = "gamePosition", type = "Vec3?", doc = "The game's own camera's eye, in metres, as the game builds it under any mod's override (the same as `position` with none): its aim (a bow, the slingshot) puts it in Link's head while a mod's view is drawn. Null on a build without it.", feature = "camera.state.gamePosition" },
+  { name = "gameTarget", type = "Vec3?", doc = "The point the game's own camera looks at, likewise.", feature = "camera.state.gameTarget" },
 ]
 
 [[enum]]
