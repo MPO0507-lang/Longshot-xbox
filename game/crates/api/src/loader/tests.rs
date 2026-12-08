@@ -1124,6 +1124,48 @@ fn code_accepted_without_its_grant_is_granted_it_at_the_next_start() {
     assert_eq!(disk.text("/p/trust.json").as_deref(), Some("{\"mods\":[]}"), "nothing written");
 }
 
+/// The start's grants never take the trust file to the size its readers refuse ([`list::LIST_MAX`]): of two mods due,
+/// with room in the file for one grant, one is written and the other waits, and the file stays one every reader reads.
+#[test]
+fn the_starts_grants_keep_the_trust_file_readable() {
+    let disk = Arc::new(MemDisk::new());
+    let hash = code_hash(&[("exefs/0123456789abcdef.ips".into(), b"PATCHEOF".to_vec())]);
+    let mut text: Option<String> = None;
+    for (folder, id) in [("local~freecam", "local/freecam"), ("local~other", "local/other")] {
+        let dir = format!("/p/mods/{folder}");
+        exefs_mod(&disk, &dir, id, "PATCHEOF");
+        let from = disk_from(&*disk, &dir);
+        text = Some(trust::edit(text.as_deref().map(str::as_bytes), id, &from, "accepted", &hash).unwrap());
+    }
+    disk.put(
+        "/p/profile.json",
+        "{\"mods\":[{\"id\":\"local/freecam\",\"on\":true},{\"id\":\"local/other\",\"on\":true}]}",
+    );
+    // (what one grant adds to the file, and a padding entry that leaves room for one and a half)
+    let one = text.clone().unwrap();
+    let from = disk_from(&*disk, "/p/mods/local~freecam");
+    let grant =
+        trust::edit(Some(one.as_bytes()), "local/freecam", &from, "granted", "[\"exefs\"]").unwrap().len() - one.len();
+    let pad = format!("content:sha256:{}", "2".repeat(64));
+    let padded = |n: usize| {
+        trust::edit(Some(one.as_bytes()), "pad/x", &pad, "net", &format!("[\"net:https://{}.example\"]", "a".repeat(n)))
+            .unwrap()
+    };
+    let base = padded(0).len();
+    let full = padded(list::LIST_MAX - 1 - grant - grant / 2 - base);
+    assert!(full.len() + grant < list::LIST_MAX && full.len() + 2 * grant >= list::LIST_MAX);
+    disk.put("/p/trust.json", full.clone());
+    let (l, _) = started_on(&disk, config(&disk, &[]));
+    let rows = [granted_row(&l, "local/freecam"), granted_row(&l, "local/other")];
+    let exefs = (false, vec!["exefs".to_owned()]);
+    assert_eq!(rows.iter().filter(|r| **r == exefs).count(), 1, "one granted, the other waits: {rows:?}");
+    let now = disk.text("/p/trust.json").unwrap();
+    assert!(now.len() < list::LIST_MAX, "still a file its readers read");
+    assert_eq!(now.len(), full.len() + grant);
+    let list = list::ModsList::parse(now.as_bytes()).expect("a list");
+    assert!(list.entry("local/freecam").is_some() && list.entry("local/other").is_some(), "both yeses kept");
+}
+
 /// A disk whose profile's edit lock another program holds for the whole wait (`held`), else free, counting the times
 /// it is taken.
 struct Locks {
