@@ -104,6 +104,7 @@ std::vector<int> submitted_slots;
 std::map<VkCommandBuffer,int> slots;
 bool texture_uploads_recorded() { return true; }
 void gprof_submitted(int,bool) {}
+void fo_upload_finished(int,bool) {}
 void gpu_time_end(Recording&) {}
 std::map<VkCommandBuffer,int> ended;
 VKAPI_ATTR VkResult VKAPI_CALL vkEndCommandBuffer(VkCommandBuffer c) { ended[c]++; return VK_SUCCESS; }

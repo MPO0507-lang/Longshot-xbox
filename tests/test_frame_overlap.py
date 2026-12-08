@@ -64,7 +64,8 @@ def check_source():
     need("const uint64_t seq = rec_seq + 1;" in end, "a recording is not counted with the number its submit gives it")
     need("frame_overlap::RecordingFacts f{fo.follows - fo.follows0, wb - fo.wb0, memory_in_place_part(), r.part};" in end,
          "a recording's facts are not the readers, the bytes written back and the in-place part since the recording before")
-    need("fo_slots[r.slot] = {seq, frame_overlap::gap_column(fo.frame_working)};" in end, "a recording's place in its frame is not kept")
+    need("FoSlot& slot = fo_slots[r.slot];" in end and "slot.seq = seq;" in end and
+         "slot.column = frame_overlap::gap_column(fo.frame_working);" in end, "a recording's place in its frame is not kept")
     noted = end[end.index("if (!present || r.value != present) return;"):]
     need("fo.frame_working = 0;" in noted, "a frame's counts do not begin again at its present's own recording")
     need(block(replay, "void gpu_time_end(Recording& r) {").lstrip().split("\n")[1].strip().startswith("fo_recording_end(r);"),
@@ -198,6 +199,15 @@ int main() {
     check(uploaded, 1, 50, 50);
     fo_recording_begin(uploaded);
     finish(uploaded, false);
+    check(uploaded, 0, 100, 0);
+
+    fo_recording_begin(uploaded);
+    fo_upload_finished(uploaded.slot, true);  // The first chunk ran, with no uploads left at the end.
+    finish(uploaded, false);
+    check(uploaded, 1, 50, 50);
+    fo_recording_begin(uploaded);
+    fo_upload_finished(uploaded.slot, false);  // The first chunk was discarded; the next has no stamp.
+    finish(uploaded, true);
     check(uploaded, 0, 100, 0);
 
     fo_up_pool = VK_NULL_HANDLE;

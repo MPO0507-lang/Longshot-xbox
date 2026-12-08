@@ -95,6 +95,8 @@ Recording recordings[1];
 Recording* rec_cur = &recordings[0];
 
 void ensure_upload_begun(Recording&);
+static std::vector<std::pair<int, bool>> g_upload_results;
+void fo_upload_finished(int slot, bool sent) { g_upload_results.emplace_back(slot, sent); }
 static void texture_upload_chunk_ending() {}   // (the texel route's BC3 group: none here)
 static int g_submits = 0;
 static int g_async_submits = 0;
@@ -191,6 +193,7 @@ int main() {
         CHECK(cmd != prev);
         CHECK(cmd == r.upload);
         CHECK(g_gprof_upload_cb == cmd);
+        CHECK(g_upload_results.size() == (size_t)i + 1 && g_upload_results.back() == std::make_pair(r.slot, true));
     }
     CHECK(g_gprof_rebinds == 14);
     CHECK(g_submits == 14);
@@ -231,7 +234,9 @@ int main() {
     int prev_idles = g_queue_idles;
     int prev_resets = g_resets;
     g_next_submit_res = -1; // VK_ERROR_OUT_OF_HOST_MEMORY
+    g_upload_results.clear();
     CHECK(replay_flush_upload(cmd));
+    CHECK(g_upload_results.size() == 1 && g_upload_results.back() == std::make_pair(r.slot, false));
     CHECK(g_queue_idles == prev_idles + 1);
     CHECK(g_resets == prev_resets + 1);
     CHECK(g_last_queue_idle_seq < g_last_reset_seq);
@@ -243,7 +248,9 @@ int main() {
     prev_idles = g_queue_idles;
     prev_resets = g_resets;
     g_next_end_res = -1; // VK_ERROR_OUT_OF_HOST_MEMORY
+    g_upload_results.clear();
     CHECK(replay_flush_upload(cmd));
+    CHECK(g_upload_results.size() == 1 && g_upload_results.back() == std::make_pair(r.slot, false));
     CHECK(g_queue_idles == prev_idles + 1);
     CHECK(g_resets == prev_resets + 1);
     CHECK(g_last_queue_idle_seq < g_last_reset_seq);

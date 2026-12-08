@@ -402,7 +402,7 @@ def build(cxx, headers, out, recorder_text, name, replay=None):
     if replay is None:
         replay = (VK / "vk_replay.cpp").read_text(encoding="utf-8")
     (d / "slot_begin.inc").write_text(block(replay, "struct SlotBegin {", where="vk_replay.cpp") + ";\n", encoding="utf-8")
-    wait = "void recording_wait(Recording& r) {"
+    wait = "bool recording_wait(Recording& r) {"
     (d / "recording_state.inc").write_text(between(replay, "struct Recording {", wait, where="vk_replay.cpp"), encoding="utf-8")
     (d / "recording_reuse.inc").write_text(
         "\n".join(block(replay, marker, where="vk_replay.cpp")
@@ -591,7 +591,7 @@ def main():
             else:
                 print("PASS control: %s fails %s" % (what, case))
         replay = (VK / "vk_replay.cpp").read_text(encoding="utf-8")
-        wait = block(replay, "void recording_wait(Recording& r) {", where="vk_replay.cpp")
+        wait = block(replay, "bool recording_wait(Recording& r) {", where="vk_replay.cpp")
         for i, (case, old, new, expected) in enumerate(reuse_controls):
             if wait.count(old) != 1:
                 raise SystemExit("recording_wait: the control anchor %r must appear once" % old)
@@ -605,7 +605,7 @@ def main():
         # (a slot's startup posted before its GPU wait: the recorder makes the resets and begins while the wait is still
         # blocked, the fakes' gate closed, whatever order the log shows)
         begin = block(replay, "Recording& begin_recording(uint64_t value) {", where="vk_replay.cpp")
-        old = "        recording_wait(r);\n"
+        old = "        const bool finished = recording_wait(r);\n"
         new = "        rec::post_slot_begin(SlotBegin{dev.device, r.pool, VK_NULL_HANDLE, r.cmd, VK_NULL_HANDLE});\n" + old
         if begin.count(old) != 1:
             raise SystemExit("begin_recording: the control anchor %r must appear once" % old)

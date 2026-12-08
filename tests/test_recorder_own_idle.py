@@ -78,7 +78,7 @@ SLOT_BEGIN_POST = "if (!rec::post_slot_begin(sb)) { rec::OwnSlot own; sb(); }"  
 SLOT_BEGIN_MADE = ("const SlotBegin sb{dev.device, r.pool, up_plan.reset_pool ? r.upload_pool : VK_NULL_HANDLE, r.cmd, "
                    "up_plan.begin_cb ? r.upload : VK_NULL_HANDLE};")
 DRAW_BEGIN = "void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {"
-RECORDING_WAIT = "void recording_wait(Recording& r) {"
+RECORDING_WAIT = "bool recording_wait(Recording& r) {"
 FLUSH_UPLOAD = "bool replay_flush_upload(VkCommandBuffer& cur) {"
 ENSURE_UPLOAD = "void ensure_upload_begun(Recording& r) {"
 # (the slot's own begins, ends, resets and waits: each through vk_work.h's boundary wrapper, which runs the held packets first)
@@ -225,13 +225,27 @@ def source_problems(replay, draw, others):
                  "part_submit, and cleared only by recording_wait's waits: a slot reused waits for the GPU whenever a part "
                  "was submitted" % (SUBMITTED_HELD, SUBMITTED_MADE))
     batch_writes = re.findall(r"(?:\.|->)\s*batch\s*(?:[-+*/|&^]?=(?!=)|\+\+|--)|(?:\+\+|--)\s*\w+\s*(?:\.|->)\s*batch\b", bare)
-    if len(batch_writes) != 3 or len(re.findall(r"(?<!&)&(?!&)\s*\w+\s*(?:\.|->)\s*batch\b", bare)) != 1:
+    wait = squash(code(body(replay, RECORDING_WAIT, "vk_replay.cpp")))
+    batch_wait = squash("""
+        const uint64_t batch = r.batch;
+        bool batch_failed;
+        {
+            std::lock_guard lk(dev.present_mu);
+            if (batch_flushed < batch) flush_reason = FR_SLOT, queue_flush_locked();
+            batch_failed = r.batch_failed;
+            r.batch = 0;
+            r.batch_failed = false;
+        }
+    """)
+    if len(batch_writes) != 3 or re.search(r"(?<!&)&(?!&)\s*\w+\s*(?:\.|->)\s*batch\b", bare) or \
+            batch_wait not in wait or wait.index(batch_wait) > wait.find("wi.pValues=&batch;") or \
+            "vkWaitSemaphores(dev.device,&wi,UINT64_MAX);" not in wait:
         p.append("a slot's batch value: set only where the slot is marked submitted as held (%s, in submit_recording and "
-                 "part_submit) and cleared by recording_wait once waited for; its address taken only for that wait"
+                 "part_submit), copied and cleared by recording_wait under dev.present_mu; the wait uses the copy outside the lock"
                  % SUBMITTED_HELD)
     if [len(re.findall(r"(?:\.|->)\s*%s\b" % m, whole)) for m in ("batch", "submitted")] != [6, 9]:
         p.append("vk_replay.cpp: a slot's batch value and submitted flag named only where counted (6 and 9 times: the "
-                 "writes above, recording_wait's tests and wait, the uploads' test of a slot not submitted; none changed "
+                 "writes above, recording_wait's tests and copy, the refused batch scan, the uploads' test of a slot not submitted; none changed "
                  "otherwise, by std::exchange say)")
     if len(re.findall(r"\br\s*(?:\.|->)\s*value\s*(?:(?:[-+*/%|&^]|<<|>>)?=(?!=)|\+\+|--)|(?:\+\+|--)\s*r\s*(?:\.|->)\s*value\b",
                       bare)) != 2:
@@ -327,7 +341,7 @@ def test_sources():
     late = begin.replace("    rec::slot_begin(rec_end_pos[r.slot]);", "", 1).replace("gpu_time_begin(r);", "gpu_time_begin(r);\n    rec::slot_begin(rec_end_pos[r.slot]);", 1)
     if late == begin or not source_problems(replay.replace(begin, late, 1), draw, others):
         raise SystemExit("sources: the control with slot_begin() after the OwnSlot passed")
-    for what, old, new in (("recording_wait commented out", "recording_wait(r);", "// recording_wait(r);"),
+    for what, old, new in (("recording_wait commented out", "const bool finished = recording_wait(r);", "// const bool finished = recording_wait(r);"),
                            ("another slot's descriptor pools", "draw_begin_recording(r.slot, r.cmd, value);",
                             "draw_begin_recording((r.slot + 1) % kRecordings, r.cmd, value);"),
                            ("another slot's command pool in the SlotBegin", "SlotBegin sb{dev.device, r.pool,",

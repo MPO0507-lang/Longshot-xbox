@@ -543,7 +543,8 @@ struct Recording {
     // as no older submission is unfinished (submit_job), and a slot waiting on its value could wait on the replay)
     VkFence fence = VK_NULL_HANDLE;
     bool submitted = false;
-    uint64_t batch = 0;   // (batch_submits: the batch it went out in, waited for on batch_tl; 0: its own fence)
+    uint64_t batch = 0;   // (present_mu: the batch waited for on batch_tl; 0: its own fence)
+    bool batch_failed = false;   // (present_mu: a later batch's signal cannot make this one's timestamps valid)
     uint64_t part = 0;    // (its number among the recordings begun: the pages it writes back are noted with it, part_rec)
     part_adaptive_fast::UploadSlotState upload_state{};
     int adaptive_mode = 1;
@@ -566,7 +567,7 @@ uint64_t rec_ticket[kRecordings];    // (RX_VK_RECORDER_PARTS: each slot's last 
 int recording_index = 0;
 
 /// (a recording slot's last submit done: before it is used again)
-void recording_wait(Recording& r) {
+bool recording_wait(Recording& r) {
 #ifdef TRACY_ENABLE
     HT_WAIT(ht_w, "recording_wait");
 #endif
@@ -575,25 +576,30 @@ void recording_wait(Recording& r) {
     if (!rec::wait_part(rec_ticket[r.slot]))   // (unbounded, and never under a queue lock: met, or the replay cannot go on)
         rec::recorder_fatal("a recording slot reused before its part was submitted");
     rec::Settled settled;
-    if (!r.submitted) return;
+    if (!r.submitted) return false;
     FpsRtWait rt_wait(fps_stats::kRtGpu);   // (the FPS counter's render lane)
     if (r.batch) {
+        const uint64_t batch = r.batch;
+        bool batch_failed;
         {
             std::lock_guard lk(dev.present_mu);
-            if (batch_flushed < r.batch) flush_reason = FR_SLOT, queue_flush_locked();
+            if (batch_flushed < batch) flush_reason = FR_SLOT, queue_flush_locked();
+            batch_failed = r.batch_failed;
+            r.batch = 0;
+            r.batch_failed = false;
         }
         VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
         wi.semaphoreCount = 1;
         wi.pSemaphores = &batch_tl;
-        wi.pValues = &r.batch;
-        vkWaitSemaphores(dev.device, &wi, UINT64_MAX);
-        r.batch = 0;
+        wi.pValues = &batch;
+        const VkResult result = vkWaitSemaphores(dev.device, &wi, UINT64_MAX);
         r.submitted = false;
-        return;
+        return !batch_failed && result == VK_SUCCESS;
     }
-    vkWaitForFences(dev.device, 1, &r.fence, VK_TRUE, UINT64_MAX);
+    const VkResult result = vkWaitForFences(dev.device, 1, &r.fence, VK_TRUE, UINT64_MAX);
     vkResetFences(dev.device, 1, &r.fence);
     r.submitted = false;
+    return result == VK_SUCCESS;
 }
 /// A recording slot's own command pool resets and command buffer begins at its reuse (begin_recording), after its GPU work is
 /// done (recording_wait). With the recorder thread and parts the recorder makes them (rec::post_slot_begin): after the slot's last
@@ -680,6 +686,10 @@ void queue_flush_locked() {   // (dev.present_mu held)
     static int failures;
     if (res != VK_SUCCESS && failures++ < 8) logf("vk: batched submit %llu failed (%d)", (unsigned long long)batch_next, (int)res);
     if (res == VK_ERROR_DEVICE_LOST) device_lost();
+    if (res != VK_SUCCESS) {
+        for (Recording& r : recordings)
+            if (r.batch == batch_next) r.batch_failed = true;
+    }
     if (res == VK_SUCCESS && pend.any_signal) note_timeline_sent(pend.signal);
     batch_flushed = batch_next;
     st_flushes++, st_batched_cbs += (int64_t)pend.cbs.size();
@@ -817,6 +827,7 @@ int64_t st_gpu_ns, st_gpu_max_ns;
 // (frame overlap, below with the render thread: what each recording did, and the GPU's time between recordings)
 void fo_recording_begin(const Recording& r);
 void fo_recording_end(const Recording& r);
+void fo_upload_finished(int slot, bool sent);
 void fo_collect(const Recording& r, const uint64_t* t);
 bool fo_tracking();
 // (longshot) an A/B within the run (HOS_AB=RX_VK_MESH_CONV=<v>): the GPU time of the recordings made with each value, and the
@@ -1288,8 +1299,9 @@ Recording& begin_recording(uint64_t value) {
     if (r.value) {
         PROF(PROF_SLOTWAIT);
         const auto t0 = std::chrono::steady_clock::now();
-        recording_wait(r);
+        const bool finished = recording_wait(r);
         st_wait_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+        if (!finished) ts_pending[r.slot] = false;   // (a refused submit can leave the slot's older timestamps available)
         gpu_time_collect(r);
         gprof_collect(r.slot);
     }
@@ -1376,6 +1388,7 @@ void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at
         }
     }
     if (up_rec == &r) up_rec = nullptr;
+    fo_upload_finished(r.slot, uploads);
     gprof_submitted(r.slot, uploads || r.upload_idx > 0);
     gpu_time_end(r);
     host_read_barrier(r.cmd);
@@ -9451,6 +9464,7 @@ bool fo_tracking() {
 struct FoSlot {
     uint64_t seq = 0;   // (its number on the recordings' timeline)
     int column = 0;     // (frame_overlap::gap_column: where in its frame it comes)
+    enum class Upload { none, recorded, sent } upload = Upload::none;
 };
 FoSlot fo_slots[kRecordings];   // (replay_mu, as the rest of fo: recordings are begun, ended and collected under it)
 VkQueryPool fo_up_pool = VK_NULL_HANDLE;   // (a timestamp at the start of each recording's upload command buffer, by slot)
@@ -9502,10 +9516,14 @@ void fo_recording_begin(const Recording& r) {
         if (vkCreateQueryPool(dev.device, &qi, nullptr, &fo_up_pool) != VK_SUCCESS) fo_up_pool = VK_NULL_HANDLE;
         if (!fo_up_pool) return;
     }
-    // (in the upload command buffer itself: one with no uploads is not submitted, and its slot's query keeps an older use's
-    // time, which fo_collect tells by its place)
+    // (only the first upload command buffer carries the stamp; it might be skipped or sent as a chunk)
     vkCmdResetQueryPool(r.upload, fo_up_pool, (uint32_t)r.slot, 1);
     vkCmdWriteTimestamp2(r.upload, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, fo_up_pool, (uint32_t)r.slot);
+    fo_slots[r.slot].upload = FoSlot::Upload::recorded;
+}
+void fo_upload_finished(int slot, bool sent) {
+    FoSlot::Upload& upload = fo_slots[slot].upload;
+    if (upload == FoSlot::Upload::recorded) upload = sent ? FoSlot::Upload::sent : FoSlot::Upload::none;
 }
 void fo_recording_end(const Recording& r) {
     if (!fo_tracking()) return;
@@ -9520,7 +9538,9 @@ void fo_recording_end(const Recording& r) {
     int64_t draws = 0, skipped = 0, dispatches = 0, pipes = 0;
     draw_stats(&draws, &skipped, &dispatches, &pipes);
     // (the six submits before the signal's job record no draw: they and the first part after them are the frame's lead)
-    fo_slots[r.slot] = {seq, frame_overlap::gap_column(fo.frame_working)};
+    FoSlot& slot = fo_slots[r.slot];
+    slot.seq = seq;
+    slot.column = frame_overlap::gap_column(fo.frame_working);
     if (draws + dispatches != fo.work0) {
         fo.frame_working++;
         if (fa_in_signal.load(std::memory_order_acquire)) {   // (frame ahead: a part of the signal's job, and what it took)
@@ -9550,7 +9570,8 @@ void fo_collect(const Recording& r, const uint64_t* t) {
     const double period = (double)dev.props.limits.timestampPeriod;
     const FoSlot& s = fo_slots[r.slot];
     uint64_t up = 0;
-    if (!fo_up_pool || vkGetQueryPoolResults(dev.device, fo_up_pool, (uint32_t)r.slot, 1, sizeof up, &up, 8, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
+    if (s.upload == FoSlot::Upload::sent &&
+        vkGetQueryPoolResults(dev.device, fo_up_pool, (uint32_t)r.slot, 1, sizeof up, &up, 8, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
         up = 0;
     const frame_overlap::Gap g = frame_overlap::gap(fo.last_end, up, t[0], period);
     fo_st.idle_ns[s.column] += g.idle_ns, fo_st.uploads_ns[s.column] += g.uploads_ns;
@@ -10786,6 +10807,7 @@ bool replay_flush_upload(VkCommandBuffer& cur) {
     bool need_queue_idle = false;
     const VkResult end_res = vkEndCommandBuffer(cur);
     if (end_res != VK_SUCCESS) {
+        fo_upload_finished(r->slot, false);
         static int failures;
         if (failures++ < 8) logf("vk: upload chunk end failed (%d)", (int)end_res);
         if (end_res == VK_ERROR_DEVICE_LOST) device_lost();
@@ -10828,6 +10850,7 @@ bool replay_flush_upload(VkCommandBuffer& cur) {
             if (memory_sparse_wait(&sparse_wait)) si.waitSemaphoreInfoCount = 1, si.pWaitSemaphoreInfos = &sparse_wait;
             sub_res = submit_or_retry(si, next ? VK_NULL_HANDLE : r->fence);
         }
+        fo_upload_finished(r->slot, sub_res == VK_SUCCESS);
         if (sub_res != VK_SUCCESS) {
             static int failures;
             if (failures++ < 8) logf("vk: upload chunk submit failed (%d)", (int)sub_res);

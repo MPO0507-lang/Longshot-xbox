@@ -245,7 +245,9 @@ struct FpsRtWait { explicit FpsRtWait(int) {} };
 static uint64_t rec_part_next;
 static struct { int (*ab_value)(const char*, int); } *host = nullptr;
 static void occ_collect() {}
-static void gpu_time_collect(Recording&) {}
+static bool ts_pending[kRecordings];
+static bool timestamp_sample;
+static void gpu_time_collect(Recording& r) { timestamp_sample = ts_pending[r.slot]; }
 static void gprof_collect(int) {}
 static int part_adaptive_mode() { return 1; }
 static bool gprof_on() { return false; }
@@ -345,8 +347,10 @@ static void reuse_slot(bool batched, bool already_flushed) {
         }
         g_cv.notify_all();
     });
+    ts_pending[0] = true;
     if (&begin_recording(2) != &r || r.value != 2 || r.submitted || r.batch)
         fail("reuse did not retire the previous submission and mark the slot used again");
+    if (!timestamp_sample) fail("the completed recording lost its timestamps");
     release.join();
     rec::t_prod->flush();
     if (!soon([] { return rec::g_rec.R.load() == rec::g_rec.W.load(); })) fail("the reused recording did not reach the driver");
@@ -360,6 +364,21 @@ static void reuse_slot(bool batched, bool already_flushed) {
     }
     want.insert(want.end(), {"reset 224", "reset 225", "begin 160", "begin 176", "line 160 5"});
     if (log_now() != want) fail("the previous part, GPU wait, slot operations and first command reached the driver out of order");
+
+    recording_index = 0;
+    ts_pending[0] = true;   // (the preceding recording wrote timestamps into its commands, but its submit was refused)
+    begin_recording(3);
+    if (timestamp_sample) fail("a refused submit was collected as a timestamp sample");
+
+    if (batched) {
+        recording_index = 0;
+        ts_pending[0] = true;
+        r.submitted = true;   // (the part was accepted into the batch on the CPU)
+        r.batch = kBatchValue;
+        r.batch_failed = true;   // (the driver refused it, but the stub timeline wait succeeds)
+        begin_recording(4);
+        if (timestamp_sample || r.batch_failed) fail("a refused batch was collected or its failure carried over to the next use");
+    }
 }
 
 static std::atomic<int> g_owed[3] = {-1, -1, -1};   // (target: each part's take_flush_owed(), as part_submit asks it)

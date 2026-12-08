@@ -41,7 +41,8 @@ void destroy_image(VkImage image, VmaAllocation) {
 }
 }
 // Keep submission code real; the queue executes captured command buffers only on advance().
-struct Recording { int slot = 0; VkCommandBuffer cmd{}, upload{}; size_t upload_idx = 0; VkFence fence{}; uint64_t value = 0, batch = 0, part = 0; bool submitted = false; part_adaptive_fast::UploadSlotState upload_state{}; int adaptive_mode = 2; bool upload_eager = false; };
+struct Recording { int slot = 0; VkCommandBuffer cmd{}, upload{}; size_t upload_idx = 0; VkFence fence{}; uint64_t value = 0, batch = 0, part = 0; bool submitted = false, batch_failed = false; part_adaptive_fast::UploadSlotState upload_state{}; int adaptive_mode = 2; bool upload_eager = false; };
+Recording recordings[2];
 Recording* up_rec = nullptr;
 struct {
     std::atomic<uint64_t> parts{0}, lazy_skips{0}, mismatches{0};
@@ -78,6 +79,7 @@ void gprof_submitted(int slot, bool) {
     flushed_slot = -1;
 }
 void gpu_time_end(Recording&) {}
+void fo_upload_finished(int, bool) {}
 void end_pass(VkCommandBuffer) {}
 void flush_ub_updates(VkCommandBuffer) {}
 void memory_end_submission(VkCommandBuffer, uint64_t) {}
@@ -111,8 +113,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(VkQueue, uint32_t count, const VkS
     }
     queued.push_back(q); return VK_SUCCESS;
 }
-// (vk_replay.cpp: the driver never refuses a submit here, so the retry for want of memory never runs: one vkQueueSubmit2)
-VkResult submit_or_retry(const VkSubmitInfo2& si, VkFence fence) { return vkQueueSubmit2(dev.queue, 1, &si, fence); }
+VkResult submit_result = VK_SUCCESS;
+VkResult submit_or_retry(const VkSubmitInfo2& si, VkFence fence) {
+    if (submit_result != VK_SUCCESS) return submit_result;
+    return vkQueueSubmit2(dev.queue, 1, &si, fence);
+}
 void advance() {
     need(!queued.empty(), "queued GPU work");
     auto q = queued.front(); queued.pop_front();
@@ -148,6 +153,21 @@ void freed(uintptr_t id) { need(bundles[id].views == 3 && bundles[id].image, "co
 int main(int argc, char** argv) {
     need(argc == 2, "case required");
     const char* mode = argv[1];
+    if (!std::strcmp(mode, "batch-refused")) {
+        batched = true;
+        Recording& refused = recordings[0], &accepted = recordings[1];
+        accepted.slot = 1;
+        submit_recording(refused, false);
+        submit_result = VK_ERROR_OUT_OF_HOST_MEMORY;
+        queue_flush_locked();
+        need(queued.empty(), "a refused batch did not reach the GPU");
+        submit_result = VK_SUCCESS;
+        submit_recording(accepted, false);
+        queue_flush_locked();
+        need(queued.size() == 1 && batch_flushed == accepted.batch, "the later batch was submitted");
+        need(refused.batch_failed && !accepted.batch_failed, "only the refused batch's slot stays marked failed");
+        return 0;
+    }
     if (!std::strncmp(mode, "queue-", 6)) {
         gpu_done = 20;
         batched = !std::strcmp(mode, "queue-batch");

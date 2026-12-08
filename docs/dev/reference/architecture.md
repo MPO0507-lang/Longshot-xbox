@@ -319,7 +319,8 @@ thread.
 ### What the log counts
 
 Every 600 presents, `vk: frame overlap (600 presents)` gives the GPU's idle time and upload time per frame, measured with GPU
-timestamps. It splits them into the time before the frame's first recording with a draw and the time after. A second
+timestamps. It reads an upload timestamp only for a recording that sent its stamped upload command buffer, including
+one sent as an upload chunk. It splits the times into the time before the frame's first recording with a draw and the time after. A second
 line, `vk: frame overlap, by place`, gives a pair for each of the 2nd to 12th recordings, so you can see where in the
 frame the GPU waited (`gpu/vk/frame_overlap.h`). The `vk: frame ahead` lines count what arrived with the signal.
 
