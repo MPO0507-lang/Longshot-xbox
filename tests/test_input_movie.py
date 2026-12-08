@@ -7,7 +7,7 @@
   back give every camera update its state and only the turned ones their turn. Motion readings are written once each,
   also when their numbers start again, and each motion read gets its own live readings back. Menu choices are given once,
   on their screen at their read; the ones left are counted. Floats keep their value exactly. A file of another format,
-  lines out of order and a bad line are refused; the commands of mooki's ls-input-recording/1 that are not the game's input
+  lines out of order and a bad line are refused; the commands of mooki's ls-input-recording/2 that are not the game's input
   as it reached it (press, stick, sequence, live, note) are passed over and counted.
 - The glue, in two processes as a test run would be: one records (from Link's first update: what came before it is not in
   the file), one plays the file back while the "player" gives something else entirely: the game gets the recording's
@@ -95,8 +95,52 @@ static void sparse_pad_reads(void) {
     CHECK(long_hold.f == MOVIE_RUN_MAX + 4 && long_hold.frames == 1);
 }
 
+/* a run-time playback's start pose: put at the first mark MOVIE_POSE_PUTS times, then still for MOVIE_POSE_STILL updates;
+   an event or a load starts the puts again; still but far from the mark, put there again; a mark's facing read back */
+static void start_pose(void) {
+    MovieTape t;
+    memset(&t, 0, sizeof t);
+    CHECK(movie_parse_line(&t, "{\"format\":\"ls-input-recording/2\",\"from\":\"play\"}") == 1);
+    char line[192];
+    const float at[3] = {4.5f, 103.9f, -37.0f};
+    CHECK(movie_mark_line(line, sizeof line, 0, 0, 0, at, -3.0f, NULL) > 0 && strstr(line, ",\"face\":-3}"));
+    CHECK(movie_parse_line(&t, line) == 1 && t.nm == 1 && t.m[0].has_face && t.m[0].face == -3.0f);
+    CHECK(movie_mark_line(line, sizeof line, 1, 0, 1, at, NAN, NULL) > 0 && !strstr(line, "face"));   /* (no facing: none written) */
+    CHECK(movie_parse_line(&t, line) == 1 && t.nm == 2 && !t.m[1].has_face && !t.m[1].has_vel);
+    const float v[3] = {0.5f, -9.75f, 4.25f};   /* (a velocity: written and read back exactly) */
+    CHECK(movie_mark_line(line, sizeof line, 2, 0, 2, at, NAN, v) > 0 && strstr(line, ",\"vel\":[0.5,-9.75,4.25]}"));
+    CHECK(movie_parse_line(&t, line) == 1 && t.nm == 3 && t.m[2].has_vel && !memcmp(t.m[2].vel, v, sizeof v));
+    CHECK(fabsf(movie_face_apart(3.1f, -3.1f) + (float)(2 * 3.14159265358979 - 6.2)) < 1e-5f);   /* (across the wrap) */
+    MoviePose p;
+    memset(&p, 0, sizeof p);
+    float to[3], face;
+    const float far[3] = {0, 0, 0}, near[3] = {4.6f, 103.9f, -37.0f};
+    CHECK(movie_pose_step(&p, &t.m[0], far, 1, to, &face) == MOVIE_POSE_WAIT);   /* (a load: wait) */
+    for (int i = 0; i < MOVIE_POSE_PUTS; i++)
+        CHECK(movie_pose_step(&p, &t.m[0], far, 0, to, &face) == MOVIE_POSE_PUT && !memcmp(to, at, sizeof to) && face == -3.0f);
+    CHECK(movie_pose_step(&p, &t.m[0], far, 1, to, &face) == MOVIE_POSE_WAIT && p.puts == 0);   /* (an event: the puts again) */
+    for (int i = 0; i < MOVIE_POSE_PUTS; i++) CHECK(movie_pose_step(&p, &t.m[0], far, 0, to, &face) == MOVIE_POSE_PUT);
+    /* (he stays far (the put did not take): still for MOVIE_POSE_STILL updates, then put there again) */
+    for (int i = 0; i < MOVIE_POSE_STILL - 1; i++) CHECK(movie_pose_step(&p, &t.m[0], far, 0, to, &face) == MOVIE_POSE_WAIT);
+    CHECK(movie_pose_step(&p, &t.m[0], far, 0, to, &face) == MOVIE_POSE_WAIT && p.rounds == 1 && p.puts == 0);
+    for (int i = 0; i < MOVIE_POSE_PUTS; i++) CHECK(movie_pose_step(&p, &t.m[0], near, 0, to, &face) == MOVIE_POSE_PUT);
+    int r = MOVIE_POSE_WAIT, n = 0;
+    while (r == MOVIE_POSE_WAIT && n < 100) r = movie_pose_step(&p, &t.m[0], near, 0, to, &face), n++;
+    CHECK(r == MOVIE_POSE_READY && n == MOVIE_POSE_STILL);   /* (near and still: ready) */
+    /* (never still: given up after MOVIE_POSE_MAX updates) */
+    memset(&p, 0, sizeof p);
+    float walk[3] = {0, 0, 0};
+    for (n = 0; n < MOVIE_POSE_MAX && (r = movie_pose_step(&p, &t.m[1], walk, 0, to, &face)) != MOVIE_POSE_GIVEN_UP; n++) {
+        walk[0] += 0.1f;
+        CHECK(r != MOVIE_POSE_READY && (r != MOVIE_POSE_PUT || isnan(face)));   /* (the mark has no facing: none put) */
+    }
+    CHECK(movie_pose_step(&p, &t.m[1], walk, 0, to, &face) == MOVIE_POSE_GIVEN_UP);
+    movie_tape_free(&t);
+}
+
 int main(void) {
     sparse_pad_reads();
+    start_pose();
     char line[700];
     put(line, snprintf(line, sizeof line, "{\"format\":\"%s\",\"fps\":60,\"start\":7,\"from\":\"play\"}\n", MOVIE_FORMAT));
     /* recording: 10 reads of A, 5 of nothing, 1300 of the stick up (split at 600), 4 of the flight cheat's input, then B */
@@ -115,8 +159,8 @@ int main(void) {
     put(line, movie_pad_line(line, sizeof line, r.f, r.frames, &r.pad));
     CHECK(runs == 6);   /* (A, nothing, 600 + 600 + 100 of the stick, the cheat's 4: the last B still open above) */
     const float pos[3] = {1.0f / 3.0f, -123456.789f, 1e-7f}, pos2[3] = {2.5f, 0.0f, -0.0f};
-    put(line, movie_mark_line(line, sizeof line, 3, 0, 0, pos));
-    put(line, movie_mark_line(line, sizeof line, 40, 0, 30, pos2));
+    put(line, movie_mark_line(line, sizeof line, 3, 0, 0, pos, NAN, NULL));
+    put(line, movie_mark_line(line, sizeof line, 40, 0, 30, pos2, NAN, NULL));
     /* the camera: on from update 2, free except 6-7, held at 9, turned at 4 and 10 */
     MovieCamRec cr;
     memset(&cr, 0, sizeof cr);
@@ -231,7 +275,7 @@ int main(void) {
 
     /* a gap between runs is a neutral pad; refusals */
     memset(&t, 0, sizeof t);
-    CHECK(movie_parse_line(&t, "{\"format\":\"ls-input-recording/1\",\"fps\":60}") == 1 && !strcmp(t.from, "boot"));
+    CHECK(movie_parse_line(&t, "{\"format\":\"ls-input-recording/2\",\"fps\":60}") == 1 && !strcmp(t.from, "boot"));
     CHECK(movie_parse_line(&t, "{\"f\": 0, \"cmd\": \"pad\", \"frames\": 2, \"bits\": \"0x10\", \"lx\": 100}") == 1);
     CHECK(movie_parse_line(&t, "{\"f\":5,\"cmd\":\"pad\",\"frames\":1,\"bits\":\"0x1\"}") == 1);
     CHECK(movie_tape_pad(&t, 1, &p) && p.bits == 0x10 && p.stick[0] == 100);
@@ -261,7 +305,8 @@ int main(void) {
     CHECK(movie_parse_line(&t, "{\"f\":2,\"cmd\":\"mark\",\"n\":3,\"i\":1001,\"pos\":[0,0,1]}") == -1);   /* (past MOVIE_CALLS_MAX) */
     movie_tape_free(&t);
     memset(&t, 0, sizeof t);
-    CHECK(movie_parse_line(&t, "{\"format\":\"ls-input-recording/2\"}") == -1);
+    CHECK(movie_parse_line(&t, "{\"format\":\"ls-input-recording/1\"}") == -1);   /* (version 1: refused) */
+    CHECK(movie_parse_line(&t, "{\"format\":\"ls-input-recording/3\"}") == -1);
     {   /* a view's block round trip; an older line (yaw and pitch only) still reads */
         uint32_t w[MOVIE_VIEW_WORDS];
         for (int i = 0; i < MOVIE_VIEW_WORDS; i++) w[i] = 0x40a00000u + (uint32_t)i * 0x1001u;
@@ -273,7 +318,7 @@ int main(void) {
         CHECK(movie_view_line(vl, sizeof vl, &v) > 0);
         MovieTape t2;
         memset(&t2, 0, sizeof t2);
-        CHECK(movie_parse_line(&t2, "{\"format\":\"ls-input-recording/1\"}") == 1 && movie_parse_line(&t2, vl) == 1);
+        CHECK(movie_parse_line(&t2, "{\"format\":\"ls-input-recording/2\"}") == 1 && movie_parse_line(&t2, vl) == 1);
         CHECK(t2.nview == 1 && t2.view[0].has_w && !memcmp(t2.view[0].w, w, sizeof w) && movie_view_same(&t2.view[0], w));
         CHECK(t2.view[0].has_in && !memcmp(t2.view[0].in, in, sizeof in) && movie_view_inputs_same(&t2.view[0], in) &&
               movie_view_inputs_same(&t2.view[0], NULL));
@@ -318,6 +363,24 @@ int main(void) {
         CHECK(!movie_anchor_rebase(a, 1, 1, 500, &to));   /* (past the recording's last anchor) */
     }
     if (!fails) printf("PASS\n");
+    {   /* (Follow: Link and the camera by the game clock's time; a mark holds until the frame before the next) */
+        MovieMark mk[3];
+        memset(mk, 0, sizeof mk);
+        mk[0].f = 0, mk[1].f = 10, mk[1].pos[0] = 1.0f, mk[2].f = 11, mk[2].pos[0] = 3.0f;
+        MovieView vw[2];
+        memset(vw, 0, sizeof vw);
+        vw[0].f = 0, vw[0].yaw = 170.0f, vw[1].f = 1, vw[1].yaw = -170.0f, vw[1].pitch = 4.0f;
+        MovieTape tt;
+        memset(&tt, 0, sizeof tt);
+        tt.m = mk, tt.nm = 3, tt.view = vw, tt.nview = 2;
+        float q[3], y, pi;
+        CHECK(movie_tape_pos_at(&tt, 5.0, q) && q[0] == 0.0f);            /* (standing still until frame 9) */
+        CHECK(movie_tape_pos_at(&tt, 9.5, q) && fabsf(q[0] - 0.5f) < 1e-6f);
+        CHECK(movie_tape_pos_at(&tt, 10.25, q) && fabsf(q[0] - 1.5f) < 1e-6f);
+        CHECK(movie_tape_pos_at(&tt, 50.0, q) && q[0] == 3.0f);
+        CHECK(movie_tape_view_at(&tt, 0.5, &y, &pi) && fabsf(fabsf(y) - 180.0f) < 1e-4f && fabsf(pi - 2.0f) < 1e-6f);   /* (the short way round) */
+        CHECK(movie_tape_view_at(&tt, 3.0, &y, &pi) && y == -170.0f && pi == 4.0f);
+    }
     return fails != 0;
 }
 """
@@ -477,8 +540,9 @@ static int two_reads(int frames) {
             printf("READ2 %d %d %d %llx\n", fr, j, played, (unsigned long long)p.bits);
             if (fr >= 20 && ((mid && j == 0) || (!mid && j == reads - 1))) {
                 const float pos[3] = {(float)fr, 0, 0};
-                float to[3];
-                hos_input_movie_link(pos, to);
+                float to[3], to_face, to_vel[3];
+                int exact;
+                hos_input_movie_link(pos, NAN, NULL, to, &to_face, to_vel, &exact);
             }
         }
         hos_present_count++;
@@ -505,7 +569,8 @@ int main(int argc, char **argv) {
     int load_at = -1, load_len = 0;
     if (getenv("LOAD")) sscanf(getenv("LOAD"), "%d:%d", &load_at, &load_len);
     const int action_at = getenv("ACTIONAT") ? atoi(getenv("ACTIONAT")) : -1;
-    float x = 0;
+    float x = 0, land_x = 0;
+    int landing = 0;
     /* (CLOCKSTEP=<x>: the game clock goes on by x a frame, as above 60 fps: 0.5 at 120) */
     const double clock_step = getenv("CLOCKSTEP") ? atof(getenv("CLOCKSTEP")) : 1.0;
     if (getenv("FAKEMAP")) snprintf(cur_map, sizeof cur_map, "%s", getenv("FAKEMAP"));
@@ -519,7 +584,9 @@ int main(int argc, char **argv) {
             tp_until = fr + 15, tp_pending = -1;
             printf("TELEPORT %d %s\n", fr, cur_map);
         }
-        if (fr == 25 && getenv("RUNREC")) printf("RECSTART %d %d\n", fr, hos_input_record_start(getenv("RUNREC"), getenv("RUNROUTE") != NULL));
+        if (fr == 25 && getenv("RUNREC"))   /* (RUNREC=here: no path named, as the Debug tab's Record input) */
+            printf("RECSTART %d %d\n", fr, hos_input_record_start(strcmp(getenv("RUNREC"), "here") ? getenv("RUNREC") : NULL,
+                                                                 getenv("RUNROUTE") != NULL));
         if (fr == 25 && getenv("RUNPLAY")) printf("PLAYSTART %d %d\n", fr, hos_input_play_start(getenv("RUNPLAY"), 1, 1.0f));
         if (fr == 100 && getenv("RUNREC")) hos_input_record_stop();
         MoviePad given;
@@ -600,19 +667,20 @@ int main(int argc, char **argv) {
         }
         hos_present_count++;
         if (fr >= 20 && !(fr >= load_at && fr < load_at + load_len) && fr >= tp_until) {
-            if (fr >= 40) x += 0.25f;
+            if (landing) x = land_x, landing = 0;   /* (a put lands at his next update, in place of its move: as the game's) */
+            else if (p.stick[1] == 32767) x += 0.25f;   /* (he walks while the frame's pad pushes the stick up) */
             if (fr == drift) x += 0.5f;   /* (a bump: he stays half a metre off unless put back) */
             const float pos[3] = {x, 2.0f, -3.0f};
-            float to[3];
-            int dropped = 0;   /* (the Debug tools, before the marks: as game_update_player_cheats before the link hook) */
+            float to[3], to_face, to_vel[3];
+            int exact, dropped = 0;   /* (the Debug tools, before the marks: as game_update_player_cheats before the link hook) */
             const int live = fr == action_at + (scramble ? 3 : 0) ? 1005 : 0;
             const int act = hos_input_movie_action(live, &dropped);
             if (act || dropped) printf("ACTION %d %d %d\n", fr, act, dropped);
             hos_input_movie_action_taken(act);
             for (int call = 0; call < calls; call++)
-                if (hos_input_movie_link(pos, to)) {
+                if (hos_input_movie_link(pos, NAN, NULL, to, &to_face, to_vel, &exact)) {
                     printf("SNAP %d %g\n", fr, (double)to[0]);
-                    x = to[0];   /* (put back, as the game's move of his controller does) */
+                    land_x = to[0], landing = 1;   /* (put back, as the game's move of his controller does) */
                 }
         }
     }
@@ -668,7 +736,8 @@ def wiring():
                          "if (!__atomic_load_n(&S.rec, __ATOMIC_RELAXED)) return;"),
                         ("int hos_input_movie_action(int live, int *dropped) {", "*dropped = 0;"),
                         ("void hos_input_movie_action_taken(int a) {", "if (!a || !__atomic_load_n(&S.rec, __ATOMIC_RELAXED)) return;"),
-                        ("int hos_input_movie_link(const float pos[3], float to[3]) {", "if (movie_mode_now() == MOVIE_OFF) return 0;")):
+                        ("int hos_input_movie_link(const float pos[3], float face, const float *vel, float to[3], float *to_face, float to_vel[3],",
+                         "int *exact) {")):
         body = block(movie_c, head).split("\n")
         check(len(body) > 1 and body[1].strip().startswith(first), "%s does not return at once with neither switch set" % head)
     check(six.index("live = hos_input_movie_gyro(") < six.index("const int n = live ? live : count;"),
@@ -698,8 +767,10 @@ def wiring():
           "host_sys::movie::menu(screen, &MenuChoice::ItemKey(key.to_owned()));" in menus, "the menu mouse's choices are not recorded")
     lift = debug[debug.index("    if host_sys::movie::active() {"):]
     check(lift.index("host_sys::movie::active()") < lift.index("read_vec3_f32(actor, layout::ACTOR_POS)") <
-          lift.index("host_sys::movie::link(pos)") < lift.index("!put_link(g, components, to)"),
-          "Link's position is read for a recording with none, or HOS_INPUT_SYNC does not put him back")
+          lift.index("host_sys::movie::link(pos, face, crate::player::vel(actor))") <
+          lift.index("Some(vel) => pin_link(g, actor, put.to, vel),") <
+          lift.index("None => put_link(g, actor, components, put.to, put.face),"),
+          "Link's position is read for a recording with none, or a replay does not pin (Follow) or put (Verify) him")
     check(debug.index("let mut tools = match TOOLS.try_lock() {") < debug.index("if host_sys::movie::active() {"),
           "Link's update does not give the recording his position under the tools' lock")
     close = block((ROOT / "host" / "hos_close.c").read_text(encoding="utf-8"), "void hos_close_finish(void) {")
@@ -733,7 +804,7 @@ def run(exe, env_extra, frames=150):
     env = dict(os.environ)
     for k in ("HOS_INPUT_RECORD", "HOS_INPUT_PLAY", "HOS_INPUT_FROM", "DRIFT", "SCRAMBLE", "FAKE_REALTIME", "MENUSCREEN", "TWOREADS",
               "LINKMID", "EXTRA", "VIEWDRIFT", "HOS_INPUT_SYNC", "HOS_INPUT_SYNC_MAX", "INDRIFT", "MENUREFUSE", "EXTRAHOOKS",
-              "SKIPHOOKS", "LOAD", "ACTIONAT", "CLOCKSTEP", "FAKEOPT", "FAKEMAP", "RUNREC", "RUNPLAY", "RUNROUTE", "HOS_INPUT_ROUTE",
+              "SKIPHOOKS", "LOAD", "ACTIONAT", "CLOCKSTEP", "FAKEOPT", "FAKEMAP", "RUNREC", "RUNPLAY", "RUNROUTE", "HOS_INPUT_ROUTE", "HOS_INPUT_HERE",
               "HOS_INPUT_SAVE"):
         env.pop(k, None)
     env.update(env_extra)
@@ -790,7 +861,7 @@ def glue(cc, tmp):
           "recording log: %s" % logs)
     lines = [json.loads(ln) for ln in rec.read_text(encoding="utf-8").splitlines() if ln.strip()]
     head, events = lines[0], lines[1:]
-    check(head["format"] == "ls-input-recording/1" and head["fps"] == 60 and head["from"] == "play" and
+    check(head["format"] == "ls-input-recording/2" and head["fps"] == 60 and head["from"] == "play" and
           head["build"] == "test-1" and head["step"] == "per frame", "header: %s" % head)
     check(all(isinstance(e.get("f"), int) and isinstance(e.get("cmd"), str) for e in events), "a line without f or cmd")
     pads = [e for e in events if e["cmd"] == "pad"]
@@ -811,7 +882,7 @@ def glue(cc, tmp):
     check([(e["f"], e["cmd"]) for e in menus] == [(59, "focus"), (60, "itemkey")] and menus[1]["key"] == "Item_Bow",
           "menu: %s" % menus)
     marks = [e for e in events if e["cmd"] == "mark"]
-    check(marks[0]["n"] == 0 and marks[0]["pos"] == [0, 2, -3] and len(marks) == 1 + 110, "marks: %d, %s" % (len(marks), marks[:2]))
+    check(marks[0]["n"] == 0 and marks[0]["pos"] == [0, 2, -3] and len(marks) == 1 + 60, "marks: %d, %s" % (len(marks), marks[:2]))
     check(not any(e["cmd"] == "note" for e in events), "a note in a recording that holds everything")
     views = [e for e in events if e["cmd"] == "view"]
     check(len(views) == 129 and {k: views[0][k] for k in ("f", "cmd", "n", "yaw", "pitch")} ==
@@ -823,7 +894,7 @@ def glue(cc, tmp):
     print("PASS: recording (%d runs, %d camera lines, %d motion reads, %d marks)" % (len(pads), len(cams), len(gyros), len(marks)))
 
     # mooki's reader takes it (ls-workbench play/pilot/inputlog.py read_recording: a header with its format, then lines)
-    check(lines[0].get("format") == "ls-input-recording/1" and all("f" in e for e in events), "not inputlog's shape")
+    check(lines[0].get("format") == "ls-input-recording/2" and all("f" in e for e in events), "not inputlog's shape")
 
     # playback: the player gives something else entirely; the game gets the recording, then the player again
     got, logs = run(exe, {"HOS_INPUT_PLAY": str(rec), "SCRAMBLE": "1"}, 170)
@@ -919,7 +990,7 @@ def glue(cc, tmp):
     # HOS_INPUT_SYNC (on by default, every update): the same drifts put back: Link once (then on the recording again), the
     # camera at each update (its yaw then the recording's), each counted
     got, logs = run(exe, {"HOS_INPUT_PLAY": str(rec), "DRIFT": "90", "VIEWDRIFT": "100", "INDRIFT": "110"}, 150)
-    check(got["SNAP"] == {90: ["12.75"]}, "Link's corrections: %s" % got["SNAP"])
+    check(got["SNAP"] == {90: ["13"]}, "Link's corrections: %s" % got["SNAP"])
     check(all(got["VIEW"][fr] == ["%g" % (0.25 * fr), "%x" % (0x40000000 + fr)] for fr in range(21, 150)),
           "a corrected camera's yaw or inputs not the recording's: %s" % [(fr, got["VIEW"][fr]) for fr in range(108, 112)])
     check(any("playback stopped at frame 128 of 129: 1 of 129 updates of Link's apart" in ln for ln in logs) and
@@ -929,7 +1000,7 @@ def glue(cc, tmp):
 
     # HOS_INPUT_SYNC=4: only every fourth update put back (Link's bump at update 69 waits for update 72)
     got, logs = run(exe, {"HOS_INPUT_PLAY": str(rec), "DRIFT": "90", "HOS_INPUT_SYNC": "4"}, 150)
-    check(got["SNAP"] == {93: ["13.5"]}, "every fourth update: Link's corrections %s" % got["SNAP"])
+    check(got["SNAP"] == {93: ["13.75"]}, "every fourth update: Link's corrections %s" % got["SNAP"])
     print("PASS: HOS_INPUT_SYNC=4 puts Link back at every fourth update")
 
     # past HOS_INPUT_SYNC_MAX: the replay went another way. Said once, nothing put back after it (a test fails on it)
@@ -994,22 +1065,41 @@ def glue(cc, tmp):
     lines = [json.loads(ln) for ln in runtime.read_text(encoding="utf-8").splitlines() if ln.strip()]
     check(got["RECSTART"] == {25: ["1"]} and lines[0]["map"] == "Field" and lines[0]["profile"] == "full" and
           any("recorded 74 frames" in ln for ln in logs), "run-time recording: %s %s" % (lines[0], logs[-2:]))
+    # (a run-time playback puts Link at the recording's first mark at MOVIE_POSE_PUTS updates, waits until he has stood
+    # still for MOVIE_POSE_STILL more, then starts after his next update: its frames are the recording's from there)
+    def runtime_played(got, first_update):
+        reads = got["READ"]
+        start = next(fr for fr in sorted(reads) if reads[fr][0] == "1")
+        shift = start - 26   # (the recording's frame 0 was the game's frame 26)
+        ok = (all(reads[fr][0] == "0" for fr in range(start)) and all(reads[fr][0] == "1" for fr in range(start, start + 74)) and
+              reads[start + 74][0] == "0" and
+              all([reads[fr][1], reads[fr][3]] == (["1", "0"] if 30 <= fr - shift < 40 else ["0", "32767" if fr - shift >= 40 else "0"])
+                  for fr in range(start, start + 74)) and
+              sorted(fr for fr in got["SNAP"] if fr < start) == list(range(first_update + 1, first_update + 6)) and
+              all(got["SNAP"][fr] == ["0"] for fr in range(first_update + 1, first_update + 6)) and
+              start == first_update + 5 + 10 + 2)   # (the puts, the still updates (the first after the puts moved him), the next update, the frame after)
+        return ok, start
     got, logs = run(exe, {"RUNPLAY": str(runtime), "SCRAMBLE": "1", "FAKEMAP": "Field"}, 150)
-    reads = got["READ"]
-    check(got["PLAYSTART"] == {25: ["1"]} and all(reads[fr][0] == "1" for fr in range(26, 100)) and reads[100][0] == "0" and
-          all([reads[fr][1], reads[fr][3]] == (["1", "0"] if 30 <= fr < 40 else ["0", "32767" if fr >= 40 else "0"])
-              for fr in range(26, 100)),
-          "run-time playback: %s" % [(fr, reads[fr]) for fr in range(24, 42)])
+    ok, start = runtime_played(got, 25)
+    check(got["PLAYSTART"] == {25: ["1"]} and ok and any("Link stands still after" in ln for ln in logs),
+          "run-time playback: %s %s %s" % (start, sorted(got["SNAP"])[:8], [ln for ln in logs if "playback:" in ln]))
     # Link in another map: the Debug tab's teleport to the recording's first (asked at his update, taken at the frame
-    # after, a load of 15 frames), then the start after his next update there, and Link put at the recording's start
+    # after, a load of 15 frames), then put at the recording's start, and the start after he stood there
     got, logs = run(exe, {"RUNPLAY": str(runtime), "SCRAMBLE": "1", "FAKEMAP": "Market"}, 150)
-    reads = got["READ"]
+    ok, start = runtime_played(got, 41)
     check(got["PLAYSTART"] == {25: ["1"]} and got["TELEPORT"] == {26: ["Field"]} and
-          any("Link is in Market and the recording starts in Field: the teleport there first" in ln for ln in logs) and
-          all(reads[fr][0] == "0" for fr in range(43)) and all(reads[fr][0] == "1" for fr in range(43, 117)) and
-          all([reads[fr][1], reads[fr][3]] == (["1", "0"] if 30 <= fr - 17 < 40 else ["0", "32767" if fr - 17 >= 40 else "0"])
-              for fr in range(43, 117)) and 43 in got["SNAP"],
-          "another map: %s %s %s" % (got["TELEPORT"], logs[-4:], [(fr, reads[fr]) for fr in range(40, 46)]))
+          any("Link is in Market and the recording starts in Field: the teleport there first" in ln for ln in logs) and ok,
+          "another map: %s %s %s %s" % (got["TELEPORT"], start, sorted(got["SNAP"])[:8], logs[-4:]))
+    # a route session (dev.py route record --here): HOS_INPUT_ROUTE=1 and HOS_INPUT_HERE, nothing from the load; the
+    # Debug tab's Record input (no path) records a route there, with the session's save and Link's map
+    here = tmp / "here.jsonl"
+    got, logs = run(exe, {"RUNREC": "here", "HOS_INPUT_ROUTE": "1", "HOS_INPUT_HERE": str(here), "HOS_INPUT_SAVE": "kokiri-start",
+                          "FAKEMAP": "Market"}, 150)
+    lines = [json.loads(ln) for ln in here.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    check(got["RECSTART"] == {25: ["1"]} and lines[0]["profile"] == "route" and lines[0]["save"] == "kokiri-start" and
+          lines[0]["map"] == "Market" and not any("w" in ln or "in" in ln for ln in lines if ln.get("cmd") == "view") and
+          lines[1:] and min(ln["f"] for ln in lines[1:]) == 0, "a route session's recording: %s" % lines[:3])
+    print("PASS: a route session (--here): Record input records a route from where Link stands")
     norec = tmp / "nowhere.jsonl"
     run(exe, {"RUNREC": str(norec), "FAKEMAP": "Nowhere"}, 110)
     got, logs = run(exe, {"RUNPLAY": str(norec), "FAKEMAP": "Market"}, 60)
@@ -1067,7 +1157,7 @@ def glue(cc, tmp):
     bad = tmp / "bad.jsonl"
     bad.write_text('{"format":"something/1"}\n', encoding="utf-8")
     got, logs = run(exe, {"HOS_INPUT_PLAY": str(bad)}, 30)
-    check(all(v[0] == "0" for v in got["READ"].values()) and any("is not ls-input-recording/1" in ln for ln in logs),
+    check(all(v[0] == "0" for v in got["READ"].values()) and any("is not ls-input-recording/2" in ln for ln in logs),
           "a bad file played: %s" % logs)
     print("PASS: from boot, wall clock, a bad file")
 
