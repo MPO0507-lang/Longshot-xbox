@@ -1294,6 +1294,29 @@ fn an_unsafe_grant_in_the_game_waits_for_the_profiles_edit_lock() {
     }
 }
 
+/// A confined game cannot write the trust file: its in-game grant is the builder's to keep, asked at once, with no wait
+/// for the profile's edit lock on the frame thread first (another program holding it would hold the frame too).
+#[test]
+fn a_confined_games_unsafe_grant_takes_no_edit_lock() {
+    let mem = Arc::new(MemDisk::new());
+    let dir = "/p/mods/a/peek";
+    mem.put(format!("{dir}/mod.toml"), script_mod("a/peek", "\"memory.read\""));
+    mem.put(format!("{dir}/main.js"), "");
+    mem.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/peek\",\"on\":true}]}");
+    mem.put("/p/trust.json", "{\"mods\":[]}");
+    let main = MainThread::for_tests();
+    let locks = Arc::new(Locks::new(&mem, false));
+    let mut cfg = config(&mem, &[]);
+    cfg.disk = Arc::clone(&locks) as Arc<dyn Disk>;
+    cfg.sandboxed = confined;
+    let (mut l, mut services) = started_on(&mem, cfg);
+    let before = locks.taken.load(std::sync::atomic::Ordering::Relaxed);
+    l.tab().edit(Edit::Permission { id: "a/peek".into(), name: "memory.read".into(), on: true });
+    l.frame(&main, &mut services, &mut Scripts::default());
+    assert_eq!(locks.taken.load(std::sync::atomic::Ordering::Relaxed), before, "no edit lock waited for");
+    assert_eq!(mem.text("/p/trust.json").as_deref(), Some("{\"mods\":[]}"), "not the game's to write");
+}
+
 /// A yes to a mod's code grants `exefs`, and nothing more: not `hooks.unsafe` for its `sites.toml` (a table may name
 /// only the game's own sites), nor `memory.write`, which the code warning does not name. Those stay the permission
 /// prompt's, after the Accept and at a start from the hash alone.
