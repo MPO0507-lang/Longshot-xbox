@@ -3998,6 +3998,50 @@ fn a_themes_mod_of_the_start_is_switched_while_the_game_runs() {
 
 // ---- mods added and removed while the game runs (arrive.rs)
 
+/// A mod added while the game runs, granted, taken away and added again as an update: the update's first unsafe grant
+/// takes over the first copy's entry, which the file named when the update was bound (never taken as a replacement's
+/// and dropped, to be asked again at every start).
+#[test]
+fn a_grant_for_a_copy_joined_while_the_game_runs_takes_over_the_entry_it_was_bound_with() {
+    let disk = Arc::new(MemDisk::new());
+    profile(&disk, &[("a/peek", true)]);
+    disk.put("/p/trust.json", "{\"mods\":[]}");
+    let (main, mut services, mut l, mut s) = running_looks(&disk);
+    let dir = "/p/mods/a/peek";
+    let put = |disk: &MemDisk, body: &str| {
+        disk.put(format!("{dir}/mod.toml"), script_mod("a/peek", "\"memory.read\""));
+        disk.put(format!("{dir}/main.js"), body);
+    };
+    let granted = |disk: &MemDisk| trust_entry(disk, "a/peek", dir).1;
+    let grant = |l: &mut Loader, services: &mut Services, s: &mut Scripts, disk: &MemDisk| {
+        l.tab().edit(Edit::Permission { id: "a/peek".into(), name: "memory.read".into(), on: true });
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while granted(disk).as_deref() != Some("[\"memory.read\"]") && std::time::Instant::now() < until {
+            l.frame(&main, services, s);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        for _ in 0..5 {
+            l.frame(&main, services, s);
+        }
+    };
+    put(&disk, "// one");
+    changed_now(&mut l, &main, &mut services, &mut s);
+    grant(&mut l, &mut services, &mut s, &disk);
+    assert_eq!(granted(&disk).as_deref(), Some("[\"memory.read\"]"), "the first copy granted");
+    remove_tree(&disk, Path::new(dir));
+    changed_now(&mut l, &main, &mut services, &mut s);
+    put(&disk, "// two");
+    changed_now(&mut l, &main, &mut services, &mut s);
+    grant(&mut l, &mut services, &mut s, &disk);
+    assert_eq!(l.trust_close(std::time::Duration::from_secs(5)), 0);
+    assert_eq!(
+        granted(&disk).as_deref(),
+        Some("[\"memory.read\"]"),
+        "the update's entry, granted: {:?}",
+        disk.text("/p/trust.json")
+    );
+}
+
 /// The builder's `profile_changed`, and the frames it takes effect in.
 fn changed_now(l: &mut Loader, main: &MainThread, services: &mut Services, s: &mut Scripts) {
     l.tab().edit(Edit::ProfileChanged);
