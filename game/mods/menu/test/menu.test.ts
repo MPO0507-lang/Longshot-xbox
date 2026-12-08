@@ -136,10 +136,10 @@ function wantKeys(page: string): string[] {
       out.push(...keysOfRow(declOf(e)!, bind));
       continue;
     }
-    if (typeof e === "string" && (isRecording(e) || isPicked(e) || e === "dlss5" || e === "dlss_fg_through" || e === "drs_min_scale"
+    if (typeof e === "string" && (isRecording(e) || isPicked(e) || e === "dlss5" || e === "dlss_fg_through"
       || e === "custom_output_size")) {
-      // (DLSS 5, DLSS FG through, and DRS minimum are hidden where they cannot run / on Game's own, as in the fake;
-      //  Custom output size is drawn by the Output resolution's row while it is Custom: their own tests)
+      // (DLSS 5 and DLSS FG through are hidden where they cannot run, as in the fake; Custom output size is drawn by
+      //  the Output resolution's row while it is Custom: their own tests)
       continue;
     } else if (typeof e !== "string" && "own" in e && e.own === "no_recordings") {
       out.push(e.own);
@@ -411,7 +411,7 @@ const PLACED: Record<string, readonly string[]> = {
   graphics: [
     "# global", "quality_preset", "handheld_profile", "frame_rate_cap", "frame_rate_cap_custom", "fps_counter",
     "> fps_details", "# resolution", "dlss", "dlss_model", "fsr4_model", "dlss_pre_bloom", "game_aa",
-    "dynamic_resolution", "drs_min_scale", "resolution", "sharpness", "# neural", "dlss5", "> dlss5_settings", "# detail",
+    "dynamic_resolution", "drs_target", "drs_min_scale", "resolution", "sharpness", "# neural", "dlss5", "> dlss5_settings", "# detail",
     "ray_tracing_preset", "> ray_tracing_settings", "anisotropic_filtering", "shadow_resolution", "shadow_steady_fit",
     "character_shadow_bias", "sun_shadow_bias", "grass_distance", "> sim_turf_settings", "> fog_settings",
     "tree_shadow_smoothing", "tree_shadow_radius", "# more", "> graphics_post", "gpu_device", "headset",
@@ -599,7 +599,7 @@ export default {
       assert.ok(inOrder(texts(game), wantSections(tab.key)), `the ${tab.key} tab's sections`);
       for (const e of panelOf(tab.key).entries) {
         const d = typeof e === "string" ? declOf(e) : undefined;
-        if (!d || !INPUT[d.kind] || isPicked(d.key) || d.key === "dlss5" || d.key === "dlss_fg_through" || d.key === "drs_min_scale"
+        if (!d || !INPUT[d.kind] || isPicked(d.key) || d.key === "dlss5" || d.key === "dlss_fg_through"
           || d.key === "custom_output_size" || d.key === "save" || d.key === "restart" || d.key === "quit")
           continue;   // (Save, Restart and Quit: the banner's power menu's; Custom output size only while Custom)
         const n = input(game, d.key);
