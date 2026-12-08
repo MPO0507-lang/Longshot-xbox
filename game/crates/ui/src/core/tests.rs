@@ -2879,32 +2879,57 @@ fn a_listening_keybind_takes_the_mouse_side_buttons() {
 }
 
 #[test]
-fn playstation_face_caps_draw_legible_symbols_without_a_font() {
-    let mut u = Ui::new();
-    u.commit(json!([["style", 1, {"flexDirection": "row", "gap": 8}],
-        ["style", 2, {"fontSize": 16, "color": "#ffffff", "background": "#000000", "size": {"width": 30, "height": 30}}],
-        ["create", 1, "Box", {"style": 1}],
-        ["create", 2, "ButtonPrompt", {"style": 2, "action": "confirm"}],
-        ["create", 3, "ButtonPrompt", {"style": 2, "action": "back"}],
-        ["create", 4, "ButtonPrompt", {"style": 2, "action": "compact"}],
-        ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["insert", 1, 4, 0],
-        ["mount", 1, "hud", null]]));
-    let frame = u.tick(&Input { glyphs: 2, ..Input::default() }).expect("three face caps");
-    assert!(!frame.list.quads.iter().any(|q| q.kind == crate::draw::quad::MASK), "face icons use no glyph font");
-    for id in [2, 3, 4] {
-        let [x, y, w, h] = u.core.layout_of(1, id).unwrap();
-        let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
-        for v in &frame.list.vertices {
-            let [vx, vy] = v.pos;
-            if vx >= x && vx <= x + w && vy >= y && vy <= y + h && v.color[3] > 0.5 {
-                lo[0] = lo[0].min(vx);
-                lo[1] = lo[1].min(vy);
-                hi[0] = hi[0].max(vx);
-                hi[1] = hi[1].max(vy);
+fn playstation_face_caps_render_the_bound_buttons_at_both_screen_scales() {
+    use crate::icons::PlayStationButton::{Circle, Cross, Square, Triangle};
+    for (width, height) in [(1920, 1080), (3840, 2160)] {
+        let (scale, _) = screen_for(width, height);
+        for ((confirm, back, compact), buttons) in [
+            ((0, 1, 3), [Cross, Circle, Triangle]),
+            ((1, 0, 3), [Circle, Cross, Triangle]), // Nintendo's A east and B south.
+            ((3, 1, 2), [Triangle, Circle, Square]), // Triangle confirms, leaving Square for Compact.
+        ] {
+            let mut u = Ui::new();
+            u.commit(json!([["style", 1, {"flexDirection": "row", "gap": 8}],
+                ["style", 2, {"fontSize": 16, "color": "#ffffff", "background": "#000000", "size": {"width": 30, "height": 30}}],
+                ["create", 1, "Box", {"style": 1}],
+                ["create", 2, "ButtonPrompt", {"style": 2, "action": "confirm"}],
+                ["create", 3, "ButtonPrompt", {"style": 2, "action": "back"}],
+                ["create", 4, "ButtonPrompt", {"style": 2, "action": "compact"}],
+                ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["insert", 1, 4, 0],
+                ["mount", 1, "hud", null]]));
+            let mut input = Input { glyphs: 2, ..Input::default() };
+            input.set_playstation_action_buttons(confirm, back, compact);
+            let f = u.core.tick(&input, width, height).expect("three face caps");
+            assert!(!f.list.quads.iter().any(|q| q.kind == crate::draw::quad::MASK), "face icons use no glyph font");
+            for (id, button) in (2..=4).zip(buttons) {
+                let [x, y, w, h] = u.core.layout_of(1, id).unwrap().map(|v| v * scale);
+                let ink: Vec<_> = f
+                    .list
+                    .vertices
+                    .iter()
+                    .map(|v| v.pos)
+                    .filter(|&[vx, vy]| vx >= x && vx <= x + w && vy >= y && vy <= y + h)
+                    .collect();
+                let side = 16.0 * 1.3 * scale;
+                let (left, top) = (x + (w - side) * 0.5, y + (h - side) * 0.5);
+                let mut expected = DrawList::new();
+                crate::icons::paint_playstation(
+                    button,
+                    [left, top, left + side, top + side],
+                    [1.0; 4],
+                    0,
+                    &mut expected,
+                );
+                assert!(!ink.is_empty());
+                assert_eq!(ink.len(), expected.vertices.len(), "the bound shape in cap {id} at {height}p");
+                for ([x, y], v) in ink.into_iter().zip(expected.vertices) {
+                    assert!(
+                        (x - v.pos[0]).abs() < 0.01 && (y - v.pos[1]).abs() < 0.01,
+                        "the bound shape scales with cap {id} at {height}p"
+                    );
+                }
             }
         }
-        assert!((14.0..=19.0).contains(&(hi[0] - lo[0])), "cap {id} has readable ink width: {lo:?} to {hi:?}");
-        assert!((13.0..=19.0).contains(&(hi[1] - lo[1])), "cap {id} has readable ink height: {lo:?} to {hi:?}");
     }
 }
 

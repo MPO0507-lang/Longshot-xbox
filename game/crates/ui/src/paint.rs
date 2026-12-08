@@ -722,7 +722,7 @@ impl P<'_, '_> {
                     inh.font_size * 0.8
                 };
                 if let Some(button) = playstation_button(props.action, self.cx.glyphs) {
-                    let side = (size * 1.3).min(r[2] - r[0]).min(r[3] - r[1]);
+                    let side = (size * 1.3 * s).min(r[2] - r[0]).min(r[3] - r[1]);
                     let x = (r[0] + r[2] - side) * 0.5;
                     let y = (r[1] + r[3] - side) * 0.5;
                     crate::icons::paint_playstation(
@@ -1029,16 +1029,22 @@ pub fn slider_text(p: &NodeProps, value: f64) -> Option<String> {
 /// A face symbol uses the same selected position as the displayed prompt. Its shape comes from the built-in icons.
 pub(crate) fn playstation_button(a: Action, glyphs: u32) -> Option<crate::icons::PlayStationButton> {
     use crate::icons::PlayStationButton::{Circle, Cross, Square, Triangle};
-    if glyphs & 0xff != 2 || !matches!(a, Action::Confirm | Action::Back | Action::Compact) {
+    if glyphs & 0xff != 2 {
         return None;
     }
-    match prompt_text(a, None, glyphs) {
-        "\u{2715}" => Some(Cross),
-        "\u{25CB}" => Some(Circle),
-        "\u{25A1}" => Some(Square),
-        "\u{25B3}" => Some(Triangle),
-        _ => None,
-    }
+    let (shift, default) = match a {
+        Action::Confirm => (8, Cross),
+        Action::Back => (12, Circle),
+        Action::Compact => (16, Triangle),
+        _ => return None,
+    };
+    Some(match (glyphs >> shift) & 0xf {
+        1 => Cross,
+        2 => Circle,
+        3 => Square,
+        4 => Triangle,
+        _ => default,
+    })
 }
 
 /// Both the tab header's pair of caps and the combined Tabs hint.
@@ -1053,38 +1059,26 @@ fn tab_keys(glyphs: u32) -> ([&'static str; 2], &'static str) {
 /// The label for a ButtonPrompt's action and controller family. PlayStation face symbols are painted as icons.
 #[must_use]
 pub fn prompt_text(a: Action, key: Option<&str>, glyphs: u32) -> &str {
-    let pad = glyphs != 0;
+    use crate::icons::PlayStationButton::{Circle, Cross, Square, Triangle};
+    if let Some(button) = playstation_button(a, glyphs) {
+        return match button {
+            Cross => "\u{2715}",
+            Circle => "\u{25CB}",
+            Square => "\u{25A1}",
+            Triangle => "\u{25B3}",
+        };
+    }
+    let pad = glyphs & 0xff != 0;
     match a {
-        Action::Confirm => {
-            if !pad {
-                "Enter"
-            } else if glyphs == 2 {
-                "\u{2715}"
-            } else {
-                "A"
-            }
-        }
-        Action::Back => {
-            if !pad {
-                "Esc"
-            } else if glyphs == 2 {
-                "\u{25CB}"
-            } else {
-                "B"
-            }
-        }
+        Action::Confirm if pad => "A",
+        Action::Back if pad => "B",
+        Action::Compact if pad => "Y",
+        Action::Confirm => "Enter",
+        Action::Back => "Esc",
         Action::UpDown => "\u{2195}",
         Action::LeftRight => "\u{2194}",
         Action::Tabs => tab_keys(glyphs).1,
-        Action::Compact => {
-            if !pad {
-                key.unwrap_or("Right Shift")
-            } else if glyphs == 2 {
-                "\u{25B3}"
-            } else {
-                "Y"
-            }
-        }
+        Action::Compact => key.unwrap_or("Right Shift"),
         Action::Key => key.unwrap_or("?"),
     }
 }
