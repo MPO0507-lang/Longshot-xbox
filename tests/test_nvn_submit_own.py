@@ -243,6 +243,9 @@ static uint64_t held_count(void);   /* (the held submits come after the copies i
 @TYPES@
 static cmd_rec host_rec;
 static cmd_rec *cmd_host(nvn_cmd *o) { (void)o; return &host_rec; }
+static SRWLOCK cmd_lock = SRWLOCK_INIT;   /* (recording_lists': the one command buffer, slot 1) */
+static uint32_t cmd_next = 2;
+static cmd_rec *cmd_slot(uint32_t s) { return s == 1 ? &host_rec : NULL; }
 @NVN@
 static void check_handle(uint64_t h) {
     if (((const copy_prefix *)(uintptr_t)h - 1)->magic != COPY_MAGIC) die("command handle %#llx is not a live recording", (unsigned long long)h);

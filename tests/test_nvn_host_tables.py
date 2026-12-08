@@ -83,6 +83,8 @@ typedef long long LONG64;
 #define SRWLOCK_INIT 0
 static void AcquireSRWLockExclusive(SRWLOCK *l) { (void)l; }
 static void ReleaseSRWLockExclusive(SRWLOCK *l) { (void)l; }
+static void AcquireSRWLockShared(SRWLOCK *l) { (void)l; }
+static void ReleaseSRWLockShared(SRWLOCK *l) { (void)l; }
 static LONG InterlockedIncrement(volatile LONG *v) { return ++*v; }
 static LONG64 InterlockedAdd64(volatile LONG64 *v, LONG64 d) { return *v += d; }
 static LONG64 InterlockedIncrement64(volatile LONG64 *v) { return ++*v; }

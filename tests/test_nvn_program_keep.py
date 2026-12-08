@@ -4,7 +4,7 @@ release).
 
 Pieces of the real source, linked into one program: host/nvn_native.c's recording (BeginRecording, nvnCommandBufferBindProgram,
 the deferred texture binds, inline_recording, EndRecording's recording_copy), the programs' serials a recording binds (rec_prog,
-flatten's, nvn_program_bound), nvnProgramSetShaders (set_shaders: the old serial's release, then a new one), the submit (with
+flatten's, recording_lists, nvn_program_bound), nvnProgramSetShaders (set_shaders: the old serial's release, then a new one), the submit (with
 submit_handle's copies), the dead copies' list, the virtual pools' maps and nvn_gpu_snapshot, compiled as C (--cc);
 gpu/vk/vk_shader.cpp's code by serial (read_stage_bytes, dump_stage_bytes, lower_stage, codes_of, the kept code,
 program_released, program_keep, kept_control, program_kept_drop), gpu/vk/vk_bank.cpp's cs_layout and gpu/vk/vk_replay.cpp's
@@ -65,6 +65,20 @@ child process each:
   - unbound (negative control): a program no recording ever bound keeps nothing at its release, with the switch on or off.
   - abandoned (negative control): a recording binds the program and its command buffer begins again before the recording's end:
     nothing binds the program at its release, nothing kept past the next present.
+  - rebound, rebegun: the command buffer binds the program, then ends that recording (its copy let go) or begins again, and
+    binds the program again before its release: the draw after it uses the old code (rec_prog lists a serial once a
+    recording, the bind again listed for the new one).
+  - midrec: the game releases the program while the recording that binds it is still being made, and a present comes before
+    the recording's end: the draw after it uses the old code (the recordings being made are looked at, not only the counts).
+  - deferred: a walk lets 300 copies of the program's recordings go at once (more than copy_unlock_let_go's stack takes:
+    the list itself), all counted down (1); then the game releases the program after another recording's copy was let go,
+    between the walk's unlock and the copy's count down (copy_unlock_let_go, every walk's caller's): copy_lock is free, the
+    count still up (2), the code kept, and down after it (1). The 300 go at EndRecording's sweep (`fx_sweep`).
+  - own: a submit's copy, then a later submit's copy whose walk (copies_after's) lets the first go: the next walk finds
+    nothing of it still listed (counted down when copies_after let copy_lock go).
+  - moved: a look at the recordings being made, then a caller (not ended) calls the recording that binds the released
+    program and that recording is let go, then the look at the counts: it looks again and answers bound, and after a
+    present the caller's draw uses the old code.
 
 Broken builds, one per change, each must fail its case on the program's own code, memory, count or files, as the build says: the
 bind's serial not counted, EndRecording's copy not taking the recording's serials, a recording begun again not letting its
@@ -77,7 +91,13 @@ at the release losing the others (nothing kept), the bound-once note matching on
 and not the highest, the kept control section not taken for a compute layout, the release read by gpu_read (faults in, commits
 and reads given-back pages; no virtual pool), the release's copy without the pool's mapping held, the code by serial left when
 the kept code goes, the release's read writing a dump, the live counts by slot (another serial's recording keeps the code), the release's copy
-taking pages the game gave back that still read, and taking them when given back during the copy.
+taking pages the game gave back that still read, and taking them when given back during the copy, and a bind again by the
+same command buffer after its recording's copy or a beginning again not counted, a recording's list not counted at its end,
+and the recordings being made not looked at, and a look not made again when a called recording's binds moved meanwhile, and a
+let-go copy's serials counted down under copy_lock (in its walk, or before its unlock). And in every run, a count down with
+copy_lock held fails the case at once (progs_count's hook), whichever caller made it, and so does a walk that finds an earlier
+walk's serials still listed (copy_lock let go without copy_unlock_let_go). The walks are release_copies', the sweep's and
+copies_after's own.
 
 python -I -B tests/test_nvn_program_keep.py [--cc clang] [--cxx clang++]   (links with --cxx)
 """
@@ -189,6 +209,24 @@ static void pool_put(void *b, unsigned cls) { (void)cls; free(b); }
 @TYPES@
 static cmd_rec host_rec;
 static cmd_rec *cmd_host(nvn_cmd *o) { (void)o; return &host_rec; }
+static SRWLOCK cmd_lock = SRWLOCK_INIT;   /* (recording_lists': the one command buffer, slot 1) */
+static uint32_t cmd_next = 2;
+static cmd_rec *cmd_slot(uint32_t s) { return s == 1 ? &host_rec : NULL; }
+void (*fx_settle)(void);   /* (a case's: once, in copy_unlock_let_go, between the unlock and the count down) */
+int fx_copy_lock_free(void);
+static void fx_down_locked(void) {   /* (progs_count's: a count down with copy_lock held, which no caller may make) */
+    printf("FAIL: own count: serials counted down with copy_lock held (copy_unlock_let_go counts after its unlock)\n");
+    fflush(stdout);
+    _Exit(1);
+}
+static void live_handle_remove(uint64_t h) { (void)h; }   /* (release_copies' and the sweep's: no recording's block goes) */
+static uint64_t held_count(void);   /* (release_copies' and the sweep's: defined with the held submits, later) */
+static void fx_left_behind(void) {   /* (free_dead_copies': an earlier walk's serials still listed at a walk's start) */
+    printf("FAIL: own count: an earlier walk's let-go serials still listed: copy_lock let go without copy_unlock_let_go\n");
+    fflush(stdout);
+    _Exit(1);
+}
+static void (*fx_between)(void);   /* (a case's: once, between nvn_program_bound's look at the lists and at the counts) */
 int fx_remap_check, fx_remapped;   /* (a case's: another thread tries a remap during each copy, and between two) */
 static int fx_mid;   /* (a copy ended at a virtual page's end: the next page's copy is to come) */
 static void fx_release_shared(SRWLOCK *l) {   /* (a remap could run between the two: the snapshot let its lock go) */
@@ -325,6 +363,7 @@ uint64_t fx_record_calling(uint64_t called) {   /* (CallCommands of a recording)
     return fx_end();
 }
 void fx_begin_bind(void) { Ctx c; fx_begin(&c); fx_bind(&c); }   /* (a recording left before its end) */
+uint64_t fx_end_recording(void) { return fx_end(); }   /* (fx_begin_bind's, ended) */
 void fx_submit(uint64_t h) {   /* (the game's nvnQueueSubmitCommands of one handle) */
     Ctx c;
     memset(&c, 0, sizeof c);
@@ -339,11 +378,32 @@ void fx_kill(uint64_t h) {   /* (AddControlMemory over the recording's block: re
     dead_copy_add(p, rx_nvn_pushed() + held_count(), 0);
     ReleaseSRWLockExclusive(&copy_lock);
 }
-void fx_free_dead(void) {
-    AcquireSRWLockExclusive(&copy_lock);
-    free_dead_copies(0);
-    ReleaseSRWLockExclusive(&copy_lock);
+void fx_free_dead(void) {   /* (the walk: release_copies itself, over a range no recording holds) */
+    if (!rec_buckets) rec_buckets = (rec_node **)calloc(REC_BUCKETS, sizeof *rec_buckets);
+    release_copies(1, 2);
 }
+void fx_sweep(void) {   /* (EndRecording's every 1024th: the sweep under its copy_lock, let go through copy_unlock_let_go) */
+    if (!rec_buckets) rec_buckets = (rec_node **)calloc(REC_BUCKETS, sizeof *rec_buckets);
+    AcquireSRWLockExclusive(&copy_lock);
+    sweep_overwritten_copies();
+    copy_unlock_let_go();
+}
+size_t fx_ndead(void) { return ndead; }   /* (the copies let go, not yet freed) */
+int fx_copy_lock_free(void) {   /* (copy_lock held by none) */
+    if (!TryAcquireSRWLockExclusive(&copy_lock)) return 0;
+    ReleaseSRWLockExclusive(&copy_lock);
+    return 1;
+}
+static uint64_t fx_moving;
+static void fx_move(void) {   /* (a caller, not ended, calls fx_moving, which is then let go) */
+    Ctx c;
+    fx_begin(&c);
+    inline_recording((nvn_cmd *)(fx_mem + CMD_G), fx_moving);
+    fx_kill(fx_moving);
+    fx_free_dead();
+}
+void fx_arm_move(uint64_t called) { fx_moving = called, fx_between = fx_move; }
+int fx_moved(void) { return !fx_between; }   /* (the armed move made: the look ran between the lists and the counts) */
 '''
 
 REPLAY = r'''#include <algorithm>
@@ -385,9 +445,16 @@ uint64_t fx_record(int deferred);
 uint64_t fx_record_none(void);
 uint64_t fx_record_calling(uint64_t called);
 void fx_begin_bind(void);
+uint64_t fx_end_recording(void);
+void fx_arm_move(uint64_t called);
+int fx_moved(void);
+extern void (*fx_settle)(void);
 void fx_submit(uint64_t h);
 void fx_kill(uint64_t h);
 void fx_free_dead(void);
+void fx_sweep(void);
+size_t fx_ndead(void);
+int fx_copy_lock_free(void);
 extern void (*fx_away)(void);
 extern uint64_t fx_read_at;
 extern void (*fx_on_read)(void);
@@ -940,6 +1007,101 @@ int main(int argc, char **argv) {
         if (!fails) std::printf("PASS: %s: nothing kept for a program no recording bound\n", k);
         return fails ? 1 : 0;
     }
+    if (!std::strcmp(k, "rebound") || !std::strcmp(k, "rebegun")) {   // (the same command buffer binds it again)
+        if (!std::strcmp(k, "rebound")) {
+            const uint64_t first = fx_record(0);
+            fx_kill(first);
+            fx_free_dead();   // (the first recording's copy let go: its count down)
+        } else {
+            fx_begin_bind();   // (begun again below before its end: its count let go)
+        }
+        const uint64_t r = fx_record(0);
+        fx_set_shaders(B_CODE, B_CTL);   // (serial a released: kept while r binds it)
+        fx_stage(A_CODE, A_CTL, JUNK, JUNK_CTL);
+        present();   // (the kept code let go here unless the count says a live recording binds it)
+        fx_submit(r);
+        replay_until(1);
+        draws(A_TAG, A_CTL_TAG, "the draw after the release");
+        if (!fails) std::printf("PASS: %s: a bind again by the same command buffer is counted for its new recording\n", k);
+        return fails ? 1 : 0;
+    }
+    if (!std::strcmp(k, "own")) {   // (a submit's copy let go by a later submit's walk: copies_after's)
+        fx_arrays(1);
+        const uint64_t r = fx_record(1);
+        fx_submit(r);   // (the recording itself)
+        fx_arrays(2);
+        fx_submit(r);   // (a copy: the first waits, the arrays changed)
+        replay_until(2);
+        fx_submit(r);   // (in place: the replay passed both)
+        fx_arrays(3);
+        const size_t before = fx_ndead();
+        fx_submit(r);   // (a copy again: copies_after's walk lets the first copy go, then lists this one)
+        const size_t after = fx_ndead();
+        const bool copied = !jobs.empty() && jobs.back().kind == JOB_SUBMIT && jobs.back().h.size() == 1 && jobs.back().h[0] != r;
+        CHECK(copied && before == 1 && after == 1, "FAIL: own count: copies_after's walk let no copy go (the last submit %s; "
+              "%zu copies let go before it, %zu after, 1 and 1 wanted)", copied ? "copied" : "did not copy", before, after);
+        fx_free_dead();   // (the next walk: nothing copies_after's walk listed is left)
+        if (!fails) std::printf("PASS: %s: a copy copies_after lets go is counted down when it lets copy_lock go\n", k);
+        return fails ? 1 : 0;
+    }
+    if (!std::strcmp(k, "deferred")) {   // (a release between a let-go's unlock and its count down)
+        static uint64_t at;
+        static int q = -1, unlocked = -1;
+        static size_t held = 0;
+        at = a;
+        for (int i = 0; i < 300; i++) fx_kill(fx_record(0));   // (one walk lets them go: the list itself taken)
+        fx_sweep();   // (EndRecording's sweep walks)
+        const int many = nvn_program_bound(a);
+        CHECK(many == 1, "FAIL: own count: program %#llx answered %d after 300 let-go copies' count down, 1 wanted",
+              (unsigned long long)a, many);
+        fx_kill(fx_record(0));   // (its copy let go at the next walk: counted down after copy_lock)
+        fx_settle = [] {   // (the walk's unlock passed, the count down not yet: the release, and the look)
+            if (!(unlocked = fx_copy_lock_free())) return;   // (counted down under the lock: nothing more under it)
+            q = nvn_program_bound(at);
+            fx_set_shaders(B_CODE, B_CTL);
+            held = kept_n();
+        };
+        fx_free_dead();
+        CHECK(!fx_settle, "FAIL: own count: no count down after the let-go's unlock");
+        CHECK(unlocked == 1, "FAIL: own count: the let-go copies counted down with copy_lock held");
+        CHECK(q == 2, "FAIL: own count: program %#llx answered %d between the let-go's unlock and its count down, 2 wanted",
+              (unsigned long long)a, q);
+        CHECK(held == 1, "FAIL: own memory: program %#llx's code not kept at its release between the let-go's unlock and its count "
+              "down", (unsigned long long)a);
+        const int after = nvn_program_bound(a);
+        CHECK(after == 1, "FAIL: own memory: program %#llx answered %d after the count down, 1 wanted", (unsigned long long)a, after);
+        if (!fails) std::printf("PASS: %s: a release before a let-go copy's count down keeps the code\n", k);
+        return fails ? 1 : 0;
+    }
+    if (!std::strcmp(k, "moved")) {   // (a called recording's binds move into its caller while a present looks)
+        const uint64_t called = fx_record(0);
+        fx_set_shaders(B_CODE, B_CTL);   // (serial a released: kept while the called recording binds it)
+        fx_stage(A_CODE, A_CTL, JUNK, JUNK_CTL);
+        fx_arm_move(called);   // (the next look: after the lists, the caller calls it and it is let go, then the counts)
+        // (the look itself: a present's program_kept_drop looks twice, and its second look finds the serial on the caller)
+        const int q = nvn_program_bound(a);
+        CHECK(fx_moved(), "FAIL: own count: the look at program %#llx made no move between the lists and the counts",
+              (unsigned long long)a);
+        CHECK(q == 2, "FAIL: own count: program %#llx answered %d by a look during its recording's move into a caller, 2 wanted",
+              (unsigned long long)a, q);
+        present();
+        fx_submit(fx_end_recording());
+        replay_until(1);
+        draws(A_TAG, A_CTL_TAG, "the caller's draw after the release");
+        if (!fails) std::printf("PASS: %s: a called recording's binds that move into its caller during a look are seen\n", k);
+        return fails ? 1 : 0;
+    }
+    if (!std::strcmp(k, "midrec")) {   // (released while its recording is being made, a present before that recording's end)
+        fx_begin_bind();
+        fx_set_shaders(B_CODE, B_CTL);
+        fx_stage(A_CODE, A_CTL, JUNK, JUNK_CTL);
+        present();   // (the kept code let go here unless a recording being made lists the program)
+        fx_submit(fx_end_recording());
+        replay_until(1);
+        draws(A_TAG, A_CTL_TAG, "the draw after the release");
+        if (!fails) std::printf("PASS: %s: a recording being made at the release keeps the program's code\n", k);
+        return fails ? 1 : 0;
+    }
     if (!std::strcmp(k, "abandoned")) {
         fx_begin_bind();
         fx_record_none();   // (begun again: the bind's recording never ended)
@@ -981,19 +1143,45 @@ CASES = [
     ("dump", DUMP, None),
     ("unbound", {}, None), ("unbound", KEEP_OFF, None),
     ("abandoned", {}, None), ("abandoned", KEEP_OFF, None),
+    ("rebound", {}, None), ("rebound", KEEP_OFF, "code"),
+    ("rebegun", {}, None), ("rebegun", KEEP_OFF, "code"),
+    ("midrec", {}, None), ("midrec", KEEP_OFF, "code"),
+    ("moved", {}, None),   # (no KEEP_OFF run: nothing kept, no look, the move is never made)
+    ("deferred", {}, None), ("deferred", KEEP_OFF, "count"),
+    ("own", {}, None),   # (no KEEP_OFF run: nothing listed, nothing to count down)
 ]
 # (left out of every run's environment: the switches, and the dumps, which would write outside the temporary directory)
 SWITCHES = ("HOS_NVN_PROG_KEEP", "HOS_NVN_PROG_COPY", "HOS_NVN_DEFER_COPY", "HOS_NVN_HOLD", "RX_VK_DUMP_STAGES",
             "RX_VK_DUMP_NATIVE", "RX_VK_LOG_CS")
 # (the broken builds, one per change: an anchor of the cut sources, the host's or the renderer's, what replaces it, the case that
 # must fail on that build and the failure it must show)
+HOOK = "    if (fx_settle) { void (*f)(void) = fx_settle; fx_settle = NULL; f(); }\n"   # (copy_unlock_let_go's, sources())
 BROKEN = [
+    ("    if (r->nprogs) memset(r->pseen, 0, sizeof r->pseen);   /* (rec_prog's: the next recording counts its own) */\n", "",
+     "rebound", "code"),
+    ("    memset(r->pseen, 0, sizeof r->pseen);   /* (rec_prog's: begun again, its binds are listed anew) */\n", "", "rebegun", "code"),
+    ("    progs_count(r->progs, r->nprogs, 1);   /* (before the list empties", "    (void)0;   /* (before the list empties", "rebound",
+     "code"),
+    ("        if (recording_lists(serial)) return 2;", "        (void)recording_lists;", "midrec", "code"),
+    ("    if (pre->nprogs) __atomic_fetch_add(&prog_moved, 1, __ATOMIC_SEQ_CST);", "    (void)0;", "moved", "count"),
     ("if (keep_on && r->prog.serial) rec_prog(cmd_host(o), r->prog.serial);", "(void)keep_on;", "reuse", "code"),
     ("flatten(r->seg, (size_t)(r->cur - r->seg), r->progs, r->nprogs);", "flatten(r->seg, (size_t)(r->cur - r->seg), NULL, 0);",
      "reuse", "memory"),
     ("    rec_progs_let_go(r);   /* (a recording begun again", "    (void)r;   /* (a recording begun again", "abandoned", "memory"),
     ("for (uint32_t i = 0; i < pre->nprogs; i++) rec_prog(r, copy_progs(pre)[i]);", "(void)0;", "inline", "code"),
-    ("progs_count(copy_progs(dead[i].p), dead[i].p->nprogs, -1);", "(void)0;", "reuse", "memory"),
+    ("    if (n) progs_count(s, n, -1);", "    (void)s;", "reuse", "memory"),
+    ("    free_dead_copies(0);\n    const uint64_t after = rx_nvn_pushed() + held_count();\n    size_t swept = 0;\n",   # (the sweep's)
+     "    free_dead_copies(0);\n    progs_count(let_go, nlet_go, -1), nlet_go = 0;\n"
+     "    const uint64_t after = rx_nvn_pushed() + held_count();\n    size_t swept = 0;\n", "deferred", "count"),
+    ("    copy_unlock_let_go();\n}\n/* The mark of each recording",   # (copies_after's: copy_lock let go raw)
+     "    ReleaseSRWLockExclusive(&copy_lock);\n}\n/* The mark of each recording", "own", "count"),
+    ("            ncopies--;\n        }\n    }\n    copy_unlock_let_go();\n",   # (release_copies': before its drain)
+     "            ncopies--;\n        }\n    }\n    progs_count(let_go, nlet_go, -1), nlet_go = 0;\n    copy_unlock_let_go();\n",
+     "deferred", "count"),
+    ("    ReleaseSRWLockExclusive(&copy_lock);\n%s    if (n) progs_count(s, n, -1);\n" % HOOK,
+     "%s    if (n) progs_count(s, n, -1);\n    ReleaseSRWLockExclusive(&copy_lock);\n" % HOOK, "deferred", "count"),
+    ("                memcpy(let_go + nlet_go, copy_progs(dead[i].p), k * sizeof *let_go);\n                nlet_go += k;\n",
+     "                progs_count(copy_progs(dead[i].p), k, -1);\n", "deferred", "count"),
     ("    progs_count(copy_progs(pre), pre->nprogs, 1);", "    (void)0;", "copy", "code"),
     ("if (!p || !host->nvn_program_bound(p->serial)) return r;", "if (!p) return r;", "unbound", "memory"),
     ("k != kept.end() && k->second.lowered.empty()) k->second.lowered = it->second;", "false) (void)0;", "drawn", "code"),
@@ -1075,8 +1263,11 @@ def sources():
         block(nvn, "static int set_shaders(nvn_prog *o, int n, const uint8_t *sd, int stride) {"),
         between(nvn, "NV(nvnProgramSetShaders)", "\n"),
         # (the copies: their lock, prefix, the dead list and the programs' serials; flatten; the held submits)
+        between(nvn, "typedef struct rec_node", "static SRWLOCK copy_lock"),   # (release_copies' buckets)
         between(nvn, "static SRWLOCK copy_lock", "/* (longshot) The live handles"),
-        between(nvn, "static uint64_t dead_first", "static void release_copies("),   # (free_dead_copies, dead_copy_add)
+        between(nvn, "static uint64_t dead_first", "/* Copies whose control memory"),   # (free_dead_copies, release_copies)
+        between(nvn, "#define COPY_MARK", "static size_t sweep_overwritten_copies(void) {"),   # (the sweep's)
+        block(nvn, "static size_t sweep_overwritten_copies(void) {"),
         block(nvn, "static void put_hdr("),
         block(nvn, "static void cmd_reserve_rec("),
         block(nvn, "static uint8_t *cmd_alloc("),
@@ -1100,6 +1291,23 @@ def sources():
         block(nvn, "int nvn_gpu_snapshot("),   # (last: a broken build renames its lock to the end)
     ]
     posix = (ROOT / "host" / "posix" / "win32_posix.c").read_text(encoding="utf-8")
+    settle = "    if (n) progs_count(s, n, -1);"   # (copy_unlock_let_go's: after the unlock, before the count down)
+    parts = [x.replace(settle, HOOK + settle) for x in parts]
+    if sum(x.count("fx_settle = NULL; f();") for x in parts) != 1:
+        raise SystemExit("test_nvn_program_keep: copy_unlock_let_go's count down is not in the cut sources once")
+    down = "static void progs_count(const uint64_t *s, size_t n, int32_t d) {"   # (every count down: copy_lock not held)
+    parts = [x.replace(down, down + "\n    if (d < 0 && !fx_copy_lock_free()) fx_down_locked();") for x in parts]
+    if sum(x.count("fx_down_locked();") for x in parts) != 1:
+        raise SystemExit("test_nvn_program_keep: progs_count is not in the cut sources once")
+    walk = "static void free_dead_copies(int own_only) {"   # (a walk's start: nothing of an earlier walk still listed)
+    parts = [x.replace(walk, walk + "\n    if (nlet_go) fx_left_behind();", 1) for x in parts]
+    if sum(x.count("fx_left_behind();") for x in parts) != 1:
+        raise SystemExit("test_nvn_program_keep: free_dead_copies is not in the cut sources once")
+    hook = "        AcquireSRWLockShared(&prog_lock);\n        const prog_ref *e = prog_at(serial);"   # (nvn_program_bound's)
+    parts = [x.replace(hook, "        if (fx_between) { void (*f)(void) = fx_between; fx_between = NULL; f(); }\n" + hook)
+             for x in parts]
+    if sum(x.count("fx_between = NULL; f();") for x in parts) != 1:
+        raise SystemExit("test_nvn_program_keep: nvn_program_bound's look at the counts is not in the cut sources once")
     host = (HOST.replace("@TYPES@", types).replace("@NVN@", "\n".join(parts))
             .replace("@POSIX@", block(posix, "void InitializeCriticalSection(CRITICAL_SECTION *cs) {")))
     head = "\n".join((

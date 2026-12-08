@@ -1496,7 +1496,7 @@ static void pool_put(void *b, unsigned cls) {
    object (guest memory). The object holds its slot's number; a slot names the object it belongs to, so a slot number
    that is not the object's own is not used: the object gets a new slot, as an object never initialized does. Slots are
    in chunks that are never freed, so a lookup needs no lock (a command buffer records on one thread at a time). */
-typedef struct { uint64_t owner; uint8_t *seg, *cur, *end; uint64_t *progs; uint32_t nprogs, cap_progs; } cmd_rec;   /* (progs: rec_prog) */
+typedef struct { uint64_t owner; uint8_t *seg, *cur, *end; uint64_t *progs; uint32_t nprogs, cap_progs; uint64_t pseen[64]; SRWLOCK plock; } cmd_rec;   /* (progs, pseen, plock: rec_prog) */
 #define CMD_CHUNK_BITS 10
 #define CMD_CHUNKS 4096u                     /* (4M command buffers at once) */
 static cmd_rec *volatile cmd_chunks[CMD_CHUNKS];
@@ -1652,8 +1652,9 @@ static size_t ndead, cap_dead;
 /* (longshot) HOS_NVN_PROG_KEEP: the program serials the live recordings bind. A program the game releases (nvnProgramSetShaders,
    nvnProgramFinalize) while a recording binds it has its code kept by the renderer, read at the release (nvn_program_bound,
    MkwVkHost's): that recording, replayed after the release, draws with the program's code as it was, not with what the game
-   has written in that memory since. A recording's serials: its command buffer's while it records (counted at the bind), then
-   its copy's, after its records (flatten), let go with the copy once the replay passed it (free_dead_copies). Counted by serial
+   has written in that memory since. A recording's serials: listed on its command buffer while it records (rec_prog; recording_lists
+   looks there), counted when they become its copy's at its end (recording_copy; after its records, flatten), let go with
+   the copy once the replay passed it (free_dead_copies; counted down after copy_lock, copy_unlock_let_go). Counted by serial
    exactly (prog_tab), so no other serial's recordings keep a program's code. Each slot of serial % PROG_SLOTS also holds the
    highest serial a recording bound in it (prog_seen): a released serial at or below it may have been bound once, all its
    recordings let go since, and still be bound in a queue's state, which the renderer knows (nvn_program_bound 1); a serial above
@@ -1662,6 +1663,7 @@ static size_t ndead, cap_dead;
    HOS_NVN_PROG_KEEP=0 (or HOS_NVN_PROG_COPY=0): none counted, no code kept, as before */
 #define PROG_SLOTS 65536u
 static uint64_t prog_seen[PROG_SLOTS];
+static int64_t prog_moved;   /* (inline_recording's moves of counted serials into a list: nvn_program_bound looks again) */
 /* the live recordings' count of each serial they bind: open addressing (serial 0: empty), at most half full, an entry out once
    its count is down (the entries after it moved back: no tombstones). prog_lock: a leaf, nothing is taken under it */
 typedef struct { uint64_t serial; int32_t n; } prog_ref;
@@ -1711,13 +1713,38 @@ static void prog_add_locked(uint64_t s, int32_t d) {
     }
     prog_tab[i].serial = 0, prog_tab[i].n = 0, prog_used--;
 }
+/* (a recording still being made that lists the serial: its command buffer's list, read under the slot's plock, the slots under
+   cmd_lock, so none is reset meanwhile. The binds take no lock another thread takes: a list is counted at its recording's
+   end, and a release or a present looks here) */
+static int recording_lists(uint64_t serial) {
+    int found = 0;
+    AcquireSRWLockShared(&cmd_lock);
+    for (uint32_t s = 1; s < cmd_next && !found; s++) {
+        cmd_rec *r = cmd_slot(s);
+        if (!r) continue;
+        AcquireSRWLockShared(&r->plock);
+        for (uint32_t i = 0; i < r->nprogs && !found; i++) found = r->progs[i] == serial;
+        ReleaseSRWLockShared(&r->plock);
+    }
+    ReleaseSRWLockShared(&cmd_lock);
+    return found;
+}
 int nvn_program_bound(uint64_t serial) {   /* (MkwVkHost's: 2 a live recording binds it, 1 a recording may have bound it once, 0 none did) */
     if (!serial) return 0;
-    AcquireSRWLockShared(&prog_lock);
-    const prog_ref *e = prog_at(serial);
-    const int live = e && e->n > 0;
-    ReleaseSRWLockShared(&prog_lock);
-    if (live) return 2;
+    /* (the lists before the counts: recording_copy counts a list before it empties it. The other way, a called recording's
+       counted serials listed on its caller after the lists were looked at, its count gone before the counts are: looked at
+       again when one moved meanwhile, and after 8 looks answered as bound, which keeps the code a present longer) */
+    for (int tries = 1;; tries++) {
+        const int64_t moved = __atomic_load_n(&prog_moved, __ATOMIC_ACQUIRE);
+        if (recording_lists(serial)) return 2;
+        AcquireSRWLockShared(&prog_lock);
+        const prog_ref *e = prog_at(serial);
+        const int live = e && e->n > 0;
+        ReleaseSRWLockShared(&prog_lock);
+        if (live) return 2;
+        if (__atomic_load_n(&prog_moved, __ATOMIC_ACQUIRE) == moved) break;
+        if (tries == 8) return 2;
+    }
     return __atomic_load_n(&prog_seen[serial % PROG_SLOTS], __ATOMIC_ACQUIRE) >= serial;
 }
 static void progs_count(const uint64_t *s, size_t n, int32_t d) {
@@ -1727,21 +1754,36 @@ static void progs_count(const uint64_t *s, size_t n, int32_t d) {
         if (s[i]) prog_add_locked(s[i], d);
     ReleaseSRWLockExclusive(&prog_lock);
 }
-static void rec_prog(cmd_rec *r, uint64_t serial) {   /* (a bind recorded: its serial, once among the recording's last 16) */
-    for (uint32_t i = r->nprogs; i && r->nprogs - i < 16; i--)
-        if (r->progs[i - 1] == serial) return;
-    if (r->nprogs == r->cap_progs) {
-        r->cap_progs = r->cap_progs ? r->cap_progs * 2 : 16;
-        r->progs = (uint64_t *)hos_xrealloc(r->progs, r->cap_progs * sizeof *r->progs, "native NVN: recordings' programs");
+/* (a bind recorded: its serial listed on the recording, once but for pseen's collisions. pseen: the serials in the list, one
+   per slot, cleared with it, as an empty slot says nothing is listed. plock: recording_lists reads the list; only this thread
+   writes it, so no other thread's lock is taken here. Counted at the recording's end: counted at each bind, 12 of a
+   recording's 14 binds took prog_lock exclusively on the recording threads, 0.84 ms at p99 in the Market) */
+static void rec_prog(cmd_rec *r, uint64_t serial) {
+    uint64_t *slot = &r->pseen[(serial * 0x9E3779B97F4A7C15ull) >> 58];
+    if (*slot == serial) return;
+    *slot = serial;
+    uint64_t *grown = NULL, *old = NULL;
+    uint32_t cap = r->cap_progs;
+    if (r->nprogs == cap) {   /* (made outside plock: recording_lists waits for no allocation) */
+        cap = cap ? cap * 2 : 16;
+        grown = (uint64_t *)hos_xrealloc(NULL, cap * sizeof *grown, "native NVN: recordings' programs");
+        if (r->nprogs) memcpy(grown, r->progs, r->nprogs * sizeof *grown);
     }
+    AcquireSRWLockExclusive(&r->plock);
+    if (grown) old = r->progs, r->progs = grown, r->cap_progs = cap;
     r->progs[r->nprogs++] = serial;
+    ReleaseSRWLockExclusive(&r->plock);
+    free(old);
     uint64_t *seen = &prog_seen[serial % PROG_SLOTS], had = __atomic_load_n(seen, __ATOMIC_RELAXED);
     while (had < serial && !__atomic_compare_exchange_n(seen, &had, serial, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {}
-    progs_count(&serial, 1, 1);
 }
-static void rec_progs_let_go(cmd_rec *r) {   /* (a recording begun again before its end, or the command buffer's slot back) */
-    progs_count(r->progs, r->nprogs, -1);
+static void rec_progs_let_go(cmd_rec *r) {   /* (a recording begun again before its end, or the command buffer's slot back:
+                                                 its list, never counted) */
+    if (!r->nprogs) return;
+    memset(r->pseen, 0, sizeof r->pseen);   /* (rec_prog's: begun again, its binds are listed anew) */
+    AcquireSRWLockExclusive(&r->plock);
     r->nprogs = 0;
+    ReleaseSRWLockExclusive(&r->plock);
 }
 /* (longshot) The live handles, a host set (open addressing, copy_lock held): a handle the game passes back is a host
    address, so it is used only when it is in the set, never on what the memory at that address holds. */
@@ -1811,6 +1853,23 @@ static void live_handle_remove(uint64_t h) {   /* (copy_lock held exclusively; b
 /* (longshot) The least `after` of the dead copies (UINT64_MAX: none): every AddControlMemory went through all of them under the
    exclusive lock, though none could go before the replay passed that one */
 static uint64_t dead_first = UINT64_MAX;
+/* (HOS_NVN_PROG_KEEP: the serials of the copies free_dead_copies let go, listed under copy_lock and counted down once its
+   caller let the lock go, copy_unlock_let_go: counted down under it, the free path held copy_lock 16 us more a walk, every
+   EndRecording waiting behind it. Late, a count only stays up longer: a program released meanwhile keeps its code, as while
+   the copy lived. One list, not a thread's: an exiting thread leaves none behind, and a caller that let the lock go without
+   counting leaves its serials to the next) */
+static uint64_t *let_go;
+static size_t nlet_go, cap_let_go;
+static void copy_unlock_let_go(void) {   /* (copy_lock held: let go, then the let-go copies' serials counted down) */
+    uint64_t few[256], *s = few;
+    const size_t n = nlet_go;
+    if (n > 256) s = let_go, let_go = NULL, cap_let_go = 0;   /* (the list itself, taken) */
+    else if (n) memcpy(few, let_go, n * sizeof *few);
+    nlet_go = 0;
+    ReleaseSRWLockExclusive(&copy_lock);
+    if (n) progs_count(s, n, -1);
+    if (s != few) free(s);
+}
 static uint64_t mark_position(uint64_t q);
 static void free_dead_copies(int own_only) {   /* (copy_lock held; own_only: submit_handle's copies alone) */
     const uint64_t done = rx_nvn_replayed();
@@ -1824,7 +1883,15 @@ static void free_dead_copies(int own_only) {   /* (copy_lock held; own_only: sub
         const uint64_t at = mark > dead[i].after ? mark : dead[i].after;
         if (at <= done && (dead[i].own || !own_only)) {
             InterlockedAdd64(&copy_bytes, -(LONG64)(dead[i].p->bytes + dead[i].p->nprogs * 8));
-            progs_count(copy_progs(dead[i].p), dead[i].p->nprogs, -1);
+            if (dead[i].p->nprogs) {   /* (counted down after copy_lock: copy_unlock_let_go) */
+                const size_t k = dead[i].p->nprogs;
+                if (nlet_go + k > cap_let_go) {
+                    cap_let_go = (nlet_go + k) * 2 > 256 ? (nlet_go + k) * 2 : 256;
+                    let_go = (uint64_t *)hos_xrealloc(let_go, cap_let_go * sizeof *let_go, "native NVN: let-go copies' serials");
+                }
+                memcpy(let_go + nlet_go, copy_progs(dead[i].p), k * sizeof *let_go);
+                nlet_go += k;
+            }
             pool_put(dead[i].p, (unsigned)dead[i].p->cls);
             dead[i] = dead[--ndead];
         } else {
@@ -1871,7 +1938,7 @@ static void release_copies(uint64_t lo, uint64_t hi) {
             ncopies--;
         }
     }
-    ReleaseSRWLockExclusive(&copy_lock);
+    copy_unlock_let_go();
 }
 /* Copies whose control memory the game reused for other data: the console driver's handle is a descriptor written in
    the 64 bytes of control memory a recording takes; a mark written there in its place (the copy's address, and a magic)
@@ -1972,9 +2039,13 @@ static uint8_t *flatten(const uint8_t *p, size_t n, const uint64_t *progs, size_
     InterlockedAdd64(&copy_bytes, (LONG64)(pre->bytes + nprogs * 8));
     return out + sizeof(copy_prefix);
 }
-static uint8_t *recording_copy(cmd_rec *r) {   /* (EndRecording's: its serials, counted at the binds, are the copy's now) */
+static uint8_t *recording_copy(cmd_rec *r) {   /* (EndRecording's: its serials, counted now, are the copy's) */
+    progs_count(r->progs, r->nprogs, 1);   /* (before the list empties: the list or the count has each serial throughout) */
     uint8_t *copy = flatten(r->seg, (size_t)(r->cur - r->seg), r->progs, r->nprogs);
+    if (r->nprogs) memset(r->pseen, 0, sizeof r->pseen);   /* (rec_prog's: the next recording counts its own) */
+    AcquireSRWLockExclusive(&r->plock);
     r->nprogs = 0;
+    ReleaseSRWLockExclusive(&r->plock);
     return copy;
 }
 /* (the watches below) the guest's call chain, by frame pointers: "lr < caller < ..." */
@@ -2036,7 +2107,7 @@ NV(nvnCommandBufferEndRecording) {
     const size_t swept = recording % SWEEP_EVERY == 0 ? sweep_overwritten_copies() : 0;
     const int report = recording % 50000 == 0;
     const size_t live_copies = (report || swept) ? ncopies : 0;
-    ReleaseSRWLockExclusive(&copy_lock);
+    copy_unlock_let_go();   /* (and the sweep's let-go copies counted down) */
     if (report || swept) {
         /* stderr can block for hundreds of milliseconds. Other recorders and guests pinned to
            this thread's virtual core must be able to run while the line is being written. */
@@ -2085,6 +2156,7 @@ static void inline_recording(nvn_cmd *o, uint64_t h) {
     cmd_reserve_rec(r, n);
     memcpy(r->cur, (const uint8_t *)(uintptr_t)h + 8, n);
     for (uint32_t i = 0; i < pre->nprogs; i++) rec_prog(r, copy_progs(pre)[i]);   /* (its program binds are the caller's now) */
+    if (pre->nprogs) __atomic_fetch_add(&prog_moved, 1, __ATOMIC_SEQ_CST);   /* (after they are listed: nvn_program_bound) */
     size_t hw = n;   /* (longshot) a program bind's record carries the program: charged as its pointer record, as at the bind */
     for (size_t at = 0; at + 8 <= n;) {
         nvn_op_hdr hd;
@@ -2971,7 +3043,7 @@ static void copies_after(const uint64_t *h, const int *made, int n, uint64_t aft
     free_dead_copies(1);
     for (int i = 0; i < n; i++)
         if (made[i] == 1) dead_copy_add((copy_prefix *)(uintptr_t)h[i] - 1, after, 1);
-    ReleaseSRWLockExclusive(&copy_lock);
+    copy_unlock_let_go();
 }
 /* The mark of each recording the submission tok holds (to: its push, or its flush's), so another submission sees whether the
    replay passed it. Not a copy's recording: it holds the binds of the last submission that replays it, and once the replay
