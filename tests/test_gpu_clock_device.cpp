@@ -305,7 +305,10 @@ int __wrap_pthread_create(pthread_t* t, const pthread_attr_t* a, void* (*f)(void
     }
     if (making_own.load()) return __real_pthread_create(t, a, f, arg);
     record("pthread_create");
-    return __real_pthread_create(t, a, code_thread_main, new Start{f, arg});
+    Start* start = new Start{f, arg};
+    const int r = __real_pthread_create(t, a, code_thread_main, start);
+    if (r != 0) delete start;   // (no thread made: none to take it)
+    return r;
 }
 // (the other ways to the same files and descriptors: none is the code's)
 #define NOT_OURS(ret, name, args, fail)                                                                                    \
