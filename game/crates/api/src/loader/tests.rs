@@ -1177,13 +1177,17 @@ fn the_starts_grants_keep_the_trust_file_readable() {
 /// it is taken.
 struct Locks {
     mem: Arc<MemDisk>,
-    held: bool,
+    held: std::sync::atomic::AtomicBool,
     taken: std::sync::atomic::AtomicUsize,
 }
 
 impl Locks {
     fn new(mem: &Arc<MemDisk>, held: bool) -> Self {
-        Locks { mem: Arc::clone(mem), held, taken: std::sync::atomic::AtomicUsize::new(0) }
+        Locks {
+            mem: Arc::clone(mem),
+            held: std::sync::atomic::AtomicBool::new(held),
+            taken: std::sync::atomic::AtomicUsize::new(0),
+        }
     }
 }
 
@@ -1220,7 +1224,7 @@ impl Disk for Locks {
     }
     fn edit_lock(&self, _profile: &Path) -> Option<EditLock> {
         self.taken.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        (!self.held).then(EditLock::none)
+        (!self.held.load(std::sync::atomic::Ordering::Relaxed)).then(EditLock::none)
     }
 }
 
@@ -1288,9 +1292,67 @@ fn an_unsafe_grant_in_the_game_waits_for_the_profiles_edit_lock() {
         if held {
             assert_eq!(mem.text("/p/trust.json").as_deref(), Some("{\"mods\":[]}"), "held: the file not written");
         } else {
+            frames_until(&mut l, &main, &mut services, || {
+                trust_entry(&mem, "a/peek", dir).1.as_deref() == Some("[\"memory.read\"]")
+            });
             assert_eq!(trust_entry(&mem, "a/peek", dir).1.as_deref(), Some("[\"memory.read\"]"), "free: kept");
         }
+        // (the change is made off the frame: its lock asked for at a later one)
+        frames_until(&mut l, &main, &mut services, || locks.taken.load(std::sync::atomic::Ordering::Relaxed) > before);
         assert!(locks.taken.load(std::sync::atomic::Ordering::Relaxed) > before, "held {held}: the lock asked for");
+    }
+}
+
+/// Frames until `done` says so, ten seconds at most: a change the loader keeps off the frame (the trust file's) lands
+/// in the frames after the one that made it.
+fn frames_until(l: &mut Loader, main: &MainThread, services: &mut Services, mut done: impl FnMut() -> bool) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !done() && std::time::Instant::now() < until {
+        l.frame(main, services, &mut Scripts::default());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// An unsafe permission taken back in the game while another program holds the profile's edit lock is not lost (else
+/// the mod has it again at the next start): the change waits, off the frame, and is made in the mod's entry of the file
+/// as it is once the lock is free. One that cannot be saved while the lock stays held is said in the Mods tab.
+#[test]
+fn an_unsafe_revocation_waits_for_the_edit_lock_and_is_kept() {
+    let mem = Arc::new(MemDisk::new());
+    let dir = "/p/mods/a/peek";
+    mem.put(format!("{dir}/mod.toml"), script_mod("a/peek", "\"memory.read\""));
+    mem.put(format!("{dir}/main.js"), "");
+    mem.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/peek\",\"on\":true}]}");
+    let granted = format!(
+        "{{\"mods\":[{{\"id\":\"a/peek\",\"from\":\"{}\",\"granted\":[\"memory.read\"]}}]}}",
+        disk_from(&*mem, dir)
+    );
+    let has_it = |mem: &MemDisk| trust_entry(mem, "a/peek", dir).1.is_some_and(|g| g.contains("memory.read"));
+    let main = MainThread::for_tests();
+    for frees in [true, false] {
+        mem.put("/p/trust.json", granted.clone());
+        let locks = Arc::new(Locks::new(&mem, true));
+        let mut cfg = config(&mem, &[]);
+        cfg.disk = Arc::clone(&locks) as Arc<dyn Disk>;
+        let (mut l, mut services) = started_on(&mem, cfg);
+        assert!(has_it(&mem));
+        l.tab().edit(Edit::Permission { id: "a/peek".into(), name: "memory.read".into(), on: false });
+        l.frame(&main, &mut services, &mut Scripts::default());
+        assert!(has_it(&mem), "held: not written yet");
+        if frees {
+            locks.held.store(false, std::sync::atomic::Ordering::Relaxed);
+            frames_until(&mut l, &main, &mut services, || !has_it(&mem));
+            assert!(!has_it(&mem), "taken back in the file once the lock is free: {:?}", mem.text("/p/trust.json"));
+            assert!(!l.list_note().contains("trust.json"), "saved: nothing said");
+        } else {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !l.list_note().contains("trust.json") && std::time::Instant::now() < until {
+                l.frame(&main, &mut services, &mut Scripts::default());
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(l.list_note().contains("trust.json"), "not saved: said in the Mods tab ({})", l.list_note());
+            assert!(has_it(&mem), "the file as it was");
+        }
     }
 }
 
