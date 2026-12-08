@@ -330,6 +330,24 @@ fn placed_worker_sites_in_primary_code_run_translated() {
         let mut c = call(0);
         assert_eq!(run(&mut c), answer);
     }
+    // A pass decline delegates the primary part to the game. Its nested bone callback must also leave
+    // a placed worker hook in that routine reachable.
+    let bones = crate::layout::BONES_FN;
+    fake::set_locations(&[
+        ("$site.animation.pass", start),
+        ("$site.animation.bones", bones),
+        ("$site.modsite.s0", bones + 4),
+    ]);
+    PASS_CODE.forget();
+    BONES_CODE.forget();
+    let mut c = call(1);
+    assert_eq!(run(&mut c), 0);
+    crate::MODE.store(Mode::On as u8, Relaxed);
+    c.x[0] = STATE + 24;
+    c.x[1] = OUT;
+    let id = SiteId::by_name("animation.bones").unwrap();
+    assert_eq!(Handler::Fn(crate::bones::on_bones).run_for_test(id, &mut c), 0);
+    assert_eq!(stats::total_why(Piece::Bones, Reason::Patched), 1);
     fake::set_locations(&[]);
     PASS_CODE.forget();
     assert_eq!(run(&mut call(0)), 0, "no placement information");
