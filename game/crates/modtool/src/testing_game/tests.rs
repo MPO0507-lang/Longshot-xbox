@@ -615,7 +615,7 @@ export default {
     passes(&s, "w");
 }
 
-/// `game.time` is the game's seconds, each frame's dt added: not the wall clock.
+/// A travel with an arrival event settles `done: false` with `why` at once, nothing asked of the game.
 #[test]
 fn a_travels_arrival_event_is_refused_before_it_is_asked() {
     // (one that never starts leaves the screen black and the game taking no map change: refused until it works)
@@ -654,6 +654,7 @@ update.on(() => {
     assert_eq!(status_of(&r, "travel").status, Status::Passed, "{r:#?}");
 }
 
+/// `game.time` is the game's seconds, each frame's dt added: not the wall clock.
 #[test]
 fn the_fake_games_time_is_its_frames_dt() {
     let s = a_mod(

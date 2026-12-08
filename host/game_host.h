@@ -457,6 +457,12 @@ int hos_input_movie_playing(void);
 int hos_input_movie_action(int live, int *dropped);
 /* The action the game took, recorded (0 none). */
 void hos_input_movie_action_taken(int a);
+/* The action the game took, recorded with its own arrival (a teleport to a mod's entrance: its map and start position;
+   NULL for none). */
+void hos_input_movie_action_taken_at(int a, const char *map, const char *at);
+/* The arrival recorded with the action hos_input_movie_action gave last: 1 with its map and start position, taken
+   (once); 0 for none. */
+int hos_input_movie_action_entrance(char *map, int map_cap, char *at, int at_cap);
 /* Link's position and facing (radians, atan2 of his facing's x and z; NaN when not read) after his update: 1 with
    `to` when he is to be put there, and `*to_face` the facing to turn him to (NaN: left as it is). */
 int hos_input_movie_link(const float pos[3], float face, const float *vel, float to[3], float *to_face, float to_vel[3],
