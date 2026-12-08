@@ -107,7 +107,9 @@ CsLayout cs_layout(const NvnState& s) {
         break;
     }
     if (kept < 0) kept = kept_control(s.prog.serial, 5, kc);   // (released during that read: the release's bytes)
-    if (kept >= 0) l = kept ? cs_layout_of(kc + 0x58) : CsLayout{};
+    // (a kept program's layout is asked of kept_control at each dispatch, never cached by serial: the replay's turn for its
+    // release, program_released, gives it the code the dispatches run, whose control section the release's bytes may not be)
+    if (kept >= 0) return kept ? cs_layout_of(kc + 0x58) : CsLayout{};
     if (by_serial.size() > 4096) by_serial.clear();
     by_serial[s.prog.serial] = l;
     return l;
