@@ -92,6 +92,7 @@ pub(crate) fn input(inp: &mut Input, width: u32, height: u32) -> (f32, f32, f32)
         pad: host::pad_raw(),
         bound: bound(),
         nintendo: host::prompts_face() == PROMPT_SWITCH,
+        places: crate::ui::places(),
     };
     let (confirm, back) = menu::confirm_back(read.bound.0, read.bound.1);
     let compact = menu::compact_button(read.nintendo, confirm, back);

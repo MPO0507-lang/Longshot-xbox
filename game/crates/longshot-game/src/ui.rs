@@ -120,7 +120,7 @@ unsafe fn slice<'a, T>(p: *const T, n: u32) -> &'a [T] {
 /// The keys at a US keyboard's W, A, S, D, Q and E places on the Keyboard layout's keyboard: the hosted menu's moves
 /// and tabs, as the game's (the input's `places`; the first four the output's `moves`, the held ones the renderer
 /// repeats).
-fn places() -> [u8; 6] {
+pub(crate) fn places() -> [u8; 6] {
     let keyboard = crate::binds::keyboard();
     b"WASDQE".map(|c| binds::key_on(keyboard, c))
 }

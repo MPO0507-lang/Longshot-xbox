@@ -126,11 +126,12 @@ pub fn compact_button(nintendo: bool, confirm: i32, back: i32) -> i32 {
 }
 
 /// Whether the menu has a job of its own for the virtual key `key`: the Compact menu key bound to one keeps that job and
-/// makes nothing compact, so the menu is never left without a way to move, choose or close.
+/// makes nothing compact, so the menu is never left without a way to move, choose or close. `places`: the keys at a US
+/// keyboard's W, A, S, D, Q and E places on the Keyboard layout's keyboard (0: that letter), the menu's moves and tabs.
 #[must_use]
-pub fn menu_uses(key: i32) -> bool {
+pub fn menu_uses(key: i32, places: [u8; 6]) -> bool {
     matches!(key, 0x01 | 0x08 | 0x09 | 0x0D | 0x1B | 0x20..=0x28 | 0x2D | 0x2E | 0x70)
-        || b"QEWASD".iter().any(|&c| i32::from(c) == key)
+        || b"WASDQE".iter().zip(places).any(|(&c, p)| i32::from(if p == 0 { c } else { p }) == key)
 }
 
 /// Whether `key` is the compact key `bound` or one of its sides (Shift bound: either Shift).
@@ -368,6 +369,9 @@ pub struct Input<'a> {
     pub bound: (i32, i32),
     /// A Nintendo pad's prompts.
     pub nintendo: bool,
+    /// The keys at a US keyboard's W, A, S, D, Q and E places on the Keyboard layout's keyboard (0: that letter):
+    /// the menu's moves and tabs, which the Compact menu key never takes ([`menu_uses`]).
+    pub places: [u8; 6],
 }
 
 /// The menu's state.
@@ -699,7 +703,7 @@ impl Menu {
         }
         // (the compact key, when it is let go and nothing else was pressed meanwhile; not while a text field is typed
         // into or a Keybind listens)
-        let bound = Some(i.compact_key).filter(|&k| k > 0 && k < 0xFF && !menu_uses(k)).unwrap_or(0);
+        let bound = Some(i.compact_key).filter(|&k| k > 0 && k < 0xFF && !menu_uses(k, i.places)).unwrap_or(0);
         let typing = self.flags & (out::TEXT | out::LISTENS) != 0;
         let swallowed = u16::try_from(bound).ok().filter(|&k| k != 0 && !typing);
         p.swallow = swallowed;

@@ -297,7 +297,7 @@ output's `seen` names the newest one it answers).
   come), `ui_hits`' `waiting` keeps a left click that misses the rectangles the UI's, not the camera's, for a quarter
   of a second at most. The side buttons stay the game's controls outside the Insert menu, on both hosts.
 
-`MkwUiOutput { flags, ncopy, ime_rect, copy, label, help, nlabel, nhelp, focus, nfocus, cursor, popouts, npopouts, nhits, hits, seen }` (104 bytes): `MKW_UI_OUT_FOCUS` (the game
+`MkwUiOutput { flags, ncopy, ime_rect, copy, label, help, nlabel, nhelp, focus, nfocus, cursor, popouts, npopouts, nhits, hits, seen, moves }` (112 bytes): `MKW_UI_OUT_FOCUS` (the game
 gets no input: `ui_captures_input` says so), `TEXT` (a field is typed into; `ime_rect` its caret), `PASS_INPUT`
 (the focused window leaves the game its keys and controller), `POINTER_OVER`, `ANIMATING` (tick again even with no
 input), `COPY` (the player copied or cut a field's selection: put `copy`, `ncopy` bytes of UTF-8, on the system's

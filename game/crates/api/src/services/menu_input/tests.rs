@@ -322,9 +322,14 @@ fn compact_and_confirm_buttons() {
     assert_eq!(compact_button(true, pad::EAST, pad::SOUTH), pad::WEST);
     assert_eq!(compact_button(true, pad::WEST, pad::SOUTH), pad::NORTH);
     for key in [0x1B, 0x25, 0x2D, 0x70, i32::from(b'W')] {
-        assert!(menu_uses(key), "{key:#x}");
+        assert!(menu_uses(key, [0; 6]), "{key:#x}");
     }
-    assert!(!menu_uses(0xA1));
+    assert!(!menu_uses(0xA1, [0; 6]));
+    // (AZERTY: Z Q S D move and A E change the tab, so a Compact menu key on Z keeps its move, and one on W, a letter
+    //  the menu leaves there, makes the menu compact)
+    let azerty = *b"ZQSDAE";
+    assert!(menu_uses(i32::from(b'Z'), azerty) && menu_uses(i32::from(b'A'), azerty), "AZERTY's moves and tabs");
+    assert!(!menu_uses(i32::from(b'W'), azerty), "W is a letter on AZERTY's menu");
     assert!(same_key(0xA0, 0x10) && same_key(0xA1, 0x10) && !same_key(0xA0, 0xA1));
 }
 
