@@ -160,6 +160,16 @@ impl Screen {
     pub fn action_gap(&self) -> f32 {
         20.0 * dp(self.unit)
     }
+
+    /// The banner's room for the build's name while a page is hosted, pixels wide: from the tabs' right end ([`tabs`])
+    /// to the action's place less [`action_gap`], so that it is over neither (0 when there is none).
+    ///
+    /// [`tabs`]: Self::tabs
+    /// [`action_gap`]: Self::action_gap
+    #[must_use]
+    pub fn name_room(&self) -> f32 {
+        (self.action()[0] - self.action_gap() - self.tabs()[2]).max(0.0)
+    }
 }
 
 #[cfg(test)]
