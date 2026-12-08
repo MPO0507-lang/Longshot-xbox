@@ -63,6 +63,13 @@ Reviewed the Achievements-only diff against main at 02d8671c1. The updated pagin
 
 - [x] Reran the full strict Windows host suite with pinned Vulkan and SPIR-V headers. It reported 766 passes, 165 failures, and 56 skips. The runner explicitly reported unavailable compilers or validation tools for 110 failures. The FPS overlay ordering check passed separately with the available Windows C++ compiler. A clean host run remains open.
 
+## 2026-12-08 Windows host baseline comparison
+
+- [x] Compared the 55 failures without a missing-tool report against the PR base, main at 02d8671c1. Main reproduced 54 failures. The render-thread test passed on main and on an isolated PR retry after its original 120-second timeout.
+- [x] Installed Windows GCC, LLVM utilities, and SPIR-V Tools. Reran all 165 previous failures on both branches. Both passed the same 160 and failed the same five. The focused retest with a neutral temporary folder and GCC cleared three of the five on both branches.
+- [x] Verified the LLVM-backed AArch64 decoder test on both branches. Each compared 1.8 million instructions with the installed validator.
+- [ ] A clean Windows host run remains open. The Git update fixture still fails on both branches. The full Rust workspace check requires the LLVM-MinGW build environment. The configured follow-up hit its ten-minute limit on main during release compilation, so the PR follow-up was replaced by the focused decoder test.
+
 ## Review and verification
 
 - [ ] Verify retroactive credit on a copied save, immediate unlocks from placement events, and recovery from a transient placement read failure.
