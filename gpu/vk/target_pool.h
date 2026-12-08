@@ -53,6 +53,9 @@ inline constexpr uint64_t kHoldWait = 100;                // (the wait of a shap
 inline constexpr double kHoldCurve = 2.0;                 // (a shape in use half the window waits a quarter of kHoldWait)
 inline constexpr uint64_t kHoldSmallBytes = 16ull << 20;  // (under it an image waits kHoldSmallBytes / its bytes times longer)
 inline constexpr double kHoldBoostMax = 10.0;             // (that factor at most)
+// (a render scale change: two presents later the shapes with none alive forget their use; a shape still alive then forgets
+// it when its last target goes, if that is within this many presents: an old size's target outliving the first look)
+inline constexpr uint64_t kHoldScaleSettle = 120;
 
 /// One shape's use over the last kHoldWindow presents
 struct Use {

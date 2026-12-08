@@ -500,6 +500,23 @@ int run() {
         pool_live_add(97, -1), pool_live_add(96, +1), pool_live_add(96, +1);   // (back as before for the cases below)
         pool_by_age.clear(), target_pool.clear(), pool_bytes = pool_n = 0;
         run_to(moved + 501, moved + 501 + W);
+        // (an old size's target outliving the first look, two presents after the change: its shape forgets its use when it
+        // goes, within kHoldScaleSettle presents; a shape alive past that keeps it)
+        const uint64_t late = moved + 502 + W;
+        pool_live_add(98, +1), pool_live_add(99, +1);
+        run_to(late, late + 20);
+        scale_now = 10000;
+        run_to(late + 21, late + 23);
+        const uint64_t looked = st_pool_scale_resets;
+        CHECK("at the first look a shape still alive keeps its use", pool_use[98].in_use > 0 && pool_use[99].in_use > 0);
+        pool_live_add(98, -1);   // (98's last target goes a few presents after the first look)
+        run_to(late + 24, late + 30);
+        CHECK("an old size's shape whose last target went after the first look forgot its use",
+              pool_use[98].in_use == 0 && st_pool_scale_resets == looked + 1);
+        run_to(late + 31, late + 23 + target_pool::kHoldScaleSettle + 5);
+        pool_live_add(99, -1);   // (99 goes past kHoldScaleSettle: not the old size's)
+        run_to(late + 24 + target_pool::kHoldScaleSettle + 5, late + 30 + target_pool::kHoldScaleSettle + 5);
+        CHECK("a shape that goes past kHoldScaleSettle keeps its use", pool_use[99].in_use > 0 && st_pool_scale_resets == looked + 1);
         // (over the pool's bound, and VRAM critical: held images go as any)
         const uint64_t bound = moved + 1100 + W;
         frame_no = bound;

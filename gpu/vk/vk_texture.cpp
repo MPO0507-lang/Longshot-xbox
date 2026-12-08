@@ -458,8 +458,9 @@ void pool_unindex(std::list<Pooled>::iterator it) {
     if (auto at = std::find(c->second.begin(), c->second.end(), it); at != c->second.end()) c->second.erase(at);
     if (c->second.empty()) by_class.erase(c);
 }
-// (longshot) RX_VK_DYNAMIC_TARGET_POOL_HOLD, on unless set off (longshot_env.h: empty, 0, false, off or no): the dynamic hold keeps a shape's images by its use and their size
-// (target_pool.h Use). A shape that comes back hundreds of presents later finds its images still there
+// (longshot) RX_VK_DYNAMIC_TARGET_POOL_HOLD, on unless set off (longshot_env.h: empty, 0, false, off or no): the dynamic
+// hold keeps a shape's images by its use and their size (target_pool.h Use). A shape that comes back hundreds of presents
+// later finds its images still there
 bool pool_dynamic_hold() {
     static const bool v = [] {
         const bool on = env_on_or("RX_VK_DYNAMIC_TARGET_POOL_HOLD", 1);
@@ -659,20 +660,32 @@ size_t pool_trim() {
             if (frame_no % 64 == 0)   // (shapes neither alive nor asked for in the window forgotten)
                 std::erase_if(pool_use, [](const auto& e) { return e.second.stale(frame_no) && !pool_live.count(e.first); });
             // (dynamic resolution: two presents after the render scale changed, the shapes with none alive are the old size's;
-            // their use is forgotten, so their images wait the base and the take by size may give their memory to the new size)
+            // their use is forgotten, so their images wait the base and the take by size may give their memory to the new size.
+            // A shape still alive then is looked at each present after: it forgets its use when its last target goes, within
+            // kHoldScaleSettle presents of that first look; one alive longer is the new size's or the scale's own, and keeps it)
             static int scale_seen = -1;
-            static uint64_t scale_moved = 0;
+            static uint64_t scale_moved = 0, scale_until = 0;
+            static std::vector<uint64_t> scale_alive;   // (the shapes alive at the first look)
             if (const int scale = effective_resolution_scale(); scale != scale_seen) {
-                if (scale_seen >= 0) scale_moved = frame_no + 2;
+                if (scale_seen >= 0) scale_moved = frame_no + 2, scale_alive.clear();
                 scale_seen = scale;
             }
+            size_t reset = 0;
             if (scale_moved && frame_no >= scale_moved) {
-                scale_moved = 0;
-                size_t reset = 0;
+                scale_moved = 0, scale_until = frame_no + target_pool::kHoldScaleSettle;
                 for (auto& [key, u] : pool_use)
-                    if (!pool_live.count(key) && u.in_use) u.reset(), reset++;
-                st_pool_scale_resets += reset;
+                    if (pool_live.count(key)) scale_alive.push_back(key);
+                    else if (u.in_use) u.reset(), reset++;
+            } else if (!scale_alive.empty()) {
+                if (frame_no > scale_until) scale_alive.clear();
+                else
+                    std::erase_if(scale_alive, [&reset](uint64_t key) {
+                        if (pool_live.count(key)) return false;
+                        if (const auto u = pool_use.find(key); u != pool_use.end() && u->second.in_use) u->second.reset(), reset++;
+                        return true;
+                    });
             }
+            st_pool_scale_resets += reset;
         }
     }
     // (over the bound: the oldest, held or not; then the idle ones from the oldest, but the images held for their shape stay:
