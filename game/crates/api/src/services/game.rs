@@ -450,8 +450,9 @@ impl GameApi for Services {
         // (the acquire phase runs on the game's own thread: the set is called there, as the Debug tab's is)
         let seconds = ((hours * 3600.0) as u32).min(24 * 3600 - 1);
         let set = game_core::debug::set_clock(&mut game_core::call::OwnThread, seconds);
+        // (debug: a mod driving the clock (a campaign's day speed) sets it every half second)
         if set {
-            host_sys::log::info(&format!("game: {} set the time to {:02}:{:02}", cx.mod_id, seconds / 3600, seconds / 60 % 60));
+            host_sys::log::debug(&format!("game: {} set the time to {:02}:{:02}", cx.mod_id, seconds / 3600, seconds / 60 % 60));
         }
         Ok(set)
     }
