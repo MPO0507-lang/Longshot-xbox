@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 /// The catalog's shape: a cache of another is made again (raise it with any change to what the extract finds or how).
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// A flag's kind: which container of the game's keeps it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -147,6 +147,21 @@ pub enum Gift {
     },
     /// A piece of heart (four make a heart).
     HeartPiece,
+    /// The next of an upgrade's sizes above the one Link has (unticked: the biggest he has taken back).
+    Upgrade {
+        /// Its sizes, smallest first (the Inventory editor's names).
+        items: Vec<String>,
+    },
+}
+
+/// A prize no chest gives: the switch the game sets as it hands it over, and what it gives (its row ticked gives it,
+/// unticked takes it back).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Prize {
+    /// Its switch, in [`Catalog::flags`].
+    pub flag: usize,
+    /// What it gives.
+    pub gives: Vec<Gift>,
 }
 
 /// A group of the Progress page: a part of the story or a side quest.
@@ -282,6 +297,9 @@ pub struct Catalog {
     /// logic files.
     #[serde(default)]
     pub flows: Vec<usize>,
+    /// The prizes no chest gives: a mini-game's, a reward of tokens.
+    #[serde(default)]
+    pub prizes: Vec<Prize>,
 }
 
 impl Catalog {

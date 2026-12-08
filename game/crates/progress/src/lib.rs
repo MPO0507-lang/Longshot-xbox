@@ -23,7 +23,7 @@ pub mod raw;
 pub mod uses;
 
 pub use catalog::{
-    Area, Catalog, Chapter, Chest, Collectible, Depend, Flag, Gift, Group, GroupStep, Kind, Placed, Step, Stones,
+    Area, Catalog, Chapter, Chest, Collectible, Depend, Flag, Gift, Group, GroupStep, Kind, Placed, Prize, Step, Stones,
 };
 pub use plan::{Change, GroupState};
 

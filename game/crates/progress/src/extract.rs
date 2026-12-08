@@ -9,7 +9,9 @@
 //! - **Chests and collectibles:** every map (`Banc/<folder>/*.bcett.byml.zs`): its `Obj_TBox...` actors, each with
 //!   what it gives (`Drop__OverwriteDropActor`, else `Drop__DropActor`) and its "opened" switch,
 //!   `IsTreasureBoxOpen.<placement id in decimal>` (the chest's AI names it so at run time; the one model with none is
-//!   the placement's Bool64); its Gold Skulltulas and pieces of heart, each its placement's Bool64.
+//!   the placement's Bool64); its Gold Skulltulas and pieces of heart, each its placement's Bool64; and the pieces
+//!   of heart given as rewards, each the switch its map marker names (`HeartPieceAnchor`'s
+//!   `HeartPieceAnchor_GameDataPath`: a mini-game's prize, a scrub's sale, a dig).
 //! - **The words:** the text archive of the player's language (`Mals/`): each chapter's quest log
 //!   (`ChallengeMsg/Info_<chapter>.msbt`: `Name`, each step's label and `<step>_NextAction`), the items' names
 //!   (`ActorMsg/PouchContent.msbt`, ...: `<actor>_Name`) and the areas' (`LocationMsg/Location.msbt`, by folder).
@@ -19,8 +21,8 @@ use std::collections::{BTreeMap, HashMap};
 use content::byml::{Document, Node};
 
 use crate::catalog::{
-    Area, Catalog, Chapter, Chest, Collectible, Depend, Flag, Gift, Group, GroupStep, Kind, Placed, Step, Stones,
-    VERSION,
+    Area, Catalog, Chapter, Chest, Collectible, Depend, Flag, Gift, Group, GroupStep, Kind, Placed, Prize, Step,
+    Stones, VERSION,
 };
 use crate::groups::{self, GROUPS};
 use crate::raw::Raw;
@@ -124,6 +126,8 @@ struct Actor {
     gyaml: String,
     id: u64,
     drop: Option<String>,
+    /// A piece of heart's map marker: the switch of the reward it marks (none: a piece lying there, or a chest's).
+    reward: Option<String>,
 }
 
 /// A map file's actors (its `Actors` list): each one's actor name, placement id and drop.
@@ -146,7 +150,12 @@ fn actors(bytes: &[u8]) -> Vec<Actor> {
                 .and_then(Node::text)
                 .filter(|t| !t.is_empty())
                 .map(str::to_owned);
-            Some(Actor { gyaml, id, drop })
+            let reward = dynamic
+                .and_then(|d| d.get("HeartPieceAnchor_GameDataPath"))
+                .and_then(Node::text)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned);
+            Some(Actor { gyaml, id, drop, reward })
         })
         .collect()
 }
@@ -277,6 +286,23 @@ pub fn extract(files: &dyn Files, archive: Option<&str>, inventory: &[&str]) -> 
     }
     notes.push(format!("{visits} areas' title cards (IsVisitLocation)"));
 
+    // the prizes' switches, named now so that they are listed where their names put them (taken into the catalog last)
+    let mut prized: Vec<(usize, groups::PrizeOf)> = Vec::new();
+    for &(name, of) in groups::PRIZES {
+        let item = match of {
+            groups::PrizeOf::Have(i) | groups::PrizeOf::Count(i, _) => i,
+            groups::PrizeOf::Upgrade(tiers) => tiers[0],
+        };
+        match m.raw.find_name(Kind::Bool, name) {
+            Some(rf) if inventory.contains(&item) => {
+                m.raw.set_name(rf, name);
+                prized.push((rf, of));
+            }
+            Some(_) => notes.push(format!("the prize of {name}, {item}, is not one the Inventory editor gives")),
+            None => notes.push(format!("the prize of {name} has no such switch")),
+        }
+    }
+
     // the groups' chapters: the step each ends at, the step an earlier group of the same chapter ends at
     let mut groups: Vec<Group> = Vec::new();
     for def in GROUPS {
@@ -384,6 +410,7 @@ pub fn extract(files: &dyn Files, archive: Option<&str>, inventory: &[&str]) -> 
     let mut chests: Vec<Chest> = Vec::new();
     let mut areas: BTreeMap<String, Area> = BTreeMap::new();
     let mut seen = std::collections::HashSet::new();
+    let mut rewards = std::collections::HashSet::new();
     let mut found: Vec<(usize, Vec<Actor>)> = Vec::new();
     files.read_each(&rels, &mut |i, b| found.push((i, actors(b))));
     for (i, list) in found {
@@ -430,6 +457,21 @@ pub fn extract(files: &dyn Files, archive: Option<&str>, inventory: &[&str]) -> 
                 area.chests.push(c);
                 if let Some(g) = groups::group_of_area(folder) {
                     groups[g].chests.push(c);
+                }
+                continue;
+            }
+            // (a reward's piece of heart: the switch its marker names, a Bool; once, though markers of a child's and
+            // an adult's map may name the same)
+            if let Some(name) = a.reward.as_deref() {
+                let Some(rf) = m.raw.find_name(Kind::Bool, name) else {
+                    notes.push(format!("the piece of heart of {name} has no such switch"));
+                    continue;
+                };
+                m.raw.set_name(rf, name);
+                let flag = m.refer(rf);
+                owned[rf] = true;
+                if rewards.insert(flag) {
+                    area.placed.push(Placed { flag, kind: Collectible::Heart, map: map.to_owned() });
                 }
                 continue;
             }
@@ -493,7 +535,15 @@ pub fn extract(files: &dyn Files, archive: Option<&str>, inventory: &[&str]) -> 
     }
     notes.push(format!("the quest log's words for {worded} chapters ({})", archive.unwrap_or("no text archive")));
     let mut items = BTreeMap::new();
-    let wanted = groups.iter().flat_map(|g| g.rewards.iter().cloned()).chain(chests.iter().map(|c| c.item.clone()));
+    let prize_items = prized.iter().flat_map(|(_, of)| match *of {
+        groups::PrizeOf::Have(i) | groups::PrizeOf::Count(i, _) => vec![i.to_owned()],
+        groups::PrizeOf::Upgrade(tiers) => tiers.iter().map(|&t| t.to_owned()).collect(),
+    });
+    let wanted = groups
+        .iter()
+        .flat_map(|g| g.rewards.iter().cloned())
+        .chain(chests.iter().map(|c| c.item.clone()))
+        .chain(prize_items);
     for item in wanted {
         if item.is_empty() || items.contains_key(&item) {
             continue;
@@ -531,11 +581,13 @@ pub fn extract(files: &dyn Files, archive: Option<&str>, inventory: &[&str]) -> 
         Collectible::Heart => (s, h + 1),
     });
     notes.push(format!(
-        "{} groups; {} chests in {} areas, {} of them matter to the story; {sk} Gold Skulltulas, {hp} pieces of heart placed",
+        "{} groups; {} chests in {} areas, {} of them matter to the story; {sk} Gold Skulltulas, {hp} pieces of heart ({} of them rewards, and {} in chests)",
         groups.len(),
         chests.len(),
         ordered.len(),
         chests.iter().filter(|c| c.matters).count(),
+        rewards.len(),
+        chests.iter().filter(|c| c.gives.contains(&Gift::HeartPiece)).count(),
     ));
     // every other named flag (not a Bool64: a chest's or a collectible's, written in place): listed apart, by hand
     let mut rest = Vec::new();
@@ -565,6 +617,20 @@ pub fn extract(files: &dyn Files, archive: Option<&str>, inventory: &[&str]) -> 
         m.flags.len(),
         uses.places.len()
     ));
+    let prizes: Vec<Prize> = prized
+        .into_iter()
+        .map(|(rf, of)| Prize {
+            flag: m.refer(rf),
+            gives: vec![match of {
+                groups::PrizeOf::Have(item) => Gift::Have { item: item.to_owned() },
+                groups::PrizeOf::Count(item, n) => Gift::Count { item: item.to_owned(), n },
+                groups::PrizeOf::Upgrade(tiers) => {
+                    Gift::Upgrade { items: tiers.iter().map(|&t| t.to_owned()).collect() }
+                }
+            }],
+        })
+        .collect();
+    notes.push(format!("{} prizes no chest gives (a mini-game's, a reward of tokens)", prizes.len()));
     let mut flags = m.flags;
     // (the names found after a flag was taken into the catalog: a chest's, a chapter's)
     for (&i, &f) in &m.of_raw {
@@ -587,6 +653,7 @@ pub fn extract(files: &dyn Files, archive: Option<&str>, inventory: &[&str]) -> 
             rest,
             places: uses.places,
             flows: uses.flows,
+            prizes,
         },
         notes,
     ))
@@ -631,8 +698,10 @@ mod tests {
                 d.insert("Gyaml", Node::string(g));
                 d.insert("Hash", Node::UInt64(id));
                 if let Some(drop) = drop {
+                    // (a heart's map marker names its reward's switch; any other actor, its drop)
+                    let key = if g == "HeartPieceAnchor" { "HeartPieceAnchor_GameDataPath" } else { "Drop__DropActor" };
                     let mut dy = Dict::new();
-                    dy.insert("Drop__DropActor", Node::string(drop));
+                    dy.insert(key, Node::string(drop));
                     d.insert("Dynamic", Node::Dict(dy));
                 }
                 Node::Dict(d)
@@ -661,6 +730,9 @@ mod tests {
                 (Kind::Bool, h("IsVisitLocation.ForestTemple"), 0, 0, &[]),
                 (Kind::Bool, h("SomeTown_EventSeen"), 0, 0, &[]),
                 (Kind::Bool, h("SomeTown_NeverNamed"), 0, 0, &[]),
+                (Kind::Bool, h("MiniGame_Fish_GetHeartPiece"), 0, 0, &[]),
+                (Kind::Bool, h("MiniGame_Diving_Cleared"), 0, 0, &[]),
+                (Kind::Bool, h("MiniGame_HitTarget_Kakariko_Get_Quiver"), 0, 0, &[]),
                 (Kind::Bool64, 0x99, 0, 0, &[]),
                 (Kind::Bool64, 0x9a, 0, 0, &[]),
             ]),
@@ -693,7 +765,17 @@ mod tests {
         );
         fs.0.insert(
             "Banc/KokiriForest/KokiriForest_Child_Dynamic.bcett.byml.zs".into(),
-            map(&[("Obj_Heart_Piece", 0x9a, None), ("Enemy_Skulltula_Gold", 0x9b, None)]),
+            map(&[
+                ("Obj_Heart_Piece", 0x9a, None),
+                ("Enemy_Skulltula_Gold", 0x9b, None),
+                ("HeartPieceAnchor", 0x9c, None),
+                ("HeartPieceAnchor", 0x9d, Some("MiniGame_Fish_GetHeartPiece")),
+                ("HeartPieceAnchor", 0x9f, Some("MiniGame_NoSuchSwitch_GetHeartPiece")),
+            ]),
+        );
+        fs.0.insert(
+            "Banc/KokiriForest/KokiriForest_Child_Static.bcett.byml.zs".into(),
+            map(&[("HeartPieceAnchor", 0x9e, Some("MiniGame_Fish_GetHeartPiece"))]),
         );
         fs
     }
@@ -701,7 +783,7 @@ mod tests {
     #[test]
     fn the_catalog_names_groups_chests_and_collectibles() {
         let fs = romfs();
-        let (cat, notes) = extract(&fs, None, &["Weapon_Range_Bow", groups::RUPEES]).unwrap();
+        let (cat, notes) = extract(&fs, None, &["Weapon_Range_Bow", groups::RUPEES, "Item_Scale_Silver"]).unwrap();
         assert!(notes.iter().any(|n| n.contains("1 areas' title cards")), "{notes:?}");
         let forest = cat.groups.iter().find(|g| g.key == "forest_temple").unwrap();
         let names = |fs: &[usize]| fs.iter().map(|&f| cat.flags[f].name.clone()).collect::<Vec<_>>();
@@ -728,10 +810,36 @@ mod tests {
         assert_eq!(cat.depends.len(), 1, "the fire waits for the forest");
         assert_eq!(cat.areas.iter().map(|a| a.folder.as_str()).collect::<Vec<_>>(), ["ForestTemple", "KokiriForest"]);
         let kokiri = &cat.areas[1];
-        assert_eq!(kokiri.placed.len(), 1, "a skulltula with no flag in the list is left");
+        assert_eq!(kokiri.placed.len(), 2, "a skulltula with no flag in the list is left, and a marker with no reward");
         assert_eq!((kokiri.placed[0].kind, kokiri.placed[0].map.as_str()), (Collectible::Heart, "KokiriForest_Child"));
+        // (a reward's piece of heart: the switch its marker names, once though two maps' markers name it)
+        let reward = &kokiri.placed[1];
+        assert_eq!(
+            (reward.kind, cat.flags[reward.flag].name.as_str()),
+            (Collectible::Heart, "MiniGame_Fish_GetHeartPiece")
+        );
+        assert!(
+            notes.iter().any(|n| n.contains("MiniGame_NoSuchSwitch_GetHeartPiece has no such switch")),
+            "{notes:?}"
+        );
+        assert!(
+            notes.iter().any(|n| n.contains("2 pieces of heart (1 of them rewards, and 0 in chests)")),
+            "{notes:?}"
+        );
         assert_eq!(cat.areas[0].placed[0].kind, Collectible::Skulltula);
-        assert_eq!(names(&cat.rest), ["SomeTown_EventSeen"], "no group's, named: listed apart; unnamed: left");
+        let mut rest = names(&cat.rest);
+        rest.sort();
+        assert_eq!(rest, ["SomeTown_EventSeen"], "no group's, named: listed apart; unnamed: left");
+        let diving = cat.groups.iter().find(|g| g.key == "diving_game").unwrap();
+        assert!(
+            names(&diving.flags).iter().any(|n| n == "MiniGame_Diving_Cleared"),
+            "a prize's switch stays with its game"
+        );
+        // (a prize no chest gives: its switch named by the table, what it gives; one the editor cannot give, left)
+        assert_eq!(cat.prizes.len(), 1, "{notes:?}");
+        assert_eq!(cat.flags[cat.prizes[0].flag].name, "MiniGame_Diving_Cleared");
+        assert_eq!(cat.prizes[0].gives, [Gift::Have { item: "Item_Scale_Silver".into() }]);
+        assert!(notes.iter().any(|n| n.contains("Get_Quiver, Item_Quiver_Small, is not one")), "{notes:?}");
         // (where the game uses them: the flow that names them, its file's name)
         let door = forest.flags[0];
         assert_eq!(cat.flags[door].home.map(|p| cat.places[p].as_str()), Some("Dm"), "named by Event/EventFlow/Dm");

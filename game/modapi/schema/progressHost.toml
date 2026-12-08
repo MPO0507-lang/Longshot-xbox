@@ -78,6 +78,9 @@ export interface ProgressHostArea {
   /** Its name in the player's language. */
   readonly name: string;
   readonly chests: readonly number[];
+  /** Its Gold Skulltulas and pieces of heart: each one lying in the world (its placement's flag), and each piece of
+   *  heart given as a reward (the switch its map marker names: a mini-game's prize, a scrub's sale). A piece of heart in
+   *  a chest is its chest. */
   readonly placed: readonly { readonly flag: number; readonly kind: "skulltula" | "heart"; readonly map: string }[];
 }
 /** What the pages list, made from the player's game files. */
@@ -97,6 +100,10 @@ export interface ProgressHostCatalog {
   readonly places: readonly string[];
   /** The places that are event flows (a cutscene's, a talk's, an event's), in `places`; the others are logic files. */
   readonly flows: readonly number[];
+  /** The prizes no chest gives (a mini-game's, a reward of tokens): each its switch (in `flags`, which a row ticked
+   *  gives it by and unticked takes it back) and the items it gives by their actor names; an upgrade's are its sizes,
+   *  smallest first, of which it gives the next one up. */
+  readonly prizes: readonly { readonly flag: number; readonly items: readonly string[]; readonly upgrade?: true }[];
 }
 /** The values now: each flag's (a chapter's as its step's index; null not known: no save, or a placement the save has
  *  not met yet), and each group's state (0 not done, 1 part done, 2 done; -1 not known). */

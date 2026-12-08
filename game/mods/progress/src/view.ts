@@ -47,6 +47,23 @@ function chapterOf(cat: ProgressHostCatalog, f: number): number | undefined {
   return chaptersMade.by.get(f);
 }
 
+/** The prizes by their flag, made once for a catalog. */
+let prizesMade: { cat: ProgressHostCatalog; by: Map<number, ProgressHostCatalog["prizes"][number]> } | null = null;
+
+/** What ticking flag `f`'s row gives, as its help says it, when it is a prize no chest gives ("" none): an item by its
+ *  name in the player's language, or an upgrade's next size. */
+export function prizeHelp(cat: ProgressHostCatalog, f: number, tr: Tr): string {
+  if (prizesMade?.cat !== cat)
+    prizesMade = { cat, by: new Map((cat.prizes ?? []).map((p) => [p.flag, p] as const)) };
+  const p = prizesMade.by.get(f);
+  if (!p)
+    return "";
+  const names = p.items.map((i) => cat.items[i] ?? readable(i.replace(/^Item_/, ""))).join(" / ");
+  return p.upgrade
+    ? `${tr("Ticked gives the next size up, unticked takes the biggest back (while the Debug tools are on):")} ${names}.`
+    : `${tr("Ticked gives its prize, unticked takes it back (while the Debug tools are on):")} ${names}.`;
+}
+
 /** Adds `x` to `key`'s list in `by` (in place: a list copied for each flag made the walks of the catalog's thousands of
  *  flags quadratic, past the script's time in one frame). */
 function addTo<K>(by: Map<K, number[]>, key: K, x: number) {
@@ -399,8 +416,8 @@ export function sectionRows(cat: ProgressHostCatalog, values: ProgressHostValues
     const set = setBy(use?.by);
     const home = homeOf(cat, f);
     const whose = sec.rows === "mixed" && home !== undefined ? `${tr("Talk:")} ${place(home).title}.` : "";
-    const help = [whose, set ? tr(set) : "", also.length ? `${tr("Also used in:")} ${also.join(", ")}.` : "", name]
-      .filter((x) => x).join(" ");
+    const help = [prizeHelp(cat, f, tr), whose, set ? tr(set) : "",
+      also.length ? `${tr("Also used in:")} ${also.join(", ")}.` : "", name].filter((x) => x).join(" ");
     rows.push(flagRow(cat, values, f, readable(stripped(name, sec.strip)), tr, help));
   }
   return rows;
@@ -491,7 +508,15 @@ export const COLLECTIBLE_KINDS: readonly CollectibleKind[] = ["skulltula", "hear
 /** Whether kind `k` shows: every kind while none is picked, else the ones picked. */
 const shows = (picked: ReadonlySet<CollectibleKind>, k: CollectibleKind) => picked.size === 0 || picked.has(k);
 
-/** How many of each kind there are and how many are done: Gold Skulltulas, pieces of heart, chests. */
+/** Whether chest `c` holds a piece of heart: it counts with the pieces of heart as well as with the chests. */
+const holdsHeart = (cat: ProgressHostCatalog, c: number) => cat.chests[c]!.item.startsWith("Obj_Heart_Piece");
+
+/** Whether chest `c`'s row shows: chests picked, or pieces of heart and it holds one. */
+const chestShows = (cat: ProgressHostCatalog, picked: ReadonlySet<CollectibleKind>, c: number) =>
+  shows(picked, "chest") || (picked.has("heart") && holdsHeart(cat, c));
+
+/** How many of each kind there are and how many are done: Gold Skulltulas, pieces of heart (those lying in the world,
+ *  the rewards' and the chests'), chests. */
 export function totals(cat: ProgressHostCatalog, values: ProgressHostValues | null) {
   const out = { skulltula: [0, 0], heart: [0, 0], chest: [0, 0] };
   const done = (f: number) => (values?.flags[f] ?? 0) === 1;
@@ -502,9 +527,13 @@ export function totals(cat: ProgressHostCatalog, values: ProgressHostValues | nu
         out[p.kind][0]!++;
     }
     for (const c of a.chests) {
+      const d = done(cat.chests[c]!.flag) ? 1 : 0;
       out.chest[1]!++;
-      if (done(cat.chests[c]!.flag))
-        out.chest[0]!++;
+      out.chest[0]! += d;
+      if (holdsHeart(cat, c)) {
+        out.heart[1]!++;
+        out.heart[0]! += d;
+      }
     }
   }
   return out;
@@ -522,16 +551,17 @@ export function areaCount(cat: ProgressHostCatalog, values: ProgressHostValues |
       n += done(p.flag) ? 1 : 0;
       of++;
     }
-  if (shows(picked, "chest"))
-    for (const c of a.chests) {
+  for (const c of a.chests)
+    if (chestShows(cat, picked, c)) {
       n += done(cat.chests[c]!.flag) ? 1 : 0;
       of++;
     }
   return [n, of];
 }
 
-/** An area's rows (of the kinds picked: all while none is): its Gold Skulltulas, its pieces of heart (each numbered,
- *  its map named where the area has several), its chests; and how many of them are done, for its title's value. */
+/** An area's rows (of the kinds picked: all while none is): its Gold Skulltulas, its pieces of heart (each numbered; a
+ *  reward's named by its switch, one lying there by its map where the area has several), its chests (one holding a
+ *  piece of heart also with the pieces of heart); and how many of them are done, for its title's value. */
 export function areaRows(cat: ProgressHostCatalog, values: ProgressHostValues | null, a: ProgressHostArea, tr: Tr,
   picked: ReadonlySet<CollectibleKind> = new Set()): { items: ChecklistItem[]; done: number } {
   const items: ChecklistItem[] = [];
@@ -540,14 +570,134 @@ export function areaRows(cat: ProgressHostCatalog, values: ProgressHostValues | 
   const gives = tr("Ticked gives it, unticked takes it back (while the Debug tools are on).");
   for (const p of a.placed) {
     const what = p.kind === "skulltula" ? tr("Gold Skulltula") : tr("Piece of heart");
-    const label = `${what} ${++n[p.kind]}${maps ? ` (${p.map})` : ""}`;
+    const name = nameOf(cat, p.flag);
+    const label = `${what} ${++n[p.kind]}${name ? `: ${readable(name)}` : maps ? ` (${p.map})` : ""}`;
     if (shows(picked, p.kind))
       items.push(flagRow(cat, values, p.flag, label, tr, gives));
   }
-  if (shows(picked, "chest"))
-    for (const c of a.chests)
+  for (const c of a.chests)
+    if (chestShows(cat, picked, c))
       items.push(flagRow(cat, values, cat.chests[c]!.flag, chestLabel(cat, c, tr), tr,
         givesHelp(cat.chests[c]!.gives, tr) || undefined));
   const done = items.filter((i) => i.kind === "check" && i.value).length;
   return { items, done };
+}
+
+/** What Progress's search finds: a part of the story or a side quest (`group`), a chest (`chest`), or a flag (`flag`);
+ *  its label, where it is (the part, the area or the page that lists it) and the text a query is matched in. */
+export interface Findable {
+  readonly group?: number;
+  readonly chest?: number;
+  readonly flag?: number;
+  readonly label: string;
+  readonly where: string;
+  readonly hay: string;
+}
+
+/** A text as the search compares it: lower case, its words apart (`_`, `.`, `·` and the like as spaces). */
+export const searchText = (s: string) => s.toLowerCase().replace(/[\s_.·:,()\-/]+/g, " ").trim();
+
+/** Progress's search index, made `step(n)` things at a time (a slice a frame: the whole of it at once, some 3,500
+ *  labels, would cost the script more than a frame may): its parts, then its chests, then its other named flags. `hubs`:
+ *  the other flags' pages, so a flag no part lists says which page has it ([] while they are not made). */
+export function searchIndexer(cat: ProgressHostCatalog, hubs: readonly Hub[], tr: Tr) {
+  const out: Findable[] = [];
+  const ownerOf = new Map<number, number>();
+  const chestOf = new Map<number, number>();
+  cat.groups.forEach((g, i) => {
+    for (const f of [...g.flags, ...g.shown, ...g.steps.map((s) => cat.chapters[s.chapter]!.flag)])
+      if (!ownerOf.has(f))
+        ownerOf.set(f, i);
+    for (const c of [...g.chests, ...g.opens])
+      if (!chestOf.has(c))
+        chestOf.set(c, i);
+  });
+  const hubOf = new Map<number, string>();
+  for (const h of hubs)
+    for (const f of h.flags)
+      hubOf.set(f, h.named ? h.title : tr(h.title));
+  const chestFlags = new Set(cat.chests.map((c) => c.flag));
+  const placed = new Set(cat.areas.flatMap((a) => a.placed.map((p) => p.flag)));
+  const groupsEnd = cat.groups.length;
+  const chestsEnd = groupsEnd + cat.chests.length;
+  const end = chestsEnd + cat.flags.name.length;
+  let at = 0;
+  const add = (x: Omit<Findable, "hay">, name = "") =>
+    out.push({ ...x, hay: searchText(`${x.label} ${name} ${x.where}`) });
+  return {
+    out,
+    /** `n` more made: whether the index is whole. */
+    step(n: number): boolean {
+      for (const stop = Math.min(end, at + n); at < stop; at++) {
+        if (at < groupsEnd) {
+          const g = cat.groups[at]!;
+          add({ group: at, label: groupTitle(g, tr), where: g.side ? tr("Side quests") : tr("Story") }, g.key);
+        } else if (at < chestsEnd) {
+          const c = at - groupsEnd;
+          const owner = chestOf.get(c);
+          add({ chest: c, label: chestLabel(cat, c, tr),
+            where: owner !== undefined ? groupTitle(cat.groups[owner]!, tr) : areaName(cat, cat.chests[c]!.area) },
+          cat.chests[c]!.item);
+        } else {
+          const f = at - chestsEnd;
+          const name = nameOf(cat, f);
+          if (!name || chestFlags.has(f) || name.startsWith("IsTreasureBoxOpen."))
+            continue;
+          const chapter = chapterOf(cat, f);
+          const owner = ownerOf.get(f);
+          const where = owner !== undefined ? groupTitle(cat.groups[owner]!, tr)
+            : hubOf.get(f) ?? (placed.has(f) ? tr("Collectibles") : tr("Everything else"));
+          add({ flag: f, where,
+            label: (chapter !== undefined && cat.chapters[chapter]!.title) || readable(name) }, name);
+        }
+      }
+      return at >= end;
+    },
+  };
+}
+
+/** The most rows a search shows. */
+export const SEARCH_MOST = 60;
+
+/** What `query` finds in `index` (every word of it, in a thing's label, game name or place), those whose label has
+ *  them all first; at most `most`. An empty query finds nothing. */
+export function search(index: readonly Findable[], query: string, most = SEARCH_MOST): { found: Findable[]; more: number } {
+  const words = searchText(query).split(" ").filter((w) => w.length > 0);
+  if (!words.length)
+    return { found: [], more: 0 };
+  const best: Findable[] = [];
+  const rest: Findable[] = [];
+  for (const x of index) {
+    if (!words.every((w) => x.hay.includes(w)))
+      continue;
+    const label = searchText(x.label);
+    (words.every((w) => label.includes(w)) ? best : rest).push(x);
+  }
+  const all = best.concat(rest);
+  return { found: all.slice(0, most), more: Math.max(all.length - most, 0) };
+}
+
+/** A search's rows: the parts and side quests it found (links, apart), then its chests and flags under where each is,
+ *  in the order first found; each row as its page has it, ticked or not. */
+export function foundRows(cat: ProgressHostCatalog, values: ProgressHostValues | null, found: readonly Findable[],
+  tr: Tr): { groups: number[]; sections: { title: string; items: ChecklistItem[] }[] } {
+  const groups: number[] = [];
+  const by = new Map<string, ChecklistItem[]>();
+  for (const x of found) {
+    if (x.group !== undefined) {
+      groups.push(x.group);
+      continue;
+    }
+    let items = by.get(x.where);
+    if (!items)
+      by.set(x.where, items = []);
+    if (x.chest !== undefined) {
+      const chest = cat.chests[x.chest]!;
+      items.push(flagRow(cat, values, chest.flag, x.label, tr, givesHelp(chest.gives, tr) || undefined));
+    } else if (x.flag !== undefined) {
+      items.push(flagRow(cat, values, x.flag, x.label, tr,
+        [prizeHelp(cat, x.flag, tr), nameOf(cat, x.flag)].filter((s) => s).join(" ")));
+    }
+  }
+  return { groups, sections: [...by].map(([title, items]) => ({ title, items })) };
 }

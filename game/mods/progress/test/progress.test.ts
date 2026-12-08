@@ -5,8 +5,8 @@
 
 import type { ProgressHostCatalog, ProgressHostUse, ProgressHostValues } from "longshot/progress-host";
 import { OPTION_BYTES, STATES, areaCount, areaRows, chestLabel, fit, flagKey, groupKey, groupTitle, hubSections, hubs, keyOf,
-  needsUses, partSections, placeOf, readable, sectionCount, sectionRows, setBy, stateText, storyRows, totals,
-  wholePick } from "../src/view.ts";
+  needsUses, partSections, placeOf, prizeHelp, readable, search, searchIndexer, foundRows, sectionCount, sectionRows, setBy,
+  stateText, storyRows, totals, wholePick } from "../src/view.ts";
 
 type Game = any;
 type Assert = any;
@@ -64,7 +64,8 @@ const CAT: ProgressHostCatalog = {
       { flag: 6, kind: "heart", map: "KokiriForest_Child" }, { flag: 7, kind: "skulltula", map: "KokiriForest_Adult" },
     ] },
   ],
-  items: { Item_Range_Bow: "Fairy Bow" },
+  items: { Item_Range_Bow: "Fairy Bow", Item_Scale_Silver: "Silver Scale" },
+  prizes: [{ flag: 10, items: ["Item_Scale_Silver"] }, { flag: 11, items: ["Item_Quiver_Small", "Item_Quiver_Medium"], upgrade: true }],
 };
 
 const VALUES: ProgressHostValues = { flags: [1, 1, 1, 0, 0, 1, null, 0, 4, 0, 1, 0, 0, 0, 0, 0, 0, 1], groups: [1, -1] };
@@ -207,6 +208,53 @@ export default {
     assert.deepEqual(areaCount(CAT, VALUES, CAT.areas[0]!, skulls), [1, 1]);
     assert.deepEqual(areaCount(CAT, VALUES, CAT.areas[1]!, new Set(["chest"] as const)), [0, 0], "no chests: none to show");
     assert.deepEqual(areaRows(CAT, VALUES, CAT.areas[1]!, tr, new Set(["heart", "skulltula"] as const)).items.length, 2);
+  },
+
+  "a piece of heart in a chest counts with the hearts and the chests; a reward's is named by its switch": async (_g: Game, assert: Assert) => {
+    const cat: ProgressHostCatalog = { ...CAT,
+      chests: [...CAT.chests, { flag: 12, item: "Obj_Heart_Piece", area: "LostWood", matters: false, gives: true }],
+      areas: [...CAT.areas, { folder: "LostWood", name: "Lost Woods", chests: [2], placed: [
+        { flag: 16, kind: "heart", map: "LostWood_Child" }] }] };
+    const values: ProgressHostValues = { ...VALUES, flags: VALUES.flags.map((v, i) => (i === 12 ? 1 : v)) };
+    assert.deepEqual(totals(cat, values), { skulltula: [1, 2], heart: [1, 3], chest: [2, 3] });
+    const lost = cat.areas[2]!;
+    assert.deepEqual(areaRows(cat, values, lost, tr).items.map((r) => r.label),
+      ["~Piece of heart 1: Lonely · Unused", "~Chest: Obj Heart Piece"], "all kinds: the chest once");
+    const hearts = new Set(["heart"] as const);
+    assert.equal(areaRows(cat, values, lost, tr, hearts).items.length, 2, "the chest with the pieces of heart");
+    assert.deepEqual(areaCount(cat, values, lost, hearts), [1, 2]);
+    assert.deepEqual(areaCount(cat, values, lost, new Set(["chest"] as const)), [1, 1]);
+    assert.deepEqual(areaCount(cat, values, cat.areas[0]!, hearts), [0, 0], "a chest of no heart: not with them");
+  },
+
+  "the search: a part, a chest or a flag by its words, its game name or its place, made a slice at a time": async (_g: Game, assert: Assert) => {
+    const made = searchIndexer(CAT, [], tr);
+    let slices = 1;
+    while (!made.step(3))
+      slices++;
+    assert.ok(slices > 1, "the index is made a few things at a time");
+    const torch = search(made.out, "torch").found;
+    assert.deepEqual(torch.map((x) => [x.flag, x.where]), [[9, "Waldtempel"]], "a part's flag: under its part");
+    assert.deepEqual(search(made.out, "fairy bow").found.map((x) => [x.chest, x.label]), [[0, "~Chest: Fairy Bow"]]);
+    assert.deepEqual(search(made.out, "range_bow").found.map((x) => x.chest), [0], "by the game's name too");
+    assert.deepEqual(search(made.out, "epona").found.map((x) => x.group), [1]);
+    assert.deepEqual(search(made.out, "mido").found.map((x) => x.where), ["~Everything else"], "no part's: its page's");
+    assert.deepEqual(search(made.out, "  ").found, [], "an empty query finds nothing");
+    assert.ok(made.out.every((x) => x.flag === undefined || ![2, 3, 5, 6, 7].includes(x.flag)),
+      "a chest's flag is its chest, an unnamed placement is not found");
+    const forest = search(made.out, "forest", 2);
+    assert.equal(forest.found.length, 2);
+    assert.ok(forest.more > 0, "more than shown: counted");
+    const rows = foundRows(CAT, VALUES, [...torch, ...search(made.out, "epona").found], tr);
+    assert.deepEqual(rows.groups, [1], "a part: a link, apart");
+    assert.deepEqual(rows.sections.map((s) => [s.title, s.items.map((i) => i.key)]), [["Waldtempel", [flagKey(9)]]]);
+  },
+
+  "a prize's row says what ticking it gives: the item by its name, an upgrade's sizes": async (_g: Game, assert: Assert) => {
+    assert.equal(prizeHelp(CAT, 10, tr), "~Ticked gives its prize, unticked takes it back (while the Debug tools are on): Silver Scale.");
+    assert.equal(prizeHelp(CAT, 11, tr),
+      "~Ticked gives the next size up, unticked takes the biggest back (while the Debug tools are on): Quiver · Small / Quiver · Medium.");
+    assert.equal(prizeHelp(CAT, 12, tr), "", "no prize");
   },
 
   "a text cut to the UI's bytes at a character, with an ellipsis; a short one left as it is": async (_g: Game, assert: Assert) => {

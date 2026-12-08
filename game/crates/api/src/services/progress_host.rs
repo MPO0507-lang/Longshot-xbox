@@ -233,7 +233,8 @@ fn kind_letter(k: Kind) -> char {
 /// The catalog as the script reads it, in one call within a callback's budget: the flags as columns (their names, their
 /// kinds as one string, their homes), not an object each (3,000 objects cost the call some 12 ms); what sets each and
 /// where else it is used left to [`ProgressHostApi::uses`]; a chest's gifts as whether it has any; the flags' keys (a
-/// placement's 64-bit id is past a script's numbers) and what only the plans need left out.
+/// placement's 64-bit id is past a script's numbers) and what only the plans need left out; a prize's gifts as the
+/// items it gives (an upgrade's sizes, smallest first), for its row's help.
 fn script_json(cat: &Catalog) -> ApiResult<Json> {
     let mut v =
         serde_json::to_value(cat).map_err(|e| ApiError::host(format!("the catalog could not be written: {e}")))?;
@@ -253,6 +254,30 @@ fn script_json(cat: &Catalog) -> ApiResult<Json> {
                 }
             }
         }
+        let prizes = cat
+            .prizes
+            .iter()
+            .map(|p| {
+                let mut items = Vec::new();
+                let mut upgrade = false;
+                for g in &p.gives {
+                    match g {
+                        Gift::Have { item } | Gift::Count { item, .. } => items.push(item.clone()),
+                        Gift::Upgrade { items: sizes } => {
+                            items.extend(sizes.iter().cloned());
+                            upgrade = true;
+                        }
+                        Gift::Flag { .. } | Gift::HeartPiece => {}
+                    }
+                }
+                let mut o = json!({ "flag": p.flag, "items": items });
+                if upgrade {
+                    o["upgrade"] = J::Bool(true);
+                }
+                o
+            })
+            .collect();
+        o.insert("prizes".into(), J::Array(prizes));
     }
     Json::tree(v)
 }
@@ -449,6 +474,10 @@ impl ProgressHostService {
 /// One of the Inventory editor's items had or not, through the Debug tools' queue (as the Inventory pages give it):
 /// whether a change was queued.
 fn give_item(item: &str, have: bool) -> bool {
+    // (a bottle is counted: one more, or one taken back)
+    if item == game_core::travel::BOTTLE_ITEM {
+        return count(item, if have { 1 } else { -1 });
+    }
     let Some(i) = game_core::travel::INVENTORY_ITEMS.iter().position(|n| *n == item) else { return false };
     let had = game_core::travel::inventory().counts.get(i).copied().flatten().map(|c| c > 0);
     if had.is_none_or(|h| h == have) {
@@ -476,11 +505,31 @@ fn count(item: &str, delta: i32) -> bool {
     queued
 }
 
-/// What ticking flag `i`'s row gives (unticking takes it back): its chest's gifts, a Gold Skulltula's token, a piece of
-/// heart.
+/// The next of an upgrade's `sizes` above the biggest Link has (`give`), or that biggest one taken back, through the
+/// Debug tools' queue: whether a change was queued.
+fn upgrade(sizes: &[String], give: bool) -> bool {
+    let inv = game_core::travel::inventory();
+    let held = |name: &str| {
+        let i = game_core::travel::INVENTORY_ITEMS.iter().position(|n| *n == name);
+        i.and_then(|i| inv.counts.get(i).copied().flatten()).is_some_and(|c| c > 0)
+    };
+    let top = sizes.iter().rposition(|s| held(s));
+    let to = match (give, top) {
+        (true, t) => t.map_or(0, |t| t + 1),
+        (false, Some(t)) => t,
+        (false, None) => return false,
+    };
+    sizes.get(to).is_some_and(|s| give_item(s, give))
+}
+
+/// What ticking flag `i`'s row gives (unticking takes it back): its chest's gifts, its prize's, a Gold Skulltula's
+/// token, a piece of heart.
 fn gifts_of(cat: &Catalog, i: usize) -> Vec<Gift> {
     if let Some(c) = cat.chests.iter().find(|c| c.flag == i) {
         return c.gives.clone();
+    }
+    if let Some(p) = cat.prizes.iter().find(|p| p.flag == i) {
+        return p.gives.clone();
     }
     let placed = cat.areas.iter().flat_map(|a| &a.placed).find(|p| p.flag == i);
     match placed.map(|p| p.kind) {
@@ -497,6 +546,7 @@ impl ProgressHostService {
         match gift {
             Gift::Have { item } => tools && give_item(item, give),
             Gift::Count { item, n } => tools && count(item, if give { *n } else { -n }),
+            Gift::Upgrade { items } => tools && upgrade(items, give),
             Gift::HeartPiece => {
                 if tools {
                     game_core::debug::queue_action(game_core::debug::HEART_PIECE_ACTION + i32::from(!give));
@@ -782,6 +832,23 @@ mod tests {
         for gone in ["version", "language", "depends", "stones"] {
             assert!(t.get(gone).is_none(), "{gone}");
         }
+        assert_eq!(t["prizes"], json!([]), "none: an empty list");
+    }
+
+    #[test]
+    fn a_prize_is_given_to_the_script_as_the_items_it_gives() {
+        let mut cat = catalog();
+        cat.prizes = vec![
+            progress::Prize { flag: 0, gives: vec![Gift::Have { item: "Item_Scale_Silver".into() }] },
+            progress::Prize { flag: 1, gives: vec![Gift::Upgrade { items: vec!["Q_1".into(), "Q_2".into()] }] },
+        ];
+        let j = script_json(&cat).expect("written");
+        let t = j.as_tree().expect("a tree");
+        assert_eq!(
+            t["prizes"],
+            json!([{ "flag": 0, "items": ["Item_Scale_Silver"] }, { "flag": 1, "items": ["Q_1", "Q_2"], "upgrade": true }])
+        );
+        assert_eq!(gifts_of(&cat, 1), cat.prizes[1].gives, "ticked, its row gives its prize");
     }
 
     #[test]

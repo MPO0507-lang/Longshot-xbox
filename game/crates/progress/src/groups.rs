@@ -242,7 +242,7 @@ pub const GROUPS: &[GroupDef] = &[
     side("gerudo_training_ground", "Gerudo Training Ground", &[], &["GerudoTrainingGround"], &[]),
     side("running_race", "Running race", &[step("Step_SubEvent_RunningRace")], &[], &[]),
     side("richard", "Richard (the dog)", &[step("Step_SubEvent_FindRichard")], &[], &[]),
-    side("poe_hunting", "Poe hunting", &[step("Step_SubEvent_GhostShop")], &[], &[]),
+    side("poe_hunting", "Poe hunting", &[step("Step_SubEvent_GhostShop")], &[], &["Item_Bottle"]),
     side("diving_game", "Diving game", &[step("Step_MiniGame_Diving")], &[], &[]),
     side("fishing", "Fishing", &[step("Step_MiniGame_Fishing")], &[], &[]),
     side("target_shooting", "Target shooting", &[step("Step_MiniGame_HitTarget")], &[], &[]),
@@ -263,7 +263,8 @@ pub const SKULLTULA_ACTORS: &[&str] = &["Enemy_Skulltula_Gold"];
 /// Pieces of heart: every placed actor whose name begins so (`Obj_Heart_Piece`, `Obj_Heart_Piece_Digging_Hole`, the
 /// valley's own) or is one of [`HEART_ACTORS`].
 pub const HEART_PREFIX: &str = "Obj_Heart_Piece";
-/// Pieces of heart placed under other names.
+/// Pieces of heart placed under other names (`HeartPieceAnchor`: a piece's map marker; one that names a reward's switch
+/// is that reward's piece, read apart).
 pub const HEART_ACTORS: &[&str] = &["Obj_GerudoValley_Heart_Piece", "HeartPieceAnchor"];
 
 /// Pieces of heart and Gold Skulltulas are collectibles, not the story's: no group takes a flag whose name says one, or
@@ -428,6 +429,54 @@ pub fn chest_dungeon(drop: &str) -> Option<(&'static str, bool)> {
         _ => return None,
     })
 }
+
+/// What a prize gives: one of the Inventory editor's items had, an amount of a counted one (a bottle: one more), or the
+/// next of an upgrade's sizes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrizeOf {
+    /// An item, had.
+    Have(&'static str),
+    /// An amount of a counted item.
+    Count(&'static str, i32),
+    /// The next size above the one Link has, of these in order (the game's flows give the next one, whichever).
+    Upgrade(&'static [&'static str]),
+}
+
+/// The quivers, smallest first.
+pub const QUIVERS: &[&str] = &["Item_Quiver_Small", "Item_Quiver_Medium", "Item_Quiver_Large"];
+/// The Deku Seed bullet bags.
+pub const BULLET_BAGS: &[&str] = &["Item_BulletBag_Small", "Item_BulletBag_Medium", "Item_BulletBag_Large"];
+/// The bomb bags.
+pub const BOMB_BAGS: &[&str] = &["Item_BombBag_Small", "Item_BombBag_Medium", "Item_BombBag_Large"];
+/// What holds Deku Sticks.
+pub const STICK_BAGS: &[&str] = &["Item_StickBag_Small", "Item_StickBag_Medium", "Item_StickBag_Large"];
+/// What holds Deku Nuts.
+pub const NUT_BAGS: &[&str] = &["Item_NutBag_Small", "Item_NutBag_Medium", "Item_NutBag_Large"];
+
+/// The prizes no chest gives: a switch the game sets as it hands an item over (a mini-game won, a reward of tokens), and
+/// what it gives. Read from the event flows: the switch set next to the hand-over of the item (`NpcCommon_HandOver_*`'s
+/// `ReveiveItem`, `GetInEvent_*`'s `ActorName`, the Skulltula House's `TakenRewardActor`). Ticked, its row gives it;
+/// unticked, takes it back. Left out: the consumables' bundles (Bombchu Bowling's first prize, the 40 tokens'), and the
+/// pieces of heart (the maps' markers name those: `HeartPieceAnchor`).
+pub const PRIZES: &[(&str, PrizeOf)] = &[
+    // (the cucco lady's, Talon's: a bottle, empty or with milk in it)
+    ("MiniGame_CatchCucco_IsCompleted", PrizeOf::Count("Item_Bottle", 1)),
+    ("IsClear_Minigame_FindOutCucco", PrizeOf::Count("Item_Bottle", 1)),
+    ("MiniGame_Diving_Cleared", PrizeOf::Have("Item_Scale_Silver")),
+    ("MiniGame_Fishing_GetGoldScale", PrizeOf::Have("Item_Scale_Gold")),
+    ("MiniGame_HitTarget_HrlCity_Get_BulletBag", PrizeOf::Upgrade(BULLET_BAGS)),
+    ("LostWood_HitTargetOfDekuScrub_FirstClear", PrizeOf::Upgrade(BULLET_BAGS)),
+    ("MiniGame_HitTarget_Kakariko_Get_Quiver", PrizeOf::Upgrade(QUIVERS)),
+    ("MiniGame_HorseBackArchery_Get_Quiver", PrizeOf::Upgrade(QUIVERS)),
+    // (the second win's: the first gives Bombchus, the third the piece of heart)
+    ("MiniGame_BombchuBowling_ClearSecondTime", PrizeOf::Upgrade(BOMB_BAGS)),
+    ("GoronCity_GetBombBag_fromGoron006", PrizeOf::Upgrade(BOMB_BAGS)),
+    ("LostWood_ScrubForestStage_SkullMaskEventLaunched", PrizeOf::Upgrade(STICK_BAGS)),
+    ("LostWood_ScrubForestStage_TrueMaskEventLaunched", PrizeOf::Upgrade(NUT_BAGS)),
+    ("KakarikoVillage_GatheringTokenGold_GetReward10", PrizeOf::Have("Item_Wallet_Medium")),
+    ("KakarikoVillage_GatheringTokenGold_GetReward20", PrizeOf::Have("Item_AgonyStone")),
+    ("KakarikoVillage_GatheringTokenGold_GetReward30", PrizeOf::Have("Item_Wallet_Large")),
+];
 
 /// The counted items of the editor's list: a chest that gives one of these gives an amount, not a thing Link has or not
 /// (no chest of the story's).

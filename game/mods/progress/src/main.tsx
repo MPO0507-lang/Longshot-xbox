@@ -5,6 +5,8 @@
 // its page has the whole part's switch (Not done, Part done, Done) and each of its chapters' step (the quest log's
 // words), its chests, then its flags in a section for each place the game sets them at (a room, a cutscene, a talk:
 // from the game's logic files and event flows), the boss's last. The flags no part lists have a page for each area.
+// Progress's search (over its list): a part, a chest or a flag by its words, its game name or where it is, anywhere in
+// the pages (the overworld's chests too); each found as a row to tick, under where it is, a part as a link to its page.
 // Collectibles: how many Gold Skulltulas, pieces of heart and chests are done, each a filter (picked, the areas show
 // that kind alone), then each area with them, a row each. A chest's or a collectible's row ticked gives what it holds
 // (an item, an amount, a token, a piece of heart, a dungeon's key), unticked takes it back.
@@ -17,7 +19,7 @@
 
 import { memo, mount, useMemo, useState, useSyncExternalStore } from "longshot/ui";
 import type { UiNode } from "longshot/ui";
-import { Button, Checklist, Column, Link, Note, Row, Section } from "longshot/ui/kit";
+import { Button, Checklist, Column, Link, Note, Row, SearchField, Section } from "longshot/ui/kit";
 import { event } from "longshot/mods";
 import * as progress from "longshot/progress-host";
 import type { ProgressHostArea, ProgressHostCatalog, ProgressHostValues } from "longshot/progress-host";
@@ -25,10 +27,10 @@ import { t } from "longshot/i18n";
 import log from "longshot/log";
 import { after, every } from "longshot/time";
 import {
-  COLLECTIBLE_KINDS, SLOTS, areaCount, areaRows, groupTitle, hubSections, hubs, keyOf, nameOf, needsUses, partSections,
-  sectionCount, sectionRows, stateText, storyRows, totals, wholePick,
+  COLLECTIBLE_KINDS, SLOTS, areaCount, areaRows, foundRows, groupTitle, hubSections, hubs, keyOf, nameOf, needsUses,
+  partSections, search, searchIndexer, sectionCount, sectionRows, stateText, storyRows, totals, wholePick,
 } from "./view.ts";
-import type { CollectibleKind, Hub, PageSection } from "./view.ts";
+import type { CollectibleKind, Findable, Hub, PageSection } from "./view.ts";
 
 /** The menu whose slots the pages fill. */
 const MENU = "system/menu";
@@ -362,21 +364,104 @@ const PartsList = memo(function PartsList({ cat, values }: Of & { made: boolean 
 }, (x, y) => x.cat === y.cat && x.made === y.made && sameList(x.values?.groups, y.values?.groups)
   && hubCounts(x.cat, x.values) === hubCounts(y.cat, y.values));
 
+// (the search's index, made the first time a search is typed, SEARCH_STEP things a frame: some 3,500 labels at once
+//  would cost more than a frame may. Till it is whole the search says so; it is made again for another catalog)
+const SEARCH_STEP = 400;
+let indexMade: { cat: ProgressHostCatalog; index: readonly Findable[] } | null = null;
+let indexAsked: ProgressHostCatalog | null = null;
+const indexHeard = new Set<() => void>();
+function indexOf(cat: ProgressHostCatalog): readonly Findable[] | null {
+  if (indexMade?.cat === cat)
+    return indexMade.index;
+  if (indexAsked !== cat) {
+    indexAsked = cat;
+    const made = searchIndexer(cat, hubsOf(cat) ?? [], t);
+    const step = () => {
+      if (now.catalog !== cat) {
+        indexAsked = null;
+        return;
+      }
+      if (!made.step(SEARCH_STEP)) {
+        after(0, step);
+        return;
+      }
+      indexMade = { cat, index: made.out };
+      for (const f of indexHeard)
+        f();
+    };
+    after(0, step);
+  }
+  return null;
+}
+const indexSubscribe = (f: () => void) => {
+  indexHeard.add(f);
+  return () => {
+    indexHeard.delete(f);
+  };
+};
+
+/** What the search finds: the parts as links, then the rows under where each is (drawn again when the query, the index
+ *  or one of the found rows' values moves). */
+function FoundList({ cat, values, query }: Of & { query: string }): UiNode {
+  const index = useSyncExternalStore(indexSubscribe, () => (indexMade?.cat === cat ? indexMade.index : null))
+    ?? indexOf(cat);
+  const hits = useMemo(() => (index ? search(index, query) : null), [index, query]);
+  if (!hits)
+    return <Note tone="muted">{t("Getting the search ready...")}</Note>;
+  if (!hits.found.length)
+    return <Note tone="muted">{t("Nothing found.")}</Note>;
+  return <FoundRows cat={cat} values={values} found={hits.found} more={hits.more} />;
+}
+
+const foundFlags = (cat: ProgressHostCatalog, found: readonly Findable[]) =>
+  found.map((x) => (x.chest !== undefined ? cat.chests[x.chest]!.flag : x.flag ?? -1));
+
+const FoundRows = memo(function FoundRows({ cat, values, found, more }:
+  Of & { found: readonly Findable[]; more: number }): UiNode {
+  const { groups, sections } = foundRows(cat, values, found, t);
+  return (
+    <Column>
+      {groups.length ? (
+        <Section title={t("Parts and side quests")} collapsible={false}>
+          {groups.map((g) => (
+            <Link key={cat.groups[g]!.key} label={groupTitle(cat.groups[g]!, t)} value={stateText(values?.groups[g], t)}
+              focusKey={`@found:${cat.groups[g]!.key}`} onPress={() => go({ part: g })} />
+          ))}
+        </Section>
+      ) : null}
+      {sections.length ? <Checklist sections={sections} onChange={change} /> : null}
+      {more ? <Note tone="muted">{t("And {n} more: add a word to find fewer.").replace("{n}", String(more))}</Note> : null}
+    </Column>
+  );
+}, (x, y) => x.cat === y.cat && x.found === y.found && x.more === y.more
+  && sameList(x.values?.groups, y.values?.groups)
+  && valuesOf(x.values, foundFlags(x.cat, x.found)) === valuesOf(y.values, foundFlags(y.cat, y.found)));
+
 function ProgressPage(): UiNode {
   const n = useSyncExternalStore(subscribe, snapshot);
   const to = useSyncExternalStore(atSubscribe, () => at);
   // (drawn again once the other flags' pages are made)
   useSyncExternalStore(hubsSubscribe, () => hubsMade);
+  const [query, setQuery] = useState("");
   const cat = n.catalog;
   if (!cat)
     return <Column><Lines n={n} /></Column>;
   const hub = to && "hub" in to ? hubsOf(cat)?.find((h) => h.key === to.hub) : undefined;
+  const name = t("Search");
   return (
     <Column>
       <Lines n={n} />
       {to && "part" in to && cat.groups[to.part] ? <PartPage cat={cat} values={n.values} g={to.part} />
         : hub ? <HubPage cat={cat} values={n.values} hub={hub} />
-        : <PartsList cat={cat} values={n.values} made={hubsMade?.cat === cat} />}
+        : (
+          <>
+            <SearchField value={query} label={name} placeholder={name} onChange={setQuery}
+              help={t("Finds a part, a chest or a flag anywhere in these pages, by its words, its name in the game or where it is. Press Enter to type, or the keyboard button beside it with a controller.")}
+              keyboardLabel={t("On-screen keyboard")} spaceLabel={t("Space")} deleteLabel={t("Delete")} />
+            {query.trim() !== "" ? <FoundList cat={cat} values={n.values} query={query} />
+              : <PartsList cat={cat} values={n.values} made={hubsMade?.cat === cat} />}
+          </>
+        )}
     </Column>
   );
 }
