@@ -251,12 +251,12 @@ impl Whole for Bones {
     fn outputs(s: &Staged, f: &mut dyn FnMut(u64, u64)) {
         f(s.res.at, (BONES_RECORD * s.inputs.len()) as u64);
     }
-    fn destinations(entry: &Regs) -> Vec<Region> {
+    fn destinations(entry: &Regs) -> Option<Vec<Region>> {
         let pose = entry.x[BONES_POSE_X];
         let Some(count) = peek::<2>(pose.wrapping_add(BONES_COUNT)).map(u16::from_le_bytes) else {
-            return Vec::new();
+            return Some(Vec::new());
         };
-        let Some(records) = peek::<8>(pose).map(u64::from_le_bytes) else { return Vec::new() };
+        let Some(records) = peek::<8>(pose).map(u64::from_le_bytes) else { return Some(Vec::new()) };
         let mut v = Vec::new();
         for i in 0..usize::from(count) {
             let mut rec = [0u8; IN_RECORD];
@@ -276,7 +276,7 @@ impl Whole for Bones {
                 unit: 0,
             });
         }
-        v
+        Some(v)
     }
 }
 

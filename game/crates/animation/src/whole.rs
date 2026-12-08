@@ -90,7 +90,8 @@ pub(crate) trait Whole {
         Self::writes(s, &mut |at, b| f(at, b.len() as u64));
     }
     /// The regions the routine may write, from its arguments at entry (`entry`), never from the answer.
-    fn destinations(entry: &Regs) -> Vec<Region>;
+    /// None means the graph could not be followed completely and the call must count as unchecked.
+    fn destinations(entry: &Regs) -> Option<Vec<Region>>;
     /// The plain path's stores: each write's bytes in order, each range marked for the renderer's write watch.
     fn publish(s: &mut Self::Staged) {
         Self::writes(s, &mut |at, b| {
@@ -187,7 +188,7 @@ impl Expected {
     pub(crate) fn new<W: Whole>(entry: &Regs, s: &W::Staged) -> Option<Self> {
         let mut writes: Vec<(u64, Vec<u8>)> = Vec::new();
         W::writes(s, &mut |at, b| writes.push((at, b.to_vec())));
-        let mut all: Vec<(Region, bool)> = W::destinations(entry).into_iter().map(|d| (d, false)).collect();
+        let mut all: Vec<(Region, bool)> = W::destinations(entry)?.into_iter().map(|d| (d, false)).collect();
         // (the destinations' union, merged, to test each write against: a write may run across two that touch)
         let mut union: Vec<(u64, u64)> = all.iter().map(|(d, _)| (d.at, d.at.wrapping_add(d.n as u64))).collect();
         union.sort_unstable();
@@ -217,7 +218,7 @@ impl Expected {
         for (d, written) in all {
             let mut b = vec![0u8; d.n];
             if !host_sys::mem::copy_out(d.at, &mut b) {
-                if written {
+                if written || W::PIECE == Piece::Pass {
                     return None;
                 }
                 continue;

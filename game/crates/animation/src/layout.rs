@@ -341,6 +341,8 @@ pub(crate) const MODEL_STATE: u64 = 64;
 pub(crate) const BIND_CELLS: u64 = 40;
 /// The state's group count, its embedded pose header, its layers (count, array), its secondary records
 /// (count, array), its material records (count, array).
+pub(crate) const STATE_DESCRIPTORS: u64 = 144;
+pub(crate) const CLIP_BINDINGS: u64 = 88;
 pub(crate) const STATE_GROUPS: u64 = 8;
 pub(crate) const STATE_POSE: u64 = 24;
 pub(crate) const STATE_LAYERS: u64 = 56;

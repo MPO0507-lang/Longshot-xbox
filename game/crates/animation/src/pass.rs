@@ -420,7 +420,7 @@ impl Whole for Pass {
     fn publish(s: &mut Answer) {
         s.publish();
     }
-    fn destinations(entry: &Regs) -> Vec<Region> {
+    fn destinations(entry: &Regs) -> Option<Vec<Region>> {
         destinations(entry.x[MODEL_X], entry.x[BINDINGS_X], entry.x[PASSES_X] as u32)
     }
     fn mode_at_call() -> Mode {
@@ -431,73 +431,109 @@ impl Whole for Pass {
     }
 }
 
-/// The most groups, layers, records and bones check mode follows (the kernel answers none past them).
-const MAX_FOLLOWED: u64 = 1024;
+/// Follow the possible destinations independently of the answer. Bound both the walk and its snapshots:
+/// an incomplete graph has no comparison. A clip may scatter to a binding index past the skeleton's count.
+fn destinations(model: u64, bind: u64, passes: u32) -> Option<Vec<Region>> {
+    let u64_at = |a| peek(a).map(u64::from_le_bytes);
+    let u32_at = |a| peek(a).map(u32::from_le_bytes);
+    let u16_at = |a| peek(a).map(u16::from_le_bytes);
+    let mut regions = Vec::new();
+    if passes & 1 == 0 {
+        return Some(regions);
+    }
+    let state = u64_at(model.checked_add(MODEL_STATE)?)?;
+    if (u32_at(state.checked_add(STATE_DESCRIPTORS)?)? as i32) <= 0 {
+        return Some(regions);
+    }
+    let mut room = PASS_MAX_RUNS as u64;
+    let mut follow = |count: u64| {
+        room = room.checked_sub(count)?;
+        Some(0..count)
+    };
+    let mut bytes_left = PASS_STORE_BYTES as u64;
+    let mut add = |at: u64, n: u64, what| {
+        if n == 0 {
+            return Some(());
+        }
+        at.checked_add(n)?;
+        bytes_left = bytes_left.checked_sub(n)?;
+        if regions.len() == PASS_MAX_RUNS {
+            return None;
+        }
+        regions.push(Region { at, n: n as usize, what, unit: 0 });
+        Some(())
+    };
+    add(state.checked_add(STATE_SELECTED_OBJECT)?, 8, "the selected object")?;
+    add(state.checked_add(STATE_SELECTED_GROUP)?, 2, "the selected group")?;
+    add(state.checked_add(STATE_SELECTED_LAYER)?, 2, "the selected layer")?;
+    let pose = state.checked_add(STATE_POSE)?;
+    add(pose.checked_add(POSE_COUNT)?, 2, "the pose's count")?;
+    add(pose.checked_add(POSE_FLAGS)?, 4, "the pose's flags")?;
 
-/// The regions the pass may write, from the model's graph at entry (SPEC.md): the selection fields and the pose header
-/// it sets; every layer's flags, clip clock, curve cache records and results; each bound object's status, its
-/// skeleton's output records (their header words and bodies) and the pose's accumulators.
-fn destinations(model: u64, bind: u64, passes: u32) -> Vec<Region> {
-    let u64_at = |a: u64| peek::<8>(a).map(u64::from_le_bytes);
-    let u32_at = |a: u64| peek::<4>(a).map(u32::from_le_bytes);
-    let u16_at = |a: u64| peek::<2>(a).map(u16::from_le_bytes);
-    let mut v = Vec::new();
-    let Some(st) = u64_at(model.wrapping_add(MODEL_STATE)).filter(|&s| s != 0) else { return v };
-    let mut add = |at: u64, n: u64, what: &'static str| v.push(Region { at, n: n as usize, what, unit: 0 });
-    let f = |o: u64| st.wrapping_add(o);
-    let count = |o: u64| u32_at(f(o)).map_or(0, |n| u64::from(n).min(MAX_FOLLOWED));
-    if passes & 1 != 0 {
-        add(f(STATE_SELECTED_OBJECT), 8, "the selected object");
-        add(f(STATE_SELECTED_GROUP), 2, "the selected group");
-        add(f(STATE_SELECTED_LAYER), 2, "the selected layer");
-        let pose = f(STATE_POSE);
-        add(pose.wrapping_add(POSE_COUNT), 2, "the pose's count");
-        add(pose.wrapping_add(POSE_FLAGS), 4, "the pose's flags");
-        if let Some(layers) = u64_at(f(STATE_LAYER_ARRAY)) {
-            for i in 0..count(STATE_LAYERS) {
-                let layer = layers.wrapping_add(LAYER * i);
-                let clip = layer.wrapping_add(LAYER_CLIP);
-                add(layer.wrapping_add(LAYER_FLAGS), 2, "a layer's flags");
-                add(clip.wrapping_add(CLIP_CLOCK), 4, "a clip's last sampled clock");
-                let n = u16_at(clip.wrapping_add(CLIP_RESULT_COUNT)).map_or(0, u64::from);
-                if let Some(res) = u64_at(clip.wrapping_add(CLIP_RESULTS)) {
-                    add(res, CLIP_RESULT * n, "a clip's results");
+    let mut indices = std::collections::BTreeSet::new();
+    let layers = u64_at(state.checked_add(STATE_LAYER_ARRAY)?)?;
+    if layers != 0 {
+        // Out-of-range layer IDs select element zero, including when the declared count is zero.
+        let count = u32_at(state.checked_add(STATE_LAYERS)?)?.max(1);
+        for i in follow(u64::from(count))? {
+            let layer = layers.checked_add(LAYER * i)?;
+            let clip = layer.checked_add(LAYER_CLIP)?;
+            add(layer.checked_add(LAYER_FLAGS)?, 2, "a layer's flags")?;
+            add(clip.checked_add(CLIP_CLOCK)?, 4, "a clip's last sampled clock")?;
+            let n = u64::from(u16_at(clip.checked_add(CLIP_RESULT_COUNT)?)?);
+            if n == 0 {
+                continue;
+            }
+            let results = u64_at(clip.checked_add(CLIP_RESULTS)?)?;
+            add(results, CLIP_RESULT * n, "a clip's results")?;
+            let bindings = u64_at(clip.checked_add(CLIP_BINDINGS)?)?;
+            let cache = u64_at(clip.checked_add(CLIP_CACHE)?)?;
+            let heads = u64_at(clip.checked_add(CLIP_HEADERS)?)?;
+            let mut curves = 0u64;
+            for k in follow(n)? {
+                let binding = u32_at(bindings.checked_add(4 * k)?)?;
+                let index = binding & 0x7fff;
+                if binding >> 31 == 0 && index != 0x7fff {
+                    indices.insert(u64::from(index));
                 }
-                let heads = u64_at(clip.wrapping_add(CLIP_HEADERS));
-                let curves: Option<u64> = heads.and_then(|h| {
-                    (0..n)
-                        .map(|k| peek::<1>(h.wrapping_add(CLIP_HEADER * k + HEADER_CURVE_COUNT)))
-                        .try_fold(0u64, |t, c| c.map(|[c]| t + u64::from(c)))
-                });
-                if let (Some(cache), Some(total)) = (u64_at(clip.wrapping_add(CLIP_CACHE)), curves) {
-                    add(cache, CACHE_BYTES * total, "a clip's curve cache records");
+                if cache != 0 {
+                    curves += u64::from(peek::<1>(heads.checked_add(CLIP_HEADER * k + HEADER_CURVE_COUNT)?)?[0]);
                 }
             }
-        }
-        let mut bones = u16_at(pose.wrapping_add(POSE_COUNT)).map_or(0, u64::from);
-        if let Some(cells) = u64_at(bind.wrapping_add(BIND_CELLS)) {
-            for g in 0..count(STATE_GROUPS) {
-                let Some(obj) = u64_at(cells.wrapping_add(8 * g)).and_then(u64_at).filter(|&o| o != 0) else {
-                    continue;
-                };
-                add(obj.wrapping_add(OBJ_STATUS), 2, "an object's status");
-                let Some(skel) = u64_at(obj.wrapping_add(OBJ_SKELETON)) else { continue };
-                let n = u16_at(skel.wrapping_add(SKEL_BONES)).map_or(0, u64::from);
-                bones = bones.max(n);
-                if let Some(out) = u64_at(skel.wrapping_add(SKEL_OUTPUT)) {
-                    for i in 0..n {
-                        let at = out.wrapping_add(OUTPUT * i);
-                        add(at, 4, "an output bone's header word");
-                        add(at.wrapping_add(OUTPUT_BODY), OUTPUT - OUTPUT_BODY, "an output bone's body");
-                    }
-                }
-            }
-        }
-        if let Some(recs) = u64_at(pose.wrapping_add(POSE_RECORDS)) {
-            add(recs, ACCUMULATOR * bones, "the pose's accumulators");
+            add(cache, curves * CACHE_BYTES, "a clip's curve cache records")?;
         }
     }
-    v
+    let cells = u64_at(bind.checked_add(BIND_CELLS)?)?;
+    let groups = u32_at(state.checked_add(STATE_GROUPS)?)?;
+    let mut bones = 0;
+    for g in follow(u64::from(groups))? {
+        let cell = u64_at(cells.checked_add(8 * g)?)?;
+        if cell == 0 {
+            continue;
+        }
+        let obj = u64_at(cell)?;
+        if obj == 0 {
+            continue;
+        }
+        add(obj.checked_add(OBJ_STATUS)?, 2, "an object's status")?;
+        let skel = u64_at(obj.checked_add(OBJ_SKELETON)?)?;
+        if skel == 0 {
+            continue;
+        }
+        let n = u64::from(u16_at(skel.checked_add(SKEL_BONES)?)?);
+        bones = bones.max(n);
+        let out = u64_at(skel.checked_add(SKEL_OUTPUT)?)?;
+        for i in follow(n)?.chain(indices.range(n..).copied()) {
+            let at = out.checked_add(OUTPUT * i)?;
+            add(at, 4, "an output bone's header word")?;
+            add(at.checked_add(OUTPUT_BODY)?, OUTPUT - OUTPUT_BODY, "an output bone's body")?;
+        }
+    }
+    let recs = u64_at(pose.checked_add(POSE_RECORDS)?)?;
+    if recs != 0 {
+        add(recs, ACCUMULATOR * bones, "the pose's accumulators")?;
+    }
+    Some(regions)
 }
 
 /// The guest ranges the last call on this thread viewed (the tests' and the offline proof's look at the pages the hook

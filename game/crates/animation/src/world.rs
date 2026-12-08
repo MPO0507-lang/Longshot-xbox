@@ -96,22 +96,22 @@ impl Whole for World {
             f(s.at, &s.data[..(s.bytes as usize).min(s.data.len())]);
         }
     }
-    fn destinations(entry: &Regs) -> Vec<Region> {
+    fn destinations(entry: &Regs) -> Option<Vec<Region>> {
         let (first, end) = (i64::from(entry.x[FIRST_X] as u32 as i32), i64::from(entry.x[END_X] as u32 as i32));
         if first >= end {
-            return Vec::new();
+            return Some(Vec::new());
         }
         let Some(world) = peek::<8>(entry.x[POSE_X].wrapping_add(POSE_WORLD)).map(u64::from_le_bytes) else {
-            return Vec::new();
+            return Some(Vec::new());
         };
         let m = WORLD_MATRIX as i64;
         let n = ((end - first) * m) as usize;
         if n > ffi::WORLD_MAX * WORLD_MATRIX {
             // (more than the kernel answers: declined before this is asked)
-            return Vec::new();
+            return Some(Vec::new());
         }
         let at = world.wrapping_add((first * m) as u64);
-        vec![Region { at, n, what: "the world matrices, bone", unit: WORLD_MATRIX }]
+        Some(vec![Region { at, n, what: "the world matrices, bone", unit: WORLD_MATRIX }])
     }
 }
 

@@ -127,9 +127,9 @@ impl Whole for Curves {
         let (lo, hi) = p.off[..n].iter().fold((u32::MAX, 0), |(lo, hi), &o| (lo.min(o), hi.max(o)));
         f(s.result.wrapping_add(u64::from(lo)), u64::from(hi - lo) + 4);
     }
-    fn destinations(entry: &Regs) -> Vec<Region> {
+    fn destinations(entry: &Regs) -> Option<Vec<Region>> {
         let (anim, result, cache) = (entry.x[ANIM_X], entry.x[CURVES_RESULT_X], entry.x[CACHE_X]);
-        let Some([n]) = peek::<1>(anim.wrapping_add(HEADER_COUNT)) else { return Vec::new() };
+        let Some([n]) = peek::<1>(anim.wrapping_add(HEADER_COUNT)) else { return Some(Vec::new()) };
         let n = u64::from(n);
         // each curve's record (but its untouched last bytes), and each value's four bytes, those that meet or touch
         // merged: never the bytes between two values
@@ -162,7 +162,7 @@ impl Whole for Curves {
             what: "a curve's value",
             unit: 0,
         }));
-        v
+        Some(v)
     }
 }
 

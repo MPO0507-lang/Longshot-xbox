@@ -495,6 +495,31 @@ fn check_mode_compares_every_write_and_catches_planted_faults() {
     assert!(!all.contains("animation (HOS_NATIVE_ANIMATION"), "{all}");
 }
 
+/// A kernel that drops every write. The reference alone modifies the final layer.
+fn dropped_all(_: &PassCall, runs: &mut u32, _: &mut c_int) -> c_int {
+    *runs = 0;
+    1
+}
+
+#[test]
+fn check_follows_a_late_layer_and_counts_an_over_budget_graph_as_unchecked() {
+    let _g = test_start_pass(Mode::Check);
+    pass::KERNEL.set(dropped_all);
+    let mut c = call(1);
+    let layers = HEAP + 0x20_0000;
+    let stride = crate::layout::LAYER;
+    fake::map(layers, 1025 * stride as usize);
+    fake::write_u64(STATE + 64, layers);
+    fake::write_u32(STATE + 56, 1025);
+    let last = layers + 1024 * stride + crate::layout::LAYER_FLAGS;
+    reference(&mut c, &[(last, vec![1, 2])]);
+    assert_eq!(stats::total(Piece::Pass, S::Mismatch), 1, "write beyond the old 1,024-layer limit");
+    fake::write_u32(STATE + 56, PASS_MAX_RUNS as u32 + 1);
+    reference(&mut c, &[]);
+    assert_eq!(stats::total(Piece::Pass, S::Checked), 1);
+    assert_eq!(stats::total(Piece::Pass, S::Unchecked), 1);
+}
+
 thread_local! {
     /// Which list [`broken_list`] hands back.
     static LIST_FAULT: core::cell::Cell<u8> = const { core::cell::Cell::new(0) };

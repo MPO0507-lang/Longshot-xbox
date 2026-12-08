@@ -173,8 +173,8 @@ impl Whole for Blend {
     fn writes(s: &BlendStaged, f: &mut dyn FnMut(u64, &[u8])) {
         f(s.at, &s.rec);
     }
-    fn destinations(entry: &Regs) -> Vec<Region> {
-        blend_destinations(entry)
+    fn destinations(entry: &Regs) -> Option<Vec<Region>> {
+        Some(blend_destinations(entry))
     }
 }
 
@@ -203,8 +203,8 @@ impl Whole for BlendQuat {
     fn writes(s: &BlendStaged, f: &mut dyn FnMut(u64, &[u8])) {
         f(s.at, &s.rec);
     }
-    fn destinations(entry: &Regs) -> Vec<Region> {
-        blend_destinations(entry)
+    fn destinations(entry: &Regs) -> Option<Vec<Region>> {
+        Some(blend_destinations(entry))
     }
 }
 
@@ -277,8 +277,8 @@ impl Whole for RotRows {
     fn writes(s: &RowsStaged, f: &mut dyn FnMut(u64, &[u8])) {
         f(s.at, &s.rows);
     }
-    fn destinations(entry: &Regs) -> Vec<Region> {
-        vec![Region { at: entry.x[ROWS_OUT_X], n: ROWS_BYTES, what: "the rows", unit: 0 }]
+    fn destinations(entry: &Regs) -> Option<Vec<Region>> {
+        Some(vec![Region { at: entry.x[ROWS_OUT_X], n: ROWS_BYTES, what: "the rows", unit: 0 }])
     }
 }
 
