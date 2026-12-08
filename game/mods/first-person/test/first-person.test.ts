@@ -1,8 +1,7 @@
 // First-person view's tests, on the fake game (Longshot.exe mod test game/mods/first-person; cargo test -p modtool runs
-// them too): its row in the Cheats tab, kept for the run only, and the view it makes: an anchor spawned, hidden and bound
-// to Link's head, an override that follows it, taken only while a request stands (the row with Enable cheats, or a mod's
-// enable()), given back on a map change or a cutscene and made again after it, and waiting while another mod holds the
-// camera.
+// them too): its row in the Cheats tab, kept for the run only, and the view it makes: an override on Link, taken only
+// while a request stands (the row with Enable cheats, or a mod's enable()), kept through View bobbing's changes, a map
+// change and an event, turned with the game's aim while Link aims, and waiting while another mod holds the camera.
 
 import type { FakeGame, Tests } from "longshot/testing";
 
@@ -13,8 +12,7 @@ function caller(game: FakeGame) {
   return (op: "enable" | "disable") => driver.emit("do", op);
 }
 
-/** Frames for the anchor: the game makes a spawn at Link's update once its play clock ticked after the ask (up to a
- *  second), then a frame to make it and one to take it, and a frame for the bind and the view. */
+/** Frames enough for anything the mod waits on (a retry, the game's view settling). */
 const MADE = 70;
 
 /** Link in a map. */
@@ -47,18 +45,16 @@ export default {
     assert.equal(game.claims.camera, "system/first-person");
     assert.equal(game.spawned.live.length, 0, "no bobbing: no anchor");
     game.setSetting("first_person_bobbing", true);
-    for (let i = 0; i < MADE; i++) {
+    for (let i = 0; i < 5; i++) {
       await game.frames(1);
       assert.equal(game.camera.view?.overridden, true, `bobbing on: still first person at frame ${i}`);
     }
-    const [head] = game.attached.live;
-    assert.deepEqual([head?.parent, head?.bone, head?.mode], ["Player", "Head", "position"], "bobbing: an anchor on Link's head");
+    assert.equal(game.spawned.live.length, 0, "bobbing: the eye on his head bone, nothing spawned");
     game.setSetting("first_person_bobbing", false);
     for (let i = 0; i < 3; i++) {
       await game.frames(1);
       assert.equal(game.camera.view?.overridden, true, `bobbing off: still first person at frame ${i}`);
     }
-    assert.equal(game.spawned.live.length, 0, "bobbing off: the anchor taken away");
     game.setSetting("first_person", false);
     await game.frames(2);
     assert.equal(game.camera.view?.overridden, false, "off: the game's view again");
@@ -95,21 +91,6 @@ export default {
     game.toTitle();
     await game.frames(2);
     assert.equal(game.claims.camera ?? null, null, "the title screen: given back");
-  },
-
-  "with bobbing, the anchor gone (broken, taken by the game) keeps first person, and a new one is made": async (game, assert) => {
-    const ask = caller(game);
-    await inPlay(game);
-    game.setSetting("first_person_bobbing", true);
-    ask("enable");
-    await game.frames(MADE);
-    const [first] = game.spawned.live;
-    assert.ok(first, "an anchor");
-    game.removeActor(first!.testKey);
-    await game.frames(2);
-    assert.equal(game.camera.view?.overridden, true, "first person on Link while it is gone");
-    await game.frames(MADE);
-    assert.notEqual(game.spawned.live[0]?.testKey, first!.testKey, "a new anchor");
   },
 
   "an aim (an item button held, or ZR) stays first person, looking where the game's aim camera looks": async (game, assert) => {

@@ -1,26 +1,25 @@
 // First-person view, a system mod: the view from Link's eyes, as a cheat (the Cheats tab's row, while Enable cheats is
-// on) and as an API other mods call (enable, disable, isEnabled: mod.d.ts). TypeScript over longshot/camera and
-// longshot/actors, after docs/modding/camera.md: an override attached to Link at his eye height that looks by the right
-// stick, the game's own camera turned with it (drivePlayerFacing) so the left stick walks Link where the view looks,
-// the game's right stick at rest meanwhile, and Link's own model hidden (his hair reaches past any near plane).
-//
-// With View bobbing on, the eye is on his head as the walk moves it instead: a small hidden actor bound to his Head bone
-// (an anchor), which the override follows. Until the anchor is made (a spawn takes a second), and whenever it goes (a
-// map change takes it), the eye is on Link at eye height, so the view never leaves first person for it.
+// on) and as an API other mods call (enable, disable, isEnabled: mod.d.ts). TypeScript over longshot/camera: an
+// override that follows Link at his eye height and looks by the right stick, the game's own camera turned with it
+// (drivePlayerFacing) so the left stick walks Link where the view looks, the game's right stick at rest meanwhile, and
+// Link's own model hidden (his hair reaches past any near plane). With View bobbing on, the eye is on his Head bone
+// (`follow(link, { bone: "Head" })`), as his walk moves it.
 //
 // Each holder is a request: the player's row is one, each mod that called enable() another, until it calls disable()
-// or stops. The view is on while any request stands, in play and through a map's load (the game draws its own view
-// while Link is not in play, and the override is his again in the next map); a cutscene or the title screen gives the
-// camera back. While Link aims (an item button or ZR held: the slingshot, the bow), the game has its camera and the
-// stick, and the view comes back once he lets go. The camera's claim is held only while the view is on, so a photo mode
-// or another camera mod can hold it otherwise; while another mod holds it the requests wait.
+// or stops. The view is on while any request stands, in play, through a map's load and through events (the game draws
+// its own view while Link is not in play, and the view is on him again in the next map); the title screen gives the
+// camera back. While Link aims (an item button held, or ZR: the slingshot, the bow), the game has the stick and the
+// mouse and aims with them; the view stays at his eyes and turns as the game's aim camera turns. The camera's claim is
+// held only while the view is on, so a photo mode or another camera mod can hold it otherwise; while another mod holds
+// it the requests wait.
 
 import { has } from "longshot";
 import type { Actor, CameraOverride, Subscription } from "longshot";
-import { attach, died, list, remove, removed, setVisible, spawn } from "longshot/actors";
+import { list, setVisible } from "longshot/actors";
 import camera from "longshot/camera";
-import game, { mapLoading, update } from "longshot/game";
+import game, { update } from "longshot/game";
 import { pad } from "longshot/input";
+import { ray } from "longshot/world";
 import log from "longshot/log";
 import { caller, running } from "longshot/mods";
 import settings, { changed, readChanged } from "longshot/settings";
@@ -29,17 +28,16 @@ import settings, { changed, readChanged } from "longshot/settings";
 const TOOLS = "system/cheats:debug_tools";
 /** The player's own request, the row's. */
 const PLAYER = "";
-/** The anchor: an equipment actor, which the game binds in Link's hand itself, hidden (docs/modding/camera.md). A pot
- *  (the recipe's) breaks on his head in the game, and shows its Pick Up prompt meanwhile. */
-const ANCHOR = "Weapon_DekuStick";
 /** The eye from Link's feet, in metres, with no bobbing: where his head's bone is when he stands still, a little up. */
 const STEADY_EYE = { x: 0, y: 1.05, z: 0.1 };
-/** The eye from the anchor on his head bone, with bobbing. */
+/** The eye from his Head bone, with bobbing. */
 const HEAD_EYE = { x: 0, y: 0.15, z: 0.1 };
 /** Frames an item button is held before it is an aim (a tap uses the item, and the view stays). */
 const AIM_HOLD = 6;
 /** Frames after the aim's buttons are let go before the view comes back (the shot, the game's camera settling). */
 const AIM_AFTER = 15;
+/** How far along the game's aim camera a ray looks for what it aims at, in metres. */
+const AIM_REACH = 60;
 /** Frames before a start that failed (no Link yet, the camera another mod's) is tried again. */
 const RETRY = 30;
 /** Frames between the checks for callers that stopped. */
@@ -47,22 +45,29 @@ const CHECK_EVERY = 60;
 
 const requests = new Set<string>();
 
-/** The camera and the stick, while the view is drawn. */
-let view: { override: CameraOverride; stick: Subscription; on: string | null } | null = null;
-/** The anchor on Link's head (View bobbing), once made; `following` once the view is on it. */
-let anchor: { key: string; actor: Actor; held: Subscription[]; following: boolean } | null = null;
-let spawning = false;
+/** A view on Link: the override, the stick's filter (none while aiming), and which Link it follows and how. */
+interface View {
+  override: CameraOverride;
+  stick: Subscription | null;
+  /** Link's key it follows (a map change makes him again), and whether on his head bone. */
+  on: string | null;
+  bone: boolean;
+  /** The aim's view: turned by the mod to the game's aim, the player's facing left to the game. */
+  aim: boolean;
+}
+
+/** The view while it is drawn. */
+let view: View | null = null;
 /** Link as hidden (his key and actor), to show him again. */
 let hidden: { key: string; actor: Actor } | null = null;
 let frame = 0;
 let retryAt = 0;
-/** The aim: frames its buttons were held, frames since they were let go, and whether the game has the camera for it. */
+/** The aim: frames its buttons were held, frames since they were let go, and whether Link aims. */
 let aimHeld = 0;
 let aimGone = AIM_AFTER;
 let aiming = false;
-/** While Link aims: a view at his eyes that looks where the game's aim camera looks (the game has the stick and the
- *  mouse, and aims with them), so the shot goes where the view looks. */
-let aimView: CameraOverride | null = null;
+/** Where the view looked last, to carry across the swap between the stick's view and the aim's. */
+let lastLook = { yaw: 0, pitch: 0 };
 
 /** Play, paused, a map's load or an event (a door, a transition, a cutscene): the view is kept, on Link wherever he
  *  is (the game draws its own view while he is not in play); the title screen is the game's. */
@@ -70,16 +75,17 @@ const wanted = () => {
   const mode = game.state()?.mode;
   return requests.size > 0 && (mode === "play" || mode === "paused" || mode === "loading" || mode === "movie");
 };
-const bobbing = () => settings.get("first_person_bobbing") === true;
+/** View bobbing: on Link's head bone (a build without bone views keeps the eye level). */
+const bobbing = () => settings.get("first_person_bobbing") === true && has("camera.follow.bone");
 
-/** Whether the view is on now (wanted, and not given to the game's aim). */
+/** Whether the view is on now. */
 export function isEnabled(): boolean {
   return view !== null;
 }
 
 /** Asks for the first-person view, for the calling mod. It is on, in play, while any mod's request (or the player's
  *  row) stands; a second call from the same mod changes nothing. The answer says whether it is on now (false while
- *  another mod holds the camera, before Link is in play, or while he aims). */
+ *  another mod holds the camera, or before Link is in play). */
 export function enable(): boolean {
   requests.add(caller() ?? PLAYER);
   tick();
@@ -94,89 +100,48 @@ export function disable(): boolean {
   return isEnabled();
 }
 
-/** The override on Link at eye height, and the right stick taken: false when another mod holds the camera. */
-function takeView(): boolean {
-  const link = list({ type: "Player", limit: 1 })[0];
-  let override: CameraOverride;
+/** The right stick kept from the game's camera (the rig reads it before any filter). */
+const keepStick = () => pad.intercept((draft) => {
+  draft.right.x = 0;
+  draft.right.y = 0;
+});
+
+/** The override taken: looking by the stick and turning Link with it, or for an aim, turned by the mod with Link's
+ *  facing the game's (its aim camera turns him). False when another mod holds the camera. */
+function takeView(forAim = false): boolean {
   try {
-    override = camera.override({ attach: "player", look: "input", offset: STEADY_EYE,
+    const override = camera.override({ attach: "player", look: forAim ? "fixed" : "input", offset: STEADY_EYE,
       ...(has("camera.override.near") ? { near: 0.2 } : {}),
-      ...(has("camera.override.drivePlayerFacing") ? { drivePlayerFacing: true } : {}) });
+      ...(!forAim && has("camera.override.drivePlayerFacing") ? { drivePlayerFacing: true } : {}) });
+    view = { override, stick: forAim ? null : keepStick(), on: null, bone: false, aim: forAim };
   } catch (err) {
     log.info(`first person: the camera is not free (${err})`);
     return false;
   }
-  // (the rig reads the right stick before any filter; the game's camera gets it at rest)
-  const stick = pad.intercept((draft) => {
-    draft.right.x = 0;
-    draft.right.y = 0;
-  });
-  view = { override, stick, on: null };
-  if (link)
-    onLink(link);
-  if (anchor)
-    anchor.following = false;
   log.info("first person: on");
   return true;
-}
-
-/** The eye on Link (this map's: a map change makes him again) at eye height. */
-function onLink(link: { key: string; actor: Actor }) {
-  if (view && view.override.follow(link.actor)) {
-    view.override.setOffset(STEADY_EYE);
-    view.on = link.key;
-  }
 }
 
 function giveView(why: string) {
   if (!view)
     return;
   log.info(`first person: off (${why})`);
-  view.stick.off();
+  view.stick?.off();
   view.override.release();
   view = null;
-  if (anchor)
-    anchor.following = false;
 }
 
-/** The anchor gone (a map change, the game took it, it broke): the eye back on Link, and a new one made next. */
-function dropAnchor() {
-  if (!anchor)
+/** The eye on this map's Link: on his head bone with bobbing, else at eye height from his feet. */
+function onLink(v: View, link: { key: string; actor: Actor }) {
+  const bone = bobbing() && !v.aim;
+  if (v.on === link.key && v.bone === bone)
     return;
-  for (const h of anchor.held)
-    h.off();
-  const was = anchor;
-  anchor = null;
-  remove(was.key);
-  if (was.following && view) {
-    // (a view that followed the anchor is the game's once it goes: made again on Link)
-    giveView("the anchor went");
-    takeView();
-  }
-}
-
-async function spawnAnchor(link: { actor: Actor; position: { x: number; y: number; z: number } }) {
-  spawning = true;
-  try {
-    const key = await spawn({ type: ANCHOR, position: link.position });
-    const made = key ? list({ key })[0] : undefined;
-    if (!key || !made)
-      return;
-    // (hidden when it has a model: one without is not drawn anyway)
-    setVisible(made.actor, false);
-    // (the requests, the row or the map may have changed while it spawned)
-    if (!view || !bobbing() || !attach(made.actor, link.actor, { bone: "Head", mode: "position" })) {
-      remove(key);
-      return;
-    }
-    const gone = () => {
-      log.info("first person: the anchor went");
-      dropAnchor();
-    };
-    anchor = { key, actor: made.actor, held: [died.on(gone, { key }), removed.on(gone, { key })], following: false };
-  } finally {
-    spawning = false;
-  }
+  const ok = bone ? v.override.follow(link.actor, { bone: "Head" }) : v.override.follow(link.actor);
+  if (!ok)
+    return;
+  v.override.setOffset(bone ? HEAD_EYE : STEADY_EYE);
+  v.on = link.key;
+  v.bone = bone;
 }
 
 /** The aim's buttons: an item button held a little while, or ZR (the aim's own). */
@@ -198,36 +163,38 @@ function readAim() {
     aiming = false;
 }
 
-/** The aim's view: taken once, then turned each frame to the game's own camera's direction (camera.state's
- *  gamePosition to gameTarget, which the game builds under the override). */
-function aimAlong() {
+/** Where the game's aim lands, as the last ray along its aim camera's middle found it; one ray at a time. */
+let aimPoint: { x: number; y: number; z: number } | null = null;
+let aimRay = false;
+
+/** While Link aims: the stick and the mouse the game's (it aims with them), and the view, from his eyes, looks at what
+ *  the game's aim camera has in the middle of its picture, where the shot goes (the camera is behind and above him,
+ *  so its own direction is not his): a ray along that camera's middle (camera.state's gamePosition to gameTarget, built
+ *  under the override) finds the point, a frame late; until one has, a point far along it. */
+function aim(v: View, feet: { x: number; y: number; z: number }) {
   const s = camera.state();
   const from = has("camera.state.gamePosition") ? s?.gamePosition : null;
   const to = has("camera.state.gameTarget") ? s?.gameTarget : null;
-  if (!aimView) {
-    const link = list({ type: "Player", limit: 1 })[0];
-    if (!link || !from)
-      return;
-    try {
-      aimView = camera.override({ attach: "player", look: "fixed", offset: STEADY_EYE,
-        ...(has("camera.override.near") ? { near: 0.2 } : {}) });
-    } catch (err) {
-      log.info(`first person: the camera is not free to aim (${err})`);
-      return;
-    }
-    aimView.follow(link.actor);
-    aimView.setOffset(STEADY_EYE);
+  if (!from || !to)
+    return;
+  const d = [to.x - from.x, to.y - from.y, to.z - from.z];
+  const len = Math.hypot(d[0], d[1], d[2]);
+  if (!(len > 1e-6))
+    return;
+  const far = { x: from.x + d[0] / len * AIM_REACH, y: from.y + d[1] / len * AIM_REACH, z: from.z + d[2] / len * AIM_REACH };
+  if (!aimRay && has("world.ray")) {
+    aimRay = true;
+    ray(from, far).then((hit) => {
+      aimPoint = hit?.hit ? hit.position : far;
+    }).catch(() => {}).finally(() => {
+      aimRay = false;
+    });
   }
-  if (from && to) {
-    const [x, y, z] = [to.x - from.x, to.y - from.y, to.z - from.z];
-    const deg = 180 / Math.PI;
-    aimView.setAngles(Math.atan2(x, z) * deg, Math.max(-80, Math.min(80, Math.atan2(y, Math.hypot(x, z)) * deg)));
-  }
-}
-
-function endAim() {
-  aimView?.release();
-  aimView = null;
+  const p = aimPoint ?? far;
+  const eye = { x: feet.x, y: feet.y + STEADY_EYE.y, z: feet.z };
+  const [x, y, z] = [p.x - eye.x, p.y - eye.y, p.z - eye.z];
+  const deg = 180 / Math.PI;
+  v.override.setAngles(Math.atan2(x, z) * deg, Math.max(-80, Math.min(80, Math.atan2(y, Math.hypot(x, z)) * deg)));
 }
 
 function showLink() {
@@ -236,60 +203,46 @@ function showLink() {
   hidden = null;
 }
 
-/** Each frame, and at each change: the view, the anchor and Link as the requests, the mode and the aim want them. */
+/** Each frame, and at each change: the view and Link as the requests, the mode and the aim want them. */
 function tick() {
   if (!wanted()) {
-    endAim();
     giveView("no request, or the title screen");
-    dropAnchor();
     showLink();
     return;
   }
-  if (aiming) {
-    giveView("Link aims");
-    aimAlong();
-    return;
-  }
-  endAim();
   const link = list({ type: "Player", limit: 1 })[0];
   if (!link?.position)
-    return;   // (a load: the override stays, and the game draws its own view until Link is back)
+    return;   // (a load: the view stays, and the game draws its own until Link is back)
   if (!view) {
     // (another mod's override holds the camera: tried again a little later)
     if (frame < retryAt || camera.state()?.overridden)
       return;
-    if (!takeView()) {
+    if (!takeView(aiming)) {
       retryAt = frame + RETRY;
       return;
     }
   }
-  const v = view;
-  if (!v)
-    return;
+  // (the aim's view in place of the stick's, and back: the way it looks carried across)
+  if (view && view.aim !== aiming) {
+    lastLook = view.override.angles();
+    giveView(aiming ? "to the aim's view" : "the aim over");
+    if (!takeView(aiming))
+      return;
+    if (!aiming) {
+      aimPoint = null;
+      view!.override.setAngles(lastLook.yaw, lastLook.pitch);
+    }
+  }
+  const v = view!;
   // (Link hidden, again in each map: his model is a new one there)
   if (hidden?.key !== link.key) {
     showLink();
     if (setVisible(link.actor, false))
       hidden = { key: link.key, actor: link.actor };
   }
-  if (!bobbing()) {
-    dropAnchor();   // (which may make the view again: read it after)
-    if (view && view.on !== link.key)
-      onLink(link);
-    return;
-  }
-  if (!anchor) {
-    if (v.on !== link.key && v.on !== null)
-      onLink(link);
-    if (!spawning)
-      spawnAnchor({ actor: link.actor, position: link.position }).catch((err) => log.warn(`first person: ${err}`));
-    return;
-  }
-  if (!anchor.following && v.override.follow(anchor.actor)) {
-    v.override.setOffset(HEAD_EYE);
-    anchor.following = true;
-    v.on = anchor.key;
-  }
+  onLink(v, link);
+  if (v.aim)
+    aim(v, link.position);
 }
 
 /** The player's row: a request while it is on and Enable cheats is too. */
@@ -309,9 +262,6 @@ readChanged.on(({ mod, id }) => {
   if (`${mod}:${id}` === TOOLS)
     readRow();
 });
-
-// (the map takes the anchor with it: the eye on Link through the load, and a new anchor in the next map)
-mapLoading.on(() => dropAnchor());
 
 // (each frame: the aim read, a start that found no Link or no free camera tried again, a stopped caller's request gone)
 update.on(() => {

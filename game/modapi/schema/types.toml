@@ -822,6 +822,15 @@ values = [
 ]
 
 [[record]]
+name = "CameraFollowOptions"
+since = "0.1"
+options = true
+doc = "Where on the followed actor a camera override's eye is (`CameraOverride.follow`)."
+fields = [
+  { name = "bone", type = "string", doc = "A bone of its model, by its name in the game's model (Link's `Head`), 1 to 63 bytes of printable ASCII; left out, the actor's feet. Link's API names (`head`) are taken too." },
+]
+
+[[record]]
 name = "AttachOptions"
 since = "0.1"
 options = true

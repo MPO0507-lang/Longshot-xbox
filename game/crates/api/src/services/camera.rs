@@ -9,8 +9,8 @@
 use game_sites::MainThread;
 
 use crate::bindings::{
-    CameraAngles, CameraApi, CameraAttach, CameraLens, CameraLook, CameraOverrideApi, CameraRig, CameraState, Feature,
-    GameMode, GamePauseApi, HandleType, Vec3,
+    CameraAngles, CameraApi, CameraAttach, CameraFollowOptions, CameraLens, CameraLook, CameraOverrideApi, CameraRig,
+    CameraState, Feature, GameMode, GamePauseApi, HandleType, Vec3,
 };
 use crate::call::{CallCx, ModId};
 use crate::error::{ApiError, ApiResult, ErrorClass};
@@ -132,6 +132,33 @@ struct Followed {
     address: u64,
     serial: u32,
     gone: bool,
+    /// The bone of its model the eye is on (`{ bone }`), once its skeleton was read.
+    bone: Option<FollowBone>,
+}
+
+/// A bone a rig's eye is on: its name as given (Link's aliases made his model's names) and its index once found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FollowBone {
+    name: [u8; 64],
+    len: u8,
+    index: Option<u16>,
+}
+
+impl FollowBone {
+    fn name(&self) -> &str {
+        core::str::from_utf8(&self.name[..usize::from(self.len)]).unwrap_or("")
+    }
+}
+
+/// A bone's name for `follow`: 1 to 63 bytes of printable ASCII, Link's API names made his model's.
+fn follow_bone(name: &str) -> ApiResult<FollowBone> {
+    let name = game_core::pose::link_bone(name).unwrap_or(name);
+    if name.is_empty() || name.len() > 63 || !name.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(ApiError::argument(format!("a bone's name is 1 to 63 bytes of printable ASCII, given {name:?}")));
+    }
+    let mut b = FollowBone { name: [0; 64], len: name.len() as u8, index: None };
+    b.name[..name.len()].copy_from_slice(name.as_bytes());
+    Ok(b)
 }
 
 /// A field-of-view factor, the least and the most (`setFovScale`).
@@ -264,6 +291,7 @@ impl Override {
             },
             roll: r.roll,
             lens: r.lens,
+            bone: r.follow.and_then(|f| f.bone).and_then(|b| b.index).map_or(0, |i| u64::from(i) + 1),
         }
     }
 
@@ -437,7 +465,12 @@ impl CameraService {
     fn read_view(&mut self) -> Option<View> {
         match game_core::camera::last() {
             game_core::camera::Last::Live(c) => {
-                let v = View { eye: c.eye, target: c.target, fov: c.fov().filter(|f| f.is_finite()), game: (c.game_eye, c.game_target) };
+                let v = View {
+                    eye: c.eye,
+                    target: c.target,
+                    fov: c.fov().filter(|f| f.is_finite()),
+                    game: (c.game_eye, c.game_target),
+                };
                 self.seen = Some(v);
                 Some(v)
             }
@@ -526,6 +559,17 @@ impl CameraService {
                 && game_core::actors::by_address(main, f.address, f.serial).is_none()
             {
                 f.gone = true;
+                moved = true;
+            }
+            // (a bone not found yet: the skeleton read, which finds it at the actor's next frame)
+            if let Some(f) = o.rig.follow.as_mut()
+                && !f.gone
+                && let Some(b) = f.bone.as_mut()
+                && b.index.is_none()
+                && let Some(bones) = game_core::pose::bones(main, f.address)
+                && let Some(found) = bones.iter().find(|x| x.name == b.name())
+            {
+                b.index = Some(found.index);
                 moved = true;
             }
         }
@@ -842,10 +886,17 @@ impl Services {
 }
 
 impl CameraApi for Services {
-    fn follow(&self, cx: &mut CallCx<'_>, view: Handle, actor: Handle) -> ApiResult<bool> {
+    fn follow(
+        &self,
+        cx: &mut CallCx<'_>,
+        view: Handle,
+        actor: Handle,
+        options: &CameraFollowOptions,
+    ) -> ApiResult<bool> {
         let main = cx.main()?;
+        let bone = options.bone.as_deref().map(follow_bone).transpose()?;
         let a = game_core::actors::find(main, game_core::actors::Handle { id: actor.id, generation: actor.generation });
-        self.follow_actor(cx.mod_id, view, a.as_ref())
+        self.follow_actor(cx.mod_id, view, a.as_ref(), bone)
     }
 
     fn set_fov_scale(&self, cx: &mut CallCx<'_>, scale: f64) -> ApiResult<()> {
@@ -949,12 +1000,18 @@ impl CameraApi for Services {
 
 impl Services {
     /// `camera.follow`'s work, `actor` the game-core list's entry (`None`: not listed now).
-    fn follow_actor(&self, id: &ModId, view: Handle, actor: Option<&game_core::actors::Actor>) -> ApiResult<bool> {
+    fn follow_actor(
+        &self,
+        id: &ModId,
+        view: Handle,
+        actor: Option<&game_core::actors::Actor>,
+        bone: Option<FollowBone>,
+    ) -> ApiResult<bool> {
         let mut c = self.camera.borrow_mut();
         let o = c.over.get_mut(id, view).ok_or_else(|| ApiError::stale("override"))?;
         let Some(a) = actor else { return Ok(false) };
         o.rig.attach = CameraAttach::Player;
-        o.rig.follow = Some(Followed { address: a.address, serial: a.serial, gone: false });
+        o.rig.follow = Some(Followed { address: a.address, serial: a.serial, gone: false, bone });
         c.publish();
         Ok(true)
     }

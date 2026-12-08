@@ -309,7 +309,12 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "actors.guarded" => actors_have(Actors::LIFE),
         "actors.spawn" | "actors.remove" => game_core::spawn::features().spawn && actors_have(Actors::LIST),
         "actors.despawn" => game_core::spawn::features().despawn && actors_have(Actors::LIST),
-        "camera" | "camera.state" | "camera.state.fov" | "camera.state.gamePosition" | "camera.state.gameTarget" | "camera.override" => state_has(st::MODE),
+        "camera"
+        | "camera.state"
+        | "camera.state.fov"
+        | "camera.state.gamePosition"
+        | "camera.state.gameTarget"
+        | "camera.override" => state_has(st::MODE),
         // (the core's lens: through camera.lens, above)
         "camera.setFovScale" => state_has(st::MODE),
         // (a rig's options: each through its site, above)
@@ -320,6 +325,8 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "camera.override.drivePlayerFacing" => state_has(st::MODE) && game_sites::placed("camera.view"),
         "camera.override.collide" => state_has(st::MODE) && game_core::rays::features() & game_core::rays::ON != 0,
         "camera.follow" => state_has(st::MODE) && actors_have(Actors::LIST),
+        // (a bone read from the skeleton's world matrices: the posing's layout)
+        "camera.follow.bone" => state_has(st::MODE) && actors_have(Actors::LIST),
         "audio.setGroupVolume" | "audio.duck" => audio_groups,
         "net" | "net.connect" | "net.fetch" => host_sys::net::available(host_sys::net::Kind::WebSocket),
         "ipc" | "ipc.connect" => host_sys::net::available(host_sys::net::Kind::Ipc),

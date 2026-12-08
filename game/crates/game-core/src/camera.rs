@@ -85,7 +85,7 @@ pub enum Last {
 // ---- the records ----
 
 const LAST_WORDS: usize = 21;
-const SET_WORDS: usize = 26;
+const SET_WORDS: usize = 27;
 
 /// A record of `N` 8-byte words under a sequence count (odd while written).
 struct Seq<const N: usize> {
@@ -232,6 +232,9 @@ pub struct View {
     /// right and `lens[2]` up, in the picture's clip units (2: one picture's width or height), applied where the game
     /// fills its views' projections ([`lens_rows`]), so culling keeps the game's whole view.
     pub lens: [f64; 3],
+    /// With [`View::follow`] (or Link), a bone of its model the eye is on, by its index plus one (0: its feet): the
+    /// bone's place in the skeleton's world matrices as the game last made them, the facing still the actor's.
+    pub bone: u64,
 }
 
 /// [`View::follow`] once the actor followed is gone: no actor is there.
@@ -251,20 +254,66 @@ fn direction(yaw: f64, pitch: f64) -> [f64; 3] {
     [sy * cp, sp, cy * cp]
 }
 
-/// Link's feet and facing (degrees, the actors' yaw) now, `None` while he is not in play or cannot be read. Bounded
-/// reads, any thread.
-fn link_now() -> Option<([f64; 3], f64)> {
-    actor_place(crate::player::actor()?)
-}
-
 /// Where the eye of a view attached to an actor starts from now: Link's feet and facing, or the followed actor's
 /// ([`View::follow`]; `None` once it is gone or is no game actor there).
 fn anchor_now(view: &View) -> Option<([f64; 3], f64)> {
-    match view.follow {
-        0 => link_now(),
-        FOLLOW_GONE => None,
-        actor if crate::actors::is_game_actor(actor) => actor_place(actor),
-        _ => None,
+    let actor = match view.follow {
+        0 => crate::player::actor()?,
+        FOLLOW_GONE => return None,
+        actor if crate::actors::is_game_actor(actor) => actor,
+        _ => return None,
+    };
+    let (feet, facing) = actor_place(actor)?;
+    if view.bone == 0 {
+        return Some((feet, facing));
+    }
+    // (a bone not read now, its model between two: the feet, for that build)
+    Some((bone_place(actor, view.bone - 1, feet).unwrap_or(feet), facing))
+}
+
+/// Which of a world matrix's two layouts the game's skeleton has: 0 not yet known, 1 the translation in its last row
+/// (floats 12 to 14), 2 in its last column (3, 7 and 11). Told by the first bone read near its actor's feet.
+static BONE_LAYOUT: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// A bone's place in the world: its world matrix's translation, in the skeleton's array the actor's model names
+/// (docs/dev/reference/actors.md#posing). `None` when it cannot be read, or is not within 5 m of the actor's feet (a
+/// stale array, a bone index of another model). Bounded reads, any thread.
+fn bone_place(actor: u64, bone: u64, feet: [f64; 3]) -> Option<[f64; 3]> {
+    use crate::layout::pose as lp;
+    use core::sync::atomic::Ordering;
+    if bone >= u64::from(lp::BONES_MAX) {
+        return None;
+    }
+    let components = crate::actors::ptr(actor, crate::layout::actors::COMPONENTS)?;
+    let part = crate::actors::ptr(components, lp::COMPONENTS_MODEL)?;
+    let model = crate::actors::ptr(part, lp::MODEL_OBJECT)?;
+    let world = crate::actors::ptr(model, lp::MODEL_WORLD)?;
+    let mut b = [0u8; 64];
+    if !crate::mem::read_bytes(world + bone * 64, 0, &mut b) {
+        return None;
+    }
+    let m: [f32; 16] =
+        core::array::from_fn(|i| f32::from_le_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]]));
+    let row = [m[12], m[13], m[14]].map(f64::from);
+    let column = [m[3], m[7], m[11]].map(f64::from);
+    let near =
+        |p: [f64; 3]| p.iter().all(|v| v.is_finite()) && (0..3).map(|i| (p[i] - feet[i]).powi(2)).sum::<f64>() < 25.0;
+    match BONE_LAYOUT.load(Ordering::Relaxed) {
+        1 => Some(row).filter(|p| near(*p)),
+        2 => Some(column).filter(|p| near(*p)),
+        _ => {
+            let (layout, p) = match (near(row), near(column)) {
+                (true, false) => (1, row),
+                (false, true) => (2, column),
+                _ => return None,
+            };
+            BONE_LAYOUT.store(layout, Ordering::Relaxed);
+            host_sys::log::info(&format!(
+                "camera: a bone's world matrix has its translation in its {} (a view on a bone)",
+                if layout == 1 { "last row" } else { "last column" }
+            ));
+            Some(p)
+        }
     }
 }
 
@@ -361,6 +410,7 @@ fn override_to_words(o: &Override) -> [u64; SET_WORDS] {
     for (slot, x) in w[23..26].iter_mut().zip(&v.lens) {
         *slot = x.to_bits();
     }
+    w[26] = v.bone;
     w
 }
 
@@ -386,6 +436,7 @@ fn override_from_words(w: &[u64; SET_WORDS]) -> Override {
             follow: w[21],
             roll: f(22),
             lens: [f(23), f(24), f(25)],
+            bone: w[26],
         },
     }
 }
@@ -874,8 +925,16 @@ mod tests {
 
     #[test]
     fn the_records_round_trip_through_their_words() {
-        let mut c = Camera { eye: EYE, target: TARGET, fov: 0.9, at_ns: 77, matrix_ns: -3, game_eye: TARGET, game_target: EYE,
-                             ..Camera::default() };
+        let mut c = Camera {
+            eye: EYE,
+            target: TARGET,
+            fov: 0.9,
+            at_ns: 77,
+            matrix_ns: -3,
+            game_eye: TARGET,
+            game_target: EYE,
+            ..Camera::default()
+        };
         for (i, m) in c.matrix.iter_mut().enumerate() {
             *m = i as f32 * 0.5 - 2.0;
         }
@@ -898,6 +957,7 @@ mod tests {
             follow: 0x8123_4560,
             roll: -12.0,
             lens: [3.0, 0.5, -0.25],
+            bone: 7,
         };
         let o = Override { on: true, v };
         assert_eq!(override_from_words(&override_to_words(&o)), o);

@@ -49,15 +49,20 @@ since = "0.1"
 permission = "camera.write"
 contexts = ["mod"]
 method = true
+features = ["camera.follow.bone"]
 doc = """Puts the override's eye on an actor in Link's place: from then on it is the actor's feet plus the rig's \
 `offset`, turned with the actor's facing, worked out where the game builds its view (no frame of delay), as \
 `attach: "player"` is on Link; `setOffset` moves it and `setPosition` is a ContextError. Any actor the mod has, Link \
 too. Once the actor is gone (it died, despawned, or the map changed) the game's own view is drawn until the mod \
-releases the override or follows another. To follow a bone of a model (Link's head for a first-person view), attach a \
-hidden actor to that bone with `actors.attach` and follow it (docs/modding/camera.md)."""
+releases the override or follows another. With `bone`, the eye is on that bone of the actor's model (Link's `Head` \
+for a first-person view) as the game's skeleton last placed it, plus the `offset` turned with the actor's facing: \
+it moves with the bone's animation (a head that bobs as Link walks). Until the bone is found (a frame or two: the \
+skeleton is read at the actor's next frame), and for a bone the model lacks, the eye is at the actor's feet plus the \
+offset."""
 params = [
   { name = "view", type = "CameraOverride", doc = "The mod's override." },
   { name = "actor", type = "Actor", doc = "The actor its eye follows." },
+  { name = "options", type = "CameraFollowOptions", optional = true, doc = "A bone of the actor's model to put the eye on; left out, its feet." },
 ]
 returns = { type = "bool", doc = "True when the eye follows it; false when the actor is not listed now (gone, or the actors are not watched)." }
 throws = ["StaleHandleError"]
