@@ -68,6 +68,7 @@ pub(crate) mod value;
 
 pub use apply::apply;
 pub(crate) use apply::params_of;
+pub(crate) use apply::place_hash;
 
 use crate::json::Json;
 

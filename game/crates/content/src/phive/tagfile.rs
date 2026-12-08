@@ -266,7 +266,7 @@ pub(super) fn tree(items: &[(u32, [f32; 3], [f32; 3])], wrap: bool) -> Vec<Optio
 }
 
 /// A float's top 16 bits (Havok's `hkHalf16`), rounded up: a bound stays a bound.
-fn half_up(v: f32) -> u16 {
+pub(super) fn half_up(v: f32) -> u16 {
     ((v.to_bits() + 0xffff) >> 16) as u16
 }
 

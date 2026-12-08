@@ -174,6 +174,15 @@ changes a path inside the placement (a `Translate`, `Rotate` or `Scale` it lacks
 given to it: moved, turned or sized as an editor would), `remove` takes it out. Choose a hash no other mod will: a content module's
 placements get one made of the mod's id.
 
+**Its collision follows.** The game bakes the bodies of a map's actors that do not move (a house's walls, a fence, a
+torch, even one of the Dynamic file) into the map's compounds (`Phive/StaticCompoundBody/<map>/<map>*.bphsc.zs`, one
+a tile of a field). When a map's placements are patched, the bodies of each placement removed or moved follow it
+(`content/src/phive/edit.rs`): a removed one's go far below, a moved one's are moved, turned and sized with it, and
+each compound that holds one is served edited (the log: `<map>: N baked bodies follow M placements removed or moved,
+in K compound files`). A scale changed follows a body laid at its placement, as the game's are; on another the
+compound says it cannot, in the log. A placement **added** gets no baked body: an actor that makes its own (a pot, a
+box, a chest) is solid, one the game only bakes (a wall piece) is not yet.
+
 A `set` with `"rail"` in place of `path` and `value` makes the placement **follow a rail** of the same file (below):
 
 ```json

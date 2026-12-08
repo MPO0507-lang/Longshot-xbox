@@ -35,6 +35,7 @@
 //! Found by reading the game's files (the counts and tables of a room's compound written again byte for byte from
 //! its parts) and in the game: Link stands on written floors and walls stop him (.notes, maps).
 
+pub mod edit;
 mod mesh;
 mod schema;
 pub mod shapes;

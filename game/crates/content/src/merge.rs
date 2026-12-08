@@ -1177,7 +1177,59 @@ impl Step<'_, '_, '_> {
         }
         // (and what was made: a Longshot whose writer changed makes another file, never serves the old one's)
         key = mix(key, &mix(SEED, &made).to_le_bytes());
-        self.serve(target, key, &made);
+        if self.serve(target, key, &made) && source == target {
+            self.follow_compounds(target, &base, &made);
+        }
+    }
+
+    /// A map's placements patched (`target` its Static or Dynamic placements, `base` before, `made` after): the
+    /// bodies its compounds baked of the placements removed or moved follow them ([`crate::phive::edit`]), each
+    /// compound file (one a tile of a field) served edited.
+    fn follow_compounds(&mut self, target: &str, base: &[u8], made: &[u8]) {
+        let Some((dir, map)) = compounds_of(target) else { return };
+        let (Ok(b), Ok(m)) = (Document::read(base), Document::read(made)) else { return };
+        let (Some(b), Some(m)) = (b.root.as_ref(), m.root.as_ref()) else { return };
+        let edits = crate::phive::edit::placements_changed(b, m);
+        if edits.is_empty() {
+            return;
+        }
+        let mut files: Vec<String> = self
+            .rom
+            .game_list(&dir)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(n, d)| !d && compound_of_map(n, &map))
+            .map(|(n, _)| format!("{dir}/{n}"))
+            .collect();
+        files.sort();
+        let (mut tiles, mut bodies) = (0, 0);
+        for rel in files {
+            let Some((data, _)) = self.served(&rel) else { continue };
+            match crate::phive::edit::edit(&data, &edits) {
+                Ok(Some(e)) => {
+                    let key = mix(
+                        mix_str(mix(SEED, b"longshot compound follows 1"), &rel),
+                        &mix(SEED, &e.file).to_le_bytes(),
+                    );
+                    if self.serve(&rel, key, &e.file) {
+                        tiles += 1;
+                        bodies += e.instances;
+                    }
+                }
+                Ok(None) => {}
+                Err(why) => {
+                    let line = format!("{rel}: its bodies cannot follow {}'s placements: {why}", leaf(target));
+                    self.say(&line);
+                }
+            }
+        }
+        if tiles > 0 {
+            let line = format!(
+                "{map}: {bodies} baked bodies follow {} placements removed or moved, in {tiles} compound files",
+                edits.len()
+            );
+            self.say(&line);
+        }
     }
 
     fn patch_member(&mut self, member: &str, group: &[&Read], parts: &Parts) {
@@ -1650,6 +1702,27 @@ impl Step<'_, '_, '_> {
         );
         self.say(&line);
     }
+}
+
+/// The compounds' folder and the map of a map's placement file (`Banc/<folder>/<map>_Static.bcett.byml.zs` or
+/// `_Dynamic`): `Phive/StaticCompoundBody/<folder>` and `<map>`.
+fn compounds_of(target: &str) -> Option<(String, String)> {
+    let rest = target.strip_prefix("Banc/")?;
+    let (folder, file) = rest.rsplit_once('/')?;
+    let stem = file.strip_suffix(".bcett.byml.zs").or_else(|| file.strip_suffix(".bcett.byml"))?;
+    let map = stem.strip_suffix("_Static").or_else(|| stem.strip_suffix("_Dynamic"))?;
+    Some((format!("Phive/StaticCompoundBody/{folder}"), map.to_owned()))
+}
+
+/// Whether a file of the compounds' folder is one of `map`'s: `<map>.<...>.bphsc.zs`, or a tile `<map>_X<i>_Z<j>.<...>`.
+fn compound_of_map(name: &str, map: &str) -> bool {
+    let Some(rest) = name.strip_prefix(map) else { return false };
+    let tile = rest.strip_prefix("_X").and_then(|r| r.split_once("_Z")).is_some_and(|(x, z)| {
+        !x.is_empty()
+            && x.bytes().all(|c| c.is_ascii_digit())
+            && z.split('.').next().is_some_and(|z| !z.is_empty() && z.bytes().all(|c| c.is_ascii_digit()))
+    });
+    (rest.starts_with('.') || tile) && name.contains(".bphsc")
 }
 
 /// Whether several layers ship a whole copy of a file that may be an archive (its path ends in `.zs`), none made yet.
@@ -2987,5 +3060,91 @@ mod tests {
         let out = merge(&mut b, &Parts::default(), &rom, Path::new("/g/modcache"), &name);
         assert_eq!(out, Merged::default());
         assert_eq!(rom.writes.get(), 0);
+    }
+
+    /// A village's compound (a floor, a crate and a torch, one cube each, where the placements put them) and its
+    /// placements, as the game keeps them: `Banc/Mc1/<map>_Static.bcett.byml.zs`, the compound a tile of it.
+    fn village_game(rom: &mut MemRom) {
+        use crate::phive::{Placed, Solid, shapes, static_compound};
+        let cube = |at: [f64; 3]| {
+            let c: Vec<[f64; 3]> =
+                (0..8).map(|i| [0, 1, 2].map(|k| at[k] + if i >> k & 1 == 1 { 0.5 } else { -0.5 })).collect();
+            let surface = shapes::Surface { material: 14, sub: 0, tags: 0, layers: 0x39_afff, sublayers: 0xffff };
+            vec![shapes::Body { quads: shapes::hull(&c), surface, layer: 2, persistence: 1 }]
+        };
+        let floor = [Solid::ground([0.0, 97.5, 0.0], [40.0, 1.0, 40.0], 0.0)];
+        let placed = [
+            Placed { hash: 0xc0, bodies: cube([4.0, 98.5, 4.0]) },
+            Placed { hash: 0x70, bodies: cube([-4.0, 98.5, 2.0]) },
+        ];
+        let compound = static_compound("Village", 1, &floor, &placed, &[]).unwrap();
+        let f = |v: [f32; 3]| Node::Array(v.iter().map(|x| Node::Float(*x)).collect());
+        let actor = |hash: u64, at: [f32; 3]| {
+            let mut d = Dict::new();
+            d.insert("Hash", Node::UInt64(hash));
+            d.insert("Translate", f(at));
+            Node::Dict(d)
+        };
+        let actors = Node::Array(vec![actor(0xc0, [4.0, 98.5, 4.0]), actor(0x70, [-4.0, 98.5, 2.0])]);
+        rom.game.insert("Banc/Mc1/Village_Static.bcett.byml.zs".into(), byml(&[("Actors", actors)]));
+        rom.game.insert("Phive/StaticCompoundBody/Mc1/Village_X0_Z0.Nin_Ounce_NVN2.bphsc.zs".into(), compound.clone());
+        // (a tile of another map, whose name begins as this one's, holding the same hashes: left alone)
+        rom.game.insert("Phive/StaticCompoundBody/Mc1/Village_Annex_X0_Z0.Nin_Ounce_NVN2.bphsc.zs".into(), compound);
+    }
+
+    #[test]
+    fn a_map_s_placements_moved_or_removed_have_their_baked_bodies_follow_in_its_compounds() {
+        let mut rom = MemRom::default();
+        village_game(&mut rom);
+        let mut parts = Parts::default();
+        patch(
+            &rom,
+            &mut parts,
+            1,
+            "patches/village.json",
+            r#"{"target": "Banc/Mc1/Village_Static.bcett.byml.zs", "placements": [
+              {"op": "remove", "hash": "0xc0"},
+              {"op": "set", "hash": "0x70", "path": "Translate", "value": [-6, 98.5, 9]}]}"#,
+        );
+        let tile = "Phive/StaticCompoundBody/Mc1/Village_X0_Z0.Nin_Ounce_NVN2.bphsc.zs";
+        let annex = "Phive/StaticCompoundBody/Mc1/Village_Annex_X0_Z0.Nin_Ounce_NVN2.bphsc.zs";
+        let served = run(&rom, &parts, &[], &[tile, annex]);
+        let made = served[0].as_ref().expect("the village's tile is served edited");
+        assert!(served[1].is_none(), "another map's tile is the game's own");
+        let game = &rom.game[tile];
+        assert_eq!(made.len(), game.len());
+        let (c0, c1) =
+            (crate::phive::edit::Compound::read(game).unwrap(), crate::phive::edit::Compound::read(made).unwrap());
+        let one = |c: &crate::phive::edit::Compound, b: &[u8], h: u64| {
+            let (g, k) = c.instances_of(b, h).unwrap()[0];
+            c.instance(b, g, k).unwrap().translation
+        };
+        let (gone0, gone1) = (one(&c0, game, 0xc0), one(&c1, made, 0xc0));
+        assert!(gone1[1] < gone0[1] - 9000.0, "the crate's body far below: {gone1:?}");
+        let (t0, t1) = (one(&c0, game, 0x70), one(&c1, made, 0x70));
+        assert!(
+            (t1[0] - t0[0] + 2.0).abs() < 1e-4 && (t1[2] - t0[2] - 7.0).abs() < 1e-4,
+            "the torch's body moved by (-2, 0, 7): {t0:?} -> {t1:?}"
+        );
+    }
+
+    #[test]
+    fn a_compound_is_found_by_its_map_s_placement_file() {
+        assert_eq!(
+            compounds_of("Banc/KakarikoVillage/KakarikoVillage_Child_Dynamic.bcett.byml.zs"),
+            Some(("Phive/StaticCompoundBody/KakarikoVillage".to_owned(), "KakarikoVillage_Child".to_owned()))
+        );
+        assert_eq!(
+            compounds_of("Banc/Mc1/Room_Static.bcett.byml"),
+            Some(("Phive/StaticCompoundBody/Mc1".to_owned(), "Room".to_owned()))
+        );
+        assert_eq!(compounds_of("Banc/Mc1/Room.bcett.byml.zs"), None, "not a Static or Dynamic file");
+        assert_eq!(compounds_of("Param/Room_Static.bcett.byml.zs"), None);
+        let map = "KakarikoVillage_Child";
+        assert!(compound_of_map("KakarikoVillage_Child_X3_Z4.Nin_Ounce_NVN2.bphsc.zs", map));
+        assert!(compound_of_map("KakarikoVillage_Child.Nin_Ounce_NVN2.bphsc.zs", map));
+        assert!(!compound_of_map("KakarikoVillage_Child_Alternative_X0_Z0.Nin_Ounce_NVN2.bphsc.zs", map));
+        assert!(!compound_of_map("KakarikoVillage_Adult_X0_Z0.Nin_Ounce_NVN2.bphsc.zs", map));
+        assert!(!compound_of_map("KakarikoVillage_Child_X3_Z4.Nin_Ounce_NVN2.bphsh.zs", map), "not a compound");
     }
 }

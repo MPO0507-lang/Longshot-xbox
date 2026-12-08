@@ -353,7 +353,8 @@ fn apply_row(doc: &mut Document, p: &Patch, op: &PatchOp) -> Result<(), Why> {
 
 // ---- placements: the root a dictionary whose Actors is an array of dictionaries, each with its Hash
 
-fn place_hash(a: &Node) -> Option<u64> {
+/// A placement's `Hash`, whatever whole number the file stores it as.
+pub(crate) fn place_hash(a: &Node) -> Option<u64> {
     match a.get("Hash")? {
         Node::UInt64(h) => Some(*h),
         Node::Int64(h) => Some(*h as u64),
