@@ -93,7 +93,7 @@ whether this build reads them), and both are **Preview**: read from the game's c
 to), when there is no Link, or for an actor the list does not have. It is the game's own lock-on (its attention
 system's), read at each call through the list as it is then (as `info()` is), so a change may show a frame late.
 Whether Link locks on to an actor is the game's (how far, which way he faces). Feature `player.target`; **Preview**: the lock-on and its end seen in
-runs on Kokiri, Saria and a sign, enemies not yet.
+runs on Kokiri, Saria, a sign and Peahat larvae (switching between two), an enemy dying while locked on not yet.
 
 ```js
 import player from "longshot/player";
@@ -104,11 +104,12 @@ if (t) log.info(`locked on to ${t.type} (${t.file})`);
 `player.attention()` (`actors.read`) is what Navi attends to: the actor she flies to as Link comes near something he
 can Z-target, before the target button is held (what it would lock on to), and what he is locked on to while it is.
 It is `{ frame, target, kind }`: `target` that actor's snapshot, as `info()` gives it, and `kind` the game's own number
-for it (seen: 1 on Kokiri and Saria, 2 on a sign; the game names none, so neither does Longshot), or null when she
+for it (seen: 1 on Kokiri and Saria, 2 on a sign, 3 on an enemy, Peahat larvae; the game names none, so neither does
+Longshot), or null when she
 attends to nothing, there is no Link, or the list does not have the actor. So an actor Link can Z-target is one Navi
 attends to when he stands near it: a test can walk him there and check `player.attention()?.target.file` without
 pressing anything. Feature `player.attention`; **Preview**: seen in a run on Kokiri, Saria and a sign as Link came
-near and went away, enemies not yet.
+near and went away, and on Peahat larvae in Hyrule Field.
 
 ```js
 const a = player.attention();

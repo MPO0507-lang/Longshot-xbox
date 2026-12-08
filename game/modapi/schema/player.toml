@@ -37,8 +37,8 @@ snapshot, as `actors.info()` gives it (its `actor` to ask again later), or null:
 held, or held with nothing to lock on to), no Link in play, or an actor `actors.list()` does not have. The game's own \
 lock-on, read from its attention system at each call and named through the actor list as it is then, as \
 `actors.info()` is (an actor spawned this frame is there from its `spawned` event on); the system updates on the \
-game's own threads, so a change may show a frame late. Preview: the lock-on and its end seen in runs on Kokiri, Saria and a sign; \
-enemies not yet."""
+game's own threads, so a change may show a frame late. Preview: the lock-on and its end seen in runs on Kokiri, Saria, a sign and Peahat \
+larvae (switching between two); an enemy dying while locked on not yet."""
 returns = { type = "ActorInfo?", doc = "The actor he is locked on to now, or null." }
 
 [[function]]
@@ -50,8 +50,8 @@ doc = """What Navi attends to: the actor she flies to when Link comes near somet
 target button is held (what it would lock on to), and what he is locked on to while it is; with the game's kind for \
 it. Null: she attends to nothing, no Link in play, or an actor `actors.list()` does not have. Read from her own state \
 at each call, as the game's QueryNaviGetAttentionActorLink and QueryNaviAttentionType read it, and named through the \
-actor list as it is then, as `actors.info()` is (a change may show a frame late). Preview: seen in a run on Kokiri, Saria and a sign as Link came near and went away; \
-enemies not yet."""
+actor list as it is then, as `actors.info()` is (a change may show a frame late). Preview: seen in runs on Kokiri, Saria, a sign and Peahat larvae as Link came near and \
+went away."""
 returns = { type = "PlayerAttention?", doc = "What she attends to now, or null." }
 
 [[function]]

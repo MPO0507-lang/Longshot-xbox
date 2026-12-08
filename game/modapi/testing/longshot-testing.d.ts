@@ -845,7 +845,7 @@ declare module "longshot/testing" {
      *  game, hold the target button on it instead (`game.hold("zl", frames)`). */
     setTarget(key: string | null): this;
     /** What Navi attends to (`player.attention()`): an actor's key and the game's kind for it (1 unless given: 1 a
-     *  Kokiri, 2 a sign in the real game), or null for nothing. In the real game, walk Link near it instead. */
+     *  Kokiri, 2 a sign, 3 an enemy in the real game), or null for nothing. In the real game, walk Link near it instead. */
     setAttention(key: string | null, kind?: number): this;
     /** A hit, as the game deals it where it writes a life, with the rules it was last given: "Player" (Link, the default)
      *  or an actor's key; `source` the actor's key that hit and `owner` the one that threw it (the life's attacker, as

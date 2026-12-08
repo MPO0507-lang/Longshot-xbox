@@ -113,7 +113,10 @@ repeated, and what it guards is not known yet.
 Runs (2026-12-08, the same set-up): Link walked by hand, without the target button, near Kokiri 005 and 012, Saria and
 a sign: the link named each as he came near, and emptied as he went away; the kind read 1 on the Kokiri and Saria, 2
 on the sign, 0 with none; the mode stayed 4. ZL then locked on (the lock-on link above) to the actor the link named.
-Navi's colour did not change with the kind: she turned red only while locked on.
+Navi's colour did not change with the kind: she turned red only while locked on. In Hyrule Field (from
+`market-entrance`), on the revised reads: the kind read 3 on Peahat larvae; ZL switched the lock-on between two of
+them, and Navi's link with it, in the same frames; letting go ended the lock-on while she still attended to the larva,
+and walking away ended her attention.
 
 ## Writes
 
@@ -545,8 +548,9 @@ also after a map change; turned off in play, the next hit landed.
 
 - Whether the game freezes far actors, and how far: such an actor is removed and spawned again with a new key.
 - The fields marked read from the code (`lifter`, `target`, `action`, velocity, ground) on a few actors.
-- `player.target()` on an enemy and on an actor locked on to while it moves away.
-- `player.attention()` on an enemy (its kind), and a mode other than 4.
+- `player.target()` and `player.attention()` on an enemy that dies or is removed while locked on (a save with a
+  sword), and on one that moves out of range while locked on.
+- `player.attention()` with Navi in a mode other than 4.
 - `sourceKind` and `damageType` on Linux.
 - `actors.guarded` on Linux.
 - Writes: a life, a position and `shown` set on an Octorok hold, and a scripted hit kills it the game's way.

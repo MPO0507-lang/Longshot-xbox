@@ -77,7 +77,8 @@ pub const NAVI_ATTENTION: u64 = 0xa68;
 pub const NAVI_MODE: Field<u32> = Field::new(0x1084);
 /// The mode in which the kind is `NAVI_KIND` (the only one seen in runs).
 pub const NAVI_MODE_ATTEND: u32 = 4;
-/// In Navi's part: the kind of what she attends to (seen: 0 none, 1 a Kokiri or Saria, 2 a sign).
+/// In Navi's part: the kind of what she attends to (seen: 0 none, 1 a Kokiri or Saria, 2 a sign, 3 an enemy: Peahat
+/// larvae).
 pub const NAVI_KIND: Field<u32> = Field::new(0xb48);
 
 /// From his components to his character controller: the pointers followed in turn (+0x50, +0x20, +0x10, +0x08), as

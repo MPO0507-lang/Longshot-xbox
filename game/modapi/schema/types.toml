@@ -1017,7 +1017,7 @@ fields = [
   { name = "target", type = "ActorInfo", doc = """The actor she flies to: what the target button would lock on to now, \
 or what Link is locked on to while it is held. Its snapshot, as `actors.info()` gives it.""" },
   { name = "kind", type = "int", doc = """The game's kind of attention for it (its QueryNaviAttentionType): seen 1 on \
-Kokiri and Saria, 2 on a sign. The game names no kinds; other numbers (enemies) are not seen yet.""" },
+Kokiri and Saria, 2 on a sign, 3 on an enemy (Peahat larvae). The game names no kinds.""" },
 ]
 
 [[record]]
