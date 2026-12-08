@@ -793,7 +793,8 @@ def main():
     mh = block(hos, "static inline void hos_mark_written_here(const void *p, size_t n) {")
     assert mh.index("A64_DIRTY_PAGES + g") > mh.index("&A64_DIRTY[q]"), "hos_mark_written_here: its groups' bytes after its marks"
     with tempfile.TemporaryDirectory(prefix="collect-summary-") as tmp:
-        clean = {k: v for k, v in os.environ.items() if k != "HOS_COLLECT_SUMMARY"}   # (the switch unset: on, as the checks expect)
+        # (the switch unset: on, as the checks expect; and no fixture switch from outside: each case sets its own)
+        clean = {k: v for k, v in os.environ.items() if k != "HOS_COLLECT_SUMMARY" and not k.startswith("FIXTURE_")}
         for which, cfg in configs.items():
             exe = build(a.cc, tmp, "as-built-" + which.replace(" ", "-"), backend, mem, hos, a64, cfg)
             r = subprocess.run([str(exe)], capture_output=True, text=True, env=clean)
@@ -825,7 +826,7 @@ def main():
         print("HOS_COLLECT_SUMMARY under HOS_AB: the first walk's log names the A/B where its value is the other side, and "
               "not where it was refused or both sides are the same")
         for value in (None, "1", "on", "0", "off", "false", "no", " No ", ""):
-            env = {k: v for k, v in os.environ.items() if k != "HOS_COLLECT_SUMMARY"}
+            env = dict(clean)
             if value is not None:
                 env["HOS_COLLECT_SUMMARY"] = value
             on = value is None or value.strip().lower() not in OFF

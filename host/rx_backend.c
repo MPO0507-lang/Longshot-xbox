@@ -220,7 +220,8 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
         vector = !(e && env_value_off(e));   /* (the switches' one rule: =0, false, off, no or empty turn it off) */
         if (__atomic_compare_exchange_n(&vector_on, &unread, vector, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
             hos_log("mem: the write marks' walk: %s", vector ? "256 marks a test, else 64, in " MARKS_LOADS " (HOS_COLLECT_VECTOR=0: word loads)"
-                                                             : "word loads (HOS_COLLECT_VECTOR=0)");
+                                                             : "word loads (HOS_COLLECT_VECTOR=0), but for the summary walk's check of a taken group's rest, in "
+                                                               MARKS_LOADS);
     }
 #endif
     size_t n = 0, cap = 4096;
