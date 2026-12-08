@@ -17,7 +17,7 @@ import { catalog, goldId, hasAllBaseAchievements, newAwards, progressReader, tra
 import type { Achievement, Stat } from "./catalog.ts";
 import { bossActorName, bossChallenges, bossStoryId, bossTime, readBossTimes } from "./boss-challenges.ts";
 import type { BossTimes } from "./boss-challenges.ts";
-import { purchasedReward, readQueueFull, readCollectibleChecks, readRewardChests, shopRewardItems } from "./rewards.ts";
+import { readQueueFull, readCollectibleChecks, readRewardChests, shopRewardItems } from "./rewards.ts";
 import type { ChestPlacement, CollectibleChecks } from "./rewards.ts";
 import { achievementCard, achievementDescription, achievementTitle, allProgressLabel, description, isHidden, openBrowser, openParchment, title } from "./browser.tsx";
 import type { PausePaneRect, PauseTabState } from "./browser.tsx";
@@ -181,19 +181,11 @@ function readSavedPlacements(checks: CollectibleChecks): void {
   savedPlacementScan = after(0, scan);
 }
 
-const purchasesAfterLoad = new Map<string, Set<string>>();
-
 function purchases(): readonly string[] {
   const values = save.get(purchasesKey);
   return Array.isArray(values) ? values.filter((value) => typeof value === "string") : [];
 }
 
-function recordPurchases(items: Iterable<string>): void {
-  if (!enabled || settings.get(enableSetting) !== true || state().mode === "title") return;
-  const previous = purchases();
-  const next = new Set([...previous, ...items]);
-  if (next.size !== previous.length) save.set(purchasesKey, [...next]);
-}
 const revision = 2;
 function savedAwards(value: ReturnType<typeof profile.get>): string[] {
   const ids = Array.isArray(value) ? value : value && typeof value === "object" && "ids" in value ? value.ids : null;
@@ -207,10 +199,11 @@ const legacyIds = savedAwards(legacy);
 const legacyModAwards = new Set(legacyIds.filter((id) => id.includes(":")));
 const storedBase = profile.get(baseAwardKey);
 const baseAwardIds = new Set([...catalog.map(({ id }) => id), goldId]);
-const earnedBase = new Set(savedAwards(storedBase ?? legacy).filter((id) => baseAwardIds.has(id)));
-if (storedBase === null && Array.isArray(legacy)) {
+const previousBase = new Set(savedAwards(storedBase).filter((id) => baseAwardIds.has(id)));
+const earnedBase = new Set(previousBase);
+for (const id of legacyIds) {
   // The prototype granted this with the five-fountain check.
-  earnedBase.delete("all-great-fairies");
+  if (baseAwardIds.has(id) && !(Array.isArray(legacy) && id === "all-great-fairies")) earnedBase.add(id);
 }
 const retractGold = earnedBase.has(goldId) && !hasAllBaseAchievements(earnedBase);
 if (retractGold) earnedBase.delete(goldId);
@@ -218,7 +211,11 @@ const earned = new Set(earnedBase);
 function saveBaseAwards(ids: Iterable<string>): void {
   profile.set(baseAwardKey, { revision, ids: [...ids] });
 }
-if ((storedBase === null && legacy !== null) || retractGold) saveBaseAwards(earnedBase);
+if ((storedBase === null && legacy !== null) ||
+    earnedBase.size !== previousBase.size ||
+    [...earnedBase].some((id) => !previousBase.has(id))) {
+  saveBaseAwards(earnedBase);
+}
 
 const decodedFlags = flags as typeof flags & {
   getByHash?(hash: number): number | null;
@@ -711,10 +708,7 @@ function notifyAwards(awards: readonly string[], startupReady: boolean): void {
   });
 }
 
-function onSaveLoaded({ playthroughId }: { playthroughId: string }): void {
-  const receipts = purchasesAfterLoad.get(playthroughId);
-  purchasesAfterLoad.clear();
-  if (receipts) recordPurchases(receipts);
+function onSaveLoaded(): void {
   mainWorldMaxHearts = null;
   healthSample = undefined;
   bossTimes = undefined;
@@ -808,17 +802,10 @@ function syncEnabled(): void {
         if (skulltula && savedPlacementsReady) (collectedSkulltulas ??= new Set()).add(id);
         queueReconcile();
       }),
-      granted.on(({ item, reason, currentSave, pendingPlaythroughId }) => {
+      granted.on(({ item }) => {
         if (settings.get(enableSetting) !== true) return;
         const changed = trackedItems.has(item) || shopItemNames.has(item) || item === "Obj_Heart_Piece";
         if (changed) inventory.delete(item);
-        const bought = purchasedReward(item, reason);
-        if (bought && currentSave) recordPurchases([bought]);
-        else if (bought && pendingPlaythroughId) {
-          const receipts = purchasesAfterLoad.get(pendingPlaythroughId) ?? new Set<string>();
-          receipts.add(bought);
-          purchasesAfterLoad.set(pendingPlaythroughId, receipts);
-        }
         if (changed) queueReconcile();
       }),
       // Some story flags have no hook. Placement checks and equipment fallbacks use their snapshots.
@@ -862,7 +849,6 @@ function syncEnabled(): void {
     progress = new Map();
     signature = "";
     inventory.clear();
-    purchasesAfterLoad.clear();
     mainWorldMaxHearts = null;
     healthSample = undefined;
     bossTimes = undefined;

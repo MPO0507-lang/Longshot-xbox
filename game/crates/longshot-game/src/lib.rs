@@ -113,7 +113,10 @@ pub extern "C" fn game_init() -> c_int {
     if STARTED.swap(true, Ordering::AcqRel) {
         return 0;
     }
-    game_core::engine::install(game_core::engine::Wiring { save_request: save_notes::request });
+    game_core::engine::install(game_core::engine::Wiring {
+        save_request: save_notes::request,
+        item_purchase: save_notes::item_purchase,
+    });
     install_native_engine();
     fog_palettes::install();
     // (the vslot sites: a thunk in each one's vtable slot, before the guest's first instruction)

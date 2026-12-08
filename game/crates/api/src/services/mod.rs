@@ -229,6 +229,7 @@ impl Services {
             mods_list: cfg.mods_list,
             save_user: cfg.save_user,
         });
+        storage.notes().set_purchase_options(Arc::clone(&cfg.options));
         Services {
             journal: RefCell::new(Journal::new()),
             perms: RefCell::new(Perms::new()),

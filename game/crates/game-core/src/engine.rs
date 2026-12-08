@@ -42,6 +42,8 @@ pub struct Wiring {
     /// Told of each save request the save trace lets through (the script mods' storage and undo journal). Any
     /// thread; cheap.
     pub save_request: fn(),
+    /// Told when the pouch accepts a purchase, before the next save can capture it.
+    pub item_purchase: fn(&str, u64),
 }
 
 /// Installs every core engine callback whose site this build has (a site of another build's tables is skipped: the
@@ -49,6 +51,7 @@ pub struct Wiring {
 /// frame.
 pub fn install(wiring: Wiring) {
     crate::session::wire(wiring);
+    crate::items::wire_purchase_listener(wiring.item_purchase);
     for cb in callbacks() {
         if let Some(site) = SiteId::by_name(cb.site) {
             chain::install_engine(site, cb.handler);

@@ -360,6 +360,37 @@ static WATCH_EPOCH: AtomicU32 = AtomicU32::new(0);
 static LOADS: AtomicU32 = AtomicU32::new(0);
 static SAVES: AtomicU32 = AtomicU32::new(0);
 static OBSERVATIONS: AtomicU64 = AtomicU64::new(0);
+static PURCHASE_LISTENER: OnceLock<fn(&str, u64)> = OnceLock::new();
+
+pub(crate) fn wire_purchase_listener(listener: fn(&str, u64)) {
+    let _ = PURCHASE_LISTENER.set(listener);
+}
+
+// The fake game's storage is per test and the fake pouch runs on the test's thread.
+#[cfg(feature = "fake")]
+type FakePurchaseListener = Box<dyn Fn(&str, u64)>;
+#[cfg(feature = "fake")]
+thread_local! {
+    static FAKE_PURCHASE_LISTENER: RefCell<Option<FakePurchaseListener>> = const { RefCell::new(None) };
+}
+
+/// Connect the fake pouch to the fake game's save notes.
+#[cfg(feature = "fake")]
+pub fn fake_purchase_listener(listener: impl Fn(&str, u64) + 'static) {
+    FAKE_PURCHASE_LISTENER.with_borrow_mut(|current| *current = Some(Box::new(listener)));
+}
+
+fn notify_purchase(item: &str, observed_at: u64) {
+    #[cfg(feature = "fake")]
+    FAKE_PURCHASE_LISTENER.with_borrow(|listener| {
+        if let Some(listener) = listener {
+            listener(item, observed_at);
+        }
+    });
+    if let Some(listener) = PURCHASE_LISTENER.get() {
+        listener(item, observed_at);
+    }
+}
 
 /// Order an item add or save note relative to the other observations from the game's threads.
 #[must_use]
@@ -371,6 +402,9 @@ fn record(g: Grant, epoch: u32) {
     let mut r = RECORDED.lock().unwrap_or_else(PoisonError::into_inner);
     if epoch & 1 == 0 || WATCH_EPOCH.load(Ordering::Acquire) != epoch {
         return;
+    }
+    if g.reason == Reason::Bought {
+        notify_purchase(&g.item, g.observed_at);
     }
     if r.grants.len() < layout::RECORDED_MAX {
         r.grants.push(g);

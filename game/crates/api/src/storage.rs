@@ -46,7 +46,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 
 use game_sites::MainThread;
 use strict_json::{Kind, Node};
@@ -124,6 +124,13 @@ pub enum Note {
     Staged(i32),
     /// That staged save is no save any more: what was kept for the slot is dropped.
     Unstaged(i32),
+    /// Equipment purchased before the next save request, for the Achievements system mod.
+    EquipmentPurchased {
+        /// The award associated with the purchase.
+        achievement: &'static str,
+        /// Which playthrough the add began in, even if the successful return crossed a load.
+        started_at: u64,
+    },
 }
 
 /// What became of a save slot's playthrough, for the items' grant queue (`services::items`), in the notes' order.
@@ -184,6 +191,7 @@ pub struct StorageNotes {
 #[derive(Default)]
 struct NotesShared {
     watching: AtomicBool,
+    purchase_options: OnceLock<Arc<dyn crate::settings::OptionsFile>>,
     notes: Mutex<(VecDeque<(Note, u64)>, usize)>,
 }
 
@@ -192,6 +200,31 @@ impl StorageNotes {
     #[must_use]
     pub fn watching(&self) -> bool {
         self.shared.watching.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_purchase_options(&self, options: Arc<dyn crate::settings::OptionsFile>) {
+        let _ = self.shared.purchase_options.set(options);
+    }
+
+    fn purchases_enabled(&self) -> bool {
+        matches!(
+            self.shared.purchase_options.get().and_then(|options| options.line("achievements_enabled")).as_deref(),
+            Some("1" | "true")
+        )
+    }
+
+    /// Keep a genuine shop grant alongside the game's save observations.
+    pub fn equipment_purchased(&self, item: &str, started_at: u64) {
+        let achievement = match item {
+            "Weapon_Shield_Deku" => "deku-shield",
+            "Weapon_Shield_Hylian" => "hylian-shield",
+            "Armor_Adult_Goron" => "goron-tunic",
+            "Armor_Adult_Zora" => "zora-tunic",
+            _ => return,
+        };
+        if self.purchases_enabled() {
+            self.note(Note::EquipmentPurchased { achievement, started_at });
+        }
     }
 
     /// What the game did. Cheap: queued (the oldest of more than [`NOTES`] dropped, and the log says so).
@@ -952,6 +985,7 @@ impl Inner {
 
     fn act(&mut self, writer: &Arc<WriterShared>, n: Note, observed_at: u64, journal: Option<&mut Journal>) {
         match n {
+            Note::EquipmentPurchased { achievement, .. } => self.record_equipment_purchase(achievement),
             Note::Request => {
                 self.saving = true;
                 if let Some(j) = journal {
@@ -1031,6 +1065,26 @@ impl Inner {
         }
     }
 
+    fn record_equipment_purchase(&mut self, achievement: &'static str) {
+        const KEY: &str = "purchased-equipment";
+        let Some(k) = self.find("system/achievements") else { return };
+        let save = &self.stores[k].sc[idx(Scope::Save)];
+        if save.refused.is_some() {
+            return;
+        }
+        let stored: Vec<serde_json::Value> =
+            save.d.map.get(KEY).and_then(|value| serde_json::from_str(value).ok()).unwrap_or_default();
+        let mut receipts: Vec<&str> = stored.iter().filter_map(serde_json::Value::as_str).collect();
+        if receipts.contains(&achievement) {
+            return;
+        }
+        receipts.push(achievement);
+        let json = serde_json::to_string(&receipts).expect("equipment receipt strings serialize");
+        if let Err(error) = self.put(k, Scope::Save, KEY, &json, host_sys::time::now_ns()) {
+            host_sys::log::warn(&format!("achievements: equipment receipt was not saved: {}", error.message));
+        }
+    }
+
     fn slot_changed(&mut self, c: SlotChange) {
         if self.slot_changes.len() == SLOT_CHANGES {
             self.slot_changes.pop_front();
@@ -1055,6 +1109,11 @@ impl Inner {
             ));
         }
         for (n, observed_at) in got {
+            if let Note::EquipmentPurchased { started_at, .. } = n
+                && (self.title_was || started_at < self.playthrough_start || !notes.purchases_enabled())
+            {
+                continue;
+            }
             self.act(writer, n, observed_at, journal.as_deref_mut());
         }
     }
@@ -1578,6 +1637,73 @@ mod tests {
         );
         assert_eq!(s.keys(&main, "a/b", Scope::Global).unwrap(), ["a\n", "z"]);
         assert_eq!(s.used_bytes(&main, "a/b", Scope::Global).unwrap(), 1 + 5 + 2 + 3);
+    }
+
+    #[test]
+    fn equipment_receipts_follow_the_request_even_when_commit_is_delayed() {
+        let main = MainThread::for_tests();
+        let disk = Arc::new(MemDisk::new());
+        let mut s = storage(&disk);
+        let mut j = Journal::new();
+        let id = "system/achievements";
+        let key = "purchased-equipment";
+        s.attach(&main, id, Version::default());
+        let notes = s.notes();
+        let options = Arc::new(crate::settings::options::MemOptions::with(&[("achievements_enabled", "1")]));
+        notes.set_purchase_options(options.clone() as Arc<dyn crate::settings::OptionsFile>);
+
+        let buy = |item| notes.equipment_purchased(item, game_core::items::observation());
+        buy("Weapon_Shield_Deku");
+        buy("Weapon_Shield_Deku");
+        notes.note(Note::Request);
+        buy("Weapon_Shield_Hylian");
+        notes.note(Note::Staged(0));
+        s.frame(&main, 0, Some(false), &mut j);
+        assert_eq!(&*s.get(&main, id, Scope::Save, key).unwrap().unwrap(), r#"["deku-shield","hylian-shield"]"#);
+
+        let began_in_previous_slot = game_core::items::observation();
+        notes.note(Note::Read(1));
+        notes.equipment_purchased("Armor_Adult_Zora", began_in_previous_slot);
+        buy("Armor_Adult_Goron");
+        notes.note(Note::Written(0));
+        s.frame(&main, SECOND, Some(false), &mut j);
+        assert_eq!(&*s.get(&main, id, Scope::Save, key).unwrap().unwrap(), r#"["goron-tunic"]"#);
+
+        notes.note(Note::Read(0));
+        buy("Armor_Adult_Zora");
+        crate::settings::OptionsFile::set_line(&*options, "achievements_enabled", "0");
+        s.frame(&main, 2 * SECOND, Some(false), &mut j);
+        assert_eq!(&*s.get(&main, id, Scope::Save, key).unwrap().unwrap(), r#"["deku-shield"]"#);
+    }
+
+    #[test]
+    fn a_purchase_queued_before_returning_to_title_does_not_follow_the_next_game() {
+        let main = MainThread::for_tests();
+        let disk = Arc::new(MemDisk::new());
+        let mut s = storage(&disk);
+        let mut j = Journal::new();
+        let id = "system/achievements";
+        let key = "purchased-equipment";
+        s.attach(&main, id, Version::default());
+        let notes = s.notes();
+        notes.set_purchase_options(Arc::new(crate::settings::options::MemOptions::with(&[(
+            "achievements_enabled",
+            "1",
+        )])));
+
+        notes.note(Note::Read(0));
+        s.frame(&main, 0, Some(false), &mut j);
+        notes.equipment_purchased("Weapon_Shield_Deku", game_core::items::observation());
+        s.frame(&main, SECOND, Some(true), &mut j);
+
+        s.frame(&main, 2 * SECOND, Some(false), &mut j);
+        notes.note(Note::Request);
+        notes.note(Note::Written(1));
+        s.frame(&main, 3 * SECOND, Some(false), &mut j);
+        notes.note(Note::Read(1));
+        s.frame(&main, 4 * SECOND, Some(false), &mut j);
+
+        assert_eq!(s.get(&main, id, Scope::Save, key).unwrap(), None);
     }
 
     #[test]

@@ -9,7 +9,7 @@ import { catalog, countsTowardGold, goldId, newAwards, progressReader } from "..
 import type { ProgressSource } from "../src/catalog.ts";
 import { pausePanelGeometry, rowCounter, selectedAchievementTitle, sidebarHighlight } from "../src/browser.tsx";
 import { rupeeTiers } from "../src/toast.tsx";
-import { purchasedReward, readCollectibleChecks, readRewardChests } from "../src/rewards.ts";
+import { readCollectibleChecks, readRewardChests } from "../src/rewards.ts";
 
 const hammerChest = "0000000000000001";
 const dekuShieldChest = "0000000000000002";
@@ -708,8 +708,6 @@ export default {
   },
 
   "keeps the Deku Shield as one achievement for purchases or a chest": (_game, assert) => {
-    assert.equal(purchasedReward("Weapon_Shield_Deku", "script"), undefined);
-    assert.equal(purchasedReward("Weapon_Shield_Deku", "bought"), "deku-shield");
     const shield = fixture({ reward: (id) => Number(id === "deku-shield") });
     assert.deepEqual(newAwards(new Set(), shield), ["deku-shield"]);
     assert.deepEqual(newAwards(new Set(["deku-shield"]), shield), []);

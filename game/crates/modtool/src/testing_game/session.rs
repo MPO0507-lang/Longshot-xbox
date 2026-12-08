@@ -259,6 +259,8 @@ impl Session {
             setting_switch: Box::new(|_, _| None),
         };
         let mut services = Services::new(config(&disk, Arc::clone(&options) as Arc<dyn api::settings::OptionsFile>));
+        let notes = services.storage.get_mut().notes();
+        game_core::items::fake_purchase_listener(move |item, observed_at| notes.equipment_purchased(item, observed_at));
         // (the game's pid, as longshot/ipc gives it: the fake game's, until a test sets game.ipc.pid)
         Services::set_fake_ipc_pid(std::num::NonZeroU32::new(FAKE_PID));
         let rings = LogRings::new(true);

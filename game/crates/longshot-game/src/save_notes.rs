@@ -47,6 +47,13 @@ pub fn request() {
     send(vec![Note::Request]);
 }
 
+/// A purchase accepted by the pouch, in the same queue as save requests and file notifications.
+pub fn item_purchase(item: &str, observed_at: u64) {
+    if let Some(notes) = NOTES.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+        notes.equipment_purchased(item, observed_at);
+    }
+}
+
 /// What a file system event becomes: the notes to send, `staged` kept between events.
 fn notes_of(kind: i32, rel: &str, staged: &mut Vec<i32>) -> Vec<Note> {
     match kind {

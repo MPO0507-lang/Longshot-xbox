@@ -57,8 +57,6 @@ export const shopRewardItems: ReadonlyMap<string, string> = new Map([
   ["zora-tunic", "Armor_Adult_Zora"],
 ]);
 
-const shopRewards = new Map(Array.from(shopRewardItems, ([achievement, item]) => [item, achievement]));
-
 export type ChestPlacement = {
   id: string;
   actor: string;
@@ -142,8 +140,4 @@ export async function readCollectibleChecks(
     }));
   }
   return { skulltulas, bossContainers, heartPieces, heartPieceFlags };
-}
-
-export function purchasedReward(item: string, reason: string): string | undefined {
-  return reason === "bought" ? shopRewards.get(item) : undefined;
 }
