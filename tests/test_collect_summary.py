@@ -787,14 +787,16 @@ def main():
     runtime = files_rs[files_rs.index("pub const RUNTIME: &[(&str, &str)] = &["):]
     runtime = re.findall(r'\("([^"]+)", include_str!', runtime[:runtime.index("];")])
     assert runtime[-1] == "a64.h" and runtime.count("a64.h") == 1, f"the lift: its runtime header written last of rt/: {runtime}"
-    started = lift.index("let _ = std::fs::remove_file(o.gen_dir.join(KEY_FILE));")
+    started = lift.index("fsx::remove_file(&o.gen_dir.join(KEY_FILE))?;")
     assert lift.index('fsx::remove_file(&o.gen_dir.join("rt").join("a64.h"))?;', started) < \
         lift.index("let session = Session::new(", started), "the lift: its runtime header taken out at its start"
     mh = block(hos, "static inline void hos_mark_written_here(const void *p, size_t n) {")
     assert mh.index("A64_DIRTY_PAGES + g") > mh.index("&A64_DIRTY[q]"), "hos_mark_written_here: its groups' bytes after its marks"
     with tempfile.TemporaryDirectory(prefix="collect-summary-") as tmp:
         # (the switch unset: on, as the checks expect; and no fixture switch from outside: each case sets its own)
-        clean = {k: v for k, v in os.environ.items() if k != "HOS_COLLECT_SUMMARY" and not k.startswith("FIXTURE_")}
+        # (nor the walks' own switches, which choose the reader the checks exercise)
+        clean = {k: v for k, v in os.environ.items()
+                 if k not in ("HOS_COLLECT_SUMMARY", "HOS_COLLECT_VECTOR", "HOS_COLLECT_WIDE") and not k.startswith("FIXTURE_")}
         for which, cfg in configs.items():
             exe = build(a.cc, tmp, "as-built-" + which.replace(" ", "-"), backend, mem, hos, a64, cfg)
             r = subprocess.run([str(exe)], capture_output=True, text=True, env=clean)

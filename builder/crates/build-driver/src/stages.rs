@@ -495,6 +495,12 @@ fn header_module_abi(path: &Path, what: &str) -> Result<Option<u32>> {
 /// [`check_module_abi`] against the ABI `here`.
 pub fn check_module_abi_as(gen_dir: &Path, here: u32) -> Result<()> {
     match header_module_abi(&gen_dir.join("rt").join("a64.h"), "the lift in gen/")? {
+        // (units there without the header: a lift or a restore that stopped, which writes the header after the units)
+        None if gen_dir.join(lift::whole::UNITS_FILE).exists() => Err(Error::format(
+            "the lift in gen/",
+            "it has its units but no gen/rt/a64.h, which a lift writes after them (one stopped before the end): lift again"
+                .to_string(),
+        )),
         Some(made) if made != here => Err(Error::format(
             "the lift in gen/",
             format!(
@@ -916,6 +922,10 @@ mod tests {
         std::fs::create_dir_all(&rt).unwrap();
         let here = lift::whole::module_abi_here();
         assert!(super::check_module_abi_as(&gen_dir, here).is_ok(), "no lift: left to the compile");
+        // (units and no header: a lift or restore that stopped: refused, lift again)
+        std::fs::write(gen_dir.join(lift::whole::UNITS_FILE), "").unwrap();
+        let stopped = super::check_module_abi_as(&gen_dir, here).unwrap_err().to_string();
+        assert!(stopped.contains("no gen/rt/a64.h") && stopped.contains("lift again"), "{stopped}");
         std::fs::write(
             rt.join("a64.h"),
             format!("/* ... */\n#define A64_MODULE_ABI {}   /* (the older table) */\n", here - 1),

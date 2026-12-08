@@ -1134,7 +1134,9 @@ pub fn run_with(o: &LiftOptions, r: &Reporter) -> Result<(LiftOutcome, Option<Ar
         r.log(format!("lift: taken from the store (key {})", &key[..12]));
         return Ok((described(&o.gen_dir, key, How::Restored, t0), None));
     }
-    let _ = std::fs::remove_file(o.gen_dir.join(KEY_FILE)); // (written last again: a lift that stops leaves none)
+    // (written last again: a lift that stops leaves none. One that cannot be taken out stops the lift here, before the
+    // header or a unit is touched: the last lift's key over this one's units would take them for the last lift's)
+    fsx::remove_file(&o.gen_dir.join(KEY_FILE))?;
     // (and the runtime header, the module's ABI the compile checks, written after units.txt: a lift that stops before
     // leaves none, never the last lift's header over the units this one has begun to replace. One that cannot be taken
     // out stops the lift here, before a unit is written)
