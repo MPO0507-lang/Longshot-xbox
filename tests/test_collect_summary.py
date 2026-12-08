@@ -40,6 +40,7 @@ python -I -B tests/test_collect_summary.py [--cc gcc]
 import argparse
 import os
 import platform
+import re
 import subprocess
 import sys
 import tempfile
@@ -782,6 +783,10 @@ def main():
     assert lift.index('out.extend(files::RUNTIME.iter()') > units_at, "the lift: its runtime files after units.txt"
     assert lift.index("for (name, text) in &out {", units_at) > lift.index('out.extend(files::RUNTIME.iter()'), \
         "the lift: its files written in the order out has them"
+    files_rs = (ROOT / "builder" / "crates" / "lift" / "src" / "whole" / "files.rs").read_text(encoding="utf-8")
+    runtime = files_rs[files_rs.index("pub const RUNTIME: &[(&str, &str)] = &["):]
+    runtime = re.findall(r'\("([^"]+)", include_str!', runtime[:runtime.index("];")])
+    assert runtime[-1] == "a64.h" and runtime.count("a64.h") == 1, f"the lift: its runtime header written last of rt/: {runtime}"
     started = lift.index("let _ = std::fs::remove_file(o.gen_dir.join(KEY_FILE));")
     assert lift.index('fsx::remove_file(&o.gen_dir.join("rt").join("a64.h"))?;', started) < \
         lift.index("let session = Session::new(", started), "the lift: its runtime header taken out at its start"
