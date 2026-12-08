@@ -21,6 +21,11 @@
 //! graph goes on as the game's, one update later. Only the ways from an end (`SeqOneShotEnd`: no boot event, or one
 //! skipped) go through it; a boot event's (`SeqExecuteKeepRequestEvent`) goes to the release as the game's: through
 //! the wait, a new game stayed in its opening's movie (played 2026-12-08), so a load with a boot event is not held.
+//! Nor is an entrance's arrival (its walk in, asked through its starter actor): the boot event's choices are read
+//! as the graph goes by, so a wait anywhere on those ways changes the game's way: before `IsSkipBootEvent`'s choice a
+//! new game with its opening skipped went down the opening's way, black; before the choice on the arrival's starter
+//! (`SeqQueryEventSubstituteStarterMgrTryGetActor`) the arrival's walk never started and its screen stayed black
+//! (both played 2026-12-08). Holding those needs the event itself held, not the graph.
 //!
 //! **The flag** is Longshot's own, [`FLAG`]: a session bool added to the game's flag list beside the graph (the host's
 //! flags patch, `api::map_hold`), false unless the host sets it. The host sets it only after a load is over and clears

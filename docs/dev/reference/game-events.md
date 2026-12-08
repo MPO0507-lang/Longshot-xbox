@@ -39,7 +39,10 @@ game is read.
   both out); the services set the flag from the frame after
   `mapLoaded` while a hold of that load is held (never during the load, before the change has read it), 10 s at most,
   and clear it when the last goes, the next load begins or the holding mods stop. Held, the map is loaded and the scene's
-  pause keeps Link and the world still under the screen. A load seen late (it began and ended between two polls) may
+  pause keeps Link and the world still under the screen. Only the ways without a boot event wait: a map's own boot
+  event (a new game's opening) and an entrance's arrival walk are not held, as their choices are read as the graph
+  goes by (a wait before them changed the way taken: a new game, and an arrival, stayed black; played 2026-12-08).
+  On by default; `LONGSHOT_MAP_HOLD=0` leaves the changed graph and the flag out. A load seen late (it began and ended between two polls) may
   have passed the wait before the flag is set: that load is not held.
 - **A save request** is the save manager's, at the site `save.request` (past the Transition autosave's suppression):
   counted on the game's thread (`game_core::watch::note_save`) and taken at the next poll.

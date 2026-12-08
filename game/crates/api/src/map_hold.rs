@@ -5,7 +5,7 @@
 //! and no title ever starts). With no hold the changed graph goes on as the game's, one update later. A graph of
 //! another shape: logged, the layers' copy served, and holds then keep nothing up. The flag it waits on is Longshot's
 //! own, added to the game's flag list by a typed patch of the merge ([`flag_patch`], as a mod's content adds its
-//! flags). Opt-in for now: `LONGSHOT_MAP_HOLD=1` puts both in.
+//! flags). On by default: `LONGSHOT_MAP_HOLD=0` leaves both out.
 
 use std::path::Path;
 
@@ -16,10 +16,10 @@ const REL: &str = "Sequence/AfterChangeBanc.module.ainb";
 /// The changed graph's file, in the cache folder.
 const MADE: &str = "map-hold/AfterChangeBanc.module.ainb";
 
-/// Opt-in until a new game's opening goes through it (a new game stayed in its movie with it, 2026-12-08):
-/// `LONGSHOT_MAP_HOLD=1` puts it in.
+/// On by default since a new game (its opening skipped or played), a save loaded and travels went through it
+/// (played 2026-12-08); `LONGSHOT_MAP_HOLD=0` leaves it out.
 fn off() -> bool {
-    std::env::var("LONGSHOT_MAP_HOLD").map_or(true, |v| v != "1")
+    std::env::var("LONGSHOT_MAP_HOLD").is_ok_and(|v| v == "0")
 }
 
 /// The flags patch that adds the hold's flag ([`content::ainb::hold::FLAG`], a session bool, false) to the game's flag
