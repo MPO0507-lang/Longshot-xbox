@@ -1,7 +1,8 @@
 # The Progress and Collectibles pages
 
 Two pages of the Insert menu's Cheats page, shown while the Debug tools are on: **Progress** (each part of the story and
-each side quest done or not done at once, or a chapter's step, a switch, a chest at a time) and **Collectibles** (the
+each side quest done or not done at once, or a chapter's step, a switch, a chest at a time; a page for each part, its
+flags by the room, cutscene or talk the game sets them in) and **Collectibles** (the
 Gold Skulltulas, pieces of heart and chests of each area, each found or not). They replace the ImGui page of #2421, made
 before the mod API.
 
@@ -22,11 +23,25 @@ read once per game version and language.
 - **Their names:** the strings of every file under `Event/EventFlow` and `Logic` (about 2,700), hashed (murmur3, as the
   game hashes a flag's name) and matched against the list. About a quarter of the Bools and nearly half of the Enums get
   one; the story's chapters (`Step_<chapter>`, Enums) are among them.
+- **Where the game uses each flag** (`uses.rs`, read in the same pass): a logic file (`.ainb`, named for its room's
+  prefab: `ForestTemple_Level_Room_12_Prefab_<hex>`) names a flag in a node's `GameDataName` input; a node that sets it
+  (`TriggerGameDataSet...`) is followed up its `IsDrive` input to what drives it (a chest's logic, Link entering the
+  room or reaching a spot, an event, a switch, a lock), up to 6 nodes back. An event flow names it in its strings: a
+  cutscene's (`Dm_<area>_<id>`), a talk's (`Npc_<who>`), another event's (`flows` lists them). A prefab's copies are
+  one place (`GerudoFortress_Common_Level_CarpenterSet_01_7087`: `GerudoFortress_CarpenterSet_01`). A flag's `home` is
+  where it is set (its own area's places first: the first part of its name; the place most of those sets are in),
+  else a room of its area that reads it, else a flow that names it (a cutscene before a talk before another event),
+  else a logic that reads it; `by` what sets it there, `also` up to four other places. The pages group a part's flags
+  by `home`, not by the words of their names (a flag "Appear Treasure Chest" sits with its room, not with the chests):
+  the areas seen (`IsVisitLocation.<area>`, set by the title card) first, its chests, its rooms in order (by number or
+  letter), its other places, cutscenes and events, its talks in one section, the flags no file uses, the boss's last.
 - **The areas' title cards:** `IsVisitLocation.<area>` for each row of `RSDB/Location`.
 - **The chapters that wait for another:** `RSDB/Challenge`'s `DependFlagName` (the game moves such a chapter from
   `NotReady` to `Ready` when the other is complete; a group done or undone moves it the same way).
 - **Chests and collectibles:** every map, `Banc/<area>/*.bcett.byml.zs`: its `Obj_TBox...` actors, each with what it gives
-  (`Drop__OverwriteDropActor`, else `Drop__DropActor`) and its "opened" switch `IsTreasureBoxOpen.<placement id>` (the
+  (`Drop__OverwriteDropActor`, else `Drop__DropActor`; `gives`: one of the Inventory editor's items, an amount of rupees
+  or ammunition by the game's words for it, a piece of heart, or its dungeon's `DungeonInfo.<area>.SmallKeyNum`,
+  `IsGetMap`, `IsGetCompass` or `IsGetBossKey`) and its "opened" switch `IsTreasureBoxOpen.<placement id>` (the
   one chest model with none has its placement's Bool64); its Gold Skulltulas and pieces of heart, each its placement's
   Bool64. A chest matters to the story when it gives one of the Inventory editor's items or a dungeon's key, map or
   compass.
@@ -65,6 +80,12 @@ A group done moves its chapters on to the step it ends at (never back from a lat
 chests that matter and the overworld chests that give one of its rewards, gives its key items and rewards; not done, it
 undoes the same (never on from an earlier step). The Three Spiritual Stones move the Door of Time's chapter between its
 Step02 and Step03 as each stone's chapter is done.
+
+A chest's or a collectible's row ticked gives what it holds, and unticked takes it back: its item (as the Inventory
+pages give it), its amount (rupees, ammunition, a Gold Skulltula's token, in the Inventory pages' steps), a piece of
+heart (the Debug tools' `HEART_PIECE_ACTION`: four make a heart, Link's most life 4 more in quarters; one taken from
+none takes a heart back and leaves three), or its dungeon's key, map, compass or boss key (the game's setters). The
+items, amounts and pieces go through the Debug tools' queue, so only while they are on.
 
 Changes are made only while a save is played (`state().play`: the game in play or paused).
 

@@ -19,7 +19,8 @@ use std::collections::{BTreeMap, HashMap};
 use content::byml::{Document, Node};
 
 use crate::catalog::{
-    Area, Catalog, Chapter, Chest, Collectible, Depend, Flag, Group, GroupStep, Kind, Placed, Step, Stones, VERSION,
+    Area, Catalog, Chapter, Chest, Collectible, Depend, Flag, Gift, Group, GroupStep, Kind, Placed, Step, Stones,
+    VERSION,
 };
 use crate::groups::{self, GROUPS};
 use crate::raw::Raw;
@@ -170,6 +171,30 @@ impl Made {
         self.flags.push(Flag { key: r.key, kind: r.kind, name: r.name.clone().unwrap_or_default(), ..Flag::default() });
         self.of_raw.insert(i, f);
         f
+    }
+
+    /// What a chest of `folder` that drops `drop` gives (its Inventory editor's item `key`, when it is one): the item
+    /// had, an amount of a counted one, a piece of heart, or its dungeon's small key, map, compass or boss key (the
+    /// dungeon of the chest's area: `DungeonInfo.<folder>.`).
+    fn gives(&mut self, drop: &str, folder: &str, key: Option<&str>, inventory: &[&str]) -> Vec<Gift> {
+        let shield =
+            drop.strip_prefix("TBox_").map(|rest| format!("Weapon_{rest}")).filter(|s| inventory.contains(&s.as_str()));
+        if let Some(item) = key.filter(|k| !groups::COUNTED.contains(k)).map(str::to_owned).or(shield) {
+            return vec![Gift::Have { item }];
+        }
+        if let Some((item, n)) = groups::chest_amount(drop).filter(|(i, _)| inventory.contains(i)) {
+            return vec![Gift::Count { item: item.to_owned(), n }];
+        }
+        if drop.starts_with(groups::HEART_PREFIX) {
+            return vec![Gift::HeartPiece];
+        }
+        let Some((end, counted)) = groups::chest_dungeon(drop) else { return Vec::new() };
+        let name = format!("DungeonInfo.{folder}.{end}");
+        let Some(rf) = self.raw.find_name(if counted { Kind::Int } else { Kind::Bool }, &name) else {
+            return Vec::new();
+        };
+        self.raw.set_name(rf, &name);
+        vec![Gift::Flag { flag: self.refer(rf), n: 1 }]
     }
 
     /// The chapter of the Enum named `name`, made once: `None` when this game has no such Enum.
@@ -392,8 +417,16 @@ pub fn extract(files: &dyn Files, archive: Option<&str>, inventory: &[&str]) -> 
                 let matters = !a.drop.as_deref().is_some_and(groups::collectible)
                     && (key.as_deref().is_some_and(|k| !groups::COUNTED.contains(&k))
                         || a.drop.as_deref().is_some_and(|d| d.starts_with("Item_Dungeon_")));
+                let gives = a.drop.as_deref().map_or_else(Vec::new, |d| m.gives(d, folder, key.as_deref(), inventory));
                 let c = chests.len();
-                chests.push(Chest { flag, item: a.drop.unwrap_or_default(), area: folder.clone(), key, matters });
+                chests.push(Chest {
+                    flag,
+                    item: a.drop.unwrap_or_default(),
+                    area: folder.clone(),
+                    key,
+                    matters,
+                    gives,
+                });
                 area.chests.push(c);
                 if let Some(g) = groups::group_of_area(folder) {
                     groups[g].chests.push(c);
@@ -520,7 +553,8 @@ pub fn extract(files: &dyn Files, archive: Option<&str>, inventory: &[&str]) -> 
     notes.push(format!("{} other named flags, by hand", rest.len()));
     let mut homed = 0;
     for (&i, &f) in &m.of_raw {
-        if let Some((home, by, also)) = uses.home(i) {
+        let area = m.raw.flags[i].name.as_deref().and_then(|n| n.split(['_', '.']).next()).unwrap_or_default();
+        if let Some((home, by, also)) = uses.home(i, area) {
             let flag = &mut m.flags[f];
             (flag.home, flag.by, flag.also) = (Some(home), by, also);
             homed += 1;
@@ -552,6 +586,7 @@ pub fn extract(files: &dyn Files, archive: Option<&str>, inventory: &[&str]) -> 
             items,
             rest,
             places: uses.places,
+            flows: uses.flows,
         },
         notes,
     ))
@@ -620,6 +655,9 @@ mod tests {
                 (Kind::Bool, h("ForestTemple_IsInBattle"), 0, 1, &[]),
                 (Kind::Bool, h("IsTreasureBoxOpen.77"), 0, 0, &[]),
                 (Kind::Bool, h("IsTreasureBoxOpen.78"), 0, 0, &[]),
+                (Kind::Bool, h("IsTreasureBoxOpen.79"), 0, 0, &[]),
+                (Kind::Bool, h("IsTreasureBoxOpen.80"), 0, 0, &[]),
+                (Kind::Int, h("DungeonInfo.ForestTemple.SmallKeyNum"), 0, 0, &[]),
                 (Kind::Bool, h("IsVisitLocation.ForestTemple"), 0, 0, &[]),
                 (Kind::Bool, h("SomeTown_EventSeen"), 0, 0, &[]),
                 (Kind::Bool, h("SomeTown_NeverNamed"), 0, 0, &[]),
@@ -648,6 +686,8 @@ mod tests {
             map(&[
                 ("Obj_TBox_A_01", 77, Some("Item_Range_Bow")),
                 ("Obj_TBox_A_01", 78, Some("Item_Rupee_Red")),
+                ("Obj_TBox_A_01", 79, Some("Item_Dungeon_SmallKey")),
+                ("Obj_TBox_A_01", 80, Some("TBox_Rupee_Red")),
                 ("Enemy_Skulltula_Gold", 0x99, None),
             ]),
         );
@@ -661,17 +701,28 @@ mod tests {
     #[test]
     fn the_catalog_names_groups_chests_and_collectibles() {
         let fs = romfs();
-        let (cat, notes) = extract(&fs, None, &["Weapon_Range_Bow"]).unwrap();
+        let (cat, notes) = extract(&fs, None, &["Weapon_Range_Bow", groups::RUPEES]).unwrap();
         assert!(notes.iter().any(|n| n.contains("1 areas' title cards")), "{notes:?}");
         let forest = cat.groups.iter().find(|g| g.key == "forest_temple").unwrap();
         let names = |fs: &[usize]| fs.iter().map(|&f| cat.flags[f].name.clone()).collect::<Vec<_>>();
         assert_eq!(names(&forest.flags), ["ForestTemple_OpenDoor", "IsVisitLocation.ForestTemple"]);
         assert_eq!(names(&forest.shown), ["ForestTemple_IsInBattle"], "a fight's: shown, not set");
-        assert_eq!(forest.chests.len(), 2);
+        assert_eq!(forest.chests.len(), 4);
         let bow = &cat.chests[forest.chests[0]];
         assert_eq!((bow.key.as_deref(), bow.matters), (Some("Weapon_Range_Bow"), true));
         assert_eq!(cat.flags[bow.flag].name, "IsTreasureBoxOpen.77");
         assert!(!cat.chests[forest.chests[1]].matters, "rupees do not matter to the story");
+        // (what each gives when its row is ticked: the item, its dungeon's small key counted, an amount of rupees)
+        assert_eq!(bow.gives, [Gift::Have { item: "Weapon_Range_Bow".into() }]);
+        assert!(cat.chests[forest.chests[1]].gives.is_empty(), "a drop of no known amount gives nothing");
+        let key = &cat.chests[forest.chests[2]];
+        assert!(key.matters);
+        let [Gift::Flag { flag, n: 1 }] = key.gives[..] else { panic!("{:?}", key.gives) };
+        assert_eq!(
+            (cat.flags[flag].name.as_str(), cat.flags[flag].kind),
+            ("DungeonInfo.ForestTemple.SmallKeyNum", Kind::Int)
+        );
+        assert_eq!(cat.chests[forest.chests[3]].gives, [Gift::Count { item: groups::RUPEES.into(), n: 20 }]);
         let ch = &cat.chapters[forest.steps[0].chapter];
         assert_eq!((cat.flags[ch.flag].name.as_str(), forest.steps[0].to), ("Step_SageOfForest", 3));
         assert_eq!(cat.depends.len(), 1, "the fire waits for the forest");

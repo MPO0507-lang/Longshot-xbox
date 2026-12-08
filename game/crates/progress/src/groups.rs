@@ -393,6 +393,42 @@ pub fn chest_key(drop: &str, items: &[&str]) -> Option<String> {
     spellings.into_iter().find(|s| items.contains(&s.as_str()))
 }
 
+/// The rupees, in the Inventory editor's list (`game_core::travel::RUPEE_ITEM`).
+pub const RUPEES: &str = "PlayerStatus.CurrentRupee";
+
+/// What a chest's drop gives that is an amount of a counted item (rupees, ammunition), by the drop's name: the
+/// editor's item and how many (the game's own words for them: "Three Deku Nuts", "Five Bombs").
+#[must_use]
+pub fn chest_amount(drop: &str) -> Option<(&'static str, i32)> {
+    Some(match drop {
+        "TBox_Rupee_Green" => (RUPEES, 1),
+        "TBox_Rupee_Blue" => (RUPEES, 5),
+        "TBox_Rupee_Red" => (RUPEES, 20),
+        "TBox_Rupee_Purple" => (RUPEES, 50),
+        "TBox_Rupee_Gold" => (RUPEES, 200),
+        "TBox_DekuNutBundle" => ("Item_DekuNut", 3),
+        "Item_DekuStickBundle_Small" => ("Item_DekuStick", 3),
+        "Item_BombBundle_Small" => ("Item_Bomb", 5),
+        "Item_BombchuBundle_Small" => ("Item_Bombchu", 5),
+        "TBox_ArrowBundle_Medium" => ("Item_Arrow_Normal", 10),
+        "TBox_ArrowBundle_Large" => ("Item_Arrow_Normal", 30),
+        _ => return None,
+    })
+}
+
+/// What a chest's drop of a dungeon's gives: its `DungeonInfo.<dungeon>.` flag's name's end and its kind (a small key
+/// counted, the others had).
+#[must_use]
+pub fn chest_dungeon(drop: &str) -> Option<(&'static str, bool)> {
+    Some(match drop {
+        "Item_Dungeon_SmallKey" => ("SmallKeyNum", true),
+        "Item_Dungeon_BossKey" => ("IsGetBossKey", false),
+        "Item_Dungeon_Map" => ("IsGetMap", false),
+        "Item_Dungeon_Compass" => ("IsGetCompass", false),
+        _ => return None,
+    })
+}
+
 /// The counted items of the editor's list: a chest that gives one of these gives an amount, not a thing Link has or not
 /// (no chest of the story's).
 pub const COUNTED: &[&str] = &[

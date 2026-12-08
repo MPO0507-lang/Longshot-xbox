@@ -3,7 +3,9 @@
 // a side quest, "f:<flag>" one flag (a switch, a count, a chapter's step, a chest's or a collectible's flag).
 
 import type { ChecklistItem } from "longshot/ui/kit";
-import type { ProgressHostArea, ProgressHostCatalog, ProgressHostGroup, ProgressHostValues } from "longshot/progress-host";
+import type {
+  ProgressHostArea, ProgressHostCatalog, ProgressHostGift, ProgressHostGroup, ProgressHostValues,
+} from "longshot/progress-host";
 
 /** A text in the player's language (longshot/i18n's t). */
 export type Tr = (text: string) => string;
@@ -32,12 +34,6 @@ export function readable(name: string): string {
   const parts = name.split(/[._]+/).filter((p) => p.length > 0)
     .map((p) => p.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2"));
   return parts.length ? parts.join(" · ") : name;
-}
-
-/** A named flag's row: its name in words, the game's own as its help. */
-function namedRow(cat: ProgressHostCatalog, values: ProgressHostValues | null, f: number, tr: Tr): ChecklistItem {
-  const name = cat.flags[f]!.name;
-  return flagRow(cat, values, f, readable(name), tr, name);
 }
 
 /** A group's title: the game's own name of it in the player's language (a dungeon's), else its label translated. */
@@ -129,28 +125,21 @@ export function storyRows(cat: ProgressHostCatalog, values: ProgressHostValues |
   return items;
 }
 
-/** A section of a part's or a family's page: its flags and chests, a row each, under a title of their own. */
+/** A section of a part's page or another page: its flags and chests, a row each, under a title of their own. */
 export interface PageSection {
   readonly key: string;
-  /** Its title, in English (the page translates it), or a name's part in words. */
+  /** Its title, in English (the page translates it), or a place's name in words. */
   readonly title: string;
   readonly flags: readonly number[];
   readonly chests: readonly number[];
   /** The start of its flags' names their rows leave out (the part's area: "ForestTemple"). */
   readonly strip: string;
+  /** Its title is a name to show as it is (a room's, an NPC's), not a text to translate. */
+  readonly named?: boolean;
+  /** Its rows: the areas seen (`visited`: each named as its area), or flags of several places (`mixed`: the talks,
+   *  each row's help saying whose). */
+  readonly rows?: "visited" | "mixed";
 }
-
-/** The kinds of a part's flags, each a section, by words of their names, in the page's order; the first that a name
- *  matches takes it. The boss's goes last on the page, after the rest of the part. */
-export const KINDS: readonly { readonly key: string; readonly title: string; readonly test: RegExp }[] = [
-  { key: "navi", title: "Navi's help", test: /NaviHelp/i },
-  { key: "chests", title: "Chests", test: /TreasureChest|TreasureBox|TBox/ },
-  { key: "keys", title: "Keys and locks", test: /SmallKey|BossKey|Lock(Op|Open|ed)|KeyDoor|KeyHole/i },
-  { key: "boss", title: "Boss", test: /(?<!Middle)Boss(?!Key)|LastBattle/ },
-  { key: "switches", title: "Switches", test: /Switch|Eyeball|EyeSwitch|Torch|Lever|Pressed|Button/ },
-  { key: "fights", title: "Fights", test: /Defeat|Battle|Enemy|MiddleBoss|Miniboss|Appear(Wolfos|Enemy)/ },
-  { key: "places", title: "Rooms entered", test: /^IsVisitLocation|(^|_)In$|_In_|Enter|Arrive/ },
-];
 
 /** A name's parts, by `_` and `.`. */
 const partsOf = (name: string) => name.split(/[._]+/).filter((p) => p.length > 0);
@@ -179,84 +168,176 @@ export function stripped(name: string, strip: string): string {
     ? name.slice(strip.length + 1) : name;
 }
 
-/** Flags no kind took, gathered by the parts of their names they share (with `strip` off): a part three or more of
- *  them have makes a section (the most shared first), each flag in the first of its parts' sections; the rest, and a
- *  section left with fewer than three, under "Other". */
-export function shared(cat: ProgressHostCatalog, flags: readonly number[], strip: string, keyPrefix: string):
-  PageSection[] {
-  const partsOfFlag = flags.map((f) => [...new Set(partsOf(stripped(cat.flags[f]!.name, strip))
-    .filter((p) => !/^\d+$/.test(p)))]);
-  const count = new Map<string, number>();
-  for (const ps of partsOfFlag)
-    for (const p of ps)
-      count.set(p, (count.get(p) ?? 0) + 1);
-  const order = [...count].filter(([, c]) => c >= 3).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .map(([p]) => p);
-  const rank = new Map(order.map((p, i) => [p, i]));
-  const by = new Map<string, number[]>();
-  const other: number[] = [];
-  flags.forEach((f, i) => {
-    const best = partsOfFlag[i]!.filter((p) => rank.has(p)).sort((a, b) => rank.get(a)! - rank.get(b)!)[0];
-    if (best === undefined)
-      other.push(f);
-    else
-      by.set(best, [...(by.get(best) ?? []), f]);
-  });
-  const out: PageSection[] = [];
-  for (const p of order) {
-    const fs = by.get(p);
-    if (!fs)
-      continue;
-    if (fs.length < 3)
-      other.push(...fs);
-    else
-      out.push({ key: `${keyPrefix}:${p}`, title: readable(p), flags: fs, chests: [], strip });
-  }
-  if (other.length)
-    out.push({ key: `${keyPrefix}:@other`, title: "Other", flags: other, chests: [], strip });
-  return out;
+/** What a place is, from its file's name (the catalog's `places`): a room's, an area's or a grotto's logic, another
+ *  logic, a cutscene's, a talk's or another event's flow, the boss's; its area (the name's first part: "ForestTemple"),
+ *  its title and where it goes on a page. */
+export interface Place {
+  readonly key: string;
+  readonly kind: "room" | "area" | "logic" | "grotto" | "cutscene" | "event" | "talk" | "boss";
+  readonly area: string;
+  /** Its title in words ("Room 12", "Room A", "Cutscene 0010", "Hylia · 003 · Adult"). */
+  readonly title: string;
+  /** Its order on a page: rooms by number (or letter), then areas, logic, grottos, cutscenes, events, talks; the
+   *  boss's last. */
+  readonly order: number;
 }
 
-/** A part's page, after its story: its flags by kind (Navi's help, chests, keys and locks, switches, fights, rooms
- *  entered), what is left gathered by the parts of their names they share, and the boss's last. */
-export function partSections(cat: ProgressHostCatalog, g: number): PageSection[] {
-  const group = cat.groups[g]!;
-  const all = [...group.flags, ...group.shown];
-  const strip = prefixOf(all.map((f) => cat.flags[f]!.name));
-  const byKind = new Map<string, number[]>(KINDS.map((k) => [k.key, []]));
-  const left: number[] = [];
-  for (const f of all) {
-    const name = stripped(cat.flags[f]!.name, strip);
-    const kind = KINDS.find((k) => k.test.test(name));
-    if (kind)
-      byKind.get(kind.key)!.push(f);
-    else
-      left.push(f);
+const KIND_ORDER = { room: 0, area: 1, logic: 2, grotto: 3, cutscene: 4, event: 5, talk: 6, boss: 7 } as const;
+
+/** Place `key` (`flow`: an event flow's, the catalog's `flows`). */
+export function placeOf(key: string, tr: Tr = (x) => x, flow = false): Place {
+  const of = (kind: Place["kind"], area: string, title: string, n = 0): Place =>
+    ({ key, kind, area, title, order: KIND_ORDER[kind] * 10000 + n });
+  let m = /^(.+?)_(?:Level|Map)_Room_(\d+|[A-Z])(?:_|$)/.exec(key);
+  if (m) {
+    const n = /\d/.test(m[2]!) ? Number(m[2]) : m[2]!.charCodeAt(0) - 64;
+    return of(/Boss/.test(m[1]!) ? "boss" : "room", m[1]!, `${tr("Room")} ${/\d/.test(m[2]!) ? n : m[2]}`, n);
   }
-  const key = `progress:${group.key}`;
-  const of = (k: string, chests: readonly number[] = []): PageSection[] => {
-    const flags = byKind.get(k)!;
-    return flags.length || chests.length
-      ? [{ key: `${key}:${k}`, title: KINDS.find((x) => x.key === k)!.title, flags, chests, strip }] : [];
-  };
+  m = /^(.+?)_Level_(?:Area|Field)_(\d+)/.exec(key);
+  if (m)
+    return of("area", m[1]!, `${tr("Area")} ${Number(m[2])}`, Number(m[2]));
+  m = /^(.+?)_(?:Level_)?Hole_(\d+)/.exec(key);
+  if (m)
+    return of("grotto", m[1]!, `${tr("Grotto")} ${Number(m[2])}`, Number(m[2]));
+  m = /^DmF?_([A-Za-z]+?)_(.+)$/.exec(key);
+  if (m)
+    return of(/Boss/.test(m[2]!) ? "boss" : "cutscene", m[1]!, `${tr("Cutscene")} ${readable(m[2]!)}`);
+  m = /^npc_(.+)$/i.exec(key);
+  if (m)
+    return of("talk", "", readable(m[1]!));
+  const first = partsOf(key)[0] ?? key;
+  if (flow)
+    return of("event", first, readable(key));
+  if (/^[A-Za-z]+Boss/.test(key))
+    return of("boss", first, readable(stripped(key, first)) || "Boss");
+  return of("logic", first, readable(stripped(key, first)) || readable(key));
+}
+
+/** A place's title on a page whose flags' area is `strip`: its own title, its area's name after it when that is
+ *  another's (a cutscene of Kokiri Forest's on the Great Deku Tree's page). */
+function placeTitle(p: Place, strip: string): string {
+  return p.area && p.area !== strip && p.kind !== "talk" && p.kind !== "event" ? `${p.title} (${readable(p.area)})` : p.title;
+}
+
+/** What sets a flag where it is used most (the catalog's `by`), in words; "" when nothing there sets it. */
+export function setBy(by: string | undefined): string {
+  if (!by)
+    return "";
+  const actor = /\(([^)]*)\)$/.exec(by)?.[1];
+  if (by.startsWith("ActorLogicTreasureBox"))
+    return "Set when its chest is opened.";
+  if (by.startsWith("Gimmick_TreasureBoxAppear"))
+    return "Set when a chest appears.";
+  if (by.startsWith("HoldActorObserverBySensorHitInfo"))
+    return actor && actor !== "Player" ? `Set when ${readable(actor)} reaches a spot.` : "Set when Link reaches a spot.";
+  if (by.startsWith("HoldDungeonRoomQueryIsInCurrentRoom"))
+    return "Set when Link enters the room.";
+  if (by.startsWith("ActorLogicEventRequestActor"))
+    return "Set by an event.";
+  if (/Lock|Shutter|Door/.test(by))
+    return "Set by a door or a lock.";
+  if (by.startsWith("Gimmick_FocusOnGimmick"))
+    return "Set by a switch.";
+  if (by.startsWith("ActorLogicIce"))
+    return "Set when the ice melts.";
+  if (by.startsWith("Operate"))
+    return "Set when its conditions are met.";
+  if (by.includes("Delay"))
+    return "Set after a delay.";
+  if (by.includes("HavePlayedEvent"))
+    return "Set after an event has played.";
+  if (by.includes("GameDataGet"))
+    return "Set when another flag is.";
+  return `Set by ${readable(by.replace(/^ActorLogic|^Hold/, ""))}.`;
+}
+
+/** The flags that say an area was seen (its title card shown): `IsVisitLocation.<area>`. */
+const VISITED = "IsVisitLocation.";
+
+/** Flags in sections by their home (the place the game sets them at, else uses them at): the areas seen first, then
+ *  `first` (a part's chests), its places in their order, its talks in one, the flags no file uses, the boss's last. */
+export function placeSections(cat: ProgressHostCatalog, flags: readonly number[], strip: string, keyPrefix: string,
+  tr: Tr, first: readonly PageSection[] = []): PageSection[] {
+  const flows = new Set(cat.flows ?? []);
+  const by = new Map<number, number[]>();
+  const visited: number[] = [];
+  const talks: number[] = [];
+  const none: number[] = [];
+  for (const f of flags) {
+    const flag = cat.flags[f]!;
+    if (flag.name.startsWith(VISITED))
+      visited.push(f);
+    else if (flag.home === undefined || cat.places?.[flag.home] === undefined)
+      none.push(f);
+    else if (placeOf(cat.places[flag.home]!, tr, flows.has(flag.home)).kind === "talk")
+      talks.push(f);
+    else
+      by.set(flag.home, [...(by.get(flag.home) ?? []), f]);
+  }
+  const places = [...by.keys()].map((p) => [p, placeOf(cat.places![p]!, tr, flows.has(p))] as const)
+    .sort(([, a], [, b]) => a.order - b.order || a.key.localeCompare(b.key));
+  const section = ([p, place]: readonly [number, Place]): PageSection => ({ key: `${keyPrefix}:${place.key}`,
+    title: placeTitle(place, strip), flags: by.get(p)!, chests: [], strip, named: true });
+  const of = (key: string, title: string, list: number[], rows?: PageSection["rows"]): PageSection[] =>
+    list.length ? [{ key: `${keyPrefix}:${key}`, title, flags: list, chests: [], strip, rows }] : [];
   return [
-    ...of("navi"), ...of("chests", [...group.chests, ...group.opens]), ...of("keys"), ...of("switches"),
-    ...of("fights"), ...of("places"), ...shared(cat, left, strip, key), ...of("boss"),
+    ...of("@visited", "Visited", visited, "visited"),
+    ...first,
+    ...places.filter(([, p]) => p.kind !== "boss").map(section),
+    ...of("@talks", "Talks", talks, "mixed"),
+    ...of("@none", "Elsewhere", none),
+    ...places.filter(([, p]) => p.kind === "boss").map(section),
   ];
 }
 
+/** A part's page, after its story: the areas seen, its chests, then its flags by the place the game sets them at (its
+ *  rooms in order, its areas, its cutscenes and events, its talks), the boss's last. */
+export function partSections(cat: ProgressHostCatalog, g: number, tr: Tr): PageSection[] {
+  const group = cat.groups[g]!;
+  const all = [...group.flags, ...group.shown];
+  const strip = prefixOf(all.map((f) => cat.flags[f]!.name));
+  const key = `progress:${group.key}`;
+  const chests = [...group.chests, ...group.opens];
+  const first = chests.length ? [{ key: `${key}:@chests`, title: "Chests", flags: [], chests, strip }] : [];
+  return placeSections(cat, all, strip, key, tr, first);
+}
+
+/** An area's name: the game's, in the player's language, by its folder; else its folder in words. */
+function areaName(cat: ProgressHostCatalog, folder: string): string {
+  return cat.areas.find((a) => a.folder === folder)?.name || readable(folder);
+}
+
+/** What a chest's or a collectible's row does besides its flag, for its help: what it gives when ticked. */
+function givesHelp(gives: readonly ProgressHostGift[] | undefined, tr: Tr): string {
+  return gives?.length ? tr("Ticked gives what it holds, unticked takes it back (while the Debug tools are on).") : "";
+}
+
 /** A section's rows: its chests (what each gives), then its flags, each its name in words (without the start the
- *  section leaves out), the game's own name as its help. */
+ *  section leaves out); its help what sets it, where else the game uses it, and its name in the game. */
 export function sectionRows(cat: ProgressHostCatalog, values: ProgressHostValues | null, sec: PageSection, tr: Tr):
   ChecklistItem[] {
+  const flows = new Set(cat.flows ?? []);
+  const place = (p: number) => placeOf(cat.places?.[p] ?? "", tr, flows.has(p));
   const rows: ChecklistItem[] = sec.chests.map((c) => {
     const chest = cat.chests[c]!;
-    return flagRow(cat, values, chest.flag, chestLabel(cat, c, tr), tr,
-      chest.matters ? tr("A chest the story needs: opened when the part is done.") : undefined);
+    const help = [chest.matters ? tr("A chest the story needs: opened when the part is done.") : "",
+      givesHelp(chest.gives, tr)].filter((x) => x).join(" ");
+    return flagRow(cat, values, chest.flag, chestLabel(cat, c, tr), tr, help || undefined);
   });
   for (const f of sec.flags) {
-    const name = cat.flags[f]!.name;
-    rows.push(flagRow(cat, values, f, readable(stripped(name, sec.strip)), tr, name));
+    const flag = cat.flags[f]!;
+    if (sec.rows === "visited") {
+      rows.push(flagRow(cat, values, f, areaName(cat, flag.name.slice(VISITED.length)), tr,
+        `${tr("Set when its title card shows.")} ${flag.name}`));
+      continue;
+    }
+    const also = (flag.also ?? []).map(place).map((p) => p.area && p.kind !== "talk" && p.kind !== "event"
+      ? `${readable(p.area)} ${p.title}` : p.title);
+    const set = setBy(flag.by);
+    const whose = sec.rows === "mixed" && flag.home !== undefined ? `${tr("Talk:")} ${place(flag.home).title}.` : "";
+    const help = [whose, set ? tr(set) : "", also.length ? `${tr("Also used in:")} ${also.join(", ")}.` : "", flag.name]
+      .filter((x) => x).join(" ");
+    rows.push(flagRow(cat, values, f, readable(stripped(flag.name, sec.strip)), tr, help));
   }
   return rows;
 }
@@ -274,50 +355,77 @@ export function sectionCount(cat: ProgressHostCatalog, values: ProgressHostValue
   return [n, sec.chests.length + sec.flags.length];
 }
 
-/** The catalog's other flags (no part's), by family: their names' first part (`IsVisitLocation.KokiriForest`,
- *  `HasPlayedEvent_...`); a family of fewer than four goes under "Other". The known ones titled in words. */
-export interface Family {
+/** A page of the catalog's other flags (no part's): an area's (by its home's area, or the area it says was seen), the
+ *  NPCs' talks, the cutscenes every area shares, or the ones no file of the game uses. */
+export interface Hub {
   readonly key: string;
+  /** Its title: an area's name in the player's language where the game has one, else a text in English. */
   readonly title: string;
+  /** The title is an area's name, shown as it is. */
+  readonly named: boolean;
   readonly flags: readonly number[];
 }
 
-/** The families' titles, in English, by their names' first part. */
-const FAMILY_TITLES: Readonly<Record<string, string>> = {
-  IsVisitLocation: "Places visited",
-  HasPlayedEvent: "Events seen",
-  HaveTalked: "Talks had",
-  HaveTalkedTo: "Talks had",
-};
-
-export function families(cat: ProgressHostCatalog): Family[] {
+/** The other flags' pages: an area's each (one with fewer than four goes under "Other places"), then the talks, the
+ *  shared cutscenes and the flags no file uses. */
+export function hubs(cat: ProgressHostCatalog): Hub[] {
+  const flows = new Set(cat.flows ?? []);
   const by = new Map<string, number[]>();
+  const add = (k: string, f: number) => by.set(k, [...(by.get(k) ?? []), f]);
   for (const f of cat.rest ?? []) {
-    const first = partsOf(cat.flags[f]!.name)[0] ?? "";
-    by.set(first, [...(by.get(first) ?? []), f]);
+    const flag = cat.flags[f]!;
+    if (flag.name.startsWith(VISITED)) {
+      add(flag.name.slice(VISITED.length), f);
+      continue;
+    }
+    if (flag.home === undefined) {
+      add("@none", f);
+      continue;
+    }
+    const p = placeOf(cat.places?.[flag.home] ?? "", undefined, flows.has(flag.home));
+    add(p.kind === "talk" ? "@talks" : p.area && p.area !== "SY" ? p.area : "@shared", f);
   }
-  const out: Family[] = [];
+  const special: Record<string, string> = { "@talks": "Talks", "@shared": "Shared cutscenes and system",
+    "@none": "Not used by the game's files", "@other": "Other places" };
+  const areas: Hub[] = [];
   const other: number[] = [];
-  for (const [key, flags] of [...by].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))) {
+  for (const [k, flags] of by) {
+    if (k.startsWith("@"))
+      continue;
     if (flags.length < 4)
       other.push(...flags);
     else
-      out.push({ key, title: FAMILY_TITLES[key] ?? readable(key), flags });
+      areas.push({ key: k, title: areaName(cat, k), named: true, flags });
   }
-  if (other.length)
-    out.push({ key: "@other", title: "Other", flags: other });
-  return out;
+  areas.sort((a, b) => a.title.localeCompare(b.title));
+  const tail = ["@other", "@talks", "@shared", "@none"].flatMap((k) => {
+    const flags = k === "@other" ? other : by.get(k) ?? [];
+    return flags.length ? [{ key: k, title: special[k]!, named: false, flags }] : [];
+  });
+  return [...areas, ...tail];
 }
 
-/** A family's page: its flags gathered by the parts of their names they share, the family's name left out of their
- *  rows; a small family one section. */
-export function familySections(cat: ProgressHostCatalog, fam: Family): PageSection[] {
-  const strip = fam.key === "@other" ? "" : fam.key;
-  const key = `progress:family:${fam.key}`;
-  if (fam.flags.length <= 24)
-    return [{ key, title: fam.title, flags: fam.flags, chests: [], strip }];
-  return shared(cat, fam.flags, strip, key);
+/** A hub's page: its flags by their places (an area's rooms and parts, its cutscenes), the area's name left out of
+ *  their rows; the flags no file uses by their names' first part. */
+export function hubSections(cat: ProgressHostCatalog, hub: Hub, tr: Tr): PageSection[] {
+  const key = `progress:hub:${hub.key}`;
+  if (hub.key !== "@none")
+    return placeSections(cat, hub.flags, hub.key.startsWith("@") ? "" : hub.key, key, tr);
+  const by = new Map<string, number[]>();
+  for (const f of hub.flags) {
+    const first = partsOf(cat.flags[f]!.name)[0] ?? "";
+    by.set(first, [...(by.get(first) ?? []), f]);
+  }
+  return [...by].sort((a, b) => b[1].length - a[1].length).map(([first, flags]) => ({ key: `${key}:${first}`,
+    title: readable(first), flags, chests: [], strip: flags.length > 1 ? first : "", named: true }));
 }
+
+/** What the Collectibles page counts and filters by. */
+export type CollectibleKind = "skulltula" | "heart" | "chest";
+export const COLLECTIBLE_KINDS: readonly CollectibleKind[] = ["skulltula", "heart", "chest"];
+
+/** Whether kind `k` shows: every kind while none is picked, else the ones picked. */
+const shows = (picked: ReadonlySet<CollectibleKind>, k: CollectibleKind) => picked.size === 0 || picked.has(k);
 
 /** How many of each kind there are and how many are done: Gold Skulltulas, pieces of heart, chests. */
 export function totals(cat: ProgressHostCatalog, values: ProgressHostValues | null) {
@@ -338,33 +446,44 @@ export function totals(cat: ProgressHostCatalog, values: ProgressHostValues | nu
   return out;
 }
 
-/** How many of an area's Gold Skulltulas, pieces of heart and chests are done, of how many: its title's value, counted
- *  without making its rows (they are made only while it is open). */
-export function areaCount(cat: ProgressHostCatalog, values: ProgressHostValues | null, a: ProgressHostArea):
-  [number, number] {
+/** How many of an area's Gold Skulltulas, pieces of heart and chests (of the kinds picked: all while none is) are done,
+ *  of how many: its title's value, counted without making its rows (they are made only while it is open). */
+export function areaCount(cat: ProgressHostCatalog, values: ProgressHostValues | null, a: ProgressHostArea,
+  picked: ReadonlySet<CollectibleKind> = new Set()): [number, number] {
   const done = (f: number) => (values?.flags[f] ?? 0) === 1;
   let n = 0;
+  let of = 0;
   for (const p of a.placed)
-    n += done(p.flag) ? 1 : 0;
-  for (const c of a.chests)
-    n += done(cat.chests[c]!.flag) ? 1 : 0;
-  return [n, a.placed.length + a.chests.length];
+    if (shows(picked, p.kind)) {
+      n += done(p.flag) ? 1 : 0;
+      of++;
+    }
+  if (shows(picked, "chest"))
+    for (const c of a.chests) {
+      n += done(cat.chests[c]!.flag) ? 1 : 0;
+      of++;
+    }
+  return [n, of];
 }
 
-/** An area's rows: its Gold Skulltulas, its pieces of heart (each numbered, its map named where the area has several),
- *  its chests; and how many of them are done, for its title's value. */
-export function areaRows(cat: ProgressHostCatalog, values: ProgressHostValues | null, a: ProgressHostArea, tr: Tr):
-  { items: ChecklistItem[]; done: number } {
+/** An area's rows (of the kinds picked: all while none is): its Gold Skulltulas, its pieces of heart (each numbered,
+ *  its map named where the area has several), its chests; and how many of them are done, for its title's value. */
+export function areaRows(cat: ProgressHostCatalog, values: ProgressHostValues | null, a: ProgressHostArea, tr: Tr,
+  picked: ReadonlySet<CollectibleKind> = new Set()): { items: ChecklistItem[]; done: number } {
   const items: ChecklistItem[] = [];
   const maps = new Set(a.placed.map((p) => p.map)).size > 1;
   const n = { skulltula: 0, heart: 0 };
+  const gives = tr("Ticked gives it, unticked takes it back (while the Debug tools are on).");
   for (const p of a.placed) {
     const what = p.kind === "skulltula" ? tr("Gold Skulltula") : tr("Piece of heart");
     const label = `${what} ${++n[p.kind]}${maps ? ` (${p.map})` : ""}`;
-    items.push(flagRow(cat, values, p.flag, label, tr));
+    if (shows(picked, p.kind))
+      items.push(flagRow(cat, values, p.flag, label, tr, gives));
   }
-  for (const c of a.chests)
-    items.push(flagRow(cat, values, cat.chests[c]!.flag, chestLabel(cat, c, tr), tr));
+  if (shows(picked, "chest"))
+    for (const c of a.chests)
+      items.push(flagRow(cat, values, cat.chests[c]!.flag, chestLabel(cat, c, tr), tr,
+        givesHelp(cat.chests[c]!.gives, tr) || undefined));
   const done = items.filter((i) => i.kind === "check" && i.value).length;
   return { items, done };
 }

@@ -306,6 +306,7 @@ mod tests {
                     area: "ForestTemple".into(),
                     key: Some("Weapon_Range_Bow".into()),
                     matters: true,
+                    gives: Vec::new(),
                 },
                 Chest {
                     flag: 4,
@@ -313,6 +314,7 @@ mod tests {
                     area: "ForestTemple".into(),
                     key: None,
                     matters: false,
+                    gives: Vec::new(),
                 },
             ],
             depends: vec![Depend { chapter: 1, on: 0, ready: 1 }],

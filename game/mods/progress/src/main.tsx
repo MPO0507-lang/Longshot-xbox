@@ -1,11 +1,13 @@
 // The Progress and Collectibles pages, a system mod (system/progress), drawn with longshot/ui in two slots of the Insert
 // menu (system/menu's "progress" and "collectibles": the Cheats page's links open them, while the Debug tools are on).
 //
-// Progress: the story's parts and the side quests, each a section shut by default whose title says whether it is done,
-// part done or not done; in it, the whole part's switch (Not done, Part done, Done), then each of its chapters' step
-// (the quest log's words), its switches and its chests one by one, and its other flags (where Link is in its maps, a
-// room's switches, a fight) to set by hand. Collectibles: how many Gold Skulltulas, pieces of heart and chests are done,
-// then each area with them, a row each.
+// Progress: a link to each part of the story and each side quest, its state (done, part done, not done) as its value;
+// its page has the whole part's switch (Not done, Part done, Done) and each of its chapters' step (the quest log's
+// words), its chests, then its flags in a section for each place the game sets them at (a room, a cutscene, a talk:
+// from the game's logic files and event flows), the boss's last. The flags no part lists have a page for each area.
+// Collectibles: how many Gold Skulltulas, pieces of heart and chests are done, each a filter (picked, the areas show
+// that kind alone), then each area with them, a row each. A chest's or a collectible's row ticked gives what it holds
+// (an item, an amount, a token, a piece of heart, a dungeon's key), unticked takes it back.
 //
 // What the pages list is made by the game from the player's own files, once per game version and language, and kept
 // in its cache (longshot/progress-host's catalog: made the first time the menu is open with the Debug tools on, so a
@@ -13,19 +15,19 @@
 // values again when the game says they moved (progressHost's `changed`), and at once after a change of their own.
 // TSX, compiled by the game as it loads it.
 
-import { mount, useSyncExternalStore } from "longshot/ui";
+import { mount, useState, useSyncExternalStore } from "longshot/ui";
 import type { UiNode } from "longshot/ui";
-import { Checklist, Column, Fact, Link, Note, Section } from "longshot/ui/kit";
+import { Button, Checklist, Column, Link, Note, Row, Section } from "longshot/ui/kit";
 import { event } from "longshot/mods";
 import * as progress from "longshot/progress-host";
 import type { ProgressHostArea, ProgressHostCatalog, ProgressHostValues } from "longshot/progress-host";
 import { t } from "longshot/i18n";
 import log from "longshot/log";
 import {
-  SLOTS, areaCount, areaRows, families, familySections, groupTitle, keyOf, partSections, sectionCount, sectionRows,
-  stateText, storyRows, totals, wholePick,
+  COLLECTIBLE_KINDS, SLOTS, areaCount, areaRows, groupTitle, hubSections, hubs, keyOf, partSections, sectionCount,
+  sectionRows, stateText, storyRows, totals, wholePick,
 } from "./view.ts";
-import type { Family, PageSection } from "./view.ts";
+import type { CollectibleKind, Hub, PageSection } from "./view.ts";
 
 /** The menu whose slots the pages fill. */
 const MENU = "system/menu";
@@ -121,7 +123,7 @@ type Of = { cat: ProgressHostCatalog; values: ProgressHostValues | null };
 // (which page of Progress shows: its list, a part of the story or a side quest, or a family of the other flags. The
 //  menu's header shows its title and its Back asks to go up (system/menu's slotBack), so Back leaves Progress only from
 //  its list)
-type At = { readonly part: number } | { readonly family: string } | null;
+type At = { readonly part: number } | { readonly hub: string } | null;
 let at: At = null;
 const atHeard = new Set<() => void>();
 const slotPage = event<{ slot: string; title: string | null }>("slotPage");
@@ -132,8 +134,16 @@ function titleOf(to: At): string | null {
     return null;
   if ("part" in to)
     return cat.groups[to.part] ? groupTitle(cat.groups[to.part]!, t) : null;
-  const fam = families(cat).find((f) => f.key === to.family);
-  return fam ? t(fam.title) : null;
+  const hub = hubsOf(cat).find((h) => h.key === to.hub);
+  return hub ? hub.named ? hub.title : t(hub.title) : null;
+}
+
+// (the other flags' pages, made once for a catalog: a walk of every flag no part lists)
+let hubsMade: { cat: ProgressHostCatalog; hubs: Hub[] } | null = null;
+function hubsOf(cat: ProgressHostCatalog): Hub[] {
+  if (hubsMade?.cat !== cat)
+    hubsMade = { cat, hubs: hubs(cat) };
+  return hubsMade.hubs;
 }
 
 function go(to: At) {
@@ -167,24 +177,26 @@ function StoryRows({ cat, values, g }: Of & { g: number }): UiNode {
   return <Checklist sections={[{ items: storyRows(cat, values, g, t) }]} onChange={change} />;
 }
 
-function AreaRows({ cat, values, a }: Of & { a: ProgressHostArea }): UiNode {
-  return <Checklist sections={[{ items: areaRows(cat, values, a, t).items }]} onChange={change} />;
+function AreaRows({ cat, values, a, picked }: Of & { a: ProgressHostArea; picked: ReadonlySet<CollectibleKind> }):
+  UiNode {
+  return <Checklist sections={[{ items: areaRows(cat, values, a, t, picked).items }]} onChange={change} />;
 }
 
-/** A section of a part's or a family's page, shut until the player opens it, how many are on as its value. */
+/** A section of a page, shut until the player opens it, how many are on as its value. */
 function PageSectionOf({ cat, values, sec }: Of & { sec: PageSection }): UiNode {
   const [on, of] = sectionCount(cat, values, sec);
   return (
-    <Section id={sec.key} title={t(sec.title)} value={`${on} / ${of}`} shut>
+    <Section id={sec.key} title={sec.named ? sec.title : t(sec.title)} value={`${on} / ${of}`} shut>
       <SectionRows cat={cat} values={values} sec={sec} />
     </Section>
   );
 }
 
-/** A part's page: its story (the whole part, its chapters' steps), then its flags by kind, the boss's last. */
+/** A part's page: its story (the whole part, its chapters' steps), then its chests, then its flags by the place the
+ *  game sets them at (its rooms in order, its cutscenes), the boss's last. */
 function PartPage({ cat, values, g }: Of & { g: number }): UiNode {
   const group = cat.groups[g]!;
-  const secs = partSections(cat, g);
+  const secs = partSections(cat, g, t);
   return (
     <Column>
       <Section id={`progress:${group.key}:story`} title={t("Story")} value={stateText(values?.groups[g], t)}>
@@ -195,8 +207,8 @@ function PartPage({ cat, values, g }: Of & { g: number }): UiNode {
   );
 }
 
-function FamilyPage({ cat, values, fam }: Of & { fam: Family }): UiNode {
-  const secs = familySections(cat, fam);
+function HubPage({ cat, values, hub }: Of & { hub: Hub }): UiNode {
+  const secs = hubSections(cat, hub, t);
   return (
     <Column>
       {secs.map((sec) => <PageSectionOf key={sec.key} cat={cat} values={values} sec={sec} />)}
@@ -204,26 +216,26 @@ function FamilyPage({ cat, values, fam }: Of & { fam: Family }): UiNode {
   );
 }
 
-/** Progress's list: a link to each part of the story and each side quest (its state as its value), then to each
- *  family of the other flags (how many are on). */
+/** Progress's list: a link to each part of the story and each side quest (its state as its value), then to the other
+ *  flags' pages, an area's each, the talks, the shared cutscenes (how many are on). */
 function PartsList({ cat, values }: Of): UiNode {
   const of = (side: boolean) => cat.groups.map((g, i) => (g.side === side ? i : -1)).filter((i) => i >= 0);
   const link = (g: number) => (
     <Link key={cat.groups[g]!.key} label={groupTitle(cat.groups[g]!, t)} value={stateText(values?.groups[g], t)}
       focusKey={`@part:${cat.groups[g]!.key}`} onPress={() => go({ part: g })} />
   );
-  const fams = families(cat);
+  const others = hubsOf(cat);
   return (
     <Column>
       <Section title={t("Story")} collapsible={false}>{of(false).map(link)}</Section>
       <Section title={t("Side quests")} collapsible={false}>{of(true).map(link)}</Section>
-      {fams.length ? (
+      {others.length ? (
         <Section title={t("Everything else")} collapsible={false}>
-          {fams.map((fam) => {
-            const on = fam.flags.filter((f) => (values?.flags[f] ?? 0) > 0).length;
+          {others.map((hub) => {
+            const on = hub.flags.filter((f) => (values?.flags[f] ?? 0) > 0).length;
             return (
-              <Link key={fam.key} label={t(fam.title)} value={`${on} / ${fam.flags.length}`}
-                focusKey={`@family:${fam.key}`} onPress={() => go({ family: fam.key })} />
+              <Link key={hub.key} label={hub.named ? hub.title : t(hub.title)} value={`${on} / ${hub.flags.length}`}
+                focusKey={`@hub:${hub.key}`} onPress={() => go({ hub: hub.key })} />
             );
           })}
         </Section>
@@ -238,12 +250,12 @@ function ProgressPage(): UiNode {
   const cat = n.catalog;
   if (!cat)
     return <Column><Lines n={n} /></Column>;
-  const fam = to && "family" in to ? families(cat).find((f) => f.key === to.family) : undefined;
+  const hub = to && "hub" in to ? hubsOf(cat).find((h) => h.key === to.hub) : undefined;
   return (
     <Column>
       <Lines n={n} />
       {to && "part" in to && cat.groups[to.part] ? <PartPage cat={cat} values={n.values} g={to.part} />
-        : fam ? <FamilyPage cat={cat} values={n.values} fam={fam} />
+        : hub ? <HubPage cat={cat} values={n.values} hub={hub} />
         : <PartsList cat={cat} values={n.values} />}
     </Column>
   );
@@ -251,24 +263,40 @@ function ProgressPage(): UiNode {
 
 function CollectiblesPage(): UiNode {
   const n = useSyncExternalStore(subscribe, snapshot);
+  const [picked, setPicked] = useState<ReadonlySet<CollectibleKind>>(() => new Set());
   const cat = n.catalog;
   if (!cat)
     return <Column><Lines n={n} /></Column>;
   const sum = totals(cat, n.values);
   const count = ([done, of]: number[]) => `${done} / ${of}`;
+  // (the counts are the filters: one picked shows its kind alone in every area, more show those; none picked, all)
+  const pick = (k: CollectibleKind) => setPicked((p) => {
+    const next = new Set(p);
+    if (!next.delete(k))
+      next.add(k);
+    return next;
+  });
+  const names: Record<CollectibleKind, string> = { skulltula: t("Gold Skulltulas"),
+    heart: t("Pieces of heart in the world"), chest: t("Chests") };
+  const shown = cat.areas.map((a) => [a, areaCount(cat, n.values, a, picked)] as const).filter(([, c]) => c[1] > 0);
   return (
     <Column>
       <Lines n={n} />
       <Section title={t("Found")} collapsible={false}>
-        <Fact label={t("Gold Skulltulas")} value={count(sum.skulltula)} />
-        <Fact label={t("Pieces of heart in the world")} value={count(sum.heart)} />
-        <Fact label={t("Chests")} value={count(sum.chest)} />
+        <Row>
+          {COLLECTIBLE_KINDS.map((k) => (
+            <Button key={k} focusKey={`@filter:${k}`} variant={picked.has(k) ? "primary" : "secondary"}
+              label={names[k]} help={t("Show this kind alone in the areas below; pick another to show it too.")}
+              onPress={() => pick(k)}>
+              {`${names[k]}  ${count(sum[k])}`}
+            </Button>
+          ))}
+        </Row>
       </Section>
       <Section title={t("Areas")} collapsible={false}>
-        {cat.areas.map((a) => (
-          <Section key={a.folder} id={`collectibles:${a.folder}`} title={a.name} value={count(areaCount(cat, n.values, a))}
-            shut>
-            <AreaRows cat={cat} values={n.values} a={a} />
+        {shown.map(([a, c]) => (
+          <Section key={a.folder} id={`collectibles:${a.folder}`} title={a.name} value={count(c)} shut>
+            <AreaRows cat={cat} values={n.values} a={a} picked={picked} />
           </Section>
         ))}
       </Section>

@@ -15,6 +15,9 @@
 //!
 //! **Changes** go through the game's own setters (`game_core::flags`' queued ones), a Bool64 in place (the game has no
 //! setter for that kind), the items a group gives through the Debug tools' action queue, as the Inventory pages give them.
+//! A chest's or a collectible's row ticked gives what it holds, unticked takes it back ([`gifts_of`]): an item, an
+//! amount (rupees, ammunition, a Gold Skulltula's token), a piece of heart, a dungeon's small key, map, compass or boss
+//! key.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -24,7 +27,7 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
 use game_core::flags::{Bool64Cursor, FlagKind, GameData};
 use progress::extract::Files;
-use progress::{Catalog, Change, Kind};
+use progress::{Catalog, Change, Collectible, Gift, Kind};
 use serde_json::{Value as J, json};
 
 use game_sites::MainThread;
@@ -428,7 +431,7 @@ impl ProgressHostService {
 
 /// One of the Inventory editor's items had or not, through the Debug tools' queue (as the Inventory pages give it):
 /// whether a change was queued.
-fn give(item: &str, have: bool) -> bool {
+fn give_item(item: &str, have: bool) -> bool {
     let Some(i) = game_core::travel::INVENTORY_ITEMS.iter().position(|n| *n == item) else { return false };
     let had = game_core::travel::inventory().counts.get(i).copied().flatten().map(|c| c > 0);
     if had.is_none_or(|h| h == have) {
@@ -438,6 +441,62 @@ fn give(item: &str, have: bool) -> bool {
     let toggle = i32::try_from(game_core::debug::INVENTORY_TOGGLE).unwrap_or(200);
     game_core::debug::queue_action(game_core::debug::INVENTORY_ACTION + i * 256 + toggle);
     true
+}
+
+/// An amount of one of the Inventory editor's counted items added (taken when negative, never past none), through the
+/// Debug tools' queue in steps the Inventory page's edits take (at most 63 each): whether a change was queued.
+fn count(item: &str, delta: i32) -> bool {
+    let Some(i) = game_core::travel::INVENTORY_ITEMS.iter().position(|n| *n == item) else { return false };
+    let Some(had) = game_core::travel::inventory().counts.get(i).copied().flatten() else { return false };
+    let mut d = delta.max(-had);
+    let Ok(i) = i32::try_from(i) else { return false };
+    let queued = d != 0;
+    while d != 0 {
+        let step = d.clamp(-63, 63);
+        game_core::debug::queue_action(game_core::debug::INVENTORY_ACTION + i * 256 + 64 + step);
+        d -= step;
+    }
+    queued
+}
+
+/// What ticking flag `i`'s row gives (unticking takes it back): its chest's gifts, a Gold Skulltula's token, a piece of
+/// heart.
+fn gifts_of(cat: &Catalog, i: usize) -> Vec<Gift> {
+    if let Some(c) = cat.chests.iter().find(|c| c.flag == i) {
+        return c.gives.clone();
+    }
+    let placed = cat.areas.iter().flat_map(|a| &a.placed).find(|p| p.flag == i);
+    match placed.map(|p| p.kind) {
+        Some(Collectible::Skulltula) => vec![Gift::Count { item: "Item_Token_Gold".into(), n: 1 }],
+        Some(Collectible::Heart) => vec![Gift::HeartPiece],
+        None => Vec::new(),
+    }
+}
+
+impl ProgressHostService {
+    /// `gift` given (else taken back), `now` the flags' values as [`values`](Self::values) gave them; an item, an
+    /// amount or a piece of heart only while the Debug tools are on (their queue makes it): whether a change was made.
+    fn bestow(&mut self, cat: &Catalog, gift: &Gift, give: bool, now: &[Option<i64>], tools: bool) -> bool {
+        match gift {
+            Gift::Have { item } => tools && give_item(item, give),
+            Gift::Count { item, n } => tools && count(item, if give { *n } else { -n }),
+            Gift::HeartPiece => {
+                if tools {
+                    game_core::debug::queue_action(game_core::debug::HEART_PIECE_ACTION + i32::from(!give));
+                }
+                tools
+            }
+            Gift::Flag { flag, n } => {
+                let was = now.get(*flag).copied().flatten();
+                let raw = match cat.flags.get(*flag).map(|f| f.kind) {
+                    Some(Kind::Int) => (was.unwrap_or(0) + if give { *n } else { -n }).max(0),
+                    Some(_) => i64::from(give),
+                    None => return false,
+                };
+                was != Some(raw) && self.write(cat, *flag, raw, was)
+            }
+        }
+    }
 }
 
 impl Services {
@@ -582,8 +641,28 @@ impl ProgressHostApi for Services {
             return Ok(false);
         }
         let mut svc = self.progress_host.borrow_mut();
-        let now = svc.values(cat, true).get(i).copied().flatten();
-        Ok(now == Some(raw) || svc.write(cat, i, raw, now))
+        let values = svc.values(cat, true);
+        let now = values.get(i).copied().flatten();
+        if now == Some(raw) {
+            return Ok(true);
+        }
+        if !svc.write(cat, i, raw, now) {
+            return Ok(false);
+        }
+        // (a chest's or a collectible's row: what it holds given, or taken back)
+        let gifts = if matches!(f.kind, Kind::Bool | Kind::Bool64) { gifts_of(cat, i) } else { Vec::new() };
+        if !gifts.is_empty() {
+            let tools = game_core::debug::tools_on();
+            let made = gifts.iter().filter(|g| svc.bestow(cat, g, raw != 0, &values, tools)).count();
+            host_sys::log::info(&format!(
+                "progress: {} {}: {made} of {} gifts {}",
+                if f.name.is_empty() { "a placement" } else { &f.name },
+                if raw != 0 { "ticked" } else { "unticked" },
+                gifts.len(),
+                if raw != 0 { "given" } else { "taken back" },
+            ));
+        }
+        Ok(true)
     }
 
     fn group(&self, _cx: &mut CallCx<'_>, group: i64, done: bool) -> ApiResult<i64> {
@@ -604,7 +683,7 @@ impl ProgressHostApi for Services {
         for c in changes {
             let ok = match c {
                 Change::Flag { flag, value } => svc.write(cat, flag, value, get(flag)),
-                Change::Item { item, have } => tools && give(&item, have),
+                Change::Item { item, have } => tools && give_item(&item, have),
             };
             made += i64::from(ok);
         }
@@ -635,6 +714,7 @@ mod tests {
                 area: "A".into(),
                 key: Some("Weapon_Range_Bow".into()),
                 matters: true,
+                gives: vec![Gift::Have { item: "Weapon_Range_Bow".into() }],
             }],
             ..Catalog::default()
         }

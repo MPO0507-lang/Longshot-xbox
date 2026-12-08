@@ -275,6 +275,8 @@ pub const INVENTORY_ACTION: i32 = 3000;
 pub const POUCH_ACTION: i32 = 200;
 /// The hour's first action code: hour `h` is this plus `h`.
 pub const HOUR_ACTION: i32 = 100;
+/// A piece of heart given (this) or taken (this plus 1): four make a heart (the Progress pages' collectibles).
+pub const HEART_PIECE_ACTION: i32 = 4;
 /// The Inventory page's operation that unlocks (adds one) or relocks (removes all).
 pub const INVENTORY_TOGGLE: u32 = 200;
 
@@ -302,6 +304,11 @@ pub enum Action {
         /// The operation.
         op: u32,
     },
+    /// A piece of heart given (else taken): four make a heart, a heart taken leaves three.
+    HeartPiece {
+        /// Given (else taken).
+        add: bool,
+    },
 }
 
 impl Action {
@@ -320,6 +327,8 @@ impl Action {
             Some(Action::PouchEdit(code))
         } else if (HOUR_ACTION..HOUR_ACTION + 24).contains(&code) {
             Some(Action::SetHour((code - HOUR_ACTION) as u32))
+        } else if code == HEART_PIECE_ACTION || code == HEART_PIECE_ACTION + 1 {
+            Some(Action::HeartPiece { add: code == HEART_PIECE_ACTION })
         } else if code == 2 {
             Some(Action::Mark)
         } else if code == 3 {
@@ -340,6 +349,7 @@ impl Action {
             Action::AgeSwitch => AGE_ACTION,
             Action::Teleport(i) => TELEPORT_ACTION + i as i32,
             Action::Inventory { item, op } => INVENTORY_ACTION + item as i32 * 256 + op as i32,
+            Action::HeartPiece { add } => HEART_PIECE_ACTION + i32::from(!add),
         }
     }
 }
@@ -559,6 +569,7 @@ impl Tools {
                 }
             }
             Some(Action::PouchEdit(code)) => edit_pouch(g, code),
+            Some(Action::HeartPiece { add }) => heart_piece(g, add),
             Some(Action::SetHour(h)) => set_time(g, h),
             Some(Action::Mark | Action::Return) | None => {}
         }
@@ -1088,6 +1099,36 @@ pub fn edit_pouch(g: &mut GuestCtx<'_>, code: i32) {
     }
 }
 
+/// A piece of heart given or taken (the Progress pages' collectibles): the pieces Link holds (0 to 3, the pouch's
+/// `Obj_Heart_Piece`) one more or one fewer; a fourth makes a heart (his most life 4 more, in quarters, the pieces 0), and
+/// one taken from none takes a heart back (never below the 3 he starts with) and leaves three.
+pub fn heart_piece(g: &mut GuestCtx<'_>, add: bool) {
+    const PIECE: &str = "Obj_Heart_Piece";
+    let Some(held) = travel::pouch_count(g, PIECE) else {
+        log::info("cheats: piece of heart: no pouch to change");
+        return;
+    };
+    let Some(mgr) = GameData::current() else { return };
+    let most = mgr.number(crate::flags::FlagKind::Int, crate::layout::travel::PLAYER_MAX_LIFE).unwrap_or(0);
+    let (pieces, life) = match (add, held) {
+        (true, h) if h >= 3 => (-h, 4),
+        (true, _) => (1, 0),
+        (false, 0) if most > 12 => (3, -4),
+        (false, 0) => (0, 0),
+        (false, _) => (-1, 0),
+    };
+    if life != 0 && mgr.add_int_queued(g, crate::layout::travel::PLAYER_MAX_LIFE, life).is_err() {
+        log::info("cheats: piece of heart: most life unavailable");
+        return;
+    }
+    let status = if pieces == 0 { None } else { travel::pouch_add(g, PIECE, pieces) };
+    log::info(&format!(
+        "cheats: piece of heart {} (held {held}, pieces {pieces:+}, most life {life:+}, event status {})",
+        if add { "given" } else { "taken" },
+        status.unwrap_or(-1)
+    ));
+}
+
 /// An Inventory page edit (`game_inventory_edit`): a song learned or forgotten (its saved flag; songs have no
 /// quantity), an item unlocked (one) or relocked (all), or a quantity changed. A mask returns whichever mask is in
 /// the shared slot first, and is added as `Item_Mask_X`, as the shop does, and removed under whichever spelling holds
@@ -1264,6 +1305,8 @@ mod tests {
             Action::Teleport(30),
             Action::Inventory { item: 0, op: 64 },
             Action::Inventory { item: travel::INVENTORY_ITEMS.len() - 1, op: INVENTORY_TOGGLE },
+            Action::HeartPiece { add: true },
+            Action::HeartPiece { add: false },
         ] {
             assert_eq!(Action::from_code(a.code()), Some(a), "{a:?}");
         }

@@ -67,7 +67,16 @@ export interface ProgressHostChest {
   readonly area: string;
   /** It gives a key item, or a dungeon's key, map or compass. */
   readonly matters: boolean;
+  /** What its row gives when ticked and takes back when unticked: one of the Inventory editor's items, an amount of a
+   *  counted one (rupees, ammunition), one of `flags` (a dungeon's map, compass or boss key set, its small keys added to),
+   *  a piece of heart. */
+  readonly gives?: readonly ProgressHostGift[];
 }
+export type ProgressHostGift =
+  | { readonly kind: "have"; readonly item: string }
+  | { readonly kind: "count"; readonly item: string; readonly n: number }
+  | { readonly kind: "flag"; readonly flag: number; readonly n: number }
+  | { readonly kind: "heartPiece" };
 export interface ProgressHostArea {
   readonly folder: string;
   /** Its name in the player's language. */
@@ -90,6 +99,8 @@ export interface ProgressHostCatalog {
   /** The places the game uses the flags at, by their files' names: a room's or an area's logic
    *  (`ForestTemple_Level_Room_12`), a cutscene's flow (`Dm_ForestTemple_0010`), a talk's (`Npc_Hylia_003_Adult`). */
   readonly places: readonly string[];
+  /** The places that are event flows (a cutscene's, a talk's, an event's), in `places`; the others are logic files. */
+  readonly flows: readonly number[];
 }
 /** The values now: each flag's (a chapter's as its step's index; null not known: no save, or a placement the save has
  *  not met yet), and each group's state (0 not done, 1 part done, 2 done; -1 not known). */

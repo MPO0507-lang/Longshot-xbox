@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 /// The catalog's shape: a cache of another is made again (raise it with any change to what the extract finds or how).
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// A flag's kind: which container of the game's keeps it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -117,6 +117,36 @@ pub struct Chest {
     /// It matters to the story: it gives a key item or a dungeon's small key, map, compass or boss key (rupee,
     /// ammunition and seed chests do not).
     pub matters: bool,
+    /// What its row gives when ticked, and takes back when unticked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gives: Vec<Gift>,
+}
+
+/// What a chest gives Link (its row ticked gives it, unticked takes it back).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Gift {
+    /// One of the Inventory editor's items, had or not.
+    Have {
+        /// Its name (`game_core::travel::INVENTORY_ITEMS`').
+        item: String,
+    },
+    /// An amount of one of the Inventory editor's counted items (ammunition, the rupees).
+    Count {
+        /// Its name.
+        item: String,
+        /// How many.
+        n: i32,
+    },
+    /// A flag of [`Catalog::flags`]: a Bool set (a dungeon's map, compass, boss key), an Int added to (its small keys).
+    Flag {
+        /// The flag.
+        flag: usize,
+        /// What an Int is added to by.
+        n: i64,
+    },
+    /// A piece of heart (four make a heart).
+    HeartPiece,
 }
 
 /// A group of the Progress page: a part of the story or a side quest.
@@ -248,6 +278,10 @@ pub struct Catalog {
     /// area's logic, a cutscene's or a talk's flow.
     #[serde(default)]
     pub places: Vec<String>,
+    /// The places that are event flows (a cutscene's, a talk's, an event's), in [`Catalog::places`]; the others are
+    /// logic files.
+    #[serde(default)]
+    pub flows: Vec<usize>,
 }
 
 impl Catalog {

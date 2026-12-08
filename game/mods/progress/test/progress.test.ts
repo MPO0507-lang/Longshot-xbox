@@ -4,8 +4,8 @@
 // (game/crates/progress), the reads and writes api::services::progress_host's.
 
 import type { ProgressHostCatalog, ProgressHostValues } from "longshot/progress-host";
-import { OPTION_BYTES, STATES, areaCount, areaRows, chestLabel, fit, flagKey, groupKey, groupSections, groupTitle, keyOf, readable, stateText, totals,
-  wholePick } from "../src/view.ts";
+import { OPTION_BYTES, STATES, areaCount, areaRows, chestLabel, fit, flagKey, groupKey, groupTitle, hubSections, hubs, keyOf,
+  partSections, placeOf, readable, sectionCount, sectionRows, setBy, stateText, storyRows, totals, wholePick } from "../src/view.ts";
 
 type Game = any;
 type Assert = any;
@@ -15,25 +15,38 @@ const tr = (s: string) => `~${s}`;
 const CAT: ProgressHostCatalog = {
   flags: [
     { kind: "enum", name: "Step_SageOfForest", chapter: 0 },
-    { kind: "bool", name: "ForestTemple_OpenDoor" },
+    { kind: "bool", name: "ForestTemple_OpenDoor", home: 0, by: "HoldDungeonRoomQueryIsInCurrentRoom", also: [2] },
     { kind: "bool", name: "IsTreasureBoxOpen.77" },
     { kind: "bool", name: "IsTreasureBoxOpen.78" },
-    { kind: "bool", name: "ForestTemple_IsInBattle" },
+    { kind: "bool", name: "ForestTemple_IsInBattle", home: 3, by: "ActorLogicEventRequestActor" },
     { kind: "bool64", name: "" },
     { kind: "bool64", name: "" },
     { kind: "bool64", name: "" },
     { kind: "int", name: "Counter" },
+    { kind: "bool", name: "ForestTemple_Room3Torch", home: 1, by: "Gimmick_FocusOnGimmick_Torch" },
+    { kind: "bool", name: "Mido_Talked", home: 4 },
+    { kind: "bool", name: "KokiriForest_A", home: 5 },
+    { kind: "bool", name: "KokiriForest_B", home: 5 },
+    { kind: "bool", name: "KokiriForest_C", home: 6 },
+    { kind: "bool", name: "KokiriForest_D", home: 5 },
+    { kind: "bool", name: "LostWoods_Seen", home: 7 },
+    { kind: "bool", name: "Lonely_Unused" },
+    { kind: "bool", name: "IsVisitLocation.ForestTemple" },
   ],
+  places: ["ForestTemple_Level_Room_12", "ForestTemple_Level_Room_3", "Dm_ForestTemple_0010", "ForestTempleBoss_Level_Room_01",
+    "Npc_Mido", "KokiriForest_Level_Area_02", "Dm_KokiriForest_0100", "LostWoods_Level_Area_01"],
+  flows: [2, 4, 6],
+  rest: [10, 11, 12, 13, 14, 15, 16],
   chapters: [{ flag: 0, title: "Forest Temple Mysteries", steps: [
     { name: "NotReady" }, { name: "Ready", done: "Go to the forest.", next: "Find the temple." }, { name: "Complete", done: "Saved the sage." },
   ] }],
   groups: [
     { key: "forest_temple", label: "Forest Temple", name: "Waldtempel", side: false, steps: [{ chapter: 0, to: 2, from: 0 }],
-      flags: [1, 8], chests: [0, 1], opens: [], rewards: [], shown: [4] },
+      flags: [1, 8, 9, 17], chests: [0, 1], opens: [], rewards: [], shown: [4] },
     { key: "epona", label: "Epona", side: true, steps: [], flags: [], chests: [], opens: [], rewards: [], shown: [] },
   ],
   chests: [
-    { flag: 2, item: "Item_Range_Bow", area: "ForestTemple", matters: true },
+    { flag: 2, item: "Item_Range_Bow", area: "ForestTemple", matters: true, gives: [{ kind: "have", item: "Weapon_Range_Bow" }] },
     { flag: 3, item: "TBox_Rupee_Red", area: "ForestTemple", matters: false },
   ],
   areas: [
@@ -45,7 +58,7 @@ const CAT: ProgressHostCatalog = {
   items: { Item_Range_Bow: "Fairy Bow" },
 };
 
-const VALUES: ProgressHostValues = { flags: [1, 1, 1, 0, 0, 1, null, 0, 4], groups: [1, -1] };
+const VALUES: ProgressHostValues = { flags: [1, 1, 1, 0, 0, 1, null, 0, 4, 0, 1, 0, 0, 0, 0, 0, 0, 1], groups: [1, -1] };
 
 export default {
   "a row's key names a whole part or a flag": async (_game: Game, assert: Assert) => {
@@ -71,10 +84,9 @@ export default {
     assert.equal(groupTitle(CAT.groups[1]!, tr), "~Epona");
   },
 
-  "a group's rows: the whole part, its chapter's steps, its switches and chests, its other flags apart": async (_g: Game, assert: Assert) => {
-    const [main, shown] = groupSections(CAT, VALUES, 0, tr);
-    const rows = main!.items;
-    assert.deepEqual(rows.map((r) => r.key), ["g:0", "f:0", "f:1", "f:8", "f:2", "f:3"]);
+  "a part's story: the whole part, then its chapters' steps": async (_g: Game, assert: Assert) => {
+    const rows = storyRows(CAT, VALUES, 0, tr);
+    assert.deepEqual(rows.map((r) => r.key), ["g:0", "f:0"]);
     const whole = rows[0] as any;
     assert.equal(whole.kind, "level");
     assert.equal(whole.value, 1, "part done");
@@ -83,16 +95,62 @@ export default {
     assert.equal(step.label, "Forest Temple Mysteries");
     assert.deepEqual(step.levels, ["0. NotReady", "1. Go to the forest.", "2. Saved the sage."]);
     assert.equal(step.value, 1);
-    assert.equal(step.help, "Find the temple.", "what to do next, at the step it is at");
-    assert.equal(rows[2]!.label, "Forest Temple · Open Door", "a switch named in words");
-    assert.equal(rows[2]!.help, "ForestTemple_OpenDoor", "the game's own name as its help");
-    assert.equal((rows[3] as any).kind, "count");
-    assert.equal((rows[3] as any).value, 4);
-    assert.equal(rows[4]!.label, "~Chest: Fairy Bow", "the item's name in the player's language");
-    assert.equal(rows[5]!.label, "~Chest: Rupee Red", "no name: the drop's own, tidied");
-    assert.equal((rows[4] as any).value, true);
-    assert.equal(shown!.title, "~Other flags");
-    assert.deepEqual(shown!.items.map((r) => r.label), ["Forest Temple · Is In Battle"]);
+    assert.equal(step.help, "Go to the forest. Find the temple.", "the step it is at in full, then what to do next");
+  },
+
+  "a part's page: the areas seen, its chests, its flags by the room the game sets them in, in order, the boss's last": async (_g: Game, assert: Assert) => {
+    const all = partSections(CAT, 0, tr);
+    assert.deepEqual(all.map((s) => s.title), ["Visited", "Chests", "~Room 3", "~Room 12", "Elsewhere", "~Room 1 (Forest Temple Boss)"]);
+    const [seen] = sectionRows(CAT, VALUES, all[0]!, tr);
+    assert.equal(seen!.label, "Forest Temple", "an area seen: its name");
+    assert.equal((seen as any).value, true);
+    const secs = all.slice(1);
+    assert.deepEqual(secs.map((s) => s.flags), [[], [9], [1], [8], [4]]);
+    assert.deepEqual(secs[0]!.chests, [0, 1]);
+    const chests = sectionRows(CAT, VALUES, secs[0]!, tr);
+    assert.match(chests[0]!.help ?? "", /Ticked gives what it holds/, "a chest that gives something says so");
+    assert.ok(!/Ticked gives/.test(chests[1]!.help ?? ""), "one that gives nothing known does not say so");
+    assert.equal(chests[0]!.label, "~Chest: Fairy Bow", "the item's name in the player's language");
+    assert.equal(chests[1]!.label, "~Chest: Rupee Red", "no name: the drop's own, tidied");
+    assert.equal((chests[0] as any).value, true);
+    const [door] = sectionRows(CAT, VALUES, secs[2]!, tr);
+    assert.equal(door!.label, "Open Door", "named in words, without the part's area");
+    assert.equal(door!.help, "~Set when Link enters the room. ~Also used in: Forest Temple ~Cutscene 0010. ForestTemple_OpenDoor",
+      "what sets it, where else the game uses it, its name in the game");
+    const [counter] = sectionRows(CAT, VALUES, secs[3]!, tr);
+    assert.equal((counter as any).kind, "count");
+    assert.equal((counter as any).value, 4);
+    assert.equal(counter!.help, "Counter", "nothing known of it: its name alone");
+    assert.deepEqual(sectionCount(CAT, VALUES, secs[0]!), [1, 2]);
+    assert.deepEqual(sectionCount(CAT, VALUES, secs[3]!), [1, 1], "a count above 0 is on");
+  },
+
+  "a place in words, from its file's name": async (_g: Game, assert: Assert) => {
+    const p = (k: string) => { const x = placeOf(k); return [x.kind, x.area, x.title]; };
+    assert.deepEqual(p("ForestTemple_Level_Room_07"), ["room", "ForestTemple", "Room 7"]);
+    assert.deepEqual(p("ForestTempleBoss_Level_Room_01"), ["boss", "ForestTempleBoss", "Room 1"]);
+    assert.deepEqual(p("HyruleField_Level_Area_03"), ["area", "HyruleField", "Area 3"]);
+    assert.deepEqual(p("Dm_ForestTemple_0010"), ["cutscene", "ForestTemple", "Cutscene 0010"]);
+    assert.deepEqual(p("Npc_Mido_Child"), ["talk", "", "Mido · Child"]);
+    assert.deepEqual(p("NPC_Kokiri_DekuScrub_Talk"), ["talk", "", "Kokiri · Deku Scrub · Talk"]);
+    assert.deepEqual(p("InsideTheDekuTree_Level_Room_L_Common_865f"), ["room", "InsideTheDekuTree", "Room L"]);
+    assert.deepEqual(p("HidingHole_Hole_23"), ["grotto", "HidingHole", "Grotto 23"]);
+    assert.deepEqual(p("Navi_EnemyHint_Boss"), ["logic", "Navi", "Enemy Hint · Boss"], "not the boss's: a Navi hint");
+    const ev = placeOf("SageOfSpirit_RescueCarpenter", undefined, true);
+    assert.deepEqual([ev.kind, ev.title], ["event", "Sage Of Spirit · Rescue Carpenter"], "an event flow");
+    assert.ok(placeOf("InsideTheDekuTree_Level_Room_B").order < placeOf("InsideTheDekuTree_Level_Room_K").order, "rooms by letter");
+    assert.equal(setBy("ActorLogicTreasureBox"), "Set when its chest is opened.");
+    assert.equal(setBy("HoldActorObserverBySensorHitInfo(Obj_MovableBox_A_05)"), "Set when Obj · Movable Box · A · 05 reaches a spot.");
+    assert.equal(setBy(undefined), "");
+  },
+
+  "the other flags: a page for each area with four or more, the rest under other places, then talks and the unused": async (_g: Game, assert: Assert) => {
+    const all = hubs(CAT);
+    assert.deepEqual(all.map((h) => [h.key, h.title, h.flags.length]),
+      [["KokiriForest", "Kokiri Forest", 4], ["@other", "Other places", 1], ["@talks", "Talks", 1], ["@none", "Not used by the game's files", 1]]);
+    const kokiri = hubSections(CAT, all[0]!, tr);
+    assert.deepEqual(kokiri.map((s) => [s.title, s.flags]), [["~Area 2", [11, 12, 14]], ["~Cutscene 0100", [13]]]);
+    assert.equal(sectionRows(CAT, VALUES, kokiri[0]!, tr)[0]!.label, "A", "without the area's name");
   },
 
   "a game name in words": async (_g: Game, assert: Assert) => {
@@ -103,9 +161,9 @@ export default {
   },
 
   "with no save, every row is shown off and cannot be changed": async (_g: Game, assert: Assert) => {
-    const [main] = groupSections(CAT, null, 0, tr);
-    assert.ok(main!.items.every((r) => r.disabled === true), "no values: nothing to change");
-    assert.equal((main!.items[0] as any).value, 0);
+    const rows = [...storyRows(CAT, null, 0, tr), ...partSections(CAT, 0, tr).flatMap((s) => sectionRows(CAT, null, s, tr))];
+    assert.ok(rows.every((r) => r.disabled === true), "no values: nothing to change");
+    assert.equal((rows[0] as any).value, 0);
   },
 
   "the collectibles: counted by kind, each area's rows numbered, its maps named where it has several": async (_g: Game, assert: Assert) => {
@@ -123,6 +181,12 @@ export default {
     assert.deepEqual(areaCount(CAT, VALUES, CAT.areas[0]!), [forest.done, forest.items.length]);
     assert.deepEqual(areaCount(CAT, VALUES, CAT.areas[1]!), [kokiri.done, kokiri.items.length]);
     assert.deepEqual(areaCount(CAT, null, CAT.areas[0]!), [0, 3], "no save: none done");
+    // (the counts are filters: a kind picked, the areas show it alone)
+    const skulls = new Set(["skulltula"] as const);
+    assert.deepEqual(areaRows(CAT, VALUES, CAT.areas[0]!, tr, skulls).items.map((r) => r.label), ["~Gold Skulltula 1"]);
+    assert.deepEqual(areaCount(CAT, VALUES, CAT.areas[0]!, skulls), [1, 1]);
+    assert.deepEqual(areaCount(CAT, VALUES, CAT.areas[1]!, new Set(["chest"] as const)), [0, 0], "no chests: none to show");
+    assert.deepEqual(areaRows(CAT, VALUES, CAT.areas[1]!, tr, new Set(["heart", "skulltula"] as const)).items.length, 2);
   },
 
   "a text cut to the UI's bytes at a character, with an ellipsis; a short one left as it is": async (_g: Game, assert: Assert) => {
@@ -137,7 +201,7 @@ export default {
     // (a chapter whose step says a long sentence: its options fit, the help says it whole)
     const cat = { ...CAT, chapters: CAT.chapters.map((c, i) => i === 0
       ? { ...c, steps: c.steps.map((s) => ({ ...s, done: long })) } : c) };
-    const rows = groupSections(cat, VALUES, 0, (x) => x)[0]!.items;
+    const rows = storyRows(cat, VALUES, 0, (x) => x);
     for (const r of rows)
       for (const l of (r as { levels?: string[] }).levels ?? [])
         assert.ok(bytes(l) <= OPTION_BYTES, `${r.label}: an option of ${bytes(l)} bytes`);
