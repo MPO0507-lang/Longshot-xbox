@@ -231,6 +231,7 @@ struct State {
     // and that size held a moment too: a new feature for another, not one for each Render resolution step passed)
     unsigned feature_size = 0;
     dlss_checks::PresetSettle size_settle;
+    unsigned full_frames_held = 0;   // (full-size frames in a row not given to a feature made for a smaller size: below)
     // (made for the game's native HDR (the game presenting its own HDR10 picture: present_native_pq): its scene colour goes
     // past 1 there, and an LDR feature fed the colour clamped to 1 cut every highlight at the paper white, a flat, SDR-looking
     // picture. Then the feature takes HDR colour, linear, with its own exposure, and the chain does not clamp it: hdr())
@@ -1377,6 +1378,15 @@ int prepare(VkCommandBuffer cmd, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t
     const unsigned largest = largest_w << 16 | largest_h;
     const bool other_size =
         s.size_settle.pick(largest, s.feature_size, s.feature != nullptr, texture_frame_no(), kPresetSettle) != s.feature_size;
+    // (a full-size frame while the largest size is smaller: the frame after DLAA, or the game's first ones before its size
+    // follows the row. A feature evaluated there takes full-size buffers and keeps them: the game's own upscale draws it, a
+    // feature only sees the frames at its size. At most kFullFramesHeld in a row, should the game stay at full size)
+    static constexpr unsigned kFullFramesHeld = 30;
+    if (!native_aa && largest_w && largest_w < ow && rw == ow && rh == oh && s.full_frames_held < kFullFramesHeld) {
+        s.full_frames_held++;
+        return *fail = "a full-size frame before the Render resolution's size", 0;
+    }
+    s.full_frames_held = 0;
     const unsigned retained_preset = preset_for_mode(feature_quality.load(std::memory_order_relaxed));
     if (s.feature && s.feature_ow == ow && s.feature_oh == oh && rw <= s.feature_rw && rh <= s.feature_rh &&
         rw >= s.min_rw && rh >= s.min_rh && s.feature_preset == retained_preset &&

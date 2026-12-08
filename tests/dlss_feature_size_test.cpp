@@ -48,6 +48,7 @@ struct State {
     dlss_checks::PresetSettle mode_settle;
     unsigned feature_size = 0;
     dlss_checks::PresetSettle size_settle;
+    unsigned full_frames_held = 0;
     NVSDK_NGX_Handle* feature = nullptr;
     unsigned feature_ow = 0, feature_oh = 0, feature_rw = 0, feature_rh = 0, min_rw = 0, min_rh = 0;
     unsigned feature_preset = 0;
@@ -294,6 +295,14 @@ int main() {
     assert(call(3154, 1320, iw, ih) == 2 && captured.Feature.InWidth == 3154 && captured.Feature.InHeight == 1320);
     frame = 100;
     assert(call(2294, 960, iw, ih) == 1 && call(1720, 720, iw, ih) == 1 && call(3154, 1320, iw, ih) == 1 && creations == 1);
+    // (DLAA to 75 %: the first frames still come at full size. They are not given to a feature (the game's own upscale draws
+    // them), at most 30 in a row; the feature is made from the first frame at 75 %, at its size)
+    ranged(); share = 7500; frame = 0;
+    assert(call(3440, 1440, iw, ih) == 0 && call(3440, 1440, iw, ih) == 0 && creations == 0);
+    assert(call(2580, 1080, iw, ih) == 2 && creations == 1 && captured.Feature.InWidth == 2580);
+    assert(call(3440, 1440, iw, ih) == 0 && creations == 1);   // (one again later: not given to the 75 % feature either)
+    for (int i = 0; i < 29; i++) call(3440, 1440, iw, ih);
+    assert(call(3440, 1440, iw, ih) == 1 && creations == 1);   // (the 31st in a row: the game stays at full size, taken)
     // (a fixed step's first frame at its size before the row has settled (a load right after the change): made at once, as
     // the first feature always is, at that size)
     ranged(); share = 9167; frame = 0;
