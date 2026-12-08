@@ -353,6 +353,8 @@ pub struct Core {
     glyphs: u32,
     /// The previous and next tab keys' names the keys' prompts show ("Q E" on a US keyboard: [`tab_keys`]).
     tab_keys: String,
+    /// The places `tab_keys` was named from (`Input::places`' last two), so it is named again only when they change.
+    tab_places: [u16; 2],
     last: Input,
     caret_t: f32,
     out: Output,
@@ -586,6 +588,7 @@ impl Core {
             hosted_now: false,
             glyphs: 0,
             tab_keys: tab_keys([0; 6]),
+            tab_places: [0; 2],
             last: Input::default(),
             caret_t: 0.0,
             out: Output::default(),
@@ -1392,11 +1395,15 @@ impl Core {
                 d.all_dirty = true;
             }
         }
-        let tabs = tab_keys(input.places);
-        if input.glyphs != self.glyphs || tabs != self.tab_keys {
-            // (each ButtonPrompt is as wide as its cap's text, which the glyphs and the tab keys' names choose)
+        let tab_places = [input.places[4], input.places[5]];
+        if input.glyphs != self.glyphs || tab_places != self.tab_places {
+            // (each ButtonPrompt is as wide as its cap's text, which the glyphs and the tab keys' names choose; the
+            //  names are made only when their places change, not each tick)
             self.glyphs = input.glyphs;
-            self.tab_keys = tabs;
+            if tab_places != self.tab_places {
+                self.tab_places = tab_places;
+                self.tab_keys = tab_keys(input.places);
+            }
             for d in self.mods.values_mut() {
                 d.all_dirty = true;
             }

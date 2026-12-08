@@ -1060,6 +1060,8 @@ fn the_tab_keys_caps_name_the_keyboard_layouts_keys() {
     assert_eq!(crate::paint::prompt_text(crate::ops::Action::Tabs, None, &u.core.tab_keys, 0), "A E");
     assert_eq!(crate::paint::prompt_text(crate::ops::Action::Tabs, None, &u.core.tab_keys, 1), "LB RB", "a pad's");
     assert_eq!(tab_keys([0xBC, 0x41, 0x4F, 0x45, 0xDE, 0xBE]), "' .", "Dvorak");
+    let _ = u.core.tick(&Input::default(), 1280, 720);
+    assert_eq!(u.core.tab_keys, "Q E", "back to US's places: named again");
 }
 
 /// One highlight, by the input's mode: with the keys and the pad the focus lights its whole row (a focusRow Box);
