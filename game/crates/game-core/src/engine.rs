@@ -78,7 +78,6 @@ pub fn callbacks() -> Vec<EngineCallback> {
         rust("items.inventoryButtonWidget", crate::equipment::inventory_missing_widget),
         rust("items.inventoryIconWidget", crate::equipment::inventory_missing_widget),
         rust("items.shortcutOrder", crate::equipment::shortcut_order),
-        rust("items.shortcutOpen", crate::equipment::shortcut_open),
         rust("items.inventoryOpenWidget", crate::equipment::inventory_missing_widget),
         rust("items.inventoryCloseWidget", crate::equipment::inventory_missing_widget),
         rust("items.inventoryFrameWidget", crate::equipment::inventory_missing_widget),
@@ -587,43 +586,6 @@ mod tests {
             assert_eq!(entry, entries + row * 8);
             assert_eq!(mem::read::<u64>(entry, 0), Some((1u64 << 32) | row));
         }
-    }
-
-    #[test]
-    fn the_quick_select_opens_for_a_lone_independent_tile_and_not_a_lone_native_one() {
-        use crate::mem;
-        let model = 0x88a0_0000;
-        host_sys::fake::map(model, 0x2000);
-        let pouch = model + 0x600;
-        let rows = model + 0x700;
-        let tiles = model + 0x800;
-        let entry = model + 0x900;
-        let row = model + 0xa00;
-        let pane = row + 0x80;
-        assert!(mem::write(model, 0x498, 1u32));
-        assert!(mem::write(model, 0x49c, 4u32));
-        assert!(mem::write(model, 0x4a0, tiles));
-        assert!(mem::write(pouch, 8, 1u32));
-        assert!(mem::write(pouch, 0x10, rows));
-        assert!(mem::write(rows, 0, row));
-        assert!(mem::write(row, 0x60, pane));
-        assert!(mem::write(tiles, 0, entry));
-        assert!(mem::write(entry, 0, 0u64));
-        for (name, opens) in [(&b"Pa_M123abcde_Pearl\0"[..], 1), (&b"Pa_ItemIcon_07\0"[..], 0)] {
-            assert!(mem::write_bytes(pane, 0, name));
-            let mut regs = guest::Ctx::zeroed();
-            regs.x[19] = model;
-            regs.x[21] = pouch;
-            run_site("items.shortcutOrder", &mut regs);
-            let mut regs = guest::Ctx::zeroed();
-            regs.x[8] = model;
-            assert_eq!(run_site("items.shortcutOpen", &mut regs), opens, "{}", String::from_utf8_lossy(name));
-        }
-        // (two tiles: the game's own rule opens it; the site leaves it to the game)
-        assert!(mem::write(model, 0x498, 2u32));
-        let mut regs = guest::Ctx::zeroed();
-        regs.x[8] = model;
-        assert_eq!(run_site("items.shortcutOpen", &mut regs), 0);
     }
 
     #[test]

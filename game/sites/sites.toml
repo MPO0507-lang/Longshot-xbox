@@ -3316,18 +3316,6 @@ guards = [{ offset = 0xcf0, signature = "52877218 14000000/fc000000" }]
 builds.e0f3ccfa = { fn = "f_80a8e0d0", offset = 0x180 }
 
 [[site]]
-name = "items.shortcutOpen"
-engine = "game_equipment_shortcut_open"
-doc = "The Quick Select opens for a list of one independent tile (the game: two tiles or more)"
-at = "jump"
-shape = "data"
-thread = "worker"
-args = ["x8:ptr:shortcut"]
-signature_offset = 0x60
-signature = "94000000/fc000000 34000074 71000a9f 540000e8 f94002a8 b9449908 7100051f 5400006d 52800021"   # (bl <the list>; cbz w20; cmp w20, #2; b.hi; ldr x8, [x21]; ldr w8, [x8, #0x498]; cmp w8, #1; b.le; mov w1, #1)
-builds.e0f3ccfa = { fn = "f_8331efa0", offset = 0x74, to = 0x80 }
-
-[[site]]
 name = "items.inventoryOpenWidget"
 engine = "game_equipment_inventoryOpenWidget"
 doc = "Skip an unbound button in the Items page opening animation"
