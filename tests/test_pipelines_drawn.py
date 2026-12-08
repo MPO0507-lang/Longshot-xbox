@@ -11,9 +11,10 @@ the record's code cut out of vk_draw.cpp, each run of the fixture a session:
   to draw;
 - a file ending in part of a key (a full disk) or that is no record is written anew, whole, with what it held;
 - RX_VK_NO_PROGRAM_CACHE writes nothing, as for the notes;
-- a start keeps alive only the drawn ones (start_keeps_drawn_only) where there is a record, an empty one included, and
-  not with no record (the first session since it came), in a --prepare-shaders run, without pipelineCreationCacheControl
-  or with RX_VK_START_KEEP_DRAWN=0.
+- a start keeps alive only the drawn ones (start_keeps_drawn_only) where there is a record that holds a key, and keeps
+  every one with no record (the first session since it came), with a record of no key (opened before play, a start
+  killed before its first draw), in a --prepare-shaders run, without pipelineCreationCacheControl or with
+  RX_VK_START_KEEP_DRAWN=0.
 
 python -I -B tests/test_pipelines_drawn.py [--cxx clang++]
 """

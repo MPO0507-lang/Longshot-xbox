@@ -1808,6 +1808,7 @@ std::unordered_map<uint64_t, std::unique_ptr<PipeEntry>> pipelines;   // (the re
 std::mutex kept_ready_mu;
 std::unordered_map<uint64_t, VkPipeline> kept_ready;
 std::atomic<size_t> kept_ready_n{0};
+uint64_t kept_ready_made = 0;   // (kept_ready_mu: pipelines put in kept_ready so far, pipelines_undrawn_tick_at's)
 // (longshot) The keys whose pipeline pipelines_undrawn_tick_at let go with no draw having taken it (kept_ready_mu): their
 // entry is left deferred, and the draw that comes for one makes it again from the caches, and counts it here, not as a
 // pipeline the caches lacked at a load (programs_frames_note writes the start marker from that count)
@@ -16500,6 +16501,7 @@ bool pipeline_keep_ready(uint64_t key, VkPipeline pl) {
         auto [it, inserted] = kept_ready.try_emplace(key, pl);
         if (inserted || !it->second) {
             it->second = pl;
+            kept_ready_made++;
             kept_ready_n.store(kept_ready.size(), std::memory_order_release);
             return true;
         }
@@ -16524,6 +16526,8 @@ struct Undrawn {
     std::vector<VkPipeline> going;   // (let go from kept_ready, to destroy)
     std::chrono::steady_clock::time_point next{};
     int64_t let_go = 0, destroy_us = 0;
+    uint64_t made_at_scan = 0;   // (kept_ready_made at the last scan)
+    int64_t scans = 0;
 } undrawn;
 }   // namespace
 void pipelines_undrawn_tick_at(std::chrono::steady_clock::time_point now) {
@@ -16565,6 +16569,11 @@ void pipelines_undrawn_tick_at(std::chrono::steady_clock::time_point now) {
     std::unordered_map<uint64_t, VkPipeline> waiting;   // (what waits made now, for the next pass)
     {
         std::lock_guard lk(kept_ready_mu);
+        // (nothing waited at the pass before and no pipeline kept ready since: every entry left is a deferred key, ~38000
+        // after a start that kept only the drawn ones, whose scan alone took 3.9 ms of the recording thread each period on
+        // a 16 GB laptop. Nothing to let go: no scan)
+        if (undrawn.seen.empty() && kept_ready_made == undrawn.made_at_scan) return;
+        undrawn.made_at_scan = kept_ready_made, undrawn.scans++;
         waiting.reserve(kept_ready.size());
         for (auto& [key, pl] : kept_ready) {
             if (!pl) continue;

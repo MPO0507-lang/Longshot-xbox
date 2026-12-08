@@ -11,6 +11,9 @@ release cut out of vk_draw.cpp, with a clock the check moves:
   deferred (VK_NULL_HANDLE) and noted as let go; one a draw took, one kept since the last pass, and one replaced by a new
   handle are not destroyed then; the one kept since goes at the pass after;
 - each is destroyed once, and the queue of those let go empties over the recordings;
+- once nothing waits and no pipeline was kept since the last scan, a pass scans nothing (after a start that kept only the
+  drawn ones, ~38000 deferred keys: 3.9-4.1 ms of the recording thread each period on a 16 GB laptop), and scans again
+  once one is kept;
 - RX_VK_UNDRAWN_RELEASE_S=0 keeps them for the session, and a --prepare-shaders run (LONGSHOT_PREPARE_ONLY) lets none go;
 - a key whose pipeline a start made and destroyed at once (pipeline_let_go, a start that keeps only the drawn ones) is
   deferred and counted as let go, as one the pass let go; one that waits made keeps its pipeline;
@@ -62,6 +65,7 @@ inline void logf(const char*, ...) {}
 std::mutex kept_ready_mu;
 std::unordered_map<uint64_t, VkPipeline> kept_ready;
 std::atomic<size_t> kept_ready_n{0};
+uint64_t kept_ready_made = 0;
 std::unordered_set<uint64_t> kept_released;
 std::atomic<int64_t> kept_rebuilt{0}, kept_rebuilt_cold{0};
 static bool stub_load_at_create = false;
@@ -134,9 +138,16 @@ int main(int argc, char** argv) {
         at(180);   // (the one kept since the first pass, and the replaced one, have now waited a whole period)
         CHECK(gone(handle(0x40)) && deferred(4) && gone(handle(0x51)) && deferred(5));
         CHECK(destroyed.size() == 304);
+        const int64_t scans = undrawn.scans;
         at(240);
         CHECK(destroyed.size() == 304);   // (each destroyed once)
+        at(300);   // (nothing waits, nothing kept since: every entry a deferred key, and no pass scans them again)
+        CHECK(undrawn.scans == scans);
         CHECK(pipeline_keep_ready(2, handle(0x21)));   // (a deferred key takes a new pipeline, as a load's)
+        at(360);   // (one kept since: scanned again, noted as waiting, let go at the pass after)
+        CHECK(undrawn.scans == scans + 1 && !gone(handle(0x21)));
+        at(420);
+        CHECK(gone(handle(0x21)) && deferred(2) && destroyed.size() == 305);
     }
     if (fails) {
         std::fprintf(stderr, "FAIL: %d checks failed\n", fails);
