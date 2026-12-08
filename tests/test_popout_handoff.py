@@ -64,7 +64,7 @@ int main(void) {
         pic = pop_take(&p, &w, &h);
         CHECK(pic && pic[0] == n && w == n && h == n + 1u && !p.fresh);
         CHECK(CAPS_HELD(p));               /* each capacity goes with its buffer */
-        present(&p, n);                    /* the next present (the same size: no realloc) writes elsewhere */
+        present(&p, n);                    /* the next present writes elsewhere (the other buffer) */
         p.pix[0] = 200;
         CHECK(pic[0] == n);                /* the picture taken is the window's thread's while it shows it */
         p.fresh = 0;
@@ -197,6 +197,10 @@ int main(void) {
     CHECK(bits && bits == q.dib->bits && dibs == 1 && q.dib->w == 3 && q.dib->h == 2);
     bits = pop_dib(&q, NULL, 3, 4);
     CHECK(bits && dibs == 1 && q.dib->w == 3 && q.dib->h == 4);
+    bits = pop_dib(&q, NULL, 2, 4);   /* (narrower: a new DIB, never the wider one kept) */
+    CHECK(bits && dibs == 1 && q.dib->w == 2 && q.dib->h == 4);
+    bits = pop_dib(&q, NULL, 2, 3);   /* (shorter) */
+    CHECK(bits && dibs == 1 && q.dib->w == 2 && q.dib->h == 3);
     dib_fails = 1;
     CHECK(pop_dib(&q, NULL, 5, 5) == NULL && !q.dib && dibs == 0 && !q.dw && !q.dh);
     dib_fails = 0;
