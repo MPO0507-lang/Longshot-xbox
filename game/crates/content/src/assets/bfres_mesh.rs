@@ -88,8 +88,9 @@ pub enum MeshError {
 }
 
 /// The converter's version, in a made model's key: a change to how a mesh is read or written makes every mesh again
-/// (2: a glTF's UVs kept on a part with no texture; 3: 32-bit positions and UVs past 8; 4: any shape of the model, the pool added to).
-pub const VERSION: u32 = 4;
+/// (2: a glTF's UVs kept on a part with no texture; 3: 32-bit positions and UVs past 8; 4: any shape of the model, the pool added to; 5: an attribute the mesh does not
+/// give is the shape's most common value).
+pub const VERSION: u32 = 5;
 
 const POOL_OBJECT: usize = 0x120;
 /// A position (metres) or UV past this makes the mesh's positions and UVs 32-bit floats (a half float's step there
@@ -204,8 +205,9 @@ fn size_of(format: u32) -> usize {
 }
 
 /// What an attribute of the copied model's is given from the mesh, by its name: the position, normal, tangent, the
-/// first UV (`_u0`); a second UV or the bake's (`_u1`, `bake`: no baked light, 0); a colour (`_c0`: white); any other
-/// 0.
+/// first UV (`_u0`). Any other (a vertex colour `_c0`, a second UV `_u1`, the bake's) is the donor shape's own most
+/// common value ([`most_common`]); these constants only where the shape has no vertex to read it from: `_c0` white,
+/// any other 0.
 fn value(name: &str, m: &Mesh, i: usize) -> [f32; 4] {
     match name {
         "_p0" => {
@@ -285,6 +287,27 @@ pub fn shapes(model: &[u8]) -> Result<Vec<ShapeInfo>, MeshError> {
 /// [`replace_mesh_for`].
 pub fn replace_mesh(model: &[u8], mesh: &Mesh) -> Result<Vec<u8>, MeshError> {
     replace_mesh_for(model, mesh, None)
+}
+
+/// The value most of a vertex buffer's `n` vertices give an attribute (`size` bytes at `at`, the next vertex `stride`
+/// on), as it is written; a tie the lowest bytes. `None` when it has no vertex or the buffer ends before them.
+///
+/// The game's materials read a shape's vertex colours and second UVs as data, not as a colour: a two-layer ground's
+/// blend (a cliff's `_c0` black throughout: its first layer), a roof's tint, a gate's moss. A mesh put in that shape has
+/// none of its own, so each vertex takes the shape's usual value: the material draws it as it draws most of the shape.
+fn most_common(b: &[u8], at: usize, stride: usize, n: usize, size: usize) -> Option<Vec<u8>> {
+    if n == 0 || size == 0 || stride < size {
+        return None;
+    }
+    let end = at.checked_add((n - 1).checked_mul(stride)?)?.checked_add(size)?;
+    if end > b.len() {
+        return None;
+    }
+    let mut count: std::collections::HashMap<&[u8], usize> = std::collections::HashMap::new();
+    for i in 0..n {
+        *count.entry(&b[at + i * stride..at + i * stride + size]).or_default() += 1;
+    }
+    count.into_iter().max_by(|x, y| x.1.cmp(&y.1).then(y.0.cmp(x.0))).map(|(v, _)| v.to_vec())
 }
 
 /// A mesh of one shape (0x60 bytes): its name, FVTX, meshes, boxes and spheres; +0x52 its material, +0x56 its vertex
@@ -377,6 +400,12 @@ pub fn replace_mesh_for(model: &[u8], mesh: &Mesh, texture: Option<&str>) -> Res
         return Err(MeshError::PastEnd);
     }
     let mut stride = r32(b, stride_at) as usize;
+    // (the shape's own vertices, where an attribute the mesh does not give is read: the pool's start, the buffer in it)
+    let own_at = {
+        let info = r64(b, 0xB0);
+        if fits(info, 0x10) { (r64(b, info + 8) + u64::from(r32(b, fvtx + 0x48))) as usize } else { usize::MAX }
+    };
+    let (own_n, own_stride) = (r32(b, fvtx + 0x50) as usize, stride);
     let mut out = b.to_vec();
     // (the attributes: a UV past 0..1 in a 16_16 unorm one makes it 16_16 float; a position or UV past WIDE makes
     // both 32-bit floats, the buffer laid out again, each attribute after the last: half floats are centimetres there)
@@ -390,6 +419,7 @@ pub fn replace_mesh_for(model: &[u8], mesh: &Mesh, texture: Option<&str>) -> Res
         let name = name_at(r64(b, a));
         let mut format = r32(b, a + 8);
         let mut offset = r16(b, a + 0xC) as usize;
+        let own_offset = offset;
         if r16(b, a + 0xE) != 0 {
             return Err(MeshError::Buffers { buffers: r16(b, a + 0xE) + 1 });
         }
@@ -410,7 +440,13 @@ pub fn replace_mesh_for(model: &[u8], mesh: &Mesh, texture: Option<&str>) -> Res
         if (!wide && offset + size_of(format) > stride) || !encode(format, [0.0; 4], &mut [0u8; 16]) {
             return Err(MeshError::Format { name, format });
         }
-        layout.push((name, format, offset));
+        // (an attribute the mesh does not give keeps its format: the shape's most common value, as written)
+        let own = match name.as_str() {
+            "_p0" | "_n0" | "_t0" | "_u0" => None,
+            _ if own_at == usize::MAX => None,
+            _ => most_common(b, own_at + own_offset, own_stride, own_n, size_of(format)),
+        };
+        layout.push((name, format, offset, own));
     }
     if wide {
         stride = next;
@@ -419,9 +455,14 @@ pub fn replace_mesh_for(model: &[u8], mesh: &Mesh, texture: Option<&str>) -> Res
     // (the vertices, in the shape's layout)
     let mut verts = vec![0u8; n * stride];
     for i in 0..n {
-        for (name, format, offset) in &layout {
+        for (name, format, offset, own) in &layout {
             let at = i * stride + offset;
-            encode(*format, value(name, mesh, i), &mut verts[at..at + size_of(*format)]);
+            match own {
+                Some(v) => verts[at..at + v.len()].copy_from_slice(v),
+                None => {
+                    encode(*format, value(name, mesh, i), &mut verts[at..at + size_of(*format)]);
+                }
+            }
         }
     }
     // (the indices: u16 while every vertex fits, else u32)
@@ -603,6 +644,22 @@ mod tests {
     }
 
     #[test]
+    fn the_most_common_value_of_an_attribute() {
+        // (three vertices of 8 bytes, the attribute the 4 bytes at 4: two black, one white)
+        let mut b = vec![0u8; 24];
+        b[4..8].copy_from_slice(&[0, 0, 0, 255]);
+        b[12..16].copy_from_slice(&[255; 4]);
+        b[20..24].copy_from_slice(&[0, 0, 0, 255]);
+        assert_eq!(most_common(&b, 4, 8, 3, 4), Some(vec![0, 0, 0, 255]));
+        // (a tie: the lowest bytes)
+        assert_eq!(most_common(&b, 4, 8, 2, 4), Some(vec![0, 0, 0, 255]));
+        // (no vertex, a buffer ending before the last, a stride shorter than the value)
+        assert_eq!(most_common(&b, 4, 8, 0, 4), None);
+        assert_eq!(most_common(&b, 4, 8, 4, 4), None);
+        assert_eq!(most_common(&b, 4, 2, 3, 4), None);
+    }
+
+    #[test]
     fn a_normal_in_10_10_10_2_snorm() {
         let mut o = [0u8; 4];
         assert!(encode(0x0E02, [1.0, -1.0, 0.0, 1.0], &mut o));
@@ -653,6 +710,24 @@ mod tests {
         let out = replace_mesh(&donor, &cube()).unwrap();
         let info = crate::assets::bfres::info(&out).unwrap();
         assert_eq!(info.models, 1);
+        std::fs::write(dst, out).unwrap();
+    }
+
+    /// The cube put in the shape of a game model the developer names (`LONGSHOT_DONOR_MODEL`) that wears a texture
+    /// (`LONGSHOT_DONOR_WEARS`), written to `LONGSHOT_DONOR_OUT`: read back, every attribute the cube does not give
+    /// (a vertex colour, a second UV) the shape's own most common value.
+    #[test]
+    fn a_cube_in_the_shape_wearing_a_texture_takes_its_own_vertex_colours() {
+        let (Ok(src), Ok(wears), Ok(dst)) = (
+            std::env::var("LONGSHOT_DONOR_MODEL"),
+            std::env::var("LONGSHOT_DONOR_WEARS"),
+            std::env::var("LONGSHOT_DONOR_OUT"),
+        ) else {
+            return;
+        };
+        let donor = std::fs::read(src).unwrap();
+        let out = replace_mesh_for(&donor, &cube(), Some(&wears)).unwrap();
+        crate::assets::bfres::info(&out).unwrap();
         std::fs::write(dst, out).unwrap();
     }
 
