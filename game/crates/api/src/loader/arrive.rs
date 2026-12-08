@@ -317,6 +317,8 @@ impl Loader {
         }
         for i in new.clone() {
             self.rows[i].from = self.copy_from(i);
+            // (bound now, with the trust file as the loader holds it: what a change of its entry may take over)
+            self.rows[i].bound_from = self.entry_from(i);
             let entry = list.entry(&self.rows[i].id).cloned();
             if let Some(e) = &entry {
                 self.rows[i].enabled = e.enabled;

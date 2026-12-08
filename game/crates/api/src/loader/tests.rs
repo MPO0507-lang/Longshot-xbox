@@ -1579,6 +1579,33 @@ fn the_close_waits_for_a_write_under_way_past_its_deadline() {
     assert_eq!(trust_entry(&mem, "a/peek", dir).1.as_deref(), Some("[\"memory.read\"]"), "the file whole, written");
 }
 
+/// A write under way when the game's close stops waiting is waited for until it returns, however long: past the grace
+/// too (only said in the log), never left part written at exit.
+#[test]
+fn the_close_waits_for_a_write_under_way_past_its_grace() {
+    let mem = Arc::new(MemDisk::new());
+    let dir = "/p/mods/a/peek";
+    mem.put(format!("{dir}/mod.toml"), script_mod("a/peek", "\"memory.read\""));
+    mem.put(format!("{dir}/main.js"), "");
+    mem.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/peek\",\"on\":true}]}");
+    mem.put("/p/trust.json", "{\"mods\":[]}");
+    let main = MainThread::for_tests();
+    let locks = Arc::new(Locks::new(&mem, false));
+    locks.stall_ms.store(1500, std::sync::atomic::Ordering::Relaxed);
+    let mut cfg = config(&mem, &[]);
+    cfg.disk = Arc::clone(&locks) as Arc<dyn Disk>;
+    let (mut l, mut services) = started_on(&mem, cfg);
+    l.tab().edit(Edit::Permission { id: "a/peek".into(), name: "memory.read".into(), on: true });
+    l.frame(&main, &mut services, &mut Scripts::default());
+    frames_until(&mut l, &main, &mut services, || locks.writes.load(std::sync::atomic::Ordering::Relaxed) > 0);
+    // (a deadline and a grace both far shorter than the write)
+    l.trust_grace(std::time::Duration::from_millis(100));
+    let t = std::time::Instant::now();
+    assert_eq!(l.trust_close(std::time::Duration::from_millis(100)), 0, "the write under way finished");
+    assert!(t.elapsed() >= std::time::Duration::from_millis(1000), "waited past the grace: {:?}", t.elapsed());
+    assert_eq!(trust_entry(&mem, "a/peek", dir).1.as_deref(), Some("[\"memory.read\"]"), "the file whole, written");
+}
+
 /// The game's close finishes the trust writer: a change waiting for the profile's edit lock waits no more (said not
 /// kept, the file as it was), and one that can be written is written before the close returns, never cut short.
 #[test]

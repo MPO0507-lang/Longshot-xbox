@@ -347,6 +347,10 @@ pub struct Row {
     /// What its entry in the trust file must say in its `"from"` to count ([`Loader::copy_from`]; `None`: no entry
     /// counts, a system mod or one of the emulators' layout without code).
     from: Option<String>,
+    /// The `"from"` of the trust file's entry of its id when this copy was bound (the scan's, or a join's while the
+    /// game runs): `None` no entry, `Some(None)` one that names no copy. An entry of that copy is this one's to take
+    /// over ([`TrustJob::file_from`]).
+    bound_from: Option<Option<String>>,
     chosen: Option<usize>,
     reason: Option<OffReason>,
     running: bool,
@@ -409,6 +413,7 @@ impl Row {
             waits_build: false,
             listed_granted: None,
             from: None,
+            bound_from: None,
             chosen: None,
             reason: None,
             running: false,
@@ -474,9 +479,8 @@ pub struct Loader {
     trust_saver: Option<TrustSaver>,
     /// The mods whose last change of the trust file could not be kept: the Mods tab says so.
     trust_failed: Vec<String>,
-    /// The trust file as the scan read it, when this run's copies were bound ([`TrustJob::file_from`]).
-    trust_at_scan: ModsList,
-    /// The last value asked of each mod's key of the trust file (id, key, value): what the next change compares with.
+    /// The last value asked of each mod's copy's key of the trust file (its [`copy_key`], key, value): what the next
+    /// change of that copy compares with. Another copy (the mod updated while the game runs) starts from the file.
     trust_queued: Vec<(String, String, String)>,
     /// The tab's order and switches when the list was last read or written: what differs is this run's change.
     synced: Vec<(String, bool)>,
@@ -740,9 +744,9 @@ struct TrustJob {
     key: String,
     value: String,
     before: String,
-    /// The `"from"` of the file's entry of the mod when this run's copies were loaded (the scan's reading of the file,
-    /// [`Loader::trust_at_scan`]): `None` no entry, `Some(None)` one that names no copy. Only an entry of another copy
-    /// than this and that one is a replacement's.
+    /// The `"from"` of the file's entry of the mod when the row's copy was bound ([`Row::bound_from`]): `None` no
+    /// entry, `Some(None)` one that names no copy. Only an entry of another copy than this and that one is a
+    /// replacement's.
     file_from: Option<Option<String>>,
     /// The game is confined: it cannot write the file, and the builder is asked.
     confined: bool,
@@ -777,6 +781,8 @@ struct TrustShared {
     closing: std::sync::atomic::AtomicBool,
     state: std::sync::Mutex<TrustState>,
     gone: std::sync::Condvar,
+    /// The close's grace for a write under way, in ms (0: [`WRITE_STUCK`]; a test's shorter).
+    grace_ms: std::sync::atomic::AtomicU64,
 }
 
 /// A trust writer's work, under one lock: the changes still being made, whether one is being written (from its first
@@ -825,37 +831,49 @@ impl TrustShared {
     }
 
     /// Closing: no change waits for the lock any longer. The changes not started by `until` are not made (no write
-    /// starts after it), but a write under way then is waited for, so the file is never left part written at exit: a
-    /// write takes milliseconds, and one stuck in the system past [`WRITE_STUCK`] more is said in the log. The changes
-    /// not made.
+    /// starts after it), but a write under way then is waited for until it returns, its putting back included, however
+    /// long, so the file is never left part written at exit: a write takes milliseconds, and one still under way past
+    /// the grace ([`WRITE_STUCK`]) is said in the log. The changes not made.
     fn close(&self, until: std::time::Instant) -> usize {
         self.closing.store(true, std::sync::atomic::Ordering::Relaxed);
-        let stuck = until + WRITE_STUCK;
+        let grace = until + self.grace();
+        let mut said = false;
         let mut st = self.state();
         while st.left > 0 {
             let now = std::time::Instant::now();
-            let deadline = if st.writing { stuck } else { until };
-            match deadline.checked_duration_since(now).filter(|w| !w.is_zero()) {
-                Some(wait) => {
-                    st = self.gone.wait_timeout(st, wait).unwrap_or_else(std::sync::PoisonError::into_inner).0
+            if now < until {
+                st = self.gone.wait_timeout(st, until - now).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+                continue;
+            }
+            // (the deadline passed: no write starts from now, and only one under way is waited for)
+            st.stopped = true;
+            if !st.writing {
+                break;
+            } else if now < grace && !said {
+                st = self.gone.wait_timeout(st, grace - now).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+            } else {
+                if !said {
+                    log("mods: the trust file's write is still under way at the game's close: the close waits for it");
+                    said = true;
                 }
-                None => {
-                    if st.writing {
-                        log(
-                            "mods: the trust file's write is still under way at the game's close: it may be left part \
-                             written",
-                        );
-                    }
-                    st.stopped = true;
-                    break;
-                }
+                st = self.gone.wait(st).unwrap_or_else(std::sync::PoisonError::into_inner);
             }
         }
         st.left
     }
+
+    /// How long past its deadline the close waits for a write under way before saying so ([`WRITE_STUCK`], a test's
+    /// own).
+    fn grace(&self) -> std::time::Duration {
+        match self.grace_ms.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => WRITE_STUCK,
+            ms => std::time::Duration::from_millis(ms),
+        }
+    }
 }
 
-/// How long past its deadline the game's close waits for a trust write under way before it says it is stuck.
+/// How long past its deadline the game's close waits for a trust write under way before it says in the log that it
+/// still waits.
 const WRITE_STUCK: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The trust writers this process started: what the game's close finishes ([`trust_flush`]).
@@ -916,12 +934,17 @@ impl TrustSaver {
     }
 }
 
+/// A mod's copy as the loader's record of the trust file's changes names it: its id and its `"from"`.
+fn copy_key(id: &str, from: &str) -> String {
+    format!("{id}\n{from}")
+}
+
 /// How many times a change of the trust file waits for the profile's edit lock (the disk's wait each, 500 ms on the
 /// system's) before it is said not kept.
 const TRUST_TRIES: u32 = 20;
 
 /// Whether the mod's entry in the trust file (`text`) is another copy's than the change's and than the one the file named
-/// when this run's copies were loaded: the mod was replaced since, and that copy's entry is not this change's to make
+/// when the change's copy was bound: the mod was replaced since, and that copy's entry is not this change's to make
 /// (a change of the copy that was is made already, or no longer the profile's). The entry of the copy the file named
 /// then is this copy's to take over, as ever: the first grant after an update.
 fn replaced_copy(text: &[u8], job: &TrustJob) -> bool {
@@ -1084,7 +1107,6 @@ impl Loader {
             unsaved: false,
             trust_saver: None,
             trust_failed: Vec::new(),
-            trust_at_scan: ModsList::default(),
             trust_queued: Vec::new(),
             synced: Vec::new(),
             granted_now: Vec::new(),
@@ -1319,10 +1341,9 @@ impl Loader {
             return;
         }
         self.read_trust();
-        // (the copies are bound now, with the file as it is: what a change of a copy's entry may take over)
-        self.trust_at_scan = self.trust.clone();
         for i in 0..self.rows.len() {
             self.rows[i].from = self.copy_from(i);
+            self.rows[i].bound_from = self.entry_from(i);
         }
         self.read_state();
         if self.tests_on() {
@@ -2180,6 +2201,11 @@ impl Loader {
     /// a mod from the store by its record's source and its id (`code_mods::from_source`), a folder or a package by its
     /// content (`code_mods::from_content`). `None` for a system mod, a mod of the emulators' layout without code, and a
     /// pin whose record cannot be read: no entry counts for it.
+    /// The `"from"` of the trust file's entry of row `i`'s id as the loader holds the file now ([`Row::bound_from`]).
+    pub(super) fn entry_from(&self, i: usize) -> Option<Option<String>> {
+        self.trust.entry(&self.rows[i].id).map(|e| e.string("from").flatten())
+    }
+
     fn copy_from(&self, i: usize) -> Option<String> {
         let r = &self.rows[i];
         if r.system || !(r.is_manifest() || self.plain_code_row(i)) {
@@ -2398,9 +2424,10 @@ impl Loader {
             log(&format!("mods: {id}: {key} not kept: no copy of it the trust file can name"));
             return;
         };
-        match self.trust_queued.iter_mut().find(|(q, k, _)| q == id && k == key) {
+        let copy = copy_key(id, &from);
+        match self.trust_queued.iter_mut().find(|(q, k, _)| *q == copy && k == key) {
             Some(q) => q.2 = value.to_owned(),
-            None => self.trust_queued.push((id.to_owned(), key.to_owned(), value.to_owned())),
+            None => self.trust_queued.push((copy, key.to_owned(), value.to_owned())),
         }
         let job = TrustJob {
             path,
@@ -2409,7 +2436,7 @@ impl Loader {
             key: key.to_owned(),
             value: value.to_owned(),
             before: before.to_owned(),
-            file_from: self.trust_at_scan.entry(id).map(|e| e.string("from").flatten()),
+            file_from: self.row(id).and_then(|i| self.rows[i].bound_from.clone()),
             confined: (self.cfg.sandboxed)(),
         };
         self.trust_send(job);
@@ -2439,6 +2466,16 @@ impl Loader {
         // (no thread for it: made here, the lock tried once, so the frame waits no longer than it did before)
         let kept = trust_save(&*self.cfg.disk, &job, 1, &TrustShared::default());
         self.trust_saved(&job, kept);
+    }
+
+    /// The close's grace for a write under way of this loader's writer (a test's, shorter than [`WRITE_STUCK`]).
+    #[cfg(test)]
+    pub(crate) fn trust_grace(&self, grace: std::time::Duration) {
+        if let Some(s) = &self.trust_saver {
+            s.shared
+                .grace_ms
+                .store(u64::try_from(grace.as_millis()).unwrap_or(u64::MAX), std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     /// [`trust_flush`] of this loader's writer alone (a test's: others run beside it): the changes not made by then.
@@ -2472,7 +2509,7 @@ impl Loader {
             // (a replacement's entry left as it is: nothing of this mod waits, and its next change is compared with the
             // file)
             self.trust_failed.retain(|f| f != id);
-            self.trust_queued.retain(|(q, k, v)| !(q == id && *k == job.key && *v == job.value));
+            self.trust_queued.retain(|(q, k, v)| !(*q == copy_key(id, &job.from) && *k == job.key && *v == job.value));
         } else {
             log(&format!(
                 "mods: {id}: the change of its unsafe permissions could not be kept in the trust file: it holds for this \
@@ -2484,7 +2521,9 @@ impl Loader {
             if !(job.confined && widens) && !self.trust_failed.iter().any(|f| f == id) {
                 self.trust_failed.push(id.to_owned());
             }
-            let newer = self.trust_queued.iter().find(|(q, k, _)| q == id && *k == job.key).map(|(_, _, v)| v.clone());
+            let copy = copy_key(id, &job.from);
+            let newer =
+                self.trust_queued.iter().find(|(q, k, _)| *q == copy && *k == job.key).map(|(_, _, v)| v.clone());
             match newer {
                 // (a newer change of the mod is on its way, made from this one's value: one more after it, from what
                 // this one was asked from to the latest, so what this one took back is not left in the file)
@@ -2501,7 +2540,9 @@ impl Loader {
                     };
                     self.trust_send(again);
                 }
-                _ => self.trust_queued.retain(|(q, k, v)| !(q == id && *k == job.key && *v == job.value)),
+                _ => self
+                    .trust_queued
+                    .retain(|(q, k, v)| !(*q == copy_key(id, &job.from) && *k == job.key && *v == job.value)),
             }
         }
         self.read_trust();
@@ -2513,7 +2554,8 @@ impl Loader {
     fn grants_save(&mut self, id: &str, all: &str) {
         let unsafe_now = trust::granted(None, Some(all)).unwrap_or_else(|| "[]".into());
         // (the last change asked of the trust file, which a change still being made has not reached yet; else the file)
-        let had = match self.trust_queued.iter().find(|(q, k, _)| q == id && k == "granted") {
+        let copy = self.row(id).and_then(|i| self.rows[i].from.as_deref()).map(|f| copy_key(id, f));
+        let had = match self.trust_queued.iter().find(|(q, k, _)| copy.as_ref() == Some(q) && k == "granted") {
             Some((_, _, v)) => v.clone(),
             None => {
                 trust::granted(None, self.trusted(id).and_then(|e| e.raw("granted"))).unwrap_or_else(|| "[]".into())
