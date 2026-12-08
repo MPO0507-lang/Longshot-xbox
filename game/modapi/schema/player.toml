@@ -52,7 +52,8 @@ target button is held (what it would lock on to), and what he is locked on to wh
 it. Null: she attends to nothing, no Link in play, or an actor `actors.list()` does not have. Read from her own state \
 at each call, as the game's QueryNaviGetAttentionActorLink and QueryNaviAttentionType read it, and named through the \
 actor list as it is then, as `actors.info()` is (a change may show a frame late). Preview: seen in runs on Kokiri, Saria, a sign and Peahat larvae as Link came near and \
-went away; a larva killed while locked on read null from the frame its life read 0."""
+went away; with the button held, null in the same frame as `target()` when the game dropped an out-of-range \
+lock-on; a larva killed while locked on read null from the frame its life read 0."""
 returns = { type = "PlayerAttention?", doc = "What she attends to now, or null." }
 
 [[function]]

@@ -111,8 +111,9 @@ named the actor; the game names none, so neither does Longshot), or null when sh
 attends to nothing, there is no Link, or the list does not have the actor. So an actor Link can Z-target is one Navi
 attends to when he stands near it: a test can walk him there and check `player.attention()?.target.file` without
 pressing anything. Feature `player.attention`; **Preview**: seen in a run on Kokiri, Saria and a sign as Link came
-near and went away, and on Peahat larvae in Hyrule Field (one killed while locked on read null from the frame its
-life read 0).
+near and went away, and on Peahat larvae in Hyrule Field (with the button held, null in the same frame as
+`player.target()` when the game dropped an out-of-range lock-on; one killed while locked on read null from the frame
+its life read 0).
 
 ```js
 const a = player.attention();
