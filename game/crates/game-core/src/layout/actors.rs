@@ -157,6 +157,13 @@ pub const INTERNAL_DAMAGE_OWNER: Field<u64> = Field::new(0x1338 + 8);
 pub const INTERNAL_DAMAGE_HIT: Field<u32> = Field::new(0x1338 + 0x18);
 /// ... and whose bytes the registrar touches.
 pub const INTERNAL_DAMAGE_SIZE: u64 = 0x570;
+/// Of the life component: the external damage calculator's frozen damage bits (u16, IsFrozenDamage, life+0x210's
+/// +0xac). A weapon's hit ORs its record's +0x70 into it (`f_804a8750` at 804a8f94..804a8fa0, the calculator in x20,
+/// the record in x19), and the foe's AI reads it to take the freeze. An ice arrow's hit set 2 there (a write-watch
+/// over a Stalfos's life component, 2026-12-08); the internal registrar never touches it ...
+pub const FROZEN_DAMAGE: Field<u16> = Field::new(0x2bc);
+/// ... and its ice bit, IsFrozenDamage's bit 1 (`f_82e68020` tests it).
+pub const FROZEN_DAMAGE_ICE: u16 = 1 << 1;
 
 /// The internal hit record handed to the registrar (on the caller's stack; no pointer to it escapes the call): its
 /// size ...

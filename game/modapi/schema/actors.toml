@@ -72,6 +72,7 @@ params = [
   { name = "actor", type = "Actor", doc = "The living target." },
   { name = "amount", type = "QuarterHearts", doc = "The hit before damage rules, in quarter hearts." },
   { name = "source", type = "Actor", doc = "The live actor that dealt the hit." },
+  { name = "options", type = "DamageOptions", optional = true, doc = "`{ element? }`: `\"ice\"` makes it an ice hit (the game's frozen damage); left out, a plain hit." },
 ]
 returns = { type = "bool", doc = "True when queued; false outside play or for an unavailable target." }
 throws = ["LimitError"]

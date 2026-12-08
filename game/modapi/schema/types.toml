@@ -954,6 +954,23 @@ fields = [
   { name = "rate", type = "number", doc = "The slot's speed as the play starts it, 0 to 16: written once as the play starts; the game puts it back at Link's next update (his first five slots, unless below 0.1) and leaves it for other actors; `setAnimRate` holds one." },
 ]
 
+[[enum]]
+name = "DamageElement"
+since = "0.1"
+doc = "What a scripted hit is besides its size (`DamageOptions.element`), as the game's own weapons' hits are."
+values = [
+  { name = "ice", doc = "An ice hit, as an ice arrow's: the hit is also the game's frozen damage, so an enemy the game lets freeze takes its freeze reaction (as with the arrow, not every enemy, nor every hit: a guard, its own rules)." },
+]
+
+[[record]]
+name = "DamageOptions"
+since = "0.1"
+options = true
+doc = "What `damage` makes of a hit besides its size."
+fields = [
+  { name = "element", type = "DamageElement", doc = "Its element; left out, none: a plain hit." },
+]
+
 [[record]]
 name = "DespawnOptions"
 since = "0.1"

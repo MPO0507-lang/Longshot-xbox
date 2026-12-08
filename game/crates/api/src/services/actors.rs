@@ -22,8 +22,8 @@ use game_sites::MainThread;
 use crate::bindings::{
     ActorDamage, ActorEvent, ActorGuard, ActorInfo, ActorLiftEvent, ActorQuery, ActorSpawn, ActorsApi, AnimPlayOptions,
     AnimRateOptions, AnimSlots, AnimationRule, AnimationSlot, AnswerFilter, AttachMode, AttachOptions, BehaviourQuery,
-    BonePose, BoneState, DamageSourceKind, DamageType, DespawnOptions, DropKind, EventId, GameMode, GuardReaction,
-    HandleType, LiftState, Permission, PlayerAttention, Rotation, Vec3,
+    BonePose, BoneState, DamageElement, DamageOptions, DamageSourceKind, DamageType, DespawnOptions, DropKind, EventId,
+    GameMode, GuardReaction, HandleType, LiftState, Permission, PlayerAttention, Rotation, Vec3,
 };
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
@@ -192,7 +192,7 @@ pub(crate) fn player_kill_next(
 fn player_kill_write(link: u64, tag: u32) -> ActorWrite {
     let mut w = ActorWrite::new(WriteTarget::Address(link));
     w.damage =
-        Some(Hit { amount: game_core::layout::actors::DAMAGE_MAX, source: game_core::actors::Handle::default() });
+        Some(Hit { amount: game_core::layout::actors::DAMAGE_MAX, source: game_core::actors::Handle::default(), ice: false });
     w.tag = tag;
     w
 }
@@ -1155,7 +1155,14 @@ impl ActorsApi for Services {
         Ok(game_core::actors::find(main, game_handle(actor)).is_some())
     }
 
-    fn damage(&self, cx: &mut CallCx<'_>, actor: Handle, amount: i64, source: Handle) -> ApiResult<bool> {
+    fn damage(
+        &self,
+        cx: &mut CallCx<'_>,
+        actor: Handle,
+        amount: i64,
+        source: Handle,
+        options: &DamageOptions,
+    ) -> ApiResult<bool> {
         let main = cx.main()?;
         let max = game_core::layout::actors::DAMAGE_MAX;
         if !(1..=i64::from(max)).contains(&amount) {
@@ -1165,7 +1172,8 @@ impl ActorsApi for Services {
             return Ok(false);
         }
         let mut w = ActorWrite::new(WriteTarget::Listed(game_handle(actor)));
-        w.damage = Some(Hit { amount: amount as i32, source: game_handle(source) });
+        let ice = options.element == Some(DamageElement::Ice);
+        w.damage = Some(Hit { amount: amount as i32, source: game_handle(source), ice });
         self.queue_checked(cx, actor, w)
     }
 

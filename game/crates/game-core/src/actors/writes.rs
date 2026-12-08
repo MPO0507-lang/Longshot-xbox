@@ -69,8 +69,11 @@ impl WriteKinds {
     /// Link's air peak set to his y (`crate::player::reset_air_peak_of`): his, by his address only; a separate request
     /// as a hit is, never merged with a setter or another reset.
     pub const AIR_PEAK: Self = Self(1 << 6);
+    /// The hit's element is ice (with [`Self::DAMAGE`] only): it also marks the hit frozen damage in the actor's
+    /// external damage calculator, as an ice arrow's does ([`layout::FROZEN_DAMAGE`]).
+    pub const DAMAGE_ICE: Self = Self(1 << 7);
     /// Every kind.
-    pub const ALL: Self = Self(0x7f);
+    pub const ALL: Self = Self(0xff);
 
     /// The bits.
     #[must_use]
@@ -127,6 +130,8 @@ pub struct Hit {
     pub amount: i32,
     /// The live actor declared as the hit's source.
     pub source: Handle,
+    /// Its element is ice: the game's frozen damage, as an ice arrow's ([`WriteKinds::DAMAGE_ICE`]).
+    pub ice: bool,
 }
 
 /// One write to an actor: each field set or not.
@@ -174,6 +179,7 @@ impl ActorWrite {
         set(self.vel.is_some(), WriteKinds::VEL);
         set(self.shown.is_some(), WriteKinds::SHOWN);
         set(self.damage.is_some(), WriteKinds::DAMAGE);
+        set(self.damage.is_some_and(|h| h.ice), WriteKinds::DAMAGE_ICE);
         set(self.air_peak, WriteKinds::AIR_PEAK);
         k
     }
@@ -600,7 +606,9 @@ impl WriteQueue {
         if let Some(hit) = w.damage {
             // (a hit alone, in range, of a listed actor that can take one, from a live listed source; or Link's own
             // defeat, `player.kill`: by his address, from himself, while his life is above 0)
-            if what != WriteKinds::DAMAGE || !(1..=layout::DAMAGE_MAX).contains(&hit.amount) {
+            if WriteKinds(what.bits() & !WriteKinds::DAMAGE_ICE.bits()) != WriteKinds::DAMAGE
+                || !(1..=layout::DAMAGE_MAX).contains(&hit.amount)
+            {
                 return false;
             }
             match w.target {
@@ -1013,7 +1021,17 @@ fn write_damage(g: &mut GuestCtx<'_>, e: &WriteEntry) -> bool {
     if !mem::write_bytes(arg, 0, &record) {
         return false;
     }
-    call::actors::register_damage(g, lc + layout::INTERNAL_DAMAGE, arg).is_ok()
+    if call::actors::register_damage(g, lc + layout::INTERNAL_DAMAGE, arg).is_err() {
+        return false;
+    }
+    // (an ice hit: the frozen damage bit an ice arrow's hit ORs into the external calculator, which the foe's freeze
+    // reads; the internal registrar above never sets it)
+    if e.what & WriteKinds::DAMAGE_ICE.bits() != 0 {
+        if let Some(now) = layout::FROZEN_DAMAGE.read(lc) {
+            let _ = layout::FROZEN_DAMAGE.write(lc, now | layout::FROZEN_DAMAGE_ICE);
+        }
+    }
+    true
 }
 
 /// A stopped mod's hit the game holds (registered, not applied yet): the life component it is held in and its amount,
@@ -1347,11 +1365,11 @@ mod tests {
         assert_eq!(WriteKinds(e.what), WriteKinds::POS | WriteKinds::LIFE | WriteKinds::SHOWN);
         assert_eq!((e.value, e.pos, e.shown), (5, [1.0, 2.0, 3.0], 0));
         // a hit with another field, or by address, or from a source not listed, is refused
-        let hit = Hit { amount: 2, source: Handle { id: 2, generation: 1 } };
+        let hit = Hit { amount: 2, source: Handle { id: 2, generation: 1 }, ice: false };
         let with_life = ActorWrite { damage: Some(hit), life: Some(1), ..ActorWrite::new(WriteTarget::Listed(h)) };
         let by_address = ActorWrite { damage: Some(hit), ..ActorWrite::new(WriteTarget::Address(actor(0))) };
         let no_source = ActorWrite {
-            damage: Some(Hit { amount: 2, source: Handle { id: 9, generation: 1 } }),
+            damage: Some(Hit { amount: 2, source: Handle { id: 9, generation: 1 }, ice: false }),
             ..ActorWrite::new(WriteTarget::Listed(h))
         };
         assert_eq!(q.writes(&list, features(), &[with_life, by_address, no_source], &mut |_| true), 0);
@@ -1624,7 +1642,7 @@ mod tests {
         let apply = || apply_hits(&hits);
         let handle = |k| list.by_address(actor(k), 0).expect("listed").handle;
         let w = || ActorWrite::new(WriteTarget::Listed(handle(0)));
-        let hit = Hit { amount: 1, source: handle(1) };
+        let hit = Hit { amount: 1, source: handle(1), ice: false };
         let mut q = queue();
         let mut published = Published::default();
         // frame N: a hit of 1 and life 6 (the hit in the lower slot), published and waiting
@@ -1657,12 +1675,50 @@ mod tests {
     }
 
     #[test]
+    fn an_ice_hit_is_also_the_games_frozen_damage_and_a_plain_hit_is_not() {
+        let (list, _, hits) = keese_taking_hits();
+        let handle = |k| list.by_address(actor(k), 0).expect("listed").handle;
+        let lc = life(0);
+        let frozen = || layout::FROZEN_DAMAGE.read(lc);
+        let hit_with = |ice: bool| {
+            let mut q = queue();
+            let mut published = Published::default();
+            let w = ActorWrite {
+                damage: Some(Hit { amount: 1, source: handle(1), ice }),
+                ..ActorWrite::new(WriteTarget::Listed(handle(0)))
+            };
+            assert_eq!(w.kinds().contains(WriteKinds::DAMAGE_ICE), ice);
+            assert_eq!(
+                q.writes(&list, features(), &[w], &mut |t| {
+                    published.0.push(t);
+                    true
+                }),
+                1,
+                "queued"
+            );
+            site(published.last(), actor(0));
+            apply_hits(&hits);
+        };
+        // a plain hit: registered, the frozen damage bits left as they were
+        layout::FROZEN_DAMAGE.write(lc, 0);
+        hit_with(false);
+        assert_eq!(life_now(actor(0)), Some(1), "the hit was made");
+        assert_eq!(frozen(), Some(0));
+        // an ice hit: registered, and the ice bit ORed in, the calculator's other bits kept
+        set_life(0, 2);
+        layout::FROZEN_DAMAGE.write(lc, 0x10);
+        hit_with(true);
+        assert_eq!(life_now(actor(0)), Some(1), "the hit was made");
+        assert_eq!(frozen(), Some(0x10 | layout::FROZEN_DAMAGE_ICE));
+    }
+
+    #[test]
     fn only_a_life_taken_back_holds_back_a_hit_of_its_frame() {
         for life_too in [false, true] {
             let (list, model, hits) = keese_taking_hits();
             let handle = |k| list.by_address(actor(k), 0).expect("listed").handle;
             let w = || ActorWrite::new(WriteTarget::Listed(handle(0)));
-            let hit = Hit { amount: 1, source: handle(1) };
+            let hit = Hit { amount: 1, source: handle(1), ice: false };
             let mut q = queue();
             let mut published = Published::default();
             // frame N: a hide (and life 6, or not) and a hit of 1, published and waiting
@@ -1711,7 +1767,7 @@ mod tests {
             frame(&mut q, &[]);
         }
         // frame N+2, the hide near its drop: life 6 joins it, and a hit of 1 in the same frame
-        let hit = Hit { amount: 1, source: handle(1) };
+        let hit = Hit { amount: 1, source: handle(1), ice: false };
         assert_eq!(frame(&mut q, &[ActorWrite { life: Some(6), ..w() }, ActorWrite { damage: Some(hit), ..w() }]), 2);
         // the next frame, and the actor's update
         frame(&mut q, &[]);
