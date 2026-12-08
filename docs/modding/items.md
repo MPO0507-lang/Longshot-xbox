@@ -27,6 +27,8 @@ another player arrives without a check. Keep them apart. What a chest itself hol
 
 Both need `items.read`, and fire after `update` at the frame's serial point, once for each check and each item, in the
 order the game made them. The game adds items on its own threads; they are told at the next frame.
+While a running mod holds `items.read` or `items.grant`, the game compares the save's whole list of places
+every frame, the mod listening or not: hold it only when the mod uses these events or grants.
 
 ### Names are the game's own
 

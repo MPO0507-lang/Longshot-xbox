@@ -25,7 +25,7 @@ pub const MAP_MAX: usize = 63;
 /// Flags watched at once, all mods and the API's `flagChanged` and `flagsChanged` together. A poll reads each once (a
 /// Bool flag one lookup in the game's hash tables, a number flag up to four, [`number_of`]) on the main thread, every
 /// frame something listens: a thousand flags are about a thousand short probes a frame. 1,024 holds a tracker's list
-/// (`flagsChanged`, some 600 flags for a whole game's) with room for other mods' flags.
+/// (`flagsChanged`, some 600 flags for a tracker following a whole game) with room for other mods' flags.
 pub const FLAGS_MAX: usize = 1024;
 
 // ---- map loads ----

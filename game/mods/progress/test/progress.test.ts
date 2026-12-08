@@ -274,14 +274,23 @@ export default {
 
   // (the game's watches cost its main thread every frame: 365 flags followed and the save's whole list of places
   //  compared each frame took 0.13 to 0.18 ms of a laptop's frame, for a panel and a window that read a few times a second)
-  "in play, panel, marks and window on, the game reads nothing every frame for the mod, and no change is lost": async (game, assert) => {
+  "in play, panel, marks and window on, the game reads nothing every frame for the mod, and each change shows at the next read": async (game, assert) => {
     game.enterMap("GerudoValley");
     game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
     game.setSetting("progress_corner", 2);
     game.setSetting("progress_marks", true);
     await catalogueRead(game);
-    await game.frames(150);
+    await game.frames(240);
     assert.deepEqual(game.watched, { flags: 0, items: false }, `panel and marks: nothing read every frame (${JSON.stringify(game.watched)})`);
+    // (the panel reads every COMPANION_EVERY, a second: the chest opened leaves its count at its next tick)
+    const feasible = (): number => Number(/(\d+) feasible/.exec(game.ui.text())?.[1] ?? -1);
+    const was = feasible();
+    assert.ok(was > 0, game.ui.text().slice(0, 600));
+    game.setFlag(CLIFF_CHEST, 1, { kind: "bool" });
+    await game.frames(70);
+    assert.equal(feasible(), was - 1, "the panel's count, a second later");
+    game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
+    await game.frames(70);
     await pressKey(game);
     assert.ok(game.ui.text().includes("Cliff Chest"), game.ui.text().slice(0, 600));
     await game.frames(30);
@@ -300,14 +309,14 @@ export default {
     assert.ok(!game.ui.text().includes("Waterfall"), "its place checked, it leaves what is feasible");
   },
 
-  "a flag that changes on the frame after the first read shows without a check or a load": async (game, assert) => {
+  "a flag that changes on the frame after the window's first read shows at its next read": async (game, assert) => {
     game.enterMap("GerudoValley");
     game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
     await catalogueRead(game);
     game.setSetting("progress_corner", 0);
     game.setSetting("progress_marks", false);
     await game.frames(1);
-    // (the window's first read comes as it opens; the game's watch of the flags is set a frame after it)
+    // (the window's first read comes as it opens: a change on the next frame waits for the read after it)
     await game.frames(1);
     game.input.holdKey("F2");
     await game.frames(1);

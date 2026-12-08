@@ -96,7 +96,7 @@ for (const flag of ["PlayerStatus.Life", "PlayerStatus.CurrentRupee"])
 `flagsChanged` is `flagChanged` for a mod that follows many flags (a tracker): one listener names a **list** of flags,
 `on(listener, { flags })`, and is called once in a frame where some of them changed, with each of those that did, in
 the list's order: `{ frame, changes: [{ flag, value, previous }, ...] }`, each change as `flagChanged` would carry it.
-It replaces reading the whole list again and again with `flags.getMany`, and says the frame a flag changes.
+It says the frame a flag changes, which reading the list with `flags.getMany` now and then does not.
 
 ```ts
 import { flagsChanged } from "longshot/game";
@@ -110,8 +110,9 @@ flagsChanged.on((e) => { for (const c of e.changes) log.info(`${c.flag}: ${c.pre
 - A list holds 1 to 1,024 names (`ArgumentError` otherwise); a name given twice is told once. Its flags count in the
   1,024 the game watches, all mods and both events together (`LimitError` past that).
 - A content flag named by its id (`":Seen"`) is told by its game name, as `flagChanged` tells it.
-- Each flag listed costs the frame one read of the game's flags, every frame, whether it changed or not: list only
-  the flags the mod needs.
+- Each flag listed costs the frame one read of the game's flags, every frame, whether it changed or not, for as long as
+  the listener is on: list only the flags the mod needs. A mod that shows its flags a few times a second (a tracker's
+  window) costs less reading them whole with `flags.getMany` when it shows them, as the Progress mod does.
 
 ## Songs
 
