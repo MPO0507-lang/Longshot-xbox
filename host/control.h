@@ -60,6 +60,8 @@ typedef struct HosControlGame {
     int (*shot)(const char *path, int64_t after, void (*done)(void *ctx, int64_t present, int ok), void *ctx);
     int (*shot_pair)(const char *path, int64_t after,
                      int (*done)(void *ctx, int64_t present, int status, const char *scene), void *ctx);
+    /* shot's PNG as the window shows the present: Longshot's overlays (the mods' UI, the Insert menu) and all. NULL: none */
+    int (*shot_overlays)(const char *path, int64_t after, void (*done)(void *ctx, int64_t present, int ok), void *ctx);
     /* the game's settings (every mod's, as its settings service lists them: game.h's game_setting_*): the index-th one with a value (a toggle, a slider, a choice), 0 past the last; and one set by key
        as the player sets it (made at the game's next frame: out holds the value asked for, cut to its range), 1 set, 0 no
        such setting. NULL: none */

@@ -75,7 +75,7 @@ find the game `run` started by themselves ([the running game](tools.md#the-runni
 | `Longshot.exe mod status` | The game (its state, map, frame rate) and each mod's state and faults, and any question of a mod's waiting for the player |
 | `Longshot.exe mod log [id] [--lines N] [--follow]` | A mod's last log lines, or the new ones as they come |
 | `Longshot.exe mod wait <STATE or EVENT>` | Waits for `play`, `in_play`, `map NAME`, `frames N` and the like |
-| `Longshot.exe mod shot [PATH]` | A screenshot of the next frame |
+| `Longshot.exe mod shot [PATH] [--overlays]` | A screenshot of the next frame: the game's picture alone, or with `--overlays` as the window shows it, your mod's UI (HUD, windows, world labels) and the menu too: check a UI step with it |
 | `Longshot.exe mod reload [id]`, `restart [id]` | The mod loaded again, or started again from its entry |
 | `Longshot.exe mod eval <code>` | Code run in the mod's own runtime, its result printed. Only when the game was started with `mod run --eval` |
 | `Longshot.exe mod press`, `stick`, `sequence`, `teleport` | Drive the game: buttons, sticks, input scripts, a destination |

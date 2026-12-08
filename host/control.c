@@ -1139,10 +1139,15 @@ static void cmd_shot(int ci, const JDoc *d, int req, const char *id) {
     const int64_t after = after_n && after_n->type == J_NUM ? whole(after_n->num) : G.frame;
     const int64_t deadline = deadline_arg(d, req, 30, &bad);
     if (bad) return reply_error(c, id, "bad_request", "timeout: seconds");
+    const JNode *ov_n = j_get(d, req, "overlays");
+    if (ov_n && ov_n->type != J_TRUE && ov_n->type != J_FALSE) return reply_error(c, id, "bad_request", "overlays: true or false");
+    const int overlays = ov_n && ov_n->type == J_TRUE;
     const char *agent = getenv("RX_VK_TEST_AGENT");
     const int paired = agent && agent[strspn(agent, " \t\r\n")];
     if (paired ? !G.game->shot_pair : !G.game->shot)
         return reply_error(c, id, "unavailable", "no renderer that takes these shots");
+    if (overlays && paired) return reply_error(c, id, "bad_request", "overlays: not with an agent test's paired shot");
+    if (overlays && !G.game->shot_overlays) return reply_error(c, id, "unavailable", "no renderer that takes shots with the overlays");
     Pending *p = pending_new(ci, id, P_SHOT);
     if (!p) return reply_error(c, id, "busy", "too many requests waiting");
     const int slot = (int)(p - G.pending);
@@ -1154,7 +1159,7 @@ static void cmd_shot(int ci, const JDoc *d, int req, const char *id) {
     snprintf(p->path, sizeof p->path, "%s", full);
     void *token = (void *)(intptr_t)p->token;
     const int taken = paired ? G.game->shot_pair(full, after, shot_pair_done, token)
-                             : G.game->shot(full, after, shot_done, token);
+                             : (overlays ? G.game->shot_overlays : G.game->shot)(full, after, shot_done, token);
     if (!taken) {
         ctl_lock(&G.mu);
         G.shots[slot].token = 0;
@@ -2679,6 +2684,7 @@ int rx_control_state(char *out, size_t cap);   /* (rx_backend.c: MkwVkRenderer.c
 int rx_control_shot(const char *path, int64_t after, void (*done)(void *ctx, int64_t present, int ok), void *ctx);
 int rx_control_shot_pair(const char *path, int64_t after,
                          int (*done)(void*, int64_t, int, const char*), void *ctx);
+int rx_control_shot_overlays(const char *path, int64_t after, void (*done)(void *ctx, int64_t present, int ok), void *ctx);
 int rx_control_game_setting(int index, HosControlSetting *out);   /* (rx_backend.c: game.h's game_setting_*) */
 int rx_control_game_setting_set(const char *key, int value, HosControlSetting *out);
 int rx_control_setting(int index, HosControlSetting *out);   /* (rx_backend.c: MkwVkSetting's fields) */
@@ -2756,7 +2762,7 @@ int hos_nfc_held_into(char *out, size_t cap);
 int hos_nfc_tap(int index);
 static HosControlGame game = {
     .frame = game_frame, .frame_info = rx_control_frame_info, .shot = rx_control_shot, .shot_pair = rx_control_shot_pair,
-    .game_setting = rx_control_game_setting,
+    .shot_overlays = rx_control_shot_overlays, .game_setting = rx_control_game_setting,
     .game_setting_set = rx_control_game_setting_set, .mem_region = game_mem_region, .mem_read = game_mem_read,
     .mem_write = game_mem_write, .save_root = game_save_root, .save_end = hos_fs_save_end, .log = game_log, .quit = game_quit,
     .renderer = game_renderer, .map = game_current_map, .destination = game_destination,

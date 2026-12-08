@@ -40,7 +40,7 @@ pub(crate) const COMMANDS: [(&str, &str, &str); 22] = [
         "<code> | -f FILE [--id ID] [--timeout S]",
         "code run in the mod's own runtime (mod run --eval); its value printed",
     ),
-    ("shot", "[PATH] [--after FRAME] [--timeout S]", "a PNG of the next present (PATH, else shots/ beside the socket)"),
+    ("shot", "[PATH] [--after FRAME] [--overlays] [--timeout S]", "a PNG of the next present (PATH, else shots/ beside the socket); --overlays: as the window shows it, the mods' UI and the menu too"),
     (
         "press",
         "<BUTTONS> [--frames N] [--at N] [--exclusive | --no-exclusive] [--no-wait] [--timeout S]",
@@ -548,7 +548,7 @@ fn a_missing_companion_removes_the_staged_primary() {
 /// nothing where the socket is, nor a path the client names) and the client moves it to `PATH`, else to `shots/` beside
 /// the socket; on Windows (a pipe, no folder) a shot with no `PATH` goes where the game puts it.
 fn shot(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
-    let a = Args::parse("shot", args, &[], &["--socket", "--timeout", "--after"])?;
+    let a = Args::parse("shot", args, &["--overlays"], &["--socket", "--timeout", "--after"])?;
     let timeout = secs(&a, "shot", "--timeout", 30.0, false)?;
     let want = a.at_most("shot", 1)?.first().map(|p| std::path::absolute(p).unwrap_or_else(|_| PathBuf::from(p)));
     let address = bridge::address(a.value("--socket"), cx);
@@ -556,6 +556,9 @@ fn shot(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
     let mut req = json!({ "timeout": timeout });
     if let Some(after) = maybe(&a, "shot", "--after")? {
         req["after"] = json!(after);
+    }
+    if a.has("--overlays") {
+        req["overlays"] = json!(true);
     }
     let stage = (!cfg!(windows) || want.is_some()).then(stage_name);
     match (&stage, &want) {
@@ -1432,6 +1435,7 @@ mod tests {
         assert!(r.is_ok(), "{r:?} {text}");
         assert_eq!(std::fs::read(&to).expect("moved"), b"\x89PNG");
         let asked = &fake.requests()[0];
+        assert!(asked.get("overlays").is_none(), "a plain shot asks for no overlays: {asked}");
         let stage = asked["stage"].as_str().expect("a name of ours").to_owned();
         assert!(stage.starts_with("shot-") && stage.len() == 41 && asked["after"] == 4, "{asked}");
         assert!(!s.path().join("temp").join(&stage).exists(), "the staged file taken");
@@ -1581,6 +1585,18 @@ mod tests {
         let dir = s.path().join("thumbs");
         assert!(run(&b, &fake, &["slots", "--thumbs", &dir.to_string_lossy()]).0.is_ok());
         assert_eq!(std::fs::read(dir.join("slot_03.jpg")).expect("the picture"), [0xff, 0xd8, 0xff, 0xd9]);
+    }
+
+    /// `--overlays` asks the game for the shot as the window shows it.
+    #[test]
+    fn a_shot_with_the_overlays_asks_for_them() {
+        let s = Scratch::new("live-shot-ov");
+        let fake = game(s.path());
+        let b = FakeBuilder::new("live-shot-ov");
+        let to = s.path().join("ov.png");
+        let (r, text) = run(&b, &fake, &["shot", &to.to_string_lossy(), "--overlays"]);
+        assert!(r.is_ok(), "{r:?} {text}");
+        assert_eq!(fake.requests()[0]["overlays"], true);
     }
 
     /// A staged shot is taken only as a plain file, read through no link, and not past its limit.

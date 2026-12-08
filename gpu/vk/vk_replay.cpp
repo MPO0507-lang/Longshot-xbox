@@ -6277,6 +6277,7 @@ struct ShotAsk {
     void* ctx = nullptr;
     bool full = false;   // (a mod's gfx.screenshot: the picture at its own size, not RX_VK_SHOTS')
     ShotPairDone pair_done = nullptr;
+    bool overlays = false;   // (the bridge's shot --overlays: in a window, present_image's copy after the overlays, shot_overlays_record)
 };
 std::mutex shot_ask_mu;
 std::deque<ShotAsk> shot_asks;   // (shot_ask_mu)
@@ -6293,13 +6294,19 @@ VkBuffer ask_annotated = VK_NULL_HANDLE;
 VmaAllocation ask_annotated_alloc = nullptr;
 void* ask_annotated_map = nullptr;
 
-int shot_ask_of(const char* path, int64_t after, ShotDone done, void* ctx, bool full, ShotPairDone pair_done = nullptr) {
+int shot_ask_of(const char* path, int64_t after, ShotDone done, void* ctx, bool full, ShotPairDone pair_done = nullptr,
+                bool overlays = false) {
     if (!path || !*path || (!done && !pair_done) || shot_scene_name(path)) return 0;
     std::lock_guard lk(shot_ask_mu);
     if (shot_outstanding >= 16) return 0;
-    shot_asks.push_back({path, after, done, ctx, full, pair_done});
+    shot_asks.push_back({path, after, done, ctx, full, pair_done, overlays});
     ++shot_outstanding;
     return 1;
+}
+/// (version 103) the bridge's shot --overlays: as shot_ask, but in a window copied from the window's image after Longshot's
+/// overlays are drawn on it (shot_overlays_record)
+int shot_overlays(const char* path, int64_t after, void (*done)(void*, int64_t, int), void* ctx) {
+    return shot_ask_of(path, after, done, ctx, false, nullptr, true);
 }
 int shot_ask(const char* path, int64_t after, void (*done)(void*, int64_t, int), void* ctx) {
     return shot_ask_of(path, after, done, ctx, false);
@@ -6391,7 +6398,8 @@ bool shot_ask_init(uint32_t w, uint32_t h, bool pair) {
     ask_w = w, ask_h = h;
     return true;
 }
-/// (do_present, replay_mu) the copy of this present for the first shot asked for before it, unless one is being read back
+/// (do_present, replay_mu) the copy of this present for the first shot asked for before it, unless one is being read back.
+/// In a window, a shot with the overlays is present_image's (shot_overlays_record): left in the line for it
 void shot_ask_record(VkCommandBuffer cmd, VkImage src, uint32_t sw, uint32_t sh, const int crop[4], uint64_t value,
                      std::unique_lock<std::mutex>& ui_lock) {
     if (shot_asked.on || !src) return;
@@ -6399,6 +6407,7 @@ void shot_ask_record(VkCommandBuffer cmd, VkImage src, uint32_t sw, uint32_t sh,
     {
         std::lock_guard lk(shot_ask_mu);
         if (shot_asks.empty() || shot_asks.front().after >= presents) return;
+        if (shot_asks.front().overlays && !dev.offscreen) return;
         // The presenter may be waiting for more GPU work from this thread.
         if (shot_asks.front().pair_done && !ui_lock.try_lock()) return;
         a = std::move(shot_asks.front());
@@ -6485,6 +6494,97 @@ void shot_ask_take() {
         shot_ask_finish(a, at, 0, nullptr, true);
     }
 }
+// ---- (longshot) the bridge's shots with the overlays, in a window: the window's image copied in present_image after
+// record_overlays (what the player sees), into an image and a buffer of their own, and read back once that copy's fence
+// (the present slot's, made with the device and never destroyed before it) is signalled: polled at each present_image,
+// never waited for. A fence reset for a later copy only puts the take off to a later present ----
+struct {
+    bool on = false;
+    VkFence fence = VK_NULL_HANDLE;
+    int64_t present = 0;
+    ShotAsk ask;
+    uint32_t w = 0, h = 0;
+    VkImage image = VK_NULL_HANDLE;
+    VmaAllocation image_alloc = nullptr, buf_alloc = nullptr;
+    VkBuffer buf = VK_NULL_HANDLE;
+    void* map = nullptr;
+} shot_ov;   // (present_image_mu)
+/// (present_image_mu) shot_ov's image and buffer at w x h; only while none is being read back
+static bool shot_overlays_init(uint32_t w, uint32_t h) {
+    if (shot_ov.image && shot_ov.w == w && shot_ov.h == h) return true;
+    if (!w || !h || w > 16384 || h > 16384) return false;
+    if (shot_ov.image) {
+        destroy_image(shot_ov.image, shot_ov.image_alloc);
+        destroy_buffer(shot_ov.buf, shot_ov.buf_alloc);
+        shot_ov.image = VK_NULL_HANDLE, shot_ov.buf = VK_NULL_HANDLE, shot_ov.image_alloc = shot_ov.buf_alloc = nullptr;
+    }
+    VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ci.imageType = VK_IMAGE_TYPE_2D;
+    ci.format = VK_FORMAT_R8G8B8A8_UNORM;
+    ci.extent = {w, h, 1};
+    ci.mipLevels = ci.arrayLayers = 1;
+    ci.samples = VK_SAMPLE_COUNT_1_BIT;
+    ci.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    if (!create_image(ci, shot_ov.image, shot_ov.image_alloc)) return shot_ov.image = VK_NULL_HANDLE, false;
+    if (!create_buffer((uint64_t)w * h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, shot_ov.buf, shot_ov.buf_alloc, &shot_ov.map)) {
+        destroy_image(shot_ov.image, shot_ov.image_alloc);
+        shot_ov.image = VK_NULL_HANDLE, shot_ov.image_alloc = nullptr;
+        return false;
+    }
+    shot_ov.w = w, shot_ov.h = h;
+    return true;
+}
+/// (present_image, present_image_mu) the window's image dst (w x h, in TRANSFER_DST_OPTIMAL, its overlays drawn), copied for
+/// the first shot asked for, when it wants the overlays; dst is left as it was. fence: this copy's, signalled once it is done
+static void shot_overlays_record(VkCommandBuffer cmd, VkImage dst, uint32_t w, uint32_t h, VkFence fence) {
+    if (dev.offscreen || shot_ov.on || !dst) return;
+    const int64_t now = __atomic_load_n(&presents_now, __ATOMIC_RELAXED);
+    ShotAsk a;
+    {
+        std::lock_guard lk(shot_ask_mu);
+        if (shot_asks.empty() || !shot_asks.front().overlays || shot_asks.front().after >= now) return;
+        a = std::move(shot_asks.front());
+        shot_asks.pop_front();
+    }
+    if (!dev.swap_readable || !shot_dimensions_ready() || !shot_overlays_init(kShotW, kShotH)) {
+        logf("vk: the control bridge's shot with the overlays not taken: %s", !dev.swap_readable ? "the window's images cannot be read" : "no shot size");
+        shot_ask_finish(a, now, 0);
+        return;
+    }
+    image_barrier(cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    image_barrier(cmd, shot_ov.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    blit_crop(cmd, dst, w, h, nullptr, shot_ov.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, kShotW, kShotH);
+    image_barrier(cmd, shot_ov.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    const VkBufferImageCopy c{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {kShotW, kShotH, 1}};
+    vkCmdCopyImageToBuffer(cmd, shot_ov.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, shot_ov.buf, 1, &c);
+    capture_host_read_barrier(cmd, shot_ov.buf, (VkDeviceSize)kShotW * kShotH * 4);
+    image_barrier(cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    shot_ov.on = true, shot_ov.fence = fence, shot_ov.present = now, shot_ov.ask = std::move(a);
+}
+/// (present_image, present_image_mu) the shot with the overlays being read back, once its copy's fence is signalled
+static void shot_overlays_take() {
+    if (!shot_ov.on || vkWaitForFences(dev.device, 1, &shot_ov.fence, VK_TRUE, 0) != VK_SUCCESS) return;   // (a poll: 0 ns)
+    const uint32_t w = shot_ov.w, h = shot_ov.h;
+    invalidate_mapped(shot_ov.buf_alloc, (uint64_t)w * h * 4);
+    auto px = std::make_shared<std::vector<uint8_t>>((const uint8_t*)shot_ov.map, (const uint8_t*)shot_ov.map + (size_t)w * h * 4);
+    for (size_t i = 3; i < px->size(); i += 4) (*px)[i] = 255;   // (the window's alpha is the compositor's, not the picture's)
+    ShotAsk a = std::move(shot_ov.ask);
+    const int64_t at = shot_ov.present;
+    shot_ov.on = false;
+    std::thread([px, a, at, w, h] {
+        const std::string part = a.path + "." + std::to_string(at) + ".part";
+        bool ok = write_png(part.c_str(), px->data(), w, h);
+        if (ok) {
+            std::remove(a.path.c_str());
+            ok = std::rename(part.c_str(), a.path.c_str()) == 0;
+        }
+        if (!ok) std::remove(part.c_str());
+        logf("vk: present %lld %s %s (the control bridge, with the overlays)", (long long)at, ok ? "written to" : "could not be written to",
+             a.path.c_str());
+        shot_ask_finish(a, at, ok ? 1 : 0);
+    }).detach();
+}
+
 void frame_info(int64_t* replayed, int64_t* draws, int* width, int* height) {
     int64_t v[4] = {0, 0, 0, 0};
     draw_stats(&v[0], &v[1], &v[2], &v[3]);   // (counters the replay's thread writes: read as they are, a sample)
@@ -8100,6 +8200,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     HT_SCOPE("present_image");
 #endif
     std::lock_guard lk(present_image_mu);
+    shot_overlays_take();   // (an earlier present's shot with the overlays, once its copy is done)
     if (dev.closing.load(std::memory_order_acquire)) return;   // (the close retired the swapchain on purpose: making one again would take the window from under the compositor's final frames)
     static int hdr_was = -1;   // (the Insert menu's HDR as the swapchain was made for it; -1: not yet looked at)
     const bool hdr_changed = hdr_was >= 0 && hdr_was != opts.hdr;   // (turned on or off: the swapchain's format)
@@ -8435,6 +8536,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     ui::popouts_fence(f.done);
     record_overlays(f.cmd, index, dev.swap_extent.width, dev.swap_extent.height,
                 fx_output_ran_of("system/colour-vision") ? colour_vision_mode() : 0);
+    shot_overlays_record(f.cmd, dst, dev.swap_extent.width, dev.swap_extent.height, f.done);   // (the bridge's shot --overlays: what the window shows)
     image_barrier(f.cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     probe_copy_stamp(f.cmd, index, present_defer_into != nullptr);   // (RX_VK_PRESENT_PROBE: when the copy is done)
     // Allocate the trial backing before submitting this copy, so allocation cannot hold up its presenter hand-off.
@@ -10993,6 +11095,7 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.frame_info = frame_info;
     t.shot = shot_ask;
     t.shot_pair = shot_pair;
+    t.shot_overlays = shot_overlays;   // (version 103: the bridge's shot --overlays)
     t.settings_apply = apply_settings_snapshot;   // (version 71: the game's settings, #2434)
     t.capabilities = fill_capabilities;
     t.renderer_action = take_renderer_action;   // (version 74: the game's actions typed, #2434)

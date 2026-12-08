@@ -112,6 +112,11 @@ static int fake_shot(const char *path, int64_t after, void (*done)(void *, int64
     start_thread(shot_thread, s);
     return 1;
 }
+static int shots_with_overlays;   /* (fake_shot_overlays' calls: the bridge's shot --overlays goes to its own function) */
+static int fake_shot_overlays(const char *path, int64_t after, void (*done)(void *, int64_t, int), void *ctx) {
+    __atomic_add_fetch(&shots_with_overlays, 1, __ATOMIC_RELAXED);
+    return fake_shot(path, after, done, ctx);
+}
 /* the game's settings (every mod's, its settings service's, #2434 f): the only list the bridge reads and sets */
 static HosControlSetting game_settings[4] = {
     {"text_speed", "Text speed", "Normal", "gameplay", 0, 0, 3, 1, 0, 0},
@@ -279,7 +284,7 @@ static int fake_watch(uint64_t addr, uint64_t size, const char *stop_path, char 
 }
 static HosControlGame game = {
     .trace = fake_trace, .watch = fake_watch,
-    .frame = fake_frame, .frame_info = fake_frame_info, .shot = fake_shot,
+    .frame = fake_frame, .frame_info = fake_frame_info, .shot = fake_shot, .shot_overlays = fake_shot_overlays,
     .game_setting = fake_game_setting, .game_setting_set = fake_game_setting_set,
     .mem_region = fake_mem_region, .mem_read = fake_mem_read,
     .mem_write = fake_mem_write, .save_root = fake_save_root, .log = fake_log, .quit = fake_quit,
@@ -1047,7 +1052,15 @@ int main(int argc, char **argv) {
             ask(c, req, "121", line, sizeof line, 3000);
             CHECK(strstr(line, "\"error\":\"bad_request\""));
         }
-        puts("PASS: shots: the default folder, a relative path (the run folder), after a frame, an unwritable path, a staged name");
+        /* (--overlays: the renderer's own function, the window's picture after the overlays; not for a plain one) */
+        CHECK(__atomic_load_n(&shots_with_overlays, __ATOMIC_RELAXED) == 0);
+        ask(c, "{\"id\":122,\"cmd\":\"shot\",\"path\":\"ov.png\",\"overlays\":true}\n", "122", line, sizeof line, 3000);
+        CHECK(strstr(line, "\"ok\":true") && __atomic_load_n(&shots_with_overlays, __ATOMIC_RELAXED) == 1);
+        ask(c, "{\"id\":123,\"cmd\":\"shot\",\"path\":\"ov.png\",\"overlays\":false}\n", "123", line, sizeof line, 3000);
+        CHECK(strstr(line, "\"ok\":true") && __atomic_load_n(&shots_with_overlays, __ATOMIC_RELAXED) == 1);
+        ask(c, "{\"id\":124,\"cmd\":\"shot\",\"overlays\":1}\n", "124", line, sizeof line, 3000);
+        CHECK(strstr(line, "\"error\":\"bad_request\""));
+        puts("PASS: shots: the default folder, a relative path (the run folder), after a frame, an unwritable path, a staged name, with the overlays");
     }
 
     /* the game's settings (#2434 f: every mod's, the area mods' too, through its settings service) */

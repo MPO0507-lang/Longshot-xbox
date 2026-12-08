@@ -161,7 +161,7 @@ listed.
 | `stick` | `stick` (`L` default or `R`), `x` and `y` (-1 to 1; at least one required), optional `buttons`, then as `press` | `start`, `end` |
 | `sequence` | `steps` (list of press/stick objects, each with its own `at`, also `lx ly rx ry`) or `script`; `units` (`frames` or `hos`); `exclusive`, `wait`, `timeout` | `start` (first step), `end` (last step) |
 | `release` | `all` (default `false`) | `released`, `all` |
-| `shot` | `path` or `stage`, `after` (frame), `timeout` (30) | `present`, `path`, `width`, `height` |
+| `shot` | `path` or `stage`, `after` (frame), `overlays` (false), `timeout` (30) | `present`, `path`, `width`, `height` |
 | `wait` | `event` (alias `for`), its argument, `timeout` (60) | `state`, `waited`; `map` for `event: map` |
 | `option_get` | `name` (optional) | `option`, or `options` (all rows) |
 | `option_set` | `name`, `value` (number or boolean) | `was`, `option` |
@@ -267,6 +267,13 @@ A timeout replies `timeout` with the `state` at that time.
 A PNG of the first present after the request (or after frame `after`), at the size `RX_VK_SHOTS` writes (1280x720, or
 `RX_VK_SHOT_W` x `RX_VK_SHOT_H`). It shows the game's picture without the Insert menu or FPS counter. The file is
 written under another name and renamed, so the reply's path is complete.
+
+- `overlays: true` (`Longshot.exe mod shot --overlays`): the present as the window shows it, Longshot's overlays and all
+  (the mods' HUDs, windows and world labels, the Insert menu, the start-up screen), copied from the window's image after
+  they are drawn on it (`gpu/vk/vk_replay.cpp` `shot_overlays_record`) and scaled to the shot's size: what a mod's UI
+  step is checked by. With an HDR window the picture is its HDR10 code values, not sRGB. `failed` when the window's
+  images cannot be read back (a surface without transfer-source use). Headless (no window) it is the game's picture,
+  as without it: `RX_VK_SHOT_MENU=1` draws the overlays into a headless run's shots.
 
 - No `path`: `shots/shot_<n>_f<frame>.png` in the socket's folder (made 0700).
 - A relative `path` is taken from the socket's folder; on Windows from `%TEMP%\longshot-control-<pipe name>\`.
@@ -515,7 +522,7 @@ Longshot.exe mod reload [id]
 Longshot.exe mod restart [id] [--timeout S]
 Longshot.exe mod relaunch [--timeout S]
 Longshot.exe mod eval <code> | -f FILE [--id ID] [--timeout S]
-Longshot.exe mod shot [PATH] [--after FRAME] [--timeout S]
+Longshot.exe mod shot [PATH] [--after FRAME] [--overlays] [--timeout S]
 Longshot.exe mod press <BUTTONS> [--frames N] [--at N] [--exclusive | --no-exclusive] [--no-wait] [--timeout S]
 Longshot.exe mod stick <L|R> <X> <Y> [the same options]
 Longshot.exe mod sequence <SCRIPT|FILE> [--units frames|hos] [the same options]
