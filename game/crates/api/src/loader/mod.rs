@@ -2090,17 +2090,28 @@ impl Loader {
             log(&format!("mods: {id}: {key} not kept: no copy of it the trust file can name"));
             return false;
         };
-        let text = self.cfg.disk.read(&p, list::LIST_MAX - 1).ok();
-        // (a confined game's ask names no copy: the builder finds the mod itself)
-        let kept = match trust::edit(text.as_deref(), id, &from, key, value) {
-            Ok(out) => {
-                self.cfg.disk.write_in_place(&p, out.as_bytes())
-                    || host_sys::files::trust_set(id, key, value).unwrap_or(false)
+        // (written under the profile's edit lock, from the file as it is then, as `trust_grant` writes it: another
+        // program's change is neither lost nor undone by this write's putting back. Without the lock (another program's
+        // change going on, or a confined game, which may make no file there) or with the write refused, the builder is
+        // asked, once this lock is let go: it takes the lock itself. A confined game's ask names no copy: the builder
+        // finds the mod itself)
+        let written = match p.parent().and_then(|dir| self.cfg.disk.edit_lock(dir)) {
+            Some(_lock) => {
+                let text = self.cfg.disk.read(&p, list::LIST_MAX - 1).ok();
+                match trust::edit(text.as_deref(), id, &from, key, value) {
+                    Ok(out) => Some(self.cfg.disk.write_in_place(&p, out.as_bytes())),
+                    Err(why) => {
+                        log(&format!("mods: {id}: {key} not kept in {} ({why})", p.display()));
+                        None
+                    }
+                }
             }
-            Err(why) => {
-                log(&format!("mods: {id}: {key} not kept in {} ({why})", p.display()));
-                false
-            }
+            None => Some(false),
+        };
+        let kept = match written {
+            Some(true) => true,
+            Some(false) => host_sys::files::trust_set(id, key, value).unwrap_or(false),
+            None => false,
         };
         if !kept {
             log(&format!(
