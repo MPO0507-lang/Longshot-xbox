@@ -30,10 +30,9 @@ const TOOLS = "system/cheats:debug_tools";
 const PLAYER = "";
 /** The eye from Link's feet, in metres: where his head's bone is when he stands still, a little up. */
 const STEADY_EYE = { x: 0, y: 1.05, z: 0 };
-/** View bobbing: metres up and down, and across, at a run; radians of the stride a metre walked; a frame's step at a
+/** View bobbing: metres up and down at a run; radians of the stride a metre walked; a frame's step at a
  *  run (in metres), for the bob's full size. */
 const BOB_HEIGHT = 0.04;
-const BOB_SWAY = 0.015;
 const BOB_PER_METRE = 4.5;
 const BOB_RUN = 0.09;
 /** Frames an item button is held before it is an aim (a tap uses the item, and the view stays). */
@@ -144,7 +143,7 @@ function giveView(why: string) {
 }
 
 /** View bobbing, made by the mod rather than read from his head (whose idle and walk animations sway it): while
- *  Link moves, the eye rises and falls twice a stride and sways a little across, more the faster he goes, and settles
+ *  Link moves, the eye rises and falls twice a stride, more the faster he goes, and settles
  *  back to level when he stops. */
 let bob = { phase: 0, size: 0, speed: 0, last: null as { x: number; z: number } | null };
 
@@ -162,8 +161,8 @@ function bobEye(v: View, feet: { x: number; y: number; z: number }) {
     v.override.setOffset(STEADY_EYE);
     return;
   }
-  // (a smooth wave: down at each footfall, twice a stride, and a sway across once a stride)
-  v.override.setOffset({ x: Math.sin(bob.phase) * BOB_SWAY * bob.size,
+  // (a smooth wave, down at each footfall: up and down only, as a sway across read as the view swinging)
+  v.override.setOffset({ x: STEADY_EYE.x,
     y: STEADY_EYE.y - (1 - Math.cos(2 * bob.phase)) * 0.5 * BOB_HEIGHT * bob.size,
     z: STEADY_EYE.z });
 }
