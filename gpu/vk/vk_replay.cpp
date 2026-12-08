@@ -169,18 +169,28 @@ void submit_give_back(int tried, VkResult res) {
 // frame's work is submitted as before and only starts on the GPU once the present is made, ~0.15 ms after the copy. The copy
 // itself is before the gate (it is submitted before the hand-over), and every hand-over's value is signalled whatever its
 // present did, so a submit never waits for a value nothing will signal.
+// A present call the gate waits for is timed (present_gate_watch): under FIFO NVIDIA's driver on Wayland does not come back
+// from vkQueuePresentKHR while the window is not shown (another workspace, a locked screen), and a gate that waited for the
+// call held every later submit on the GPU until the hang watch ended the game ("the GPU hung", 30 s after the window was
+// hidden). Once a call has been held kPresentGateHoldMs, the watch releases its value from the CPU. The release waits for the
+// values queued on the presents' queue before it (a CPU signal may not overtake a queued one), so the gate is held that long
+// plus the time those take: they have no present of their own to wait for. The next frame's work then goes on without its
+// present's order; the presenter, still in its call, waits for the window as every present did before the gate. Every other
+// signal of the gate goes on the presents' queue, as above.
 // Measured: Kokiri Forest, 4K DLSS from 1080p, V-Sync off, an RTX 3090 on Linux: fps the same (109.5 -> 108.9), 1% low 80 ->
 // 100 fps, real present intervals p99 18.1 -> 9.7 ms
 VkSemaphore present_gate = VK_NULL_HANDLE;
 std::atomic<uint64_t> present_gate_pending{0};   // (the value the next replay submit waits for, 0 none)
 std::atomic<uint64_t> present_gate_handed{0};    // (the newest value handed to the presenter: present_hand_off)
-uint64_t present_gate_upto = 0;
-bool present_gate_wanted();   // (below)                  // (the newest value signalled; dev.present_queue_mu held to read or write it)
+std::mutex present_gate_mu;                      // (present_gate_upto: inside dev.present_queue_mu on the queue's path, alone on the CPU's)
+uint64_t present_gate_upto = 0;                  // (the newest value signalled or queued: present_gate_mu)
+bool present_gate_wanted();   // (below)
 /// (dev.present_queue_mu held) Signals the gate's value v unless a later one already was, on the presents' queue: every signal
 /// of the gate goes there, in increasing values, so they run in order (a CPU signal could overtake one still queued). Refused,
 /// the presents' queue is waited for (its signals before this one done) and v signalled from the CPU; refused again, the device
 /// is taken as lost. present_gate_upto moves only once v is signalled or queued, so nothing waits for a value never signalled
 void present_gate_signal_locked(uint64_t v) {
+    std::lock_guard g(present_gate_mu);
     if (!present_gate || v <= present_gate_upto) return;
     VkSemaphoreSubmitInfo sig{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     sig.semaphore = present_gate, sig.value = v, sig.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -207,6 +217,111 @@ void present_gate_signal_locked(uint64_t v) {
 /// presenter, which waits for this lock to make it: the idle-wait would never end. For that frame the next frame's work may
 /// start before its present
 void present_gate_release_locked() { present_gate_signal_locked(present_gate_handed.load()); }
+/// (no lock held: the presenter may hold dev.present_queue_mu in a present call that does not come back) Signals the gate's value
+/// v from the CPU, unless it already was. A CPU signal may not overtake one still queued, so the values queued before it are
+/// waited for first (100 ms at most), outside present_gate_mu (a present that comes back meanwhile signals its value through
+/// it at once), on the driver's own call (no recorder boundary: this thread records nothing). 1 signalled here; 0 signalled
+/// already (by the call that came back, or an idle-wait's release); -1 not yet (the values before it not done in 100 ms, or one
+/// more queued meanwhile): tried again; -2 the driver refused (the VkResult in *err): tried again after a pause
+int present_gate_release_from_cpu(uint64_t v, VkResult* err) {
+    uint64_t before = 0;
+    {
+        std::lock_guard g(present_gate_mu);
+        if (!present_gate || v <= present_gate_upto) return 0;
+        before = present_gate_upto;
+    }
+    if (before) {
+        VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
+        wi.semaphoreCount = 1, wi.pSemaphores = &present_gate, wi.pValues = &before;
+        const VkResult r = (::vkx::vkWaitSemaphores)(dev.device, &wi, 100000000ull);   // (the name in brackets: vk_work.h's macro left out)
+        if (r == VK_ERROR_DEVICE_LOST) device_lost();
+        if (r == VK_TIMEOUT) return -1;
+        if (r != VK_SUCCESS) return *err = r, -2;
+    }
+    std::lock_guard g(present_gate_mu);
+    if (v <= present_gate_upto) return 0;
+    if (present_gate_upto != before) return -1;   // (a value queued meanwhile, below v: waited for first)
+    VkSemaphoreSignalInfo ci{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO};
+    ci.semaphore = present_gate, ci.value = v;
+    const VkResult r = vkSignalSemaphore(dev.device, &ci);
+    if (r == VK_ERROR_DEVICE_LOST) device_lost();
+    if (r != VK_SUCCESS) return *err = r, -2;
+    present_gate_upto = v;
+    return 1;
+}
+/// (longshot) The present gate's watch: a present call held longer than this has its gate value released from the CPU (the
+/// threshold for the attempt: the release itself waits for the values queued before it)
+constexpr int kPresentGateHoldMs = 100;
+/// The present call in progress, as the presenter publishes it: a sequence lock (seq odd while it writes), so the presenter
+/// makes no system call and takes no lock for it, and the watch reads a whole call or none
+struct PresentGateWatch {
+    std::atomic<uint64_t> seq{0};
+    std::atomic<uint64_t> value{0};     // (the gate value of the call in progress, 0 none)
+    std::atomic<int64_t> since_ns{0};   // (when the call started, steady clock)
+    std::atomic<int> mode{0};           // (the swapchain's present mode, for the log)
+};
+PresentGateWatch present_gate_watch_state;
+int64_t present_gate_now_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+/// (a thread of its own, started at the first present call with a gate value) Reads the call in progress every 50 ms, or at its
+/// deadline: one still in its call kPresentGateHoldMs after it started has its value released from the CPU (said before the
+/// release and after it, the first four times: a crash in between is placed by the log)
+void present_gate_watch() {
+    SetThreadDescription(GetCurrentThread(), L"mkw_vk present gate watch");
+    PresentGateWatch& w = present_gate_watch_state;
+    uint64_t done_seq = 0;   // (the call already released, or found signalled)
+    static int told = 0;
+    for (;;) {
+        const uint64_t s1 = w.seq.load();
+        const uint64_t v = w.value.load();
+        const int64_t since = w.since_ns.load();
+        const int mode = w.mode.load();
+        if ((s1 & 1) || s1 != w.seq.load()) continue;   // (being written: read again)
+        const int64_t deadline = since + kPresentGateHoldMs * 1000000LL, now = present_gate_now_ns();
+        if (!v || s1 == done_seq) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            continue;
+        }
+        if (now < deadline) {
+            std::this_thread::sleep_for(std::chrono::nanoseconds(deadline - now));
+            continue;
+        }
+        const bool tell = told < 4;
+        if (tell)
+            logf("vk: the present gate: a present call held %.0f ms (%s; the window not shown? Under FIFO it waits for the "
+                 "window): its value %llu released from the CPU", (now - since) / 1e6,
+                 mode == VK_PRESENT_MODE_FIFO_KHR ? "FIFO" : mode == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : "another mode",
+                 (unsigned long long)v);
+        VkResult err = VK_SUCCESS;
+        const int r = present_gate_release_from_cpu(v, &err);
+        if (r >= 0) {
+            done_seq = s1;
+            if (tell) {
+                told++;
+                logf(r ? "vk: the present gate: value %llu released, %.0f ms after its present call started"
+                       : "vk: the present gate: value %llu signalled already (%.0f ms after its present call started)",
+                     (unsigned long long)v, (present_gate_now_ns() - since) / 1e6);
+            }
+        } else if (r == -2) {
+            static int refused = 0;
+            if (refused++ < 4) logf("vk: the present gate: its release from the CPU refused (VkResult %d): tried again in 100 ms", (int)err);
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+    }
+}
+/// (the presenter thread) A present call with the gate's value v unsignalled starts (v 0: the call ended): the watch times it
+void present_gate_call(uint64_t v) {
+    if (v) {
+        static std::once_flag started;
+        std::call_once(started, [] { ::mkwvk::cxx_escape::spawn_needed("present gate watch", present_gate_watch); });
+    }
+    PresentGateWatch& w = present_gate_watch_state;
+    w.seq.fetch_add(1);
+    w.value.store(v);
+    if (v) w.since_ns.store(present_gate_now_ns()), w.mode.store((int)dev.swap_mode);
+    w.seq.fetch_add(1);
+}
 /// (dev.present_mu held, right after the frame's copy is submitted and before the lock is let go) The gate's value for the
 /// present about to be handed over, 0 without the gate: the next replay submit waits for it, whichever thread makes it. The
 /// semaphore made at the first, under dev.present_queue_mu, as its readers read it
@@ -222,7 +337,7 @@ uint64_t present_gate_arm() {
             present_gate = VK_NULL_HANDLE;
             return 0;
         }
-        logf("vk: the present gate: on, each game frame presented on a queue of its own and the next frame's work held on the GPU until it is made (RX_VK_PRESENT_GATE=0: off)");
+        logf("vk: the present gate: on, each game frame presented on a queue of its own and the next frame's work held on the GPU until it is made, or its present call held %d ms (RX_VK_PRESENT_GATE=0: off)", kPresentGateHoldMs);
     }
     const uint64_t v = present_gate_handed.fetch_add(1) + 1;
     present_gate_pending.store(v);
@@ -8750,7 +8865,7 @@ void presenter_loop() {
         const auto gate_signal = [&] {
             gate_signalled = true;
             std::lock_guard q(dev.present_queue_mu);
-            present_gate_signal_locked(gate_value);   // (none when an idle-wait signalled it already)
+            present_gate_signal_locked(gate_value);   // (none when an idle-wait or the gate's watch signalled it already)
         };
         lk.unlock();
         const auto t0 = std::chrono::steady_clock::now();
@@ -8790,6 +8905,9 @@ void presenter_loop() {
                 antilag_present();
                 antilag_present_frame = kAntiLagThisFrame;
             }
+            // (the gate's watch times the call, its locks' waits too: one held kPresentGateHoldMs, the window not shown under
+            // FIFO, has its value released from the CPU: present_gate_watch)
+            if (!gate_signalled) present_gate_call(gate_value);
             {   // (on the queue the presents use (the replay's, or the Present queue row's), its lock held for the call only:
                 // the copy is done by now, so the call does not wait for the GPU (NVIDIA's driver on Linux would, ~4.5 ms, with
                 // the replay's submits held behind it). Lock order: the queue's, then presenter_queue_mu (the swapchain's)
@@ -8798,7 +8916,7 @@ void presenter_loop() {
                 std::lock_guard pq(dev.presenter_queue_mu);
                 res = vkQueuePresentKHR(own ? dev.present_queue : dev.queue, &pi);
             }
-            if (!gate_signalled) gate_signal();
+            if (!gate_signalled) present_gate_call(0), gate_signal();
             res = exclusive_lost_as_out_of_date(res, "present");
             if (reflex) reflex_present_end(id);
             if (res == VK_ERROR_DEVICE_LOST) device_lost();

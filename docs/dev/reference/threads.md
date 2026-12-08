@@ -218,10 +218,20 @@ Elsewhere the call returns at once and the thread costs a hand-off.
   thread waits for the gate: the next frame's work is submitted as before and starts on the GPU ~0.15 ms after the copy.
   An idle-wait of the whole device (`device_wait_idle_locked`, which holds the presents' queue's lock the presenter would
   signal under) signals every value handed over first (`present_gate_release_locked`), and the presenter skips a value already
-  signalled: for that one frame the next frame's work may start before its present. Every signal of the gate goes on the
-  presents' queue, so they run in increasing order; one refused is signalled from the CPU once that queue is idle, and the
+  signalled: for that one frame the next frame's work may start before its present. Every signal of the gate but the
+  watch's below goes on the presents' queue, so they run in increasing order; one refused is signalled from the CPU once that queue is idle, and the
   gate's value for a present is armed before the replay's queue lock is let go after the copy (`present_gate_arm`), so no
   submit slips in between.
+  A present call the gate waits for is timed (`present_gate_watch`): under FIFO NVIDIA's driver on Wayland does not come
+  back from `vkQueuePresentKHR` while the window is not shown (another workspace, a locked screen), and a gate held for that
+  call held every later submit until the GPU hang watch ended the game, 30 s after the window was hidden ("the GPU hung").
+  Once a call has been held 100 ms (`kPresentGateHoldMs`, the threshold for the attempt), the watch's thread releases its
+  value from the CPU. It waits first for the values queued on the presents' queue before it (a CPU signal may not overtake a
+  queued one), outside the gate's lock, so the gate is held the 100 ms plus the time those take. The frame's work goes on
+  without its present's order, and the presenter, still in its call, waits for the window as presents did before the gate.
+  The presenter publishes each call with no lock or system call (a sequence lock the watch reads every 50 ms or at the
+  call's deadline). The log: `vk: the present gate: a present call held N ms ...` before a release and `value N released`
+  after it, the first four times.
   Without the gate a second queue took turns with the replay on the GPU and presents came 2 to 4 ms later
   ([architecture.md, Frame generation's presents](architecture.md#frame-generations-presents)); held still, the replay
   leaves the GPU to the present. Frame generation's presents stay on the replay's queue (or the Present queue row's
