@@ -719,6 +719,62 @@ impl Content {
     /// The files made of the declarations, in the order the C made them, `plan.json` last (its presence says the
     /// outputs are whole); or why none can be made (an item's slot, a modelOf or a patrol the game lacks).
     pub fn outputs(&self, g: &Game<'_>) -> Result<Vec<Output>, OutputError> {
+        // (an item of the game's given a model: the pause menu draws it as its pouch actor, which takes the model too)
+        let followers = self.pouch_followers(g);
+        if followers.is_empty() {
+            return self.outputs_with(g, self.plan());
+        }
+        let mut with = self.clone();
+        with.decls.extend(followers);
+        with.outputs_with(g, self.plan())
+    }
+
+    /// The changed game items given a model (`model`, `mesh` or `skin`) whose pause-menu slot draws another actor (the
+    /// game's PouchTable: its `PouchActorShort`): that actor changed with the same model, its own declaration's id kept
+    /// (one made model for both). An actor the mod changes itself is left to it.
+    fn pouch_followers(&self, g: &Game<'_>) -> Vec<Decl> {
+        let looks = |e: &Decl| ["model", "mesh", "skin"].iter().any(|k| e.json.get(k).is_some());
+        let items: Vec<&Decl> = self.decls.iter().filter(|e| e.kind == Kind::ChangeActor && looks(e)).collect();
+        if items.is_empty() {
+            return Vec::new();
+        }
+        let bytes = g.pouch_table.zip(g.files).and_then(|(t, f)| f.file(t));
+        let Some(root) = bytes.and_then(|b| Document::read(&b).ok()).and_then(|d| d.root) else {
+            return Vec::new();
+        };
+        let mut out: Vec<Decl> = Vec::new();
+        for e in items {
+            let pouch = root.as_dict().into_iter().flat_map(|d| d.iter()).find_map(|(_, arr)| {
+                arr.as_array()?.iter().find_map(|slot| {
+                    slot.get("Actor")?.as_array()?.iter().find_map(|a| {
+                        (a.get("ActorShort").and_then(Node::as_bytes) == Some(e.name.as_bytes()))
+                            .then(|| a.get("PouchActorShort").and_then(Node::as_bytes))
+                            .flatten()
+                    })
+                })
+            });
+            let Some(pouch) = pouch.and_then(|p| std::str::from_utf8(p).ok()) else { continue };
+            let mine =
+                |n: &str| self.decls.iter().chain(out.iter()).any(|d| d.kind == Kind::ChangeActor && d.name == n);
+            if pouch == e.name || mine(pouch) {
+                continue;
+            }
+            let json = Json::Object(
+                e.json
+                    .as_object()
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|(k, _)| matches!(k.as_str(), "model" | "mesh" | "skin"))
+                    .cloned()
+                    .collect(),
+            );
+            out.push(Decl { name: pouch.to_owned(), json, ..e.clone() });
+        }
+        out
+    }
+
+    /// [`Content::outputs`] of these declarations, `plan` the plan.json written (the mod's own declarations').
+    fn outputs_with(&self, g: &Game<'_>, plan: String) -> Result<Vec<Output>, OutputError> {
         // (the pause menu's slots, the modelOfs and the patrols, read from the player's game first: one the game
         // lacks makes nothing)
         let pouch = self.pouch_patch(g)?;
@@ -777,7 +833,7 @@ impl Content {
             o.emit("patches/pouch.json", p);
         }
         let mut files = o.files;
-        files.push(Output { path: "plan.json".to_owned(), file: OutputFile::Bytes(self.plan().into_bytes()) });
+        files.push(Output { path: "plan.json".to_owned(), file: OutputFile::Bytes(plan.into_bytes()) });
         Ok(files)
     }
 
@@ -2754,6 +2810,82 @@ mod tests {
         let mut c = Content::new("local/sun-pearl", "USen");
         let e = c.declare("changeActor", br#"{"actor": "Item_AlarmCucco", "icon": "pearl.jpg"}"#).unwrap_err();
         assert!(e.to_string().contains(".png"), "{e}");
+    }
+
+    #[test]
+    fn a_changed_items_model_is_its_pouch_actors_too() {
+        use crate::byml::Dict;
+        struct Pouch(Vec<u8>);
+        impl GameFiles for Pouch {
+            fn model_of(&self, _: &str) -> Result<GameModel, String> {
+                Err("no models".into())
+            }
+            fn file(&self, _: &str) -> Option<Vec<u8>> {
+                Some(self.0.clone())
+            }
+            fn schedule_of(&self, _: &str) -> Result<GameSchedule, String> {
+                unreachable!()
+            }
+            fn runs(&self, _: &str) -> Result<bool, String> {
+                unreachable!()
+            }
+        }
+        let mut alt = Dict::new();
+        alt.insert("ActorShort", Node::String(b"Item_AlarmCucco".to_vec()));
+        alt.insert("PouchActorShort", Node::String(b"Pouch_AlarmCoucco".to_vec()));
+        let mut row = Dict::new();
+        row.insert("Actor", Node::Array(vec![Node::Dict(alt)]));
+        let mut table = Dict::new();
+        table.insert("ItemArray", Node::Array(vec![Node::Dict(row)]));
+        let rom = Pouch(Document { big_endian: false, version: 7, root: Some(Node::Dict(table)) }.write().unwrap());
+        let game = Game {
+            files: Some(&rom),
+            pouch_table: Some("table"),
+            actor_info: Some("RSDB/ActorInfo"),
+            ..Game::default()
+        };
+        let text = |out: &[Output], p: &str| {
+            out.iter().find(|o| o.path == p).map(|o| match &o.file {
+                OutputFile::Bytes(b) => String::from_utf8(b.clone()).unwrap(),
+                f => panic!("{p}: {f:?}"),
+            })
+        };
+        let mut c = Content::new("local/sun-pearl", "USen");
+        let def = br#"{"actor": "Item_AlarmCucco", "skin": {"Mt_Alb": "pearl.png"}, "icon": "i/pearl.png"}"#;
+        c.declare("changeActor", def).unwrap();
+        let out = c.outputs(&game).unwrap();
+        let item = text(&out, "packs/Item_AlarmCucco.txt").unwrap();
+        let pouch = text(&out, "packs/Pouch_AlarmCoucco.txt").expect("the pouch actor's pack");
+        assert!(pouch.contains("name Pouch_AlarmCoucco\nfrom Pouch_AlarmCoucco\n"), "{pouch}");
+        // (the same made model: the item's skin, under the item's id, its image copied beside the pouch actor's pack)
+        let model = |t: &str| {
+            t.lines()
+                .filter(|l| l.starts_with("skin"))
+                .map(|l| l.split(" skins/").next().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert!(out.iter().any(|o| o.path == "skins/Pouch_AlarmCoucco/0.png"));
+        assert!(!model(&item).is_empty());
+        assert_eq!(model(&pouch), model(&item));
+        // (its row's model name set, as the item's; the icon stays the item's)
+        let rows = text(&out, "patches/rows-ActorInfo.json").unwrap();
+        assert!(rows.contains("\"key\": \"Pouch_AlarmCoucco\", \"path\": \"ModelProjectName\""), "{rows}");
+        assert!(!out.iter().any(|o| o.path.contains("Pouch_AlarmCoucco.bntx")));
+        // (the plan lists the mod's own declarations)
+        assert!(!text(&out, "plan.json").unwrap().contains("Pouch_AlarmCoucco"));
+        // (an item without a model: its pouch actor untouched; one the mod changes itself: left to it)
+        let mut c = Content::new("local/sun-pearl", "USen");
+        c.declare("changeActor", br#"{"actor": "Item_AlarmCucco", "icon": "i/pearl.png"}"#).unwrap();
+        assert!(text(&c.outputs(&game).unwrap(), "packs/Pouch_AlarmCoucco.txt").is_none());
+        let mut c = Content::new("local/sun-pearl", "USen");
+        c.declare("changeActor", def).unwrap();
+        c.declare("changeActor", br#"{"actor": "Pouch_AlarmCoucco", "skin": {"Mt_Alb": "other.png"}}"#).unwrap();
+        let out = c.outputs(&game).unwrap();
+        assert_eq!(out.iter().filter(|o| o.path == "packs/Pouch_AlarmCoucco.txt").count(), 1);
+        assert!(
+            out.iter().any(|o| o.path == "skins/Pouch_AlarmCoucco/0.png"
+                && o.file == OutputFile::Copy { from: "other.png".into() })
+        );
     }
 
     #[test]

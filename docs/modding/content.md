@@ -180,7 +180,9 @@ changeActor({
 It takes `model` (yours, or a game model's: `modelOf`), `skin`, `components`, `add`, `remove`, `gameParams`, `rows` (the actor's own
 rows in `ActorInfo`, `GameActorInfo` and `PouchActorInfo`: set where the row has the path) and `animations`, as `actor()`
 does, and an item's `icon`, as `item()` does (the game's icon file of the actor's own name: an item of the game's taken
-over, its texts changed with [`text`](#texts) on its own labels); not `scripts` and not `id` (it is the game's actor,
+over, its texts changed with [`text`](#texts) on its own labels; its `model` or `skin` is its pause menu's too: the menu
+draws the item as its pouch actor, the game's PouchTable's `PouchActorShort`, which takes the same model unless you
+change that actor yourself); not `scripts` and not `id` (it is the game's actor,
 under its own name). Its pack is your copy of the game's actor's
 pack, changed in place: its own ActorParam with the references you change, its component files with your changes. One
 `changeActor` an actor a mod; your own actors are changed in their `actor()`. It is `changeActor`, not `change.actor`:
