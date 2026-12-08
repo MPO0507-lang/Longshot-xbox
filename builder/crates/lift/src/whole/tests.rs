@@ -941,10 +941,24 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
             _ => Err(format!("{sum} plus {values:?}")),
         })
     }
+    // (a store's operands, `store <type> <value>, ptr <pointer>, align <n>` split at the commas outside brackets of any
+    // kind: a value may be a constant expression or a vector with commas of its own)
+    fn store_ops(line: &str) -> Vec<&str> {
+        let (mut depth, mut cut) = (0i32, vec![0]);
+        for (i, c) in line.char_indices() {
+            depth += "([{<".contains(c) as i32 - ")]}>".contains(c) as i32;
+            if c == ',' && depth == 0 {
+                cut.push(i + 1);
+            }
+        }
+        cut.push(line.len() + 1);
+        cut.windows(2).map(|w| line[w[0]..w[1] - 1].trim()).collect()
+    }
     // (whether a pointer of a body's lines may point into the dirty-page table at all, at whatever offset: @a64_dirty in
     // it as written (a constant expression in place), or a value made from one that may, followed through each of its
-    // operands, integers too (ptrtoint, arithmetic, inttoptr); not through a load or a call, whose answer is not the
-    // table's address in these wrappers; a plain store's check)
+    // operands, integers too (ptrtoint, arithmetic, inttoptr), a select's values (not its condition); a pointer read back
+    // from memory where any store of the body writes such a pointer; not a comparison, a call's answer or an atomic's,
+    // which are not the table's address in these wrappers; a plain store's check)
     fn into_table(lines: &[String], p: &str, depth: usize) -> bool {
         if p.contains("@a64_dirty") {
             return true;
@@ -953,13 +967,20 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
         let Some(d) = (depth > 0 && p.starts_with('%')).then(|| def(p)).flatten() else {
             return false;
         };
-        let made =
-            !["load ", "call ", "tail call ", "musttail call ", "notail call ", "invoke ", "cmpxchg ", "atomicrmw "]
-                .iter()
-                .any(|o| d.starts_with(o));
-        made && (d.contains("@a64_dirty")
+        if d.starts_with("load ptr,") {
+            let stored =
+                |l: &&String| store_ops(l).first().and_then(|v| v.strip_prefix("store ptr ")).map(String::from);
+            return lines.iter().filter_map(|l| stored(&l)).any(|v| into_table(lines, &v, depth - 1));
+        }
+        let skip =
+            ["load ", "call ", "tail call ", "musttail call ", "notail call ", "invoke ", "cmpxchg ", "atomicrmw "];
+        if skip.iter().chain(&["icmp ", "fcmp "]).any(|o| d.starts_with(o)) {
+            return false;
+        }
+        let d = d.strip_prefix("select ").map_or(d, |s| s.split_once(", ").map_or(s, |(_, values)| values));
+        d.contains("@a64_dirty")
             || d.split(|c: char| c.is_whitespace() || ",[]()".contains(c))
-                .any(|w| w.starts_with('%') && into_table(lines, w, depth - 1)))
+                .any(|w| w.starts_with('%') && into_table(lines, w, depth - 1))
     }
     fn tidy(l: &str) -> String {
         let l = l.split(';').next().unwrap_or("").split(", !").next().unwrap_or("");
@@ -1115,17 +1136,7 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
                 // byte cleared. Its pointer read whole: a value, followed through what makes it, or a constant written in
                 // the store itself)
                 if t.first() == Some(&"store") && t.get(1) != Some(&"atomic") {
-                    // (`store <type> <value>, ptr <pointer>, align <n>`: its operands split at the commas outside
-                    // parentheses, as a value may be a constant expression with commas of its own)
-                    let (mut depth, mut cut) = (0i32, vec![0]);
-                    for (i, c) in line.char_indices() {
-                        depth += (c == '(') as i32 - (c == ')') as i32;
-                        if c == ',' && depth == 0 {
-                            cut.push(i + 1);
-                        }
-                    }
-                    cut.push(line.len() + 1);
-                    let ops: Vec<&str> = cut.windows(2).map(|w| line[w[0]..w[1] - 1].trim()).collect();
+                    let ops = store_ops(line);
                     let op = ops.get(1).and_then(|o| o.strip_prefix("ptr ")).expect("a store's pointer");
                     let plain = into_table(&lines, op, 32);
                     assert!(!plain, "t_{name} {module:?}: a plain store into the dirty-page table: {line}");
