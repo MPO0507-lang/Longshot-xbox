@@ -265,10 +265,10 @@ export default {
       assert.ok(ends.length > 0 && Math.max(...ends) <= box.x + box.width - 12,
         `${focusKey}: rows end at ${Math.max(...ends)}, the scroll bar starts at ${box.x + box.width - 12}`);
     }
-    // (the window reads the game every READ_EVERY, 15 frames at the fake game's 60)
+    // (the window reads the game every READ_EVERY, 15 frames at the fake game's 60, a read spread over 7 frames)
     game.setFlag(CLIFF_CHEST, 1, { kind: "bool" });
     game.checkPlace("dc0cbd0ac9f0b18a", { map: "GerudoValley" });
-    await game.frames(20);
+    await game.frames(30);
     assert.ok(!game.ui.text().includes("Cliff Chest"), "checked, it leaves what is feasible at the window's next read");
   },
 
@@ -282,30 +282,30 @@ export default {
     await catalogueRead(game);
     await game.frames(240);
     assert.deepEqual(game.watched, { flags: 0, items: false }, `panel and marks: nothing read every frame (${JSON.stringify(game.watched)})`);
-    // (the panel reads every COMPANION_EVERY, a second: the chest opened leaves its count at its next tick)
+    // (the panel reads every COMPANION_EVERY, a second: the chest opened leaves its count once its next read ends)
     const feasible = (): number => Number(/(\d+) feasible/.exec(game.ui.text())?.[1] ?? -1);
     const was = feasible();
     assert.ok(was > 0, game.ui.text().slice(0, 600));
     game.setFlag(CLIFF_CHEST, 1, { kind: "bool" });
-    await game.frames(70);
+    await game.frames(90);
     assert.equal(feasible(), was - 1, "the panel's count, a second later");
     game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
-    await game.frames(70);
+    await game.frames(90);
     await pressKey(game);
     assert.ok(game.ui.text().includes("Cliff Chest"), game.ui.text().slice(0, 600));
     await game.frames(30);
     assert.deepEqual(game.watched, { flags: 0, items: false }, `the window open: nothing read every frame (${JSON.stringify(game.watched)})`);
-    // (each change shows at the window's next read, READ_EVERY: 15 frames at the fake game's 60)
+    // (each change shows once the window's next read ends: READ_EVERY, 15 frames at the fake game's 60, then 7 frames)
     game.setFlag(CLIFF_CHEST, 1, { kind: "bool" });
-    await game.frames(20);
+    await game.frames(30);
     assert.ok(!game.ui.text().includes("Cliff Chest"), "the chest's flag set, it leaves what is feasible");
     game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
-    await game.frames(20);
+    await game.frames(30);
     assert.ok(game.ui.text().includes("Cliff Chest"), "and comes back with it cleared");
     // (a place's done key, which no flag tells: the Piece of Heart behind the waterfall)
     assert.ok(game.ui.text().includes("Waterfall"), game.ui.text().slice(0, 600));
     game.checkPlace("dfd66c63357cdea7", { map: "GerudoValley" });
-    await game.frames(20);
+    await game.frames(30);
     assert.ok(!game.ui.text().includes("Waterfall"), "its place checked, it leaves what is feasible");
   },
 

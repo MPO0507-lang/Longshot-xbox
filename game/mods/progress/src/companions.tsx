@@ -14,7 +14,7 @@ import { state as playerState } from "longshot/player";
 import settings from "longshot/settings";
 import { after, every } from "longshot/time";
 import { lang, t } from "longshot/i18n";
-import { gameName, hereNow, loaded, positionsNow, statesNow } from "./shared";
+import { gameName, hereNow, loaded, onChange, positionsNow, statesNow } from "./shared";
 import { KIND_ICONS, STORY, conditions, marks, nextStep, parts, text } from "./view";
 import type { Catalogue, State } from "./view";
 
@@ -237,6 +237,8 @@ void loaded.then((c) => {
     if (Date.now() - lastTick > LOOP_LOST_MS)
       startLoop(c);
   });
+  // (a read of the game found a value changed: the panel and the marks show it on the next frame, with its own time)
+  onChange(() => after(0, () => tick(c)));
   gameName(c, STORY);   // (the areas' names asked for now, so they are there when the panel first shows)
   startLoop(c);
 });

@@ -1,6 +1,7 @@
 // What the window, the corner panel and the marks share: the catalogue, read once as the mod starts (the file off the
 // game's frame, then its lines at most READ_MS a frame: the whole of it takes more than a callback's 5 ms of CPU), and a
-// read of the game's values (two calls: flags.getMany, flags.placements), made when the window or a companion asks.
+// read of the game's values (flags.getMany, flags.placements), spread over a few frames, made when the window or a
+// companion asks.
 
 import { ArgumentError } from "longshot";
 import { flags, frame, mapLoaded, state } from "longshot/game";
@@ -8,6 +9,7 @@ import { state as playerState } from "longshot/player";
 import files from "longshot/files";
 import { read } from "longshot/content";
 import { lang } from "longshot/i18n";
+import { after } from "longshot/time";
 import { areaOf, catalogueSteps, nearestArea, placementIds, stateOf } from "./view";
 import type { Catalogue, State, Values } from "./view";
 
@@ -51,36 +53,77 @@ export function brokenWhy(): string {
   return broken;
 }
 
-/** The game's values as read last, the raw reads they were made from and the frame of that read; `version` moves on
- *  whenever one of them changed */
+/** The game's values as read last and the raw reads they were made from; `version` moves on whenever one of them
+ *  changed */
 let values: Values | null = null;
 let lastFlags: readonly (number | null)[] = [];
 let lastIds: readonly (boolean | null)[] = [];
-let readFrame = -1;
 let version = 0;
+/** A read of the game under way, a part a frame */
+let reading = false;
+/** The flags one frame of a read asks for (flags.getMany), the placements coming in a frame of their own */
+const READ_PART = 64;
 
 const same = <T>(a: readonly T[], b: readonly T[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
 
-/** What the game says now, or null with no save loaded: read whole (two calls: flags.getMany, flags.placements), at
- *  most once a frame, and only when a reader asks (the window every READ_EVERY while open, the companions every
- *  COMPANION_EVERY). Nothing of the game is watched between: a flag of the game's followed every frame (flagsChanged)
- *  and the placements' done keys (items.checked, a copy of the game's whole list of them compared every frame) cost
- *  each frame of the game's main thread, for a window and a panel that read a few times a second */
+function keep(c: Catalogue, fv: readonly (number | null)[], iv: readonly (boolean | null)[]): boolean {
+  if (values && same(fv, lastFlags) && same(iv, lastIds))
+    return false;
+  values = { flags: new Map(c.flags.map((f, i) => [f, fv[i]])), ids: new Map(c.ids.map((id, i) => [id, iv[i]])) };
+  lastFlags = fv;
+  lastIds = iv;
+  version++;
+  return true;
+}
+
+/** The game read again, READ_PART flags a frame and then the placements (some 7 frames for 365 flags and 228
+ *  placements): read whole in one frame, the two calls took most of a millisecond of the game's main thread at once,
+ *  each second, enough to lower a fast PC's 1 % low. A change found is told to `onChange`'s readers. */
+function readSpread(c: Catalogue): void {
+  reading = true;
+  const fv: (number | null)[] = [];
+  const step = (): void => {
+    if (state().mode === "title") {
+      reading = false;
+      return;
+    }
+    if (fv.length < c.flags.length) {
+      fv.push(...flags.getMany(c.flags.slice(fv.length, fv.length + READ_PART)));
+      after(0, step);
+      return;
+    }
+    reading = false;
+    if (keep(c, fv, flags.placements(c.ids)))
+      for (const fn of onChangeFns)
+        fn();
+  };
+  step();
+}
+
+/** What the game says now, or null with no save loaded. Nothing of the game is watched between two reads: a flag of
+ *  the game's followed every frame (flagsChanged) and the placements' done keys (items.checked, a copy of the game's
+ *  whole list of them compared every frame) cost each frame of the game's main thread, for a window and a panel that
+ *  read a few times a second. So the first call reads the game whole, at once; each later one starts a read spread
+ *  over the next frames (none while one is under way) and gives the values read last: a change shows once that read
+ *  ends (`onChange`). After a map's load or the title screen the first call reads whole again (another save's, maybe) */
 export function readValues(c: Catalogue): Values | null {
-  const g = state();
-  if (g.mode === "title")
+  if (state().mode === "title") {
+    values = null;
     return null;
-  if (values && g.frame === readFrame)
-    return values;
-  readFrame = g.frame;
-  const fv = flags.getMany(c.flags), iv = flags.placements(c.ids);
-  if (!values || !same(fv, lastFlags) || !same(iv, lastIds)) {
-    values = { flags: new Map(c.flags.map((f, i) => [f, fv[i]])), ids: new Map(c.ids.map((id, i) => [id, iv[i]])) };
-    lastFlags = fv;
-    lastIds = iv;
-    version++;
   }
+  if (!values)
+    keep(c, flags.getMany(c.flags), flags.placements(c.ids));
+  else if (!reading)
+    readSpread(c);
   return values;
+}
+
+const onChangeFns = new Set<() => void>();
+
+/** `fn` runs when a read of the game found a value changed: the window and the companions show it then */
+export function onChange(fn: () => void): { off(): void } {
+  onChangeFns.add(fn);
+  return { off: () => void onChangeFns.delete(fn) };
 }
 
 /** The lines' states and the version of the game's values they were worked out from, shared by the window and the
@@ -132,6 +175,7 @@ void loaded.then((c) => {
     return;
   mapLoaded.on(() => {
     positionsMap = "";
+    values = null;   // (another save's maybe: the next read is a whole one, at once)
   });
 });
 

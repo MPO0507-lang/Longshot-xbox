@@ -212,6 +212,24 @@ fn read_pair(table: u64, off: u64) -> Option<[u32; 2]> {
         .then(|| [u32::from_le_bytes([b[0], b[1], b[2], b[3]]), u32::from_le_bytes([b[4], b[5], b[6], b[7]])])
 }
 
+/// A Bool64bitKey id's hash for a map of ids: the id itself (the game's ids are hashes already).
+#[derive(Default)]
+struct IdHash(u64);
+
+impl std::hash::Hasher for IdHash {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.rotate_left(8) ^ u64::from(b);
+        }
+    }
+    fn write_u64(&mut self, v: u64) {
+        self.0 = v;
+    }
+}
+
 /// Where a Bool64bitKey flag was found, so a read after the first is one entry, not a search.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Bool64Cursor(Option<u32>);
@@ -495,7 +513,9 @@ impl GameData {
         }
         let stride = layout::BOOL64_STRIDE;
         mem::at(entries, 0, u64::from(count) * stride)?;
-        let mut wanted: std::collections::HashMap<u64, Vec<usize>> = std::collections::HashMap::new();
+        // (each of the list's entries is looked up: an id is already a hash, so it is its own, not SipHash's)
+        let mut wanted: std::collections::HashMap<u64, Vec<usize>, std::hash::BuildHasherDefault<IdHash>> =
+            std::collections::HashMap::default();
         for (i, id) in ids.iter().enumerate() {
             wanted.entry(*id).or_default().push(i);
         }
