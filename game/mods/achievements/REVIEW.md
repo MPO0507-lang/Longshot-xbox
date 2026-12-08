@@ -70,6 +70,13 @@ Reviewed the Achievements-only diff against main at 02d8671c1. The updated pagin
 - [x] Verified the LLVM-backed AArch64 decoder test on both branches. Each compared 1.8 million instructions with the installed validator.
 - [ ] A clean Windows host run remains open. The Git update fixture still fails on both branches. The full Rust workspace check requires the LLVM-MinGW build environment. The configured follow-up hit its ten-minute limit on main during release compilation, so the PR follow-up was replaced by the focused decoder test.
 
+## 2026-12-08 Full Windows host rerun for PR #3584
+
+- [x] Reran the full strict host suite with GCC, LLVM utilities, and SPIR-V Tools. It recorded 928 passes, three failures, and 56 skips. The Git update fixture and the Clang walk-key fixture reproduced on main. The walk-key fixture passed with GCC.
+- [x] Reran Rust in a checkout-local Cargo target after the full run reused dependencies built on main. Fixed the branch's formatting and Clippy findings. Workspace formatting and all-targets Clippy passed.
+- [x] Updated the expected owner for the shared ui.panePlaced site to core. All six repository site tests passed after the update.
+- [ ] The isolated Rust release run recorded 4,181 passes, nine failures, and seven ignored tests before the site fixture update. The compile-cache failure reproduced on main. The remaining build-tools, lifter, builder, and mod-inspection failures need follow-up before the host suite can be checked off.
+
 ## Review and verification
 
 - [ ] Verify retroactive credit on a copied save, immediate unlocks from placement events, and recovery from a transient placement read failure.
