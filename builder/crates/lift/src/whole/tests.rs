@@ -964,9 +964,10 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
         Some(if op.contains('(') { op } else { op.split_whitespace().next()? })
     }
     // (the objects a pointer may be made from, followed through GEPs' bases, casts, a select's values and a phi's:
-    // `@global`s and `%x`s from allocas; None where any is another: an argument, a pointer read from memory, an integer's)
-    fn objects(lines: &[String], p: &str) -> Option<Vec<String>> {
-        let (mut found, mut todo, mut seen) = (Vec::new(), vec![p.to_string()], Vec::new());
+    // `@global`s and `%x`s from allocas; and whether some path ends at another: an argument, a pointer read from memory,
+    // an integer's)
+    fn objects(lines: &[String], p: &str) -> (Vec<String>, bool) {
+        let (mut found, mut other, mut todo, mut seen) = (Vec::new(), false, vec![p.to_string()], Vec::new());
         while let Some(p) = todo.pop() {
             if seen.contains(&p) {
                 continue;
@@ -977,37 +978,55 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
                 found.push(g[..g.find([',', ' ', ')']).unwrap_or(g.len())].to_string());
                 continue;
             }
-            let d = def(lines, &p)?;
+            let Some(d) = def(lines, &p) else {
+                other = true;
+                continue;
+            };
             let ops = store_ops(d);
-            match d.split_whitespace().next() {
-                Some("alloca") => found.push(p),
-                Some("getelementptr") => todo.push(pointer(ops.get(1)?)?.to_string()),
-                Some("bitcast" | "addrspacecast") => todo.push(d.split_whitespace().nth(2)?.to_string()),
-                Some("select") => {
-                    for o in ops.get(1..)? {
-                        todo.push(pointer(o)?.to_string());
-                    }
+            let next: Option<Vec<String>> = match d.split_whitespace().next() {
+                Some("alloca") => {
+                    found.push(p);
+                    Some(Vec::new())
                 }
+                Some("getelementptr") => ops.get(1).and_then(|o| pointer(o)).map(|b| vec![b.to_string()]),
+                Some("bitcast" | "addrspacecast") => d.split_whitespace().nth(2).map(|b| vec![b.to_string()]),
+                Some("select") => ops.get(1..).and_then(|vs| vs.iter().map(|o| pointer(o).map(String::from)).collect()),
                 Some("phi") => {
-                    for o in d.split('[').skip(1) {
-                        todo.push(o.split(',').next()?.trim().to_string());
-                    }
+                    d.split('[').skip(1).map(|o| o.split(',').next().map(|v| v.trim().to_string())).collect()
                 }
-                _ => return None,
+                _ => None,
+            };
+            match next {
+                Some(n) => todo.extend(n),
+                None => other = true,
             }
         }
-        Some(found)
+        (found, other)
     }
     // (whether a text names the table: @a64_dirty itself, not another name that starts with it)
     fn names_table(text: &str) -> bool {
         text.match_indices("@a64_dirty")
             .any(|(at, n)| !text[at + n.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || "-$._".contains(c)))
     }
-    // (whether a value read from a global may point into the table: unless the global is a constant whose initializer
-    // names no table)
+    // (whether a value read from a global may point into the table: unless the global is a constant this module
+    // defines for good, its initializer naming no table: not a declaration (`external`), nor a definition another may
+    // replace (weak, linkonce, common, available_externally))
     fn global_may(module: &str, g: &str) -> bool {
         let init = module.lines().find_map(|l| l.strip_prefix(g).and_then(|r| r.strip_prefix(" = ")));
-        init.is_none_or(|i| !i.split_whitespace().any(|w| w == "constant") || names_table(i))
+        let replaceable = [
+            "external",
+            "extern_weak",
+            "weak",
+            "weak_odr",
+            "linkonce",
+            "linkonce_odr",
+            "common",
+            "available_externally",
+        ];
+        init.is_none_or(|i| {
+            let w: Vec<&str> = i.split_whitespace().collect();
+            !w.contains(&"constant") || w.iter().any(|x| replaceable.contains(x)) || names_table(i)
+        })
     }
     // (what a line of a body writes to memory, and where: a store's value, an exchange's new value, a read-modify-write's
     // operand)
@@ -1049,18 +1068,16 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
                 return true;
             };
             // (each object the address may be made from: a global by its initializer; constant globals alone, nothing more)
-            let read = objects(lines, from);
-            if let Some(os) = &read {
-                if os.iter().any(|o| o.starts_with('@') && global_may(module, o)) {
-                    return true;
-                }
-                if os.iter().all(|o| o.starts_with('@')) {
-                    return false;
-                }
+            let (read, other) = objects(lines, from);
+            if read.iter().any(|o| o.starts_with('@') && global_may(module, o)) {
+                return true;
             }
-            let apart = |q: &str| match (objects(lines, q), &read) {
-                (Some(qs), Some(rs)) => qs.iter().all(|q| !rs.contains(q)),
-                _ => false,
+            if !other && read.iter().all(|o| o.starts_with('@')) {
+                return false;
+            }
+            let apart = |q: &str| {
+                let (qs, q_other) = objects(lines, q);
+                !other && !q_other && qs.iter().all(|q| !read.contains(q))
             };
             return lines.iter().filter_map(|l| written(l)).any(|(v, q)| !apart(q) && mentions(lines, module, v, seen));
         }
