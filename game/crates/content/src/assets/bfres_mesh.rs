@@ -82,8 +82,9 @@ pub enum MeshError {
         /// The texture.
         texture: String,
     },
-    /// The shape is skinned to several bones (its vertices weighted): a rigid shape is taken.
-    #[error("the copied model's shape is skinned (weighted to bones): a rigid one is put in so far")]
+    /// The shape is skinned to several bones (its vertices weighted): a rigid shape is taken, in its bone's space or
+    /// on one bone each (`_i0`).
+    #[error("the copied model's shape is skinned (weighted to several bones): a rigid one is put in so far")]
     Skinned,
 }
 
@@ -188,6 +189,21 @@ fn encode(format: u32, v: [f32; 4], out: &mut [u8]) -> bool {
                 out[4 * k..4 * k + 4].copy_from_slice(&v[k].to_le_bytes());
             }
         }
+        // integers (a bone index): each component its value, rounded
+        f if is_int(f) => {
+            let (n, w) = match f >> 8 {
+                0x02 => (1, 1),
+                0x09 => (2, 1),
+                0x0A => (1, 2),
+                0x0B => (4, 1),
+                0x12 => (2, 2),
+                _ => (1, 4),
+            };
+            for k in 0..n {
+                let q = (v[k].round() as i64).to_le_bytes();
+                out[w * k..w * k + w].copy_from_slice(&q[..w]);
+            }
+        }
         _ => return false,
     }
     true
@@ -199,8 +215,18 @@ fn size_of(format: u32) -> usize {
         0x1505 => 8,
         0x1805 => 12,
         0x1705 => 8,
+        f if is_int(f) => match f >> 8 {
+            0x02 => 1,
+            0x09 | 0x0A => 2,
+            _ => 4,
+        },
         _ => 4,
     }
+}
+
+/// An unsigned or signed integer format (a bone index, `_i0`): 8, 8_8, 16, 8_8_8_8, 16_16 or 32.
+fn is_int(format: u32) -> bool {
+    matches!(format & 0xFF, 0x03 | 0x04) && matches!(format >> 8, 0x02 | 0x09 | 0x0A | 0x0B | 0x12 | 0x14)
 }
 
 /// What an attribute of the copied model's is given from the mesh, by its name: the position, normal, tangent, the
@@ -296,7 +322,9 @@ pub fn replace_mesh_for(model: &[u8], mesh: &Mesh, texture: Option<&str>) -> Res
         None => return Err(MeshError::Shapes { fvtx: nvtx, fshp: nshp }),
     };
     let fshp = shps + FSHP_SIZE * u64::from(target);
-    if b[(fshp + 0x5A) as usize] != 0 {
+    // (0: rigid in the shape's bone's space; 1: rigid, each vertex on the bone its `_i0` names: the mesh's all on the
+    // first, as the donor's vertices are; 2 and more: weighted)
+    if b[(fshp + 0x5A) as usize] > 1 {
         return Err(MeshError::Skinned);
     }
     let vi = r16(b, fshp + 0x56);
@@ -542,6 +570,23 @@ mod tests {
         assert_eq!(half(65504.0), 0x7BFF);
         assert_eq!(half(1e6), 0x7C00);
         assert_eq!(half(0.0), 0);
+    }
+
+    #[test]
+    fn a_bone_index_in_the_integer_formats() {
+        for (format, size) in [(0x0203, 1), (0x0903, 2), (0x0A03, 2), (0x0B03, 4), (0x1203, 4), (0x1403, 4), (0x0B04, 4)] {
+            assert_eq!(size_of(format), size, "{format:#06x}");
+            let mut o = [0xAAu8; 8];
+            assert!(encode(format, [0.0; 4], &mut o), "{format:#06x}");
+            assert!(o[..size].iter().all(|&x| x == 0), "{format:#06x}: {o:?}");
+            assert_eq!(o[size], 0xAA, "{format:#06x}: past its size");
+        }
+        let mut o = [0u8; 4];
+        assert!(encode(0x0B03, [1.0, 2.0, 3.0, 4.0], &mut o));
+        assert_eq!(o, [1, 2, 3, 4]);
+        // (a bone index's value: 0, the shape's first bone)
+        assert_eq!(value("_i0", &cube(), 0), [0.0; 4]);
+        assert!(!encode(0x0B05, [0.0; 4], &mut o), "8_8_8_8 float is no format of a model's");
     }
 
     #[test]
