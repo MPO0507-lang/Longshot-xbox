@@ -4308,7 +4308,7 @@ impl Core {
                     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                     let row = (y / h.props.item_size).floor() as u32;
                     if row < h.props.count && self.widgets.selected_of(k, &h.props) != Some(row) {
-                        self.select_list_row(&h, row);
+                        self.select_list_row(h, row);
                     }
                 }
             }
