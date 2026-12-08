@@ -692,11 +692,11 @@ fn gltf_model_ok(c: &Content, d: &Json) -> R<String> {
     if !str_field(d, "gltf").is_some_and(|f| file_ok(f) && (f.ends_with(".glb") || f.ends_with(".gltf"))) {
         bail!("a model's \"gltf\" is a .glb (or .gltf) file in the mod's folder (\"models/x.glb\")");
     }
+    // (each part a game name: a model's project and fmdb are each up to NAME, so the pair is longer than one, as the
+    // Fire Temple's Land_FireTemple_PavingStone_A.Land_FireTemple_Common_PavingStone_A_04)
     let from = str_field(d, "from").filter(|of| {
-        of.len() < NAME && {
-            let (a, b) = of.split_once('.').unwrap_or((of, of));
-            game_name_ok(a) && game_name_ok(b) && !names_a_word(of)
-        }
+        let (a, b) = of.split_once('.').unwrap_or((of, of));
+        game_name_ok(a) && game_name_ok(b) && !names_a_word(of)
     });
     if from.is_none() {
         bail!(

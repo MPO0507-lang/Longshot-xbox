@@ -2824,6 +2824,12 @@ mod tests {
         assert!(c.declare("model", br#"{"id": "D", "gltf": "a.png", "from": "Obj_A"}"#).is_err());
         assert!(c.declare("model", br#"{"id": "E", "gltf": "a.glb", "from": "Obj_A", "gameTextures": {}}"#).is_err());
         assert!(c.declare("model", br#"{"id": "F", "gltf": "a.glb", "from": "Obj_A", "wears": "a/b"}"#).is_err());
+        assert!(c.declare("model", br#"{"id": "G", "gltf": "a.glb", "from": "Obj_A.Obj_B.Obj_C"}"#).is_err());
+        // (a model's <project>.<fmdb> longer than one name: each part is one)
+        let long = br#"{"id": "Paving", "gltf": "a.glb", "from": "Land_FireTemple_PavingStone_A.Land_FireTemple_Common_PavingStone_A_04"}"#;
+        assert!(c.declare("model", long).is_ok(), "a 69-byte project.fmdb");
+        let too = format!(r#"{{"id": "Long", "gltf": "a.glb", "from": "{}.Obj_A"}}"#, "A".repeat(crate::plan::NAME));
+        assert!(c.declare("model", too.as_bytes()).is_err(), "a part past a name");
         // (a shape named by its texture, the game's textures in its material: spec lines, nothing copied)
         let mut c = Content::new("local/seven-rupee", "USen");
         let m = c
