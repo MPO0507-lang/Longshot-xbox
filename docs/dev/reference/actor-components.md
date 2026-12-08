@@ -32,7 +32,8 @@ read). The builder copies the pack of the `from` actor and makes the changes:
 
 - **a component change** patches the component's file under the new actor's name. A path may go through a reference
   (`"LifeParameters/MaxLife"`): the file it names is copied under the new name too, the change made there, and the
-  copy's reference names the copy;
+  copy's reference names the copy. Each file has its own copy: where two files of one folder and type would share the
+  name, or the pack has another member of it, the copy is `<name>_<file's name>` (else `<name>_<its crc32>`);
 - **add**: `add-file` points a reference at a member the pack has; `add-from` copies another actor's component of that
   reference from its pack, with the files it needs (at most 32 adds an actor);
 - **remove**: the reference set to `""` (at most 32). A removal is **refused** when the actor's own behaviour trees

@@ -12,7 +12,10 @@
 //!   member `<path>.bgyml` of the same pack (LifeParam's `"LifeParameters"`, where an enemy's MaxLife is).
 //!
 //! A component change's path may go through such a reference (`"LifeParameters/MaxLife"`): the file it names is copied
-//! under the new actor's name, the change made there, and the copy's reference names the copy.
+//! under the new actor's name, the change made there, and the copy's reference names the copy. Each file has a copy of
+//! its own: where two files of one folder and type would get one name (an AttentionSender's ClientList entries), or the
+//! pack has another member of that name (a changed game actor's own file), the copy's name adds the file's own
+//! (`<name>_<file's name>`, else `<name>_<its hash>`).
 //!
 //! **A spec.** Text, a line a fact: `longshot content pack 1` first, then `name <name>`, `from <actor>`, and lines
 //! `component <ref> <patch file>`, `add-file <ref> <member>`, `add-from <ref> <actor>`, `remove <ref>`,
@@ -655,6 +658,8 @@ struct Build<'a> {
     /// The new actor's name.
     name: &'a str,
     puts: Vec<(String, Vec<u8>)>,
+    /// The files a change went through, each copied once: `(copy, source)`.
+    copies: Vec<(String, String)>,
 }
 
 impl Build<'_> {
@@ -675,10 +680,35 @@ impl Build<'_> {
         let bytes = doc.write().map_err(|_| PackError::FileTooLarge { name: name.to_owned() })?;
         self.put_file(name, bytes)
     }
+    /// The name of `m`'s copy: the one it was given already, else the first free of `m` under the new actor's name,
+    /// with `m`'s own name added, with its hash added. A name is free when no other file was copied or made under it
+    /// and the pack has no other member of it (a changed game actor's own file, which other files may name). `None`
+    /// when `m` has no type or none is free.
+    fn copy_name(&self, m: &str) -> Option<String> {
+        if let Some((copy, _)) = self.copies.iter().find(|(_, source)| source == m) {
+            return Some(copy.clone());
+        }
+        let folder = m.rfind('/').map_or(0, |s| s + 1);
+        let stem = &m[folder..folder + m[folder..].find('.')?];
+        let free = |c: &String| {
+            !self.copies.iter().any(|(copy, _)| copy == c)
+                && self.put_index(c).is_none()
+                && (c == m || raw_member(self.base, c).is_none())
+        };
+        [
+            renamed(m, self.name),
+            renamed(m, &format!("{}_{stem}", self.name)),
+            renamed(m, &format!("{}_{:08x}", self.name, crate::crc::crc32(m.as_bytes()))),
+        ]
+        .into_iter()
+        .flatten()
+        .find(free)
+    }
 }
 
 /// `m`'s copy under the new actor's name: its folder, the new name, its type
 /// (`"Life/LifeParameters/X.game__life__LifeParameters.bgyml"` to `"Life/LifeParameters/<name>.game__life__...bgyml"`).
+/// A file a change goes through is named by [`Build::copy_name`], which adds the file's own name where two would meet.
 fn renamed(m: &str, name: &str) -> Option<String> {
     let folder = m.rfind('/').map_or(0, |s| s + 1);
     let dot = folder + m[folder..].find('.')?;
@@ -862,19 +892,18 @@ fn patch_doc(b: &mut Build<'_>, doc: &mut Document, p: &Patch, what: &str, depth
             return Err(PackError::TooDeep { what: what.to_owned(), path: op.path.clone() });
         }
         // every op through the same file, made one patch of that file
-        let names = work_member(&target).and_then(|m| {
-            let copy = renamed(&m, b.name)?;
-            let work = member_work(&copy)?;
-            Some((m, copy, work))
-        });
-        let Some((m, copy, work)) = names else {
+        let Some(m) = work_member(&target).filter(|m| renamed(m, b.name).is_some()) else {
             return Err(PackError::NotCopyable {
                 what: what.to_owned(),
                 path: op.path.clone(),
                 target: cut(&target, 200).to_owned(),
             });
         };
-        // (changed already, through another path)
+        // (each file its own copy: two files of one folder and type never one copy with both's changes)
+        let Some((copy, work)) = b.copy_name(&m).and_then(|c| member_work(&c).map(|w| (c, w))) else {
+            return Err(PackError::MadeTwice { name: renamed(&m, b.name).unwrap_or_default() });
+        };
+        // (this same file changed already, through another path)
         let prior = b.put_index(&copy);
         let sub = match prior {
             Some(i) => Document::read(&b.puts[i].1).ok(),
@@ -906,7 +935,10 @@ fn patch_doc(b: &mut Build<'_>, doc: &mut Document, p: &Patch, what: &str, depth
         match prior {
             // (the earlier copy replaced)
             Some(i) => b.puts[i].1 = sub.write().map_err(|_| PackError::FileTooLarge { name: copy.clone() })?,
-            None => b.put_doc(&copy, &sub)?,
+            None => {
+                b.put_doc(&copy, &sub)?;
+                b.copies.push((copy.clone(), m.clone()));
+            }
         }
         // doc's references (each op's path up to the reference) name the copy
         for (op, d) in p.ops[k..].iter().zip(&mut done[k..]) {
@@ -1052,7 +1084,7 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
         version: src.version,
         root: Some(if in_place { src.root.unwrap_or(Node::Null) } else { Node::Dict(Dict::new()) }),
     };
-    let mut b = Build { base, name: &s.name, puts: Vec::new() };
+    let mut b = Build { base, name: &s.name, puts: Vec::new(), copies: Vec::new() };
     // the Components dictionary, taken out of the document while the lines change it and put back after
     let mut had_components = false;
     let mut comps = Dict::new();
@@ -1552,5 +1584,96 @@ mod tests {
             let r = checks[fan_at].get("CheckTypeAreaFan").and_then(|f| f.get("AttentionFanRadius"));
             assert_eq!(r, Some(&Node::Int(20)), "{name}'s own fan changed");
         }
+    }
+
+    /// A changed game actor (`changeActor`) that has a file of its own name where a copy would go, which other files
+    /// may still name: the copy takes another name and the actor's own file is left as it was.
+    #[test]
+    fn a_copy_never_takes_the_place_of_the_actors_own_file() {
+        const OWN: &str = "Component/LifeParam/Obj_A.game__life__P.bgyml";
+        const SHARED: &str = "Component/LifeParam/Shared.game__life__P.bgyml";
+        let param = file(dict(&[("Components", dict(&[("LifeRef", Node::string(&format!("?{LIFE_A}")))]))]));
+        let life = file(dict(&[
+            ("Mine", Node::string("Work/Component/LifeParam/Obj_A.game__life__P.gyml")),
+            ("Params", Node::string("Work/Component/LifeParam/Shared.game__life__P.gyml")),
+        ]));
+        let own = file(dict(&[("MaxLife", Node::Int(5))]));
+        let shared = file(dict(&[("MaxLife", Node::Int(7))]));
+        let base = sarc::build(&[(PARAM_A, &param), (LIFE_A, &life), (OWN, &own), (SHARED, &shared)]).unwrap();
+        let mut files = HashMap::new();
+        files.insert(
+            "p.json".to_owned(),
+            br#"{"target": "component", "ops": [{"op": "set", "path": "Params/MaxLife", "value": 9}]}"#.to_vec(),
+        );
+        // (an add too: the ActorParam changed, as a written game file is, never put back the same)
+        let spec = b"longshot content pack 1\nname Obj_A\nfrom Obj_A\ncomponent Life p.json\nadd-file Extra Component/LifeParam/Obj_A.game__life__P.bgyml\n";
+        let made = make(&base, spec, &mut reader(files)).unwrap();
+        let life = read_member(&made, LIFE_A);
+        assert_eq!(life.get("Mine").and_then(Node::text), Some("Work/Component/LifeParam/Obj_A.game__life__P.gyml"));
+        assert_eq!(
+            life.get("Params").and_then(Node::text),
+            Some("Work/Component/LifeParam/Obj_A_Shared.game__life__P.gyml"),
+            "the copy is named for its source too"
+        );
+        assert_eq!(read_member(&made, OWN).get("MaxLife"), Some(&Node::Int(5)), "the actor's own file kept");
+        assert_eq!(read_member(&made, SHARED).get("MaxLife"), Some(&Node::Int(7)), "the source kept");
+        let copy = read_member(&made, "Component/LifeParam/Obj_A_Shared.game__life__P.bgyml");
+        assert_eq!(copy.get("MaxLife"), Some(&Node::Int(9)));
+    }
+
+    /// Two components whose paths go through files of one folder and type, and one file reached by both: each file
+    /// one copy, the shared one changed by both.
+    #[test]
+    fn two_components_through_files_of_one_type() {
+        const LIFE_B: &str = "Component/Life/Obj_A.game__component__LifeB.bgyml";
+        let work = |n: &str| Node::string(&format!("Work/Component/LifeParam/{n}.game__life__P.gyml"));
+        let member = |n: &str| format!("Component/LifeParam/{n}.game__life__P.bgyml");
+        let param = file(dict(&[(
+            "Components",
+            dict(&[
+                ("LifeRef", Node::string(&format!("?{LIFE_A}"))),
+                ("LifeBRef", Node::string(&format!("?{LIFE_B}"))),
+            ]),
+        )]));
+        let a = file(dict(&[("P", work("X")), ("Both", work("Z"))]));
+        let b = file(dict(&[("P", work("Y")), ("Both", work("Z"))]));
+        let p = |v: i32| file(dict(&[("MaxLife", Node::Int(v)), ("Other", Node::Int(v))]));
+        let (x, y, z) = (member("X"), member("Y"), member("Z"));
+        let base = sarc::build(&[
+            (PARAM_A, &param),
+            (LIFE_A, &a),
+            (LIFE_B, &b),
+            (x.as_str(), &p(1)),
+            (y.as_str(), &p(2)),
+            (z.as_str(), &p(3)),
+        ])
+        .unwrap();
+        let mut files = HashMap::new();
+        files.insert(
+            "a.json".to_owned(),
+            br#"{"target": "component", "ops": [{"op": "set", "path": "P/MaxLife", "value": 10},
+                {"op": "set", "path": "Both/MaxLife", "value": 30}]}"#
+                .to_vec(),
+        );
+        files.insert(
+            "b.json".to_owned(),
+            br#"{"target": "component", "ops": [{"op": "set", "path": "P/MaxLife", "value": 20},
+                {"op": "set", "path": "Both/Other", "value": 33}]}"#
+                .to_vec(),
+        );
+        let spec = b"longshot content pack 1\nname Obj_N\nfrom Obj_A\ncomponent Life a.json\ncomponent LifeB b.json\n";
+        let made = make(&base, spec, &mut reader(files)).unwrap();
+        let named = |comp: &str, key: &str| {
+            let n = read_member(&made, comp).get(key).and_then(Node::text).unwrap().to_owned();
+            read_member(&made, &work_member(&n).unwrap())
+        };
+        let (ca, cb) =
+            ("Component/Life/Obj_N.game__component__Life.bgyml", "Component/Life/Obj_N.game__component__LifeB.bgyml");
+        assert_eq!(named(ca, "P").get("MaxLife"), Some(&Node::Int(10)));
+        assert_eq!(named(cb, "P").get("MaxLife"), Some(&Node::Int(20)), "LifeB's own file, not Life's");
+        assert_eq!(named(cb, "P").get("Other"), Some(&Node::Int(2)));
+        let both = named(ca, "Both");
+        assert_eq!((both.get("MaxLife"), both.get("Other")), (Some(&Node::Int(30)), Some(&Node::Int(33))));
+        assert_eq!(read_member(&made, ca).get("Both"), read_member(&made, cb).get("Both"), "one copy of one file");
     }
 }
