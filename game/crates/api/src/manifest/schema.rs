@@ -392,8 +392,9 @@ fn setting() -> J {
         ),
         (
             "hidden",
-            json!({"type": "boolean", "description": "(Longshot's own area mods only) no row anywhere: kept, listed \
-                   and set for a run, never shown"}),
+            json!({"type": "boolean", "description": "No row anywhere: kept, listed and set for a run, never shown \
+                   (a player's mod's with \"store\": \"run\" alone: a developer's or a test's switch, set by \
+                   LONGSHOT_SET)"}),
         ),
         (
             "switch",

@@ -983,10 +983,18 @@ fn native_of(f: &Fields, system: bool, spec: &SettingSpec) -> Result<NativeUse, 
     ];
     let mut n = NativeUse::default();
     if !system {
-        return match FIELDS.iter().find(|field| f.has(field)) {
-            Some(field) => Err(format!("\"{field}\" is for Longshot's own built-in mods")),
-            None => Ok(n),
-        };
+        // (a player's mod's own: `hidden` on a setting kept for the run alone, a developer's or a test's switch with
+        // no row anywhere, set by the run's `LONGSHOT_SET` or `--set` and never kept)
+        if let Some(field) = FIELDS.iter().find(|field| **field != "hidden" && f.has(field)) {
+            return Err(format!("\"{field}\" is for Longshot's own built-in mods"));
+        }
+        n.hidden = f.flag("hidden")?;
+        if n.hidden
+            && (!matches!(spec.store, Store::Run) || spec.place.is_some() || matches!(spec.kind, SettingType::Button))
+        {
+            return Err("a player's mod's hidden setting is kept for the run alone: \"store\": \"run\", no \"place\", no button".into());
+        }
+        return Ok(n);
     }
     let choice = matches!(spec.kind, SettingType::Choice { .. });
     // (one of a fixed list: `why` names them)
@@ -1293,6 +1301,21 @@ mod tests {
         }
         let b = read(&json!({"id": "b", "type": "button", "label": "B", "legacyId": 4}), true).unwrap();
         assert_eq!((b.kind, b.default, b.legacy_id), (SettingType::Button, J::Null, Some(4)));
+    }
+
+    #[test]
+    fn a_players_mod_hides_a_run_setting_alone() {
+        let run = spec(json!({"id": "skip", "type": "text", "label": "S", "store": "run", "hidden": true})).unwrap();
+        assert!(run.native.hidden, "a run's switch with no row");
+        for bad in [
+            json!({"id": "skip", "type": "text", "label": "S", "hidden": true}),
+            json!({"id": "skip", "type": "text", "label": "S", "store": "options", "hidden": true}),
+            json!({"id": "skip", "type": "toggle", "label": "S", "store": "run", "hidden": true,
+                   "place": {"tab": "gameplay"}}),
+            json!({"id": "skip", "type": "text", "label": "S", "store": "run", "switch": "HOS_X"}),
+        ] {
+            assert!(spec(bad.clone()).is_err(), "{bad}");
+        }
     }
 
     #[test]
