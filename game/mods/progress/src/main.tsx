@@ -488,7 +488,8 @@ function CollectiblesPage(): UiNode {
     <Column>
       <Lines n={n} />
       <Section title={t("Found")} collapsible={false}>
-        <Row>
+        {/* (wrapped: the three counts are wider than the menu's page short of an ultrawide screen) */}
+        <Row wrap>
           {COLLECTIBLE_KINDS.map((k) => (
             <Button key={k} focusKey={`@filter:${k}`} variant={picked.has(k) ? "primary" : "secondary"}
               label={names[k]} help={t("Show this kind alone in the areas below; pick another to show it too.")}
