@@ -544,7 +544,8 @@ static void part_served(int p, int face, const int *bind) {   /* (its file writt
 
 /* (build_textures) the file's texture data and the start's runs, to the mod: it looks for their pool from now on */
 static void live_textures_start(const void *base, const Run *runs, size_t nruns) {
-    tex.known = game_prompts_textures_served(base, runs, nruns);
+    const int known = game_prompts_textures_served(base, runs, nruns);
+    __atomic_store_n(&tex.known, known, __ATOMIC_RELEASE);
 }
 
 /* the face's textures.bin, read once (before the writes: a finalize waits for the writes alone); 0 none */
@@ -647,7 +648,8 @@ static void find_layouts(void) {
     const uint64_t nbytes = __atomic_load_n(&lay_n, __ATOMIC_ACQUIRE);
     uint32_t pool_found = 0;
     game_prompts_textures_found(&pool_found);
-    if (tries >= 30 || !nbytes || (tex.known && !pool_found) || now - last < 2000000000) return;
+    if (tries >= 30 || !nbytes || (__atomic_load_n(&tex.known, __ATOMIC_ACQUIRE) && !pool_found) ||
+        now - last < 2000000000) return;
     last = now, tries++;
     int n = hos_regions(regions, 4096);
     if (n > 4096) n = 4096;
@@ -953,10 +955,10 @@ static int build_layouts(char *out, size_t cap) { return build_layouts_for(out, 
 
 /* The locale loads before the layouts and textures. Stage all three before exposing any one of them. */
 static int startup_guide_files(const char *locale, char paths[3][MAX_PATH]) {
-    char dir[MAX_PATH], path[MAX_PATH], made[MAX_PATH];
+    char dir[MAX_PATH], path[MAX_PATH], made[MAX_PATH], lock[MAX_PATH];
     GuideStart guide = {0};
-    if (hos_mods_file(TEXTURES_ROMFS, path, sizeof path) || hos_mods_file(LAYOUTS_ROMFS, path, sizeof path) ||
-        !setup(dir, sizeof dir, &guide.face) || guide.face == HOS_PROMPT_KEYBOARD) return 0;
+    if (!setup(dir, sizeof dir, &guide.face) || guide.face == HOS_PROMPT_KEYBOARD) return 0;
+    if (!made_dir(made, sizeof made) || snprintf(lock, sizeof lock, "%sSystemGuide.lock", made) >= (int)sizeof lock) return 0;
     snprintf(path, sizeof path, "%sprompts/%s/guide.bin", dir, faces[guide.face]);
     long geom_size, meta_size;
     uint8_t *geom = read_all(path, "HPGF", &geom_size);
@@ -968,13 +970,12 @@ static int startup_guide_files(const char *locale, char paths[3][MAX_PATH]) {
         hos_prompts_current_binds(guide.bindings);
         int own[HOS_SW_N];
         guide.page = game_prompts_guide_prepare(lay_base, tex_base, meta, (size_t)meta_size,
-            geom, (size_t)geom_size, texture_bind(guide.face, guide.bindings, own));
+            geom, (size_t)geom_size, texture_bind(guide.face, guide.bindings, own), lock);
     }
     free(meta);
     free(geom);
     if (!guide.page) return 0;
-    const int have = made_dir(made, sizeof made);
-    const int room = have && snprintf(paths[0], MAX_PATH, "%sSystemGuide.sarc.zs", made) < MAX_PATH;
+    const int room = snprintf(paths[0], MAX_PATH, "%sSystemGuide.sarc.zs", made) < MAX_PATH;
     const int ready = room && game_prompts_guide_texts(locale, paths[0], guide.face, guide.bindings) &&
                       build_textures_for(paths[1], MAX_PATH, &guide) && build_layouts_for(paths[2], MAX_PATH, &guide);
     if (ready) {
@@ -1135,9 +1136,11 @@ int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap) {
         static volatile LONG guide;   /* 0 unchecked, 1 preparing, 2 ready, 3 use the standard files */
         static char guide_locale[MAX_PATH], guide_paths[3][MAX_PATH];
         if (InterlockedCompareExchange(&guide, 1, 0) == 0) {
-            char file[MAX_PATH];
+            const char *overlay = getenv("HOS_FS_OVERLAY");
+            const char *const files[] = {FONT_PATH, TEXTURES_PATH, LAYOUTS_PATH};
             int ready = 0;
-            if (locale && !mod && kn < sizeof guide_locale && !hos_mods_file(FONT_PATH, file, sizeof file) &&
+            if (locale && !mod && kn < sizeof guide_locale && (!overlay || !*overlay) &&
+                !hos_mods_replaces_any(files, sizeof files / sizeof files[0]) &&
                 prepare_prompt(0, path[0]) && startup_guide_files(key, guide_paths)) {
                 memcpy(guide_locale, key, kn + 1);
                 ready = 1;

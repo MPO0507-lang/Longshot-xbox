@@ -787,6 +787,15 @@ impl Layers {
         t.find(&key).and_then(Entry::served).map(Path::to_owned)
     }
 
+    /// Whether any of these files is replaced, as seen in one published layer table.
+    pub fn replaces_any<'a>(&self, paths: impl IntoIterator<Item = &'a str>) -> bool {
+        let layers = self.live();
+        paths.into_iter().any(|rel| {
+            let key = key(rel);
+            layers.served_at(&key).is_some() || layers.find(&key).and_then(Entry::served).is_some()
+        })
+    }
+
     /// Listing a RomFS folder: each entry directly in it that the layers have and the game's own folder (`base_dir`, a
     /// host folder; `None` when there is none) does not, by the name its mod spells it. A game file a made file is
     /// served for is not one: the game's folder lists it. In key order.
@@ -1013,6 +1022,17 @@ mod tests {
         let t = layers.live();
         assert_eq!(t.find("a").unwrap().top().unwrap().layer, 1);
         assert_eq!(t.find("b").unwrap().top().unwrap().layer, 0);
+    }
+
+    #[test]
+    fn finds_replaced_resources_without_copying_the_host_path() {
+        let layers = Box::new(Layers::new());
+        let mut b = layers.builder();
+        let deep = format!("/mods/{}/révision/UI/layout.blarc", "part/".repeat(70));
+        add(&mut b, "ui/layout.blarc", &deep, 0);
+        b.publish();
+        assert!(layers.replaces_any(["Mals/USen.sarc.zs", "UI/Layout.blarc"]));
+        assert!(!layers.replaces_any(["Mals/USen.sarc.zs", "UI/Another.blarc"]));
     }
 
     #[test]

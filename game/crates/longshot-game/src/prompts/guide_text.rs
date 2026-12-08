@@ -38,11 +38,8 @@ fn fixed_icons(source: &[u8], face: i32, binds: &[i32; 16]) -> Option<Vec<u8>> {
         return None;
     }
     for (index, ((name, side, original), &pad)) in ROLES.iter().copied().zip(binds).enumerate() {
-        if matches!(index, 4 | 5) || pad < 0 {
+        if matches!(index, 4 | 5) {
             continue;
-        }
-        if pad >= game_core::prompts::PAD_ART_N {
-            return None;
         }
         let label = format!("{PREFIX}{name}_00-T_Icon{side}_00");
         let entry = messages.find(label.as_bytes())?;
@@ -51,9 +48,16 @@ fn fixed_icons(source: &[u8], face: i32, binds: &[i32; 16]) -> Option<Vec<u8>> {
         if *bytes != expected {
             return None;
         }
-        let fixed = char::from_u32(PAD_BASE + FACE_CODES * face as u32 + pad as u32)?;
-        let mut utf8 = [0; 4];
-        bytes.get_mut(..3)?.copy_from_slice(fixed.encode_utf8(&mut utf8).as_bytes());
+        let glyph = bytes.get_mut(..3)?;
+        if (0..game_core::prompts::PAD_ART_N).contains(&pad) {
+            let fixed = char::from_u32(PAD_BASE + FACE_CODES * face as u32 + pad as u32)?;
+            let mut utf8 = [0; 4];
+            glyph.copy_from_slice(fixed.encode_utf8(&mut utf8).as_bytes());
+        } else {
+            // An unbound action has no input to show, and paddles have diagram positions but no atlas glyph.
+            // Keep the byte length without leaving a logical code that a live rebind can remap.
+            glyph.fill(b' ');
+        }
     }
     let updated = messages.write().ok()?;
     (updated.len() == source.len()).then_some(updated)
@@ -99,6 +103,8 @@ mod tests {
         let mut binds = [0; 16];
         binds[1] = 11;
         binds[2] = 12;
+        binds[3] = -1;
+        binds[6] = game_core::prompts::PAD_ART_N;
         let bytes = before.write().unwrap();
         let patched = fixed_icons(&bytes, 3, &binds).unwrap();
         let after = Msbt::read(&patched).unwrap();
@@ -106,6 +112,9 @@ mod tests {
         assert_eq!(before.get(b"Jump"), after.get(b"Jump"));
         assert_eq!(after.get(format!("{PREFIX}B_00-T_IconR_00").as_bytes()).unwrap().text, "\u{f76b}\0".as_bytes());
         assert_eq!(after.get(format!("{PREFIX}X_00-T_IconR_00").as_bytes()).unwrap().text, "\u{f76c}\0".as_bytes());
+        for role in ["Y_00-T_IconR_00", "L_00-T_IconL_00"] {
+            assert_eq!(after.get(format!("{PREFIX}{role}").as_bytes()).unwrap().text, b"   \0");
+        }
         let mismatched = format!("{PREFIX}X_00-T_IconR_00");
         before.set(&mismatched, "wrong role", Tags::game()).unwrap();
         assert!(fixed_icons(&before.write().unwrap(), 3, &binds).is_none());

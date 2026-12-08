@@ -4,6 +4,7 @@
 //! callbacks read (`game_core::prompts`). Any thread; each takes its file's lock.
 
 use core::ffi::{c_char, c_int, c_void};
+use std::fs::{File, OpenOptions};
 use std::sync::Arc;
 
 use game_core::prompts::{BINDS, FontWrite};
@@ -80,11 +81,18 @@ unsafe fn base_of(b: *const c_void) -> Option<Arc<Base>> {
     }
 }
 
+struct StartupGuide {
+    page: PreparedGuide,
+    // Another process sharing the game directory keeps its original Guide while this launch owns the cached triplet.
+    _lease: File,
+}
+
 /// Prepare one session's layout and line textures from the Builder's metadata and the startup bindings.
 ///
 /// # Safety
 /// `layout` and `textures` obey [`base_of`]'s contract. `metadata` and `geometry` hold their given lengths. `bind`
-/// holds the 16 logical pad positions. All inputs are borrowed for this call. The result owns its bytes until freed.
+/// holds the 16 logical pad positions. `lock_path` is null or a NUL-terminated UTF-8 cache ownership path.
+/// All inputs are borrowed for this call. The result owns its bytes and cache lease until freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn game_prompts_guide_prepare(
     layout: *const c_void,
@@ -94,8 +102,9 @@ pub unsafe extern "C" fn game_prompts_guide_prepare(
     geometry: *const u8,
     geometry_size: usize,
     bind: *const i32,
+    lock_path: *const c_char,
 ) -> *const c_void {
-    if metadata.is_null() || geometry.is_null() || bind.is_null() {
+    if metadata.is_null() || geometry.is_null() || bind.is_null() || lock_path.is_null() {
         return core::ptr::null();
     }
     // SAFETY: the caller's contract supplies the base references and byte lengths.
@@ -105,6 +114,14 @@ pub unsafe extern "C" fn game_prompts_guide_prepare(
     let metadata = unsafe { core::slice::from_raw_parts(metadata, metadata_size) };
     let geometry = unsafe { core::slice::from_raw_parts(geometry, geometry_size) };
     let bind = unsafe { &*bind.cast::<[i32; 16]>() };
+    // SAFETY: the caller supplies a NUL-terminated path; the OS closes the handle if the process exits.
+    let Ok(lock_path) = (unsafe { core::ffi::CStr::from_ptr(lock_path) }).to_str() else { return core::ptr::null() };
+    let Ok(lease) = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lock_path) else {
+        return core::ptr::null();
+    };
+    if lease.try_lock().is_err() {
+        return core::ptr::null();
+    }
     PreparedGuide::prepare(metadata, &layout, &textures, |placement, mut pictures, gobs| {
         let lengths = pictures.each_ref().map(|pixels| pixels.len());
         let pointers = pictures.each_mut().map(|pixels| pixels.as_mut_ptr());
@@ -122,7 +139,7 @@ pub unsafe extern "C" fn game_prompts_guide_prepare(
             ) != 0
         }
     })
-    .map_or(core::ptr::null(), |guide| Box::into_raw(Box::new(guide)).cast())
+    .map_or(core::ptr::null(), |page| Box::into_raw(Box::new(StartupGuide { page, _lease: lease })).cast())
 }
 
 /// The count of Guide runs, and when `out` is supplied, append them in priority order after other prompt runs.
@@ -139,7 +156,7 @@ pub unsafe extern "C" fn game_prompts_guide_runs(
     first: u32,
 ) -> usize {
     // SAFETY: the caller supplies a live Guide pointer or null.
-    let Some(guide) = (unsafe { guide.cast::<PreparedGuide>().as_ref() }) else { return 0 };
+    let Some(guide) = (unsafe { guide.cast::<StartupGuide>().as_ref() }) else { return 0 };
     fn copy<'a>(
         runs: impl ExactSizeIterator<Item = (u32, &'a [u8])>,
         out: *mut GamePromptsRun,
@@ -160,7 +177,11 @@ pub unsafe extern "C" fn game_prompts_guide_runs(
         }
         n
     }
-    if layout != 0 { copy(guide.layout_runs(), out, cap, first) } else { copy(guide.texture_runs(), out, cap, first) }
+    if layout != 0 {
+        copy(guide.page.layout_runs(), out, cap, first)
+    } else {
+        copy(guide.page.texture_runs(), out, cap, first)
+    }
 }
 
 /// Whether a standard prompt run would write bytes reserved for the startup Guide.
@@ -175,8 +196,8 @@ pub unsafe extern "C" fn game_prompts_guide_intersects(
     len: u32,
 ) -> c_int {
     // SAFETY: the caller's contract supplies a live Guide or null.
-    let guide = unsafe { guide.cast::<PreparedGuide>().as_ref() };
-    c_int::from(guide.is_some_and(|g| g.intersects(layout != 0, off, len)))
+    let guide = unsafe { guide.cast::<StartupGuide>().as_ref() };
+    c_int::from(guide.is_some_and(|g| g.page.intersects(layout != 0, off, len)))
 }
 
 /// Free a rejected or no longer needed Guide preparation.
@@ -187,7 +208,7 @@ pub unsafe extern "C" fn game_prompts_guide_intersects(
 pub unsafe extern "C" fn game_prompts_guide_free(guide: *const c_void) {
     if !guide.is_null() {
         // SAFETY: the caller returns the ownership originally transferred by preparation.
-        drop(unsafe { Box::from_raw(guide.cast_mut().cast::<PreparedGuide>()) });
+        drop(unsafe { Box::from_raw(guide.cast_mut().cast::<StartupGuide>()) });
     }
 }
 

@@ -42,10 +42,6 @@ const STRIPS: [&str; 11] = [
     "P_LineABXY_02",
     "P_LineRStick_01",
 ];
-const HIDDEN: [&str; 6] =
-    ["Pa_Controller_00", "N_CapGuide_00", "N_CapGuideSh_00", "P_ReCapGuide_00", "P_Guide_00", "P_Guide_01"];
-const LEFT: [&str; 5] = ["N_ZL_00", "N_L_00", "N_Minus_00", "N_LStick_00", "N_CrossKey_00"];
-const RIGHT: [&str; 5] = ["N_ZR_00", "N_R_00", "N_Plus_00", "N_ABXY_00", "N_RStick_00"];
 const STACK_GAP: f64 = 5.0;
 const RECORD: usize = 0x44;
 const X: usize = 0x1c;
@@ -345,32 +341,6 @@ impl Guide {
     }
 }
 
-pub(super) fn keyboard(archive: &[u8]) -> Option<Vec<Run>> {
-    let copies = layout_copies(archive, PAGE);
-    let mut runs = Vec::new();
-    for (start, end) in copies {
-        let panes = Panes::read(&archive[start..end])?;
-        let targets = HIDDEN
-            .iter()
-            .map(|name| (*name, 10000.0f32))
-            .chain(LEFT.iter().map(|name| (*name, -340.0)))
-            .chain(RIGHT.iter().map(|name| (*name, 340.0)))
-            .chain(STRIPS.iter().enumerate().map(|(i, name)| (*name, if i < 5 { -328.0 } else { 328.0 })));
-        for (name, x) in targets {
-            let off = start + panes.offsets[panes.named(name)?] + X;
-            u32::try_from(off).ok()?;
-            runs.push((off, x.to_le_bytes().to_vec()));
-        }
-    }
-    (!runs.is_empty()).then_some(runs)
-}
-
-pub(super) fn keyboard_bin(runs: &[Run]) -> Vec<u8> {
-    let mut out = b"HPGP".to_vec();
-    put_runs(&mut out, runs);
-    out
-}
-
 pub(super) fn face_bin(face: &str) -> Option<Vec<u8>> {
     let parts = faces::parts(face)?;
     let mut out = b"HPGF\x01\0\0\0".to_vec();
@@ -421,7 +391,7 @@ mod tests {
                 }
             }
         }
-        for name in ROWS.into_iter().chain(STRIPS).chain(HIDDEN) {
+        for name in ROWS.into_iter().chain(STRIPS) {
             if !records.iter().any(|(n, _)| *n == name) {
                 records.push((name, 1));
             }
@@ -507,10 +477,6 @@ mod tests {
         assert_eq!(u32_at(flat, record + PARENT), Some(base as u32));
         assert_eq!(u32_at(flat, panes.offsets[child] + PARENT), Some(a as u32));
         assert_eq!(panes.xy(flat, a), Some((6.0, 37.5)));
-        let keyboard = keyboard(&layout).unwrap();
-        let keyboard_file = keyboard_bin(&keyboard);
-        assert_eq!(&keyboard_file[..4], b"HPGP");
-        assert_eq!(keyboard.len(), 27);
         let mut bad = layout;
         bad[record + HEIGHT..record + HEIGHT + 4].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(super::guide(&bad).is_none());

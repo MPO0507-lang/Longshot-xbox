@@ -1375,7 +1375,7 @@ int game_prompts_patch(const char *rel, const void *base, const struct GamePromp
 
 /* The built-in prompts mod's startup Guide. The pair's runs remain owned until game_prompts_guide_free. */
 const void *game_prompts_guide_prepare(const void *layout, const void *textures, const uint8_t *metadata,
-    size_t metadata_size, const uint8_t *geometry, size_t geometry_size, const int32_t *bind);
+    size_t metadata_size, const uint8_t *geometry, size_t geometry_size, const int32_t *bind, const char *lock_path);
 size_t game_prompts_guide_runs(const void *guide, int layout, struct GamePromptsRun *out, size_t cap, uint32_t first);
 int game_prompts_guide_intersects(const void *guide, int layout, uint32_t off, uint32_t len);
 void game_prompts_guide_free(const void *guide);
@@ -1512,6 +1512,7 @@ int hos_mods_romfs(const char *rel, char *out, size_t cap);
 //
 // As `hos_mods_romfs`.
 int hos_mods_file(const char *rel, char *out, size_t cap);
+int hos_mods_replaces_any(const char *const *paths, size_t n);
 
 // Each entry the mods' layers have directly in the RomFS folder `rel`, given to `visit` by the name its mod spells it:
 // every one (`all` 1, a folder only mods have), or only those the game's own folder does not list (`all` 0). How

@@ -254,7 +254,6 @@ pub fn make(
         let hint = layout::hint_panes(&blarc);
         let ring = layout::ring_entries(&blarc);
         let mut outputs = Vec::new();
-        let keyboard = names.contains(&"keyboard").then(|| system::keyboard(&blarc)).flatten();
         let mut guide = None;
         if o.textures
             && let Some(page) = system::guide(&blarc)
@@ -274,7 +273,7 @@ pub fn make(
         if guide.is_none() {
             fsx::remove_file(&guide_path)?;
         }
-        if ring.is_some() || hint.is_some() || guide.is_some() || keyboard.is_some() {
+        if ring.is_some() || hint.is_some() || guide.is_some() {
             // The header finds a candidate, and the tail distinguishes a fully unpacked copy.
             let mut ranges = vec![(0, 32)];
             if let Some(tail) = blarc.len().checked_sub(base::SAMPLE) {
@@ -285,7 +284,6 @@ pub fn make(
             }
             ranges.extend(hint.iter().flatten().map(|(at, _, _)| (*at, 4)));
             ranges.extend(guide.iter().flat_map(system::Guide::ranges));
-            ranges.extend(keyboard.iter().flatten().map(|(o, data)| (*o, data.len())));
             fsx::write_atomic(&blarc_path, &base::base(&blarc, &ranges, &[]))?;
             outputs.push(blarc_path.clone());
         } else {
@@ -314,13 +312,6 @@ pub fn make(
         if hint.is_none() {
             report
                 .warn("prompts_hint", "The ocarina's hint keeps the game's spacing: its layout is not the one known.");
-        }
-        let page_path = out.join("keyboard/page.bin");
-        if let Some(runs) = keyboard {
-            fsx::write_atomic(&page_path, &system::keyboard_bin(&runs))?;
-            outputs.push(page_path);
-        } else {
-            fsx::remove_file(&page_path)?;
         }
         for face in faces::all_faces() {
             let path = out.join(face).join("guide.bin");
