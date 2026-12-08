@@ -783,7 +783,7 @@ def main():
     assert lift.index("for (name, text) in &out {", units_at) > lift.index('out.extend(files::RUNTIME.iter()'), \
         "the lift: its files written in the order out has them"
     started = lift.index("let _ = std::fs::remove_file(o.gen_dir.join(KEY_FILE));")
-    assert lift.index('let _ = std::fs::remove_file(o.gen_dir.join("rt").join("a64.h"));', started) < \
+    assert lift.index('fsx::remove_file(&o.gen_dir.join("rt").join("a64.h"))?;', started) < \
         lift.index("let session = Session::new(", started), "the lift: its runtime header taken out at its start"
     mh = block(hos, "static inline void hos_mark_written_here(const void *p, size_t n) {")
     assert mh.index("A64_DIRTY_PAGES + g") > mh.index("&A64_DIRTY[q]"), "hos_mark_written_here: its groups' bytes after its marks"

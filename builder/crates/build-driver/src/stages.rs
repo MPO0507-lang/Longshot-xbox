@@ -468,7 +468,16 @@ pub fn check_tree_module_abi(root: &Path) -> Result<()> {
 /// there without an ABI the builder can read: refused, not taken as this builder's.
 pub fn tree_module_abi(root: &Path) -> Result<u32> {
     let h = root.join("builder").join("rt").join("a64.h");
-    Ok(header_module_abi(&h, "the tree to build")?.unwrap_or_else(lift::whole::module_abi_here))
+    match header_module_abi(&h, "the tree to build")? {
+        Some(abi) => Ok(abi),
+        // (a tree with a host and no header: its host's ABI cannot be told (a part of the tree left out), refused, not
+        // taken for this builder's; a tree without a host has nothing compiled against the header)
+        None if root.join("host").is_dir() => Err(Error::format(
+            "the tree to build",
+            format!("{} has a host but no {}: its game module's ABI cannot be told", root.display(), h.display()),
+        )),
+        None => Ok(lift::whole::module_abi_here()),
+    }
 }
 
 /// The game module's ABI the runtime header at `path` speaks: None, no such file; refused (`what`, with the path), a file
@@ -801,12 +810,17 @@ mod tests {
         std::fs::create_dir_all(&rt).unwrap();
         let here = lift::whole::module_abi_here();
         let none = super::check_tree_module_abi(&root);
+        // (a host and no header: a tree with a part left out, its ABI not told: refused)
+        std::fs::create_dir_all(root.join("host")).unwrap();
+        let hostless_header = super::check_tree_module_abi(&root);
         std::fs::write(rt.join("a64.h"), format!("#define A64_MODULE_ABI {}\n", here - 1)).unwrap();
         let older = super::check_tree_module_abi(&root);
         std::fs::write(rt.join("a64.h"), format!("#define A64_MODULE_ABI {here}\n")).unwrap();
         let same = super::check_tree_module_abi(&root);
         let _ = std::fs::remove_dir_all(&root);
         assert!(none.is_ok() && same.is_ok(), "{none:?} {same:?}");
+        let e = hostless_header.unwrap_err().to_string();
+        assert!(e.contains("has a host but no") && e.contains("cannot be told"), "{e}");
         let e = older.unwrap_err().to_string();
         assert!(e.contains(&format!("ABI {}", here - 1)) && e.contains(&format!("writes {here}")), "{e}");
     }

@@ -1136,8 +1136,9 @@ pub fn run_with(o: &LiftOptions, r: &Reporter) -> Result<(LiftOutcome, Option<Ar
     }
     let _ = std::fs::remove_file(o.gen_dir.join(KEY_FILE)); // (written last again: a lift that stops leaves none)
     // (and the runtime header, the module's ABI the compile checks, written after units.txt: a lift that stops before
-    // leaves none, never the last lift's header over the units this one has begun to replace)
-    let _ = std::fs::remove_file(o.gen_dir.join("rt").join("a64.h"));
+    // leaves none, never the last lift's header over the units this one has begun to replace. One that cannot be taken
+    // out stops the lift here, before a unit is written)
+    fsx::remove_file(&o.gen_dir.join("rt").join("a64.h"))?;
 
     let session = Session::new(o, image, &host, base, key.clone(), r)?;
     let s = &session;
