@@ -1676,4 +1676,217 @@ mod tests {
         assert_eq!((both.get("MaxLife"), both.get("Other")), (Some(&Node::Int(30)), Some(&Node::Int(33))));
         assert_eq!(read_member(&made, ca).get("Both"), read_member(&made, cb).get("Both"), "one copy of one file");
     }
+
+    /// Two components through one file X that names Y: the second reaches Y through X's copy, whose reference the
+    /// first change set to Y's copy. Both changes go into Y's one copy.
+    #[test]
+    fn a_second_change_follows_a_reference_an_earlier_one_set() {
+        const LIFE_B: &str = "Component/Life/Obj_A.game__component__LifeB.bgyml";
+        let param = file(dict(&[(
+            "Components",
+            dict(&[
+                ("LifeRef", Node::string(&format!("?{LIFE_A}"))),
+                ("LifeBRef", Node::string(&format!("?{LIFE_B}"))),
+            ]),
+        )]));
+        let to_x = file(dict(&[("P", Node::string("Work/Component/LifeParam/X.game__life__P.gyml"))]));
+        let x = file(dict(&[("Deep", Node::string("Work/Component/Deep/Y.game__deep__D.gyml"))]));
+        let y = file(dict(&[("A", Node::Int(0)), ("B", Node::Int(0))]));
+        let base = sarc::build(&[
+            (PARAM_A, &param),
+            (LIFE_A, &to_x),
+            (LIFE_B, &to_x),
+            ("Component/LifeParam/X.game__life__P.bgyml", &x),
+            ("Component/Deep/Y.game__deep__D.bgyml", &y),
+        ])
+        .unwrap();
+        let mut files = HashMap::new();
+        files.insert(
+            "a.json".to_owned(),
+            br#"{"target": "component", "ops": [{"op": "set", "path": "P/Deep/A", "value": 1}]}"#.to_vec(),
+        );
+        files.insert(
+            "b.json".to_owned(),
+            br#"{"target": "component", "ops": [{"op": "set", "path": "P/Deep/B", "value": 2}]}"#.to_vec(),
+        );
+        let spec = b"longshot content pack 1\nname Obj_N\nfrom Obj_A\ncomponent Life a.json\ncomponent LifeB b.json\n";
+        let made = make(&base, spec, &mut reader(files)).unwrap();
+        let follow = |m: &str, key: &str| {
+            let n = read_member(&made, m).get(key).and_then(Node::text).unwrap().to_owned();
+            work_member(&n).unwrap()
+        };
+        let (xa, xb) = (
+            follow("Component/Life/Obj_N.game__component__Life.bgyml", "P"),
+            follow("Component/Life/Obj_N.game__component__LifeB.bgyml", "P"),
+        );
+        assert_eq!(xa, xb, "one copy of X");
+        let y = read_member(&made, &follow(&xa, "Deep"));
+        assert_eq!((y.get("A"), y.get("B")), (Some(&Node::Int(1)), Some(&Node::Int(2))), "both changes in Y's copy");
+    }
+
+    /// One path through X and the Y it names, both of one folder and type: each its own copy, X's naming Y's. And a
+    /// copy made by an earlier line never takes the name a later component's file is put under.
+    #[test]
+    fn a_copy_never_takes_a_name_another_file_is_given() {
+        let param = file(dict(&[("Components", dict(&[("LifeRef", Node::string(&format!("?{LIFE_A}")))]))]));
+        let life = file(dict(&[("P", Node::string("Work/Component/LifeParam/X.game__life__P.gyml"))]));
+        let x = file(dict(&[
+            ("MaxLife", Node::Int(1)),
+            ("Next", Node::string("Work/Component/LifeParam/Y.game__life__P.gyml")),
+        ]));
+        let y = file(dict(&[("MaxLife", Node::Int(2))]));
+        let base = sarc::build(&[
+            (PARAM_A, &param),
+            (LIFE_A, &life),
+            ("Component/LifeParam/X.game__life__P.bgyml", &x),
+            ("Component/LifeParam/Y.game__life__P.bgyml", &y),
+        ])
+        .unwrap();
+        let mut files = HashMap::new();
+        files.insert(
+            "p.json".to_owned(),
+            br#"{"target": "component", "ops": [{"op": "set", "path": "P/MaxLife", "value": 4},
+                {"op": "set", "path": "P/Next/MaxLife", "value": 9}]}"#
+                .to_vec(),
+        );
+        let spec = b"longshot content pack 1\nname Obj_N\nfrom Obj_A\ncomponent Life p.json\n";
+        let made = make(&base, spec, &mut reader(files.clone())).unwrap();
+        let life = read_member(&made, "Component/Life/Obj_N.game__component__Life.bgyml");
+        let xc = work_member(life.get("P").and_then(Node::text).unwrap()).unwrap();
+        let x = read_member(&made, &xc);
+        let yc = work_member(x.get("Next").and_then(Node::text).unwrap()).unwrap();
+        assert_ne!(xc, yc, "X and Y each their own copy");
+        assert_eq!(x.get("MaxLife"), Some(&Node::Int(4)));
+        assert_eq!(read_member(&made, &yc).get("MaxLife"), Some(&Node::Int(9)));
+
+        // (LifeB's path goes through a file of Life's folder and type, and comes first: its copy is not Life's name)
+        const LIFE_B: &str = "Component/Life/Obj_A.game__component__LifeB.bgyml";
+        const OTHER: &str = "Component/Life/Other.game__component__Life.bgyml";
+        let param = file(dict(&[(
+            "Components",
+            dict(&[
+                ("LifeRef", Node::string(&format!("?{LIFE_A}"))),
+                ("LifeBRef", Node::string(&format!("?{LIFE_B}"))),
+            ]),
+        )]));
+        let b = file(dict(&[("Via", Node::string("Work/Component/Life/Other.game__component__Life.gyml"))]));
+        let other = file(dict(&[("Life", Node::Int(3))]));
+        let a = file(dict(&[("Life", Node::Int(5))]));
+        let base = sarc::build(&[(PARAM_A, &param), (LIFE_A, &a), (LIFE_B, &b), (OTHER, &other)]).unwrap();
+        files.insert(
+            "b.json".to_owned(),
+            br#"{"target": "component", "ops": [{"op": "set", "path": "Via/Life", "value": 30}]}"#.to_vec(),
+        );
+        files.insert(
+            "a.json".to_owned(),
+            br#"{"target": "component", "ops": [{"op": "set", "path": "Life", "value": 50}]}"#.to_vec(),
+        );
+        let spec = b"longshot content pack 1\nname Obj_N\nfrom Obj_A\ncomponent LifeB b.json\ncomponent Life a.json\n";
+        let made = make(&base, spec, &mut reader(files)).unwrap();
+        let mine = "Component/Life/Obj_N.game__component__Life.bgyml";
+        assert_eq!(read_member(&made, mine).get("Life"), Some(&Node::Int(50)), "Life's own file under its name");
+        let via = read_member(&made, "Component/Life/Obj_N.game__component__LifeB.bgyml");
+        let vc = work_member(via.get("Via").and_then(Node::text).unwrap()).unwrap();
+        assert_ne!(vc, mine);
+        assert_eq!(read_member(&made, &vc).get("Life"), Some(&Node::Int(30)));
+    }
+
+    /// A changed game actor (Obj_A, its own LifeParam file in the pack) whose path through Shared would make
+    /// `Obj_A_Shared`, with an add whose donor file names a file of that same name: the add's file is the donor's,
+    /// the copy takes another name.
+    #[test]
+    fn a_copy_never_takes_the_name_of_a_file_an_add_brings() {
+        const SHARED_COPY: &str = "Component/LifeParam/Obj_A_Shared.game__life__P.bgyml";
+        const EXTRA_D: &str = "Component/Extra/Obj_D.game__component__Extra.bgyml";
+        let (param, life, own, shared) = in_place_parts();
+        let base = sarc::build(&[(PARAM_A, &param), (LIFE_A, &life), (OWN, &own), (SHARED, &shared)]).unwrap();
+        let d_param = file(dict(&[("Components", dict(&[("ExtraRef", Node::string(&format!("?{EXTRA_D}")))]))]));
+        let extra = file(dict(&[("Life", Node::string("Work/Component/LifeParam/Obj_A_Shared.game__life__P.gyml"))]));
+        let donors = file(dict(&[("MaxLife", Node::Int(77))]));
+        let donor = sarc::build(&[
+            ("Actor/Obj_D.engine__actor__ActorParam.bgyml", &d_param),
+            (EXTRA_D, &extra),
+            (SHARED_COPY, &donors),
+        ])
+        .unwrap();
+        let mut files = shared_patch();
+        files.insert("pack:Obj_D".to_owned(), donor);
+        let spec = b"longshot content pack 1\nname Obj_A\nfrom Obj_A\ncomponent Life p.json\nadd-from Extra Obj_D\n";
+        let made = make(&base, spec, &mut reader(files)).unwrap();
+        assert_eq!(read_member(&made, SHARED_COPY).get("MaxLife"), Some(&Node::Int(77)), "the donor's file");
+        let copy = params_copy(&made);
+        assert_ne!(copy, SHARED_COPY);
+        assert_eq!(read_member(&made, &copy).get("MaxLife"), Some(&Node::Int(9)), "the change in its own copy");
+    }
+
+    /// A name SARC cannot take for a new member: past 255 bytes, or not ASCII. The copy falls back to its hash name.
+    #[test]
+    fn a_name_the_pack_cannot_take_falls_back_to_the_hash() {
+        for stem in ["s".repeat(212), "Sh\u{e9}red".to_owned()] {
+            let src = format!("Component/LifeParam/{stem}.game__life__P.bgyml");
+            let (param, _, own, shared) = in_place_parts();
+            let life = file(dict(&[("Params", Node::string(&member_work(&src).unwrap()))]));
+            let base = sarc::build(&[
+                (PARAM_A, &param),
+                (LIFE_A, &life),
+                (OWN, &own),
+                (SHARED, &own),
+                (src.as_str(), &shared),
+            ])
+            .unwrap();
+            let made = make(&base, IN_PLACE_SPEC, &mut reader(shared_patch())).unwrap();
+            let copy = params_copy(&made);
+            let crc =
+                format!("Component/LifeParam/Obj_A_{:08x}.game__life__P.bgyml", crate::crc::crc32(src.as_bytes()));
+            assert_eq!(copy, crc, "{stem}: the hash name");
+            assert_eq!(read_member(&made, &copy).get("MaxLife"), Some(&Node::Int(9)));
+        }
+    }
+
+    /// A name the pack holds twice (neither is replaced), and a name whose hash another member has: neither is a
+    /// copy's.
+    #[test]
+    fn a_name_held_twice_or_of_a_taken_hash_is_passed_over() {
+        let (param, life, own, shared) = in_place_parts();
+        let twice =
+            sarc::build(&[(PARAM_A, &param), (LIFE_A, &life), (OWN, &own), (OWN, &own), (SHARED, &shared)]).unwrap();
+        let made = make(&twice, IN_PLACE_SPEC, &mut reader(shared_patch())).unwrap();
+        assert_eq!(params_copy(&made), "Component/LifeParam/Obj_A_Shared.game__life__P.bgyml", "held twice");
+
+        // (a member whose name is not ASCII, its hash as the archive has it: OWN's)
+        const ODD: &str = "Component/Odd\u{e9}.bin";
+        let mut clash = sarc::build(&[(PARAM_A, &param), (LIFE_A, &life), (ODD, b"x"), (SHARED, &shared)]).unwrap();
+        let (odd, want) = (sarc::name_hash(ODD.as_bytes(), 0x65), sarc::name_hash(OWN.as_bytes(), 0x65));
+        let at = (0..4).map(|i| 0x20 + i * 16).find(|&e| clash[e..e + 4] == odd.to_le_bytes()).unwrap();
+        clash[at..at + 4].copy_from_slice(&want.to_le_bytes());
+        let made = make(&clash, IN_PLACE_SPEC, &mut reader(shared_patch())).unwrap();
+        assert_eq!(params_copy(&made), "Component/LifeParam/Obj_A_Shared.game__life__P.bgyml", "a taken hash");
+    }
+
+    const OWN: &str = "Component/LifeParam/Obj_A.game__life__P.bgyml";
+    const SHARED: &str = "Component/LifeParam/Shared.game__life__P.bgyml";
+    // (an add too: the ActorParam changed, as a written game file is, never put back the same)
+    const IN_PLACE_SPEC: &[u8] = b"longshot content pack 1\nname Obj_A\nfrom Obj_A\ncomponent Life p.json\nadd-file Extra Component/LifeParam/Shared.game__life__P.bgyml\n";
+
+    /// Obj_A changed in place: its ActorParam, its Life naming Shared, its own LifeParam file and Shared.
+    fn in_place_parts() -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
+        let param = file(dict(&[("Components", dict(&[("LifeRef", Node::string(&format!("?{LIFE_A}")))]))]));
+        let life = file(dict(&[("Params", Node::string("Work/Component/LifeParam/Shared.game__life__P.gyml"))]));
+        (param, life, file(dict(&[("MaxLife", Node::Int(5))])), file(dict(&[("MaxLife", Node::Int(7))])))
+    }
+
+    /// The change through Life's Params.
+    fn shared_patch() -> HashMap<String, Vec<u8>> {
+        let mut files = HashMap::new();
+        files.insert(
+            "p.json".to_owned(),
+            br#"{"target": "component", "ops": [{"op": "set", "path": "Params/MaxLife", "value": 9}]}"#.to_vec(),
+        );
+        files
+    }
+
+    /// The member Life's Params names in a made pack.
+    fn params_copy(made: &[u8]) -> String {
+        work_member(read_member(made, LIFE_A).get("Params").and_then(Node::text).unwrap()).unwrap()
+    }
 }
