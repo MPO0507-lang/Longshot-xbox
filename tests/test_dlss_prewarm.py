@@ -44,6 +44,14 @@ int main() {
     // the scaled modes' ranges hold the full size at 2560x1440 (MaxQuality's 1280x720 to 2560x1440): taken by it
     dc::ModeRange r[2] = {{1280, 720, 2560, 1440}, {854, 480, 1280, 720}}, took;
     check("full size in MaxQuality's range", dc::mode_for(2560, 1440, 2560, 1440, r, 2, &took) == 0);
+    // the first evaluation at the size play brings: a fixed step's share (Quality 8/12, 75 %), the full size for Auto and 100 %
+    check("Quality at 3840x2160: 2560x1440",
+          dc::prewarm_render_size(3840, 6667) == 2560 && dc::prewarm_render_size(2160, 6667) == 1440);
+    check("75 % at 2560x1440: 1920x1080",
+          dc::prewarm_render_size(2560, 7500) == 1920 && dc::prewarm_render_size(1440, 7500) == 1080);
+    check("Auto: the full size", dc::prewarm_render_size(3840, 0) == 3840);
+    check("100 %: the full size", dc::prewarm_render_size(3840, 10000) == 3840);
+    check("never 0", dc::prewarm_render_size(1, 1) == 1);
     if (bad) return 1;
     std::puts("dlss prewarm: ok");
     return 0;
@@ -73,6 +81,9 @@ def check_source():
                    "s.asked_frame.load(", ">= 200) return;", "ur::is_dlss(mode)", "dlss_ngx_ready()", "std::lock_guard lk(s.mu);",
                    "engine.e->prepare(cmd,", "s.drawing = engine.e;", "s.last_frame = 0;", "vkCmdClearColorImage(",
                    "warm.reset = true;", "engine.e->evaluate(cmd, warm)",
+                   # (evaluated at the size play brings, not the output's, for a fixed Render resolution step)
+                   "effective_resolution_scale()", "dlss_checks::prewarm_render_size(ow, scale)",
+                   "dlss_checks::prewarm_render_size(oh, scale)", "warm.render_w = rw, warm.render_h = rh;",
                    # (made again for a row or size changed before play, once the row has held 30 frames; four at most)
                    "mode == warmed_mode && pic == warmed_pic", "frame - seen_since < 30", "++warmed_n >= 4"):
         if needle not in warm:

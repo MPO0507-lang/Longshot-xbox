@@ -1325,10 +1325,12 @@ void temporal_prewarm(VkCommandBuffer cmd) {
     if (!engine.ok) return;
     if (!make_pipelines()) return;
     (void)make_actor_pipeline();
-    // (the size the scene will have: the output's for DLAA, and for DLSS the full size too, which its scaled mode's range
-    // holds (vk_dlss.cpp prepare): the Render resolution's Auto starts each area at full size)
+    // (the size the scene will have, which the evaluation below runs at (dlss_checks.h prewarm_render_size): the output's for
+    // DLAA; for DLSS at a fixed Render resolution step, that step's share, the size every gameplay frame brings; with Auto the
+    // full size, which its scaled mode's range holds (vk_dlss.cpp prepare), since Auto starts each area at full size)
     const bool native = ur::full_scale(mode);
-    const uint32_t rw = ow, rh = oh;
+    const int scale = native ? 0 : effective_resolution_scale();   // (1/10000 of the output; 0: Auto)
+    const uint32_t rw = dlss_checks::prewarm_render_size(ow, scale), rh = dlss_checks::prewarm_render_size(oh, scale);
     struct Disturbed {
         ~Disturbed() { descriptors_disturbed(); }
     } disturbed;
@@ -1368,9 +1370,9 @@ void temporal_prewarm(VkCommandBuffer cmd) {
     warm.jitter_phases = (uint32_t)dlss_jitter_phases(rw, rh, native ? rw : ow, native ? rh : oh);
     const bool evaluated = engine.e->evaluate(cmd, warm);
     full_barrier(cmd);
-    logf("vk: %s: its feature made ahead of the game's first 3D frame for %ux%u (%.1f ms of the replay's, a light frame%s; "
-         "RX_VK_DLSS_PREWARM)",
-         name_of(mode), ow, oh, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
+    logf("vk: %s: its feature made ahead of the game's first 3D frame for %ux%u, evaluated at %ux%u (%.1f ms of the replay's, a "
+         "light frame%s; RX_VK_DLSS_PREWARM)",
+         name_of(mode), ow, oh, rw, rh, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
          evaluated ? ", one evaluation" : ", its evaluation failed");
 }
 
