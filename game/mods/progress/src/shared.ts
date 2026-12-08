@@ -9,7 +9,7 @@ import { state as playerState } from "longshot/player";
 import files from "longshot/files";
 import { read } from "longshot/content";
 import { lang } from "longshot/i18n";
-import { after } from "longshot/time";
+import { after, now } from "longshot/time";
 import { areaOf, catalogueSteps, nearestArea, placementIds, stateOf } from "./view";
 import type { Catalogue, State, Values } from "./view";
 
@@ -59,13 +59,16 @@ let values: Values | null = null;
 let lastFlags: readonly (number | null)[] = [];
 let lastIds: readonly (boolean | null)[] = [];
 let version = 0;
-/** When the read under way started (0: none), and its number: a map's load, the title screen or a read taken for lost
- *  (a callback of it that ran out of its time ends it, unseen) give it up, its next step sees another number */
-let readingAt = 0;
+/** When the read under way started (null: none; longshot/time's clock, monotonic), and its number: a map's load, the
+ *  title screen or a read taken for lost (a callback of it that ran out of its time ends it, unseen) give it up, its
+ *  next step sees another number */
+let readingAt: number | null = null;
 let readNo = 0;
-/** A read under way longer than this is taken for lost; values older than this are read again whole, at once (a window
- *  opened after the companions were off for minutes shows the game of now, not that of then) */
-const READ_LOST_MS = 1000;
+/** A read under way longer than this is taken for lost (some 7 frames: 470 ms at 15 fps); below the companions'
+ *  second, so their next tick starts another */
+const READ_LOST_MS = 500;
+/** Values older than this are read again whole, at once: a window opened after the companions were off for minutes
+ *  shows the game of now, not that of then (and below some 7 fps, where a spread read never ends, one in 3 s) */
 const STALE_MS = 3000;
 let valuesAt = 0;
 /** The flags one frame of a read asks for (flags.getMany), the placements coming in a frame of their own */
@@ -75,14 +78,14 @@ const same = <T>(a: readonly T[], b: readonly T[]): boolean => a.length === b.le
 
 function keep(c: Catalogue, fv: readonly (number | null)[], iv: readonly (boolean | null)[]): boolean {
   if (values && same(fv, lastFlags) && same(iv, lastIds)) {
-    valuesAt = Date.now();
+    valuesAt = now();
     return false;
   }
   values = { flags: new Map(c.flags.map((f, i) => [f, fv[i]])), ids: new Map(c.ids.map((id, i) => [id, iv[i]])) };
   lastFlags = fv;
   lastIds = iv;
   version++;
-  valuesAt = Date.now();
+  valuesAt = now();
   return true;
 }
 
@@ -90,14 +93,14 @@ function keep(c: Catalogue, fv: readonly (number | null)[], iv: readonly (boolea
  *  placements): read whole in one frame, the two calls took most of a millisecond of the game's main thread at once,
  *  each second, enough to lower a fast PC's 1 % low. A change found is told to `onChange`'s readers. */
 function readSpread(c: Catalogue): void {
-  readingAt = Date.now();
+  readingAt = now();
   const no = ++readNo;
   const fv: (number | null)[] = [];
   const step = (): void => {
     if (no !== readNo)
       return;
     if (state().mode === "title") {
-      readingAt = 0;
+      readingAt = null;
       return;
     }
     if (fv.length < c.flags.length) {
@@ -105,7 +108,7 @@ function readSpread(c: Catalogue): void {
       after(0, step);
       return;
     }
-    readingAt = 0;
+    readingAt = null;
     if (keep(c, fv, flags.placements(c.ids)))
       for (const fn of onChangeFns)
         fn();
@@ -126,11 +129,11 @@ export function readValues(c: Catalogue, start = true): Values | null {
     values = null;
     return null;
   }
-  if (!values || (start && Date.now() - valuesAt > STALE_MS)) {
+  if (!values || (start && now() - valuesAt > STALE_MS)) {
     readNo++;
-    readingAt = 0;
+    readingAt = null;
     keep(c, flags.getMany(c.flags), flags.placements(c.ids));
-  } else if (start && (!readingAt || Date.now() - readingAt > READ_LOST_MS))
+  } else if (start && (readingAt === null || now() - readingAt > READ_LOST_MS))
     readSpread(c);
   return values;
 }
@@ -194,7 +197,7 @@ void loaded.then((c) => {
     positionsMap = "";
     values = null;   // (another save's maybe: the next read is a whole one, at once, and the one under way ends)
     readNo++;
-    readingAt = 0;
+    readingAt = null;
   });
 });
 

@@ -309,8 +309,9 @@ export default {
     assert.ok(!game.ui.text().includes("Waterfall"), "its place checked, it leaves what is feasible");
   },
 
-  // (a read is spread over some 7 frames: another save loaded in the middle of one must not show the one before's flags;
-  //  the fake game reads this chest's flag after the load whichever frame it comes at, so the mix itself is not seen here)
+  // (a read is spread over some 7 frames: another save loaded in the middle of one must not show the one before's flags.
+  //  The read under way at the load is given up: kept, its values read before the load stay shown until the next read
+  //  ends, past the 18 frames waited for some of the frames the load comes at)
   "a save loaded while a read is under way shows the loaded save's values at the next read, and keeps them": async (game, assert) => {
     game.enterMap("GerudoValley");
     game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
