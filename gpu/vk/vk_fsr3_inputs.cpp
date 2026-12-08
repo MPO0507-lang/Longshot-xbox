@@ -372,7 +372,7 @@ bool prepare(VkCommandBuffer cmd, Texture* in, VkImageView in_view, Frame& out) 
     f.width = rw, f.height = rh;
     dlss_math::jitter_to_pixels(cam.jitter, rw, rh, f.jitter);   // (in render pixels, x right and y down: FSR's, as DLSS's)
     f.camera = camera;
-    {
+    if (fsr4_fg_wanted()) {
         float unjittered_vp[16];
         std::memcpy(unjittered_vp, cam.current, sizeof unjittered_vp);
         dlss_math::unjitter(unjittered_vp, cam.jitter);

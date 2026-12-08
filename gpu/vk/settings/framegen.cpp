@@ -51,11 +51,11 @@ static const char* lock_frame_generation_multiplier() {
 
 // (the Visual FPS target as Auto frame generation reads it, vk_framegen.cpp: the game's, any thread)
 int framegen_target_row() { return std::clamp(settings_now().frame_generation_target, 0, 4); }
-// (#2434: Frame generation from the game's snapshot: Off, Auto, or Fixed at its own multiplier's line, at most what DLSS FG
-// or FSR 4 FG makes on this GPU. The renderer holds it while an Output resolution preview is under way: held_now)
+// (#2434: Frame generation from the game's snapshot: Off, Auto, or Fixed at its requested multiplier. The active maker's
+// ceiling (DLSS FG / FSR 4 FG) is applied at render time in framegen_now(), so switching makers never carries an outgoing
+// maker's cap over to the incoming maker. Held while an Output resolution preview is under way: held_now)
 ON_SETTINGS(framegen, "frame_generation", "frame_generation_multiplier") {
-    const int v = now.frame_generation < 2 ? now.frame_generation
-                                           : std::min(now.frame_generation_multiplier, fgr::fixed_top(framegen_most()));
+    const int v = now.frame_generation < 2 ? now.frame_generation : std::clamp(now.frame_generation_multiplier, 2, 8);
     take_setting(opts.framegen, v);
     framegen_row_publish(opts.framegen);   // (for the threads that read it without settings_mu: framegen_running)
 }

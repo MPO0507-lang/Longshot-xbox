@@ -150,7 +150,7 @@ struct State {
     uint32_t w = 0, h = 0;
     Pipe copy, luma, flow, median, synth;
     Pipe copy_pq, synth_pq, hud_fsr4_pq;
-    bool pq_failed = false;
+    bool pq_failed = false, hud_fsr4_pq_failed = false;
     VkFormat color_format = VK_FORMAT_UNDEFINED;
     VkSampler nearest = VK_NULL_HANDLE, linear = VK_NULL_HANDLE;
     static constexpr int kFrameRing = 4;   // (<= 2 other busy sets + 1 prev_ring = <= 3 pinned; 4th slot always free)
@@ -622,15 +622,22 @@ bool init_pq_framegen() {
     const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     if ((properties.optimalTilingFeatures & required) == required && dev.features.shaderStorageImageExtendedFormats &&
         make_pipe(fg.copy_pq, BUILTIN_SPV_ARGS(FG_COPY_PQ_COMP_SPV), {S, I}, 16) &&
-        make_pipe(fg.synth_pq, BUILTIN_SPV_ARGS(FG_SYNTH_PQ_COMP_SPV), {S, S, S, I}, 4)) {
-        if (!make_pipe(fg.hud_fsr4_pq, BUILTIN_SPV_ARGS(FG_HUD_FSR4_PQ_COMP_SPV), {I, S, S}, 8))
-            logf("vk: AMD FSR 4 FG: 10-bit PQ HUD composite pipeline could not be made");
+        make_pipe(fg.synth_pq, BUILTIN_SPV_ARGS(FG_SYNTH_PQ_COMP_SPV), {S, S, S, I}, 4))
         return true;
-    }
     drop_pipe(fg.copy_pq);
     drop_pipe(fg.synth_pq);
     fg.pq_failed = true;
     logf("vk: frame interpolation: 10-bit HDR buffers unavailable; presenting the original HDR frames");
+    return false;
+}
+
+bool ensure_hud_fsr4_pq() {
+    if (fg.hud_fsr4_pq.pipe) return true;
+    if (fg.hud_fsr4_pq_failed) return false;
+    const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    if (make_pipe(fg.hud_fsr4_pq, BUILTIN_SPV_ARGS(FG_HUD_FSR4_PQ_COMP_SPV), {I, S, S}, 8)) return true;
+    fg.hud_fsr4_pq_failed = true;
+    logf("vk: AMD FSR 4 FG: 10-bit PQ HUD composite pipeline could not be made");
     return false;
 }
 
@@ -2383,12 +2390,12 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
                               {hud.layer.view, fg.nearest}},
                              uw, uh, pc, sizeof pc);
                     } else if (native_pq && color_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 && hud.ready &&
-                               fg.hud_fsr4_pq.pipe) {
+                               ensure_hud_fsr4_pq()) {
                         full_barrier(cmd);
                         const int32_t pc[2] = {(int32_t)uw, (int32_t)uh};
                         pass(cmd, fg.hud_fsr4_pq,
                              {{set->frame[made_slot[0]].view, VK_NULL_HANDLE},
-                              {fg.frames[cur].view, fg.nearest},
+                              {fg.frames[cur_ring].view, fg.nearest},
                               {hud.source.view, fg.nearest}},
                              uw, uh, pc, sizeof pc);
                     }
@@ -2487,12 +2494,12 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
                          {{set->frame[0].view, VK_NULL_HANDLE}, {fg.frames[cur_ring].view, fg.nearest}, {hud.layer.view, fg.nearest}},
                          uw, uh, pc, sizeof pc);
                 } else if (native_pq && color_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 && hud.ready &&
-                           fg.hud_fsr4_pq.pipe) {
+                           ensure_hud_fsr4_pq()) {
                     // (Native HDR: copy crisp 10-bit PQ HUD pixels onto the generated frame wherever hud_source marked HUD)
                     full_barrier(cmd);
                     const int32_t pc[2] = {(int32_t)uw, (int32_t)uh};
                     pass(cmd, fg.hud_fsr4_pq,
-                         {{set->frame[0].view, VK_NULL_HANDLE}, {fg.frames[cur].view, fg.nearest}, {hud.source.view, fg.nearest}},
+                         {{set->frame[0].view, VK_NULL_HANDLE}, {fg.frames[cur_ring].view, fg.nearest}, {hud.source.view, fg.nearest}},
                          uw, uh, pc, sizeof pc);
                 }
                 set->made = n, maker = FgMaker::Fsr4;

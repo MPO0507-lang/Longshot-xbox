@@ -164,9 +164,33 @@ void on_message(uint32_t type, const wchar_t* message) {
     logf("vk: AMD FSR 4 FG: AMD's %s: %s", type == FFX_API_MESSAGE_TYPE_ERROR ? "error" : "warning", text);
 }
 
+#ifdef _WIN32
+std::string wide_to_utf8(const wchar_t* s) {
+    if (!s || !*s) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, s, -1, nullptr, 0, nullptr, nullptr);
+    if (n <= 1) return {};
+    std::string out((size_t)n - 1, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, s, -1, out.data(), n, nullptr, nullptr);
+    return out;
+}
+
+std::wstring utf8_to_wide(const std::string& s) {
+    if (s.empty()) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
+    if (n <= 1) return {};
+    std::wstring w((size_t)n - 1, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, w.data(), n);
+    return w;
+}
+#endif
+
 std::vector<std::string> library_dirs() {
     std::vector<std::string> d;
+#ifdef _WIN32
+    if (const std::string e = wide_to_utf8(_wgetenv(L"RX_VK_FSR_DIR")); !e.empty()) d.push_back(e);
+#else
     if (const char* e = getenv("RX_VK_FSR_DIR"); e && *e) d.emplace_back(e);
+#endif
     if (const std::string s = exe_module_string(); !s.empty()) d.push_back(s.substr(0, s.find_last_of("\\/")));
     if (std::string s = game_module_string(); !s.empty()) {
         s = s.substr(0, s.find_last_of("\\/"));
@@ -198,8 +222,9 @@ bool load() {
         where += (where.empty() ? "" : ", ") + dir;
 #ifdef _WIN32
         const std::string path = dir + "\\" + kLoader;
-        if (GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
-        l.lib = LoadLibraryExA(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        const std::wstring wpath = utf8_to_wide(path);
+        if (wpath.empty() || GetFileAttributesW(wpath.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+        l.lib = LoadLibraryExW(wpath.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
         if (!l.lib) logf("vk: AMD FSR 4 FG: %s not loaded (Windows error %lu)", path.c_str(), (unsigned long)GetLastError());
 #else
         const std::string path = dir + "/" + kLoader;

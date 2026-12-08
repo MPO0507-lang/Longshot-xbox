@@ -114,6 +114,28 @@ int main() {
     CHECK(FFX_FRAMEGENERATION_VERSION_MAJOR == 4 && FFX_FRAMEGENERATION_VERSION_MINOR == 0 &&
           FFX_FRAMEGENERATION_VERSION_PATCH == 2, "FFX SDK 2.4.0 FG version 4.0.2");
 
+    // 4. Switching Built-in 4x -> FSR 4 FG -> Built-in with one snapshot per switch (multiplier applier runs before maker applier)
+    {
+        int opt_framegen = 0, opt_framegen_by = 1;
+        auto most_for = [&](int by) { return by == 3 ? 1 : 0; };
+        auto framegen_now = [&]() {
+            const int m = most_for(opt_framegen_by);
+            return (opt_framegen >= 2 && m > 0) ? std::min(opt_framegen, m + 1) : opt_framegen;
+        };
+        auto apply_snapshot = [&](int fg_mode, int fg_mult, int fg_by) {
+            // Multiplier applier runs first (keeps unclamped requested multiplier)
+            opt_framegen = fg_mode < 2 ? fg_mode : std::clamp(fg_mult, 2, 8);
+            // Maker applier runs second
+            opt_framegen_by = fg_by;
+        };
+        apply_snapshot(2, 4, 1);   // Built-in FG Fixed 4x
+        CHECK(opt_framegen == 4 && framegen_now() == 4, "Built-in FG Fixed 4x runs at 4x");
+        apply_snapshot(2, 4, 3);   // Switch to FSR 4 FG (single snapshot)
+        CHECK(opt_framegen == 4 && framegen_now() == 2, "FSR 4 FG caps Fixed 4x to 2x at render time");
+        apply_snapshot(2, 4, 1);   // Switch back to Built-in FG (single snapshot)
+        CHECK(opt_framegen == 4 && framegen_now() == 4, "Switching back to Built-in FG immediately restores 4x");
+    }
+
     if (fails) return 1;
     std::puts("PASS: FSR 4 Frame Generation math, menu stepping and FFX API headers");
     return 0;
@@ -153,11 +175,20 @@ def check_sources():
     i_disp = fn.index("FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION;")
     if not (i_cfg < i_prep < i_disp):
         raise SystemExit("FAIL: vk_fsr4_fg.cpp: wrong call order (must be Configure -> PrepareV2 -> FrameGeneration)")
+    # Verify Windows loader uses UTF-16 APIs (GetFileAttributesW / LoadLibraryExW), never ANSI A variants
+    for token in ("GetFileAttributesW", "LoadLibraryExW", "MultiByteToWideChar"):
+        if token not in src:
+            raise SystemExit("FAIL: vk_fsr4_fg.cpp missing UTF-16 Windows loader token: " + token)
+    for forbidden in ("GetFileAttributesA", "LoadLibraryExA"):
+        if forbidden in src:
+            raise SystemExit("FAIL: vk_fsr4_fg.cpp must not use ANSI Windows loader API: " + forbidden)
     # Verify Auto mode FSR 4 FG label is present in graphics mod.toml and menu does not auto-select FSR 4 FG or Anti-Lag 2
     menu_fg = (VK / "settings" / "framegen.cpp").read_text(encoding="utf-8")
     mod_toml = (ROOT / "game" / "mods" / "graphics" / "mod.toml").read_text(encoding="utf-8")
-    if '"Auto (FSR 4 FG)"' not in mod_toml:
-        raise SystemExit('FAIL: game/mods/graphics/mod.toml missing "Auto (FSR 4 FG)"')
+    if '"Auto (FSR 4 FG)"' not in mod_toml or 'valueFrom = "framegen.by"' not in mod_toml:
+        raise SystemExit('FAIL: game/mods/graphics/mod.toml missing "Auto (FSR 4 FG)" or valueFrom = "framegen.by"')
+    if "std::clamp(now.frame_generation_multiplier, 2, 8)" not in menu_fg:
+        raise SystemExit("FAIL: gpu/vk/settings/framegen.cpp must keep unclamped fixed multiplier in opts.framegen")
     for forbidden in ("opts.framegen_by = 3", "opts.antilag = 1"):
         if forbidden in menu_fg:
             raise SystemExit("FAIL: gpu/vk/menu/framegen.cpp must not auto-select FSR 4 FG or Anti-Lag 2: " + forbidden)

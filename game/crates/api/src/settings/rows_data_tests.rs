@@ -377,6 +377,43 @@ fn framegen_auto_names_its_maker_and_by_says_why_dlss_fg_cannot_run_or_is_paused
 }
 
 #[test]
+fn frame_generation_by_default_zero_resolves_to_fsr4_fg_on_amd() {
+    let d = declared();
+    let mut a = At::new();
+    let mut caps = LsCapabilities::default();
+    // builtinFg (8), fsr3Fg (9), fsr4Fg (26); no dlssFg (7)
+    caps.has = (1u32 << 8) | (1u32 << 9) | (1u32 << 26);
+    a.caps = Some(caps);
+    a.s.fg_unavailable = 2;
+    a.s.dlss_why = 3;
+    a.settings.insert("frame_generation", 2);
+
+    let resolved = a.ctx(0, |c| match c.get(d["frame_generation_by"].value_from.as_deref().unwrap()) {
+        Some(Val::Int(v)) => v,
+        _ => 0,
+    });
+    assert_eq!(resolved, 3, "saved 0 resolves to FSR 4 FG (3) when DLSS FG is unavailable and FSR 4 FG is offered");
+    assert_eq!(a.text(&d, "frame_generation_by", resolved), Some(t("FSR 4 FG")));
+    assert_eq!(
+        a.hint(&d, "frame_generation_by", resolved),
+        Some(t("AMD FSR 4 frame generation (ML), made from the scene's depth, motion and camera (up to 2x)."))
+    );
+
+    // Explicit Built-in FG (1) and FSR 3.1 FG (2) stay as chosen.
+    assert_eq!(a.ctx(1, |c| c.get("framegen.by")), Some(Val::Int(1)));
+    assert_eq!(a.ctx(2, |c| c.get("framegen.by")), Some(Val::Int(2)));
+
+    // Forced DLSS FG (RX_VK_DLSS_FG=1) keeps value 0.
+    a.s.fg_unavailable = 0x80;
+    assert_eq!(a.ctx(0, |c| c.get("framegen.by")), Some(Val::Int(0)));
+
+    // When DLSS FG is offered, saved 0 stays DLSS FG (0).
+    a.s.fg_unavailable = 0;
+    a.caps.as_mut().unwrap().has |= 1u32 << 7;
+    assert_eq!(a.ctx(0, |c| c.get("framegen.by")), Some(Val::Int(0)));
+}
+
+#[test]
 fn dynamic_resolution_says_nothing_before_the_start() {
     let d = declared();
     let a = At::new();
@@ -586,6 +623,9 @@ const UNTRANSLATED: &[&str] = &[
     "CNN (E)",
     "Preset %c (RX_VK_DLSS_PRESET)",
     "%d.%02d",
+    "Auto (FSR 4 FG)",
+    "AMD FSR 4 frame generation (ML), made from the scene's depth, motion and camera (up to 2x).",
+    "FSR 4 FG",
 ];
 
 #[test]
