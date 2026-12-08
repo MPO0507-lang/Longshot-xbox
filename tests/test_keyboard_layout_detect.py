@@ -1,14 +1,15 @@
-"""The Keyboard layout setting's Auto reads the keyboard the player types with (host/nn_hid.c hos_keyboard_layout).
+"""The Keyboard layout setting's Auto reads the keyboard the game's keys are read with (host/nn_hid.c hos_keyboard_layout).
 
 Windows names a letter key by the layout of the thread whose input it is: the game's keys (GetAsyncKeyState) by the
-layout of the window in front. hos_keyboard_layout runs at the start on the settings' thread, which has no window and
-keeps the default input language: with French and US installed, US the default and AZERTY the one in use, its own
-layout (MapVirtualKeyW) said QWERTY. It reads the foreground window's thread's layout instead (MapVirtualKeyExW), the
-calling thread's only with no window in front.
+layout of the thread owning the game's window, while it is in front. Windows may keep a layout per app: the app the
+game was started from can type AZERTY while the game's new window types US QWERTY. Read at the start, before the game's
+window, Auto took the window in front's (that app's) and laid Z and Q out for moving, keys the game's window never gave.
+hos_keyboard_layout answers -1 until a window of the game's process is in front, then its thread's layout; the caller's
+own (the settings' thread at the start: no window, the default input language) is never read.
 
-hos_keyboard_layout is cut out of nn_hid.c and compiled against stand-ins for user32: two threads, the caller on the
-default input language and the window in front on another, each layout's keys at the US Q, W, E, R and Y places. The
-compiler is run_all.py's, else gcc.
+hos_keyboard_layout is cut out of nn_hid.c and compiled against stand-ins for user32: the caller on the default input
+language, another app's window and the game's window, each thread on its own layout, each layout's keys at the US Q, W,
+E, R and Y places. The compiler is run_all.py's, else gcc.
 
     python -I -B tests/test_keyboard_layout_detect.py [--cc CC]
 """
@@ -48,11 +49,12 @@ static const UINT layouts[5][6] = {
     {VK_OEM_7, VK_OEM_COMMA, VK_OEM_PERIOD, 'P', 'Y', 'F'},
     {'Q', 'W', 'F', 'P', 'G', 'J'},
 };
-struct Window { DWORD thread; };
-static struct Window window = {7};
+struct Window { DWORD thread, pid; };
+static struct Window game = {7, 1}, other = {9, 2};   /* (the game's window, in this process; another app's) */
 static HWND front;             /* (the window in front; NULL none) */
 static int caller_layout;      /* (the calling thread's: the default input language) */
-static int front_layout;       /* (the window in front's thread's) */
+static int game_layout;        /* (the game's window's thread's) */
+static int other_layout;       /* (the other app's window's thread's) */
 static HKL hkl_of(int layout) { return (HKL)(&layouts[layout]); }
 static UINT key_at(UINT scan, HKL hkl) {
     const UINT (*l)[6] = (const UINT (*)[6])hkl;
@@ -60,30 +62,35 @@ static UINT key_at(UINT scan, HKL hkl) {
 }
 static HWND GetForegroundWindow(void) { return front; }
 static DWORD GetWindowThreadProcessId(HWND w, DWORD *pid) {
-    if (pid) *pid = 1;
+    if (pid) *pid = w ? w->pid : 0;
     return w ? w->thread : 0;
 }
-static HKL GetKeyboardLayout(DWORD thread) { return hkl_of(thread == 7 ? front_layout : caller_layout); }
+static DWORD GetCurrentProcessId(void) { return 1; }
+static HKL GetKeyboardLayout(DWORD thread) {
+    return hkl_of(thread == 7 ? game_layout : thread == 9 ? other_layout : caller_layout);
+}
 static UINT MapVirtualKeyExW(UINT code, UINT map, HKL hkl) { return map == MAPVK_VSC_TO_VK ? key_at(code, hkl) : 0; }
 static UINT MapVirtualKeyW(UINT code, UINT map) { return MapVirtualKeyExW(code, map, hkl_of(caller_layout)); }
 @CUT@
 int main(void) {
     (void)MapVirtualKeyW, (void)MapVirtualKeyExW, (void)GetForegroundWindow, (void)GetWindowThreadProcessId;
-    (void)GetKeyboardLayout;   /* (the stand-ins the cut may leave unused) */
+    (void)GetKeyboardLayout, (void)GetCurrentProcessId;   /* (the stand-ins the cut may leave unused) */
     for (int l = 0; l < 5; l++) {
         caller_layout = l, front = NULL;
-        CHECK(hos_keyboard_layout() == l);   /* (no window in front: the caller's) */
+        CHECK(hos_keyboard_layout() == -1);   /* (no window in front: not yet, whatever the caller's) */
     }
-    /* (French and US installed, US the default input language, AZERTY in use in the window in front) */
-    caller_layout = 0, front_layout = 1, front = &window;
-    CHECK(hos_keyboard_layout() == 1);
+    /* (the app the game was started from types AZERTY, in front; the game's window, not made yet or behind, US) */
+    caller_layout = 0, other_layout = 1, game_layout = 0, front = &other;
+    CHECK(hos_keyboard_layout() == -1);
+    /* (the game's window in front: its own thread's layout, US, not the other app's AZERTY) */
+    front = &game;
+    CHECK(hos_keyboard_layout() == 0);
+    /* (French and US installed, US the default input language, AZERTY in use in the game's window) */
     for (int l = 0; l < 5; l++) {
-        front_layout = l;
+        game_layout = l, other_layout = (l + 1) % 5;
         CHECK(hos_keyboard_layout() == l);
     }
-    caller_layout = 1, front_layout = 0;
-    CHECK(hos_keyboard_layout() == 0);
-    printf("PASS: Auto reads the keyboard of the window in front\n");
+    printf("PASS: Auto reads the keyboard of the game's window, once it is in front\n");
     return 0;
 }
 '''
