@@ -4,7 +4,8 @@
 //! loads it), a library's declarations (`mod.d.ts`), the npm packages it vendored (`vendor/`), and the mod's other
 //! files (its data, assets, README, LICENSE). What stays out: tests (`test/`, `tests/`, and `*.test.ts` files under
 //! `src/`), declaration files under `src/`, `node_modules`, dot files and dot folders (`.git` among them), the npm and
-//! TypeScript project files, the author's tools' files, packages already made, compiled screen effects
+//! TypeScript project files, the author's tools' files, an npm package of the author's below the root (a folder with a
+//! named `package.json`: it ships as its vendored copy), packages already made, compiled screen effects
 //! (`*.glsl.spv`: the game compiles a mod's `.glsl` itself, docs/modding/gfx.md), and a folder with a `mod.toml` of its
 //! own below the root: a submod, a mod of its own, checked alone. A campaign (a `[campaign]` in its `mod.toml`,
 //! docs/modding/campaigns.md) ships its inline submods too: each `mods/<name>/` with a `mod.toml`, its files as that
@@ -79,6 +80,14 @@ pub fn ships(rel: &str) -> bool {
 /// A folder below a mod's root with a `mod.toml` of its own: a submod, which is not this mod's.
 fn is_submod(folder: &Path) -> bool {
     folder.join("mod.toml").is_file()
+}
+
+/// A folder below a mod's root that is an npm package of the author's (a `package.json` with a name: a workspace's
+/// package, the author's own shared code): it reaches the mod through `mod vendor`, as its copy in `vendor/`.
+fn is_package(folder: &Path) -> bool {
+    std::fs::read_to_string(folder.join("package.json")).is_ok_and(|t| {
+        serde_json::from_str::<serde_json::Value>(&t).is_ok_and(|v| v.get("name").is_some_and(serde_json::Value::is_string))
+    })
 }
 
 /// Whether the mod at `dir` is a campaign: its `mod.toml` has a `[campaign]` table.
@@ -171,6 +180,7 @@ fn walk(dir: &Path, rel: &str, depth: usize, out: &mut Vec<Shipped>) -> Result<(
             if sub.split('/').any(|p| p.starts_with('.') || p == "node_modules")
                 || (!sub.contains('/') && LEFT_OUT.contains(&sub.as_str()))
                 || is_submod(&path)
+                || (!sub.starts_with("vendor/") && is_package(&path))
             {
                 continue;
             }
@@ -307,6 +317,40 @@ mod tests {
         let rels: Vec<String> = shipped(&root).unwrap().into_iter().map(|s| s.rel).collect();
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(rels, ["mod.toml", "mods/notes.md"]);
+    }
+
+    #[test]
+    fn an_npm_package_of_the_author_s_is_not_the_mods() {
+        let root = std::env::temp_dir().join(format!("modtool-package-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (rel, text) in [
+            ("mod.toml", "id = \"a/mod\""),
+            ("src/main.ts", ""),
+            ("packages/lib/package.json", "{\"name\": \"@a/lib\", \"version\": \"1.0.0\"}"),
+            ("packages/lib/src/x.ts", ""),
+            ("packages/notes.md", ""),
+            ("data/inner/package.json", "{\"type\": \"module\"}"),
+            ("vendor/@a/lib@1.0.0/package.json", "{\"name\": \"@a/lib\"}"),
+            ("vendor/@a/lib@1.0.0/dist/x.js", ""),
+        ] {
+            let f = root.join(rel);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, text).unwrap();
+        }
+        let rels: Vec<String> = shipped(&root).unwrap().into_iter().map(|s| s.rel).collect();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            rels,
+            [
+                "data/inner/package.json",
+                "mod.toml",
+                "packages/notes.md",
+                "src/main.ts",
+                "vendor/@a/lib@1.0.0/dist/x.js",
+                "vendor/@a/lib@1.0.0/package.json"
+            ],
+            "a named package's folder is left out, a package.json without a name and vendor/ are not"
+        );
     }
 
     #[test]
