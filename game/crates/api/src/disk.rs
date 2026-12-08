@@ -524,10 +524,10 @@ impl Disk for MemDisk {
 mod tests {
     use super::*;
 
-    /// The system disk's edit lock is the profile's, the launcher's and the builder's: not taken while one of theirs
-    /// holds it, and theirs waits while the game's is held.
+    /// The operating system's disk's edit lock is the profile's, the launcher's and the builder's: not taken while one
+    /// of theirs holds it, and theirs waits while the game's is held.
     #[test]
-    fn the_system_disks_edit_lock_is_the_launchers() {
+    fn the_os_disks_edit_lock_is_the_launchers() {
         let dir = std::env::temp_dir().join(format!("longshot-edit-lock-{}", std::process::id()));
         let theirs = launcher_profile::edit_lock(&dir).expect("the launcher's lock");
         assert!(OsDisk.edit_lock(&dir).is_none(), "held by another program's edit: not taken");

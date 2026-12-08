@@ -2033,6 +2033,9 @@ impl Loader {
                 }
             }
         } else if !accept {
+            // (kept already, by another program since the start: this run's view reads it)
+            drop(lock);
+            self.read_trust();
             return true;
         }
         let written = text.as_deref().is_some_and(|t| self.cfg.disk.write_in_place(&p, t));
