@@ -1291,7 +1291,7 @@ void temporal_prewarm(VkCommandBuffer cmd) {
     // stepping through it makes none; four at the most)
     static bool done = false;
     static int warmed_mode = -1, seen_mode = -1, warmed_n = 0;
-    static uint64_t warmed_pic = 0, seen_since = 0;
+    static uint64_t warmed_pic = 0, seen_since = 0, warmed_size = 0, seen_size = 0;
     if (done || !cmd || !temporal_prewarm_on()) return;
     State& s = st();
     // (a gameplay upscale asked for already: too late, it makes its own)
@@ -1301,22 +1301,36 @@ void temporal_prewarm(VkCommandBuffer cmd) {
     }
     const int mode = temporal_mode();
     const uint64_t frame = texture_frame_no();
-    if (mode != seen_mode) seen_mode = mode, seen_since = frame;
+    const uint64_t pic = prewarm_present.load(std::memory_order_relaxed);
+    const uint32_t ow = (uint32_t)(pic >> 32), oh = (uint32_t)pic;
+    // (the size the feature is made for and first evaluated at: the largest the game will bring (upscale_input_largest: a
+    // fixed Render resolution step's size, the host's dynamic resolution's top under Auto, the output's for DLAA), the same
+    // rule vk_dlss.cpp prepare makes its features by; the full size for the game's own dynamic size, whose areas start there.
+    // NGX keeps a feature's largest evaluation's buffers, and presets L and M cost what those hold: a full-size first evaluation
+    // kept M at 7.3 ms of GPU an evaluation at 3840x2160 from 2560x1440, 4.1 ms first evaluated at 2560x1440)
+    const bool native = ur::full_scale(mode);
+    uint32_t rw = ow, rh = oh;
+    upscale_input_largest(ow, oh, native, rw, rh);
+    if (!rw || !rh) rw = ow, rh = oh;
+    const uint64_t size = (uint64_t)rw << 32 | rh;
+    if (mode != seen_mode || size != seen_size) seen_mode = mode, seen_size = size, seen_since = frame;
     // (a light frame: the title, the file select, a loading screen, as texture_ahead.h's kLightDraws)
     if (prewarm_draws.load(std::memory_order_relaxed) >= 200) return;
-    if (!ur::is_dlss(mode) || frame - seen_since < 30) return;   // (another Upscaler now, or the row just changed)
-    const uint64_t pic = prewarm_present.load(std::memory_order_relaxed);
-    if (mode == warmed_mode && pic == warmed_pic) return;   // (made for this already)
+    // (another Upscaler or Render resolution now, or the row just changed)
+    if (!ur::is_dlss(mode) || frame - seen_since < 30) return;
+    if (mode == warmed_mode && pic == warmed_pic && size == warmed_size) return;   // (made for this already)
     const int ngx = dlss_ngx_ready();
     if (ngx < 0) return;   // (NGX not started yet: the probe's thread starts it)
-    const uint32_t ow = (uint32_t)(pic >> 32), oh = (uint32_t)pic;
     if (ngx == 0 || !ow || !oh) {
         if (ngx == 0) done = true;
         return;
     }
     std::lock_guard lk(s.mu);
     if (s.asked || (s.drawing && warmed_mode < 0)) return void(done = true);
-    warmed_mode = mode, warmed_pic = pic;
+    // (made again for a change before play: the feature made for the old setting let go first, so prepare makes the new one at
+    // once; the row has held the new one 30 frames already)
+    if (warmed_mode >= 0 && s.drawing) s.drawing->release();
+    warmed_mode = mode, warmed_pic = pic, warmed_size = size;
     if (++warmed_n >= 4) done = true;
     const auto t0 = std::chrono::steady_clock::now();
     Engine& engine = engine_of(mode);
@@ -1325,16 +1339,6 @@ void temporal_prewarm(VkCommandBuffer cmd) {
     if (!engine.ok) return;
     if (!make_pipelines()) return;
     (void)make_actor_pipeline();
-    // (the size the scene will have, which the evaluation below runs at: the output's for DLAA; for DLSS the size the game
-    // draws at the scale it is given (effective_resolution_scale, as vk_replay.cpp hands it on: a fixed Render resolution
-    // step, or under Auto the host's dynamic resolution's first stop, 11/12 for DLSS, drs.h initial_stop), by
-    // upscaler_rows.h share_size; the full size only for the game's own dynamic resolution (Auto with RX_VK_DRS=0), whose
-    // scaled mode's range holds it (vk_dlss.cpp prepare). A DLSS feature first evaluated at a larger size than play brings stays as slow as at that size: preset M at
-    // 3840x2160 from 2560x1440 took 7.3 ms of GPU an evaluation for the whole run, 4.1 ms when first evaluated at 2560x1440)
-    const bool native = ur::full_scale(mode);
-    const int scale = native ? 0 : effective_resolution_scale();   // (1/10000 of the output; 0: the game's own dynamic size)
-    uint32_t rw = ow, rh = oh;
-    if (scale > 0 && scale < 10000) ur::share_size(ow, oh, scale / 10000.0f, rw, rh);
     struct Disturbed {
         ~Disturbed() { descriptors_disturbed(); }
     } disturbed;
@@ -1826,6 +1830,14 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
         return no(why ? why : "it could not be made");
     }
     if (ready == 0) return no(why ? why : "not this frame");
+    {   // (the first gameplay upscale: its render size, and whether the feature made ahead (RX_VK_DLSS_PREWARM) took it)
+        static bool first = true;
+        if (first) {
+            first = false;
+            logf("vk: %s: the first gameplay upscale, %ux%u -> %ux%u: %s", engine.e->name, rw, rh, dw, dh,
+                 ready == 1 ? "the feature already made took it" : "its feature made in this frame");
+        }
+    }
     if (rgba_scene && (!engine.e->hdr || !engine.e->hdr()))
         return fail(ur::is_fsr4(mode)   ? "the RGBA16F scene waits for the native HDR FSR 4 context"
                     : ur::is_xess(mode) ? "the RGBA16F scene waits for the native HDR XeSS context"
