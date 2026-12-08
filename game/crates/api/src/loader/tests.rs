@@ -995,6 +995,147 @@ fn a_mods_own_sites_wait_for_the_players_yes_then_for_a_build() {
     assert!(!row.asks && !row.build);
 }
 
+/// #3316: a mod with ExeFS code and no script (as `mod import` writes one: `permissions = ["exefs"]`) accepted in the
+/// Mods tab is granted `exefs` with that yes, kept in the trust file beside the hash, so its page and the launcher do
+/// not say `exefs` is still to grant, where nothing can grant it (a required permission has no switch, and the code is
+/// not asked for again).
+#[test]
+fn accepting_a_mods_exefs_code_grants_it_exefs() {
+    let disk = Arc::new(MemDisk::new());
+    let dir = "/p/mods/local~freecam";
+    disk.put(
+        format!("{dir}/mod.toml"),
+        "id = \"local/freecam\"\nname = \"_Freecam\"\nversion = \"1.0.0\"\npermissions = [\"exefs\"]\n",
+    );
+    disk.put(format!("{dir}/exefs/0123456789abcdef.ips"), "PATCHEOF");
+    disk.put(format!("{dir}/romfs/a.bin"), "a");
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"local/freecam\",\"on\":true}]}");
+    let main = MainThread::for_tests();
+    let exefs = |l: &Loader| {
+        let snap = l.tab().snapshot(false);
+        let row = snap.rows.iter().find(|r| r.id == "local/freecam").expect("its row");
+        let page = row.page.as_ref().expect("its page");
+        let p = page.permissions.iter().find(|p| p.name == "exefs").expect("its exefs row");
+        assert!(!p.optional && !p.switchable, "a required permission has no switch");
+        (row.asks, p.granted)
+    };
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, &[]));
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(exefs(&l), (true, false), "its code waits for the player's yes");
+    l.tab().edit(Edit::Accept { id: "local/freecam".into() });
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(exefs(&l), (false, true), "granted with the yes to its code");
+    let trust = list::ModsList::parse(disk.text("/p/trust.json").expect("the yes is kept").as_bytes()).unwrap();
+    let entry = trust::entry(&trust, "local/freecam", &disk_from(&*disk, dir)).expect("its copy's entry");
+    assert!(entry.string("accepted").flatten().is_some_and(|h| h.starts_with("sha256:")));
+    assert_eq!(entry.raw("granted"), Some("[\"exefs\"]"), "the unsafe tier's grant is the trust file's");
+    assert!(!disk.text("/p/profile.json").unwrap().contains("exefs"), "never profile.json's");
+    // (the next start, as after the build: still granted, nothing to ask)
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, &[]));
+    l.start(&main, &mut services);
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(exefs(&l), (false, true));
+}
+
+/// #3316: a mod whose code a player accepted in the Mods tab before the Accept granted the unsafe tier (its trust file
+/// entry has the hash and no `"granted"`) is granted what its manifest requires at the next start, and the trust file
+/// keeps it: the yes to its code was that grant, and nothing would ask for it again. Code changed since (another hash)
+/// is not accepted, and gets no grant.
+#[test]
+fn code_accepted_without_its_grant_is_granted_it_at_the_next_start() {
+    let disk = Arc::new(MemDisk::new());
+    let mods = [("local~freecam", "local/freecam", "PATCHEOF"), ("local~changed", "local/changed", "NEWBYTES")];
+    let mut entries = Vec::new();
+    let mut list = Vec::new();
+    for (folder, id, bytes) in mods {
+        let dir = format!("/p/mods/{folder}");
+        disk.put(
+            format!("{dir}/mod.toml"),
+            format!("id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\npermissions = [\"exefs\"]\n"),
+        );
+        disk.put(format!("{dir}/exefs/0123456789abcdef.ips"), bytes);
+        // (the hash of the patch the player said yes to: the second mod's patch has changed since)
+        let hash = code_hash(&[("exefs/0123456789abcdef.ips".into(), b"PATCHEOF".to_vec())]);
+        entries.push(format!("{{\"id\":\"{id}\",\"from\":\"{}\",\"accepted\":\"{hash}\"}}", disk_from(&*disk, &dir)));
+        list.push(format!("{{\"id\":\"{id}\",\"on\":true}}"));
+    }
+    disk.put("/p/trust.json", format!("{{\"mods\":[{}]}}", entries.join(",")));
+    disk.put("/p/profile.json", format!("{{\"mods\":[{}]}}", list.join(",")));
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, &[]));
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    let snap = l.tab().snapshot(false);
+    let exefs = |id: &str| {
+        let row = snap.rows.iter().find(|r| r.id == id).expect("its row");
+        let page = row.page.as_ref().expect("its page");
+        (row.asks, page.permissions.iter().find(|p| p.name == "exefs").expect("its exefs row").granted)
+    };
+    assert_eq!(exefs("local/freecam"), (false, true), "accepted before: granted now");
+    assert_eq!(exefs("local/changed"), (true, false), "its code changed: asked again, nothing granted");
+    let trust = list::ModsList::parse(disk.text("/p/trust.json").unwrap().as_bytes()).unwrap();
+    let granted = |id: &str, dir: &str| {
+        trust::entry(&trust, id, &disk_from(&*disk, dir)).expect("its entry").raw("granted").map(str::to_owned)
+    };
+    assert_eq!(granted("local/freecam", "/p/mods/local~freecam").as_deref(), Some("[\"exefs\"]"), "kept");
+    assert_eq!(granted("local/changed", "/p/mods/local~changed"), None);
+}
+
+/// A yes to a mod's code in the Mods tab grants its code's own permission (`hooks.unsafe` for its sites) and nothing
+/// more: `memory.write`, which the code warning does not name, stays the permission prompt's. A start grants
+/// `hooks.unsafe` from an accepted hash never: the hash does not cover `mod.toml`, so a newer manifest's ask for it over
+/// the same `sites.toml` is the prompt's too. A confined start writes nothing.
+#[test]
+fn a_yes_to_a_mods_code_grants_its_code_alone() {
+    let disk = Arc::new(MemDisk::new());
+    let dir = "/p/mods/a/hook";
+    disk.put(format!("{dir}/mod.toml"), script_mod("a/hook", "\"hooks.unsafe\", \"memory.write\""));
+    disk.put(format!("{dir}/sites.toml"), "format = 1\n");
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/hook\",\"on\":true}]}");
+    let main = MainThread::for_tests();
+    let granted = |l: &Loader| {
+        let snap = l.tab().snapshot(false);
+        let row = snap.rows.iter().find(|r| r.id == "a/hook").expect("its row");
+        let page = row.page.as_ref().expect("its page");
+        let mut g: Vec<String> = page.permissions.iter().filter(|p| p.granted).map(|p| p.name.clone()).collect();
+        g.sort();
+        g
+    };
+    let started = |cfg: LoaderConfig| {
+        let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+        let mut l = Loader::new(cfg);
+        l.start(&main, &mut services);
+        l.frame(&main, &mut services, &mut Scripts::default());
+        (l, services)
+    };
+    let (mut l, mut services) = started(config(&disk, &[]));
+    l.tab().edit(Edit::Accept { id: "a/hook".into() });
+    l.frame(&main, &mut services, &mut Scripts::default());
+    assert_eq!(granted(&l), ["hooks.unsafe"], "its sites' tier, not memory.write");
+    let trust = disk.text("/p/trust.json").expect("the yes is kept");
+    assert!(trust.contains("\"granted\": [\"hooks.unsafe\"]") && !trust.contains("memory"), "{trust}");
+    // (its entry the hash alone, as when it was accepted before the Accept granted anything or its manifest came to
+    // require `hooks.unsafe` since: no start grants it, confined or not)
+    let hash = code_hash(&[("sites.toml".into(), b"format = 1\n".to_vec())]);
+    let alone =
+        format!("{{\"mods\":[{{\"id\":\"a/hook\",\"from\":\"{}\",\"accepted\":\"{hash}\"}}]}}", disk_from(&*disk, dir));
+    disk.put("/p/trust.json", alone.clone());
+    let mut cfg = config(&disk, &[]);
+    cfg.sandboxed = confined;
+    let (l, _) = started(cfg);
+    assert!(granted(&l).is_empty(), "a confined start grants nothing");
+    assert_eq!(disk.text("/p/trust.json").as_deref(), Some(alone.as_str()), "nor writes the file");
+    let (l, _) = started(config(&disk, &[]));
+    assert!(granted(&l).is_empty(), "hooks.unsafe from a hash alone: the prompt's");
+    assert_eq!(disk.text("/p/trust.json").as_deref(), Some(alone.as_str()), "nothing written");
+}
+
 #[test]
 fn an_observe_only_mods_sites_ask_for_no_acceptance_and_show_no_warning() {
     let disk = Arc::new(MemDisk::new());
