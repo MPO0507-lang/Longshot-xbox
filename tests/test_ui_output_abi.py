@@ -2,13 +2,13 @@
 
 ui_present (MkwVkHost, gpu/vk/vk_api.h) takes the renderer's MkwUiInput and fills its MkwUiOutput (gpu/vk/ui_draw.h)
 before the renderer reads the frame's MKW_UI_VERSION. MkwUiOutput grew from 104 to 112 bytes with its `moves`
-(MKW_UI_VERSION 17): a renderer of MKWVK_API_VERSION 101 beside a newer game would hand game_ui_present a 104-byte
+(MKW_UI_VERSION 17): a renderer of MKWVK_API_VERSION 102 beside a newer game would hand game_ui_present a 104-byte
 output on its stack, and the game side would write 112. Only the load's version check stands between them, so the
-change came with MKWVK_API_VERSION 102.
+change came with MKWVK_API_VERSION 103.
 
-  - vk_main.cpp's init_body, up to its load_global, is cut out and run with the real vk_api.h: a host of version 101
+  - vk_main.cpp's init_body, up to its load_global, is cut out and run with the real vk_api.h: a host of version 102
     is refused before the renderer keeps it or loads anything; a host of its own version gets that far;
-  - host/rx_backend.c's load_vulkan is cut out and run against a stand-in library whose mkwvk_init answers version 101:
+  - host/rx_backend.c's load_vulkan is cut out and run against a stand-in library whose mkwvk_init answers version 102:
     no renderer (rx_start then draws nothing, and never calls ui_present); one of its own version is taken;
   - MkwUiOutput is 112 bytes: a new size needs a new MKWVK_API_VERSION, and OLD_PEER below named again.
 
@@ -26,7 +26,7 @@ from srccut import between  # noqa: E402
 from test_settings_before_start import STAND_INS  # noqa: E402   (init_body's stand-ins)
 
 ROOT = Path(__file__).resolve().parents[1]
-OLD_PEER = 101   # (the last MKWVK_API_VERSION whose MkwUiOutput was 104 bytes, MKW_UI_VERSION 16)
+OLD_PEER = 102   # (the last MKWVK_API_VERSION whose MkwUiOutput was 104 bytes, MKW_UI_VERSION 16)
 OUTPUT_SIZE = 112
 
 HOST_STAND_INS = r'''
