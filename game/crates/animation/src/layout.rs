@@ -286,8 +286,12 @@ pub(crate) static PASS_LIBRARY: crate::ffi::PassLibrary = crate::ffi::PassLibrar
 /// The routine through the primary part's end, its absorbed helpers, the two default observer methods,
 /// and all supported curve, rotation, blend and bone implementations, including the bone thunk and sqrtf stub.
 /// The binding observer and the remainder execute in the game. Only main can receive an ExeFS patch.
-pub(crate) static PASS_CODE: native_hook::Stock = native_hook::Stock::new(&[
-    (PASS_FN, 0x414),
+pub(crate) static PASS_CODE: native_hook::Stock =
+    native_hook::Stock::guarded(PASS_SPANS, || game_sites::mod_sites_clear("animation.pass", PASS_SITE, PASS_SPANS));
+pub(crate) const PASS_SITE: u64 = PASS_FN + 0x58;
+pub(crate) const PASS_END: u64 = PASS_FN + 0x414;
+const PASS_SPANS: &[(u64, u64)] = &[
+    (PASS_FN, PASS_END - PASS_FN),
     (0x802c_7350, 0x70),
     (0x802c_73c0, 0x60),
     (0x802c_8380, 0x10),
@@ -322,7 +326,7 @@ pub(crate) static PASS_CODE: native_hook::Stock = native_hook::Stock::new(&[
     (0x83ad_d940, 0x10),
     (0x83c6_1d40, 0x10),
     (0x83c6_2360, 0x10),
-]);
+];
 
 /// The stack the pass and what it calls may use below the stack pointer at its entry: data there is declined (the
 /// routine's own frames would be written over it).

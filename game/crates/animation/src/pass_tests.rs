@@ -320,6 +320,22 @@ fn patched_or_unknown_code_runs_the_pass_translated() {
 }
 
 #[test]
+fn placed_worker_sites_in_primary_code_run_translated() {
+    let _g = test_start_pass(Mode::On);
+    let start = crate::layout::PASS_SITE;
+    for (at, answer) in [(start + 4, 0), (PASS_LIBRARY.sample_cached, 0), (crate::layout::PASS_END, 1)] {
+        // A placed worker event keeps its slot even before a subscriber enables it.
+        fake::set_locations(&[("$site.animation.pass", start), ("$site.modsite.s0", at)]);
+        PASS_CODE.forget();
+        let mut c = call(0);
+        assert_eq!(run(&mut c), answer);
+    }
+    fake::set_locations(&[]);
+    PASS_CODE.forget();
+    assert_eq!(run(&mut call(0)), 0, "no placement information");
+}
+
+#[test]
 fn a_model_whose_pass_declined_is_tried_again_every_eighth_call() {
     let _g = test_start_pass(Mode::On);
     let run_with = |observer: u64| {

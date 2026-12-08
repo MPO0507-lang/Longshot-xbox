@@ -363,6 +363,7 @@ pub(crate) fn test_start(m: Mode) -> std::sync::MutexGuard<'static, ()> {
     host_sys::fake::set_locations(&[
         ("$site.animation.curves", layout::CURVES_FN),
         ("$site.animation.bones", layout::BONES_FN),
+        ("$site.animation.pass", layout::PASS_SITE),
     ]);
     // (a build whose patches write nothing: every piece's code the game's own, asked again)
     host_sys::info::set_exefs_writes(Some(Vec::new()));
