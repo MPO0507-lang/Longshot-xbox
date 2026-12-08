@@ -1435,6 +1435,74 @@ fn a_failed_change_of_grants_is_said_until_that_mod_is_saved() {
     assert!(!said(&l), "saved: nothing said");
 }
 
+/// A trust file the writer cannot read (one too large for its readers) is left as it is by a change of a mod's grants:
+/// never taken as no file and written over with that one entry. The change is said not saved.
+#[test]
+fn a_trust_file_too_large_to_read_is_left_as_it_is() {
+    let mem = Arc::new(MemDisk::new());
+    let dir = "/p/mods/a/peek";
+    mem.put(format!("{dir}/mod.toml"), script_mod("a/peek", "\"memory.read\""));
+    mem.put(format!("{dir}/main.js"), "");
+    mem.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/peek\",\"on\":true}]}");
+    let big = format!("{{\"mods\":[],\"pad\":\"{}\"}}", "x".repeat(list::LIST_MAX));
+    mem.put("/p/trust.json", big.clone());
+    let main = MainThread::for_tests();
+    let (mut l, mut services) = started_on(&mem, config(&mem, &[]));
+    l.tab().edit(Edit::Permission { id: "a/peek".into(), name: "memory.read".into(), on: true });
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !l.list_note().contains("trust.json") && std::time::Instant::now() < until {
+        l.frame(&main, &mut services, &mut Scripts::default());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(mem.text("/p/trust.json").as_deref() == Some(big.as_str()), "left as it is");
+    assert!(l.list_note().contains("trust.json"), "said not saved: {}", l.list_note());
+}
+
+/// A change asked for a mod's copy whose entry in the trust file is another copy's by the time it is written (the mod
+/// was replaced and the new copy accepted meanwhile) leaves that entry as it is: the replacement's acceptance and
+/// grants are not taken.
+#[test]
+fn a_queued_change_for_a_replaced_copy_leaves_the_new_copys_entry() {
+    let mem = Arc::new(MemDisk::new());
+    let dir = "/p/mods/a/peek";
+    mem.put(format!("{dir}/mod.toml"), script_mod("a/peek", "\"memory.read\""));
+    mem.put(format!("{dir}/main.js"), "");
+    mem.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/peek\",\"on\":true}]}");
+    mem.put(
+        "/p/trust.json",
+        format!(
+            "{{\"mods\":[{{\"id\":\"a/peek\",\"from\":\"{}\",\"granted\":[\"memory.read\"]}}]}}",
+            disk_from(&*mem, dir)
+        ),
+    );
+    let main = MainThread::for_tests();
+    let locks = Arc::new(Locks::new(&mem, true));
+    let mut cfg = config(&mem, &[]);
+    cfg.disk = Arc::clone(&locks) as Arc<dyn Disk>;
+    let (mut l, mut services) = started_on(&mem, cfg);
+    // (the revocation waits for the lock; meanwhile the mod is replaced and its new copy accepted and granted)
+    l.tab().edit(Edit::Permission { id: "a/peek".into(), name: "memory.read".into(), on: false });
+    l.frame(&main, &mut services, &mut Scripts::default());
+    let replaced = format!(
+        "{{\"mods\":[{{\"id\":\"a/peek\",\"from\":\"content:sha256:{}\",\"accepted\":\"sha256:{}\",\"granted\":[\"memory.read\"]}}]}}",
+        "2".repeat(64),
+        "b".repeat(64)
+    );
+    mem.put("/p/trust.json", replaced.clone());
+    locks.held.store(false, std::sync::atomic::Ordering::Relaxed);
+    let taken = locks.taken.load(std::sync::atomic::Ordering::Relaxed);
+    // (the lock taken again once free: the change made, or left)
+    frames_until(&mut l, &main, &mut services, || {
+        locks.taken.load(std::sync::atomic::Ordering::Relaxed) > taken + 1
+            || mem.text("/p/trust.json").as_deref() != Some(replaced.as_str())
+    });
+    for _ in 0..20 {
+        l.frame(&main, &mut services, &mut Scripts::default());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(mem.text("/p/trust.json").as_deref(), Some(replaced.as_str()), "the new copy's entry as it was");
+}
+
 /// A confined game cannot write the trust file: its in-game grant is the builder's to keep, asked at once, with no wait
 /// for the profile's edit lock on the frame thread first (another program holding it would hold the frame too).
 #[test]
