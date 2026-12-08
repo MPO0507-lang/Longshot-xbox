@@ -963,9 +963,9 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
         let op = op.strip_prefix("ptr ")?;
         Some(if op.contains('(') { op } else { op.split_whitespace().next()? })
     }
-    // (the objects a pointer may be made from, followed through GEPs' bases, casts, a select's values and a phi's:
-    // `@global`s and `%x`s from allocas; and whether some path ends at another: an argument, a pointer read from memory,
-    // an integer's)
+    // (the objects a pointer may be made from, followed through GEPs' bases, casts, a select's values and a phi's, and
+    // through integers (ptrtoint, inttoptr, arithmetic: every value in them): `@global`s and `%x`s from allocas; and
+    // whether some path ends at another: an argument, a value read from memory, a call's)
     fn objects(lines: &[String], p: &str) -> (Vec<String>, bool) {
         let (mut found, mut other, mut todo, mut seen) = (Vec::new(), false, vec![p.to_string()], Vec::new());
         while let Some(p) = todo.pop() {
@@ -991,9 +991,21 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
                 Some("getelementptr") => ops.get(1).and_then(|o| pointer(o)).map(|b| vec![b.to_string()]),
                 Some("bitcast" | "addrspacecast") => d.split_whitespace().nth(2).map(|b| vec![b.to_string()]),
                 Some("select") => ops.get(1..).and_then(|vs| vs.iter().map(|o| pointer(o).map(String::from)).collect()),
-                Some("phi") => {
-                    d.split('[').skip(1).map(|o| o.split(',').next().map(|v| v.trim().to_string())).collect()
-                }
+                // (a phi's `[ value, %block ]`s, each split at its commas outside brackets: a value may be a constant
+                // expression with commas of its own)
+                Some("phi") => ops
+                    .iter()
+                    .map(|o| store_ops(o.get(o.find('[')? + 1..o.rfind(']')?)?).first().map(|v| v.to_string()))
+                    .collect(),
+                Some(
+                    "inttoptr" | "ptrtoint" | "zext" | "sext" | "trunc" | "freeze" | "add" | "sub" | "mul" | "shl"
+                    | "lshr" | "ashr" | "and" | "or" | "xor",
+                ) => Some(
+                    d.split(|c: char| c.is_whitespace() || ",()[]".contains(c))
+                        .filter(|w| w.starts_with(['%', '@']))
+                        .map(String::from)
+                        .collect(),
+                ),
                 _ => None,
             };
             match next {
@@ -1003,16 +1015,46 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
         }
         (found, other)
     }
-    // (whether a text names the table: @a64_dirty itself, not another name that starts with it)
-    fn names_table(text: &str) -> bool {
-        text.match_indices("@a64_dirty")
-            .any(|(at, n)| !text[at + n.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || "-$._".contains(c)))
+    // (the module's text, and the table's names in it: @a64_dirty and each alias whose aliasee names one of them)
+    struct Ir<'a> {
+        text: &'a str,
+        table: Vec<String>,
+    }
+    // (whether a text names one of names: as a whole name, not another name that starts with it)
+    fn names_one(names: &[String], text: &str) -> bool {
+        names.iter().any(|g| {
+            text.match_indices(g.as_str()).any(|(at, n)| {
+                !text[at + n.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || "-$._".contains(c))
+            })
+        })
+    }
+    fn ir_of(text: &str) -> Ir<'_> {
+        let mut table = vec!["@a64_dirty".to_string()];
+        loop {
+            let more: Vec<String> = text
+                .lines()
+                .filter_map(|l| l.split_once(" = "))
+                .filter(|(g, rest)| {
+                    rest.split_whitespace().any(|w| w == "alias")
+                        && !table.iter().any(|t| t == g)
+                        && names_one(&table, rest)
+                })
+                .map(|(g, _)| g.to_string())
+                .collect();
+            if more.is_empty() {
+                return Ir { text, table };
+            }
+            table.extend(more);
+        }
+    }
+    fn names_table(module: &Ir, text: &str) -> bool {
+        names_one(&module.table, text)
     }
     // (whether a value read from a global may point into the table: unless the global is a constant this module
     // defines for good, its initializer naming no table: not a declaration (`external`), nor a definition another may
     // replace (weak, linkonce, common, available_externally))
-    fn global_may(module: &str, g: &str) -> bool {
-        let init = module.lines().find_map(|l| l.strip_prefix(g).and_then(|r| r.strip_prefix(" = ")));
+    fn global_may(module: &Ir, g: &str) -> bool {
+        let init = module.text.lines().find_map(|l| l.strip_prefix(g).and_then(|r| r.strip_prefix(" = ")));
         let replaceable = [
             "external",
             "extern_weak",
@@ -1025,35 +1067,40 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
         ];
         init.is_none_or(|i| {
             let w: Vec<&str> = i.split_whitespace().collect();
-            !w.contains(&"constant") || w.iter().any(|x| replaceable.contains(x)) || names_table(i)
+            !w.contains(&"constant") || w.iter().any(|x| replaceable.contains(x)) || names_table(module, i)
         })
+    }
+    // (an atomic's pointer: its first operand's, `atomicrmw <op> ptr <p>` or `cmpxchg ptr <p>`, a constant expression
+    // whole)
+    fn target(line: &str) -> Option<&str> {
+        let first = store_ops(line).first().copied()?;
+        pointer(&first[first.find("ptr ")?..])
     }
     // (what a line of a body writes to memory, and where: a store's value, an exchange's new value, a read-modify-write's
     // operand)
     fn written(line: &str) -> Option<(&str, &str)> {
         let ops = store_ops(line);
-        // (an atomic's pointer: the last word of its first operand, `%r = atomicrmw <op> ptr %p`)
-        let at = ops.first().copied()?.rsplit(' ').next()?;
         if line.starts_with("store ") {
             Some((ops.first().copied()?, pointer(ops.get(1).copied()?)?))
         } else if line.contains(" = atomicrmw ") {
-            Some((ops.get(1).copied()?, at))
+            Some((ops.get(1).copied()?, target(line.split_once(" = ")?.1)?))
         } else if line.contains(" = cmpxchg ") {
-            Some((ops.get(2).copied()?, at))
+            Some((ops.get(2).copied()?, target(line.split_once(" = ")?.1)?))
         } else {
             None
         }
     }
-    // (whether a pointer of a body's lines may point into the dirty-page table at all, at whatever offset: @a64_dirty in
-    // it as written (a constant expression in place), or a value made from one that may, followed through each of its
-    // operands, integers too (ptrtoint, arithmetic, inttoptr), a select's values (not its condition), an inbounds GEP's
-    // base (its result stays in the base's object; another GEP's indices too); a value read back from memory: from a
-    // global, unless the global is a constant whose initializer names no table; from other memory, when the body writes
-    // such a value anywhere the read may see it (two allocas or globals apart never); not a comparison, a call's answer
-    // or an atomic's, which are not the table's address in these wrappers; a plain store's check)
+    // (whether a pointer of a body's lines may point into the dirty-page table at all, at whatever offset: the table (or
+    // an alias of it) in it as written (a constant expression in place), or a value made from one that may, followed
+    // through each of its operands, integers too (ptrtoint, arithmetic, inttoptr), a select's values (not its
+    // condition), an inbounds GEP's base (its result stays in the base's object; another GEP's indices too), a call's
+    // arguments (llvm.ptrmask's answer is in its pointer's object); a value read back from memory (a load's, or the old
+    // value an exchange or a read-modify-write answers): from a global, unless the global is a constant whose
+    // initializer names no table; from other memory, when the body writes such a value anywhere the read may see it (two
+    // allocas or globals apart never); not a comparison; a plain store's check)
     // (each value is walked once: `seen`, the values walked so far)
-    fn into_table(lines: &[String], module: &str, p: &str, seen: &mut Vec<String>) -> bool {
-        if names_table(p) {
+    fn into_table(lines: &[String], module: &Ir, p: &str, seen: &mut Vec<String>) -> bool {
+        if names_table(module, p) {
             return true;
         }
         if !p.starts_with('%') || seen.iter().any(|s| s == p) {
@@ -1063,8 +1110,16 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
         let Some(d) = def(lines, p) else {
             return false;
         };
-        if d.starts_with("load ") {
-            let Some(from) = store_ops(d).get(1).copied().and_then(pointer) else {
+        // (a value read from memory: a load's, or the old value an exchange or a read-modify-write answers)
+        let read_from = if d.starts_with("load ") {
+            Some(store_ops(d).get(1).copied().and_then(pointer))
+        } else if d.starts_with("cmpxchg ") || d.starts_with("atomicrmw ") {
+            Some(target(d))
+        } else {
+            None
+        };
+        if let Some(from) = read_from {
+            let Some(from) = from else {
                 return true;
             };
             // (each object the address may be made from: a global by its initializer; constant globals alone, nothing more)
@@ -1081,8 +1136,7 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
             };
             return lines.iter().filter_map(|l| written(l)).any(|(v, q)| !apart(q) && mentions(lines, module, v, seen));
         }
-        let skip = ["call ", "tail call ", "musttail call ", "notail call ", "invoke ", "cmpxchg ", "atomicrmw "];
-        if skip.iter().chain(&["icmp ", "fcmp "]).any(|o| d.starts_with(o)) {
+        if d.starts_with("icmp ") || d.starts_with("fcmp ") {
             return false;
         }
         if d.starts_with("getelementptr inbounds ")
@@ -1094,8 +1148,8 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
         mentions(lines, module, d, seen)
     }
     // (whether a text names the table, or a value that may point into it)
-    fn mentions(lines: &[String], module: &str, text: &str, seen: &mut Vec<String>) -> bool {
-        names_table(text)
+    fn mentions(lines: &[String], module: &Ir, text: &str, seen: &mut Vec<String>) -> bool {
+        names_table(module, text)
             || text
                 .split(|c: char| c.is_whitespace() || ",[]()".contains(c))
                 .any(|w| into_table(lines, module, w, seen))
@@ -1192,6 +1246,7 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
             .unwrap();
         assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
         let text = std::fs::read_to_string(&ll).unwrap();
+        let ir = ir_of(&text);
         for (name, _, loads, swaps, marking) in &wrappers {
             let at = text.find(&format!(" @t_{name}(")).unwrap_or_else(|| panic!("no t_{name}"));
             let body = &text[at..at + text[at..].find("\n}\n").expect("the function's end")];
@@ -1256,7 +1311,7 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
                 if t.first() == Some(&"store") && t.get(1) != Some(&"atomic") {
                     let ops = store_ops(line);
                     let op = ops.get(1).and_then(|o| o.strip_prefix("ptr ")).expect("a store's pointer");
-                    let plain = into_table(&lines, &text, op, &mut Vec::new());
+                    let plain = into_table(&lines, &ir, op, &mut Vec::new());
                     assert!(!plain, "t_{name} {module:?}: a plain store into the dirty-page table: {line}");
                 }
                 if !["atomic", "cmpxchg", "fence"].iter().any(|w| line.contains(w)) {
