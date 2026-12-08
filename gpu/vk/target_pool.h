@@ -54,8 +54,9 @@ inline constexpr double kHoldCurve = 2.0;                 // (a shape in use hal
 inline constexpr uint64_t kHoldSmallBytes = 16ull << 20;  // (under it an image waits kHoldSmallBytes / its bytes times longer)
 inline constexpr double kHoldBoostMax = 10.0;             // (that factor at most)
 // (a render scale change: two presents later the shapes with none alive forget their use; a shape still alive then forgets
-// it when its last target goes, if that is within this many presents: an old size's target outliving the first look)
-inline constexpr uint64_t kHoldScaleSettle = 120;
+// it when its last target goes, if that is within this many presents: an old size's target outliving the first look by the
+// frames still in flight. Short, since a shape not tied to the scale that goes in it forgets its use too, as at the first look)
+inline constexpr uint64_t kHoldScaleSettle = 8;
 
 /// One shape's use over the last kHoldWindow presents
 struct Use {
