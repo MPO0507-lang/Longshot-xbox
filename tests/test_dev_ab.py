@@ -550,6 +550,16 @@ class WriteUp(unittest.TestCase):
 
 
 class CommandPath(unittest.TestCase):
+    def test_rejects_warmup_outside_range_before_preparing_runs(self):
+        parser = argparse.ArgumentParser()
+        ab.add_commands(parser.add_subparsers())
+        for warmup in (-1, ab.WARM_MAX_S, ab.WARM_MAX_S + 1):
+            with self.subTest(warmup=warmup), mock.patch.object(ab, "scene_of") as scene:
+                args = parser.parse_args(["ab", "--warmup", str(warmup)])
+                with self.assertRaisesRegex(SystemExit, "--warmup must be from 0 through %d" % (ab.WARM_MAX_S - 1)):
+                    args.func(args)
+                scene.assert_not_called()
+
     def test_in_run_report_keeps_hitch_rates(self):
         with tempfile.TemporaryDirectory() as d:
             parser = argparse.ArgumentParser()
@@ -653,7 +663,7 @@ class CommandPath(unittest.TestCase):
             session.log.assert_not_called()
             self.assertIn("copy and analysis", result["timing"])
 
-    def run_after_the_menu_read(self, reads, boundary_ns, hour=None, events=None, warm=True, settle_delay=0):
+    def run_after_the_menu_read(self, reads, boundary_ns, hour=None, events=None, warm=True, settle_delay=0, sleep_delay=0):
         """run_one with the menu read at boundary_ns on the host's clock, and reads(n) the trace's rows at its n-th read
         after that one: where the measured window started, how many reads there were after the menu's, the run's result"""
         import longshot_bridge
@@ -690,6 +700,7 @@ class CommandPath(unittest.TestCase):
                 return warm
             def read_trace(path):
                 if after[0] is None:
+                    self.assertLess(clock[0], ab.WARM_MAX_S, "warm-up trace read started at or after the deadline")
                     return [{"at_ns": "0", "ms": "50"}]
                 after[0] += 1
                 return reads(after[0])
@@ -699,7 +710,7 @@ class CommandPath(unittest.TestCase):
                 starts.append(start)
                 return real_window(rows, start, seconds)
             def sleep(seconds):
-                clock[0] += seconds
+                clock[0] += seconds + sleep_delay
             with mock.patch.object(longshot_bridge, "start_session", return_value=session), \
                  mock.patch.object(drive, "Game", return_value=game), \
                  mock.patch.object(ab.time, "sleep", side_effect=sleep), \
@@ -725,6 +736,12 @@ class CommandPath(unittest.TestCase):
         rows = [{"at_ns": "6000000000", "ms": "50"}, {"at_ns": "15000000000", "ms": "50"}]
         starts, _, result = self.run_after_the_menu_read(lambda _n: rows, 5000000000, settle_delay=ab.WARM_MAX_S)
         self.assertIn("warm-up did not settle", result.get("error", ""))
+        self.assertEqual(starts, [])
+
+    def test_run_skips_warmup_trace_read_after_sleep_crosses_deadline(self):
+        starts, menu_reads, result = self.run_after_the_menu_read(lambda _n: [], 5000000000, warm=False, sleep_delay=0.75)
+        self.assertIn("warm-up did not settle", result.get("error", ""))
+        self.assertIsNone(menu_reads)
         self.assertEqual(starts, [])
 
     def test_run_measures_from_after_the_menu_read(self):
