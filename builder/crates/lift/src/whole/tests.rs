@@ -941,6 +941,24 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
             _ => Err(format!("{sum} plus {values:?}")),
         })
     }
+    // (whether a pointer of a body's lines may point into the dirty-page table at all, at whatever offset: @a64_dirty in
+    // it as written (a constant getelementptr in place), or a getelementptr, select or phi of pointers that may, followed
+    // through each of its values; a plain store's check)
+    fn into_table(lines: &[String], p: &str, depth: usize) -> bool {
+        if p.contains("@a64_dirty") {
+            return true;
+        }
+        let def = |n: &str| lines.iter().find_map(|l| l.strip_prefix(n).and_then(|r| r.strip_prefix(" = ")));
+        let Some(d) = (depth > 0 && p.starts_with('%')).then(|| def(p)).flatten() else {
+            return false;
+        };
+        let pointer =
+            ["getelementptr ", "select ", "phi ptr ", "bitcast ", "addrspacecast "].iter().any(|o| d.starts_with(o));
+        pointer
+            && (d.contains("@a64_dirty")
+                || d.split(|c: char| c.is_whitespace() || ",[]()".contains(c))
+                    .any(|w| w.starts_with('%') && into_table(lines, w, depth - 1)))
+    }
     fn tidy(l: &str) -> String {
         let l = l.split(';').next().unwrap_or("").split(", !").next().unwrap_or("");
         l.split_whitespace().filter(|w| !["volatile", "weak"].contains(w)).collect::<Vec<_>>().join(" ")
@@ -1091,20 +1109,13 @@ fn the_exclusive_monitor_reads_and_writes_guest_memory_sequentially_consistent()
                         "t_{name} {module:?}: calls out: {line}"
                     );
                 }
-                // (a plain store into the dirty-page table: a mark without its ordering, or a mark or summary byte
-                // cleared. Its pointer a value, or a constant getelementptr written in the store itself: read as the same
-                // getelementptr given a name)
+                // (a plain store that may write the dirty-page table: a mark without its ordering, or a mark or summary
+                // byte cleared. Its pointer read whole: a value, followed through what makes it, or a constant written in
+                // the store itself)
                 if t.first() == Some(&"store") && t.get(1) != Some(&"atomic") {
                     let op = line.split_once(", ptr ").map_or("", |(_, r)| r);
-                    let plain = match op.strip_prefix("getelementptr ") {
-                        Some(c) => {
-                            let (open, close) = (c.find('(').expect("a constant's ("), c.rfind(')').expect("its )"));
-                            let mut named = lines.clone();
-                            named.push(format!("%inline.ptr = getelementptr {}{}", &c[..open], &c[open + 1..close]));
-                            dirty_target(&named, "%inline.ptr").is_some()
-                        }
-                        None => marks(op.split_whitespace().next().unwrap_or("").trim_end_matches(',')),
-                    };
+                    let op = op.rsplit_once(", align ").map_or(op, |(o, _)| o).trim();
+                    let plain = into_table(&lines, op, 16);
                     assert!(!plain, "t_{name} {module:?}: a plain store into the dirty-page table: {line}");
                 }
                 if !["atomic", "cmpxchg", "fence"].iter().any(|w| line.contains(w)) {
