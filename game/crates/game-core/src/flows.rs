@@ -14,15 +14,19 @@
 //! by the game; it is still told here, since the site is before the lookup.
 //!
 //! **The event playing** is EventMgr's (`state.eventMgr`, as [`crate::state::event`] reads it); its flowchart context
-//! is at +0x3d8 of that event, where the event's start (`f_80da38d0`, its only caller of `FlowchartContext::Start`)
-//! hands it over. The context's flowchart and entry point are its +0x88 and +0x8c.
+//! is inline in that event, where the event's start (`f_80da38d0`, its only caller of `FlowchartContext::Start`) hands
+//! it over. Its offset differs between the event's kinds, so it is found once an event: the first word from +0x1000 to
+//! +0x3000 of the event that is a context (its +0x48 points to itself) naming a flowchart. The context's flowchart and
+//! entry point are its +0x88 and +0x8c.
+//!
+//! **Pointers** read from the game's memory are never added to in place: every address is made with `checked_add`, or
+//! passed with its offset to [`crate::mem`]'s readers (which check the sum), so a torn or wild pointer reads nothing.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use game_sites::{Handler, SiteCx, SiteId, chain};
 
-use crate::locations::Location;
 use crate::mem;
 
 /// The query step's site.
@@ -130,6 +134,10 @@ pub struct Playing {
 }
 
 static WATCH_ON: AtomicBool = AtomicBool::new(false);
+/// The watch's generation, one more each time it is turned on or off (changed only under [`KEPT`]'s lock): a step read
+/// in an earlier generation is not kept, so a site's call that passed the watch's check before an off (and an on) does
+/// not hand its step to the next listener.
+static WATCH_GEN: AtomicU64 = AtomicU64::new(0);
 static KEPT: Mutex<Vec<Step>> = Mutex::new(Vec::new());
 static DROPPED: AtomicU32 = AtomicU32::new(0);
 /// The first step was logged (the log line names the thread the flows run on).
@@ -143,11 +151,13 @@ pub fn watch_on() -> bool {
 
 /// Keeps the steps (`true`: the sites on) or not (off, and what was kept dropped).
 pub fn watch(on: bool) {
-    if WATCH_ON.swap(on, Ordering::AcqRel) == on {
-        return;
-    }
-    if !on {
-        KEPT.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    {
+        let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+        if WATCH_ON.swap(on, Ordering::AcqRel) == on {
+            return;
+        }
+        WATCH_GEN.fetch_add(1, Ordering::AcqRel);
+        kept.clear();
     }
     for (site, f) in [(SITE_QUERY, on_query as fn(&mut SiteCx<'_, '_>) -> i32), (SITE_ACTION, on_action)] {
         let Some(id) = SiteId::by_name(site) else { continue };
@@ -175,15 +185,26 @@ pub fn dropped() -> u32 {
     DROPPED.load(Ordering::Relaxed)
 }
 
-fn keep(s: Step) {
-    if !FIRST_SEEN.swap(true, Ordering::Relaxed) {
-        host_sys::log::info(&format!("flows: first step seen here: {}/{} {}", s.flow, s.event, s.name));
+/// Keeps a step read in the watch's generation `generation` (taken before its check of the watch), if the watch is
+/// still on in that generation: both checked under the queue's lock, where [`watch`] changes them.
+fn keep(s: Step, generation: u64) {
+    // (the first step's log line written after the lock is let go)
+    let first = (!FIRST_SEEN.load(Ordering::Relaxed)).then(|| format!("{}/{} {}", s.flow, s.event, s.name));
+    {
+        let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+        if !WATCH_ON.load(Ordering::Acquire) || WATCH_GEN.load(Ordering::Acquire) != generation {
+            return;
+        }
+        if kept.len() < KEPT_MAX {
+            kept.push(s);
+        } else {
+            DROPPED.fetch_add(1, Ordering::Relaxed);
+        }
     }
-    let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
-    if kept.len() < KEPT_MAX {
-        kept.push(s);
-    } else {
-        DROPPED.fetch_add(1, Ordering::Relaxed);
+    if let Some(first) = first
+        && !FIRST_SEEN.swap(true, Ordering::Relaxed)
+    {
+        host_sys::log::info(&format!("flows: first step seen here: {first}"));
     }
 }
 
@@ -192,10 +213,11 @@ fn keep(s: Step) {
 pub(crate) fn on_query(cx: &mut SiteCx<'_, '_>) -> i32 {
     let g = cx.guest();
     let (work, event, answer) = (g.x(25), g.x(21), g.w(0) as i32);
+    let generation = WATCH_GEN.load(Ordering::Acquire);
     if WATCH_ON.load(Ordering::Acquire)
         && let Some(s) = step(work, event, Kind::Query, Some(answer))
     {
-        keep(s);
+        keep(s, generation);
     }
     0
 }
@@ -204,10 +226,11 @@ pub(crate) fn on_query(cx: &mut SiteCx<'_, '_>) -> i32 {
 pub(crate) fn on_action(cx: &mut SiteCx<'_, '_>) -> i32 {
     let g = cx.guest();
     let (work, event) = (g.x(25), g.x(21));
+    let generation = WATCH_GEN.load(Ordering::Acquire);
     if WATCH_ON.load(Ordering::Acquire)
         && let Some(s) = step(work, event, Kind::Action, None)
     {
-        keep(s);
+        keep(s, generation);
     }
     0
 }
@@ -219,7 +242,7 @@ pub fn step(work: u64, event: u64, kind: Kind, answer: Option<i32>) -> Option<St
     let fc = mem::read_ptr(binding, 0)?;
     let actor_index = u64::from(mem::read::<u16>(event, EV_ACTOR)?);
     let verb = u64::from(mem::read::<u16>(event, EV_VERB)?);
-    let actor = mem::read_ptr(fc, FC_ACTORS)? + actor_index * ACTOR_SIZE;
+    let actor = mem::read_ptr(fc, FC_ACTORS)?.checked_add(actor_index * ACTOR_SIZE)?;
     let verbs = mem::read_ptr(actor, if kind == Kind::Action { ACTOR_ACTIONS } else { ACTOR_QUERIES })?;
     Some(Step {
         flow: text_at(fc, FC_NAME),
@@ -233,15 +256,20 @@ pub fn step(work: u64, event: u64, kind: Kind, answer: Option<i32>) -> Option<St
     })
 }
 
-/// The event EventMgr plays now, `None` when none (or no EventMgr).
+/// The event a fake game plays now (the feature `fake`): [`fake_play`]'s, `None` included, never its world's EventMgr
+/// (there a mode's flag, no event).
+#[cfg(any(test, feature = "fake"))]
 #[must_use]
 pub fn playing() -> Option<Playing> {
-    #[cfg(any(test, feature = "fake"))]
-    if let Some(p) = FAKE_PLAYING.lock().unwrap_or_else(PoisonError::into_inner).clone() {
-        return Some(p);
-    }
+    FAKE_PLAYING.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// The event EventMgr plays now, `None` when none (or no EventMgr).
+#[cfg(not(any(test, feature = "fake")))]
+#[must_use]
+pub fn playing() -> Option<Playing> {
     // (as `state::event` reads it: the location holds the holder, the holder EventMgr)
-    let holder = mem::read_ptr(Location::state_eventMgr.addr(), 0)?;
+    let holder = mem::read_ptr(crate::locations::Location::state_eventMgr.addr(), 0)?;
     let mgr = mem::read_ptr(holder, 0)?;
     let id = crate::layout::state::EVENTMGR_EVENT.read(mgr).filter(|&e| e != 0)?;
     let names = event_context(id).and_then(names_at);
@@ -249,14 +277,16 @@ pub fn playing() -> Option<Playing> {
     Some(Playing { id, flow, entry })
 }
 
-/// The flowchart context inline in EventMgr's event `id`, kept for the event once found (one scan an event).
+/// The flowchart context inline in EventMgr's event `id`, kept for the event once found (one scan an event); scanned
+/// again when the kept one no longer points to itself (a later event at the same address, its context elsewhere).
+#[cfg_attr(all(feature = "fake", not(test)), allow(dead_code))]
 fn event_context(id: u64) -> Option<u64> {
     static FOUND: Mutex<(u64, u64)> = Mutex::new((0, 0));
     let mut found = FOUND.lock().unwrap_or_else(PoisonError::into_inner);
-    if found.0 == id {
+    if found.0 == id && mem::read::<u64>(found.1, CTX_SELF) == Some(found.1) {
         return Some(found.1);
     }
-    let ctx = (EVENT_CONTEXT_FROM..EVENT_CONTEXT_TO).step_by(8).map(|off| id + off).find(|&ctx| {
+    let ctx = (EVENT_CONTEXT_FROM..EVENT_CONTEXT_TO).step_by(8).map_while(|off| id.checked_add(off)).find(|&ctx| {
         mem::read::<u64>(ctx, CTX_SELF) == Some(ctx) && names_at(ctx).is_some_and(|(f, _)| !f.is_empty())
     })?;
     *found = (id, ctx);
@@ -264,10 +294,12 @@ fn event_context(id: u64) -> Option<u64> {
 }
 
 /// The flowchart's and entry point's names a flowchart context runs.
+#[cfg_attr(all(feature = "fake", not(test)), allow(dead_code))]
 fn names_at(ctx: u64) -> Option<(String, String)> {
     let index = u64::try_from(mem::read::<i32>(ctx, CTX_FLOWCHART)?).ok()?;
     let entry = u64::try_from(mem::read::<i32>(ctx, CTX_ENTRY)?).ok()?;
-    let fc = mem::read_ptr(mem::read_ptr(ctx, CTX_FLOWCHARTS)? + index * BINDING_SIZE, 0)?;
+    // (the binding's first word is its flowchart)
+    let fc = mem::read_ptr(mem::read_ptr(ctx, CTX_FLOWCHARTS)?, index * BINDING_SIZE)?;
     let dic = mem::read_ptr(fc, FC_ENTRY_NAMES)?;
     // (a dictionary's entry 0 is its root; the names are 1 to n, in the entry points' order)
     Some((text_at(fc, FC_NAME), text_at(dic, 8 + 16 * (entry + 1) + 8)))
@@ -330,8 +362,9 @@ static FAKE_PLAYING: Mutex<Option<Playing>> = Mutex::new(None);
 /// A step as the sites tell it, from a fake game (the feature `fake`): kept while a mod listens.
 #[cfg(any(test, feature = "fake"))]
 pub fn fake_step(s: Step) {
+    let generation = WATCH_GEN.load(Ordering::Acquire);
     if watch_on() {
-        keep(s);
+        keep(s, generation);
     }
 }
 
@@ -433,6 +466,11 @@ mod tests {
         fake::write_u64(other + 0x13c8 + CTX_SELF, other + 0x13c8);
         fake::write_u64(other + 0x13c8 + CTX_FLOWCHARTS, bindings);
         assert_eq!(event_context(other), Some(other + 0x13c8));
+        // (a later event at that address, its context elsewhere: the kept one no longer points to itself)
+        fake::write_u64(other + 0x13c8 + CTX_SELF, 0);
+        fake::write_u64(other + 0x1400 + CTX_SELF, other + 0x1400);
+        fake::write_u64(other + 0x1400 + CTX_FLOWCHARTS, bindings);
+        assert_eq!(event_context(other), Some(other + 0x1400));
         assert_eq!(event_context(BASE + 0x8000), None);
     }
 
@@ -473,7 +511,38 @@ mod tests {
         assert_eq!(take().len(), KEPT_MAX);
         assert_eq!(dropped() - before, 3);
         assert!(take().is_empty(), "taken");
-        WATCH_ON.store(false, Ordering::Release);
+        // (a step a site read before the watch went off and on again: not the new listener's)
+        let earlier = WATCH_GEN.load(Ordering::Acquire);
+        watch(false);
+        watch(true);
+        keep(s.clone(), earlier);
+        assert!(take().is_empty(), "an earlier generation's step");
+        keep(s.clone(), WATCH_GEN.load(Ordering::Acquire));
+        assert_eq!(take().len(), 1, "this generation's");
+        // (one that passed the check just before an off, kept after it: dropped, as what was kept)
+        fake_step(s.clone());
+        let now = WATCH_GEN.load(Ordering::Acquire);
+        watch(false);
+        keep(s, now);
+        assert!(take().is_empty(), "the watch is off");
+    }
+
+    /// A pointer near the top of the address space, as a torn read could give, is never added to: the step, the
+    /// event's context and its names read nothing (no overflow).
+    #[test]
+    fn pointers_near_the_top_read_nothing() {
+        let (work, event) = flowchart();
+        let fc = BASE + 0x200;
+        // (the actor table 8 bytes below the top, the step's actor the second: past it)
+        fake::write_u64(fc + FC_ACTORS, u64::MAX - 8);
+        assert_eq!(step(work, event, Kind::Action, None), None);
+        // (an event whose context scan would pass the top: it stops there)
+        assert_eq!(event_context(u64::MAX - 0x1800), None);
+        // (a context whose flowchart bindings are near the top, its flowchart the second)
+        let ctx = BASE + 0x6000;
+        fake::write_u64(ctx + CTX_FLOWCHARTS, u64::MAX - 0x10);
+        fake::write_u32(ctx + CTX_FLOWCHART, 1);
+        assert_eq!(names_at(ctx), None);
     }
 
     #[test]
@@ -481,6 +550,6 @@ mod tests {
         fake_play(Some(Playing { id: 7, flow: "Dm".to_owned(), entry: "Start".to_owned() }));
         assert_eq!(playing().map(|p| (p.id, p.flow)), Some((7, "Dm".to_owned())));
         fake_play(None);
-        assert_eq!(playing(), None);
+        assert_eq!(playing(), None, "none: never the live reader's");
     }
 }

@@ -121,8 +121,11 @@ relocated in memory (every offset a pointer is a pointer; `content::evfl` reads 
   from +16); an item's type is its first byte, its value (or an array's count at +2, items) from +16. A `ResDic`'s
   entry 0 is its root: the names are entries 1 to n. Names are bounded to 255 bytes, 64 parameters, 16 array items.
 - **The steps are queued** (256 between two takes, more counted and dropped) and taken by the API at the acquire phase.
-  The sites are owned only while a mod listens to `flowStep` (`game_core::flows::watch`); the first step seen logs
-  `flows: first step seen here:`, whose thread prefix names the thread the flows run on.
+  The sites are owned only while a mod listens to `flowStep`, `eventStarted` or `eventEnded` (an event whose context
+  cannot be read is named by its first step), and both are placed (`game_core::flows::watch`). A step is kept only in
+  the watch's generation it was read in, checked under the queue's lock, so a step a site read before the watch went off
+  is never handed to a later listener. The first step seen logs `flows: first step seen here:`, whose thread prefix
+  names the thread the flows run on.
 - **The event playing** is EventMgr's (`state.eventMgr`, the pointer `game_core::state::event` reads). Its flowchart
   context is inline in that event, but at an offset that depends on the event's kind (+0x13c8 in the title's event,
   +0x1398 in a save's load, as the step sites' `x19` showed in game). It is found by its +0x48, a word that points back

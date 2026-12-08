@@ -691,6 +691,14 @@ flowStep.on((s) => log.info(`step ${s.flow} ${s.kind} ${s.actor}.${s.name} ${JSO
     game.endEvent();
     await game.frames(1);
     assert.deepEqual(said().slice(10), ["step Late_Results action Npc.EventTalk {} null", "ended Late_Results:"]);
+    // (an event ended while the fake world is in movie mode, its EventMgr's event word set: an end, and no other start
+    // in the second an unnamed one would be held for)
+    game.setState({ mode: "movie" });
+    game.startEvent("Dm_Movie");
+    await game.frames(1);
+    game.endEvent();
+    await game.frames(62);
+    assert.deepEqual(said().slice(12), ["started Dm_Movie:Dm_Movie", "ended Dm_Movie:Dm_Movie"]);
     assert.throws(() => game.flowStep({ name: "X", kind: "both" }), /"action" or "query"/);
   },
 };"#,

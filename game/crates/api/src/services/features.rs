@@ -32,6 +32,10 @@ fn player_has(bit: u32) -> bool {
 const SPEED_SITES: [&str; 4] =
     ["player.speedMove", "player.speedMoveOther", "player.speedSet", "player.speedSetComponent"];
 
+/// The event flows' step sites: `game.flowStep` tells both actions and queries, so it is here only when both are placed
+/// (a build placing one would tell half the steps).
+const FLOW_SITES: [&str; 2] = [game_core::flows::SITE_QUERY, game_core::flows::SITE_ACTION];
+
 /// Whether this build places the site `site` ([`game_sites::placed`]); a unit test may stand a placement of its own in
 /// for this thread (`with_placed` in this file's tests), as no fake build places some of a feature's sites and not
 /// others.
@@ -165,7 +169,8 @@ fn sites_of(name: &str) -> &'static [&'static str] {
         "camera.override.lens" => &["camera.lens", "jitter.viewRows", "jitter.viewRowX", "jitter.viewRowY"],
         "camera.override.collide" => &["physics.stepped", "physics.steppedOther"],
         "game.songPlayed" => &["ocarina.melody"],
-        "game.flowStep" => &["flows.query", "flows.action"],
+        // (both are needed, `named_with` checks that; any one here only lets that check run)
+        "game.flowStep" => &FLOW_SITES,
         _ => &[],
     }
 }
@@ -208,8 +213,8 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         | "game.flags.text"
         | "game.flagChanged"
         | "game.paused"
-        | "game.songPlayed"
-        | "game.flowStep" => true,
+        | "game.songPlayed" => true,
+        "game.flowStep" => FLOW_SITES.iter().all(|s| placed(s)),
         "game.eventStarted" | "game.eventEnded" => state_has(st::MODE),
         "game.state" | "game.after" | "game.saveWriting" => state_has(st::MODE),
         "game.state.timeOfDay" => state_has(st::TIME_OF_DAY),
@@ -441,6 +446,17 @@ mod tests {
         }
         // (Movement speed's own sites are the same four: a build placing all of them has both)
         assert!(with_placed(|s| SPEED_SITES.contains(&s), || here("player.setSpeedRate")));
+    }
+
+    /// `game.flowStep` is here only when both step sites are placed: with the action's alone it would tell no query,
+    /// with the query's alone no action.
+    #[test]
+    fn flow_steps_need_both_step_sites() {
+        let here = || named("game.flowStep", FeatureKind::Event, false, Drawn::default());
+        assert!(with_placed(|s| FLOW_SITES.contains(&s), here), "both placed");
+        assert!(!with_placed(|s| s == "flows.action", here), "the action's alone");
+        assert!(!with_placed(|s| s == "flows.query", here), "the query's alone");
+        assert!(!with_placed(|_| false, here), "none");
     }
 
     #[test]
