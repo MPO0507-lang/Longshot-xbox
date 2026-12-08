@@ -169,9 +169,9 @@ itself.
 
 The pass is not yet timed in the game. Offline, through this hook, on the bench's models (48 to 80 bones), a pass
 took 7,881 ns with every curve to evaluate and 2,608 ns with the curves cached, against main's 17,904 and 9,324 and
-the leaf hooks' 16,583 and 5,143 (one trial of 7 rounds, the PC not quiet: the full-rule timing is owed). Of the
-7,881 ns the kernel is 6,238, the list's check 502, storing it 904. An answered pass there asks about 8 views and
-publishes about 217 runs; on the kit's models (one to eight bones) about 2 views and 23 runs.
+the leaf hooks' (five then wired) 16,583 and 5,143 (one trial of 7 rounds, the PC not quiet: the full-rule timing is
+owed). Of the 7,881 ns the kernel is 6,238, the list's check 502, storing it 904. An answered pass there asks about 8
+views and publishes about 217 runs; on the kit's models (one to eight bones) about 2 views and 23 runs.
 
 ## Main parts
 
