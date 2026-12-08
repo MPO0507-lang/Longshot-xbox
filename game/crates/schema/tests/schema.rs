@@ -349,8 +349,13 @@ fn refusals_name_the_place_and_the_reason() {
     );
 
     let repo = Repo::new("refusals-field");
-    repo.edit("types.toml", "{ name = \"z\", type = \"number\"", "{ name = \"z\", type = \"list<number>\"");
-    assert_eq!(repo.refused(), "record Vec3 field z: a record field cannot be list<number> yet");
+    // (a list is a result record's field, as a path's points, never an options record's)
+    repo.edit(
+        "types.toml",
+        "doc = \"What on() takes.\"\nfields = []",
+        "doc = \"What on() takes.\"\nfields = [{ name = \"z\", type = \"list<number>\", doc = \"Z.\" }]",
+    );
+    assert_eq!(repo.refused(), "record SubscribeOptions field z: a record field cannot be list<number> yet");
 
     let repo = Repo::new("refusals-order");
     repo.edit("game.toml", "[[event]]", "[[event]]\nname = \"tick\"\nsince = \"0.1\"\npermission = \"none\"\nphase = \"acquire\"\norder = 0\npayload = \"Frame\"\ndoc = \"Again.\"\n\n[[event]]");

@@ -121,6 +121,12 @@ pub fn device() -> Device {
     host_sys::input::pad_device()
 }
 
+/// The figure tags (amiibo) held to the reader since the start, and the last one's model (8 bytes: pages 21 and 22).
+#[must_use]
+pub fn amiibo_taps() -> (u32, [u8; 8]) {
+    host_sys::input::nfc_taps()
+}
+
 /// What the game reads from now on (`hos_pad_set`): `replace` in place of the player's read, all of it (a
 /// replacement is a connected controller; its sticks are held to -1 to 1, a stick that is no number read as 0), and
 /// the buttons in `consume` taken away either way. `None` and 0: the player's own.

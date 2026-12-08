@@ -1,0 +1,26 @@
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+id = "system/campaigns"
+name = "Campaigns"
+version = "0.1.0"
+description = "Adds the story to the title screen's list: the original story or a campaign, which plays in saves of its own with only its own mods."
+author = "Longshot"
+license = "GPL-3.0-or-later"
+api = "0.1"
+runtime = "js"
+entry = "src/main.ts"
+permissions = ["mods.host", "ui.title", "state.read"]
+multiplayer = "all"
+system = { enabled = "always" }
+
+[game]
+builds = ["*"]
+
+[[settings]]
+id = "ask_at_title"
+type = "toggle"
+label = "Story entry at the title screen"
+help = "With a campaign installed, the title screen's list shows the story played; press it, then left and right, to change it. Off: the story played stays as it is (the Mods tab and the Insert menu's Choose your story still switch it)."
+default = true
+place = { tab = "gameplay", order = 610, before = "bug_report" }
+store = "options"
+presetExempt = true

@@ -29,7 +29,7 @@ const SHOT_MAX: u64 = 256 << 20;
 
 /// The running game's commands, the one list: each one's name, its arguments and what it does (`mod help`;
 /// docs/modding/tools.md and docs/dev/reference/control-bridge.md are checked against it).
-pub(crate) const COMMANDS: [(&str, &str, &str); 21] = [
+pub(crate) const COMMANDS: [(&str, &str, &str); 22] = [
     ("status", "", "the game (state, fps, map, version) and its mods (state, faults), and a question that waits"),
     ("log", "[id] [--lines N] [--follow]", "a mod's last lines, then with --follow the new ones"),
     ("reload", "[id]", "a folder mod loaded again (the game does it itself on a change)"),
@@ -67,6 +67,11 @@ pub(crate) const COMMANDS: [(&str, &str, &str); 21] = [
     ("age", "[child|adult] [--arrive S] [--no-wait] [--timeout S]", "the Debug tab's Switch age (none: the other age)"),
     ("option", "get [NAME] | option set NAME VALUE", "the Insert menu's settings"),
     ("saves", "", "the save folder the game uses, newest slot first"),
+    (
+        "nfc",
+        "[NAME | --off]",
+        "the NFC folder's tags (an amiibo's dumps); NAME: that tag held to the reader, as the Insert menu's NFC tab does",
+    ),
     ("slots", "[--thumbs DIR]", "the save slots (* the newest: Continue's); --thumbs: their pictures"),
     ("watch", "[--events LIST] [--every N] [--log TEXT] [--flags LIST] [--changes] [--count N]", "events as they come"),
     (
@@ -196,6 +201,7 @@ pub(crate) fn run(cmd: Cmd, args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out
         "teleport" | "age" => travel(cmd.0, args, cx, out),
         "option" => option(args, cx, out),
         "saves" => simple("saves", args, cx, out, saves_text),
+        "nfc" => nfc(args, cx, out),
         "slots" => slots(args, cx, out),
         "watch" => watch(args, cx, out),
         "mem" => mem(args, cx, out),
@@ -871,6 +877,40 @@ fn when(t: &Value) -> String {
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
 }
 
+/// `nfc`: the NFC folder's tags and the held one; a tag held to the reader by its name, or the held one taken off.
+fn nfc(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
+    let a = Args::parse("nfc", args, &["--off"], &["--socket"])?;
+    let name = a.at_most("nfc", 1)?.first().cloned();
+    let req = match (&name, a.has("--off")) {
+        (Some(_), true) => return Err(Error::Usage("nfc: a tag's name or --off, not both".into())),
+        (Some(n), false) => json!({ "tap": n }),
+        (None, true) => json!({ "off": true }),
+        (None, false) => json!({}),
+    };
+    let r = connect(&a, cx)?.request("nfc", req, SHORT)?;
+    let tags: Vec<String> = r["tags"].as_array().into_iter().flatten().map(field).collect();
+    let held = r["held"].as_str().map(plain);
+    let mut lines = Vec::new();
+    match (&name, &held) {
+        (Some(_), Some(h)) => lines.push(format!("{h}: held to the reader")),
+        _ if a.has("--off") => lines.push("the reader is empty".to_owned()),
+        _ => {}
+    }
+    if name.is_none() && !a.has("--off") {
+        lines.push(if tags.is_empty() {
+            "no NFC tags in the folder".to_owned()
+        } else {
+            format!("{} NFC tags:", tags.len())
+        });
+        lines.extend(tags.iter().map(|t| format!("  {t}{}", if held.as_deref() == Some(t) { "  (held)" } else { "" })));
+    }
+    for l in lines {
+        out.line(l);
+    }
+    out.result(r);
+    Ok(())
+}
+
 fn saves_text(r: &Value) -> String {
     let yes = |v: &Value| if v == true { "yes" } else { "no" };
     let mut lines =
@@ -1215,6 +1255,11 @@ mod tests {
                         json!({"path": "/s", "account": true, "option": false, "slots": [
                             {"slot": "00", "mtime": 86400.0, "newest": true, "files": [{"name": "progress.sav", "size": 9, "mtime": 0}]}]}),
                     ),
+                    "nfc" if req["tap"] == "nope" => refused(req, "not_found", "no NFC tag nope in the folder"),
+                    "nfc" => ok(
+                        req,
+                        json!({"tags": ["A Figure", "Other"], "held": req["tap"].as_str().or(Some("Other").filter(|_| req.get("off").is_none()))}),
+                    ),
                     "mem_read" => ok(req, json!({"format": "hex", "data": "01000000"})),
                     "mem_write" => ok(req, json!({"wrote": 4, "addr": 16})),
                     "subscribe" => {
@@ -1442,6 +1487,14 @@ mod tests {
         );
         let (r, text) = run(&b, &fake, &["slots"]);
         assert!(r.is_ok() && text.contains("*  00") && text.contains("Continue"), "{text}");
+        let (r, text) = run(&b, &fake, &["nfc"]);
+        assert!(r.is_ok() && text.contains("2 NFC tags:") && text.contains("  Other  (held)"), "{text}");
+        let (r, text) = run(&b, &fake, &["nfc", "A Figure"]);
+        assert!(r.is_ok() && text.trim() == "A Figure: held to the reader", "{text}");
+        let (r, text) = run(&b, &fake, &["nfc", "--off"]);
+        assert!(r.is_ok() && text.trim() == "the reader is empty", "{text}");
+        assert!(run(&b, &fake, &["nfc", "nope"]).0.is_err());
+        assert!(matches!(run(&b, &fake, &["nfc", "x", "--off"]).0, Err(crate::Error::Usage(_))));
         let (r, text) = run(&b, &fake, &["mem", "read", "0x10", "4", "--format", "u32"]);
         assert!(r.is_ok() && text.trim() == "1", "{text}");
         assert!(run(&b, &fake, &["mem", "write", "16", "DEADBEEF"]).0.is_ok());

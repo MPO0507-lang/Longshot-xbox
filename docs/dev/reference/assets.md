@@ -37,6 +37,14 @@ sRGB colour. Every other texture and byte of the model is the game's.
   swapped), the block height of a level the first's lowered to its rows. R8G8B8A8 and BC7, unorm or sRGB, are written;
   BC7 by the port of bc7enc (`bc7`).
 - **BWAV** (`bwav.rs`): DSP-ADPCM, one or two channels, with a loop; the layout is the one `host/audio_source.h` reads.
+  Opus (codec 2, `bwav/opus.rs`), the title's music stream (`Sound/Resource/Stream/Dm_Title_0005.bwav`): 6 channels,
+  pans 0 to 5, each its own data (an Opus header chunk `0x80000001`, a data chunk `0x80000004`, then each 20 ms packet
+  as a big-endian length, its final range and its bytes), every channel's data the same size (833,170 bytes: 4,930
+  packets of about 161 bytes, 64.4 kb/s) at a fixed stride from 0x200 (0xCB6C0). The stream's first second is a
+  prefetch in `Sound/Resource/Event_Dm_Title_0005.bars.zs` (a BWAV at 0x700 with the stream's CRC and its channel
+  table, the stream's offsets included: 0xCB8C0, 0x196F80... at each channel's +0x30), and the game reads each channel
+  on from those offsets: a made stream keeps every channel where the game's is (measured 2026-12-01: six tones, one a
+  channel, only the first heard while the channels sat elsewhere).
 
 These were read from the game's own files on a PC with the game; each writer remakes the game's files byte for byte, or
 renames them leaving every other byte as it was, as the game-free tests check against vectors with no game data.
@@ -50,18 +58,41 @@ and the log names its clips and the bones it moves that the model lacks. `longsh
 as glTF from the player's game, and `longshot-mod anim` writes a glTF's animations as an `.anim.bfres` of the mod's own
 curves.
 
-## glTF to BFRES: design
+## glTF to BFRES: a mesh in a copied model
 
-There is no converter from glTF to the game's models. The game's models are BFRES 10.4 with data the community's tools
-do not write (the mesh programs' per-shape data is one of the open questions), and no code here builds a mesh into
-one. What exists today:
+The game's models are BFRES 10.4 with data the community's tools do not write (the mesh programs' per-shape data among
+it), so no model is written from nothing: a mod's mesh is put **in a copy of a game model**, on the player's PC
+(`content::assets::bfres_mesh::replace_mesh_for`: an actor's `mesh`, a glTF `model`). Everything of the copied model
+stays (its materials, shader assigns and options, skeleton, per-shape data); only one shape's vertices, indices and
+bounds are the mod's: the model's one shape, or the one whose material names the texture `wears` gives.
 
-- a mod's glTF model is read by `content::assets::gltf` and drawn by the [world layer](world.md#shapes-and-models-in-the-scene)
-  as a static mesh, not as a game actor's model;
-- `content.model` takes a BFRES file the author made, checked as above;
-- skins rename a copied game model and give it new textures, which needs no new mesh.
+- **The shape** (FSHP, 0x60 each from FMDL +0x28, FMDL +0x6A their count): +0x18 its meshes (0x38 each), +0x38 its
+  boxes, +0x40 its spheres, +0x52 its material, +0x56 its vertex buffer, +0x5A its bone count a vertex (0: rigid, the
+  only kind written), +0x5B its meshes' count (LODs). A material (0xB0 each from FMDL +0x38) names its textures at
+  +0x20, their count a u8 at +0xA2.
+- **The vertex layout is the shape's own** (FVTX +0x08 attributes, 0x10 each: name, format, offset, buffer): each
+  attribute is written from the mesh by its name (`_p0` position, `_n0` normal, `_t0` tangent, `_u0` UV, `_c0` white,
+  anything else such as the `bake` UV 0). Formats written: 0x1505 16x4 float, 0x1205 16x2 float, 0x1201 16x2 unorm,
+  0x1202 16x2 snorm, 0x0E02 10:10:10:2 snorm, 0x0B01/0x0B02 8x4, 0x1705/0x1805 32-bit floats. A UV past 0..1 makes a
+  16x2 unorm UV a 16x2 float one. A position or UV past 8 makes `_p0` 0x1805 and `_u0` 0x1705, the attributes laid out
+  again one after the other and the stride (FVTX +0x38's array) theirs: the game's vertex fetch takes the format from
+  the attribute, its shaders read floats either way.
+- **The memory pool** (header +0xB0 its info: +4 size, +8 offset; +0xA8 its object) grows: what it held stays (the
+  other shapes' buffers), then 0x200-aligned a degenerate triangle (three 0 indices), the indices (u16, u32 past
+  65,535 vertices) and the vertex buffer, the pool 0x1000-aligned. Everything from the pool's object on (the object,
+  then `_RLT`) moves as one, and with it the table's section 2 (grown to the pool's end) and sections 3 to 5, the
+  pointers into the object (section 4's entries: the header's +0xA8, FVTX +0x18, each mesh's +0x08), the header's
+  table offset and size, and `_STR`'s offset of the next block.
+- **The meshes**: the shape's every LOD made the one mesh, one submesh; its boxes and spheres the mesh's. Every other
+  shape's meshes draw the degenerate triangle: nothing.
+- The copy is then renamed as a skin's (`<word>_<id>.<FmdbName>`): the FMDL keeps the copied model's name, since the
+  model dictionary's node is keyed by it. In the same pass a skin's textures are renamed (`<word>_<id>_<k>`, made of
+  its images) and a model's `gameTextures` (to other game textures: the game finds each by name, `Tex/<name>.bntx.zs`).
 
-A converter on the player's PC, built on the copied actor's own model, is not yet built.
+The world layer still draws a glTF as a static mesh of its own (`content::assets::gltf`,
+[world layer](world.md#shapes-and-models-in-the-scene)) as a fallback, and `content.model` takes a BFRES file the
+author made. Not yet: skinned meshes and their skeletons (a weighted shape's vertices carry bone indices and weights,
+and its skeleton the mod's bones).
 
 ## What a game run has to confirm
 

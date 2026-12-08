@@ -21,6 +21,7 @@
 
 pub mod bc7;
 pub mod bfres;
+pub mod bfres_mesh;
 pub mod bntx;
 pub mod bwav;
 pub mod gltf;
@@ -109,6 +110,20 @@ pub enum AssetsError {
     SkinCount {
         /// The most.
         max: usize,
+    },
+    /// A skin's mesh (a glTF of the mod's) the caller cannot read.
+    #[error("the mesh {file} cannot be read")]
+    MeshUnreadable {
+        /// The mesh's file.
+        file: String,
+    },
+    /// A skin's mesh that is not a glTF this reads, or cannot be put in the copied model.
+    #[error("the mesh {file}: {why}")]
+    Mesh {
+        /// The mesh's file.
+        file: String,
+        /// Why.
+        why: String,
     },
     /// The copied model cannot be read.
     #[error("the copied model: {0}")]
@@ -236,6 +251,8 @@ impl AssetsError {
     pub fn code(&self) -> &'static str {
         match self {
             AssetsError::SkinCount { .. } => "assets.skin_count",
+            AssetsError::MeshUnreadable { .. } => "assets.mesh_unreadable",
+            AssetsError::Mesh { .. } => "assets.mesh",
             AssetsError::CopiedModel(_) => "assets.copied_model",
             AssetsError::SkinNameTooLong => "assets.skin_name_too_long",
             AssetsError::CopiedModelRename { .. } => "assets.copied_model_rename",
@@ -292,9 +309,54 @@ pub fn skin(
     project: &str,
     fmdb: &str,
     textures: &[SkinTexture],
+    read: impl FnMut(&str) -> Option<Vec<u8>>,
+) -> Result<Vec<Made>, AssetsError> {
+    skin_mesh(model, project, fmdb, textures, &Reshape::default(), read)
+}
+
+/// The mesh of a glTF (`.glb`, or `.gltf` with its buffers as data URIs) as one mesh: every part's triangles, the
+/// nodes' transforms applied, its UVs and tangents.
+pub fn gltf_mesh(data: &[u8]) -> Result<bfres_mesh::Mesh, String> {
+    let mut none =
+        |uri: &str, _: usize| -> Result<Vec<u8>, String> { Err(format!("{uri}: a mesh's glTF holds its buffers")) };
+    let limits = gltf::Limits { textures: 0, side: 1, ..gltf::Limits::default() };
+    let m = gltf::read(data, &mut none, &limits).map_err(|e| e.0)?;
+    let mut out = bfres_mesh::Mesh::default();
+    for v in &m.vertices {
+        out.positions.push(v.position);
+        out.normals.push(v.normal);
+        out.tangents.push(v.tangent);
+        out.uvs.push(v.uv);
+    }
+    out.indices.clone_from(&m.indices);
+    Ok(out)
+}
+
+/// What a skin changes of the copied model besides its textures' images.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Reshape<'a> {
+    /// A glTF of the mod's (its file in the content stage's folder) in place of the model's one shape, or of the shape
+    /// whose material names `wears` ([`bfres_mesh::replace_mesh_for`]).
+    pub mesh: Option<&'a str>,
+    /// The shape the mesh goes in, by a texture its material names.
+    pub wears: Option<&'a str>,
+    /// Textures of the model's named other textures of the game's instead (`(its texture, the game's)`): its
+    /// material then samples those, nothing made.
+    pub game: &'a [(String, String)],
+}
+
+/// [`skin`], and reshaped (`r`): with a mesh, the model is the mod's mesh in the game model's own material, drawn by
+/// the game's shaders (its other shapes drawn as nothing); with game textures, that material wears them. No images
+/// are needed then.
+pub fn skin_mesh(
+    model: &[u8],
+    project: &str,
+    fmdb: &str,
+    textures: &[SkinTexture],
+    r: &Reshape<'_>,
     mut read: impl FnMut(&str) -> Option<Vec<u8>>,
 ) -> Result<Vec<Made>, AssetsError> {
-    if textures.is_empty() || textures.len() > SKINS {
+    if (textures.is_empty() && r.mesh.is_none() && r.game.is_empty()) || textures.len() > SKINS {
         return Err(AssetsError::SkinCount { max: SKINS });
     }
     let info = bfres::info(model).map_err(AssetsError::CopiedModel)?;
@@ -308,8 +370,24 @@ pub fn skin(
     }
     // the model's copy first: it says whether each texture is one the model names
     let file_name = cut(&format!("{project}.{fmdb}"), 299).to_owned();
-    let renames: Vec<(&str, &str)> =
-        textures.iter().zip(&names).map(|(t, n)| (t.texture.as_str(), n.as_str())).collect();
+    let renames: Vec<(&str, &str)> = textures
+        .iter()
+        .zip(&names)
+        .map(|(t, n)| (t.texture.as_str(), n.as_str()))
+        .chain(r.game.iter().map(|(a, b)| (a.as_str(), b.as_str())))
+        .collect();
+    // (the mesh first: the rename may move the relocation table past the pool)
+    let meshed;
+    let model = match r.mesh {
+        Some(file) => {
+            let data = read(file).ok_or_else(|| AssetsError::MeshUnreadable { file: file.to_owned() })?;
+            let m = gltf_mesh(&data).map_err(|why| AssetsError::Mesh { file: file.to_owned(), why })?;
+            meshed = bfres_mesh::replace_mesh_for(model, &m, r.wears)
+                .map_err(|why| AssetsError::Mesh { file: file.to_owned(), why: why.to_string() })?;
+            meshed.as_slice()
+        }
+        None => model,
+    };
     let copy = bfres::rename_textures(model, &renames, Some(&file_name))
         .map_err(|why| AssetsError::CopiedModelRename { file: info.file.clone(), why })?;
     let mut made = Vec::with_capacity(textures.len() + 1);

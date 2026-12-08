@@ -21,6 +21,14 @@ use serde_json::{Value as J, json};
 
 /// The first address the fake game maps (above the guest's null page).
 const BASE: u64 = 0x10_0000_0000;
+/// The fake verb-name query's address (a function only: no memory there).
+const VERB_NAME_FN: u64 = 0x30_0000_0000;
+/// The fake Enum setter's and hit registrar's addresses, beside it (functions only). The functions the fake game added
+/// after upstream's are kept out of the world's allocations: one more of those moves every later record, and the
+/// engine's actor list comes out in the order of its set's slots, which the actors' addresses pick (a test that lists
+/// Link twice, as the statues and expressions examples do, reaches one or the other by them).
+const SET_ENUM_FN: u64 = 0x30_0000_0100;
+const REGISTER_DAMAGE_FN: u64 = 0x30_0000_0200;
 /// Flags of one kind a fake game holds.
 pub const FLAGS: u32 = 1024;
 /// A container's table's slots (twice the flags: a probe ends soon).
@@ -116,6 +124,29 @@ thread_local! {
     /// The game's Bool setter's calls (`flags.setBool`, which queues the value for the game's next update): each flag's
     /// hash and value, made at the end of the frame.
     static BOOL_SETS: std::cell::RefCell<Vec<(u32, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static ENUM_SETS: std::cell::RefCell<Vec<(u32, u32)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Each behaviour's verb, its name's text in this world's memory: what the game's verb-name query answers.
+    static VERB_TEXTS: std::cell::RefCell<HashMap<u32, u64>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// The behaviours a test names (`setActor`'s `behaviour`), each its own verb, the same for the whole run: the engine
+/// keeps a verb's name for the run (`game_core::actors::verb_name`), shared by every test thread.
+static VERB_NAMES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// The verb standing for a behaviour's name: from 1, never the verb that stands for another
+/// (`layout::actors::BSA_VERB_INNER`); `None` past the verbs the engine names.
+fn verb_of_name(name: &str) -> Option<u32> {
+    let mut names = VERB_NAMES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let at = match names.iter().position(|n| n == name) {
+        Some(i) => i,
+        None => {
+            names.push(name.to_owned());
+            names.len() - 1
+        }
+    };
+    let verb = 1 + u32::try_from(at).ok()?;
+    let verb = if verb >= la::BSA_VERB_INNER { verb + 1 } else { verb };
+    (verb < game_core::actors::BSA_VERBS).then_some(verb)
 }
 
 /// One of GameDataMgr's containers, as the fake game made it.
@@ -267,6 +298,9 @@ pub struct ActorSpec {
     pub lift: Option<game_core::actors::Lift>,
     /// The velocity it was last thrown with.
     pub thrown_velocity: Option<[f32; 3]>,
+    /// What its behaviour does now, a test's word (`Some(None)`: none): its BSA action's verb, named by the game's
+    /// query as the test named it.
+    pub behaviour: Option<Option<String>>,
 }
 
 /// Link's id among the engine's actors.
@@ -345,6 +379,8 @@ impl World {
         host_sys::fake::reset();
         locations::reset();
         BOOL_SETS.with_borrow_mut(Vec::clear);
+        ENUM_SETS.with_borrow_mut(Vec::clear);
+        VERB_TEXTS.with_borrow_mut(HashMap::clear);
         SPAWN_ASKS.with_borrow_mut(Vec::clear);
         SPAWN_DELETES.with_borrow_mut(Vec::clear);
         SPAWN_REFUSE.with_borrow_mut(Vec::clear);
@@ -515,6 +551,9 @@ impl World {
         locations::set(Location::actors_vtable, vtable);
         self.function(Location::actors_update);
         self.function(Location::rules_lifeApply);
+        // (the life component's registrar of an internal hit: actors.damage, its write made at the actor's update)
+        host_sys::fake::add_function(REGISTER_DAMAGE_FN, |_| host_sys::call::CallResult::default());
+        locations::set(Location::actors_registerDamage, REGISTER_DAMAGE_FN);
         // (a character controller's methods: what moves, turns and pushes an actor, compared at its vtable's slots)
         self.function(Location::actors_cctChangePosition);
         self.function(Location::actors_cctChangeRotation);
@@ -526,6 +565,24 @@ impl World {
         for q in game_core::queries::Query::ALL {
             self.function(q.location());
         }
+        // (the game's query naming a BSA action's verb: a behaviour's name, as a test set it (setActor's behaviour))
+        // (at an address of its own, outside the world's allocations: one more of those moves every later record, and
+        // a test that lists Link twice (`setActor` of a "Player") reaches one or the other by their addresses)
+        let verb_name = VERB_NAME_FN;
+        host_sys::fake::add_function(verb_name, |a| {
+            let node = a[0];
+            let cell = |at: usize| {
+                let b = host_sys::fake::read(node + at as u64, 8);
+                u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+            };
+            let v = host_sys::fake::read(cell(la::VERB_NODE_VERB_PTR), 4);
+            let verb = u32::from_le_bytes([v[0], v[1], v[2], v[3]]);
+            if let Some(text) = VERB_TEXTS.with_borrow(|t| t.get(&verb).copied()) {
+                host_sys::fake::write_u64(cell(la::VERB_NODE_ANSWER_PTR), text);
+            }
+            host_sys::call::CallResult::default()
+        });
+        locations::set(Location::actors_bsaVerbName, verb_name);
         // (the game's Bool setter: the value queued for its next update, made at the frame's end)
         let set_bool = self.alloc(8);
         host_sys::fake::add_function(set_bool, |a| {
@@ -535,6 +592,15 @@ impl World {
             host_sys::call::CallResult::default()
         });
         locations::set(Location::flags_setBool, set_bool);
+        // (the game's Enum setter, `(GameDataMgr, value, hash)`: queued as the Bool setter's)
+        let set_enum = SET_ENUM_FN;
+        host_sys::fake::add_function(set_enum, |a| {
+            if let (Ok(hash), Ok(value)) = (u32::try_from(a[2]), u32::try_from(a[1] & 0xffff_ffff)) {
+                ENUM_SETS.with_borrow_mut(|q| q.push((hash, value)));
+            }
+            host_sys::call::CallResult::default()
+        });
+        locations::set(Location::flags_setEnum, set_enum);
         let link = self.alloc(0x1000);
         let components = self.alloc(0x400);
         let movement = self.alloc(0x100);
@@ -771,16 +837,26 @@ impl World {
     /// Link hit (`game.damage`): his life lowered as the game lowers it, through the rules. His life before and
     /// after, `None` when he has none.
     pub fn damage_link(&mut self, hit: i32, from_player: bool) -> Option<(i32, i32)> {
-        let old = i32::try_from(self.number(Self::LIFE)?).ok()?;
-        let max = self.number(Self::MAX_LIFE).and_then(|m| i32::try_from(m).ok());
+        let (old, max) = self.link_life_in_step()?;
         let lc = self.link_life;
-        // (the component's parameters as his flags have them)
-        host_sys::fake::write(read_u64(lc + la::LIFE_CURRENT.offset()) + 8, &old.to_le_bytes());
-        host_sys::fake::write(read_u64(lc + la::LIFE_MAX.offset()) + 8, &max.unwrap_or(old).to_le_bytes());
         self.link_attacks(lc, from_player);
         let life = Self::hit_life(lc, old, max, hit);
         self.set_number(Self::LIFE, i64::from(life));
         Some((old, life))
+    }
+
+    /// Link's life component's parameters as his flags have them (the game keeps them in step): his life and maximum,
+    /// `None` when his life is not known.
+    fn link_life_in_step(&self) -> Option<(i32, Option<i32>)> {
+        let old = i32::try_from(self.number(Self::LIFE)?).ok()?;
+        let max = self.number(Self::MAX_LIFE).and_then(|m| i32::try_from(m).ok());
+        let lc = self.link_life;
+        if lc == 0 {
+            return None;
+        }
+        host_sys::fake::write(read_u64(lc + la::LIFE_CURRENT.offset()) + 8, &old.to_le_bytes());
+        host_sys::fake::write(read_u64(lc + la::LIFE_MAX.offset()) + 8, &max.unwrap_or(old).to_le_bytes());
+        Some((old, max))
     }
 
     /// An actor hit (`game.damage({ target })`), as [`World::damage_link`]. `None` when it has no life.
@@ -814,6 +890,14 @@ impl World {
         let record = self.alloc(0x100);
         host_sys::fake::write_u64(clock + ls::CLOCK_RECORD.offset(), record);
         self.clock_record = record;
+        // (the clock's own set, ExecuteWmSetTime's call: (world, seconds since midnight), its time manager the world's
+        // field the Debug tab checks; the record then reads the time set)
+        host_sys::fake::write_u64(world + game_core::layout::debug::WORLD_CLOCK.offset(), clock);
+        host_sys::fake::add_function(game_core::layout::debug::SET_TIME.0, move |a| {
+            host_sys::fake::write(record + ls::RECORD_FLAGS.offset(), &[0]);
+            host_sys::fake::write_u32(record + ls::RECORD_SECONDS.offset(), a[1] as u32);
+            CallResult::default()
+        });
     }
 
     fn make_events(&mut self) {
@@ -1708,6 +1792,30 @@ impl World {
         if let (Some(v), Some(body)) = (spec.velocity, game_core::actors::body(a.address)) {
             host_sys::fake::write(body + la::BODY_LINEAR_VELOCITY.offset(), &floats(&v));
         }
+        if let Some(behaviour) = &spec.behaviour {
+            // (the BSA component's slot 0: the action, its verb the behaviour's; none, no action)
+            let mut bsa = read_u64(a.components + la::BSA.offset());
+            if bsa == 0 {
+                bsa = self.alloc(0x200);
+                host_sys::fake::write_u64(a.components + la::BSA.offset(), bsa);
+            }
+            match behaviour.as_deref().and_then(|n| verb_of_name(n).map(|v| (n, v))) {
+                Some((name, verb)) => {
+                    let mut action = read_u64(bsa + la::BSA_SLOT.offset());
+                    if action == 0 {
+                        action = self.alloc(0x100);
+                        host_sys::fake::write_u64(bsa + la::BSA_SLOT.offset(), action);
+                    }
+                    host_sys::fake::write_u32(action + la::BSA_VERB.offset(), verb);
+                    if VERB_TEXTS.with_borrow(|t| !t.contains_key(&verb)) {
+                        let text = self.alloc(NAME);
+                        host_sys::fake::write(text, &name_bytes(name));
+                        VERB_TEXTS.with_borrow_mut(|t| t.insert(verb, text));
+                    }
+                }
+                None => host_sys::fake::write_u64(bsa + la::BSA_SLOT.offset(), 0),
+            }
+        }
         if spec.lift.is_some() || spec.thrown_velocity.is_some() {
             let mut l = read_u64(a.components + la::LIFTABLE.offset());
             if l == 0 {
@@ -1989,15 +2097,32 @@ impl World {
         for (hash, v) in BOOL_SETS.with_borrow_mut(std::mem::take) {
             self.set_flag_hash(hash, &FlagValue::Bool(v));
         }
+        for (hash, v) in ENUM_SETS.with_borrow_mut(std::mem::take) {
+            self.set_flag_hash(hash, &FlagValue::Enum(v));
+        }
         if matches!(self.mode, Mode::Play | Mode::Movie) {
             // (each actor's update makes the writes published for it: the site actors.write, played here)
             if self.link_here {
                 // (his writes: an air peak reset (always a write of its own) made as the site makes it, his y into his
-                //  life component and his fall start; the fake game takes no other write of his, which ages out, as
-                //  one his update never took)
+                //  life component and his fall start, and a mod's hit (below); the fake game takes no other write of
+                //  his, which ages out, as one his update never took)
                 let link = self.link;
                 let reset = game_core::actors::WriteKinds::AIR_PEAK;
                 game_core::actors::fake_writes(link, Some(reset), &mut |_| game_core::player::reset_air_peak_of(link));
+                // (a mod's hit on Link, taken at his update as the game's own hits: through the rules, at his life)
+                let mut made = Vec::new();
+                game_core::actors::fake_writes(self.link, Some(game_core::actors::WriteKinds::DAMAGE), &mut |e| {
+                    made.push(*e);
+                    true
+                });
+                for e in made {
+                    if e.what & game_core::actors::WriteKinds::DAMAGE.bits() != 0
+                        && let Some((_, life)) = self.damage_link(e.damage, true)
+                    {
+                        self.actor_writes.push(serde_json::json!({ "key": "link", "damage": e.damage, "life": life }));
+                    }
+                }
+                self.link_life_in_step();
                 use game_core::layout::pose as lpose;
                 host_sys::fake::write_u32(self.link + lpose::FRAME_FLAGS.offset(), 0);
                 self.link_held = game_core::pose::fake_hold(self.link);

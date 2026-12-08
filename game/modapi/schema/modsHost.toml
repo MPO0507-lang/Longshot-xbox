@@ -72,6 +72,14 @@ export interface ModsHostPage {
   readonly effects: readonly { readonly index: number; readonly point: "beforeUpscale" | "afterUpscale" | "beforeHud";
     readonly on: boolean; readonly playerOn: boolean; readonly state: "waiting" | "running" | "stopped" | "unsupported";
     readonly gpuMs: number; readonly why: string }[];
+  /** The campaign it is (its mod.toml's `[campaign]`), on or off: what `system/campaigns` offers at the title screen;
+   * null for a mod that is none. */
+  readonly campaign: {
+    readonly title: string;
+    readonly description: string;
+    /** Its `[campaign.titleScreen]`: files of its folder (null: the game's own). */
+    readonly titleScreen: { readonly logo: string | null; readonly video: string | null; readonly music: string | null };
+  } | null;
 }
 /** One mod of the list. */
 export interface ModsHostMod {

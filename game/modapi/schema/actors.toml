@@ -60,8 +60,9 @@ contexts = ["mod"]
 method = true
 doc = """Hits an actor through the game's own damage path, as from `source`: at the actor's next update the game registers \
 the hit, applies the mods' damage rules, lowers its life and, at 0, runs its own death and drops. In play only, for any \
-living actor with health but Link (enemies, and characters with health too), from any live source actor; a hit at or \
-above the life is a kill, and the game's own invulnerability after a hit still holds. Not a weapon: no collision, \
+living actor with health (enemies, characters with health, and Link: his hit lowers his life where the game's own hits \
+do, so Heart protection and the damage-taken rules see it, as seen in a game run), from any live source actor; a hit \
+at or above the life is a kill, and the game's own invulnerability after a hit still holds. Not a weapon: no collision, \
 shield or place on the body. The game is told every such hit is the player's (`sourceKind` `player`). True means \
 queued, not that it landed: `damaged`, `died` and `info()` tell. Each call is its own hit, never merged, among the 64 \
 actor writes a mod makes a frame; one its actor does not take within three frames is dropped. When the game's table of \

@@ -243,6 +243,8 @@ impl Session {
         api::services::images::set_inline(true);
         // (the mods' sites' slots are the process's: a game before this one's let go)
         game_sites::modsite::fake_reset();
+        // (no navmesh until a test sets one: game.navmesh)
+        game_core::nav::set_test_navmesh(None);
         let disk = Arc::new(TestDisk::new());
         let main = MainThread::for_tests();
         // (longshot_options.ini, as a test sets and reads its lines: game.setOptionsLine, game.optionsLine)
@@ -284,6 +286,8 @@ impl Session {
             mods_tab: Some(Arc::new(super::menu::FakeModsTab) as Arc<dyn api::services::host::ModsTabHost>),
             // (the settings a restart applies, as a test gives them: game.menu.status({ restart }))
             at_start: Some(Arc::new(super::menu::FakeAtStart) as Arc<dyn api::services::host::SettingsAtStart>),
+            // (the game's textures a model names, game:<name>: the fake game has none, each one a grey texel)
+            game_textures: Some(Arc::new(super::gfx::FakeGameTextures) as Arc<dyn api::services::host::GameTextures>),
             // (a mod's screen effects compiled from its .glsl, as the game compiles them)
             shaders: Some(Arc::new(effect_compiler::Plain) as Arc<dyn api::services::host::ShaderCompiler>),
             // (the Mods tab draws the permission prompts: a test is the player who answers them, `game.answer`)
@@ -374,6 +378,13 @@ impl Session {
             controls: Vec::new(),
             answers: Vec::new(),
         };
+        // (the mod's manifest, and the shared source of the dependencies found beside it, before its test files load:
+        // their static imports of `mod:<id>/<path>` link then, before any game.addMod)
+        let id = ModId::new(manifest_for_systems.id.as_str());
+        services.set_manifest(&id, Some(Arc::clone(&manifest_for_systems)));
+        for (dep, dir, shares) in crate::files::shared_dependencies(root, &manifest_for_systems) {
+            services.set_shared_source(&ModId::new(dep.as_str()), Some((dir, shares)));
+        }
         Self { main, services, scripts, game: Rc::new(RefCell::new(game)), rings, echoed: 0, echoed_tests: 0 }
     }
 
@@ -517,6 +528,13 @@ impl Session {
         self.services.set_previews_on(self.game.borrow().previews.clone());
         self.services.set_removed_features(self.game.borrow().removed.clone());
         self.services.set_start(&root, true);
+        // (the title screen as a game start leaves it: the game's logo, no entry; its logo swappable, as with a mod
+        // listing ui.title)
+        api::textures::stand_in_logo_swappable(true);
+        api::textures::set_title_logo(None);
+        api::title_media::set_video(None);
+        api::title_media::set_music(None);
+        game_core::title_menu::set_entry(None);
         // (the system mods it depends on start first, as the game starts its own before the player's; one switched off
         // is linked still, as the build's are: its exports are known, its calls refused while it does not run)
         // (and the mods beside it the resolver chose: the stand-ins, the added mods not switched off)
@@ -529,6 +547,24 @@ impl Session {
         };
         resolved.push((id.clone(), Arc::clone(&manifest)));
         self.services.set_resolved(resolved);
+        // (every mod's shared source where its dependents' imports find it, as the loader puts it before the content
+        // stage: the tested mod's, and each added beside it, before any of them starts)
+        self.services.set_shared_source(&id, Some((root.clone(), manifest.shares.clone())));
+        // (and, as the loader finds every installed mod's, the shared source of each added mod's own dependencies found
+        // beside it: an added mod's imports resolve through its own dependencies, not only the tested mod's)
+        let added: Vec<(ModId, PathBuf, Arc<ModManifest>)> = self
+            .game
+            .borrow()
+            .added
+            .iter()
+            .map(|a| (ModId::new(a.id.as_str()), a.root.clone(), Arc::clone(&a.manifest)))
+            .collect();
+        for (a, r, m) in added {
+            for (dep, dir, shares) in crate::files::shared_dependencies(&r, &m) {
+                self.services.set_shared_source(&ModId::new(dep.as_str()), Some((dir, shares)));
+            }
+            self.services.set_shared_source(&a, Some((r, m.shares.clone())));
+        }
         self.start_systems();
         super::beside::start_stand_ins(&self.main, &mut self.services, &self.game);
         self.start_added(false, true);
@@ -537,6 +573,14 @@ impl Session {
         }
         self.services.perms.get_mut().listed(id.as_str(), Some(list.as_str()), system);
         self.services.set_mod_root(&id, Some(root.clone()));
+        if let Some(folder) = &manifest.anchor {
+            // The fake game's campaigns are the mods added from their folders (`game.addMod`).
+            let anchored = self.campaign_root().map(|c| c.join(folder));
+            if anchored.is_none() {
+                host_sys::log::warn(&format!("mods: {id}: no campaign for its anchored folder \"{folder}\""));
+            }
+            self.services.set_files_root(&id, anchored);
+        }
         // (the content stage: once, before the entry, as the loader runs it at the game's start; its module runs with
         // the mod's grants, every permission it requires among them)
         if let Some(module) = manifest.content.clone()
@@ -689,10 +733,23 @@ impl Session {
             } else {
                 Side::Failed(format!("a mod it needs did not start ({tested})"))
             };
+            // (as the game's log says it of a mod that did not start)
+            if let Side::Failed(why) = &side {
+                host_sys::log::warn(&format!("mods: {id}: did not start: {why}"));
+            }
             if let Some(a) = self.game.borrow_mut().added.iter_mut().find(|a| a.id == id.as_str()) {
                 a.side = side;
             }
         }
+    }
+
+    /// The campaign the fake game plays: the tested mod when it is one, else a campaign added beside it (`game.addMod`).
+    fn campaign_root(&self) -> Option<PathBuf> {
+        let g = self.game.borrow();
+        if g.manifest.campaign.is_some() {
+            return Some(g.root.clone());
+        }
+        g.added.iter().find(|a| a.manifest.campaign.is_some()).map(|a| a.root.clone())
     }
 
     /// A player's mod beside the tested one started: where it is after.
@@ -710,6 +767,30 @@ impl Session {
         let system = id.as_str().starts_with("system/");
         self.services.perms.get_mut().listed(id.as_str(), Some(list.as_str()), system);
         self.services.set_mod_root(id, Some(root.clone()));
+        // (its manifest before its content stage, as the loader has it: its dependencies are what its content module
+        // may import, `mod:<id>/<path>`)
+        self.services.set_manifest(id, Some(Arc::clone(m)));
+        if let Some(folder) = &m.anchor {
+            // (a campaign's submod beside it: anchored at the campaign, the tested mod or one added)
+            let anchored = self.campaign_root().map(|c| c.join(folder));
+            if anchored.is_none() {
+                host_sys::log::warn(&format!("mods: {id}: no campaign for its anchored folder \"{folder}\""));
+            }
+            self.services.set_files_root(id, anchored);
+        }
+        // (its content stage, as the loader runs every mod's at the game's start: what it declares is in the game)
+        if let Some(module) = m.content.clone() {
+            self.services.perms.get_mut().started(id.as_str(), Grants::from_names(names.iter().copied()));
+            let lang = m.default_language.clone().unwrap_or_default();
+            let saved = grants.contains("save.flags");
+            let actors = self.game.borrow().romfs_actors.clone();
+            let r = super::content::stage(&self.services, id, &root, &module, &lang, saved, actors.as_deref());
+            self.services.perms.get_mut().gone(id.as_str());
+            self.game.borrow().reader.staged(&r["outputs"]);
+            if let Some(a) = self.game.borrow_mut().added.iter_mut().find(|a| a.id == id.as_str()) {
+                a.content = Some(r);
+            }
+        }
         self.services.mod_starting(&self.main, id, m, &Grants::from_names(names.iter().copied()), system);
         for (key, json) in settings {
             self.services.menu_setting(&self.main, id.as_str(), &key, Some(json.as_str()));

@@ -213,6 +213,34 @@ fn a_mod_without_its_grant_waits_and_the_prompt_asks() {
     assert!(written.contains("\"granted\": [\"storage\"]"), "{written}");
 }
 
+/// A development mod (`LONGSHOT_DEV_MODS`) is granted its manifest's permissions by the developer's launch, as its
+/// network grants are: it starts at once, every start (its content module too: a grant asked in the game came after
+/// the start, and was never kept). The unsafe tier is still the trust file's alone; nothing is written to the profile.
+#[test]
+fn a_development_mod_is_granted_its_safe_permissions_by_the_launch() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/dev/hud/mod.toml", script_mod("a/hud", "\"storage\",\"ui.hud\""));
+    disk.put("/dev/sites/mod.toml", script_mod("a/sites", "\"storage\",\"hooks.unsafe\""));
+    disk.put("/p/profile.json", "{\"v\": 1, \"mods\": []}");
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    prompting(&services);
+    let mut cfg = config(&disk, &[]);
+    cfg.dev_mods = vec![PathBuf::from("/dev/hud"), PathBuf::from("/dev/sites")];
+    let mut l = Loader::new(cfg);
+    l.start(&main, &mut services);
+    let hud = &l.rows()[l.row("a/hud").unwrap()];
+    assert_ne!(hud.state, State::Waits, "{}", hud.why);
+    let sites = &l.rows()[l.row("a/sites").unwrap()];
+    assert_eq!(sites.state, State::Waits, "the unsafe tier is the trust file's");
+    assert!(sites.why.starts_with("it waits for the player to grant: hooks.unsafe."), "{}", sites.why);
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(s.started, ["a/hud"]);
+    assert_eq!(disk.text("/p/profile.json").unwrap(), "{\"v\": 1, \"mods\": []}", "the profile is not written");
+}
+
 /// A host whose renderer draws no permission prompt (`Drawn::prompts` false): a mod that lacks a grant waits, saying
 /// where to grant it, and no prompt waits for an answer that cannot come.
 #[test]
@@ -2094,6 +2122,34 @@ fn a_development_mod_loads_and_is_never_the_profiles() {
     assert!(text.contains("\"on\": false") && !text.contains("a/hud"), "{text}");
 }
 
+/// A development mod stays on through the Mods tab's re-resolutions (another mod switched, a system mod started again):
+/// the profile's list does not name it, and its switch is the run's, not the list's. (It was off for the tab's switch
+/// frame: a campaign of `LONGSHOT_DEV_MODS` stopped as "turned off in the Mods tab" at the first switch of any mod.)
+#[test]
+fn a_development_mod_stays_on_when_the_tab_switches_another() {
+    let disk = Arc::new(MemDisk::new());
+    files_mod(&disk, "grass");
+    disk.put("/dev/hud/mod.toml", script_mod("a/hud", ""));
+    disk.put(
+        "/p/profile.json",
+        "{\"v\": 1, \"mods\": [{\"id\": \"local/grass\", \"path\": \"mods/grass\", \"on\": true}]}",
+    );
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut cfg = config(&disk, &[]);
+    cfg.dev_mods = vec![PathBuf::from("/dev/hud")];
+    let mut l = Loader::new(cfg);
+    l.start(&main, &mut services);
+    let hud = l.row("a/hud").expect("the development mod's row");
+    assert!(l.rows()[hud].switch_on, "on for its run, though the profile's list does not name it");
+    l.tab().edit(Edit::Switch { id: "local/grass".into(), on: false });
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    let hud = l.row("a/hud").expect("the development mod's row");
+    assert!(l.rows()[hud].switch_on && !l.rows()[hud].turning_off, "still on after another mod's switch");
+    assert!(!s.stopped.iter().any(|id| id == "a/hud"), "not stopped: {:?}", s.stopped);
+}
+
 /// Without the builder's mod store (`LONGSHOT_MOD_STORE`) there are no source mods: one is left out, its entry kept,
 /// and nothing is unpacked or read for it.
 #[test]
@@ -2512,9 +2568,16 @@ impl crate::script::ContentRunner for Declares {
             }
             let mut host = StageHost;
             let mut cx = crate::call::CallCx::elsewhere(crate::call::Context::Content, m.id, &mut host);
-            let def = crate::value::Json::parse(def).map_err(|e| e.message)?;
+            let def = if kind == "item_from" {
+                // (`item_from <path>`: the item's declaration read from a file of the mod's, as a library reads data)
+                use crate::bindings::FilesApi;
+                let text = FilesApi::text_sync(services, &mut cx, def.trim()).map_err(|e| e.message)?;
+                crate::value::Json::parse(&text).map_err(|e| e.message)?
+            } else {
+                crate::value::Json::parse(def).map_err(|e| e.message)?
+            };
             let r = match kind {
-                "item" => ContentApi::item(services, &mut cx, &def).map(drop),
+                "item" | "item_from" => ContentApi::item(services, &mut cx, &def).map(drop),
                 "patch" => ContentApi::patch(services, &mut cx, &def),
                 "sound" => ContentApi::sound(services, &mut cx, &def).map(drop),
                 _ => return Err(format!("no kind {kind}")),
@@ -2679,6 +2742,44 @@ fn the_plan_is_kept_and_a_start_with_the_same_files_runs_no_module() {
     disk.put("/p/mods/mooki/boots/content.js", "item {\"id\": \"shoes\", \"from\": \"Item_Boots_Iron\"}");
     start(&mut run);
     assert_eq!(run.ran.len(), 2);
+}
+
+/// A library mod (`anchor`) of a campaign: its content module reads the campaign's data, as its entry does, and a
+/// change of that data runs the module again (the plan's key holds it).
+#[test]
+fn a_library_s_content_module_reads_the_campaign_s_data_and_follows_its_changes() {
+    let disk = Arc::new(MemDisk::new());
+    content_mod(&disk, "mooki/items", "item_from items.json", "\"content.add\"");
+    let lib = disk.text("/p/mods/mooki/items/mod.toml").unwrap();
+    disk.put("/p/mods/mooki/items/mod.toml", format!("{lib}anchor = \"data\"\n"));
+    disk.put("/p/mods/mooki/items/items.json", "{\"id\": \"not-the-campaign-s\", \"from\": \"Item_Boots_Iron\"}");
+    disk.put(
+        "/p/mods/mooki/story/mod.toml",
+        "id = \"mooki/story\"\nname = \"Story\"\nversion = \"1.0.0\"\napi = \"0.3\"\nsaves = \"separate\"\n\
+         dependencies = [\"mooki/items\"]\n[campaign]\ntitle = \"Story\"\n",
+    );
+    disk.put("/p/mods/mooki/story/data/items.json", "{\"id\": \"lantern\", \"from\": \"Item_Boots_Iron\"}");
+    disk.put(
+        "/p/profile.json",
+        "{\"mods\":[{\"id\":\"mooki/story\"},{\"id\":\"mooki/items\",\"granted\":[\"content.add\"]}]}",
+    );
+    let rom = boots_game(&disk);
+    let mut run = Declares { disk: Arc::clone(&disk), ran: Vec::new() };
+    let start = |run: &mut Declares| {
+        let mut stage = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+        let mut l = Loader::new(config(&disk, &[]));
+        assert_eq!(l.content_stage(&mut stage, run, &rom), 1, "the library's module runs");
+        let id = ModId::new("mooki/items");
+        (stage.content_resolve(&id, ":lantern"), stage.content_resolve(&id, ":torch"))
+    };
+    let (lantern, _) = start(&mut run);
+    assert!(lantern.is_some(), "the item is the campaign's data/items.json, not the library's own items.json");
+    start(&mut run);
+    assert_eq!(run.ran.len(), 1, "the same data: the kept plan");
+    disk.put("/p/mods/mooki/story/data/items.json", "{\"id\": \"torch\", \"from\": \"Item_Boots_Iron\"}");
+    let (_, torch) = start(&mut run);
+    assert_eq!(run.ran.len(), 2, "the campaign's data changed: the module runs again");
+    assert!(torch.is_some());
 }
 
 #[test]
@@ -5401,4 +5502,197 @@ fn a_rebuild_off_the_thread_with_no_room_leaves_the_mod_waiting() {
     assert!(served(&LAYERS, &disk, "UI/x.bin").is_none());
     assert!(note(&l, "local/grass").contains("larger than what the running game made room for"));
     assert_ne!(l.changed(), 0, "the restart that applies it is offered");
+}
+
+// ---- a campaign's inline submods (docs: campaigns.md, Submods)
+
+/// A campaign `mooki/story` in the mods folder, with its inline submod `mods/look` (`mooki/story.look`, no script), and
+/// a mod of the player's `a/plain`; the profile's list as given.
+fn campaign_with_inline(disk: &MemDisk, list: &str) {
+    disk.put(
+        "/p/mods/mooki/story/mod.toml",
+        "id = \"mooki/story\"\nname = \"Story\"\nversion = \"1.0.0\"\napi = \"0.3\"\nsaves = \"separate\"\n\
+         dependencies = [\"mooki/story.look\"]\n[campaign]\ntitle = \"Story\"\n",
+    );
+    disk.put(
+        "/p/mods/mooki/story/mods/look/mod.toml",
+        "id = \"mooki/story.look\"\nname = \"Look\"\nversion = \"0.1.0\"\napi = \"0.3\"\n",
+    );
+    disk.put("/p/mods/a/plain/mod.toml", "id = \"a/plain\"\nname = \"Plain\"\nversion = \"1.0.0\"\napi = \"0.3\"\n");
+    disk.put("/p/profile.json", list);
+}
+
+#[test]
+fn a_campaign_s_inline_submod_loads_from_its_folder_while_the_campaign_is_played() {
+    let disk = Arc::new(MemDisk::new());
+    campaign_with_inline(&disk, "{\"mods\":[{\"id\":\"mooki/story\"},{\"id\":\"a/plain\"}]}");
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    let look = l.rows().iter().find(|r| r.id == "mooki/story.look").expect("a row of its own, found in the campaign");
+    assert_eq!(look.inline_of.as_deref(), Some("mooki/story"));
+    assert_eq!(look.path, Path::new("/p/mods/mooki/story/mods/look"));
+    assert!(look.enabled, "on with its campaign: the player turns the story on, not each of its mods");
+    assert_eq!(l.campaign(), Some("mooki/story"));
+    assert!(l.loads("mooki/story") && l.loads("mooki/story.look"), "the campaign and its own submod load");
+    assert!(!l.loads("a/plain"), "only the campaign's own mods load while it is played");
+}
+
+#[test]
+fn a_campaign_s_inline_submod_never_loads_without_it() {
+    let disk = Arc::new(MemDisk::new());
+    campaign_with_inline(
+        &disk,
+        "{\"mods\":[{\"id\":\"mooki/story\",\"on\":false},{\"id\":\"mooki/story.look\"},{\"id\":\"a/plain\"}]}",
+    );
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    assert_eq!(l.campaign(), None);
+    assert!(l.loads("a/plain"), "the game's own story: the player's mods load");
+    assert!(!l.loads("mooki/story.look"), "switched on, but its campaign is not played");
+    let look = l.rows().iter().find(|r| r.id == "mooki/story.look").unwrap();
+    assert!(look.why.contains("only while that campaign is played"), "{}", look.why);
+}
+
+#[test]
+fn an_installed_copy_of_an_inline_submod_is_left_out_for_the_campaign_s() {
+    let disk = Arc::new(MemDisk::new());
+    campaign_with_inline(&disk, "{\"mods\":[{\"id\":\"mooki/story\"}]}");
+    disk.put(
+        "/p/mods/mooki/look-copy/mod.toml",
+        "id = \"mooki/story.look\"\nname = \"Look\"\nversion = \"0.1.0\"\napi = \"0.3\"\n",
+    );
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    let rows: Vec<_> = l.rows().iter().filter(|r| r.id == "mooki/story.look").collect();
+    assert_eq!(rows.len(), 1, "one row an id");
+    assert_eq!(rows[0].path, Path::new("/p/mods/mooki/story/mods/look"), "the campaign's own copy");
+    assert!(l.loads("mooki/story.look"));
+}
+
+/// Packages held in memory: each a list of (name, text), unpacked into the test's disk.
+struct MemPackages {
+    disk: Arc<MemDisk>,
+    files: Vec<(PathBuf, Vec<(&'static str, &'static str)>)>,
+}
+
+struct MemPackage {
+    disk: Arc<MemDisk>,
+    name: String,
+    files: Vec<(&'static str, &'static str)>,
+}
+
+impl package::Package for MemPackage {
+    fn manifest(&self) -> Result<bool, package::PackageError> {
+        Ok(self.files.iter().any(|(n, _)| *n == "mod.toml"))
+    }
+    fn read(&self, name: &str, _limit: usize) -> Result<Vec<u8>, package::PackageError> {
+        self.files
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, t)| t.as_bytes().to_vec())
+            .ok_or_else(|| package::PackageError::Missing(name.to_owned()))
+    }
+    fn names(&self) -> Vec<String> {
+        self.files.iter().map(|(n, _)| (*n).to_owned()).collect()
+    }
+    fn unpack(&self, cache: &Path) -> Result<PathBuf, package::PackageError> {
+        let root = cache.join(&self.name);
+        for (n, t) in &self.files {
+            self.disk.put(root.join(n).to_str().unwrap(), *t);
+        }
+        Ok(root)
+    }
+}
+
+impl package::Packages for MemPackages {
+    fn open(&self, path: &Path) -> Result<Box<dyn package::Package>, package::PackageError> {
+        let (_, files) = self.files.iter().find(|(p, _)| p == path).ok_or(package::PackageError::Unsupported)?;
+        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        Ok(Box::new(MemPackage { disk: Arc::clone(&self.disk), name, files: files.clone() }))
+    }
+}
+
+#[test]
+fn a_campaign_package_s_inline_submods_load_from_it() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/story.lsmod", "(a package)");
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"mooki/story\"}]}");
+    let story = "id = \"mooki/story\"\nname = \"Story\"\nversion = \"1.0.0\"\napi = \"0.3\"\nsaves = \"separate\"\n\
+                 dependencies = [\"mooki/story.look\"]\n[campaign]\ntitle = \"Story\"\n";
+    let look = "id = \"mooki/story.look\"\nname = \"Look\"\nversion = \"0.1.0\"\napi = \"0.3\"\n";
+    let mut cfg = config(&disk, &[]);
+    cfg.packages = Arc::new(MemPackages {
+        disk: Arc::clone(&disk),
+        files: vec![(PathBuf::from("/p/mods/story.lsmod"), vec![("mod.toml", story), ("mods/look/mod.toml", look)])],
+    });
+    let mut l = Loader::new(cfg);
+    l.scan();
+    let row = l.rows().iter().find(|r| r.id == "mooki/story.look").expect("the package's submod, a row of its own");
+    assert_eq!(row.inline_of.as_deref(), Some("mooki/story"));
+    assert!(row.path.starts_with("/g/modcache/packages"), "read from the unpacked package: {}", row.path.display());
+    assert!(l.loads("mooki/story") && l.loads("mooki/story.look"));
+}
+
+/// A library of shared source alone (no entry, no content module) starts as one that runs nothing: its dependents
+/// import its files (docs: mods-together.md#shared-source).
+#[test]
+fn a_library_of_shared_source_alone_loads_and_its_dependents_import_it() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put(
+        "/p/mods/a/lib/mod.toml",
+        "id = \"a/lib\"\nname = \"Lib\"\nversion = \"1.0.0\"\napi = \"0.3\"\nruntime = \"js\"\nshares = [\"src/\"]\n",
+    );
+    disk.put("/p/mods/a/lib/src/x.ts", "export const x = 1;\n");
+    disk.put(
+        "/p/mods/a/app/mod.toml",
+        "id = \"a/app\"\nname = \"App\"\nversion = \"1.0.0\"\napi = \"0.3\"\nruntime = \"js\"\nentry = \"main.js\"\n\
+         dependencies = [\"a/lib >= 1.0.0\"]\n",
+    );
+    disk.put("/p/mods/a/app/main.js", "");
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/lib\",\"on\":true},{\"id\":\"a/app\",\"on\":true}]}");
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, &[]));
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    for _ in 0..4 {
+        l.frame(&main, &mut services, &mut s);
+    }
+    let lib = &l.rows()[l.row("a/lib").unwrap()];
+    assert_eq!(lib.state, State::Content, "{}", lib.why);
+    let root = services.share_ok(&ModId::new("a/app"), crate::call::Context::Mod, "a/lib", Some("src/x.ts"));
+    assert_eq!(root, Ok(PathBuf::from("/p/mods/a/lib")));
+}
+
+/// A hot reload stages one changed mod with services of its own: its content module still imports a library's shared
+/// source (it failed with "shares no source", and the mod's content was dropped while the game ran).
+#[test]
+fn a_hot_reload_s_content_stage_reaches_a_library_s_shared_source() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put(
+        "/p/mods/a/lib/mod.toml",
+        "id = \"a/lib\"\nname = \"Lib\"\nversion = \"1.0.0\"\napi = \"0.3\"\nruntime = \"js\"\nshares = [\"src/\"]\n",
+    );
+    disk.put("/p/mods/a/lib/src/x.ts", "export const x = 1;\n");
+    disk.put(
+        "/p/mods/a/app/mod.toml",
+        "id = \"a/app\"\nname = \"App\"\nversion = \"1.0.0\"\napi = \"0.3\"\nruntime = \"js\"\nmultiplayer = \"all\"\ncontent = \"content.js\"\npermissions = [\"content.add\"]\n\
+         dependencies = [\"a/lib >= 1.0.0\"]\n",
+    );
+    disk.put("/p/mods/a/app/content.js", "");
+    disk.put(
+        "/p/profile.json",
+        "{\"mods\":[{\"id\":\"a/lib\",\"on\":true},{\"id\":\"a/app\",\"on\":true,\"granted\":[\"content.add\"]}]}",
+    );
+    let rom = boots_game(&disk);
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    // (the hot reload's own services, as LayersHost::stage makes them)
+    let mut stage = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut run = Declares { disk: Arc::clone(&disk), ran: Vec::new() };
+    let staged = l.content_stage_one(&mut stage, &mut run, &rom, "a/app");
+    assert!(staged, "its content staged");
+    assert_eq!(run.ran, ["a/app"], "its module ran");
+    let root = stage.share_ok(&ModId::new("a/app"), crate::call::Context::Mod, "a/lib", Some("src/x.ts"));
+    assert_eq!(root, Ok(PathBuf::from("/p/mods/a/lib")));
 }

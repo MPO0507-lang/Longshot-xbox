@@ -15946,6 +15946,8 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     if (picture && scene_takers_no_engine()) temporal_note_picture(picture, picture_level);
     world_depth_at(cmd, s, p);   // (longshot: the mods' World roots' depth test, before an upscaler takes the dispatch)
     scene_upscale_at(s, p);      // (longshot: stamp 3D gameplay scene across all upscale/native routes for frame generation)
+    // (longshot: the mods' models drawn into the scene, before the upscale reads it: vk_world_layer.h world_layer_scene)
+    if (picture && !sharpen_only && world_layer_any() && world_layer_scene(cmd, scene_in, scene_format)) bound().reset();
     if (picture && !sharpen_only && fx_on && fx_run(cmd, MKWVK_FX_BEFORE_UPSCALE, scene_in, scene_format, scene_swizzled))
         bound().reset();   // (the effects bound pipelines of their own; the dispatch's descriptors are pushed again: fx_run)
     if (fsr3_stand_in(cmd, s, p)) return finish_upscale_picture(cmd, picture, picture_level, scene_in, !sharpen_only, !sharpen_only), void(st_dispatches++);

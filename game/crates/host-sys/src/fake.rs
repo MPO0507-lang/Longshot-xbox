@@ -742,6 +742,9 @@ struct PadHost {
     rumbles: Vec<(f64, i32)>,
     motion: Option<crate::input::Motion>,
     device: i32,
+    /// The figure tags held to the reader, and the last one's model (`hos_nfc_taps`).
+    nfc_taps: u32,
+    nfc_model: [u8; 8],
 }
 
 /// Sets the player's controller as the game last read it (`hos_pad_last`'s record: the HID's bits, sticks of
@@ -773,6 +776,18 @@ pub fn set_pad_device(device: i32) {
 
 pub(crate) fn pad_device() -> i32 {
     with(|h| h.pad.device)
+}
+
+/// A figure tag (amiibo) held to the reader: its model, pages 21 and 22 (`hos_nfc_taps`).
+pub fn tap_nfc(model: [u8; 8]) {
+    with(|h| {
+        h.pad.nfc_taps += 1;
+        h.pad.nfc_model = model;
+    });
+}
+
+pub(crate) fn nfc_taps() -> (u32, [u8; 8]) {
+    with(|h| (h.pad.nfc_taps, h.pad.nfc_model))
 }
 
 /// Makes every read of the last record torn (`hos_pad_last`'s -1), or not.

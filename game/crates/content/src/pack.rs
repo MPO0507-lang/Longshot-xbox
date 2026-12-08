@@ -16,7 +16,7 @@
 //!
 //! **A spec.** Text, a line a fact: `longshot content pack 1` first, then `name <name>`, `from <actor>`, and lines
 //! `component <ref> <patch file>`, `add-file <ref> <member>`, `add-from <ref> <actor>`, `remove <ref>`,
-//! `tree <id> <spec file> <member>`, plus `model ...`, `game-model ...`, `skin-model <project>` and
+//! `param <entry> <actor|-> <patch file|->`, `tree <id> <spec file> <member>`, plus `model ...`, `game-model ...`, `skin-model <project>` and
 //! `skin <texture> <format> <file>` lines that other steps read. A line is at most 699 bytes (the rest is cut, as the
 //! C cut it: the stage writes none so long).
 //!
@@ -123,6 +123,20 @@ pub enum PackError {
         donor: String,
         /// The reference.
         reference: String,
+    },
+    /// A `param` line's actor has no GameParameterTable.
+    #[error("{actor} has no GameParameterTable")]
+    NoTable {
+        /// The actor.
+        actor: String,
+    },
+    /// A `param` line's entry is not in its actor's GameParameterTable (nor in its parents').
+    #[error("{actor}'s GameParameterTable has no {entry}")]
+    NoTableEntry {
+        /// The actor whose table it was looked for in.
+        actor: String,
+        /// The entry.
+        entry: String,
     },
     /// A file a copied component needs is not in the donor's pack.
     #[error("{member} is not in the pack it is copied from")]
@@ -308,6 +322,8 @@ impl PackError {
             PackError::NoDonorPack { .. } => "pack.no_donor_pack",
             PackError::NoDonorComponent { .. } => "pack.no_donor_component",
             PackError::NotInDonor { .. } => "pack.not_in_donor",
+            PackError::NoTable { .. } => "pack.no_table",
+            PackError::NoTableEntry { .. } => "pack.no_table_entry",
             PackError::ComponentNotInPack { .. } => "pack.component_not_in_pack",
             PackError::Changes { .. } => "pack.changes",
             PackError::NoType { .. } => "pack.no_type",
@@ -348,6 +364,9 @@ enum LineKind {
     AddFrom,
     /// `remove <ref>`: the reference set to "".
     Remove,
+    /// `param <entry> <actor|-> <patch file|->`: an entry of the actor's GameParameterTable (`ShowItemReplaceEventParam`),
+    /// that actor's (`-`: its own) copied, changed by the patch (`-`: none).
+    Param,
     /// `tree <id> <spec file> <member>`: a behaviour tree copied and changed.
     Tree,
 }
@@ -394,11 +413,12 @@ impl Spec {
     /// of 300 bytes or more, a reference of 80 or more. Other lines (`model ...`, `skin ...`) are passed over.
     #[must_use]
     pub fn parse(text: &[u8]) -> Option<Spec> {
-        const KINDS: [(&str, LineKind, usize); 5] = [
+        const KINDS: [(&str, LineKind, usize); 6] = [
             ("component ", LineKind::Component, 2),
             ("add-file ", LineKind::AddFile, 2),
             ("add-from ", LineKind::AddFrom, 2),
             ("remove ", LineKind::Remove, 1),
+            ("param ", LineKind::Param, 3),
             ("tree ", LineKind::Tree, 3),
         ];
         let mut lines = spec_lines(text);
@@ -446,12 +466,13 @@ impl Spec {
         (!s.name.is_empty() && !s.from.is_empty()).then_some(s)
     }
 
-    /// The actors whose packs the spec copies components from (its `add-from` lines), each once, in order (each name
-    /// cut to 63 bytes).
+    /// The actors whose packs the spec copies components from (its `add-from` lines, and the `param` lines naming an
+    /// actor), each once, in order (each name cut to 63 bytes).
     #[must_use]
     pub fn donors(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        for l in self.lines.iter().filter(|l| l.kind == LineKind::AddFrom) {
+        let copies = |l: &&Line| l.kind == LineKind::AddFrom || (l.kind == LineKind::Param && l.arg != "-");
+        for l in self.lines.iter().filter(copies) {
             let name = cut(&l.arg, NAME - 1);
             if !out.iter().any(|o| o == name) {
                 out.push(name.to_owned());
@@ -478,8 +499,20 @@ pub fn donors(spec: &[u8]) -> Vec<String> {
 pub struct Skin {
     /// The model's project name, `<word>_<id>` ("" when the spec has no skin).
     pub project: String,
-    /// The textures, in the spec's order (none: no skin).
+    /// The textures, in the spec's order (none: no skin, unless a mesh is given).
     pub textures: Vec<SkinTexture>,
+    /// A glTF of the mod's put in place of the model's shape (`skin-mesh <file>`), by its path in the content stage's
+    /// folder.
+    pub mesh: Option<String>,
+    /// The game model copied (`skin-donor Model/<project>.<fmdb>.bfres.zs`), in place of the copied actor's: a glTF
+    /// model's, drawn in that model's material.
+    pub donor: Option<String>,
+    /// The copied model's shape the mesh goes in (`skin-wears <texture>`): the one whose material names that texture
+    /// (none: the model's one shape).
+    pub wears: Option<String>,
+    /// The copied model's textures named other textures of the game's instead (`skin-game <its> <the game's>`): its
+    /// material samples those (at most [`assets::SKINS`]).
+    pub game: Vec<(String, String)>,
 }
 
 /// A spec's skin lines read (any text: they need no `longshot content pack 1` line). [`PackError::BadSkin`] when a
@@ -502,6 +535,32 @@ pub fn skin(spec: &[u8]) -> Result<Skin, PackError> {
                 return Err(PackError::BadSkin);
             }
             p.clone_into(&mut out.project);
+        } else if let Some(p) = raw.strip_prefix(b"skin-donor ") {
+            let p = std::str::from_utf8(p).map_err(|_| PackError::BadSkin)?;
+            if !p.starts_with("Model/") || !p.ends_with(".bfres.zs") || p.len() >= 300 {
+                return Err(PackError::BadSkin);
+            }
+            out.donor = Some(p.to_owned());
+        } else if let Some(p) = raw.strip_prefix(b"skin-game ") {
+            let p = std::str::from_utf8(p).map_err(|_| PackError::BadSkin)?;
+            let (a, b) = p.split_once(' ').ok_or(PackError::BadSkin)?;
+            let ok = |t: &str| !t.is_empty() && t.len() < 128 && !t.contains([' ', '/', '.']);
+            if !ok(a) || !ok(b) || out.game.len() >= assets::SKINS {
+                return Err(PackError::BadSkin);
+            }
+            out.game.push((a.to_owned(), b.to_owned()));
+        } else if let Some(p) = raw.strip_prefix(b"skin-wears ") {
+            let p = std::str::from_utf8(p).map_err(|_| PackError::BadSkin)?;
+            if p.is_empty() || p.len() >= 128 || p.contains(' ') {
+                return Err(PackError::BadSkin);
+            }
+            out.wears = Some(p.to_owned());
+        } else if let Some(p) = raw.strip_prefix(b"skin-mesh ") {
+            let p = std::str::from_utf8(p).map_err(|_| PackError::BadSkin)?;
+            if p.is_empty() || p.len() >= 300 {
+                return Err(PackError::BadSkin);
+            }
+            out.mesh = Some(p.to_owned());
         } else if let Some(p) = raw.strip_prefix(b"skin ") {
             let p = std::str::from_utf8(p).map_err(|_| PackError::BadSkin)?;
             let (texture, more) = p.split_once(' ').ok_or(PackError::BadSkin)?;
@@ -513,7 +572,9 @@ pub fn skin(spec: &[u8]) -> Result<Skin, PackError> {
             out.textures.push(SkinTexture { texture: texture.to_owned(), format, file: file.to_owned() });
         }
     }
-    if !out.textures.is_empty() && out.project.is_empty() {
+    if ((!out.textures.is_empty() || out.mesh.is_some()) && out.project.is_empty())
+        || (out.wears.is_some() && out.mesh.is_none())
+    {
         return Err(PackError::BadSkin);
     }
     Ok(out)
@@ -534,6 +595,10 @@ fn touches(spec: &[u8], read: &mut Read<'_>) -> Vec<Touch> {
     let mut out = Vec::new();
     for l in s.lines.iter().filter(|l| l.kind != LineKind::Tree) {
         let stem = l.reference.strip_suffix("Ref").filter(|_| l.reference.len() > 3).unwrap_or(&l.reference);
+        if l.kind == LineKind::Param {
+            out.push(Touch { stem: format!("GameParameterTable.{}", l.reference), path: String::new(), whole: true });
+            continue;
+        }
         if l.kind != LineKind::Component {
             out.push(Touch { stem: stem.to_owned(), path: String::new(), whole: true });
             continue;
@@ -740,6 +805,7 @@ fn apply_one(doc: &mut Document, p: &Patch, op: &PatchOp) -> Result<(), String> 
     // (the patch's fields with this op alone: never a copy of its other ops, which are up to 10k)
     let mut single = Patch {
         target: p.target.clone(),
+        from: None,
         ops: vec![op.clone()],
         kind: p.kind,
         column: p.column.clone(),
@@ -961,6 +1027,11 @@ fn word_in(s: &str, word: &str) -> bool {
 
 /// The component word of a reference: "LiftableRef" Liftable, "ModelInfoRef" ModelInfo, "CppExecutorParam"
 /// CppExecutor.
+/// A reference's name without its `Ref` (`LiftableRef` and `Liftable` are one component).
+fn ref_key(reference: &str) -> String {
+    reference.strip_suffix("Ref").unwrap_or(reference).to_owned()
+}
+
 fn word_of(reference: &str) -> &str {
     let r = if reference.len() > 3 { reference.strip_suffix("Ref").unwrap_or(reference) } else { reference };
     if r.len() > 5 { r.strip_suffix("Param").unwrap_or(r) } else { r }
@@ -1003,8 +1074,8 @@ pub fn tree_bones(pack: &[u8]) -> Vec<String> {
 // ---- the files a component copied from another actor's pack needs
 
 /// The member `m` of the donor's pack copied into the new one with its parents and the files it names, each one the
-/// new pack lacks.
-fn copy_needs(b: &mut Build<'_>, donor: &[u8], m: &str, depth: usize) -> Result<(), PackError> {
+/// new pack lacks. `ai` set when one of them names a behaviour tree (`Work/AI/...`): see [`copy_trees`].
+fn copy_needs(b: &mut Build<'_>, donor: &[u8], m: &str, depth: usize, ai: &mut bool) -> Result<(), PackError> {
     if b.put_index(m).is_some() || raw_member(b.base, m).is_some() {
         return Ok(());
     }
@@ -1028,9 +1099,156 @@ fn copy_needs(b: &mut Build<'_>, donor: &[u8], m: &str, depth: usize) -> Result<
         } else if let Some(sub) = is_work_gyml(Some(n)).as_deref().and_then(work_member)
             && raw_member(donor, &sub).is_some()
         {
-            copy_needs(b, donor, &sub, depth + 1)?;
+            copy_needs(b, donor, &sub, depth + 1, ai)?;
+        } else if str_of(Some(n)).is_some_and(|s| s.starts_with("Work/AI/")) {
+            *ai = true;
         }
     }
+    Ok(())
+}
+
+/// Every behaviour tree of the donor's pack (`AI/*.ainb`) the new pack and the copied actor's lack, copied: what a
+/// component copied from the donor that names a tree needs. A tree's root may be the donor's own
+/// (`Work/AI/Root/<x>.ain`, the member `AI/<x>.ainb`) or the game's, which then names modules (`*.module.ainb`) only
+/// the donor's pack has; the game gives the actor up when one is missing. Trees no one names cost their bytes only.
+fn copy_trees(b: &mut Build<'_>, donor: &[u8]) -> Result<(), PackError> {
+    for m in sarc::members(donor).unwrap_or_default() {
+        let Some(name) = m.name_str().filter(|n| n.starts_with("AI/") && n.ends_with(".ainb")) else { continue };
+        if b.put_index(name).is_none() && raw_member(b.base, name).is_none() {
+            b.put_file(name, m.data.to_vec())?;
+        }
+    }
+    Ok(())
+}
+
+// ---- a GameParameterTable's entries
+
+/// The reference an ActorParam names its GameParameterTable by.
+const TABLE_REF: &str = "GameParameterTableRef";
+
+/// A member of `pack` read as a document, or the game's loose file of that path.
+fn doc_of(pack: &[u8], m: &str, read: &mut Read<'_>) -> Option<Document> {
+    member(pack, m).or_else(|| read(&format!("romfs:{m}")).and_then(|bytes| Document::read(&bytes).ok()))
+}
+
+/// The member of the entry `entry` of the GameParameterTable of `actor` in `pack` (its table's `Components`, then its
+/// table's parents'). `Err` names what is missing.
+fn table_entry(pack: &[u8], actor: &str, entry: &str, read: &mut Read<'_>) -> Result<String, PackError> {
+    let (mut m, _) = resolve_ref(pack, actor, TABLE_REF)
+        .filter(|(m, _)| !m.is_empty())
+        .ok_or_else(|| PackError::NoTable { actor: actor.to_owned() })?;
+    for _ in 0..CHAIN {
+        let Some(doc) = doc_of(pack, &m, read) else { break };
+        if let Some(v) = str_of(root_child(&doc, "Components").and_then(|c| c.get(entry))) {
+            let v = v.strip_prefix('?').unwrap_or(&v);
+            if !v.is_empty() && v.len() < 300 {
+                return Ok(v.to_owned());
+            }
+            break;
+        }
+        match str_of(root_child(&doc, "$parent")).as_deref().and_then(work_member) {
+            Some(parent) => m = parent,
+            None => break,
+        }
+    }
+    Err(PackError::NoTableEntry { actor: actor.to_owned(), entry: entry.to_owned() })
+}
+
+/// The `param` lines: each entry's file (the named actor's, from its pack with the files it names, or the actor's own),
+/// changed, under the new name; the actor's GameParameterTable (the copy a `component` line made, or a copy of its own,
+/// its `$parent` kept) naming each, and the actor's reference naming that table.
+fn table_entries(
+    b: &mut Build<'_>,
+    s: &Spec,
+    params: &[&Line],
+    comps: &mut Dict,
+    read: &mut Read<'_>,
+) -> Result<(), PackError> {
+    // (the table a component line made: taken out of the files put, changed and put back)
+    let made = str_of(comps.get(TABLE_REF))
+        .and_then(|v| v.strip_prefix('?').map(str::to_owned))
+        .and_then(|m| b.put_index(&m).map(|i| (m, i)));
+    let (table_member, mut table) = match made {
+        Some((m, i)) => {
+            let (_, bytes) = b.puts.remove(i);
+            let doc = Document::read(&bytes).map_err(|_| PackError::NoTable { actor: s.from.clone() })?;
+            (m, doc)
+        }
+        None => {
+            let (m, _) = resolve_ref(b.base, &s.from, TABLE_REF)
+                .filter(|(m, _)| !m.is_empty())
+                .ok_or_else(|| PackError::NoTable { actor: s.from.clone() })?;
+            let doc = doc_of(b.base, &m, read).ok_or_else(|| PackError::ComponentNotInPack {
+                actor: s.from.clone(),
+                reference: TABLE_REF.to_owned(),
+                member: m.clone(),
+            })?;
+            let name = renamed(&m, b.name).ok_or_else(|| PackError::NoType { actor: s.from.clone(), member: m })?;
+            (name, doc)
+        }
+    };
+    for l in params {
+        let donor = if l.arg == "-" {
+            None
+        } else {
+            let pack = read(&format!("pack:{}", l.arg))
+                .ok_or_else(|| PackError::NoDonorPack { donor: l.arg.clone(), reference: l.reference.clone() })?;
+            Some(pack)
+        };
+        let (pack, owner) = match &donor {
+            Some(d) => (d.as_slice(), l.arg.as_str()),
+            None => (b.base, s.from.as_str()),
+        };
+        let entry = table_entry(pack, owner, &l.reference, read)?;
+        let mut doc = doc_of(pack, &entry, read).ok_or_else(|| PackError::ComponentNotInPack {
+            actor: owner.to_owned(),
+            reference: l.reference.clone(),
+            member: entry.clone(),
+        })?;
+        if l.arg2 != "-" {
+            let p = match read(&l.arg2) {
+                None => Err("cannot be read".to_owned()),
+                Some(text) => Patch::parse(&text).map_err(|e| e.to_string()),
+            };
+            let p = p.map_err(|why| PackError::Changes { reference: l.reference.clone(), why })?;
+            patch_doc(b, &mut doc, &p, &l.reference, 0)?;
+        }
+        // (a donor's entry: the files it names that the donor's pack has, its parent among them, copied too)
+        if let Some(d) = &donor {
+            let mut ai = false;
+            let mut named = Vec::new();
+            let mut stack: Vec<&Node> = doc.root.iter().collect();
+            while let Some(n) = stack.pop() {
+                if n.is_container() {
+                    stack.extend((0..n.len().min(512)).filter_map(|i| n.child(i)));
+                } else if let Some(sub) = is_work_gyml(Some(n)).as_deref().and_then(work_member)
+                    && raw_member(d, &sub).is_some()
+                {
+                    named.push(sub);
+                }
+            }
+            for sub in named {
+                copy_needs(b, d, &sub, 1, &mut ai)?;
+            }
+            if ai {
+                copy_trees(b, d)?;
+            }
+        }
+        let name = renamed(&entry, b.name)
+            .ok_or_else(|| PackError::NoType { actor: owner.to_owned(), member: entry.clone() })?;
+        b.put_doc(&name, &doc)?;
+        let Some(Node::Dict(root)) = table.root.as_mut() else {
+            return Err(PackError::NoTable { actor: s.from.clone() });
+        };
+        if !matches!(root.get("Components"), Some(Node::Dict(_))) {
+            root.set("Components", Node::Dict(Dict::new()));
+        }
+        if let Some(Node::Dict(c)) = root.get_mut("Components") {
+            c.set(l.reference.as_str(), Node::string(&format!("?{name}")));
+        }
+    }
+    b.put_doc(&table_member, &table)?;
+    comps.set(TABLE_REF, Node::string(&format!("?{table_member}")));
     Ok(())
 }
 
@@ -1070,7 +1288,11 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
         }
         _ => return Err(PackError::ActorParamNotDict { actor: s.from.clone() }),
     }
-    for l in s.lines.iter().filter(|l| l.kind != LineKind::Tree) {
+    // (the lines that add and remove first, then the changes: a component added may be changed as well, its added
+    // file the one changed)
+    let mut added: std::collections::HashMap<String, (String, Vec<u8>)> = std::collections::HashMap::new();
+    let order = s.lines.iter().filter(|l| !matches!(l.kind, LineKind::Tree | LineKind::Param | LineKind::Component));
+    for l in order.chain(s.lines.iter().filter(|l| l.kind == LineKind::Component)) {
         let no_component = || PackError::NoComponent { actor: s.from.clone(), reference: l.reference.clone() };
         let (reference, value) = match l.kind {
             LineKind::Remove => {
@@ -1090,6 +1312,9 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
                         reference: l.reference.clone(),
                     });
                 }
+                if let Some(bytes) = raw_member(base, &l.arg) {
+                    added.insert(ref_key(&l.reference), (l.arg.clone(), bytes.to_vec()));
+                }
                 (l.reference.clone(), format!("?{}", l.arg))
             }
             LineKind::AddFrom => {
@@ -1099,16 +1324,53 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
                     resolve_ref(&donor, &l.arg, &l.reference).filter(|(m, _)| !m.is_empty()).ok_or_else(|| {
                         PackError::NoDonorComponent { donor: l.arg.clone(), reference: l.reference.clone() }
                     })?;
-                copy_needs(&mut b, &donor, &from_member, 0)?;
+                // (a file the game has outside the donor's pack: loose, as the AS's root `AS/<x>.root.asb` or a
+                // schedule param, or in the pack the game keeps loaded, `Pack/ResidentCommon.pack.zs`, as a family's
+                // shared params. The reference names it where it is, as the donor's does: a `?` member the pack lacks
+                // is the game's)
+                let loose = |read: &mut Read<'_>| {
+                    read(&format!("romfs:{from_member}")).is_some()
+                        || read(&format!("romfs:{from_member}.zs")).is_some()
+                        || read("resident").is_some_and(|r| raw_member(&r, &from_member).is_some())
+                };
+                if raw_member(&donor, &from_member).is_some() || !loose(read) {
+                    let mut ai = false;
+                    copy_needs(&mut b, &donor, &from_member, 0, &mut ai)?;
+                    if ai {
+                        copy_trees(&mut b, &donor)?;
+                    }
+                }
+                let bytes = raw_member(&donor, &from_member)
+                    .map(<[u8]>::to_vec)
+                    .or_else(|| read(&format!("romfs:{from_member}")))
+                    .or_else(|| read("resident").and_then(|r| raw_member(&r, &from_member).map(<[u8]>::to_vec)));
+                if let Some(bytes) = bytes {
+                    added.insert(ref_key(&used), (from_member.clone(), bytes));
+                }
                 (used, format!("?{from_member}"))
             }
             // the copied file, changed, under the new name
-            LineKind::Component | LineKind::Tree => {
-                let (from_member, used) =
-                    resolve_ref(base, &s.from, &l.reference).filter(|(m, _)| !m.is_empty()).ok_or_else(no_component)?;
-                let source = match raw_member(base, &from_member) {
-                    Some(bytes) => Document::read(bytes).ok(),
-                    None => read(&format!("romfs:{from_member}")).and_then(|bytes| Document::read(&bytes).ok()),
+            LineKind::Component | LineKind::Tree | LineKind::Param => {
+                // (a component this actor adds: the file added, changed; else the from actor's own)
+                let (from_member, used, source) = match added.get(&ref_key(&l.reference)) {
+                    Some((m, bytes)) => {
+                        let used = comps
+                            .iter()
+                            .map(|(k, _)| String::from_utf8_lossy(k).into_owned())
+                            .find(|k| ref_key(k) == ref_key(&l.reference))
+                            .unwrap_or_else(|| l.reference.clone());
+                        (m.clone(), used, Document::read(bytes).ok())
+                    }
+                    None => {
+                        let (from_member, used) = resolve_ref(base, &s.from, &l.reference)
+                            .filter(|(m, _)| !m.is_empty())
+                            .ok_or_else(no_component)?;
+                        let source = match raw_member(base, &from_member) {
+                            Some(bytes) => Document::read(bytes).ok(),
+                            None => read(&format!("romfs:{from_member}")).and_then(|bytes| Document::read(&bytes).ok()),
+                        };
+                        (from_member, used, source)
+                    }
                 };
                 let Some(mut comp) = source else {
                     return Err(PackError::ComponentNotInPack {
@@ -1133,8 +1395,11 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
                 (used, value)
             }
         };
-        // a changed game actor's own reference takes its new value; a new actor's is added once
-        if in_place && let Some(v) = comps.get_mut(&reference) {
+        // a changed game actor's own reference takes its new value, as an added one changed does; a new actor's is
+        // added once
+        if (in_place || (l.kind == LineKind::Component && added.contains_key(&ref_key(&reference))))
+            && let Some(v) = comps.get_mut(&reference)
+        {
             *v = Node::string(&value);
             continue;
         }
@@ -1142,13 +1407,32 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
             return Err(PackError::ChangedTwice { reference });
         }
     }
+    // the GameParameterTable's entries: each a copy, changed, the actor's table naming it
+    let params: Vec<&Line> = s.lines.iter().filter(|l| l.kind == LineKind::Param).collect();
+    if !params.is_empty() {
+        table_entries(&mut b, &s, &params, &mut comps, read)?;
+    }
     // trees: each a copy of a behaviour tree of the pack, changed, as a member of its own
     for l in s.lines.iter().filter(|l| l.kind == LineKind::Tree) {
         let text = read(&l.arg).ok_or_else(|| PackError::TreeUnreadable { tree: l.reference.clone() })?;
+        // (a tree of another actor's pack: read there, with the trees only that pack has)
+        let donor = crate::json::parse(&text)
+            .ok()
+            .and_then(|j| j.get("actor").and_then(crate::json::Json::as_str).map(str::to_owned));
+        let donor_pack = match &donor {
+            Some(a) => Some(
+                read(&format!("pack:{a}"))
+                    .ok_or_else(|| PackError::NoDonorPack { donor: a.clone(), reference: l.reference.clone() })?,
+            ),
+            None => None,
+        };
+        if let Some(d) = &donor_pack {
+            copy_trees(&mut b, d)?;
+        }
         // (a tree that adds nodes: the player's game's schema, what its new nodes are checked by)
         let adds = text.windows(5).any(|w| w == b"\"add\"");
         let schema = if adds { read("schema:ainb") } else { None };
-        let made = ainb::tree(base, &text, schema.as_deref())
+        let made = ainb::tree(donor_pack.as_deref().unwrap_or(base), &text, schema.as_deref())
             .map_err(|e| PackError::Tree { tree: l.reference.clone(), why: e.to_string() })?;
         b.put_file(&l.arg2, made)?;
     }
@@ -1169,7 +1453,11 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
         Err(_) => return Err(PackError::PackUnreadable),
     };
     let archive = out.archive.ok_or(PackError::NothingPut)?;
-    if let Some(i) = out.status.iter().position(|s| !matches!(s, PutStatus::Added | PutStatus::Replaced)) {
+    // (a member with the same bytes already is put too: a game actor changed in place whose ActorParam's references
+    // name its own files, changed under their own names)
+    if let Some(i) =
+        out.status.iter().position(|s| !matches!(s, PutStatus::Added | PutStatus::Replaced | PutStatus::Same))
+    {
         return Err(PackError::NotPut { name: b.puts[i].0.clone() });
     }
     Ok(archive)
@@ -1411,6 +1699,36 @@ mod tests {
     }
 
     #[test]
+    fn a_component_added_from_another_actor_and_changed() {
+        let nav = "Component/DynamicNavMeshParam/Obj_B.game__component__DynamicNavMeshParam.bgyml";
+        let param = file(dict(&[("Components", dict(&[("DynamicNavMeshRef", Node::string(&format!("?{nav}")))]))]));
+        let named =
+            file(dict(&[("NavMeshSourceFileName", Node::string("Ship")), ("SourceRigidBody", Node::string(""))]));
+        let donor = sarc::build(&[("Actor/Obj_B.engine__actor__ActorParam.bgyml", &param), (nav, &named)]).unwrap();
+        let mut files = HashMap::new();
+        files.insert("pack:Obj_B".to_owned(), donor);
+        files.insert(
+            "p.json".into(),
+            br#"{"target":"component","ops":[{"op":"set","path":"NavMeshSourceFileName","value":""}]}"#.to_vec(),
+        );
+        // (the change's line first: the add is made before it all the same)
+        let spec = b"longshot content pack 1\nname Obj_N\nfrom Obj_A\ncomponent DynamicNavMesh p.json\n\
+                     add-from DynamicNavMeshRef Obj_B";
+        let made = make(&base_pack(), spec, &mut reader(files)).unwrap();
+        let comps = read_member(&made, "Actor/Obj_N.engine__actor__ActorParam.bgyml");
+        let mine = "Component/DynamicNavMeshParam/Obj_N.game__component__DynamicNavMeshParam.bgyml";
+        assert_eq!(
+            comps.get("Components").and_then(|c| c.get("DynamicNavMeshRef")).and_then(Node::text),
+            Some(format!("?{mine}").as_str()),
+            "the reference names the added file changed"
+        );
+        let changed = read_member(&made, mine);
+        assert_eq!(changed.get("NavMeshSourceFileName").and_then(Node::text), Some(""));
+        assert_eq!(changed.get("SourceRigidBody").and_then(Node::text), Some(""), "the rest kept");
+        assert_eq!(read_member(&made, nav).get("NavMeshSourceFileName").and_then(Node::text), Some("Ship"));
+    }
+
+    #[test]
     fn patches_a_loose_component_into_the_new_actor_pack() {
         let param = file(dict(&[("Components", dict(&[("LifeRef", Node::string(&format!("?{LIFE_A}")))]))]));
         let base = sarc::build(&[(PARAM_A, &param)]).unwrap();
@@ -1427,6 +1745,91 @@ mod tests {
     }
 
     #[test]
+    fn a_component_copied_from_another_actor_that_the_game_keeps_loose_is_named_where_it_is() {
+        let param = file(dict(&[("Components", dict(&[("ASRef", Node::string("?AS/Obj_B.root.asb"))]))]));
+        let donor = sarc::build(&[("Actor/Obj_B.engine__actor__ActorParam.bgyml", &param)]).unwrap();
+        let mut files = HashMap::new();
+        files.insert("pack:Obj_B".to_owned(), donor);
+        files.insert("romfs:AS/Obj_B.root.asb.zs".to_owned(), b"ASB".to_vec()); // (as the game keeps it)
+        let made = make(
+            &base_pack(),
+            b"longshot content pack 1\nname Obj_N\nfrom Obj_A\nadd-from ASRef Obj_B",
+            &mut reader(files),
+        )
+        .unwrap();
+        let comps = read_member(&made, "Actor/Obj_N.engine__actor__ActorParam.bgyml");
+        let comps = comps.get("Components").unwrap();
+        assert_eq!(comps.get("ASRef").and_then(Node::text), Some("?AS/Obj_B.root.asb"));
+        assert!(raw_member(&made, "AS/Obj_B.root.asb").is_none(), "the game's loose file is not copied");
+        // (one the resident pack holds: named where it is too)
+        let shared = "Component/X/Fam.game__component__X.bgyml";
+        let param2 = file(dict(&[("Components", dict(&[("XRef", Node::string(&format!("?{shared}")))]))]));
+        let mut files = HashMap::new();
+        files.insert(
+            "pack:Obj_B".to_owned(),
+            sarc::build(&[("Actor/Obj_B.engine__actor__ActorParam.bgyml", &param2)]).unwrap(),
+        );
+        files.insert("resident".to_owned(), sarc::build(&[(shared, b"X".as_slice())]).unwrap());
+        let made = make(
+            &base_pack(),
+            b"longshot content pack 1\nname Obj_N\nfrom Obj_A\nadd-from XRef Obj_B",
+            &mut reader(files),
+        )
+        .unwrap();
+        assert!(raw_member(&made, shared).is_none(), "the resident pack's file is not copied");
+        // (neither in the donor's pack nor loose: refused)
+        let mut files = HashMap::new();
+        files.insert(
+            "pack:Obj_B".to_owned(),
+            sarc::build(&[("Actor/Obj_B.engine__actor__ActorParam.bgyml", &param)]).unwrap(),
+        );
+        let e = make(
+            &base_pack(),
+            b"longshot content pack 1\nname Obj_N\nfrom Obj_A\nadd-from ASRef Obj_B",
+            &mut reader(files),
+        );
+        assert_eq!(e.unwrap_err().code(), "pack.not_in_donor");
+    }
+
+    #[test]
+    fn a_component_copied_that_names_a_tree_brings_the_donors_trees() {
+        let bsa = "Component/BSAParam/Obj_B.game__component__BSAParam.bgyml";
+        let sched = "BSA/SchedulerParam/Obj_B.game__bsa__SchedulerParam.bgyml";
+        let param = file(dict(&[("Components", dict(&[("BSARef", Node::string(&format!("?{bsa}")))]))]));
+        let bsa_doc = file(dict(&[("Scheduler", Node::string(&format!("Work/{}", sched.replace(".bgyml", ".gyml"))))]));
+        let sched_doc = file(dict(&[("Brain", Node::string("Work/AI/Root/Obj_B.brain.root.ain"))]));
+        let donor = sarc::build(&[
+            ("Actor/Obj_B.engine__actor__ActorParam.bgyml", param.as_slice()),
+            (bsa, &bsa_doc),
+            (sched, &sched_doc),
+            ("AI/Obj_B.brain.root.ainb", b"tree"),
+            ("AI/Fam.brain.priority.module.ainb", b"module"),
+            ("Other/Obj_B.x.bgyml", b"not a tree"),
+        ])
+        .unwrap();
+        let spec = b"longshot content pack 1\nname Obj_N\nfrom Obj_A\nadd-from BSARef Obj_B";
+        let mut files = HashMap::new();
+        files.insert("pack:Obj_B".to_owned(), donor);
+        let made = make(&base_pack(), spec, &mut reader(files)).unwrap();
+        assert!(raw_member(&made, sched).is_some(), "the scheduler the component names");
+        assert_eq!(raw_member(&made, "AI/Obj_B.brain.root.ainb"), Some(b"tree".as_slice()), "the donor's root");
+        assert!(raw_member(&made, "AI/Fam.brain.priority.module.ainb").is_some(), "a module only the donor has");
+        assert!(raw_member(&made, "Other/Obj_B.x.bgyml").is_none(), "no other file");
+        // (no tree named: none copied)
+        let bsa_doc2 = file(dict(&[("Plain", Node::Int(1))]));
+        let mut files = HashMap::new();
+        let d = sarc::build(&[
+            ("Actor/Obj_B.engine__actor__ActorParam.bgyml", param.as_slice()),
+            (bsa, &bsa_doc2),
+            ("AI/Obj_B.brain.root.ainb", b"tree"),
+        ])
+        .unwrap();
+        files.insert("pack:Obj_B".to_owned(), d);
+        let made = make(&base_pack(), spec, &mut reader(files)).unwrap();
+        assert!(raw_member(&made, "AI/Obj_B.brain.root.ainb").is_none());
+    }
+
+    #[test]
     fn refuses_what_the_pack_lacks() {
         let base = base_pack();
         let mut none = reader(HashMap::new());
@@ -1439,6 +1842,127 @@ mod tests {
         let e = make(&base, b"longshot content pack 1\nname N\nfrom Obj_Z\n", &mut none);
         assert_eq!(e.unwrap_err().code(), "pack.no_actor_param");
         assert_eq!(make(&base, b"nope", &mut none), Err(PackError::NotSpec));
+    }
+
+    #[test]
+    fn a_game_parameter_table_entry_copied_from_another_actor_or_its_own_changed() {
+        let table =
+            |name: &str| format!("GameParameter/GameParameterTable/{name}.engine__actor__GameParameterTable.bgyml");
+        let show = |name: &str| {
+            format!("GameParameter/ShowItemReplaceEventParam/{name}.game__event__ShowItemReplaceEventParam.bgyml")
+        };
+        let terror = "GameParameter/Terror/Obj_A.game__npc__Terror.bgyml";
+        let actor = |t: &str| file(dict(&[("Components", dict(&[(TABLE_REF, Node::string(&format!("?{t}")))]))]));
+        let (table_a, table_fam) = (table("Obj_A"), table("Fam"));
+        let base = sarc::build(&[
+            (PARAM_A, actor(&table_a).as_slice()),
+            (
+                &table_a,
+                &file(dict(&[
+                    (
+                        "$parent",
+                        Node::string(
+                            "Work/GameParameter/GameParameterTable/Fam.engine__actor__GameParameterTable.gyml",
+                        ),
+                    ),
+                    ("Components", dict(&[("Own", Node::string("?GameParameter/Own/Obj_A.game__x__Own.bgyml"))])),
+                ])),
+            ),
+            (&table_fam, &file(dict(&[("Components", dict(&[("Terror", Node::string(&format!("?{terror}")))]))]))),
+            (terror, &file(dict(&[("Radius", Node::Int(3))]))),
+            ("GameParameter/Own/Obj_A.game__x__Own.bgyml", &file(dict(&[("A", Node::Int(1))]))),
+        ])
+        .unwrap();
+        let (table_t, show_t) = (table("Npc_T"), show("Npc_T"));
+        let element = dict(&[("EventName", Node::string("Work/Event/T.gyml")), ("ShowItemType", Node::Int(5))]);
+        let donor = sarc::build(&[
+            ("Actor/Npc_T.engine__actor__ActorParam.bgyml", actor(&table_t).as_slice()),
+            (
+                &table_t,
+                &file(dict(&[(
+                    "Components",
+                    dict(&[("ShowItemReplaceEventParam", Node::string(&format!("?{show_t}")))]),
+                )])),
+            ),
+            (&show_t, &file(dict(&[("ShowItemReplaceEventParamList", Node::Array(vec![element]))]))),
+        ])
+        .unwrap();
+        let mut files = HashMap::new();
+        files.insert("pack:Npc_T".to_owned(), donor);
+        let set = br#"{"target": "component", "ops": [
+            {"op": "set", "path": "ShowItemReplaceEventParamList/0/EventName", "value": "Work/Event/Mine.gyml"}]}"#;
+        files.insert("packs/N/show.json".to_owned(), set.to_vec());
+        let radius = br#"{"target": "component", "ops": [{"op": "set", "path": "Radius", "value": 9}]}"#;
+        files.insert("packs/N/terror.json".to_owned(), radius.to_vec());
+        let spec = b"longshot content pack 1\nname Obj_N\nfrom Obj_A\n\
+                     param ShowItemReplaceEventParam Npc_T packs/N/show.json\nparam Terror - packs/N/terror.json";
+        let made = make(&base, spec, &mut reader(files.clone())).unwrap();
+        let param = read_member(&made, "Actor/Obj_N.engine__actor__ActorParam.bgyml");
+        let own_table = table("Obj_N");
+        assert_eq!(
+            param.get("Components").unwrap().get(TABLE_REF).and_then(Node::text),
+            Some(&*format!("?{own_table}"))
+        );
+        let t = read_member(&made, &own_table);
+        assert_eq!(
+            t.get("$parent").and_then(Node::text),
+            Some("Work/GameParameter/GameParameterTable/Fam.engine__actor__GameParameterTable.gyml")
+        );
+        let c = t.get("Components").unwrap();
+        assert_eq!(
+            c.get("Own").and_then(Node::text),
+            Some("?GameParameter/Own/Obj_A.game__x__Own.bgyml"),
+            "its own kept"
+        );
+        assert_eq!(c.get("ShowItemReplaceEventParam").and_then(Node::text), Some(&*format!("?{}", show("Obj_N"))));
+        assert_eq!(c.get("Terror").and_then(Node::text), Some("?GameParameter/Terror/Obj_N.game__npc__Terror.bgyml"));
+        let e = read_member(&made, &show("Obj_N"));
+        let e = e.get("ShowItemReplaceEventParamList").unwrap().child(0).unwrap();
+        assert_eq!(e.get("EventName").and_then(Node::text), Some("Work/Event/Mine.gyml"));
+        assert_eq!(e.get("ShowItemType"), Some(&Node::Int(5)), "the donor's type kept");
+        let r = read_member(&made, "GameParameter/Terror/Obj_N.game__npc__Terror.bgyml");
+        assert_eq!(r.get("Radius"), Some(&Node::Int(9)), "an entry of a parent table, its own, changed");
+        assert!(read_member(&made, &table_a).get("Components").unwrap().get("ShowItemReplaceEventParam").is_none());
+        assert_eq!(Spec::parse(spec).unwrap().donors(), ["Npc_T"]);
+        // (a game actor changed in place: its own table and entry replaced under their own names)
+        let spec =
+            b"longshot content pack 1\nname Obj_A\nfrom Obj_A\nparam ShowItemReplaceEventParam Npc_T packs/N/show.json";
+        let made = make(&base, spec, &mut reader(files.clone())).unwrap();
+        let t = read_member(&made, &table_a);
+        let c = t.get("Components").unwrap();
+        assert_eq!(c.get("ShowItemReplaceEventParam").and_then(Node::text), Some(&*format!("?{}", show("Obj_A"))));
+        assert!(c.get("Own").is_some() && t.get("$parent").is_some());
+        let comps = read_member(&made, PARAM_A);
+        assert_eq!(comps.get("Components").unwrap().get(TABLE_REF).and_then(Node::text), Some(&*format!("?{table_a}")));
+        // (no such entry, no table: refused)
+        let spec = b"longshot content pack 1\nname Obj_N\nfrom Obj_A\nparam Nothing Npc_T -";
+        assert_eq!(make(&base, spec, &mut reader(files.clone())).unwrap_err().code(), "pack.no_table_entry");
+        let spec = b"longshot content pack 1\nname Obj_N\nfrom Obj_A\nparam Terror - -";
+        assert_eq!(make(&base_pack(), spec, &mut reader(files)).unwrap_err().code(), "pack.no_table");
+    }
+
+    #[test]
+    fn a_tree_of_another_actors_pack() {
+        let tree = crate::ainb::tests::sample_with(["Seq", "Leaf"], "AttachBoneName", false);
+        let donor = sarc::build(&[
+            ("Actor/Npc_T.engine__actor__ActorParam.bgyml", file(dict(&[("Components", dict(&[]))])).as_slice()),
+            ("AI/Npc_T.utility.root.ainb", &tree),
+            ("AI/Npc_T.only.module.ainb", b"module"),
+        ])
+        .unwrap();
+        let mut files = HashMap::new();
+        files.insert("pack:Npc_T".to_owned(), donor);
+        let spec_json = br#"{"tree": 1, "name": "M1_U.utility.root", "from": "AI/Npc_T.utility.root.ainb", "actor": "Npc_T", "patch": []}"#;
+        files.insert("trees/M1_U.utility.root.json".to_owned(), spec_json.to_vec());
+        let spec = b"longshot content pack 1\nname Obj_N\nfrom Obj_A\n\
+                     tree U trees/M1_U.utility.root.json AI/M1_U.utility.root.ainb";
+        let made = make(&base_pack(), spec, &mut reader(files.clone())).unwrap();
+        let ours = crate::ainb::Ainb::read(raw_member(&made, "AI/M1_U.utility.root.ainb").unwrap()).unwrap();
+        assert_eq!(ours.node_name(0), Some("Seq"), "the donor's tree, renamed");
+        assert_eq!(raw_member(&made, "AI/Npc_T.only.module.ainb"), Some(b"module".as_slice()), "what only it has");
+        // (no such actor's pack: refused)
+        files.remove("pack:Npc_T");
+        assert_eq!(make(&base_pack(), spec, &mut reader(files)).unwrap_err().code(), "pack.no_donor_pack");
     }
 
     #[test]

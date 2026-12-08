@@ -29,6 +29,7 @@
 
 pub mod add;
 pub mod model;
+pub mod newgame;
 pub mod title;
 
 use strict_json::JsonError;
@@ -986,7 +987,7 @@ pub fn tree(pack: &[u8], spec: &[u8], schema: Option<&[u8]>) -> Result<Vec<u8>, 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A tiny tree, built by hand, laid out as the game's are:
@@ -1035,6 +1036,12 @@ mod tests {
     const POOL: usize = 0x328;
 
     fn sample() -> Vec<u8> {
+        sample_with(["Seq", "Leaf"], "AttachBoneName", true)
+    }
+
+    /// The sample with its two nodes' names, node 1's string input's name, and whether node 0 feeds it (else it is a
+    /// constant, "Hand").
+    pub(crate) fn sample_with(names: [&str; 2], input: &str, fed: bool) -> Vec<u8> {
         let mut t = Builder { b: vec![0; POOL], pool: Vec::new() };
         t.b[..4].copy_from_slice(b"AIB ");
         t.w32(4, VERSION);
@@ -1053,7 +1060,7 @@ mod tests {
         t.w32(CMD, root);
         t.w16(CMD + 0x14, 0);
         // the nodes
-        for (i, (name, body)) in [("Seq", BODY0), ("Leaf", BODY1)].into_iter().enumerate() {
+        for (i, (name, body)) in [(names[0], BODY0), (names[1], BODY1)].into_iter().enumerate() {
             let nd = NODES + 0x3C * i;
             let n = t.s(name);
             t.w16(nd + 2, i as u16);
@@ -1110,13 +1117,14 @@ mod tests {
             };
             t.w32(IO + 4 * j, at as u32);
         }
-        let (speed, attach, hand) = (t.s("Speed"), t.s("AttachBoneName"), t.s("Hand"));
+        let (speed, attach, hand) = (t.s("Speed"), t.s(input), t.s("Hand"));
         t.w32(in_float, speed);
         t.w16(in_float + 4, 0xFFFF);
         t.w16(in_float + 6, 0xFFFF);
         t.w32(in_float + 12, 1.5f32.to_bits());
         t.w32(in_str, attach);
-        t.w16(in_str + 4, 0);
+        t.w16(in_str + 4, if fed { 0 } else { 0xFFFF });
+        t.w16(in_str + 6, if fed { 0 } else { 0xFFFF });
         t.w32(in_str + 12, hand);
         let mut out = t.b;
         out.extend_from_slice(&t.pool);

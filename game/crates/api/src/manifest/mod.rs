@@ -36,6 +36,8 @@ pub use version::{Dep, DepKind, DepOp, Version, id_valid};
 
 /// Names in `"exports"`, at most.
 pub const EXPORTS_MAX: usize = 256;
+/// Paths in `"shares"`, at most.
+pub const SHARES_MAX: usize = 64;
 /// Origins in `"net"` (and `net:` permissions together), at most.
 pub const NET_MAX: usize = 64;
 /// Other mods' settings in `"reads"`, at most.
@@ -50,6 +52,12 @@ pub const SAVE_FLAG_ID: usize = 64;
 pub const THEMES_PER_MOD: usize = 8;
 /// A theme file's ending (`game_ui::theme::SUFFIX`).
 pub const THEME_SUFFIX: &str = ".theme.toml";
+/// The longest campaign title, in bytes.
+pub const CAMPAIGN_TITLE_MAX: usize = 64;
+/// The longest campaign description, in bytes.
+pub const CAMPAIGN_DESCRIPTION_MAX: usize = 400;
+/// The most bytes of an `"anchor"` folder path.
+pub const ANCHOR_MAX: usize = 1024;
 
 /// Which reader reads a manifest: what ids it may have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,6 +152,29 @@ pub struct SaveFlag {
     pub max: i64,
 }
 
+/// A campaign: a story of its own the player picks at the title screen (`"campaign"`,
+/// `docs/modding/campaigns.md`). Its mod plays in saves of its own (`"saves" = "separate"`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Campaign {
+    /// Its name in the title screen's story entry: 1 to [`CAMPAIGN_TITLE_MAX`] bytes.
+    pub title: String,
+    /// A line or two under it (`""` when not given): at most [`CAMPAIGN_DESCRIPTION_MAX`] bytes.
+    pub description: String,
+    /// Its title screen (`"titleScreen"`): what `system/campaigns` shows while it is the story shown or played.
+    pub title_screen: CampaignTitleScreen,
+}
+
+/// A campaign's title screen (`[campaign.titleScreen]`): files of its own folder, each `None` for the game's own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CampaignTitleScreen {
+    /// The logo in place of the game's (`"logo"`): a PNG (`longshot/title-screen`'s `setLogo`).
+    pub logo: Option<String>,
+    /// The title's video in place of the game's (`"video"`): a WebM of AV1 (`setVideo`).
+    pub video: Option<String>,
+    /// The title's music in place of the game's (`"music"`): an Ogg Vorbis or WAV file (`setMusic`).
+    pub music: Option<String>,
+}
+
 /// How a system mod starts (its manifest's `"system"`; the build's table has the same).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemBlock {
@@ -199,6 +230,9 @@ pub struct ModManifest {
     pub replaces: Vec<String>,
     /// The entry module's named exports other mods may call (spec 9.8).
     pub exports: Vec<String>,
+    /// Its source files a mod that depends on it imports and runs as its own (`"shares"`): each a file of its folder
+    /// (`src/catalog.ts`) or a folder of them (`src/core/`, ending in `/`), docs/modding/mods-together.md#shared-source.
+    pub shares: Vec<String>,
     /// The origins it may reach.
     pub net: Vec<String>,
     /// (system mods) the local endpoints it may connect to.
@@ -213,6 +247,10 @@ pub struct ModManifest {
     pub settings: Vec<SettingSpec>,
     /// Its declared save flags, in `mod.toml`'s order.
     pub save_flags: Vec<SaveFlag>,
+    /// The campaign it is (`"campaign"`), `None` for a mod that is none.
+    pub campaign: Option<Campaign>,
+    /// The folder of the campaign it is a submod of that its files are read from (`"anchor"`), `None` for its own.
+    pub anchor: Option<String>,
     /// The language its texts are in when it has no other (`"USen"`).
     pub default_language: Option<String>,
     /// The game languages it adds (`"gameLanguages"`): choices of the Game language row, its texts in
@@ -508,8 +546,12 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
         Some(_) if runtime.is_none() => return bad("entry", "an entry without a runtime"),
         Some(s) if !path_ok(s) => return bad("entry", format!("\"{}\" is not a path inside the mod", short(s, 80))),
         Some(s) => Some(s.to_owned()),
-        None if runtime.is_some() && content.is_none() => {
-            return bad("entry", "missing (a mod with a runtime needs one, or a content module)");
+        // (a library that only shares source runs nothing of its own: its dependents run its files)
+        None if runtime.is_some()
+            && content.is_none()
+            && !root.get("shares").and_then(J::as_array).is_some_and(|a| !a.is_empty()) =>
+        {
+            return bad("entry", "missing (a mod with a runtime needs one, a content module, or shared source)");
         }
         None => None,
     };
@@ -596,6 +638,7 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
             return bad("exports", "exports without a runtime (only a script exports)");
         }
     }
+    let shares = read_shares(root.get("shares"), runtime.is_some())?;
     // net: the origins it may reach. Each is a permission too, net:<origin> (net:* for "*"): required unless the
     // manifest lists it in optionalPermissions; added to permissions here, so the grant, the Mods tab and the resolver
     // see one list. A net: permission listed without a "net" entry declares its origin as well.
@@ -760,6 +803,8 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
         Some(v) => read_save_flags(v, asks(Permission::Storage))?,
         None => Vec::new(),
     };
+    let campaign = read_campaign(root.get("campaign"), saves, system)?;
+    let anchor = read_anchor(root.get("anchor"))?;
     let snapshot = match root.get("snapshot") {
         None => site_table::snapshot::Layout::default(),
         Some(J::Object(o)) => {
@@ -839,6 +884,7 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
         claims,
         replaces,
         exports,
+        shares,
         net,
         ipc,
         reads,
@@ -846,6 +892,8 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
         saves,
         settings,
         save_flags,
+        campaign,
+        anchor,
         default_language,
         game_languages,
         themes,
@@ -967,6 +1015,96 @@ fn read_system(v: Option<&J>) -> Result<Option<SystemBlock>, ManifestError> {
         },
     };
     Ok(Some(SystemBlock { always, required, title_skip }))
+}
+
+/// `"campaign"`: a story of its own, picked at the title screen by `system/campaigns`. Its saves are its own: a
+/// campaign played in the player's own slots would mix two stories in one save.
+fn read_campaign(v: Option<&J>, saves: Saves, system: bool) -> Result<Option<Campaign>, ManifestError> {
+    let Some(v) = v else { return Ok(None) };
+    let Some(o) = v.as_object() else { return bad("campaign", "not an object") };
+    if system {
+        return bad("campaign", "a campaign is a player's mod, not one of Longshot's own");
+    }
+    let title = match o.get("title").map(J::as_str) {
+        Some(Some(t)) if !t.trim().is_empty() && t.len() <= CAMPAIGN_TITLE_MAX => t.to_owned(),
+        Some(Some(t)) if t.len() > CAMPAIGN_TITLE_MAX => {
+            return bad("campaign", format!("\"title\" is longer than {CAMPAIGN_TITLE_MAX} bytes"));
+        }
+        _ => return bad("campaign", "\"title\" is the campaign's name, as text"),
+    };
+    let description = match o.get("description") {
+        None => String::new(),
+        Some(J::String(d)) if d.len() <= CAMPAIGN_DESCRIPTION_MAX => d.clone(),
+        Some(J::String(_)) => {
+            return bad("campaign", format!("\"description\" is longer than {CAMPAIGN_DESCRIPTION_MAX} bytes"));
+        }
+        Some(_) => return bad("campaign", "\"description\" is text"),
+    };
+    if saves != Saves::Separate {
+        return bad("campaign", "a campaign plays in saves of its own: say saves = \"separate\"");
+    }
+    let title_screen = read_campaign_title_screen(o.get("titleScreen"))?;
+    Ok(Some(Campaign { title, description, title_screen }))
+}
+
+/// `"campaign"."titleScreen"`: the campaign's title screen, files of its folder.
+fn read_campaign_title_screen(v: Option<&J>) -> Result<CampaignTitleScreen, ManifestError> {
+    const KEYS: [(&str, &[&str], &str); 3] = [
+        ("logo", &[".png"], "a PNG's path"),
+        ("video", &[".webm"], "a WebM's path"),
+        ("music", &[".ogg", ".wav"], "an Ogg Vorbis or WAV file's path"),
+    ];
+    let Some(v) = v else { return Ok(CampaignTitleScreen::default()) };
+    let Some(o) = v.as_object() else { return bad("campaign", "\"titleScreen\" is a table: logo, video, music") };
+    if let Some(k) = o.keys().find(|k| KEYS.iter().all(|(name, _, _)| k.as_str() != *name)) {
+        return bad("campaign", format!("\"titleScreen\" has no \"{}\" (it has logo, video, music)", short(k, 40)));
+    }
+    let mut files = [None, None, None];
+    for (slot, (name, ends, what)) in files.iter_mut().zip(KEYS) {
+        *slot = match o.get(name) {
+            None => None,
+            Some(J::String(p))
+                if p.len() <= ANCHOR_MAX && path_ok(p) && ends.iter().any(|e| p.to_ascii_lowercase().ends_with(e)) =>
+            {
+                Some(p.clone())
+            }
+            Some(_) => return bad("campaign", format!("\"titleScreen\".\"{name}\" is {what} inside the campaign")),
+        };
+    }
+    let [logo, video, music] = files;
+    Ok(CampaignTitleScreen { logo, video, music })
+}
+
+/// `"shares"`: the source files a dependent imports from this mod (`import { f } from "mod:<id>/<path>"`), each a
+/// file of the mod's folder or a folder ending in `/` whose files are all shared.
+fn read_shares(v: Option<&J>, script: bool) -> Result<Vec<String>, ManifestError> {
+    let Some(v) = v else { return Ok(Vec::new()) };
+    let list = strings("shares", v, |s| path_ok(s.strip_suffix('/').unwrap_or(s)), "a path inside the mod's folder")?;
+    if list.len() > SHARES_MAX {
+        return bad("shares", format!("more than {SHARES_MAX} paths"));
+    }
+    if !list.is_empty() && !script {
+        return bad("shares", "shared source without a runtime (only a script mod shares its source)");
+    }
+    Ok(list)
+}
+
+/// Whether `path` (a file of the mod's folder, no leading `/`) is one of `shares`: named, or inside a shared folder.
+#[must_use]
+pub fn shared(shares: &[String], path: &str) -> bool {
+    shares.iter().any(|s| if s.ends_with('/') { path.starts_with(s.as_str()) } else { s == path })
+}
+
+/// `"anchor"`: a folder inside the campaign this mod is a submod of, read by `longshot/files` as if it were the
+/// mod's own. A library mod's data belongs to the campaign it is bundled in, not to the mod (docs/modding/campaigns.md).
+fn read_anchor(v: Option<&J>) -> Result<Option<String>, ManifestError> {
+    let Some(v) = v else { return Ok(None) };
+    let Some(folder) = v.as_str() else { return bad("anchor", "a folder path, as text") };
+    let folder = folder.trim_end_matches('/');
+    if folder.is_empty() || folder.len() > ANCHOR_MAX || !path_ok(folder) {
+        return bad("anchor", format!("\"{}\" is not a folder path inside the campaign", short(folder, 80)));
+    }
+    Ok(Some(folder.to_owned()))
 }
 
 fn whole32(v: &J) -> Option<i64> {
@@ -1132,10 +1270,85 @@ mod tests {
     }
 
     #[test]
+    fn shares_are_paths_inside_the_mod_files_or_folders() {
+        const JS: &str = ",\"api\":\"0.1\",\"runtime\":\"js\",\"entry\":\"src/main.ts\"";
+        let m0 = m(&format!("{JS},\"shares\":[\"src/catalog.ts\",\"src/core/\"]")).unwrap();
+        assert_eq!(m0.shares, ["src/catalog.ts", "src/core/"]);
+        assert!(shared(&m0.shares, "src/catalog.ts") && shared(&m0.shares, "src/core/data/read.ts"));
+        assert!(!shared(&m0.shares, "src/main.ts") && !shared(&m0.shares, "src/catalog.tsx"));
+        for bad in ["\"../x.ts\"", "\"/x.ts\"", "\"a//b.ts\"", "\"c:x.ts\"", "\"\"", "7"] {
+            assert_eq!(m(&format!("{JS},\"shares\":[{bad}]")).unwrap_err().field, "shares", "{bad}");
+        }
+        assert_eq!(m(",\"shares\":[\"a.ts\"]").unwrap_err().field, "shares", "only a script shares");
+        let only = m(",\"api\":\"0.1\",\"runtime\":\"js\",\"shares\":[\"src/\"]").unwrap();
+        assert!(only.entry.is_none() && !only.has_script(), "a library of shared source alone: no entry");
+        assert!(m("").unwrap().shares.is_empty());
+    }
+
+    #[test]
+    fn an_anchor_is_a_folder_inside_the_campaign() {
+        assert_eq!(m(",\"anchor\":\"data/screens/\"").unwrap().anchor.as_deref(), Some("data/screens"));
+        assert!(m("").unwrap().anchor.is_none());
+        for bad in ["3", "[]", "\"/data\"", "\"\"", "\"a/../b\"", "\"a\\\\b\""] {
+            assert_eq!(m(&format!(",\"anchor\":{bad}")).unwrap_err().field, "anchor", "{bad}");
+        }
+        let long = format!("\"{}\"", "x".repeat(ANCHOR_MAX + 1));
+        assert_eq!(m(&format!(",\"anchor\":{long}")).unwrap_err().field, "anchor");
+    }
+
+    #[test]
     fn the_file_itself_and_its_limit() {
         assert_eq!(parse(b"[]", Reader::Player).unwrap_err().field, "");
         let big = vec![b' '; strict_json::MAX + 1];
         assert_eq!(parse(&big, Reader::Player).unwrap_err().field, "");
+    }
+
+    #[test]
+    fn a_campaign_needs_its_own_saves() {
+        let c = ",\"campaign\":{\"title\":\"Hero's Journey\",\"description\":\"Another story.\"}";
+        let ok = m(&format!("{c},\"saves\":\"separate\"")).unwrap();
+        assert_eq!(
+            ok.campaign,
+            Some(Campaign {
+                title: "Hero's Journey".into(),
+                description: "Another story.".into(),
+                title_screen: CampaignTitleScreen::default()
+            })
+        );
+        let logo = ",\"campaign\":{\"title\":\"T\",\"titleScreen\":{\"logo\":\"art/logo.png\"}},\"saves\":\"separate\"";
+        assert_eq!(m(logo).unwrap().campaign.unwrap().title_screen.logo.as_deref(), Some("art/logo.png"));
+        let not_png = ",\"campaign\":{\"title\":\"T\",\"titleScreen\":{\"logo\":\"logo.jpg\"}},\"saves\":\"separate\"";
+        assert_eq!(m(not_png).unwrap_err().field, "campaign", "a logo is a PNG");
+        let outside = ",\"campaign\":{\"title\":\"T\",\"titleScreen\":{\"logo\":\"../x.png\"}},\"saves\":\"separate\"";
+        assert_eq!(m(outside).unwrap_err().field, "campaign", "inside the campaign");
+        let screen =
+            |t: &str| m(&format!(",\"campaign\":{{\"title\":\"T\",\"titleScreen\":{t}}},\"saves\":\"separate\""));
+        let all = screen("{\"logo\":\"a.png\",\"video\":\"title/v.webm\",\"music\":\"title/m.OGG\"}").unwrap();
+        let t = all.campaign.unwrap().title_screen;
+        assert_eq!((t.video.as_deref(), t.music.as_deref()), (Some("title/v.webm"), Some("title/m.OGG")));
+        assert!(screen("{\"music\":\"m.wav\"}").is_ok(), "a WAV too");
+        for bad in
+            ["{\"video\":\"v.mp4\"}", "{\"music\":\"m.mp3\"}", "{\"video\":\"../v.webm\"}", "{\"song\":\"m.ogg\"}"]
+        {
+            assert_eq!(screen(bad).unwrap_err().field, "campaign", "{bad}");
+        }
+        assert_eq!(m(c).unwrap_err().field, "campaign", "the game's own saves");
+        assert_eq!(m(&format!("{c},\"saves\":\"shared\"")).unwrap_err().field, "campaign");
+        assert!(m("").unwrap().campaign.is_none());
+        for bad in ["[]", "{}", "{\"title\":\" \"}", "{\"title\":3}", "{\"title\":\"A\",\"description\":1}"] {
+            assert_eq!(
+                m(&format!(",\"saves\":\"separate\",\"campaign\":{bad}")).unwrap_err().field,
+                "campaign",
+                "{bad}"
+            );
+        }
+        let long = "x".repeat(CAMPAIGN_TITLE_MAX + 1);
+        assert_eq!(
+            m(&format!(",\"saves\":\"separate\",\"campaign\":{{\"title\":\"{long}\"}}")).unwrap_err().field,
+            "campaign"
+        );
+        let t = "{\"id\":\"system/x\",\"name\":\"X\",\"version\":\"1.0.0\",\"saves\":\"separate\",\"campaign\":{\"title\":\"A\"}}";
+        assert_eq!(parse(t.as_bytes(), Reader::System).unwrap_err().field, "campaign");
     }
 
     #[test]

@@ -38,6 +38,8 @@ pub enum FlagKind {
     Bool,
     /// An Int flag.
     Int,
+    /// An Enum flag: its value the hash of one of its value names.
+    Enum,
 }
 
 /// One write to the game's saved state.

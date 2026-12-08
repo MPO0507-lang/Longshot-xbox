@@ -19,7 +19,7 @@ and range, and a short deny list covers flags a mod must not write blind") and 1
 
 | Function | Writes | Values |
 |---|---|---|
-| `flags.set(name, value)` (`longshot/game`) | any flag that is a switch or a counter, by its name, except the [deny list](#flags-no-mod-writes) | a switch 0 or 1; a counter a 32-bit whole number; a flag with a [range](#ranges) within it |
+| `flags.set(name, value)` (`longshot/game`) | any flag that is a switch, a counter or an enum, by its name, except the [deny list](#flags-no-mod-writes) | a switch 0 or 1; a counter a 32-bit whole number; an enum the hash of one of its value names (MurmurHash3 x86 32, seed 0, of the name: what `flags.get` reads; Longshot does not check it is one of the flag's values, so write only a name it has); a flag with a [range](#ranges) within it |
 | `player.set({ life?, rupees? })` (`longshot/player`) | Link's health (`PlayerStatus.Life`, quarter hearts) and the rupees he carries (`PlayerStatus.CurrentRupee`): the fields given, all of them or none | life 0 to his heart containers (`player.state().maxLife`); rupees 0 to 999 |
 | `player.setPosition(position)` (`longshot/player`) | where Link stands in his map: his character controller is asked to go there at his next update, as the Debug tab's Mark and Return move him | metres, finite, within 1,000 km of the origin |
 | `player.resetAirPeak()` (`longshot/player`) | the highest point of Link's jump (`player.state().airPeakY`), set to his y now, as the game sets it while he stands: a jump after it peaks from here, and a fall (his fall damage too) is measured from here. For a practice tool that measures each try from the same start | none |
@@ -95,7 +95,7 @@ and the table below is the flags' and `player.set`'s.
 | the flag is on the [deny list](#flags-no-mod-writes) | `WriteRefusedError`, `reason` `"deny"` |
 | the game is not in play | `false`, nothing written |
 | the flag does not exist in this game build | `UnknownNameError` (`player.set`: `false`, its flags are not there now) |
-| the flag is not a switch or a counter (an option, a text, a float...) | `WriteRefusedError`, `reason` `"kind"` |
+| the flag is not a switch, a counter or an enum (a text, a float, an unsigned number) | `WriteRefusedError`, `reason` `"kind"` |
 | the value is outside the flag's kind, or its [range](#ranges) | `ArgumentError` |
 | more than 64 writes queued in one frame, all mods together | `LimitError`, nothing of the call written |
 
@@ -164,8 +164,8 @@ assert.deepEqual(game.writes.map((w) => [w.call, w.flag, w.before, w.value, w.re
 
 and `game.flag(name)` reads a flag as the game holds it after the mod's writes (the fake game makes a frame's writes
 after its `update` listeners and their promises, as the game does). `game.setFlag(name, value, { kind })`
-makes a flag of a kind (`"bool"` for a switch, `"int"` for a counter, the default; `"enum"`, `"uint"`, `"float"` or
-`"text"` for the kinds no mod writes), and Link's life, heart containers and rupees are the flags `PlayerStatus.Life`,
+makes a flag of a kind (`"bool"` for a switch, `"int"` for a counter, the default, `"enum"` for an enum (its value a
+name's hash); `"uint"`, `"float"` or `"text"` for the kinds no mod writes), and Link's life, heart containers and rupees are the flags `PlayerStatus.Life`,
 `PlayerStatus.MaxLife` and `PlayerStatus.CurrentRupee` while he is in a map, as in the game.
 
 ## An example
@@ -178,8 +178,8 @@ error each one gets.
 `world.travel` and `player.setAge` are asked, not written: each returns a Promise that settles `{ done, map, why }` once
 the game took the ask at Link's next update in play (or did not: an event playing, another travel asked after it, his
 age having no map at that destination, 30 s without play). One travel waits at a time for the whole game, and the game
-takes one every 8 s. Link arrives at the map's first entrance; `player.setPosition` after `mapLoaded` puts him where a
-mod wants.
+takes one every 8 s. Link arrives at the map's first entrance, or at the start position `{ start }` names, facing its
+way; `player.setPosition` after `mapLoaded` puts him where a mod wants.
 
 ## The world's state
 
@@ -203,7 +203,7 @@ checks them in your game when you ask: a flag your game has not leaves the state
 the fake game by those hashes (`WORLD_STATES` of the mod tools' `lib/services.js`).
 
 Not there yet: Zora's Fountain (King Zora's moved state was not found), the rainbow bridge (the game shows it at a step
-of the `Step_Defeat_Ganon` story enum, and no mod writes an enum yet) and the carpenters (counters and four switches not
+of the `Step_Defeat_Ganon` story enum, whose values are not named here yet) and the carpenters (counters and four switches not
 named with certainty). The game's level logic may write a flag back: set the state at a new playthrough's start. What a
 run must confirm is in [the reference](../dev/reference/world.md#the-worlds-state).
 

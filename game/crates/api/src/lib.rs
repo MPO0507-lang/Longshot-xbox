@@ -82,6 +82,8 @@ pub mod textures;
 #[cfg(feature = "runtime")]
 pub mod themes;
 #[cfg(feature = "runtime")]
+pub mod title_media;
+#[cfg(feature = "runtime")]
 pub mod title_skip;
 #[cfg(feature = "runtime")]
 pub mod value;

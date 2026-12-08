@@ -38,10 +38,13 @@ use crate::value::{Handle, Json};
 use super::Services;
 use super::gfx_output;
 use super::host::{
-    Fill, InputFrom, OutputWhen, PostKind, PostPass, PostPoint, PostStep, ShaderInfo, StepFormat, StepInput, StepSize,
-    WorldDraw, WorldDrawShape, WorldImage, WorldMesh,
+    DEFAULT_MODEL_LIGHT, Fill, InputFrom, MAX_LAMPS, OutputWhen, PostKind, PostPass, PostPoint, PostStep, ShaderInfo,
+    StepFormat, StepInput, StepSize, WorldDraw, WorldDrawShape, WorldImage, WorldMesh,
 };
 use super::slots::Slots;
+
+/// A model's light and lamps, its mod's (setLight, setLamps).
+type ModelLight = ([f32; 12], [[f32; 8]; MAX_LAMPS]);
 
 /// A shader's GLSL, at most.
 pub const GLSL_MAX: usize = 1 << 20;
@@ -199,6 +202,11 @@ pub(crate) struct GfxService {
     shapes: Slots<Shape>,
     world_dirty: bool,
     world_published: bool,
+    /// The mods' lights of their models (`gfx.world.setLight`), as [`WorldDrawShape::Model`] carries them; a mod not
+    /// here: [`DEFAULT_MODEL_LIGHT`].
+    lights: BTreeMap<ModId, [f32; 12]>,
+    /// The mods' lamps of their models (`gfx.world.setLamps`), as [`WorldDrawShape::Model`] carries them.
+    lamps: BTreeMap<ModId, [[f32; 8]; MAX_LAMPS]>,
     pub(crate) roots: BTreeMap<ModId, std::path::PathBuf>,
     /// The mod whose ReShade before/after line is set (`gfx.setReShadeSplit`).
     reshade_split: Option<ModId>,
@@ -249,6 +257,8 @@ impl Default for GfxService {
             shapes: Slots::new(HandleType::WorldShape, 1 << 20),
             world_dirty: false,
             world_published: false,
+            lights: BTreeMap::new(),
+            lamps: BTreeMap::new(),
             roots: BTreeMap::new(),
             reshade_split: None,
             shots_dir: None,
@@ -337,6 +347,130 @@ fn transform(rot: &[f32; 9], scale: f64, at: [f64; 3]) -> [f32; 12] {
         t[r * 4 + 3] = *p as f32;
     }
     t
+}
+
+/// An sRGB channel (0 to 1) as linear light.
+fn srgb_linear(c: f32) -> f32 {
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+/// `gfx.world.setLight`'s light checked, as [`WorldDrawShape::Model`] carries it; `None` for null (the default).
+fn light_of(v: &serde_json::Value) -> ApiResult<Option<[f32; 12]>> {
+    use serde_json::Value as J;
+    let o = match v {
+        J::Null => return Ok(None),
+        J::Object(o) => o,
+        _ => {
+            return Err(ApiError::argument(
+                "the light is an object {elevation?, azimuth?, color?, strength?, ambient?, ambientStrength?} or null",
+            ));
+        }
+    };
+    const FIELDS: [&str; 6] = ["elevation", "azimuth", "color", "strength", "ambient", "ambientStrength"];
+    if let Some(k) = o.keys().find(|k| !FIELDS.contains(&k.as_str())) {
+        return Err(ApiError::argument(format!("the light has no field {k:?} (it has {})", FIELDS.join(", "))));
+    }
+    let mut l = DEFAULT_MODEL_LIGHT;
+    let angle = |k: &str, default: f64| -> ApiResult<f64> {
+        match o.get(k) {
+            None => Ok(default),
+            Some(v) => v
+                .as_f64()
+                .filter(|a| a.is_finite() && (k != "elevation" || (-90.0..=90.0).contains(a)))
+                .ok_or_else(|| {
+                    ApiError::argument(format!(
+                        "the light's {k} is in degrees{}, given {v}",
+                        if k == "elevation" { ", -90 to 90" } else { "" }
+                    ))
+                }),
+        }
+    };
+    if o.contains_key("elevation") || o.contains_key("azimuth") {
+        // (the default's own angles, so one left out stays as it was)
+        let up = f64::from(DEFAULT_MODEL_LIGHT[1]).asin().to_degrees();
+        let round = f64::from(DEFAULT_MODEL_LIGHT[0]).atan2(f64::from(DEFAULT_MODEL_LIGHT[2])).to_degrees();
+        let (e, a) = (angle("elevation", up)?.to_radians(), angle("azimuth", round)?.to_radians());
+        l[0..3].copy_from_slice(&[(e.cos() * a.sin()) as f32, e.sin() as f32, (e.cos() * a.cos()) as f32]);
+    }
+    let strength = |k: &str, default: f32| -> ApiResult<f32> {
+        match o.get(k) {
+            None => Ok(default),
+            Some(v) => v
+                .as_f64()
+                .filter(|s| (0.0..=4.0).contains(s))
+                .map(|s| s as f32)
+                .ok_or_else(|| ApiError::argument(format!("the light's {k} is a number from 0 to 4, given {v}"))),
+        }
+    };
+    let colour = |k: &str| -> ApiResult<[f32; 3]> {
+        match o.get(k) {
+            None => Ok([1.0; 3]),
+            Some(J::String(s)) if s.len() == 7 => {
+                let c = rgba(color_ok(&format!("the light's {k}"), s)?);
+                Ok([srgb_linear(c[0]), srgb_linear(c[1]), srgb_linear(c[2])])
+            }
+            Some(v) => Err(ApiError::argument(format!("the light's {k} is a colour \"#rrggbb\", given {v}"))),
+        }
+    };
+    let (sun, s) = (colour("color")?, strength("strength", DEFAULT_MODEL_LIGHT[4])?);
+    let (sky, a) = (colour("ambient")?, strength("ambientStrength", DEFAULT_MODEL_LIGHT[8])?);
+    l[4..7].copy_from_slice(&sun.map(|c| c * s));
+    l[8..11].copy_from_slice(&sky.map(|c| c * a));
+    Ok(Some(l))
+}
+
+/// `gfx.world.setLamps`' lamps checked, as [`WorldDrawShape::Model`] carries them; `None` for none (null, or []).
+fn lamps_of(v: &serde_json::Value) -> ApiResult<Option<[[f32; 8]; MAX_LAMPS]>> {
+    use serde_json::Value as J;
+    let list = match v {
+        J::Null => return Ok(None),
+        J::Array(a) if a.is_empty() => return Ok(None),
+        J::Array(a) if a.len() <= MAX_LAMPS => a,
+        J::Array(a) => {
+            return Err(ApiError::argument(format!("a mod has {MAX_LAMPS} lamps at most, given {}", a.len())));
+        }
+        _ => return Err(ApiError::argument("the lamps are a list of {at, color, strength, range}, or null")),
+    };
+    let mut out = [[0.0; 8]; MAX_LAMPS];
+    for (k, l) in list.iter().enumerate() {
+        let what = format!("lamp {k}");
+        let J::Object(o) = l else {
+            return Err(ApiError::argument(format!("{what} is an object {{at, color, strength, range}}")));
+        };
+        if let Some(f) = o.keys().find(|f| !["at", "color", "strength", "range"].contains(&f.as_str())) {
+            return Err(ApiError::argument(format!("{what} has no field {f:?} (it has at, color, strength, range)")));
+        }
+        let num = |f: &str, lo: f64, hi: f64| -> ApiResult<f64> {
+            o.get(f).and_then(J::as_f64).filter(|v| (lo..=hi).contains(v)).ok_or_else(|| {
+                ApiError::argument(format!(
+                    "{what}'s {f} is a number from {lo} to {hi}, given {}",
+                    o.get(f).unwrap_or(&J::Null)
+                ))
+            })
+        };
+        let at = o.get("at").ok_or_else(|| ApiError::argument(format!("{what} has no at {{x, y, z}}")))?;
+        let c = |f: &str| at.get(f).and_then(J::as_f64).filter(|v| v.is_finite() && v.abs() <= WORLD_FAR_ORIGIN);
+        let (Some(x), Some(y), Some(z)) = (c("x"), c("y"), c("z")) else {
+            return Err(ApiError::argument(format!("{what}'s at is a point {{x, y, z}} in metres")));
+        };
+        let color = match o.get("color") {
+            Some(J::String(s)) if s.len() == 7 => rgba(color_ok(&format!("{what}'s color"), s)?),
+            Some(v) => return Err(ApiError::argument(format!("{what}'s color is a colour \"#rrggbb\", given {v}"))),
+            None => [1.0; 4],
+        };
+        let (strength, range) = (num("strength", 0.0, 16.0)? as f32, num("range", 0.1, 100.0)? as f32);
+        out[k] = [
+            x as f32,
+            y as f32,
+            z as f32,
+            range,
+            srgb_linear(color[0]) * strength,
+            srgb_linear(color[1]) * strength,
+            srgb_linear(color[2]) * strength,
+            0.0,
+        ];
+    }
+    Ok(Some(out))
 }
 
 fn color_ok(what: &str, s: &str) -> ApiResult<u32> {
@@ -553,7 +687,8 @@ fn params_json(info: &ShaderInfo, block: &[u8]) -> serde_json::Value {
 impl Services {
     /// A mod's world shapes as it set them, in their order (a shape that follows an actor with its points as offsets
     /// from it): for a fake game's `game.gfx.world.shapes` (`Longshot.exe mod test`). Each `{ id, kind, a, b, radius,
-    /// color, width, occlude, maxDistance, fade, image, text, background, size, pixels, visible, follow }`; `id` is
+    /// color, width, occlude, maxDistance, fade, image, text, background, size, pixels, visible, follow, rotation, scale }`;
+    /// a model's `rotation` (degrees) and `scale` as set, null for another shape; `id` is
     /// the handle's number, which the drawn shape's id carries in its high 32 bits.
     pub fn world_shapes_of(&self, id: &ModId) -> serde_json::Value {
         use serde_json::json;
@@ -589,6 +724,11 @@ impl Services {
                 "pixels": (s.kind == Kind::Billboard && s.pixels).then_some(s.size),
                 "visible": s.visible,
                 "follow": s.follow.map(|f| json!({ "id": f.id, "generation": f.generation })),
+                "rotation": (s.kind == Kind::Model)
+                    .then(|| game_core::actors::rotation_to_angles(&s.rot))
+                    .flatten()
+                    .map(|r| json!({ "yaw": r.yaw, "pitch": r.pitch, "roll": r.roll })),
+                "scale": (s.kind == Kind::Model).then_some(s.scale),
             })
         });
         serde_json::Value::Array(list.collect())
@@ -831,9 +971,16 @@ impl Services {
             return;
         }
         g.world_dirty = false;
-        let shapes: Vec<(Handle, Shape)> = g.shapes.iter().map(|(h, _, s)| (h, s.clone())).collect();
+        let shapes: Vec<(Handle, Shape, ModelLight)> = g
+            .shapes
+            .iter()
+            .map(|(h, o, s)| {
+                let light = g.lights.get(o).copied().unwrap_or(DEFAULT_MODEL_LIGHT);
+                (h, s.clone(), (light, g.lamps.get(o).copied().unwrap_or([[0.0; 8]; MAX_LAMPS])))
+            })
+            .collect();
         let mut out = Vec::new();
-        for (h, s) in shapes {
+        for (h, s, (light, lamps)) in shapes {
             if !s.visible {
                 continue;
             }
@@ -875,7 +1022,12 @@ impl Services {
                         None => (s.rot, s.a),
                     };
                     let at = [base[0] + off[0], base[1] + off[1], base[2] + off[2]];
-                    WorldDrawShape::Model { mesh: Arc::clone(mesh), transform: transform(&rot, s.scale, at) }
+                    WorldDrawShape::Model {
+                        mesh: Arc::clone(mesh),
+                        transform: transform(&rot, s.scale, at),
+                        light,
+                        lamps: Box::new(lamps),
+                    }
                 }
             };
             out.push(WorldDraw {
@@ -1431,6 +1583,14 @@ impl Services {
         Ok(())
     }
 
+    /// A stopping mod's light of its models goes with it (`gfx.world.setLight`).
+    pub fn world_light_drop(&self, id: &ModId) {
+        let mut g = self.gfx.borrow_mut();
+        if g.lights.remove(id).is_some() | g.lamps.remove(id).is_some() {
+            g.world_dirty = true;
+        }
+    }
+
     /// A stopping mod's ReShade line goes with it.
     pub fn reshade_split_drop(&self, id: &ModId) {
         let held = self.gfx.borrow().reshade_split.as_ref() == Some(id);
@@ -1496,6 +1656,34 @@ impl GfxWorldApi for Services {
         }
         distances(o.max_distance, o.fade, &mut s)?;
         self.shape_add(cx, s)
+    }
+
+    fn set_light(&self, cx: &mut CallCx<'_>, light: &Json) -> ApiResult<()> {
+        let light = light_of(&light.to_value()?)?;
+        let mut g = self.gfx.borrow_mut();
+        let before = g.lights.get(cx.mod_id).copied();
+        match light {
+            None => g.lights.remove(cx.mod_id),
+            Some(l) => g.lights.insert(cx.mod_id.clone(), l),
+        };
+        if g.lights.get(cx.mod_id).copied() != before {
+            g.world_dirty = true;
+        }
+        Ok(())
+    }
+
+    fn set_lamps(&self, cx: &mut CallCx<'_>, lamps: &Json) -> ApiResult<()> {
+        let lamps = lamps_of(&lamps.to_value()?)?;
+        let mut g = self.gfx.borrow_mut();
+        let before = g.lamps.get(cx.mod_id).copied();
+        match lamps {
+            None => g.lamps.remove(cx.mod_id),
+            Some(l) => g.lamps.insert(cx.mod_id.clone(), l),
+        };
+        if g.lamps.get(cx.mod_id).copied() != before {
+            g.world_dirty = true;
+        }
+        Ok(())
     }
 
     fn line(&self, cx: &mut CallCx<'_>, from: &Vec3, to: &Vec3, style: &WorldStyle) -> ApiResult<Handle> {
@@ -1585,7 +1773,7 @@ impl GfxWorldApi for Services {
                 )));
             }
             let bytes = self
-                .mod_file(cx.mod_id, path, 16 << 20)
+                .data_file(cx.mod_id, path, 16 << 20)
                 .map_err(|why| ApiError::argument(format!("options.image: {why}")))?;
             let img = content::assets::png::decode_rgba(&bytes, 2048)
                 .map_err(|e| ApiError::argument(format!("options.image: {e}")))?;
@@ -1967,6 +2155,63 @@ mod tests {
         s.mesh = Some(Arc::new(WorldMesh { id: 1, model, charge: None }));
         assert_eq!((s.triangles(), s.cost()), (3, 1));
         assert_eq!(Shape::new(Kind::Line).triangles(), 0);
+    }
+
+    #[test]
+    fn a_models_light_is_checked_and_made_linear() {
+        use serde_json::json;
+        assert_eq!(light_of(&json!(null)).unwrap(), None);
+        // (nothing given: the default's own numbers)
+        assert_eq!(light_of(&json!({})).unwrap(), Some(DEFAULT_MODEL_LIGHT));
+        // (the sun straight above, toward +x at the horizon; its colour and the ambient's linear, times their strengths)
+        let l = light_of(&json!({ "elevation": 90, "color": "#ffffff", "strength": 2, "ambient": "#000000" }))
+            .unwrap()
+            .unwrap();
+        assert!(l[1] > 0.9999 && l[0].abs() < 1e-6 && l[2].abs() < 1e-6, "{l:?}");
+        assert_eq!((l[4], l[8]), (2.0, 0.0));
+        let l =
+            light_of(&json!({ "elevation": 0, "azimuth": 90, "color": "#808080", "strength": 1 })).unwrap().unwrap();
+        assert!((l[0] - 1.0).abs() < 1e-6 && l[1].abs() < 1e-6, "{l:?}");
+        assert!((l[4] - 0.2158).abs() < 1e-3, "#80 is 0.216 linear: {l:?}");
+        assert_eq!(l[8], DEFAULT_MODEL_LIGHT[8]);
+        // (one angle given: the other the default's)
+        let l = light_of(&json!({ "azimuth": 39.804 })).unwrap().unwrap();
+        assert!((0..3).all(|k| (l[k] - DEFAULT_MODEL_LIGHT[k]).abs() < 1e-3), "{l:?}");
+        for bad in [
+            json!(3),
+            json!({ "direction": { "x": 0, "y": 1, "z": 0 } }),
+            json!({ "elevation": 91 }),
+            json!({ "azimuth": "east" }),
+            json!({ "strength": 5 }),
+            json!({ "ambientStrength": -1 }),
+            json!({ "color": "#ff000080" }),
+            json!({ "ambient": "blue" }),
+        ] {
+            assert!(light_of(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_models_lamps_are_checked_and_made_linear() {
+        use serde_json::json;
+        assert_eq!(lamps_of(&json!(null)).unwrap(), None);
+        assert_eq!(lamps_of(&json!([])).unwrap(), None);
+        let torch = json!({ "at": { "x": 1, "y": 2, "z": 3 }, "color": "#ffffff", "strength": 2, "range": 6 });
+        let l = lamps_of(&json!([torch.clone()])).unwrap().unwrap();
+        assert_eq!(l[0], [1.0, 2.0, 3.0, 6.0, 2.0, 2.0, 2.0, 0.0]);
+        assert_eq!(l[1][3], 0.0, "the others none (no range)");
+        assert!(lamps_of(&json!(vec![torch.clone(); MAX_LAMPS])).is_ok());
+        for bad in [
+            json!(vec![torch.clone(); MAX_LAMPS + 1]),
+            json!({ "at": { "x": 0, "y": 0, "z": 0 } }),
+            json!([{ "at": { "x": 0, "y": 0 }, "strength": 1, "range": 1 }]),
+            json!([{ "at": { "x": 0, "y": 0, "z": 0 }, "strength": 17, "range": 1 }]),
+            json!([{ "at": { "x": 0, "y": 0, "z": 0 }, "strength": 1, "range": 0 }]),
+            json!([{ "at": { "x": 0, "y": 0, "z": 0 }, "strength": 1, "range": 1, "color": "red" }]),
+            json!([{ "at": { "x": 0, "y": 0, "z": 0 }, "strength": 1, "range": 1, "shadow": true }]),
+        ] {
+            assert!(lamps_of(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

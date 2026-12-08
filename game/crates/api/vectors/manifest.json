@@ -3090,6 +3090,114 @@
     "version": "1.0.0",
     "order": "first"
    }
+  },
+ {
+  "name": "campaign: a title and a description, in saves of its own",
+  "valid": true,
+  "manifest": {
+   "id": "mooki/journey",
+   "name": "Journey",
+   "version": "1.0.0",
+   "api": "0.1",
+   "runtime": "js",
+   "entry": "main.js",
+   "saves": "separate",
+   "campaign": {
+    "title": "Hero's Journey",
+    "description": "Another story."
+   }
   }
+ },
+ {
+  "name": "campaign: in the game's own saves",
+  "valid": false,
+  "field": "campaign",
+  "manifest": {
+   "id": "mooki/journey",
+   "name": "Journey",
+   "version": "1.0.0",
+   "api": "0.1",
+   "runtime": "js",
+   "entry": "main.js",
+   "campaign": {
+    "title": "Hero's Journey"
+   }
+  }
+ },
+ {
+  "name": "campaign: no title",
+  "valid": false,
+  "field": "campaign",
+  "manifest": {
+   "id": "mooki/journey",
+   "name": "Journey",
+   "version": "1.0.0",
+   "api": "0.1",
+   "runtime": "js",
+   "entry": "main.js",
+   "saves": "separate",
+   "campaign": {
+    "description": "Another story."
+   }
+  }
+ },
+ {
+  "name": "campaign: a title of spaces",
+  "valid": false,
+  "field": "campaign",
+  "manifest": {
+   "id": "mooki/journey",
+   "name": "Journey",
+   "version": "1.0.0",
+   "api": "0.1",
+   "runtime": "js",
+   "entry": "main.js",
+   "saves": "separate",
+   "campaign": {
+    "title": "   "
+   }
+  }
+ },
+ {
+  "name": "anchor: a folder in the campaign",
+  "valid": true,
+  "manifest": {
+   "id": "mooki/screen",
+   "name": "Screen",
+   "version": "1.0.0",
+   "api": "0.1",
+   "runtime": "js",
+   "entry": "main.js",
+   "anchor": "data/screens"
+  }
+ },
+ {
+  "name": "anchor: a path outside the campaign",
+  "valid": false,
+  "field": "anchor",
+  "manifest": {
+   "id": "mooki/screen",
+   "name": "Screen",
+   "version": "1.0.0",
+   "api": "0.1",
+   "runtime": "js",
+   "entry": "main.js",
+   "anchor": "../data"
+  }
+ },
+ {
+  "name": "anchor: not a folder path",
+  "valid": false,
+  "field": "anchor",
+  "manifest": {
+   "id": "mooki/screen",
+   "name": "Screen",
+   "version": "1.0.0",
+   "api": "0.1",
+   "runtime": "js",
+   "entry": "main.js",
+   "anchor": 3
+  }
+ }
  ]
 }

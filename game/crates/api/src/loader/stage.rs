@@ -37,7 +37,7 @@ use super::{Loader, RowKind, log, warn};
 use crate::bindings::Permission;
 use crate::call::ModId;
 use crate::disk::EntryKind;
-use crate::manifest::ModManifest;
+use crate::manifest::{DepKind, ModManifest};
 use crate::perms::Grants;
 use crate::script::{ContentModule, ContentRunner};
 use crate::services::Services;
@@ -177,6 +177,10 @@ impl GameFiles for GameRom<'_> {
         Ok(GameSchedule::read(file, doc.root.as_ref()))
     }
 
+    fn bodies_of(&self, actor: &str) -> Result<Vec<content::phive::shapes::Body>, String> {
+        content::phive::shapes::actor_bodies(actor, &|path| self.0.game(path))
+    }
+
     fn runs(&self, actor: &str) -> Result<bool, String> {
         let Some(pack) = self.0.game(&format!("Pack/Actor/{actor}.pack.zs")) else {
             return Err(format!("the game has no actor {actor}"));
@@ -230,6 +234,7 @@ impl Loader {
     /// content was added.
     pub fn content_stage(&mut self, services: &mut Services, runner: &mut dyn ContentRunner, rom: &dyn Rom) -> usize {
         self.scan();
+        self.shared_sources(services);
         let mut added = 0;
         for i in 0..self.rows.len() {
             let r = &self.rows[i];
@@ -267,7 +272,33 @@ impl Loader {
         }
         let Some(m) = self.manifest(id) else { return false };
         let Some(module) = m.content.clone() else { return false };
+        // (a hot reload's stage has services of its own: the libraries' shared source put there as at the start)
+        self.shared_sources(services);
         self.stage_one(services, runner, rom, i, &m, &module)
+    }
+
+    /// Every loading mod's shared source (`"shares"`) put where the content modules' imports find it: a library's may
+    /// be imported by a mod staged before the library's own content module, or by one when the library has none.
+    fn shared_sources(&mut self, services: &Services) {
+        for i in 0..self.rows.len() {
+            let r = &self.rows[i];
+            if !r.is_manifest()
+                || r.chosen.is_none()
+                || !self.loads(&r.id)
+                || matches!(r.kind, RowKind::NativeSystem(_))
+            {
+                continue;
+            }
+            let Some(m) = self.manifest(&r.id) else { continue };
+            if m.shares.is_empty() {
+                continue;
+            }
+            let id = ModId::new(r.id.as_str());
+            match self.stage_root(i) {
+                Ok(root) => services.set_shared_source(&id, Some((root, m.shares.clone()))),
+                Err(why) => warn(&format!("mods: {id}: its shared source is not reached: {why}")),
+            }
+        }
     }
 
     /// What a content module may use: everything its manifest requires granted (a system mod: all it lists).
@@ -310,8 +341,10 @@ impl Loader {
     }
 
     /// The plan's key: the mod's script files and mod.toml by content, its other files by path, size and last write,
-    /// and its settings marked `restart` by value.
-    fn plan_key(&self, services: &Services, id: &ModId, root: &Path, m: &ModManifest) -> u64 {
+    /// its settings marked `restart` by value, and a library mod's anchored folder (the campaign's data it reads) the
+    /// same way: a campaign whose data changed runs the module again. And the shared source of the mods it depends on
+    /// (each one's script files): a library whose shared code changed runs its dependents' modules again.
+    fn plan_key(&self, services: &Services, id: &ModId, root: &Path, anchored: Option<&Path>, m: &ModManifest) -> u64 {
         let mut h = mix_str(SEED, "longshot content plan 1");
         h = mix_str(mix_str(h, crate::bindings::API_VERSION), "content 1");
         for s in m.settings.iter().filter(|s| s.restart) {
@@ -329,6 +362,41 @@ impl Loader {
                 Ok(b) => mix(h, &b),
                 Err(_) => mix_str(h, "(unreadable)"),
             };
+        }
+        if let Some(data) = anchored {
+            h = mix_str(h, "anchored");
+            let (mut names, mut others) = (Vec::new(), 0u64);
+            self.key_walk(data, "", 0, &mut names, &mut others);
+            h = mix(h, &others.to_le_bytes());
+            names.sort();
+            for n in names {
+                h = mix_str(h, &n);
+                h = match self.cfg.disk.read_inside(data, &n, SCRIPT_MAX) {
+                    Ok(b) => mix(h, &b),
+                    Err(_) => mix_str(h, "(unreadable)"),
+                };
+            }
+        }
+        for d in m.dependencies.iter().filter(|d| matches!(d.kind, DepKind::Required | DepKind::Unordered)) {
+            let Some(lib) = self.manifest(&d.id).filter(|l| !l.shares.is_empty()) else { continue };
+            // (a package's folder once unpacked, else the mod's folder)
+            let Some(lib_root) = self.row(&d.id).and_then(|i| {
+                self.rows[i].root.clone().or_else(|| self.rows[i].chosen.map(|c| self.found[c].path.clone()))
+            }) else {
+                continue;
+            };
+            h = mix_str(mix_str(h, "shares"), &d.id);
+            let (mut names, mut others) = (Vec::new(), 0u64);
+            self.key_walk(&lib_root, "", 0, &mut names, &mut others);
+            names.retain(|n| crate::manifest::shared(&lib.shares, n));
+            names.sort();
+            for n in names {
+                h = mix_str(h, &n);
+                h = match self.cfg.disk.read_inside(&lib_root, &n, SCRIPT_MAX) {
+                    Ok(b) => mix(h, &b),
+                    Err(_) => mix_str(h, "(unreadable)"),
+                };
+            }
         }
         h
     }
@@ -392,12 +460,20 @@ impl Loader {
         };
         services.set_manifest(&id, Some(Arc::clone(m)));
         services.set_mod_root(&id, Some(root.clone()));
+        // (a library mod's content module reads the campaign's data, as its entry does, and the plan follows that data)
+        let anchored = self.anchored_root(i, m);
+        if let Some(a) = &anchored {
+            services.set_files_root(&id, a.clone());
+        }
+        let anchored = anchored.flatten();
         // (granted, and the run plays in the mod's own profile that is not vanilla-compatible: the player's saves never
         // get a mod's flags)
         let allow_saved = grants.holds(Permission::SaveFlags) && services.plays_in_flags_profile(id.as_str());
         let lang = m.default_language.as_deref().unwrap_or("").to_owned();
         let base = self.cfg.cache_dir.join(CONTENT_DIR);
-        let plan_path = base.join("plans").join(format!("{:016x}.json", self.plan_key(services, &id, &root, m)));
+        let plan_path = base
+            .join("plans")
+            .join(format!("{:016x}.json", self.plan_key(services, &id, &root, anchored.as_deref(), m)));
         // (the declarations: the plan made before of the same files, else the content module run now)
         let kept = match self.cfg.disk.read(&plan_path, PLAN_MAX) {
             Ok(text) => match Content::from_plan(id.as_str(), &lang, &text) {
@@ -448,7 +524,10 @@ impl Loader {
             content::merge::ainb_schema(rom, &self.cfg.cache_dir);
         }
         let decoder = services.hosts().decode;
-        let Some((dir, made)) = self.stage_outputs(&id, &root, &c, rom, decoder.as_deref()) else {
+        // (the files its declarations name are its data's: an anchored mod's in the campaign's folder, as longshot/files
+        // reads them)
+        let data = anchored.clone().unwrap_or_else(|| root.clone());
+        let Some((dir, made)) = self.stage_outputs(&id, &data, &c, rom, decoder.as_deref()) else {
             services.content_forget(&id);
             return false;
         };
@@ -487,6 +566,12 @@ impl Loader {
         if c.has_independent_item_slots() && !game_core::equipment::independent_slots_available() {
             warn(&format!("mods: {id}: this game build does not support independent item slots"));
             return None;
+        }
+        // (its maps are destinations: world.travel takes Link there)
+        for (map, start) in c.maps() {
+            if game_core::travel::register_map(map, start).is_none() {
+                warn(&format!("mods: {id}: content: the map {map} is not a destination (more than 64 mods' maps?)"));
+            }
         }
         let disk = self.cfg.disk.as_ref();
         let f = facts(rom);
@@ -535,6 +620,10 @@ impl Loader {
             }
             let path = dir.join(&o.path);
             let made = match &o.file {
+                // (a map's placement files are made as BYML: packed as the game's are, by their name)
+                OutputFile::Bytes(b) if o.path.ends_with(".zs") => {
+                    path.parent().is_some_and(|p| disk.make_dirs(p)) && rom.write(&path, b, true)
+                }
                 OutputFile::Bytes(b) => path.parent().is_some_and(|p| disk.make_dirs(p)) && disk.write_atomic(&path, b),
                 OutputFile::Copy { from } => match self.make_copy(root, &o.path, from, &path, rom, decoder) {
                     Ok(()) => true,

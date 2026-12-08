@@ -14,7 +14,9 @@
 //!   (floats), `NORMAL` (floats; a primitive without them gets each triangle's own), the base colour texture's
 //!   `TEXCOORD_n` (floats, or normalised bytes or shorts), and `indices` (bytes, shorts or ints);
 //! - each material's `pbrMetallicRoughness.baseColorFactor` and `baseColorTexture` (a PNG; a JPEG is refused, saying
-//!   so), `alphaMode` and `alphaCutoff`.
+//!   so; or one of the game's own textures, by its name: an image whose `uri` is `game:<name>`, the game's
+//!   `Tex/<name>.bntx.zs` as the player's game has it, read by the caller's `game` ([`read_with_game`]): the model
+//!   names it and ships none of its bytes), `alphaMode` and `alphaCutoff`.
 //!
 //! Not read: skins, animations and morph targets (the model is drawn in its rest pose), the other PBR inputs
 //! (metallic, roughness, normal, occlusion, emissive), vertex colours, samplers (the renderer repeats and filters
@@ -36,7 +38,7 @@ pub struct Limits {
     pub triangles: usize,
     /// Vertices it comes to.
     pub vertices: usize,
-    /// Distinct textures.
+    /// Distinct textures (0: none read, the images a part names left alone: a mesh drawn in a game material).
     pub textures: usize,
     /// A texture's side, in pixels.
     pub side: u32,
@@ -55,7 +57,7 @@ impl Default for Limits {
             file_bytes: 64 << 20,
             triangles: 200_000,
             vertices: 600_000,
-            textures: 16,
+            textures: 64,
             side: 2048,
             nodes: 4096,
             parts: 1024,
@@ -74,6 +76,12 @@ pub struct Vertex {
     pub normal: [f32; 3],
     /// Its base colour texture's coordinate (0, 0 its top left).
     pub uv: [f32; 2],
+    /// Its colour (`COLOR_0`, linear, its alpha 1 when the file gives three), multiplying the part's base colour: a
+    /// light baked into the mesh (Blender's colour attribute). White when the file has none.
+    pub color: [f32; 4],
+    /// Its tangent (unit, along +u) and handedness (w, +1 or -1: the bitangent is normal x tangent x w), worked out
+    /// from its triangles' texture coordinates: a normal map's frame. (1, 0, 0, 1) on a part with no texture.
+    pub tangent: [f32; 4],
 }
 
 /// How a part's alpha is taken (glTF's `alphaMode`).
@@ -103,6 +111,53 @@ pub struct Part {
     pub alpha: AlphaMode,
     /// [`AlphaMode::Mask`]'s cutoff.
     pub cutoff: f32,
+    /// Its other maps: normal, metallic-roughness, emissive, occlusion.
+    pub maps: Maps,
+}
+
+/// A part's maps besides its base colour (glTF's material), each texture an index into [`Model::textures`] (read as
+/// data, not colour: [`Model::linear`]), read with the base colour's texture coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Maps {
+    /// Its `normalTexture` (tangent space: x right along u, y up along v, z out) and its `scale`.
+    pub normal: Option<u32>,
+    /// The normal map's `scale` (1: as drawn).
+    pub normal_scale: f32,
+    /// Its `metallicRoughnessTexture` (green roughness, blue metallic) and the factors; `shiny` when the material says
+    /// any of them: its light then has highlights and a reflection of the sky (a material that says none is lit as
+    /// before, matte).
+    pub metal_rough: Option<u32>,
+    /// Its `metallicFactor` (0 to 1).
+    pub metallic: f32,
+    /// Its `roughnessFactor` (0 to 1).
+    pub roughness: f32,
+    /// Whether its material said any of the three.
+    pub shiny: bool,
+    /// Its `emissiveTexture` (sRGB colour) and `emissiveFactor`: its own light, whatever lights it.
+    pub emissive: Option<u32>,
+    /// Its `emissiveFactor`, times `KHR_materials_emissive_strength`'s strength.
+    pub emissive_factor: [f32; 3],
+    /// Its `occlusionTexture` (red: the light from everywhere that reaches it) and its `strength`.
+    pub occlusion: Option<u32>,
+    /// The occlusion map's `strength` (0: none, 1: all of it).
+    pub occlusion_strength: f32,
+}
+
+impl Default for Maps {
+    fn default() -> Self {
+        Self {
+            normal: None,
+            normal_scale: 1.0,
+            metal_rough: None,
+            metallic: 1.0,
+            roughness: 1.0,
+            shiny: false,
+            emissive: None,
+            emissive_factor: [0.0; 3],
+            occlusion: None,
+            occlusion_strength: 1.0,
+        }
+    }
 }
 
 /// A model read whole: its vertices, its triangles by part, its textures.
@@ -114,8 +169,10 @@ pub struct Model {
     pub indices: Vec<u32>,
     /// Its parts, in the file's order.
     pub parts: Vec<Part>,
-    /// Its base colour textures, RGBA8 in sRGB.
+    /// Its textures, RGBA8: base colour and emissive ones in sRGB, the others data ([`Model::linear`]).
     pub textures: Vec<png::Image>,
+    /// Each texture read as data (a normal, metallic-roughness or occlusion map), not as sRGB colour.
+    pub linear: Vec<bool>,
     /// The least corner of its bounds (0 for a model with no triangle).
     pub min: [f32; 3],
     /// The greatest corner.
@@ -142,6 +199,55 @@ impl Model {
 /// What reads a file a URI names: its path relative to the model's folder, and the bytes it may have at most.
 pub type External<'f> = dyn FnMut(&str, usize) -> Result<Vec<u8>, String> + 'f;
 
+/// What reads one of the game's own textures by its name (a `game:` image's): its level 0 as RGBA8 in sRGB, or why
+/// there is none. The name is checked first ([`game_texture_name`]).
+pub type GameTexture<'f> = dyn FnMut(&str) -> Result<png::Image, String> + 'f;
+
+/// The prefix of an image URI naming one of the game's own textures.
+pub const GAME_URI: &str = "game:";
+
+/// A game texture's side once read, at most (pixels): a larger one is halved (each 2 x 2 pixels averaged) until it
+/// fits. The game's are made for its own close views (1024 and 2048 a side); a world layer model's wall needs no more,
+/// and a quarter of the bytes leaves a mod room for a whole village in its 64 MB.
+pub const GAME_SIDE: u32 = 512;
+/// A game texture read as a map's data (a normal, roughness or occlusion map: [`Maps`]), at most this side: half the
+/// colour's, so a material that names every map beside its colour holds twice its colour's bytes, not four times.
+pub const GAME_MAP_SIDE: u32 = 256;
+
+/// `im` halved until neither side is over `side` (each new pixel the average of the 2 x 2 it covers, an odd last row
+/// or column its own).
+#[must_use]
+pub fn fit(mut im: png::Image, side: u32) -> png::Image {
+    while (im.width > side || im.height > side) && (im.width > 1 || im.height > 1) {
+        let (w, h) = (im.width as usize, im.height as usize);
+        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+        let mut out = vec![0u8; nw * nh * 4];
+        for y in 0..nh {
+            for x in 0..nw {
+                for c in 0..4 {
+                    let mut sum = 0u32;
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        let (sx, sy) = ((2 * x + dx).min(w - 1), (2 * y + dy).min(h - 1));
+                        sum += u32::from(im.rgba[(sy * w + sx) * 4 + c]);
+                    }
+                    out[(y * nw + x) * 4 + c] = ((sum + 2) / 4) as u8;
+                }
+            }
+        }
+        im = png::Image { width: nw as u32, height: nh as u32, rgba: out };
+    }
+    im
+}
+
+/// A `game:` image's texture name, checked: letters, digits and `_` only (a file name of the game's `Tex/` folder,
+/// without its `.bntx.zs`), 1 to 128 of them.
+#[must_use]
+pub fn game_texture_name(uri: &str) -> Option<&str> {
+    let name = uri.strip_prefix(GAME_URI)?;
+    (!name.is_empty() && name.len() <= 128 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        .then_some(name)
+}
+
 /// Why a model cannot be read: what is wrong, in words for the mod's author.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
@@ -158,6 +264,20 @@ fn err<T>(why: impl Into<String>) -> Result<T, GltfError> {
 /// # Errors
 /// What is wrong with the file, or a cap it is over.
 pub fn read(data: &[u8], external: &mut External<'_>, limits: &Limits) -> Result<Model, GltfError> {
+    read_with_game(data, external, None, limits)
+}
+
+/// [`read`], with the game's own textures: a `game:<name>` image is read by `game` (none: such an image is refused,
+/// saying it is read in the game only).
+///
+/// # Errors
+/// What is wrong with the file, or a cap it is over.
+pub fn read_with_game(
+    data: &[u8],
+    external: &mut External<'_>,
+    mut game: Option<&mut GameTexture<'_>>,
+    limits: &Limits,
+) -> Result<Model, GltfError> {
     if data.len() > limits.file_bytes {
         return err(format!("{} bytes: a model is at most {} with its files", data.len(), limits.file_bytes));
     }
@@ -166,7 +286,7 @@ pub fn read(data: &[u8], external: &mut External<'_>, limits: &Limits) -> Result
     let mut r = Reader { doc: &doc, limits, files: data.len(), buffers: Vec::new(), images: HashMap::new() };
     r.check_asset()?;
     r.load_buffers(bin, external)?;
-    r.model(external)
+    r.model(external, &mut game)
 }
 
 fn le32(b: &[u8], at: usize) -> Option<u32> {
@@ -621,7 +741,18 @@ impl<'a> Reader<'a> {
     }
 
     /// The model's texture of a glTF texture index: its image decoded once.
-    fn texture(&mut self, t: usize, external: &mut External<'_>, model: &mut Model) -> Result<Option<u32>, GltfError> {
+    fn texture(
+        &mut self,
+        t: usize,
+        external: &mut External<'_>,
+        game: &mut Option<&mut GameTexture<'_>>,
+        model: &mut Model,
+        linear: bool,
+    ) -> Result<Option<u32>, GltfError> {
+        // (none read at all: a mesh's glTF, its textures the game model's, whatever images it names)
+        if self.limits.textures == 0 {
+            return Ok(None);
+        }
         let tex = self.item("textures", t)?;
         let Some(src) = index(tex, "source")? else { return Ok(None) };
         if let Some(&k) = self.images.get(&src) {
@@ -631,6 +762,32 @@ impl<'a> Reader<'a> {
             return err(format!("more than {} textures", self.limits.textures));
         }
         let img = self.item("images", src)?;
+        if let Some(uri) = img.get("uri").and_then(Value::as_str).filter(|u| u.starts_with(GAME_URI)) {
+            let shown: String = uri.chars().take(140).collect();
+            let Some(name) = game_texture_name(uri) else {
+                return err(format!(
+                    "images[{src}]: {shown:?} is not a texture of the game's (game:<name>, letters, digits and _)"
+                ));
+            };
+            let Some(read) = game.as_mut() else {
+                return err(format!("images[{src}]: {shown}: the game's textures are read in the game only"));
+            };
+            let im = read(name).map_err(|why| GltfError(format!("images[{src}]: {shown}: {why}")))?;
+            if im.rgba.len() != im.width as usize * im.height as usize * 4 {
+                return err(format!("images[{src}]: {shown}: its pixels are not its size"));
+            }
+            let im = fit(im, if linear { GAME_MAP_SIDE } else { GAME_SIDE });
+            if im.width == 0 || im.height == 0 || im.width > self.limits.side || im.height > self.limits.side {
+                return err(format!(
+                    "images[{src}]: {shown}: {}x{}, a side over {}",
+                    im.width, im.height, self.limits.side
+                ));
+            }
+            if im.rgba.len() != im.width as usize * im.height as usize * 4 {
+                return err(format!("images[{src}]: {shown}: its pixels are not its size"));
+            }
+            return self.keep(src, im, model, linear);
+        }
         let bytes = match (img.get("uri").and_then(Value::as_str), index(img, "bufferView")?) {
             (Some(u), _) => self.file(u, external)?,
             (None, Some(v)) => self.view(v)?.0.to_vec(),
@@ -641,8 +798,57 @@ impl<'a> Reader<'a> {
         }
         let decoded =
             png::decode_rgba(&bytes, self.limits.side).map_err(|e| GltfError(format!("images[{src}]: {e}")))?;
+        self.keep(src, decoded, model, linear)
+    }
+
+    /// A material's map (`{index, texCoord?}`): its texture, read as data (`linear`) or colour. A game texture the
+    /// player's game does not have leaves the map out (a material may name every map the game has beside its base
+    /// colour: some have no normal or roughness map), as one in another texture coordinate set than the base colour's.
+    #[allow(clippy::too_many_arguments)]
+    fn map(
+        &mut self,
+        t: &Value,
+        what: &str,
+        external: &mut External<'_>,
+        game: &mut Option<&mut GameTexture<'_>>,
+        model: &mut Model,
+        linear: bool,
+        uv_set: usize,
+    ) -> Result<Option<u32>, GltfError> {
+        let Some(ti) = index(t, "index")? else { return err(format!("a {what} with no index")) };
+        if index(t, "texCoord")?.unwrap_or(0) != uv_set {
+            return Ok(None);
+        }
+        let is_game = self.is_game(t);
+        match self.texture(ti, external, game, model, linear) {
+            Err(_) if is_game && game.is_some() => Ok(None),
+            r => r,
+        }
+    }
+
+    /// Whether a material's map (`{index}`) is one of the game's own textures (a `game:` image).
+    fn is_game(&self, t: &Value) -> bool {
+        index(t, "index")
+            .ok()
+            .flatten()
+            .and_then(|ti| self.item("textures", ti).ok())
+            .and_then(|x| index(x, "source").ok().flatten())
+            .and_then(|s| self.item("images", s).ok())
+            .and_then(|img| img.get("uri").and_then(Value::as_str))
+            .is_some_and(|u| u.starts_with(GAME_URI))
+    }
+
+    /// An image decoded kept as the model's next texture.
+    fn keep(
+        &mut self,
+        src: usize,
+        decoded: png::Image,
+        model: &mut Model,
+        linear: bool,
+    ) -> Result<Option<u32>, GltfError> {
         let k = u32::try_from(model.textures.len()).unwrap_or(u32::MAX);
         model.textures.push(decoded);
+        model.linear.push(linear);
         if model.bytes() > self.limits.bytes {
             return err(format!("more than {} bytes once read", self.limits.bytes));
         }
@@ -678,7 +884,11 @@ impl<'a> Reader<'a> {
         Ok(out)
     }
 
-    fn model(&mut self, external: &mut External<'_>) -> Result<Model, GltfError> {
+    fn model(
+        &mut self,
+        external: &mut External<'_>,
+        game: &mut Option<&mut GameTexture<'_>>,
+    ) -> Result<Model, GltfError> {
         let mut model = Model::default();
         let nodes = self.list("nodes");
         let mut seen = vec![false; nodes.len()];
@@ -696,7 +906,7 @@ impl<'a> Reader<'a> {
             }
             let m = mul(&parent, &local(node)?);
             if let Some(mesh) = index(node, "mesh")? {
-                self.mesh(mesh, &m, external, &mut model)?;
+                self.mesh(mesh, &m, external, game, &mut model)?;
             }
             let children = node.get("children").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
             for c in children.iter().rev() {
@@ -722,7 +932,14 @@ impl<'a> Reader<'a> {
 
     /// Mesh `i`'s triangles at the transform `m`, added to the model.
     #[allow(clippy::too_many_lines)]
-    fn mesh(&mut self, i: usize, m: &Mat4, external: &mut External<'_>, model: &mut Model) -> Result<(), GltfError> {
+    fn mesh(
+        &mut self,
+        i: usize,
+        m: &Mat4,
+        external: &mut External<'_>,
+        game: &mut Option<&mut GameTexture<'_>>,
+        model: &mut Model,
+    ) -> Result<(), GltfError> {
         let mesh = self.item("meshes", i)?;
         let nm = normal_matrix(m);
         let flip = det3(m) < 0.0;
@@ -736,8 +953,15 @@ impl<'a> Reader<'a> {
             let attrs = prim.get("attributes").ok_or_else(|| at("no attributes"))?;
             let pos = index(attrs, "POSITION")?.ok_or_else(|| at("no POSITION"))?;
             // (the material: its base colour, texture and alpha)
-            let mut part =
-                Part { first: 0, count: 0, color: [1.0; 4], texture: None, alpha: AlphaMode::Opaque, cutoff: 0.5 };
+            let mut part = Part {
+                first: 0,
+                count: 0,
+                color: [1.0; 4],
+                texture: None,
+                alpha: AlphaMode::Opaque,
+                cutoff: 0.5,
+                maps: Maps::default(),
+            };
             let mut uv_set = 0usize;
             if let Some(mi) = index(prim, "material")? {
                 let mat = self.item("materials", mi)?;
@@ -748,7 +972,65 @@ impl<'a> Reader<'a> {
                     if let Some(t) = pbr.get("baseColorTexture") {
                         let Some(ti) = index(t, "index")? else { return Err(at("a baseColorTexture with no index")) };
                         uv_set = index(t, "texCoord")?.unwrap_or(0);
-                        part.texture = self.texture(ti, external, model)?;
+                        part.texture = self.texture(ti, external, game, model, false)?;
+                    }
+                    // (any metallic-roughness said: the part shines)
+                    let metallic = pbr.get("metallicFactor").and_then(Value::as_f64).filter(|f| f.is_finite());
+                    if let Some(f) = metallic {
+                        (part.maps.metallic, part.maps.shiny) = (f.clamp(0.0, 1.0) as f32, true);
+                    }
+                    if let Some(f) = pbr.get("roughnessFactor").and_then(Value::as_f64).filter(|f| f.is_finite()) {
+                        (part.maps.roughness, part.maps.shiny) = (f.clamp(0.0, 1.0) as f32, true);
+                    }
+                    if let Some(t) = pbr.get("metallicRoughnessTexture") {
+                        part.maps.metal_rough =
+                            self.map(t, "metallicRoughnessTexture", external, game, model, true, uv_set)?;
+                        part.maps.shiny |= part.maps.metal_rough.is_some();
+                        // (a game texture is the game's roughness alone (`_Rgh`, one channel: grey once read), no
+                        // metal: its blue made 1, so the part's metal is its metallicFactor, none when it says none)
+                        if let Some(k) = part.maps.metal_rough.filter(|_| self.is_game(t)) {
+                            if metallic.is_none() {
+                                part.maps.metallic = 0.0;
+                            }
+                            if let Some(im) = model.textures.get_mut(k as usize) {
+                                for px in im.rgba.as_chunks_mut::<4>().0 {
+                                    px[2] = 255;
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(t) = mat.get("normalTexture") {
+                    part.maps.normal = self.map(t, "normalTexture", external, game, model, true, uv_set)?;
+                    if let Some(s) = t.get("scale").and_then(Value::as_f64).filter(|s| s.is_finite()) {
+                        part.maps.normal_scale = s.clamp(-8.0, 8.0) as f32;
+                    }
+                }
+                if let Some(t) = mat.get("occlusionTexture") {
+                    part.maps.occlusion = self.map(t, "occlusionTexture", external, game, model, true, uv_set)?;
+                    if let Some(s) = t.get("strength").and_then(Value::as_f64).filter(|s| s.is_finite()) {
+                        part.maps.occlusion_strength = s.clamp(0.0, 1.0) as f32;
+                    }
+                }
+                if let Some(c) = floats::<3>(mat, "emissiveFactor")? {
+                    part.maps.emissive_factor = c.map(|v| v.max(0.0));
+                }
+                // (KHR_materials_emissive_strength: a glow over 1)
+                if let Some(s) = mat
+                    .get("extensions")
+                    .and_then(|e| e.get("KHR_materials_emissive_strength"))
+                    .and_then(|e| e.get("emissiveStrength"))
+                    .and_then(Value::as_f64)
+                    .filter(|s| s.is_finite() && *s >= 0.0)
+                {
+                    part.maps.emissive_factor = part.maps.emissive_factor.map(|v| (v * s as f32).min(64.0));
+                }
+                if let Some(t) = mat.get("emissiveTexture") {
+                    part.maps.emissive = self.map(t, "emissiveTexture", external, game, model, false, uv_set)?;
+                    // (its glow is the factor times the map: a map named but left out (a game texture the game lacks)
+                    // glows nowhere, not the factor everywhere)
+                    if part.maps.emissive.is_none() {
+                        part.maps.emissive_factor = [0.0; 3];
                     }
                 }
                 part.alpha = match mat.get("alphaMode").and_then(Value::as_str) {
@@ -769,17 +1051,33 @@ impl<'a> Reader<'a> {
                 Some(a) => Some(self.accessor(a, 3, &[Comp::F32])?),
                 None => None,
             };
-            let uvs = match (part.texture, index(attrs, &format!("TEXCOORD_{uv_set}"))?) {
+            let textured = part
+                .texture
+                .or(part.maps.normal)
+                .or(part.maps.metal_rough)
+                .or(part.maps.emissive)
+                .or(part.maps.occlusion);
+            let uvs = match (textured, index(attrs, &format!("TEXCOORD_{uv_set}"))?) {
                 (Some(_), Some(a)) => Some(self.accessor(a, 2, &[Comp::F32, Comp::U8, Comp::U16])?),
                 (Some(_), None) => return Err(at(&format!("a texture with no TEXCOORD_{uv_set}"))),
-                (None, _) => None,
+                // (kept with no texture too: a mesh put in a game model is textured by that model's material)
+                (None, Some(a)) => self.accessor(a, 2, &[Comp::F32, Comp::U8, Comp::U16]).ok(),
+                (None, None) => None,
             };
-            for e in normals.iter().chain(uvs.iter()) {
+            // (its colours: RGBA or RGB, the second's alpha 1)
+            let (colors, rgba) = match index(attrs, "COLOR_0")? {
+                Some(a) => match self.accessor(a, 4, &[Comp::F32, Comp::U8, Comp::U16]) {
+                    Ok(e) => (Some(e), true),
+                    Err(_) => (Some(self.accessor(a, 3, &[Comp::F32, Comp::U8, Comp::U16])?), false),
+                },
+                None => (None, false),
+            };
+            for e in normals.iter().chain(uvs.iter()).chain(colors.iter()) {
                 if e.count != n {
                     return Err(at("attributes of different counts"));
                 }
                 if e.comp != Comp::F32 && !e.normalized {
-                    return Err(at("texture coordinates of integers that are not normalized"));
+                    return Err(at("texture coordinates or colours of integers that are not normalized"));
                 }
             }
             // (its triangles counted before any is read: over the cap, refused, never cut short)
@@ -825,6 +1123,14 @@ impl<'a> Reader<'a> {
                 if let Some(uv) = &uvs {
                     v.uv = [uv.get(k, 0), uv.get(k, 1)];
                 }
+                v.color = match &colors {
+                    Some(c) => {
+                        let ch =
+                            |i: usize| Some(c.get(k, i)).filter(|v| v.is_finite()).map_or(1.0, |v| v.clamp(0.0, 1.0));
+                        [ch(0), ch(1), ch(2), if rgba { ch(3) } else { 1.0 }]
+                    }
+                    None => [1.0; 4],
+                };
                 v
             };
             let added = if normals.is_some() { n } else { tri.len() };
@@ -858,6 +1164,7 @@ impl<'a> Reader<'a> {
             if model.vertices.iter().skip(base).any(|v| !v.position.iter().all(|c| c.is_finite())) {
                 return Err(at("a position that is not a finite number"));
             }
+            tangents(model, base, first);
             let count = model.indices.len() - first;
             if count > 0 {
                 part.first = u32::try_from(first).unwrap_or(u32::MAX);
@@ -869,6 +1176,51 @@ impl<'a> Reader<'a> {
             }
         }
         Ok(())
+    }
+}
+
+/// The tangents of the vertices from `base` on, from the triangles from index `first` on: each triangle's direction of
+/// +u (and of +v, for the handedness) added to its corners', then made square to the normal (Lengyel's).
+fn tangents(model: &mut Model, base: usize, first: usize) {
+    let n = model.vertices.len() - base;
+    let mut tu = vec![[0.0f32; 3]; n];
+    let mut tv = vec![[0.0f32; 3]; n];
+    for t in model.indices[first..].as_chunks::<3>().0 {
+        let [a, b, c] = t.map(|i| i as usize);
+        if a < base || b < base || c < base {
+            continue;
+        }
+        let (va, vb, vc) = (model.vertices[a], model.vertices[b], model.vertices[c]);
+        let (e1, e2) = (sub(vb.position, va.position), sub(vc.position, va.position));
+        let (du1, dv1) = (vb.uv[0] - va.uv[0], vb.uv[1] - va.uv[1]);
+        let (du2, dv2) = (vc.uv[0] - va.uv[0], vc.uv[1] - va.uv[1]);
+        let d = du1 * dv2 - du2 * dv1;
+        if d.abs() < 1e-12 || !d.is_finite() {
+            continue;
+        }
+        let r = 1.0 / d;
+        let s = [0, 1, 2].map(|k| (e1[k] * dv2 - e2[k] * dv1) * r);
+        let w = [0, 1, 2].map(|k| (e2[k] * du1 - e1[k] * du2) * r);
+        for v in [a, b, c] {
+            for k in 0..3 {
+                tu[v - base][k] += s[k];
+                tv[v - base][k] += w[k];
+            }
+        }
+    }
+    for (k, v) in model.vertices[base..].iter_mut().enumerate() {
+        let nn = v.normal;
+        let t = tu[k];
+        let dot = t[0] * nn[0] + t[1] * nn[1] + t[2] * nn[2];
+        let along = normalize([t[0] - nn[0] * dot, t[1] - nn[1] * dot, t[2] - nn[2] * dot]);
+        v.tangent = match along {
+            Some(t3) => {
+                let b = cross(nn, t3);
+                let hand = if b[0] * tv[k][0] + b[1] * tv[k][1] + b[2] * tv[k][2] < 0.0 { -1.0 } else { 1.0 };
+                [t3[0], t3[1], t3[2], hand]
+            }
+            None => [1.0, 0.0, 0.0, 1.0],
+        };
     }
 }
 
@@ -1023,6 +1375,181 @@ mod tests {
         assert_eq!(
             read(inline.as_bytes(), &mut no_files, &Limits::default()).unwrap().vertices[2].position,
             [0.0, 0.0, 1.0]
+        );
+    }
+
+    /// The triangle with a texture whose image's URI is `uri`, its coordinates the positions' first floats.
+    fn textured(uri: &str) -> Vec<u8> {
+        let glb = triangle("", r#","material":0"#);
+        let (json, bin) = glb_parts(&glb);
+        let json = json.replace(r#""baseColorFactor":[1,0.5,0.25,1]"#, r#""baseColorTexture":{"index":0}"#).replacen(
+            r#""buffers""#,
+            &format!(r#""textures":[{{"source":0}}],"images":[{{"uri":"{uri}"}}],"buffers""#),
+            1,
+        );
+        let json = json.replace(r#""NORMAL":1}"#, r#""NORMAL":1,"TEXCOORD_0":3}"#).replace(
+            r#""type":"SCALAR"}]"#,
+            r#""type":"SCALAR"},{"bufferView":0,"componentType":5126,"count":3,"type":"VEC2"}]"#,
+        );
+        make_glb(&json, &bin)
+    }
+
+    fn glb_parts(glb: &[u8]) -> (String, Vec<u8>) {
+        let (j, b) = glb_chunks(glb);
+        (String::from_utf8(j.to_vec()).unwrap(), b.to_vec())
+    }
+
+    fn glb_chunks(glb: &[u8]) -> (&[u8], &[u8]) {
+        let (j, b) = super::glb(glb).unwrap();
+        (j, b.unwrap_or_default())
+    }
+
+    #[test]
+    fn a_vertexs_colour_is_its_color_0_or_white() {
+        let plain = read(&triangle("", ""), &mut no_files, &Limits::default()).unwrap();
+        assert!(plain.vertices.iter().all(|v| v.color == [1.0; 4]), "none: white");
+        // (COLOR_0 as RGB floats: the positions' own, the alpha 1)
+        let (json, bin) = glb_parts(&triangle("", ""));
+        let json = json.replace(r#""NORMAL":1}"#, r#""NORMAL":1,"COLOR_0":3}"#).replace(
+            r#""type":"SCALAR"}]"#,
+            r#""type":"SCALAR"},{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}]"#,
+        );
+        let m = read(&make_glb(&json, &bin), &mut no_files, &Limits::default()).unwrap();
+        assert_eq!(m.vertices[1].color, [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(m.vertices[2].color, [0.0, 1.0, 0.0, 1.0]);
+        // (an integer colour not normalized: refused)
+        let json = json.replace(
+            r#"{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}]"#,
+            r#"{"bufferView":2,"componentType":5121,"count":3,"type":"VEC3"}]"#,
+        );
+        assert!(read(&make_glb(&json, &bin), &mut no_files, &Limits::default()).is_err());
+    }
+
+    #[test]
+    fn a_game_roughness_map_is_roughness_alone_no_metal() {
+        // (the game's `_Rgh`: one channel, grey once read; glTF reads green as roughness and blue as metal)
+        let (json, bin) = glb_parts(&textured("game:Rock_Alb"));
+        let json = json
+            .replace(
+                r#""images":[{"uri":"game:Rock_Alb"}]"#,
+                r#""images":[{"uri":"game:Rock_Alb"},{"uri":"game:Rock_Rgh"}]"#,
+            )
+            .replace(r#""textures":[{"source":0}]"#, r#""textures":[{"source":0},{"source":1}]"#);
+        let with = |mr: &str| {
+            json.replace(r#""baseColorTexture":{"index":0}"#, &format!(r#""baseColorTexture":{{"index":0}},{mr}"#))
+        };
+        let mut game = |_: &str| -> Result<png::Image, String> {
+            Ok(png::Image { width: 1, height: 1, rgba: vec![200, 200, 200, 255] })
+        };
+        // (no metallicFactor: none, not glTF's default 1 times the grey)
+        let glb = make_glb(&with(r#""metallicRoughnessTexture":{"index":1}"#), &bin);
+        let m = read_with_game(&glb, &mut no_files, Some(&mut game), &Limits::default()).unwrap();
+        let p = m.parts[0].maps;
+        assert_eq!((p.metal_rough, p.metallic, p.roughness, p.shiny), (Some(1), 0.0, 1.0, true));
+        assert_eq!(m.textures[1].rgba, [200, 200, 255, 255], "its roughness kept, its blue no metal");
+        // (one said: that metal, whole)
+        let glb = make_glb(&with(r#""metallicFactor":0.6,"metallicRoughnessTexture":{"index":1}"#), &bin);
+        let m = read_with_game(&glb, &mut no_files, Some(&mut game), &Limits::default()).unwrap();
+        assert_eq!(m.parts[0].maps.metallic, 0.6);
+    }
+
+    #[test]
+    fn a_parts_maps_are_read_as_data_and_a_game_map_the_game_lacks_is_left_out() {
+        // (the textured triangle, its material given the game's normal, roughness and occlusion maps and a glow)
+        let (json, bin) = glb_parts(&textured("game:Rock_Alb"));
+        let json = json
+            .replace(
+                r#""images":[{"uri":"game:Rock_Alb"}]"#,
+                r#""images":[{"uri":"game:Rock_Alb"},{"uri":"game:Rock_Nrm"},{"uri":"game:Rock_Rgh"}]"#,
+            )
+            .replace(r#""textures":[{"source":0}]"#, r#""textures":[{"source":0},{"source":1},{"source":2}]"#)
+            .replace(
+                r#""baseColorTexture":{"index":0}"#,
+                r#""baseColorTexture":{"index":0},"metallicFactor":0,"metallicRoughnessTexture":{"index":2}"#,
+            )
+            .replace(
+                r#""alphaMode":"MASK""#,
+                r#""normalTexture":{"index":1,"scale":0.5},"occlusionTexture":{"index":2},"emissiveFactor":[1,0.5,0],"alphaMode":"MASK""#,
+            );
+        let glb = make_glb(&json, &bin);
+        let mut game = |name: &str| -> Result<png::Image, String> {
+            if name == "Rock_Rgh" {
+                return Err("the game has no texture of that name".into());
+            }
+            Ok(png::Image { width: 1, height: 1, rgba: vec![128, 128, 255, 255] })
+        };
+        let m = read_with_game(&glb, &mut no_files, Some(&mut game), &Limits::default()).unwrap();
+        let p = m.parts[0].maps;
+        assert_eq!((m.parts[0].texture, p.normal, p.metal_rough, p.occlusion), (Some(0), Some(1), None, None));
+        assert_eq!((p.normal_scale, p.metallic, p.shiny, p.emissive_factor), (0.5, 0.0, true, [1.0, 0.5, 0.0]));
+        assert_eq!(m.linear, [false, true], "the base colour as colour, the normal map as data");
+        // (a glow whose map the game lacks glows nowhere: the factor times a map left out, not the factor everywhere)
+        let glows = json
+            .replace(r#""emissiveFactor":[1,0.5,0],"#, r#""emissiveFactor":[1,1,1],"emissiveTexture":{"index":2},"#);
+        let m = read_with_game(&make_glb(&glows, &bin), &mut no_files, Some(&mut game), &Limits::default()).unwrap();
+        assert_eq!((m.parts[0].maps.emissive, m.parts[0].maps.emissive_factor), (None, [0.0; 3]));
+        // (its texture coordinates, the positions' floats two by two, (0, 0), (0, 1), (0, 0): u never changes, so no
+        // direction of +u: the default tangent; a real one below)
+        for v in &m.vertices {
+            assert!((v.tangent[0] - 1.0).abs() < 1e-5 && v.tangent[3] == 1.0, "{:?}", v.tangent);
+        }
+        let mut quad = Model {
+            vertices: vec![
+                Vertex { position: [0.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], uv: [0.0, 1.0], ..Vertex::default() },
+                Vertex { position: [0.0, 2.0, 0.0], normal: [0.0, 0.0, 1.0], uv: [1.0, 1.0], ..Vertex::default() },
+                Vertex { position: [1.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], uv: [0.0, 0.0], ..Vertex::default() },
+            ],
+            indices: vec![0, 1, 2],
+            ..Model::default()
+        };
+        tangents(&mut quad, 0, 0);
+        // (+u runs along +y here, +v along -x: the bitangent normal x tangent = -x, along +v: handedness +1)
+        let t = quad.vertices[0].tangent;
+        assert!(t[1] > 0.999 && t[0].abs() < 1e-5 && t[3] == 1.0, "{t:?}");
+        // (the base colour's own texture missing is still refused)
+        let mut none = |_: &str| -> Result<png::Image, String> { Err("the game has no texture of that name".into()) };
+        assert!(read_with_game(&glb, &mut no_files, Some(&mut none), &Limits::default()).is_err());
+    }
+
+    #[test]
+    fn a_game_texture_is_named_never_shipped_and_read_by_the_game() {
+        let glb = textured("game:CmnTex_Rock_Goron_Block_T_Alb");
+        let asked = std::cell::RefCell::new(Vec::new());
+        let mut game = |name: &str| -> Result<png::Image, String> {
+            asked.borrow_mut().push(name.to_owned());
+            Ok(png::Image { width: 2, height: 1, rgba: vec![1, 2, 3, 255, 4, 5, 6, 255] })
+        };
+        let m = read_with_game(&glb, &mut no_files, Some(&mut game), &Limits::default()).unwrap();
+        assert_eq!(*asked.borrow(), ["CmnTex_Rock_Goron_Block_T_Alb"], "the name, without game: (never a mod's file)");
+        assert_eq!((m.parts[0].texture, m.textures.len(), m.textures[0].width), (Some(0), 1, 2));
+        // outside the game (no reader): refused, saying where it is read
+        let e = read(&glb, &mut no_files, &Limits::default()).unwrap_err();
+        assert!(e.0.contains("read in the game only"), "{e}");
+        // a name that is no file name of the game's Tex folder, and a reader's refusal, are said
+        for bad in ["game:", "game:../Tex/x", "game:a/b", "game:a.bntx"] {
+            let e = read_with_game(&textured(bad), &mut no_files, Some(&mut game), &Limits::default()).unwrap_err();
+            assert!(e.0.contains("not a texture of the game's"), "{bad}: {e}");
+        }
+        let mut none = |_: &str| -> Result<png::Image, String> { Err("the game has no texture of that name".into()) };
+        let e = read_with_game(&glb, &mut no_files, Some(&mut none), &Limits::default()).unwrap_err();
+        assert!(e.0.contains("no texture of that name"), "{e}");
+        // a large one is halved to GAME_SIDE (each 2 x 2 averaged); its pixels must be its size
+        let mut big = |_: &str| -> Result<png::Image, String> {
+            Ok(png::Image { width: 1024, height: 2048, rgba: [10u8, 20, 30, 255].repeat(1024 * 2048) })
+        };
+        let m = read_with_game(&glb, &mut no_files, Some(&mut big), &Limits::default()).unwrap();
+        assert_eq!((m.textures[0].width, m.textures[0].height), (256, 512));
+        assert_eq!(&m.textures[0].rgba[..4], &[10, 20, 30, 255]);
+        let odd =
+            fit(png::Image { width: 3, height: 1, rgba: vec![0, 0, 0, 0, 100, 100, 100, 100, 50, 50, 50, 50] }, 2);
+        assert_eq!((odd.width, odd.height, odd.rgba.as_slice()), (1, 1, &[50u8, 50, 50, 50][..]));
+        let mut short =
+            |_: &str| -> Result<png::Image, String> { Ok(png::Image { width: 2, height: 2, rgba: vec![0; 4] }) };
+        assert!(
+            read_with_game(&glb, &mut no_files, Some(&mut short), &Limits::default())
+                .unwrap_err()
+                .0
+                .contains("not its size")
         );
     }
 }

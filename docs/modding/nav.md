@@ -32,8 +32,47 @@ walkable ground, snap a marker or a camera target to the ground.
 
 **Preview**: `has("nav.closest")` says whether this game build answers it.
 
+In `mod test`, the fake game has no navmesh at first (`has("nav.closest")` is false). `game.navmesh(areas)` gives it
+one of flat walkable areas, each `{ min: { x, z }, max: { x, z }, y }`; a query is answered at the frame's end with the
+closest point of them within its radius (null past it), and `game.navmesh([])` is a map without any:
+
+```ts
+game.navmesh([{ min: { x: -30, z: 25 }, max: { x: -10, z: 45 }, y: 1.5 }]);   // the arena's ground 1.5 m up
+```
+
+## Paths
+
+```ts
+import nav from "longshot/nav";
+
+const way = await nav.path(here, there);                    // each end's face within 2 m
+if (way) {
+  log.info(`${way.points.length} points, ${way.length.toFixed(1)} m${way.complete ? "" : " (as near as it got)"}`);
+  for (const p of way.points) { /* walk to p */ }
+}
+```
+
+- `nav.path(from, to, { radius })` settles with the way along the navmesh from `from` to `to`, as the game's own
+  characters' paths are found (Havok's path search, the one the game's path requests run): a `NavPath`, its `points`
+  from the start to the end (each on the navmesh, where the way turns; 256 at most), its `length` along them, and
+  `complete`, false when it ends as near the goal as the search came (a goal past a cut, or too far for the search's
+  limit) or was cut at 256 points.
+- Each end's face is looked for within `radius` metres of it (as `closest`'s; left out, 2).
+- Null when an end has no navmesh within the radius, when no way joins them, when the game has none now, or when it was
+  not made within 4 frames. A path counts as 8 of an update's 32 queries; at most 64 queries a frame a mod, `closest`'s
+  and `path`'s together. It needs `state.read`.
+
+A map a mod makes (content's `map`) has no navmesh of its own yet: there both calls answer null.
+
+Uses: walk a spawned character from one spot to another around walls (move it along the points), check that a spot can
+be reached, measure how far it is on foot.
+
+**Preview**: `has("nav.path")` says whether this game build answers it. The fake game's `game.navmesh(areas)` answers
+it too: straight within one area, and from one area to another through the middle of where they meet (their edges
+touching or overlapping, their heights within half a metre); null when no area joins the ends.
+
 ## What is not here yet
 
-Paths (`nav.path`), line of sight along the navmesh, cuts and marked areas of a mod's own, and moving an actor along a
-path are the next calls ([docs/dev/reference/nav.md](../dev/reference/nav.md#what-comes-next) has what the game offers
+Line of sight along the navmesh, cuts and marked areas of a mod's own, and moving an actor along a path are the next
+calls ([docs/dev/reference/nav.md](../dev/reference/nav.md#what-comes-next) has what the game offers
 for them).

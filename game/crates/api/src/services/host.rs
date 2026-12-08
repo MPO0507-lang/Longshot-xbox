@@ -430,8 +430,21 @@ pub enum WorldDrawShape {
         mesh: Arc<WorldMesh>,
         /// The world from its own space: 3 rows of 4, its rotation and scale, then its position.
         transform: [f32; 12],
+        /// Its light (its mod's `gfx.world.setLight`, or [`DEFAULT_MODEL_LIGHT`]): the way toward it (unit length)
+        /// and 0, its colour times its strength (linear) and 0, the ambient's colour times its strength and 0.
+        light: [f32; 12],
+        /// Its mod's lamps (`gfx.world.setLamps`): each its place, its range, its colour times its strength (linear)
+        /// and 0; a lamp of range 0 is none.
+        lamps: Box<[[f32; 8]; MAX_LAMPS]>,
     },
 }
+
+/// The lamps a mod's models are lit by at most (`gfx.world.setLamps`).
+pub const MAX_LAMPS: usize = 8;
+
+/// A model's light when its mod set none: white from above a little to the side (strength 0.55) over a white ambient
+/// (0.45), what the world layer's models were lit by before `gfx.world.setLight`.
+pub const DEFAULT_MODEL_LIGHT: [f32; 12] = [0.3119, 0.8733, 0.3743, 0.0, 0.55, 0.55, 0.55, 0.0, 0.45, 0.45, 0.45, 0.0];
 
 /// A draw's targets, as a pipeline hook by shape matches them: each `None` any.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -718,6 +731,16 @@ pub trait ItemIcons: Send + Sync {
     fn icon(&self, item: &str) -> Result<(u32, u32, Vec<u8>), String>;
 }
 
+/// The game's own textures by name, for a mod's model that names one (`game:<name>` in a glTF, `models.rs`): the
+/// file the game is served for `Tex/<name>.bntx.zs`, its first plain 2D texture's level 0 made RGBA8 by the renderer's
+/// decoder. Called on the models' reader thread; the pixels go to the renderer alone, never to a script, and nothing
+/// of them is written.
+pub trait GameTextures: Send + Sync {
+    /// The texture `name` (checked by the caller: letters, digits and `_`): its width, height and RGBA8 pixels, or why
+    /// there is none.
+    fn texture(&self, name: &str) -> Result<(u32, u32, Vec<u8>), String>;
+}
+
 /// What the renderer draws of what mods ask of it. A feature it does not draw is absent (`has()` false, its calls
 /// NotAvailableError) and a prompt is not asked, rather than a mod waiting for ever for what no one shows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -803,6 +826,8 @@ pub struct Hosts {
     pub ui: Option<Arc<dyn super::ui::UiSink>>,
     /// The game's item icons, for `<Icon item>`.
     pub icons: Option<Arc<dyn ItemIcons>>,
+    /// The game's own textures by name, for the mods' models (`game:<name>`).
+    pub game_textures: Option<Arc<dyn GameTextures>>,
     /// What the renderer draws of the mods' asks (nothing: [`Drawn::default`]).
     pub drawn: Drawn,
     /// The Mods tab, for `longshot/mods-host`.

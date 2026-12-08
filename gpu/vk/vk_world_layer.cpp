@@ -20,6 +20,15 @@
 // pipeline of the renderer's own (shaders/model.vert, model.frag) with a depth image of the picture's size, cleared each
 // frame, so the models hide each other; each fragment tested against the scene's depth as the shapes' are. Opaque and masked
 // parts first, writing that depth, then blended ones over them, testing it only. Lit by one light from above, not the game's.
+//
+// The models are drawn into the scene itself where they can be (world_layer_scene, 2026-12-07): at the gameplay upscale's
+// dispatch, before the upscale reads its input, into that input at the scene's size with the scene's own (jittered)
+// camera, so the upscale blends the borders of the game's figures (Link, the characters, the turf's blades) with the
+// models as with the game's own geometry. Drawn over the upscale's picture instead (the way before), the edge pixels of
+// those figures were already blends of the figure and the game's own background under the models (its sky, its ground):
+// fringes of blue, white and green round every border. The scene is taken while the game's own upscaler (or none) draws
+// the picture: a temporal engine (DLSS, FSR) reprojects the scene's depth for its motion, which has no model in it, so
+// with one the models stay on the picture. world_layer_run then draws the models only when the scene did not take them.
 #include "vk_world_layer.h"
 
 #include <algorithm>
@@ -33,6 +42,7 @@
 #include <vector>
 
 #include "vk_draw.h"
+#include "vk_gprof.h"
 #include "vk_temporal.h"
 #include "vk_texture.h"
 #include "world_depth.h"
@@ -44,6 +54,7 @@
 #include "shaders/world_frag_spv.h"
 #include "shaders/world_vert_spv.h"
 #include "shaders/model_frag_spv.h"
+#include "shaders/model_scene_comp_spv.h"
 #include "shaders/model_vert_spv.h"
 
 // (the font's letters: stb_truetype (third_party/stb), a private copy in this file only)
@@ -72,6 +83,7 @@ struct Img {
     VmaAllocation memory = nullptr;
     VkImageView view = VK_NULL_HANDLE;
     uint32_t w = 0, h = 0;
+    uint32_t levels = 1;     // (a model's texture: its whole mip chain, made from the first by blits at its upload)
     bool ready = false;      // (uploaded: its layout SHADER_READ_ONLY_OPTIMAL)
     bool failed = false;
 };
@@ -96,8 +108,13 @@ struct ModelDraw {
     float base[4];    // the part's base colour factor
     float d[4];       // far, fade, the mask's cutoff, unused
     uint32_t e[4];    // tint 0xRRGGBBAA, flags (occlude, alpha mode << 2, textured 16), unused
+    float l[12];      // its light: the way toward it, its colour times strength, the ambient's (each xyz, then 0)
+    float lamps[64];  // its lamps: each its place and range, its colour times strength and 0
+    uint32_t n[4];    // its lamps' count, then the eye's place (the camera's: floats' bits)
+    float m[4];       // its normal map's scale, metallic, roughness, the occlusion's strength
+    float glow[4];    // its own light (emissive, linear), unused
 };
-static_assert(sizeof(ModelDraw) == 96, "model.vert's D");
+static_assert(sizeof(ModelDraw) == 448, "model.vert's and model.frag's D");
 
 struct State {
     std::mutex mu;
@@ -158,7 +175,19 @@ struct State {
     Img depth;
     VkFormat depth_format = VK_FORMAT_UNDEFINED;
     std::vector<ModelDraw> mdraws;      // (this frame's; their room kept)
+    VkBuffer draws_gpu = VK_NULL_HANDLE;   // (their copy in the GPU's own memory, read by every vertex and fragment)
+    VmaAllocation draws_mem = nullptr;
+    uint64_t draws_room = 0;
     bool models_drew_once = false;
+    uint64_t models_in_scene = ~0ull;   // (the frame, texture_frame_no, whose scene the models were drawn into: not again on
+                                        // its picture)
+    bool scene_drew_once = false;
+    const char* scene_told = nullptr;   // (the last reason the models were not drawn into the scene, said when it changes)
+    Img layer;                          // (the models' own layer at the scene's size: RGBA16F, premultiplied, laid over it)
+    VkDescriptorSetLayout cset = VK_NULL_HANDLE;
+    VkPipelineLayout clayout = VK_NULL_HANDLE;
+    VkPipeline cpipe[2]{};              // (the layer laid into the scene: its bits B10G11R11, or RGB9E5)
+    bool cmade = false, cmake_failed = false;
     std::vector<Img> atlas_gone;        // (let go by the thread that presents: dropped at the next poll, on the replay's
                                         // thread, which knows the timeline's value past their last use)
 };
@@ -176,6 +205,14 @@ void any_set(uint8_t bit, bool on) {
 std::atomic<bool> polled{false};   // (a list with a shape was ever taken: until then the poll compares a generation only)
 std::atomic<uint64_t> seen_gen{0};   // (the game side's generation last looked at, until then)
 std::atomic<bool> labels_made{false};   // (a labels' atlas was ever made: the poll lets old ones go from then on)
+
+bool scene_off() {   // (RX_VK_WORLD_SCENE=0: the models drawn over the upscale's picture, as before, for an A/B)
+    static const bool off = [] {
+        const char* v = getenv("RX_VK_WORLD_SCENE");
+        return v && !strcmp(v, "0");
+    }();
+    return off;
+}
 
 bool kill_switch() {   // (RX_VK_WORLD=0: no mod's world layer is drawn, for an A/B)
     static const bool off = [] {
@@ -338,30 +375,43 @@ bool bake_font(State& s) {
     return true;
 }
 
-bool make_img(Img& im, uint32_t w, uint32_t h, VkFormat format) {
+/// (mips: its whole chain, where the format can be blitted with a linear filter: a model's texture, sampled far smaller
+/// than it is on the ground and walls far away, each pixel there reading texels far apart without them: shimmer, and
+/// 5.75 -> 5.35 ms a frame for the models at 1280x720 on an RTX 3060 laptop)
+bool make_img(Img& im, uint32_t w, uint32_t h, VkFormat format, bool mips = false) {
+    uint32_t levels = 1;
+    if (mips) {
+        VkFormatProperties fp{};
+        vkGetPhysicalDeviceFormatProperties(dev.physical, format, &fp);
+        const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT |
+                                          VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        if ((fp.optimalTilingFeatures & need) == need)
+            while ((std::max(w, h) >> levels) > 0) levels++;
+    }
     VkImageCreateInfo ic{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    ic.imageType = VK_IMAGE_TYPE_2D, ic.format = format, ic.extent = {w, h, 1}, ic.mipLevels = 1, ic.arrayLayers = 1;
+    ic.imageType = VK_IMAGE_TYPE_2D, ic.format = format, ic.extent = {w, h, 1}, ic.mipLevels = levels, ic.arrayLayers = 1;
     ic.samples = VK_SAMPLE_COUNT_1_BIT, ic.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ic.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ic.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | (levels > 1 ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0);
     if (!create_image(ic, im.image, im.memory)) return im = {}, im.failed = true, false;
     VkImageViewCreateInfo vc{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vc.image = im.image, vc.viewType = VK_IMAGE_VIEW_TYPE_2D, vc.format = format;
-    vc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1};
     if (vkCreateImageView(dev.device, &vc, nullptr, &im.view) != VK_SUCCESS) {
         destroy_image(im.image, im.memory);
         return im = {}, im.failed = true, false;
     }
-    im.w = w, im.h = h;
+    im.w = w, im.h = h, im.levels = levels;
     return true;
 }
 
-void image_barrier(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkImageLayout to) {
+void image_barrier(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkImageLayout to, uint32_t level = 0,
+                   uint32_t count = VK_REMAINING_MIP_LEVELS) {
     VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     b.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT, b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
     b.oldLayout = from, b.newLayout = to;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    b.image = image, b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    b.image = image, b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, level, count, 0, 1};
     VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     di.imageMemoryBarrierCount = 1, di.pImageMemoryBarriers = &b;
     vkCmdPipelineBarrier2(cmd, &di);
@@ -381,7 +431,18 @@ bool upload(VkCommandBuffer cmd, Img& im, const void* pixels, uint32_t bpp, uint
     r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     r.imageExtent = {im.w, im.h, 1};
     vkCmdCopyBufferToImage(cmd, src.buffer, im.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
-    image_barrier(cmd, im.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    // (its mips: each level a linear blit of the one above, that one then read only)
+    for (uint32_t l = 1; l < im.levels; l++) {
+        image_barrier(cmd, im.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, l - 1, 1);
+        VkImageBlit b{};
+        b.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l - 1, 0, 1}, b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l, 0, 1};
+        b.srcOffsets[1] = {(int32_t)std::max(im.w >> (l - 1), 1u), (int32_t)std::max(im.h >> (l - 1), 1u), 1};
+        b.dstOffsets[1] = {(int32_t)std::max(im.w >> l, 1u), (int32_t)std::max(im.h >> l, 1u), 1};
+        vkCmdBlitImage(cmd, im.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, im.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b,
+                       VK_FILTER_LINEAR);
+        image_barrier(cmd, im.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, l - 1, 1);
+    }
+    image_barrier(cmd, im.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, im.levels - 1, 1);
     im.ready = true;
     return true;
 }
@@ -463,14 +524,16 @@ bool make_models_shared(State& s) {
     if (s.mmade) return true;
     if (s.mmake_failed) return false;
     s.mmake_failed = true;
-    VkDescriptorSetLayoutBinding b[4]{};
+    VkDescriptorSetLayoutBinding b[8]{};
     b[0] = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr};
     b[1] = {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     b[2] = {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
-    b[3] = {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr};
+    b[3] = {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    for (uint32_t k = 4; k < 8; k++)   // (a part's maps: normal, metallic-roughness, emissive, occlusion)
+        b[k] = {k, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-    li.bindingCount = 4, li.pBindings = b;
+    li.bindingCount = 8, li.pBindings = b;
     if (vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &s.mset) != VK_SUCCESS) return s.mset = VK_NULL_HANDLE, false;
     const VkPushConstantRange pr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, kModelPushBytes};
     VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -484,6 +547,7 @@ bool make_models_shared(State& s) {
     }
     VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     si.magFilter = si.minFilter = VK_FILTER_LINEAR;   // (glTF's default: repeat; the model's own samplers are not read)
+    si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR, si.maxLod = VK_LOD_CLAMP_NONE;   // (its textures' mips: make_img)
     si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
     if (vkCreateSampler(dev.device, &si, nullptr, &s.repeat) != VK_SUCCESS) return s.repeat = VK_NULL_HANDLE, false;
     // (the depth the models share: 32-bit float where it can be drawn into, else 16-bit, which every device has)
@@ -498,8 +562,8 @@ bool make_models_shared(State& s) {
 /// The models' pipeline into a picture of this format: alpha blended as the shapes', its own depth tested (LESS), written
 /// or not (`write`: the opaque and masked parts; the blended ones test only). Both sides drawn: a glTF mesh's back faces
 /// are seen through its holes, and lit as their other side
-VkPipeline model_pipeline_for(State& s, VkFormat format, bool write) {
-    const int key = (int)format * 2 + (write ? 1 : 0);
+VkPipeline model_pipeline_for(State& s, VkFormat format, bool write, bool layer = false) {
+    const int key = (int)format * 4 + (layer ? 2 : 0) + (write ? 1 : 0);
     if (auto it = s.mpipes.find(key); it != s.mpipes.end()) return it->second;
     VkPipeline pipe = VK_NULL_HANDLE;
     VkPipelineShaderStageCreateInfo stages[2]{};
@@ -524,6 +588,8 @@ VkPipeline model_pipeline_for(State& s, VkFormat format, bool write) {
     ba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA, ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     ba.colorBlendOp = VK_BLEND_OP_ADD;
     ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO, ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE, ba.alphaBlendOp = VK_BLEND_OP_ADD;
+    // (the scene's layer, cleared to 0: its colour premultiplied by the coverage it adds up, laid over the scene after)
+    if (layer) ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE, ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     cb.attachmentCount = 1, cb.pAttachments = &ba;
@@ -597,7 +663,8 @@ bool upload_meshes(State& s, VkCommandBuffer cmd, uint64_t* budget) {
         for (size_t k = 0; k < m.textures.size(); k++) {
             Img& t = g.tex[k];
             const world_models::Texture& src = m.textures[k];
-            if (!t.image && !t.failed) make_img(t, src.w, src.h, VK_FORMAT_R8G8B8A8_SRGB);   // (sampled as linear colour)
+            // (a colour sampled as linear colour; a map's data as it is)
+            if (!t.image && !t.failed) make_img(t, src.w, src.h, src.linear ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R8G8B8A8_SRGB, true);
             if (t.image && !t.ready && !src.rgba.empty()) upload(cmd, t, src.rgba.data(), 4, budget);
             textures &= t.ready || t.failed;
         }
@@ -626,10 +693,12 @@ void depth_barrier(VkCommandBuffer cmd, VkImage image) {
 /// The list's models drawn into the picture (its view `target`), in a pass of their own with the depth image (made at the
 /// picture's size, made again when it changes), the opaque and masked parts first, then the blended ones; `pc` the world
 /// layer's push constants (kPushBytes). False: nothing was drawn (not made, no mesh up yet)
-bool draw_models(State& s, VkCommandBuffer cmd, const Texture* picture, VkImageView target, VkImageView scene_depth,
-                 const float* pc) {
-    const uint32_t w = picture->width, h = picture->height;
-    const VkPipeline opaque = model_pipeline_for(s, picture->format, true), blended = model_pipeline_for(s, picture->format, false);
+/// `layer`: into the scene's layer (w x h, format), cleared first, its coverage added up (world_layer_scene)
+bool draw_models_into(State& s, VkCommandBuffer cmd, uint32_t w, uint32_t h, VkFormat format, VkImageView target,
+                      VkImageView scene_depth, const float* pc, bool layer) {
+    float eye[3] = {0, 0, 0};   // (the camera's place: the shiny parts' highlights and reflection)
+    wl::eye_of(pc, eye);
+    const VkPipeline opaque = model_pipeline_for(s, format, true, layer), blended = model_pipeline_for(s, format, false, layer);
     if (!opaque || !blended) return false;
     if (s.depth.image && (s.depth.w != w || s.depth.h != h)) drop_img(s, s.depth);
     if (!s.depth.image && !s.depth.failed) {
@@ -667,14 +736,54 @@ bool draw_models(State& s, VkCommandBuffer cmd, const Texture* picture, VkImageV
             std::memcpy(d.base, p.color, sizeof d.base);
             d.d[0] = in.far_m, d.d[1] = in.fade_m, d.d[2] = p.cutoff;
             const bool textured = p.texture >= 0 && (size_t)p.texture < gi->second.tex.size() && gi->second.tex[(size_t)p.texture].ready;
-            d.e[0] = in.color, d.e[1] = (uint32_t)in.occlude | p.alpha << 2 | (textured ? 16u : 0u);
+            // (flags: occlude 0-1, alpha 2-3, textured 16; its maps 32 normal, 64 metallic-roughness, 128 emissive, 256
+            // occlusion; 512 shiny)
+            uint32_t maps = 0;
+            for (int k = 0; k < 4; k++)
+                if (p.maps[k] >= 0 && (size_t)p.maps[k] < gi->second.tex.size() && gi->second.tex[(size_t)p.maps[k]].ready)
+                    maps |= 32u << k;
+            d.e[0] = in.color, d.e[1] = (uint32_t)in.occlude | p.alpha << 2 | (textured ? 16u : 0u) | maps | (p.shiny ? 512u : 0u);
+            d.m[0] = p.normal_scale, d.m[1] = p.metallic, d.m[2] = p.roughness, d.m[3] = p.occlusion_strength;
+            // (the glow is its factor times its map: a map named but not ready yet glows nowhere, not the factor over
+            // the whole part)
+            const float glows = p.maps[2] >= 0 && !(maps & 128u) ? 0.0f : 1.0f;
+            d.glow[0] = p.emissive[0] * glows, d.glow[1] = p.emissive[1] * glows, d.glow[2] = p.emissive[2] * glows;
+            std::memcpy(&d.n[1], eye, sizeof(float) * 3);
+            std::memcpy(d.l, in.light, sizeof d.l);
+            std::memcpy(d.lamps, in.lamps, sizeof d.lamps);
+            d.n[0] = in.lamp_count;
             items[p.alpha == GAME_MODEL_BLEND ? 1 : 0].push_back({&gi->second, &p, (uint32_t)s.mdraws.size()});
             s.mdraws.push_back(d);
         }
     }
     if (s.mdraws.empty()) return false;
-    const BufferRef draws = stream_copy(s.mdraws.data(), (uint64_t)s.mdraws.size() * sizeof(ModelDraw));
-    if (!draws) return false;
+    const uint64_t draw_bytes = (uint64_t)s.mdraws.size() * sizeof(ModelDraw);
+    const BufferRef stream = stream_copy(s.mdraws.data(), draw_bytes);
+    if (!stream) return false;
+    // (the records copied into the GPU's own memory, not read from the recording's stream: every vertex and every
+    // fragment reads its part's record)
+    if (draw_bytes > s.draws_room) {
+        if (s.draws_gpu) {
+            const VkBuffer b = s.draws_gpu;
+            VmaAllocation m = s.draws_mem;
+            later(s, [b, m] { destroy_buffer(b, m); });
+            s.draws_gpu = VK_NULL_HANDLE, s.draws_mem = nullptr, s.draws_room = 0;
+        }
+        const uint64_t room = std::max<uint64_t>(draw_bytes * 2, 64 * sizeof(ModelDraw));
+        if (!create_buffer(room, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false, s.draws_gpu,
+                           s.draws_mem, nullptr))
+            s.draws_gpu = VK_NULL_HANDLE, s.draws_mem = nullptr;
+        else
+            s.draws_room = room;
+    }
+    BufferRef draws = stream;
+    if (s.draws_gpu) {
+        full_barrier(cmd, "mods' world layer: the models' records, read before");
+        const VkBufferCopy r{stream.offset, 0, draw_bytes};
+        vkCmdCopyBuffer(cmd, stream.buffer, s.draws_gpu, 1, &r);
+        full_barrier(cmd, "mods' world layer: the models' records, copied");
+        draws = {s.draws_gpu, 0, draw_bytes, 0};
+    }
     if (!s.models_drew_once)
         s.models_drew_once = true, logf("vk: mods' world layer: models drawn (%zu models, %zu parts, %llu triangles; depth %s, %ux%u)",
                                         s.mlist.items.size(), s.mdraws.size(), (unsigned long long)s.mlist.triangles,
@@ -682,7 +791,8 @@ bool draw_models(State& s, VkCommandBuffer cmd, const Texture* picture, VkImageV
     depth_barrier(cmd, s.depth.image);
     VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     ca.imageView = target, ca.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-    ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    ca.loadOp = layer ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD, ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    ca.clearValue.color = {{0.0f, 0.0f, 0.0f, 0.0f}};
     VkRenderingAttachmentInfo da{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     da.imageView = s.depth.view, da.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
     da.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, da.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
@@ -700,16 +810,57 @@ bool draw_models(State& s, VkCommandBuffer cmd, const Texture* picture, VkImageV
     const VkDescriptorBufferInfo dbi{draws.buffer, draws.offset, draws.size};
     for (int pass = 0; pass < 2; pass++) {
         if (items[pass].empty()) continue;
+        // (RX_VK_PASS_TIMING: each kind of part by itself, the frame's spans of the world layer next to them)
+        // (RX_VK_WORLD_DRAW_TIMING=1: each draw its own span instead, named by its part, a probe)
+        static const bool each = getenv("RX_VK_WORLD_DRAW_TIMING") && atoi(getenv("RX_VK_WORLD_DRAW_TIMING")) != 0;
+        GprofSpan span(each ? VK_NULL_HANDLE : cmd, pass == 0 ? "mods' world layer: the models' opaque and masked parts"
+                                                            : "mods' world layer: the models' blended parts");
+        span.items = 0;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pass == 0 ? opaque : blended);
+        // (the parts by their mesh and textures, their descriptors pushed only when those change: each push of new
+        // textures cost the GPU some 20 us whatever the part's size (RX_VK_PASS_TIMING: 5.4 ms a frame for 240 draws,
+        // as much at 1280x720 as at 2560x1440). The opaque and masked parts in any order (their depth sorts them); the
+        // blended ones kept as they come)
+        const auto tex_of = [&](const Item& it, int k) -> VkImageView {   // (k -1: the base colour, else a map)
+            const GpuMesh& g = *it.g;
+            const int32_t m = k < 0 ? it.part->texture : it.part->maps[k];
+            return m >= 0 && (size_t)m < g.tex.size() && g.tex[(size_t)m].ready ? g.tex[(size_t)m].view : s.white.view;
+        };
+        const auto same = [&](const Item& a, const Item& b) {
+            if (a.g != b.g) return false;
+            for (int k = -1; k < 4; k++)
+                if (tex_of(a, k) != tex_of(b, k)) return false;
+            return true;
+        };
+        if (pass == 0)
+            std::stable_sort(items[0].begin(), items[0].end(), [&](const Item& a, const Item& b) {
+                if (a.g != b.g) return a.g < b.g;
+                for (int k = -1; k < 4; k++)
+                    if (tex_of(a, k) != tex_of(b, k)) return tex_of(a, k) < tex_of(b, k);
+                return false;
+            });
+        const Item* pushed = nullptr;
         for (const Item& it : items[pass]) {
             const GpuMesh& g = *it.g;
+            if (!pushed || !same(*pushed, it)) {
+            pushed = &it;
             const Img* t = it.part->texture >= 0 && (size_t)it.part->texture < g.tex.size() && g.tex[(size_t)it.part->texture].ready
                                ? &g.tex[(size_t)it.part->texture]
                                : &s.white;
             const VkDescriptorBufferInfo vbi{g.buffer, 0, g.vertex_bytes};
             const VkDescriptorImageInfo ti{s.repeat, t->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-            VkWriteDescriptorSet wr[4]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET},
-                                       {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+            VkDescriptorImageInfo mi[4];
+            for (int k = 0; k < 4; k++) {
+                const int32_t m = it.part->maps[k];
+                const Img* x = m >= 0 && (size_t)m < g.tex.size() && g.tex[(size_t)m].ready ? &g.tex[(size_t)m] : &s.white;
+                mi[k] = {s.repeat, x->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            }
+            VkWriteDescriptorSet wr[8];
+            for (VkWriteDescriptorSet& w : wr) w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            for (int k = 0; k < 4; k++) {
+                wr[4 + k].dstBinding = (uint32_t)(4 + k), wr[4 + k].descriptorCount = 1;
+                wr[4 + k].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, wr[4 + k].pImageInfo = &mi[k];
+            }
             wr[0].dstBinding = 0, wr[0].descriptorCount = 1, wr[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             wr[0].pBufferInfo = &vbi;
             wr[1].dstBinding = 1, wr[1].descriptorCount = 1, wr[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -718,14 +869,30 @@ bool draw_models(State& s, VkCommandBuffer cmd, const Texture* picture, VkImageV
             wr[2].pImageInfo = &di;
             wr[3].dstBinding = 3, wr[3].descriptorCount = 1, wr[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             wr[3].pBufferInfo = &dbi;
-            vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.mlayout, 0, 4, wr);
-            vkCmdPushConstants(cmd, s.mlayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, kPushBytes, 4, &it.draw);
+            vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.mlayout, 0, 8, wr);
             vkCmdBindIndexBuffer(cmd, g.buffer, g.index_offset, VK_INDEX_TYPE_UINT32);
+            span.items++;   // (the report's items: the pushes)
+            }
+            vkCmdPushConstants(cmd, s.mlayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, kPushBytes, 4, &it.draw);
+            const bool timed = each && gprof_on() && gprof_begin(cmd);
             vkCmdDrawIndexed(cmd, it.part->count, 1, it.part->first, 0, 0);
+            if (timed) {
+                const int32_t ti = it.part->texture;
+                char label[160];
+                snprintf(label, sizeof label, "mods' world layer: a part, %u triangles, alpha %u, texture %ux%u, maps %d%d%d%d, draw %u",
+                         it.part->count / 3, it.part->alpha, ti >= 0 && (size_t)ti < g.tex.size() ? g.tex[(size_t)ti].w : 0,
+                         ti >= 0 && (size_t)ti < g.tex.size() ? g.tex[(size_t)ti].h : 0, it.part->maps[0] >= 0,
+                         it.part->maps[1] >= 0, it.part->maps[2] >= 0, it.part->maps[3] >= 0, it.draw);
+                gprof_end(cmd, label);
+            }
         }
     }
     vkCmdEndRendering(cmd);
     return true;
+}
+bool draw_models(State& s, VkCommandBuffer cmd, const Texture* picture, VkImageView target, VkImageView scene_depth,
+                 const float* pc) {
+    return draw_models_into(s, cmd, picture->width, picture->height, picture->format, target, scene_depth, pc, false);
 }
 } // namespace
 
@@ -831,6 +998,172 @@ void world_labels_release() {
     logf("vk: mods' World roots drawn in the scene: none for a while, their atlas let go");
 }
 
+namespace {
+/// The layer's compose pipelines (model_scene.comp, B10G11R11 and RGB9E5 bits), once. False: never tried again
+bool make_compose(State& s) {
+    if (s.cmade) return true;
+    if (s.cmake_failed) return false;
+    s.cmake_failed = true;
+    VkDescriptorSetLayoutBinding b[2]{};
+    b[0] = {0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    b[1] = {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+    li.bindingCount = 2, li.pBindings = b;
+    if (vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &s.cset) != VK_SUCCESS) return s.cset = VK_NULL_HANDLE, false;
+    const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 8};
+    VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pi.setLayoutCount = 1, pi.pSetLayouts = &s.cset, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
+    if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &s.clayout) != VK_SUCCESS) return s.clayout = VK_NULL_HANDLE, false;
+    const auto spv = BUILTIN_SPV(MODEL_SCENE_COMP_SPV);
+    VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    mi.codeSize = spv.size, mi.pCode = spv.code;
+    VkShaderModule m = VK_NULL_HANDLE;
+    {
+        IntelDriverGate gate;
+        if (extern_guarded_shader_module(&mi, &m) != VK_SUCCESS) return false;
+    }
+    bool ok = true;
+    for (int e5 = 0; e5 < 2; e5++) {
+        const VkBool32 value = e5 ? VK_TRUE : VK_FALSE;
+        const VkSpecializationMapEntry entry{0, 0, sizeof value};
+        const VkSpecializationInfo spec{1, &entry, sizeof value, &value};
+        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", &spec};
+        ci.layout = s.clayout;
+        IntelDriverGate gate;
+        if (extern_guarded_compute(VK_NULL_HANDLE, &ci, &s.cpipe[e5]) != VK_SUCCESS) s.cpipe[e5] = VK_NULL_HANDLE, ok = false;
+    }
+    vkDestroyShaderModule(dev.device, m, nullptr);
+    if (!ok) return false;
+    s.cmade = true, s.cmake_failed = false;
+    return true;
+}
+
+/// The layer (RGBA16F, w x h: drawn into, then read by the compose), made again when the size changes
+bool make_layer(State& s, uint32_t w, uint32_t h) {
+    if (s.layer.image && (s.layer.w != w || s.layer.h != h)) drop_img(s, s.layer);
+    if (s.layer.image || s.layer.failed) return s.layer.ready;
+    Img& im = s.layer;
+    VkImageCreateInfo ic{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ic.imageType = VK_IMAGE_TYPE_2D, ic.format = VK_FORMAT_R16G16B16A16_SFLOAT, ic.extent = {w, h, 1}, ic.mipLevels = 1;
+    ic.arrayLayers = 1, ic.samples = VK_SAMPLE_COUNT_1_BIT, ic.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ic.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+    VkImageViewCreateInfo vc{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vc.viewType = VK_IMAGE_VIEW_TYPE_2D, vc.format = ic.format, vc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    if (!create_image(ic, im.image, im.memory) ||
+        ((vc.image = im.image), vkCreateImageView(dev.device, &vc, nullptr, &im.view) != VK_SUCCESS)) {
+        if (im.image) destroy_image(im.image, im.memory);
+        im = {}, im.failed = true;
+        logf("vk: mods' world layer: the models' layer of the scene (%ux%u) could not be made", w, h);
+        return false;
+    }
+    im.w = w, im.h = h, im.ready = true;
+    return true;
+}
+
+/// The layer from UNDEFINED (cleared when drawn) to GENERAL, after what came before
+void layer_barrier(VkCommandBuffer cmd, VkImage image) {
+    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    b.srcStageMask = b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    b.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_MEMORY_READ_BIT;
+    b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = image, b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.imageMemoryBarrierCount = 1, di.pImageMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(cmd, &di);
+}
+
+void scene_refused(State& s, const char* why) {   // (s.mu held)
+    if (why == s.scene_told) return;
+    s.scene_told = why;
+    logf("vk: mods' world layer: its models drawn over the upscale's picture, not into the scene (%s); said again when the "
+         "reason changes", why);
+}
+} // namespace
+
+bool world_layer_scene(VkCommandBuffer cmd, Texture* scene, VkFormat scene_format) {
+    if (!(any_on.load(std::memory_order_relaxed) & kAnyModels) || scene_off()) return false;
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    if (s.mlist.items.empty()) return false;
+    TemporalScene sc{};
+    const char* why = temporal_wanted() ? "a temporal upscaler draws the picture: its motion has no model in it"
+                      : temporal_fg_inputs() ? "frame interpolation's motion is made from the scene: it has no model in it"
+                      : !temporal_world_scene(sc) ? "no 3D scene this frame"
+                      : !scene || !scene->image ? "no scene image"
+                      : scene->type != VK_IMAGE_TYPE_2D || scene->layers != 1 || scene->samples != VK_SAMPLE_COUNT_1_BIT
+                          ? "the scene is not one plain 2D image"
+                      : scene->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 ? "the scene is not in the game's B10G11R11"
+                      : !(scene->usage & VK_IMAGE_USAGE_STORAGE_BIT) || !(scene->create_flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT)
+                          ? "the scene cannot be stored into through a 32-bit view"
+                                                  : nullptr;
+    // (the upscale reads the scene's bits as B10G11R11, or at some Render resolutions as RGB9E5)
+    const bool e5 = scene_format == VK_FORMAT_E5B9G9R9_UFLOAT_PACK32;
+    if (!why && !e5 && scene_format != VK_FORMAT_UNDEFINED && scene_format != VK_FORMAT_B10G11R11_UFLOAT_PACK32)
+        why = "the upscale reads its input in a format the models' compose does not write";
+    if (!why && (sc.width != scene->width || sc.height != scene->height)) why = "the upscale's input is not the scene's size";
+    const Texture* depth = sc.depth;
+    if (!why && (!depth || !depth->image || !(depth->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) ||
+                 depth->samples != VK_SAMPLE_COUNT_1_BIT || !(depth->usage & VK_IMAGE_USAGE_SAMPLED_BIT)))
+        why = "the scene's depth is not an image it can sample";
+    const world_depth::Model model = why ? world_depth::Model{} : world_depth::model_of(sc.projection);
+    if (!why && !model.ok) why = "the scene's projection is not a perspective one";
+    if (!why && (!make_shared(s) || !make_models_shared(s) || !make_compose(s)))
+        why = "the renderer cannot draw the models on this device";
+    if (!why && !make_layer(s, scene->width, scene->height)) why = "the models' layer could not be made";
+    if (why) return scene_refused(s, why), false;
+    const VkImageView target = view_of(s, scene->image, VK_FORMAT_R32_UINT, VK_IMAGE_ASPECT_COLOR_BIT);
+    const VkImageView depth_view = view_of(s, depth->image, depth->format, VK_IMAGE_ASPECT_DEPTH_BIT);
+    if (!target || !depth_view) return scene_refused(s, "no view of the scene or of its depth"), false;
+    end_pass(cmd);
+    struct Disturbed {   // (the draw path's pushes and bindings are gone: they are made again)
+        ~Disturbed() { descriptors_disturbed(); }
+    } disturbed;
+    uint64_t budget = kUploadBytes;
+    if (!s.white.image && !s.white.failed && make_img(s.white, 1, 1, VK_FORMAT_R8G8B8A8_UNORM)) {
+        const uint32_t texel = 0xFFFFFFFFu;
+        if (!upload(cmd, s.white, &texel, 4, &budget)) drop_img(s, s.white);
+    }
+    if (!s.white.ready) return scene_refused(s, "its white texture could not be made"), false;
+    if (!upload_meshes(s, cmd, &budget)) return false;   // (none up yet: the meshes' copies recorded, drawn from the next frame)
+    full_barrier(cmd, "mods' world layer: the scene, its depth and the models' meshes, written before");
+    GprofSpan span(cmd, "mods' world layer (the scene)");
+    // (the scene's own camera, its jitter kept: drawn as the game's geometry is, at the scene's size)
+    const uint32_t w = scene->width, h = scene->height;
+    float pc[kPushBytes / 4]{};
+    std::memcpy(pc, sc.view_projection, 64);
+    pc[16] = 0, pc[17] = 0, pc[18] = (float)w, pc[19] = (float)h;
+    pc[20] = sc.projection[0], pc[21] = sc.projection[5], pc[22] = (float)model.a, pc[23] = (float)model.b;
+    pc[24] = (float)std::min(sc.width, depth->width), pc[25] = (float)std::min(sc.height, depth->height);
+    pc[26] = (float)h / 1080.0f;
+    // (the models into their layer, cleared, then the layer laid over the scene's colour as its bits are read)
+    layer_barrier(cmd, s.layer.image);
+    if (!draw_models_into(s, cmd, w, h, VK_FORMAT_R16G16B16A16_SFLOAT, s.layer.view, depth_view, pc, true)) return false;
+    full_barrier(cmd, "mods' world layer: its models, drawn into their layer");
+    const VkDescriptorImageInfo ii[2] = {{VK_NULL_HANDLE, s.layer.view, VK_IMAGE_LAYOUT_GENERAL},
+                                         {VK_NULL_HANDLE, target, VK_IMAGE_LAYOUT_GENERAL}};
+    VkWriteDescriptorSet wr[2]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+    for (uint32_t b = 0; b < 2; b++)
+        wr[b].dstBinding = b, wr[b].descriptorCount = 1, wr[b].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+        wr[b].pImageInfo = &ii[b];
+    const int32_t size[2] = {(int32_t)w, (int32_t)h};
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.cpipe[e5 ? 1 : 0]);
+    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.clayout, 0, 2, wr);
+    vkCmdPushConstants(cmd, s.clayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof size, size);
+    vkCmdDispatch(cmd, (w + 7) / 8, (h + 7) / 8, 1);
+    full_barrier(cmd, "mods' world layer: its models, laid into the scene");
+    texture_written(scene);
+    s.models_in_scene = texture_frame_no();
+    if (s.scene_told) s.scene_told = nullptr, logf("vk: mods' world layer: its models drawn into the scene again");
+    if (!s.scene_drew_once)
+        s.scene_drew_once = true, logf("vk: mods' world layer: its models drawn into the scene before the upscale (%ux%u, its bits read as %s)",
+                                       w, h, e5 ? "RGB9E5" : "B10G11R11");
+    return true;
+}
+
 bool world_layer_run(VkCommandBuffer cmd, Texture* picture) {
     if (!any_on.load(std::memory_order_relaxed)) return false;
     State& s = st();
@@ -838,7 +1171,7 @@ bool world_layer_run(VkCommandBuffer cmd, Texture* picture) {
     const uint8_t on = any_on.load(std::memory_order_relaxed);
     const bool list = (on & kAnyList) && s.held;   // (the renderer's own copy: world_layer_poll)
     const bool labels = (on & kAnyLabels) && s.atlas.image && s.labels_gen == s.atlas_gen && !s.labels.empty();
-    bool models = (on & kAnyModels) && !s.mlist.items.empty();
+    bool models = (on & kAnyModels) && !s.mlist.items.empty() && s.models_in_scene != texture_frame_no();
     if (!list && !labels && !models) return false;
     TemporalScene sc{};
     if (!temporal_world_scene(sc)) return not_drawn(s, "no 3D scene this frame"), false;
@@ -901,6 +1234,7 @@ bool world_layer_run(VkCommandBuffer cmd, Texture* picture) {
                                  "picture, %ux%u, the scene %ux%u", shapes ? s.quads.size() : 0, shapes ? s.groups.size() : 0,
                                  s.label_quads.size(), picture->width, picture->height, sc.width, sc.height);
     full_barrier(cmd, "mods' world layer: the picture and the scene's depth, written before");
+    GprofSpan span(cmd, "mods' world layer (the picture)");
     const uint32_t w = picture->width, h = picture->height;
     float pc[kPushBytes / 4]{};
     std::memcpy(pc, sc.view_projection, 64);

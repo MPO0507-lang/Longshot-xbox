@@ -97,6 +97,17 @@ pub(crate) fn normalize(m: &ModState, base: &str, name: &str) -> JsResult<String
     if name.starts_with("@oxc-project/runtime/") && crate::ts::helper(name).is_some() {
         return Ok(name.into());
     }
+    // (a relative import of another mod's shared source: inside that mod's folder, among what it shares)
+    if let Some((id, lib_base)) = shared_spec(base)
+        && (name.starts_with("./") || name.starts_with("../"))
+    {
+        let path = resolve_relative(&format!("/{lib_base}"), name).map_err(|why| cx.throw_reference(&why))?;
+        return shared_name(m, id, &path[1..]).map_err(|why| cx.throw_reference(&why));
+    }
+    if let Some((id, path)) = name.strip_prefix("mod:").and_then(|_| shared_spec(name)) {
+        let path = resolve_relative("/", &format!("./{path}")).map_err(|why| cx.throw_reference(&why))?;
+        return shared_name(m, id, &path[1..]).map_err(|why| cx.throw_reference(&why));
+    }
     if let Some(id) = name.strip_prefix("mod:") {
         if m.place == Place::Content {
             return Err(cx.throw_reference(&format!(
@@ -114,6 +125,58 @@ pub(crate) fn normalize(m: &ModState, base: &str, name: &str) -> JsResult<String
     }
     let path = resolve_relative(base, name).map_err(|why| cx.throw_reference(&why))?;
     Ok(find_module(&path, |p| files::file_is(&m.root, p.strip_prefix('/').unwrap_or(p))))
+}
+
+/// Another mod's shared source by its specifier (`mod:<owner>/<name>/<path>`): its id and the path in its folder;
+/// `None` for anything else (`mod:<owner>/<name>` is its exports).
+#[must_use]
+pub fn shared_spec(spec: &str) -> Option<(&str, &str)> {
+    let rest = spec.strip_prefix("mod:")?;
+    let owner = rest.find('/')?;
+    let slash = owner + 1 + rest[owner + 1..].find('/')?;
+    let path = &rest[slash + 1..];
+    (!path.is_empty()).then_some((&rest[..slash], path))
+}
+
+/// The folder of the library `id` this mod may import shared source from; with `path`, checked that it shares it.
+fn shared_root(m: &ModState, id: &str, path: Option<&str>) -> Result<std::path::PathBuf, String> {
+    m.shared.full.with(|svc| match svc {
+        Some(s) => s.share_ok(&m.id, m.place, id, path),
+        None => Err(format!("import \"mod:{id}/{}\": no mod is reached from here", path.unwrap_or("..."))),
+    })
+}
+
+/// The module name of the library's shared file that `path` names (found by the same rules as a relative import:
+/// `./x.js` loads x.ts), checked shared.
+fn shared_name(m: &ModState, id: &str, path: &str) -> Result<String, String> {
+    let root = shared_root(m, id, None)?;
+    let found = find_module(&format!("/{path}"), |p| files::file_is(&root, p.strip_prefix('/').unwrap_or(p)));
+    shared_root(m, id, Some(&found[1..]))?;
+    Ok(format!("mod:{id}/{}", &found[1..]))
+}
+
+/// A library's shared file (`name`: "mod:<id>/<path>") compiled from its source as this mod's own module: it runs with
+/// this mod's permissions and reads this mod's files.
+fn shared_module(m: &ModState, name: &str, id: &str, path: &str) -> JsResult<Val> {
+    let cx = &m.cx;
+    if !is_ts(path) && !path.ends_with(".js") && !path.ends_with(".mjs") {
+        return Err(
+            cx.throw_reference(&format!("import \"{name}\": shared source is a .js, .mjs, .ts, .tsx or .mts file"))
+        );
+    }
+    let root = shared_root(m, id, Some(path)).map_err(|why| cx.throw_reference(&why))?;
+    let bytes =
+        files::read_file(&root, path, MODULE_MAX).map_err(|why| cx.throw_reference(&format!("{name}: {why}")))?;
+    let Ok(src) = String::from_utf8(bytes) else {
+        return Err(cx.throw_syntax(&format!("{name}: not UTF-8 text")));
+    };
+    if src.contains('\0') {
+        return Err(cx.throw_syntax(&format!("{name}: not UTF-8 text")));
+    }
+    if is_ts(path) {
+        return crate::ts::compile_for(m, name, &src);
+    }
+    cx.compile_module(&src, name)
 }
 
 /// The file a relative import's resolved path (`path`, from [`resolve_relative`]) loads, given what files the mod has
@@ -258,6 +321,10 @@ pub(crate) fn load(m: &ModState, name: &str, attributes: &Val) -> JsResult<Modul
         let v = cx.compile_module(src, name)?;
         return cx.module_def(&v).ok_or_else(|| cx.throw_internal("a helper did not compile to a module"));
     }
+    if let Some((id, path)) = shared_spec(name) {
+        let v = shared_module(m, name, id, path)?;
+        return cx.module_def(&v).ok_or_else(|| cx.throw_internal("a shared module did not compile to a module"));
+    }
     if let Some(id) = name.strip_prefix("mod:") {
         return mod_module(m, name, id);
     }
@@ -394,6 +461,16 @@ pub(crate) fn js_module(m: &ModState, name: &str, src: &str, path: &'static str)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shared_specifier_is_a_mods_id_and_a_path() {
+        assert_eq!(shared_spec("mod:a/b/src/x.ts"), Some(("a/b", "src/x.ts")));
+        assert_eq!(shared_spec("mod:a/b.c/x.ts"), Some(("a/b.c", "x.ts")));
+        assert_eq!(shared_spec("mod:a/b"), None, "its exports");
+        assert_eq!(shared_spec("mod:a/b/"), None);
+        assert_eq!(shared_spec("./x.ts"), None);
+        assert_eq!(shared_spec("/src/x.ts"), None);
+    }
 
     #[test]
     fn relative_imports_stay_inside_the_mods_folder() {

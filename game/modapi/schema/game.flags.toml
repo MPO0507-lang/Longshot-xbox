@@ -94,15 +94,15 @@ name = "set"
 since = "0.1"
 permission = "state.write"
 contexts = ["mod"]
-doc = """Changes a flag in the game's own data: what the game saves next includes it. Only a switch or a counter \
-can be written (the Writes tables of the reference), never a flag on the deny list, and only in play \
+doc = """Changes a flag in the game's own data: what the game saves next includes it. Only a switch, a counter or \
+an enum can be written (the Writes tables of the reference), never a flag on the deny list, and only in play \
 (`state().mode` is `play`): outside play nothing is written and the call returns false, so a mod tries again later. \
 A flag with a range (Link's life, his rupees) is checked against it; anything outside is refused, not clamped. The \
 write is checked at the call and made after this frame's `update` listeners: reads within the frame see the frame's \
 state, and the write takes effect by the next frame."""
 params = [
   { name = "name", type = "string", doc = "The flag's name, as `get` takes it." },
-  { name = "value", type = "int", doc = "The new value: 0 or 1 for a switch, a 32-bit whole number for a counter, within the flag's range when it has one." },
+  { name = "value", type = "int", doc = "The new value: 0 or 1 for a switch, a 32-bit whole number for a counter, within the flag's range when it has one; for an enum, the hash of one of its value names (MurmurHash3 x86 32, seed 0, of the name, as `get` reads it)." },
 ]
 returns = { type = "bool", doc = "True when the write is taken (made after this frame's update); false when the game is not in play now." }
 throws = ["UnknownNameError", "WriteRefusedError"]
@@ -122,8 +122,8 @@ params = [{ name = "id", type = "string", doc = "The placement's id, 16 hex digi
 returns = { type = "bool?", doc = "Whether it is done; null when not known." }
 
 # ---- the kinds a mod may write, and their values ----
-# The game keeps a flag in one typed container (game_core::flags). Only these two are written; an Enum, UInt, Float
-# or text flag is refused with WriteRefusedError, reason kind (their meanings are not known well enough to range-check them).
+# The game keeps a flag in one typed container (game_core::flags). Only these three are written; a UInt, Float or text
+# flag is refused with WriteRefusedError, reason kind (their meanings are not known well enough to range-check them).
 
 [[writable]]
 kind = "bool"
@@ -142,6 +142,17 @@ doc = """A counter, 32 bits and signed in the game. Written in place (game_core:
 Longshot knows no setter of the game's for Int flags: the game sees the new value at once. Whether the save's copy takes \
 it then or at the game's own next change of the flag is not yet checked in the game (a switch written in place is \
 not saved, as the Debug tab's teleport found, which is why switches go through the setter)."""
+
+[[writable]]
+kind = "enum"
+since = "0.1"
+min = 0
+max = 4294967295
+doc = """One of a list of named values: the value written is the hash of a value's name (MurmurHash3 x86 32, seed 0, \
+as `get` reads it), through the game's own Enum setter (game_core::flags' set_enum_queued), which also queues the \
+save's copy. Longshot does not check the hash is one of the flag's values: write only a name the flag has (a mod's own \
+flag's values, as its patch or `flag` declared them; a game flag's, as its data list has them). A challenge's progress \
+in the game's quest log is one (`Step_<challenge>`: `NotReady`, `Ready`, its steps, `Complete`)."""
 
 # ---- the deny list: flags no mod writes ----
 # Each is a flag Longshot itself drives or relies on, or one whose change the game cannot recover from. The host
@@ -180,8 +191,7 @@ and the pieces-found count (the heart-containers system mod, game/mods/heart-con
 flag = "OptionData.VoiceLanguage"
 since = "0.1"
 doc = """The Voice Language option. Longshot follows it to load the matching voices (the voice-language system mod, game/mods/voice-language); a change \
-from a mod would swap the voices under the player's choice. (An option flag, not a switch or a counter: refused for \
-its kind too.)"""
+from a mod would swap the voices under the player's choice."""
 
 # ---- ranges: flags whose values are bounded more than their kind ----
 # field: the PlayerState field the same value is (player.state() reads it, player.set's record of changes writes it).

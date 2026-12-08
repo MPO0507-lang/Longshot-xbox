@@ -3316,6 +3316,18 @@ guards = [{ offset = 0xcf0, signature = "52877218 14000000/fc000000" }]
 builds.e0f3ccfa = { fn = "f_80a8e0d0", offset = 0x180 }
 
 [[site]]
+name = "items.shortcutOpen"
+engine = "game_equipment_shortcut_open"
+doc = "The Quick Select opens for a list of one independent tile (the game: two tiles or more)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x8:ptr:shortcut"]
+signature_offset = 0x60
+signature = "94000000/fc000000 34000074 71000a9f 540000e8 f94002a8 b9449908 7100051f 5400006d 52800021"   # (bl <the list>; cbz w20; cmp w20, #2; b.hi; ldr x8, [x21]; ldr w8, [x8, #0x498]; cmp w8, #1; b.le; mov w1, #1)
+builds.e0f3ccfa = { fn = "f_8331efa0", offset = 0x74, to = 0x80 }
+
+[[site]]
 name = "items.inventoryOpenWidget"
 engine = "game_equipment_inventoryOpenWidget"
 doc = "Skip an unbound button in the Items page opening animation"
@@ -3610,6 +3622,21 @@ builds.e0f3ccfa = { fn = "f_80542dc0" }
 [[location]]
 name = "nav.manager"             # (the variable holding the navmesh manager; 0 while it has none)
 builds.e0f3ccfa = { data = 0x84eaedb0 }
+[[location]]
+name = "nav.findPath"            # (hkaiPathfindingUtil::findPath: x0 the streaming collection ([[manager] + 0x158]), x1 the input, x2 the output)
+builds.e0f3ccfa = { fn = "f_81e9b600" }
+[[location]]
+name = "nav.pathInput"           # (FindPathInput's constructor: x0 the input, 0x120 bytes; the navigator's f_81f0ec80 makes one so)
+builds.e0f3ccfa = { fn = "f_81e9a9e4" }
+[[location]]
+name = "nav.pathOutput"          # (FindPathOutput's constructor: x0 the output, 0x90 bytes, as f_81f336c0 makes one)
+builds.e0f3ccfa = { fn = "f_81ea1278" }
+[[location]]
+name = "nav.release"             # (hkReferencedObject::removeReference: x0 the object; its last reference deletes it)
+builds.e0f3ccfa = { fn = "f_803bd7e4" }
+[[location]]
+name = "nav.allocator"           # (the variable holding Havok's allocator table: its +0 allocates (w0 0, x1 the size's word, w2 0), as f_81f336c0 allocates its output)
+builds.e0f3ccfa = { data = 0x84ca78c0 }
 # the answered queries (game_core::queries)
 [[location]]
 name = "queries.dead"

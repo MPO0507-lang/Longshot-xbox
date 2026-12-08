@@ -188,8 +188,11 @@ fn find(hash: u32) -> Result<Option<(&'static str, i64)>, ()> {
     if let Some(v) = mgr.number(K::Int, hash) {
         return Ok(Some(("int", v)));
     }
+    if let Some(v) = mgr.number(K::Enum, hash) {
+        return Ok(Some(("enum", v)));
+    }
     // (the kinds no mod writes, named for the refusal's message)
-    for (k, name) in [(K::Enum, "enum"), (K::UInt, "uint"), (K::Float, "float"), (K::Text, "text")] {
+    for (k, name) in [(K::UInt, "uint"), (K::Float, "float"), (K::Text, "text")] {
         if mgr.entry(k, hash).is_some() {
             return Ok(Some((name, 0)));
         }
@@ -201,6 +204,7 @@ fn kind_bounds(kind: &str) -> Option<(FlagKind, i64, i64)> {
     match kind {
         "bool" => Some((FlagKind::Bool, 0, 1)),
         "int" => Some((FlagKind::Int, i64::from(i32::MIN), i64::from(i32::MAX))),
+        "enum" => Some((FlagKind::Enum, 0, i64::from(u32::MAX))),
         _ => None,
     }
 }
@@ -211,15 +215,20 @@ pub(crate) fn flag_now(hash: u32, kind: FlagKind) -> Option<i64> {
     match kind {
         FlagKind::Bool => mgr.bool(hash).map(i64::from),
         FlagKind::Int => mgr.number(game_core::flags::FlagKind::Int, hash),
+        FlagKind::Enum => mgr.number(game_core::flags::FlagKind::Enum, hash),
     }
 }
 
-/// Writes a flag: a switch through the game's own Bool setter (which queues the save's copy), a counter in place.
+/// Writes a flag: a switch through the game's own Bool setter (which queues the save's copy), a counter in place, an
+/// enum through the game's own Enum setter (queued as the switch's).
 pub(crate) fn flag_write(hash: u32, kind: FlagKind, value: i64) -> bool {
     let Some(mgr) = game_core::flags::GameData::current() else { return false };
     match kind {
         FlagKind::Bool => mgr.set_bool_queued(&mut game_core::call::OwnThread, hash, value != 0).is_ok(),
         FlagKind::Int => i32::try_from(value).is_ok_and(|v| mgr.set_int(hash, v).is_ok()),
+        FlagKind::Enum => {
+            u32::try_from(value).is_ok_and(|v| mgr.set_enum_queued(&mut game_core::call::OwnThread, hash, v).is_ok())
+        }
     }
 }
 
@@ -301,7 +310,7 @@ impl Services {
         let Some((k, lo, hi)) = kind_bounds(kind) else {
             let e = ApiError::new(
                 ErrorClass::WriteRefused,
-                format!("{name:?} is a flag of a kind no mod writes ({kind}; only a switch or a counter)"),
+                format!("{name:?} is a flag of a kind no mod writes ({kind}; only a switch, a counter or an enum)"),
             )
             .with_field(0, a.flag.clone())
             .with_field(1, "kind");
@@ -710,6 +719,7 @@ mod tests {
         assert!(range_of(LIFE_FLAG).is_some_and(|r| r.max_flag == Some("PlayerStatus.MaxLife")));
         assert_eq!(range_of("PlayerStatus.CurrentRupee").map(|r| r.max), Some(999));
         assert_eq!(kind_bounds("bool"), Some((FlagKind::Bool, 0, 1)));
+        assert_eq!(kind_bounds("enum"), Some((FlagKind::Enum, 0, 4_294_967_295)));
         assert!(kind_bounds("float").is_none());
     }
 

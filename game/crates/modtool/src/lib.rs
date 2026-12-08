@@ -188,6 +188,7 @@ fn dispatch(command: &str, rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out)
         "sites" => cmd::sites::run(rest, cx, out),
         "publish" => cmd::publish::run(rest, cx, out),
         "data" => cmd::data::run(rest, cx, out),
+        "bodies" => cmd::bodies::run(rest, cx, out),
         "serve" => cmd::serve::run(rest, cx, out),
         "source" => cmd::source::run(rest, cx, out),
         "show" => cmd::show::run(rest, cx, out),

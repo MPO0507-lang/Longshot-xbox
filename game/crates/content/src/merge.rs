@@ -1116,8 +1116,12 @@ impl Step<'_, '_, '_> {
                 reads[at..].iter().position(|r| layers::key(&r.patch.target) != key).map_or(reads.len(), |n| at + n);
             let group: Vec<&Read> = reads[at..end].iter().collect();
             let target = group[0].patch.target.clone();
+            // (a target neither the game nor a mod has, made from the game's file a patch names: the first of them)
+            let from = group.iter().find_map(|r| r.patch.from.clone());
             if self.is_file(&target) {
-                self.patch_file(&target, &group, parts);
+                self.patch_file(&target, &target, &group, parts);
+            } else if let Some(from) = from.filter(|f| self.is_file(f)) {
+                self.patch_file(&target, &from, &group, parts);
             } else {
                 self.patch_member(&target, &group, parts);
             }
@@ -1125,22 +1129,43 @@ impl Step<'_, '_, '_> {
         }
     }
 
-    fn patch_file(&mut self, target: &str, group: &[&Read], parts: &Parts) {
-        let Some((base, top)) = self.served(target) else {
+    /// The patches of `target` onto the file served at `source` (the target itself, or the game's file a new target is
+    /// made from), the result served at `target`.
+    fn patch_file(&mut self, target: &str, source: &str, group: &[&Read], parts: &Parts) {
+        let Some((base, top)) = self.served(source) else {
             for r in group {
                 let p = &parts.patches[r.file];
                 self.count(p.layer).patch_failed += 1;
             }
-            let line = format!("{target} cannot be read: its patches are not applied");
+            let line = format!("{source} cannot be read: the patches of {target} are not applied");
             self.say(&line);
             return;
         };
+        // (made from another file: no mod serves the target whole, whatever serves its source)
+        let top = if source == target { top } else { None };
         let kept = self.keep_above(target, group, top, parts);
         if kept.is_empty() {
             return;
         }
-        let Some(made) = self.apply(target, &base, &kept, parts) else { return };
+        let Some(mut made) = self.apply(target, &base, &kept, parts) else { return };
+        // (a flow made from another file is named after its own file: the game finds a flowchart by the name its
+        // event's row gives, `Work/Event/EventFlow/<name>.evfc`)
+        if source != target && crate::evfl::is_flow(&made) {
+            let name = target.rsplit('/').next().unwrap_or(target);
+            let name = name.split('.').next().unwrap_or(name);
+            match crate::evfl::renamed(&made, name) {
+                Some(m) => made = m,
+                None => {
+                    let line = format!("{target}: its flowchart cannot be named {name}: the game may not find it");
+                    self.say(&line);
+                }
+            }
+        }
         let mut key = mix_str(mix(SEED, b"longshot merged file 1"), target);
+        if source != target {
+            // (a flow made from another file is named after its target: "named 1")
+            key = mix_str(mix_str(key, source), "named 1");
+        }
         key = mix(key, &mix(SEED, &base).to_le_bytes());
         for r in &kept {
             key = mix(key, &r.text);
@@ -1150,6 +1175,8 @@ impl Step<'_, '_, '_> {
                 key = mix_str(key, &(self.names)(parts.patches[r.file].layer));
             }
         }
+        // (and what was made: a Longshot whose writer changed makes another file, never serves the old one's)
+        key = mix(key, &mix(SEED, &made).to_le_bytes());
         self.serve(target, key, &made);
     }
 
@@ -1229,6 +1256,8 @@ impl Step<'_, '_, '_> {
             for q in &list {
                 key = mix(mix_str(key, q.name), &mix(SEED, q.data).to_le_bytes());
             }
+            // (and what was made, as a merged file's)
+            key = mix(key, &mix(SEED, &archive).to_le_bytes());
             self.serve(&pack, key, &archive);
         }
     }
@@ -1262,6 +1291,9 @@ impl Step<'_, '_, '_> {
                     }
                     if let Some(actor) = rel.strip_prefix("pack:") {
                         return step.served(&format!("Pack/Actor/{actor}.pack.zs")).map(|(d, _)| d);
+                    }
+                    if rel == "resident" {
+                        return step.served("Pack/ResidentCommon.pack.zs").map(|(d, _)| d);
                     }
                     if rel == "schema:ainb" {
                         return step.rom.host(&step.cache_dir.join(crate::ainb::add::SCHEMA_FILE), false);
@@ -1504,8 +1536,8 @@ impl Step<'_, '_, '_> {
     /// (`crate::assets::skin`). Said when it cannot be made: the actor then shows the copied model's textures.
     fn skin(&mut self, np: &NewPack, spec: &[u8], name: &str, from: &str, base: &[u8]) {
         let who = (self.names)(np.layer);
-        let sk = match crate::pack::skin(spec) {
-            Ok(sk) if sk.textures.is_empty() => return,
+        let mut sk = match crate::pack::skin(spec) {
+            Ok(sk) if sk.textures.is_empty() && sk.mesh.is_none() && sk.game.is_empty() => return,
             Ok(sk) => sk,
             Err(_) => {
                 let line = format!("{who}: content: {name}'s skin is not a pack spec's");
@@ -1513,7 +1545,7 @@ impl Step<'_, '_, '_> {
                 return;
             }
         };
-        let Some(model_rel) = self.model_rel_of(base, from) else {
+        let Some(model_rel) = sk.donor.clone().or_else(|| self.model_rel_of(base, from)) else {
             let line = format!(
                 "{who}: content: {name}'s skin: {from} has no model to skin (no ModelProjectName and FmdbName)"
             );
@@ -1527,9 +1559,23 @@ impl Step<'_, '_, '_> {
             self.say(&line);
             return;
         }
+        // (a game texture the player's game lacks: the model keeps its own there, said)
+        let (game, lacking): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut sk.game).into_iter().partition(|(_, t)| self.is_file(&format!("Tex/{t}.bntx.zs")));
+        sk.game = game;
+        for (own, t) in lacking {
+            let line = format!("{who}: content: {name}'s skin: the game has no texture {t}: {own} kept");
+            self.say(&line);
+        }
         // (the key: the spec, the model as served, each image's bytes and each game texture as served)
         let mut key = mix(mix_str(mix(SEED, b"longshot content skin 1"), &fmdb), spec);
         key = mix(key, &self.identity(&model_rel).to_le_bytes());
+        if let Some(m) = &sk.mesh {
+            // (a mesh's bytes: a changed glTF is made again)
+            let mesh = if rel_ok(m) { self.rom.host(&np.dir.join(m), false) } else { None };
+            key = mix(mix_str(key, "mesh"), &mesh.unwrap_or_default());
+            key = mix(key, &crate::assets::bfres_mesh::VERSION.to_le_bytes());
+        }
         for t in &sk.textures {
             let image = if rel_ok(&t.file) { self.rom.host(&np.dir.join(&t.file), false) } else { None };
             key = image.map_or(mix(key, &[0]), |d| mix(mix(key, &[1]), &d));
@@ -1561,7 +1607,14 @@ impl Step<'_, '_, '_> {
                 }
                 step.rom.host(&np.dir.join(rel), false)
             };
-            crate::assets::skin(&model, &sk.project, &fmdb, &sk.textures, read)
+            crate::assets::skin_mesh(
+                &model,
+                &sk.project,
+                &fmdb,
+                &sk.textures,
+                &crate::assets::Reshape { mesh: sk.mesh.as_deref(), wears: sk.wears.as_deref(), game: &sk.game },
+                read,
+            )
         };
         let made = match made {
             Ok(m) => m,
@@ -1589,8 +1642,9 @@ impl Step<'_, '_, '_> {
             self.serve_made(rel, path);
         }
         let line = format!(
-            "{who}: content: {name}'s skin made: {} textures and the model {}.{fmdb}, {} ms",
+            "{who}: content: {name}'s skin made: {} textures{} and the model {}.{fmdb}, {} ms",
             sk.textures.len(),
+            if sk.mesh.is_some() { ", its mesh" } else { "" },
             sk.project,
             (host_sys::time::now_ns() - t0) / 1_000_000
         );
@@ -2158,6 +2212,40 @@ mod tests {
         rom.put("/mods/3/romfs/Param/Octorok.bgyml", &byml(&[("Life", Node::Int(99))]));
         let served = run(&rom, &parts, &[(OCTOROK, 3, "/mods/3/romfs/Param/Octorok.bgyml")], &[OCTOROK]);
         assert_eq!(served[0], None, "its own copy is served as it is");
+    }
+
+    #[test]
+    fn a_new_file_made_from_a_game_file_its_patch_names() {
+        let rom = rebalance_game();
+        let mut parts = Parts::default();
+        const NEW: &str = "Param/Brave.bgyml";
+        patch(
+            &rom,
+            &mut parts,
+            1,
+            "patches/a.json",
+            &format!(
+                r#"{{"target": "{NEW}", "from": "{OCTOROK}", "ops": [{{"op": "set", "path": "Life", "value": 12}}]}}"#
+            ),
+        );
+        // (a from the game lacks: nothing made)
+        patch(
+            &rom,
+            &mut parts,
+            1,
+            "patches/b.json",
+            r#"{"target": "Param/None.bgyml", "from": "Param/Missing.bgyml", "ops": [{"op": "set", "path": "Life", "value": 1}]}"#,
+        );
+        let layers = Layers::new();
+        let mut b = layers.builder();
+        let out = merge(&mut b, &parts, &rom, Path::new("/g/modcache"), &name);
+        let made = rom.host(b.find(&layers::key(NEW)).unwrap().made().unwrap(), false).unwrap();
+        assert_eq!(field(&made, "Life"), Node::Int(12), "the new file is the game's, changed");
+        assert_eq!(field(&made, "Speed"), Node::Float(1.0), "and keeps what the game's has");
+        let game = rom.game(OCTOROK).unwrap();
+        assert_eq!(field(&game, "Life"), Node::Int(4), "the game's file is left as it is");
+        assert!(b.find(&layers::key("Param/None.bgyml")).is_none());
+        assert_eq!(out.counts[&1].patch_failed, 1, "the patch whose from the game lacks");
     }
 
     #[test]

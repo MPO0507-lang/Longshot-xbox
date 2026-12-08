@@ -90,6 +90,9 @@ pub(crate) struct InputService {
     rumble: Option<(ModId, i64)>,
     /// The mods with a window of their own open (the UI's), which a pointer capture needs.
     pub(crate) windows: BTreeSet<ModId>,
+    /// The buttons a mod's title list entry keeps from the game while it has the focus (`longshot/title-screen`, set by
+    /// its step each frame before this service's).
+    pub(crate) title_take: u32,
 }
 
 impl Default for InputService {
@@ -104,6 +107,7 @@ impl Default for InputService {
             published: false,
             pointer_on: false,
             pad_frame: -1,
+            title_take: 0,
             pad_now: None,
             rumble: None,
             windows: BTreeSet::new(),
@@ -256,7 +260,10 @@ impl InputService {
 
     /// The buttons the actions keep from the game: a consuming action's chord while the chord holds it.
     fn consumed(&self) -> u32 {
-        self.actions.iter().filter(|(_, _, a)| a.consume && a.held && a.by_pad).fold(0, |c, (_, _, a)| c | a.chord)
+        self.actions
+            .iter()
+            .filter(|(_, _, a)| a.consume && a.held && a.by_pad)
+            .fold(self.title_take, |c, (_, _, a)| c | a.chord)
     }
 
     /// A button's end over every mod's presses still held.
@@ -282,7 +289,8 @@ impl Services {
         let want_pad = filters > 0
             || self.held_by_any_p(Permission::InputRead)
             || self.held_by_any_p(Permission::InputWrite)
-            || self.camera.get_mut().wants_stick();
+            || self.camera.get_mut().wants_stick()
+            || self.title_screen_wants_pad();
         // (the UI's world roots and placed sounds use the view too)
         let want_camera = [Permission::StateRead, Permission::CameraWrite, Permission::UiHud, Permission::Audio]
             .into_iter()
@@ -329,7 +337,8 @@ impl Services {
         self.camera.get_mut().collide_step(main, frame);
         // (an actor a rig follows gone: the game's view)
         self.camera.get_mut().follow_step(main);
-        if live == 0 && filters == 0 {
+        if live == 0 && filters == 0 && self.input.get_mut().title_take == 0 {
+            // (nothing kept from the game: a title entry's keeping just ended is let go by input_settle)
             return;
         }
         let buttons = pad.map_or(0, |p| p.buttons);

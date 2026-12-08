@@ -501,6 +501,7 @@ impl Tools {
         // its asker)
         let mut bridge: Option<Ticket> = None;
         let mut bridge_adult: Option<bool> = None;
+        let mut bridge_start: Option<&'static str> = None;
         if code == 0
             && let Some((ticket, ask)) = travel::take()
         {
@@ -510,7 +511,10 @@ impl Tools {
                     code = AGE_ACTION;
                     bridge_adult = Some(adult);
                 }
-                Ask::Teleport(i) => code = Action::Teleport(i).code(),
+                Ask::Teleport(i, start) => {
+                    code = Action::Teleport(i).code();
+                    bridge_start = start;
+                }
             }
         }
         // (issue 1113) an input recording's playback gives the recording's actions at their frame and takes none of
@@ -523,6 +527,7 @@ impl Tools {
         }
         if code != live {
             bridge_adult = None; // (the recording's age switch: a switch, as it was taken)
+            bridge_start = None; // (the recording's teleport: to its destination's own start)
         }
         // (what the game took, for an input recording: not an age switch to the age Link has)
         let mut taken = code;
@@ -553,7 +558,7 @@ impl Tools {
                 }
             }
             Some(Action::Teleport(i)) => {
-                let r = self.travel.teleport(g, actor, i);
+                let r = self.travel.teleport_at(g, actor, i, bridge_start);
                 if let Some(t) = bridge {
                     travel::finish(t, Outcome::of(r));
                 }
@@ -1063,13 +1068,25 @@ pub fn free_view(view: u64) {
 /// Sets the world clock to `hour`:00 (`game_set_time`): `ExecuteWmSetTime` passes seconds since midnight to the world
 /// manager.
 pub fn set_time(g: &mut GuestCtx<'_>, hour: u32) {
+    if set_clock(g, hour * 3600) {
+        log::info(&format!("cheats: requested {hour:02}:00"));
+    } else {
+        log::info("cheats: world clock unavailable");
+    }
+}
+
+/// Sets the world clock to `seconds` since midnight (0 to 86399) through the game's own set, `ExecuteWmSetTime`'s
+/// call (the Debug tab's hour, `game.setTime`): false when the game has no world clock now (the title screen, a load)
+/// or this build has not the call.
+pub fn set_clock(caller: &mut impl crate::call::Caller, seconds: u32) -> bool {
+    if seconds >= 24 * 3600 {
+        return false;
+    }
     let world = mem::read_ptr(Location::state_world.addr(), 0).and_then(|s| mem::read_ptr(s, 0));
     let Some(world) = world.filter(|&w| layout::SET_TIME.exists() && layout::WORLD_CLOCK.read_ptr(w).is_some()) else {
-        log::info("cheats: world clock unavailable");
-        return;
+        return false;
     };
-    let _ = calls::set_world_time(g, world, u64::from(hour) * 3600);
-    log::info(&format!("cheats: requested {hour:02}:00"));
+    calls::set_world_time(caller, world, u64::from(seconds)).is_ok()
 }
 
 /// A pouch edit (`game_edit_pouch`): one of [`layout::POUCH_EDIT_ITEMS`] changed by -10 to 10, by its action code.

@@ -137,7 +137,9 @@ change in such a mod's folder has been still for 0.3 s the game builds the file 
 (`lsmod-layers`) so the game keeps running; the new files are served once all are built, and a change made meanwhile is
 built after it. A content module's scripts still run on the game's thread first. What is the same as before is found made in `modcache/`, not made again,
 so only what the change touches is made: the patched file of that path, the pack a member goes into, the content
-module's outputs when its scripts changed (it runs again). The log says each path served anew:
+module's outputs when its scripts changed (it runs again). A campaign's submod anchored in its data folder (`anchor` in
+its `mod.toml`) is rebuilt with the campaign, so a `.glb` or an image of the data changed in Blender is made again
+(a [mesh](assets.md#meshes), a skin). The log says each path served anew:
 
 ```text
 mods: hot reload: Life/LifeParameters/Enemy_Octorok.game__life__LifeParameters.bgyml changed: served anew from its next load

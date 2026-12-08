@@ -2077,6 +2077,49 @@ static void caption_json(Buf *b, const char *slot_dir) {
         buf_printf(b, ",\"thumbnail\":{\"format\":\"jpeg\",\"offset\":1396,\"size\":%u}", jpeg);
     buf_puts(b, "}");
 }
+/* (ASCII letters' case aside, as the NFC folder's list sorts its names) */
+static int same_letters(const char *a, const char *b) {
+    for (; *a && *b; a++, b++)
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0;
+    return *a == *b;
+}
+
+/* nfc: the player's NFC tags (their files' names without ".bin" or ".nfc", as the Insert menu lists them) and the one
+   held to the reader; with "tap": the tag of that file name
+   (letters' case aside) held to the reader, as the Insert menu's NFC tab holds it; with "off": true, taken off */
+static void cmd_nfc(int ci, const JDoc *d, int req, const char *id) {
+    Conn *c = &G.conns[ci];
+    if (!G.game->nfc_count || !G.game->nfc_name || !G.game->nfc_held || !G.game->nfc_tap)
+        return reply_error(c, id, "unavailable", "this game has no NFC reader");
+    const char *tap = str_arg(d, req, "tap");
+    const int off = bool_arg(d, req, "off", 0);
+    if (tap && off) return reply_error(c, id, "bad_request", "tap or off, not both");
+    const int n = G.game->nfc_count();
+    char name[160];
+    if (tap) {
+        int at = -1;
+        for (int i = 0; i < n && at < 0; i++)
+            if (G.game->nfc_name(i, name, sizeof name) && same_letters(name, tap)) at = i;
+        if (at < 0) return reply_error(c, id, "not_found", "no NFC tag %.120s in the folder (nfc lists them)", tap);
+        if (!G.game->nfc_tap(at)) return reply_error(c, id, "failed", "%.120s is not a tag's file", tap);
+        ctl_log("control: the NFC tag \"%s\" held to the reader", name);
+    } else if (off) {
+        G.game->nfc_tap(-1);
+    }
+    Buf b = {0};
+    reply_start(&b, id, 1);
+    buf_puts(&b, ",\"tags\":[");
+    for (int i = 0; i < n; i++) {
+        if (!G.game->nfc_name(i, name, sizeof name)) break;
+        if (i) buf_puts(&b, ",");
+        buf_str(&b, name);
+    }
+    buf_puts(&b, "],\"held\":");
+    if (G.game->nfc_held(name, sizeof name)) buf_str(&b, name);
+    else buf_puts(&b, "null");
+    reply_end(c, &b);
+}
+
 static void cmd_saves(int ci, const char *id) {
     Conn *c = &G.conns[ci];
     char root[1100];
@@ -2195,6 +2238,7 @@ static void request(int ci, const char *line, size_t len) {
     else if (!strcmp(cmd, "press") || !strcmp(cmd, "stick") || !strcmp(cmd, "sequence")) cmd_input(ci, &d, req, id, cmd);
     else if (!strcmp(cmd, "release")) cmd_release(ci, &d, req, id);
     else if (!strcmp(cmd, "saves")) cmd_saves(ci, id);
+    else if (!strcmp(cmd, "nfc")) cmd_nfc(ci, &d, req, id);
     else if (!strcmp(cmd, "teleport")) cmd_teleport(ci, &d, req, id);
     else if (!strcmp(cmd, "age")) cmd_age(ci, &d, req, id);
     else if (!strcmp(cmd, "shot")) cmd_shot(ci, &d, req, id);
@@ -2706,6 +2750,10 @@ static const char *game_stage_dir(void) {
 }
 int hos_re_trace(const char *stop_path, char *out, size_t cap);   /* (guest_profile.c) */
 int hos_re_watch(uint64_t addr, uint64_t size, const char *stop_path, char *out, size_t cap);   /* (re_watch.c) */
+int hos_nfc_count(void);   /* (nn_nfp.c) */
+int hos_nfc_name_into(int index, char *out, size_t cap);
+int hos_nfc_held_into(char *out, size_t cap);
+int hos_nfc_tap(int index);
 static HosControlGame game = {
     .frame = game_frame, .frame_info = rx_control_frame_info, .shot = rx_control_shot, .shot_pair = rx_control_shot_pair,
     .game_setting = rx_control_game_setting,
@@ -2724,7 +2772,8 @@ static HosControlGame game = {
     .key = hos_display_push_key, .pointer = hos_display_pointer,
 #endif
     .menu_key = hos_vk_note_bridge_key_press, .stage_dir = game_stage_dir, .trace = hos_re_trace,
-    .watch = hos_re_watch,
+    .watch = hos_re_watch, .nfc_count = hos_nfc_count, .nfc_name = hos_nfc_name_into, .nfc_held = hos_nfc_held_into,
+    .nfc_tap = hos_nfc_tap,
 };
 
 void hos_control_start(const char *version) {

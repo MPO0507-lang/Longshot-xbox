@@ -67,6 +67,7 @@ builtin = [
     { name = "mako_scale_comp", source = "mako_scale.comp", target = "vulkan1.3" },
     { name = "mako_scale_rgba_comp", source = "mako_scale.comp", target = "vulkan1.3", defines = ["MAKO_RGBA16F"] },
     { name = "model_frag", source = "model.frag", target = "vulkan1.2" },
+    { name = "model_scene_comp", source = "model_scene.comp", target = "vulkan1.2" },
     { name = "model_vert", source = "model.vert", target = "vulkan1.2" },
     { name = "movie_upscale_comp", source = "movie_upscale.comp", target = "vulkan1.3" },
     { name = "paint_frag", source = "paint.frag", target = "vulkan1.2" },

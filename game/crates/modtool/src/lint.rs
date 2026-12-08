@@ -190,9 +190,12 @@ pub(crate) fn api_module(name: &str) -> bool {
     b::MODULES.iter().any(|m| m.name == name && !m.reserved)
 }
 
-/// The modules lint reads: the mod's shipped scripts, but what it vendored.
-fn sources(shipped: &[Shipped]) -> impl Iterator<Item = &Shipped> {
-    shipped.iter().filter(|f| is_module(&f.rel) && !f.rel.starts_with("vendor/"))
+/// The modules lint reads: the mod's shipped scripts, but what it vendored and, in a campaign, its inline submods'
+/// (`inline`: their folders), each checked as its own mod, with its own manifest.
+fn sources<'a>(shipped: &'a [Shipped], inline: &'a [String]) -> impl Iterator<Item = &'a Shipped> {
+    shipped.iter().filter(|f| {
+        is_module(&f.rel) && !f.rel.starts_with("vendor/") && !inline.iter().any(|d| f.rel.starts_with(d.as_str()))
+    })
 }
 
 /// Whether a file is a module the game loads: `.js`, `.mjs`, `.ts`, `.tsx` or `.mts` (no declarations).
@@ -304,6 +307,172 @@ pub(crate) fn lint(m: &ModDir, shipped: &[Shipped], report: &mut Report) {
     package(m, shipped, report);
 }
 
+/// The permissions a module's calls of the API need (into `used`, each place `rel:line path`), the handle methods it
+/// calls, and its frame uses. `ctx`: the report and the check of a read of the mod's own files, for the mod's own
+/// modules (none for another mod's shared source, whose places are its own to check).
+#[allow(clippy::type_complexity)]
+fn note_uses(
+    scan: &Scan,
+    rel: &str,
+    declared: &BTreeSet<&str>,
+    used: &mut Uses,
+    handle_used: &mut BTreeSet<&'static str>,
+    frame_uses: &mut usize,
+    mut ctx: Option<(&mut Report, &dyn Fn(&str, Read) -> Option<String>)>,
+) {
+    if scan.bindings.iter().any(|b| b.specifier.starts_with("longshot")) {
+        for (name, perm) in &members().handle_methods {
+            if scan.calls_method(name) {
+                handle_used.insert(*perm);
+            }
+        }
+    }
+    for u in scan.uses() {
+        let bind = &scan.bindings[u.binding];
+        let line = scan.pos(u.at);
+        let uses_perm = |path: &str, perm: &str, used: &mut Uses| {
+            used.entry(perm.to_owned()).or_default().push(format!("{rel}:{} {path}", line.line));
+        };
+        if let Some(prefix) = members().prefixes.get(bind.specifier.as_str()) {
+            let mut parts: Vec<&str> = Vec::new();
+            if !prefix.is_empty() {
+                parts.push(prefix);
+            }
+            if let Imported::Name(n) = &bind.imported {
+                parts.push(n);
+            }
+            parts.extend(u.members.iter().map(String::as_str));
+            let Some((path, perm)) = member(&parts.join(".")) else { continue };
+            if let Some(perm) = perm {
+                uses_perm(&path, perm, used);
+            }
+            if path == "game.frame" {
+                *frame_uses += 1;
+            }
+            if path == "actors.list"
+                && u.called_empty
+                && let Some((report, _)) = ctx.as_mut()
+            {
+                report.at(
+                    Severity::Hint,
+                    "budget.list",
+                    rel,
+                    line,
+                    "actors.list() with no filter makes an object of every actor: a query ({ typePrefix: \
+                     \"Enemy_\", near: { position, within: 25 }, limit: 32 }) is applied before anything reaches \
+                     the script (spec 7.5)",
+                );
+            }
+            if let (Some(func), Some(lit)) = (path.strip_prefix("files."), &u.first_literal) {
+                let kind = match func {
+                    "exists" | "size" => None,
+                    "list" => Some(Read::Folder),
+                    f if f.starts_with("json") => Some(Read::Json),
+                    f if f.starts_with("text") => Some(Read::Text),
+                    _ => Some(Read::Bytes),
+                };
+                if let Some((report, files_ok)) = ctx.as_mut()
+                    && let Some(p) = kind.and_then(|k| files_ok(lit, k))
+                {
+                    report.at(Severity::Error, "files.path", rel, line, format!("files.{func}({lit:?}): {p}"));
+                }
+            }
+        } else if let Some((_, js)) = JS_MEMBERS.iter().find(|(name, _)| *name == bind.specifier) {
+            let name = match &bind.imported {
+                Imported::Name(n) => Some(n.as_str()),
+                Imported::Default | Imported::Namespace => u.members.first().map(String::as_str),
+            };
+            let Some(name) = name else { continue };
+            let short = bind.specifier.trim_start_matches("longshot/");
+            if let Some((_, perm)) = js.iter().find(|(n, _)| *n == name) {
+                uses_perm(&format!("{short}.{name}"), perm, used);
+            }
+            if bind.specifier == "longshot/ui" {
+                if let Some((_, perm)) = UI_SURFACES.iter().find(|(n, _)| *n == name) {
+                    // (a Window is also a debug page's root, mounted on "debug" with ui.settings: the source's
+                    //  mount options are not read here, so a mod that asks ui.settings alone has its Window so)
+                    let perm: &str = if name == "Window" && !declared.contains(perm) && declared.contains("ui.settings")
+                    {
+                        "ui.settings"
+                    } else {
+                        perm
+                    };
+                    uses_perm(&format!("ui.mount({name})"), perm, used);
+                }
+                if name == "useFrame" {
+                    *frame_uses += 1;
+                }
+            }
+        }
+    }
+}
+
+/// The mod's own modules its entry and content module import, followed through their relative imports (a library's
+/// shared files among them run as its own too). Empty for a mod that shares nothing.
+fn reached_from_own(m: &ModDir, manifest: &ModManifest, shipped: &[Shipped], inline: &[String]) -> BTreeSet<String> {
+    let mut seen = BTreeSet::new();
+    if manifest.shares.is_empty() {
+        return seen;
+    }
+    let names: BTreeSet<&str> = sources(shipped, inline).map(|f| f.rel.as_str()).collect();
+    let mut todo: Vec<String> = [&manifest.entry, &manifest.content].into_iter().flatten().cloned().collect();
+    while let Some(rel) = todo.pop() {
+        if !seen.insert(rel.clone()) {
+            continue;
+        }
+        let Ok(src) = std::fs::read_to_string(m.dir.join(&rel)) else { continue };
+        let Ok(scan) = Scan::read(&src, &rel) else { continue };
+        for imp in &scan.imports {
+            let spec = imp.specifier.as_str();
+            if (spec.starts_with("./") || spec.starts_with("../"))
+                && let Ok(path) = script::modules::resolve_relative(&format!("/{rel}"), spec)
+            {
+                todo.push(script::modules::find_module(path.trim_start_matches('/'), |f| names.contains(f)));
+            }
+        }
+    }
+    seen
+}
+
+/// Another mod's shared source the mod imports (`mod:<id>/<path>`), and what that imports in turn: its API uses are the
+/// mod's, as it runs it. The libraries are found beside the mod (`files::shared_dependencies`); one not found is not
+/// followed.
+fn follow_shared(
+    m: &ModDir,
+    manifest: &ModManifest,
+    mut todo: Vec<(String, String)>,
+    declared: &BTreeSet<&str>,
+    used: &mut Uses,
+    handle_used: &mut BTreeSet<&'static str>,
+    frame_uses: &mut usize,
+) {
+    if todo.is_empty() {
+        return;
+    }
+    let libs = crate::files::shared_dependencies(&m.dir, manifest);
+    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+    while let Some((id, path)) = todo.pop() {
+        let Some((_, dir, shares)) = libs.iter().find(|(l, _, _)| *l == id) else { continue };
+        let found = script::modules::find_module(&path, |f| dir.join(f).is_file());
+        if !api::manifest::shared(shares, &found) || !seen.insert((id.clone(), found.clone())) {
+            continue;
+        }
+        let Ok(src) = std::fs::read_to_string(dir.join(&found)) else { continue };
+        let Ok(scan) = Scan::read(&src, &found) else { continue };
+        note_uses(&scan, &format!("mod:{id}/{found}"), declared, used, handle_used, frame_uses, None);
+        for imp in &scan.imports {
+            let spec = imp.specifier.as_str();
+            if let Some((other, p)) = script::modules::shared_spec(spec) {
+                todo.push((other.to_owned(), p.to_owned()));
+            } else if (spec.starts_with("./") || spec.starts_with("../"))
+                && let Ok(p) = script::modules::resolve_relative(&format!("/{found}"), spec)
+            {
+                todo.push((id.clone(), p.trim_start_matches('/').to_owned()));
+            }
+        }
+    }
+}
+
 /// The source's findings: imports, permissions, data reads, budgets.
 fn sources_lint(m: &ModDir, manifest: &ModManifest, shipped: &[Shipped], report: &mut Report) {
     let names: BTreeSet<String> = manifest.all_permissions().map(|(p, _)| p.to_string()).collect();
@@ -330,7 +499,16 @@ fn sources_lint(m: &ModDir, manifest: &ModManifest, shipped: &[Shipped], report:
     let mut handle_used = BTreeSet::new();
     let mut frame_uses = 0usize;
     let mut read_any = false;
-    for f in sources(shipped) {
+    let inline = crate::files::inline_submod_folders(&m.dir);
+    // (a library's shared files run as its importers' code, with their permissions: unless its own entry or content
+    // module imports one, what they use is its importers' to declare)
+    let reached = reached_from_own(m, manifest, shipped, &inline);
+    let lib_only = |rel: &str| api::manifest::shared(&manifest.shares, rel) && !reached.contains(rel);
+    let mut shared_used = Uses::new();
+    let mut shared_handles = BTreeSet::new();
+    // (another mod's shared source the mod imports: its uses are the mod's)
+    let mut follow: Vec<(String, String)> = Vec::new();
+    for f in sources(shipped, &inline) {
         let Ok(src) = std::fs::read_to_string(&f.path) else { continue };
         // (a module that does not parse is the compile's to say)
         let Ok(scan) = Scan::read(&src, &f.rel) else { continue };
@@ -371,6 +549,18 @@ fn sources_lint(m: &ModDir, manifest: &ModManifest, shipped: &[Shipped], report:
                 && let Ok(path) = script::modules::resolve_relative(&format!("/{rel}"), spec)
             {
                 let found = script::modules::find_module(path.trim_start_matches('/'), |f| shipped_names.contains(f));
+                if api::manifest::shared(&manifest.shares, rel) && !api::manifest::shared(&manifest.shares, &found) {
+                    report.at(
+                        Severity::Error,
+                        "import.shared",
+                        rel,
+                        at,
+                        format!(
+                            "a shared file imports \"{spec}\" ({found}), which \"shares\" does not list: the game \
+                             refuses it where an importer runs it"
+                        ),
+                    );
+                }
                 if let Some(ts) = script::modules::ts_form(spec, &found) {
                     report.at(
                         Severity::Warning,
@@ -390,7 +580,9 @@ fn sources_lint(m: &ModDir, manifest: &ModManifest, shipped: &[Shipped], report:
                     format!("imports \"{spec}\", which API {} does not have", b::API_VERSION),
                 );
             }
-            if let Some(id) = spec.strip_prefix("mod:") {
+            // (`mod:<id>` its exports, `mod:<id>/<path>` its shared source: either way a dependency)
+            let shared = script::modules::shared_spec(spec);
+            if let Some(id) = shared.map(|(id, _)| id).or_else(|| spec.strip_prefix("mod:")) {
                 match deps.get(id) {
                     None => report.at(
                         Severity::Error,
@@ -409,6 +601,16 @@ fn sources_lint(m: &ModDir, manifest: &ModManifest, shipped: &[Shipped], report:
                         at,
                         format!("imports \"{spec}\", which \"dependencies\" names as incompatible (!)"),
                     ),
+                    Some(k) if !k.needs() && shared.is_some() => report.at(
+                        Severity::Error,
+                        "import.optional",
+                        rel,
+                        at,
+                        format!(
+                            "imports \"{spec}\", shared source of an optional dependency: the game imports another \
+                             mod's source only from a required one"
+                        ),
+                    ),
                     Some(k) if !k.needs() => report.at(
                         Severity::Warning,
                         "import.optional",
@@ -423,83 +625,18 @@ fn sources_lint(m: &ModDir, manifest: &ModManifest, shipped: &[Shipped], report:
                 }
             }
         }
-        if scan.bindings.iter().any(|b| b.specifier.starts_with("longshot")) {
-            for (name, perm) in &members().handle_methods {
-                if scan.calls_method(name) {
-                    handle_used.insert(*perm);
-                }
-            }
-        }
-        for u in scan.uses() {
-            let bind = &scan.bindings[u.binding];
-            let line = scan.pos(u.at);
-            let uses_perm = |path: &str, perm: &str, used: &mut Uses| {
-                used.entry(perm.to_owned()).or_default().push(format!("{rel}:{} {path}", line.line));
-            };
-            if let Some(prefix) = members().prefixes.get(bind.specifier.as_str()) {
-                let mut parts: Vec<&str> = Vec::new();
-                if !prefix.is_empty() {
-                    parts.push(prefix);
-                }
-                if let Imported::Name(n) = &bind.imported {
-                    parts.push(n);
-                }
-                parts.extend(u.members.iter().map(String::as_str));
-                let Some((path, perm)) = member(&parts.join(".")) else { continue };
-                if let Some(perm) = perm {
-                    uses_perm(&path, perm, &mut used);
-                }
-                if path == "game.frame" {
-                    frame_uses += 1;
-                }
-                if path == "actors.list" && u.called_empty {
-                    report.at(
-                        Severity::Hint,
-                        "budget.list",
-                        rel,
-                        line,
-                        "actors.list() with no filter makes an object of every actor: a query ({ typePrefix: \
-                         \"Enemy_\", near: { position, within: 25 }, limit: 32 }) is applied before anything reaches \
-                         the script (spec 7.5)",
-                    );
-                }
-                if let (Some(func), Some(lit)) = (path.strip_prefix("files."), &u.first_literal) {
-                    let kind = match func {
-                        "exists" | "size" => None,
-                        "list" => Some(Read::Folder),
-                        f if f.starts_with("json") => Some(Read::Json),
-                        f if f.starts_with("text") => Some(Read::Text),
-                        _ => Some(Read::Bytes),
-                    };
-                    if let Some(p) = kind.and_then(|k| data_problem(&m.dir, lit, k, &shipped_names)) {
-                        report.at(Severity::Error, "files.path", rel, line, format!("files.{func}({lit:?}): {p}"));
-                    }
-                }
-            } else if let Some((_, js)) = JS_MEMBERS.iter().find(|(name, _)| *name == bind.specifier) {
-                let name = match &bind.imported {
-                    Imported::Name(n) => Some(n.as_str()),
-                    Imported::Default | Imported::Namespace => u.members.first().map(String::as_str),
-                };
-                let Some(name) = name else { continue };
-                let short = bind.specifier.trim_start_matches("longshot/");
-                if let Some((_, perm)) = js.iter().find(|(n, _)| *n == name) {
-                    uses_perm(&format!("{short}.{name}"), perm, &mut used);
-                }
-                if bind.specifier == "longshot/ui" {
-                    if let Some((_, perm)) = UI_SURFACES.iter().find(|(n, _)| *n == name) {
-                        // (a Window is also a debug page's root, mounted on "debug" with ui.settings: the source's
-                        //  mount options are not read here, so a mod that asks ui.settings alone has its Window so)
-                        let perm: &str =
-                            if name == "Window" && !declared.contains(perm) && declared.contains("ui.settings") {
-                                "ui.settings"
-                            } else {
-                                perm
-                            };
-                        uses_perm(&format!("ui.mount({name})"), perm, &mut used);
-                    }
-                    if name == "useFrame" {
-                        frame_uses += 1;
-                    }
+        let own_only = !lib_only(rel);
+        let files_ok = |lit: &str, k: Read| -> Option<String> {
+            // (an anchored mod reads its files from its campaign's folder, which the checker does not have)
+            if manifest.anchor.is_none() { data_problem(&m.dir, lit, k, &shipped_names) } else { None }
+        };
+        let (into, handles) =
+            if own_only { (&mut used, &mut handle_used) } else { (&mut shared_used, &mut shared_handles) };
+        note_uses(&scan, rel, &declared, into, handles, &mut frame_uses, Some((&mut *report, &files_ok)));
+        if own_only {
+            for imp in &scan.imports {
+                if let Some((id, path)) = script::modules::shared_spec(&imp.specifier) {
+                    follow.push((id.to_owned(), path.to_owned()));
                 }
             }
         }
@@ -532,6 +669,22 @@ fn sources_lint(m: &ModDir, manifest: &ModManifest, shipped: &[Shipped], report:
                 _ => {}
             }
         }
+    }
+    follow_shared(m, manifest, follow, &declared, &mut used, &mut handle_used, &mut frame_uses);
+    for (perm, wheres) in &shared_used {
+        if used.contains_key(perm) || declared.contains(perm.as_str()) {
+            continue;
+        }
+        let mut places = wheres.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        if wheres.len() > 3 {
+            places.push_str(&format!(", and {} more", wheres.len() - 3));
+        }
+        report.add(
+            Severity::Hint,
+            "permission.shared",
+            None,
+            format!("its shared source uses {perm} ({places}): a mod that imports it declares it, as it runs it"),
+        );
     }
     if frame_uses > 0 {
         report.add(
@@ -713,6 +866,62 @@ mod tests {
     }
 
     #[test]
+    fn shared_source_s_permissions_are_its_importers() {
+        let s = crate::testing::Scratch::new("lint-shared");
+        let toml_of = |j: serde_json::Value| toml::to_string(&j).expect("TOML");
+        s.write(
+            "lib/mod.toml",
+            toml_of(json!({"id": "mooki/lib", "name": "Lib", "version": "1.0.0", "license": "MIT", "api": "0.1",
+                "runtime": "js", "shares": ["src/give.ts", "src/n.ts"], "multiplayer": "all", "game": {"builds": ["*"]}})),
+        );
+        s.write(
+            "lib/src/give.ts",
+            "import items from \"longshot/items\";\nimport { n } from \"./n.ts\";\nexport const give = (i: string) => items.grant(i, { count: n });\n",
+        );
+        s.write(
+            "lib/src/n.ts",
+            "import { save } from \"longshot/storage\";\nexport const n = 1; save.set(\"n\", 1);\n",
+        );
+        let app = |dir: &str, perms: serde_json::Value| {
+            s.write(
+                &format!("{dir}/mod.toml"),
+                toml_of(json!({"id": format!("mooki/{dir}"), "name": "App", "version": "1.0.0", "license": "MIT",
+                    "api": "0.1", "runtime": "js", "entry": "main.ts", "permissions": perms, "multiplayer": "all",
+                    "dependencies": ["mooki/lib >= 1.0.0"], "game": {"builds": ["*"]}})),
+            );
+            s.write(
+                &format!("{dir}/main.ts"),
+                "import { give } from \"mod:mooki/lib/src/give.ts\";\ngive(\"Item_Bomb\");\n",
+            );
+        };
+        // (a shared file imports only shared files)
+        s.write("lib/mod.toml", toml_of(json!({"id": "mooki/lib", "name": "Lib", "version": "1.0.0", "license": "MIT",
+            "api": "0.1", "runtime": "js", "shares": ["src/give.ts"], "multiplayer": "all", "game": {"builds": ["*"]}})));
+        let l = lint_of(&s.path().join("lib"));
+        assert!(
+            has(&l, &["error", "src/give.ts", "imports \"./n.ts\" (src/n.ts), which \"shares\" does not list"]),
+            "{l:#?}"
+        );
+        s.write(
+            "lib/mod.toml",
+            toml_of(json!({"id": "mooki/lib", "name": "Lib", "version": "1.0.0", "license": "MIT",
+            "api": "0.1", "runtime": "js", "shares": ["src/"], "multiplayer": "all", "game": {"builds": ["*"]}})),
+        );
+        // (the library: its shared code's permissions are a hint, its importers' to declare)
+        let l = lint_of(&s.path().join("lib"));
+        assert!(!l.iter().any(|x| x.starts_with("error")), "{l:#?}");
+        assert!(has(&l, &["hint", "its shared source uses items.grant", "src/give.ts:3"]), "{l:#?}");
+        // (an importer runs it: what it uses is the importer's, through its relative imports too)
+        app("bare", json!([]));
+        let l = lint_of(&s.path().join("bare"));
+        assert!(has(&l, &["error", "uses items.grant", "mod:mooki/lib/src/give.ts:3"]), "{l:#?}");
+        assert!(has(&l, &["error", "uses storage", "mod:mooki/lib/src/n.ts"]), "{l:#?}");
+        app("full", json!(["items.grant", "storage"]));
+        let l = lint_of(&s.path().join("full"));
+        assert!(!l.iter().any(|x| x.starts_with("error") || x.contains("does not seem to use")), "{l:#?}");
+    }
+
+    #[test]
     fn a_permission_used_and_not_declared_is_an_error_one_declared_and_unused_a_warning() {
         let s = test_mod(
             "lint-perms",
@@ -878,6 +1087,41 @@ mod tests {
         );
         let l = lint_of(s.path());
         assert!(!l.iter().any(|x| x.starts_with("error") || x.contains("does not seem to use")), "{l:#?}");
+    }
+
+    #[test]
+    fn an_anchored_mod_checks_no_files_in_its_own_folder() {
+        let s = test_mod(
+            "lint-anchor",
+            json!({"anchor": "data"}),
+            &[("main.js", "\nimport files from \"longshot/files\";\nfiles.json(\"data/not-in-this-mod.json\");\n")],
+        );
+        let l = lint_of(s.path());
+        assert!(!has(&l, &["files.path"]), "{l:#?}");
+    }
+
+    #[test]
+    fn a_campaign_leaves_its_inline_submods_code_to_their_own_check() {
+        let s = test_mod(
+            "lint-campaign",
+            json!({"permissions": ["state.read"], "saves": "separate"}),
+            &[
+                ("main.js", "import player from \"longshot/player\";\nplayer.state();\n"),
+                (
+                    "mods/screen/mod.toml",
+                    "id = \"mooki/test-mod.screen\"\nname = \"Screen\"\nversion = \"1.0.0\"\nlicense = \"MIT\"\n\
+                     api = \"0.1\"\nruntime = \"js\"\nentry = \"main.js\"\nanchor = \"data\"\npermissions = []\n\
+                     [game]\nbuilds = [\"*\"]\n",
+                ),
+                ("mods/screen/main.js", "import files from \"longshot/files\";\nfiles.json(\"main-screen.json\");\n"),
+            ],
+        );
+        let mut toml = std::fs::read_to_string(s.path().join("mod.toml")).expect("its manifest");
+        toml.push_str("\n[campaign]\ntitle = \"A\"\n");
+        s.write("mod.toml", toml);
+        let l = lint_of(s.path());
+        assert!(!has(&l, &["files.path"]), "the submod's anchored read is its own check's: {l:#?}");
+        assert!(!l.iter().any(|x| x.starts_with("error")), "{l:#?}");
     }
 
     #[test]

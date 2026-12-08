@@ -3,7 +3,8 @@
 // test holds the same numbers); a mesh copied once by its id and kept while lists name it, let go when none does; a mesh
 // with an index past its vertices, a part past its indices, a texture past its textures or a vertex that is not finite
 // refused (its models left out, it not checked again); a model with a transform that is not finite left out; the tint as
-// 0xRRGGBBAA, maxDistance 0 no limit and a fade left out a fifth of it; the triangles counted and capped; none, nothing.
+// 0xRRGGBBAA, maxDistance 0 no limit and a fade left out a fifth of it; its light copied, the default's when not right; the
+// triangles counted and capped; none, nothing.
 #include "../gpu/vk/world_models.h"
 
 #include <cmath>
@@ -12,8 +13,8 @@
 #include <vector>
 
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu
-static_assert(sizeof(GameModelPart) == 36 && sizeof(GameModelTexture) == 16 && sizeof(GameModelMesh) == 56 &&
-                  offsetof(GameModelMesh, vertices) == 24 && sizeof(GameWorldModel) == 96 &&
+static_assert(sizeof(GameModelPart) == 84 && sizeof(GameModelTexture) == 24 && sizeof(GameModelMesh) == 56 &&
+                  offsetof(GameModelMesh, vertices) == 24 && sizeof(GameWorldModel) == 400 && offsetof(GameWorldModel, light) == 92 && offsetof(GameWorldModel, lamps) == 140 &&
                   offsetof(GameWorldModel, transform) == 16 && offsetof(GameWorldModel, color) == 64 &&
                   offsetof(GameWorldModel, occlude) == 80 && sizeof(GameWorldModelList) == 24,
               "the models as game/crates/longshot-game/src/world.rs lays them out");
@@ -31,8 +32,8 @@ struct Fixture {
     std::vector<float> vertices = std::vector<float>(3 * world_models::kFloats, 0.5f);
     std::vector<uint32_t> indices{0, 1, 2};
     std::vector<uint8_t> pixels{255, 0, 0, 255};
-    GameModelTexture tex{1, 1, nullptr};
-    GameModelPart part{0, 3, {1, 0.5f, 0, 1}, 0, GAME_MODEL_MASK, 0.25f};
+    GameModelTexture tex{1, 1, nullptr, 0};
+    GameModelPart part{0, 3, {1, 0.5f, 0, 1}, 0, GAME_MODEL_MASK, 0.25f, -1, -1, -1, -1, 1, 1, 1, 1, {0, 0, 0}, 0};
     GameModelMesh mesh{};
     Fixture(uint64_t id) {
         tex.rgba = pixels.data();
@@ -86,11 +87,66 @@ int main() {
     check(out.items[0].far_m == (float)(4.0 * MKWVK_WORLD_FAR_ORIGIN) && std::fabs(out.items[0].fade_m - out.items[0].far_m * 0.2f) < 1,
           "maxDistance 0 no limit, a fade left out a fifth of it");
 
+    // ---- a model's light: its mod's (setLight) copied; none, or one that is not right, the default from above ----
+    check(out.items[0].light[1] > 0.87f && out.items[0].light[4] == 0.55f && out.items[0].light[8] == 0.45f,
+          "a model with no light given lit by the default (white from above, 0.55 over 0.45)");
+    const float dusk[12] = {0.6f, 0.8f, 0, 0, 1.2f, 0.6f, 0.2f, 0, 0.1f, 0.1f, 0.3f, 0};
+    std::memcpy(v[0].light, dusk, sizeof dusk);
+    world_models::make(&l, store, out);
+    check(std::memcmp(out.items[0].light, dusk, sizeof dusk) == 0, "a model's light copied as the game side gave it");
+    v[0].light[0] = 2;   // (its way not of unit length)
+    world_models::make(&l, store, out);
+    check(out.items[0].light[1] > 0.87f && out.items[0].light[4] == 0.55f, "a light whose way is not of unit length: the default");
+    std::memcpy(v[0].light, dusk, sizeof dusk);
+    v[0].light[9] = NAN;
+    world_models::make(&l, store, out);
+    check(out.items[0].light[4] == 0.55f, "a light with a number that is not finite: the default");
+
+    // ---- its lamps: those right copied, the first that is not ending them ----
+    for (int k = 0; k < 3; k++) {
+        const float lamp[8] = {(float)k, 1, 2, 5, 2, 1, 0.5f, 0};
+        std::memcpy(v[0].lamps + 8 * k, lamp, sizeof lamp);
+    }
+    v[0].lamp_count = 3;
+    world_models::make(&l, store, out);
+    check(out.items[0].lamp_count == 3 && out.items[0].lamps[16] == 2 && out.items[0].lamps[19] == 5, "its three lamps copied");
+    v[0].lamps[8 + 3] = 0;   // (the second of no range)
+    world_models::make(&l, store, out);
+    check(out.items[0].lamp_count == 1, "a lamp of no range ends them");
+    v[0].lamp_count = 99;
+    v[0].lamps[8 + 3] = 5;
+    world_models::make(&l, store, out);
+    check(out.items[0].lamp_count == 3, "a count past what is right: only those (8 at most)");
+    v[0].lamp_count = 0;
+
     // ---- a transform that is not finite: that model left out ----
     v[1].transform[5] = NAN;
     world_models::make(&l, store, out);
     check(out.items.size() == 1 && out.dropped == 1, "a model with a transform that is not finite left out");
     v[1].transform[5] = 1;
+
+    // ---- a part's maps and its textures read as data: copied; a map past the textures refuses the mesh ----
+    {
+        Fixture b(21);
+        b.part.normal = 0, b.part.occlusion = 0, b.part.metallic = 0, b.part.roughness = 0.4f, b.part.shiny = 1;
+        b.part.emissive_factor[0] = 2, b.part.normal_scale = NAN, b.tex.linear = 1;
+        GameWorldModel w = model_of(&b.mesh, 9);
+        GameWorldModelList one{2, 1, &w};
+        world_models::Store st;
+        world_models::List o;
+        world_models::make(&one, st, o);
+        const world_models::Part& p = st.meshes[21].parts[0];
+        check(p.maps[0] == 0 && p.maps[1] == -1 && p.maps[3] == 0 && p.metallic == 0 && p.roughness == 0.4f && p.shiny &&
+                  p.emissive[0] == 2 && p.normal_scale == 1,
+              "a part's maps, factors and glow copied (a scale that is not finite: 1)");
+        check(st.meshes[21].textures[0].linear, "a map's texture read as data");
+        Fixture c(22);
+        c.part.emissive = 3;
+        GameWorldModel wc = model_of(&c.mesh, 10);
+        GameWorldModelList two{3, 1, &wc};
+        world_models::make(&two, st, o);
+        check(st.meshes[22].bad && o.items.empty(), "a map past its textures: the mesh refused");
+    }
 
     // ---- bad meshes refused, never checked again, never drawn ----
     Fixture b(8);
@@ -119,7 +175,7 @@ int main() {
     // ---- the triangles' cap ----
     std::vector<uint32_t> many(3 * 1500000u, 0);
     std::vector<float> verts(world_models::kFloats, 0.0f);
-    GameModelPart all{0, (uint32_t)many.size(), {1, 1, 1, 1}, -1, GAME_MODEL_OPAQUE, 0.5f};
+    GameModelPart all{0, (uint32_t)many.size(), {1, 1, 1, 1}, -1, GAME_MODEL_OPAQUE, 0.5f, -1, -1, -1, -1, 1, 1, 1, 1, {0, 0, 0}, 0};
     GameModelMesh big{};
     big.id = 20, big.vertex_count = 1, big.index_count = (uint32_t)many.size(), big.part_count = 1;
     big.vertices = verts.data(), big.indices = many.data(), big.parts = &all;

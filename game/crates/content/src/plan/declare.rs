@@ -4,7 +4,8 @@
 use super::curve::{self, Knot};
 use super::raw::Src;
 use super::{
-    Content, Decl, DeclareError, ID, Kind, NAME, PATH_POINTS, PATH_SPACING, PATH_WAIT, SCHEDULE_ACTIONS,
+    Content, Decl, DeclareError, ID, Kind, MAP_ACTORS, MAP_GROUPS, MAP_LIGHTS, MAP_NAV_TRIANGLES, MAP_RAIL_POINTS,
+    MAP_SOLIDS, MAP_STARTS, MAP_TURF_AREAS, MAP_WATERS, NAME, PATH_POINTS, PATH_SPACING, PATH_WAIT, SCHEDULE_ACTIONS,
     SCHEDULE_PLACES, count, cut, path_hash, place_hash, str_field,
 };
 use crate::json::Json;
@@ -55,6 +56,15 @@ pub(super) fn check(c: &Content, k: Kind, src: Src<'_>) -> Result<Checked, Decla
         Kind::Path => path_ok(c, d),
         Kind::Patrol => patrol_ok(c, d),
         Kind::Schedule => schedule_ok(c, d),
+        Kind::Map => {
+            // (an actor's flag is saved: the permission's, as a saved flag's)
+            let flagged =
+                d.get("actors").and_then(Json::as_array).unwrap_or_default().iter().any(|a| a.get("flag").is_some());
+            if flagged && !c.saved_allowed {
+                return Err(DeclareError::NeedsSaveFlags { patch: false });
+            }
+            map_ok(c, d)
+        }
     };
     name.map(|name| Checked { name, own_id }).map_err(|why| DeclareError::Invalid { why })
 }
@@ -190,7 +200,8 @@ fn paths_ok(v: Option<&Json>, what: &str) -> R {
     Ok(())
 }
 
-/// The components an actor changes, adds and removes: each once, by its name without "Ref".
+/// The components an actor changes, adds and removes, by their names without "Ref": each changed once, added or
+/// removed once; one added may be changed too (its added file changed), one removed not.
 #[derive(Default)]
 struct Seen(Vec<String>);
 
@@ -208,6 +219,8 @@ impl Seen {
 /// An actor's components (and params), add, remove and scripts (`docs/modding/content.md#components`).
 fn kit_ok(d: &Json, what: &str) -> R {
     let mut seen = Seen::default();
+    // (added and removed: each once, and not changed as well when removed)
+    let mut gone = Seen::default();
     for list in ["params", "components"] {
         let Some(v) = d.get(list) else { continue };
         let Some(members) = v.as_object() else { bail!("{what}'s \"{list}\" is an object of components") };
@@ -246,7 +259,7 @@ fn kit_ok(d: &Json, what: &str) -> R {
         if a.get("from").is_some() && !str_field(a, "from").is_some_and(game_name_ok) {
             bail!("{what}'s \"add\" of {r}: \"from\" is an actor's name");
         }
-        seen.once(r, what)?;
+        gone.once(r, what)?;
     }
     let rem = d.get("remove");
     if rem.is_some_and(|a| a.as_array().is_none_or(|v| v.len() > 32)) {
@@ -256,7 +269,43 @@ fn kit_ok(d: &Json, what: &str) -> R {
         let Some(r) = r.as_str().filter(|r| ref_ok(r)) else {
             bail!("{what}'s \"remove\" holds components' references (LiftableRef)");
         };
-        seen.once(r, what)?;
+        gone.once(r, what)?;
+        if seen.0.iter().any(|s| s == ref_stem(r)) {
+            bail!("{what} names the component {} twice", ref_stem(r));
+        }
+    }
+    let params = d.get("gameParams");
+    if params.is_some_and(|p| p.as_object().is_none_or(|o| o.is_empty() || o.len() > 16)) {
+        bail!("{what}'s \"gameParams\" is an object of 1 to 16 entries of its GameParameterTable");
+    }
+    for (k, v) in params.and_then(Json::as_object).unwrap_or_default() {
+        if !game_name_ok(k) || k.len() >= 80 {
+            bail!("{what}'s gameParams: \"{}\" is no entry's name (ShowItemReplaceEventParam)", cut(k, 40));
+        }
+        let entry = format!("{what}'s gameParams.{k}");
+        if v.as_object().is_none() {
+            bail!("{entry} is {{ from?, set? }}");
+        }
+        only(v, &["from", "set"], &entry)?;
+        if v.get("from").is_some() && !str_field(v, "from").is_some_and(game_name_ok) {
+            bail!("{entry}: \"from\" is the actor whose entry it copies");
+        }
+        if v.get("set").is_some_and(|s| s.as_object().is_none_or(|o| o.is_empty())) {
+            bail!("{entry}: \"set\" is an object of paths inside the entry's file and their values");
+        }
+        if v.get("from").is_none() && v.get("set").is_none() {
+            bail!("{entry} copies an entry (\"from\") or changes its own (\"set\"), or both");
+        }
+        paths_ok(v.get("set"), &format!("{entry}.set"))?;
+    }
+    if params.is_some()
+        && rem
+            .and_then(Json::as_array)
+            .unwrap_or_default()
+            .iter()
+            .any(|r| r.as_str().map(ref_stem) == Some("GameParameterTable"))
+    {
+        bail!("{what} takes its GameParameterTable away and has \"gameParams\": one of them");
     }
     let scripts = d.get("scripts");
     if scripts.is_some_and(|a| a.as_array().is_none_or(|v| v.len() > 16)) {
@@ -287,6 +336,18 @@ pub(super) fn skin_format(v: &Json) -> &str {
 /// An actor's "skin": an object of texture name: image, at most 32 (`docs/modding/assets.md`); its model's
 /// project is `<word>_<id>`, which no model of the mod's may be named.
 fn skin_ok(c: &Content, d: &Json, what: &str, id: &str) -> R {
+    if let Some(m) = d.get("mesh") {
+        if !m.as_str().is_some_and(|f| file_ok(f) && (f.ends_with(".glb") || f.ends_with(".gltf"))) {
+            bail!("{what}'s \"mesh\" is a .glb (or .gltf) file in the mod's folder");
+        }
+        if d.get("model").is_some() {
+            bail!("{what} has a \"model\" or a \"mesh\", not both");
+        }
+        let project = format!("{}_{id}", c.word);
+        if c.decls.iter().any(|e| e.kind == Kind::Model && e.name == project) {
+            bail!("{what}'s mesh would be the model {project}, a model of this mod's: another id");
+        }
+    }
     let Some(skin) = d.get("skin") else { return Ok(()) };
     let members = skin.as_object().unwrap_or_default();
     if skin.as_object().is_none() || members.is_empty() || members.len() > 32 {
@@ -452,8 +513,22 @@ fn rows_ok(d: &Json, what: &str, pouch: bool, names: &str) -> R {
 // ---- the kinds
 
 fn actor_ok(c: &Content, d: &Json, item: bool) -> R<String> {
-    const ACTOR: &[&str] =
-        &["id", "from", "params", "rows", "model", "skin", "animations", "components", "add", "remove", "scripts"];
+    const ACTOR: &[&str] = &[
+        "id",
+        "from",
+        "params",
+        "rows",
+        "model",
+        "skin",
+        "mesh",
+        "animations",
+        "components",
+        "add",
+        "remove",
+        "gameParams",
+        "scripts",
+        "talk",
+    ];
     const ITEM: &[&str] = &[
         "id",
         "from",
@@ -461,10 +536,12 @@ fn actor_ok(c: &Content, d: &Json, item: bool) -> R<String> {
         "rows",
         "model",
         "skin",
+        "mesh",
         "animations",
         "components",
         "add",
         "remove",
+        "gameParams",
         "scripts",
         "name",
         "description",
@@ -480,6 +557,9 @@ fn actor_ok(c: &Content, d: &Json, item: bool) -> R<String> {
         bail!("{what}'s \"from\" names the actor it copies (letters, digits and _)");
     };
     model_named_ok(c, d, what)?;
+    if d.get("talk").is_some_and(|t| !t.as_str().is_some_and(game_name_ok)) {
+        bail!("{what}'s \"talk\" names the EventSetting row its talk is (letters, digits and _)");
+    }
     // (its category: what it copies' first part)
     let cat = match from.find('_') {
         Some(at) if at > 0 => &from[..at],
@@ -527,6 +607,9 @@ pub(super) fn texture_name_of(f: &str) -> &str {
 }
 
 fn model_ok(c: &Content, d: &Json) -> R<String> {
+    if d.get("gltf").is_some() {
+        return gltf_model_ok(c, d);
+    }
     only(d, &["id", "file", "textures"], "a model")?;
     if !str_field(d, "file").is_some_and(|f| file_ok(f) && f.ends_with(".bfres.zs")) {
         bail!("a model's \"file\" is its .bfres.zs file in the mod's folder (\"models/x.bfres.zs\")");
@@ -581,6 +664,55 @@ fn model_ok(c: &Content, d: &Json) -> R<String> {
     Ok(name)
 }
 
+/// A model made of a glTF of the mod's (`{ id, gltf, from, skin? }`, docs/modding/assets.md#models-from-gltf): the mesh
+/// put in a copy of the game model `from` names (an actor's, or `<project>.<fmdb>`), drawn in its material; its
+/// `skin` the images in place of that model's textures.
+fn gltf_model_ok(c: &Content, d: &Json) -> R<String> {
+    let what = "a glTF model";
+    only(d, &["id", "gltf", "from", "wears", "gameTextures", "skin"], what)?;
+    if let Some(g) = d.get("gameTextures") {
+        let tex = |t: &Json| t.as_str().is_some_and(|t| !t.is_empty() && t.len() < 128 && game_name_ok(t));
+        let ok = g.as_object().is_some_and(|o| {
+            !o.is_empty()
+                && o.len() <= crate::assets::SKINS
+                && o.iter().all(|(k, v)| !k.is_empty() && k.len() < 128 && game_name_ok(k) && tex(v))
+        });
+        if !ok {
+            bail!(
+                "a glTF model's \"gameTextures\" names, for textures of the copied model's, the game's textures its \
+                 material samples instead ({{\"Road_Kakariko_Soil_A_Alb\": \"CmnTex_Map_CityPartsWoodA_Alb\"}}; at most 32)"
+            );
+        }
+    }
+    if d.get("wears").is_some()
+        && !str_field(d, "wears").is_some_and(|t| !t.is_empty() && t.len() < 128 && game_name_ok(t))
+    {
+        bail!("a glTF model's \"wears\" is a texture of the copied model's (CmnTex_Rock_Goron_Block_T_Alb)");
+    }
+    if !str_field(d, "gltf").is_some_and(|f| file_ok(f) && (f.ends_with(".glb") || f.ends_with(".gltf"))) {
+        bail!("a model's \"gltf\" is a .glb (or .gltf) file in the mod's folder (\"models/x.glb\")");
+    }
+    let from = str_field(d, "from").filter(|of| {
+        of.len() < NAME && {
+            let (a, b) = of.split_once('.').unwrap_or((of, of));
+            game_name_ok(a) && game_name_ok(b) && !names_a_word(of)
+        }
+    });
+    if from.is_none() {
+        bail!(
+            "a glTF model's \"from\" is the game model whose material it is drawn in: a game actor's name \
+             (Land_Kakariko_FlagStone_A_05) or a model's <project>.<fmdb>"
+        );
+    }
+    let id = str_field(d, "id").unwrap_or_default();
+    skin_ok(c, d, what, id)?;
+    let name = format!("{}_{id}", c.word);
+    if let Some(e) = c.decls.iter().find(|e| e.kind.packed() && e.json.get("skin").is_some() && e.id == id) {
+        bail!("a model's name {name} is the skin of this mod's {} {} already: another id", e.kind.name(), e.id);
+    }
+    Ok(name)
+}
+
 /// A game model by name: `{"of": an actor's name, or a model's "<project>" or "<project>.<fmdb>"}`; read from the
 /// player's copy when the outputs are made.
 fn modelof_ok(d: &Json) -> R<String> {
@@ -604,11 +736,12 @@ fn modelof_ok(d: &Json) -> R<String> {
     Ok(of.to_owned())
 }
 
-/// A changed game actor (`{ actor, model, skin, components, add, remove, rows, animations }`: actor()'s kit on the
+/// A changed game actor (`{ actor, model, skin, components, add, remove, gameParams, rows, animations }`: actor()'s kit on the
 /// game's own actor's pack, under its own name); `own_id`: the stage's own for it, "C" and the FNV-1a 32 of the actor's
 /// name.
 fn change_actor_ok(c: &Content, d: &Json, own_id: &mut String) -> R<String> {
-    const KNOWN: &[&str] = &["actor", "model", "skin", "components", "add", "remove", "rows", "animations"];
+    const KNOWN: &[&str] =
+        &["actor", "model", "skin", "components", "add", "remove", "gameParams", "rows", "animations"];
     let what = "a changed actor";
     only(d, KNOWN, what)?;
     let Some(actor) = str_field(d, "actor").filter(|a| game_name_ok(a)) else {
@@ -1294,10 +1427,13 @@ fn add_ok(d: &Json, i: usize, ids: &mut Vec<String>) -> R {
 }
 
 fn tree_ok(c: &Content, d: &Json) -> R<String> {
-    only(d, &["id", "from", "add", "patch"], "a tree")?;
+    only(d, &["id", "from", "actor", "add", "patch"], "a tree")?;
     let Some(rest) = str_field(d, "from").and_then(tree_rest) else {
         bail!("a tree's \"from\" is a behaviour tree of the pack: \"AI/<name>.<kind>.ainb\"");
     };
+    if d.get("actor").is_some() && !str_field(d, "actor").is_some_and(game_name_ok) {
+        bail!("a tree's \"actor\" is the game actor whose pack holds its \"from\" (Npc_Hylia_Talon_Child)");
+    }
     let (patch, add) = (d.get("patch"), d.get("add"));
     if patch.is_some_and(|p| p.as_array().is_none_or(|v| v.len() > 256)) {
         bail!("a tree's \"patch\" is a list of at most 256 changes");
@@ -1442,6 +1578,412 @@ fn sound_ok(c: &Content, d: &Json) -> R<String> {
         bail!("the stream {replace} is this mod's sound already");
     }
     Ok(replace.to_owned())
+}
+
+/// A game logic module's path, as a map's AI groups name theirs (`Logic/Module/<name>/<name>_<id>.logic.module.ain`).
+fn logic_ok(l: &str) -> bool {
+    l.len() < 256
+        && l.starts_with("Logic/Module/")
+        && l.ends_with(".logic.module.ain")
+        && !l.contains("..")
+        && l.bytes().all(|b| b.is_ascii_alphanumeric() || b"_/.".contains(&b))
+}
+
+/// A map's AI groups: each one of the game's logic modules run over some of the map's actors (and groups it holds),
+/// each by the name the module knows it by, as the game's maps write theirs (a grotto's way in and out).
+fn map_groups_ok(d: &Json, actors: usize) -> R<()> {
+    let groups = match d.get("groups") {
+        None => return Ok(()),
+        Some(g) => g.as_array().ok_or_else(|| "a map's \"groups\" is a list".to_owned())?,
+    };
+    if groups.len() > MAP_GROUPS {
+        bail!("a map has at most {MAP_GROUPS} groups");
+    }
+    let mut held = vec![false; groups.len()];
+    for (k, g) in groups.iter().enumerate() {
+        only(g, &["logic", "refs"], "a map's group")?;
+        if !str_field(g, "logic").is_some_and(logic_ok) {
+            bail!(
+                "a map's groups[{k}].logic is one of the game's logic modules, by its path \
+                 (Logic/Module/<name>/<name>_<id>.logic.module.ain)"
+            );
+        }
+        let refs = g.get("refs").and_then(Json::as_array).unwrap_or_default();
+        if refs.is_empty() || refs.len() > 64 {
+            bail!("a map's groups[{k}].refs are what its module runs over: 1 to 64, each {{ id, to | group, path? }}");
+        }
+        let mut ids: Vec<&str> = Vec::new();
+        for (j, r) in refs.iter().enumerate() {
+            only(r, &["id", "to", "group", "path"], "a map group's ref")?;
+            let Some(id) = str_field(r, "id").filter(|i| game_name_ok(i)) else {
+                bail!("a map's groups[{k}].refs[{j}].id is the name its module knows it by, as the game's (Area_6575)");
+            };
+            let path_ok =
+                |p: &str| !p.is_empty() && p.len() < 128 && p.split('/').all(|s| !s.is_empty() && game_name_ok(s));
+            if r.get("path").is_some() && !str_field(r, "path").is_some_and(path_ok) {
+                bail!("a map's groups[{k}].refs[{j}].path is its path in the group, as the game's (_5913/Area_6575)");
+            }
+            let index = |key: &str, n: usize| {
+                r.get(key).and_then(Json::as_f64).filter(|t| t.fract() == 0.0 && *t >= 0.0 && (*t as usize) < n)
+            };
+            match (r.get("to").is_some(), r.get("group").is_some()) {
+                (true, false) => {
+                    if index("to", actors).is_none() {
+                        bail!("a map's groups[{k}].refs[{j}].to is one of the map's actors, by its index in actors");
+                    }
+                    if ids.contains(&id) {
+                        bail!("a map's groups[{k}].refs[{j}].id {id} is another ref's already");
+                    }
+                    ids.push(id);
+                }
+                (false, true) => {
+                    let Some(c) = index("group", groups.len()).map(|c| c as usize).filter(|c| *c > k) else {
+                        bail!(
+                            "a map's groups[{k}].refs[{j}].group is a group it holds, by its index in groups: one after \
+                             it"
+                        );
+                    };
+                    if std::mem::replace(&mut held[c], true) {
+                        bail!("a map's groups[{c}] is held by two groups");
+                    }
+                }
+                _ => bail!("a map's groups[{k}].refs[{j}] names an actor (to) or a group it holds (group)"),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A map of the mod's own (`<word>_<id>`): the game map whose settings it takes, its arrival points, its actors, its
+/// solid boxes.
+/// A map's `turf`: `{ from?, areas }`, each area `{ position, size, turn?, kind? }`.
+/// A map's point lights: the game's own (its locational lights), each `{ position, color, intensity, radius?,
+/// flicker? }`.
+fn lights_ok(l: &Json) -> R<()> {
+    let lights = l.as_array().unwrap_or_default();
+    if lights.is_empty() || lights.len() > MAP_LIGHTS {
+        bail!(
+            "a map's lights are 1 to {MAP_LIGHTS} point lights, each {{ position, color, intensity, radius?, flicker? }}"
+        );
+    }
+    for (k, x) in lights.iter().enumerate() {
+        only(x, &["position", "color", "intensity", "radius", "flicker"], "a map's light")?;
+        if !number_list(x.get("position"), 3) {
+            bail!("a map's lights[{k}].position is [x, y, z]");
+        }
+        if !str_field(x, "color").is_some_and(|c| hex_rgb(c).is_some()) {
+            bail!("a map's lights[{k}].color is \"#rrggbb\"");
+        }
+        if !x.get("intensity").and_then(Json::as_f64).is_some_and(|v| v > 0.0 && v <= 10_000.0) {
+            bail!(
+                "a map's lights[{k}].intensity is over 0 and at most 10000 (the game's: a door's 3, a lava pool's 500)"
+            );
+        }
+        if x.get("radius").is_some_and(|v| !v.as_f64().is_some_and(|v| v > 0.0 && v <= 100.0)) {
+            bail!("a map's lights[{k}].radius is the light's size in metres, over 0 and at most 100");
+        }
+        if x.get("flicker").is_some_and(|v| v.as_bool().is_none()) {
+            bail!("a map's lights[{k}].flicker is true or false");
+        }
+    }
+    Ok(())
+}
+
+/// `#rrggbb` as three 0..1 values.
+pub(super) fn hex_rgb(c: &str) -> Option<[f32; 3]> {
+    let h = c.strip_prefix('#').filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    let v = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok().map(|x| f32::from(x) / 255.0);
+    Some([v(0)?, v(2)?, v(4)?])
+}
+
+fn turf_ok(t: &Json) -> R<()> {
+    only(t, &["from", "areas"], "a map's turf")?;
+    if t.get("from").is_some() && !str_field(t, "from").is_some_and(game_name_ok) {
+        bail!("a map's turf.from is the game's foliage scene whose turf it takes (HyruleField_Child)");
+    }
+    let areas = t.get("areas").and_then(Json::as_array).unwrap_or_default();
+    if areas.is_empty() || areas.len() > MAP_TURF_AREAS {
+        bail!(
+            "a map's turf.areas are 1 to {MAP_TURF_AREAS} rectangles of grass, each {{ position, size, turn?, kind? }}"
+        );
+    }
+    for (k, a) in areas.iter().enumerate() {
+        only(a, &["position", "size", "turn", "kind"], "a map's turf area")?;
+        if !number_list(a.get("position"), 3) {
+            bail!("a map's turf.areas[{k}].position is [x, y, z]: its centre, y near the ground it covers");
+        }
+        let size_ok = a
+            .get("size")
+            .and_then(Json::as_array)
+            .is_some_and(|s| s.len() == 2 && s.iter().all(|v| v.as_f64().is_some_and(|v| v > 0.0 && v <= 1024.0)));
+        if !size_ok {
+            bail!("a map's turf.areas[{k}].size is [width, depth] in metres, each over 0 and at most 1024");
+        }
+        if a.get("turn").is_some_and(|t| !t.as_f64().is_some_and(|t| (-360.0..=360.0).contains(&t))) {
+            bail!("a map's turf.areas[{k}].turn is degrees about the up axis, -360 to 360");
+        }
+        if a.get("kind").is_some() && !str_field(a, "kind").is_some_and(game_name_ok) {
+            bail!("a map's turf.areas[{k}].kind is one of the game's turf kinds (Default, Fresh, FreshHalf...)");
+        }
+    }
+    Ok(())
+}
+
+/// The id of a map's navmesh carrier, the actor content.map adds for a map of a `navmesh` (its id and "NavMesh").
+pub(super) fn navmesh_carrier_id(map: &str) -> String {
+    format!("{map}NavMesh")
+}
+
+/// A map's `navmesh`: `true` (made of its solids and the game's actors placed in it), or `{ areas? }`, `areas` up
+/// to [`MAP_NAV_TRIANGLES`] triangles of walkable ground of its own (each three `[x, y, z]`).
+fn navmesh_ok(n: &Json) -> R<()> {
+    if n.as_bool() == Some(true) {
+        return Ok(());
+    }
+    if n.as_object().is_none() {
+        bail!("a map's navmesh is true, or {{ areas }}: where the game's characters walk, made of its solids");
+    }
+    only(n, &["areas"], "a map's navmesh")?;
+    let areas = n.get("areas").and_then(Json::as_array).unwrap_or_default();
+    if n.get("areas").is_some_and(|a| a.as_array().is_none()) || areas.len() > MAP_NAV_TRIANGLES {
+        bail!("a map's navmesh.areas are up to {MAP_NAV_TRIANGLES} triangles, each [[x, y, z], [x, y, z], [x, y, z]]");
+    }
+    for (k, t) in areas.iter().enumerate() {
+        if !t.as_array().is_some_and(|p| p.len() == 3 && p.iter().all(|p| number_list(Some(p), 3))) {
+            bail!("a map's navmesh.areas[{k}] is a triangle: [[x, y, z], [x, y, z], [x, y, z]]");
+        }
+    }
+    Ok(())
+}
+
+fn map_ok(c: &Content, d: &Json) -> R<String> {
+    only(
+        d,
+        &[
+            "id", "base", "sky", "clock", "starts", "actors", "solids", "waters", "groups", "newGame", "turf",
+            "navmesh", "lights",
+        ],
+        "a map",
+    )?;
+    let id = str_field(d, "id").unwrap_or_default();
+    if let Some(t) = d.get("turf") {
+        turf_ok(t)?;
+    }
+    if let Some(l) = d.get("lights") {
+        lights_ok(l)?;
+    }
+    if let Some(n) = d.get("navmesh") {
+        navmesh_ok(n)?;
+        if !super::id_ok(&navmesh_carrier_id(id)) {
+            bail!("a map with a navmesh has an id of at most {} letters and digits", ID - 7);
+        }
+    }
+    if !str_field(d, "base").is_some_and(game_name_ok) {
+        bail!("a map's \"base\" is the game map whose settings it takes, by its name (SageRoom)");
+    }
+    if d.get("sky").is_some() && !str_field(d, "sky").is_some_and(game_name_ok) {
+        bail!("a map's \"sky\" is the game map whose sky it takes, by its parameters' name (DeathMountainTrail_Child)");
+    }
+    if d.get("clock").is_some_and(|c| c.as_bool().is_none()) {
+        bail!("a map's \"clock\" is true (the hour passes there, its sky following it) or false (time stands still)");
+    }
+    let starts = d.get("starts").and_then(Json::as_array).unwrap_or_default();
+    if starts.is_empty() || starts.len() > MAP_STARTS {
+        bail!("a map's \"starts\" are where Link arrives: 1 to {MAP_STARTS}, each {{ name, position, turn? }}");
+    }
+    let mut names: Vec<&str> = Vec::new();
+    for (k, st) in starts.iter().enumerate() {
+        only(st, &["name", "position", "turn"], "a map's start")?;
+        let Some(name) = str_field(st, "name").filter(|n| game_name_ok(n)) else {
+            bail!("a map's starts[{k}].name is letters, digits and '_' (Gate)");
+        };
+        if names.contains(&name) {
+            bail!("a map's starts[{k}].name {name} is another start's already");
+        }
+        names.push(name);
+        if !number_list(st.get("position"), 3) {
+            bail!("a map's starts[{k}].position is [x, y, z]");
+        }
+        if st.get("turn").is_some_and(|t| !t.as_f64().is_some_and(|t| (-360.0..=360.0).contains(&t))) {
+            bail!("a map's starts[{k}].turn is degrees about the up axis, -360 to 360");
+        }
+    }
+    let actors = match d.get("actors") {
+        None => &[][..],
+        Some(a) => a.as_array().ok_or_else(|| "a map's \"actors\" is a list".to_owned())?,
+    };
+    if actors.len() > MAP_ACTORS {
+        bail!("a map places at most {MAP_ACTORS} actors");
+    }
+    for (k, a) in actors.iter().enumerate() {
+        only(
+            a,
+            &["actor", "position", "rotate", "scale", "static", "params", "name", "links", "flag", "presence", "rail"],
+            "a map's actor",
+        )?;
+        if let Some(r) = a.get("rail") {
+            let ok = r
+                .as_array()
+                .is_some_and(|p| (2..=MAP_RAIL_POINTS).contains(&p.len()) && p.iter().all(|p| number_list(Some(p), 3)));
+            if !ok {
+                bail!(
+                    "a map's actors[{k}].rail is the rail it moves along, as the game's (a bean leaf's from the grotto's \
+                     floor up to the field): 2 to {MAP_RAIL_POINTS} points, each [x, y, z]"
+                );
+            }
+        }
+        if let Some(p) = a.get("presence") {
+            let flag_ok = str_field(p, "flag")
+                .is_some_and(|f| !f.is_empty() && crate::evfl::flag_name("me", f).is_some_and(|n| n.len() < 256));
+            let ok = p.as_object().is_some()
+                && only(p, &["flag", "not"], "a map actor's presence").is_ok()
+                && flag_ok
+                && p.get("not").is_none_or(|n| n.as_bool().is_some());
+            if !ok {
+                bail!(
+                    "a map's actors[{k}].presence is {{ flag, not? }}: the placement is there only while that flag is \
+                     true (false with `not: true`), a game flag by its name or the mod's own (`:Name`), as the game's \
+                     Presence"
+                );
+            }
+        }
+        if let Some(f) = a.get("flag") {
+            let reset_ok =
+                |r: &Json| r.as_f64().is_some_and(|r| r.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&r));
+            let ok = f.as_bool() == Some(true)
+                || (f.as_object().is_some()
+                    && only(f, &["reset"], "a map actor's flag").is_ok()
+                    && f.get("reset").is_none_or(reset_ok));
+            if !ok {
+                bail!(
+                    "a map's actors[{k}].flag is true or {{ reset }}: its placement's saved done flag (a Bool64bitKey, as a \
+                     Gold Skulltula's or a chest's), reset as the game's (24 when left out)"
+                );
+            }
+        }
+        if a.get("name").is_some() && !str_field(a, "name").is_some_and(game_name_ok) {
+            bail!("a map's actors[{k}].name is its placement's name, as the game's (AvoidTarget)");
+        }
+        if let Some(links) = a.get("links") {
+            let links = links.as_array().ok_or_else(|| format!("a map's actors[{k}].links is a list"))?;
+            if links.len() > 16 {
+                bail!("a map's actors[{k}] has at most 16 links");
+            }
+            for (j, l) in links.iter().enumerate() {
+                only(l, &["to", "type"], "a map actor's link")?;
+                let to = l.get("to").and_then(Json::as_f64);
+                if !to.is_some_and(|t| t.fract() == 0.0 && t >= 0.0 && (t as usize) < actors.len() && t as usize != k) {
+                    bail!("a map's actors[{k}].links[{j}].to is another of the map's actors, by its index in actors");
+                }
+                if l.get("type").is_some() && !str_field(l, "type").is_some_and(game_name_ok) {
+                    bail!("a map's actors[{k}].links[{j}].type is a link's type, as the game's (Reference)");
+                }
+            }
+        }
+        if a.get("params").is_some_and(|p| p.as_object().is_none()) {
+            bail!("a map's actors[{k}].params is an object: its placement's parameters (Dynamic), by name");
+        }
+        if a.get("static").is_some_and(|v| v.as_bool().is_none()) {
+            bail!("a map's actors[{k}].static is true (in the map's static placements) or false");
+        }
+        if !str_field(a, "actor").is_some_and(game_name_ok) {
+            bail!("a map's actors[{k}].actor is a game actor's name (Obj_Pot_A_01)");
+        }
+        if !number_list(a.get("position"), 3) {
+            bail!("a map's actors[{k}].position is [x, y, z]");
+        }
+        if a.get("rotate").is_some() && !number_list(a.get("rotate"), 3) {
+            bail!("a map's actors[{k}].rotate is [x, y, z] in radians");
+        }
+        let scale_ok = |v: &Json| {
+            number_list(Some(v), 3)
+                && v.as_array().is_some_and(|l| l.iter().all(|n| n.as_f64().is_some_and(|n| n > 0.0)))
+        };
+        if a.get("scale").is_some_and(|v| !scale_ok(v)) {
+            bail!("a map's actors[{k}].scale is [x, y, z], each more than 0");
+        }
+    }
+    map_groups_ok(d, actors.len())?;
+    let solids = match d.get("solids") {
+        None => &[][..],
+        Some(a) => a.as_array().ok_or_else(|| "a map's \"solids\" is a list".to_owned())?,
+    };
+    if solids.len() > MAP_SOLIDS {
+        bail!("a map has at most {MAP_SOLIDS} solids");
+    }
+    let mut pieces = 0.0;
+    for (k, b) in solids.iter().enumerate() {
+        only(b, &["position", "size", "turn", "navmesh"], "a map's solid")?;
+        if b.get("navmesh").is_some_and(|n| n.as_bool() != Some(false)) {
+            bail!("a map's solids[{k}].navmesh is false: no navmesh on it (a counter, a forge), still in the way");
+        }
+        if !number_list(b.get("position"), 3) {
+            bail!("a map's solids[{k}].position is its centre, [x, y, z]");
+        }
+        let size_ok = b.get("size").is_some_and(|v| {
+            number_list(Some(v), 3)
+                && v.as_array().is_some_and(|l| l.iter().all(|n| n.as_f64().is_some_and(|n| n > 0.0 && n <= 10_000.0)))
+        });
+        if !size_ok {
+            bail!("a map's solids[{k}].size is [x, y, z] in metres, each more than 0 and at most 10000");
+        }
+        if b.get("turn").is_some_and(|t| !t.as_f64().is_some_and(|t| (-360.0..=360.0).contains(&t))) {
+            bail!("a map's solids[{k}].turn is degrees about the up axis, -360 to 360");
+        }
+        // (its collision is cut into pieces of 50 m at most, a mesh at most a piece's cell: 4096 pieces, 4096 meshes)
+        let size = b.get("size").and_then(Json::as_array).unwrap_or_default();
+        pieces += size.iter().map(|n| (n.as_f64().unwrap_or(1.0) / 50.0).ceil().max(1.0)).product::<f64>();
+    }
+    if pieces > MAP_SOLIDS as f64 {
+        bail!("a map's solids are too big together: {pieces} pieces of 50 m or less, at most {MAP_SOLIDS}");
+    }
+    let waters = match d.get("waters") {
+        None => &[][..],
+        Some(a) => a.as_array().ok_or_else(|| "a map's \"waters\" is a list".to_owned())?,
+    };
+    if waters.len() > MAP_WATERS {
+        bail!("a map has at most {MAP_WATERS} waters");
+    }
+    for (k, b) in waters.iter().enumerate() {
+        only(b, &["position", "size", "turn", "actor"], "a map's water")?;
+        if b.get("actor").is_some() && !str_field(b, "actor").is_some_and(game_name_ok) {
+            bail!("a map's waters[{k}].actor is a game water plane's name (Obj_WaterPlane_A_01)");
+        }
+        if !number_list(b.get("position"), 3) {
+            bail!("a map's waters[{k}].position is its centre, [x, y, z]");
+        }
+        let size_ok = b.get("size").is_some_and(|v| {
+            number_list(Some(v), 3)
+                && v.as_array().is_some_and(|l| l.iter().all(|n| n.as_f64().is_some_and(|n| n > 0.0 && n <= 10_000.0)))
+        });
+        if !size_ok {
+            bail!("a map's waters[{k}].size is [x, y, z] in metres, each more than 0 and at most 10000");
+        }
+        if b.get("turn").is_some_and(|t| !t.as_f64().is_some_and(|t| (-360.0..=360.0).contains(&t))) {
+            bail!("a map's waters[{k}].turn is degrees about the up axis, -360 to 360");
+        }
+    }
+    if !waters.is_empty() && solids.is_empty() {
+        bail!("a map's waters are written in its collision: a map with waters has solids too");
+    }
+    if let Some(first) = d.get("newGame") {
+        let starts = d.get("starts").and_then(Json::as_array).unwrap_or_default();
+        let named = |n: &str| starts.iter().any(|s| str_field(s, "name") == Some(n));
+        match first {
+            Json::Bool(false) => return Ok(format!("{}_{id}", c.word)),
+            Json::Bool(true) => {}
+            Json::String(at) if named(at) => {}
+            _ => bail!(
+                "a map's \"newGame\" is true (a new game begins in it, at the game's pick of its arrivals), the name \
+                 of one of its \"starts\" (a new game begins there) or false"
+            ),
+        }
+        let begins = |e: &Json| e.get("newGame").is_some_and(|n| n.as_bool() != Some(false));
+        if c.decls.iter().any(|e| e.kind == Kind::Map && begins(&e.json)) {
+            bail!("a mod's new game begins in one map: another map of it has \"newGame\" already");
+        }
+    }
+    Ok(format!("{}_{id}", c.word))
 }
 
 /// A flag: its op of a flags patch, read by [`crate::patch::check`], so the stage and the patch have one rule.
@@ -1739,6 +2281,17 @@ mod tests {
         let mut c = Content::new("a/b", "");
         let e = c
             .declare("actor", br#"{"id": "A", "from": "Obj_X", "params": {"Life": {"Max": 1}}, "remove": ["LifeRef"]}"#)
+            .unwrap_err();
+        assert_eq!(e.to_string(), "an actor names the component Life twice");
+        // (one added may be changed as well; added twice, or added and removed, not)
+        let both = br#"{"id": "B", "from": "Obj_X", "add": [{"ref": "DynamicNavMeshRef", "from": "Obj_Y"}],
+                        "components": {"DynamicNavMesh": {"NavMeshSourceFileName": ""}}}"#;
+        c.declare("actor", both).unwrap();
+        let e = c
+            .declare(
+                "actor",
+                br#"{"id": "C", "from": "Obj_X", "add": [{"ref": "LifeRef", "from": "Obj_Y"}], "remove": ["Life"]}"#,
+            )
             .unwrap_err();
         assert_eq!(e.to_string(), "an actor names the component Life twice");
     }

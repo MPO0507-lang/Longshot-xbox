@@ -64,6 +64,9 @@ How to do one thing, each starting with an example:
 - [The navmesh](nav.md): the closest point a character could stand, from the game's own navmesh.
 - [Screen effects](gfx.md): a GLSL shader over the picture.
 - [Mods working together](mods-together.md): libraries, events between mods, registries and claims.
+- [The title screen](title-screen.md): a row of your own in the title's list, and your logo in place of the game's.
+- [Campaigns](campaigns.md): a story of its own, picked at the title screen, in saves of its own and with only its own
+  mods.
 - [The network](net.md) and [workers](workers.md).
 - [Local IPC](ipc.md): another program's Unix socket or Windows named pipe, ones the manifest declares (system mods
   only for now).

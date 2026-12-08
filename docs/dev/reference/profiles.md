@@ -161,7 +161,9 @@ and id, a hand-added mod's content). The confined game reads it and never writes
 The game reads the profile `LONGSHOT_PROFILE` names directly (`api::loader`); no other switch stands for its list, its
 trust file or its mods folder. A game started without a profile has no player's mods: the system mods alone, and it
 writes no list. `LONGSHOT_DEV_MODS` (mod folders joined by the OS's path separator; `longshot-builder mod run`, and the
-game's test mode) adds development mods: loaded beside the profile's, on, and never written into its list. A test run
+game's test mode) adds development mods: loaded beside the profile's, on, and never written into its list; the developer's
+launch grants each the permissions its manifest lists (the unsafe tier only as `trust.json` grants it), as it confirms
+their network grants, so none is asked at each start. A test run
 (`--mod-tests`) loads the mods it tests that way alone: the profile's own mods are not loaded and its `profile.json` is
 neither read nor written; its `trust.json` is read for the unsafe tier and never written.
 

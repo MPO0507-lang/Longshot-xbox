@@ -1,4 +1,4 @@
-# The module "longshot/game": the game as a whole, its state and the frame's events. Read-only.
+# The module "longshot/game": the game as a whole, its state and the frame's events; the time of day set.
 
 [namespace]
 name = "game"
@@ -30,6 +30,21 @@ params = [
 ]
 returns = { type = "subscription", doc = "Cancels it." }
 throws = ["LimitError"]
+
+[[function]]
+name = "setTime"
+since = "0.1"
+permission = "state.write"
+contexts = ["mod"]
+doc = """Sets the time of day, through the game's own set (the one its events and the Debug tab's hour use): the sky, \
+the light and the game's day and night follow it at once, and the clock runs on from there at its own pace. In play \
+only: on the title screen, in a load or a movie nothing is set and it answers false. A campaign's start at nine in \
+the morning is `game.setTime(9)`; `state().timeOfDay` reads it back from the next frame."""
+params = [
+  { name = "hours", type = "Hours", doc = "The time of day, 0 up to (not including) 24; minutes are the fraction (9.5 is half past nine)." },
+]
+returns = { type = "bool", doc = "True when set; false when the game is not in play now." }
+throws = ["ArgumentError"]
 
 [[event]]
 name = "frame"

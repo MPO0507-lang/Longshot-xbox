@@ -64,6 +64,8 @@ pub struct AddedMod {
     pub side: Side,
     /// The test asked for its stop.
     pub stop_wanted: bool,
+    /// Its content stage's report (as the tested mod's `game.content`), once it ran.
+    pub content: Option<J>,
 }
 
 /// What a test asked of a stand-in, done at the game's next step.
@@ -681,9 +683,14 @@ pub fn call(g: &mut Game, op: &str, a: &J) -> Option<Result<J, String>> {
                     Ok(J::Null)
                 }
                 Some("granted") => Ok(json!(m.grants.iter().collect::<Vec<_>>())),
+                Some("content") => Ok(m.content.clone().unwrap_or(J::Null)),
                 Some("state") => Ok(json!(state_of(&m.side).0)),
                 Some("notLoaded") => Ok(match &m.side {
                     Side::NotLoaded(why) => json!(why),
+                    _ => J::Null,
+                }),
+                Some("failed") => Ok(match &m.side {
+                    Side::Failed(why) => json!(why),
                     _ => J::Null,
                 }),
                 _ => Err("added: no such ask".into()),
@@ -812,6 +819,7 @@ fn add_mod(g: &mut Game, a: &J, before: bool) -> Result<J, String> {
         settings_waiting: Vec::new(),
         side: if off { Side::Off } else { Side::Waiting },
         stop_wanted: false,
+        content: None,
     });
     Ok(out)
 }

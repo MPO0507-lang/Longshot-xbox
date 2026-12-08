@@ -85,6 +85,9 @@ impl Drop for Waiting {
 pub(crate) struct FilesService {
     reader: Option<Sender<Job>>,
     pending: Arc<Mutex<BTreeMap<ModId, usize>>>,
+    /// The folder a mod reads its files from when its manifest names an `"anchor"` mod. `None` for a mod whose
+    /// anchor is not running: its reads fail rather than fall back to its own folder.
+    roots: BTreeMap<ModId, Option<PathBuf>>,
 }
 
 impl FilesService {
@@ -189,8 +192,30 @@ fn run(disk: &dyn Disk, j: Job) {
 }
 
 impl Services {
+    /// The folder `longshot/files` reads for a mod with an anchored manifest (`None`: its anchor is not running).
+    pub fn set_files_root(&self, id: &ModId, root: Option<PathBuf>) {
+        self.files.borrow_mut().roots.insert(id.clone(), root);
+    }
+
     fn files_root(&self, cx: &CallCx<'_>) -> ApiResult<PathBuf> {
-        self.mod_root(cx.mod_id).ok_or_else(|| ApiError::context("the mod has no folder"))
+        self.data_root(cx.mod_id).map_err(ApiError::context)
+    }
+
+    /// The folder a mod's data and assets are read from: `longshot/files`, and its models (`gfx.model`), sounds
+    /// (`audio.load`), billboards' and UI's images: the campaign's anchored folder when its manifest names an
+    /// `"anchor"`, else its own folder. A mod's own code, strings, shaders and hook sites are always in its own folder.
+    pub(crate) fn data_root(&self, id: &ModId) -> Result<PathBuf, &'static str> {
+        match self.files.borrow().roots.get(id) {
+            Some(Some(root)) => Ok(root.clone()),
+            Some(None) => Err("the mod's campaign is not running"),
+            None => self.mod_root(id).ok_or("the mod has no folder"),
+        }
+    }
+
+    /// A file of a mod's data folder ([`Self::data_root`]), at most `limit` bytes.
+    pub(crate) fn data_file(&self, id: &ModId, rel: &str, limit: usize) -> Result<Vec<u8>, String> {
+        let root = self.data_root(id)?;
+        self.disk.read_inside(&root, rel, limit).map_err(|e| e.to_string())
     }
 
     fn files_enqueue(&self, cx: &CallCx<'_>, path: &str, kind: Kind, promise: Promise) -> ApiResult<()> {
@@ -213,12 +238,23 @@ impl Services {
         f.submit(&self.disk, job)
     }
 
-    fn files_now(&self, cx: &CallCx<'_>, path: &str) -> ApiResult<Vec<u8>> {
+    pub(crate) fn files_now(&self, cx: &CallCx<'_>, path: &str) -> ApiResult<Vec<u8>> {
         let rel = path_ok(path, false)?;
         let root = self.files_root(cx)?;
         self.disk
             .read_inside(&root, &rel, FILES_MAX)
             .map_err(|e| ApiError::new(ErrorClass::NotFound, format!("{rel}: {e}")))
+    }
+
+    /// A file of the caller's folder (as `files_now` finds it: no link, a plain file) as the host file that holds it,
+    /// for a reader that opens it itself (the title screen's video and music).
+    pub(crate) fn files_host_file(&self, cx: &CallCx<'_>, path: &str) -> ApiResult<PathBuf> {
+        let rel = path_ok(path, false)?;
+        let root = self.files_root(cx)?;
+        match look(self.disk.as_ref(), &root, &rel) {
+            Some((EntryKind::File, _)) => Ok(self.disk.host_path(&root.join(&rel))),
+            _ => Err(ApiError::new(ErrorClass::NotFound, format!("{rel}: no such file in the mod's folder"))),
+        }
     }
 
     fn walk(&self, root: &Path, rel: &str, depth: usize, out: &mut Vec<String>) -> bool {
@@ -288,13 +324,13 @@ impl FilesApi for Services {
     fn exists(&self, cx: &mut CallCx<'_>, path: &str) -> ApiResult<bool> {
         let rel = path_ok(path, false)?;
         Ok(self
-            .mod_root(cx.mod_id)
-            .is_some_and(|root| matches!(look(self.disk.as_ref(), &root, &rel), Some((EntryKind::File, _)))))
+            .files_root(cx)
+            .is_ok_and(|root| matches!(look(self.disk.as_ref(), &root, &rel), Some((EntryKind::File, _)))))
     }
 
     fn size(&self, cx: &mut CallCx<'_>, path: &str) -> ApiResult<Option<i64>> {
         let rel = path_ok(path, false)?;
-        Ok(self.mod_root(cx.mod_id).and_then(|root| match look(self.disk.as_ref(), &root, &rel) {
+        Ok(self.files_root(cx).ok().and_then(|root| match look(self.disk.as_ref(), &root, &rel) {
             Some((EntryKind::File, s)) => Some(i64::try_from(s).unwrap_or(i64::MAX)),
             _ => None,
         }))
@@ -330,6 +366,26 @@ mod tests {
         assert!(Waiting::take(&f.pending, &owner, 1).is_err());
         drop(held);
         assert_eq!(waiting(&f, &owner), 0);
+    }
+
+    /// An anchored mod's data and assets (models, sounds, images, its declarations' files) are read from the campaign's
+    /// folder, as `longshot/files` reads it; a mod with no anchor reads its own; one whose campaign is not running reads
+    /// nothing rather than its own folder.
+    #[test]
+    fn an_anchored_mod_reads_its_data_and_assets_from_the_campaign_s_folder() {
+        let disk = Arc::new(crate::disk::MemDisk::new());
+        disk.put("/p/mods/lib/items/mesh.glb", "the library's own");
+        disk.put("/p/mods/story/data/items/mesh.glb", "the campaign's");
+        let services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+        let id = ModId::new("mooki/items");
+        services.set_mod_root(&id, Some(PathBuf::from("/p/mods/lib")));
+        assert_eq!(services.data_file(&id, "items/mesh.glb", 64).unwrap(), b"the library's own");
+        services.set_files_root(&id, Some(PathBuf::from("/p/mods/story/data")));
+        assert_eq!(services.data_root(&id), Ok(PathBuf::from("/p/mods/story/data")));
+        assert_eq!(services.data_file(&id, "items/mesh.glb", 64).unwrap(), b"the campaign's");
+        services.set_files_root(&id, None);
+        assert_eq!(services.data_root(&id), Err("the mod's campaign is not running"));
+        assert!(services.data_file(&id, "items/mesh.glb", 64).is_err());
     }
 
     #[test]

@@ -38,6 +38,12 @@ struct Registry {
     equipped: Option<usize>,
     revision: u64,
     hud: [(u64, u64); 8],
+    /// The shortcut model whose completed list is one independent tile (0: none).
+    lone_independent: u64,
+    /// An independent tile of an item used the game's way, confirmed: its actor's name, and the native item the game
+    /// equipped for it (its donor's, set by the equip that follows the confirmation). The HUD shows this actor while
+    /// that native item stays equipped.
+    named: Option<(String, Option<i32>)>,
 }
 static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(Default::default);
 fn registry() -> MutexGuard<'static, Registry> {
@@ -57,6 +63,20 @@ impl Registry {
         let mut buf = [0; CAP];
         let name = mem::read(slot_key, 0).and_then(|p| name_at(p, &mut buf));
         Some(name == Some(equipped.name.as_bytes()))
+    }
+    fn set_named(&mut self, named: Option<(String, Option<i32>)>) {
+        if self.named != named {
+            self.named = named;
+            self.revision += 1;
+        }
+    }
+    /// The name the assigned-item HUD shows: a registered item's, else a confirmed independent tile's.
+    fn hud_name(&self) -> Option<&str> {
+        match (self.current(), &self.named) {
+            (Some(it), _) => Some(&it.name),
+            (None, Some((n, Some(_)))) => Some(n),
+            _ => None,
+        }
     }
     fn select(&mut self, item: Option<usize>) {
         if self.equipped != item {
@@ -176,15 +196,38 @@ fn primary(widget: u64) -> bool {
     mem::read::<u32>(widget, HUD_KIND) == Some(0xbe69de49) && mem::read::<u32>(widget, HUD_SLOT) == Some(u32::MAX)
 }
 pub(crate) fn shortcut_confirm(site: &mut SiteCx<'_, '_>) -> i32 {
+    let model = site.guest().x(19);
     let mut r = registry();
-    let Some(i) = lookup(&r, site.guest().x(19), MODEL_NAME) else { return 0 };
-    r.select(Some(i));
-    1
+    if let Some(i) = lookup(&r, model, MODEL_NAME) {
+        r.set_named(None);
+        r.select(Some(i));
+        return 1;
+    }
+    // Not a registered item: the game equips the tile's pouch row (an independent row equips its donor's item).
+    let mut buf = [0; CAP];
+    let name = mem::read::<u64>(model, MODEL_NAME).and_then(|p| name_at(p, &mut buf));
+    let named = name.filter(|n| mod_actor(n)).map(|n| (String::from_utf8_lossy(n).into_owned(), None));
+    r.set_named(named);
+    0
+}
+/// A mod's actor name: `Item_M<8 hex>_<id>`, as the content stage names an item's actor.
+fn mod_actor(name: &[u8]) -> bool {
+    let Some(rest) = name.strip_prefix(b"Item_M") else { return false };
+    rest.len() > 9 && rest[8] == b'_' && rest[..8].iter().all(u8::is_ascii_hexdigit)
 }
 pub(crate) fn native_selected(site: &mut SiteCx<'_, '_>) -> i32 {
     let c = site.guest();
     if c.x(0) != 0 && c.w(1) <= 1 && (-1..=0x36).contains(&(c.w(2) as i32)) {
-        registry().select(None);
+        let item = c.w(2) as i32;
+        let mut r = registry();
+        r.select(None);
+        let named = match r.named.clone() {
+            // The equip that follows an independent tile's confirmation: the donor's item, shown as the tile's actor.
+            Some((n, None)) if item >= 0 => Some((n, Some(item))),
+            Some((n, Some(i))) if i == item => Some((n, Some(i))),
+            _ => None,
+        };
+        r.set_named(named);
     }
     0
 }
@@ -250,9 +293,10 @@ fn independent_pane(name: &[u8]) -> bool {
 
 // The game has finished sorting and still holds the shortcut list lock. Move
 // display pointers only: each entry keeps its pouch row and upgrade index.
-fn order_shortcut_tiles(model: u64, table: u64) -> Option<()> {
+/// The completed Quick Select list's tiles, each with whether it is an independent one (a `Pa_M<hex>_` row).
+fn shortcut_tiles(model: u64, table: u64) -> Option<Vec<(bool, u64)>> {
     let count = mem::read::<u32>(model, 0x498)?;
-    if count < 2 || count > mem::read::<u32>(model, 0x49c)? {
+    if count == 0 || count > mem::read::<u32>(model, 0x49c)? {
         return None;
     }
     let tiles = mem::read_ptr(model, 0x4a0)?;
@@ -260,8 +304,6 @@ fn order_shortcut_tiles(model: u64, table: u64) -> Option<()> {
     let row_count = mem::read::<u32>(table, 8)?;
     mem::at(tiles, 0, u64::from(count) * 8)?;
     let mut entries = Vec::new();
-    let mut saw_native = false;
-    let mut needs_move = false;
     for i in 0..u64::from(count) {
         let entry = mem::read_ptr(tiles, i * 8)?;
         let index = mem::read::<u32>(entry, 0)?;
@@ -270,22 +312,48 @@ fn order_shortcut_tiles(model: u64, table: u64) -> Option<()> {
                 .and_then(|row| mem::read_ptr(row, 0x60))
                 .and_then(|key| name_at(key, &mut [0; CAP]).map(independent_pane))
                 == Some(true);
-        needs_move |= saw_native && custom;
-        saw_native |= !custom;
         entries.push((custom, entry));
     }
-    if needs_move {
-        entries.sort_by_key(|(custom, _)| !custom);
-        let ordered: Vec<u8> = entries.into_iter().flat_map(|(_, entry)| entry.to_le_bytes()).collect();
-        mem::write_bytes(tiles, 0, &ordered).then_some(())?;
+    Some(entries)
+}
+
+fn order_shortcut_tiles(model: u64, entries: Vec<(bool, u64)>) -> Option<()> {
+    let first_native = entries.iter().position(|(custom, _)| !custom)?;
+    if !entries[first_native..].iter().any(|(custom, _)| *custom) {
+        return Some(());
     }
-    Some(())
+    let mut entries = entries;
+    entries.sort_by_key(|(custom, _)| !custom);
+    let tiles = mem::read_ptr(model, 0x4a0)?;
+    let ordered: Vec<u8> = entries.into_iter().flat_map(|(_, entry)| entry.to_le_bytes()).collect();
+    mem::write_bytes(tiles, 0, &ordered).then_some(())
 }
 
 pub(crate) fn shortcut_order(site: &mut SiteCx<'_, '_>) -> i32 {
     let c = site.guest();
-    order_shortcut_tiles(c.x(19), c.x(21));
+    let model = c.x(19);
+    let tiles = shortcut_tiles(model, c.x(21));
+    // The game opens the selector only for two tiles or more (`items.shortcutOpen`): a lone independent tile is
+    // remembered here, where the list's rows are known, so the selector opens for it too.
+    let lone = matches!(tiles.as_deref(), Some([(true, _)]));
+    let mut r = registry();
+    if lone {
+        r.lone_independent = model;
+    } else if r.lone_independent == model {
+        r.lone_independent = 0;
+    }
+    drop(r);
+    if let Some(t) = tiles {
+        order_shortcut_tiles(model, t);
+    }
     0
+}
+
+/// The Quick Select's opening (after the list is completed): the game opens it for two tiles or more; a list of one
+/// independent tile opens too, so the player can pick a mod's item while Link holds none of the Items page's.
+pub(crate) fn shortcut_open(site: &mut SiteCx<'_, '_>) -> i32 {
+    let model = site.guest().x(8);
+    i32::from(model != 0 && registry().lone_independent == model && mem::read::<u32>(model, 0x498) == Some(1))
 }
 
 pub(crate) fn inventory_bind(site: &mut SiteCx<'_, '_>) -> i32 {
@@ -355,6 +423,7 @@ pub fn independent_slots_available() -> bool {
         "items.inventoryFrameWidget",
         "items.inventoryCursorWidget",
         "items.shortcutOrder",
+        "items.shortcutOpen",
     ]
     .iter()
     .all(|name| game_sites::placed(name))
@@ -428,11 +497,12 @@ pub(crate) fn custom_hud_name(site: &mut SiteCx<'_, '_>) -> i32 {
         return 0;
     }
     let r = registry();
-    if let Some(it) = r.current() {
-        let mut text = [0; CAP];
-        let len = it.name.len();
-        text[..len].copy_from_slice(it.name.as_bytes());
-        if mem::write_bytes(buf, 0, &text[..=len]) {
+    let Some(name) = r.hud_name().filter(|n| n.len() < CAP) else { return 0 };
+    let mut text = [0; CAP];
+    text[..name.len()].copy_from_slice(name.as_bytes());
+    if mem::write_bytes(buf, 0, &text[..=name.len()]) {
+        // A registered item has its own count; an independent tile used the game's way keeps its donor's display.
+        if let Some(it) = r.current() {
             c.set_w(20, 0);
             c.set_w(21, u32::from(it.count < 0));
         }
@@ -476,6 +546,21 @@ mod tests {
         assert_eq!(r.inventory_slot_selected(key), Some(true), "same actor in a different slot");
         r.select(None);
         assert_eq!(r.inventory_slot_selected(key), None, "resume native highlighting");
+    }
+
+    #[test]
+    fn an_independent_tile_used_the_game_s_way_shows_its_own_actor_while_its_donor_stays_equipped() {
+        assert!(mod_actor(b"Item_Mbf5939a7_Pearl"));
+        assert!(!mod_actor(b"Item_AlarmCucco"));
+        assert!(!mod_actor(b"Item_Mbf5939a7_"));
+        let mut r = Registry::default();
+        r.set_named(Some(("Item_Mbf5939a7_Pearl".into(), None)));
+        assert_eq!(r.hud_name(), None, "not before the game equips the donor");
+        r.named = Some(("Item_Mbf5939a7_Pearl".into(), Some(0x2e)));
+        assert_eq!(r.hud_name(), Some("Item_Mbf5939a7_Pearl"));
+        r.items.push(Some(Item { owner: "test".into(), name: "Item_TestBeacon".into(), count: -1 }));
+        r.select(Some(0));
+        assert_eq!(r.hud_name(), Some("Item_TestBeacon"), "a registered item wins");
     }
 
     #[test]

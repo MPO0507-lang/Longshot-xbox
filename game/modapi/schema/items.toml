@@ -56,7 +56,8 @@ since = "0.1"
 permission = "items.grant"
 contexts = ["mod"]
 doc = """Takes items from Link, at the call: a pouch content through the game's own action (the one that adds, with a \
-negative count: `OneShotAddOrRemovePouchContent`, which takes what Link has, down to none), a song by clearing his \
+negative count: `OneShotAddOrRemovePouchContent`, which takes nothing when Link holds fewer than the count; the pouch \
+shows the take at the next frame), a song by clearing his \
 knowing it (its saved flag, through the game's own setter, so the save's copy follows). Only in play, out of a \
 cutscene and a load (as a grant is given): elsewhere nothing is taken and it answers false. Nothing is queued or \
 kept: a remove is not given back by a load, and the game's own events (`granted`) do not report it."""
@@ -89,6 +90,18 @@ payload = "ItemGrantedEvent"
 doc = """An item reached Link's inventory, whatever gave it: a chest, a drop, a shop, a gift, an event, or a mod's \
 `items.grant`. The game adds it on its own threads; the event is delivered at the next serial point, in the order the \
 items were added. Rupees and hearts are not items here (`player.state()` has them)."""
+
+[[event]]
+name = "amiibo"
+since = "0.1"
+permission = "items.read"
+phase = "acquire"
+order = 35
+payload = "AmiiboEvent"
+doc = """A figure tag (an amiibo) was held to the reader: from the player's NFC folder in the Insert menu's NFC tab, or \
+scanned on a Switch 2 controller. Heard whether or not the game asks for a tag then (it reads one only in its own amiibo \
+menu): a mod gives what it likes for a figure, an item of its own by `items.grant`. Once a tap; the figure is named by \
+its model as the tag holds it, never by anything of the tag's owner."""
 
 # Experimental usable-item adapter; content must already supply the native inventory row.
 [[function]]

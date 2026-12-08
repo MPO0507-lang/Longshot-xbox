@@ -514,6 +514,9 @@ update.on(() => log.info(String(isSelected(":First"))));
     assert.deepEqual(game.usableDisplay(":First"), {count: 7, selected: false});
     game.selectUsable(":First", {cancel: true});
     assert.equal(game.usableDisplay(":First").selected, false);
+    game.selectUsable(`${game.manifest.id}:First`);
+    assert.equal(game.usableDisplay(`${game.manifest.id}:First`).selected, true, "a mod's item by its owner's id too");
+    game.selectUsable(null);
     game.selectUsable(":First");
     game.input.setPad({buttons: {zl: true, zr: true}});
     await game.frames(1);
@@ -642,6 +645,39 @@ for (const bad of ["nope", ["a", "nope"], [], 3]) {
     );
     let r = run_dir(&s, None);
     assert_eq!(status_of(&r, "ids").status, Status::Passed, "{r:#?}");
+}
+
+#[test]
+fn an_enum_flag_is_written_by_a_value_name_s_hash_through_the_game_s_setter() {
+    // (MurmurHash3 x86 32, seed 0: "Ready" and "Forge" are values of a challenge's progress, `Step_<challenge>`)
+    let s = a_mod(
+        "enum-write",
+        r#"import game, { flags, update } from "longshot/game";
+import log from "longshot/log";
+let done = false;
+update.on(() => {
+  if (done || game.state().mode !== "play") return;
+  done = true;
+  log.info(`was ${flags.get("Step_Test")}, set ${flags.set("Step_Test", 1234567890)}`);
+  try { flags.set("Step_Test", -1); } catch (e) { log.info(`refused ${e.name}`); }
+});"#,
+        r#"export default {
+  "an enum": async (game, assert) => {
+    game.enterMap("test-field").setFlag("Step_Test", 7, { kind: "enum" });
+    await game.frames(3);
+    const said = game.logs.map((l) => l.text).filter((t) => t.startsWith("was ") || t.startsWith("refused "));
+    assert.deepEqual(said, ["was 7, set true", "refused ArgumentError"]);
+    assert.equal(game.flag("Step_Test"), 1234567890);
+    assert.equal(game.writes.at(-1).value, 1234567890);
+  },
+};"#,
+    );
+    let manifest = MANIFEST
+        .replace(r#"["state.read","#, r#"["state.read", "state.write","#)
+        .replace(r#""runtime": "js","#, r#""runtime": "js", "multiplayer": "all","#);
+    s.write("mod.toml", crate::testing::toml_of(&manifest));
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "an enum").status, Status::Passed, "{r:#?}");
 }
 
 #[test]
@@ -1129,6 +1165,42 @@ actors.spawned.on((a) => { log.info("spawned " + a.type); try { log.info("set " 
     assert_eq!(status_of(&r, "the write").status, Status::Passed, "{r:#?}");
 }
 
+#[test]
+fn an_actor_s_behaviour_a_test_sets_is_what_info_answers() {
+    let s = Scratch::new("behaviour");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/b", "name": "B", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read", "actors.read"] }"#,
+        ),
+    );
+    s.write("src/main.js", "");
+    s.write(
+        "test/t.test.js",
+        r#"import actors from "longshot/actors";
+const of = (key) => actors.list().find((a) => a.type === key)?.actor.info().behaviour ?? null;
+export default {
+  "set, changed and cleared": async (game, assert) => {
+    game.enterMap("f").setActor("s", { type: "Enemy_Stalfos", behaviour: "Appear" });
+    await game.frames(2);
+    assert.equal(of("Enemy_Stalfos"), "Appear");
+    game.setActor("s", { behaviour: "BackStep" });
+    await game.frames(2);
+    assert.equal(of("Enemy_Stalfos"), "BackStep");
+    game.setActor("t", { type: "Enemy_Moblin", behaviour: "Appear" });
+    await game.frames(2);
+    assert.equal(of("Enemy_Moblin"), "Appear", "the same word, the same answer");
+    game.setActor("s", { behaviour: null });
+    await game.frames(2);
+    assert.equal(of("Enemy_Stalfos"), null);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "set, changed and cleared").status, Status::Passed, "{r:#?}");
+}
+
 /// One example's tests with its log, for a diagnosis: `MT_EXAMPLE=<name> cargo test -p modtool one_example -- --ignored
 /// --nocapture`.
 #[test]
@@ -1238,6 +1310,12 @@ fn the_mod_inspector_passes_its_tests() {
 #[test]
 fn the_fps_counter_passes_its_tests() {
     system_mod_passes_its_tests("fps-counter");
+}
+
+/// Campaigns (`game/mods/campaigns`): its window at the title screen and the switches a choice asks.
+#[test]
+fn campaigns_passes_its_tests() {
+    system_mod_passes_its_tests("campaigns");
 }
 
 /// Skip title screen (`game/mods/skip-title`) passes its own tests on the fake game: its rows, the skip asked for only
@@ -1384,6 +1462,235 @@ log.info("lib up");"#,
 }
 
 #[test]
+fn an_added_mod_s_own_store_is_seeded_and_read_by_the_test() {
+    let s = Scratch::new("added-store");
+    s.write(
+        "t/mod.toml",
+        crate::testing::toml_of(r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "src/main.js",
+  "dependencies": ["local/lib"] }"#),
+    );
+    s.write(
+        "t/src/main.js",
+        r#"import log from "longshot/log";
+import { bump } from "mod:local/lib";
+bump().then((v) => log.info(`count ${v}`));"#,
+    );
+    s.write(
+        "lib/mod.toml",
+        crate::testing::toml_of(r#"{ "id": "local/lib", "name": "Lib", "version": "1.0.0", "api": "0.1", "runtime": "js", "entry": "src/main.js",
+  "permissions": ["storage"], "exports": ["bump"] }"#),
+    );
+    s.write(
+        "lib/src/main.js",
+        r#"import { save } from "longshot/storage";
+export function bump() { const n = (save.get("n") ?? 0) + 1; save.set("n", n); return n; }"#,
+    );
+    s.write(
+        "t/test/t.test.js",
+        r#"export default {
+  "the library's slot read back, its change seen in its own store, the tested mod's untouched": async (game, assert) => {
+    const lib = game.addMod("../lib", { grant: ["storage"] });
+    lib.seedStorage("save", { n: 4 }, { slot: 0 });
+    await game.start();
+    game.loadSlot(0);
+    await game.frames(1);
+    assert.deepEqual(lib.storedData("save", 0), { n: 4 });
+    await game.hotReload();
+    await game.frames(2);
+    const n = lib.storedData("save")?.n;
+    assert.ok(typeof n === "number" && n > 4, `${n}: counted on from the slot's 4`);
+    assert.equal(game.logs.map((l) => l.text).at(-1), `count ${n}`);
+    assert.deepEqual(game.storedData("save"), {});
+  },
+};"#,
+    );
+    passes(&s, "t");
+}
+
+#[test]
+fn a_dependency_s_shared_source_runs_as_the_importer_s_own_in_its_content_module_and_its_entry() {
+    let s = Scratch::new("shared-source");
+    s.write(
+        "lib/mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/lib", "name": "Lib", "version": "1.2.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "shares": ["src/names.ts", "src/core/"] }"#,
+        ),
+    );
+    s.write("lib/src/main.js", "");
+    s.write(
+        "lib/src/names.ts",
+        r#"import { word } from "./core/word.ts";
+export let made = 0;
+export const itemName = (id: string): string => { made++; return `${word()}${id}`; };"#,
+    );
+    s.write("lib/src/core/word.ts", r#"export const word = (): string => "Lib";"#);
+    s.write("lib/src/secret.ts", r#"export const secret = 1;"#);
+    s.write(
+        "app/mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/app", "name": "App", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "content": "src/content.ts", "entry": "src/main.ts", "permissions": ["content.add"], "multiplayer": "all",
+  "dependencies": ["local/lib >= 1.0.0"] }"#,
+        ),
+    );
+    s.write(
+        "app/src/content.ts",
+        r#"import { flag } from "longshot/content";
+import { itemName } from "mod:local/lib/src/names.ts";
+flag({ id: itemName("Seen"), kind: "bool" });"#,
+    );
+    s.write(
+        "app/src/main.ts",
+        r#"import log from "longshot/log";
+import { itemName, made } from "mod:local/lib/src/names.ts";
+log.info(`${itemName("Lamp")} ${made}`);"#,
+    );
+    s.write(
+        "app/test/t.test.ts",
+        r#"import { itemName } from "mod:local/lib/src/names.ts";
+export default {
+  "the library's shared source: in the content module, the entry and the test, each its own copy": async (game, assert) => {
+    game.addMod("../lib");
+    await game.start();
+    await game.frames(2);
+    assert.equal(game.content.error, null, String(game.content.error));
+    assert.ok(JSON.stringify(game.content.plan).includes("\"LibSeen\""), "the content module made its flag by the shared name");
+    assert.deepEqual(game.logs.map((l) => l.text), ["LibLamp 1"], "the entry's own module state");
+    assert.equal(itemName("X"), "LibX");
+  },
+};"#,
+    );
+    passes(&s, "app");
+}
+
+#[test]
+fn an_added_mod_s_shared_imports_resolve_through_its_own_dependencies() {
+    // (the tested mod needs `mid` only; `mid` imports `lib`'s shared source, which the tested mod does not name: the
+    // game's loader finds it all the same, so the fake game does)
+    let s = Scratch::new("added-own-deps");
+    s.write(
+        "lib/mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/lib", "name": "Lib", "version": "1.0.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "shares": ["src/names.ts"] }"#,
+        ),
+    );
+    s.write("lib/src/main.js", "");
+    s.write("lib/src/names.ts", r#"export const itemName = (id: string): string => `Lib${id}`;"#);
+    s.write(
+        "mid/mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/mid", "name": "Mid", "version": "1.0.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.ts", "dependencies": ["local/lib >= 1.0.0"] }"#,
+        ),
+    );
+    s.write(
+        "mid/src/main.ts",
+        r#"import log from "longshot/log";
+import { itemName } from "mod:local/lib/src/names.ts";
+log.info(`mid: ${itemName("Lamp")}`);"#,
+    );
+    s.write(
+        "bad/mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/bad", "name": "Bad", "version": "1.0.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.ts", "dependencies": ["local/lib >= 1.0.0"] }"#,
+        ),
+    );
+    s.write(
+        "bad/src/main.ts",
+        r#"import log from "longshot/log";
+import { x } from "mod:local/lib/src/main.js";
+log.info(String(x));"#,
+    );
+    s.write(
+        "app/mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/app", "name": "App", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "dependencies": ["local/mid >= 1.0.0"] }"#,
+        ),
+    );
+    s.write("app/src/main.js", "");
+    s.write(
+        "app/test/t.test.js",
+        r#"export default {
+  "mid runs with lib's shared source, though app does not depend on lib": async (game, assert) => {
+    game.addMod("../lib");
+    const mid = game.addMod("../mid");
+    await game.start();
+    await game.frames(2);
+    assert.deepEqual(mid.logs.map((l) => l.text), ["mid: LibLamp"], String(mid.failed));
+    assert.equal(mid.failed, null);
+  },
+  "one that cannot make its import says why, and the game's log too": async (game, assert) => {
+    game.addMod("../lib");
+    const bad = game.addMod("../bad");
+    await game.start();
+    await game.frames(2);
+    assert.ok(bad.stopped, JSON.stringify([bad.started, bad.failed, bad.logs, bad.faults, game.hostLogs]));
+    assert.match(String(bad.failed), /local\/lib does not share src\/main\.js/);
+    assert.ok(game.hostLogs.some((l) => /mods: local\/bad: did not start: .*does not share/.test(l.text)), JSON.stringify(game.hostLogs));
+  },
+};"#,
+    );
+    passes(&s, "app");
+}
+
+#[test]
+fn a_campaign_s_anchored_submod_beside_it_reads_its_data_and_makes_its_content() {
+    let s = Scratch::new("anchored-beside");
+    s.write(
+        "c/mod.toml",
+        crate::testing::toml_of(r#"{ "id": "local/c", "name": "C", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "src/main.js",
+  "permissions": ["items.grant", "items.read", "state.read"], "multiplayer": "all", "saves": "separate", "dependencies": ["local/c.lib"], "campaign": { "title": "C" } }"#),
+    );
+    s.write("c/data/things/one.json", r#"{ "id": "Lamp" }"#);
+    s.write(
+        "c/src/main.js",
+        r#"import log from "longshot/log";
+import items from "longshot/items";
+import { update } from "longshot/game";
+items.grant("local/c.lib:Lamp");
+let n = 0;
+update.on(() => { if (++n === 2) log.info(`held ${items.held("local/c.lib:Lamp")}`); });"#,
+    );
+    s.write(
+        "c/mods/lib/mod.toml",
+        crate::testing::toml_of(r#"{ "id": "local/c.lib", "name": "Lib", "version": "1.0.0", "api": "0.1", "runtime": "js",
+  "content": "src/content.js", "entry": "src/main.js", "anchor": "data", "permissions": ["content.add"], "multiplayer": "all" }"#),
+    );
+    s.write(
+        "c/mods/lib/src/content.js",
+        r#"import { item } from "longshot/content";
+import files from "longshot/files";
+item({ id: JSON.parse(files.textSync("things/one.json")).id, from: "Item_Test" });"#,
+    );
+    s.write(
+        "c/mods/lib/src/main.js",
+        r#"import log from "longshot/log";
+import files from "longshot/files";
+log.info(`lib reads ${files.list("things").join(",")}`);"#,
+    );
+    s.write(
+        "c/test/t.test.js",
+        r#"export default {
+  "the submod beside the campaign: its data the campaign's, its item made and given": async (game, assert) => {
+    const lib = game.addMod("mods/lib", { grant: ["content.add"] });
+    game.enterMap("test-shop");
+    await game.start();
+    await game.frames(4);
+    assert.equal(lib.content?.error, null, `its content stage ran: ${JSON.stringify(lib.content)}`);
+    assert.ok(String(lib.content?.names?.Lamp).endsWith("_Lamp"), "the campaign's data made its item");
+    assert.deepEqual(lib.logs.map((l) => l.text), ["lib reads things/one.json"]);
+    assert.deepEqual(game.logs.map((l) => l.text), ["held 1"]);
+  },
+};"#,
+    );
+    passes(&s, "c");
+}
+
+#[test]
 fn a_system_mod_inspects_the_mods_beside_it_and_its_controls_are_listed() {
     let s = Scratch::new("inspect");
     s.write(
@@ -1448,6 +1755,39 @@ update.on(() => {
 
 /// `longshot/stats`' `modTime()` is the mod's own script time with no permission, null at the first read (the view is
 /// made from it on); `mods()` needs `mods.inspect`, and a system mod holding it reads every running mod's.
+#[test]
+fn a_figure_tag_held_to_the_reader_is_heard_by_its_model() {
+    let s = Scratch::new("amiibo");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["items.read"], "multiplayer": "all" }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"import { amiibo } from "longshot/items";
+import log from "longshot/log";
+amiibo.on((e) => log.info(`${e.id} ${e.head} ${e.tail} ${e.gameSeries} ${e.character} ${e.variant} ${e.type} ${e.model} ${e.series}`));"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "heard once a tap, by its model": async (game, assert) => {
+    await game.start();
+    await game.frames(2);
+    assert.deepEqual(game.logs.map((l) => l.text), [], "nothing before a tap");
+    game.amiibo("1f02000100250f02");
+    await game.frames(2);
+    assert.deepEqual(game.logs.map((l) => l.text), ["1f02000100250f02 1f020001 00250f02 124 7938 0 1 37 15"]);
+    assert.throws(() => game.amiibo("nope"));
+  },
+};"#,
+    );
+    passes(&s, ".");
+}
+
 #[test]
 fn a_mod_reads_its_own_time_and_a_system_mod_every_mods() {
     let s = a_mod(
@@ -2060,4 +2400,152 @@ songPlayed.on((e) => log.info(`song ${e.frame}`));
     let r = run_dir(&s, None);
     let t = status_of(&r, "in order");
     assert_eq!(t.status, Status::Passed, "{r:#?}");
+}
+
+/// `game.navmesh(areas)`: `nav.closest` answered from flat areas (the closest point within the radius, null past it),
+/// `has("nav.closest")` true while one is set; none at the start, as a build without the query.
+#[test]
+fn the_fake_games_navmesh_answers_nav_closest() {
+    let s = Scratch::new("navmesh");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/n", "name": "N", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read"] }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"
+import nav from "longshot/nav";
+import { has } from "longshot";
+import { state, update } from "longshot/game";
+import log from "longshot/log";
+let said = false, asked = false;
+update.on(() => {
+  if (!state().map || asked) return;
+  if (!has("nav.closest")) { if (!said) log.info("no navmesh query"); said = true; return; }
+  asked = true;
+  (async () => {
+    for (const p of [{ x: 3, y: 0.5, z: 4 }, { x: 12, y: 0, z: 0 }, { x: 40, y: 0, z: 0 }]) {
+      const r = await nav.closest(p, { radius: 8 });
+      log.info(r ? `at ${r.position.x} ${r.position.y} ${r.position.z} (${r.distance.toFixed(1)})` : "none");
+    }
+  })();
+});
+"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "the closest point of the areas": async (game, assert) => {
+    game.enterMap("test-field");
+    await game.frames(3);
+    game.navmesh([{ min: { x: 0, z: 0 }, max: { x: 10, z: 10 }, y: 2 }]);
+    await game.frames(12);
+    assert.deepEqual(game.logs.map((l) => l.text),
+      ["no navmesh query", "at 3 2 4 (1.5)", "at 10 2 0 (2.8)", "none"]);
+  },
+};
+"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "the closest point of the areas").status, Status::Passed, "{r:#?}");
+}
+
+/// `game.navmesh(areas)` answers `nav.path` too: within one area straight, across areas through the middle of where
+/// they meet, null when no area joins the ends; `has("nav.path")` while a navmesh is set.
+#[test]
+fn the_fake_games_navmesh_answers_nav_path() {
+    let s = Scratch::new("navmesh-path");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/p", "name": "P", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read"] }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"
+import nav from "longshot/nav";
+import { has } from "longshot";
+import { state, update } from "longshot/game";
+import log from "longshot/log";
+let asked = false;
+update.on(() => {
+  if (!state().map || asked || !has("nav.path")) return;
+  asked = true;
+  (async () => {
+    for (const to of [{ x: 8, y: 0, z: 8 }, { x: 29, y: 0, z: 5 }, { x: 55, y: 0, z: 5 }]) {
+      const r = await nav.path({ x: 2, y: 0, z: 2 }, to);
+      log.info(r ? `${r.points.map((p) => `${p.x},${p.z}`).join(" ")} ${r.length.toFixed(1)} ${r.complete}` : "none");
+    }
+  })();
+});
+"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "paths through the areas": async (game, assert) => {
+    game.enterMap("test-field");
+    game.navmesh([
+      { min: { x: 0, z: 0 }, max: { x: 10, z: 10 }, y: 0 },
+      { min: { x: 10, z: 4 }, max: { x: 30, z: 6 }, y: 0 },
+      { min: { x: 50, z: 0 }, max: { x: 60, z: 10 }, y: 0 },
+    ]);
+    await game.frames(12);
+    assert.deepEqual(game.logs.map((l) => l.text), ["2,2 8,8 8.5 true", "2,2 10,5 29,5 27.5 true", "none"]);
+  },
+};
+"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "paths through the areas").status, Status::Passed, "{r:#?}");
+}
+
+#[test]
+fn game_set_time_sets_the_fake_games_clock_in_play_only() {
+    let s = Scratch::new("set-time");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "multiplayer": "all", "entry": "src/main.js", "permissions": ["state.read", "state.write"] }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"
+import { has } from "longshot";
+import { state, update, setTime } from "longshot/game";
+import log from "longshot/log";
+let step = 0;
+update.on(() => {
+  if (!has("game.setTime")) return;
+  if (step === 0 && state().map) {
+    log.info(`set ${setTime(9.5)}`);
+    step = 1;
+  } else if (step === 1) {
+    log.info(`now ${state().timeOfDay}`);
+    try { setTime(24); } catch (e) { log.info(e.name); }
+    step = 2;
+  }
+});
+"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "the clock set": async (game, assert) => {
+    game.enterMap("test-field", { timeOfDay: 17 });
+    await game.frames(4);
+    assert.deepEqual(game.logs.map((l) => l.text), ["set true", "now 9.5", "ArgumentError"]);
+  },
+};
+"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "the clock set").status, Status::Passed, "{r:#?}");
 }

@@ -429,7 +429,7 @@ const PLACED: Record<string, readonly string[]> = {
     "# hud", "hud_layout", "> hud_custom", "ultrawide_menus", "fill_title_screen", "# interface",
     "menu_size", "compact_menu", "menu_theme", "game_language", "menu_language", "# general", "game_speed",
     "fast_forward_trigger", "fast_forward_speed", "pause_in_background", "field_of_view", "text_speed", "text_size",
-    "skip_title_screen", "save_autosaves", "area_name_banner", "skip_opening", "> discord_settings", "bug_report", "save",
+    "skip_title_screen", "save_autosaves", "area_name_banner", "skip_opening", "ask_at_title", "> discord_settings", "bug_report", "save",
     "restart", "quit",
   ],
   hud_custom: [

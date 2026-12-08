@@ -136,6 +136,7 @@ a mod naming itself, a default outside its own setting's bounds, and the reserve
 | `dependencies` | array of strings | no | `[]` | Other mods and the Longshot release ([Dependencies](#dependencies)) |
 | `requires` | array of strings | no | `[]` | API features the mod cannot run without (`"player.state.life"`, the names `has()` takes: [the reference](reference.md#features)): parts joined by `.`, each a lower-case letter followed by letters, digits and `_` (`maxLife`). A game without one keeps the mod off and says which; `Longshot.exe mod types` turns them into the mod's TypeScript types (`types/longshot-env.d.ts`) |
 | `exports` | array of strings | no | `[]` | The names of the entry module's functions other mods may call (`import { f } from "mod:<id>"`, [mods together](mods-together.md)): JavaScript names (letters, digits, `_`, `$`, not starting with a digit), not `default`, at most 256. Only with `runtime` |
+| `shares` | array of strings | no | `[]` | Its source files a mod that depends on it imports and runs as its own (`import { f } from "mod:<id>/<path>"`, [shared source](mods-together.md#shared-source)): each a file of the mod's folder (`"src/catalog.ts"`) or a folder ending in `/` (`"src/core/"`), at most 64. Only with `runtime` |
 | `net` | array of strings | no | `[]` | The servers the mod may reach ([the network](net.md)): `"wss://host[:port]"`, `"https://host[:port]"` (lower case, no path), or `"*"` for any. Each is also the permission `net:<origin>` (`net:*`), required unless `optionalPermissions` lists it. At most 64. Only with `runtime` |
 | `reads` | array of strings | no | `[]` | Other mods' settings the mod reads, read only: `"<mod id>:<setting id>"`, at most 32 ([settings](settings.md#another-mods-setting-reads)). Needs the permission `settings.read`, which needs it; the prompt and the Mods tab name each one. Only with `runtime` |
 | `ipc` | array of strings | no | `[]` | (Longshot's own system mods only, for now) the local endpoints the mod may connect to ([local IPC](ipc.md)): 1 to 32 patterns, `"unix:<path>"` or `"pipe:<name>"`, with `{a-b}` ranges and `$XDG_RUNTIME_DIR`, `$TMPDIR`, `$HOME`. Needs the permission `ipc`, which needs it. A player's mod naming either is refused. Only with `runtime` |
@@ -143,6 +144,8 @@ a mod naming itself, a default outside its own setting's bounds, and the reserve
 | `multiplayer` | string | no | `"local"` | Who in a room needs the mod: `"local"` (each player's choice), `"all"` (everyone, the same version), `"host"` (only the host). A mod with `state.write`, `items.grant`, `content.add`, `actors.spawn` or `actors.remove`, in either permission list, cannot be `"local"` |
 | `order` | string | no | `"normal"` | `"last"` keeps the mod at the bottom of the mod list ([loading last](#loading-last-order)) |
 | `saves` | string | no | `"shared"` | `"shared"` or `"separate"`: whether the mod's saves are the game's own slots or a set of their own |
+| `campaign` | object | no | none | The mod is a campaign, a story of its own the player picks at the title screen: `title` (1 to 64 bytes, not only spaces) and `description` (at most 400 bytes). Needs `saves = "separate"`; not for Longshot's own system mods. While it loads, only its own mods load ([campaigns.md](campaigns.md)). One that breaks a rule refuses the manifest (field `campaign`) |
+| `anchor` | string | no | none | A folder inside the campaign this mod is a submod of, where the mod's data and assets are read instead of its own folder (usually `"data"`): `longshot/files`, `gfx.model`, `audio.load`, billboards' and UI images, and the files its content declarations name. Its code, strings, shaders and hook sites stay in its own folder. A mod without a campaign loading it has no files to read. A relative path, no `..`, at most 1024 bytes ([campaigns.md](campaigns.md#data-in-the-campaigns-folder)) |
 | `settings` | array of objects | no | `[]` | Declared settings, at most 64: each an object with an `id`, a `type` (`toggle`, `choice`, `slider`, `number`, `text`, `keybind`, `color`), a `label` and its type's fields, checked as [the settings guide](settings.md#declaring-them) says. One that breaks a rule refuses the manifest, naming the setting |
 | `saveFlags` | array of objects | no | `[]` | The mod's own save flags, at most 256: each an `id` (1 to 64 of letters, digits, `.`, `_`, `-`), a `kind` (`switch` or `counter`), and for a counter `min` and `max` (whole numbers of 32 bits; 0 and 2147483647 when not given); `default` within them. Needs `storage`. Kept with the save slot in `storage.save` and read with `save.flags` ([storage.md](storage.md#save-flags)). One that breaks a rule refuses the manifest (field `saveFlags`) |
 | `defaultLanguage` | string | no | none | Which of the mod's languages fills in the others, a code like `"USen"` (two capitals, two lower-case letters) |
@@ -342,6 +345,11 @@ depends on the order the resolver happens to look at mods in, and the launcher's
 2. **Check each mod against this Longshot, alone.** `api` not runnable here (see [Versions](#versions)): `api`.
    A `longshot` dependency this release does not meet: `longshot`. `game.builds` without this game's build:
    `game-build`. A `requires` feature this game lacks: `feature`.
+   - **A campaign is played whole.** When a mod with `campaign` still loads, the first one in the list is played.
+     Every other enabled mod of the player's goes off (`campaign`, naming the campaign played), unless it is one of the
+     campaign's own: one of its dependencies (required, `~`, `?` or `(?)`; not `!`), or theirs, followed to the end.
+     Longshot's own system mods are not touched. A second campaign that is on goes off the same way. The mods that went
+     off stay switched on in the list, and load again once no campaign is on.
 3. **Dependencies, in rounds.** In each round, every loading mod is checked against the mods loading at the start of
    the round, and all that fail go off together; rounds repeat until one takes no mod off. A mod fails when:
    - a required (or `~`) dependency is not installed: `dependency-missing`;
@@ -425,6 +433,7 @@ numbers). Pinned to `1.0.0`: `1.0.0` loads. Pinned to `3.0.0`: off, `version-not
 | `incompatible` | It names a loading mod incompatible (`!`) | that mod |
 | `claim` | Another loading mod claims something it claims | that mod |
 | `cycle` | Its dependencies order it after itself | the next mod in the cycle |
+| `campaign` | A campaign is played and it is not one of the campaign's own mods | the campaign |
 
 ## For the launcher
 

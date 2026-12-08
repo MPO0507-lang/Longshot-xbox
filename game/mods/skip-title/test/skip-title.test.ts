@@ -45,4 +45,17 @@ export default {
     await game.frames(2);
     assert.ok(!game.logs.some((l) => l.level === "error"), game.logs.map((l) => l.text).join("\n"));
   },
+
+  "Skip opening skips the opening's two events and no other, until it is turned off": async (game, assert) => {
+    game.setSetting("skip_opening", true);
+    await game.frames(2);
+    assert.deepEqual([...game.skips], [...OPENING_EVENTS]);
+    assert.equal(game.requestEvent("Opening_Introduction"), "skipped");
+    assert.equal(game.requestEvent("Opening_LoadingKokiriForest"), "skipped");
+    assert.equal(game.requestEvent("Demo_NotTheOpening"), "played");
+    game.setSetting("skip_opening", false);
+    await game.frames(2);
+    assert.deepEqual([...game.skips], []);
+    assert.equal(game.requestEvent("Opening_Introduction"), "played");
+  },
 } satisfies Tests;

@@ -32,6 +32,14 @@ export interface ContentComponents {
 /** A component the copy gets that it did not have: a component file of its pack (`file`), or another actor's
  *  component of that reference, copied with the files it needs (`from`). */
 export type ContentAdd = { readonly ref: string; readonly file: string } | { readonly ref: string; readonly from: string };
+/** Entries of the actor's GameParameterTable (`ShowItemReplaceEventParam`: the item shown to it and the event that
+ *  plays), by the entry's name (at most 16): `from`, the actor whose entry is copied (its own when left out); `set`,
+ *  paths inside the entry's file and their values (docs/modding/content.md#game-parameters). */
+export interface ContentGameParams {
+  readonly [entry: string]:
+    | { readonly from?: string; readonly set?: { readonly [path: string]: Value | ContentRelative } }
+    | undefined;
+}
 /** Changes of the copied actor's rows in the game's actor tables (`ActorInfo`, `GameActorInfo`, `PouchActorInfo`):
  *  paths inside its row and their values. */
 export type ContentRows = { readonly [table: string]: { readonly [path: string]: Value } };
@@ -47,8 +55,14 @@ export type ContentActor = {
   readonly add?: readonly ContentAdd[];
   /** Components taken away, by reference (at most 32): refused when the actor's own behaviour uses one. */
   readonly remove?: readonly string[];
+  /** Entries of its GameParameterTable copied from another actor or changed (docs/modding/content.md#game-parameters). */
+  readonly gameParams?: ContentGameParams;
   /** The mod's scripted components (`longshot/behaviour`'s `component()` names) its every actor runs (at most 16). */
   readonly scripts?: readonly string[];
+  /** The talk Link has with it, in place of the one it copies (with that one's cast): an EventSetting row's name
+   *  (`RSDB/EventSetting`, a talk of the mod's: content.patch's rows, its flow a flow patch's `from`), which every
+   *  schedule of its copied schedule starts as Link talks to it (docs/modding/content.md#a-talk-of-its-own). */
+  readonly talk?: string;
   readonly rows?: ContentRows;
   /** A model in place of the copied actor's: one of `content.model` (its game name), or a game model of `content.modelOf`. */
   readonly model?: string;
@@ -56,6 +70,10 @@ export type ContentActor = {
    *  (`{ Mt_Body_Animal_Cucco_Alb: "skins/red_body.png" }`, at most 32): the model and the textures are made on the
    *  player's PC from their game (docs/modding/assets.md#skins). Not with `model`. */
   readonly skin?: { readonly [texture: string]: ContentSkinImage };
+  /** A glTF of the mod's (`.glb`, or `.gltf` with its buffers inside) put in place of the copied actor's model's mesh,
+   *  in that model's own material: the game draws it with its shaders, lights and fog (docs/modding/assets.md#meshes).
+   *  The copied model has one shape; the skin's images, given with it, are its textures. Not with `model`. */
+  readonly mesh?: string;
   /** Animation files of the mod's (`.anim.bfres`, as `Longshot.exe mod anim` makes them from glTF, or `.anim.bfres.zs`; at
    *  most 8), put in its Animation component's AnimationResources before the game's (`order: "first"`, when left out)
    *  or after them (`"last"`): an animation named as one the actor plays already can take its place
@@ -99,6 +117,9 @@ export type ContentTree = {
   readonly id: string;
   /** The tree copied: a behaviour tree of the pack of the actor that uses it, `"AI/Enemy_Octorok.action.root.ainb"`. */
   readonly from: string;
+  /** The game actor whose pack holds `from`, when not the one that uses it (`Npc_Hylia_Talon_Child`: Talon's utility
+   *  tree given to another character); the trees only that pack has come with it. */
+  readonly actor?: string;
   /** New nodes (at most 256), after the tree's own: no node of it moves. Checked against the player's own game's tree
    *  schema when the pack is made; refused, with why, when one is not a node the game makes (the actor is not added). */
   readonly add?: readonly ContentTreeAdd[];
@@ -119,13 +140,34 @@ export type ContentItem = ContentActor & {
    *  An independent item has a Quick Select Items row. Its + menu button appears when the layout supplies its pane. */
   readonly slot?: { readonly with: string; readonly id?: never } | { readonly id: string; readonly with?: never };
 };
-export type ContentModel = {
+export type ContentModel = ContentModelFile | ContentModelGltf;
+/** A model file of the mod's own. */
+export type ContentModelFile = {
   readonly id: string;
   /** The model file in the mod's folder: `models/lantern.bfres.zs`. */
   readonly file: string;
   /** Its textures, files in the mod's folder named `<word>_<name>` (at most 64): `.bntx.zs` files, served as
    *  Tex/<their file name>, or `.png` images, made BNTX files on the player's PC (docs/modding/assets.md#models). */
   readonly textures?: readonly (string | ContentModelTexture)[];
+};
+/** A model made of a glTF of the mod's on the player's PC: its mesh put in a copy of the game model `from` names, so
+ *  the game draws it in that model's material, with its shaders, lights and fog (docs/modding/assets.md#models-from-gltf). */
+export type ContentModelGltf = {
+  readonly id: string;
+  /** The glTF in the mod's folder (`.glb`, or `.gltf` with its buffers inside): `models/ember.glb`. */
+  readonly gltf: string;
+  /** The game model whose material it is drawn in: an actor's name (`Land_Kakariko_FlagStone_A_05`) or a model's
+   *  `<project>.<fmdb>`. A model of one shape, or name the shape with `wears`. */
+  readonly from: string;
+  /** The shape of `from` the mesh goes in: the one whose material wears this texture
+   *  (`CmnTex_Rock_Goron_Block_T_Alb`). Its other shapes are drawn as nothing. A rigid shape (not weighted to bones). */
+  readonly wears?: string;
+  /** Textures of `from`'s named, each, another texture of the game's that its material samples instead:
+   *  `{ Road_Kakariko_Soil_A_Alb: "CmnTex_Map_CityPartsWoodA_Alb" }` (at most 32). Nothing is made or shipped: the
+   *  model is drawn with the player's own copy of that texture. */
+  readonly gameTextures?: Readonly<Record<string, string>>;
+  /** Images of the mod's in place of that model's textures, by the texture's name (at most 32). */
+  readonly skin?: { readonly [texture: string]: ContentSkinImage };
 };
 /** A model's PNG texture and how it is made: `"bc7"` (when left out) or `"rgba8"` (not compressed), sRGB colour
  *  (`srgb`, when left out) or data (`srgb: false`: normal maps, masks). At most 4096 a side. */
@@ -245,6 +287,8 @@ export type ContentActorChange = {
   readonly add?: readonly ContentAdd[];
   /** Components taken away, by reference (at most 32): refused when its own behaviour uses one. */
   readonly remove?: readonly string[];
+  /** Entries of its GameParameterTable copied from another actor or changed (docs/modding/content.md#game-parameters). */
+  readonly gameParams?: ContentGameParams;
   /** Paths in its own rows of the game's actor tables (`ActorInfo`, `GameActorInfo`, `PouchActorInfo`) and their values. */
   readonly rows?: ContentRows;
   /** Animation files of the mod's (at most 8), put in its Animation component's AnimationResources, as `actor()`'s. */
@@ -285,6 +329,113 @@ export type ContentMessages = {
   /** Its labels and their texts (1 to 1024), each a text as `text` takes. */
   readonly labels: { readonly [label: string]: ContentLocalized };
 };
+/** A map of the mod's own: a scene the game loads as one of its maps, named `<word>_<id>`
+ *  (docs/modding/content.md#maps). */
+export type ContentMap = {
+  /** The mod's own name for it: a letter, then letters and digits. */
+  readonly id: string;
+  /** The game map whose engine settings it takes (its light set, sky, sound scenery): a row of the game's map table
+   *  (`RSDB/GameBancInfo`), by its name only. */
+  readonly base: string;
+  /** A game map whose sky it has, by its parameters' name (`DeathMountainTrail_Child`): that map's environment set,
+   *  clouds and air (its `EnvSetName`, `CloudEnvType`, `EnvEffectType`) in place of the base's, for a map under the
+   *  open sky on a base that has none (`SageRoom`'s is a dungeon's). Left out, the base's. */
+  readonly sky?: string;
+  /** true: the hour passes in it, as in the game's fields (a field's sky follows it: day, dusk, night), never stopped
+   *  as a village's clock is; false: time stands still there, as in its dungeons. Left out, the base's. */
+  readonly clock?: boolean;
+  /** Where Link arrives (1 to 16): the first is where `world.travel` takes him. `turn`: the way he faces, in degrees
+   *  about the up axis (0: +z). */
+  readonly starts: readonly { readonly name: string; readonly position: readonly [number, number, number]; readonly turn?: number }[];
+  /** The game's actors placed in it (at most 1024), by name: `rotate` in radians, `scale` per axis. Placed actors
+   *  have no collision here (the game bakes a static actor's into its map's): floors and walls are `solids`.
+   *  `static`: true puts it in the map's static placements, where the game's own maps keep their scenery (a water
+   *  plane, as Zora's Domain places its own); left out, the dynamic ones (an actor making its own body there: a pot). */
+  readonly actors?: readonly {
+    readonly actor: string;
+    readonly position: readonly [number, number, number];
+    readonly rotate?: readonly [number, number, number];
+    readonly scale?: readonly [number, number, number];
+    readonly static?: boolean;
+    /** Its placement's own parameters (its `Dynamic`), by name: a chest's `Drop__DropActor`, a Gold Skulltula's way
+     *  of appearing. A whole number is written an int and another a float; `{ value: 45, type: "float" }` names the
+     *  type (a patch's: `bool`, `int`, `uint`, `float`, `int64`, `uint64`, `double`, `string`), for a float that is
+     *  whole (a script's `45.0` is `45`). */
+    readonly params?: { readonly [name: string]: boolean | number | string | { readonly value: boolean | number | string; readonly type: string } };
+    /** Its placement's name, as the game's (a Gold Skulltula's landing anchor is `AvoidTarget`). */
+    readonly name?: string;
+    /** Its links to the map's other actors, each by its index in `actors`, of the game's `type` (`Reference` when left
+     *  out): a Gold Skulltula in a tree links the `DestinationAnchor` it drops to, a box the Gold Skulltula inside it. */
+    readonly links?: readonly { readonly to: number; readonly type?: string }[];
+    /** Its placement's saved done flag (a `Bool64bitKey` by its placement's id), as the game's Gold Skulltulas and
+     *  chests have: `true`, or `{ reset }` with the game's reset type (24 when left out). Needs `save.flags`. */
+    readonly flag?: true | { readonly reset?: number };
+    /** It is there only while a flag is true (false with `not: true`): the game's `Presence`, as Kakariko's water
+     *  plane is gone once its event has played. `flag` a game flag by its name, or the mod's own (`":Name"`, as
+     *  `content.flag` makes it): a Gold Skulltula that comes only once the campaign sets the flag of its tree struck. */
+    readonly presence?: { readonly flag: string; readonly not?: boolean };
+    /** The rail it moves along (2 to 64 points, each [x, y, z]), written in the same placement file and named by its
+     *  `Rails`, as the game's: a grotto's bean leaf (`Obj_Plant_MagicBeanLeaf_A_02`) from its floor up to the field. */
+    readonly rail?: readonly (readonly [number, number, number])[];
+  }[];
+  /** Its AI groups (at most 256): each one of the game's logic modules (`logic`, its path,
+   *  `Logic/Module/<name>/<name>_<id>.logic.module.ain`) run over some of the map's actors, as the game's maps write
+   *  their `AiGroups` (a grotto's way in and out). Each ref is `{ id, to }`, an actor by its index in `actors` under
+   *  the name the module knows it by (`Area_6575`), or `{ id: "AiGroup", group }`, a group it holds (after it in
+   *  `groups`, held by one group, its holder's only); `path` its path in the group, as the game's (`_5913/Area_6575`,
+   *  the id when left out). */
+  readonly groups?: readonly {
+    readonly logic: string;
+    readonly refs: readonly { readonly id: string; readonly to?: number; readonly group?: number; readonly path?: string }[];
+  }[];
+  /** Its floors and walls (at most 4096): invisible solid boxes, written as the map's collision. `position` the box's
+   *  centre, `size` its width, height and depth in metres (more than 0, at most 10000), `turn` degrees about the up
+   *  axis. Together at most 4096 pieces of 50 m. `navmesh: false`: no navmesh on it (a counter, a forge), still in
+   *  the way of the map's `navmesh`. */
+  readonly solids?: readonly {
+    readonly position: readonly [number, number, number];
+    readonly size: readonly [number, number, number];
+    readonly turn?: number;
+    readonly navmesh?: false;
+  }[];
+  /** Its water (at most 256): boxes Link swims in and a `water` ray hits, written in its collision as the game's maps
+   *  write theirs (a map with waters has solids too). `position` the box's centre, `size` its width, height and depth
+   *  in metres, `turn` degrees about the up axis. The water's look is the mod's (a game water plane placed `static`,
+   *  or its own model). */
+  readonly waters?: readonly {
+    readonly position: readonly [number, number, number];
+    readonly size: readonly [number, number, number];
+    readonly turn?: number;
+  }[];
+  /** Its **navmesh**, where the game's characters find their way (`longshot/nav`, its NPCs' walks, its foes): made
+   *  by the game itself as the map loads, of a mesh the content stage writes: its `solids` (but those of
+   *  `navmesh: false`, left out and still in the way), the bodies of the game's actors placed in it (each as its box), and `areas`, up to
+   *  8192 triangles of walkable ground of its own (each `[[x, y, z], [x, y, z], [x, y, z]]`). `true`: of its solids
+   *  and actors alone. Its carrier, an actor of the game's that makes a navmesh of its body (the Shadow Temple's
+   *  paddle ship, with no AI), is added with the map and placed out of sight under it; its body stops no one. */
+  readonly navmesh?: true | { readonly areas?: readonly (readonly [number, number, number])[][] };
+  /** Its grass: the game's own **turf** (the short grass of Hyrule Field, the foliage system's, not an actor) laid on
+   *  its `solids`' tops, in a foliage scene of its own. `from` the game's foliage scene whose turf settings and blades
+   *  it takes (default `"HyruleField_Child"`); `areas` (1 to 256) rectangles of grass: `position` the centre (its y
+   *  near the ground, which is the highest solid top within 2 m above and 8 m below), `size` its width and depth in
+   *  metres (at most 1024), `turn` degrees about the up axis, `kind` one of the game's turf kinds (`Default`, `Fresh`,
+   *  `FreshHalf`, `Wither`, `Kakariko`... as `Foliage/ResTurfList/Default` lists them; the scene `from` must have that
+   *  kind). Made on the player's PC from their game; none in `mod test`'s fake game. */
+  readonly turf?: {
+    readonly from?: string;
+    readonly areas: readonly {
+      readonly position: readonly [number, number, number];
+      readonly size: readonly [number, number];
+      readonly turn?: number;
+      readonly kind?: string;
+    }[];
+  };
+  /** A new game begins in this map, in place of Kokiri Forest (the game's root sequence changed on the player's PC):
+   *  the name of one of its `starts`, where Link arrives, with his own camera (the game's opening opens the map as a
+   *  travel's arrival does); or true, at the game's pick (its first arrival point by name, the opening's event camera
+   *  maybe still on: `world.travel` to the map after). One map of a mod at most. */
+  readonly newGame?: boolean | string;
+};
 /** One of the game's streams (its music and long sounds, `Sound/Resource/Stream/<replace>.bwav`) in place of which the
  *  mod's file plays: made a BWAV on the player's PC (docs/modding/content.md#sounds-the-games-music-replaced). */
 export type ContentSound = {
@@ -298,8 +449,10 @@ export type ContentSound = {
   /** Where its loop starts, in seconds from its start, 0 to 1200 (on a 14-sample frame: within 0.3 ms). */
   readonly loopStart?: number;
 };
-/** A typed patch: the JSON of a file of a mod's `patches/` folder (docs/modding/files.md), one kind of ops a patch. */
-export type ContentPatch = { readonly target: string; readonly description?: string } & (
+/** A typed patch: the JSON of a file of a mod's `patches/` folder (docs/modding/files.md), one kind of ops a patch.
+ *  `from`: a file of the game the target is made from, when neither the game nor a mod has the target (a new file, the
+ *  game's left as it is): an event flow of the mod's own, made from one of the game's (not with `texts`). */
+export type ContentPatch = { readonly target: string; readonly from?: string; readonly description?: string } & (
   | { readonly ops: readonly ContentPatchKeyOp[] }
   | { readonly rows: readonly ContentPatchRowOp[]; readonly column?: string }
   | { readonly placements: readonly ContentPatchPlacementOp[] }
@@ -339,12 +492,32 @@ export type ContentPatchFlagOp = {
 /** An event flow's new event (docs/modding/files.md#event-flows): `id` the mod's own name for it; events named as the
  *  flow names them ("Event171") or by an earlier op's id. */
 export type ContentPatchFlowOp =
-  /** An action of an actor the flow has, its params, then `next` (none: its branch ends there). */
+  /** An action of an actor the flow has, its params, then `next` (none: its branch ends there). A `GameDataName` param
+   *  and the `ChoiceExcludeGameData1` to `5` params (the flags that hide the next question's answers) name a game flag,
+   *  or a content flag by its id (`":Said"`). An event is named by its name in the flow, an op's
+   *  `id`, or `"@<entry point>"` (`"@Talk"`: where that entry point starts). */
   | { readonly op: "action"; readonly id: string; readonly actor: string; readonly action: string;
       readonly params?: { readonly [name: string]: boolean | number | string }; readonly next?: string }
   /** A bool flag checked before `before` (what went to it goes to the check): set, on to `then`; clear, to `before`.
    *  The game's flag by its name, or a content flag by its id (`":Sung"`, `"owner/name:Sung"`). */
-  | { readonly op: "branch"; readonly id: string; readonly before: string; readonly flag: string; readonly then: string };
+  | { readonly op: "branch"; readonly id: string; readonly before: string; readonly flag: string; readonly then: string }
+  /** A query's answer choosing the next event: the query of an actor the flow has, its params, and the event each
+   *  answer goes to (`cases`, answer 0 first, 2 to 8): the game's two-way question is a switch on `GameSystemActor`'s
+   *  `EventQueryTalkChoice2` after an `EventTalk` with `ChoiceNumber` 2. */
+  | { readonly op: "switch"; readonly id: string; readonly actor: string; readonly query: string;
+      readonly params?: { readonly [name: string]: boolean | number | string }; readonly cases: readonly string[] }
+  /** A call of an entry point (`entry`) of a flow (`flowchart`: its own or another's, `"Dm_SY_GetInEvent"`), then
+   *  `next` (none: its branch ends there). `params` are what the entry point reads, also an actor it binds
+   *  (`{ actor: "Npc_EventStarter" }`). The talk's event row lists the flows it calls (its `SubFlowList`). */
+  | { readonly op: "subflow"; readonly id: string; readonly flowchart: string; readonly entry: string;
+      readonly params?: { readonly [name: string]: boolean | number | string | { readonly actor: string; readonly sub?: string } };
+      readonly next?: string }
+  /** The entry point `entry` starts at `to` (an event of the flow, or an op's id) from now on: no event is made. */
+  | { readonly op: "entry"; readonly id: string; readonly entry: string; readonly to: string }
+  /** The actor `actor` the flow's events may name (`"ChallengeSystemActor"`), with the `actions` and `queries` (at most
+   *  16 of each) the ops after it call: added to the flow's own actor of that name, else a new actor. No event is made. */
+  | { readonly op: "actor"; readonly id: string; readonly actor: string; readonly actions?: readonly string[];
+      readonly queries?: readonly string[] };
 """
 
 [[function]]
@@ -375,7 +548,7 @@ doc = """A new actor (an enemy, a character, an object): a copy of an existing a
 with the component parameters, table rows and model the mod changes, or the copied model with the mod's images as its \
 textures (`skin`). Its behaviour is the actor it copies."""
 params = [
-  { name = "def", type = "value", doc = "The actor: `{ id, from, params?, rows?, model?, skin?, animations?, components?, add?, remove?, scripts? }` (docs/modding/content.md#actors)" },
+  { name = "def", type = "value", doc = "The actor: `{ id, from, params?, rows?, model?, skin?, animations?, components?, add?, remove?, gameParams?, scripts? }` (docs/modding/content.md#actors)" },
 ]
 ts = "actor(def: ContentActor): string"
 returns = { type = "string", doc = "The actor's game name, such as `Enemy_M1a2b3c4d_RedOctorok`." }
@@ -391,7 +564,7 @@ named as its file, every texture its materials name the mod's or the game's, and
 animations move or its components name, that the actor's own model has, and that it lacks, refuses the actor, the log \
 naming each (docs/modding/assets.md#models)."""
 params = [
-  { name = "def", type = "value", doc = "The model: `{ id, file, textures? }` (docs/modding/content.md#models)" },
+  { name = "def", type = "value", doc = "The model: `{ id, file, textures? }`, or `{ id, gltf, from, skin? }` made of a glTF (docs/modding/assets.md#models)" },
 ]
 ts = "model(def: ContentModel): string"
 returns = { type = "string", doc = "The model's game name (its project and file name), such as `M1a2b3c4d_Lantern`." }
@@ -457,7 +630,7 @@ placement. Two mods changing one place of one actor (a component's path, a row's
 log and on both mods' lines; the one lower in the list is used. One `changeActor` an actor a mod; a mod's own actor is \
 changed in its `actor()`."""
 params = [
-  { name = "def", type = "value", doc = """The change: `{ actor, model?, skin?, components?, add?, remove?, rows?, animations? }` \
+  { name = "def", type = "value", doc = """The change: `{ actor, model?, skin?, components?, add?, remove?, gameParams?, rows?, animations? }` \
 (docs/modding/content.md#changing-the-games-actors)""" },
 ]
 ts = "changeActor(def: ContentActorChange): string"
@@ -529,6 +702,23 @@ params = [
 ]
 ts = "messages(def: ContentMessages): string"
 returns = { type = "string", doc = "The file's name in the archives, such as `EventFlowMsg/M1a2b3c4d_Signs.msbt`." }
+
+[[function]]
+name = "map"
+since = "0.1"
+permission = "content.add"
+contexts = ["content"]
+doc = """A map of the mod's own: a scene the game loads as one of its maps, under the name `<word>_<id>`. The content \
+stage makes its entries on the player's PC (its row of the game's map table, its parameters as the `base` map's, its \
+placements, its arrival points, its collision of `solids`), and the map is a destination: `world.travel` takes Link \
+there. Nothing of the game ships: the base map is named, not copied. Its ground and walls are its `solids` (the base \
+map's terrain, collision and baked light are not taken) (docs/modding/content.md#maps). **Preview**: the lighting of a \
+mod's map."""
+params = [
+  { name = "def", type = "value", doc = "The map: `{ id, base, starts, actors?, solids?, newGame? }` (docs/modding/content.md#maps)" },
+]
+ts = "map(def: ContentMap): string"
+returns = { type = "string", doc = "The map's name in the game, such as `M1a2b3c4d_Hollow`: what `world.travel` takes." }
 
 [[function]]
 name = "sound"

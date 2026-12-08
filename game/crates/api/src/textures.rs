@@ -20,10 +20,17 @@
 //! The renderer then asks for the replacements and their images ([`State`], through `longshot-game`'s
 //! `game_texture_replacement*`). With no pack nothing is read: not the index, not a file of the game. Everything made
 //! here is made from the player's game and stays in `modcache/`, on the player's PC.
+//!
+//! The title screen's logo (`longshot/title-screen`'s `setLogo`) is a replacement too, a live one: when the start is
+//! asked for it ([`start`]'s `title_logo`), the logo's textures are named from the index like a pack's, but their image
+//! is the one a mod sets while the game runs ([`set_title_logo`]). They are on only while a logo is set (none: the game's
+//! own is drawn), and each change is a new stamp ([`title_logo_stamp`]), so a new logo is another replacement, as an
+//! edited pack image is.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use content::assets::ktx2;
 use content::assets::png::{self, Image, encode_rgba};
@@ -101,9 +108,136 @@ pub struct Replacement {
     pub label: String,
     /// The mod whose image it is.
     pub mod_id: String,
-    /// The image's size and time when read: an edited image is another replacement.
+    /// The image's size and time when read: an edited image is another replacement (a live one's: the logo's
+    /// stamp, [`title_logo_stamp`]).
     pub stamp: (u64, u64),
+    /// A live one's part: its image the one a mod sets while the game runs ([`live_image`]), not `image`.
+    pub live: Option<Live>,
+    /// The texture's width, in pixels.
+    pub width: u32,
+    /// Its height.
+    pub height: u32,
 }
+
+/// A live replacement's part of the title screen's logo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Live {
+    /// The logo (`Logo_<language>_00`, in the title's and the common layouts): the image set, in the texture's
+    /// proportions (padded, never stretched).
+    Logo,
+    /// A glow over the logo's rectangle (`Logo_GlowL_`, `Logo_GlowS_`): a mask the layout colours, blank while an
+    /// image is set (a glow of the game's shape, gold, would ring another logo).
+    Mask,
+}
+
+/// Which part of the logo the index's texture `name` of `file` is, if any.
+#[must_use]
+pub fn title_logo_part(file: &str, name: &str) -> Option<Live> {
+    let f = file.strip_prefix("UI/Layout2Archive/")?;
+    if !(f.starts_with("Title.") || f.starts_with("Common.")) {
+        return None;
+    }
+    let rest = name.strip_prefix("Logo_")?.strip_suffix("_00")?;
+    let language = |s: &str| s.len() == 4 && s.chars().all(|c| c.is_ascii_alphabetic());
+    if language(rest) {
+        return Some(Live::Logo);
+    }
+    let glow = rest.strip_prefix("GlowL_").or_else(|| rest.strip_prefix("GlowS_"))?;
+    language(glow).then_some(Live::Mask)
+}
+
+/// The logo a mod set (its PNG), and the stamp that moves with each change.
+struct TitleLogo {
+    png: Option<Arc<[u8]>>,
+    stamp: u64,
+}
+
+static TITLE_LOGO: Mutex<TitleLogo> = Mutex::new(TitleLogo { png: None, stamp: 1 });
+/// The logo's stamp, 0 while none is set: read once a frame without the lock (`longshot-game`'s
+/// `game_texture_replacements_generation` publishes the replacements again when it moves).
+static TITLE_LOGO_STAMP: AtomicU64 = AtomicU64::new(0);
+/// A start (or a reload) found the logo's textures and made them live replacements.
+static LOGO_FOUND: AtomicBool = AtomicBool::new(false);
+static STAND_IN_SWAPPABLE: AtomicBool = AtomicBool::new(false);
+
+fn title_logo() -> std::sync::MutexGuard<'static, TitleLogo> {
+    TITLE_LOGO.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether this start can swap the logo (its textures are live replacements; the fake game's always can).
+#[must_use]
+pub fn title_logo_swappable() -> bool {
+    STAND_IN_SWAPPABLE.load(Ordering::Relaxed) || LOGO_FOUND.load(Ordering::Relaxed)
+}
+
+/// The fake game's (mod test's) start: the logo swappable, as a game run with a mod listing `ui.title`.
+pub fn stand_in_logo_swappable(on: bool) {
+    STAND_IN_SWAPPABLE.store(on, Ordering::Relaxed);
+}
+
+/// The logo a mod set now (its PNG), `None` for the game's own.
+#[must_use]
+pub fn title_logo_png() -> Option<Arc<[u8]>> {
+    title_logo().png.clone()
+}
+
+/// The logo shown from now on: a PNG (checked by the caller), or `None` for the game's own. False when it was so already.
+/// Any thread.
+pub fn set_title_logo(png: Option<Vec<u8>>) -> bool {
+    let mut t = title_logo();
+    if t.png.as_deref() == png.as_deref() {
+        return false;
+    }
+    t.png = png.map(Arc::from);
+    t.stamp += 1;
+    TITLE_LOGO_STAMP.store(if t.png.is_some() { t.stamp } else { 0 }, Ordering::Release);
+    true
+}
+
+/// The logo's stamp: 0 while none is set (the live replacements are then left out: the game's own is drawn), else a
+/// number that moves with each change (a live replacement's [`Replacement::stamp`], so a new logo is another
+/// replacement to the renderer). Any thread, no lock.
+#[must_use]
+pub fn title_logo_stamp() -> u64 {
+    TITLE_LOGO_STAMP.load(Ordering::Acquire)
+}
+
+/// `img` centred on a transparent canvas of the proportions `width` x `height` (the texture's), at the image's own
+/// scale: the layout stretches the texture over its rectangle, so the image keeps its shape. `None` past `max_side`.
+fn padded(img: Image, width: u32, height: u32, max_side: u32) -> Option<Image> {
+    let (iw, ih, tw, th) =
+        (u64::from(img.width), u64::from(img.height), u64::from(width.max(1)), u64::from(height.max(1)));
+    let (cw, ch) = if iw * th >= ih * tw { (iw, (iw * th).div_ceil(tw)) } else { ((ih * tw).div_ceil(th), ih) };
+    let (cw, ch) = (u32::try_from(cw).ok()?, u32::try_from(ch).ok()?);
+    if cw > max_side || ch > max_side {
+        return None;
+    }
+    let (x0, y0) = ((cw - img.width) / 2, (ch - img.height) / 2);
+    let mut rgba = vec![0u8; cw as usize * ch as usize * 4];
+    let row = img.width as usize * 4;
+    for y in 0..img.height as usize {
+        let at = ((y0 as usize + y) * cw as usize + x0 as usize) * 4;
+        rgba[at..at + row].copy_from_slice(&img.rgba[y * row..(y + 1) * row]);
+    }
+    Some(Image { width: cw, height: ch, rgba })
+}
+
+/// A live replacement's image now (`None`: none set, or `r` is a pack's: the game's own is drawn), at most `max_side`
+/// a side (0: [`MAX_SIDE`]); why not, for the log.
+#[must_use]
+pub fn live_image(r: &Replacement, max_side: u32) -> Option<Result<Image, String>> {
+    let part = r.live?;
+    let png = title_logo().png.clone()?;
+    let max_side = if max_side == 0 || max_side > MAX_SIDE { MAX_SIDE } else { max_side };
+    Some(match part {
+        Part::Mask => Ok(Image { width: 1, height: 1, rgba: vec![0; 4] }),
+        Part::Logo => png::decode_rgba(&png, max_side).map_err(|e| e.to_string()).and_then(|img| {
+            padded(img, r.width, r.height, max_side)
+                .ok_or_else(|| format!("over {max_side} pixels a side once fit in the logo's shape"))
+        }),
+    })
+}
+use Live as Part;
 
 /// What [`start`] worked out.
 #[derive(Debug, Default)]
@@ -280,7 +414,7 @@ impl Walk<'_> {
 
 /// The start: the packs among `mods` (each mod that loads and lists `gfx.textures`, in the Mods tab's order) read,
 /// with the recipes; `cache_dir` the mods' cache folder (`modcache/`).
-pub fn start(disk: &dyn Disk, game: &dyn Game, cache_dir: &Path, mods: &[Pack]) -> State {
+pub fn start(disk: &dyn Disk, game: &dyn Game, cache_dir: &Path, mods: &[Pack], title_logo: bool) -> State {
     let mut log = Log(Vec::new());
     let mut recipes = Recipes::default();
     let mut packs: Vec<(&Pack, bool)> = Vec::new();
@@ -300,8 +434,9 @@ pub fn start(disk: &dyn Disk, game: &dyn Game, cache_dir: &Path, mods: &[Pack]) 
         packs.push((m, own));
     }
     let mut state = State { recipes, ..State::default() };
-    // (no pack: nothing read, not even the index)
-    let Some(index) = (!packs.is_empty()).then(|| read_index(disk, game, cache_dir, &mut log)).flatten() else {
+    // (no pack and no title logo asked for: nothing read, not even the index)
+    let Some(index) = (!packs.is_empty() || title_logo).then(|| read_index(disk, game, cache_dir, &mut log)).flatten()
+    else {
         state.log = log.0;
         return state;
     };
@@ -367,6 +502,22 @@ pub fn start(disk: &dyn Disk, game: &dyn Game, cache_dir: &Path, mods: &[Pack]) 
             ));
         }
     }
+    // (the title screen's logo: its textures live replacements, unless a pack replaces one, which then keeps it)
+    let mut live: HashMap<usize, Live> = HashMap::new();
+    if title_logo {
+        for (k, e) in index.entries().iter().enumerate() {
+            if e.kind == rules::Kind::Plain2d
+                && !picks.contains_key(&k)
+                && let Some(part) = title_logo_part(&e.file, &e.name)
+            {
+                live.insert(k, part);
+            }
+        }
+        log.info(format!("title screen: the logo's {} textures can be swapped while the game runs", live.len()));
+        if !live.is_empty() {
+            LOGO_FOUND.store(true, Ordering::Relaxed);
+        }
+    }
     // (each picked texture's numbers, from the file the game is served for it: a file at a time)
     let hashes_path = cache_dir.join(HASHES_NAME);
     let mut known: Vec<Known> =
@@ -375,7 +526,7 @@ pub fn start(disk: &dyn Disk, game: &dyn Game, cache_dir: &Path, mods: &[Pack]) 
     let mut used = vec![false; known.len()];
     let lookup: HashMap<(String, String), usize> =
         known.iter().enumerate().map(|(i, k)| ((k.source.clone(), k.name.clone()), i)).collect();
-    let mut order: Vec<usize> = picks.keys().copied().collect();
+    let mut order: Vec<usize> = picks.keys().chain(live.keys()).copied().collect();
     order.sort_by(|&a, &b| index.entries()[a].file.cmp(&index.entries()[b].file).then(a.cmp(&b)));
     let (mut from_cache, mut missing) = (0, 0);
     let mut file: Option<(String, Option<Vec<u8>>)> = None;
@@ -424,7 +575,8 @@ pub fn start(disk: &dyn Disk, game: &dyn Game, cache_dir: &Path, mods: &[Pack]) 
             n
         };
         let (image, mod_id) = picks.remove(&k).unwrap_or_default();
-        let stamp = disk.meta(&image).unwrap_or_default();
+        let part = live.get(&k).copied();
+        let stamp = if part.is_some() { (0, 0) } else { disk.meta(&image).unwrap_or_default() };
         state.replacements.push(Replacement {
             stamp,
             hash: numbers.hash,
@@ -432,7 +584,10 @@ pub fn start(disk: &dyn Disk, game: &dyn Game, cache_dir: &Path, mods: &[Pack]) 
             size: numbers.size,
             image,
             label: e.label(),
-            mod_id,
+            mod_id: if part.is_some() { "the title screen".to_owned() } else { mod_id },
+            live: part,
+            width: e.width,
+            height: e.height,
         });
     }
     // (what was worked out, kept for the next start: this run's alone)
@@ -442,7 +597,7 @@ pub fn start(disk: &dyn Disk, game: &dyn Game, cache_dir: &Path, mods: &[Pack]) 
     }
     log.info(format!(
         "texture packs: {} textures replaced ({from_cache} known from the last start)",
-        state.replacements.len()
+        state.replacements.iter().filter(|r| r.live.is_none()).count()
     ));
     state.log = log.0;
     state

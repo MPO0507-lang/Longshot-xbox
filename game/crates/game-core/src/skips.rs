@@ -85,6 +85,16 @@ pub fn done() -> u32 {
     DONE.load(Ordering::Relaxed)
 }
 
+/// The names skipped now, in their order (none while no mod skips anything): the fake game's `game.skips`.
+#[must_use]
+pub fn names() -> Vec<String> {
+    NAMES
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_deref()
+        .map_or_else(Vec::new, |n| n.iter().map(|e| String::from_utf8_lossy(e.bytes()).into_owned()).collect())
+}
+
 /// The names skipped from now on (none: no skip) (`game_skips_set`). Copied, at most [`layout::SKIPS_MAX`], each cut
 /// to [`layout::NAME_CAP`] - 1 bytes. Any thread.
 pub fn set<S: AsRef<str>>(names: &[S]) -> Result<(), SkipsError> {

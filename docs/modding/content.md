@@ -134,6 +134,34 @@ change is its parameters, its table rows and its model:
 It behaves as what it copies, unless you give it a behaviour of your own: a [scripted component](behaviour.md) (`scripts`)
 or a changed copy of its [behaviour tree](behaviour.md#trees), [new nodes](behaviour.md#new-nodes) and all.
 
+### A talk of its own
+
+A copy of one of the game's characters talks as that character does: its schedule (its `AISchedule` component) starts
+the character's own talk as Link talks to it, an event flow that names its cast, and the game makes each one of the cast
+it does not find (a second of the character, the friend it talks with) for as long as the talk lasts. **`talk`** gives
+the copy a talk of your own: the name of an EventSetting row (`RSDB/EventSetting`) that every schedule of its copied
+schedule starts in its place (the default's and the story's, each the one talk; its other entries, a near balloon, go).
+The row and its flow are your patches: a row copied from a talk of the game's, its `FlowchartFileName` your flow
+(`Work/Event/EventFlow/<name>.evfc`), and the flow made `from` a game talk whose only character is the one who started
+it (`Npc_EventStarter`: whoever Link talks to), so no one else is cast in ([event flows](files.md#event-flows)):
+
+```ts
+const said = flag({ id: "Said", kind: "bool" });
+patch({ target: "Event/EventFlow/Mb_Talk_Smith.bfevfl.zs", from: "Event/EventFlow/Npc_Hylia_001_Adult.bfevfl.zs",
+  flow: [
+    { op: "action", id: "Hi", actor: "Npc_EventStarter", action: "EventTalk",
+      params: { MessageId: `${file}:Hi`, IsCloseDialog: true /* the game's other EventTalk params */ } },
+    { op: "entry", id: "Start", entry: "Talk", to: "Hi" } ] });
+patch({ target: "RSDB/EventSetting.Product.111.rstbl.byml.zs",
+  rows: [{ op: "add", key: "Mb_Talk_Smith", from: "Npc_Hylia_001_Adult_D_T",
+           set: { FlowchartFileName: "Work/Event/EventFlow/Mb_Talk_Smith.evfc" } }] });
+actor({ id: "Smith", from: "Npc_Hylia_035_Child", talk: "Mb_Talk_Smith" });
+```
+
+A copy that only borrows a character's body is made from a plain character of the game's with that character's
+body taken in (`add: [{ ref, from }]` of its `ModelInfo`, `Animation`, `AS`, `BSA`, `Physics`...): its behaviour and
+schedule are the plain one's. With a [schedule](#a-schedule) as well, the talk goes into the same schedule.
+
 ### Changing the game's actors
 
 A copy is a new actor, placed where you place it. To change **the game's own** actor, every one the game places, give
@@ -149,7 +177,7 @@ changeActor({
 });
 ```
 
-It takes `model` (yours, or a game model's: `modelOf`), `skin`, `components`, `add`, `remove`, `rows` (the actor's own
+It takes `model` (yours, or a game model's: `modelOf`), `skin`, `components`, `add`, `remove`, `gameParams`, `rows` (the actor's own
 rows in `ActorInfo`, `GameActorInfo` and `PouchActorInfo`: set where the row has the path) and `animations`, as `actor()`
 does; not `scripts` and not `id` (it is the game's actor, under its own name). Its pack is your copy of the game's actor's
 pack, changed in place: its own ActorParam with the references you change, its component files with your changes. One
@@ -195,7 +223,9 @@ actor({
   integer stays one, rounded): your change follows the player's game and the other mods' changes of it.
 - **`add`**: components it gets, at most 32: `{ ref, file }`, a component file the pack has
   (`Component/<Folder>/<Name>.<type>.bgyml`), or `{ ref, from }`, another actor's component of that reference, copied
-  from that actor's pack with the files it needs.
+  from that actor's pack with the files it needs. A component added may be changed in `components` too: the file added
+  is the one changed, copied under your actor's name (the paddle ship's `DynamicNavMesh` added to another actor with
+  `{ NavMeshSourceFileName: "" }`). One removed may not be.
 - **`remove`**: references it loses, at most 32: the game's own way, the reference set to `""`. A removal is
   **refused** (and the actor not added: the log says why) when the actor's own behaviour trees have a node of that
   component's name (`LiftableRef` and a node `Query...Liftable...`). The game's code may also use one it expects:
@@ -205,6 +235,48 @@ actor({
 
 Which components an actor has, and which paths each has, are the player's game's: read them with
 [`read.component`](#reading-the-games-data), or typed by `Longshot.exe mod types --game` ([below](#component-types)).
+
+### Game parameters
+
+Some of an actor's parameters are not components: they are the entries of its **GameParameterTable** (the component
+`GameParameterTableRef`), a file whose `Components` name one file each, as `ShowItemReplaceEventParam` (what the
+character does when Link shows it an item), `NpcSpecialParam` or `TerrorReceivePosOffsetParam`. A table has a `$parent`
+table too: a character's own entries over its family's. **`gameParams`** gives the actor entries of its own, by the
+entry's name (at most 16):
+
+- **`from`**: the actor whose entry is copied, from its pack (its table, then its table's parents'), with the files it
+  names that only its pack has. Left out: the actor's own entry.
+- **`set`**: [paths](files.md#typed-patches-changing-keys-not-whole-files) inside the entry's file and their values (and
+  relative values), as `components`' are.
+
+The actor gets its own table: a copy of its own (its other entries and its parent kept) that names each entry's copy.
+Its `components` may change the table as well (`GameParameterTable: { ... }`); `remove`ing it is refused with
+`gameParams`.
+
+**A character that wants an item.** The game's own: Link picks a trade item (the Wake-Up Cucco) in the pause menu and
+uses it before a character; the game holds it up and plays the event the character's `ShowItemReplaceEventParam` names
+for that item's type (`ShowItemType`), or Link's "This doesn't seem useful here..." where none does: from where Link
+can talk to the character (its Talk prompt shown). Talon's entry wants the cucco; a copy of his, its event a talk of
+yours:
+
+```ts
+actor({
+  id: "Smith",
+  from: "Npc_Hylia_035_Child",
+  talk: "Mb_Talk_Smith",
+  gameParams: {
+    ShowItemReplaceEventParam: {
+      from: "Npc_Hylia_Talon_Child",           // its ShowItemType: the cucco's
+      set: { "ShowItemReplaceEventParamList/0/EventName":
+               "Work/Event/EventSetting/Mb_Smith_Cucco.engine__event__EventSettingParam.gyml" },
+    },
+  },
+});
+```
+
+The event is an EventSetting row's (`RSDB/EventSetting`), named as the game names its own:
+`Work/Event/EventSetting/<row>.engine__event__EventSettingParam.gyml` (your row and its flow: [a talk of its
+own](#a-talk-of-its-own)).
 
 ### Component types
 
@@ -686,6 +758,131 @@ archive, `Sound/Resource/*.bars.zs`). The game plays the first part of such a so
 the archive in memory and the rest from a stream of its own, so replacing one means rebuilding the archive, its
 metadata and its prefetch exactly; until that writer exists, a mod's own short sounds are played with
 [longshot/audio](audio.md).
+
+## Maps
+
+```ts
+import { map } from "longshot/content";
+import world from "longshot/world";
+
+const hollow = map({
+  id: "Hollow",
+  base: "SageRoom",                                   // the game map whose settings it takes: light set, sky, sound
+  starts: [{ name: "Gate", position: [0, 100, 0], turn: 180 }],
+  solids: [
+    { position: [0, 99.5, 0], size: [40, 1, 40] },             // its floor: an invisible slab, top at 100
+    { position: [0, 102, -20], size: [40, 6, 1] },             // a wall
+    { position: [8, 101, 4], size: [3, 2, 3], turn: 30 },      // a block, turned
+  ],
+  actors: [{ actor: "Obj_Pot_A_01", position: [2, 100.2, 2] }],
+});
+// later, in the mod's runtime: await world.travel(hollow)
+```
+
+`map` makes a map of your own, a scene the game loads as it loads its own, named `<word>_<id>` (its placements in
+`Banc/<word>/`). The content stage makes its entries on the player's PC: its row of the game's map table
+(`RSDB/GameBancInfo`, a copy of the `base` map's row), its parameters (a `GameBancParam` whose `$parent` is the base's,
+its baked light off), its two placement files (each arrival point's doorway in the static one; the arrival points, as
+`StartPos` placements, and the actors in the dynamic one), its arrival points (`StartPos.byml`), its areas
+(`LocationArea.byml`) and its collision (`Phive/StaticCompoundBody/<word>/<name>.Nin_Ounce_NVN2.bphsc`, written from
+its `solids`). The map is a
+destination: `world.travel(<its name>)` takes Link to its first arrival point, through the game's map change (its
+loading screen), or to another with `world.travel(<its name>, { start: "<arrival>" })`, facing its `turn`. Nothing of the game ships: the base map is named, never copied. Needs `content.add`; returns the map's
+name.
+
+| Field | What | Left out |
+|---|---|---|
+| `id` | the mod's own name for it | (required) |
+| `base` | a game map's name (a row of `RSDB/GameBancInfo`): its engine settings are the map's | (required) |
+| `sky` | a game map's parameters' name (`Banc/GameBancParam/<sky>.game__banc__GameBancParam.bgyml`: `DeathMountainTrail_Child`): its sky, light and weather (`EnvSetName`, `CloudEnvType`, `EnvEffectType`, read from the player's game) in place of the base's, so a map on a dungeon's base (`SageRoom`) stands under the open sky. When that map's world goes through the day (a field's world manager, its time tables of palettes), the map gets a world of its own over it: the same times, sun and moon, each palette the game's but for its sky light (`BgDifIntensity`, a quarter of it: the game's maps shade it by their baked probes, which a mod's map has not), so the game's actors in it are lit by the hour as the map's own meshes are. Nothing else of that map (its ground, foliage, location) | the base's |
+| `clock` | `true`: the hour passes there, as in the game's fields (Hyrule Field, Death Mountain Trail), so a field's sky (`sky`) goes through the day and night (`IsEnableTimerCounting` true, and `IsSunSongMakesMiddleTime` false: a village's key, what stops the clock in Kakariko or Kokiri Forest); `false`: time stands still there, as in the game's dungeons | the base's |
+| `starts` | 1 to 16 arrival points: `{ name, position: [x, y, z], turn }` (`turn` in degrees about the up axis) | (required) |
+| `actors` | up to 1024 of the game's actors placed: `{ actor, position, rotate?, scale?, static?, params?, name?, links?, flag?, presence? }` (`rotate` in radians; `static: true` in the map's static placements, where the game's own maps keep their scenery, as Zora's Domain its water planes; else the dynamic ones). `params` is the placement's own parameters (its `Dynamic`), as the game's maps write them: a chest's contents (`Obj_TBox_A_01`, `{ Drop__DropActor: "TBox_Rupee_Purple" }`), a Gold Skulltula hidden in a tree's crown that drops when Link rolls into it (`Enemy_Skulltula_Gold` 7.7 m over an `Obj_Tree_A_01`, upside down (`rotate: [π, yaw, π]`), static, `{ Enemy_Skulltula_Gold_AppearPopOut: true, Enemy_Skulltula_Gold_AppearPlayerCheck: true, ... }`, linked to the `DestinationAnchor` named `AvoidTarget` it drops to, as Kakariko's). `name` is the placement's name; `links` its links to the map's other actors, `{ to, type? }`, `to` one's index in `actors`, `type` the game's (`Reference` when left out): a box (`Obj_BrokenBox_A_06`) linked to the Gold Skulltula inside it (`{ Enemy_Skulltula_Gold_AppearPopOut: true }`, at the box's place), as Hyrule Field's. `flag` (`true`, or `{ reset }`: the game's reset type, 24 when left out) gives the placement its saved done flag, a `Bool64bitKey` by its id, as the game's Gold Skulltulas and chests have; it needs `save.flags`. `presence` (`{ flag, not? }`) puts it there only while that flag is true (false with `not: true`): the game's `Presence`, as Kakariko's water plane is gone once its event has played; `flag` is a game flag by its name or the mod's own (`":Name"`, as `content.flag` makes it), so a Gold Skulltula comes only once a mod sets the flag of its tree struck. `rail` (2 to 64 points, each `[x, y, z]`) is the rail it moves along, written in the same placement file and named by its `Rails`, as the game's: a grotto's bean leaf (`Obj_Plant_MagicBeanLeaf_A_02`) from the grotto's floor up to the field. A game actor's static body (a tree's trunk, a house's walls, a cliff: what the game bakes into its own maps' compounds, from its Static and Dynamic placements alike) is baked into the map's compound where it stands (not an actor with `presence`: its body would stay once it is gone, a web burnt still a wall), read from the player's game (its Physics component's entities: no `MotionType`, a layer that hits, the default hit mask); an actor that moves (a box, a pot, a chest, a rock to break) makes its own body, as in the game's maps. Each part keeps the game's own material and what it hits (a primitive's `MaterialPresets`, a mesh's properties): a tree's trunk stops Link and its crown, which only the camera hits, is not a ledge he climbs. Each placed actor is its own actor in the compound, holding its bodies, as the game's maps write theirs: what Link bumps into is that actor's, so a tree he rolls into reacts (its leaves fall, a Gold Skulltula in its crown drops). `mod bodies --out <folder> <actor>...` writes the parts the player bumps into as OBJ files, to see in a modelling tool where a placed actor collides (the player's game's shapes: never in a mod). A whole number is an int, another a float; `{ value: 45, type: "float" }` names the type, for a whole float from a script (where `45.0` is `45`) | none |
+| `groups` | up to 256 AI groups, as the game's maps write their `AiGroups`: each `{ logic, refs }`, one of the game's logic modules by its path (`Logic/Module/<name>/<name>_<id>.logic.module.ain`) run over some of the map's actors. A ref `{ id, to, path? }` is an actor, by its index in `actors`, under the name the module knows it by (`Area_6575`: the game's module looks its actors up by these names); `{ id: "AiGroup", group, path? }` a group it holds (after it in `groups`, held by one group: its holder's only, not one of the map's). `path` is its path in the group, as the game's (`_5913/Area_6575`; the id when left out). A grotto's way in and out is the game's this way: `Gimmick_Ocarina_Appearance_01_Common_2983` over its `HidingHole_Entry_01` event request, area and two anchors, and `Gimmick_GetOnMagicBeanLeaf_A_02_Move_65e4` over its exit's, with the leaf on its `rail`. The groups are in the map's static placements: the actors they run over are `static` | none |
+| `solids` | up to 4096 invisible solid boxes, its floors and walls: `{ position, size, turn?, navmesh? }` (`position` the centre, `size` in metres, `turn` in degrees about the up axis; `navmesh: false` leaves it out of the map's `navmesh`, still in the way) | no collision |
+| `waters` | up to 256 boxes of water, as `solids` (`{ position, size, turn?, actor? }`, `position` the box's centre): Link swims and dives in them, their top the surface, and a `water` ray hits that top; written in the map's collision as the game's maps write theirs, so a map with waters has solids too. Each is drawn by a game water plane placed on its top in the map's static placements, scaled to its size: `actor` names it (`Obj_WaterPlane_A_01`, 10 m a side at scale 1, by default) | no water |
+| `navmesh` | where the game's characters find their way: `true` or `{ areas? }`, made by the game as the map loads ([A navmesh](#a-navmesh-made-by-the-game)) | none: `longshot/nav` finds nothing there, and the game's foes stand still |
+| `turf` | its grass: `{ from?, areas }`, the game's own short grass (Hyrule Field's turf: the foliage system's, not an actor) on its `solids`' tops ([Grass](#grass-the-games-turf)) | none |
+| `newGame` | the name of one of its `starts`: a new game begins there, in place of Kokiri Forest (one map of a mod); `true`: at the game's pick of its arrivals | the game's start |
+
+**Its ground and walls are its `solids`.** The game bakes every static actor's collision into its map's collision
+file (a Havok static compound), so an actor placed in a map of yours collides only if it makes its own body (a pot, a
+crate): the game's floor pieces and scaled invisible walls placed in it hold nothing. `solids` are written as that
+file, on the player's PC: Link stands on them and walks into them. They are invisible: draw the map's look with the
+game's pieces or `gfx.world` models over them. Together they are at most 4096 pieces of 50 m (a 3 km floor is 3600).
+The base's terrain and collision are not taken; its baked light is off.
+
+**Grass: the game's turf.** The short grass of Hyrule Field is no actor: it is the game's foliage system's turf, which
+a map names by its foliage scene and which the game lays from that scene's placement file. `turf` gives the map a
+scene of its own, made on the player's PC from the game scene `from` names (`HyruleField_Child` when left out): its
+turf settings (density, blades, roughness) with its turf alone on, and the turf's blades sampled every 0.5 m over each
+area, jittered, as the game's own files place them:
+
+```ts
+map({
+  id: "Meadow",
+  base: "SageRoom",
+  starts: [{ name: "Gate", position: [0, 100, 0] }],
+  solids: [{ position: [0, 99.5, 0], size: [80, 1, 80] }],
+  turf: { areas: [{ position: [0, 100, 10], size: [40, 30], kind: "Fresh" }] },
+});
+```
+
+Each area is a rectangle about `position` (`size` its width and depth in metres, at most 1024; `turn` degrees about the
+up axis), laid on the highest `solids` top under each spot within 2 m above `position`'s height and 8 m below (where
+there is none, no grass). `kind` is one of the game's turf kinds, as `Foliage/ResTurfList/Default` lists them
+(`Default`, `Fresh`, `FreshHalf`, `Wither`, `Kakariko`, ...; `Default` when left out); the scene `from` must have
+some of it (Hyrule Field has `Default`, `Fresh` and `FreshHalf`). Each blade's look (beside where it stands and its
+kind) is one of the game scene's own blades of that kind. At most 256 areas and a million blades a map (Hyrule Field
+has about 480,000). Seen in the game: Fresh turf in a campaign's town, standing on its ground. Not yet: the field's
+moss, stones, undergrowth and trees (the scene's other placements, off in a map's scene), and blades on ground that
+is not a solid's top.
+
+**A navmesh, made by the game.** The game's characters find their way over a map's navmesh: its NPCs' walks, its
+foes' moves (a Stalfos stands still on a map of none), `longshot/nav`'s paths. The game's own maps load theirs from a
+file made with its tools; a map of yours gets one the way the game makes one for a moving actor (its one such, the
+Shadow Temple's paddle ship, a `DynamicNavMesh` of no file): **at the map's load, by Havok's navmesh generation, from
+an actor's body.** `navmesh` adds that actor to the map, out of sight 60 m under its lowest ground: a copy of the
+paddle ship with no AI (so it stays where it is) whose body is a mesh the content stage writes on the player's PC
+(`Phive/Shape/Dcc/<map>__NavMesh`), of
+
+- its `solids`, every face (the game walks their tops, under their walls), but those of `navmesh: false`: left out
+  (no navmesh on them, the game's `DontGenerateNavMesh`, as its air walls), still in the way;
+- the bodies of the game's actors placed in it that the player bumps into (a tree's trunk, a fence), each as its
+  box, the smallest about the up axis (a village's actors' whole meshes, some 23 000 quads, stop the game as it makes
+  the navmesh);
+- `areas`: up to 8192 triangles of walkable ground of the map's own (`[[x, y, z], [x, y, z], [x, y, z]]`), where it
+  has no solid (a slope its look draws, a bridge).
+
+```ts
+map({
+  id: "Hollow",
+  base: "SageRoom",
+  starts: [{ name: "Gate", position: [0, 100, 0] }],
+  solids: [
+    { position: [0, 99.5, 0], size: [40, 1, 40] },
+    { position: [5, 100.5, 5], size: [2, 1, 2], navmesh: false },   // a counter: walked round, not on
+  ],
+  navmesh: { areas: [[[30, 100, 0], [34, 100, 0], [30, 100, 4]]] },
+});
+```
+
+Its body stops no one (its mesh's properties hit nothing, as the game's navmesh sources). Seen in the game: a copy of
+the paddle ship of no navmesh file gets one of its body at its load (`nav.closest` finds its deck), and with no AI it
+stays where it is placed. In the fake game no navmesh is made.
+
+**A new game in your map.** `newGame: "<start>"` makes a new game load the map where the game loads Kokiri Forest,
+Link at that arrival point: the game's root sequence (`Sequence/FormalSequence.root.ainb`) and its opening
+(`Sequence/Opening.module.ainb`) are changed on the player's PC from the player's own copies. The opening's map change
+puts Link at the point (its place and turn), and the event the map opens with is a travel's arrival (in place of the
+game's intro video): Link is drawn with his own camera from the first frame, with no travel after (confirmed in the
+game: a campaign's new game opens at its gate). Skip the opening's loading event with `longshot/rules`' `skips`
+(`Opening_LoadingKokiriForest`), as a campaign does. `newGame: true` loads the map at the game's pick of arrival (its
+first arrival point by name) with the opening's own events (skipped, its event camera can stay: a run saw it look away
+from Link; `world.travel(<map>, { start })` then takes Link where you want). A saved game loads where it was saved, as
+always. In the fake game (no game
+files) nothing is changed. **Preview**: the light of a map of yours is
+being worked out (docs/dev/reference/content.md#maps).
 
 ## Flags
 

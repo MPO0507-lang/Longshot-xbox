@@ -51,8 +51,8 @@ const misdeeds: { readonly [map: string]: () => unknown } = {
   // a field PlayerChanges does not have: ArgumentError
   // @ts-expect-error -- PlayerChanges has no "mana"
   "misbehave-write-no-field": () => player.set({ mana: 1 }),
-  // a flag of a kind no mod writes (the test makes it an enum): WriteRefusedError (reason "kind")
-  "misbehave-write-enum": () => flags.set("example.option", 1),
+  // a flag of a kind no mod writes (the test makes it a float): WriteRefusedError (reason "kind")
+  "misbehave-write-float": () => flags.set("example.speed", 1),
   // a counter past its 32 bits: ArgumentError
   "misbehave-write-overflow": () => flags.set("example.counter", 2 ** 31),
   // a write outside play (the test pauses the game in this map): no error, the call says false and writes nothing

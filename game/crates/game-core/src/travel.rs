@@ -328,10 +328,67 @@ pub const DESTINATIONS: &[Destination] = &[
 /// in it).
 pub const MARKET: usize = 3;
 
+/// Maps made by mods' content (`longshot/content`'s `map`), after [`DESTINATIONS`]: destination
+/// `DESTINATIONS.len() + k` is the k-th registered. Each map's names are kept for the rest of the run (at most
+/// [`MOD_MAPS`] of them), as the game's own are.
+static MOD_DESTINATIONS: Mutex<Vec<Destination>> = Mutex::new(Vec::new());
+/// Maps a run registers, at most.
+pub const MOD_MAPS: usize = 64;
+
+/// Registers a map of a mod's content as a destination (both ages arrive at `start`, through the game's plain
+/// arrival `Dm_SY_BancChangeArrive`), so `world.travel` and the teleport take Link there: its index, the same for the
+/// same map (its start is updated). `None` past [`MOD_MAPS`], or for a name of the game's own destinations.
+pub fn register_map(map: &str, start: &str) -> Option<usize> {
+    if map.is_empty() || DESTINATIONS.iter().any(|d| d.has_map(map)) {
+        return None;
+    }
+    let leak = |s: &str| -> &'static str { Box::leak(s.to_owned().into_boxed_str()) };
+    let mut extra = lock(&MOD_DESTINATIONS);
+    if let Some(k) = extra.iter().position(|d| d.has_map(map)) {
+        let d = &mut extra[k];
+        if d.child.is_some_and(|a| a.start != start) {
+            let arrival = at(d.child.map_or("", |a| a.map), leak(start), "Dm_SY_BancChangeArrive");
+            *d = Destination { name: d.name, child: Some(arrival), adult: Some(arrival) };
+        }
+        return Some(DESTINATIONS.len() + k);
+    }
+    if extra.len() >= MOD_MAPS {
+        return None;
+    }
+    let name = leak(map);
+    let arrival = at(name, leak(start), "Dm_SY_BancChangeArrive");
+    extra.push(Destination { name, child: Some(arrival), adult: Some(arrival) });
+    Some(DESTINATIONS.len() + extra.len() - 1)
+}
+
+/// Destination `index`: the game's ([`DESTINATIONS`]), then the mods' maps ([`register_map`]).
+#[must_use]
+pub fn destination(index: usize) -> Option<Destination> {
+    DESTINATIONS.get(index).copied().or_else(|| {
+        dev_maps();
+        lock(&MOD_DESTINATIONS).get(index - DESTINATIONS.len()).copied()
+    })
+}
+
+/// `HOS_TRAVEL_MAPS=<map>:<start>[,...]`: maps registered for a run, for working out a new map by hand before a mod's
+/// content makes it (docs/dev/reference/content.md#maps). Read once.
+fn dev_maps() {
+    static READ: std::sync::Once = std::sync::Once::new();
+    READ.call_once(|| {
+        let Some(list) = host_sys::paths::switch("HOS_TRAVEL_MAPS") else { return };
+        for item in list.split(',').filter(|i| !i.is_empty()) {
+            let (map, start) = item.split_once(':').unwrap_or((item, ""));
+            if register_map(map, start).is_some() {
+                log::info(&format!("travel: {map} is a destination (HOS_TRAVEL_MAPS), arriving at {start:?}"));
+            }
+        }
+    });
+}
+
 /// A destination's maps for the child and the adult (`hos_game_destination`), `None` past the last.
 #[must_use]
 pub fn destination_maps(index: usize) -> Option<(Option<&'static str>, Option<&'static str>)> {
-    DESTINATIONS.get(index).map(|d| (d.child.map(|a| a.map), d.adult.map(|a| a.map)))
+    destination(index).map(|d| (d.child.map(|a| a.map), d.adult.map(|a| a.map)))
 }
 
 /// The destination an input recording that starts on `map` is taken to, and the age it starts with (the input movie's
@@ -342,7 +399,9 @@ pub fn destination_of_map(map: &str, child: Option<bool>) -> Option<(usize, Opti
     if map.is_empty() {
         return None;
     }
-    DESTINATIONS.iter().enumerate().find_map(|(i, d)| {
+    dev_maps();
+    let extra = lock(&MOD_DESTINATIONS).clone();
+    DESTINATIONS.iter().chain(extra.iter()).enumerate().find_map(|(i, d)| {
         let as_child = d.child.is_some_and(|a| a.map == map);
         let as_adult = d.adult.is_some_and(|a| a.map == map);
         let hit = (child != Some(false) && as_child) || (child != Some(true) && as_adult);
@@ -523,6 +582,8 @@ struct Teleport {
     pending: Option<&'static str>,
     /// The last request is an age switch's the game answered 0, and has not taken yet.
     age_wait: Option<AgeWait>,
+    /// The start position the last request named in place of its destination's (sent again with it).
+    start: Option<&'static str>,
 }
 
 /// What Link's update keeps for travel: the teleport's state, the guest memory of its strings, and the refreshes'
@@ -563,6 +624,7 @@ impl Traveller {
                 resent: false,
                 pending: None,
                 age_wait: None,
+                start: None,
             },
             strings: 0,
             inventory_next: 0,
@@ -580,18 +642,32 @@ impl Traveller {
     /// (`actor` is his, the event's starter). What the request's answer is, is only logged and kept for the
     /// follow-up: [`Sent::accepted`].
     pub fn teleport(&mut self, g: &mut GuestCtx<'_>, actor: u64, index: usize) -> Result<Sent, Refusal> {
-        self.teleport_as(g, actor, index, None)
+        self.teleport_as(g, actor, index, None, None)
     }
 
-    /// [`teleport`](Self::teleport), to the map of the age `child` says, or of Link's own when `None`.
+    /// [`Self::teleport`], arriving at the start position `start` of the map in place of the destination's own
+    /// (`world.travel`'s `start`; [`ask_teleport_at`]).
+    pub fn teleport_at(
+        &mut self,
+        g: &mut GuestCtx<'_>,
+        actor: u64,
+        index: usize,
+        start: Option<&'static str>,
+    ) -> Result<Sent, Refusal> {
+        self.teleport_as(g, actor, index, None, start)
+    }
+
+    /// [`teleport`](Self::teleport), to the map of the age `child` says, or of Link's own when `None`, arriving at the
+    /// start position `start` of the map in place of the destination's own (`world.travel`'s `start`; [`ask_teleport_at`]).
     fn teleport_as(
         &mut self,
         g: &mut GuestCtx<'_>,
         actor: u64,
         index: usize,
         child: Option<bool>,
+        start: Option<&'static str>,
     ) -> Result<Sent, Refusal> {
-        let d = DESTINATIONS.get(index).ok_or(Refusal::NoSuchDestination)?;
+        let d = destination(index).ok_or(Refusal::NoSuchDestination)?;
         let now = host_sys::time::now_ns();
         if self.last.requested_at != 0 && now - self.last.requested_at < TELEPORT_GAP_NS {
             log::info("cheats: teleport ignored, a request is still in progress");
@@ -616,10 +692,13 @@ impl Traveller {
             true
         });
         let age = if child { "child" } else { "adult" };
-        let Some(to) = d.arrival(child) else {
+        let Some(mut to) = d.arrival(child) else {
             log::info(&format!("cheats: teleport {index} has no {age} map"));
             return Err(if child { Refusal::NoChildMap } else { Refusal::NoAdultMap });
         };
+        if let Some(start) = start {
+            to.start = start;
+        }
 
         // The event reads its string arguments after this request returns, so they live in memory that stays.
         if self.strings == 0 {
@@ -691,6 +770,7 @@ impl Traveller {
         self.last.resent = false; // (a new request: the follow-up may send it once more)
         self.last.destination = index;
         self.last.pending = ok.then_some(to.map);
+        self.last.start = start;
         self.last.answer = answer;
         self.last.age_wait = None;
         log::info(&format!(
@@ -729,7 +809,7 @@ impl Traveller {
             if child { "child" } else { "adult" },
             if child { "adult" } else { "child" },
         ));
-        let sent = self.teleport_as(g, actor, target, Some(!child)).inspect_err(|_| {
+        let sent = self.teleport_as(g, actor, target, Some(!child), None).inspect_err(|_| {
             log::info("cheats: age toggle not made, the map change was not requested");
         })?;
         if sent.accepted {
@@ -794,9 +874,9 @@ impl Traveller {
                  sending it again"
             ));
             self.last.requested_at = 0;
-            let destination = self.last.destination;
+            let (destination, start) = (self.last.destination, self.last.start);
             let wait = self.last.age_wait.take();
-            let sent = self.teleport_as(g, actor, destination, wait.map(|w| w.child));
+            let sent = self.teleport_as(g, actor, destination, wait.map(|w| w.child), start);
             self.last.resent = true; // (teleport set it for a new request: this one is the same)
             match sent {
                 Ok(sent) if sent.accepted => {
@@ -1049,8 +1129,8 @@ pub struct Ticket(pub i32);
 /// What was asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ask {
-    /// A teleport to the destination of that number.
-    Teleport(usize),
+    /// A teleport to the destination of that number, at the start position named (`None`: the destination's own).
+    Teleport(usize, Option<&'static str>),
     /// The age switch, to the adult (`true`) or the child. The age wanted is checked when it is taken (the asker's
     /// sample of Link's age can be old): Link already that age, nothing is done.
     Age {
@@ -1161,7 +1241,44 @@ fn ask(a: Ask) -> Ticket {
 /// Asks for a teleport to destination `index` (`hos_game_teleport_ask`), taken at Link's next update in play; `None`
 /// for no such destination. A later ask replaces one not taken yet.
 pub fn ask_teleport(index: usize) -> Option<Ticket> {
-    (index < DESTINATIONS.len()).then(|| ask(Ask::Teleport(index)))
+    ask_teleport_at(index, None)
+}
+
+/// Asks for a teleport to destination `index` arriving at the start position `start` of its map (`world.travel`'s
+/// `start`), in place of the destination's own: as [`ask_teleport`]. `None` for no such destination, or a name that
+/// is no start position's (empty, longer than [`START_NAME_MAX`], a character other than a letter, a digit or `_`).
+pub fn ask_teleport_at(index: usize, start: Option<&str>) -> Option<Ticket> {
+    let start = match start {
+        None => None,
+        Some(s) => Some(start_name(s)?),
+    };
+    destination(index).is_some().then(|| ask(Ask::Teleport(index, start)))
+}
+
+/// A start position's name, at most this long.
+pub const START_NAME_MAX: usize = 64;
+/// Start names kept (each kept once, for the requests' strings): past this many, a new one is refused.
+const START_NAMES: usize = 256;
+static START_NAMES_KEPT: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+/// `name` kept for the run (the same name, the same copy), if it can be a start position's.
+fn start_name(name: &str) -> Option<&'static str> {
+    let ok = !name.is_empty()
+        && name.len() <= START_NAME_MAX
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    if !ok {
+        return None;
+    }
+    let mut kept = lock(&START_NAMES_KEPT);
+    if let Some(k) = kept.iter().find(|k| **k == name) {
+        return Some(k);
+    }
+    if kept.len() >= START_NAMES {
+        return None;
+    }
+    let leaked: &'static str = Box::leak(name.to_owned().into_boxed_str());
+    kept.push(leaked);
+    Some(leaked)
 }
 
 /// Asks for the age switch to the adult (`true`) or the child (`hos_game_age_ask`), as a teleport is asked.
@@ -1870,12 +1987,35 @@ mod tests {
     }
 
     #[test]
+    fn a_mods_map_is_a_destination_after_the_games() {
+        let n = DESTINATIONS.len();
+        let i = register_map("M0123abcd_Hollow", "Hollow_Gate").expect("registered");
+        assert!(i >= n, "after the game's own");
+        assert_eq!(register_map("M0123abcd_Hollow", "Hollow_Gate"), Some(i), "the same map, the same index");
+        let d = destination(i).expect("found");
+        assert_eq!(
+            (d.name, d.child.map(|a| a.start), d.adult.map(|a| a.boot)),
+            ("M0123abcd_Hollow", Some("Hollow_Gate"), Some("Dm_SY_BancChangeArrive"))
+        );
+        assert_eq!(destination_maps(i), Some((Some("M0123abcd_Hollow"), Some("M0123abcd_Hollow"))));
+        assert_eq!(destination_of_map("M0123abcd_Hollow", Some(false)).map(|(k, _)| k), Some(i), "travel finds it");
+        assert_eq!(register_map("M0123abcd_Hollow", "Hollow_Back"), Some(i));
+        assert_eq!(destination(i).and_then(|d| d.child).map(|a| a.start), Some("Hollow_Back"), "its start updated");
+        assert_eq!(register_map("KokiriForest_Child", "x"), None, "not a game destination's map");
+        assert_eq!(register_map("", "x"), None);
+        assert!(destination(n + MOD_MAPS).is_none());
+    }
+
+    #[test]
     fn the_destinations_are_the_menus() {
         assert_eq!(DESTINATIONS.len(), 31);
         assert_eq!(DESTINATIONS[MARKET].name, "Market");
         assert_eq!(destination_maps(16), Some((None, Some("GerudoFortress_Adult"))), "the fortress has no child map");
         assert_eq!(destination_maps(4), Some((Some("HyruleCastle"), Some("GanonCastle"))));
-        assert_eq!(destination_maps(31), None);
+        assert!(
+            destination_maps(31).is_none_or(|(c, _)| c.is_some_and(|m| m.starts_with('M'))),
+            "past the game's: a mod's map or none"
+        );
         for d in DESTINATIONS {
             for a in [d.child, d.adult].into_iter().flatten() {
                 // (each string fits its 128 bytes of the request's block, its NUL included)
@@ -1943,20 +2083,36 @@ mod tests {
     #[test]
     fn the_queue_keeps_one_ask_and_its_outcome() {
         let mut q = BridgeQueue::new();
-        let first = q.ask(Ask::Teleport(2));
+        let first = q.ask(Ask::Teleport(2, None));
         let second = q.ask(Ask::Age { adult: true });
         assert_eq!(q.state(first), TicketState::Gone, "replaced by a later ask");
         assert_eq!(q.state(second), TicketState::Waiting);
         assert_eq!(q.take(), Some((second, Ask::Age { adult: true })));
         assert_eq!(q.take(), None);
         assert_eq!(q.state(second), TicketState::Waiting, "being taken");
-        let third = q.ask(Ask::Teleport(5));
+        let third = q.ask(Ask::Teleport(5, None));
         q.finish(second, Outcome::AlreadyThatAge);
         assert_eq!(q.state(second), TicketState::Done(Outcome::AlreadyThatAge));
         q.cancel(third);
         assert_eq!(q.state(third), TicketState::Gone);
         assert_eq!(q.take(), None, "a cancelled ask is not taken");
         assert_eq!(q.state(Ticket(0)), TicketState::Gone);
+    }
+
+    #[test]
+    fn a_travel_may_name_the_start_it_arrives_at() {
+        // (a mod's map arrives at its first start unless the travel names another: world.travel's start)
+        let start = start_name;
+        assert_eq!(start("Gate"), Some("Gate"));
+        assert!(std::ptr::eq(start("Gate").unwrap(), start("Gate").unwrap()), "one copy a name");
+        assert_eq!(start(""), None);
+        assert_eq!(start("Bad Name"), None, "a start's name is letters, digits and _");
+        assert_eq!(start(&"x".repeat(START_NAME_MAX + 1)), None);
+        let mut q = BridgeQueue::new();
+        let t = q.ask(Ask::Teleport(3, start("FromCinderHall")));
+        assert_eq!(q.take(), Some((t, Ask::Teleport(3, Some("FromCinderHall")))));
+        assert_eq!(ask_teleport_at(usize::MAX, Some("Gate")), None, "no such destination");
+        assert_eq!(ask_teleport_at(0, Some("no good")), None, "no start's name");
     }
 
     #[test]

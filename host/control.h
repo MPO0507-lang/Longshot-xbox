@@ -158,6 +158,14 @@ typedef struct HosControlGame {
        fields in out ("\"k\":v,..."); 0 not, why in out. NULL: none here */
     int (*trace)(const char *stop_path, char *out, size_t cap);
     int (*watch)(uint64_t addr, uint64_t size, const char *stop_path, char *out, size_t cap);
+    /* (longshot) the NFC tags of the player's folder (host/nn_nfp.c), for `nfc`: how many there are (the folder read
+       again when it changed), the index-th's file name copied into out (0 past the last), the held one's (0: none), and
+       one held to the reader as the Insert menu's NFC tab holds it (index -1: taken off): 1 done, 0 its file is not a
+       tag's. Any thread. NULL: none here */
+    int (*nfc_count)(void);
+    int (*nfc_name)(int index, char *out, size_t cap);
+    int (*nfc_held)(char *out, size_t cap);
+    int (*nfc_tap)(int index);
 } HosControlGame;
 
 /* Serves the clients handed over (hos_control_adopt) on a thread of its own; path is where the builder listens (its

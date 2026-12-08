@@ -973,7 +973,7 @@ fn give_of(main: &MainThread, songs: &Songs, name: &str, count: i32, tag: u32) -
 }
 
 /// Takes `count` of the item from Link (`game_items_take`; the acquire phase, [`ready`]): a pouch content through the
-/// same action with a negative count (it takes what he has, down to none), a song by clearing its `IsGet` flag
+/// same action with a negative count (it refuses a take of more than he holds), a song by clearing its `IsGet` flag
 /// (marked, so the poll does not read it as a load). `Ok` with how many were taken: 0 when there was nothing to take.
 pub fn take(main: &MainThread, name: &str, count: i32) -> Result<i32, GiveError> {
     take_of(main, songs(), name, count)
@@ -1007,11 +1007,16 @@ fn take_of(main: &MainThread, songs: &Songs, name: &str, count: i32) -> Result<i
     if !features().give {
         return Err(GiveError::Refused);
     }
-    let before = pouch_count(&mut OwnThread, name);
     match pouch_change(&mut OwnThread, name, -count) {
         None => Err(GiveError::NotNow),
-        Some(layout::STATUS_DONE) => Ok(pouch_moved(before, pouch_count(&mut OwnThread, name), 0)),
-        Some(_) => Err(GiveError::Refused),
+        // (the action removes only when he holds the count, and the pouch loses it a frame later: measured now, the
+        // pouch still holds it all; done is the count taken)
+        Some(layout::STATUS_DONE) => Ok(count),
+        // (refused: he holds fewer, nothing taken; else a name the pouch has no content of)
+        Some(_) => match pouch_count(&mut OwnThread, name) {
+            Some(held) if held < count => Ok(0),
+            _ => Err(GiveError::Refused),
+        },
     }
 }
 
@@ -1179,6 +1184,57 @@ mod tests {
         assert_eq!(pouch_change(&mut g, "Item_Bomb", 0), None, "nothing to change");
         fake::write_u64(state, 0);
         assert_eq!(pouch_change(&mut g, "Item_Bomb", 3), None, "the pouch's state is not made yet");
+    }
+
+    #[test]
+    fn a_take_the_game_did_counts_what_was_asked_though_the_pouch_moves_a_frame_later() {
+        // (the game's remove is queued: the pouch still holds the 5 as the action returns done, and loses the 2 the
+        // next frame; a take measured then counted 0, and the undo journal dropped it: the items never came back)
+        fake::reset();
+        locations::reset();
+        fake::map(STACK, 0x2000);
+        let (pouch_slot, pouch, state_slot, state, db, info, manager_slot) = (
+            STACK + 0x1000,
+            STACK + 0x1100,
+            STACK + 0x1008,
+            STACK + 0x1200,
+            STACK + 0x1010,
+            STACK + 0x1018,
+            STACK + 0x1020,
+        );
+        fake::write_u64(pouch_slot, pouch);
+        fake::write_u64(pouch, 1);
+        fake::write_u64(state_slot, state);
+        fake::write_u64(state, 1);
+        fake::write_u64(db, 1);
+        fake::write_u64(info, 1);
+        fake::write_u64(manager_slot, STACK + 0x1300);
+        locations::set(Location::items_pouch, pouch_slot);
+        locations::set(Location::items_pouchState, state_slot);
+        locations::set(Location::items_actorDb, db);
+        locations::set(Location::items_actorInfo, info);
+        locations::set(Location::items_pouchManager, manager_slot);
+        locations::set(Location::items_reasonScript, 0x8c00_0000);
+        // the action: done (status 2 in the word's top bits), the pouch untouched this frame
+        fake::add_function(0x8d00_0000, |a| {
+            let at = a[0] + layout::EVENT_STATUS.offset();
+            fake::write_u32(at, (layout::STATUS_DONE as u32) << layout::EVENT_STATUS_SHIFT);
+            CallResult::default()
+        });
+        locations::set(Location::items_addOrRemove, 0x8d00_0000);
+        fake::add_function(0x8d00_1000, |_| CallResult { x0: 5, ..CallResult::default() });
+        locations::set(Location::items_pouchCount, 0x8d00_1000);
+        fake::set_own_sp(Some(STACK + 0xf08));
+        let main = MainThread::for_tests();
+        let none = Songs::default();
+        assert_eq!(take_of(&main, &none, "Item_Bomb", 2), Ok(2));
+        // more than he holds: the game refuses (status 3) and nothing is taken
+        fake::add_function(0x8d00_0000, |a| {
+            fake::write_u32(a[0] + layout::EVENT_STATUS.offset(), 3 << layout::EVENT_STATUS_SHIFT);
+            CallResult::default()
+        });
+        assert_eq!(take_of(&main, &none, "Item_Bomb", 6), Ok(0));
+        fake::set_own_sp(None);
     }
 
     #[test]

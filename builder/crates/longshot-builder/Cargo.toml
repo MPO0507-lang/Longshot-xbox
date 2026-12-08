@@ -16,6 +16,7 @@ build-core.workspace = true
 build-tools = { workspace = true, features = ["install"] }
 # (from-source: the source's own shaders)
 gen-shaders.workspace = true
+content.workspace = true
 build-driver.workspace = true
 cfg.workspace = true
 crash.workspace = true

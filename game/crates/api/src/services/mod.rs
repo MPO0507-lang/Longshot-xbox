@@ -89,6 +89,7 @@ mod slots;
 mod stats;
 mod store;
 pub mod time;
+mod title_screen;
 pub mod together;
 pub mod ui;
 pub mod world;
@@ -170,6 +171,7 @@ pub struct Services {
     nav: RefCell<nav::NavService>,
     pause_menu: RefCell<pause_menu::PauseMenuService>,
     settings_host: RefCell<settings_host::SettingsHostService>,
+    title_screen: RefCell<title_screen::TitleScreenService>,
     mods_host: RefCell<mods_host::ModsHostService>,
     memory: RefCell<memory::MemoryService>,
     hooks: RefCell<hooks::HooksService>,
@@ -255,6 +257,7 @@ impl Services {
             nav: RefCell::default(),
             pause_menu: RefCell::default(),
             settings_host: RefCell::default(),
+            title_screen: RefCell::default(),
             mods_host: RefCell::default(),
             memory: RefCell::default(),
             hooks: RefCell::default(),
@@ -415,11 +418,13 @@ impl Services {
         self.i18n.get_mut().gone(id);
         self.settings_host.get_mut().gone(id);
         self.input_gone(id);
+        self.title_screen_gone(id);
         self.items_gone(id);
         self.actors_gone(id);
         self.world_gone(main, id);
         self.nav_gone(main, id);
         self.reshade_split_drop(id);
+        self.world_light_drop(id);
         self.memory_gone(id);
         self.hooks_gone(id);
         self.audio_gone(main, id);

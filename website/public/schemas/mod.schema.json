@@ -219,6 +219,23 @@
     },
     {
       "if": {
+        "required": [
+          "campaign"
+        ]
+      },
+      "then": {
+        "properties": {
+          "saves": {
+            "const": "separate"
+          }
+        },
+        "required": [
+          "saves"
+        ]
+      }
+    },
+    {
+      "if": {
         "properties": {
           "multiplayer": {
             "const": "local"
@@ -451,6 +468,12 @@
       "description": "This schema, for editors; Longshot ignores it",
       "type": "string"
     },
+    "anchor": {
+      "description": "A folder inside the campaign this mod is a submod of: longshot/files reads from it instead of the mod's own folder (docs/modding/campaigns.md)",
+      "maxLength": 1024,
+      "pattern": "^(?:(?:[^/\\\\:\\x00-\\x1f\\x7f]{3,}|[^./\\\\:\\x00-\\x1f\\x7f]|[^./\\\\:\\x00-\\x1f\\x7f][^/\\\\:\\x00-\\x1f\\x7f]|\\.[^./\\\\:\\x00-\\x1f\\x7f])/)*(?:[^/\\\\:\\x00-\\x1f\\x7f]{3,}|[^./\\\\:\\x00-\\x1f\\x7f]|[^./\\\\:\\x00-\\x1f\\x7f][^/\\\\:\\x00-\\x1f\\x7f]|\\.[^./\\\\:\\x00-\\x1f\\x7f])$",
+      "type": "string"
+    },
     "api": {
       "description": "The Modding API version the mod was written for, major.minor (\"0.3\"). Required with runtime or sites",
       "pattern": "^(?:0|[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])\\.(?:0|[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$",
@@ -462,6 +485,50 @@
       "minLength": 1,
       "pattern": "^[^\\x00-\\x1f\\x7f]*$",
       "type": "string"
+    },
+    "campaign": {
+      "additionalProperties": false,
+      "description": "The mod is a campaign: a story of its own the player picks at the title screen (docs/modding/campaigns.md). Needs saves = \"separate\". Not for Longshot's own system mods",
+      "properties": {
+        "description": {
+          "description": "A line or two under its name, up to 400 bytes",
+          "maxLength": 400,
+          "type": "string"
+        },
+        "title": {
+          "description": "Its name in the title screen's story entry, up to 64 bytes",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "titleScreen": {
+          "additionalProperties": false,
+          "description": "Its title screen, shown while it is the story shown or played (docs/modding/title-screen.md)",
+          "properties": {
+            "logo": {
+              "description": "A PNG of the campaign's folder in place of the game's logo",
+              "pattern": "\\.[pP][nN][gG]$",
+              "type": "string"
+            },
+            "music": {
+              "description": "An Ogg Vorbis or WAV file of the campaign's folder in place of the title's music",
+              "pattern": "\\.([oO][gG][gG]|[wW][aA][vV])$",
+              "type": "string"
+            },
+            "video": {
+              "description": "A WebM (AV1, as the game's movies) of the campaign's folder in place of the title's video",
+              "pattern": "\\.[wW][eE][bB][mM]$",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "type": "object"
     },
     "claims": {
       "description": "Things only one mod may own at a time (\"camera\", \"input.pad\", \"items.rewards\"): lower case letters, digits and _ . : / -, up to 128 bytes",
@@ -781,6 +848,10 @@
             "description": "Can open its own windows"
           },
           {
+            "const": "ui.title",
+            "description": "Can add an entry to the title screen's list"
+          },
+          {
             "const": "ui.settings",
             "description": "Can show its own page in the Mods tab"
           },
@@ -1009,6 +1080,10 @@
           {
             "const": "ui.window",
             "description": "Can open its own windows"
+          },
+          {
+            "const": "ui.title",
+            "description": "Can add an entry to the title screen's list"
           },
           {
             "const": "ui.settings",
@@ -2486,6 +2561,16 @@
         "type": "object"
       },
       "type": "array"
+    },
+    "shares": {
+      "description": "Its source files a mod that depends on it imports and runs as its own (`import { f } from \"mod:<id>/<path>\"`): each a file of its folder, or a folder ending in `/` (docs/modding/mods-together.md#shared-source)",
+      "items": {
+        "maxLength": 1024,
+        "type": "string"
+      },
+      "maxItems": 64,
+      "type": "array",
+      "uniqueItems": true
     },
     "sites": {
       "description": "Kept for the spec's inline form of a mod's own sites; not read yet. A mod's own hook sites are its sites.toml beside mod.toml, with the permission hooks.unsafe (Longshot's own built-in Rust mods: the sites their handlers use)",

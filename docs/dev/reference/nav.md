@@ -43,7 +43,40 @@ their own threads all the while. The hand-over is the rays' (`game_core::rays`):
 asked the site is off. Each update makes at most 32 queries across all mods, starting at a rotating slot; the rest wait
 for a later update, subject to the service's four-frame timeout.
 
+## The path search (`nav.path`)
+
+`hkaiPathfindingUtil::findPath` (`f_81e9b600`, `nav.findPath`: x0 a streaming collection, x1 a `FindPathInput`, x2 a
+`FindPathOutput`) is Havok's search; the game's path requests reach it through the world's request processing
+(`f_81f32e60` → `f_81f336c0`), which hands it the world's streaming collection, `[world + 0x158]`. The world is the
+manager's `[manager + 0]` (its update steps it: `f_80781b00` → `f_81f2e278(world)`). A mod's path is made as the
+closest point is (on the update's thread, at its return) and as `f_81f336c0` makes one (`game_core::layout::nav`):
+
+- The input (0x120 bytes) by its constructor, `f_81e9a9e4` (`nav.pathInput`; the navigator `f_81f0ec80` allocates
+  and makes one so): its start point at `+0x20` (a position, its face's packed key at `+0x30`, its up vector at
+  `+0x40`, a flag byte at `+0x50`); its goals a Havok array at `+0x60` of 64-byte points (the same
+  fields); how far each end's face is looked for at `+0x70` and `+0x74` (the navigator writes its agent's; the
+  constructor 2 and 2); the most nodes opened at `+0x7c` (the constructor 100000, the navigator 10000). Both ends'
+  keys are left -1 and their flag bytes 0 as the navigator leaves them (`f_81e9b320` writes a point so): the search
+  finds their faces (`f_81e9e110`: a set flag takes the key as the face, and -1 is then no face). Each point's up
+  vector is the navigator's own (`[navigator + 16]`, the world's up, (0, 1, 0)): the constructor leaves the start's
+  zero, and along a zero up no face is found (status 5, nothing visited). The layer at `+0x90` (the navigator's
+  `[navigator + 136]`) must be a navmesh instance's (`f_81e10100`: an instance of the collection whose navmesh's
+  `+388` is it); Kakariko's one instance is layer 0, the constructor's. Its
+  search buffers (`+0xf8` to `+0x110`, which `f_81e9b4b8` gives it from the world's) are left 0.
+- The output (0x90 bytes) allocated by Havok's allocator, the table in `0x84ca78c0` (`nav.allocator`; its first
+  function, w0 0, x1 the size's word, w2 0), and made by its constructor `f_81ea1278` (`nav.pathOutput`): reference
+  counted (`+0x10`), released by `f_803bd7e4` (`nav.release`: the last reference deletes it through its vtable's
+  slot 3). Its constructor sets four Havok arrays, at `+0x40` (the goal reached: one 32-byte entry, a position and its
+  face's key), `+0x50` (the path: 0x30-byte points, `hkaiPath::PathPoint`: a position, a normal, its edge's data, its
+  section, flags; the start first), `+0x70` (empty in every run) and `+0x80` (the edges passed, 8-byte keys); then
+  at `+0x60` the nodes opened (u32), `+0x64`, the path's length (f32, `FLT_MAX` for none) at `+0x68` and the status
+  (u16) at `+0x6c`: 1 found, 5 an end with no face.
+
 ## Runs
+
+- **`nav.path`** (2026-12-06, build `840b653a8`+, the dev game in Kakariko, Link at (-119.0, 96.7, 58.7)): to points
+  6, 6 and 18 m away found by `nav.closest`: status 1, lengths 5.97, 5.64 and 29.45 m, 5, 2 and 10 points, the
+  first Link's; to a point off the navmesh, status 5 and none. Before the up vector was given: every path status 5.
 
 - **`nav.closest`** (2026-11-28, build `e0f3ccfa`, sandboxed, headless; a probe mod's test in Kokiri Forest, Link at
   (-46.09, 118.44, 15.39)): from Link, the point 0.05 m below his feet; from 1.5 m above him (radius 3), the ground

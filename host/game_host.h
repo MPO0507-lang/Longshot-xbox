@@ -636,6 +636,9 @@ int hos_sdl_gyro_status(void);
 /* (host/prompts.c, any thread) The kind of controller the player plays with, `HOS_PROMPT_*`: 0 Switch, 1 Xbox,
    2 PlayStation 4, 3 PlayStation 5, 4 Steam Deck, 5 keyboard. */
 int hos_pad_device(void);
+/* (host/nn_nfp.c, any thread) The figure tags held to the reader so far, the last one's model copied to `model` (8
+   bytes: its tag's pages 21 and 22). */
+uint32_t hos_nfc_taps(uint8_t model[8]);
 
 /* ---- the run's switches, the quit and background threads, and the mods' network and local IPC (`host/game_host.h`:
    `host/game_host.c`, `host/hos_close.c`, `host/hos_thread.c`, `host/net_link.c`). */

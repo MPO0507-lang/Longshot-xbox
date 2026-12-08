@@ -33,8 +33,8 @@ fn packed(c: [f32; 4]) -> u32 {
 }
 
 impl FakeWorld {
-    /// What the renderer draws now: `[{ kind: "line" | "quad" | "text", a, b?, color, size, occlude, maxDistance,
-    /// fade, text?, image?, background?, pixels?, shape }]`.
+    /// What the renderer draws now: `[{ kind: "line" | "quad" | "text" | "model", a, b?, color, size, occlude,
+    /// maxDistance, fade, text?, image?, background?, pixels?, light?, shape }]`.
     pub fn items(&self) -> J {
         let shapes = self.shapes.lock().unwrap_or_else(PoisonError::into_inner);
         let mut out = Vec::new();
@@ -81,10 +81,24 @@ impl FakeWorld {
                     i["pixels"] = json!(pixels);
                     out.push(i);
                 }
-                WorldDrawShape::Model { transform, .. } => {
+                WorldDrawShape::Model { transform, light, lamps, .. } => {
                     let mut i = base.clone();
                     i["kind"] = json!("model");
                     i["a"] = v3([transform[3], transform[7], transform[11]]);
+                    // (the way toward its light, its colour times strength and the ambient's, linear: setLight's)
+                    i["light"] = json!({
+                        "toward": v3([light[0], light[1], light[2]]),
+                        "color": v3([light[4], light[5], light[6]]),
+                        "ambient": v3([light[8], light[9], light[10]]),
+                    });
+                    // (its lamps: each its place, its range, its colour times its strength, linear: setLamps')
+                    i["lamps"] = J::Array(
+                        lamps
+                            .iter()
+                            .filter(|l| l[3] > 0.0)
+                            .map(|l| json!({ "at": v3([l[0], l[1], l[2]]), "range": l[3], "color": v3([l[4], l[5], l[6]]) }))
+                            .collect(),
+                    );
                     out.push(i);
                 }
             }
@@ -212,5 +226,15 @@ impl FakePost {
             gpu_ms: a["gpuMs"].as_f64(),
         };
         self.reports.lock().unwrap_or_else(PoisonError::into_inner).insert(id, r);
+    }
+}
+
+/// The game's textures a mod's model names (`game:<name>`): the fake game has none of the game's files, so each name is
+/// one grey texel, and the model reads as it would in the game (its name checked by the reader).
+pub struct FakeGameTextures;
+
+impl api::services::host::GameTextures for FakeGameTextures {
+    fn texture(&self, _name: &str) -> Result<(u32, u32, Vec<u8>), String> {
+        Ok((1, 1, vec![128, 128, 128, 255]))
     }
 }

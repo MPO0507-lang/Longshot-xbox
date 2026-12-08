@@ -74,9 +74,11 @@ impl Loader {
                 format!("[{}]", names.join(","))
             });
         }
-        if self.tests_on() && !self.rows[i].system {
-            // (a mod tested is granted what its manifest lists, as the run asks; of the unsafe tier only what the
-            // player's trust file grants it)
+        if (self.tests_on() || self.rows[i].dev) && !self.rows[i].system {
+            // (a mod tested, or a development mod (LONGSHOT_DEV_MODS: the developer's launch confirms it, as it
+            // does its network grants), is granted what its manifest lists; of the unsafe tier only what the
+            // player's trust file grants it. A development mod's grant asked in the game was never kept: it is
+            // never written into the profile's list)
             let trusted = trust::names(&trust::granted(None, saved.as_deref()).unwrap_or_default());
             granted = self.manifest(&id).map(|m| {
                 let names: Vec<String> = m

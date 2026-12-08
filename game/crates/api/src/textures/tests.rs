@@ -97,7 +97,7 @@ fn a_pack_s_images_replace_the_textures_they_name() {
     let a = pack(&disk, "a/one", &["Grass_A_Alb.png", "Shared.png", "Nothing.png", "notes.txt"]);
     let b =
         pack(&disk, "b/two", &["Tex/Grass_A_Alb/Grass_A_Alb/Grass_A_Alb.png", "ui/b/shared.png", "Rock_B_Nrm.ktx2"]);
-    let s = start(&disk, &g, Path::new(CACHE), &[a, b]);
+    let s = start(&disk, &g, Path::new(CACHE), &[a, b], false);
     let log = lines(&s);
     assert!(log.contains("a texture pack is on for the first time: making the texture index"), "{log}");
     assert!(g.heads.borrow().iter().all(|(_, want)| *want == 16 << 10), "each file's header only");
@@ -127,7 +127,7 @@ fn a_pack_s_images_replace_the_textures_they_name() {
 
     // (a second start: the numbers from the cache, no game file read; the index as it was)
     let g2 = game();
-    let again = start(&disk, &g2, Path::new(CACHE), &[pack(&disk, "a/one", &[]), pack(&disk, "b/two", &[])]);
+    let again = start(&disk, &g2, Path::new(CACHE), &[pack(&disk, "a/one", &[]), pack(&disk, "b/two", &[])], false);
     assert!(lines(&again).contains("3 textures replaced (3 known from the last start)"), "{}", lines(&again));
     assert!(g2.reads.borrow().is_empty() && g2.heads.borrow().is_empty(), "nothing of the game read");
     assert_eq!(again.replacements, s.replacements);
@@ -135,13 +135,13 @@ fn a_pack_s_images_replace_the_textures_they_name() {
     // (a mod's file in the game's place: read again, and only it)
     let mut g3 = game();
     g3.layer.insert("UI/B.bntx.zs".into(), ("/m/c/romfs/UI/B.bntx.zs".into(), tex("Shared", 4, 4, 13), 99));
-    let third = start(&disk, &g3, Path::new(CACHE), &[pack(&disk, "a/one", &[]), pack(&disk, "b/two", &[])]);
+    let third = start(&disk, &g3, Path::new(CACHE), &[pack(&disk, "a/one", &[]), pack(&disk, "b/two", &[])], false);
     assert_eq!(*g3.reads.borrow(), ["UI/B.bntx.zs"]);
     assert!(lines(&third).contains("(2 known from the last start)"));
     // (the RomFS's texture files changed: the index is made again)
     let mut g4 = game();
     g4.own.insert("Tex/New/New.bntx.zs".into(), tex("New", 4, 4, 1));
-    let fourth = start(&disk, &g4, Path::new(CACHE), &[pack(&disk, "a/one", &[]), pack(&disk, "b/two", &[])]);
+    let fourth = start(&disk, &g4, Path::new(CACHE), &[pack(&disk, "a/one", &[]), pack(&disk, "b/two", &[])], false);
     assert!(lines(&fourth).contains("the game's files changed: making the texture index"));
 }
 
@@ -149,16 +149,16 @@ fn a_pack_s_images_replace_the_textures_they_name() {
 fn no_pack_reads_nothing_and_a_mod_without_textures_is_said() {
     let disk = MemDisk::new();
     let g = game();
-    let s = start(&disk, &g, Path::new(CACHE), &[]);
+    let s = start(&disk, &g, Path::new(CACHE), &[], false);
     assert!(s.replacements.is_empty() && s.log.is_empty(), "nothing done or said");
     assert!(g.heads.borrow().is_empty() && disk.get(format!("{CACHE}/texture_index.txt")).is_none(), "no index made");
     disk.put("/m/plain/mod.toml", "");
-    let s = start(&disk, &g, Path::new(CACHE), &[Pack { id: "a/plain".into(), root: "/m/plain".into() }]);
+    let s = start(&disk, &g, Path::new(CACHE), &[Pack { id: "a/plain".into(), root: "/m/plain".into() }], false);
     assert!(lines(&s).contains("a/plain asks for gfx.textures but has no textures folder"));
     assert!(g.heads.borrow().is_empty());
     // (a recipe alone sizes a render target, and is no pack)
     disk.put("/m/recipe/recipe.json", r#"{ "renderTargets": { "sunShadow": 2 } }"#);
-    let s = start(&disk, &g, Path::new(CACHE), &[Pack { id: "a/recipe".into(), root: "/m/recipe".into() }]);
+    let s = start(&disk, &g, Path::new(CACHE), &[Pack { id: "a/recipe".into(), root: "/m/recipe".into() }], false);
     assert_eq!(s.recipes.targets[recipe::SUN_SHADOW].as_ref().map(|t| t.level), Some(2));
     assert!(!lines(&s).contains("no textures folder"), "{}", lines(&s));
 }
@@ -182,7 +182,7 @@ fn an_upscale_recipe_writes_its_job_then_serves_its_runner_s_images() {
     disk.put(root.join("recipe.json"), UP);
     disk.put(root.join("textures/Rock_B_Nrm.png"), png_file());
     let mods = [Pack { id: "a/up".into(), root: root.clone() }];
-    let s = start(&disk, &g, Path::new(CACHE), &mods);
+    let s = start(&disk, &g, Path::new(CACHE), &mods, false);
     let log = lines(&s);
     assert!(log.contains("a/up's upscale is not made on this PC yet"), "{log}");
     assert_eq!(s.replacements.len(), 1, "the mod's own image alone, until the runner made its job");
@@ -223,9 +223,9 @@ fn an_upscale_recipe_writes_its_job_then_serves_its_runner_s_images() {
     disk.put(format!("{dir}/textures/Tex/Rock_B_Nrm/Rock_B_Nrm/Rock_B_Nrm.png"), png_file());
     disk.put(format!("{dir}/textures/Tex/Grass_A_Alb/Grass_A_Alb/Grass_A_Alb.png"), png_file());
     disk.put(format!("{dir}/done.json"), "{ \"key\": \"0000000000000001\" }");
-    assert_eq!(start(&disk, &g, Path::new(CACHE), &mods).replacements.len(), 1);
+    assert_eq!(start(&disk, &g, Path::new(CACHE), &mods, false).replacements.len(), 1);
     disk.put(format!("{dir}/done.json"), format!("{{ \"key\": \"{key:016x}\" }}"));
-    let s = start(&disk, &g, Path::new(CACHE), &mods);
+    let s = start(&disk, &g, Path::new(CACHE), &mods, false);
     assert!(
         lines(&s).contains(&format!("a/up's upscale (job {key:016x}): 2 images, 2 name a texture")),
         "{}",
@@ -236,4 +236,54 @@ fn an_upscale_recipe_writes_its_job_then_serves_its_runner_s_images() {
     assert_eq!(rock.image, root.join("textures/Rock_B_Nrm.png"), "the mod's own image over the runner's");
     let grass = s.replacements.iter().find(|r| r.label.ends_with(":Grass_A_Alb")).unwrap();
     assert!(grass.image.starts_with(&dir), "the runner's image");
+}
+
+#[test]
+fn the_title_logo_is_each_languages_logo_and_its_two_glows() {
+    let t = "UI/Layout2Archive/Title.Product.100.Nin_Ounce_NVN2.bntx.zs";
+    let c = "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs";
+    assert_eq!(title_logo_part(t, "Logo_USEU_00"), Some(Live::Logo));
+    assert_eq!(title_logo_part(c, "Logo_JPja_00"), Some(Live::Logo));
+    assert_eq!(title_logo_part(t, "Logo_GlowL_USEU_00"), Some(Live::Mask));
+    assert_eq!(title_logo_part(t, "Logo_GlowS_KRko_00"), Some(Live::Mask));
+    for (f, n) in [
+        (t, "Logo_Text_USEU_00"),
+        (t, "Logo_Effect_USEU_00"),
+        (t, "TitleLogoAura_00"),
+        ("Tex/Logo_USEU_00.bntx.zs", "Logo_USEU_00"),
+    ] {
+        assert_eq!(title_logo_part(f, n), None, "{f}:{n}");
+    }
+}
+
+#[test]
+fn a_logo_is_padded_to_the_textures_shape_never_stretched() {
+    let png = content::assets::png::encode_rgba(4, 2, &[255; 4 * 2 * 4]).expect("a PNG");
+    let r = Replacement {
+        hash: 1,
+        signature: 1,
+        size: 1,
+        image: PathBuf::new(),
+        label: "Title:Logo_USEU_00".into(),
+        mod_id: "the title screen".into(),
+        stamp: (0, 0),
+        live: Some(Live::Logo),
+        width: 4,
+        height: 4,
+    };
+    assert!(live_image(&r, 0).is_none(), "none set: the game's own");
+    assert_eq!(title_logo_stamp(), 0, "none set: no stamp, the live ones left out");
+    assert!(set_title_logo(Some(png.clone())));
+    let stamp = title_logo_stamp();
+    assert!(!set_title_logo(Some(png)), "the same again: no change");
+    assert!(stamp != 0 && title_logo_stamp() == stamp);
+    let img = live_image(&r, 0).unwrap().unwrap();
+    assert_eq!((img.width, img.height), (4, 4), "the texture's square shape, at the image's own width");
+    assert_eq!(img.rgba[3], 0, "the top row: padding");
+    assert_eq!(img.rgba[4 * 4 + 3], 255, "the image in the middle rows");
+    let mask = Replacement { live: Some(Live::Mask), ..r.clone() };
+    assert_eq!(live_image(&mask, 0).unwrap().unwrap().rgba, vec![0; 4], "a glow is blank while a logo shows");
+    assert!(live_image(&Replacement { live: None, ..r }, 0).is_none(), "a pack's is not live");
+    set_title_logo(None);
+    assert_eq!(title_logo_stamp(), 0);
 }

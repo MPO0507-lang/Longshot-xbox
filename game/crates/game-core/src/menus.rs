@@ -112,7 +112,7 @@ fn trace() -> bool {
     *ON.get_or_init(|| switch_on("HOS_MENU_TRACE"))
 }
 
-fn peek64(a: u64) -> u64 {
+pub(crate) fn peek64(a: u64) -> u64 {
     mem::read::<u64>(a, 0).unwrap_or(0)
 }
 
@@ -140,7 +140,7 @@ fn text_at(a: u64, cap: usize) -> String {
 }
 
 /// The screen's list of entries: `f(button)` for each, at most `max`; how many there were.
-fn each_entry(screen: u64, max: usize, mut f: impl FnMut(u64)) -> usize {
+pub(crate) fn each_entry(screen: u64, max: usize, mut f: impl FnMut(u64)) -> usize {
     let head = screen.wrapping_add(layout::SCREEN_LIST_HEAD);
     let off = layout::SCREEN_LIST_OFFSET.read(screen).unwrap_or(0);
     let mut node = layout::SCREEN_LIST_FIRST.read(screen).unwrap_or(0);
@@ -1783,6 +1783,8 @@ pub fn tick(c: &mut impl Caller, screen: u64) {
     if screen == 0 {
         return;
     }
+    // (the title list's entry of a mod's own: every platform, mouse menus or not)
+    crate::title_menu::tick(c, screen);
     sprint_menu_tick(screen);
     title_tick(screen);
     // (before the mouse menus' gate: the mouse's motion turns the item carousel on every platform, host/nn_hid.c)

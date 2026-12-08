@@ -7,6 +7,7 @@
 A mod can draw **simple shapes inside the 3D scene**: lines, the outline of a box, a ring on the ground, billboards (a
 picture or a line of text standing at a point and always facing the camera), and **its own glTF models**
 ([Models](#models)). The renderer draws them after the upscaler
+(models into the scene before it, with the game's own upscaler: the upscale then smooths their borders as the game's own)
 and before the game's HUD, and each pixel is tested against the scene's own depth, so a wall in front of a shape hides it
 (or dims it). Debug drawing (hitboxes, triggers, paths), markers over a place or an actor, range rings. This is
 `gfx.world` of `longshot/gfx` (the Modding API spec's 10.1), with the permission `gfx.world`.
@@ -95,13 +96,79 @@ What is drawn of the file:
   front +z.
 - Each material's **base colour**: its `baseColorFactor` and its `baseColorTexture`, a **PNG** (a JPEG is refused: save
   the textures as PNG), repeated and filtered linearly; `alphaMode` opaque, masked at its `alphaCutoff`, or blended.
-  Metallic, roughness, normal maps, occlusion, emissive and vertex colours are not read.
-- Lit by **one light from above**, not by the game's lights and shadows: it looks like an overlay object, not a game
-  actor. Both sides of each face are drawn.
+- Each material's **maps** besides its base colour, read with the base colour's texture coordinates:
+  `normalTexture` (and its `scale`: the faces' small bumps catch the light; tangents worked out from the texture
+  coordinates, a two-channel map's z made again), `occlusionTexture` (red: how much of the light from everywhere
+  reaches it), `emissiveTexture` and `emissiveFactor` (its own light, with `KHR_materials_emissive_strength` for more
+  than 1: lava, embers, a lit window), and `metallicFactor`, `roughnessFactor` and `metallicRoughnessTexture` (green
+  roughness, blue metallic). A material that says any of the last three **shines**: highlights of its light and lamps,
+  and a reflection of a sky made of the light's colours (not of the scene: there is no reflection of the world
+  around it); one that says none is matte, as before. Blender's exporter writes `metallicFactor` 0 for a material
+  that is not metal. A `game:` map works as the base colour's does: the game's `_Nrm`, `_Rgh`, `_AO` and `_Emc`
+  textures beside its `_Alb` (a game `_Rgh` as `metallicRoughnessTexture` is the game's roughness alone, no metal:
+  `roughnessFactor` multiplies it, so 1 keeps the game's own, and less makes the surface glossier than the game's,
+  wet-looking under a lamp at night; its metal is `metallicFactor`'s, none when it says none); a map the
+  player's game does not have is left out, not refused (the base colour's texture still is), and a game map read as
+  data is halved to 256 pixels a side (a colour to 512).
+- Each vertex's **colour** (`COLOR_0`: RGB or RGBA, floats or normalised integers), multiplying its part's base colour:
+  a light baked into the mesh (in Blender, a colour attribute baked with Cycles: Bake > Diffuse or Ambient Occlusion,
+  Output > Active Color Attribute; the glTF exporter writes it with Data > Mesh > Vertex Colors on). A mesh without
+  one is white. The model's light and lamps light it on top: bake what does not change (the shade in a room's
+  corners), light what does.
+- **The game's own textures, by name**: an image whose `uri` is `game:<name>` (`"images": [{ "uri":
+  "game:CmnTex_Rock_Goron_Block_T_Alb" }]`) is the game's `Tex/<name>.bntx.zs` as the player's game has it (a texture
+  pack's replacement included), read when the model is and halved to 512 pixels a side at most (the game's are 1024 and
+  2048: a quarter of the bytes each, room for a whole village in a mod's 64 MB). The mod ships the name only, never the texture:
+  a model can wear the game's stone, wood and roof tiles and still be the mod's own work, which keeps a mod free of
+  the game's files. Names are letters, digits and `_` (the file's name in `Tex/` without `.bntx.zs`); a name the game
+  has no texture of fails the read, saying so. `Longshot.exe mod check` checks the name's form only: the texture is
+  the player's. In Blender, export the material with any image and set the image's URI to `game:<name>` after the
+  export (the exporter writes files only), or name the image `game:<name>` and rewrite it in your export script.
+- Lit by **one light and an ambient**, not by the game's lights and shadows: it looks like an overlay object, not a game
+  actor. By default the light is white from above, a little to the side; `gfx.world.setLight` gives the mod's models
+  its own (below). Both sides of each face are drawn.
 - Its parts hide each other as solid things do (the renderer's own depth); opaque and masked parts first, blended ones
   after them; and the scene in front of it hides it as it hides the other shapes.
 - A file that requires an extension (`extensionsRequired`: Draco, meshopt, KTX2 textures...) is refused; a primitive
   that is not triangles (points, lines, strips, fans) is left out, and the log says how many.
+
+### The models' light
+
+`gfx.world.setLight(light)` sets the light every model of the mod is lit by, from the next frame: a sun or a moon
+(`elevation`, degrees over the horizon, and `azimuth`, which way it stands as an actor's yaw; its `color` and
+`strength`) and the light from everywhere (`ambient` and `ambientStrength`), each face lit by
+`ambient + sun x max(0, its normal . the way toward the sun)`, both times its base colour. Every field may be left out
+(the default's: 61 degrees up, azimuth 40, white 0.55 over a white ambient 0.45); `null` gives the default back, as
+the mod's stopping does. A map's models can so follow the hour (`game.state().timeOfDay`):
+
+```ts
+import gfx from "longshot/gfx";
+import { state, update } from "longshot/game";
+
+// (noon: a white sun high over a bright ambient; midnight: a dim blue moon over a dark blue one)
+update.on(() => {
+  const h = state().timeOfDay ?? 12;
+  const day = Math.max(0, Math.sin(((h - 6) / 12) * Math.PI));   // 0 at night, 1 at noon
+  gfx.world.setLight(day > 0
+    ? { elevation: 10 + 70 * day, azimuth: ((h - 6) / 12) * 180 - 90, color: "#fff4e0", strength: 0.2 + 0.5 * day,
+        ambient: "#d8e4ff", ambientStrength: 0.15 + 0.35 * day }
+    : { elevation: 50, azimuth: 0, color: "#a8b8ff", strength: 0.12, ambient: "#4050a0", ambientStrength: 0.1 });
+});
+```
+
+Setting the same light again costs nothing; a changed one lists the shapes again for the renderer (once a change, not
+a frame: change it a few times a game minute, not each frame, for a slow hour).
+
+`gfx.world.setLamps(lamps)` adds up to 8 **lamps**, point lights at places of the world: a torch, a forge's fire, a
+lantern. Each is `{ at, color, strength, range }`: its light on a face turned to it is `color x strength` one metre
+away, falling off with the square of the distance and faded smoothly to nothing at `range` metres. `null` (or `[]`)
+takes them away, as the mod's stopping does. A torch that comes alight is a lamp added (set the list again).
+
+```ts
+gfx.world.setLamps([{ at: { x: 12, y: 101.8, z: 11 }, color: "#ff9c4a", strength: 1.5, range: 7 }]);
+```
+
+It is still not the game's light: no shadow, and the game's own actors are lit by neither the light nor the lamps.
 
 ## Style
 
@@ -154,7 +221,7 @@ To look like part of the game, a thing has to be a game actor.
 | Primitives a mod | 16,384 (the table above; a model 1) | `LimitError` |
 | Primitives of every mod together, a frame | 65,536 | the rest not drawn, the log says so |
 | A model's file and the files it names | 64 MB | `ArgumentError` |
-| A model | 200,000 triangles, 600,000 vertices, 16 textures of at most 2048 pixels a side, 1,024 parts, 4,096 nodes | `ArgumentError` |
+| A model | 200,000 triangles, 600,000 vertices, 64 textures of at most 2048 pixels a side, 1,024 parts, 4,096 nodes | `ArgumentError` |
 | A mod's models, once read (meshes and textures) | 64 MB, while a handle or a shape holds them | `LimitError` |
 | A mod's models being read at once | 4 | `LimitError` |
 | Triangles a mod's model shapes draw together | 200,000 | `LimitError` |
@@ -176,9 +243,12 @@ The fake game checks what the game checks at each call. A test reads `game.gfx.w
 it: `kind`, `a`, `b`, `radius`, `color` as `0xRRGGBBAA`, `width`, `occlude`, `maxDistance`, `fade`, `image`, `text`,
 `background`, `size`, `pixels`, `visible`, `follow`, and a model's `model`, `rotation`, `scale`) and
 `game.gfx.world.items()`, the primitives the renderer would draw this frame (a box as its 12 lines, a shape that follows
-an actor at the actor's place, a model as one item of kind `model`). `game.gfx.world.models` lists the models read. The
+an actor at the actor's place, a model as one item of kind `model` with its `light`: `toward`, the way toward its
+sun, and its `color` and `ambient`, each colour times its strength, linear, as `setLight` made them; and its `lamps`,
+each its `at`, `range` and `color` times its strength). `game.gfx.world.models` lists the models read. The
 fake game checks a model's path and that the file is glTF 2.0; what the game's reader refuses inside a file, and the
-triangles' and bytes' caps, it leaves to the game.
+triangles' and bytes' caps, it leaves to the game. A `game:` texture is one grey texel there (the fake game has none of
+the game's files): a model that names one reads, and its name is checked.
 
 ## For contributors
 

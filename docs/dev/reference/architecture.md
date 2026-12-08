@@ -776,7 +776,8 @@ How a texture pack's image takes a game texture's place (the Modding API spec's 
    with a pack on, also over the replaced sizes the slack reaches), written to `logs/longshot_texture_hashes.txt`, never to
    the log (the lines are hashes of the game's data, and the log goes into crash reports and the Bug report); copy that file
    aside after each run and compare it with the game files' index. No tool reads the file yet (the C era's `nx2/texture_index.py --check-log` is not in this tree): compare its
-   sizes and hashes with those of `modcache/texture_hashes.txt` by hand.
+   sizes and hashes with those of `modcache/texture_hashes.txt` by hand. (2026-11-29: the title logo's seven textures, in
+   the title's and the common layouts, were each found by their bytes in a game run.)
 
 The renderer also exports `mkwvk_texture_decode` (`gpu/vk/texture_decode.cpp`, looked up by name by `host/rx_backend.c` when
 the back end loads, given to the game side as `hos_texture_decode`): level 0 of a BNTX texture made RGBA8 on the CPU for an
@@ -789,6 +790,12 @@ upscale recipe's job, by texdecode's block-linear and ASTC decoders and its own 
    hash its upload matched, kept on the texture, so nothing is read for it. A texture without one is read only while its
    storage is still what was uploaded (`pack_storage_unchanged`); one written since is looked up at its next upload. A
    texture the GPU wrote keeps the game's content. A decode thread that does not start is tried again 5 s on. Recipes stay the start's, so a pack with one waits for the next start.
+9. **The title screen's logo is a replacement that changes while the game runs** (`longshot/title-screen`:
+   [the title screen module](title-screen.md#the-logo)). Its seven textures are named from the index like a pack's when
+   the start asks for them (`api::textures::start`'s `title_logo`), but they are on only while a mod has set a logo, and
+   each new logo stamps them anew (`api::textures::title_logo_stamp`): to the renderer a new logo is another
+   replacement, as an edited pack image is, and the swap above takes it in. `game_texture_replacements_generation`
+   publishes the list again when the logo's stamp moved.
 
 ## Screen effects
 
@@ -1011,6 +1018,17 @@ the shapes, the mods' glTF models (rule 8).
    frame: opaque and masked parts first, writing it, then blended ones, testing it only; both sides of each face, lit by
    one light from above. Each fragment is tested against the scene's depth as rule 4 says. Caps: 16,384 models and
    4,000,000 triangles a list (`world_models.h`; the rest left out); the game side's are 200,000 triangles a mod.
+9. **Models go into the scene, before the upscale, where they can.** Drawn over the upscale's picture, the borders of the
+   game's own figures (Link, the characters, the smith) kept what the upscale had blended into them: the game's own
+   background under the models (its sky), fringes of blue and white round every border. So with the game's own upscaler
+   (or none) `world_layer_scene` draws them at the upscale's dispatch, before the mods' beforeUpscale effects, into the
+   upscale's input: with the scene's own camera, its jitter kept, at the render size, into a layer of their own
+   (RGBA16F, cleared, coverage added up), which `shaders/model_scene.comp` lays over the scene's square-root encoded
+   colour through a 32-bit view (its bits B10G11R11, or RGB9E5 at the Render resolutions where the upscale reads them so).
+   `world_layer_run` then leaves the models out of that frame's picture. A temporal engine or frame interpolation (their
+   motion has no model in it), another scene format or `RX_VK_WORLD_SCENE=0` keeps them on the picture. What it does not
+   fix: what the game blends over its own background in its own passes (the far turf's blades, the fuzz of Link's cap,
+   over the sky the game has where the models stand) still carries that background.
 
 ## Render-target recipes
 

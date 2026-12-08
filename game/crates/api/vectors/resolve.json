@@ -2908,6 +2908,227 @@
     "r/rando@1.0.0"
    ],
    "off": []
+  },
+  {
+   "name": "campaign: only the campaign and the mods it depends on load, and Longshot's own beside them",
+   "longshot": "0.9.0",
+   "api": "0.3",
+   "game_build": null,
+   "features": null,
+   "system": [
+    {
+     "id": "system/menu",
+     "name": "Menu",
+     "version": "1.0.0"
+    }
+   ],
+   "installed": [
+    {
+     "id": "a/hud",
+     "name": "hud",
+     "version": "1.0.0"
+    },
+    {
+     "id": "a/journey",
+     "name": "journey",
+     "version": "1.0.0",
+     "dependencies": [
+      "a/kit"
+     ],
+     "saves": "separate",
+     "campaign": {
+      "title": "Journey"
+     }
+    },
+    {
+     "id": "a/kit",
+     "name": "kit",
+     "version": "1.0.0",
+     "dependencies": [
+      "a/base"
+     ]
+    },
+    {
+     "id": "a/base",
+     "name": "base",
+     "version": "1.0.0"
+    }
+   ],
+   "list": [
+    {
+     "id": "a/hud",
+     "enabled": true
+    },
+    {
+     "id": "a/journey",
+     "enabled": true
+    },
+    {
+     "id": "a/kit",
+     "enabled": true
+    },
+    {
+     "id": "a/base",
+     "enabled": true
+    },
+    {
+     "id": "system/menu",
+     "enabled": true
+    }
+   ],
+   "order": [
+    "a/base@1.0.0",
+    "a/kit@1.0.0",
+    "a/journey@1.0.0",
+    "system/menu@1.0.0"
+   ],
+   "off": [
+    {
+     "id": "a/hud",
+     "reason": "campaign",
+     "other": "a/journey"
+    }
+   ]
+  },
+  {
+   "name": "campaign: two campaigns on: the first in the list is played",
+   "longshot": "0.9.0",
+   "api": "0.3",
+   "game_build": null,
+   "features": null,
+   "installed": [
+    {
+     "id": "a/journey",
+     "name": "journey",
+     "version": "1.0.0",
+     "saves": "separate",
+     "campaign": {
+      "title": "Journey"
+     }
+    },
+    {
+     "id": "b/other",
+     "name": "other",
+     "version": "1.0.0",
+     "saves": "separate",
+     "campaign": {
+      "title": "Other"
+     }
+    }
+   ],
+   "list": [
+    {
+     "id": "b/other",
+     "enabled": true
+    },
+    {
+     "id": "a/journey",
+     "enabled": true
+    }
+   ],
+   "order": [
+    "b/other@1.0.0"
+   ],
+   "off": [
+    {
+     "id": "a/journey",
+     "reason": "campaign",
+     "other": "b/other"
+    }
+   ]
+  },
+  {
+   "name": "campaign: installed and off, the player's mods load as before",
+   "longshot": "0.9.0",
+   "api": "0.3",
+   "game_build": null,
+   "features": null,
+   "installed": [
+    {
+     "id": "a/journey",
+     "name": "journey",
+     "version": "1.0.0",
+     "saves": "separate",
+     "campaign": {
+      "title": "Journey"
+     }
+    },
+    {
+     "id": "a/hud",
+     "name": "hud",
+     "version": "1.0.0"
+    }
+   ],
+   "list": [
+    {
+     "id": "a/journey",
+     "enabled": false
+    },
+    {
+     "id": "a/hud",
+     "enabled": true
+    }
+   ],
+   "order": [
+    "a/hud@1.0.0"
+   ],
+   "off": []
+  },
+  {
+   "name": "campaign: an optional dependency of the campaign is one of its own mods",
+   "longshot": "0.9.0",
+   "api": "0.3",
+   "game_build": null,
+   "features": null,
+   "installed": [
+    {
+     "id": "a/extra",
+     "name": "extra",
+     "version": "1.0.0"
+    },
+    {
+     "id": "a/journey",
+     "name": "journey",
+     "version": "1.0.0",
+     "dependencies": [
+      "?a/extra"
+     ],
+     "saves": "separate",
+     "campaign": {
+      "title": "Journey"
+     }
+    },
+    {
+     "id": "a/hud",
+     "name": "hud",
+     "version": "1.0.0"
+    }
+   ],
+   "list": [
+    {
+     "id": "a/extra",
+     "enabled": true
+    },
+    {
+     "id": "a/journey",
+     "enabled": true
+    },
+    {
+     "id": "a/hud",
+     "enabled": true
+    }
+   ],
+   "order": [
+    "a/extra@1.0.0",
+    "a/journey@1.0.0"
+   ],
+   "off": [
+    {
+     "id": "a/hud",
+     "reason": "campaign",
+     "other": "a/journey"
+    }
+   ]
   }
  ]
 }

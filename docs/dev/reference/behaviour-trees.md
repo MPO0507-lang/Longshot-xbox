@@ -10,12 +10,13 @@ on the player's PC, from the player's own game files: the repository holds no tr
 | The format: read with bounds, shown as JSON, changed in place | `game/crates/content/src/ainb/mod.rs` |
 | The whole-file model, for a tree that grows | `game/crates/content/src/ainb/model.rs` |
 | New nodes, and the schema of the player's game they are checked against | `game/crates/content/src/ainb/add.rs` |
-| The `tree` lines of a new actor's pack | `game/crates/content/src/pack.rs` |
+| The `tree` lines of a new actor's pack (a tree of another actor's pack: its spec's `actor`) | `game/crates/content/src/pack.rs` |
 | Calls and queries from a tree | `game/modapi/behaviour/runtime.js` (`call`, `query`) |
 | The checks | `cargo test -p content` (a file read and written with no change is the same bytes; changes and adds on made trees); `mod test`'s fake game, `cargo test -p modtool` |
 
-The code was ported from C that never ran in the game (Phase 5's behaviour-tree calls), and no game run has loaded a
-changed tree yet.
+The code was ported from C that never ran in the game (Phase 5's behaviour-tree calls). A game run has loaded a tree
+copied under a new name (2026-12-06: Talon's utility tree, from his pack, as a market character's `UtilityAinPath`:
+the character came and was talked to); none has loaded a tree with changed values or new nodes yet.
 
 ## The format
 
@@ -43,7 +44,8 @@ read and written with no change is the same bytes.
 
 ## Changes
 
-A tree is `from` a tree of the pack of the actor that uses it (`AI/<name>.<kind>.ainb`); its copy goes into the new
+A tree is `from` a tree of the pack of the actor that uses it (`AI/<name>.<kind>.ainb`), or of another game actor's
+pack (`actor`: the pack is read there and the trees only it has are copied too); its copy goes into the new
 actor's pack under a new name, which a component's value then names (`pack.rs`'s `tree <id> <spec file> <member>`
 line, made by `ainb::tree`). A change can set a value where the tree has a constant, change a link to another node
 within the node's children, or make a command start at another node (`root`). It is refused, with where, for a

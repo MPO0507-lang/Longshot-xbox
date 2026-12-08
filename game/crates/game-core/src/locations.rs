@@ -210,6 +210,16 @@ locations! {
     nav_closest = "nav.closest",
     /// The variable holding the navmesh manager.
     nav_manager = "nav.manager",
+    /// Havok's path search over the navmesh (hkaiPathfindingUtil::findPath).
+    nav_findPath = "nav.findPath",
+    /// A path search's input's constructor.
+    nav_pathInput = "nav.pathInput",
+    /// A path search's output's constructor.
+    nav_pathOutput = "nav.pathOutput",
+    /// A Havok object's reference released (its last deletes it).
+    nav_release = "nav.release",
+    /// The variable holding Havok's allocator table.
+    nav_allocator = "nav.allocator",
 
     // ---- the mods' rays (crate::rays) ----
     /// The ray query's execute.

@@ -27,8 +27,19 @@
 //! and 1 for one that is clear (the game's own checks: `IsGet.Item_Melody_*` sends case 0 to the lines for a song Link
 //! has), so the check's case 0 goes to `then` and its case 1 to `before`.
 //!
-//! An event is named by its name in the flow (`"Event19"`) or by an id an op of the same patch gave (`"Tune"`); an id is
-//! looked for first. An op that does not apply (an event, actor, action or query the flow does not have, an id used
+//! ```json
+//! { "op": "subflow", "id": "Get", "flowchart": "Dm_SY_GetInEvent", "entry": "GetInEvent_NotTurn",
+//!   "params": { "ActorName": "Obj_Rupee_Blue", "Npc_EventStarter": { "actor": "Npc_EventStarter" } }, "next": "End" }
+//! ```
+//!
+//! A new subflow event: a call of a flow's entry point by their names (the game finds them as it plays: the talk's
+//! event row lists the flows it calls), its params (as an action's, and an actor it binds: an actor identifier, its
+//! name and sub name), then `next`.
+//!
+//! An event is named by its name in the flow (`"Event19"`), by an id an op of the same patch gave (`"Tune"`; an id is
+//! looked for first), or by `"@<entry point>"` (`"@Talk"`: where that entry point starts now). An action's
+//! `GameDataName` param with a `:` names a content flag as a check's flag does, and so does a `ChoiceExcludeGameData1`
+//! to `5` param (the flags the game's `EventTriggerExcludeNextTalkChoice` hides the next question's answers by). An op that does not apply (an event, actor, action or query the flow does not have, an id used
 //! twice, a flag's `:id` that names no flag) is left out, the others are applied, and the log and the Mods tab say why.
 //!
 //! How the file is written: every byte of the game's file up to its relocation table is kept as it is. The events move
@@ -57,8 +68,11 @@ const HDR_FLOWCHARTS: usize = 0x20; // u16: 0 or 1
 const HDR_FLOWCHART_PTR: usize = 0x28; // u64: where the flowchart's pointer is
 const FC_COUNTS: usize = 0x10; // u16 x5: actors, actions, queries, events, entry points
 const FC_EVENTS_N: usize = 0x16;
+const FC_NAME: usize = 0x20; // u64: the flowchart's name (a pascal string)
+const HDR_NAME: usize = 0x10; // u32: the file's name, the offset of its characters (the flowchart's name's)
 const FC_ACTORS: usize = 0x28;
 const FC_EVENTS: usize = 0x30;
+const FC_ENTRY_NAMES: usize = 0x38; // u64: the entry points' names, a DIC (in the entry points' order)
 const FC_ENTRIES: usize = 0x40;
 const ACTOR_SIZE: usize = 0x38; // name, sub name, argument name, actions, queries, params, 4 u16
 const ACTOR_ACTIONS: usize = 0x18;
@@ -67,6 +81,8 @@ const ACTOR_NACTIONS: usize = 0x30;
 const ACTOR_NQUERIES: usize = 0x32;
 const ENTRY_SIZE: usize = 0x20;
 const ENTRY_MAIN: usize = 0x1c; // u16: the entry point's first event
+const ENTRY_SUBFLOWS: usize = 0x00; // u64: the subflow events it reaches (u16 indices), which the game prepares
+const ENTRY_NSUBFLOWS: usize = 0x18; // u16: their count
 // an event: its name (a pointer), its type (u8 at +8), then its type's fields from +0xa
 const EV_ACTION: u8 = 0;
 const EV_SWITCH: u8 = 1;
@@ -87,6 +103,9 @@ const CT_INT: u8 = 2;
 const CT_BOOL: u8 = 3;
 const CT_FLOAT: u8 = 4;
 const CT_STRING: u8 = 5;
+const CT_ACTOR: u8 = 12; // an actor identifier: its name and sub name (two texts)
+const EV_SUBFLOW_FLOWCHART: usize = 0x18; // u64: the called flowchart's name (subflow)
+const EV_SUBFLOW_ENTRY: usize = 0x20; // u64: its entry point's name (subflow)
 
 fn r16(b: &[u8], at: usize) -> u16 {
     b.get(at..at + 2).map_or(0, |x| u16::from_le_bytes([x[0], x[1]]))
@@ -417,6 +436,8 @@ enum Param {
     Int(i32),
     Float(f32),
     Str(String),
+    /// An actor identifier (a subflow's param): the actor's name and sub name.
+    Actor(String, String),
 }
 
 enum Kind {
@@ -424,6 +445,10 @@ enum Kind {
     Action { next: u16, params: Vec<(String, Param)> },
     /// A check of a flag: case 0 (set) and 1 (clear), and the flag's game name.
     Branch { then: u16, before: u16, flag: String },
+    /// A query's answer choosing the next event: its params, and the event of each answer (answer 0 first).
+    Switch { params: Vec<(String, Param)>, cases: Vec<u16> },
+    /// A call of another flow's entry point (by names: the game finds them as it plays), its params, then `next`.
+    Subflow { next: u16, params: Vec<(String, Param)>, flowchart: String, entry: String },
 }
 
 struct New {
@@ -435,6 +460,32 @@ struct New {
     kind: Kind,
 }
 
+/// An actor an actor op names: one of the flow's, the actions and queries it adds to it, or a new one with them.
+struct ActorAdd {
+    /// The flow's actor it adds to; `None`, a new actor.
+    of: Option<usize>,
+    name: String,
+    actions: Vec<String>,
+    queries: Vec<String>,
+}
+
+/// The params every actor of the game's flows has, as a system actor's (`ChallengeSystemActor`): the event made by the
+/// flow, bound to none.
+fn actor_params() -> Vec<(String, Param)> {
+    let none = || Param::Str("使用しない".to_owned()); // ("not used": the game's own value)
+    vec![
+        ("EventMemberCreateMethod".to_owned(), Param::Int(0)),
+        ("IsBindNearestActor".to_owned(), Param::Bool(false)),
+        ("IsGrounding".to_owned(), Param::Bool(false)),
+        ("IsWorld".to_owned(), Param::Bool(false)),
+        ("UseEventModelAnime".to_owned(), none()),
+        ("UseEventAS".to_owned(), none()),
+    ]
+}
+
+/// New actors in one file, at most.
+const NEW_ACTORS: usize = 64;
+
 struct Work<'a> {
     f: Flow<'a>,
     /// The game's events, copied: their links redirected here.
@@ -443,13 +494,15 @@ struct Work<'a> {
     /// changed in it.
     file: Vec<u8>,
     nw: Vec<New>,
+    /// The actors the actor ops add or add to.
+    na: Vec<ActorAdd>,
     /// The patching mod's id: its new events' names, and the owner of a flag named `":id"`.
     prefix: &'a str,
 }
 
 /// A flag named as the mod names its content (`":Sung"` the patching mod's own, `"<mod>:Sung"` another's): its game
 /// name, as `content.flag` makes it; `None` when it names none. A name without a `:` is a game name, as it is.
-fn flag_name(prefix: &str, flag: &str) -> Option<String> {
+pub(crate) fn flag_name(prefix: &str, flag: &str) -> Option<String> {
     let Some((owner, id)) = flag.split_once(':') else { return Some(flag.to_owned()) };
     let owner = if owner.is_empty() { prefix } else { owner };
     (!owner.is_empty() && crate::plan::id_ok(id)).then(|| format!("{}.{id}", crate::plan::word(owner)))
@@ -461,9 +514,92 @@ fn op_str<'o>(op: &'o Json, key: &str) -> Option<&'o str> {
 }
 
 impl Work<'_> {
+    /// The new subflow events the events from `start` reach (through nexts, switches' cases, forks and their joins):
+    /// what an entry point that starts there lists of them. The game runs a subflow only from that list (its context
+    /// prepared as the entry point starts), so a new one missing from it faults as it is reached.
+    fn new_subflows_from(&self, start: u16) -> Vec<u16> {
+        let total = self.f.nevents + self.nw.len();
+        let mut seen = vec![false; total];
+        let mut stack = vec![start];
+        let mut out = Vec::new();
+        let at16 = |b: &[u8], base: u64, off: usize| -> Option<u16> {
+            let at = usize::try_from(base).ok()?.checked_add(off)?;
+            (at + 2 <= b.len()).then(|| r16(b, at))
+        };
+        while let Some(i) = stack.pop() {
+            let i = usize::from(i);
+            if i >= total || seen[i] {
+                continue;
+            }
+            seen[i] = true;
+            if i >= self.f.nevents {
+                match &self.nw[i - self.f.nevents].kind {
+                    Kind::Action { next, .. } => stack.push(*next),
+                    Kind::Subflow { next, .. } => {
+                        out.push(u16_of(i));
+                        stack.push(*next);
+                    }
+                    Kind::Branch { then, before, .. } => stack.extend([*then, *before]),
+                    Kind::Switch { cases, .. } => stack.extend(cases),
+                }
+                continue;
+            }
+            let e = i * self.f.es;
+            match self.ev[e + EV_TYPE] {
+                EV_ACTION | EV_JOIN | EV_SUBFLOW => stack.push(r16(&self.ev, e + EV_A)),
+                EV_SWITCH | EV_SUBFLOW_SWITCH => {
+                    let cases = r64(&self.ev, e + EV_CASES);
+                    for k in 0..usize::from(r16(&self.ev, e + EV_A)) {
+                        stack.extend(at16(&self.file, cases, k * 8 + 4));
+                    }
+                }
+                EV_FORK => {
+                    let forks = r64(&self.ev, e + EV_PARAMS);
+                    for k in 0..usize::from(r16(&self.ev, e + EV_A)) {
+                        stack.extend(at16(&self.file, forks, k * 2));
+                    }
+                    stack.push(r16(&self.ev, e + EV_B));
+                }
+                _ => {}
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+
     fn actor_find(&self, name: &str) -> Option<usize> {
         (0..self.f.nactors)
             .find(|&i| self.f.pstr(r64(self.f.b, self.f.actors + i * ACTOR_SIZE)) == Some(name.as_bytes()))
+            .or_else(|| {
+                self.na.iter().filter(|x| x.of.is_none()).position(|x| x.name == name).map(|i| self.f.nactors + i)
+            })
+    }
+    /// The actor op entry of actor `a` (the flow's or a new one), its index in `na`.
+    fn added(&self, a: usize) -> Option<usize> {
+        if a < self.f.nactors {
+            self.na.iter().position(|x| x.of == Some(a))
+        } else {
+            self.na.iter().enumerate().filter(|(_, x)| x.of.is_none()).nth(a - self.f.nactors).map(|(i, _)| i)
+        }
+    }
+    /// How many actions (queries: true) the flow's actor `a` has in the file.
+    fn verb_count(&self, a: usize, queries: bool) -> usize {
+        let at = self.f.actors + a * ACTOR_SIZE + if queries { ACTOR_NQUERIES } else { ACTOR_NACTIONS };
+        usize::from(r16(self.f.b, at))
+    }
+    /// The index of `name` in actor `a`'s actions (queries: true): the file's, then those an actor op adds.
+    fn verb_index(&self, a: usize, queries: bool, name: &str) -> Option<usize> {
+        let old = if a < self.f.nactors {
+            if let Some(i) = self.verb_find(a, queries, name) {
+                return Some(i);
+            }
+            self.verb_count(a, queries)
+        } else {
+            0
+        };
+        let x = &self.na[self.added(a)?];
+        let list = if queries { &x.queries } else { &x.actions };
+        list.iter().position(|v| v == name).map(|i| old + i)
     }
     /// The index of `name` in the actor's actions (queries: true) list.
     fn verb_find(&self, actor: usize, queries: bool, name: &str) -> Option<usize> {
@@ -476,8 +612,27 @@ impl Work<'_> {
         let list = usize::try_from(list).ok()?;
         (0..n).find(|&i| self.f.pstr(r64(self.f.b, list + i * 8)) == Some(name.as_bytes()))
     }
-    /// An event by an id of this patch's ops (first) or its name in the flow: its index.
+    /// The entry point named `name`'s index.
+    fn entry_index(&self, name: &str) -> Option<usize> {
+        let dic = r64(self.f.b, self.f.fc + FC_ENTRY_NAMES);
+        // (a DIC: its root, then one 16-byte node a name, the name's pointer at +8)
+        (0..self.f.nentries).find(|&i| {
+            let node = dic.saturating_add(8 + 16 * (i as u64 + 1));
+            self.f.holds(node, 16) && self.f.pstr(r64(self.f.b, node as usize + 8)) == Some(name.as_bytes())
+        })
+    }
+    /// The entry point named `name`: its first event now (what the ops before moved it to).
+    fn entry_find(&self, name: &str) -> Option<usize> {
+        let i = self.entry_index(name)?;
+        let first = r16(&self.file, self.f.entries + i * ENTRY_SIZE + ENTRY_MAIN);
+        (first != NONE).then_some(usize::from(first))
+    }
+    /// An event by an id of this patch's ops (first), its name in the flow, or `@<entry>`: an entry point's first
+    /// event.
     fn event_find(&self, name: &str) -> Option<usize> {
+        if let Some(entry) = name.strip_prefix('@') {
+            return self.entry_find(entry);
+        }
         if let Some(i) = self.nw.iter().position(|x| x.id == name) {
             return Some(self.f.nevents + i);
         }
@@ -523,7 +678,7 @@ impl Work<'_> {
                 continue;
             }
             match &mut x.kind {
-                Kind::Action { next, .. } if *next == from => *next = to,
+                Kind::Action { next, .. } | Kind::Subflow { next, .. } if *next == from => *next = to,
                 Kind::Branch { then, before, .. } => {
                     for c in [then, before] {
                         if *c == from {
@@ -531,12 +686,49 @@ impl Work<'_> {
                         }
                     }
                 }
-                Kind::Action { .. } => {}
+                Kind::Switch { cases, .. } => {
+                    for c in cases.iter_mut().filter(|c| **c == from) {
+                        *c = to;
+                    }
+                }
+                Kind::Action { .. } | Kind::Subflow { .. } => {}
             }
         }
         for i in 0..self.f.nentries {
             swap(&mut self.file, self.f.entries + i * ENTRY_SIZE + ENTRY_MAIN);
         }
+    }
+
+    /// An op's params as the flow holds them: a flag an event sets or reads (`GameDataName`), or one that hides a
+    /// question's answer (`ChoiceExcludeGameData1` to `5`, the game's `EventTriggerExcludeNextTalkChoice`), by its game
+    /// name or a content flag's `:id`; each text checked for length.
+    fn flag_params(&self, mut params: Vec<(String, Param)>) -> Result<Vec<(String, Param)>, String> {
+        for (k, v) in &mut params {
+            if let (true, Param::Str(f)) = (k == "GameDataName" || k.starts_with("ChoiceExcludeGameData"), &*v)
+                && f.contains(':')
+            {
+                let game = flag_name(self.prefix, f).filter(|n| n.len() < 256).ok_or_else(|| {
+                    format!(
+                        "\"{}\" names no content flag (\":id\", the mod's own; \"<mod>:id\", another's)",
+                        cut(f, 80)
+                    )
+                })?;
+                *v = Param::Str(game);
+            }
+        }
+        let long = |t: &str| t.len() > TEXT_MAX;
+        let long_param = |v: &Param| match v {
+            Param::Str(s) => long(s),
+            Param::Actor(a, b) => long(a) || long(b),
+            _ => false,
+        };
+        if let Some((k, _)) = params.iter().find(|(k, v)| long(k) || long_param(v)) {
+            return Err(format!(
+                "the param \"{}\" is over {TEXT_MAX} bytes, the longest text an event flow holds",
+                cut(k, 40)
+            ));
+        }
+        Ok(params)
     }
 
     /// One op on the work, or why it does not apply.
@@ -559,11 +751,108 @@ impl Work<'_> {
             return Err(format!("the flow has an event named \"{}\" already", cut(&name, 80)));
         }
         let me = self.f.nevents + self.nw.len();
+        if kind == "actor" {
+            // (no event made: the actor, and the verbs it lacks, for the events of this patch's ops after it)
+            let actor = op_str(j, "actor").unwrap_or("");
+            let a = match self.actor_find(actor) {
+                Some(a) => a,
+                None => {
+                    let new = self.na.iter().filter(|x| x.of.is_none()).count();
+                    if new >= NEW_ACTORS || self.f.nactors + new >= usize::from(NONE) - 1 {
+                        return Err("the flow has as many actors as it can".to_owned());
+                    }
+                    self.na.push(ActorAdd {
+                        of: None,
+                        name: actor.to_owned(),
+                        actions: Vec::new(),
+                        queries: Vec::new(),
+                    });
+                    self.f.nactors + new
+                }
+            };
+            for (key, queries) in [("actions", false), ("queries", true)] {
+                for v in j.get(key).and_then(Json::as_array).unwrap_or(&[]).iter().filter_map(Json::as_str) {
+                    if self.verb_index(a, queries, v).is_some() {
+                        continue;
+                    }
+                    let i = match self.added(a) {
+                        Some(i) => i,
+                        None => {
+                            self.na.push(ActorAdd {
+                                of: Some(a),
+                                name: actor.to_owned(),
+                                actions: Vec::new(),
+                                queries: Vec::new(),
+                            });
+                            self.na.len() - 1
+                        }
+                    };
+                    let list = if queries { &mut self.na[i].queries } else { &mut self.na[i].actions };
+                    if list.len() >= 64 {
+                        return Err(format!("the flow's {} has as many new verbs as it can", cut(actor, 60)));
+                    }
+                    list.push(v.to_owned());
+                }
+            }
+            return Ok(());
+        }
+        if kind == "entry" {
+            // (no event made: the entry point starts at an event of the flow's, or an op's)
+            let (entry, to) = (op_str(j, "entry").unwrap_or(""), op_str(j, "to").unwrap_or(""));
+            let i =
+                self.entry_index(entry).ok_or_else(|| format!("the flow has no entry point \"{}\"", cut(entry, 80)))?;
+            let t = self.event_find(to).ok_or_else(|| format!("the flow has no event \"{}\" (to)", cut(to, 80)))?;
+            w16(&mut self.file, self.f.entries + i * ENTRY_SIZE + ENTRY_MAIN, u16_of(t));
+            return Ok(());
+        }
+        if kind == "switch" {
+            let (actor, query) = (op_str(j, "actor").unwrap_or(""), op_str(j, "query").unwrap_or(""));
+            let a = self.actor_find(actor).ok_or_else(|| format!("the flow has no actor \"{}\"", cut(actor, 60)))?;
+            let v = self
+                .verb_index(a, true, query)
+                .ok_or_else(|| format!("the flow's {} has no query \"{}\"", cut(actor, 60), cut(query, 80)))?;
+            let mut cases = Vec::new();
+            for c in j.get("cases").and_then(Json::as_array).unwrap_or(&[]).iter().filter_map(Json::as_str) {
+                let t =
+                    self.event_find(c).ok_or_else(|| format!("the flow has no event \"{}\" (cases)", cut(c, 80)))?;
+                cases.push(u16_of(t));
+            }
+            let params = self.flag_params(params_of(op))?;
+            self.nw.push(New {
+                name,
+                id: id.to_owned(),
+                actor: u16_of(a),
+                verb: u16_of(v),
+                kind: Kind::Switch { params, cases },
+            });
+            return Ok(());
+        }
+        if kind == "subflow" {
+            let (flowchart, entry) = (op_str(j, "flowchart").unwrap_or(""), op_str(j, "entry").unwrap_or(""));
+            if flowchart.is_empty() || entry.is_empty() || flowchart.len() > TEXT_MAX || entry.len() > TEXT_MAX {
+                return Err("a subflow names its flowchart and its entry point".to_owned());
+            }
+            let next = match op_str(j, "next") {
+                Some(n) => u16_of(
+                    self.event_find(n).ok_or_else(|| format!("the flow has no event \"{}\" (next)", cut(n, 80)))?,
+                ),
+                None => NONE,
+            };
+            let params = self.flag_params(params_of(op))?;
+            self.nw.push(New {
+                name,
+                id: id.to_owned(),
+                actor: 0,
+                verb: 0,
+                kind: Kind::Subflow { next, params, flowchart: flowchart.to_owned(), entry: entry.to_owned() },
+            });
+            return Ok(());
+        }
         if kind == "action" {
             let (actor, action) = (op_str(j, "actor").unwrap_or(""), op_str(j, "action").unwrap_or(""));
             let a = self.actor_find(actor).ok_or_else(|| format!("the flow has no actor \"{}\"", cut(actor, 60)))?;
             let v = self
-                .verb_find(a, false, action)
+                .verb_index(a, false, action)
                 .ok_or_else(|| format!("the flow's {} has no action \"{}\"", cut(actor, 60), cut(action, 80)))?;
             let next = match op_str(j, "next") {
                 Some(n) => u16_of(
@@ -571,14 +860,7 @@ impl Work<'_> {
                 ),
                 None => NONE,
             };
-            let params = params_of(op);
-            let long = |t: &str| t.len() > TEXT_MAX;
-            if let Some((k, _)) = params.iter().find(|(k, v)| long(k) || matches!(v, Param::Str(s) if long(s))) {
-                return Err(format!(
-                    "the param \"{}\" is over {TEXT_MAX} bytes, the longest text an event flow holds",
-                    cut(k, 40)
-                ));
-            }
+            let params = self.flag_params(params_of(op))?;
             self.nw.push(New {
                 name,
                 id: id.to_owned(),
@@ -593,7 +875,7 @@ impl Work<'_> {
         let no_check =
             || "the flow's actors do not check a flag (no GameDataActor with EventQueryIsGameDataBool)".to_owned();
         let a = self.actor_find("GameDataActor").ok_or_else(no_check)?;
-        let v = self.verb_find(a, true, "EventQueryIsGameDataBool").ok_or_else(no_check)?;
+        let v = self.verb_index(a, true, "EventQueryIsGameDataBool").ok_or_else(no_check)?;
         let b =
             self.event_find(before).ok_or_else(|| format!("the flow has no event \"{}\" (before)", cut(before, 80)))?;
         let t = self.event_find(then).ok_or_else(|| format!("the flow has no event \"{}\" (then)", cut(then, 80)))?;
@@ -624,6 +906,12 @@ fn params_of(op: &PatchOp) -> Vec<(String, Param)> {
                 #[allow(clippy::cast_possible_truncation)]
                 Value::Num(n) => Param::Float(n.value as f32),
                 Value::Str(s) => Param::Str(s.clone()),
+                // (checked as the file is read: only a subflow's, `{ "actor", "sub"? }`)
+                Value::Obj(a) => {
+                    let t =
+                        |k: &str| a.iter().find(|(n, _)| n == k).and_then(|(_, v)| v.as_str()).unwrap_or("").to_owned();
+                    Param::Actor(t("actor"), t("sub"))
+                }
                 _ => Param::Str(String::new()),
             };
             (k.clone(), p)
@@ -704,6 +992,13 @@ fn write_container(o: &mut Out, params: &[(String, Param)]) -> Result<usize, Too
                 w16(&mut o.b, str_at, u16_of(s.len()));
                 o.b[str_at + 2..str_at + 2 + s.len()].copy_from_slice(s.as_bytes());
             }
+            Param::Actor(name, sub) => {
+                // (its name and sub name, each a pointer to a text of the pool: Container._write_item)
+                o.b[item] = CT_ACTOR;
+                let x = o.room(16)?;
+                o.text_at(x, name.as_bytes());
+                o.text_at(x + 8, sub.as_bytes());
+            }
         }
     }
     Ok(at)
@@ -712,6 +1007,11 @@ fn write_container(o: &mut Out, params: &[(String, Param)]) -> Result<usize, Too
 /// The flow written again with the work's new events: every byte of the game's file before its relocation table, the
 /// events' longer array, the new data, a new table.
 fn write(w: &Work<'_>, old: &[u32]) -> Result<Vec<u8>, TooLarge> {
+    write_named(w, old, None)
+}
+
+/// [`write`], the flowchart named `name` when one is given (its name's pointer set to a new text).
+fn write_named(w: &Work<'_>, old: &[u32], name: Option<&str>) -> Result<Vec<u8>, TooLarge> {
     let f = &w.f;
     let mut o = Out { b: Vec::new(), ptrs: Vec::new(), texts: Vec::new() };
     // the game's bytes up to the relocation table, then the events' longer array
@@ -735,7 +1035,11 @@ fn write(w: &Work<'_>, old: &[u32]) -> Result<Vec<u8>, TooLarge> {
     for (i, x) in w.nw.iter().enumerate() {
         let e = events + (f.nevents + i) * f.es;
         o.text_at(e, x.name.as_bytes());
-        o.b[e + EV_TYPE] = if matches!(x.kind, Kind::Action { .. }) { EV_ACTION } else { EV_SWITCH };
+        o.b[e + EV_TYPE] = match x.kind {
+            Kind::Action { .. } => EV_ACTION,
+            Kind::Subflow { .. } => EV_SUBFLOW,
+            Kind::Branch { .. } | Kind::Switch { .. } => EV_SWITCH,
+        };
         w16(&mut o.b, e + EV_B, x.actor);
         w16(&mut o.b, e + EV_C, x.verb);
         match &x.kind {
@@ -746,6 +1050,16 @@ fn write(w: &Work<'_>, old: &[u32]) -> Result<Vec<u8>, TooLarge> {
                     w64(&mut o.b, e + EV_PARAMS, c as u64);
                     o.ptr(e + EV_PARAMS);
                 }
+            }
+            Kind::Subflow { next, params, flowchart, entry } => {
+                w16(&mut o.b, e + EV_A, *next);
+                if !params.is_empty() {
+                    let c = write_container(&mut o, params)?;
+                    w64(&mut o.b, e + EV_PARAMS, c as u64);
+                    o.ptr(e + EV_PARAMS);
+                }
+                o.text_at(e + EV_SUBFLOW_FLOWCHART, flowchart.as_bytes());
+                o.text_at(e + EV_SUBFLOW_ENTRY, entry.as_bytes());
             }
             Kind::Branch { then, before, flag } => {
                 w16(&mut o.b, e + EV_A, 2);
@@ -766,7 +1080,55 @@ fn write(w: &Work<'_>, old: &[u32]) -> Result<Vec<u8>, TooLarge> {
                 w64(&mut o.b, e + EV_CASES, cases as u64);
                 o.ptr(e + EV_CASES);
             }
+            Kind::Switch { params, cases: to } => {
+                w16(&mut o.b, e + EV_A, u16_of(to.len()));
+                if !params.is_empty() {
+                    let c = write_container(&mut o, params)?;
+                    w64(&mut o.b, e + EV_PARAMS, c as u64);
+                    o.ptr(e + EV_PARAMS);
+                }
+                o.align(8)?;
+                // (each case: its answer (u32), its event (u16), as the game's own switches hold them)
+                let cases = o.room(8 * to.len())?;
+                for (k, t) in to.iter().enumerate() {
+                    w32(&mut o.b, cases + 8 * k, u32_of(k));
+                    w16(&mut o.b, cases + 8 * k + 4, *t);
+                }
+                w64(&mut o.b, e + EV_CASES, cases as u64);
+                o.ptr(e + EV_CASES);
+            }
         }
+    }
+    // each entry point's list of the subflows it reaches, the new ones it now reaches added (a new array: the old one
+    // left unused)
+    for i in 0..f.nentries {
+        let ent = f.entries + i * ENTRY_SIZE;
+        let add = w.new_subflows_from(r16(&w.file, ent + ENTRY_MAIN));
+        if add.is_empty() {
+            continue;
+        }
+        let (list, n) = (r64(&w.file, ent + ENTRY_SUBFLOWS), usize::from(r16(&w.file, ent + ENTRY_NSUBFLOWS)));
+        let mut all: Vec<u16> = (0..n)
+            .filter_map(|k| usize::try_from(list).ok().map(|l| l + k * 2).filter(|a| a + 2 <= w.file.len()))
+            .map(|a| r16(&w.file, a))
+            .collect();
+        all.extend(add.into_iter().filter(|x| !all.contains(x)).collect::<Vec<_>>());
+        o.align(8)?;
+        let arr = o.room(2 * all.len())?;
+        for (k, x) in all.iter().enumerate() {
+            w16(&mut o.b, arr + 2 * k, *x);
+        }
+        w64(&mut o.b, ent + ENTRY_SUBFLOWS, arr as u64);
+        if old.binary_search(&u32_of(ent + ENTRY_SUBFLOWS)).is_err() {
+            o.ptr(ent + ENTRY_SUBFLOWS);
+        }
+        w16(&mut o.b, ent + ENTRY_NSUBFLOWS, u16_of(all.len()));
+    }
+    if !w.na.is_empty() {
+        write_actors(w, old, &mut o)?;
+    }
+    if let Some(name) = name {
+        o.text_at(f.fc + FC_NAME, name.as_bytes());
     }
     // the texts, as pascal strings (each pointer at its length)
     for (slot, s) in std::mem::take(&mut o.texts) {
@@ -817,6 +1179,102 @@ fn write(w: &Work<'_>, old: &[u32]) -> Result<Vec<u8>, TooLarge> {
     Ok(o.b)
 }
 
+/// The actors' array written again after the events, the actor ops' new actors at its end and the verbs they add to
+/// the flow's actors in longer lists (the old array and lists stay where they were, unread).
+fn write_actors(w: &Work<'_>, old: &[u32], o: &mut Out) -> Result<(), TooLarge> {
+    let f = &w.f;
+    let new = w.na.iter().filter(|x| x.of.is_none()).count();
+    let total = f.nactors + new;
+    o.align(8)?;
+    let actors = o.room(total * ACTOR_SIZE)?;
+    o.b[actors..actors + f.nactors * ACTOR_SIZE].copy_from_slice(&w.file[f.actors..f.actors + f.nactors * ACTOR_SIZE]);
+    for i in 0..f.nactors {
+        for s in (0..ACTOR_SIZE).step_by(8).filter(|s| s + 8 <= ACTOR_SIZE) {
+            if old.binary_search(&u32_of(f.actors + i * ACTOR_SIZE + s)).is_ok() {
+                o.ptr(actors + i * ACTOR_SIZE + s);
+            }
+        }
+    }
+    w64(&mut o.b, f.fc + FC_ACTORS, actors as u64);
+    w16(&mut o.b, f.fc + FC_COUNTS, u16_of(total));
+    let (mut n_actions, mut n_queries) = (0, 0);
+    let mut k = 0;
+    for x in &w.na {
+        let at = match x.of {
+            Some(i) => actors + i * ACTOR_SIZE,
+            None => {
+                let at = actors + (f.nactors + k) * ACTOR_SIZE;
+                k += 1;
+                o.text_at(at, x.name.as_bytes());
+                o.text_at(at + 8, b"");
+                o.text_at(at + 16, b"");
+                let c = write_container(o, &actor_params())?;
+                w64(&mut o.b, at + 0x28, c as u64);
+                o.ptr(at + 0x28);
+                w16(&mut o.b, at + 0x34, NONE); // (no argument entry point)
+                o.b[at + 0x36] = 1;
+                at
+            }
+        };
+        for (queries, list) in [(false, &x.actions), (true, &x.queries)] {
+            if list.is_empty() {
+                continue;
+            }
+            let (slot, count) = if queries { (ACTOR_QUERIES, ACTOR_NQUERIES) } else { (ACTOR_ACTIONS, ACTOR_NACTIONS) };
+            let had = usize::from(r16(&o.b, at + count));
+            let was = usize::try_from(r64(&o.b, at + slot)).unwrap_or(0);
+            o.align(8)?;
+            let arr = o.room((had + list.len()) * 8)?;
+            for i in 0..had {
+                let p = r64(f.b, was + i * 8);
+                w64(&mut o.b, arr + i * 8, p);
+                o.ptr(arr + i * 8);
+            }
+            for (i, v) in list.iter().enumerate() {
+                o.text_at(arr + (had + i) * 8, v.as_bytes());
+            }
+            w64(&mut o.b, at + slot, arr as u64);
+            o.ptr(at + slot); // (a pointer named twice is one)
+            w16(&mut o.b, at + count, u16_of(had + list.len()));
+            if queries {
+                n_queries += list.len();
+            } else {
+                n_actions += list.len();
+            }
+        }
+    }
+    let counts = f.fc + FC_COUNTS;
+    let actions = usize::from(r16(&o.b, counts + 2)) + n_actions;
+    let queries = usize::from(r16(&o.b, counts + 4)) + n_queries;
+    w16(&mut o.b, counts + 2, u16_of(actions));
+    w16(&mut o.b, counts + 4, u16_of(queries));
+    Ok(())
+}
+
+/// The flow in `bytes` (decompressed) with its flowchart named `name`, as the file's header names it too: a flow made
+/// from another file (a patch's `from`) is found by the game under its own file's name. `None` when it cannot be read
+/// or would be too large; the bytes as they are when the name is its name already.
+#[must_use]
+pub fn renamed(bytes: &[u8], name: &str) -> Option<Vec<u8>> {
+    if bytes.len() > MAX || name.is_empty() || name.len() > TEXT_MAX {
+        return None;
+    }
+    let f = flow_read(bytes).ok()?;
+    if f.pstr(r64(bytes, f.fc + FC_NAME)) == Some(name.as_bytes()) {
+        return Some(bytes.to_vec());
+    }
+    let old = relt_read(&f)?;
+    let ev = bytes[f.events..f.events + f.nevents * f.es].to_vec();
+    let file = bytes[..f.relt].to_vec();
+    let w = Work { f, ev, file, nw: Vec::new(), na: Vec::new(), prefix: "" };
+    let mut made = write_named(&w, &old, Some(name)).ok()?;
+    // (the header's name: the offset of the flowchart's name's characters, past its length)
+    let fc = usize::try_from(r64(&made, usize::try_from(r64(&made, HDR_FLOWCHART_PTR)).ok()?)).ok()?;
+    let at = usize::try_from(r64(&made, fc + FC_NAME)).ok()?;
+    w32(&mut made, HDR_NAME, u32_of(at + 2));
+    Some(made)
+}
+
 /// One patch's ops applied to the flow in `bytes` (decompressed), its new events named after `prefix` (its mod's id):
 /// the new file and the number of ops applied, or why the flow was not written (it cannot be read, no op applies, it
 /// would be too large). Each op that does not apply is told to `failed` with its index.
@@ -835,7 +1293,7 @@ fn apply_one(
     })?;
     let ev = bytes[f.events..f.events + f.nevents * f.es].to_vec();
     let file = bytes[..f.relt].to_vec();
-    let mut w = Work { f, ev, file, nw: Vec::new(), prefix };
+    let mut w = Work { f, ev, file, nw: Vec::new(), na: Vec::new(), prefix };
     let mut done = 0;
     for (i, op) in ops.iter().enumerate() {
         match w.op(op) {
@@ -977,7 +1435,13 @@ pub(crate) mod tests {
         w.ptr(fc + 0x30, events);
         w.ptr(fc + 0x40, entries);
         w16(&mut w.b, entries + 0x1c, 0); // (the entry point starts at Start)
-        let mut strings: Vec<(usize, &str)> = vec![(fc + 0x20, "MadeUp")];
+        // (its name, "Talk": a DIC of one, its root then its node, each name's pointer at +8)
+        let names = w.alloc(8 + 16 * 2, 8);
+        w.b[names..names + 4].copy_from_slice(b"DIC ");
+        w32(&mut w.b, names + 4, 1);
+        w.ptr(fc + 0x38, names);
+        let mut strings: Vec<(usize, &str)> =
+            vec![(fc + 0x20, "MadeUp"), (names + 8 + 8, ""), (names + 8 + 16 + 8, "Talk")];
         for (i, (name, actions, queries)) in ACTORS.iter().enumerate() {
             let a = actors + i * 0x38;
             strings.extend([(a, *name), (a + 8, ""), (a + 0x10, "")]);
@@ -1122,6 +1586,7 @@ pub(crate) mod tests {
         B(bool),
         F(f32),
         S(String),
+        A(String, String),
     }
     fn params(b: &[u8], at: usize) -> BTreeMap<String, P> {
         assert_eq!(b[at], 1, "params are a container");
@@ -1137,6 +1602,7 @@ pub(crate) mod tests {
                 2 => P::I(r32(b, item + 16).cast_signed()),
                 3 => P::B(r32(b, item + 16) != 0),
                 4 => P::F(f32::from_bits(r32(b, item + 16))),
+                12 => P::A(pstr(b, r64(b, item + 16) as usize), pstr(b, r64(b, item + 24) as usize)),
                 _ => P::S(pstr(b, r64(b, item + 16) as usize)),
             };
             out.insert(name, v);
@@ -1154,6 +1620,8 @@ pub(crate) mod tests {
         cases: BTreeMap<u32, u16>,
         forks: Vec<u16>,
         join: u16,
+        /// A subflow's flowchart and entry point.
+        call: (String, String),
     }
     fn events(b: &[u8]) -> (Vec<E>, u16) {
         let fc = r64(b, r64(b, 0x28) as usize) as usize;
@@ -1176,6 +1644,7 @@ pub(crate) mod tests {
                 cases: BTreeMap::new(),
                 forks: Vec::new(),
                 join: NONE,
+                call: (String::new(), String::new()),
             };
             match kind {
                 0 => {
@@ -1190,6 +1659,11 @@ pub(crate) mod tests {
                 2 => {
                     ev.forks = (0..usize::from(a)).map(|k| r16(b, p + 2 * k)).collect();
                     ev.join = x;
+                }
+                4 => {
+                    ev.next = a;
+                    ev.params = (p != 0).then(|| params(b, p));
+                    ev.call = (pstr(b, r64(b, e + 0x18) as usize), pstr(b, r64(b, e + 0x20) as usize));
                 }
                 _ => ev.next = a,
             }
@@ -1341,6 +1815,342 @@ pub(crate) mod tests {
             "the patching mod's own"
         );
         assert_eq!(flag("local/sing.Other"), format!("{}.Seen", crate::plan::word("other/mod")), "another mod's");
+    }
+
+    #[test]
+    fn an_entry_point_by_its_name_and_a_flag_an_action_sets_by_a_mods_id() {
+        let p = patch(
+            r#"{"op": "action", "id": "Said", "actor": "GameDataActor", "action": "EventTriggerSetGameDataBool",
+                "params": {"GameDataName": ":Said", "Value": true, "Index": -1}},
+               {"op": "branch", "id": "Hi", "before": "@Talk", "flag": ":Hi", "then": "Said"},
+               {"op": "branch", "id": "Yo", "before": "@Talk", "flag": ":Yo", "then": "Said"},
+               {"op": "branch", "id": "Nope", "before": "@Nope", "flag": ":Hi", "then": "Said"},
+               {"op": "action", "id": "Game", "actor": "GameDataActor", "action": "EventTriggerSetGameDataBool",
+                "params": {"GameDataName": "Game.Flag", "Value": true, "Index": -1}},
+               {"op": "action", "id": "Bad", "actor": "GameDataActor", "action": "EventTriggerSetGameDataBool",
+                "params": {"GameDataName": ":9", "Value": true, "Index": -1}}"#,
+        );
+        let out = apply(&made_up_flow(), &[PatchUse { patch: &p, layer: 3 }], &names);
+        let why: Vec<(usize, &str)> = out.failures.iter().map(|f| (f.op, f.why.as_str())).collect();
+        assert_eq!(out.applied, 4, "{why:?}");
+        assert!(why[0].0 == 3 && why[0].1.contains("no event \"@Nope\""), "{why:?}");
+        assert!(why[1].0 == 5 && why[1].1.contains("names no content flag"), "{why:?}");
+        let (ev, main) = events(&out.flow.unwrap());
+        let by: BTreeMap<&str, u16> = ev.iter().enumerate().map(|(i, e)| (e.name.as_str(), u16_of(i))).collect();
+        let e = |n: &str| &ev[usize::from(by[n])];
+        let word = crate::plan::word("local/sing");
+        // (the second check is put before what the entry point started at by then: the first)
+        assert_eq!(main, by["local/sing.Yo"], "the entry point starts at the last check put before it");
+        assert_eq!(e("local/sing.Yo").cases[&1], by["local/sing.Hi"]);
+        assert_eq!(e("local/sing.Hi").cases[&1], by["Start"], "then where it started");
+        let flag = |n: &str| match e(n).params.as_ref().map(|p| &p["GameDataName"]) {
+            Some(P::S(s)) => s.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(flag("local/sing.Said"), format!("{word}.Said"), "a content flag an action sets");
+        assert_eq!(flag("local/sing.Game"), "Game.Flag", "a game flag as it is");
+    }
+
+    #[test]
+    fn the_flags_that_hide_a_questions_answers_by_a_mods_id() {
+        // (a shop's talk hides an answer sold out: the game's EventTriggerExcludeNextTalkChoice names a flag an answer)
+        let p = patch(
+            r#"{"op": "actor", "id": "Data", "actor": "GameDataActor", "actions": ["EventTriggerExcludeNextTalkChoice"]},
+               {"op": "action", "id": "Hide", "actor": "GameDataActor", "action": "EventTriggerExcludeNextTalkChoice",
+                "params": {"ChoiceExcludeGameData1": ":SoldOut", "ChoiceExcludeGameData2": "Game.Flag",
+                           "ChoiceExcludeGameData3": "", "IsInvertGameData1": false}},
+               {"op": "action", "id": "Bad", "actor": "GameDataActor", "action": "EventTriggerExcludeNextTalkChoice",
+                "params": {"ChoiceExcludeGameData1": ":9"}}"#,
+        );
+        let out = apply(&made_up_flow(), &[PatchUse { patch: &p, layer: 3 }], &names);
+        let why: Vec<(usize, &str)> = out.failures.iter().map(|f| (f.op, f.why.as_str())).collect();
+        assert_eq!(out.applied, 2, "{why:?}");
+        assert!(why.len() == 1 && why[0].0 == 2 && why[0].1.contains("names no content flag"), "{why:?}");
+        let (ev, _) = events(&out.flow.unwrap());
+        let hide = ev.iter().find(|e| e.name == "local/sing.Hide").and_then(|e| e.params.as_ref()).unwrap();
+        let word = crate::plan::word("local/sing");
+        assert_eq!(hide["ChoiceExcludeGameData1"], P::S(format!("{word}.SoldOut")), "a content flag by its id");
+        assert_eq!(hide["ChoiceExcludeGameData2"], P::S("Game.Flag".to_owned()), "a game flag as it is");
+        assert_eq!(hide["ChoiceExcludeGameData3"], P::S(String::new()), "no flag: no answer hidden");
+    }
+
+    #[test]
+    fn a_flow_named_after_its_own_file() {
+        let flow = made_up_flow();
+        let made = renamed(&flow, "Mod_Talk_smith").unwrap();
+        let f = flow_read(&made).unwrap();
+        assert_eq!(f.pstr(r64(&made, f.fc + FC_NAME)), Some(b"Mod_Talk_smith".as_slice()), "the flowchart's name");
+        let at = r32(&made, HDR_NAME) as usize;
+        assert_eq!(&made[at..at + 15], b"Mod_Talk_smith\0", "the header's name: its characters");
+        assert_eq!(r16(&made, at - 2), 14, "past its length");
+        let (old_at, old_ptrs) = relt(&flow);
+        let (new_at, new_ptrs) = relt(&made);
+        assert!(old_ptrs.is_subset(&new_ptrs) && new_ptrs.iter().all(|p| p + 8 <= new_at) && old_at <= new_at);
+        assert_eq!(events(&made).0.len(), events(&flow).0.len(), "its events as they were");
+        let again = renamed(&made, "Mod_Talk_smith").unwrap();
+        assert_eq!(again, made, "a flow of that name already: as it is");
+        assert!(renamed(b"nope", "X").is_none());
+    }
+
+    #[test]
+    fn a_subflow_calls_another_flows_entry_point_with_its_params() {
+        // (as the game's talks call its item-get scene: Dm_SY_GetInEvent's GetInEvent_NotTurn, the item and the NPC
+        // named, the NPC's actor passed by its identifier)
+        let p = patch(
+            r#"{"op": "subflow", "id": "Get", "flowchart": "Dm_SY_GetInEvent", "entry": "GetInEvent_NotTurn",
+                "params": {"Target": 3, "ActorName": "Obj_Rupee_Blue", "Npc_EventStarter": {"actor": "Npc_EventStarter"},
+                           "Who": {"actor": "Npc_Some", "sub": "Two"}}, "next": "End1"},
+               {"op": "subflow", "id": "Bare", "flowchart": "Other", "entry": "Start"},
+               {"op": "entry", "id": "Go", "entry": "Talk", "to": "Get"}"#,
+        );
+        let flow = made_up_flow();
+        let out = apply(&flow, &[PatchUse { patch: &p, layer: 3 }], &names);
+        assert_eq!(out.applied, 3, "{:?}", out.failures.iter().map(|f| &f.why).collect::<Vec<_>>());
+        let made = out.flow.unwrap();
+        let (ev, entry) = events(&made);
+        let by: BTreeMap<&str, u16> = ev.iter().enumerate().map(|(i, x)| (x.name.as_str(), u16_of(i))).collect();
+        let e = |n: &str| ev.iter().find(|x| x.name == n).unwrap();
+        let (get, bare) = (e("local/sing.Get"), e("local/sing.Bare"));
+        assert_eq!((get.kind, bare.kind), (4, 4));
+        assert_eq!(get.call, ("Dm_SY_GetInEvent".to_owned(), "GetInEvent_NotTurn".to_owned()));
+        assert_eq!(bare.call, ("Other".to_owned(), "Start".to_owned()));
+        assert_eq!((get.next, bare.next), (by["End1"], NONE));
+        let params = get.params.as_ref().unwrap();
+        assert_eq!(params["Target"], P::I(3));
+        assert_eq!(params["ActorName"], P::S("Obj_Rupee_Blue".to_owned()));
+        assert_eq!(params["Npc_EventStarter"], P::A("Npc_EventStarter".to_owned(), String::new()));
+        assert_eq!(params["Who"], P::A("Npc_Some".to_owned(), "Two".to_owned()));
+        assert!(bare.params.is_none());
+        assert_eq!(entry, by["local/sing.Get"]);
+        let (old_at, old_ptrs) = relt(&flow);
+        let (new_at, new_ptrs) = relt(&made);
+        assert!(old_ptrs.is_subset(&new_ptrs) && new_ptrs.iter().all(|p| p + 8 <= new_at) && old_at <= new_at);
+        let at = |n: &str, off: usize| {
+            let i = usize::from(by[n]);
+            let fc = r64(&made, r64(&made, 0x28) as usize) as usize;
+            r64(&made, fc + 0x30) as usize + i * ES + off
+        };
+        for off in [0x10, 0x18, 0x20] {
+            assert!(new_ptrs.contains(&at("local/sing.Get", off)), "the subflow's pointer at {off:#x} is relocated");
+        }
+        // (a branch can be put before it: a redirect reaches a subflow's next)
+        let p = patch(
+            r#"{"op": "subflow", "id": "Get", "flowchart": "F", "entry": "E", "next": "End1"},
+               {"op": "branch", "id": "Check", "before": "End1", "flag": "Test.Flag", "then": "B"}"#,
+        );
+        let out = apply(&flow, &[PatchUse { patch: &p, layer: 3 }], &names);
+        assert_eq!(out.applied, 2);
+        let made = out.flow.unwrap();
+        let (ev, _) = events(&made);
+        let check = u16_of(ev.iter().position(|x| x.name == "local/sing.Check").unwrap());
+        assert_eq!(ev.iter().find(|x| x.name == "local/sing.Get").unwrap().next, check);
+        // (what a subflow op cannot be)
+        for (bad, why) in [
+            (r#"{"op": "subflow", "id": "S", "flowchart": "F"}"#, "an entry point of it"),
+            (r#"{"op": "subflow", "id": "S", "flowchart": "F", "entry": "E", "actor": "A"}"#, "a subflow op has no"),
+            (
+                r#"{"op": "subflow", "id": "S", "flowchart": "F", "entry": "E", "params": {"X": {"sub": "B"}}}"#,
+                "actor it passes",
+            ),
+            (r#"{"op": "action", "id": "S", "actor": "A", "action": "B", "params": {"X": {"actor": "B"}}}"#, "or text"),
+            (r#"{"op": "action", "id": "S", "actor": "A", "action": "B", "flowchart": "F"}"#, "only a subflow"),
+        ] {
+            let why_read = Patch::parse(format!(r#"{{"target": "{TARGET}", "flow": [{bad}]}}"#).as_bytes())
+                .err()
+                .map(|e| format!("{e:?}"))
+                .unwrap_or_default();
+            assert!(why_read.contains(why), "{bad}: {why_read}");
+        }
+        let p = patch(r#"{"op": "subflow", "id": "S", "flowchart": "F", "entry": "E", "next": "Nope"}"#);
+        let out = apply(&flow, &[PatchUse { patch: &p, layer: 3 }], &names);
+        assert!(out.failures.iter().any(|f| f.why.contains("no event")));
+    }
+
+    #[test]
+    fn an_entry_point_lists_the_new_subflows_it_reaches() {
+        // (the game runs a subflow only from its entry point's list: one missing faults as the talk reaches it)
+        let p = patch(
+            r#"{"op": "subflow", "id": "Get", "flowchart": "F", "entry": "E", "next": "End1"},
+               {"op": "subflow", "id": "Lone", "flowchart": "F", "entry": "E"},
+               {"op": "branch", "id": "Check", "before": "Start", "flag": "Test.Flag", "then": "Get"}"#,
+        );
+        let flow = made_up_flow();
+        let out = apply(&flow, &[PatchUse { patch: &p, layer: 3 }], &names);
+        assert_eq!(out.applied, 3, "{:?}", out.failures.iter().map(|f| &f.why).collect::<Vec<_>>());
+        let made = out.flow.unwrap();
+        let (ev, _) = events(&made);
+        let fc = r64(&made, r64(&made, 0x28) as usize) as usize;
+        let entry = r64(&made, fc + 0x40) as usize;
+        let (list, n) = (r64(&made, entry) as usize, usize::from(r16(&made, entry + 0x18)));
+        let listed: Vec<&str> = (0..n).map(|k| ev[usize::from(r16(&made, list + 2 * k))].name.as_str()).collect();
+        assert_eq!(listed, ["local/sing.Get"], "Talk reaches Get (through the check), never Lone");
+        let (_, ptrs) = relt(&made);
+        assert!(ptrs.contains(&entry), "the list's pointer is relocated");
+        // (a patch with no new subflow leaves the lists as they were)
+        let p = patch(r#"{"op": "branch", "id": "Check", "before": "Start", "flag": "Test.Flag", "then": "End1"}"#);
+        let made = apply(&flow, &[PatchUse { patch: &p, layer: 3 }], &names).flow.unwrap();
+        let entry = r64(&made, r64(&made, r64(&made, 0x28) as usize) as usize + 0x40) as usize;
+        assert_eq!((r64(&made, entry), r16(&made, entry + 0x18)), (0, 0));
+    }
+
+    #[test]
+    fn a_question_and_the_switch_on_its_answer() {
+        let p = patch(
+            r#"{"op": "actor", "id": "Sys", "actor": "GameSystemActor", "queries": ["EventQueryTalkChoice2"]},
+               {"op": "actor", "id": "Pouch", "actor": "PouchSystemActor", "queries": ["EventQueryHasRuppe"]},
+               {"op": "switch", "id": "Paid", "actor": "PouchSystemActor", "query": "EventQueryHasRuppe",
+                "params": {"Value": 10}, "cases": ["End0", "End1"]},
+               {"op": "switch", "id": "Answer", "actor": "GameSystemActor", "query": "EventQueryTalkChoice2",
+                "cases": ["Paid", "B"]},
+               {"op": "action", "id": "Ask", "actor": "EventSystemActor", "action": "EventWait",
+                "params": {"ChoiceNumber": 2, "ChoiceLabel1": 1, "ChoiceLabel2": 2}, "next": "Answer"},
+               {"op": "entry", "id": "Go", "entry": "Talk", "to": "Ask"}"#,
+        );
+        let flow = made_up_flow();
+        let out = apply(&flow, &[PatchUse { patch: &p, layer: 3 }], &names);
+        assert_eq!(out.applied, 6, "{:?}", out.failures.iter().map(|f| &f.why).collect::<Vec<_>>());
+        let made = out.flow.unwrap();
+        let (ev, entry) = events(&made);
+        let by: BTreeMap<&str, u16> = ev.iter().enumerate().map(|(i, x)| (x.name.as_str(), u16_of(i))).collect();
+        let e = |n: &str| ev.iter().find(|x| x.name == n).unwrap();
+        let (paid, answer, ask) = (e("local/sing.Paid"), e("local/sing.Answer"), e("local/sing.Ask"));
+        assert_eq!((paid.kind, answer.kind, ask.kind), (1, 1, 0));
+        assert_eq!(paid.cases, [(0, by["End0"]), (1, by["End1"])].into());
+        assert_eq!(answer.cases, [(0, by["local/sing.Paid"]), (1, by["B"])].into());
+        assert!(matches!(paid.params.as_ref().unwrap()["Value"], P::I(10)));
+        assert!(answer.params.is_none());
+        assert_eq!(ask.next, by["local/sing.Answer"]);
+        assert_eq!(entry, by["local/sing.Ask"]);
+        let new = flow_read(&made).unwrap();
+        let actor = |a: u16| {
+            String::from_utf8(new.pstr(r64(&made, new.actors + usize::from(a) * ACTOR_SIZE)).unwrap().to_vec()).unwrap()
+        };
+        assert_eq!((actor(answer.actor), answer.verb), ("GameSystemActor".to_owned(), 0));
+        assert_eq!((actor(paid.actor), paid.verb), ("PouchSystemActor".to_owned(), 0));
+        let (old_at, old_ptrs) = relt(&flow);
+        let (new_at, new_ptrs) = relt(&made);
+        assert!(old_ptrs.is_subset(&new_ptrs) && new_ptrs.iter().all(|p| p + 8 <= new_at) && old_at <= new_at);
+        // (what a switch op cannot be)
+        for (bad, why) in [
+            (
+                r#"{"op": "switch", "id": "S", "actor": "GameDataActor", "query": "Nope", "cases": ["A", "B"]}"#,
+                "no query",
+            ),
+            (
+                r#"{"op": "switch", "id": "S", "actor": "GameDataActor", "query": "EventQueryIsGameDataBool", "cases": ["A", "Nope"]}"#,
+                "no event",
+            ),
+        ] {
+            let p = patch(bad);
+            let out = apply(&flow, &[PatchUse { patch: &p, layer: 3 }], &names);
+            assert!(
+                out.failures.iter().any(|f| f.why.contains(why)),
+                "{bad}: {:?}",
+                out.failures.iter().map(|f| &f.why).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn an_actor_the_flow_lacks_and_a_verb_its_actor_lacks_for_the_ops_after() {
+        let p = patch(
+            r#"{"op": "actor", "id": "Ch", "actor": "ChallengeSystemActor", "actions": ["EventExecuteProgressChallengeStep"]},
+               {"op": "action", "id": "Step", "actor": "ChallengeSystemActor", "action": "EventExecuteProgressChallengeStep",
+                "params": {"ChallengeName": "Mine", "StepName": "Ready", "IsWaitEnd": true}},
+               {"op": "actor", "id": "Gd", "actor": "GameDataActor", "actions": ["EventTriggerSetGameDataInt"],
+                "queries": ["EventQueryIsGameDataBool"]},
+               {"op": "action", "id": "Count", "actor": "GameDataActor", "action": "EventTriggerSetGameDataInt",
+                "params": {"GameDataName": ":Count", "Value": 2, "Index": -1}}"#,
+        );
+        let flow = made_up_flow();
+        let out = apply(&flow, &[PatchUse { patch: &p, layer: 3 }], &names);
+        assert_eq!(out.applied, 4, "{:?}", out.failures.iter().map(|f| &f.why).collect::<Vec<_>>());
+        let made = out.flow.unwrap();
+        let (old, new) = (flow_read(&flow).unwrap(), flow_read(&made).unwrap());
+        let verbs = |f: &Flow<'_>, a: usize, q: bool| -> Vec<String> {
+            let at = f.actors + a * ACTOR_SIZE;
+            let n = usize::from(r16(f.b, at + if q { ACTOR_NQUERIES } else { ACTOR_NACTIONS }));
+            let list = r64(f.b, at + if q { ACTOR_QUERIES } else { ACTOR_ACTIONS }) as usize;
+            (0..n).map(|i| String::from_utf8(f.pstr(r64(f.b, list + i * 8)).unwrap().to_vec()).unwrap()).collect()
+        };
+        let name =
+            |f: &Flow<'_>, a: usize| String::from_utf8(f.pstr(r64(f.b, f.actors + a * ACTOR_SIZE)).unwrap().to_vec());
+        assert_eq!(new.nactors, old.nactors + 1, "one actor more");
+        let ch = old.nactors;
+        assert_eq!(name(&new, ch).unwrap(), "ChallengeSystemActor");
+        assert_eq!(verbs(&new, ch, false), ["EventExecuteProgressChallengeStep"]);
+        assert!(verbs(&new, ch, true).is_empty());
+        assert_eq!(
+            &made[new.actors + ch * ACTOR_SIZE + 0x34..new.actors + ch * ACTOR_SIZE + 0x38],
+            &[0xff, 0xff, 1, 0]
+        );
+        let gd = (0..old.nactors).find(|&a| name(&old, a).unwrap() == "GameDataActor").unwrap();
+        let mut want = verbs(&old, gd, false);
+        let had = want.len();
+        want.push("EventTriggerSetGameDataInt".to_owned());
+        assert_eq!(verbs(&new, gd, false), want, "the verb it lacked, after its own");
+        assert_eq!(verbs(&new, gd, true), verbs(&old, gd, true), "a verb it has is not added again");
+        for a in (0..old.nactors).filter(|&a| a != gd) {
+            assert_eq!(
+                (name(&new, a), verbs(&new, a, false)),
+                (name(&old, a), verbs(&old, a, false)),
+                "the others kept"
+            );
+        }
+        let count = |f: &Flow<'_>, k: usize| r16(f.b, f.fc + FC_COUNTS + 2 * k);
+        assert_eq!(
+            (count(&new, 0), count(&new, 1), count(&new, 2)),
+            (count(&old, 0) + 1, count(&old, 1) + 2, count(&old, 2))
+        );
+        let (ev, _) = events(&made);
+        let e = |n: &str| ev.iter().find(|x| x.name == n).unwrap();
+        assert_eq!((e("local/sing.Step").actor, e("local/sing.Step").verb), (u16_of(ch), 0));
+        assert_eq!((e("local/sing.Count").actor, e("local/sing.Count").verb), (u16_of(gd), u16_of(had)));
+        assert!(ev.iter().all(|x| x.name != "local/sing.Ch"), "an actor op makes no event");
+        let (old_at, old_ptrs) = relt(&flow);
+        let (new_at, new_ptrs) = relt(&made);
+        assert!(old_ptrs.is_subset(&new_ptrs) && new_ptrs.iter().all(|p| p + 8 <= new_at) && old_at <= new_at);
+        for a in 0..new.nactors {
+            for s in [0, 8, 16] {
+                assert!(new_ptrs.contains(&(new.actors + a * ACTOR_SIZE + s)), "actor {a}'s names are relocated");
+            }
+        }
+        for (text, why) in [
+            (r#"{"op": "actor", "id": "X", "actor": "A"}"#, "one at least"),
+            (r#"{"op": "actor", "id": "X", "actor": "A", "actions": ["B"], "next": "C"}"#, "has no \"next\""),
+            (r#"{"op": "action", "id": "X", "actor": "A", "action": "B", "actions": ["C"]}"#, "only an actor op"),
+            (r#"{"op": "actor", "id": "X", "actor": "A", "queries": [3]}"#, "at most 16"),
+        ] {
+            let e = Patch::parse(format!(r#"{{"target": "{TARGET}", "flow": [{text}]}}"#).as_bytes()).unwrap_err();
+            assert!(e.to_string().contains(why), "{text}: {e}");
+        }
+    }
+
+    #[test]
+    fn an_entry_point_started_at_an_event_of_the_patchs_own() {
+        let p = patch(
+            r#"{"op": "action", "id": "Said", "actor": "GameDataActor", "action": "EventTriggerSetGameDataBool",
+                "params": {"GameDataName": ":Said", "Value": true, "Index": -1}},
+               {"op": "entry", "id": "Here", "entry": "Talk", "to": "Said"},
+               {"op": "entry", "id": "NoEntry", "entry": "Nope", "to": "Said"},
+               {"op": "entry", "id": "NoEvent", "entry": "Talk", "to": "Nowhere"}"#,
+        );
+        let out = apply(&made_up_flow(), &[PatchUse { patch: &p, layer: 3 }], &names);
+        let why: Vec<(usize, &str)> = out.failures.iter().map(|f| (f.op, f.why.as_str())).collect();
+        assert_eq!(out.applied, 2, "{why:?}");
+        assert!(why[0].0 == 2 && why[0].1.contains("no entry point \"Nope\""), "{why:?}");
+        assert!(why[1].0 == 3 && why[1].1.contains("no event \"Nowhere\""), "{why:?}");
+        let (ev, main) = events(&out.flow.unwrap());
+        assert_eq!(ev[usize::from(main)].name, "local/sing.Said", "the entry point starts at the new event");
+        assert!(ev.iter().all(|e| e.name != "local/sing.Here"), "an entry op makes no event");
+        for (text, why) in [
+            (r#"{"op": "entry", "id": "X", "entry": "Talk"}"#, "\"to\""),
+            (r#"{"op": "entry", "id": "X", "entry": "Talk", "to": "A", "next": "B"}"#, "has no \"next\""),
+            (r#"{"op": "action", "id": "X", "actor": "A", "action": "B", "to": "C"}"#, "has no \"to\""),
+        ] {
+            let e = Patch::parse(format!(r#"{{"target": "{TARGET}", "flow": [{text}]}}"#).as_bytes()).unwrap_err();
+            assert!(e.to_string().contains(why), "{text}: {e}");
+        }
     }
 
     #[test]

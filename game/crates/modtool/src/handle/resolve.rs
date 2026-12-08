@@ -91,6 +91,7 @@ pub(crate) fn run(task: &Task<'_>, cx: &BuilderCx<'_>, args: &ResolveArgs) -> Re
             OffReason::Incompatible
             | OffReason::Claim
             | OffReason::Cycle
+            | OffReason::Campaign
             | OffReason::GameBuild
             | OffReason::Feature => {
                 conflicts.push(base(json!({"a": off.id, "b": other, "why": off.reason.code()})));

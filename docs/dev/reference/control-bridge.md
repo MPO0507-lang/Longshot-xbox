@@ -170,6 +170,7 @@ listed.
 | `teleport` | `to` (index or map name; omit to list), `wait`, `timeout` (10) | `destinations`, or `teleport`, `child`, `adult`, `sent`, `map`, `accepted` |
 | `age` | `to` (`child` or `adult`; omit for the other age), `wait`, `timeout` (10) | `age`, `sent`, `map`, `accepted` |
 | `saves` | none | `path`, `account`, `option`, `slots` |
+| `nfc` | `tap` (a tag's file name without `.bin` or `.nfc`, letters' case aside), or `off: true`; neither to list | `tags` (the NFC folder's, as the Insert menu's NFC tab lists them), `held` (the tag at the reader, or null); errors `not_found`, `failed` (not a tag's file). A tag is held as the NFC tab holds it: the game reads it when it asks, and mods hear `items.amiibo` |
 | `quit` | none | `quitting` |
 | `relaunch` | none | `relaunching` |
 | `key` | `scancode`, or `scancodes` (a list of up to 16, in order): SDL's scancodes (USB HID usages: 4 is A, 40 Enter, 41 Esc, 73 Insert, 79 to 82 the arrows) | `keys`; `unavailable` on Windows and without a window. See [key](#key) |
@@ -524,6 +525,7 @@ Longshot.exe mod teleport [INDEX|MAP] [--arrive S] [--no-wait] [--timeout S]
 Longshot.exe mod age [child|adult] [--arrive S] [--no-wait] [--timeout S]
 Longshot.exe mod option get [NAME] | option set NAME VALUE
 Longshot.exe mod saves
+Longshot.exe mod nfc [NAME | --off]
 Longshot.exe mod slots [--thumbs DIR]
 Longshot.exe mod watch [--events LIST] [--every N] [--log TEXT] [--flags LIST] [--changes] [--count N]
 Longshot.exe mod mem read ADDR SIZE [--format hex|base64|u8|u16|u32|u64|f32] | mem write ADDR HEX

@@ -8,7 +8,7 @@
 
 use game_sites::MainThread;
 
-use crate::bindings::{GameMode, Permission, RayKind, RayOptions, Vec3, WorldApi, resolve};
+use crate::bindings::{GameMode, Permission, RayKind, RayOptions, TravelOptions, Vec3, WorldApi, resolve};
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
 use crate::journal::{FlagKind, Write};
@@ -592,7 +592,7 @@ impl WorldApi for Services {
         Json::from_value(&serde_json::Value::Array(list))
     }
 
-    fn travel(&self, cx: &mut CallCx<'_>, map: &str, promise: Promise) -> ApiResult<()> {
+    fn travel(&self, cx: &mut CallCx<'_>, map: &str, options: &TravelOptions, promise: Promise) -> ApiResult<()> {
         let index = (0..)
             .map_while(|i| game_core::travel::destination_maps(i).map(|m| (i, m)))
             .find(|(_, (c, a))| *c == Some(map) || *a == Some(map));
@@ -603,7 +603,20 @@ impl WorldApi for Services {
                 format!("{shown:?} is no destination's map (world.destinations() lists them)"),
             ));
         };
-        self.travel_queue(cx, game_core::travel::ask_teleport(i), false, promise);
+        let start = options.start.as_deref();
+        if let Some(s) = start {
+            let ok = !s.is_empty()
+                && s.len() <= game_core::travel::START_NAME_MAX
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+            if !ok {
+                let shown: String = s.chars().take(80).collect();
+                return Err(ApiError::new(
+                    ErrorClass::Argument,
+                    format!("options.start {shown:?} is no start position's name (letters, digits and _, at most 64)"),
+                ));
+            }
+        }
+        self.travel_queue(cx, game_core::travel::ask_teleport_at(i, start), false, promise);
         Ok(())
     }
 

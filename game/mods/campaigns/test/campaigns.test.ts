@@ -1,0 +1,234 @@
+// Campaigns' tests on the fake game (Longshot.exe mod test game/mods/campaigns): the story entry in the title screen's
+// list (game.titleScreen) with the campaigns of a tab the test gives (game.modsTab.put), a choice made on it with the pad
+// (game.input.setPad), the switches it asks of the loader and the restart after them (game.modsTab.edits), and the view's
+// steps. The mods are made up. That only a campaign's own mods load while it is played is the resolver's.
+
+import type { FakeGame, Tests } from "longshot/testing";
+import { ORIGINAL, campaignsOf, labelOf, playedOf, press as step, switchesFor } from "../src/view.ts";
+
+const SYSTEM = { id: "system/menu", name: "Menu", system: true, required: true };
+const HUD = { id: "local/heart-log", name: "Heart Log" };
+const journey = (on: boolean) => ({
+  id: "mooki/journey",
+  name: "Hero's Journey",
+  enabled: on,
+  page: { campaign: { title: "Hero's Journey", description: "Another story." } },
+});
+const withLogo = (on: boolean) => ({
+  id: "mooki/legacy",
+  name: "Legacy",
+  enabled: on,
+  page: { campaign: { title: "Legacy", titleScreen: { logo: "test/logo.png", video: "test/title.webm", music: "test/title.ogg" } } },
+});
+const other = (on: boolean) => ({
+  id: "mooki/other",
+  name: "Other Tale",
+  enabled: on,
+  page: { campaign: { title: "Other Tale" } },
+});
+
+async function atTitle(game: FakeGame, mods: object[]) {
+  game.modsTab.put({ mods });
+  await game.start();
+  game.toTitle();
+  game.titleScreen.list(true, false);
+  // (the tab read, then the command, the title screen and the entry, a frame each)
+  await game.frames(5);
+}
+
+/** The focus moved onto the entry. */
+async function focus(game: FakeGame) {
+  game.titleScreen.list(true, true);
+  await game.frames(2);
+}
+
+/** A press of `button` (the fake pad's name) and its release. */
+async function tap(game: FakeGame, button: string) {
+  game.input.setPad({ buttons: { [button]: true } });
+  await game.frames(2);
+  game.input.setPad({ buttons: { [button]: false } });
+  await game.frames(2);
+}
+
+export default {
+  "no campaign installed: no entry": async (game, assert) => {
+    await atTitle(game, [SYSTEM, HUD]);
+    assert.equal(game.titleScreen.label, null, "no entry");
+    assert.deepEqual(game.modsTab.edits(), []);
+  },
+
+  "the entry shows the story played, by its name": async (game, assert) => {
+    await atTitle(game, [SYSTEM, HUD, journey(true), other(false)]);
+    assert.equal(game.titleScreen.label, "Hero's Journey");
+    assert.deepEqual(game.faults, []);
+  },
+
+  "with no campaign on, the entry reads Original Story": async (game, assert) => {
+    await atTitle(game, [SYSTEM, HUD, journey(false)]);
+    assert.equal(game.titleScreen.label, "Original Story");
+  },
+
+  "a tab filled only after the title is up still gets the entry (the loader builds it as it is read)": async (game, assert) => {
+    game.modsTab.put({ mods: [] });
+    await game.start();
+    game.toTitle();
+    await game.frames(5);
+    assert.equal(game.titleScreen.label, null, "no tab yet: no entry");
+    game.modsTab.put({ mods: [SYSTEM, HUD, journey(false)] });
+    await game.frames(5);
+    assert.equal(game.titleScreen.label, "Original Story", "the entry, once the tab lists the mods");
+    assert.ok(game.logs.some((l) => l.text.includes("the story entry is in the title list")));
+  },
+
+  "pressed, left and right change the story; pressed again it switches and starts the game again": async (game, assert) => {
+    await atTitle(game, [SYSTEM, HUD, journey(false), other(true)]);
+    await focus(game);
+    await tap(game, "a");
+    assert.equal(game.titleScreen.label, "< Other Tale >", "a choice: between arrows");
+    await tap(game, "dpadLeft");
+    assert.equal(game.titleScreen.label, "< Hero's Journey >");
+    assert.deepEqual(game.modsTab.edits(), [], "nothing switched while choosing");
+    await tap(game, "a");
+    assert.deepEqual(game.modsTab.edits(), ["switch mooki/journey on", "switch mooki/other off", "restartToApply"]);
+  },
+
+  "right goes round to the original story, which turns every campaign off": async (game, assert) => {
+    await atTitle(game, [SYSTEM, HUD, journey(true)]);
+    await focus(game);
+    await tap(game, "a");
+    await tap(game, "dpadRight");
+    assert.equal(game.titleScreen.label, "< Original Story >");
+    await tap(game, "a");
+    assert.deepEqual(game.modsTab.edits(), ["switch mooki/journey off", "restartToApply"]);
+  },
+
+  "B leaves the story as it was": async (game, assert) => {
+    await atTitle(game, [SYSTEM, HUD, journey(false)]);
+    await focus(game);
+    await tap(game, "a");
+    await tap(game, "dpadRight");
+    await tap(game, "b");
+    assert.equal(game.titleScreen.label, "Original Story");
+    assert.deepEqual(game.modsTab.edits(), []);
+  },
+
+  "the focus moving away leaves the story as it was": async (game, assert) => {
+    await atTitle(game, [SYSTEM, HUD, journey(false)]);
+    await focus(game);
+    await tap(game, "a");
+    await tap(game, "dpadRight");
+    game.titleScreen.list(true, false);
+    await game.frames(2);
+    assert.equal(game.titleScreen.label, "Original Story");
+    assert.deepEqual(game.modsTab.edits(), []);
+  },
+
+  "the story played, chosen again, restarts nothing": async (game, assert) => {
+    await atTitle(game, [SYSTEM, HUD, journey(false)]);
+    await focus(game);
+    await tap(game, "a");
+    await tap(game, "a");
+    assert.equal(game.titleScreen.label, "Original Story");
+    assert.deepEqual(game.modsTab.edits(), []);
+  },
+
+  "presses away from the entry do nothing": async (game, assert) => {
+    await atTitle(game, [SYSTEM, HUD, journey(false)]);
+    await tap(game, "a");
+    await tap(game, "dpadRight");
+    assert.equal(game.titleScreen.label, "Original Story");
+    assert.deepEqual(game.modsTab.edits(), []);
+  },
+
+  "the campaign played shows its own logo in place of the game's": async (game, assert) => {
+    await atTitle(game, [SYSTEM, HUD, withLogo(true)]);
+    assert.deepEqual(game.titleScreen.logo, { width: 64, height: 32, bytes: game.titleScreen.logo?.bytes ?? -1 });
+  },
+
+  "the campaign played has its own video and music at the title": async (game, assert) => {
+    await atTitle(game, [SYSTEM, HUD, withLogo(true)]);
+    assert.equal(game.titleScreen.video, "title.webm");
+    assert.equal(game.titleScreen.music, "system/campaigns's mooki/legacy's music");
+  },
+
+  "the original story played keeps the game's logo (a campaign's shows only once it is played)": async (game, assert) => {
+    await atTitle(game, [SYSTEM, HUD, withLogo(false)]);
+    assert.equal(game.titleScreen.logo, null);
+    await focus(game);
+    await tap(game, "a");
+    await tap(game, "dpadRight");
+    assert.equal(game.titleScreen.label, "< Legacy >");
+    assert.equal(game.titleScreen.logo, null, "browsing does not show it: the switch restarts the game");
+    assert.equal(game.titleScreen.video, null);
+    assert.equal(game.titleScreen.music, null);
+  },
+
+  "with the entry's setting off the played campaign's logo still shows": async (game, assert) => {
+    game.setSetting("ask_at_title", false);
+    await atTitle(game, [SYSTEM, HUD, withLogo(true)]);
+    assert.equal(game.titleScreen.label, null);
+    assert.equal(game.titleScreen.logo?.width, 64);
+  },
+
+  "a campaign with no logo keeps the game's": async (game, assert) => {
+    await atTitle(game, [SYSTEM, HUD, journey(true)]);
+    assert.equal(game.titleScreen.logo, null);
+  },
+
+  "with the setting off no entry shows": async (game, assert) => {
+    game.setSetting("ask_at_title", false);
+    await atTitle(game, [SYSTEM, HUD, journey(false)]);
+    assert.equal(game.titleScreen.label, null);
+  },
+
+  "the entry's steps: A starts a choice, left and right go round, B ends it": (_game, assert) => {
+    const stories = [{ id: ORIGINAL, title: "Original Story" }, { id: "z", title: "Zerim's Campaign" }];
+    let s = { shown: 0, choosing: false };
+    assert.equal(labelOf(stories, s), "Original Story");
+    s = step(stories, 0, s, "a").state;
+    assert.equal(labelOf(stories, s), "< Original Story >");
+    s = step(stories, 0, s, "left").state;
+    assert.equal(labelOf(stories, s), "< Zerim's Campaign >", "left from the first goes round to the last");
+    const r = step(stories, 0, s, "a");
+    assert.equal(r.apply, 1, "A on another story switches to it");
+    assert.deepEqual(step(stories, 0, { shown: 1, choosing: true }, "b").state, { shown: 0, choosing: false });
+    assert.deepEqual(step(stories, 0, { shown: 0, choosing: false }, "right").state, { shown: 0, choosing: false },
+      "left and right do nothing outside a choice");
+  },
+
+  "the entries list the original story first, then each campaign": (_game, assert) => {
+    const campaigns = campaignsOf({ mods: [SYSTEM, HUD, journey(true), other(false)] } as never);
+    assert.deepEqual(
+      campaigns.map((c) => c.id),
+      ["mooki/journey", "mooki/other"],
+      "campaigns only, in the list's order",
+    );
+    assert.equal(campaigns[0].title, "Hero's Journey");
+    assert.equal(campaigns[0].description, "Another story.");
+    assert.equal(playedOf(campaigns), "mooki/journey", "the first on is played, as the resolver plays it");
+  },
+
+  "no campaign installed: no story to offer": (_game, assert) => {
+    const campaigns = campaignsOf({ mods: [SYSTEM, HUD] } as never);
+    assert.deepEqual(campaigns, []);
+    assert.equal(playedOf(campaigns), ORIGINAL);
+  },
+
+  "choosing a campaign turns it on, the others off, and restarts": (_game, assert) => {
+    const campaigns = campaignsOf({ mods: [SYSTEM, journey(false), other(true)] } as never);
+    assert.deepEqual(switchesFor(campaigns, "mooki/journey"), [
+      { id: "mooki/journey", on: true },
+      { id: "mooki/other", on: false },
+    ]);
+  },
+
+  "choosing the original story turns every campaign off; the player's mods are left as they are": (_game, assert) => {
+    const campaigns = campaignsOf({ mods: [SYSTEM, HUD, journey(true)] } as never);
+    assert.deepEqual(switchesFor(campaigns, ORIGINAL), [{ id: "mooki/journey", on: false }]);
+  },
+
+  "choosing the story already played asks for no switch": (_game, assert) => {
+    const campaigns = campaignsOf({ mods: [SYSTEM, journey(false)] } as never);
+    assert.deepEqual(switchesFor(campaigns, ORIGINAL), []);
+  },
+} satisfies Tests;

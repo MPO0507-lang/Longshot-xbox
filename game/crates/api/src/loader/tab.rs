@@ -62,6 +62,8 @@ pub struct Page {
     /// What its last stop undid of its writes to the game's state, while it is off or stopped (`""` none):
     /// [`changes_text`].
     pub changes: String,
+    /// The campaign it is (its manifest's `"campaign"`), on or off: what `system/campaigns` lists.
+    pub campaign: Option<crate::manifest::Campaign>,
 }
 
 /// The page's line for a stopped mod's writes (the undo journal's [`crate::journal::Counts`]): what its stop put back,
@@ -372,6 +374,7 @@ pub(super) fn row_of(l: &Loader, i: usize, services: Option<&Services>) -> TabRo
                 .filter(|_| stopped)
                 .map(|s| changes_text(&s.journal.borrow().count(&crate::call::ModId::new(r.id.as_str()))))
                 .unwrap_or_default(),
+            campaign: m.campaign.clone(),
         }
     });
     let warning = if r.asks {

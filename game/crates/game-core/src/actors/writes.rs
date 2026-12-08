@@ -700,7 +700,8 @@ impl WriteQueue {
 impl ActorList {
     /// Whether the listed actor can take that write now (`game_actor_can_write`): it is in the list and a GameActor;
     /// for life (and a hit) it has a life component with a life above 0 and a maximum (a defeated actor is the
-    /// game's), and it is not Link (his life is `player.set`'s, the game's own flag); for position and rotation a
+    /// game's), and for life it is not Link (his life is `player.set`'s, the game's own flag; a hit on him goes through
+    /// his own damage path, where his defense, heart protection and the damage rules see it); for position and rotation a
     /// character controller, or a main rigid body and a rotation and position read this poll (the body's transform is
     /// set whole); for velocity a controller or a main rigid body; for shown a model controller.
     #[must_use]
@@ -713,11 +714,12 @@ impl ActorList {
         {
             return false;
         }
-        let lives = matches!((a.life, a.max_life), (Some(l), Some(m)) if l >= 1 && m >= 1) && a.type_name != "Player";
+        let lives = matches!((a.life, a.max_life), (Some(l), Some(m)) if l >= 1 && m >= 1);
+        let link = a.type_name == "Player";
         if what.contains(WriteKinds::DAMAGE) && !(features.contains(Features::DAMAGE) && lives) {
             return false;
         }
-        if what.contains(WriteKinds::LIFE) && !(features.contains(Features::WRITE_LIFE) && lives) {
+        if what.contains(WriteKinds::LIFE) && !(features.contains(Features::WRITE_LIFE) && lives && !link) {
             return false;
         }
         let controller = super::controller(a.address);
@@ -1144,16 +1146,28 @@ mod tests {
     }
 
     #[test]
-    fn link_is_never_written_and_a_defeated_actor_is_the_games() {
+    fn links_life_is_never_written_but_he_takes_a_hit_and_a_defeated_actor_is_the_games() {
         world();
         put_actor(0, 1);
         put_life(0, "Player", 12, 12);
         put_actor(1, 2);
         put_life(1, "Enemy_Keese", 0, 4);
         let list = listed(&[0, 1]);
-        assert!(!list.can_write(Handle { id: 1, generation: 1 }, WriteKinds::LIFE, features()));
-        assert!(!list.can_write(Handle { id: 2, generation: 1 }, WriteKinds::LIFE, features()));
-        assert!(!list.can_write(Handle { id: 2, generation: 1 }, WriteKinds::NONE, features()));
+        // (each by its type: the list's handles are its own)
+        let of = |ty: &str| {
+            (1..=2)
+                .map(|id| Handle { id, generation: 1 })
+                .find(|&h| list.find(h).is_some_and(|a| a.type_name == ty))
+                .unwrap_or_else(|| panic!("{ty} is listed"))
+        };
+        let (link, keese) = (of("Player"), of("Enemy_Keese"));
+        let hits = features() | Features::DAMAGE;
+        assert!(!list.can_write(link, WriteKinds::LIFE, hits), "his life is player.set's");
+        // (a hit goes through his own damage path: his defense, heart protection and the damage rules see it)
+        assert!(list.can_write(link, WriteKinds::DAMAGE, hits), "a hit on Link");
+        assert!(!list.can_write(keese, WriteKinds::LIFE, hits), "a defeated actor");
+        assert!(!list.can_write(keese, WriteKinds::DAMAGE, hits), "a defeated actor takes no hit");
+        assert!(!list.can_write(keese, WriteKinds::NONE, hits));
     }
 
     #[test]
@@ -1920,7 +1934,7 @@ mod tests {
     }
 
     #[test]
-    fn a_position_and_a_rotation_of_consecutive_frames_set_a_bodys_transform_whole() {
+    fn a_position_and_a_rotation_of_consecutive_frames_each_keep_the_others_part_of_the_transform() {
         let h = Handle { id: 1, generation: 1 };
         let pos = |p| ActorWrite { pos: Some(p), ..ActorWrite::new(WriteTarget::Listed(h)) };
         let turned = ActorWrite {

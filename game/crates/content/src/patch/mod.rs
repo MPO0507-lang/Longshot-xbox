@@ -49,8 +49,9 @@
 //!   its 64-bit key. See [`FlagKind`] and the C header's long comment, kept in docs/modding/files.md.
 //!
 //! - `"flow"`: new events in an event flow (`Event/EventFlow/<name>.bfevfl.zs`), by the flow's own event names:
-//!   `action` (`"id"`, `"actor"`, `"action"`, `"params"`, `"next"`) and `branch` (`"id"`, `"before"`, `"flag"`,
-//!   `"then"`). Applied by [`crate::evfl`], not here; flow patches never conflict.
+//!   `action` (`"id"`, `"actor"`, `"action"`, `"params"`, `"next"`), `branch` (`"id"`, `"before"`, `"flag"`,
+//!   `"then"`), `switch`, `subflow` (`"id"`, `"flowchart"`, `"entry"`, `"params"`, `"next"`), `entry` and `actor`.
+//!   Applied by [`crate::evfl`], not here; flow patches never conflict.
 //!
 //! Each op of the keyed kinds has a path for conflicts and the log: the key (escaped as a JSON pointer's part), then the
 //! op's own path inside the row or placement. So two mods setting one row's field to different values conflict as two
@@ -66,6 +67,7 @@ mod parse;
 pub(crate) mod value;
 
 pub use apply::apply;
+pub(crate) use apply::params_of;
 
 use crate::json::Json;
 
@@ -252,6 +254,9 @@ impl PatchOp {
 pub struct Patch {
     /// The file it changes.
     pub target: String,
+    /// `"from"`: the game's file the target is made from when neither the game nor a mod has the target (a new file:
+    /// a flow of the mod's own made from one of the game's), the ops then applied to it.
+    pub from: Option<String>,
     /// Its ops, in order.
     pub ops: Vec<PatchOp>,
     /// Its kind.

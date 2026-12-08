@@ -9,6 +9,7 @@
 //! - `decode <hex word> ...`: each instruction word as the decoder sees it;
 //! - `facts`, `disasm`: what discovery knows of each function, as files for the reverse-engineering index, and the
 //!   instructions of a range (facts.rs; docs/dev/reference/reverse-engineering.md);
+//! - `romfs`: the game's files read in place through a romfs index, listed or written to stdout (romfs_cmd.rs);
 //! - `tools`: tools.lock, the build tools the builder carries: check, install, add, make (build-driver's `tools::cli`).
 //!
 //! A release's packaging is not here: it is longshot-packager's (builder/crates/longshot-packager).
@@ -19,6 +20,7 @@ mod discover;
 mod facts;
 mod lift_cmd;
 mod profile_cmd;
+mod romfs_cmd;
 mod site_hooks;
 mod sites_cmd;
 mod words;
@@ -39,6 +41,7 @@ const USAGE: &str = "usage: longshot-builder dev discover --image <dir>
        longshot-builder dev decode <hex word> ...
        longshot-builder dev facts --image <dir> --out <dir>
        longshot-builder dev disasm --image <dir> <from>[-<to> | :<count>] ...
+       longshot-builder dev romfs --index <longshot_romfs.idx> ls [prefix] | cat <path>
        longshot-builder dev tools [--lock <file>] check|install|add|make ...";
 
 fn decode(words: &[String]) -> ExitCode {
@@ -78,6 +81,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("decode") if args.len() > 1 => decode(&args[1..]),
         Some("facts") => facts::run(&args[1..]),
         Some("disasm") => facts::run_disasm(&args[1..]),
+        Some("romfs") => romfs_cmd::run(&args[1..]),
         Some("tools") => build_driver::tools::cli::run("longshot-builder dev tools", &args[1..]),
         Some("--help" | "-h" | "help") => {
             crate::output::stdout(format_args!("{USAGE}"));

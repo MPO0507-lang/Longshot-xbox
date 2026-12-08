@@ -120,9 +120,9 @@ export default {
   },
 
   "a flag of a kind no mod writes: WriteRefusedError": async (game, assert) => {
-    game.enterMap("misbehave-write-enum").setFlag("example.option", 0, { kind: "enum" });
+    game.enterMap("misbehave-write-float").setFlag("example.speed", 0, { kind: "float" });
     await assert.rejects(game.frames(1),
-      /WriteRefusedError: longshot\/game flags\.set\(\): "example\.option" is a flag of a kind no mod writes/);
+      /WriteRefusedError: longshot\/game flags\.set\(\): "example\.speed" is a flag of a kind no mod writes/);
   },
 
   "a counter past 32 bits: ArgumentError": async (game, assert) => {

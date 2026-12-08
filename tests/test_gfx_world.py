@@ -305,9 +305,38 @@ def check_wiring(c):
            in poll and poll.index("world_list::make(g, ++s.serial") < poll.index("world_models::make("), poll)
     c.true("renderer: the models are drawn first, their own pass, then the shapes and labels over them",
            run.index("draw_models(s, cmd, picture, target, depth_view, pc)") < run.index("vkCmdBeginRendering(cmd, &ri);"), run)
-    models = block(layer, "bool draw_models(")
+    # (the models into the scene, before the upscale reads it, 2026-12-07: drawn over the picture, the borders of the game's
+    # figures kept the fringes of the game's background the upscale had blended into them)
+    dispatch = draw[draw.index("world_depth_at(cmd, s, p);"):]
+    c.true("renderer: the models drawn into the upscale's input at its dispatch, before the mods' beforeUpscale effects",
+           dispatch.index("world_layer_scene(cmd, scene_in, scene_format)") < dispatch.index("fx_run(cmd, MKWVK_FX_BEFORE_UPSCALE"),
+           dispatch[:600])
+    sc = block(layer, "bool world_layer_scene(VkCommandBuffer cmd, Texture* scene, VkFormat scene_format) {")
+    c.true("renderer: the scene's models with its own jittered camera (no jitter taken off), at its size, only with the "
+           "game's own upscaler, and switched off by RX_VK_WORLD_SCENE=0",
+           "pc[16] = 0, pc[17] = 0" in sc and "temporal_wanted()" in sc and "scene_off()" in sc and
+           "draw_models_into(s, cmd, w, h, VK_FORMAT_R16G16B16A16_SFLOAT, s.layer.view, depth_view, pc, true)" in sc and
+           "vkCmdDispatch(cmd, (w + 7) / 8, (h + 7) / 8, 1);" in sc and "s.models_in_scene = texture_frame_no();" in sc, sc[:400])
+    c.true("renderer: world_layer_run leaves out the models the scene took this frame",
+           "s.models_in_scene != texture_frame_no()" in run, run[:600])
+    c.true("switches: RX_VK_WORLD_SCENE has a row", "SW(RX_VK_WORLD_SCENE, " in rows)
+    comp = (vk / "shaders/model_scene.comp").read_text(encoding="utf-8")
+    c.true("shaders: the models' layer laid over the scene's square-root encoded colour, its bits B10G11R11 or RGB9E5",
+           "c *= c;" in comp and "c = m.rgb + c * (1.0 - clamp(m.a, 0.0, 1.0));" in comp and "sqrt(" in comp and
+           "to_e5(" in comp and "to_r11(" in comp)
+    c.true("renderer: the models' textures have mips (linear blits), the repeating sampler reads them",
+           "make_img(t, src.w, src.h, src.linear ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R8G8B8A8_SRGB, true)" in layer and
+           "vkCmdBlitImage(" in layer and "si.maxLod = VK_LOD_CLAMP_NONE" in layer)
+    mfrag_ = (vk / "shaders/model.frag").read_text(encoding="utf-8")
+    c.true("shaders: model.frag reads its part's record in place (a copy of it, its lamps indexed, went to local memory)",
+           "const D d = draws[" not in mfrag_ and "draws[di].lamps[2u * k]" in mfrag_)
+    models = block(layer, "bool draw_models_into(")
     c.true("renderer: the opaque and masked parts first, then the blended ones, one depth image cleared each frame",
            "items[p.alpha == GAME_MODEL_BLEND ? 1 : 0]" in models and "da.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR" in models, models[:400])
+    c.true("renderer: the opaque parts sorted by mesh and textures, their descriptors pushed only when those change, the "
+           "records in the GPU's own memory",
+           "std::stable_sort(items[0].begin(), items[0].end()" in models and "if (!pushed || !same(*pushed, it)) {" in models
+           and "vkCmdCopyBuffer(cmd, stream.buffer, s.draws_gpu, 1, &r);" in models, models[:400])
     up = block(layer, "bool upload_meshes(")
     c.true("renderer: a mesh uploaded once through the recording's stream, its copies let go once up",
            "stream_copy(m.vertices.data(), vbytes)" in up and "std::vector<float>().swap(m.vertices)" in up, up[:400])
@@ -315,6 +344,11 @@ def check_wiring(c):
     mfrag = (vk / "shaders/model.frag").read_text(encoding="utf-8")
     c.true("shaders: the models' near plane, bias and fade's third as the shapes'",
            "const float kNear = 0.05;" in mvert and "return 0.05 + 0.004 * dist;" in mfrag and "1.0 / 3.0" in mfrag)
+    # (pow(0, 0) is NaN on the GPU (exp2(0 * log2(0))), and at roughness 1 the highlight's power is 0: a NaN drawn first
+    # stayed under every part blended over it, NaN * (1 - alpha), black specks through other models)
+    c.true("shaders: the highlights' lobe none at or past 90 degrees, never pow(0, power)",
+           "float lobe(float c, float power) { return c > 0.0 ? pow(c, power) : 0.0; }" in mfrag and
+           "pow(max(dot(n, normalize(" not in mfrag)
     c.true("game side: the renderer is said to draw the models (has(\"gfx.model\") true)", "models: true" in
            (ROOT / "game/crates/longshot-game/src/hosts.rs").read_text(encoding="utf-8"))
     # World roots drawn in the scene (occlude "depth")

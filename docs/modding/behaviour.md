@@ -105,7 +105,10 @@ const brave = tree({
 actor({ id: "Brave", from: "Enemy_Octorok", components: { BSA: { ActionSlotMainAin: brave } } });
 ```
 
-- **`from`**: `AI/<name>.<kind>.ainb`, a tree of the pack of the actor that uses it. The result is the tree's name
+- **`from`**: `AI/<name>.<kind>.ainb`, a tree of the pack of the actor that uses it, or of **`actor`**'s pack: a game
+  actor's tree given to another (`actor: "Npc_Hylia_Talon_Child"`, `from: "AI/Npc_Hylia_Talon_Child.utility.root.ainb"`,
+  named by the other's `components: { BSA: { UtilityAinPath: <the tree> } }`), copied with the trees only that pack
+  has (the modules it may call). The result is the tree's name
   (`M1a2b3c4d_BraveAction.action.root`); a component's value that is that name becomes the reference the game reads, and
   the copy goes into that actor's pack.
 - **A node** is its index, or its name when one node has it. A tree's nodes and parameters are the player's game's: the

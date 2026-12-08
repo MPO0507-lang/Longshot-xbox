@@ -420,3 +420,36 @@ fn the_frames_check_of_the_linked_manifests_is_the_same_list_in_order() {
     s.set_resolved(vec![(ModId::new("app/b"), Arc::clone(&b)), (ModId::new("app/a"), Arc::clone(&a))]);
     assert!(s.resolved_is(list(&[("app/b", &b), ("app/a", &a)]).into_iter()));
 }
+
+#[test]
+fn shared_source_is_a_required_dependencys_and_only_what_it_shares() {
+    let main = MainThread::for_tests();
+    let s = two_mods(&main);
+    let (app, lib) = (ModId::new("app/main"), ModId::new("app/lib"));
+    // (app/lib shares nothing yet)
+    assert!(s.share_ok(&app, Context::Mod, "app/lib", Some("src/x.ts")).unwrap_err().contains("shares no source"));
+    s.set_shared_source(&lib, Some(("/lib".into(), vec!["src/x.ts".into(), "src/core/".into()])));
+    assert_eq!(s.share_ok(&app, Context::Mod, "app/lib", Some("src/x.ts")), Ok("/lib".into()));
+    assert_eq!(
+        s.share_ok(&app, Context::Content, "app/lib", Some("src/core/a/b.ts")),
+        Ok("/lib".into()),
+        "the content module too"
+    );
+    assert_eq!(
+        s.share_ok(&ModId::new("tests:app/main"), Context::Mod, "app/lib", Some("src/x.ts")),
+        Ok("/lib".into()),
+        "its tests"
+    );
+    assert!(
+        s.share_ok(&app, Context::Mod, "app/lib", Some("src/main.ts"))
+            .unwrap_err()
+            .contains("does not share src/main.ts")
+    );
+    assert!(s.share_ok(&app, Context::Worker, "app/lib", Some("src/x.ts")).unwrap_err().contains("worker"));
+    // (a mod that does not depend on it, and an optional dependency)
+    assert!(s.share_ok(&lib, Context::Mod, "app/main", Some("x.ts")).unwrap_err().contains("not one of"));
+    assert!(s.share_ok(&app, Context::Mod, "system/x", Some("x.ts")).unwrap_err().contains("not one of"));
+    // (gone with the mod)
+    s.set_shared_source(&lib, None);
+    assert!(s.share_ok(&app, Context::Mod, "app/lib", Some("src/x.ts")).is_err());
+}

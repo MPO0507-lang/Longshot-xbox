@@ -42,7 +42,7 @@ const NEEDED_ERRORS: [&str; 9] =
 /// fields a range names and the function that writes them.
 pub(crate) const WRITES_NS: &str = "game.flags";
 const WRITE_TABLES: [&str; 3] = ["writable", "deny", "range"];
-const FLAG_KINDS: [&str; 2] = ["bool", "int"];
+const FLAG_KINDS: [&str; 3] = ["bool", "int", "enum"];
 const INT32: (i64, i64) = (-(1 << 31), (1 << 31) - 1);
 pub(crate) const WRITES_RECORD: &str = "PlayerState";
 pub(crate) const WRITES_SETTER: &str = "player.set";
@@ -964,9 +964,10 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
                 return fail(at, "declared twice");
             }
             let t = names.parse(&at, string(&at, "type", &f["type"])?, true)?;
-            // (bytes may be a result record's field, not an options record's: an ArrayBuffer, as stats.history's)
-            if matches!(t, Type::List(_) | Type::Feature | Type::Callback | Type::Subscription)
-                || (options && t == Type::Bytes)
+            // (bytes and lists may be a result record's fields, not an options record's: an ArrayBuffer, as
+            // stats.history's; a path's points, as nav.path's)
+            if matches!(t, Type::Feature | Type::Callback | Type::Subscription)
+                || (options && matches!(t, Type::Bytes | Type::List(_)))
             {
                 return fail(at, format!("a record field cannot be {} yet", t.text()));
             }
@@ -1765,7 +1766,16 @@ fn load_writes(d: &Table, records: &[Record], namespaces: &[Namespace], version:
         };
         kinds.insert(kind.to_owned());
         let since = check_since(&at, &w["since"], version)?;
-        let (lo, hi) = (whole(&format!("{at}.min"), &w["min"])?, whole(&format!("{at}.max"), &w["max"])?);
+        // (an enum's values are its value names' hashes: 32 bits, unsigned)
+        let (lo, hi) = if kind == "enum" {
+            let hash = |at: &str, v: &Tv| match v.as_integer() {
+                Some(i) if (0..=i64::from(u32::MAX)).contains(&i) => Ok(i),
+                _ => fail(at, "expected a whole number within 32 bits, unsigned (0 to 4294967295)"),
+            };
+            (hash(&format!("{at}.min"), &w["min"])?, hash(&format!("{at}.max"), &w["max"])?)
+        } else {
+            (whole(&format!("{at}.min"), &w["min"])?, whole(&format!("{at}.max"), &w["max"])?)
+        };
         if lo > hi {
             return fail(at, "min is above max");
         }

@@ -51,6 +51,77 @@ other actor using that model keep their textures: only this copy's references ch
 - A skin applies to an actor of the mod's own (`actor` or `item`): the game's own actors are changed by a
   [texture pack](textures.md) instead.
 
+## Meshes
+
+```ts
+import { actor } from "longshot/content";
+
+actor({
+  id: "Crate",
+  from: "Land_Kakariko_FlagStone_A_05",               // a model of one shape, in the material the mesh is drawn with
+  mesh: "models/crate.glb",                            // your Blender model, exported as glTF
+  skin: { Road_Kakariko_Soil_A_Alb: "models/crate.png" }, // its texture, in place of the copied material's
+});
+```
+
+`mesh` is a **glTF** file of the mod's (`.glb`, or `.gltf` with its buffers inside), put in place of the copied actor's
+model's mesh: every triangle of it, its nodes' transforms applied, with its normals, tangents and UVs. The model is
+made on the player's PC from their own copy of the copied model (`Model/<word>_<id>.<its FmdbName>.bfres.zs`, as a
+skin's), so it keeps that model's **material and shader**: the game draws your mesh with its own lighting, shadows, fog
+and upscaler, as one of its own models. The skin's images are its textures (`_Alb` the colour; the copied material's
+normal and roughness maps stay unless the skin gives them too).
+
+- **The copied model** has one shape (a static map piece or object: `Land_...`, `Obj_...`); a model of several shapes
+  or skinned to bones is refused, and the log says why. Its physics stay the copied actor's.
+- **The vertices** are written in the copied model's own layout (its positions as half floats: keep a mesh within
+  about 30 m of its origin for millimetre precision). A UV outside 0..1 makes the UV a float one.
+- **When the glTF changes** (dev mode), the content stage makes the model again and the map is reloaded; a model that
+  grew past the size the game read at its start shows from the next start.
+- Not with `model`.
+
+## Models from glTF
+
+```ts
+import { actor, item, model } from "longshot/content";
+
+const ember = model({
+  id: "Ember",
+  gltf: "models/ember.glb",                           // your Blender model, exported as glTF
+  from: "Land_Kakariko_FlagStone_A_05",               // the game model whose material it is drawn in
+  skin: { Road_Kakariko_Soil_A_Alb: "models/ember.png" },
+});
+item({ id: "EmberItem", from: "Item_Ore_A", model: ember });   // any actor or item: its behaviour its own, its look the model
+```
+
+A **glTF model** is a [mesh](#meshes) whose material comes from another game model than the actor's: `from` names that
+model (an actor's name, or a model's `<project>.<fmdb>`), the mesh is put in a copy of it on the player's PC, and the
+model is served as `Model/<word>_<id>.<its FmdbName>.bfres.zs`. Every actor or item whose `model` it is draws it, made
+once. Its `skin` gives its textures. The mesh is made again when the glTF changes.
+
+```ts
+// a wall wearing the game's own wood: no image shipped, the player's copy of the texture drawn
+const wall = model({
+  id: "Wall",
+  gltf: "look/wood-1.glb",
+  from: "Land_Kakariko_FlagStone_A_05",
+  gameTextures: {
+    Road_Kakariko_Soil_A_Alb: "CmnTex_Map_CityPartsWoodA_Alb",
+    Road_Kakariko_Soil_A_Nrm: "CmnTex_Map_CityPartsWoodA_Nrm",
+    Road_Kakariko_Soil_A_Rgh: "CmnTex_Map_CityPartsWoodA_Rgh",
+  },
+});
+```
+
+- **`gameTextures`** names, for textures of `from`'s material, other textures of the game's that it samples instead
+  (`Tex/<name>.bntx.zs` in the player's game; at most 32). Nothing is made or shipped. A texture the player's game lacks
+  leaves the model's own there, and the log says so. A map made of the game's textures (a campaign's look) is drawn
+  this way: one model a material, its pieces placed as static actors.
+- **`wears`** picks the shape of a `from` with several: the one whose material names that texture. Its other shapes
+  are drawn as nothing. Without it, `from` is a model of one shape.
+- The shape is a rigid one (not weighted to bones), its vertices one buffer. Positions and UVs past 8 (metres, tiles)
+  make the mesh's positions and UVs 32-bit floats (the game's half floats are 4 mm steps there): a large piece costs
+  more memory, nothing else.
+
 ## Models
 
 ```ts
@@ -157,6 +228,6 @@ run of it.
 
 - **New clips with new names** (a state the actor's animation state machine does not have, a command for it): the state
   machine (ASB version 0x41B) is not read or written yet.
-- **glTF models** converted on the player's PC (designed, not built).
+- **glTF models** of several materials, skinned models and their animations (a mesh of one material: [Meshes](#meshes)).
 - **New skeletons**: a model with bones of its own needs a clip for every state the copied state machine uses.
 - Skins and animations of the game's own actors: a mod's own actors only (texture packs replace the game's textures).

@@ -432,6 +432,24 @@ impl GameApi for Services {
     fn pause(&self, cx: &mut CallCx<'_>) -> ApiResult<Handle> {
         self.game_pause(cx)
     }
+
+    fn set_time(&self, cx: &mut CallCx<'_>, hours: f64) -> ApiResult<bool> {
+        cx.main()?;
+        if !(hours.is_finite() && (0.0..24.0).contains(&hours)) {
+            return Err(ApiError::argument(format!("a time of day is 0 up to 24 hours, not {hours}")));
+        }
+        // (in play only: the title screen, a load, a movie set nothing)
+        if self.game_mode() != GameMode::Play || game_core::state::read().is_some_and(|s| s.loading == Some(true)) {
+            return Ok(false);
+        }
+        // (the acquire phase runs on the game's own thread: the set is called there, as the Debug tab's is)
+        let seconds = ((hours * 3600.0) as u32).min(24 * 3600 - 1);
+        let set = game_core::debug::set_clock(&mut game_core::call::OwnThread, seconds);
+        if set {
+            host_sys::log::info(&format!("game: {} set the time to {:02}:{:02}", cx.mod_id, seconds / 3600, seconds / 60 % 60));
+        }
+        Ok(set)
+    }
 }
 
 impl Services {

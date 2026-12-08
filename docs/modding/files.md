@@ -254,6 +254,18 @@ each kind, each named by the MurmurHash3 x86 32 of its name. Only `add`:
 `SaveFileIndex` is -1); a name whose hash the list has already does not add. A content module's
 [`flag`](content.md#flags) writes these for you, with names no other mod has.
 
+A `member` op adds a member to a struct of the game's list: `{ "op": "member", "struct": "IsGet", "name":
+"<actor>", "value": "IsGet.<actor>" }`, the member named `name` holding the flag `value` names. The game's struct
+`IsGet` names each item's `IsGet.<item>` flag. A member of that name there already is left as it is; a struct the list
+does not have fails the op.
+
+An `item` op gives a new item every member the game's item it is made from has: `{ "op": "item", "name":
+"<new actor>", "from": "<game actor>" }`. The pouch looks an item up in several structs (`IsGet` and others, a Bool or
+a struct flag of its own in each), and takes no item they do not name: for each struct naming `from`, the op adds a
+member named `name`, holding a copy of `from`'s flag (`IsGet.<name>` in `IsGet`, else `<name>.<the struct's hash in
+hex>`; a struct flag's members copied the same way), not saved. A content module's [`item`](content.md#items) adds it
+for you. A `from` no struct names fails the op.
+
 Kind `bool64` is the one saved yet: a placement's done flag (a chest opened, a heart taken), `"saved": true`, its `name`
 the placement's 64-bit id as `"0x"` and 16 hex digits, no `default` or `values`:
 
@@ -288,7 +300,10 @@ so the mod ships no part of the game's file:
 
 - **`action`** adds an action event: an `actor` and its `action` the flow already has (the game's own actions, by their
   names in it), its `params` (a bool, a whole number, another number or text each; none: no params), then `next` (an
-  event; none: its branch ends there).
+  event; none: its branch ends there). A `GameDataName` param (the flag `EventTriggerSetGameDataBool` sets), and the
+  `ChoiceExcludeGameData1` to `5` params (the flags `EventTriggerExcludeNextTalkChoice` hides the next question's
+  answers by), may name a mod's content flag by its id, as a `branch` does (`":Said"`); without a `:` it is a game
+  flag's name.
 - **`branch`** checks a bool game flag before an event: whatever went to `before` goes to the check instead (the events
   before it, a switch's cases, a fork's branches, an entry point that started there), which goes on to `before` while the
   flag is clear and to `then` while it is set. (It is the game's own check, `EventQueryIsGameDataBool`, which answers 0
@@ -297,7 +312,32 @@ so the mod ships no part of the game's file:
   side. The flag may be the game's own, by its name,
   or a mod's [content flag](content.md#flags) by its id, as the runtime takes your content: `":Sung"` is your mod's
   own, `"owner/name:Sung"` another mod's. The mod's script sets it, and the flow reads it as it gets there.
-- An event is named by its name in the flow (`"Event171"`) or by an `id` an op before it in the same patch gave. Each op's
+- **`switch`** is a new event where a query's answer picks the next event: `"actor"` and `"query"` as the flow names
+  them, `"params"` the query's (as an action's), and `"cases"` the events the answers go to, answer 0 first (2 to 8).
+  The game's two-way question is an `EventTalk` with `"ChoiceNumber": 2` and its answers `"ChoiceLabel1"` and
+  `"ChoiceLabel2"` (the number N names the label `000N`, four digits, of the same message file), then a switch on
+  `GameSystemActor`'s `EventQueryTalkChoice2` (`"cases"`: the first answer's event, then the second's; give the flow
+  the actor with an `actor` op). The game's bool queries answer 0 for yes: `PouchSystemActor`'s `EventQueryHasRuppe`
+  (`"params": { "Value": 10 }`) goes to case 0 when Link has 10 rupees, as the game's dive minigame asks.
+- **`subflow`** is a new event that calls an entry point of a flow and, once it ends, goes on to `next` (none: its
+  branch ends there): `"flowchart"` the flow's name (its own, or another's, as the game's subflows name them),
+  `"entry"` its entry point, and `"params"` what that entry point reads (as an action's, and also an actor it binds,
+  `{ "actor": "Npc_EventStarter" }`, with `"sub"` for an actor's sub name). The game's item-get scene in a talk is
+  `Dm_SY_GetInEvent`'s `GetInEvent_NotTurn`, with `"Target": 3`, `"ASName": "Wait"`, the item's actor as
+  `"ActorName"` (`"Obj_Rupee_Blue"`: 5 rupees, put in the purse), the NPC as `"NpcActorName": "Npc_EventStarter"`,
+  `"NpcInstanceName": ""` and `"Npc_EventStarter": { "actor": "Npc_EventStarter" }`. The called flow is played only
+  when the talk's event row lists it (`RSDB/GameAnalyzedEventInfo.*`, its `SubFlowList`): a game talk's row lists its
+  own.
+- **`entry`** starts an entry point (`"entry": "Talk"`) at another event (`"to"`, an event of the flow or an op's
+  `id`) from now on: no event is made, and what the entry point started at before is left for the events that go to it.
+- **`actor`** gives the flow an actor its events can name, for the ops after it: `"actor"` its name (the game's, as its
+  flows name it: `"ChallengeSystemActor"`, the quest log's), `"actions"` and `"queries"` the verbs its events call (at
+  most 16 of each). The flow's own actor of that name gets the verbs it lacks; else a new actor is added (with the
+  params every system actor of the game's flows has). No event is made. An actor that is a character is cast as the
+  flow starts: the game makes one where it finds none, so add a system actor, not a character.
+- An event is named by its name in the flow (`"Event171"`), by an `id` an op before it in the same patch gave, or by
+  `"@<entry point>"`: where that entry point starts (`"@Talk"`, an NPC's talk, whatever its first event's name; after
+  a check put before it, the check). Each op's
   `id` is the mod's own (a letter, then letters and digits, at most 24); its event's name in the flow is the mod's name,
   a `.` and the id, so two mods' ids never meet.
 - An op that does not apply (an event, an actor or an action the flow does not have, an id used twice, a text param over
@@ -306,6 +346,20 @@ so the mod ships no part of the game's file:
   that file's other patches still apply. A flow whose flowchart or events are not before its relocation table (a
   damaged file, or one in its place) takes no flow patch. The patches of one flow are applied in the order of the mods in the list, each on
   what the ones before it made. They are never a conflict: each mod's events are its own.
+
+**A flow of your own.** `"from"` beside `"target"` makes a new file: when neither the game nor a mod has the target, it
+is made from the game's file `from` names (the player's copy, the game's own left as it is) and the patch applied to
+it. An NPC that talks through a flow of its own starts from a game talk whose only character is the one who started it
+(`Npc_EventStarter`), so that no other character of the game is cast in, its `entry` op starting `Talk` at its own
+events, and an EventSetting row (`RSDB/EventSetting.*`) naming the new flow (`Work/Event/EventFlow/<name>.evfc`).
+`from` goes with every kind of patch but `texts` (whose `"create"` makes a message file).
+
+```json
+{ "target": "Event/EventFlow/Npc_M1a2b3c4d_Smith.bfevfl.zs", "from": "Event/EventFlow/Npc_Hylia_001_Adult.bfevfl.zs",
+  "flow": [
+    { "op": "action", "id": "Hello", "actor": "Npc_EventStarter", "action": "EventTalk", "params": { "...": "..." } },
+    { "op": "entry", "id": "Start", "entry": "Talk", "to": "Hello" } ] }
+```
 
 To see a flow's events and their names, read your own copy of the file with any BFEVFL reader (the
 [evfl](https://github.com/leoetlino/evfl) library prints them). The patched flow is written by Longshot's own writer,

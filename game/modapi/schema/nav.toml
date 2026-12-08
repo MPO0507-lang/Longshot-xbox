@@ -27,3 +27,26 @@ params = [
 returns = { type = "value", async = true, doc = "The closest point (a NavPoint), or null: none within the radius, no navmesh now, or not made in 4 frames." }
 ts = "closest(position: Vec3, options?: NavOptions): Promise<NavPoint | null>"
 throws = ["ArgumentError", "LimitError"]
+
+[[function]]
+name = "path"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = """The way along the game's navmesh from `from` to `to`, as its own characters' paths are found (Havok's path \
+search, hkaiPathfindingUtil::findPath, which the game's path requests run): its points from the start to the end, \
+each end's face looked for within `options.radius` metres of it (left out, 2). `complete` says whether it reaches the \
+goal; a search that could not (a goal past a cut, too far for the search's limit) ends as near as it came. Made on \
+the navmesh update's own thread as `closest` is, a path counting as 8 of the update's 32 queries; the Promise \
+settles at a later frame. Null when either end has no navmesh within the radius, when no way joins them, when the \
+game has none now (the title screen, a load, a map with no navmesh), or when the search was not made within 4 \
+frames. The navmesh is the map's first character type's, with every cut the game has made in it. At most 64 queries \
+a frame a mod, `closest`'s and `path`'s together: one past that is a LimitError."""
+params = [
+  { name = "from", type = "Vec3", doc = "Where the path starts, in metres." },
+  { name = "to", type = "Vec3", doc = "Where it goes, in metres." },
+  { name = "options", type = "NavOptions", optional = true, doc = "How far from each end its face is looked for; left out, 2 m." },
+]
+returns = { type = "value", async = true, doc = "The path (a NavPath), or null: no navmesh at an end, no way, no navmesh now, or not made in 4 frames." }
+ts = "path(from: Vec3, to: Vec3, options?: NavOptions): Promise<NavPath | null>"
+throws = ["ArgumentError", "LimitError"]

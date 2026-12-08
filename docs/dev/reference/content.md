@@ -188,3 +188,38 @@ Built from reading the game's files; the feature tests are its only runs in the 
 - A schedule: the character changes action at each start, walks to a place by itself and stands there as given; whether
   the village's clock moves, and what a `Free` day does before its first start.
 - A mod's own actor and placement: the copy patrols by the schedule in its pack while the game's actor keeps its own.
+
+## Maps
+
+What `content.map` writes and why, as game runs showed (a mod's map, `maptest` runs of 2026-11-30):
+
+- **The arrival needs a doorway.** The game's arrival event (`Dm_SY_BancChangeArrive`) fades in, shows the HUD and
+  starts the sound only when it finds the entrance actor named as the start, as at the game's own doors: a start with
+  only its `StartPos` stays black and silent. Each start gets one in the static file: a
+  `FieldAndDungeonEntranceEventRequestActor` named as the start (its way back out to the same arrival), linked
+  (`Reference`) to two `DestinationAnchor`s, `FieldDungeonEntranceGo` and `HorsePos`.
+- **Placed actors do not collide.** A static actor's collision is the one its map's compound body holds for it (the
+  game bakes every static actor's shape into the map's `Phive/StaticCompoundBody` file), so the game's floor pieces,
+  blocks and scaled invisible walls (`FldObj_AirWall_*`) placed in a mod's map hold nothing, static or dynamic; an
+  actor with a body of its own (a pot) has it. The mod's actors go in the dynamic file.
+- **The collision is written**: `solids` become the map's compound, by `content::phive` (its module documentation has
+  the file's layout): one actor, a body and an `hknpMeshShape` a mesh, every body on the ground's layer (6) with the
+  ground's material (7, sub material 5). A box is cut into pieces of 50 m at most (a section's u16 vertices at 1/512 m
+  span 128 m), and the pieces whose centres share a 50 m cell make one mesh (31 boxes at most: 255 vertices).
+  Found by reading the game's compounds: the writer's container and shape tagfiles were checked against a room's
+  (`SageRoom`) by writing it again from its parts, byte for byte (the type descriptions too); the meshes' vertex
+  packing, primitives and 8-bit trees were read back as the game reads them. In the game: Link stands on written
+  floors (a 200 m floor of 18 meshes, a raised block, an island 150 m out), falls where none is, and a closed room
+  of written walls stops him (he walks into a wall and slides along it).
+- **A new game's map** (`newGame`): the game's root sequence gives its title module (node `Title.module`) a constant
+  input `FirstBancParam`, the first map's parameter file, handed down through `NormalTitle.module` to
+  `Opening.module`'s map change (`ChangeBanc.module`, its `BancParam`). `content::ainb::newgame` sets it. Game runs: a
+  new game from no save loaded a mod's map at once (no Kokiri Forest); with the opening's two events skipped, no intro
+  video. Link arrived at the map's first arrival point by name (`Far` before `Gate`; `FromCinderHall` before
+  `FromEmberMine` and `Gate`); setting the map change's `OverrideTraverseStartPosName` to another did not change it.
+  In a campaign's map the opening's event camera stayed (`EventCamera`, 60 m off and looking away, then in Link's
+  head: Link not drawn; Link and Navi at the arrival, moving); a travel to the map after (its arrival event) hands the
+  camera back.
+- **Not yet**: a solid's own material (the sound of steps, grass or stone), sensor bodies (water, climbing), meshes
+  other than boxes (a model's triangles: the same section format takes them), and whether the game reads the
+  compound's actor (its hash, a placement's) for more than switching bodies on and off.

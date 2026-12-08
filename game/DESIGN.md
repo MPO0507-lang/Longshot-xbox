@@ -26,7 +26,7 @@ if the game needs it to run correctly on a PC, it is core.**
 | | What | Where |
 |---|---|---|
 | Core, always on | the heap retry, the job barriers, the high-fps correctness fixes, the damaged files, the texture compaction, the OCB preload hold, the state tap, boot and save plumbing, the site runtime, the mod runtime | `game/crates/*` |
-| System mods, shipped, can be turned off, never deleted | text speed and size, Field of view, Damage taken, sprint and walk, widescreen UI, Skip title and autoload, cheats, heart containers, scene, shadows, grass and simulated turf, Voice language, save slots, OCB hold's switch, area names, Discord, the mod inspector, the CRT and colour-vision shaders, the game's settings menu | `game/mods/<name>/` |
+| System mods, shipped, can be turned off, never deleted | text speed and size, Field of view, Damage taken, sprint and walk, widescreen UI, Skip title and autoload, the title screen's story entry (campaigns), cheats, heart containers, scene, shadows, grass and simulated turf, Voice language, save slots, OCB hold's switch, area names, Discord, the mod inspector, the CRT and colour-vision shaders, the game's settings menu | `game/mods/<name>/` |
 
 A system mod is either native (a Rust crate implementing `api::Mod`) or a script (TypeScript, as `discord`,
 `mod-inspector`, `menu` and `mods-tab` are today). Both kinds use the mod API and only the mod API. (The one

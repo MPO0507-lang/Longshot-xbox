@@ -149,3 +149,40 @@ pub const FOCUS_SCREEN_REG: usize = 0;
 pub const FOCUS_PANE_REG: usize = 1;
 /// menu.update (entry): the screen.
 pub const UPDATE_SCREEN_REG: usize = 0;
+
+// ---- the title screen's list (Continue, New Game, Options), game_core::title_menu ----
+
+/// The title list's screen. Its entries are four slots (`Pa_Button_00` to `03`) the game fills in order: Continue (with
+/// a save), New Game, Options; the last is never used by the game.
+pub const TITLE_LIST_VTABLE: u64 = 0x84c1_06e8;
+/// The title list's slots.
+pub const TITLE_SLOTS: usize = 4;
+/// A slot's button: its pane's name (a pointer to the text), looked up in the screen's layout.
+pub const BUTTON_NAME: Field<u64> = Field::new(0x18);
+/// ... its own layout (the row's part: its text boxes).
+pub const BUTTON_PART: Field<u64> = Field::new(0x20);
+/// A slot's layout pane: its flags word, bit 0 shown.
+pub const ROW_FLAGS: Field<u32> = Field::new(0xa8);
+/// ... the bit.
+pub const ROW_SHOWN: u32 = 1;
+/// ... its y in the layout's units (the game's rows 120 apart, downwards).
+pub const ROW_Y: Field<f32> = Field::new(0x50);
+/// The rows' step.
+pub const ROW_STEP: f32 = 120.0;
+/// A button's state: 3 focused.
+pub const BUTTON_FOCUSED: u8 = 3;
+/// A row's part: its first text box (the label's four layers), each the next `TEXT_BOX_STRIDE` on.
+pub const PART_TEXT_BOXES: u64 = 0xfb0;
+/// ... their step.
+pub const TEXT_BOX_STRIDE: u64 = 0x260;
+/// ... how many.
+pub const TEXT_BOXES: u64 = 4;
+/// A text box's vtable.
+pub const TEXT_BOX_VTABLE: u64 = 0x8489_ab90;
+/// A text box's text: a pointer to UTF-8 the box keeps (it copies nothing).
+pub const TEXT_BOX_TEXT: Field<u64> = Field::new(0xf0);
+/// ... its bytes. (Its glyph counts at +0xa8 are the layout's own: never written, the layout counts them and sizes its
+/// arrays from the text; a count written there overflows them.)
+pub const TEXT_BOX_BYTES: Field<u32> = Field::new(0x124);
+/// A text box laid out again and drawn again (`prompts::mark_box`'s bits).
+pub const TEXT_BOX_DIRTY: u32 = 0x20000 | 0x100000;

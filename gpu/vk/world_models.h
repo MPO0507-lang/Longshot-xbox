@@ -30,7 +30,8 @@ constexpr uint32_t kTextures = 64;             // a mesh's textures
 constexpr uint32_t kSide = 4096;               // a texture's side
 constexpr uint32_t kModels = 16384;            // models a list
 constexpr uint64_t kTriangles = 4000000;       // triangles a list draws, every model together
-constexpr int kFloats = 8;                     // a vertex: position, normal, uv
+constexpr int kFloats = 16;                    // a vertex: position, normal, uv, colour (COLOR_0, linear; white without),
+                                               // tangent and handedness
 
 struct Part {
     uint32_t first = 0, count = 0;
@@ -38,9 +39,15 @@ struct Part {
     int32_t texture = -1;
     uint32_t alpha = GAME_MODEL_OPAQUE;
     float cutoff = 0.5f;
+    // (its maps: normal, metallic-roughness, emissive, occlusion; -1 none)
+    int32_t maps[4] = {-1, -1, -1, -1};
+    float normal_scale = 1, metallic = 1, roughness = 1, occlusion_strength = 1;
+    float emissive[3]{};
+    bool shiny = false;
 };
 struct Texture {
     uint32_t w = 0, h = 0;
+    bool linear = false;   // (data: a normal, metallic-roughness or occlusion map; else sRGB colour)
     std::vector<uint8_t> rgba;
 };
 /// A mesh as the renderer keeps it: its copy (let go by the renderer once uploaded: `uploaded`), its counts
@@ -65,7 +72,39 @@ struct Instance {
     uint32_t color = 0xFFFFFFFFu;
     uint8_t occlude = MKWVK_WORLD_OCCLUDE_HIDE;
     float far_m = 0, fade_m = 0;
+    /// Its light (its mod's gfx.world.setLight): the way toward it (unit) and 0, its colour times its strength (linear)
+    /// and 0, the ambient's and 0. The default's when the game side's is not finite or its way not of unit length
+    float light[12] = {0.3119f, 0.8733f, 0.3743f, 0, 0.55f, 0.55f, 0.55f, 0, 0.45f, 0.45f, 0.45f, 0};
+    /// Its lamps (gfx.world.setLamps): each its place, its range, its colour times its strength and 0; the first
+    /// lamp_count of them, each checked (a lamp that is not finite, of no range or of a colour out of 0 to 64, ends them)
+    float lamps[64]{};
+    uint32_t lamp_count = 0;
 };
+
+/// The game side's lamps of a model checked: how many of the first `n` are right, one after the other
+inline uint32_t lamps_ok(const float l[64], uint32_t n) {
+    uint32_t k = 0;
+    for (; k < n && k < 8; k++) {
+        const float* p = l + 8 * k;
+        bool ok = p[3] > 0.0f && p[3] <= 1000.0f;
+        for (int i = 0; ok && i < 7; i++) ok = std::isfinite(p[i]);
+        for (int i = 4; ok && i < 7; i++) ok = p[i] >= 0.0f && p[i] <= 64.0f;
+        if (!ok) break;
+    }
+    return k;
+}
+
+/// The game side's light of a model, or false (the Instance's default kept): every number finite, its way of unit
+/// length, its colours 0 to 4
+inline bool light_ok(const float l[12]) {
+    for (int k = 0; k < 12; k++)
+        if (!std::isfinite(l[k])) return false;
+    const float n = l[0] * l[0] + l[1] * l[1] + l[2] * l[2];
+    if (std::fabs(n - 1.0f) > 1e-3f) return false;
+    for (int k = 4; k < 11; k++)
+        if (k != 7 && (l[k] < 0.0f || l[k] > 4.0f)) return false;
+    return true;
+}
 /// One list the renderer holds
 struct List {
     std::vector<Instance> items;
@@ -86,6 +125,8 @@ inline const char* bad_mesh(const GameModelMesh& m) {
         if (p.first % 3 || p.count % 3 || p.first > m.index_count || p.count > m.index_count - p.first)
             return "a part past its indices";
         if (p.texture >= 0 && (uint32_t)p.texture >= m.texture_count) return "a part's texture past its textures";
+        for (int32_t t : {p.normal, p.metal_rough, p.emissive, p.occlusion})
+            if (t >= 0 && (uint32_t)t >= m.texture_count) return "a part's map past its textures";
     }
     for (uint32_t i = 0; i < m.texture_count; i++) {
         const GameModelTexture& t = m.textures[i];
@@ -109,12 +150,18 @@ inline Mesh copy(const GameModelMesh& m) {
         q.alpha = p.alpha <= (uint32_t)GAME_MODEL_BLEND ? p.alpha : (uint32_t)GAME_MODEL_OPAQUE;
         q.cutoff = std::isfinite(p.cutoff) ? p.cutoff : 0.5f;
         for (int k = 0; k < 4; k++) q.color[k] = std::isfinite(p.color[k]) ? std::fmin(std::fmax(p.color[k], 0.0f), 1.0f) : 1.0f;
+        q.maps[0] = p.normal, q.maps[1] = p.metal_rough, q.maps[2] = p.emissive, q.maps[3] = p.occlusion;
+        const auto unit = [](float v, float lo, float hi, float d) { return std::isfinite(v) ? std::fmin(std::fmax(v, lo), hi) : d; };
+        q.normal_scale = unit(p.normal_scale, -8, 8, 1), q.metallic = unit(p.metallic, 0, 1, 1);
+        q.roughness = unit(p.roughness, 0, 1, 1), q.occlusion_strength = unit(p.occlusion_strength, 0, 1, 1);
+        for (int k = 0; k < 3; k++) q.emissive[k] = unit(p.emissive_factor[k], 0, 64, 0);
+        q.shiny = p.shiny != 0;
         if (q.count) out.parts.push_back(q);
     }
     for (uint32_t i = 0; i < m.texture_count; i++) {
         const GameModelTexture& t = m.textures[i];
         Texture x;
-        x.w = t.width, x.h = t.height;
+        x.w = t.width, x.h = t.height, x.linear = t.linear != 0;
         x.rgba.assign(t.rgba, t.rgba + (size_t)t.width * t.height * 4);
         out.textures.push_back(std::move(x));
     }
@@ -164,6 +211,9 @@ inline void make(const GameWorldModelList* g, Store& store, List& out) {
         in.occlude = d.occlude <= MKWVK_WORLD_OCCLUDE_NONE ? (uint8_t)d.occlude : (uint8_t)MKWVK_WORLD_OCCLUDE_HIDE;
         in.far_m = d.max_distance > 0.0f && std::isfinite(d.max_distance) ? d.max_distance : (float)(4.0 * MKWVK_WORLD_FAR_ORIGIN);
         in.fade_m = d.fade >= 0.0f && std::isfinite(d.fade) ? std::fmin(d.fade, in.far_m) : in.far_m * 0.2f;
+        if (light_ok(d.light)) std::memcpy(in.light, d.light, sizeof in.light);
+        in.lamp_count = lamps_ok(d.lamps, d.lamp_count);
+        std::memcpy(in.lamps, d.lamps, sizeof(float) * 8 * in.lamp_count);
         out.items.push_back(in);
     }
     for (auto it = store.meshes.begin(); it != store.meshes.end();)   // (those no list names any more: let go)

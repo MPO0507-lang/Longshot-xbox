@@ -53,8 +53,8 @@ Longshot has it, with its documentation: read it before guessing a name, and pre
    those it declares, and the types. `--types` needs tsgo (TypeScript 7), the mod's own in `node_modules/.bin` or one
    on the PATH; without it the command says so and exits 77, and `mod check` alone still does the rest.
 3. `mod test`: the mod's tests over the fake game, in seconds. This is the agent's main way to see what the mod does.
-4. `mod run` plays the game with the mod's folder linked in, in dev mode. The game asks you to turn the mod on and to
-   accept its code: you answer it, in the game. While it runs, saving a file reloads the mod by itself (a change of
+4. `mod run` plays the game with the mod's folder linked in, in dev mode. Its permissions are granted by the run (the
+   unsafe tier still only by you, in the game); you answer the rest, in the game. While it runs, saving a file reloads the mod by itself (a change of
    `mod.toml` waits for the next start). The command ends when the game does, so run it in the background and watch
    the game with `mod status` and `mod log` ([below](#watching-the-running-game)).
 5. To share it: the id's owner changed from `local` to the person's name, the folder pushed to a git repository and

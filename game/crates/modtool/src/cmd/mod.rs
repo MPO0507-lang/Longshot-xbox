@@ -2,6 +2,7 @@
 
 pub(crate) mod allow;
 pub(crate) mod anim;
+pub(crate) mod bodies;
 pub(crate) mod check;
 pub(crate) mod data;
 pub(crate) mod doctor;

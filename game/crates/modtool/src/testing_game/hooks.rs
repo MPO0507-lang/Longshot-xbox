@@ -80,18 +80,36 @@ fn f32_of(v: Option<&J>, or: f32) -> f32 {
 
 /// A save slot's store file of the mod's, on the fake game's disk (`<user>/modstore/save/default/slot_NN/`).
 fn slot_path(g: &Game, slot: i64) -> std::path::PathBuf {
+    slot_path_of(&g.id, slot)
+}
+
+/// Mod `id`'s file of save slot `slot`.
+fn slot_path_of(id: &str, slot: i64) -> std::path::PathBuf {
     super::disk::TestDisk::user()
         .join("modstore")
         .join("save")
         .join("default")
         .join(format!("slot_{slot:02}"))
-        .join(api::storage::file_name(&g.id))
+        .join(api::storage::file_name(id))
 }
 
-fn slot_file(g: &Game, slot: i64) -> Option<J> {
+fn slot_file_of(g: &Game, id: &str, slot: i64) -> Option<J> {
     use api::disk::Disk;
-    let b = g.disk.read(&slot_path(g, slot), 64 << 20).ok()?;
+    let b = g.disk.read(&slot_path_of(id, slot), 64 << 20).ok()?;
     serde_json::from_slice(&b).ok()
+}
+
+/// The mod a storage call is about: the tested one, or (`mod`) a mod `addMod` runs beside it, with its version.
+fn storage_mod(g: &Game, a: &J) -> Result<(String, String), String> {
+    match a["mod"].as_str() {
+        None => Ok((g.id.clone(), g.manifest.version.to_string())),
+        Some(id) => g
+            .added
+            .iter()
+            .find(|m| m.id == id)
+            .map(|m| (m.id.clone(), m.manifest.version.to_string()))
+            .ok_or_else(|| format!("no added mod {id:?}")),
+    }
 }
 
 /// `seedStorage(scope, data, { dataVersion, modVersion, slot })`: a store's file on the disk, as an earlier run (or
@@ -101,22 +119,23 @@ fn seed_storage(g: &Game, a: &J) -> Result<J, String> {
     let scope = a["scope"].as_str().unwrap_or("");
     let o = &a["options"];
     let slot = o["slot"].as_i64();
+    let (id, mod_version) = storage_mod(g, a)?;
     let root = super::disk::TestDisk::user().join("modstore");
-    let file = api::storage::file_name(&g.id);
+    let file = api::storage::file_name(&id);
     let path = match scope {
         "global" => root.join("global").join(file),
         "profile" => root.join("profile").join("default").join(file),
-        "save" => slot_path(
-            g,
+        "save" => slot_path_of(
+            &id,
             slot.ok_or("seedStorage(\"save\", ...): name the slot ({ slot: 0 }); loadSlot(0) then reads it")?,
         ),
         _ => return Err(format!("seedStorage: no scope {scope:?} (global, profile, save)")),
     };
-    let version = o["modVersion"].as_str().map_or_else(|| g.manifest.version.to_string(), str::to_owned);
+    let version = o["modVersion"].as_str().map_or(mod_version, str::to_owned);
     let data: serde_json::Map<String, J> = a["data"].as_object().cloned().unwrap_or_default();
     let mut text = format!(
         "{{\"format\":1,\"mod\":{},\"modVersion\":{},\"scope\":{},{}\"dataVersion\":{},\"data\":{{\n",
-        json!(g.id),
+        json!(id),
         json!(version),
         json!(scope),
         slot.filter(|_| scope == "save").map_or(String::new(), |n| format!("\"slot\":{n},")),
@@ -657,6 +676,7 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                 velocity: vec3("velocity"),
                 lift,
                 thrown_velocity: vec3("thrownVelocity"),
+                behaviour: s.get("behaviour").map(|v| v.as_str().map(str::to_owned)),
             };
             g.world.set_actor(key, &spec);
             Ok(J::Null)
@@ -852,8 +872,42 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         "menuCaps" => super::menu::caps(a),
         "frameStats" => super::menu::stats(a),
         "frameStatsAsked" => Ok(super::menu::stats_asked()),
-        "modsTabPut" => super::menu::put(a),
+        "modsTabPut" => {
+            // (a campaign's titleScreen files: of the tested mod's folder, as the loader finds a campaign's)
+            let campaigns = a
+                .get("mods")
+                .and_then(J::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|m| {
+                    let t = m.pointer("/page/campaign/titleScreen")?;
+                    let at = |k: &str| t.get(k).and_then(J::as_str).map(|f| g.root.join(f));
+                    let files =
+                        api::title_media::CampaignFiles { logo: at("logo"), video: at("video"), music: at("music") };
+                    files.any().then(|| Some((m.get("id")?.as_str()?.to_owned(), files)))?
+                })
+                .collect();
+            api::title_media::set_campaigns(campaigns);
+            super::menu::put(a)
+        }
         "modsTabEdits" => Ok(super::menu::edits()),
+        "titleScreenList" => {
+            let flag = |k: &str| a.get(k).and_then(J::as_bool).unwrap_or(false);
+            game_core::title_menu::fake_list(flag("up"), flag("focused"));
+            Ok(J::Null)
+        }
+        "titleScreenLogo" => Ok(api::textures::title_logo_png().map_or(J::Null, |png| {
+            match content::assets::png::decode_rgba(&png, 0) {
+                Ok(img) => serde_json::json!({ "width": img.width, "height": img.height, "bytes": png.len() }),
+                Err(_) => serde_json::json!({ "width": 0, "height": 0, "bytes": png.len() }),
+            }
+        })),
+        "titleScreenLabel" => Ok(game_core::title_menu::wanted().map_or(J::Null, J::String)),
+        // (the files a mod set, by their names: the fake game plays neither, nor makes the music)
+        "titleScreenVideo" => Ok(api::title_media::served(api::title_media::VIDEO)
+            .and_then(|p| p.file_name().map(|n| J::String(n.to_string_lossy().into_owned())))
+            .unwrap_or(J::Null)),
+        "titleScreenMusic" => Ok(api::title_media::music_asked().map_or(J::Null, J::String)),
         "allowPause" => {
             if a.as_bool() == Some(false) {
                 World::lack(game_core::locations::Location::pause_request);
@@ -961,6 +1015,43 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         "rulesPublished" => Ok(json!(g.world.rules_published)),
         // (Link's speed rate as his update takes it: the Cheats mod's Movement speed times a mod's player.setSpeedRate)
         "speedRate" => Ok(json!(game_core::debug::speed_rate())),
+        // (the events the mods skip now, as the game was handed them at the last frame's serial point; and a sequence's
+        // request of one answered as the opening sites would: its timelines left unstarted, its script told "skipped")
+        "skips" => Ok(json!(game_core::skips::names())),
+        "requestEvent" => {
+            let name = str_of(a, "requestEvent(name): the event's name")?;
+            let skipped = game_core::skips::names().iter().any(|n| n == name);
+            Ok(json!(if skipped { "skipped" } else { "played" }))
+        }
+        // (the navmesh nav.closest is answered from: flat areas, each { min: {x, z}, max: {x, z}, y }; null, none)
+        "navmesh" => {
+            let areas = match a {
+                J::Null => None,
+                J::Array(list) => {
+                    let num = |v: &J, k: &str, what: &str| {
+                        v.get(k)
+                            .and_then(J::as_f64)
+                            .filter(|n| n.is_finite())
+                            .map(|n| n as f32)
+                            .ok_or_else(|| format!("navmesh(areas): an area's {what} is a number"))
+                    };
+                    let mut out = Vec::new();
+                    for v in list {
+                        let (lo, hi) = (v.get("min").unwrap_or(&J::Null), v.get("max").unwrap_or(&J::Null));
+                        let min = [num(lo, "x", "min.x")?, num(lo, "z", "min.z")?];
+                        let max = [num(hi, "x", "max.x")?, num(hi, "z", "max.z")?];
+                        if min[0] > max[0] || min[1] > max[1] {
+                            return Err("navmesh(areas): an area's min is at or below its max".into());
+                        }
+                        out.push(game_core::nav::TestArea { min, max, y: num(v, "y", "y")? });
+                    }
+                    Some(out)
+                }
+                _ => return Err("navmesh(areas): a list of { min: {x, z}, max: {x, z}, y }, or null".into()),
+            };
+            game_core::nav::set_test_navmesh(areas);
+            Ok(J::Null)
+        }
         "writes" => {
             // (the game's trace of the mod's flag writes, oldest first: what became of each)
             let Some(s) = services else { return Ok(json!([])) };
@@ -1159,13 +1250,18 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                 return Ok(J::Null);
             }
             let reference = str_of(a, "expected a mod's item reference")?;
-            let name = services.and_then(|s| s.content_resolve(&api::ModId::new(g.id.as_str()), reference));
+            // (the tested mod's own `:Name`, or another running mod's `owner/name:Name`: a campaign's submod's item)
+            let (owner, reference) = match reference.rfind(':') {
+                Some(k) if k > 0 => (reference[..k].to_string(), &reference[k..]),
+                _ => (g.id.as_str().to_string(), reference),
+            };
+            let name = services.and_then(|s| s.content_resolve(&api::ModId::new(owner.as_str()), reference));
             if op == "usableDisplay" {
                 return Ok(name
-                    .and_then(|n| game_core::equipment::display_for_test(&g.id, &n))
+                    .and_then(|n| game_core::equipment::display_for_test(&owner, &n))
                     .map_or(J::Null, |(count, selected)| json!({ "count": count, "selected": selected })));
             }
-            if !name.is_some_and(|n| game_core::equipment::select_for_test(&g.id, Some(&n))) {
+            if !name.is_some_and(|n| game_core::equipment::select_for_test(&owner, Some(&n))) {
                 return Err("selectUsable: item was not registered".into());
             }
             Ok(J::Null)
@@ -1192,6 +1288,16 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             if !g.world.check_place(n, a["resets"].as_bool().unwrap_or(false)) {
                 return Err("checkPlace: the fake game holds 256 checked places".into());
             }
+            Ok(J::Null)
+        }
+        "amiibo" => {
+            let id = str_of(&a["id"], "amiibo(id): the figure's model, 16 hex digits")?;
+            let ok = id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit());
+            let n = u64::from_str_radix(id, 16)
+                .ok()
+                .filter(|_| ok)
+                .ok_or("amiibo(id): the figure's model, 16 hex digits")?;
+            host_sys::fake::tap_nfc(n.to_be_bytes());
             Ok(J::Null)
         }
         "takeItem" | "setHeld" => {
@@ -1353,18 +1459,19 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                 Some("save") => api::storage::Scope::Save,
                 _ => return Err("storedData(scope): \"global\", \"profile\" or \"save\"".into()),
             };
+            let (id, _) = storage_mod(g, a)?;
             if let Some(slot) = a["slot"].as_i64() {
                 if let Some(s) = services {
                     s.storage.borrow().wait_written(5_000_000_000);
                 }
-                return Ok(slot_file(g, slot).and_then(|f| f.get("data").cloned()).unwrap_or(J::Null));
+                return Ok(slot_file_of(g, &id, slot).and_then(|f| f.get("data").cloned()).unwrap_or(J::Null));
             }
             let (Some(s), Some(main)) = (services, main) else { return Ok(J::Null) };
             let st = s.storage.borrow();
-            let Ok(keys) = st.keys(main, &g.id, scope) else { return Ok(J::Null) };
+            let Ok(keys) = st.keys(main, &id, scope) else { return Ok(J::Null) };
             let mut out = serde_json::Map::new();
             for k in keys {
-                if let Ok(Some(v)) = st.get(main, &g.id, scope, &k) {
+                if let Ok(Some(v)) = st.get(main, &id, scope, &k) {
                     out.insert(k, serde_json::from_str(&v).unwrap_or(J::Null));
                 }
             }

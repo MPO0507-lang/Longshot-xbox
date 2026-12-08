@@ -55,7 +55,7 @@ use game_sites::MainThread;
 use crate::bindings::Permission;
 use crate::call::ModId;
 use crate::disk::{Disk, DiskError, EntryKind};
-use crate::manifest::{self, ManifestPermission, ModManifest, Reader, Version};
+use crate::manifest::{self, DepKind, ManifestPermission, ModManifest, Reader, Version};
 use crate::mods::{Enabled, Mod, NativeMod};
 use crate::perms::Grants;
 use crate::script::{ScriptHost, ScriptMod};
@@ -372,6 +372,9 @@ pub struct Row {
     sig: u64,
     /// Stopped for a reload: starts again at the next frame (a reap of the old instance is not its stop).
     reloading: bool,
+    /// An inline submod (docs: `campaigns.md`): found in this campaign's folder, under `mods/<name>/`. It loads only
+    /// while that campaign is played; otherwise it is a mod like any other (its switch, permissions, prompts).
+    pub inline_of: Option<String>,
 }
 
 impl Row {
@@ -428,6 +431,7 @@ impl Row {
             hot: false,
             sig: 0,
             reloading: false,
+            inline_of: None,
         }
     }
 
@@ -559,6 +563,9 @@ pub struct Loader {
     skipped: Vec<(String, String)>,
     /// What the start's resolver was given and decided ([`Loader::resolved`]).
     resolved: Resolved,
+    /// The campaign this start plays (`"campaign"` in its manifest, loading), `None` for the game's own story: while
+    /// one is played only its own mods load, so the folders of the emulators' layout are held too.
+    campaign: Option<String>,
 }
 
 /// One copy of a mod the start found (a folder, a package, a built-in mod), as [`Loader::copies`] shows it.
@@ -1197,6 +1204,7 @@ impl Loader {
             offline: false,
             skipped: Vec::new(),
             resolved: Resolved::default(),
+            campaign: None,
         }
     }
 
@@ -1280,6 +1288,64 @@ impl Loader {
         self.rows.iter().position(|r| r.id == id)
     }
 
+    /// The campaign that plays the submod at `i`, named in its dependencies directly or through another submod.
+    fn campaign_of(&self, i: usize) -> Option<usize> {
+        let id = self.rows[i].id.as_str();
+        (0..self.rows.len()).find(|&c| {
+            self.row_loads(&self.rows[c])
+                && self.manifest(&self.rows[c].id).is_some_and(|m| m.campaign.is_some())
+                && self.reaches(c, id, 0)
+        })
+    }
+
+    /// A library mod's anchored folder (`anchor` in its manifest): `None` when it has none, `Some(None)` when no
+    /// campaign that loads brings it (said in the log), else the folder inside that campaign. The start's and the
+    /// content stage's one rule, so the content module reads the same data as the entry. A packaged campaign is
+    /// unpacked for it.
+    pub(super) fn anchored_root(&mut self, i: usize, m: &ModManifest) -> Option<Option<PathBuf>> {
+        let folder = m.anchor.as_ref()?;
+        let anchored = self.campaign_of(i).and_then(|ci| self.campaign_root(ci)).map(|r| r.join(folder));
+        if anchored.is_none() {
+            warn(&format!("mods: {}: no campaign for its anchored folder \"{folder}\"", self.rows[i].id));
+        }
+        Some(anchored)
+    }
+
+    /// A campaign's folder: its own, or its package unpacked (kept in its row).
+    fn campaign_root(&mut self, ci: usize) -> Option<PathBuf> {
+        if let Some(root) = self.rows[ci].root.clone() {
+            return Some(root);
+        }
+        let c = self.rows[ci].chosen?;
+        if !self.found[c].package {
+            return Some(self.found[c].path.clone());
+        }
+        match self.unpack(c) {
+            Ok(root) => {
+                self.rows[ci].root = Some(root.clone());
+                Some(root)
+            }
+            Err(why) => {
+                warn(&format!(
+                    "mods: {}: its package cannot be unpacked for its submods' data: {why}",
+                    self.rows[ci].id
+                ));
+                None
+            }
+        }
+    }
+
+    /// Whether the dependencies of the mod at `from` reach `id`.
+    fn reaches(&self, from: usize, id: &str, depth: usize) -> bool {
+        if depth > self.rows.len() {
+            return false;
+        }
+        let Some(m) = self.manifest(&self.rows[from].id) else { return false };
+        m.dependencies.iter().filter(|d| d.kind != DepKind::Incompatible).any(|d| {
+            d.id == id || (depth < self.rows.len() && self.row(&d.id).is_some_and(|j| self.reaches(j, id, depth + 1)))
+        })
+    }
+
     /// A mod's manifest: the version chosen when it was, else the first copy found.
     #[must_use]
     pub fn manifest(&self, id: &str) -> Option<Arc<ModManifest>> {
@@ -1305,7 +1371,8 @@ impl Loader {
             return false;
         }
         if !r.is_manifest() {
-            return r.start_enabled;
+            // (a campaign brings its files in its own mod: a folder of the emulators' layout is not among them)
+            return r.start_enabled && self.campaign.is_none();
         }
         r.chosen.is_some() && !matches!(r.state, State::Off | State::Broken | State::NotLoaded | State::Held)
     }
@@ -1349,6 +1416,12 @@ impl Loader {
                 why: if r.why.is_empty() { "(no reason given)".into() } else { r.why.clone() },
             },
         }
+    }
+
+    /// The campaign this start plays, by id (`None`: the game's own story).
+    #[must_use]
+    pub fn campaign(&self) -> Option<&str> {
+        self.campaign.as_deref()
     }
 
     /// The mods that load, in the list's order (the RomFS layers' order: a lower one wins a file).
@@ -1812,6 +1885,53 @@ impl Loader {
         out
     }
 
+    /// Whether this start makes the title screen's logo swappable (`longshot/title-screen`'s `setLogo`): a mod of the
+    /// player's that loads lists `ui.title`, or a campaign is installed (`system/campaigns` shows its logo). Otherwise
+    /// the texture index is not read for it.
+    #[must_use]
+    pub fn title_logo_wanted(&self) -> bool {
+        self.rows.iter().any(|r| {
+            let Some(m) = self.manifest(&r.id) else { return false };
+            m.campaign.is_some() || (m.system.is_none() && self.loads(&r.id) && m.lists(Permission::UiTitle))
+        })
+    }
+
+    /// Each installed campaign's title screen (`[campaign.titleScreen]`: its logo, video and music), on or off, with
+    /// the files' paths: what `longshot/title-screen`'s `showCampaign` shows (a package's unpacked once). In the Mods
+    /// tab's order; a campaign that declares none is left out.
+    pub fn campaign_title_screens(&mut self) -> Vec<(String, crate::title_media::CampaignFiles)> {
+        let mut out = Vec::new();
+        for i in 0..self.rows.len() {
+            let id = self.rows[i].id.clone();
+            let Some(t) = self.manifest(&id).and_then(|m| Some(m.campaign.as_ref()?.title_screen.clone())) else {
+                continue;
+            };
+            if t.logo.is_none() && t.video.is_none() && t.music.is_none() {
+                continue;
+            }
+            let Some(c) = self.rows[i].chosen else { continue };
+            let root = if !self.found[c].package {
+                self.found[c].path.clone()
+            } else if let Some(root) = self.rows[i].root.clone() {
+                root
+            } else {
+                match self.unpack(c) {
+                    Ok(root) => {
+                        self.rows[i].root = Some(root.clone());
+                        root
+                    }
+                    Err(_) => continue,
+                }
+            };
+            let at = |f: Option<String>| f.map(|f| root.join(f));
+            out.push((
+                id,
+                crate::title_media::CampaignFiles { logo: at(t.logo), video: at(t.video), music: at(t.music) },
+            ));
+        }
+        out
+    }
+
     /// The mods that load and list `gfx.textures` (texture packs, recipes), in the Mods tab's order, each with its
     /// folder (a package's unpacked once, when it holds a `textures/` folder or a `recipe.json`): for
     /// [`crate::textures::start`].
@@ -1986,6 +2106,9 @@ impl Loader {
             for r in &mut self.rows[before..] {
                 r.dev = true;
                 r.enabled = true;
+                // (its switch too: a re-resolution of the Mods tab reads the switch, and one left as the row was made
+                // stopped the mod at the first switch of any other)
+                r.switch_on = true;
             }
         }
         self.merge_ids();
@@ -2034,13 +2157,37 @@ impl Loader {
                 }
                 code_mods::What::Package => {
                     // (a package: a manifest mod when it holds mod.toml at its root; a plain .zip without one is no row)
-                    let id = self.read_found(dir, rel, true);
-                    if !id.is_empty() {
-                        self.rows.push(Row::new(id, s.path.clone(), RowKind::Manifest { package: true }, false));
+                    let id = self.read_found(dir, rel, true, false);
+                    if id.is_empty() {
+                        continue;
                     }
+                    let mut row = Row::new(id.clone(), s.path.clone(), RowKind::Manifest { package: true }, false);
+                    // (a campaign's package with inline submods: unpacked now, its submods read from there as a
+                    // folder's are)
+                    let fi = self.found.len() - 1;
+                    let campaign = self.found[fi].manifest.as_ref().is_some_and(|m| m.campaign.is_some());
+                    let has_submods = campaign
+                        && self.cfg.packages.open(&self.found[fi].path).is_ok_and(|p| {
+                            p.names().iter().any(|n| {
+                                let parts: Vec<&str> = n.split('/').collect();
+                                parts.len() == 3 && parts[0] == "mods" && parts[2] == manifest::file::NAME
+                            })
+                        });
+                    if has_submods {
+                        match self.unpack(fi) {
+                            Ok(root) => {
+                                row.root = Some(root.clone());
+                                self.rows.push(row);
+                                self.find_inline(&root, rel, &id);
+                                continue;
+                            }
+                            Err(why) => warn(&format!("mods: {id}: its submods cannot be read: {why}")),
+                        }
+                    }
+                    self.rows.push(row);
                 }
                 code_mods::What::Folder { manifest: has_manifest, romfs, exefs, cheats, patch_set } => {
-                    let mut id = if has_manifest { Some(self.read_found(dir, rel, false)) } else { None };
+                    let mut id = if has_manifest { Some(self.read_found(dir, rel, false, false)) } else { None };
                     if let Some(found_id) = &id {
                         // (a folder with a manifest brings no code by the emulator path: a manifest mod's code is the
                         // unsafe tier's, behind its own grant)
@@ -2069,6 +2216,14 @@ impl Loader {
                             manifest::permission::NATIVE_GONE
                         ));
                     }
+                    // (the copy just read: a campaign's folder holds its inline submods)
+                    let campaign = id
+                        .as_ref()
+                        .filter(|i| {
+                            let just = self.found.iter().rev().find(|f| &f.id == *i);
+                            just.and_then(|f| f.manifest.as_ref()).is_some_and(|m| m.campaign.is_some())
+                        })
+                        .cloned();
                     let row = match id {
                         Some(id) => Row::new(id, s.path.clone(), RowKind::Manifest { package: false }, false),
                         None => Row::new(
@@ -2079,8 +2234,44 @@ impl Loader {
                         ),
                     };
                     self.rows.push(row);
+                    if let Some(c) = campaign {
+                        self.find_inline(dir, rel, &c);
+                    }
                 }
             }
+        }
+    }
+
+    /// A campaign folder's inline submods: each folder of its `mods/` with a `mod.toml`, a row of its own marked as the
+    /// campaign's ([`Row::inline_of`]), on until the player switches it off (the campaign's switch is what turns the
+    /// story on). One whose id is a campaign's too, or is not the campaign's own (`<campaign>.<name>` and the like are
+    /// not required: any id), is read like any mod's.
+    fn find_inline(&mut self, campaign_dir: &Path, rel: &str, campaign: &str) {
+        let dir = campaign_dir.join("mods");
+        let disk = Arc::clone(&self.cfg.disk);
+        if disk.kind(&dir) != Some(EntryKind::Dir) {
+            return;
+        }
+        let Some(mut entries) = disk.list(&dir) else { return };
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        for e in entries {
+            let Some(name) = e.name else { continue };
+            if e.kind != EntryKind::Dir || name.starts_with(['.', '-', '_']) {
+                continue;
+            }
+            let sub = dir.join(&name);
+            if !has_manifest_file(&*disk, &sub) {
+                continue;
+            }
+            let sub_rel = format!("{rel}/mods/{name}");
+            let id = self.read_found(&sub, &sub_rel, false, true);
+            if id.is_empty() {
+                continue;
+            }
+            log(&format!("mods: {id}: an inline submod of the campaign {campaign} ({sub_rel})"));
+            let mut row = Row::new(id, sub, RowKind::Manifest { package: false }, true);
+            row.inline_of = Some(campaign.to_owned());
+            self.rows.push(row);
         }
     }
 
@@ -2122,7 +2313,7 @@ impl Loader {
                 log(&format!("mods: {} {version}: not in the mod store as the profile pins it: left out", e.id));
                 continue;
             }
-            let id = self.read_found(&dir, &e.id, false);
+            let id = self.read_found(&dir, &e.id, false, false);
             if id != e.id {
                 log(&format!("mods: {} {version}: the store's version is another mod ({id}): left out", e.id));
                 continue;
@@ -2137,7 +2328,8 @@ impl Loader {
 
     /// A manifest's copy read (a folder's `mod.toml`, or a package's): its row's id (`local/<rel>` when it cannot be
     /// read), `""` for a `.zip` that is no package of a mod.
-    fn read_found(&mut self, path: &Path, rel: &str, package: bool) -> String {
+    /// `inline`: a campaign's inline submod, whose folder is `mods/<name>/` in the campaign's whatever its id.
+    fn read_found(&mut self, path: &Path, rel: &str, package: bool, inline: bool) -> String {
         let mut f = Found {
             id: String::new(),
             path: path.to_path_buf(),
@@ -2188,7 +2380,7 @@ impl Loader {
                     f.why = manifest_why(&e);
                     f.problem = Some(e);
                 }
-                Ok(m) if !package && !folder_matches(rel, &m.id) => {
+                Ok(m) if !package && !inline && !folder_matches(rel, &m.id) => {
                     f.why = format!(
                         "its folder mods/{} is not where its id {} goes: a mod in an owner's folder is at mods/<owner>/<name>/ of its id",
                         rel.chars().take(80).collect::<String>(),
@@ -2235,6 +2427,18 @@ impl Loader {
             let dup = if r.is_manifest() { out.iter().position(|o| o.is_manifest() && o.id == r.id) } else { None };
             match dup {
                 None => out.push(r),
+                // (a campaign's inline submod is the one its campaign plays: an installed copy of that id is left out)
+                Some(d) if r.inline_of.is_some() || out[d].inline_of.is_some() => {
+                    let (keep, gone) =
+                        if r.inline_of.is_some() { (r, out[d].path.clone()) } else { (out[d].clone(), r.path.clone()) };
+                    log(&format!(
+                        "mods: {}: {} is left out: the campaign {} holds it inline",
+                        keep.id,
+                        gone.display(),
+                        keep.inline_of.as_deref().unwrap_or("")
+                    ));
+                    out[d] = keep;
+                }
                 Some(d) => {
                     // (one rule with the builder's: a folder replaces a package, else the first stays)
                     let place = |k: &RowKind| match k {
@@ -2424,6 +2628,9 @@ impl Loader {
                 let mut r = self.rows.remove(i);
                 // (mod run's folder is on for its run, whatever the profile says of its id)
                 r.enabled = e.enabled || r.dev;
+                if r.dev {
+                    r.switch_on = true;
+                }
                 self.rows.insert(placed, r);
                 placed += 1;
             }
@@ -2883,6 +3090,29 @@ impl Loader {
             }
             list.push(i);
         }
+        // (a campaign's inline submods load only while it is played: the campaign the list plays is found first, with
+        // every inline submod in, then the others' are left out and the list resolved again)
+        let played = {
+            let entries: Vec<ListEntry<'_>> = list
+                .iter()
+                .map(|&i| ListEntry { id: &self.rows[i].id, enabled: true, version: self.rows[i].version.as_deref() })
+                .collect();
+            let (idx, out) = self.resolve_with(&entries, false);
+            out.order
+                .iter()
+                .map(|&oi| &self.found[idx[oi]])
+                .find_map(|f| f.manifest.as_ref().filter(|m| m.campaign.is_some()).map(|m| m.id.clone()))
+        };
+        list.retain(|&i| {
+            let Some(c) = self.rows[i].inline_of.clone() else { return true };
+            if played.as_deref() == Some(c.as_str()) {
+                return true;
+            }
+            let why = format!("a submod of the campaign {c}: it loads only while that campaign is played");
+            log(&format!("mods: {}: not loaded: {why}", self.rows[i].id));
+            self.rows[i].set(State::NotLoaded, why);
+            false
+        });
         let entries: Vec<ListEntry<'_>> = list
             .iter()
             .map(|&i| ListEntry { id: &self.rows[i].id, enabled: true, version: self.rows[i].version.as_deref() })
@@ -2902,6 +3132,14 @@ impl Loader {
                 r.reason = Some(o.reason);
                 r.set(State::NotLoaded, why);
             }
+        }
+        self.campaign = out
+            .order
+            .iter()
+            .map(|&oi| &self.found[idx[oi]])
+            .find_map(|f| f.manifest.as_ref().filter(|m| m.campaign.is_some()).map(|m| m.id.clone()));
+        if let Some(c) = &self.campaign {
+            log(&format!("mods: the campaign {c} is played: only its own mods load"));
         }
         for (k, &oi) in out.order.iter().enumerate() {
             let fi = idx[oi];
@@ -3011,7 +3249,8 @@ impl Loader {
             self.rows[i].start_grants = m.all_permissions().map(|(p, _)| p.clone()).collect();
             return true;
         }
-        if m.entry.as_deref().is_none_or(str::is_empty) && m.content.is_none() {
+        // (a library of shared source alone starts too: nothing of its own runs, its files are its dependents')
+        if m.entry.as_deref().is_none_or(str::is_empty) && m.content.is_none() && m.shares.is_empty() {
             self.rows[i].set(State::Cannot, "mod.toml names no \"entry\" module");
             return false;
         }
@@ -3098,15 +3337,22 @@ impl Loader {
                 false
             }
             Ok(root) => {
+                // (its shared source, for the mods after it that import it: docs/modding/mods-together.md#shared-source)
+                services
+                    .set_shared_source(&ModId::new(self.rows[i].id.as_str()), Some((root.clone(), m.shares.clone())));
                 self.rows[i].root = Some(root);
+                if let Some(anchored) = self.anchored_root(i, &m) {
+                    // A library mod reads its data from the campaign that brings it, not from its own folder.
+                    services.set_files_root(&ModId::new(self.rows[i].id.as_str()), anchored);
+                }
                 if m.entry.is_none() && self.found[c].native.is_none() {
-                    // (a content module and no script: its content is added, its files served, nothing runs)
-                    log(&format!(
-                        "mods: {} {}: loads (its content module only: {})",
-                        self.rows[i].id,
-                        m.version,
-                        m.content.as_deref().unwrap_or("")
-                    ));
+                    // (a content module or shared source and no script: its content is added, its files served, its
+                    // shared source its dependents', nothing runs)
+                    let what = match &m.content {
+                        Some(c) => format!("its content module only: {c}"),
+                        None => format!("its shared source only: {}", m.shares.join(", ")),
+                    };
+                    log(&format!("mods: {} {}: loads ({what})", self.rows[i].id, m.version));
                     self.rows[i].set(State::Content, "");
                     return true;
                 }
@@ -4105,6 +4351,11 @@ impl Loader {
             }
             if cheats {
                 has.push("cheats (on its page)".into());
+            }
+            if r.start_enabled
+                && let Some(c) = &self.campaign
+            {
+                all.push_str(&format!("Not loaded: {} (campaign: {c}). ", OffReason::Campaign.text()));
             }
             if let Some(e) = &r.exefs {
                 all.push_str(&exefs_note(e, r.enabled));

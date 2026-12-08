@@ -173,6 +173,8 @@ pub fn to_json(m: &ModManifest) -> J {
         },
         "order": if m.loads_last { "last" } else { "normal" },
         "saveFlags": flags,
+        "anchor": m.anchor,
+        "shares": m.shares,
         "defaultLanguage": m.default_language,
         "gameLanguages": m.game_languages.iter().map(|l| json!({"id": l.id, "name": l.name, "base": l.base})).collect::<Vec<J>>(),
         "sites": m.sites,

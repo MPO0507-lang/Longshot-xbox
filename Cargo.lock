@@ -3268,6 +3268,7 @@ dependencies = [
  "build-driver",
  "build-tools",
  "cfg",
+ "content",
  "crash",
  "edits",
  "flate2",

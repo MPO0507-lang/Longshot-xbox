@@ -212,7 +212,10 @@ request the game answers and then drops (nothing reserved, Link still there) is 
 
 The world step (each frame after `update`, before the Promises settle) settles each travel by its ticket: `{ done,
 map, why }` once sent (with `why` when the event manager did not take it), not done when refused, replaced by a later
-travel, or not taken within 1,800 frames (30 s at 60: Link was not in play). Link arrives at the map's first entrance.
+travel, or not taken within 1,800 frames (30 s at 60: Link was not in play). Link arrives at the map's first entrance,
+or at the start position `options.start` names: the request's `NextStartPos` is that name in place of the
+destination's (`game_core::travel::ask_teleport_at`, `Ask::Teleport`'s start, kept with the request so the follow-up's
+second send names it too). The name is checked as a start's (letters, digits, `_`, at most 64), not against the map.
 
 ## The world's state
 

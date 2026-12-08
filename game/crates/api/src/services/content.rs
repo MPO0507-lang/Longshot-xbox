@@ -338,6 +338,9 @@ impl ContentApi for Services {
     fn messages(&self, _cx: &mut CallCx<'_>, def: &Json) -> ApiResult<String> {
         self.declare("messages", def.as_str())
     }
+    fn map(&self, _cx: &mut CallCx<'_>, def: &Json) -> ApiResult<String> {
+        self.declare("map", def.as_str())
+    }
     fn sound(&self, _cx: &mut CallCx<'_>, def: &Json) -> ApiResult<String> {
         self.declare("sound", def.as_str())
     }

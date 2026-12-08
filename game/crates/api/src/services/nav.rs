@@ -1,7 +1,8 @@
 //! `longshot/nav`: the game's navmesh, queried by its navmesh manager's update (game_core::nav).
 //!
-//! A query is asked into game-core's slots and settled at a later frame's navmesh update with its point (or null: none
-//! within the radius, no navmesh now, or not made in [`NAV_FRAMES`] frames). With nothing asked, a frame costs a load.
+//! A query (a closest point, a path) is asked into game-core's slots and settled at a later frame's navmesh update
+//! with its point or its path (or null: none within the radius, no way, no navmesh now, or not made in
+//! [`NAV_FRAMES`] frames). With nothing asked, a frame costs a load.
 
 use game_sites::MainThread;
 
@@ -28,6 +29,8 @@ struct Query {
     frame: i64,
     /// The position asked about, for the answer's distance.
     position: [f32; 3],
+    /// A path's (its Promise settles as `nav.path`'s), else a closest point's.
+    path: bool,
 }
 
 /// The navmesh service's state.
@@ -66,6 +69,32 @@ fn point_json(point: [f32; 3], from: [f32; 3]) -> Json {
     Json::from_value(&v).unwrap_or_else(|_| Json::null())
 }
 
+/// A path as a NavPath: its points, its length along them and whether it is complete; null without a point.
+fn path_json(points: &[[f32; 3]], complete: bool) -> Json {
+    if points.is_empty() || !points.iter().flatten().all(|v| v.is_finite()) {
+        return Json::null();
+    }
+    let length: f64 = points
+        .windows(2)
+        .map(|w| {
+            let d: [f64; 3] = core::array::from_fn(|k| f64::from(w[1][k]) - f64::from(w[0][k]));
+            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+        })
+        .sum();
+    let points: Vec<_> = points.iter().map(|p| serde_json::json!({ "x": p[0], "y": p[1], "z": p[2] })).collect();
+    let v = serde_json::json!({ "points": points, "length": length, "complete": complete });
+    Json::from_value(&v).unwrap_or_else(|_| Json::null())
+}
+
+/// A position asked about as three finite numbers.
+fn position_of(p: &Vec3, what: &str) -> ApiResult<[f32; 3]> {
+    let p = [p.x as f32, p.y as f32, p.z as f32];
+    if !p.iter().all(|v| v.is_finite()) {
+        return Err(ApiError::argument(format!("a navmesh query's {what} is three numbers")));
+    }
+    Ok(p)
+}
+
 /// A query's radius: the options', more than 0 and at most [`RADIUS_MAX`]; [`RADIUS_DEFAULT`] when left out.
 fn radius_of(options: &NavOptions) -> ApiResult<f32> {
     let r = options.radius.unwrap_or(RADIUS_DEFAULT);
@@ -87,13 +116,18 @@ impl Services {
         if n.queries.is_empty() {
             return;
         }
+        let settle = |q: Query, v: Json| if q.path { resolve::nav_path(q.promise, v) } else { resolve::nav_closest(q.promise, v) };
         for q in std::mem::take(&mut n.queries) {
             match game_core::nav::take(main, q.slot) {
-                Some(game_core::nav::Answer::Point(p)) => resolve::nav_closest(q.promise, point_json(p, q.position)),
-                Some(_) => resolve::nav_closest(q.promise, Json::null()),
+                Some(game_core::nav::Answer::Point(p)) if !q.path => {
+                    let v = point_json(p, q.position);
+                    settle(q, v);
+                }
+                Some(game_core::nav::Answer::Path { points, complete }) if q.path => settle(q, path_json(&points, complete)),
+                Some(_) => settle(q, Json::null()),
                 None if !running || frame - q.frame >= NAV_FRAMES => {
                     game_core::nav::cancel(main, q.slot);
-                    resolve::nav_closest(q.promise, Json::null());
+                    settle(q, Json::null());
                 }
                 None => n.queries.push(q),
             }
@@ -111,12 +145,22 @@ impl Services {
 
 impl NavApi for Services {
     fn closest(&self, cx: &mut CallCx<'_>, position: &Vec3, options: &NavOptions, promise: Promise) -> ApiResult<()> {
-        let main = cx.main()?;
         let radius = radius_of(options)?;
-        let p = [position.x as f32, position.y as f32, position.z as f32];
-        if !p.iter().all(|v| v.is_finite()) {
-            return Err(ApiError::argument("a navmesh query's position is three numbers"));
-        }
+        let p = position_of(position, "position")?;
+        self.nav_ask(cx, game_core::nav::Ask { position: p, radius, to: None }, promise)
+    }
+
+    fn path(&self, cx: &mut CallCx<'_>, from: &Vec3, to: &Vec3, options: &NavOptions, promise: Promise) -> ApiResult<()> {
+        let radius = radius_of(options)?;
+        let (p, goal) = (position_of(from, "start")?, position_of(to, "goal")?);
+        self.nav_ask(cx, game_core::nav::Ask { position: p, radius, to: Some(goal) }, promise)
+    }
+}
+
+impl Services {
+    /// A query asked of game-core's slots for the mod (at most [`NAV_A_FRAME`] a frame), settled by [`Self::nav_step`].
+    fn nav_ask(&self, cx: &mut CallCx<'_>, ask: game_core::nav::Ask, promise: Promise) -> ApiResult<()> {
+        let main = cx.main()?;
         let frame = self.frame_no();
         let mut n = self.nav.borrow_mut();
         let mine = n.queries.iter().filter(|q| &q.owner == cx.mod_id && q.frame == frame).count();
@@ -125,13 +169,22 @@ impl NavApi for Services {
                 "{mine} navmesh queries in one frame already: at most {NAV_A_FRAME} a frame a mod"
             )));
         }
-        let slot = game_core::nav::ask(main, &game_core::nav::Ask { position: p, radius }).ok_or_else(|| {
-            ApiError::limit(format!(
-                "the game has {} navmesh queries waiting already, every mod's together",
-                game_core::nav::QUERIES
-            ))
-        })?;
-        n.queries.push(Query { owner: cx.mod_id.clone(), promise, slot, frame, position: p });
+        let path = ask.to.is_some();
+        let slot = match game_core::nav::ask(main, &ask) {
+            Some(slot) => slot,
+            // (a build without the search: null, as a navmesh that is not there)
+            None if path && game_core::nav::features() & game_core::nav::PATH == 0 => {
+                resolve::nav_path(promise, Json::null());
+                return Ok(());
+            }
+            None => {
+                return Err(ApiError::limit(format!(
+                    "the game has {} navmesh queries waiting already, every mod's together",
+                    game_core::nav::QUERIES
+                )));
+            }
+        };
+        n.queries.push(Query { owner: cx.mod_id.clone(), promise, slot, frame, position: ask.position, path });
         Ok(())
     }
 }
@@ -147,6 +200,15 @@ mod tests {
         assert_eq!(v["position"]["y"], 4.0);
         assert!((v["distance"].as_f64().unwrap() - 5.0).abs() < 1e-9);
         assert!(point_json([f32::NAN, 0.0, 0.0], [0.0; 3]).to_value().unwrap().is_null(), "no number: null");
+    }
+
+    #[test]
+    fn a_path_reads_as_a_nav_path_with_its_length() {
+        let v = path_json(&[[0.0, 0.0, 0.0], [3.0, 0.0, 4.0], [3.0, 0.0, 10.0]], true).to_value().unwrap();
+        assert_eq!(v["points"][1]["z"], 4.0);
+        assert!((v["length"].as_f64().unwrap() - 11.0).abs() < 1e-9);
+        assert_eq!(v["complete"], true);
+        assert!(path_json(&[], true).to_value().unwrap().is_null(), "no point: null");
     }
 
     #[test]
@@ -174,6 +236,7 @@ mod tests {
                 slot,
                 frame: 0,
                 position: [0.0; 3],
+                path: false,
             });
         }
         let mut cancelled = Vec::new();

@@ -383,8 +383,12 @@ pub(crate) struct LinkSide {
     clock_read: bool,
     /// When the clock last ticked; 0 when not since it was first read or jumped.
     clock_at: i64,
+    /// When the clock was first read or last changed, a tick or not (how long it stood still).
+    clock_moved: i64,
     /// When each slot was asked of the game.
     asked_ns: [i64; SLOTS],
+    /// What the gate was last worked out from (logged when play closes).
+    last_in: GateIn,
 }
 
 impl LinkSide {
@@ -397,7 +401,16 @@ impl LinkSide {
             clock_last: 0,
             clock_read: false,
             clock_at: 0,
+            clock_moved: 0,
             asked_ns: [0; SLOTS],
+            last_in: GateIn {
+                played: false,
+                loading: false,
+                moving: 0,
+                clock_seen: false,
+                clock_age_ms: 0,
+                event: None,
+            },
         }
     }
 
@@ -582,8 +595,10 @@ impl Spawner {
         if a == 0 || !mapped(a, layout::ACTOR_SIZE) {
             return false;
         }
+        // (made and not torn down: an actor the game put to sleep far from Link, past its keep distance, is still
+        // there and wakes when he comes back, as the game's own link test counts it: `actors::link_actor`)
         let st = layout::ACTOR_STATE.read(a).unwrap_or(0);
-        (st == layout::STATE_MADE || st == layout::STATE_IN_MAP)
+        (layout::STATE_MADE..layout::STATE_TEARDOWN_FIRST).contains(&st)
             && layout::ACTOR_ID.read(a).unwrap_or(0) == s.actor_id.load(Ordering::Relaxed)
             && text_at(layout::ACTOR_FILE.read(a).unwrap_or(0)) == ask.name()
     }
@@ -779,7 +794,11 @@ impl Spawner {
         }
         if st == S_MADE && !Self::actor_alive(s, &ask) {
             // (the game removed it: no longer this file's to delete)
-            host_sys::log::info(&format!("spawn: {} is gone (the game removed it)", ask.name()));
+            host_sys::log::info(&format!(
+                "spawn: {} is gone (the game removed it: state {})",
+                ask.name(),
+                layout::ACTOR_STATE.read(s.actor.load(Ordering::Relaxed)).unwrap_or(0)
+            ));
             self.counts.bump(C_GONE);
             s.end(SpawnWhy::Gone);
         }
@@ -892,17 +911,21 @@ impl Spawner {
             link.clock_read = true;
             link.clock_last = clock;
             link.clock_at = 0;
+            link.clock_moved = now;
         } else if clock != link.clock_last {
-            // the clock counts seconds one by one; any other change is a save being loaded: closed until it ticks again
-            let tick = clock > link.clock_last && clock - link.clock_last <= 5;
+            // the clock counts seconds one by one, and after the pause menu catches up the seconds it stood still (the
+            // game's play time goes on there); any other change is a save being loaded: closed until it ticks again
+            let gone = if link.clock_moved != 0 { (now - link.clock_moved).max(0) / (1000 * MS) } else { 0 };
+            let tick = clock > link.clock_last && clock - link.clock_last <= 5 + gone.cast_unsigned();
             link.clock_last = clock;
             link.clock_at = if tick { now } else { 0 };
+            link.clock_moved = now;
         }
         let moving = layout::F_TRANSITIONS
             .iter()
             .enumerate()
             .fold(0, |m, (i, &f)| if manager.bool(f) == Some(true) { m | 1 << i } else { m });
-        gate(&GateIn {
+        let i = GateIn {
             played,
             loading: manager.bool(layout::F_LOADING) == Some(true),
             moving,
@@ -910,7 +933,9 @@ impl Spawner {
             clock_age_ms: if link.clock_at != 0 { (now - link.clock_at) / MS } else { 0 },
             // (EventMgr behind its holder, as the state line reads it; None before it is made)
             event: crate::state::event(),
-        })
+        };
+        link.last_in = i;
+        gate(&i)
     }
 
     /// Link's update (`game_spawn_link_update`): see [`link_update`].
@@ -925,6 +950,9 @@ impl Spawner {
         };
         let now = host_sys::time::now_ns();
         let gate = self.gate_now(&mut link, now);
+        if gate == Gate::Closed && link.was_active {
+            host_sys::log::info(&format!("spawn: play closed: {:?}", link.last_in));
+        }
         self.step(g, &mut link, gate, now);
     }
 
@@ -1298,6 +1326,17 @@ mod tests {
     /// word, behind the named location's holder as the game keeps it; `event` is the manager's word, `holder_word` an
     /// unrelated word of the holder at the same offset.
     fn gate_read(event: u64, holder_word: u64) -> Gate {
+        let (sp, mut link, clock) = gate_world(event, holder_word);
+        // (a time past 0: the stand-in's clock stands at 0, and a clock seen at 0 is a clock never seen)
+        let now = 1_000_000_000;
+        fake::write_u32(clock, 10);
+        assert_eq!(sp.gate_now(&mut link, now), Gate::Closed, "the clock's first read: not yet seen ticking");
+        fake::write_u32(clock, 11);
+        sp.gate_now(&mut link, now)
+    }
+
+    /// The gate's world (see [`gate_read`]): the spawner playing, Link's side, and where the play clock's value is.
+    fn gate_world(event: u64, holder_word: u64) -> (Spawner, LinkSide, u64) {
         world();
         let (slot, mgr, table, entries) = (MISC + 0x9_0000, MISC + 0x9_1000, MISC + 0x9_2000, MISC + 0x9_3000);
         // (GameDataMgr behind two pointers, as flags::GameData::current reads it: the location, its holder, the manager)
@@ -1319,13 +1358,32 @@ mod tests {
         locations::set(Location::state_eventMgr, at);
         let sp = Spawner::new();
         sp.play(true);
-        let mut link = LinkSide::new();
-        // (a time past 0: the stand-in's clock stands at 0, and a clock seen at 0 is a clock never seen)
-        let now = 1_000_000_000;
-        fake::write_u32(entries + c.value, 10);
-        assert_eq!(sp.gate_now(&mut link, now), Gate::Closed, "the clock's first read: not yet seen ticking");
-        fake::write_u32(entries + c.value, 11);
-        sp.gate_now(&mut link, now)
+        (sp, LinkSide::new(), entries + c.value)
+    }
+
+    #[test]
+    fn the_clock_catching_up_after_the_pause_menu_is_no_load() {
+        // (the game's play time goes on in its pause menu while the flag stands still: closed, the flag jumps by the
+        // menu's seconds at once; a load sets it anywhere else)
+        let (sp, mut link, clock) = gate_world(0, 0);
+        let s = 1_000_000_000;
+        fake::write_u32(clock, 10);
+        sp.gate_now(&mut link, s);
+        fake::write_u32(clock, 11);
+        assert_eq!(sp.gate_now(&mut link, 2 * s), Gate::Active, "ticking");
+        assert_eq!(sp.gate_now(&mut link, 12 * s), Gate::Held, "the menu: the clock stands, what exists stays");
+        fake::write_u32(clock, 32);
+        assert_eq!(
+            sp.gate_now(&mut link, 22 * s),
+            Gate::Active,
+            "out of the menu, the clock caught up its 21 s: still played"
+        );
+        fake::write_u32(clock, 500);
+        assert_eq!(sp.gate_now(&mut link, 23 * s), Gate::Closed, "a jump past the time gone by: a save loaded");
+        fake::write_u32(clock, 501);
+        assert_eq!(sp.gate_now(&mut link, 24 * s), Gate::Active);
+        fake::write_u32(clock, 400);
+        assert_eq!(sp.gate_now(&mut link, 25 * s), Gate::Closed, "back in time: a save loaded");
     }
 
     #[test]

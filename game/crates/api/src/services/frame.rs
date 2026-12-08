@@ -49,6 +49,7 @@ impl Services {
         game_sites::cost_step!("services.settle", scripts.settle(main, self));
         // (each mod's UI events of the last frame to its onEvents, before the frame event)
         game_sites::cost_step!("services.ui_frame_begin", self.ui_frame_begin(main, scripts));
+        game_sites::cost_step!("services.mods_tab_warm", self.mods_tab_warm());
         game_sites::cost_step!("services.event_frame", self.fire_frame(main, scripts, EventId::GameFrame, dt));
         game_sites::cost_step!("services.text_shown", self.text_shown_step(main, scripts));
         let t = game_sites::cost::begin();
@@ -70,6 +71,8 @@ impl Services {
             }
         }
         game_sites::cost::end("services.changed_events", t);
+        // (a mod's title list entry: the buttons it keeps from the game set before the input's step publishes them)
+        game_sites::cost_step!("services.title_screen", self.title_screen_step(main, scripts));
         game_sites::cost_step!("services.input", self.input_step(main, scripts));
         game_sites::cost_step!("services.pause_menu", self.pause_menu_step(main, scripts));
         game_sites::cost_step!("services.game_events", self.game_events_step(main, scripts));
@@ -162,6 +165,9 @@ impl ApiServices for Services {
         self
     }
     fn stats(&self) -> &dyn bindings::StatsApi {
+        self
+    }
+    fn title_screen(&self) -> &dyn bindings::TitleScreenApi {
         self
     }
     fn i18n(&self) -> &dyn bindings::I18nApi {

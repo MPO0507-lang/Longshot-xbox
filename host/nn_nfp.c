@@ -59,6 +59,8 @@ static int64_t nfc_listed_ns;
 static uint8_t tag[TAG_SIZE];
 static char tag_name[128];
 static int tag_held;          /* (a tag is at the reader: the menu's tap) */
+static uint32_t taps;         /* (the tags held to the reader so far, for the mods: longshot/items' amiibo event) */
+static uint8_t tap_model[8];  /* (the last one's figure model: pages 21 and 22) */
 static int dev_state = ST_INIT, nfp_ready;
 static uint8_t area[AREA_SIZE];
 static uint32_t area_id;
@@ -274,6 +276,22 @@ const char *hos_nfc_name(int index) {
     ReleaseSRWLockExclusive(&nfc_lk);
     return name;
 }
+/* (the control bridge's, any thread) the index-th's name copied: 0 past the last */
+int hos_nfc_name_into(int index, char *out, size_t cap) {
+    AcquireSRWLockShared(&nfc_lk);
+    const int ok = index >= 0 && index < nfc_n;
+    if (cap) snprintf(out, cap, "%s", ok ? nfc_files[index].name : "");
+    ReleaseSRWLockShared(&nfc_lk);
+    return ok;
+}
+/* (the control bridge's, any thread) the held tag's name copied: 0 when none is held */
+int hos_nfc_held_into(char *out, size_t cap) {
+    AcquireSRWLockShared(&nfc_lk);
+    const int held = tag_held;
+    if (cap) snprintf(out, cap, "%s", held ? tag_name : "");
+    ReleaseSRWLockShared(&nfc_lk);
+    return held;
+}
 /* The NFC tag of that place in the list held to the reader (-1: taken away). 1: done; 0: its file is not a tag's */
 int hos_nfc_tap(int index) {
     int ok = 1;
@@ -287,6 +305,8 @@ int hos_nfc_tap(int index) {
         tag_held = 1;
         area_load();
         if (dev_state == ST_SEARCHING) dev_state = ST_FOUND;
+        taps++;
+        memcpy(tap_model, tag + 0x54, sizeof tap_model);
         hos_log("nfp: the NFC tag \"%s\" held to the reader (model %02x%02x%02x%02x%02x%02x%02x%02x); the game %s", tag_name,
                 tag[0x54], tag[0x55], tag[0x56], tag[0x57], tag[0x58], tag[0x59], tag[0x5a], tag[0x5b],
                 dev_state == ST_FOUND ? "was waiting for one" : "is not asking for one now: it stays there until it does");
@@ -296,6 +316,16 @@ int hos_nfc_tap(int index) {
     }
     ReleaseSRWLockExclusive(&nfc_lk);
     return ok;
+}
+/* The figure tags held to the reader since the start (the Insert menu's NFC tab, a Switch 2 controller's scan), whether
+   the game asked for one or not, and the last one's model (8 bytes: the character, its variant, the figure's type, the
+   model's number, the series, 02): what the mods hear (longshot/items' amiibo event, api::services::items) */
+uint32_t hos_nfc_taps(uint8_t model[8]) {
+    AcquireSRWLockShared(&nfc_lk);
+    const uint32_t n = taps;
+    memcpy(model, tap_model, sizeof tap_model);
+    ReleaseSRWLockShared(&nfc_lk);
+    return n;
 }
 
 /* ---- the Switch 2 Pro Controller's own reader (the controller over USB, the builder's: build_core::switch2) -----------------------
@@ -492,6 +522,8 @@ static DWORD WINAPI reader_main(LPVOID unused) {
             tag_held = 1;
             area_load();
             dev_state = ST_FOUND;
+            taps++;
+            memcpy(tap_model, tag + 0x54, sizeof tap_model);
             hos_log("nfp: a tag read on the controller (model %02x%02x%02x%02x%02x%02x%02x%02x): given to the game", tag[0x54], tag[0x55],
                     tag[0x56], tag[0x57], tag[0x58], tag[0x59], tag[0x5a], tag[0x5b]);
         }

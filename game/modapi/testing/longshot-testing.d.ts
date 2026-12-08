@@ -121,11 +121,17 @@ declare module "longshot/testing" {
 
   /** A mod `game.addMod` runs beside the tested one: its own part of the game. */
   export interface AddedFakeMod extends Pick<FakeGame, "modDir" | "manifest" | "logs" | "faults" | "granted" | "started"
-    | "stopped" | "stop"> {
+    | "stopped" | "stop" | "storedData" | "seedStorage"> {
     readonly id: string;
     /** Why the game did not load it, as the resolver says ("dependency-disabled: <id>": a mod it needs is switched off,
      *  game.switches); null when it loaded. */
     readonly notLoaded: string | null;
+    /** Why it failed to start (its entry or content threw, an import it could not make), as the game's log says; null when it did not. */
+    readonly failed: string | null;
+    /** Its content stage's report, as the tested mod's `game.content` (it runs at the start, before the entries, as
+     *  the game runs every mod's); null when it has no content module. A campaign's submod with an `anchor` reads
+     *  the campaign's folder: the tested mod when it is the campaign, else a campaign added beside it. */
+    readonly content: FakeGame["content"] | null;
   }
 
   export interface FakeModSpec {
@@ -452,7 +458,7 @@ declare module "longshot/testing" {
   /** A world shape as the mod set it (gfx.world). */
   export interface FakeWorldShape {
     readonly id: number;
-    readonly kind: "line" | "box" | "circle" | "billboard";
+    readonly kind: "line" | "box" | "circle" | "billboard" | "model";
     readonly a: Vec3;
     readonly b: Vec3 | null;
     readonly radius: number | null;
@@ -470,11 +476,16 @@ declare module "longshot/testing" {
     readonly visible: boolean;
     /** The actor it follows, or null. */
     readonly follow: { readonly id: number; readonly generation: number } | null;
+    /** A model's yaw, pitch and roll in degrees (from the actor's facing while it follows one); null for another shape. */
+    readonly rotation: { readonly yaw: number; readonly pitch: number; readonly roll: number } | null;
+    /** A model's scale; null for another shape. */
+    readonly scale: number | null;
   }
 
   /** A primitive the host would hand the renderer this frame (a box is its 12 edges, a circle its 48). */
   export interface FakeWorldItem {
-    readonly kind: "line" | "quad" | "text";
+    readonly kind: "line" | "quad" | "text" | "model";
+    /** A line's from, a quad's or a text's point, a model's origin. */
     readonly a: Vec3;
     readonly b?: Vec3;
     readonly color: number;
@@ -486,6 +497,11 @@ declare module "longshot/testing" {
     readonly image?: string | null;
     readonly background?: number | null;
     readonly pixels?: boolean;
+    /** A model's light (its mod's gfx.world.setLight, or the default): the way toward it (unit length), its colour times
+     *  its strength and the ambient's colour times its strength, linear. */
+    readonly light?: { readonly toward: Vec3; readonly color: Vec3; readonly ambient: Vec3 };
+    /** A model's lamps (its mod's gfx.world.setLamps): each its place, its range, its colour times its strength, linear. */
+    readonly lamps?: readonly { readonly at: Vec3; readonly range: number; readonly color: Vec3 }[];
     /** The shape it came from. */
     readonly shape: number;
   }
@@ -746,8 +762,9 @@ declare module "longshot/testing" {
     /** An image as the game has it (the only Image shown when none is given, or a src). */
     image(target?: UiTarget): { src: string; state: "ready" | "failed" | "loading"; width?: number; height?: number;
       bytes?: number; why?: string };
-    /** The debug page mounted: its root, title, and whether it is open (hosted). */
-    debugPage(): { mod: number; root: UiTreeNode; title: string; open: boolean } | null;
+    /** A debug page mounted: a mod's (by its id) when given, else the one open, else the first; its root, title, and
+     *  whether it is open (hosted). */
+    debugPage(mod?: string): { mod: number; root: UiTreeNode; title: string; open: boolean } | null;
     /** The player opens a mod's debug page (this one's by default), as its key does. */
     openDebug(mod?: string): void;
     closeDebug(): void;
@@ -833,9 +850,10 @@ declare module "longshot/testing" {
     giftCountFor(item: string, where?: { map?: string | null; giver?: string | null }, count?: number): number;
     /** The mod's grants (items.grant) as the game's queue keeps them. */
     readonly grants: readonly GrantRecord[];
-    /** Confirm a Quick Select Items choice. Null selects native equipment. */
+    /** Confirm a Quick Select Items choice: the tested mod's item (`:Name`) or another running mod's
+     *  (`owner/name:Name`, a campaign's submod's). Null selects native equipment. */
     selectUsable(item: string | null, options?: { cancel?: boolean }): this;
-    /** Count and selection supplied by the item, or null if it is unregistered. */
+    /** Count and selection supplied by the item (as selectUsable names it), or null if it is unregistered. */
     usableDisplay(item: string): {count: number; selected: boolean} | null;
     /** An actor in the game's tree (a key of the test's): spawned at the next frame's poll, changed fields after. */
     setActor(key: string, actor?: FakeActorSpec): this;
@@ -926,6 +944,18 @@ declare module "longshot/testing" {
     /** Link's speed rate as his next update takes it (1: his own): the Cheats mod's Movement speed times the rate a
      *  mod holds (player.setSpeedRate), 0.25 to 4. */
     readonly speedRate: number;
+    /** The one-shot events the mods skip now (rules.skips), as the game was handed them at the last frame's serial
+     *  point, in their order. */
+    readonly skips: readonly string[];
+    /** A sequence asking for the one-shot event `name`, answered as the game's opening sites would by the skips now:
+     *  "skipped" (its timelines left unstarted, its script told it was skipped) or "played". */
+    requestEvent(name: string): "skipped" | "played";
+    /** The map's navmesh for `nav.closest` and `nav.path`: flat walkable areas (x and z from `min` to `max`, at height
+     *  `y`), each query answered at once: the closest point of them within its radius; a path straight within one
+     *  area, else through the middle of where the areas meet (edges touching or overlapping, heights within 0.5 m),
+     *  null when none joins its ends. `[]` a map with none; `null` (the start) none at all, as a game build without
+     *  the queries (`has("nav.closest")` false). */
+    navmesh(areas: readonly { min: { x: number; z: number }; max: { x: number; z: number }; y: number }[] | null): this;
     /** What a placement drops when the game sets it up: the reward for its location (map/id, or the id), else `item`. */
     dropFor(location: string, item: string): string;
     /** The rewards the game applies now, by placement id. */
@@ -973,6 +1003,21 @@ declare module "longshot/testing" {
     frameStats(stats: FakeStats | null): this;
     /** What the mod's last stats.frame asked for (detail null: it has not asked since the last read of this). */
     readonly frameStatsAsked: { readonly detail: StatsDetail | null; readonly render: boolean };
+    /** The title screen's list, as longshot/title-screen sees it. */
+    readonly titleScreen: {
+      /** The list up (`false`: gone, as in play) and the mod's entry focused (it moves there, or leaves). The next
+       *  frame tells the mod (`focusChanged`); a button held then (`input.setPad`) is a press on the entry (`pressed`). */
+      list(up?: boolean, focused?: boolean): FakeGame["titleScreen"];
+      /** The text the mod's entry asks the list to show; null when it has none. */
+      readonly label: string | null;
+      /** The logo shown in place of the game's (`setLogo`): its PNG's size; null for the game's own. */
+      readonly logo: { readonly width: number; readonly height: number; readonly bytes: number } | null;
+      /** The video shown in place of the title's (`setVideo`): its file's name; null for the game's own. */
+      readonly video: string | null;
+      /** The music asked for in place of the title's (`setMusic`): its file, as the mod named it; null for the game's
+       *  own. The fake game plays neither, and makes no music. */
+      readonly music: string | null;
+    };
     /** Another mod holds a claim (null: no one). */
     claimHeldBy(claim: string, modId: string | null): this;
     /** (a system mod's longshot/mods inspect(), docs/modding/system-mods.md) The numbers inspect() gives for a mod, over
@@ -1067,6 +1112,9 @@ declare module "longshot/testing" {
     checkPlace(id: string, options?: { map?: string; resets?: boolean }): this;
     takeItem(item: string, count?: number, reason?: ItemReason): this;
     setHeld(item: string, count: number): this;
+    /** The player holds a figure tag (an amiibo) to the reader: its model, 16 hex digits (`head` then `tail`, as the
+     *  amiibo lists write them). The mods hear `items.amiibo` at the next frame. */
+    amiibo(id: string): this;
     /** Before start(): what `version` says for the session. */
     setVersion(partial: Partial<Omit<Version, "api">>): this;
     hasFeature(name: string): boolean;

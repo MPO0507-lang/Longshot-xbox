@@ -8,7 +8,7 @@ use core::ffi::{c_char, c_int, c_void};
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -130,29 +130,46 @@ pub struct ItemIcons;
 
 impl api::services::host::ItemIcons for ItemIcons {
     fn icon(&self, item: &str) -> Result<(u32, u32, Vec<u8>), String> {
-        let game = HostGame::new();
-        let b = game.read_served(&icon_file(item)).ok_or_else(|| "the game has no icon of that name".to_owned())?;
-        let t = content::textures::brtis(&b, b.len() as u64)
-            .unwrap_or_default()
-            .into_iter()
-            .find(|t| t.kind == content::textures::Kind::Plain2d)
-            .ok_or_else(|| "its icon file holds no picture Longshot reads".to_owned())?;
-        let data = t.bytes(&b).ok_or_else(|| "its icon file is cut short".to_owned())?;
-        let since = Instant::now();
-        loop {
-            match host_sys::textures::decode(t.format, t.width, t.height, t.gobs, data) {
-                host_sys::textures::Decoded::Done(rgba) => return Ok((t.width, t.height, rgba)),
-                host_sys::textures::Decoded::NotTaken => {
-                    return Err(format!("its icon's format {:#x} is not one the decoder takes", t.format));
-                }
-                host_sys::textures::Decoded::Bad => return Err("its icon's data is shorter than its size".into()),
-                host_sys::textures::Decoded::Never => return Err("the renderer did not load: no decoder".into()),
-                host_sys::textures::Decoded::Later if since.elapsed() >= ICON_DECODER_WAIT => {
-                    return Err("the renderer's decoder did not start in time".into());
-                }
-                host_sys::textures::Decoded::Later => std::thread::sleep(Duration::from_millis(100)),
+        first_picture(&icon_file(item), "icon", "the game has no icon of that name")
+    }
+}
+
+/// The first plain 2D texture of the file the game is served for `file` (a `.bntx.zs`), its level 0 made RGBA8 by the
+/// renderer's decoder (waited for up to [`ICON_DECODER_WAIT`]); `what` names it in the reasons.
+fn first_picture(file: &str, what: &str, missing: &str) -> Result<(u32, u32, Vec<u8>), String> {
+    let game = HostGame::new();
+    let b = game.read_served(file).ok_or_else(|| missing.to_owned())?;
+    let t = content::textures::brtis(&b, b.len() as u64)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|t| t.kind == content::textures::Kind::Plain2d)
+        .ok_or_else(|| format!("its {what} file holds no picture Longshot reads"))?;
+    let data = t.bytes(&b).ok_or_else(|| format!("its {what} file is cut short"))?;
+    let since = Instant::now();
+    loop {
+        match host_sys::textures::decode(t.format, t.width, t.height, t.gobs, data) {
+            host_sys::textures::Decoded::Done(rgba) => return Ok((t.width, t.height, rgba)),
+            host_sys::textures::Decoded::NotTaken => {
+                return Err(format!("its {what}'s format {:#x} is not one the decoder takes", t.format));
             }
+            host_sys::textures::Decoded::Bad => return Err(format!("its {what}'s data is shorter than its size")),
+            host_sys::textures::Decoded::Never => return Err("the renderer did not load: no decoder".into()),
+            host_sys::textures::Decoded::Later if since.elapsed() >= ICON_DECODER_WAIT => {
+                return Err("the renderer's decoder did not start in time".into());
+            }
+            host_sys::textures::Decoded::Later => std::thread::sleep(Duration::from_millis(100)),
         }
+    }
+}
+
+/// The game's textures by name for the mods' models (`api::services::host::GameTextures`): `Tex/<name>.bntx.zs` as the
+/// game is served it, its level 0 made RGBA8 by the renderer's decoder. Nothing of it is kept or written: the pixels
+/// go to the model the renderer draws.
+pub struct GameTextures;
+
+impl api::services::host::GameTextures for GameTextures {
+    fn texture(&self, name: &str) -> Result<(u32, u32, Vec<u8>), String> {
+        first_picture(&format!("Tex/{name}.bntx.zs"), "texture", "the game has no texture of that name")
     }
 }
 
@@ -218,6 +235,34 @@ fn publish(replacements: Vec<textures::Replacement>) {
     }
 }
 
+/// Every replacement the last start or reload worked out, the title logo's live ones among them (on only while a logo
+/// is set), and the logo's stamp they were last published with.
+static FOUND: Mutex<Vec<textures::Replacement>> = Mutex::new(Vec::new());
+static LOGO_PUBLISHED: AtomicU64 = AtomicU64::new(0);
+/// The start asked for the title logo's live replacements (a reload asks again).
+static TITLE_LOGO_ASKED: AtomicBool = AtomicBool::new(false);
+
+/// `found` (`None`: the last ones) published with the logo as it is now: its live replacements left out while none is
+/// set, else stamped with it, so a new logo is another replacement (another id) to the renderer.
+fn publish_with_logo(found: Option<Vec<textures::Replacement>>) {
+    let mut kept = FOUND.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(found) = found {
+        *kept = found;
+    }
+    let logo = textures::title_logo_stamp();
+    LOGO_PUBLISHED.store(logo, Ordering::Release);
+    let now = kept
+        .iter()
+        .filter(|r| r.live.is_none() || logo != 0)
+        .map(|r| if r.live.is_some() { textures::Replacement { stamp: (logo, 0), ..r.clone() } } else { r.clone() })
+        .collect();
+    publish(now);
+}
+
+fn publish_found(found: Vec<textures::Replacement>) {
+    publish_with_logo(Some(found));
+}
+
 /// The game's cache folder of the mods, and the packs [`reload`] was last asked for.
 static CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
 static ASKED: Mutex<Option<Vec<textures::Pack>>> = Mutex::new(None);
@@ -225,14 +270,16 @@ static RELOADING: Mutex<bool> = Mutex::new(false);
 
 /// The packs and recipes worked out (`packs`: the loader's [`api::loader::Loader::texture_packs`]) and kept for the
 /// renderer, before it starts; the upscale jobs not done written on a thread of their own. Once.
-pub fn start(game_dir: &Path, packs: &[textures::Pack]) {
+/// `title_logo`: the title screen's logo's textures are live replacements too (`api::textures::set_title_logo`).
+pub fn start(game_dir: &Path, packs: &[textures::Pack], title_logo: bool) {
+    TITLE_LOGO_ASKED.store(title_logo, Ordering::Relaxed);
     let cache_dir = game_dir.join("modcache");
     let _ = CACHE_DIR.set(cache_dir.clone());
     let game = HostGame::new();
-    let mut state = textures::start(&OsDisk, &game, &cache_dir, packs);
+    let mut state = textures::start(&OsDisk, &game, &cache_dir, packs, title_logo);
     log(std::mem::take(&mut state.log));
     textures::set_start_recipes(std::mem::take(&mut state.recipes));
-    publish(std::mem::take(&mut state.replacements));
+    publish_found(std::mem::take(&mut state.replacements));
     let jobs = std::mem::take(&mut state.jobs);
     if jobs.is_empty() {
         return;
@@ -267,9 +314,10 @@ pub fn reload(packs: Vec<textures::Pack>) {
                 };
                 packs
             };
-            let mut state = textures::start(&OsDisk, &HostGame::new(), cache_dir, &packs);
+            let title_logo = TITLE_LOGO_ASKED.load(Ordering::Relaxed);
+            let mut state = textures::start(&OsDisk, &HostGame::new(), cache_dir, &packs, title_logo);
             log(std::mem::take(&mut state.log));
-            publish(state.replacements);
+            publish_found(state.replacements);
         }
     });
     if spawned.is_err() {
@@ -303,6 +351,10 @@ pub struct GameTextureReplacement {
 /// 0 while no pack has replaced a texture in this run, else a number that changes when the replacements do. Any thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_texture_replacements_generation() -> u64 {
+    // (the title logo changed since it was published: the replacements again, with it)
+    if textures::title_logo_stamp() != LOGO_PUBLISHED.load(Ordering::Acquire) {
+        publish_with_logo(None);
+    }
     GENERATION.load(Ordering::Acquire)
 }
 
@@ -352,7 +404,16 @@ pub unsafe extern "C" fn game_texture_replacement_image(
     if w.is_null() || h.is_null() {
         return core::ptr::null_mut();
     }
-    match textures::image(&OsDisk, &r, max_side) {
+    // (a live one: the logo a mod set; none set any more, the game's own)
+    let got = if r.live.is_some() {
+        match textures::live_image(&r, max_side) {
+            None => return core::ptr::null_mut(),
+            Some(got) => got,
+        }
+    } else {
+        textures::image(&OsDisk, &r, max_side)
+    };
+    match got {
         Ok(img) => {
             // SAFETY: the caller's contract: w and h are writable.
             unsafe {
@@ -369,10 +430,10 @@ pub unsafe extern "C" fn game_texture_replacement_image(
             p.cast()
         }
         Err(why) => {
+            let what = if r.live.is_some() { "the logo a mod set".to_owned() } else { r.image.display().to_string() };
             host_sys::log::warn(&format!(
-                "texture packs: {}: {}: {why} (the game's own texture is drawn)",
-                r.mod_id,
-                r.image.display()
+                "texture packs: {}: {what}: {why} (the game's own texture is drawn)",
+                r.mod_id
             ));
             core::ptr::null_mut()
         }
@@ -400,6 +461,9 @@ mod tests {
             label: "Tex/A:A".into(),
             mod_id: "a/pack".into(),
             stamp: (10, stamp),
+            live: None,
+            width: 4,
+            height: 4,
         }
     }
 

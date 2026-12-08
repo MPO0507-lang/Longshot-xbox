@@ -548,6 +548,24 @@ fields = [
 ]
 
 [[record]]
+name = "AmiiboEvent"
+since = "0.1"
+doc = """What `items.amiibo` carries: the figure held to the reader, by its model (its tag's pages 21 and 22). `head` and \
+`tail` are the halves the amiibo lists name a figure by (`id` both): `head` its character, variant and type, `tail` its \
+model number and series."""
+fields = [
+  { name = "id", type = "string", doc = "The model's 8 bytes, 16 lower-case hex digits: `head` then `tail`." },
+  { name = "head", type = "string", doc = "The character, its variant and the figure's type: 8 hex digits, such as `01000000`." },
+  { name = "tail", type = "string", doc = "The model's number and its series, then 02: 8 hex digits, such as `00040002`." },
+  { name = "gameSeries", type = "int", doc = "The game series the character is of: the first 10 bits." },
+  { name = "character", type = "int", doc = "The character, its game series with it: the first 2 bytes." },
+  { name = "variant", type = "int", doc = "The character's variant: byte 3." },
+  { name = "type", type = "int", doc = "0 a figure, 1 a card, 2 yarn, 3 a band: byte 4." },
+  { name = "model", type = "int", doc = "The model's number: bytes 5 and 6." },
+  { name = "series", type = "int", doc = "The amiibo series it was sold in: byte 7." },
+]
+
+[[record]]
 name = "ItemGrantedEvent"
 since = "0.1"
 doc = "What `items.granted` carries: an item reached Link's inventory."
@@ -1549,6 +1567,15 @@ fields = [
 ]
 
 [[record]]
+name = "TravelOptions"
+since = "0.1"
+options = true
+doc = "Where a travel takes Link in the map (`world.travel`)."
+fields = [
+  { name = "start", type = "string", doc = "The start position he arrives at, by name (letters, digits and `_`, at most 64): one of a mod's map's `starts`, or a game map's own; left out, the map's first entrance." },
+]
+
+[[record]]
 name = "NavPoint"
 since = "0.1"
 doc = "A point on the game's navmesh (`nav.closest`). Frozen."
@@ -1558,12 +1585,22 @@ fields = [
 ]
 
 [[record]]
+name = "NavPath"
+since = "0.1"
+doc = "A way along the game's navmesh (`nav.path`). Frozen."
+fields = [
+  { name = "points", type = "list<Vec3>", doc = "Its points, in metres, from its start to its end, each on the navmesh: where it turns (the search's string-pulled path), 256 at most." },
+  { name = "length", type = "number", doc = "Metres along it, from its first point to its last." },
+  { name = "complete", type = "bool", doc = "Whether it reaches the goal: false when it ends as near the goal as the search came, or was cut at 256 points." },
+]
+
+[[record]]
 name = "NavOptions"
 since = "0.1"
 options = true
-doc = "How a navmesh query looks (`nav.closest`)."
+doc = "How a navmesh query looks (`nav.closest`, `nav.path`)."
 fields = [
-  { name = "radius", type = "number", doc = "How far from the position to look, in metres, along the ground and up and down alike: more than 0, at most 50; left out, 2." },
+  { name = "radius", type = "number", doc = "How far from the position (a path: from each end) to look, in metres, along the ground and up and down alike: more than 0, at most 50; left out, 2." },
 ]
 
 # ---- handles a call gives that the mod releases (the grammar: the handles above) ----
@@ -1886,6 +1923,32 @@ fields = [
   { name = "occlude", type = "WorldOcclude", doc = "Where the scene is in front of it; left out, hidden there." },
   { name = "maxDistance", type = "Metres", doc = "Not drawn farther from the camera (along its view) than this: 1 to 2,000; left out, 60." },
   { name = "fade", type = "Metres", doc = "Faded out over this much before maxDistance: 0 to maxDistance; left out, a fifth of it." },
+]
+
+[[record]]
+name = "WorldLight"
+since = "0.1"
+options = true
+doc = """The light of a mod's world models (`gfx.world.setLight`): each field may be left out. A field this version does \
+not have is an ArgumentError."""
+fields = [
+  { name = "elevation", type = "Degrees", doc = "How high the light stands over the horizon: 90 straight above, 0 level with the ground, below 0 under it (-90 to 90); left out, about 61 (both left out: the default light, from above and a little to the side)." },
+  { name = "azimuth", type = "Degrees", doc = "Which way it stands, as an actor's yaw: 0 toward +z, 90 toward +x; left out, about 40." },
+  { name = "color", type = "string", doc = "The light's colour, `#rrggbb`; left out, white." },
+  { name = "strength", type = "number", doc = "How much of it lights a face turned to it: 0 to 4; left out, 0.55." },
+  { name = "ambient", type = "string", doc = "The colour of the light from everywhere (lighting every face, the shadowed ones too), `#rrggbb`; left out, white." },
+  { name = "ambientStrength", type = "number", doc = "How much of it: 0 to 4; left out, 0.45." },
+]
+
+[[record]]
+name = "WorldLamp"
+since = "0.1"
+doc = "A point light of a mod's world models (`gfx.world.setLamps`)."
+fields = [
+  { name = "at", type = "Vec3", doc = "Where it is, in metres (the game's world)." },
+  { name = "color", type = "string", doc = "Its colour, `#rrggbb`." },
+  { name = "strength", type = "number", doc = "How much it lights a face turned to it 1 metre away (0 to 16), falling off with the square of the distance." },
+  { name = "range", type = "Metres", doc = "Where its light has faded to nothing (0.1 to 100)." },
 ]
 
 [[record]]
@@ -2748,3 +2811,39 @@ phase = "acquire"
 order = 31
 payload = "PauseMenuPress"
 doc = "The player chose the button (A, or a click)."
+
+[[enum]]
+name = "TitleScreenButton"
+since = "0.1"
+doc = "A press on a mod's title list entry (`TitleScreenPressed.button`)."
+values = [
+  { name = "a", doc = "A (Enter, a click): the entry pressed." },
+  { name = "b", doc = "B (Esc): only with the capture on." },
+  { name = "left", doc = "Left: the d-pad's or the left stick's." },
+  { name = "right", doc = "Right: the d-pad's or the left stick's." },
+  { name = "up", doc = "Up: only with the capture on." },
+  { name = "down", doc = "Down: only with the capture on." },
+]
+
+[[record]]
+name = "TitleScreenEntry"
+since = "0.1"
+doc = "A mod's title list entry (`titleScreen.entry()`)."
+fields = [
+  { name = "label", type = "string", doc = "Its text." },
+  { name = "shown", type = "bool", doc = "The title list is up and shows it." },
+  { name = "focused", type = "bool", doc = "It has the focus." },
+  { name = "capture", type = "bool", doc = "The capture is on (`setCapture`)." },
+]
+
+[[record]]
+name = "TitleScreenPressed"
+since = "0.1"
+doc = "What `titleScreen.pressed` carries."
+fields = [{ name = "button", type = "TitleScreenButton", doc = "What was pressed." }]
+
+[[record]]
+name = "TitleScreenFocus"
+since = "0.1"
+doc = "What `titleScreen.focusChanged` carries."
+fields = [{ name = "focused", type = "bool", doc = "It has the focus now." }]

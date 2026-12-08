@@ -536,10 +536,12 @@
     };
     let debugKey = null;   // (the Open debug page key the test set, game.ui.setDebugKey)
     const uiDebug = (mod) => {
-      const r = call("ui.tree").find((x) => x.surface === "debug" && (mod === undefined ? true : x.modId === mod));
+      const h = call("ui.hosted");
+      // (a mod's page, else the one shown, else the first mounted: several mods may each have one)
+      const pages = call("ui.tree").filter((x) => x.surface === "debug" && (mod === undefined ? true : x.modId === mod));
+      const r = pages.find((x) => h !== null && h.mod === x.mod && h.root === x.root) ?? pages[0];
       if (!r)
         return null;
-      const h = call("ui.hosted");
       return { mod: r.mod, root: r.node, title: r.node?.props?.title ?? "",
         open: h !== null && h.mod === r.mod && h.root === r.root };
     };
@@ -644,7 +646,7 @@
        *  an Image node, its src, or none: the only Image shown. */
       image: (target) => uiImage(target),
       /** The debug page mounted (the first, by mod): { mod, root, title, open }, its root a node; null none. */
-      debugPage: () => uiDebug(),
+      debugPage: (mod) => uiDebug(mod),
       /** The player opens a mod's debug page (this one's by default), as its key does; closeDebug() closes it. */
       openDebug: (mod) => { call("ui.host", { mod: mod ?? info.id, surface: "debug" }); },
       closeDebug: () => { call("ui.host", null); },
@@ -743,7 +745,15 @@
         get stopped() { return ["stopped", "failed"].includes(ask("state")); },
         /** Why the game did not load it ("dependency-disabled: <id>"), or null */
         get notLoaded() { return ask("notLoaded"); },
+        /** Why it failed to start (its entry threw, an import it could not make...), or null */
+        get failed() { return ask("failed"); },
+        /** Its content stage's report, as the tested mod's game.content (null: it has no content module) */
+        get content() { return ask("content"); },
         stop() { ask("stop"); return m; },
+        /** Its own store's data, as the tested mod's storedData */
+        storedData(scope, slot) { return call("storedData", { scope, slot: slot ?? null, mod: r.id }); },
+        /** Its own store's file, as an earlier run left it, as the tested mod's seedStorage */
+        seedStorage(scope, data, options = {}) { call("seedStorage", { scope, data, options, mod: r.id }); return m; },
       };
       added.set(r.id, m);
       return m;
@@ -819,6 +829,18 @@
       put(tab) { call("modsTabPut", tab ?? {}); return modsTab; },
       edits() { return call("modsTabEdits"); },
     });
+    const titleScreen = Object.freeze({
+      /** The title screen's list up (or gone), and the mod's entry focused (or not): what longshot/title-screen reads */
+      list(up = true, focused = false) { call("titleScreenList", { up: !!up, focused: !!focused }); return titleScreen; },
+      /** The text the mod's entry asks the list to show; null when it has none */
+      get label() { return call("titleScreenLabel"); },
+      /** The logo shown in place of the game's: { width, height, bytes } of its PNG; null for the game's own */
+      get logo() { return call("titleScreenLogo"); },
+      /** The video shown in place of the title's: its file's name; null for the game's own */
+      get video() { return call("titleScreenVideo"); },
+      /** The music asked for in place of the title's: its file, as the mod named it; null for the game's own */
+      get music() { return call("titleScreenMusic"); },
+    });
     const camera = Object.freeze({
       set(view) { call("cameraSet", view ?? null); return self(); },
       get view() { return call("cameraView"); },
@@ -865,6 +887,7 @@
       get menu() { return menu; },
       /** The Mods tab (longshot/mods-host): put(tab) gives it, edits() what the mod asked since the last look */
       get modsTab() { return modsTab; },
+      get titleScreen() { return titleScreen; },
       /** The game started again for this mod (a new session: a new world, every permission granted, the mod
        *  started again at the next frames(); the disk and its stores kept). { strict: false }: a fault fails no
        *  frames(), the game's own rules act on it. The same game, for chaining. */
@@ -1112,6 +1135,12 @@
       },
       get rulesPublished() { return call("rulesPublished"); },
       get speedRate() { return call("speedRate"); },
+      get skips() { return call("skips"); },
+      requestEvent(name) { return call("requestEvent", name); },
+      navmesh(areas) {
+        call("navmesh", areas === undefined ? null : areas);
+        return self();
+      },
       selectUsable(item, { cancel = false } = {}) {
         if (!cancel) call("selectUsable", item);
         return self();
@@ -1263,6 +1292,10 @@
       },
       setHeld(item, count) {
         call("setHeld", { item, count });
+        return self();
+      },
+      amiibo(id) {
+        call("amiibo", { id });
         return self();
       },
       removeActor(key) {

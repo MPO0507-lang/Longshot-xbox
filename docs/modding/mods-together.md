@@ -153,6 +153,56 @@ Called by another mod that does not hold `items.grant`, it throws `PermissionErr
 Called from the library itself, it runs as it is. The portal flags a mod that holds a medium or higher permission and
 exports functions without a guard.
 
+### Shared source
+
+A library's exports are calls into the library, answered a phase later. Some of what a dependent wants from a library
+is code instead: a reader of the files they both read, a name the library gives its items, a small cache over the
+library's events that the dependent reads in its frame. The library lists those files in `"shares"`, and a dependent
+imports them by the library's id and the file's path:
+
+```toml
+id = "mooki/item-data"
+version = "2.1.0"
+shares = ["src/names.ts", "src/format/"]   # a file, or a folder (ending in /) and every file in it
+```
+
+```ts
+// mooki/heart-tracker, with "mooki/item-data >= 2.0.0" in its dependencies
+import { itemName } from "mod:mooki/item-data/src/names.ts";
+
+const name = itemName("Bomb");   // a plain call: no Promise
+```
+
+- **It runs as the importer's own code.** The file is read from the library's folder and compiled into the importer's
+  runtime, as one of its own modules: a plain, synchronous call, with the importer's permissions, reading the
+  importer's files (`longshot/files`), its module state its own (each importer has its own copy of a `let`). Nothing
+  of the library's runs: the library need not be started, and it need not have an entry.
+- **In the content module too.** A content module imports a dependency's shared source as its entry does (the shared
+  file's own imports follow the content module's rules: no game API there). So two mods that read the same data make
+  the same names from one reader.
+- **Only what it shares.** The path names a file the library shares (`./x.js` for `x.ts` finds it, as a relative import
+  does). A shared file's relative imports stay inside the library's folder and among the files it shares; anything else
+  is refused with a `ReferenceError` at the import.
+- **A library of shared source alone** has `runtime = "js"` and `shares`, and no `entry`: nothing of its own runs.
+- **Its imports are the importer's.** A shared file that imports another library's shared source (`mod:<other>/...`)
+  links it for the mod running it: that mod names `<other>` in its own `dependencies` too.
+- **Only a required dependency.** The importer's `dependencies` names the library as required or unordered: an optional
+  one may not be there, and a module cannot wait for one. A worker imports none.
+- **Versions are the contract.** The importer's dependency names the version its imports were written for
+  (`"mooki/item-data >= 2.1"`): it keeps the importer off a library too old for it. A dependency takes one bound, so
+  not off a newer one: a library treats its shared files as its API, a newer version keeping what they export
+  working. A change that must break it goes under new paths (`src/v3/names.ts`), the old files kept while dependents
+  import them, and a new major version says so. The content plan of a dependent is made again when a shared file it
+  can import changes.
+
+`mod check` takes `mod:<id>/<path>` imports as it takes `mod:<id>` ones (the dependency named, and required). It
+follows them into the library's folder when it finds it beside the mod (a campaign's `mods/`, the campaign, the folders
+next to the mod's own): the permissions the shared code uses are the importer's to declare. In the library itself, they
+are a hint (unless its own entry or content module imports the file), and a shared file that imports a file the
+library does not share is an error. `mod check --types` does not resolve the imports yet: a `paths` entry in
+`tsconfig.json` does (`"mod:mooki/item-data/*": ["../item-data/*"]`). In `mod test`, the fake game finds a
+dependency's shared source in the same folders, and in the mods `game.addMod` adds.
+
 ## Events between mods
 
 ```ts
@@ -275,6 +325,8 @@ costs, and the switches of other mods. They need `mods.inspect` and `mods.contro
 
 The fake game runs several mods together: see the [lib-and-dependent example](examples/lib-and-dependent)
 and its tests (`game.addMod(folder)`, and `game.fakeMod(id, { exports })` to stand in for a mod a test does not have).
+A mod added beside the tested one has its own storage: `seedStorage` and `storedData` on what `addMod` returns
+seed and read its store, as the tested mod's do.
 
 ## For contributors
 

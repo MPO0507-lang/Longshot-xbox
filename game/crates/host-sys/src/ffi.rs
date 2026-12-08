@@ -605,6 +605,9 @@ unsafe extern "C" {
     /// (host/prompts.c, any thread) The kind of controller the player plays with, `HOS_PROMPT_*`: 0 Switch, 1 Xbox,
     /// 2 PlayStation 4, 3 PlayStation 5, 4 Steam Deck, 5 keyboard.
     pub fn hos_pad_device() -> c_int;
+    /// (host/nn_nfp.c, any thread) The figure tags held to the reader so far, the last one's model copied to `model` (8
+    /// bytes: its tag's pages 21 and 22).
+    pub fn hos_nfc_taps(model: *mut u8) -> u32;
 
     // ---- the run's switches, the quit and background threads, and the mods' network and local IPC (`host/game_host.h`: `host/game_host.c`, `host/hos_close.c`, `host/hos_thread.c`, `host/net_link.c`). ----
     /// An environment switch set for the rest of the run: the host's main thread at the start. 1 set, 0 refused.

@@ -5,7 +5,8 @@
 //!
 //! **Grants.** `grant(item, { count, key })` queues (mod, item, count, key) in one of three states: queued (waits; one
 //! grant a frame is given when the game can take one and its mod runs), given (the game took it since its last save: a
-//! save loaded puts it back to queued, and so does the game's next start) and saved (the game saved after it was
+//! save loaded puts it back to queued, and so does the game's next start, but one given in a new game never saved,
+//! with no slot, leaves with that playthrough) and saved (the game saved after it was
 //! given: a grant with a key is kept so for ever, so the key stays known; one without is dropped then).
 //!
 //! **Save slots.** Each grant belongs to the save slot whose playthrough was loaded when it was made (storage's
@@ -33,8 +34,8 @@ use std::path::PathBuf;
 use game_sites::MainThread;
 
 use crate::bindings::{
-    EventId, GrantOptions, GrantResult, ItemCheckedEvent, ItemGrantedEvent, ItemReason, ItemsApi, Permission,
-    RemoveOptions,
+    AmiiboEvent, EventId, GrantOptions, GrantResult, ItemCheckedEvent, ItemGrantedEvent, ItemReason, ItemsApi,
+    Permission, RemoveOptions,
 };
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
@@ -242,7 +243,26 @@ pub(crate) struct ItemsService {
     last_serial: u32,
     /// After a reload storage had not yet seen: its serial then and the frame giving waits until.
     hold: Option<(u32, i64)>,
+    /// The figure tags held to the reader when last looked (`items.amiibo` fires for the ones after).
+    amiibo_seen: Option<u32>,
     pub(crate) path: Option<PathBuf>,
+}
+
+/// `items.amiibo`'s payload: a figure's model, its tag's pages 21 and 22.
+fn amiibo_event(m: [u8; 8]) -> AmiiboEvent {
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let character = u16::from_be_bytes([m[0], m[1]]);
+    AmiiboEvent {
+        id: hex(&m),
+        head: hex(&m[..4]),
+        tail: hex(&m[4..]),
+        game_series: i64::from(character >> 6),
+        character: i64::from(character),
+        variant: i64::from(m[2]),
+        r#type: i64::from(m[3]),
+        model: i64::from(u16::from_be_bytes([m[4], m[5]])),
+        series: i64::from(m[6]),
+    }
 }
 
 fn reason(r: game_core::items::Reason) -> ItemReason {
@@ -344,18 +364,28 @@ impl ItemsService {
             ));
         }
         let text = String::from_utf8_lossy(&bytes[..bytes.len().min(JOURNAL_MAX)]).into_owned();
-        let (mut n, mut bad) = (0, 0);
+        let (mut n, mut bad, mut left) = (0, 0, 0);
         for line in text.lines() {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
             match parse_line(line) {
+                // (given in a new game never saved: that playthrough is gone, and the grant with it)
+                Some(_) if line.starts_with("g - ") => {
+                    left += 1;
+                    self.dirty = true;
+                }
                 Some(g) if self.grants.len() < GRANTS_MAX => {
                     self.grants.push(g);
                     n += 1;
                 }
                 _ => bad += 1,
             }
+        }
+        if left > 0 {
+            host_sys::log::info(&format!(
+                "items: {left} grant(s) given in a new game that was never saved left with it"
+            ));
         }
         let line = format!(
             "items: {n} grant(s) of the mods read from {JOURNAL_NAME}{}",
@@ -372,6 +402,41 @@ impl ItemsService {
         }
         if !disk.write_atomic(path, format(&self.grants).as_bytes()) {
             host_sys::log::error(&format!("items: {JOURNAL_NAME} could not be written: the mods' grants may be lost"));
+        }
+    }
+
+    /// A save loaded (`certain`: storage saw it; else the flags changed as a load changes them): the grants given
+    /// since the last save are given again, but those given in a new game never saved (no slot: one played binds
+    /// them at once) leave with it.
+    fn reload_seen(&mut self, certain: bool) {
+        let (mut back, mut kept) = (0, 0);
+        let mut i = self.grants.len();
+        while i > 0 {
+            i -= 1;
+            let g = &mut self.grants[i];
+            if g.state != GrantState::Given {
+                continue;
+            }
+            if !certain && self.frames - g.given_at < GIVEN_GRACE_FRAMES {
+                kept += 1;
+            } else if g.slot.is_none() {
+                self.remove(i);
+                self.dirty = true;
+            } else {
+                g.state = GrantState::Queued;
+                back += 1;
+            }
+        }
+        if kept > 0 {
+            host_sys::log::info(
+                "items: the flags changed as a load changes them, with no save loaded, just after a grant was given: the grants given since stay given",
+            );
+        }
+        if back > 0 {
+            host_sys::log::info(&format!(
+                "items: a save was loaded: {back} grant(s) of the mods given since the last save will be given again"
+            ));
+            self.dirty = true;
         }
     }
 
@@ -529,6 +594,12 @@ impl Services {
         let watch = (read || grant) && has;
         let disk = std::sync::Arc::clone(&self.disk);
         self.items.get_mut().frames += 1;
+        // (a figure tag held to the reader since the last frame: heard by the mods that read items, whatever the game does)
+        let (taps, model) = game_core::pad::amiibo_taps();
+        let before = self.items.get_mut().amiibo_seen.replace(taps);
+        if read && before.is_some_and(|b| b != taps) {
+            scripts.fire(main, self, EventId::ItemsAmiibo as u16, &amiibo_event(model).to_value(), None);
+        }
         // (what became of the slots: followed whether or not a mod grants now, as the file holds their grants)
         let changes = self.storage.get_mut().take_slot_changes(main);
         if !changes.is_empty() {
@@ -602,26 +673,7 @@ impl Services {
         }
         let it = self.items.get_mut();
         for certain in seen.reloaded {
-            let (mut back, mut kept) = (0, 0);
-            for g in it.grants.iter_mut().filter(|g| g.state == GrantState::Given) {
-                if !certain && it.frames - g.given_at < GIVEN_GRACE_FRAMES {
-                    kept += 1;
-                } else {
-                    g.state = GrantState::Queued;
-                    back += 1;
-                }
-            }
-            if kept > 0 {
-                host_sys::log::info(
-                    "items: the flags changed as a load changes them, with no save loaded, just after a grant was given: the grants given since stay given",
-                );
-            }
-            if back > 0 {
-                host_sys::log::info(&format!(
-                    "items: a save was loaded: {back} grant(s) of the mods given since the last save will be given again"
-                ));
-                it.dirty = true;
-            }
+            it.reload_seen(certain);
         }
         for _ in 0..seen.saved {
             let mut i = it.grants.len();
@@ -1062,6 +1114,33 @@ mod tests {
             it.bind(slot);
             assert_eq!(rows(&it), [("k", 's', Some(EVERY_SLOT))], "known in slot {slot} too");
         }
+    }
+
+    #[test]
+    fn a_grant_given_in_a_playthrough_never_saved_is_left_with_it() {
+        // (given in a new game not saved yet: it had no slot. The game started again, that playthrough is gone, and
+        // the grant with it: the next new game does not get it)
+        let disk = crate::disk::MemDisk::new();
+        disk.put(
+            "items.txt",
+            "# x\ng - 1 me/mod Item_Bomb -\ng 2 1 me/mod Item_Arrow -\ng 1 me/mod Item_Seed -\nq - 1 me/mod Item_Nut -\n",
+        );
+        let mut it = ItemsService::with_path(Some(PathBuf::from("items.txt")));
+        it.load(&disk);
+        let got: Vec<_> = it.grants.iter().map(|g| (g.item.as_str(), g.state.char(), g.slot)).collect();
+        assert_eq!(
+            got,
+            [("Item_Arrow", 'q', Some(2)), ("Item_Seed", 'q', None), ("Item_Nut", 'q', None)],
+            "a slot's given grant comes back for its slot, an older file's line as before, a waiting one waits"
+        );
+        assert!(it.dirty, "the file written without it");
+        // (and a save loaded while such a playthrough is played leaves it the same way)
+        let mut it = ItemsService { frames: 1000, ..ItemsService::default() };
+        it.grants.push(keyed("unsaved", GrantState::Given, None));
+        it.grants.push(keyed("slot", GrantState::Given, Some(1)));
+        it.grants.push(keyed("waits", GrantState::Queued, None));
+        it.reload_seen(true);
+        assert_eq!(rows(&it), [("slot", 'q', Some(1)), ("waits", 'q', None)]);
     }
 
     #[test]

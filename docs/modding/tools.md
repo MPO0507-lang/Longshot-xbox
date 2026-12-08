@@ -432,6 +432,19 @@ input's when it is a dump's folder; with the game's own readers. It fetches noth
 **`--out` inside a mod's folder is refused**, and `check`, `pack` and `publish` refuse a mod folder that holds a file
 with the notice. With `--output json` the result is the document when `--json` is given, else `{"file", "counts"}`.
 
+### bodies
+
+```text
+Longshot.exe mod bodies --out FOLDER ACTOR...
+```
+
+The static bodies of the game's actors, as a mod's map bakes them into its collision ([content.md](content.md)'s
+maps): `<ACTOR>.obj` in FOLDER for each actor that has one, in the actor's space (y up, as the game), to lay over a
+map's scene in a modelling tool and see where a placed actor collides. An actor of none is said to have none: a box, a
+pot, a chest or a rock to break makes its own body in the game; an anchor has none. Read from your own game as `data`
+reads it, each file with `data`'s notice: **`--out` inside a mod's folder is refused**, and `check` and `pack` refuse a
+mod folder that holds one. With `--output json` the result is `{actor: {"quads", "file"?}}`.
+
 ## Sources and the store
 
 A player's mods come from **sources**: a repo (an index of many mods, signed), or a single mod (a git repository, or an
@@ -584,7 +597,7 @@ fails with the code `no_game` (exit status 1).
   `[{"id", "on"}]` (`[]` without them); a mod the profile has no entry of is read as if it had `{"id", "on"}`. `order`: the ids that load, in load order. `off`: each mod
   that is on and does not load, `{"id", "reason", "other", "text"}`: the resolver's reason (`not-installed`,
   `version-not-installed`, `api`, `longshot`, `dependency-missing`, `dependency-disabled`, `dependency-failed`,
-  `dependency-version`, `incompatible`, `claim`, `cycle`) or the loader's own (`broken`: its `mod.toml` is refused or
+  `dependency-version`, `incompatible`, `claim`, `cycle`, `campaign`) or the loader's own (`broken`: its `mod.toml` is refused or
   two copies claim its id; `held`: its code waits for its warning or a build); `other` the mod, feature or claim it
   names; `text` the Mods tab's words. `needs`: by id, for each mod that is on, its dependencies on other mods,
   `[{"dep": {"kind", "id", "range"}, "state", "have"}]`, `state` `loads`, `wrong-version`, `missing`, `off` or
@@ -656,6 +669,7 @@ Longshot.exe mod teleport [INDEX|MAP] [--arrive S] [--no-wait] [--timeout S]
 Longshot.exe mod age [child|adult] [--arrive S] [--no-wait] [--timeout S]
 Longshot.exe mod option get [NAME] | option set NAME VALUE
 Longshot.exe mod saves
+Longshot.exe mod nfc [NAME | --off]
 Longshot.exe mod slots [--thumbs DIR]
 Longshot.exe mod watch [--events LIST] [--every N] [--log TEXT] [--flags LIST] [--changes] [--count N]
 Longshot.exe mod mem read ADDR SIZE [--format hex|base64|u8|u16|u32|u64|f32] | mem write ADDR HEX

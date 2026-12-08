@@ -154,9 +154,12 @@ for (const a of list({ typePrefix: "Enemy_", near: { position: link.position!, w
   a.actor.damage(4, link.actor);   // one heart each, as Link's
 ```
 
-- **Which actors**: any living actor with health but Link: enemies, and characters with health too (an `NpcCommon`
-  can be hit and killed, and the game then does what it does when Link kills one). Link's life is `player.set`'s. A
-  dead actor, one that is gone, or a call outside play answers false.
+- **Which actors**: any living actor with health: enemies, and characters with health too (an `NpcCommon` can be hit
+  and killed, and the game then does what it does when Link kills one). Link too, from an enemy (an attack of a mod's
+  own: `link.actor.damage(4, enemy.actor)`): his hit lowers his life where the game's own hits do, so Heart protection
+  and the damage-taken rules (`rules.damageTaken`) see it, where `player.set({ life })` writes past them all (seen in
+  a game run: an enemy's hit of a mod's own, with Heart protection on). A dead actor, one that is gone, or a call
+  outside play answers false.
 - **How much**: 1 to 65,535 quarter hearts (ArgumentError past that). A hit at or above the actor's life is a kill.
   The game's own rules still hold: an actor that is invulnerable for a while after a hit (or always) may take less or
   nothing, as from any hit; leave time between hits to see each one.
@@ -200,7 +203,10 @@ actor: `removed` for the old one, `spawned` for it, with a new key.
 
 **How the game shows its actors** ([docs/dev/reference/actors.md](../dev/reference/actors.md)): Longshot sees each actor the game updates in a
 frame. An actor the game stops updating for a while (perhaps one frozen far from Link) is removed, and spawns again with
-a new key when it moves again. Whether the game freezes far actors, and how far, is still to be seen in a run. A bomb
+a new key when it moves again. The game does freeze far actors: a character's copy a mod spawned (an NPC's body) stops
+being updated once Link is some 15 to 20 m from it and wakes as he comes back within some 4 to 8 m (seen in a run,
+2026-12-04), drawn meanwhile. A spawned actor frozen this way is still the mod's: `remove(key)` with the key its spawn
+answered still takes it away, though the list knows it under a new key once it wakes (same `file`). A bomb
 put back in the bag is not deleted: the game hides it and keeps it to use again. While it is still updated it stays the
 same actor (`visible` false, `lift` `putAway`); once it is not, it is removed, and the next bomb out of it may be a new
 actor at the same place in memory, which gets a new key.

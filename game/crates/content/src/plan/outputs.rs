@@ -4,15 +4,279 @@
 use std::f64::consts::PI;
 
 use super::curve;
+use super::declare::navmesh_carrier_id;
 use super::declare::{
     Action, TABLES, anim_file, anim_last, icon_file, model_texture_file, own_actor, own_place, path_closed, path_files,
     path_knots, path_stops, place_file, ref_stem, routine_actions, schedule_file, skin_file, skin_format,
     texture_name_of,
 };
 use super::raw::Src;
-use super::{Content, Decl, Kind, WAIT_FRAMES, anchor_hash, count, path_hash, path_point_hash, place_hash, str_field};
-use crate::byml::{Document, Node};
+use super::{
+    Content, Decl, Kind, WAIT_FRAMES, anchor_hash, count, navmesh_shape, path_hash, path_point_hash, place_hash,
+    str_field,
+};
+use crate::byml::{Dict, Document, Node};
 use crate::json::Json;
+use crate::phive::{Placed, Solid, Water, static_compound};
+
+/// The game's water plane a map's water is drawn by, unless it names another: its model (`Land_WaterPlane_A_01`) 10 m
+/// a side at scale 1 (its bounds ±5 m, flat).
+const WATER_PLANE: &str = "Obj_WaterPlane_A_01";
+/// See [`WATER_PLANE`].
+const WATER_PLANE_SIZE: f64 = 10.0;
+
+/// A map actor's flag's reset when it names none: the game's Gold Skulltulas' (`ResetTypeValue` 24).
+const MAP_FLAG_RESET: u32 = 24;
+
+/// The keys of a game map's parameters that make its sky, light and weather (its environment set, its clouds, its
+/// air's effects): what a map's `sky` copies from the game map it names. The others (its height map, its foliage, its
+/// location) are of that map's own ground, and its world manager (`WorldMgrName`), which [`world_of`] makes the map's
+/// own: the field's as it is lit the game's actors white (2026-12-01), its palettes' sky light meant for baked probes
+/// a mod's map has not.
+const SKY_KEYS: [&str; 3] = ["EnvSetName", "CloudEnvType", "EnvEffectType"];
+
+/// The sky keys ([`SKY_KEYS`]) of game map `sky`'s parameters, as the player's game has them; none from a stand-in
+/// with no game files (`mod test`'s fake game).
+fn sky_of(g: &Game<'_>, sky: &str) -> Result<Vec<(&'static str, Node)>, String> {
+    let path = format!("Banc/GameBancParam/{sky}.game__banc__GameBancParam.bgyml");
+    let Some(bytes) = g.files.and_then(|f| f.file(&path)) else {
+        if g.files.is_some_and(|f| f.reads_files()) {
+            return Err(format!("the game has no {path}"));
+        }
+        return Ok(Vec::new());
+    };
+    let root = Document::read(&bytes).map_err(|e| format!("{path} cannot be read: {e}"))?.root;
+    let Some(root) = root.filter(|r| r.as_dict().is_some()) else { return Err(format!("{path} is not a dictionary")) };
+    let keys: Vec<(&'static str, Node)> =
+        SKY_KEYS.iter().filter_map(|&k| root.get(k).map(|v| (k, v.clone()))).collect();
+    if keys.is_empty() {
+        return Err(format!("{path} names no sky ({})", SKY_KEYS.join(", ")));
+    }
+    Ok(keys)
+}
+
+/// A made file: its romfs path and bytes.
+type MadeFile = (String, Vec<u8>);
+
+/// A map's turf ([`crate::foliage`]): the files of its own foliage scene (romfs paths and bytes, the placement to be
+/// compressed), made of the game scene `from` names: its settings with its turf alone on, its samples' bytes and its
+/// file's floats, over `areas` laid on the map's solids' tops; none from a stand-in with no game files.
+fn turf_of(
+    g: &Game<'_>,
+    turf: &Json,
+    map_json: &Json,
+    map: &str,
+    word: &str,
+    seed: u64,
+) -> Result<Option<Vec<MadeFile>>, String> {
+    use crate::foliage::{Area, Turf, folder_of, make};
+    let Some(files) = g.files.filter(|f| f.reads_files()) else { return Ok(None) };
+    let from = str_field(turf, "from").unwrap_or("HyruleField_Child");
+    let scene_path = format!("Foliage/ResFoliageScene/{from}.game__foliage__ResFoliageScene.bgyml");
+    let scene = files
+        .file(&scene_path)
+        .and_then(|b| Document::read(&b).ok())
+        .ok_or_else(|| format!("the game has no foliage scene {from} ({scene_path})"))?;
+    let placement = format!("Foliage/Placement/Scene/{}/{from}.{from}.Turf.flnt.zs", folder_of(from));
+    let game = files
+        .file(&placement)
+        .and_then(|b| Turf::read(&b))
+        .ok_or_else(|| format!("the game has no turf placement of {from} this reads ({placement})"))?;
+    let list_path = "Foliage/ResTurfList/Default.game__foliage__ResTurfList.bgyml";
+    let list: Vec<String> = files
+        .file(list_path)
+        .and_then(|b| Document::read(&b).ok()?.root)
+        .and_then(|r| {
+            r.get("TurfList")
+                .and_then(Node::as_array)
+                .map(|l| l.iter().filter_map(Node::text).map(str::to_owned).collect())
+        })
+        .ok_or_else(|| format!("the game has no turf list ({list_path})"))?;
+    let mut areas = Vec::new();
+    for (k, a) in turf.get("areas").and_then(Json::as_array).unwrap_or_default().iter().enumerate() {
+        let kind = str_field(a, "kind").unwrap_or("Default");
+        let index = list
+            .iter()
+            .position(|t| t.ends_with(&format!("/{kind}.game__foliage__ResTurf.gyml")))
+            .ok_or_else(|| format!("areas[{k}]: the game has no turf kind {kind}"))?;
+        let size = a.get("size").and_then(Json::as_array).unwrap_or_default();
+        let w = |i: usize| size.get(i).and_then(Json::as_f64).unwrap_or(0.0);
+        areas.push(Area {
+            centre: floats(a.get("position")),
+            size: [w(0), w(1)],
+            turn: a.get("turn").and_then(Json::as_f64).unwrap_or(0.0).to_radians(),
+            kind: index as u8,
+        });
+    }
+    // (the ground: the highest top of the map's solids over a spot, within 2 m above an area's height and 8 m below)
+    let solids: Vec<Solid> = map_json
+        .get("solids")
+        .and_then(Json::as_array)
+        .unwrap_or_default()
+        .iter()
+        .map(|b| Solid {
+            centre: floats(b.get("position")),
+            size: floats(b.get("size")),
+            turn: b.get("turn").and_then(Json::as_f64).unwrap_or(0.0).to_radians(),
+        })
+        .collect();
+    let ground = |x: f64, z: f64, near: f64| -> Option<f64> {
+        solids
+            .iter()
+            .filter(|s| {
+                let (sin, cos) = s.turn.sin_cos();
+                let (dx, dz) = (x - s.centre[0], z - s.centre[2]);
+                let (lx, lz) = (dx * cos - dz * sin, dx * sin + dz * cos);
+                lx.abs() <= s.size[0] / 2.0 && lz.abs() <= s.size[2] / 2.0
+            })
+            .map(|s| s.centre[1] + s.size[1] / 2.0)
+            .filter(|top| (near - 8.0..=near + 2.0).contains(top))
+            .reduce(f64::max)
+    };
+    let made = make(&game, &areas, ground, seed).map_err(|e| e.to_string())?;
+    // (the scene: the game's, its turf alone on)
+    let Some(mut root) = scene.root.filter(|r| r.as_dict().is_some()) else {
+        return Err(format!("{scene_path} is not a dictionary"));
+    };
+    if let Node::Dict(d) = &mut root {
+        for key in [
+            "IsEnableForest",
+            "IsEnableMoss",
+            "IsEnableStone",
+            "IsEnableUndergrowth4",
+            "IsEnableUndergrowth8",
+            "IsEnableFrost",
+            "IsExistLakeHylia",
+        ] {
+            d.set(key, Node::Bool(false));
+        }
+        d.set("IsEnableTurf", Node::Bool(true));
+    }
+    let scene_out = Document { root: Some(root), ..scene };
+    Ok(Some(vec![
+        (
+            format!("Foliage/ResFoliageScene/{map}.game__foliage__ResFoliageScene.bgyml"),
+            scene_out.write().map_err(|e| format!("its scene cannot be written: {e}"))?,
+        ),
+        (format!("Foliage/Placement/Scene/{word}/{map}.{map}.Turf.flnt.zs"), made.write()),
+    ]))
+}
+
+/// How much of a palette's sky light (`BgDifIntensity`, the diffuse light the sky gives the game's actors) a map's own
+/// world gives them: the game's maps scale it by their baked probes (how much sky a spot sees: none from below, little
+/// under a roof), which a mod's map has not, so the actors took the whole sky from every side: lit white and green at
+/// noon (2026-12-01, again 2026-12-06). A quarter of it lit the smith in Emberfall at noon as the game's own outdoor
+/// maps light theirs, dark at night (measured in the dev game: 0 left them lit by the sun alone, 1 white).
+const SKY_DIFFUSE: f64 = 0.25;
+
+/// A map's world of the day: its world manager's name and its files (romfs paths and their documents).
+type World = (String, Vec<(String, Node)>);
+
+/// The world a map's sky makes when the game map it names has a world of the day (its world manager's time tables of
+/// palettes: a field's, its sun and moon going round): the map's own world manager over that one, whose time tables
+/// are the game's own with each palette the game's but for its sky light ([`SKY_DIFFUSE`]). Its files (romfs paths
+/// and their documents) and its world manager's name for the map's parameters; none when the named map's world has
+/// no time tables (a dungeon's fixed palette: the base's world stays, as before) or the game has no such files.
+fn world_of(g: &Game<'_>, sky: &str, map: &str) -> Result<Option<World>, String> {
+    let Some(files) = g.files.filter(|f| f.reads_files()) else { return Ok(None) };
+    let read = |path: &str| -> Option<Node> { Document::read(&files.file(path)?).ok()?.root };
+    let param = read(&format!("Banc/GameBancParam/{sky}.game__banc__GameBancParam.bgyml"))
+        .ok_or_else(|| format!("the game has no parameters of {sky}"))?;
+    let Some(world) = param.get("WorldMgrName").and_then(Node::text).map(str::to_owned) else { return Ok(None) };
+    // (the palettes and their time tables are the EnvPalette pack's; a world manager is a file of its own)
+    let pack = files.file("Pack/EnvPalette.pack.zs").unwrap_or_default();
+    let members: std::collections::HashMap<Vec<u8>, Vec<u8>> = crate::sarc::members(&pack)
+        .map(|m| m.into_iter().map(|m| (m.name.to_vec(), m.data.to_vec())).collect())
+        .unwrap_or_default();
+    // (a "Work/<path>.gyml" name's document: the file "<path>.bgyml", loose or in the pack)
+    let doc = |work: &str| -> Option<Node> {
+        let path = format!("{}.bgyml", work.strip_prefix("Work/")?.strip_suffix(".gyml")?);
+        match members.get(path.as_bytes()) {
+            Some(b) => Document::read(b).ok()?.root,
+            None => read(&path),
+        }
+    };
+    // (a key as the document gives it or, failing that, its parents)
+    let inherited = |work: &str, key: &str| -> Option<Node> {
+        let mut at = Some(work.to_owned());
+        for _ in 0..16 {
+            let d = doc(at.as_deref()?)?;
+            if let Some(v) = d.get(key) {
+                return Some(v.clone());
+            }
+            at = d.get("$parent").and_then(Node::text).map(str::to_owned);
+        }
+        None
+    };
+    let work_of = |path: &str| format!("Work/{}", path.replace(".bgyml", ".gyml"));
+    let mut out: Vec<(String, Node)> = Vec::new();
+    let mut own_world = Dict::new();
+    own_world.insert("$parent", Node::String(world.clone().into_bytes()));
+    let mut made_any = false;
+    for kind in ["BasePalette_Bluesky", "BasePalette_Cloudy"] {
+        let Some(table) = inherited(&world, kind).and_then(|n| n.text().map(str::to_owned)).filter(|t| !t.is_empty())
+        else {
+            continue;
+        };
+        let mut t = doc(&table).ok_or_else(|| format!("the game has no {table}"))?;
+        let entries =
+            t.get_mut("TimeTableArray").and_then(Node::as_array_mut).ok_or_else(|| format!("{table} has no times"))?;
+        for e in entries.iter_mut() {
+            let Some(palette) = e.get("EnvPalette").and_then(Node::text).map(str::to_owned) else { continue };
+            let base = palette.rsplit('/').next().unwrap_or_default().split('.').next().unwrap_or_default().to_owned();
+            let path = format!("WorldMgr/ResEnvPalette/{map}_{base}.game__wm__ResEnvPalette.bgyml");
+            if !out.iter().any(|(p, _)| *p == path) {
+                let mut own = Dict::new();
+                own.insert("$parent", Node::String(palette.clone().into_bytes()));
+                if let Some(sky_light) = inherited(&palette, "BgDifIntensity").and_then(|n| n.as_f64()) {
+                    own.insert("BgDifIntensity", Node::Float((sky_light * SKY_DIFFUSE) as f32));
+                }
+                out.push((path.clone(), Node::Dict(own)));
+            }
+            if let Some(d) = e.as_dict_mut() {
+                d.set("EnvPalette", Node::String(work_of(&path).into_bytes()));
+            }
+        }
+        let suffix = kind.trim_start_matches("BasePalette_");
+        let path = format!("WorldMgr/ResEnvPaletteTimeTable/{map}_{suffix}.game__wm__ResEnvPaletteTimeTable.bgyml");
+        out.push((path.clone(), t));
+        own_world.insert(kind, Node::String(work_of(&path).into_bytes()));
+        made_any = true;
+    }
+    if !made_any {
+        return Ok(None);
+    }
+    // (a world's palettes by a flag of the game's (Hyrule Field's change of sky) are its own maps': left out)
+    if inherited(&world, "ConditionEnvTimePalette").is_some() {
+        own_world.insert("ConditionEnvTimePalette", Node::Array(Vec::new()));
+    }
+    let path = format!("WorldMgr/WorldParam/{map}.game__wm__WorldParam.bgyml");
+    let name = work_of(&path);
+    out.push((path, Node::Dict(own_world)));
+    Ok(Some((name, out)))
+}
+
+/// Metres a map's navmesh carrier stands below its lowest ground: its model (the paddle ship's, some 36 m high) out of
+/// sight.
+const NAVMESH_DEPTH: f64 = 60.0;
+
+/// The properties of a map's navmesh source: its walkable ground, and what it leaves out (the game's
+/// `DontGenerateNavMesh` preset, read from the player's game's physics settings; none in a stand-in without it).
+fn navmesh_surfaces(g: &Game<'_>) -> [crate::phive::shapes::Surface; 2] {
+    let ground = crate::phive::shapes::Surface { layers: 0, sublayers: 0, ..crate::phive::shapes::Surface::GROUND };
+    let out = g
+        .files
+        .filter(|f| f.reads_files())
+        .and_then(|f| crate::phive::shapes::Config::of_game(&|p| f.file(p)).ok())
+        .and_then(|c| c.surface(&["DontGenerateNavMesh"]).ok())
+        .map_or(ground, |s| crate::phive::shapes::Surface {
+            layers: 0,
+            sublayers: 0,
+            tags: ground.tags | s.tags,
+            ..ground
+        });
+    [ground, out]
+}
 
 /// What the outputs read of the player's game: the files their patches target, as this game has them, and a reader
 /// of its files.
@@ -56,6 +320,12 @@ pub trait GameFiles {
     /// `AnimationResources`) has the clip a schedule's `MovingAS: "Run"` plays ([`RUN_CLIPS`]); or why it cannot be
     /// told (no such actor).
     fn runs(&self, actor: &str) -> Result<bool, String>;
+    /// The static bodies of one of the game's actors, those the game bakes into its maps' compounds, each its quads in
+    /// the actor's space and what they are and hit ([`crate::phive::shapes`]); none for an actor of no such body (a
+    /// box, a pot: they make their own), or why they cannot be read. A stand-in without the game has none.
+    fn bodies_of(&self, _actor: &str) -> Result<Vec<crate::phive::shapes::Body>, String> {
+        Ok(Vec::new())
+    }
 }
 
 /// The clip a run plays: every one of the game's actors whose schedule asks for `MovingAS: "Run"` has one of these in
@@ -79,6 +349,9 @@ pub struct GameSchedule {
     /// order: what a routine's actions start their `Setting` from ([`Content::schedule_ops`]). Empty when no file was
     /// read.
     pub game_actions: Vec<Vec<GameAction>>,
+    /// Which of its schedules have an `EventEntry` (what starts the character's talk): the default's first, then the
+    /// story's in their order.
+    pub entries: Vec<bool>,
 }
 
 impl GameSchedule {
@@ -92,6 +365,7 @@ impl GameSchedule {
             default: true,
             actions: true,
             game_actions: Vec::new(),
+            entries: vec![true],
         }
     }
 
@@ -107,11 +381,13 @@ impl GameSchedule {
         };
         let mut game_actions = vec![actions_of(default)];
         game_actions.extend(story.iter().map(|c| actions_of(Some(c))));
+        let talks = |s: Option<&Node>| s.is_some_and(|s| s.get("EventEntry").is_some());
         GameSchedule {
             conditional: story.iter().map(|c| c.get("ActionSchedule").is_some()).collect(),
             default: default.is_some(),
             actions: default.is_some_and(|d| d.get("ActionSchedule").is_some()),
             game_actions,
+            entries: std::iter::once(talks(default)).chain(story.iter().map(|c| talks(Some(c)))).collect(),
             file,
         }
     }
@@ -183,6 +459,76 @@ pub struct Output {
 /// Why the outputs could not be made (nothing is made then).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum OutputError {
+    /// The body of a game actor placed in a map could not be read from the player's game.
+    #[error("the map {map}: the body of its {actor}: {why}")]
+    Body {
+        /// The map's game name.
+        map: String,
+        /// The game's actor.
+        actor: String,
+        /// Why.
+        why: String,
+    },
+    /// A map's solids could not be made its collision.
+    #[error("the map {map}: its solids: {why}")]
+    Solids {
+        /// The map's game name.
+        map: String,
+        /// Why.
+        why: String,
+    },
+    /// A map has `newGame`, and the game's start graphs could not be changed to begin there.
+    #[error("the map {map}: a new game cannot begin there: {why}")]
+    NewGame {
+        /// The map's game name.
+        map: String,
+        /// Why.
+        why: String,
+    },
+    /// A map's actor has parameters a number of which fits no type of the game's.
+    #[error("the map {map}: its actors[{actor}].params: {why}")]
+    Params {
+        /// The map's game name.
+        map: String,
+        /// The actor's index.
+        actor: usize,
+        /// Why.
+        why: String,
+    },
+    /// An actor has `talk`, and the schedule of the actor it copies cannot be read.
+    #[error("the actor {actor}: its talk: {why}")]
+    Talk {
+        /// The actor's game name.
+        actor: String,
+        /// Why.
+        why: String,
+    },
+    /// A map has `sky`, and the game map it names has no parameters this reads.
+    #[error("the map {map}: its sky cannot be the game map's {sky}: {why}")]
+    Sky {
+        /// The map's game name.
+        map: String,
+        /// The game map named.
+        sky: String,
+        /// Why.
+        why: String,
+    },
+    /// A map has a `navmesh`, and its source cannot be made.
+    #[error("the map {map}: its navmesh: {why}")]
+    Navmesh {
+        /// The map's game name.
+        map: String,
+        /// Why.
+        why: String,
+    },
+    /// A map has `turf`, and it cannot be made of the game scene it names.
+    #[error("the map {map}: its turf: {why}")]
+    Turf {
+        /// The map's game name.
+        map: String,
+        /// Why.
+        why: String,
+    },
     /// An item has a slot, and the game has no pause-menu table this reads.
     #[error("the slot of {item}: this game has no pause-menu table this reads ({table})")]
     NoPouchTable {
@@ -228,6 +574,14 @@ impl OutputError {
             OutputError::NoSlot { .. } => "plan.no_slot",
             OutputError::ModelOf { .. } => "plan.model_of",
             OutputError::Patrol { .. } => "plan.patrol",
+            OutputError::Solids { .. } => "plan.solids",
+            OutputError::Body { .. } => "plan.body",
+            OutputError::NewGame { .. } => "plan.new_game",
+            OutputError::Sky { .. } => "plan.sky",
+            OutputError::Turf { .. } => "plan.turf",
+            OutputError::Navmesh { .. } => "plan.navmesh",
+            OutputError::Params { .. } => "plan.params",
+            OutputError::Talk { .. } => "plan.talk",
         }
     }
 }
@@ -347,6 +701,8 @@ fn text_for<'a>(v: Option<&'a Json>, archive: &str, dflt: &str) -> Option<&'a st
 /// The outputs being made, and the game models the modelOfs name (read before any output is made).
 struct Out<'c> {
     models: Vec<(&'c str, GameModel)>,
+    /// The glTF models: each one's name and the game model it is made of (its material's).
+    meshes: Vec<(&'c str, GameModel)>,
     files: Vec<Output>,
 }
 
@@ -368,6 +724,7 @@ impl Content {
         let pouch = self.pouch_patch(g)?;
         let routines = self.routines();
         let schedules = self.routine_schedules(g, &routines)?;
+        let talks = self.talk_schedules(g, &routines, &schedules)?;
         let mut models = Vec::new();
         for e in self.decls.iter().filter(|e| e.kind == Kind::ModelOf) {
             let m = match g.files {
@@ -377,7 +734,22 @@ impl Content {
             let m = m.map_err(|why| OutputError::ModelOf { of: e.name.clone(), why })?;
             models.push((e.name.as_str(), m));
         }
-        let mut o = Out { models, files: Vec::new() };
+        // (the glTF models' donors, read from the player's game too; a stand-in without it takes `from` as both names)
+        let mut meshes = Vec::new();
+        for e in self.decls.iter().filter(|e| e.kind == Kind::Model && e.json.get("gltf").is_some()) {
+            let from = str_field(&e.json, "from").unwrap_or_default();
+            let m = match g.files {
+                Some(f) if f.reads_files() => {
+                    f.model_of(from).map_err(|why| OutputError::ModelOf { of: from.to_owned(), why })?
+                }
+                _ => {
+                    let (p, f) = from.split_once('.').unwrap_or((from, from));
+                    GameModel { project: p.to_owned(), fmdb: f.to_owned() }
+                }
+            };
+            meshes.push((e.name.as_str(), m));
+        }
+        let mut o = Out { models, meshes, files: Vec::new() };
         for (path, table) in [g.actor_info, g.game_actor_info, g.pouch_actor_info].into_iter().zip(TABLES) {
             if let Some(path) = path {
                 self.rows_patch(&mut o, path, table);
@@ -397,9 +769,10 @@ impl Content {
         self.walk_patches(&mut o, &routines);
         self.schedule_patches(&mut o, &routines, &schedules);
         self.flags_patch(&mut o, g);
-        self.pack_specs(&mut o, &routines, &schedules);
+        self.pack_specs(&mut o, &routines, &schedules, &talks);
         self.tree_specs(&mut o);
         self.assets(&mut o);
+        self.map_outputs(&mut o, g)?;
         if let Some(p) = pouch {
             o.emit("patches/pouch.json", p);
         }
@@ -408,9 +781,476 @@ impl Content {
         Ok(files)
     }
 
+    /// Each map's files (docs/dev/reference/content.md#maps): its row of the game's map table (a copy of its base's,
+    /// its placements' file its own), its parameters (`$parent`: the base's, its baked light off), its two placement
+    /// files (the actors static, the arrival points dynamic), its arrival points and its areas.
+    fn map_outputs(&self, o: &mut Out<'_>, g: &Game<'_>) -> Result<(), OutputError> {
+        let table = g.actor_info.map_or("RSDB/GameBancInfo.Product.111.rstbl.byml.zs".to_owned(), |a| {
+            a.replace("ActorInfo", "GameBancInfo")
+        });
+        for (k, e) in self.decls.iter().filter(|e| e.kind == Kind::Map).enumerate() {
+            let (name, word) = (e.name.as_str(), self.word.as_str());
+            let base = str_field(&e.json, "base").unwrap_or_default();
+            let main = format!("Work/Banc/Scene/{word}/{name}.bcett.json");
+            let mut b = Buf::default();
+            b.s("{\"description\": \"the content stage: a map's row\", \"target\": ");
+            b.jstr(table.as_bytes());
+            b.s(", \"rows\": [{\"op\": \"add\", \"key\": ");
+            b.jstr(name.as_bytes());
+            b.s(", \"from\": ");
+            b.jstr(base.as_bytes());
+            b.s(", \"set\": {\"BancMain\": ");
+            b.jstr(main.as_bytes());
+            b.s("}}]}\n");
+            o.emit(format!("patches/map-{k}-row.json"), b);
+            let starts = e.json.get("starts").and_then(Json::as_array).unwrap_or_default();
+            let mut b = Buf::default();
+            b.s("{\"description\": \"the content stage: a map's arrivals\", \"target\": \"Banc/BancBasedResource/StartPos.byml.zs\", \"ops\": [{\"op\": \"add\", \"path\": ");
+            b.jstr(name.as_bytes());
+            b.s(", \"value\": {");
+            for (i, st) in starts.iter().enumerate() {
+                let p = floats(st.get("position"));
+                let turn = st.get("turn").and_then(Json::as_f64).unwrap_or(0.0).to_radians();
+                b.s(if i > 0 { ", " } else { "" });
+                b.jstr(str_field(st, "name").unwrap_or_default().as_bytes());
+                b.s(&format!(
+                    ": {{\"Rot\": [{:?}, {:?}, {:?}], \"Trans\": [{:?}, {:?}, {:?}]}}",
+                    0.0_f64, turn, 0.0_f64, p[0], p[1], p[2]
+                ));
+            }
+            b.s("}}]}\n");
+            o.emit(format!("patches/map-{k}-starts.json"), b);
+            let mut b = Buf::default();
+            b.s("{\"description\": \"the content stage: a map's areas\", \"target\": \"Banc/BancBasedResource/LocationArea.byml.zs\", \"ops\": [{\"op\": \"add\", \"path\": ");
+            b.jstr(name.as_bytes());
+            b.s(", \"value\": {\"Dungeon\": [], \"LargeZone\": [], \"Zone\": []}}]}\n");
+            o.emit(format!("patches/map-{k}-areas.json"), b);
+            // (its parameters: the base's, its own placements, no baked light: the base's is of the base's own scene)
+            let mut param = Dict::new();
+            param.insert(
+                "$parent",
+                Node::String(format!("Work/Banc/GameBancParam/{base}.game__banc__GameBancParam.gyml").into_bytes()),
+            );
+            let mut banc = Dict::new();
+            banc.insert("Main", Node::String(main.clone().into_bytes()));
+            param.insert("Banc", Node::Dict(banc));
+            for key in ["IsEnableBakeAO", "IsEnableBakeLight", "IsEnableBakeLightResource"] {
+                param.insert(key, Node::Bool(false));
+            }
+            // (its clock: the hour passes there, as in the game's fields (Hyrule Field, Death Mountain Trail: neither
+            // key); or time stands still, as in its dungeons (IsEnableTimerCounting false). Never a village's
+            // IsSunSongMakesMiddleTime: it is what stops a village's clock (Kakariko, Kokiri Forest, Zora's Domain,
+            // Goron City), the Sun's Song there turning noon and midnight; false over a base that has it. A sky that
+            // follows the hour (a field's environment set) follows it)
+            if let Some(clock) = e.json.get("clock").and_then(Json::as_bool) {
+                param.insert("IsEnableTimerCounting", Node::Bool(clock));
+                param.insert("IsSunSongMakesMiddleTime", Node::Bool(false));
+            }
+            if let Some(sky) = str_field(&e.json, "sky") {
+                let sky_error = |why| OutputError::Sky { map: name.to_owned(), sky: sky.to_owned(), why };
+                for (key, value) in sky_of(g, sky).map_err(sky_error)? {
+                    param.insert(key, value);
+                }
+                // (a field's sky: its world of the day too, its time tables and sun and moon, the actors lit by it)
+                if let Some((world, files)) = world_of(g, sky, name).map_err(sky_error)? {
+                    for (path, doc) in files {
+                        o.emit(format!("romfs/{path}"), byml(doc));
+                    }
+                    param.set("WorldMgrName", Node::String(world.into_bytes()));
+                }
+            }
+            // (its turf: the game's short grass on its ground, a foliage scene of its own)
+            if let Some(turf) = e.json.get("turf") {
+                let turf_error = |why| OutputError::Turf { map: name.to_owned(), why };
+                let seed = place_hash(&self.mod_id, &format!("Banc/{word}/{name}"), &format!("{}~turf", e.id));
+                if let Some(files) = turf_of(g, turf, &e.json, name, word, seed).map_err(turf_error)? {
+                    for (path, bytes) in files {
+                        o.emit(format!("romfs/{path}"), Buf(bytes));
+                    }
+                    param.set(
+                        "FoliageScene",
+                        Node::String(
+                            format!("Work/Foliage/ResFoliageScene/{name}.game__foliage__ResFoliageScene.gyml")
+                                .into_bytes(),
+                        ),
+                    );
+                }
+            }
+            // (its lights: the game's locational point lights, a placement of the scene's own and a setting a light)
+            if let Some(lights) = e.json.get("lights").and_then(Json::as_array) {
+                let dir = "System/GameGraphics";
+                let mut placements = Dict::new();
+                for (k, l) in lights.iter().enumerate() {
+                    let num = |key: &str| l.get(key).and_then(Json::as_f64).unwrap_or(0.0) as f32;
+                    let rgb = str_field(l, "color").and_then(super::declare::hex_rgb).unwrap_or([1.0; 3]);
+                    let mut color = Dict::new();
+                    for (c, v) in ["R", "G", "B"].iter().zip(rgb) {
+                        color.insert(*c, Node::Float(v));
+                    }
+                    color.insert("A", Node::Float(1.0));
+                    let mut set = Dict::new();
+                    set.insert("Color", Node::Dict(color));
+                    set.insert("Intensity", Node::Float(num("intensity")));
+                    set.insert("IsUseColorTemperature", Node::Bool(false));
+                    set.insert("IsEnableExposure", Node::Bool(false));
+                    set.insert(
+                        "SourceRadius",
+                        Node::Float(l.get("radius").and_then(Json::as_f64).unwrap_or(0.2) as f32),
+                    );
+                    if l.get("flicker").and_then(Json::as_bool) == Some(true) {
+                        set.insert("IsEnableFlickering", Node::Bool(true));
+                        set.insert("FlickeringIntensityRate", Node::Float(0.2));
+                        set.insert("FlickeringSpeed", Node::Float(0.08));
+                    }
+                    let setting = format!("{name}_{k}.game__gfx__LocationalLightPointSetting");
+                    o.emit(format!("romfs/{dir}/LocationalLightPointSetting/{setting}.bgyml"), byml(Node::Dict(set)));
+                    let p = l.get("position").and_then(Json::as_array).unwrap_or_default();
+                    let at = |i: usize| p.get(i).and_then(Json::as_f64).unwrap_or(0.0) as f32;
+                    let mut pos = Dict::new();
+                    for (i, c) in ["X", "Y", "Z"].iter().enumerate() {
+                        pos.insert(*c, Node::Float(at(i)));
+                    }
+                    let mut one = Dict::new();
+                    one.insert(
+                        "PointLightSetting",
+                        Node::String(format!("Work/{dir}/LocationalLightPointSetting/{setting}.gyml").into_bytes()),
+                    );
+                    one.insert("Position", Node::Dict(pos));
+                    let hash = place_hash(&self.mod_id, &format!("{dir}/{name}"), &format!("{}~light{k}", e.id));
+                    one.insert("RandomHash", Node::UInt(hash as u32));
+                    placements.insert(format!("Light{k:03}"), Node::Dict(one));
+                }
+                let mut group = Dict::new();
+                group.insert("EnableGroupOffset", Node::Bool(false));
+                let gh = place_hash(&self.mod_id, &format!("{dir}/{name}"), &format!("{}~lights", e.id));
+                group.insert("Hash", Node::UInt(gh as u32));
+                group.insert("PlacementSetting", Node::Dict(placements));
+                let mut groups = Dict::new();
+                groups.insert("Lamps", Node::Dict(group));
+                let mut scene = Dict::new();
+                scene.insert("GroupSetting", Node::Dict(groups));
+                scene.insert("Hash", Node::UInt((gh >> 32) as u32));
+                let placement = format!("{name}.game__gfx__LocationalLightScenePlacement");
+                o.emit(format!("romfs/{dir}/LocationalLightScenePlacement/{placement}.bgyml"), byml(Node::Dict(scene)));
+                param.set(
+                    "LocationalLightScenePlacement",
+                    Node::String(format!("Work/{dir}/LocationalLightScenePlacement/{placement}.gyml").into_bytes()),
+                );
+            }
+            o.emit(format!("romfs/Banc/GameBancParam/{name}.game__banc__GameBancParam.bgyml"), byml(Node::Dict(param)));
+            let file = format!("Banc/{word}/{name}");
+            let actors = e.json.get("actors").and_then(Json::as_array).unwrap_or_default();
+            // (an actor `static` is the Static file's, where the game's maps keep their scenery: its water planes)
+            let (mut fixed, mut placed) = (Vec::new(), Vec::new());
+            let (mut fixed_rails, mut placed_rails) = (Vec::new(), Vec::new());
+            let hash_of = |i: usize| place_hash(&self.mod_id, &file, &format!("{}#{i}", e.id));
+            // (the game's actors' static bodies, put where each is placed, for the map's compound: the game bakes
+            // them into its maps' compounds, Static and Dynamic placements alike, and such an actor makes none of its
+            // own: without them a tree or a rock of the game's is drawn and has no collision)
+            // (each placed one its own actor in the compound, holding its bodies: what Link bumps into is its, as a
+            // tree's he rolls into)
+            let mut bodies: Vec<Placed> = Vec::new();
+            let mut known: std::collections::HashMap<&str, Vec<crate::phive::shapes::Body>> = Default::default();
+            for (i, a) in actors.iter().enumerate() {
+                let hash = hash_of(i);
+                // (an actor there only while a flag says so bakes none: its body in the compound would stay once it
+                // is gone (a web burnt) and where a load leaves it out; it makes its own, or none)
+                if let Some(files) = g.files.filter(|_| a.get("presence").is_none()) {
+                    let kind = str_field(a, "actor").unwrap_or_default();
+                    if !known.contains_key(kind) {
+                        let q = files.bodies_of(kind).map_err(|why| OutputError::Body {
+                            map: name.to_owned(),
+                            actor: kind.to_owned(),
+                            why,
+                        })?;
+                        known.insert(kind, q);
+                    }
+                    if let Some(q) = known.get(kind).filter(|q| !q.is_empty()) {
+                        let at = floats(a.get("position"));
+                        let rotate = a.get("rotate").map_or([0.0; 3], |r| floats(Some(r)));
+                        let scale = a.get("scale").map_or([1.0; 3], |s| floats(Some(s)));
+                        bodies.push(Placed { hash, bodies: q.iter().map(|b| b.placed(at, rotate, scale)).collect() });
+                    }
+                }
+                let mut p = placement(
+                    hash,
+                    str_field(a, "actor").unwrap_or_default(),
+                    str_field(a, "name"),
+                    floats(a.get("position")),
+                    a.get("rotate").map(|r| floats(Some(r))),
+                    a.get("scale").map(|s| floats(Some(s))),
+                );
+                // (its parameters, the placement's Dynamic: typed as a patch types a new value, `45` an int and `45.0`
+                // a float, or `{ value, type }`; as the game's own placements have them)
+                if let Some(params) = a.get("params").filter(|p| p.as_object().is_some_and(|o| !o.is_empty())) {
+                    let dynamic = crate::patch::params_of(e.raw(params).as_bytes())
+                        .map_err(|why| OutputError::Params { map: name.to_owned(), actor: i, why })?;
+                    if let Node::Dict(d) = &mut p {
+                        d.insert("Dynamic", dynamic);
+                    }
+                }
+                // (its links to the map's other actors, as the game's: a Gold Skulltula's Reference to the anchor it
+                // drops to, a box's to the Gold Skulltula inside it)
+                let links: Vec<Node> = a
+                    .get("links")
+                    .and_then(Json::as_array)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|l| {
+                        let to = l.get("to").and_then(Json::as_f64)? as usize;
+                        let kind = str_field(l, "type").unwrap_or("Reference");
+                        let mut d = Dict::new();
+                        d.insert("Dst", Node::UInt64(hash_of(to)));
+                        d.insert("Gyaml", Node::string(kind));
+                        d.insert("Name", Node::string(kind));
+                        d.insert("Src", Node::UInt64(hash));
+                        Some(Node::Dict(d))
+                    })
+                    .collect();
+                if !links.is_empty()
+                    && let Node::Dict(d) = &mut p
+                {
+                    d.insert("Links", Node::Array(links));
+                }
+                // (there only while its flag says so: the game's Presence, as Kakariko's water plane's; the mod's own
+                // flag named as content.flag names it)
+                if let Some(pr) = a.get("presence")
+                    && let Some(flag) = str_field(pr, "flag").and_then(|f| crate::evfl::flag_name(&self.mod_id, f))
+                    && let Node::Dict(d) = &mut p
+                {
+                    let mut presence = Dict::new();
+                    presence.insert("FlagName", Node::String(flag.into_bytes()));
+                    presence.insert("IsCheckLazy", Node::Bool(false));
+                    presence.insert("IsNegation", Node::Bool(pr.get("not").and_then(Json::as_bool) == Some(true)));
+                    d.insert("Presence", Node::Dict(presence));
+                }
+                // (the rail it moves along, as the game's bean leaf rises up its own: in the same file as it, named
+                // by its Rails)
+                let fixed_one = a.get("static").and_then(Json::as_bool) == Some(true);
+                if let Some(points) = a.get("rail").and_then(Json::as_array).filter(|p| p.len() >= 2) {
+                    let rail = place_hash(&self.mod_id, &file, &format!("{}#{i}~rail", e.id));
+                    let at: Vec<[f64; 3]> = points.iter().map(|p| floats(Some(p))).collect();
+                    let vec = |v: [f64; 3]| Node::Array(v.iter().map(|&x| Node::Float(x as f32)).collect());
+                    let ps = at
+                        .iter()
+                        .enumerate()
+                        .map(|(k, &t)| {
+                            let mut d = Dict::new();
+                            d.insert(
+                                "Hash",
+                                Node::UInt64(place_hash(&self.mod_id, &file, &format!("{}#{i}~rail/{k}", e.id))),
+                            );
+                            let gap = |o: [f64; 3]| {
+                                Node::Float(((0..3).map(|j| (o[j] - t[j]).powi(2)).sum::<f64>()).sqrt() as f32)
+                            };
+                            if let Some(&n) = at.get(k + 1) {
+                                d.insert("NextDistance", gap(n));
+                            }
+                            if k > 0 {
+                                d.insert("PrevDistance", gap(at[k - 1]));
+                            }
+                            d.insert("Translate", vec(t));
+                            Node::Dict(d)
+                        })
+                        .collect();
+                    let mut r = Dict::new();
+                    r.insert("Hash", Node::UInt64(rail));
+                    r.insert("IsClosed", Node::Bool(false));
+                    r.insert("Points", Node::Array(ps));
+                    if fixed_one {
+                        fixed_rails.push(Node::Dict(r))
+                    } else {
+                        placed_rails.push(Node::Dict(r))
+                    }
+                    if let Node::Dict(d) = &mut p {
+                        let mut to = Dict::new();
+                        to.insert("Dst", Node::UInt64(rail));
+                        to.insert("Gyaml", Node::string("Reference"));
+                        to.insert("Name", Node::string("Reference"));
+                        d.insert("Rails", Node::Array(vec![Node::Dict(to)]));
+                    }
+                }
+                if fixed_one { fixed.push(p) } else { placed.push(p) }
+            }
+            // (its AI groups: each a game logic module run over the map's actors by the names it knows them by, and
+            // over the groups it holds, which are only its: the game's maps' AiGroups, in the Static file)
+            let groups =
+                map_groups(&e.json, hash_of, |k| place_hash(&self.mod_id, &file, &format!("{}~group#{k}", e.id)));
+            // (each arrival's doorway: the game's arrival event looks for the entrance actor named as the start and
+            // ends (the fade in, the HUD) only when it finds one, as at the game's own doors; its two anchors are where
+            // Link walks out and where his horse waits. Walking back out leads to the same arrival.)
+            // (the mod's actors are the Dynamic file's, as the game's own scaled air walls and pots: each makes its own
+            // body there; a Static actor's collision is the one the map's compound body holds for it, which a mod's
+            // map has not)
+            let mut doors = Vec::new();
+            for st in starts {
+                let n = str_field(st, "name").unwrap_or_default();
+                let at = floats(st.get("position"));
+                let turn = [0.0, st.get("turn").and_then(Json::as_f64).unwrap_or(0.0).to_radians(), 0.0];
+                let h = |what: &str| place_hash(&self.mod_id, &file, &format!("{}@{n}/{what}", e.id));
+                doors.push(placement(
+                    h("go"),
+                    "DestinationAnchor",
+                    Some("FieldDungeonEntranceGo"),
+                    at,
+                    Some(turn),
+                    None,
+                ));
+                doors.push(placement(h("horse"), "DestinationAnchor", Some("HorsePos"), at, Some(turn), None));
+                doors.push(doorway(h("door"), n, name, at, turn, [h("go"), h("horse")]));
+            }
+            doors.extend(fixed);
+            // (its water: each a game water plane placed in the Static file, as Zora's Domain's, and its box in the
+            // compound under the plane's hash, from which the plane makes its body; the plane's 20 m scaled to it)
+            let mut waters = Vec::new();
+            for (k, w) in e.json.get("waters").and_then(Json::as_array).unwrap_or_default().iter().enumerate() {
+                let hash = place_hash(&self.mod_id, &file, &format!("{}~water#{k}", e.id));
+                let size = floats(w.get("size"));
+                // (the game's water box is placed at its surface, its volume below it: a box's top)
+                let mut at = floats(w.get("position"));
+                at[1] += size[1] / 2.0;
+                let turn = w.get("turn").and_then(Json::as_f64).unwrap_or(0.0).to_radians();
+                let actor = str_field(w, "actor").unwrap_or(WATER_PLANE);
+                let scale = size.map(|s| s / WATER_PLANE_SIZE);
+                doors.push(placement(hash, actor, None, at, Some([0.0, turn, 0.0]), Some(scale)));
+                waters.push(Water { at, size, turn, actor: hash });
+            }
+            o.emit(format!("romfs/{file}_Static.bcett.byml.zs"), banc_file_of(doors, fixed_rails, groups, &main));
+            // (its navmesh: the game makes it, at the map's load, of its carrier's body, a mesh of its solids, the
+            // game's actors' bodies and its own areas, the carrier out of sight under it)
+            if let Some(nav) = e.json.get("navmesh") {
+                let nav_error = |why| OutputError::Navmesh { map: name.to_owned(), why };
+                let carrier = self
+                    .decls
+                    .iter()
+                    .find(|d| d.kind == Kind::Actor && d.id == navmesh_carrier_id(&e.id))
+                    .map(|d| d.name.clone())
+                    .ok_or_else(|| nav_error("its carrier was not declared".to_owned()))?;
+                let solids: Vec<(Solid, bool)> = e
+                    .json
+                    .get("solids")
+                    .and_then(Json::as_array)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|b| {
+                        let s = Solid {
+                            centre: floats(b.get("position")),
+                            size: floats(b.get("size")),
+                            turn: b.get("turn").and_then(Json::as_f64).unwrap_or(0.0).to_radians(),
+                        };
+                        (s, b.get("navmesh").and_then(Json::as_bool) != Some(false))
+                    })
+                    .collect();
+                let areas: Vec<[[f64; 3]; 3]> = nav
+                    .get("areas")
+                    .and_then(Json::as_array)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|t| {
+                        let p = t.as_array()?;
+                        Some([floats(p.first()), floats(p.get(1)), floats(p.get(2))])
+                    })
+                    .collect();
+                let quads = crate::phive::navmesh_source(&solids, &bodies, &areas);
+                if quads.is_empty() {
+                    return Err(nav_error("no solid, body or area to make it of".to_owned()));
+                }
+                let (at, mine) = crate::phive::navmesh_carried(&quads, NAVMESH_DEPTH);
+                let bytes = crate::phive::mesh_shape_file(&mine, &navmesh_surfaces(g)).map_err(nav_error)?;
+                o.emit(format!("romfs/{}.Nin_Ounce_NVN2.bphsh.zs", navmesh_shape(name)), Buf(bytes));
+                let hash = place_hash(&self.mod_id, &file, &format!("{}~navmesh", e.id));
+                placed.push(placement(hash, &carrier, Some("NavMesh"), at, None, None));
+            }
+            let arrivals: Vec<Node> = starts
+                .iter()
+                .map(|st| {
+                    let n = str_field(st, "name").unwrap_or_default();
+                    let hash = place_hash(&self.mod_id, &file, &format!("{}@{n}", e.id));
+                    let turn = st.get("turn").and_then(Json::as_f64).unwrap_or(0.0).to_radians();
+                    placement(hash, "StartPos", Some(n), floats(st.get("position")), Some([0.0, turn, 0.0]), None)
+                })
+                .collect();
+            let mut dynamic = arrivals;
+            dynamic.extend(placed);
+            o.emit(
+                format!("romfs/{file}_Dynamic.bcett.byml.zs"),
+                banc_file_of(dynamic, placed_rails, Vec::new(), &main),
+            );
+            // (its collision: the solids as the compound the game loads a map's static collision from; a map with none
+            // has none, the base's being of the base's own scene)
+            // (its water: boxes written in the same compound, where the game's maps keep theirs)
+            let boxes = |key: &str| -> Vec<Solid> {
+                e.json
+                    .get(key)
+                    .and_then(Json::as_array)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|b| Solid {
+                        centre: floats(b.get("position")),
+                        size: floats(b.get("size")),
+                        turn: b.get("turn").and_then(Json::as_f64).unwrap_or(0.0).to_radians(),
+                    })
+                    .collect()
+            };
+            let solids = boxes("solids");
+            if !solids.is_empty() || !bodies.is_empty() {
+                let actor = place_hash(&self.mod_id, &file, &format!("{}/solids", e.id));
+                let bytes = static_compound(name, actor, &solids, &bodies, &waters)
+                    .map_err(|why| OutputError::Solids { map: name.to_owned(), why })?;
+                o.emit(format!("romfs/Phive/StaticCompoundBody/{word}/{name}.Nin_Ounce_NVN2.bphsc.zs"), Buf(bytes));
+            }
+            // (a new game begins in it: at the game's pick of its arrivals, or at the one it names)
+            match e.json.get("newGame") {
+                Some(Json::Bool(true)) => self.new_game(o, g, name, None)?,
+                Some(Json::String(at)) => {
+                    let start = starts.iter().find(|s| str_field(s, "name") == Some(at.as_str()));
+                    let place = start.map(|s| {
+                        (floats(s.get("position")), s.get("turn").and_then(Json::as_f64).unwrap_or(0.0).to_radians())
+                    });
+                    self.new_game(o, g, name, place)?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// A new game's first map: the game's root sequence changed by [`crate::ainb::newgame`]. Read from the player's
+    /// game; a stand-in with no game files (`mod test`'s fake game) that has not that graph makes none.
+    /// `at`: the arrival point a new game begins at (its position and turn, radians), else the game's pick.
+    fn new_game(
+        &self,
+        o: &mut Out<'_>,
+        g: &Game<'_>,
+        name: &str,
+        at: Option<([f64; 3], f64)>,
+    ) -> Result<(), OutputError> {
+        use crate::ainb::newgame::{OPENING, ROOT, arrival, first_map};
+        let why = |why: String| OutputError::NewGame { map: name.to_owned(), why };
+        let Some(root) = g.files.and_then(|f| f.file(ROOT)) else {
+            if g.files.is_some_and(|f| f.reads_files()) {
+                return Err(why(format!("the game has no {ROOT}")));
+            }
+            return Ok(());
+        };
+        let root = first_map(&root, name).map_err(|e| why(format!("{ROOT}: {e}")))?;
+        o.emit(format!("romfs/{ROOT}"), Buf(root));
+        if let Some((place, turn)) = at {
+            let opening =
+                g.files.and_then(|f| f.file(OPENING)).ok_or_else(|| why(format!("the game has no {OPENING}")))?;
+            let opening = arrival(&opening, place, turn).map_err(|e| why(format!("{OPENING}: {e}")))?;
+            o.emit(format!("romfs/{OPENING}"), Buf(opening));
+        }
+        Ok(())
+    }
+
     /// The game model a declaration's "model" names, if any: `(project, fmdb, a game model's)`.
     fn model_of_decl(&self, o: &Out<'_>, d: &Json) -> Option<(String, String, bool)> {
         let m = str_field(d, "model")?;
+        if let Some((name, donor)) = o.meshes.iter().find(|(n, _)| *n == m) {
+            // (a glTF model: its own project, the donor's file name)
+            return Some(((*name).to_owned(), donor.fmdb.clone(), false));
+        }
         Some(match o.models.iter().find(|(of, _)| *of == m) {
             Some((_, g)) => (g.project.clone(), g.fmdb.clone(), true),
             None => (m.to_owned(), m.to_owned(), false),
@@ -428,7 +1268,7 @@ impl Content {
         let actor_info = table == "ActorInfo";
         for e in &self.decls {
             let project = format!("{}_{}", self.word, e.id);
-            let skin = e.json.get("skin").is_some();
+            let skin = e.json.get("skin").is_some() || e.json.get("mesh").is_some();
             let model = self.model_of_decl(o, &e.json);
             if e.kind == Kind::ChangeActor {
                 // (a changed game actor: its own row's paths set, its model's names first)
@@ -1104,6 +1944,33 @@ impl Content {
             any += 1;
             flag_op(&mut b, e.src(), &e.name);
         }
+        // (each new item given every member its game item has in the flag list's structs, each holding a copy of that
+        // item's flag: the pouch's add looks an item up in them (IsGet's and the others'), and takes nothing of an item
+        // they do not name)
+        for e in self.decls.iter().filter(|e| e.kind == Kind::Item) {
+            b.s(if any > 0 { ",\n  " } else { "\n  " });
+            any += 1;
+            b.s("{\"op\": \"item\", \"name\": ");
+            b.js(&e.name);
+            b.s(", \"from\": ");
+            b.js(str_field(&e.json, "from").unwrap_or_default());
+            b.s("}");
+        }
+        // (a map's actors' saved done flags: a Bool64bitKey each, by its placement's id, as the game's Gold
+        // Skulltulas' and chests' (without one, a Gold Skulltula is out at once))
+        for e in self.decls.iter().filter(|e| e.kind == Kind::Map) {
+            let file = format!("Banc/{}/{}", self.word, e.name);
+            for (i, a) in e.json.get("actors").and_then(Json::as_array).unwrap_or_default().iter().enumerate() {
+                let Some(f) = a.get("flag") else { continue };
+                let reset = f.get("reset").and_then(Json::as_f64).unwrap_or(f64::from(MAP_FLAG_RESET)) as u32;
+                let key = place_hash(&self.mod_id, &file, &format!("{}#{i}", e.id));
+                b.s(if any > 0 { ",\n  " } else { "\n  " });
+                any += 1;
+                b.s(&format!(
+                    "{{\"op\": \"add\", \"name\": \"0x{key:016x}\", \"kind\": \"bool64\", \"reset\": {reset}, \"saved\": true}}"
+                ));
+            }
+        }
         b.s("\n]}\n");
         if any > 0 {
             o.emit("patches/flags.json", b);
@@ -1126,26 +1993,69 @@ impl Content {
     }
 
     /// Each new or changed actor's pack spec (`packs/<name>.txt`) and its component patches.
-    fn pack_specs(&self, o: &mut Out<'_>, routines: &[Routine<'_>], schedules: &[(usize, GameSchedule)]) {
+    fn pack_specs(
+        &self,
+        o: &mut Out<'_>,
+        routines: &[Routine<'_>],
+        schedules: &[(usize, GameSchedule)],
+        talks: &[(String, GameSchedule)],
+    ) {
         for e in self.decls.iter().filter(|e| e.kind.packed()) {
-            self.pack_spec(o, e, routines, schedules);
+            self.pack_spec(o, e, routines, schedules, talks);
         }
     }
 
+    /// Each actor of the mod's with a `talk`: the schedule its copy has (its routine's, else the one of the actor it
+    /// copies), whose talk entries the talk takes the place of.
+    fn talk_schedules(
+        &self,
+        g: &Game<'_>,
+        routines: &[Routine<'_>],
+        schedules: &[(usize, GameSchedule)],
+    ) -> Result<Vec<(String, GameSchedule)>, OutputError> {
+        let mut out = Vec::new();
+        for e in self.decls.iter().filter(|e| e.kind == Kind::Actor && e.json.get("talk").is_some()) {
+            if let Some((_, s)) = schedules.iter().find(|(i, _)| routines[*i].actor == e.name) {
+                out.push((e.name.clone(), s.clone()));
+                continue;
+            }
+            let from = str_field(&e.json, "from").unwrap_or_default();
+            let s = match g.files {
+                Some(f) if f.reads_files() => f.schedule_of(from),
+                _ => Ok(GameSchedule::named(from)),
+            };
+            let s = s.map_err(|why| OutputError::Talk { actor: e.name.clone(), why })?;
+            out.push((e.name.clone(), s));
+        }
+        Ok(out)
+    }
+
     /// One new or changed actor's pack spec and its component patches, emitted in the spec's order.
-    fn pack_spec(&self, o: &mut Out<'_>, e: &Decl, routines: &[Routine<'_>], schedules: &[(usize, GameSchedule)]) {
+    fn pack_spec(
+        &self,
+        o: &mut Out<'_>,
+        e: &Decl,
+        routines: &[Routine<'_>],
+        schedules: &[(usize, GameSchedule)],
+        talks: &[(String, GameSchedule)],
+    ) {
         // (a changed game actor: its name and from the same, the pack builder's sign to change it in place)
         let from =
             if e.kind == Kind::ChangeActor { e.name.as_str() } else { str_field(&e.json, "from").unwrap_or_default() };
         let mut spec = format!("longshot content pack 1\nname {}\nfrom {from}\n", e.name);
         let model = self.model_of_decl(o, &e.json);
-        let skin = e.json.get("skin").and_then(Json::as_object);
+        let mesh = str_field(&e.json, "mesh");
+        let skin = e.json.get("skin").and_then(Json::as_object).or_else(|| mesh.map(|_| &[][..]));
         let (mi, trees) = self.component_patches(o, e, &mut spec, model.is_some() || skin.is_some());
         // (a routine of this actor's: its schedule a component of its own, a copy of the file the actor it
         // copies names, changed; the pack builder takes that file from the RomFS where the pack has none)
         let routine = schedules.iter().map(|(i, s)| (&routines[*i], s)).find(|(r, _)| r.actor == e.name);
-        if let Some((routine, schedule)) = routine.filter(|_| e.kind.is_actor()) {
-            schedule_patch(o, e, &mut spec, routine, schedule);
+        let routine = routine.filter(|_| e.kind.is_actor());
+        // (its talk: the event its schedule starts as Link talks to it, in the same component)
+        let talk =
+            str_field(&e.json, "talk").and_then(|row| talks.iter().find(|(n, _)| *n == e.name).map(|(_, s)| (row, s)));
+        if routine.is_some() || talk.is_some() {
+            schedule_patch(o, e, &mut spec, routine, talk);
         }
         for a in e.json.get("add").and_then(Json::as_array).unwrap_or_default() {
             let r = str_field(a, "ref").unwrap_or_default();
@@ -1157,11 +2067,36 @@ impl Content {
         for r in e.json.get("remove").and_then(Json::as_array).unwrap_or_default() {
             spec.push_str(&format!("remove {}\n", r.as_str().unwrap_or_default()));
         }
+        // (its GameParameterTable's entries: each one's line, then its patch)
+        for (entry, v) in e.json.get("gameParams").and_then(Json::as_object).unwrap_or_default() {
+            let from = str_field(v, "from").unwrap_or("-");
+            let set = v.get("set").and_then(Json::as_object).filter(|o| !o.is_empty());
+            let patch = if set.is_some() { format!("packs/{}/param-{entry}.json", e.name) } else { "-".to_owned() };
+            spec.push_str(&format!("param {entry} {from} {patch}\n"));
+            if let Some(set) = set {
+                let mut p = Buf::default();
+                p.s("{\"target\": \"component\", \"ops\": [");
+                let mut n = 0;
+                for (k, v) in set {
+                    p.sep(&mut n, ",");
+                    p.s("\n  {\"op\": \"set\", \"path\": ");
+                    p.js(k);
+                    p.s(", \"value\": ");
+                    self.put_value(&mut p, e, v);
+                    p.s("}");
+                }
+                p.s("\n]}\n");
+                o.emit(patch, p);
+            }
+        }
         // (each tree a component names, made into the pack: its changes, its member)
         for t in &trees {
             spec.push_str(&format!("tree {} trees/{}.json AI/{}.ainb\n", t.id, t.name, t.name));
         }
-        if let Some((mp, mf, game)) = &model {
+        let mesh_model = str_field(&e.json, "model").and_then(|m| o.meshes.iter().find(|(n, _)| *n == m).cloned());
+        if let Some((name, donor)) = mesh_model {
+            self.mesh_model_patch(o, e, &mut spec, name, &donor, mi);
+        } else if let Some((mp, mf, game)) = &model {
             self.model_patch(o, e, &mut spec, (mp.as_str(), mf.as_str(), *game), mi);
         }
         if let Some(anims) = e.json.get("animations").and_then(Json::as_array) {
@@ -1243,6 +2178,50 @@ impl Content {
         o.emit(format!("packs/{}/ModelInfoRef.json", e.name), p);
     }
 
+    /// A glTF model's ModelInfo component and spec lines: the copy of its donor's model with the mesh and the skin's
+    /// images (the skin's path, `skin-donor` naming the model copied), served as `<name>.<the donor's FmdbName>`.
+    fn mesh_model_patch(
+        &self,
+        o: &mut Out<'_>,
+        e: &Decl,
+        spec: &mut String,
+        name: &str,
+        donor: &GameModel,
+        mi: Option<&Json>,
+    ) {
+        let m = self.decls.iter().find(|d| d.kind == Kind::Model && d.name == name);
+        let gltf = m.and_then(|m| str_field(&m.json, "gltf")).unwrap_or_default();
+        spec.push_str(&format!(
+            "component ModelInfoRef packs/{}/ModelInfoRef.json\nskin-model {name}\nskin-donor Model/{}.{}.bfres.zs\n\
+             skin-mesh skins/{name}/mesh.{}\n",
+            e.name,
+            donor.project,
+            donor.fmdb,
+            if gltf.ends_with(".gltf") { "gltf" } else { "glb" }
+        ));
+        if let Some(t) = m.and_then(|m| str_field(&m.json, "wears")) {
+            spec.push_str(&format!("skin-wears {t}\n"));
+        }
+        for (from, to) in m.and_then(|m| m.json.get("gameTextures")).and_then(Json::as_object).unwrap_or_default() {
+            if let Some(to) = to.as_str() {
+                spec.push_str(&format!("skin-game {from} {to}\n"));
+            }
+        }
+        for (k, (texture, t)) in
+            m.and_then(|m| m.json.get("skin")).and_then(Json::as_object).unwrap_or_default().iter().enumerate()
+        {
+            spec.push_str(&format!("skin {texture} {} skins/{name}/{k}.png\n", skin_format(t)));
+        }
+        let mut p = Buf::default();
+        p.s("{\"target\": \"component\", \"ops\": [\n  {\"op\": \"set\", \"path\": \"ModelProjectName\", \"value\": ");
+        p.js(name);
+        p.s("},\n  {\"op\": \"set\", \"path\": \"FmdbName\", \"value\": ");
+        p.js(&donor.fmdb);
+        p.s("}");
+        self.model_info_ops(&mut p, e, mi);
+        o.emit(format!("packs/{}/ModelInfoRef.json", e.name), p);
+    }
+
     /// The Animation component's AnimationResources: each file's project, the first ones in their order.
     fn animation_patch(&self, o: &mut Out<'_>, e: &Decl, spec: &mut String, anims: &[Json]) {
         spec.push_str(&format!("component AnimationRef packs/{}/AnimationRef.json\n", e.name));
@@ -1274,6 +2253,13 @@ impl Content {
         for (k, (texture, m)) in skin.iter().enumerate() {
             spec.push_str(&format!("skin {texture} {} skins/{}/{k}.png\n", skin_format(m), e.name));
         }
+        if let Some(m) = str_field(&e.json, "mesh") {
+            spec.push_str(&format!(
+                "skin-mesh skins/{}/mesh.{}\n",
+                e.name,
+                if m.ends_with(".gltf") { "gltf" } else { "glb" }
+            ));
+        }
         let mut p = Buf::default();
         p.s("{\"target\": \"component\", \"ops\": [\n  {\"op\": \"set\", \"path\": \"ModelProjectName\", \"value\": ");
         p.js(&project);
@@ -1302,6 +2288,10 @@ impl Content {
             b.js(&e.name);
             b.s(", \"from\": ");
             b.js(str_field(&e.json, "from").unwrap_or_default());
+            if let Some(actor) = str_field(&e.json, "actor") {
+                b.s(", \"actor\": ");
+                b.js(actor);
+            }
             if let Some(add) = e.json.get("add").filter(|a| count(a) > 0) {
                 b.s(", \"add\": ");
                 b.s(e.raw(add));
@@ -1320,6 +2310,11 @@ impl Content {
                 // (a skin's images, for the pack's step)
                 for (k, (_, m)) in e.json.get("skin").and_then(Json::as_object).unwrap_or_default().iter().enumerate() {
                     o.copy(format!("skins/{}/{k}.png", e.name), skin_file(m).unwrap_or_default());
+                }
+                // (a mesh's glTF, for the pack's step)
+                if let Some(m) = str_field(&e.json, "mesh") {
+                    let ext = if m.ends_with(".gltf") { "gltf" } else { "glb" };
+                    o.copy(format!("skins/{}/mesh.{ext}", e.name), m.to_owned());
                 }
                 // (a plain .anim.bfres made a frame: "zs:<file>")
                 for (k, m) in e.json.get("animations").and_then(Json::as_array).unwrap_or_default().iter().enumerate() {
@@ -1345,6 +2340,17 @@ impl Content {
                             format!("romfs/UI/Tex/IconSh/{}_Sh.bntx.zs", e.name),
                             format!("bntx:bc7-srgb:{}", shadow.unwrap_or_default()),
                         );
+                    }
+                }
+                Kind::Model if e.json.get("gltf").is_some() => {
+                    // (a glTF model's mesh and images, for the packs' step that makes its model)
+                    let gltf = str_field(&e.json, "gltf").unwrap_or_default();
+                    let ext = if gltf.ends_with(".gltf") { "gltf" } else { "glb" };
+                    o.copy(format!("skins/{}/mesh.{ext}", e.name), gltf.to_owned());
+                    for (k, (_, m)) in
+                        e.json.get("skin").and_then(Json::as_object).unwrap_or_default().iter().enumerate()
+                    {
+                        o.copy(format!("skins/{}/{k}.png", e.name), skin_file(m).unwrap_or_default());
                     }
                 }
                 Kind::Model => {
@@ -1466,10 +2472,51 @@ impl Content {
     }
 }
 
-/// A routine's schedule as an actor's own AIScheduleRef component: its spec line and its patch.
-fn schedule_patch(o: &mut Out<'_>, e: &Decl, spec: &mut String, routine: &Routine<'_>, schedule: &GameSchedule) {
+/// The game's base of a schedule's talk entry.
+const ON_PLAYER_TALK: &str = "Work/AISchedule/OnPlayerTalk/OnPlayerTalkBase.game__aischedule__OnPlayerTalk.gyml";
+
+/// An actor's `talk` in its schedule: each schedule's `EventEntry` (the default's, the story's) the one talk, an
+/// EventSetting row's (`RSDB/EventSetting`) by its name, set where the schedule has entries and added where not. Its
+/// other entries go (a near balloon, a gathering): what they start is the actor's it copies.
+fn talk_ops(row: &str, s: &GameSchedule) -> Vec<String> {
+    let entry = format!(
+        "[{{\"$parent\": \"{ON_PLAYER_TALK}\", \"$type\": \"game__aischedule__OnPlayerTalk\", \"EventName\": \
+         \"Work/Event/EventSetting/{row}.engine__event__EventSettingParam.gyml\"}}]"
+    );
+    let mut each: Vec<(String, bool)> = Vec::new();
+    if s.default {
+        each.push(("DefaultSchedule".to_owned(), s.entries.first() == Some(&true)));
+    }
+    for n in 0..s.conditional.len() {
+        each.push((format!("ConditionalSchedule/{n}"), s.entries.get(n + 1) == Some(&true)));
+    }
+    each.into_iter()
+        .map(|(at, has)| {
+            let op = if has { "set" } else { "add" };
+            format!("{{\"op\": \"{op}\", \"path\": \"{at}/EventEntry\", \"value\": {entry}}}")
+        })
+        .collect()
+}
+
+/// A routine's schedule and a talk as an actor's own AIScheduleRef component: its spec line and its patch.
+fn schedule_patch(
+    o: &mut Out<'_>,
+    e: &Decl,
+    spec: &mut String,
+    routine: Option<(&Routine<'_>, &GameSchedule)>,
+    talk: Option<(&str, &GameSchedule)>,
+) {
     spec.push_str(&format!("component AIScheduleRef packs/{}/AIScheduleRef.json\n", e.name));
-    o.emit(format!("packs/{}/AIScheduleRef.json", e.name), schedule_patch_file(true, routine, schedule).0);
+    let mut p = Buf::default();
+    p.s("{\"target\": \"component\", \"ops\": [");
+    let mut ops = routine.map(|(r, s)| Content::schedule_ops(r, s)).unwrap_or_default();
+    ops.extend(talk.map(|(row, s)| talk_ops(row, s)).unwrap_or_default());
+    for (n, op) in ops.iter().enumerate() {
+        p.s(if n > 0 { ",\n  " } else { "\n  " });
+        p.s(op);
+    }
+    p.s("\n]}\n");
+    o.emit(format!("packs/{}/AIScheduleRef.json", e.name), p);
 }
 
 /// A routine's schedule as the patch file the stage writes, and its ops' count: a keys patch of the game actor's
@@ -1687,6 +2734,104 @@ mod tests {
         assert_eq!(out.last().unwrap().path, "plan.json");
     }
 
+    #[test]
+    fn a_mesh_and_its_spec_lines() {
+        let mut c = Content::new("local/seven-rupee", "USen");
+        let def = br#"{"id": "Crate", "from": "Land_Stone_A", "mesh": "models/crate.glb", "skin": {"Tex_Alb": "models/crate.png"}}"#;
+        let name = c.declare("actor", def).unwrap();
+        let out = c.outputs(&Game::default()).unwrap();
+        let spec = out.iter().find(|o| o.path == format!("packs/{name}.txt")).unwrap();
+        let OutputFile::Bytes(b) = &spec.file else { panic!("a file") };
+        let text = String::from_utf8(b.clone()).unwrap();
+        assert!(text.contains("skin-model M37444242_Crate\n"), "{text}");
+        assert!(text.contains(&format!("skin-mesh skins/{name}/mesh.glb\n")), "{text}");
+        let sk = crate::pack::skin(b).unwrap();
+        assert_eq!(sk.mesh.as_deref(), Some(format!("skins/{name}/mesh.glb").as_str()));
+        let copy = out.iter().find(|o| o.path == format!("skins/{name}/mesh.glb")).unwrap();
+        assert_eq!(copy.file, OutputFile::Copy { from: "models/crate.glb".into() });
+        // (a mesh alone: no texture of its own, the model still its own)
+        let mut c = Content::new("local/seven-rupee", "USen");
+        let name = c.declare("actor", br#"{"id": "Plain", "from": "Land_Stone_A", "mesh": "m.glb"}"#).unwrap();
+        let out = c.outputs(&Game::default()).unwrap();
+        let spec = out.iter().find(|o| o.path == format!("packs/{name}.txt")).unwrap();
+        let OutputFile::Bytes(b) = &spec.file else { panic!("a file") };
+        let sk = crate::pack::skin(b).unwrap();
+        assert!(sk.textures.is_empty() && sk.project == "M37444242_Plain" && sk.mesh.is_some());
+        // (refused: not a glTF, or with a model)
+        let mut c = Content::new("local/seven-rupee", "USen");
+        assert!(c.declare("actor", br#"{"id": "A", "from": "Land_Stone_A", "mesh": "m.obj"}"#).is_err());
+        assert!(c.declare("actor", br#"{"id": "B", "from": "Land_Stone_A", "mesh": "../m.glb"}"#).is_err());
+        assert!(c.declare("actor", br#"{"id": "C", "from": "Land_Stone_A", "mesh": "m.glb", "model": "X"}"#).is_err());
+    }
+
+    #[test]
+    fn a_gltf_model_made_of_a_donor() {
+        let mut c = Content::new("local/seven-rupee", "USen");
+        let m = c.declare(
+            "model",
+            br#"{"id": "Ember", "gltf": "models/ember.glb", "from": "Obj_Stone_A", "skin": {"Tex_Alb": "models/ember.png"}}"#,
+        );
+        assert_eq!(m.unwrap(), "M37444242_Ember");
+        let a = c.declare("item", br#"{"id": "EmberItem", "from": "Item_Ore_A", "model": "M37444242_Ember"}"#).unwrap();
+        let b =
+            c.declare("actor", br#"{"id": "EmberLying", "from": "Obj_Rock_A", "model": "M37444242_Ember"}"#).unwrap();
+        let out = c.outputs(&Game::default()).unwrap();
+        for name in [&a, &b] {
+            let spec = out.iter().find(|o| o.path == format!("packs/{name}.txt")).unwrap();
+            let OutputFile::Bytes(t) = &spec.file else { panic!("a file") };
+            let sk = crate::pack::skin(t).unwrap();
+            assert_eq!(sk.project, "M37444242_Ember", "one model for both");
+            assert_eq!(sk.donor.as_deref(), Some("Model/Obj_Stone_A.Obj_Stone_A.bfres.zs"), "the fake game's names");
+            assert_eq!(sk.mesh.as_deref(), Some("skins/M37444242_Ember/mesh.glb"));
+            assert_eq!(sk.textures[0].file, "skins/M37444242_Ember/0.png");
+            let text = String::from_utf8(t.clone()).unwrap();
+            assert!(!text.contains("\nmodel ") && !text.contains("\ngame-model "), "{text}");
+            let mi = out.iter().find(|o| o.path == format!("packs/{name}/ModelInfoRef.json")).unwrap();
+            let OutputFile::Bytes(j) = &mi.file else { panic!("a file") };
+            let j = String::from_utf8(j.clone()).unwrap();
+            assert!(j.contains("\"M37444242_Ember\"") && j.contains("\"FmdbName\", \"value\": \"Obj_Stone_A\""), "{j}");
+        }
+        let copies: Vec<_> =
+            out.iter().filter(|o| o.path.starts_with("skins/M37444242_Ember/")).map(|o| &o.path).collect();
+        assert_eq!(copies, ["skins/M37444242_Ember/mesh.glb", "skins/M37444242_Ember/0.png"]);
+        // (refused: no donor, a donor of a mod's, a file's fields with it)
+        let mut c = Content::new("local/seven-rupee", "USen");
+        assert!(c.declare("model", br#"{"id": "A", "gltf": "a.glb"}"#).is_err());
+        assert!(c.declare("model", br#"{"id": "B", "gltf": "a.glb", "from": "Obj_M37444242_X"}"#).is_err());
+        assert!(c.declare("model", br#"{"id": "C", "gltf": "a.glb", "from": "Obj_A", "file": "x.bfres.zs"}"#).is_err());
+        assert!(c.declare("model", br#"{"id": "D", "gltf": "a.png", "from": "Obj_A"}"#).is_err());
+        assert!(c.declare("model", br#"{"id": "E", "gltf": "a.glb", "from": "Obj_A", "gameTextures": {}}"#).is_err());
+        assert!(c.declare("model", br#"{"id": "F", "gltf": "a.glb", "from": "Obj_A", "wears": "a/b"}"#).is_err());
+        // (a shape named by its texture, the game's textures in its material: spec lines, nothing copied)
+        let mut c = Content::new("local/seven-rupee", "USen");
+        let m = c
+            .declare(
+                "model",
+                br#"{"id": "Wall", "gltf": "look/wall.glb", "from": "Obj_Stone_A", "wears": "Soil_Alb",
+                     "gameTextures": {"Soil_Alb": "CmnTex_Wood_Alb", "Soil_Nrm": "CmnTex_Wood_Nrm"}}"#,
+            )
+            .unwrap();
+        let a = c
+            .declare("actor", &format!(r#"{{"id": "Wall", "from": "Obj_Rock_A", "model": "{m}"}}"#).into_bytes())
+            .unwrap();
+        let out = c.outputs(&Game::default()).unwrap();
+        let spec = out.iter().find(|o| o.path == format!("packs/{a}.txt")).unwrap();
+        let OutputFile::Bytes(t) = &spec.file else { panic!("a file") };
+        let sk = crate::pack::skin(t).unwrap();
+        assert_eq!(sk.wears.as_deref(), Some("Soil_Alb"));
+        assert_eq!(
+            sk.game,
+            [
+                ("Soil_Alb".to_owned(), "CmnTex_Wood_Alb".to_owned()),
+                ("Soil_Nrm".to_owned(), "CmnTex_Wood_Nrm".to_owned())
+            ]
+        );
+        assert!(sk.textures.is_empty());
+        let copies: Vec<_> =
+            out.iter().filter(|o| o.path.starts_with(&format!("skins/{m}/"))).map(|o| &o.path).collect();
+        assert_eq!(copies, [&format!("skins/{m}/mesh.glb")]);
+    }
+
     /// A game of one map file with a villager placed in it, and the villager's schedule file.
     struct Village {
         map: Vec<u8>,
@@ -1758,7 +2903,8 @@ mod tests {
 
     fn village() -> Village {
         // (its schedule file, [`village_schedule`]: one schedule of the story's, with a talk and no actions yet)
-        let schedule = GameSchedule { conditional: vec![false], ..GameSchedule::named("Npc_Villager") };
+        let schedule =
+            GameSchedule { conditional: vec![false], entries: vec![true, true], ..GameSchedule::named("Npc_Villager") };
         Village { map: village_map().write().unwrap(), schedule, runs: true }
     }
 
@@ -1883,6 +3029,7 @@ mod tests {
             default: true,
             actions: false,
             game_actions: Vec::new(),
+            entries: vec![false],
         };
         let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
         let mut schedule = byml(dict(vec![("DefaultSchedule", dict(vec![]))]));
@@ -2147,6 +3294,97 @@ mod tests {
         assert!(walk.contains("\"link\"") && !walk.contains("\"rail\""), "{walk}");
         let day = String::from_utf8_lossy(output(&out, "patches/schedule-0.json")).into_owned();
         assert!(day.contains("3710534274") && !day.contains("StartTime"), "one action holds at every hour: {day}");
+    }
+
+    #[test]
+    fn an_actors_game_params_copy_and_change_entries_of_its_game_parameter_table() {
+        let mut c = Content::new("a/b", "");
+        let def = br#"{"id": "Smith", "from": "Npc_Villager", "gameParams": {
+            "ShowItemReplaceEventParam": {"from": "Npc_Hylia_Talon_Child",
+                "set": {"ShowItemReplaceEventParamList/0/EventName": "Work/Event/EventSetting/Mb.gyml"}},
+            "Terror": {"from": "Npc_Other"}}}"#;
+        let actor = c.declare("actor", def).unwrap();
+        for (bad, why) in [
+            (r#"{"X": {}}"#, "copies an entry"),
+            (r#"{"X": {"from": "a b"}}"#, "\"from\" is the actor"),
+            (r#"{"X": {"set": {}}}"#, "\"set\" is an object"),
+            (r#"{"X": {"set": {"A": 1}, "to": 1}}"#, "to"),
+            (r#"{"X Y": {"from": "A"}}"#, "no entry's name"),
+            (r#"{}"#, "1 to 16"),
+        ] {
+            let d = format!(r#"{{"id": "Bad", "from": "Npc_Villager", "gameParams": {bad}}}"#);
+            let e = c.declare("actor", d.as_bytes()).unwrap_err().to_string();
+            assert!(e.contains(why), "{bad}: {e}");
+        }
+        let d =
+            br#"{"id": "Bad", "from": "N", "gameParams": {"X": {"from": "A"}}, "remove": ["GameParameterTableRef"]}"#;
+        assert!(c.declare("actor", d).is_err());
+        assert!(c.declare("changeActor", br#"{"actor": "Npc_Talon", "gameParams": {"X": {"set": {"A": 2}}}}"#).is_ok());
+        let out = c.outputs(&Game::default()).unwrap();
+        let spec = String::from_utf8_lossy(output(&out, &format!("packs/{actor}.txt"))).into_owned();
+        let line = format!(
+            "param ShowItemReplaceEventParam Npc_Hylia_Talon_Child packs/{actor}/param-ShowItemReplaceEventParam.json"
+        );
+        assert!(spec.contains(&line) && spec.contains("param Terror Npc_Other -\n"), "{spec}");
+        let patch =
+            String::from_utf8_lossy(output(&out, &format!("packs/{actor}/param-ShowItemReplaceEventParam.json")))
+                .into_owned();
+        assert!(patch.contains(r#""path": "ShowItemReplaceEventParamList/0/EventName""#), "{patch}");
+        let p = crate::patch::Patch::parse(patch.as_bytes()).unwrap();
+        assert_eq!(p.ops.len(), 1);
+        let spec = String::from_utf8_lossy(output(&out, "packs/Npc_Talon.txt")).into_owned();
+        assert!(spec.contains("param X - packs/Npc_Talon/param-X.json"), "{spec}");
+    }
+
+    #[test]
+    fn a_tree_of_another_actors_pack_names_it() {
+        let mut c = Content::new("a/b", "");
+        let def =
+            br#"{"id": "U", "actor": "Npc_Hylia_Talon_Child", "from": "AI/Npc_Hylia_Talon_Child.utility.root.ainb"}"#;
+        let tree = c.declare("tree", def).unwrap();
+        assert!(c.declare("tree", br#"{"id": "V", "actor": "a b", "from": "AI/X.utility.root.ainb"}"#).is_err());
+        let out = c.outputs(&Game::default()).unwrap();
+        let spec = String::from_utf8_lossy(output(&out, &format!("trees/{tree}.json"))).into_owned();
+        assert!(spec.contains(r#""actor": "Npc_Hylia_Talon_Child""#), "{spec}");
+    }
+
+    #[test]
+    fn an_actors_talk_takes_the_place_of_every_talk_its_schedule_starts() {
+        let mut c = Content::new("a/b", "");
+        let actor = c.declare("actor", br#"{"id": "Smith", "from": "Npc_Villager", "talk": "Mb_Talk_Smith"}"#).unwrap();
+        assert!(c.declare("actor", br#"{"id": "Bad", "from": "Npc_Villager", "talk": "a/b"}"#).is_err());
+        let mut game = village();
+        let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
+        let spec = String::from_utf8_lossy(output(&out, &format!("packs/{actor}.txt"))).into_owned();
+        assert!(spec.contains(&format!("component AIScheduleRef packs/{actor}/AIScheduleRef.json")), "{spec}");
+        let ours = Node::string("Work/Event/EventSetting/Mb_Talk_Smith.engine__event__EventSettingParam.gyml");
+        let talks = |root: &Node, at: &str| {
+            let s = if at == "default" {
+                root.get("DefaultSchedule").unwrap()
+            } else {
+                &root.get("ConditionalSchedule").unwrap().as_array().unwrap()[0]
+            };
+            let list = s.get("EventEntry").unwrap().as_array().unwrap().to_vec();
+            assert_eq!(list.len(), 1, "{at}: one entry, the talk");
+            assert_eq!(list[0].get("$type"), Some(&Node::string("game__aischedule__OnPlayerTalk")));
+            list[0].get("EventName").cloned()
+        };
+        let mut schedule = village_schedule();
+        applied(&mut schedule, output(&out, &format!("packs/{actor}/AIScheduleRef.json")));
+        let root = schedule.root.unwrap();
+        assert_eq!(talks(&root, "default"), Some(ours.clone()));
+        assert_eq!(talks(&root, "story"), Some(ours.clone()), "the story's schedule talks through it too");
+        assert_eq!(root.get("DefaultSchedule").unwrap().get("ActionSchedule").unwrap().len(), 2, "its actions left");
+        // (a schedule of the story's without a talk of its own gets one)
+        game.schedule.entries = vec![true, false];
+        let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
+        let story = dict(vec![("ConditionFlag", Node::string("Story_IsAfter"))]);
+        let mut schedule = byml(dict(vec![
+            ("ConditionalSchedule", Node::Array(vec![story])),
+            ("DefaultSchedule", dict(vec![("EventEntry", Node::Array(vec![Node::string("its talk")]))])),
+        ]));
+        applied(&mut schedule, output(&out, &format!("packs/{actor}/AIScheduleRef.json")));
+        assert_eq!(talks(schedule.root.as_ref().unwrap(), "story"), Some(ours));
     }
 
     #[test]
@@ -2425,5 +3663,1229 @@ mod tests {
         assert_eq!(str_field(alt, "ActorShort"), Some(actor.as_str()));
         assert_eq!(str_field(alt, "PouchActorShort"), Some("Pouch_Tool"));
         assert_eq!(str_field(&ops[1], "path"), Some("ItemArray/0/Actor/-"));
+    }
+}
+
+/// Three numbers of a declaration (`[x, y, z]`, checked already).
+fn floats(v: Option<&Json>) -> [f64; 3] {
+    let mut out = [0.0; 3];
+    for (o, n) in out.iter_mut().zip(v.and_then(Json::as_array).unwrap_or_default()) {
+        *o = n.as_f64().unwrap_or(0.0);
+    }
+    out
+}
+
+/// A BYML document of the game's form (version 7, little-endian) as an output's bytes.
+fn byml(root: Node) -> Buf {
+    Buf(Document { big_endian: false, version: 7, root: Some(root) }.write().unwrap_or_default())
+}
+
+/// A map's placement as the game's map files hold one: its hash (its `Phive` placement id too), its actor, its name,
+/// where (`SRTHash` the hash's low half: the game reads it as a change stamp of the transform).
+/// A start's doorway: the game's entrance actor named as the start (`FieldAndDungeonEntranceEventRequestActor`, what
+/// its arrival event looks for), its way back out leading to `map`'s same start, linked to its two anchors.
+fn doorway(hash: u64, start: &str, map: &str, at: [f64; 3], rotate: [f64; 3], anchors: [u64; 2]) -> Node {
+    let Node::Dict(mut d) =
+        placement(hash, "FieldAndDungeonEntranceEventRequestActor", Some(start), at, Some(rotate), None)
+    else {
+        unreachable!("a placement is a dictionary")
+    };
+    let text = |s: &str| Node::String(s.as_bytes().to_vec());
+    let mut dynamic = Dict::new();
+    dynamic.insert("FirstEventName", text("Dm_SY_BancChangeGo"));
+    dynamic.insert("NextBancParamNameAdult", text(map));
+    dynamic.insert("NextBancParamNameChild", text(map));
+    dynamic.insert("NextEventName", text("Dm_SY_BancChangeArrive"));
+    dynamic.insert("NextStartPosName", text(start));
+    d.insert("Dynamic", Node::Dict(dynamic));
+    let links = anchors
+        .iter()
+        .map(|&dst| {
+            let mut l = Dict::new();
+            l.insert("Dst", Node::UInt64(dst));
+            l.insert("Gyaml", text("Reference"));
+            l.insert("Name", text("Reference"));
+            l.insert("Src", Node::UInt64(hash));
+            Node::Dict(l)
+        })
+        .collect();
+    d.insert("Links", Node::Array(links));
+    Node::Dict(d)
+}
+
+fn placement(
+    hash: u64,
+    actor: &str,
+    name: Option<&str>,
+    at: [f64; 3],
+    rotate: Option<[f64; 3]>,
+    scale: Option<[f64; 3]>,
+) -> Node {
+    let vec = |v: [f64; 3]| Node::Array(v.iter().map(|&x| Node::Float(x as f32)).collect());
+    let mut d = Dict::new();
+    d.insert("Gyaml", Node::String(actor.as_bytes().to_vec()));
+    d.insert("Hash", Node::UInt64(hash));
+    if let Some(n) = name {
+        d.insert("Name", Node::String(n.as_bytes().to_vec()));
+    }
+    let mut id = Dict::new();
+    id.insert("ID", Node::UInt64(hash));
+    let mut phive = Dict::new();
+    phive.insert("Placement", Node::Dict(id));
+    d.insert("Phive", Node::Dict(phive));
+    if let Some(r) = rotate {
+        d.insert("Rotate", vec(r));
+    }
+    d.insert("SRTHash", Node::UInt(hash as u32));
+    if let Some(s) = scale {
+        d.insert("Scale", vec(s));
+    }
+    d.insert("Translate", vec(at));
+    Node::Dict(d)
+}
+
+/// A map's placement file: its actors, its rails and AI groups (none: no key, as a map without them), and the scene it
+/// is of.
+fn banc_file_of(actors: Vec<Node>, rails: Vec<Node>, groups: Vec<Node>, main: &str) -> Buf {
+    let mut d = Dict::new();
+    d.insert("Actors", Node::Array(actors));
+    if !groups.is_empty() {
+        d.insert("AiGroups", Node::Array(groups));
+    }
+    d.insert("FilePath", Node::String(main.as_bytes().to_vec()));
+    if !rails.is_empty() {
+        d.insert("Rails", Node::Array(rails));
+    }
+    byml(Node::Dict(d))
+}
+
+/// A map's AI groups, as the game's maps write their `AiGroups`: each its `Logic` module and its `References`, an
+/// actor's by its `Id` (the name the module knows it by), its `Path` and its placement's hash; a group it holds by
+/// `Id` `AiGroup`, that group's `Logic`, an `InstanceName` and its hash. A held group is its holder's only, not one of
+/// the file's.
+fn map_groups(map: &Json, actor: impl Fn(usize) -> u64, group: impl Fn(usize) -> u64) -> Vec<Node> {
+    let groups = map.get("groups").and_then(Json::as_array).unwrap_or_default();
+    let logic = |k: usize| str_field(&groups[k], "logic").unwrap_or_default();
+    let mut held = vec![false; groups.len()];
+    let mut out = Vec::new();
+    for (k, g) in groups.iter().enumerate() {
+        let refs = g
+            .get("refs")
+            .and_then(Json::as_array)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|r| {
+                let id = str_field(r, "id")?;
+                let mut d = Dict::new();
+                d.insert("Id", Node::string(id));
+                if let Some(c) = r.get("group").and_then(Json::as_f64).map(|c| c as usize).filter(|c| *c < groups.len())
+                {
+                    held[c] = true;
+                    let module = logic(c).rsplit('/').next().unwrap_or_default().split('.').next().unwrap_or_default();
+                    d.insert("InstanceName", Node::String(format!("{module}_{:04x}", group(c) & 0xffff).into_bytes()));
+                    d.insert("Logic", Node::string(logic(c)));
+                    d.insert("Path", Node::string(str_field(r, "path").unwrap_or(id)));
+                    d.insert("Reference", Node::UInt64(group(c)));
+                } else {
+                    let to = r.get("to").and_then(Json::as_f64)? as usize;
+                    d.insert("Path", Node::string(str_field(r, "path").unwrap_or(id)));
+                    d.insert("Reference", Node::UInt64(actor(to)));
+                }
+                Some(Node::Dict(d))
+            })
+            .collect();
+        let mut d = Dict::new();
+        d.insert("Hash", Node::UInt64(group(k)));
+        d.insert("Logic", Node::string(logic(k)));
+        d.insert("References", Node::Array(refs));
+        out.push((k, Node::Dict(d)));
+    }
+    out.into_iter().filter(|(k, _)| !held[*k]).map(|(_, g)| g).collect()
+}
+
+#[cfg(test)]
+mod map_tests {
+    use super::*;
+
+    fn file<'a>(out: &'a [Output], path: &str) -> &'a [u8] {
+        match &out.iter().find(|o| o.path == path).unwrap_or_else(|| panic!("no {path}")).file {
+            OutputFile::Bytes(b) => b,
+            OutputFile::Copy { .. } => panic!("{path} is a copy"),
+        }
+    }
+
+    #[test]
+    fn a_map_s_actor_s_params_are_its_placement_s_dynamic_typed_as_written() {
+        // (a tree Link rolls into and the skulltula in its crown, as the game places its own: floats written with a
+        // point, a whole number an int, bools and strings as they are)
+        let mut c = Content::new("me/maps", "");
+        let name = c
+            .declare(
+                "map",
+                br#"{"id": "Grove", "base": "SageRoom", "starts": [{"name": "In", "position": [0, 100, 0]}],
+                     "actors": [{"actor": "Obj_Tree_A_01", "position": [4, 100, 4], "params": {"Drop__DropTable": "None"}},
+                                {"actor": "Enemy_Skulltula_Gold", "position": [4, 107.7, 4],
+                                 "params": {"Enemy_Skulltula_Gold_AppearPopOut": true, "Enemy_Skulltula_Gold_AppearJumpSpeed": 2.8,
+                                            "Enemy_Skulltula_Gold_AppearWarpRotOffset": 45.0, "Count": 3,
+                                            "Height": {"value": 1, "type": "float"}}},
+                                {"actor": "Obj_Pot_A_01", "position": [0, 100, 2]}]}"#,
+            )
+            .unwrap();
+        let word = c.word().to_owned();
+        let out = c.outputs(&Game::default()).unwrap();
+        let dynamic = Document::read(file(&out, &format!("romfs/Banc/{word}/{name}_Dynamic.bcett.byml.zs")))
+            .unwrap()
+            .root
+            .unwrap();
+        let actors = dynamic.get("Actors").and_then(Node::as_array).unwrap();
+        let of = |g: &str| actors.iter().find(|a| a.get("Gyaml").and_then(Node::text) == Some(g)).unwrap();
+        let tree = of("Obj_Tree_A_01").get("Dynamic").unwrap();
+        assert_eq!(tree.get("Drop__DropTable").and_then(Node::text), Some("None"));
+        let gs = of("Enemy_Skulltula_Gold").get("Dynamic").unwrap();
+        assert!(matches!(gs.get("Enemy_Skulltula_Gold_AppearPopOut"), Some(Node::Bool(true))));
+        assert!(
+            matches!(gs.get("Enemy_Skulltula_Gold_AppearJumpSpeed"), Some(Node::Float(f)) if (*f - 2.8).abs() < 1e-6)
+        );
+        assert!(
+            matches!(gs.get("Enemy_Skulltula_Gold_AppearWarpRotOffset"), Some(Node::Float(f)) if *f == 45.0),
+            "45.0 a float, as written"
+        );
+        assert!(matches!(gs.get("Count"), Some(Node::Int(3))), "a whole number an int");
+        assert!(matches!(gs.get("Height"), Some(Node::Float(f)) if *f == 1.0), "a type named: a script's 1.0");
+        assert!(of("Obj_Pot_A_01").get("Dynamic").is_none(), "none without params");
+        let mut c = Content::new("me/maps", "");
+        let bad = br#"{"id": "G", "base": "SageRoom", "starts": [{"name": "In", "position": [0, 100, 0]}],
+                       "actors": [{"actor": "Obj_Pot_A_01", "position": [0, 100, 0], "params": [1]}]}"#;
+        assert!(c.declare("map", bad).is_err(), "params are an object");
+        let mut c = Content::new("me/maps", "");
+        let odd = br#"{"id": "G", "base": "SageRoom", "starts": [{"name": "In", "position": [0, 100, 0]}],
+                       "actors": [{"actor": "Obj_Pot_A_01", "position": [0, 100, 0], "params": {"A": {"value": 1, "type": "quad"}}}]}"#;
+        c.declare("map", odd).unwrap();
+        let e = c.outputs(&Game::default()).unwrap_err();
+        assert_eq!(e.code(), "plan.params");
+        assert!(e.to_string().contains("no type quad"), "{e}");
+    }
+
+    #[test]
+    fn a_map_s_actor_is_there_only_while_its_presence_flag_says_so() {
+        // (as Kakariko's water plane, gone once its event has played: the game's Presence, a flag and its negation; a
+        // Gold Skulltula that comes once its tree is struck, by the mod's own flag)
+        let mut c = Content::new("me/maps", "");
+        let name = c
+            .declare(
+                "map",
+                br#"{"id": "Grove", "base": "SageRoom", "starts": [{"name": "In", "position": [0, 100, 0]}],
+                     "actors": [{"actor": "Enemy_Skulltula_Gold", "position": [4, 107.7, 4], "static": true,
+                                 "presence": {"flag": ":TreeStruck"}},
+                                {"actor": "Obj_Kakariko_WaterPlane_A_09", "position": [0, 96.6, 0],
+                                 "presence": {"flag": "HavePlayedEvent.Dm_Kakariko_0050", "not": true}},
+                                {"actor": "Obj_Pot_A_01", "position": [0, 100, 2]}]}"#,
+            )
+            .unwrap();
+        let word = c.word().to_owned();
+        let out = c.outputs(&Game::default()).unwrap();
+        let read = |kind: &str| {
+            Document::read(file(&out, &format!("romfs/Banc/{word}/{name}_{kind}.bcett.byml.zs"))).unwrap().root.unwrap()
+        };
+        let (fixed, placed) = (read("Static"), read("Dynamic"));
+        let of = |d: &Node, g: &str| {
+            d.get("Actors")
+                .and_then(Node::as_array)
+                .unwrap()
+                .iter()
+                .find(|a| a.get("Gyaml").and_then(Node::text) == Some(g))
+                .cloned()
+                .unwrap()
+        };
+        let gs = of(&fixed, "Enemy_Skulltula_Gold");
+        let p = gs.get("Presence").unwrap();
+        assert_eq!(
+            p.get("FlagName").and_then(Node::text),
+            Some(format!("{word}.TreeStruck").as_str()),
+            "the mod's flag"
+        );
+        assert!(matches!(p.get("IsNegation"), Some(Node::Bool(false))));
+        assert!(matches!(p.get("IsCheckLazy"), Some(Node::Bool(false))));
+        let water = of(&placed, "Obj_Kakariko_WaterPlane_A_09");
+        let p = water.get("Presence").unwrap();
+        assert_eq!(
+            p.get("FlagName").and_then(Node::text),
+            Some("HavePlayedEvent.Dm_Kakariko_0050"),
+            "a game flag as it is"
+        );
+        assert!(matches!(p.get("IsNegation"), Some(Node::Bool(true))));
+        assert!(of(&placed, "Obj_Pot_A_01").get("Presence").is_none(), "none without one");
+        for bad in [
+            r#"{"flag": ""}"#,
+            r#"{"flag": "A", "not": 1}"#,
+            r#"{"flag": "A", "lazy": true}"#,
+            r#"true"#,
+            r#"{"flag": "me:"}"#,
+        ] {
+            let mut c = Content::new("me/maps", "");
+            let map = format!(
+                r#"{{"id": "G", "base": "SageRoom", "starts": [{{"name": "In", "position": [0, 100, 0]}}],
+                    "actors": [{{"actor": "Obj_Pot_A_01", "position": [0, 100, 0], "presence": {bad}}}]}}"#
+            );
+            assert!(c.declare("map", map.as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_map_s_actors_link_to_each_other_and_have_names_as_the_game_s() {
+        // (Kakariko's tree Gold Skulltula: a Reference to the anchor it drops to, named AvoidTarget; Hyrule Field's box:
+        // a Reference to the Gold Skulltula inside it)
+        let mut c = Content::new("me/maps", "");
+        let name = c
+            .declare(
+                "map",
+                br#"{"id": "Grove", "base": "SageRoom", "starts": [{"name": "In", "position": [0, 100, 0]}],
+                     "actors": [{"actor": "Enemy_Skulltula_Gold", "position": [4, 107.7, 4], "static": true, "links": [{"to": 1}]},
+                                {"actor": "DestinationAnchor", "name": "AvoidTarget", "position": [0, 100, 4], "static": true},
+                                {"actor": "Obj_BrokenBox_A_06", "position": [9, 100, 0], "static": true,
+                                 "links": [{"to": 3, "type": "Reference"}]},
+                                {"actor": "Enemy_Skulltula_Gold", "position": [9, 100, 0], "static": true}]}"#,
+            )
+            .unwrap();
+        let word = c.word().to_owned();
+        let out = c.outputs(&Game::default()).unwrap();
+        let fixed = Document::read(file(&out, &format!("romfs/Banc/{word}/{name}_Static.bcett.byml.zs")))
+            .unwrap()
+            .root
+            .unwrap();
+        let all = fixed.get("Actors").and_then(Node::as_array).unwrap();
+        // (the map's own actors, after its arrivals' doors: the four, by their actor and place)
+        let at = |g: &str, x: f32| {
+            all.iter()
+                .find(|a| {
+                    a.get("Gyaml").and_then(Node::text) == Some(g)
+                        && matches!(a.get("Translate").and_then(Node::as_array).map(|t| &t[0]), Some(Node::Float(v)) if *v == x)
+                })
+                .unwrap()
+        };
+        let actors = [
+            at("Enemy_Skulltula_Gold", 4.0),
+            all.iter().find(|a| a.get("Name").and_then(Node::text) == Some("AvoidTarget")).unwrap(),
+            at("Obj_BrokenBox_A_06", 9.0),
+            at("Enemy_Skulltula_Gold", 9.0),
+        ];
+        let hash = |a: &Node| match a.get("Hash") {
+            Some(Node::UInt64(h)) => *h,
+            _ => panic!("no hash"),
+        };
+        let link = |a: &Node| {
+            let l = &a.get("Links").and_then(Node::as_array).unwrap()[0];
+            let n = |k: &str| match l.get(k) {
+                Some(Node::UInt64(h)) => *h,
+                _ => panic!("no {k}"),
+            };
+            (
+                n("Src"),
+                n("Dst"),
+                l.get("Gyaml").and_then(Node::text).map(str::to_owned),
+                l.get("Name").and_then(Node::text).map(str::to_owned),
+            )
+        };
+        let r = Some("Reference".to_owned());
+        assert_eq!(link(actors[0]), (hash(actors[0]), hash(actors[1]), r.clone(), r.clone()));
+        assert_eq!(actors[1].get("Gyaml").and_then(Node::text), Some("DestinationAnchor"));
+        assert_eq!(link(actors[2]), (hash(actors[2]), hash(actors[3]), r.clone(), r));
+        assert!(actors[3].get("Links").is_none(), "none without links");
+        let bad = |links: &str| {
+            let mut c = Content::new("me/maps", "");
+            let d = format!(
+                r#"{{"id": "G", "base": "SageRoom", "starts": [{{"name": "In", "position": [0, 100, 0]}}],
+                    "actors": [{{"actor": "Obj_Pot_A_01", "position": [0, 100, 0], "links": {links}}},
+                               {{"actor": "Obj_Pot_A_01", "position": [0, 100, 1]}}]}}"#
+            );
+            c.declare("map", d.as_bytes()).is_err()
+        };
+        assert!(!bad(r#"[{"to": 1}]"#));
+        assert!(bad(r#"[{"to": 0}]"#), "not itself");
+        assert!(bad(r#"[{"to": 2}]"#), "an actor of the map's");
+        assert!(bad(r#"[{"to": 1, "type": "../x"}]"#), "a game name's type");
+        assert!(bad(r#"{"to": 1}"#), "a list");
+    }
+
+    #[test]
+    fn a_map_s_rails_and_ai_groups_are_written_as_the_game_s() {
+        // (a grotto's way out, as Death Mountain Trail's: the bean leaf on its rail from the grotto's floor up to the
+        // field, the leaf's logic module holding the actors by the names it knows them by, run by a prefab's group)
+        let mut c = Content::new("me/maps", "");
+        let name = c
+            .declare(
+                "map",
+                br#"{"id": "Hole", "base": "SageRoom", "starts": [{"name": "In", "position": [0, 100, 0]}],
+                     "actors": [{"actor": "Obj_Plant_MagicBeanLeaf_A_02", "position": [0, 80, 0], "static": true,
+                                 "rail": [[0, 80, 0], [0, 97.5, 0]]},
+                                {"actor": "Area", "position": [0, 79.9, 0], "static": true},
+                                {"actor": "EventRequestActor", "position": [2, 80, 0], "static": true}],
+                     "groups": [{"logic": "Logic/Module/P/P_96c7.logic.module.ain",
+                                 "refs": [{"id": "Leaf_be6a", "to": 0, "path": "_5913/Leaf_be6a"},
+                                          {"id": "AiGroup", "group": 1, "path": "_5913/AiGroup"}]},
+                                {"logic": "Logic/Module/M/M_65e4.logic.module.ain",
+                                 "refs": [{"id": "Leaf_be6a", "to": 0}, {"id": "Area_6575", "to": 1},
+                                          {"id": "EventRequestActor_63b5", "to": 2}]}]}"#,
+            )
+            .unwrap();
+        let word = c.word().to_owned();
+        let out = c.outputs(&Game::default()).unwrap();
+        let fixed = Document::read(file(&out, &format!("romfs/Banc/{word}/{name}_Static.bcett.byml.zs")))
+            .unwrap()
+            .root
+            .unwrap();
+        let u64_of = |n: Option<&Node>| match n {
+            Some(Node::UInt64(h)) => *h,
+            other => panic!("not a uint64: {other:?}"),
+        };
+        let all = fixed.get("Actors").and_then(Node::as_array).unwrap();
+        let of = |g: &str| all.iter().find(|a| a.get("Gyaml").and_then(Node::text) == Some(g)).unwrap();
+        let (leaf, area, ask) = (of("Obj_Plant_MagicBeanLeaf_A_02"), of("Area"), of("EventRequestActor"));
+        // (the rail: the file's, its two points 17.5 m apart; the leaf's Rails names it)
+        let rails = fixed.get("Rails").and_then(Node::as_array).unwrap();
+        assert_eq!(rails.len(), 1);
+        let rail = &rails[0];
+        assert_eq!(rail.get("IsClosed"), Some(&Node::Bool(false)));
+        let points = rail.get("Points").and_then(Node::as_array).unwrap();
+        assert_eq!(points.len(), 2);
+        assert_eq!(points[0].get("NextDistance"), Some(&Node::Float(17.5)));
+        assert_eq!(points[1].get("PrevDistance"), Some(&Node::Float(17.5)));
+        assert!(points[0].get("PrevDistance").is_none() && points[1].get("NextDistance").is_none());
+        assert_ne!(u64_of(points[0].get("Hash")), u64_of(points[1].get("Hash")));
+        let to = &leaf.get("Rails").and_then(Node::as_array).unwrap()[0];
+        assert_eq!(u64_of(to.get("Dst")), u64_of(rail.get("Hash")));
+        assert_eq!(to.get("Gyaml").and_then(Node::text), Some("Reference"));
+        assert!(area.get("Rails").is_none());
+        // (the groups: the prefab's only, the module it holds named in its references)
+        let groups = fixed.get("AiGroups").and_then(Node::as_array).unwrap();
+        assert_eq!(groups.len(), 1, "a held group is its holder's only");
+        let g = &groups[0];
+        assert_eq!(g.get("Logic").and_then(Node::text), Some("Logic/Module/P/P_96c7.logic.module.ain"));
+        let refs = g.get("References").and_then(Node::as_array).unwrap();
+        assert_eq!(refs[0].get("Id").and_then(Node::text), Some("Leaf_be6a"));
+        assert_eq!(refs[0].get("Path").and_then(Node::text), Some("_5913/Leaf_be6a"));
+        assert_eq!(u64_of(refs[0].get("Reference")), u64_of(leaf.get("Hash")));
+        assert_eq!(refs[1].get("Id").and_then(Node::text), Some("AiGroup"));
+        assert_eq!(refs[1].get("Logic").and_then(Node::text), Some("Logic/Module/M/M_65e4.logic.module.ain"));
+        assert_eq!(refs[1].get("Path").and_then(Node::text), Some("_5913/AiGroup"));
+        assert!(refs[1].get("InstanceName").and_then(Node::text).is_some_and(|n| n.starts_with("M_65e4_")));
+        assert_ne!(u64_of(refs[1].get("Reference")), u64_of(g.get("Hash")));
+        let _ = ask;
+        // (a map without them has neither key)
+        let dynamic = Document::read(file(&out, &format!("romfs/Banc/{word}/{name}_Dynamic.bcett.byml.zs")))
+            .unwrap()
+            .root
+            .unwrap();
+        assert!(dynamic.get("Rails").is_none() && dynamic.get("AiGroups").is_none());
+        let bad = |extra: &str| {
+            let mut c = Content::new("me/maps", "");
+            let d = format!(
+                r#"{{"id": "G", "base": "SageRoom", "starts": [{{"name": "In", "position": [0, 100, 0]}}],
+                    "actors": [{{"actor": "Area", "position": [0, 100, 0]}}, {{"actor": "Area", "position": [0, 100, 1]}}]
+                    {extra}}}"#
+            );
+            c.declare("map", d.as_bytes()).is_err()
+        };
+        let group =
+            |refs: &str| format!(r#", "groups": [{{"logic": "Logic/Module/A/A_1.logic.module.ain", "refs": {refs}}}]"#);
+        assert!(!bad(&group(r#"[{"id": "Area_1", "to": 1}]"#)));
+        assert!(bad(&group(r#"[{"id": "Area_1", "to": 2}]"#)), "an actor of the map's");
+        assert!(bad(&group(r#"[{"id": "Area_1", "to": 0}, {"id": "Area_1", "to": 1}]"#)), "each id once");
+        assert!(bad(&group(r#"[{"id": "AiGroup", "group": 0}]"#)), "not itself");
+        assert!(bad(&group(r#"[{"id": "Area_1"}]"#)), "an actor or a group");
+        assert!(bad(&group("[]")), "something to run over");
+        assert!(
+            bad(r#", "groups": [{"logic": "../x.logic.module.ain", "refs": [{"id": "A", "to": 0}]}]"#),
+            "a module's path"
+        );
+        let rail = |r: &str| {
+            let mut c = Content::new("me/maps", "");
+            let d = format!(
+                r#"{{"id": "G", "base": "SageRoom", "starts": [{{"name": "In", "position": [0, 100, 0]}}],
+                    "actors": [{{"actor": "Area", "position": [0, 100, 0], "rail": {r}}}]}}"#
+            );
+            c.declare("map", d.as_bytes()).is_err()
+        };
+        assert!(!rail("[[0, 1, 0], [0, 2, 0]]"));
+        assert!(rail("[[0, 1, 0]]"), "two points at least");
+        assert!(rail("[[0, 1], [0, 2, 0]]"), "each [x, y, z]");
+    }
+
+    #[test]
+    fn a_new_item_is_named_in_the_games_is_get_struct() {
+        // (the pouch's add looks an item up in the game's structs (IsGet, which names each item's IsGet.<item> flag, and
+        // the others): an item they do not name is not taken, as if the pouch were full. Its item op copies its game
+        // item's members)
+        let mut c = Content::new("me/blades", "");
+        let name = c.declare("item", br#"{"id": "Blade", "from": "Weapon_Sword_Kokiri"}"#).unwrap();
+        let game = Game { game_data_list: Some("GameData/GameDataList.Product.1.byml.zs"), ..Game::default() };
+        let out = c.outputs(&game).unwrap();
+        let flags = String::from_utf8(file(&out, "patches/flags.json").to_vec()).unwrap();
+        assert!(
+            flags.contains(&format!(r#"{{"op": "item", "name": "{name}", "from": "Weapon_Sword_Kokiri"}}"#)),
+            "{flags}"
+        );
+        crate::patch::check(flags.as_bytes()).unwrap();
+    }
+
+    #[test]
+    fn a_map_s_actor_s_flag_is_its_placement_s_saved_done_flag() {
+        // (a Gold Skulltula's Bool64bitKey by its placement's id, reset 24 as the game's; without one it is out at once)
+        let decl = br#"{"id": "Grove", "base": "SageRoom", "starts": [{"name": "In", "position": [0, 100, 0]}],
+                        "actors": [{"actor": "Enemy_Skulltula_Gold", "position": [4, 107.7, 4], "flag": true},
+                                   {"actor": "Obj_TBox_A_01", "position": [0, 100, 4], "flag": {"reset": 280}},
+                                   {"actor": "Obj_Pot_A_01", "position": [2, 100, 4]}]}"#;
+        let mut c = Content::new("me/maps", "");
+        let name = c.declare("map", decl).unwrap();
+        assert_eq!(c.saved_flags(), 1, "the map counts once, for the permission");
+        let word = c.word().to_owned();
+        let game = Game { game_data_list: Some("GameData/GameDataList.Product.1.byml.zs"), ..Game::default() };
+        let out = c.outputs(&game).unwrap();
+        let flags = String::from_utf8(file(&out, "patches/flags.json").to_vec()).unwrap();
+        let file_of = format!("Banc/{word}/{name}");
+        let key = |i: usize| format!("0x{:016x}", place_hash("me/maps", &file_of, &format!("Grove#{i}")));
+        assert!(
+            flags.contains(&format!(r#""name": "{}", "kind": "bool64", "reset": 24, "saved": true"#, key(0))),
+            "{flags}"
+        );
+        assert!(flags.contains(&format!(r#""name": "{}", "kind": "bool64", "reset": 280"#, key(1))), "{flags}");
+        assert!(!flags.contains(&key(2)), "none without flag");
+        crate::patch::check(flags.as_bytes()).unwrap();
+        // (a mod without save.flags: refused; a flag neither true nor { reset }: refused)
+        let mut c = Content::new("me/maps", "");
+        c.allow_saved(false);
+        assert_eq!(c.declare("map", decl).unwrap_err().code(), "plan.needs_save_flags");
+        let mut c = Content::new("me/maps", "");
+        let bad = String::from_utf8(decl.to_vec()).unwrap().replace(r#""flag": true"#, r#""flag": "yes""#);
+        assert!(c.declare("map", bad.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn a_map_s_compound_holds_its_game_actors_static_bodies_where_they_stand() {
+        // (a made-up game: a tree whose body is a cube; a box of no static body; a rock whose body cannot be read)
+        struct Bodies;
+        impl GameFiles for Bodies {
+            fn model_of(&self, _: &str) -> Result<GameModel, String> {
+                unreachable!()
+            }
+            fn file(&self, _: &str) -> Option<Vec<u8>> {
+                None
+            }
+            fn schedule_of(&self, _: &str) -> Result<GameSchedule, String> {
+                unreachable!()
+            }
+            fn runs(&self, _: &str) -> Result<bool, String> {
+                unreachable!()
+            }
+            fn bodies_of(&self, actor: &str) -> Result<Vec<crate::phive::shapes::Body>, String> {
+                let cube: Vec<[f64; 3]> =
+                    (0..8).map(|i| [0, 1, 2].map(|k| if i >> k & 1 == 1 { 0.5 } else { -0.5 })).collect();
+                match actor {
+                    "Obj_Tree_A_01" => Ok(vec![crate::phive::shapes::Body {
+                        quads: crate::phive::shapes::hull(&cube),
+                        surface: crate::phive::shapes::Surface::GROUND,
+                        layer: 2,
+                        persistence: 2,
+                    }]),
+                    "Obj_Rock" => Err("no such mesh".to_owned()),
+                    _ => Ok(Vec::new()),
+                }
+            }
+        }
+        let game = Game { files: Some(&Bodies), ..Game::default() };
+        let decl = |actor: &str| {
+            format!(
+                r#"{{"id": "Grove", "base": "SageRoom", "starts": [{{"name": "In", "position": [0, 100, 0]}}],
+                "actors": [{{"actor": "{actor}", "position": [10, 110, 5]}}, {{"actor": "Obj_BrokenBox_A_01", "position": [0, 110, 0]}}]}}"#
+            )
+        };
+        let mut c = Content::new("me/grove", "");
+        let name = c.declare("map", decl("Obj_Tree_A_01").as_bytes()).unwrap();
+        let out = c.outputs(&game).unwrap();
+        let path = format!("romfs/Phive/StaticCompoundBody/{}/{name}.Nin_Ounce_NVN2.bphsc.zs", c.word());
+        let f = file(&out, &path);
+        let off = u32::from_le_bytes(f[12..16].try_into().unwrap()) as usize;
+        assert_eq!(&f[off + 49152..off + 49156], &1u32.to_le_bytes(), "the tree's body, the box's none: one mesh");
+        // (a map of no game files: no compound, as before; a body the game cannot give: why)
+        assert!(!c.outputs(&Game::default()).unwrap().iter().any(|o| o.path == path));
+        let mut c = Content::new("me/grove", "");
+        c.declare("map", decl("Obj_Rock").as_bytes()).unwrap();
+        let err = c.outputs(&game).unwrap_err();
+        assert_eq!(err.code(), "plan.body");
+        assert!(err.to_string().contains("Obj_Rock"), "{err}");
+        // (a tree there only while a flag says so: none of its body in the compound, which would stay a wall once it is
+        // gone (a web burnt, a hole's cover taken away), and stay where a load leaves the placement out)
+        let mut c = Content::new("me/grove", "");
+        let d = r#"{"id": "Grove", "base": "SageRoom", "starts": [{"name": "In", "position": [0, 100, 0]}],
+                    "actors": [{"actor": "Obj_Tree_A_01", "position": [10, 110, 5], "presence": {"flag": ":Burnt", "not": true}}]}"#;
+        let name = c.declare("map", d.as_bytes()).unwrap();
+        let path = format!("romfs/Phive/StaticCompoundBody/{}/{name}.Nin_Ounce_NVN2.bphsc.zs", c.word());
+        assert!(!c.outputs(&game).unwrap().iter().any(|o| o.path == path), "no compound: its only body is the tree's");
+    }
+
+    #[test]
+    fn a_field_s_sky_makes_the_map_its_world_of_the_day_its_palettes_sky_light_scaled() {
+        use crate::byml::Dict;
+        let doc = |n: Node| Document { big_endian: false, version: 7, root: Some(n) }.write().unwrap();
+        let text = |s: &str| Node::String(s.as_bytes().to_vec());
+        let dict = |kv: Vec<(&str, Node)>| {
+            let mut d = Dict::new();
+            for (k, v) in kv {
+                d.insert(k, v);
+            }
+            Node::Dict(d)
+        };
+        // (a made-up game: a field whose world manager's parent has a time table of two palettes, one of them over a
+        // parent palette that gives its sky light; the pack holds the table and the palettes, as the game's does)
+        let wm = "Work/WorldMgr/WorldParam/Ridge_Child.game__wm__WorldParam.gyml";
+        let table = "Work/WorldMgr/ResEnvPaletteTimeTable/Field_Bluesky.game__wm__ResEnvPaletteTimeTable.gyml";
+        let noon = "Work/WorldMgr/ResEnvPalette/Field_Bluesky_3_Noon.game__wm__ResEnvPalette.gyml";
+        let night = "Work/WorldMgr/ResEnvPalette/Field_Bluesky_7_Night.game__wm__ResEnvPalette.gyml";
+        let main_noon = "Work/WorldMgr/ResEnvPalette/Main_Bluesky_3_Noon.game__wm__ResEnvPalette.gyml";
+        let entry = |hour: i32, palette: &str| dict(vec![("Hour", Node::Int(hour)), ("EnvPalette", text(palette))]);
+        let member = |w: &str| w.trim_start_matches("Work/").replace(".gyml", ".bgyml");
+        let pack = crate::sarc::build(&[
+            (
+                &member(table),
+                &doc(dict(vec![("TimeTableArray", Node::Array(vec![entry(12, noon), entry(21, night)]))])),
+            ),
+            (&member(noon), &doc(dict(vec![("$parent", text(main_noon)), ("ExposureValue", Node::Float(14.0))]))),
+            (&member(main_noon), &doc(dict(vec![("BgDifIntensity", Node::Float(110000.0))]))),
+            (&member(night), &doc(dict(vec![("BgDifIntensity", Node::Float(64.0))]))),
+        ])
+        .unwrap();
+        let files: Vec<(String, Vec<u8>)> = vec![
+            (
+                "Banc/GameBancParam/Ridge_Child.game__banc__GameBancParam.bgyml".into(),
+                doc(dict(vec![("EnvSetName", text("Master_Field")), ("WorldMgrName", text(wm))])),
+            ),
+            (
+                member(wm),
+                doc(dict(vec![("$parent", text("Work/WorldMgr/WorldParam/Field.game__wm__WorldParam.gyml"))])),
+            ),
+            (
+                "WorldMgr/WorldParam/Field.game__wm__WorldParam.bgyml".into(),
+                doc(dict(vec![("BasePalette_Bluesky", text(table)), ("IsExistSunMoon", Node::Bool(true))])),
+            ),
+            ("Pack/EnvPalette.pack.zs".into(), pack),
+        ];
+        struct Rom(Vec<(String, Vec<u8>)>);
+        impl GameFiles for Rom {
+            fn model_of(&self, _: &str) -> Result<GameModel, String> {
+                unreachable!()
+            }
+            fn file(&self, path: &str) -> Option<Vec<u8>> {
+                self.0.iter().find(|(p, _)| p == path).map(|(_, b)| b.clone())
+            }
+            fn schedule_of(&self, _: &str) -> Result<GameSchedule, String> {
+                unreachable!()
+            }
+            fn runs(&self, _: &str) -> Result<bool, String> {
+                unreachable!()
+            }
+        }
+        let rom = Rom(files);
+        let game = Game { files: Some(&rom), ..Game::default() };
+        let mut c = Content::new("me/sky", "");
+        let decl = r#"{"id": "Ledge", "base": "SageRoom", "sky": "Ridge_Child", "clock": true, "starts": [{"name": "In", "position": [0, 100, 0]}]}"#;
+        let name = c.declare("map", decl.as_bytes()).unwrap();
+        let out = c.outputs(&game).unwrap();
+        let read = |path: &str| Document::read(file(&out, &format!("romfs/{path}"))).unwrap().root.unwrap();
+        let param = read(&format!("Banc/GameBancParam/{name}.game__banc__GameBancParam.bgyml"));
+        let own = format!("Work/WorldMgr/WorldParam/{name}.game__wm__WorldParam.gyml");
+        assert_eq!(param.get("WorldMgrName").and_then(Node::text), Some(own.as_str()), "its own world");
+        let world = read(&member(&own));
+        assert_eq!(world.get("$parent").and_then(Node::text), Some(wm), "over the field's own world manager");
+        let own_table = world.get("BasePalette_Bluesky").and_then(Node::text).unwrap().to_owned();
+        assert!(world.get("BasePalette_Cloudy").is_none(), "no table of its own where the field's world has none");
+        let t = read(&member(&own_table));
+        let times = t.get("TimeTableArray").and_then(Node::as_array).unwrap();
+        assert_eq!(times.len(), 2);
+        assert!(matches!(times[0].get("Hour"), Some(Node::Int(12))), "the game's times as they are");
+        let palette = |i: usize| read(&member(times[i].get("EnvPalette").and_then(Node::text).unwrap()));
+        let (p_noon, p_night) = (palette(0), palette(1));
+        assert_eq!(p_noon.get("$parent").and_then(Node::text), Some(noon), "the game's palette, but for its sky light");
+        assert!(p_noon.get("ExposureValue").is_none(), "its own keys inherited");
+        // (the sky light found up the palette's parents, a quarter of it)
+        assert_eq!(p_noon.get("BgDifIntensity").and_then(Node::as_f64), Some(110000.0 * SKY_DIFFUSE));
+        assert_eq!(p_night.get("BgDifIntensity").and_then(Node::as_f64), Some(64.0 * SKY_DIFFUSE));
+        // (a dungeon's world, no time tables: the base's world stays)
+        let mut rom = rom;
+        rom.0[2].1 = doc(dict(vec![("DefaultEnvPalette", text(noon))]));
+        let game = Game { files: Some(&rom), ..Game::default() };
+        let mut c = Content::new("me/sky", "");
+        let name = c.declare("map", decl.as_bytes()).unwrap();
+        let out = c.outputs(&game).unwrap();
+        let param =
+            Document::read(file(&out, &format!("romfs/Banc/GameBancParam/{name}.game__banc__GameBancParam.bgyml")))
+                .unwrap()
+                .root
+                .unwrap();
+        assert!(param.get("WorldMgrName").is_none(), "the base's world");
+        assert!(!out.iter().any(|o| o.path.contains("WorldMgr/")), "no world files");
+    }
+
+    #[test]
+    fn a_map_s_sky_is_the_named_game_map_s_environment() {
+        use crate::byml::Dict;
+        // (a made-up game with one outdoor map: its parameters' sky keys and one of its own ground's)
+        struct Sky(Vec<u8>);
+        impl GameFiles for Sky {
+            fn model_of(&self, _: &str) -> Result<GameModel, String> {
+                unreachable!()
+            }
+            fn file(&self, path: &str) -> Option<Vec<u8>> {
+                (path == "Banc/GameBancParam/Ridge_Child.game__banc__GameBancParam.bgyml").then(|| self.0.clone())
+            }
+            fn schedule_of(&self, _: &str) -> Result<GameSchedule, String> {
+                unreachable!()
+            }
+            fn runs(&self, _: &str) -> Result<bool, String> {
+                unreachable!()
+            }
+        }
+        let mut param = Dict::new();
+        param.insert("EnvSetName", Node::String(b"Master_Field".to_vec()));
+        param.insert("CloudEnvType", Node::UInt(7));
+        param.insert(
+            "WorldMgrName",
+            Node::String(b"Work/WorldMgr/WorldParam/Ridge_Child.game__wm__WorldParam.gyml".to_vec()),
+        );
+        param.insert("FoliageScene", Node::String(b"Work/Foliage/Ridge.gyml".to_vec()));
+        let rom = Sky(Document { big_endian: false, version: 7, root: Some(Node::Dict(param)) }.write().unwrap());
+        let game = Game { files: Some(&rom), ..Game::default() };
+        let decl = |sky: &str| {
+            format!(
+                r#"{{"id": "Ledge", "base": "SageRoom", "sky": "{sky}", "clock": true, "starts": [{{"name": "In", "position": [0, 100, 0]}}]}}"#
+            )
+        };
+        let mut c = Content::new("me/sky", "");
+        let name = c.declare("map", decl("Ridge_Child").as_bytes()).unwrap();
+        let out = c.outputs(&game).unwrap();
+        let made =
+            Document::read(file(&out, &format!("romfs/Banc/GameBancParam/{name}.game__banc__GameBancParam.bgyml")))
+                .unwrap()
+                .root
+                .unwrap();
+        assert_eq!(made.get("EnvSetName").and_then(Node::text), Some("Master_Field"));
+        assert!(matches!(made.get("CloudEnvType"), Some(Node::UInt(7))), "the value as the game has it");
+        assert!(made.get("WorldMgrName").is_none(), "not its world manager: the base's light for the game's actors");
+        assert!(made.get("FoliageScene").is_none(), "the sky alone, not the other map's ground");
+        // (its clock runs, as a field's: never a village's stopped clock)
+        assert!(matches!(made.get("IsEnableTimerCounting"), Some(Node::Bool(true))));
+        assert!(matches!(made.get("IsSunSongMakesMiddleTime"), Some(Node::Bool(false))), "a village's key stops it");
+        assert!(made.get("$parent").and_then(Node::text).is_some_and(|p| p.contains("SageRoom")), "the base's still");
+        // (a game map the game lacks: the outputs' error; a stand-in with no files: no sky, no error)
+        let mut c = Content::new("me/sky", "");
+        c.declare("map", decl("Nowhere").as_bytes()).unwrap();
+        assert_eq!(c.outputs(&game).unwrap_err().code(), "plan.sky");
+        assert!(c.outputs(&Game::default()).is_ok());
+        let mut c = Content::new("me/sky", "");
+        assert!(c.declare("map", decl("../x").as_bytes()).is_err(), "a name, not a path");
+        let bad = decl("Ridge_Child").replace(r#""clock": true"#, r#""clock": "day""#);
+        assert!(c.declare("map", bad.as_bytes()).is_err(), "a clock is true or false");
+    }
+
+    #[test]
+    fn a_maps_lights_are_the_games_locational_point_lights_of_its_own_scene() {
+        let mut c = Content::new("me/maps", "");
+        let name = c
+            .declare(
+                "map",
+                br##"{"id": "Forge", "base": "SageRoom", "starts": [{"name": "Gate", "position": [0, 100, 0]}],
+                     "lights": [{"position": [1, 102, -3], "color": "#ff8000", "intensity": 40, "flicker": true},
+                                {"position": [5, 101, 2], "color": "#ffffff", "intensity": 3, "radius": 0.5}]}"##,
+            )
+            .expect("declared");
+        let out = c.outputs(&Game::default()).expect("made");
+        let param =
+            Document::read(file(&out, &format!("romfs/Banc/GameBancParam/{name}.game__banc__GameBancParam.bgyml")))
+                .unwrap()
+                .root
+                .unwrap();
+        let placement = format!(
+            "System/GameGraphics/LocationalLightScenePlacement/{name}.game__gfx__LocationalLightScenePlacement"
+        );
+        assert_eq!(
+            param.get("LocationalLightScenePlacement").and_then(Node::text),
+            Some(format!("Work/{placement}.gyml").as_str())
+        );
+        let scene = Document::read(file(&out, &format!("romfs/{placement}.bgyml"))).unwrap().root.unwrap();
+        let group = scene.get("GroupSetting").and_then(|g| g.get("Lamps")).unwrap();
+        assert!(matches!(group.get("Hash"), Some(Node::UInt(_))));
+        let lights = group.get("PlacementSetting").unwrap();
+        let first = lights.get("Light000").unwrap();
+        assert!(matches!(first.get("RandomHash"), Some(Node::UInt(_))));
+        assert_eq!(first.get("Position").and_then(|p| p.get("Z")), Some(&Node::Float(-3.0)));
+        let setting = first.get("PointLightSetting").and_then(Node::text).unwrap();
+        let path = setting.strip_prefix("Work/").unwrap().replace(".gyml", ".bgyml");
+        let set = Document::read(file(&out, &format!("romfs/{path}"))).unwrap().root.unwrap();
+        assert_eq!(set.get("Intensity"), Some(&Node::Float(40.0)));
+        assert_eq!(set.get("IsEnableFlickering"), Some(&Node::Bool(true)));
+        assert_eq!(set.get("Color").and_then(|c| c.get("G")), Some(&Node::Float(128.0 / 255.0)));
+        assert!(lights.get("Light001").is_some());
+        // (refused: no colour, a bad one, an intensity of 0)
+        for bad in [
+            r#"[{"position": [0, 0, 0], "intensity": 1}]"#,
+            r#"[{"position": [0, 0, 0], "color": "red", "intensity": 1}]"#,
+            r##"[{"position": [0, 0, 0], "color": "#ffffff", "intensity": 0}]"##,
+        ] {
+            let mut c = Content::new("me/maps", "");
+            let d = format!(
+                r#"{{"id": "X", "base": "SageRoom", "starts": [{{"name": "G", "position": [0, 100, 0]}}], "lights": {bad}}}"#
+            );
+            assert!(c.declare("map", d.as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_map_is_its_row_its_parameters_its_placements_and_its_arrivals() {
+        let mut c = Content::new("me/maps", "");
+        let name = c
+            .declare(
+                "map",
+                br#"{"id": "Hollow", "base": "SageRoom",
+                     "starts": [{"name": "Gate", "position": [0, 100, 0], "turn": 90}],
+                     "actors": [{"actor": "FldObj_AirWall_All", "position": [0, 99, 0], "scale": [40, 1, 40]},
+                                {"actor": "Obj_WaterPlane_A_01", "position": [0, 101, 0], "static": true}],
+                     "solids": [{"position": [0, 92, 0], "size": [40, 1, 40]}],
+                     "waters": [{"position": [0, 95, 0], "size": [20, 4, 10]}]}"#,
+            )
+            .expect("declared");
+        let word = c.word().to_owned();
+        assert_eq!(name, format!("{word}_Hollow"));
+        assert_eq!(c.maps().collect::<Vec<_>>(), [(name.as_str(), "Gate")]);
+        let out = c.outputs(&Game::default()).expect("made");
+        let row = String::from_utf8(file(&out, "patches/map-0-row.json").to_vec()).unwrap();
+        assert!(
+            row.contains(r#""from": "SageRoom""#) && row.contains(&format!("Work/Banc/Scene/{word}/{name}.bcett.json"))
+        );
+        crate::patch::check(row.as_bytes()).expect("the row is a patch");
+        for p in ["patches/map-0-starts.json", "patches/map-0-areas.json"] {
+            crate::patch::check(file(&out, p)).unwrap_or_else(|e| panic!("{p}: {e}"));
+        }
+        let starts = String::from_utf8(file(&out, "patches/map-0-starts.json").to_vec()).unwrap();
+        assert!(starts.contains(r#""Trans": [0.0, 100.0, 0.0]"#), "floats, written as floats: {starts}");
+        let param =
+            Document::read(file(&out, &format!("romfs/Banc/GameBancParam/{name}.game__banc__GameBancParam.bgyml")))
+                .unwrap();
+        let root = param.root.unwrap();
+        assert_eq!(
+            root.get("$parent").and_then(Node::text),
+            Some("Work/Banc/GameBancParam/SageRoom.game__banc__GameBancParam.gyml")
+        );
+        let stat = Document::read(file(&out, &format!("romfs/Banc/{word}/{name}_Static.bcett.byml.zs")))
+            .unwrap()
+            .root
+            .unwrap();
+        let doors = stat.get("Actors").and_then(Node::as_array).unwrap();
+        assert!(doors.iter().all(|a| a.get("Gyaml").and_then(Node::text) != Some("FldObj_AirWall_All")));
+        assert!(
+            doors.iter().any(|a| a.get("Gyaml").and_then(Node::text) == Some("Obj_WaterPlane_A_01")),
+            "an actor `static` is the Static file's"
+        );
+        // (a water's plane on its top, scaled to its size: the plane's model is 10 m a side)
+        let scale = |a: &Node| -> Option<Vec<f64>> {
+            Some(a.get("Scale")?.as_array()?.iter().filter_map(Node::as_f64).collect())
+        };
+        let plane = doors.iter().find(|a| scale(a).is_some_and(|s| s.len() == 3)).expect("the water's plane");
+        assert_eq!(plane.get("Gyaml").and_then(Node::text), Some("Obj_WaterPlane_A_01"));
+        let got = scale(plane).unwrap();
+        assert!(
+            got.iter().zip([2.0, 0.4, 1.0]).all(|(g, w)| (g - w).abs() < 1e-6),
+            "20 by 10 m of water: the plane at 2 by 1 ({got:?}, kept as 32-bit floats)"
+        );
+        let dynamic = Document::read(file(&out, &format!("romfs/Banc/{word}/{name}_Dynamic.bcett.byml.zs")))
+            .unwrap()
+            .root
+            .unwrap();
+        let actors = dynamic.get("Actors").and_then(Node::as_array).unwrap();
+        assert!(actors.iter().all(|a| a.get("Gyaml").and_then(Node::text) != Some("Obj_WaterPlane_A_01")));
+        assert_eq!(
+            actors[1].get("Gyaml").and_then(Node::text),
+            Some("FldObj_AirWall_All"),
+            "the mod's actors are Dynamic"
+        );
+        assert!(matches!(actors[1].get("Hash"), Some(Node::UInt64(_))));
+        let start = &actors[0];
+        assert_eq!(
+            (start.get("Gyaml").and_then(Node::text), start.get("Name").and_then(Node::text)),
+            (Some("StartPos"), Some("Gate"))
+        );
+    }
+
+    #[test]
+    fn a_maps_navmesh_is_made_by_the_game_of_its_carriers_body_a_mesh_of_its_solids_and_areas() {
+        let decl = |nav: &str| {
+            format!(
+                r#"{{"id": "Hollow", "base": "SageRoom", "starts": [{{"name": "Gate", "position": [0, 100, 0]}}],
+                     "solids": [{{"position": [0, 99.5, 0], "size": [40, 1, 40]}},
+                                {{"position": [5, 100.5, 5], "size": [2, 1, 2], "navmesh": false}}],
+                     "navmesh": {nav}}}"#
+            )
+        };
+        let mut c = Content::new("me/maps", "");
+        let name =
+            c.declare("map", decl(r#"{"areas": [[[30, 100, 0], [34, 100, 0], [30, 100, 4]]]}"#).as_bytes()).unwrap();
+        // (its carrier: an actor declared with it, the paddle ship of no navmesh file, no AI, its body the map's mesh)
+        assert_eq!(c.len(), 2, "the map and its carrier");
+        let plan = c.plan();
+        assert!(plan.contains("\"HollowNavMesh\""), "{plan}");
+        let again = Content::from_plan("me/maps", "", plan.as_bytes()).unwrap();
+        assert_eq!(again.len(), 2, "a plan read back: the same two");
+        let out = c.outputs(&Game::default()).unwrap();
+        let carrier = c.decls.iter().find(|d| d.id == "HollowNavMesh").unwrap().name.clone();
+        let spec = String::from_utf8(file(&out, &format!("packs/{carrier}.txt")).to_vec()).unwrap();
+        assert!(spec.contains(&format!("from {}", super::super::NAVMESH_CARRIER)), "{spec}");
+        assert!(spec.contains("remove AIInfoRef"), "{spec}");
+        let physics = String::from_utf8(file(&out, &format!("packs/{carrier}/Physics.json")).to_vec()).unwrap();
+        assert!(physics.contains(&format!("Work/Phive/Shape/Dcc/{name}__NavMesh.phsh")), "{physics}");
+        // (the mesh: the floor's faces, the block's left out, the area's triangle; the carrier under it all)
+        let mesh = file(&out, &format!("romfs/Phive/Shape/Dcc/{name}__NavMesh.Nin_Ounce_NVN2.bphsh.zs"));
+        let quads = crate::phive::shapes::mesh_file(mesh).unwrap();
+        assert_eq!(quads.len(), 6 + 6 + 1);
+        assert_eq!(quads.iter().filter(|q| q.0 == crate::phive::NAV_OUT).count(), 6, "the block's six faces left out");
+        let surfaces = crate::phive::shapes::mesh_surfaces(mesh).unwrap();
+        assert!(surfaces.iter().all(|s| s.layers == 0), "the carrier's body stops no one");
+        let dynamic = Document::read(file(&out, &format!("romfs/Banc/{}/{name}_Dynamic.bcett.byml.zs", c.word())))
+            .unwrap()
+            .root
+            .unwrap();
+        let actors = dynamic.get("Actors").and_then(Node::as_array).unwrap();
+        let at = actors.iter().find(|a| a.get("Gyaml").and_then(Node::text) == Some(carrier.as_str())).unwrap();
+        let t: Vec<f64> =
+            at.get("Translate").and_then(Node::as_array).unwrap().iter().filter_map(Node::as_f64).collect();
+        assert_eq!(t, vec![7.0, 99.0 - NAVMESH_DEPTH, 0.0], "under the middle of it, out of sight");
+        let lowest = quads.iter().flat_map(|q| q.1.iter()).map(|p| p[1]).fold(f64::MAX, f64::min);
+        assert_eq!(lowest, NAVMESH_DEPTH, "its mesh in its own space, the floor's bottom over it");
+        // (refused: a solid's navmesh true, an area not a triangle; true alone is one)
+        let mut c = Content::new("me/maps", "");
+        assert!(c.declare("map", decl(r#"{"areas": [[[0, 0, 0], [1, 0, 0]]]}"#).as_bytes()).is_err());
+        assert!(c.declare("map", decl("true").as_bytes()).is_ok());
+        let mut c = Content::new("me/maps", "");
+        let bad = decl("true").replace(r#""navmesh": false"#, r#""navmesh": true"#);
+        assert!(c.declare("map", bad.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn a_maps_turf_is_the_games_grass_on_its_solids_in_a_foliage_scene_of_its_own() {
+        use crate::foliage::{Turf, position};
+        let dict = |kv: Vec<(&str, Node)>| {
+            let mut d = Dict::new();
+            for (k, v) in kv {
+                d.insert(k, v);
+            }
+            Node::Dict(d)
+        };
+        let doc = |root: Node| Document { big_endian: false, version: 7, root: Some(root) }.write().unwrap();
+        let text = |t: &str| Node::String(t.as_bytes().to_vec());
+        let mut fresh = [0u8; 12];
+        fresh[3..12].copy_from_slice(&[7, 38, 0, 3, 255, 0, 141, 43, 1]);
+        let field = Turf { floats: [0.01, 0.82, 0.08, 1.2, 0.0, 0.4], tiles: vec![([128, 140, 128], vec![fresh])] };
+        let list = |k: &str| text(&format!("Work/Foliage/ResTurf/{k}.game__foliage__ResTurf.gyml"));
+        struct Rom(Vec<(String, Vec<u8>)>);
+        impl GameFiles for Rom {
+            fn model_of(&self, _: &str) -> Result<GameModel, String> {
+                unreachable!()
+            }
+            fn file(&self, path: &str) -> Option<Vec<u8>> {
+                self.0.iter().find(|(p, _)| p == path).map(|(_, b)| b.clone())
+            }
+            fn schedule_of(&self, _: &str) -> Result<GameSchedule, String> {
+                unreachable!()
+            }
+            fn runs(&self, _: &str) -> Result<bool, String> {
+                unreachable!()
+            }
+        }
+        let rom = Rom(vec![
+            (
+                "Foliage/ResFoliageScene/Meadow_Child.game__foliage__ResFoliageScene.bgyml".into(),
+                doc(dict(vec![
+                    ("IsEnableTurf", Node::Bool(true)),
+                    ("IsEnableMoss", Node::Bool(true)),
+                    ("TurfDensity", Node::Float(200.0)),
+                ])),
+            ),
+            ("Foliage/Placement/Scene/Meadow/Meadow_Child.Meadow_Child.Turf.flnt.zs".into(), field.write()),
+            (
+                "Foliage/ResTurfList/Default.game__foliage__ResTurfList.bgyml".into(),
+                doc(dict(vec![("TurfList", Node::Array(vec![list("Default"), list("Fresh")]))])),
+            ),
+        ]);
+        let game = Game { files: Some(&rom), ..Game::default() };
+        let decl = |turf: &str| {
+            format!(
+                r#"{{"id": "Hollow", "base": "SageRoom", "starts": [{{"name": "Gate", "position": [0, 100, 0]}}],
+                     "solids": [{{"position": [0, 99.5, 0], "size": [40, 1, 40]}}], "turf": {turf}}}"#
+            )
+        };
+        let mut c = Content::new("me/maps", "");
+        let name = c
+            .declare("map", decl(r#"{"from": "Meadow_Child", "areas": [{"position": [0, 100, 0], "size": [4, 4], "kind": "Fresh"}]}"#).as_bytes())
+            .unwrap();
+        let word = c.word().to_owned();
+        let out = c.outputs(&game).unwrap();
+        let read = |path: &str| Document::read(file(&out, &format!("romfs/{path}"))).unwrap().root.unwrap();
+        let param = read(&format!("Banc/GameBancParam/{name}.game__banc__GameBancParam.bgyml"));
+        let scene = format!("Foliage/ResFoliageScene/{name}.game__foliage__ResFoliageScene.bgyml");
+        assert_eq!(
+            param.get("FoliageScene").and_then(Node::text),
+            Some(format!("Work/{}", scene.replace(".bgyml", ".gyml")).as_str()),
+            "its own foliage scene"
+        );
+        let s = read(&scene);
+        assert!(matches!(s.get("IsEnableTurf"), Some(Node::Bool(true))));
+        assert!(matches!(s.get("IsEnableMoss"), Some(Node::Bool(false))), "the turf alone: no other's moss");
+        assert_eq!(s.get("TurfDensity").and_then(Node::as_f64), Some(200.0), "the game scene's settings");
+        let t = Turf::read(file(&out, &format!("romfs/Foliage/Placement/Scene/{word}/{name}.{name}.Turf.flnt.zs")))
+            .unwrap();
+        let n: usize = t.tiles.iter().map(|(_, r)| r.len()).sum();
+        assert!((48..=64).contains(&n), "a 4 m square at 0.5 m: {n}");
+        for (tile, recs) in &t.tiles {
+            for r in recs {
+                assert!((position(*tile, r)[1] - 100.0).abs() < 0.04, "on the solid's top");
+                assert_eq!(r[11], 1, "Fresh, by the game's list");
+            }
+        }
+        // (a kind the game has not; a stand-in with no files: no turf, no scene)
+        let mut c = Content::new("me/maps", "");
+        c.declare(
+            "map",
+            decl(r#"{"from": "Meadow_Child", "areas": [{"position": [0, 100, 0], "size": [4, 4], "kind": "Snow"}]}"#)
+                .as_bytes(),
+        )
+        .unwrap();
+        assert!(matches!(c.outputs(&game), Err(OutputError::Turf { .. })));
+        let out = c.outputs(&Game::default()).unwrap();
+        assert!(!out.iter().any(|o| o.path.contains("Foliage")));
+        // (refused when declared: no areas, a size of 0)
+        let mut c = Content::new("me/maps", "");
+        assert!(c.declare("map", decl(r#"{"areas": []}"#).as_bytes()).is_err());
+        assert!(c.declare("map", decl(r#"{"areas": [{"position": [0, 0, 0], "size": [0, 4]}]}"#).as_bytes()).is_err());
+    }
+
+    #[test]
+    fn a_maps_solids_are_its_collision_the_compound_the_game_loads_by_its_name() {
+        let mut c = Content::new("me/maps", "");
+        let name = c
+            .declare(
+                "map",
+                br#"{"id": "Hollow", "base": "SageRoom", "starts": [{"name": "Gate", "position": [0, 100, 0]}],
+                     "solids": [{"position": [0, 97.5, 0], "size": [60, 1, 60]},
+                                {"position": [10, 100, 0], "size": [4, 4, 4], "turn": 45}]}"#,
+            )
+            .expect("declared");
+        let word = c.word().to_owned();
+        let out = c.outputs(&Game::default()).expect("made");
+        let f = file(&out, &format!("romfs/Phive/StaticCompoundBody/{word}/{name}.Nin_Ounce_NVN2.bphsc.zs"));
+        assert_eq!(&f[..6], b"Phive\0");
+        assert!(f.windows(name.len()).any(|w| w == name.as_bytes()), "the compound named as the map");
+        // (a map with no solids has no compound: none of the base's either)
+        let mut c = Content::new("me/maps", "");
+        c.declare(
+            "map",
+            br#"{"id": "Bare", "base": "SageRoom", "starts": [{"name": "Gate", "position": [0, 100, 0]}]}"#,
+        )
+        .expect("declared");
+        let out = c.outputs(&Game::default()).expect("made");
+        assert!(!out.iter().any(|o| o.path.contains("StaticCompoundBody")));
+    }
+
+    /// The game's root sequence, in the shape `crate::ainb::newgame` changes (`reads`: a game's files, or a
+    /// stand-in's).
+    struct Starts {
+        reads: bool,
+        graphs: bool,
+    }
+    impl GameFiles for Starts {
+        fn model_of(&self, _: &str) -> Result<GameModel, String> {
+            unreachable!()
+        }
+        fn file(&self, path: &str) -> Option<Vec<u8>> {
+            use crate::ainb::tests::sample_with;
+            match path {
+                "Sequence/FormalSequence.root.ainb" if self.graphs => {
+                    Some(sample_with(["Root", "Title.module"], "FirstBancParam", false))
+                }
+                _ => None,
+            }
+        }
+        fn reads_files(&self) -> bool {
+            self.reads
+        }
+        fn schedule_of(&self, _: &str) -> Result<GameSchedule, String> {
+            unreachable!()
+        }
+        fn runs(&self, _: &str) -> Result<bool, String> {
+            unreachable!()
+        }
+    }
+
+    const BEGIN: &[u8] = br#"{"id": "Hollow", "base": "SageRoom", "newGame": true,
+        "starts": [{"name": "Gate", "position": [0, 100, 0]}, {"name": "Far", "position": [90, 100, 90]}]}"#;
+
+    #[test]
+    fn a_new_game_begins_in_the_map() {
+        let mut c = Content::new("me/maps", "");
+        let name = c.declare("map", BEGIN).expect("declared");
+        let rom = Starts { reads: true, graphs: true };
+        let out = c.outputs(&Game { files: Some(&rom), ..Game::default() }).expect("made");
+        let shown = |path: &str| crate::ainb::Ainb::read(file(&out, path)).expect("a graph").to_json().expect("shown");
+        assert!(
+            shown("romfs/Sequence/FormalSequence.root.ainb")
+                .contains(&format!("Work/Banc/GameBancParam/{name}.game__banc__GameBancParam.gyml"))
+        );
+        assert!(!out.iter().any(|o| o.path == "romfs/Sequence/Opening.module.ainb"), "the arrival is the game's pick");
+        // (a stand-in with no game files, as mod test's fake game, makes neither; a game without them is refused)
+        let out =
+            c.outputs(&Game { files: Some(&Starts { reads: false, graphs: false }), ..Game::default() }).expect("made");
+        assert!(!out.iter().any(|o| o.path.starts_with("romfs/Sequence/")));
+        let e =
+            c.outputs(&Game { files: Some(&Starts { reads: true, graphs: false }), ..Game::default() }).unwrap_err();
+        assert_eq!(e.code(), "plan.new_game");
+        // (a map without newGame changes neither)
+        let mut c = Content::new("me/maps", "");
+        c.declare(
+            "map",
+            br#"{"id": "Bare", "base": "SageRoom", "starts": [{"name": "Gate", "position": [0, 100, 0]}]}"#,
+        )
+        .expect("declared");
+        let out = c.outputs(&Game { files: Some(&rom), ..Game::default() }).expect("made");
+        assert!(!out.iter().any(|o| o.path.starts_with("romfs/Sequence/")));
+    }
+
+    #[test]
+    fn a_new_game_begins_at_an_arrival_point_of_the_map() {
+        let mut c = Content::new("me/maps", "");
+        let at = br#"{"id": "Hollow", "base": "SageRoom", "newGame": "Far",
+            "starts": [{"name": "Gate", "position": [0, 100, 0]}, {"name": "Far", "position": [90, 100, 90], "turn": 90}]}"#;
+        c.declare("map", at).expect("declared");
+        // (the opening changed too: a game without it is refused, naming it; a stand-in of no game files makes none)
+        let rom = Starts { reads: true, graphs: true };
+        let e = c.outputs(&Game { files: Some(&rom), ..Game::default() }).unwrap_err();
+        assert_eq!(e.code(), "plan.new_game");
+        assert!(e.to_string().contains("Sequence/Opening.module.ainb"), "{e}");
+        let out =
+            c.outputs(&Game { files: Some(&Starts { reads: false, graphs: false }), ..Game::default() }).expect("made");
+        assert!(!out.iter().any(|o| o.path.starts_with("romfs/Sequence/")));
+    }
+
+    #[test]
+    fn a_new_game_begins_in_one_map() {
+        let mut c = Content::new("me/maps", "");
+        let bad = br#"{"id": "Odd", "base": "SageRoom", "newGame": "Nowhere", "starts": [{"name": "Gate", "position": [0, 100, 0]}]}"#;
+        assert!(c.declare("map", bad).unwrap_err().to_string().contains("one of its \"starts\""));
+        c.declare("map", BEGIN).expect("declared");
+        let again = br#"{"id": "Other", "base": "SageRoom", "newGame": "Gate", "starts": [{"name": "Gate", "position": [0, 100, 0]}]}"#;
+        assert!(c.declare("map", again).unwrap_err().to_string().contains("one map"));
+    }
+
+    #[test]
+    fn a_solid_is_a_centre_a_size_and_a_turn() {
+        let refused = |solids: &str| {
+            let mut c = Content::new("me/maps", "");
+            let d = format!(
+                r#"{{"id": "Hollow", "base": "SageRoom", "starts": [{{"name": "Gate", "position": [0, 100, 0]}}], "solids": {solids}}}"#
+            );
+            c.declare("map", d.as_bytes()).err().map(|e| e.to_string()).unwrap_or_default()
+        };
+        assert!(refused(r#"[{"position": [0, 0, 0], "size": [1, 0, 1]}]"#).contains("solids[0].size"));
+        assert!(refused(r#"[{"position": [0, 0], "size": [1, 1, 1]}]"#).contains("solids[0].position"));
+        assert!(refused(r#"[{"position": [0, 0, 0], "size": [1, 1, 1], "turn": 400}]"#).contains("solids[0].turn"));
+        assert!(refused(r#"[{"position": [0, 0, 0], "size": [1, 1, 1], "solid": true}]"#).contains("solid"));
+        assert!(refused(r#"[{"position": [0, 0, 0], "size": [5000, 1, 5000]}]"#).contains("too big together"));
+        assert_eq!(refused(r#"[{"position": [0, 0, 0], "size": [3000, 1, 3000]}]"#), "", "a 3 km floor");
+    }
+
+    #[test]
+    fn each_arrival_has_its_doorway_which_the_games_arrival_event_looks_for() {
+        let mut c = Content::new("me/maps", "");
+        let name = c
+            .declare(
+                "map",
+                br#"{"id": "Hollow", "base": "SageRoom",
+                     "starts": [{"name": "Gate", "position": [1, 100, 2], "turn": 0},
+                                {"name": "Back", "position": [5, 100, 5], "turn": 180}]}"#,
+            )
+            .expect("declared");
+        let word = c.word().to_owned();
+        let out = c.outputs(&Game::default()).expect("made");
+        let stat = Document::read(file(&out, &format!("romfs/Banc/{word}/{name}_Static.bcett.byml.zs")))
+            .unwrap()
+            .root
+            .unwrap();
+        let actors = stat.get("Actors").and_then(Node::as_array).unwrap();
+        let hash = |a: &Node| match a.get("Hash") {
+            Some(Node::UInt64(h)) => *h,
+            _ => panic!("no hash"),
+        };
+        for start in ["Gate", "Back"] {
+            let door = actors
+                .iter()
+                .find(|a| {
+                    a.get("Gyaml").and_then(Node::text) == Some("FieldAndDungeonEntranceEventRequestActor")
+                        && a.get("Name").and_then(Node::text) == Some(start)
+                })
+                .unwrap_or_else(|| panic!("no doorway named {start}"));
+            let dynamic = door.get("Dynamic").unwrap();
+            assert_eq!(
+                dynamic.get("NextStartPosName").and_then(Node::text),
+                Some(start),
+                "out leads to the same arrival"
+            );
+            assert_eq!(dynamic.get("NextBancParamNameChild").and_then(Node::text), Some(name.as_str()));
+            let links = door.get("Links").and_then(Node::as_array).unwrap();
+            let names: Vec<_> = links
+                .iter()
+                .map(|l| {
+                    let Some(Node::UInt64(dst)) = l.get("Dst") else { panic!("no Dst") };
+                    let to = actors.iter().find(|a| hash(a) == *dst).expect("the link's anchor is placed");
+                    (to.get("Gyaml").and_then(Node::text), to.get("Name").and_then(Node::text))
+                })
+                .collect();
+            assert_eq!(
+                names,
+                [
+                    (Some("DestinationAnchor"), Some("FieldDungeonEntranceGo")),
+                    (Some("DestinationAnchor"), Some("HorsePos"))
+                ]
+            );
+        }
+        let mut hashes: Vec<u64> = actors.iter().map(hash).collect();
+        hashes.sort_unstable();
+        hashes.dedup();
+        assert_eq!(hashes.len(), actors.len(), "every placement its own hash");
+    }
+
+    #[test]
+    fn a_map_without_an_arrival_or_with_a_bad_actor_is_refused() {
+        let mut c = Content::new("me/maps", "");
+        let err = |c: &mut Content, d: &str| c.declare("map", d.as_bytes()).unwrap_err().to_string();
+        assert!(err(&mut c, r#"{"id": "A", "base": "SageRoom", "starts": []}"#).contains("starts"));
+        assert!(
+            err(
+                &mut c,
+                r#"{"id": "B", "base": "SageRoom", "starts": [{"name": "G", "position": [0, 0, 0]}],
+            "actors": [{"actor": "Bad Name", "position": [0, 0, 0]}]}"#
+            )
+            .contains("actors[0].actor")
+        );
+        assert!(
+            err(
+                &mut c,
+                r#"{"id": "C", "base": "SageRoom", "starts": [{"name": "G", "position": [0, 0, 0]}],
+            "actors": [{"actor": "Obj", "position": [0, 0, 0], "scale": [1, 0, 1]}]}"#
+            )
+            .contains("scale")
+        );
+        assert!(
+            err(
+                &mut c,
+                r#"{"id": "D", "base": "SageRoom", "starts": [{"name": "G", "position": [0, 0, 0]}],
+            "actors": [{"actor": "Obj", "position": [0, 0, 0], "static": "yes"}]}"#
+            )
+            .contains("actors[0].static")
+        );
     }
 }

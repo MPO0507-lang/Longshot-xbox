@@ -461,7 +461,8 @@ fn link(m: &ModDir, shipped: &[Shipped], start: &str, content: bool, report: &mu
                 continue;
             }
             if spec.starts_with("mod:") {
-                if content {
+                // (another mod's shared source runs in the content module as the mod's own code: its imports are its)
+                if content && script::modules::shared_spec(spec).is_none() {
                     refuse(format!("imports \"{spec}\" in the content module: no other mod runs yet (spec 6.2)"));
                 }
                 continue;
@@ -555,7 +556,11 @@ fn assets(m: &ModDir, shipped: &[Shipped], report: &mut Report) {
             std::fs::read(&p).map_err(|e| format!("{uri}: {e}"))
         };
         let limits = content::assets::gltf::Limits::default();
-        if let Err(e) = content::assets::gltf::read(&bytes, &mut external, &limits) {
+        // (a `game:` texture is the player's game's, read in the game: here its name is checked, a grey texel for it)
+        let mut game = |_: &str| -> Result<content::assets::png::Image, String> {
+            Ok(content::assets::png::Image { width: 1, height: 1, rgba: vec![128, 128, 128, 255] })
+        };
+        if let Err(e) = content::assets::gltf::read_with_game(&bytes, &mut external, Some(&mut game), &limits) {
             report.error("asset.gltf", Some(&f.rel), format!("{e} (a model as the world layer reads it)"));
         }
     }

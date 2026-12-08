@@ -83,8 +83,8 @@ permission = "gfx.world"
 contexts = ["mod"]
 doc = """A model the mod loaded (`gfx.model`) drawn in the scene with its origin at `at`, turned by `options`' yaw, pitch \
 and roll and sized by `options.scale`, in its base colours (each material's colour and texture, times `options.color`). \
-It is lit by one light from above, not by the game's lights and shadows: it looks like an overlay object, not a game \
-actor. Opaque parts hide each other as solid objects do; blended ones are drawn after them. `follow(actor)` makes it \
+It is lit by the mod's light (`setLight`; by default one from above), not by the game's lights and shadows: it looks \
+like an overlay object, not a game actor. Opaque parts hide each other as solid objects do; blended ones are drawn after them. `follow(actor)` makes it \
 move and turn with an actor (a hat on Link). Each counts as one shape, and its triangles against the 200,000 a mod's \
 models may draw at once."""
 params = [
@@ -94,3 +94,31 @@ params = [
 ]
 returns = { type = "WorldShape", doc = "The model's shape, drawn from the next frame until it is released or the mod stops." }
 throws = ["LimitError"]
+
+[[function]]
+name = "setLight"
+since = "0.1"
+permission = "gfx.world"
+contexts = ["mod"]
+doc = """The light the mod's models (`model`) are lit by, in place of the default one from above: a sun or a moon \
+(`elevation` and `azimuth`, where it stands in the sky; `color` and `strength`) and the light that comes from everywhere (`ambient` and \
+`ambientStrength`), so a model of a map can follow the hour (bright at noon, warm at dusk, dark and blue at night). \
+Every model of the mod takes it from the next frame; null gives back the default (white from above, strength 0.55, \
+ambient white 0.45), as when the mod stops. Still not the game's own lights and shadows. An ArgumentError for a field \
+out of its range."""
+ts = "setLight(light: WorldLight | null): void"
+params = [{ name = "light", type = "value", doc = "The light (`WorldLight`); null: the default." }]
+
+[[function]]
+name = "setLamps"
+since = "0.1"
+permission = "gfx.world"
+contexts = ["mod"]
+doc = """The lamps that light the mod's models (`model`) besides its light (`setLight`): up to 8 point lights, each at a \
+place of the world (`at`), of a colour, a strength (how much it lights a face turned to it 1 metre away: falling off \
+with the square of the distance) and a range (metres, where its light has faded to nothing): a torch, a forge's \
+fire, a lantern. Every model of the mod takes them from the next frame; null or an empty list: none (the default, \
+and when the mod stops). Not the game's lights: no shadow, and the game's own actors are not lit by them. An \
+ArgumentError for more than 8 or a field out of its range."""
+ts = "setLamps(lamps: readonly WorldLamp[] | null): void"
+params = [{ name = "lamps", type = "value", doc = "The lamps (`WorldLamp`), up to 8; null: none." }]

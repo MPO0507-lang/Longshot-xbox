@@ -15,7 +15,10 @@ use super::permission::{IPC_ENDPOINT_MAX, NATIVE_GONE};
 use super::setting::{
     HELP_MAX, ID_MAX, KEY_MAX, LABEL_MAX, OPTIONS_MAX, SETTINGS_MAX, TEXT_DEFAULT, TEXT_MAX, UNIT_MAX, key_names,
 };
-use super::{EXPORTS_MAX, IPC_MAX, NET_MAX, READS_MAX, SAVE_FLAG_ID, SAVE_FLAGS_MAX};
+use super::{
+    ANCHOR_MAX, CAMPAIGN_DESCRIPTION_MAX, CAMPAIGN_TITLE_MAX, EXPORTS_MAX, IPC_MAX, NET_MAX, READS_MAX, SAVE_FLAG_ID,
+    SAVE_FLAGS_MAX, SHARES_MAX,
+};
 use crate::bindings::Permission;
 
 /// Where the schema is served, what a `mod.toml`'s first line names: the website's copy of [`text`],
@@ -484,6 +487,36 @@ fn game_language() -> J {
     })
 }
 
+/// `"campaign"`: a story of its own, picked at the title screen.
+fn campaign() -> J {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title"],
+        "description": "The mod is a campaign: a story of its own the player picks at the title screen \
+                        (docs/modding/campaigns.md). Needs saves = \"separate\". Not for Longshot's own system mods",
+        "properties": {
+            "title": {"type": "string", "minLength": 1, "maxLength": CAMPAIGN_TITLE_MAX, "pattern": "\\S",
+                      "description": "Its name in the title screen's story entry, up to 64 bytes"},
+            "description": {"type": "string", "maxLength": CAMPAIGN_DESCRIPTION_MAX,
+                            "description": "A line or two under its name, up to 400 bytes"},
+            "titleScreen": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "Its title screen, shown while it is the story shown or played (docs/modding/title-screen.md)",
+                "properties": {
+                    "logo": {"type": "string", "pattern": "\\.[pP][nN][gG]$",
+                             "description": "A PNG of the campaign's folder in place of the game's logo"},
+                    "video": {"type": "string", "pattern": "\\.[wW][eE][bB][mM]$",
+                              "description": "A WebM (AV1, as the game's movies) of the campaign's folder in place of the title's video"},
+                    "music": {"type": "string", "pattern": "\\.([oO][gG][gG]|[wW][aA][vV])$",
+                              "description": "An Ogg Vorbis or WAV file of the campaign's folder in place of the title's music"}
+                }
+            }
+        }
+    })
+}
+
 /// `"system"`: how a system mod starts.
 fn system() -> J {
     json!({
@@ -549,6 +582,8 @@ fn rules() -> J {
         {"if": not_empty("reads"), "then": {"allOf": [{"required": ["runtime"]}, lists_hold(json!({"const": "settings.read"}))]}},
         {"if": lists_hold(json!({"const": "settings.read"})), "then": not_empty("reads")},
         {"if": not_empty("saveFlags"), "then": lists_hold(json!({"const": "storage"}))},
+        // (a campaign plays in saves of its own)
+        {"if": {"required": ["campaign"]}, "then": {"required": ["saves"], "properties": {"saves": {"const": "separate"}}}},
         // (no multiplayer is local)
         {"if": {"properties": {"multiplayer": {"const": "local"}}},
          "then": {"properties": {"permissions": not_shared.clone(), "optionalPermissions": not_shared}}},
@@ -787,6 +822,20 @@ fn properties() -> J {
                 {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": id_pattern()}}
             ], "description": "Ids this mod used to have (after a rename or a transfer), so settings and saves carry \
                                over. Not its own id"}),
+        ),
+        ("campaign", campaign()),
+        (
+            "anchor",
+            json!({"type": "string", "maxLength": ANCHOR_MAX, "pattern": path_pattern(), "description":
+                "A folder inside the campaign this mod is a submod of: longshot/files reads from it instead of the \
+                 mod's own folder (docs/modding/campaigns.md)"}),
+        ),
+        (
+            "shares",
+            json!({"type": "array", "maxItems": SHARES_MAX, "uniqueItems": true, "items": {"type": "string",
+                "maxLength": 1024}, "description": "Its source files a mod that depends on it imports and runs as its \
+                own (`import { f } from \"mod:<id>/<path>\"`): each a file of its folder, or a folder ending in `/` \
+                (docs/modding/mods-together.md#shared-source)"}),
         ),
         ("system", system()),
         ("native", json!({"not": {}, "description": NATIVE_GONE})),

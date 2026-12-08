@@ -157,8 +157,12 @@ fn sites_of(name: &str) -> &'static [&'static str] {
         // (a blocked hit: the game's guard function, noted by the core's own site)
         "actors.guarded" => &["actors.guard"],
         _ if member("actors") => &["actors.update"],
+        // (the title list's entry: shown and read from the menu screens' update)
+        _ if member("titleScreen") => &["menu.update"],
         "items.checked" | "items.grant" | "items.pending" | "items.remove" => &["items.pouchAdd"],
         "items.granted" => &["items.pouchAdded"],
+        // (the host's NFC reader counts the taps: no site of the game's)
+        "items.amiibo" => &[],
         "camera.override.near" | "camera.setFovScale" => &["camera.lens"],
         "camera.override.drivePlayerFacing" => &["camera.update"],
         "camera.override.roll" => &["camera.view"],
@@ -210,6 +214,8 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         | "game.songPlayed" => true,
         "game.state" | "game.after" | "game.saveWriting" => state_has(st::MODE),
         "game.state.timeOfDay" => state_has(st::TIME_OF_DAY),
+        // (the clock's own set, ExecuteWmSetTime's call, found in this build)
+        "game.setTime" => state_has(st::MODE | st::TIME_OF_DAY) && game_core::layout::debug::SET_TIME.exists(),
         "game.mapLoading" | "game.mapLoaded" => state_has(st::LOADING | st::MAP),
         "game.flags.set" => game_core::locations::Location::flags_setBool.func().is_some(),
         "game.pause" => state_has(st::MODE) && game_core::pause::features() & game_core::pause::feature::HOLD != 0,
@@ -243,6 +249,7 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         | "world.setState" => true,
         // (the closest-point call, the manager's variable and the update's site found in this build: game_core::nav)
         "nav" | "nav.closest" => game_core::nav::features() & game_core::nav::CLOSEST != 0,
+        "nav.path" => game_core::nav::features() & game_core::nav::PATH != 0,
         // (the query, its filter and both step sites found in this build: game_core::rays)
         "world.ray" => game_core::rays::features() & game_core::rays::ON != 0,
         // (and the game's every-hit ray query: its constructor, its hit list's vtable and clear)
@@ -259,6 +266,7 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "items" => items.checked || items.granted || items.give || items.held,
         "items.checked" => items.checked,
         "items.granted" => items.granted,
+        "items.amiibo" => true,
         "items.grant" | "items.pending" | "items.remove" => items.give,
         "items.held" => items.held,
         "items.registerUsable" | "items.isSelected" | "items.setUsableCount" => game_core::equipment::available(),
@@ -368,7 +376,7 @@ fn host_own(name: &str) -> Option<bool> {
         "i18n",
         "stats",
     ];
-    const OWN_PREFIXES: [&str; 19] = [
+    const OWN_PREFIXES: [&str; 20] = [
         "log.",
         "settings.",
         "permissions.",
@@ -388,6 +396,7 @@ fn host_own(name: &str) -> Option<bool> {
         "modsHost.",
         "i18n.",
         "stats.",
+        "titleScreen.",
     ];
     if name == "has" || OWN.contains(&name) {
         return Some(true);

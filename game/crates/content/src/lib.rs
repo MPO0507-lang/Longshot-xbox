@@ -29,6 +29,7 @@
 //! - [`read`]: what content.read reads of the game's data: table rows, documents, placements and texts.
 //! - [`ainb`]: behaviour trees (AINB) read, shown as JSON and changed in place, and a content stage's tree with its new nodes.
 //! - [`pack`]: a new actor's pack (or a game actor's, changed in place) made from its content-stage spec.
+//! - [`phive`]: a map's collision written as the game stores it (a static compound of solid boxes).
 //! - [`plan`]: the content stage: a mod's declarations checked and named, and the patches, pack specs and files made of them.
 
 pub mod ainb;
@@ -41,6 +42,7 @@ pub mod byml;
 /// CRC-32 (the `mod-archive` crate's, which its zip reader checks entries with).
 pub use mod_archive::crc;
 pub mod evfl;
+pub mod foliage;
 pub mod json;
 // (the parts that reach the host through host-sys: off in longshot-game's build script, which has no C host to link)
 #[cfg(feature = "runtime")]
@@ -49,6 +51,7 @@ pub mod layers;
 pub mod merge;
 pub mod pack;
 pub mod patch;
+pub mod phive;
 pub mod plan;
 pub mod read;
 #[cfg(feature = "runtime")]

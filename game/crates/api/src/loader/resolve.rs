@@ -62,6 +62,8 @@ pub enum OffReason {
     Claim,
     /// Its dependencies order it after itself.
     Cycle,
+    /// A campaign is played and it is not one of the campaign's own mods.
+    Campaign,
 }
 
 impl OffReason {
@@ -82,6 +84,7 @@ impl OffReason {
             OffReason::Incompatible => "incompatible",
             OffReason::Claim => "claim",
             OffReason::Cycle => "cycle",
+            OffReason::Campaign => "campaign",
         }
     }
 
@@ -102,6 +105,7 @@ impl OffReason {
             OffReason::Incompatible => "it is incompatible with a mod that loads",
             OffReason::Claim => "another mod that loads claims what it claims",
             OffReason::Cycle => "its dependencies order it after itself",
+            OffReason::Campaign => "a campaign is played, and only the campaign's own mods load",
         }
     }
 }
@@ -250,6 +254,39 @@ impl<'a> R<'a, '_> {
                 && let Some(missing) = m.requires.iter().find(|q| !features.contains(&q.as_str()))
             {
                 self.off(i, OffReason::Feature, Some(missing.clone()));
+            }
+        }
+    }
+
+    /// Step 2b: a campaign is played whole. The first campaign still loading, in the list's order, is the one played;
+    /// every other enabled mod of the player's that is not among its dependencies (followed through theirs, `!` and
+    /// `longshot` left out) is off, the other campaigns too. Longshot's own system mods load beside it.
+    fn campaign(&mut self) {
+        let Some(k) = (0..self.c.len()).find(|&i| self.c[i].alive && self.man(i).campaign.is_some()) else {
+            return;
+        };
+        let played = self.man(k).id.clone();
+        let mut own: Vec<&'a str> = vec![self.man(k).id.as_str()];
+        let mut at = 0;
+        while at < own.len() {
+            let id = own[at];
+            at += 1;
+            // (the manifest loading, else one there: its dependencies name what the campaign brings)
+            let m = match self.alive_of(id) {
+                Some(i) => Some(self.man(i)),
+                None => self.input.installed.iter().copied().find(|m| m.id == id),
+            };
+            for dep in m.into_iter().flat_map(|m| &m.dependencies) {
+                if dep.kind != DepKind::Incompatible && !dep.is_longshot() && !own.contains(&dep.id.as_str()) {
+                    own.push(dep.id.as_str());
+                }
+            }
+        }
+        for i in 0..self.c.len() {
+            // (Longshot's own: the owner `system/` no player's mod may take)
+            let own_of_longshot = self.man(i).id.starts_with("system/");
+            if self.c[i].alive && !own_of_longshot && !own.contains(&self.man(i).id.as_str()) {
+                self.off(i, OffReason::Campaign, Some(played.clone()));
             }
         }
     }
@@ -460,6 +497,7 @@ pub fn resolve(input: &Input<'_>) -> Resolution {
     let mut r = R { input, c, pending: vec![None; n] };
     r.choose();
     r.own_checks();
+    r.campaign();
     r.dependencies();
     r.conflicts();
     r.dependencies();

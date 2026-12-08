@@ -220,6 +220,22 @@ pub fn pad_device() -> Device {
     Device::from_host(r)
 }
 
+/// The figure tags (amiibo) held to the reader since the start (`hos_nfc_taps`: the Insert menu's NFC tab, a Switch 2
+/// controller's scan), whether the game asked for one or not, and the last one's model: the 8 bytes of its tag's pages
+/// 21 and 22 (the character, its variant, the figure's type, the model's number, the series, 2).
+#[must_use]
+pub fn nfc_taps() -> (u32, [u8; 8]) {
+    #[cfg(not(feature = "fake"))]
+    {
+        let mut model = [0u8; 8];
+        // SAFETY: the host copies 8 bytes into `model` under its lock.
+        let n = unsafe { crate::ffi::hos_nfc_taps(model.as_mut_ptr()) };
+        (n, model)
+    }
+    #[cfg(feature = "fake")]
+    crate::fake::nfc_taps()
+}
+
 /// A controller's motion as the game is handed it: the Switch's frame (x right, y away from the player, z out of
 /// the face), after the player's Motion rows.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]

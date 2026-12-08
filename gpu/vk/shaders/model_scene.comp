@@ -1,0 +1,53 @@
+#version 450
+// (longshot) The mods' models laid into the gameplay upscale's input (gpu/vk/vk_world_layer.cpp world_layer_scene): their
+// own layer (RGBA16F, linear colour premultiplied by its coverage, cleared to 0 each frame) over the scene, before the
+// upscale reads it, so the upscale blends the borders of the game's figures with the models as with its own geometry.
+// The scene is read and written through a 32-bit unsigned view: its image is B10G11R11, and at some Render resolutions the
+// upscale reads its bits as RGB9E5 (kE5); either way its colour is square-root encoded (squared here, rooted again, as the
+// screen effects' copies do: fx_load.comp, fx_store.comp). Kept finite, 0 or more.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, rgba16f) uniform readonly image2D layer;
+layout(binding = 1, r32ui) uniform uimage2D scene;
+layout(push_constant) uniform P { ivec2 size; } pc;
+layout(constant_id = 0) const bool kE5 = false;
+
+// (B10G11R11: the 11- and 10-bit floats are a half float's top bits, 5 exponent bits and 6 or 5 of the mantissa)
+vec3 from_r11(uint v) {
+    return vec3(unpackHalf2x16((v & 0x7FFu) << 4).x, unpackHalf2x16(((v >> 11) & 0x7FFu) << 4).x,
+                unpackHalf2x16(((v >> 22) & 0x3FFu) << 5).x);
+}
+uint to_r11(vec3 c) {   // (rounded to the nearest: the half's dropped bits added half way before the shift)
+    const uint r = min((packHalf2x16(vec2(c.r, 0.0)) + 8u) >> 4, 0x7BFu);
+    const uint g = min((packHalf2x16(vec2(c.g, 0.0)) + 8u) >> 4, 0x7BFu);
+    const uint b = min((packHalf2x16(vec2(c.b, 0.0)) + 16u) >> 5, 0x3DFu);
+    return r | g << 11 | b << 22;
+}
+// (E5B9G9R9: three 9-bit mantissas sharing a 5-bit exponent, bias 15, the Vulkan specification's encoding)
+vec3 from_e5(uint v) {
+    const float scale = exp2(float(int(v >> 27) - 15 - 9));
+    return vec3(float(v & 0x1FFu), float((v >> 9) & 0x1FFu), float((v >> 18) & 0x1FFu)) * scale;
+}
+uint to_e5(vec3 c) {
+    c = clamp(c, vec3(0.0), vec3(65408.0));
+    const float m = max(c.r, max(c.g, c.b));
+    if (m < exp2(-24.0)) return 0u;
+    int e = max(-16, int(floor(log2(m)))) + 1 + 15;
+    float d = exp2(float(e - 15 - 9));
+    if (uint(floor(m / d + 0.5)) == 512u) d *= 2.0, e++;
+    const uvec3 q = min(uvec3(floor(c / d + 0.5)), uvec3(511u));
+    return q.r | q.g << 9 | q.b << 18 | uint(e) << 27;
+}
+
+void main() {
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, pc.size))) return;
+    const vec4 m = imageLoad(layer, g);
+    if (m.a <= 0.0 && m.r <= 0.0 && m.g <= 0.0 && m.b <= 0.0) return;   // (no model here: the scene's bits untouched)
+    const uint v = imageLoad(scene, g).r;
+    vec3 c = kE5 ? from_e5(v) : from_r11(v);
+    c *= c;
+    c = m.rgb + c * (1.0 - clamp(m.a, 0.0, 1.0));
+    c = mix(c, vec3(0.0), isnan(c));
+    c = sqrt(clamp(c, vec3(0.0), vec3(65000.0)));
+    imageStore(scene, g, uvec4(kE5 ? to_e5(c) : to_r11(c), 0u, 0u, 0u));
+}

@@ -127,6 +127,34 @@ fn integer(n: &Num, neg_max: u64, pos_max: u64) -> Option<u64> {
     Some(if neg { mag.wrapping_neg() } else { mag })
 }
 
+/// A JSON object's text (a placement's parameters) made a dictionary node, each member as a patch makes a new value
+/// (a number written whole an int, a 64-bit one past 32 bits; with a fraction or an exponent a float), or of the type
+/// it names when it is `{ "value": ..., "type": "float" }` (a patch's types: from a script, where `45.0` crosses as
+/// `45`). `Err` with why: not an object, a type no patch has, a value that fits not its type.
+pub(crate) fn params_of(text: &[u8]) -> Result<Node, String> {
+    let Some(Value::Obj(members)) = super::value::read(text) else { return Err("not an object".into()) };
+    let mut d = Dict::new();
+    for (k, v) in &members {
+        let typed = match v {
+            Value::Obj(m) if m.len() == 2 && v.get("value").is_some() => v.get("type").and_then(Value::as_str),
+            _ => None,
+        };
+        let node = match typed {
+            Some(name) => {
+                let ty = super::parse::TYPES
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, t)| *t)
+                    .ok_or_else(|| format!("{k}: no type {name}"))?;
+                convert(v.get("value").unwrap_or(&Value::Null), ty).map_err(|why| format!("{k}: {why}"))?
+            }
+            None => convert(v, infer(v)).map_err(|why| format!("{k}: {why}"))?,
+        };
+        d.insert(k.as_bytes(), node);
+    }
+    Ok(Node::Dict(d))
+}
+
 /// A JSON value as a node of type `ty`.
 fn convert(v: &Value, ty: u8) -> Result<Node, Why> {
     Ok(match (ty, v) {
@@ -727,10 +755,130 @@ fn entry_hash(e: &Node) -> Option<u32> {
     }
 }
 
+/// A struct member op: the member (`name`'s hash, `value`'s hash) put at the end of the struct's members, typed as its
+/// other members are; a member of that name there already is left as it is.
+fn apply_member(root: &mut Dict, op: &PatchOp) -> Result<(), Why> {
+    let o = op.raw.as_ref();
+    let text = |k: &str| o.and_then(|o| o.get(k)).and_then(Value::as_str).unwrap_or("");
+    let (st, value) = (flag_hash(text("struct").as_bytes()), flag_hash(text("value").as_bytes()));
+    let data = root.get_mut("Data").and_then(Node::as_dict_mut).ok_or(NOT_FLAGS)?;
+    let list = list_of(data, "Struct", "the file's Struct list is not an array")?;
+    let st_entry =
+        list.iter_mut().find(|e| entry_hash(e) == Some(st)).ok_or("the flag list has no struct of that name")?;
+    let Some(Node::Array(members)) = st_entry.get_mut("DefaultValue") else {
+        return Err("the struct has no list of members (its DefaultValue)");
+    };
+    if members.iter().any(|m| entry_hash(m) == Some(op.hash as u32)) {
+        return Ok(());
+    }
+    // (the members' Hash and Value as the struct's first member types them: unsigned, as the game's file has them)
+    let typed = |k: &str, v: u32| match members.first().and_then(|m| m.get(k)) {
+        Some(Node::Int(_)) => Node::Int(v as i32),
+        _ => Node::UInt(v),
+    };
+    let m = entry(vec![("Hash", typed("Hash", op.hash as u32)), ("Value", typed("Value", value))]);
+    members.push(m);
+    Ok(())
+}
+
+/// An item op: for each struct of the list that has a member named by the donor item (`from`): a member named by the new
+/// item (`name`), holding a copy of the donor's member's flag under a name of its own (`IsGet.<name>` in `IsGet`, else
+/// `<name>.<struct's hash>`); a struct flag's members copied the same way. The copies are not saved (the session's, as
+/// every flag a mod adds). A struct that has the new item's member already is left; a donor no struct names fails.
+fn apply_item(root: &mut Dict, op: &PatchOp) -> Result<(), Why> {
+    let o = op.raw.as_ref();
+    let text = |k: &str| o.and_then(|o| o.get(k)).and_then(Value::as_str).unwrap_or("").to_owned();
+    let (name, from) = (text("name"), text("from"));
+    let (item, donor) = (flag_hash(name.as_bytes()), flag_hash(from.as_bytes()));
+    let data = root.get_mut("Data").and_then(Node::as_dict_mut).ok_or(NOT_FLAGS)?;
+    let structs = list_of(data, "Struct", "the file's Struct list is not an array")?;
+    let mut found = Vec::new();
+    let mut named = false;
+    for (i, s) in structs.iter().enumerate() {
+        let Some(Node::Array(members)) = s.get("DefaultValue") else { continue };
+        let Some(m) = members.iter().find(|m| entry_hash(m) == Some(donor)) else { continue };
+        named = true;
+        if members.iter().any(|m| entry_hash(m) == Some(item)) {
+            continue;
+        }
+        found.push((i, entry_hash(s).unwrap_or(0), member_value(m).ok_or("a member of the donor holds no flag")?));
+    }
+    if !named {
+        return Err("no struct of the flag list names the item it is made from");
+    }
+    for (i, st, value) in found {
+        let own = if st == flag_hash(b"IsGet") { format!("IsGet.{name}") } else { format!("{name}.{st:08x}") };
+        let copy = copy_flag(data, value, &own)?;
+        let structs = list_of(data, "Struct", "the file's Struct list is not an array")?;
+        let Some(Node::Array(members)) = structs[i].get_mut("DefaultValue") else { continue };
+        let typed = |k: &str, v: u32| match members.first().and_then(|m| m.get(k)) {
+            Some(Node::Int(_)) => Node::Int(v as i32),
+            _ => Node::UInt(v),
+        };
+        let m = entry(vec![("Hash", typed("Hash", item)), ("Value", typed("Value", copy))]);
+        members.push(m);
+    }
+    Ok(())
+}
+
+/// A member's flag (its Value's hash).
+fn member_value(m: &Node) -> Option<u32> {
+    match m.get("Value")? {
+        Node::UInt(h) => Some(*h),
+        Node::Int(h) => Some(*h as u32),
+        _ => None,
+    }
+}
+
+/// A copy of the flag `of` names, in its own list under `name` (its hash), not saved; a struct's members' flags copied
+/// too, each under `<name>.<member's hash>`. A flag of that name there already is taken as the copy.
+fn copy_flag(data: &mut Dict, of: u32, name: &str) -> Result<u32, Why> {
+    let hash = flag_hash(name.as_bytes());
+    if data.iter().any(|(_, l)| l.as_array().is_some_and(|es| es.iter().any(|e| entry_hash(e) == Some(hash)))) {
+        return Ok(hash);
+    }
+    let (list, mut e) = data
+        .iter()
+        .find_map(|(k, l)| {
+            let e = l.as_array()?.iter().find(|e| entry_hash(e) == Some(of))?;
+            Some((String::from_utf8_lossy(k).into_owned(), e.clone()))
+        })
+        .ok_or("a member of the donor holds a flag the list does not have")?;
+    let d = e.as_dict_mut().ok_or("a flag of the list is not a dictionary")?;
+    let typed = |old: Option<&Node>, v: u32| match old {
+        Some(Node::Int(_)) => Node::Int(v as i32),
+        _ => Node::UInt(v),
+    };
+    d.set("Hash", typed(d.get("Hash"), hash));
+    if d.get("SaveFileIndex").is_some() {
+        d.set("SaveFileIndex", typed(d.get("SaveFileIndex"), u32::MAX));
+    }
+    if list == "Struct"
+        && let Some(Node::Array(members)) = d.get("DefaultValue")
+    {
+        let mut copied = members.clone();
+        for m in &mut copied {
+            let (Some(mh), Some(v)) = (entry_hash(m), member_value(m)) else { continue };
+            let c = copy_flag(data, v, &format!("{name}.{mh:08x}"))?;
+            if let Some(md) = m.as_dict_mut() {
+                md.set("Value", typed(md.get("Value"), c));
+            }
+        }
+        d.set("DefaultValue", Node::Array(copied));
+    }
+    list_of(data, &list, "the file's list of that kind is not an array")?.push(e);
+    Ok(hash)
+}
+
 fn apply_flag(doc: &mut Document, op: &PatchOp) -> Result<(), Why> {
     let root = doc.root.as_mut().and_then(Node::as_dict_mut).ok_or(NOT_FLAGS)?;
     if root.get("Data").and_then(Node::as_dict).is_none() {
         return Err(NOT_FLAGS);
+    }
+    match op.raw.as_ref().and_then(|o| o.get("op")).and_then(Value::as_str) {
+        Some("member") if op.flag.is_none() => return apply_member(root, op),
+        Some("item") if op.flag.is_none() => return apply_item(root, op),
+        _ => (),
     }
     let flag = op.flag.ok_or(NOT_FLAGS)?;
     if flag == FlagKind::Bool64 {
@@ -1225,6 +1373,110 @@ mod tests {
         assert_eq!(meta.get("AllDataSaveOffset"), Some(&Node::Int(100 + 4 * 8)));
         assert_eq!(meta.get("AllDataSaveSize"), Some(&Node::Int(1000 + 4 * 8 + 64 + 8)));
         assert_eq!(meta.get("SaveDataSize").unwrap().as_array().unwrap()[2], Node::Int(72));
+    }
+
+    #[test]
+    fn a_member_of_a_struct_of_the_games() {
+        // (the game's struct IsGet: each item's IsGet.<item> flag, by name; a new item one more member)
+        let member = |n: &str, v: &str| {
+            dict(vec![("Hash", Node::UInt(flag_hash(n.as_bytes()))), ("Value", Node::UInt(flag_hash(v.as_bytes())))])
+        };
+        let is_get = dict(vec![
+            ("DefaultValue", Node::Array(vec![member("Weapon_Sword_Kokiri", "IsGet.Weapon_Sword_Kokiri")])),
+            ("Hash", Node::UInt(flag_hash(b"IsGet"))),
+        ]);
+        let mut d = doc(dict(vec![("Data", dict(vec![("Struct", Node::Array(vec![is_get]))]))]));
+        let a = run(
+            &mut d,
+            r#"{"target": "GameData/GameDataList.Product.1.byml.zs", "flags": [
+              {"op": "member", "struct": "IsGet", "name": "Weapon_M1_Blade", "value": "IsGet.Weapon_M1_Blade"},
+              {"op": "member", "struct": "IsGet", "name": "Weapon_Sword_Kokiri", "value": "Other"},
+              {"op": "member", "struct": "NoSuch", "name": "X", "value": "Y"}]}"#,
+        );
+        assert_eq!(whys(&a), ["the flag list has no struct of that name"]);
+        let r = d.root.unwrap();
+        let st = &r.get("Data").unwrap().get("Struct").unwrap().as_array().unwrap()[0];
+        let members = st.get("DefaultValue").unwrap().as_array().unwrap();
+        assert_eq!(members.len(), 2, "a member of that name there already is left as it is");
+        assert_eq!(members[1], member("Weapon_M1_Blade", "IsGet.Weapon_M1_Blade"));
+        // (what a member op cannot be)
+        let bad = Patch::parse(
+            br#"{"target": "GameData/GameDataList.Product.1.byml.zs", "flags": [{"op": "member", "struct": "IsGet", "name": "X"}]}"#,
+        );
+        assert!(bad.is_err());
+    }
+
+    #[test]
+    fn a_new_item_gets_every_member_its_donor_has() {
+        // (the game's swords: IsGet's Bool, a struct of Bools, and a struct of struct flags each holding an Int; a new
+        // item made from the Kokiri Sword gets a member in each, holding a copy of the Kokiri Sword's flag, not saved)
+        let h = |n: &str| Node::UInt(flag_hash(n.as_bytes()));
+        let member = |n: &str, v: &str| dict(vec![("Hash", h(n)), ("Value", h(v))]);
+        let flag = |n: &str, sfi: u32| {
+            dict(vec![("DefaultValue", Node::Bool(false)), ("Hash", h(n)), ("SaveFileIndex", Node::UInt(sfi))])
+        };
+        let st = |n: &str, ms: Vec<Node>| {
+            dict(vec![("DefaultValue", Node::Array(ms)), ("Hash", h(n)), ("SaveFileIndex", Node::UInt(u32::MAX))])
+        };
+        let structs = vec![
+            st("IsGet", vec![member("Weapon_Sword_Kokiri", "IsGet.Weapon_Sword_Kokiri")]),
+            st(
+                "Seen",
+                vec![member("Weapon_Sword_Kokiri", "Seen.Kokiri"), member("Weapon_Sword_Master", "Seen.Master")],
+            ),
+            st("Info", vec![member("Weapon_Sword_Kokiri", "Info.Kokiri")]),
+            st("Info.Kokiri", vec![member("Level", "Level.Kokiri")]),
+            st("Other", vec![member("Weapon_Sword_Master", "Other.Master")]),
+        ];
+        let ints = vec![dict(vec![
+            ("DefaultValue", Node::Int(0)),
+            ("Hash", h("Level.Kokiri")),
+            ("SaveFileIndex", Node::UInt(0)),
+        ])];
+        let bools = vec![flag("IsGet.Weapon_Sword_Kokiri", 0), flag("Seen.Kokiri", 0), flag("Seen.Master", 0)];
+        let data =
+            dict(vec![("Bool", Node::Array(bools)), ("Int", Node::Array(ints)), ("Struct", Node::Array(structs))]);
+        let mut d = doc(dict(vec![("Data", data)]));
+        let a = run(
+            &mut d,
+            r#"{"target": "GameData/GameDataList.Product.1.byml.zs", "flags": [
+              {"op": "item", "name": "Weapon_M1_Blade", "from": "Weapon_Sword_Kokiri"},
+              {"op": "item", "name": "Weapon_M1_Blade", "from": "Weapon_Sword_Kokiri"},
+              {"op": "item", "name": "Weapon_M1_Other", "from": "Weapon_NoSuch"}]}"#,
+        );
+        assert_eq!(whys(&a), ["no struct of the flag list names the item it is made from"]);
+        let r = d.root.unwrap();
+        let data = r.get("Data").unwrap();
+        let list = |k: &str| data.get(k).unwrap().as_array().unwrap();
+        let find = |k: &str, n: &str| list(k).iter().find(|e| e.get("Hash") == Some(&h(n))).cloned();
+        let blade = h("Weapon_M1_Blade");
+        let value_in = |s: &str| {
+            let ms = find("Struct", s).unwrap().get("DefaultValue").unwrap().as_array().unwrap().clone();
+            let of: Vec<_> = ms.iter().filter(|m| m.get("Hash") == Some(&blade)).cloned().collect();
+            assert!(of.len() <= 1, "made once, the second op leaves it");
+            of.first().and_then(|m| m.get("Value").cloned())
+        };
+        assert_eq!(value_in("IsGet"), Some(h("IsGet.Weapon_M1_Blade")), "IsGet's by the game's name");
+        let seen = format!("Weapon_M1_Blade.{:08x}", flag_hash(b"Seen"));
+        assert_eq!(value_in("Seen"), Some(h(&seen)));
+        assert_eq!(value_in("Other"), None, "a struct that does not name the donor");
+        let new_bool = find("Bool", &seen).unwrap();
+        assert_eq!(new_bool.get("SaveFileIndex"), Some(&Node::UInt(u32::MAX)), "not saved");
+        assert_eq!(new_bool.get("DefaultValue"), Some(&Node::Bool(false)));
+        assert!(find("Bool", "IsGet.Weapon_M1_Blade").is_some());
+        // (the struct flag copied, its member's Int copied under its own name)
+        let info = format!("Weapon_M1_Blade.{:08x}", flag_hash(b"Info"));
+        assert_eq!(value_in("Info"), Some(h(&info)));
+        let level = format!("{info}.{:08x}", flag_hash(b"Level"));
+        let copy = find("Struct", &info).unwrap();
+        assert_eq!(copy.get("DefaultValue").unwrap().as_array().unwrap()[0], member("Level", &level));
+        assert_eq!(find("Int", &level).unwrap().get("SaveFileIndex"), Some(&Node::UInt(u32::MAX)));
+        assert_eq!(list("Int").len(), 2);
+        // (what an item op cannot be)
+        let bad = Patch::parse(
+            br#"{"target": "GameData/GameDataList.Product.1.byml.zs", "flags": [{"op": "item", "name": "X"}]}"#,
+        );
+        assert!(bad.is_err());
     }
 
     #[test]

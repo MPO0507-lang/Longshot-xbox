@@ -125,6 +125,13 @@ pub fn row_json(r: &TabRow) -> J {
             "debugKey": p.debug_key.as_ref().map(setting_json),
             "permissions": p.permissions.iter().map(permission_json).collect::<Vec<_>>(),
             "changes": p.changes,
+            "campaign": p.campaign.as_ref().map(|c| json!({
+                "title": c.title,
+                "description": c.description,
+                "titleScreen": {
+                    "logo": c.title_screen.logo, "video": c.title_screen.video, "music": c.title_screen.music,
+                },
+            })),
         })
     });
     json!({
@@ -435,6 +442,21 @@ impl Services {
         let out = Json::from_value(&t)?;
         sv.tab = Some(TabMemo { snap, builder, safe_start, cheats, base, pages, effects, out: out.clone() });
         Ok(out)
+    }
+
+    /// The tab's JSON made in the engine's own time, before the frame's events, once the list it is of has moved:
+    /// building it is 2.5 to 4 ms with some fifty mods, which a holder's first `tab()` after a change paid inside its
+    /// own 5 ms (the campaigns' title screen at the start, faulted). A holder's `tab()` then finds it made. Nothing
+    /// while no mod holds `mods.host`, nor while the Mods tab is read (its step builds it then).
+    pub(crate) fn mods_tab_warm(&mut self) {
+        if !self.held_by_any_p(Permission::ModsHost) || host_sys::settings_link::menu_open() {
+            return;
+        }
+        let Some(host) = self.mods_tab_host() else { return };
+        let snap = host.snapshot(false);
+        if self.mods_host.get_mut().tab.as_ref().is_none_or(|m| !Arc::ptr_eq(&m.snap, &snap)) {
+            let _ = self.mods_tab_json();
+        }
     }
 
     /// `modsHost.profileChanged` and `stateChanged` (the acquire phase, after the game's moments), when a mod holds

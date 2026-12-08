@@ -83,6 +83,8 @@ is not an item's name is `UnknownNameError`; a count or key out of range `Argume
   the key, and can then grant everything the server sends after a reconnect without counting.
 - **Saves and loads.** A grant given since the game last saved is not in the save. When a save is loaded, such grants
   wait in the queue again and are given again; once the game has saved after a grant, a load does not give it again.
+  One given in a new game that was never saved is gone with that playthrough: a load, a new game or the next start
+  of the game does not give it again.
 - When it arrives, `granted` fires with `mod` (your id) and `key`, `reason: "script"` (`learned` for a song):
 
 ```ts
@@ -125,6 +127,29 @@ What happens to a slot's grants follows its playthrough:
 These follow what the game tells of its save files (Preview: a slot deleted, a new game and a copy are not yet
 checked in the game).
 
+## Items from an amiibo
+
+`items.amiibo` is heard when the player holds a figure tag (an amiibo) to the reader: a dump from their NFC folder in
+the Insert menu's NFC tab, or a figure scanned on a Switch 2 Pro Controller. It comes whether or not the game asks for
+a tag then (the game reads one only in its own amiibo menu, once the story allows it), so a mod gives what it likes
+for a figure, any time in play: an item of its own content by `items.grant`, rupees, a flag.
+
+```ts
+import { amiibo, grant } from "longshot/items";
+
+// (the figures the mod gives for, by their head as the amiibo lists name them: here two made-up ones)
+const PENGUINS = new Set(["0a1b0000", "0a1b0100"]);
+amiibo.on((e) => {
+  if (PENGUINS.has(e.head)) void grant(":TuxMask", { key: "tux-mask" });   // (a key: given once per playthrough)
+});
+```
+
+The event names the figure by its model only (its tag's pages 21 and 22): `id` (16 hex digits), `head` (its character,
+variant and type) and `tail` (its model number and series), the halves the amiibo lists use, and the same split into
+`gameSeries`, `character`, `variant`, `type` (0 a figure, 1 a card, 2 yarn, 3 a band), `model` and `series`. Nothing of
+the tag's owner or its saved data is read, and nothing is written to a tag. Each tap is one event, at the frame after
+it, for every running mod that holds `items.read`.
+
 ## In the fake game
 
 | Call | What it does |
@@ -132,6 +157,7 @@ checked in the game).
 | `game.checkPlace(id, { map, resets })` | Link checks a place (`id`: 16 hex digits; the map is the current one unless given) |
 | `game.takeItem(item, count, reason)` | An item reaches the inventory by the game's doing (`reason` default `pickedUp`) |
 | `game.setHeld(item, count)` | What `held` reads, with no event |
+| `game.amiibo(id)` | The player holds a figure tag to the reader (`id`: its model, 16 hex digits): `amiibo` at the next frame |
 | `game.saveGame(slot)`, `game.loadSlot(slot)`, `game.reload()` | The game saves (the grants given so far are in the save); a save is loaded (grants given since the last save wait again) |
 | `game.grants` | The mod's grants as the game's queue keeps them: `{ item, count, key, state }`, `state` `"queued"`, `"given"` or `"saved"` |
 

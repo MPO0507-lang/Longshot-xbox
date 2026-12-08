@@ -697,7 +697,7 @@ fn status_of(name: &str) -> PageStatus {
 
 /// `game.modsTab.put(tab)`: the tab from now on. Each mod `{ id, name?, enabled?, system?, required?, live?, detail?,
 /// note?, listNoted?, loadsLast?, folder? (the id's last part by default), warning?, asks?, build?, dependents?, cheatsFolder?, page?: { state?, status?, version?, author?, canRestart?,
-/// changes? } }` (a mod with a page by default); and `changed`, `rebuild`, `listBad`, `builder`, `safeStart`, `reload: { later
+/// changes?, campaign?: { title, description? } } }` (a mod with a page by default); and `changed`, `rebuild`, `listBad`, `builder`, `safeStart`, `reload: { later
 /// }`, `cheats: [{ name, folder, note?, kind, on }]`, `keybinds: [{ modId, action, label, key?, pad?, setting? }]`,
 /// `commands: [{ modId, id, label, help? }]` (no arguments) and `hud: [{ modId, key, label }]` (at its mod's own place). A
 /// page's `settings` are declarations as `game.menu.declare`'s (no `page`), each at its default, `editable` unless false.
@@ -753,6 +753,23 @@ pub fn put(a: &J) -> Result<J, String> {
                         })
                         .collect(),
                     changes: text(&p, "changes"),
+                    // (`{ title, description?, titleScreen?: { logo?, video?, music? } }`: the campaign its manifest declares)
+                    campaign: p.get("campaign").and_then(|c| {
+                        Some(api::manifest::Campaign {
+                            title: c.get("title")?.as_str()?.to_owned(),
+                            description: text(c, "description"),
+                            title_screen: {
+                                let file = |k: &str| {
+                                    c.get("titleScreen").and_then(|t| t.get(k)).and_then(J::as_str).map(str::to_owned)
+                                };
+                                api::manifest::CampaignTitleScreen {
+                                    logo: file("logo"),
+                                    video: file("video"),
+                                    music: file("music"),
+                                }
+                            },
+                        })
+                    }),
                 })
             }
         };

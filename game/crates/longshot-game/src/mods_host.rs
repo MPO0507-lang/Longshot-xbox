@@ -177,6 +177,7 @@ mod tests {
             debug_key: Some(keybind("$debugKey", r#"{"key":"F9","pad":null}"#)),
             changes: String::new(),
             permissions: Vec::new(),
+            campaign: None,
         };
         let row = |id: &str, page: Option<Page>| TabRow {
             id: id.into(),

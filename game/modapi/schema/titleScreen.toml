@@ -1,0 +1,151 @@
+# The module "longshot/title-screen": an entry of a mod's own in the title screen's list (Continue, New Game, Options),
+# with the presses it gets, and the title's logo, video and music. Game side: api::services::title_screen over
+# game_core::title_menu (the title list's spare slot, found by the menu screens' hook), api::textures (the logo, a live
+# texture replacement) and api::title_media (the video and music, served at the title's files); the fake game: modtool
+# testing_game (game.titleScreen).
+
+[namespace]
+name = "titleScreen"
+module = "longshot/title-screen"
+since = "0.1"
+doc = """The title screen, as one mod's: an entry of its own in the list under the game's (Continue, New Game, \
+Options), with the presses it gets while it has the focus, and the logo, video and music in place of the game's \
+(docs/modding/title-screen.md). One mod holds the title screen at a time: the first to set any of them, until it has \
+removed them all or stops; meanwhile another's `setEntry`, `setLogo`, `setVideo` and `setMusic` answer false. While the entry has the focus the game gets none of A, left and right: they come \
+to the mod as `pressed`; with `setCapture(true)` (a choice being made on the entry) B, up and down come to it too, so \
+the focus stays. The entry shows only while the title's list does (not while the title is skipped, nor on the file \
+list). Needs `ui.title`."""
+
+[[function]]
+name = "setEntry"
+since = "0.1"
+permission = "ui.title"
+contexts = ["mod"]
+doc = """Shows the mod's entry with this text, or changes its text: shown from the title list's next update. False when \
+another mod's entry holds the list's one place."""
+params = [
+  { name = "label", type = "string", doc = "Its text: 1 to 60 characters, shown as it is (no markup)." },
+]
+returns = { type = "bool", doc = "True when the entry is the mod's." }
+
+[[function]]
+name = "removeEntry"
+since = "0.1"
+permission = "ui.title"
+contexts = ["mod"]
+doc = "Removes the mod's entry (nothing when it has none). Its stop removes it too."
+
+[[function]]
+name = "setCapture"
+since = "0.1"
+permission = "ui.title"
+contexts = ["mod"]
+doc = """While true and the entry has the focus, B, up and down come to the mod too (`pressed`), not to the game: for \
+a choice made on the entry with left and right, which A ends and B cancels. Its focus lost (the stick moved it, the \
+title left) turns it off."""
+params = [{ name = "capture", type = "bool", doc = "On or off." }]
+
+[[function]]
+name = "entry"
+since = "0.1"
+permission = "ui.title"
+contexts = ["mod"]
+doc = "The mod's entry now, or null when it has none."
+returns = { type = "TitleScreenEntry?", doc = "Its text, whether it shows and has the focus, and the capture." }
+
+[[function]]
+name = "setLogo"
+since = "0.1"
+permission = "ui.title"
+contexts = ["mod"]
+doc = """Shows this image in place of the game's logo, from the next frame, in every language: a PNG of the mod's own \
+folder (a path as `longshot/files` takes it: a submod with an `anchor` reads its campaign's), kept in its proportions \
+on the logo's place (padded, never stretched), at most 4096 pixels a side. The game's gold glow around its logo is left \
+out while it shows (a glow of the image's own is drawn in the image). False when another mod holds the title screen, or \
+when this start cannot swap the logo: its textures are found as the game starts, when a mod of the player's that lists \
+`ui.title` loads or a campaign is installed, on this build of the game."""
+params = [{ name = "image", type = "string", doc = "The PNG's path in the mod's folder." }]
+returns = { type = "bool", doc = "True when it shows from the next frame." }
+
+[[function]]
+name = "showCampaign"
+since = "0.1"
+permission = "ui.title"
+contexts = ["mod"]
+doc = """An installed campaign's own title screen, on or off, as its `[campaign.titleScreen]` declares it: its logo \
+(`setLogo`), video (`setVideo`) and music (`setMusic`), each it has. The story picker's (Longshot's system/campaigns), \
+which shows the title screen of the story played. Needs `mods.host` too (PermissionError without). False when another \
+mod holds the title screen, or the campaign declares none; a part this start cannot show (the logo, as `setLogo`'s) is \
+left as the game's, said in the log."""
+params = [{ name = "campaign", type = "string", doc = "The campaign's mod id." }]
+returns = { type = "bool", doc = "True when any of its parts is set." }
+
+[[function]]
+name = "resetLogo"
+since = "0.1"
+permission = "ui.title"
+contexts = ["mod"]
+doc = "The game's own logo again (nothing when the mod set none). Its stop does it too."
+
+[[function]]
+name = "setVideo"
+since = "0.1"
+permission = "ui.title"
+contexts = ["mod"]
+doc = """Plays this video in place of the title's, from the next time the title starts playing it (set before the \
+title shows, it is the title's from its start): a WebM of the mod's own folder (a path as `longshot/files` takes it), \
+whose video is AV1, as the game's movies are: 1920x1080 at 60 frames a second, 8-bit 4:2:0, with no sound track (the \
+music is `setMusic`'s). ArgumentError for another file (its start is checked); false when another mod holds the title \
+screen."""
+params = [{ name = "video", type = "string", doc = "The WebM's path in the mod's folder." }]
+returns = { type = "bool", doc = "True when it is the title's video from its next start." }
+
+[[function]]
+name = "resetVideo"
+since = "0.1"
+permission = "ui.title"
+contexts = ["mod"]
+doc = "The game's own video again, from the title's next start (nothing when the mod set none). Its stop does it too."
+
+[[function]]
+name = "setMusic"
+since = "0.1"
+permission = "ui.title"
+contexts = ["mod"]
+doc = """Plays this music in place of the title's, from the next time the title starts playing it: an Ogg Vorbis or \
+WAV file of the mod's own folder, at most 16 MB, made the game's own stream on the player's PC as \
+`longshot/content`'s `sound` makes one (the title's channels, 48 kHz, looping as the title's does), on a thread of its \
+own and once: the next start with the same file finds it made. Until it is made, the game's music plays (the log says \
+when it is). False when another mod holds the title screen, or when the game's title music cannot be replaced yet: \
+**Preview**: the title's music in this game is a 6-channel stream of another codec, begun from a prefetch in the \
+event's sound archive, which no writer of Longshot's makes yet, so for now this answers false and the log says why \
+(docs/modding/title-screen.md#music)."""
+params = [{ name = "music", type = "string", doc = "The sound file's path in the mod's folder." }]
+returns = { type = "bool", doc = "True when it is being made (or found made) for the title's next start." }
+
+[[function]]
+name = "resetMusic"
+since = "0.1"
+permission = "ui.title"
+contexts = ["mod"]
+doc = "The game's own music again, from the title's next start (nothing when the mod set none). Its stop does it too."
+
+[[event]]
+name = "pressed"
+since = "0.1"
+permission = "ui.title"
+phase = "acquire"
+order = 34
+payload = "TitleScreenPressed"
+doc = """A press on the mod's entry while it has the focus: A, left or right, and with the capture on B, up or down too. \
+Delivered at the acquire phase, after the input's events, only to the mod whose entry it is."""
+
+[[event]]
+name = "focusChanged"
+since = "0.1"
+permission = "ui.title"
+phase = "acquire"
+order = 33
+payload = "TitleScreenFocus"
+doc = """The mod's entry got the focus or lost it (the focus moved, the title list left). Delivered at the acquire \
+phase, only to the mod whose entry it is."""

@@ -590,6 +590,19 @@ typedef struct GameModelPart {
     int32_t texture;
     uint32_t alpha;
     float cutoff;
+    // Its maps' textures (-1: none): normal, metallic-roughness, emissive, occlusion.
+    int32_t normal;
+    int32_t metal_rough;
+    int32_t emissive;
+    int32_t occlusion;
+    // The normal map's scale, metallic, roughness, the occlusion's strength.
+    float normal_scale;
+    float metallic;
+    float roughness;
+    float occlusion_strength;
+    // Its own light (linear RGB), and 1 when it shines (highlights, the sky's reflection), else 0.
+    float emissive_factor[3];
+    uint32_t shiny;
 } GameModelPart;
 
 // `GameModelTexture` of `game.h`.
@@ -597,6 +610,8 @@ typedef struct GameModelTexture {
     uint32_t width;
     uint32_t height;
     const uint8_t *rgba;
+    // 1: read as data (a normal, metallic-roughness or occlusion map), not sRGB colour.
+    uint32_t linear;
 } GameModelTexture;
 
 // `GameModelMesh` of `game.h`.
@@ -621,6 +636,11 @@ typedef struct GameWorldModel {
     uint32_t occlude;
     float max_distance;
     float fade;
+    // The way toward its light (unit) and 0, the light's colour times its strength (linear) and 0, the ambient's and 0.
+    float light[12];
+    // Its lamps: each its place xyz, its range, its colour times its strength (linear), 0; `lamp_count` of them.
+    float lamps[64];
+    uint32_t lamp_count;
 } GameWorldModel;
 
 // `GameWorldModelList` of `game.h`.
@@ -1497,7 +1517,8 @@ uint64_t game_reshade_generation(void);
 // The host file the mods serve for the RomFS path `rel` (`"UI/x.zs"`: no mount, no leading slash; what the game
 // opens): 1 with it in `out`, 0 the game's own. The top layer's copy, the size table with the button prompts' entries
 // merged in, or for a path no mod has the prompts' and the PC texts' own files; while a title skip waits for it, the
-// title graph changed (`api::title_skip`). Any thread; never blocks on a rebuild. Notes the open, for the reload of
+// title graph changed (`api::title_skip`); before them all, the title screen's video and music a mod set
+// (`api::title_media`). Any thread; never blocks on a rebuild. Notes the open, for the reload of
 // the map.
 //
 // # Safety

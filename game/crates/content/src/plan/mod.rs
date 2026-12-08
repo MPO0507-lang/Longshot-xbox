@@ -74,6 +74,24 @@ pub const PATH_WAIT: f64 = 3600.0;
 pub const WAIT_FRAMES: f64 = 30.0;
 /// Actions of one schedule, at most.
 pub const SCHEDULE_ACTIONS: usize = 10;
+/// Arrival points of one map, at most.
+pub const MAP_STARTS: usize = 16;
+/// Rectangles of turf of one map, at most.
+pub const MAP_TURF_AREAS: usize = 256;
+/// The point lights a map places at most.
+pub const MAP_LIGHTS: usize = 256;
+/// Triangles of a map's own navmesh areas, at most.
+pub const MAP_NAV_TRIANGLES: usize = 8192;
+/// Actors placed in one map, at most.
+pub const MAP_ACTORS: usize = 1024;
+/// Points of a map actor's rail, at most.
+pub const MAP_RAIL_POINTS: usize = 64;
+/// AI groups of one map, at most.
+pub const MAP_GROUPS: usize = 256;
+/// Solid boxes of one map, at most.
+pub const MAP_SOLIDS: usize = 4096;
+/// Water boxes of one map, at most.
+pub const MAP_WATERS: usize = 256;
 /// Places one schedule goes to, at most: the game's actions of that kind (`Action1` to `Action9`, each with its
 /// anchor).
 pub const SCHEDULE_PLACES: usize = 9;
@@ -113,10 +131,12 @@ pub enum Kind {
     Patrol,
     /// `content.schedule`: a placed character's day, by the hour.
     Schedule,
+    /// `content.map`: a map of the mod's own, a scene the game loads.
+    Map,
 }
 
 impl Kind {
-    const ALL: [Kind; 16] = [
+    const ALL: [Kind; 17] = [
         Kind::Item,
         Kind::Actor,
         Kind::Model,
@@ -133,6 +153,7 @@ impl Kind {
         Kind::Path,
         Kind::Patrol,
         Kind::Schedule,
+        Kind::Map,
     ];
 
     /// Its name as the content module and the plan write it ("item", "changeActor" ...).
@@ -155,6 +176,7 @@ impl Kind {
             Kind::Path => "path",
             Kind::Patrol => "patrol",
             Kind::Schedule => "schedule",
+            Kind::Map => "map",
         }
     }
 
@@ -388,6 +410,14 @@ impl Content {
             return Err(DeclareError::NotObject);
         }
         let id = str_field(&d, "id");
+        // (a map's navmesh carrier declared again as the map declared it: the same (a plan holds both))
+        let carrier_of_a_map =
+            |id: &str| self.decls.iter().any(|m| m.kind == Kind::Map && declare::navmesh_carrier_id(&m.id) == id);
+        if let Some(e) = self.decls.iter().find(|e| {
+            e.kind == k && k == Kind::Actor && id == Some(e.id.as_str()) && e.def == text && carrier_of_a_map(&e.id)
+        }) {
+            return Ok(e.name.clone());
+        }
         if k.has_id() {
             let Some(id) = id.filter(|id| id_ok(id)) else { return Err(DeclareError::BadId) };
             // (items and actors share their names; the other kinds each their own)
@@ -402,7 +432,13 @@ impl Content {
         let checked = declare::check(self, k, raw::Src { text: &text, json: &d, spans: &spans })?;
         let id = if k.has_id() { id.unwrap_or_default().to_owned() } else { checked.own_id };
         let name = checked.name.clone();
-        self.decls.push(Decl { kind: k, id, name: checked.name, def: text, json: d, spans });
+        let navmesh = k == Kind::Map && d.get("navmesh").is_some();
+        self.decls.push(Decl { kind: k, id: id.clone(), name: checked.name, def: text, json: d, spans });
+        // (a map of a navmesh: its carrier, an actor of the game's whose body is the map's navmesh source)
+        if navmesh && let Err(e) = self.declare("actor", navmesh_carrier(&id, &name).as_bytes()) {
+            self.decls.pop();
+            return Err(e);
+        }
         Ok(name)
     }
 
@@ -475,6 +511,15 @@ impl Content {
         self.decls.iter().any(|d| d.kind == Kind::Item && d.json.get("slot").and_then(|s| s.get("id")).is_some())
     }
 
+    /// The mod's maps (`content.map`): each one's game name and its first arrival point's name, where travel takes
+    /// Link.
+    pub fn maps(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.decls.iter().filter(|d| d.kind == Kind::Map).map(|d| {
+            let first = d.json.get("starts").and_then(Json::as_array).and_then(|s| s.first());
+            (d.name.as_str(), first.and_then(|s| str_field(s, "name")).unwrap_or_default())
+        })
+    }
+
     /// The flags bound to something Longshot keeps them set to (`content.flag`'s `bind`, [`BINDS`]): each one's game
     /// name and what it is bound to, in their order.
     pub fn binds(&self) -> impl Iterator<Item = (&str, &str)> {
@@ -498,6 +543,13 @@ impl Content {
             .filter(|e| match e.kind {
                 Kind::Flag => e.json.get("saved") == Some(&Json::Bool(true)),
                 Kind::Patch => crate::patch::saved_flags(e.def.as_bytes()) > 0,
+                Kind::Map => e
+                    .json
+                    .get("actors")
+                    .and_then(Json::as_array)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|a| a.get("flag").is_some()),
                 _ => false,
             })
             .count()
@@ -568,6 +620,26 @@ pub fn anchor_hash(mod_id: &str, file: &str, placement: u64, number: usize) -> u
     let h = fnv64_part(0xcbf2_9ce4_8422_2325, b"longshot content anchor");
     let h = fnv64_part(fnv64_part(h, mod_id.as_bytes()), file.as_bytes());
     fnv64_part(fnv64_part(h, &placement.to_le_bytes()), &(number as u64).to_le_bytes()).max(1)
+}
+
+/// The actor the game makes a navmesh of: the Shadow Temple's paddle ship (the one actor of the game's of a
+/// `DynamicNavMesh`), with no navmesh file named (so the game makes one of its body, at its load), no AI (else it
+/// moves off), and for body the map's navmesh source (its `Physical` shape's mesh: [`navmesh_shape`]).
+pub const NAVMESH_CARRIER: &str = "Obj_ShadowTemple_PaddleShip_A_01";
+
+/// A map's navmesh source mesh, a shape file named by its carrier's `Physical` shape (`PhshMesh`).
+#[must_use]
+pub fn navmesh_shape(map_name: &str) -> String {
+    format!("Phive/Shape/Dcc/{map_name}__NavMesh")
+}
+
+/// The carrier of the map `map_id` (named `map_name`): its declaration's text.
+fn navmesh_carrier(map_id: &str, map_name: &str) -> String {
+    format!(
+        "{{\"id\": \"{}\", \"from\": \"{NAVMESH_CARRIER}\", \"components\": {{\"DynamicNavMesh\": {{\"NavMeshSourceFileName\": \"\"}}, \"Physics\": {{\"ControllerSetPath/ShapeNamePathAry/1/FilePath/PhshMesh\": [{{\"PhshMeshPath\": \"Work/{}.phsh\"}}]}}}}, \"remove\": [\"AIInfoRef\"]}}",
+        declare::navmesh_carrier_id(map_id),
+        navmesh_shape(map_name)
+    )
 }
 
 /// Whether `id` is a declaration's id: a letter, then letters and digits, 1 to [`ID`] bytes.

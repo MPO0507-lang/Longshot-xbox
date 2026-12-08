@@ -27,6 +27,14 @@ bool world_layer_any();
 /// with the scene the temporal chain took this frame (vk_temporal.h temporal_world_scene). True: it recorded commands
 /// (pipelines, descriptors and the viewport bound are not the caller's any more)
 bool world_layer_run(VkCommandBuffer cmd, Texture* picture);
+/// The gameplay upscale's dispatch (vk_draw.cpp, before the upscale reads its input, where the mods' beforeUpscale effects
+/// run, before them): the models of the list held drawn into that input, the scene, at its size with its own jittered
+/// camera, so the upscale treats them as the game's own geometry (no fringe of the game's background round the borders of
+/// its figures): into a layer of their own, then laid over the scene's square-root encoded colour through a 32-bit view
+/// (shaders/model_scene.comp). scene_format: the format the upscale reads the input in (B10G11R11, or RGB9E5 bits). Taken only with the game's own upscaler or none
+/// (a temporal engine's motion has no model in it) and RX_VK_WORLD_SCENE not 0; world_layer_run then leaves the models
+/// out for that frame. True: it recorded commands (pipelines, descriptors and the viewport bound are not the caller's)
+bool world_layer_scene(VkCommandBuffer cmd, Texture* scene, VkFormat scene_format);
 
 // ---- World roots drawn in the scene (a <World occlude="depth">, vk_ui.cpp): docs/dev/reference/architecture.md, the world
 // layer, rule 7. The thread that presents draws their labels into one atlas (world_layer::Atlas's cells) on the present's command
