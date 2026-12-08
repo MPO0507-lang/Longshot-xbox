@@ -1,5 +1,5 @@
 // What of the PC's RAM the game may spend on the three choices that buy speed with memory, in place of one fixed 20 GB line
-// for each (pcache_load.h, linux_pressure.h kModuleDropMaxRam, load_default.h marker_counts): the RAM less what the game and
+// for each (pcache_load.h, linux_pressure.h should_drop_modules, load_default.h marker_counts): the RAM less what the game and
 // the system hold in play (kBaseMb) is the room, and each choice is taken while what it costs still fits, in this order:
 //   1. programs before the title (start), where longshot_load_start.txt asks for it: what this PC's own start took
 //      (load_default.h start_cost_read), else kStartMb, since it differs by driver (11.7 GB with NVIDIA's on Windows, 26 GB
