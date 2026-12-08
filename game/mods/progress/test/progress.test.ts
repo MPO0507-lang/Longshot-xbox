@@ -272,21 +272,32 @@ export default {
     assert.ok(!game.ui.text().includes("Cliff Chest"), "checked, it leaves what is feasible on the next frames");
   },
 
-  "a flag of the catalogue's that changes shows on the next frames, the game read whole only at a check or a load": async (game, assert) => {
+  // (the game's watches cost its main thread every frame: 365 flags followed and the save's whole list of places
+  //  compared each frame took 0.13 to 0.18 ms of a laptop's frame, for a panel and a window that read a few times a second)
+  "in play, panel, marks and window on, the game reads nothing every frame for the mod, and no change is lost": async (game, assert) => {
     game.enterMap("GerudoValley");
     game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
+    game.setSetting("progress_corner", 2);
+    game.setSetting("progress_marks", true);
     await catalogueRead(game);
-    game.setSetting("progress_corner", 0);
-    await game.frames(1);
+    await game.frames(150);
+    assert.deepEqual(game.watched, { flags: 0, items: false }, `panel and marks: nothing read every frame (${JSON.stringify(game.watched)})`);
     await pressKey(game);
     assert.ok(game.ui.text().includes("Cliff Chest"), game.ui.text().slice(0, 600));
-    // (no check told: flagsChanged alone, well before the window's next read)
+    await game.frames(30);
+    assert.deepEqual(game.watched, { flags: 0, items: false }, `the window open: nothing read every frame (${JSON.stringify(game.watched)})`);
+    // (each change shows at the window's next read, READ_EVERY: 15 frames at the fake game's 60)
     game.setFlag(CLIFF_CHEST, 1, { kind: "bool" });
-    await game.frames(3);
+    await game.frames(20);
     assert.ok(!game.ui.text().includes("Cliff Chest"), "the chest's flag set, it leaves what is feasible");
     game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
-    await game.frames(3);
+    await game.frames(20);
     assert.ok(game.ui.text().includes("Cliff Chest"), "and comes back with it cleared");
+    // (a place's done key, which no flag tells: the Piece of Heart behind the waterfall)
+    assert.ok(game.ui.text().includes("Waterfall"), game.ui.text().slice(0, 600));
+    game.checkPlace("dfd66c63357cdea7", { map: "GerudoValley" });
+    await game.frames(20);
+    assert.ok(!game.ui.text().includes("Waterfall"), "its place checked, it leaves what is feasible");
   },
 
   "a flag that changes on the frame after the first read shows without a check or a load": async (game, assert) => {
