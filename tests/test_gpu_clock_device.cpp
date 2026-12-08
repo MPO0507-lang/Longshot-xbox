@@ -493,10 +493,10 @@ void harness_cases() {
     }
     check(refused, "the harness: std::thread's pthread_create wrapped (libstdc++ linked into the test)");
     calls_are("the harness: a thread refused", {"pthread_create refused"});
-    // (one reading of the waits' clock against the real clock read right after it, both from the same origin: 10 s ahead
-    // with the wrap's skew; no more than 0 without it, the real reading being the later one. Only a 10 s pause between the
-    // two would fail it wrapped; nothing passes it unwrapped)
-    skew.store(10000000000);
+    // (one reading of the waits' clock against the real clock read right after it, both from the same origin: an hour
+    // ahead with the wrap's skew; no more than 0 without it, the real reading being the later one. Only an hour's pause
+    // between the two would fail it wrapped; nothing passes it unwrapped)
+    skew.store(3600000000000);
     const int64_t wrapped = mkwvk::gpu_clock_now();
     timespec r{};
     __real_clock_gettime(CLOCK_MONOTONIC, &r);
