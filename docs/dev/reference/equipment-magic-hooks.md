@@ -1,17 +1,23 @@
 # Proposal for native equipment and magic APIs
 
-Hyrule HUD Suite ports PixelSage's HUD mods to Longshot. Its carousels use existing HUD and input APIs, `items.held()` reads pouch counts, and `game.flags.text()` reads equipped actor names. The proposal adds the game operations needed to match the native menus and to support Infinite Magic and Full Magic Radiance. [Read-only equipment flags](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/3473)
+Hyrule HUD Suite, a port of PixelSage's HUD mods, is the first use case for these APIs. The same operations should work for an accessible equipment menu, a read-only inventory tracker, or a magic HUD. Mods use the existing HUD and input APIs to implement their own layout, bindings and carousel behaviour.
+
+## Public API boundary
+
+- Use game actor IDs and named equipment or item slots supported by the build. Keep each slot's native eligibility rules and the build-specific hook addresses inside Longshot.
+- Expose read queries and checked mutations as independently detectable features. Give mutations the relevant write permission, so a tracker can read state without permission to change it. Distinguish an empty slot from unavailable game state or an unsupported feature. [Longshot feature detection and permissions](../../modding/api-guide.md)
+- Reuse `items.held()` for pouch counts, `game.flags.text()` for equipped actor names, and `game.flags.get("PlayerStatus.IsActiveHeadArmor")` for native mask wear state. A typed equipment snapshot can include those values if it reads from the same existing services. [Read-only equipment flags](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/3473)
 
 ## Equipment and Quick Select
 
 | Capability | Contract |
 | --- | --- |
-| Native eligibility | Query the active choice and eligible owned actors for swords, tunics, shields, arrows and fairy magic. Use native age and context restrictions. For arrows, account for the bow and ammunition. For fairy magic, distinguish eligibility to select a spell from eligibility to cast it. |
-| Equip or clear gear | Apply a checked operation through the native equipment setter or clear routine and send the native equipment-change notification. Return the resulting selection or a refusal. |
-| Select a native arrow or spell | Use the game's bow or Quick Select assignment operation. Confirming updates the selection and native icon. The selected arrow or spell remains available for the player's next use. |
-| Read and change mask state | Expose the assigned actor, whether it is worn, and the native wear eligibility of carried masks. Provide checked assign, clear and toggle-wear operations. These operations preserve pouch ownership, the mask loan and quest progress. A borrowable-list query would be needed if a future drawer shows masks available from the Happy Mask Shop. |
+| Native eligibility | Query the current selection and eligibility of specific actors for a supported slot. Distinguish eligibility to select from readiness to use where the native game treats them separately. Apply native age and context restrictions. Examples include bow and ammunition checks for arrows and casting restrictions for spells. |
+| Equip or clear a slot | Set a supported slot to an eligible actor, or clear it where the native game permits. Run the native change and its notification. Report the resulting selection or a refusal. Setting the current value again leaves it as it is. |
+| Assign a native usable item | Select an eligible actor for a supported native item slot through the game's assignment operation. Confirming updates the native selection and icon. The player can then use it normally. Arrows and fairy spells are the first test cases. Keep distinct slot kinds if the game uses different assignment paths. |
+| Check and change accessory wear | Use the shared eligibility and slot assignment operations for carried masks. A separate checked wear operation sets the assigned accessory's worn state to the requested value. Preserve pouch ownership, the mask loan and quest progress. Shop availability belongs to the shop's inventory service if a future caller needs it. |
 
-Run mutations on the owning game thread, and recheck eligibility against the current play state at execution time. Reject requests made in stale contexts, during save loads, cutscenes or pause, or after a change of player, age or map. Browsing and cancellation leave selection as it was. Use the resulting native state to refresh the HUD after an accepted request.
+Run mutations on the owning game thread and recheck native eligibility at execution time. Reject stale queued requests after a change of player, age or map. For in-play requests, verify that pause, a cutscene, or a save load has not taken ownership of the action. Use the resulting native state to refresh the HUD after an accepted request.
 
 `items.nativeSelected` already observes the native selection used by the custom-item integration. Verify whether the arrow and spell assignments pass through that routine and whether its item identifier can be resolved there. Confirming a native item from a script needs a supported call and eligibility checks. [Current custom-item support](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/2528) · [Native selection site](../../../game/sites/sites.toml)
 
@@ -19,9 +25,9 @@ Run mutations on the owning game thread, and recheck eligibility against the cur
 
 | Capability | Contract |
 | --- | --- |
-| Live meter snapshot | Read current and maximum usable magic, acquired state, and any active refill or consumption transition. Both magic features use the same snapshot. |
-| Checked refill | Use the native refill path, or a drain policy with the same observable result, to keep the live meter and HUD in sync. Apply only to an acquired meter in a valid gameplay state. |
-| Native full-meter highlight | Enable the full-meter highlight while the meter is acquired, its capacity is positive, and its current value equals capacity. Preserve the game's ordinary activation glow. |
+| Live meter snapshot | Read current and maximum usable magic and whether the meter is acquired. Expose a refill or consumption phase only if the game can report it consistently. HUDs and gameplay mods can share the snapshot. |
+| Checked refill | Offer a native refill bounded by capacity, available only for an acquired meter in a valid gameplay state. Keep the meter and HUD in sync. Infinite Magic can decide when to refill. |
+| Native full-meter highlight | Give a mod a scoped visual request. Apply it while the acquired meter is full with positive capacity, preserve the game's ordinary activation glow, and remove the request when its owner releases it or stops. |
 
 ## Public upstream anchors
 
@@ -39,8 +45,9 @@ Infinite Magic adapts MelianLuthien's Wayfarer. [Hyrule Magic credits](https://g
 
 ## Acceptance tests
 
-- As child and adult Link, compare the eligible gear to the native menu. Equip and clear eligible gear. Verify that a rejection leaves the native selection as it was and that a successful change also refreshes the HUD.
+- As child and adult Link, compare the eligible gear to the native menu. Equip and clear eligible gear. Verify that a rejection leaves the native selection as it was and that a successful change also refreshes the HUD. Repeat a successful request and confirm the state stays the same.
+- Exercise the read queries from a script with read permission alone. Verify that the script can distinguish unsupported features, unavailable game state and empty slots and that mutation requires write permission.
 - Select each arrow type and fairy spell. Verify the resulting native icon, then fire or cast normally. Check ownership, ammunition and casting restrictions, and confirm selecting alone spends neither resource.
 - Assign a carried mask, toggle wear, and clear the assignment. Confirm a locked mask is rejected and the native D-pad Up action still works. Check that the loan and trade quest survive a save and reload.
-- Queue a change just before pause, load, or a cutscene. Confirm the request is rejected and the controller returns to its normal mapping after release. Test a cancelled carousel session separately.
+- Queue an in-play change just before pause, load, or a cutscene. Confirm the request is rejected and the previous selection is preserved. Verify cancellation and controller release in the suite's integration tests.
 - Test magic before acquisition, at partial and full charge, and after the meter upgrade. Verify spell and Lens of Truth use, the native activation highlight and the meter after disabling either magic feature.
