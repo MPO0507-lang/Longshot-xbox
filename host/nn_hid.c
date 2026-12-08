@@ -102,14 +102,18 @@ int hos_keyboard_counts(int vk) { return keyboard_counts(vk); }
 /* (longshot) The system keyboard's layout (game/crates/binds' KEYBOARDS), the Keyboard layout setting's Auto, from
    the keys Windows gives the US Q, W, E, R and Y places (scan codes 0x10 to 0x15): AZERTY's A and Z, QWERTZ's Z,
    Dvorak's comma, Colemak's F and P. Elsewhere 0: the keys are read by their place (host/posix/display_sdl.c).
-   The layout is the window in front's thread's, the one the player types with (the game's window's once it is in
-   front, whose layout names the keys GetAsyncKeyState reads): the caller, the settings' thread at the start, has no
-   window and may keep the default input language (FR and US installed, US the default: QWERTY while AZERTY is in use).
-   tests/test_keyboard_layout_detect.py */
+   The layout is that of the thread owning the game's window, once that window is in front: the layout that names the
+   keys GetAsyncKeyState reads while the game has them. Windows may keep a layout per app, so neither the caller (the
+   settings' thread at the start, no window of its own, the default input language) nor the app the game was started
+   from says it. -1 until a window of the game's is in front: the settings lay Auto out then (game/crates/longshot-game
+   settings_now.rs keyboard_layout). tests/test_keyboard_layout_detect.py */
 int hos_keyboard_layout(void) {
 #ifdef _WIN32
     const HWND front = GetForegroundWindow();
-    const HKL hkl = GetKeyboardLayout(front ? GetWindowThreadProcessId(front, NULL) : 0);
+    DWORD pid = 0;
+    const DWORD thread = front ? GetWindowThreadProcessId(front, &pid) : 0;
+    if (!front || pid != GetCurrentProcessId()) return -1;
+    const HKL hkl = GetKeyboardLayout(thread);
     const UINT q = MapVirtualKeyExW(0x10, MAPVK_VSC_TO_VK, hkl), w = MapVirtualKeyExW(0x11, MAPVK_VSC_TO_VK, hkl),
                e = MapVirtualKeyExW(0x12, MAPVK_VSC_TO_VK, hkl), r = MapVirtualKeyExW(0x13, MAPVK_VSC_TO_VK, hkl),
                y = MapVirtualKeyExW(0x15, MAPVK_VSC_TO_VK, hkl);

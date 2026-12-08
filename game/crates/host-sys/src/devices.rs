@@ -409,23 +409,24 @@ pub fn keyboard_counts(vk: i32) -> bool {
     }
 }
 
-/// (the stand-in host) The system keyboard's layout [`keyboard_layout`] gives.
+/// (the stand-in host) The system keyboard's layout [`keyboard_layout`] gives (-1: none yet).
 #[cfg(feature = "fake")]
 pub static FAKE_KEYBOARD_LAYOUT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 /// The system keyboard's layout (`binds::KEYBOARDS`: 0 QWERTY, also where the keys are read by their place, as on
-/// Linux): the Keyboard layout setting's Auto.
+/// Linux): the Keyboard layout setting's Auto. `None` on Windows until a window of the game's is in front: the layout
+/// of the thread owning it is the one its keys are read with, which another app's (one the game was started from) may
+/// not be.
 #[must_use]
-pub fn keyboard_layout() -> i64 {
+pub fn keyboard_layout() -> Option<i64> {
     #[cfg(not(feature = "fake"))]
-    {
+    let layout = {
         // SAFETY: a value call.
-        i64::from(unsafe { crate::ffi::hos_keyboard_layout() })
-    }
+        unsafe { crate::ffi::hos_keyboard_layout() }
+    };
     #[cfg(feature = "fake")]
-    {
-        i64::from(FAKE_KEYBOARD_LAYOUT.load(std::sync::atomic::Ordering::Relaxed))
-    }
+    let layout = FAKE_KEYBOARD_LAYOUT.load(std::sync::atomic::Ordering::Relaxed);
+    (layout >= 0).then(|| i64::from(layout))
 }
 
 /// (the stand-in host) Whether [`keys_by_place`] says the keys are read by their place.

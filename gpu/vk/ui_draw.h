@@ -4,7 +4,8 @@
    game/game.h's game_ui_present gives a frame; the renderer's is gpu/vk/vk_ui.cpp. Plain C: game.h includes it.
 
    Coordinates are the target's pixels, from its top-left. Colours are linear light (Rec. 709 primaries), premultiplied by
-   alpha, 1.0 the paper white: the renderer encodes them for its target. MKW_UI_VERSION changes with any struct here. */
+   alpha, 1.0 the paper white: the renderer encodes them for its target. MKW_UI_VERSION changes with any struct here, and MKWVK_API_VERSION (vk_api.h)
+   with a change to MkwUiInput or MkwUiOutput: ui_present takes and fills them before a frame's version is read. */
 #ifndef LONGSHOT_UI_DRAW_H
 #define LONGSHOT_UI_DRAW_H
 
@@ -259,7 +260,7 @@ typedef struct MkwUiOutput {
                                  4 floats (left, top, right, bottom, pixels): the windows open there and an open dropdown's
                                  options (MkwVkHost.ui_hits) */
     uint64_t seen;            /* (version 16) the serial of the newest input this output answers (MkwUiInput.serial) */
-    uint8_t moves[4];         /* (version 17) the keys at a US keyboard's W, A, S and D places on the Keyboard layout's
+    uint8_t moves[4];         /* (version 17, MKWVK_API_VERSION 102) the keys at a US keyboard's W, A, S and D places on the Keyboard layout's
                                  keyboard (0: that letter): the hosted page's moves, the held ones the renderer repeats */
 } MkwUiOutput;
 
