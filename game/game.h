@@ -1373,6 +1373,13 @@ int game_prompts_base_at(const void *b, uint64_t off, void *dst, uint64_t n);
 // `rel` and `out` NUL-terminated; `base` as [`game_prompts_base_size`]'s; the runs as [`runs`]' contract says.
 int game_prompts_patch(const char *rel, const void *base, const struct GamePromptsRun *rs, size_t n, const char *out);
 
+/* The built-in prompts mod's startup Guide. The pair's runs remain owned until game_prompts_guide_free. */
+const void *game_prompts_guide_prepare(const void *layout, const void *textures, const uint8_t *metadata,
+    size_t metadata_size, const uint8_t *geometry, size_t geometry_size, const int32_t *bind);
+size_t game_prompts_guide_runs(const void *guide, int layout, struct GamePromptsRun *out, size_t cap, uint32_t first);
+int game_prompts_guide_intersects(const void *guide, int layout, uint32_t off, uint32_t len);
+void game_prompts_guide_free(const void *guide);
+
 // The textures as served: their base and the runs written over it. 1 when they are a texture file known, and their
 // pool is looked for from now on.
 //
