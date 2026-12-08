@@ -11,7 +11,7 @@
 // free again.
 
 import { has } from "longshot";
-import type { CameraOverride, Subscription } from "longshot";
+import type { Actor, CameraOverride, Subscription } from "longshot";
 import { attach, died, list, remove, removed, setVisible, spawn } from "longshot/actors";
 import camera from "longshot/camera";
 import game, { mapLoaded, mapLoading, update } from "longshot/game";
@@ -28,7 +28,11 @@ const PLAYER = "";
  *  (the recipe's) breaks on his head in the game, and shows its Pick Up prompt meanwhile. */
 const ANCHOR = "Weapon_DekuStick";
 /** The eye from the head bone, in metres: a little up and forward, inside the head, which `near` keeps undrawn. */
-const EYE = { x: 0, y: 0.05, z: 0.1 };
+const EYE = { x: 0, y: 0.15, z: 0.1 };
+/** Without bobbing: the model's Root bone, which no walk moves, raised to where the head is when Link stands still. */
+const STEADY = { bone: "Root", offset: { x: 0, y: 0.9, z: 0 }, mode: "position" } as const;
+/** With bobbing: the head bone, as the walk moves it. */
+const BOBBING = { bone: "Head", mode: "position" } as const;
 /** Frames before a start that failed (no Link yet, the camera another mod's) is tried again. */
 const RETRY = 30;
 /** Frames between the checks for callers that stopped. */
@@ -41,6 +45,8 @@ interface On {
   view: CameraOverride;
   held: Subscription[];
   anchor: string;
+  /** Link, hidden while the view is on (null: he could not be). */
+  link: Actor | null;
 }
 
 let on: On | null = null;
@@ -102,7 +108,7 @@ async function start() {
     // (the requests may have gone, or the map changed, while it spawned)
     // (hidden when it has a model: one without is not drawn anyway)
     setVisible(anchor.actor, false);
-    if (requests.size === 0 || !inPlay() || !attach(anchor.actor, link.actor, { bone: "Head", mode: "position" })) {
+    if (requests.size === 0 || !inPlay() || !attach(anchor.actor, link.actor, settings.get("first_person_bobbing") === true ? BOBBING : STEADY)) {
       remove(key);
       return;
     }
@@ -118,6 +124,8 @@ async function start() {
       return;
     }
     view.follow(anchor.actor);
+    // (Link's own model hidden: his hair reaches past any near plane and fills the view)
+    const hid = setVisible(link.actor, false);
     // (the rig reads the right stick before any filter; the game's camera gets it at rest)
     const stick = pad.intercept((draft) => {
       draft.right.x = 0;
@@ -128,7 +136,7 @@ async function start() {
       log.info("first person: the anchor went");
       stop();
     };
-    on = { view, held: [stick, died.on(gone, { key }), removed.on(gone, { key })], anchor: key };
+    on = { view, held: [stick, died.on(gone, { key }), removed.on(gone, { key })], anchor: key, link: hid ? link.actor : null };
     retryAt = 0;
     log.info("first person: on");
   } finally {
@@ -143,6 +151,8 @@ function stop() {
   for (const h of on.held)
     h.off();
   on.view.release();
+  if (on.link)
+    setVisible(on.link, true);
   remove(on.anchor);
   on = null;
   log.info("first person: off");
@@ -160,6 +170,12 @@ function readRow() {
 
 readRow();
 changed.on("first_person", readRow);
+// (the anchor moves to the other bone: the view made again at once)
+changed.on("first_person_bobbing", () => {
+  stop();
+  retryAt = 0;
+  sync();
+});
 readChanged.on(({ mod, id }) => {
   if (`${mod}:${id}` === TOOLS)
     readRow();

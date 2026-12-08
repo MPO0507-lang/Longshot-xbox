@@ -27,3 +27,14 @@ place = { tab = "cheats", section = "movement", after = "free_camera", order = 1
 store = "run"
 presetExempt = true
 shownIf = "system/cheats:debug_tools"
+
+[[settings]]
+id = "first_person_bobbing"
+type = "toggle"
+label = "View bobbing"
+help = "The view moves with Link's head as he walks and runs. Off, it stays level at his eye height."
+default = false
+place = { tab = "cheats", section = "movement", after = "first_person", order = 16 }
+store = "run"
+presetExempt = true
+shownIf = "system/cheats:debug_tools"

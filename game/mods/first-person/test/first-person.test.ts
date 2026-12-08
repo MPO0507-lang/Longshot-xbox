@@ -46,7 +46,12 @@ export default {
     assert.equal(game.camera.view?.overridden, true, "the view is the mod's");
     assert.equal(game.claims.camera, "system/first-person");
     const [bind] = game.attached.live;
-    assert.deepEqual([bind?.parent, bind?.bone, bind?.mode], ["Player", "Head", "position"], "the anchor on Link's head");
+    assert.deepEqual([bind?.parent, bind?.bone, bind?.mode], ["Player", "Root", "position"], "no bobbing: on the still Root bone");
+    game.setSetting("first_person_bobbing", true);
+    await game.frames(MADE);
+    const [head] = game.attached.live;
+    assert.deepEqual([head?.parent, head?.bone], ["Player", "Head"], "bobbing: the anchor made again on Link's head");
+    assert.equal(game.spawned.live.length, 1, "one anchor, the old one gone");
     game.setSetting("first_person", false);
     await game.frames(2);
     assert.equal(game.camera.view?.overridden, false, "off: the game's view again");

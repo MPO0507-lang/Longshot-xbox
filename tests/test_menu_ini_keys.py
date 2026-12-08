@@ -482,7 +482,7 @@ RETIRED = {
 }
 # (the system mods' rows that save no line: the cheats mod's rows, which hold for the run only (game/mods/cheats
 # settings.rs PER_RUN), First-person view's row (game/mods/first-person, for the run too), and the HUD's Reset button)
-GAME_NOT_SAVED = {"heart_protection", "invincible", "no-clip_flight", "double-tap_to_fly", "free_camera", "first_person", "movement_speed", "reset_hud_placement",
+GAME_NOT_SAVED = {"heart_protection", "invincible", "no-clip_flight", "double-tap_to_fly", "free_camera", "first_person", "first_person_bobbing", "movement_speed", "reset_hud_placement",
                   # (the Debug tools' actions, the cheats mod's rows for the run: game/mods/cheats debug_tab.rs; its
                   # inventory's rows, inv_*, are kept for the run and none is in FROZEN)
                   "mark_position", "return_to_mark", "clock_hour", "set_time", "teleport_to", "teleport", "switch_age"}

@@ -453,7 +453,7 @@ const PLACED: Record<string, readonly string[]> = {
   // (the cheats, on Debug's Cheats page, grouped; the inventory's pages after it)
   cheats: [
     "debug_tools", "> inventory", "# link", "heart_protection", "damage_taken", "invincible", "movement_speed", "switch_age",
-    "# movement", "no-clip_flight", "double-tap_to_fly", "free_camera", "first_person", "mark_position", "return_to_mark", "# world", "set_time",
+    "# movement", "no-clip_flight", "double-tap_to_fly", "free_camera", "first_person", "first_person_bobbing", "mark_position", "return_to_mark", "# world", "set_time",
     "clock_hour", "teleport", "teleport_to",
   ],
   inventory: [
