@@ -1645,9 +1645,11 @@ bool prepare_frame(uint32_t ow, uint32_t oh) {
     cb.commandBuffer = cmd;
     VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
     si.commandBufferInfoCount = 1, si.pCommandBufferInfos = &cb;
+    // (the replay's queue, under its lock as every other submit to it: the start-up screen presents meanwhile)
+    std::unique_lock qk(dev.present_mu);
     if (!prepare_result(vkQueueSubmit2(dev.queue, 1, &si, VK_NULL_HANDLE))) return false;
     // Without completion, neither the command pool nor the SDK context can be freed.
-    if (vkQueueWaitIdle(dev.queue) != VK_SUCCESS) device_lost("FSR 4 preparation queue did not complete");
+    if (vkQueueWaitIdle(dev.queue) != VK_SUCCESS) qk.unlock(), device_lost("FSR 4 preparation queue did not complete");
     return true;
 }
 

@@ -1696,6 +1696,10 @@ static void movie_upscale_prewarm_dispatch() {
             VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
             si.commandBufferInfoCount = 1;
             si.pCommandBufferInfos = &csi;
+            // (the replay's queue, under its lock as every other submit to it: pcache_init runs on the thread that makes the first
+            // pipeline, beside the replay's and the start-up screen's submits; two threads in the queue at once lost the device
+            // at start, "Class 0xc9c0 Subchannel 0x0 Mismatch" in NVIDIA's driver)
+            std::lock_guard qk(dev.present_mu);
             if (vkQueueSubmit2(dev.queue, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS) ok = false;
             else if (vkQueueWaitIdle(dev.queue) != VK_SUCCESS) ok = false;
         }
