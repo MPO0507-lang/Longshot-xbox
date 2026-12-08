@@ -25,8 +25,9 @@ impl Stock {
     }
 
     /// Whether no patch of the build writes the piece's code (`host_sys::info::exefs_overlaps` is `Some(false)`).
-    /// Patched or unknown (an older build without `exefs_ranges.txt`, a span that wraps): `false`, and the call runs
-    /// translated. Two threads asking first both ask the host and store the same answer.
+    /// Patched or unknown (a game module that does not say which offsets the build's patches write, a span that
+    /// wraps): `false`, and the call runs translated. Two threads asking first both ask the host and store the same
+    /// answer.
     #[must_use]
     pub fn is_stock(&self) -> bool {
         match self.state.load(Relaxed) {
