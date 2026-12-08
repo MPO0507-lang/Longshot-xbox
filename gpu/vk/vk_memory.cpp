@@ -1176,8 +1176,7 @@ bool gpu_pages_on() {
 // from the mirrors at each part's end or written there in place. Not covered: a range memory_note_gpu_write noted where
 // the GPU writes past what is copied back (its pool keeps its mirror: gpu_only), once its submission is done. Kept for good,
 // such a range would bind in place memory the game fills again itself, the rewritten uniforms the snapshot is for. Noted
-// only where something asks: the snapshot on (uniform_snapshot_on), or a card without 8-bit index buffers (dev.index_uint8
-// off: vk_draw.cpp's u8_gpu_written, since the widening of their indices reads them and the indirect records as submitted)
+// only with the snapshot on (uniform_snapshot_on: nothing else asks)
 struct GpuWrite { uint64_t lo, hi, value; };   // ([lo, hi) in guest memory; its submission's timeline value: UINT64_MAX while it is the one recorded)
 thread_local std::vector<GpuWrite> gpu_writes;   // (by lo, apart: merged where they meet, under the later submission's value)
 thread_local uint64_t gpu_writes_lo = UINT64_MAX, gpu_writes_hi = 0;   // (all of them within: most uniforms are elsewhere)
@@ -1195,8 +1194,8 @@ void memory_gpu_writes_begin() {
     gpu_writes_lo = lo, gpu_writes_hi = hi, gpu_writes_value = 0;
 }
 void memory_gpu_writes_note(uint64_t guest, uint64_t size) {
-    static const bool snapshot = uniform_snapshot_on();
-    if ((!snapshot && dev.index_uint8) || !guest || !size) return;
+    static const bool on = uniform_snapshot_on();
+    if (!on || !guest || !size) return;
     uint64_t lo = guest, hi = guest + size;
     gpu_writes_lo = std::min(gpu_writes_lo, lo), gpu_writes_hi = std::max(gpu_writes_hi, hi);
     gpu_writes_value = std::max(gpu_writes_value, mem_rec_value);
@@ -1224,9 +1223,60 @@ int memory_gpu_written(uint64_t guest, uint64_t size) {
     return got;
 }
 bool memory_gpu_writes_any() { return !gpu_writes.empty(); }
+// (longshot, a card without 8-bit index buffers: vk_draw.cpp's u8_gpu_written) The GPU writes guest memory may not have yet,
+// for the widening of 8-bit indices, which reads them and the indirect records as submitted. Noted where ub_snapshot's guard
+// notes them (memory_stamp_gpu, memory_note_gpu_write) and at the replay's own GPU-timeline writes (vk_replay.cpp
+// u8_writes_note_gpu: an event's signal, the uniform updates), for every recording thread at once: with Threaded rendering off each submitting thread
+// replays its own submissions in turn, so a draw recorded on one reads what a copy recorded on another writes (BeanBot's L1
+// on #3614: ub_snapshot's guard keeps a thread's own). Each keeps the timeline value of the recording that noted it
+// (mem_rec_value) and goes once the GPU has done it (mem_completed): its bytes are in guest memory by then, copied back from
+// the mirrors at each part's end or written there in place. Not covered, as for ub_snapshot's guard: bytes the GPU writes past
+// what is copied back (gpu_only), once done; widened from guest memory those are stale, never read past what was widened,
+// as a widened indirect draw runs the records' copies it was sized from (u8_indices_widened)
+struct U8Write { uint64_t lo, hi, value; };   // ([lo, hi) in guest memory, the timeline value of the recording that noted it)
+std::mutex u8_writes_mu;
+std::vector<U8Write> u8_writes;   // (by lo, apart: merged where they meet, under the later value)
+std::atomic<size_t> u8_writes_n{0};
+uint64_t u8_writes_done = 0;   // (the GPU's progress the notes were last let go at: a note lets go again only past it)
+void memory_u8_writes_note(uint64_t guest, uint64_t size) {
+    if (dev.index_uint8 || !guest || !size || guest > UINT64_MAX - size) return;
+    uint64_t lo = guest, hi = guest + size, value = mem_rec_value;
+    std::lock_guard lk(u8_writes_mu);
+    if (const uint64_t done = mem_completed; done != u8_writes_done) {   // (the GPU's done ones let go first: in guest memory)
+        size_t kept = 0;
+        for (const U8Write& w : u8_writes)
+            if (w.value > done) u8_writes[kept++] = w;
+        u8_writes.resize(kept);
+        u8_writes_done = done;
+    }
+    // (the first that reaches lo, and those after it that begin by hi: one range with it)
+    const auto it = std::lower_bound(u8_writes.begin(), u8_writes.end(), lo, [](const U8Write& w, uint64_t at) { return w.hi < at; });
+    auto end = it;
+    for (; end != u8_writes.end() && end->lo <= hi; ++end)
+        lo = std::min(lo, end->lo), hi = std::max(hi, end->hi), value = std::max(value, end->value);
+    if (it == end) {
+        u8_writes.insert(it, {lo, hi, value});
+    } else {
+        *it = {lo, hi, value};
+        u8_writes.erase(it + 1, end);
+    }
+    u8_writes_n.store(u8_writes.size(), std::memory_order_release);
+}
+/// Whether the GPU writes any of [guest, guest + size) in work it has not done (memory_u8_writes_note), on any recording thread
+bool memory_u8_written(uint64_t guest, uint64_t size) {
+    if (!size || !u8_writes_n.load(std::memory_order_acquire)) return false;
+    std::lock_guard lk(u8_writes_mu);
+    const uint64_t done = mem_completed;
+    for (auto it = std::upper_bound(u8_writes.begin(), u8_writes.end(), guest, [](uint64_t at, const U8Write& w) { return at < w.hi; });
+         it != u8_writes.end() && it->lo < guest + size; ++it)
+        if (it->value > done) return true;
+    return false;
+}
+bool memory_u8_writes_any() { return u8_writes_n.load(std::memory_order_acquire) != 0; }
 void memory_stamp_gpu(uint64_t guest, uint64_t size) {
     if (!size) return;
     memory_gpu_writes_note(guest, size);
+    memory_u8_writes_note(guest, size);
     memory_stamp(guest, size);
     if (mem_check_on()) mem_check_gpu_wrote(guest, size);   // (RX_VK_MEM_CHECK: the page's newest GPU write)
     if (!gpu_pages_on()) return;
@@ -6121,6 +6171,7 @@ void memory_note_gpu_write(uint64_t gpu, uint64_t size) {
         guest = host->gpu_guest(gpu);
     }
     memory_gpu_writes_note(guest, size);   // (ub_snapshot's guard: a uniform range among them is bound in place)
+    memory_u8_writes_note(guest, size);    // (and the widening of 8-bit indices', on a card without 8-bit index buffers)
     if (mem_check_on()) mem_check_gpu_only(guest, size);   // (RX_VK_MEM_CHECK: these pages' GPU words are in the mirror alone)
     std::lock_guard lk(pools_mu);
     // and RX_VK_READBACK_EARLY's writers: a bare storage pointer's guessed range or a wide binding is written in

@@ -839,7 +839,8 @@ VkDescriptorPool make_pool(uint32_t shift = 0) {
 
 constexpr VkBufferUsageFlags kStreamUse = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-                                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;   // (vertex too: a binding served from a copy, gpu_buffer_bind)
+                                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |   // (vertex too: a binding served from a copy, gpu_buffer_bind)
+                                VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;  // (and indirect: records copied for widened 8-bit indices)
 // Commit ownership only after the complete mapping and its container entry exist.
 bool stream_insert(RecordingRes& r, size_t index, uint64_t bytes) {
     if (!bytes || index > r.streams.size()) return false;
@@ -11429,24 +11430,24 @@ void bind_index(VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize offset, VkInd
     cb.ib = {b, (uint64_t)offset, (uint32_t)type, true};
 }
 
-/// (longshot) Whether the GPU writes any of [gpu, gpu + n) in work whose bytes guest memory may not have yet: in the
-/// submission being recorded, or in an earlier one it has not done (memory_gpu_written; noted on a card without 8-bit index
-/// buffers, vk_memory.cpp). The widening reads guest memory as submitted, so such indices or records would be stale ones.
-/// The GPU's own addresses are asked a page at a time, as the guest pages they map to (pages apart, as
-/// mapped_submitted_read_locked reads them); one past the end of the address space counts as written
+/// (longshot) Whether the GPU writes any of [gpu, gpu + n) in work it has not done, whose bytes guest memory may not have
+/// yet (memory_u8_written: noted on a card without 8-bit index buffers, for every recording thread, vk_memory.cpp). The
+/// widening reads guest memory as submitted, so such indices or records would be stale ones. The GPU's own addresses are
+/// asked a page at a time, as the guest pages they map to (pages apart, as mapped_submitted_read_locked reads them); one past
+/// the end of the address space counts as written
 bool u8_gpu_written(uint64_t gpu, uint64_t n) {
-    if (!n || !memory_gpu_writes_any()) return false;
+    if (!n || !memory_u8_writes_any()) return false;
     if (gpu > UINT64_MAX - n) return true;
-    if (gpu < (1ull << 40)) return memory_gpu_written(gpu, n) != 0;
+    if (gpu < (1ull << 40)) return memory_u8_written(gpu, n);
     for (uint64_t at = 0; at < n;) {
         const uint64_t bytes = std::min<uint64_t>(n - at, 4096 - ((gpu + at) & 4095));
-        if (const uint64_t guest = host->gpu_guest(gpu + at); guest && memory_gpu_written(guest, bytes)) return true;
+        if (const uint64_t guest = host->gpu_guest(gpu + at); guest && memory_u8_written(guest, bytes)) return true;
         at += bytes;
     }
     return false;
 }
 /// (longshot) A draw left out because the GPU writes its 8-bit indices or records before it (u8_gpu_written): said the
-/// first 4 times, then at each power of two
+/// first 4 times, then at each power of two, with the count so far (the last line's count is the whole)
 void u8_gpu_written_left_out(const char* what) {
     static std::atomic<int64_t> n{0};
     const int64_t k = n.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -11454,72 +11455,114 @@ void u8_gpu_written_left_out(const char* what) {
         logf("vk: a draw with 8-bit indices left out: the GPU writes its %s before it, which widening them on the CPU cannot "
              "read (%lld so far)", what, (long long)k);
 }
-
-/// (longshot) How many 8-bit indices a draw reads from its index buffer: its count, or for an indirect draw the furthest its
-/// records reach (first index + count), as submitted: every record it may run, read in pieces of 64 KB at most, as many as
-/// its count buffer counts when one is bound (count_buffer_bound) and the GPU does not write it (else up to its most). 0:
-/// none read, more than 16M, or records the GPU writes before the draw (u8_gpu_written)
-uint64_t u8_indices_read(const DrawArgs& d, bool count_buffer_bound = true) {
-    constexpr uint64_t kMaxIndices = 1u << 24;
-    if (!d.indirect) {
-        if (d.count < 0) return 0;
-        const uint64_t count = (uint64_t)std::max(d.count, 1);
-        return count <= kMaxIndices ? count : 0;
+/// (longshot) Whether every byte of [gpu, gpu + n) is in a game pool, a piece at a time (gpu_pool_piece: a virtual range may
+/// map onto pools apart), as binding it would need: the widening reads nothing the draw could not have bound (BeanBot's L5
+/// on #3614: guest memory past a pool's end is unrelated bytes, or pages never touched)
+bool u8_in_pools(uint64_t gpu, uint64_t n) {
+    while (n) {
+        bool in_pool = false;
+        const uint64_t k = gpu_pool_piece(gpu, n, in_pool);
+        if (!in_pool || !k || k > n || gpu > UINT64_MAX - k) return false;
+        gpu += k, n -= k;
     }
+    return true;
+}
+
+/// (longshot) A draw's 8-bit indices widened to 16 bits in the recording's stream (ib), and for an indirect draw the records
+/// it runs (args, records of them): copied into the stream as submitted, and the indices widened as far as those copies
+/// reach, so the GPU runs the very records the widening was sized from and never reads past the widened indices, whatever
+/// the game or the GPU leaves in the records' own memory (BeanBot's L3 on #3614). gpu_count: the draw's count buffer is the
+/// GPU's (it writes it, or it cannot be read), bound as it is, with every record up to the draw's most copied and widened
+/// for; otherwise the count read caps the records and none is bound
+struct U8Widened { BufferRef ib, args; uint32_t records = 0; bool gpu_count = false; };
+constexpr uint64_t kU8MaxIndices = 1u << 24;          // (as the quads': the game's count once sized vectors of up to 16 GB)
+constexpr uint64_t kU8MaxRecordBytes = 16ull << 20;   // (a draw's records copied: 800K of them at the least stride)
+// (longshot) A thread's scratch for the widening: guest memory is read into it and the stream only written from it, never
+// read back (write-combined, or the card's memory over PCIe where it is host-visible VRAM, each read uncached). Grown as a
+// draw needs, kept up to 1 MB between draws (u8_indices_widened lets a bigger one go after its draw), never cleared
+TLS_OBJECT(u8_scratch, std::vector<uint8_t>)
+uint8_t* u8_scratch_for(uint64_t n) {
+    std::vector<uint8_t>& s = u8_scratch();
+    if (s.size() < n) s.resize(n);
+    return s.data();
+}
+
+/// (longshot) An indirect draw's records copied into the stream for its widening (U8Widened's args, records, gpu_count): the
+/// indices they reach (first index + count of each that draws), or 0: none, past 16M, records outside the game's pools or
+/// written by the GPU before the draw (u8_gpu_written), or no room
+uint64_t u8_records(const DrawArgs& d, bool count_buffer_bound, U8Widened& w) {
     if (d.max < 0 || d.stride < 0) return 0;
     const uint64_t stride = (uint64_t)std::max(d.stride, 20);
     uint32_t records = (uint32_t)std::max(d.max, 1);
-    if (uint32_t n = 0; count_buffer_bound && d.count_addr && !u8_gpu_written(d.count_addr, 4) &&
-                        memory_read_as_submitted(d.count_addr, &n, 4))
-        records = std::min(records, n);
+    if (count_buffer_bound && d.count_addr) {
+        uint32_t n = 0;
+        if (u8_gpu_written(d.count_addr, 4) || !memory_read_as_submitted(d.count_addr, &n, 4)) w.gpu_count = true;
+        else records = std::min(records, n);
+    }
     if (!records) return 0;
-    if (u8_gpu_written(d.indirect, (uint64_t)(records - 1) * stride + 20)) {
+    const uint64_t bytes = (uint64_t)(records - 1) * stride + 20;
+    if (bytes > kU8MaxRecordBytes || d.indirect > UINT64_MAX - bytes || !u8_in_pools(d.indirect, bytes)) return 0;
+    if (u8_gpu_written(d.indirect, bytes)) {
         u8_gpu_written_left_out("indirect records");
         return 0;
     }
-    constexpr uint64_t kChunkBytes = 64 * 1024;
-    uint8_t raw[kChunkBytes];
+    uint8_t* const copy = u8_scratch_for(bytes);
+    if (!memory_read_as_submitted(d.indirect, copy, bytes)) return 0;
     uint64_t end = 0;
-    for (uint32_t first = 0; first < records;) {
-        const uint32_t chunk_records = (uint32_t)std::min<uint64_t>(records - first, std::max<uint64_t>(1, kChunkBytes / stride));
-        const uint64_t bytes = (uint64_t)(chunk_records - 1) * stride + 20;
-        const uint64_t offset = (uint64_t)first * stride;
-        if (d.indirect > UINT64_MAX - offset || !memory_read_as_submitted(d.indirect + offset, raw, bytes)) return 0;
-        for (uint32_t r = 0; r < chunk_records; r++) {
-            uint32_t w[5];   // (VkDrawIndexedIndirectCommand: count, instances, first index, vertex offset, first instance)
-            std::memcpy(w, raw + (uint64_t)r * stride, sizeof w);
-            if (w[0] && w[1]) {
-                end = std::max(end, (uint64_t)w[2] + w[0]);
-                if (end > kMaxIndices) return 0;
-            }
+    for (uint32_t r = 0; r < records; r++) {
+        uint32_t c[5];   // (VkDrawIndexedIndirectCommand: count, instances, first index, vertex offset, first instance)
+        std::memcpy(c, copy + (uint64_t)r * stride, sizeof c);
+        if (c[0] && c[1]) {
+            end = std::max(end, (uint64_t)c[2] + c[0]);
+            if (end > kU8MaxIndices) return 0;
         }
-        first += chunk_records;
     }
+    const uint64_t at = stream_alloc(bytes, 16);
+    if (at == UINT64_MAX) return 0;
+    std::memcpy(cur->mapped + at, copy, bytes);   // (the very bytes scanned: the copy the GPU runs)
+    w.args.buffer = cur->stream, w.args.offset = at, w.args.size = bytes;
+    w.records = records;
     return end;
 }
 
 /// (longshot) A draw's 8-bit indices as 16-bit ones in the recording's stream, for a card without 8-bit index buffers: RADV
-/// has none before GCN 3 (HD 7000, R9 270-390, R7 260-360), where these draws were left out and the title and the game were
-/// black with sound. Read as submitted, as the quads' indices are; with primitive restart on, 0xFF stays a restart (0xFFFF).
-/// Indices or records the GPU writes before the draw are not read: the draw is left out, as before (u8_gpu_written)
-BufferRef u8_indices_widened(const DrawArgs& d, bool restart, bool count_buffer_bound = true) {
+/// has none on GFX6 and GFX7 (GCN 1 and 2: Hawaii's R9 290 and 390, for one), where these draws were left out and the
+/// title and the game were black with sound. Read as submitted, as the quads' indices are, into the thread's scratch
+/// (u8_scratch) and widened into the stream a piece at a time; with primitive restart on, 0xFF stays a restart (0xFFFF).
+/// Indices or records outside the game's pools, or that the GPU writes before the draw, are not read: the draw is left out,
+/// as before (u8_in_pools, u8_gpu_written). An indirect draw's records: u8_records
+U8Widened u8_indices_widened(const DrawArgs& d, bool restart, bool count_buffer_bound = true) {
+    struct Trim {   // (a scratch past 1 MB let go once the draw is widened: a 16M-index draw's is not kept for good)
+        ~Trim() { if (u8_scratch().size() > (1u << 20)) std::vector<uint8_t>().swap(u8_scratch()); }
+    } trim;
     static std::atomic<bool> told{false};
     if (!told.exchange(true)) logf("vk: 8-bit indices are widened to 16 bits on the CPU (this card has no 8-bit index buffers)");
-    const uint64_t n = u8_indices_read(d, count_buffer_bound);
-    if (!n) return {};
+    U8Widened w;
+    uint64_t n = 0;
+    if (d.indirect) {
+        n = u8_records(d, count_buffer_bound, w);
+    } else if (d.count >= 0) {
+        n = (uint64_t)std::max(d.count, 1);
+        if (n > kU8MaxIndices) n = 0;
+    }
+    if (!n || d.ibuf > UINT64_MAX - n || !u8_in_pools(d.ibuf, n)) return {};
     if (u8_gpu_written(d.ibuf, n)) {
         u8_gpu_written_left_out("indices");
         return {};
     }
-    std::vector<uint8_t> raw((size_t)n);
-    if (!memory_read_as_submitted(d.ibuf, raw.data(), n)) return {};
+    uint8_t* const src = u8_scratch_for(n);
+    if (!memory_read_as_submitted(d.ibuf, src, n)) return {};
     const uint64_t at = stream_alloc(n * 2, 16);
     if (at == UINT64_MAX) return {};
-    uint16_t* out = reinterpret_cast<uint16_t*>(cur->mapped + at);
-    for (uint64_t i = 0; i < n; i++) out[i] = restart && raw[i] == 0xFF ? 0xFFFF : raw[i];
-    BufferRef r;
-    r.buffer = cur->stream, r.offset = at, r.size = n * 2;
-    return r;
+    uint8_t* const slice = cur->mapped + at;
+    uint16_t piece[2048];   // (widened in cached memory, then written to the stream whole)
+    for (uint64_t i = 0; i < n; i += 2048) {
+        const uint64_t m = std::min<uint64_t>(n - i, 2048);
+        for (uint64_t j = 0; j < m; j++) piece[j] = restart && src[i + j] == 0xFF ? 0xFFFF : src[i + j];
+        std::memcpy(slice + 2 * i, piece, m * 2);
+    }
+    w.ib.buffer = cur->stream, w.ib.offset = at, w.ib.size = n * 2;
+    return w;
 }
 
 /// (longshot, a diagnostic for the temporal upscaler's motion: vk_temporal.cpp) RX_VK_DLSS_TRACE=<frames>: every that many frames, one frame's
@@ -13159,15 +13202,21 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         // negative count or stride from the game is no draw
         if (d.max < 0 || d.stride < 0) SKIP_HERE();
         const int ind_stride = std::max(d.stride, d.indexed ? 20 : 16);
-        BufferRef args = gpu_buffer_bind(d.indirect, (uint64_t)std::max(d.max, 1) * (uint64_t)ind_stride, false);
+        // (a widened draw runs its records' copies, u8_indices_widened: the game's are not bound for it)
+        BufferRef args = d.indexed && widen_u8 ? BufferRef{}
+                                               : gpu_buffer_bind(d.indirect, (uint64_t)std::max(d.max, 1) * (uint64_t)ind_stride, false);
         BufferRef cnt = d.count_addr ? gpu_buffer_bind(d.count_addr, 4, false) : BufferRef{};
-        if (!args) SKIP_HERE();
+        if (!args && !(d.indexed && widen_u8)) SKIP_HERE();
         if (d.indexed) {
-            BufferRef ib = widen_u8 ? u8_indices_widened(d, restart_on, !!cnt) : gpu_buffer_bind(d.ibuf, 4, false);
+            // (widened: the records' copies the widening was sized from, u8_indices_widened, and their count)
+            const U8Widened w = widen_u8 ? u8_indices_widened(d, restart_on, !!cnt) : U8Widened{};
+            const BufferRef ib = widen_u8 ? w.ib : gpu_buffer_bind(d.ibuf, 4, false);
             if (!ib) SKIP_HERE();
             bind_index(cmd, ib.buffer, ib.offset, itype);
             occ.issue();
-            if (cnt) vkCmdDrawIndexedIndirectCount(cmd, args.buffer, args.offset, cnt.buffer, cnt.offset, std::max(d.max, 1), ind_stride);
+            if (widen_u8 && w.gpu_count) vkCmdDrawIndexedIndirectCount(cmd, w.args.buffer, w.args.offset, cnt.buffer, cnt.offset, w.records, ind_stride);
+            else if (widen_u8) vkCmdDrawIndexedIndirect(cmd, w.args.buffer, w.args.offset, w.records, ind_stride);
+            else if (cnt) vkCmdDrawIndexedIndirectCount(cmd, args.buffer, args.offset, cnt.buffer, cnt.offset, std::max(d.max, 1), ind_stride);
             else vkCmdDrawIndexedIndirect(cmd, args.buffer, args.offset, std::max(d.max, 1), ind_stride);
         } else {
             occ.issue();
@@ -13180,7 +13229,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         BufferRef ib;
         {
             FINE_SCOPE(FT_VERTEX);
-            ib = widen_u8 ? u8_indices_widened(d, restart_on) : gpu_buffer_bind(d.ibuf, (uint64_t)std::max(d.count, 1) * unit, false);
+            ib = widen_u8 ? u8_indices_widened(d, restart_on).ib : gpu_buffer_bind(d.ibuf, (uint64_t)std::max(d.count, 1) * unit, false);
             if (!ib) SKIP_HERE();
             FINE_N(FC_IBIND, 1);
             // (the index buffer bound at its buffer's start and the draw's own place given as its first index: a pool's

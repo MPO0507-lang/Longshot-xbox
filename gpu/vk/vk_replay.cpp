@@ -1725,12 +1725,25 @@ bool gpu_put(VkCommandBuffer cmd, const BufferRef& b, const uint8_t* d, uint64_t
 /// import holds goes on the GPU, an unaligned one too, one import at a time; only bytes no import holds are written on the CPU,
 /// at record time, which is exact outside every pool: no import there, so the GPU neither reads nor writes them. An unaligned
 /// write, or one across two game pools, went on the CPU whole: out of command order, ahead of the draws recorded before it
+/// (longshot) k bytes from gpu the GPU writes on its timeline, noted for the widening of 8-bit indices on a card without
+/// 8-bit index buffers (memory_u8_writes_note): guest memory has them once that work is done (BeanBot's L4 on #3614). The
+/// GPU's own addresses a page at a time, as the guest pages they map to, pages apart
+void u8_writes_note_gpu(uint64_t gpu, uint64_t k) {
+    if (dev.index_uint8) return;
+    for (uint64_t at = 0; at < k;) {
+        const uint64_t a = gpu + at;
+        const uint64_t bytes = a < (1ull << 40) ? k - at : std::min<uint64_t>(k - at, 4096 - (a & 4095));
+        memory_u8_writes_note(a < (1ull << 40) ? a : host->gpu_guest(a), bytes);
+        at += bytes;
+    }
+}
 void gpu_write(VkCommandBuffer cmd, uint64_t gpu, const void* data, uint64_t n) {
     const uint8_t* d = (const uint8_t*)data;
     while (n) {
         uint64_t k = std::min<uint64_t>(n, 65536);
         const BufferRef b = gpu_piece_bind(gpu, k);
         if (!b || !gpu_put(cmd, b, d, k)) guest_cpu_write(gpu, d, k);   // (no import, a failed one, or a full stream: on the CPU)
+        else u8_writes_note_gpu(gpu, k);
         gpu += k, d += k, n -= k;
     }
 }
@@ -2087,9 +2100,11 @@ void flush_ub_updates(VkCommandBuffer cmd) {
                     ub_batch_emit(cmd, batch);
                     ub_batch_add(batch, s.buffer, b.buffer, s.offset, b.offset, k);
                 }
+                u8_writes_note_gpu(gpu, k);   // (on the GPU's timeline, as gpu_write's)
             } else if (b) {   // (a full stream: after what the batch holds, as an update where it can be one)
                 ub_batch_emit(cmd, batch);
                 if (!gpu_put(cmd, b, d, k)) guest_cpu_write(gpu, d, k);
+                else u8_writes_note_gpu(gpu, k);
             } else {
                 guest_cpu_write(gpu, d, k);   // (no import, or a failed one: on the CPU, as gpu_write)
             }
