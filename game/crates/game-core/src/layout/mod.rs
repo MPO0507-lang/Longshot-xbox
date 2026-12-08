@@ -20,6 +20,7 @@ pub mod invincible;
 pub mod items;
 pub mod magic;
 pub mod menus;
+pub mod message;
 pub mod nav;
 pub mod output;
 pub mod pad;
