@@ -189,7 +189,7 @@ function purchases(): readonly string[] {
 }
 
 function recordPurchases(items: Iterable<string>): void {
-  if (!enabled || state().mode === "title") return;
+  if (!enabled || settings.get(enableSetting) !== true || state().mode === "title") return;
   const previous = purchases();
   const next = new Set([...previous, ...items]);
   if (next.size !== previous.length) save.set(purchasesKey, [...next]);
