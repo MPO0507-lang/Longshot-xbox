@@ -32,8 +32,8 @@ const PLAYER = "";
 const STEADY_EYE = { x: 0, y: 1.05, z: 0 };
 /** View bobbing: metres up and down, and across, at a run; radians of the stride a metre walked; a frame's step at a
  *  run (in metres), for the bob's full size. */
-const BOB_HEIGHT = 0.05;
-const BOB_SWAY = 0.025;
+const BOB_HEIGHT = 0.04;
+const BOB_SWAY = 0.015;
 const BOB_PER_METRE = 4.5;
 const BOB_RUN = 0.09;
 /** Frames an item button is held before it is an aim (a tap uses the item, and the view stays). */
@@ -146,23 +146,25 @@ function giveView(why: string) {
 /** View bobbing, made by the mod rather than read from his head (whose idle and walk animations sway it): while
  *  Link moves, the eye rises and falls twice a stride and sways a little across, more the faster he goes, and settles
  *  back to level when he stops. */
-let bob = { phase: 0, size: 0, last: null as { x: number; z: number } | null };
+let bob = { phase: 0, size: 0, speed: 0, last: null as { x: number; z: number } | null };
 
 function bobEye(v: View, feet: { x: number; y: number; z: number }) {
   const moved = bob.last ? Math.hypot(feet.x - bob.last.x, feet.z - bob.last.z) : 0;
   bob.last = { x: feet.x, z: feet.z };
-  // (a frame's step of more than a metre is a teleport or a map change, not a stride)
-  const step = moved > 1 ? 0 : moved;
-  const want = bobbing() && !v.aim ? Math.min(step / BOB_RUN, 1) : 0;
-  bob.size += (want - bob.size) * 0.15;
-  bob.phase = (bob.phase + step * BOB_PER_METRE) % (2 * Math.PI);
+  // (a frame's step of more than a metre is a teleport or a map change, not a stride; the speed smoothed, as one
+  //  frame's step is uneven)
+  bob.speed += ((moved > 1 ? 0 : moved) - bob.speed) * 0.1;
+  const want = bobbing() && !v.aim ? Math.min(bob.speed / BOB_RUN, 1) : 0;
+  bob.size += (want - bob.size) * 0.05;
+  bob.phase = (bob.phase + bob.speed * BOB_PER_METRE) % (4 * Math.PI);
   if (bob.size < 0.001 && want === 0) {
     bob.size = 0;
     v.override.setOffset(STEADY_EYE);
     return;
   }
+  // (a smooth wave: down at each footfall, twice a stride, and a sway across once a stride)
   v.override.setOffset({ x: Math.sin(bob.phase) * BOB_SWAY * bob.size,
-    y: STEADY_EYE.y + Math.abs(Math.sin(bob.phase)) * BOB_HEIGHT * bob.size - BOB_HEIGHT * bob.size * 0.5,
+    y: STEADY_EYE.y - (1 - Math.cos(2 * bob.phase)) * 0.5 * BOB_HEIGHT * bob.size,
     z: STEADY_EYE.z });
 }
 
