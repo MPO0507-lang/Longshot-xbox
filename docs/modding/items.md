@@ -33,7 +33,8 @@ the save's whole list of places every frame: listen only while the mod needs the
 When the game takes the save's places anew (a save loaded, the list replaced), no `checked` is told for them:
 `checksReset` (`{ frame }`) says so, and a tracker reads its places again (`flags.placements`). Each `granted` says
 whether the item belongs to the playthrough now loaded (`currentSave`), or to a load not yet applied to the mod's save
-data (`pendingPlaythroughId`, the `playthroughId` that `storage.save.loaded` will carry).
+data (`pendingPlaythroughId`, the `playthroughId` that `storage.save.loaded` should carry; two loads in one frame announce
+only the last, so an id no `loaded` matched belongs to an older playthrough).
 
 ### Names are the game's own
 

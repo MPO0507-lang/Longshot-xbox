@@ -801,7 +801,8 @@ declare module "longshot/testing" {
     readonly hudHidden: boolean;
     /** What the game reads every frame for the running mods now: `flags`, how many flags (flagChanged's and
      *  flagsChanged's, all mods together); `items`, whether it compares the save's places (the items' watch, on while a
-     *  running mod holds items.read or items.grant). What a mod costs the game's frame while it only waits. */
+     *  running mod listens to items.checked, checksReset or granted, or holds items.grant). What a mod costs the game's
+     *  frame while it only waits. */
     readonly watched: { readonly flags: number; readonly items: boolean };
     /** The command the action ring shows for a mod (longshot/ui showActionPrompt): its Switch button and its command,
      *  null while none is held (the newest prompt held, of all mods, is the one shown). */

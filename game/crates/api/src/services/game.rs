@@ -533,7 +533,9 @@ impl Services {
             time_of_day: s.hours.filter(|h| (0.0..24.0).contains(h)),
             // (the game's own flag, at the title too: a save's load from the file select, before there is a map)
             loading: s.loading == Some(true),
+            // (none on the title screen, as map and age: the game keeps the last save's text there)
             saved_place: game_core::flags::GameData::current()
+                .filter(|_| mode != GameMode::Title)
                 .and_then(|d| d.text(*CAPTION_PLACE))
                 .filter(|p| !p.is_empty() && p.is_ascii()),
         }

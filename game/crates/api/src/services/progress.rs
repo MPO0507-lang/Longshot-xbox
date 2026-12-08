@@ -97,9 +97,11 @@ fn read_flags(hashes: &[u32]) -> Vec<Option<i64>> {
     hashes.iter().map(|&h| game_core::watch::flag_value(h).ok().flatten()).collect()
 }
 
-/// The catalogue's placements' done flags, in one pass over the game's Bool64bitKey list (`None`: not known).
-fn read_keys(keys: &[u64]) -> Vec<Option<bool>> {
-    game_core::flags::GameData::current().and_then(|d| d.bool64_many(keys)).unwrap_or_else(|| vec![None; keys.len()])
+/// The catalogue's placements' done flags, in one pass over the game's Bool64bitKey list (`None` in it: a placement
+/// the list does not hold). `None`: the list could not be read (no game data, a count past its bounds while the game
+/// writes it): the read is dropped, not taken for "nothing done".
+fn read_keys(keys: &[u64]) -> Option<Vec<Option<bool>>> {
+    game_core::flags::GameData::current().and_then(|d| d.bool64_many(keys))
 }
 
 /// The save's values the catalogue reads, as a save file would hold them: a flag the game lacks left out (its test's
@@ -161,8 +163,14 @@ impl Services {
 
     /// The frame's part of the reads, and `changed` fired: after the frame's other events (order 35).
     pub(crate) fn progress_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
-        let (serial, mode) = self.progress_save();
         let listened = scripts.listened(EventId::ProgressChanged as u16);
+        // (no mod listening and nothing under way: the frame's usual case reads nothing, the game's mode included; a
+        // save's change is still seen, by its serial, at the next read)
+        let p = self.progress.get_mut();
+        if !listened && p.reading.is_none() && p.pending.is_empty() {
+            return;
+        }
+        let (serial, mode) = self.progress_save();
         let p = self.progress.get_mut();
         if mode.is_none() || p.last.as_ref().is_some_and(|l| l.serial != serial) {
             p.last = None;
@@ -186,8 +194,10 @@ impl Services {
             if r.flags.len() < c.hashes.len() {
                 let end = (r.flags.len() + PART).min(c.hashes.len());
                 r.flags.extend(read_flags(&c.hashes[r.flags.len()..end]));
-            } else if let Some(r) = p.reading.take() {
-                p.keep(c, r.flags, read_keys(&c.keys), now, serial, &mut changes);
+            } else if let Some(r) = p.reading.take()
+                && let Some(keys) = read_keys(&c.keys)
+            {
+                p.keep(c, r.flags, keys, now, serial, &mut changes);
             }
         }
         if !changes.is_empty() && listened {
@@ -232,10 +242,17 @@ impl ProgressApi for Services {
                 p.reading = Some(Reading { flags: Vec::with_capacity(c.hashes.len()), at: now, serial });
             }
         } else {
-            let mut changes = if known { std::mem::take(&mut p.pending) } else { Vec::new() };
-            p.reading = None;
-            p.keep(c, read_flags(&c.hashes), read_keys(&c.keys), now, serial, &mut changes);
-            p.pending = changes;
+            match read_keys(&c.keys) {
+                Some(keys) => {
+                    let mut changes = if known { std::mem::take(&mut p.pending) } else { Vec::new() };
+                    p.reading = None;
+                    p.keep(c, read_flags(&c.hashes), keys, now, serial, &mut changes);
+                    p.pending = changes;
+                }
+                // (the placements not readable now: the last read's states, or none yet)
+                None if !known => return Json::tree(serde_json::Value::Null),
+                None => {}
+            }
         }
         let states = p.last.as_ref().map_or_else(Vec::new, |l| {
             l.states.iter().map(|s| serde_json::Value::String(s.key().to_owned())).collect()
@@ -258,6 +275,13 @@ mod tests {
         let chest = lines.iter().find(|l| l["id"] == "chest.shadow_temple.invisible_floormaster_chest").expect("a chest");
         assert_eq!(chest["placements"], serde_json::json!(["f872a2d9f751b318"]), "its IsTreasureBoxOpen id, in hex");
         assert_eq!(chest["needs"][0][0][0], "bool IsGet.Item_Melody_ZeldaLullaby 0");
+    }
+
+    #[test]
+    fn the_catalogue_hashes_a_flag_as_the_game_does() {
+        for name in ["IsGet.Weapon_Sword_Master", "Step_Meet_DekuTree", "IsTreasureBoxOpen.9891111455604007674"] {
+            assert_eq!(progress::hash(name.as_bytes()), game_core::flags::hash(name.as_bytes()), "{name}");
+        }
     }
 
     #[test]

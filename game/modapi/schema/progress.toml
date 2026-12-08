@@ -53,7 +53,7 @@ permission = "state.read"
 contexts = ["mod"]
 doc = """Each line's state in the save being played, in the catalogue's order (`catalogue()`'s): `done`, `available` \
 (not done, and every need of one of its paths met: it can be got now) or `locked`. Null with no save loaded (the \
-title screen). The states of the game's values read last, at most 3 s old: the first call after a save is loaded, or \
+title screen), or while the game's list of placements cannot be read yet and nothing was read before. The states of the game's values read last, at most 3 s old: the first call after a save is loaded, or \
 after 3 s without a read, reads the game's values for the whole catalogue at once, in that frame; any other call \
 answers from the last read and starts a new one, spread over the next few frames (one a second at most, whatever the \
 calls), whose changes `changed` tells. While an area loads, the last read's states."""

@@ -584,7 +584,7 @@ fn the_progress_states_follow_the_save_and_tell_their_changes() {
     s.write(
         "src/main.js",
         r#"import { update } from "longshot/game";
-import { checksReset } from "longshot/items";
+import { checksReset, granted } from "longshot/items";
 import { catalogue, changed, states, text } from "longshot/progress";
 import { save } from "longshot/storage";
 import log from "longshot/log";
@@ -596,6 +596,7 @@ changed.on((e) => {
   log.info(`changed ${e.lines.length === ids.length ? "all" : "some"} ${mine.join(", ")}`);
 });
 checksReset.on(() => log.info("reset"));
+granted.on((e) => log.info(`granted ${e.item} ${e.currentSave} ${e.pendingPlaythroughId}`));
 save.loaded.on((e) => log.info(`loaded ${typeof e.playthroughId}`));
 let n = 0;
 update.on(() => {
@@ -613,6 +614,7 @@ update.on(() => {
     game.loadSlot(0);
     await game.frames(90);
     game.setFlag("IsGet.Weapon_Sword_Master", true);
+    game.takeItem("Item_Bomb");
     await game.frames(90);
     game.checkPlace("dfd66c63357cdea7");
     game.setFlag("IsTreasureBoxOpen.9891111455604007674", true);
@@ -630,7 +632,8 @@ update.on(() => {
       "changed some heart.gerudo_valley.waterfall available->done, chest.hyrule_field.north_poe_chest available->done",
       "changed all heart.gerudo_valley.waterfall null->available, chest.hyrule_field.north_poe_chest null->locked",
     ], all);
-    assert.ok(said("reset").length >= 1, all);
+    assert.deepEqual(said("reset"), ["reset"], "one reset, the second load's: " + all);
+    assert.deepEqual(said("granted "), ["granted Item_Bomb true null"], "of the playthrough loaded: " + all);
     assert.ok(said("loaded ").includes("loaded string"), all);
   },
 };"#,

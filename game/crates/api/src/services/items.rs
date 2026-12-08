@@ -535,7 +535,10 @@ impl Services {
 
     /// Apply changes in subscriptions made later in the frame, before the next game update.
     pub(crate) fn items_sync_watch(&self, main: &MainThread, scripts: &dyn ScriptHost) {
-        let watch = self.held_by_any_p(Permission::ItemsGrant) || self.items_listened(scripts);
+        // (and only where this build has the items' sites: else nothing to compare, every frame, for nothing)
+        let f = game_core::items::features();
+        let has = f.checked || f.granted || f.give || f.held;
+        let watch = has && (self.held_by_any_p(Permission::ItemsGrant) || self.items_listened(scripts));
         game_core::items::watch(main, watch);
     }
 

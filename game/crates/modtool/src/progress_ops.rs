@@ -86,12 +86,13 @@ pub(crate) fn save_progress(profile: &Path, a: &SaveProgressArgs) -> Result<Valu
 pub(crate) fn save_progress_mark(profile: &Path, a: &SaveProgressMarkArgs) -> Result<Value, OpError> {
     let c = catalogue()?;
     let (_, item) = c.line(&a.line).ok_or_else(|| OpError::new("bad_args", format!("no line {}", a.line)))?;
-    let file = save_file(profile, a.slot)?;
+    // (the lock first: the newest save is picked while nothing can write a newer one)
     let Some(_saves) = build_core::lock::SaveLock::take(profile).map_err(|e| failed(e.to_string()))? else {
         return Err(OpError::refused(
             "Close the game first: it is playing this profile, or the launcher is changing its saves.",
         ));
     };
+    let file = save_file(profile, a.slot)?;
     // (a save the game left half written is put back by the game from its journal at its next start, over a mark)
     if pending_journal(profile) {
         return Err(OpError::refused("Start the game once and quit it: it has a save to finish first."));
