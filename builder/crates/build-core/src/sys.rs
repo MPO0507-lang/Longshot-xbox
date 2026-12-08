@@ -585,7 +585,8 @@ mod imp {
         // clang++.exe is a small driver whose compiler is a child. Without it the gate counted a running job's whole
         // need on top of the free memory, which already lacks what the job holds, and learnt no peak)
         // (the process list kept 100 ms: the gate asks for every running job at each decision)
-        tree_sum(pid, &list(pid, false), held)
+        let (all, at) = list(pid, false);
+        tree_sum(pid, &all, |p| made_before(at, held(p)))
     }
 
     /// [`tree_resident`] for a compiler: None when no child of `pid` is counted, even in a list read just now (the
@@ -593,7 +594,25 @@ mod imp {
     /// each process's peak committed memory, not its working set: Windows trims working sets when the memory runs
     /// low, and a peak learnt from a trimmed reading would let the gate admit too many compilers next build.
     pub(super) fn compiler_resident(pid: u32) -> Option<u64> {
-        compiler_sum(pid, &list(pid, true), held_peak)
+        let (all, at) = list(pid, true);
+        compiler_sum(pid, &all, |p| made_before(at, held_peak(p)))
+    }
+
+    /// `reading` of a process only if it was made before the process list was read (`at`, FILETIME): a pid the list
+    /// shows for a process that ended since, and that another process has taken within the 100 ms the list is kept, is
+    /// not the list's process (it would be counted under the parent the list gives it).
+    pub(super) fn made_before(at: u64, reading: Option<(u64, u64)>) -> Option<(u64, u64)> {
+        reading.filter(|&(_, made)| made < at)
+    }
+
+    /// The system time now, as a FILETIME: the clock a process's creation time is read from.
+    fn filetime_now() -> u64 {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+        let mut t = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        // SAFETY: a FILETIME owned here.
+        unsafe { GetSystemTimeAsFileTime(&mut t) };
+        (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)
     }
 
     /// [`tree_sum`] only when it counts a child of `pid` (one listed but ended since, or not its own, is none).
@@ -602,20 +621,21 @@ mod imp {
     }
 
     /// The process list (each pid and its parent's) for `pid`'s tree: the one kept, else one read now. Without the
-    /// console hosts: every compiler the builder starts has one (no window, [`tie`]), which is no compiler.
-    fn list(pid: u32, compiler: bool) -> Vec<(u32, u32)> {
-        type Pairs = Option<(std::time::Instant, Vec<(u32, u32)>)>; // (when it was read; each pid and its parent's)
+    /// console hosts: every compiler the builder starts has one (no window, [`tie`]), which is no compiler. And the
+    /// FILETIME it was read at.
+    fn list(pid: u32, compiler: bool) -> (Vec<(u32, u32)>, u64) {
+        type Pairs = Option<(std::time::Instant, u64, Vec<(u32, u32)>)>; // (when it was read: as an Instant, as a FILETIME; each pid and its parent's)
         static LIST: std::sync::Mutex<Pairs> = std::sync::Mutex::new(None);
         let mut list = LIST.lock().unwrap_or_else(|p| p.into_inner());
-        if !list.as_ref().is_some_and(|(at, all)| current(*at, all, pid, compiler)) {
+        if !list.as_ref().is_some_and(|(at, _, all)| current(*at, all, pid, compiler)) {
             let pairs = processes()
                 .into_iter()
                 .filter(|(_, _, name)| !name.eq_ignore_ascii_case("conhost.exe"))
                 .map(|(p, parent, _)| (p, parent))
                 .collect();
-            *list = Some((std::time::Instant::now(), pairs));
+            *list = Some((std::time::Instant::now(), filetime_now(), pairs));
         }
-        list.as_ref().map(|(_, all)| all.clone()).unwrap_or_default()
+        list.as_ref().map(|(_, at, all)| (all.clone(), *at)).unwrap_or_default()
     }
 
     /// Whether a process list read at `at` (each pid and its parent's) still serves for `pid`'s tree: under 100 ms
@@ -1250,5 +1270,9 @@ mod tests {
         assert!(!imp::current(now, &[(4, 9)], 1, false), "a list from before it started: read again");
         assert!(!imp::current(now, &[], 1, true), "no list read: read again");
         assert!(!imp::current(now - Duration::from_millis(200), &all, 1, false), "older than 100 ms");
+        // (a list read at 150: 2 ended and its pid went to a process made at 200, which the list would count under 1)
+        let taken = |p: u32| held(p).map(|(b, made)| (b, if p == 2 { 200 } else { made }));
+        assert_eq!(imp::tree_sum(1, &all, |p| imp::made_before(150, taken(p))), Some(10), "a pid taken since the list");
+        assert_eq!(imp::tree_sum(1, &all, |p| imp::made_before(1000, held(p))), Some(60), "made before it: counted");
     }
 }

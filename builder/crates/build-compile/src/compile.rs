@@ -552,6 +552,19 @@ mod tests {
     }
 
     #[test]
+    fn the_compile_loop_reads_the_peak_of_a_compiler_not_of_a_driver() {
+        // (the reading is what Windows gives only for a driver with its compiler: `tree_mb` would learn the driver's few MB
+        // from a compile whose compiler has not started or has ended, and learnt()'s test above would still pass)
+        let src = include_str!("compile.rs");
+        let code = &src[..src.find("#[cfg(test)]").unwrap()];
+        assert!(
+            code.contains("learnt(*peak, t.elapsed(), || build_core::memory::compiler_mb(pid))"),
+            "the loop learns from compiler_mb"
+        );
+        assert!(!code.contains("memory::tree_mb"), "no reading of the driver alone in the compile");
+    }
+
+    #[test]
     fn a_depfile_s_prerequisites() {
         let d = "obj/a.o: src/a.c \\\n  /usr/include/stdio.h my\\ file.h \\\r\n  cost$$.h C:/x/y.h\n";
         assert_eq!(depfile_paths(d), ["src/a.c", "/usr/include/stdio.h", "my file.h", "cost$.h", "C:/x/y.h"]);
