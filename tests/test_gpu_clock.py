@@ -324,7 +324,8 @@ def build_and_run(cxx, exe, extra=()):
 WRAPPED = ("open", "fstat", "ioctl", "close", "fopen", "fgets", "fclose", "openat", "open64", "creat", "read", "write",
            "pread", "pwrite", "dup", "dup2", "dup3", "fcntl", "syscall", "fopen64", "fdopen", "freopen", "fread", "fgetc",
            "getc", "getline", "fstatat", "stat", "lstat", "access", "faccessat", "euidaccess", "eaccess", "statx", "readlink",
-           "readlinkat", "opendir", "realpath", "pthread_create")
+           "readlinkat", "opendir", "realpath", "lseek", "lseek64", "fsync", "fdatasync", "ftruncate", "readv", "writev",
+           "flock", "pthread_create", "clock_gettime")
 
 
 def device_run(cxx, tmp):
