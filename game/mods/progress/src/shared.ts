@@ -10,8 +10,9 @@ import files from "longshot/files";
 import { read } from "longshot/content";
 import { lang } from "longshot/i18n";
 import { after, now } from "longshot/time";
-import { areaOf, catalogueSteps, nearestArea, placementIds, stateOf } from "./view";
-import type { Catalogue, State, Values } from "./view";
+import { emit } from "longshot/mods";
+import { areaOf, catalogueSteps, nearestArea, placementIds, stateOf, tally } from "./view";
+import type { Catalogue, State, Totals, Values } from "./view";
 
 /** The catalogue is read at most this many ms of a frame */
 const READ_MS = 1;
@@ -86,6 +87,8 @@ function keep(c: Catalogue, fv: readonly (number | null)[], iv: readonly (boolea
   lastIds = iv;
   version++;
   valuesAt = now();
+  // (the frame after: the read's own frame keeps its cost; the readers worked the states out by then)
+  after(0, () => tell(c));
   return true;
 }
 
@@ -159,6 +162,33 @@ export function statesNow(c: Catalogue, start = true): State[] | null {
   if (kept?.version !== version)
     kept = { version, states: c.lines.map((l) => stateOf(l, v)) };
   return kept.states;
+}
+
+// ---- what other mods read (mod.toml's exports and the event "changed": README) ----
+
+/** The counts other mods read, or null with no save loaded: `start` as statesNow's */
+export function totalsNow(c: Catalogue, start = true): Totals | null {
+  const st = statesNow(c, start);
+  return st ? tally(c, st) : null;
+}
+
+/** The counts told last, as JSON */
+let told = "";
+
+/** Tells other mods that a read moved one of the counts (the event "changed", with no data: the counts are the save's,
+ *  which `totals` gives a caller holding state.read, as any mod hears an event): only when Progress reads anyway (its
+ *  window, its panel or labels, a call of `totals`), never a read of its own. A listener's call starts a read that finds
+ *  the counts as told, so tells nothing again */
+function tell(c: Catalogue): void {
+  // (none since a load or the title screen: the next read tells; statesNow would read whole for them)
+  if (!values)
+    return;
+  const t = totalsNow(c, false);
+  const json = t ? JSON.stringify(t) : "";
+  if (t && json !== told) {
+    told = json;
+    emit("changed", null);
+  }
 }
 
 // ---- the map's placements, and the area Link is in ----

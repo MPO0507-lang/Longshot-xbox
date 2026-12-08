@@ -22,6 +22,12 @@ focus): a focused window gets no other action than the one that closes it, so th
   the marks, and up to a quarter of a second and 7 frames later in the window. Inside Hyrule Field, Link's area (the lake, the
   ranch or the field) is the one of the catalogue's line placed nearest him (`content.read.placements`): the game keeps
   no place of his to read there, its own place volumes only showing a banner.
+- For other mods (`exports`, its `mod.d.ts`): `totals()` (`src/entry.ts`, the entry: a library's is a `.ts` module),
+  each kind's done and all in the whole game and area by area, and the story's chapter, for a caller holding
+  `state.read`; the event `changed` (no data) after a read moved one of them. `src/shared.ts` tells it the frame after
+  such a read, never reading for it ([system-mods.md](../../../docs/modding/system-mods.md#other-mods-and-progress)).
+  `mod types --lib` refuses a `system/` id: `mod.d.ts` is written from a copy of the folder under another id, then that
+  id put back.
 - `test/`: its tests, `Longshot.exe mod test game/mods/progress` (also run by `cargo test -p modtool`,
   `progress_passes_its_tests`).
 - `strings/`: its own words in the menu's language; the catalogue's lines are in French or English.

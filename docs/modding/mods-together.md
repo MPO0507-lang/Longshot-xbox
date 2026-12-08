@@ -96,7 +96,9 @@ not a dependency is refused with `ArgumentError`. `running(id)` says whether a m
 ### System mods as libraries
 
 Longshot's own [system mods](system-mods.md) are libraries like any other: a system mod lists `exports`, and any mod names
-it in its `dependencies`. The first is the [Discord status](system-mods.md#other-mods-and-the-discord-status):
+it in its `dependencies`: the [Discord status](system-mods.md#other-mods-and-the-discord-status), and
+[Progress](system-mods.md#other-mods-and-progress), whose counts of what the save has done an achievements mod reads.
+The Discord status:
 
 ```toml
 id = "mooki/fishing"

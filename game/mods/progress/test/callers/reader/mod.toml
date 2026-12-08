@@ -1,0 +1,9 @@
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+id = "test/progress-reader"
+name = "Progress reader"
+version = "1.0.0"
+api = "0.1"
+runtime = "js"
+entry = "main.js"
+permissions = ["state.read"]
+dependencies = ["system/progress"]

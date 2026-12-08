@@ -6,9 +6,10 @@ version = "0.2.0"
 license = "GPL-3.0-or-later"
 api = "0.1"
 runtime = "js"
-entry = "src/main.tsx"
+entry = "src/entry.ts"
 permissions = ["state.read", "ui.window", "ui.hud", "gfx.world", "content.read", "input.read", "storage"]
 requires = ["input.action", "game.flags.getMany", "game.flags.placements", "content.read.placements"]
+exports = ["totals"]
 system = { enabled = "always", required = false }
 
 [game]

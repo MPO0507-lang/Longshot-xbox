@@ -477,6 +477,34 @@ export function kindCount(c: Catalogue, states: State[], kind: string): { done: 
   return { done, total };
 }
 
+/** Done and all of each kind of line (KINDS' keys: "chest", "heart" for Pieces of Heart, "skulltula", "story"...) */
+export type Counts = Record<string, { done: number; total: number }>;
+
+/** What other mods read (the export `totals`, the event `changed`): each kind's counts in the whole game and in each
+ *  area as the atlas lists it (STORY: the story's steps), and the story's current chapter (0 the first) */
+export interface Totals {
+  chapter: number;
+  all: Counts;
+  areas: Record<string, Counts>;
+}
+
+export function tally(c: Catalogue, states: State[]): Totals {
+  const all: Counts = {}, areas: Record<string, Counts> = {};
+  const add = (to: Counts, kind: string, done: boolean): void => {
+    const k = to[kind] ?? { done: 0, total: 0 };
+    to[kind] = k;
+    k.total++;
+    k.done += done ? 1 : 0;
+  };
+  c.lines.forEach((l, i) => {
+    const key = l.place === STORY ? STORY : l.area;
+    areas[key] = areas[key] ?? {};
+    add(all, l.kind, states[i].done);
+    add(areas[key], l.kind, states[i].done);
+  });
+  return { chapter: current(c, states), all, areas };
+}
+
 /** A line's texts in the language shown: 0 French, 1 English (the French when the English is empty) */
 export function text(pair: [string, string], lang: 0 | 1): string {
   return lang === 1 && pair[1] ? pair[1] : pair[0];

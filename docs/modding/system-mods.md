@@ -424,6 +424,55 @@ await clearActivity();   // { shown: false }: Longshot's own status (or the next
 - **Off.** The Discord status switched off by the player: a mod that needs it (`"system/discord"`) does not load; one
   that names it optional runs, and its calls are refused (`ModCallError`, `not-running`).
 
+## Other mods and Progress
+
+`system/progress` (version 0.2.0), the Progress window, exports what it works out of the save, so another mod (an
+achievements mod, a tracker) needs no catalogue of its own: `totals()`, the done and all of each kind of thing to do,
+in the whole game and area by area, and the event `system/progress:changed` when one of them moves.
+
+```ts
+// mod.toml: permissions = ["state.read"], dependencies = ["? system/progress >= 0.2.0"]
+import { event } from "longshot/mods";
+import { mapLoaded } from "longshot/game";
+import { totals } from "mod:system/progress";
+
+async function check(): Promise<void> {
+  const t = await totals();   // null with no save loaded
+  if (!t) return;
+  if (t.all.skulltula.done >= 50) unlock("fifty-skulltulas");   // unlock(): your mod's own
+  const chests = t.areas.ForestTemple?.chest;
+  if (chests && chests.done === chests.total) unlock("forest-temple-chests");
+}
+event("system/progress:changed").on(() => void check());
+mapLoaded.on(() => void check());   // a save loaded: its counts
+```
+
+- **The answer**: `{ chapter, all, areas }`. `all` and each `areas[key]` are counts by kind, each `{ done, total }`:
+  `chest`, `heart` (Pieces of Heart), `skulltula` (Gold Skulltulas), `story` (the story's steps), `quest`, `minigame`,
+  `trade`, `fairy` (Great Fairies), `bean`, `poe` (Big Poes); a kind an area has none of is left out. An area's key is
+  the window's: a map's name to its first `_` (`GerudoValley`, `ForestTemple`; `read.mapName(key)` names it in the
+  player's language), and `Story` the story's steps. `chapter` is the story's current chapter, 0 the first. The counts
+  are those of the window, from the same catalogue (`game/mods/progress/data/catalogue.tsv`).
+- **When it moves.** Progress reads the game only when its window (4 times a second), its side panel or its labels
+  (each second, in play) or a call of `totals()` asks; it watches nothing between reads, so nothing costs the game a
+  frame. `changed` (no data) comes after such a read moved a count: a chest opened shows within a second with the
+  panel or the labels on, else at the next call. A call gives the values read last, at most 3 s old: older, it reads
+  the game again first (about a millisecond, counted to the caller), else it starts a read whose change `changed`
+  tells (one a second at most, however often the mods call). Call it at a load, on `changed`, or on a timer of a few
+  seconds, not each frame.
+- **Permissions.** `totals()` needs the caller's `state.read` (`PermissionError` without it): the counts are the
+  save's. Any mod hears `changed`, which says nothing more. Switched off by the player, Progress refuses the calls
+  (`ModCallError`, `not-running`) and tells nothing.
+
+What the save keeps besides, for any mod holding `state.read`, with no Progress:
+
+- **Enemies defeated, by type.** The game counts the defeats of each enemy type in the save: `DefeatedEnemyNum.` and
+  the enemy's actor, a whole number (`flags.getMany(["DefeatedEnemyNum.Enemy_Octorok"])`, null for a type the game
+  does not count; the actors placed in a map are `read.placements(map)`'s `actor`). Enemies no map places count too
+  (the Stalchildren of the night, Gohma's larvae). Whether an enemy that came back counts again when defeated again
+  is not checked yet. A placed enemy's own done key (`flags.placement(id)`) is no such count: the save keeps it for
+  few enemies (the Gold Skulltulas, which Progress counts), and an enemy that comes back is not counted by it.
+
 ## Settings and switches that were the engine's
 
 A system mod's settings and switch are its own, in its store and in `profile.json`, from their defaults: the engine's

@@ -47,6 +47,32 @@ const catalogueRead = (game: FakeGame): Promise<void> => untilText(game, "feasib
 const CLIFF_CHEST = "IsTreasureBoxOpen.15856256242099990922";
 const none = (): Values => ({ flags: new Map(), ids: new Map() });
 
+/** Mods that read Progress's counts as an achievements mod would (test/callers/<name>, each naming system/progress in
+ *  its dependencies), and ask(id), the driver (a stand-in) telling one to call totals(), heard at the next serial phase */
+function readers(game: FakeGame, ...names: string[]): (to: string) => void {
+  for (const n of names)
+    game.addMod(`test/callers/${n}`);
+  const driver = game.fakeMod("test/driver", {});
+  return (to) => driver.emit("do", { to });
+}
+const READER = "test/progress-reader", NOPERM = "test/progress-noperm";
+/** What a reader logged: "changed" for each event heard, "answer {...}" or "error <name> <permission>" for each call */
+const said = (game: FakeGame, id: string): string[] => game.mod(id).logs.map((l) => l.text);
+type Counts = Record<string, { done: number; total: number }>;
+/** What a reader logs of its last answer: chests, Pieces of Heart, Gold Skulltulas and story steps in all and in Gerudo
+ *  Valley, the story's steps, and each of those kinds' totals summed over the areas */
+function lastAnswer(game: FakeGame): { chapter: number; all: Counts; valley: Counts; story: { done: number; total: number };
+  sum: Record<string, number> } {
+  const last = (part: string): string => {
+    const t = said(game, READER).filter((x) => x.startsWith(part + " ")).pop();
+    if (!t)
+      throw new Error(`no "${part}": ` + said(game, READER).join(" | "));
+    return t.slice(part.length + 1);
+  };
+  return { ...JSON.parse(last("answer")), all: JSON.parse(last("all")), valley: JSON.parse(last("valley")) };
+}
+const changes = (game: FakeGame): number => said(game, READER).filter((t) => t === "changed").length;
+
 /** One catalogue line (chapter 0), read as the window reads it */
 function one(test: string, needs = "", note = "", kind = ""): ReturnType<typeof readCatalogue> {
   return readCatalogue(`#chapter\t0\tUn\tOne\n0\tField\tL\t${note}\t${test}\t${needs}\tL\t${note}\t\t${kind}\n`);
@@ -395,5 +421,58 @@ export default {
     //  Windows): the ceiling is the release's cost, so it holds only in an optimised build; the number is logged either way)
     if (game.optimized)
       assert.ok(ms < 1 * cpuScale, `a tick ${ms.toFixed(2)} ms (ceiling ${cpuScale.toFixed(2)} ms)`);
+  },
+
+  "another mod reads the counts, by area and in all, and hears when one moves as Progress reads, never reading itself": async (game, assert) => {
+    game.enterMap("GerudoValley");
+    game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
+    const ask = readers(game, "reader");
+    await catalogueRead(game);
+    // (window closed, panel and labels off: Progress reads the game for nothing of its own)
+    game.setSetting("progress_corner", 0);
+    game.setSetting("progress_marks", false);
+    await game.frames(90);
+    // (the panel's first read told the counts it found)
+    const was = changes(game);
+    assert.ok(was >= 1, said(game, READER).join(" | "));
+    ask(READER);
+    await game.frames(5);
+    const first = lastAnswer(game);
+    assert.equal(first.chapter, 0);
+    assert.equal(first.valley.heart.done, 0, JSON.stringify(first.valley));
+    for (const kind of ["chest", "heart", "skulltula", "story"])
+      assert.ok(first.all[kind].total > 0 && first.all[kind].total === first.sum[kind], `${kind}: ${JSON.stringify(first)}`);
+    assert.ok(first.story.total > 0, "the story's steps, as the window's first entry");
+    // (nothing reads: the chest opened is told at no frame, and nothing of the game is read every frame)
+    game.setFlag(CLIFF_CHEST, 1, { kind: "bool" });
+    await game.frames(240);
+    assert.equal(changes(game), was, said(game, READER).join(" | "));
+    assert.deepEqual(game.watched, { flags: 0, items: false }, JSON.stringify(game.watched));
+    // (its call reads the game: the count moved, told, and the next call has it)
+    ask(READER);
+    await game.frames(20);
+    assert.equal(changes(game), was + 1, said(game, READER).join(" | "));
+    ask(READER);
+    await game.frames(5);
+    const second = lastAnswer(game);
+    assert.equal(second.valley.heart.done, 1);
+    assert.equal(second.all.heart.done, first.all.heart.done + 1);
+    await game.frames(20);
+    assert.equal(changes(game), was + 1, "a call that finds the counts as told tells nothing");
+    // (the panel always shown reads every second: the chest closed again is told with no call)
+    game.setSetting("progress_corner", 2);
+    game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
+    await game.frames(120);
+    assert.equal(changes(game), was + 2, said(game, READER).join(" | "));
+  },
+
+  "a mod without state.read is refused the counts": async (game, assert) => {
+    game.enterMap("GerudoValley");
+    const ask = readers(game, "noperm");
+    await game.frames(5);
+    ask(NOPERM);
+    await game.frames(5);
+    assert.deepEqual(said(game, NOPERM).filter((t) => t.startsWith("answer") || t.startsWith("error")),
+      ["error PermissionError state.read"]);
   },
 } satisfies Tests;
