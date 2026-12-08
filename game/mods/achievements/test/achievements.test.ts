@@ -212,6 +212,31 @@ export default {
     },
   },
 
+  "merges valid built-in awards added by an older build after migration": {
+    fake: true,
+    run: async (game, assert) => {
+      const legacy = { revision: 2, ids: ["first-skulltula", "two-beans", "local/other:award", "retired-achievement", goldId] };
+      game.seedStorage("profile", { unlocked: legacy, "unlocked-base": { revision: 2, ids: ["first-skulltula", "megaton-hammer"] } });
+      await game.frames(2);
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], {
+        revision: 2, ids: ["first-skulltula", "megaton-hammer", "two-beans"],
+      });
+      assert.deepEqual(game.storedData("profile")?.unlocked, legacy);
+    },
+  },
+
+  "keeps the six-fountain rule when merging a prototype award history": {
+    fake: true,
+    run: async (game, assert) => {
+      game.seedStorage("profile", {
+        unlocked: ["first-skulltula", "two-beans", "all-great-fairies"],
+        "unlocked-base": { revision: 2, ids: ["first-skulltula"] },
+      });
+      await game.frames(2);
+      assert.deepEqual(game.storedData("profile")?.["unlocked-base"], { revision: 2, ids: ["first-skulltula", "two-beans"] });
+    },
+  },
+
   "keeps the catalog aligned as the ultrawide pause area changes": (_game, assert) => {
     const page = {
       index: 3, top: 16, width: 972, pageWidth: 1920, pageOffset: 0,
@@ -929,6 +954,32 @@ export default {
       game.setHeld("Weapon_Shield_Deku", 0).setHeld("Weapon_Shield_Hylian", 0).saveGame(0);
       await game.frames(8);
       assert.deepEqual(game.storedData("save", 0)?.["purchased-equipment"], ["deku-shield", "hylian-shield"]);
+    },
+  },
+
+  "keeps a purchase observed immediately before the first save or Save As": {
+    fake: true,
+    run: async (game, assert) => {
+      game.setSetting("achievements_enabled", true);
+      game.enterMap("test-field");
+      await game.frames(4);
+
+      game.takeItem("Weapon_Shield_Deku", 1, "bought").saveGame(0, { afterPickups: true });
+      await game.frames(4);
+      assert.deepEqual(game.storedData("save", 0)?.["purchased-equipment"], ["deku-shield"]);
+
+      game.takeItem("Weapon_Shield_Hylian", 1, "bought").saveGame(1, { afterPickups: true });
+      await game.frames(4);
+      assert.deepEqual(game.storedData("save", 1)?.["purchased-equipment"], ["deku-shield", "hylian-shield"]);
+      assert.deepEqual(game.storedData("save", 0)?.["purchased-equipment"], ["deku-shield"]);
+
+      game.loadSlot(0);
+      await game.frames(2);
+      assert.deepEqual(game.storedData("save")?.["purchased-equipment"], ["deku-shield"]);
+      game.loadSlot(1);
+      await game.frames(2);
+      assert.deepEqual(game.storedData("save")?.["purchased-equipment"], ["deku-shield", "hylian-shield"]);
+      assert.deepEqual(game.faults, []);
     },
   },
 

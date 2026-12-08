@@ -153,6 +153,9 @@ fn saves(g: &mut Game, s: &Services, main: &MainThread, op: &str, a: &J) -> Resu
                 None => g.world.slot.unwrap_or(0),
                 Some(_) => slot_arg("slot")?,
             };
+            if a["afterPickups"].as_bool() == Some(true) {
+                g.world.pick_up();
+            }
             g.world.save_slot(slot);
             // (the save request, as the game's save.request site notes it)
             game_core::items::note_save();

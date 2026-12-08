@@ -1065,8 +1065,8 @@ declare module "longshot/testing" {
     setVersion(partial: Partial<Omit<Version, "api">>): this;
     hasFeature(name: string): boolean;
     /** The game saves into a slot (default: the playthrough's own, else 0): storage.save's data is committed to it, and
-     *  game.saveWriting fires at the next frame. */
-    saveGame(slot?: number): this;
+     *  game.saveWriting fires at the next frame. Use afterPickups to apply queued pickups before the save. */
+    saveGame(slot?: number, options?: { afterPickups?: boolean }): this;
     /** The game loads a slot: storage.save holds that slot's committed data. */
     loadSlot(slot: number): this;
     /** The game goes back to the last save: storage.save's changes since are dropped. */

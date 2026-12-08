@@ -1230,7 +1230,7 @@ impl World {
     }
 
     /// The pickups waiting, added now.
-    fn pick_up(&mut self) {
+    pub(super) fn pick_up(&mut self) {
         for (name, count, reason) in std::mem::take(&mut self.pickups) {
             self.add_item(&name, count, reason);
         }

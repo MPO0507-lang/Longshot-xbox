@@ -1194,8 +1194,8 @@
           },
         };
       },
-      saveGame(slot) {
-        call("saveGame", { slot: slot ?? null });
+      saveGame(slot, { afterPickups = false } = {}) {
+        call("saveGame", { slot: slot ?? null, afterPickups });
         return self();
       },
       loadSlot(slot) {
