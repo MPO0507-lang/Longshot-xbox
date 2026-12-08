@@ -168,5 +168,6 @@
  "unsafe": "non sûr",
  "Loads last": "Chargé en dernier",
  "Your mods load top to bottom, after the built-in ones. A lower mod wins a file two mods have.": "Vos mods se chargent du haut vers le bas, après les mods intégrés. Si deux mods ont le même fichier, le plus bas l'emporte.",
- "Mods marked Loads last stay at the bottom.": "Les mods marqués « Chargé en dernier » restent en bas."
+ "Mods marked Loads last stay at the bottom.": "Les mods marqués « Chargé en dernier » restent en bas.",
+ "Can change your save's story progress, chests and collectibles": "Peut modifier la progression de l'histoire, les coffres et les objets à collectionner de votre sauvegarde"
 }

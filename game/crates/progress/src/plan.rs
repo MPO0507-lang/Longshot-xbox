@@ -280,6 +280,7 @@ mod tests {
                 Group {
                     key: "forest".into(),
                     label: "Forest".into(),
+                    name: String::new(),
                     side: false,
                     steps: vec![GroupStep { chapter: 0, to: 3, from: 0 }],
                     flags: vec![2],
@@ -291,6 +292,7 @@ mod tests {
                 Group {
                     key: "fire".into(),
                     label: "Fire".into(),
+                    name: String::new(),
                     side: false,
                     steps: vec![GroupStep { chapter: 1, to: 3, from: 0 }],
                     flags: vec![],

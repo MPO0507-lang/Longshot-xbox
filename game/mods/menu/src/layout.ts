@@ -39,6 +39,9 @@ export interface Panel {
   /** A page that holds a tab's section: the rows whose place names that tab and section are laid out on this page, and
    *  the rows placed after or before one of them (view.ts laidOut). A row's place stays as its mod declares it. */
   readonly from?: { readonly tab: string; readonly section: string };
+  /** A page a system mod draws: the name of the menu's slot it fills, under the page's title (the Cheats' Progress and
+   *  Collectibles, system/progress). */
+  readonly slot?: string;
 }
 
 /** The tabs, in the strip's order (the Mods tab's body is system/mods-tab's slot). */
@@ -159,6 +162,11 @@ export const PAGES: readonly Panel[] = [
   { key: "cheats", label: "Cheats", entries: [
     { link: "inventory", opens: "inventory", label: "Inventory", after: "debug_tools", shownWith: "debug_tools",
       help: "What Link has: his equipment, items, masks, upgrades and quest things, each to give, take or count." },
+    // (the story's parts and the collectibles, pages the system mod system/progress draws in this menu's slots)
+    { link: "progress", opens: "progress", label: "Progress", after: "inventory", shownWith: "debug_tools",
+      help: "Each part of the story and each side quest: done or not done at once, or a step, a switch, a chest at a time." },
+    { link: "collectibles", opens: "collectibles", label: "Collectibles", after: "progress", shownWith: "debug_tools",
+      help: "The Gold Skulltulas, pieces of heart and chests of each area, each found or not." },
     { heading: "link", label: "Link" },
     { heading: "movement", label: "Movement" },
     { heading: "world", label: "World" },
@@ -187,6 +195,8 @@ export const PAGES: readonly Panel[] = [
     { heading: "songs", label: "Songs" },
     { heading: "other", label: "Other" },
   ] },
+  { key: "progress", label: "Progress", slot: "progress", entries: [] },
+  { key: "collectibles", label: "Collectibles", slot: "collectibles", entries: [] },
   { key: "controls_keys", label: "Keyboard", entries: [] },
   { key: "controls_pad", label: "Controller", entries: [] },
 ];

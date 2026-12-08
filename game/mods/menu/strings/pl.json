@@ -1048,5 +1048,9 @@
  "Sharper: a good floor at 1440p and above.": "Ostrzej: dobre minimum od 1440p wzwyż.",
  "Lets the renderer adjust the 3D resolution automatically between the configured minimum (50% by default) and 100% (92% with DLSS, FSR 4 and XeSS, whose 100% is their Native AA) when the GPU is busy, including with frame generation.": "Pozwala rendererowi automatycznie zmieniać rozdzielczość 3D między ustawionym minimum (domyślnie 50%) a 100% (92% z DLSS, FSR 4 i XeSS, których 100% to ich Native AA), gdy GPU jest obciążone, także z generowaniem klatek.",
  "The frame rate Dynamic resolution holds, frame generation's frames not counted, never above the Game frame rate cap. Auto: the cap (with V-Sync, no higher than the display's refresh), or the display's refresh when Uncapped.": "Liczba klatek, którą utrzymuje dynamiczna rozdzielczość, bez klatek z generowania klatek, nigdy powyżej limitu klatek gry. Auto: limit (z V-Sync nie wyżej niż odświeżanie ekranu) lub bez limitu odświeżanie ekranu.",
- "Game's own goes no lower than 50%, so Dynamic resolution stops at 50% here. 33% works with the other upscalers, 42% with all but NVIDIA DLSS.": "Własny tryb gry nie schodzi poniżej 50%, więc dynamiczna rozdzielczość zatrzymuje się tu na 50%. 33% działa z innymi upscalerami, 42% ze wszystkimi poza NVIDIA DLSS."
+ "Game's own goes no lower than 50%, so Dynamic resolution stops at 50% here. 33% works with the other upscalers, 42% with all but NVIDIA DLSS.": "Własny tryb gry nie schodzi poniżej 50%, więc dynamiczna rozdzielczość zatrzymuje się tu na 50%. 33% działa z innymi upscalerami, 42% ze wszystkimi poza NVIDIA DLSS.",
+ "Progress": "Postęp",
+ "Collectibles": "Znajdźki",
+ "Each part of the story and each side quest: done or not done at once, or a step, a switch, a chest at a time.": "Każda część fabuły i każde zadanie poboczne: od razu ukończone lub nie, albo po jednym kroku, przełączniku, skrzyni.",
+ "The Gold Skulltulas, pieces of heart and chests of each area, each found or not.": "Złote Skulltule, kawałki serca i skrzynie każdego obszaru, każde znalezione lub nie."
 }

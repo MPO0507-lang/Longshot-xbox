@@ -1058,5 +1058,9 @@
  "Sharper: a good floor at 1440p and above.": "更清晰:适合 1440p 及以上的下限。",
  "Lets the renderer adjust the 3D resolution automatically between the configured minimum (50% by default) and 100% (92% with DLSS, FSR 4 and XeSS, whose 100% is their Native AA) when the GPU is busy, including with frame generation.": "GPU 繁忙时，让渲染器在设定的最低值（默认 50%）与 100%（DLSS、FSR 4 和 XeSS 为 92%，它们的 100% 是其 Native AA）之间自动调整 3D 分辨率，包括开启帧生成时。",
  "The frame rate Dynamic resolution holds, frame generation's frames not counted, never above the Game frame rate cap. Auto: the cap (with V-Sync, no higher than the display's refresh), or the display's refresh when Uncapped.": "动态分辨率保持的帧率（不计帧生成的帧，且不超过游戏帧率上限）。自动：上限（开启垂直同步时不高于显示器刷新率），无上限时为显示器刷新率。",
- "Game's own goes no lower than 50%, so Dynamic resolution stops at 50% here. 33% works with the other upscalers, 42% with all but NVIDIA DLSS.": "游戏自带的不会低于 50%，因此动态分辨率在此停在 50%。33% 适用于其他超分工具，42% 适用于除 NVIDIA DLSS 外的所有超分工具。"
+ "Game's own goes no lower than 50%, so Dynamic resolution stops at 50% here. 33% works with the other upscalers, 42% with all but NVIDIA DLSS.": "游戏自带的不会低于 50%，因此动态分辨率在此停在 50%。33% 适用于其他超分工具，42% 适用于除 NVIDIA DLSS 外的所有超分工具。",
+ "Progress": "进度",
+ "Collectibles": "收集品",
+ "Each part of the story and each side quest: done or not done at once, or a step, a switch, a chest at a time.": "每段剧情和每个支线任务：一次性设为完成或未完成，或逐个步骤、开关、宝箱设置。",
+ "The Gold Skulltulas, pieces of heart and chests of each area, each found or not.": "每个区域的黄金骷髅蜘蛛、心之碎片和宝箱，每个是否已找到。"
 }

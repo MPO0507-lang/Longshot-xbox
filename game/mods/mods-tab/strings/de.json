@@ -168,5 +168,6 @@
  "unsafe": "unsicher",
  "Loads last": "Lädt zuletzt",
  "Your mods load top to bottom, after the built-in ones. A lower mod wins a file two mods have.": "Deine Mods laden von oben nach unten, nach den integrierten. Bei einer Datei, die zwei Mods haben, gewinnt der untere.",
- "Mods marked Loads last stay at the bottom.": "Mods mit „Lädt zuletzt“ bleiben unten."
+ "Mods marked Loads last stay at the bottom.": "Mods mit „Lädt zuletzt“ bleiben unten.",
+ "Can change your save's story progress, chests and collectibles": "Kann den Story-Fortschritt, die Truhen und Sammelobjekte deines Spielstands ändern"
 }

@@ -1,0 +1,165 @@
+# The module "longshot/progress-host": the Progress and Collectibles pages' data and edits, for the system mod that draws
+# them (game/mods/progress, TypeScript). Game side: api::services::progress_host over the catalog the progress crate makes
+# from the player's RomFS (game/crates/progress, kept in the game folder's cache/progress/) and game_core::flags; the fake
+# game reads the same from the RomFS a test serves. System only: its permission, progress.host, is refused for a player's
+# mod. Data only: the mod draws everything (docs/dev/reference/progress.md).
+
+[namespace]
+name = "progressHost"
+module = "longshot/progress-host"
+since = "0.1"
+doc = """The story's progress and the collectibles of the save being played, for Longshot's own Progress and \
+Collectibles pages (the system mod `system/progress`): what the pages list (`catalog`: the chapters with the quest log's \
+words, the story's parts and the side quests, every chest, Gold Skulltula and piece of heart by area, every text in the \
+player's language), made once from the player's own game files and kept in the game folder's `cache/progress/`; each \
+listed flag's value now and each group's state (`values`); and the changes (`set` one flag, `group` a whole part done \
+or not done). The engine says when any of it moved (`changed`), so the pages never poll. Needs `progress.host`, which \
+only Longshot's own system mods may hold. A change is made only while a save is played (`state().play`); the game takes \
+a switch or a chapter's step at its next update."""
+ts_types = """
+/** A flag the pages list: its kind and its name in the game (a placement's flag has none). */
+export interface ProgressHostFlag {
+  readonly kind: "bool" | "int" | "enum" | "bool64";
+  readonly name: string;
+  /** The chapter it is (an `enum`'s), its index in `chapters`. */
+  readonly chapter?: number;
+}
+/** A chapter of the story or of a side quest: its flag, its title and its steps in the quest log's words. */
+export interface ProgressHostChapter {
+  readonly flag: number;
+  readonly title?: string;
+  readonly steps: readonly { readonly name: string; readonly done?: string; readonly next?: string }[];
+}
+/** A part of the story or a side quest. Every number is an index: into `chapters`, `flags` or `chests`. */
+export interface ProgressHostGroup {
+  readonly key: string;
+  /** Its label in English (the page's strings translate it). */
+  readonly label: string;
+  /** Its name in the player's language: its area's (a dungeon's), when no other group is of that area. */
+  readonly name?: string;
+  readonly side: boolean;
+  /** The chapters it moves: to the step it ends at, back to the step it rests at not done. */
+  readonly steps: readonly { readonly chapter: number; readonly to: number; readonly from: number }[];
+  /** Its switches, set done and cleared not done. */
+  readonly flags: readonly number[];
+  /** Its chests: those that matter are opened done. */
+  readonly chests: readonly number[];
+  /** The overworld's chests that give one of its rewards. */
+  readonly opens: readonly number[];
+  /** What Link has after it, by the items' actor names. */
+  readonly rewards: readonly string[];
+  /** Its other named flags, listed to set by hand. */
+  readonly shown: readonly number[];
+}
+export interface ProgressHostChest {
+  readonly flag: number;
+  /** What it gives, by the game's actor name (`""` not known). */
+  readonly item: string;
+  /** Its area's folder. */
+  readonly area: string;
+  /** It gives a key item, or a dungeon's key, map or compass. */
+  readonly matters: boolean;
+}
+export interface ProgressHostArea {
+  readonly folder: string;
+  /** Its name in the player's language. */
+  readonly name: string;
+  readonly chests: readonly number[];
+  readonly placed: readonly { readonly flag: number; readonly kind: "skulltula" | "heart"; readonly map: string }[];
+}
+/** What the pages list, made from the player's game files. */
+export interface ProgressHostCatalog {
+  readonly flags: readonly ProgressHostFlag[];
+  readonly chapters: readonly ProgressHostChapter[];
+  readonly groups: readonly ProgressHostGroup[];
+  readonly chests: readonly ProgressHostChest[];
+  readonly areas: readonly ProgressHostArea[];
+  /** The items' names in the player's language, by their actor names. */
+  readonly items: { readonly [actor: string]: string };
+}
+/** The values now: each flag's (a chapter's as its step's index; null not known: no save, or a placement the save has
+ *  not met yet), and each group's state (0 not done, 1 part done, 2 done; -1 not known). */
+export interface ProgressHostValues {
+  readonly flags: readonly (number | null)[];
+  readonly groups: readonly number[];
+}
+"""
+
+[[function]]
+name = "state"
+since = "0.1"
+permission = "progress.host"
+contexts = ["mod"]
+doc = """Whether the catalog is ready (`ready`), still being made (`reading`: the first time, about a second after the \
+first ask, from the game files; later from the cache), or why there is none (`why`, a sentence to show); whether a save \
+is played, so a change can be made (`play`); whether the Debug tools are on, which the items a group gives need \
+(`tools`). Asks for nothing itself: the catalog is first made at `catalog()`, or once the Insert menu is open \
+with the Debug tools on."""
+returns = { type = "value", doc = "`{ ready, reading, why, play, tools }`." }
+ts = "state(): { ready: boolean; reading: boolean; why: string | null; play: boolean; tools: boolean }"
+
+[[function]]
+name = "catalog"
+since = "0.1"
+permission = "progress.host"
+contexts = ["mod"]
+doc = """What the pages list (`ProgressHostCatalog`), frozen; null until it is ready (`state()`). The first ask starts \
+making it, on a thread of its own: from the cache when it was made before for these game files and this language, \
+else from the game files (once per game version and language)."""
+returns = { type = "value", doc = "The catalog, or null." }
+ts = "catalog(): ProgressHostCatalog | null"
+
+[[function]]
+name = "values"
+since = "0.1"
+permission = "progress.host"
+contexts = ["mod"]
+doc = """Each listed flag's value now and each group's state, read from the save being played (a change made counts \
+as made until the game has taken it). Null until the catalog is ready. Read it when a page opens, after a change, and \
+when `changed` fires."""
+returns = { type = "value", doc = "`{ flags, groups }` (`ProgressHostValues`), or null." }
+ts = "values(): ProgressHostValues | null"
+
+[[function]]
+name = "set"
+since = "0.1"
+permission = "progress.host"
+contexts = ["mod"]
+doc = """One listed flag set: a switch or a placement's flag to 0 or 1, a counter to a count, a chapter to one of its \
+steps by its index. False when no save is played, or when a placement's flag is not in the save yet (the game adds it \
+the first time its map loads)."""
+params = [
+  { name = "flag", type = "int", doc = "The flag, by its index in the catalog's `flags`." },
+  { name = "value", type = "int", doc = "Its value: 0 or 1, a count, or a step's index." },
+]
+returns = { type = "bool", doc = "True once made." }
+throws = ["ArgumentError"]
+
+[[function]]
+name = "group"
+since = "0.1"
+permission = "progress.host"
+contexts = ["mod"]
+doc = """A part of the story or a side quest made done or not done: its chapters moved on to the step it ends at (never \
+back from a later one) or back to the step before it (never on from an earlier one), its switches, its chests that \
+matter and its rewards' chests set or cleared, its key items and rewards given or taken (only while the Debug tools are \
+on: `state().tools`), the chapters that wait for one of its chapters moved as the game's own end of it moves them. The \
+count of changes made; -1 when no save is played."""
+params = [
+  { name = "group", type = "int", doc = "The group, by its index in the catalog's `groups`." },
+  { name = "done", type = "bool", doc = "Done (else not done)." },
+]
+returns = { type = "int", doc = "The changes made, or -1." }
+throws = ["ArgumentError"]
+
+[[event]]
+name = "changed"
+since = "0.1"
+permission = "progress.host"
+phase = "acquire"
+order = 33
+payload = "ProgressHostChanged"
+doc = """The catalog became ready (or could not be made), a save was loaded or left, the Debug tools were turned on or \
+off, or a listed flag's value moved: read `state()`, then `values()` (and `catalog()` the first time) again. Looked at \
+four times a second while the Insert menu is open and the Debug tools are on (which is also when the catalog is first \
+made); nothing otherwise. Delivered at the acquire phase, only to mods holding `progress.host`."""

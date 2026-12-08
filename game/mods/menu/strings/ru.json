@@ -1062,5 +1062,9 @@
  "Sharper: a good floor at 1440p and above.": "Чётче: хороший минимум для 1440p и выше.",
  "Lets the renderer adjust the 3D resolution automatically between the configured minimum (50% by default) and 100% (92% with DLSS, FSR 4 and XeSS, whose 100% is their Native AA) when the GPU is busy, including with frame generation.": "Позволяет рендереру автоматически менять 3D-разрешение между заданным минимумом (по умолчанию 50%) и 100% (92% с DLSS, FSR 4 и XeSS, у которых 100% — это их Native AA), когда GPU загружен, в том числе с генерацией кадров.",
  "The frame rate Dynamic resolution holds, frame generation's frames not counted, never above the Game frame rate cap. Auto: the cap (with V-Sync, no higher than the display's refresh), or the display's refresh when Uncapped.": "Частота кадров, которую держит динамическое разрешение, без кадров генерации кадров, никогда выше ограничения частоты кадров игры. Авто: ограничение (с V-Sync не выше частоты обновления экрана), а без ограничения — частота обновления экрана.",
- "Game's own goes no lower than 50%, so Dynamic resolution stops at 50% here. 33% works with the other upscalers, 42% with all but NVIDIA DLSS.": "Собственный апскейлер игры не опускается ниже 50%, поэтому динамическое разрешение здесь останавливается на 50%. 33% работает с другими апскейлерами, 42% — со всеми, кроме NVIDIA DLSS."
+ "Game's own goes no lower than 50%, so Dynamic resolution stops at 50% here. 33% works with the other upscalers, 42% with all but NVIDIA DLSS.": "Собственный апскейлер игры не опускается ниже 50%, поэтому динамическое разрешение здесь останавливается на 50%. 33% работает с другими апскейлерами, 42% — со всеми, кроме NVIDIA DLSS.",
+ "Progress": "Прогресс",
+ "Collectibles": "Коллекционные предметы",
+ "Each part of the story and each side quest: done or not done at once, or a step, a switch, a chest at a time.": "Каждая часть сюжета и каждое побочное задание: сразу пройдено или нет, либо по одному шагу, переключателю, сундуку.",
+ "The Gold Skulltulas, pieces of heart and chests of each area, each found or not.": "Золотые скуллтулы, кусочки сердца и сундуки каждой области, каждый найден или нет."
 }

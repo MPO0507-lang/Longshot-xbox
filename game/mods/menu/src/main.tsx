@@ -23,7 +23,8 @@ import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
 import { showing, useDecls, warm, useMenu, useRows, useStatus, useStatusOf } from "longshot/settings-host/store";
 import { t } from "longshot/i18n";
 import log from "longshot/log";
-import { BIND_PAGES, MODS_SLOT, MODS_TAB, SHOWN_WITH_ROWS, START, isChecklist, pageKeys, pickOf, sourceOf, tabShown } from "./view.ts";
+import { BIND_PAGES, MODS_SLOT, MODS_TAB, SHOWN_WITH_ROWS, START, isChecklist, pageKeys, pickOf, slotOf, sourceOf, tabShown }
+  from "./view.ts";
 import type { View } from "./view.ts";
 import type { ModsPlace } from "./mods.ts";
 import { TABS } from "./layout.ts";
@@ -106,6 +107,9 @@ function PowerMenu({ go }: { go: Go }) {
   );
 }
 
+/** A slot page's declarations: none. */
+const NO_DECLS: readonly SettingsHostDecl[] = [];
+
 /** The search a page has at its top: whether it is the page shown, and whether results show in its rows' place. */
 interface TabSearchProps {
   readonly on: boolean;
@@ -117,16 +121,18 @@ const UNSHOWN: TabSearchProps = { on: false, searching: false };
 
 /** A tab's page, or one a link opened (`title`): its declarations read and laid out once a generation while the menu is
  *  open (the page drawn before stays, whole, until they are), then its rows; `end` once it has them. `shown`: it is the
- *  page on screen, which the renderer is told (its rows kept: one row's read when it was told another). */
+ *  page on screen, which the renderer is told (its rows kept: one row's read when it was told another). A page a system
+ *  mod draws (layout.ts `slot`) has no declarations: its slot is its rows. */
 function SettingsPageOf({ page, tab, label, shown, open, go, end, target, search }: { page: string; tab: boolean;
   label: string; shown: boolean; open: boolean; go: Go; end: UiNode; target?: string;
   search: TabSearchProps | null }): UiNode {
   const read = readOf(page);
-  const got = useDecls(open ? read : null, lay, pageKeys, shown);
+  const slot = slotOf(page);
+  const got = useDecls(open && !slot ? read : null, lay, pageKeys, shown);
   const kept = useRef<readonly SettingsHostDecl[] | null>(null);
   if (got)
     kept.current = got;
-  const decls = kept.current;
+  const decls = slot ? NO_DECLS : kept.current;
   const keys = useMemo(() => (decls ? pageKeys(decls, read) : []), [decls, read]);
   const select = useMemo(() => layoutOf(keys), [keys]);
   const layout = useRows(keys, select);
@@ -138,6 +144,7 @@ function SettingsPageOf({ page, tab, label, shown, open, go, end, target, search
     return null;
   const pick = pickOf(page);
   const rows = page === ABOUT ? <About />
+    : slot ? <Slot name={slot} />
     : pick ? <PickRows decls={decls} button={pick.button} go={go} />
     : isChecklist(page) ? <ChecklistRows decls={decls} page={page} target={target} />
     : <PageRows decls={decls} layout={layout} page={BIND_PAGES[page] ? read : page} go={go} bind={BIND_PAGES[page]}

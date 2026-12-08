@@ -1240,6 +1240,12 @@ fn the_fps_counter_passes_its_tests() {
     system_mod_passes_its_tests("fps-counter");
 }
 
+/// The Progress and Collectibles pages: their rows from a catalog of their own, and the pages in the menu's slots.
+#[test]
+fn the_progress_pages_pass_their_tests() {
+    system_mod_passes_its_tests("progress");
+}
+
 /// Skip title screen (`game/mods/skip-title`) passes its own tests on the fake game: its rows, the skip asked for only
 /// with the row on, and the row turned off with no save.
 #[test]

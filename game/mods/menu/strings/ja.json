@@ -1058,5 +1058,9 @@
  "Sharper: a good floor at 1440p and above.": "より鮮明: 1440p 以上に適した下限。",
  "Lets the renderer adjust the 3D resolution automatically between the configured minimum (50% by default) and 100% (92% with DLSS, FSR 4 and XeSS, whose 100% is their Native AA) when the GPU is busy, including with frame generation.": "GPU の負荷が高いとき、設定した最小値（既定 50%）から 100%（DLSS、FSR 4、XeSS では 92%。それらの 100% は Native AA）の間で 3D 解像度を自動で調整します。フレーム生成中も有効です。",
  "The frame rate Dynamic resolution holds, frame generation's frames not counted, never above the Game frame rate cap. Auto: the cap (with V-Sync, no higher than the display's refresh), or the display's refresh when Uncapped.": "動的解像度が保つフレームレート（フレーム生成のフレームは数えず、ゲームのフレームレート上限を超えません）。自動：上限（V-Sync 時はディスプレイのリフレッシュレート以下）、上限なしではディスプレイのリフレッシュレート。",
- "Game's own goes no lower than 50%, so Dynamic resolution stops at 50% here. 33% works with the other upscalers, 42% with all but NVIDIA DLSS.": "ゲーム標準は 50% より下がらないため、ここでは動的解像度は 50% で止まります。33% は他のアップスケーラーで、42% は NVIDIA DLSS 以外で使えます。"
+ "Game's own goes no lower than 50%, so Dynamic resolution stops at 50% here. 33% works with the other upscalers, 42% with all but NVIDIA DLSS.": "ゲーム標準は 50% より下がらないため、ここでは動的解像度は 50% で止まります。33% は他のアップスケーラーで、42% は NVIDIA DLSS 以外で使えます。",
+ "Progress": "進行状況",
+ "Collectibles": "収集品",
+ "Each part of the story and each side quest: done or not done at once, or a step, a switch, a chest at a time.": "ストーリーの各パートとサイドクエスト：まとめて完了・未完了にするか、ステップ、スイッチ、宝箱ごとに。",
+ "The Gold Skulltulas, pieces of heart and chests of each area, each found or not.": "各エリアの黄金のスタルチュラ、ハートのかけら、宝箱。それぞれ取得済みかどうか。"
 }

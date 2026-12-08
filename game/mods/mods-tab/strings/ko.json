@@ -168,5 +168,6 @@
  "unsafe": "안전하지 않음",
  "Loads last": "마지막에 로드",
  "Your mods load top to bottom, after the built-in ones. A lower mod wins a file two mods have.": "내 모드는 기본 제공 모드 다음에 위에서 아래 순서로 로드됩니다. 두 모드에 같은 파일이 있으면 아래쪽 모드가 우선합니다.",
- "Mods marked Loads last stay at the bottom.": "'마지막에 로드' 표시가 있는 모드는 항상 아래에 있습니다."
+ "Mods marked Loads last stay at the bottom.": "'마지막에 로드' 표시가 있는 모드는 항상 아래에 있습니다.",
+ "Can change your save's story progress, chests and collectibles": "세이브의 스토리 진행, 상자, 수집품을 바꿀 수 있습니다"
 }

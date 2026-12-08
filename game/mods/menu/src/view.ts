@@ -33,6 +33,8 @@ export const countPageOf = (d: SettingsHostDecl): string | undefined =>
 
 /** Whether a page's rows are drawn as a Checklist (layout.ts `checklist`). */
 export const isChecklist = (page: string): boolean => PAGES.some((p) => p.key === page && p.checklist === true);
+/** The slot a system mod fills on a page (layout.ts `slot`), undefined for a page of rows. */
+export const slotOf = (page: string): string | undefined => PAGES.find((p) => p.key === page)?.slot;
 
 /** "3 / 11": how many of the rows are on (a toggle on, a count or a level past 0), of those shown; "" while any is not
  *  read, locked, or none is shown. */

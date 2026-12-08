@@ -115,6 +115,9 @@ pub struct Group {
     pub key: String,
     /// Its label in English (the page's strings translate it).
     pub label: String,
+    /// Its name in the player's language, its area's (a dungeon's), when no other group is of that area ("" none).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     /// A side quest (else the story's).
     pub side: bool,
     /// The chapters it moves.

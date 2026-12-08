@@ -1041,5 +1041,9 @@
  "Sharper: a good floor at 1440p and above.": "Scherper: een goede ondergrens vanaf 1440p.",
  "Lets the renderer adjust the 3D resolution automatically between the configured minimum (50% by default) and 100% (92% with DLSS, FSR 4 and XeSS, whose 100% is their Native AA) when the GPU is busy, including with frame generation.": "Laat de renderer de 3D-resolutie automatisch aanpassen tussen het ingestelde minimum (standaard 50%) en 100% (92% met DLSS, FSR 4 en XeSS, waarvan 100% hun Native AA is) als de GPU het druk heeft, ook met frame generation.",
  "The frame rate Dynamic resolution holds, frame generation's frames not counted, never above the Game frame rate cap. Auto: the cap (with V-Sync, no higher than the display's refresh), or the display's refresh when Uncapped.": "De framerate die Dynamische resolutie vasthoudt, zonder de frames van frame generation, nooit boven de framerate-limiet van het spel. Auto: de limiet (met V-Sync niet hoger dan de verversingssnelheid van het scherm), of zonder limiet de verversingssnelheid van het scherm.",
- "Game's own goes no lower than 50%, so Dynamic resolution stops at 50% here. 33% works with the other upscalers, 42% with all but NVIDIA DLSS.": "Die van het spel gaat niet lager dan 50%, dus Dynamische resolutie stopt hier op 50%. 33% werkt met de andere upscalers, 42% met alle behalve NVIDIA DLSS."
+ "Game's own goes no lower than 50%, so Dynamic resolution stops at 50% here. 33% works with the other upscalers, 42% with all but NVIDIA DLSS.": "Die van het spel gaat niet lager dan 50%, dus Dynamische resolutie stopt hier op 50%. 33% werkt met de andere upscalers, 42% met alle behalve NVIDIA DLSS.",
+ "Progress": "Voortgang",
+ "Collectibles": "Verzamelobjecten",
+ "Each part of the story and each side quest: done or not done at once, or a step, a switch, a chest at a time.": "Elk deel van het verhaal en elke zijmissie: in één keer voltooid of niet, of een stap, een schakelaar, een kist tegelijk.",
+ "The Gold Skulltulas, pieces of heart and chests of each area, each found or not.": "De gouden Skulltula's, hartstukjes en kisten van elk gebied, elk gevonden of niet."
 }

@@ -1061,5 +1061,9 @@
  "Sharper: a good floor at 1440p and above.": "더 선명함: 1440p 이상에 좋은 최소값.",
  "Lets the renderer adjust the 3D resolution automatically between the configured minimum (50% by default) and 100% (92% with DLSS, FSR 4 and XeSS, whose 100% is their Native AA) when the GPU is busy, including with frame generation.": "GPU 부하가 높을 때 설정한 최소값(기본 50%)과 100%(DLSS, FSR 4, XeSS에서는 92%, 이들의 100%는 Native AA) 사이에서 3D 해상도를 자동으로 조절합니다. 프레임 생성 중에도 작동합니다.",
  "The frame rate Dynamic resolution holds, frame generation's frames not counted, never above the Game frame rate cap. Auto: the cap (with V-Sync, no higher than the display's refresh), or the display's refresh when Uncapped.": "동적 해상도가 유지하는 프레임 속도(프레임 생성의 프레임은 제외, 게임 프레임 속도 제한을 넘지 않음). 자동: 제한(V-Sync 사용 시 디스플레이 주사율 이하), 제한 없음일 때는 디스플레이 주사율.",
- "Game's own goes no lower than 50%, so Dynamic resolution stops at 50% here. 33% works with the other upscalers, 42% with all but NVIDIA DLSS.": "게임 기본은 50% 아래로 내려가지 않으므로 여기서는 동적 해상도가 50%에서 멈춥니다. 33%는 다른 업스케일러에서, 42%는 NVIDIA DLSS를 제외한 모든 업스케일러에서 작동합니다."
+ "Game's own goes no lower than 50%, so Dynamic resolution stops at 50% here. 33% works with the other upscalers, 42% with all but NVIDIA DLSS.": "게임 기본은 50% 아래로 내려가지 않으므로 여기서는 동적 해상도가 50%에서 멈춥니다. 33%는 다른 업스케일러에서, 42%는 NVIDIA DLSS를 제외한 모든 업스케일러에서 작동합니다.",
+ "Progress": "진행 상황",
+ "Collectibles": "수집품",
+ "Each part of the story and each side quest: done or not done at once, or a step, a switch, a chest at a time.": "스토리의 각 부분과 서브 퀘스트: 한 번에 완료 또는 미완료로, 혹은 단계, 스위치, 상자 하나씩.",
+ "The Gold Skulltulas, pieces of heart and chests of each area, each found or not.": "각 지역의 황금 스컬튤라, 하트 조각, 상자. 각각 찾았는지 여부."
 }

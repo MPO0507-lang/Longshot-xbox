@@ -76,8 +76,10 @@ impl Services {
         // (the system modules' events: the Insert menu's settings, the Mods tab; orders 25 to 28)
         game_sites::cost_step!("services.settings_host", self.settings_host_step(main, scripts));
         game_sites::cost_step!("services.mods_host", self.mods_host_step(main, scripts));
-        // (actors.guarded, order 32: the last of the frame's events)
+        // (actors.guarded, order 32: the last of the game's events)
         game_sites::cost_step!("services.guarded", self.guarded_step(main, scripts));
+        // (the Progress pages' values, while the menu is open with the Debug tools on; order 33)
+        game_sites::cost_step!("services.progress_host", self.progress_host_step(main, scripts));
         // (the calls between mods, their answers, events and registries, the network's and the workers' deliveries)
         game_sites::cost_step!("services.together", self.together_step(main, scripts));
         // (each mod's requestFlush once, in load order, after the together step)
@@ -297,6 +299,9 @@ impl ApiServices for Services {
         self
     }
     fn mods_host(&self) -> &dyn bindings::ModsHostApi {
+        self
+    }
+    fn progress_host(&self) -> &dyn bindings::ProgressHostApi {
         self
     }
 }

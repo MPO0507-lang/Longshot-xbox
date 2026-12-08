@@ -258,6 +258,7 @@ pub fn extract(files: &dyn Files, archive: Option<&str>, inventory: &[&str]) -> 
         groups.push(Group {
             key: def.key.to_owned(),
             label: def.label.to_owned(),
+            name: String::new(),
             side: def.side,
             steps,
             flags: Vec::new(),
@@ -453,6 +454,15 @@ pub fn extract(files: &dyn Files, archive: Option<&str>, inventory: &[&str]) -> 
     }
     for a in areas.values_mut() {
         a.name = texts.get(LOCATION_FILE, &a.folder).unwrap_or(&a.folder).to_owned();
+    }
+    // (a dungeon's group named as its area is, in the player's language: when it is the only group of that area)
+    for (g, def) in groups.iter_mut().zip(GROUPS) {
+        if let Some(&first) = def.areas.first()
+            && GROUPS.iter().filter(|o| o.areas.first() == Some(&first)).count() == 1
+            && let Some(n) = texts.get(LOCATION_FILE, first)
+        {
+            g.name = n.to_owned();
+        }
     }
     // the areas with something to collect: the groups' first, in the story's order, then the rest by folder
     let mut ordered: Vec<Area> = Vec::new();
