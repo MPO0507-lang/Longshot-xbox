@@ -165,6 +165,12 @@ export default {
     const kokiri = hubSections(CAT, all[0]!, tr);
     assert.deepEqual(kokiri.map((s) => [s.title, s.flags]), [["~Area 2", [11, 12, 14]], ["~Cutscene 0100", [13]]]);
     assert.equal(sectionRows(CAT, VALUES, kokiri[0]!, tr, usesOf(kokiri[0]!.flags))[0]!.label, "A", "without the area's name");
+    // (the talks' page: a section for each talk, not one for all of them (some 600 rows in the game's))
+    const talks = hubSections(CAT, all.find((h) => h.key === "@talks")!, tr);
+    assert.deepEqual(talks.map((s) => [s.title, s.flags, s.rows]), [["Mido", [10], undefined]]);
+    // (a part's page keeps its few talks in one)
+    const cat = { ...CAT, groups: [{ ...CAT.groups[0]!, flags: [...CAT.groups[0]!.flags, 10] }, CAT.groups[1]!] };
+    assert.deepEqual(partSections(cat, 0, tr).filter((s) => s.rows === "mixed").map((s) => [s.title, s.flags]), [["Talks", [10]]]);
   },
 
   "a game name in words": async (_g: Game, assert: Assert) => {

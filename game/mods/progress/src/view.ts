@@ -37,10 +37,24 @@ function homeOf(cat: ProgressHostCatalog, f: number): number | undefined {
   return h >= 0 ? h : undefined;
 }
 
+/** The chapters by their flag, made once for a catalog (every row asks). */
+let chaptersMade: { cat: ProgressHostCatalog; by: Map<number, number> } | null = null;
+
 /** The chapter flag `f` is, its index in `chapters`; undefined none. */
 function chapterOf(cat: ProgressHostCatalog, f: number): number | undefined {
-  const c = cat.chapters.findIndex((ch) => ch.flag === f);
-  return c >= 0 ? c : undefined;
+  if (chaptersMade?.cat !== cat)
+    chaptersMade = { cat, by: new Map(cat.chapters.map((ch, i) => [ch.flag, i] as const)) };
+  return chaptersMade.by.get(f);
+}
+
+/** Adds `x` to `key`'s list in `by` (in place: a list copied for each flag made the walks of the catalog's thousands of
+ *  flags quadratic, past the script's time in one frame). */
+function addTo<K>(by: Map<K, number[]>, key: K, x: number) {
+  const list = by.get(key);
+  if (list)
+    list.push(x);
+  else
+    by.set(key, [x]);
 }
 
 /** A flag's game name in words: its parts (by `_` and `.`) apart, each split where a capital starts a word
@@ -228,6 +242,34 @@ export function placeOf(key: string, tr: Tr = (x) => x, flow = false): Place {
   return of("logic", first, readable(stripped(key, first)) || readable(key));
 }
 
+/** A text as it is: the places' words for the walks that show none of them. */
+const asIs: Tr = (x) => x;
+
+/** Each of the catalog's places as [placeOf] reads it, made once for a catalog and a language (a page asks for one for
+ *  each of its thousands of flags, and each is a few regular expressions). */
+let placesMade: { cat: ProgressHostCatalog; tr: Tr; list: (Place | undefined)[] } | null = null;
+
+/** Place `p` of the catalog (its index in `places`). */
+export function placeAt(cat: ProgressHostCatalog, p: number, tr: Tr = asIs): Place {
+  if (placesMade?.cat !== cat || placesMade.tr !== tr)
+    placesMade = { cat, tr, list: [] };
+  let place = placesMade.list[p];
+  if (!place) {
+    const flows = flowsOf(cat);
+    place = placeOf(cat.places?.[p] ?? "", tr, flows.has(p));
+    placesMade.list[p] = place;
+  }
+  return place;
+}
+
+/** The catalog's event flows' places, as a set, made once for a catalog. */
+let flowsMade: { cat: ProgressHostCatalog; set: Set<number> } | null = null;
+function flowsOf(cat: ProgressHostCatalog): Set<number> {
+  if (flowsMade?.cat !== cat)
+    flowsMade = { cat, set: new Set(cat.flows ?? []) };
+  return flowsMade.set;
+}
+
 /** A place's title on a page whose flags' area is `strip`: its own title, its area's name after it when that is
  *  another's (a cutscene of Kokiri Forest's on the Great Deku Tree's page). */
 function placeTitle(p: Place, strip: string): string {
@@ -270,10 +312,11 @@ export function setBy(by: string | undefined): string {
 const VISITED = "IsVisitLocation.";
 
 /** Flags in sections by their home (the place the game sets them at, else uses them at): the areas seen first, then
- *  `first` (a part's chests), its places in their order, its talks in one, the flags no file uses, the boss's last. */
+ *  `first` (a part's chests), its places in their order, its talks in one (`talksApart`: a section for each, as other
+ *  places: the talks' page, whose one section held some 600 rows, past the script's time in one frame), the flags no
+ *  file uses, the boss's last. */
 export function placeSections(cat: ProgressHostCatalog, flags: readonly number[], strip: string, keyPrefix: string,
-  tr: Tr, first: readonly PageSection[] = []): PageSection[] {
-  const flows = new Set(cat.flows ?? []);
+  tr: Tr, first: readonly PageSection[] = [], talksApart = false): PageSection[] {
   const by = new Map<number, number[]>();
   const visited: number[] = [];
   const talks: number[] = [];
@@ -284,12 +327,12 @@ export function placeSections(cat: ProgressHostCatalog, flags: readonly number[]
       visited.push(f);
     else if (home === undefined || cat.places?.[home] === undefined)
       none.push(f);
-    else if (placeOf(cat.places[home]!, tr, flows.has(home)).kind === "talk")
+    else if (!talksApart && placeAt(cat, home, tr).kind === "talk")
       talks.push(f);
     else
-      by.set(home, [...(by.get(home) ?? []), f]);
+      addTo(by, home, f);
   }
-  const places = [...by.keys()].map((p) => [p, placeOf(cat.places![p]!, tr, flows.has(p))] as const)
+  const places = [...by.keys()].map((p) => [p, placeAt(cat, p, tr)] as const)
     .sort(([, a], [, b]) => a.order - b.order || a.key.localeCompare(b.key));
   const section = ([p, place]: readonly [number, Place]): PageSection => ({ key: `${keyPrefix}:${place.key}`,
     title: placeTitle(place, strip), flags: by.get(p)!, chests: [], strip, named: true });
@@ -336,8 +379,7 @@ export const needsUses = (sec: PageSection) => sec.rows !== "visited" && sec.fla
  *  their order), and its name in the game. */
 export function sectionRows(cat: ProgressHostCatalog, values: ProgressHostValues | null, sec: PageSection, tr: Tr,
   uses: readonly ProgressHostUse[] = []): ChecklistItem[] {
-  const flows = new Set(cat.flows ?? []);
-  const place = (p: number) => placeOf(cat.places?.[p] ?? "", tr, flows.has(p));
+  const place = (p: number) => placeAt(cat, p, tr);
   const rows: ChecklistItem[] = sec.chests.map((c) => {
     const chest = cat.chests[c]!;
     const help = [chest.matters ? tr("A chest the story needs: opened when the part is done.") : "",
@@ -391,9 +433,8 @@ export interface Hub {
 /** The other flags' pages: an area's each (one with fewer than four goes under "Other places"), then the talks, the
  *  shared cutscenes and the flags no file uses. */
 export function hubs(cat: ProgressHostCatalog): Hub[] {
-  const flows = new Set(cat.flows ?? []);
   const by = new Map<string, number[]>();
-  const add = (k: string, f: number) => by.set(k, [...(by.get(k) ?? []), f]);
+  const add = (k: string, f: number) => addTo(by, k, f);
   for (const f of cat.rest ?? []) {
     const name = nameOf(cat, f);
     if (name.startsWith(VISITED)) {
@@ -405,7 +446,7 @@ export function hubs(cat: ProgressHostCatalog): Hub[] {
       add("@none", f);
       continue;
     }
-    const p = placeOf(cat.places?.[home] ?? "", undefined, flows.has(home));
+    const p = placeAt(cat, home);
     add(p.kind === "talk" ? "@talks" : p.area && p.area !== "SY" ? p.area : "@shared", f);
   }
   const special: Record<string, string> = { "@talks": "Talks", "@shared": "Shared cutscenes and system",
@@ -428,16 +469,16 @@ export function hubs(cat: ProgressHostCatalog): Hub[] {
   return [...areas, ...tail];
 }
 
-/** A hub's page: its flags by their places (an area's rooms and parts, its cutscenes), the area's name left out of
- *  their rows; the flags no file uses by their names' first part. */
+/** A hub's page: its flags by their places (an area's rooms and parts, its cutscenes; the talks' page, a section for
+ *  each talk), the area's name left out of their rows; the flags no file uses by their names' first part. */
 export function hubSections(cat: ProgressHostCatalog, hub: Hub, tr: Tr): PageSection[] {
   const key = `progress:hub:${hub.key}`;
   if (hub.key !== "@none")
-    return placeSections(cat, hub.flags, hub.key.startsWith("@") ? "" : hub.key, key, tr);
+    return placeSections(cat, hub.flags, hub.key.startsWith("@") ? "" : hub.key, key, tr, [], hub.key === "@talks");
   const by = new Map<string, number[]>();
   for (const f of hub.flags) {
     const first = partsOf(nameOf(cat, f))[0] ?? "";
-    by.set(first, [...(by.get(first) ?? []), f]);
+    addTo(by, first, f);
   }
   return [...by].sort((a, b) => b[1].length - a[1].length).map(([first, flags]) => ({ key: `${key}:${first}`,
     title: readable(first), flags, chests: [], strip: flags.length > 1 ? first : "", named: true }));

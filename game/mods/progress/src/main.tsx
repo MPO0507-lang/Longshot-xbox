@@ -23,6 +23,7 @@ import * as progress from "longshot/progress-host";
 import type { ProgressHostArea, ProgressHostCatalog, ProgressHostValues } from "longshot/progress-host";
 import { t } from "longshot/i18n";
 import log from "longshot/log";
+import { after } from "longshot/time";
 import {
   COLLECTIBLE_KINDS, SLOTS, areaCount, areaRows, groupTitle, hubSections, hubs, keyOf, nameOf, needsUses, partSections,
   sectionCount, sectionRows, stateText, storyRows, totals, wholePick,
@@ -134,17 +135,37 @@ function titleOf(to: At): string | null {
     return null;
   if ("part" in to)
     return cat.groups[to.part] ? groupTitle(cat.groups[to.part]!, t) : null;
-  const hub = hubsOf(cat).find((h) => h.key === to.hub);
+  const hub = hubsOf(cat)?.find((h) => h.key === to.hub);
   return hub ? hub.named ? hub.title : t(hub.title) : null;
 }
 
-// (the other flags' pages, made once for a catalog: a walk of every flag no part lists)
+// (the other flags' pages, made once for a catalog, at the frame after the one that read it: a walk of every flag no
+//  part lists and of their places, which beside the pages' first drawing ran past the script's 50 ms in one frame. Till
+//  then Progress's list shows without them; the list is drawn again once they are made)
 let hubsMade: { cat: ProgressHostCatalog; hubs: Hub[] } | null = null;
-function hubsOf(cat: ProgressHostCatalog): Hub[] {
-  if (hubsMade?.cat !== cat)
-    hubsMade = { cat, hubs: hubs(cat) };
-  return hubsMade.hubs;
+let hubsAsked: ProgressHostCatalog | null = null;
+const hubsHeard = new Set<() => void>();
+function hubsOf(cat: ProgressHostCatalog): Hub[] | null {
+  if (hubsMade?.cat === cat)
+    return hubsMade.hubs;
+  if (hubsAsked !== cat) {
+    hubsAsked = cat;
+    after(0, () => {
+      if (now.catalog !== cat)
+        return;
+      hubsMade = { cat, hubs: hubs(cat) };
+      for (const f of hubsHeard)
+        f();
+    });
+  }
+  return null;
 }
+const hubsSubscribe = (f: () => void) => {
+  hubsHeard.add(f);
+  return () => {
+    hubsHeard.delete(f);
+  };
+};
 
 function go(to: At) {
   at = to;
@@ -235,7 +256,7 @@ function PartsList({ cat, values }: Of): UiNode {
     <Link key={cat.groups[g]!.key} label={groupTitle(cat.groups[g]!, t)} value={stateText(values?.groups[g], t)}
       focusKey={`@part:${cat.groups[g]!.key}`} onPress={() => go({ part: g })} />
   );
-  const others = hubsOf(cat);
+  const others = hubsOf(cat) ?? [];
   return (
     <Column>
       <Section title={t("Story")} collapsible={false}>{of(false).map(link)}</Section>
@@ -258,10 +279,12 @@ function PartsList({ cat, values }: Of): UiNode {
 function ProgressPage(): UiNode {
   const n = useSyncExternalStore(subscribe, snapshot);
   const to = useSyncExternalStore(atSubscribe, () => at);
+  // (drawn again once the other flags' pages are made)
+  useSyncExternalStore(hubsSubscribe, () => hubsMade);
   const cat = n.catalog;
   if (!cat)
     return <Column><Lines n={n} /></Column>;
-  const hub = to && "hub" in to ? hubsOf(cat).find((h) => h.key === to.hub) : undefined;
+  const hub = to && "hub" in to ? hubsOf(cat)?.find((h) => h.key === to.hub) : undefined;
   return (
     <Column>
       <Lines n={n} />
