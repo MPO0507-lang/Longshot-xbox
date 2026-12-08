@@ -329,6 +329,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// The save slots mod's folders are slots by its numbering: `slot_26` is the normal quest's record 13 and
+    /// `slot_13` Master Quest's record 6, so the title skip can start in a save past the game's six. A folder the mod
+    /// does not number is still refused.
+    #[test]
+    fn a_save_slots_folder_names_the_record_save_slots_numbers() {
+        let root = saves(
+            "slots-folders",
+            &[("slot_05", true), ("slot_13", true), ("slot_26", true), ("slot_28", true), ("slot_100", true)],
+        );
+        let dir = root.join("save").join("0123");
+        assert_eq!(loadable(&dir.join("slot_26")), Some(13), "slot_26 is the normal quest's record 13");
+        assert_eq!(loadable(&dir.join("slot_28")), Some(14), "slot_28 is the normal quest's record 14 (HOS_START_SLOT=28)");
+        assert_eq!(loadable(&dir.join("slot_13")), Some(6), "slot_13 is Master Quest's record 6");
+        assert_eq!(loadable(&dir.join("slot_05")), Some(5), "the game's own slot is its own record");
+        assert_eq!(loadable(&dir.join("slot_100")), None, "past slot_99: no slot");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The game's own six slots are chosen as they were, and without save slots' numbering (the mod off) a folder past
+    /// them, or one that is no slot, is refused.
+    #[test]
+    fn the_game_s_own_six_and_no_slot_beside_them() {
+        let root = saves("slots-own", &[("slot_05", true), ("slot_06", true), ("slot_26", true), ("slot_100", true)]);
+        assert_eq!(choose(&root, Some(5)).unwrap().0, 5, "a slot the game has");
+        assert!(choose(&root, Some(6)).is_err(), "Master Quest's own folder: the list's six do not hold it");
+        assert!(choose(&root, Some(26)).is_err(), "save slots off: no record 13 for the title to pick");
+        assert!(choose(&root, Some(100)).is_err(), "no slot");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn another_build_or_no_save_is_refused_and_a_later_ask_keeps_the_first() {
         let _skip = SKIP_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
