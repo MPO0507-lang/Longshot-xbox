@@ -416,8 +416,16 @@ fn apply_place(doc: &mut Document, op: &PatchOp) -> Result<(), Why> {
                 return Err("a placement's hash is not set (add one of the new hash)");
             }
             let a = &mut actors[at];
-            apply_at(a, OpKind::Set, &op.parts[1..], op.raw.as_ref(), op.value_type)?;
-            if op.parts.len() == 2 && FLOAT_ARRAYS.contains(&op.parts[1].as_str()) {
+            let trs = op.parts.len() == 2 && FLOAT_ARRAYS.contains(&op.parts[1].as_str());
+            // (a placement where the game's default stands has no Translate, Rotate or Scale of its own: setting one
+            // gives it one, as moving it in an editor does)
+            if trs && a.get(&op.parts[1]).is_none() {
+                let d = a.as_dict_mut().ok_or(WRONG)?;
+                d.set(op.parts[1].as_bytes(), convert(op.raw.as_ref().ok_or(WRONG)?, kind::ARRAY)?);
+            } else {
+                apply_at(a, OpKind::Set, &op.parts[1..], op.raw.as_ref(), op.value_type)?;
+            }
+            if trs {
                 floats(a, &op.parts[1]);
             }
             Ok(())
@@ -1129,6 +1137,25 @@ mod tests {
         assert_eq!(new.get("SRTHash"), Some(&Node::UInt(7)));
         assert_eq!(new.get("Translate").unwrap().as_array().unwrap()[0], Node::Float(1.0));
         assert_eq!(new.get("Phive").unwrap().get("Placement").unwrap().get("ID"), Some(&Node::UInt64(0x22)));
+    }
+
+    #[test]
+    fn a_placement_without_its_own_rotate_or_scale_gets_one_set() {
+        let actor = dict(vec![("Gyaml", Node::string("Obj_A")), ("Hash", Node::UInt64(0x11))]);
+        let mut d = doc(dict(vec![("Actors", Node::Array(vec![actor]))]));
+        let a = run(
+            &mut d,
+            r#"{"target": "Banc/m.bcett.byml", "placements": [
+              {"op": "set", "hash": "0x11", "path": "Rotate", "value": [0, 1.5, 0]},
+              {"op": "set", "hash": "0x11", "path": "Scale", "value": [2, 2, 2]},
+              {"op": "set", "hash": "0x11", "path": "Links", "value": [2]}]}"#,
+        );
+        assert_eq!(a.applied, 2, "Translate, Rotate and Scale are given; any other path still has to be there");
+        let r = d.root.unwrap();
+        let first = &r.get("Actors").unwrap().as_array().unwrap()[0];
+        assert_eq!(first.get("Rotate").unwrap().as_array().unwrap()[1], Node::Float(1.5));
+        assert_eq!(first.get("Scale").unwrap().as_array().unwrap()[0], Node::Float(2.0));
+        assert!(first.get("Links").is_none());
     }
 
     #[test]
