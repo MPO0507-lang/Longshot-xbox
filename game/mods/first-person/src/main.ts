@@ -78,6 +78,7 @@ const wanted = () => {
   return requests.size > 0 && (mode === "play" || mode === "paused" || mode === "loading" || mode === "movie");
 };
 /** View bobbing: on Link's head bone (a build without bone views keeps the eye level). */
+// (the bone view is not placed right in the game yet: its matrices are not world space; level until it is)
 const bobbing = () => settings.get("first_person_bobbing") === true && has("camera.follow.bone");
 
 /** Whether the view is on now. */
@@ -117,7 +118,12 @@ function takeView(forAim = false): boolean {
       ...(!forAim && has("camera.override.drivePlayerFacing") ? { drivePlayerFacing: true } : {}) });
     view = { override, stick: forAim ? null : keepStick(), on: null, bone: false, aim: forAim };
   } catch (err) {
-    log.info(`first person: the camera is not free (${err})`);
+    // (a load or a scene's start refuses a new override for a few frames: tried again at the next; another mod's
+    //  camera a little later)
+    const context = (err as Error)?.name === "ContextError";
+    retryAt = frame + (context ? 1 : RETRY);
+    if (!context)
+      log.info(`first person: the camera is not free (${err})`);
     return false;
   }
   if (has("camera.setFovScale"))
@@ -140,14 +146,22 @@ function giveView(why: string) {
 /** The eye on this map's Link: on his head bone with bobbing, else at eye height from his feet. */
 function onLink(v: View, link: { key: string; actor: Actor }) {
   const bone = bobbing() && !v.aim;
-  if (v.on === link.key && v.bone === bone)
+  if (!bone) {
+    // (a view attached to Link is on whichever Link is in play, a new map's too, with no follow: one that followed
+    //  his head is made again so)
+    if (v.bone) {
+      giveView("bobbing off");
+      takeView(v.aim);
+    }
     return;
-  const ok = bone ? v.override.follow(link.actor, { bone: "Head" }) : v.override.follow(link.actor);
-  if (!ok)
+  }
+  if (v.on === link.key && v.bone)
     return;
-  v.override.setOffset(bone ? HEAD_EYE : STEADY_EYE);
+  if (!v.override.follow(link.actor, { bone: "Head" }))
+    return;
+  v.override.setOffset(HEAD_EYE);
   v.on = link.key;
-  v.bone = bone;
+  v.bone = true;
 }
 
 /** The aim's buttons: an item button held a little while, or ZR (the aim's own). */
@@ -216,18 +230,14 @@ function tick() {
     showLink();
     return;
   }
+  // (taken as soon as the game lets it, before Link is in play: the view is on him from his first frame)
+  if (!view) {
+    if (frame < retryAt || camera.state()?.overridden || !takeView(aiming))
+      return;
+  }
   const link = list({ type: "Player", limit: 1 })[0];
   if (!link?.position)
     return;   // (a load: the view stays, and the game draws its own until Link is back)
-  if (!view) {
-    // (another mod's override holds the camera: tried again a little later)
-    if (frame < retryAt || camera.state()?.overridden)
-      return;
-    if (!takeView(aiming)) {
-      retryAt = frame + RETRY;
-      return;
-    }
-  }
   // (the aim's view in place of the stick's, and back: the way it looks carried across)
   if (view && view.aim !== aiming) {
     lastLook = view.override.angles();
@@ -247,8 +257,8 @@ function tick() {
       hidden = { key: link.key, actor: link.actor };
   }
   onLink(v, link);
-  if (v.aim)
-    aim(v, link.position);
+  if (view?.aim)   // (onLink may have made the view again)
+    aim(view, link.position);
 }
 
 /** The player's row: a request while it is on and Enable cheats is too. */

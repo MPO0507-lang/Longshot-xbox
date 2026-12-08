@@ -271,16 +271,14 @@ fn anchor_now(view: &View) -> Option<([f64; 3], f64)> {
     Some((bone_place(actor, view.bone - 1, feet).unwrap_or(feet), facing))
 }
 
-/// Which of a world matrix's two layouts the game's skeleton has: 0 not yet known, 1 the translation in its last row
-/// (floats 12 to 14), 2 in its last column (3, 7 and 11). Told by the first bone read near its actor's feet.
-static BONE_LAYOUT: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
-
-/// A bone's place in the world: its world matrix's translation, in the skeleton's array the actor's model names
-/// (docs/dev/reference/actors.md#posing). `None` when it cannot be read, or is not within 5 m of the actor's feet (a
-/// stale array, a bone index of another model). Bounded reads, any thread.
+/// A bone's place in the world: its world matrix's translation (the last of its four rows of four floats), in the
+/// skeleton's array the actor's model names (docs/dev/reference/actors.md#posing), from the model's root bone, which
+/// is at the actor's feet. The array's own origin is not the world's (a run, 2026-12-08: the root bone at the feet
+/// less 40, 110 and 10 m in Kokiri Forest), so the bone is placed by its offset from the root. `None` when it cannot
+/// be read, or is more than 5 m from the root (a stale array, a bone index of another model). Bounded reads, any
+/// thread.
 fn bone_place(actor: u64, bone: u64, feet: [f64; 3]) -> Option<[f64; 3]> {
     use crate::layout::pose as lp;
-    use core::sync::atomic::Ordering;
     if bone >= u64::from(lp::BONES_MAX) {
         return None;
     }
@@ -288,33 +286,18 @@ fn bone_place(actor: u64, bone: u64, feet: [f64; 3]) -> Option<[f64; 3]> {
     let part = crate::actors::ptr(components, lp::COMPONENTS_MODEL)?;
     let model = crate::actors::ptr(part, lp::MODEL_OBJECT)?;
     let world = crate::actors::ptr(model, lp::MODEL_WORLD)?;
-    let mut b = [0u8; 64];
-    if !crate::mem::read_bytes(world + bone * 64, 0, &mut b) {
-        return None;
-    }
-    let m: [f32; 16] =
-        core::array::from_fn(|i| f32::from_le_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]]));
-    let row = [m[12], m[13], m[14]].map(f64::from);
-    let column = [m[3], m[7], m[11]].map(f64::from);
-    let near =
-        |p: [f64; 3]| p.iter().all(|v| v.is_finite()) && (0..3).map(|i| (p[i] - feet[i]).powi(2)).sum::<f64>() < 25.0;
-    match BONE_LAYOUT.load(Ordering::Relaxed) {
-        1 => Some(row).filter(|p| near(*p)),
-        2 => Some(column).filter(|p| near(*p)),
-        _ => {
-            let (layout, p) = match (near(row), near(column)) {
-                (true, false) => (1, row),
-                (false, true) => (2, column),
-                _ => return None,
-            };
-            BONE_LAYOUT.store(layout, Ordering::Relaxed);
-            host_sys::log::info(&format!(
-                "camera: a bone's world matrix has its translation in its {} (a view on a bone)",
-                if layout == 1 { "last row" } else { "last column" }
-            ));
-            Some(p)
+    let translation = |index: u64| -> Option<[f64; 3]> {
+        let mut b = [0u8; 12];
+        if !crate::mem::read_bytes(world + index * 64, 48, &mut b) {
+            return None;
         }
-    }
+        let f = |i: usize| f64::from(f32::from_le_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]]));
+        let t = [f(0), f(1), f(2)];
+        t.iter().all(|v| v.is_finite()).then_some(t)
+    };
+    let (root, at) = (translation(0)?, translation(bone)?);
+    let d = [at[0] - root[0], at[1] - root[1], at[2] - root[2]];
+    (d.iter().map(|v| v * v).sum::<f64>() < 25.0).then(|| [feet[0] + d[0], feet[1] + d[1], feet[2] + d[2]])
 }
 
 /// An actor's feet and facing (degrees, the actors' yaw) now. Bounded reads, any thread.

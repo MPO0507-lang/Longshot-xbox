@@ -159,11 +159,11 @@ Longshot's own first-person view is this recipe as a system mod, `system/first-p
 ([game/mods/first-person](../../game/mods/first-person)): the Cheats tab's First-person view row, and `enable()`,
 `disable()` and `isEnabled()` for any mod that names it in its `dependencies`. A mod that only wants the view calls
 `enable()` rather than building its own: the view is on while any mod's request stands, and it takes the camera's
-claim only while it is on. Its anchor is a hidden `Weapon_DekuStick`: a pot on Link's head broke in the game
-(2026-12-08), and showed its Pick Up prompt while it lasted. It hides Link while it is on, and its View bobbing row
-puts the anchor on his `Head` bone (the walk moves it) or, off, on his `Root` bone at eye height. While the game aims
-(a bow, the slingshot), its own camera is in Link's head: the mod reads that from `gamePosition` and gives the camera
-and the right stick back until the aim is over.
+claim only while it is on. Its view is attached to Link at eye height, and with View bobbing on it follows his `Head`
+bone (`follow(link, { bone: "Head" })`), so no actor is spawned. It hides Link while it is on, widens the field of
+view by a quarter, and keeps the view through loads and events. While Link aims (an item button held, or ZR) the game
+has the stick and the mouse, and the view looks at what the game's aim camera has in the middle of its picture (a ray
+along `gamePosition` to `gameTarget`).
 
 ## Tiled photos
 
