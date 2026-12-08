@@ -4060,11 +4060,24 @@ fn a_grant_for_a_copy_joined_while_the_game_runs_takes_over_the_entry_it_was_bou
     put(&disk, "// two");
     changed_now(&mut l, &main, &mut services, &mut s);
     grant(&mut l, &mut services, &mut s, &disk);
-    assert_eq!(l.trust_close(std::time::Duration::from_secs(5)), 0);
     assert_eq!(
         granted(&disk).as_deref(),
         Some("[\"memory.read\"]"),
         "the update's entry, granted: {:?}",
+        disk.text("/p/trust.json")
+    );
+    // (and back to the first copy: the file names the update now, so its grant is made again, not taken as asked
+    // already from the first time)
+    remove_tree(&disk, Path::new(dir));
+    changed_now(&mut l, &main, &mut services, &mut s);
+    put(&disk, "// one");
+    changed_now(&mut l, &main, &mut services, &mut s);
+    grant(&mut l, &mut services, &mut s, &disk);
+    assert_eq!(l.trust_close(std::time::Duration::from_secs(5)), 0);
+    assert_eq!(
+        granted(&disk).as_deref(),
+        Some("[\"memory.read\"]"),
+        "the first copy's entry again, granted: {:?}",
         disk.text("/p/trust.json")
     );
 }
