@@ -2879,6 +2879,43 @@ fn a_listening_keybind_takes_the_mouse_side_buttons() {
 }
 
 #[test]
+fn playstation_face_caps_draw_legible_symbols_without_a_font() {
+    let mut u = Ui::new();
+    u.commit(json!([["style", 1, {"flexDirection": "row", "gap": 8}],
+        ["style", 2, {"fontSize": 16, "color": "#ffffff", "background": "#000000", "size": {"width": 30, "height": 30}}],
+        ["create", 1, "Box", {"style": 1}],
+        ["create", 2, "ButtonPrompt", {"style": 2, "action": "confirm"}],
+        ["create", 3, "ButtonPrompt", {"style": 2, "action": "back"}],
+        ["create", 4, "ButtonPrompt", {"style": 2, "action": "compact"}],
+        ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["insert", 1, 4, 0],
+        ["mount", 1, "hud", null]]));
+    let frame = u.tick(&Input { glyphs: 2, ..Input::default() }).expect("three face caps");
+    assert!(!frame.list.quads.iter().any(|q| q.kind == crate::draw::quad::MASK), "face icons use no glyph font");
+    for id in [2, 3, 4] {
+        let [x, y, w, h] = u.core.layout_of(1, id).unwrap();
+        let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+        for v in &frame.list.vertices {
+            let [vx, vy] = v.pos;
+            if vx >= x && vx <= x + w && vy >= y && vy <= y + h && v.color[3] > 0.5 {
+                lo[0] = lo[0].min(vx);
+                lo[1] = lo[1].min(vy);
+                hi[0] = hi[0].max(vx);
+                hi[1] = hi[1].max(vy);
+            }
+        }
+        assert!((14.0..=19.0).contains(&(hi[0] - lo[0])), "cap {id} has readable ink width: {lo:?} to {hi:?}");
+        assert!((13.0..=19.0).contains(&(hi[1] - lo[1])), "cap {id} has readable ink height: {lo:?} to {hi:?}");
+    }
+}
+
+#[test]
+fn playstation_tabs_name_the_shoulders() {
+    assert_eq!(paint::prompt_text(crate::ops::Action::Tabs, None, 2), "L1 R1");
+    assert_eq!(paint::prompt_text(crate::ops::Action::Tabs, None, 1), "LB RB");
+    assert_eq!(paint::prompt_text(crate::ops::Action::Tabs, None, 0), "Q E");
+}
+
+#[test]
 fn each_button_prompt_is_as_wide_as_the_cap_it_shows_for_the_keys_and_the_pads_glyphs() {
     // (the menu's hint bar's caps: 16 px bold, 30 px high, at least square, 6 px either side)
     let mut u = Ui::new();

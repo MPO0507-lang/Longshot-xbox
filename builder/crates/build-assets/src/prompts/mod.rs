@@ -75,6 +75,7 @@ pub fn wrap(key: u32, otf: &[u8]) -> Vec<u8> {
 
 /// The recipes' versions: raised when the same inputs would make another output ([`crate::cache`]).
 const FONT_RECIPE: &str = "prompts font 1";
+const PS5_MARK_RECIPE: &str = "larger face marks 1";
 const TEXTURES_RECIPE: &str = "prompts textures 2"; // (2: each entry's flags, the N64 / GameCube notes)
 const LAYOUT_RECIPE: &str = "prompts layouts 4"; // (4: a moved ring label hangs as its place's)
 
@@ -186,6 +187,9 @@ pub fn make(
     // (the font and each face's icons' advances, which the hints need)
     let mut font_key = Key::new();
     font_key.text("recipe", FONT_RECIPE).text("faces", &names.join(","));
+    if names.contains(&"ps5") {
+        font_key.text("ps5 marks", PS5_MARK_RECIPE);
+    }
     romfs_key(&mut font_key, FONT)?;
     if romfs.has(keys::LABEL_FONT) {
         cache.key_romfs(&mut font_key, romfs, keys::LABEL_FONT)?;
@@ -289,6 +293,9 @@ pub fn make(
     for &face in names {
         let mut key = bntx_key.clone();
         key.text("face", face);
+        if face == "ps5" {
+            key.text("ps5 marks", PS5_MARK_RECIPE);
+        }
         romfs_key(&mut key, FONT)?;
         if face == "keyboard" {
             key.text("font", &font_key.hex());
