@@ -78,7 +78,8 @@ pub struct Options {
     /// Where guest address 0 is in the host (A64_HOST_BASE).
     pub memory_base: u64,
     /// A guest call gives back X19 to X29 and SP as they were (the calling convention): they are not reloaded after
-    /// it (sync.rs).
+    /// it (sync.rs). The whole lift's whole-program liveness rests on the same convention and runs only with it
+    /// (`--sync-all-at-calls` turns both off: every location synced at every call).
     pub callee_saved: bool,
     /// Each fast path ([`Op::Checked`]) counts its runs into the external `i64` `lifter_fast_checks`, and those that
     /// took the slow path into `lifter_slow_checks` (for tests/test_lifter_semantics.py: both paths run); of those, the

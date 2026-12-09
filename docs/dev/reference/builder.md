@@ -246,6 +246,15 @@ longshot-builder dev lift --work <dir> --repo <checkout> --exefs <dir>/exefs    
    address: the guest stops there if it reaches it, and the build goes on. The lift's log counts the forms not
    covered (`Lifted::unsupported`: "instructions lowering does not do, each a trap where it is"). An edit that cannot
    be written, or a hook site that does not resolve, still stops the lift.
+   **Whole-program liveness** (`lift::whole::liveness`) then works out, for every function, what it may read before
+   writing, what may pass it untouched, and what its callers read after it returns, over the direct calls and tail
+   calls (an indirect call, a BR, a jump table's fallback and the host take the calling convention's registers), each
+   to its fixed point on the lift's workers. The state's simplification and syncing below use it: a write nothing reads
+   goes, and a spill or reload no one needs is left out, across calls and returns. Edited and mod-switched functions
+   are lifted with every location live, and what they may call gives back every location. Its log line is
+   `lift: whole-program liveness for <n> functions`. `--sync-all-at-calls` (`Options::callee_saved` off) syncs every
+   location at every call and turns this off too: the build for a crash report's exact registers, or to rule the
+   analysis out.
 3. **The units**: every function lifted, its marks shared and its state simplified, a function too big for the
    compiler split into pieces, into units cut by estimated compile cost ([below](#units)), several units at once
    (`--jobs`).
@@ -283,7 +292,8 @@ All of it is in gen/:
 - Each function has a key of exactly what lifting it reads (`lift::Program::inputs`: its instructions and words, its
   labels and tables, and of each address its code goes to whether that is an entry, where a PLT stub leads and the
   setjmp owner there; its edits' key, `FunctionEdits::key`; its profile counts; for a function the mods' switches
-  change, its switches and each version's inputs), and each unit a key of the lifter, the
+  change, its switches and each version's inputs; its liveness inputs, `WholeLiveness::key_text`: what is live at its
+  returns, and its direct callees' and tail calls' summaries), and each unit a key of the lifter, the
   IR options and its functions' keys. A unit whose key is the one `units.txt` lists (with its file at its size, when
   the texts are kept) is not lifted again. A unit lifted again to the same text is not written again (its time kept), so the compile, which keys
   objects by their bytes, sees only the units whose text changed.
@@ -294,7 +304,7 @@ what is lifted and compiled again follows the function, unit, object and link ke
 ```mermaid
 flowchart TD
     whole["the lift's key (gen/lift.key): the lifter's sources, the edits' data,<br/>image.bin and image.json, the options, the site tables,<br/>the host sources it reads, main.npdm, the guest profile"]
-    fn["a function's key: its words, labels and tables, where its code goes,<br/>its edits' key (FunctionEdits::key), its profile counts"]
+    fn["a function's key: its words, labels and tables, where its code goes,<br/>its edits' key (FunctionEdits::key), its profile counts,<br/>its liveness inputs (WholeLiveness::key_text)"]
     base["the lifter's sources, the IR options,<br/>whether the units are instrumented"]
     unitk["a unit's key (units.txt)"]
     text["the unit's text, by its content hash (units.txt)"]
@@ -311,7 +321,10 @@ flowchart TD
 So a change reaches only what it touches. A hook site's table entry or a mod's ExeFS patch changes one function's
 edits' key or words: the lift's key changes, so the lift runs, but only that function's unit has a new key and is
 lifted again; if its text changed, that one object compiles; and the game's link runs again (the renderer's does not:
-none of its objects changed). No path, builder version or build-wide option is in any of these keys.
+none of its objects changed). The whole-program liveness can carry a change further: a function whose summary changes
+(what it reads, what may pass it, what its callers read after it) changes its callers' or callees' keys too, and a
+function that becomes edited makes its direct callers and what it calls lift again. No path, builder version or
+build-wide option is in any of these keys.
 
 ### The units' texts
 

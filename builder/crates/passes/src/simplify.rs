@@ -6,8 +6,13 @@
 //! 2. [`share_pure`]: in a block, a pure op that an earlier one already computes (the same op of the same operands,
 //!    once reads are forwarded: each instruction's FPCR bits, a register's bitcasts) is that op's value.
 //! 3. [`dead_writes`]: a write of a location that nothing reads before it is written again, on every path, goes
-//!    (most flag writes: an ADDS whose flags no branch reads). A location is read by every way the state leaves the
-//!    function or goes to the host: a call, an SVC, a return, a tail call, a trap, an indirect jump.
+//!    (most flag writes: an ADDS whose flags no branch reads). [`dead_writes`] takes a location as read by every way
+//!    the state leaves the function or goes to the host: a call, an SVC, a return, a tail call, a trap, an indirect
+//!    jump. [`dead_writes_with`] (the whole lift's, through [`simplify_with`]) takes the function's [`Liveness`]
+//!    instead: at a return what its callers read after it, at a direct call or tail call what the callee reads and what
+//!    is live after it that the callee may leave untouched, at an indirect call what such a call reads; a callee-saved
+//!    location passes a guest call as it is. An SVC, a host call with the context, a setjmp owner's call, a trap, an
+//!    indirect jump and a switch still read every location.
 //! 4. [`dead_values`]: an instruction that only makes a value nobody reads goes.
 
 use mir::{ALL_LOCS, BlockId, Function, Liveness, Loc, Op, Value};

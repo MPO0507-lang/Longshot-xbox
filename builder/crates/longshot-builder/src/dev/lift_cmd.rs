@@ -7,7 +7,8 @@
 //!   `main.npdm`, for the boot constants;
 //! - `--entries <file>` (more entries, hex a line), `--devirt <file>` (`<blr> <target>` a line);
 //! - the guest profile: `--profile-generate`, or `--profile <file>` [`--hot-share F`] [`--hot-max N`];
-//! - the IR: `--sync-all-at-calls`, `--mark-each`, `--no-simplify`, `--watch-stores` (the write-watch's stores, as
+//! - the IR: `--sync-all-at-calls` (every location synced at every call, and no whole-program liveness), `--mark-each`,
+//!   `--no-simplify`, `--watch-stores` (the write-watch's stores, as
 //!   `LONGSHOT_WATCH_STORES=1` makes a build's: docs/dev/reference/reverse-engineering.md); `--split-over
 //!   N` (a function of more mid IR instructions is split into pieces for the compiler; 0: none) and `--split-piece N`
 //!   (about how many a piece holds); the hot units' float slow paths have no middle path by default, as a build

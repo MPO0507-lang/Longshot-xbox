@@ -3,11 +3,20 @@
 //! The guest state lives in the context (`Ctx`) between functions, and in a slot per location (an `alloca`, which LLVM
 //! makes a register) inside one. The two are synced where the state leaves the function or goes to the host (a call,
 //! an SVC, a return, a tail call, a trap, an indirect jump), and where it comes back (the entry, after a call or SVC).
-//! Syncing every location at each such point is correct but costs a load or a store per location, at every call. Two
-//! dataflow passes find the ones that matter:
+//! Syncing every location at each such point is correct but costs a load or a store per location, at every call. Three
+//! dataflow passes find the ones that matter, given the function's [`Liveness`]: what is live at its returns, what its
+//! direct callees and tail calls read and may leave untouched, what an indirect call reads (the whole lift's
+//! `lift::whole::liveness`; [`Liveness::all_with_kept`], every location at every call and exit, for a function lifted
+//! conservatively or a lift without it):
 //!
+//! - **live** (backwards, may): the locations read after each point, in the function or past its exits, which give
+//!   each call its spill mask ([`Liveness::call_spill_mask`]: what the callee reads, and what is live after it that the
+//!   callee may leave untouched) and each exit its own ([`Liveness::term_exit_mask`]: a return's live set, a tail
+//!   call's callee's).
 //! - **dirty** (forwards, may): the slots that may hold a value the context does not, written since the last sync.
-//!   Only those are spilled; a call leaves none dirty (it spilled them, and its own writes are in the context).
+//!   Only those are spilled, and only the ones the call's or the exit's mask has. After a call, a callee-saved slot it
+//!   did not spill stays dirty (the callee keeps it, and a later call or exit that needs it spills it then); no other
+//!   slot is (the call spilled it, or no one reads it again before it is written, or the callee wrote the context).
 //! - **read** (backwards, may): the slots whose value is read before they are written: by a [`Op::Get`], or by a
 //!   later spill (a dirty slot). Only those are reloaded, at the entry (of a split function's piece: what any of its
 //!   entry blocks reads) and after a call.
@@ -22,7 +31,7 @@
 //! X0 to X18 and X30 are reloaded): their slots still hold their values after the call,
 //! so they are not reloaded; one that is read after the call must hold its value before it instead. An SVC keeps
 //! nothing (the host may write any register), nor does a host call with the context (a hook's callback, an entry
-//! hook). `Options::callee_saved` off syncs every location at a call.
+//! hook). `Options::callee_saved` off syncs every location at a call (and the lift then has no whole-program liveness).
 
 use mir::{BlockId, Function, Liveness, Loc, Op, Value};
 use std::collections::HashMap;
