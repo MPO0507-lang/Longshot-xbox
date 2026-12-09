@@ -233,7 +233,13 @@ crt.info();                // { at: "output", ... }
   is given and its last pass's image), allocated only while it runs, where an effect computes small differences of
   large values (Colour vision's dark channels of saturated colours lost up to 190 PQ codes in half floats). A small or
   integrated GPU (the renderer's low-VRAM rule) keeps them in half floats, and the log says so once. The effects in
-  nits share one format: while one that asks for full floats runs, every other effect with `hdr` gets them too. The log's line for each output effect made names the nits it got: `HDR nits in rgba32f`, `HDR nits in rgba16f (rgba32f asked: a small or integrated GPU)`, `HDR nits in rgba16f (rgba32f beside an effect that asks)`, `HDR nits in rgba16f`, or `SDR only`. Without `hdr`, the effect runs on the SDR picture before the expansion when the game's
+  nits share one format: while an effect that asks for full floats is on and in the nits stage (whatever its `when`
+  says of the frame), every effect with `hdr` there is drawn in them too, except on a small or integrated GPU, or when
+  the driver refused one of those effects its full-float pipeline (the log says so). The log's line for each output
+  effect made names the formats it was made for, not those of a frame: `HDR nits in rgba32f`, `HDR nits in rgba16f
+  (rgba32f asked: a small or integrated GPU)`, `HDR nits in rgba16f (rgba32f asked: its pipeline was not made)`, `HDR
+  nits in rgba16f (rgba32f beside an effect that asks)`, `HDR nits in rgba16f`, or `SDR only`; and `the HDR nits stage
+  draws in rgba32f` (or `rgba16f`) when the format the stage draws in changes. Without `hdr`, the effect runs on the SDR picture before the expansion when the game's
   SDR picture is expanded, and **not at all while the game presents its own HDR** (Native HDR): `info().state` is
   `unsupported` and `reason` says so.
 - **A live before/after**: `effect.setSplit(0.5)` shows the picture as it was given to the effect left of half the
