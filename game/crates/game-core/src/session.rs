@@ -65,12 +65,19 @@ pub(crate) fn on_opening_skip_query(cx: &mut SiteCx<'_, '_>) -> i32 {
 
 const EVENT_SKIP_GRACE_NS: i64 = 750_000_000;
 
+/// How many events the log says were not skipped, each once (the rest go unsaid).
+const EVENT_SKIP_TOLD_MAX: usize = 32;
+
 #[derive(Default)]
 struct EventSkipState {
     seen_player: u64,
     seen_start_ns: i64,
     seen_name: String,
     logged_name: String,
+    /// Whether the log said the setting is on and its site reached (once a run).
+    reached: bool,
+    /// The events the log said were not skipped (`None`: the site had no event player), each said once.
+    told: Vec<Option<String>>,
 }
 
 impl EventSkipState {
@@ -86,6 +93,8 @@ static EVENT_SKIP: Mutex<EventSkipState> = Mutex::new(EventSkipState {
     seen_start_ns: 0,
     seen_name: String::new(),
     logged_name: String::new(),
+    reached: false,
+    told: Vec::new(),
 });
 
 /// Pure decision helper for `on_event_skip`: enforces gameplay state, `Dm_*` filtering
@@ -124,6 +133,39 @@ fn event_skip_step(
     (true, newly_logged)
 }
 
+/// The log's lines for one pass of the site with the setting on, in a game, when it does not skip: that the site is
+/// reached (the first pass of a run), and why an event is not skipped (once an event; no event player, a name that is
+/// not a cutscene's `Dm_*`, a map change's `Dm_SY_BancChange*`). A cutscene still in its grace period says nothing.
+/// A run with the setting on and no line of these never reached the site.
+fn event_skip_notes(state: &mut EventSkipState, player: u64, name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if !state.reached {
+        state.reached = true;
+        out.push("cinematic skip: on, and the game reaches its site (event.skip)".to_owned());
+    }
+    let why = if player == 0 {
+        "the site has no event player"
+    } else if name.is_empty() {
+        "its event player has no name"
+    } else if !name.starts_with("Dm_") {
+        "not a cutscene (Dm_*)"
+    } else if name.starts_with("Dm_SY_BancChange") {
+        "a map change's"
+    } else {
+        return out;
+    };
+    let key = (player != 0).then(|| name.to_owned());
+    if state.told.len() < EVENT_SKIP_TOLD_MAX && !state.told.contains(&key) {
+        state.told.push(key);
+        out.push(if player == 0 || name.is_empty() {
+            format!("cinematic skip: not skipped: {why} (event player {player:#x})")
+        } else {
+            format!("cinematic skip: {name} not skipped: {why}")
+        });
+    }
+    out
+}
+
 /// event.skip (`f_83b6b870+0x6f0`): when Debug > Skip cinematics is enabled during gameplay,
 /// sets bit 2 of `w8` after a 750 ms fade-in grace period so EventManager skips `Dm_*` cutscenes.
 pub(crate) fn on_event_skip(cx: &mut SiteCx<'_, '_>) -> i32 {
@@ -152,10 +194,15 @@ pub(crate) fn on_event_skip(cx: &mut SiteCx<'_, '_>) -> i32 {
         }
     }
     let now_ns = host_sys::time::now_ns();
-    let (skip, newly_logged) = {
+    let (skip, newly_logged, notes) = {
         let mut st = EVENT_SKIP.lock().unwrap_or_else(|e| e.into_inner());
-        event_skip_step(&mut st, enabled, in_game, player, &name, now_ns)
+        let (skip, newly_logged) = event_skip_step(&mut st, enabled, in_game, player, &name, now_ns);
+        let notes = if enabled && in_game && !skip { event_skip_notes(&mut st, player, &name) } else { Vec::new() };
+        (skip, newly_logged, notes)
     };
+    for line in notes {
+        log::info(&line);
+    }
     if skip {
         let x8 = cx.guest().x(8);
         cx.guest().set_x(8, x8 | 4);
@@ -337,6 +384,39 @@ mod tests {
         assert!(!is_player(actor), "a longer name");
         fake::write_u64(actor, 0x1234);
         assert!(!is_player(actor));
+    }
+
+    #[test]
+    fn event_skip_says_once_why_an_event_is_not_skipped() {
+        let mut st = EventSkipState::default();
+        assert_eq!(
+            event_skip_notes(&mut st, 0, ""),
+            [
+                "cinematic skip: on, and the game reaches its site (event.skip)",
+                "cinematic skip: not skipped: the site has no event player (event player 0x0)"
+            ]
+        );
+        assert!(event_skip_notes(&mut st, 0, "").is_empty(), "each said once");
+        assert_eq!(
+            event_skip_notes(&mut st, 0x500, ""),
+            ["cinematic skip: not skipped: its event player has no name (event player 0x500)"]
+        );
+        assert_eq!(
+            event_skip_notes(&mut st, 0x500, "Npc_Hylia_001"),
+            ["cinematic skip: Npc_Hylia_001 not skipped: not a cutscene (Dm_*)"]
+        );
+        assert_eq!(
+            event_skip_notes(&mut st, 0x500, "Dm_SY_BancChangeArrive_01"),
+            ["cinematic skip: Dm_SY_BancChangeArrive_01 not skipped: a map change's"]
+        );
+        assert!(
+            event_skip_notes(&mut st, 0x500, "Dm_HrlCastle_0000").is_empty(),
+            "a cutscene waits its grace silently"
+        );
+        for k in 0..40 {
+            let _ = event_skip_notes(&mut st, 0x500, &format!("Npc_{k}"));
+        }
+        assert_eq!(st.told.len(), EVENT_SKIP_TOLD_MAX, "the lines stop after a few");
     }
 
     #[test]
