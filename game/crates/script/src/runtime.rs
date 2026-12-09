@@ -1508,6 +1508,15 @@ mod tests {
                if (typeof Array.prototype[m] !== 'function' || ['constructor', 'values', 'keys', 'entries', 'flat', 'flatMap', 'concat'].includes(m)) continue;\n\
                let e = null; try { Array.prototype[m].call(q, () => false, 0); } catch (x) { e = x; }\n\
                if (!(e instanceof RangeError)) throw new Error(m + ' walked: ' + e + ', ' + gets + ' reads');\n\
+             }\n\
+             let first = 0;\n\
+             const r = new Proxy({}, { get(o, k) { return k === 'length' ? (first++ ? 2 ** 23 : 0) : undefined; } });\n\
+             const polled = ['every', 'some', 'forEach', 'map', 'filter', 'reduce', 'reduceRight', 'find', 'findIndex', 'findLast', 'findLastIndex', 'includes', 'indexOf', 'lastIndexOf', 'toString'];\n\
+             for (const m of Object.getOwnPropertyNames(Array.prototype)) {\n\
+               if (typeof Array.prototype[m] !== 'function' || polled.includes(m) || ['constructor', 'values', 'keys', 'entries', 'flat', 'flatMap', 'concat'].includes(m)) continue;\n\
+               first = 0;\n\
+               let e = null; try { Array.prototype[m].call(r, () => 0, 0); } catch (x) { e = x; }\n\
+               if (first > 1 && !(e instanceof RangeError)) throw new Error(m + ' walked a length it did not check: ' + e);\n\
              }\n",
         );
     }
@@ -1538,7 +1547,12 @@ mod tests {
              const s = Array.prototype.slice.call(new Proxy([1, 2, 3], {}), 1);\n\
              if (!Array.isArray(s) || s.join() !== '2,3') throw new Error('sliced: ' + s);\n\
              class Mine extends Array {}\n\
-             if (!(Array.prototype.slice.call(new Proxy(Mine.from([1, 2]), {}), 1) instanceof Mine)) throw new Error('the species of a Proxy');\n",
+             if (!(Array.prototype.slice.call(new Proxy(Mine.from([1, 2]), {}), 1) instanceof Mine)) throw new Error('the species of a Proxy');\n\
+             const notArray = new Proxy({ length: 1, 0: 1, constructor: { [Symbol.species]: Mine } }, {});\n\
+             if (Array.prototype.slice.call(notArray, 0) instanceof Mine) throw new Error('a species for what is no array');\n\
+             const h = [1, , ];\n\
+             Array.prototype.reverse.call(new Proxy(h, {}));\n\
+             if (0 in h || h[1] !== 1) throw new Error('a delete not passed on');\n",
         );
     }
 
@@ -1553,7 +1567,9 @@ mod tests {
              let reads = 0;\n\
              const grows = new Proxy({ 0: needle, 2: needle, get length() { return reads++ ? 3 : 1; } }, {});\n\
              const i = Array.prototype.lastIndexOf.call(grows, needle);\n\
-             if (i !== 0 || reads !== 1) throw new Error('found at ' + i + ' after ' + reads + ' reads');\n",
+             if (i !== 0 || reads !== 1) throw new Error('found at ' + i + ' after ' + reads + ' reads');\n\
+             let e = null; try { Array.prototype.indexOf.call({ length: 2 ** 23 }, needle); } catch (x) { e = x; }\n\
+             if (!(e instanceof RangeError)) throw new Error('searched past the cap: ' + e);\n",
         );
     }
 
