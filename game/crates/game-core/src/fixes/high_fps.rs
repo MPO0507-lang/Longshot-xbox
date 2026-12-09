@@ -78,6 +78,11 @@
 //!   plane of her up vector, banked while she turns, which swings it a fixed angle a frame. At 144 fps (not yet at 120) the swing
 //!   outweighs the turn: she never comes within the 5 degrees that end it, and events that wait for her (a small chest's
 //!   award) run to their 6-second limit. The swing is scaled by the step.
+//! - **The follow camera's centering** (f_80644c80, its state 3; camera.followSpeed): the camera turns behind a running
+//!   Link at a speed whose target is made from how far Link moved since the camera's last update, not divided by the
+//!   step, while the eases of that speed and of the yaw are scaled by it: at 120 fps the move and the target are half a
+//!   60 fps frame's, and the camera turned behind Link at half the speed (24 degrees a second against 49, measured).
+//!   While the step is under 1 the distance is divided by it; under 60 fps (a step over 1) the game's is kept.
 //! - **The saved steering rate** (steer.rate*): the game's multiply, or a divide while the step is under 1.
 //!
 //! `HOS_FPS_LOG` (off unless set on, the switches' rule): what they do, every 600 calls.
@@ -472,8 +477,11 @@ pub fn navi_heading_rule(heading: [f32; 3], up: [f32; 3], step: f32, timed: bool
 /// frame under a 60 fps one the distance returned is a 60 fps frame's move; the game's own otherwise.
 #[must_use]
 pub fn follow_distance_rule(dist_bits: u32, step: f32, timed: bool) -> u32 {
-    let _ = (step, timed);
-    dist_bits
+    let dist = float(dist_bits);
+    if !timed || !(step > 0.0 && step < 1.0) || !dist.is_finite() {
+        return dist_bits;
+    }
+    bits(dist / step)
 }
 
 /// A driven body's last target given, the game's then, its body and Link's update count then.
@@ -1356,6 +1364,26 @@ pub(crate) fn on_navi_turn_heading(cx: &mut SiteCx<'_, '_>) -> i32 {
     0
 }
 
+/// camera.followSpeed (after `fsqrt s0, s0`): the distance Link moved since the camera's last update, before it is
+/// divided by the camera's parameter, a 60 fps frame's move. The frame's step, as Navi's turn takes it; the camera's own
+/// (s10, its update's [x1+8]) was the same value at every update read in the game, at 60 and at 120 fps.
+fn camera_follow_speed_site(g: &mut GuestCtx<'_>) {
+    if !timed() {
+        return;
+    }
+    let step = frame_step_bits().map_or(0.0, float);
+    let dist = low32(g, layout::FOLLOW_DIST_VREG);
+    let v = follow_distance_rule(dist, step, true);
+    if v != dist {
+        set_low32(g, layout::FOLLOW_DIST_VREG, v);
+    }
+}
+
+pub(crate) fn on_camera_follow_speed(cx: &mut SiteCx<'_, '_>) -> i32 {
+    camera_follow_speed_site(cx.guest());
+    0
+}
+
 /// This module's engine callbacks, by site (for `engine::install`).
 pub(crate) const ENGINE_CALLBACKS: &[(&str, SiteFn)] = &[
     ("cloth.solve", on_cloth_solve),
@@ -1387,6 +1415,7 @@ pub(crate) const ENGINE_CALLBACKS: &[(&str, SiteFn)] = &[
     ("jump.takeoffSpeed", on_jump_takeoff_speed),
     ("jump.takeoffVelocity", on_jump_takeoff_velocity),
     ("navi.turnHeading", on_navi_turn_heading),
+    ("camera.followSpeed", on_camera_follow_speed),
 ];
 
 #[cfg(test)]
