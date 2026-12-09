@@ -231,6 +231,20 @@
     return "{ " + keys.slice(0, 20).map((k) => `${k}: ${show(v[k], depth + 1)}`).join(", ") + (keys.length > 20 ? ", ..." : "")
       + " }";
   }
+  // a view's own bytes (not the whole buffer under it), its range read by the built-in getters: a subclass's own
+  // buffer, byteOffset or byteLength is not the view's
+  const getter = (proto, k) => Object.getOwnPropertyDescriptor(proto, k).get;
+  const TYPED = Object.getPrototypeOf(Uint8Array.prototype);
+  const VIEWS = [TYPED, DataView.prototype].map((p) => ({
+    is: (v) => p === TYPED ? !(v instanceof DataView) : v instanceof DataView,
+    buffer: getter(p, "buffer"), byteOffset: getter(p, "byteOffset"), byteLength: getter(p, "byteLength"),
+  }));
+  function bytes(v) {
+    if (!ArrayBuffer.isView(v))
+      return new Uint8Array(v);
+    const g = VIEWS.find((x) => x.is(v));
+    return new Uint8Array(g.buffer.call(v), g.byteOffset.call(v), g.byteLength.call(v));
+  }
   function same(a, b, seen = new Map()) {
     if (Object.is(a, b))
       return true;
@@ -253,9 +267,12 @@
       return [...a].every(([k, v]) => b.has(k) && same(v, b.get(k), seen));
     }
     if (ArrayBuffer.isView(a) || a instanceof ArrayBuffer) {
-      const x = new Uint8Array(a.buffer ?? a), y = new Uint8Array(b.buffer ?? b);
+      const x = bytes(a), y = bytes(b);
       return x.length === y.length && x.every((v, i) => v === y[i]);
     }
+    // (an Error's name and message are its own but not enumerable: compared as Node does)
+    if (a instanceof Error && (a.name !== b.name || a.message !== b.message))
+      return false;
     const ka = Object.keys(a), kb = Object.keys(b);
     if (ka.length !== kb.length)
       return false;
@@ -278,9 +295,16 @@
         return false;
       return want.call({}, err) === true;
     }
-    if (want && typeof want === "object")
-      return Object.keys(want).every((k) => want[k] instanceof RegExp && typeof err[k] === "string"
+    if (want && typeof want === "object") {
+      if (err === null || (typeof err !== "object" && typeof err !== "function"))
+        return false;   // (a thrown null, undefined or primitive has no properties to match: a mismatch, as in Node)
+      // (an Error expected: its name and message too, which are not enumerable; each key matched once)
+      const keys = new Set(Object.keys(want));
+      if (want instanceof Error)
+        keys.add("name").add("message");
+      return [...keys].every((k) => want[k] instanceof RegExp && typeof err[k] === "string"
         ? want[k].test(err[k]) : same(err[k], want[k]));
+    }
     return false;
   }
   const assert = function ok(value, message) {
