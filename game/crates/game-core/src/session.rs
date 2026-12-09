@@ -494,6 +494,29 @@ mod tests {
     }
 
     #[test]
+    fn a_name_read_cut_short_says_why_it_stopped_even_when_not_utf8() {
+        // (a read that stops at an unreadable byte, or after 79 bytes, of bytes that are not UTF-8: the note names
+        // both, the stop and the encoding)
+        for (bytes, stop) in [(vec![0xff, 0xfe], "cannot be read"), (vec![0xff; 100], "has no end within 79 bytes")] {
+            let mut name = String::new();
+            let read = event_name_read(|i| bytes.get(i as usize).copied(), &mut name);
+            assert!(name.is_empty(), "no name taken from bytes not UTF-8");
+            let mut st = EventSkipState { reached: true, ..Default::default() };
+            let lines = event_skip_notes(&mut st, 0x500, read, &name);
+            assert!(lines.len() == 1 && lines[0].contains(stop) && lines[0].contains("not UTF-8"), "{stop}: {lines:?}");
+        }
+        // (whole reads are as before)
+        let mut name = String::new();
+        assert_eq!(event_name_read(|i| b"Dm_Kokiri\0".get(i as usize).copied(), &mut name), NameRead::Read);
+        assert_eq!(name, "Dm_Kokiri");
+        let mut name = String::new();
+        assert_eq!(event_name_read(|i| [0xff, 0].get(i as usize).copied(), &mut name), NameRead::NotUtf8);
+        let mut name = String::new();
+        assert_eq!(event_name_read(|i| b"Dm_K".get(i as usize).copied(), &mut name), NameRead::Unreadable);
+        assert_eq!(name, "Dm_K", "the skip takes the bytes read, as before");
+    }
+
+    #[test]
     fn event_skip_respects_grace_period_and_filters() {
         let mut st = EventSkipState::default();
         // Disabled or title screen never skips.
