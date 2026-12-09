@@ -111,6 +111,10 @@ struct DrmIo {
     static int64_t now() { return gpu_clock_now(); }
     static int64_t waited() { return gpu_clock_waits.total.load(std::memory_order_relaxed); }
     bool level(char* out, size_t n) const { return read_line(path.data(), out, n); }
+    static void begin() {   // (the start's state read back at last: the game's waits sampled from here)
+        gpu_clock_adapting.store(true, std::memory_order_relaxed);
+        logf("vk: GPU clock: adaptive: the power level reads back the standard state: the rule begins");
+    }
     bool set(unsigned state) {
         Ctx q{};
         q.in.op = kOpSetStablePstate, q.in.ctx_id = id, q.in.flags = state;
@@ -147,13 +151,13 @@ struct DrmIo {
 // (stable kernels got it in 2026), the context's end gives back auto over a level someone wrote meanwhile, as with a held
 // state. The thread lasts as long as the process, as the file does; with no thread to be had, the peak (gpu_clock.h
 // no_worker)
-void adapt_start(int fd, uint32_t id, const char* path, unsigned start) {
-    gpu_clock_adapting.store(true, std::memory_order_relaxed);
+void adapt_start(int fd, uint32_t id, const char* path, unsigned start, bool confirm) {
+    if (!confirm) gpu_clock_adapting.store(true, std::memory_order_relaxed);   // (confirming: once the level reads back)
     DrmIo io{fd, id, {}};   // (no allocation before the try below: the renderer's new_handler ends the game)
     snprintf(io.path.data(), io.path.size(), "%s", path);
     try {
-        std::thread([io, start]() mutable {
-            gpu_clock::Worker<DrmIo> w(io, start);
+        std::thread([io, start, confirm]() mutable {
+            gpu_clock::Worker<DrmIo> w(io, start, confirm);
             do std::this_thread::sleep_for(std::chrono::milliseconds(500));
             while (w.tick());
             gpu_clock_adapting.store(false, std::memory_order_relaxed);
@@ -257,25 +261,26 @@ struct DrmStart {
         return true;
     }
     static void close(int fd) { ::close(fd); }
-    // (false: the level read back is not the state asked, or could not be read: the rule's thread does not start)
-    bool held(const gpu_clock::Choice& c, const char* level) const {
+    // (the level read back: as asked, not read (the rule's thread reads it first), or another (it does not start))
+    gpu_clock::Readback held(const gpu_clock::Choice& c, const char* level) const {
         char now[48] = "";
         read_line(path, now, sizeof now);
         if (now[0] && strcmp(now, c.pstate == gpu_clock::PEAK ? "profile_peak" : "profile_standard")) {   // (set between the two)
             logf("vk: GPU clock: amdgpu's %s power state asked (%s), but the power level now reads %s (set elsewhere meanwhile, or "
                  "the driver did not take it): it stays as it is%s", gpu_clock::name(c.pstate), c.why, now,
                  c.adapt ? ", and the rule does not start" : "");
-            return false;
+            return gpu_clock::Readback::other;
         }
         // (asked, and the level as amdgpu reads it back: amdgpu's older power management takes some states as asked without
         // setting their clocks)
         logf("vk: GPU clock: amdgpu's %s power state asked while the game runs%s (%s; the power level %s -> %s). RX_VK_GPU_CLOCK=0 "
              "leaves the clocks to the driver", gpu_clock::name(c.pstate),
-             !c.adapt ? "" : now[0] ? ", then the peak where the game waits for the GPU" : ", the rule not started (the level not read back)",
+             !c.adapt ? "" : now[0] ? ", then the peak where the game waits for the GPU"
+                                    : ", then the peak where the game waits for the GPU once the level reads back (not read yet)",
              c.why, level ? level : "not read", now[0] ? now : "not read");
-        return now[0] != 0;
+        return now[0] ? gpu_clock::Readback::as_asked : gpu_clock::Readback::unread;
     }
-    void adapt(int fd, uint32_t id, unsigned pstate) const { adapt_start(fd, id, path, pstate); }
+    void adapt(int fd, uint32_t id, unsigned pstate, bool confirm) const { adapt_start(fd, id, path, pstate, confirm); }
 };
 
 } // namespace

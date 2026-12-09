@@ -164,7 +164,6 @@ std::thread own_thread(F f) {
 }
 
 extern "C" {
-FILE* __real_fopen(const char* path, const char* mode);
 char* __real_fgets(char* s, int n, FILE* f);
 int __real_fclose(FILE* f);
 
@@ -278,7 +277,7 @@ FILE* __wrap_fopen(const char* path, const char* mode) {
     std::unique_ptr<std::string> bytes;
     if (ours) {
         bytes = std::make_unique<std::string>(empty ? "" : text + "\n");   // (the stream's bytes, alive until its fclose)
-        f = bytes->empty() ? __real_fopen("/dev/null", "r") : fmemopen(bytes->data(), bytes->size(), "r");
+        f = fmemopen(bytes->data(), bytes->size(), "r");   // (a zero-length stream for the empty file: glibc's since 2.22)
     }
     if (f && bytes) stream_bytes[f] = std::move(bytes);
     const int n = f ? ++opened : 0;
@@ -932,20 +931,27 @@ void whole_cases() {
     check(logged("now reads manual (set elsewhere meanwhile, or the driver did not take it): it stays as it is, and the rule "
                  "does not start") && !mkwvk::gpu_clock_adapting.load(),
           "the Deck, Auto, the level set elsewhere after the state: logged, no rule's thread");
-    // (the Deck, Auto, the level not read back after the state: no rule's thread either; the standard stays)
+    // (the Deck, Auto, the level not read back after the state: the rule's thread, to read it first (BeanBot L1); the
+    // game's waits not sampled meanwhile. Its first read here is a level set elsewhere: it ends, nothing asked, never begun)
     device(0x1002, kDeck, true, true, kAuto);
     {
         System gone;
-        gone.reads = {"auto", "(none)"};
+        gone.reads = {"auto", "(none)", "manual"};   // (the start's, its read back's, the thread's first)
         reset(gone);
     }
-    n = stream();
-    mkwvk::gpu_clock_device_created(true);
-    calls_are("the Deck, Auto, the level not read back after the state: no rule's thread",
-              seq({vk_props(), level_read(n, 48), kOpen, kFstat, kVersion, kAlloc, pstate(gpu_clock::STANDARD),
-                   fmt("fopen %s r (none)", kLevelPath)}));
-    check(logged("the rule not started (the level not read back)") && !mkwvk::gpu_clock_adapting.load(),
-          "the Deck, Auto, the level not read back after the state: logged, no rule's thread");
+    {
+        const int ended0 = code_threads_ended.load();
+        n = stream();
+        mkwvk::gpu_clock_device_created(true);
+        const bool sampling = mkwvk::gpu_clock_adapting.load();
+        must(code_threads_end(ended0 + 1, 30000), "the Deck, Auto, the level not read back: the thread ended within 30 s");
+        calls_are("the Deck, Auto, the level not read back after the state: the thread reads it, someone else's: nothing more",
+                  seq({vk_props(), level_read(n, 48), kOpen, kFstat, kVersion, kAlloc, pstate(gpu_clock::STANDARD),
+                       fmt("fopen %s r (none)", kLevelPath), "pthread_create", level_read(n + 1, 48)}));
+        check(logged("once the level reads back (not read yet)") && !sampling && !mkwvk::gpu_clock_adapting.load() &&
+                  logged("adaptive ends: the power level is manual") && !logged("the rule begins"),
+              "the Deck, Auto, the level not read back: said, the waits not sampled, the thread's end logged");
+    }
 
     // (SteamDeck=0 on another integrated AMD GPU, Adaptive: not the Deck)
     setenv("SteamDeck", "0", 1);

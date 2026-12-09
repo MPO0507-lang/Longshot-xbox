@@ -313,12 +313,28 @@ struct Worker {
     Adapt a;
     int changes = 0;
     bool unread = false;   // (a read of the level failed: said once)
-    Worker(Io& io_, unsigned start) : io(io_) {
+    // (the start's read back of its state failed: the level is read at each tick until it can be, nothing sampled nor asked
+    // meanwhile; the rule begins once it reads the state asked (Io begin(): the game's waits sampled from there), and ends
+    // where the first level read is another)
+    bool confirming = false;
+    Worker(Io& io_, unsigned start, bool confirm = false) : io(io_), confirming(confirm) {
         a.state = start;
         a.change(start, io.now());
     }
     /// One tick: false once the adapting ends
     bool tick() {
+        if (confirming) {
+            char level[48] = "";
+            if (!io.level(level, sizeof level)) return true;   // (not yet: the start said so)
+            if (strcmp(level, a.state == PEAK ? "profile_peak" : "profile_standard")) {
+                io.theirs(level, a.state);
+                return false;
+            }
+            confirming = false;
+            a.change(a.state, io.now());   // (the rule from here: its settling, then its looks)
+            io.begin();
+            return true;
+        }
         const Adapt before = a;
         const unsigned held = a.state;
         // (the waits' total read between two reads of the clock, retried while a pause of the thread came between them:
@@ -372,8 +388,11 @@ NoWorker no_worker(Io& io, unsigned start) {
 /// where it is not the device's render node; context(fd, id): amdgpu's context made on it; state(fd, id, pstate): asked on
 /// it; close(fd): the file, the context with it, where either is refused) and the file kept open once it is held (the
 /// driver puts the level back at the process's end); the rule's thread started last (adapt(fd, id, pstate)). Logged:
-/// own(choice, level) for the driver's own clocks chosen, held(choice, level) once the state is held, and each refusal by
-/// the Io's call that met it
+/// own(choice, level) for the driver's own clocks chosen, held(choice, level) once the state is held (its answer, Readback:
+/// the level read back as asked, not read, or another), and each refusal by the Io's call that met it. The rule's thread
+/// starts where the level read back is the state asked, and where it could not be read, to read it first (Worker
+/// confirming); not where it reads another, set elsewhere meanwhile, which the thread would take for its own
+enum class Readback { as_asked, unread, other };
 template <class Io>
 void start(Io& io, Facts f) {
     if (!looked_at(f)) return;   // (no line: not the Deck and not asked, =0, or another vendor, with no such state)
@@ -397,9 +416,9 @@ void start(Io& io, Facts f) {
         io.close(fd);   // (the context with it)
         return;
     }
-    // (the file stays open, and the context on it, until the process ends. The rule's thread only where the level read
-    // back is the state asked: one set elsewhere meanwhile the thread would take for its own)
-    if (io.held(c, f.level) && c.adapt) io.adapt(fd, id, c.pstate);
+    // (the file stays open, and the context on it, until the process ends)
+    const Readback r = io.held(c, f.level);
+    if (r != Readback::other && c.adapt) io.adapt(fd, id, c.pstate, r == Readback::unread);
 }
 
 } // namespace gpu_clock

@@ -109,6 +109,8 @@ struct FakeIo {
     void theirs(const char*, unsigned) { theirs_n++; }
     void refused(unsigned, unsigned) { refused_n++; }
     void changed(unsigned to, const gpu_clock::Adapt&, int) { changed_to.push_back(to); }
+    int begun = 0;   // (Worker confirming: the rule begun, the waits sampled from there)
+    void begin() { begun++; }
 };
 // (gpu_clock::start with a made-up device: each call in order, a letter each (n node, l level, r render thread, o own,
 // f open, c context, s state, x close, h held, a adapt), and what it was given)
@@ -145,30 +147,45 @@ struct FakeStart {
         return state_ok;
     }
     void close(int f) { calls += 'x'; closed = f; }
-    bool held_ok = true;   // (held's answer: false, the level read back someone else's)
-    bool held(const gpu_clock::Choice&, const char* l) {
+    gpu_clock::Readback held_ok = gpu_clock::Readback::as_asked;   // (held's answer: the level read back)
+    gpu_clock::Readback held(const gpu_clock::Choice&, const char* l) {
         calls += 'h';
         held_level = l ? l : "(null)";
         return held_ok;
     }
-    void adapt(int f, uint32_t id, unsigned p) { calls += 'a'; adapt_fd = f, adapt_id = id, adapted = p; }
+    bool confirm = false;   // (adapt's: the level read back first)
+    void adapt(int f, uint32_t id, unsigned p, bool c) { calls += 'a'; adapt_fd = f, adapt_id = id, adapted = p, confirm = c; }
 };
 
-// (FakeIo whose thread pauses 250 ms once, right after a read of the clock, the game's waits going on at `rate` meanwhile)
-// (pauses: the next reads of the clock's, in turn, each one's pause right after it)
+// (FakeIo whose thread pauses, the game's waits going on at `rate` meanwhile. pauses: the first right after the tick's
+// first read, whichever it is (the clock's or the waits': a sample read in an order the code does not fix is torn either
+// way), the rest right after the next reads of the clock's, in turn. arm(): a tick's pauses, its first read to come)
 struct PausingIo : FakeIo {
     mutable int64_t pt = 0, pw = 0;
     mutable std::vector<int64_t> pauses;
+    mutable bool first = true;
     double rate = 0.099;
+    void arm(std::vector<int64_t> p) { pauses = std::move(p), first = true; }
+    void pause() const {
+        first = false;
+        if (pauses.empty()) return;
+        pt += pauses.front(), pw += (int64_t)(rate * pauses.front());
+        pauses.erase(pauses.begin());
+    }
     int64_t now() const {
         const int64_t r = pt;
-        if (!pauses.empty()) {
-            pt += pauses.front(), pw += (int64_t)(rate * pauses.front());
-            pauses.erase(pauses.begin());
-        }
+        pause();
         return r;
     }
-    int64_t waited() const { return pw; }
+    int64_t waited() const {
+        const int64_t r = pw;
+        if (first) pause();
+        return r;
+    }
+    // (the sample the rule last counted is one point: its waits are those the fake had at its time, as pw = rate * pt here)
+    bool one_point(const gpu_clock::Adapt& a) const {
+        return a.tick_t < 0 || std::llabs(a.tick_w - (int64_t)(rate * a.tick_t)) < 1'000;
+    }
 };
 
 // (a tick every half second as adapt_start makes them, the game waiting for the GPU share of each)
@@ -785,14 +802,15 @@ int main() {
         // so the scene stays at the standard (sol round 76: read in that order once, its tick was 14.85 % and the look 10.3 %))
         PausingIo io;
         Worker<PausingIo> wk(io, STANDARD);
-        bool on = true;
+        bool on = true, one = true;
         for (int i = 1; on && i <= 240; i++) {
             io.pt += 500'000'000, io.pw += (int64_t)(io.rate * 500'000'000);
-            io.pauses.clear();
-            if (i % 4 == 1) io.pauses = {250'000'000};
+            io.arm(i % 4 == 1 ? std::vector<int64_t>{250'000'000} : std::vector<int64_t>{});
             on = wk.tick();
+            one = one && io.one_point(wk.a);
         }
         expect(on && io.asked.empty(), "worker: a pause between the clock's read and the waits' read: 9.9 % waits stay at the standard");
+        expect(one, "worker: each counted tick's time and waits from one point, after the retry");
     }
     {   // (pauses at every try: three of 3 ms, then 250 ms before the last read of the waits, at a tick of each look; the
         // reads still apart after the tries, the tick is not counted, and the scene stays at the standard (sol round 77:
@@ -802,8 +820,7 @@ int main() {
         bool on = true;
         for (int i = 1; on && i <= 240; i++) {
             io.pt += 500'000'000, io.pw += (int64_t)(io.rate * 500'000'000);
-            io.pauses.clear();
-            if (i % 4 == 1) io.pauses = {3'000'000, 3'000'000, 3'000'000, 250'000'000};
+            io.arm(i % 4 == 1 ? std::vector<int64_t>{3'000'000, 3'000'000, 3'000'000, 250'000'000} : std::vector<int64_t>{});
             on = wk.tick();
         }
         expect(on && io.asked.empty(), "worker: reads still apart after the tries: the tick not counted, 9.9 % waits stay at the standard");
@@ -816,11 +833,37 @@ int main() {
         bool on = true;
         for (int i = 1; on && i <= 40 && io.asked.empty(); i++) {
             io.pt += 500'000'000, io.pw += (int64_t)(io.rate * 500'000'000);
-            io.pauses = {3'000'000};
+            io.arm({3'000'000});
             on = wk.tick();
         }
         expect(on && io.asked.size() == 1 && io.asked[0].second == PEAK,
                "worker: a short pause at every tick's first read: the tries read again, the ticks count, 15 % waits ask the peak");
+    }
+    {   // (the start's read back failed: the thread reads the level at each tick, sampling and asking nothing, the game
+        // waiting for the GPU half the time; once it reads the standard the rule begins, settles and looks, then the peak)
+        FakeIo io;
+        io.lvl = nullptr;
+        Worker<FakeIo> wk(io, STANDARD, true);
+        bool on = true;
+        for (int i = 0; i < 6 && on; i++) on = tick(wk, 0.5);
+        const bool waited_quietly = on && io.reads == 6 && io.asked.empty() && !io.begun && !io.unreads && !io.theirs_n;
+        io.lvl = "profile_standard";
+        on = tick(wk, 0.5);
+        const bool begun = on && io.begun == 1 && io.asked.empty() && wk.a.since == io.t;
+        const int64_t from = io.t;
+        while (on && io.asked.empty() && io.t < from + 20 * s) on = tick(wk, 0.5);
+        expect(waited_quietly && begun && io.asked.size() == 1 && io.asked[0].second == PEAK && io.asked[0].first >= from + 2 * s,
+               "worker confirming: the level read until it can be, nothing asked; the rule from its read of the standard (L1)");
+    }
+    {   // (confirming, the first level read another: someone else's, the adapting ends with nothing asked nor begun)
+        FakeIo io;
+        io.lvl = nullptr;
+        Worker<FakeIo> wk(io, STANDARD, true);
+        bool on = tick(wk, 0.5);
+        io.lvl = "manual";
+        const bool ended = on && !tick(wk, 0.5);
+        expect(ended && io.theirs_n == 1 && !io.begun && io.asked.empty(),
+               "worker confirming: the first level read is another: it ends, nothing asked, the rule never begun (L1)");
     }
     {   // (a scene that waits for the CPU: nothing read, nothing asked)
         FakeIo io;
@@ -981,11 +1024,17 @@ int main() {
                    io.held_level == "auto",
                "start, the Deck's Auto, its level auto: the node, the level and the render thread, then the standard asked on "
                "the context made on the node's file, held, kept open, and the rule's thread last");
+        expect(!io.confirm, "start, the level read back as asked: the rule's thread begins at once");
         FakeStart elsewhere;
-        elsewhere.held_ok = false;
+        elsewhere.held_ok = Readback::other;
         start(elsewhere, deck);
         expect(elsewhere.calls == "nlrfcsh" && elsewhere.asked == STANDARD && elsewhere.adapted == NONE && elsewhere.closed == -1,
                "start, the Deck's Auto, the level read back someone else's: said, no rule's thread (it would take it for its own)");
+        FakeStart unread_back;
+        unread_back.held_ok = Readback::unread;
+        start(unread_back, deck);
+        expect(unread_back.calls == "nlrfcsha" && unread_back.adapted == STANDARD && unread_back.confirm && unread_back.closed == -1,
+               "start, the Deck's Auto, the level not read back: the rule's thread, to read it first (BeanBot L1)");
         FakeStart rt;
         rt.rt = true;
         start(rt, deck);

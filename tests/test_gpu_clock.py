@@ -7,15 +7,15 @@ started last, and the game's waits timed at the renderer's entries. The rules ar
 python -I -B tests/test_gpu_clock.py [--cxx g++]
 """
 import argparse
+import os
 import re
-from collections import Counter
 import subprocess
 import sys
 import tomllib
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cxx", "g++"]
+RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -107,77 +107,6 @@ def body(text, marker):
         depth += (text[end] == "{") - (text[end] == "}")
         end += 1
     return text[start:end]
-
-
-LOG_CALLS = ("strerror", "name", "what")   # (what a log line's arguments may call: an error's text, a state's name)
-
-
-def log_only(args):
-    """Whether a log line's arguments only read: no assignment, increment or decrement, no call but LOG_CALLS' (nor one
-    through an expression, `(&::close)(fd)`)"""
-    if re.search(r"(?<![=!<>])=(?!=)|\+\+|--|[-+*/%&|^]=|<<=|>>=|\b(?:and_eq|or_eq|xor_eq)\b|[)\]]\s*\(", args):
-        return False
-    return all(c.split("::")[-1] in LOG_CALLS + ("sizeof",) for c in re.findall(r"([A-Za-z_:][\w:]*)\s*\(", args))
-
-
-def drop_log_lines(code, mark=""):
-    """Code without its log statements, `logf(...);` alone whose arguments only read (log_only; literals already blank),
-    each given as mark; any other logf call (`logf(...), close(fd);`, `logf("%d", fd = 0);`) is code, kept"""
-    out, i = [], 0
-    while m := re.search(r"\blogf\s*\(", code[i:]):
-        out.append(code[i:i + m.start()])
-        j, depth = i + m.end(), 1
-        while depth:
-            depth += (code[j] == "(") - (code[j] == ")")
-            j += 1
-        end = re.match(r"\s*;", code[j:])
-        end = end if end and log_only(code[i + m.end():j - 1]) else None
-        out.append(mark if end else code[i + m.start():j])
-        i = j + end.end() if end else j
-    return "".join(out) + code[i:]
-
-
-NAMED = r"(?:^|(?<=[;{}]))\s*\bconst\s+bool\b[^;]*;"   # (a named condition: a statement `const bool x = ..., y = ...;`)
-
-
-def shape(text):
-    """A unit's shape as its effects read: its statements but log lines and named conditions (`const bool x = ...;`), its
-    assignments, its words and operators of control, counted; the calls it makes, log lines' among them; and its skeleton,
-    the braces, statement ends and words of control in order, a block of one statement read as that statement (comments
-    out, literals blank)"""
-    blank = LITERAL.sub('""', text)
-    calls = Counter(c for c in re.findall(r"\b([A-Za-z_]\w*)\s*\(|\(\s*(?:::\s*)?([A-Za-z_]\w*)\s*\)\s*\(", blank)
-                    for c in c if c and c not in ("if", "while", "switch", "for", "return", "sizeof", "catch", "logf"))
-    code = drop_log_lines(blank)
-    conds = re.findall(NAMED, code)
-    control = r"\b(?:if|else|switch|case|default|for|while|do|goto|return|break|continue|try|catch|throw)\b"
-    # (a log line in the skeleton as L, then gone with any braces that held only log lines: braces around a log line pass)
-    marked = re.sub(NAMED, " ", drop_log_lines(blank, " @L@ "))
-    bones = " ".join(re.findall(control + r"|[{};]|@L@", marked))
-    done = None
-    while bones != done:
-        done, bones = bones, re.sub(r"\{ (?:@L@ )+\}", "", bones).replace("  ", " ").strip()
-    bones = " ".join(w for w in bones.split() if w != "@L@")
-    done = None
-    while bones != done:
-        done, bones = bones, re.sub(r"\{ ((?:\w+ )*;) \}", r"\1", bones)
-    one = r"(?<![=!<>+\-*/%&|^])=(?!=)"   # (an assignment: not ==, !=, <=, >= nor a compound one)
-    # (a named condition's own `name =`s aside; an assignment inside its value counts as any other)
-    named = commas = 0
-    for c in conds:   # (its declarators: `bool name =` and `, name =` outside any parentheses or braces)
-        depth, top = 0, []
-        for ch in c:
-            depth += (ch in "([{") - (ch in ")]}")
-            top.append(ch if depth == 0 or ch in "([{" and depth == 1 else " ")
-        named += len(re.findall(r"(?:\bbool\s+|,\s*)\w+\s*=(?!=)", "".join(top)))
-        commas += "".join(top).count(",")   # (its declarators' commas: a comma elsewhere is counted, the comma operator's too)
-    words = re.findall(r"\b(?:if|else|switch|case|default|for|while|do|goto|return|and|or|not|not_eq|bitand|bitor|xor|and_eq|"
-                       r"or_eq|xor_eq|try|catch|throw|break|continue|close|true|false|nullptr|static|thread_local|extern)\b", code)
-    ops = re.findall(r"<<=|>>=|->|::|&&|\|\||<<|>>|<=|>=|==|!=|\+\+|--|[-+*/%&|^]=|[-+*/%&|^~!<>?:]", code)
-    named += len(re.findall(r"\(\s*const\s+bool\s+\w+\s*=(?!=)", code))   # (an if's own: `if (const bool x = ...)`)
-    return (code.count(";") - sum(c.count(";") for c in conds), len(re.findall(one, code)) - named,
-            dict(sorted(Counter(words).items())), dict(sorted((Counter(ops) + Counter({",": code.count(",") - commas})).items())),
-            dict(sorted(calls.items())), bones)
 
 
 def in_order(where, text, *needles):
@@ -381,7 +310,7 @@ def device_run(cxx, tmp):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cxx", default="g++")
+    parser.add_argument("--cxx", default=os.environ.get("CXX") or "g++")   # (run_all gives its own: RUN_ALL_ARGS)
     args = parser.parse_args()
     check_source()
     with tempfile.TemporaryDirectory(prefix="gpu-clock-") as tmp:
