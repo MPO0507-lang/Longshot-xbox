@@ -536,6 +536,8 @@ int hos_fs_resolve_read(const char *guest, char *out, size_t cap);
 /* The button prompts' file for a RomFS path by its key (lower case, '/'), written into `out` (`cap` bytes, UTF-8,
    NUL-ended): 1 with one, 0 none. `mod_file`: a mod's file for the path (UTF-8), or null. */
 int hos_prompts_romfs(const char *key, const char *mod_file, char *out, size_t cap);
+/* The launch's accepted Guide resource, if this exact RomFS key belongs to it. */
+int hos_prompts_startup_file(const char *key, char *out, size_t cap);
 /* The entry the button prompts' font needs in a size table whose entry for the game's font is `entry`: `entry`
    when that fits, 0 when no prompts' font is served. */
 uint32_t hos_prompts_font_entry(uint32_t entry);
@@ -589,6 +591,8 @@ int hos_site_present_event_poll(Ctx *c);
 int hos_site_frame_limiter_wait(Ctx *c);
 /* `present.pollSleep`, the next sleep counted as the present poll's. */
 int hos_site_present_poll_sleep(Ctx *c);
+/* `shadow.characterSide`, a character's shadow map side rounded up to a multiple of 64 (HOS_SHADOW_SIDE). */
+int hos_site_shadow_character_side(Ctx *c);
 /* `present.queueWait`, the presentation thread's idle wait watched. */
 int hos_site_present_queue_wait(Ctx *c);
 /* `present.preAcquire`, the preview window published or swapped back. */
