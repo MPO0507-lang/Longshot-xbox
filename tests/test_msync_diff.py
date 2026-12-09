@@ -348,6 +348,7 @@ int main() {
         }
         CHECK(empty_calls == 0 && (mode == 2 ? adds == 1 && calls == 0 : calls == 1 && copied == 256));   // (one block)
     }
+    CHECK(st_sync_copies == 6 && st_sync_bytes == 3 * (4096 + 256));   // (the loop's counters: two copies in each mode)
     if (failures) return 1;
     std::printf("ok\n");
     return 0;
@@ -377,7 +378,7 @@ def check_source():
     if make.count("bh_get(") != 1:
         raise SystemExit("FAIL: capture_make: a capture that hashes nothing takes a recycled hash vector")
     take = block(mem, "bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed) {")
-    need("take_capture", take, ["bh_keep(b.bh, c->bh, c->bh_ok.size()), b.bh_ok = std::move(c->bh_ok);",
+    need("take_capture", take, ["if (bh_keep(b.bh, c->bh, c->bh_ok.size())) b.bh_ok = std::move(c->bh_ok),",
                                 "msync_diff::drop_late(b.bh_ok, c->late);", "cap_bufs.emplace(g, std::move(b));"])
     if not take.index("cap_bytes += b.size;") < take.index("cap_bufs.emplace(g, std::move(b));"):
         raise SystemExit("FAIL: take_capture: the kept buffer's size is read after it is moved into cap_bufs")
@@ -386,7 +387,7 @@ def check_source():
         "const bool by_blocks = msync_diff_pool(p);",
         "by_blocks && gb - ga == 4096 ? b->second.hashes(e.slot) : nullptr",
         "msync_diff::sync_page(p.msd, page, now,",
-        "append_capture_copy(to, {(uint64_t)e.slot * 4096 + at, ga - p.lo + at, len});",
+        "append_capture_copy(cap_runs[b->second.buffer], {(uint64_t)e.slot * 4096 + at, ga - p.lo + at, len});",
         "msd_check_after(p, checks);"])
     if sync.count("if (by_blocks) p.msd.forget_page(page)") != 3:
         raise SystemExit("FAIL: mirror_sync: a page kept for the GPU, one without hashes and a live one must each be forgotten")

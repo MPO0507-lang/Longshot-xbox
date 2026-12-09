@@ -3,8 +3,8 @@
 // each page the CPU wrote since the pool's last sync into its VRAM mirror whole, over the link: 4.9 MB a frame in Hyrule
 // Field on an RTX 3060 Laptop at PCIe 3.0 x8 (6.7 GB/s measured), most of each page unchanged. With the switch, a page
 // whose blocks' hashes are known sends only the blocks whose hash changed since its last sync, the neighbouring ones as
-// one region: 41% of the bytes there, but 3% fewer fps, the hashing costing more than that link saves, and +0 on an x16
-// desktop. A slower link (an eGPU, a x4 slot) may gain. The hashes are made while the capture copies the page
+// one region: 41% of the bytes there; what that gives in fps, link by link, is RX_VK_SLOW_LINK's row in switches.def. A
+// slower link (an eGPU, a x4 slot) is where it may gain. The hashes are made while the capture copies the page
 // (vk_memory.cpp copy_part), from the bytes the mirror is then given. The idea of copying only changed blocks on a slow
 // link is HeyListen's (Sacrappy, GPL-3); no code was taken, it is Longshot's own.
 //
@@ -15,12 +15,16 @@
 // those bytes later than the CPU could hash them) or kept for the GPU. A pool the GPU writes (a written binding, a pointer's
 // guessed range) or with a write-back shadow is never diffed: there a CPU write of a block's old value must still reach the
 // mirror over the GPU's words (mem_check.h: a sync that copied only changed words lost the game's counter resets).
+// The state's memory is optional: refused at the commit limit (NewNothrow, vk_new.h), the pool or the page syncs whole.
 // Plain code with no Vulkan calls: tests/test_msync_diff.py runs it.
 #pragma once
 
 #include <cstdint>
 #include <cstring>
+#include <new>
 #include <vector>
+
+#include "vk_new.h"
 
 namespace mkwvk::msync_diff {
 
@@ -35,7 +39,7 @@ inline uint64_t merge(uint64_t h, uint64_t v) { return (h ^ lane(0, v)) * P1 + P
 }  // namespace detail
 
 /// A 256-byte block's 64-bit hash: xxHash64's rounds over four lanes, its merge and its final mix (the published
-/// algorithm, seed 0, written here). 64 bits, as a changed block taken for unchanged is a wrong picture: at ~1.4 million
+/// algorithm, seed 0, written here for a fixed 256 bytes; the test checks it against astc_reuse.h's xxh64). 64 bits, as a changed block taken for unchanged is a wrong picture: at ~1.4 million
 /// blocks a second compared, 32 bits would miss one every hour or so
 inline uint64_t block_hash(const uint8_t* b) {
     using namespace detail;
@@ -64,22 +68,34 @@ struct State {
     std::vector<std::vector<uint64_t>> chunk;   // (kBlocks a page, kChunkPages pages a chunk, each made at its first synced page)
     std::vector<uint64_t> known;           // (a bit a page)
     bool made_for(uint64_t l, uint64_t h, uint64_t m) const { return m && lo == l && hi == h && mirror == m && !known.empty(); }
-    /// Nothing known, for this pool's range and mirror
+    /// Nothing known, for this pool's range and mirror. Refused memory: no state at all (made_for false: the pool syncs whole)
     void reset(uint64_t l, uint64_t h, uint64_t m) {
         lo = l, hi = h, mirror = m, first = l / kPage;
         const uint64_t pages = h > l ? (h + kPage - 1) / kPage - first : 0;
         npages = pages;
         chunk.clear();
-        chunk.resize((pages + kChunkPages - 1) / kChunkPages);   // (empty: a pool of 256 MB is not 8 MB of zeros at its first sync)
-        known.assign((pages + 63) / 64 + 1, 0);
+        try {
+            const NewNothrow nothrow;   // (a refusal: no state, not the new_handler's wait and stop)
+            chunk.resize((pages + kChunkPages - 1) / kChunkPages);   // (empty: a pool of 256 MB is not 8 MB of zeros at its first sync)
+            known.assign((pages + 63) / 64 + 1, 0);
+        } catch (const std::bad_alloc&) {
+            drop();
+        }
     }
     /// Nothing at all, its memory let go: made_for answers false until the next reset
     void drop() { *this = State{}; }
     uint64_t pages() const { return npages; }
-    /// A page's kBlocks kept hashes (page - first < pages()); its chunk made here, the first time
+    /// A page's kBlocks kept hashes (page - first < pages()); its chunk made here, the first time. null: refused
     uint64_t* kept_of(uint64_t i) {
         std::vector<uint64_t>& c = chunk[i / kChunkPages];
-        if (c.empty()) c.assign((size_t)kChunkPages * kBlocks, 0);
+        if (c.empty()) {
+            try {
+                const NewNothrow nothrow;   // (a refusal: the page whole, not the new_handler's wait and stop)
+                c.assign((size_t)kChunkPages * kBlocks, 0);
+            } catch (const std::bad_alloc&) {
+                return nullptr;
+            }
+        }
         return c.data() + (i % kChunkPages) * kBlocks;
     }
     bool is_known(uint64_t page) const {
@@ -108,14 +124,15 @@ inline void drop_late(std::vector<uint8_t>& ok, const std::vector<uint32_t>& lat
 /// One page's sync by its blocks: now, the kBlocks hashes of what this sync copies into it. A page not known is sent whole,
 /// emit(0, kPage); a known one, each run of neighbouring blocks whose hash differs from the kept one, emit(offset in the page,
 /// bytes); nothing when none differs. Either way the page is known from now on, with now's hashes. Returns the bytes emitted.
-/// A page out of the state's range is sent whole and stays unknown
+/// A page out of the state's range, or whose chunk's memory was refused, is sent whole and stays unknown (a chunk not made
+/// holds no known page)
 template <class Emit> uint32_t sync_page(State& s, uint64_t page, const uint64_t* now, Emit&& emit) {
     const uint64_t i = page - s.first;
-    if (page < s.first || i >= s.pages()) {
+    uint64_t* kept = page >= s.first && i < s.pages() ? s.kept_of(i) : nullptr;
+    if (!kept) {
         emit(0u, kPage);
         return kPage;
     }
-    uint64_t* kept = s.kept_of(i);
     const bool known = s.known[i >> 6] >> (i & 63) & 1;
     uint32_t sent = 0;
     if (!known) {

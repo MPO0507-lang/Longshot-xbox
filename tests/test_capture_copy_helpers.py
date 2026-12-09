@@ -45,7 +45,7 @@ def main():
             raise SystemExit("take_capture: " + why)
     if take.index("copy_pairs(pairs.data()") > take.index("const auto tk1"):
         raise SystemExit("take_capture: the shadow's copies are made after shadow_mu is let go")
-    if "void bh_keep(" not in source or "bh_keep(b.bh, c->bh, c->bh_ok.size())" not in take:
+    if "bool bh_keep(" not in source or "bh_keep(b.bh, c->bh, c->bh_ok.size())" not in take:
         raise SystemExit("FAIL: take_capture keeps a capture's recycled hash vector whole in its kept buffer, however long "
                          "(a load's 8 MB one with a small capture): no bh_keep")
     parts = [source[source.index("struct CopyPair {"):source.index("\n", source.index("struct CopyPair {"))],
@@ -60,7 +60,7 @@ def main():
              source[source.index("std::mutex bh_mu;"):source.index("void bh_get(")],
              block(source, "void bh_get(std::vector<uint64_t>& v)"),
              block(source, "void bh_put(std::vector<uint64_t>&& v)"),
-             block(source, "void bh_keep(")]
+             block(source, "bool bh_keep(")]
     fixture = r'''#include <algorithm>
 #include <atomic>
 #include <condition_variable>

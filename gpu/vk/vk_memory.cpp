@@ -1418,26 +1418,46 @@ std::map<uint64_t, CapBuf> cap_bufs;
 // page faults and zeros on the game's thread, as the staging block's are (stage_get)
 std::mutex bh_mu;   // (a leaf lock)
 std::vector<std::vector<uint64_t>> bh_free;
+size_t bh_free_bytes = 0;   // (their capacities')
 void bh_get(std::vector<uint64_t>& v) {
     std::lock_guard lk(bh_mu);
     if (bh_free.empty()) return;
     v = std::move(bh_free.back());
     bh_free.pop_back();
+    bh_free_bytes -= v.capacity() * sizeof(uint64_t);
 }
-void bh_put(std::vector<uint64_t>&& v) {   // (at most four kept; none in the low-spec mode)
-    if (v.empty()) return;
+void bh_put(std::vector<uint64_t>&& v) {   // (at most four kept and 32 MB by capacity; none in the low-spec mode; else freed)
+    if (!v.capacity()) return;
     static const bool low_spec = env_on("RX_VK_LOW_SPEC");
+    const size_t bytes = v.capacity() * sizeof(uint64_t);
     std::lock_guard lk(bh_mu);
-    if (!low_spec && bh_free.size() < 4) bh_free.push_back(std::move(v));
+    if (low_spec || bh_free.size() >= 4 || bh_free_bytes + bytes > (32ull << 20)) return;
+    try {
+        const NewNothrow nothrow;   // (a refusal: the vector freed, not the new_handler's wait and stop)
+        bh_free.push_back(std::move(v));
+        bh_free_bytes += bytes;
+    } catch (const std::bad_alloc&) {
+    }
 }
-// (a capture's hashes, for slots slots, into its kept buffer's: to. A recycled vector keeps the size of the biggest capture it
-// served (8 MB for a load's 256 MB), and kept whole with each small capture after it, 24 of them, the hashes were hundreds of
-// MB that kCapBytesMax did not bound: one far longer than needed stays free for the next captures, and to gets a copy of the
-// part used)
-void bh_keep(std::vector<uint64_t>& to, std::vector<uint64_t>& bh, size_t slots) {
+// (a capture's hashes, for slots slots, into its kept buffer's: to. A recycled vector keeps the capacity of the biggest capture
+// it served (8 MB for a load's 256 MB, up to twice that by the library's growth), and kept whole with each small capture after
+// it, 24 of them, the hashes were hundreds of MB that kCapBytesMax did not bound: one whose capacity is far more than needed
+// stays free for the next captures, and to gets a copy of the part used. false: that copy refused, to has no hashes)
+bool bh_keep(std::vector<uint64_t>& to, std::vector<uint64_t>& bh, size_t slots) {
     const size_t need = slots * msync_diff::kBlocks;
-    if (bh.size() > 2 * need) to.assign(bh.begin(), bh.begin() + (ptrdiff_t)need), bh_put(std::exchange(bh, {}));
-    else to = std::exchange(bh, {});
+    if (bh.capacity() <= 2 * need) {
+        to = std::exchange(bh, {});
+        return true;
+    }
+    bool ok = true;
+    try {
+        const NewNothrow nothrow;   // (a refusal: no hashes kept, the pages synced whole, not the new_handler's wait and stop)
+        to.assign(bh.begin(), bh.begin() + (ptrdiff_t)need);
+    } catch (const std::bad_alloc&) {
+        to.clear(), ok = false;
+    }
+    bh_put(std::exchange(bh, {}));
+    return ok;
 }
 uint64_t cap_bytes = 0;
 constexpr size_t kKeep = 24;
@@ -2815,9 +2835,14 @@ void copy_pages(const uint32_t* pages, int64_t n, uint8_t* out, uint8_t* ok, uin
     CopyPart w{pages, 0, n, out, ok};
     w.stage = stage, w.sidx = sidx;
     if (hashed) {   // (a slow link: the blocks' hashes too, msync_diff.h)
-        if (hashed->bh.size() < (size_t)n * msync_diff::kBlocks) hashed->bh.resize((size_t)n * msync_diff::kBlocks);
-        hashed->bh_ok.assign((size_t)n, 0);
-        w.bh = hashed->bh.data(), w.bh_ok = hashed->bh_ok.data(), w.bh_from_out = hashed->buf_cached;
+        try {
+            const NewNothrow nothrow;   // (a refusal: no hashes, the pages synced whole, not the new_handler's wait and stop)
+            if (hashed->bh.size() < (size_t)n * msync_diff::kBlocks) hashed->bh.resize((size_t)n * msync_diff::kBlocks);
+            hashed->bh_ok.assign((size_t)n, 0);
+            w.bh = hashed->bh.data(), w.bh_ok = hashed->bh_ok.data(), w.bh_from_out = hashed->buf_cached;
+        } catch (const std::bad_alloc&) {
+            hashed->bh_ok.clear();
+        }
     }
     copy_split(w, n);
 }
@@ -4571,9 +4596,9 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
         CapBuf b{value, c->buffer, c->alloc, c->bsize, c->map};
         c->buffer = VK_NULL_HANDLE, c->alloc = nullptr, c->map = nullptr, c->bsize = 0;
         if (!c->bh_ok.empty()) {   // (a slow link: its blocks' hashes, but the late pages': their slots are copied again above, fixed
-                                   // on the GPU or left to their reads, so their bytes are not the ones hashed)
-            bh_keep(b.bh, c->bh, c->bh_ok.size()), b.bh_ok = std::move(c->bh_ok);
-            msync_diff::drop_late(b.bh_ok, c->late);
+                                   // on the GPU or left to their reads, so their bytes are not the ones hashed. bh_keep refused:
+                                   // none, its pages synced whole; it throws nothing, so the buffer taken above is kept)
+            if (bh_keep(b.bh, c->bh, c->bh_ok.size())) b.bh_ok = std::move(c->bh_ok), msync_diff::drop_late(b.bh_ok, c->late);
             c->bh_ok.clear();
         }
         cap_bytes += b.size;
@@ -5816,7 +5841,11 @@ int64_t live_seen = 0;   // (pool -> pages its syncs read live, since the last r
 struct MsdStats {   // (a slow link's syncs by blocks, msync_diff.h: msync_diff_report)
     int64_t cover = 0, sent = 0;                                // (bytes the dirty pages cover; bytes the syncs copied of them)
     int64_t diffed = 0, unchanged = 0, first = 0, no_hash = 0;   // (pages: by blocks (none changed), whole as not known, whole without hashes)
-    int64_t checked = 0, same = 0, stale = 0;                    // (RX_VK_MEM_CHECK: pages read back after their sync)
+    int64_t regions = 0;                                         // (the copies the pages by blocks made)
+    // (RX_VK_MEM_CHECK: pages synced by blocks, to read back after their sync; compared once the GPU is done, the same or
+    // not; skipped: no read-back buffer or free slot, a sparse block with no memory, the capture's slot or the read-back
+    // unreadable. The rest wait for the GPU)
+    int64_t eligible = 0, same = 0, stale = 0, skipped = 0;
 } st_msd;
 
 void transfer_barrier(VkCommandBuffer cmd) {
@@ -5952,14 +5981,16 @@ void mem_check_sync(Pool& p, uint64_t page, bool from_capture, const uint8_t* sr
 }
 /// (pools_mu held) The read-backs of the recordings the GPU is done with, judged
 void mem_check_probes_resolve() {
-    bool read = false;
+    bool read = false, readable = false;
     while (!probes.empty() && probes.front().value <= mem_completed) {
         MemProbe& pr = probes.front();
-        if (!read) invalidate_mapped(probe_alloc, (uint64_t)kProbeSlots * mem_check::kPage), read = true;
+        if (!read) readable = invalidate_mapped_checked(probe_alloc, (uint64_t)kProbeSlots * mem_check::kPage), read = true;
         uint8_t mirror[mem_check::kPage];
         std::memcpy(mirror, probe_map + (uint64_t)pr.slot * mem_check::kPage, sizeof mirror);
         if (pr.after) {   // (a sync by blocks: the whole page must be what the capture had, skipped blocks included)
-            if (std::memcmp(mirror, pr.cur.data(), sizeof mirror) == 0) {
+            if (!readable) {   // (the GPU's bytes not made visible: not compared)
+                st_msd.skipped++;
+            } else if (std::memcmp(mirror, pr.cur.data(), sizeof mirror) == 0) {
                 st_msd.same++;
             } else {
                 uint32_t blocks = 0;
@@ -5986,9 +6017,12 @@ struct MsdCheck {
     const uint8_t* src;   // (the capture's slot: the page's bytes as this sync gives them)
 };
 bool msync_diff_pool(Pool& p) {
-    const bool on = msync_diff_on() && p.mirror && !p.gpu_written && !p.gpu_only && !p.shadow;
+    bool on = msync_diff_on() && p.mirror && !p.gpu_written && !p.gpu_only && !p.shadow;
+    if (on && !p.msd.made_for(p.lo, p.hi, (uint64_t)p.mirror)) {
+        p.msd.reset(p.lo, p.hi, (uint64_t)p.mirror);
+        on = p.msd.made_for(p.lo, p.hi, (uint64_t)p.mirror);   // (its memory refused: whole, this time)
+    }
     if (on) msd_diffable_ms.store(msd_now_ms(), std::memory_order_relaxed);
-    if (on && !p.msd.made_for(p.lo, p.hi, (uint64_t)p.mirror)) p.msd.reset(p.lo, p.hi, (uint64_t)p.mirror);
     if (!on && !p.msd.known.empty()) p.msd.drop();
     return on;
 }
@@ -5996,26 +6030,40 @@ bool msync_diff_pool(Pool& p) {
 /// first) and compared once the GPU is done (mem_check_probes_resolve): a skipped block that was not as the capture had it
 /// shows there
 void msd_check_after(Pool& p, const std::vector<MsdCheck>& checks) {
+    st_msd.eligible += (int64_t)checks.size();
     probe_make();
-    if (!probe_map) return;
+    if (!probe_map) {
+        st_msd.skipped += (int64_t)checks.size();
+        return;
+    }
     VkCommandBuffer cmd = upload_command_buffer();
     transfer_barrier(cmd);
     bool any = false;
-    for (const MsdCheck& c : checks) {
+    for (size_t k = 0; k < checks.size(); k++) {
+        const MsdCheck& c = checks[k];
         const uint64_t off = (c.page << kPageShift) - p.lo;
-        if (p.sparse && !sparse_has(p, off, 4096)) continue;
+        if (p.sparse && !sparse_has(p, off, 4096)) {
+            st_msd.skipped++;
+            continue;
+        }
         if (probe_free.empty() && !probes.empty()) mem_check_probes_resolve();
-        if (probe_free.empty()) break;
+        if (probe_free.empty()) {   // (every slot waits for the GPU: this sync's other pages are not read back)
+            st_msd.skipped += (int64_t)(checks.size() - k);
+            break;
+        }
         MemProbe pr;
         pr.cur.resize(mem_check::kPage);
-        if (!guarded_copy(pr.cur.data(), c.src, mem_check::kPage)) continue;
+        if (!guarded_copy(pr.cur.data(), c.src, mem_check::kPage)) {
+            st_msd.skipped++;
+            continue;
+        }
         pr.after = true, pr.page = c.page, pr.pool_lo = p.lo, pr.value = mem_rec_value;
         pr.slot = probe_free.back();
         probe_free.pop_back();
         const VkBufferCopy r{off, (uint64_t)pr.slot * mem_check::kPage, 4096};
         vkCmdCopyBuffer(cmd, p.mirror, probe_buf, 1, &r);
         probes.push_back(std::move(pr));
-        st_msd.checked++, any = true;
+        any = true;
     }
     if (any) transfer_barrier(cmd);   // (the read-backs done before anything later writes the mirror)
 }
@@ -6034,6 +6082,7 @@ void mirror_sync(Pool& p) {
     const uint64_t end_page = (p.hi + 4095) >> kPageShift;
     const bool note_writes = memory_wb_followed(p.lo, p.hi);   // (wb_learn.h: once a pool, not a page)
     const bool by_blocks = msync_diff_pool(p);   // (a slow link: the captures' pages by their changed blocks, msync_diff.h)
+    const bool msd_stats = msync_diff_on();      // (its counters: none counted with the switch off, msync_diff_report)
     static thread_local std::vector<MsdCheck> checks;   // (RX_VK_MEM_CHECK: the pages read back after this sync, msd_check_after)
     checks.clear();
     for (uint64_t page = p.lo >> kPageShift; page < end_page;) {
@@ -6070,16 +6119,18 @@ void mirror_sync(Pool& p) {
                 auto b = cap_bufs.find(e.gen);
                 if (b != cap_bufs.end()) {
                     const uint64_t ga = std::max(page << kPageShift, p.lo), gb = std::min((page + 1) << kPageShift, p.hi);
-                    st_msd.cover += (int64_t)(gb - ga);
+                    if (msd_stats) st_msd.cover += (int64_t)(gb - ga);
                     // (a slow link: a whole page in the pool with its blocks' hashes, by its changed blocks; the first sync of a
                     // page, and one after anything else wrote its mirror, whole. A page without hashes (late, a part of a page at
                     // the pool's edge, a capture made before) whole and not known)
                     const uint64_t* now = by_blocks && gb - ga == 4096 ? b->second.hashes(e.slot) : nullptr;
                     if (now) {
                         const bool known = p.msd.is_known(page);
-                        std::vector<VkBufferCopy>& to = cap_runs[b->second.buffer];
+                        // (the buffer's list made at its first region only: an unchanged page makes none, and an empty list
+                        // would be a vkCmdCopyBuffer with no region below)
                         const uint32_t sent = msync_diff::sync_page(p.msd, page, now, [&](uint32_t at, uint32_t len) {
-                            append_capture_copy(to, {(uint64_t)e.slot * 4096 + at, ga - p.lo + at, len});
+                            append_capture_copy(cap_runs[b->second.buffer], {(uint64_t)e.slot * 4096 + at, ga - p.lo + at, len});
+                            st_msd.regions++;
                         });
                         st_msd.sent += sent;
                         (known ? st_msd.diffed : st_msd.first)++;
@@ -6087,7 +6138,7 @@ void mirror_sync(Pool& p) {
                         if (mem_check_on()) checks.push_back({page, (const uint8_t*)b->second.map + (uint64_t)e.slot * 4096});
                     } else {
                         if (by_blocks) p.msd.forget_page(page), st_msd.no_hash++;
-                        st_msd.sent += (int64_t)(gb - ga);
+                        if (msd_stats) st_msd.sent += (int64_t)(gb - ga);
                         append_capture_copy(cap_runs[b->second.buffer],
                             {(uint64_t)e.slot * 4096 + (ga - (page << kPageShift)), ga - p.lo, gb - ga});
                     }
@@ -6123,7 +6174,7 @@ void mirror_sync(Pool& p) {
             const uint64_t a = std::max(page << kPageShift, p.lo) - p.lo, b = std::min((page + 1) << kPageShift, p.hi) - p.lo;
             // (guest memory as the GPU reads it, later than any hash of it here: whole, and not known)
             if (by_blocks) p.msd.forget_page(page);
-            st_msd.cover += (int64_t)(b - a), st_msd.sent += (int64_t)(b - a);
+            if (msd_stats) st_msd.cover += (int64_t)(b - a), st_msd.sent += (int64_t)(b - a);
             if (run_hi == a && run_hi) run_hi = b;
             else {
                 if (run_hi) runs.push_back({run_lo, run_lo, run_hi - run_lo});
@@ -9483,13 +9534,15 @@ void msync_diff_report(double frames) {
     const MsdStats s = st_msd;
     const double cover = (double)(s.cover - l.cover), sent = (double)(s.sent - l.sent);
     logf("vk: a frame: mirror syncs by blocks: %.2f MB copied of %.2f MB the dirty pages cover (%.0f%%); pages: %.0f by blocks "
-         "(%.0f unchanged), %.0f whole as not known, %.0f whole without hashes",
+         "(%.0f unchanged, %.0f regions), %.0f whole as not known, %.0f whole without hashes",
          sent / frames / 1048576.0, cover / frames / 1048576.0, cover > 0 ? 100.0 * sent / cover : 0.0,
-         (s.diffed - l.diffed) / frames, (s.unchanged - l.unchanged) / frames, (s.first - l.first) / frames,
-         (s.no_hash - l.no_hash) / frames);
+         (s.diffed - l.diffed) / frames, (s.unchanged - l.unchanged) / frames, (s.regions - l.regions) / frames,
+         (s.first - l.first) / frames, (s.no_hash - l.no_hash) / frames);
     if (mem_check_on())
-        logf("vk: mem check: syncs by blocks (all so far): %lld pages read back after their sync, %lld as the capture had them, %lld not",
-             (long long)s.checked, (long long)s.same, (long long)s.stale);
+        logf("vk: mem check: syncs by blocks (all so far): %lld pages synced by blocks; %lld compared after their sync, %lld as "
+             "the capture had them, %lld not; %lld skipped (no read-back slot, no sparse memory, unreadable), %lld waiting for the GPU",
+             (long long)s.eligible, (long long)(s.same + s.stale), (long long)s.same, (long long)s.stale, (long long)s.skipped,
+             (long long)(s.eligible - s.same - s.stale - s.skipped));
     l = s;
 }
 
