@@ -2,6 +2,7 @@
 // (gpu/vk/settings: upscaler.cpp's "dlss" row, display.cpp's "vsync", framegen.cpp's "frame_generation"), and this back end's
 // own switches where the game has no row yet (RX_D3D12_XEFG, RX_D3D12_XELL). Replaces 3.x's d3d_options.cpp, which answered
 // the host's option() from the Insert menu's rows: in 4.x the menu is the game's and the host asks the renderer nothing.
+#include "shader_recompiler/backend/spirv/mma_layout.h"   // (task_mesh_cap)
 #include "d3d_options.h"
 #include "d3d_ui.h"
 
@@ -26,7 +27,12 @@ std::atomic<const LsSettings*> first{nullptr};
 
 int settings_take(const LsSettings* now, const LsSettings* at_start) {
     if (!now || now->size != sizeof(LsSettings)) return 0;   // (another layout: refused, as gpu/vk/settings refuses it)
-    if (at_start && at_start->size == sizeof(LsSettings)) first.store(at_start, std::memory_order_release);
+    if (at_start && at_start->size == sizeof(LsSettings)) {
+        first.store(at_start, std::memory_order_release);
+        // (the task programs' mesh workgroup cap for the run, as vk_coopmat.cpp coopmat_init sets it: the translator's, and
+        // the program cache's stamp, translator_stamp)
+        Shader::Backend::SPIRV::task_mesh_cap = (uint32_t)std::max(0, at_start->task_mesh_cap);
+    }
     latest.store(now, std::memory_order_release);
     return 1;
 }
@@ -72,21 +78,29 @@ bool options_framegen_env() {
     return e && *e;
 }
 
-void options_vsync_present(int row, const char* env, bool tearing, unsigned* sync, bool* tear) {
-    if (env) row = !strcmp(env, "RX_VK_FIFO") ? 1 : 2;   // (RX_VK_FIFO: On; RX_VK_IMMEDIATE: Off)
+void options_vsync_present(int row, bool tearing, unsigned* sync, bool* tear) {
     *sync = row == 1 ? 1u : 0u;
     *tear = row == 2 && tearing;
 }
 
 void options_vsync_now(bool tearing, unsigned* sync, bool* tear) {
-    // (the environment's switch first, as the Vulkan back end's present mode takes it)
-    const char* env = getenv("RX_VK_FIFO") ? "RX_VK_FIFO" : getenv("RX_VK_IMMEDIATE") ? "RX_VK_IMMEDIATE" : nullptr;
-    options_vsync_present(settings_now().vsync, env, tearing, sync, tear);
+    // (the V-Sync row alone: its old switches are gone, LONGSHOT_SET=system/graphics:vsync sets the row)
+    options_vsync_present(settings_now().vsync, tearing, sync, tear);
 }
 
 // (the Intel XeLL row as the run started: it applies at the next start, d3d_present.cpp; RX_D3D12_XELL over it)
 bool options_xell() {
     return settings_at_start().intel_xell != 0;
+}
+
+/// The Frame generation row's line (LsRendererStatus.fg_note): v the row (0 Off, 1 Auto, else Fixed), fg XeSS-FG's state
+/// this run (xefg_state: 0 not started, 1 started, 2 failed), xess whether Intel XeSS makes the gameplay upscale now
+int fg_note_for(int v, int fg, bool xess) {
+    if (v <= 0) return 0;
+    if (fg == 0) return 0;   // (not started this run: the row's change waits for the next start, LS_FG_WAITS_RESTART)
+    if (fg == 2) return 2;
+    if (!xess) return 1;
+    return v == 1 ? 3 : 0;
 }
 
 int options_framegen() {

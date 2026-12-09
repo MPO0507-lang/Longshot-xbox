@@ -223,6 +223,10 @@ const MkwVkRenderer* mkwvk_init(const MkwVkHost* host) {
                   "start");
         return nullptr;
     }
+    // (the game's settings before anything here reads one, as vk_main.cpp mkwvk_init takes them: the program cache's stamp
+    // reads the task mesh cap the run starts with)
+    if (host->game_settings && host->game_settings_at_start)
+        (void)d3d::settings_take(host->game_settings(), host->game_settings_at_start());
     if (!d3d::device_create()) return nullptr;
     d3d::description = d3d::dev.name + " (Direct3D 12)";
     d3d::settings_load();   // (Intel XeSS and the preparation start with the back end: api_start, the swapchain made)

@@ -22,6 +22,8 @@ PREFIX = "RX_D3D12_"
 # (the shapes of tests/test_switch_table.py's ROW and GONE)
 ROW = re.compile(r'^SW\(((?:RX|HOS|LONGSHOT)_[A-Z0-9_]+), (\w+), (\w+), "((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)"\)$')
 GONE = re.compile(r'^GONE\(((?:RX|HOS|LONGSHOT)_[A-Z0-9_]+), "(\d{4}-\d{2}-\d{2})", "((?:[^"\\]|\\.)*)"\)$')
+# (and its SETTING: a switch now a setting's, LONGSHOT_SET; not a live switch)
+SETTING = re.compile(r'^SETTING\(((?:RX|HOS|LONGSHOT)_[A-Z0-9_]+), "(system/[a-z0-9-]+):([a-z0-9_:]+)"\)$')
 NAME = re.compile(r"(?<![A-Za-z0-9_])RX_D3D12_[A-Z0-9_]*")
 
 
@@ -32,11 +34,11 @@ def table(text):
         line = line.strip()
         if not line or line.startswith("//"):
             continue
-        m = ROW.match(line) or GONE.match(line)
+        m = ROW.match(line) or GONE.match(line) or SETTING.match(line)
         if not m:
-            bad.append("switches.def:%d is neither SW(...) nor GONE(...)" % n)
+            bad.append("switches.def:%d is neither SW(...), GONE(...) nor SETTING(...)" % n)
         elif m.group(1).startswith(PREFIX):
-            (live if m.re is ROW else gone).add(m.group(1))
+            (live if m.re is ROW else gone).add(m.group(1))   # (a SETTING's name counts as gone)
     return live, gone, bad
 
 

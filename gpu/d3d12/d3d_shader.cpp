@@ -2285,8 +2285,14 @@ uint64_t translator_stamp() {
     static const char* const kTranslation[] = {
         "EDEN_F32_ADD_TRACK", "EDEN_NX2_GM_COMPETING", "EDEN_NX2_GM_INLINE", "EDEN_NX2_GM_LEGACY", "EDEN_NX2_GM_NATIVE",
         "EDEN_NX2_GM_SPLIT", "EDEN_NX2_LOCAL_ZERO", "EDEN_NX2_TENSOR", "EDEN_NX2_UNDEF_ZERO", "RX_VK_BLOCK_PROBE",
-        "RX_VK_FOLLOW_STORES", "RX_VK_GP_TABLE", "RX_VK_GP_TEST", "RX_VK_LOG_BRX", "RX_VK_MARKERS_V205", "RX_VK_MESH_FIRST",
-        "RX_VK_MISS_LOG", "RX_VK_NAN_GUARD", "RX_VK_PTR_DIAG", "RX_VK_TASK_CAP"};
+        "RX_VK_FOLLOW_STORES", "RX_VK_GP_FAST32", "RX_VK_GP_TABLE", "RX_VK_GP_TEST", "RX_VK_LOG_BRX", "RX_VK_MARKERS_V205", "RX_VK_MESH_FIRST",
+        "RX_VK_MISS_LOG", "RX_VK_NAN_GUARD", "RX_VK_PTR_DIAG"};
+    // (the task programs' mesh workgroup cap, the task_mesh_cap setting (once RX_VK_TASK_CAP), d3d_settings.cpp: only when
+    // set, as the Vulkan back end's stamp has it, so the default keeps one cache)
+    if (const uint32_t cap = Shader::Backend::SPIRV::task_mesh_cap) {
+        const uint32_t told[] = {0x74636170u, cap};   // ("tcap")
+        add(told, sizeof told);
+    }
     for (const char* name : kTranslation)
         if (const char* v = getenv(name)) {
             const std::string told = std::string(name) + "=" + v;

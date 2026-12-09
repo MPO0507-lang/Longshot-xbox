@@ -105,6 +105,8 @@ int status_fill(LsRendererStatus* out) {
     out->dynres_scale = 10000;
     out->fg_running = (uint8_t)std::clamp(xefg_making() ? options_framegen() + 1 : 0, 0, 8);
     out->fg_maker = xefg_making() ? 5 : 0;   // (game/settings_caps.h: 5 Intel XeSS-FG)
+    // (the row's line, as #2040's framegen_note_for gave it: fg_note_for, d3d_options.h)
+    out->fg_note = (uint8_t)fg_note_for(settings_now().frame_generation, xefg_state(), options_xess() && temporal_xess_runs());
     // (XeSS-FG starts with the run or not at all: the row turned on or off waits for the next start)
     if ((settings_at_start().frame_generation > 0) != (settings_now().frame_generation > 0)) out->fg_bits |= LS_FG_WAITS_RESTART;
     return 1;

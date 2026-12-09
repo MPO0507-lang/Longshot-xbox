@@ -40,6 +40,8 @@ pub(crate) enum Fact {
     FgRunning,
     /// What the DLSS FG through row shows (`dlssg_rules.h` `ThroughRow`).
     FgThrough,
+    /// The Direct3D 12 back end's Frame generation line (`fg_note`).
+    FgNote,
     /// Why DLSS does not run.
     DlssWhy,
     /// Why the picture is SDR with HDR on.
@@ -99,6 +101,7 @@ fn fact_of(name: &str) -> Option<Fact> {
         "status.fgBits" => FgBits,
         "status.fgRunning" => FgRunning,
         "status.fgThrough" => FgThrough,
+        "status.fgNote" => FgNote,
         "status.dlssWhy" => DlssWhy,
         "status.hdrSdrWhy" => HdrSdrWhy,
         "status.nfcScan" => NfcScan,
@@ -331,6 +334,7 @@ const ALL: [Fact; FACTS] = {
         FgBits,
         FgRunning,
         FgThrough,
+        FgNote,
         DlssWhy,
         HdrSdrWhy,
         NfcScan,
@@ -366,6 +370,7 @@ pub(crate) fn status_facts(s: Option<&host_sys::settings_link::LsRendererStatus>
     put(FgBits, i64::from(s.fg_bits));
     put(FgRunning, i64::from(s.fg_running));
     put(FgThrough, i64::from(s.fg_through));
+    put(FgNote, i64::from(s.fg_note));
     put(DlssWhy, i64::from(s.dlss_why));
     put(HdrSdrWhy, i64::from(s.hdr_sdr_why));
     put(NfcScan, i64::from(s.nfc_scan));

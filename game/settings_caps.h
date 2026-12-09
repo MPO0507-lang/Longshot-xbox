@@ -186,7 +186,9 @@ typedef struct LsRendererStatus {
     uint8_t dlss_why;         /* why DLSS does not run here: vk_dlss.h DlssWhy */
     uint8_t hdr_sdr_why;      /* why the picture stays SDR with HDR on: vk_internal.h HdrSdrWhy, 0 it does not */
     uint8_t nfc_scan;         /* the NFC Scan row's scan: host/nn_nfp.c SCAN_* (0 none ... 6 not read or not written) */
-    uint8_t reserved5;
+    uint8_t fg_note;          /* the Direct3D 12 back end's Frame generation line (Intel XeSS-FG), 0 none: 1 its frames wait for
+                                 Intel XeSS on the Upscaler row; 2 it did not start on this GPU (the log says why); 3 Auto makes
+                                 one frame between two of the game's */
     char nfc_scan_name[LS_STATUS_TEXT_BYTES];   /* the scanned tag's file name (nfc_scan 2: saved), cut */
     uint32_t row_bits;        /* LS_ROW_*: the rows' state the game words (a device not connected, the filter not needed) */
     uint8_t dlss_env_preset;  /* RX_VK_DLSS_PRESET for the DLSS model now: 0 not set, '0' NVIDIA's default, else its letter */

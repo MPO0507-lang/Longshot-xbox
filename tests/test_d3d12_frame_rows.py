@@ -1,15 +1,15 @@
-"""The Direct3D 12 back end's V-Sync and Frame generation rows (gpu/d3d12/d3d_options.cpp options_vsync_present,
-gpu/d3d12/d3d_menu.cpp framegen_note_for).
+"""The Direct3D 12 back end's V-Sync and Frame generation rows (gpu/d3d12/d3d_settings.cpp options_vsync_present and
+fg_note_for, the latter LsRendererStatus.fg_note, which game/mods/graphics/mod.toml's Frame generation row words).
 
 Both are cut out of the source and run. It checks:
   - V-Sync: Auto presents at once and never tears (the flip model's own: as before the row was read); On waits for a refresh
     (sync interval 1); Off presents at once and tears where the swapchain allows it, and never where it does not (no
-    ALLOW_TEARING, or XeSS-FG's proxy in between); RX_VK_FIFO is On and RX_VK_IMMEDIATE is Off whatever the row says;
-  - Frame generation's note: none at Off; a row turned on with XeSS-FG not started this run applies at the next start; one
-    that failed says so; started, it needs Intel XeSS on the Upscaler row to make frames; Auto with XeSS says its fixed one;
-    a number with XeSS has no note (the row's own line).
-Then broken variants must fail: the switch ignored, RX_VK_FIFO and RX_VK_IMMEDIATE swapped, tearing without the swapchain's
-flag, On without a wait, a failure told as the next start, frames promised without XeSS, Auto's note dropped.
+    ALLOW_TEARING, or XeSS-FG's proxy in between);
+  - Frame generation's line: none at Off, and none for a row turned on with XeSS-FG not started this run (the restart's own
+    line says that, LS_FG_WAITS_RESTART); one that failed says so (2); started, it needs Intel XeSS on the Upscaler row to
+    make frames (1); Auto with XeSS says its fixed one (3); a number with XeSS has none (the row's own line).
+Then broken variants must fail: tearing without the swapchain's flag, On without a wait, a failure told as needing XeSS,
+frames promised without XeSS, Auto's line dropped.
 
     python -I -B tests/test_d3d12_frame_rows.py [--cxx clang++] [-v]
 """
@@ -26,8 +26,7 @@ from srccut import block   # noqa: E402
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
-OPTIONS = ROOT / "gpu" / "d3d12" / "d3d_options.cpp"
-MENU = ROOT / "gpu" / "d3d12" / "d3d_menu.cpp"
+SETTINGS = ROOT / "gpu" / "d3d12" / "d3d_settings.cpp"
 
 HARNESS = r"""
 #include <cstdio>
@@ -47,50 +46,44 @@ int bad = 0;
 %(vsync)s
 %(note)s
 
-void vsync(int row, const char* env, bool tearing, unsigned want_sync, bool want_tear) {
+void vsync(int row, bool tearing, unsigned want_sync, bool want_tear) {
     unsigned sync = 7;
     bool tear = !want_tear;
-    options_vsync_present(row, env, tearing, &sync, &tear);
-    CHECK(sync == want_sync && tear == want_tear, "V-Sync row %%d, %%s, tearing %%s: sync %%u tear %%d, not %%u and %%d", row,
-          env ? env : "no switch", tearing ? "allowed" : "not allowed", sync, (int)tear, want_sync, (int)want_tear);
+    options_vsync_present(row, tearing, &sync, &tear);
+    CHECK(sync == want_sync && tear == want_tear, "V-Sync row %%d, tearing %%s: sync %%u tear %%d, not %%u and %%d", row,
+          tearing ? "allowed" : "not allowed", sync, (int)tear, want_sync, (int)want_tear);
 }
 
 int main() {
-    vsync(0, nullptr, true, 0, false);    // (Auto: at once, never torn)
-    vsync(0, nullptr, false, 0, false);
-    vsync(1, nullptr, true, 1, false);    // (On: a refresh's wait)
-    vsync(1, nullptr, false, 1, false);
-    vsync(2, nullptr, true, 0, true);     // (Off: torn where it can)
-    vsync(2, nullptr, false, 0, false);
-    vsync(0, "RX_VK_FIFO", true, 1, false);
-    vsync(2, "RX_VK_FIFO", true, 1, false);
-    vsync(1, "RX_VK_IMMEDIATE", true, 0, true);
-    vsync(0, "RX_VK_IMMEDIATE", false, 0, false);
+    vsync(0, true, 0, false);    // (Auto: at once, never torn)
+    vsync(0, false, 0, false);
+    vsync(1, true, 1, false);    // (On: a refresh's wait)
+    vsync(1, false, 1, false);
+    vsync(2, true, 0, true);     // (Off: torn where it can)
+    vsync(2, false, 0, false);
 
     for (int fg = 0; fg < 3; fg++)
-        for (int x = 0; x < 2; x++) CHECK(framegen_note_for(0, fg, x) == -1, "Off has a note (state %%d, XeSS %%d)", fg, x);
+        for (int x = 0; x < 2; x++) CHECK(fg_note_for(0, fg, x) == 0, "Off has a line (state %%d, XeSS %%d)", fg, x);
     for (int v = 1; v <= 8; v++)
         for (int x = 0; x < 2; x++) {
-            CHECK(framegen_note_for(v, 0, x) == 1, "%%d, not started: note %%d, not 1", v, framegen_note_for(v, 0, x));
-            CHECK(framegen_note_for(v, 2, x) == 2, "%%d, failed: note %%d, not 2", v, framegen_note_for(v, 2, x));
+            CHECK(fg_note_for(v, 0, x) == 0, "%%d, not started: line %%d, not none", v, fg_note_for(v, 0, x));
+            CHECK(fg_note_for(v, 2, x) == 2, "%%d, failed: line %%d, not 2", v, fg_note_for(v, 2, x));
         }
-    for (int v = 1; v <= 8; v++) CHECK(framegen_note_for(v, 1, false) == 0, "%%d without XeSS: note %%d, not 0", v,
-                                       framegen_note_for(v, 1, false));
-    CHECK(framegen_note_for(1, 1, true) == 3, "Auto with XeSS: note %%d, not 3", framegen_note_for(1, 1, true));
-    for (int v = 2; v <= 8; v++) CHECK(framegen_note_for(v, 1, true) == -1, "%%d with XeSS: note %%d, not none", v,
-                                       framegen_note_for(v, 1, true));
+    for (int v = 1; v <= 8; v++) CHECK(fg_note_for(v, 1, false) == 1, "%%d without XeSS: line %%d, not 1", v,
+                                       fg_note_for(v, 1, false));
+    CHECK(fg_note_for(1, 1, true) == 3, "Auto with XeSS: line %%d, not 3", fg_note_for(1, 1, true));
+    for (int v = 2; v <= 8; v++) CHECK(fg_note_for(v, 1, true) == 0, "%%d with XeSS: line %%d, not none", v,
+                                       fg_note_for(v, 1, true));
     return bad ? 1 : 0;
 }
 """
 
 BROKEN = [
-    ("the switch ignored", "vsync", "    if (env) row", "    if (false) row"),
-    ("RX_VK_FIFO and RX_VK_IMMEDIATE swapped", "vsync", "\"RX_VK_FIFO\") ? 1 : 2", "\"RX_VK_FIFO\") ? 2 : 1"),
     ("tearing without the swapchain's flag", "vsync", "row == 2 && tearing", "row == 2"),
     ("On without a wait", "vsync", "row == 1 ? 1u : 0u", "row == 2 ? 1u : 0u"),
-    ("a failure told as the next start", "note", "    if (fg == 2) return 2;", "    if (fg == 2) return 1;"),
-    ("frames promised without XeSS", "note", "    if (!xess) return 0;\n", ""),
-    ("Auto's note dropped", "note", "v == 1 ? 3 : -1", "-1"),
+    ("a failure told as needing XeSS", "note", "    if (fg == 2) return 2;", "    if (fg == 2) return 1;"),
+    ("frames promised without XeSS", "note", "    if (!xess) return 1;\n", ""),
+    ("Auto's line dropped", "note", "v == 1 ? 3 : 0", "0"),
 ]
 
 
@@ -117,9 +110,9 @@ def main():
     p.add_argument("-v", "--verbose", action="store_true", help="each broken variant's first failure")
     args = p.parse_args()
     cuts = {
-        "vsync": block(OPTIONS.read_text(encoding="utf-8"),
-                       "void options_vsync_present(int row, const char* env, bool tearing, unsigned* sync, bool* tear) {"),
-        "note": block(MENU.read_text(encoding="utf-8"), "int framegen_note_for(int v, int fg, bool xess) {"),
+        "vsync": block(SETTINGS.read_text(encoding="utf-8"),
+                       "void options_vsync_present(int row, bool tearing, unsigned* sync, bool* tear) {"),
+        "note": block(SETTINGS.read_text(encoding="utf-8"), "int fg_note_for(int v, int fg, bool xess) {"),
     }
     failed = []
     with tempfile.TemporaryDirectory(prefix="d3d12-frame-rows-") as temporary:
@@ -143,7 +136,7 @@ def main():
         print("FAIL: " + f)
     if failed:
         return 1
-    print("PASS: V-Sync's Auto, On and Off and the switches over them present as the row says; Frame generation's notes say "
+    print("PASS: V-Sync's Auto, On and Off present as the row says; Frame generation's notes say "
           "why XeSS-FG makes no frames; %d broken variants fail" % len(BROKEN))
     return 0
 
