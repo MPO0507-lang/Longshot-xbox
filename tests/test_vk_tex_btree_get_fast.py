@@ -1,6 +1,10 @@
 """Wave 16A (RX_VK_TEX_BTREE_GET_FAST): 20,000-op fuzzing for GpuWriteHistoryBTree and GpuOwnedBTree,
 TexGetMemo 64x2 / LRU / destroy_gen / raw-key tests, and 12 MUST_FAIL broken variants.
 
+Also: a leaf's first span cut short at its start keeps newest() right (min_lo follows); gpu_owned_since, the B-tree's and the
+renderer's own (cut out of gpu/vk/vk_texture.cpp), counts a range that starts before a smaller, newer one nested in it,
+checked against every range of the map.
+
 python -I tests/test_vk_tex_btree_get_fast.py [--cc clang] [--cxx clang++]
 """
 import argparse
@@ -13,6 +17,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # (python -I leaves tests/ off sys.path)
 from compiler_command import compiler_command, parse_compiler  # noqa: E402
+from srccut import block  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,6 +35,7 @@ FIXTURE = r"""
 
 #include "gpu_write_history.h"
 #include "tex_btree_get_fast.h"
+#include "legacy_owned.h"
 
 namespace mkwvk {
 struct Texture {
@@ -47,28 +53,38 @@ using namespace mkwvk;
         }                                                                                  \
     } while (0)
 
+// What gpu_owned_since promises, from every range: the bytes of [gpu, gpu + n) any range covers (each once), and the
+// oldest generation among the ranges that reach it. A range that starts before a smaller, newer one nested in it still counts.
 static uint64_t ref_gpu_owned_since(const std::map<uint64_t, std::pair<uint64_t, uint64_t>>& m,
                                     uint64_t gpu, uint64_t n) {
     uint64_t covered = 0, reach = gpu;
     uint64_t since = UINT64_MAX;
-    auto it = m.upper_bound(gpu);
-    if (it != m.begin()) --it;
-    for (; it != m.end() && it->first < gpu + n; ++it) {
-        const uint64_t a = std::max(it->first, gpu), b = std::min(it->second.first, gpu + n);
+    for (const auto& [lo, v] : m) {
+        const uint64_t a = std::max(lo, gpu), b = std::min(v.first, gpu + n);
         if (b <= a) continue;
-        since = std::min<uint64_t>(since, it->second.second);
+        since = std::min<uint64_t>(since, v.second);
         if (b > std::max(a, reach)) covered += b - std::max(a, reach), reach = b;
     }
     return covered >= n && since != UINT64_MAX ? std::max<uint64_t>(since, 1) : 0;
 }
 
+static uint64_t ref_span = 0;   // (the longest range ever inserted, as texture_rendered notes it in gpu_owned_span)
+
 static void ref_gpu_owned_insert(std::map<uint64_t, std::pair<uint64_t, uint64_t>>& m,
                                  uint64_t lo, uint64_t hi, uint64_t gen) {
     if (lo >= hi) return;
+    ref_span = std::max(ref_span, hi - lo);
     for (auto it = m.lower_bound(lo); it != m.end() && it->first < hi;)
         it = it->second.first <= hi ? m.erase(it) : std::next(it);
     m[lo] = {hi, gen};
     if (m.size() > 65536) m.erase(m.begin());
+}
+
+// The renderer's own gpu_owned_since (vk_texture.cpp, mode 0 and the check mode's reference) over the same map
+static uint64_t legacy_owned_since(const std::map<uint64_t, std::pair<uint64_t, uint64_t>>& m, uint64_t gpu, uint64_t n) {
+    legacy::gpu_owned = m;
+    legacy::gpu_owned_span = ref_span;
+    return legacy::gpu_owned_since(gpu, n);
 }
 
 static void ref_gpu_owned_erase_contained(std::map<uint64_t, std::pair<uint64_t, uint64_t>>& m,
@@ -298,6 +314,7 @@ static void test_gpu_owned_fuzz() {
             const uint64_t gpu = (rng() % 420) * 0x1000ULL;
             const uint64_t n = (rng() % 12 + 1) * 0x1000ULL;
             CHECK(bt.owned_since(gpu, n) == ref_gpu_owned_since(ref, gpu, n));
+            CHECK(legacy_owned_since(ref, gpu, n) == ref_gpu_owned_since(ref, gpu, n));
         } else {
             // round-trip sync_from / sync_to
             std::map<uint64_t, std::pair<uint64_t, uint64_t>> tmp_ref;
@@ -395,9 +412,73 @@ static void test_tex_get_memo() {
     CHECK(memo.lookup(same_set[1], dgen) == nullptr);
 }
 
+// A leaf's first span cut short at its start by a write the leaf before took in (absorbed into its last span, or inserted
+// there): the leaf's min_lo has to follow, or newest() picks it for addresses that are now the leaf before's, steps back
+// one span only, and misses the write (a GPU write into a texture's storage not seen: the texture not read again)
+static void test_write_history_first_span_clipped() {
+    for (int c = 0; c < 2; ++c) {
+        GpuWriteHistory ref;
+        GpuWriteHistoryBTree bt;
+        // 128 spans, values 1 and 2 in turn: sync_from packs 64 a leaf, [0x3F00, 0x3F80) v2 ends L0, [0x4000, 0x4080) v1 starts L1
+        for (int i = 0; i < 128; ++i) {
+            const uint64_t lo = static_cast<uint64_t>(i) * 0x100ULL;
+            ref.record(lo, lo + 0x80ULL, (i % 2) + 1);
+        }
+        ref.complete(2);
+        bt.sync_from(ref);
+        CHECK(bt.leaf_count() == 2);
+        const uint64_t steps[3][3] = {
+            // c == 0: same value as L0's last, reaching into L1's first (absorbed into L0); c == 1: another value from L0's
+            // second last on, over L1's first start (inserted in L0)
+            {c == 0 ? 0x3F80ULL : 0x3E80ULL, 0x4040ULL, c == 0 ? 2ULL : 3ULL},
+            {c == 0 ? 0x4010ULL : 0x4020ULL, c == 0 ? 0x4030ULL : 0x4030ULL, 4},   // (a write between L1's old start and its new one)
+            {0x4012ULL, 0x4014ULL, 5},
+        };
+        for (const auto& s : steps) {
+            ref.record(s[0], s[1], s[2]);
+            bt.record(s[0], s[1], s[2]);
+            ref.complete(s[2]);
+            bt.complete(s[2]);
+            for (uint64_t a = 0x3E00ULL; a < 0x4200ULL; a += 2)
+                CHECK(bt.newest(a, a + 2) == ref.newest(a, a + 2));
+        }
+    }
+}
+
+// A render target drawn inside a bigger one drawn before it (texture_rendered keeps both): a texture over the bigger one's
+// storage past the smaller one is still storage the GPU drew, and the bigger one's generation counts
+static void test_gpu_owned_nested() {
+    for (int many = 0; many < 2; ++many) {
+        std::map<uint64_t, std::pair<uint64_t, uint64_t>> ref;
+        GpuOwnedBTree bt;
+        ref_span = 0;
+        ref_gpu_owned_insert(ref, 0x100000ULL, 0x900000ULL, 5);
+        bt.insert(0x100000ULL, 0x900000ULL, 5);
+        // one smaller target inside, or 300 (the bigger one then leaves behind in an earlier leaf)
+        for (int i = 0; i < (many ? 300 : 1); ++i) {
+            const uint64_t lo = 0x200000ULL + static_cast<uint64_t>(i) * 0x2000ULL;
+            ref_gpu_owned_insert(ref, lo, lo + 0x1000ULL, 6 + i);
+            bt.insert(lo, lo + 0x1000ULL, 6 + i);
+        }
+        const uint64_t q[4][2] = {{0x800000ULL, 0x1000ULL}, {0x200800ULL, 0x2000ULL}, {0x200000ULL, 0x1000ULL},
+                                  {0x8FF000ULL, 0x2000ULL}};
+        const uint64_t want[4] = {5, 5, 5, 0};   // (the last one runs past the bigger target: not all the GPU's)
+        for (int k = 0; k < 4; ++k) {
+            CHECK(ref_gpu_owned_since(ref, q[k][0], q[k][1]) == want[k]);
+            CHECK(bt.owned_since(q[k][0], q[k][1]) == want[k]);
+            CHECK(legacy_owned_since(ref, q[k][0], q[k][1]) == want[k]);
+        }
+        GpuOwnedBTree synced;   // (and once moved over from the map, as a switch of the mode does)
+        synced.sync_from(ref);
+        for (int k = 0; k < 4; ++k) CHECK(synced.owned_since(q[k][0], q[k][1]) == want[k]);
+    }
+}
+
 int main() {
     test_write_history_fuzz();
+    test_write_history_first_span_clipped();
     test_write_history_eviction_and_overflow();
+    test_gpu_owned_nested();
     test_gpu_owned_fuzz();
     test_tex_get_memo();
     std::printf("PASS: GpuWriteHistoryBTree (20k fuzz + eviction + overflow), GpuOwnedBTree (20k fuzz + MRU + eviction), TexGetMemo (64x2 LRU + destroy_gen + raw keys)\n");
@@ -543,11 +624,18 @@ def main():
 
     header_src = (ROOT / "gpu/vk/tex_btree_get_fast.h").read_text(encoding="utf-8")
     gwh_src = (ROOT / "gpu/vk/gpu_write_history.h").read_text(encoding="utf-8")
+    tex_src = (ROOT / "gpu/vk/vk_texture.cpp").read_text(encoding="utf-8")
+    # (the renderer's own gpu_owned_since, cut out of vk_texture.cpp, over a map and the longest range the test keeps)
+    legacy_src = ("#pragma once\nnamespace legacy {\n"
+                  "std::map<uint64_t, std::pair<uint64_t, uint64_t>> gpu_owned;\n"
+                  "uint64_t gpu_owned_span = 0;\n"
+                  + block(tex_src, "uint64_t gpu_owned_since(uint64_t gpu, uint64_t n) {") + "\n}\n")
 
     with tempfile.TemporaryDirectory(prefix="tex-btree-fast-") as tmp_dir:
         tmp = Path(tmp_dir)
         (tmp / "gpu_write_history.h").write_text(gwh_src, encoding="utf-8")
         (tmp / "tex_btree_get_fast.h").write_text(header_src, encoding="utf-8")
+        (tmp / "legacy_owned.h").write_text(legacy_src, encoding="utf-8")
         (tmp / "fixture.cpp").write_text(FIXTURE, encoding="utf-8")
 
         exe = tmp / ("fixture.exe" if os.name == "nt" else "fixture")
@@ -568,6 +656,7 @@ def main():
             vdir.mkdir()
             (vdir / "gpu_write_history.h").write_text(gwh_src, encoding="utf-8")
             (vdir / "tex_btree_get_fast.h").write_text(header_src.replace(old, new), encoding="utf-8")
+            (vdir / "legacy_owned.h").write_text(legacy_src, encoding="utf-8")
             (vdir / "fixture.cpp").write_text(FIXTURE, encoding="utf-8")
             vexe = vdir / ("fixture.exe" if os.name == "nt" else "fixture")
             cr = subprocess.run([*cxx_cmd, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Wno-unused-variable",
@@ -580,6 +669,11 @@ def main():
             if rr.returncode == 0:
                 raise SystemExit(f"FAIL: {name} unexpectedly passed!")
             print(f"{name}: caught ({rr.stderr.strip().splitlines()[0]})")
+
+    # (texture_rendered keeps the longest range noted, in every mode, for the renderer's gpu_owned_since checked above)
+    rendered = block(tex_src, "void texture_rendered(Texture* tex) {")
+    assert "gpu_owned_span = std::max(gpu_owned_span, hi - lo);" in rendered.split("if (mode != 1)")[0], \
+        "texture_rendered no longer notes gpu_owned_span before the per-mode inserts"
 
 
 if __name__ == "__main__":

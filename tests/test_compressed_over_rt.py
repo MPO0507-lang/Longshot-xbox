@@ -66,11 +66,12 @@ OWNED = r'''#include <algorithm>
 #include <cstdio>
 #include <map>
 static std::map<uint64_t, std::pair<uint64_t, uint32_t>> gpu_owned;
+static uint64_t gpu_owned_span = 0;   // (the longest range in, as texture_rendered keeps it)
 FUNCTION
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); return 1; } } while (0)
 static void set(std::initializer_list<std::pair<uint64_t, uint64_t>> r) {
     gpu_owned.clear();
-    for (auto& x : r) gpu_owned[x.first] = {x.second, 5};
+    for (auto& x : r) gpu_owned[x.first] = {x.second, 5}, gpu_owned_span = std::max<uint64_t>(gpu_owned_span, x.second - x.first);
 }
 int main() {
     set({{0x0, 0x3000}, {0x2000, 0x4000}});   /* (overlapping, with [0x4000, 0x5000) never drawn) */
@@ -81,6 +82,8 @@ int main() {
     CHECK(gpu_owned_since(0x1000, 0x4000) == 5);
     set({{0x1000, 0x2000}, {0x3000, 0x5000}});   /* (a gap) */
     CHECK(gpu_owned_since(0x1000, 0x4000) == 0);
+    set({{0x0, 0x9000}, {0x2000, 0x3000}});   /* (a smaller target drawn inside a bigger one: the bigger one still covers past it) */
+    CHECK(gpu_owned_since(0x5000, 0x1000) == 5);
     set({});
     CHECK(gpu_owned_since(0x1000, 0x4000) == 0);
     std::printf("PASS: gpu_owned_since counts overlapping render-target ranges once: a gap never drawn is not the GPU's\n");
