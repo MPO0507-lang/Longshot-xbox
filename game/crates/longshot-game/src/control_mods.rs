@@ -58,7 +58,7 @@ enum JobState {
     Dropped,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Job {
     ticket: i32,
     kind: Kind,
@@ -366,7 +366,7 @@ impl Jobs {
         loader: &mut Loader,
         scripts: &mut QuickJsHost,
     ) {
-        let Some(j) = take(ticket) else { return };
+        let Some(j) = forget(ticket) else { return };
         match j.kind {
             Kind::Test if j.phase == 1 => scripts.cancel_tests(),
             // (never left off)
@@ -386,17 +386,44 @@ impl Jobs {
         scripts: &mut QuickJsHost,
     ) {
         let Some(mut j) = take(ticket) else { return };
-        let done = run(main, &mut j, services, loader, scripts);
-        let mut g = lock();
-        if let Some(d) = done {
-            j.state = JobState::Done(d);
+        // (dropped since this frame's look at the jobs: not started now, let go of at the next frame)
+        if j.state == JobState::Dropped {
+            return;
         }
-        g.jobs.push(j);
+        let done = run(main, &mut j, services, loader, scripts);
+        put_back(j, done);
     }
 }
 
-/// The job of that ticket taken out of the list while the main thread works on it (put back by its caller).
+/// A copy of the job of that ticket for the main thread to work on ([`put_back`] writes it back): the job stays in
+/// the list meanwhile, so the bridge's `mod_job` still answers it waits, its `mod_drop` still finds it, and the
+/// jobs at once still count it.
 fn take(ticket: i32) -> Option<Job> {
+    lock().jobs.iter().find(|j| j.ticket == ticket).cloned()
+}
+
+/// The main thread's copy of a job written back over the job (`done`: its reply). One the bridge dropped meanwhile
+/// stays dropped, for the next frame to let go of what it holds, or is forgotten when it is done.
+fn put_back(mut j: Job, done: Option<Reply>) {
+    let mut g = lock();
+    let Some(at) = g.jobs.iter().position(|x| x.ticket == j.ticket) else { return };
+    if g.jobs[at].state == JobState::Dropped {
+        if done.is_some() {
+            g.jobs.remove(at);
+        } else {
+            j.state = JobState::Dropped;
+            g.jobs[at] = j;
+        }
+        return;
+    }
+    if let Some(d) = done {
+        j.state = JobState::Done(d);
+    }
+    g.jobs[at] = j;
+}
+
+/// The job of that ticket taken out of the list for good.
+fn forget(ticket: i32) -> Option<Job> {
     let mut g = lock();
     let at = g.jobs.iter().position(|j| j.ticket == ticket)?;
     Some(g.jobs.remove(at))
@@ -691,5 +718,27 @@ mod tests {
         assert_eq!(job(t)["state"], "waiting", "a job being stepped is not let go");
         drop(held);
         lock().jobs.retain(|j| j.ticket != t);
+    }
+
+    /// A job the bridge drops while the main thread steps it stays dropped, where its step left it (the next frame lets
+    /// go of what it holds), or is forgotten when that step finished it.
+    #[test]
+    fn a_job_dropped_while_stepped_is_let_go_after() {
+        let state = |t: i32| lock().jobs.iter().find(|j| j.ticket == t).map(|j| (j.state.clone(), j.phase));
+        for done in [None, Some(Ok(json!({})))] {
+            let t = ask(Kind::Restart, "me/dropped", None).unwrap();
+            lock().jobs.iter_mut().find(|j| j.ticket == t).unwrap().state = JobState::Running;
+            let mut held = take(t).unwrap();
+            held.phase = 1;
+            drop_job(t);
+            let finished = done.is_some();
+            put_back(held, done);
+            if finished {
+                assert_eq!(state(t), None, "done as it was dropped: forgotten");
+            } else {
+                assert_eq!(state(t), Some((JobState::Dropped, 1)), "its mod stopped: let go of at the next frame");
+                lock().jobs.retain(|j| j.ticket != t);
+            }
+        }
     }
 }
