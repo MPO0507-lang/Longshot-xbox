@@ -504,6 +504,85 @@ fn a_wrap_site_lifts_its_function_under_the_host_s_wrapper() {
 }
 
 #[test]
+fn a_native_piece_lifts_its_body_as_it_is_under_a_thin_wrapper() {
+    let img = image(&[ADD_X0_1, ADD_X0_1, RET, ADD_X0_1, RET]).with_patch_ranges(Some(Vec::new()));
+    let p = plan(&[(BASE, 3), (BASE + 12, 2)]);
+    let native = site("t.piece", BASE, Point::Entry { can_return: true }, Hook::Native { area: "t".into() }, vec![]);
+    let e = edits_of(&img, &p, vec![native], &[]);
+    assert_eq!(e.keys().copied().collect::<Vec<_>>(), [BASE], "the other function has no edit");
+    let l = lifted(&img, &p, &e, BASE);
+    // (the body exactly as the function lifts without the row, under the body's name)
+    let mut plain = Program::new(&img, &p, &NONE).lift(BASE).unwrap().body;
+    plain.set_symbol(format!("f_1{BASE:08x}"));
+    assert_eq!(Program::new(&img, &p, &e).lift(BASE).unwrap().body, plain);
+    // (the other function's lift is the same as without the row)
+    assert_eq!(
+        Program::new(&img, &p, &e).lift(BASE + 12).unwrap(),
+        Program::new(&img, &p, &NONE).lift(BASE + 12).unwrap()
+    );
+    let w = l.wrapper.expect("a wrapper");
+    assert_eq!(w.name(), format!("f_{BASE:08x}"));
+    let mut m = llvm::Module::new(llvm::Options::default());
+    for f in [&l.body, &w] {
+        m.add(f, llvm::Runs::default());
+    }
+    let text = m.finish();
+    let wrapper = &text[text.find(&format!("define void @f_{BASE:08x}(")).expect("the wrapper's definition")..];
+    let wrapper = &wrapper[..wrapper.find("\n}\n").unwrap()];
+    for want in [
+        "load volatile i8, ptr @hos_native_t".to_string(),
+        format!("call void @native_t_piece(ptr %c, ptr @f_1{BASE:08x})"),
+        format!("call void @native_check_t_piece(ptr %c, ptr @f_1{BASE:08x})"),
+        format!("musttail call void @f_1{BASE:08x}(ptr %c)"),
+    ] {
+        assert!(wrapper.contains(&want), "{want} not in\n{wrapper}");
+    }
+    assert!(
+        !wrapper.contains("store"),
+        "the wrapper writes no guest state: the body's own prologue is after it\n{wrapper}"
+    );
+    // (compiled as the lifted units are from -O1, it has no frame and calls nothing: the adapter and the check entry
+    // are jumps to. The body here is small enough for the compiler to take in; the game's are not)
+    if let Some(clang) = clang() {
+        let dir = std::env::temp_dir().join(format!("longshot-builder-native-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("w.ll"), &text).unwrap();
+        let out = std::process::Command::new(clang)
+            .args(["-S", "-O1", "-Wno-override-module", "-mcx16", "-o", "-"])
+            .arg(dir.join("w.ll"))
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let asm = String::from_utf8_lossy(&out.stdout);
+        let at = asm.find(&format!("f_{BASE:08x}:")).expect("the wrapper's code");
+        let end = asm[at..].find("-- End function").expect("its end");
+        let code = &asm[at..at + end];
+        for frame in ["call", "push"] {
+            let has = code.lines().any(|l| l.starts_with('\t') && l.trim_start().starts_with(frame));
+            assert!(!has, "the wrapper has a {frame}:\n{code}");
+        }
+        for to in ["native_t_piece", "native_check_t_piece"] {
+            let jumps = code.lines().any(|l| l.trim_start().starts_with("jmp") && l.contains(to));
+            assert!(jumps, "no jump to {to}:\n{code}");
+        }
+    }
+}
+
+#[test]
+fn a_patched_native_piece_lifts_as_it_would_without_the_row() {
+    let p = plan(&[(BASE, 3)]);
+    let native = site("t.piece", BASE, Point::Entry { can_return: true }, Hook::Native { area: "t".into() }, vec![]);
+    for ranges in [Some(vec![(8, 12)]), None] {
+        let img = image(&[ADD_X0_1, ADD_X0_1, RET]).with_patch_ranges(ranges);
+        let e = edits_of(&img, &p, vec![native.clone()], &[]);
+        assert!(e.is_empty(), "{e:?}");
+        assert_eq!(Program::new(&img, &p, &e).lift(BASE).unwrap(), Program::new(&img, &p, &NONE).lift(BASE).unwrap());
+        assert_eq!(Program::new(&img, &p, &e).inputs(BASE), Program::new(&img, &p, &NONE).inputs(BASE));
+    }
+}
+
+#[test]
 fn an_entry_hook_asks_the_host_first_from_its_size_on() {
     let img = image(&[ADD_X0_1, RET]);
     let p = plan(&[(BASE, 2)]);
@@ -529,11 +608,17 @@ static int answer, calls;
 static uint64_t seen;
 static int cb(Ctx *c) { calls++; seen = c->x[0]; return answer; }
 static int cb_set(Ctx *c) { calls++; c->x[0] = 100; return 0; }
+/* a native piece of the area t: its byte, its adapter (answers `answer`, x0 = 50 when it does, else runs the body), its
+   check entry (runs the body it is given) */
+volatile uint8_t hos_native_t;
+static int adapted, checked;
+void native_t_piece(Ctx *c, void (*body)(Ctx *)) { adapted++; if (answer) c->x[0] = 50; else body(c); }
+void native_check_t_piece(Ctx *c, void (*body)(Ctx *)) { checked++; body(c); }
 #define SITE(id, fn) volatile uint8_t hos_site_on_##id; int (*volatile hos_site_fn_##id)(Ctx *) = fn;
 SITE(t_skip, cb) SITE(t_may, cb) SITE(t_take, cb) SITE(t_swap, cb_set) SITE(t_jump, cb) SITE(t_ret, cb)
 volatile uint32_t hos_mul;
 void f_80000000(Ctx *); void f_80000008(Ctx *); void f_80000014(Ctx *); void f_80000020(Ctx *);
-void f_80000028(Ctx *); void f_80000034(Ctx *); void f_8000003c(Ctx *);
+void f_80000028(Ctx *); void f_80000034(Ctx *); void f_8000003c(Ctx *); void f_80000044(Ctx *);
 static int bad;
 #define CHECK(what, cond) do { if (!(cond)) { printf("FAIL %s\n", what); bad = 1; } } while (0)
 static uint64_t run(void (*f)(Ctx *), uint64_t x0, int on, int yes) {
@@ -573,6 +658,19 @@ int main(void) {
         memset(&c, 0, sizeof c); c.v[0][0] = 0x1234; hos_mul = 0; f_8000003c(&c);
         CHECK("mul off", c.v[0][0] == 0x1234);
     }
+    /* a native piece: 1 asks the adapter (its answer returns; a decline runs the body), 2 the check entry, 0 the body */
+    {
+        struct { uint8_t byte; int yes; uint64_t x0; int adapted, checked; const char *what; } t[] = {
+            {1, 1, 50, 1, 0, "native on, answered"}, {1, 0, 6, 1, 0, "native on, declined"},
+            {2, 1, 6, 0, 1, "native check"}, {0, 1, 6, 0, 0, "native off"}, {3, 1, 6, 0, 0, "native, another value"},
+        };
+        for (unsigned i = 0; i < sizeof t / sizeof *t; i++) {
+            Ctx c; memset(&c, 0, sizeof c); c.x[0] = 5; answer = t[i].yes; adapted = checked = 0;
+            hos_native_t = t[i].byte;
+            f_80000044(&c);
+            CHECK(t[i].what, c.x[0] == t[i].x0 && adapted == t[i].adapted && checked == t[i].checked);
+        }
+    }
     return bad;
 }
 "#;
@@ -591,10 +689,11 @@ fn the_hooks_behave_as_the_old_c_did() {
         ADD_X0_1, ADD_X0_1, RET, // f5: jump
         ADD_X0_1, RET, // f6: return
         ADD_X0_1, RET, // f7: mul_f32
+        ADD_X0_1, RET, // f8: a native piece
     ];
-    let img = image(&words);
-    let f = [BASE, BASE + 8, BASE + 0x14, BASE + 0x20, BASE + 0x28, BASE + 0x34, BASE + 0x3c];
-    let p = plan(&[(f[0], 2), (f[1], 3), (f[2], 3), (f[3], 2), (f[4], 3), (f[5], 2), (f[6], 2)]);
+    let img = image(&words).with_patch_ranges(Some(Vec::new()));
+    let f = [BASE, BASE + 8, BASE + 0x14, BASE + 0x20, BASE + 0x28, BASE + 0x34, BASE + 0x3c, BASE + 0x44];
+    let p = plan(&[(f[0], 2), (f[1], 3), (f[2], 3), (f[3], 2), (f[4], 3), (f[5], 2), (f[6], 2), (f[7], 2)]);
     let mul = Hook::Rule { rule: Rule::MulF32, value: "mul".into(), symbol: "hos_mul".into() };
     let e = edits_of(
         &img,
@@ -613,6 +712,7 @@ fn the_hooks_behave_as_the_old_c_did() {
                 mul,
                 vec![arg(RegClass::S, 0, ArgType::F32, "out"), arg(RegClass::S, 1, ArgType::F32, "in")],
             ),
+            site("t.piece", f[7], Point::Entry { can_return: true }, Hook::Native { area: "t".into() }, vec![]),
         ],
         &[(f[4], f[4] + 8)],
     );
