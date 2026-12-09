@@ -99,7 +99,8 @@ fn slot_file_of(g: &Game, id: &str, slot: i64) -> Option<J> {
     serde_json::from_slice(&b).ok()
 }
 
-/// The mod a storage call is about: the tested one, or (`mod`) a mod `addMod` runs beside it, with its version.
+/// The mod a storage call is about: the tested one, or (`mod`) a mod `addMod` runs beside it or a system mod it
+/// depends on, with its version.
 fn storage_mod(g: &Game, a: &J) -> Result<(String, String), String> {
     match a["mod"].as_str() {
         None => Ok((g.id.clone(), g.manifest.version.to_string())),
@@ -108,6 +109,8 @@ fn storage_mod(g: &Game, a: &J) -> Result<(String, String), String> {
             .iter()
             .find(|m| m.id == id)
             .map(|m| (m.id.clone(), m.manifest.version.to_string()))
+            // (or a system mod run beside it: `game.systemMod(name)`'s store)
+            .or_else(|| g.systems.iter().find(|m| m.id == id).map(|m| (m.id.clone(), m.manifest.version.to_string())))
             .ok_or_else(|| format!("no added mod {id:?}")),
     }
 }
@@ -533,6 +536,11 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                 m.off = true;
             }
             Ok(json!({ "id": m.id }))
+        }
+        "systemContent" => {
+            let name = str_of(&a["name"], "systemMod(name): the name")?;
+            let m = g.systems.iter().find(|m| m.name == name).ok_or("systemMod: no such system mod")?;
+            Ok(m.content.clone().unwrap_or(J::Null))
         }
         "systemSetSetting" => {
             let name = str_of(&a["name"], "systemMod(name): the name")?;

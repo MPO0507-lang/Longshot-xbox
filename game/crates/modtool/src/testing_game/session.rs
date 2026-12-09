@@ -158,6 +158,8 @@ pub struct SystemMod {
     pub off: bool,
     /// Its settings set before it started.
     pub settings_waiting: Vec<(String, String)>,
+    /// Its content stage's report (as the tested mod's `game.content`), once it ran.
+    pub content: Option<serde_json::Value>,
 }
 
 /// A system mod's folder: beside the game (`system_mods/<name>`), else this checkout's `game/mods/<name>`.
@@ -167,30 +169,42 @@ fn system_dir(name: &str) -> Option<PathBuf> {
     [beside, Some(checkout)].into_iter().flatten().find(|d| api::manifest::file::has(d))
 }
 
-/// The system mods `manifest` depends on, or reads a setting of (`"reads"`), that this build has.
+/// The system mods `manifest` depends on, or reads a setting of (`"reads"`), that this build has, and the system mods
+/// those depend on, each after the ones it depends on (the order they start in, as the resolver orders the game's).
 fn systems_of(manifest: &ModManifest) -> Vec<SystemMod> {
     let mut out: Vec<SystemMod> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
     let deps = manifest.dependencies.iter().map(|d| d.id.as_str());
     let reads = manifest.reads.iter().filter_map(|r| r.split_once(':').map(|(m, _)| m));
     for id in deps.chain(reads) {
-        if out.iter().any(|m| m.id == id) {
-            continue;
-        }
-        let Some(name) = id.strip_prefix("system/") else { continue };
-        let Some(root) = system_dir(name) else { continue };
-        let Ok(Some(file)) = api::manifest::file::read(&root, 1 << 20) else { continue };
-        let Ok(m) = api::manifest::parse_toml(&file.text, api::manifest::Reader::System) else { continue };
-        let root = std::fs::canonicalize(&root).unwrap_or(root);
-        out.push(SystemMod {
-            name: name.to_owned(),
-            id: id.to_owned(),
-            root,
-            manifest: Arc::new(m),
-            off: false,
-            settings_waiting: Vec::new(),
-        });
+        system_and_its_own(id, &mut seen, &mut out);
     }
     out
+}
+
+/// The system mod `id` put in `out` after the system mods it depends on (`seen`: the ids already looked at).
+fn system_and_its_own(id: &str, seen: &mut Vec<String>, out: &mut Vec<SystemMod>) {
+    if seen.iter().any(|s| s == id) {
+        return;
+    }
+    seen.push(id.to_owned());
+    let Some(name) = id.strip_prefix("system/") else { return };
+    let Some(root) = system_dir(name) else { return };
+    let Ok(Some(file)) = api::manifest::file::read(&root, 1 << 20) else { return };
+    let Ok(m) = api::manifest::parse_toml(&file.text, api::manifest::Reader::System) else { return };
+    for d in m.dependencies.iter().filter(|d| d.kind != api::manifest::DepKind::Incompatible) {
+        system_and_its_own(d.id.as_str(), seen, out);
+    }
+    let root = std::fs::canonicalize(&root).unwrap_or(root);
+    out.push(SystemMod {
+        name: name.to_owned(),
+        id: id.to_owned(),
+        root,
+        manifest: Arc::new(m),
+        off: false,
+        settings_waiting: Vec::new(),
+        content: None,
+    });
 }
 
 impl Game {
@@ -660,6 +674,28 @@ impl Session {
             let grants: Grants = m.all_permissions().map(|(p, _)| p.clone()).collect();
             self.services.perms.get_mut().listed(id.as_str(), Some(list.as_str()), true);
             self.services.set_mod_root(&id, Some(root.clone()));
+            if let Some(folder) = &m.anchor {
+                // (a campaign's system: anchored at the campaign, the tested mod or one added, as the loader anchors
+                // it at the campaign that names it)
+                let anchored = self.campaign_root().map(|c| c.join(folder));
+                if anchored.is_none() {
+                    host_sys::log::warn(&format!("mods: {id}: no campaign for its anchored folder \"{folder}\""));
+                }
+                self.services.set_files_root(&id, anchored);
+            }
+            // (its content stage, as the loader runs every mod's at the game's start: what it declares is in the game)
+            if let Some(module) = m.content.clone() {
+                self.services.perms.get_mut().started(id.as_str(), grants.clone());
+                let lang = m.default_language.clone().unwrap_or_default();
+                let saved = grants.holds(api::bindings::Permission::SaveFlags);
+                let actors = self.game.borrow().romfs_actors.clone();
+                let r = super::content::stage(&self.services, &id, &root, &module, &lang, saved, actors.as_deref());
+                self.services.perms.get_mut().gone(id.as_str());
+                self.game.borrow().reader.staged(&r["outputs"]);
+                if let Some(sm) = self.game.borrow_mut().systems.iter_mut().find(|sm| sm.id == id.as_str()) {
+                    sm.content = Some(r);
+                }
+            }
             self.services.mod_starting(&self.main, &id, &m, &grants, true);
             for (key, json) in settings {
                 self.services.menu_setting(&self.main, id.as_str(), &key, Some(json.as_str()));

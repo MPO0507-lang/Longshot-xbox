@@ -871,7 +871,11 @@
       mod(id) {
         if (id === info.id)
           return self();
-        return standIns.get(id)?.s ?? added.get(id) ?? null;
+        const beside = standIns.get(id)?.s ?? added.get(id);
+        if (beside || !id.startsWith("system/"))
+          return beside ?? null;
+        // (a system mod the tested mod depends on, run beside it: systemMod's handle)
+        try { return self().systemMod(id); } catch { return null; }
       },
       get modDir() { return info.modDir; },
       get manifest() { return info.manifest; },
@@ -1222,8 +1226,9 @@
         };
       },
       systemMod(name, { off = false } = {}) {
+        name = name.replace(/^system\//, "");
         const { id } = call("systemMod", { name, off });
-        return {
+        const m = {
           id,
           setSetting(key, value) {
             call("systemSetSetting", { name, id: key, value });
@@ -1232,7 +1237,15 @@
           get logs() {
             return call("logs", { mod: id }).filter((l) => !/^fault in |^stopped after /.test(l.text));
           },
+          get faults() { return faultsIn(call("logs", { mod: id })); },
+          /** Its content stage's report, as the tested mod's game.content (null: it has no content module) */
+          get content() { return call("systemContent", { name }); },
+          /** Its own store's data, as the tested mod's storedData */
+          storedData(scope, slot) { return call("storedData", { scope, slot: slot ?? null, mod: id }); },
+          /** Its own store's file, as an earlier run left it, as the tested mod's seedStorage */
+          seedStorage(scope, data, options = {}) { call("seedStorage", { scope, data, options, mod: id }); return m; },
         };
+        return m;
       },
       saveGame(slot) {
         call("saveGame", { slot: slot ?? null });

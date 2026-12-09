@@ -1653,6 +1653,89 @@ log.info(`lib reads ${files.list("things").join(",")}`);"#,
     passes(&s, "c");
 }
 
+/// A campaign made of system mods: the system mods it names start beside it as the game's loader starts them, in
+/// dependency order (the ones they depend on too), each with an `anchor` anchored at the campaign and its content
+/// module run before its entry; `game.systemMod(name)` and `game.mod("system/<name>")` reach its log, content report
+/// and store. (The two system mods are written beside this test's program, where the fake game finds a build's own.)
+#[test]
+fn a_campaign_made_of_system_mods_is_played_whole() {
+    let systems = std::env::current_exe().unwrap().parent().unwrap().join("system_mods");
+    let (lamps, first) = (systems.join("zz-test-lamps"), systems.join("zz-test-first"));
+    let put = |dir: &Path, file: &str, text: &str| {
+        std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(file), text).unwrap();
+    };
+    for d in [&lamps, &first] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+    put(
+        &first,
+        "mod.toml",
+        &crate::testing::toml_of(r#"{ "id": "system/zz-test-first", "name": "First", "version": "1.0.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": [], "exports": ["ready"], "system": { "enabled": "with-mods", "required": false } }"#),
+    );
+    put(&first, "src/main.js", "import log from \"longshot/log\";\nlog.info(\"first started\");\nexport const ready = () => true;");
+    put(
+        &lamps,
+        "mod.toml",
+        &crate::testing::toml_of(r#"{ "id": "system/zz-test-lamps", "name": "Lamps", "version": "1.0.0", "api": "0.1", "runtime": "js",
+  "content": "src/content.js", "entry": "src/main.js", "anchor": "data", "permissions": ["content.add", "storage"],
+  "dependencies": ["system/zz-test-first"], "multiplayer": "all", "system": { "enabled": "with-mods", "required": false } }"#),
+    );
+    put(
+        &lamps,
+        "src/content.js",
+        "import { item } from \"longshot/content\";\nimport files from \"longshot/files\";\n\
+         item({ id: JSON.parse(files.textSync(\"things/one.json\")).id, from: \"Item_Test\" });",
+    );
+    put(
+        &lamps,
+        "src/main.js",
+        "import log from \"longshot/log\";\nimport files from \"longshot/files\";\nimport { load } from \"longshot/mods\";\n\
+         import { save } from \"longshot/storage\";\n\
+         log.info(`lamps reads ${files.list(\"things\").join(\",\")}; first ready ${await (await load(\"system/zz-test-first\")).ready()}; kept ${JSON.stringify(save.get(\"lit\") ?? null)}`);",
+    );
+    for d in [&lamps, &first] {
+        let text = std::fs::read_to_string(d.join("mod.toml")).unwrap();
+        api::manifest::parse_toml(text.as_bytes(), api::manifest::Reader::System).unwrap_or_else(|e| panic!("{}: {e}", d.display()));
+    }
+    let s = Scratch::new("campaign-of-system-mods");
+    s.write(
+        "c/mod.toml",
+        crate::testing::toml_of(r#"{ "id": "local/c", "name": "C", "version": "0.1.0", "api": "0.1", "multiplayer": "all",
+  "saves": "separate", "dependencies": ["system/zz-test-lamps"], "campaign": { "title": "C" } }"#),
+    );
+    s.write("c/data/things/one.json", r#"{ "id": "Lamp" }"#);
+    s.write(
+        "c/test/t.test.js",
+        r#"export default {
+  "the campaign's system mods: anchored at its data, their content made, in dependency order, their store reached": async (game, assert) => {
+    const lamps = game.systemMod("zz-test-lamps");
+    assert.equal(game.mod("system/zz-test-lamps").id, "system/zz-test-lamps");
+    lamps.seedStorage("save", { lit: 3 }, { slot: 0 });
+    game.loadSlot(0);
+    game.enterMap("test-shop");
+    await game.start();
+    await game.frames(4);
+    assert.equal(lamps.content?.error, null, `its content stage ran: ${JSON.stringify(lamps.content)}`);
+    assert.ok(String(lamps.content?.names?.Lamp).endsWith("_Lamp"), "the campaign's data made its item");
+    assert.deepEqual(game.mod("system/zz-test-first").logs.map((l) => l.text), ["first started"], "the system mod it depends on started too");
+    assert.deepEqual(lamps.logs.map((l) => l.text), ["lamps reads things/one.json; first ready true; kept 3"]);
+    assert.deepEqual(lamps.faults, []);
+    assert.deepEqual(lamps.storedData("save", 0), { lit: 3 });
+  },
+};"#,
+    );
+    let r = run(&s.path().join("c"), None, false, &mut |_| {}).expect("a run");
+    for d in [&lamps, &first] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+    for t in &r.tests {
+        assert_eq!(t.status, Status::Passed, "{}: {}", t.name, t.message);
+    }
+    assert_eq!(r.tests.len(), 1);
+}
+
 #[test]
 fn a_system_mod_inspects_the_mods_beside_it_and_its_controls_are_listed() {
     let s = Scratch::new("inspect");

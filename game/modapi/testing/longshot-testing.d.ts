@@ -1163,6 +1163,10 @@ declare module "longshot/testing" {
      * build ships: "discord" or "system/discord". A mod naming one in its dependencies, or one of its settings in
      * "reads", gets it at start() anyway; this reaches its game (its log, its settings: `setSetting` there is what the
      * mod's `settings.get("<mod>:<id>")` reads, and its settings.changed tells). `{ off: true }`: the player switched it off. Before the first frame.
+     * The system mods a mod depends on start in dependency order (theirs included), each anchored at the campaign when
+     * it has an `anchor` and its content module run first, as the game's loader does: a campaign made of system mods is
+     * played whole. The handle also has `faults`, `content` (its content stage's report), `storedData` and
+     * `seedStorage` (its own store), as an added mod's; `game.mod("system/<name>")` gives the same handle.
      */
     systemMod(name: string, options?: Omit<FakeGameOptions, "modDir">): FakeGame;
     /** (`Longshot.exe mod test`) A fake Discord app on the PC at `endpoint` (Discord's first on Linux by default), as the
