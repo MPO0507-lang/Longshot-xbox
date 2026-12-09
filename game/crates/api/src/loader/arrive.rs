@@ -62,8 +62,8 @@ impl Loader {
     /// A manifest row's pin, grants and parts, from the profile's entry of it and the trust file.
     pub(super) fn listed_state(&mut self, i: usize, entry: Option<&ListMod>) {
         let id = self.rows[i].id.clone();
-        let mut granted =
-            trust::granted(entry.and_then(|e| e.raw("granted")), self.trusted(&id).and_then(|e| e.raw("granted")));
+        let saved = self.saved_unsafe(&id);
+        let mut granted = trust::granted(entry.and_then(|e| e.raw("granted")), saved.as_deref());
         let r = &mut self.rows[i];
         r.version = entry.and_then(|e| e.string("version")).flatten();
         if r.system {
@@ -77,9 +77,7 @@ impl Loader {
         if self.tests_on() && !self.rows[i].system {
             // (a mod tested is granted what its manifest lists, as the run asks; of the unsafe tier only what the
             // player's trust file grants it)
-            let trusted = trust::names(
-                &trust::granted(None, self.trusted(&id).and_then(|e| e.raw("granted"))).unwrap_or_default(),
-            );
+            let trusted = trust::names(&trust::granted(None, saved.as_deref()).unwrap_or_default());
             granted = self.manifest(&id).map(|m| {
                 let names: Vec<String> = m
                     .all_permissions()

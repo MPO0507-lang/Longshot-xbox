@@ -473,6 +473,9 @@ pub struct Loader {
     list: ModsList,
     trust: ModsList,
     trust_path: Option<PathBuf>,
+    /// Whether `trust` is the file as last read whole: not while a reading without the lock found it not a list (it
+    /// may be part way through a change), when a copy joining is started with none of its unsafe grants.
+    trust_whole: bool,
     list_bad: bool,
     unsaved: bool,
     /// The trust file's writer, off the frame ([`Loader::trust_keep`]): made at its first change.
@@ -1147,6 +1150,7 @@ impl Loader {
             list,
             trust: ModsList::default(),
             trust_path: None,
+            trust_whole: true,
             list_bad: false,
             unsaved: false,
             trust_saver: None,
@@ -2283,6 +2287,26 @@ impl Loader {
         trust::entry(&self.trust, id, self.from_of(id)?)
     }
 
+    /// The unsafe grants of the mod `id`'s copy last asked of the trust file and still on their way (the file may not
+    /// hold them yet).
+    fn granted_on_its_way(&self, id: &str) -> Option<String> {
+        let copy = copy_key(id, self.from_of(id)?);
+        self.trust_queued.iter().find(|(q, k, _, _)| *q == copy && k == "granted").map(|(_, _, v, _)| v.clone())
+    }
+
+    /// The trust file's unsafe grants the mod `id`'s copy is started with (JSON text): a change of them on its way, as
+    /// asked; else its entry in the file as last read whole. None while the last reading was not whole: the view kept
+    /// from before may name a grant taken back since (BeanBot's L17), so the copy has none and is asked again.
+    pub(super) fn saved_unsafe(&self, id: &str) -> Option<String> {
+        if let Some(v) = self.granted_on_its_way(id) {
+            return Some(v);
+        }
+        if !self.trust_whole {
+            return None;
+        }
+        self.trusted(id).and_then(|e| e.raw("granted")).map(str::to_owned)
+    }
+
     /// The profile's `trust.json`, read at the scan: nothing of a file that is not a
     /// list. In the game's test mode too (read, never written): an unsafe permission is granted a tested mod only when
     /// the player granted it there.
@@ -2298,6 +2322,7 @@ impl Loader {
     /// gone is none. The scan's reading ([`Self::read_trust`]) takes nothing of a file that is not a list.
     fn reread_trust(&mut self) {
         self.trust_path = self.cfg.trust_path();
+        self.trust_whole = true;
         let Some(p) = self.trust_path.clone() else {
             self.trust = ModsList::default();
             return;
@@ -2316,6 +2341,8 @@ impl Loader {
                 Err(why) => why.to_string(),
             },
         };
+        // (kept for the comparisons of changes made from now on; a copy joining meanwhile is not granted from it)
+        self.trust_whole = false;
         log(&format!(
             "mods: {} read again is not a list or cannot be read ({why}): the trust as last read is kept",
             p.display()
@@ -2327,6 +2354,7 @@ impl Loader {
     /// it, which could find another program's write part way and take every grant as none.
     fn trust_seen(&mut self, text: Option<&[u8]>) {
         self.trust = ModsList::default();
+        self.trust_whole = true;
         let (Some(p), Some(text)) = (&self.trust_path, text) else { return };
         match ModsList::parse(text) {
             Ok(t) => self.trust = t,
@@ -2654,9 +2682,8 @@ impl Loader {
         let unsafe_now = trust::granted(None, Some(all)).unwrap_or_else(|| "[]".into());
         // (the last change asked of the trust file while one is on its way, which the file has not reached yet; else the
         // file)
-        let copy = self.row(id).and_then(|i| self.rows[i].from.as_deref()).map(|f| copy_key(id, f));
-        let had = match self.trust_queued.iter().find(|(q, k, _, _)| copy.as_ref() == Some(q) && k == "granted") {
-            Some((_, _, v, _)) => v.clone(),
+        let had = match self.granted_on_its_way(id) {
+            Some(v) => v,
             None => {
                 trust::granted(None, self.trusted(id).and_then(|e| e.raw("granted"))).unwrap_or_else(|| "[]".into())
             }
