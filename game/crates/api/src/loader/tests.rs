@@ -4587,6 +4587,65 @@ fn a_revocation_never_kept_is_said_after_a_later_change_is_kept() {
     );
 }
 
+/// The Mods tab's note of a change not kept goes once a later change makes it, though another program (an Accept)
+/// added a grant of its own to the entry between that change's asking and its write: only the permissions whose
+/// change was not kept are compared with the file.
+#[test]
+fn a_change_made_again_clears_the_note_though_another_grant_was_added_meanwhile() {
+    let mem = Arc::new(MemDisk::new());
+    profile(&mem, &[("a/peek", true)]);
+    let dir = "/p/mods/a/peek";
+    mem.put(
+        format!("{dir}/mod.toml"),
+        format!("{}optionalPermissions = [\"memory.read\", \"memory.write\"]\n", script_mod("a/peek", "")),
+    );
+    mem.put(format!("{dir}/main.js"), "");
+    let from = disk_from(&*mem, dir);
+    let trust =
+        |granted: &str| format!("{{\"mods\":[{{\"id\":\"a/peek\",\"from\":\"{from}\",\"granted\":{granted}}}]}}");
+    mem.put("/p/trust.json", trust("[\"memory.read\",\"memory.write\"]"));
+    let locks = Arc::new(Locks::new(&mem, false));
+    let mut cfg = config(&mem, &[]);
+    cfg.disk = Arc::clone(&locks) as Arc<dyn Disk>;
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&mem) as Arc<dyn Disk>);
+    let mut l = Loader::new(cfg);
+    l.scan();
+    let _ = l.reshade_packs(&[]);
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    for _ in 0..2 {
+        l.frame(&main, &mut services, &mut s);
+    }
+    let answered = |l: &mut Loader, services: &mut Services, s: &mut Scripts| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !l.trust_queued.is_empty() && std::time::Instant::now() < until {
+            l.frame(&main, services, s);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(l.trust_queued.is_empty(), "answered");
+    };
+    let said = |l: &Loader| l.trust_failed.iter().any(|f| f == "a/peek");
+    // (memory.write taken back, its write refused: said)
+    locks.refuse_at.store(1, std::sync::atomic::Ordering::Relaxed);
+    l.tab().edit(Edit::Permission { id: "a/peek".into(), name: "memory.write".into(), on: false });
+    l.frame(&main, &mut services, &mut s);
+    answered(&mut l, &mut services, &mut s);
+    assert!(said(&l), "not kept, and said");
+    // (memory.read taken back too, compared with the file: memory.write's change made with it; the Accept's exefs
+    // added to the entry between its asking and its write)
+    locks.read_hold.store(true, std::sync::atomic::Ordering::Relaxed);
+    l.tab().edit(Edit::Permission { id: "a/peek".into(), name: "memory.read".into(), on: false });
+    l.frame(&main, &mut services, &mut s);
+    wait_until(|| locks.reads_held.load(std::sync::atomic::Ordering::Relaxed) > 0);
+    mem.put("/p/trust.json", trust("[\"memory.read\",\"memory.write\",\"exefs\"]"));
+    locks.read_hold.store(false, std::sync::atomic::Ordering::Relaxed);
+    answered(&mut l, &mut services, &mut s);
+    assert_eq!(l.trust_close(std::time::Duration::from_secs(5)), 0);
+    assert_eq!(trust_entry(&mem, "a/peek", dir).1.as_deref(), Some("[\"exefs\"]"), "{:?}", mem.text("/p/trust.json"));
+    assert!(!said(&l), "made: no longer said");
+}
+
 /// The builder's `profile_changed`, and the frames it takes effect in.
 fn changed_now(l: &mut Loader, main: &MainThread, services: &mut Services, s: &mut Scripts) {
     l.tab().edit(Edit::ProfileChanged);
