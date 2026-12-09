@@ -3,7 +3,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_SETTINGS_LAYOUT 0x919541f82e23640bull   /* the fields' hash: a snapshot of another is refused */
+#define LS_SETTINGS_LAYOUT 0xd5d7fd28542b7de8ull   /* the fields' hash: a snapshot of another is refused */
 #define LS_SETTINGS_ID_BYTES 512
 
 /* The game's settings a native side reads, as the game holds them now: the renderer gets one at its start and at
@@ -222,7 +222,6 @@ typedef struct LsSettings {
     int32_t retire_seconds;                  /* retire_seconds (memory-settings: renderer, at the next start) */
     int32_t sparse_spare_mb;                 /* sparse_spare_mb (memory-settings: renderer, at the next start) */
     int32_t target_pool_mb;                  /* target_pool_mb (memory-settings: renderer, at the next start) */
-    int32_t target_pool_hold;                /* target_pool_hold (memory-settings: renderer, at the next start) */
     int32_t target_reuse_memory;             /* target_reuse_memory (memory-settings: renderer, at the next start) */
     int32_t texture_ahead_us;                /* texture_ahead_us (memory-settings: renderer, at the next start) */
     int32_t upload_budget_us;                /* upload_budget_us (memory-settings: renderer, at the next start) */
@@ -519,7 +518,6 @@ typedef struct LsSettings {
     X(retire_seconds, "retire_seconds") \
     X(sparse_spare_mb, "sparse_spare_mb") \
     X(target_pool_mb, "target_pool_mb") \
-    X(target_pool_hold, "target_pool_hold") \
     X(target_reuse_memory, "target_reuse_memory") \
     X(texture_ahead_us, "texture_ahead_us") \
     X(upload_budget_us, "upload_budget_us") \
