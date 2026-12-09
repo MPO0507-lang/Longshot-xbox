@@ -86,20 +86,37 @@ export const PICKUPS = "pickups";
 /** The pickups submod: it makes each pickup's copy and swaps it for its item once taken. */
 export const PICKUPS_MOD = MODS.pickups;
 
-/** The campaign's pickups, read and checked: ids and flags each once. */
-export function readPickups(read: (file: string) => string = files.textSync): Pickup[] {
-  const out: Pickup[] = [];
+/** The campaign's pickups, read and checked (`checkPickups`). `tiers`: the ids of the campaign's items' tiers, for the
+ *  mods that have read the items (the pickups' own content and entry): what a pickup gives is then checked too. */
+export function readPickups(read: (file: string) => string = files.textSync, tiers?: ReadonlySet<string>): Pickup[] {
+  const all = assetFiles(files.list, dataDir(PICKUPS), "pickup").map((file) => ({ file, pickup: readPickupFile(file, parsed(file, read(file))) }));
+  checkPickups(all, tiers);
+  return all.map((r) => r.pickup);
+}
+
+/** The pickups together: ids and flags each once; the flag a pickup that `appears` lies there by (`<Id>Lies`,
+ *  `liesFlag`) no other pickup's flag, nor another's lies flag; and, with the campaign's tiers given, what each gives
+ *  one of them or an item of the game's (a capital first, as the game names its own: a lower-case name that is no tier
+ *  is a tier's id written wrong, said here and not found as the pickup is taken). */
+export function checkPickups(all: readonly { readonly file: string; readonly pickup: Pickup }[], tiers?: ReadonlySet<string>): void {
   const ids = new Map<string, string>();
   const flags = new Map<string, string>();
-  for (const file of assetFiles(files.list, dataDir(PICKUPS), "pickup")) {
-    const p = readPickupFile(file, parsed(file, read(file)));
+  for (const { file, pickup: p } of all) {
     if (ids.has(p.id)) new At(file).field("id").fail(`the id "${p.id}" is ${ids.get(p.id)}'s too`);
     if (flags.has(p.flag)) new At(file).field("flag").fail(`the flag "${p.flag}" is ${flags.get(p.flag)}'s too`);
     ids.set(p.id, file);
     flags.set(p.flag, file);
-    out.push(p);
+    if (tiers && /^[a-z]/.test(p.gives) && !tiers.has(p.gives)) new At(file).field("gives").fail(`"${p.gives}" is no tier of the campaign's items (the game's items are named as the game names them: Item_Bottle)`);
   }
-  return out;
+  const lies = new Map<string, string>();
+  for (const { file, pickup: p } of all) {
+    const flag = liesFlag(p);
+    if (!flag) continue;
+    const other = flags.get(flag) ?? lies.get(flag);
+    if (other) new At(file).field("id").fail(`"${p.id}" lies there by the flag ${flag}, which is ${other}'s too: another id, or another flag there`);
+    if (flag === p.appears) new At(file).field("appears").fail(`"${flag}" is the flag the pickup itself lies there by: the flag it waits for is another`);
+    lies.set(flag, file);
+  }
 }
 
 /** The game item made of it, as the pickups submod makes it (a copy of the piece of heart: `Obj_<word>_<Id>`, the
