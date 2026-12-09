@@ -51,10 +51,10 @@ def check_source():
         raise SystemExit("keep_store drops copies by bytes before its buffer is made again")
     # (L4: on Windows the cache's memory freed before the shortfall is counted)
     frame = block(src, "void texture_frame(uint64_t completed) {")
-    give_at = frame.find("if (commit_short && keep_give_back()) {")
+    give_at = frame.find("if (keep_give_back()) {")
     if give_at < 0 or not (give_at < frame.find("keep_frame(completed);", give_at)
-                           < frame.find("commit_short = commit_headroom(&commit_free) && commit_free < reserve;", give_at)
-                           < frame.find("if (commit_short) {", give_at)):
+                           < frame.find("if (!commit_headroom(&commit_free)) commit_free = reserve;", give_at)
+                           < frame.find("const uint64_t over = reserve - commit_free;", give_at)):
         raise SystemExit("the commit pressure no longer frees the cache's memory and reads the commit again before the cut")
     shape = block(src, "bool keep_shape(const Texture& t) {")
     # (!t.image_empty: an image made again as BC3 (bc_remake) whose upload failed still has the old blocks' hash, and nothing in it)
@@ -73,7 +73,7 @@ def check_source():
     frame = block(src, "void keep_frame(uint64_t completed) {")
     if "none_left && keep_gone.load" not in frame or "destroy_cached_pool(p);" not in frame:
         raise SystemExit("keep_frame no longer frees the copies' memory once they are all gone")
-    for needle in ("if (commit_short && keep_give_back()) {", "if (over) keep_give_back();"):
+    for needle in ("if (keep_give_back()) {", "if (over) keep_give_back();"):
         if needle not in src:
             raise SystemExit("the memory pressure (Windows' commit, Linux's MemAvailable) no longer gives the Texture RAM "
                              "cache's memory back: " + needle)

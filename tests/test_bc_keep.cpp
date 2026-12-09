@@ -334,6 +334,7 @@ int main() {
         destroyed = 0;
         keep_frame(21);
         expect(kept_bc.size() == 0 && destroyed == 2 && keep_dead.empty(), "a submission dropped: every kept copy dropped");
+        expect(keep_gone && keep_cap() == 0, "a submission dropped: nothing kept again this run (its textures' images may be wrong)");
         keep_frame(22);
         expect(destroyed == 2, "dropped once");
     }

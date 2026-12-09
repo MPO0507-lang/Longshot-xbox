@@ -3983,14 +3983,18 @@ void keep_frame(uint64_t completed) {
     bool none_left;
     {
         std::lock_guard lk(keep_mu);
-        if (drops != drops_seen) {
+        if (drops != drops_seen) {   // (and nothing kept again this run: a texture uploaded in it holds nothing right either,
+            // and kept, its image would come back for the rest of the run where a decode made it again before)
             drops_seen = drops;
             std::vector<KeptBc> dropped;
             kept_bc.clear(dropped);
             keep_dead.insert(keep_dead.end(), dropped.begin(), dropped.end());
-            if (!dropped.empty() && st_kept_dropped_submit++ < 8)
-                logf("vk: BC images kept: a submission was dropped, its copies may not have run: the %zu kept dropped",
-                     dropped.size());
+            if (!keep_gone.exchange(true)) {
+                keep_gone_at.store(steady_ns(), std::memory_order_relaxed);
+                if (st_kept_dropped_submit++ < 8)
+                    logf("vk: Texture RAM cache: a submission was dropped, its uploads and copies may not have run: the %zu "
+                         "kept dropped, none kept again this run", dropped.size());
+            }
         }
         for (auto it = keep_dead.begin(); it != keep_dead.end();) {
             if (it->value <= completed) done.push_back(*it), it = keep_dead.erase(it);
@@ -8685,25 +8689,27 @@ void texture_frame(uint64_t completed) {
     {
         uint64_t commit_free = 0;
         const uint64_t reserve = commit_reserve();
-        // (the Texture RAM cache's memory first: it only saves decodes. What the GPU is done with is freed now, its blocks
-        // too when no copy is in flight, and the commit read again: only what is still short comes off the textures' budget,
-        // not the whole shortfall the cache's own memory made; review of #3183, L4. A copy in flight: the shortfall as read)
-        bool commit_short = reserve && commit_headroom(&commit_free) && commit_free < reserve;
-        if (commit_short && keep_give_back()) {
-            keep_frame(completed);
-            commit_short = commit_headroom(&commit_free) && commit_free < reserve;
-        }
-        if (commit_short) {
-            const uint64_t over = reserve - commit_free;
-            budget = std::min(budget, total_bytes > over ? total_bytes - over : 0);
-            rule_budget = std::min(rule_budget, total_bytes > over ? total_bytes - over : 0);
-            static uint64_t said_at;
-            if (!said_at || frame_no - said_at >= 600) {
-                said_at = frame_no;
-                logf("vk: commit limit near: %llu MB of commit left (reserve %llu MB); the textures' budget down to %llu MB of "
-                     "their %llu MB (RX_VK_COMMIT_RESERVE_MB)", (unsigned long long)(commit_free >> 20),
-                     (unsigned long long)(reserve >> 20), (unsigned long long)(budget >> 20),
-                     (unsigned long long)(total_bytes >> 20));
+        if (reserve && commit_headroom(&commit_free) && commit_free < reserve) {
+            // (the Texture RAM cache's memory first: it only saves decodes. What the GPU is done with is freed now, its
+            // blocks too when no copy is in flight, and the commit read again: only what is still short comes off the
+            // textures' budget, not the shortfall the cache's own memory made; review of #3183, L4. A copy in flight: the
+            // shortfall as read. Not read again: no cut, as when it cannot be read at all)
+            if (keep_give_back()) {
+                keep_frame(completed);
+                if (!commit_headroom(&commit_free)) commit_free = reserve;
+            }
+            if (commit_free < reserve) {
+                const uint64_t over = reserve - commit_free;
+                budget = std::min(budget, total_bytes > over ? total_bytes - over : 0);
+                rule_budget = std::min(rule_budget, total_bytes > over ? total_bytes - over : 0);
+                static uint64_t said_at;
+                if (!said_at || frame_no - said_at >= 600) {
+                    said_at = frame_no;
+                    logf("vk: commit limit near: %llu MB of commit left (reserve %llu MB); the textures' budget down to %llu MB "
+                         "of their %llu MB (RX_VK_COMMIT_RESERVE_MB)", (unsigned long long)(commit_free >> 20),
+                         (unsigned long long)(reserve >> 20), (unsigned long long)(budget >> 20),
+                         (unsigned long long)(total_bytes >> 20));
+                }
             }
         }
     }
