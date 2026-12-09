@@ -1096,13 +1096,16 @@ struct AddPlan {
     files: Vec<(String, Vec<u8>)>,
 }
 
-/// `bytes`: what the adds planned so far copy, this one's added. Its files are counted against the pack's limits
-/// (`PUTS` files with those `staged`, `PACK_MAX` bytes) before any is copied out of the donor.
+/// `staged`: the files lines before it put (where the donor walk stops); `writes`: every write the pack is known to
+/// make besides this add's (those, the new ActorParam and the trees); `bytes`: what the adds planned so far copy,
+/// this one's added. Its files are counted against the pack's limits (`PUTS` writes, `PACK_MAX` bytes) before any is
+/// copied out of the donor.
 fn plan_add(
     base: &[u8],
     read: &mut Read<'_>,
     l: &Line,
     staged: &[String],
+    writes: usize,
     bytes: &mut usize,
 ) -> Result<AddPlan, PackError> {
     let donor = read(&format!("pack:{}", l.arg))
@@ -1112,7 +1115,7 @@ fn plan_add(
         .ok_or_else(|| PackError::NoDonorComponent { donor: l.arg.clone(), reference: l.reference.clone() })?;
     let mut needs = Vec::new();
     needs_of(base, &donor, &member, 0, staged, &mut needs)?;
-    if staged.len() + needs.len() > PUTS {
+    if writes + needs.len() > PUTS {
         return Err(PackError::TooManyFiles);
     }
     for n in &needs {
@@ -1152,6 +1155,8 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
     let mut reserved = vec![new_param.clone()];
     let mut staged: Vec<String> = Vec::new();
     let mut add_bytes = 0usize;
+    // (the writes every pack makes besides its lines' files: the new ActorParam, and each tree)
+    let fixed = 1 + s.lines.iter().filter(|l| l.kind == LineKind::Tree).count();
     let mut adds: Vec<Option<Result<AddPlan, PackError>>> = Vec::with_capacity(s.lines.len());
     for l in &s.lines {
         let mut add = None;
@@ -1165,7 +1170,7 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
                 }
             }
             LineKind::AddFrom => {
-                let plan = plan_add(base, &mut *read, l, &staged, &mut add_bytes);
+                let plan = plan_add(base, &mut *read, l, &staged, fixed + staged.len(), &mut add_bytes);
                 if let Ok(p) = &plan {
                     reserved.extend(p.files.iter().map(|(n, _)| n.clone()));
                     staged.extend(p.files.iter().map(|(n, _)| n.clone()));
