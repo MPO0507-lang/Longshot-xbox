@@ -6884,6 +6884,7 @@ void texture_written(Texture* tex, const char* why) {
     if (tex->pack) pack_detach(*tex, why ? why : "the GPU wrote it");   // (longshot: the GPU's texels are its content now)
     tex->gpu_written = true;
     tex->gpu_gen = memory_generation();
+    tex->retry_dirty.clear();   // (what a failed upload over the GPU's texels had to take is older than this write: not taken)
     tex->released = false;
     tex->uploaded = true;
 }

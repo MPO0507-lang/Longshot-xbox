@@ -92,6 +92,7 @@ struct Texture {   // (the fields the code cut out uses, as gpu/vk/vk_texture.h 
     uint32_t gpu_gen = 0;
     bool released = false;
     uint32_t release_gen = 0;
+    std::vector<std::pair<uint64_t, uint64_t>> retry_dirty;
     uint64_t last_written = 0, first_written = 0, bytes = 0;
     uint32_t id = 0;
     uint64_t first_seen = 0, pool_key = 0, last_value = 0;
@@ -344,9 +345,11 @@ int main() {
     first_upload(glyphs);
     expect(!glyphs->page_map.empty(), "a texture sampled before its clear: its page map noted at that first upload");
     before = calls;
+    glyphs->retry_dirty = span(0x7000, 0x8000);   // (left by an upload that failed before this clear)
     texture_written(glyphs);
     glyphs->only_cleared = true;   // (as clear_tex sets it, after the call)
     expect(calls == before, "a texture clear (no reason): no page walk");
+    expect(glyphs->retry_dirty.empty(), "a texture clear: what a failed upload before it had to take is dropped (older)");
     cpu_write(0x80205000, 0x40);
     kept = live(glyphs);
     expect(!kept && dirty == span(0x5000, 0x6000), "a texture only cleared, then written by the CPU: that page alone, as before",
@@ -379,7 +382,7 @@ int main() {
 SEED = "    if (!tex->uploaded && tex->gpu >= (1ull << 40) && tex->page_map.empty()) {"
 SINCE = "    const uint64_t since = "
 CHECK = "    if (tex->uploaded && !gpu_dirty && !tex->image_empty && !texture_dirty(*tex, since, dirty)) return tex;"
-LIVE = "if (!texture_dirty(*tex, std::max(tex->upload_gen, tex->gpu_gen), cpu)) return tex;"
+LIVE = "if (!texture_dirty(*tex, std::max(tex->upload_gen, tex->gpu_gen), cpu) && tex->retry_dirty.empty()) return tex;"
 
 # (C++ comments, and the string and character literals that may hold what looks like one: blanked, each character but a
 # newline a space, so that offsets and line numbers stay)
