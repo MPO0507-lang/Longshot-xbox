@@ -1,6 +1,6 @@
 # Mapmaking toolbox: Dialogs
 
-A submod of the Flame of Hope campaign (`game/mods/campaign-dialogs`): what the campaign's NPCs say, through the game's own talk (its
+A Mapmaking toolbox mod (`game/mods/campaign-dialogs`): what the campaign's NPCs say, through the game's own talk (its
 Talk prompt, A, its message box). It makes each NPC's talk (its content module), runs the talks (its entry) and has its
 own debug page, "Mapmaking toolbox: Dialogs" (each NPC where it is now, Talk). Anchored at the campaign's `data/`
 (`anchor = "data"`): the dialogs are each NPC's `data/npcs/<npc>/dialog.json`, so another campaign can carry it over
