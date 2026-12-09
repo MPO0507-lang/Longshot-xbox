@@ -17,11 +17,13 @@ use crate::events::{Event, Kind as Ev, Payload};
 use crate::input::{Input, Output, PopoutAsk, button, flag, nav as navb, out, vk};
 use crate::layout::{self, LayoutCx, RootLayout, TITLE_BAR, TextCache};
 use crate::nav::{self, Dir, Item};
-use crate::ops::{Action, Change, Kind, Surface, want};
+use crate::ops::{Action, Change, Kind, Surface, WINDOW_SIZE, want};
 use crate::paint::{self, Hit, PaintCx, Painted};
 use crate::style::{Direction, Theme, state};
 use crate::text::{EditOutcome, Editor, Fonts};
-use crate::widgets::{Drag, Key, POPUP_ROW, Place, Popup, Widgets, choice_value, key_name, popup_row_at, slider_value};
+use crate::widgets::{
+    Drag, Grip, Key, POPUP_ROW, Place, Popup, Widgets, choice_value, key_name, popup_row_at, slider_value,
+};
 
 /// Whether the control under the pointer takes the focus as the pointer moves onto it (as many game menus do), or
 /// only shows its hover while the focus stays where the keys or the controller left it (as a web page does: a click
@@ -361,6 +363,9 @@ pub struct Core {
     /// The hosted page's asks for the next output, once: [`out::BACK`], [`out::CLOSE`].
     host_asks: u32,
     cascade: u32,
+    /// A window let go by its grip this tick, and what its frame has beyond its props ([`Grip::extra`]): its onResize
+    /// once it is laid out.
+    resize_settle: Option<(Key, [f32; 2])>,
     /// The windows (and the hosted page) that asked for the focus as they opened, and whether each took the window's
     /// focus already: one painted with no control yet (a page still loading) keeps its ask until a control shows.
     want_focus: Vec<(Key, bool)>,
@@ -582,6 +587,7 @@ impl Core {
             copied: None,
             host_asks: 0,
             cascade: 0,
+            resize_settle: None,
             want_focus: Vec::new(),
             world: HashMap::new(),
             hud_places: HashMap::new(),
@@ -1114,8 +1120,14 @@ impl Core {
                 if self.window_focus == Some(k) {
                     self.window_focus = None;
                 }
+                // (a window removed for good leaves no place behind; one unmounted keeps it for when it is back)
+                if matches!(c, Change::Remove(_)) {
+                    self.widgets.places.remove(&k);
+                }
             }
             Change::Reset => {
+                // (its windows' places go with them: an id is free again)
+                self.widgets.places.retain(|k, _| k.0 != mod_serial);
                 self.lifetimes.retain(|k, _| k.0 != mod_serial);
                 self.expired.retain(|k| k.0 != mod_serial);
                 self.z.retain(|x| x.0 != mod_serial);
@@ -1418,10 +1430,11 @@ impl Core {
         {
             self.end_drag();
         }
-        // (likewise a window resized by its grip that loses it (its mod makes it no longer `resizable`, or
-        //  `fullscreen`): no onResize)
-        if let Some(Drag::Resize(w, _)) = self.widgets.drag
-            && !self.has_grip(w)
+        // (likewise a window resized by its grip that loses it (its mod makes it no longer `resizable` or
+        //  `fullscreen`, closes or unmounts it), or whose mod gives it another place or size: the mod's win, no
+        //  onResize)
+        if let Some(Drag::Resize(w, g)) = self.widgets.drag
+            && (!self.has_grip(w) || self.geometry(w) != Some(g.props))
         {
             self.end_drag();
         }
@@ -1860,11 +1873,37 @@ impl Core {
         !self.hosted.is_some_and(|h| h.0 == w) && self.roots.get(&w).is_some_and(|r| r.titled)
     }
 
-    /// Window `w` has a grip the player resizes it by: `resizable`, not `fullscreen`, and in the game's picture (a
-    /// popped-out window's system window has no frame and takes its picture's size: it is resized in the game).
-    fn has_grip(&self, w: Key) -> bool {
-        self.mods.get(&w.0).and_then(|d| d.nodes.get(&w.1)).is_some_and(|n| n.props.resizable && !n.props.fullscreen)
+    /// Window `w` has a grip the player resizes it by: mounted as a window and open, `resizable`, not `fullscreen`, not
+    /// the hosted page (its host draws its frame), and in the game's picture (a popped-out window's system window has
+    /// no frame and takes its picture's size).
+    #[must_use]
+    pub fn has_grip(&self, w: Key) -> bool {
+        self.mods.get(&w.0).and_then(|d| d.nodes.get(&w.1)).is_some_and(|n| {
+            n.props.resizable && !n.props.fullscreen && matches!(n.mount, Some(Surface::Window { .. }))
+        }) && !self.widgets.closed.get(&w).copied().unwrap_or(false)
+            && !self.hosted.is_some_and(|h| h.0 == w)
             && !self.popped_out(w)
+    }
+
+    /// Window `w`'s x, y, width and height props.
+    fn geometry(&self, w: Key) -> Option<[Option<f32>; 4]> {
+        let n = self.mods.get(&w.0)?.nodes.get(&w.1)?;
+        Some([n.props.x, n.props.y, n.props.width, n.props.height])
+    }
+
+    /// What window `w`'s frame, as last laid out, has beyond its `width` and `height` props (its own virtual px): its
+    /// title bar, and its padding and borders when its style sizes its content (`boxSizing: "contentBox"`; the bar
+    /// is in its top padding then too, as the layout puts it).
+    fn grip_extra(&self, w: Key) -> Option<[f32; 2]> {
+        let r = self.roots.get(&w)?;
+        let n = r.layout.nodes.get(*r.layout.index.get(&w.1)?)?;
+        let bar = if r.titled { TITLE_BAR } else { 0.0 };
+        if n.computed.layout.box_sizing == taffy::style::BoxSizing::ContentBox {
+            let (p, b) = (n.padding, n.border);
+            Some([p[0] + p[1] + b[0] + b[1], bar + p[2] + p[3] + b[2] + b[3]])
+        } else {
+            Some([0.0, bar])
+        }
     }
 
     /// The pop-out box pressed: window `w` asked of the host popped out, or popped back in.
@@ -2774,13 +2813,21 @@ impl Core {
         let density = self.roots.get(&k).map_or(1.0, |r| r.density);
         self.fonts.set_density(density);
         // (a window resized by its grip: that size while its mod's width and height are the ones it was resized
-        //  against, or that size taken as its own)
-        let node = self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1));
-        let resized = match (surface, self.widgets.places.get(&k), node) {
-            (Some(Surface::Window { .. }), Some(pl), Some(n))
-                if pl.size_holds([n.props.x, n.props.y, n.props.width, n.props.height]) =>
-            {
-                Some([pl.w, pl.h])
+        //  against; its mod taking that size as its own (onResize's, written back) is the same size, now against
+        //  those; any other size from its mod retires it, so going back to the old props does not bring it back)
+        let geometry = self.geometry(k);
+        let resized = match (surface, self.widgets.places.get_mut(&k), geometry) {
+            (Some(Surface::Window { .. }), Some(pl), Some(props)) if pl.w > 0.0 => {
+                if props[2..] == [Some(pl.w), Some(pl.h)] {
+                    // (its place, then, holds as it did: the window is not re-centred)
+                    pl.against[2..].copy_from_slice(&props[2..]);
+                }
+                if pl.size_holds(props) {
+                    Some([pl.w, pl.h])
+                } else {
+                    (pl.w, pl.h) = (0.0, 0.0);
+                    None
+                }
             }
             _ => None,
         };
@@ -2868,7 +2915,7 @@ impl Core {
                         at = [at[0] + off, at[1] + off];
                     }
                     if let Some(pl) = place
-                        && pl.holds([p.x, p.y, p.width, p.height])
+                        && pl.against == [p.x, p.y, p.width, p.height]
                     {
                         at = [pl.x, pl.y];
                     }
@@ -3120,6 +3167,19 @@ impl Core {
     }
 
     fn events_after_paint(&mut self) {
+        // (a window let go by its grip: onResize says its size as laid out, as its `width` and `height` props say it,
+        //  kept as the player's so that the mod writing it back keeps this frame)
+        if let Some((k, extra)) = self.resize_settle.take()
+            && let Some(r) = self.roots.get(&k)
+        {
+            let size = [0, 1].map(|i| (r.layout.size[i] - extra[i]).clamp(WINDOW_SIZE[0], WINDOW_SIZE[1]));
+            // (none for a grip pressed and let go where it was: nothing resized)
+            let resized =
+                self.widgets.places.get_mut(&k).filter(|pl| pl.w > 0.0).map(|pl| (pl.w, pl.h) = (size[0], size[1]));
+            if resized.is_some() {
+                self.post_if(k, want::RESIZE, Ev::Resize, Payload::Size(size[0], size[1]));
+            }
+        }
         let mut posts = Vec::new();
         for (k, r) in &self.roots {
             for (id, size) in &r.painted.sizes {
@@ -3733,7 +3793,11 @@ impl Core {
         } else {
             None
         };
-        self.drag_to(p);
+        // (a resize follows the pointer only where it is in the game's picture: a release let go outside it (the host
+        //  gives no place then) leaves the window at its last size)
+        if inp.has(flag::POINTER_IN) || !matches!(self.widgets.drag, Some(Drag::Resize(..))) {
+            self.drag_to(p);
+        }
         if inp.pressed & button::LEFT != 0 && !took_press {
             self.left_press(inp, over_window);
         }
@@ -4085,25 +4149,33 @@ impl Core {
                     r.dirty = true;
                 }
             }
-            Some(Drag::Resize(k, grab)) => {
-                let Some(n) = self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)) else { return };
-                let against = [n.props.x, n.props.y, n.props.width, n.props.height];
-                let Some(r) = self.roots.get_mut(&k) else { return };
-                // (its bottom-right under the pointer, as it was taken; its width and its body's height in its own
-                //  virtual px, as its `width` and `height` props say them: room for its bar's boxes and its grip at
-                //  least, inside the screen)
+            Some(Drag::Resize(k, g)) => {
+                let Some(r) = self.roots.get(&k) else { return };
+                let (at, d) = (r.at, r.density);
+                // (its bottom-right under the pointer, as it was taken; its frame, virtual px of the screen, at least
+                //  as wide as its bar's boxes (its grip, with no bar) and as tall as its bar and its grip, at most the
+                //  screen; its top-left moved in when that least does not fit where it is, so its grip stays on it)
                 let bar = if r.titled { TITLE_BAR } else { 0.0 };
-                let room = [self.screen[0] - r.at[0], self.screen[1] - r.at[1]];
-                let size = [0, 1].map(|i| ((p[i] + grab[i]) / s - r.at[i]).min(room[i]) / r.density);
-                let pl = self.widgets.places.entry(k).or_default();
-                *pl = Place {
-                    x: r.at[0],
-                    y: r.at[1],
-                    w: size[0].max(3.0 * TITLE_BAR),
-                    h: (size[1] - bar).max(GRIP),
-                    against,
-                };
-                r.dirty = true;
+                let least = [if r.titled { 3.0 * TITLE_BAR } else { GRIP }, bar + GRIP].map(|v| v * d);
+                let frame = [0, 1].map(|i| {
+                    let want = (p[i] + g.grab[i]) / s - at[i];
+                    want.min(self.screen[i] - at[i]).max(least[i])
+                });
+                let x = [0, 1].map(|i| at[i].min(self.screen[i] - frame[i]).max(0.0));
+                // (its width and height as its `width` and `height` props say them, its own virtual px: what the props
+                //  take, so that onResize's size written back is this frame)
+                let size = [0, 1].map(|i| (frame[i] / d - g.extra[i]).clamp(WINDOW_SIZE[0], WINDOW_SIZE[1]));
+                let now = self.widgets.places.get(&k).copied().filter(|pl| pl.size_holds(g.props));
+                let was = now.map_or_else(|| [0, 1].map(|i| r.layout.size[i] - g.extra[i]), |pl| [pl.w, pl.h]);
+                // (nothing until the pointer changes its size or place: a click keeps a window sized by its contents)
+                let same = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01;
+                if same(size, was) && same(x, at) {
+                    return;
+                }
+                self.widgets.places.insert(k, Place { x: x[0], y: x[1], w: size[0], h: size[1], against: g.props });
+                if let Some(r) = self.roots.get_mut(&k) {
+                    r.dirty = true;
+                }
             }
             Some(Drag::Scroll(k, grab, from)) => {
                 if let Some((thumb, track)) = self.scrollbar_of(k) {
@@ -4205,7 +4277,10 @@ impl Core {
                 {
                     self.widgets.drag = Some(Drag::Move(w, [p[0] - frame[0], p[1] - frame[1]]));
                 } else if chrome && resizable && inside(grip, p) {
-                    self.widgets.drag = Some(Drag::Resize(w, [frame[2] - p[0], frame[3] - p[1]]));
+                    if let (Some(extra), Some(props)) = (self.grip_extra(w), self.geometry(w)) {
+                        let grab = [frame[2] - p[0], frame[3] - p[1]];
+                        self.widgets.drag = Some(Drag::Resize(w, Grip { grab, extra, props }));
+                    }
                 } else if let Some((k, thumb, track)) = self.scrollbar_at(w, p) {
                     // (a scrollbar: its thumb dragged from where it was taken; a press on its track brings the
                     //  thumb's middle there first)
@@ -4369,20 +4444,12 @@ impl Core {
                     self.post_if(k, want::MOVE, Ev::Move, Payload::Point(pl.x, pl.y));
                 }
             }
-            Some(Drag::Resize(k, _)) => {
-                // (the size the player left it at, as onMove says the place: the release's own move is not laid out
-                //  yet)
-                let node = self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1));
-                let props = node.map(|n| [n.props.x, n.props.y, n.props.width, n.props.height]);
-                if let Some(pl) =
-                    self.widgets.places.get(&k).copied().filter(|pl| props.is_some_and(|p| pl.size_holds(p)))
-                {
-                    self.post_if(k, want::RESIZE, Ev::Resize, Payload::Size(pl.w, pl.h));
-                } else if let Some(r) = self.roots.get(&k) {
-                    let size = r.layout.size;
-                    // (its height under its title bar, as its `height` prop says it: all of it with no title bar)
-                    let bar = if r.titled { TITLE_BAR } else { 0.0 };
-                    self.post_if(k, want::RESIZE, Ev::Resize, Payload::Size(size[0], size[1] - bar));
+            Some(Drag::Resize(k, g)) => {
+                // (onResize says the size it is laid out at, its style's limits applied, once this tick's last move
+                //  is laid out: after the paint)
+                self.resize_settle = Some((k, g.extra));
+                if let Some(r) = self.roots.get_mut(&k) {
+                    r.dirty = true;
                 }
             }
             Some(Drag::Slider(k)) => {

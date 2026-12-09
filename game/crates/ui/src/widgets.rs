@@ -27,19 +27,24 @@ pub struct Place {
 }
 
 impl Place {
-    /// Whether it still holds with the window's props now (x, y, width, height): the ones it was dropped against, its
-    /// size the one the player left taken as the mod's own (`onResize`'s, written back).
-    #[must_use]
-    pub fn holds(&self, props: [Option<f32>; 4]) -> bool {
-        props[..2] == self.against[..2] && (props[2..] == self.against[2..] || self.size_holds(props))
-    }
-
-    /// Whether its size still holds with the window's props now: the width and height it was resized against, or its
-    /// own taken by the mod; whatever its x and y (a mod that writes `onMove`'s place back keeps the player's size).
+    /// Whether its size still holds with the window's props now (x, y, width, height): the width and height it was
+    /// resized against, whatever its x and y (a mod that writes `onMove`'s place back keeps the player's size).
     #[must_use]
     pub fn size_holds(&self, props: [Option<f32>; 4]) -> bool {
-        self.w > 0.0 && (props[2..] == self.against[2..] || props[2..] == [Some(self.w), Some(self.h)])
+        self.w > 0.0 && props[2..] == self.against[2..]
     }
+}
+
+/// A window taken by its grip: what its resize follows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Grip {
+    /// Where the pointer took it: its offset from the frame's bottom-right, pixels.
+    pub grab: [f32; 2],
+    /// What its frame has beyond its `width` and `height` (its own virtual px): its title bar, and its padding and
+    /// borders when its style sizes its content (`boxSizing: "contentBox"`).
+    pub extra: [f32; 2],
+    /// Its x, y, width and height props when it was taken: when its mod gives others, the resize ends.
+    pub props: [Option<f32>; 4],
 }
 
 /// What the player drags.
@@ -47,8 +52,8 @@ impl Place {
 pub enum Drag {
     /// A window by its title bar, from where the pointer took it (its offset into the frame).
     Move(Key, [f32; 2]),
-    /// A window by its grip, from where the pointer took it (its offset from the frame's bottom-right).
-    Resize(Key, [f32; 2]),
+    /// A window by its grip.
+    Resize(Key, Grip),
     /// A Slider's thumb.
     Slider(Key),
     /// A Compare's divider.
