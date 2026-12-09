@@ -356,34 +356,87 @@ impl Load {
     }
 }
 
-/// The most steps Auto (this PC)'s tuning makes on one PC.
+/// The most Render resolution steps Auto (this PC)'s tuning makes on one PC.
 pub const AUTO_MAX_STEPS: i64 = 2;
 
-/// Auto (this PC)'s tuning so far, kept in the `auto_steps` setting (`<steps>,<went_down>`) so a restart keeps the
-/// no-seesaw rule: at most [`AUTO_MAX_STEPS`] steps, never one up after one down.
+/// A setting Auto (this PC)'s tuning lowers when frames are missed and the GPU is why ([`AUTO_RUNGS`]). Measured at
+/// 4K in Hyrule Field on an RTX 5080, where 67 % to 100 % Render resolution cost 0.3 ms of a 3.9 ms frame at 1080p.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rung {
+    /// Sharpness to 0 % (the tier's 30 to 50 %): 0.2 ms.
+    Sharpness,
+    /// The DLSS model from the transformer (K) to NVIDIA's CNN ([`DLSS_MODEL_CNN`]): 0.7 ms, 11 % more frames.
+    DlssModel,
+    /// The Render resolution one step smaller, at most [`AUTO_MAX_STEPS`] steps.
+    Resolution,
+}
+
+/// The order Auto (this PC)'s tuning lowers its rungs in, the least visible first, one a measurement; the way back
+/// up is the other way round. Reorder it here, and only here: no setting chooses it.
+pub const AUTO_RUNGS: [Rung; 1] = [Rung::Resolution];
+
+/// The DLSS model row's value for NVIDIA's CNN, preset E (`upscaler_rows.h` `MODEL_E`); its transformer K is 0.
+pub const DLSS_MODEL_CNN: i64 = 4;
+
+impl Rung {
+    /// Its bit in [`Tuning::lowered`] (the Render resolution's steps are counted in [`Tuning::steps`]).
+    const fn bit(self) -> u8 {
+        match self {
+            Self::Sharpness => 1,
+            Self::DlssModel => 2,
+            Self::Resolution => 0,
+        }
+    }
+}
+
+/// Whether the DLSS model rung changes what runs: DLSS runs (`running`, as [`running_upscaler`] says: none on AMD,
+/// Intel or a card without it), its row is the transformer K (another is the player's), and K is not the CNN already on
+/// this card (`vram_mb`, 0 not known; `res` the Render resolution): under 7 GiB, or 9 GiB in DLSS's Quality mode, 62 %
+/// and over (`upscaler_rows.h` `cnn_for_vram`, `dlss_checks.h` `mode_wanted`).
+#[must_use]
+pub fn dlss_model_lowers(running: i64, model: i64, vram_mb: u32, res: i64) -> bool {
+    let cnn_already = vram_mb != 0 && (vram_mb < 7 * 1024 || (vram_mb < 9 * 1024 && percent(res) >= 62));
+    running == up::DLSS && model == 0 && !cnn_already
+}
+
+/// Auto (this PC)'s tuning so far, kept in the `auto_steps` setting (`<steps>,<went_down>[,<lowered>]`) so a restart
+/// keeps the no-seesaw rule: at most [`AUTO_MAX_STEPS`] steps, never one up after one down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Tuning {
-    /// The steps made.
+    /// The Render resolution steps made.
     pub steps: i64,
-    /// One of them was down.
+    /// One of them, or a rung, was down.
     pub went_down: bool,
+    /// The rungs it lowered ([`Rung::bit`]): only those are its own to put back.
+    pub lowered: u8,
 }
 
 impl Tuning {
-    /// `auto_steps`'s text read (`"2,1"`); none for anything else.
+    /// `auto_steps`'s text read (`"2,1"`, `"1,1,3"`); none for anything else.
     #[must_use]
     pub fn parse(text: &str) -> Self {
         let mut it = text.trim().split(',').map(|p| p.trim().parse::<i64>().ok());
         match (it.next().flatten(), it.next().flatten()) {
-            (Some(s), Some(d)) => Self { steps: s.max(0), went_down: d != 0 },
+            (Some(s), Some(d)) => Self {
+                steps: s.max(0),
+                went_down: d != 0,
+                lowered: it.next().flatten().and_then(|l| u8::try_from(l).ok()).unwrap_or(0),
+            },
             _ => Self::default(),
         }
     }
 
-    /// As `auto_steps` keeps it.
+    /// As `auto_steps` keeps it (a file from before the rungs reads the same).
     #[must_use]
     pub fn text(self) -> String {
-        format!("{},{}", self.steps, u8::from(self.went_down))
+        let (s, d) = (self.steps, u8::from(self.went_down));
+        if self.lowered == 0 { format!("{s},{d}") } else { format!("{s},{d},{}", self.lowered) }
+    }
+
+    /// Whether it lowered `r`.
+    #[must_use]
+    pub const fn has_lowered(self, r: Rung) -> bool {
+        self.lowered & r.bit() != 0
     }
 }
 
@@ -392,6 +445,8 @@ impl Tuning {
 pub enum Tuned {
     /// The Render resolution to this: one step lighter or heavier.
     Step(i64),
+    /// This rung to its lighter value (Sharpness 0, the DLSS model [`DLSS_MODEL_CNN`]).
+    Lower(Rung),
     /// The CPU holds the frame rate: nothing changed, done for this run (not for good: early in play pipelines may
     /// still compile and textures stream in).
     CpuBound,
@@ -427,25 +482,41 @@ pub fn step(u: i64, v: i64, dir: i64) -> i64 {
 }
 
 /// Auto (this PC)'s tuning in play (the renderer's `auto_settings.h` rules, the game's now): `u` the upscaler that runs,
-/// `res` the Render resolution. One step smaller where frames are missed and the GPU is why; one larger, up to
-/// [`best_step`], with room to spare and no step down before; at most [`AUTO_MAX_STEPS`]; else settled. `None`: no steps
-/// to move along (Native, or Auto's dynamic share): nothing done.
+/// `res` the Render resolution, `lowers` whether a rung other than the Render resolution would change anything now (its
+/// value Auto's own, not the player's). Where frames are missed and the GPU is why, the first of [`AUTO_RUNGS`] that
+/// can go lower does, one a measurement: the Render resolution one step smaller, at most [`AUTO_MAX_STEPS`]. With room
+/// to spare and no step down before, one step larger, up to [`best_step`] (the rungs' way back up is the reverse order,
+/// but the no-seesaw rule leaves only the Render resolution to rise, from the tier's own); else settled. `None`: no
+/// steps to move along (Native, or Auto's dynamic share): nothing done.
 #[must_use]
-pub fn auto_tune(load: Load, u: i64, res: i64, t: &mut Tuning) -> Option<Tuned> {
+pub fn auto_tune(load: Load, u: i64, res: i64, t: &mut Tuning, lowers: impl Fn(Rung) -> bool) -> Option<Tuned> {
     if full_scale(u) || percent(res) == 0 {
         return None;
     }
     let (lighter, heavier) = (step(u, res, 1), step(u, res, -1));
     let can_lighter = lighter != 0 && percent(lighter) < percent(res);
     let can_heavier = heavier != 0 && percent(heavier) > percent(res) && percent(heavier) <= percent(best_step(u));
-    Some(match load {
-        Load::Over if can_lighter && t.steps < AUTO_MAX_STEPS => {
+    let down = (load == Load::Over)
+        .then(|| {
+            AUTO_RUNGS.into_iter().find(|&r| match r {
+                Rung::Resolution => can_lighter && t.steps < AUTO_MAX_STEPS,
+                _ => !t.has_lowered(r) && lowers(r),
+            })
+        })
+        .flatten();
+    Some(match (load, down) {
+        (_, Some(Rung::Resolution)) => {
             t.steps += 1;
             t.went_down = true;
             Tuned::Step(lighter)
         }
-        Load::CpuBound => Tuned::CpuBound,
-        Load::Room if can_heavier && !t.went_down && t.steps < AUTO_MAX_STEPS => {
+        (_, Some(r)) => {
+            t.lowered |= r.bit();
+            t.went_down = true;
+            Tuned::Lower(r)
+        }
+        (Load::CpuBound, None) => Tuned::CpuBound,
+        (Load::Room, None) if can_heavier && !t.went_down && t.steps < AUTO_MAX_STEPS => {
             t.steps += 1;
             Tuned::Step(heavier)
         }
@@ -501,6 +572,11 @@ mod tests {
         assert!(src.contains(
             "enum { GAME = 0, DLSS = 1, DLAA = 2, FSR3 = 3, FSR4 = 4, FSR4_AA = 5, OFF = 6, XESS = 7, XESS_AA = 8, SGSR2 = 9, MAKO = 10, kUpscalers = 11 };"
         ));
+        // (the DLSS model row's K and CNN E, Auto's DLSS model rung, and when K already runs as E)
+        assert!(src.contains("enum { MODEL_K = 0, MODEL_M = 1, MODEL_L = 2, MODEL_DEFAULT = 3, MODEL_E = 4,"));
+        assert_eq!(DLSS_MODEL_CNN, 4);
+        assert!(src.contains("return model == MODEL_K && vram && vram < ((quality ? 9ull : 7ull) << 30);"));
+        assert!(repo_file("gpu/vk/dlss_checks.h").contains("if (share < 6200) return ModeBalanced;"));
     }
 
     #[test]
@@ -541,35 +617,108 @@ mod tests {
 
     #[test]
     fn autos_tuning_steps_at_most_twice_and_never_back_up() {
+        let none = |_| false;
         let mut t = Tuning::default();
         // (the game's own at 100 %: frames missed with the GPU the cause, one step lighter, 75 %)
-        assert_eq!(auto_tune(Load::Over, up::GAME, 1, &mut t), Some(Tuned::Step(2)));
+        assert_eq!(auto_tune(Load::Over, up::GAME, 1, &mut t, none), Some(Tuned::Step(2)));
         assert_eq!((t.steps, t.went_down), (1, true));
-        assert_eq!(auto_tune(Load::Room, up::GAME, 2, &mut t), Some(Tuned::Settled), "after a step down, never up");
+        assert_eq!(
+            auto_tune(Load::Room, up::GAME, 2, &mut t, none),
+            Some(Tuned::Settled),
+            "after a step down, never up"
+        );
         let mut t = Tuning::default();
-        assert_eq!(auto_tune(Load::Room, up::GAME, 2, &mut t), Some(Tuned::Step(1)), "room: one step heavier");
-        assert_eq!(auto_tune(Load::Room, up::GAME, 1, &mut t), Some(Tuned::Settled), "at the best step: no further");
+        assert_eq!(auto_tune(Load::Room, up::GAME, 2, &mut t, none), Some(Tuned::Step(1)), "room: one step heavier");
+        assert_eq!(
+            auto_tune(Load::Room, up::GAME, 1, &mut t, none),
+            Some(Tuned::Settled),
+            "at the best step: no further"
+        );
         let mut t = Tuning::default();
         assert_eq!(
-            auto_tune(Load::Room, up::DLSS, 3, &mut t),
+            auto_tune(Load::Room, up::DLSS, 3, &mut t, none),
             Some(Tuned::Settled),
             "DLSS's best is Quality, never Native"
         );
-        let mut t = Tuning { steps: AUTO_MAX_STEPS, went_down: true };
-        assert_eq!(auto_tune(Load::Over, up::GAME, 3, &mut t), Some(Tuned::Settled), "two steps: no third");
+        let mut t = Tuning { steps: AUTO_MAX_STEPS, went_down: true, ..Tuning::default() };
+        assert_eq!(auto_tune(Load::Over, up::GAME, 3, &mut t, none), Some(Tuned::Settled), "two steps: no third");
         let mut t = Tuning::default();
         assert_eq!(
-            auto_tune(Load::CpuBound, up::GAME, 1, &mut t),
+            auto_tune(Load::CpuBound, up::GAME, 1, &mut t, none),
             Some(Tuned::CpuBound),
             "the CPU holds it: nothing changed"
         );
         assert_eq!(t.steps, 0);
-        assert_eq!(auto_tune(Load::Over, up::GAME, 4, &mut t), Some(Tuned::Settled), "no lighter step left: kept");
-        assert_eq!(auto_tune(Load::Over, up::DLAA, 1, &mut t), None, "Native: no steps");
-        assert_eq!(auto_tune(Load::Over, up::DLSS, 0, &mut t), None, "Auto's dynamic share: no steps");
-        assert_eq!(Tuning::parse("2,1"), Tuning { steps: 2, went_down: true });
+        assert_eq!(
+            auto_tune(Load::Over, up::GAME, 4, &mut t, none),
+            Some(Tuned::Settled),
+            "no lighter step left: kept"
+        );
+        assert_eq!(auto_tune(Load::Over, up::DLAA, 1, &mut t, none), None, "Native: no steps");
+        assert_eq!(auto_tune(Load::Over, up::DLSS, 0, &mut t, none), None, "Auto's dynamic share: no steps");
+        assert_eq!(Tuning::parse("2,1"), Tuning { steps: 2, went_down: true, lowered: 0 });
         assert_eq!(Tuning::parse(""), Tuning::default());
-        assert_eq!(Tuning { steps: 1, went_down: false }.text(), "1,0");
+        assert_eq!(Tuning { steps: 1, went_down: false, lowered: 0 }.text(), "1,0");
+    }
+
+    /// The GPU holds the frame rate back: Sharpness first, then the DLSS model, then the Render resolution's two steps,
+    /// one a measurement (the renderer's measurement, 8 windows of 120 frames, is the wait between two), and never one
+    /// back up after.
+    #[test]
+    fn autos_tuning_lowers_the_least_visible_first_one_rung_a_measurement() {
+        let all = |_| true;
+        let mut t = Tuning::default();
+        let mut res = QUALITY;
+        let mut made = Vec::new();
+        for _ in 0..6 {
+            match auto_tune(Load::Over, up::DLSS, res, &mut t, all) {
+                Some(Tuned::Step(to)) => {
+                    made.push(Rung::Resolution);
+                    res = to;
+                }
+                Some(Tuned::Lower(r)) => made.push(r),
+                _ => break,
+            }
+        }
+        assert_eq!(made, [Rung::Sharpness, Rung::DlssModel, Rung::Resolution, Rung::Resolution], "one a measurement");
+        assert_eq!(t, Tuning { steps: 2, went_down: true, lowered: 3 });
+        assert_eq!(Tuning::parse(&t.text()), t, "kept over a restart: {}", t.text());
+        // (room to spare after a rung down: kept, settled; no seesaw)
+        let mut t = Tuning::default();
+        assert_eq!(auto_tune(Load::Over, up::DLSS, QUALITY, &mut t, all), Some(Tuned::Lower(Rung::Sharpness)));
+        assert_eq!(auto_tune(Load::Room, up::DLSS, 4, &mut t, all), Some(Tuned::Settled), "never up after a rung down");
+        // (frames held: nothing lowered)
+        let mut t = Tuning::default();
+        assert_eq!(auto_tune(Load::Held, up::DLSS, QUALITY, &mut t, all), Some(Tuned::Settled));
+        assert_eq!(t, Tuning::default());
+        // (a rung that would change nothing, or is the player's: the next one)
+        let mut t = Tuning::default();
+        let no_sharpness = |r| r != Rung::Sharpness;
+        assert_eq!(auto_tune(Load::Over, up::DLSS, QUALITY, &mut t, no_sharpness), Some(Tuned::Lower(Rung::DlssModel)));
+        let none = |_| false;
+        let mut t = Tuning::default();
+        assert_eq!(
+            auto_tune(Load::Over, up::GAME, 1, &mut t, none),
+            Some(Tuned::Step(2)),
+            "neither rung: the Render resolution, as before"
+        );
+    }
+
+    /// The DLSS model rung changes nothing where DLSS does not run (AMD, Intel, the game's own), where the player chose
+    /// another model, or where K already runs as the CNN.
+    #[test]
+    fn the_dlss_model_rung_is_nvidias_transformer_alone() {
+        let big = 16 * 1024;
+        assert!(dlss_model_lowers(up::DLSS, 0, big, QUALITY), "DLSS with K on a 16 GB card");
+        for other in [up::GAME, up::FSR3, up::FSR4, up::XESS, up::SGSR2, up::OFF] {
+            assert!(!dlss_model_lowers(other, 0, big, QUALITY), "{other}: no DLSS, nothing to lower");
+        }
+        assert!(!dlss_model_lowers(up::DLSS, 1, big, QUALITY), "the player's M: theirs");
+        assert!(!dlss_model_lowers(up::DLSS, DLSS_MODEL_CNN, big, QUALITY), "the CNN already");
+        assert!(!dlss_model_lowers(up::DLSS, 0, 6 * 1024, 4), "6 GB: K runs as E already");
+        assert!(!dlss_model_lowers(up::DLSS, 0, 8 * 1024, QUALITY), "8 GB in Quality mode: E already");
+        assert!(dlss_model_lowers(up::DLSS, 0, 8 * 1024, 4), "8 GB at 50 %: K runs");
+        assert!(dlss_model_lowers(up::DLSS, 0, 0, QUALITY), "the card's memory not known: K, as the renderer");
     }
 
     #[test]

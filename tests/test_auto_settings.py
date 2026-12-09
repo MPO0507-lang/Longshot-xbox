@@ -46,6 +46,9 @@ def check_source():
     need("vk_menu.cpp", menu, ["::auto_settings::choose(hw)", "auto_fp = ::auto_settings::fingerprint(hw, props.vendorID, props.deviceID);",
                                "out->auto_fingerprint = auto_fp;", "::auto_settings::measure(auto_tuning,",
                                "out->auto_load = auto_load.load(std::memory_order_relaxed);"])
+    # (a rung the game's tuning lowered, Sharpness or the DLSS model, starts the measuring again, as a Render resolution
+    # step does: each rung waits a whole measurement of the new picture before the next)
+    need("vk_auto.cpp", menu, ["s.sharpness != at_sharpness", "s.dlss_model != at_model"])
     for gone in ("hand_line(", "auto_chosen", "apply_auto", "apply_preset", "game_options_load"):
         if gone in menu:
             raise SystemExit("vk_menu.cpp: %s is back: the game makes Auto (this PC)'s rules and keeps its lines" % gone)
