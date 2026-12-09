@@ -56,6 +56,8 @@ function readSeek(o: { readonly [key: string]: Json }, at: At): Seek {
   });
   hiders.forEach((h, i) => {
     if (hiders.findIndex((x) => x.npc === h.npc) < i) at.field("hiders").index(i).field("npc").fail(`"${h.npc}" hides once`);
+    // (one flag for two hiders: Link finding one would find the other, which goes home unseen)
+    if (hiders.findIndex((x) => x.found === h.found) < i) at.field("hiders").index(i).field("found").fail(`"${h.found}" is another hider's too: each is found by a flag of its own`);
   });
   const spots = list(o.spots, at.field("spots"), { min: 1, max: 64 }).map((s, i) => readSpot(s, at.field("spots").index(i)));
   if (spots.length < hiders.length) at.field("spots").fail(`${spots.length} spots for ${hiders.length} hiders: one a hider at least`);
@@ -92,13 +94,27 @@ export const SEEKS = "seeks";
 export function readSeeks(read: (file: string) => string = files.textSync): Seek[] {
   const out: Seek[] = [];
   const ids = new Map<string, string>();
+  const flags = new Map<string, string>();
   for (const file of assetFiles(files.list, dataDir(SEEKS), "seek")) {
     const s = readSeekFile(file, parsed(file, read(file)));
     if (ids.has(s.id)) new At(file).field("id").fail(`the id "${s.id}" is ${ids.get(s.id)}'s too`);
     ids.set(s.id, file);
+    checkFlagNames(s, file, flags);
     out.push(s);
   }
   return out;
+}
+
+/** A seek's flags are named of its id and each hider's, their `-` written `_`, joined by `_`: two seeks whose ids and
+ *  hiders spell the same name (`kids` + `old-rook`, `kids-old` + `rook`) would share a hider's spot and hide flags, one
+ *  seek's pick placing the other's hider. Refused, naming both. `seen` holds the names so far, each with its file. */
+export function checkFlagNames(s: Seek, file: string, seen: Map<string, string>): void {
+  s.hiders.forEach((h, i) => {
+    const name = spotFlag(s.id, h.npc);
+    const other = seen.get(name);
+    if (other) new At(file).field("hiders").index(i).field("npc").fail(`"${s.id}" and "${h.npc}" make the flag ${name}, which is ${other}'s too: rename the seek or the NPC`);
+    seen.set(name, `${file} (${h.npc})`);
+  });
 }
 
 const word = (s: string): string => s.replace(/-/g, "_");
