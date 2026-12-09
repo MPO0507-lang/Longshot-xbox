@@ -176,7 +176,7 @@ pub fn slots(actor: u64) -> Option<Vec<SlotRead>> {
                 SlotRead {
                     slot,
                     name: object.and_then(|o| layout::SLOT_NAME.read_ptr(o)).and_then(read_text),
-                    rate: object.and_then(|o| layout::SLOT_RATE.read(o)),
+                    rate: object.and_then(rate_read),
                 }
             })
             .collect(),
@@ -447,17 +447,39 @@ pub fn lost(main: &MainThread) -> u32 {
 pub struct RateEntry {
     /// The controller: the key.
     pub controller: u64,
-    /// Its slots' speeds, by slot; a speed cleared carries the mark its first write sets.
-    pub rates: Vec<(u32, f32, Option<PutBack>)>,
+    /// Its slots' speeds, by slot.
+    pub rates: Vec<RateRow>,
 }
 
-/// Set by the site once it wrote a cleared speed back: the speed is let go only then, so one the actor did not advance
-/// to write (the game paused, the actor frozen) is still put back. The table itself is never written once published:
-/// the flag is behind the `Arc`.
-#[derive(Debug, Clone, Default)]
-pub struct PutBack(Arc<AtomicBool>);
+/// One slot's speed to write.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RateRow {
+    /// The slot.
+    pub slot: u32,
+    /// The speed: the one held, or the one the slot had before (a put-back).
+    pub rate: f32,
+    /// Set once a held speed was written in this controller's slot: a put-back is written only there.
+    pub applied: Mark,
+    /// A put-back's: set once it was written. `None`: a held speed.
+    pub put_back: Option<Mark>,
+}
 
-impl PartialEq for PutBack {
+/// A flag the site sets once it wrote, the main thread reads: the table itself is never written once published, the
+/// flag is behind the `Arc`. Tables compare it by identity.
+#[derive(Debug, Clone, Default)]
+pub struct Mark(Arc<AtomicBool>);
+
+impl Mark {
+    fn set(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    fn get(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+impl PartialEq for Mark {
     fn eq(&self, o: &Self) -> bool {
         Arc::ptr_eq(&self.0, &o.0)
     }
@@ -474,14 +496,36 @@ pub struct RateTable {
 /// written in its slots, after the game put them back to 1 for this update and before the animations move.
 pub fn site_advance(table: &RateTable, controller: u64) {
     let Ok(i) = table.e.binary_search_by_key(&controller, |e| e.controller) else { return };
-    for (slot, rate, put_back) in &table.e[i].rates {
-        if let Some(o) = slot_object(controller, *slot) {
-            let _ = layout::SLOT_RATE.write(o, *rate);
+    for r in &table.e[i].rates {
+        // (a put-back only where the held speed was written: elsewhere the slot has the game's own)
+        if r.put_back.is_some() && !r.applied.get() {
+            continue;
         }
-        if let Some(p) = put_back {
-            p.0.store(true, Ordering::Release);
+        if !slot_object(controller, r.slot).is_some_and(|o| rate_write(o, r.rate)) {
+            continue;
+        }
+        match &r.put_back {
+            Some(p) => p.set(),
+            None if !r.applied.get() => r.applied.set(),
+            None => {}
         }
     }
+}
+
+/// The guest word of a slot's speed: one aligned word, read and written whole (the job threads write it while the main
+/// thread reads it).
+fn rate_word(object: u64) -> Option<guest::GuestPtr<u32>> {
+    layout::SLOT_RATE.addr(object).map(guest::GuestPtr::<u32>::new)
+}
+
+/// The slot object's speed now, `None` when it cannot be read or is not a number.
+fn rate_read(object: u64) -> Option<f32> {
+    rate_word(object)?.load_atomic().ok().map(f32::from_bits).filter(|v| v.is_finite())
+}
+
+/// Writes the slot object's speed: false when it cannot be written.
+fn rate_write(object: u64, rate: f32) -> bool {
+    rate_word(object).is_some_and(|w| w.store_atomic(rate.to_bits()).is_ok())
 }
 
 // ---- the rules over the game's plays: the table the engine callback of the central play reads ----
@@ -580,14 +624,39 @@ pub struct Ask {
 struct RateAsk {
     actor: u64,
     components: u64,
+    /// The actor's serial: another actor in the same memory has another.
+    serial: Option<u32>,
     slot: u32,
     rate: f32,
-    /// What the slot held before the first hold (1 when it could not be read), written back on the end.
-    found: f32,
-    /// Ended: `found` is written until this frame, so one a hook still in flight wrote is put right, and until the
-    /// actor's advance wrote it once (the mark).
-    ending: Option<(u64, PutBack)>,
+    /// The controllers the hold was published for (the actor's may change), each with what its slot held before.
+    targets: Vec<RateTarget>,
+    /// Ended at this frame: each target where the held speed was written gets its speed from before written back at
+    /// its controller's next advance; one where it was not, once this frame is [`OP_FRAMES`] old (a hook still in
+    /// flight may yet write it), is let go. One never published is dropped at once.
+    ending: Option<u64>,
 }
+
+/// A controller a hold was published for.
+#[derive(Debug, Clone, PartialEq)]
+struct RateTarget {
+    controller: u64,
+    /// What its slot held before the hold (1 when it could not be read), written back on the end.
+    found: f32,
+    /// Set by the site once it wrote the held speed there.
+    applied: Mark,
+    /// Set by the site once it wrote `found` back there, after the end (a new one at each end).
+    put_back: Mark,
+}
+
+impl RateTarget {
+    /// Nothing more to write there: put back, or never written by a hold once `until` passed.
+    fn settled(&self, until: u64, frame: u64) -> bool {
+        self.put_back.get() || (until <= frame && !self.applied.get())
+    }
+}
+
+/// The controllers a hold is written in, at most: a new one past them is not written.
+const TARGETS_MAX: usize = 8;
 
 /// The main thread's own: the speeds held and the rules set.
 pub(crate) struct Animator {
@@ -618,44 +687,44 @@ impl Animator {
             return false;
         }
         let Some(components) = ptr(actor, actor_layout::COMPONENTS) else { return false };
-        // (one ending too, until the actor's advance has written it back: the slot still holds the speed held)
-        let held = self
-            .rates
-            .iter()
-            .find(|r| {
-                r.actor == actor
-                    && r.components == components
-                    && r.slot == slot
-                    && r.ending.as_ref().is_none_or(|(_, p)| !p.0.load(Ordering::Acquire))
-            })
-            .map(|r| r.found);
-        let found = held.unwrap_or_else(|| {
-            controller(actor)
-                .and_then(|c| slot_object(c, slot))
-                .and_then(|o| layout::SLOT_RATE.read(o))
-                .filter(|v| v.is_finite())
-                .unwrap_or(1.0)
-        });
-        let ask = RateAsk { actor, components, slot, rate, found, ending: None };
-        if let Some(r) = self.rates.iter_mut().find(|r| r.actor == actor && r.slot == slot) {
-            *r = ask;
-        } else if self.rates.iter().filter(|r| r.ending.is_none()).count() < RATES_MAX {
-            // (the ending ones not counted: one waits for an actor frozen as long as it stays)
-            self.rates.push(ask);
-        } else {
+        let serial = actor_layout::SERIAL.read(actor);
+        let at = self.rates.iter().position(|r| r.actor == actor && r.slot == slot);
+        let same = at.filter(|&i| self.rates[i].components == components && self.rates[i].serial == serial);
+        if let Some(i) = same.filter(|&i| self.rates[i].ending.is_none()) {
+            self.rates[i].rate = rate; // (a live hold changed: no new one, so even at the cap)
+            return true;
+        }
+        // (the ending ones not counted: one waits for an actor frozen as long as it stays; a live one of another actor
+        // in the same memory is replaced, not added to)
+        let replaced = at.is_some_and(|i| self.rates[i].ending.is_none());
+        if self.rates.iter().filter(|r| r.ending.is_none()).count() - usize::from(replaced) >= RATES_MAX {
             return false;
+        }
+        // (held again while it ends: a controller not yet written back still holds the speed held, so what it held
+        // before is kept; one written back is read again when the hold is published)
+        let targets = same.map_or_else(Vec::new, |i| {
+            let mut t = core::mem::take(&mut self.rates[i].targets);
+            t.retain(|t| !t.put_back.get());
+            t
+        });
+        let ask = RateAsk { actor, components, serial, slot, rate, targets, ending: None };
+        match at {
+            Some(i) => self.rates[i] = ask,
+            None => self.rates.push(ask),
         }
         true
     }
 
     fn clear_rate(&mut self, actor: u64, slot: Option<u32>) {
         // (the game puts back only the player's first slots, and those of 0.1 and more: the others keep what was
-        // written, so what the slot held is written for a few frames more, and until the actor's advance wrote it)
+        // written, so what each controller's slot held is written back at its next advance, however late)
         let until = self.frame + OP_FRAMES;
         for r in self.rates.iter_mut().filter(|r| r.actor == actor && slot.is_none_or(|s| s == r.slot)) {
             if r.ending.is_none() {
-                r.rate = r.found;
-                r.ending = Some((until, PutBack::default()));
+                r.ending = Some(until);
+                for t in &mut r.targets {
+                    t.put_back = Mark::default();
+                }
             }
         }
     }
@@ -684,27 +753,63 @@ impl Animator {
         let mut ops_out = |slot: &mut Option<OpTable>, t: OpTable| Self::publish(slot, t, ops_out, |t| t.e.is_empty());
         self.frame += 1;
         let frame = self.frame;
-        // (an actor gone, or another actor in its memory: its speeds are not written again)
+        // (an actor gone from its memory, being torn down, or another actor in its memory: its speeds are not written
+        // again; an ended one is let go once each controller it was published for is settled, at once if none was)
         self.rates.retain(|r| {
             is_game_actor(r.actor)
                 && ptr(r.actor, actor_layout::COMPONENTS) == Some(r.components)
-                && r.ending.as_ref().is_none_or(|(u, p)| *u > frame || !p.0.load(Ordering::Acquire))
+                && actor_layout::SERIAL.read(r.actor) == r.serial
+                && !actor_layout::STATE.read(r.actor).is_some_and(|s| {
+                    (actor_layout::STATE_TEARDOWN_FIRST..=actor_layout::STATE_TEARDOWN_LAST).contains(&s)
+                })
+                && r.ending.is_none_or(|u| r.targets.iter().any(|t| !t.settled(u, frame)))
         });
         // (an ask made or dropped, or not taken in time, is let go)
         self.ops.retain(|(o, at)| o.state.load(Ordering::Acquire) == WAITING && frame - at <= OP_FRAMES);
         let mut ops = OpTable { e: self.ops.iter().map(|(o, _)| Arc::clone(o)).collect() };
         ops.e.sort_by_key(|o| o.actor);
         ops_out(&mut self.op_table, ops);
-        let mut table = RateTable::default();
-        for r in &self.rates {
+        let mut writes = Vec::new();
+        for r in &mut self.rates {
+            if let Some(u) = r.ending {
+                // (each controller its own speed from before, while it is to be written)
+                for t in r.targets.iter().filter(|t| !t.settled(u, frame)) {
+                    let row = RateRow {
+                        slot: r.slot,
+                        rate: t.found,
+                        applied: t.applied.clone(),
+                        put_back: Some(t.put_back.clone()),
+                    };
+                    writes.push((t.controller, row));
+                }
+                continue;
+            }
             let Some(c) = controller(r.actor) else { continue };
-            let rate = (r.slot, r.rate, r.ending.as_ref().map(|(_, p)| p.clone()));
-            match table.e.iter_mut().find(|e| e.controller == c) {
-                Some(e) => e.rates.push(rate),
-                None => table.e.push(RateEntry { controller: c, rates: vec![rate] }),
+            let t = match r.targets.iter().position(|t| t.controller == c) {
+                Some(i) => &r.targets[i],
+                None if r.targets.len() < TARGETS_MAX => {
+                    // (read before the hold is first published for it: what the game had there)
+                    let found = slot_object(c, r.slot).and_then(rate_read).unwrap_or(1.0);
+                    r.targets.push(RateTarget {
+                        controller: c,
+                        found,
+                        applied: Mark::default(),
+                        put_back: Mark::default(),
+                    });
+                    &r.targets[r.targets.len() - 1]
+                }
+                None => continue,
+            };
+            writes.push((c, RateRow { slot: r.slot, rate: r.rate, applied: t.applied.clone(), put_back: None }));
+        }
+        writes.sort_by_key(|w| (w.0, w.1.slot));
+        let mut table = RateTable::default();
+        for (c, row) in writes {
+            match table.e.last_mut() {
+                Some(e) if e.controller == c => e.rates.push(row),
+                _ => table.e.push(RateEntry { controller: c, rates: vec![row] }),
             }
         }
-        table.e.sort_by_key(|e| e.controller);
         Self::publish(&mut self.rate_table, table, rates_out, |t| t.e.is_empty());
 
         let mut rules = RuleTable::default();
@@ -1403,8 +1508,8 @@ mod tests {
         assert_eq!((rate_of(w, 0), rate_of(w, 4)), (1.0, 0.0), "slot 0 put back, slot 4 still held");
         frame(&mut a, &mut table);
         assert!(
-            table.as_ref().unwrap().e[0].rates.iter().any(|r| r.0 == 0),
-            "written back until its frames are over, though written once: a hook still in flight is put right"
+            !table.as_ref().unwrap().e[0].rates.iter().any(|r| r.slot == 0),
+            "written back once: let go, so a speed the game sets next is its own"
         );
         a.clear_rate(actor(0), None);
         for _ in 0..=OP_FRAMES {
@@ -1616,6 +1721,62 @@ mod tests {
         a.clear_rate(actor(0), Some(5));
         rate_frame(&mut a, &mut table);
         assert!(table.is_none(), "the new actor's hold never published: nothing written");
+    }
+
+    #[test]
+    fn a_hold_published_but_never_written_puts_nothing_back() {
+        let w = anim_world();
+        let mut a = Animator::new();
+        let mut table = None;
+        // (held and cleared while the game is paused: the table had it, no advance wrote it)
+        assert!(a.set_rate(actor(0), 5, 0.0));
+        rate_frame(&mut a, &mut table);
+        a.clear_rate(actor(0), Some(5));
+        // (the actor's update sets the slot's speed itself, then the controller advances)
+        put_f32(slot_object(w, 5).unwrap() + layout::SLOT_RATE.offset(), 0.5);
+        for _ in 0..=OP_FRAMES {
+            rate_frame(&mut a, &mut table);
+            if let Some(t) = &table {
+                site_advance(t, w);
+            }
+        }
+        assert_eq!(rate_of(w, 5), 0.5, "the game's speed: the hold was never applied");
+        assert!(table.is_none() && a.rates.is_empty());
+    }
+
+    #[test]
+    fn a_controller_the_hold_was_published_for_but_not_written_in_gets_nothing() {
+        let w = anim_world();
+        let w2 = put_controller(1, 9, &["Idle"]);
+        let mut a = Animator::new();
+        let mut table = None;
+        assert!(a.set_rate(actor(0), 5, 0.0));
+        rate_frame(&mut a, &mut table);
+        // (a play switches the actor to the other controller before the advance: only that one is written)
+        switch_controller(0, w2);
+        rate_frame(&mut a, &mut table);
+        site_advance(table.as_ref().unwrap(), w2);
+        a.clear_rate(actor(0), Some(5));
+        rate_frame(&mut a, &mut table);
+        // (back to the first, which a play started at a speed of its own)
+        put_f32(slot_object(w, 5).unwrap() + layout::SLOT_RATE.offset(), 0.5);
+        site_advance(table.as_ref().unwrap(), w);
+        site_advance(table.as_ref().unwrap(), w2);
+        assert_eq!((rate_of(w, 5), rate_of(w2, 5)), (0.5, 1.0), "the first keeps the play's, the second is put back");
+    }
+
+    #[test]
+    fn an_actor_being_torn_down_gets_no_put_back() {
+        let w = anim_world();
+        let mut a = Animator::new();
+        let mut table = None;
+        assert!(a.set_rate(actor(0), 5, 0.0));
+        rate_frame(&mut a, &mut table);
+        site_advance(table.as_ref().unwrap(), w);
+        a.clear_rate(actor(0), Some(5));
+        fake::write_u32(actor(0) + actor_layout::STATE.offset(), actor_layout::STATE_TEARDOWN_FIRST);
+        rate_frame(&mut a, &mut table);
+        assert!(table.is_none() && a.rates.is_empty());
     }
 
     #[test]

@@ -327,10 +327,17 @@ with the code index, a write-watch and a function-hit trace, then run:
 - **The speed.** The player's step resets his slots 0 to 4 to a speed of 1 when it is 0.1 or more, at the start of his
   update; no other actor is reset, and slots 5 and up never are. The controller's advance, later in the same update, steps
   each slot's time by its speed. The inline rule `actors.animAdvance` (`anim_advance`, at the advance's entry) writes the
-  held speeds there from the table `actors.animRates`; clearing writes the speed the slot had before the hold for four
-  frames more, and until the actor's advance has written it once (a mark the rule sets), so a speed no one puts back is
-  put back even when the actor does not update meanwhile (the game paused, the actor frozen out of range). Held again
-  before that, the speed from before the first hold is kept.
+  held speeds there from the table `actors.animRates`. A hold remembers each controller it was published for (an actor
+  may switch controllers, at most eight a hold; past them a new one is not written) and what that controller's slot held
+  just before; the rule marks each controller where its write succeeded. Clearing writes the speed from before back
+  into each controller so marked at its next advance, however late (a second mark, set when that write succeeds), so a
+  speed no one puts back is put back even when the actor does not update meanwhile (the game paused, the actor frozen
+  out of range); then it is let go at once, so a speed the game sets after is its own. A controller never written gets
+  nothing back, once four frames have passed (a rule still running with the older table may yet write it). A hold
+  cleared before any table had it is dropped at once. A put-back is dropped when the actor's memory no longer holds
+  that GameActor (no GameActor there, other components, another serial, or a teardown state): a frozen actor removed
+  from the list keeps it. Held again before that, the speed from before the first hold is kept. The speed word is read
+  and written whole (an atomic 32-bit access): the job threads write it while the main thread reads it.
 - **Variables.** The controller's variables are an object (+0x40) with three setters by name (integer, float, boolean),
   each answering 1 when the variable exists; the name is the real string, not a hash. The game sets its own constantly,
   the face's emotion on events.
