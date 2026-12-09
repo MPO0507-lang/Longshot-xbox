@@ -219,12 +219,19 @@ fn a_branch_taken_more_often_than_its_block_ran_keeps_its_weights_in_32_bits() {
 }
 
 /// Where clang is found, that it compiles `text` at -O1.
-/// The clang the tests compile with; a test fails without one, unless `LONGSHOT_NO_CLANG=1` says to pass over what
-/// needs it.
+/// The clang the tests compile with (`CC` when it names one, as lift's whole-lift tests take it, else `clang` or
+/// `clang-23` on the path); a test fails without one, unless `LONGSHOT_NO_CLANG=1` says to pass over what needs it.
 pub(crate) fn clang() -> Option<&'static str> {
-    let found = ["clang", "clang-23"]
-        .into_iter()
-        .find(|c| std::process::Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success()));
+    static FOUND: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let found = FOUND
+        .get_or_init(|| {
+            std::env::var("CC")
+                .ok()
+                .into_iter()
+                .chain(["clang".to_owned(), "clang-23".to_owned()])
+                .find(|c| std::process::Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success()))
+        })
+        .as_deref();
     if found.is_none() && std::env::var("LONGSHOT_NO_CLANG").as_deref() != Ok("1") {
         panic!("no clang to compile the lifted IR with (LONGSHOT_NO_CLANG=1 passes over these checks)");
     }
