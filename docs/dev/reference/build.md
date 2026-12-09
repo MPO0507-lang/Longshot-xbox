@@ -419,8 +419,9 @@ alone, over the player's, and is never written ([system mods](../../modding/syst
 
 ### One copy per profile
 
-Play holds its profile while it builds and while the game runs, and `build --profile` while it builds (a build and a
-play of one profile never run together): an OS file lock on `<profile>/.longshot.lock`
+Play holds its profile while it builds and while the game runs, `build --profile` while it builds (a build and a
+play of one profile never run together), and `mod settings` for the few seconds it changes a profile's settings (a Play
+then is told the profile is in use): an OS file lock on `<profile>/.longshot.lock`
 (`build_core::lock::ProfileLock`), which goes with the builder however it ends (a crash too), and the builder's pid in
 `<profile>/.longshot.pid` beside it (Windows keeps a locked file's bytes from every other program). A second start for
 the same profile (a second click on the icon, Steam's Play again, the game started by itself while one runs) starts no
@@ -729,7 +730,7 @@ longshot-builder from-source --self --archive <file.tar.gz> ...                 
 | Option | What it does |
 |---|---|
 | `--commit <40 hex>` | The commit, by its full hash: its archive is downloaded from `<--url>/archive/<commit>.tar.gz`. With `--archive`, the commit the archive must name |
-| `--url <base>` | The repository, as Forgejo's API names it (https only). Default `https://git.magicbean.dev/api/v1/repos/MagicBeanDev/Longshot` (the web page's own `/archive/` is not served for a commit) |
+| `--url <base>` | The repository, as Forgejo's API names it (https only). Default `https://git.magicbean.dev/api/v1/repos/MagicBeanDev/Longshot` (the web page's own `/archive/` is not served for a commit). Not with `--archive`, but for `--self --archive <file> --commit <40 hex>`: the hand-off of a `--commit` build, whose `source.json` then names the archive's URL as its `from`. A commit whose builder is older than that hand-off's check (main 238971531 and before) refuses it (exit 2, `--url goes with --commit alone`): for such a commit, download `<--url>/archive/<commit>.tar.gz` and give `--archive <file> --commit <40 hex>` without `--url`, which hands over no `--url` (its `source.json` then says `archive` as its `from`) |
 | `--archive <file>` | The commit's archive (git archive's `.tar.gz`, the commit in its pax header), given instead |
 | `--self` | This program is that commit's own builder, just compiled (by the launcher, or by a `from-source` without it): the version is made of it, and nothing compiles it again. Refused by a builder that carries a pack already |
 | `--out <folder>` | The version folder: its `Longshot` (Linux) or `Longshot.exe` (Windows, a windowed program) and `source.json`; anything else in it (`builds/`, `profile/`, `cache/`) is kept |
