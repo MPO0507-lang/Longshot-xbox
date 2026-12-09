@@ -118,7 +118,8 @@ struct Device { int device = 1; VkSwapchainKHR swapchain = 1; uint64_t swapchain
     struct { uint32_t vendorID = 0; } props;
     std::vector<VkSemaphore> swap_rendered{901, 902, 903, 904}; QueueLock present_mu, presenter_queue_mu, present_queue_mu;
     VkPresentModeKHR swap_mode = VK_PRESENT_MODE_IMMEDIATE_KHR; Policy policy; } dev;
-struct Frame { VkCommandPool pool = 11; VkCommandBuffer cmd = 12; VkFence done = 13; VkSemaphore acquired = 0, retired_acquire = 0; };
+struct Frame { VkCommandPool pool = 11; VkCommandBuffer cmd = 12; VkFence done = 13; VkSemaphore acquired = 0, retired_acquire = 0;
+    bool copy_dropped = false; };
 namespace fps_stats { enum { kGpuWait, kPace }; }
 namespace gpu_wait_stats { struct Exclude { Exclude() {} }; }
 using VkImage = uint64_t; using VkImageView = uint64_t; using VkFormat = int; struct PresentRect;   // (the helpers' declaration

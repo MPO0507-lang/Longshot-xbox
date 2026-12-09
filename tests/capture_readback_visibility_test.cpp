@@ -89,7 +89,7 @@ void write_png(const char*, const uint8_t* bytes, uint32_t w, uint32_t h) {
 /* COLLECT */
 void read_log_after_fence() {
     struct { VkDevice device{}; } dev;
-    struct { VkFence done{}; VkSemaphore retired_acquire{}; } f;
+    struct { VkFence done{}; VkSemaphore retired_acquire{}; bool copy_dropped = false; } f;
     const int log_slot = 1;
     /* FENCE */
 }

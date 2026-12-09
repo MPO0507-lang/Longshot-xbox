@@ -5368,6 +5368,9 @@ struct Frame {
     VkFence done = VK_NULL_HANDLE;
     VkSemaphore acquired = VK_NULL_HANDLE;
     VkSemaphore retired_acquire = VK_NULL_HANDLE;
+    // (its last copy refused for want of memory and dropped, present_image: done not submitted since its reset, so not waited
+    // for until a copy on this slot is taken again)
+    bool copy_dropped = false;
 };
 Frame frames[kPresentSlotsMax];   // (present_image uses present_slots_for of them)
 uint32_t frame_index = 0;
@@ -7915,6 +7918,9 @@ struct HeldImage {
     // (acquire ahead: acquired on the presenter thread right after the present before, acquire_ahead, not at a present that
     // found it busy. Its present waits for it up to kImageFreeNs, as for an image acquired then; only then is it held as above)
     bool ahead = false;
+    // (its copy dropped, present_image: the image was free then, acquire_fence waited for and reset already; the next present
+    // copies into it without looking at the fence again, and the semaphore its acquire signalled is still acquire_semaphore)
+    bool free = false;
 };
 static HeldImage held_image;
 /// Whether the next image is asked for right after each present: device_policy.h's acquire_ahead (every driver), with
@@ -8000,14 +8006,15 @@ static std::vector<VkFence> fences_let_go;
 /// none, no acquire until there is one
 static void held_image_drop() {
     if (held_image.ahead) image_waits.ahead_dropped++;
-    held_image.held = false, held_image.ahead = false;
+    const bool was_free = held_image.free;   // (its fence signaled and reset already: kept for the next acquire)
+    held_image.held = false, held_image.ahead = false, held_image.free = false;
     if (acquire_semaphore) {
-        retired_acquires.push_back({acquire_fence, acquire_semaphore});
-        acquire_fence = VK_NULL_HANDLE;
+        retired_acquires.push_back({was_free ? VK_NULL_HANDLE : acquire_fence, acquire_semaphore});
+        if (!was_free) acquire_fence = VK_NULL_HANDLE;
         acquire_semaphore = VK_NULL_HANDLE;
         return;
     }
-    if (image_free(0)) return;
+    if (was_free || image_free(0)) return;
     if (fences_let_go.size() < 8) fences_let_go.push_back(acquire_fence);
     acquire_fence = VK_NULL_HANDLE;
 }
@@ -8206,7 +8213,8 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     // (rt_fence, for RX_VK_RT_HOME=1's guard: the wait is its own, not time lost; kind -1 sums it in the waits alone, not in
     // the counter's render lane, which has it as the GPU wait from fps_wait below. A hold that starts in it is not seen, as
     // in a recording slot's wait. In a lambda, so that its scope is the wait alone)
-    const VkResult copy_ready = [&] { FpsRtWait rt_fence(-1); return vkWaitForFences(dev.device, 1, &f.done, VK_TRUE, UINT64_MAX); }();
+    // (a copy dropped on this slot: its fence never submitted since its reset, nothing to wait for)
+    const VkResult copy_ready = f.copy_dropped ? VK_SUCCESS : [&] { FpsRtWait rt_fence(-1); return vkWaitForFences(dev.device, 1, &f.done, VK_TRUE, UINT64_MAX); }();
     if (copy_ready == VK_ERROR_DEVICE_LOST) device_lost();
     if (copy_ready != VK_SUCCESS) return;
     if (f.retired_acquire) {
@@ -8271,7 +8279,9 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
         // asked for a present ahead is waited for as one acquired now, once it is not free at once)
         const int64_t free_t0 = fence_t0 ? fps_clock() : 0;
         bool ready;
-        if (was_ahead) {
+        if (was_held && held_image.free) {
+            ready = true;   // (its copy dropped: free then, its fence reset since)
+        } else if (was_ahead) {
             ready = image_free(0);
             if (ready) image_waits.ahead_free++;
             else image_waits.ahead_waited++, ready = image_free(kImageFreeNs);
@@ -8311,7 +8321,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
             }
             return;
         }
-        held_image.held = false, held_image.ahead = false;
+        held_image.held = false, held_image.ahead = false, held_image.free = false;
         remakes = 0;
         if (was_held && told) told = false, logf("vk: the window's image was given back: frames are shown again");
     }
@@ -8486,6 +8496,21 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     si.pNext = reflex_submit_id(nullptr, reflex_present_frame);
     res = submit_or_retry(si, f.done);
     if (res == VK_ERROR_DEVICE_LOST) device_lost();
+    // (longshot) The copy refused for want of memory and dropped (submit_or_retry's tries spent, or RX_VK_SUBMIT_RETRY=0):
+    // nothing of it runs. Before, the image was presented anyway, its present waiting for swap_rendered, which nothing
+    // signals, and this slot's next present waited for f.done without end: the game froze three presents later, with no
+    // report (the hang watch reads the timeline, which owes nothing). Now the frame is not shown: f.done is not waited for
+    // until a copy on this slot is taken again, and the image, free, is held for the next present with the acquire's
+    // semaphore, which nothing waited for
+    f.copy_dropped = res != VK_SUCCESS;
+    if (f.copy_dropped) {
+        std::swap(f.acquired, acquire_semaphore);   // (not waited for: the held image's again)
+        held_image = {.held = true, .index = index, .generation = dev.swapchain_generation, .ahead = false, .free = true};
+        if (src && framelog_on()) log_slots[log_slot].used = false;   // (RX_VK_FRAMELOG: its picture never copied)
+        static int told;
+        if (told < 16) told++, logf("vk: a present's copy was refused (VkResult %d) and dropped: that frame not shown", (int)res);
+        return;
+    }
     if (present_defer_into) {   // (present ahead: the copy is queued; present_commit shows it at its time)
         present_defer_into->used = true;
         present_defer_into->index = index;

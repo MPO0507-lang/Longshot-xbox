@@ -68,7 +68,7 @@ using VkResult = int;
 enum { VK_SUCCESS=0, VK_ERROR_DEVICE_LOST=-4, VK_TRUE=1, VK_NULL_HANDLE=0 };
 struct { int device=1, queue=2, present_queue=3, swapchain=4; } dev;
 int sc=4;   // (acquire ahead's acquire: on the swapchain the presenter's present went to)
-struct { int done=5, pool=7, cmd=8; } f;
+struct { int done=5, pool=7, cmd=8; bool copy_dropped=false; } f;
 bool was_held=false; int acquire_fence=6, acquire_semaphore=0;
 int bi=0, si=0, pi=0, index=0;
 uint64_t acquire_timeout=UINT64_MAX;
