@@ -5,8 +5,9 @@ mod give him items. It is what a tracker, a randomizer's client or a multiworld 
 reference is [longshot/items](reference.md#longshotitems); how the game does it underneath is
 [docs/dev/reference/items.md](../dev/reference/items.md).
 
-> **Preview.** Built from reading the game's code; the feature tests ([a mod's own tests in the game](../dev/developing.md#run-the-game-for-a-test)) are its only runs in the game, and the list below says what they have not yet confirmed. [docs/dev/reference/items.md](../dev/reference/items.md#what-a-game-run-has-to-confirm)
-> lists what a first run will confirm.
+> **Preview.** Windows game runs confirmed that a mod can give an item in play, that its grant stays within its
+> profile, and that an unsaved grant is given again after restarting in the same save profile.
+> The developer reference lists [what a game run still has to confirm](../dev/reference/items.md#what-a-game-run-has-to-confirm).
 
 ## Two events: a check, and an item
 
