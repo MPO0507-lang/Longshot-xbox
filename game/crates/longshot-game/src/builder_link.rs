@@ -864,13 +864,19 @@ pub unsafe extern "C" fn game_builder_trust(
     trust_call(l, id, key, value, from)
 }
 
-/// [`game_builder_trust`]'s request on the channel `l` and what its answer is to the C.
+/// How long a `trust` request waits for the builder's answer ([`trust_call`]): the builder's own wait for the profile's
+/// edit lock is 2 s (build_driver::game_ops), and the game's close waits for a change under way however long it takes
+/// (`api::loader::trust_flush`), so never the channel's [`CALL_WAIT`].
+const TRUST_CALL_WAIT: Duration = Duration::from_secs(5);
+
+/// [`game_builder_trust`]'s request on the channel `l` and what its answer is to the C, waited for [`TRUST_CALL_WAIT`]
+/// at most.
 fn trust_call(l: &Link, id: &str, key: &str, value: &str, from: Option<&str>) -> core::ffi::c_int {
     let mut args = json!({ "id": id, "key": key, "value": value });
     if let Some(from) = from {
         args["from"] = json!(from);
     }
-    match l.call("trust", args) {
+    match l.call_for("trust", args, TRUST_CALL_WAIT) {
         Ok(_) => 1,
         Err(r) if r.code == "mod_tooling_missing" => -1,
         Err(r) if r.code == "stale" => {
