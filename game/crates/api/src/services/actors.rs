@@ -1445,6 +1445,8 @@ impl ActorsApi for Services {
                 "Link is never attached: his place is the game's and player.setPosition's (he can be a parent)",
             ));
         }
+        // (an attachment ended since the frame's sweep, one `attached` already says false of, holds nothing here)
+        self.attach_sweep(main);
         {
             let s = self.actors.borrow();
             if let Some(o) = s.attachments.iter().find(|a| a.owner != id && !a.ending && a.child == child) {
