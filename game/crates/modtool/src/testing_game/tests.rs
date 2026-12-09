@@ -2458,7 +2458,7 @@ fn behaviour_callbacks_run_past_a_throw_and_a_call_survives_an_event() {
     );
     s.write(
         "src/main.js",
-        r#"import { attach, call, component, stats } from "longshot/behaviour";
+        r#"import { attach, call, component, query, stats } from "longshot/behaviour";
 import { flags, update } from "longshot/game";
 import settings, { changed } from "longshot/settings";
 import log from "longshot/log";
@@ -2468,7 +2468,7 @@ const word = "M" + h.toString(16).padStart(8, "0");
 const PING = word + ".Ping", ONCE = word + ".Once", FILL = word + ".Fill";
 // (while "fill" is up, the frame's writes are full before the calls' resets are tried, at game.update and after it)
 update.on(() => {
-  if (settings.get("fill") < 2) return;
+  if (settings.get("fill") !== 2) return;
   for (let i = 0; i < 1000; i++) {
     try { flags.set(FILL, i & 1); } catch { break; }
   }
@@ -2477,6 +2477,7 @@ const ping = call(PING, (v) => log.info(`called ${v}`));
 changed.on("stop", () => ping.off());
 const one = call(ONCE, (v) => { log.info(`once ${v}`); one.off(); });
 changed.on("rearm", () => call(ONCE, (v) => log.info(`again ${v}`)));
+query(word + ".Ask", () => settings.get("fill") * 3);   // (its answer meets the full frame too)
 attach("Enemy_Wolfos", "b.Two");
 const hO = attach("Enemy_Octorok", "b.Two");
 changed.on("two", () => component("b.Two", {
@@ -2498,9 +2499,9 @@ changed.on("go", () => {
         r#"let h = 0x811c9dc5;
 for (const c of "local/b") h = Math.imul(h ^ c.charCodeAt(0), 0x01000193) >>> 0;
 const word = "M" + h.toString(16).padStart(8, "0");
-const PING = word + ".Ping", ONCE = word + ".Once", FILL = word + ".Fill";
+const PING = word + ".Ping", ONCE = word + ".Once", FILL = word + ".Fill", ASK = word + ".Ask";
 const start = (game) => game.enterMap("test-field").setFlag(PING, 0, { kind: "int" }).setFlag(ONCE, 0, { kind: "int" })
-  .setFlag(FILL, 0, { kind: "int" });
+  .setFlag(FILL, 0, { kind: "int" }).setFlag(ASK, 0, { kind: "int" });
 const said = (game, p) => game.logs.map((l) => l.text).filter((t) => t.startsWith(p));
 export default {
   "spawned on each actor there": async (game, assert) => {
@@ -2585,9 +2586,11 @@ export default {
     await game.frames(6);
     assert.deepEqual(said(game, "called "), ["called 1"]);
     assert.equal(game.flag(PING), 1, "no room yet");
-    game.setSetting("fill", 1);
+    assert.equal(game.flag(ASK), 3, "the answer of before: no room for 6");
+    game.setSetting("fill", 3);
     await game.frames(3);
     assert.equal(game.flag(PING), 0, "set back once there is room");
+    assert.equal(game.flag(ASK), 9, "the query's answer, written once there is room");
     game.setFlag(PING, 1);
     await game.frames(2);
     assert.deepEqual(said(game, "called "), ["called 1", "called 1"], "the next call heard: the mod was not stopped");
