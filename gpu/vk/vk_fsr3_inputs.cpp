@@ -260,8 +260,10 @@ void note_scene_draw(const Texture* color0, uint32_t width, uint32_t height, Tex
     k.jitter[0] = -c[0x78 / 4], k.jitter[1] = -c[0x88 / 4];
     k.width = width, k.height = height, k.depth = depth, k.depth_gen = texture_destroy_generation(), k.frame = now;
     k.valid = true;
-    s.jittered_scene.store(k.jitter[0] != 0.0f || k.jitter[1] != 0.0f ? jitter_tie::scene_key(now, depth->id) : 0,
-                           std::memory_order_release);
+    // (longshot) the tie bias's question (vk_draw.cpp tie_bias_wanted): an offset on this camera while FSR 3.1 hands out its
+    // jitter (jitter_sample reads its own store, not mu)
+    const bool jittered = (k.jitter[0] != 0.0f || k.jitter[1] != 0.0f) && jitter_sample().width != 0;
+    s.jittered_scene.store(jittered ? jitter_tie::scene_key(now, depth->id) : 0, std::memory_order_release);
 }
 
 bool scene_depth_jittered(const Texture* depth) {

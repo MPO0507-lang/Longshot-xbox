@@ -7744,25 +7744,25 @@ int dyn_pack(const NvnState& s, const Targets& at, VkPrimitiveTopology topo, boo
     return atb + 8;
 }
 
-/// p: the draw's program, for its dynamic write masks
 /// (longshot) Whether target i's blend reads what is under it (jitter_tie_bias.h's see-through draw): a written channel whose
 /// blend takes the destination as a factor or through MIN or MAX
 bool tie_reads_destination(const NvnState& s, const Targets& at, const Program& p, int i) {
     if (!(s.color.blend_en >> i & 1) || !at.color_format[i]) return false;
     const uint32_t wm = target_write_mask(p, s, i);
     const nvn_blend_st& b = s.blend[i];
-    const auto reads = [](VkBlendFactor f) {
+    // (SRC_ALPHA_SATURATE reads the destination's alpha for the colour; for the alpha it is 1)
+    const auto reads = [](VkBlendFactor f, bool alpha) {
         return f == VK_BLEND_FACTOR_DST_COLOR || f == VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR || f == VK_BLEND_FACTOR_DST_ALPHA ||
-               f == VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA || f == VK_BLEND_FACTOR_SRC_ALPHA_SATURATE;
+               f == VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA || (f == VK_BLEND_FACTOR_SRC_ALPHA_SATURATE && !alpha);
     };
-    const auto part = [&](uint32_t src, uint32_t dst, uint32_t eq) {
+    const auto part = [&](uint32_t src, uint32_t dst, uint32_t eq, bool alpha) {
         const VkBlendOp op = blend_op(eq);
         return op == VK_BLEND_OP_MIN || op == VK_BLEND_OP_MAX || blend_factor(dst) != VK_BLEND_FACTOR_ZERO ||
-               reads(blend_factor(src));
+               reads(blend_factor(src), alpha);
     };
     const uint32_t rgb = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT;
-    return ((wm & rgb) && part(b.src_rgb, b.dst_rgb, b.eq_rgb)) ||
-           ((wm & VK_COLOR_COMPONENT_A_BIT) && part(b.src_a, b.dst_a, b.eq_a));
+    return ((wm & rgb) && part(b.src_rgb, b.dst_rgb, b.eq_rgb, false)) ||
+           ((wm & VK_COLOR_COMPONENT_A_BIT) && part(b.src_a, b.dst_a, b.eq_a, true));
 }
 
 /// (longshot) Whether the draw gets the tie bias (jitter_tie_bias.h): decided before dynamic_state's fast path, which
@@ -7795,6 +7795,7 @@ bool tie_bias_wanted(const NvnState& s, const Targets& at, const Program& p, con
     return jitter_tie::wanted(t);
 }
 
+/// p: the draw's program, for its dynamic write masks
 void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, bool mesh, const Program& p) {
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
     CmdBound& cb = bound();   // (once, as the pass)

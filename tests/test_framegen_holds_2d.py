@@ -144,6 +144,8 @@ struct TemporalState {
 };
 static TemporalState g_ts;
 static TemporalState& st() { return g_ts; }
+struct JitterSample { uint32_t width = 0; };   // (the chain's jitter: none here, so no tie bias key is published)
+static JitterSample temporal_jitter_sample() { return {}; }
 
 static uint64_t g_frame_no = 100;
 static uint64_t texture_frame_no() { return g_frame_no; }

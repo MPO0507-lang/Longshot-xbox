@@ -1101,9 +1101,10 @@ void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t he
     k.valid = true;
     if (sharpen_only) return;
     // (longshot) the tie bias's question, answered here once: this depth is this frame's scene depth and its camera carries
-    // a jitter (vk_draw.cpp tie_bias_wanted reads it without a lock)
-    s.jittered_scene.store(k.jitter[0] != 0.0f || k.jitter[1] != 0.0f ? jitter_tie::scene_key(now, depth->id) : 0,
-                           std::memory_order_release);
+    // a temporal engine's jitter, an offset on it while the chain hands one out (not an off-centre projection of the game's
+    // own: vk_draw.cpp tie_bias_wanted reads it without a lock)
+    const bool jittered = (k.jitter[0] != 0.0f || k.jitter[1] != 0.0f) && temporal_jitter_sample().width != 0;
+    s.jittered_scene.store(jittered ? jitter_tie::scene_key(now, depth->id) : 0, std::memory_order_release);
     if (world) s.world_cam = k;
     if (reshade::depth_requested.load(std::memory_order_relaxed))
         s.reshade_depth = {depth, width, height, k.depth_gen, now};

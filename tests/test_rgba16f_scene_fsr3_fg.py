@@ -120,6 +120,7 @@ template<class...T>void logf(T...){}
 /* CAMERA */
 struct State{std::mutex mu;Camera cam;std::atomic<uint64_t> jittered_scene{0};} state;
 State& st(){return state;}
+struct JitterSample{uint32_t width=0;};JitterSample jitter_sample(){return {};}  // (FSR 3.1's jitter: none here)
 /* HELPERS */
 /* COLOR */
 int main(int argc,char**){

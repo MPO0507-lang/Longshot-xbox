@@ -21,6 +21,7 @@ No game or GPU required.
 python -I -B tests/test_jitter_tie_bias.py [--cxx g++]
 """
 import argparse
+import os
 import subprocess
 import sys
 import tempfile
@@ -29,7 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
 from srccut import block   # noqa: E402
 
-RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]   # (draw_key.h includes Vulkan's)
 
 ROOT = Path(__file__).resolve().parents[1]
 VK = ROOT / "gpu" / "vk"
@@ -46,34 +47,15 @@ def cut(text, start, end, after=0):
 
 
 def check_glue(draw):
-    wanted = block(draw, "bool tie_bias_wanted(")
-    for part in (
-        'const char* e = getenv("RX_VK_JITTER_TIE_BIAS");',
-        "return !(e && env_value_off(e));",
-        "t.switch_on = true;",
-        "t.tests = s.ds.dt, t.writes = s.ds.dw;",
-        "t.ties_win = compare_op(s.ds.df) == VK_COMPARE_OP_LESS_OR_EQUAL;",
-        "t.own_bias = s.poly.offset_en != 0;",
-        "t.reads_destination = tie_reads_destination(s, at, p, i);",
-        "t.own_bias = hooks->bias(p.key,",
-        "at.depth_level == 0 && at.depth_layer == 0 &&",
-        "temporal_scene_depth_jittered(at.depth) || fsr3_inputs::scene_depth_jittered(at.depth)",
-        "return jitter_tie::wanted(t);",
-    ):
-        if part not in wanted:
-            raise SystemExit("tie_bias_wanted lacks %r" % part)
-    reads = block(draw, "bool tie_reads_destination(")
-    for part in ("target_write_mask(p, s, i)", "VK_BLEND_OP_MIN", "VK_BLEND_OP_MAX", "blend_factor(dst) != VK_BLEND_FACTOR_ZERO",
-                 "VK_BLEND_FACTOR_DST_COLOR", "VK_COLOR_COMPONENT_A_BIT", "part(b.src_a, b.dst_a, b.eq_a)"):
-        if part not in reads:
-            raise SystemExit("tie_reads_destination lacks %r" % part)
     state = block(draw, "void dynamic_state(VkCommandBuffer cmd")
     decide = "const bool tie = tie_bias_wanted(s, at, p, hooks, pipeline_hooks);"
     if decide not in state or not state.index(decide) < state.index("if (!dump_on() && !(pipeline_hooks"):
         raise SystemExit("dynamic_state must decide the tie bias before its fast path")
     # (each scene camera publishes the answer in one atomic store when it is taken, only with a jitter on it; a draw reads it
     # in one load, no lock: the chain's and FSR 3.1's own inputs')
-    publish = ("s.jittered_scene.store(k.jitter[0] != 0.0f || k.jitter[1] != 0.0f ? jitter_tie::scene_key(now, depth->id) : 0,")
+    publish = "s.jittered_scene.store(jittered ? jitter_tie::scene_key(now, depth->id) : 0, std::memory_order_release);"
+    # (an offset on the camera while an engine hands out a jitter: not an off-centre projection of the game's own)
+    guards = {"vk_temporal.cpp": "&& temporal_jitter_sample().width != 0;", "vk_fsr3_inputs.cpp": "&& jitter_sample().width != 0;"}
     read = "st().jittered_scene.load(std::memory_order_acquire) == jitter_tie::scene_key(texture_frame_no(), depth->id)"
     for path, name in ((VK / "vk_temporal.cpp", "bool temporal_scene_depth_jittered("),
                        (VK / "vk_fsr3_inputs.cpp", "bool scene_depth_jittered(")):
@@ -83,6 +65,8 @@ def check_glue(draw):
             raise SystemExit("%s: %s does not read the published key without a lock" % (path.name, name))
         if text.count(publish) != 1 or not text.index("k.jitter[0] = -c[0x78 / 4]") < text.index(publish):
             raise SystemExit("%s: the scene camera does not publish its key after its jitter is read" % path.name)
+        if guards[path.name] not in text[text.index("k.jitter[0] = -c[0x78 / 4]"):text.index(publish)]:
+            raise SystemExit("%s: the key is published without an engine's jitter running" % path.name)
     switches = (VK / "switches.def").read_text(encoding="utf-8")
     if "SW(RX_VK_JITTER_TIE_BIAS, kill, bool," not in switches:
         raise SystemExit("switches.def has no row for RX_VK_JITTER_TIE_BIAS")
@@ -172,9 +156,116 @@ int main() {
 '''
 
 
+def decision(draw):
+    """tie_bias_wanted and tie_reads_destination as vk_draw.cpp has them, with draw_key.h's own NVN-to-Vulkan mapping and
+    longshot_env.h's own switch words; the game's state, the hooks and the scene cameras' published answer as stand-ins"""
+    reads = block(draw, "bool tie_reads_destination(")
+    wanted = block(draw, "bool tie_bias_wanted(")
+    return r'''#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include "draw_key.h"
+#include "compat/longshot_env.h"
+#include "jitter_tie_bias.h"
+namespace mkwvk {
+struct Texture { uint32_t id = 7; };
+struct nvn_blend_st { uint8_t src_rgb, dst_rgb, eq_rgb, src_a, dst_a, eq_a; };
+struct NvnState {
+    struct { uint32_t dt, dw, df; } ds{};
+    struct { uint32_t offset_en; } poly{};
+    struct { uint32_t blend_en; } color{};
+    nvn_blend_st blend[8]{};
+};
+struct Targets {
+    int n = 1;
+    VkFormat color_format[8] = {VK_FORMAT_B10G11R11_UFLOAT_PACK32};
+    Texture* depth = nullptr;
+    VkFormat depth_format = VK_FORMAT_D32_SFLOAT;
+    uint32_t depth_level = 0, depth_layer = 0, width = 3840, height = 2160;
+};
+struct Program { uint64_t key = 0x123; };
+uint32_t write_mask = 0xf;
+uint32_t target_write_mask(const Program&, const NvnState&, int) { return write_mask; }
+struct { bool no_depth = false; } switches;
+decltype(switches)& sw() { return switches; }
+bool depth_aspect(VkFormat) { return true; }
+bool chain_jittered = true, fsr3_jittered = false;
+bool temporal_scene_depth_jittered(const Texture* d) { return d && chain_jittered; }
+namespace fsr3_inputs { bool scene_depth_jittered(const Texture* d) { return d && fsr3_jittered; } }
+namespace program_hooks {
+struct Targets { uint32_t colors = 0; bool depth = false; uint32_t width = 0, height = 0; };
+struct Bias { float constant, clamp, slope; bool on; };
+struct Table { bool matches = false; bool bias(uint64_t, const Targets&, Bias& b) const { if (matches) b.on = true; return matches; } };
+}
+''' + reads + "\n" + wanted + r'''
+}
+using namespace mkwvk;
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
+Texture scene_depth;
+// (the light wall's draw: alpha-blended over what is there, LESS_OR_EQUAL (NVN 4), depth test on, no write, no offset)
+NvnState wall() {
+    NvnState s;
+    s.ds.dt = 1, s.ds.dw = 0, s.ds.df = 4;
+    s.color.blend_en = 1;
+    s.blend[0] = {NVN_BLEND_FUNC_SRC_ALPHA, NVN_BLEND_FUNC_ONE_MINUS_SRC_ALPHA, NVN_BLEND_EQUATION_ADD,
+                  NVN_BLEND_FUNC_ONE, NVN_BLEND_FUNC_ZERO, NVN_BLEND_EQUATION_ADD};
+    return s;
+}
+bool ask(const NvnState& s, Targets at = {}, const program_hooks::Table* hooks = nullptr) {
+    if (!at.depth) at.depth = &scene_depth;
+    return tie_bias_wanted(s, at, Program{}, hooks, hooks != nullptr);
+}
+int main(int argc, char** argv) {
+    const bool off = argc > 1 && !std::strcmp(argv[1], "off");
+    if (off) {   // (RX_VK_JITTER_TIE_BIAS=0: the light wall's own draw gets none)
+        CHECK(!ask(wall()));
+        std::puts("tie_bias_wanted with the switch off: ok");
+        return 0;
+    }
+    CHECK(ask(wall()));
+    chain_jittered = false;
+    CHECK(!ask(wall()));                 // (no jittered scene camera: Upscaler Off, the game's own, MAKO, another view)
+    fsr3_jittered = true;
+    CHECK(ask(wall()));                  // (FSR 3.1 on its own: its camera's answer)
+    fsr3_jittered = false, chain_jittered = true;
+    NvnState s = wall();
+    s.ds.df = 2;  CHECK(!ask(s));        // (LESS: ties left to the surface)
+    s.ds.df = 7;  CHECK(!ask(s));        // (GREATER_OR_EQUAL)
+    s = wall(); s.ds.dw = 1;  CHECK(!ask(s));          // (writes depth)
+    s = wall(); s.ds.dt = 0;  CHECK(!ask(s));          // (no depth test)
+    s = wall(); s.poly.offset_en = 1;  CHECK(!ask(s)); // (the game's own bias)
+    program_hooks::Table hook; hook.matches = true;
+    CHECK(!ask(wall(), {}, &hook));                    // (a mod's bias override)
+    hook.matches = false;
+    CHECK(ask(wall(), {}, &hook));                     // (hooks listed, none for it)
+    s = wall(); s.color.blend_en = 0;  CHECK(!ask(s)); // (no blending)
+    s = wall(); s.blend[0].src_rgb = NVN_BLEND_FUNC_ONE, s.blend[0].dst_rgb = NVN_BLEND_FUNC_ZERO;
+    CHECK(!ask(s));                                    // (ONE, ZERO: the colour does not read what is under it)
+    s.blend[0].eq_rgb = NVN_BLEND_EQUATION_MAX;  CHECK(ask(s));   // (MAX with ONE, ZERO reads it)
+    s = wall(); s.blend[0].src_rgb = NVN_BLEND_FUNC_DST_COLOR, s.blend[0].dst_rgb = NVN_BLEND_FUNC_ZERO;
+    CHECK(ask(s));                                     // (a multiply: DST_COLOR, ZERO)
+    s = wall(); s.blend[0].src_rgb = NVN_BLEND_FUNC_ONE, s.blend[0].dst_rgb = NVN_BLEND_FUNC_ZERO;
+    s.blend[0].src_a = NVN_BLEND_FUNC_SRC_ALPHA_SATURATE;
+    CHECK(!ask(s));                                    // (SRC_ALPHA_SATURATE is 1 for the alpha)
+    s.blend[0].dst_a = NVN_BLEND_FUNC_ONE;  CHECK(ask(s));        // (the alpha reads what is under it)
+    write_mask = 0x7;  CHECK(!ask(s));                 // (but the alpha is not written)
+    write_mask = 0xf;
+    s = wall(); write_mask = 0;  CHECK(!ask(s));       // (nothing written)
+    write_mask = 0xf;
+    Targets at; at.depth = &scene_depth; at.depth_layer = 1;  CHECK(!ask(wall(), at));   // (another layer)
+    at.depth_layer = 0, at.depth_level = 1;  CHECK(!ask(wall(), at));                  // (another level)
+    at = {}; at.depth = nullptr; at.n = 1;
+    switches.no_depth = true;  CHECK(!ask(wall()));   // (RX_VK_NO_DEPTH: no depth)
+    std::puts("tie_bias_wanted over the light wall's draw and each condition: ok");
+}
+'''
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default="g++")
+    parser.add_argument("--headers", type=Path, help="the Vulkan headers, where the compiler does not find them itself")
     args = parser.parse_args()
     draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
     check_glue(draw)
@@ -189,6 +280,15 @@ def main():
         subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-unused-variable", "-I", str(VK), str(src),
                         "-o", str(exe2)], check=True)
         subprocess.run([str(exe2)], check=True)
+        # (the decision itself, the switch on (unset) and off, each in its own process: the switch is read once)
+        src3 = Path(tmp) / "decision.cpp"
+        src3.write_text(decision(draw), encoding="utf-8")
+        exe3 = Path(tmp) / "decision"
+        subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-I", str(VK),
+                        *(["-I", str(args.headers)] if args.headers else []), str(src3), "-o", str(exe3)], check=True)
+        env = {k: v for k, v in os.environ.items() if k != "RX_VK_JITTER_TIE_BIAS"}
+        subprocess.run([str(exe3)], check=True, env=env)
+        subprocess.run([str(exe3), "off"], check=True, env={**env, "RX_VK_JITTER_TIE_BIAS": "0"})
     print("jitter tie bias ok")
 
 
