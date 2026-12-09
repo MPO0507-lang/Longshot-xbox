@@ -196,12 +196,14 @@ query("M1a2b3c4d.Near", () => near);                     // true or false, once 
   calls `fn(value)` at the next frame's serial point, and the flag is set back to 0 so the next set is heard too (in an
   event or a pause the game writes no flag: it is set back once the game is in play again; until then a set of the same
   value changes nothing and is not heard, while an `int` flag set to another value is a call; a frame whose writes are
-  full puts it off to the next). After `off()`, even from `fn` in an event, the flag is the mod's: never set back later;
-  a new `call()` on a flag left at a value sets it back. The sets of one frame are one call, and no actor is passed.
-  Needs `state.read` and `state.write`.
+  full puts it off to the next). After `off()` the flag is the mod's: never set back later (from `fn`, it is tried once
+  then, and stays at the tree's value out of play). A new `call()` on a flag left at a value sets it back, and throws
+  (nothing registered) if the game refuses the write for good; a flag a save sets later is not set back until a call.
+  The sets of one frame are one call, and no actor is passed. Needs `state.read` and `state.write`.
 - `query(flag, fn)`: once a frame `fn()` answers `true`, `false` or a whole number, written to your flag when it holds
   another; a tree's query of a game flag (`QueryGetNonStructGameDataBool` or `...Int`) pointed at your flag with a
-  `patch` reads it, a frame late. One answer for every actor: an answer for each actor is not yet. Needs `state.write`.
+  `patch` reads it, a frame late (two when the frame's writes are full). One answer for every actor: an answer for each
+  actor is not yet. Needs `state.write`.
 
 At most 32 calls and 32 queries a mod; each returns `{ off() }`. Nothing of yours runs on the game's threads: the trees
 only set and read flags. **Preview**: a tree's set heard and a query answered so are not yet seen in a game run

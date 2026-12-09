@@ -420,7 +420,9 @@
         } catch (x) {
           threw = { x };
         }
-        const lost = backToZero(name, reg, calls.get(name) !== reg);
+        // (fn may have ended its call: then the flag tried once, unless a new call on it, from fn too, sets it back itself)
+        const now = calls.get(name);
+        const lost = now === reg || now === undefined ? backToZero(name, reg, now !== reg) : null;
         if (threw !== null)
           throw threw.x;   // (the mod's own throw first)
         if (lost !== null)
@@ -441,13 +443,17 @@
       unset.delete(name);   // (the flag is the mod's again: no late write of 0)
       letGo();
     };
-    // (a flag an ended call left at a tree's value is set back for this one, else its first set would change nothing)
-    if (G.flags.get(name)) {
-      const e = backToZero(name, reg, false);
-      if (e !== null) {
-        off();
-        throw e;
+    // (a flag an ended call left at a tree's value is set back for this one, else its first set would change nothing;
+    //  before the game's flags are made, at the mod's start, there is none to read)
+    try {
+      if (G.flags.has(name) && G.flags.get(name)) {
+        const e = backToZero(name, reg, false);
+        if (e !== null)
+          throw e;
       }
+    } catch (e) {
+      off();
+      throw e;
     }
     return disposer(off);
   }
