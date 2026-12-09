@@ -5,7 +5,7 @@ The shared code is one package, game/campaign-lib (`@longshot/campaign-lib`): th
 structures, names and helpers, in TypeScript (src/). A system mod ships its own files only, so:
 
 1. build: `tsgo -p game/campaign-lib` writes dist/ (JavaScript and declarations, never committed); a type error stops
-   here. Its API types are a system mod's (game/mods/campaign-core/types, written here by `longshot-builder mod types`).
+   here. The JavaScript is then built once more without its comments (the declarations keep theirs). Its API types are a system mod's (game/mods/campaign-core/types, written here by `longshot-builder mod types`).
 2. vendor: `longshot-builder mod vendor <mod>` in each game/mods/campaign-* whose src/ or test/ imports the package:
    only the files that mod reaches are copied into its vendor/, its imports rewritten to them, the copy recorded with
    its hash in vendor/longshot-vendor.json. The package is found through game/mods/node_modules/@longshot/campaign-lib
@@ -43,6 +43,11 @@ def build(tsgo, builder):
     run = subprocess.run([tsgo, "-p", PKG], capture_output=True, text=True)
     if run.returncode != 0:
         sys.exit(f"the package does not build:\n{run.stdout}{run.stderr}")
+    # (the JavaScript once more, without its comments: a system mod ships its vendored copy, and the comments were a
+    # fifth of it; the declarations keep theirs, for the editor)
+    run = subprocess.run([tsgo, "-p", PKG, "--removeComments", "--declaration", "false"], capture_output=True, text=True)
+    if run.returncode != 0:
+        sys.exit(f"the package does not build without its comments:\n{run.stdout}{run.stderr}")
     # (declarations keep the sources' `./x.ts`: name the built `./x.js`, as the JavaScript does)
     for d in glob.glob(os.path.join(PKG, "dist", "**", "*.d.ts"), recursive=True):
         s = open(d, encoding="utf-8").read()
