@@ -1986,6 +1986,38 @@ mod tests {
         (made, COPIED.with(std::cell::Cell::get))
     }
 
+    /// An add whose donor pack loses a file between the add's planning and its copy (a mod's layer serving another
+    /// pack at the second read): refused as the file not in the donor, never made with the component naming a file
+    /// the pack lacks.
+    #[test]
+    fn an_add_whose_donor_loses_a_planned_file_before_its_copy_is_refused() {
+        const COMP: &str = "Component/Many/Obj_D.game__component__Many.bgyml";
+        let names: Vec<String> = (0..2).map(|i| format!("Component/Many/F{i}.game__many__M.bgyml")).collect();
+        let list = Node::Array(names.iter().map(|m| Node::string(&member_work(m).unwrap())).collect());
+        let param = file(dict(&[("Components", dict(&[("ManyRef", Node::string(&format!("?{COMP}")))]))]));
+        let comp = file(dict(&[("Files", list)]));
+        let whole = sarc::build(&[
+            ("Actor/Obj_D.engine__actor__ActorParam.bgyml", &param),
+            (COMP, &comp),
+            (&names[0], b"x"),
+            (&names[1], b"y"),
+        ])
+        .unwrap();
+        let lost =
+            sarc::build(&[("Actor/Obj_D.engine__actor__ActorParam.bgyml", &param), (COMP, &comp), (&names[0], b"x")])
+                .unwrap();
+        let mut reads = 0;
+        let mut read = |rel: &str| {
+            (rel == "pack:Obj_D").then(|| {
+                reads += 1;
+                if reads == 1 { whole.clone() } else { lost.clone() }
+            })
+        };
+        let spec = b"longshot content pack 1\nname Obj_N\nfrom Obj_A\nadd-from Many Obj_D\n";
+        let made = make(&base_pack(), spec, &mut read);
+        assert_eq!(made.map(|_| ()), Err(PackError::NotInDonor { member: names[1].clone() }));
+    }
+
     /// An add whose donor component names more files than a pack takes (the component and its 512 files: 513 writes,
     /// 514 with the new ActorParam): refused as too many files before any is copied out of the donor.
     #[test]
