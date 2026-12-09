@@ -164,6 +164,18 @@ int main() {
                         }
                     }
             }
+    {   // (a pass before the last draws its own image, in the format it asked for: refused there, the effect is not made)
+        State s;
+        small_now = false, refuse32 = true;
+        Effect ef;
+        ef.e.id = 1, ef.e.on = 1, ef.e.point = MKWVK_FX_OUTPUT, ef.hdr = 1;
+        Taken first;
+        first.out.format = GAME_OUT_RGBA32F;
+        if (make_pass(s, ef, first, false)) {
+            std::printf("FAIL: a pass before the last whose RGBA32F pipeline is refused is kept, with no pipeline to draw with\n");
+            failed++;
+        }
+    }
     if (failed) return 1;
     std::printf("PASS: every output effect a stage runs has its last pass's pipeline in the stage's format\n");
     return 0;

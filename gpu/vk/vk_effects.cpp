@@ -1079,8 +1079,7 @@ bool fx_output_run(VkCommandBuffer cmd, const FxOutputFrame& f, VkImageView src,
     const VkFormat stage_format = out_format(stage_fi);
     if (c && stage_fi != s.told_nits) {   // (what an HDR run drew its effects in, said when it changes)
         s.told_nits = stage_fi;
-        logf("vk: screen effects: the HDR nits stage draws in %s (%zu output effects)",
-             stage_fi == GAME_OUT_RGBA32F ? "rgba32f" : "rgba16f", run.size());
+        logf("vk: screen effects: the HDR nits stage draws in %s", stage_fi == GAME_OUT_RGBA32F ? "rgba32f" : "rgba16f");
     }
     // (the images: the stage's two at the output size, and each pass's own but the last's. A size changed: the GPU waited
     // for first, under the present queue's lock, as the window's scaling does: frame generation's display thread may still
