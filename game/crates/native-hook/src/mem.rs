@@ -164,6 +164,17 @@ pub fn overlaps(a: u64, an: u64, b: u64, bn: u64) -> bool {
     a < b.wrapping_add(bn) && b < a.wrapping_add(an)
 }
 
+/// Whether any byte of `[a, a + n)` lies in the game's loaded image: the span of every module the host reports (rtld,
+/// main, the subsdks, the sdk; their code and data), or the main module. What a whole function's output must stay out
+/// of (the game's routines never write there); `include/native_hook.h`'s `nh_in_image` asks the same of the same globals.
+#[must_use]
+pub fn in_image(a: u64, n: u64) -> bool {
+    let (base, end) = host_sys::info::image_span();
+    let size = end.saturating_sub(base);
+    let main = host_sys::info::main_image();
+    (size != 0 && overlaps(a, n, base, size)) || (main.size != 0 && overlaps(a, n, main.base, main.size))
+}
+
 /// The guest range `[a, a + n)` marked written.
 pub fn mark(a: u64, n: u64) {
     host_sys::mem::mark(a, n);
