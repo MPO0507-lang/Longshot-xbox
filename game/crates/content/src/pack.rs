@@ -1541,6 +1541,11 @@ mod tests {
 
     /// A made-up pack: Obj_A's ActorParam (parent Obj_Base's) with a Life component naming a parameter file.
     fn base_pack() -> Vec<u8> {
+        base_pack_with(&[])
+    }
+
+    /// [`base_pack`] with the members `extra` too.
+    fn base_pack_with(extra: &[(&str, &[u8])]) -> Vec<u8> {
         let param = file(dict(&[
             ("$parent", Node::string("Work/Actor/Obj_Base.engine__actor__ActorParam.gyml")),
             ("Components", dict(&[("LifeRef", Node::string(&format!("?{LIFE_A}")))])),
@@ -1555,14 +1560,15 @@ mod tests {
         ]));
         let sub = file(dict(&[("MaxLife", Node::Int(5))]));
         let model = file(dict(&[("Name", Node::string("m"))]));
-        sarc::build(&[
+        let mut members: Vec<(&str, &[u8])> = vec![
             (PARAM_A, &param),
             ("Actor/Obj_Base.engine__actor__ActorParam.bgyml", &base_param),
             (LIFE_A, &life),
             (SUB_A, &sub),
             ("Component/ModelInfo/Obj_Base.game__component__ModelInfo.bgyml", &model),
-        ])
-        .unwrap()
+        ];
+        members.extend_from_slice(extra);
+        sarc::build(&members).unwrap()
     }
 
     fn reader(files: HashMap<String, Vec<u8>>) -> impl FnMut(&str) -> Option<Vec<u8>> {
@@ -2195,28 +2201,48 @@ mod tests {
 
     /// The member tables read by `make` of a new actor (Obj_N, from Obj_A) of the spec's `lines`, with `files`.
     fn tables_read_by(lines: &str, files: &[(&str, &str)]) -> usize {
+        tables_read_in(&base_pack(), lines, files)
+    }
+
+    /// [`tables_read_by`] with the base pack `base`.
+    fn tables_read_in(base: &[u8], lines: &str, files: &[(&str, &str)]) -> usize {
         let files = files.iter().map(|(f, t)| ((*f).to_owned(), t.as_bytes().to_vec())).collect();
         let spec = format!("longshot content pack 1\nname Obj_N\nfrom Obj_A\n{lines}");
         sarc::TABLES_READ.with(|c| c.set(0));
-        let made = make(&base_pack(), spec.as_bytes(), &mut reader(files));
+        let made = make(base, spec.as_bytes(), &mut reader(files));
         assert!(made.is_ok(), "{made:?}");
         sarc::TABLES_READ.with(std::cell::Cell::get)
     }
 
     /// `make` reads the base pack's member table once, whatever its lines: the ActorParam, a component changed
     /// through a file of its own (the component, the file and the copies' names), a removal (the trees it is checked
-    /// against) and the writing of the pack all look the base up in that one read.
+    /// against), a behaviour tree's copy (the tree it is of) and the writing of the pack all look the base up in that
+    /// one read.
     #[test]
     fn make_reads_the_base_packs_table_once() {
         let life = r#"{"target": "component", "ops": [{"op": "set", "path": "Params/MaxLife", "value": 9}]}"#;
+        let tree = r#"{"tree": 1, "name": "New", "from": "AI/x.ainb",
+            "patch": [{"op": "param", "node": "Seq", "name": "Count", "value": 5}]}"#;
+        let with_tree = base_pack_with(&[("AI/x.ainb", &crate::ainb::tests::sample())]);
         assert_eq!(
             (
                 tables_read_by("", &[]),
                 tables_read_by("component LifeRef life.json\n", &[("life.json", life)]),
                 tables_read_by("remove LifeRef\n", &[]),
+                tables_read_in(&with_tree, "tree t t.json AI/New.ainb\n", &[("t.json", tree)]),
             ),
-            (1, 1, 1)
+            (1, 1, 1, 1)
         );
+    }
+
+    /// A file with no `$parent` has no chain, and no table of its pack is read for one.
+    #[test]
+    fn a_file_with_no_parent_reads_no_table_for_its_chain() {
+        let pack = base_pack();
+        let doc = member(&pack, LIFE_A).unwrap();
+        sarc::TABLES_READ.with(|c| c.set(0));
+        assert!(chain_of(&pack, &doc).is_empty());
+        assert_eq!(sarc::TABLES_READ.with(std::cell::Cell::get), 0);
     }
 
     /// An add whose component its donor's ActorParam takes from its parent: each of the two reads of the donor reads

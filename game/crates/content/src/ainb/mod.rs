@@ -986,7 +986,7 @@ pub fn tree(pack: &[u8], spec: &[u8], schema: Option<&[u8]>) -> Result<Vec<u8>, 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A tiny tree, built by hand, laid out as the game's are:
@@ -1034,7 +1034,8 @@ mod tests {
     const IO: usize = 0x2D8;
     const POOL: usize = 0x328;
 
-    fn sample() -> Vec<u8> {
+    /// A small tree (the pack builder's tests use it too).
+    pub(crate) fn sample() -> Vec<u8> {
         let mut t = Builder { b: vec![0; POOL], pool: Vec::new() };
         t.b[..4].copy_from_slice(b"AIB ");
         t.w32(4, VERSION);
