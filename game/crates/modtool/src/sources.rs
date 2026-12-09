@@ -31,6 +31,11 @@
 //! added, so it does not come back, and `source add` with its URL adds it again (still with its built-in key). Only
 //! its key is special: what it offers is installed through the same review and permissions as any source's.
 //!
+//! A default repo that moved keeps its former URLs ([`repo::DefaultRepo::former`]): a source at one of them is the
+//! repo, moved to its URL when the sources are read (its key, name and place in the order kept, fetched again there),
+//! and `defaults.json` naming one names the repo, so a removed one stays removed. A mod installed from it is found at
+//! the URL it has now.
+//!
 //! Two sources may offer the same mod id: the player's source order decides which one is used, and the clash is shown
 //! ([`Offered::clash`]); releases of two sources are never mixed.
 
@@ -119,10 +124,21 @@ pub(crate) fn set_test_defaults(d: Vec<repo::DefaultRepo>) {
     TEST_DEFAULTS.with(|t| *t.borrow_mut() = d);
 }
 
-/// The key built in for a source: a default repo's.
+/// The default repo a source's URL names: its URL now, or one it had before.
+fn default_of(url: &str, path: Option<&str>) -> Option<repo::DefaultRepo> {
+    defaults().into_iter().find(|d| path.is_none() && (d.url == url || d.former.contains(&url)))
+}
+
+/// The key built in for a source: a default repo's (at its URL now or a former one).
 #[must_use]
 pub fn built_in_key(url: &str, path: Option<&str>) -> Option<String> {
-    defaults().into_iter().find(|d| path.is_none() && d.url == url).map(|d| d.key.to_owned())
+    default_of(url, path).map(|d| d.key.to_owned())
+}
+
+/// A source's URL now: a default repo's former URL moved to the one it has now, any other URL as it is.
+#[must_use]
+pub fn moved(url: &str, path: Option<&str>) -> String {
+    default_of(url, path).map_or_else(|| url.to_owned(), |d| d.url.to_owned())
 }
 
 /// `defaults.json`: the default repos added already (a removed one stays removed).
@@ -625,6 +641,17 @@ impl Place {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => SourcesFile { v: 1, sources: Vec::new() },
             Err(e) => return Err(OpError::new("failed", format!("{}: {e}", self.file().display()))),
         };
+        // (a default repo at a former URL: moved, fetched again there; the same source twice after, kept once, first)
+        for s in &mut f.sources {
+            let now = moved(&s.url, s.path.as_deref());
+            if now != s.url {
+                s.url = now;
+                s.fetched = None;
+                s.error = None;
+            }
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        f.sources.retain(|s| seen.insert((s.url.clone(), s.path.clone())));
         let added = self.defaults_added()?;
         for d in defaults() {
             if added.iter().any(|u| u == d.url) || f.sources.iter().any(|s| s.url == d.url && s.path.is_none()) {
@@ -644,8 +671,19 @@ impl Place {
         Ok(f)
     }
 
-    /// The default repos added already.
+    /// The default repos added already, each by its URL now (a former URL moved), once.
     fn defaults_added(&self) -> Result<Vec<String>, OpError> {
+        let mut added = self.defaults_recorded()?;
+        for u in &mut added {
+            *u = moved(u, None);
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        added.retain(|u| seen.insert(u.clone()));
+        Ok(added)
+    }
+
+    /// `defaults.json`'s URLs as written.
+    fn defaults_recorded(&self) -> Result<Vec<String>, OpError> {
         let file = self.defaults_file();
         match std::fs::read(&file) {
             Ok(b) => {
@@ -658,20 +696,19 @@ impl Place {
         }
     }
 
-    /// The sources written whole, and every default repo remembered as added: [`Self::read`] added the ones it
-    /// lacked, so a default the player removes after stays removed.
+    /// The sources written whole, and every default repo remembered as added (by its URL now): [`Self::read`] added
+    /// the ones it lacked, so a default the player removes after stays removed.
     pub fn write(&self, f: &SourcesFile) -> Result<(), OpError> {
         let mut text = serde_json::to_vec_pretty(f).map_err(|e| OpError::new("failed", e.to_string()))?;
         text.push(b'\n');
         build_core::fsx::write_atomic(&self.file(), &text).map_err(|e| OpError::new("failed", e.to_string()))?;
         let mut added = self.defaults_added()?;
-        let before = added.len();
         for d in defaults() {
             if !added.iter().any(|u| u == d.url) {
                 added.push(d.url.to_owned());
             }
         }
-        if added.len() == before {
+        if added == self.defaults_recorded()? {
             return Ok(());
         }
         let mut text = serde_json::to_vec_pretty(&DefaultsFile { v: 1, added })

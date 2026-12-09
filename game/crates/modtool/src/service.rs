@@ -184,8 +184,10 @@ impl Source {
 
 /// The configured source a request names, or `refused`: a URL that is not one is never fetched.
 fn configured<'s>(list: &'s [Source], spec: &str) -> Result<&'s Source, OpError> {
+    // (a default repo's former URL, a mod installed from it before it moved, is the repo at its URL now)
+    let now = sources::moved(spec.trim_end_matches('/'), None);
     list.iter()
-        .find(|s| s.spec() == spec || (s.path.is_none() && s.url == spec.trim_end_matches('/')))
+        .find(|s| s.spec() == spec || (s.path.is_none() && s.url == now))
         .ok_or_else(|| OpError::refused(format!("{spec}: not a configured source (`mod source add` adds one)")))
 }
 
@@ -277,11 +279,17 @@ fn sources_op(a: &SourcesArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
 }
 
 fn source_add(a: &SourceAdd, env: &Env<'_, '_>) -> Result<Value, OpError> {
-    let origin = sources::origin(&a.url, a.path.as_deref())?;
+    let mut origin = sources::origin(&a.url, a.path.as_deref())?;
     let (url, path) = match &origin {
         Origin::Git { url, path } => (url.clone(), path.clone()),
         Origin::RepoFile(u) | Origin::Package(u) => (u.clone(), None),
     };
+    // (a default repo's former URL adds the repo at its URL now)
+    let now = sources::moved(&url, path.as_deref());
+    if now != url {
+        origin = sources::origin(&now, None)?;
+    }
+    let url = now;
     if let Some(k) = &a.accept_key
         && !repo::key_ok(k)
     {

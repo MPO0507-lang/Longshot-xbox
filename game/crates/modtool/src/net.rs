@@ -181,10 +181,19 @@ impl SystemNet {
                 "core.symlinks=false",
                 "-c",
                 "core.protectNTFS=true",
+                // (the commit's bytes as committed, whatever the player's git does with line ends: the content hash a
+                // repo publishes is over them)
+                "-c",
+                "core.autocrlf=false",
+                "-c",
+                "core.eol=lf",
             ])
             .args(["-c", "advice.detachedHead=false", "-c", "init.defaultBranch=main"])
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            // (nor the player's own git config: a global filter, such as Git LFS's, or line-end setting would change
+            // the files checked out, and their hash with them)
+            .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
             .stdin(Stdio::null());
         c
     }
