@@ -572,7 +572,11 @@ impl DocOptions {
                 && status.as_ref().is_some_and(|s| s.fg_running == 0)
                 && let Some(load) = status.as_ref().and_then(|s| engine_rules::Load::of(s.auto_load))
             {
-                changed |= self.tune(load, running, res, caps.vram_mb);
+                // (K drawn as the CNN on this card in DLSS's mode now, or RX_VK_DLSS_PRESET holding the row: the row decides nothing)
+                let held = status.as_ref().is_some_and(|s| {
+                    s.row_bits & host_sys::settings_link::ROW_DLSS_SMALL_VRAM != 0 || s.dlss_env_preset != 0
+                });
+                changed |= self.tune(load, running, res, held);
             }
         }
         if changed {
@@ -643,14 +647,18 @@ impl DocOptions {
     }
 
     /// Auto (this PC)'s tuning takes a measurement ([`engine_rules::auto_tune`]): true when a line changed.
-    fn tune(&self, load: engine_rules::Load, running: i64, res: i64, vram_mb: u32) -> bool {
+    fn tune(&self, load: engine_rules::Load, running: i64, res: i64, model_held: bool) -> bool {
         use engine_rules::Rung;
         let int = |k: &str| self.line(k).map_or(0, |t| options_store::atoi(&t));
         let mut t = engine_rules::Tuning::parse(&self.line("auto_steps").unwrap_or_default());
-        // (Sharpness is the preset's row, Auto's while the preset is; the DLSS model no preset's, its K alone Auto's)
+        // (Sharpness is the preset's row, Auto's while the preset is; the DLSS model no preset's, its K alone Auto's;
+        // neither when this run sets it, --set or LONGSHOT_SET)
         let lowers = |r| match r {
-            Rung::Sharpness => int("sharpness") > 0,
-            Rung::DlssModel => engine_rules::dlss_model_lowers(running, int("dlss_model"), vram_mb, res),
+            Rung::Sharpness => int("sharpness") > 0 && !self.set_by_run("sharpness"),
+            Rung::DlssModel => {
+                engine_rules::dlss_model_lowers(running, int("dlss_model"), model_held)
+                    && !self.set_by_run("dlss_model")
+            }
             Rung::Resolution => false,
         };
         match engine_rules::auto_tune(load, running, res, &mut t, lowers) {
@@ -846,6 +854,14 @@ impl DocOptions {
         let int = |k: &str| self.line(k).map_or(0, |t| options_store::atoi(&t));
         if key == "resolution" && engine_rules::fixed_stop(int("resolution")) {
             self.last_fixed.store(int("resolution"), Ordering::Relaxed);
+        }
+        // (a DLSS model chosen, by the player: theirs from now on, never put back by Auto's tuning)
+        if key == "dlss_model" {
+            let mut t = engine_rules::Tuning::parse(&self.line("auto_steps").unwrap_or_default());
+            if t.has_lowered(engine_rules::Rung::DlssModel) {
+                t.forget(engine_rules::Rung::DlssModel);
+                self.put("auto_steps", &t.text());
+            }
         }
         // (Sprint turned on or off: it gets Shift and the left stick's press, or gives them back)
         if key == "sprint" {
@@ -1701,7 +1717,6 @@ mod tests {
         let caps = LsCapabilities {
             vendor: 0x10de,
             has: 1,
-            vram_mb: 16 * 1024,
             auto_tier: 4,
             auto_upscaler: 1,
             auto_resolution: 3,
@@ -1732,6 +1747,40 @@ mod tests {
             doc("quality_preset=6\nauto_for=00000000000000ab\ndlss=1\nresolution=3\nsharpness=0\ndlss_model=1\n", &[]);
         mine.take_facts();
         assert!(has_line(&mine, "dlss_model=1") && !has_line(&mine, "resolution=3"), "{}", mine.text());
+        // (K already drawn as the CNN here (the renderer's status), and Sharpness set by this run: neither rung)
+        let held = LsRendererStatus { row_bits: host_sys::settings_link::ROW_DLSS_SMALL_VRAM, ..over(5) };
+        fake_set(Some(caps.clone()), Some(held));
+        let run = doc(
+            "quality_preset=6\nauto_for=00000000000000ab\ndlss=1\nresolution=3\nsharpness=40\ndlss_model=0\n",
+            &[("sharpness".to_owned(), "40".to_owned())],
+        );
+        run.take_facts();
+        assert!(has_line(&run, "dlss_model=0") && !has_line(&run, "resolution=3"), "{}", run.text());
+        assert_eq!(run.line("sharpness").as_deref(), Some("40"), "the run's Sharpness kept");
+        // (the hardware changed under Auto: the DLSS model it lowered back to K on the Auto path alone)
+        fake_set(Some(LsCapabilities { auto_fingerprint: 0xcd, ..caps.clone() }), Some(over(6)));
+        let moved = doc(
+            "quality_preset=6\nauto_for=00000000000000ab\nauto_steps=1,1,3\ndlss=1\nresolution=5\nsharpness=0\ndlss_model=4\n",
+            &[],
+        );
+        moved.take_facts();
+        assert!(has_line(&moved, "dlss_model=0") && has_line(&moved, "auto_for=00000000000000cd"), "{}", moved.text());
+        // (the CNN chosen by the player after Auto set it: theirs, not put back; nor a model other than the CNN)
+        fake_set(Some(caps.clone()), Some(over(7)));
+        let chose = doc(
+            "quality_preset=6\nauto_for=00000000000000ab\nauto_steps=1,1,3\ndlss=1\nresolution=5\nsharpness=0\ndlss_model=4\n",
+            &[],
+        );
+        chose.set_line("dlss_model", "5");
+        chose.set_line("dlss_model", "4");
+        chose.set_line("quality_preset", "4");
+        assert!(has_line(&chose, "dlss_model=4"), "the player's CNN kept: {}", chose.text());
+        let other = doc(
+            "quality_preset=6\nauto_for=00000000000000ab\nauto_steps=1,1,3\ndlss=1\nresolution=5\nsharpness=0\ndlss_model=1\n",
+            &[],
+        );
+        other.set_line("quality_preset", "4");
+        assert!(has_line(&other, "dlss_model=1") && has_line(&other, "auto_steps=1,1"), "{}", other.text());
         fake_set(None, None);
     }
 

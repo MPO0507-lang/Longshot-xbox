@@ -390,13 +390,12 @@ impl Rung {
 }
 
 /// Whether the DLSS model rung changes what runs: DLSS runs (`running`, as [`running_upscaler`] says: none on AMD,
-/// Intel or a card without it), its row is the transformer K (another is the player's), and K is not the CNN already on
-/// this card (`vram_mb`, 0 not known; `res` the Render resolution): under 7 GiB, or 9 GiB in DLSS's Quality mode, 62 %
-/// and over (`upscaler_rows.h` `cnn_for_vram`, `dlss_checks.h` `mode_wanted`).
+/// Intel or a card without it), its row is the transformer K (another is the player's), and the row decides the model:
+/// `held`, the renderer's status says K already draws as the CNN on this card in DLSS's mode now
+/// (`LS_ROW_DLSS_SMALL_VRAM`, `upscaler_rows.h` `cnn_for_vram`) or `RX_VK_DLSS_PRESET` holds the row.
 #[must_use]
-pub fn dlss_model_lowers(running: i64, model: i64, vram_mb: u32, res: i64) -> bool {
-    let cnn_already = vram_mb != 0 && (vram_mb < 7 * 1024 || (vram_mb < 9 * 1024 && percent(res) >= 62));
-    running == up::DLSS && model == 0 && !cnn_already
+pub fn dlss_model_lowers(running: i64, model: i64, held: bool) -> bool {
+    running == up::DLSS && model == 0 && !held
 }
 
 /// Auto (this PC)'s tuning so far, kept in the `auto_steps` setting (`<steps>,<went_down>[,<lowered>]`) so a restart
@@ -437,6 +436,11 @@ impl Tuning {
     #[must_use]
     pub const fn has_lowered(self, r: Rung) -> bool {
         self.lowered & r.bit() != 0
+    }
+
+    /// `r` no longer its own to put back (the player chose it since).
+    pub const fn forget(&mut self, r: Rung) {
+        self.lowered &= !r.bit();
     }
 }
 
@@ -496,11 +500,13 @@ pub fn auto_tune(load: Load, u: i64, res: i64, t: &mut Tuning, lowers: impl Fn(R
     let (lighter, heavier) = (step(u, res, 1), step(u, res, -1));
     let can_lighter = lighter != 0 && percent(lighter) < percent(res);
     let can_heavier = heavier != 0 && percent(heavier) > percent(res) && percent(heavier) <= percent(best_step(u));
+    // (a step up of its own is undone first, the way back being the reverse order: the tier's picture again)
+    let undo_up = t.steps > 0 && !t.went_down && can_lighter && t.steps < AUTO_MAX_STEPS;
     let down = (load == Load::Over)
         .then(|| {
             AUTO_RUNGS.into_iter().find(|&r| match r {
                 Rung::Resolution => can_lighter && t.steps < AUTO_MAX_STEPS,
-                _ => !t.has_lowered(r) && lowers(r),
+                _ => !undo_up && !t.has_lowered(r) && lowers(r),
             })
         })
         .flatten();
@@ -572,11 +578,9 @@ mod tests {
         assert!(src.contains(
             "enum { GAME = 0, DLSS = 1, DLAA = 2, FSR3 = 3, FSR4 = 4, FSR4_AA = 5, OFF = 6, XESS = 7, XESS_AA = 8, SGSR2 = 9, MAKO = 10, kUpscalers = 11 };"
         ));
-        // (the DLSS model row's K and CNN E, Auto's DLSS model rung, and when K already runs as E)
+        // (the DLSS model row's K and CNN E, Auto's DLSS model rung)
         assert!(src.contains("enum { MODEL_K = 0, MODEL_M = 1, MODEL_L = 2, MODEL_DEFAULT = 3, MODEL_E = 4,"));
         assert_eq!(DLSS_MODEL_CNN, 4);
-        assert!(src.contains("return model == MODEL_K && vram && vram < ((quality ? 9ull : 7ull) << 30);"));
-        assert!(repo_file("gpu/vk/dlss_checks.h").contains("if (share < 6200) return ModeBalanced;"));
     }
 
     #[test]
@@ -704,21 +708,28 @@ mod tests {
         );
     }
 
+    /// A step up of its own, then frames missed: that step undone first (the tier's picture again), then the rungs.
+    #[test]
+    fn autos_own_step_up_is_undone_before_a_rung() {
+        let all = |_| true;
+        let mut t = Tuning::default();
+        // (DLSS Balanced 58 %: room, up to Quality 67 %; then frames missed: back to 58 %, then Sharpness)
+        assert_eq!(auto_tune(Load::Room, up::DLSS, 5, &mut t, all), Some(Tuned::Step(QUALITY)));
+        assert_eq!(auto_tune(Load::Over, up::DLSS, QUALITY, &mut t, all), Some(Tuned::Step(5)), "its own step undone");
+        assert_eq!(auto_tune(Load::Over, up::DLSS, 5, &mut t, all), Some(Tuned::Lower(Rung::Sharpness)));
+    }
+
     /// The DLSS model rung changes nothing where DLSS does not run (AMD, Intel, the game's own), where the player chose
-    /// another model, or where K already runs as the CNN.
+    /// another model, or where the row does not decide (K already the CNN on this card, `RX_VK_DLSS_PRESET`).
     #[test]
     fn the_dlss_model_rung_is_nvidias_transformer_alone() {
-        let big = 16 * 1024;
-        assert!(dlss_model_lowers(up::DLSS, 0, big, QUALITY), "DLSS with K on a 16 GB card");
+        assert!(dlss_model_lowers(up::DLSS, 0, false), "DLSS with K");
         for other in [up::GAME, up::FSR3, up::FSR4, up::XESS, up::SGSR2, up::OFF] {
-            assert!(!dlss_model_lowers(other, 0, big, QUALITY), "{other}: no DLSS, nothing to lower");
+            assert!(!dlss_model_lowers(other, 0, false), "{other}: no DLSS, nothing to lower");
         }
-        assert!(!dlss_model_lowers(up::DLSS, 1, big, QUALITY), "the player's M: theirs");
-        assert!(!dlss_model_lowers(up::DLSS, DLSS_MODEL_CNN, big, QUALITY), "the CNN already");
-        assert!(!dlss_model_lowers(up::DLSS, 0, 6 * 1024, 4), "6 GB: K runs as E already");
-        assert!(!dlss_model_lowers(up::DLSS, 0, 8 * 1024, QUALITY), "8 GB in Quality mode: E already");
-        assert!(dlss_model_lowers(up::DLSS, 0, 8 * 1024, 4), "8 GB at 50 %: K runs");
-        assert!(dlss_model_lowers(up::DLSS, 0, 0, QUALITY), "the card's memory not known: K, as the renderer");
+        assert!(!dlss_model_lowers(up::DLSS, 1, false), "the player's M: theirs");
+        assert!(!dlss_model_lowers(up::DLSS, DLSS_MODEL_CNN, false), "the CNN already");
+        assert!(!dlss_model_lowers(up::DLSS, 0, true), "K drawn as E on this card, or the switch holds the row");
     }
 
     #[test]

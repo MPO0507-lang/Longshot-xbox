@@ -50,7 +50,7 @@ void auto_tune_measure(double gpu_ms, double draws, double fps) {
     const float cap = target > 0 ? (float)(1000.0 / target) : refresh > 0 ? (float)refresh : 60.0f;
     const ::auto_settings::Load load = ::auto_settings::measure(auto_tuning, (float)gpu_ms, (float)draws, (float)fps, cap);
     if (load == ::auto_settings::LOAD_NONE) return;
-    // (a fact for the game's tuning, engine_rules auto_tune: it steps the Render resolution, or keeps it)
+    // (a fact for the game's tuning, engine_rules auto_tune: it lowers a rung or steps the Render resolution, or keeps them)
     auto_load.store((uint8_t)load, std::memory_order_relaxed);
     auto_load_serial.fetch_add(1, std::memory_order_release);
     static const char* const said[] = {"", "frames missed, the GPU the cause", "the CPU holds the frame rate", "room to spare",

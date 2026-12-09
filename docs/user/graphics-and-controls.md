@@ -282,8 +282,9 @@ holds workarounds to try when a helper asks you to. The **FPS counter** is on th
   where the build has them. In the first minutes of play, while frames are missed with the GPU busy, it lowers one
   thing at a time, the least visible first: **Sharpness** to 0%, then the **DLSS model** to the CNN (on an NVIDIA card
   running the transformer), then the Render resolution a step, at most two. With the cap held and the GPU under half
-  busy it raises the Render resolution a step instead; never back up after a step down. A **DLSS model** you picked
-  yourself is left alone, and what it lowered comes back when you choose a preset or Auto again. It chooses again
+  busy it raises the Render resolution a step instead, and a step of its own up is the first undone; never back up
+  after a step down. A **DLSS model** other than the default transformer (K) is left alone, and what it lowered comes
+  back when you choose Auto or another preset than Custom again. It chooses again
   when the card or the screen changes; `longshot_log.txt`'s `Auto (this PC)` lines say what it chose and why.
 - **The scaling rows**, in the picture's order: **Output resolution** is the size of the whole frame, HUD included. The
   **Upscaler** fills it from the 3D, whose share is the **Render resolution**. **Off** is no upscaler at all, not even
