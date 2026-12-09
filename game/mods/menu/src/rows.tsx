@@ -15,7 +15,7 @@ import { BIND, CHOICES, CUSTOM_OUTPUT_SIZE, FIXED_RESOLUTION_DEFAULT, OUTPUT_RES
   countPageOf, fitHelp, helpOf, isFullScaleUpscaler, micTexts, nativeUpscalerOf, ownedOf, pageKeys, pageLines, pickPage,
   resolutionChoices, resolutionStopValues, rowState, shownOrder, snapRenderResolution, swapOf, upscalerEngine,
   upscalerEngines, upscalerLabels, valueKeyOf, valuesOf } from "./view.ts";
-import { lay, set, settle, st, textsOf, withNote } from "./shared.ts";
+import { lay, modRuns, set, settle, st, textsOf, withNote } from "./shared.ts";
 import type { Go } from "./shared.ts";
 
 /** A binding's Toggle cell's help, by its key (English, the strings' keys): Sprint's says what its toggle does. */
@@ -558,7 +558,7 @@ function PageRowsOf({ decls, page, go, bind, target }: { decls: readonly Setting
   const recordings = () => RECORDING_ROWS.some((k) => keptRow(k)?.shown);
   const testing = useStatusOf((s) => (s.mic.state & 1) !== 0);
   const hasDlss = decls.some((d) => d.key === "dlss");
-  for (const l of pageLines(decls, page, keptRow)) {
+  for (const l of pageLines(decls, page, keptRow, modRuns)) {
     if ("heading" in l) {
       if (bind)
         continue;   // (the bindings' pages: their rows alone, under the page's title)

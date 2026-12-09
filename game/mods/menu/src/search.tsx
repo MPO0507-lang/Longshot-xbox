@@ -18,7 +18,7 @@ import { modEntries } from "./mods.ts";
 import type { ModsEntry } from "./mods.ts";
 import { SEARCHED, fitHelp, modsPart, pageKeys, searchIndex, searchPart } from "./view.ts";
 import type { Found, Place, SearchPart } from "./view.ts";
-import { lay } from "./shared.ts";
+import { lay, modRuns } from "./shared.ts";
 import { POWER_KEYS } from "./rows.tsx";
 import type { Go } from "./shared.ts";
 
@@ -200,7 +200,7 @@ function FinderOf({ onShow }: { onShow: (shown: Shown) => void }) {
       const i = at.made.length;
       const decls = read[i];
       if (decls)
-        at.next = { of: decls, part: searchPart(SEARCHED[i]!, decls, keptRow, POWER_KEYS) };
+        at.next = { of: decls, part: searchPart(SEARCHED[i]!, decls, keptRow, POWER_KEYS, modRuns) };
       else if (i < SEARCHED.length && asked <= i)
         setAsked(i + 1);
     }

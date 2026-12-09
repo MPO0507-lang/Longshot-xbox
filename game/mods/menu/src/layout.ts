@@ -26,7 +26,10 @@ export type Entry =
       readonly count?: string;
       /** With shownWith: the link shows while that row is shown, whatever its value (Ray tracing settings, while the
        *  Ray tracing row is: the GPU can trace rays) */
-      readonly whateverValue?: boolean }
+      readonly whateverValue?: boolean;
+      /** A mod's id: the link shows only while that mod runs (Progress and Collectibles, the pages system/progress
+       *  draws: off in the Mods tab, or stopped, they are gone, and a page of theirs open shows that it is) */
+      readonly withMod?: string }
   | Placed & { readonly own: "microphone_level" | "no_recordings" };
 
 /** A tab of the strip, or a page a link opens: its id, its title (a key in English), its own lines. */
@@ -169,8 +172,10 @@ export const PAGES: readonly Panel[] = [
       help: "What Link has: his equipment, items, masks, upgrades and quest things, each to give, take or count." },
     // (the story's parts and the collectibles, pages the system mod system/progress draws in this menu's slots)
     { link: "progress", opens: "progress", label: "Progress", after: "inventory", shownWith: "debug_tools",
+      withMod: "system/progress",
       help: "Each part of the story and each side quest: done or not done at once, or a step, a switch, a chest at a time." },
     { link: "collectibles", opens: "collectibles", label: "Collectibles", after: "progress", shownWith: "debug_tools",
+      withMod: "system/progress",
       help: "The Gold Skulltulas, pieces of heart and chests of each area, each found or not." },
     { heading: "link", label: "Link" },
     { heading: "movement", label: "Movement" },

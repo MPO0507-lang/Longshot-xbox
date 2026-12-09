@@ -20,6 +20,16 @@ const SHOWN_WITH: ReadonlyMap<string, { readonly key: string; readonly any: bool
 /** The links' entries of the layout, by key. */
 const LINKS = new Map([...TABS, ...PAGES].flatMap((p) => p.entries.flatMap((e) => ("link" in e ? [[e.link, e] as const] : []))));
 
+/** The mods links show only while they run (layout.ts `withMod`), each once. */
+export const LINK_MODS: readonly string[] = [...new Set([...LINKS.values()].flatMap((e) => (e.withMod ? [e.withMod] : [])))];
+
+/** The mod a page needs running (the `withMod` of the link that opens it), undefined none. */
+export const pageModOf = (page: string): string | undefined =>
+  [...LINKS.values()].find((e) => e.opens === page && e.withMod)?.withMod;
+
+/** Any mod runs, as pageLines takes it when it is not told (the tests' pure calls). */
+const ALL_RUN = (_id: string) => true;
+
 /** The row whose value a line shows: a link's (layout.ts `value`) or a picking button's (PICK_VALUES); undefined none. */
 export function valueKeyOf(d: SettingsHostDecl): string | undefined {
   if (d.kind === "link")
@@ -441,14 +451,17 @@ function optionTexts(d: SettingsHostDecl, now: SettingsHostRow | null): { names:
  *  them: `stateOf`), on its own tab or page and on those of its sections. `skip` are rows on no page. A page at a
  *  time, so a search's index is made over several frames. */
 export function searchPart(source: string, decls: readonly SettingsHostDecl[],
-  stateOf: (key: string) => SettingsHostRow | null, skip: readonly string[]): SearchPart {
+  stateOf: (key: string) => SettingsHostRow | null, skip: readonly string[], runs: (id: string) => boolean = ALL_RUN):
+  SearchPart {
   const entries: Found[] = [];
   const links: { opens: string; panel: string; label: string }[] = [];
   for (const panel of [...TABS, ...PAGES]) {
     if (sourceOf(panel.key) !== source)
       continue;
     let heading = "";
-    for (const line of pageLines(decls, panel.key, stateOf)) {
+    if (pageModOf(panel.key) !== undefined && !runs(pageModOf(panel.key)!))
+      continue;
+    for (const line of pageLines(decls, panel.key, stateOf, runs)) {
       if ("heading" in line) {
         heading = line.heading.label;
         continue;
@@ -890,7 +903,7 @@ function customShown(decls: readonly SettingsHostDecl[], stateOf: (key: string) 
 export type Line = { readonly heading: SettingsHostDecl } | { readonly row: SettingsHostDecl; readonly state: SettingsHostRow };
 
 export function pageLines(decls: readonly SettingsHostDecl[], page: string,
-  stateOf: (key: string) => SettingsHostRow | null): Line[] {
+  stateOf: (key: string) => SettingsHostRow | null, runs: (id: string) => boolean = ALL_RUN): Line[] {
   const out: Line[] = [];
   let pending: SettingsHostDecl | null = null;
   // (a choice a button picks from is that button's page, not a row of its own)
@@ -912,6 +925,10 @@ export function pageLines(decls: readonly SettingsHostDecl[], page: string,
     // (a link to a page of the tab's section: only while that page has a row to show)
     if (d.kind === "link" && FROM.has(d.opens) && !decls.some((x) => x.page === d.opens && x.mod !== MENU_OWN
       && rowState(x, stateOf(x.key))?.shown))
+      continue;
+    // (a link to the pages a mod draws: only while it runs)
+    const mod = d.kind === "link" ? LINKS.get(d.key)?.withMod : undefined;
+    if (mod !== undefined && !runs(mod))
       continue;
     const withKey = d.kind === "link" ? SHOWN_WITH.get(d.key) : undefined;
     if (withKey !== undefined) {

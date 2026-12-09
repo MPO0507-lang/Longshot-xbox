@@ -13,23 +13,23 @@
 // TSX, compiled by the game as it loads it.
 
 import {
-  Box, ChoiceBase, Scroll, Slot, memo, mount, styles, useEffect, useMemo, useReducer, useRef, useState,
+  Box, ChoiceBase, Scroll, Slot, memo, mount, styles, useEffect, useFrame, useMemo, useReducer, useRef, useState,
   useSyncExternalStore,
 } from "longshot/ui";
 import type { UiNode } from "longshot/ui";
-import { Link, Page, PageBody, Pages, SubPage, Tabs } from "longshot/ui/kit";
+import { Link, Note, Page, PageBody, Pages, SubPage, Tabs } from "longshot/ui/kit";
 import * as host from "longshot/settings-host";
 import { event } from "longshot/mods";
 import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
 import { showing, useDecls, warm, useMenu, useRows, useStatus, useStatusOf } from "longshot/settings-host/store";
 import { t } from "longshot/i18n";
 import log from "longshot/log";
-import { BIND_PAGES, MODS_SLOT, MODS_TAB, SHOWN_WITH_ROWS, SLOT_FILLERS, START, isChecklist, pageKeys, pickOf, slotOf, sourceOf, tabShown }
-  from "./view.ts";
+import { BIND_PAGES, MODS_SLOT, MODS_TAB, SHOWN_WITH_ROWS, SLOT_FILLERS, START, isChecklist, pageKeys, pageModOf, pickOf,
+  slotOf, sourceOf, tabShown } from "./view.ts";
 import type { View } from "./view.ts";
 import type { ModsPlace } from "./mods.ts";
 import { TABS } from "./layout.ts";
-import { lay, st } from "./shared.ts";
+import { checkMods, lay, modRuns, modsNow, modsSubscribe, st } from "./shared.ts";
 import type { Act, Go } from "./shared.ts";
 import { ChecklistRows, POWER_KEYS, PageRows, PickRows } from "./rows.tsx";
 import { Asked, PowerQuestion, askSave, gameQuestion } from "./questions.tsx";
@@ -71,6 +71,16 @@ for (const [slot, filler] of SLOT_FILLERS) {
       f();
   });
 }
+// (a filler stopped or switched off: its pages' titles go with it, so that the header's Back leaves its page rather than
+//  ask a mod that is not there to go up one)
+modsSubscribe(() => {
+  let gone = false;
+  for (const [slot, filler] of SLOT_FILLERS)
+    gone = (!modRuns(filler) && slotTitles.delete(slot)) || gone;
+  if (gone)
+    for (const f of slotHeard)
+      f();
+});
 const slotSubscribe = (f: () => void) => {
   slotHeard.add(f);
   return () => {
@@ -166,14 +176,19 @@ function SettingsPageOf({ page, tab, label, shown, open, go, end, target, search
       showing(keys);
   }, [keys, open, shown]);
   const inner = useSyncExternalStore(slotSubscribe, () => (slot ? slotTitles.get(slot) ?? null : null));
+  // (the mods the page's links show with, and the one its slot needs: running or not, as last looked at)
+  const up = useSyncExternalStore(modsSubscribe, modsNow);
+  const needs = pageModOf(page);
   if (!decls)
     return null;
   const pick = pickOf(page);
   const rows = page === ABOUT ? <About />
+    : slot && needs !== undefined && !modRuns(needs)
+      ? <Note tone="muted">{t("This page is drawn by a mod that is not running now: switch it on in the Mods tab.")}</Note>
     : slot ? <Slot name={slot} />
     : pick ? <PickRows decls={decls} button={pick.button} go={go} />
     : isChecklist(page) ? <ChecklistRows decls={decls} page={page} target={target} />
-    : <PageRows decls={decls} layout={layout} page={BIND_PAGES[page] ? read : page} go={go} bind={BIND_PAGES[page]}
+    : <PageRows decls={decls} layout={`${layout}${up}`} page={BIND_PAGES[page] ? read : page} go={go} bind={BIND_PAGES[page]}
         target={target} />;
   const about = page === "debug" ? (
     <Link label={t("About")} focusKey={ABOUT}
@@ -262,6 +277,11 @@ function Menu() {
   }, []);
   const searching = useSearching();
   const { menuOpen } = useMenu();
+  // (the mods some links show with, looked at each frame the menu is open: one switched off or stopped takes them away)
+  useFrame(() => {
+    if (menuOpen)
+      checkMods();
+  });
   const status = useStatus();
   // (the tabs drawn whole so far, which stay drawn; the one chosen is shown once it is, the one before staying till
   //  then; the others are made ready one at a time after it, out of sight, so that they are there when they are chosen)

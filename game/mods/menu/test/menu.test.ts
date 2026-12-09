@@ -195,6 +195,9 @@ async function started(game: Game, decls: readonly Record<string, unknown>[]) {
   await drawn(game);
 }
 
+/** The system mod whose pages the Cheats' Progress and Collectibles links open. */
+const PROGRESS = "system/progress";
+
 /** Frames enough for a change the menu did not make (the renderer's own) to be pushed and drawn. */
 const reread = (game: Game) => game.frames(3);
 
@@ -2042,6 +2045,8 @@ export default {
 
   "Cheats: one row while they are off, the others at once when they are on; Autosave on Debug": async (game: Game,
     assert: Assert) => {
+    // (the mod Progress and Collectibles need running, so their links show with the cheats)
+    game.addMod("../progress");
     // (each row's shownIf, as the fake game's rows take it)
     const decls = menuDecls(game).map((d) => d.page === "cheats" && d.key !== "debug_tools"
       ? { ...d, hideWhen: "debug_tools == 0" } : d);
@@ -2077,6 +2082,28 @@ export default {
     game.ui.nav("back");
     await drawn(game);
     assert.equal(focusedKey(game), "cheats", "Back to the link");
+  },
+
+  "Progress and Collectibles show only while system/progress runs; its page open as it stops says so, and Back leaves": async (game: Game, assert: Assert) => {
+    const progress = game.addMod("../progress");
+    assert.equal(progress.id, PROGRESS);
+    await started(game, menuDecls(game));
+    game.menu.setRow("debug_tools", { value: 1 });
+    await showTabOf(game, "debug");
+    await openLink(game, "cheats");
+    assert.ok(game.ui.query({ focusKey: "progress" }) && game.ui.query({ focusKey: "collectibles" }), "running: both links");
+    await openLink(game, "progress");
+    const NOTE = /not running now/;
+    assert.ok(!shows(game, NOTE), "running: its slot, no note");
+    progress.stop();
+    await drawn(game);
+    assert.ok(shows(game, NOTE), "stopped: the page says so");
+    assert.ok(shows(game, "Progress"), "the page's title: the menu's own");
+    game.ui.nav("back");
+    await drawn(game);
+    assert.equal(focusedKey(game), "debug_tools", "Back left the page, to the Cheats' (its link gone)");
+    assert.ok(!game.ui.query({ focusKey: "progress" }) && !game.ui.query({ focusKey: "collectibles" }),
+      "stopped: both links gone");
   },
 
   "Menu theme lists Classic last; its saved values keep their meaning": async (game: Game, assert: Assert) => {
