@@ -1,4 +1,4 @@
-// A quest in the game's own quest log (the Threads of Time, the Flame of Hope in the campaign): the game's challenge.
+// A quest in the game's own quest log (the Threads of Time, under the campaign's name): the game's challenge.
 // A challenge is a row of the game's Challenge table (`Work/Challenge/<name>...`: its kind, its steps), its texts
 // (`ChallengeMsg/Info_<name>.msbt`: `Name`, each step's text and `<step>_NextAction` hint, `Complete`) and its
 // progress, the game's Enum flag `Step_<name>`: `NotReady` (not in the log), `Ready`, its steps, `Complete`. The quest's
