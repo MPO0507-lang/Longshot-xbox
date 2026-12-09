@@ -1,0 +1,8 @@
+{
+  "format": "flame.quest-log/1",
+  "x-what": "A campaign of the test's own: its quest log is the Tale of the Test, in two of the game's labels.",
+  "labels": [
+    { "file": "LayoutMsg/MenuOverlay_00.msbt", "label": "ChallengeLog", "text": { "en": "Tale of the Test", "fr": "Conte du test" } },
+    { "file": "StaticMsg/Reference.msbt", "label": "NaviMemory", "text": { "en": "Tale of the Test" } }
+  ]
+}

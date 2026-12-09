@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://longshot.magicbean.dev/schemas/campaign/quest-log.schema.json",
+  "title": "flame.quest-log/1",
+  "description": "The game's quest log under the campaign's name: each label of the game's that names it, and its text by language. data/quest-log/quest-log.json. game/mods/campaign-quest-log/README.md",
+  "type": "object",
+  "required": ["format", "labels"],
+  "patternProperties": { "^x-": {} },
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "format": { "const": "flame.quest-log/1" },
+    "labels": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "required": ["file", "label", "text"],
+        "patternProperties": { "^x-": {} },
+        "additionalProperties": false,
+        "properties": {
+          "file": { "type": "string", "pattern": "^[A-Za-z0-9_]+(/[A-Za-z0-9_]+)*\\.msbt$", "description": "One of the game's message files (LayoutMsg/MenuOverlay_00.msbt)" },
+          "label": { "type": "string", "pattern": "^[A-Za-z0-9_]{1,64}$", "description": "A label of that file (ChallengeLog)" },
+          "text": {
+            "type": "object",
+            "description": "Its text by language; the English one is required, the languages left out read it",
+            "required": ["en"],
+            "propertyNames": { "pattern": "^[a-z]{2}(-[A-Z]{2})?$" },
+            "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 64 }
+          }
+        }
+      }
+    }
+  }
+}

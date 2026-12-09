@@ -1,0 +1,16 @@
+# A tiny campaign for this mod's tests run alone (test/content.test.ts): its quest log's name, in its data folder.
+id = "test/fixture"
+name = "Fixture"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-quest-log >= 0.1.0"]
+
+[campaign]
+title = "Fixture"
+
+[game]
+builds = ["*"]

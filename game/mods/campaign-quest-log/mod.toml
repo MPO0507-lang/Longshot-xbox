@@ -1,0 +1,22 @@
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+# The campaign's quest log: a submod (inline mod) of the campaign, anchored at its data folder. The game's own quest
+# log, the Threads of Time, goes by the campaign's name while the campaign is played: its name in the menu, its
+# button's guide and its banner, each a label of the game's set to the text the campaign's data gives
+# (data/quest-log/quest-log.json: README.md). With no campaign, or no such file, nothing is renamed. The quests in it
+# are the campaign's (game/mods/campaign-quests: each a challenge of the game's). Its texts only: no window of its own.
+id = "system/campaign-quest-log"
+name = "Mapmaking toolbox: Quest Log"
+version = "0.1.0"
+description = "The game's quest log, the Threads of Time, under the played campaign's name."
+author = "Longshot"
+license = "GPL-3.0-or-later"
+api = "0.1"
+runtime = "js"
+anchor = "data"
+content = "src/content.ts"
+permissions = ["content.add"]
+multiplayer = "all"
+system = { enabled = "with-mods", required = false }
+
+[game]
+builds = ["*"]
