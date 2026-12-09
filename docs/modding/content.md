@@ -192,7 +192,8 @@ actor({
   and the copy names it (four files down at most: the drop above is three). Each file gets its own copy, under the
   first of these names that is free: `<actor>`, `<actor>_<file>` (the file's own name added), `<actor>_<8 hex digits>`
   (its path's hash). So when paths go through several files of one folder and type (an AttentionSender's `ClientList/0`
-  and `ClientList/1`), the first gets `<actor>` and the others `<actor>_<file>`. A name is taken by another copy, by a
+  and `ClientList/1`), each takes the first of those names still free: usually `<actor>` for the first and
+  `<actor>_<file>` for the others. A name is taken by another copy, by a
   file your actor's other changes and adds put in, or by a file your actor already has; one too long for the pack (255
   bytes with its folder and type) or not ASCII is passed over too. With none free the pack is refused
   (`pack.made_twice`), never merged. A path the file lacks but its parent file has is added to the copy.

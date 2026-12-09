@@ -1047,10 +1047,18 @@ pub fn tree_bones(pack: &[u8]) -> Vec<String> {
 
 // ---- the files a component copied from another actor's pack needs
 
-/// The members an add copies from the donor's pack: `m` with its parents and the files it names, each one `base` lacks,
-/// in `out` (once each).
-fn needs_of(base: &[u8], donor: &[u8], m: &str, depth: usize, out: &mut Vec<String>) -> Result<(), PackError> {
-    if out.iter().any(|o| o == m) || raw_member(base, m).is_some() {
+/// The members an add copies from the donor's pack: `m` with its parents and the files it names, each one `base` lacks
+/// and an earlier line does not put (`staged`, a file the pack gets already: not gone into either), in `out` (once
+/// each).
+fn needs_of(
+    base: &[u8],
+    donor: &[u8],
+    m: &str,
+    depth: usize,
+    staged: &[String],
+    out: &mut Vec<String>,
+) -> Result<(), PackError> {
+    if out.iter().chain(staged).any(|o| o == m) || raw_member(base, m).is_some() {
         return Ok(());
     }
     let d = raw_member(donor, m).ok_or_else(|| PackError::NotInDonor { member: m.to_owned() })?;
@@ -1073,24 +1081,31 @@ fn needs_of(base: &[u8], donor: &[u8], m: &str, depth: usize, out: &mut Vec<Stri
         } else if let Some(sub) = is_work_gyml(Some(n)).as_deref().and_then(work_member)
             && raw_member(donor, &sub).is_some()
         {
-            needs_of(base, donor, &sub, depth + 1, out)?;
+            needs_of(base, donor, &sub, depth + 1, staged, out)?;
         }
     }
     Ok(())
 }
 
-/// The members [`needs_of`] finds copied into the new pack, each one no earlier add put.
-fn copy_needs(b: &mut Build<'_>, donor: &[u8], m: &str) -> Result<(), PackError> {
+/// What an add (`add-from`) takes from its donor, planned before any line is made: the component's member, the
+/// reference it is under and the files it copies ([`needs_of`]), with their bytes. Only those are kept: the donor's
+/// pack is let go once they are read.
+struct AddPlan {
+    member: String,
+    used: String,
+    files: Vec<(String, Vec<u8>)>,
+}
+
+fn plan_add(base: &[u8], read: &mut Read<'_>, l: &Line, staged: &[String]) -> Result<AddPlan, PackError> {
+    let donor = read(&format!("pack:{}", l.arg))
+        .ok_or_else(|| PackError::NoDonorPack { donor: l.arg.clone(), reference: l.reference.clone() })?;
+    let (member, used) = resolve_ref(&donor, &l.arg, &l.reference)
+        .filter(|(m, _)| !m.is_empty())
+        .ok_or_else(|| PackError::NoDonorComponent { donor: l.arg.clone(), reference: l.reference.clone() })?;
     let mut needs = Vec::new();
-    needs_of(b.base, donor, m, 0, &mut needs)?;
-    for n in needs {
-        if b.put_index(&n).is_none()
-            && let Some(d) = raw_member(donor, &n)
-        {
-            b.put_file(&n, d.to_vec())?;
-        }
-    }
-    Ok(())
+    needs_of(base, &donor, &member, 0, staged, &mut needs)?;
+    let files = needs.into_iter().filter_map(|n| raw_member(&donor, &n).map(|d| (n, d.to_vec()))).collect();
+    Ok(AddPlan { member, used, files })
 }
 
 /// A new actor's pack: `base` (the decompressed pack of the actor it copies, as the layers serve it), `spec` (its
@@ -1112,32 +1127,34 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
         root: Some(if in_place { src.root.unwrap_or(Node::Null) } else { Node::Dict(Dict::new()) }),
     };
     let names = sarc::Names::of(base).ok_or(PackError::PackUnreadable)?;
-    // the names the lines put, kept from the copies a change makes; each add's donor pack, read once
+    // the names the lines put, kept from the copies a change makes (`staged`: those put before the next add, in the
+    // lines' order); each add planned, its error kept for its line
     let mut reserved = vec![new_param.clone()];
-    let mut donors: Vec<Option<Vec<u8>>> = Vec::with_capacity(s.lines.len());
+    let mut staged: Vec<String> = Vec::new();
+    let mut adds: Vec<Option<Result<AddPlan, PackError>>> = Vec::with_capacity(s.lines.len());
     for l in &s.lines {
-        let mut donor = None;
+        let mut add = None;
         match l.kind {
             LineKind::Component => {
                 if let Some((m, _)) = resolve_ref(base, &s.from, &l.reference)
                     && let Some(n) = renamed(&m, &s.name)
                 {
-                    reserved.push(n);
+                    reserved.push(n.clone());
+                    staged.push(n);
                 }
             }
             LineKind::AddFrom => {
-                donor = read(&format!("pack:{}", l.arg));
-                if let Some(d) = &donor
-                    && let Some((m, _)) = resolve_ref(d, &l.arg, &l.reference).filter(|(m, _)| !m.is_empty())
-                {
-                    // (a donor lacking it is the add's error, below)
-                    let _ = needs_of(base, d, &m, 0, &mut reserved);
+                let plan = plan_add(base, &mut *read, l, &staged);
+                if let Ok(p) = &plan {
+                    reserved.extend(p.files.iter().map(|(n, _)| n.clone()));
+                    staged.extend(p.files.iter().map(|(n, _)| n.clone()));
                 }
+                add = Some(plan);
             }
             LineKind::Tree => reserved.push(l.arg2.clone()),
             LineKind::AddFile | LineKind::Remove => {}
         }
-        donors.push(donor);
+        adds.push(add);
     }
     let mut b = Build { base, names, name: &s.name, puts: Vec::new(), copies: Vec::new(), reserved };
     // the Components dictionary, taken out of the document while the lines change it and put back after
@@ -1157,7 +1174,7 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
         }
         _ => return Err(PackError::ActorParamNotDict { actor: s.from.clone() }),
     }
-    for (l, donor) in s.lines.iter().zip(&donors).filter(|(l, _)| l.kind != LineKind::Tree) {
+    for (l, add) in s.lines.iter().zip(adds).filter(|(l, _)| l.kind != LineKind::Tree) {
         let no_component = || PackError::NoComponent { actor: s.from.clone(), reference: l.reference.clone() };
         let (reference, value) = match l.kind {
             LineKind::Remove => {
@@ -1180,15 +1197,13 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
                 (l.reference.clone(), format!("?{}", l.arg))
             }
             LineKind::AddFrom => {
-                let donor = donor
-                    .as_deref()
-                    .ok_or_else(|| PackError::NoDonorPack { donor: l.arg.clone(), reference: l.reference.clone() })?;
-                let (from_member, used) =
-                    resolve_ref(donor, &l.arg, &l.reference).filter(|(m, _)| !m.is_empty()).ok_or_else(|| {
-                        PackError::NoDonorComponent { donor: l.arg.clone(), reference: l.reference.clone() }
-                    })?;
-                copy_needs(&mut b, donor, &from_member)?;
-                (used, format!("?{from_member}"))
+                let plan = add.ok_or(PackError::NotSpec)??; // (planned for every add line)
+                for (name, data) in plan.files {
+                    if b.put_index(&name).is_none() {
+                        b.put_file(&name, data)?;
+                    }
+                }
+                (plan.used, format!("?{}", plan.member))
             }
             // the copied file, changed, under the new name
             LineKind::Component | LineKind::Tree => {
