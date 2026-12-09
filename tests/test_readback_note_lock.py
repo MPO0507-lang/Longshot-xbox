@@ -13,9 +13,10 @@ Compiles the real memory_note_readback, cut out of vk_memory.cpp, against a stub
 - the pages it notes (a range across a page boundary, sizes 0 and over 16 KiB left out) and the epoch it notes them at.
 
 Then the source: every function that reads or writes rb_pages takes rb_mu first and holds it over every use (the guard's
-scope), the note takes pools_mu before rb_mu and reads the epoch under rb_mu, the refresh takes rb_mu after pools_mu and
-lets go of it after its last use of rb_pages and before it records its copies, and mirror_epoch's one write is atomic (the
-note reads it without pools_mu). The harness reads the real gpu/vk/compat/longshot_env.h.
+scope), but for the refresh's plan (rb_plan_make, rb_plan_fresh: RX_VK_RB_REFRESH_PLAN), whose helpers are called only by
+the refresh, under its guard; the note takes pools_mu before rb_mu and reads the epoch under rb_mu, the refresh takes
+rb_mu after pools_mu and lets go of it after its last use of rb_pages and its plan's helpers and before it records its
+copies, and mirror_epoch's one write is atomic (the note reads it without pools_mu). The harness reads the real gpu/vk/compat/longshot_env.h.
 Each of the broken versions below must fail.
 """
 import argparse
@@ -38,6 +39,12 @@ NOTE = "void memory_note_readback(uint64_t guest, uint64_t size) {"
 REFRESH = "bool memory_rb_refresh(VkCommandBuffer up) {"
 DESCRIBE = "std::string mem_check_describe(const Pool& p, uint64_t page) {"
 BEGIN = "void memory_begin_submission() {"
+# (the refresh's plan, RX_VK_RB_REFRESH_PLAN: they read rb_pages under the refresh's guard, and only the refresh calls them;
+# rb_plan_check calls rb_plan_make, and is itself one of them)
+PLAN_READERS = {"rb_plan_make": "void rb_plan_make(RbPlan& plan, bool keep, bool runs = true) {",
+                "rb_plan_fresh": "bool rb_plan_fresh(RbPlan& plan) {"}
+PLAN_CHECK = "const RbPlan& rb_plan_check(const RbPlan& kept, bool fresh, bool runs) {"
+PLAN_CALL = r"\brb_plan_(?:make|fresh|check)\s*\("
 SWITCH_ASK = 'if (!(host && host->ab_value ? host->ab_value("RX_VK_READBACK_OWN_LOCK", env) : env)) pools.lock();'
 # (the note's locks in their order, and with rb_mu moved ahead of pools_mu: the order that deadlocks with the refresh)
 NOTE_LOCKS = ("    std::unique_lock<SrwMutex> pools(pools_mu, std::defer_lock);\n    " + SWITCH_ASK +
@@ -67,7 +74,11 @@ BROKEN_SOURCE = [
      "    std::lock_guard lk(pools_mu);\n    static const bool follow_stores",
      "    std::unique_lock rb0(rb_mu);\n    std::lock_guard lk(pools_mu);\n    static const bool follow_stores"),
     ("the copies recorded under rb_mu",
-     "    rb.unlock();   // (the copies are recorded from by_pool: the pages may take new notes meanwhile)\n", ""),
+     "    rb.unlock();   // (the plan read rb_pages for the last time: its copies are recorded from it, and the pages may take "
+     "new notes meanwhile)\n", ""),
+    ("the plan checked after rb_mu is let go",
+     "    const RbPlan& use = plan_mode == 2 ? rb_plan_check(kept, fresh, !hold) : plan;\n    rb.unlock();",
+     "    rb.unlock();\n    const RbPlan& use = plan_mode == 2 ? rb_plan_check(kept, fresh, !hold) : plan;\n   "),
     ("mirror_epoch written plainly",
      "    std::atomic_ref<uint64_t>(mirror_epoch).store(mirror_epoch + 1, std::memory_order_relaxed);\n",
      "    mirror_epoch++;\n"),
@@ -86,6 +97,8 @@ BROKEN_SOURCE = [
      "    std::lock_guard lk(rb_mu);\n    const uint64_t epoch = std::atomic_ref<uint64_t>(mirror_epoch).load(std::memory_order_relaxed);\n",
      "    const uint64_t epoch = std::atomic_ref<uint64_t>(mirror_epoch).load(std::memory_order_relaxed);\n    std::lock_guard lk(rb_mu);\n"),
     ("rb_mu before pools_mu in the note", NOTE_LOCKS, NOTE_LOCKS_SWAPPED),
+    ("a plan of the pages made outside the refresh", "void memory_rb_recording_begun() {",
+     "size_t rb_plan_pages() { static RbPlan p; rb_plan_make(p, false); return p.pages; }\nvoid memory_rb_recording_begun() {"),
 ]
 
 HARNESS = r"""
@@ -234,9 +247,10 @@ def source_problems(mem_text, switches, hos_ab):
         out.append("rb_pages and rb_mu are not each declared once and defined once")
     # (every reader and writer of the pages is one of the three, each taking rb_mu first)
     in_blocks = sum(len(re.findall(r"\brb_pages\b", b)) for b in blocks.values())
-    if len(re.findall(r"\brb_pages\b", mem)) != in_blocks + decl_pages:
-        out.append("rb_pages is used outside memory_note_readback, memory_rb_refresh and mem_check_describe: "
-                   "take rb_mu there and add it to this check")
+    in_plan = sum(len(re.findall(r"\brb_pages\b", code(block(mem_text, m)))) for m in PLAN_READERS.values())
+    if len(re.findall(r"\brb_pages\b", mem)) != in_blocks + in_plan + decl_pages:
+        out.append("rb_pages is used outside memory_note_readback, memory_rb_refresh, mem_check_describe and the refresh's "
+                   "plan: take rb_mu there and add it to this check")
     if len(re.findall(r"\brb_mu\b", mem)) != sum(len(re.findall(r"\brb_mu\b", b)) for b in blocks.values()) + decl_mu:
         out.append("rb_mu is taken outside the three functions this check knows (the lock order is checked in them)")
     for name, b in blocks.items():
@@ -262,6 +276,15 @@ def source_problems(mem_text, switches, hos_ab):
         out.append("memory_rb_refresh records its copies holding rb_mu")
     if unlock_at < refresh.rfind("rb_pages"):
         out.append("memory_rb_refresh lets rb_mu go before its last use of rb_pages")
+    # (the plan's helpers read rb_pages without taking rb_mu: each call is the refresh's, between its guard and its unlock,
+    # but rb_plan_check's one of rb_plan_make; the definitions are not calls)
+    calls = [m.start() for m in re.finditer(PLAN_CALL, refresh)]
+    if not calls or min(calls) < rb_at or max(calls) > unlock_at:
+        out.append("memory_rb_refresh calls its plan's helpers outside rb_mu (they read rb_pages)")
+    defined = len(PLAN_READERS) + 1
+    in_check = len(re.findall(PLAN_CALL, code(block(mem_text, PLAN_CHECK)))) - 1
+    if len(re.findall(PLAN_CALL, mem)) != len(calls) + in_check + defined:
+        out.append("the refresh's plan is made or checked outside memory_rb_refresh (it reads rb_pages under the refresh's rb_mu)")
     note = blocks["memory_note_readback"]
     note_rb = note.find("(rb_mu)")
     if note.find("pools.lock()") < 0 or note_rb < note.find("pools.lock()"):

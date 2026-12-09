@@ -116,7 +116,10 @@ struct Pool {
 std::map<uint64_t, Pool> imported;
 std::atomic<uint64_t> pools_gen{1};
 uint64_t imports_taken = 0;   // (imported_take's count)
-std::mutex pools_mu;
+using SrwMutex = std::mutex;   // (the renderer's lock, a std::mutex here)
+SrwMutex pools_mu;
+SrwMutex rb_mu;   // (rb_pages' own lock: memory_note_readback takes it alone, memory_rb_refresh after pools_mu)
+struct { int (*ab_value)(const char*, int) = nullptr; } host_table, *host = &host_table;   // (no HOS_AB: the note's own value)
 uint64_t mirror_epoch = 1;
 bool mirror_upload = false;
 int64_t st_mirrors = 1, st_mirrors_freed = 0;
@@ -863,8 +866,12 @@ ABSOLUTE_BROKEN = {
                                             "    if (use.runs.empty() || use.eligible) return false;\n", [], {}),
     "logs check's summary only with pages left": (
         "    if (plan_mode == 2) rb_plan_log();   // (before the returns below: what was counted before the last page went is logged)\n"
-        "    const bool joined = rb_joined && rb_joined == mirror_epoch;\n    if (rb_pages.empty() || !up) return false;\n",
-        "    const bool joined = rb_joined && rb_joined == mirror_epoch;\n    if (rb_pages.empty() || !up) return false;\n"
+        "    const bool joined = rb_joined && rb_joined == mirror_epoch;\n    if (!up) return false;\n"
+        "    std::unique_lock rb(rb_mu);   // (after pools_mu; a note may come in without pools_mu: memory_note_readback)\n"
+        "    if (rb_pages.empty()) return false;\n",
+        "    const bool joined = rb_joined && rb_joined == mirror_epoch;\n    if (!up) return false;\n"
+        "    std::unique_lock rb(rb_mu);   // (after pools_mu; a note may come in without pools_mu: memory_note_readback)\n"
+        "    if (rb_pages.empty()) return false;\n"
         "    if (plan_mode == 2) rb_plan_log();\n", ["--log"], {}),
     "logs check's summary every second": ("ms - logged_ms >= 5000", "ms - logged_ms >= 1000", ["--log"], {}),
     "logs check's summary once": ("ms - logged_ms >= 5000) {", "ms - logged_ms >= 5000 && !logged_ms) {", ["--log"], {}),
@@ -874,8 +881,8 @@ ABSOLUTE_BROKEN = {
     "syncs only the first pool's shadow": ("        shadow_sync_copy(up, pp->mirror, *pp, rs);\n    }",
                                            "        shadow_sync_copy(up, pp->mirror, *pp, rs);\n        break;\n    }", [], {}),
     "logs a summary with =0 and 1 too": (
-        "    const bool joined = rb_joined && rb_joined == mirror_epoch;\n    if (rb_pages.empty() || !up) return false;\n",
-        "    const bool joined = rb_joined && rb_joined == mirror_epoch;\n    if (rb_pages.empty() || !up) return false;\n"
+        "    const bool joined = rb_joined && rb_joined == mirror_epoch;\n    if (!up) return false;\n",
+        "    const bool joined = rb_joined && rb_joined == mirror_epoch;\n    if (!up) return false;\n"
         "    rb_plan_log();\n", ["--log"], {}),
     "syncs each pool's shadow before its mirror's copy": (
         ("        shadow_sync_copy(up, pp->mirror, *pp, rs);\n    }",
