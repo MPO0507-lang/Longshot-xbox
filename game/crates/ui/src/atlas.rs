@@ -22,8 +22,10 @@
 //!   that format (all but those drawn from so far in that frame: an exit's, which cannot be painted again); every kept
 //!   list is painted again, and what the frame draws is rasterised again, packed together on new pages. If a repack
 //!   still skips glyphs while an exit holds pages of that format, it retries as those pages become available. A miss
-//!   with exits holding pages and every resident glyph drawn also waits for a page to be released. After a full
-//!   repack that still skips glyphs, repacks that do not wait for exits have a cooldown of [`REPACK_GAP`] UI ticks.
+//!   with exits holding pages and every resident glyph drawn also waits for a page to be released. A shown list that a
+//!   miss left short keeps its miss, painted again or not: the first frame in which a glyph it does not draw holds room
+//!   (another mod's root gone at once) brings the repack. After a full repack that still skips glyphs, repacks that do
+//!   not wait for exits have a cooldown of [`REPACK_GAP`] UI ticks.
 //! - **Uploads.** What changed of a page since the last [`Atlas::take`] is one bounding rect, its texels copied into the
 //!   frame; a page made since is fresh, and copied whole.
 
@@ -236,6 +238,7 @@ pub struct Atlas {
     evictions: u64,
     repack: [Repack; FORMATS.len()],
     repacks: u64,
+    misses: [u64; FORMATS.len()],
 }
 
 impl std::fmt::Debug for Atlas {
@@ -275,7 +278,14 @@ impl Atlas {
             evictions: 0,
             repack: Default::default(),
             repacks: 0,
+            misses: [0; FORMATS.len()],
         }
+    }
+
+    /// The glyphs of each format (R8, RGBA8) that found no room since the atlas was made: compared before and after a
+    /// list's paint, which formats it lacks a glyph of ([`Self::finish_frame`]'s `short`).
+    pub(crate) fn misses(&self) -> [u64; FORMATS.len()] {
+        self.misses
     }
 
     /// A UI tick, even when the last painted frame stands.
@@ -351,7 +361,18 @@ impl Atlas {
 
     /// Resolve capacity misses after the final paint, including glyphs from cached lists and exits. Each glyph has
     /// a distinct atlas origin on its page, so comparing those origins to the live count finds unused entries.
-    pub(crate) fn finish_frame(&mut self, list: &DrawList, exit_pages: impl Iterator<Item = u32> + Clone) {
+    /// `short`: the formats of which a list shown in this frame, painted in it or before, lacks a glyph that found no
+    /// room ([`Self::misses`]): its miss stands until there is room, also when no glyph is looked up again (a kept list,
+    /// another mod's root gone at once).
+    pub(crate) fn finish_frame(
+        &mut self,
+        list: &DrawList,
+        exit_pages: impl Iterator<Item = u32> + Clone,
+        short: [bool; FORMATS.len()],
+    ) {
+        for (r, s) in self.repack.iter_mut().zip(short) {
+            r.missed |= s;
+        }
         if !self.repack.iter().any(|r| r.missed || r.attempted) {
             return;
         }
@@ -532,7 +553,9 @@ impl Atlas {
                 .filter(|(_, p)| p.format == fmt && p.used < frame)
                 .min_by_key(|(_, p)| p.used)
             else {
-                self.repack[usize::from(fmt == format::RGBA8)].missed = true;
+                let f = usize::from(fmt == format::RGBA8);
+                self.repack[f].missed = true;
+                self.misses[f] += 1;
                 return None;
             };
             let old = self.pages[i].id;
@@ -860,7 +883,7 @@ mod tests {
             n += 1;
         }
         assert!(a.stats().skipped > 0, "the page filled");
-        a.finish_frame(&list, std::iter::empty());
+        a.finish_frame(&list, std::iter::empty(), [false; 2]);
         (first, n - 1)
     }
 
@@ -877,7 +900,7 @@ mod tests {
         let mut list = DrawList::new();
         push_glyph(&mut list, a.glyph(&f, &[], false, 36, 300.0, 0.0).unwrap());
         assert!(a.glyph(&f, &[], false, skipped, 300.0, 0.0).is_none(), "still no room in this frame");
-        a.finish_frame(&list, std::iter::empty());
+        a.finish_frame(&list, std::iter::empty(), [false; 2]);
         assert!(a.repack_due());
         a.begin_frame();
         assert_eq!(a.repack(), vec![first.page], "the page let go");
@@ -903,7 +926,7 @@ mod tests {
         let mut list = DrawList::new();
         push_glyph(&mut list, a.glyph(&f, &[], false, 36, 300.0, 0.0).unwrap());
         assert!(a.glyph(&f, &[], false, skipped, 300.0, 0.0).is_none());
-        a.finish_frame(&list, std::iter::empty());
+        a.finish_frame(&list, std::iter::empty(), [false; 2]);
         assert!(a.repack_due());
         // (an exit's list draws from the page: kept, the repack due again)
         a.begin_frame();

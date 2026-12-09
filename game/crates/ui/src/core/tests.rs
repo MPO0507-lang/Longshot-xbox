@@ -4774,3 +4774,57 @@ fn a_capacity_miss_does_not_repack_glyphs_drawn_by_a_later_or_cached_root() {
     assert_eq!(u.core.atlas.stats().skipped, 2);
     assert!(atlas_tick(&mut u, 0.0).is_none(), "the cached list also uses every other resident glyph");
 }
+
+/// A batch of another mod's (`mod_serial`, its own `shadow`: ids are a mod's own).
+fn commit_mod(u: &mut Ui, shadow: &mut Shadow, mod_serial: u32, b: Value) {
+    let changes = shadow.commit(&b, ALL, &|_| Ok(())).expect("a batch the main thread keeps");
+    u.core.apply(Msg::Batch { mod_serial, id: Arc::from("other"), name: Arc::from("Other"), changes });
+}
+
+#[test]
+fn a_miss_with_every_resident_glyph_drawn_recovers_when_another_mods_root_goes_at_once() {
+    // (a mod that stops takes its roots at once, with no exit: the root that missed a glyph keeps its list, so no glyph
+    //  is looked up again; the miss itself has to bring the repack once the room is there)
+    let mut u = atlas_ui(1);
+    let mut other = Shadow::default();
+    u.commit(json!([["create", 1, "Canvas", {"style": 1}], ["mount", 1, "hud", null], atlas_letters(1, [0])]));
+    let five = json!([["style", 1, {"size": {"width": 100, "height": 120}}],
+        ["create", 1, "Canvas", {"style": 1}], ["mount", 1, "hud", null], atlas_letters(1, 1..6)]);
+    commit_mod(&mut u, &mut other, 2, five);
+    assert_eq!(glyph_quads(&atlas_tick(&mut u, 0.0).unwrap()), 6);
+
+    u.commit(json!([atlas_letters(1, [0, 6])]));
+    assert_eq!(glyph_quads(&atlas_tick(&mut u, 0.0).unwrap()), 6, "the other mod's list draws the rest of the page");
+    assert_eq!(u.core.atlas.stats().skipped, 1);
+    assert!(atlas_tick(&mut u, 0.0).is_none(), "every resident glyph drawn: nothing to repack while it stays");
+
+    u.core.apply(Msg::Gone(2));
+    let gone = atlas_tick(&mut u, 0.0).expect("a frame for the mod gone");
+    assert_eq!(glyph_quads(&gone), 1, "root 1's list as it was painted, one A short");
+    let recovered = atlas_tick(&mut u, 0.0).expect("the repack its room brings");
+    assert_eq!(glyph_quads(&recovered), 2, "both of root 1's A's, at the same window size");
+    assert_eq!(u.core.atlas.stats().repacks, 1);
+    assert!(atlas_tick(&mut u, 0.0).is_none(), "then idle");
+}
+
+#[test]
+fn a_list_short_of_a_glyph_repacks_nothing_while_its_own_glyphs_fill_the_page_nor_once_painted_with_room() {
+    // (the root that missed waits for room; frames that change nothing of the atlas's room repack nothing; painted
+    //  again with every glyph in, its miss is over, though old glyphs now hold room)
+    let mut u = atlas_ui(1);
+    u.commit(json!([["create", 1, "Canvas", {"style": 1}], ["mount", 1, "hud", null], atlas_letters(1, 0..7),
+        ["create", 2, "Box", null], ["mount", 2, "hud", null]]));
+    assert_eq!(glyph_quads(&atlas_tick(&mut u, 0.0).unwrap()), 6);
+    assert_eq!(u.core.atlas.stats().skipped, 1);
+    for i in 0..3 {
+        u.core.roots.get_mut(&(1, 2)).unwrap().repaint = true;
+        assert_eq!(glyph_quads(&atlas_tick(&mut u, 0.0).expect("another root's frame")), 6, "frame {i}");
+    }
+    assert!(atlas_tick(&mut u, 0.0).is_none());
+    assert_eq!(u.core.atlas.stats().repacks, 0, "its own glyphs fill the page");
+
+    u.commit(json!([atlas_letters(1, [0])]));
+    assert_eq!(glyph_quads(&atlas_tick(&mut u, 0.0).unwrap()), 1);
+    assert!(atlas_tick(&mut u, 0.0).is_none(), "nothing short: the five old A's wait for a miss");
+    assert_eq!(u.core.atlas.stats().repacks, 0);
+}
