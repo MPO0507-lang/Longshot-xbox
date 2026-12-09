@@ -233,7 +233,12 @@
     t.names.push(name);
     watchUpdate();
     if (defs.has(name))
-      run(A.list({ type }).map((info) => () => spawnOne(info, defs.get(name))));
+      run(A.list({ type }).map((info) => () => owns(type, name) && spawnOne(info, defs.get(name))));
+  }
+  // whether `name` is attached to `type` now (a spawn queued before a callback detached it is dropped)
+  function owns(type, name) {
+    const t = types.get(type);
+    return !!t && t.names.includes(name);
   }
   // a component newly attached to an actor already there: its own onSpawn only
   function spawnOne(info, c) {
@@ -294,7 +299,7 @@
     for (const [type, t] of types)
       if (t.names.includes(name))
         for (const info of A.list({ type }))
-          todo.push(() => spawnOne(info, c));
+          todo.push(() => owns(type, name) && spawnOne(info, c));
     try {
       run(todo);
     } finally {
@@ -343,31 +348,51 @@
     return freeze({ off, [typeof SymbolC.dispose === "symbol" ? SymbolC.dispose : "dispose"]: off });
   }
 
-  // a call's flag set back to 0; out of play the game writes nothing (set is false), so again at each game.update in
-  // play until it is (else the flag stays at 1, and a tree's next set changes nothing: no call heard again)
-  const unset = new Set();
+  // A call's flag set back to 0. Out of play the game writes nothing (set is false), and a frame's writes already full
+  // throw a LimitError: either way the reset waits in `unset`, by the call's registration, and is tried again at each
+  // game.update in play (else the flag stays at 1, and a tree's next set changes nothing: no call heard again). One
+  // update listener serves every call, taken with the first call, so a reset never waits for want of one.
+  const unset = new MapC();     // flag -> the registration whose reset waits
   let unsetSub = null;
-  function watchUnset() {
-    if (unset.size && !unsetSub) {
-      unsetSub = G.update.on(() => {
-        if (G.state()?.mode === "play")   // (out of play every set is refused: none tried)
-          run([...unset].map((n) => () => backToZero(n)));
-      });
-    } else if (!unset.size && unsetSub) {
+  function retry() {
+    if (!unset.size || G.state()?.mode !== "play")   // (out of play every set is refused: none tried)
+      return;
+    let first = null;
+    for (const [name, reg] of [...unset]) {
+      const e = backToZero(name, reg);
+      if (e !== null && first === null)
+        first = { e };
+    }
+    if (first !== null)
+      throw first.e;
+  }
+  // the flag set back for `reg` while it is still the flag's call: null, or an error waiting will not cure (thrown once,
+  // the reset dropped)
+  function backToZero(name, reg) {
+    if (calls.get(name) !== reg) {   // (its call ended, maybe in its own fn: the flag is the mod's again)
+      unset.delete(name);
+      return null;
+    }
+    try {
+      if (G.flags.set(name, 0) !== false) {
+        unset.delete(name);
+        return null;
+      }
+    } catch (e) {
+      if (!(e instanceof L.LimitError)) {
+        unset.delete(name);
+        return e;
+      }
+    }
+    unset.set(name, reg);
+    return null;
+  }
+
+  // (the update listener let go with the last call)
+  function letGo() {
+    if (!calls.size && unsetSub) {
       unsetSub.off();
       unsetSub = null;
-    }
-  }
-  function backToZero(name) {
-    let took = false;
-    try {
-      took = G.flags.set(name, 0) !== false;
-    } finally {
-      if (took)
-        unset.delete(name);
-      else
-        unset.add(name);   // (refused, or a throw such as the frame's writes full: tried again)
-      watchUnset();
     }
   }
 
@@ -381,26 +406,39 @@
       throw limitError("call()", "a mod has at most " + CALLS + " calls");
     // (a tree's write of anything but 0 is a call: fn(value), then the flag back to 0, so the next write is heard too;
     // writes of one frame are one call, the last value)
-    const sub = G.flagChanged.on((e) => {
-      if (!e.value || !calls.has(name))
-        return;
-      called++;
-      try {
-        fn(e.value);
-      } finally {
-        backToZero(name);
-      }
-    }, { flag: name });
-    calls.set(name, { fn, sub });
+    const reg = { fn, sub: null };
+    unsetSub ??= G.update.on(retry);
+    try {
+      reg.sub = G.flagChanged.on((e) => {
+        if (!e.value || calls.get(name) !== reg)
+          return;
+        called++;
+        let threw = null;
+        try {
+          fn(e.value);
+        } catch (x) {
+          threw = { x };
+        }
+        const lost = backToZero(name, reg);
+        if (threw !== null)
+          throw threw.x;   // (the mod's own throw first)
+        if (lost !== null)
+          throw lost;
+      }, { flag: name });
+    } catch (e) {
+      letGo();
+      throw e;
+    }
+    calls.set(name, reg);
     let done = false;
     return disposer(() => {
       if (done)
         return;
       done = true;
-      sub.off();
+      reg.sub.off();
       calls.delete(name);
       unset.delete(name);   // (the flag is the mod's again: no late write of 0)
-      watchUnset();
+      letGo();
     });
   }
 

@@ -193,8 +193,9 @@ query("M1a2b3c4d.Near", () => near);                     // true or false, once 
 
 - `call(flag, fn)`: a tree's node that sets your flag (`OneShotSetNonStructGameDataBool`, or `...Int` for an `int` flag)
   calls `fn(value)` at the next frame's serial point, and the flag is set back to 0 so the next set is heard too (in an
-  event or a pause the game writes no flag: it is set back once the game is in play again, and a set before then is not
-  heard). The sets of one frame are one call, and no actor is passed. Needs `state.read` and `state.write`.
+  event or a pause the game writes no flag: it is set back once the game is in play again; until then a set of the same
+  value changes nothing and is not heard, while an `int` flag set to another value is a call). The sets of one frame are
+  one call, and no actor is passed. Needs `state.read` and `state.write`.
 - `query(flag, fn)`: once a frame `fn()` answers `true`, `false` or a whole number, written to your flag when it holds
   another; a tree's query of a game flag (`QueryGetNonStructGameDataBool` or `...Int`) pointed at your flag with a
   `patch` reads it, a frame late. One answer for every actor: an answer for each actor is not yet. Needs `state.write`.
