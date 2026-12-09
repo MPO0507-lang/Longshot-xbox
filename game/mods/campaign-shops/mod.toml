@@ -1,0 +1,25 @@
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+# The campaign's shops: a submod of the campaign (inline, game/mods/campaign-shops), anchored at the campaign's data folder so it
+# runs the shops of whichever campaign it is played with (data/shops: game/mods/campaign-shops/docs/shop.md). A keeper sells in its own
+# talk (made by the dialogs: game/mods/campaign-dialogs/src/sale.ts); this submod declares the sale flags that talk names by this
+# mod's id (an offer's hide and bought flags), keeps the hide flags up in play, and gives what was bought. Its shared
+# readers (game/campaign-lib/src/shops/: the shops' catalog, a sale and its flags) are shared code: the dialogs import them to
+# make a keeper's talk.
+id = "system/campaign-shops"
+name = "Mapmaking toolbox: Shops"
+version = "0.1.0"
+description = "The campaign's shops: the keepers' offers, hidden when sold out or not on the shelf, given once bought."
+author = "Longshot"
+license = "GPL-3.0-or-later"
+api = "0.1"
+runtime = "js"
+anchor = "data"
+content = "src/content.ts"
+entry = "src/main.tsx"
+permissions = ["actors.read", "content.add", "items.grant", "items.read", "state.read", "state.write", "storage", "ui.settings", "ui.window"]
+dependencies = ["system/campaign-flags >= 0.1.0", "system/campaign-items >= 0.1.0"]
+multiplayer = "all"
+system = { enabled = "with-mods", required = false }
+
+[game]
+builds = ["*"]

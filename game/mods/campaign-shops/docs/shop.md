@@ -1,0 +1,194 @@
+# Shop (`flame.shop/1`)
+
+A shop: who keeps it, where it is, how it sells (its `way`) and its offers. Each offer is an item (a tier of the
+campaign's items by its id, or the game's own item by its name), how many a purchase gives, its price, how many
+purchases the shop has (kept with the playthrough) and the flags it waits for before it is on the shelf.
+
+Two ways to sell: **`talk`** (the default), in the keeper's own talk ([below](#how-a-keeper-sells-in-its-talk-the-games-way));
+**`shelf`**, the game's own shop: the game's shopkeeper behind a counter in one of the campaign's maps, its goods set
+out on the shelf behind it, each looked at and bought the game's way ([below](#the-shelf-the-games-own-shop)).
+
+The two examples are Flame of Hope's shops (the Ember Forge, kept by its smith, and the Goron Stall of its village):
+another campaign writes its own in `data/shops/<id>/shop.json`, with the same fields.
+
+```json
+{
+  "format": "flame.shop/1",
+  "id": "ember-forge",
+  "name": { "en": "The Ember Forge", "fr": "La Forge de braise" },
+  "keeper": "smith",
+  "greeting": "Steel for the brave, fire for the bold.",
+  "offers": [
+    { "item": "ember-blade-1", "price": 80, "stock": 1 },
+    { "item": "Item_DekuNut", "count": 5, "price": 15 },
+    { "item": "Item_Bomb", "count": 5, "price": 25, "requires": [":FlameBladeForged"] }
+  ]
+}
+```
+
+A shelf, Emberfall's Goron stall (`data/shops/goron-stall`):
+
+```json
+{
+  "format": "flame.shop/1",
+  "id": "goron-stall",
+  "name": { "en": "The Goron Stall", "fr": "L'étal goron" },
+  "way": "shelf",
+  "keeper": "Npc_Goron_011_Shop_Child",
+  "map": "emberfall",
+  "offers": [
+    { "item": "Item_Bomb", "goods": "Shop_BombBundle_01", "slot": 4, "tag": "Shop_Board_Bundle_05", "count": 5, "price": 25, "needs": ["Item_BombBag_Small"] },
+    { "item": "Item_Bottle_RedPotion", "goods": "Shop_Bottle_RedPotion", "slot": 1, "price": 30, "stock": 1 },
+    { "item": "Obj_Heart", "goods": "Shop_Heart", "slot": 0, "price": 10 }
+  ]
+}
+```
+
+## Fields
+
+| Field | Type | | What |
+|---|---|---|---|
+| `format` | `"flame.shop/1"` | required | The structure and its version |
+| `id` | id | required | The shop's id |
+| `name` | text | required | The shop's name (the debug page) |
+| `way` | `"talk"` or `"shelf"` | `"talk"` | How it sells: in the keeper's talk, or the game's own shelf |
+| `keeper` | NPC id or game actor name | (a shelf: required) | Who keeps it: an NPC of the campaign (`smith`: it sells in its talk, below; its NPC file names the shop, `talk.shop`) or the game's own actor (`Npc_Kokiri`). A shelf's is the game's shopkeeper (`Npc_Goron_011_Shop_Child`): its own talk and list of goods sell; no NPC's talk may name a shelf |
+| `map` | map name | (a shelf: required) | The map it is in; a shelf's is the campaign's map whose scene lays it out (`emberfall`: [map](../../campaign-maps/docs/map.md)'s `shelf` empties) |
+| `greeting` | text | (not a shelf's) | What the keeper says before the question of its offers: broken into the message box's lines (46 characters each) at word boundaries, refused if it takes more than its 3 lines |
+| `lines` | `{ line: text }` | the built-in lines (not a shelf's) | The keeper's own words in its sale, each a text in the campaign's languages ([below](#the-keepers-lines)); a line left out is the built-in one |
+| `offers` | list of 1 to 32 offers | required | The shelf, in its order |
+
+### An offer
+
+| Field | Type | | What |
+|---|---|---|---|
+| `item` | tier id or game item name | required | What it sells: `ember-blade-1` (a tier of `data/items`, checked at the start) or `Item_DekuNut` |
+| `name` | text | the tier's name; for a game item, its name made readable (`Deku Nut`) | What the keeper calls it in the question of the offers and its price's |
+| `count` | 1 to 99 | 1 | How many a purchase gives |
+| `price` | 0 to 999 | required | In rupees |
+| `stock` | 1 to 999, or `null` | `null` | How many purchases the shop has in a playthrough (kept with it); `null`: as many as wanted |
+| `requires` | list of flags | none | Flags that must be set for it to be on the shelf: the campaign's own (`:FlameBladeForged`) or the game's by name |
+| `needs` | list of the game's items | none | Items Link must hold for it to be on the shelf: what carries it (`Item_NutBag_Small` for nuts, `Weapon_Range_Bow` for arrows). The game drops an item Link cannot carry, while its grant still says it was given (seen in a run, 2026-12-04: nuts with no nut bag) |
+| `goods` | game actor name | a shelf's: required | The game's goods set out for it (`Shop_BombBundle_01`): what Link looks at and buys; its model, its name and words on the screen and what it gives are the game's |
+| `slot` | 0 to 31 | a shelf's: required | Its place in the keeper's own list of goods (the game's `ShopItemIndex`; the Goron shopkeeper's 0 heart, 1 red potion, 2 bug, 3 Goron tunic, 4 to 7 bombs x5, x10, x20, x30); one offer a place |
+| `tag` | game actor name | none | A shelf's: the game's tag set behind the goods (`Shop_Board_Bundle_05`: "x5") |
+
+On a shelf `item` is what the game's item get of the goods gives (`Item_Bomb` for the bombs x5, `Item_Bottle_RedPotion`,
+`Obj_Heart`): how a purchase there is known and counted, and what `needs` is about. `count` is said on the debug page only:
+the goods give their own.
+
+### The keeper's lines
+
+What a keeper says in its sale is its shop's data: `lines`, each line optional, each a text in the campaign's
+languages (`"Thanks!"`, or `{ "en": "Thanks!", "fr": "Merci !" }`), as the shop's `greeting` and its offers' names
+are. A line the shop does not give is the built-in one, in English and French; a shop with no `lines` says them all.
+
+| Line | Said | Built in (English) |
+|---|---|---|
+| `ask` | the question of its offers | "What will it be?" |
+| `more` | that question's last answer, when more offers follow | "Something else" |
+| `nothing` | that question's last answer, on the last offers | "Nothing" |
+| `price` | an offer's price asked; `{item}` and `{price}` are where the offer's name (and "x5") and its price go, required in every language | "{item}: {price} rupees. Buy it?" |
+| `yes`, `no` | the price's two answers | "Buy", "Don't buy" |
+| `thanks` | once paid | "Thank you!" |
+| `declined` | the answer no | "Maybe next time." |
+| `short` | too few rupees | "You don't have enough rupees!" |
+| `full` | no room in the pouch (a game item) | "You can't carry any more of that." |
+| `bye` | nothing wanted | "Come again!" |
+
+```json
+"lines": {
+  "ask": { "en": "What do you need, traveller?", "fr": "Que te faut-il, voyageur ?" },
+  "price": { "en": "{price} rupees for {item}. Deal?", "fr": "{price} rubis pour {item}. Marché conclu ?" },
+  "thanks": "Much obliged."
+}
+```
+
+A sale is said in every language one of its texts is written in (its lines, its greeting, its offers' names), English
+first: a text not written in one of them is said in English there. The lines said in the message box (`ask`, `thanks`,
+`declined`, `short`, `full`, `bye`) must fit it (3 lines of 46 characters), and are refused at the start when they do
+not; `price` is fitted once the name and price are in. Flame of Hope's forge writes all eleven in its file
+(`data/shops/ember-forge/shop.json`), in English and French.
+
+## How a keeper sells: in its talk, the game's way
+
+No window: a keeper sells in the game's own talk, as the game's sellers do (Medigoron's knife, the bottle man, the bean
+seller). After the keeper's dialog has said its lines (or at once when it has none to say):
+
+1. Its `greeting`, then "What will it be?" (its line `ask`) with the game's question of up to four answers: three
+   offers, then "Something else" (the next three) or, on the last, "Nothing" ("Come again!"). An offer sold out, or whose `requires`
+   are not all set, is hidden (the game's `EventTriggerExcludeNextTalkChoice`, on a flag the runtime keeps).
+2. An offer picked: its price set where the game's SimpleShop flow keeps it (`SimpleShop_Price`), the game's rupee
+   display opened, and "Deku Nuts x5: 15 rupees. Buy it?" (Buy / Don't buy).
+3. Buy: the game's checks of the purse (`EventQueryHasRuppe`) and, for a game item, of the pouch
+   (`EventQueryCanAddToPorch`); the rupees taken (`EventTriggerAddGameDataIntToRupee`), the display closed, "Thank
+   you!", then the item given by the game's own item get and the purchase counted with the playthrough. Don't buy,
+   too few rupees, a full pouch: the display closed and the keeper's line for it, nothing taken.
+
+## The shelf: the game's own shop
+
+A shop of `way: "shelf"` is the game's own shop, as the Kokiri Shop and Goron City's are: the game's shopkeeper behind
+a counter, its goods on the shelf behind it. The campaign's map lays it out (an empty `shelf = "<shop>"` where the keeper
+stands, one `shelf = "<shop>/<k>"` where each offer's goods sit: [map](../../campaign-maps/docs/map.md)) and the maps place it as the game's maps
+place theirs: the keeper linked to its goods (`ForSale`) and to the anchor where Link stands, each goods its place in the
+keeper's list (`ShopItemIndex`) and its tag.
+
+What Link does: he walks to the counter and talks to the keeper (A); the game's shop (its `DisplayShop` flow) turns the
+view to the shelf, he picks goods with the stick and A, the keeper says what it is and asks; Buy: the game checks the
+purse and the pouch, takes the rupees and plays its item get. All of it the game's own lines and screens.
+
+What the campaign does (`game/mods/campaign-shops/src/runtime.ts`):
+
+1. **On the shelf or not**: each goods is there only while its offer is offered (its `requires` set, its `needs` held,
+   not sold out): the placement's Presence, on the campaign flag `OnShelf<Shop><k>` the runtime keeps. A sold-out offer's
+   place gets the game's sold-out board (`Shop_Board_SoldOut`, flag `SoldOut<Shop><k>`).
+2. **Prices**: once Link is at the keeper (within 6 m, in one of the campaign's maps), each offer's `price` is handed to
+   the game for that map (`rules.prices`: by its goods, and by its item where no other offer sells it). A build without
+   `rules.prices` leaves the goods' own prices (the bombs x5 35, the red potion 30, a heart 5).
+3. **Stock**: a purchase there (the game's item get, reason `bought`, while Link is at the keeper) counts the first offer
+   of that item with a stock left, in `:sold.<shop>.<k>`, as the talk's do.
+
+| Part | Status |
+|---|---|
+| The shelf read and checked (`way`, `goods`, `slot`, `tag`; a shelf's keeper the game's, its map given, no greeting; one offer a slot) | Done: `game/campaign-lib/src/shops/shop.ts`; tested (`test/shops.test.ts`) |
+| The game's shop placed from it in the campaign's map (keeper, anchors, goods, tags, sold-out boards, links, flags) | Done: `game/campaign-lib/src/maps/read.ts` `withShelves`; tested in the fake game (`test/shops.test.ts`, `game/mods/campaign-maps/test/maps.test.ts`) |
+| Goods on the shelf while offered; prices handed over at the keeper; a purchase there counted | Done: `game/mods/campaign-shops/src/runtime.ts`; tested in the fake game (`game/mods/campaign-shops/test/shops.test.ts`); the fake game of this build has no `rules.prices` (the goods' own prices) |
+| Emberfall's Goron stall (`data/shops/goron-stall`): bombs x5 (with the bomb bag), a red potion (one), a heart | In the scene (`data/maps/emberfall/make.py`, `stall`); in the game: next |
+
+What a game run has to confirm: the game's keeper copied into a map of a mod's own sells through its own talk; its
+goods stand on the shelf (static, on the shelves' invisible tops) and the shop's camera finds them; a goods whose
+Presence is off leaves the keeper's shop working with the others; the goods' Presence follows its flag while the map is
+loaded (or only at the next load); the price handed over is the one shown and paid.
+
+| Part | Status |
+|---|---|
+| Read and checked at the start (each offer's tier is the campaign's) | Done: `game/campaign-lib/src/shops/shop.ts`, `catalog.ts`. A mistake is said as the game starts, in its log (`mod check` does not read a campaign's data) |
+| The sale in its keeper's talk: the questions, the rupee display, the checks, the payment, in the shop's own lines | Done: `game/mods/campaign-dialogs/src/sale.ts` (in the keeper's talk flow, `game/mods/campaign-dialogs/src/declare.ts`), the lines from `game/campaign-lib/src/shops/sale.ts`; tested in the fake game (the campaign's `test/shops.test.ts`, the flow walked; `game/mods/campaign-dialogs/test/sale.test.ts`, the lines); in game: next |
+| An offer hidden while sold out or not on the shelf; a purchase's item given and counted with the playthrough | Done: `game/mods/campaign-shops/src/runtime.ts`; tested in the fake game |
+| The shops on the debug page (each offer: on the shelf, left, why not), followed while it is open | Done: `game/mods/campaign-shops/src/debug.tsx` |
+
+## Modelled from the game
+
+| Model | What it says |
+|---|---|
+| `test/model/shop/kokiri-shop.json` | The Kokiri Shop as a shelf: the Kokiri shopkeeper's eight goods by their places in his list, most set out once the Deku Tree's errand has begun (`requires`, the game's flag) |
+
+**Not yet:**
+
+- A shelf in one of the game's own maps (the Kokiri model reads; the campaign lays shelves in its own maps only).
+- A shelf's keeper of the campaign's own (an NPC's look, a list of goods of the shop's choosing): a copy of the game's
+  keeper with its own list (`ShopParam`'s `GoodsList`) and talk is Longshot's to confirm in a run first.
+- A shelf's stock in the game's own way (the keeper's `StockNum`): the campaign keeps it, by the goods' Presence.
+- A line of a sale that changes with the playthrough (a keeper who thanks Link differently once a quest is done): a
+  shop has one set of `lines`.
+- Several shelves kept by the same game shopkeeper in maps joined into one (a group is named after its first map): the
+  runtime tells a shelf's map by the game map's name, so two such shelves in one group are taken for the first.
+- Link's own nods (`EvtTalkYes`, `EvtTalkNo`, the hand-over) as the game's SimpleShop plays them.
+- A price that changes with the playthrough (the game's shops are `rules.prices`' to change, not this structure's).
+- An offer that is bought back or refilled at a time (the bombchu shop's stock, a bottle's contents).
+
+## Versions
+
+- **1** (2026-11-30): the first. 2026-12-02: an offer's `name` (optional: a file without it reads as before). 2026-12-04:
+  `way` (optional, `talk` when left out) and a shelf's offer's `goods`, `slot`, `tag`. 2026-12-09: `lines` (optional: a
+  talk shop's own words in its sale; a file without it says the built-in ones, as before).

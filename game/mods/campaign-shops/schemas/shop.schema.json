@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://longshot.magicbean.dev/schemas/campaign/shop.schema.json",
+  "title": "flame.shop/1",
+  "description": "A shop of the campaign: its keeper, where it is, how it sells, its offers. game/mods/campaign-shops/docs/shop.md. Read by game/campaign-lib/src/shops/shop.ts, which is the reference: this schema is for editors.",
+  "type": "object",
+  "required": ["format", "id", "name", "offers"],
+  "patternProperties": { "^x-": {} },
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "format": { "const": "flame.shop/1" },
+    "id": { "$ref": "#/$defs/id" },
+    "name": { "$ref": "#/$defs/localized" },
+    "way": { "enum": ["talk", "shelf"], "default": "talk", "description": "talk: sold in the keeper's talk; shelf: the game's own shelf shop, its goods set out in a campaign map" },
+    "keeper": { "anyOf": [{ "$ref": "#/$defs/id" }, { "$ref": "#/$defs/gameName" }] },
+    "map": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$" },
+    "greeting": { "$ref": "#/$defs/localized" },
+    "lines": {
+      "description": "A talk shop's own words in its sale, each in the campaign's languages; one left out is the built-in line. price: with {item} and {price} where the offer's name and its price go",
+      "type": "object",
+      "patternProperties": { "^x-": {} },
+      "additionalProperties": false,
+      "properties": {
+        "ask": { "$ref": "#/$defs/localized", "description": "The question of its offers (\"What will it be?\")" },
+        "more": { "$ref": "#/$defs/localized", "description": "That question's last answer, on to the next offers (\"Something else\")" },
+        "nothing": { "$ref": "#/$defs/localized", "description": "That question's last answer on the last offers (\"Nothing\")" },
+        "price": { "$ref": "#/$defs/priceLine", "description": "An offer's price asked (\"{item}: {price} rupees. Buy it?\")" },
+        "yes": { "$ref": "#/$defs/localized", "description": "The price's answer yes (\"Buy\")" },
+        "no": { "$ref": "#/$defs/localized", "description": "The price's answer no (\"Don't buy\")" },
+        "thanks": { "$ref": "#/$defs/localized", "description": "Once paid (\"Thank you!\")" },
+        "declined": { "$ref": "#/$defs/localized", "description": "The answer no (\"Maybe next time.\")" },
+        "short": { "$ref": "#/$defs/localized", "description": "Too few rupees" },
+        "full": { "$ref": "#/$defs/localized", "description": "No room in the pouch" },
+        "bye": { "$ref": "#/$defs/localized", "description": "Nothing wanted (\"Come again!\")" }
+      }
+    },
+    "offers": { "type": "array", "minItems": 1, "maxItems": 32, "items": { "$ref": "#/$defs/offer" } }
+  },
+  "if": { "required": ["way"], "properties": { "way": { "const": "shelf" } } },
+  "then": {
+    "required": ["keeper", "map"],
+    "not": { "anyOf": [{ "required": ["greeting"] }, { "required": ["lines"] }] },
+    "properties": {
+      "keeper": { "$ref": "#/$defs/gameName" },
+      "offers": { "items": { "required": ["goods", "slot"], "properties": { "item": { "$ref": "#/$defs/gameName" } } } }
+    }
+  },
+  "else": { "properties": { "offers": { "items": { "not": { "anyOf": [{ "required": ["goods"] }, { "required": ["slot"] }, { "required": ["tag"] }] } } } } },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 40 },
+    "gameName": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$" },
+    "flag": { "type": "string", "pattern": "^(:[A-Za-z][A-Za-z0-9._-]{0,63}|[A-Za-z][A-Za-z0-9_.]{0,63})$" },
+    "priceLine": {
+      "anyOf": [
+        { "type": "string", "allOf": [{ "pattern": "\\{item\\}" }, { "pattern": "\\{price\\}" }], "maxLength": 200 },
+        { "type": "object", "required": ["en"], "propertyNames": { "pattern": "^[a-z]{2}(-[A-Z]{2})?$" }, "additionalProperties": { "type": "string", "allOf": [{ "pattern": "\\{item\\}" }, { "pattern": "\\{price\\}" }], "maxLength": 200 } }
+      ]
+    },
+    "localized": {
+      "anyOf": [
+        { "type": "string", "minLength": 1, "maxLength": 200 },
+        { "type": "object", "required": ["en"], "propertyNames": { "pattern": "^[a-z]{2}(-[A-Z]{2})?$" }, "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 200 } }
+      ]
+    },
+    "offer": {
+      "type": "object",
+      "required": ["item", "price"],
+      "patternProperties": { "^x-": {} },
+      "additionalProperties": false,
+      "properties": {
+        "item": { "anyOf": [{ "$ref": "#/$defs/id" }, { "$ref": "#/$defs/gameName" }] },
+        "name": { "$ref": "#/$defs/localized" },
+        "count": { "type": "integer", "minimum": 1, "maximum": 99 },
+        "price": { "type": "integer", "minimum": 0, "maximum": 999 },
+        "stock": { "anyOf": [{ "type": "integer", "minimum": 1, "maximum": 999 }, { "type": "null" }] },
+        "requires": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/flag" } },
+        "needs": { "type": "array", "maxItems": 8, "items": { "type": "string", "pattern": "^[A-Za-z0-9_]+$" } },
+        "goods": { "$ref": "#/$defs/gameName", "description": "A shelf's offer: the game's goods actor set out (Shop_BombBundle_01)" },
+        "slot": { "type": "integer", "minimum": 0, "maximum": 31, "description": "A shelf's offer: its place in the keeper's list of goods (the game's ShopItemIndex)" },
+        "tag": { "$ref": "#/$defs/gameName", "description": "A shelf's offer: the game's tag set before it (Shop_Board_Bundle_05)" }
+      }
+    }
+  }
+}

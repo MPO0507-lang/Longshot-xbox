@@ -1,0 +1,14 @@
+{
+  "format": "flame.shop/1",
+  "x-where": "Emberfall's Goron stall, west of the well: the keeper behind its counter facing east, its goods on the shelf behind it (the map's scene lays them: empties shelf = \"goron-stall\" and \"goron-stall/<offer>\", data/maps/emberfall/make.py).",
+  "id": "goron-stall",
+  "name": { "en": "The Goron Stall", "fr": "L'étal goron" },
+  "way": "shelf",
+  "keeper": "Npc_Goron_011_Shop_Child",
+  "map": "emberfall",
+  "offers": [
+    { "item": "Item_Bomb", "goods": "Shop_BombBundle_01", "slot": 4, "tag": "Shop_Board_Bundle_05", "count": 5, "price": 25, "needs": ["Item_BombBag_Small"] },
+    { "item": "Item_Bottle_RedPotion", "goods": "Shop_Bottle_RedPotion", "slot": 1, "price": 30, "stock": 1 },
+    { "item": "Obj_Heart", "goods": "Shop_Heart", "slot": 0, "price": 10 }
+  ]
+}
