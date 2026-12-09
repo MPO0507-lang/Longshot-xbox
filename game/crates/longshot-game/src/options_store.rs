@@ -427,6 +427,13 @@ pub fn migrate(doc: &OptionsDoc, values: &mut BTreeMap<String, Saved>, aspect: O
     if doc.has_options() && version.is_none_or(|v| v < 7) && doc.value_text("toggle_sprint") != Some("1") {
         values.insert("bind_sprint".to_owned(), Saved::Int(1));
     }
+    // (the NFC tag row: the renderer's menu saved the folder's first tag as 0; the row lists None first since the settings
+    // went into settings.toml, which no file read here is)
+    if has("nfc_tag")
+        && let Some(n) = int(values, "nfc_tag")
+    {
+        set(values, "nfc_tag", n + 1);
+    }
     let Some(version) = version else {
         // (no options_version at all: a file from before version 2, whose Game speed was the old default)
         if doc.has_options() {
