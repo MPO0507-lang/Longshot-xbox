@@ -13,7 +13,9 @@ use std::sync::LazyLock;
 
 use game_sites::MainThread;
 
-use crate::bindings::{EventId, GameMode, ProgressApi, ProgressChange, ProgressLineChange, ProgressState, ProgressTextOptions};
+use crate::bindings::{
+    EventId, GameMode, ProgressApi, ProgressChange, ProgressLineChange, ProgressState, ProgressTextOptions,
+};
 use crate::call::CallCx;
 use crate::error::{ApiError, ApiResult, ErrorClass};
 use crate::script::ScriptHost;
@@ -272,7 +274,8 @@ mod tests {
         let lines = lines.as_tree().and_then(serde_json::Value::as_array).expect("a list");
         assert_eq!(lines.len(), c.items.len());
         assert_eq!(lines[0]["id"], "story.kokiri_forest.link_wakes_up");
-        let chest = lines.iter().find(|l| l["id"] == "chest.shadow_temple.invisible_floormaster_chest").expect("a chest");
+        let chest =
+            lines.iter().find(|l| l["id"] == "chest.shadow_temple.invisible_floormaster_chest").expect("a chest");
         assert_eq!(chest["placements"], serde_json::json!(["f872a2d9f751b318"]), "its IsTreasureBoxOpen id, in hex");
         assert_eq!(chest["needs"][0][0][0], "bool IsGet.Item_Melody_ZeldaLullaby 0");
     }

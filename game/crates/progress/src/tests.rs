@@ -47,7 +47,10 @@ fn the_built_in_catalogue_reads() {
 #[test]
 fn every_text_of_the_built_in_catalogue_is_written() {
     let c = CATALOGUE.as_ref().unwrap();
-    let keys = c.items.iter().map(|i| i.id.clone())
+    let keys = c
+        .items
+        .iter()
+        .map(|i| i.id.clone())
         .chain((0..c.chapters).map(|n| format!("chapter.{n}")))
         .chain(c.places.iter().chain(c.items.iter().map(|i| &i.place)).map(|p| format!("place.{p}")))
         .chain(KINDS.iter().map(|k| format!("kind.{}", k.0)))
@@ -100,7 +103,9 @@ fn a_lines_state_and_the_places_and_values_it_reads() {
     assert_eq!(l.state(&with(&[(sword, 0), (chest, 0)], &[])), State::Locked);
     assert_eq!(l.state(&with(&[(sword, 1), (chest, 0)], &[])), State::Available);
     assert_eq!(l.state(&with(&[(sword, 0), (chest, 0)], &[102])), State::Done, "done, its needs not met: done");
-    let c = Catalogue::read("#chapter\t0\nchest.field.a\t0\tField\tField\tchest\titem\tgs 100/bool B 0\tnot min C 0 3\t\n").unwrap();
+    let c =
+        Catalogue::read("#chapter\t0\nchest.field.a\t0\tField\tField\tchest\titem\tgs 100/bool B 0\tnot min C 0 3\t\n")
+            .unwrap();
     assert_eq!((c.hashes.len(), c.keys.as_slice()), (2, &[100u64, 102][..]));
     assert_eq!(c.items[0].needs_text, [[["not min C 0 3"]]]);
 }
