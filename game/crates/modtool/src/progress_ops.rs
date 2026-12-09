@@ -65,25 +65,42 @@ pub(crate) fn save_progress(profile: &Path, a: &SaveProgressArgs) -> Result<Valu
                 "reward": progress::REWARDS[i.reward].0,
                 "name": i.name(lang), "gives": reward_text, "needs": needs, "detail": detail,
                 "state": i.state(&s).key(), "can_mark": i.can_mark(),
+                "placements": i.placements.iter().map(|k| format!("{k:016x}")).collect::<Vec<_>>(),
+                "test": i.test_text, "needs_tests": i.needs_text, "effects": i.effects,
             })
         })
         .collect();
-    let places: serde_json::Map<String, Value> = c
-        .places
-        .iter()
-        .chain(["Story".to_owned(), "SideQuests".to_owned()].iter())
-        .map(|k| (k.clone(), json!(text(&format!("place.{k}")))))
-        .collect();
-    // (the kinds and rewards in the order the page lists them: a line's `kind` and `reward` are their keys)
-    let named = |list: &[(&str, &str)], prefix: &str| {
-        list.iter().map(|(k, _)| json!({ "key": k, "name": text(&format!("{prefix}.{k}")) })).collect::<Vec<_>>()
+    let places: serde_json::Map<String, Value> =
+        c.places.iter().map(|k| (k.clone(), json!(text(&format!("place.{k}"))))).collect();
+    // (each list in its order, each entry named: a line's `kind`, `reward` and `area` are their keys)
+    let named = |keys: &mut dyn Iterator<Item = &str>, prefix: &str| {
+        keys.map(|k| json!({ "key": k, "name": text(&format!("{prefix}.{k}")) })).collect::<Vec<_>>()
     };
+    let mut kinds = named(&mut progress::KINDS.iter().map(|k| k.0), "kind");
+    for (k, (key, _)) in kinds.iter_mut().zip(progress::KINDS) {
+        k["reward_in_name"] = progress::REWARD_IN_NAME.contains(key).into();
+    }
+    let words: serde_json::Map<String, Value> = progress::NEEDS_WORDS
+        .iter()
+        .map(|w| ((*w).to_owned(), json!(text(&format!("needs.{w}")).split('|').collect::<Vec<_>>())))
+        .collect();
+    let stats: Vec<Value> = c
+        .stat_names
+        .iter()
+        .map(|n| json!({ "name": n, "value": c.stats.get(n).and_then(|h| s.values.get(h)) }))
+        .collect();
+    // (the slot's caption, beside its save: where the save was made, for the file list)
+    let saved_area = fs::read(file.with_file_name("caption.sav")).ok().and_then(|d| progress::caption_area(&d));
     Ok(json!({
         "file": file.display().to_string(),
         "chapters": (0..c.chapters).map(|n| text(&format!("chapter.{n}"))).collect::<Vec<_>>(),
         "places": places,
-        "kinds": named(progress::KINDS, "kind"),
-        "rewards": named(progress::REWARDS, "reward"),
+        "areas": named(&mut progress::AREA_ORDER.iter().copied(), "place"),
+        "kinds": kinds,
+        "rewards": named(&mut progress::REWARDS.iter().map(|r| r.0), "reward"),
+        "stats": stats,
+        "words": words,
+        "saved_area": saved_area,
         "lines": lines,
     }))
 }
@@ -210,12 +227,28 @@ mod tests {
         assert_eq!(keys(&r, "kinds")[0], "story");
         assert_eq!(keys(&r, "rewards").last().unwrap(), "other");
         assert_eq!(keys(&fr, "rewards"), keys(&r, "rewards"));
-        assert_eq!(r["kinds"][4], json!({ "key": "chest", "name": "Chests" }));
+        assert_eq!(r["kinds"][4], json!({ "key": "chest", "name": "Chests", "reward_in_name": false }));
+        assert_eq!(r["kinds"][5]["reward_in_name"], true);
         assert_eq!(r["rewards"][7]["name"], "Everything else");
         assert_eq!(
             (fr["kinds"][4]["name"].as_str(), fr["rewards"][7]["name"].as_str()),
             (Some("Coffres"), Some("Tout le reste"))
         );
+        // the areas in story order, the totals' values in this save, the needs' words, each line's test
+        assert_eq!(keys(&r, "areas").len(), progress::AREA_ORDER.len());
+        assert_eq!(r["areas"][0], json!({ "key": "KokiriForest", "name": r["places"]["KokiriForest"] }));
+        assert_eq!(r["stats"][0], json!({ "name": "PlayerStatus.MPMax", "value": null }), "a value the save lacks");
+        assert_eq!(fr["words"]["or"], json!(["ou"]));
+        assert!(r["words"]["adult_only"].as_array().unwrap().contains(&json!("hookshot")));
+        assert_eq!(cliff["test"], "bool IsTreasureBoxOpen.15856256242099990922 0");
+        let fall = &lines[index("heart.gerudo_valley.waterfall")];
+        assert_eq!(fall["placements"], json!([format!("{:016x}", 16129198288828948135u64)]), "a key's placement");
+        assert_eq!(cliff["placements"], json!(["dc0cbd0ac9f0b18a"]), "a chest's placement");
+        assert_eq!(r["saved_area"], Value::Null, "no caption");
+        let mut caption = vec![0u8; 800];
+        caption[684..684 + 26].copy_from_slice(b"GerudoValley/GerudoValley_");
+        s.write("saves/save/new/slot_01/caption.sav", caption);
+        assert_eq!(save_progress(s.path(), &read(1, None)).unwrap()["saved_area"], "GerudoValley");
         let ja = save_progress(s.path(), &read(1, Some("ja"))).unwrap();
         assert_eq!(ja["lines"][index(CLIFF)]["name"], cliff["name"], "a language with no texts: English");
         assert_eq!(save_progress(s.path(), &read(2, None)).unwrap_err().code, "not_found");

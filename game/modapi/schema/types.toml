@@ -314,7 +314,7 @@ name = "ProgressLineChange"
 since = "0.1"
 doc = "A line of the Progress catalogue whose state changed."
 fields = [
-  { name = "id", type = "string", doc = "The line's id (`catalogue().lines`')." },
+  { name = "id", type = "string", doc = "The line's id (`catalogue()`'s)." },
   { name = "state", type = "ProgressState", doc = "Its state now." },
   { name = "previous", type = "ProgressState?", doc = "Its state before; null at the first read after a save was loaded." },
 ]

@@ -260,7 +260,8 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         | "world.overlapCapsule"
         | "world.overlapBox" => game_core::rays::features() & game_core::rays::SHAPES != 0,
         // (the catalogue ships with Longshot; its states read flags every build has)
-        "progress" | "progress.catalogue" | "progress.text" | "progress.states" | "progress.changed" => true,
+        "progress" | "progress.catalogue" | "progress.lists" | "progress.text" | "progress.states"
+        | "progress.changed" => true,
         "items" => items.checked || items.granted || items.give || items.held,
         "items.checked" | "items.checksReset" => items.checked,
         "items.granted" => items.granted,

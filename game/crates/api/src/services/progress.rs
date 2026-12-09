@@ -67,8 +67,8 @@ fn catalogue() -> ApiResult<&'static progress::Catalogue> {
     })
 }
 
-/// `catalogue()`'s answer, made once: the lines, and the kinds and rewards in their order with their texts' keys.
-static ANSWER: LazyLock<Result<Json, String>> = LazyLock::new(|| {
+/// `catalogue()`'s answer, made once.
+static LINES: LazyLock<Result<Json, String>> = LazyLock::new(|| {
     let c = progress::CATALOGUE.as_ref().map_err(Clone::clone)?;
     let hex = |k: &u64| serde_json::Value::String(format!("{k:016x}"));
     let lines = c
@@ -79,15 +79,32 @@ static ANSWER: LazyLock<Result<Json, String>> = LazyLock::new(|| {
                 "id": i.id, "kind": i.kind, "area": i.area, "place": i.place, "chapter": i.chapter,
                 "reward": progress::REWARDS[i.reward].0,
                 "placements": i.placements.iter().map(hex).collect::<Vec<_>>(),
-                "needs": i.needs_text,
+                "needs": i.needs_text, "test": i.test_text, "effects": i.effects,
             })
         })
-        .collect::<Vec<_>>();
-    let keyed = |list: &[(&str, &str)], prefix: &str| {
-        list.iter().map(|(k, _)| serde_json::json!({ "key": k, "text": format!("{prefix}.{k}") })).collect::<Vec<_>>()
+        .collect();
+    Json::tree(serde_json::Value::Array(lines)).map_err(|e| e.message)
+});
+
+/// `lists()`'s answer, made once: every list the catalogue keeps, in its order, each entry with the key of its name.
+static LISTS: LazyLock<Result<Json, String>> = LazyLock::new(|| {
+    use serde_json::{Value, json};
+    let c = progress::CATALOGUE.as_ref().map_err(Clone::clone)?;
+    let keyed = |keys: &mut dyn Iterator<Item = &str>, prefix: &str| -> Vec<Value> {
+        keys.map(|k| json!({ "key": k, "textKey": format!("{prefix}.{k}") })).collect()
     };
-    let answer = serde_json::json!({
-        "lines": lines, "kinds": keyed(progress::KINDS, "kind"), "rewards": keyed(progress::REWARDS, "reward"),
+    let mut kinds = keyed(&mut progress::KINDS.iter().map(|k| k.0), "kind");
+    for (k, (key, _)) in kinds.iter_mut().zip(progress::KINDS) {
+        k["rewardInName"] = progress::REWARD_IN_NAME.contains(key).into();
+    }
+    let answer = json!({
+        "chapters": (0..c.chapters).map(|n| json!({ "textKey": format!("chapter.{n}") })).collect::<Vec<_>>(),
+        "places": keyed(&mut c.places.iter().map(String::as_str), "place"),
+        "areas": keyed(&mut progress::AREA_ORDER.iter().copied(), "place"),
+        "kinds": kinds,
+        "rewards": keyed(&mut progress::REWARDS.iter().map(|r| r.0), "reward"),
+        "stats": c.stat_names,
+        "needsWords": keyed(&mut progress::NEEDS_WORDS.iter().copied(), "needs"),
     });
     Json::tree(answer).map_err(|e| e.message)
 });
@@ -217,7 +234,13 @@ impl Services {
 
 impl ProgressApi for Services {
     fn catalogue(&self, _cx: &mut CallCx<'_>) -> ApiResult<Json> {
-        ANSWER.as_ref().cloned().map_err(|e| {
+        LINES.as_ref().cloned().map_err(|e| {
+            ApiError::new(ErrorClass::NotAvailable, format!("longshot/progress: its catalogue cannot be read: {e}"))
+        })
+    }
+
+    fn lists(&self, _cx: &mut CallCx<'_>) -> ApiResult<Json> {
+        LISTS.as_ref().cloned().map_err(|e| {
             ApiError::new(ErrorClass::NotAvailable, format!("longshot/progress: its catalogue cannot be read: {e}"))
         })
     }
@@ -276,19 +299,40 @@ mod tests {
     #[test]
     fn the_catalogue_reads_and_names_each_line() {
         let c = catalogue().expect("the catalogue");
-        let Ok(answer) = ANSWER.as_ref() else { panic!("the catalogue's answer") };
-        let answer = answer.as_tree().expect("a record");
-        let lines = answer["lines"].as_array().expect("a list");
+        let Ok(lines) = LINES.as_ref() else { panic!("the lines") };
+        let lines = lines.as_tree().and_then(serde_json::Value::as_array).expect("a list");
         assert_eq!(lines.len(), c.items.len());
-        // the kinds and rewards in the crate's order, each with the key of its name
-        for (list, ours, prefix) in [("kinds", progress::KINDS, "kind"), ("rewards", progress::REWARDS, "reward")] {
+        // every list in the crate's order, each entry with the key of its name, which the catalogue's texts have
+        let Ok(answer) = LISTS.as_ref() else { panic!("the lists") };
+        let answer = answer.as_tree().expect("a record");
+        let places: Vec<&str> = c.places.iter().map(String::as_str).collect();
+        let kinds: Vec<&str> = progress::KINDS.iter().map(|k| k.0).collect();
+        let rewards: Vec<&str> = progress::REWARDS.iter().map(|r| r.0).collect();
+        for (list, ours, prefix) in [
+            ("kinds", &kinds[..], "kind"),
+            ("rewards", &rewards[..], "reward"),
+            ("areas", progress::AREA_ORDER, "place"),
+            ("places", &places[..], "place"),
+            ("needsWords", progress::NEEDS_WORDS, "needs"),
+        ] {
             let told = answer[list].as_array().expect(list);
             assert_eq!(told.len(), ours.len(), "{list}");
-            for (t, (key, _)) in told.iter().zip(ours) {
-                assert_eq!((t["key"].as_str(), t["text"].as_str()), (Some(*key), Some(&*format!("{prefix}.{key}"))));
+            for (t, key) in told.iter().zip(ours) {
+                let text_key = format!("{prefix}.{key}");
+                assert_eq!((t["key"].as_str(), t["textKey"].as_str()), (Some(*key), Some(&*text_key)));
+                assert!(progress::text("en", &text_key).is_some(), "{text_key}");
             }
         }
-        assert_eq!(answer["kinds"][4], serde_json::json!({ "key": "chest", "text": "kind.chest" }));
+        assert_eq!(
+            answer["kinds"][4],
+            serde_json::json!({ "key": "chest", "textKey": "kind.chest", "rewardInName": false })
+        );
+        assert_eq!(answer["kinds"][5]["rewardInName"], true, "a Piece of Heart says what it gives");
+        assert_eq!(answer["chapters"].as_array().map(Vec::len), Some(c.chapters));
+        assert_eq!(answer["chapters"][0]["textKey"], "chapter.0");
+        assert_eq!(answer["stats"][1], "PlayerStatus.MaxLife");
+        assert_eq!(lines[0]["test"].as_str().map(|t| t.starts_with("enum ")), Some(true));
+        assert!(lines.iter().any(|l| l["effects"].as_str().is_some_and(|e| e.contains("set IsGet."))));
         assert_eq!(lines[0]["id"], "story.kokiri_forest.link_wakes_up");
         let chest =
             lines.iter().find(|l| l["id"] == "chest.shadow_temple.invisible_floormaster_chest").expect("a chest");

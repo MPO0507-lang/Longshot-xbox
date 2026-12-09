@@ -103,6 +103,8 @@ pub struct Item {
     pub kind: String,
     /// How the save tells that it is done.
     pub test: Test,
+    /// The same test as the catalogue writes it (`bool IsGet.Weapon_Bow 0`, `gs 1234`; README, `test`).
+    pub test_text: String,
     /// What it takes: paths (one is enough), each a list of requirements (all needed), each a choice of tests.
     needs: Vec<Vec<Vec<Test>>>,
     /// The same needs as the catalogue writes them, each test its text (`bool IsGet.Weapon_Bow 0`).
@@ -110,8 +112,8 @@ pub struct Item {
     /// The placement ids its test reads, where a map has them: a placement's key, a Gold Skulltula's two (its key and
     /// the key + 2), a chest's (`IsTreasureBoxOpen.<id>`).
     pub placements: Vec<u64>,
-    /// What the game writes when it is done (see [`complete`]).
-    effects: String,
+    /// What the game writes when it is done, as the catalogue writes it: `;`-separated operations (see [`complete`]).
+    pub effects: String,
     /// What it gives: an index of [`REWARDS`].
     pub reward: usize,
 }
@@ -125,6 +127,8 @@ pub struct Catalogue {
     pub places: Vec<String>,
     /// The totals the game counts to (`#stat` lines).
     pub stats: HashMap<String, u32>,
+    /// The same totals' flags (hearts, magic, Pieces of Heart, tokens, rupees), in the catalogue's order.
+    pub stat_names: Vec<String>,
     /// The things to do, in the catalogue's order.
     pub items: Vec<Item>,
     /// Every flag its tests and needs read, by hash, each once: what a reader of the live game reads.
@@ -189,7 +193,8 @@ impl Item {
     }
 }
 
-/// The kinds of lines, in the order an area shows them: (catalogue key, label in English).
+/// The kinds of lines, in the order an area shows them: (catalogue key, label in English; names: the strings
+/// `kind.<key>`).
 pub const KINDS: &[(&str, &str)] = &[
     ("story", "Story"),
     ("quest", "Side quests"),
@@ -203,8 +208,12 @@ pub const KINDS: &[(&str, &str)] = &[
     ("skulltula", "Gold Skulltulas"),
 ];
 
-/// The kinds of reward the list can be filtered by: (catalogue key, label in English). The last one takes what no
-/// other fits.
+/// The kinds whose lines say what they give by their kind or their name (a Piece of Heart, a token): a list need not
+/// repeat their reward.
+pub const REWARD_IN_NAME: &[&str] = &["heart", "skulltula", "fairy", "bean", "poe"];
+
+/// The kinds of reward the list can be filtered by: (catalogue key, label in English; names: the strings
+/// `reward.<key>`). The last one takes what no other fits.
 pub const REWARDS: &[(&str, &str)] = &[
     ("item", "One-off items"),
     ("heart", "Pieces of Heart and containers"),
@@ -216,7 +225,14 @@ pub const REWARDS: &[(&str, &str)] = &[
     ("other", "Everything else"),
 ];
 
-/// The game's areas in the order the story reaches them (the game's own area keys; one unknown goes last).
+/// The words a line's needs text uses, by the key of their string (`needs.<key>`): each string lists them in its
+/// language, lower case, `|` between them. `adult_only` and `child_only`: the items only one age uses (a need naming
+/// one says its age already); `adult_has`: what an adult has had since the story's way to the Master Sword; `adult`
+/// and `child`: the words a text ends with after ` · ` for an age; `or`: the word between two ways.
+pub const NEEDS_WORDS: &[&str] = &["adult_only", "child_only", "adult_has", "adult", "child", "or"];
+
+/// The game's areas in the order the story reaches them (the game's own area keys; names: the strings `place.<key>`;
+/// an area not listed comes after them).
 pub const AREA_ORDER: &[&str] = &[
     "KokiriForest",
     "InsideTheDekuTree",
@@ -263,6 +279,7 @@ impl Catalogue {
             chapters: 0,
             places: vec![],
             stats: HashMap::new(),
+            stat_names: vec![],
             items: vec![],
             hashes: vec![],
             keys: vec![],
@@ -284,6 +301,7 @@ impl Catalogue {
                 "#place" => c.places.push(field(1)),
                 "#stat" => {
                     c.stats.insert(field(1), number(col.get(2)).map_err(at)?);
+                    c.stat_names.push(field(1));
                 }
                 id => {
                     if col.len() != 9 {
@@ -321,6 +339,7 @@ impl Catalogue {
                         area: field(3),
                         kind,
                         test: read_test(col[6]).map_err(at)?,
+                        test_text: field(6),
                         needs,
                         needs_text,
                         placements: placements_of(col[6]),
@@ -413,7 +432,7 @@ static STRINGS: [LazyLock<HashMap<String, String>>; 2] = [
 ];
 
 /// A text of the catalogue by its key (a line's id for its name, `<id>.reward`, `<id>.needs`, `<id>.detail`,
-/// `chapter.<n>`, `place.<key>`, `kind.<key>`, `reward.<key>`), in `language` (`fr`, `pt-BR`: the language, else its
+/// `chapter.<n>`, `place.<key>`, `kind.<key>`, `reward.<key>`, `needs.<word>`), in `language` (`fr`, `pt-BR`: the language, else its
 /// part before `-`), in English when that language does not have it; `None` for a key no language has.
 pub fn text(language: &str, key: &str) -> Option<&'static str> {
     let base = language.split('-').next().unwrap_or(language);
@@ -509,6 +528,19 @@ impl Save {
         let (keys, _) = key_list(d, keys_start(d)?)?;
         Some(Save { values, keys: keys.into_iter().collect() })
     }
+}
+
+/// Where a slot's `caption.sav` (the file list's record of the save) holds its scene's name, 64 bytes ended by a 0:
+/// `<area>/<map>` (`Graveyard/Graveyard_Child`).
+const CAPTION_SCENE: std::ops::Range<usize> = 684..748;
+
+/// The area a save was made in, from its slot's `caption.sav`: its scene's area key (`Graveyard`, a key of the
+/// places); None for a file too short or without a scene.
+pub fn caption_area(d: &[u8]) -> Option<String> {
+    let raw = d.get(CAPTION_SCENE)?;
+    let scene = &raw[..raw.iter().position(|&b| b == 0).unwrap_or(raw.len())];
+    let area = String::from_utf8_lossy(scene).split('/').next()?.to_owned();
+    (!area.is_empty()).then_some(area)
 }
 
 /// A save that holds only `values` (one section) and the 64-bit `keys`, in the game's format: no game data, for the

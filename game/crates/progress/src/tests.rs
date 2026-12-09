@@ -53,8 +53,10 @@ fn every_text_of_the_built_in_catalogue_is_written() {
         .map(|i| i.id.clone())
         .chain((0..c.chapters).map(|n| format!("chapter.{n}")))
         .chain(c.places.iter().chain(c.items.iter().map(|i| &i.place)).map(|p| format!("place.{p}")))
+        .chain(AREA_ORDER.iter().map(|a| format!("place.{a}")))
         .chain(KINDS.iter().map(|k| format!("kind.{}", k.0)))
-        .chain(REWARDS.iter().map(|r| format!("reward.{}", r.0)));
+        .chain(REWARDS.iter().map(|r| format!("reward.{}", r.0)))
+        .chain(NEEDS_WORDS.iter().map(|w| format!("needs.{w}")));
     for k in keys {
         for (n, l) in LANGUAGES.iter().enumerate() {
             assert!(STRINGS[n].get(&k).is_some_and(|t| !t.is_empty()), "{k} in {l}");
@@ -67,24 +69,62 @@ fn every_text_of_the_built_in_catalogue_is_written() {
     assert_eq!(text("en", "no.such.key"), None);
 }
 
-/// The kinds and rewards are API too, in the order the Progress lists show them (the launcher's page takes it from the
-/// game), each named in English by its label.
+/// The kinds, rewards and areas are API too, in the order the Progress lists show them (the launcher's page takes it
+/// from the game), with the names it showed.
 #[test]
-fn the_kinds_and_rewards_keep_their_order_and_names() {
-    fn keys(l: &[(&'static str, &str)]) -> Vec<&'static str> {
-        l.iter().map(|k| k.0).collect()
-    }
+fn the_kinds_rewards_and_areas_keep_their_order_and_names() {
+    let kinds: Vec<&str> = KINDS.iter().map(|k| k.0).collect();
+    let rewards: Vec<&str> = REWARDS.iter().map(|r| r.0).collect();
+    assert_eq!(kinds, ["story", "quest", "minigame", "trade", "chest", "heart", "fairy", "bean", "poe", "skulltula"]);
+    assert_eq!(rewards, ["item", "heart", "skulltula", "fairy", "rupees", "dungeon", "upgrade", "other"]);
+    assert_eq!((AREA_ORDER.len(), AREA_ORDER[0], AREA_ORDER[34]), (35, "KokiriForest", "InsideGanonCastle"));
+    let names = |prefix: &str, keys: &[&str], language: &str| -> Vec<&'static str> {
+        keys.iter().map(|k| text(language, &format!("{prefix}.{k}")).unwrap_or("")).collect()
+    };
+    // (the English labels the crate keeps beside them are the same texts)
+    assert_eq!(names("kind", &kinds, "en"), KINDS.iter().map(|k| k.1).collect::<Vec<_>>());
+    assert_eq!(names("reward", &rewards, "en"), REWARDS.iter().map(|r| r.1).collect::<Vec<_>>());
     assert_eq!(
-        keys(KINDS),
-        ["story", "quest", "minigame", "trade", "chest", "heart", "fairy", "bean", "poe", "skulltula"]
+        names("kind", &kinds, "en"),
+        [
+            "Story",
+            "Side quests",
+            "Minigames",
+            "Trades",
+            "Chests",
+            "Pieces of Heart",
+            "Great Fairies",
+            "Magic beans",
+            "Big Poes",
+            "Gold Skulltulas"
+        ]
     );
-    assert_eq!(keys(REWARDS), ["item", "heart", "skulltula", "fairy", "rupees", "dungeon", "upgrade", "other"]);
-    for (k, label) in KINDS {
-        assert_eq!(text("en", &format!("kind.{k}")), Some(*label));
-    }
-    for (r, label) in REWARDS {
-        assert_eq!(text("en", &format!("reward.{r}")), Some(*label));
-    }
+    assert_eq!(
+        names("reward", &rewards, "en"),
+        [
+            "One-off items",
+            "Pieces of Heart and containers",
+            "Gold Skulltulas",
+            "Great Fairy gifts",
+            "Rupees",
+            "Keys and dungeon items",
+            "Ammo and upgrades",
+            "Everything else"
+        ]
+    );
+    assert_eq!(names("reward", &rewards, "fr")[7], "Tout le reste");
+    assert_eq!(text("fr", "needs.or"), Some("ou"));
+    assert!(text("en", "needs.adult_only").is_some_and(|w| w.split('|').any(|i| i == "hookshot")));
+}
+
+/// A caption's scene gives the area the save was made in.
+#[test]
+fn a_caption_tells_the_area_of_its_save() {
+    let mut d = vec![0u8; 800];
+    d[684..684 + 25].copy_from_slice(b"Graveyard/Graveyard_Child");
+    assert_eq!(caption_area(&d).as_deref(), Some("Graveyard"));
+    assert_eq!(caption_area(&d[..700]), None, "cut short");
+    assert_eq!(caption_area(&[0; 800]), None, "no scene");
 }
 
 /// The ids are API: kind.area.name, each once, and the first lines' as shipped (a renamed id breaks the mods and the

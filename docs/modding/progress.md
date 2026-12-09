@@ -14,39 +14,63 @@ so a line's state is the same in both. The game works the states out once for ev
 ```ts
 import { catalogue, text } from "longshot/progress";
 
-const { lines, kinds, rewards } = catalogue();
-for (const k of kinds) {
-  // k.key: "chest", k.text: "kind.chest"; the kinds in the order a list shows them
-  console.log(text(k.text), lines.filter((l) => l.kind === k.key).length);
-}
+const lines = catalogue();
 for (const l of lines) {
   // l.id: "chest.forest_temple.boss_key_chest", l.kind: "chest", l.area: "ForestTemple", ...
   console.log(text(l.id), text(`kind.${l.kind}`));
 }
 ```
 
-`catalogue()` is the same for the whole run: its `lines`, and the `kinds` of lines and of `rewards` in the order the
-game's Progress lists them, each `{ key, text }` (`key` what a line's `kind` or `reward` says, `text` the key of its
-name: `kind.chest`, `reward.rupees`). The last reward, `other`, takes what no other fits. Each line has:
+`catalogue()` is the same list for the whole run. Each line has:
 
 - `id`: `<kind>.<area>.<name>`, lower case. It is stable: save it to name a line (an achievement unlocked, a line
   pinned). A line is never renamed; a line removed from the catalogue no longer shows.
-- `kind`: a key of `kinds`: `story`, `quest`, `minigame`, `trade`, `chest`, `heart`, `fairy`, `bean`, `poe` or
-  `skulltula`.
+- `kind`: `story`, `quest`, `minigame`, `trade`, `chest`, `heart`, `fairy`, `bean`, `poe` or `skulltula`.
 - `area`: the game's map key where it happens (`ForestTemple`, as `GameState.map` begins); `place`: the area or the list
   (`Story`, `SideQuests`) the catalogue puts it in; `chapter`: the story's chapter, from 0.
-- `reward`: what it gives, a key of `rewards` (`item`, `heart`, `skulltula`, `fairy`, `rupees`, `dungeon`, `upgrade`,
-  `other`).
+- `reward`: what it gives (`item`, `heart`, `skulltula`, `fairy`, `rupees`, `dungeon`, `upgrade`, `other`).
 - `placements`: the placement ids where a map has the thing (16 hex digits, as `content.read.placements` and
   `items.checked` give them). A tracker matches a check to its line with them.
 - `needs`: what it takes, as the catalogue writes it (paths, each a list of requirements, each a choice of tests).
   The game reads them for the states; a mod rarely needs them.
+- `test`: how a save tells the line is done, and `effects`: what the game writes when it is done (empty when not
+  known), both as the catalogue writes them (the [crate's README](../../game/crates/progress/README.md) has their
+  syntax). For a tool that checks or edits a save line by line.
+
+## The lists
+
+```ts
+import { catalogue, lists, text } from "longshot/progress";
+
+const { areas, kinds, rewards } = lists();
+const lines = catalogue();
+for (const k of kinds) {
+  // k.key: "chest", k.textKey: "kind.chest"; the kinds in the order an area shows them
+  console.log(text(k.textKey), lines.filter((l) => l.kind === k.key).length);
+}
+```
+
+`lists()` gives the catalogue's lists, each in the order the game's Progress shows them, the same for the whole run;
+each entry is `{ key, textKey }`, `key` what a line says and `textKey` the key of its name for `text`:
+
+- `chapters`: the story's chapters (a line's `chapter` is the index); `places`: every key a line's `place` or `area`
+  can be; `areas`: the game's areas in the order the story reaches them (an area not listed comes after them).
+- `kinds`: the kinds of lines in the order an area shows them, each with `rewardInName` (its lines say what they give
+  by their kind or name: a Piece of Heart, a token); `rewards`: the kinds of reward in a filter's order, the last
+  (`other`) taking what no other fits.
+- `stats`: the flags of the totals the game keeps (hearts, magic, Pieces of Heart, tokens, rupees), read with
+  `flags.get` (`longshot/game`). A count the catalogue does not keep, such as the enemies defeated
+  (`DefeatedEnemyNum.<enemy>`), is a flag as well, read by its name the same way.
+- `needsWords`: the words the needs texts use, each text (`needs.<key>`) lower case with `|` between them, in the
+  language asked: `adult_only` and `child_only` (items only one age uses), `adult_has` (what an adult has had since
+  the way to the Master Sword), `adult` and `child` (the words a needs text ends with after ` · ` for an age) and `or`
+  (the word between two ways). A tracker that shortens the needs reads them rather than keeping its own.
 
 ## Texts
 
 The catalogue's texts are strings by key, read with `text(key)`, in the menu's language unless `{ language }` asks for
 another: a line's name under its `id`, then `<id>.reward`, `<id>.needs` and `<id>.detail` where the line has one, and
-`chapter.<n>`, `place.<area>`, `kind.<kind>` and `reward.<reward>`. They are in English and French for now; another
+`chapter.<n>`, `place.<area>`, `kind.<kind>`, `reward.<reward>` and `needs.<word>` (each `textKey` of `lists()`). They are in English and French for now; another
 language gets the English text until it has its own. An area's name as the game writes it is
 `content.read.mapName(area)`: prefer it where the game has one.
 
@@ -55,7 +79,7 @@ language gets the English text until it has its own. An area's name as the game 
 ```ts
 import { catalogue, states, changed } from "longshot/progress";
 
-const ids = catalogue().lines.map((l) => l.id);
+const ids = catalogue().map((l) => l.id);
 const now = states(); // ["done", "available", "locked", ...] or null on the title screen
 changed.on(({ lines }) => {
   for (const l of lines) console.log(l.id, l.previous, "->", l.state);
