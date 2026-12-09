@@ -2449,10 +2449,16 @@ import { changed, get } from "longshot/settings";
 import log from "longshot/log";
 
 update.on(() => {
-  if (get("warn_at") === 6 && state().mode === "play") {
+  if (state().mode !== "play") return;
+  const value = get("warn_at");
+  if (value === 6) {
     items.setEquipment("shield", "Weapon_Shield_Hylian");
     player.refillMagic();
   }
+  if (value === 7) log.info(JSON.stringify([
+    items.selectNativeItem("Item_NayruLove"),
+    items.setEquipment("shield", "Weapon_Shield_Mirror"),
+  ]));
 });
 changed.on("warn_at", () => {
   const value = get("warn_at");
@@ -2563,6 +2569,24 @@ export default {
     assert.equal(game.flag(shield), "Weapon_Shield_Deku");
     assert.equal(game.flag(mp), 120);
   },
+  "refused native requests leave the old undo pending": async (game, assert) => {
+    await enter(game);
+    game.setSetting("warn_at", 2);
+    await game.frames(2);
+    game.setState({ mode: "paused" });
+    await game.turnOff();
+    await game.turnOn();
+    game.setHeld("Item_NayruLove", 0);
+    game.setSetting("warn_at", 7);
+    await game.frames(2);
+    assert.equal(game.flag(shield), "Weapon_Shield_Hylian", "undo waits for play");
+    game.setState({ mode: "play" });
+    await game.frames(2);
+    assert.deepEqual(JSON.parse(game.logs.at(-1).text), [false, false]);
+    game.setSetting("warn_at", 3);
+    await game.frames(2);
+    assert.deepEqual(JSON.parse(game.logs.at(-1).text), ["Weapon_Shield_Deku", false]);
+  },
   "a refill after another spend restores the latest pre-refill amount": async (game, assert) => {
     await enter(game);
     game.setSetting("warn_at", 6);
@@ -2614,5 +2638,5 @@ export default {
         .replace(r#"["state.read", "ui.hud"]"#, r#"["state.read", "state.write", "items.read", "ui.hud"]"#);
     s.write("mod.toml", crate::testing::toml_of(&manifest));
     let r = run_dir(&s, None);
-    assert_eq!(r.counts(), (8, 0, 0), "{r:#?}");
+    assert_eq!(r.counts(), (9, 0, 0), "{r:#?}");
 }
