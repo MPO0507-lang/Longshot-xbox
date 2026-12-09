@@ -143,7 +143,7 @@ fn a_trust_change_asks_for_its_copy_and_says_what_came_of_it() {
     let _b = builder.join().unwrap();
 }
 
-/// A builder that never answers a `trust` request: the change is said not kept after 5 s at most (host-sys's
+/// A builder that never answers a `trust` request: the change is said not kept after about 5 s (host-sys's
 /// `trust_set`), never the channel's 30 s: the request holds the trust file's own thread, every later change of the
 /// file queued behind it. (The game's close does not wait for a builder request past its deadline: only a write of the
 /// game's own, `api::loader::trust_flush`.)

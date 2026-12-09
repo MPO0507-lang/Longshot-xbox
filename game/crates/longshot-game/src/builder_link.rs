@@ -880,9 +880,10 @@ const TRUST_CALL_WAIT: Duration = Duration::from_secs(5);
 /// the grant taken back, the player's own change.
 const TRUST_MAKE_WAIT: Duration = Duration::from_secs(4);
 
-/// [`game_builder_trust`]'s request on the channel `l` and what its answer is to the C, waited for [`TRUST_CALL_WAIT`]
-/// at most. The request carries the deadline to start the write (`until`, Unix ms, [`TRUST_MAKE_WAIT`] from now): the
-/// builder starts no write of the change after it.
+/// [`game_builder_trust`]'s request on the channel `l` and what its answer is to the C, waited for about
+/// [`TRUST_CALL_WAIT`] from when it is sent: [`Link::wait_for`] takes a reply already queued when it wakes, even one
+/// queued just past it. The request carries the deadline to start the write (`until`, Unix ms, [`TRUST_MAKE_WAIT`] from
+/// now): the builder starts no write of the change after it.
 fn trust_call(l: &Link, id: &str, key: &str, value: &str, from: Option<&str>) -> core::ffi::c_int {
     let mut args = json!({ "id": id, "key": key, "value": value });
     if let Some(from) = from {
