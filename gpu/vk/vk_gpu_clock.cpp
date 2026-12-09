@@ -168,7 +168,8 @@ void adapt_start(int fd, uint32_t id, const char* path, unsigned start) {
                  "stays", e.what());
             break;
         case gpu_clock::NoWorker::theirs:
-            logf("vk: GPU clock: adaptive ends: no thread for it (%s); the power level is someone else's: it stays theirs", e.what());
+            logf("vk: GPU clock: adaptive ends: no thread for it (%s); the power level is no longer the standard state (set "
+                 "elsewhere, or put back by the driver, as after a resume): it stays as it is", e.what());
             break;
         case gpu_clock::NoWorker::refused:
             logf("vk: GPU clock: adaptive ends: no thread for it (%s); amdgpu refused the peak (%s): the clocks as the driver left "

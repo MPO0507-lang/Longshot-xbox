@@ -999,7 +999,7 @@ void whole_cases() {
                   seq({vk_props(), level_read(n, 48), kOpen, kFstat, kVersion, kAlloc, pstate(gpu_clock::STANDARD), level_read(n + 1, 48),
                        "pthread_create refused",
                        unread ? fmt("fopen %s r (none)", kLevelPath) : level_read(n + 2, 48)}));
-        check(logged(unread ? "could not be read: the standard state stays" : "someone else's: it stays theirs"),
+        check(logged(unread ? "could not be read: the standard state stays" : "no longer the standard state (set elsewhere, or put back by the driver, as after a resume): it stays as it is"),
               fmt("no thread, the level %s: logged", unread ? "not read" : "the player's"));
     }
 
