@@ -49,7 +49,7 @@ SHADER = ROOT / "gpu" / "vk" / "host_shaders" / "astc_decoder.comp"   # (the dec
 # the harness's terms: tw and th, the level's blocks across and down; t, its block height (log2 GOBs); stride, the bytes
 # from a layer to the next; gobs_x and x_shift, as upload_astc_gpu works them out; astc_nvn_srgb, vk_texture.cpp's own (cut)
 VULKAN_PUSH = {
-    "block_dims": ["(uint32_t)host->bw", "(uint32_t)host->bh"],
+    "push_block_dims": ["(uint32_t)host->bw", "(uint32_t)host->bh"],   # (main's name since its specialised footprints: 0 takes these)
     "layer_stride": ["(uint32_t)stride"],
     "block_size": ["gobs_x << x_shift"],
     "x_shift": ["x_shift"],
@@ -332,7 +332,9 @@ def run(command):
 
 def output_view_problem(shader):
     """None when astc_decode views the level in the format the decoder's output image is declared in, else what differs"""
-    m = re.search(r"layout\(binding = BINDING_OUTPUT_IMAGE, (\w+)\)", shader)
+    # (the plain decoder's image: the texel and BC builds write buffers there, std430, inside their #if blocks)
+    m = next((x for x in re.finditer(r"layout\(binding = BINDING_OUTPUT_IMAGE, (\w+)\)", shader) if x.group(1) != "std430"),
+             None)
     if not m or m.group(1) not in OUTPUT_VIEW:
         return "the decoder's output image's format is not one this check knows (%s): put its view in OUTPUT_VIEW" % (
             m.group(1) if m else "none read")
@@ -353,8 +355,16 @@ def main():
     internal = INTERNAL.read_text(encoding="utf-8")
     words, names = [], []
     start = "\nBEGIN_PUSH_CONSTANTS\n"   # (the block itself: the #define lines above it name it too)
+    depth = 0   # (the words of another build of it (ASTC_TO_TEXELS, ASTC_TO_BC) are inside #if blocks: the plain decoder,
+                # this back end's, has none of them)
     for line in between(SHADER.read_text(encoding="utf-8"), start, "END_PUSH_CONSTANTS")[len(start):].splitlines():
-        if not line.strip():
+        if line.strip().startswith("#if"):
+            depth += 1
+            continue
+        if line.strip().startswith("#endif"):
+            depth -= 1
+            continue
+        if not line.strip() or depth > 0:
             continue
         m = re.fullmatch(r"UNIFORM\(\d+\) (\w+) (\w+);", line.strip())
         if not m or m.group(1) not in WORDS:

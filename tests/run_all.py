@@ -17,7 +17,7 @@ Exits 1 when anything failed. On Linux a check that ends or times out takes ever
 
 A name picks the checks whose path contains it (--exact: only a check whose path is exactly the name; with names given
 and none matching, nothing runs and it exits 2). --strict: a check that needs a tool this PC lacks (a compiler, the
-SPIR-V or Vulkan headers, spirv-val) fails instead of being skipped (CI installs them all). --no-skip runs the checks a
+SPIR-V, Vulkan or D3D12 headers, spirv-val) fails instead of being skipped (CI installs them all). --no-skip runs the checks a
 test skips on this OS too. --list prints the checks a run would start, one a line, and runs none. --junit FILE also
 writes the results as JUnit XML. Standard library only: no package is installed for the runner itself.
 
@@ -42,7 +42,7 @@ it starts the checks that name one (it is declared by that too); "" where there 
 that failed), and the test then builds or compiles it itself. LONGSHOT_TEST_LIBS=<dir> takes them from <dir> (what
 --build-libs --libs-out <dir> made, on another machine of the same image) where their keys match.
 
-{name} in an argument is a tool or folder find_tools looks for (cc, cxx, cxx_command, clang, vulkan_headers, spirv_headers, spirv_val,
+{name} in an argument is a tool or folder find_tools looks for (cc, cxx, cxx_command, clang, vulkan_headers, spirv_headers, directx_headers, spirv_val,
 glslang, dav1d, cargo, windres, llvm_mc, llvm_nm, cmake; clang is a C compiler that is clang on every OS, $CLANG else PATH's, for the checks
 that link an object clang made). Use cxx_command if the check parses a CXX command with arguments. A check whose tool,
 compiler (the command after --cc or --cxx) or module is missing here is skipped, or fails
@@ -211,6 +211,8 @@ def find_tools():
         "dav1d": None if WINDOWS else dav1d_prefix(),
         "spirv_headers": header_dir("LONGSHOT_SPIRV_HEADERS", "spirv-headers", os.path.join("spirv", "unified1", "spirv.h"), "spirv-headers"),
         "vulkan_headers": header_dir("LONGSHOT_VULKAN_HEADERS", "vulkanheaders", os.path.join("vulkan", "vulkan.h"), "vulkan-headers"),
+        # (Microsoft's D3D12 headers, which the Direct3D 12 back end's checks read: with the build tools, not in the repository)
+        "directx_headers": header_dir("LONGSHOT_DIRECTX_HEADERS", "directx-headers", os.path.join("directx", "d3d12.h")),
         "spirv_val": which("spirv-val"),
         # (tools.lock's, mise run tools: glslangValidator in Linux's release, glslang alone in Windows'; else the PATH's)
         "glslang": which(*(os.path.join(ROOT, "toolchain", "glslang", "bin", n) for n in ("glslangValidator", "glslang")),

@@ -187,7 +187,12 @@ static char** environ_stand_in = nullptr;
 
 // ---- the host's side of mkwvk_init
 #define MKWVK_API_VERSION 77
-struct MkwVkHost { unsigned version; };
+struct LsSettings { int unused; };
+struct MkwVkHost {
+    unsigned version;
+    const LsSettings* (*game_settings)();   // (the game's settings before the device: none here)
+    const LsSettings* (*game_settings_at_start)();
+};
 struct MkwVkRenderer { unsigned version; int (*start)(void*); };
 namespace d3d {
 const MkwVkHost* host;
@@ -195,6 +200,7 @@ static bool translator_found() { return true; }   // (Mesa's spirv_to_dxil.dll t
 static bool loaded_as_vulkan() { return false; }   // (the DLL under its own name: tests/test_d3d12_swap_report.py)
 static bool device_create() { return true; }
 static void settings_load() {}
+static int settings_take(const LsSettings*, const LsSettings*) { return 1; }
 }
 
 // ---- the cuts

@@ -20,6 +20,7 @@
 #include "d3d_ui.h"
 
 #include "d3d_options.h"   // (settings_now: the Menu theme)
+#include "d3d_recorder.h"  // (view_srv, view_rtv: the descriptor writes in the recorder's order when it is on)
 #include "../vk/ui_draw.h"
 #include "../vk/vk_ui_keys.h"
 
@@ -394,7 +395,7 @@ bool make_tex(uint32_t w, uint32_t h, uint32_t kind, Tex* out) {
     v.Texture2D.MipLevels = 1;
     D3D12_CPU_DESCRIPTOR_HANDLE at = cpu_start(heap);
     at.ptr += (SIZE_T)t.slot * heap_step;
-    dev.dev->CreateShaderResourceView(t.res, &v, at);
+    view_srv(t.res, &v, at);
     *out = t;
     return true;
 }
@@ -829,7 +830,7 @@ void draw(ID3D12Resource* buffer, DXGI_FORMAT format, uint32_t w, uint32_t h) {
     D3D12_RENDER_TARGET_VIEW_DESC rv{};
     rv.Format = view;
     rv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
-    dev.dev->CreateRenderTargetView(buffer, &rv, rtv);
+    view_rtv(buffer, &rv, rtv);
     D3D12_RESOURCE_BARRIER b{};
     b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     b.Transition.pResource = buffer;

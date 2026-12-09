@@ -47,7 +47,12 @@ HARNESS = r"""
 #include <vector>
 
 #define MKWVK_API_VERSION 77
-struct MkwVkHost { unsigned version; };
+struct LsSettings { int unused; };
+struct MkwVkHost {
+    unsigned version;
+    const LsSettings* (*game_settings)();   // (the game's settings before the device: none here)
+    const LsSettings* (*game_settings_at_start)();
+};
 struct MkwVkRenderer { unsigned version; };
 namespace d3d {
 const MkwVkHost* host;
@@ -64,6 +69,7 @@ int devices_made = 0, settings_read = 0;
 struct Dev { std::string name = "a stand-in GPU"; } dev;
 static bool device_create() { return ++devices_made, true; }
 static void settings_load() { settings_read++; }
+static int settings_take(const LsSettings*, const LsSettings*) { return 1; }
 std::string description;
 const MkwVkRenderer table = {MKWVK_API_VERSION};
 @@WIDEN@@

@@ -180,7 +180,6 @@ std::string driver_text() {
 }
 
 std::string device_name_text() { return std::string(dev.props.deviceName, strnlen(dev.props.deviceName, sizeof dev.props.deviceName)); }
-PerfRenderer perf_renderer() { return {"Vulkan", true}; }   // (vk_fps.h: the renderer the performance summary names)
 
 int part_adaptive_mode() {
     static const int base = part_adaptive_fast::parse_part_adaptive_mode(getenv("RX_VK_PART_ADAPTIVE"));

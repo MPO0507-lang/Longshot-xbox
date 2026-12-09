@@ -113,6 +113,13 @@ static FARPROC GetProcAddress(HMODULE m, const char *name) {
     return d == &d3d12_dll ? (FARPROC)d3d12_init : (FARPROC)vk_init;
 }
 
+/* (main's: the start's marks, the texture decoder the renderer exports, the renderer for the start-up screen) */
+typedef void *PVOID;
+static void hos_start_mark(const char *what) { (void)what; }
+static void *InterlockedExchangePointer(PVOID *at, void *v) { void *was = *at; *at = v; return was; }
+static void *texture_decoder;
+static void *startup_renderer;
+
 static const MkwVkHost vk_host;
 static const MkwVkRenderer *vk;
 static HMODULE vk_module;

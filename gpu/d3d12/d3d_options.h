@@ -36,5 +36,8 @@ void options_note_made_frames(int n);
 int caps_fill(LsCapabilities* out);
 int status_fill(LsRendererStatus* out);
 int display_mhz();
+// (d3d_fps.cpp) the frame statistics the fps-counter mod reads (MkwVkRenderer.frame_stats, frame_samples). Any thread
+int stats_fill(LsFrameStats* out, int detail);
+int samples_fill(LsStatsColumn* out, int cap, int64_t since_ns);
 
 }  // namespace d3d

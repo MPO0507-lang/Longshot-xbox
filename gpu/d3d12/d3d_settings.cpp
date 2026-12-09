@@ -71,7 +71,6 @@ bool options_upscaler_off() { return settings_now().dlss == ur::OFF; }
 bool options_menu_open() { return ui_modal(); }
 
 // (the FPS counter's made frames: the game's stats mod reads the renderer's frame_stats, not ported yet)
-void options_note_made_frames(int) {}
 
 bool options_framegen_env() {
     static const char* const e = getenv("RX_D3D12_XEFG");
