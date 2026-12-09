@@ -327,8 +327,10 @@ with the code index, a write-watch and a function-hit trace, then run:
 - **The speed.** The player's step resets his slots 0 to 4 to a speed of 1 when it is 0.1 or more, at the start of his
   update; no other actor is reset, and slots 5 and up never are. The controller's advance, later in the same update, steps
   each slot's time by its speed. The inline rule `actors.animAdvance` (`anim_advance`, at the advance's entry) writes the
-  held speeds there from the table `actors.animRates`; clearing writes 1 for four frames more, so a speed no one puts
-  back is put back.
+  held speeds there from the table `actors.animRates`; clearing writes the speed the slot had before the hold for four
+  frames more, and until the actor's advance has written it once (a mark the rule sets), so a speed no one puts back is
+  put back even when the actor does not update meanwhile (the game paused, the actor frozen out of range). Held again
+  before that, the speed from before the first hold is kept.
 - **Variables.** The controller's variables are an object (+0x40) with three setters by name (integer, float, boolean),
   each answering 1 when the variable exists; the name is the real string, not a hash. The game sets its own constantly,
   the face's emotion on events.
