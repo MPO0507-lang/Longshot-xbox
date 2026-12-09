@@ -2216,6 +2216,47 @@ mod tests {
         }
     }
 
+    /// Two mods put one member in through two archives that both carry it: the mod lower in the list wins it in every
+    /// pack, whatever the archives' names (either one first by name), and the other's file is said not used.
+    #[test]
+    fn a_member_file_of_the_mod_lower_in_the_list_wins_whichever_archive_it_names() {
+        let member = "Component/Drop/Shared.bgyml";
+        let upper = byml(&[("Drop", Node::Int(5))]);
+        let lower = byml(&[("Drop", Node::Int(9))]);
+        let file = |layer: usize, archive: &str| MemberFile {
+            layer,
+            archive: archive.into(),
+            member: member.into(),
+            host: format!("/mods/{layer}/romfs/{archive}/{member}").into(),
+        };
+        // (the archive the mod above names, the one the mod below names)
+        for (above, below) in
+            [("Pack/Actor/B.pack.zs", "Pack/Actor/A.pack.zs"), ("Pack/Actor/A.pack.zs", "Pack/Actor/B.pack.zs")]
+        {
+            let mut rom = MemRom::default();
+            let old = byml(&[("Drop", Node::Int(1))]);
+            rom.game.insert("Pack/Actor/A.pack.zs".into(), sarc::build(&[(member, &old)]).unwrap());
+            rom.game.insert("Pack/Actor/B.pack.zs".into(), sarc::build(&[(member, &old)]).unwrap());
+            rom.put(file(0, above).host.to_str().unwrap(), &upper);
+            rom.put(file(1, below).host.to_str().unwrap(), &lower);
+            let parts = Parts { members: vec![file(0, above), file(1, below)], ..Parts::default() };
+            let layers = Layers::new();
+            let mut b = layers.builder();
+            let out = merge(&mut b, &parts, &rom, Path::new("/g/modcache"), &name);
+            for rel in ["Pack/Actor/A.pack.zs", "Pack/Actor/B.pack.zs"] {
+                let made = rom.host(b.find(&layers::key(rel)).unwrap().made().unwrap(), false).unwrap();
+                assert_eq!(
+                    sarc::find(&made, member.as_bytes()).unwrap()[0],
+                    &lower[..],
+                    "{above}: {rel}: the lower mod's"
+                );
+            }
+            let counts = |l: usize| (out.counts[&l].members_used, out.counts[&l].members_unused);
+            assert_eq!(counts(0), (0, 1), "{above}: the upper mod's is not used");
+            assert_eq!(counts(1), (1, 0), "{above}");
+        }
+    }
+
     #[test]
     fn a_translation_patch_changes_the_served_text_archive() {
         let mals = "Mals/USen.Product.1.sarc.zs";
