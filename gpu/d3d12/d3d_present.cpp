@@ -642,7 +642,6 @@ void present(const nvn_tex* t, const int crop[4]) {
         mkwvk::FpsWait fw(mkwvk::fps_stats::kPace);   // (the FPS counter's Breakdown: the pacing, as Reflex's sleep)
         xell_sleep();   // (XeLL: until it wants the next frame begun; then that frame's simulation starts)
     }
-    if (host->wide_menus) host->wide_menus(0xF);   // (the HUD's layout for the picture's shape: the host's default mask)
 }
 
 void frame_info(int64_t* p, int64_t* draws, int* width, int* height) {

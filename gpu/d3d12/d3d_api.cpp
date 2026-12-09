@@ -162,22 +162,10 @@ void api_submit_q(const uint64_t* handles, int n, uint64_t queue) {
     submit(handles, n, queue);
 }
 uint64_t api_fence_q(uint64_t queue) { return fence_of(queue); }
-int api_option(int id) {
-    // (the camera jitter's scene size and sequence while XeSS draws, as the Vulkan back end's jitter_option; none otherwise)
-    if (id == HOS_OPT_DLSS_JITTER_W || id == HOS_OPT_DLSS_JITTER_H || id == HOS_OPT_DLSS_JITTER_PHASES) {
-        const MkwVkJitter j = temporal_jitter_sample();
-        return (int)(id == HOS_OPT_DLSS_JITTER_W ? j.width : id == HOS_OPT_DLSS_JITTER_H ? j.height : j.phases);
-    }
-    // (XeSS's Native AA: the 3D at the output's size, not the game's dynamic resolution; the Vulkan back end's
-    // temporal_full_scale)
-    if ((id == 2 || id == 3) && temporal_full_scale()) return id == 2 ? 0 : 10000;
-    return options_answer(id);
-}
 void api_jitter_sample(MkwVkJitter* out) { *out = temporal_jitter_sample(); }
-void api_option_set(int id, int value) { options_set(id, value); }
-int api_setting(int index, MkwVkSetting* out) { return options_setting(index, out); }
-int api_setting_set(const char* key, int value, MkwVkSetting* out) { return options_setting_set(key, value, out); }
 void api_frame_info(int64_t* presents, int64_t* draws, int* width, int* height) { frame_info(presents, draws, width, height); }
+// (version 71: the game's settings, as snapshots it keeps for the run: d3d_settings.cpp)
+int api_settings_apply(const LsSettings* now, const LsSettings* at_start) { return settings_take(now, at_start); }
 int api_shot(const char* path, int64_t after, void (*done)(void* ctx, int64_t present, int ok), void* ctx) {
     return shot(path, after, done, ctx);
 }
@@ -206,27 +194,17 @@ const MkwVkRenderer table = {
     .nvn_invalidate = api_invalidate,
     .guest_imported = api_guest_imported,
     .nvn_event_signal = api_event_signal,
-    .option = api_option,
     .nvn_submit_q = api_submit_q,
     .nvn_fence_q = api_fence_q,
-    .option_set = api_option_set,
     .jitter_sample = api_jitter_sample,
     .frame_info = api_frame_info,
     .shot = api_shot,
-    .setting = api_setting,
-    .setting_set = api_setting_set,
     .nvn_invalidate_quick = api_invalidate_quick,
+    .settings_apply = api_settings_apply,
 };
 
-/// The player's settings, once, before the host can ask for one: the Insert menu's rows, read from longshot_options.ini
-/// (d3d_menu.cpp menu_start)
-void settings_load() {
-    menu_start();
-    D3D12_FEATURE_DATA_ARCHITECTURE arch{};
-    const bool integrated = SUCCEEDED(dev.dev->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE, &arch, sizeof arch)) && arch.UMA;
-    options_gpu(dev.vendor == 0x8086 && integrated);   // (device_policy.h native_zstd_keep_core: an Intel integrated GPU)
-    logf("d3d12: settings: %s", options_summary().c_str());
-}
+/// The settings as the back end starts: the game hands its snapshot over (settings_apply) before start, as to Vulkan
+void settings_load() { logf("d3d12: settings: %s", options_summary().c_str()); }
 
 }  // namespace
 }  // namespace d3d

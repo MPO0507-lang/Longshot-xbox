@@ -39,7 +39,7 @@
 #include "d3d_xess.h"
 #include "../vk/dlss_checks.h"
 #include "../vk/dlss_math.h"
-#include "../vk/scene_camera.h"
+#include "scene_camera.h"   // (the Vulkan back end's copy left with 4.x: kept here)
 #include "../vk/temporal_jitter.h"
 #include "../vk/shaders/dlss_out_comp_spv.h"
 #include "../vk/shaders/dlss_prep_comp_spv.h"

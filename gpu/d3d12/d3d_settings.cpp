@@ -1,0 +1,94 @@
+// (longshot) The player's settings on Direct3D 12 (d3d_options.h): the game's snapshot, as the Vulkan back end reads it
+// (gpu/vk/settings: upscaler.cpp's "dlss" row, display.cpp's "vsync", framegen.cpp's "frame_generation"), and this back end's
+// own switches where the game has no row yet (RX_D3D12_XEFG, RX_D3D12_XELL). Replaces 3.x's d3d_options.cpp, which answered
+// the host's option() from the Insert menu's rows: in 4.x the menu is the game's and the host asks the renderer nothing.
+#include "d3d_options.h"
+
+#include "../vk/upscaler_rows.h"
+#include "../vk/xess_rules.h"   // (env_mode: RX_VK_XESS)
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+namespace d3d {
+namespace {
+
+namespace ur = mkwvk::upscaler_rows;
+const LsSettings kNone{};   // (before the first snapshot: every field 0)
+std::atomic<const LsSettings*> latest{nullptr};
+std::atomic<const LsSettings*> first{nullptr};
+
+}  // namespace
+
+int settings_take(const LsSettings* now, const LsSettings* at_start) {
+    if (!now || now->size != sizeof(LsSettings)) return 0;   // (another layout: refused, as gpu/vk/settings refuses it)
+    if (at_start && at_start->size == sizeof(LsSettings)) first.store(at_start, std::memory_order_release);
+    latest.store(now, std::memory_order_release);
+    return 1;
+}
+
+const LsSettings& settings_now() {
+    const LsSettings* s = latest.load(std::memory_order_acquire);
+    return s ? *s : kNone;
+}
+
+std::string options_summary() {
+    const LsSettings& s = settings_now();
+    char b[200];
+    snprintf(b, sizeof b, "Upscaler %d, Render resolution %d, Sharpness %d, V-Sync %d, Frame generation %d (x%d)",
+             s.dlss, s.resolution, s.sharpness, s.vsync, s.frame_generation, s.frame_generation_multiplier);
+    return b;
+}
+
+bool options_xess() {
+    const int env = mkwvk::xess_rules::env_mode(getenv("RX_VK_XESS"));
+    return env > 0 || (env < 0 && ur::is_xess(settings_now().dlss));
+}
+
+bool options_xess_native() {
+    const int env = mkwvk::xess_rules::env_mode(getenv("RX_VK_XESS"));
+    return env > 1 || (env < 0 && settings_now().dlss == ur::XESS_AA);
+}
+
+bool options_upscaler_off() { return settings_now().dlss == ur::OFF; }
+
+// (the UI's windows over the game: told by the UI's drawer once it is ported; none until then)
+bool options_menu_open() { return false; }
+
+// (the FPS counter's made frames: the game's stats mod reads the renderer's frame_stats, not ported yet)
+void options_note_made_frames(int) {}
+
+bool options_framegen_env() {
+    static const char* const e = getenv("RX_D3D12_XEFG");
+    return e && *e;
+}
+
+void options_vsync_present(int row, const char* env, bool tearing, unsigned* sync, bool* tear) {
+    if (env) row = !strcmp(env, "RX_VK_FIFO") ? 1 : 2;   // (RX_VK_FIFO: On; RX_VK_IMMEDIATE: Off)
+    *sync = row == 1 ? 1u : 0u;
+    *tear = row == 2 && tearing;
+}
+
+void options_vsync_now(bool tearing, unsigned* sync, bool* tear) {
+    // (the environment's switch first, as the Vulkan back end's present mode takes it)
+    const char* env = getenv("RX_VK_FIFO") ? "RX_VK_FIFO" : getenv("RX_VK_IMMEDIATE") ? "RX_VK_IMMEDIATE" : nullptr;
+    options_vsync_present(settings_now().vsync, env, tearing, sync, tear);
+}
+
+// (Intel XeLL: no row in the game's settings yet; RX_D3D12_XELL alone, d3d_present.cpp)
+bool options_xell() { return false; }
+
+int options_framegen() {
+    if (options_framegen_env()) return std::clamp(atoi(getenv("RX_D3D12_XEFG")), 0, 3);
+    // (as gpu/vk/settings/framegen.cpp reads the row: 0 Off, 1 Auto, else Fixed at its multiplier. XeSS-FG makes a fixed
+    // number of frames between two of the game's, one for Auto)
+    const LsSettings& s = settings_now();
+    if (s.frame_generation <= 0) return 0;
+    if (s.frame_generation == 1) return 1;
+    return std::clamp(s.frame_generation_multiplier - 1, 1, 3);
+}
+
+}  // namespace d3d

@@ -122,7 +122,7 @@ LIBS = ["-ld3d12", "-ldxgi", "-ldxguid", "-luser32", "-lole32"]
 
 
 # (built with the menu, not with the back end's own flags: they include its headers, and the Vulkan types they name)
-MENU_OWN = ("d3d_menu.cpp", "d3d_options.cpp", "d3d_ui.cpp")
+MENU_OWN = ()   # (4.x: no menu of the renderer's; d3d_ui.cpp is the back end's own)
 # (the Insert menu's files of gpu/vk beside its modules: as the Vulkan back end builds them, less Vulkan; and the performance
 # summary the FPS counter feeds, with its sender)
 MENU_VK = ("vk_menu.cpp", "vk_menu_i18n.cpp", "menu_model.cpp", "vk_bug_report.cpp", "upscale_route.cpp", "vk_fps.cpp",
@@ -145,6 +145,8 @@ def own_sources():
 def menu_sources():
     """The Insert menu whole: its files of gpu/vk, its modules, and this folder's that answer what it asks and draw it"""
     menu = os.path.join(VK, "menu")
+    if not os.path.isdir(menu):   # (4.x: the Insert menu is the game's; PORTING: the back end draws UI's draw list instead)
+        return []
     modules = sorted(os.path.join(menu, f) for f in os.listdir(menu) if f.endswith(".cpp"))
     return [os.path.join(VK, f) for f in MENU_VK] + modules + [os.path.join(HERE, f) for f in MENU_OWN]
 
@@ -323,7 +325,7 @@ def main():
             (cxx, translator_sources(), tp_dir, tp_flags(spirv_headers), translator_headers(spirv_headers), tp_name),
             (cxx, menu_sources(), menu_dir, menu_flags(spirv_headers, vulkan_headers, vma_headers, gen_dir),
              menu_headers(spirv_headers, gen_dir), base),
-            (cxx, [os.path.join(IMGUI, f) for f in IMGUI_SOURCES], imgui_dir, imgui_flags(), tree(IMGUI), base),
+            (cxx, [os.path.join(IMGUI, f) for f in IMGUI_SOURCES if os.path.isdir(IMGUI)], imgui_dir, imgui_flags(), tree(IMGUI), base),
             (cc, [os.path.join(ZSTD, *f.split("/")) for f in ZSTD_SOURCES], zstd_dir, zstd_flags(), tree(ZSTD), base),
             # (the fonts' bytes, compiled as they are; the version alone in vk_version.cpp: a new one compiles that file only)
             (cxx, [fonts_cpp], gen_dir, TARGET + ["-O0", "-g0", "-w"], [], base),
