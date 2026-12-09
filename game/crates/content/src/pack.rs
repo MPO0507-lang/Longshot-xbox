@@ -1125,8 +1125,17 @@ fn plan_add(
 fn take_add(read: &mut Read<'_>, l: &Line, plan: &AddPlan) -> Result<Vec<(String, Vec<u8>)>, PackError> {
     let donor = read(&format!("pack:{}", l.arg))
         .ok_or_else(|| PackError::NoDonorPack { donor: l.arg.clone(), reference: l.reference.clone() })?;
-    let files: Vec<(String, Vec<u8>)> =
-        plan.files.iter().filter_map(|(n, _)| raw_member(&donor, n).map(|d| (n.clone(), d.to_vec()))).collect();
+    // (every planned file, or none: a donor that lost one since the plan read it, a mod's layer serving another pack
+    // now, is refused as at the plan, never made with a component naming a file the pack lacks)
+    let files = plan
+        .files
+        .iter()
+        .map(|(n, _)| {
+            raw_member(&donor, n)
+                .map(|d| (n.clone(), d.to_vec()))
+                .ok_or_else(|| PackError::NotInDonor { member: n.clone() })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     #[cfg(test)]
     tests::COPIED.with(|c| c.set(c.get() + files.len()));
     Ok(files)

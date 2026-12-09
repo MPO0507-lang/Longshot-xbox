@@ -42,7 +42,8 @@ read). The builder copies the pack of the `from` actor and makes the changes:
   reference from its pack, with the files it needs (at most 32 adds an actor). Each add is planned first, its files by
   name and size. The changes' and the removals' files are put first, then the adds' (each read out of its donor a
   second time, only once the pack is known to take it: 512 writes with what is put, the later adds, the trees and the
-  ActorParam; 256 MiB), then the trees'. The references the lines set are set in the spec's order, whatever order
+  ActorParam; 256 MiB; a planned file the donor no longer has at that read refuses the pack, `pack.not_in_donor`),
+  then the trees'. The references the lines set are set in the spec's order, whatever order
   their files were put in. On a changed game actor (in place), of two lines setting one of its references, the later
   one's value is the one kept; on a new actor, a second line setting the same reference refuses the pack
   (`pack.changed_twice`);
