@@ -243,15 +243,22 @@ bool textures_pool_usage(uint64_t* block_bytes, uint64_t* free_bytes, uint64_t* 
     vmaGetPoolStatistics(vma, texture_pool, &st);
     uint64_t blk = st.blockBytes;
     uint64_t fre = st.blockBytes - std::min(st.blockBytes, st.allocationBytes);
+    // (kept: what a run cannot give back beyond the free space it frees: the large pool's blocks made at the start, and the
+    // small pool's textures (it keeps no block). vram_compact::returnable of the sums is then each pool's own, as
+    // image_compact_begin counts them: with the large pool's kept alone, the free space inside its kept blocks counted up to
+    // the small pool's size, and a run that could give nothing back started at every check. None kept (an integrated GPU):
+    // the sums' returnable is already each pool's, and kept stays 0, which vram_compact::kept_only reads as never down to them)
+    uint64_t kept = texture_pool_kept;
     if (texture_small_pool) {
         VmaStatistics sst{};
         vmaGetPoolStatistics(vma, texture_small_pool, &sst);
         blk += sst.blockBytes;
         fre += sst.blockBytes - std::min(sst.blockBytes, sst.allocationBytes);
+        if (kept) kept += std::min(sst.blockBytes, sst.allocationBytes);
     }
     *block_bytes = blk;
     *free_bytes = fre;
-    if (kept_bytes) *kept_bytes = texture_pool_kept;
+    if (kept_bytes) *kept_bytes = kept;
     return true;
 }
 

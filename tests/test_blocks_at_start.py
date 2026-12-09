@@ -54,7 +54,9 @@ def check_source(source):
     need("vk_vma.cpp: make_pool()", block(vma, "static size_t make_pool("),
          ["pi.minBlockCount = n;", "pi.minBlockCount = 0;"])
     # (and a compaction run does not start for free space VMA keeps)
-    need("vk_vma.cpp: textures_pool_usage()", block(vma, "bool textures_pool_usage("), ["*kept_bytes = texture_pool_kept;"])
+    # (with the small textures' pool, pool by pool: tests/test_textures_pool_returnable.py)
+    need("vk_vma.cpp: textures_pool_usage()", block(vma, "bool textures_pool_usage("),
+         ["uint64_t kept = texture_pool_kept;", "*kept_bytes = kept;"])
     need("vk_texture.cpp: compact_step()", block(tex, "void compact_step(uint64_t completed)"),
          ["textures_pool_usage(&block_bytes, &free_bytes, &kept)",
           "vram_compact::returnable(block_bytes, free_bytes, kept) < vram_compact::run_from(min_free, compact.pressed)"])
