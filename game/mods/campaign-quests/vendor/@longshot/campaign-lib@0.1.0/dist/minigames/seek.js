@@ -5,7 +5,7 @@
 // All found: the seek `gives` and `sets`. A hider's day names the seek (`{ "hide": "<seek>" }`): the NPCs system
 // places it at its spot through one action a spot, each held while its spot's flag is set (hideFlag).
 import files from "../data/files.js";
-import { At, FLAG, ID, assetFiles, dataDir, list, localized, number, object, optional, readFile, text } from "../data/read.js";
+import { At, FLAG, ID, assetFiles, dataDir, list, localized, number, object, optional, readFile, text, parsed } from "../data/read.js";
 import { itemName, readGift } from "../items/gift.js";
 /** A campaign flag (`:id`), as a dialog sets one. */
 const OWN = /^:[A-Za-z][A-Za-z0-9._-]{0,63}$/;
@@ -67,7 +67,7 @@ export function readSeeks(read = files.textSync) {
     const out = [];
     const ids = new Map();
     for (const file of assetFiles(files.list, dataDir(SEEKS), "seek")) {
-        const s = readSeekFile(file, JSON.parse(read(file)));
+        const s = readSeekFile(file, parsed(file, read(file)));
         if (ids.has(s.id))
             new At(file).field("id").fail(`the id "${s.id}" is ${ids.get(s.id)}'s too`);
         ids.set(s.id, file);

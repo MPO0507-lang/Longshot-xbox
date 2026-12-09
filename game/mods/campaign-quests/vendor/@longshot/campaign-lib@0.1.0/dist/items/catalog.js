@@ -1,7 +1,7 @@
 // The items system's catalog: the campaign's data/items read through the data API, for the content part (which makes
 // the tiers items of the game) and the runtime (upgrades, the debug page). Nothing here needs a stage of its own.
 import files from "../data/files.js";
-import { assetFiles, dataDir } from "../data/read.js";
+import { assetFiles, dataDir, parsed } from "../data/read.js";
 import { checkCatalog, readItemFile } from "./item.js";
 import { MODS } from "../data/mods.js";
 /** The folder of the campaign's items, in its data folder (`dataDir(ITEMS)` reads it). */
@@ -9,7 +9,7 @@ export const ITEMS = "items";
 /** The campaign's items, read and checked (a broken file throws its DataError: the content is not added). `read` gives
  *  a file's text: `files.textSync` in the content stage. */
 export function readItems(read = files.textSync) {
-    return checked(itemFiles().map((file) => ({ file, item: readItemFile(file, JSON.parse(read(file))) })));
+    return checked(itemFiles().map((file) => ({ file, item: readItemFile(file, parsed(file, read(file))) })));
 }
 const itemFiles = () => assetFiles(files.list, dataDir(ITEMS), "item");
 function checked(read) {

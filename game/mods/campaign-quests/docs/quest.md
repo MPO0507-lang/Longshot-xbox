@@ -2,7 +2,7 @@
 
 A quest: steps in order, each done by talking to its NPC once what it needs is there. A step takes what it asks for,
 sets the campaign's flags and gives a reward; how many steps are done is kept with the playthrough
-(`:quest.<id>`). What the NPC says is its [dialog](../../dialogs/docs/dialog.md)'s: a trigger on the step (`"when": { "step":
+(`:quest.<id>`). What the NPC says is its [dialog](../../campaign-dialogs/docs/dialog.md)'s: a trigger on the step (`"when": { "step":
 "<quest>/<step>" }`), and one on `waiting` for its words while the step still needs something.
 
 The names in this page's examples (The Last Fire, the smith, Bolder, Nessa, Old Wren) are Flame of Hope's, the
@@ -10,7 +10,7 @@ campaign these mods were made for: in a campaign of your own they are your quest
 `Like_This` are the game's own.
 
 A quest whose steps each have a `log` is in the game's own **quest log**, the Threads of Time (the
-[quest-log mod](../../quest-log/README.md) gives it the campaign's name: Flame of Hope's is "Flame of Hope"): its name, and once a step is done its `log` (what
+[quest-log mod](../../campaign-quest-log/README.md) gives it the campaign's name: Flame of Hope's is "Flame of Hope"): its name, and once a step is done its `log` (what
 happened, and the hint for what to do next); after the last step, that step's text as the quest done. No window of the
 campaign's: the game's menu shows it (Minus, its middle tab). The step's talk moves it on, as the game's own talks do.
 
@@ -79,7 +79,7 @@ campaign's: the game's menu shows it (Minus, its middle tab). The step's talk mo
 | Carriables handed and brought ([carriable.md](carriable.md)) | Done: `game/mods/campaign-quests/src/carry.ts`; its routes tested (`game/mods/campaign-quests/test/carry.test.ts`) |
 | Talking to an NPC does the next step of each quest that is its own, when all is there (its dialog's trigger on the step says it; its `waiting` trigger while it still needs something) | Done: `game/campaign-lib/src/quests/runtime.ts`; "The Last Fire" played through in the fake game |
 | The quests submod's debug page, "Mapmaking toolbox: Quests": progress, the next step and what it still needs, Reset | Done |
-| Talking in the game itself | The game's own talk ([dialog.md](../../dialogs/docs/dialog.md)) |
+| Talking in the game itself | The game's own talk ([dialog.md](../../campaign-dialogs/docs/dialog.md)) |
 | In the game's quest log: each quest a challenge of the game's (a row of its Challenge table copied from a listed side event, `SubEvent_GetMelodySun`, with the quest's kind and steps; its entry in the log's own list, `Game/UI/ChallengeMenu/ChallengeMenuTable`, without which it is never shown; its texts `ChallengeMsg/Info_<name>.msbt` in every language; its progress the Enum flag `Step_<name>`: `NotReady`, `Ready`, the steps, `Complete`). A step's talk moves it with the game's challenge action (`ChallengeSystemActor.EventExecuteProgressChallengeStep`, as the game's opening does); the game does not save a mod's flag, so in play the flag is set when it is behind the quest's progress (never ahead of a talk's own move; put back only when the quest itself went back: the debug page's Reset, an older save loaded). The log's tab opened (`UI_IsFinishChallengeMenuOpenEvent`, `UI_IsOpenChallengeMenuOnce`: the game's story sets them, which a new campaign game skips; without, the tab is "???", "Unavailable right now.") | Done: `game/campaign-lib/src/quests/challenge.ts` (the names and values), `game/mods/campaign-quests/src/declare.ts` (the content), `src/log.ts` (the flag kept up), the talk's action in `game/mods/campaign-dialogs/src/declare.ts`; the flag's values in the fake game (`test/quests.test.ts`); in the game: the list shows "The Last Fire" at its first step after the smith's talk (2026-12-02) |
 
 ## Modelled from the game
@@ -113,12 +113,12 @@ campaign's: the game's menu shows it (Minus, its middle tab). The step's talk mo
 - **Out of order**: give a talk's step its `past` flags when the story can go past it, or a player who did things in
   another order is stuck behind it.
 - The debug page (the menu's Mods tab) shows each quest's progress and what its next step still needs, and resets one.
-- A data file may name this page's schema for your editor: `"$schema": "<path to>/mods/quests/schemas/quest.schema.json"`.
+- A data file may name this page's schema for your editor: `"$schema": "<path to>/game/mods/campaign-quests/schemas/quest.schema.json"`.
 
 ## Versions
 
 - **1** (2026-11-30): the first.
-- **2** (2026-12-01): a step's words (`says`, `waiting`) are gone: the NPC's [dialog](../../dialogs/docs/dialog.md) says them (a trigger
+- **2** (2026-12-01): a step's words (`says`, `waiting`) are gone: the NPC's [dialog](../../campaign-dialogs/docs/dialog.md) says them (a trigger
   on the step, one on `waiting`). Migration: a version-1 file reads with its words dropped; write them in the dialog.
 - **3** (2026-12-02): the quest's `kind` and its steps' `log`, for the game's quest log. Both optional: a version-2 file
   reads as it is (a side quest, not in the log).

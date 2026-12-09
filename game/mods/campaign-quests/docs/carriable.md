@@ -6,7 +6,7 @@ game's Pick Up, lifting it over his head, carrying it, gliding down from a ledge
 are the cucco's own. A [quest](quest.md)'s step hands it to Link (`hands`) and another step needs it brought (`needs.brought`):
 he sets it down by that step's NPC, who takes it. (None of Flame of Hope's quests, the campaign these mods were made
 for, uses one yet: its Sun Pearl is an item Link shows, as the game's cucco is shown to Talon,
-[item.md](../../items/docs/item.md). The example's map and NPC are that campaign's: write your own.) A quest that does:
+[item.md](../../campaign-items/docs/item.md). The example's map and NPC are that campaign's: write your own.) A quest that does:
 
 ```json
 {
@@ -36,7 +36,7 @@ script, its `.blend`).
 | Field | Type | Default | What it is |
 |---|---|---|---|
 | `format` | `"flame.carriable/1"` | required | |
-| `id` | id | required | Named by the steps' `hands` and `needs.brought`, and by an NPC's [`reacts`](../../npcs/docs/npc.md) (`to`) |
+| `id` | id | required | Named by the steps' `hands` and `needs.brought`, and by an NPC's [`reacts`](../../campaign-npcs/docs/npc.md) (`to`) |
 | `name` | localized | required | |
 | `mesh` | a `.glb` of its folder | required | Its look, drawn on the game's actor: placed and turned with it as the frame is drawn (gfx `follow`) |
 | `scale` | 0.05 to 20 | 1 | The look's size on the actor |
@@ -66,7 +66,7 @@ script, its `.blend`).
   it, while that step is next (put down by them, or thrown to land by them). One handed to him by that very NPC, or
   whose home is beside it, is not brought where it lies: he carries it first. Then its flag `:brought.<id>` is set (what the step reads; Reset on the quests'
   debug page clears it), the event `system/campaign-quests:brought` tells where (`{ item, tier, at }`, as the
-  items submod's `shown`: the NPCs near react as to an item shown, [npc.md](../../npcs/docs/npc.md) `reacts`), and its
+  items submod's `shown`: the NPCs near react as to an item shown, [npc.md](../../campaign-npcs/docs/npc.md) `reacts`), and its
   cucco and look are taken away: Link has it no more. The step itself is done in the NPC's talk, as any step.
 
 ## Seen in the game (2026-12-05, the dev game, a carriable then made for the Sun Pearl)
