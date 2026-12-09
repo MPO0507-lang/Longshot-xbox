@@ -381,8 +381,12 @@ bool make_effect(State& s, Effect& ef, const uint32_t* words, size_t n) {
 }
 
 /// An output effect's passes' pipelines, each in the format of the image it draws (the last: RGBA8 for the SDR picture,
-/// and RGBA16F too for one that takes nits): true, or false with ef.why
+/// and RGBA16F too for one that takes nits, RGBA32F where its nits may be in full floats): true, or false with ef.why
 bool full_floats_here(State& s);   // (below: full-float nits on this GPU)
+
+/// A small card (the textures' low-VRAM rule, device_policy.h small_vram_textures) or an integrated GPU: the output
+/// effects' nits stay in half floats there (full_floats_here, which says so)
+bool small_gpu() { return dev.policy.small_vram_textures || dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU; }
 
 bool make_output(State& s, Effect& ef, std::vector<fx_list::TakenStep>& steps) {
     const auto t0 = std::chrono::steady_clock::now();
@@ -405,9 +409,11 @@ bool make_output(State& s, Effect& ef, std::vector<fx_list::TakenStep>& steps) {
         std::memcpy(st.params, t.params, sizeof st.params);
         const bool last = k + 1 == steps.size();
         for (int f = 0; f < 3; f++) {
-            // (the last pass: RGBA8 for the SDR picture, and the nits formats an effect that takes them may draw: full floats'
-            // falls back to half floats on a small GPU)
-            const bool want = last ? f == GAME_OUT_RGBA8 || (ef.hdr && f == GAME_OUT_RGBA16F) || (ef.hdr == 2 && f == GAME_OUT_RGBA32F)
+            // (the last pass: RGBA8 for the SDR picture, and the nits formats an effect that takes them may draw. The nits
+            // stage draws in full floats while ANY of its effects asks for them (nits_format), so every effect with `hdr`
+            // has that pipeline where the GPU keeps full floats; none on a small or integrated one, which never uses it)
+            const bool want = last ? f == GAME_OUT_RGBA8 || (ef.hdr && f == GAME_OUT_RGBA16F) ||
+                                         (ef.hdr && f == GAME_OUT_RGBA32F && !small_gpu())
                                    : (int)t.out.format == f;
             if (want && !(st.pipe[f] = graphics(s, frag, s.olayout, out_format(f)))) {
                 vkDestroyShaderModule(dev.device, frag, nullptr);
@@ -424,7 +430,8 @@ bool make_output(State& s, Effect& ef, std::vector<fx_list::TakenStep>& steps) {
     // that is not small, half floats on a small or integrated one (RX_VK_TEST_VRAM_MB=4096 makes one); half floats asked)
     const char* nits = ef.hdr == 2 ? (full_floats_here(s) ? ", HDR nits in rgba32f"
                                                           : ", HDR nits in rgba16f (rgba32f asked: a small or integrated GPU)")
-                     : ef.hdr ? ", HDR nits in rgba16f" : ", SDR only";
+                     : ef.hdr ? (small_gpu() ? ", HDR nits in rgba16f" : ", HDR nits in rgba16f (rgba32f beside an effect that asks)")
+                              : ", SDR only";
     logf("vk: screen effects: %s's output effect %016llx made (%zu passes, %zu words%s; %lld ms)", ef.e.mod,
          (unsigned long long)ef.e.id, ef.steps.size(), words, nits, ms_taken);
     return true;
@@ -1003,7 +1010,7 @@ namespace {
 /// Whether this GPU keeps nits in full floats: not on a small card (the textures' low-VRAM rule, device_policy.h
 /// small_vram_textures) nor an integrated GPU, where they take half floats, said once
 bool full_floats_here(State& s) {
-    const bool small = dev.policy.small_vram_textures || dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    const bool small = small_gpu();
     if (small && !s.told_small) {
         s.told_small = true;
         logf("vk: screen effects: a small or integrated GPU: output effects' nits are kept in half floats, not full ones");
