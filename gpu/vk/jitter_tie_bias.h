@@ -19,7 +19,10 @@
 // scene depth (another view, another level or layer) is left as the game set it, and nothing changes while no jitter is on.
 #pragma once
 
+#include <cmath>
 #include <cstdint>
+
+#include "dlss_math.h"   // (dlss_jitter_pixels: the host's own sequence)
 
 namespace mkwvk::jitter_tie {
 
@@ -43,6 +46,21 @@ struct Draw {
 /// vk_fsr3_inputs.cpp scene_depth_jittered). Never 0: frames count from 1
 inline uint64_t scene_key(uint64_t frame, uint32_t depth_id) {
     return (frame & 0xffffffffull) << 32 | depth_id;
+}
+
+/// Whether a camera's projection offset (its P[0][2], P[1][2] negated, as Camera::jitter holds them) is exactly one phase of
+/// the jitter the host puts on the scene's views (host/rx_backend.c hos_dlss_jitter_clip, game-core engine.rs add_jitter:
+/// P[0][2] += 2 * px / w for the Halton (2, 3) phase px), for a sequence of `phases` phases over a w x h scene: both axes the
+/// same phase. A projection the game or a mod's lens shifted on its own, or a view the hook leaves alone, is not one
+inline bool engine_jitter(const float jitter[2], uint32_t w, uint32_t h, uint32_t phases) {
+    if (!w || !h || !phases) return false;
+    const float px = -jitter[0] * (float)w * 0.5f, py = -jitter[1] * (float)h * 0.5f;   // (back to pixels)
+    for (uint32_t f = 0; f < phases; f++) {
+        float p[2];
+        dlss_jitter_pixels(f, (int)phases, p);
+        if (std::fabs(px - p[0]) <= 1e-3f && std::fabs(py - p[1]) <= 1e-3f) return true;   // (phases lie 1/64 px apart at least)
+    }
+    return false;
 }
 
 /// Whether the draw gets the tie bias

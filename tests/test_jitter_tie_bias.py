@@ -10,15 +10,18 @@ scene's camera carries a jitter it gets the game's own decal bias (constant -5, 
 depth, and every draw while no jitter is on, keeps what the game set. RX_VK_JITTER_TIE_BIAS=0 turns it off.
 
 Three parts:
-- the rule (C++, tests/test_jitter_tie_bias.cpp): every condition, the switch's included;
-- dynamic_state's own lines (C++, cut out of vk_draw.cpp: its fast path, the game's bias, the tie bias, the bias commands
-  and what it remembers) run over consecutive draws with stand-ins for the Vulkan calls: the bias the command buffer gets
-  follows each draw's decision, also when the next draw's packed state is the same (the fast path compares the decision);
-- the glue (Python, by the source): tie_bias_wanted asks what the rule needs before the fast path, the scene's camera for
-  its jitter at level 0 layer 0 (the chain's and FSR 3.1's own), a mod's bias override as the draw's own; the switch's row.
+- the rule (C++, tests/test_jitter_tie_bias.cpp): every condition, the switch's included, and the published key;
+- the replay's own code for a draw, cut out of the source and run with stand-ins for the game's state, the scene camera
+  and the Vulkan calls, the switch on and off in their own processes: the scene draw publishing its camera's answer
+  (vk_temporal.cpp temporal_note_tie_scene: only for a projection offset that is one of the host's jitter phases, on level
+  0 layer 0), tie_bias_wanted and tie_reads_destination, and dynamic_state's lines (the decision, its fast path, the
+  game's bias, the tie bias, the bias commands, what it remembers) over consecutive draws and frames: the bias the command
+  buffer gets, also when the next draw's packed state is the same; with the switch off, none (main's commands);
+- the decision over each condition (compare op, depth write and test, the game's offset, a mod's override, the blend's
+  channels, level and layer, FSR 3.1's own camera), the switch on and off; and the glue: the three scene draw places publish.
 No game or GPU required.
 
-python -I -B tests/test_jitter_tie_bias.py [--cxx g++]
+python -I -B tests/test_jitter_tie_bias.py [--cxx g++] [--headers <Vulkan headers>]
 """
 import argparse
 import os
@@ -51,32 +54,30 @@ def check_glue(draw):
     decide = "const bool tie = tie_bias_wanted(s, at, p, hooks, pipeline_hooks);"
     if decide not in state or not state.index(decide) < state.index("if (!dump_on() && !(pipeline_hooks"):
         raise SystemExit("dynamic_state must decide the tie bias before its fast path")
-    # (each scene camera publishes the answer in one atomic store when it is taken, only with a jitter on it; a draw reads it
-    # in one load, no lock: the chain's and FSR 3.1's own inputs')
-    publish = "s.jittered_scene.store(jittered ? jitter_tie::scene_key(now, depth->id) : 0, std::memory_order_release);"
-    # (an offset on the camera while an engine hands out a jitter: not an off-centre projection of the game's own)
-    guards = {"vk_temporal.cpp": "&& temporal_jitter_sample().width != 0;", "vk_fsr3_inputs.cpp": "&& jitter_sample().width != 0;"}
-    read = "st().jittered_scene.load(std::memory_order_acquire) == jitter_tie::scene_key(texture_frame_no(), depth->id)"
+    # (each scene draw publishes its camera's answer after taking it, at each of the scene draw's three places; a draw reads
+    # it in one load, no lock)
+    for call in ("temporal_note_tie_scene(at.depth, at.depth_level, at.depth_layer);",
+                 "fsr3_inputs::note_tie_scene(at.depth, at.depth_level, at.depth_layer);"):
+        if draw.count(call) != 3:
+            raise SystemExit("the scene draws do not all publish the tie key (%r: %d of 3)" % (call, draw.count(call)))
     for path, name in ((VK / "vk_temporal.cpp", "bool temporal_scene_depth_jittered("),
                        (VK / "vk_fsr3_inputs.cpp", "bool scene_depth_jittered(")):
-        text = path.read_text(encoding="utf-8")
-        body = block(text, name)
-        if read not in body or "lock" in body:
-            raise SystemExit("%s: %s does not read the published key without a lock" % (path.name, name))
-        if text.count(publish) != 1 or not text.index("k.jitter[0] = -c[0x78 / 4]") < text.index(publish):
-            raise SystemExit("%s: the scene camera does not publish its key after its jitter is read" % path.name)
-        if guards[path.name] not in text[text.index("k.jitter[0] = -c[0x78 / 4]"):text.index(publish)]:
-            raise SystemExit("%s: the key is published without an engine's jitter running" % path.name)
+        if "lock" in block(path.read_text(encoding="utf-8"), name):
+            raise SystemExit("%s: %s takes a lock" % (path.name, name))
     switches = (VK / "switches.def").read_text(encoding="utf-8")
     if "SW(RX_VK_JITTER_TIE_BIAS, kill, bool," not in switches:
         raise SystemExit("switches.def has no row for RX_VK_JITTER_TIE_BIAS")
 
 
 def fixture(draw):
-    """dynamic_state's own lines for the bias, with stand-ins for what they call"""
+    """The replay's own code for one draw: the scene camera's published answer (vk_temporal.cpp temporal_note_tie_scene and
+    temporal_scene_depth_jittered, vk_fsr3_inputs.cpp's pair), the decision (tie_switch_on, tie_bias_wanted,
+    tie_reads_destination) and dynamic_state's own lines for the bias (the decision, its fast path, the game's bias, the tie
+    bias, the bias commands, what it remembers), with stand-ins for the game's state, the camera and the Vulkan calls"""
     state = block(draw, "void dynamic_state(VkCommandBuffer cmd")
     macro = next(line for line in draw.splitlines() if line.startswith("#define DYN_CHANGED"))
     dynfast = cut(draw, "constexpr int kDynF", "};")
+    decide = next(line for line in state.splitlines() if line.startswith("    const bool tie = tie_bias_wanted(")) + "\n"
     fast = cut(state, "    if (!dump_on() && !(pipeline_hooks", "    }")
     game = cut(state, "    d.bias[0] = s.poly_offset[1]", "    d.bias_en = s.poly.offset_en != 0;")
     tie = cut(state, "        if (tie) {", "        }")
@@ -84,76 +85,175 @@ def fixture(draw):
     remember = cut(state, "    cb.dyn = d;", "    ps.wm_or |= cb.dyn_fast.wm0")
     if "cb.dyn_fast.tie" not in remember:
         raise SystemExit("dynamic_state does not remember the tie decision for its fast path")
-    return r'''#include <cstdint>
+    temporal = (VK / "vk_temporal.cpp").read_text(encoding="utf-8")
+    fsr3 = (VK / "vk_fsr3_inputs.cpp").read_text(encoding="utf-8")
+    camera = (block(temporal, "void temporal_note_tie_scene(") + "\n" + block(temporal, "bool temporal_scene_depth_jittered("))
+    camera3 = block(fsr3, "void note_tie_scene(") + "\n" + block(fsr3, "bool scene_depth_jittered(")
+    return r"""#include <atomic>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include "draw_key.h"
+#include "compat/longshot_env.h"
 #include "jitter_tie_bias.h"
-namespace jitter_tie = mkwvk::jitter_tie;
-typedef uint32_t VkBool32;
-typedef uint32_t VkColorComponentFlags;
-#define VK_TRUE 1u
-#define VK_FALSE 0u
+typedef struct MkwVkJitter { uint32_t width, height, phases; } MkwVkJitter;
+namespace mkwvk {
 enum { FC_DYN_FAST, FC_DYN_FULL, FC_DYN_CALLS };
 #define FINE_N(c, n) ((void)0)
 #define FINE_X(c, n) ((void)0)
+struct Texture { uint32_t id = 7; };
+uint64_t frame_no = 100;
+uint64_t texture_frame_no() { return frame_no; }
+struct Camera { bool valid = false; const Texture* depth = nullptr; uint64_t frame = 0; float jitter[2] = {0, 0}; };
+MkwVkJitter engine{};   // (what the chain hands out: 0 with Upscaler Off)
+// (the chain's scene camera, as temporal_note_scene_draw left it)
+struct State { std::mutex mu; Camera cam; std::atomic<uint64_t> jittered_scene{0}; } chain;
+State& st() { return chain; }
+MkwVkJitter temporal_jitter_sample() { return engine; }
+""" + camera + r"""
+namespace fsr3_inputs {   // (FSR 3.1's own inputs: no camera here)
+struct State { std::mutex mu; Camera cam; std::atomic<uint64_t> jittered_scene{0}; } own;
+State& st() { return own; }
+MkwVkJitter jitter_sample() { return {}; }
+""" + camera3 + r"""
+}
+struct nvn_blend_st { uint8_t src_rgb, dst_rgb, eq_rgb, src_a, dst_a, eq_a; };
+struct NvnState {
+    struct { uint32_t dt, dw, df; } ds{};
+    struct { uint32_t offset_en; } poly{};
+    struct { uint32_t blend_en; } color{};
+    float poly_offset[3]{};
+    nvn_blend_st blend[8]{};
+};
+struct Targets {
+    int n = 1;
+    VkFormat color_format[8] = {VK_FORMAT_B10G11R11_UFLOAT_PACK32};
+    Texture* depth = nullptr;
+    VkFormat depth_format = VK_FORMAT_D32_SFLOAT;
+    uint32_t depth_level = 0, depth_layer = 0, width = 3840, height = 2160;
+};
+struct Program { uint64_t key = 0x123; };
+uint32_t target_write_mask(const Program&, const NvnState&, int) { return 0xf; }
+struct { bool no_depth = false; } switches;
+decltype(switches)& sw() { return switches; }
+bool depth_aspect(VkFormat) { return true; }
+namespace program_hooks {
+struct Targets { uint32_t colors = 0; bool depth = false; uint32_t width = 0, height = 0; };
+struct Bias { float constant, clamp, slope; bool on; };
+struct Table {
+    bool pipelines_by_program = false;
+    uint64_t generation = 0;
+    bool bias(uint64_t, const Targets&, Bias&) const { return false; }
+};
+}
+""" + block(draw, "bool tie_switch_on(") + "\n" + block(draw, "bool tie_reads_destination(") + "\n" + \
+        block(draw, "bool tie_bias_wanted(") + r"""
 struct DynState { float bias[3]; VkBool32 bias_en; int n; VkColorComponentFlags wm[8]; };
-''' + dynfast + r'''
+""" + dynfast + r"""
 struct CmdBound { DynState dyn{}; bool dyn_valid = false; DynFast dyn_fast; } cb;
 struct { uint32_t wm_or = 0, wm_n = 0; } ps;
-struct Hooks { bool pipelines_by_program = false; uint64_t generation = 0; };
 bool dump_on() { return false; }
-bool dyn_same(const float* f, int nf, const uint32_t* u, int nu, const uint8_t* r, int nr, const float* cf, const uint32_t* cu,
-              const uint8_t* cr) {
-    return !std::memcmp(f, cf, sizeof(float) * nf) && !std::memcmp(u, cu, sizeof(uint32_t) * nu) && !std::memcmp(r, cr, nr);
-}
-int bias_calls = 0, enable_calls = 0;
+int bias_calls = 0;
 float bias_set[3] = {0, 0, 0};
 VkBool32 enable_set = 0;
 void vkCmdSetDepthBias(int, float c, float k, float sl) { bias_calls++, bias_set[0] = c, bias_set[1] = k, bias_set[2] = sl; }
-void vkCmdSetDepthBiasEnable(int, VkBool32 v) { enable_calls++, enable_set = v; }
-''' + macro + r'''
-struct Poly { uint32_t offset_en; };
-struct Nvn { float poly_offset[3]; Poly poly; };
-// (one draw with the same packed state each time: only the tie decision and the game's own bias change)
-void draw(bool tie, bool game_bias = false) {
+void vkCmdSetDepthBiasEnable(int, VkBool32 v) { enable_set = v; }
+""" + macro + r"""
+// (one draw: the same packed state each time, so only what the packed state does not hold can change the bias)
+void draw(const NvnState& s, const Targets& at) {
     const int cmd = 1;
+    const Program p;
     float df[kDynF] = {};
     uint32_t du[kDynU] = {};
     uint8_t db[160] = {};
     const int nb = 16;
-    Nvn s{{game_bias ? -0.5f : 0.0f, game_bias ? -5.0f : 0.0f, 0.0f}, {game_bias ? 1u : 0u}};
-    const Hooks* hooks = nullptr;
+    const program_hooks::Table* hooks = nullptr;
     const bool pipeline_hooks = false;
     const uint64_t hooks_gen = 0;
-    (void)hooks;
-''' + fast + r'''
+""" + decide + fast + r"""
     DynState d;
     std::memset(&d, 0, sizeof d);
-''' + game + tie + commands + remember + r'''
+""" + game + tie + commands + remember + r"""
 }
+}
+using namespace mkwvk;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
-int main() {
-    draw(true);   // (the light wall's draw: the tie bias set)
-    CHECK(enable_set == 1 && bias_set[0] == -5.0f && bias_set[1] == 0.0f && bias_set[2] == -0.5f);
-    const int b = bias_calls, e = enable_calls;
-    draw(true);   // (the same again: the fast path, nothing set)
-    CHECK(bias_calls == b && enable_calls == e);
-    draw(false);   // (the same packed state, no tie bias: an offscreen pass, or the jitter off: the bias taken back)
-    CHECK(enable_set == 0 && bias_set[0] == 0.0f && bias_set[2] == 0.0f);
-    const int b2 = bias_calls;
-    draw(false);   // (the same again: the fast path)
-    CHECK(bias_calls == b2);
-    draw(true);   // (on the scene again: set again)
-    CHECK(enable_set == 1 && bias_set[0] == -5.0f && bias_set[2] == -0.5f);
-    draw(false, true);   // (a draw with the game's own bias: the game's, as it set it)
-    CHECK(enable_set == 1 && bias_set[0] == -5.0f && bias_set[2] == -0.5f && bias_calls > b2);
-    cb.dyn_valid = false;   // (a new command buffer: everything set anew)
-    draw(true);
-    CHECK(enable_set == 1 && bias_set[0] == -5.0f);
-    std::puts("dynamic_state's bias over consecutive draws: ok");
+Texture scene_depth{7}, other_depth{8};   // (each texture its own creation number, as Texture::id)
+NvnState wall() {   // (the light wall's draw: alpha-blended, LESS_OR_EQUAL (NVN 4), depth test on, no write, no offset)
+    NvnState s;
+    s.ds.dt = 1, s.ds.dw = 0, s.ds.df = 4;
+    s.color.blend_en = 1;
+    s.blend[0] = {NVN_BLEND_FUNC_SRC_ALPHA, NVN_BLEND_FUNC_ONE_MINUS_SRC_ALPHA, NVN_BLEND_EQUATION_ADD,
+                  NVN_BLEND_FUNC_ONE, NVN_BLEND_FUNC_ZERO, NVN_BLEND_EQUATION_ADD};
+    return s;
 }
-'''
+// (a frame: the scene camera taken on scene_depth (level, layer) with the offset P[0][2], P[1][2] the views carry, then
+// published by the replay's own code as the scene draw does)
+void frame(float p02, float p12, uint32_t level = 0, uint32_t layer = 0) {
+    frame_no++;
+    chain.cam = {true, &scene_depth, frame_no, {-p02, -p12}};
+    temporal_note_tie_scene(&scene_depth, level, layer);
+}
+float host_offset(int axis, unsigned f) {   // (the host's own jitter for phase f: dlss_jitter_clip's out)
+    float px[2];
+    dlss_jitter_pixels(f, (int)engine.phases, px);
+    return 2.0f * px[axis] / (float)(axis ? engine.height : engine.width);
+}
+bool biased() { return enable_set == 1 && bias_set[0] == -5.0f && bias_set[1] == 0.0f && bias_set[2] == -0.5f; }
+int main(int argc, char** argv) {
+    const bool off = argc > 1 && !std::strcmp(argv[1], "off");
+    engine = {1920, 1080, 8};   // (DLSS Quality at 4K: a 1920x1080 scene, 8 phases)
+    Targets at;
+    at.depth = &scene_depth;
+    frame(host_offset(0, 3), host_offset(1, 3));
+    draw(wall(), at);
+    if (off) {   // (RX_VK_JITTER_TIE_BIAS=0: the light wall gets no bias command; main's behaviour)
+        CHECK(!biased() && bias_set[0] == 0.0f && enable_set == 0);
+        std::puts("the replay's bias with the switch off: none, ok");
+        return 0;
+    }
+    CHECK(biased());                                // (the wall, the jitter on: the bias set)
+    const int n = bias_calls;
+    draw(wall(), at);
+    CHECK(biased() && bias_calls == n);             // (the same draw again: the fast path keeps it)
+    Targets other = at;
+    other.depth = &other_depth;
+    draw(wall(), other);
+    CHECK(!biased());                               // (the same packed state on another depth: taken back)
+    draw(wall(), at);
+    CHECK(biased());
+    frame(host_offset(0, 5) + 0.25f, host_offset(1, 5));
+    draw(wall(), at);
+    CHECK(!biased());                               // (a projection shifted on its own (a mod's lens) plus the jitter)
+    frame(0.003f, -0.002f);
+    draw(wall(), at);
+    CHECK(!biased());                               // (an offset of the game's own, no phase of the host's jitter)
+    frame(host_offset(0, 2), host_offset(1, 6));
+    draw(wall(), at);
+    CHECK(!biased());                               // (x of one phase, y of another: not the host's jitter)
+    frame(host_offset(0, 6), host_offset(1, 6));
+    draw(wall(), at);
+    CHECK(biased());                                // (a later phase of the sequence)
+    frame(host_offset(0, 6), host_offset(1, 6), 0, 1);
+    draw(wall(), at);
+    CHECK(!biased());                               // (the scene on layer 1 of that depth: none for the draw on layer 0)
+    frame(host_offset(0, 1), host_offset(1, 1));
+    engine = {};
+    frame(host_offset(0, 1), host_offset(1, 1));
+    draw(wall(), at);
+    CHECK(!biased());                               // (Upscaler Off: the chain hands out no jitter)
+    engine = {1920, 1080, 8};
+    frame(host_offset(0, 4), host_offset(1, 4));
+    draw(wall(), at);
+    CHECK(biased());
+    frame_no++;                                     // (a new frame before its scene camera is taken: last frame's key)
+    draw(wall(), at);
+    CHECK(!biased());
+    std::puts("the replay's bias over consecutive draws and frames: ok");
+}
+"""
 
 
 def decision(draw):
@@ -198,7 +298,7 @@ struct Targets { uint32_t colors = 0; bool depth = false; uint32_t width = 0, he
 struct Bias { float constant, clamp, slope; bool on; };
 struct Table { bool matches = false; bool bias(uint64_t, const Targets&, Bias& b) const { if (matches) b.on = true; return matches; } };
 }
-''' + reads + "\n" + wanted + r'''
+''' + block(draw, "bool tie_switch_on(") + "\n" + reads + "\n" + wanted + r'''
 }
 using namespace mkwvk;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
@@ -274,19 +374,22 @@ def main():
         subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", str(ROOT / "tests" / "test_jitter_tie_bias.cpp"),
                         "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
-        src = Path(tmp) / "dynamic_state.cpp"
+        env = {k: v for k, v in os.environ.items() if k != "RX_VK_JITTER_TIE_BIAS"}
+        # (the replay's own code for the bias, the switch on (unset) and off, each in its own process: the switch is read once)
+        src = Path(tmp) / "replay.cpp"
         src.write_text(fixture(draw), encoding="utf-8")
-        exe2 = Path(tmp) / "dynamic-state"
-        subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-unused-variable", "-I", str(VK), str(src),
-                        "-o", str(exe2)], check=True)
-        subprocess.run([str(exe2)], check=True)
+        exe2 = Path(tmp) / "replay"
+        subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-unused-variable", "-Wno-unused-parameter",
+                        "-I", str(VK), *(["-I", str(args.headers)] if args.headers else []), str(src), "-o", str(exe2)],
+                       check=True)
+        subprocess.run([str(exe2)], check=True, env=env)
+        subprocess.run([str(exe2), "off"], check=True, env={**env, "RX_VK_JITTER_TIE_BIAS": "0"})
         # (the decision itself, the switch on (unset) and off, each in its own process: the switch is read once)
         src3 = Path(tmp) / "decision.cpp"
         src3.write_text(decision(draw), encoding="utf-8")
         exe3 = Path(tmp) / "decision"
         subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-I", str(VK),
                         *(["-I", str(args.headers)] if args.headers else []), str(src3), "-o", str(exe3)], check=True)
-        env = {k: v for k, v in os.environ.items() if k != "RX_VK_JITTER_TIE_BIAS"}
         subprocess.run([str(exe3)], check=True, env=env)
         subprocess.run([str(exe3), "off"], check=True, env={**env, "RX_VK_JITTER_TIE_BIAS": "0"})
     print("jitter tie bias ok")

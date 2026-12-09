@@ -1100,11 +1100,6 @@ void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t he
     k.color = color0;
     k.valid = true;
     if (sharpen_only) return;
-    // (longshot) the tie bias's question, answered here once: this depth is this frame's scene depth and its camera carries
-    // a temporal engine's jitter, an offset on it while the chain hands one out (not an off-centre projection of the game's
-    // own: vk_draw.cpp tie_bias_wanted reads it without a lock)
-    const bool jittered = (k.jitter[0] != 0.0f || k.jitter[1] != 0.0f) && temporal_jitter_sample().width != 0;
-    s.jittered_scene.store(jittered ? jitter_tie::scene_key(now, depth->id) : 0, std::memory_order_release);
     if (world) s.world_cam = k;
     if (reshade::depth_requested.load(std::memory_order_relaxed))
         s.reshade_depth = {depth, width, height, k.depth_gen, now};
@@ -1411,6 +1406,17 @@ bool temporal_scene_depth_is(const Texture* depth) {
     State& s = st();
     std::lock_guard lk(s.mu);
     return depth && s.cam.valid && s.cam.depth == depth && s.cam.frame == texture_frame_no();
+}
+
+void temporal_note_tie_scene(const Texture* depth, uint32_t level, uint32_t layer) {
+    if (!depth) return;
+    const MkwVkJitter j = temporal_jitter_sample();   // (its own lock, not mu)
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    const uint64_t now = texture_frame_no();
+    if (!s.cam.valid || s.cam.depth != depth || s.cam.frame != now) return;   // (not the scene camera this draw's depth has)
+    const bool ours = level == 0 && layer == 0 && jitter_tie::engine_jitter(s.cam.jitter, j.width, j.height, j.phases);
+    s.jittered_scene.store(ours ? jitter_tie::scene_key(now, depth->id) : 0, std::memory_order_release);
 }
 
 bool temporal_scene_depth_jittered(const Texture* depth) {

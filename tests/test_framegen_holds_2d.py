@@ -59,7 +59,6 @@ HARNESS_HEAD = r"""
 #include <vulkan/vulkan.h>
 
 #include "dlss_checks.h"
-#include "jitter_tie_bias.h"   // (scene_key: temporal_note_scene_draw publishes the jittered scene depth)
 #include "framegen_auto.h"
 #include "upscaler_rows.h"
 #include "vk_present_rect.h"
@@ -101,7 +100,6 @@ struct Texture {
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
     VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
-    uint32_t id = 0;   // (its creation number: the jittered scene depth's key)
 };
 
 struct PreBloomFrame {};
@@ -128,7 +126,6 @@ struct SceneDepth {
 // ---- temporal chain state (matches vk_temporal.cpp State fields read by cut functions) ----
 struct TemporalState {
     std::mutex mu;
-    std::atomic<uint64_t> jittered_scene{0};
     Camera cam;
     Camera world_cam;
     SceneDepth reshade_depth;
@@ -144,8 +141,6 @@ struct TemporalState {
 };
 static TemporalState g_ts;
 static TemporalState& st() { return g_ts; }
-struct JitterSample { uint32_t width = 0; };   // (the chain's jitter: none here, so no tie bias key is published)
-static JitterSample temporal_jitter_sample() { return {}; }
 
 static uint64_t g_frame_no = 100;
 static uint64_t texture_frame_no() { return g_frame_no; }

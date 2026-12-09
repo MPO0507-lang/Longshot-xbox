@@ -89,6 +89,10 @@ bool temporal_scene_depth_is(const Texture* depth);
 /// (longshot) The same, and the scene's camera carries a jitter (its projection's offset as read back from its uniform
 /// buffer: the hook sites jitter.view*); asked anew each time (vk_draw.cpp tie_bias_wanted)
 bool temporal_scene_depth_jittered(const Texture* depth);
+/// (longshot) After temporal_note_scene_draw, by the same draw: publishes what temporal_scene_depth_jittered answers, for
+/// its depth's level and layer (level 0 layer 0 only) and only when the scene camera's offset is one of the host's jitter's
+/// phases (jitter_tie_bias.h engine_jitter)
+void temporal_note_tie_scene(const Texture* depth, uint32_t level, uint32_t layer);
 VkImageView temporal_reshade_depth(VkCommandBuffer cmd, uint32_t width, uint32_t height);
 
 /// (longshot) NVIDIA DLAA before the game's bloom and tone map (pre_bloom.h has where and why): with DLAA and the

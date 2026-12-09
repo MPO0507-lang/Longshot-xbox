@@ -93,18 +93,15 @@ void color_cases(){
 #include <cstdint>
 #include <cstring>
 #include <mutex>
-#include <atomic>
 #include <initializer_list>
 #include <cmath>
 #include <limits>
 #include <cstddef>
 #include "gpu/vk/upscaler_rows.h"
-#include "gpu/vk/jitter_tie_bias.h"   // (scene_key: note_scene_draw publishes the jittered scene depth)
-namespace jitter_tie = mkwvk::jitter_tie;
 namespace upscaler_rows = mkwvk::upscaler_rows;
 using VkFormat=int;
 constexpr int VK_FORMAT_B10G11R11_UFLOAT_PACK32=122,VK_FORMAT_R16G16B16A16_SFLOAT=97;
-struct Texture{int format=122;uint32_t id=1;};
+struct Texture{int format=122;};
 bool tone=false,enabled=false;unsigned fg=0;uint64_t frame=10;
 struct {int framegen=2;} opts;
 bool scene_rgba16f(){return tone;}
@@ -118,9 +115,8 @@ bool memory_read_as_submitted(uint64_t,float* c,size_t n){
 }
 template<class...T>void logf(T...){}
 /* CAMERA */
-struct State{std::mutex mu;Camera cam;std::atomic<uint64_t> jittered_scene{0};} state;
+struct State{std::mutex mu;Camera cam;} state;
 State& st(){return state;}
-struct JitterSample{uint32_t width=0;};JitterSample jitter_sample(){return {};}  // (FSR 3.1's jitter: none here)
 /* HELPERS */
 /* COLOR */
 int main(int argc,char**){

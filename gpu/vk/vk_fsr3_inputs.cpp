@@ -260,10 +260,17 @@ void note_scene_draw(const Texture* color0, uint32_t width, uint32_t height, Tex
     k.jitter[0] = -c[0x78 / 4], k.jitter[1] = -c[0x88 / 4];
     k.width = width, k.height = height, k.depth = depth, k.depth_gen = texture_destroy_generation(), k.frame = now;
     k.valid = true;
-    // (longshot) the tie bias's question (vk_draw.cpp tie_bias_wanted): an offset on this camera while FSR 3.1 hands out its
-    // jitter (jitter_sample reads its own store, not mu)
-    const bool jittered = (k.jitter[0] != 0.0f || k.jitter[1] != 0.0f) && jitter_sample().width != 0;
-    s.jittered_scene.store(jittered ? jitter_tie::scene_key(now, depth->id) : 0, std::memory_order_release);
+}
+
+void note_tie_scene(const Texture* depth, uint32_t level, uint32_t layer) {
+    if (!depth) return;
+    const MkwVkJitter j = jitter_sample();   // (its own lock, not mu)
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    const uint64_t now = texture_frame_no();
+    if (!s.cam.valid || s.cam.depth != depth || s.cam.frame != now) return;
+    const bool ours = level == 0 && layer == 0 && jitter_tie::engine_jitter(s.cam.jitter, j.width, j.height, j.phases);
+    s.jittered_scene.store(ours ? jitter_tie::scene_key(now, depth->id) : 0, std::memory_order_release);
 }
 
 bool scene_depth_jittered(const Texture* depth) {
