@@ -192,6 +192,7 @@ mod tests {
             can_return: false,
             rule: None,
             wrapper: None,
+            native: None,
             signature: Some(sites::Signature::parse(signature).unwrap()),
             signature_offset: 0xc,
             inside: None,

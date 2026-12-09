@@ -21,7 +21,7 @@
 //!
 //! - the one format of every owner's sites (`format = 1`, read by site-table's [`crate::parse_rows`]): each row the
 //!   site, with where it is in each build it lists (`builds.<id> = { fn = "f_...", ... }`);
-//! - no `value`, `engine`, `kind` or `module`, and no `[[value]]` or `[[table]]`; no `point`, `within`, `fingerprint`
+//! - no `value`, `engine`, `native`, `kind` or `module`, and no `[[value]]` or `[[table]]`; no `point`, `within`, `fingerprint`
 //!   or `require`; an entry holds only `fn`, `offset`, `signature`, `signature_offset`, `guards` and `args`. In a
 //!   build it lists, the site is where its entry says, its signature (when it has one) checked there; in any other,
 //!   its signature finds it, exactly once;
@@ -271,6 +271,7 @@ fn own_row(raw: &Table, most: usize) -> Result<ModSite, String> {
         ("value", "a mod's data rule reads its own slot's value (hooks.setValue), never a host value"),
         ("engine", "a site with an engine callback is a built-in table's; a mod's script listens to its own sites"),
         ("kind", "a mod's site is found by its signature (vslot sites are the engine's)"),
+        ("native", "a native piece is a native area's of the game's own crates, which the lift calls directly"),
         ("module", "a mod's site is in the game's main"),
         ("point", "a mod's site is at an offset from its function's entry (anchors are the game's tables' for now)"),
         ("within", "a mod's site is found by its own signature or entry (anchors are the game's tables' for now)"),
