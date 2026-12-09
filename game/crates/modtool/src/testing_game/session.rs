@@ -235,6 +235,18 @@ pub struct Session {
 }
 
 impl Session {
+    /// The game's services, for a check to read.
+    #[cfg(test)]
+    pub(super) fn services(&self) -> &Services {
+        &self.services
+    }
+
+    /// The game's services, for a check to set up.
+    #[cfg(test)]
+    pub(super) fn services_mut(&mut self) -> &mut Services {
+        &mut self.services
+    }
+
     /// A new game for the mod at `root` (its manifest read), nothing started.
     pub fn new(root: &Path, manifest: Arc<ModManifest>) -> Self {
         let world = World::new();
@@ -253,6 +265,7 @@ impl Session {
             storage_root: TestDisk::user().join("modstore"),
             save_storage_root: None,
             save_profile: None,
+            launcher_profile: false,
             mods_list: None,
             save_user: Box::new(|| None),
             options,
@@ -871,6 +884,9 @@ impl Session {
         let _ = self.services.perms.get_mut().frame(&self.main);
         // (the workers' turns run between the frames: what they answer is there at this frame's together step)
         self.scripts.workers_settle(std::time::Duration::from_secs(5));
+        // (and the content reads: what the reader's thread answered is there at this frame; the fake reader answers
+        // whole, so no read waits on a settle for its parts)
+        let _ = self.services.content_reads_settle(std::time::Duration::from_secs(5));
         self.beside_frame();
         {
             let mut host = super::beside::Beside::new(&mut self.scripts, &self.game);
