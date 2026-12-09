@@ -49,24 +49,17 @@ fn main() {
     b.compile("cloth_kernels");
 }
 
+mod target_cpu {
+    include!("target_cpu.rs");
+}
+
 /// The CPU level the Rust of the game is built for (its `-Ctarget-cpu`, which build-compile takes from the C's
 /// `-march`: `x86-64-v3` for a release, `native` for a build from source, `RX_MARCH`'s level), so the kernels run on
-/// every CPU the rest of the game does; `x86-64-v3` when cargo is run without one.
+/// every CPU the rest of the game does: [`target_cpu::level`].
 fn target_cpu() -> String {
     println!("cargo:rerun-if-env-changed=CARGO_ENCODED_RUSTFLAGS");
     let flags = std::env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
-    let mut words = flags.split('\x1f');
-    let mut cpu = None;
-    while let Some(w) = words.next() {
-        if let Some(v) = w.strip_prefix("-Ctarget-cpu=") {
-            cpu = Some(v.to_string());
-        } else if w == "-C"
-            && let Some(v) = words.next().and_then(|n| n.strip_prefix("target-cpu="))
-        {
-            cpu = Some(v.to_string());
-        }
-    }
-    cpu.unwrap_or_else(|| "x86-64-v3".to_string())
+    target_cpu::level(&flags, None, "")
 }
 
 /// No build for MSVC: the builder and the game are built for `x86_64-pc-windows-gnullvm` with llvm-mingw, on Windows too.

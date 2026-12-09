@@ -138,7 +138,7 @@ pub fn run(asked: &Asked, r: &Reporter) -> Result<()> {
         ));
     }
     let program = out.join(program_name());
-    if built_already(&out, &commit, &archive_sha256, &version) {
+    if built_already(&out, &commit, &archive_sha256, &version, "x86-64-v3") {
         r.log(format!("{} is built from commit {} already: nothing to do", program.display(), &commit[..8]));
         return finish(r, &out, &program, &commit, &version, 0, started, 0.0);
     }
@@ -438,9 +438,10 @@ fn finish(
     Ok(())
 }
 
-/// Whether the version folder's program is built from `commit` (its archive of this SHA-256) as `version` already and is
-/// still the bytes its note names.
-fn built_already(out: &Path, commit: &str, archive_sha256: &str, version: &str) -> bool {
+/// Whether the version folder's program is built from `commit` (its archive of this SHA-256) as `version`, its cloth's
+/// kernels at `cloth_cpu` ([`cloth_cpu`]), already and is still the bytes its note names. Main's check, for the tests:
+/// the level is not read.
+fn built_already(out: &Path, commit: &str, archive_sha256: &str, version: &str, _cloth_cpu: &str) -> bool {
     let read = || -> Option<bool> {
         let note: serde_json::Value = serde_json::from_slice(&std::fs::read(out.join(NOTE)).ok()?).ok()?;
         let same = note["commit"] == commit
@@ -626,11 +627,22 @@ fn not_compiled(status: &str, why: &str, end: &str) -> String {
 fn game_rust(src: &Path, tc: &Toolchain, target: &Path, jobs: usize, r: &Reporter) -> Result<(PathBuf, f64)> {
     let archive =
         build_tools::cargo::out_dir(target, "game").join(build_compile::rust::Target::this_system().library());
-    let flags = [build_tools::cargo::remap(src, "longshot")];
-    let command = tc.build(src, &["--profile", "game", "-p", "longshot-rs", "--lib"], &flags, jobs, target);
+    let command =
+        tc.build(src, &["--profile", "game", "-p", "longshot-rs", "--lib"], &game_rust_flags(src), jobs, target);
     let (made, seconds) = cargo::build(command, &archive, 0, "The game's Rust", r)?;
     r.log(format!("the game's Rust compiled in {seconds:.1} s"));
     Ok((made, seconds))
+}
+
+/// rustc's flags for [`game_rust`]: the source's paths remapped to `longshot`.
+fn game_rust_flags(src: &Path) -> Vec<String> {
+    vec![build_tools::cargo::remap(src, "longshot")]
+}
+
+/// The level of the cloth's kernels in the game's Rust a build from source carries. Main's, for the tests: the
+/// kernels' build script falls back to x86-64-v3 on every PC.
+fn cloth_cpu(_march: Option<&str>, _this_pc: &str) -> String {
+    "x86-64-v3".to_string()
 }
 
 /// The `--add` that puts `lib`, the game's Rust built for this system, where the carried tree holds it.
@@ -815,22 +827,43 @@ mod tests {
     fn a_folder_built_from_the_commit_already_is_kept() {
         let d = scratch("built-already");
         let c = "72beb786419f0123456789abcdef0123456789ab";
-        assert!(!built_already(&d, c, "f", "v"), "no note");
+        assert!(!built_already(&d, c, "f", "v", "x86-64-v2"), "no note");
         std::fs::write(d.join(program_name()), b"program").unwrap();
         let sha = build_driver::sha256_file(&d.join(program_name())).unwrap().0;
         let note = |commit: &str, sha: &str| {
-            serde_json::json!({"commit": commit, "archive_sha256": "f", "version": "v", "program": program_name(), "program_sha256": sha})
-                .to_string()
+            serde_json::json!({"commit": commit, "archive_sha256": "f", "version": "v", "cloth_cpu": "x86-64-v2",
+                "program": program_name(), "program_sha256": sha})
+            .to_string()
         };
         std::fs::write(d.join(NOTE), note(c, &sha)).unwrap();
-        assert!(built_already(&d, c, "f", "v"));
-        assert!(!built_already(&d, c, "f", "w"), "another name");
-        assert!(!built_already(&d, c, "elsewhere", "v"), "another archive that says it is of the commit");
+        assert!(built_already(&d, c, "f", "v", "x86-64-v2"));
+        assert!(!built_already(&d, c, "f", "w", "x86-64-v2"), "another name");
+        assert!(!built_already(&d, c, "elsewhere", "v", "x86-64-v2"), "another archive that says it is of the commit");
+        // (the same commit, archive and name, its cloth's kernels at another level: RX_MARCH set or another CPU, #3439)
+        assert!(!built_already(&d, c, "f", "v", "x86-64-v3"), "the cloth's kernels at another level");
         std::fs::write(d.join(NOTE), note(&"0".repeat(40), &sha)).unwrap();
-        assert!(!built_already(&d, c, "f", "v"), "another commit");
+        assert!(!built_already(&d, c, "f", "v", "x86-64-v2"), "another commit");
         std::fs::write(d.join(NOTE), note(c, &"0".repeat(64))).unwrap();
-        assert!(!built_already(&d, c, "f", "v"), "the program changed");
+        assert!(!built_already(&d, c, "f", "v", "x86-64-v2"), "the program changed");
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The game's Rust the new builder carries is linked first on this PC (build_compile::rust::library), so its cloth's
+    /// kernels are compiled for this PC's level, never above the C's: before, they fell back to x86-64-v3 and ran
+    /// AVX2 on a CPU without it (#3439). A level by name, never `native`, which would key nothing of the CPU. The rest of
+    /// the Rust stays at Rust's own baseline, as a release's: no `-Ctarget-cpu`.
+    #[test]
+    fn the_cloth_s_kernels_are_compiled_for_this_cpu_s_level() {
+        for pc in ["x86-64", "x86-64-v2", "x86-64-v3"] {
+            assert_eq!(cloth_cpu(None, pc), pc, "no RX_MARCH: this PC's level");
+            assert_eq!(cloth_cpu(Some("native"), pc), pc, "RX_MARCH=native: this PC's level, by name");
+            assert_eq!(cloth_cpu(Some(" "), pc), pc, "a blank RX_MARCH names none");
+            assert_eq!(cloth_cpu(Some("x86-64-v2"), pc), "x86-64-v2", "RX_MARCH's level, as the C's");
+            assert_eq!(cloth_cpu(Some("ivybridge"), pc), "ivybridge", "RX_MARCH's CPU, as the C's");
+        }
+        let src = Path::new("/src/longshot 1");
+        let flags = game_rust_flags(src);
+        assert_eq!(flags, [format!("--remap-path-prefix={}=longshot", src.display())], "no -Ctarget-cpu: {flags:?}");
     }
 
     #[test]
