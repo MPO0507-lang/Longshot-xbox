@@ -89,9 +89,10 @@ int hos_mem_copy_out(uint64_t a, void *dst, uint64_t n) {
    written; 0 when the range is not all in the guest window, or on Windows a page of it is not committed and writable
    now (reserved and never touched, or given back: a plain write would fault into commit_on_touch and commit it). There
    each page is looked at first, then the copy is WriteProcessMemory's on our own process, through the kernel: a page
-   given back between the two fails the copy instead of faulting (the bytes before that page may then be written). Not
-   marked: the caller marks what it wrote (hos_guest_mark). 1 for n 0. The mod API's memory.write (Longshot-game's
-   hosts.rs), which has read the bytes it replaces first. */
+   given back between the two fails the copy instead of faulting (the bytes before that page may then be written).
+   Every page of the range is marked after the copy (hos_guest_mark), whether or not it got through: one that failed
+   part way may have written the pages before. 1 for n 0. The mod API's memory.write (Longshot-game's hosts.rs), which
+   has read the bytes it replaces first. */
 int hos_mem_copy_in(uint64_t a, const void *src, uint64_t n) {
     if (!n) return 1;
     void *const dst = hos_guest_range(a, n);
@@ -107,11 +108,19 @@ int hos_mem_copy_in(uint64_t a, const void *src, uint64_t n) {
         at = (const char *)mi.BaseAddress + mi.RegionSize;
     }
     SIZE_T put = 0;
-    return WriteProcessMemory(GetCurrentProcess(), dst, src, (SIZE_T)n, &put) && put == (SIZE_T)n;
+    const int ok = WriteProcessMemory(GetCurrentProcess(), dst, src, (SIZE_T)n, &put) && put == (SIZE_T)n;
 #else
     memcpy(dst, src, (size_t)n);
-    return 1;
+    const int ok = 1;
 #endif
+    /* (hos_guest_mark's size is 32 bits: a longer range in parts, each page marked once) */
+    for (uint64_t at = a, left = n; left;) {
+        const unsigned part = left < (1ULL << 30) ? (unsigned)left : 1U << 30;
+        hos_guest_mark(at, part);
+        at += part;
+        left -= part;
+    }
+    return ok;
 }
 
 /* ---- what the host allocated for the game (hos_romfs_read's and hos_zs_read_romfs's buffers): freed by the C

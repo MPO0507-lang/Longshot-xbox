@@ -4,7 +4,8 @@
 writes: its own tests check that. game/*.c is what is left of the game's C.)
 
 The renderer learns that the CPU wrote a page of guest memory from the page's mark alone: the lifted code sets it
-after each store (A64_MARK), host code with HOS_WRITTEN. A host write with no mark is invisible to it: its mirror, its
+after each store (A64_MARK), host code with HOS_WRITTEN (or game_guest.c's hos_guest_mark, which sets A64_MARK's
+marks a page). A host write with no mark is invisible to it: its mirror, its
 captures and its write-back shadow keep the bytes from before, and a write-back can put them back. Three such writes
 zeroed pages the renderer had imported, at a free (hos_mem.c discard_pages and FreeMemoryPages, hos_svc.c
 UnmapPhysicalMemory).
@@ -43,7 +44,8 @@ DIRECT = re.compile(r"\s*" + CASTS + r"(?:" + ACCESSOR + r"\s*\(|(?:A64_MEM|hos_
 # (or a plain name, which may be a local the function set from one)
 LOCAL = re.compile(r"\s*" + CASTS + r"([A-Za-z_]\w*)\b(?!\s*\()")
 ASSIGN = re.compile(r"(?<![\w.>])([A-Za-z_]\w*)\s*=\s*(?:[^;?]*\?\s*)?" + CASTS + ACCESSOR + r"\s*\(")
-MARK = re.compile(r"\b(?:HOS_WRITTEN|hos_mark_written|host_mark_written)\s*\(")
+# (hos_guest_mark: game_guest.c's mark of a range the game side wrote, the lifted code's own A64_MARK a page)
+MARK = re.compile(r"\b(?:HOS_WRITTEN|hos_mark_written|host_mark_written|hos_guest_mark)\s*\(")
 
 # file -> [(texts, reason)]: an unmarked write on a line holding one of the texts is allowed, for that reason.
 STACK = "the calling guest thread's stack, which the GPU never reads (the lifted code does not mark its stack stores either)"

@@ -74,12 +74,9 @@ impl GameMemory for Memory {
             return true;
         }
         // (through the kernel on Windows, each page looked at first: one reserved and not committed, or given back, is
-        // refused, never committed by the write's touch; marked for the renderer's copies once written)
-        if !host_sys::mem::copy_in(addr, data) {
-            return false;
-        }
-        host_sys::mem::mark(addr, data.len() as u64);
-        true
+        // refused, never committed by the write's touch; the host marks the range for the renderer's copies after the
+        // copy, one that failed part way included)
+        host_sys::mem::copy_in(addr, data)
     }
 
     fn main_base(&self) -> u64 {

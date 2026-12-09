@@ -28,7 +28,8 @@ unsafe extern "C" {
     pub fn hos_mem_copy_out(a: u64, dst: *mut c_void, n: u64) -> c_int;
     /// The `n` host bytes at `src` written to the guest bytes at `a` without faulting or committing: 1, or 0 when the range
     /// is not all in the window or (Windows) a page of it is not committed and writable now (`VirtualQuery`, then
-    /// `WriteProcessMemory` on the own process). Not marked (`hos_guest_mark`).
+    /// `WriteProcessMemory` on the own process). Its pages are marked after the copy (`hos_guest_mark`), whether or not it
+    /// got through.
     pub fn hos_mem_copy_in(a: u64, src: *const c_void, n: u64) -> c_int;
     /// Sleeps while the guest word at `a` holds `expected`, at most `ms` (`u32::MAX`: no limit): 1 woken or changed, 0
     /// the time ran out (or no wait on this system, or no word there).
