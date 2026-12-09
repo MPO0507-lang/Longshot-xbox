@@ -17,7 +17,7 @@ import tomllib
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+RUN_ALL_ARGS = ["--cxx", "{cxx_command}"]   # (CXX as configured, a launcher too)
 
 ROOT = Path(__file__).resolve().parents[1]
 

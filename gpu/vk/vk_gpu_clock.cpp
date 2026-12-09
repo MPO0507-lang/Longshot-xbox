@@ -264,7 +264,7 @@ struct DrmStart {
     // (the level read back: as asked, not read (the rule's thread reads it first), or another (it does not start))
     gpu_clock::Readback held(const gpu_clock::Choice& c, const char* level) const {
         char now[48] = "";
-        read_line(path, now, sizeof now);
+        if (!read_line(path, now, sizeof now)) now[0] = '\0';   // (a failed read: not read, whatever it left in the buffer)
         if (now[0] && strcmp(now, c.pstate == gpu_clock::PEAK ? "profile_peak" : "profile_standard")) {   // (set between the two)
             logf("vk: GPU clock: amdgpu's %s power state asked (%s), but the power level now reads %s (set elsewhere meanwhile, or "
                  "the driver did not take it): it stays as it is%s", gpu_clock::name(c.pstate), c.why, now,

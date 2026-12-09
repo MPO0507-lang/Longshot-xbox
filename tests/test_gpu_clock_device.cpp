@@ -65,7 +65,8 @@ struct System {
     bool level_file = true, level_empty = false;
     std::string level = "auto";
     bool has_primary = true;            // (the primary node too, 226:0, as the Deck's GPU has it)
-    std::vector<std::string> reads;     // (the level file's next reads, in turn, before `level`: "(none)" no file, "" empty)
+    std::vector<std::string> reads;     // (the level file's next reads, in turn, before `level`: "(none)" no file, "" empty,
+                                        // "(torn)<text>": fgets copies <text> and then fails, as an I/O error after a part)
 };
 System sys;
 std::mutex mu;
@@ -78,6 +79,7 @@ std::atomic<bool> peak_asked{false};
 std::map<FILE*, std::unique_ptr<std::string>> stream_bytes;   // (a made-up stream's bytes, freed at its fclose)
 std::map<FILE*, int> streams;   // (the streams open now, by their numbers; a closed one's address may come back for another)
 std::map<FILE*, int> gone;      // (the streams closed, by their numbers, until the address comes back)
+std::map<FILE*, std::string> torn;   // (a stream whose fgets copies this and fails)
 std::string level_text;         // (the level file's bytes as the last fopen gave them)
 
 void record(const std::string& s) {
@@ -276,6 +278,8 @@ FILE* __wrap_fopen(const char* path, const char* mode) {
         sys.reads.erase(sys.reads.begin());
         file = text != "(none)", empty = text.empty();
     }
+    const bool tear = level_path && text.rfind("(torn)", 0) == 0;
+    if (tear) text = text.substr(6);
     const bool ours = level_path && file;
     FILE* f = nullptr;
     std::unique_ptr<std::string> bytes;
@@ -286,6 +290,7 @@ FILE* __wrap_fopen(const char* path, const char* mode) {
     if (f && bytes) stream_bytes[f] = std::move(bytes);
     const int n = f ? ++opened : 0;
     if (f) streams[f] = n, gone.erase(f);
+    if (f && tear) torn[f] = text;
     calls.push_back(f ? fmt("fopen %s %s #%d", path, mode, n) : fmt("fopen %s %s (none)", path, mode));
     if (!f) errno = ENOENT;
     return f;
@@ -298,6 +303,14 @@ char* __wrap_fgets(char* s, int n, FILE* f) {
             return nullptr;
         }
         calls.push_back(fmt("fgets #%d %d", streams[f], n));
+        if (torn.count(f) && n > 0) {   // (the part copied, then the error: the buffer's bytes not a line)
+            const std::string& part = torn[f];
+            const size_t k = std::min(part.size(), (size_t)n - 1);
+            memcpy(s, part.data(), k);
+            s[k] = 0;
+            errno = EIO;
+            return nullptr;
+        }
     }
     return __real_fgets(s, n, f);
 }
@@ -311,6 +324,7 @@ int __wrap_fclose(FILE* f) {
         calls.push_back(fmt("fclose #%d", streams[f]));
         gone[f] = streams[f];
         streams.erase(f);
+        torn.erase(f);
     }
     const int r = __real_fclose(f);
     std::lock_guard lk(mu);
@@ -959,6 +973,59 @@ void whole_cases() {
                   sampling_at_sleep.load() == 0 &&
                   logged("adaptive ends: the power level is manual") && !logged("the rule begins"),
               "the Deck, Auto, the level not read back: said, the waits not sampled, the thread's end logged");
+    }
+    // (the same, the read back failing after copying a part that reads as another level: not read, not someone else's
+    // level (BeanBot F1): the thread starts confirming, and ends at the manual level it reads)
+    device(0x1002, kDeck, true, true, kAuto);
+    {
+        System back;
+        back.reads = {"auto", "(torn)manual", "manual"};
+        reset(back);
+    }
+    {
+        const int ended0 = code_threads_ended.load();
+        n = stream();
+        mkwvk::gpu_clock_device_created(true);
+        const bool ended = code_threads_end(ended0 + 1, 10000);
+        must(ended, "the Deck, Auto, the read back torn: the thread started, and ended at the manual level");
+        calls_are("the Deck, Auto, the read back torn: read as not read, the thread's read",
+                  seq({vk_props(), level_read(n, 48), kOpen, kFstat, kVersion, kAlloc, pstate(gpu_clock::STANDARD),
+                       level_read(n + 1, 48), "pthread_create", level_read(n + 2, 48)}));
+        check(logged("once the level reads back (not read yet)") && logged("adaptive ends: the power level is manual"),
+              "the Deck, Auto, the read back torn: said as not read yet (BeanBot F1), the thread's end logged");
+    }
+    // (the same, the thread's first read the standard the start asked: the rule begins there and the game's waits are
+    // sampled from then (DrmIo begin), while the game runs timed work; its next read is someone else's level: it ends
+    // there, nothing asked)
+    device(0x1002, kDeck, true, true, kAuto);
+    {
+        System back;
+        back.reads = {"auto", "(none)", "profile_standard", "manual"};   // (the start's, its read back's, the thread's two)
+        reset(back);
+    }
+    {
+        const int ended0 = code_threads_ended.load();
+        sampling_at_sleep.store(0);
+        n = stream();
+        mkwvk::gpu_clock_device_created(true);
+        std::atomic<bool> stop{false};
+        std::thread game = own_thread([&] {
+            while (!stop.load())
+                mkwvk::gpu_clock_timed(1, [] {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+                    return 0;
+                });
+        });
+        const bool ended = code_threads_end(ended0 + 1, 30000);
+        stop.store(true);
+        game.join();
+        must(ended, "the Deck, Auto, the level read back late: the rule began, and ended at someone else's level within 30 s");
+        calls_are("the Deck, Auto, the level read back late: the standard read, the rule's look, then someone else's level",
+                  seq({vk_props(), level_read(n, 48), kOpen, kFstat, kVersion, kAlloc, pstate(gpu_clock::STANDARD),
+                       fmt("fopen %s r (none)", kLevelPath), "pthread_create", level_read(n + 1, 48), level_read(n + 2, 48)}));
+        check(logged("the power level reads back the standard state: the rule begins") && sampling_at_sleep.load() > 0 &&
+                  logged("adaptive ends: the power level is manual") && !mkwvk::gpu_clock_adapting.load(),
+              "the Deck, Auto, the level read back late: the rule began, the waits sampled from then (BeanBot F3), its end logged");
     }
 
     // (SteamDeck=0 on another integrated AMD GPU, Adaptive: not the Deck)
