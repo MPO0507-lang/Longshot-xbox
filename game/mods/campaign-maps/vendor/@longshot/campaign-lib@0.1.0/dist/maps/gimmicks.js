@@ -8,7 +8,7 @@
 // `lights` say how one of the game's torches is lit by the campaign (one lit before, and lit again after a load; one lit
 // by a flag): the game's own fire put at its flame for a moment, as fire touching it lights it in the game.
 import files from "../data/files.js";
-import { At, GAME_NAME, list, number, object, optional, readFile, text } from "../data/read.js";
+import { At, GAME_NAME, list, number, object, optional, readFile, text, parsed } from "../data/read.js";
 /** The file, in the maps' folder. */
 export const GIMMICKS_FILE = "gimmicks.json";
 const TREE = /^AI\/[A-Za-z0-9_]{1,80}\.root\.ainb$/;
@@ -79,12 +79,12 @@ export function readGimmicksFile(file, value) {
 /** The maps' gimmicks, read from `dir` (the maps' folder): none when the campaign has no such file. */
 export function readGimmicks(dir) {
     const file = `${dir}/${GIMMICKS_FILE}`;
-    return files.exists(file) ? readGimmicksFile(file, JSON.parse(files.textSync(file))) : { on: [] };
+    return files.exists(file) ? readGimmicksFile(file, parsed(file, files.textSync(file))) : { on: [] };
 }
 /** The same, for the runtime (whose script reads files asynchronously). */
 export async function loadGimmicks(dir) {
     const file = `${dir}/${GIMMICKS_FILE}`;
-    return files.exists(file) ? readGimmicksFile(file, JSON.parse(await files.text(file))) : { on: [] };
+    return files.exists(file) ? readGimmicksFile(file, parsed(file, await files.text(file))) : { on: [] };
 }
 /** Every placement with `on`, its recipe found: a placement whose actor has none throws, naming it. */
 export function onParts(maps, g) {

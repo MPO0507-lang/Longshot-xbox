@@ -1,7 +1,7 @@
 # Edits of the game's maps
 
 This page is part of the maps submod (`system/campaign-maps`): an edit of a game map is its data, its content
-part applies it. The edit is made in Blender with the catalog submod's tool ([its docs](../../catalog/docs/catalog.md),
+part applies it. The edit is made in Blender with the catalog submod's tool ([its docs](../../../campaign-tools/catalog/docs/catalog.md),
 "Edit a game map").
 
 An edit changes one of the game's own maps where the game has it (`KakarikoVillage_Child`): a placement moved, turned,

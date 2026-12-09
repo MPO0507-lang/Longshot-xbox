@@ -2,7 +2,7 @@
 static body as the game will have it in the map (Longshot bakes it into the map's compound: `content`'s
 phive/shapes), a red wireframe at each actor's empty, in the collection "Game bodies (check)".
 
-    import sys; sys.path.insert(0, "<campaign>/mods/maps/tools"); import bodies; bodies.show()      # draw them
+    import sys; sys.path.insert(0, "<Longshot>/game/mods/campaign-maps/tools"); import bodies; bodies.show()      # draw them
     bodies.clear()                                                                       # take them away
 
 The shapes come from the player's own game through their Longshot (`mod bodies`: the program named by the LONGSHOT

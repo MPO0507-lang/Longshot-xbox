@@ -5,7 +5,7 @@
 // terrain, collision and baked light stay the game's. The maps submod's content part gives each layer's ops to
 // longshot/content's `patch` (`patchesOf`).
 import files from "../data/files.js";
-import { At, GAME_NAME, ID, assetFiles, dataDir, list, number, object, readFile, text } from "../data/read.js";
+import { At, GAME_NAME, ID, assetFiles, dataDir, list, number, object, readFile, text, parsed } from "../data/read.js";
 /** The folder of the campaign's edits of game maps, in its data folder. */
 export const MAPEDITS = "mapedits";
 export const LAYERS = ["static", "dynamic"];
@@ -90,7 +90,7 @@ export function readMapEdits() {
             return [];
         throw e;
     }
-    return assetFiles(() => listed, dataDir(MAPEDITS), "mapedit").map((file) => readMapEditFile(file, JSON.parse(files.textSync(file))));
+    return assetFiles(() => listed, dataDir(MAPEDITS), "mapedit").map((file) => readMapEditFile(file, parsed(file, files.textSync(file))));
 }
 /** A game map's folder under `Banc/`: its name without its age and variant (`KakarikoVillage_Adult_Alternative` is in
  *  `KakarikoVillage`), as `mod catalog` finds it. */

@@ -14,7 +14,7 @@ A prop is a decoration or an object of the campaign's own, made in Blender like 
   its own space (Blender's, metres) in place of its meshes' bounds (fewer boxes than its parts: `data/props/crate`, one).
 
 A map places one with an empty `prop = "<id>"` (`map_kit.prop(name, id, at, turn, scale)`, or the "Longshot campaign"
-asset library's Props, dragged in: the catalog submod's, [game/campaign-tools/catalog/docs/catalog.md](../../catalog/docs/catalog.md)), turned and sized as the empty. Its export (`game/mods/campaign-maps/tools/props.py`, from
+asset library's Props, dragged in: the catalog submod's, [game/campaign-tools/catalog/docs/catalog.md](../../../campaign-tools/catalog/docs/catalog.md)), turned and sized as the empty. Its export (`game/mods/campaign-maps/tools/props.py`, from
 `export_map`) draws the prop's meshes as the map's own look where it stands (a `presence`, `lens` or `room` on the
 empty passed on to them: a piece's file, a room's), its walls in `map.glb`; the empty itself is no node of the map. A
 prop changed is in every map at its next export (`make.py` or `export_map`). In Blender, the catalog submod's "Show" draws each

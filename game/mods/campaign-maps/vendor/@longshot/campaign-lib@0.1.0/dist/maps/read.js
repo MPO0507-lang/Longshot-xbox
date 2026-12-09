@@ -4,7 +4,7 @@
 // map is, places.ts; which map Link is in, names.ts). `dataDir` makes the folder each mod's own read: `data/maps` from
 // the campaign, `maps` from the submod anchored at its data.
 import files from "../data/files.js";
-import { assetFiles, dataDir } from "../data/read.js";
+import { assetFiles, dataDir, parsed } from "../data/read.js";
 import { liesFlag, pickupItem } from "../pickups/pickup.js";
 import { ANCHOR_OUT, SHELF, STAND_OUT, TAG_BACK, TAG_DOWN, shelfFlag, shelfSpot, shelves, soldOutFlag } from "../shops/shelf.js";
 import { glbJson, glbText, sceneNodes } from "./glb.js";
@@ -18,7 +18,7 @@ export const MAPS = "maps";
  *  shelf shops laid in them made what stands there. */
 export function readMaps(pickups = [], shops = []) {
     const maps = assetFiles(files.list, dataDir(MAPS), "map").map((file) => {
-        const data = readMapFile(file, JSON.parse(files.textSync(file)));
+        const data = readMapFile(file, parsed(file, files.textSync(file)));
         if (!files.exists(data.scene))
             throw new Error(`${file}: names ${data.scene}, which the campaign does not have`);
         const layout = layoutOf(data.scene, sceneNodes(glbJson(files.bytesSync(data.scene))));
@@ -71,7 +71,7 @@ export function withPickups(scene, layout, pickups) {
 export async function loadMaps(pause = () => Promise.resolve(), pickups = [], shops = []) {
     const out = [];
     for (const file of assetFiles(files.list, dataDir(MAPS), "map")) {
-        const data = readMapFile(file, JSON.parse(await files.text(file)));
+        const data = readMapFile(file, parsed(file, await files.text(file)));
         await pause();
         // (each step below in its own frame: made text, parsed, walked, laid, then the pickups and shelves added. Timed in
         // the game on the biggest map (Emberfall, an 80 KB scene): the text and its parse in one step ran 3 to 8 ms, the

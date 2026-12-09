@@ -3,7 +3,7 @@
 // a few lines of its own rather than the start submod's shared reader: the start names the maps (mapName), so maps
 // importing the start would make the two depend on each other.
 import files from "../data/files.js";
-import { dataDir } from "../data/read.js";
+import { dataDir, parsed } from "../data/read.js";
 /** A map's arrival point, as the start names it: `<map id>:<arrival>` (`emberfall:Gate`). */
 const ARRIVAL = /^[a-z][a-z0-9]*(-[a-z0-9]+)*:[A-Za-z][A-Za-z0-9_]*$/;
 /** The start's arrival: none when the campaign has no start, or its start names none (the start's own checks say
@@ -12,7 +12,7 @@ export function readBegin(read = files.textSync) {
     const file = `${dataDir("start")}/start.json`;
     if (!files.exists(file))
         return undefined;
-    const arrive = JSON.parse(read(file)).arrive;
+    const arrive = parsed(file, read(file)).arrive;
     if (typeof arrive !== "string" || !ARRIVAL.test(arrive))
         return undefined;
     const [map, start] = arrive.split(":");

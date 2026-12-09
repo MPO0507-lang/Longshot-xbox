@@ -4,7 +4,7 @@ exporter, with each object's custom properties kept (glTF `extras`): what src/ma
 In Blender: File > Export > glTF 2.0 (.glb), Format "glTF Binary", Include > Custom Properties ON, Transform > +Y Up
 ON, Data > Mesh > Apply Modifiers ON. Or, from a map's make script or Blender's Python console:
 
-    import sys; sys.path.insert(0, "<campaign>/mods/maps/tools"); from export_map import export; export("<campaign>/data/maps/<id>")
+    import sys; sys.path.insert(0, "<Longshot>/game/mods/campaign-maps/tools"); from export_map import export; export("<campaign>/data/maps/<id>")
 
 What an object is, by its custom properties (Object Properties > Custom Properties):
   actor = "Obj_Pot"            one of the game's actors placed there (by name only: no game mesh is ever in the file);
