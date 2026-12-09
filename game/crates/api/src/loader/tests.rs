@@ -1440,6 +1440,7 @@ fn a_queued_change_of_grants_keeps_what_another_change_added_since() {
         file_from: None,
         confined: false,
         seq: 0,
+        follow_up: false,
     };
     // (memory.read taken back while the Accept added exefs)
     assert_eq!(super::granted_now(Some(text.as_bytes()), &job("[\"memory.read\"]", "[]")), "[\"exefs\"]");

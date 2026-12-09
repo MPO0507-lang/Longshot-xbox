@@ -758,6 +758,8 @@ struct TrustJob {
     confined: bool,
     /// Its place in the order changes were asked: the newest of its copy's key is the one the loader still waits for.
     seq: u64,
+    /// Made again after a change not kept ([`Loader::trust_saved`]): not kept either, it is not made again in turn.
+    follow_up: bool,
 }
 
 /// The trust file as a change's writer left it under the profile's edit lock: the bytes it wrote, or the file it read
@@ -2552,6 +2554,7 @@ impl Loader {
             file_from: self.row(id).and_then(|i| self.rows[i].bound_from.clone()),
             confined: (self.cfg.sandboxed)(),
             seq,
+            follow_up: false,
         };
         self.trust_send(job);
     }
@@ -2651,8 +2654,12 @@ impl Loader {
             }
             // (a newer change of the copy is on its way, made from this one's value: one more after it, from what this one
             // was asked from to the latest, so what this one changed is made. Even when the latest is this one's list
-            // again: each change after it makes only what it changed, never this one's change)
+            // again: each change after it makes only what it changed, never this one's change. One more at most: a change
+            // made again and not kept is not made again in turn, else two failing behind each other never end. None in a
+            // confined game, whose every change asks the builder for its whole list: the newest asks for the latest)
             if newest.is_none()
+                && !job.follow_up
+                && !job.confined
                 && let Some(i) = at
             {
                 let latest = self.trust_queued[i].2.clone();
@@ -2667,6 +2674,7 @@ impl Loader {
                     file_from: job.file_from.clone(),
                     confined: job.confined,
                     seq,
+                    follow_up: true,
                 };
                 self.trust_send(again);
             }
