@@ -4,9 +4,9 @@
 // (game/crates/progress), the reads and writes api::services::progress_host's.
 
 import type { ProgressHostCatalog, ProgressHostUse, ProgressHostValues } from "longshot/progress-host";
-import { OPTION_BYTES, STATES, areaCount, areaRows, chestLabel, fit, flagKey, groupKey, groupTitle, hubSections, hubs, keyOf,
-  needsUses, partSections, placeOf, prizeHelp, readable, search, searchIndexer, foundRows, sectionCount, sectionRows, setBy,
-  stateText, storyRows, totals, wholePick } from "../src/view.ts";
+import { OPTION_BYTES, STATES, areaCount, areaRows, chestLabel, collectibleShows, collectiblesIndex, fit, flagKey, groupKey,
+  groupTitle, hubSections, hubs, keyOf, needsUses, pageScope, partSections, placeOf, prizeHelp, readable, scoped, search,
+  searchIndexer, foundRows, sectionCount, sectionRows, setBy, stateText, storyRows, totals, wholePick } from "../src/view.ts";
 
 type Game = any;
 type Assert = any;
@@ -248,6 +248,32 @@ export default {
     const rows = foundRows(CAT, VALUES, [...torch, ...search(made.out, "epona").found], tr);
     assert.deepEqual(rows.groups, [1], "a part: a link, apart");
     assert.deepEqual(rows.sections.map((s) => [s.title, s.items.map((i) => i.key)]), [["Waldtempel", [flagKey(9)]]]);
+  },
+
+  "a page's search: its own rows under their sections; Collectibles': the placements by name or area, of the kinds picked": async (_g: Game, assert: Assert) => {
+    const made = searchIndexer(CAT, [], tr);
+    while (!made.step(50));
+    const scope = pageScope(CAT, partSections(CAT, 0, tr), tr, [0]);
+    assert.equal(scope.get(0), "~Story", "the part's chapters: its Story");
+    const within = scoped(CAT, made.out, scope);
+    assert.ok(within.every((x) => x.group === undefined), "rows only: no part links on a part's page");
+    const torch = search(within, "torch").found;
+    assert.deepEqual(torch.map((x) => [x.flag, x.where]), [[9, scope.get(9)]], "under its section on the page");
+    assert.notEqual(scope.get(9), undefined);
+    assert.deepEqual(search(within, "mido").found, [], "another page's flag: not on this one");
+    assert.deepEqual(search(within, "fairy bow").found.map((x) => x.chest), [0], "its chests too");
+
+    const coll = collectiblesIndex(CAT, tr);
+    assert.deepEqual(search(coll, "skulltula").found.map((x) => [x.flag, x.where]),
+      [[5, "Forest Temple"], [7, "Kokiri Forest"]], "an unnamed placement too, under its area");
+    assert.deepEqual(search(coll, "kokiri heart").found.map((x) => x.flag), [6], "by its area's words too");
+    assert.deepEqual(search(coll, "range_bow").found.map((x) => x.chest), [0], "a chest by its game name");
+    const hearts = new Set(["heart"] as const);
+    assert.deepEqual(coll.filter((x) => collectibleShows(CAT, hearts, x)).map((x) => x.flag), [6], "the kinds picked");
+    const rows = foundRows(CAT, VALUES, search(coll, "skulltula").found, tr);
+    assert.deepEqual(rows.sections.map((s) => s.title), ["Forest Temple", "Kokiri Forest"]);
+    assert.equal(rows.sections[0]!.items[0]!.help, "~Ticked gives it, unticked takes it back (while the Debug tools are on).",
+      "a placement's row says what ticking it gives");
   },
 
   "a prize's row says what ticking it gives: the item by its name, an upgrade's sizes": async (_g: Game, assert: Assert) => {

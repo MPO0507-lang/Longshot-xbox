@@ -562,19 +562,29 @@ export function areaCount(cat: ProgressHostCatalog, values: ProgressHostValues |
 /** An area's rows (of the kinds picked: all while none is): its Gold Skulltulas, its pieces of heart (each numbered; a
  *  reward's named by its switch, one lying there by its map where the area has several), its chests (one holding a
  *  piece of heart also with the pieces of heart); and how many of them are done, for its title's value. */
+/** A placed collectible's row's help. */
+const GIVES = "Ticked gives it, unticked takes it back (while the Debug tools are on).";
+
+/** The labels of area `a`'s placed collectibles, in order: "Gold Skulltula 2", its game name when it has one, its map
+ *  when the area has several. */
+function placedLabels(cat: ProgressHostCatalog, a: ProgressHostArea, tr: Tr): string[] {
+  const maps = new Set(a.placed.map((p) => p.map)).size > 1;
+  const n = { skulltula: 0, heart: 0 };
+  return a.placed.map((p) => {
+    const what = p.kind === "skulltula" ? tr("Gold Skulltula") : tr("Piece of heart");
+    const name = nameOf(cat, p.flag);
+    return `${what} ${++n[p.kind]}${name ? `: ${readable(name)}` : maps ? ` (${p.map})` : ""}`;
+  });
+}
+
 export function areaRows(cat: ProgressHostCatalog, values: ProgressHostValues | null, a: ProgressHostArea, tr: Tr,
   picked: ReadonlySet<CollectibleKind> = new Set()): { items: ChecklistItem[]; done: number } {
   const items: ChecklistItem[] = [];
-  const maps = new Set(a.placed.map((p) => p.map)).size > 1;
-  const n = { skulltula: 0, heart: 0 };
-  const gives = tr("Ticked gives it, unticked takes it back (while the Debug tools are on).");
-  for (const p of a.placed) {
-    const what = p.kind === "skulltula" ? tr("Gold Skulltula") : tr("Piece of heart");
-    const name = nameOf(cat, p.flag);
-    const label = `${what} ${++n[p.kind]}${name ? `: ${readable(name)}` : maps ? ` (${p.map})` : ""}`;
+  const labels = placedLabels(cat, a, tr);
+  a.placed.forEach((p, i) => {
     if (shows(picked, p.kind))
-      items.push(flagRow(cat, values, p.flag, label, tr, gives));
-  }
+      items.push(flagRow(cat, values, p.flag, labels[i]!, tr, tr(GIVES)));
+  });
   for (const c of a.chests)
     if (chestShows(cat, picked, c))
       items.push(flagRow(cat, values, cat.chests[c]!.flag, chestLabel(cat, c, tr), tr,
@@ -589,13 +599,22 @@ export interface Findable {
   readonly group?: number;
   readonly chest?: number;
   readonly flag?: number;
+  /** A placed collectible's kind (Collectibles' search): its row says what ticking it gives. */
+  readonly kind?: CollectibleKind;
   readonly label: string;
   readonly where: string;
+  /** Its label and game name as the search compares them; `hay` adds its place. */
+  readonly own: string;
   readonly hay: string;
 }
 
 /** A text as the search compares it: lower case, its words apart (`_`, `.`, `·` and the like as spaces). */
 export const searchText = (s: string) => s.toLowerCase().replace(/[\s_.·:,()\-/]+/g, " ").trim();
+
+function findable(x: Omit<Findable, "own" | "hay">, name = ""): Findable {
+  const own = searchText(`${x.label} ${name}`);
+  return { ...x, own, hay: `${own} ${searchText(x.where)}` };
+}
 
 /** Progress's search index, made `step(n)` things at a time (a slice a frame: the whole of it at once, some 3,500
  *  labels, would cost the script more than a frame may): its parts, then its chests, then its other named flags. `hubs`:
@@ -622,8 +641,7 @@ export function searchIndexer(cat: ProgressHostCatalog, hubs: readonly Hub[], tr
   const chestsEnd = groupsEnd + cat.chests.length;
   const end = chestsEnd + cat.flags.name.length;
   let at = 0;
-  const add = (x: Omit<Findable, "hay">, name = "") =>
-    out.push({ ...x, hay: searchText(`${x.label} ${name} ${x.where}`) });
+  const add = (x: Omit<Findable, "own" | "hay">, name = "") => out.push(findable(x, name));
   return {
     out,
     /** `n` more made: whether the index is whole. */
@@ -695,9 +713,61 @@ export function foundRows(cat: ProgressHostCatalog, values: ProgressHostValues |
       const chest = cat.chests[x.chest]!;
       items.push(flagRow(cat, values, chest.flag, x.label, tr, givesHelp(chest.gives, tr) || undefined));
     } else if (x.flag !== undefined) {
-      items.push(flagRow(cat, values, x.flag, x.label, tr,
-        [prizeHelp(cat, x.flag, tr), nameOf(cat, x.flag)].filter((s) => s).join(" ")));
+      items.push(flagRow(cat, values, x.flag, x.label, tr, x.kind ? tr(GIVES)
+        : [prizeHelp(cat, x.flag, tr), nameOf(cat, x.flag)].filter((s) => s).join(" ")));
     }
   }
   return { groups, sections: [...by].map(([title, items]) => ({ title, items })) };
 }
+
+/** A page's own search: each flag and chest on it, by its flag, to the title of its section there (`story`: a part's
+ *  chapters, under "Story"). */
+export function pageScope(cat: ProgressHostCatalog, secs: readonly PageSection[], tr: Tr,
+  story: readonly number[] = []): Map<number, string> {
+  const by = new Map<number, string>();
+  for (const f of story)
+    by.set(f, tr("Story"));
+  for (const s of secs) {
+    const title = s.named ? s.title : tr(s.title);
+    for (const f of s.flags)
+      if (!by.has(f))
+        by.set(f, title);
+    for (const c of s.chests) {
+      const f = cat.chests[c]!.flag;
+      if (!by.has(f))
+        by.set(f, title);
+    }
+  }
+  return by;
+}
+
+/** What of `index` is on a page (`scope`, `pageScope`'s), each under its section there: its rows, no parts. */
+export function scoped(cat: ProgressHostCatalog, index: readonly Findable[], scope: ReadonlyMap<number, string>):
+  Findable[] {
+  const out: Findable[] = [];
+  for (const x of index) {
+    const f = x.chest !== undefined ? cat.chests[x.chest]!.flag : x.flag;
+    const where = f === undefined ? undefined : scope.get(f);
+    if (where !== undefined)
+      out.push({ ...x, where, hay: `${x.own} ${searchText(where)}` });
+  }
+  return out;
+}
+
+/** Collectibles' search index: each area's Gold Skulltulas, pieces of heart and chests, as its rows name them, under
+ *  the area (an unnamed placement too, which Progress's index leaves out). */
+export function collectiblesIndex(cat: ProgressHostCatalog, tr: Tr): Findable[] {
+  const out: Findable[] = [];
+  for (const a of cat.areas) {
+    const labels = placedLabels(cat, a, tr);
+    a.placed.forEach((p, i) =>
+      out.push(findable({ flag: p.flag, kind: p.kind, label: labels[i]!, where: a.name }, nameOf(cat, p.flag))));
+    for (const c of a.chests)
+      out.push(findable({ chest: c, label: chestLabel(cat, c, tr), where: a.name }, cat.chests[c]!.item));
+  }
+  return out;
+}
+
+/** Whether a thing of Collectibles' index shows with the kinds `picked` (as its row in its area would). */
+export const collectibleShows = (cat: ProgressHostCatalog, picked: ReadonlySet<CollectibleKind>, x: Findable) =>
+  x.chest !== undefined ? chestShows(cat, picked, x.chest) : shows(picked, x.kind ?? "chest");

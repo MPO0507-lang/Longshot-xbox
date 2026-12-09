@@ -104,7 +104,10 @@ A placement's Bool64 is in a save only once the game has made its entry (the fir
 collected), and the game has no setter that adds one: until then its row says it is not in this save yet.
 
 Progress's search field finds the parts, side quests and flags a word is in (their names, their sections, what they
-give), from an index made a slice a frame (`SEARCH_STEP` things) so the script stays within its time.
+give), from an index made a slice a frame (`SEARCH_STEP` things) so the script stays within its time. A part's page and
+another flags' page have the same field over their own rows (`pageScope`, `scoped`: the index's things on the page, each
+under its section there), and Collectibles one over its rows (`collectiblesIndex`: an unnamed placement too, which
+Progress's index leaves out), of the kinds picked. Each page keeps its own query.
 
 Changes are made only while a save is played (`state().play`: the game in play or paused).
 

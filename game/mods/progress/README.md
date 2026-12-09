@@ -18,7 +18,9 @@ mods' UI in two slots of the Insert menu (`progress` and `collectibles` of `syst
 - A chest's or a collectible's row ticked gives what it holds (its item, its rupees or ammunition, a Gold Skulltula's
   token, a piece of heart, its dungeon's key, map, compass or boss key), unticked takes it back; so does a mini-game's
   or a reward's switch whose prize no chest gives (a bottle, a scale, the next quiver or bag, a wallet).
-- **Search:** Progress's field above the list finds the parts, side quests and flags a word is in.
+- **Search:** Progress's field above the list finds the parts, side quests and flags a word is in; on a part's page or
+  another flags' page it finds that page's rows, each under its section; on Collectibles, the Gold Skulltulas, pieces of
+  heart and chests by their names or area (of the kinds picked).
 
 What the pages list (`longshot/progress-host`'s catalog) is made by the game from the player's own files, once per game
 version and language, and kept in the game folder's `cache/progress/`. The pages never poll: they read the values again

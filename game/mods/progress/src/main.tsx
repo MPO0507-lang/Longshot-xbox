@@ -7,9 +7,11 @@
 // from the game's logic files and event flows), the boss's last. The flags no part lists have a page for each area.
 // Progress's search (over its list): a part, a chest or a flag by its words, its game name or where it is, anywhere in
 // the pages (the overworld's chests too); each found as a row to tick, under where it is, a part as a link to its page.
+// A part's page and another flags' page search their own rows, each under its section; each page keeps its query.
 // Collectibles: how many Gold Skulltulas, pieces of heart and chests are done, each a filter (picked, the areas show
-// that kind alone), then each area with them, a row each. A chest's or a collectible's row ticked gives what it holds
-// (an item, an amount, a token, a piece of heart, a dungeon's key), unticked takes it back.
+// that kind alone), then each area with them, a row each; its search finds them by name or area (unnamed ones too).
+// A chest's or a collectible's row ticked gives what it holds (an item, an amount, a token, a piece of heart, a dungeon's
+// key), unticked takes it back.
 //
 // What the pages list is made by the game from the player's own files, once per game version and language, and kept
 // in its cache (longshot/progress-host's catalog: made the first time the menu is open with the Debug tools on, so a
@@ -27,8 +29,9 @@ import { t } from "longshot/i18n";
 import log from "longshot/log";
 import { after, every } from "longshot/time";
 import {
-  COLLECTIBLE_KINDS, SLOTS, areaCount, areaRows, foundRows, groupTitle, hubSections, hubs, keyOf, nameOf, needsUses,
-  partSections, search, searchIndexer, sectionCount, sectionRows, stateText, storyRows, totals, wholePick,
+  COLLECTIBLE_KINDS, SLOTS, areaCount, areaRows, collectibleShows, collectiblesIndex, foundRows, groupTitle, hubSections,
+  hubs, keyOf, nameOf, needsUses, pageScope, partSections, scoped, search, searchIndexer, sectionCount, sectionRows,
+  stateText, storyRows, totals, wholePick,
 } from "./view.ts";
 import type { CollectibleKind, Findable, Hub, PageSection } from "./view.ts";
 
@@ -402,15 +405,41 @@ const indexSubscribe = (f: () => void) => {
 
 /** What the search finds: the parts as links, then the rows under where each is (drawn again when the query, the index
  *  or one of the found rows' values moves). */
-function FoundList({ cat, values, query }: Of & { query: string }): UiNode {
+/** What `query` finds in Progress's index; `scope` (a part's or another page's, `pageScope`'s): only that page's rows,
+ *  each under its section there. */
+function FoundList({ cat, values, query, scope }:
+  Of & { query: string; scope?: ReadonlyMap<number, string> | null }): UiNode {
   const index = useSyncExternalStore(indexSubscribe, () => (indexMade?.cat === cat ? indexMade.index : null))
     ?? indexOf(cat);
-  const hits = useMemo(() => (index ? search(index, query) : null), [index, query]);
+  const within = useMemo(() => (index && scope ? scoped(cat, index, scope) : index), [cat, index, scope]);
+  const hits = useMemo(() => (within ? search(within, query) : null), [within, query]);
   if (!hits)
     return <Note tone="muted">{t("Getting the search ready...")}</Note>;
   if (!hits.found.length)
     return <Note tone="muted">{t("Nothing found.")}</Note>;
   return <FoundRows cat={cat} values={values} found={hits.found} more={hits.more} />;
+}
+
+/** What `query` finds among Collectibles' rows, of the kinds `picked` (all while none is). */
+function CollectiblesFound({ cat, values, query, picked }:
+  Of & { query: string; picked: ReadonlySet<CollectibleKind> }): UiNode {
+  const index = useMemo(() => collectiblesIndex(cat, t), [cat]);
+  const within = useMemo(() => (picked.size ? index.filter((x) => collectibleShows(cat, picked, x)) : index),
+    [cat, index, picked]);
+  const hits = useMemo(() => search(within, query), [within, query]);
+  if (!hits.found.length)
+    return <Note tone="muted">{t("Nothing found.")}</Note>;
+  return <FoundRows cat={cat} values={values} found={hits.found} more={hits.more} />;
+}
+
+/** A page's search field. */
+function SearchBox({ value, onChange, help }: { value: string; onChange: (s: string) => void; help: string }): UiNode {
+  const name = t("Search");
+  return (
+    <SearchField value={value} label={name} placeholder={name} onChange={onChange}
+      help={`${help} ${t("Press Enter to type, or the keyboard button beside it with a controller.")}`}
+      keyboardLabel={t("On-screen keyboard")} spaceLabel={t("Space")} deleteLabel={t("Delete")} />
+  );
 }
 
 const foundFlags = (cat: ProgressHostCatalog, found: readonly Findable[]) =>
@@ -442,26 +471,35 @@ function ProgressPage(): UiNode {
   const to = useSyncExternalStore(atSubscribe, () => at);
   // (drawn again once the other flags' pages are made)
   useSyncExternalStore(hubsSubscribe, () => hubsMade);
-  const [query, setQuery] = useState("");
+  // (each page keeps its own query: the list's searches everything, a part's or another page's its own rows)
+  const [queries, setQueries] = useState<Readonly<Record<string, string>>>({});
   const cat = n.catalog;
+  const part = cat && to && "part" in to && cat.groups[to.part] ? to.part : undefined;
+  const hub = cat && to && "hub" in to ? hubsOf(cat)?.find((h) => h.key === to.hub) : undefined;
+  const page = part !== undefined ? `part:${part}` : hub ? `hub:${hub.key}` : "";
+  const query = queries[page] ?? "";
+  const asked = query.trim() !== "";
+  // (a page's rows by its sections, made only while it is searched)
+  const scope = useMemo(() => {
+    if (!cat || !asked)
+      return null;
+    if (part !== undefined)
+      return pageScope(cat, partSections(cat, part, t), t, storyFlags(cat, part));
+    return hub ? pageScope(cat, hubSections(cat, hub, t), t) : null;
+  }, [cat, part, hub, asked]);
   if (!cat)
     return <Column><Lines n={n} /></Column>;
-  const hub = to && "hub" in to ? hubsOf(cat)?.find((h) => h.key === to.hub) : undefined;
-  const name = t("Search");
+  const setQuery = (s: string) => setQueries((q) => ({ ...q, [page]: s }));
   return (
     <Column>
       <Lines n={n} />
-      {to && "part" in to && cat.groups[to.part] ? <PartPage cat={cat} values={n.values} g={to.part} />
+      <SearchBox value={query} onChange={setQuery} help={page
+        ? t("Finds a row of this page by its words, its name in the game or its section.")
+        : t("Finds a part, a chest or a flag anywhere in these pages, by its words, its name in the game or where it is.")} />
+      {asked ? <FoundList cat={cat} values={n.values} query={query} scope={scope} />
+        : part !== undefined ? <PartPage cat={cat} values={n.values} g={part} />
         : hub ? <HubPage cat={cat} values={n.values} hub={hub} />
-        : (
-          <>
-            <SearchField value={query} label={name} placeholder={name} onChange={setQuery}
-              help={t("Finds a part, a chest or a flag anywhere in these pages, by its words, its name in the game or where it is. Press Enter to type, or the keyboard button beside it with a controller.")}
-              keyboardLabel={t("On-screen keyboard")} spaceLabel={t("Space")} deleteLabel={t("Delete")} />
-            {query.trim() !== "" ? <FoundList cat={cat} values={n.values} query={query} />
-              : <PartsList cat={cat} values={n.values} made={hubsMade?.cat === cat} />}
-          </>
-        )}
+        : <PartsList cat={cat} values={n.values} made={hubsMade?.cat === cat} />}
     </Column>
   );
 }
@@ -469,6 +507,7 @@ function ProgressPage(): UiNode {
 function CollectiblesPage(): UiNode {
   const n = useSyncExternalStore(subscribe, snapshot);
   const [picked, setPicked] = useState<ReadonlySet<CollectibleKind>>(() => new Set());
+  const [query, setQuery] = useState("");
   const cat = n.catalog;
   if (!cat)
     return <Column><Lines n={n} /></Column>;
@@ -487,6 +526,8 @@ function CollectiblesPage(): UiNode {
   return (
     <Column>
       <Lines n={n} />
+      <SearchBox value={query} onChange={setQuery}
+        help={t("Finds a Gold Skulltula, a piece of heart or a chest by its words, its name in the game or its area (of the kinds picked below).")} />
       <Section title={t("Found")} collapsible={false}>
         {/* (wrapped: the three counts are wider than the menu's page short of an ultrawide screen) */}
         <Row wrap>
@@ -499,11 +540,13 @@ function CollectiblesPage(): UiNode {
           ))}
         </Row>
       </Section>
-      <Section title={t("Areas")} collapsible={false}>
-        {shown.map(([a, c]) => (
-          <AreaSection key={a.folder} cat={cat} values={n.values} a={a} picked={picked} count={count(c)} />
-        ))}
-      </Section>
+      {query.trim() !== "" ? <CollectiblesFound cat={cat} values={n.values} query={query} picked={picked} /> : (
+        <Section title={t("Areas")} collapsible={false}>
+          {shown.map(([a, c]) => (
+            <AreaSection key={a.folder} cat={cat} values={n.values} a={a} picked={picked} count={count(c)} />
+          ))}
+        </Section>
+      )}
     </Column>
   );
 }
