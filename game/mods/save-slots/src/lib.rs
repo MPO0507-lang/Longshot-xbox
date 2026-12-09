@@ -98,7 +98,7 @@ mod tests {
         for (s, _) in hooks::ENGINE_CALLBACKS {
             assert!(!hooks::HANDLERS.iter().any(|(h, ..)| h == s), "{s}");
         }
-        assert_eq!(hooks::ENGINE_CALLBACKS.len() + hooks::HANDLERS.len(), 26, "its 22 sites and 2 of the core's");
+        assert_eq!(hooks::ENGINE_CALLBACKS.len() + hooks::HANDLERS.len(), 28, "its 24 sites and 4 of the core's");
     }
 
     /// #3509: the game makes a record's "CaptionData" heap only while its own parent has room (its first 13 records),

@@ -13,7 +13,7 @@ by the mod's `system = { titleSkip = "skip_title_screen" }` in `mod.toml` while 
 reads the result (`saves.titleSkip()`) and turns the row off when there was no save to start in:
 
 1. **Candidates** need nonempty `progress.sav` and `caption.sav` files. The game checks its six Normal records.
-   With Save slots it checks the first 13 Normal records (folders 00–05 and even numbers 12–24).
+   With Save slots it checks all 50 Normal records (folders 00–05 and even numbers 12–98).
    Master Quest and later records lack caption heaps and are excluded.
 2. **An explicit launcher slot** (`HOS_START_SLOT`) keeps the original title graph. At the title's button wait
    the game selects that card before redirecting Continue to load. If the card cannot be selected the title
