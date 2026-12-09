@@ -1178,6 +1178,79 @@ mod tests {
         assert_eq!(v.field("key"), Some(&Value::String("k".into())));
     }
 
+    /// The game's report of the add a grant of `tag` made, as a poll gives it (the mod and key not yet filled).
+    fn added(tag: u32) -> (EventId, Value, u32) {
+        let ev =
+            ItemGrantedEvent { item: "Item_Bomb".into(), count: 1, reason: ItemReason::Script, r#mod: None, key: None };
+        (EventId::ItemsGranted, ev.to_value(), tag)
+    }
+
+    /// A test's grant given out of the queue's order (it waited on a full pouch while 64 later ones were given and
+    /// reported), its run ended before its own add was reported: its `items.granted` still names the mod and key.
+    #[test]
+    fn a_test_grant_reported_after_many_others_still_names_its_mod_at_the_runs_end() {
+        let main = MainThread::for_tests();
+        let mut s = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
+        let mut h = Host(std::sync::Arc::default());
+        let id = ModId::new("tests:me/mod");
+        for n in 0..=RECENT {
+            let mut cx = CallCx::on_main(&main, &id, &mut h);
+            let p = cx.host.promise();
+            let opts = GrantOptions { count: None, key: Some(format!("k{n}")) };
+            ItemsApi::grant(&s, &mut cx, "Item_Bomb", &opts, p).unwrap();
+        }
+        for (n, g) in s.items.get_mut().grants.iter_mut().enumerate() {
+            (g.state, g.tag) = (GrantState::Given, u32::try_from(n).unwrap() + 1);
+        }
+        let mut told = Told::default();
+        let later = (2..=u32::try_from(RECENT).unwrap() + 1).map(added).collect();
+        s.items_apply(Seen { out: later, ..Seen::default() }, &main, &mut told);
+        s.mod_stopped(&main, &id);
+        s.items_apply(Seen { out: vec![added(1)], ..Seen::default() }, &main, &mut told);
+        let v = told.0.last().unwrap();
+        assert_eq!(v.field("mod"), Some(&Value::String("me/mod".into())));
+        assert_eq!(v.field("key"), Some(&Value::String("k0".into())));
+    }
+
+    /// The mod's own grant of no slot, bound to a slot where only a test's row has its key: queued there, not
+    /// `known` (the test's row goes when its run ends, and never goes in the file).
+    #[test]
+    fn a_mods_own_grant_bound_is_not_known_by_a_tests_row() {
+        let main = MainThread::for_tests();
+        let mut s = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
+        let mut h = Host(std::sync::Arc::default());
+        for (caller, key) in [("tests:me/mod", "t"), ("me/mod", "k")] {
+            let id = ModId::new(caller);
+            let mut cx = CallCx::on_main(&main, &id, &mut h);
+            let p = cx.host.promise();
+            let opts = GrantOptions { count: None, key: Some(key.into()) };
+            ItemsApi::grant(&s, &mut cx, "Item_Bomb", &opts, p).unwrap();
+        }
+        let it = s.items.get_mut();
+        // (the test's grant given in slot 1's play: its key the same as the mod's)
+        (it.grants[0].state, it.grants[0].slot, it.grants[0].key) = (GrantState::Given, Some(1), "k".into());
+        it.bind(1);
+        let mine: Vec<_> = it.grants.iter().filter(|g| !g.from_tests).map(|g| (g.state, g.slot)).collect();
+        assert_eq!(mine, [(GrantState::Queued, Some(1))], "the mod's grant waits in slot 1");
+    }
+
+    /// The mod's own grant made while a test's row has its key: queued, not `known`.
+    #[test]
+    fn a_mods_own_grant_is_not_known_by_a_tests_row() {
+        let main = MainThread::for_tests();
+        let mut s = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
+        let mut h = Host(std::sync::Arc::default());
+        for caller in ["tests:me/mod", "me/mod"] {
+            let id = ModId::new(caller);
+            let mut cx = CallCx::on_main(&main, &id, &mut h);
+            let p = cx.host.promise();
+            let opts = GrantOptions { count: None, key: Some("k".into()) };
+            ItemsApi::grant(&s, &mut cx, "Item_Bomb", &opts, p).unwrap();
+        }
+        let rows: Vec<_> = s.items.get_mut().grants.iter().map(|g| g.from_tests).collect();
+        assert_eq!(rows, [true, false], "the mod's grant queued beside the test's");
+    }
+
     /// A test's grant, given with no slot yet, bound to a slot where the mod's own grant has its key: the mod's row
     /// stays, so the file still knows the key there.
     #[test]
