@@ -494,9 +494,11 @@ pub fn put_read(base: Archive<'_>, puts: &[Put<'_>], limit: usize) -> Result<Put
     if changed == 0 {
         return Ok(PutOutput { archive: None, status });
     }
-    let mut out: Vec<Node<'_>> = b.v.iter().chain(&added).copied().collect();
-    inputs += out.iter().map(|n| u64::from(n.align) - 1).sum::<u64>();
     inputs += added.iter().map(|n| 16 + ((n.name.len() + 4) & !3) as u64).sum::<u64>();
+    // (the read's own nodes, the added ones after them: none copied)
+    let mut out: Vec<Node<'_>> = b.v;
+    out.extend(added);
+    inputs += out.iter().map(|n| u64::from(n.align) - 1).sum::<u64>();
     let archive = arc_write(&mut out, b.key, b.version, (limit as u64).min(inputs))?;
     Ok(PutOutput { archive: Some(archive), status })
 }
