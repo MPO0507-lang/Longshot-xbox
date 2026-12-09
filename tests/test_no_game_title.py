@@ -36,12 +36,15 @@ ALLOWED_FILES = {
     "game/crates/progress/strings/en.json": "the Progress lines' texts: the game's characters and items, as the game "
                                             "shows them to the player",
     "game/crates/progress/strings/fr.json": "the same texts in French",
+    "game/modapi/flag-names.tsv": "the game's own flag names (some name the princess), and a save editor's repository "
+                                  "in its credits",
 }
 
 # Spans allowed anywhere: names that are not ours to change.
 ALLOWED_SPANS = re.compile("|".join((
     r"o{2}t-save-backups",            # the old save script's backup folder, on players' disks
     r"o{2}t-recomp",                  # an upstream project's name
+    r"O{2}T-SW2SE",                   # a save editor's repository, credited for flag names
     r"o{2}t-gather-fix",              # a contributor's fork's branch
     _Z.lower() + r"-o{2}t-oz",        # RenoDX's mod for the game: its folder in RenoDX's repository
     _Z.lower() + r"-totk",            # another port's folder (TOTKPort)
