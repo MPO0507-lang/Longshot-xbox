@@ -1,0 +1,77 @@
+// The items system's content part: every tier of every `data/items/<id>/item.json` made an item of the game, at the game's
+// start (the campaign's content module runs it). What it made is told back by id, for the tests.
+
+import { has } from "longshot";
+import { changeActor, item, model, text } from "longshot/content";
+
+import { HIDDEN, gameId } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
+import type { Item, Tier } from "@longshot/campaign-lib/items/item";
+
+export { readItems } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
+
+/** Every tier made an item: `{ "<tier id>": "<its game name>" }`. */
+export function declareItems(items: readonly Item[]): { readonly [tier: string]: string } {
+  const made: { [tier: string]: string } = {};
+  for (const it of items) {
+    for (const tier of it.tiers) {
+      // (a tier that is the game's own item makes none: the game's is given)
+      if (tier.game !== undefined) {
+        made[tier.id] = tier.game;
+        continue;
+      }
+      if (tier.takes !== undefined) {
+        made[tier.id] = takeOver(tier.takes, tier);
+        continue;
+      }
+      made[tier.id] = item({
+        id: gameId(tier.id),
+        from: it.from,
+        name: tier.name,
+        ...(tier.description ? { description: tier.description } : {}),
+        ...(tier.getMessage ? { getMessage: tier.getMessage } : {}),
+        ...(tier.icon ? { icon: tier.icon } : {}),
+        ...(it.slot === "shared" ? { slot: { with: it.from } } : {}),
+        // (a place of its own in the item selector, where the game has them: the tier's game name its slot's id)
+        ...(it.slot === "own" && has("content.item.independentSlot") ? { slot: { id: gameId(tier.id) } } : {}),
+        ...(tier.model ? { model: gameModel(tier.id, tier.model) } : {}),
+        ...(!tier.model && (tier.mesh ?? it.mesh) ? { params: HIDDEN } : {}),
+      });
+    }
+  }
+  return made;
+}
+
+/** A tier's look made a game model (its `model`): the model's game name. */
+function gameModel(tier: string, m: NonNullable<Tier["model"]>): string {
+  return model({
+    id: gameId(tier),
+    gltf: m.gltf,
+    from: m.from,
+    ...(m.wears ? { wears: m.wears } : {}),
+    ...(Object.keys(m.skin).length ? { skin: m.skin } : {}),
+  });
+}
+
+/** The pause menu's and the get box's texts of every item, the game's file. */
+const POUCH = "ActorMsg/PouchContent.msbt";
+const GUIDE = "LayoutMsg/ActionGuide_00.msbt";
+
+/** A tier that takes over one of the game's items: the game's actor changed while the campaign is played (its icon, its
+ *  look made a game model), and its texts the tier's, on the game's own labels (`<actor>_Name`, `_Caption`,
+ *  `_GetCaption`, `_GetMessage`: as `item()` writes an item's), and its equip card's (the action guide's `Title_` and
+ *  `Msg_` of its `guide`). Its enum, slot, use and get demo stay the game's. */
+function takeOver(actor: string, tier: Tier): string {
+  const look = tier.model ? gameModel(tier.id, tier.model) : undefined;
+  if (look || tier.icon) changeActor({ actor, ...(look ? { model: look } : {}), ...(tier.icon ? { icon: tier.icon } : {}) });
+  text({ file: POUCH, label: `${actor}_Name`, text: tier.name });
+  if (tier.description) {
+    text({ file: POUCH, label: `${actor}_Caption`, text: tier.description });
+    text({ file: POUCH, label: `${actor}_GetCaption`, text: tier.description });
+  }
+  text({ file: POUCH, label: `${actor}_GetMessage`, text: tier.getMessage ?? tier.name });
+  if (tier.guide) {
+    text({ file: GUIDE, label: `Title_${tier.guide.name}`, text: tier.name });
+    text({ file: GUIDE, label: `Msg_${tier.guide.name}`, text: tier.guide.text });
+  }
+  return actor;
+}

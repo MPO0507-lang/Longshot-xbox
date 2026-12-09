@@ -1,0 +1,17 @@
+# A campaign whose one item file is not JSON (a trailing comma), for test/data.test.ts: the start names the file.
+
+id = "test/fixture-not-json"
+name = "Not JSON"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-items >= 0.1.0"]
+
+[campaign]
+title = "Not JSON"
+
+[game]
+builds = ["*"]

@@ -1,0 +1,9 @@
+{
+  "format": "flame.item/1",
+  "id": "fairy-kid-mask",
+  "x-what": "The game's own amiibo mask for a Link figure: the Fairy-Kid Mask, a head armor the people Link meets remark on. Which figures the game takes is read from the masks' own texts (Link's mask, Zelda's), not checked figure by figure.",
+  "kind": "tool",
+  "from": "Armor_Child_Mask_Amiibo0",
+  "tiers": [{ "id": "fairy-kid-mask", "game": "Armor_Child_Mask_Amiibo0" }],
+  "amiibo": [{ "character": "0100", "name": "Link" }]
+}

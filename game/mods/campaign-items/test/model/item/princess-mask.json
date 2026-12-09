@@ -1,0 +1,9 @@
+{
+  "format": "flame.item/1",
+  "id": "princess-mask",
+  "x-what": "The game's own amiibo mask for a Zelda figure: the Princess Mask. Read from the masks' own texts, not checked figure by figure.",
+  "kind": "tool",
+  "from": "Armor_Child_Mask_Amiibo1",
+  "tiers": [{ "id": "princess-mask", "game": "Armor_Child_Mask_Amiibo1" }],
+  "amiibo": [{ "character": "0101", "name": "Zelda" }]
+}

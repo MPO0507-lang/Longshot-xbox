@@ -1,0 +1,17 @@
+# A tiny campaign for this mod's tests run alone (test/fixture.test.ts): one asset of each structure the mod reads,
+# in the campaign's data folder, as Flame of Hope lays them out.
+id = "test/fixture"
+name = "Fixture"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-items >= 0.1.0"]
+
+[campaign]
+title = "Fixture"
+
+[game]
+builds = ["*"]

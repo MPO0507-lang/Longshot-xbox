@@ -1,0 +1,7 @@
+{
+  "format": "flame.item/1",
+  "id": "broken",
+  "kind": "key",
+  "from": "Item_Sword_Giant",
+  "tiers": [{ "id": "broken", "game": "Item_Sword_Giant" }],
+}

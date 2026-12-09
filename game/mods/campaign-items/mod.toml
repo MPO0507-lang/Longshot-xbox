@@ -1,0 +1,27 @@
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+# The campaign's items: a submod of the campaign (inline, game/mods/campaign-items), anchored at the campaign's data folder so it
+# makes and plays the items of whichever campaign it is played with (data/items: game/mods/campaign-items/docs/item.md). Its content
+# module makes each tier an item of the game; its entry draws the tiers' meshes (look, mount), their effects (the spin
+# halo, the blade's flames) and their shots, and upgrades a tier on its flags (runtime). The other systems name its
+# items without calling it (src/items/catalog.ts: own, tierGameName); the pickups tell it what lies in the maps
+# (`lieAs`). What the other systems use of
+# it is its shared code (game/campaign-lib/src/items/: the items' reader, the purse, a gift's reader).
+id = "system/campaign-items"
+name = "Mapmaking toolbox: Items"
+version = "0.1.0"
+description = "The campaign's items: each tier an item of the game, drawn by its own mesh, its effects and shots."
+author = "Longshot"
+license = "GPL-3.0-or-later"
+api = "0.1"
+runtime = "js"
+anchor = "data"
+content = "src/content.ts"
+entry = "src/main.tsx"
+permissions = ["actors.read", "actors.write", "audio", "content.add", "gfx.world", "input.read", "input.write", "items.grant", "items.read", "state.read", "state.write", "storage", "ui.settings", "ui.window"]
+exports = ["fitMount", "lieAs", "stageLook"]
+dependencies = ["system/campaign-flags >= 0.1.0"]
+multiplayer = "all"
+system = { enabled = "with-mods", required = false }
+
+[game]
+builds = ["*"]

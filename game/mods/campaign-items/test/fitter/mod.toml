@@ -1,0 +1,14 @@
+# A mod of the items' tests: another mod's way to the items' export `fitMount` (a test has its own copy of the mod's
+# modules, so it cannot fit a look itself). It fits the Ember Blade's mounts when Link has 777 rupees: the test's sign.
+id = "local/campaign-items-fitter"
+name = "Items fitter (test)"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.ts"
+permissions = ["state.read"]
+dependencies = ["system/campaign-items >= 0.1.0"]
+multiplayer = "all"
+
+[game]
+builds = ["*"]
