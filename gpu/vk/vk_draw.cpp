@@ -72,6 +72,7 @@
 #include "vk_fsr3fi.h"     // (frames_wanted)
 #include "vk_fsr3.h"          // (AMD FSR 3.1 in the gameplay upscale's place)
 #include "vk_fsr3_inputs.h"
+#include "jitter_tie_bias.h"   // (dynamic_state: the see-through effects laid on a surface, with the jitter on)
 #include "reactive_policy.h"
 #include "upscaler_rows.h"
 #include "linux_pressure.h"
@@ -7743,6 +7744,27 @@ int dyn_pack(const NvnState& s, const Targets& at, VkPrimitiveTopology topo, boo
 }
 
 /// p: the draw's program, for its dynamic write masks
+/// (longshot) Whether a temporal upscaler's camera jitter is on this frame: the chain's, else FSR 3.1's own inputs', as the
+/// host is given it (jitter_option in vk_replay.cpp). Asked once a frame and recording thread: each asks a lock
+bool tie_jitter_on() {
+    thread_local uint64_t frame = ~0ull;
+    thread_local bool on = false;
+    const uint64_t now = texture_frame_no();
+    if (frame != now) frame = now, on = temporal_jitter_size(0) != 0 || fsr3_inputs::jitter_size(0) != 0;
+    return on;
+}
+
+/// (longshot) Whether depth is this frame's scene depth (temporal_scene_depth_is, under the chain's lock): asked again only
+/// for another depth or another frame
+bool tie_scene_depth(const Texture* depth) {
+    thread_local uint64_t frame = ~0ull;
+    thread_local const Texture* last = nullptr;
+    thread_local bool is = false;
+    const uint64_t now = texture_frame_no();
+    if (frame != now || last != depth) frame = now, last = depth, is = depth && temporal_scene_depth_is(depth);
+    return is;
+}
+
 void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, bool mesh, const Program& p) {
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
     CmdBound& cb = bound();   // (once, as the pass)
@@ -7840,6 +7862,26 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
             d.dop = VK_COMPARE_OP_LESS_OR_EQUAL;
             d.bias_en = VK_TRUE;
             d.bias[0] = -eq_bias, d.bias[1] = 0.0f, d.bias[2] = 0.0f;
+        }
+        // (longshot) A see-through effect the game lays on a surface with no bias of its own (the Chamber of Sages' light
+        // wall on the platform's rim) gets the game's own decal bias while a temporal upscaler's camera jitter is on: the two
+        // equal depths' winner then no longer flips with the jitter step (jitter_tie_bias.h). RX_VK_JITTER_TIE_BIAS=0: off
+        static const bool tie_on = [] {
+            const char* e = getenv("RX_VK_JITTER_TIE_BIAS");
+            return !(e && env_value_off(e));
+        }();
+        if (tie_on && blends && d.dt && !d.dw) {
+            jitter_tie::Draw tie;
+            tie.tests = true, tie.writes = false, tie.blends = true;
+            tie.own_bias = s.poly.offset_en != 0;
+            tie.nearer_wins = d.dop == VK_COMPARE_OP_LESS || d.dop == VK_COMPARE_OP_LESS_OR_EQUAL;
+            if (!tie.own_bias && tie.nearer_wins) {   // (the two asks only for a draw the rule can take)
+                tie.scene_depth = tie_scene_depth(at.depth);
+                tie.jitter = tie_jitter_on();
+            }
+            bool bias_on = d.bias_en != VK_FALSE;
+            jitter_tie::apply(tie, d.bias, bias_on);
+            d.bias_en = bias_on ? VK_TRUE : VK_FALSE;
         }
     }
     d.st = stencil && s.ds.st;
