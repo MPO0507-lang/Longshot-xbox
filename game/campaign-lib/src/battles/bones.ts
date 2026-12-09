@@ -3,7 +3,7 @@
 // clip the turns of the bones it moves, sampled at `fps`, played on the game enemy's bones on top of its own animation.
 
 import { type At, type Json, type Versions, list, number, object, readFile, text } from "../data/read.ts";
-import type { PosedBone } from "./enemy.ts";
+import { type PosedBone, keysOf } from "./enemy.ts";
 
 export type Turn = readonly [pitch: number, yaw: number, roll: number];
 export type BonesClip = {
@@ -40,7 +40,7 @@ function readClip(v: Json, at: At): BonesClip {
 
 function readBones(o: { readonly [key: string]: Json }, at: At): Bones {
   object(o, at, ["format", "fps", "clips"]);
-  const c = object(o.clips, at.field("clips"), Object.keys(o.clips as object));
+  const c = object(o.clips, at.field("clips"), keysOf(o.clips));
   const clips: { [name: string]: BonesClip } = {};
   for (const [k, v] of Object.entries(c)) clips[k] = readClip(v, at.field("clips").field(k));
   return { fps: number(o.fps, at.field("fps"), { min: 1, max: 120 }), clips };
