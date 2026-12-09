@@ -182,7 +182,8 @@ pub enum TrustSet {
 /// A change of the trust file (`trust.json`) asked of the builder, for a confined game that cannot write it, in the
 /// entry of the mod's copy `from` (its `"from"`, the one the loader found): what came of it, `None` no builder (the
 /// game writes the file itself). The builder binds it to the copy it finds itself, and makes it only when that is
-/// `from`. Waits for the answer, at most 5 s.
+/// `from`. Waits for the answer about 5 s from when the request is sent (`builder_link`'s `TRUST_CALL_WAIT`): a reply
+/// already queued when the wait wakes is taken, even one queued just past the 5 s.
 #[must_use]
 pub fn trust_set(id: &str, key: &str, value: &str, from: &str) -> Option<TrustSet> {
     #[cfg(not(feature = "fake"))]
