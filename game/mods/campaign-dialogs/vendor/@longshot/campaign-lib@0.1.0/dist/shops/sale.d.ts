@@ -1,5 +1,16 @@
 import type { Localized } from "../data/read.js";
-import type { Shop } from "./shop.js";
+import type { SaleLine, Shop } from "./shop.js";
+/** What a keeper says in its sale when its shop's data gives no line of its own (a shop's `lines`, shop.ts): the
+ *  built-in words, in English and French. `{item}` and `{price}`: the offer's name and its price. */
+export declare const DEFAULT_LINES: {
+    readonly [line in SaleLine]: Localized;
+};
+/** A keeper's lines in its sale: its shop's own, the built-in for each it does not give. */
+export declare const saleLines: (shop: Shop) => { readonly [line in SaleLine]: Localized; };
+/** The languages a sale is said in: English first (the one the others fall back to), then every other language one of
+ *  its texts is written in (its lines, its greeting, its offers' names), in the order they come. Each text of the
+ *  sale is made in all of them, a text not written in one said in English there. */
+export declare function saleLanguages(texts: readonly (Localized | undefined)[]): string[];
 /** Offers a question names (its fourth answer goes on, or says no). */
 export declare const PAGE = 3;
 /** One offer as the talk says it. */

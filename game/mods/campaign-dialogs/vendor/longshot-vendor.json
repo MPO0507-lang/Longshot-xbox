@@ -5,7 +5,7 @@
       "name": "@longshot/campaign-lib",
       "version": "0.1.0",
       "license": "GPL-3.0-or-later",
-      "sha256": "d54a91787051d4087e5b1eb5958a4b2ce508107b2befa3d8247a340671f87788",
+      "sha256": "11f3d809ceb5811e1ee963dbe4b3cdf78bea0809fe3a533e82c6c5392003d8a7",
       "files": [
         "dist/data/files.d.ts",
         "dist/data/files.js",
@@ -105,6 +105,7 @@
     "@longshot/campaign-lib/quests/challenge": "vendor/@longshot/campaign-lib@0.1.0/dist/quests/challenge.js",
     "@longshot/campaign-lib/quests/runtime": "vendor/@longshot/campaign-lib@0.1.0/dist/quests/runtime.js",
     "@longshot/campaign-lib/shops/catalog": "vendor/@longshot/campaign-lib@0.1.0/dist/shops/catalog.js",
-    "@longshot/campaign-lib/shops/sale": "vendor/@longshot/campaign-lib@0.1.0/dist/shops/sale.js"
+    "@longshot/campaign-lib/shops/sale": "vendor/@longshot/campaign-lib@0.1.0/dist/shops/sale.js",
+    "@longshot/campaign-lib/shops/shop": "vendor/@longshot/campaign-lib@0.1.0/dist/shops/shop.js"
   }
 }

@@ -14,35 +14,21 @@ import type { ContentPatchFlowOp } from "longshot/content";
 
 import { type Localized, wrapLines } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { TALK, setFlag } from "./flow.ts";
-import { type Sale, type SaleOffer, PAGE, saleFlag, saleNames } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/sale.js";
+import { type Sale, type SaleOffer, PAGE, saleFlag, saleLanguages, saleLines, saleNames } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/sale.js";
 
 export * from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/sale.js";
 
-/** The keeper's words, in the campaign's languages: `{item}` and `{price}` filled in. */
-const WORDS = {
-  ask: { en: "What will it be?", fr: "Qu'est-ce qui te ferait plaisir ?" },
-  more: { en: "Something else", fr: "Autre chose" },
-  nothing: { en: "Nothing", fr: "Rien" },
-  price: { en: "{item}: {price} rupees. Buy it?", fr: "{item} : {price} rubis. Tu le prends ?" },
-  yes: { en: "Buy", fr: "Acheter" },
-  no: { en: "Don't buy", fr: "Ne pas acheter" },
-  thanks: { en: "Thank you!", fr: "Merci !" },
-  declined: { en: "Maybe next time.", fr: "Une autre fois, peut-être." },
-  short: { en: "You don't have enough rupees!", fr: "Tu n'as pas assez de rubis !" },
-  full: { en: "You can't carry any more of that.", fr: "Tu ne peux pas en porter plus." },
-  bye: { en: "Come again!", fr: "Reviens quand tu veux !" },
-} as const;
-
-type Words = { readonly en: string; readonly fr: string };
+// The keeper's words are its shop's data (shop.json's `lines`, game/mods/campaign-shops/docs/shop.md), each in the campaign's
+// languages; a line the shop does not give is the shops' built-in one (`saleLines`). None is written here.
 
 const said = (l: Localized, lang: string): string => (typeof l === "string" ? l : (l[lang] ?? l.en ?? Object.values(l)[0] ?? ""));
 
-/** Words with the offer's name and price filled in, in each language. */
-function fill(w: Words, o?: SaleOffer): Localized {
+/** A line with the offer's name and price filled in (`{item}`, `{price}`), in each of the sale's languages. */
+function fillIn(langs: readonly string[], w: Localized, o?: SaleOffer): Localized {
   const out: { [lang: string]: string } = {};
-  for (const lang of ["en", "fr"] as const) {
+  for (const lang of langs) {
     // (broken into the message box's lines once the name and price are in: test/textfit.test.ts checks they fit)
-    out[lang] = wrapLines(w[lang].replace("{item}", o ? named(o, lang) : "").replace("{price}", o ? String(o.price) : "")).join("\n");
+    out[lang] = wrapLines(said(w, lang).replace("{item}", o ? named(o, lang) : "").replace("{price}", o ? String(o.price) : "")).join("\n");
   }
   return out;
 }
@@ -57,6 +43,10 @@ export type Labels = { [label: string]: string | { readonly [lang: string]: stri
  *  the next answer labels, each question's answers in a row, given the first one's number. */
 export function saleOps(sale: Sale, file: string, labels: Labels, answers: (texts: readonly Localized[]) => number): { start: string; ops: ContentPatchFlowOp[] } {
   const { s, shop, offers } = sale;
+  const WORDS = saleLines(shop);
+  // (every text of the sale in the same languages: those its lines, its greeting and its offers' names are written in)
+  const langs = saleLanguages([...Object.values(WORDS), shop.greeting, ...offers.map((o) => o.name)]);
+  const fill = (w: Localized, o?: SaleOffer): Localized => fillIn(langs, w, o);
   const ops: ContentPatchFlowOp[] = [
     { op: "actor", id: "ShopAsk", actor: "GameSystemActor", queries: ["EventQueryTalkChoice2", "EventQueryTalkChoice3", "EventQueryTalkChoice4"] },
     { op: "actor", id: "ShopPurse", actor: "PouchSystemActor", actions: ["EventTriggerAddGameDataIntToRupee"], queries: ["EventQueryHasRuppe", "EventQueryCanAddToPorch"] },
@@ -118,7 +108,7 @@ export function saleOps(sale: Sale, file: string, labels: Labels, answers: (text
   for (let p = pages - 1; p >= 0; p--) {
     const ks = offers.map((_, k) => k).slice(p * PAGE, p * PAGE + PAGE);
     const n = ks.length + 1;
-    const texts = [...ks.map((k) => fill({ en: "{item}", fr: "{item}" }, offers[k])), fill(p === pages - 1 ? WORDS.nothing : WORDS.more)];
+    const texts = [...ks.map((k) => fill("{item}", offers[k])), fill(p === pages - 1 ? WORDS.nothing : WORDS.more)];
     const a = answers(texts);
     ops.push({ op: "switch", id: `ShopWhich${p}`, actor: "GameSystemActor", query: `EventQueryTalkChoice${n}`, cases: [...ks.map((k) => first[k]), after] });
     const choice: { [param: string]: number } = { ChoiceNumber: n };

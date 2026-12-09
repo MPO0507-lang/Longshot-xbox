@@ -167,9 +167,6 @@ then the done flag, or to the `declined` / `short` lines and the dialog's off fl
 
 - An NPC answering several items shown: the game's show does not tell the runtime which item it was, so an NPC's show
   answers one item (checked).
-- The words of a keeper's sale that are not the shop's own (the question, "Buy", "Thank you!", too few rupees, a full
-  pouch) are this mod's, in English and French (`game/mods/campaign-dialogs/src/sale.ts`): other languages read the English; a
-  shop's own `greeting` and its offers' names are its data's.
 - An item shown of another type than Zelda's Letter's: the show copies the guard's entry (`Npc_Hylia_Soldier_003`, one
   `ShowItemType`, the letter's), so a shown item is built on `Item_ZeldaLetter` (a still item: the Wake-Up Cucco's actor
   moves its model with the cucco's own animations).

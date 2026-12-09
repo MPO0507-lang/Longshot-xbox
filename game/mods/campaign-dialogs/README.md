@@ -15,7 +15,7 @@ is done and not yet, and "In a campaign of your own" (the mods it needs beside i
 |---|---|
 | `src/content.ts` | The content module: reads the items, shops, minigames, NPCs, quests and dialogs, then makes each NPC's talk (`declareDialogs`) |
 | `src/declare.ts` | Each NPC's talk made an event flow of the campaign's: its lines, its question, the rupees and items it gives in the game's item-get scene (`rupeePieces`), a quest step's banner |
-| `src/sale.ts` | A keeper's sale in its talk (`saleOps`): the game's questions over the offers, the price, the purse's check |
+| `src/sale.ts` | A keeper's sale in its talk (`saleOps`): the game's questions over the offers, the price, the purse's check, said in the shop's own lines (the shops' data, `lines`: [shop.md](../campaign-shops/docs/shop.md#the-keepers-lines); none is written in this mod) |
 | `src/flow.ts` | The ops a talk's flow is made of (`TALK`, `setFlag`) |
 | `src/talk.ts` | The runtime (`startDialogs`): the trigger to say picked while Link stands by the NPC, its lines' sounds and faces, what the talk does once it ends |
 | `src/main.tsx` | The entry: the moment a trigger is picked at, what a talk does after (a quest's steps, gifts, a minigame's round, the fee), a won round's host speaking to Link at once with its prize (`game.playEvent`), the debug page |
