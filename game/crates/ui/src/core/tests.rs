@@ -3704,7 +3704,11 @@ fn on_resize_gives_the_size_laid_out_within_the_style_s_limits() {
     let g = u.core.window_frame((1, 1)).unwrap();
     assert!(about(g[2] - g[0], 450.0 * s), "drawn at its most: {g:?}");
     let r = resizes(&mut u);
-    assert!(matches!(r[..], [Payload::Size(w, _)] if about(w, 450.0)), "the size drawn: {r:?}");
+    let [Payload::Size(w, h)] = r[..] else { panic!("{r:?}") };
+    assert!(about(w, 450.0), "the size drawn: {r:?}");
+    u.commit(json!([["set", 1, {"width": w, "height": h}]]));
+    u.tick(&Input::default());
+    assert_eq!(u.core.window_frame((1, 1)), Some(g), "written back: the same frame");
 }
 
 #[test]
@@ -3744,6 +3748,20 @@ fn a_size_given_by_the_mod_while_the_grip_is_held_ends_the_resize() {
 }
 
 #[test]
+fn a_place_given_by_the_mod_while_the_grip_is_held_ends_the_resize_at_the_mod_s_size() {
+    let mut u = Ui::new();
+    let (f, s) = resizable(&mut u, json!({"resizable": true, "width": 400, "height": 300, "onResize": true}));
+    let to = drag_grip(&mut u, f, [100.0 * s, 50.0 * s]);
+    u.core.take_events();
+    // (the mod moves it: its size is its own again, not the one dragged so far)
+    u.commit(json!([["set", 1, {"x": 100, "y": 100}]]));
+    u.tick(&Input { released: button::LEFT, ..pressing(to, 0) });
+    assert!(resizes(&mut u).is_empty(), "no onResize: the mod's place won");
+    let g = u.core.window_frame((1, 1)).unwrap();
+    assert!(about(g[2] - g[0], f[2] - f[0]) && about(g[3] - g[1], f[3] - f[1]), "its own size: {f:?} -> {g:?}");
+}
+
+#[test]
 fn a_size_the_mod_replaced_does_not_come_back_with_its_old_props() {
     let mut u = Ui::new();
     let (f, s) = resizable(&mut u, json!({"resizable": true, "width": 400, "height": 300, "onResize": true}));
@@ -3766,6 +3784,7 @@ fn a_window_closed_while_its_grip_is_held_says_no_size() {
     assert!(u.core.widgets.closed.get(&(1, 1)).copied().unwrap_or(false), "closed");
     u.tick(&Input { released: button::LEFT, ..pressing(to, 0) });
     assert!(resizes(&mut u).is_empty(), "no onResize for a closed window");
+    assert!(u.core.widgets.places.get(&(1, 1)).is_none_or(|p| p.w == 0.0), "the size dragged so far dropped");
 }
 
 #[test]
@@ -3778,6 +3797,17 @@ fn a_click_on_the_grip_keeps_a_window_sized_by_its_contents() {
     u.tick(&Input { released: button::LEFT, ..pressing(at, 0) });
     assert!(u.core.widgets.places.get(&(1, 1)).is_none_or(|p| p.w == 0.0), "no size of the player's");
     assert!(resizes(&mut u).is_empty(), "nothing resized: no onResize");
+    // (nor for one the player resized before)
+    let s = u.core.scale_of((1, 1));
+    let to = drag_grip(&mut u, f, [100.0 * s, 0.0]);
+    u.tick(&Input { released: button::LEFT, ..pressing(to, 0) });
+    u.core.take_events();
+    let g = u.core.window_frame((1, 1)).unwrap();
+    let at = [g[2] - 10.0, g[3] - 10.0];
+    u.tick(&pressing(at, button::LEFT));
+    u.tick(&Input { released: button::LEFT, ..pressing(at, 0) });
+    assert!(resizes(&mut u).is_empty(), "pressed and let go where it was: no onResize");
+    assert_eq!(u.core.window_frame((1, 1)), Some(g));
 }
 
 #[test]

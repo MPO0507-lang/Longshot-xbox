@@ -40,11 +40,10 @@ impl Place {
 pub struct Grip {
     /// Where the pointer took it: its offset from the frame's bottom-right, pixels.
     pub grab: [f32; 2],
-    /// What its frame has beyond its `width` and `height` (its own virtual px): its title bar, and its padding and
-    /// borders when its style sizes its content (`boxSizing: "contentBox"`).
-    pub extra: [f32; 2],
     /// Its x, y, width and height props when it was taken: when its mod gives others, the resize ends.
     pub props: [Option<f32>; 4],
+    /// Its place when it was taken: back to it when the resize ends with no onResize.
+    pub before: Option<Place>,
 }
 
 /// What the player drags.

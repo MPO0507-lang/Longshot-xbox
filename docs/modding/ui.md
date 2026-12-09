@@ -854,8 +854,8 @@ End and the shoulders switch its `Tabs`, Esc and B close it (what is open inside
 `Keybind` waiting). `passInput` leaves the game its keys and controller (a strip over the live game). `closeOn` names one of the mod's own [actions](input.md) (a keybind setting's id; the host refuses any other): pressed while the window has the focus, it closes the window and does nothing else, so the key that opens a window closes it too. The player drags a
 window by its title bar and, when `resizable`, resizes it by its grip (its bottom-right corner); `onMove` and
 `onResize` tell the mod, and its `x`, `y`, `width` and `height` props win again when they change. `onResize` gives the
-size as the window's `width` and `height` take it (its own virtual px, the height under its title bar): writing it
-back keeps the window as the player left it. A `fullscreen` window fills the screen and is never dragged.
+size as the window's `width` and `height` take it (its own virtual px; the height under its title bar, and without
+padding and borders with `boxSizing: "contentBox"`): writing it back keeps the window as the player left it. A `fullscreen` window fills the screen and is never dragged.
 The player closing a window always closes it: `isOpen` turns false and `onClose` hears it after, as a notice.
 
 A window stays in the game's picture unless its mod opts in with `popOut`: then, where the host can show a window in a

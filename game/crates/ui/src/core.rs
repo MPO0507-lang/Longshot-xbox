@@ -363,9 +363,9 @@ pub struct Core {
     /// The hosted page's asks for the next output, once: [`out::BACK`], [`out::CLOSE`].
     host_asks: u32,
     cascade: u32,
-    /// A window let go by its grip this tick, and what its frame has beyond its props ([`Grip::extra`]): its onResize
-    /// once it is laid out.
-    resize_settle: Option<(Key, [f32; 2])>,
+    /// A window let go by its grip this tick, and its place when it was taken ([`Grip::before`]): its onResize once it
+    /// is laid out.
+    resize_settle: Option<(Key, Option<Place>)>,
     /// The windows (and the hosted page) that asked for the focus as they opened, and whether each took the window's
     /// focus already: one painted with no control yet (a page still loading) keeps its ask until a control shows.
     want_focus: Vec<(Key, bool)>,
@@ -1432,11 +1432,18 @@ impl Core {
         }
         // (likewise a window resized by its grip that loses it (its mod makes it no longer `resizable` or
         //  `fullscreen`, closes or unmounts it), or whose mod gives it another place or size: the mod's win, no
-        //  onResize)
+        //  onResize, and its place back to the one it had when it was taken)
         if let Some(Drag::Resize(w, g)) = self.widgets.drag
             && (!self.has_grip(w) || self.geometry(w) != Some(g.props))
         {
             self.end_drag();
+            match g.before {
+                Some(pl) => self.widgets.places.insert(w, pl),
+                None => self.widgets.places.remove(&w),
+            };
+            if let Some(r) = self.roots.get_mut(&w) {
+                r.dirty = true;
+            }
         }
         let stray;
         let input = if self.stray_pointer || self.stray_focus {
@@ -3169,14 +3176,18 @@ impl Core {
     fn events_after_paint(&mut self) {
         // (a window let go by its grip: onResize says its size as laid out, as its `width` and `height` props say it,
         //  kept as the player's so that the mod writing it back keeps this frame)
-        if let Some((k, extra)) = self.resize_settle.take()
+        if let Some((k, before)) = self.resize_settle.take()
             && let Some(r) = self.roots.get(&k)
+            && let Some(extra) = self.grip_extra(k)
         {
             let size = [0, 1].map(|i| (r.layout.size[i] - extra[i]).clamp(WINDOW_SIZE[0], WINDOW_SIZE[1]));
             // (none for a grip pressed and let go where it was: nothing resized)
-            let resized =
-                self.widgets.places.get_mut(&k).filter(|pl| pl.w > 0.0).map(|pl| (pl.w, pl.h) = (size[0], size[1]));
-            if resized.is_some() {
+            let now = self.widgets.places.get(&k).copied().filter(|pl| pl.w > 0.0);
+            if let Some(mut pl) = now
+                && now != before
+            {
+                (pl.w, pl.h) = (size[0], size[1]);
+                self.widgets.places.insert(k, pl);
                 self.post_if(k, want::RESIZE, Ev::Resize, Payload::Size(size[0], size[1]));
             }
         }
@@ -4155,23 +4166,23 @@ impl Core {
                 // (its bottom-right under the pointer, as it was taken; its frame, virtual px of the screen, at least
                 //  as wide as its bar's boxes (its grip, with no bar) and as tall as its bar and its grip, at most the
                 //  screen; its top-left moved in when that least does not fit where it is, so its grip stays on it)
+                let Some(extra) = self.grip_extra(k) else { return };
                 let bar = if r.titled { TITLE_BAR } else { 0.0 };
                 let least = [if r.titled { 3.0 * TITLE_BAR } else { GRIP }, bar + GRIP].map(|v| v * d);
-                let frame = [0, 1].map(|i| {
-                    let want = (p[i] + g.grab[i]) / s - at[i];
-                    want.min(self.screen[i] - at[i]).max(least[i])
-                });
+                let want = [0, 1].map(|i| (p[i] + g.grab[i]) / s - at[i]);
+                // (nothing while the pointer asks the size it has: a click keeps a window sized by its contents, and
+                //  one narrower than the least or past the screen's edge as it is)
+                let now = self.widgets.places.get(&k).copied().filter(|pl| pl.size_holds(g.props));
+                let was = now.map_or_else(|| [0, 1].map(|i| r.layout.size[i] - extra[i]), |pl| [pl.w, pl.h]);
+                let same = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01;
+                if same([0, 1].map(|i| want[i] / d - extra[i]), was) {
+                    return;
+                }
+                let frame = [0, 1].map(|i| want[i].min(self.screen[i] - at[i]).max(least[i]));
                 let x = [0, 1].map(|i| at[i].min(self.screen[i] - frame[i]).max(0.0));
                 // (its width and height as its `width` and `height` props say them, its own virtual px: what the props
                 //  take, so that onResize's size written back is this frame)
-                let size = [0, 1].map(|i| (frame[i] / d - g.extra[i]).clamp(WINDOW_SIZE[0], WINDOW_SIZE[1]));
-                let now = self.widgets.places.get(&k).copied().filter(|pl| pl.size_holds(g.props));
-                let was = now.map_or_else(|| [0, 1].map(|i| r.layout.size[i] - g.extra[i]), |pl| [pl.w, pl.h]);
-                // (nothing until the pointer changes its size or place: a click keeps a window sized by its contents)
-                let same = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01;
-                if same(size, was) && same(x, at) {
-                    return;
-                }
+                let size = [0, 1].map(|i| (frame[i] / d - extra[i]).clamp(WINDOW_SIZE[0], WINDOW_SIZE[1]));
                 self.widgets.places.insert(k, Place { x: x[0], y: x[1], w: size[0], h: size[1], against: g.props });
                 if let Some(r) = self.roots.get_mut(&k) {
                     r.dirty = true;
@@ -4277,9 +4288,10 @@ impl Core {
                 {
                     self.widgets.drag = Some(Drag::Move(w, [p[0] - frame[0], p[1] - frame[1]]));
                 } else if chrome && resizable && inside(grip, p) {
-                    if let (Some(extra), Some(props)) = (self.grip_extra(w), self.geometry(w)) {
+                    if let Some(props) = self.geometry(w) {
                         let grab = [frame[2] - p[0], frame[3] - p[1]];
-                        self.widgets.drag = Some(Drag::Resize(w, Grip { grab, extra, props }));
+                        let before = self.widgets.places.get(&w).copied();
+                        self.widgets.drag = Some(Drag::Resize(w, Grip { grab, props, before }));
                     }
                 } else if let Some((k, thumb, track)) = self.scrollbar_at(w, p) {
                     // (a scrollbar: its thumb dragged from where it was taken; a press on its track brings the
@@ -4447,7 +4459,7 @@ impl Core {
             Some(Drag::Resize(k, g)) => {
                 // (onResize says the size it is laid out at, its style's limits applied, once this tick's last move
                 //  is laid out: after the paint)
-                self.resize_settle = Some((k, g.extra));
+                self.resize_settle = Some((k, g.before));
                 if let Some(r) = self.roots.get_mut(&k) {
                     r.dirty = true;
                 }

@@ -1045,9 +1045,9 @@ impl NodeProps {
                 }
                 "x" | "y" | "width" | "height" => {
                     only(&[K::Window])?;
-                    let lo = if matches!(k, "x" | "y") { 0.0 } else { f64::from(WINDOW_SIZE[0]) };
+                    let [lo, hi] = if matches!(k, "x" | "y") { [0.0, 8192.0] } else { WINDOW_SIZE.map(f64::from) };
                     #[allow(clippy::cast_possible_truncation)]
-                    let n = if off { None } else { Some(number(v, k, lo, f64::from(WINDOW_SIZE[1]))? as f32) };
+                    let n = if off { None } else { Some(number(v, k, lo, hi)? as f32) };
                     match k {
                         "x" => self.x = n,
                         "y" => self.y = n,
