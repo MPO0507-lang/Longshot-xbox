@@ -1,27 +1,13 @@
-// A quest in the game's own quest log (the Threads of Time, under the campaign's name): the game's challenge.
-// A challenge is a row of the game's Challenge table (`Work/Challenge/<name>...`: its kind, its steps), its texts
-// (`ChallengeMsg/Info_<name>.msbt`: `Name`, each step's text and `<step>_NextAction` hint, `Complete`) and its
-// progress, the game's Enum flag `Step_<name>`: `NotReady` (not in the log), `Ready`, its steps, `Complete`. The quest's
-// progress (its steps done, kept with the playthrough) says which value it is; the game does not save this flag (a
-// mod's flags are never saved), so the runtime sets it again after each load. Pure: content and runtime use it.
 import { MODS } from "../data/mods.js";
 import { hash, word } from "../data/names.js";
-/** Its name in the game: the campaign's word and the quest's id. */
 export const challengeName = (q) => `${word(MODS.quests)}_${q.id.replace(/-/g, "_")}`;
-/** Its progress flag in the game. */
 export const challengeFlag = (q) => `Step_${challengeName(q)}`;
-/** A step's value and label in the game. */
 export const stepValue = (s) => s.id.replace(/-/g, "_");
 export const NOT_READY = "NotReady";
 export const READY = "Ready";
 export const COMPLETE = "Complete";
-/** Whether the quest is in the game's quest log: each of its steps has its `log`. */
 export const logged = (q) => q.steps.every((s) => s.log !== undefined);
-/** The flag's values, in the game's order. */
 export const challengeValues = (q) => [NOT_READY, READY, ...q.steps.map(stepValue), COMPLETE];
-/** The value for `done` steps done: `Ready` before the first (what the game's challenge system gives a challenge as a
- *  game loads; `NotReady` from there leaves the next step's banner and entry out), the last step done after,
- *  complete at the end. */
 export function challengeValue(q, done) {
     if (done <= 0)
         return READY;
@@ -29,13 +15,10 @@ export function challengeValue(q, done) {
         return COMPLETE;
     return stepValue(q.steps[done - 1]);
 }
-/** What a quest's flag should be now: its value's name and hash. */
 export function wanted(q, done) {
     const value = challengeValue(q, done);
     return { value, hash: hash(value) };
 }
-/** Whether a quest's flag at `now` (a value's hash) is behind `value`: the flag is set only then. A hash that is none
- *  of its values is behind. */
 export function behind(q, now, value) {
     const values = challengeValues(q);
     return values.findIndex((v) => hash(v) === now) < values.indexOf(value);

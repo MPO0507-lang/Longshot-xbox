@@ -1,15 +1,9 @@
-// What the systems give and take of Link's: items (a tier of the campaign's by its id, or the game's by its name) and
-// rupees (no more than his wallet holds, when the game tells it).
 import { update } from "longshot/game";
 import items from "longshot/items";
 import * as log from "longshot/log";
 import player from "longshot/player";
 import { offerItem, own } from "./catalog.js";
-/** How many of an item Link holds (0 when the game cannot say). */
 export const holds = (campaign, item) => items.held(offerItem(campaign, item)) ?? 0;
-/** How many of an item Link holds, a campaign tier counting its item's later tiers too: an upgrade replaces the tier
- *  it improves (the Sunfire Blade is the Flame Blade forged further), so "has the Flame Blade" holds on. The game's
- *  items as `holds`. What a talk's `has` and `lacks` and a seek's `has` ask. */
 export function holdsOrBetter(campaign, item) {
     const it = campaign.find((i) => i.tiers.some((t) => t.id === item));
     if (!it)
@@ -20,7 +14,6 @@ export function holdsOrBetter(campaign, item) {
 export function giveItem(campaign, item, count) {
     void items.grant(offerItem(campaign, item), { count });
 }
-/** Takes still to be made: the game takes nothing out of play (a cutscene: the item-get a talk ends in, a load). */
 const pending = [];
 let retrying = null;
 const tryRemove = (item, count) => {
@@ -32,7 +25,6 @@ const tryRemove = (item, count) => {
         return true;
     }
 };
-/** Takes `count` of an item from Link: now when the game can, else as soon as it is in play again (each frame tried). */
 export function takeItem(campaign, item, count) {
     const name = offerItem(campaign, item);
     if (tryRemove(name, count))
@@ -48,7 +40,6 @@ export function takeItem(campaign, item, count) {
     });
 }
 export const rupees = () => player.state()?.rupees ?? null;
-/** Rupees added (or taken, below 0): false when the game is not in play. */
 export function addRupees(n) {
     const s = player.state();
     if (s?.rupees == null)

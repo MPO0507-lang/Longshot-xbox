@@ -1,15 +1,10 @@
-// The quests system's runtime: which step of each quest is next, what it still needs, and talking to its NPC (the
-// step done when everything is there: what it needs taken, its flags set, its reward given, the progress kept).
 import * as log from "longshot/log";
 import { getFlag, setFlag } from "../flags/client.js";
 import { addRupees, giveItem, holds, rupees, takeItem } from "../items/purse.js";
 import { broughtFlag } from "./carriable.js";
 import { progressFlag } from "./catalog.js";
-/** How many of its steps are done. */
 export const stepsDone = (q) => getFlag(progressFlag(q));
-/** The next step, null when the quest is done. */
 export const nextStep = (q) => q.steps[stepsDone(q)] ?? null;
-/** What the next step still needs, null when all is there. `spent`: what this pass has taken already. */
 export function stillNeeds(campaign, q, step, spent) {
     const flags = [...(stepsDone(q) === 0 ? q.requires : []), ...step.needs.flags].filter((f) => getFlag(f) === 0);
     if (flags.length)
@@ -32,8 +27,6 @@ export function stillNeeds(campaign, q, step, spent) {
     }
     return null;
 }
-/** The next steps that are the NPC's, `<quest>/<step>`: the ones a talk would do now (all is there), and the ones still
- *  waiting on something. */
 export function stepsOf(campaign, quests, npc) {
     const ready = [];
     const waiting = [];
@@ -45,21 +38,12 @@ export function stepsOf(campaign, quests, npc) {
     }
     return { ready, waiting };
 }
-/** Talking to an NPC for the quests: each quest whose next step is its own and has all it needs gets it done (what it
- *  needs taken, its flags set, its reward given); with `only`, just those steps (`<quest>/<step>`: the ones whose words
- *  were said, not another quest's step of the same NPC). Gives the steps done, `<quest>/<step>`. */
 export function talkForQuests(campaign, quests, npc, only) {
     return doSteps(campaign, quests, npc, only);
 }
-/** Whether the story has gone past a talk's step: every flag of its `past` set (the web it speaks of burnt already). */
 export const gonePast = (step) => step.npc !== null && step.past.length > 0 && step.past.every((f) => getFlag(f) !== 0);
-/** The next steps done by themselves, as a talk does them: the ones with no npc whose needs are all there now, and
- *  the talks the story has gone past (`past`: done with no talk, nothing taken), one after the other until a quest's
- *  next step waits for something (a playthrough that did things out of order catches up at once). Gives the steps done,
- *  `<quest>/<step>`. */
 export function stepsByThemselves(campaign, quests) {
     const done = [];
-    // (one tally for the whole look: its rounds are all this frame's, before any take shows)
     const spent = { items: new Map(), rupees: 0 };
     for (;;) {
         const more = [...doSteps(campaign, quests, null, undefined, spent), ...passSteps(campaign, quests)];
@@ -74,18 +58,16 @@ function passSteps(campaign, quests) {
         const step = nextStep(q);
         if (!step || !gonePast(step))
             continue;
-        // (a quest not begun waits for what it requires, as its first talk would)
         if (stepsDone(q) === 0 && q.requires.some((f) => getFlag(f) === 0))
             continue;
         if (!setFlag(progressFlag(q), stepsDone(q) + 1))
-            continue; // (no playthrough to keep it in)
+            continue;
         finish(campaign, step);
         log.info(`${q.id}: ${step.id} gone past (${step.past.join(", ")}): done with no talk (${stepsDone(q)} of ${q.steps.length})`);
         done.push(`${q.id}/${step.id}`);
     }
     return done;
 }
-/** What a step done leaves: its flags set, its reward given. */
 function finish(campaign, step) {
     for (const f of step.sets)
         setFlag(f, 1);
@@ -96,8 +78,6 @@ function finish(campaign, step) {
             addRupees(g.rupees);
     }
 }
-/** `spent`: what this pass has taken so far, added to as steps take (a second step is never paid with what the first
- *  one took). */
 function doSteps(campaign, quests, npc, only, spent = { items: new Map(), rupees: 0 }) {
     const done = [];
     for (const q of quests) {
@@ -107,7 +87,7 @@ function doSteps(campaign, quests, npc, only, spent = { items: new Map(), rupees
         if (only && !only.includes(`${q.id}/${step.id}`))
             continue;
         if (!setFlag(progressFlag(q), stepsDone(q) + 1))
-            continue; // (no playthrough to keep it in)
+            continue;
         if (step.takes) {
             for (const [item, n] of Object.entries(step.needs.items)) {
                 takeItem(campaign, item, n);
@@ -124,7 +104,6 @@ function doSteps(campaign, quests, npc, only, spent = { items: new Map(), rupees
     }
     return done;
 }
-/** A quest back to its start (the debug page): its progress and the flags its steps set cleared. */
 export function resetQuest(q) {
     setFlag(progressFlag(q), 0);
     for (const s of q.steps)
