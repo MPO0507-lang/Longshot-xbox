@@ -8,6 +8,11 @@ function readFigure(v, at) {
     const o = object(v, at, ["character", "name"]);
     return { character: text(o.character, at.field("character"), { pattern: CHARACTER }), name: text(o.name, at.field("name"), { max: 60 }) };
 }
+function keysOf(v, at) {
+    if (v === null || typeof v !== "object" || Array.isArray(v))
+        at.fail("wants an object");
+    return Object.keys(v);
+}
 const PNG = [".png"];
 const GLTF = [".glb", ".gltf"];
 const COLOR = /^#[0-9a-f]{6}$/;
@@ -49,7 +54,7 @@ function readUpgrade(v, at) {
     const items = {};
     if (c?.items !== undefined) {
         const ia = at.field("cost").field("items");
-        for (const [name, n] of Object.entries(object(c.items, ia, Object.keys(c.items)))) {
+        for (const [name, n] of Object.entries(object(c.items, ia, keysOf(c.items, ia)))) {
             if (!GAME_NAME.test(name) && !ID.test(name))
                 ia.fail(`"${name}" is neither an item of the game's nor of the campaign's`);
             items[name] = number(n, ia.field(name), { min: 1, max: 999, whole: true });
@@ -70,7 +75,7 @@ function readModel(v, at) {
     const skin = {};
     if (o.skin !== undefined) {
         const sa = at.field("skin");
-        for (const [tex, file] of Object.entries(object(o.skin, sa, Object.keys(o.skin)))) {
+        for (const [tex, file] of Object.entries(object(o.skin, sa, keysOf(o.skin, sa)))) {
             if (!/^[A-Za-z0-9_.]{1,80}$/.test(tex))
                 sa.fail(`"${tex}" is not a texture's name (Mt_Item_Stone_Water_Alb)`);
             skin[tex] = path(file, sa.field(tex), PNG);
@@ -98,6 +103,8 @@ function readTier(v, at, first) {
             if (o[f] !== undefined)
                 at.field(f).fail(`a tier that is the game's ${game} has the game's own`);
         }
+        if (o.model !== undefined)
+            at.field("model").fail(`a tier that is the game's ${game} is drawn as the game draws it: a look of the campaign's is a tier that "takes" it over, or a "mesh" drawn over it`);
     }
     const takes = optional(o, "takes", at, (x, a) => text(x, a, { pattern: GAME_NAME }));
     if (takes !== undefined) {
@@ -113,7 +120,7 @@ function readTier(v, at, first) {
     const animations = {};
     if (o.animations !== undefined) {
         const aa = at.field("animations");
-        for (const [clip, file] of Object.entries(object(o.animations, aa, Object.keys(o.animations)))) {
+        for (const [clip, file] of Object.entries(object(o.animations, aa, keysOf(o.animations, aa)))) {
             if (!/^[A-Z][A-Za-z0-9_]{0,62}$/.test(clip))
                 aa.fail(`"${clip}" is not a clip's name (Wait, Move_Walk, Swing)`);
             animations[clip] = path(file, aa.field(clip), GLTF);
@@ -235,6 +242,7 @@ export const ITEM = { structure: "item", current: 1, migrate: {}, read: readItem
 export function readItemFile(file, value) {
     return readFile(ITEM, file, value);
 }
+const gameIdOf = (id) => id.split("-").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join("");
 export function checkCatalog(items) {
     const figures = new Map();
     for (const { file, item } of items) {
@@ -253,5 +261,27 @@ export function checkCatalog(items) {
                 new At(file).fail(`the id "${id}" is ${other}'s too`);
             where.set(id, file);
         }
+    }
+    const made = new Map();
+    const tiers = new Set();
+    for (const { file, item } of items) {
+        item.tiers.forEach((t, i) => {
+            tiers.add(t.id);
+            if (t.game !== undefined || t.takes !== undefined)
+                return;
+            const other = made.get(gameIdOf(t.id));
+            if (other)
+                new At(file).field("tiers").index(i).field("id").fail(`"${t.id}" is ${gameIdOf(t.id)} in the game, as ${other} is: one item a name`);
+            made.set(gameIdOf(t.id), `${file}'s "${t.id}"`);
+        });
+    }
+    for (const { file, item } of items) {
+        item.tiers.forEach((t, i) => {
+            for (const name of Object.keys(t.upgrade?.cost.items ?? {})) {
+                if (/^[a-z]/.test(name) && !tiers.has(name)) {
+                    new At(file).field("tiers").index(i).field("upgrade").field("cost").field("items").fail(`"${name}" is no tier of the campaign's items (the game's items are named as the game names them: Item_DekuNut)`);
+                }
+            }
+        });
     }
 }
