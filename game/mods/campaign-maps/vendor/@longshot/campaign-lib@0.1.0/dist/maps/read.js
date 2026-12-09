@@ -1,8 +1,3 @@
-// The maps' data read: data/maps, each map.json and its scene (map.glb) laid out (map.ts, glb.ts), the pickups laid in
-// them made what lies there. Pure of the game's content API: the maps submod's content part makes them maps of the game
-// (src/content.ts), its runtime draws and keeps them, and the campaign's other systems read the same layouts (where a
-// map is, places.ts; which map Link is in, names.ts). `dataDir` makes the folder each mod's own read: `data/maps` from
-// the campaign, `maps` from the submod anchored at its data.
 import files from "../data/files.js";
 import { assetFiles, dataDir, parsed } from "../data/read.js";
 import { liesFlag, pickupItem } from "../pickups/pickup.js";
@@ -12,10 +7,7 @@ import { layoutOf, readMapFile } from "./map.js";
 import { gameId } from "./places.js";
 import { chestsOf } from "./chests.js";
 export { gameId };
-/** The folder of the campaign's maps, in its data folder (`dataDir(MAPS)` reads it). */
 export const MAPS = "maps";
-/** Every map of the campaign, read and its scene laid out (a broken one throws, naming the file); the pickups and the
- *  shelf shops laid in them made what stands there. */
 export function readMaps(pickups = [], shops = []) {
     const maps = assetFiles(files.list, dataDir(MAPS), "map").map((file) => {
         const data = readMapFile(file, parsed(file, files.textSync(file)));
@@ -28,8 +20,6 @@ export function readMaps(pickups = [], shops = []) {
     checkWays(maps);
     return maps;
 }
-/** Every way of the maps leads somewhere: a seam or an exit to a map the campaign has, an exit to an arrival that map
- *  has (a mistyped one would arrive at the map's first, without a word). Throws naming the map and the way. */
 export function checkWays(maps) {
     const byId = new Map(maps.map((m) => [m.data.id, m]));
     for (const m of maps) {
@@ -45,10 +35,6 @@ export function checkWays(maps) {
         }
     }
 }
-/** The maps for the runtime (whose script reads files asynchronously): as `readMaps` reads them, `pause` awaited
- *  between the steps (the runtime's next frame: each step within the 5 ms a callback may run). */
-/** A layout's pickups (`pickup`) made what lies there: the pickup's item, there until its flag is set (one that
- *  `appears`: while its lies flag is, pickups/runtime.ts keeping it). */
 export function withPickups(scene, layout, pickups) {
     if (!layout.actors.some((a) => a.pickup))
         return layout;
@@ -73,10 +59,6 @@ export async function loadMaps(pause = () => Promise.resolve(), pickups = [], sh
     for (const file of assetFiles(files.list, dataDir(MAPS), "map")) {
         const data = readMapFile(file, parsed(file, await files.text(file)));
         await pause();
-        // (each step below in its own frame: made text, parsed, walked, laid, then the pickups and shelves added. Timed in
-        // the game on the biggest map (Emberfall, an 80 KB scene): the text and its parse in one step ran 3 to 8 ms, the
-        // layout with its pickups and shelves 4 to 6, each over the 5 ms a callback may at times; a fault there stops the
-        // maps' start, and no map is drawn)
         const text = glbText(await files.bytes(data.scene));
         await pause();
         const scene = JSON.parse(text);
@@ -91,18 +73,10 @@ export async function loadMaps(pause = () => Promise.resolve(), pickups = [], sh
     checkShelvesLaid(out, shops);
     return out;
 }
-/** A point `out` metres along a yaw (the game's: 0 faces +z), `up` metres up. */
 const along = (p, yaw, out, up = 0) => {
-    // (to the millimetre; never -0)
     const r = (v) => Math.round(v * 1000) / 1000 || 0;
     return [r(p[0] + Math.sin(yaw) * out), r(p[1] + up), r(p[2] + Math.cos(yaw) * out)];
 };
-/** A layout's shelf spots (`shelf`) made the game's shop, as the game's maps place theirs (Goron City's): the keeper
- *  (static) linked to its two anchors (`AnchorAction1` a step out, `DestinationAnchor` where Link stands) and to each
- *  goods (`ForSale`, and a `Reference` as the game's), each goods (static) with its place in the keeper's list
- *  (`ShopItemIndex`), there while its offer is on the shelf (its flag: the shops' runtime keeps it), linked to its tag;
- *  an offer with a stock gets the game's sold-out board, there once it is sold out. The shop's map must be this one,
- *  and each of its offers laid once. */
 export function withShelves(scene, map, layout, shops) {
     if (!layout.actors.some((a) => a.shelf))
         return layout;
@@ -161,7 +135,6 @@ export function withShelves(scene, map, layout, shops) {
                 position: at.position,
                 ...(at.rotate ? { rotate: at.rotate } : {}),
                 fixed: true,
-                // (the game writes no index for its first goods: Goron City's heart)
                 ...(o.slot ? { params: { ShopItemIndex: o.slot } } : {}),
                 presence,
                 ...(tag !== null ? { links: [{ to: tag }] } : {}),
@@ -176,7 +149,6 @@ export function withShelves(scene, map, layout, shops) {
     }
     return { ...layout, actors };
 }
-/** Each shelf shop laid in a map (none when the shops are not given: a reader that does not place them). */
 function checkShelvesLaid(maps, shops) {
     for (const s of shelves(shops)) {
         if (!/^[a-z]/.test(s.map))
@@ -186,9 +158,6 @@ function checkShelvesLaid(maps, shops) {
             throw new Error(`data/shops/${s.id}: a shelf in the map ${s.map}, whose scene lays no keeper for it (an empty shelf = "${s.id}")`);
     }
 }
-/** The campaign's flags the maps' actors and pieces name (`presence`, `struck`, `gone`, `on`, `lit`, `shot`, `eye`, `falls`), each
- *  once: game flags the runtime keeps as the playthrough has them. Not a placement's `own` (nor a lamp's presence naming
- *  one): that one is its copy's tree's game flag (maps/content.ts declareOn), told by the game as its torch catches. */
 export function mapFlags(maps) {
     const ids = new Set();
     const owns = new Set(maps.flatMap((m) => m.layout.actors.flatMap((a) => (a.own ? [a.own] : []))));
@@ -211,7 +180,6 @@ export function mapFlags(maps) {
             if (a.falls)
                 ids.add(a.falls.flag).add(a.falls.landed);
         }
-        // (the game's own, the lens, is no flag of the campaign's)
         for (const l of m.layout.lamps ?? [])
             if (l.presence && !l.presence.game)
                 ids.add(l.presence.flag);
@@ -219,7 +187,6 @@ export function mapFlags(maps) {
             if (!p.presence.game)
                 ids.add(p.presence.flag);
     }
-    // (each chest's own, set once it is opened: chests.ts)
     for (const c of chestsOf(maps))
         ids.add(c.flag);
     return [...ids].filter((id) => !owns.has(id));

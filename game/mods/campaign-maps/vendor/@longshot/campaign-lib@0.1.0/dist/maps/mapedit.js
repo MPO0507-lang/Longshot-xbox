@@ -1,18 +1,9 @@
-// A campaign's edit of one of the game's maps (data/mapedits/<id>/mapedit.json, `flame.mapedit/1`: the maps submod's
-// docs/mapedit.md): its placements removed, moved, turned, sized or made another actor, and new ones added, each named
-// by its `Hash`, as Longshot's placement patches name them (its docs/modding/files.md, "Placements in a map"). Written
-// by the catalog submod's Blender tool (game/campaign-tools/catalog/tools/game_map.py) from a working copy of the game map; the game's
-// terrain, collision and baked light stay the game's. The maps submod's content part gives each layer's ops to
-// longshot/content's `patch` (`patchesOf`).
 import files from "../data/files.js";
 import { At, GAME_NAME, ID, assetFiles, dataDir, list, number, object, readFile, text, parsed } from "../data/read.js";
-/** The folder of the campaign's edits of game maps, in its data folder. */
 export const MAPEDITS = "mapedits";
 export const LAYERS = ["static", "dynamic"];
-/** A game map's name: its folder, then its age and variant (`KakarikoVillage_Adult_Alternative`). */
 const MAP_NAME = /^[A-Z][A-Za-z0-9]*(_[A-Za-z0-9]+)*$/;
 const HASH = /^0x[0-9a-f]{1,16}$/;
-/** A map of the campaign's own's id, as content.map takes one: a capital, then letters and digits. */
 const OWN = /^[A-Z][A-Za-z0-9]{0,31}$/;
 function three(v, at) {
     return list(v, at, { min: 3, max: 3 }).map((x, i) => number(x, at.index(i)));
@@ -78,9 +69,7 @@ export function readMapEditFile(file, value) {
         new At(file).field("id").fail(`is "${e.id}", its folder "${folder}"`);
     return e;
 }
-/** Every edit of a game map the campaign has (a broken one throws, naming the file). */
 export function readMapEdits() {
-    // (a campaign with no edit has no folder of them: files.list throws NotFoundError; files.exists is for files)
     let listed;
     try {
         listed = files.list(dataDir(MAPEDITS));
@@ -92,15 +81,9 @@ export function readMapEdits() {
     }
     return assetFiles(() => listed, dataDir(MAPEDITS), "mapedit").map((file) => readMapEditFile(file, parsed(file, files.textSync(file))));
 }
-/** A game map's folder under `Banc/`: its name without its age and variant (`KakarikoVillage_Adult_Alternative` is in
- *  `KakarikoVillage`), as `mod catalog` finds it. */
 export function mapFolder(map) {
     return map.replace(/_(Alternative|MQ)$/, "").replace(/_(Child|Adult)$/, "");
 }
-/** An edit's patches, as longshot/content's `patch` takes them: one a layer that has ops, its target that layer's
- *  file of the game map, or of its copy when the edit has `as` (`own`: the copy's game name, `M<word>_<as>`, which
- *  content.map gave: its file in `Banc/<word>/`). Its ops name the game map's hashes either way (Longshot moves the
- *  copy's baked bodies with them, then makes its hashes its own). */
 export function patchesOf(e, own) {
     const folder = own === undefined ? mapFolder(e.map) : own.split("_")[0];
     const name = own ?? e.map;

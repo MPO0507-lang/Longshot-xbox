@@ -1,11 +1,5 @@
-// A room's pose (game/mods/campaign-maps/docs/map.md, Rooms): how far its pivot is moved from where it was modelled and how it is
-// turned about it, from code or by an animation; and where that puts its look and its boxes in the game (with its
-// map's place: shared/places.ts). The math only, shared: the runtime (rooms.ts) draws and keeps out with it.
 import { movedBox, placed, turnOf } from "./places.js";
-/** A room as it was modelled. */
 export const REST = { move: [0, 0, 0], yaw: 0, pitch: 0, roll: 0 };
-/** The game's rotation by yaw, pitch and roll (Longshot's rotation_from_angles: R = Ry(yaw) Rx(-pitch) Rz(roll)), by
- *  rows. */
 export function rotation(yaw, pitch, roll) {
     const r = Math.PI / 180;
     const [sy, cy, sp, cp, sr, cr] = [Math.sin(yaw * r), Math.cos(yaw * r), Math.sin(pitch * r), Math.cos(pitch * r), Math.sin(roll * r), Math.cos(roll * r)];
@@ -16,34 +10,23 @@ const apply = (m, v) => [
     m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
     m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
 ];
-/** A point of the room's (the scene's axes, as modelled) where its pose puts it in the scene: turned about the pivot,
- *  moved with it. */
 export function posed(room, pose, p) {
     const d = apply(rotation(pose.yaw, pose.pitch, pose.roll), [p[0] - room.pivot[0], p[1] - room.pivot[1], p[2] - room.pivot[2]]);
     return [room.pivot[0] + pose.move[0] + d[0], room.pivot[1] + pose.move[1] + d[1], room.pivot[2] + pose.move[2] + d[2]];
 }
-/** Where the room's look is drawn in the game: its file's origin (the scene's) at its pose, at its map's place; and its
- *  turn (the map's turn about up added to its yaw: Ry(t) Ry(y) Rx(-p) Rz(r) is Ry(t + y) Rx(-p) Rz(r)). */
 export function lookAt(map, room, pose) {
     return { at: placed(map, posed(room, pose, [0, 0, 0])), yaw: pose.yaw + turnOf(map), pitch: pose.pitch, roll: pose.roll };
 }
-/** The room's boxes at its pose, at its map's place (as movedBox: not lifted). A box turns about up with the room's
- *  yaw; a pitch or roll moves its middle but leaves it upright (Link is kept out of upright boxes only). */
 export function posedBoxes(map, room, pose) {
     return room.boxes.map((b) => movedBox(map, { ...b, position: posed(room, pose, b.position), turn: b.turn + pose.yaw }));
 }
-/** How far Link at `p` (the game) is from the room (metres): from its bounds' middle at its pose, less their half
- *  diagonal (0 inside). */
 export function distanceTo(map, room, pose, p) {
     const { min, max } = room.bounds;
     const c = placed(map, posed(room, pose, [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2]));
     const r = Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]) / 2;
     return Math.max(0, Math.hypot(p.x - c[0], p.y - c[1], p.z - c[2]) - r);
 }
-/** An angle's way from `a` to `b`, the short way round. */
 const way = (a, b) => ((((b - a) % 360) + 540) % 360) - 180;
-/** The pose an animation has at `t` seconds (0 to its length: before, its first key; after, its last): its keys
- *  around `t` mixed, the angles the short way. */
 export function poseOf(anim, t) {
     const k = anim.keys;
     let i = 0;

@@ -1,15 +1,5 @@
-// The maps' gimmicks (flame.gimmicks/1, data/maps/gimmicks.json; game/mods/campaign-maps/docs/map.md#gimmicks): how the game's own switches
-// and torches tell the campaign they are on, and what a slingshot shot is. A placement with `on` is a copy of its game
-// actor whose behaviour tree, once the actor is on (a floor switch pressed, a torch burning), also sets one of the
-// campaign's flags: the tree is the game actor's own, its "on" branch (`node`'s child `link`, the game's `child`) led
-// through a new node that runs that child and the flag's set together (maps/content.ts). The recipes name the game's
-// trees and their nodes as the game has them; the campaign ships none of the game's bytes. A placement with `shot` sets
-// its flag when a slingshot seed Link looses is aimed at it (maps/gimmicks.ts): the game's seed and its ammo, by name.
-// `lights` say how one of the game's torches is lit by the campaign (one lit before, and lit again after a load; one lit
-// by a flag): the game's own fire put at its flame for a moment, as fire touching it lights it in the game.
 import files from "../data/files.js";
 import { At, GAME_NAME, list, number, object, optional, readFile, text, parsed } from "../data/read.js";
-/** The file, in the maps' folder. */
 export const GIMMICKS_FILE = "gimmicks.json";
 const TREE = /^AI\/[A-Za-z0-9_]{1,80}\.root\.ainb$/;
 const GIMMICKS = {
@@ -76,17 +66,14 @@ const GIMMICKS = {
 export function readGimmicksFile(file, value) {
     return readFile(GIMMICKS, file, value);
 }
-/** The maps' gimmicks, read from `dir` (the maps' folder): none when the campaign has no such file. */
 export function readGimmicks(dir) {
     const file = `${dir}/${GIMMICKS_FILE}`;
     return files.exists(file) ? readGimmicksFile(file, parsed(file, files.textSync(file))) : { on: [] };
 }
-/** The same, for the runtime (whose script reads files asynchronously). */
 export async function loadGimmicks(dir) {
     const file = `${dir}/${GIMMICKS_FILE}`;
     return files.exists(file) ? readGimmicksFile(file, parsed(file, await files.text(file))) : { on: [] };
 }
-/** Every placement with `on`, its recipe found: a placement whose actor has none throws, naming it. */
 export function onParts(maps, g) {
     const count = new Map();
     const out = [];
@@ -105,8 +92,6 @@ export function onParts(maps, g) {
     }
     return out;
 }
-/** Every placement with `lit` has its actor's `lights` rule: one whose actor has none throws, naming it (the content
- *  stage's check: the runtime lights each by its rule). */
 export function checkLit(maps, g) {
     for (const m of maps) {
         for (const a of m.layout.actors) {
@@ -116,15 +101,12 @@ export function checkLit(maps, g) {
         }
     }
 }
-/** The parts by the flag they make up. */
 export function onGroups(parts) {
     const by = new Map();
     for (const p of parts)
         by.set(p.flag, [...(by.get(p.flag) ?? []), p]);
     return by;
 }
-/** The tree a part's actor runs: the recipe's tree, the "on" branch through `Both`, which runs the game's child and
- *  `Tell` (the flag's set: the game's own node class, as its trees set a flag) together. `full` is the flag's game name. */
 export function onTree(p, full) {
     return {
         id: `${p.part}T`,
@@ -136,8 +118,6 @@ export function onTree(p, full) {
         patch: [{ op: "link", node: p.recipe.node, link: p.recipe.link, to: "Both" }],
     };
 }
-/** Whether a shot along Link's line of sight (from `eye` through `look`) hits a placement standing at `at`: the line
- *  passes within `near` of it (its middle, `lift` over its feet), ahead of the eye and within `far`. */
 export function aimedAt(eye, look, at, near, far, lift = 0.5) {
     const d = { x: look.x - eye.x, y: look.y - eye.y, z: look.z - eye.z };
     const n = Math.hypot(d.x, d.y, d.z);

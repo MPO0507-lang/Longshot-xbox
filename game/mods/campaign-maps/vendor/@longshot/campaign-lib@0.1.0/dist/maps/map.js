@@ -1,32 +1,16 @@
-// The map structure (flame.map/1, game/mods/campaign-maps/docs/map.md): map.json read through the data API, and its scene (map.glb)
-// turned into what the game's map is made of: arrival points, the game's actors placed, solid boxes, exits and seams.
 import { At, GAME_NAME, ID, list, localized, number, object, optional, path, readFile, text } from "../data/read.js";
 import { readLamp, readLight } from "./light.js";
 export const SHOTS = ["seed", "arrow", "fire"];
-/** The game's own lens actors (its fake walls and hidden floors, `Obj_Well_GlassTruth_A_01`; its invisible
- *  characters and foes, `Npc_Invisible_*`, `Enemy_Keese_Truth`): the game shows and hides them itself. */
 export const GAME_LENS = /GlassTruth|_Truth$|^Npc_Invisible_/;
-/** Triangles of navmesh areas of one map, at most (content.map's). */
 export const NAV_TRIANGLES = 8192;
-/** The game's turf kinds a map's grass may be, Hyrule Field's (Foliage/ResTurfList/Default). */
 export const TURF_KINDS = ["Default", "Fresh", "FreshHalf"];
-/** The game's flag set while Link sees through the Lens of Truth (the goggles worn and their magic lasting): found in
- *  the game, 2026-12-05 (the game's flags' changes as the lens was put on and off; its name by its MurmurHash3). */
 export const LENS_FLAG = "PlayerStatus.IsActiveGlassTruth";
-/** A presence's reserved word for the lens (`lens = "shown"` is `presence = "@Lens"`, "hidden" `"!@Lens"`: the
- *  exporter writes it so; its pieces' file piece-Lens.glb). */
 export const LENS_WORD = "@Lens";
-/** The flag a presence reads: the game's by its name (the lens), else the campaign's own (`:id`). */
 export const presenceFlag = (p) => (p.game ? p.flag : `:${p.flag}`);
-/** A piece's file beside the map's scene, by its presence: `piece-<flag>.glb`, `piece-not-<flag>.glb` (as
- *  game/mods/campaign-maps/tools/export_map.py writes them). */
 export const pieceFile = (scene, p) => scene.replace(/[^/]*$/, `piece-${p.not ? "not-" : ""}${p.game && p.flag === LENS_FLAG ? "Lens" : p.flag}.glb`);
-/** A room's file beside the map's scene: `room-<Name>.glb` (as game/mods/campaign-maps/tools/export_map.py writes it). */
 export const roomFile = (scene, name) => scene.replace(/[^/]*$/, `room-${name}.glb`);
 const ROOM_NAME = /^[A-Za-z][A-Za-z0-9]{0,31}$/;
-/** A walk path's point: its path's name and its place along it (`pool-round/0`, `pool-round/1`...). */
 const WALK_POINT = /^([a-z][a-z0-9]*(?:-[a-z0-9]+)*)\/(\d{1,2})$/;
-/** An object whose fields are the author's names (a room's animations, its `when`'s flags). */
 const named = (v, at) => object(v, at, v !== null && typeof v === "object" && !Array.isArray(v) ? Object.keys(v) : []);
 function roomOf(name, pivot, v, at) {
     const o = object(v, at, ["name", "near", "bounds", "moves", "when", "anims"]);
@@ -74,10 +58,7 @@ function roomOf(name, pivot, v, at) {
         anims,
     };
 }
-/** How far up a map's scene is put in the game (metres): the base rooms' height bounds are 50 to 150 m (their own
- *  pieces sit at 100), and a scene is built around 0. */
 export const LIFT = 100;
-/** A scene's point in the game: lifted by LIFT. */
 export const lifted = (p) => [p[0], p[1] + LIFT, p[2]];
 const MAP = {
     structure: "map",
@@ -118,40 +99,30 @@ function boxOf(n) {
     const b = n.bounds ?? { min: [-0.5, -0.5, -0.5], max: [0.5, 0.5, 0.5] };
     const size = v3([0, 1, 2].map((k) => Math.abs((b.max[k] - b.min[k]) * n.scale[k])));
     const centre = [0, 1, 2].map((k) => ((b.max[k] + b.min[k]) / 2) * n.scale[k]);
-    // (the centre turned with the object about the up axis: Blender's boxes are mostly turned only about it)
     const c = Math.cos(n.turn);
     const s = Math.sin(n.turn);
     const position = v3([n.position[0] + c * centre[0] + s * centre[2], n.position[1] + centre[1], n.position[2] - s * centre[0] + c * centre[2]]);
     return { position, size, turn: deg(n.turn) };
 }
-/** A preset's name, as the game's physics settings name them (`HotStone`, `Floor_Abyss`). */
 const PRESET = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
-/** A wall's `presets`: the game's material presets, one or more by name, commas between (`"HotStone"`). */
 function presetsOf(v, at) {
     const names = text(v, at).split(",").map((s) => s.trim());
     if (!names.length || names.length > 8 || names.some((s) => !PRESET.test(s)))
         at.fail("is one to eight of the game's material presets, by name, commas between (\"HotStone\", \"Material_Stone, Floor_Abyss\")");
     return names;
 }
-/** A solid's box: `navmesh = 0` on it, left out of the map's navmesh; a wall's `presets`, its surface's. */
 function solidBox(n, x, here) {
     const b = x.navmesh === 0 ? { ...boxOf(n), navmesh: false } : boxOf(n);
     return "presets" in x && here ? { ...b, presets: presetsOf(x.presets, here.field("presets")) } : b;
 }
-/** A map's scene read: each object by its custom property (one kind an object; game/mods/campaign-maps/docs/map.md). */
-/** An empty's `flag`: 1 or true (the game's reset, 24), or a reset type (a whole number above 1). */
 function flagOf(v, at) {
     if (v === 1 || v === true)
         return {};
     return { reset: number(v, at, { min: 2, max: 0xffffffff, whole: true }) };
 }
-/** A game logic module's path, as a map's AiGroups name theirs. */
 const LOGIC = /^Logic\/Module\/[A-Za-z0-9_]+\/[A-Za-z0-9_]+\.logic\.module\.ain$/;
-/** A name a logic module knows an actor by (`Area_6575`), and a path in a group (`_5913/Area_6575`). */
 const REF_ID = /^[A-Za-z0-9_]{1,63}$/;
 const REF_PATH = /^[A-Za-z0-9_]{1,63}(\/[A-Za-z0-9_]{1,63}){0,3}$/;
-/** An empty's `rail`: points from the actor, x, y (up), z in the game's axes, written one after the other
- *  ([x, y, z, x, y, z...]: a Blender property is a flat list), 2 to 64 of them. */
 function railOf(v, at) {
     if (!Array.isArray(v) || v.length % 3 !== 0 || v.length < 6 || v.length > 192)
         at.fail("wants 2 to 64 points, x, y, z one after the other");
@@ -161,23 +132,16 @@ function railOf(v, at) {
         out.push(v3([n[k], n[k + 1], n[k + 2]]));
     return out;
 }
-/** One of the campaign's own flags, by its id (letters, digits and _, a letter first). */
 const FLAG_ID = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
-/** An `on` flag: one of the campaign's, letters and digits, short enough for its placements' own (`<flag>On<n>`) to be
- *  flags of the game's content too (at most 24, no `_`). */
 const ON_ID = /^[A-Za-z][A-Za-z0-9]{0,17}$/;
-/** An empty's `presence`: a flag's id, `!` before it for "while it is not set". */
 function presenceOf(v, at) {
     const t = text(v, at, { pattern: /^!?([A-Za-z][A-Za-z0-9_]{0,63}|@Lens)$/ });
     const not = t.startsWith("!");
     const flag = not ? t.slice(1) : t;
-    // (the lens: the game's own flag)
     if (flag === LENS_WORD)
         return { flag: LENS_FLAG, game: true, ...(not ? { not: true } : {}) };
     return not ? { flag, not: true } : { flag };
 }
-/** An object's `lens` as its presence: "shown" there only while Link sees through the Lens of Truth, "hidden" gone
- *  while he does (`@Lens`, `!@Lens`); a `presence` beside it must say the same (the exporter writes both). */
 function withLens(x, at) {
     if (!("lens" in x))
         return x;
@@ -187,7 +151,6 @@ function withLens(x, at) {
         at.field("lens").fail("and presence both: one flag an object (the lens is its presence)");
     return { ...x, presence };
 }
-/** An empty's `eye` (the flag a shot sets) and `by` (the shot it takes: seed, arrow or fire). */
 function eyeOf(x, at) {
     const flag = text(x.eye, at.field("eye"), { pattern: FLAG_ID });
     if (!("by" in x))
@@ -197,27 +160,23 @@ function eyeOf(x, at) {
         at.field("by").fail(`wants ${SHOTS.join(", ")}`);
     return { flag, by: by };
 }
-/** An actor's `lens`: the game's own lens actors show and hide themselves (leave it out on them). */
 function lensOf(actor, at) {
     if (GAME_LENS.test(actor))
         at.fail(`is the game's own for ${actor}, a lens actor of the game's: leave it out`);
     return {};
 }
-/** An empty's `rotate`: three angles in degrees (each -360 to 360), made radians. */
 function degrees(v, at) {
     if (!Array.isArray(v) || v.length !== 3)
         at.fail("wants three angles in degrees, about X, Y and Z");
     const a = v.map((d, k) => number(d, at.field(String(k)), { min: -360, max: 360 }));
     return [(a[0] * Math.PI) / 180, (a[1] * Math.PI) / 180, (a[2] * Math.PI) / 180];
 }
-/** An empty's `size`: its scale along the game's x, y (up) and z, each more than 0. */
 function sizeOf(v, at) {
     if (!Array.isArray(v) || v.length !== 3)
         at.fail("wants three sizes, along the game's x, y (up) and z");
     const a = v.map((d, k) => number(d, at.index(k), { min: 0.001, max: 1000 }));
     return [a[0], a[1], a[2]];
 }
-/** An empty's `params` (its placement's parameters): names of letters, digits and _, each a value or `{ value, type }`. */
 function paramsOf(v, at) {
     if (v === null || typeof v !== "object" || Array.isArray(v))
         at.fail("wants an object");
@@ -240,13 +199,10 @@ function paramsOf(v, at) {
 }
 export function layoutOf(file, nodes) {
     const at = new At(file);
-    // (links name other empties: made indices once every actor is read)
     const linking = [];
-    // (each fall's hanging mark, by its object's name: resolved once every actor is read)
     const falling = [];
     const index = new Map();
     const out = { starts: [], actors: [], solids: [], waters: [], turfs: [], navAreas: [], exits: [], joins: [], groups: [], looks: [], pieces: [], sun: [], lamps: [], rooms: [] };
-    // (the rooms' meshes and walls, by their room's name: a moving room's boxes are its own, read once every room is)
     const inRoom = [];
     const roomOfNode = (x, here) => {
         if (!("room" in x) || typeof x.room !== "string")
@@ -255,9 +211,7 @@ export function layoutOf(file, nodes) {
             here.field("room").fail("is in a room and there by a flag: a room is shown from code, a piece by its flag (one of the two)");
         return text(x.room, here.field("room"), { pattern: ROOM_NAME });
     };
-    // (groups name actors and other groups by their objects' names: made indices once every object is read)
     const grouping = [];
-    // (the walk paths' points, by path: put in order once every object is read)
     const walking = new Map();
     for (const n of nodes) {
         const here = at.field(n.name);
@@ -265,12 +219,10 @@ export function layoutOf(file, nodes) {
         const kinds = ["actor", "pickup", "shelf", "start", "exit", "join", "wall", "water", "turf", "group"].filter((k) => k in x);
         if (kinds.length > 1)
             here.fail(`is both ${kinds.join(" and ")}: one kind an object`);
-        // (a piece by a flag: a mesh of the look or a wall; an arrival, a way out, a seam or water is not one)
         if ("presence" in x && ["start", "exit", "join", "water", "turf", "group"].some((k) => k in x)) {
             const k = ["start", "exit", "join", "water", "turf", "group"].find((k) => k in x);
             here.field("presence").fail(k === "exit" ? "is not an exit's: an exit is open by a flag with open" : k === "water" ? "is not yet a water's: water by a flag needs Longshot (content.map's waters by a flag)" : `is not a ${k}'s: a piece by a flag is a mesh of the look or a wall`);
         }
-        // (a solid left out of the navmesh: navmesh = 0; a navmesh area is the exporter's node nav, its stand-in not exported)
         if ("navmesh" in x && x.navmesh !== 0)
             here.field("navmesh").fail(x.navmesh === 1 ? "= 1 is a navmesh area's stand-in, exported as its triangles by game/mods/campaign-maps/tools/export_map.py (a node nav), never as a mesh" : "is 0 (a solid left out of the navmesh) or 1 (an area: game/mods/campaign-maps/tools/map_kit.py's nav_area)");
         if ("navmesh" in x && !("wall" in x) && (kinds.length || !n.bounds))
@@ -305,14 +257,11 @@ export function layoutOf(file, nodes) {
         }
         else if ("start" in x) {
             const name = text(x.start, here.field("start"), { pattern: GAME_NAME });
-            // (Link faces along the empty's arrow as Blender shows it, when it lies near the ground; an upright empty, its front)
             out.starts.push({ name, position: v3(n.position), turn: deg(n.facing) });
         }
         else if ("actor" in x) {
             const actor = text(x.actor, here.field("actor"), { pattern: GAME_NAME });
             const scaled = n.scale.some((s) => Math.abs(s - 1) > 1e-4);
-            // (an actor stands upright, turned about the up axis to face along the empty's arrow, as an arrival does: the
-            // arrow empty's own tilt, lying along the ground, is not the actor's)
             const yaw = n.facing;
             const turned = Math.abs(yaw) > 1e-4;
             index.set(n.name, out.actors.length);
@@ -332,33 +281,25 @@ export function layoutOf(file, nodes) {
                 actor,
                 ...("place_name" in x ? { name: text(x.place_name, here.field("place_name"), { pattern: GAME_NAME }) } : {}),
                 position: v3(n.position),
-                // (or the rotation the custom property `rotate` names, degrees about the game's X, Y, Z: a Gold Skulltula
-                // hanging upside down in a tree's crown, [180, yaw, 180], as the game places its own)
                 ...("rotate" in x ? { rotate: v3(degrees(x.rotate, here.field("rotate"))) } : turned ? { rotate: v3([0, yaw, 0]) } : {}),
-                // (or the size the custom property `size` names, per axis of the game's (x, y up, z): an area's box)
                 ...("size" in x ? { scale: v3(sizeOf(x.size, here.field("size"))) } : scaled ? { scale: v3(n.scale) } : {}),
                 ...(x.static === 1 || x.static === true ? { fixed: true } : {}),
                 ...("params" in x ? { params: paramsOf(x.params, here.field("params")) } : {}),
-                // (its saved done flag: `flag = 1`, or the game's reset type (24 when 1))
                 ...("flag" in x ? { flag: flagOf(x.flag, here.field("flag")) } : {}),
-                // (there only while a campaign flag says so; the flag set when it is struck)
                 ...("presence" in x ? { presence: presenceOf(x.presence, here.field("presence")) } : {}),
                 ...("struck" in x ? { struck: text(x.struck, here.field("struck"), { pattern: FLAG_ID }) } : {}),
                 ...("gone" in x ? { gone: text(x.gone, here.field("gone"), { pattern: FLAG_ID }) } : {}),
                 ...("on" in x ? { on: text(x.on, here.field("on"), { pattern: ON_ID }) } : {}),
-                // (with on: its own flag's name; a torch lit by a flag)
                 ...("own" in x ? ("on" in x ? { own: text(x.own, here.field("own"), { pattern: ON_ID }) } : here.field("own").fail("is the own flag of a placement with on: it goes with on")) : {}),
                 ...("lit" in x ? { lit: text(x.lit, here.field("lit"), { pattern: FLAG_ID }) } : {}),
                 ...("shot" in x ? { shot: text(x.shot, here.field("shot"), { pattern: FLAG_ID }) } : {}),
                 ...("heave" in x ? { heave: text(x.heave, here.field("heave"), { pattern: GAME_NAME }) } : {}),
                 ...("rail" in x ? { rail: railOf(x.rail, here.field("rail")) } : {}),
-                // (an eye switch's flag, set when a shot hits it; `by` the shot it takes)
                 ...("eye" in x ? { eye: eyeOf(x, here) } : "by" in x ? here.field("by").fail("is the shot an eye switch takes: it goes with eye") : {}),
                 ...("lens" in x ? lensOf(actor, here.field("lens")) : {}),
             });
         }
         else if ("pickup" in x) {
-            // (the item lies as it is turned in the scene, upright)
             const yaw = n.facing;
             out.actors.push({
                 actor: "",
@@ -368,7 +309,6 @@ export function layoutOf(file, nodes) {
             });
         }
         else if ("shelf" in x) {
-            // (the keeper or the goods stand as turned in the scene, upright: the keeper faces Link's side of the counter)
             const yaw = n.facing;
             index.set(n.name, out.actors.length);
             out.actors.push({
@@ -393,7 +333,6 @@ export function layoutOf(file, nodes) {
             grouping.push({ name: n.name, logic: text(x.group, here.field("group"), { pattern: LOGIC }), refs: refs, at: here });
         }
         else if ("wall" in x && roomOfNode(x, here)) {
-            // (its presets with it: a room's lava is lava)
             inRoom.push({ room: roomOfNode(x, here), box: solidBox(n, x, here), at: here });
         }
         else if ("wall" in x) {
@@ -403,8 +342,6 @@ export function layoutOf(file, nodes) {
                 out.solids.push(solidBox(n, x, here));
         }
         else if ("water" in x) {
-            // (a water there by a flag: its look could be (the game's planes by their Presence), not the water Link swims in,
-            // which Longshot writes into the map's collision once: game/mods/campaign-maps/docs/map.md, Not yet)
             if ("level" in x)
                 here.field("level").fail("is not yet: a water's level by a flag needs Longshot (content.map's waters by a flag); place the game's water planes with presence for its look (game/mods/campaign-maps/docs/map.md, Not yet)");
             const plane = "plane" in x ? text(x.plane, here.field("plane"), { pattern: GAME_NAME }) : undefined;
@@ -420,7 +357,6 @@ export function layoutOf(file, nodes) {
             out.pieces.push({ name: n.name, presence: presenceOf(x.presence, here.field("presence")), drawn: true, box: x.solid !== 0 ? boxOf(n) : null });
         }
         else if (n.bounds && roomOfNode(x, here)) {
-            // (drawn from its room's file, not the look)
             if (x.solid !== 0)
                 inRoom.push({ room: roomOfNode(x, here), box: solidBox(n, x), at: here });
         }
@@ -434,7 +370,6 @@ export function layoutOf(file, nodes) {
         const room = out.rooms.find((o) => o.name === r.room);
         if (!room)
             return r.at.field("room").fail(`names no room of the scene (a collection with the custom property room = "${r.room}")`);
-        // (a fixed room's walls are the map's; a moving one's follow it)
         if (room.moves)
             room.boxes.push(r.box);
         else
@@ -450,7 +385,6 @@ export function layoutOf(file, nodes) {
         at.fail("has no arrival point (an empty with the custom property start)");
     for (const l of linking) {
         const links = l.names.map((v, k) => {
-            // (a name, a Reference; or [name, type])
             const [name, type] = Array.isArray(v) ? v : [v, undefined];
             const to = index.get(text(name, l.at.field(String(k))));
             if (to === undefined || to === l.from)
@@ -465,7 +399,6 @@ export function layoutOf(file, nodes) {
             f.at.fail("names no other actor of the scene (an empty with the custom property actor): the mark it hangs at");
         out.actors[f.actor].falls = { flag: f.flag, from, landed: f.landed };
     }
-    // (each group after the one holding it: the held are written in their holder only)
     const groupNames = new Set(grouping.map((g) => g.name));
     const holder = new Map();
     for (const g of grouping) {
@@ -518,9 +451,6 @@ export function layoutOf(file, nodes) {
     }
     return walks.length ? { ...out, walks } : out;
 }
-/** A box as one of the map's solids (Longshot's content.map writes them as the map's collision): at its centre,
- *  lifted, its size, its turn about the up axis. The game's placed walls and floors hold nothing in a map of a mod's
- *  own (the game bakes their collision into its maps' own files). */
 export function solidOf(b) {
     return { position: lifted(b.position), size: b.size, ...(b.turn ? { turn: b.turn } : {}) };
 }

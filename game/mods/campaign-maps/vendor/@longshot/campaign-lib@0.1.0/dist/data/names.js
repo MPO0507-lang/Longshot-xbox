@@ -1,14 +1,9 @@
-// The campaign's names in the game: its word (the one Longshot's content plan gives a mod, "M" and the FNV-1a 32 of
-// its id), which names its maps, flows and rows, and the game's MurmurHash3 x86 32, which names its flags and their
-// values. Pure: the content module and the runtime both use it.
-/** A mod's word: "M" and the FNV-1a 32 of its id (Longshot's content plan `word`). */
 export function word(modId) {
     let h = 0x811c9dc5;
     for (let i = 0; i < modId.length; i += 1)
         h = Math.imul(h ^ modId.charCodeAt(i), 0x01000193) >>> 0;
     return `M${h.toString(16).padStart(8, "0")}`;
 }
-/** A text's UTF-8 bytes (the mods' engine has no TextEncoder). */
 function utf8(s) {
     const out = [];
     for (const ch of s) {
@@ -24,8 +19,6 @@ function utf8(s) {
     }
     return out;
 }
-/** The game's hash of a name (MurmurHash3 x86 32, seed 0, over its UTF-8 bytes): a flag's, or an enum value's, as
- *  `game.flags` reads and writes it. */
 export function hash(name) {
     const b = utf8(name);
     const c1 = 0xcc9e2d51;
@@ -46,10 +39,8 @@ export function hash(name) {
     switch (b.length & 3) {
         case 3:
             k ^= b[tail + 2] << 16;
-        // falls through
         case 2:
             k ^= b[tail + 1] << 8;
-        // falls through
         case 1:
             k ^= b[tail];
             k = Math.imul(k, c1);

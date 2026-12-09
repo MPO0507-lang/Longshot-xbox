@@ -1,15 +1,8 @@
-// The item structure (`data/items/<id>/item.json`, "flame.item/1"): an item of the campaign and its upgrade path. Its API
-// is game/mods/campaign-items/docs/item.md, its JSON Schema game/mods/campaign-items/schemas/item.schema.json; this file is its reader, the one the systems use.
-//
-// An item is built on one of the game's items (`from`: its behaviour, its pause-menu slot) and climbs tiers: each tier
-// is an item of its own in the game (its name, its icon, its stats, its look), and an upgrade gives the next tier in
-// place of the one before.
 import { At, FLAG, GAME_NAME, ID, boxed, list, localized, number, object, optional, path, readFile, text, } from "../data/read.js";
 export const KINDS = ["weapon", "shield", "tool", "material", "key"];
 export const STATS = ["damage", "defence", "speed", "range"];
 export const MOMENTS = ["idle", "use", "hit", "upgrade", "spin"];
 const CHARACTER = /^[0-9a-f]{4}$/;
-/** Link's bones by the API's names for them (Longshot's docs/modding/actors.md, "Link's bones"). */
 export const LINK_BONES = ["head", "neck", "spine", "hips", "armL", "armR", "forearmL", "forearmR", "handL", "handR", "weaponL", "weapon", "thighL", "thighR", "shinL", "shinR", "footL", "footR", "toeL", "toeR"];
 function readFigure(v, at) {
     const o = object(v, at, ["character", "name"]);
@@ -31,7 +24,6 @@ function readStats(v, at) {
 function readEffect(v, at, moment) {
     const o = object(v, at, ["kind", "color", "size", "image", "mesh"]);
     const kind = text(o.kind, at.field("kind"));
-    // (a halo is the spin attack's, and the spin attack's effect a halo; an aura burns on the blade while it is held)
     if (moment === "spin" && kind !== "halo")
         at.field("kind").fail('wants "halo" (the spin attack\'s ring of flames)');
     if (moment === "idle" && kind !== "glow" && kind !== "aura")
@@ -67,7 +59,6 @@ function readUpgrade(v, at) {
     const requires = (optional(o, "requires", at, (x, a) => list(x, a, { max: 16 })) ?? []).map((f, i) => text(f, at.field("requires").index(i), { pattern: FLAG }));
     return { cost: { rupees, items }, requires };
 }
-/** A tier's icon: a PNG's path, or `{ file, shadow }`. */
 function readIcon(v, at) {
     if (typeof v === "string")
         return path(v, at, PNG);
@@ -110,7 +101,6 @@ function readTier(v, at, first) {
     }
     const takes = optional(o, "takes", at, (x, a) => text(x, a, { pattern: GAME_NAME }));
     if (takes !== undefined) {
-        // (a taken item is the game's: drawn by the game as its model, never by a look of the campaign's over it)
         for (const f of ["mesh", "actor", "animations", "effects", "shot"]) {
             if (o[f] !== undefined)
                 at.field(f).fail(`a tier that takes over the game's ${takes} is drawn by the game: its look is its "model"`);
@@ -178,7 +168,6 @@ function readShot(v, at) {
         ...(ice ? { ice } : {}),
     };
 }
-/** A mount as the item file writes it (`{ "pitch": -90, "offset": [0, 0, -0.2] }`), every part optional. */
 export function readMount(v, at) {
     const o = object(v, at, ["yaw", "pitch", "roll", "offset"]);
     const angle = (k) => optional(o, k, at, (x, a) => number(x, a, { min: -360, max: 360 })) ?? 0;
@@ -215,7 +204,6 @@ function readItem(o, at) {
     if (sheathed && bone !== undefined)
         at.field("sheathed").fail("is for an item held in the hand and sheathed, not one worn on a bone");
     const tiers = list(o.tiers, at.field("tiers"), { min: 1, max: 8 }).map((t, i) => readTier(t, at.field("tiers").index(i), i === 0));
-    // (a taken item has the game's own slot and use: no place of the campaign's, no look over it)
     if (tiers.some((t) => t.takes !== undefined)) {
         if (slot === "own")
             at.field("slot").fail("a taken item has the game's own place: its slot is the game's item's");
@@ -243,14 +231,10 @@ function readItem(o, at) {
         amiibo: optional(o, "amiibo", at, (x, a) => list(x, a, { min: 1, max: 64 }).map((f, i) => readFigure(f, a.index(i)))) ?? [],
     };
 }
-/** The item structure's versions. Version 1 is the first; a breaking change adds 2 and `migrate[1]`. */
 export const ITEM = { structure: "item", current: 1, migrate: {}, read: readItem };
-/** One item file read: its value as JSON, its path for the messages. */
 export function readItemFile(file, value) {
     return readFile(ITEM, file, value);
 }
-/** Every tier's id across a list of items is unique (the game knows each tier as an item of its own), and a figure
- *  gives one item. */
 export function checkCatalog(items) {
     const figures = new Map();
     for (const { file, item } of items) {

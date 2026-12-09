@@ -1,20 +1,7 @@
-// The maps' looks as the game's own models (game/mods/campaign-maps/docs/map.md, The look as the game's models): each piece of a
-// map's look/pieces.json (cut by tools/export_map.py's look_pieces, by material and 16 m cell) is made a model of the
-// campaign's on the player's PC: its glTF in a copy of a game model of one rigid shape whose material samples an
-// albedo, a normal and a roughness map, those three named the piece's game textures instead (its look set where its
-// material names one, a set whose own colour is the tinted one's, else its CmnTex_..._Alb; the _Nrm and _Rgh of the
-// same set), and placed where it stands as a static actor. The game draws it with its own
-// light, shadows, fog and upscaler; no texture is shipped. The readers, shared: the content module declares the pieces
-// (src/game-look.ts), the entry leaves the world layer's look out where the game draws it. A map is drawn so when its
-// map.json says `"gameLook": true`, or every map when the setting gameLook is on; else the world layer draws it.
 import files from "longshot/files";
 import settings from "longshot/settings";
-/** Whether every map's look is the game's models (the setting; read once, at the content stage). */
 export const gameLook = () => settings.get("gameLook") === true;
-/** Whether a map's look is the game's models: its map.json says so (a map whose game look is right), or the setting
- *  does for every map. */
 export const lookByGame = (m) => m.data.gameLook === true || gameLook();
-/** A map's look pieces (none when its look was not cut: the world layer draws it). */
 export function lookPieces(m) {
     const dir = m.data.scene.replace(/[^/]*$/, "");
     const path = piecesFile(m);
@@ -23,7 +10,6 @@ export function lookPieces(m) {
     const doc = JSON.parse(files.textSync(path));
     if (doc.format !== "flame.look-pieces/1")
         throw new Error(`${path}: format ${doc.format}, not flame.look-pieces/1`);
-    // (the exporter's file: checked all the same, a piece of the wrong shape named, not a fault further on)
     if (!Array.isArray(doc.pieces))
         throw new Error(`${path}: no pieces (export the map again)`);
     doc.pieces.forEach((p, k) => {
@@ -40,8 +26,5 @@ export function lookPieces(m) {
         position: [p.position[0], p.position[1], p.position[2]],
     }));
 }
-/** A map's look/pieces.json, there once the exporter cut its look. */
 const piecesFile = (m) => `${m.data.scene.replace(/[^/]*$/, "")}look/pieces.json`;
-/** Whether the game draws a map's look (the setting on, its look cut): the world layer then leaves it. Only whether
- *  the pieces are there, not read: the entry asks it in a game listener, where a file may not be read. */
 export const drawnByGame = (m) => lookByGame(m) && files.exists(piecesFile(m));
