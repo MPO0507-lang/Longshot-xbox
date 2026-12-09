@@ -82,6 +82,11 @@ def source(tour, a):
         item, op = divmod(n - a["item"], 256)
         assert not (not 0 <= item < count or item not in by_index or not (op == 200 or 0 < op - 64 <= 63)), "an inventory action out of range: %d" % n
     assert not (any(n.startswith(route.QUEST_ITEMS) for n in [by_index[(x - a["item"]) // 256] for x in unlock])), "the quest items (the story's flags) are given"
+    # (bombs given with no bracelet held give it too: its toggle after them would take it away)
+    sent = [by_index[(x - a["item"]) // 256] for x in unlock]
+    assert "Item_Gauntlet_Goron" in sent and \
+        sent.index("Item_Gauntlet_Goron") < min(sent.index(n) for n in sent if n == "Item_Bomb" or n.startswith("Item_BombBag_")), \
+        "Goron's Bracelet is not given before the bombs and the Bomb Bags: %s" % sent[:12]
     env_src = "".join(text(p) for p in ("host/nn_vi.c", "host/nn_hid.c", "host/pad_sdl.c", "host/nn_audio.c", "host/hos_main.c",
                                         "host/nn_applet.c", "host/display.c")) + menu + \
         "".join(p.read_text(encoding="utf-8", errors="replace") for p in (ROOT / "gpu" / "vk").glob("*.cpp")) + \

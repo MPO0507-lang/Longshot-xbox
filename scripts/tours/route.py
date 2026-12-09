@@ -143,10 +143,16 @@ def item_stops(a):
     return [(age, i) for age, i in plan_stops(a, "all") if uses_items(age, a["teleports"][i][0])]
 
 
+# Items unlocked before the rest: bombs and a Bomb Bag given with no bracelet held give Goron's Bracelet too (travel.rs,
+# bracelet_needed), and its own row's toggle, sent after them, would then take it away
+GIVEN_FIRST = ("Item_Gauntlet_Goron",)
+
+
 def items_unlock(a):
-    """Every item Link can have (kind 0: unlocked once), the quantities filled (kind 1: +60): the Debug tab's actions"""
+    """Every item Link can have (kind 0: unlocked once), the quantities filled (kind 1: +60): the Debug tab's actions, those of
+    GIVEN_FIRST first"""
     out = []
-    for name, (i, kind) in a["items"].items():
+    for name, (i, kind) in sorted(a["items"].items(), key=lambda item: item[0] not in GIVEN_FIRST):
         if name.startswith("Armor_Child_Mask_") and name != "Armor_Child_Mask_Truth":
             continue   # (one mask slot: the last one added is the one kept)
         if name.startswith(QUEST_ITEMS):

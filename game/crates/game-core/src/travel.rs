@@ -1611,14 +1611,42 @@ pub fn bag_needed(name: &str, counts: [Option<i32>; 3]) -> Option<&'static str> 
     (known && !held).then_some(bags[0])
 }
 
+/// The bracelet and gauntlets, lowest first: the Inventory's "Bracelet and gauntlets" row.
+pub const STRENGTH: [&str; 3] = ["Item_Gauntlet_Goron", "Armor_Adult_Gauntlet_Silver", "Armor_Adult_Gauntlet_Gold"];
+
+/// Whether an add of `name` can need a bracelet first: bombs, or a Bomb Bag (which comes with bombs). Not Bombchus.
+#[must_use]
+pub fn needs_strength(name: &str) -> bool {
+    name == "Item_Bomb" || bags_of("Item_Bomb").is_some_and(|bags| bags.contains(&name))
+}
+
+/// The bracelet an add of bombs, or of a Bomb Bag ([`needs_strength`]), needs first: Goron's Bracelet, when none of
+/// [`STRENGTH`] is held (`counts` in its order, `None` not known; with none known, none is given). Bombs given with a
+/// bag but no bracelet could not be used. `None` for anything else.
+#[must_use]
+pub fn bracelet_needed(name: &str, counts: [Option<i32>; 3]) -> Option<&'static str> {
+    let known = counts.iter().any(Option::is_some);
+    let held = counts.iter().any(|c| c.is_some_and(|n| n > 0));
+    (needs_strength(name) && known && !held).then_some(STRENGTH[0])
+}
+
 /// Adds or removes ammunition or any other pouch content (the C's pouch add): the event's status, `None` when
 /// nothing was sent. An add of ammunition, or of the weapon that shoots it, with none of its bags held gives the
-/// smallest bag first (the add alone would be clamped to nothing), then the add, which the game applies after it. A removal is cut to what Link holds
-/// ([`removal_cut`]).
+/// smallest bag first (the add alone would be clamped to nothing), then the add, which the game applies after it. An add
+/// of bombs or a Bomb Bag with no bracelet held gives Goron's Bracelet first ([`bracelet_needed`]). A removal is cut to
+/// what Link holds ([`removal_cut`]).
 pub(crate) fn pouch_add(g: &mut GuestCtx<'_>, name: &str, delta: i32) -> Option<i32> {
     let delta = if delta < 0 { removal_cut(delta, pouch_count(g, name)) } else { delta };
     if delta == 0 {
         return None;
+    }
+    // (the strength counts read only for an add that can need them)
+    if delta > 0 && needs_strength(name) {
+        let counts = STRENGTH.map(|s| pouch_count(g, s));
+        if let Some(bracelet) = bracelet_needed(name, counts) {
+            let status = pouch_change(g, bracelet, 1).unwrap_or(-1);
+            log::info(&format!("cheats: {name} needs a bracelet: requested {bracelet} first (event status {status})"));
+        }
     }
     if delta > 0
         && let Some(bags) = bags_of(name)
@@ -2088,6 +2116,24 @@ mod tests {
         }
         for (weapon, ammo) in WEAPON_AMMO {
             assert!(INVENTORY_ITEMS.contains(weapon) && bags_of(ammo).is_some(), "{weapon} shoots {ammo}");
+        }
+    }
+
+    #[test]
+    fn bombs_and_a_bomb_bag_get_the_bracelet_first() {
+        let none = [Some(0), Some(0), Some(0)];
+        assert_eq!(bracelet_needed("Item_Bomb", none), Some("Item_Gauntlet_Goron"));
+        assert_eq!(bracelet_needed("Item_BombBag_Small", none), Some("Item_Gauntlet_Goron"), "a bag comes with bombs");
+        assert_eq!(bracelet_needed("Item_BombBag_Large", [Some(0), None, None]), Some("Item_Gauntlet_Goron"));
+        assert_eq!(bracelet_needed("Item_Bomb", [Some(1), Some(0), Some(0)]), None, "the bracelet is held");
+        assert_eq!(bracelet_needed("Item_Bomb", [Some(0), Some(0), Some(1)]), None, "gauntlets are held");
+        assert_eq!(bracelet_needed("Item_Bomb", [None, None, None]), None, "nothing known: none given");
+        assert_eq!(bracelet_needed("Item_Bombchu", none), None, "Bombchus: not asked for");
+        assert_eq!(bracelet_needed("Item_DekuNut", none), None);
+        assert!(needs_strength("Item_Bomb") && needs_strength("Item_BombBag_Medium"));
+        assert!(!needs_strength("Item_Bombchu") && !needs_strength("Item_Sword_Kokiri"), "no strength counts read");
+        for s in STRENGTH {
+            assert!(INVENTORY_ITEMS.contains(&s), "{s} is on the inventory page");
         }
     }
 
