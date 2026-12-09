@@ -2438,8 +2438,9 @@ songPlayed.on((e) => log.info(`song ${e.frame}`));
 
 /// `longshot/behaviour`'s callbacks each run whatever another threw, as the docs promise: a component attached to
 /// (or declared for) actors already there spawns on each of them though its `onSpawn` throws for the first; a component
-/// with no `onSpawn` hears `onRemoved`; and a tree's call made as the game leaves play (its flag not set back then) is
-/// set back once in play, so the tree's next call is heard.
+/// with no `onSpawn` hears `onRemoved`, and a spawn queued for a type a callback detached is dropped; a tree's call
+/// made as the game leaves play (its flag not set back then), or while the frame's writes are full, is set back once it
+/// can be, without stopping the mod, so the tree's next call is heard; a call ended (by its own fn too) leaves its flag.
 #[test]
 fn behaviour_callbacks_run_past_a_throw_and_a_call_survives_an_event() {
     let s = Scratch::new("behaviour-faults");
@@ -2449,19 +2450,36 @@ fn behaviour_callbacks_run_past_a_throw_and_a_call_survives_an_event() {
             r#"{ "id": "local/b", "name": "B", "version": "0.1.0", "api": "0.1", "runtime": "js",
   "entry": "src/main.js", "permissions": ["actors.read", "state.read", "state.write"], "multiplayer": "all",
   "settings": [{ "id": "go", "type": "slider", "label": "Go", "min": 1, "max": 10, "step": 1, "default": 1 },
-    { "id": "stop", "type": "slider", "label": "Stop", "min": 1, "max": 10, "step": 1, "default": 1 }] }"#,
+    { "id": "stop", "type": "slider", "label": "Stop", "min": 1, "max": 10, "step": 1, "default": 1 },
+    { "id": "fill", "type": "slider", "label": "Fill", "min": 1, "max": 10, "step": 1, "default": 1 },
+    { "id": "two", "type": "slider", "label": "Two", "min": 1, "max": 10, "step": 1, "default": 1 }] }"#,
         ),
     );
     s.write(
         "src/main.js",
         r#"import { attach, call, component, stats } from "longshot/behaviour";
-import { changed } from "longshot/settings";
+import { flags, update } from "longshot/game";
+import settings, { changed } from "longshot/settings";
 import log from "longshot/log";
 let h = 0x811c9dc5;
 for (const c of "local/b") h = Math.imul(h ^ c.charCodeAt(0), 0x01000193) >>> 0;
-const PING = "M" + h.toString(16).padStart(8, "0") + ".Ping";
+const word = "M" + h.toString(16).padStart(8, "0");
+const PING = word + ".Ping", ONCE = word + ".Once", FILL = word + ".Fill";
 const ping = call(PING, (v) => log.info(`called ${v}`));
 changed.on("stop", () => ping.off());
+const one = call(ONCE, (v) => { log.info(`once ${v}`); one.off(); });
+// (while "fill" is up, the frame's writes are full before the serial point that hears a call)
+update.on(() => {
+  if (settings.get("fill") < 2) return;
+  for (let i = 0; i < 1000; i++) {
+    try { flags.set(FILL, i & 1); } catch { break; }
+  }
+});
+attach("Enemy_Wolfos", "b.Two");
+const hO = attach("Enemy_Octorok", "b.Two");
+changed.on("two", () => component("b.Two", {
+  onSpawn: (a) => { log.info(`two ${a.type}`); if (a.type === "Enemy_Wolfos") hO.off(); },
+}));
 const once = (what) => { let n = 0; return (a) => { if (n++ === 0) throw new Error(`${what}: the first`); log.info(`${what} ${a.key}`); }; };
 const Count = component("b.Count", { onSpawn: once("count") });
 attach("Enemy_Wolfos", component("b.Gone", { onRemoved: (a) => log.info(`removed ${a.key}`) }));
@@ -2477,11 +2495,14 @@ changed.on("go", () => {
         "test/t.test.js",
         r#"let h = 0x811c9dc5;
 for (const c of "local/b") h = Math.imul(h ^ c.charCodeAt(0), 0x01000193) >>> 0;
-const PING = "M" + h.toString(16).padStart(8, "0") + ".Ping";
+const word = "M" + h.toString(16).padStart(8, "0");
+const PING = word + ".Ping", ONCE = word + ".Once", FILL = word + ".Fill";
+const start = (game) => game.enterMap("test-field").setFlag(PING, 0, { kind: "int" }).setFlag(ONCE, 0, { kind: "int" })
+  .setFlag(FILL, 0, { kind: "int" });
 const said = (game, p) => game.logs.map((l) => l.text).filter((t) => t.startsWith(p));
 export default {
   "spawned on each actor there": async (game, assert) => {
-    game.enterMap("test-field").setFlag(PING, 0, { kind: "int" });
+    start(game);
     for (const k of ["o1", "o2", "o3"])
       game.setActor(k, { type: "Enemy_Octorok", life: 8, maxLife: 8 });
     await game.frames(2);
@@ -2494,7 +2515,7 @@ export default {
     assert.deepEqual(said(game, "component threw"), ["component threw: late: the first"]);
   },
   "removed with no onSpawn": async (game, assert) => {
-    game.enterMap("test-field").setFlag(PING, 0, { kind: "int" });
+    start(game);
     game.setActor("w", { type: "Enemy_Wolfos", life: 20, maxLife: 20 });
     await game.frames(2);
     game.removeActor("w");
@@ -2502,7 +2523,7 @@ export default {
     assert.equal(said(game, "removed ").length, 1, JSON.stringify(game.logs));
   },
   "a call heard in an event, then again in play": async (game, assert) => {
-    game.enterMap("test-field").setFlag(PING, 0, { kind: "int" });
+    start(game);
     await game.frames(2);
     game.setFlag(PING, 1);   // (a tree's set)
     game.setState({ mode: "movie" });   // (the serial point that hears it: an event)
@@ -2516,7 +2537,7 @@ export default {
     assert.deepEqual(said(game, "called "), ["called 1", "called 1"], "the next call heard");
   },
   "a call ended while its flag waits leaves the flag alone": async (game, assert) => {
-    game.enterMap("test-field").setFlag(PING, 0, { kind: "int" });
+    start(game);
     await game.frames(2);
     game.setFlag(PING, 1);
     game.setState({ mode: "movie" });
@@ -2528,6 +2549,41 @@ export default {
     assert.deepEqual(said(game, "called "), ["called 1"]);
     assert.equal(game.flag(PING), 1, "no write of 0 after off()");
   },
+  "a call that ends itself in an event leaves its flag alone": async (game, assert) => {
+    start(game);
+    await game.frames(2);
+    game.setFlag(ONCE, 1);
+    game.setState({ mode: "movie" });
+    await game.frames(2);
+    game.setState({ mode: "play" });
+    await game.frames(3);
+    assert.deepEqual(said(game, "once "), ["once 1"]);
+    assert.equal(game.flag(ONCE), 1, "no write of 0 after its own off()");
+  },
+  "a call heard while the frame's writes are full is set back later, and the mod runs on": async (game, assert) => {
+    start(game);
+    await game.frames(2);
+    game.setSetting("fill", 2);
+    await game.frames(1);
+    game.setFlag(PING, 1);
+    await game.frames(6);
+    assert.deepEqual(said(game, "called "), ["called 1"]);
+    game.setSetting("fill", 1);
+    await game.frames(3);
+    assert.equal(game.flag(PING), 0, "set back once there is room");
+    game.setFlag(PING, 1);
+    await game.frames(2);
+    assert.deepEqual(said(game, "called "), ["called 1", "called 1"], "the next call heard: the mod was not stopped");
+  },
+  "a spawn waiting its turn is dropped when its type was detached": async (game, assert) => {
+    start(game);
+    game.setActor("w", { type: "Enemy_Wolfos", life: 20, maxLife: 20 });
+    game.setActor("o", { type: "Enemy_Octorok", life: 8, maxLife: 8 });
+    await game.frames(2);
+    game.setSetting("two", 2);
+    await game.frames(2);
+    assert.deepEqual(said(game, "two "), ["two Enemy_Wolfos"], JSON.stringify(game.logs));
+  },
 };"#,
     );
     let r = run_dir(&s, None);
@@ -2536,6 +2592,9 @@ export default {
         "removed with no onSpawn",
         "a call heard in an event, then again in play",
         "a call ended while its flag waits leaves the flag alone",
+        "a call that ends itself in an event leaves its flag alone",
+        "a call heard while the frame's writes are full is set back later, and the mod runs on",
+        "a spawn waiting its turn is dropped when its type was detached",
     ] {
         assert_eq!(status_of(&r, name).status, Status::Passed, "{name}: {r:#?}");
     }
