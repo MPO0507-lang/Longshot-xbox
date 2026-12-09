@@ -220,6 +220,7 @@ private:
                         ++j;
                     } else {
                         lf.items[j].lo = hi;
+                        if (j == 0) lf.min_lo = hi;   // (newest() picks a leaf by it: the span the write took is no longer this leaf's)
                     }
                 } else if (lf.items[j].lo == hi && lf.items[j].value == value) {
                     hi = lf.items[j].end;
@@ -266,6 +267,7 @@ private:
                                 ++k;
                             } else {
                                 nf.items[k].lo = hi;
+                                if (k == 0) nf.min_lo = hi;   // (as above)
                             }
                         } else if (nf.items[k].lo == hi && nf.items[k].value == value) {
                             hi = nf.items[k].end;
@@ -626,6 +628,7 @@ private:
     std::size_t total_entries = 0;
     std::array<MruSlot, 4> mru{};
     uint64_t struct_gen = 1;
+    uint64_t max_span = 0;   // (the longest range ever in: owned_since looks back that far for one that reaches its start)
 
     void bump_gen() {
         ++struct_gen;
@@ -712,6 +715,7 @@ private:
 public:
     void insert(uint64_t lo, uint64_t hi, uint64_t gen) {
         if (lo >= hi) return;
+        max_span = std::max(max_span, hi - lo);
         for (std::size_t i = 0; i < 4; ++i) {
             auto& m = mru[i];
             if (m.struct_gen == struct_gen && m.lo == lo && m.hi == hi) {
@@ -815,12 +819,16 @@ public:
         uint64_t covered = 0;
         uint64_t reach = gpu;
         uint64_t since = UINT64_MAX;
+        // (from the first range that may reach gpu: ranges overlap, and a bigger one that starts before a smaller, newer one
+        // nested in it covers past it. Started at gpu's predecessor alone, a texture over it beyond the nested one read as
+        // storage the GPU never drew)
+        const uint64_t from = gpu > max_span ? gpu - max_span : 0;
 
-        auto lit = std::upper_bound(leaves.begin(), leaves.end(), gpu,
+        auto lit = std::upper_bound(leaves.begin(), leaves.end(), from,
                                     [](uint64_t v, const OwnedLeaf& lf) { return v < lf.min_lo; });
         std::size_t li = lit == leaves.begin() ? 0 : static_cast<std::size_t>(lit - leaves.begin() - 1);
         const OwnedLeaf& lf0 = leaves[li];
-        auto iit = std::upper_bound(lf0.items, lf0.items + lf0.count, gpu,
+        auto iit = std::upper_bound(lf0.items, lf0.items + lf0.count, from,
                                     [](uint64_t v, const Entry& e) { return v < e.lo; });
         uint16_t idx = static_cast<uint16_t>(iit - lf0.items);
         if (idx > 0) {
@@ -886,6 +894,7 @@ public:
             }
             if (cur.count == 0) cur.min_lo = lo;
             cur.items[cur.count++] = Entry{lo, val.first, val.second};
+            max_span = std::max(max_span, val.first - lo);
         }
         if (cur.count > 0) leaves.push_back(cur);
     }

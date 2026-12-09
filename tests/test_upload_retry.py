@@ -60,13 +60,14 @@ def main():
         if need not in failed:
             raise SystemExit("FAIL: the failed upload's branch has no: " + need)
     epoch = touch.index("    tex->checked_epoch = epoch;\n    // (longshot) an image whose last upload failed")
-    wait = touch.find("if (tex->retry_frame > frame_no) return tex;")
+    wait = touch.find("if (tex->retry_frame > frame_no) return tex;", epoch)
     seen = touch.find("const uint64_t seen_before = tex->gpu_wrote_seen;")
     wrote = touch.index("gpu_wrote_into(*tex)")
     dirty = touch.index("texture_dirty(*tex, since, dirty)")
     if not epoch < wait < seen < wrote < dirty:
         raise SystemExit("FAIL: the wait for a failed upload's retry is not before gpu_wrote_into and the dirty scan")
-    if touch.count("retry_frame > frame_no") != 1:
+    # (from the main path's epoch check on: the branch for a texture the GPU wrote has its own, test_cleared_upload_retry)
+    if touch[epoch:].count("retry_frame > frame_no") != 1:
         raise SystemExit("FAIL: more than one wait for a failed upload's retry")
     taken = touch.index("from_memory_taken = true;")
     if touch.index("evicted_from_memory.erase(e);") > taken or taken > touch.index("const bool up_ok = upload("):
