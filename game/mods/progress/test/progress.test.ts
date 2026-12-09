@@ -310,7 +310,9 @@ export default {
     game.setSetting("progress_marks", true);
     await catalogueRead(game);
     await game.frames(240);
-    assert.deepEqual(game.watched, { flags: 0, items: false }, `panel and marks: nothing read every frame (${JSON.stringify(game.watched)})`);
+    // (the flags only: the items are watched through every mod's tests since main's #3628, the runner's setup holding
+    //  items.grant for the whole run so that game.give gives; the mod's manifest asks no items.read)
+    assert.equal(game.watched.flags, 0, `panel and marks: nothing read every frame (${JSON.stringify(game.watched)})`);
     // (the panel reads every COMPANION_EVERY, a second: the chest opened leaves its count once its next read ends)
     const feasible = (): number => Number(/(\d+) feasible/.exec(game.ui.text())?.[1] ?? -1);
     const was = feasible();
@@ -323,7 +325,7 @@ export default {
     await pressKey(game);
     assert.ok(game.ui.text().includes("Cliff Chest"), game.ui.text().slice(0, 600));
     await game.frames(30);
-    assert.deepEqual(game.watched, { flags: 0, items: false }, `the window open: nothing read every frame (${JSON.stringify(game.watched)})`);
+    assert.equal(game.watched.flags, 0, `the window open: nothing read every frame (${JSON.stringify(game.watched)})`);
     // (each change shows once the window's next read ends: READ_EVERY, 15 frames at the fake game's 60, then 7 frames)
     game.setFlag(CLIFF_CHEST, 1, { kind: "bool" });
     await game.frames(30);
@@ -571,7 +573,7 @@ export default {
     game.setFlag(CLIFF_CHEST, 1, { kind: "bool" });
     await game.frames(240);
     assert.equal(changes(game), was, said(game, READER).join(" | "));
-    assert.deepEqual(game.watched, { flags: 0, items: false }, JSON.stringify(game.watched));
+    assert.equal(game.watched.flags, 0, JSON.stringify(game.watched));
     // (its call reads the game: the count moved, told, and the next call has it. The calls start a read a second at
     //  most, on the real clock: asked every 30 frames until one did)
     for (let i = 0; i < 40 && changes(game) === was; i++) {
