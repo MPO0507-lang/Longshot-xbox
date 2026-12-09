@@ -10,7 +10,7 @@ kernels it replaced are `BRIEF-2026-12-08.md` and `BRIEF-2026-12-05.md`.
 
 # Write the animation curve kernel
 
-Write `anim_curves.c` in `C:\Longshot\OoT-Native\agent-runs\speed\anim-b2\`. Implement
+Write `anim_curves.c` in `<run folder>\`. Implement
 `anim_bone_curves` for every curve of a bone at a frame. The interface returns a private plan of the result
 and cache writes. Use your own structure and names. The time box is 45 minutes.
 
@@ -34,11 +34,11 @@ every three ordinary timing entries carry a prior host exception other than prec
 measures both medians in the same run. Aim for half the lift's time or less as a stretch goal.
 
 From your run folder in PowerShell, use the following commands. The check keeps its generated work in
-`C:\Longshot\OoT-Native\agent-runs\speed\anim-b2\work\`.
+`<run folder>\work\`.
 
 ```powershell
-$py = 'C:\Repos\OoT-Modding\venv\Scripts\python.exe'
-$check = 'C:\Repos\OoT-Native\work\spec\animation\anim-b\check.py'
+$py = '<python>'
+$check = '<kit>\check.py'
 & $py -I $check .\anim_curves.c --cases 2000 --seeds 11
 & $py -I $check .\anim_curves.c --bench
 ```
