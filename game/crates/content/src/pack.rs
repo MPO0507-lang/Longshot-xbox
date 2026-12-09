@@ -1121,7 +1121,10 @@ fn plan_add(
     if *bytes > PACK_MAX {
         return Err(PackError::PackTooLarge);
     }
-    let files = needs.into_iter().filter_map(|n| raw_member(&donor, &n).map(|d| (n, d.to_vec()))).collect();
+    let files: Vec<(String, Vec<u8>)> =
+        needs.into_iter().filter_map(|n| raw_member(&donor, &n).map(|d| (n, d.to_vec()))).collect();
+    #[cfg(test)]
+    tests::COPIED.with(|c| c.set(c.get() + files.len()));
     Ok(AddPlan { member, used, files })
 }
 
@@ -1920,12 +1923,16 @@ mod tests {
         assert_eq!(read_member(&made, Y).get("V"), Some(&Node::Int(3)), "the third add's own Y");
     }
 
-    /// An add whose donor component names more files than a pack takes: refused as too many files, counted before any
-    /// is copied out of the donor.
-    #[test]
-    fn an_add_past_the_packs_file_limit_is_refused() {
+    thread_local! {
+        /// The donor files the adds planned on this thread have copied out of their donors (`plan_add`).
+        pub(super) static COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// `make` of a new actor (Obj_N, from Obj_A) with one add (`ManyRef` from Obj_D) whose donor component names `n`
+    /// files: its result, and how many donor files it copied.
+    fn make_add_of(n: usize) -> (Result<Vec<u8>, PackError>, usize) {
         const COMP: &str = "Component/Many/Obj_D.game__component__Many.bgyml";
-        let names: Vec<String> = (0..PUTS).map(|i| format!("Component/Many/F{i}.game__many__M.bgyml")).collect();
+        let names: Vec<String> = (0..n).map(|i| format!("Component/Many/F{i}.game__many__M.bgyml")).collect();
         let list = Node::Array(names.iter().map(|m| Node::string(&member_work(m).unwrap())).collect());
         let param = file(dict(&[("Components", dict(&[("ManyRef", Node::string(&format!("?{COMP}")))]))]));
         let comp = file(dict(&[("Files", list)]));
@@ -1935,8 +1942,32 @@ mod tests {
         let mut files = HashMap::new();
         files.insert("pack:Obj_D".to_owned(), sarc::build(&members).unwrap());
         let spec = b"longshot content pack 1\nname Obj_N\nfrom Obj_A\nadd-from Many Obj_D\n";
-        // (the component and its 512 files: one past the limit)
-        assert_eq!(make(&base_pack(), spec, &mut reader(files)), Err(PackError::TooManyFiles));
+        COPIED.with(|c| c.set(0));
+        let made = make(&base_pack(), spec, &mut reader(files));
+        (made, COPIED.with(std::cell::Cell::get))
+    }
+
+    /// An add whose donor component names more files than a pack takes (the component and its 512 files: 513 writes,
+    /// 514 with the new ActorParam): refused as too many files before any is copied out of the donor.
+    #[test]
+    fn an_add_past_the_packs_file_limit_is_refused() {
+        assert_eq!(make_add_of(PUTS), (Err(PackError::TooManyFiles), 0));
+    }
+
+    /// An add that only the new ActorParam takes past the limit (the component and its 511 files: 512 writes, 513
+    /// with the ActorParam): refused before any donor file is copied, as one past it by itself.
+    #[test]
+    fn an_add_that_the_actor_param_takes_past_the_limit_copies_nothing() {
+        assert_eq!(make_add_of(PUTS - 1), (Err(PackError::TooManyFiles), 0));
+    }
+
+    /// An add that just fits (the component and its 510 files, with the new ActorParam: 512 writes) is made, its
+    /// files copied: the limit counts the ActorParam once, and nothing else.
+    #[test]
+    fn an_add_that_just_fits_the_packs_file_limit_is_made() {
+        let (made, copied) = make_add_of(PUTS - 2);
+        assert!(made.is_ok(), "{made:?}");
+        assert_eq!(copied, PUTS - 1);
     }
 
     /// A changed game actor (Obj_A, its own LifeParam file in the pack) whose path through Shared would make
