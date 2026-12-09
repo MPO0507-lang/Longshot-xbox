@@ -16,7 +16,7 @@ import { loadData } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/load.
 import { anchoredAtData, dataDir } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import { useMapsLaid } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/laid.js";
-import { ITEMS, isTier, readItems } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
+import { ITEMS, isTierOf, readItems } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
 import { addRupees, giveItem, holdsOrBetter } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/purse.js";
 import { MINIGAMES, MINIGAMES_MOD, type MinigamesLib, type PrizeTeller, type PrizeWon, prizeFlag, readMinigames } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/catalog.js";
 import { SEEKS, readSeeks } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/seek.js";
@@ -90,10 +90,11 @@ function wornNow(): string[] {
   return p ? actorList({ near: { position: p, within: 0.3 }, limit: 16 }).map((a) => String(a.file)) : [];
 }
 
-/** Whether an actor's file is `item` worn: the game's armor by its name, a campaign tier by its id (its copy). */
+/** Whether an actor's file is `item` worn: the game's armor by its name, a campaign tier by its id (the very item the
+ *  items submod made of it, by its whole name: an actor of another mod's that only ends alike is not it). */
 function wornAs(file: string, item: string): boolean {
-  const tier = items.flatMap((it) => it.tiers).find((t) => t.id === item);
-  return tier ? isTier(file, tier) : file === item;
+  const of = items.find((it) => it.tiers.some((t) => t.id === item));
+  return of ? of.tiers.some((t) => t.id === item && isTierOf(of, file, t)) : file === item;
 }
 
 /** What a talk that said `said` does: the quests' steps that are the NPC's (when it said one), each trigger's count
