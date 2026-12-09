@@ -940,7 +940,8 @@ void whole_cases() {
     device(0x1002, kDeck, true, true, kAuto);
     {
         System gone;
-        gone.reads = {"auto", "(none)", "manual"};   // (the start's, its read back's, the thread's first)
+        // (the start's, its read back's, the thread's first two: not read, so it sleeps confirming, then someone else's)
+        gone.reads = {"auto", "(none)", "(none)", "manual"};
         reset(gone);
     }
     {
@@ -952,7 +953,8 @@ void whole_cases() {
         must(code_threads_end(ended0 + 1, 30000), "the Deck, Auto, the level not read back: the thread ended within 30 s");
         calls_are("the Deck, Auto, the level not read back after the state: the thread reads it, someone else's: nothing more",
                   seq({vk_props(), level_read(n, 48), kOpen, kFstat, kVersion, kAlloc, pstate(gpu_clock::STANDARD),
-                       fmt("fopen %s r (none)", kLevelPath), "pthread_create", level_read(n + 1, 48)}));
+                       fmt("fopen %s r (none)", kLevelPath), "pthread_create", fmt("fopen %s r (none)", kLevelPath),
+                       level_read(n + 1, 48)}));
         check(logged("once the level reads back (not read yet)") && !sampling && !mkwvk::gpu_clock_adapting.load() &&
                   sampling_at_sleep.load() == 0 &&
                   logged("adaptive ends: the power level is manual") && !logged("the rule begins"),

@@ -164,7 +164,7 @@ struct PausingIo : FakeIo {
     mutable int64_t pt = 0, pw = 0;
     mutable std::vector<int64_t> pauses;
     mutable bool first = true;
-    mutable int clock_reads = 0;   // (now()'s calls: a tick read once has two, one tried again more)
+    mutable int clock_reads = 0, wait_reads = 0;   // (now()'s and waited()'s calls: a tick tried again reads both again)
     double rate = 0.099;
     void arm(std::vector<int64_t> p) { pauses = std::move(p), first = true; }
     void pause() const {
@@ -181,6 +181,7 @@ struct PausingIo : FakeIo {
     }
     int64_t waited() const {
         const int64_t r = pw;
+        wait_reads++;
         if (first) pause();
         return r;
     }
@@ -843,11 +844,12 @@ int main() {
         for (int i = 1; on && i <= 40 && io.asked.empty(); i++) {
             io.pt += 500'000'000, io.pw += (int64_t)(io.rate * 500'000'000);
             io.arm({3'000'000});
-            const int reads = io.clock_reads;
+            const int reads = io.clock_reads, waits = io.wait_reads;
             on = wk.tick();
-            retried = retried && io.clock_reads - reads >= 3;   // (3 ms apart: read again, not taken)
+            // (3 ms apart: read again, not taken; the waits read again with the clock, not kept from the first try)
+            retried = retried && io.clock_reads - reads >= 3 && io.wait_reads - waits >= 2;
         }
-        expect(retried, "worker: two clock reads 3 ms apart are read again, not counted as they are");
+        expect(retried, "worker: two clock reads 3 ms apart are read again, the waits with them, not counted as they are");
         expect(on && io.asked.size() == 1 && io.asked[0].second == PEAK,
                "worker: a short pause at every tick's first read: the tries read again, the ticks count, 15 % waits ask the peak");
     }

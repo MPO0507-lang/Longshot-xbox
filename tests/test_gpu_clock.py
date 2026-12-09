@@ -10,6 +10,7 @@ import argparse
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -320,7 +321,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default=os.environ.get("CXX") or "g++")   # (run_all gives its own: RUN_ALL_ARGS)
     args = parser.parse_args()
-    args.cxx = shlex.split(args.cxx)   # (a command, as CXX may be: "ccache clang++")
+    # (a command, as CXX may be: "ccache clang++"; a path to one compiler, spaces and backslashes kept, is taken whole)
+    args.cxx = [args.cxx] if Path(args.cxx).exists() or shutil.which(args.cxx) else shlex.split(args.cxx, posix=os.name != "nt")
     check_source()
     with tempfile.TemporaryDirectory(prefix="gpu-clock-") as tmp:
         build_and_run(args.cxx, Path(tmp) / "gpu-clock")
