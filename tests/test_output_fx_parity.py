@@ -51,6 +51,15 @@ def main():
         for name in ("downsample", "lottes", "hyllian", "zfast"):
             glslang(OLD / f"old_crt_{name}.comp", f"old_crt_{name}.spv")
             shutil.copy(ROOT / f"gen/shaders/mods/crt/effects/{name}.glsl.spv", t / f"new_{name}.spv")
+        shutil.copy(ROOT / "gen/shaders/mods/crt/effects/lottes_linear.glsl.spv", t / "new_lottes_linear.spv")
+        # The shipped two-pass fragment path: the same raster and render-target rounding on this device.
+        src = (ROOT / "game/mods/crt/effects/lottes.glsl").read_text()
+        original = src.replace("return textureLod(Source,pos.xy,0.0).rgb;",
+                               "return ToLinear(brightBoost * textureLod(Source,pos.xy,0.0).rgb);")
+        assert original != src
+        previous = t / "previous_lottes.frag"
+        previous.write_text(original)
+        glslang(previous, "previous_lottes.spv")
         glslang(OLD / "old_colour_vision.frag", "old_cv.spv")
         glslang(OLD / "old_hdr_encode.comp", "old_hdr.spv")
         shutil.copy(ROOT / "gen/shaders/mods/colour-vision/effects/correct.glsl.spv", t / "new_cv.spv")

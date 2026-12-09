@@ -28,7 +28,7 @@ PINNED = {
     "crt/shaders/zfast_crt/zfast_crt_finemask.slang": "0214419beed4c08d991288e90f8a73700fd7da567a454ad2ffe725b3b6eea366",
     "crt/shaders/zfast_crt/zfast_crt_impl.inc": "e1006274577b85f18ed793856b46f92d5cd6f6207a98af398004644006907bf1",
 }
-NAMES = ("lottes", "hyllian", "zfast", "downsample")
+NAMES = ("lottes", "hyllian", "zfast", "downsample", "lottes_linear")
 
 
 def require(condition, message):
@@ -94,13 +94,16 @@ def check_abi(adapter, name):
     code = tokens(adapter)
     require(code.startswith("#version450"), f"{name}: not GLSL 450")
     require("local_size" not in code and "imageStore" not in code and "image2D" not in code, f"{name}: not a fragment pass")
-    sampler = "src" if name == "downsample" else "Source"
-    out = "color" if name == "downsample" else "FragColor"
+    raster_pass = name in ("downsample", "lottes_linear")
+    sampler = "src" if raster_pass else "Source"
+    out = "color" if raster_pass else "FragColor"
     require(f"layout(set=0,binding=0)uniformsampler2D{sampler};" in code, f"{name}: missing the template's binding 0")
     require(f"layout(location=0)outvec4{out};" in code, f"{name}: the output is one vec4 at location 0")
     require(len(re.findall(r"layout\(set=", code)) == 1, f"{name}: unexpected descriptor")
     require(not re.search(r"\btexture\s*\(", adapter), f"{name}: samples must use explicit LOD 0")
-    if name == "downsample":
+    if name == "lottes_linear":
+        require("texelFetch(src,ivec2(gl_FragCoord.xy),0).rgb" in code, "decode the stored raster texel")
+    elif name == "downsample":
         require("layout(push_constant)uniformP{vec4OutputSize;}pc;" in code, "downsample: OutputSize, the renderer's, alone")
         require("constivec2pixel=ivec2(gl_FragCoord.xy);" in code, "downsample: missing output-pixel coordinates")
     else:
@@ -123,6 +126,7 @@ def check_lottes(upstream, adapter):
     expected = original_fragment[original_fragment.index("//Uncomment"):original_fragment.index("void main()")]
     expected = expected.replace("params.", "").replace("global.", "pc.")
     expected = expected.replace("texture(Source,pos.xy)", "textureLod(Source,pos.xy,0.0)")
+    expected = expected.replace("ToLinear(brightBoost * textureLod(Source,pos.xy,0.0).rgb)", "textureLod(Source,pos.xy,0.0).rgb")
     actual = adapter[adapter.index("//Uncomment"):adapter.index("void main()")]
     same(expected, actual, "Lottes transfer/filter/beam/bloom/warp/mask functions")
     expected = body(original_fragment).replace("params.", "").replace("global.", "pc.")
@@ -292,7 +296,7 @@ def main():
     check_box(ports["downsample"])
     check_spirv()
     print("PASS: four byte-identical CRT imports, provenance, defaults, complete filter math, fragment ABI and area-box contracts")
-    print("PASS: the CRT mod's four compiled effects keep their .glsl as their source, and the mod uses them")
+    print("PASS: the CRT mod's compiled effects keep their .glsl as their source, and the mod uses them")
 
 
 if __name__ == "__main__":

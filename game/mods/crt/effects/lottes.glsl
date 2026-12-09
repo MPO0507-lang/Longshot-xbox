@@ -103,7 +103,8 @@ vec3 Fetch(vec2 pos,vec2 off){
 #ifdef SIMPLE_LINEAR_GAMMA
   return ToLinear(brightBoost * pow(textureLod(Source,pos.xy,0.0).rgb, vec3(2.2)));
 #else
-  return ToLinear(brightBoost * textureLod(Source,pos.xy,0.0).rgb);
+  // lottes_linear.glsl already applied the pinned default transfer to each stored raster texel.
+  return textureLod(Source,pos.xy,0.0).rgb;
 #endif
 }
   
