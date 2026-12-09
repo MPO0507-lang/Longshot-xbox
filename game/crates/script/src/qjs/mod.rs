@@ -1176,6 +1176,29 @@ impl Context {
         Ok(self.own(v))
     }
 
+    /// A function of one value that answers whether it is a Proxy: a plain C function, no closure behind it, since the
+    /// prelude's array guards call it on every array method's object receiver.
+    pub fn proxy_test(&self) -> JsResult<Val> {
+        unsafe extern "C" fn is_proxy(
+            cx: *mut sys::JSContext,
+            _this: sys::JSValue,
+            argc: c_int,
+            argv: *mut sys::JSValue,
+            _magic: c_int,
+            _data: *mut sys::JSValue,
+        ) -> sys::JSValue {
+            // SAFETY: argv holds argc values for the length of the call; a class test, then a value made from an int.
+            unsafe { sys::lsq_new_bool(cx, c_int::from(argc > 0 && sys::JS_IsProxy(*argv))) }
+        }
+        // SAFETY: a function with no data (data_len 0, a null data pointer).
+        let v = unsafe { sys::JS_NewCFunctionData(self.inner.cx, is_proxy, 1, 0, 0, std::ptr::null()) };
+        // SAFETY: a tag test.
+        if unsafe { sys::lsq_is_exception(v) } != 0 {
+            return Err(Thrown);
+        }
+        Ok(self.own(v))
+    }
+
     // ---- exceptions
 
     /// `throw v`.

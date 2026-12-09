@@ -1,20 +1,22 @@
 // The prelude (Modding API spec 7.2, 12.3), run once on each mod's context before any of its code: the C adapter's
 // (host/modapi/bindings.c prelude_src), unchanged. It is a bare function expression, called with the global, the API's
-// module objects (the module "longshot"'s first) and the error classes as one line of text
-// ("LongshotError|ArgumentError:|PermissionError:permission|UnknownNameError:list,value"), and returns
-// [display, makeError].
+// module objects (the module "longshot"'s first), the error classes as one line of text
+// ("LongshotError|ArgumentError:|PermissionError:permission|UnknownNameError:list,value") and a native that tells a
+// Proxy (the language has no test of its own), and returns [display, makeError].
 //
 // - The cuts, SES-lockdown style: eval removed from the global; Function, AsyncFunction, GeneratorFunction and
 //   AsyncGeneratorFunction no longer reachable as constructors (each `constructor`, and the global Function, a function
 //   that throws, whose `prototype` is still the real one, so instanceof keeps working); SharedArrayBuffer and Atomics
 //   removed. Error's V8 hooks made fixed values.
 // - The builtins whose C is quadratic or unbounded done here past a size, in steps the interrupt sees: string searches
-//   of a long needle, Array.prototype's methods over a length above 2^22 (refused), flat and flatMap, the default sorts,
-//   an array's search for a long string, a big TypedArray's default sort.
+//   of a long needle, Array.prototype's methods over a length above 2^22 (refused, a long string's too; a Proxy's
+//   length checked at each read of a C that never asks the interrupt, since its traps can answer each one anew), flat,
+//   flatMap and concat (each item read once, its result capped), the default sorts, an array's search for a long
+//   string, a big TypedArray's default sort.
 // - The error classes made in this realm (LongshotError extends Error, the others extend it) and put on "longshot".
 // - Every built-in reachable from the global, and every API object, frozen. globalThis stays open for the mod's own
 //   names; the API is never on it.
-(function (g, mods, errorSpec) {
+(function (g, mods, errorSpec, isProxy) {
   'use strict';
   const define = Object.defineProperty, freezeOne = Object.freeze, getProto = Object.getPrototypeOf,
     ownKeys = Reflect.ownKeys, describeOwn = Object.getOwnPropertyDescriptor, stringify = JSON.stringify,
@@ -189,14 +191,46 @@
     define(StrProto, k, { value: guarded, writable: d.writable, enumerable: d.enumerable, configurable: d.configurable });
   }
   const ARRAY_CAP = 4194304, ArrayProto = Array.prototype, isArray = Array.isArray, create = Object.create,
-    apply = Reflect.apply, RangeErrorC = RangeError;
+    apply = Reflect.apply, RangeErrorC = RangeError, ProxyC = Proxy, floor = Math.floor, reflectSet = Reflect.set;
   const mutating = ['copyWithin', 'fill', 'pop', 'push', 'reverse', 'shift', 'sort', 'splice', 'unshift'];
+  // (the methods whose C asks the interrupt at each element it walks when the receiver is no plain array, and toString,
+  // which walks nothing but calls join: a Proxy goes to them as it is, its length checked once. quickjs-ng 0.18.0's
+  // js_array_every, js_array_reduce, js_array_find, js_array_includes, js_array_indexOf and js_array_lastIndexOf call
+  // js_poll_interrupts in that loop: check it again at each update of the engine)
+  const polled = ['every', 'some', 'forEach', 'map', 'filter', 'reduce', 'reduceRight', 'find', 'findIndex', 'findLast',
+    'findLastIndex', 'includes', 'indexOf', 'lastIndexOf', 'toString'];
   function tooLong(name, n) {
     return new RangeErrorC('Array.prototype.' + name + ': a length of ' + n + ' is over the ' + ARRAY_CAP +
       ' a mod\'s array methods take (Longshot\'s sandbox)');
   }
-  function receiver(o, name, mutates) {
+  // ToLength of o's length, refused past the cap.
+  function capped(o, name) {
+    let n = +o.length;
+    n = n > 0 ? floor(n) : 0;
+    if (n > ARRAY_CAP) throw tooLong(name, n);
+    return n;
+  }
+  // A Proxy's traps can answer the C's read of its length otherwise than the guard's: for a method that does not ask
+  // the interrupt, the Proxy goes to the C inside one of these, which checks each read of the length the C makes and
+  // passes everything else on to it (its writes too, with the Proxy as their receiver).
+  function lengthCheck(name) {
+    return {
+      get(t, key) { return key === 'length' ? capped(t, name) : t[key]; },
+      set(t, key, v) { return reflectSet(t, key, v); },
+    };
+  }
+  // The receiver the C gets: `check` is the method's lengthCheck, or null when it asks the interrupt itself.
+  function receiver(o, name, mutates, check) {
+    if (typeof o === 'string') {
+      if (o.length > ARRAY_CAP) throw tooLong(name, o.length);
+      return o;
+    }
     if (o === null || o === undefined || (typeof o !== 'object' && typeof o !== 'function')) return o;
+    if (isProxy(o)) {
+      if (check !== null) return new ProxyC(o, check);
+      capped(o, name);
+      return o;
+    }
     if (isArray(o)) {
       const n = o.length;
       if (n > ARRAY_CAP) throw tooLong(name, n);
@@ -209,10 +243,7 @@
     }
     if (mutates) throw new TypeErrorC('Array.prototype.' + name + ' takes arrays, and objects with a plain number as ' +
       'their own length, in a mod');
-    let n = +o.length;
-    n = n > 0 ? Math.floor(n) : 0;
-    if (n > ARRAY_CAP) throw tooLong(name, n);
-    return create(o, { length: { value: n } });
+    return create(o, { length: { value: capped(o, name) } });
   }
   const ObjectC = Object, TypeErrorF = TypeErrorC;
   function flatInto(out, src, depth, mapper, thisArg) {
@@ -238,6 +269,51 @@
     if (typeof mapper !== 'function') throw new TypeErrorF('Array.prototype.flatMap: the mapper is not a function');
     return flatInto([], ObjectC(this), 1, mapper, thisArg);
   } }.flatMap;
+  // concat in steps the interrupt sees: its C reads each item's [Symbol.isConcatSpreadable] and length again after any
+  // guard (a getter, a Proxy's trap, the species' constructor or an element's getter can change them in between), then
+  // walks that length. Here each is read once, just before it is walked, and the result capped.
+  const ArrayC = Array, symSpreadable = Symbol.isConcatSpreadable, symSpecies = Symbol.species;
+  const concat = { concat(...items) {
+    if (this === null || this === undefined) throw new TypeErrorF('Array.prototype.concat called on ' + this);
+    const o = ObjectC(this);
+    let a = null;
+    if (isArray(o)) {
+      // (ArraySpeciesCreate: a mod has one realm; `new` throws the spec's TypeError on what is no constructor)
+      let c = o.constructor;
+      if (c !== null && (typeof c === 'object' || typeof c === 'function')) {
+        c = c[symSpecies];
+        if (c === null) c = undefined;
+      }
+      if (c !== undefined && c !== ArrayC) a = new c(0);
+    }
+    // (a new plain array takes its elements by assignment: the frozen prototypes have no index to catch it)
+    const plain = a === null;
+    if (plain) a = [];
+    let n = 0;
+    for (let i = -1; i < items.length; i++) {
+      const e = i < 0 ? o : items[i];
+      let spread = false;
+      if (e !== null && (typeof e === 'object' || typeof e === 'function')) {
+        const s = e[symSpreadable];
+        spread = s !== undefined ? !!s : isArray(e);
+      }
+      if (!spread) {
+        if (n >= ARRAY_CAP) throw tooLong('concat', n + 1);
+        if (plain) a[n] = e; else define(a, n, { value: e, writable: true, enumerable: true, configurable: true });
+        n++;
+        continue;
+      }
+      let len = +e.length;
+      len = len > 0 ? floor(len) : 0;
+      if (n + len > ARRAY_CAP) throw tooLong('concat', n + len);
+      for (let k = 0; k < len; k++, n++) {
+        if (!(k in e)) continue;
+        if (plain) a[n] = e[k]; else define(a, n, { value: e[k], writable: true, enumerable: true, configurable: true });
+      }
+    }
+    a.length = n;
+    return a;
+  } }.concat;
   function defaultCmp(x, y) {
     const a = toStr(x), b = toStr(y);
     return a < b ? -1 : b < a ? 1 : 0;
@@ -269,22 +345,24 @@
     const d = describeOwn(ArrayProto, k);
     if (typeof k !== 'string' || k === 'constructor' || k === 'values' || k === 'keys' || k === 'entries' ||
         !d || typeof d.value !== 'function') continue;
-    const original = d.value, mutates = mutating.includes(k);
-    const guarded = k === 'flat' ? flat : k === 'flatMap' ? flatMap : k === 'sort' || k === 'toSorted' ?
-      { [k](cmp) { return apply(original, receiver(this, k, mutates), [cmp === undefined ? defaultCmp : cmp]); } }[k] :
+    const original = d.value, mutates = mutating.includes(k), check = polled.includes(k) ? null : lengthCheck(k);
+    // (a method that gives back its receiver gives back this, never the lengthCheck around a Proxy)
+    const guarded = k === 'flat' ? flat : k === 'flatMap' ? flatMap : k === 'concat' ? concat :
+      k === 'sort' || k === 'toSorted' ?
+      { [k](cmp) {
+        const r = receiver(this, k, mutates, check), v = apply(original, r, [cmp === undefined ? defaultCmp : cmp]);
+        return v === r ? this : v;
+      } }[k] :
       k in arraySearch ?
       { [k](...args) {
-        const o = receiver(this, k, false), v = args[0];
+        const o = receiver(this, k, false, check), v = args[0];
         return typeof v === 'string' && v.length > LONG_STRING && o !== null && o !== undefined ?
           arraySearch[k](ObjectC(o), v, args) : apply(original, o, args);
-      } }[k] : k === 'concat' ?
-      { [k](...args) {
-        for (let i = 0; i < args.length; i++)
-          if (args[i] !== null && typeof args[i] === 'object' && (isArray(args[i]) || args[i][Symbol.isConcatSpreadable]))
-            args[i] = receiver(args[i], k, false);
-        return apply(original, receiver(this, k, false), args);
       } }[k] :
-      { [k](...args) { return apply(original, receiver(this, k, mutates), args); } }[k];
+      { [k](...args) {
+        const r = receiver(this, k, mutates, check), v = apply(original, r, args);
+        return v === r ? this : v;
+      } }[k];
     define(guarded, 'length', { value: original.length, configurable: true });
     define(ArrayProto, k, { value: guarded, writable: d.writable, enumerable: d.enumerable, configurable: d.configurable });
   }

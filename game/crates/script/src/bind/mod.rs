@@ -1801,7 +1801,9 @@ fn prelude(m: &ModState) -> Result<(), EngineError> {
         n += 1;
     }
     let Ok(spec) = cx.string(&t.error_spec) else { return Err(failed(m)) };
-    let Ok(r) = cx.call(&f, &cx.undefined(), &[cx.global(), mods, spec]) else { return Err(failed(m)) };
+    // (held by the prelude's array guards only: no mod code can reach it)
+    let Ok(is_proxy) = cx.proxy_test() else { return Err(failed(m)) };
+    let Ok(r) = cx.call(&f, &cx.undefined(), &[cx.global(), mods, spec, is_proxy]) else { return Err(failed(m)) };
     let display = cx.get_index(&r, 0).ok().filter(|v| cx.is_function(v));
     let make = cx.get_index(&r, 1).ok().filter(|v| cx.is_function(v));
     match (display, make) {
