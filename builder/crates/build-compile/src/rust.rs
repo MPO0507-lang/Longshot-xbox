@@ -167,7 +167,8 @@ fn from_store(
     let t = std::time::Instant::now();
     let inputs = rust_store::gather(root)?;
     let toolchain = rust_store::toolchain(cargo, root)?;
-    let env = rust_store::affecting_env(std::env::vars());
+    let policy = FlagPolicy::of(target.triple(), cc, &|k| std::env::var_os(k));
+    let env = key_env(&policy, std::env::vars());
     let key_text = inputs.key_text(&toolchain, target.triple(), cc, &env);
     let key = inputs.key(&toolchain, target.triple(), cc, &env);
     let file = target.library();
@@ -202,6 +203,7 @@ fn from_store(
         return place(&lib);
     }
     let src = shared.join("src");
+    let flags = to_cargo(target.triple(), &policy, &src)?;
     let copied = rust_store::sync(&inputs, &src)?;
     let target_dir = shared.join("target");
     rust_store::mark(&shared);
@@ -215,16 +217,19 @@ fn from_store(
     let tc = std::time::Instant::now();
     // (no --locked: the manifest cargo is given has only longshot-rs's crates as members, so cargo trims the copied
     // Cargo.lock of the others' packages; the versions it keeps are the lock's)
-    let out = std::process::Command::new(cargo)
-        .args(["build", "--profile", "game", "-p", "longshot-rs", "--target", target.triple()])
+    let mut cmd = std::process::Command::new(cargo);
+    cmd.args(["build", "--profile", "game", "-p", "longshot-rs", "--target", target.triple()])
         .arg("--manifest-path")
         .arg(src.join("Cargo.toml"))
+        .args(&flags.args)
         .current_dir(root)
         .env("CARGO_TARGET_DIR", &target_dir)
         .envs(cc.iter().map(|(k, v)| (k, v)))
-        .envs(remap_flags(target, &src, cc))
-        .output()
-        .at(cargo)?;
+        .envs(flags.set.iter().map(|(k, v)| (k, v)));
+    for k in &flags.unset {
+        cmd.env_remove(k);
+    }
+    let out = cmd.output().at(cargo)?;
     if !out.status.success() {
         let said = String::from_utf8_lossy(&out.stderr);
         let mut tail = said.lines().rev().take(30).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
@@ -262,30 +267,115 @@ fn from_store(
     place(&lib)
 }
 
-/// `--remap-path-prefix` of the shared sources (`src`) to `/longshot`, so what cargo builds names no folder of the PC:
-/// added to the flags cargo would read for the target (CARGO_ENCODED_RUSTFLAGS or RUSTFLAGS when the environment sets
-/// one, with the target's flags [`cc_env`] gives; else the target's), all given as CARGO_ENCODED_RUSTFLAGS, each flag
-/// whole (0x1f between them), which cargo reads before the others. RUSTFLAGS and a target's flags are split at every
-/// space: a `src` with one in its path (a folder "Hobby Development", a user named "Jane Doe") made two flags of the
-/// remap, and rustc refused the first ("must contain '=' between FROM and TO").
-fn remap_flags(target: Target, src: &Path, cc: &[(String, OsString)]) -> Vec<(String, OsString)> {
-    let name = format!("CARGO_TARGET_{}_RUSTFLAGS", target.triple().replace('-', "_").to_ascii_uppercase());
-    let words = |v: &OsString| v.to_string_lossy().split_whitespace().map(str::to_owned).collect::<Vec<_>>();
-    let own = cc.iter().find(|(k, _)| *k == name).map(|(_, v)| words(v));
-    let mut flags = if let Some(v) = std::env::var_os("CARGO_ENCODED_RUSTFLAGS") {
-        v.to_string_lossy().split('\x1f').filter(|f| !f.is_empty()).map(str::to_owned).collect()
-    } else if let Some(v) = std::env::var_os("RUSTFLAGS") {
-        words(&v)
-    } else {
-        // (the target's own, which [`cc_env`] gives, else the environment's for it)
-        own.clone().or_else(|| std::env::var_os(&name).map(|v| words(&v))).unwrap_or_default()
-    };
-    if std::env::var_os("CARGO_ENCODED_RUSTFLAGS").is_some() || std::env::var_os("RUSTFLAGS").is_some() {
-        // (cargo then reads those alone: the target's flags [`cc_env`] gives, the CPU level among them, go with them)
-        flags.extend(own.unwrap_or_default());
+/// The variable of a target's own Rust flags (cargo's `target.<triple>.rustflags`).
+fn target_flags_var(triple: &str) -> String {
+    format!("CARGO_TARGET_{}_RUSTFLAGS", triple.replace('-', "_").to_ascii_uppercase())
+}
+
+/// How the game's target's Rust flags reach cargo, with the builder's `--remap-path-prefix` of the shared sources to
+/// `/longshot` among them (so what cargo builds names no folder of the PC) ([`to_cargo`]). Decided from the
+/// environment (`env`) before the store's key, which counts it ([`FlagPolicy::key_line`]).
+///
+/// Each flag must reach rustc whole. Cargo splits RUSTFLAGS and a target's variable at every space, so a remap through
+/// them, of sources in a folder with a space ("Hobby Development", a user named "Jane Doe"), made two flags, and rustc
+/// refused the first ("must contain '=' between FROM and TO").
+#[derive(Clone, Debug, PartialEq)]
+enum FlagPolicy {
+    /// Neither `CARGO_ENCODED_RUSTFLAGS` nor `RUSTFLAGS` set: cargo resolves the target's flags itself (the target's
+    /// variable, which [`cc_env`] sets, and a `.cargo/config.toml`'s `[target.<triple>]` and `[target.'cfg(..)']`
+    /// rustflags), and the remap is one more element of `target.<triple>.rustflags`, an array given with `--config`,
+    /// whose elements reach rustc whole. These are the flags builders before gave cargo, so the key has no line for
+    /// them: what a store holds from those builders is kept.
+    Cargo,
+    /// One of them set, so cargo reads it alone: its flags as cargo splits them, then the target's that [`cc_env`]
+    /// gives (the CPU level among them), then the remap, given whole ([`to_cargo`]). (Builders before set RUSTFLAGS or
+    /// the target's variable here, and an ambient `CARGO_ENCODED_RUSTFLAGS` made cargo read neither: the line in the
+    /// key keeps those libraries, built without the target's flags and the remap, from being taken.)
+    Whole(Vec<String>),
+}
+
+impl FlagPolicy {
+    /// The policy for `triple` under `env`'s variables, with `cc` ([`cc_env`]).
+    fn of(triple: &str, cc: &[(String, OsString)], env: &dyn Fn(&str) -> Option<OsString>) -> FlagPolicy {
+        let mut flags: Vec<String> = if let Some(v) = env("CARGO_ENCODED_RUSTFLAGS") {
+            // (as cargo reads it: every field kept, an empty one too; an empty value, no flags)
+            let v = v.to_string_lossy();
+            if v.is_empty() { Vec::new() } else { v.split('\x1f').map(str::to_owned).collect() }
+        } else if let Some(v) = env("RUSTFLAGS") {
+            // (as cargo reads it: split at each space, each field trimmed, the blank ones dropped)
+            v.to_string_lossy().split(' ').map(str::trim).filter(|f| !f.is_empty()).map(str::to_owned).collect()
+        } else {
+            return FlagPolicy::Cargo;
+        };
+        let name = target_flags_var(triple);
+        if let Some((_, own)) = cc.iter().find(|(k, _)| *k == name) {
+            // (as cargo reads a target's variable: split at whitespace)
+            flags.extend(own.to_string_lossy().split_whitespace().map(str::to_owned));
+        }
+        FlagPolicy::Whole(flags)
     }
-    flags.push(format!("--remap-path-prefix={}=/longshot", src.display()));
-    vec![("CARGO_ENCODED_RUSTFLAGS".into(), flags.join("\x1f").into())]
+
+    /// Its line in the Rust store's key: the flags given whole, the remap (which names the store's folder) left out.
+    fn key_line(&self) -> Option<(String, String)> {
+        match self {
+            FlagPolicy::Cargo => None,
+            FlagPolicy::Whole(flags) => Some(("rust flags given whole".to_owned(), format!("{flags:?}"))),
+        }
+    }
+}
+
+/// The variables the Rust store's key counts: the environment's that change a Rust build
+/// ([`rust_store::affecting_env`]), and `policy`'s line.
+fn key_env(policy: &FlagPolicy, vars: impl Iterator<Item = (String, String)>) -> Vec<(String, String)> {
+    let mut env = rust_store::affecting_env(vars);
+    env.extend(policy.key_line());
+    env
+}
+
+/// What cargo is given for a [`FlagPolicy`]: arguments, variables set, variables removed.
+#[derive(Debug, Default)]
+struct ToCargo {
+    args: Vec<OsString>,
+    set: Vec<(String, OsString)>,
+    unset: Vec<String>,
+}
+
+/// `policy`'s flags and the remap of `src` for cargo, each flag whole: [`FlagPolicy::Cargo`]'s remap in a
+/// `--config` array; [`FlagPolicy::Whole`]'s flags as `CARGO_ENCODED_RUSTFLAGS` (0x1f between them), which cargo reads
+/// before the others, or, when a flag holds a 0x1f (a Linux folder's name can), as RUSTFLAGS when no flag has a space
+/// or is blank (`CARGO_ENCODED_RUSTFLAGS` removed). Else an error, before cargo runs.
+fn to_cargo(triple: &str, policy: &FlagPolicy, src: &Path) -> Result<ToCargo> {
+    let remap = format!("--remap-path-prefix={}=/longshot", src.display());
+    let flags: Vec<String> = match policy {
+        FlagPolicy::Cargo => {
+            let array = toml::Value::Array(vec![toml::Value::String(remap)]);
+            let config = format!("target.{triple}.rustflags={array}");
+            return Ok(ToCargo { args: vec!["--config".into(), config.into()], ..ToCargo::default() });
+        }
+        FlagPolicy::Whole(flags) => flags.iter().cloned().chain([remap]).collect(),
+    };
+    if !flags.iter().any(|f| f.contains('\x1f')) {
+        return Ok(ToCargo {
+            set: vec![("CARGO_ENCODED_RUSTFLAGS".into(), flags.join("\x1f").into())],
+            ..ToCargo::default()
+        });
+    }
+    if flags.iter().all(|f| !f.is_empty() && f.trim() == f && !f.contains(' ')) {
+        return Ok(ToCargo {
+            set: vec![("RUSTFLAGS".into(), flags.join(" ").into())],
+            unset: vec!["CARGO_ENCODED_RUSTFLAGS".to_owned()],
+            ..ToCargo::default()
+        });
+    }
+    Err(Error::tool(
+        "cargo build -p longshot-rs",
+        format!(
+            "the Rust flags can't reach cargo whole: one holds a 0x1f (the store's folder {} has one in its name), \
+             which CARGO_ENCODED_RUSTFLAGS splits at, and one has a space or is blank, which RUSTFLAGS can't carry; \
+             unset RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS, or move the store",
+            src.display()
+        ),
+    ))
 }
 
 /// The C compilers the build scripts' `cc` takes for `target` (cargo's variables for its run): for llvm-mingw's
@@ -311,7 +401,7 @@ pub fn cc_env(
         env.push(("SHADERC_LIB_DIR".into(), dir));
     }
     if let Some(cpu) = target_cpu(&tc.cpu) {
-        let name = format!("CARGO_TARGET_{}_RUSTFLAGS", target.triple().replace('-', "_").to_ascii_uppercase());
+        let name = target_flags_var(target.triple());
         let flag = format!("-Ctarget-cpu={cpu}");
         match env.iter_mut().find(|(k, _)| *k == name) {
             Some((_, v)) => {
@@ -478,7 +568,7 @@ mod tests {
     }
 
     /// The game's Rust is built for the C's CPU level, on Linux and on llvm-mingw's Windows, and the flag reaches
-    /// cargo's variables beside the remap (with the Windows link flag kept).
+    /// rustc beside the remap (with the Windows link flag kept).
     #[test]
     fn the_rust_takes_the_c_s_cpu_level_to_cargo() {
         let s = crate::options::Settings::from_lookup(|_| None);
@@ -502,17 +592,203 @@ mod tests {
             if target == Target::WindowsGnu {
                 assert!(own.contains("-Clink-arg=--target=x86_64-w64-mingw32"), "the link flag kept: {own}");
             }
-            let to_cargo = remap_flags(target, Path::new("/src"), &cc);
-            let (k, v) = &to_cargo[0];
-            let v = v.to_string_lossy();
-            assert_eq!(k, "CARGO_ENCODED_RUSTFLAGS");
-            assert!(v.contains("-Ctarget-cpu=x86-64-v3") && v.contains("--remap-path-prefix=/src=/longshot"), "{v}");
-            // (a folder with a space in its name stays in one flag: cargo splits RUSTFLAGS at spaces, not these)
-            let spaced = remap_flags(target, Path::new("/Hobby Development/src"), &cc);
-            let flags = spaced[0].1.to_string_lossy().split('\x1f').map(str::to_owned).collect::<Vec<_>>();
-            assert!(flags.iter().any(|f| f == "--remap-path-prefix=/Hobby Development/src=/longshot"), "{flags:?}");
-            assert!(flags.iter().any(|f| f == "-Ctarget-cpu=x86-64-v3"), "{flags:?}");
+            let none = |_: &str| None;
+            let policy = FlagPolicy::of(target.triple(), &cc, &none);
+            let to = to_cargo(target.triple(), &policy, Path::new("/src")).unwrap();
+            let got = rustc_gets(target.triple(), &none, &cc, &to);
+            assert!(got.contains(&"-Ctarget-cpu=x86-64-v3".to_owned()), "{got:?}");
+            assert!(got.contains(&"--remap-path-prefix=/src=/longshot".to_owned()), "{got:?}");
         }
+    }
+
+    /// What rustc gets for `triple` from what cargo is given (`to`, `cc` and the environment `env`), as cargo reads
+    /// them: `CARGO_ENCODED_RUSTFLAGS` alone (split at 0x1f, every field; empty, none), else RUSTFLAGS alone (split at
+    /// spaces, trimmed, blanks dropped), else the target's variable (split at whitespace) and `--config`'s
+    /// `target.<triple>.rustflags` array (no config file here). [`a_real_cargo_gets_every_flag_whole`] checks this
+    /// against cargo itself.
+    fn rustc_gets(
+        triple: &str,
+        env: &dyn Fn(&str) -> Option<OsString>,
+        cc: &[(String, OsString)],
+        to: &ToCargo,
+    ) -> Vec<String> {
+        let get = |k: &str| -> Option<String> {
+            if to.unset.iter().any(|u| u == k) {
+                return None;
+            }
+            let set = to.set.iter().chain(cc).find(|(n, _)| n == k).map(|(_, v)| v.clone());
+            set.or_else(|| env(k)).map(|v| v.to_string_lossy().into_owned())
+        };
+        if let Some(v) = get("CARGO_ENCODED_RUSTFLAGS") {
+            return if v.is_empty() { Vec::new() } else { v.split('\x1f').map(str::to_owned).collect() };
+        }
+        if let Some(v) = get("RUSTFLAGS") {
+            return v.split(' ').map(str::trim).filter(|f| !f.is_empty()).map(str::to_owned).collect();
+        }
+        let mut flags: Vec<String> = get(&target_flags_var(triple))
+            .map(|v| v.split_whitespace().map(str::to_owned).collect())
+            .unwrap_or_default();
+        let prefix = format!("target.{triple}.rustflags=");
+        for a in to.args.iter().map(|a| a.to_string_lossy().into_owned()) {
+            if let Some(array) = a.strip_prefix(&prefix) {
+                let t: toml::Table = format!("v = {array}").parse().unwrap();
+                flags.extend(t["v"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_owned()));
+            }
+        }
+        flags
+    }
+
+    /// Every flag reaches rustc whole, the remap of a folder with a space (or a 0x1f) in its name included, under each
+    /// policy: no override (cargo's own resolution and `--config`), RUSTFLAGS (split as cargo splits it, a no-break
+    /// space kept), CARGO_ENCODED_RUSTFLAGS before RUSTFLAGS (its fields as they are, an empty one too), and one set
+    /// but empty (no flags of its own). The Windows link flag and the CPU level are kept in each.
+    #[test]
+    fn every_flag_reaches_rustc_whole_under_each_policy() {
+        let t = Target::WindowsGnu.triple();
+        let cc = vec![(
+            target_flags_var(t),
+            OsString::from("-Clink-arg=--target=x86_64-w64-mingw32 -Ctarget-cpu=x86-64-v3"),
+        )];
+        let own = ["-Clink-arg=--target=x86_64-w64-mingw32", "-Ctarget-cpu=x86-64-v3"];
+        type Vars = &'static [(&'static str, &'static str)];
+        let lookup = |vars: Vars| move |k: &str| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| OsString::from(*v));
+        let cases: [(Vars, &[&str]); 5] = [
+            (&[], &[]),
+            (&[("RUSTFLAGS", " -Cdebuginfo=1  -Copt-level=2 ")], &["-Cdebuginfo=1", "-Copt-level=2"]),
+            (&[("RUSTFLAGS", "--cfg=a\u{a0}b")], &["--cfg=a\u{a0}b"]),
+            (&[("CARGO_ENCODED_RUSTFLAGS", "-Ca=1\x1f\x1f-Cb=2"), ("RUSTFLAGS", "-Cz=3")], &["-Ca=1", "", "-Cb=2"]),
+            (&[("CARGO_ENCODED_RUSTFLAGS", ""), ("RUSTFLAGS", "-Cz=3")], &[]),
+        ];
+        let mut by_transport = Vec::new();
+        for (vars, theirs) in cases {
+            let env = lookup(vars);
+            let policy = FlagPolicy::of(t, &cc, &env);
+            assert_eq!(policy == FlagPolicy::Cargo, vars.is_empty(), "{vars:?}");
+            for src in ["/src", "/Hobby Development/src", "/odd\x1fname/src"] {
+                let remap = format!("--remap-path-prefix={src}=/longshot");
+                let got = to_cargo(t, &policy, Path::new(src));
+                if src.contains('\x1f') && theirs.contains(&"") {
+                    // (a 0x1f in the folder and a blank flag: neither variable can carry both)
+                    assert!(got.unwrap_err().to_string().contains("0x1f"));
+                    continue;
+                }
+                let got = rustc_gets(t, &env, &cc, &got.unwrap());
+                let want: Vec<String> = if vars.is_empty() {
+                    own.iter().map(|f| f.to_string()).chain([remap]).collect()
+                } else {
+                    theirs.iter().chain(&own).map(|f| f.to_string()).chain([remap]).collect()
+                };
+                assert_eq!(got, want, "{vars:?} {src:?}");
+                if src.contains(' ') && theirs.is_empty() {
+                    by_transport.push(got);
+                }
+            }
+        }
+        // (the same flags through `--config` and through CARGO_ENCODED_RUSTFLAGS)
+        assert_eq!(by_transport.len(), 2);
+        assert_eq!(by_transport[0], by_transport[1]);
+        // (a 0x1f in the folder under an ambient CARGO_ENCODED_RUSTFLAGS: its flags as RUSTFLAGS, the encoded
+        // variable removed so it can't win)
+        let env = lookup(&[("RUSTFLAGS", "-Cz=3"), ("CARGO_ENCODED_RUSTFLAGS", "-Cy=4")]);
+        let to = to_cargo(t, &FlagPolicy::of(t, &cc, &env), Path::new("/odd\x1fname/src")).unwrap();
+        assert_eq!(to.unset, ["CARGO_ENCODED_RUSTFLAGS"]);
+        let want = ["-Cy=4", own[0], own[1], "--remap-path-prefix=/odd\x1fname/src=/longshot"];
+        assert_eq!(rustc_gets(t, &env, &cc, &to), want);
+    }
+
+    /// The store's key counts the flag policy: with an ambient CARGO_ENCODED_RUSTFLAGS (which builders before let
+    /// cargo read alone: no CPU level, no remap) a library stored under the key those builders used is not taken, nor
+    /// with RUSTFLAGS (built once again); with no override the key is theirs, so their libraries, built with the same
+    /// flags, are.
+    #[test]
+    fn the_store_key_counts_the_flag_policy() {
+        let d = tree("rust-flag-key");
+        std::fs::write(d.join("longshot-rs/src/lib.rs"), "").unwrap();
+        let inputs = rust_store::gather(&d).unwrap();
+        let t = Target::Linux.triple();
+        let cc = vec![(target_flags_var(t), OsString::from("-Ctarget-cpu=x86-64-v3"))];
+        let store = RustStore::new(&d.join("store"), None);
+        let lib = d.join("built.a");
+        std::fs::write(&lib, "built").unwrap();
+        for (vars, kept) in [
+            (vec![], true),
+            (vec![("CARGO_ENCODED_RUSTFLAGS".to_owned(), "-Cdebuginfo=1".to_owned())], false),
+            (vec![("RUSTFLAGS".to_owned(), "-Cdebuginfo=1".to_owned())], false),
+        ] {
+            let before = rust_store::affecting_env(vars.clone().into_iter());
+            let old = inputs.key("tc", t, &cc, &before);
+            store.put(&old, LIBRARY, &lib, &inputs.key_text("tc", t, &cc, &before)).unwrap();
+            let policy =
+                FlagPolicy::of(t, &cc, &|k| vars.iter().find(|(n, _)| n.as_str() == k).map(|(_, v)| OsString::from(v)));
+            let now = inputs.key("tc", t, &cc, &key_env(&policy, vars.clone().into_iter()));
+            assert_eq!(store.lib_dir(&now).join(LIBRARY).is_file(), kept, "{vars:?}");
+            // (the remap, which names the store's folder, is not in the key)
+            assert!(!format!("{:?}", policy.key_line()).contains("remap"));
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Cargo itself, building a crate in a folder with a space in its name, gets every flag whole and each from where
+    /// it is meant to: the target's variable, a `.cargo/config.toml`'s `[target.'cfg(..)']` (kept when nothing
+    /// overrides), RUSTFLAGS (which overrides it), and the remap of that folder (rustc refuses a split one). The
+    /// remap in the target's variable, as builders before gave it, fails there. Skipped when not run by cargo.
+    #[test]
+    fn a_real_cargo_gets_every_flag_whole() {
+        let Some(cargo) = std::env::var_os("CARGO") else {
+            eprintln!("not run by cargo: skipped");
+            return;
+        };
+        let v = std::process::Command::new(&cargo).arg("-vV").output().unwrap();
+        let v = String::from_utf8_lossy(&v.stdout).into_owned();
+        let host = v.lines().find_map(|l| l.strip_prefix("host: ")).unwrap().trim().to_owned();
+        let d = crate::testdir("rust-real-cargo").join("a folder with spaces");
+        std::fs::create_dir_all(d.join(".cargo")).unwrap();
+        std::fs::write(
+            d.join("Cargo.toml"),
+            "[package]\nname = \"flagcheck\"\nversion = \"0.0.0\"\nedition = \"2021\"\n[lib]\npath = \"lib.rs\"\n\
+             [workspace]\n",
+        )
+        .unwrap();
+        std::fs::write(d.join(".cargo/config.toml"), "[target.'cfg(all())']\nrustflags = [\"--cfg=from_config\"]\n")
+            .unwrap();
+        std::fs::write(
+            d.join("lib.rs"),
+            "#[cfg(not(from_target_var))]\ncompile_error!(\"the target's flags were lost\");\n\
+             #[cfg(not(any(from_config, from_environment)))]\ncompile_error!(\"the config's flags were lost\");\n",
+        )
+        .unwrap();
+        let cc = vec![(target_flags_var(&host), OsString::from("--cfg=from_target_var -Cdebuginfo=0"))];
+        let build = |vars: &[(&str, &str)], to: &ToCargo| {
+            let mut c = std::process::Command::new(&cargo);
+            c.args(["build", "--target", &host]).arg("--manifest-path").arg(d.join("Cargo.toml")).args(&to.args);
+            c.current_dir(&d).env("CARGO_TARGET_DIR", d.join("target"));
+            for k in ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS", "RUSTC_WRAPPER"] {
+                c.env_remove(k);
+            }
+            c.envs(vars.iter().copied()).envs(cc.iter().map(|(k, v)| (k, v))).envs(to.set.iter().map(|(k, v)| (k, v)));
+            for k in &to.unset {
+                c.env_remove(k);
+            }
+            c.output().unwrap()
+        };
+        for vars in [&[][..], &[("RUSTFLAGS", "--cfg=from_environment")][..]] {
+            let policy =
+                FlagPolicy::of(&host, &cc, &|k| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| OsString::from(*v)));
+            let out = build(vars, &to_cargo(&host, &policy, &d).unwrap());
+            assert!(out.status.success(), "{vars:?}: {}", String::from_utf8_lossy(&out.stderr));
+        }
+        // (builders before: the remap appended to the target's variable, which cargo splits at the spaces)
+        let mut cc_old = cc.clone();
+        cc_old[0].1.push(format!(" --remap-path-prefix={}=/longshot", d.display()));
+        let mut c = std::process::Command::new(&cargo);
+        c.args(["build", "--target", &host]).arg("--manifest-path").arg(d.join("Cargo.toml"));
+        c.current_dir(&d).env("CARGO_TARGET_DIR", d.join("target")).envs(cc_old.iter().map(|(k, v)| (k, v)));
+        for k in ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS", "RUSTC_WRAPPER"] {
+            c.env_remove(k);
+        }
+        let old = c.output().unwrap();
+        assert!(!old.status.success(), "the split remap was taken");
+        let _ = std::fs::remove_dir_all(d.parent().unwrap());
     }
 
     /// A change of the C compilers drops the -sys crates' builds once (their CMake caches name the old compiler), and
