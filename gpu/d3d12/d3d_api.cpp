@@ -166,6 +166,9 @@ void api_jitter_sample(MkwVkJitter* out) { *out = temporal_jitter_sample(); }
 void api_frame_info(int64_t* presents, int64_t* draws, int* width, int* height) { frame_info(presents, draws, width, height); }
 // (version 71: the game's settings, as snapshots it keeps for the run: d3d_settings.cpp)
 int api_settings_apply(const LsSettings* now, const LsSettings* at_start) { return settings_take(now, at_start); }
+int api_capabilities(LsCapabilities* out) { return caps_fill(out); }
+int api_renderer_status(LsRendererStatus* out) { return status_fill(out); }
+int api_display_refresh_mhz() { return display_mhz(); }
 int api_shot(const char* path, int64_t after, void (*done)(void* ctx, int64_t present, int ok), void* ctx) {
     return shot(path, after, done, ctx);
 }
@@ -201,6 +204,9 @@ const MkwVkRenderer table = {
     .shot = api_shot,
     .nvn_invalidate_quick = api_invalidate_quick,
     .settings_apply = api_settings_apply,
+    .capabilities = api_capabilities,
+    .renderer_status = api_renderer_status,
+    .display_refresh_mhz = api_display_refresh_mhz,
 };
 
 /// The settings as the back end starts: the game hands its snapshot over (settings_apply) before start, as to Vulkan

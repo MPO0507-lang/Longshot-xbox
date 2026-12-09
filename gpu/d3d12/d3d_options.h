@@ -7,6 +7,7 @@
 #include <string>
 
 #include "../../game/game.h"   // (LsSettings)
+#include "../../game/settings_caps.h"
 
 namespace d3d {
 
@@ -26,5 +27,11 @@ bool options_xell();
 bool options_framegen_env();
 bool options_menu_open();
 void options_note_made_frames(int n);
+
+// (d3d_caps.cpp) what this PC can run and what the back end does now, for the game's settings pages (game/settings_caps.h),
+// and the refresh of the window's display in mHz (0 not known). Any thread
+int caps_fill(LsCapabilities* out);
+int status_fill(LsRendererStatus* out);
+int display_mhz();
 
 }  // namespace d3d

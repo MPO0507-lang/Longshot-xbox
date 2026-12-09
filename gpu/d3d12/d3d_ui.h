@@ -17,6 +17,8 @@ void ui_sent(uint64_t gpu);
 // ---- d3d_menu.cpp: the Insert menu (gpu/vk/vk_menu.cpp, built into this DLL) and what it asks this back end ----
 /// (mkwvk_init, the device made) The menu's device filled from this one's, and its rows read from longshot_options.ini
 /// (menu_init): before the host asks any option
+/// A screen of the game's has every input (the Insert menu open): ui_begin's MKW_UI_SHELL_MODAL, the last present's
+bool ui_modal();
 void menu_start();
 /// (start, the window known) Auto (this PC)'s hardware, as the Vulkan back end gives it (vk_main.cpp auto_profile): the
 /// screen the window is on among it

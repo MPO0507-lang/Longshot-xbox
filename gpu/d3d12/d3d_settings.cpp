@@ -3,6 +3,7 @@
 // own switches where the game has no row yet (RX_D3D12_XEFG, RX_D3D12_XELL). Replaces 3.x's d3d_options.cpp, which answered
 // the host's option() from the Insert menu's rows: in 4.x the menu is the game's and the host asks the renderer nothing.
 #include "d3d_options.h"
+#include "d3d_ui.h"
 
 #include "../vk/upscaler_rows.h"
 #include "../vk/xess_rules.h"   // (env_mode: RX_VK_XESS)
@@ -55,8 +56,8 @@ bool options_xess_native() {
 
 bool options_upscaler_off() { return settings_now().dlss == ur::OFF; }
 
-// (the UI's windows over the game: told by the UI's drawer once it is ported; none until then)
-bool options_menu_open() { return false; }
+// (a screen of the game's has every input: the Insert menu open, d3d_ui.cpp)
+bool options_menu_open() { return ui_modal(); }
 
 // (the FPS counter's made frames: the game's stats mod reads the renderer's frame_stats, not ported yet)
 void options_note_made_frames(int) {}
