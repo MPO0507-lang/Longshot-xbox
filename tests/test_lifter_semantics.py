@@ -32,14 +32,15 @@ modules of their own and run under every FPCR of FZ and DN: without the middle p
 and each other state for state, and the second must have run the fast path, the middle path and the helper) and with its
 wrong test (`--fp-nan-mid-broken`: the operands' lanes untested), which must differ: the negative control.
 
-A build leaves the fast paths of FPAdd, FPSub, FPMul, FPDiv, FPMulAdd and FPSqrt without their check
+A build leaves the fast paths of FPAdd, FPSub, FPMul, FPDiv, FPMulAdd, FPSqrt and float comparisons without their check
 (LONGSHOT_FP_NATIVE, on unless an off word; `dev words --fp-native`: builder/crates/sem/src/fpfast.rs `native`), and a
 game thread's MXCSR has FTZ and DAZ as its FPCR has FZ. There the host's NaN stands where the architecture's would
-(x86's default NaN is negative, FPCR.DN is not followed, and which operand's NaN passes on can differ). `--fp-native`
+(x86's default NaN is negative, FPCR.DN is not followed, and which operand's NaN passes on can differ; comparisons return
+flags or lane masks, so even their NaNs match). `--fp-native`
 lifts every word and sequence so and makes each run under that MXCSR (the runtime's lifter_call); then a lane of those
-forms (NATIVE_FORMS, at the precision the word's text names) may hold another NaN than Unicorn's, and nothing else may
-differ (min_normal_kept aside): every other form, the ones that keep their check, is held to the exact model under that
-MXCSR too. The sequences leave those forms out there (a NaN's bits can reach a general register through a later word).
+float-producing forms (NATIVE_FORMS, at the precision the word's text names) may hold another NaN than Unicorn's, and
+nothing else may differ (min_normal_kept aside): comparisons and every other form are held to the exact model under that
+MXCSR too. The sequences leave NATIVE_FORMS out there (a NaN's bits can reach a general register through a later word).
 Whatever it says, the fixed NaN cases also run so (a fourth module, under every FPCR of FZ and DN): those forms must
 have no check left (no fast path counted) and FMULX its own, and their results must match Unicorn but for NaN bits.
 
@@ -390,6 +391,47 @@ def edge_cases(rng):
         for imm in range(16 if q else 8):
             for rn, rm, rd in ((1, 2, 0), (1, 1, 0), (1, 2, 1), (1, 2, 2)):
                 cases.append((0x2E000000 | q << 30 | rm << 16 | imm << 11 | rn << 5 | rd, {}))
+    # Float comparisons (FCMP, FCMPE, FCCMP, FCCMPE, SIMD FCMEQ/FCMGE/FCMGT/FACGE/FACGT/FCMLE/FCMLT) and ToInt
+    # conversions under both FZ=0 and FZ=1 with subnormals, ±0, ±inf, NaNs and integer range extremes.
+    f32_edges = [0x00000000, 0x80000000, 0x00000001, 0x80000001, 0x007FFFFF, 0x807FFFFF,
+                 0x00800000, 0x3F800000, 0xBF800000, 0x4F000000, 0xCF000000, 0x4F800000,
+                 0x7F800000, 0xFF800000, 0x7FC00001, 0x7F800001]
+    f64_edges = [0x0000000000000000, 0x8000000000000000, 0x0000000000000001, 0x8000000000000001,
+                 0x0010000000000000, 0x3FF0000000000000, 0x7FF0000000000000, 0x7FF8000000000001]
+    f16_edges = [0x0000, 0x8000, 0x0001, 0x8001, 0x0400, 0x3C00, 0x7C00, 0x7E01]
+    for fpcr in (0, FPCR_FZ):
+        for a, b in ((0x00000001, 0x00000000), (0x80000001, 0x00000000), (0x00000001, 0x80000001),
+                     (0x007FFFFF, 0x00800000), (0x7FC00001, 0x00000001), (0x7F800001, 0x7F800000),
+                     (0x00000000, 0x80000000), (0xFF800000, 0x7F800000)):
+            v1 = sum(f32_edges[(k + (a & 3)) % len(f32_edges)] << (32 * k) for k in range(4))
+            v2 = sum(f32_edges[(k + (b & 3) + 1) % len(f32_edges)] << (32 * k) for k in range(4))
+            v1 = (v1 & ~0xFFFFFFFF) | a
+            v2 = (v2 & ~0xFFFFFFFF) | b
+            for w in (0x1E222020, 0x1E202028, 0x1E222030, 0x1E202038,   # fcmp/fcmpe s1, s2 / #0.0
+                      0x1E220425, 0x1E221435,                            # fccmp/fccmpe s1, s2
+                      0x4E22E420, 0x6E22E420, 0x6EA2E420,                # fcmeq/fcmge/fcmgt v0.4s
+                      0x6E22EC20, 0x6EA2EC20,                            # facge/facgt v0.4s
+                      0x4EA0D820, 0x6EA0C820, 0x4EA0C820, 0x6EA0D820, 0x4EA0E820):   # fcmp0 v0.4s
+                cases.append((w, {"v": {1: v1, 2: v2}, "nzcv": 0b0100, "fpcr": fpcr}))
+        for x in f32_edges:
+            v1 = sum(f32_edges[(k + (x & 7)) % len(f32_edges)] << (32 * k) for k in range(4))
+            v1 = (v1 & ~0xFFFFFFFF) | x
+            for w in (0x1E380020, 0x1E390020, 0x1E18E020, 0x1E19E020,    # fcvtzs/u w0, s1 (int & #8)
+                      0x1E200020, 0x1E210020, 0x1E240020, 0x1E250020,    # fcvtn/a s/u w0, s1
+                      0x1E310020, 0x1E300020, 0x1E280020, 0x1E290020,    # fcvtm/p s/u w0, s1
+                      0x4EA1B820, 0x6EA1B820):                           # fcvtzs/u v0.4s
+                cases.append((w, {"v": {1: v1}, "fpcr": fpcr}))
+        for i in range(len(f64_edges)):
+            a, b = f64_edges[i], f64_edges[(i + 1) % len(f64_edges)]
+            v1, v2 = a | b << 64, b | a << 64
+            for w in (0x1E622020, 0x1E602028, 0x4E62E420, 0x6E62EC20, 0x4EE0D820, 0x4EE0E820,
+                      0x9E780020, 0x9E790020):
+                cases.append((w, {"v": {1: v1, 2: v2}, "fpcr": fpcr}))
+        for i in range(len(f16_edges)):
+            v1 = sum(f16_edges[(i + k) % len(f16_edges)] << (16 * k) for k in range(4))
+            v2 = sum(f16_edges[(i + k + 1) % len(f16_edges)] << (16 * k) for k in range(4))
+            for w in (0x1EE22020, 0x1EE02028, 0x0E422420, 0x0EF8D820):   # fcmp h1, fcmeq v0.4h
+                cases.append((w, {"v": {1: v1, 2: v2}, "fpcr": fpcr}))
     return cases
 
 
@@ -844,6 +886,8 @@ def main():
             st["v"][n] = value
         if "nzcv" in given:
             st["nzcv"] = given["nzcv"]
+        if "fpcr" in given:
+            st["fpcr"] = given["fpcr"]
         at = CODE + 4 * edge_at[w]
         theirs = check.theirs(st, at, 1)
         if theirs is None:

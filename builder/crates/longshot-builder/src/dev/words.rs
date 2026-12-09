@@ -9,11 +9,11 @@
 //! in its hot units with `LONGSHOT_FP_NAN_MID=1` (off by default) ([`lift::nan_mid`]; the count is printed);
 //! without it, as the lift makes every other unit's; `--fp-nan-mid-broken`: the same with a wrong test, the check's
 //! negative control ([`lift::nan_mid_broken`]), which must fail it. `--fp-native`: the float fast paths of an add,
-//! subtract, multiply, divide, fused multiply-add and square root without their check, as a build makes every unit's
-//! unless `LONGSHOT_FP_NATIVE` is an off word ([`lift::native`], before the passes, as the lift runs it; the count is
-//! printed); without it, the exact model the check holds the lifter to. `--hot-split`: the module made as the build makes a
-//! hot unit (`LONGSHOT_HOT_SPLIT` on, the default; [`llvm::Module::split_cold`]), for a compile with LLVM's hot-cold
-//! splitting (tests/test_lifter_semantics.py `--hot-split`).
+//! subtract, multiply, divide, fused multiply-add, square root and float comparison without their check, as a build
+//! makes every unit's unless `LONGSHOT_FP_NATIVE` is an off word ([`lift::native`], before the passes, as the lift runs
+//! it; the count is printed); without it, the exact model the check holds the lifter to. `--hot-split`: the module made
+//! as the build makes a hot unit (`LONGSHOT_HOT_SPLIT` on, the default; [`llvm::Module::split_cold`]), for a compile
+//! with LLVM's hot-cold splitting (tests/test_lifter_semantics.py `--hot-split`).
 //!
 //! `--list` gets a line per word written: `<index> <word> <kind> <base> <index register> <bytes> <text>`, where kind is
 //! `alu`, `mem` (it reads or writes memory: the check points its base register at a page of its own, and its index

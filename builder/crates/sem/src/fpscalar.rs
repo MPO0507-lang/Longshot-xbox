@@ -1,11 +1,10 @@
 //! The scalar floating-point instructions: data processing, compares, selects, immediates, conversions, FMOV.
 
-use crate::fp::Env;
 use crate::fpfast::Fast;
 use crate::vreg::float_type;
 use crate::{Fault, Sem};
 use a64::{FmovPart, Fp1Op, Fp2Op, Fp3Op, Insn, Round};
-use mir::{FBinOp, FPred, FUnOp, Type, UnOp, Value};
+use mir::{FBinOp, FPred, FUnOp, Op, Type, UnOp, Value};
 
 /// Why an FP16 form is not covered: a fused multiply-add or step, an estimate, or a fixed-point conversion of halves
 /// (each would need more than a single's exact result: the guest stops there).
@@ -88,21 +87,19 @@ impl Sem<'_> {
             }
             Insn::FpCmp { ty, rn, rm, .. } => {
                 let t = float_type(ty);
-                let env = self.fp_env();
                 let a = self.vread(rn, t);
                 let b = match rm {
                     Some(rm) => self.vread(rm, t),
                     None => self.splat_k(t, 0),
                 };
-                let flags = self.fcmp_flags(env, a, b);
+                let flags = self.fcmp_flags(a, b);
                 self.set_nzcv(flags[0], flags[1], flags[2], flags[3]);
             }
             Insn::FpCondCmp { ty, rn, rm, nzcv, cond, .. } => {
                 let t = float_type(ty);
-                let env = self.fp_env();
                 let holds = self.cond(cond);
                 let (a, b) = (self.vread(rn, t), self.vread(rm, t));
-                let flags = self.fcmp_flags(env, a, b);
+                let flags = self.fcmp_flags(a, b);
                 let mut out = [flags[0]; 4];
                 for (i, f) in flags.into_iter().enumerate() {
                     let k = self.konst(Type::I1, u128::from(nzcv >> (3 - i) & 1));
@@ -167,10 +164,11 @@ impl Sem<'_> {
     }
 
     /// FPCompare's flags (N, Z, C, V): less 1000, equal 0110, greater 0010, unordered 0011.
-    fn fcmp_flags(&mut self, env: Env, a: Value, b: Value) -> [Value; 4] {
-        let lt = self.fcompare(env, FPred::Olt, a, b);
-        let eq = self.fcompare(env, FPred::Oeq, a, b);
-        let uno = self.fcompare(env, FPred::Uno, a, b);
+    fn fcmp_flags(&mut self, a: Value, b: Value) -> [Value; 4] {
+        let lt = self.fp(Fast::Compare(FPred::Olt), &[a, b]);
+        let eq = self.fp(Fast::Compare(FPred::Oeq), &[a, b]);
+        // (FZ flushes subnormals to zero, never changing whether an operand is a NaN)
+        let uno = self.op(Op::FCmp(FPred::Uno, a, b));
         let c = self.un(UnOp::Not, lt);
         [lt, eq, c, uno]
     }

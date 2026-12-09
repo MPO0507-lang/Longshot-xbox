@@ -596,7 +596,6 @@ impl Sem<'_> {
     fn simd3_fp(&mut self, op: Simd3Op, shape: Shape, rd: VReg, rn: VReg, rm: VReg) -> Result<(), Fault> {
         use Simd3Op::*;
         let ty = shape_float(shape);
-        let env = self.fp_env();
         let (n, m) = (self.vread(rn, ty), self.vread(rm, ty));
         let r = match op {
             Fadd => self.fp(Fast::Arith(FBinOp::Add), &[n, m]),
@@ -624,7 +623,7 @@ impl Sem<'_> {
                     Fcmge | Facge => FPred::Oge,
                     _ => FPred::Ogt,
                 };
-                let mask = self.fcompare(env, pred, a, b);
+                let mask = self.fp(Fast::Compare(pred), &[a, b]);
                 self.mask_to(mask, ty.as_int())
             }
             Frecps => self.fp(Fast::Step { rsqrt: false }, &[n, m]),
@@ -919,7 +918,6 @@ impl Sem<'_> {
             }
             Frint(_) | FcvtInt { .. } | Scvtf | Ucvtf | Frecpe | Frsqrte | Frecpx | Fcmp0(_) | Fsqrt => {
                 float_elem(e, !matches!(op, Frecpe | Frsqrte | Frecpx))?;
-                let env = self.fp_env();
                 let fty = shape_float(shape);
                 match op {
                     Scvtf | Ucvtf => {
@@ -936,9 +934,18 @@ impl Sem<'_> {
                             FcvtInt { round, unsigned } => {
                                 self.fp(Fast::ToInt { fbits: 0, round: rounding(round), to: ty, unsigned }, &[x])
                             }
-                            Frecpe => self.recip_estimate(env, x),
-                            Frsqrte => self.rsqrt_estimate(env, x),
-                            Frecpx => self.recip_exponent(env, x),
+                            Frecpe => {
+                                let env = self.fp_env();
+                                self.recip_estimate(env, x)
+                            }
+                            Frsqrte => {
+                                let env = self.fp_env();
+                                self.rsqrt_estimate(env, x)
+                            }
+                            Frecpx => {
+                                let env = self.fp_env();
+                                self.recip_exponent(env, x)
+                            }
                             Fsqrt => self.fp(Fast::Sqrt, &[x]),
                             Fcmp0(c) => {
                                 let zero = self.k_like(x, 0);
@@ -949,7 +956,7 @@ impl Sem<'_> {
                                     CmpZero::Le => FPred::Ole,
                                     CmpZero::Lt => FPred::Olt,
                                 };
-                                let m = self.fcompare(env, pred, x, zero);
+                                let m = self.fp(Fast::Compare(pred), &[x, zero]);
                                 self.mask_to(m, ty)
                             }
                             _ => unreachable!(),

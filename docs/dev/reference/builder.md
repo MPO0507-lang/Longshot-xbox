@@ -683,8 +683,8 @@ check is a NaN result or any subnormal (FZ or not: rare, and it keeps the check 
 branch weighted unlikely) the exact semantics run instead, in a helper written once per unit (`internal`, `noinline`,
 `cold`), taking the operands and FPCR. The semantics check counts both paths and fails unless both ran.
 
-A build leaves the add, subtract, multiply, divide, fused multiply-add and square root without that check (`native` in
-`crates/sem/src/fpfast.rs`, before the other passes; `LONGSHOT_FP_NATIVE=0` keeps it: [build
+A build leaves the add, subtract, multiply, divide, fused multiply-add, square root and float comparisons without that
+check (`native` in `crates/sem/src/fpfast.rs`, before the other passes; `LONGSHOT_FP_NATIVE=0` keeps it: [build
 switches](build.md#build-switches)). Their flush then comes from the host: every MSR FPCR is followed by a call of
 `a64_fpn_mxcsr` with the value written (`host/hos_thread.c`), which gives the thread's MXCSR FTZ and DAZ as FPCR has
 FZ, and a guest thread's start and a fiber's do the same with the FPCR they start with. On Linux a thread made by

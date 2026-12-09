@@ -879,6 +879,356 @@ fn more_sites_behave_as_their_contracts_say() {
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
 }
 
+// ---- LONGSHOT_FP_NATIVE comparisons and ToInt match exact semantics on real x86-64 hardware ----
+
+const FP_NATIVE_HARNESS: &str = r#"
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#if defined(__x86_64__) || defined(_M_X64)
+#include <immintrin.h>
+#endif
+
+typedef struct {
+    uint64_t x[32], pc;
+    uint8_t nzcv[4];
+    int halted;
+    uint64_t v[32][2];
+    uint64_t tpidr, tpidrro, fpcr, fpsr;
+    uint8_t rest[864 - 816];
+} Ctx;
+
+uint8_t a64_dirty[4096];
+
+static void set_daz_ftz(uint64_t fpcr) {
+#if defined(__x86_64__) || defined(_M_X64)
+    unsigned m = _mm_getcsr();
+    m = (fpcr >> 24 & 1) ? (m | 0x8040u) : (m & ~0x8040u);
+    _mm_setcsr(m);
+#else
+    (void)fpcr;
+#endif
+}
+
+static unsigned save_mxcsr(void) {
+#if defined(__x86_64__) || defined(_M_X64)
+    return _mm_getcsr();
+#else
+    return 0;
+#endif
+}
+
+static void restore_mxcsr(unsigned m) {
+#if defined(__x86_64__) || defined(_M_X64)
+    _mm_setcsr(m);
+#else
+    (void)m;
+#endif
+}
+
+DECLS
+
+static int bad = 0;
+
+static void check_one(unsigned idx, const char *name, const Ctx *init, uint64_t fpcr) {
+    Ctx a = *init, b = *init;
+    a.fpcr = b.fpcr = fpcr;
+    unsigned saved = save_mxcsr();
+    set_daz_ftz(0);
+    exact_fns[idx](&a);
+    set_daz_ftz(fpcr);
+    native_fns[idx](&b);
+    restore_mxcsr(saved);
+    if (memcmp(&a, &b, sizeof a) != 0) {
+        printf("FAIL %s fz=%d: nzcv %d%d%d%d vs %d%d%d%d, x0 %llx vs %llx, v0 %016llx:%016llx vs %016llx:%016llx\n",
+               name, (int)(fpcr >> 24 & 1),
+               a.nzcv[0], a.nzcv[1], a.nzcv[2], a.nzcv[3],
+               b.nzcv[0], b.nzcv[1], b.nzcv[2], b.nzcv[3],
+               (unsigned long long)a.x[0], (unsigned long long)b.x[0],
+               (unsigned long long)a.v[0][1], (unsigned long long)a.v[0][0],
+               (unsigned long long)b.v[0][1], (unsigned long long)b.v[0][0]);
+        bad = 1;
+    }
+}
+
+static uint64_t pack4s(uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint64_t *hi) {
+    *hi = ((uint64_t)d << 32) | c;
+    return ((uint64_t)b << 32) | a;
+}
+
+static void run_native(unsigned idx, Ctx *c, uint64_t fpcr) {
+    c->fpcr = fpcr;
+    unsigned saved = save_mxcsr();
+    set_daz_ftz(fpcr);
+    native_fns[idx](c);
+    restore_mxcsr(saved);
+}
+
+int main(void) {
+    const uint32_t f32s[] = {
+        0x00000000u, 0x80000000u, /* +0.0, -0.0 */
+        0x00000001u, 0x80000001u, /* +min_sub, -min_sub */
+        0x007fffffu, 0x807fffffu, /* +max_sub, -max_sub */
+        0x00800000u, 0x80800000u, /* +min_norm, -min_norm */
+        0x3f000000u, 0xbf000000u, /* +0.5, -0.5 */
+        0x3f800000u, 0xbf800000u, /* +1.0, -1.0 */
+        0x4f000000u, 0xcf000000u, /* +2^31 (INT32_MAX+1), -2^31 (INT32_MIN) */
+        0x4f800000u, 0x4effffffu, /* +2^32 (UINT32_MAX+1), largest float < 2^31 */
+        0x7f800000u, 0xff800000u, /* +inf, -inf */
+        0x7fc00001u, 0xffc00002u, /* +qNaN, -qNaN */
+        0x7f800001u, 0xff800002u, /* +sNaN, -sNaN */
+    };
+    const uint64_t f64s[] = {
+        0x0000000000000000ULL, 0x8000000000000000ULL,
+        0x0000000000000001ULL, 0x8000000000000001ULL,
+        0x000fffffffffffffULL, 0x800fffffffffffffULL,
+        0x0010000000000000ULL, 0x8010000000000000ULL,
+        0x3ff0000000000000ULL, 0xbff0000000000000ULL,
+        0x43e0000000000000ULL, 0xc3e0000000000000ULL, /* +2^63, -2^63 */
+        0x43f0000000000000ULL, 0x7ff0000000000000ULL, /* +2^64, +inf */
+        0xfff0000000000000ULL, 0x7ff8000000000001ULL, /* -inf, +qNaN */
+        0x7ff0000000000001ULL, 0xfff8000000000002ULL, /* +sNaN, -qNaN */
+    };
+    const uint16_t f16s[] = {
+        0x0000u, 0x8000u, 0x0001u, 0x8001u, 0x03ffu, 0x83ffu,
+        0x0400u, 0x8400u, 0x3c00u, 0xbc00u, 0x7c00u, 0xfc00u, 0x7e01u, 0x7c01u,
+    };
+    const unsigned nf32 = sizeof f32s / sizeof *f32s;
+    const unsigned nf64 = sizeof f64s / sizeof *f64s;
+    const unsigned nf16 = sizeof f16s / sizeof *f16s;
+    const uint64_t fpcrs[2] = { 0, 1ULL << 24 };
+
+    /* 1. Compare exact vs native across all f32/f64/f16 pairs under FZ=0 and FZ=1 */
+    for (int fz = 0; fz < 2; fz++) {
+        uint64_t fpcr = fpcrs[fz];
+        for (unsigned i = 0; i < nf32; i++) {
+            for (unsigned j = 0; j < nf32; j++) {
+                Ctx init; memset(&init, 0, sizeof init);
+                init.nzcv[1] = (uint8_t)(i & 1);
+                init.v[1][0] = f32s[i];
+                init.v[2][0] = f32s[j];
+                /* scalar f32 compares: indices 0..5 */
+                for (unsigned k = 0; k < 6; k++) check_one(k, names[k], &init, fpcr);
+                /* 4s SIMD compares: indices 12..21 */
+                init.v[1][0] = pack4s(f32s[i], f32s[j], f32s[(i + 3) % nf32], f32s[(j + 5) % nf32], &init.v[1][1]);
+                init.v[2][0] = pack4s(f32s[j], f32s[i], f32s[(j + 1) % nf32], f32s[(i + 7) % nf32], &init.v[2][1]);
+                for (unsigned k = 12; k < 22; k++) check_one(k, names[k], &init, fpcr);
+            }
+            /* f32 ToInt (scalar & 4s): indices 22..35 */
+            Ctx init; memset(&init, 0, sizeof init);
+            init.v[1][0] = pack4s(f32s[i], f32s[(i + 2) % nf32], f32s[(i + 4) % nf32], f32s[(i + 6) % nf32], &init.v[1][1]);
+            for (unsigned k = 22; k < 36; k++) check_one(k, names[k], &init, fpcr);
+        }
+        for (unsigned i = 0; i < nf64; i++) {
+            for (unsigned j = 0; j < nf64; j++) {
+                Ctx init; memset(&init, 0, sizeof init);
+                init.v[1][0] = f64s[i]; init.v[1][1] = f64s[(i + 3) % nf64];
+                init.v[2][0] = f64s[j]; init.v[2][1] = f64s[(j + 5) % nf64];
+                /* f64 compares: indices 6..11 */
+                for (unsigned k = 6; k < 12; k++) check_one(k, names[k], &init, fpcr);
+            }
+            /* f64 ToInt: indices 36..37 */
+            Ctx init; memset(&init, 0, sizeof init);
+            init.v[1][0] = f64s[i];
+            check_one(36, names[36], &init, fpcr);
+            check_one(37, names[37], &init, fpcr);
+        }
+        for (unsigned i = 0; i < nf16; i++) {
+            for (unsigned j = 0; j < nf16; j++) {
+                Ctx init; memset(&init, 0, sizeof init);
+                init.v[1][0] = (uint64_t)f16s[i] | ((uint64_t)f16s[j] << 16) | ((uint64_t)f16s[(i + 1) % nf16] << 32) | ((uint64_t)f16s[(j + 1) % nf16] << 48);
+                init.v[2][0] = (uint64_t)f16s[j] | ((uint64_t)f16s[i] << 16) | ((uint64_t)f16s[(j + 2) % nf16] << 32) | ((uint64_t)f16s[(i + 2) % nf16] << 48);
+                /* f16 compares: indices 38..41 */
+                for (unsigned k = 38; k < 42; k++) check_one(k, names[k], &init, fpcr);
+            }
+        }
+    }
+
+    /* 2. Ground-truth ARM64 subnormal & edge assertions */
+    {
+        /* fcmp s1, #0.0 (idx 1): +subnormal -> GT (0010) with FZ=0, EQ (0110) with FZ=1 */
+        Ctx c; memset(&c, 0, sizeof c); c.v[1][0] = 0x00000001u;
+        run_native(1, &c, 0);
+        if (c.nzcv[0] != 0 || c.nzcv[1] != 0 || c.nzcv[2] != 1 || c.nzcv[3] != 0) { printf("FAIL fcmp +sub FZ=0\n"); bad = 1; }
+        run_native(1, &c, 1ULL << 24);
+        if (c.nzcv[0] != 0 || c.nzcv[1] != 1 || c.nzcv[2] != 1 || c.nzcv[3] != 0) { printf("FAIL fcmp +sub FZ=1\n"); bad = 1; }
+        /* -subnormal -> LT (1000) with FZ=0, EQ (0110) with FZ=1 */
+        c.v[1][0] = 0x80000001u;
+        run_native(1, &c, 0);
+        if (c.nzcv[0] != 1 || c.nzcv[1] != 0 || c.nzcv[2] != 0 || c.nzcv[3] != 0) { printf("FAIL fcmp -sub FZ=0\n"); bad = 1; }
+        run_native(1, &c, 1ULL << 24);
+        if (c.nzcv[0] != 0 || c.nzcv[1] != 1 || c.nzcv[2] != 1 || c.nzcv[3] != 0) { printf("FAIL fcmp -sub FZ=1\n"); bad = 1; }
+        /* fcmp h1, #0.0 (idx 39): +f16_sub -> GT (0010) under BOTH FZ=0 and FZ=1 (halves never flushed) */
+        c.v[1][0] = 0x0001u;
+        for (int fz = 0; fz < 2; fz++) {
+            run_native(39, &c, fpcrs[fz]);
+            if (c.nzcv[0] != 0 || c.nzcv[1] != 0 || c.nzcv[2] != 1 || c.nzcv[3] != 0) { printf("FAIL fcmp h1 +sub fz=%d\n", fz); bad = 1; }
+        }
+        /* fcmeq v0.4s, v1.4s, #0.0 (idx 17): [+sub, -sub, +min_norm, qNaN] */
+        memset(&c, 0, sizeof c);
+        c.v[1][0] = pack4s(0x00000001u, 0x80000001u, 0x00800000u, 0x7fc00001u, &c.v[1][1]);
+        run_native(17, &c, 0);
+        if (c.v[0][0] != 0 || c.v[0][1] != 0) { printf("FAIL fcmeq 4s FZ=0\n"); bad = 1; }
+        run_native(17, &c, 1ULL << 24);
+        if (c.v[0][0] != 0xffffffffffffffffULL || c.v[0][1] != 0) { printf("FAIL fcmeq 4s FZ=1\n"); bad = 1; }
+        /* fcvtms w0, s1 (idx 31): -sub -> -1 (0xffffffff) with FZ=0, 0 with FZ=1 */
+        memset(&c, 0, sizeof c); c.v[1][0] = 0x80000001u;
+        run_native(31, &c, 0);
+        if (c.x[0] != 0xffffffffu) { printf("FAIL fcvtms -sub FZ=0: %llx\n", (unsigned long long)c.x[0]); bad = 1; }
+        run_native(31, &c, 1ULL << 24);
+        if (c.x[0] != 0) { printf("FAIL fcvtms -sub FZ=1: %llx\n", (unsigned long long)c.x[0]); bad = 1; }
+        /* fcvtps w0, s1 (idx 32): +sub -> 1 with FZ=0, 0 with FZ=1 */
+        memset(&c, 0, sizeof c); c.v[1][0] = 0x00000001u;
+        run_native(32, &c, 0);
+        if (c.x[0] != 1) { printf("FAIL fcvtps +sub FZ=0: %llx\n", (unsigned long long)c.x[0]); bad = 1; }
+        run_native(32, &c, 1ULL << 24);
+        if (c.x[0] != 0) { printf("FAIL fcvtps +sub FZ=1: %llx\n", (unsigned long long)c.x[0]); bad = 1; }
+        /* fcvtzs w0, s1 (idx 22) & fcvtmu w0, s1 (idx 30) on -sub: 0 under both FZ=0 and FZ=1 */
+        memset(&c, 0, sizeof c); c.v[1][0] = 0x80000001u;
+        for (int fz = 0; fz < 2; fz++) {
+            run_native(22, &c, fpcrs[fz]);
+            if (c.x[0] != 0) { printf("FAIL fcvtzs -sub fz=%d\n", fz); bad = 1; }
+            run_native(30, &c, fpcrs[fz]);
+            if (c.x[0] != 0) { printf("FAIL fcvtmu -sub fz=%d\n", fz); bad = 1; }
+        }
+    }
+    return bad;
+}
+"#;
+
+#[test]
+fn fp_native_comparisons_and_to_int_match_exact_under_both_fz() {
+    let cases: &[(u32, &str)] = &[
+        // 0..6: scalar f32 compares
+        (0x1e22_2020, "fcmp s1, s2"),
+        (0x1e20_2028, "fcmp s1, #0.0"),
+        (0x1e22_2030, "fcmpe s1, s2"),
+        (0x1e20_2038, "fcmpe s1, #0.0"),
+        (0x1e22_0425, "fccmp s1, s2, #5, eq"),
+        (0x1e22_1435, "fccmpe s1, s2, #5, ne"),
+        // 6..12: f64 compares (scalar & vector)
+        (0x1e62_2020, "fcmp d1, d2"),
+        (0x1e60_2028, "fcmp d1, #0.0"),
+        (0x4e62_e420, "fcmeq v0.2d, v1.2d, v2.2d"),
+        (0x6e62_ec20, "facge v0.2d, v1.2d, v2.2d"),
+        (0x4ee0_d820, "fcmeq v0.2d, v1.2d, #0.0"),
+        (0x4ee0_e820, "fcmlt v0.2d, v1.2d, #0.0"),
+        // 12..22: 4s SIMD compares
+        (0x4e22_e420, "fcmeq v0.4s, v1.4s, v2.4s"),
+        (0x6e22_e420, "fcmge v0.4s, v1.4s, v2.4s"),
+        (0x6ea2_e420, "fcmgt v0.4s, v1.4s, v2.4s"),
+        (0x6e22_ec20, "facge v0.4s, v1.4s, v2.4s"),
+        (0x6ea2_ec20, "facgt v0.4s, v1.4s, v2.4s"),
+        (0x4ea0_d820, "fcmeq v0.4s, v1.4s, #0.0"),
+        (0x6ea0_c820, "fcmge v0.4s, v1.4s, #0.0"),
+        (0x4ea0_c820, "fcmgt v0.4s, v1.4s, #0.0"),
+        (0x6ea0_d820, "fcmle v0.4s, v1.4s, #0.0"),
+        (0x4ea0_e820, "fcmlt v0.4s, v1.4s, #0.0"),
+        // 22..36: f32 ToInt (scalar, fixed-point, vector)
+        (0x1e38_0020, "fcvtzs w0, s1"),
+        (0x1e39_0020, "fcvtzu w0, s1"),
+        (0x1e18_e020, "fcvtzs w0, s1, #8"),
+        (0x1e19_e020, "fcvtzu w0, s1, #8"),
+        (0x1e20_0020, "fcvtns w0, s1"),
+        (0x1e21_0020, "fcvtnu w0, s1"),
+        (0x1e24_0020, "fcvtas w0, s1"),
+        (0x1e25_0020, "fcvtau w0, s1"),
+        (0x1e31_0020, "fcvtmu w0, s1"),
+        (0x1e30_0020, "fcvtms w0, s1"),
+        (0x1e28_0020, "fcvtps w0, s1"),
+        (0x1e29_0020, "fcvtpu w0, s1"),
+        (0x4ea1_b820, "fcvtzs v0.4s, v1.4s"),
+        (0x6ea1_b820, "fcvtzu v0.4s, v1.4s"),
+        // 36..38: f64 ToInt
+        (0x9e78_0020, "fcvtzs x0, d1"),
+        (0x9e79_0020, "fcvtzu x0, d1"),
+        // 38..42: f16 compares
+        (0x1ee2_2020, "fcmp h1, h2"),
+        (0x1ee0_2028, "fcmp h1, #0.0"),
+        (0x0e42_2420, "fcmeq v0.4h, v1.4h, v2.4h"),
+        (0x0ef8_d820, "fcmeq v0.4h, v1.4h, #0.0"),
+    ];
+    let opts = llvm::Options { polls: false, mark_bitmap: false, dirty_pages: 4096, ..llvm::Options::default() };
+    let (mut m_exact, mut m_native) = (llvm::Module::new(opts), llvm::Module::new(opts));
+    let mut decls = String::new();
+    let (mut exact_list, mut native_list, mut name_list) = (Vec::new(), Vec::new(), Vec::new());
+    for (k, &(w, desc)) in cases.iter().enumerate() {
+        let mut exact = single(w, BASE + 4 * k as u64).unwrap_or_else(|| panic!("{desc} ({w:08x}) did not lift"));
+        let mut nat = exact.clone();
+        exact.set_symbol(format!("exact_{k}"));
+        nat.set_symbol(format!("native_{k}"));
+        sem::native(&mut nat);
+        passes::simplify(&mut exact);
+        passes::simplify(&mut nat);
+        exact.verify().unwrap();
+        nat.verify().unwrap();
+        m_exact.add(&exact, llvm::Runs::default());
+        m_native.add(&nat, llvm::Runs::default());
+        decls.push_str(&format!("void exact_{k}(Ctx *); void native_{k}(Ctx *);\n"));
+        exact_list.push(format!("exact_{k}"));
+        native_list.push(format!("native_{k}"));
+        name_list.push(format!("{desc:?}"));
+    }
+    let ir_exact = m_exact.finish();
+    let ir_native = m_native.finish();
+    // (native drops every call of lifter.fp.cmp.* (unreferenced internal definitions are dropped by LLVM))
+    assert!(
+        ir_exact.lines().any(|l| l.contains("call ") && l.contains("@lifter.fp.cmp.")),
+        "exact IR calls compare helpers"
+    );
+    assert!(
+        !ir_native.lines().any(|l| l.contains("call ") && l.contains("@lifter.fp.cmp.")),
+        "native IR has no compare helper calls"
+    );
+    assert!(!ir_exact.contains("lifter.fp.toint.i32.s.0.zero"), "FCVTZS needs no helper");
+    assert!(!ir_exact.contains("lifter.fp.toint.i32.u.0.floor"), "FCVTMU needs no helper");
+    assert!(ir_native.contains("call i32 @lifter.fp.toint.i32.s.0.floor"), "FCVTMS keeps its helper call");
+    assert!(ir_native.contains("call i32 @lifter.fp.toint.i32.s.0.ceil"), "FCVTPS keeps its helper call");
+    assert!(
+        ir_native.len() < ir_exact.len(),
+        "native IR ({}) smaller than exact ({})",
+        ir_native.len(),
+        ir_exact.len()
+    );
+
+    let Some(clang) = clang() else { return };
+    if !cfg!(target_arch = "x86_64") {
+        return;
+    }
+    decls.push_str(&format!("static void (*const exact_fns[])(Ctx *) = {{{}}};\n", exact_list.join(", ")));
+    decls.push_str(&format!("static void (*const native_fns[])(Ctx *) = {{{}}};\n", native_list.join(", ")));
+    decls.push_str(&format!("static const char *const names[] = {{{}}};\n", name_list.join(", ")));
+    let harness = FP_NATIVE_HARNESS.replace("DECLS", &decls);
+    let dir = std::env::temp_dir().join(format!("longshot-builder-fp-native-cmp-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("exact.ll"), &ir_exact).unwrap();
+    std::fs::write(dir.join("native.ll"), &ir_native).unwrap();
+    std::fs::write(dir.join("h.c"), &harness).unwrap();
+    let mut arches = vec!["x86-64-v2"];
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("f16c") {
+        arches.push("x86-64-v3");
+    }
+    for arch in arches {
+        let exe = dir.join(format!("t-{arch}{}", if cfg!(windows) { ".exe" } else { "" }));
+        let mut cmd = std::process::Command::new(clang);
+        cmd.args(["-O2", &format!("-march={arch}"), "-Wno-override-module"])
+            .arg(dir.join("h.c"))
+            .arg(dir.join("exact.ll"))
+            .arg(dir.join("native.ll"))
+            .arg("-o")
+            .arg(&exe);
+        if !cfg!(windows) {
+            cmd.arg("-lm");
+        }
+        let built = cmd.output().unwrap();
+        assert!(built.status.success(), "{arch}: {}", String::from_utf8_lossy(&built.stderr));
+        let ran = std::process::Command::new(&exe).output().unwrap();
+        assert!(ran.status.success(), "{arch}: {}", String::from_utf8_lossy(&ran.stdout));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---- the lifter's key covers every crate that shapes the lifted code ----
 
 mod key_crates {

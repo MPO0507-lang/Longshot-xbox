@@ -347,10 +347,10 @@ fn lift_options_from(ask: &LiftAsk, env: &dyn Fn(&str) -> Option<String>) -> Res
     Ok(o)
 }
 
-/// Whether `LONGSHOT_FP_NATIVE`'s value `v` leaves FPAdd, FPSub, FPMul, FPDiv, FPMulAdd and FPSqrt without their
-/// check (`lift::whole::LiftOptions::fp_native`): on unless it is an off word ([`build_core::switch`]: empty, `0`, `off`,
-/// `no`, `false`), unset included. Measured on main (3900X, RTX 3080): the game's loop ~10 % shorter at Lake Hylia, the
-/// Market level; the Steam Deck spent 12-20 % less CPU a frame with its first form (#2235).
+/// Whether `LONGSHOT_FP_NATIVE`'s value `v` leaves FPAdd, FPSub, FPMul, FPDiv, FPMulAdd, FPSqrt and float comparisons
+/// without their check (`lift::whole::LiftOptions::fp_native`): on unless it is an off word ([`build_core::switch`]:
+/// empty, `0`, `off`, `no`, `false`), unset included. Measured on main (3900X, RTX 3080): the game's loop ~10 % shorter
+/// at Lake Hylia, the Market level; the Steam Deck spent 12-20 % less CPU a frame with its first form (#2235).
 pub fn fp_native_on(v: Option<&str>) -> bool {
     v.is_none_or(|v| build_core::switch(v) != Some(false))
 }

@@ -99,11 +99,11 @@ pub struct LiftOptions {
     /// (with the entries left out among each one's functions) and in the lift's whole key, not in the other units'
     /// keys: their IR is the same.
     pub fp_nan_mid: Option<BTreeSet<u64>>,
-    /// The float fast paths of FPAdd, FPSub, FPMul, FPDiv, FPMulAdd and FPSqrt without their check, and MXCSR following
-    /// FPCR.FZ ([`sem::native`]). A build has it unless `LONGSHOT_FP_NATIVE` is an off word (build-driver's
-    /// `fp_native_on`), as `dev lift` does unless `--no-fp-native`; [`LiftOptions::new`] starts without it, the exact
-    /// model the lift's tests and `dev words` check. On, it is in every function's key and the lift's whole key; off
-    /// adds nothing to either.
+    /// The float fast paths of FPAdd, FPSub, FPMul, FPDiv, FPMulAdd, FPSqrt and float comparisons without their check,
+    /// and MXCSR following FPCR.FZ ([`sem::native`]). A build has it unless `LONGSHOT_FP_NATIVE` is an off word
+    /// (build-driver's `fp_native_on`), as `dev lift` does unless `--no-fp-native`; [`LiftOptions::new`] starts without
+    /// it, the exact model the lift's tests and `dev words` check. On, it is in every function's key and the lift's
+    /// whole key; off adds nothing to either.
     pub fp_native: bool,
     /// Which functions are split into pieces for the compiler, and how ([`passes::split`]).
     pub split: passes::SplitOptions,
