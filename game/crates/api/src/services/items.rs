@@ -32,7 +32,7 @@
 //! the file (a test run's grant, given or never saved, is not given again in a later game's play), and dropped when the
 //! run ends (a second run in the same game finds none of its keys known). A test's row makes none of the mod's own
 //! grants `known`, as it goes when the run ends; one given whose add is reported after the run ended is kept by its tag
-//! (`unreported`) until the report comes.
+//! (`unreported`) through the poll that reports it, or for a while when none comes.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -67,6 +67,9 @@ pub const JOURNAL_NAME: &str = "longshot_mod_items.txt";
 pub const JOURNAL_MAX: usize = GRANTS_MAX * 820;
 /// Frames giving waits after a save was loaded for storage to see which slot it was.
 pub const RELOAD_WAIT_FRAMES: i64 = 30;
+/// Frames the adds of a given grant a test run's end took out of the queue are waited for: one the game never reports
+/// (a song known already) is let go then.
+pub const UNREPORTED_FRAMES: i64 = 600;
 /// The slot of a saved grant with a key known in every slot (an older file's, from before grants had a slot).
 pub const EVERY_SLOT: i32 = -1;
 /// Grants a save dropped kept by tag, for an add reported after the save.
@@ -251,8 +254,9 @@ pub(crate) struct ItemsService {
     next_tag: u32,
     recent: Vec<(u32, String)>,
     /// The given grants a test run's end took out of the queue whose adds the game has yet to report: each its tag,
-    /// owner and key ("": none), kept until its report comes, so its `items.granted` still names them.
-    unreported: Vec<(u32, String, String)>,
+    /// owner, key ("": none) and the frame it was kept at, so its `items.granted` still names them. Kept through the
+    /// poll that reports it (every add of its tag there), or for [`UNREPORTED_FRAMES`] when none comes.
+    unreported: Vec<(u32, String, String, i64)>,
     frames: i64,
     /// Storage's save serial at the last step.
     last_serial: u32,
@@ -595,6 +599,8 @@ impl Services {
     }
 
     fn items_apply(&mut self, seen: Seen, main: &MainThread, scripts: &mut dyn ScriptHost) {
+        // (the tags of a run's ended grants reported in this poll: kept for all their adds here, let go after)
+        let mut late = Vec::new();
         for (ev, mut v, tag) in seen.out {
             let mut settle = None;
             if ev == EventId::ItemsGranted
@@ -607,10 +613,10 @@ impl Services {
                         Some(it.grants[i].owner.clone()),
                         (!it.grants[i].key.is_empty()).then(|| it.grants[i].key.clone()),
                     ),
-                    None => match it.unreported.iter().position(|(t, _, _)| tag != 0 && *t == tag) {
-                        Some(u) => {
-                            let (_, m, k) = it.unreported.remove(u);
-                            (Some(m), (!k.is_empty()).then_some(k))
+                    None => match it.unreported.iter().find(|(t, _, _, _)| tag != 0 && *t == tag) {
+                        Some((_, m, k, _)) => {
+                            late.push(tag);
+                            (Some(m.clone()), (!k.is_empty()).then(|| k.clone()))
                         }
                         None => (it.recent.iter().find(|(t, _)| tag != 0 && *t == tag).map(|(_, m)| m.clone()), None),
                     },
@@ -636,6 +642,8 @@ impl Services {
             }
         }
         let it = self.items.get_mut();
+        let frames = it.frames;
+        it.unreported.retain(|(t, _, _, at)| !late.contains(t) && frames - at < UNREPORTED_FRAMES);
         for certain in seen.reloaded {
             let (mut back, mut kept) = (0, 0);
             for g in it.grants.iter_mut().filter(|g| g.state == GrantState::Given) {
@@ -754,7 +762,8 @@ impl Services {
             it.grants = kept;
             for g in gone.iter().filter(|g| g.state == GrantState::Given && g.tag != 0 && !g.reported) {
                 if it.unreported.len() < GRANTS_MAX {
-                    it.unreported.push((g.tag, g.owner.clone(), g.key.clone()));
+                    let at = it.frames;
+                    it.unreported.push((g.tag, g.owner.clone(), g.key.clone(), at));
                 }
             }
             return;
