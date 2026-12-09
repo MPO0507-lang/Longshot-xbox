@@ -5,7 +5,8 @@ The game clears its font cache on the GPU and writes the letters with the CPU as
 pages the CPU wrote since upload_gen. With the VRAM or RAM full the upload can fail for want of staging memory. upload_gen
 moved on all the same, so those pages were never found again and the letters stayed missing until the game wrote them
 again. Checked here: a failed upload leaves upload_gen, waits 30 frames like the main path's retry, then uploads the pages;
-a texture no upload takes (upload_never) moves on as before, not tried forever.
+a texture no upload takes (upload_never) moves on as before, not tried forever; a virtual texture's page mapped anew,
+which texture_dirty reports once (it keeps the mapping it saw), is still taken by the retry.
 
 The branch is cut out of the source (tests/srccut.py) and compiled with stand-ins; no game or GPU.
 
@@ -22,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # (python -I leaves te
 from compiler_command import compiler_command, parse_compiler  # noqa: E402
 from srccut import block  # noqa: E402
 
-RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+RUN_ALL_ARGS = ["--cxx", "{cxx_command}"]
 ROOT = Path(__file__).resolve().parents[1]
 
 PRELUDE = r"""
@@ -48,6 +49,7 @@ struct Texture {
     bool gpu_written = false, released = false, only_cleared = false;
     uint64_t upload_gen = 0, gpu_gen = 0, retry_frame = 0;
     uint32_t checked_epoch = 0;
+    Ranges retry_dirty;
     bool never = false;   // (stand-in: upload_never)
 };
 static void logf(const char*, ...) {}
@@ -55,19 +57,24 @@ static bool env_on(const char*) { return false; }
 static uint32_t epoch = 1;
 static uint64_t frame_no = 1, mem_gen = 100;
 static uint64_t memory_generation() { return mem_gen; }
-// the CPU wrote [0x1000, 0x2000) of the texture at generation cpu_gen
+// the CPU wrote [0x1000, 0x2000) of the texture at generation cpu_gen; a virtual texture's page [0x3000, 0x4000) mapped
+// anew is reported once, by the scan that notes the new mapping (texture_dirty keeps the mapping it saw)
 static uint64_t cpu_gen = 0;
+static bool remap_pending = false;
 static bool texture_dirty(Texture&, uint64_t gen, Ranges& out) {
     out.clear();
     if (cpu_gen && cpu_gen >= gen) out.push_back({0x1000, 0x2000});
+    if (remap_pending) out.push_back({0x3000, 0x4000}), remap_pending = false;
     return !out.empty();
 }
 static bool upload_ok = true;
 static int uploads = 0;
+static Ranges uploaded;   // (what the last upload that went through took)
 static bool upload(Texture& t, const Ranges* dirty) {
     if (!dirty || dirty->empty()) return true;
     if (!upload_ok || t.never) return false;
     ++uploads;
+    uploaded = *dirty;
     return true;
 }
 static bool upload_never(const Texture& t) { return t.never; }
@@ -108,9 +115,27 @@ static void test_never_moves_on() {
     CHECK(t.upload_gen == 201 && t.retry_frame == 0);
 }
 
+static void test_remap_kept() {
+    Texture t;
+    t.gpu = 0x10000000000ull, t.guest_size = 0x10000, t.gpu_written = true, t.only_cleared = true, t.gpu_gen = 50;
+    cpu_gen = 0;   // (no CPU write: a page mapped anew over memory that already holds the letters)
+    remap_pending = true;
+    uploads = 0;
+    upload_ok = false;
+    frame(t, 40, 400, 401);
+    CHECK(uploads == 0);
+    upload_ok = true;
+    frame(t, 41, 431, 402);   // (30 frames on: the remapped page is taken, though the scan no longer reports it)
+    CHECK(uploads == 1);
+    CHECK(uploaded.size() == 1 && uploaded[0].first == 0x3000 && uploaded[0].second == 0x4000);
+    frame(t, 42, 432, 403);   // (and not again)
+    CHECK(uploads == 1);
+}
+
 int main() {
     test_failed_then_retried();
     test_never_moves_on();
+    test_remap_kept();
     std::printf("PASS: the CPU's pages over a cleared texture whose upload failed are uploaded 30 frames on\n");
     return 0;
 }
