@@ -14665,40 +14665,77 @@ bool notes_lost_by_driver() {
     constexpr size_t kSample = 48;
     const std::vector<NoteRef> refs = start_note_refs(false);
     if (refs.size() < kSample) return false;
-    FILE* f = fopen(pipe_notes_path().c_str(), "rb");
+    const std::string path = pipe_notes_path();
+    FILE* f = fopen(path.c_str(), "rb");
     if (!f) return false;
     const auto t0 = std::chrono::steady_clock::now();
-    // (the thread's asking and the file put back and let go however this ends: a throw from a borrow or a build would otherwise
-    // leave the thread asking without building from then on)
-    struct Restore {
-        FILE* f;
-        ~Restore() {
-            driver_cache_only = false, driver_ask_cache = VK_NULL_HANDLE;
-            fclose(f);
-        }
-    } restore{f};
-    // (driver_cache_only: nothing counted as built into pcache, pcache_built_since_save. No pcache at this start: the driver
-    // alone)
-    driver_cache_only = true, driver_ask_cache = pcache;
-    size_t asked = 0, cold_n = 0;
-    auto note = std::make_unique<PipeNote>();
+    // (the sample by program: all of a program's asks on one thread. AMD's gate (driver_faults.h) answers a cold ask of a
+    // program another thread is building as a compile required, which this check would count as lost)
+    std::vector<std::vector<int64_t>> by_prog;
+    std::unordered_map<uint64_t, size_t> slot;
     for (size_t i = 0; i < kSample; i++) {
         const NoteRef& r = refs[i * refs.size() / kSample];
-        if (!pipe_note_at(f, r.at, note.get())) continue;
-        program_cache_borrow(note->prog, [&](Program& p) {
-            const BorrowTplGuard tpl_guard{p};
-            if (p.variant != note->variant) return;
-            ensure_layout(p);
-            bool cold = false;
-            const VkPipeline pl = build_graphics(p, note->s, note_targets(*note),
-                                                 pipeline_topology(p, (VkPrimitiveTopology)note->topo), -1, &cold);
-            if (pl) asked++, vkDestroyPipeline(dev.device, pl, nullptr);
-            else if (cold) asked++, cold_n++;
-        });
+        const auto [it, added] = slot.try_emplace(r.prog, by_prog.size());
+        if (added) by_prog.emplace_back();
+        by_prog[it->second].push_back(r.at);
+    }
+    // (asked on several threads, this one among them, up to 8, each taking the next program: one after another the asks held the
+    // first frame 50-181 ms a start, each a program borrowed and the driver asked. On one where Intel's compiler gate is on
+    // (IntelDriverGate): an ask only tries it, so one met while another of these threads makes a program's modules answered
+    // "compile required" and counted as lost)
+    std::atomic<size_t> next{0}, asked{0}, cold_n{0};
+    const auto ask = [&](FILE* f) {
+        // (the thread's asking and the file put back and let go however this ends: a throw from a borrow or a build would
+        // otherwise leave the thread asking without building from then on)
+        struct Restore {
+            FILE* f;
+            ~Restore() {
+                driver_cache_only = false, driver_ask_cache = VK_NULL_HANDLE;
+                fclose(f);
+            }
+        } restore{f};
+        // (driver_cache_only: nothing counted as built into pcache, pcache_built_since_save. No pcache at this start: the driver
+        // alone. Both thread_local: each thread asks with its own)
+        driver_cache_only = true, driver_ask_cache = pcache;
+        auto note = std::make_unique<PipeNote>();
+        for (size_t i; (i = next.fetch_add(1)) < by_prog.size();)
+            for (const int64_t at : by_prog[i]) {
+                if (!pipe_note_at(f, at, note.get())) continue;
+                program_cache_borrow(note->prog, [&](Program& p) {
+                    const BorrowTplGuard tpl_guard{p};
+                    if (p.variant != note->variant) return;
+                    ensure_layout(p);
+                    bool cold = false;
+                    const VkPipeline pl = build_graphics(p, note->s, note_targets(*note),
+                                                         pipeline_topology(p, (VkPrimitiveTopology)note->topo), -1, &cold);
+                    if (pl) asked++, vkDestroyPipeline(dev.device, pl, nullptr);
+                    else if (cold) asked++, cold_n++;
+                });
+            }
+    };
+    {
+        std::vector<std::thread> helpers;
+        struct Join {   // (joined however this ends: a throw on this thread leaves none running on this frame's locals)
+            std::vector<std::thread>& t;
+            ~Join() {
+                for (std::thread& h : t) h.join();
+            }
+        } join{helpers};
+        for (size_t n = intel_gate_on() ? 1 : std::min<size_t>({usable_cpus(), 8u, by_prog.size()}); helpers.size() + 1 < n;) {
+            try {
+                helpers.emplace_back([&] {
+                    ub_thread_off();   // (a background thread: see ub_thread_off)
+                    if (FILE* hf = fopen(path.c_str(), "rb")) ask(hf);
+                });
+            } catch (const std::system_error&) {
+                break;   // (no thread to be had: fewer ask it, the same answer)
+            }
+        }
+        ask(f);
     }
     const bool lost = asked >= kSample / 3 && cold_n * 2 > asked;
-    logf("vk: the driver's shader cache has %zu of %zu noted pipelines asked (a sample, in %.0f ms)%s", asked - cold_n, asked,
-         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
+    logf("vk: the driver's shader cache has %zu of %zu noted pipelines asked (a sample, in %.0f ms)%s", asked - cold_n,
+         asked.load(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
          lost ? ": it lost them (a driver update, or evicted): they are built again before the title"
               : "");
     return lost;
