@@ -1,4 +1,6 @@
 import { At, FLAG, GAME_NAME, ID, boxed, list, localized, number, object, optional, readFile, text, } from "../data/read.js";
+export const SALE_LINES = ["ask", "more", "nothing", "price", "yes", "no", "thanks", "declined", "short", "full", "bye"];
+const BOXED_LINES = ["ask", "thanks", "declined", "short", "full", "bye"];
 export const WAYS = ["talk", "shelf"];
 const GAME_ACTOR = /^[A-Z][A-Za-z0-9_]{0,62}$/;
 const SLOTS = 31;
@@ -35,7 +37,7 @@ function readOffer(v, at, way) {
     };
 }
 function readShop(o, at) {
-    object(o, at, ["format", "id", "name", "way", "keeper", "map", "greeting", "offers"]);
+    object(o, at, ["format", "id", "name", "way", "keeper", "map", "greeting", "lines", "offers"]);
     const way = (optional(o, "way", at, (x, a) => {
         const w = text(x, a);
         if (!WAYS.includes(w))
@@ -47,6 +49,7 @@ function readShop(o, at) {
         at.field("keeper").fail(`"${keeper}" is neither an NPC of the campaign's nor an actor of the game's`);
     const map = optional(o, "map", at, (x, a) => text(x, a, { pattern: /^[A-Za-z][A-Za-z0-9_-]{0,63}$/ }));
     const greeting = optional(o, "greeting", at, (x, a) => boxed(localized(x, a), a));
+    const lines = optional(o, "lines", at, readLines);
     if (way === "shelf") {
         if (keeper === undefined || !GAME_ACTOR.test(keeper))
             at.field("keeper").fail("wants the game's shopkeeper of the shelf (Npc_Goron_011_Shop_Child): its talk and its list of goods sell");
@@ -54,6 +57,8 @@ function readShop(o, at) {
             at.field("map").fail("wants the map it stands in: the campaign's whose scene lays the shelf out (emberfall)");
         if (greeting !== undefined)
             at.field("greeting").fail("is a talk's: a shelf's keeper says the game's own lines");
+        if (lines !== undefined)
+            at.field("lines").fail("are a talk's: a shelf's keeper says the game's own lines");
     }
     const offers = list(o.offers, at.field("offers"), { min: 1, max: 32 }).map((x, i) => readOffer(x, at.field("offers").index(i), way));
     if (way === "shelf") {
@@ -72,8 +77,28 @@ function readShop(o, at) {
         ...(keeper !== undefined ? { keeper } : {}),
         ...(map !== undefined ? { map } : {}),
         ...(greeting !== undefined ? { greeting } : {}),
+        ...(lines !== undefined ? { lines } : {}),
         offers,
     };
+}
+function readLines(v, at) {
+    const o = object(v, at, SALE_LINES);
+    const out = {};
+    for (const k of SALE_LINES) {
+        if (o[k] === undefined)
+            continue;
+        const text = localized(o[k], at.field(k));
+        if (BOXED_LINES.includes(k))
+            boxed(text, at.field(k));
+        if (k === "price") {
+            for (const [lang, t] of typeof text === "string" ? [["en", text]] : Object.entries(text)) {
+                if (!t.includes("{item}") || !t.includes("{price}"))
+                    at.field(k).fail(`wants {item} and {price}, where the offer's name and its price go${typeof text === "string" ? "" : ` (in "${lang}")`}`);
+            }
+        }
+        out[k] = text;
+    }
+    return out;
 }
 export const SHOP = { structure: "shop", current: 1, migrate: {}, read: readShop };
 export function readShopFile(file, value) {

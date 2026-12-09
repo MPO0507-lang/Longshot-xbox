@@ -24,6 +24,12 @@ export type Offer = {
     /** A shelf's offer: the game's tag set before it (`Shop_Board_Bundle_05`: "x5"). */
     readonly tag?: string;
 };
+/** What a keeper says in its sale (a `talk` shop), by the moment: `ask`, the question of its offers; `more` and
+ *  `nothing`, that question's last answer (on to the next offers, or none); `price`, an offer's price asked, with
+ *  `{item}` and `{price}` where its name and price go; `yes` and `no`, that question's answers; `thanks`, once paid;
+ *  `declined`, the answer no; `short`, too few rupees; `full`, no room in the pouch; `bye`, nothing wanted. */
+export type SaleLine = "ask" | "more" | "nothing" | "price" | "yes" | "no" | "thanks" | "declined" | "short" | "full" | "bye";
+export declare const SALE_LINES: readonly SaleLine[];
 /** How a shop sells: `talk` in its keeper's own talk (the campaign's sale, game/mods/campaign-dialogs/src/sale.ts), `shelf` the game's
  *  own shelf shop (its goods set out in a campaign map, each looked at and bought through the game's DisplayShop). */
 export type Way = "talk" | "shelf";
@@ -39,6 +45,11 @@ export type Shop = {
     readonly map?: string;
     /** What the keeper says when it opens. */
     readonly greeting?: Localized;
+    /** The keeper's own words in its sale (a `talk` shop), each in the campaign's languages; one left out is the
+     *  built-in line (shops/sale.ts `DEFAULT_LINES`). */
+    readonly lines?: {
+        readonly [line in SaleLine]?: Localized;
+    };
     readonly offers: readonly Offer[];
 };
 export declare const SHOP: Versions<Shop>;
