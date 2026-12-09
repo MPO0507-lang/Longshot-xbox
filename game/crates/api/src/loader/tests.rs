@@ -1194,6 +1194,8 @@ struct Locks {
     torn: std::sync::atomic::AtomicBool,
     /// The trust file's write of this number (1 the first) is refused, the file as it was; 0 none.
     refuse_at: std::sync::atomic::AtomicUsize,
+    /// Every write of the trust file refused.
+    refuse_all: std::sync::atomic::AtomicBool,
 }
 
 /// Waits (ten seconds at most) until `done`.
@@ -1219,6 +1221,7 @@ impl Locks {
             tear_hold: std::sync::atomic::AtomicBool::new(false),
             torn: std::sync::atomic::AtomicBool::new(false),
             refuse_at: std::sync::atomic::AtomicUsize::new(0),
+            refuse_all: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -1256,7 +1259,9 @@ impl Disk for Locks {
             let n = self.writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             let ms = self.stall_ms.load(std::sync::atomic::Ordering::Relaxed);
             std::thread::sleep(std::time::Duration::from_millis(ms));
-            if n == self.refuse_at.load(std::sync::atomic::Ordering::Relaxed) {
+            if n == self.refuse_at.load(std::sync::atomic::Ordering::Relaxed)
+                || self.refuse_all.load(std::sync::atomic::Ordering::Relaxed)
+            {
                 return false;
             }
             if n == self.tear_at.load(std::sync::atomic::Ordering::Relaxed) {
@@ -4451,6 +4456,57 @@ fn a_failed_grant_is_made_again_after_changes_that_end_where_it_did() {
         "the failed grant made again: {:?}",
         mem.text("/p/trust.json")
     );
+}
+
+/// Changes of the grants that are never kept end: two on their way, every write refused and the builder answering no
+/// (a confined game: the builder refusing a widening, by design), give at most one change more each, never a chain of
+/// them for the rest of the run.
+#[test]
+fn changes_of_the_grants_never_kept_end() {
+    for sandboxed in [false, true] {
+        let mem = Arc::new(MemDisk::new());
+        profile(&mem, &[("a/peek", true)]);
+        let dir = "/p/mods/a/peek";
+        mem.put(
+            format!("{dir}/mod.toml"),
+            format!("{}optionalPermissions = [\"memory.read\", \"memory.write\"]\n", script_mod("a/peek", "")),
+        );
+        mem.put(format!("{dir}/main.js"), "");
+        mem.put("/p/trust.json", "{\"mods\":[]}");
+        let locks = Arc::new(Locks::new(&mem, false));
+        let mut cfg = config(&mem, &[]);
+        cfg.disk = Arc::clone(&locks) as Arc<dyn Disk>;
+        if sandboxed {
+            cfg.sandboxed = confined;
+        }
+        let main = MainThread::for_tests();
+        let mut services = Services::for_tests(Arc::clone(&mem) as Arc<dyn Disk>);
+        let mut l = Loader::new(cfg);
+        l.scan();
+        let _ = l.reshade_packs(&[]);
+        l.start(&main, &mut services);
+        let mut s = Scripts::default();
+        for _ in 0..2 {
+            l.frame(&main, &mut services, &mut s);
+        }
+        // (two grants on their way, the writer's reads held until both are asked; nothing kept)
+        locks.refuse_all.store(true, std::sync::atomic::Ordering::Relaxed);
+        locks.read_hold.store(true, std::sync::atomic::Ordering::Relaxed);
+        for name in ["memory.read", "memory.write"] {
+            l.tab().edit(Edit::Permission { id: "a/peek".into(), name: name.into(), on: true });
+            l.frame(&main, &mut services, &mut s);
+        }
+        locks.read_hold.store(false, std::sync::atomic::Ordering::Relaxed);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !l.trust_queued.is_empty() && std::time::Instant::now() < until {
+            l.frame(&main, &mut services, &mut s);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(l.trust_queued.is_empty(), "they end (confined: {sandboxed})");
+        let writes = locks.writes.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(writes <= 4, "at most one change more each: {writes} writes (confined: {sandboxed})");
+        assert_eq!(l.trust_close(std::time::Duration::from_secs(5)), 0);
+    }
 }
 
 /// The builder's `profile_changed`, and the frames it takes effect in.
