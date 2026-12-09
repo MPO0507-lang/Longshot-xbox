@@ -1375,8 +1375,68 @@ mod tests {
         a.clear_rate(actor(0), None);
         for _ in 0..=OP_FRAMES {
             frame(&mut a, &mut table);
+            if let Some(t) = &table {
+                site_advance(t, w);
+            }
         }
+        assert_eq!(rate_of(w, 4), 1.0, "slot 4 put back");
         assert!(table.is_none() && a.rates.is_empty(), "nothing held: no table");
+    }
+
+    /// One main-thread frame of the animator: the speed table as it was published.
+    fn rate_frame(a: &mut Animator, table: &mut Option<RateTable>) {
+        a.frame(
+            &mut |_| Vec::new(),
+            &mut |t| {
+                *table = t.map(|b| *b);
+                true
+            },
+            &mut |_| true,
+            &mut |_| true,
+        );
+    }
+
+    #[test]
+    fn a_cleared_speed_is_put_back_even_when_the_actor_was_not_updated_for_frames() {
+        // (an actor no one resets, out of range or the game paused: its controller does not advance while it ends)
+        let w = anim_world();
+        let mut a = Animator::new();
+        let mut table = None;
+        assert!(a.set_rate(actor(0), 5, 0.0));
+        rate_frame(&mut a, &mut table);
+        site_advance(table.as_ref().unwrap(), w);
+        assert_eq!(rate_of(w, 5), 0.0);
+        a.clear_rate(actor(0), Some(5));
+        for _ in 0..=OP_FRAMES * 4 {
+            rate_frame(&mut a, &mut table);
+        }
+        let t = table.clone().expect("the speed from before is still to be written: the actor has not advanced");
+        site_advance(&t, w);
+        assert_eq!(rate_of(w, 5), 1.0, "its speed from before the hold");
+        for _ in 0..=OP_FRAMES {
+            rate_frame(&mut a, &mut table);
+        }
+        assert!(table.is_none() && a.rates.is_empty(), "written once: let go");
+    }
+
+    #[test]
+    fn a_speed_held_again_while_the_last_ends_keeps_the_speed_from_before_both() {
+        let w = anim_world();
+        let mut a = Animator::new();
+        let mut table = None;
+        assert!(a.set_rate(actor(0), 5, 0.0));
+        rate_frame(&mut a, &mut table);
+        site_advance(table.as_ref().unwrap(), w);
+        // (cleared and held again before the actor's next update: the slot still holds the first hold's speed)
+        a.clear_rate(actor(0), Some(5));
+        assert!(a.set_rate(actor(0), 5, 2.0));
+        rate_frame(&mut a, &mut table);
+        site_advance(table.as_ref().unwrap(), w);
+        assert_eq!(rate_of(w, 5), 2.0);
+        a.clear_rate(actor(0), Some(5));
+        rate_frame(&mut a, &mut table);
+        site_advance(table.as_ref().unwrap(), w);
+        assert_eq!(rate_of(w, 5), 1.0, "the speed from before the first hold, not the first hold's");
     }
 
     #[test]
