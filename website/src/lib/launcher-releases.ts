@@ -154,11 +154,27 @@ async function mirrored(repo: string): Promise<any[] | null> {
   }
 }
 
-/** A release entry with what the site reads of it, the types right: one that isn't makes the whole list the forge's */
+// (the hosts a mirror's link may name: the mirror, and the forge or git-cdn for what the mirror doesn't hold)
+const LINK_HOSTS = ['git.', 'git-cdn.', 'releases.'].map(h => new URL(FORGE).hostname.replace(/^git\./, h));
+
+/** An https link on one of LINK_HOSTS, nothing else in it (no user, password or port) */
+function ourLink(href: unknown): boolean {
+  if (typeof href !== 'string') return false;
+  try {
+    const url = new URL(href);
+    return url.protocol === 'https:' && LINK_HOSTS.includes(url.hostname) && !url.username && !url.password && !url.port;
+  } catch {
+    return false;
+  }
+}
+
+/** A release entry with what the site reads of it, the types right and the links ours: one that isn't makes the whole
+ * list the forge's */
 function usable(r: any): boolean {
   return !!r && typeof r === 'object' && typeof r.tag_name === 'string' && Array.isArray(r.assets)
+    && (r.html_url === undefined || ourLink(r.html_url))
     && r.assets.every((a: any) => !!a && typeof a === 'object' && typeof a.name === 'string'
-      && typeof a.browser_download_url === 'string' && (a.size === undefined || typeof a.size === 'number'));
+      && ourLink(a.browser_download_url) && (a.size === undefined || (Number.isSafeInteger(a.size) && a.size >= 0)));
 }
 
 async function fromForge(repo: string): Promise<any[]> {
