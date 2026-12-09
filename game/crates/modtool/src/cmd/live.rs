@@ -289,6 +289,9 @@ fn log_line(l: &Value) -> String {
     format!("{:<5} {}", l["level"].as_str().unwrap_or(""), plain(l["text"].as_str().unwrap_or("")))
 }
 
+/// The lines `mod log --follow` asks for each time: all the game keeps of a mod's (its last 200).
+const FOLLOWED: u64 = 200;
+
 /// The lines of `now` not in `before`: past the longest end of `before` that `now` starts with (the game keeps the
 /// last lines alone, with no numbers).
 fn new_lines<'a>(before: &[Value], now: &'a [Value]) -> &'a [Value] {
@@ -303,19 +306,24 @@ fn log(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
     let lines = number(&a, "log", "--lines", 50, 0)?;
     let every = Duration::from_millis(number(&a, "log", "--every", 500, 10)?);
     let mut b = connect(&a, cx)?;
-    let r = b.request("mod_logs", json!({ "mod": id, "lines": lines }), SHORT)?;
+    let follow = a.has("--follow");
+    // (followed, the first ask is as long as each one after, so that what is new is told by its overlap with it; its
+    // last --lines alone printed)
+    let ask = if follow { lines.max(FOLLOWED) } else { lines };
+    let r = b.request("mod_logs", json!({ "mod": id, "lines": ask }), SHORT)?;
     let mut seen: Vec<Value> = r["lines"].as_array().cloned().unwrap_or_default();
-    for l in &seen {
+    let shown = usize::try_from(lines).unwrap_or(usize::MAX);
+    for l in &seen[seen.len().saturating_sub(shown)..] {
         out.line(log_line(l));
     }
-    if !a.has("--follow") {
+    if !follow {
         out.result(r);
         return Ok(());
     }
     // (the game sends no mod log events: its last lines are asked for again, and what is new printed)
     loop {
         std::thread::sleep(every);
-        let r = match b.request("mod_logs", json!({ "mod": id, "lines": 200 }), SHORT) {
+        let r = match b.request("mod_logs", json!({ "mod": id, "lines": ask }), SHORT) {
             Ok(r) => r,
             Err(Error::Op(e)) if e.code == "closed" => {
                 out.line("(the game closed)");

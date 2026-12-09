@@ -347,7 +347,8 @@ build will find:
 - **found**: a signature finds it there once and its guards hold: its own, else another build's entry's (the `--from`
   build's first), whose offset, signature and guards the new entry then carries;
 - **found with a longer signature**: with `--from` (the image of a build the site has an entry for), its code there,
-  its signature's words then the words after them, up to 16, finds it once: written as the new entry's signature;
+  its signature's words then the words after them, up to 16, finds it once and its guards hold: written as the new
+  entry's signature;
 - **needs a person**: not there, or there several times.
 
 A row that names one of the game's own sites is the game's table's to find, and left out. Nothing is sent anywhere;
@@ -492,7 +493,8 @@ With `--output json` these are stable: keys are only ever added. `null` is a val
 - `tags`: `{"tags": [{"name", "mods"}], "categories": [{"name", "mods"}]}`, by name, lower case.
 - `install --plan`: `{"plan": [{"id", "version", "sha256", "source", "needed_by"}], "missing": [{"id", "needs", "range",
   "why"}]}`, what is needed first; `needed_by` is `null` for the mod asked for. `install`: `{"id", "version", "sha256",
-  "code", "dependencies": [plan entries]}`; a missing dependency stops it before anything is fetched (`not_found`).
+  "code", "dependencies": [plan entries]}`; a missing dependency stops it before anything is fetched (`not_found`),
+  one the profile has at a version the mod does not take too (its `why`: `mod update <id>` first).
 - `installed`: [what the game will do](#what-the-game-will-do), below. `pin`: `{"id", "pinned", "moved"}` (`moved`: the update
   it made, or `null`); `unpin`: `{"id", "was_pinned"}`.
 - `enable`, `disable`: `{"id", "on", "changed", "code", "restart"}`. Refused, with these codes (`set_mods` too):
@@ -528,7 +530,7 @@ but what `settings --set` and `--reset` change. A launcher shows them and keeps 
 | `installed` | Every mod the next start sees: the profile's (its `mods/` and the store's), Longshot's built-in ones, then the profile's entries whose files are not there |
 | `resolve [--on ID]... [--off ID]...` | The load order at the next start, why each mod that is on does not load, and where each one's dependencies stand; with `--on` and `--off`, as if those mods were switched so (a preview: nothing is written) |
 | `build-state` | The code and ExeFS patches the last build put into the game, against what the mods have now |
-| `settings <id> [--set KEY=VALUE]... [--reset [KEY]...] [--user DIR]` | A mod's declared settings with their values; `--set` and `--reset` (every key, or those named) change them as the Mods tab does |
+| `settings <id> [--set KEY=VALUE]... [--reset [KEY]...] [--user DIR]` | A mod's declared settings with their values; `--set` and `--reset` (every key, a save's and a run's left to the game, or those named) change them as the Mods tab does |
 | `languages` | The Game language row's choices at the next start: `{format, game, chosen, languages, left_out}`, `languages` the game's 16 then each [game language](i18n.md#game-languages) a mod that is on adds, each `{id, name, base, mod}` (`mod` null for the game's; `id` is what the settings' `game_language` holds), `chosen` that line as written (null for none), `left_out` each mod's language the game leaves out with why. A launcher's own Game language lists these rather than a list of its own |
 
 They read the game folder the profile's next play uses: `builds/<stamp>` of the version folder for the profile's code

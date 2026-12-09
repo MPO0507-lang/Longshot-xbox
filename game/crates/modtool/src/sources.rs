@@ -8,8 +8,8 @@
 //! - **an HTTPS URL to a `longshot-repo.json`** (a static site): a repo, its signature at the same URL + `.sig`;
 //! - **an HTTPS URL to an `.lsmod`**: a single mod with one release, a new release when the URL's content changes.
 //!
-//! A single git mod's releases are its tags: a tag named as a version (`v1.2.0`, `1.2.0`) is that version, any other
-//! tag the version its `mod.toml` has at that commit (the newest [`TAGS_MAX`] tags). With "follow the branch" the
+//! A single git mod's releases are its tags, each the version its `mod.toml` has at that commit (the newest
+//! [`TAGS_MAX`] tags); a tag named as a version (`v1.2.0`, `1.2.0`) is one only when its `mod.toml` says that version. With "follow the branch" the
 //! default branch's newest commit is offered too, as a pre-release. A single mod's releases carry the content hash
 //! of their files, computed here, so what is installed later is checked against what was listed; it has no
 //! signature ("not from a repo").
@@ -336,7 +336,7 @@ impl Fetcher<'_> {
             let known = before
                 .and_then(|b| b.commits.get(commit))
                 .filter(|r| r.git.as_ref().is_some_and(|g| g == &pin(commit)));
-            let mut release = match known {
+            let release = match known {
                 Some(r) => r.clone(),
                 None if *commit == head => Release { git: Some(pin(commit)), ..head_mod.release(head_mod.size) },
                 None => {
@@ -352,8 +352,10 @@ impl Fetcher<'_> {
                 }
             };
             commits.insert(commit.clone(), release.clone());
-            if let Some(v) = tag_version(tag) {
-                release.version = v.to_string();
+            // (a tag named as another version than its mod.toml's is no release: its install, which checks the
+            // mod.toml, would always be refused)
+            if tag_version(tag).is_some_and(|v| v.to_string() != release.version) {
+                continue;
             }
             if !releases.iter().any(|r| r.version == release.version) {
                 releases.push(release);

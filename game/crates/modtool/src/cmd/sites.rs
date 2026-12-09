@@ -288,18 +288,26 @@ fn port(rows: &[Table], new: (&Space<'_>, &str), old: Option<(&Space<'_>, &str)>
             if let Some((space, id)) = old
                 && let Some(e) = build_entry(row, id)
                 && let Ok(Some((merged, _))) = for_build(row, id)
-                && let Ok(site) = as_site(merged)
+                && let Ok(site) = as_site(merged.clone())
                 && let Ok((at_old, _)) = find_one(&site, true, space)
                 && let Some(c) = site.code()
                 && let Some(sig) = &c.signature
-                && let Some((s, hit)) = longer(sig, at_old, space, new.0)
+                && let Some((s, _)) = longer(sig, at_old, space, new.0)
             {
-                let entry = hit.wrapping_sub_signed(c.signature_offset);
                 let text = s.to_string();
-                r.entry = Some(entry_text(entry, Some(e), Some(&text)));
-                r.suggest = Some((text, function(entry)));
-                r.found = Ok(function(entry));
-            } else {
+                // (found by the longer signature as the build will look for it: its guards hold there too)
+                let mut grown = merged;
+                grown.insert("signature".into(), toml::Value::String(text.clone()));
+                match as_site(grown).and_then(|g| find_one(&g, false, new.0)) {
+                    Ok((_, entry)) => {
+                        r.entry = Some(entry_text(entry, Some(e), Some(&text)));
+                        r.suggest = Some((text, function(entry)));
+                        r.found = Ok(function(entry));
+                    }
+                    Err(why_grown) => why.push(format!("a longer signature, {text}: {why_grown}")),
+                }
+            }
+            if r.found.is_err() {
                 r.found = Err(if why.is_empty() {
                     "no signature to find it by (none of its own, and no entry's)".into()
                 } else {

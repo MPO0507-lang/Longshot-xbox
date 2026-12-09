@@ -989,9 +989,10 @@ struct Step {
 }
 
 /// The mods an install of `first` fetches: it, then every required dependency (and theirs) that the profile does
-/// not have at a version it takes, each the newest release its source lists that the dependency takes, in the order
-/// they are installed (each after what it needs). What cannot be had is in the second list:
-/// `{id, needs, range}`, the mod that needs it and the dependency as written.
+/// not have, each the newest release its source lists that the dependency takes, in the order they are installed
+/// (each after what it needs). What cannot be had is in the second list: `{id, needs, range, why}`, the mod that needs
+/// it and the dependency as written; a dependency the profile has at a version it does not take is one (an update
+/// moves it, keeping what the player granted it).
 fn plan(env: &Env<'_, '_>, first: Step) -> (Vec<Step>, Vec<Value>) {
     use api::manifest::{Dep, Version};
     // (a mod of mods/ only written down, off, meets no need)
@@ -1013,6 +1014,14 @@ fn plan(env: &Env<'_, '_>, first: Step) -> (Vec<Step>, Vec<Value>) {
         for text in &step.release.dependencies {
             let Ok(d) = Dep::parse(text) else { continue };
             if d.is_longshot() || !d.kind.needs() || has(&d.id, &d) {
+                continue;
+            }
+            // (in the profile at a version it does not take: an update's to move, not an install over it)
+            if let Some(Pin::Source { version, .. }) =
+                entries.iter().find(|e| e.id() == d.id).and_then(profile::Entry::pin)
+            {
+                missing.push(json!({"id": d.id, "needs": step.id, "range": text,
+                                    "why": format!("{} {version} is installed: `mod update {}` first", d.id, d.id)}));
                 continue;
             }
             if let Some(s) = order.iter().chain(&todo).find(|s| s.id == d.id) {
