@@ -3,7 +3,7 @@
 
 import files from "../data/files.ts";
 
-import { type Json, assetFiles, dataDir } from "../data/read.ts";
+import { type Json, assetFiles, dataDir, parsed } from "../data/read.ts";
 import { type Item, type Tier, checkCatalog, readItemFile } from "./item.ts";
 import { MODS } from "../data/mods.ts";
 
@@ -13,7 +13,7 @@ export const ITEMS = "items";
 /** The campaign's items, read and checked (a broken file throws its DataError: the content is not added). `read` gives
  *  a file's text: `files.textSync` in the content stage. */
 export function readItems(read: (file: string) => string = files.textSync): Item[] {
-  return checked(itemFiles().map((file) => ({ file, item: readItemFile(file, JSON.parse(read(file)) as Json) })));
+  return checked(itemFiles().map((file) => ({ file, item: readItemFile(file, parsed(file, read(file))) })));
 }
 
 const itemFiles = (): string[] => assetFiles(files.list, dataDir(ITEMS), "item");

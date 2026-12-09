@@ -10,7 +10,7 @@
 
 import files from "../data/files.ts";
 
-import { type Json, assetFiles, dataDir } from "../data/read.ts";
+import { type Json, assetFiles, dataDir, parsed } from "../data/read.ts";
 import { type Shop, readShopFile } from "./shop.ts";
 
 /** The game's own pieces of a shop, by name. */
@@ -57,5 +57,5 @@ export const shelves = (shops: readonly Shop[]): Shop[] => shops.filter((s) => s
  *  content stage): read through the data API, not checked against the campaign's items (the shops' own content stage
  *  does that; the maps need only who stands where). */
 export function readShopsForMaps(read: (file: string) => string = files.textSync): Shop[] {
-  return assetFiles(files.list, dataDir("shops"), "shop").map((file) => readShopFile(file, JSON.parse(read(file)) as Json));
+  return assetFiles(files.list, dataDir("shops"), "shop").map((file) => readShopFile(file, parsed(file, read(file))));
 }

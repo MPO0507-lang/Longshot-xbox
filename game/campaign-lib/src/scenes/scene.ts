@@ -8,7 +8,7 @@
 
 import files from "../data/files.ts";
 
-import { At, ID, type Json, type Versions, assetFiles, dataDir, list, number, object, optional, path, readFile, text } from "../data/read.ts";
+import { At, ID, type Json, type Versions, assetFiles, dataDir, list, number, object, optional, path, readFile, text, parsed } from "../data/read.ts";
 
 export type Point = readonly [number, number, number];
 
@@ -153,7 +153,7 @@ export function readScenes(read: (file: string) => string = files.textSync, know
   const ids = new Map<string, string>();
   const seen = new Map<string, string>();
   for (const file of assetFiles(files.list, dataDir(SCENES), "scene")) {
-    const s = readSceneFile(file, JSON.parse(read(file)) as Json);
+    const s = readSceneFile(file, parsed(file, read(file)));
     const at = new At(file);
     if (ids.has(s.id)) at.field("id").fail(`the id "${s.id}" is ${ids.get(s.id)}'s too`);
     if (seen.has(s.seen)) at.field("seen").fail(`the flag "${s.seen}" is ${seen.get(s.seen)}'s too`);

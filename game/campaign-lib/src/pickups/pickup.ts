@@ -5,7 +5,7 @@
 
 import files from "../data/files.ts";
 
-import { At, GAME_NAME, ID, type Json, type Localized, type Versions, assetFiles, boxed, dataDir, list, localized, number, object, optional, readFile, text } from "../data/read.ts";
+import { At, GAME_NAME, ID, type Json, type Localized, type Versions, assetFiles, boxed, dataDir, list, localized, number, object, optional, readFile, text, parsed } from "../data/read.ts";
 import { gameId, wordOf } from "../items/catalog.ts";
 import { MODS } from "../data/mods.ts";
 
@@ -92,7 +92,7 @@ export function readPickups(read: (file: string) => string = files.textSync): Pi
   const ids = new Map<string, string>();
   const flags = new Map<string, string>();
   for (const file of assetFiles(files.list, dataDir(PICKUPS), "pickup")) {
-    const p = readPickupFile(file, JSON.parse(read(file)) as Json);
+    const p = readPickupFile(file, parsed(file, read(file)));
     if (ids.has(p.id)) new At(file).field("id").fail(`the id "${p.id}" is ${ids.get(p.id)}'s too`);
     if (flags.has(p.flag)) new At(file).field("flag").fail(`the flag "${p.flag}" is ${flags.get(p.flag)}'s too`);
     ids.set(p.id, file);

@@ -7,7 +7,7 @@
 
 import files from "../data/files.ts";
 
-import { At, GAME_NAME, ID, type Json, type Versions, assetFiles, dataDir, list, number, object, readFile, text } from "../data/read.ts";
+import { At, GAME_NAME, ID, type Json, type Versions, assetFiles, dataDir, list, number, object, readFile, text, parsed } from "../data/read.ts";
 
 /** The folder of the campaign's edits of game maps, in its data folder. */
 export const MAPEDITS = "mapedits";
@@ -111,7 +111,7 @@ export function readMapEdits(): MapEdit[] {
     if (e instanceof Error && e.name === "NotFoundError") return [];
     throw e;
   }
-  return assetFiles(() => listed, dataDir(MAPEDITS), "mapedit").map((file) => readMapEditFile(file, JSON.parse(files.textSync(file)) as Json));
+  return assetFiles(() => listed, dataDir(MAPEDITS), "mapedit").map((file) => readMapEditFile(file, parsed(file, files.textSync(file))));
 }
 
 /** A game map's folder under `Banc/`: its name without its age and variant (`KakarikoVillage_Adult_Alternative` is in
