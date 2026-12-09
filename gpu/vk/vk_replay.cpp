@@ -234,10 +234,11 @@ int present_gate_release_from_cpu(uint64_t v, VkResult* err) {
         VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
         wi.semaphoreCount = 1, wi.pSemaphores = &present_gate, wi.pValues = &before;
         const VkResult r = (::vkx::vkWaitSemaphores)(dev.device, &wi, 100000000ull);   // (the name in brackets: vk_work.h's macro left out)
-        char why[192];   // (a rare path: the release of a present call held 100 ms)
-        std::snprintf(why, sizeof why, "the GPU device was lost (VK_ERROR_DEVICE_LOST) while the present gate's CPU release of "
-                      "FIFO value %llu waited for the values before it", (unsigned long long)v);
-        if (r == VK_ERROR_DEVICE_LOST) device_lost(why);
+        if (r == VK_ERROR_DEVICE_LOST) {
+            logf("vk: the present gate: CPU release of FIFO value %llu lost the device waiting for earlier signals",
+                 (unsigned long long)v);
+            device_lost();
+        }
         if (r == VK_TIMEOUT) return -1;
         if (r != VK_SUCCESS) return *err = r, -2;
     }
@@ -247,10 +248,11 @@ int present_gate_release_from_cpu(uint64_t v, VkResult* err) {
     VkSemaphoreSignalInfo ci{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO};
     ci.semaphore = present_gate, ci.value = v;
     const VkResult r = vkSignalSemaphore(dev.device, &ci);
-    char why[192];
-    std::snprintf(why, sizeof why, "the GPU device was lost (VK_ERROR_DEVICE_LOST) while the present gate's CPU release "
-                  "signalled FIFO value %llu", (unsigned long long)v);
-    if (r == VK_ERROR_DEVICE_LOST) device_lost(why);
+    if (r == VK_ERROR_DEVICE_LOST) {
+        logf("vk: the present gate: CPU release of FIFO value %llu lost the device signalling the value",
+             (unsigned long long)v);
+        device_lost();
+    }
     if (r != VK_SUCCESS) return *err = r, -2;
     present_gate_upto = v;
     return 1;
