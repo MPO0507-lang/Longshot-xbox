@@ -78,7 +78,7 @@ fn the_games_own_rules_refuse_before_anything_is_sent() {
 }
 
 /// A change of the trust file names the copy of the mod it is for (`from`), so the builder can leave a replacement's
-/// entry as it is, and when the game stops waiting for it (`until`, Unix ms); a request naming neither stays an older
+/// entry as it is, and the deadline to start its write (`until`, Unix ms); a request naming neither stays an older
 /// game's, and anything else beside them is refused.
 #[test]
 fn the_trust_request_names_its_copy() {
@@ -118,7 +118,8 @@ fn a_trust_change_asks_for_its_copy_and_says_what_came_of_it() {
             ] {
                 let mut call = b.next();
                 assert_eq!(call["op"], "trust");
-                // (when the game stops waiting: 4 s from now, the last second of its 5 s wait kept for the answer)
+                // (the deadline to start the write: 4 s from now, the last second of the 5 s wait left for the write
+                // to end and its answer)
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
                 let until = u128::from(call["args"]["until"].as_u64().expect("the request says until when"));
                 assert!(until > now + 3000 && until <= now + 4000, "until {until}, now {now}");

@@ -277,9 +277,9 @@ impl GameOps {
             Some(Value::String(f)) if trust::from_ok(f) => Some(f.as_str()),
             Some(_) => return Err(OpError::new("bad_args", "trust's from is a copy's \"from\", a string")),
         };
-        // (when the game stops waiting for the answer, Unix ms: no write of the change starts after it, the time
-        // checked last once the write's `.bak` is flushed; the in-place write begun before it may end after it. None,
-        // an older game's request)
+        // (the deadline to start the change's write, Unix ms, 4 s after the game sent it: no write starts after it, the
+        // time checked last once the write's `.bak` is flushed. A write started by then may end after it, and is still
+        // answered within the game's 5 s wait. None, an older game's request)
         let until = match args.get("until") {
             None => None,
             // (checked: a time past what the system's clock can hold is refused, never a panic)
@@ -292,10 +292,8 @@ impl GameOps {
         {
             return Err(OpError::new("bad_args", "trust takes id, key, value, from and until alone"));
         }
-        let late = || {
-            Err(OpError::new("late", "the game stopped waiting for this change: not made (the file is left as it is)"))
-        };
-        // (what is left of the game's wait, `None` once it is over)
+        let late = || Err(OpError::new("late", "the deadline to start this change's write (until) passed: not made"));
+        // (what is left before `until`, `None` once it passed)
         let left = || until.map(|u| u.duration_since(std::time::SystemTime::now()).ok());
         if left() == Some(None) {
             return late();
@@ -327,13 +325,14 @@ impl GameOps {
             Err(e) => return Err(OpError::new("failed", format!("the trust file cannot be read ({e})"))),
         };
         match trust::record_for(text.as_deref(), &trust::request(id, key, value), named, from_of) {
-            // (the game's wait over while the builder read the profile: not made)
+            // (`until` passed while the builder read the profile: not started)
             Ok(_) if left() == Some(None) => late(),
             Ok((_, _, out)) => {
-                // (in place: the file stays the one the game's start named; the game's wait checked again once the
-                // `.bak` is flushed, before the file is touched. The write itself, one small file's, is not called back
-                // once begun, and may end after `until`: the game leaves it the last second of its wait. Ending late,
-                // the file holds the grant taken back that the game said was not kept: the player's own change)
+                // (in place: the file stays the one the game's start named; `until` checked again once the `.bak` is
+                // flushed, before the file is touched. The write itself, one small file's, is not called back once
+                // started: it may end after `until`, and is answered within the game's 5 s wait, which leaves it the
+                // last second. Only one that runs past those 5 s is said not kept while the file holds it: the grant
+                // taken back, the player's own change)
                 let go = || left() != Some(None);
                 let written = launcher_profile::write_in_place_if(&path, out.as_bytes(), &go)
                     .map_err(|e| OpError::new("failed", format!("the trust file cannot be written ({e})")))?;
@@ -990,11 +989,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A confined game's change says when the game stops waiting for it (`until`, Unix ms): the builder starts no write
-    /// of it after that, its wait for the lock or a request handled late (queued behind another op) included. Before
-    /// it, the change is made as ever.
+    /// A confined game's change carries the deadline to start its write (`until`, Unix ms, 4 s after the game sent it):
+    /// the builder starts no write of it after that, its wait for the lock or a request handled late (queued behind
+    /// another op) included. Before it, the change is made as ever.
     #[test]
-    fn trust_is_not_made_once_the_game_stopped_waiting() {
+    fn a_trust_write_is_not_started_past_its_until() {
         let dir = crate::scratch("trust-until");
         let from = format!("content:sha256:{}", "1".repeat(64));
         let had = api::loader::trust::edit(None, "mooki/x", &from, "granted", "[\"memory.read\"]").unwrap();
@@ -1010,7 +1009,7 @@ mod tests {
         let late = b.trust(&dir, &ask(json!(now() - 1)), &finds).map(|_| ()).unwrap_err();
         assert_eq!(late.code, "late", "{}", late.text);
         assert_eq!(std::fs::read_to_string(dir.join("trust.json")).unwrap(), had, "left as it was");
-        // (the lock held past the game's wait: not made once the wait is over, never after)
+        // (the lock held past `until`: not started once it passed)
         let held = launcher_profile::EditGuard::take(&dir, Duration::ZERO).unwrap();
         let late = b.trust(&dir, &ask(json!(now() + 50)), &finds).map(|_| ()).unwrap_err();
         assert_eq!(late.code, "late", "{}", late.text);
