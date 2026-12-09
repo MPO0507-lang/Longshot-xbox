@@ -521,20 +521,49 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_tree_above_the_program_is_taken_in_its_plain_spelling() {
-        // (a developer's longshot-builder started without --root or LONGSHOT_ROOT finds its checkout above itself;
-        // fs::canonicalize spells it \\?\X:\... on Windows, and clang found no header beside a source of the tree,
-        // so every one of them failed to compile)
-        let dir = crate::scratch("tree-above");
+    fn tree_fixture(dir: &Path) -> PathBuf {
         for d in ["host", "game", "gpu/vk", "third_party", "assets", "target/release"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
         let exe = dir.join("target/release/longshot-builder.exe");
         std::fs::write(&exe, b"").unwrap();
+        exe
+    }
+
+    #[test]
+    fn the_tree_above_the_program_is_taken_in_its_plain_spelling() {
+        // (the checkout and CARGO_TARGET_DIR can be too deep for a plain Windows path)
+        #[cfg(windows)]
+        let dir = std::env::temp_dir().join(format!("ls-tree-{}", std::process::id()));
+        #[cfg(not(windows))]
+        let dir = crate::scratch("tree-above");
+        let exe = tree_fixture(&dir);
         let found = tree_above(&exe).expect("the tree above the program");
-        assert!(!found.to_string_lossy().starts_with(r"\\?\"), "{}", found.display());
-        assert_eq!(std::fs::canonicalize(&found).unwrap(), std::fs::canonicalize(&dir).unwrap());
+        let canonical = std::fs::canonicalize(&dir).unwrap();
+        assert_eq!(std::fs::canonicalize(&found).unwrap(), canonical);
+        #[cfg(windows)]
+        {
+            // (a custom temporary directory can also be too deep)
+            let tail = canonical.to_str().unwrap().strip_prefix(r"\\?\").unwrap();
+            let plain_len = match tail.strip_prefix(r"UNC\") {
+                Some(unc) => 2 + unc.encode_utf16().count(),
+                None => tail.encode_utf16().count(),
+            };
+            assert_eq!(found.to_string_lossy().starts_with(r"\\?\"), plain_len >= 260, "{}", found.display());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_long_tree_above_the_program_keeps_its_verbatim_spelling() {
+        let dir = crate::scratch("long-tree-above");
+        let tree = dir.join("a".repeat(130)).join("b".repeat(130));
+        let exe = tree_fixture(&tree);
+        let found = tree_above(&exe).expect("the long tree above the program");
+        let canonical = std::fs::canonicalize(&tree).unwrap();
+        assert!(found.to_string_lossy().starts_with(r"\\?\"), "{}", found.display());
+        assert_eq!(found.as_os_str(), canonical.as_os_str());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
