@@ -599,8 +599,15 @@ impl Services {
     }
 
     fn items_apply(&mut self, seen: Seen, main: &MainThread, scripts: &mut dyn ScriptHost) {
-        // (the tags of a run's ended grants reported in this poll: kept for all their adds here, let go after)
+        // (the tags of a run's ended grants reported in this poll: kept for all their adds here, let go after; those
+        // waited for too long let go first, as the poll may be the first in a while: none watched the items. Nothing
+        // scanned while the list is empty, a frame's usual case)
         let mut late = Vec::new();
+        let it = self.items.get_mut();
+        if !it.unreported.is_empty() {
+            let frames = it.frames;
+            it.unreported.retain(|(_, _, _, at)| frames - at < UNREPORTED_FRAMES);
+        }
         for (ev, mut v, tag) in seen.out {
             let mut settle = None;
             if ev == EventId::ItemsGranted
@@ -642,8 +649,9 @@ impl Services {
             }
         }
         let it = self.items.get_mut();
-        let frames = it.frames;
-        it.unreported.retain(|(t, _, _, at)| !late.contains(t) && frames - at < UNREPORTED_FRAMES);
+        if !late.is_empty() {
+            it.unreported.retain(|(t, _, _, _)| !late.contains(t));
+        }
         for certain in seen.reloaded {
             let (mut back, mut kept) = (0, 0);
             for g in it.grants.iter_mut().filter(|g| g.state == GrantState::Given) {
