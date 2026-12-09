@@ -1885,6 +1885,9 @@ mod tests {
             assert!(a.this, "{w:?}");
             assert_eq!((a.commit.as_deref(), a.archive.as_deref()), (Some(c), Some(Path::new("a.tar.gz"))));
             assert_eq!((a.url.as_deref(), a.jobs, a.name.as_deref()), (url, jobs, Some("main-72beb786")));
+            // (the folder and the output mode are the outer run's own)
+            assert_eq!(a.out.as_deref(), Some(Path::new("v")), "{w:?}");
+            assert_eq!(format(&a) == Format::Json, json, "{w:?}");
         }
     }
 
