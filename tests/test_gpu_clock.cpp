@@ -888,11 +888,11 @@ int main() {
         for (int i = 1; on && i <= 40; i++) {
             io.pt += 500'000'000, io.pw += (int64_t)(io.rate * 500'000'000);
             io.arm({3'000'000, 250'000'000});
-            const int64_t before = wk.a.tick_t;
+            const int64_t started = io.pt;   // (the tick's first clock read: the tries' reads come 3 ms and 253 ms after it)
             on = wk.tick();
-            one = one && io.one_point(wk.a) && wk.a.tick_t != before;
+            one = one && io.one_point(wk.a) && wk.a.tick_t >= started + 253'000'000;   // (the last try's, past both pauses)
         }
-        expect(on && one, "worker: a tick tried again past a long pause counts its last try's clock and waits together");
+        expect(on && one, "worker: a tick tried again past a long pause counts its last try's clock and waits together, not a try before");
     }
     {   // (a scene that waits for the CPU: nothing read, nothing asked)
         FakeIo io;
