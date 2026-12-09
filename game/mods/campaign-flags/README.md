@@ -17,7 +17,7 @@ them back, a reload drops what came after the last save).
 | | |
 |---|---|
 | `all()` | the playthrough's flags, `":id"` to a whole number (`{}` when none is set, as on the title screen) |
-| `set(name, value)` | one flag set, kept at the next save; `false` when the game's data refused it (its quota); throws for a name or a value it does not keep |
+| `set(name, value)` | one flag set, kept at the next save; `false` when the game's data refused it (its quota); throws for a name or a value it does not keep. It does not refuse on the title screen: **call the client's `setFlag` (below), not this export, unless you check the game's mode yourself** |
 | event `changed` | `{ name, value }`: a flag set (by any system), heard as `"system/campaign-flags:changed"`; not said when the flag already had that value |
 | event `reset` | `{ flags }`: the playthrough changed (a load, going back to the last save, a new game, the title screen): every flag it has |
 
@@ -30,8 +30,8 @@ What it keeps (`src/store.ts`):
 - **`set` does not know the title screen** (the mod holds `storage` alone, and the game's data for a save is there,
   empty, on the title screen too): a flag set there is kept in that data, and may still be there in the playthrough
   begun next (in the fake game it is, once a map is entered).
-  The shared client below refuses on the title screen; a mod that calls `set` itself checks
-  `game.state().mode !== "title"` first.
+  So a mod sets a flag through the shared client's `setFlag` (below), which refuses on the title screen, and not
+  through this export, unless it checks the game's mode itself (`game.state().mode !== "title"`) before each call.
 - **Limits of the game's, not checked here**: at most 256 flags changed in one frame (each is one event of this mod's),
   and every flag of a playthrough together under 256 KB (the `reset` event carries them all): some thousands of flags.
 
@@ -60,13 +60,15 @@ getFlag("PlayerStatus.Life"); // no ":": one of the game's own flags, by its nam
   flag reads as it last was (0 from the start), no write is taken, and the mod's log says so once
   (`flags: ... does not answer`). What each system then loses is in [Who uses it](#who-uses-it).
 
-A mod that calls the exports itself (another campaign's, with no shared package):
+A mod that calls the exports itself (another campaign's, with no shared package) checks the game's mode first, as
+the client does: `set` takes a flag on the title screen too.
 
 ```ts
+import { state } from "longshot/game";
 import { event, load } from "longshot/mods";
 
 const flags = await load("system/campaign-flags"); // null when it is not running
-if (flags) await flags.set(":met-the-smith", 1);
+if (flags && state().mode !== "title") await flags.set(":met-the-smith", 1);
 event<{ name: string; value: number }>("system/campaign-flags:changed").on(({ name, value }) => { /* ... */ });
 ```
 
