@@ -46,7 +46,7 @@ fn marks(f: &Function) -> Vec<u32> {
 fn stores_through_one_register_share_a_mark_over_their_span() {
     let mut f = lowered(&[Some(STR_X1_X0), Some(STR_X2_X0_8)]);
     assert_eq!(marks(&f), [8, 8]);
-    let st = share_marks(&mut f);
+    let st = share_marks(&mut f, true);
     f.verify().unwrap();
     assert_eq!(marks(&f), [16], "{f}");
     assert_eq!(st, MarkStats { stores: 2, groups: 1, grouped: 2 });
@@ -56,14 +56,14 @@ fn stores_through_one_register_share_a_mark_over_their_span() {
 fn constant_offset_update_stays_in_group_and_unknown_write_ends_it() {
     // Known constant increment `add x0, x0, #1` keeps the run's origin: [0..8) and [9..17) coalesce to [17].
     let mut f = lowered(&[Some(STR_X1_X0), Some(ADD_X0_1), Some(STR_X2_X0_8)]);
-    share_marks(&mut f);
+    share_marks(&mut f, true);
     f.verify().unwrap();
     assert_eq!(marks(&f), [17], "{f}");
 
     // Unknown register overwrite `mov x0, x3` (orr x0, xzr, x3) ends the group: [8, 8].
     const MOV_X0_X3: u32 = 0xaa03_03e0;
     let mut g = lowered(&[Some(STR_X1_X0), Some(MOV_X0_X3), Some(STR_X2_X0_8)]);
-    share_marks(&mut g);
+    share_marks(&mut g, true);
     g.verify().unwrap();
     assert_eq!(marks(&g), [8, 8], "{g}");
 }
@@ -91,7 +91,7 @@ fn a_register_s_old_value_used_after_its_write_marks_from_itself() {
     store(&mut f, a8);
     f.terminate(b, Term::Return);
     f.verify().unwrap();
-    share_marks(&mut f);
+    share_marks(&mut f, true);
     f.verify().unwrap();
     let bases: Vec<(mir::Value, u32)> = f
         .block(b)
@@ -110,21 +110,21 @@ fn a_register_s_old_value_used_after_its_write_marks_from_itself() {
 #[test]
 fn a_call_between_ends_the_run() {
     let mut f = lowered(&[Some(STR_X1_X0), None, Some(STR_X2_X0_8)]);
-    share_marks(&mut f);
+    share_marks(&mut f, true);
     assert_eq!(marks(&f), [8, 8], "{f}");
 }
 
 #[test]
 fn a_span_over_4_kb_keeps_its_marks() {
     let mut f = lowered(&[Some(STR_X1_X0), Some(STR_X1_X0_4096)]);
-    share_marks(&mut f);
+    share_marks(&mut f, true);
     assert_eq!(marks(&f), [8, 8], "{f}");
 }
 
 #[test]
 fn atomic_stores_keep_their_own_marks_and_sp_stores_have_none() {
     let mut f = lowered(&[Some(STR_X1_X0), Some(STLR_X1_X0), Some(STR_X2_X0_8), Some(STR_X1_SP)]);
-    share_marks(&mut f);
+    share_marks(&mut f, true);
     f.verify().unwrap();
     // (the STLR ends the run: x0's first store alone before it, the third after)
     assert_eq!(marks(&f), [8, 8, 8], "{f}");
@@ -133,7 +133,7 @@ fn atomic_stores_keep_their_own_marks_and_sp_stores_have_none() {
 #[test]
 fn the_shared_mark_goes_before_the_block_s_end_and_before_a_branch() {
     let mut f = lowered(&[Some(STR_X2_X0_8), Some(STR_X1_X0)]);
-    share_marks(&mut f);
+    share_marks(&mut f, true);
     f.verify().unwrap();
     let last = *f.block(f.start).insts.last().unwrap();
     assert!(matches!(f.inst(last).op, Op::Mark { bytes: 16, .. }), "{f}");
@@ -217,7 +217,7 @@ fn the_fpcr_and_register_reads_of_float_instructions_are_shared() {
 #[test]
 fn a_float_instruction_does_not_end_a_run_of_marks() {
     let mut f = lowered(&[Some(STR_X1_X0), Some(FADD_S0_S1_S2), Some(STR_X2_X0_8)]);
-    share_marks(&mut f);
+    share_marks(&mut f, true);
     f.verify().unwrap();
     assert_eq!(marks(&f), [16], "{f}");
 }
@@ -310,7 +310,7 @@ fn stack_derived_register_stores_drop_their_marks() {
     f.push(b, Op::Mark { addr: x0, bytes: 8 });
     f.terminate(b, Term::Return);
     f.verify().unwrap();
-    share_marks(&mut f);
+    share_marks(&mut f, true);
     f.verify().unwrap();
     assert!(marks(&f).is_empty(), "in-frame stack-derived store mark should be eliminated: {f}");
 }
@@ -353,7 +353,7 @@ fn stack_derived_store_outside_allocation_keeps_its_mark() {
 
     f.terminate(b, Term::Return);
     f.verify().unwrap();
-    share_marks(&mut f);
+    share_marks(&mut f, true);
     f.verify().unwrap();
     assert_eq!(marks(&f), [8, 8, 8], "out-of-frame stack-derived marks must be preserved: {f}");
 
@@ -370,7 +370,7 @@ fn stack_derived_store_outside_allocation_keeps_its_mark() {
     g.push(gb, Op::Mark { addr: gx0, bytes: 8 });
     g.terminate(gb, Term::Return);
     g.verify().unwrap();
-    share_marks(&mut g);
+    share_marks(&mut g, true);
     g.verify().unwrap();
     assert_eq!(marks(&g), [8], "unbounded SP-derived store without frame allocation must keep its mark: {g}");
 }
@@ -416,7 +416,7 @@ fn ordered_atomic_and_exclusive_stack_marks_are_preserved() {
 
     f.terminate(b, Term::Return);
     f.verify().unwrap();
-    share_marks(&mut f);
+    share_marks(&mut f, true);
     f.verify().unwrap();
     assert_eq!(marks(&f), [8, 8, 8, 8], "ordered/atomic/exclusive stack marks must be preserved: {f}");
 }
@@ -441,7 +441,7 @@ fn self_loop_invariant_mark_is_hoisted_to_exit_block() {
     );
     f.terminate(done_b, Term::Return);
     f.verify().unwrap();
-    share_marks(&mut f);
+    share_marks(&mut f, true);
     f.verify().unwrap();
     assert!(marks(&f).is_empty(), "unpolled loop body should have no invariant marks left: {f}");
     let total_marks: usize =
@@ -469,7 +469,7 @@ fn polled_self_loop_keeps_its_mark_in_loop_body() {
     );
     f.terminate(done_b, Term::Return);
     f.verify().unwrap();
-    share_marks(&mut f);
+    share_marks(&mut f, true);
     f.verify().unwrap();
     assert_eq!(marks(&f), [8], "polled loop must keep its mark before the back-edge poll: {f}");
     assert_eq!(f.block_count(), 2, "polled loop should not create an exit trampoline: {f}");
@@ -536,7 +536,7 @@ fn the_passes_keep_every_ordered_access_and_barrier_in_order() {
         let mut f = lowered(&words);
         let before = ordered(&f);
         assert!(!before.is_empty(), "{name}");
-        share_marks(&mut f);
+        share_marks(&mut f, true);
         simplify(&mut f);
         f.verify().unwrap();
         assert_eq!(ordered(&f), before, "{name}:\n{f}");
@@ -553,7 +553,7 @@ fn the_passes_keep_every_ordered_access_and_barrier_in_order() {
         assert_eq!(printed.join("; "), name);
         let mut f = lowered(&words.map(Some));
         let before = ordered(&f);
-        share_marks(&mut f);
+        share_marks(&mut f, true);
         simplify(&mut f);
         f.verify().unwrap();
         assert_eq!(ordered(&f), before, "{name}:\n{f}");
@@ -611,7 +611,7 @@ fn the_passes_keep_every_ordered_access_and_barrier_in_order() {
         assert_eq!(a64::decode(*w).expect("a word that decodes").to_string(), name);
     }
     let mut f = lowered(&words.map(Some));
-    share_marks(&mut f);
+    share_marks(&mut f, true);
     simplify(&mut f);
     f.verify().unwrap();
     let mut unmarked = 0;
@@ -630,7 +630,7 @@ fn the_passes_keep_every_ordered_access_and_barrier_in_order() {
     // before it, whichever it is)
     for &w in words[2..].iter().step_by(2) {
         let mut f = lowered(&[Some(0xf900_0001), Some(0xf900_1004), Some(w)]);
-        share_marks(&mut f);
+        share_marks(&mut f, true);
         simplify(&mut f);
         f.verify().unwrap();
         let (mut unmarked, mut barriers) = (0, 0);
@@ -680,7 +680,7 @@ fn the_passes_keep_every_ordered_access_and_barrier_in_order() {
         f.terminate(l, Term::Branch { cond: c, then: back, otherwise: out });
         f.terminate(exit, Term::Return);
         f.verify().unwrap();
-        share_marks(&mut f);
+        share_marks(&mut f, true);
         simplify(&mut f);
         f.verify().unwrap();
         let (mut unmarked, mut barriers) = (0, 0);
@@ -711,7 +711,7 @@ fn stp_and_post_increment_stores_coalesce_into_one_mark() {
     const STP_X3_X4_X0_16: u32 = 0xa901_1003; // stp x3, x4, [x0, #16]
     let mut f = lowered(&[Some(STP_X1_X2_X0), Some(STP_X3_X4_X0_16)]);
     assert_eq!(marks(&f), [16, 16]);
-    share_marks(&mut f);
+    share_marks(&mut f, true);
     f.verify().unwrap();
     assert_eq!(marks(&f), [32], "consecutive STP stores should share one 32-byte mark: {f}");
 
@@ -720,7 +720,7 @@ fn stp_and_post_increment_stores_coalesce_into_one_mark() {
     const STP_Q2_Q3_X0_POST32: u32 = 0xac81_0c02; // stp q2, q3, [x0], #32
     let mut g = lowered(&[Some(STP_Q0_Q1_X0_POST32), Some(STP_Q2_Q3_X0_POST32)]);
     assert_eq!(marks(&g), [32, 32]);
-    share_marks(&mut g);
+    share_marks(&mut g, true);
     g.verify().unwrap();
     assert_eq!(marks(&g), [64], "post-increment STP stores should share one 64-byte mark: {g}");
 }
@@ -730,7 +730,7 @@ fn distant_offsets_in_one_group_pack_into_separate_4kb_clusters() {
     const STR_X1_X0_8192: u32 = 0xf910_0001; // str x1, [x0, #8192]
     const STR_X2_X0_8200: u32 = 0xf910_0402; // str x2, [x0, #8200]
     let mut f = lowered(&[Some(STR_X1_X0), Some(STR_X2_X0_8), Some(STR_X1_X0_8192), Some(STR_X2_X0_8200)]);
-    share_marks(&mut f);
+    share_marks(&mut f, true);
     f.verify().unwrap();
     assert_eq!(marks(&f), [16, 16], "two distant pairs should pack into two 16-byte marks: {f}");
 }
@@ -774,7 +774,7 @@ fn inter_block_fp_and_callee_saved_stack_stores_drop_marks_across_calls() {
     f.terminate(b1, Term::Return);
 
     f.verify().unwrap();
-    share_marks(&mut f);
+    share_marks(&mut f, true);
     f.verify().unwrap();
     let b1_marks: Vec<u32> = f
         .block(b1)
@@ -786,4 +786,59 @@ fn inter_block_fp_and_callee_saved_stack_stores_drop_marks_across_calls() {
         })
         .collect();
     assert_eq!(b1_marks, [8], "FP and X19 stack marks should drop across block & call, X0 must stay: {f}");
+}
+
+#[test]
+fn a_frame_pointer_across_a_call_is_forgotten_when_calls_sync_everything() {
+    // (#3551's review: with --sync-all-at-calls the writer reads X19 to X29 and SP again after a guest call, so a
+    // callee that breaks the convention and leaves another X19 behind is followed; the pass must not drop the mark of a
+    // store through X19 on what it knew before the call. The call in the frame's own block and in the block after it)
+    let frame_then_store = |call_in_prologue: bool| {
+        let mut f = Function::new(PC);
+        let b0 = f.start;
+        let b1 = f.add_block(PC + 32);
+        // (b0: SP -= 128; X19 = SP + 32)
+        let sp0 = f.push(b0, Op::Get(Loc::Sp));
+        let k128 = f.push(b0, Op::Const { ty: Type::I64, value: 128 });
+        let sp1 = f.push(b0, Op::Bin(BinOp::Sub, sp0, k128));
+        f.push(b0, Op::Set(Loc::Sp, sp1));
+        let k32 = f.push(b0, Op::Const { ty: Type::I64, value: 32 });
+        let x19 = f.push(b0, Op::Bin(BinOp::Add, sp1, k32));
+        f.push(b0, Op::Set(Loc::X(19), x19));
+        if call_in_prologue {
+            f.push(b0, Op::Call { target: PC + 0x1000 });
+        }
+        f.terminate(b0, Term::Jump(Edge::new(Dest::Block(b1), false)));
+        // (b1: [the call], then a store through X19)
+        if !call_in_prologue {
+            f.push(b1, Op::Call { target: PC + 0x1000 });
+        }
+        let val = f.push(b1, Op::Get(Loc::X(1)));
+        let at = f.push(b1, Op::Get(Loc::X(19)));
+        f.push(b1, Op::Store { addr: at, value: val, space: Space::Guest, order: None });
+        f.push(b1, Op::Mark { addr: at, bytes: 8 });
+        f.terminate(b1, Term::Return);
+        f.verify().unwrap();
+        (f, b1)
+    };
+    let marks_in = |f: &Function, b| -> Vec<u32> {
+        f.block(b)
+            .insts
+            .iter()
+            .filter_map(|&v| match f.inst(v).op {
+                Op::Mark { bytes, .. } => Some(bytes),
+                _ => None,
+            })
+            .collect()
+    };
+    for call_in_prologue in [false, true] {
+        let (mut kept, b1) = frame_then_store(call_in_prologue);
+        share_marks(&mut kept, true);
+        kept.verify().unwrap();
+        assert_eq!(marks_in(&kept, b1), [] as [u32; 0], "the convention kept: X19 still in the frame: {kept}");
+        let (mut synced, b1) = frame_then_store(call_in_prologue);
+        share_marks(&mut synced, false);
+        synced.verify().unwrap();
+        assert_eq!(marks_in(&synced, b1), [8], "every location read again after the call: its mark stays: {synced}");
+    }
 }

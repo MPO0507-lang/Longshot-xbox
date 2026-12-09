@@ -739,7 +739,7 @@ impl Session {
                     native += sem::native(f);
                 }
                 if !self.o.mark_each {
-                    marks += passes::share_marks(f);
+                    marks += passes::share_marks(f, self.o.codegen.callee_saved);
                 }
                 if !self.o.no_simplify {
                     simplified += passes::simplify(f);

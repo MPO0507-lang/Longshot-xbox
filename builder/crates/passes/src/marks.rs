@@ -41,12 +41,16 @@ impl std::ops::AddAssign for MarkStats {
 
 /// `f` with the page marks of each group of stores shared, provably stack-derived marks dropped (across blocks
 /// and callee-saved calls), and loop-invariant marks hoisted out of single-block self-loops; what it did.
-pub fn share_marks(f: &mut Function) -> MarkStats {
+///
+/// `callee_saved` is the code writer's (`llvm::Options::callee_saved`): whether a guest call keeps X19 to X29 and SP
+/// as they were. Off (`--sync-all-at-calls`), the writer reads them again after each call, so what was known of the
+/// frame and of the registers pointing into it is forgotten there.
+pub fn share_marks(f: &mut Function, callee_saved: bool) -> MarkStats {
     let mut stats = MarkStats::default();
     let nb = f.block_count();
-    let entry_frames = compute_frame_states(f);
+    let entry_frames = compute_frame_states(f, callee_saved);
     for (b, &frame) in entry_frames.iter().enumerate() {
-        stats += share_in(f, BlockId(b as u32), frame);
+        stats += share_in(f, BlockId(b as u32), frame, callee_saved);
     }
     hoist_self_loop_marks(f, nb);
     stats
@@ -89,7 +93,7 @@ impl FrameState {
     }
 }
 
-fn step_frame_block(f: &Function, b: BlockId, state: FrameState) -> FrameState {
+fn step_frame_block(f: &Function, b: BlockId, state: FrameState, callee_saved: bool) -> FrameState {
     let FrameState::Known { mut sp_cur, sp_hi, mut regs } = state else {
         return state;
     };
@@ -145,7 +149,7 @@ fn step_frame_block(f: &Function, b: BlockId, state: FrameState) -> FrameState {
             ref op if op.is_pure() => {}
             Op::Get(_) | Op::Set(..) | Op::Load { .. } | Op::Store { .. } | Op::Mark { .. } => {}
             ref op if op.exposes_state() => {
-                if op.keeps_callee_saved() {
+                if callee_saved && op.keeps_callee_saved() {
                     regs[..19].fill(None);
                     regs[30] = None;
                 } else {
@@ -158,7 +162,7 @@ fn step_frame_block(f: &Function, b: BlockId, state: FrameState) -> FrameState {
     FrameState::Known { sp_cur, sp_hi, regs }
 }
 
-fn compute_frame_states(f: &Function) -> Vec<FrameState> {
+fn compute_frame_states(f: &Function, callee_saved: bool) -> Vec<FrameState> {
     let nb = f.block_count();
     let succs = f.succs();
     let mut in_state = vec![FrameState::Unreached; nb];
@@ -176,7 +180,7 @@ fn compute_frame_states(f: &Function) -> Vec<FrameState> {
             if in_state[b] == FrameState::Unreached {
                 continue;
             }
-            let out = step_frame_block(f, BlockId(b as u32), in_state[b]);
+            let out = step_frame_block(f, BlockId(b as u32), in_state[b], callee_saved);
             if out != out_state[b] {
                 out_state[b] = out;
                 for &s in &succs[b] {
@@ -396,7 +400,7 @@ struct SpOrigin {
     offset: i64,
 }
 
-fn share_in(f: &mut Function, b: BlockId, entry_frame: FrameState) -> MarkStats {
+fn share_in(f: &mut Function, b: BlockId, entry_frame: FrameState, callee_saved: bool) -> MarkStats {
     let insts = f.block(b).insts.clone();
     let mut run = Run {
         groups: BTreeMap::new(),
@@ -529,7 +533,7 @@ fn share_in(f: &mut Function, b: BlockId, entry_frame: FrameState) -> MarkStats 
                     *e += 1;
                 }
                 if op.exposes_state() {
-                    if op.keeps_callee_saved() {
+                    if callee_saved && op.keeps_callee_saved() {
                         sp_reg[..19].fill(None);
                         sp_reg[30] = None;
                     } else {

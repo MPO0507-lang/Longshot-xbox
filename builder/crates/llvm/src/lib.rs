@@ -1633,41 +1633,58 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             w.line(format!("{bit} = trunc i8 {bits} to i1"));
             bit
         };
-        let (done, precomputed_last) = if self.m.opts.mark_bitmap {
-            // (host/mark_bitmap.c sets the guard page (guest >> 12) - 1 before every GPU mapping, so any mark with
-            // bytes <= 4096 spans at most two adjacent pages and only needs to test first_page on the hot path;
-            // last_page is sunk into the GPU-mapped branch)
-            let (cond, pre_last) = if bytes <= 4096 {
-                (emit_bitmap_bit(self, &first_page), None)
-            } else {
-                let lp = emit_last_page(self);
-                let b0 = emit_bitmap_bit(self, &first_page);
-                let b1 = emit_bitmap_bit(self, &lp);
-                let either = self.temp();
-                self.line(format!("{either} = or i1 {b0}, {b1}"));
-                (either, Some(lp))
-            };
-            let (yes, done) = (self.fresh_label(), self.fresh_label());
-            let unlikely = self.m.unlikely();
-            self.line(format!("br i1 {cond}, label %{yes}, label %{done}, !prof {unlikely}"));
-            self.label(&yes);
-            (Some(done), pre_last)
-        } else {
-            (None, None)
+        // (the marks themselves: its first byte's page, and its last's when it has more than one byte)
+        let emit_marks = |w: &mut Self| {
+            let p0 = w.temp();
+            w.line(format!("{p0} = getelementptr inbounds i8, ptr @a64_dirty, i64 {first_page}"));
+            w.line(format!("store atomic i8 1, ptr {p0} release, align 1"));
+            if bytes > 1 {
+                let last_page = emit_last_page(w);
+                let p1 = w.temp();
+                w.line(format!("{p1} = getelementptr inbounds i8, ptr @a64_dirty, i64 {last_page}"));
+                w.line(format!("store atomic i8 1, ptr {p1} release, align 1"));
+            }
         };
-        let p0 = self.temp();
-        self.line(format!("{p0} = getelementptr inbounds i8, ptr @a64_dirty, i64 {first_page}"));
-        self.line(format!("store atomic i8 1, ptr {p0} release, align 1"));
-        if bytes > 1 {
-            let last_page = precomputed_last.unwrap_or_else(|| emit_last_page(self));
-            let p1 = self.temp();
-            self.line(format!("{p1} = getelementptr inbounds i8, ptr @a64_dirty, i64 {last_page}"));
-            self.line(format!("store atomic i8 1, ptr {p1} release, align 1"));
+        if !self.m.opts.mark_bitmap {
+            emit_marks(self);
+            return;
         }
-        if let Some(done) = done {
+        // (a store marks when either end's page is the GPU's, host/mark_bitmap.c's bit per page. The first page's bit
+        // is tested on the hot path; the last page's only when the first is clear and the store crosses into another
+        // page, which is rare. The bitmap's guard page before each identity mapping does not stand in for that test:
+        // a page the renderer reads may have its bit as another mapping's guard only (a non-identity mapping's page
+        // just before an identity pool), its own predecessor clear)
+        let (yes, done) = (self.fresh_label(), self.fresh_label());
+        let unlikely = self.m.unlikely();
+        let b0 = emit_bitmap_bit(self, &first_page);
+        if bytes == 1 {
+            self.line(format!("br i1 {b0}, label %{yes}, label %{done}, !prof {unlikely}"));
+            self.label(&yes);
+            emit_marks(self);
             self.line(format!("br label %{done}"));
             self.label(&done);
+            return;
         }
+        let last = self.fresh_label();
+        // (a store of more than a page always reaches another; a smaller one when its offset in its page is past
+        // 4096 - bytes)
+        let (miss, check) = if bytes > 4096 { (last.clone(), None) } else { (self.fresh_label(), Some(last.clone())) };
+        self.line(format!("br i1 {b0}, label %{yes}, label %{miss}, !prof {unlikely}"));
+        self.label(&yes);
+        emit_marks(self);
+        self.line(format!("br label %{done}"));
+        if let Some(last) = check {
+            self.label(&miss);
+            let (offset, crosses) = (self.temp(), self.temp());
+            self.line(format!("{offset} = and i64 {a}, 4095"));
+            self.line(format!("{crosses} = icmp ugt i64 {offset}, {}", 4096 - u64::from(bytes)));
+            self.line(format!("br i1 {crosses}, label %{last}, label %{done}, !prof {unlikely}"));
+        }
+        self.label(&last);
+        let last_page = emit_last_page(self);
+        let b1 = emit_bitmap_bit(self, &last_page);
+        self.line(format!("br i1 {b1}, label %{yes}, label %{done}, !prof {unlikely}"));
+        self.label(&done);
     }
 
     /// The label an edge's branch goes to: its block's, or a trampoline's that does the edge's work first.

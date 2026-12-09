@@ -128,7 +128,7 @@ fn words(args: &[String]) -> Result<usize, String> {
         if let Some(n) = native.as_mut() {
             *n += lift::native(f);
         }
-        passes::share_marks(f);
+        passes::share_marks(f, llvm::Options::default().callee_saved);
         passes::simplify(f);
         if let Some(mid) = mid {
             given += mid(f);

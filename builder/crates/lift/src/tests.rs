@@ -126,7 +126,7 @@ fn lifted(img: &Image, p: &Plan, e: &Edits, entry: u64) -> Lifted {
     let mut l = Program::new(img, p, e).lift(entry).unwrap();
     for f in l.functions_mut() {
         f.verify().unwrap_or_else(|err| panic!("{err}\n{f}"));
-        passes::share_marks(f);
+        passes::share_marks(f, true);
         passes::simplify(f);
         f.verify().unwrap_or_else(|err| panic!("after the passes: {err}\n{f}"));
     }

@@ -681,49 +681,101 @@ fn a_piece_edge_that_polls_polls() {
 }
 
 #[test]
-fn a_mark_on_the_gpu_bitmap_tests_first_page_for_4kb_and_both_above() {
-    // (host/mark_bitmap.c sets the guard page (guest >> 12) - 1 before every GPU mapping, so any mark of
-    // <= 4096 bytes only needs one bitmap check on first_page and sinks last_page into the GPU-mapped branch)
-    let mut f = Function::new(0x8000_1000);
-    let b0 = f.start;
-    let a = f.push(b0, Op::Get(Loc::X(0)));
-    f.push(b0, Op::Mark { addr: a, bytes: 4096 });
-    f.terminate(b0, Term::Return);
-    f.verify().unwrap();
-    let mut m = Module::new(Options { mark_bitmap: true, ..Options::default() });
-    m.add(&f, Runs::default());
-    let text = m.finish();
-    assert_eq!(text.matches("getelementptr inbounds i8, ptr @a64_gpu_pages").count(), 1, "{text}");
-    assert_eq!(text.matches("ptr @a64_dirty, i64").count(), 2, "one mark of two pages: {text}");
-    compiles(&text);
+fn a_mark_on_the_gpu_bitmap_tests_its_first_page_and_its_last_when_it_crosses() {
+    // (the first page's bit on the hot path; the last page's only when the first is clear and the store crosses into
+    // another page, which a store of more than a page always does; a byte's mark its one page's bit)
+    let marks_of = |bytes: u32| {
+        let mut f = Function::new(0x8000_1000);
+        let b0 = f.start;
+        let a = f.push(b0, Op::Get(Loc::X(0)));
+        f.push(b0, Op::Mark { addr: a, bytes });
+        f.terminate(b0, Term::Return);
+        f.verify().unwrap();
+        let mut m = Module::new(Options { mark_bitmap: true, ..Options::default() });
+        m.add(&f, Runs::default());
+        m.finish()
+    };
+    for (bytes, bits, dirty, crossing) in [(1, 1, 1, false), (8, 2, 2, true), (4096, 2, 2, true), (8192, 2, 2, false)] {
+        let text = marks_of(bytes);
+        let n = text.matches("getelementptr inbounds i8, ptr @a64_gpu_pages").count();
+        assert_eq!(n, bits, "{bytes} bytes: the bitmap's reads:\n{text}");
+        assert_eq!(text.matches("ptr @a64_dirty, i64").count(), dirty, "{bytes} bytes: the pages marked:\n{text}");
+        let test = format!("icmp ugt i64 %_, {}", 4096 - i64::from(bytes));
+        let crosses = text.lines().any(|l| l.split_once(" = ").is_some_and(|(_, r)| shaped(r, &test).is_some()));
+        assert_eq!(crosses, crossing, "{bytes} bytes: the test of whether it crosses a page:\n{text}");
+        compiles(&text);
+    }
+}
 
-    // 1-byte store marks only first_page (1 bitmap check, 1 dirty store)
-    let mut f1 = Function::new(0x8000_2000);
-    let b1 = f1.start;
-    let a1 = f1.push(b1, Op::Get(Loc::X(0)));
-    f1.push(b1, Op::Mark { addr: a1, bytes: 1 });
-    f1.terminate(b1, Term::Return);
-    f1.verify().unwrap();
-    let mut m1 = Module::new(Options { mark_bitmap: true, ..Options::default() });
-    m1.add(&f1, Runs::default());
-    let text1 = m1.finish();
-    assert_eq!(text1.matches("getelementptr inbounds i8, ptr @a64_gpu_pages").count(), 1, "{text1}");
-    assert_eq!(text1.matches("ptr @a64_dirty, i64").count(), 1, "1-byte mark writes one dirty page: {text1}");
-    compiles(&text1);
-
-    // Defensive fallback for > 4096 bytes tests both pages
-    let mut fbig = Function::new(0x8000_3000);
-    let bb = fbig.start;
-    let ab = fbig.push(bb, Op::Get(Loc::X(0)));
-    fbig.push(bb, Op::Mark { addr: ab, bytes: 8192 });
-    fbig.terminate(bb, Term::Return);
-    fbig.verify().unwrap();
-    let mut mbig = Module::new(Options { mark_bitmap: true, ..Options::default() });
-    mbig.add(&fbig, Runs::default());
-    let textbig = mbig.finish();
-    assert_eq!(textbig.matches("getelementptr inbounds i8, ptr @a64_gpu_pages").count(), 2, "{textbig}");
-    assert_eq!(textbig.matches("ptr @a64_dirty, i64").count(), 2, "{textbig}");
-    compiles(&textbig);
+#[test]
+fn a_mark_whose_last_page_alone_is_the_gpu_s_marks_when_run() {
+    // (#3551's review: the bitmap's guard page before an identity mapping does not cover a page the renderer reads that
+    // has its bit only as another mapping's guard, its own predecessor clear. The lifted marks, compiled and run: of 8
+    // and of 4096 bytes, at an address that crosses from page 1 into page 2 and at one that stays on page 1, under each
+    // of the bitmap's bits for pages 1 and 2)
+    let Some(cc) = clang() else { return };
+    let opts = Options { polls: false, mark_bitmap: true, dirty_pages: 0x1000, ..Options::default() };
+    let mut m = Module::new(opts);
+    for (entry, bytes) in [(0x8000_1000u64, 8u32), (0x8000_2000, 4096)] {
+        let mut f = Function::new(entry);
+        let b0 = f.start;
+        let a = f.push(b0, Op::Get(Loc::X(0)));
+        f.push(b0, Op::Mark { addr: a, bytes });
+        f.terminate(b0, Term::Return);
+        f.verify().unwrap();
+        m.add(&f, Runs::default());
+    }
+    let x0 = ctx::X / 8;
+    let main = format!(
+        "#include <stdint.h>\n#include <stdio.h>\n#include <string.h>\n\
+         uint8_t a64_dirty[0x1000];\nuint8_t a64_gpu_pages[0x200];\n\
+         void f_80001000(void *c);\nvoid f_80002000(void *c);\n\
+         static uint64_t ctx[0x4000] __attribute__((aligned(64)));\n\
+         static int one(int wide, uint64_t at, int bits, int want) {{\n\
+             memset(a64_dirty, 0, sizeof a64_dirty);\n\
+             memset(a64_gpu_pages, 0, sizeof a64_gpu_pages);\n\
+             a64_gpu_pages[0] = (uint8_t)(bits << 1); /* bit 1: page 1's, bit 2: page 2's */\n\
+             memset(ctx, 0, sizeof ctx);\n\
+             ctx[{x0}] = at;\n\
+             if (wide) f_80002000(ctx); else f_80001000(ctx);\n\
+             int got = 0;\n\
+             for (int p = 0; p < 0x1000; p++) if (a64_dirty[p]) got |= p < 8 ? 1 << p : 0x100;\n\
+             if (got != want) {{ printf(\"%s at %#llx, bits %d: marked %#x, not %#x\\n\", wide ? \"4096\" : \"8\",\n\
+                 (unsigned long long)at, bits, got, want); return 1; }}\n\
+             return 0;\n\
+         }}\n\
+         int main(void) {{\n\
+             int bad = 0;\n\
+             /* crossing from page 1 into page 2: either page's bit marks both */\n\
+             for (int bits = 0; bits < 4; bits++) {{\n\
+                 bad |= one(0, 0x1ffc, bits, bits ? 6 : 0);\n\
+                 bad |= one(1, 0x1801, bits, bits ? 6 : 0);\n\
+             }}\n\
+             /* on page 1 alone: its own bit marks it, page 2's does not */\n\
+             bad |= one(0, 0x1ff0, 1, 2);\n\
+             bad |= one(0, 0x1ff0, 2, 0);\n\
+             bad |= one(1, 0x1000, 1, 2);\n\
+             bad |= one(1, 0x1000, 2, 0);\n\
+             return bad;\n\
+         }}\n"
+    );
+    let dir = std::env::temp_dir().join(format!("longshot-builder-llvm-run-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (ll, c, exe) = (dir.join("marks.ll"), dir.join("main.c"), dir.join(if cfg!(windows) { "m.exe" } else { "m" }));
+    std::fs::write(&ll, m.finish()).unwrap();
+    std::fs::write(&c, main).unwrap();
+    let out = std::process::Command::new(cc)
+        .args(["-O1", "-Wno-override-module", "-mcx16"])
+        .arg(&ll)
+        .arg(&c)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let ran = std::process::Command::new(&exe).output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
 }
 
 #[test]
@@ -909,14 +961,6 @@ fn plain_marks<'a>(lines: &[&'a str]) -> Vec<&'a str> {
     lines.iter().copied().filter(|&l| into(l) && !release(l)).collect()
 }
 
-/// Whether a branch's condition `cond` is an `or` of two values, each computed from its own byte of the GPU's page
-/// bitmap (and none from another).
-fn either_bit(lines: &[&str], cond: &str) -> bool {
-    let Some(bits) = shaped(cond, "or i1 %_, %_") else { return false };
-    let (a, b) = (bitmap_loads(lines, bits[0]), bitmap_loads(lines, bits[1]));
-    bits[0] != bits[1] && a.len() == 1 && b.len() == 1 && a != b
-}
-
 fn shaped<'a>(line: &'a str, shape: &str) -> Option<Vec<&'a str>> {
     let mut names = Vec::new();
     let mut rest = line;
@@ -1095,16 +1139,17 @@ fn each_ordered_op_is_written_with_its_ordering() {
     let branch =
         (last..named[wants.len()]).find_map(|i| shaped(lines[i], "br i1 %_, label %_, label %_").map(|n| (i, n)));
     let (i, names) = branch.unwrap_or_else(|| panic!("no bitmap branch before the mark:\n{text}"));
-    // (taken when the first byte's page is the GPU's: for bytes <= 4096, host/mark_bitmap.c sets the guard page before
-    // each GPU mapping so testing first_page alone suffices)
+    // (on the first byte's page's bit; the last page's, when it is clear and the store crosses a page, is tested after
+    // the marks' block: the next test's, below)
     assert_eq!(bitmap_loads(&lines, names[0]).len(), 1, "{}: not one bit from @a64_gpu_pages:\n{text}", names[0]);
     // (the bit is the GPU's page bitmap's, not the dirty-page table's)
     let bitmap = lines[last + 1..i].iter().filter(|l| l.contains("@a64_gpu_pages")).count();
     let dirty = lines[last + 1..i].iter().any(|l| l.contains("@a64_dirty"));
     assert!(bitmap == 1 && !dirty, "the bit not read from @a64_gpu_pages:\n{text}");
     assert_eq!(lines[i + 1], format!("{}:", &names[1][1..]), "the mapped page's block after the branch:\n{text}");
-    let done = format!("{}:", &names[2][1..]);
-    let end = lines.iter().position(|l| *l == done).unwrap_or_else(|| panic!("no {done}:\n{text}"));
+    // (the marks' block: from the branch to its jump, nothing leaving it before the marks)
+    let end = (i + 2..lines.len()).find(|&k| lines[k].starts_with("br ")).unwrap_or_else(|| panic!("no end:\n{text}"));
+    assert!(shaped(lines[end], "br label %_").is_some(), "{:?}: the marks' block's end:\n{text}", lines[end]);
     for &m in &named[wants.len()..] {
         let between = &lines[i + 2..m];
         assert!(
@@ -1181,29 +1226,36 @@ fn each_ordered_op_is_written_with_its_ordering() {
         let ok = release && marks.len() > widths.len();
         assert!(ok, "the marks not release stores of a byte, one at least each:\n{text}");
         assert!(marks.iter().all(|&i| i < fence), "the marks after the fence:\n{text}");
-        // (each mark's branch on the GPU's page bitmap: for bytes <= 4096, first_page alone (1 bit, guard page covers
-        // crossing); for bytes > 4096, either of first_page and last_page (2 bits), to the block of its marks, which
-        // jumps to where both edges meet; the fence after the last of those)
+        // (each mark's branch on the GPU's page bitmap: on its first page's bit, to the block of its marks, which jumps
+        // to where its edges meet; for a mark of more than a byte, when that bit is clear, a test of its last page's bit
+        // (behind a test of whether it crosses a page, for one of a page or less) branching to the same two; the fence
+        // after the last join)
         let entry = lines.iter().position(|l| *l == "b0:").expect("the entry block");
+        let at_label = |name: &str| {
+            let label = format!("{}:", &name[1..]);
+            lines.iter().position(|l| *l == label).unwrap_or_else(|| panic!("no {label}:\n{text}"))
+        };
         let (mut from, mut in_blocks, mut last_join, mut branches) = (entry, 0, 0, 0);
-        for k in entry..fence {
-            let Some(br) = shaped(lines[k], "br i1 %_, label %_, label %_") else { continue };
-            let cond = lines.iter().find_map(|l| l.strip_prefix(&format!("{} = ", br[0]))).expect("its condition");
+        let mut k = entry;
+        while k < fence {
+            let Some(br) = shaped(lines[k], "br i1 %_, label %_, label %_") else {
+                k += 1;
+                continue;
+            };
+            let width = widths[branches];
             let window = &lines[from..k];
             let bitmap = window.iter().filter(|l| l.contains("@a64_gpu_pages")).count();
-            let width = widths[branches];
-            let ok = if width <= 4096 {
-                bitmap_loads(&lines, br[0]).len() == 1 && bitmap == 1
-            } else {
-                either_bit(&lines, cond) && bitmap == 2
-            } && !window.iter().any(|l| l.contains("@a64_dirty"));
-            assert!(ok, "width {width} ({cond:?}): unexpected @a64_gpu_pages check:\n{text}");
+            let ok = bitmap_loads(&lines, br[0]).len() == 1
+                && bitmap == 1
+                && !window.iter().any(|l| l.contains("@a64_dirty"));
+            assert!(ok, "width {width}: the first branch not on one bit of @a64_gpu_pages:\n{text}");
             assert_eq!(lines[k + 1], format!("{}:", &br[1][1..]), "the mapped page's block after the branch:\n{text}");
-            let done = format!("{}:", &br[2][1..]);
-            let join = lines.iter().position(|l| *l == done).unwrap_or_else(|| panic!("no {done}:\n{text}"));
-            assert_eq!(lines[join - 1], format!("br label {}", br[2]), "{text}");
             // (the mapped page's block: its marks, then the jump to the join, and nothing that leaves it another way)
-            let block = &lines[k + 2..join - 1];
+            let jump = (k + 2..lines.len()).find(|&i| lines[i].starts_with("br ")).expect("the block's end");
+            let join_name =
+                shaped(lines[jump], "br label %_").unwrap_or_else(|| panic!("{:?}:\n{text}", lines[jump]))[0];
+            let join = at_label(join_name);
+            let block = &lines[k + 2..jump];
             let left = block
                 .iter()
                 .any(|l| l.ends_with(':') || ["br ", "ret", "unreachable", "switch "].iter().any(|e| l.starts_with(e)));
@@ -1221,9 +1273,45 @@ fn each_ordered_op_is_written_with_its_ordering() {
             let mut pages: Vec<&str> = into.into_iter().flatten().collect();
             pages.sort_unstable();
             pages.dedup();
-            let width = widths[branches];
             assert!(width == 1 || pages.len() >= 2, "a {width}-byte mark of one page:\n{text}");
+            // (the rest, to the join: nothing for a byte; else the last page's test, its branches to the marks or the
+            // join (or on, within the test), no mark of its own)
+            let rest = &lines[jump + 1..join];
+            if width == 1 {
+                assert!(rest.is_empty() && br[2] == join_name, "a byte's mark tests more than its page:\n{text}");
+            } else {
+                assert_eq!(
+                    lines[jump + 1],
+                    format!("{}:", &br[2][1..]),
+                    "the last page's test after the marks:\n{text}"
+                );
+                let labels: Vec<String> =
+                    rest.iter().filter_map(|l| l.strip_suffix(':')).map(|l| format!("%{l}")).collect();
+                let bits = rest.iter().filter(|l| l.contains("@a64_gpu_pages")).count();
+                let dirty = rest.iter().any(|l| l.contains("@a64_dirty"));
+                assert!(bits == 1 && !dirty, "width {width}: the last page's test not one bit:\n{text}");
+                let mut to_marks = false;
+                for l in
+                    rest.iter().filter(|l| l.starts_with("br ") || l.starts_with("ret") || l.starts_with("switch "))
+                {
+                    let b = shaped(l, "br i1 %_, label %_, label %_").unwrap_or_else(|| panic!("{l:?}:\n{text}"));
+                    for t in &b[1..] {
+                        let ok = *t == br[1] || *t == join_name || labels.iter().any(|x| x == t);
+                        assert!(ok, "{l:?}: the last page's test leaves for {t}:\n{text}");
+                        to_marks |= *t == br[1];
+                    }
+                }
+                assert!(to_marks, "width {width}: the last page's bit does not lead to the marks:\n{text}");
+                let crosses = format!("icmp ugt i64 %_, {}", 4096 - i64::from(width));
+                let tested =
+                    rest.iter().any(|l| l.split_once(" = ").is_some_and(|(_, r)| shaped(r, &crosses).is_some()));
+                assert_eq!(tested, width <= 4096, "width {width}: the test of whether it crosses a page:\n{text}");
+                let last = rest.last().copied().unwrap_or("");
+                assert!(shaped(last, "br i1 %_, label %_, label %_").is_some(), "{last:?} before the join:\n{text}");
+            }
+            assert!(lines[join - 1].starts_with("br "), "the join not entered by a branch:\n{text}");
             (in_blocks, from, last_join, branches) = (in_blocks + n, join, join, branches + 1);
+            k = join;
         }
         assert_eq!(branches, widths.len(), "a mark without its branch (and its stores):\n{text}");
         assert_eq!(in_blocks, marks.len(), "a mark outside its mapped page's block:\n{text}");
@@ -1286,7 +1374,11 @@ fn each_ordered_op_is_written_with_its_ordering() {
         let br =
             marks.first().and_then(|&m| (0..m).rev().find_map(|i| shaped(lines[i], "br i1 %_, label %_, label %_")));
         let br = br.unwrap_or_else(|| panic!("no mark under a bitmap branch:\n{text}"));
-        let done = format!("{}:", &br[2][1..]);
+        // (the join: where the marks' block jumps, which the last page's test reaches too)
+        let jump = marks.first().and_then(|&m| (m..lines.len()).find(|&i| lines[i].starts_with("br ")));
+        let jump = jump.unwrap_or_else(|| panic!("the marks' block has no end:\n{text}"));
+        let to = shaped(lines[jump], "br label %_").unwrap_or_else(|| panic!("{:?}:\n{text}", lines[jump]))[0];
+        let done = format!("{}:", &to[1..]);
         let join = lines.iter().position(|l| *l == done).unwrap_or_else(|| panic!("no {done}:\n{text}"));
         let branch = lines.iter().position(|l| l.starts_with(&format!("br i1 {},", br[0]))).expect("the branch");
         if after {
