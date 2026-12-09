@@ -85,7 +85,7 @@ export type Tier = {
   readonly game?: string;
   /** The game's own item this tier takes over (`Item_ZeldaLetter`): the game's item given and taken, with its enum, its
    *  slot, its use and its get demo, but the tier's name, texts and icon in place of the game's, and its `model` as its
-   *  look (the game's actor changed while the campaign is played). The Sun Pearl is the game's Wake-Up Cucco so. */
+   *  look (the game's actor changed while the campaign is played). Flame of Hope's Sun Pearl is Zelda's Letter so. */
   readonly takes?: string;
   /** Its look made a game model (`game/mods/campaign-items/tools/game_model.py` writes one from the tier's make.py): the game draws it
    *  as its own, lying in a map, in hand, in the get demo and the pause menu; nothing of the campaign's is drawn over
@@ -141,7 +141,7 @@ export type Item = {
   readonly slot: "shared" | "none" | "own";
   /** With `slot: "own"`, how ZL or ZR uses it once chosen: "game" (the default), the game's own use of `from` (a trade
    *  item's: the game holds it up and plays the event of the character before Link that wants its type, or "This doesn't
-   *  seem useful here...": the pearl, on the Wake-Up Cucco, shown to the smith); "own", the campaign's show (show.ts:
+   *  seem useful here..."); "own", the campaign's show (game/mods/campaign-items/src/show.ts:
    *  held up in a glow, the NPCs near reacting, their `reacts`). */
   readonly use: "game" | "own";
   /** With `use: "own"`: a sound of its folder played as Link shows it (`shine.wav`). */
@@ -181,6 +181,13 @@ export type Mount = { readonly yaw: number; readonly pitch: number; readonly rol
 
 /** An item's sheathed place: its mount there, and how its being in Link's hand is told (his bone, the distance). */
 export type Sheathed = { readonly mount: Mount; readonly hand: string; readonly within: number };
+
+/** The keys of a map the file writes (an upgrade's cost items, a model's skin, a tier's animations): what is no object
+ *  (null, a list, a text) is said with its place, before its keys are asked. */
+function keysOf(v: Json | undefined, at: At): string[] {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) at.fail("wants an object");
+  return Object.keys(v as object);
+}
 
 const PNG = [".png"];
 const GLTF = [".glb", ".gltf"];
@@ -224,7 +231,7 @@ function readUpgrade(v: Json, at: At): Upgrade {
   const items: { [item: string]: number } = {};
   if (c?.items !== undefined) {
     const ia = at.field("cost").field("items");
-    for (const [name, n] of Object.entries(object(c.items, ia, Object.keys(c.items as object)))) {
+    for (const [name, n] of Object.entries(object(c.items, ia, keysOf(c.items, ia)))) {
       if (!GAME_NAME.test(name) && !ID.test(name)) ia.fail(`"${name}" is neither an item of the game's nor of the campaign's`);
       items[name] = number(n, ia.field(name), { min: 1, max: 999, whole: true });
     }
@@ -248,7 +255,7 @@ function readModel(v: Json, at: At): TierModel {
   const skin: { [texture: string]: string } = {};
   if (o.skin !== undefined) {
     const sa = at.field("skin");
-    for (const [tex, file] of Object.entries(object(o.skin, sa, Object.keys(o.skin as object)))) {
+    for (const [tex, file] of Object.entries(object(o.skin, sa, keysOf(o.skin, sa)))) {
       if (!/^[A-Za-z0-9_.]{1,80}$/.test(tex)) sa.fail(`"${tex}" is not a texture's name (Mt_Item_Stone_Water_Alb)`);
       skin[tex] = path(file, sa.field(tex), PNG);
     }
@@ -276,6 +283,8 @@ function readTier(v: Json, at: At, first: boolean): Tier {
     for (const f of ["description", "getMessage", "icon", "takes"]) {
       if (o[f] !== undefined) at.field(f).fail(`a tier that is the game's ${game} has the game's own`);
     }
+    // (no item is made for it, so there is none to give a model to: the game draws its own)
+    if (o.model !== undefined) at.field("model").fail(`a tier that is the game's ${game} is drawn as the game draws it: a look of the campaign's is a tier that "takes" it over, or a "mesh" drawn over it`);
   }
   const takes = optional(o, "takes", at, (x, a) => text(x, a, { pattern: GAME_NAME }));
   if (takes !== undefined) {
@@ -289,7 +298,7 @@ function readTier(v: Json, at: At, first: boolean): Tier {
   const animations: { [clip: string]: string } = {};
   if (o.animations !== undefined) {
     const aa = at.field("animations");
-    for (const [clip, file] of Object.entries(object(o.animations, aa, Object.keys(o.animations as object)))) {
+    for (const [clip, file] of Object.entries(object(o.animations, aa, keysOf(o.animations, aa)))) {
       if (!/^[A-Z][A-Za-z0-9_]{0,62}$/.test(clip)) aa.fail(`"${clip}" is not a clip's name (Wait, Move_Walk, Swing)`);
       animations[clip] = path(file, aa.field(clip), GLTF);
     }
@@ -406,8 +415,12 @@ export function readItemFile(file: string, value: Json): Item {
   return readFile(ITEM, file, value);
 }
 
-/** Every tier's id across a list of items is unique (the game knows each tier as an item of its own), and a figure
- *  gives one item. */
+/** A campaign id's name in the game (`ember-blade-1` is `EmberBlade1`: items/catalog.ts `gameId`), without its limit. */
+const gameIdOf = (id: string): string => id.split("-").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join("");
+
+/** Every tier's id across a list of items is unique (the game knows each tier as an item of its own) and so is its
+ *  name in the game (`x-1` and `x1` are both `X1`), a figure gives one item, and an upgrade's cost names the game's
+ *  items or tiers there are (a lower-case name is a tier's id). */
 export function checkCatalog(items: readonly { file: string; item: Item }[]): void {
   const figures = new Map<string, string>();
   for (const { file, item } of items) {
@@ -424,5 +437,26 @@ export function checkCatalog(items: readonly { file: string; item: Item }[]): vo
       if (other && !(other === file && id === item.id)) new At(file).fail(`the id "${id}" is ${other}'s too`);
       where.set(id, file);
     }
+  }
+  const made = new Map<string, string>();
+  const tiers = new Set<string>();
+  for (const { file, item } of items) {
+    item.tiers.forEach((t, i) => {
+      tiers.add(t.id);
+      // (a tier that is the game's own item, or takes one over, makes no item: its id names nothing in the game)
+      if (t.game !== undefined || t.takes !== undefined) return;
+      const other = made.get(gameIdOf(t.id));
+      if (other) new At(file).field("tiers").index(i).field("id").fail(`"${t.id}" is ${gameIdOf(t.id)} in the game, as ${other} is: one item a name`);
+      made.set(gameIdOf(t.id), `${file}'s "${t.id}"`);
+    });
+  }
+  for (const { file, item } of items) {
+    item.tiers.forEach((t, i) => {
+      for (const name of Object.keys(t.upgrade?.cost.items ?? {})) {
+        if (/^[a-z]/.test(name) && !tiers.has(name)) {
+          new At(file).field("tiers").index(i).field("upgrade").field("cost").field("items").fail(`"${name}" is no tier of the campaign's items (the game's items are named as the game names them: Item_DekuNut)`);
+        }
+      }
+    });
   }
 }
