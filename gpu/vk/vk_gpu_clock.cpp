@@ -134,7 +134,7 @@ struct DrmIo {
     static void changed(unsigned want, const gpu_clock::Adapt& a, int changes) {
         if (want == gpu_clock::PEAK)
             logf("vk: GPU clock: adaptive: peak (the last look at the standard state scored %.1f%% waiting for the GPU, each "
-                 "tick counted up to %.0f%%; the standard tried again in %.0f s), change %d", a.share * 100,
+                 "tick counted up to %.0f%%; the standard tried again after %.0f s at the soonest), change %d", a.share * 100,
                  gpu_clock::Adapt::kTickCap * 100, a.hold / 1e9, changes);
         else
             logf("vk: GPU clock: adaptive: standard (tried after %.0f s at the peak), change %d", a.held_for / 1e9, changes);
