@@ -132,6 +132,26 @@ fn a_trust_change_asks_for_its_copy_and_says_what_came_of_it() {
     let _b = builder.join().unwrap();
 }
 
+/// A builder that never answers a `trust` request: the change is said not kept after 5 s at most (host-sys's
+/// `trust_set`), never the channel's 30 s, since the game's close waits for a change under way however long it takes.
+#[test]
+fn a_trust_change_waits_5_s_at_most_for_the_builder() {
+    let (link, mut b) = linked(&all_ops());
+    let from = format!("content:sha256:{}", "1".repeat(64));
+    let started = std::time::Instant::now();
+    let (kept, call) = std::thread::scope(|s| {
+        let call = s.spawn(|| b.next());
+        let kept = trust_call(&link, "mooki/x", "granted", "[]", Some(&from));
+        (kept, call.join().unwrap())
+    });
+    let waited = started.elapsed();
+    assert_eq!(kept, 0, "not kept: no answer");
+    assert_eq!(call["op"], "trust");
+    assert!(waited <= Duration::from_secs(6), "waited {waited:?} for the builder's answer, past 5 s");
+    assert!(waited >= Duration::from_millis(4500), "gave up after {waited:?}, before 5 s");
+    drop(b);
+}
+
 #[test]
 fn a_refused_op_is_the_players_to_see_and_a_closed_channel_answers_what_waits() {
     let (link, mut b) = linked(&["hello", "set_mods", "remove"]);
