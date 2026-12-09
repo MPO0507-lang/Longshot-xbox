@@ -4,7 +4,7 @@ A pad's driver need not report the whole way on an ordinary full push (SDL's Swi
 axis has reported to 32767), and the game needs the whole way for some moves: Link rolls only from a full tilt. The row
 says at what share of a pad's own range a stick counts as fully tilted. SDL and XInput share the scaling, which keeps a
 stick's direction. The scaling is checked alone (gcc); the row is system/controls' declaration, which the host reads
-from the game's snapshot (#2434). Its default is the declaration's (95% since #3604), which the user docs must give.
+from the game's snapshot (#2434).
 
 python -I -B tests/test_stick_range.py [--cc gcc]
 """
@@ -50,17 +50,14 @@ def main():
     decl = setting("stick_range")
     check(decl is not None and decl.get("type") == "slider" and decl.get("store") == "options",
           "system/controls (game/mods/controls/mod.toml) declares no stick_range slider kept in the options file")
-    check((decl.get("min"), decl.get("max"), decl.get("step"), decl.get("unit")) == (70, 100, 5, "%"),
-          "the Stick range row is not 70% to 100% in steps of 5")
-    # (the default is the declaration's, #3604's 95% today: one of the row's own steps, and the one the docs give)
-    default = decl.get("default")
-    check(default in range(70, 101, 5), "the Stick range row's default, %r, is not one of its steps" % (default,))
+    check((decl.get("min"), decl.get("max"), decl.get("step"), decl.get("default"), decl.get("unit")) ==
+          (70, 100, 5, 95, "%"), "the Stick range row is not 70% to 100% in steps of 5, 95% by default (#3604)")
     check(decl.get("presetExempt") is True,
           "the row is not presetExempt: changing the range would set the quality preset to Custom")
     check("host" in decl.get("abi", []) and abi_field("stick_range"),
           "the host cannot read stick_range from the game's snapshot (abi host, game/settings_abi.h)")
-    check(f"| | Stick range | 70% to 100%, in steps of 5 | {default}% |" in settings and "**Stick range:**" in settings,
-          f"docs/user/graphics-and-controls.md has no Stick range row with the declaration's default ({default}%) and note")
+    check("| | Stick range | 70% to 100%, in steps of 5 | 95% |" in settings and "**Stick range:**" in settings,
+          "docs/user/graphics-and-controls.md has no Stick range row (95% by default) and note")
 
     c = r'''#include <stdint.h>
 #include <stdio.h>
