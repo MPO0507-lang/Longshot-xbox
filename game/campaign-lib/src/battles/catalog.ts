@@ -3,7 +3,7 @@
 
 import files from "../data/files.ts";
 
-import { At, type Json, assetFiles, dataDir } from "../data/read.ts";
+import { At, type Json, assetFiles, dataDir, parsed } from "../data/read.ts";
 import { gameId } from "../items/catalog.ts";
 import { type Encounter, readEncounterFile } from "./encounter.ts";
 import { type Enemy, isGameEnemy, readEnemyFile } from "./enemy.ts";
@@ -47,7 +47,7 @@ function* battlesRead(read: (file: string) => string): Generator<void, Battles> 
   const enemies: Enemy[] = [];
   const ids = new Map<string, string>();
   for (const file of assetFiles(files.list, dataDir(ENEMIES), "enemy")) {
-    const e = readEnemyFile(file, JSON.parse(read(file)) as Json);
+    const e = readEnemyFile(file, parsed(file, read(file)));
     const other = ids.get(e.id);
     if (other) new At(file).field("id").fail(`the id "${e.id}" is ${other}'s too`);
     ids.set(e.id, file);
@@ -69,7 +69,7 @@ function* battlesRead(read: (file: string) => string): Generator<void, Battles> 
   }
   const encounters: Encounter[] = [];
   for (const file of assetFiles(files.list, dataDir(ENCOUNTERS), "encounter")) {
-    const enc = readEncounterFile(file, JSON.parse(read(file)) as Json);
+    const enc = readEncounterFile(file, parsed(file, read(file)));
     enc.waves.forEach((w, i) =>
       w.foes.forEach((f, k) => {
         if (!isGameEnemy(f.enemy) && !ids.has(f.enemy)) new At(file).field("waves").index(i).field("foes").index(k).field("enemy").fail(`no enemy "${f.enemy}" in the enemies`);
