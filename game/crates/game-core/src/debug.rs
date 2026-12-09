@@ -1669,4 +1669,149 @@ mod tests {
             assert!(fake::log_lines().iter().any(|(_, line)| line == WALLET_UNAVAILABLE), "cap {cap:?}");
         }
     }
+
+    /// The pouch as the item service shows it at game-core's game-call boundary: its counts by name (the manager's
+    /// count), and the event action that adds or removes a content, which records each grant sent, in order.
+    struct PouchGame {
+        held: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, i32>>>,
+        sent: std::rc::Rc<std::cell::RefCell<Vec<(String, i32)>>>,
+    }
+
+    impl PouchGame {
+        const SLOTS: u64 = 0x8000_0000;
+        const STACK: u64 = 0x8400_0000;
+        const COUNT: u64 = 0x8d00_0000;
+        const CHANGE: u64 = 0x8d10_0000;
+
+        fn new(held: &[(&str, i32)]) -> Self {
+            use crate::layout::items as li;
+            fake::reset();
+            crate::locations::fake::reset();
+            fake::map(Self::SLOTS, 0x1000);
+            fake::map(Self::STACK, 0x1_0000);
+            // (the pouch's singletons, each through its slot: non-null, as the pouch change checks them)
+            for (k, loc) in [
+                Location::items_pouch,
+                Location::items_pouchState,
+                Location::items_actorDb,
+                Location::items_actorInfo,
+                Location::items_pouchManager,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let slot = Self::SLOTS + 0x10 * k as u64;
+                fake::write_u64(slot, slot + 8);
+                fake::write_u64(slot + 8, slot + 8);
+                crate::locations::fake::set(loc, slot);
+            }
+            crate::locations::fake::set(Location::items_reasonScript, Self::SLOTS + 0x800);
+            let text = |at: u64| {
+                let b = fake::read(at, li::POUCH_NAME_MAX);
+                let n = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+                String::from_utf8_lossy(&b[..n]).into_owned()
+            };
+            let held = std::rc::Rc::new(std::cell::RefCell::new(
+                held.iter().map(|&(n, c)| (n.to_owned(), c)).collect::<std::collections::HashMap<_, _>>(),
+            ));
+            let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let counts = std::rc::Rc::clone(&held);
+            fake::add_function(Self::COUNT, move |a| {
+                let at = u64::from_le_bytes(fake::read(a[1], 8).try_into().unwrap_or_default());
+                let n = counts.borrow().get(&text(at)).copied().unwrap_or(0);
+                host_sys::call::CallResult { x0: u64::from(n.cast_unsigned()), ..Default::default() }
+            });
+            crate::locations::fake::set(Location::items_pouchCount, Self::COUNT);
+            let (pouch, record) = (std::rc::Rc::clone(&held), std::rc::Rc::clone(&sent));
+            fake::add_function(Self::CHANGE, move |a| {
+                let event = a[0];
+                let name = text(event + li::EVENT_NAME);
+                let delta =
+                    u32::from_le_bytes(fake::read(event + li::EVENT_DELTA.offset(), 4).try_into().unwrap_or_default())
+                        .cast_signed();
+                *pouch.borrow_mut().entry(name.clone()).or_default() += delta;
+                record.borrow_mut().push((name, delta));
+                fake::write_u32(event + li::EVENT_STATUS.offset(), (li::STATUS_DONE as u32) << li::EVENT_STATUS_SHIFT);
+                host_sys::call::CallResult::default()
+            });
+            crate::locations::fake::set(Location::items_addOrRemove, Self::CHANGE);
+            PouchGame { held, sent }
+        }
+
+        fn ctx() -> guest::Ctx {
+            let mut raw = guest::Ctx::zeroed();
+            raw.x[31] = Self::STACK + 0x8000;
+            raw
+        }
+
+        /// The Inventory page's edit of `name`: `op` as the page sends it (64 + the change, or the toggle).
+        fn edit(&self, name: &str, op: u32) -> Vec<(String, i32)> {
+            let item = travel::INVENTORY_ITEMS.iter().position(|n| *n == name).expect("on the Inventory page");
+            inventory_edit(&mut GuestCtx::new(&mut Self::ctx()), item, op);
+            self.sent.take()
+        }
+
+        /// The older pouch action's edit (`game_edit_pouch`) of `name` by `delta`.
+        fn pouch_edit(&self, name: &str, delta: i32) -> Vec<(String, i32)> {
+            let k = layout::POUCH_EDIT_ITEMS.iter().position(|n| *n == name).expect("a pouch edit item") as i32;
+            edit_pouch(&mut GuestCtx::new(&mut Self::ctx()), POUCH_ACTION + k * 32 + delta + 10);
+            self.sent.take()
+        }
+
+        fn held(&self, name: &str) -> i32 {
+            self.held.borrow().get(name).copied().unwrap_or(0)
+        }
+    }
+
+    fn grants(g: &[(&str, i32)]) -> Vec<(String, i32)> {
+        g.iter().map(|&(n, d)| (n.to_owned(), d)).collect()
+    }
+
+    #[test]
+    fn bombs_or_a_bomb_bag_given_with_no_bracelet_give_goron_s_bracelet_first() {
+        const BRACELET: &str = "Item_Gauntlet_Goron";
+        let p = PouchGame::new(&[]);
+        assert_eq!(
+            p.edit("Item_Bomb", 64 + 20),
+            grants(&[(BRACELET, 1), ("Item_BombBag_Small", 1), ("Item_Bomb", 20)]),
+            "Bombs from none: the bracelet, the smallest bag, then the bombs"
+        );
+        assert_eq!(p.held(BRACELET), 1);
+        let p = PouchGame::new(&[]);
+        assert_eq!(
+            p.edit("Item_BombBag_Medium", INVENTORY_TOGGLE),
+            grants(&[(BRACELET, 1), ("Item_BombBag_Medium", 1)]),
+            "a Bomb Bag given on its own comes with bombs: the bracelet first"
+        );
+        let p = PouchGame::new(&[]);
+        assert_eq!(
+            p.pouch_edit("Item_Bomb", 5),
+            grants(&[(BRACELET, 1), ("Item_BombBag_Small", 1), ("Item_Bomb", 5)]),
+            "the older pouch action's bombs, the same"
+        );
+    }
+
+    #[test]
+    fn bombs_given_with_a_bracelet_or_gauntlets_held_give_none_and_bombchus_none() {
+        for strength in ["Item_Gauntlet_Goron", "Armor_Adult_Gauntlet_Silver", "Armor_Adult_Gauntlet_Gold"] {
+            let p = PouchGame::new(&[(strength, 1)]);
+            assert_eq!(
+                p.edit("Item_Bomb", 64 + 20),
+                grants(&[("Item_BombBag_Small", 1), ("Item_Bomb", 20)]),
+                "{strength} held: no bracelet given"
+            );
+            assert_eq!(p.held(strength), 1, "{strength} kept");
+            assert_eq!(p.held("Item_Gauntlet_Goron"), i32::from(strength == "Item_Gauntlet_Goron"));
+        }
+        let p = PouchGame::new(&[]);
+        assert_eq!(
+            p.edit("Item_Bombchu", 64 + 5),
+            grants(&[("Item_BombBag_Small", 1), ("Item_Bombchu", 5)]),
+            "Bombchus: their bag, no bracelet"
+        );
+        let p = PouchGame::new(&[("Item_BombBag_Small", 1), ("Item_Bomb", 10)]);
+        assert_eq!(p.edit("Item_Bomb", 64 - 5), grants(&[("Item_Bomb", -5)]), "a removal gives nothing");
+        let p = PouchGame::new(&[]);
+        assert_eq!(p.edit("Item_DekuNut", 64 + 5), grants(&[("Item_NutBag_Small", 1), ("Item_DekuNut", 5)]));
+    }
 }
