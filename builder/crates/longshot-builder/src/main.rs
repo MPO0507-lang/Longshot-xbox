@@ -405,9 +405,12 @@ fn parse(args: &[String], dev: bool) -> std::result::Result<Args, Usage> {
             "from-source" if a.archive.is_none() && a.commit.is_none() => {
                 Some(Usage("from-source needs --archive <file> or --commit <40 hex>".into()))
             }
-            "from-source" if a.url.is_some() && a.archive.is_some() => {
-                Some(Usage("from-source: --url goes with --commit alone, not --archive".into()))
-            }
+            // (`--self` with `--archive`, `--commit` and `--url` is the hand-off of `from-source --commit`: the URL its
+            // archive was downloaded from, which `source.json` records)
+            "from-source" if a.url.is_some() && a.archive.is_some() && !(a.this && a.commit.is_some()) => Some(Usage(
+                "from-source: --url goes with --commit, not --archive (but with --self --commit, the hand-off's)"
+                    .into(),
+            )),
             "from-source" => need(&a.out, "--out"),
             #[cfg(debug_assertions)]
             "panic-test" => None,
@@ -1857,6 +1860,8 @@ mod tests {
             "from-source --commit 72beb786 --out v".into(),
             format!("from-source --commit {c} --out v --url http://example.org/o/r"),
             "from-source --archive a --url https://example.org/o/r --out v".into(),
+            "from-source --self --archive a --url https://example.org/o/r --out v".into(),
+            format!("from-source --archive a --commit {c} --url https://example.org/o/r --out v"),
             format!("from-source --commit {c} --out v --name ../x"),
             format!("from-source --commit {c} --out v --cache /c"),
         ] {
