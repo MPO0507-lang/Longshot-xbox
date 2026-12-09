@@ -586,9 +586,13 @@ RULES = [
     ("(long long)policy_rule::native_fadd_listed(VK_DRIVER_ID_AMD_PROPRIETARY, 0x7550, 0xFFFFFFFFu, true)", 0),
     ("(long long)[] { DeviceFacts f{}; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.device_id = 0x1114; f.driver_version = 0x8001a0; f.float32_atomic_add = true; f.windows = false; return device_policy(f).native_float_add; }()", 0),
     ("(long long)[] { DeviceFacts f{}; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.device_id = 0x1114; f.driver_version = 0x8001a0; f.float32_atomic_add = true; f.windows = true; return device_policy(f).native_float_add; }()", 1),
-    ("(long long)[] { DeviceFacts f{}; f.driver_id = VK_DRIVER_ID_MESA_RADV; f.device_id = 0x73ff; return device_policy(f).cached_page_table; }()", 1),
-    ("(long long)[] { DeviceFacts f{}; f.driver_id = VK_DRIVER_ID_MESA_RADV; f.device_id = 0x73bf; return device_policy(f).cached_page_table; }()", 0),
-    ("(long long)[] { DeviceFacts f{}; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.device_id = 0x73ff; return device_policy(f).cached_page_table; }()", 0),
+    *[("(long long)[] { DeviceFacts f{}; f.driver_id = VK_DRIVER_ID_MESA_RADV; f.device_id = 0x73ff; "
+       'f.device_name = "AMD Radeon RX 6600 XT (RADV NAVI23)"; f.driver_version = 0x6803001; '
+       f"f.device_type = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU; {change} return device_policy(f).cached_page_table; }}()", expected)
+      for change, expected in [("", 1), ("f.rebar = true;", 0), ('f.device_name = "AMD Radeon RX 6600M (RADV NAVI23)";', 0),
+                               ("++f.driver_version;", 0), ("f.device_id = 0x73bf;", 0),
+                               ("f.device_type = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;", 0),
+                               ("f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY;", 0)]],
     # (equal_depth_bias: 0 on discrete Battlemage 0xE2xx and Mesa ANV; 64 on older/integrated Intel Windows families)
     ("(long long)policy_rule::equal_depth_bias(VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS, 0xE20Cu)", 0),
     ("(long long)policy_rule::equal_depth_bias(VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS, 0xE20Bu)", 0),

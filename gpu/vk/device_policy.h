@@ -65,7 +65,7 @@ struct DeviceFacts {
     // then: VK_EXT_memory_budget's budgets, or without the extension VMA's own estimate, 80% of the heaps; 0: not known)
     uint64_t allowed_at_start = 0;
     uint64_t ram = 0;               // (physical RAM; 0: not known)
-    bool rebar = false;             // (a discrete card with a DEVICE_LOCAL | HOST_VISIBLE memory type on its VRAM heap; no rule reads it yet)
+    bool rebar = false;             // (a discrete card with a DEVICE_LOCAL | HOST_VISIBLE memory type on its largest VRAM heap)
     // CPU
     unsigned cpus_all = 0, cpus_usable = 0;   // (hardware_concurrency; usable_cpus, the affinity mask's count)
     unsigned cores_usable = 0;   // (longshot: usable_cores, the physical cores among those, SMT siblings counted once; 0 unknown)
@@ -846,7 +846,10 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.batch_submits = f.radv() && !f.radv_gcn() && !(f.rdna4() && f.discrete());
     p.mma_unroll_try = f.radv() || (f.rdna4() && f.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY);
     p.mma_stage_b_try = f.radv() && (f.sg32_stages & VK_SHADER_STAGE_COMPUTE_BIT);
-    p.cached_page_table = f.radv() && f.device_id == 0x73ff;
+    // 0x73ff is also used by mobile parts. Keep other models, drivers and large-BAR placements on the normal allocator.
+    p.cached_page_table = f.radv() && f.device_id == 0x73ff && f.discrete() && !f.rebar &&
+                          f.driver_version == VK_MAKE_API_VERSION(0, 26, 3, 1) &&
+                          std::strcmp(f.device_name, "AMD Radeon RX 6600 XT (RADV NAVI23)") == 0;
     p.global_table_loop = f.driver_id == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA && f.storage_buffer_array_dynamic_indexing;
     p.occ_copy = f.driver_id == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS && f.discrete();
     const bool amd_prop_compiler = f.amd_win() && f.driver_info && std::strstr(f.driver_info, "proprietary shader compiler");

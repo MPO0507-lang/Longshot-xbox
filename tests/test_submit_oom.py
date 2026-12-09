@@ -86,6 +86,8 @@ static bool budget_switch = true;
 static bool buffer_budget_on() { return budget_switch; }
 static int calls = 0;
 static int destroyed = 0;
+static bool checking_table = false;
+static void expect(bool ok, const char* what);
 static void vmaDestroyBuffer(void*, VkBuffer b, VmaAllocation) { used[b->heap] -= b->size; delete b; destroyed++; }
 
 // VMA's choice for VMA_MEMORY_USAGE_AUTO: a host-visible buffer the GPU reads (any usage but transfers) prefers DEVICE_LOCAL |
@@ -95,6 +97,14 @@ static void vmaDestroyBuffer(void*, VkBuffer b, VmaAllocation) { used[b->heap] -
 static VkResult vmaCreateBuffer(void*, const VkBufferCreateInfo* bi, const VmaAllocationCreateInfo* ai, VkBuffer* buffer,
                                 VmaAllocation* allocation, VmaAllocationInfo* info) {
     calls++;
+    if (checking_table) {
+        const auto usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        const bool preferred = dev.policy.cached_page_table && calls == 1;
+        const auto access = preferred ? VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT : VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
+        const auto required = access | VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+        expect(bi->usage == usage, "every table attempt supports shader addresses, storage and transfer writes");
+        expect((ai->flags & required) == required, "every table attempt requests mapped dedicated memory and its host access");
+    }
     *buffer = nullptr, *allocation = nullptr;
     int order[3] = {0, 2, 1};
     if (ai->flags & VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT) {
@@ -183,6 +193,7 @@ int main() {
     calls = 0;
     expect(arena(false) == 0 && calls == 1, "a device-only buffer: as before, one call");
 
+    checking_table = true;
     auto table = [] {
         VkBuffer b = nullptr;
         VmaAllocation a = nullptr;
@@ -195,6 +206,12 @@ int main() {
     dev.policy.cached_page_table = true;
     expect(table() == 1 && calls == 1, "cached coherent page table");
     heaps(0, 3740, 0);
+    budget_switch = false;
+    expect(table() == 1 && calls == 1, "switch off: the preferred table may exceed its heap budget");
+    budget_switch = true;
+    dev.memory_budget = false;
+    expect(table() == 1 && calls == 1, "without the budget extension: the preferred table may exceed its heap budget");
+    dev.memory_budget = true;
     expect(table() == 2 && calls == 2, "over-budget cached heap falls back");
     heaps(0, 0, 0);
     system_properties = VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
