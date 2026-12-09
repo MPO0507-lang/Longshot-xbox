@@ -181,7 +181,7 @@ fn the_buttons_drive_the_host_and_others_are_left_to_the_renderer() {
     fake::with(|f| f.nfc_tags = vec!["a.bin".into(), "b.bin".into()]);
     let mut d = Devices::default();
     d.refresh_nfc();
-    d.nfc_choice = 1;
+    d.nfc_tag = 2;
     asked();
     for key in ["tap_tag", "remove_tag", "scan_tag", "test_vibration", "restart", "quit"] {
         assert!(d.press(key), "{key}");
