@@ -7,12 +7,28 @@ export function readItems(read = files.textSync) {
     return checked(itemFiles().map((file) => ({ file, item: readItemFile(file, parsed(file, read(file))) })));
 }
 const itemFiles = () => assetFiles(files.list, dataDir(ITEMS), "item");
+export function namedFiles(it) {
+    const named = [
+        it.mesh,
+        it.shown,
+        ...it.tiers.flatMap((t) => [
+            ...(typeof t.icon === "object" ? [t.icon.file, t.icon.shadow] : [t.icon]),
+            t.mesh,
+            t.model?.gltf,
+            ...Object.values(t.model?.skin ?? {}),
+            ...Object.values(t.animations),
+            ...Object.values(t.effects).flatMap((e) => [e?.image, e?.mesh]),
+            t.shot?.mesh,
+            t.shot?.ice?.rig,
+        ]),
+    ];
+    return named.filter((f) => f !== undefined);
+}
 function checked(read) {
     checkCatalog(read);
     for (const { file, item: it } of read) {
-        const named = [it.mesh, ...it.tiers.flatMap((t) => [...(typeof t.icon === "object" ? [t.icon.file, t.icon.shadow] : [t.icon]), t.mesh, t.model?.gltf, ...Object.values(t.model?.skin ?? {}), ...Object.values(t.animations), ...Object.values(t.effects).flatMap((e) => [e?.image, e?.mesh])])];
-        for (const f of named)
-            if (f !== undefined && !files.exists(f))
+        for (const f of namedFiles(it))
+            if (!files.exists(f))
                 throw new Error(`${file}: names ${f}, which the campaign does not have`);
     }
     return read.map((r) => r.item);
@@ -28,6 +44,7 @@ export const isTier = (file, t) => {
     const game = gameItemOf(t);
     return game !== undefined ? file === game : file.endsWith(`_${gameId(t.id)}`);
 };
+export const isTierOf = (it, file, t) => file === tierGameName(it, t);
 export const gameItemOf = (tier) => tier.game ?? tier.takes;
 export const own = (tier) => gameItemOf(tier) ?? `${ITEMS_MOD}:${gameId(tier.id)}`;
 export function wordOf(mod) {
