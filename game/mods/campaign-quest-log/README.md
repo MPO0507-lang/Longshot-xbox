@@ -4,7 +4,7 @@ A submod of the campaign (`system/campaign-quest-log`): the game's own quest log
 goes by the **campaign's name** while the campaign is played. Only its name changes: the labels of the game's message
 files that say it (its menu's tab, the button guide's title, the "Open ..." guide of its banner, Navi's reference),
 each set to the text the campaign's data gives. The quests in it are the campaign's: each quest whose steps have a
-`log` is a challenge of the game's (the quests submod's `game/mods/campaign-quests/src/declare.ts`, [game/mods/campaign-quests/docs/quest.md](../quests/docs/quest.md)).
+`log` is a challenge of the game's (the quests submod's `game/mods/campaign-quests/src/declare.ts`, [game/mods/campaign-quests/docs/quest.md](../campaign-quests/docs/quest.md)).
 
 No window of its own: the game's screens show it. It is anchored at the campaign's `data/` (`anchor = "data"`), so
 another campaign carries it over its own file; with no campaign played, or a campaign with no such file, nothing is
@@ -36,7 +36,7 @@ own, copy the file and write your quest log's name in each `text`.
 | a label's `text` | `{ "<language>": "<text>" }` | required | Its text by language (`en`, `fr`, `pt-BR`...), at most 64 characters each. English is required: the languages left out read it |
 
 A note of your own may be written in any key beginning `x-`, and the file may name its schema for your editor
-(`"$schema": "<path to>/mods/quest-log/schemas/quest-log.schema.json"`). Anything else the file is not is refused when
+(`"$schema": "<path to>/game/mods/campaign-quest-log/schemas/quest-log.schema.json"`). Anything else the file is not is refused when
 it is read, naming what is wrong. The names of the game's files and labels are the game's own: a wrong one changes
 nothing in the game.
 
