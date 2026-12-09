@@ -228,7 +228,9 @@ export default {
 /// actor gone meanwhile and with one gone each time: each ended attachment gives its slot back, so every attach still
 /// takes one (none refused for want of a slot, none over the mods' limit). And one the game ends itself (its own bind
 /// of the child, made before the mod's) gives its slot back too, never detached: more than a mod's 16 at once, each a
-/// pot of its own that stays, are all taken.
+/// pot of its own that stays, are all taken. A mod at its limit attaches another in the very update where `attached`
+/// first says false of one the game ended: the end is seen there, not a frame later. Each attach is checked bound by
+/// the game, and each detach true and cleared by it.
 #[test]
 fn an_ended_attachment_gives_its_slot_back() {
     let s = Scratch::new("attach-again");
@@ -244,6 +246,7 @@ fn an_ended_attachment_gives_its_slot_back() {
         "test/t.test.js",
         format!(
             r#"import actors from "longshot/actors";
+import {{ update }} from "longshot/game";
 const past = async (game, assert, gone) => {{
     game.enterMap("test-field").setPlayer({{ life: 12, position: {{ x: 0, y: 0, z: 0 }} }})
       .setActor("link", {{ type: "Player", life: 12, maxLife: 12, position: {{ x: 0, y: 0, z: 0 }} }})
@@ -258,9 +261,13 @@ const past = async (game, assert, gone) => {{
       catch (e) {{ made = String(e?.message ?? e); }}
       if (made !== true) refused.push([i, made]);
       await game.frames(2);
-      actors.detach(pot.actor);
+      // (the game made the bind, and clears it at the detach)
+      if (!game.attached.live.some((a) => a.child === "pot")) refused.push([i, "not bound"]);
+      const cleared = game.attached.ended.length;
+      if (actors.detach(pot.actor) !== true) refused.push([i, "detach false"]);
       if (gone) game.setActor("rock" + i, {{ type: "Rock", file: "Obj_Rock_01", position: {{ x: 5, y: 0, z: 0 }} }});
       await game.frames(2);
+      if (game.attached.ended.length !== cleared + 1) refused.push([i, "not cleared"]);
       if (gone) game.removeActor("rock" + i);
       await game.frames(1);
     }}
@@ -290,6 +297,31 @@ export default {{
     }}
     assert.deepEqual(refused, [], "every attach took a slot: " + JSON.stringify(refused.slice(0, 2)));
   }},
+  "a mod at its 16 attaches another in the update that sees one ended by the game": async (game, assert) => {{
+    game.enterMap("test-field").setPlayer({{ life: 12, position: {{ x: 0, y: 0, z: 0 }} }})
+      .setActor("link", {{ type: "Player", life: 12, maxLife: 12, position: {{ x: 0, y: 0, z: 0 }} }});
+    for (let i = 0; i < 17; i++)
+      game.setActor("pot" + i, {{ type: "Pot", file: "Obj_Test_" + i, position: {{ x: 1 + i, y: 0, z: 0 }} }});
+    await game.frames(1);
+    const [link] = actors.list({{ type: "Player", limit: 1 }});
+    const pot = (i) => actors.list({{ file: "Obj_Test_" + i, limit: 1 }})[0].actor;
+    for (let i = 0; i < 16; i++)
+      assert.equal(actors.attach(pot(i), link.actor, {{ bone: "Head" }}), true, "pot " + i);
+    await game.frames(2);
+    assert.equal(game.attached.live.length, 16, "all 16 bound");
+    const first = pot(0), next = pot(16);
+    let got = null;
+    const sub = update.on(() => {{
+      if (got === null && !actors.attached(first)) {{
+        try {{ got = actors.attach(next, link.actor, {{ bone: "Head" }}); }}
+        catch (e) {{ got = String(e?.message ?? e); }}
+      }}
+    }});
+    game.holdActor("pot0");
+    await game.frames(3);
+    sub.off();
+    assert.equal(got, true, "the attach in that update: " + got);
+  }},
 }};"#,
             n = game_core::attach::SLOTS + 16
         ),
@@ -298,6 +330,11 @@ export default {{
     assert_eq!(status_of(&r, "attached and detached past the slots").status, Status::Passed, "{r:#?}");
     assert_eq!(status_of(&r, "the same with an actor gone each time").status, Status::Passed, "{r:#?}");
     assert_eq!(status_of(&r, "the game's own bind of each, never detached").status, Status::Passed, "{r:#?}");
+    assert_eq!(
+        status_of(&r, "a mod at its 16 attaches another in the update that sees one ended by the game").status,
+        Status::Passed,
+        "{r:#?}"
+    );
 }
 
 /// `player.attention()` through the script API: the fake game's Navi (`setAttention`) read as the list's snapshot of
