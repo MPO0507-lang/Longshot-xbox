@@ -136,6 +136,8 @@ struct Last {
     flags: Vec<Option<i64>>,
     keys: Vec<Option<bool>>,
     states: Vec<progress::State>,
+    /// `states()`' answer, made when the states change, not at each call.
+    answer: Json,
     at: i64,
     serial: u32,
 }
@@ -257,7 +259,8 @@ impl ProgressService {
                 });
             }
         }
-        self.last = Some(Last { flags, keys, states, at, serial });
+        let answer = states_answer(&states);
+        self.last = Some(Last { flags, keys, states, answer, at, serial });
     }
 }
 
@@ -275,7 +278,7 @@ impl Services {
 
     /// The frame's part of the reads, and `changed` fired: after the frame's other events (order 35).
     pub(crate) fn progress_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
-        let listened = scripts.listened(EventId::ProgressChanged as u16);
+        let listened = self.heard(scripts, EventId::ProgressChanged, "state.read");
         // (no mod listening and nothing under way: the frame's usual case reads nothing, the game's mode included; a
         // save's change is still seen, by its serial, at the next read)
         let p = self.progress.get_mut();
@@ -421,11 +424,14 @@ impl ProgressApi for Services {
                 None => {}
             }
         }
-        let states = p.last.as_ref().map_or_else(Vec::new, |l| {
-            l.states.iter().map(|s| serde_json::Value::String(s.key().to_owned())).collect()
-        });
-        Json::tree(serde_json::Value::Array(states))
+        Ok(p.last.as_ref().map_or_else(|| states_answer(&[]), |l| l.answer.clone()))
     }
+}
+
+/// The states as `states()` answers them: their keys, in the catalogue's order.
+fn states_answer(states: &[progress::State]) -> Json {
+    let keys = states.iter().map(|s| serde_json::Value::String(s.key().to_owned())).collect();
+    Json::tree(serde_json::Value::Array(keys)).expect("a flat list")
 }
 
 #[cfg(test)]

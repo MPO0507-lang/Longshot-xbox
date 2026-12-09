@@ -817,6 +817,41 @@ update.on(async () => {
 }
 
 #[test]
+fn a_listener_without_its_permission_does_not_keep_the_progress_reads_going() {
+    // (state.read taken back while changed's listener stays: the game must not read for it, else a change made
+    // meanwhile is read and told to no one, and never told once the permission is back)
+    let s = a_mod(
+        "progress-revoked",
+        r#"import { changed } from "longshot/progress";
+import log from "longshot/log";
+const POE = "chest.hyrule_field.north_poe_chest";
+changed.on((e) => {
+  const poe = e.lines.find((l) => l.id === POE);
+  log.info(`changed ${e.lines.length > 400 ? "all" : "some"}` + (poe ? ` poe ${poe.previous}->${poe.state}` : ""));
+});"#,
+        r#"export default {
+  "a change made while the permission is away is told once it is back": async (game, assert) => {
+    game.enterMap("test-field");
+    game.saveGame(0);
+    game.loadSlot(0);
+    await game.frames(120);
+    game.revoke("state.read");
+    await game.frames(10);
+    game.setFlag("IsGet.Weapon_Sword_Master", true);
+    await game.frames(150);
+    game.grant("state.read");
+    await game.frames(150);
+    const said = game.logs.map((l) => l.text).filter((t) => t.startsWith("changed "));
+    assert.deepEqual(said, ["changed all poe null->locked", "changed some poe locked->available"], game.logs.map((l) => l.text).join("\n"));
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "a change made while the permission is away is told once it is back");
+    assert_eq!(t.status, Status::Passed, "{r:#?}");
+}
+
+#[test]
 fn songs_played_their_filter_and_a_flag_bound_to_how() {
     let s = a_mod(
         "songs",

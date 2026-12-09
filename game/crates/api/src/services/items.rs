@@ -721,10 +721,11 @@ impl Services {
     }
 
     fn items_listened(&self, scripts: &dyn ScriptHost) -> bool {
+        // (a listener counts when its mod may be told: one whose items.read was taken back keeps no watch going)
         self.held_by_any_p(Permission::ItemsRead)
-            && (scripts.listened(EventId::ItemsChecked as u16)
-                || scripts.listened(EventId::ItemsChecksReset as u16)
-                || scripts.listened(EventId::ItemsGranted as u16))
+            && [EventId::ItemsChecked, EventId::ItemsChecksReset, EventId::ItemsGranted]
+                .into_iter()
+                .any(|ev| self.heard(scripts, ev, "items.read"))
     }
 
     /// Apply changes in subscriptions made later in the frame, before the next game update.
