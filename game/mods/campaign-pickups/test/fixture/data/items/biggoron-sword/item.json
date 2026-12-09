@@ -1,0 +1,12 @@
+{
+  "format": "flame.item/1",
+  "x-model": "The game's own: the Giant's Knife (Medigoron sells it), then the Biggoron's Sword, which Biggoron forges for the Claim Check at the end of the adult trade sequence.",
+  "x-not-yet": "The knife breaks after some hits (Item_Sword_BrokenGiant); Biggoron takes three days; the knife's purchase is the shop's.",
+  "id": "biggoron-sword",
+  "kind": "weapon",
+  "from": "Item_Sword_Giant",
+  "tiers": [
+    { "id": "giants-knife", "game": "Item_Sword_Giant" },
+    { "id": "biggorons-sword", "game": "Item_Sword_Biggoron", "upgrade": { "cost": { "items": { "Item_ClaimCheck": 1 } } } }
+  ]
+}

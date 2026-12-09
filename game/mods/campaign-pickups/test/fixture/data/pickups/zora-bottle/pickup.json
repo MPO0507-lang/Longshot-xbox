@@ -1,0 +1,10 @@
+{
+  "format": "flame.pickup/1",
+  "id": "zora-bottle",
+  "x-what": "An empty bottle by the pool of Zora's Domain, where Nessa prays at night: a pickup in one of the game's own maps (at), there for the campaign's playthrough only, taken once. Its place: by the path into the domain from Zora's River, read in a run (2026-12-04: Link 3 m before it at 5.5, 103.87, -29.2). A game map's position is the map's own, height and all (y about 104 here), set on its navmesh.",
+  "gives": "Item_Bottle",
+  "name": { "en": "Empty Bottle", "fr": "Flacon vide" },
+  "getMessage": { "en": "You got an Empty Bottle!\nSomeone by the pool must have lost it.", "fr": "Vous obtenez un flacon vide !\nQuelqu'un l'a perdu près du bassin." },
+  "flag": "ZoraBottleTaken",
+  "at": { "map": "ZoraDomain", "position": [5.5, 103.9, -26.5], "age": "child" }
+}

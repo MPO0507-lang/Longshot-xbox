@@ -1,0 +1,27 @@
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+# The campaign's pickups: a submod of the campaign (inline, game/mods/campaign-pickups), anchored at the campaign's data folder so
+# it makes the pickups of whichever campaign it is played with (data/pickups: game/mods/campaign-pickups/docs/pickup.md). Its content module
+# makes each pickup a copy of the game's piece of heart (`Obj_<word>_<Id>`, this mod's word) with its item's model,
+# pouch entry and texts; the maps lay them (game/campaign-lib/src/pickups/pickup.ts: pickupItem). Its entry swaps
+# a taken copy for the item it gives, keeps a pickup that `appears` there by its flags, sets one with `at` at its place
+# of a game map (spawned while Link is there, until it is taken), and tells the items submod which copies lie in a
+# tier's mesh. Its reader (game/campaign-lib/src/pickups/pickup.ts) is shared source: the maps import it to place
+# the pickups.
+id = "system/campaign-pickups"
+name = "Mapmaking toolbox: Pickups"
+version = "0.1.0"
+description = "The campaign's pickups: items lying in its maps, taken as the game's piece of heart is."
+author = "Longshot"
+license = "GPL-3.0-or-later"
+api = "0.1"
+runtime = "js"
+anchor = "data"
+content = "src/content.ts"
+entry = "src/main.ts"
+permissions = ["actors.read", "actors.spawn", "content.add", "items.grant", "items.read", "state.read", "storage"]
+dependencies = ["system/campaign-flags >= 0.1.0", "system/campaign-items >= 0.1.0"]
+multiplayer = "all"
+system = { enabled = "with-mods", required = false }
+
+[game]
+builds = ["*"]

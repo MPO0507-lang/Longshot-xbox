@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "packages": [
+    {
+      "name": "@longshot/campaign-lib",
+      "version": "0.1.0",
+      "license": "GPL-3.0-or-later",
+      "sha256": "40d5905174c538083f4c0ba935e1c92075ffbfd220403486fdd67ae9a88e0db1",
+      "files": [
+        "dist/data/files.d.ts",
+        "dist/data/files.js",
+        "dist/data/ground.d.ts",
+        "dist/data/ground.js",
+        "dist/data/load.d.ts",
+        "dist/data/load.js",
+        "dist/data/mods.d.ts",
+        "dist/data/mods.js",
+        "dist/data/read.d.ts",
+        "dist/data/read.js",
+        "dist/flags/client.d.ts",
+        "dist/flags/client.js",
+        "dist/items/catalog.d.ts",
+        "dist/items/catalog.js",
+        "dist/items/item.d.ts",
+        "dist/items/item.js",
+        "dist/pickups/pickup.d.ts",
+        "dist/pickups/pickup.js"
+      ]
+    }
+  ],
+  "imports": {
+    "@longshot/campaign-lib/data/ground": "vendor/@longshot/campaign-lib@0.1.0/dist/data/ground.js",
+    "@longshot/campaign-lib/data/load": "vendor/@longshot/campaign-lib@0.1.0/dist/data/load.js",
+    "@longshot/campaign-lib/data/read": "vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js",
+    "@longshot/campaign-lib/flags/client": "vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js",
+    "@longshot/campaign-lib/items/catalog": "vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js",
+    "@longshot/campaign-lib/items/item": "vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js",
+    "@longshot/campaign-lib/pickups/pickup": "vendor/@longshot/campaign-lib@0.1.0/dist/pickups/pickup.js"
+  }
+}

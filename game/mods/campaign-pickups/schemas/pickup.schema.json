@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://longshot.magicbean.dev/schemas/campaign/pickup.schema.json",
+  "title": "flame.pickup/1",
+  "description": "An item of the game's lying in a campaign map, or at a place of one of the game's own maps, taken as a piece of heart is. game/mods/campaign-pickups/docs/pickup.md. Read by game/campaign-lib/src/pickups/pickup.ts, which is the reference: this schema is for editors.",
+  "type": "object",
+  "required": ["format", "id", "gives", "name", "getMessage", "flag"],
+  "patternProperties": { "^x-": {} },
+  "additionalProperties": false,
+  "$defs": {
+    "text": {
+      "oneOf": [
+        { "type": "string", "maxLength": 200 },
+        {
+          "type": "object",
+          "required": ["en"],
+          "propertyNames": { "pattern": "^[a-z]{2}(-[A-Z]{2})?$" },
+          "additionalProperties": { "type": "string", "maxLength": 200 }
+        }
+      ]
+    }
+  },
+  "properties": {
+    "$schema": { "type": "string" },
+    "format": { "const": "flame.pickup/1" },
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 24 },
+    "gives": { "description": "What Link gets: the game's item (Item_Gauntlet_Goron, a capital first) or a tier of the campaign's by its id (rare-metal); a lower-case name that is no tier is refused at the start", "anyOf": [{ "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$" }, { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$" }] },
+    "appears": { "description": "The campaign flag it lies there only once set; else from the start", "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$" },
+    "name": { "$ref": "#/$defs/text" },
+    "getMessage": { "$ref": "#/$defs/text" },
+    "description": { "$ref": "#/$defs/text" },
+    "flag": { "description": "The campaign flag set once it is taken", "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$" },
+    "at": {
+      "description": "Where it lies in one of the game's own maps (the pickups runtime sets it there while Link is in that map, at that age, until it is taken); left out: a campaign map lays it with an empty (pickup = \"<id>\")",
+      "type": "object", "required": ["map", "position"], "patternProperties": { "^x-": {} }, "additionalProperties": false,
+      "properties": {
+        "map": { "description": "The game map's name (ZoraDomain), a capital first: the campaign's own maps (lower case) lay pickups with an empty", "type": "string", "pattern": "^[A-Z][A-Za-z0-9_]{0,62}$" },
+        "position": { "description": "Where, in the map's units: [x, y, z], as player.state().position gives it standing there", "type": "array", "items": { "type": "number", "minimum": -100000, "maximum": 100000 }, "minItems": 3, "maxItems": 3 },
+        "age": { "description": "Which of the map's two versions: Link's age there (both when left out)", "enum": ["child", "adult", "both"] }
+      }
+    }
+  }
+}
