@@ -524,7 +524,7 @@ impl DocOptions {
         let was = t;
         t.forget(engine_rules::Rung::DlssModel);
         t.lowered |= engine_rules::MODEL_CHOSEN;
-        t != was && self.put("auto_steps", &t.text())
+        t != was && self.put_saved("auto_steps", &t.text())
     }
 
     /// The renderer's facts taken by the game's rules, at the game's frame ([`frame`]): once the card is known (its
@@ -672,15 +672,16 @@ impl DocOptions {
         use engine_rules::Rung;
         let int = |k: &str| self.line(k).map_or(0, |t| options_store::atoi(&t));
         let mut t = engine_rules::Tuning::parse(&self.line("auto_steps").unwrap_or_default());
-        // (Sharpness is the preset's row, Auto's while the preset is; the DLSS model no preset's, its K alone Auto's;
-        // neither when this run sets it, --set or LONGSHOT_SET)
+        // (Sharpness is the preset's row, Auto's while the preset is; the DLSS model no preset's, its K alone Auto's
+        // unless the player chose it; none of them, the Render resolution either way, when this run sets it, --set or
+        // LONGSHOT_SET: the run's value is never taken off)
         let lowers = |r| match r {
             Rung::Sharpness => int("sharpness") > 0 && !self.set_by_run("sharpness"),
             Rung::DlssModel => {
                 engine_rules::dlss_model_lowers(running, int("dlss_model"), model_held)
                     && !self.set_by_run("dlss_model")
             }
-            Rung::Resolution => false,
+            Rung::Resolution => !self.set_by_run("resolution"),
         };
         match engine_rules::auto_tune(load, running, res, &mut t, lowers) {
             None => false,
@@ -906,7 +907,7 @@ impl DocOptions {
             // still holds the CNN it set; a run's --set or LONGSHOT_SET left over it. No preset sets that row, the tier's
             // lines put Sharpness back)
             let mut t = engine_rules::Tuning::parse(&self.line("auto_steps").unwrap_or_default());
-            if tier && t.lowered & !engine_rules::MODEL_CHOSEN != 0 {
+            if (tier || preset == engine_rules::AUTO_PRESET) && t.lowered & !engine_rules::MODEL_CHOSEN != 0 {
                 let saved = self.file_line("dlss_model").map_or(0, |v| options_store::atoi(&v));
                 if t.has_lowered(engine_rules::Rung::DlssModel) && saved == engine_rules::DLSS_MODEL_CNN {
                     self.put_saved("dlss_model", "0");
@@ -1785,6 +1786,36 @@ mod tests {
         run.take_facts();
         assert!(has_line(&run, "dlss_model=0") && !has_line(&run, "resolution=3"), "{}", run.text());
         assert_eq!(run.line("sharpness").as_deref(), Some("40"), "the run's Sharpness kept");
+        // (each rung's value set by this run, the last rung reached: none taken, the run's values kept over the file)
+        let run_sets = |k: &str, v: &str| vec![(k.to_owned(), v.to_owned())];
+        fake_set(Some(caps.clone()), Some(over(12)));
+        let sharp = doc(
+            "quality_preset=6\nauto_for=00000000000000ab\nauto_steps=2,1,2\ndlss=1\nresolution=6\nsharpness=40\ndlss_model=4\n",
+            &run_sets("sharpness", "40"),
+        );
+        sharp.take_facts();
+        assert!(sharp.set_by_run("sharpness") && sharp.line("sharpness").as_deref() == Some("40"), "{}", sharp.text());
+        assert!(has_line(&sharp, "auto_steps=2,1,2"), "nothing lowered: {}", sharp.text());
+        fake_set(Some(caps.clone()), Some(over(13)));
+        let model = doc(
+            "quality_preset=6\nauto_for=00000000000000ab\ndlss=1\nresolution=3\nsharpness=40\ndlss_model=0\n",
+            &run_sets("dlss_model", "0"),
+        );
+        model.take_facts();
+        assert!(
+            model.set_by_run("dlss_model") && !has_line(&model, "resolution=3"),
+            "a step, not the model: {}",
+            model.text()
+        );
+        assert!(has_line(&model, "dlss_model=0"), "{}", model.text());
+        fake_set(Some(caps.clone()), Some(over(14)));
+        let res = doc(
+            "quality_preset=6\nauto_for=00000000000000ab\nauto_steps=0,1,2\ndlss=1\nresolution=3\nsharpness=40\ndlss_model=4\n",
+            &run_sets("resolution", "3"),
+        );
+        res.take_facts();
+        assert!(res.set_by_run("resolution") && res.line("resolution").as_deref() == Some("3"), "{}", res.text());
+        assert!(has_line(&res, "sharpness=0"), "the next rung instead: {}", res.text());
         // (the hardware changed under Auto: the DLSS model it lowered back to K on the Auto path alone; no verdict in
         // play yet, else its first rung, the DLSS model, would be lowered again at once)
         let none_yet = LsRendererStatus { auto_load_serial: 7, ..Default::default() };

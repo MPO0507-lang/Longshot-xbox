@@ -43,7 +43,7 @@ void auto_tune_measure(double gpu_ms, double draws, double fps) {
     // on below, and the effective picture can still follow an upscaler's own stops, as on any PC)
     if (auto_choice.deck != ::gpu_clock::kNotDeck) {
         static bool said = false;
-        if (!said) said = true, logf("vk: Auto (this PC): on a Deck the Render resolution is not stepped in play: its row holds where Auto put it");
+        if (!said) said = true, logf("vk: Auto (this PC): on a Deck nothing is lowered or stepped in play (the DLSS model, the Render resolution, Sharpness): its rows hold where Auto put them");
     }
     // (the windows gathered at another Render resolution, upscaler, Sharpness or DLSS model, the rungs the game's tuning
     // lowers, measure another picture: gathered again, so each rung waits a whole measurement before the next. Nor do the

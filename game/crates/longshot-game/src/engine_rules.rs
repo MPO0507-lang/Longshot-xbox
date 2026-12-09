@@ -360,7 +360,7 @@ impl Load {
 pub const AUTO_MAX_STEPS: i64 = 2;
 
 /// A setting Auto (this PC)'s tuning lowers when frames are missed and the GPU is why ([`AUTO_RUNGS`]). Measured at
-/// 4K in Hyrule Field on an RTX 5080, where 67 % to 100 % Render resolution cost 0.3 ms of a 3.9 ms frame at 1080p.
+/// 4K in Hyrule Field on an RTX 5080, where 67 % to 100 % Render resolution cost 0.3 ms of a 3.9 ms frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rung {
     /// Sharpness to 0 % (the tier's 30 to 50 %): 0.2 ms.
@@ -519,7 +519,8 @@ pub fn step(u: i64, v: i64, dir: i64) -> i64 {
 }
 
 /// Auto (this PC)'s tuning in play (the renderer's `auto_settings.h` rules, the game's now): `u` the upscaler that runs,
-/// `res` the Render resolution, `lowers` whether a rung other than the Render resolution would change anything now (its
+/// `res` the Render resolution, `lowers` whether a rung may move now (for the Render resolution: not set by this run,
+/// either way; for the others: would change anything, its
 /// value Auto's own, not the player's). Where frames are missed and the GPU is why, the first of [`AUTO_RUNGS`] that
 /// can go lower does, one a measurement: the Render resolution one step smaller, at most [`AUTO_MAX_STEPS`]. With room
 /// to spare and no step down before, one step larger, up to [`best_step`] (the rungs' way back up is the reverse order,
@@ -539,7 +540,7 @@ pub fn auto_tune(load: Load, u: i64, res: i64, t: &mut Tuning, lowers: impl Fn(R
     let down = (load == Load::Over)
         .then(|| {
             AUTO_RUNGS.into_iter().find(|&r| match r {
-                Rung::Resolution => can_lighter && (undo_up || (t.ups() == 0 && t.steps < AUTO_MAX_STEPS)),
+                Rung::Resolution => can_lighter && lowers(r) && (undo_up || (t.ups() == 0 && t.steps < AUTO_MAX_STEPS)),
                 Rung::DlssModel if t.model_chosen() => false,
                 _ => !undo_up && !t.has_lowered(r) && lowers(r),
             })
@@ -563,7 +564,7 @@ pub fn auto_tune(load: Load, u: i64, res: i64, t: &mut Tuning, lowers: impl Fn(R
             Tuned::Lower(r)
         }
         (Load::CpuBound, None) => Tuned::CpuBound,
-        (Load::Room, None) if can_heavier && !t.went_down && t.steps < AUTO_MAX_STEPS => {
+        (Load::Room, None) if can_heavier && !t.went_down && t.steps < AUTO_MAX_STEPS && lowers(Rung::Resolution) => {
             t.steps += 1;
             Tuned::Step(heavier)
         }
@@ -662,7 +663,7 @@ mod tests {
 
     #[test]
     fn autos_tuning_steps_at_most_twice_and_never_back_up() {
-        let none = |_| false;
+        let none = |r| r == Rung::Resolution;
         let mut t = Tuning::default();
         // (the game's own at 100 %: frames missed with the GPU the cause, one step lighter, 75 %)
         assert_eq!(auto_tune(Load::Over, up::GAME, 1, &mut t, none), Some(Tuned::Step(2)));
@@ -746,7 +747,7 @@ mod tests {
             Some(Tuned::Lower(Rung::Sharpness)),
             "no lighter step left: Sharpness"
         );
-        let none = |_| false;
+        let none = |r| r == Rung::Resolution;
         let mut t = Tuning::default();
         assert_eq!(
             auto_tune(Load::Over, up::GAME, 1, &mut t, none),
