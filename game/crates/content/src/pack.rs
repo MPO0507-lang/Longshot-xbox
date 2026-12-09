@@ -2027,6 +2027,57 @@ mod tests {
         assert_eq!(made.map(|_| ()), Err(PackError::NotInDonor { member: names[1].clone() }));
     }
 
+    /// A donor pack of Obj_D whose component (ManyRef) lists the files `listed` of `files` (by index), and has `files`.
+    fn donor_of(files: &[(&str, &[u8])], listed: &[usize]) -> Vec<u8> {
+        const COMP: &str = "Component/Many/Obj_D.game__component__Many.bgyml";
+        let list = Node::Array(listed.iter().map(|&i| Node::string(&member_work(files[i].0).unwrap())).collect());
+        let param = file(dict(&[("Components", dict(&[("ManyRef", Node::string(&format!("?{COMP}")))]))]));
+        let comp = file(dict(&[("Files", list)]));
+        let mut members: Vec<(&str, &[u8])> =
+            vec![("Actor/Obj_D.engine__actor__ActorParam.bgyml", &param), (COMP, &comp)];
+        members.extend_from_slice(files);
+        sarc::build(&members).unwrap()
+    }
+
+    /// A new actor with an add of ManyRef from Obj_D, its donor served as `first` at the first read and `second` after.
+    fn make_with_donor_reads(first: Vec<u8>, second: Vec<u8>) -> Result<(), &'static str> {
+        let mut reads = 0;
+        let mut read = |rel: &str| {
+            (rel == "pack:Obj_D").then(|| {
+                reads += 1;
+                if reads == 1 { first.clone() } else { second.clone() }
+            })
+        };
+        let spec = b"longshot content pack 1\nname Obj_N\nfrom Obj_A\nadd-from Many Obj_D\n";
+        make(&base_pack(), spec, &mut read).map(|_| ()).map_err(|e| e.code())
+    }
+
+    const F0: &str = "Component/Many/F0.game__many__M.bgyml";
+    const F1: &str = "Component/Many/F1.game__many__M.bgyml";
+    const F2: &str = "Component/Many/F2.game__many__M.bgyml";
+
+    /// An add whose donor, replaced between the plan and the copy, has the same files with one of another size: the
+    /// bytes counted are not those copied, so it is refused as a donor changed.
+    #[test]
+    fn an_add_whose_donor_file_changes_size_before_its_copy_is_refused() {
+        let first = donor_of(&[(F0, b"x"), (F1, b"y")], &[0, 1]);
+        let second = donor_of(&[(F0, b"x"), (F1, b"yyyyyyyy")], &[0, 1]);
+        assert_eq!(make_with_donor_reads(first, second), Err("pack.donor_changed"));
+    }
+
+    /// An add whose donor, replaced between the plan and the copy, keeps every planned file but its component now
+    /// names another (F2 for F1): copying the planned files would leave the component naming a file the pack lacks,
+    /// so it is refused as a donor changed.
+    #[test]
+    fn an_add_whose_donor_changes_what_its_component_needs_before_its_copy_is_refused() {
+        let first = donor_of(&[(F0, b"x"), (F1, b"y")], &[0, 1]);
+        let second = donor_of(&[(F0, b"x"), (F1, b"y"), (F2, b"z")], &[0, 2]);
+        assert_eq!(make_with_donor_reads(first, second), Err("pack.donor_changed"));
+        // (the same donor at both reads: made)
+        let same = donor_of(&[(F0, b"x"), (F1, b"y")], &[0, 1]);
+        assert_eq!(make_with_donor_reads(same.clone(), same), Ok(()));
+    }
+
     /// An add whose donor component names more files than a pack takes (the component and its 512 files: 513 writes,
     /// 514 with the new ActorParam): refused as too many files before any is copied out of the donor.
     #[test]
