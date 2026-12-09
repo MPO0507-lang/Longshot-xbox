@@ -20,7 +20,9 @@ names, as `content.read.placements` takes them. A reference stands where an id w
 flag `IsTreasureBoxOpen.@...`. Each reader resolves the text against the player's own game files before reading it
 (`resolve`: the game's service through its content reader, the modtool ops through the builder's romfs);
 `Catalogue::read` refuses a text with a reference left. A reference the player's game does not have is written 0: its
-line is never done, and its effects are dropped so it is never marked. The tests resolve against made-up ids
+line is never done, and its effects are dropped so it is never marked. The game reads the maps as its mods change them,
+the modtool ops the game's own: a mod that adds a placement of the same actor to a map, with a smaller id, moves a
+rank in the game only. The tests resolve against made-up ids
 (`test_placements`).
 
 - `#chapter <n>`: the story's chapters, numbered from 0 in order (names: the string `chapter.<n>`).

@@ -276,12 +276,13 @@ pub(crate) fn run(op: Op, args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) 
         }
         Op::SaveProgressMark => {
             let a = Args::parse("save-progress-mark", args, &[], &[])?;
-            let [slot, line] = a.at_most("save-progress-mark", 2)? else {
-                return Err(Error::Usage("mod save-progress-mark <slot> <line>".into()));
+            let [slot, line, revision] = a.at_most("save-progress-mark", 3)? else {
+                return Err(Error::Usage("mod save-progress-mark <slot> <line> <revision>".into()));
             };
             let slot = number(slot, "slot")?;
-            let line = line.clone();
-            let r = perform(cx, ops::Op::SaveProgressMark(ops::SaveProgressMarkArgs { slot, line: line.clone() }))?;
+            let (line, revision) = (line.clone(), revision.clone());
+            let args = ops::SaveProgressMarkArgs { slot, line: line.clone(), revision };
+            let r = perform(cx, ops::Op::SaveProgressMark(args))?;
             out.line(format!("line {line} marked done in slot {slot}; the save before is {}", s(&r, "backup")));
             out.result(r);
         }

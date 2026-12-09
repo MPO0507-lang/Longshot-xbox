@@ -108,7 +108,7 @@ fn the_kinds_rewards_and_areas_keep_their_order_and_names() {
             "Minigames",
             "Trades",
             "Chests",
-            "Pieces of Heart",
+            "Pieces of Heart and containers",
             "Great Fairies",
             "Magic beans",
             "Big Poes",

@@ -42,7 +42,8 @@ pub(crate) fn catalogue(cx: &BuilderCx<'_>) -> Result<progress::Catalogue, OpErr
 }
 
 /// The ids of each (map, actor)'s placements in `romfs`: each map's `Banc/<folder>/<map>_Dynamic` and `_Static` files,
-/// read as `content.read.placements` reads them in the game. A map the romfs lacks has none.
+/// read as `content.read.placements` reads them in the game. A map the romfs lacks, or one it can't read, has none:
+/// its lines are never done, as in the game, rather than the whole op failing.
 fn read_placements(romfs: &dyn Romfs, wanted: &[(String, String)]) -> Result<progress::Placements, OpError> {
     let files = romfs.files().map_err(|e| failed(format!("the game's files: {e}")))?;
     let mut decoder = crate::cmd::data::decoder(romfs).map_err(|e| failed(e.to_string()))?;
@@ -55,15 +56,16 @@ fn read_placements(romfs: &dyn Romfs, wanted: &[(String, String)]) -> Result<pro
         for layer in ["Dynamic", "Static"] {
             let name = format!("/{map}_{layer}.bcett.byml.zs");
             let Some(rel) = files.iter().find(|f| f.starts_with("Banc/") && f.ends_with(&name)) else { continue };
-            let bad = |e: &dyn std::fmt::Display| failed(format!("{rel}: {e}"));
-            let data = romfs.read(rel).map_err(|e| bad(&e))?;
-            let data = decoder.unpack(&data, rel).map_err(|e| bad(&e))?;
+            let Ok(data) = romfs.read(rel) else { continue };
+            let Ok(data) = decoder.unpack(&data, rel) else { continue };
             for &actor in &actors {
                 let q = content::read::PlacementQuery { layer, file: Some(rel), param: None, actor: Some(actor) };
                 let (mut json, mut count) = (String::from("["), 0);
-                content::read::placements_json(&data, &q, &mut json, &mut count).map_err(|e| bad(&e))?;
+                if content::read::placements_json(&data, &q, &mut json, &mut count).is_err() {
+                    continue;
+                }
                 json.push(']');
-                let rows: Vec<Value> = serde_json::from_str(&json).map_err(|e| bad(&e))?;
+                let Ok(rows) = serde_json::from_str::<Vec<Value>>(&json) else { continue };
                 let ids = out.entry((map.to_owned(), actor.to_owned())).or_default();
                 ids.extend(rows.iter().filter_map(|r| u64::from_str_radix(r["id"].as_str()?, 16).ok()));
             }
@@ -129,6 +131,15 @@ fn read_save(file: &Path) -> Result<Vec<u8>, OpError> {
     Ok(d)
 }
 
+/// Which save `save_progress` read: its file and its bytes, hashed (FNV-1a, 64 bits), as hex. A mark names it.
+fn revision(file: &Path, d: &[u8]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in file.as_os_str().as_encoded_bytes().iter().chain(&[0]).chain(d) {
+        h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
 /// Every line of the catalogue, its texts in the language asked for (English by default, and where that language has
 /// none) and its state in the slot's save.
 pub(crate) fn save_progress(profile: &Path, c: &progress::Catalogue, a: &SaveProgressArgs) -> Result<Value, OpError> {
@@ -172,14 +183,19 @@ pub(crate) fn save_progress(profile: &Path, c: &progress::Catalogue, a: &SavePro
         .iter()
         .map(|n| json!({ "key": n, "value": c.stats.get(n).and_then(|h| s.values.get(h)) }))
         .collect();
-    // (the slot's caption, beside its save: where the save was made, for the file list)
+    // (the slot's caption, beside its save: where the save was made, for the file list; a regular file only, as the
+    // save: opening a pipe would wait for a writer while the save lock is held)
+    let caption = file.with_file_name("caption.sav");
     let mut head = vec![];
-    let saved_area = fs::File::open(file.with_file_name("caption.sav"))
-        .and_then(|f| f.take(progress::CAPTION_READ as u64).read_to_end(&mut head))
+    let saved_area = fs::metadata(&caption)
         .ok()
+        .filter(fs::Metadata::is_file)
+        .and_then(|_| fs::File::open(&caption).ok())
+        .and_then(|f| f.take(progress::CAPTION_READ as u64).read_to_end(&mut head).ok())
         .and_then(|_| progress::caption_area(&head));
     Ok(json!({
         "file": file.display().to_string(),
+        "revision": revision(&file, &d),
         "chapters": (0..c.chapters).map(|n| text(&format!("chapter.{n}"))).collect::<Vec<_>>(),
         "places": places,
         "areas": named(&mut progress::AREA_ORDER.iter().copied(), "place"),
@@ -200,11 +216,31 @@ pub(crate) fn save_progress_mark(
 ) -> Result<Value, OpError> {
     let (_, item) = c.line(&a.line).ok_or_else(|| OpError::new("bad_args", format!("no line {}", a.line)))?;
     let (_saves, file) = locked_save(profile, a.slot)?;
+    let backups = profile.join("saves").join("progress-backups");
+    leftovers_removed(file.parent().unwrap_or(profile), "progress.sav.");
+    leftovers_removed(&backups, "-progress.sav.");
     let before = read_save(&file)?;
+    // (another uid's slot made the newest since the read, a copy or an import, or this save written meanwhile)
+    if revision(&file, &before) != a.revision {
+        return Err(OpError::refused("The save changed since it was read: read it again, then mark the line."));
+    }
     let after = progress::complete(&before, item).map_err(|e| OpError::refused(e.to_string()))?;
-    let backup = new_backup(&profile.join("saves").join("progress-backups"), a.slot, &before)?;
-    build_core::fsx::write_atomic(&file, &after).map_err(|e| failed(e.to_string()))?;
+    let backup = new_backup(&backups, a.slot, &before)?;
+    build_core::fsx::write_atomic(&file, &after)
+        .map_err(|e| failed(format!("{e} (the save before is kept: {})", backup.display())))?;
     Ok(json!({ "backup": backup.display().to_string() }))
+}
+
+/// The temporary files a mark cut short left in `dir` (write_atomic's or a backup's: `<..><part><pid>-<n>.tmp`),
+/// removed: the save lock is held, so none is another mark's under way, and a slot's copy would carry them.
+fn leftovers_removed(dir: &Path, part: &str) {
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let n = e.file_name();
+        let n = n.to_string_lossy();
+        if n.contains(part) && n.ends_with(".tmp") && e.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
 }
 
 /// `d` written as a new file in `dir`, never over an earlier backup: `<ms>-slot_NN-progress.sav`, `-2`… then. The
@@ -228,12 +264,17 @@ fn new_backup(dir: &Path, slot: u8, d: &[u8]) -> Result<PathBuf, OpError> {
 
 /// Whether the game left a save journal to replay (`saves/save-work/*.journal`): it writes its saves through one and
 /// puts them in place again from it at its next start. A `save-work` that is there but can't be read counts as one,
-/// as build_core's user folder counts it.
+/// as build_core's user folder counts it, and so does an entry the listing can't read (it may be one).
 fn pending_journal(profile: &Path) -> bool {
     match fs::read_dir(profile.join("saves").join("save-work")) {
-        Ok(rd) => rd.flatten().any(|e| e.path().extension().is_some_and(|x| x == "journal")),
+        Ok(rd) => any_journal(rd.map(|e| e.map(|e| e.file_name()))),
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
+}
+
+/// Whether a listing's names have a `.journal`, an entry the listing could not read counting as one.
+fn any_journal(mut names: impl Iterator<Item = std::io::Result<std::ffi::OsString>>) -> bool {
+    names.any(|n| n.map_or(true, |n| n.as_encoded_bytes().ends_with(b".journal")))
 }
 
 #[cfg(test)]
@@ -254,6 +295,12 @@ mod tests {
 
     fn save_progress_mark(profile: &Path, a: &SaveProgressMarkArgs) -> Result<Value, OpError> {
         super::save_progress_mark(profile, &CATALOGUE, a)
+    }
+
+    /// A mark of the cliff chest in slot 0, of the save as it is now (its revision, as `save_progress` gives it).
+    fn mark(s: &Scratch) -> SaveProgressMarkArgs {
+        let file = save_file(s.path(), 0).unwrap();
+        SaveProgressMarkArgs { slot: 0, line: CLIFF.to_owned(), revision: revision(&file, &fs::read(&file).unwrap()) }
     }
 
     /// Every flag and enum value the catalogue names, at 0: a save that has a place for whatever a line writes.
@@ -400,12 +447,12 @@ mod tests {
         let s = Scratch::new("progress-mark");
         let file = s.write("saves/save/u/slot_00/progress.sav", progress::blank_save(&every_value(), &[]));
         let before = fs::read(&file).unwrap();
-        let a = SaveProgressMarkArgs { slot: 0, line: CLIFF.to_owned() };
+        let a = mark(&s);
         let r = save_progress_mark(s.path(), &a).unwrap();
         assert_eq!(fs::read(r["backup"].as_str().unwrap()).unwrap(), before, "the save before, kept");
         let after = save_progress(s.path(), &read(0, None)).unwrap();
         assert_eq!(after["lines"][index(CLIFF)]["state"], "done");
-        let none = SaveProgressMarkArgs { slot: 0, line: "heart.nowhere.none".to_owned() };
+        let none = SaveProgressMarkArgs { line: "heart.nowhere.none".to_owned(), ..mark(&s) };
         assert_eq!(save_progress_mark(s.path(), &none).unwrap_err().code, "bad_args", "no such line");
         assert_eq!(save_progress_mark(s.path(), &a).unwrap_err().code, "refused", "done already");
         let names: Vec<_> =
@@ -413,12 +460,76 @@ mod tests {
         assert_eq!(names, ["progress.sav"], "no temporary file left");
     }
 
+    /// The player read slot 0 of uid `a`; a copy or an import then made uid `b`'s slot 0 the newest. A mark of what
+    /// they read must not write `b`'s adventure, nor `a`'s once it is no longer the slot's save.
+    #[test]
+    fn a_mark_of_a_save_no_longer_the_slots_is_refused_and_writes_nothing() {
+        let s = Scratch::new("progress-stale");
+        let first = s.write("saves/save/a/slot_00/progress.sav", progress::blank_save(&every_value(), &[]));
+        let r = save_progress(s.path(), &read(0, None)).unwrap();
+        let a =
+            SaveProgressMarkArgs { slot: 0, line: CLIFF.to_owned(), revision: r["revision"].as_str().unwrap().into() };
+        assert_eq!(a, mark(&s), "the revision the read gives");
+        let second = s.write("saves/save/b/slot_00/progress.sav", progress::blank_save(&every_value(), &[7]));
+        let newer = SystemTime::now() + std::time::Duration::from_secs(60);
+        fs::File::options().write(true).open(&second).unwrap().set_modified(newer).unwrap();
+        let (was_first, was_second) = (fs::read(&first).unwrap(), fs::read(&second).unwrap());
+        let e = save_progress_mark(s.path(), &a).unwrap_err();
+        assert!(e.code == "refused" && e.text.contains("changed since"), "{}", e.text);
+        assert_eq!(fs::read(&first).unwrap(), was_first, "the save read, untouched");
+        assert_eq!(fs::read(&second).unwrap(), was_second, "the newest, another adventure, untouched");
+        assert!(!s.path().join("saves/progress-backups").exists(), "no backup made");
+        // (read again: the newest is marked)
+        assert!(save_progress_mark(s.path(), &mark(&s)).is_ok());
+        assert_ne!(fs::read(&second).unwrap(), was_second);
+        // (the same bytes made the newest under a third uid: the same save to the byte, another adventure)
+        let a = mark(&s);
+        let third = s.write("saves/save/c/slot_00/progress.sav", fs::read(&second).unwrap());
+        let newest = SystemTime::now() + std::time::Duration::from_secs(120);
+        fs::File::options().write(true).open(&third).unwrap().set_modified(newest).unwrap();
+        let was_third = fs::read(&third).unwrap();
+        assert!(save_progress_mark(s.path(), &a).unwrap_err().text.contains("changed since"));
+        assert_eq!(fs::read(&third).unwrap(), was_third, "the copy, untouched");
+    }
+
+    /// A mark cut short (the launcher killed) leaves its temporary files: the next one removes them, as a slot's copy
+    /// would carry them; anything else is left.
+    #[test]
+    fn a_mark_removes_what_a_mark_cut_short_left() {
+        let s = Scratch::new("progress-leftovers");
+        s.write("saves/save/u/slot_00/progress.sav", progress::blank_save(&every_value(), &[]));
+        s.write("saves/save/u/slot_00/progress.sav.123-0.tmp", b"half");
+        s.write("saves/progress-backups/1-slot_00-progress.sav.123-1.tmp", b"half");
+        s.write("saves/progress-backups/keep.tmp", b"someone's");
+        save_progress_mark(s.path(), &mark(&s)).unwrap();
+        let names = |rel: &str| {
+            let mut n: Vec<String> = fs::read_dir(s.path().join(rel))
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            n.sort();
+            n
+        };
+        assert_eq!(names("saves/save/u/slot_00"), ["progress.sav"]);
+        let left = names("saves/progress-backups");
+        assert!(left.len() == 2 && left.contains(&"keep.tmp".to_owned()), "{left:?}");
+    }
+
+    /// A `save-work/` listed with an entry the listing could not read may hide a journal: it counts as one.
+    #[test]
+    fn an_entry_the_listing_cannot_read_counts_as_a_journal() {
+        let name = |n: &str| Ok(std::ffi::OsString::from(n));
+        assert!(!any_journal([name("a.sav"), name("b.tmp")].into_iter()));
+        assert!(any_journal([name("a.sav"), name("u.journal")].into_iter()));
+        assert!(any_journal([name("a.sav"), Err(std::io::Error::other("lost"))].into_iter()));
+    }
+
     #[test]
     fn a_mark_leaves_a_file_at_the_old_fixed_temporary_name_alone() {
         let s = Scratch::new("progress-mark-temp");
         s.write("saves/save/u/slot_00/progress.sav", progress::blank_save(&every_value(), &[]));
         let planted = s.write("saves/save/u/slot_00/progress.sav.progress", b"not ours");
-        let a = SaveProgressMarkArgs { slot: 0, line: CLIFF.to_owned() };
+        let a = mark(&s);
         save_progress_mark(s.path(), &a).unwrap();
         assert_eq!(fs::read(&planted).unwrap(), b"not ours", "the temporary file is a name of its own");
     }
@@ -442,7 +553,7 @@ mod tests {
     fn a_save_that_is_too_large_or_not_a_file_is_not_read() {
         let s = Scratch::new("progress-bounded");
         let file = s.write("saves/save/u/slot_00/progress.sav", vec![0u8; SAVE_MAX as usize + 1]);
-        let a = SaveProgressMarkArgs { slot: 0, line: CLIFF.to_owned() };
+        let a = SaveProgressMarkArgs { slot: 0, line: CLIFF.to_owned(), revision: String::new() };
         for e in [save_progress(s.path(), &read(0, None)).unwrap_err(), save_progress_mark(s.path(), &a).unwrap_err()] {
             assert!(e.text.contains("is larger than"), "{}", e.text);
         }
@@ -474,7 +585,7 @@ mod tests {
         let file = s.write("saves/save/u/slot_00/progress.sav", progress::blank_save(&every_value(), &[]));
         s.write("saves/save-work/u.journal", b"pending");
         let before = fs::read(&file).unwrap();
-        let a = SaveProgressMarkArgs { slot: 0, line: CLIFF.to_owned() };
+        let a = mark(&s);
         assert_eq!(save_progress_mark(s.path(), &a).unwrap_err().code, "refused");
         assert_eq!(fs::read(&file).unwrap(), before, "the save untouched");
     }
@@ -486,7 +597,7 @@ mod tests {
         // (a file where the folder should be: read_dir fails, and what it holds is not known)
         s.write("saves/save-work", b"not a folder");
         let before = fs::read(&file).unwrap();
-        let a = SaveProgressMarkArgs { slot: 0, line: CLIFF.to_owned() };
+        let a = mark(&s);
         assert_eq!(save_progress_mark(s.path(), &a).unwrap_err().code, "refused");
         assert_eq!(fs::read(&file).unwrap(), before, "the save untouched");
     }
@@ -498,7 +609,7 @@ mod tests {
         let before = fs::read(&file).unwrap();
         // (the game's run holds it from the builder's play, and the launcher's import, copy or mark holds it too)
         let playing = build_core::lock::SaveLock::take(s.path()).unwrap().expect("the lock");
-        let a = SaveProgressMarkArgs { slot: 0, line: CLIFF.to_owned() };
+        let a = mark(&s);
         let e = save_progress_mark(s.path(), &a).unwrap_err();
         assert_eq!(e.code, "refused");
         assert_eq!(fs::read(&file).unwrap(), before, "the save untouched");

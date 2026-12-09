@@ -202,7 +202,7 @@ pub const KINDS: &[(&str, &str)] = &[
     ("minigame", "Minigames"),
     ("trade", "Trades"),
     ("chest", "Chests"),
-    ("heart", "Pieces of Heart"),
+    ("heart", "Pieces of Heart and containers"),
     ("fairy", "Great Fairies"),
     ("bean", "Magic beans"),
     ("poe", "Big Poes"),
