@@ -11,17 +11,18 @@ own routine.
 **Arithmetic.** Every float is IEEE binary32, round to nearest even. Every operation is one lane-wise IEEE operation
 (add, subtract, multiply, divide, square root) with its own rounding: no fused multiply-add, no reassociation, no
 reciprocal estimates. Grouping is exactly as written: `(a + b) + c` is two additions in that order. Operand order of a
-commutative operation does not change the result here (NaNs never reach an answer, see 0.4).
+commutative operation can matter when a capsule result carries a NaN payload (section 1).
 
-**Vectors.** Values are 4-lane vectors `(l0, l1, l2, l3)`. Every operation is done on all four lanes, including lanes
-whose results are thrown away, because what they make decides some declines (0.3, 0.4). Notation:
+**Vectors.** Values are 4-lane vectors `(l0, l1, l2, l3)`. The formulas describe all four lanes. In the neighbour
+and choice routines even a discarded lane can decide a required decline (0.3, 0.4 and 3.5). For capsule, work on
+a discarded lane may be omitted when it cannot affect the return, a required memory access or any stored bit. Notation:
 - `[a, b, c, d]` a vector; `P(a, b)` = `[a, b, 0, 0]` (a *pair*); `P4(p)` = `[p.l0, p.l1, p.l0, p.l1]` (a pair
   broadcast to four lanes); `S(v, k)` = `[v.lk, v.lk, v.lk, v.lk]`; `PL(v, k)` = `P(v.lk, v.lk)`.
 - `lo(v)` = `[v.l0, v.l1, 0, 0]`. A *pair operation* `op2(a, b)` means `op(lo(a), lo(b))` on four lanes (lanes 2, 3
   compute `0 op 0`). A *pair division* `div2(a, b)` is `lo(a) / [b.l0, b.l1, 1, 1]`, then lanes 2 and 3 set to 0.
   `sqrt2(a)` = `sqrt(lo(a))`.
 - `dot3(a, b)`: `p = a * b` on all four lanes (lane 3 too); result `P(s, s')` with `s = (p.l0 + p.l1) + p.l2` and
-  `s' = (p.l1 + p.l0) + p.l2` (the same value).
+  `s' = (p.l1 + p.l0) + p.l2` (the same value for numeric operands).
 - `inplane(v, n)` = `v - n * P4(dot3(n, v))` (four lanes).
 - `cross(a, b)`: `c = a * [b.l1, b.l2, b.l0, b.l1] - [a.l1, a.l2, a.l0, a.l1] * b` (both products on four lanes);
   result `[c.l1, c.l2, c.l0, 0]`.
@@ -63,29 +64,30 @@ A kernel reports no float status. Longshot runs the game with a lift that raises
 flags (Invalid, Divide-by-zero, Overflow, Underflow, Inexact, Input-denormal), so the host raises none either: a
 kernel is told every flag is set already, and its answer leaves the guest's status as it was.
 
-The flags still decide declines. The rules of 0.4 and 3.5 are about values, and the x86 status flags are one way to find
-the calls they decline. With MXCSR `0x1f80` (round to nearest, nothing flushed, every exception masked), as for the two
-whole routines: Denormal (DE) rises when an operation takes a subnormal operand, Underflow (UE) when a result is tiny
+The capsule may work from its results as described in section 1. For the other routines, the flags still decide
+declines. The rules of 0.4 and 3.5 are about values, and the x86 status flags are one way to find
+the calls they decline. With MXCSR `0x1f80` (round to nearest, nothing flushed, every exception masked), as for the
+neighbour routine: Denormal (DE) rises when an operation takes a subnormal operand, Underflow (UE) when a result is tiny
 and inexact. Divisions by zero and `inf * 0` happen on purpose in ordinary calls (masked lanes): they are done like
 every other operation, and their results matter only where the rules below look at them.
 
 ### 0.4 What a kernel must decline (return "not done", nothing to store; the lifted routine then runs)
 
-These are rules, not suggestions: each covers a real difference between Arm and x86 that the harness has hit.
-- **Capsule and neighbour kernels ("no tiny value" rule):** any product or quotient (any lane, thrown-away lanes too)
+The capsule's float rules are in section 1. Its memory, store and zero-length rules below still apply.
+- **Neighbour kernel ("no tiny value" rule):** any product or quotient (any lane, thrown-away lanes too)
   whose magnitude is nonzero and below `2^-100` (bits of `|r|` below `0x0d800000`): decline (`value`). Under flush to
   zero (FPCR.FZ = 1, the `fz` argument) also decline when any float the routine reads (listed per routine) is nonzero
   and below `2^-100`. Then every sum is zero or `>= 2^-123`, nothing is subnormal anywhere, and FZ, tininess and
   Arm's input-denormal flag cannot matter. Also decline (`value`) when the x86 Denormal or Underflow flag was raised
   (a subnormal operand, or a tiny inexact result, anywhere in the call).
-- **NaN or subnormal stored:** Arm's default NaN is `0x7fc00000`, x86's `0xffc00000`. A NaN only reaches memory
+- **Neighbour NaN or subnormal stored:** Arm's default NaN is `0x7fc00000`, x86's `0xffc00000`. A NaN only reaches memory
   through a store, so decline (`out`) when any stored lane is a NaN or a nonzero subnormal.
 - **Arm's maximum** (`armmax`): per lane the larger value; of two zeros `+0` unless both are `-0`. A NaN operand in
-  any lane: decline (`value`). (x86 MAXPS differs on zeros and NaNs.)
+  any lane: decline (`value`), or for capsule use section 1. (x86 MAXPS differs on zeros and NaNs.)
 - **Choose loop:** see 3.5 (its rules differ: it keeps subnormal results).
-- **Which reason.** A check that fails on the way (a range, an alias, `order`, a tiny read under FZ, `point`,
+- **Which reason.** For the common rules, a check that fails on the way (a range, an alias, `order`, a tiny read where required, `point`,
   `monitor`) declines with its reason at the point the path meets it, in the order of reads and steps given per
-  routine. The rules applied once the path's arithmetic is done come in this order: `value` (tiny products, the x86
+  routine. Where the numerical declines below are required, they come in this order: `value` (tiny products, the x86
   Denormal or Underflow flag, Arm's maximum of a NaN), then `out`, then `store`. They apply to every way out that did
   arithmetic, a return of 0 included (the neighbour's zero-share return too).
 - **Memory:** read a guest range only on the path where the routine reads it (the order of first reads is given per
@@ -97,13 +99,13 @@ These are rules, not suggestions: each covers a real difference between Arm and 
   512) must be accepted by the call's store resolver (all mapped, no byte in the game image): else decline `store`.
 - A zero-length capsule: decline `point`.
 
-**Flush to zero in the two whole routines.** With the rules above no value of a done call is ever subnormal: a float
+**Flush to zero in the neighbour routine.** With its rules above no value of a done call is ever subnormal: a float
 read is declined under FZ when it is nonzero and below `2^-100`, and at FZ = 0 a subnormal read either feeds an
 operation (Denormal: decline) or is stored (decline `out`); every product and quotient is zero or at least `2^-100`;
 every sum or difference of such values is zero or at least `2^-123`; their square roots are larger still; and the
 bitwise steps of these routines (sign flips, absolute values, selects and AND operations by compare masks, whose lanes are all
 ones or all zeros) never make a subnormal from a normal value. So flush to zero, of operands or of results, never
-changes a bit of a done call: both routines compute the same way at FZ = 0 and FZ = 1, and FZ only widens the "tiny
+changes a bit of a done neighbour call: it computes the same way at FZ = 0 and FZ = 1, and FZ only widens the "tiny
 read" decline.
 
 The gate before a kernel is called is the caller's: FPCR at its default, or FZ alone. FPSR is not looked at.
@@ -129,12 +131,26 @@ that moves further in gets the STEP value.
 **Outputs.** The return value (0 or 1); the score table (512 bytes) and/or the accumulator (16 bytes) when written.
 Store order: accumulator first, then the table.
 
+**Floating-point results.** With flush-to-zero clear, arithmetic keeps subnormal operands and results. With it set,
+arithmetic and comparisons take a subnormal operand as zero of its sign, and a nonzero result tiny before rounding
+becomes zero of its sign. Loads, stores, bit tests and bitwise selections preserve the original bits. The caller
+sets the host float controls for the call. Ordinary host arithmetic can therefore do the flushing. At the smallest
+normal magnitude, a product or quotient can round up from below that boundary on the host. Guard or decline such
+an ambiguous result when it can affect the answer. The conservative tiny-value declines remain permitted.
+
+A call that would store a NaN may decline `out` before publishing any result. This includes both an invalid
+calculation that produces a NaN and an input NaN that reaches an output. The kernel may inspect the completed
+output lanes once. Intermediate NaNs can be masked away on ordinary calls. Comparisons with NaNs are unordered,
+and a bitwise selection keeps every bit of the selected value, including an old table lane. An answered arithmetic
+NaN from invalid operands with no input NaN is `0x7fc00000`. Arithmetic with a NaN operand quiets it and keeps
+its sign and payload. A signalling NaN takes priority over a quiet one, with the first operand taking priority
+among NaNs of the same class. The maximum of a NaN and a number propagates the NaN. If the exact operand priority
+or a downstream selection cannot be established for a call, decline it. An answer must match every output bit.
+
 **Order of reads** (each range asked for when first needed, in this order): the block; then E1, E2, the radius pair,
 the word at `stack`; then the position, the constants cell, ONES, the score table cell; on a loop path the score table (512),
 the bytes (`bytes_base + 8`, 256), OFFSET, STEP (table and bytes may not overlap); on the two inside paths also the
-push pair and the accumulator (which may not overlap the score table or the bytes). Under FZ the "tiny read" check
-covers: E1, E2 (4 each), R (2), the block's 18 floats from `+0x10`, the position, ONES, OFFSET, STEP, the table's 128
-floats, K, the accumulator.
+push pair and the accumulator (which may not overlap the score table or the bytes).
 
 **Computation.**
 1. `order(t0, 0)`. Equal: return 0, nothing written (the "time zero" way out).
@@ -179,7 +195,7 @@ floats, K, the accumulator.
 11. Otherwise `order(side.l0, 0)`: less: return 0, nothing written ("behind").
 12. **Beyond an end.** `T4 = P4(T)`. `E = P4(bs) ? E1 : E2` (per lane), then its lane 3 replaced by `r0`:
     `E = [E.l0, E.l1, E.l2, r0]`. `te = pos - E` (4 lanes). `re2 = PL(P(E.l2, r0) * P(E.l2, r0), 1)` (the product
-    `E.l2 * E.l2` is done too and counts for the tiny rule). `eu = dot3(U, te)`, `ew = dot3(W, te)`,
+    `E.l2 * E.l2` contributes only to the optional conservative tiny-value check). `eu = dot3(U, te)`, `ew = dot3(W, te)`,
     `dist2 = dot3(te, te)`. `zu = P4(dot3(U, [0,0,0,0]))`, `zw = P4(dot3(W, [0,0,0,0]))` (products with zero are done:
     `inf * 0` raises Invalid; the results are signed zeros or NaN). `c = dist2 - re2`. `order(c.l0, 0)`.
     `vu = cu*T4 - zu`, `vw = cw*T4 - zw` (group 0).
@@ -195,8 +211,7 @@ floats, K, the accumulator.
     `cl = eu4*vu + ew4*vw`; decode next; `vu = T4*cu - zu`, `vw = T4*cw - zw`; table[g] = `(cl <= 0) ? STEP4 : old`.
     Return 1.
 
-**After any path that did arithmetic:** apply 0.4 (tiny products / quotients, DE or UE seen, armmax NaN, stored NaN or
-subnormal) before answering.
+Before answering, check the applicable result and store rules above. A declined call leaves guest memory untouched.
 
 ---
 

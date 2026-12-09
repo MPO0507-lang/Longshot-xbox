@@ -1,6 +1,8 @@
 # Crowd kernels: the C interface
 
-The candidate is one file, `crowd_kernels.c`, implementing the three functions of `crowd_kernels.h` (this folder):
+The shared header, `crowd_kernels.h`, declares three functions. The capsule's kernel was rewritten for speed from this
+revision of the kit (its candidate one file supplying `crowd_capsule` alone): in this repository `crowd_capsule.c`; the
+other two are `crowd_kernels.c`.
 
 ```c
 int crowd_capsule(const CrowdCapsuleCall *call, CrowdOut *o, int *why);     /* SPEC.md section 1 */
@@ -29,7 +31,14 @@ and the standard C headers and intrinsics headers.
 - **Float status: none.** Longshot's lift raises none of the Arm's cumulative status flags (IOC, DZC, OFC, UFC, IXC,
   IDC), so a kernel is told every one of them is set already and reports none: there is no status result, and the
   guest's status is left as it was. SPEC.md 0.3 says where the flags an operation would raise still decide a decline.
-- **The host's float environment.** A kernel is entered with the x86 MXCSR at round to nearest, flush-to-zero and
+- **Capsule entry.** The caller saves its host float environment, sets MXCSR to `0x1f80` when `call->fz == 0`
+  or `0x9fc0` when it is 1, and restores the saved word after either return. Both settings round to nearest even
+  and mask exceptions. The latter sets FTZ and DAZ together. Host SSE arithmetic can use that environment directly.
+  SPEC.md section 1 gives the smallest-normal boundary and the result bits that still need care.
+- **Capsule NaNs.** A computed or propagated NaN in a lane the routine stores permits a whole-call decline
+  (`CROWD_OUT`). Stage the outputs, test them once if desired, and leave all guest bytes untouched on decline.
+  The caller runs the translated routine. Every answered NaN must have the game's exact sign, quiet bit and payload.
+- **Neighbour and choice entry.** These kernels are entered with the x86 MXCSR at round to nearest, flush-to-zero and
   denormals-are-zero off, all exceptions masked (status flags: anything). If it changes MXCSR it puts it back before
   returning. A file compiled with `#pragma STDC FENV_ACCESS ON`, with MXCSR read and written by volatile asm, keeps the
   compiler from moving or dropping float operations; the signalling ordered compares must be inline asm (SPEC.md 0,

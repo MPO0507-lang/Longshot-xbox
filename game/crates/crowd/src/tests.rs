@@ -41,9 +41,8 @@ fn worker_host() {
     host_sys::info::set_exefs_writes(Some(vec![]));
 }
 
-/// The unwired pieces' hooks (slower than the lift: no site, no callback), run by name here alone.
-const UNWIRED: [(&str, game_sites::SiteFn); 2] =
-    [("crowd.capsule", whole::on_capsule), ("crowd.agent", whole::on_agent)];
+/// The unwired piece's hook (slower than the lift: no site, no callback), run by name here alone.
+const UNWIRED: [(&str, game_sites::SiteFn); 1] = [("crowd.agent", whole::on_agent)];
 
 /// The site's callback run on `c`, as the hook would (an unwired piece's hook as an installed one would run).
 fn run(site: &str, c: &mut Ctx) -> i32 {
@@ -169,7 +168,7 @@ fn the_switch_decides_the_callbacks() {
     assert!(crate::callbacks().is_empty(), "HOS_NATIVE_CROWD=0: no hook");
     crate::MODE.store(Mode::On as u8, Relaxed);
     let on: Vec<&str> = crate::callbacks().iter().map(|(s, _)| *s).collect();
-    assert_eq!(on, ["crowd.choose"], "the way out only in check mode");
+    assert_eq!(on, ["crowd.capsule", "crowd.choose"], "the way out only in check mode");
     crate::MODE.store(Mode::Check as u8, Relaxed);
     let mut check: Vec<&str> = crate::callbacks().iter().map(|(s, _)| *s).collect();
     // every crowd site of the table has its callback, and every callback names a site of the table
@@ -182,7 +181,7 @@ fn the_switch_decides_the_callbacks() {
 
 #[test]
 fn the_slower_pieces_are_not_installed() {
-    // capsule and agent: slower than main's lift, left unwired: no site in the table, no callback in any mode
+    // agent: slower than main's lift, left unwired: no site in the table, no callback in any mode
     for m in [Mode::Off, Mode::On, Mode::Check] {
         let _g = test_start(m);
         let installed = crate::callbacks();
@@ -735,6 +734,32 @@ fn under_flush_to_zero_and_any_status_the_hooks_leave_fpsr_as_it_was() {
         assert_eq!(run("crowd.choose", &mut c), 1);
         assert_eq!(c.fpsr, fpsr);
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn the_capsule_runs_at_the_games_float_control_and_the_threads_comes_back() {
+    use native_hook::fp::{DEFAULT, FLUSH, mxcsr, set_mxcsr};
+    let _g = test_start(Mode::On);
+    let before = mxcsr();
+    // a thread at either word with a flag raised (the game's follows FZ; the other is a thread that does not), each FZ:
+    // the kernel runs at the call's own word (as its reads find it), the thread's flags kept, and the thread's word
+    // comes back
+    for fz in [false, true] {
+        for thread in [DEFAULT | 0x20, FLUSH | 0x20] {
+            // SAFETY: valid words; the test thread's own is put back at the end.
+            unsafe { set_mxcsr(thread) };
+            let mut c = capsule(0.2);
+            c.fpcr = u64::from(fz) << 24;
+            crate::RANGE_MXCSR.set(0);
+            assert_eq!(run("crowd.capsule", &mut c), 1, "fz {fz} thread {thread:#x}: done");
+            let inside = if fz { FLUSH } else { DEFAULT } | 0x20;
+            assert_eq!(crate::RANGE_MXCSR.get() & !0x1F, inside, "fz {fz} thread {thread:#x}: the kernel's word");
+            assert_eq!(mxcsr() & !0x1F, thread, "fz {fz} thread {thread:#x}: the thread's word back");
+        }
+    }
+    // SAFETY: the word the test thread started with.
+    unsafe { set_mxcsr(before) };
 }
 
 /// A capsule kernel double that answers as the real one but leaves every field it need not set holding garbage: an

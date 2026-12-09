@@ -1,22 +1,22 @@
 //! `HOS_NATIVE_CROWD`: the game's Havok AI collision avoidance (the townspeople steering round obstacles and each other)
 //! on host code, bit for bit, where it is faster than the lift. On by default; `HOS_NATIVE_CROWD=0` runs it all lifted.
 //!
-//! The pieces (the kernels are `kernels/crowd_kernels.c`, written from a behavioural spec:
+//! The pieces (the kernels are `kernels/crowd_capsule.c` and `kernels/crowd_kernels.c`, written from a behavioural spec:
 //! docs/dev/reference/native-crowd/):
 //!
 //! | piece | routine | what | hook |
 //! |---|---|---|---|
-//! | capsule | `f_820e2520` | one capsule obstacle's time to impact for each of the 128 candidate velocities (the score table), and the push out of it when the character is inside | slower (191.65 against 155.54 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired: no site, no callback; its entry hook ([`whole`]) kept for the crate's tests |
+//! | capsule | `f_820e2520` | one capsule obstacle's time to impact for each of the 128 candidate velocities (the score table), and the push out of it when the character is inside | entry, can return ([`whole`]); its kernel `kernels/crowd_capsule.c` |
 //! | agent | `f_820e1d60` | one neighbour's time to collision for each candidate (the score table) and a penalty per candidate (the penalty table), or the push out when the two overlap | slower (379.05 against 219.56 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired: no site, no callback; its entry hook ([`whole`]) kept for the crate's tests |
 //! | choose | the loop of `f_820e3140` | the 128 candidates scored, the best score of each lane kept with its group's index | a jump at the loop's set-up to its way out ([`choose`]) |
 //!
-//! What a hook hands back: what is read after it, and nothing else. A whole function (the unwired hooks): the memory it
-//! writes and its return value (x0); everything else it leaves (its scratch registers, the flags) is dead at its return
-//! (its one caller writes them before it reads them). The loop: the best scores (v21) and their indices (v28), the two
-//! registers the rest of `f_820e3140` reads (the loop writes no memory, and every other register it leaves is written
-//! again before it is read, or restored at the routine's return).
+//! What a hook hands back: what is read after it, and nothing else. A whole function: the memory it writes and its
+//! return value (x0); everything else it leaves (its scratch registers, the flags) is dead at its return (its one caller
+//! writes them before it reads them). The loop: the best scores (v21) and their indices (v28), the two registers the
+//! rest of `f_820e3140` reads (the loop writes no memory, and every other register it leaves is written again before it
+//! is read, or restored at the routine's return).
 //!
-//! The wired hook is a hook site (docs/dev/reference/hooks.md): the `crowd.*` rows of `game/sites/sites.toml`. The
+//! The wired hooks are hook sites (docs/dev/reference/hooks.md): the `crowd.*` rows of `game/sites/sites.toml`. The
 //! callbacks are engine callbacks ([`callbacks`], installed at start by `game_core::engine`); `crowd.chooseEnd`, at the
 //! loop's way out, gets its own only in check mode.
 //!
@@ -34,9 +34,10 @@
 //! lifted, declined as "patched or unknown code", in check mode too.
 //!
 //! The float status, as the cloth's ([`gate_open`], [`FPSR_IN`]): the kernels run with flush to zero as the guest thread
-//! has it (FPCR.FZ), behind the float-mode gate (FPCR at its default but FZ). The lift raises none of FPSR's cumulative
-//! flags, so a kernel is told every one of them is set already and reports none; FPSR is left as it was, and check mode
-//! compares it against the lifted code's (both left as they were).
+//! has it (FPCR.FZ), behind the float-mode gate (FPCR at its default but FZ); the capsule's entered at the game's own
+//! float control for that FZ (`native_hook::fp::at_game_fz`, no write of MXCSR on the game's threads). The lift raises
+//! none of FPSR's cumulative flags, so a kernel is told every one of them is set already and reports none; FPSR is left
+//! as it was, and check mode compares it against the lifted code's (both left as they were).
 //!
 //! The log: a `crowd` line at most every 10 s while calls come, and at the close with a `crowd declines` line a piece
 //! ([`stats`]); in check mode the first mismatch's detail.
@@ -46,7 +47,7 @@ mod choose;
 mod ffi;
 mod layout;
 mod stats;
-// (the capsule and neighbour hooks: unwired, run by the tests alone)
+// (the neighbour's hook in it: unwired, run by the tests alone)
 #[cfg_attr(not(test), allow(dead_code))]
 mod whole;
 
@@ -107,11 +108,11 @@ fn mode_at_call() -> Mode {
         let mode = mode_of(m);
         if mode != Mode::Off {
             host_sys::log::info(&format!(
-                "crowd: the collision avoidance's choice loop on the host ({SWITCH}{})",
+                "crowd: the collision avoidance's capsule routine and choice loop on the host ({SWITCH}{})",
                 if mode == Mode::Check {
                     "=check: each call compared with the lifted code, which is kept"
                 } else {
-                    ", on by default; =0 runs it lifted"
+                    ", on by default; =0 runs them lifted"
                 }
             ));
             if mode == Mode::Check && END_MISSING.load(Relaxed) != 0 {
@@ -153,10 +154,9 @@ fn end_placed() -> bool {
 pub(crate) static STOCK: [Stock; stats::PIECES] =
     [Stock::new(&layout::CAPSULE_CODE), Stock::new(&layout::AGENT_CODE), Stock::new(&layout::CHOOSE_CODE)];
 
-/// The hooks, on from the start: the choice loop alone. The capsule and neighbour routines are left unwired (slower than
-/// the lift: the module's table); their hooks ([`whole::on_capsule`], [`whole::on_agent`]) have no site and are run by
-/// the crate's tests only.
-const ENGINE: &[(&str, SiteFn)] = &[("crowd.choose", choose::on_choose)];
+/// The hooks, on from the start: the capsule routine and the choice loop. The neighbour routine is left unwired (slower
+/// than the lift: the module's table); its hook ([`whole::on_agent`]) has no site and is run by the crate's tests only.
+const ENGINE: &[(&str, SiteFn)] = &[("crowd.capsule", whole::on_capsule), ("crowd.choose", choose::on_choose)];
 
 /// At the close (the game's shutdown): the run's counts, and a line a piece with the reasons calls ran lifted.
 pub fn end() {
@@ -194,10 +194,20 @@ const LOW_GUEST: u64 = 0x10_0000;
 /// The kernels' resolver of the ranges a routine reads: the host pointer of `[a, a + n)` by the host's range check,
 /// or null (also for a start below [`LOW_GUEST`]).
 extern "C" fn range(a: u64, n: u64) -> *mut core::ffi::c_void {
+    #[cfg(test)]
+    if RANGE_MXCSR.get() == 0 {
+        RANGE_MXCSR.set(native_hook::fp::mxcsr());
+    }
     if a < LOW_GUEST {
         return core::ptr::null_mut();
     }
     native_hook::mem::host(a, n).map_or(core::ptr::null_mut(), <*mut u8>::cast)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// (tests) MXCSR as the first [`range`] on this thread since it was cleared found it: the word a kernel runs at.
+    pub(crate) static RANGE_MXCSR: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
 }
 
 /// The kernels' resolver of the ranges a routine writes: as [`range`], and null when any byte lies in the game's loaded

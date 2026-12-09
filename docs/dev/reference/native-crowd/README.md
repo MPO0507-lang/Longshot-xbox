@@ -1,23 +1,23 @@
-# Native crowd: three collision avoidance routines, one wired
+# Native crowd: three collision avoidance routines, two wired
 
 The game's Havok AI collision avoidance (the townspeople steering round obstacles and each other) has three of its
-routines on host kernels: two whole functions and one loop inside a larger routine. The loop runs on its kernel behind
-`HOS_NATIVE_CROWD`; the two whole functions measured slower than `main`'s lift and are left unwired (the table below):
-their kernels and hooks stay in the crate, run by its tests, and the game runs them translated. The kernels were
-written from a behavioural spec, and each hook hands back only what is read after it. This page says how
-the kernels were made, how they are hooked, what was proven, and how to test a change. The kernels are
-`game/crates/crowd/kernels/crowd_kernels.c`, C compiled into the game's Rust by the crate's `build.rs`; the hooks are
+routines on host kernels: two whole functions and one loop inside a larger routine. The capsule routine and the loop
+run on their kernels behind `HOS_NATIVE_CROWD`; the neighbour routine measured slower than `main`'s lift and is left
+unwired (the table below): its kernel and hook stay in the crate, run by its tests, and the game runs it translated.
+The kernels were written from a behavioural spec, and each hook hands back only what is read after it. This page says
+how the kernels were made, how they are hooked, what was proven, and how to test a change. The kernels are
+`game/crates/crowd/kernels/crowd_capsule.c` (the capsule routine) and `crowd_kernels.c` (the other two), C compiled into the game's Rust by the crate's `build.rs`; the hooks are
 the Rust of `game/crates/crowd/src/` (`lib.rs`'s top comment is the short version).
 
 ## The pieces
 
 | Piece | Game routine | Site | What the hook hands back |
 |---|---|---|---|
-| Capsule obstacles' time to impact | f_820e2520, whole | none: slower (191.65 against 155.54 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired | (the unwired hook) the score table and the accumulator it writes, x0 |
+| Capsule obstacles' time to impact | f_820e2520, whole | `crowd.capsule` (entry, can return): faster (113.03 against 153.01 ns a call through the production hook against `main` @ `0ffba5481`'s lift) | the score table and the accumulator it writes, x0 |
 | A neighbour's time to collision and penalty | f_820e1d60, whole | none: slower (379.05 against 219.56 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired | (the unwired hook) the penalty table, the score table and the accumulator it writes, x0 |
 | The best candidate's choice | the scoring loop of f_820e3140 | `crowd.choose` (a jump to the loop's way out) | the best score of each lane and its group's index (v21, v28) |
 
-All three are routines of the collision avoidance's worker thread. What stays translated: the two whole functions
+All three are routines of the collision avoidance's worker thread. What stays translated: the neighbour routine
 (unwired), the rest of f_820e3140 around its loop (the call before it, the pick of the best lane after it), the loop
 while the Havok monitor records (its calls and stores), and any call a kernel declines.
 
@@ -26,7 +26,7 @@ while the Havok monitor records (its calls and stores), and any call a kernel de
 The rule, from the review of #2036: memory, the return value and the callee-saved registers are what a caller can see.
 A hook writes those and what the rest of its own routine reads, and no other register and no flags.
 
-- **The two whole functions** (unwired: what their hooks do when a test runs them) store what the routine stores, in
+- **The two whole functions** (the neighbour's unwired: what its hook does when a test runs it) store what the routine stores, in
   its order (the accumulator, the penalty table, the score table), and set x0. Everything else the routine leaves (its
   scratch registers, the flags) is dead at its return: the capsule routine's one caller (f_820e2350) masks w0 and
   returns to f_820def60, which writes them before it reads them; the neighbour routine's one caller (f_820def60) does
@@ -61,14 +61,14 @@ would not, so none can commit memory or fault where the routine would not. Write
 
 ## The hooks are hook sites
 
-[hooks.md](../hooks.md) defines the forms. The two `crowd.*` rows of `game/sites/sites.toml` say what each is and where
+[hooks.md](../hooks.md) defines the forms. The three `crowd.*` rows of `game/sites/sites.toml` say what each is and where
 it is in the supported build.
 
-- `crowd.capsule` and `crowd.agent` were `entry` sites that can return (the capsule's signature its frame's size and its
-  first read of the candidate block, the frame's set-up between masked; the neighbour's its read and test of the
-  neighbour's weight, with one guard word for its own frame). Their rows were taken out when the kernels measured
-  slower than `main`'s lift (the table above), so the lift places nothing at either routine; the crate's tests run the
-  hooks under those names without a site.
+- `crowd.capsule` is an `entry` site that can return. Its signature is its frame's size (the kernel's reads may not
+  meet the frame) and its first read of the candidate block, the frame's set-up between masked.
+- `crowd.agent` was an `entry` site that can return (its signature the neighbour's weight read and tested, with one
+  guard word for its own frame). Its row was taken out when the kernel measured slower than `main`'s lift (the table
+  above), so the lift places nothing at the routine; the crate's tests run the hook under that name without a site.
 - `crowd.choose` is a `jump` at the branch from the loop's set-up to its head (the loop's first entry: no group done),
   to the loop's way out. Its signature is the loop head's first reads (two frame words and the times table; the word
   between, masked, uses the count of groups done, which is zero at this first entry: the loop's bound is not data, it
@@ -85,7 +85,11 @@ it is in the supported build.
 ## The float status
 
 As the cloth's: the kernels run with flush to zero as the guest thread has it (FPCR.FZ), behind the float-mode gate
-(FPCR at its default but FZ). The lift computes the game's floats with none of FPSR's cumulative flags raised
+(FPCR at its default but FZ). The capsule's kernel is entered at the game's own float control for the call's FZ
+(`native_hook::fp::at_game_fz`: MXCSR `0x1F80`, or `0x9FC0` with FTZ and DAZ under FZ, the caller's word back after),
+so its host arithmetic flushes as the Arm's FZ does (INTERFACE.md, "Capsule entry"); since `main`'s #2235 a game
+thread's MXCSR already follows FZ, so on the game's threads it costs a read of MXCSR and no write. The other two
+kernels set their own word and put the caller's back. The lift computes the game's floats with none of FPSR's cumulative flags raised
 (`builder/crates/sem/src/fp.rs`), so the kernels' interface tells them every flag is set already: they report none,
 and FPSR is left as it was. Check mode compares FPSR against the lifted code's (both unchanged).
 
@@ -111,6 +115,19 @@ and passed the check (four seeds of 20,000 cases a routine, flush-to-zero off an
 below 2^39). The kernels of 2026-11-21 and their interface are gone; `BRIEF-2026-11-21.md` is their brief, kept as
 history.
 
+**The capsule's kernel, rewritten for speed** (`crowd_capsule.c`, 2026-12-08). After `main`'s #2235 the lift of the
+capsule routine got faster than that kernel, so the kit was revised for the capsule alone (2026-12-08, a Codex run
+with gpt-6.2-astra, `speed-kit-capsule`, session `01a258b7-52f5-7423-b109-4595029a8ae7`): a speed target of 75 % of
+`main` @ `0ffba5481`'s lift's time for the kernel alone, the kernel entered at the game's own float control for the
+call's FZ (INTERFACE.md, "Capsule entry"), and a call whose result holds a NaN allowed to be declined ("Capsule NaNs";
+SPEC.md section 1 says what that leaves to the kernel). A fresh run then wrote the capsule's kernel from that revision
+alone, given only `SPEC.md`, `INTERFACE.md`, the header and the check's output: Codex with gpt-6.2-astra, run
+`2026-12-08_210624_codex_speed-impl-capsule`, session `01a258c4-38e4-7972-af54-e97e2337e3bf`, about 37 minutes. Its
+commands read those three files and its own candidate and nothing else (no game code, no dump, no earlier kernel, no
+harness source). It passed the check (four seeds of 20,000 cases, flush-to-zero off and on, both builds, data at
+64 GB and below 2^39: 0 mismatches) at 75.69 against 154.66 ns a call for `main`'s lift, the kernel alone. The file
+is as the run wrote it; the neighbour's and the choice loop's kernels stay in `crowd_kernels.c`, unchanged.
+
 ## What was proven
 
 1. **The kernel against the game's routines** (2026-12-05): 0 mismatches over four seeds of 20,000 cases a routine,
@@ -131,7 +148,19 @@ history.
    object of the unit against the kernel, 2,000 kit cases, 51 interleaved rounds, medians) found the capsule slower
    (191.65 against 155.54 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired,
    and the agent slower (379.05 against 219.56 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline
-   bench), left unwired; the choice loop stays wired.
+   bench), left unwired; the choice loop stays wired. The capsule is wired again on its new kernel (5).
+5. **The capsule's new kernel** (2026-12-08): the kit's check, 0 mismatches over four seeds of 20,000 cases, both
+   builds, flush-to-zero off and on, data at 64 GB and just below 2^39, with the revised kit's extra cases (NaN payloads
+   in the incoming accumulator, an output in the game's image). Its hook, the crate's own callback on the stand-in
+   host (as in 2) fed the kit's cases against Unicorn: 0 mismatches over four seeds of 20,000 cases (64 GB and just
+   below 2^39), the cases' FPCR as drawn, at FZ alone and at 0 alone, with the thread's MXCSR at the host's default and
+   following FZ as a game thread's does; check mode on two seeds, 0 mismatches, and a lifted-side change planted in a
+   destination the answer leaves alone caught every time. Speed through the production hook (the branch's lift of the
+   routine with the site and the release callback, against `main` @ `0ffba5481`'s own object of the routine, 320
+   ordinary inputs on which both agree on every observable byte and the hook answers each, the thread's MXCSR as a game
+   thread's, one pinned core, interleaved arms, five trials of 28 rounds, medians): faster (113.03 against 153.01 ns a
+   call); the site's flag alone (the branch, site off) 159.35. The hook counts a plain call in one publication of its two
+   or three counts (`stats::plain`): the earlier per-call publication of every count cell cost about 60 ns a call.
 
 The offline check (1 and 2) is not in this repository: it needs a dump of the game.
 

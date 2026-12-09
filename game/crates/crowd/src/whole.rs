@@ -1,5 +1,11 @@
 //! The two whole functions, hooked at their entry (`entry` sites that can return): the capsule obstacle's time to
-//! impact (`f_820e2520`) and the neighbour's time to collision and penalty (`f_820e1d60`).
+//! impact (`f_820e2520`, wired: `crowd.capsule`) and the neighbour's time to collision and penalty (`f_820e1d60`,
+//! unwired: run by the crate's tests alone).
+//!
+//! The capsule's kernel (`kernels/crowd_capsule.c`) is entered at the game's own float control for the call's FPCR.FZ
+//! ([`native_hook::fp::at_game_fz`]: MXCSR `0x1F80`, or `0x9FC0` with FTZ and DAZ under FZ), the caller's word back
+//! after; on the game's threads MXCSR already follows FZ, so it is not written. The neighbour's sets its own word and
+//! puts the caller's back (`kernels/crowd_kernels.c`).
 //!
 //! The hook binds the routine's arguments (layout.rs: the argument registers, the stack pointer) to the kernel's call
 //! by meaning. The kernel reads on the pages the routine reads on that call (through [`crate::range`]), accepts every
@@ -60,8 +66,12 @@ pub(crate) fn capsule_kernel(x: &[u64; 32], fz: c_int, o: *mut Out, why: &mut c_
         range: crate::range,
         store: crate::store,
     };
-    // SAFETY: the call's resolvers check every guest range the kernel touches; it writes only `o` and `why`.
-    unsafe { ffi::crowd_capsule(&raw const call, o, why) }
+    // (entered at the game's float control for the call's FZ, the word its proof had: MXCSR 0x1F80, or 0x9FC0 with FTZ
+    // and DAZ under FZ; the game's threads are already there, so no write of MXCSR)
+    native_hook::fp::at_game_fz(fz != 0, || {
+        // SAFETY: the call's resolvers check every guest range the kernel touches; it writes only `o` and `why`.
+        unsafe { ffi::crowd_capsule(&raw const call, o, why) }
+    })
 }
 
 /// The neighbour routine's kernel on the registers at its entry.
@@ -333,28 +343,29 @@ fn hook(cx: &mut SiteCx<'_, '_>, k: Piece, at: u64, inside: &'static LocalKey<Ce
         return 0;
     }
     let c = crate::ctx(cx);
-    stats::count(k, S::Calls, 1);
     // (patched code runs translated: asked before any guest read)
-    if !crate::STOCK[k as usize].is_stock() {
-        stats::lifted(k, Reason::Patched);
-        stats::call_done();
-        return 0;
-    }
+    let stock = crate::STOCK[k as usize].is_stock();
     let mut o = MaybeUninit::<Out>::uninit();
     if mode == Mode::Check {
+        stats::count(k, S::Calls, 1);
+        if !stock {
+            stats::lifted(k, Reason::Patched);
+            stats::call_done();
+            return 0;
+        }
         return check(k, at, inside, kernel, c, &mut o);
     }
+    // (the plain path: the call and its outcome counted at once, at its end)
+    if !stock {
+        stats::plain(k, Err(Reason::Patched));
+        return 0;
+    }
     if ab_off() {
-        stats::lifted(k, Reason::Ab);
-        stats::call_done();
+        stats::plain(k, Err(Reason::Ab));
         return 0;
     }
     let done = answer(kernel, c, &mut o).and_then(|a| destinations_ok(&a).map(|to| store(&a, to, c)));
-    match done {
-        Ok(()) => stats::count(k, S::Native, 1),
-        Err(r) => stats::lifted(k, r),
-    }
-    stats::call_done();
+    stats::plain(k, done);
     i32::from(done.is_ok())
 }
 

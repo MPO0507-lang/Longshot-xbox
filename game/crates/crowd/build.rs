@@ -1,5 +1,8 @@
-//! The crowd kernels (`kernels/crowd_kernels.c`, C written from the specs in docs/dev/reference/native-crowd/) compiled
-//! into this crate, so they reach the game inside `liblongshot_rs.a` with the Rust that calls them.
+//! The crowd kernels (`kernels/crowd_kernels.c`, the neighbour routine and the choice loop, and
+//! `kernels/crowd_capsule.c`, the capsule routine; C written from the specs in docs/dev/reference/native-crowd/)
+//! compiled into this crate, so they reach the game inside `liblongshot_rs.a` with the Rust that calls them. Two files,
+//! each as its writer proved it: `crowd_kernels.c` under its own `#pragma STDC FENV_ACCESS ON`, the capsule's without
+//! (it is entered at the game's float control and needs no fenced float environment).
 //!
 //! Plain C (gnu11) that needs no runtime: SSE2 intrinsics, the float environment read and set with inline asm, the
 //! signalling compares in inline asm. No contraction of products into sums (`-ffp-contract=fast` would override the
@@ -15,6 +18,7 @@ fn main() {
     native_build::use_clang(&mut b, "crowd");
     native_build::at_game_level(&mut b);
     b.file("kernels/crowd_kernels.c");
+    b.file("kernels/crowd_capsule.c");
     // (the interface's sizes and offsets and the header's addresses, which the Rust side is checked against: src/ffi.rs)
     b.file("kernels/layout.c");
     println!("cargo:rerun-if-changed=kernels");

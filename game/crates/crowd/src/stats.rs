@@ -84,6 +84,8 @@ const NAMED: usize = 7;
 /// The hook's reasons, then one a kernel code, then the codes outside [`ffi::WHY`].
 const REASONS: usize = 6 + ffi::WHY.len() + 1;
 const COUNTS: usize = NAMED + REASONS;
+// (a pending count names its piece and slot in a byte each)
+const _: () = assert!(COUNTS <= 256 && PIECES <= 256);
 
 impl Reason {
     fn slot(self) -> usize {
@@ -214,13 +216,44 @@ impl Drop for Mine {
 
 thread_local! {
     static MINE: Mine = Mine::new();
-    /// The running call's counts, published at its end ([`call_done`], [`commit`]).
-    static PENDING_COUNTS: RefCell<Counts> = const { RefCell::new([[0; COUNTS]; PIECES]) };
+    /// The running call's counts, published at its end ([`call_done`], [`commit`]): the few cells it touches, not the
+    /// whole table, so a call's bookkeeping costs a few stores and its publication only those cells.
+    static PENDING_COUNTS: RefCell<Pending> = const { RefCell::new(Pending::EMPTY) };
     static CALLS: Cell<u32> = const { Cell::new(0) };
 }
 
+/// The cells a call has counted (piece, slot, amount), in the order first counted. A call counts a handful (at most
+/// six: the call, its outcome, its reason, check mode's compare and mismatch); [`PENDING`] leaves room.
+struct Pending {
+    at: [(u8, u8, i64); PENDING],
+    n: usize,
+}
+
+const PENDING: usize = 12;
+
+impl Pending {
+    const EMPTY: Self = Self { at: [(0, 0, 0); PENDING], n: 0 };
+}
+
 fn add(k: Piece, slot: usize, v: i64) {
-    PENDING_COUNTS.with_borrow_mut(|t| t[k as usize][slot] += v);
+    let full = PENDING_COUNTS.with_borrow_mut(|p| {
+        let (k, slot) = (k as u8, slot as u8);
+        if let Some(e) = p.at[..p.n].iter_mut().find(|e| e.0 == k && e.1 == slot) {
+            e.2 += v;
+            return false;
+        }
+        if p.n == PENDING {
+            return true;
+        }
+        p.at[p.n] = (k, slot, v);
+        p.n += 1;
+        false
+    });
+    if full {
+        // (never on the hooks' paths, which count fewer cells: the counts stay exact, this call published in two parts)
+        commit();
+        add(k, slot, v);
+    }
 }
 
 /// `v` more (or fewer) of `s` for piece `k`, in the running call's counts.
@@ -236,20 +269,47 @@ pub(crate) fn lifted(k: Piece, r: Reason) {
 
 /// The running call's counts published to this thread's table, all at once.
 pub(crate) fn commit() {
-    let pending = PENDING_COUNTS.with_borrow_mut(core::mem::take);
+    let pending = PENDING_COUNTS.with_borrow_mut(|p| core::mem::replace(p, Pending::EMPTY));
+    if pending.n == 0 {
+        return;
+    }
     // (a call during the thread's teardown, after its table went: its counts are lost, nothing else)
     let _ = MINE.try_with(|m| {
         let t = &m.0;
         let s = t.seq.load(Ordering::Relaxed);
         t.seq.store(s + 1, Ordering::Relaxed);
         fence(Ordering::Release);
-        for (row, cells) in pending.iter().zip(&t.c) {
-            for (&v, c) in row.iter().zip(cells) {
-                if v != 0 {
-                    // (this thread alone writes the cell: a plain load and store, no locked add)
-                    c.store(c.load(Ordering::Relaxed) + v, Ordering::Relaxed);
-                }
-            }
+        for &(k, slot, v) in &pending.at[..pending.n] {
+            // (this thread alone writes the cell: a plain load and store, no locked add)
+            let c = &t.c[usize::from(k)][usize::from(slot)];
+            c.store(c.load(Ordering::Relaxed) + v, Ordering::Relaxed);
+        }
+        t.seq.store(s + 2, Ordering::Release);
+    });
+}
+
+/// A whole call of piece `k` on the plain path, nothing else of it counted: the call and its outcome (answered, or left
+/// to the lifted code and why) published at once, straight into this thread's table, then as [`call_done`]. The hooks'
+/// common path: one sequence section of two or three cells, no pending list.
+pub(crate) fn plain(k: Piece, outcome: Result<(), Reason>) {
+    match outcome {
+        Ok(()) => publish(k, &[S::Calls as usize, S::Native as usize]),
+        Err(r) => publish(k, &[S::Calls as usize, S::Lifted as usize, r.slot()]),
+    }
+    tick();
+}
+
+/// One more of each of `slots` of piece `k`, published to this thread's table in one sequence section.
+fn publish(k: Piece, slots: &[usize]) {
+    // (a call during the thread's teardown, after its table went: its counts are lost, nothing else)
+    let _ = MINE.try_with(|m| {
+        let t = &m.0;
+        let s = t.seq.load(Ordering::Relaxed);
+        t.seq.store(s + 1, Ordering::Relaxed);
+        fence(Ordering::Release);
+        for &slot in slots {
+            let c = &t.c[k as usize][slot];
+            c.store(c.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
         }
         t.seq.store(s + 2, Ordering::Release);
     });
@@ -258,6 +318,11 @@ pub(crate) fn commit() {
 /// A call ended: its counts published, and every 256 calls of the thread, the log's line when 10 s have passed.
 pub(crate) fn call_done() {
     commit();
+    tick();
+}
+
+/// A call of this thread ended: every 256, the log's line when 10 s have passed.
+fn tick() {
     let n = CALLS.get() + 1;
     CALLS.set(if n >= FLUSH_CALLS { 0 } else { n });
     if n >= FLUSH_CALLS && TOTALS.log_due() {
@@ -374,7 +439,7 @@ pub(crate) fn reset() {
         }
     }
     drop(r);
-    PENDING_COUNTS.with_borrow_mut(|t| *t = [[0; COUNTS]; PIECES]);
+    PENDING_COUNTS.with_borrow_mut(|p| *p = Pending::EMPTY);
     CALLS.set(0);
     TOTALS.reset();
 }
