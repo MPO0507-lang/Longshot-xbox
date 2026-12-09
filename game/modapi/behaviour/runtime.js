@@ -359,7 +359,7 @@
       return;
     let first = null;
     for (const [name, reg] of [...unset]) {
-      const e = backToZero(name, reg);
+      const e = backToZero(name, reg, false);
       if (e !== null && first === null)
         first = { e };
     }
@@ -367,9 +367,9 @@
       throw first.e;
   }
   // the flag set back for `reg` while it is still the flag's call: null, or an error waiting will not cure (thrown once,
-  // the reset dropped)
-  function backToZero(name, reg) {
-    if (calls.get(name) !== reg) {   // (its call ended, maybe in its own fn: the flag is the mod's again)
+  // the reset dropped). `ended`: its call ended in its own fn, the flag tried once now and never later (the mod's again)
+  function backToZero(name, reg, ended) {
+    if (!ended && calls.get(name) !== reg) {   // (its call ended while the reset waited)
       unset.delete(name);
       return null;
     }
@@ -384,7 +384,8 @@
         return e;
       }
     }
-    unset.set(name, reg);
+    if (!ended)
+      unset.set(name, reg);
     return null;
   }
 
@@ -419,7 +420,7 @@
         } catch (x) {
           threw = { x };
         }
-        const lost = backToZero(name, reg);
+        const lost = backToZero(name, reg, calls.get(name) !== reg);
         if (threw !== null)
           throw threw.x;   // (the mod's own throw first)
         if (lost !== null)
@@ -431,7 +432,7 @@
     }
     calls.set(name, reg);
     let done = false;
-    return disposer(() => {
+    const off = () => {
       if (done)
         return;
       done = true;
@@ -439,7 +440,16 @@
       calls.delete(name);
       unset.delete(name);   // (the flag is the mod's again: no late write of 0)
       letGo();
-    });
+    };
+    // (a flag an ended call left at a tree's value is set back for this one, else its first set would change nothing)
+    if (G.flags.get(name)) {
+      const e = backToZero(name, reg, false);
+      if (e !== null) {
+        off();
+        throw e;
+      }
+    }
+    return disposer(off);
   }
 
   // each query's function at the serial point (game.update), its answer written to its flag when it is not the flag's
@@ -450,8 +460,14 @@
       if (typeof n !== "number" || !NumberC.isInteger(n) || n < -2147483648 || n > 2147483647)
         throw argError("query()", name + ": its function returns true, false or a whole number of 32 bits");
       answered++;
-      if (G.flags.get(name) !== n)
-        G.flags.set(name, n);
+      if (G.flags.get(name) !== n) {
+        try {
+          G.flags.set(name, n);
+        } catch (e) {
+          if (!(e instanceof L.LimitError))
+            throw e;   // (the frame's writes full: written at the next game.update, its answer asked again)
+        }
+      }
     }));
   }
 

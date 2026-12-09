@@ -54,7 +54,9 @@ declare module "longshot/behaviour" {
    * Calls `fn` when one of the game's behaviour trees sets one of this mod's flags (a `bool` or `int` flag of
    * `content.flag`, by its game name: `"M1a2b3c4d.Ping"`): a tree's `OneShotSetNonStructGameDataBool` (or `...Int`) node
    * naming the flag sets it, and `fn(value)` runs at the next frame's serial point, then the flag is set back to 0 so the
-   * next set is heard too. The sets of one frame are one call. No actor is passed: the flag is the game's, not the actor's.
+   * next set is heard too (out of play, or when the frame's writes are full, once it can be: until then a set of the same
+   * value is not heard). After `off()`, even from `fn`, the flag is never set back later; a new `call()` on a flag left
+   * at a value sets it back. The sets of one frame are one call. No actor is passed: the flag is the game's, not the actor's.
    * Needs `state.read` and `state.write` (it listens to `flagChanged` and writes the flag). At most 32 calls a mod.
    * **Preview**: a tree's set heard is not shown by a game run yet.
    */
