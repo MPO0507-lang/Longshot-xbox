@@ -14,12 +14,14 @@
 // key), unticked takes it back.
 //
 // What the pages list is made by the game from the player's own files, once per game version and language, and kept
-// in its cache (longshot/progress-host's catalog: made the first time the menu is open with the Debug tools on, so a
-// player who never turns them on never pays for it). The pages never poll: they read the state, the catalog and the
-// values again when the game says they moved (progressHost's `changed`), and at once after a change of their own.
+// in its cache (longshot/progress-host's catalog: made the first time a page shows with the Debug tools on, so a
+// player who never opens them never pays for it). The pages never poll: while one shows (progressHost.watch), they read
+// the state, the catalog and the values again when the game says they moved (progressHost's `changed`), and at once
+// after a change of their own. A change is made at Link's next update with what it gives, or none of it (the page says
+// why).
 // TSX, compiled by the game as it loads it.
 
-import { memo, mount, useMemo, useState, useSyncExternalStore } from "longshot/ui";
+import { memo, mount, useEffect, useMemo, useState, useSyncExternalStore } from "longshot/ui";
 import type { UiNode } from "longshot/ui";
 import { Button, Checklist, Column, Link, Note, Row, SearchField, Section } from "longshot/ui/kit";
 import { event } from "longshot/mods";
@@ -72,7 +74,8 @@ function read() {
   if (catalog)
     values = progress.values();
   const moved = !sameState(state, now.state) || catalog !== now.catalog
-    || !sameList(values?.flags, now.values?.flags) || !sameList(values?.groups, now.values?.groups);
+    || !sameList(values?.flags, now.values?.flags) || !sameList(values?.groups, now.values?.groups)
+    || values?.waiting !== now.values?.waiting || values?.refused !== now.values?.refused;
   if (!moved)
     return;
   now = { state, catalog, values };
@@ -154,6 +157,13 @@ function Lines({ n }: { n: Now }): UiNode {
     }
   } else if (!n.state.play) {
     lines.push(t("Load a save to see and change its progress."));
+  } else {
+    // (an edit is made at Link's next update, with what it gives, or none of it: said here while one waits, and why
+    //  the last was not made until the next is asked)
+    if (n.values?.refused)
+      lines.push(`${t("Not made, none of it:")} ${n.values.refused}`);
+    if ((n.values?.waiting ?? 0) > 0)
+      lines.push(t("Changes asked: made as soon as the game runs."));
   }
   return <>{lines.map((l) => <Note key={l} tone="muted">{l}</Note>)}{reading ? <Dots /> : null}</>;
 }
@@ -466,7 +476,16 @@ const FoundRows = memo(function FoundRows({ cat, values, found, more }:
   && sameList(x.values?.groups, y.values?.groups)
   && valuesOf(x.values, foundFlags(x.cat, x.found)) === valuesOf(y.values, foundFlags(y.cat, y.found)));
 
+/** While a page shows, the game looks for its changes (progressHost.watch): none while neither does. */
+function useWatch() {
+  useEffect(() => {
+    progress.watch(true);
+    return () => progress.watch(false);
+  }, []);
+}
+
 function ProgressPage(): UiNode {
+  useWatch();
   const n = useSyncExternalStore(subscribe, snapshot);
   const to = useSyncExternalStore(atSubscribe, () => at);
   // (drawn again once the other flags' pages are made)
@@ -505,6 +524,7 @@ function ProgressPage(): UiNode {
 }
 
 function CollectiblesPage(): UiNode {
+  useWatch();
   const n = useSyncExternalStore(subscribe, snapshot);
   const [picked, setPicked] = useState<ReadonlySet<CollectibleKind>>(() => new Set());
   const [query, setQuery] = useState("");

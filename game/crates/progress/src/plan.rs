@@ -1,12 +1,18 @@
 //! A group's state from the flags' values, and the changes that make it done or not done.
 //!
 //! Done, a group's chapters go to the step it ends at (not back from a later one), its kept switches are set, the
-//! chests that matter to the story are opened (and the key items they give given), the overworld's chests that give one
-//! of its rewards opened, and its rewards given. Not done, the same are undone: its chapters back to the step an earlier
-//! group of theirs ends at (not on from an earlier one). The chapters that wait for one of its chapters follow, as the
-//! game's own end of a chapter moves them, and so does the Three Spiritual Stones' step.
+//! chests that matter to the story are opened, the overworld's chests that give one of its rewards opened, and its
+//! rewards given. Not done, the same are undone: its chapters back to the step an earlier group of theirs ends at (not
+//! on from an earlier one). The chapters that wait for one of its chapters follow, as the game's own end of a chapter
+//! moves them, and so does the Three Spiritual Stones' step.
+//!
+//! **Gifts.** Every switch a plan or a row's edit changes gives what it stands for (ticked) or takes it back (unticked),
+//! the same way for both ([`gifts_of`]): a chest's content, a prize, a Gold Skulltula's token, a piece of heart. A
+//! group's own rewards come after, but for one a chest or a prize of the plan gives already; a counted one (a bottle)
+//! only as the group crosses Done (given as it becomes done, taken back as a done group is undone), so asking again
+//! gives nothing more.
 
-use crate::catalog::Catalog;
+use crate::catalog::{Catalog, Collectible, Gift, Kind};
 
 /// A group's state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,13 +47,37 @@ pub enum Change {
         /// Its value.
         value: i64,
     },
-    /// One of the Inventory editor's items had or not.
-    Item {
-        /// Its name (`game_core::travel::INVENTORY_ITEMS`').
-        item: String,
-        /// Had (else taken).
-        have: bool,
+    /// A gift given (else taken back).
+    Gift {
+        /// The gift.
+        gift: Gift,
+        /// Given (else taken back).
+        give: bool,
     },
+}
+
+/// The bottle, the one reward that is counted (a group's reward given twice would be a second bottle).
+pub const BOTTLE: &str = "Item_Bottle";
+
+/// What flag `i`'s switch stands for, given as it is set and taken back as it is cleared: its chest's content, its
+/// prize's, a Gold Skulltula's token, a piece of heart. Empty for anything else.
+#[must_use]
+pub fn gifts_of(cat: &Catalog, i: usize) -> Vec<Gift> {
+    if !matches!(cat.flags.get(i).map(|f| f.kind), Some(Kind::Bool | Kind::Bool64)) {
+        return Vec::new();
+    }
+    if let Some(c) = cat.chests.iter().find(|c| c.flag == i) {
+        return c.gives.clone();
+    }
+    if let Some(p) = cat.prizes.iter().find(|p| p.flag == i) {
+        return p.gives.clone();
+    }
+    let placed = cat.areas.iter().flat_map(|a| &a.placed).find(|p| p.flag == i);
+    match placed.map(|p| p.kind) {
+        Some(Collectible::Skulltula) => vec![Gift::Count { item: "Item_Token_Gold".into(), n: 1 }],
+        Some(Collectible::Heart) => vec![Gift::HeartPiece],
+        None => Vec::new(),
+    }
 }
 
 /// The flags' values as read: a flag's by its index, `None` when not known.
@@ -148,13 +178,14 @@ pub fn state(cat: &Catalog, g: usize, values: &dyn Values) -> Option<GroupState>
     })
 }
 
-/// The changes that make group `g` done (or not done), from the values read: each flag only where it changes, the
-/// items always (the editor gives what Link has not and takes what he has; one he has already is left).
+/// The changes that make group `g` done (or not done), from the values read: each flag only where it changes, with
+/// what it stands for ([`gifts_of`]); then the group's rewards, but for one those gifts hold already, and a counted one
+/// only as the group crosses Done (the editor gives an item Link has not and takes one he has; one as wanted is left).
 #[must_use]
 pub fn plan(cat: &Catalog, g: usize, done: bool, values: &dyn Values) -> Vec<Change> {
     let Some(group) = cat.groups.get(g) else { return Vec::new() };
+    let before = state(cat, g, values);
     let mut p = Planned { read: values, set: Vec::new() };
-    let mut items = Vec::new();
     let want = |p: &mut Planned<'_>, flag: usize, value: i64| {
         if p.get(flag) != Some(value) {
             p.set.push((flag, value));
@@ -205,15 +236,9 @@ pub fn plan(cat: &Catalog, g: usize, done: bool, values: &dyn Values) -> Vec<Cha
     }
     for c in group.chests.iter().filter_map(|&c| cat.chests.get(c)).filter(|c| c.matters) {
         want(&mut p, c.flag, to);
-        if let Some(k) = &c.key {
-            items.push(Change::Item { item: k.clone(), have: done });
-        }
     }
     for c in group.opens.iter().filter_map(|&c| cat.chests.get(c)) {
         want(&mut p, c.flag, to);
-    }
-    for r in &group.rewards {
-        items.push(Change::Item { item: r.clone(), have: done });
     }
     // the Three Spiritual Stones after the stones' chapters changed (the game's: a stone's end moves it on)
     if let Some(st) = &cat.stones
@@ -229,8 +254,32 @@ pub fn plan(cat: &Catalog, g: usize, done: bool, values: &dyn Values) -> Vec<Cha
         }
     }
     // (in the order planned: a flag planned twice takes its last value, made last)
-    let mut out: Vec<Change> = p.set.into_iter().map(|(flag, value)| Change::Flag { flag, value }).collect();
-    out.extend(items);
+    let mut set: Vec<(usize, i64)> = Vec::new();
+    for (flag, value) in p.set {
+        set.retain(|&(f, _)| f != flag);
+        set.push((flag, value));
+    }
+    let mut out: Vec<Change> = set.iter().map(|&(flag, value)| Change::Flag { flag, value }).collect();
+    // (what each switch changed stands for: the same gifts as its row's edit)
+    let mut gifts: Vec<Change> = Vec::new();
+    for &(flag, value) in &set {
+        let was = values.get(flag);
+        if was.is_some_and(|w| (w != 0) == (value != 0)) {
+            continue;
+        }
+        gifts.extend(gifts_of(cat, flag).into_iter().map(|gift| Change::Gift { gift, give: value != 0 }));
+    }
+    let given = |item: &str, gifts: &[Change]| {
+        gifts.iter().any(|c| matches!(c, Change::Gift { gift: Gift::Have { item: i }, .. } if i == item))
+    };
+    let crosses = if done { before != Some(GroupState::Done) } else { before == Some(GroupState::Done) };
+    for r in &group.rewards {
+        if given(r, &gifts) || (r == BOTTLE && !crosses) {
+            continue;
+        }
+        gifts.push(Change::Gift { gift: Gift::Have { item: r.clone() }, give: done });
+    }
+    out.extend(gifts);
     out
 }
 
@@ -306,7 +355,7 @@ mod tests {
                     area: "ForestTemple".into(),
                     key: Some("Weapon_Range_Bow".into()),
                     matters: true,
-                    gives: Vec::new(),
+                    gives: vec![Gift::Have { item: "Weapon_Range_Bow".into() }],
                 },
                 Chest {
                     flag: 4,
@@ -340,11 +389,52 @@ mod tests {
                 Change::Flag { flag: 1, value: h("Ready") },
                 Change::Flag { flag: 2, value: 1 },
                 Change::Flag { flag: 3, value: 1 },
-                Change::Item { item: "Weapon_Range_Bow".into(), have: true },
-                Change::Item { item: "Item_Hookshot".into(), have: true },
+                Change::Gift { gift: Gift::Have { item: "Weapon_Range_Bow".into() }, give: true },
+                Change::Gift { gift: Gift::Have { item: "Item_Hookshot".into() }, give: true },
             ]
         );
         assert!(!p.iter().any(|c| matches!(c, Change::Flag { flag: 4, .. })), "a rupee chest is left");
+    }
+
+    #[test]
+    fn a_whole_part_gives_what_its_switches_stand_for_and_a_bottle_only_as_it_crosses_done() {
+        let mut cat = catalog();
+        let scale = Gift::Upgrade { items: vec!["Item_Scale_Silver".into(), "Item_Scale_Gold".into()] };
+        cat.prizes.push(crate::catalog::Prize { flag: 2, gives: vec![scale.clone()] });
+        cat.groups[0].rewards.push(BOTTLE.into());
+        let bottle = |give| Change::Gift { gift: Gift::Have { item: BOTTLE.into() }, give };
+        let prize = |give| Change::Gift { gift: scale.clone(), give };
+        let read = values(&[(0, h("NotReady")), (1, h("NotReady")), (2, 0), (3, 0), (4, 0)]);
+        let v = |f: usize| read.get(&f).copied();
+        let p = plan(&cat, 0, true, &v);
+        assert!(p.contains(&prize(true)), "the prize's switch set gives its prize, as its row does ({p:?})");
+        assert_eq!(p.iter().filter(|c| **c == bottle(true)).count(), 1, "the bottle, once");
+        // (done already: asked again, neither the prize nor a second bottle)
+        let read = values(&[(0, h("Complete")), (1, h("Ready")), (2, 1), (3, 1), (4, 1)]);
+        let v = |f: usize| read.get(&f).copied();
+        let p = plan(&cat, 0, true, &v);
+        assert!(!p.contains(&prize(true)) && !p.contains(&bottle(true)), "{p:?}");
+        // (undone from done: the prize and the bottle taken back)
+        let p = plan(&cat, 0, false, &v);
+        assert!(p.contains(&prize(false)) && p.contains(&bottle(false)), "{p:?}");
+        // (undone from part done: no bottle taken, one the group never gave)
+        let read = values(&[(0, h("Complete")), (1, h("Ready")), (2, 0), (3, 1), (4, 1)]);
+        let v = |f: usize| read.get(&f).copied();
+        assert_eq!(state(&cat, 0, &v), Some(GroupState::Part));
+        assert!(!plan(&cat, 0, false, &v).contains(&bottle(false)));
+    }
+
+    #[test]
+    fn a_reward_a_chest_of_the_plan_gives_is_given_once() {
+        let mut cat = catalog();
+        cat.groups[0].rewards.push("Weapon_Range_Bow".into());
+        let read = values(&[(0, h("NotReady")), (1, h("NotReady")), (2, 0), (3, 0), (4, 0)]);
+        let v = |f: usize| read.get(&f).copied();
+        let p = plan(&cat, 0, true, &v);
+        let bows = p
+            .iter()
+            .filter(|c| matches!(c, Change::Gift { gift: Gift::Have { item }, .. } if item == "Weapon_Range_Bow"));
+        assert_eq!(bows.count(), 1, "{p:?}");
     }
 
     #[test]

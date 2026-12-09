@@ -6,7 +6,7 @@
 import type { ProgressHostCatalog, ProgressHostUse, ProgressHostValues } from "longshot/progress-host";
 import { OPTION_BYTES, STATES, areaCount, areaRows, chestLabel, collectibleShows, collectiblesIndex, fit, flagKey, groupKey,
   groupTitle, hubSections, hubs, keyOf, needsUses, pageScope, partSections, placeOf, prizeHelp, readable, scoped, search,
-  searchIndexer, foundRows, sectionCount, sectionRows, setBy, stateText, storyRows, totals, wholePick } from "../src/view.ts";
+  searchIndexer, searchText, foundRows, sectionCount, sectionRows, setBy, stateText, storyRows, totals, wholePick } from "../src/view.ts";
 
 type Game = any;
 type Assert = any;
@@ -68,7 +68,11 @@ const CAT: ProgressHostCatalog = {
   prizes: [{ flag: 10, items: ["Item_Scale_Silver"] }, { flag: 11, items: ["Item_Quiver_Small", "Item_Quiver_Medium"], upgrade: true }],
 };
 
-const VALUES: ProgressHostValues = { flags: [1, 1, 1, 0, 0, 1, null, 0, 4, 0, 1, 0, 0, 0, 0, 0, 0, 1], groups: [1, -1] };
+const VALUES: ProgressHostValues = { flags: [1, 1, 1, 0, 0, 1, null, 0, 4, 0, 1, 0, 0, 0, 0, 0, 0, 1], groups: [1, -1],
+  waiting: 0, refused: null };
+/** What the game answers with no save played: every flag unknown, every group's state -1 (progress_host's values). */
+const NO_SAVE: ProgressHostValues = { flags: VALUES.flags.map(() => null), groups: VALUES.groups.map(() => -1),
+  waiting: 0, refused: null };
 
 export default {
   "a row's key names a whole part or a flag": async (_game: Game, assert: Assert) => {
@@ -185,6 +189,9 @@ export default {
     const rows = [...storyRows(CAT, null, 0, tr), ...partSections(CAT, 0, tr).flatMap((s) => sectionRows(CAT, null, s, tr, usesOf(s.flags)))];
     assert.ok(rows.every((r) => r.disabled === true), "no values: nothing to change");
     assert.equal((rows[0] as any).value, 0);
+    // (the game's own answer with no save: values, every one unknown; the whole part too cannot be changed)
+    const answered = [...storyRows(CAT, NO_SAVE, 0, tr), ...partSections(CAT, 0, tr).flatMap((s) => sectionRows(CAT, NO_SAVE, s, tr, usesOf(s.flags)))];
+    assert.ok(answered.every((r) => r.disabled === true), "the game's no-save answer: nothing to change");
   },
 
   "the collectibles: counted by kind, each area's rows numbered, its maps named where it has several": async (_g: Game, assert: Assert) => {
@@ -248,6 +255,21 @@ export default {
     const rows = foundRows(CAT, VALUES, [...torch, ...search(made.out, "epona").found], tr);
     assert.deepEqual(rows.groups, [1], "a part: a link, apart");
     assert.deepEqual(rows.sections.map((s) => [s.title, s.items.map((i) => i.key)]), [["Waldtempel", [flagKey(9)]]]);
+  },
+
+  "the search finds a flag by words only its section's title or its prize's items have": async (_g: Game, assert: Assert) => {
+    const made = searchIndexer(CAT, hubs(CAT), tr);
+    while (!made.step(50));
+    const room = partSections(CAT, 0, tr).find((s) => s.flags.includes(1))!.title;
+    assert.ok(/12/.test(room) && !/12/.test(FLAGS[1]!.name), `the door's section, ${room}: words its name has not`);
+    assert.deepEqual(search(made.out, room).found.map((x) => x.flag), [1], "a part's flag by its room");
+    assert.deepEqual(search(made.out, "silver scale").found.map((x) => x.flag), [10], "a prize by its item's name");
+    assert.deepEqual(search(made.out, "quiver medium").found.map((x) => x.flag), [11], "an upgrade by a size's name");
+    const kokiri = hubs(CAT).find((h) => h.flags.includes(13))!;
+    const scene = hubSections(CAT, kokiri, tr).find((s) => s.flags.includes(13))!.title;
+    const only = searchText(scene).split(" ").filter((w) => !searchText(FLAGS[13]!.name).includes(w));
+    assert.ok(only.length > 0, `the cutscene's section, ${scene}: a word its flag's name has not`);
+    assert.ok(search(made.out, only.join(" ")).found.some((x) => x.flag === 13), "another page's flag by its section");
   },
 
   "a page's search: its own rows under their sections; Collectibles': the placements by name or area, of the kinds picked": async (_g: Game, assert: Assert) => {

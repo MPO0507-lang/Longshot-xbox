@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 /// The catalog's shape: a cache of another is made again (raise it with any change to what the extract finds or how).
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 /// A flag's kind: which container of the game's keeps it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -147,6 +147,12 @@ pub enum Gift {
     },
     /// A piece of heart (four make a heart).
     HeartPiece,
+    /// A dungeon item (`Item_Dungeon_<SmallKey|Map|Compass|BossKey>_<dungeon>`), given as the game's own event gives
+    /// it: a small key adds to the dungeon's count ever got too.
+    Dungeon {
+        /// Its name.
+        item: String,
+    },
     /// The next of an upgrade's sizes above the one Link has (unticked: the biggest he has taken back).
     Upgrade {
         /// Its sizes, smallest first (the Inventory editor's names).

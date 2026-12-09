@@ -40,8 +40,9 @@ read once per game version and language.
   `NotReady` to `Ready` when the other is complete; a group done or undone moves it the same way).
 - **Chests and collectibles:** every map, `Banc/<area>/*.bcett.byml.zs`: its `Obj_TBox...` actors, each with what it gives
   (`Drop__OverwriteDropActor`, else `Drop__DropActor`; `gives`: one of the Inventory editor's items, an amount of rupees
-  or ammunition by the game's words for it, a piece of heart, or its dungeon's `DungeonInfo.<area>.SmallKeyNum`,
-  `IsGetMap`, `IsGetCompass` or `IsGetBossKey`) and its "opened" switch `IsTreasureBoxOpen.<placement id>` (the
+  or ammunition by the game's words for it, a piece of heart, its dungeon's small key (`Item_Dungeon_SmallKey_<area>`,
+  given as the game's own event gives it: the keys held and the keys ever got), or its `IsGetMap`, `IsGetCompass` or
+  `IsGetBossKey`) and its "opened" switch `IsTreasureBoxOpen.<placement id>` (the
   one chest model with none has its placement's Bool64); its Gold Skulltulas and pieces of heart lying in the world, each
   its placement's Bool64. A chest matters to the story when it gives one of the Inventory editor's items or a dungeon's
   key, map or compass. The game's 36 pieces of heart are the maps' `HeartPieceAnchor` markers: one beside each piece
@@ -56,9 +57,13 @@ read once per game version and language.
   as its area).
 
 The game makes it on a thread of its own the first time the pages ask for it (the menu open with the Debug tools on),
-its files read on 8 threads (about a second), and keeps it in the game folder's `cache/progress/catalog-<code>.json`,
-its first line the key it was made for: the GameDataList's and the archive's names and sizes and the catalog's
-`VERSION` (raise it with any change to what the extract finds). A later start, or another language, reads its own file.
+its files read on 8 threads (about a second; a reader waits rather than read more than 32 files past the one taken next,
+so a slow file holds few in memory), and keeps it in the game folder's `cache/progress/catalog-<code>.json`, its first
+line the key it was made for: the GameDataList's and the archive's names and sizes, every other file the extract reads
+(`READ_DIRS`: their paths and sizes, from the RomFS's index, no file read), the Inventory editor's items and the
+catalog's `VERSION` (raise it with any change to what the extract finds), so a game update or a mod that changes a map
+makes it again. A later start, or another language, reads its own file. A catalog is whole or none: an event flow, a
+logic file or a map that cannot be read or understood fails it, naming the file, and nothing is kept.
 
 `catalog()` gives the script its catalog in one call, which a callback's 5 ms of CPU must hold: the flags as columns
 (`name`, `kind` as one letter each, `home`; an object for each of some 3,000 flags made the call cost about 15 ms on the
@@ -70,14 +75,23 @@ player opens it.
 
 `values()` reads every listed flag as `game.flags` does (a Bool64 from the save's sorted list, its entry's place kept), a
 chapter's as its step's index, and each group's state (not done, part done, done: its chapters, switches and chests that
-matter as done has them, or none of them). A change made counts as made until the game has taken it, a save is loaded,
-or 30 s have passed.
+matter as done has them, or none of them), and the edits waiting and why the last one was refused. A change asked counts
+as made until its edit is made or refused, a save is loaded, or 30 s have passed.
 
-The pages never poll. The acquire phase's step (`progress_host_step`, after the Mods tab's) looks four times a second
-while a holder of `progress.host` runs, the Insert menu is open and the Debug tools are on: its first look starts the
-catalog, and each fires `progressHost.changed` when the state (ready, reading, a save played, the Debug tools) or a
-value moved since the holders were last told or read them. The values it reads there are outside the scripts' budget;
-nothing is read with the menu shut.
+The pages never poll. The acquire phase's step (`progress_host_step`, after the Mods tab's) looks every 15 frames while
+a page of a holder of `progress.host` watches (`watch(true)`, counted) and the Insert menu is open with the Debug tools
+on: its first look starts the catalog, and each fires `progressHost.changed` when the state (ready, reading, a save
+played, the Debug tools), an edit's outcome or a value moved since the holders were last told or read them; once more
+as the Debug tools are turned off, to tell it. The values it reads there are outside the scripts' budget; nothing is
+read with the menu shut.
+
+### Edits
+
+Each change (`set`, `group`) is one **edit** (`game_core::edits`): its writes and its gifts together, queued and made
+at Link's next update, one an update, beside the Debug tools' actions, on the save and the inventory as they are then.
+It is made whole or not at all: refused (`values().refused` says why) when another save is played by then, when an item
+it gives cannot be read, or when a write fails; turning the Debug tools off, or no save, drops the edits waiting. A gift
+is resolved when it is made, not when it is asked, so two quick changes to one item never read a stale count:
 
 | Kind | Written through |
 |---|---|
@@ -85,35 +99,42 @@ nothing is read with the menu shut.
 | Enum (a chapter's step) | the game's Enum setter (`set_enum_queued`), the step's name's hash |
 | Int | the game's Int adder (`add_int_queued`), the difference from the value it will have |
 | Bool64 | in place (`set_bool64`): the game has no setter for the kind, and its own writes are in place too. Only an entry the save has: the game adds one the first time the placement's map loads, so a collectible never met cannot be set yet |
-| An item a group gives | the Debug tools' action queue, as the Inventory pages give it (only while the Debug tools are on) |
+| A gift (an item had, an amount, an upgrade's next size, pieces of heart, a dungeon's small key) | the inventory as the Inventory pages change it, at the edit's update: an item had only when it is not had already (and taken only when it is), an amount within its cap, the upgrade's tiers held then, a small key to the keys held and the keys ever got |
 
 A group done moves its chapters on to the step it ends at (never back from a later one), sets its switches, opens its
-chests that matter and the overworld chests that give one of its rewards, gives its key items and rewards; not done, it
-undoes the same (never on from an earlier step). The Three Spiritual Stones move the Door of Time's chapter between its
+chests that matter and the overworld chests that give one of its rewards, gives what each switch that changes stands
+for and its rewards (each once: a reward a chest of the same edit gives is not given again; a counted reward, a bottle,
+only as the part becomes done or a done part is undone); not done, it undoes the same (never on from an earlier step). The Three Spiritual Stones move the Door of Time's chapter between its
 Step02 and Step03 as each stone's chapter is done.
 
 A chest's or a collectible's row ticked gives what it holds, and unticked takes it back: its item (as the Inventory
 pages give it), its amount (rupees, ammunition, a Gold Skulltula's token, in the Inventory pages' steps), a piece of
 heart (the Debug tools' `HEART_PIECE_ACTION`: four make a heart, Link's most life 4 more in quarters; one taken from
-none takes a heart back and leaves three), or its dungeon's key, map, compass or boss key (the game's setters). A
-prize's switch ticked gives its prize the same way, an upgrade's (a quiver, a bag) the next size up, and unticked takes
-it (the biggest size held) back. The items, amounts and pieces go through the Debug tools' queue, so only while they are
-on.
+none takes a heart back and leaves three), or its dungeon's key, map, compass or boss key. A prize's switch ticked
+gives its prize the same way, an upgrade's (a quiver, a bag) the next size up, and unticked takes it (the biggest size
+held) back. Only as the switch turns: ticking a row already ticked gives nothing. Edits are made only while the Debug
+tools are on.
 
 A placement's Bool64 is in a save only once the game has made its entry (the first time its map loads, or it is
 collected), and the game has no setter that adds one: until then its row says it is not in this save yet.
 
-Progress's search field finds the parts, side quests and flags a word is in (their names, their sections, what they
-give), from an index made a slice a frame (`SEARCH_STEP` things) so the script stays within its time. A part's page and
+Progress's search field finds the parts, side quests and flags a word is in (their names, the title of the section
+their row is under, the names of the items a prize gives), from an index made a slice a frame (`SEARCH_STEP` things) so the script stays within its time. A part's page and
 another flags' page have the same field over their own rows (`pageScope`, `scoped`: the index's things on the page, each
 under its section there), and Collectibles one over its rows (`collectiblesIndex`: an unnamed placement too, which
 Progress's index leaves out), of the kinds picked. Each page keeps its own query.
 
 Changes are made only while a save is played (`state().play`: the game in play or paused).
 
+The menu's Progress and Collectibles links show only while `system/progress` runs (layout.ts `withMod`, looked at each
+frame the menu is open): switched off in the Mods tab or stopped by its faults, the links go, and a page of it open says
+so, its Back leaving it.
+
 ## Tests
 
 - `cargo test -p progress`: the hash, the list's reader, the extract over a RomFS of the tests' own, the plans.
+- `cargo test -p game-core edits`: an edit made whole or refused, its gifts on the live inventory.
+- `cargo test -p api progress_host`: the edits asked and their outcomes, the cache's key and file, the ordered reads.
 - `game/mods/progress/test/`: the rows from a catalog of the tests' own, and the pages in the menu's slots
   (`cargo test -p modtool`).
 - `game/mods/menu/test/text-keys.test.ts`: the new links and pages translated.

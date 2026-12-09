@@ -45,7 +45,8 @@ const DRIVE_DEPTH: usize = 6;
 /// A file's place: its name without its folder and what follows its first `.` (`.110.bfevfl.zs`,
 /// `.logic.module.ainb`), and a prefab's `_Prefab_<hex>`. A logic file that is no room's is one of a prefab's copies,
 /// each with a hash of its own (`GerudoFortress_Common_Level_CarpenterSet_01_7087`): one place for them all, without
-/// the hash and the `Common` and `Level` between (`GerudoFortress_CarpenterSet_01`).
+/// the hash and the `Common` and `Level` between (`GerudoFortress_CarpenterSet_01`); a numbered area's or field's
+/// `Level` stays (`HyruleField_Level_Area_03`, as the pages name it an area).
 #[must_use]
 pub fn place_of(rel: &str) -> String {
     let name = rel.rsplit('/').next().unwrap_or(rel);
@@ -62,10 +63,18 @@ pub fn place_of(rel: &str) -> String {
         _ => stem,
     };
     let parts: Vec<&str> = stem.split('_').collect();
+    // (but a numbered area's or field's `Level`, which the pages know it by: `HyruleField_Level_Area_03`)
     let kept: Vec<&str> = parts
         .iter()
         .enumerate()
-        .filter(|&(i, p)| i == 0 || !matches!(*p, "Common" | "Level"))
+        .filter(|&(i, p)| {
+            i == 0
+                || match *p {
+                    "Common" => false,
+                    "Level" => matches!(parts.get(i + 1), Some(&("Area" | "Field"))),
+                    _ => true,
+                }
+        })
         .map(|(_, p)| *p)
         .collect();
     kept.join("_")
@@ -255,6 +264,10 @@ mod tests {
         );
         assert_eq!(place_of("Logic/GerudoFortress_Level_Room_02_5d06.ainb"), "GerudoFortress_Level_Room_02_5d06");
         assert_eq!(place_of("Event/EventFlow/Dm_Gerudo_0020.bfevfl.zs"), "Dm_Gerudo_0020", "a flow's number is kept");
+        // (the shape the pages read an area by: `<map>_Level_Area_<n>`, view.ts placeOf)
+        assert_eq!(place_of("Logic/HyruleField_Level_Area_03.logic.module.ainb"), "HyruleField_Level_Area_03");
+        assert_eq!(place_of("Logic/HyruleField_Level_Area_03_7087.ainb"), "HyruleField_Level_Area_03", "a copy's hash");
+        assert_eq!(place_of("Logic/LakeHylia_Common_Level_Field_02_aa01.ainb"), "LakeHylia_Level_Field_02");
         assert_eq!(module_name("Gimmick_FocusOnGimmick_Basic_ff0d.logic.module"), "Gimmick_FocusOnGimmick_Basic");
     }
 

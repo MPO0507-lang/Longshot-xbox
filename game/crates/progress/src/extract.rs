@@ -47,6 +47,11 @@ pub trait Files: Sync {
     }
 }
 
+/// The folders whose files the extract reads (besides the text archive), each with how many folders deep: what a cached
+/// catalog's key must cover.
+pub const READ_DIRS: [(&str, u32); 5] =
+    [("GameData", 0), ("RSDB", 0), ("Event/EventFlow", 4), ("Logic", 4), ("Banc", 1)];
+
 /// The places the item names are in, in the archive.
 const NAME_FILES: [&str; 3] = ["ActorMsg/PouchContent.msbt", "ActorMsg/Enemy.msbt", "ActorMsg/Npc.msbt"];
 /// The place names' file.
@@ -130,13 +135,15 @@ struct Actor {
     reward: Option<String>,
 }
 
-/// A map file's actors (its `Actors` list): each one's actor name, placement id and drop.
-fn actors(bytes: &[u8]) -> Vec<Actor> {
-    let Ok(doc) = Document::read(bytes) else { return Vec::new() };
+/// A map file's actors (its `Actors` list): each one's actor name, placement id and drop. `None` when the file is not a
+/// map the extract can read (a map with no actors is an empty list).
+fn actors(bytes: &[u8]) -> Option<Vec<Actor>> {
+    let doc = Document::read(bytes).ok()?;
     let Some(list) = doc.root.as_ref().and_then(|r| r.get("Actors")).and_then(Node::as_array) else {
-        return Vec::new();
+        return Some(Vec::new());
     };
-    list.iter()
+    let list = list
+        .iter()
         .filter_map(|a| {
             let gyaml = a.get("Gyaml")?.text()?.to_owned();
             let id = match a.get("Hash")? {
@@ -157,7 +164,23 @@ fn actors(bytes: &[u8]) -> Vec<Actor> {
                 .map(str::to_owned);
             Some(Actor { gyaml, id, drop, reward })
         })
-        .collect()
+        .collect();
+    Some(list)
+}
+
+/// The files of `rels` not read, or not understood: `Err` naming them (the first few), so that a catalog missing some of
+/// the game's files is never taken for a whole one (nor kept in the cache).
+fn all_read(what: &str, rels: &[String], got: &[bool]) -> Result<(), String> {
+    let missed: Vec<&str> = rels.iter().zip(got).filter(|(_, g)| !**g).map(|(r, _)| r.as_str()).collect();
+    if missed.is_empty() {
+        return Ok(());
+    }
+    let more = if missed.len() > 3 { format!(" and {} more", missed.len() - 3) } else { String::new() };
+    Err(format!(
+        "{} of the game's {what} were not read: {}{more}",
+        missed.len(),
+        missed[..missed.len().min(3)].join(", ")
+    ))
 }
 
 /// What the extract keeps while it reads: the raw flags, and the catalog's flags made of those the pages need.
@@ -199,11 +222,11 @@ impl Made {
         }
         let Some((end, counted)) = groups::chest_dungeon(drop) else { return Vec::new() };
         let name = format!("DungeonInfo.{folder}.{end}");
-        let Some(rf) = self.raw.find_name(if counted { Kind::Int } else { Kind::Bool }, &name) else {
+        // (a dungeon this game has: its flag is in the save's list; given by the game's own event's path)
+        if self.raw.find_name(if counted { Kind::Int } else { Kind::Bool }, &name).is_none() {
             return Vec::new();
-        };
-        self.raw.set_name(rf, &name);
-        vec![Gift::Flag { flag: self.refer(rf), n: 1 }]
+        }
+        vec![Gift::Dungeon { item: format!("{drop}_{folder}") }]
     }
 
     /// The chapter of the Enum named `name`, made once: `None` when this game has no such Enum.
@@ -237,7 +260,8 @@ impl Made {
 
 /// The catalog from the player's RomFS: `archive` is the text archive of the player's language (`Mals/...sarc.zs`, none:
 /// no words), `inventory` the Inventory editor's items (`game_core::travel::INVENTORY_ITEMS`). With it, the lines to log
-/// (what was found, what was not). `Err` when the game's list of flags cannot be read.
+/// (what was found, what was not). `Err` when the game's list of flags cannot be read, or one of its event flows, logic
+/// files or maps: a catalog is whole or none.
 pub fn extract(files: &dyn Files, archive: Option<&str>, inventory: &[&str]) -> Result<(Catalog, Vec<String>), String> {
     let mut notes = Vec::new();
     let list = last_of(files, "GameData", "GameDataList.Product.", ".byml.zs").ok_or("no GameData/GameDataList")?;
@@ -253,11 +277,14 @@ pub fn extract(files: &dyn Files, archive: Option<&str>, inventory: &[&str]) -> 
     // (and where each flag is used: the logic files' sets and reads, the flows' names)
     let mut uses = Uses::default();
     let mut hits = Vec::new();
+    let mut got = vec![false; named.len()];
     files.read_each(&named, &mut |k, b| {
+        got[k] = true;
         hits.clear();
         m.raw.name_from_with(b, &mut hits);
         uses.file(&m.raw, &named[k], b, &hits);
     });
+    all_read("event flows and logic files", &named, &got)?;
     notes.push(format!(
         "{} flags of a slot's save, {} named from {} files",
         m.raw.flags.len(),
@@ -412,7 +439,14 @@ pub fn extract(files: &dyn Files, archive: Option<&str>, inventory: &[&str]) -> 
     let mut seen = std::collections::HashSet::new();
     let mut rewards = std::collections::HashSet::new();
     let mut found: Vec<(usize, Vec<Actor>)> = Vec::new();
-    files.read_each(&rels, &mut |i, b| found.push((i, actors(b))));
+    let mut got = vec![false; rels.len()];
+    files.read_each(&rels, &mut |i, b| {
+        if let Some(list) = actors(b) {
+            got[i] = true;
+            found.push((i, list));
+        }
+    });
+    all_read("maps", &rels, &got)?;
     for (i, list) in found {
         let (folder, file) = &maps[i];
         let map = file.split('.').next().unwrap_or(file);
@@ -794,16 +828,13 @@ mod tests {
         assert_eq!((bow.key.as_deref(), bow.matters), (Some("Weapon_Range_Bow"), true));
         assert_eq!(cat.flags[bow.flag].name, "IsTreasureBoxOpen.77");
         assert!(!cat.chests[forest.chests[1]].matters, "rupees do not matter to the story");
-        // (what each gives when its row is ticked: the item, its dungeon's small key counted, an amount of rupees)
+        // (what each gives when its row is ticked: the item, its dungeon's small key, an amount of rupees)
         assert_eq!(bow.gives, [Gift::Have { item: "Weapon_Range_Bow".into() }]);
         assert!(cat.chests[forest.chests[1]].gives.is_empty(), "a drop of no known amount gives nothing");
         let key = &cat.chests[forest.chests[2]];
         assert!(key.matters);
-        let [Gift::Flag { flag, n: 1 }] = key.gives[..] else { panic!("{:?}", key.gives) };
-        assert_eq!(
-            (cat.flags[flag].name.as_str(), cat.flags[flag].kind),
-            ("DungeonInfo.ForestTemple.SmallKeyNum", Kind::Int)
-        );
+        // (the game's own small key: the count held and the count ever got, as its event gives it)
+        assert_eq!(key.gives, [Gift::Dungeon { item: "Item_Dungeon_SmallKey_ForestTemple".into() }]);
         assert_eq!(cat.chests[forest.chests[3]].gives, [Gift::Count { item: groups::RUPEES.into(), n: 20 }]);
         let ch = &cat.chapters[forest.steps[0].chapter];
         assert_eq!((cat.flags[ch.flag].name.as_str(), forest.steps[0].to), ("Step_SageOfForest", 3));
@@ -851,5 +882,13 @@ mod tests {
     #[test]
     fn no_list_no_catalog() {
         assert!(extract(&Mem::default(), None, &[]).is_err());
+    }
+
+    #[test]
+    fn a_map_not_read_is_no_catalog_and_named() {
+        let mut fs = romfs();
+        fs.0.insert("Banc/Broken/Broken_Dynamic.bcett.byml.zs".into(), b"not a map".to_vec());
+        let err = extract(&fs, None, &[]).unwrap_err();
+        assert!(err.contains("1 of the game's maps") && err.contains("Banc/Broken/Broken_Dynamic"), "{err}");
     }
 }

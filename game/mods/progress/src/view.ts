@@ -50,15 +50,25 @@ function chapterOf(cat: ProgressHostCatalog, f: number): number | undefined {
 /** The prizes by their flag, made once for a catalog. */
 let prizesMade: { cat: ProgressHostCatalog; by: Map<number, ProgressHostCatalog["prizes"][number]> } | null = null;
 
+function prizeOf(cat: ProgressHostCatalog, f: number) {
+  if (prizesMade?.cat !== cat)
+    prizesMade = { cat, by: new Map((cat.prizes ?? []).map((p) => [p.flag, p] as const)) };
+  return prizesMade.by.get(f);
+}
+
+/** The items flag `f`'s prize gives, by their names in the player's language ("" not a prize): its row's help and the
+ *  search say them. */
+export function prizeNames(cat: ProgressHostCatalog, f: number): string {
+  return prizeOf(cat, f)?.items.map((i) => cat.items[i] ?? readable(i.replace(/^Item_/, ""))).join(" / ") ?? "";
+}
+
 /** What ticking flag `f`'s row gives, as its help says it, when it is a prize no chest gives ("" none): an item by its
  *  name in the player's language, or an upgrade's next size. */
 export function prizeHelp(cat: ProgressHostCatalog, f: number, tr: Tr): string {
-  if (prizesMade?.cat !== cat)
-    prizesMade = { cat, by: new Map((cat.prizes ?? []).map((p) => [p.flag, p] as const)) };
-  const p = prizesMade.by.get(f);
+  const p = prizeOf(cat, f);
   if (!p)
     return "";
-  const names = p.items.map((i) => cat.items[i] ?? readable(i.replace(/^Item_/, ""))).join(" / ");
+  const names = prizeNames(cat, f);
   return p.upgrade
     ? `${tr("Ticked gives the next size up, unticked takes the biggest back (while the Debug tools are on):")} ${names}.`
     : `${tr("Ticked gives its prize, unticked takes it back (while the Debug tools are on):")} ${names}.`;
@@ -160,9 +170,10 @@ export function storyRows(cat: ProgressHostCatalog, values: ProgressHostValues |
   const group = cat.groups[g]!;
   const state = values?.groups[g] ?? -1;
   const items: ChecklistItem[] = [{
-    key: groupKey(g), kind: "level", label: tr("All of it"), value: Math.max(0, state), disabled: values === null,
+    // (no save played, or its state not known: the game's answer then is a state of -1, nothing to change)
+    key: groupKey(g), kind: "level", label: tr("All of it"), value: Math.max(0, state), disabled: values === null || state < 0,
     levels: STATES.map((s) => tr(s)),
-    help: tr("Done: its chapters on to where it ends, its switches set, its chests that matter opened and what it gives given (the items while the Debug tools are on). Not done: back to before it."),
+    help: tr("Done: its chapters on to where it ends, its switches set, its chests that matter opened and what each gives given, and its rewards. Not done: back to before it, what they gave taken back."),
   }];
   for (const s of group.steps) {
     const ch = cat.chapters[s.chapter]!;
@@ -632,9 +643,28 @@ export function searchIndexer(cat: ProgressHostCatalog, hubs: readonly Hub[], tr
         chestOf.set(c, i);
   });
   const hubOf = new Map<number, string>();
+  const hubIndex = new Map<number, Hub>();
   for (const h of hubs)
-    for (const f of h.flags)
+    for (const f of h.flags) {
       hubOf.set(f, h.named ? h.title : tr(h.title));
+      hubIndex.set(f, h);
+    }
+  // (the title of the section a flag's row is under on its page, a room's or a talk's: made a page at a time, as the
+  // search first comes to one of its flags)
+  const sectionOf = new Map<number, string>();
+  const pagesDone = new Set<number | Hub>();
+  const section = (f: number, owner: number | undefined): string => {
+    const page = owner ?? hubIndex.get(f);
+    if (page !== undefined && !pagesDone.has(page)) {
+      pagesDone.add(page);
+      const secs = typeof page === "number" ? partSections(cat, page, tr) : hubSections(cat, page, tr);
+      for (const sec of secs)
+        for (const g of sec.flags)
+          if (!sectionOf.has(g))
+            sectionOf.set(g, sec.named ? sec.title : tr(sec.title));
+    }
+    return sectionOf.get(f) ?? "";
+  };
   const chestFlags = new Set(cat.chests.map((c) => c.flag));
   const placed = new Set(cat.areas.flatMap((a) => a.placed.map((p) => p.flag)));
   const groupsEnd = cat.groups.length;
@@ -665,8 +695,9 @@ export function searchIndexer(cat: ProgressHostCatalog, hubs: readonly Hub[], tr
           const owner = ownerOf.get(f);
           const where = owner !== undefined ? groupTitle(cat.groups[owner]!, tr)
             : hubOf.get(f) ?? (placed.has(f) ? tr("Collectibles") : tr("Everything else"));
-          add({ flag: f, where,
-            label: (chapter !== undefined && cat.chapters[chapter]!.title) || readable(name) }, name);
+          // (found by its game name, its prize's items and its section's title too, as its row shows them)
+          add({ flag: f, where, label: (chapter !== undefined && cat.chapters[chapter]!.title) || readable(name) },
+            [name, prizeNames(cat, f), section(f, owner)].filter((x) => x).join(" "));
         }
       }
       return at >= end;

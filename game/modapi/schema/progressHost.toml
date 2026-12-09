@@ -110,6 +110,10 @@ export interface ProgressHostCatalog {
 export interface ProgressHostValues {
   readonly flags: readonly (number | null)[];
   readonly groups: readonly number[];
+  /** The edits asked and not made yet (made at Link's next updates, one an update). */
+  readonly waiting: number;
+  /** Why the last edit asked was not made, none of it (another save, no inventory to read, the Debug tools turned off), until the next edit is asked; null when it was. */
+  readonly refused: string | null;
 }
 """
 
@@ -145,7 +149,7 @@ contexts = ["mod"]
 doc = """Each listed flag's value now and each group's state, read from the save being played (a change made counts \
 as made until the game has taken it). Null until the catalog is ready. Read it when a page opens, after a change, and \
 when `changed` fires."""
-returns = { type = "value", doc = "`{ flags, groups }` (`ProgressHostValues`), or null." }
+returns = { type = "value", doc = "`{ flags, groups, waiting, refused }` (`ProgressHostValues`), or null." }
 ts = "values(): ProgressHostValues | null"
 
 [[function]]
@@ -167,13 +171,17 @@ since = "0.1"
 permission = "progress.host"
 contexts = ["mod"]
 doc = """One listed flag set: a switch or a placement's flag to 0 or 1, a counter to a count, a chapter to one of its \
-steps by its index. False when no save is played, or when a placement's flag is not in the save yet (the game adds it \
-the first time its map loads)."""
+steps by its index; a switch that stands for something (a chest's content, a prize, a Gold Skulltula's token, a piece \
+of heart) gives it as it is set and takes it back as it is cleared. Asked now and made at Link's next update, the flag \
+and what it gives together, on the save and the inventory as they are then, or none of it (`values().refused` says \
+why); until then `values()` gives the value asked. True once asked (or already so); false when no save is played, the \
+Debug tools are off, or too many edits wait. A placement's flag not in the save yet (the game adds it the first time \
+its map loads) is refused when made."""
 params = [
   { name = "flag", type = "int", doc = "The flag, by its index in the catalog's `flags`." },
   { name = "value", type = "int", doc = "Its value: 0 or 1, a count, or a step's index." },
 ]
-returns = { type = "bool", doc = "True once made." }
+returns = { type = "bool", doc = "True once asked." }
 throws = ["ArgumentError"]
 
 [[function]]
@@ -183,15 +191,27 @@ permission = "progress.host"
 contexts = ["mod"]
 doc = """A part of the story or a side quest made done or not done: its chapters moved on to the step it ends at (never \
 back from a later one) or back to the step before it (never on from an earlier one), its switches, its chests that \
-matter and its rewards' chests set or cleared, its key items and rewards given or taken (only while the Debug tools are \
-on: `state().tools`), the chapters that wait for one of its chapters moved as the game's own end of it moves them. The \
-count of changes made; -1 when no save is played."""
+matter and its rewards' chests set or cleared, each giving or taking back what it stands for as `set` does, its rewards \
+given or taken (a counted one, a bottle, only as the part becomes done or a done part is undone), the chapters that wait \
+for one of its chapters moved as the game's own end of it moves them. One edit, made at Link's next update as `set`'s \
+is, or none of it. The count of changes asked; 0 when it is as asked already, or the edit could not be asked (the Debug \
+tools off, too many waiting); -1 when no save is played."""
 params = [
   { name = "group", type = "int", doc = "The group, by its index in the catalog's `groups`." },
   { name = "done", type = "bool", doc = "Done (else not done)." },
 ]
-returns = { type = "int", doc = "The changes made, or -1." }
+returns = { type = "int", doc = "The changes asked, 0, or -1." }
 throws = ["ArgumentError"]
+
+[[function]]
+name = "watch"
+since = "0.1"
+permission = "progress.host"
+contexts = ["mod"]
+doc = """A page of the mod's is shown (true) or no longer (false): while one is, and the Insert menu is open with the \
+Debug tools on, the game makes the catalog (the first time) and looks for changes to tell (`changed`). Counted: each \
+true needs its false; the count starts again when no mod holds `progress.host`."""
+params = [{ name = "shown", type = "bool", doc = "Shown (else no longer)." }]
 
 [[event]]
 name = "changed"
@@ -201,6 +221,7 @@ phase = "acquire"
 order = 33
 payload = "ProgressHostChanged"
 doc = """The catalog became ready (or could not be made), a save was loaded or left, the Debug tools were turned on or \
-off, or a listed flag's value moved: read `state()`, then `values()` (and `catalog()` the first time) again. Looked at \
-four times a second while the Insert menu is open and the Debug tools are on (which is also when the catalog is first \
-made); nothing otherwise. Delivered at the acquire phase, only to mods holding `progress.host`."""
+off, an edit was made or refused, or a listed flag's value moved: read `state()`, then `values()` (and `catalog()` the \
+first time) again. Looked at every 15 frames (four times a second at 60 fps) while a page watches (`watch(true)`) and \
+the Insert menu is open: with the Debug tools on (which is also when the catalog is first made), or once as they are \
+turned off, to tell it; nothing otherwise. Delivered at the acquire phase, only to mods holding `progress.host`."""
