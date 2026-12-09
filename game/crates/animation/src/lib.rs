@@ -9,7 +9,7 @@
 //! | blend | `f_814f6c60` | one bone's animation result added, weighted, into its blended record (rotation as three angles) | unwired ([`rotations`]) |
 //! | blend quat | `f_814f7080` | the same, the rotation a quaternion or three angles | unwired ([`rotations`]) |
 //! | rotation rows | `f_814f5430` | one bone's rotation as the three rows of its local matrix | unwired ([`rotations`]) |
-//! | curves | `f_814f0620` | one bone's animation curves at a frame: each value, each curve's cache record | unwired ([`curves`]) |
+//! | curves | `f_814f0620` | one bone's animation curves at a frame: each value, each curve's cache record | entry, can return ([`curves`]) |
 //! | palette | the two loops of `f_81500200` | a model's skinning matrix palette | unwired ([`palette`]) |
 //! | world | `f_81501180` | the bones' world matrices from their parents | unwired ([`world`]) |
 //! | bones | `f_814f9460` | the bones' blended records to their local matrices | entry, can return ([`bones`]) |
@@ -20,8 +20,8 @@
 //! native-animation/README.md says how that was found, routine by routine). The palette's loops: the palette, and x10,
 //! the one register the rest of `f_81500200` reads of what the loops leave.
 //!
-//! Each wired hook is a hook site (docs/dev/reference/hooks.md): the `animation.*` rows of `game/sites/sites.toml` (one
-//! since #2235: the bone matrices). The callbacks are engine callbacks ([`callbacks`], installed at start by
+//! Each wired hook is a hook site (docs/dev/reference/hooks.md): the `animation.*` rows of `game/sites/sites.toml` (the
+//! curves and the bone matrices). The callbacks are engine callbacks ([`callbacks`], installed at start by
 //! `game_core::engine`). An unwired piece has no site and no callback; its hook is run by the tests alone (the
 //! palette's, a jump over the loops, with check mode's compare at their way out).
 //!
@@ -40,11 +40,13 @@
 //!   result is the one kept. Slow: for a look in the game.
 //!
 //! The float status, as the cloth's ([`gate_open`], [`FPSR_IN`]): the kernels run behind the float-mode gate (FPCR at
-//! its default but FZ), FZ as the guest thread has it (the world and bone kernels take it; the others' specs decline
-//! every call whose bits it could change). The lift raises none of FPSR's cumulative flags, so a kernel is told every
+//! its default but FZ), FZ as the guest thread has it (the world and bone kernels take it, the curves' kernel runs under
+//! it; the others' specs decline every call whose bits it could change). The lift raises none of FPSR's cumulative flags, so a kernel is told every
 //! one of them is set already and reports none; FPSR is left as it was, and check mode compares it against the lifted
-//! code's (both left as they were). Each kernel runs inside `native_hook::fp::at_default`: MXCSR at its default word,
-//! the one its offline proof entered it at, whatever the game thread's (FTZ and DAZ under FZ since #2235).
+//! code's (both left as they were). Each kernel runs at the MXCSR its offline proof entered it at, whatever the game
+//! thread's (FTZ and DAZ under FZ since #2235): the curves' at the game's own word for the call's FZ
+//! (`native_hook::fp::at_game_fz`: `0x1F80`, or `0x9FC0` under FZ; no write on a game thread, already there), the
+//! others' at the default word (`native_hook::fp::at_default`).
 //!
 //! The log: an `animation` line at most every 10 s while calls come, and at the close with an `animation declines`
 //! line a piece ([`stats`]); in check mode the first mismatch's detail.
@@ -150,10 +152,10 @@ pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
     v
 }
 
-/// The pieces that beat the lift. Unwired, slower than `main` @ `fe0f4577d`'s lift (#2235), their kernels and hooks
-/// kept and tested: the two blends, the curves, the world matrices (the kernel alone, offline bench), the rotation rows
-/// and the palette's loops (the production hook).
-const ENGINE: &[(&str, SiteFn)] = &[("animation.bones", bones::on_bones)];
+/// The pieces that beat the lift: the curves (on their kernel of 2026-12-08) and the bone matrices. Unwired, slower than
+/// `main` @ `fe0f4577d`'s lift (#2235), their kernels and hooks kept and tested: the two blends, the world matrices (the
+/// kernel alone, offline bench), the rotation rows and the palette's loops (the production hook).
+const ENGINE: &[(&str, SiteFn)] = &[("animation.curves", curves::on_curves), ("animation.bones", bones::on_bones)];
 
 /// At the close (the game's shutdown): the run's counts, and a line a piece with the reasons calls ran lifted.
 pub fn end() {

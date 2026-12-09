@@ -14,18 +14,26 @@ bone's result. The kernel computes, bit for bit, everything the routine writes, 
 Every float operation is binary32, rounded to nearest, ties to even: `a + b`, `a - b`, `a * b`, `a / b` each rounded
 once; `fused(a * b + c)` is the exact `a * b + c` rounded ONCE. Converting an integer to float rounds to nearest even;
 converting a float to an integer is said each time (truncation toward zero, or the floor). Compares of floats are
-ordinary IEEE compares (no NaN reaches one: a NaN operand is declined first). Signed zeros follow IEEE
+ordinary IEEE compares. A comparison with a NaN is unordered. Signed zeros follow IEEE
 (`+0 + -0 = +0`, `-0 + +0 = +0`, `-0 + -0 = -0`); the additions of `acc` below (section 5.4) are real additions.
 
-The kernel runs on the host in its default float mode (round to nearest, no flush to zero, no denormals-are-zero). The
-game runs with flush to zero on or off; the rule below makes both give the same bits.
+The caller selects round to nearest and matches the guest's flush-to-zero setting at entry. With flushing enabled,
+subnormal arithmetic inputs are treated as signed zero and tiny arithmetic results flush to signed zero. Copies of
+float bits retain their original bits. Plain host arithmetic can use this environment directly. An answer must also
+preserve guest status, including at the underflow boundary where a tiny exact result could round up to the smallest
+normal. The caller guarantees only that inexact is already set.
 
 ### 1.2 The acceptance rule
 
-A value is ACCEPTABLE when it is a zero of either sign, or finite with a magnitude of at least 2^-125 (biased exponent
+The following bounds are a conservative way to establish float and status safety. They describe the ordinary calls
+the kernel must cover. The implementation may prove these conditions in groups, or use a different proof that gives
+the specified bits and raises no new guest status. The word CHECK throughout the formulas refers to this obligation.
+There is no requirement to simulate flushing or repair NaNs after each operation.
+
+A value satisfies the conservative bound when it is a zero of either sign, or finite with a magnitude of at least 2^-125 (biased exponent
 2 or more): no NaN, no infinity, no subnormal, nothing in [2^-126, 2^-125).
 
-Throughout sections 3 to 6, "CHECK x" means: if `x` is not acceptable, the call is declined. In addition:
+For this conservative proof, decline a checked value outside the bound. In addition:
 - a product `a * b` that is CHECKED and is zero while both `a` and `b` are nonzero declines (it underflowed);
 - a quotient `a / b`: a zero divisor declines; a quotient that is CHECKED and is zero while `a` is nonzero declines;
 - a fused result that is CHECKED and is zero declines unless the exact `a * b + c` is zero (compute it in binary64: the
@@ -38,6 +46,19 @@ numbers, key codes) need no check: they are exact.
 
 A declined call: the kernel returns 0; the plan's contents do not matter. The checks of one call are all or nothing.
 (Why: under this rule the game raises no float status flag but "inexact", which the caller already requires set.)
+
+Any NaN among the curve values or newly computed or copied float outputs in the cache permits a decline of the
+whole call. This includes NaNs produced by arithmetic and input NaNs that reach an output. The kernel can compute a
+private plan with ordinary host arithmetic and test its outputs together before accepting. A repeated output offset
+still has one value per curve. Unused cache bytes carried through verbatim are not computed outputs. Control flow,
+memory access, conversion bounds and status on every answered call must also be exact.
+
+For an answered NaN, preserve every bit, including sign and payload. A plain copy preserves a signalling NaN too.
+Arithmetic quiets the first signalling NaN, otherwise it selects the first quiet NaN. A binary operation considers
+its two operands in order. A fused operation considers the addend first, then the two factors. An invalid operation
+without a NaN operand gives the positive default quiet NaN (binary32 bits `0x7fc00000`). A fused zero times
+infinity with a quiet NaN addend also gives that default. Signalling operands and invalid arithmetic can raise
+invalid status. Decline wherever the exact bits or unchanged status cannot be established.
 
 ### 1.3 Builds without the needed instructions
 

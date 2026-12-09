@@ -12,20 +12,29 @@ ns a call, before the hook's own cost and the float-control guard) finds four ke
 production-hook timing (`main`'s object against the release callback with the float-control guard, every arm at the
 game thread's MXCSR for the case's FZ; three interleaved trials of 28 rounds, the same sign in every trial; median ns
 per answered call) finds two more pieces slower, the rotation rows among them though their kernel alone is faster. The
-bone matrices are the one piece wired:
+curves, on a kernel written on 2026-12-08 from their kit revised for speed, and the bone matrices are wired:
 
 | Piece | Verdict |
 |---|---|
 | blend | slower (38.10 against 16.52 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired |
 | blendQuat | slower (28.64 against 19.67 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired |
 | rotRows | slower (51.20 against 41.92 ns a call, the production hook against `main` @ `fe0f4577d`'s lift), left unwired; the kernel alone: faster (29.91 against 44.78 ns a call, the same bench) |
-| curves | slower (275.30 against 267.24 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired |
+| curves | faster (106.23 against 145.93 ns a call, the production hook against `main` @ `0ffba5481`'s lift), wired; the first kernel was slower (275.30 against 267.24 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench) |
 | palette | slower (297.57 against 97.07 ns a call, the production hook against `main` @ `fe0f4577d`'s lift), left unwired |
-| bones | wired |
+| bones | faster (2,074.61 against 6,892.99 ns a call, the production hook against `main` @ `0ffba5481`'s lift), wired |
 | world | slower (596.74 against 488.31 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired |
 
 An unwired piece has no site and no callback: the game runs its translated code, as on `main`. Its kernel, its hook
 and their tests stay (the tests run the hook directly).
+
+The curves' and the bones' numbers (2026-12-08): the branch's lift of the routine with the site and the release
+callback against `main` @ `0ffba5481`'s own object of it, on ordinary inputs on which main, off and on agree on every
+observable byte, each answered (270 for the curves, 320 for the bones); every arm at the game thread's MXCSR for the
+case's FZ; one pinned core, interleaved arms, five trials of 28 rounds, medians. Site off: 147.03 (curves) and
+6,851.36 (bones). The curves gave the same verdict at two more links of the same main object (main 155.02 and 146.30,
+on 105.78 and 105.23). A plain call's counts are published in one go (`stats::plain_done`): taking that publication
+out moved the curves' hook by under 1 ns a call (106.23 to 105.78), so the counting costs no more than the timing's
+noise.
 
 ## Production hook timings
 
@@ -39,7 +48,7 @@ table above's.
 | blend | 44.0 | 45.6 | 78.9 | slower (78.9 against 44.0), left unwired |
 | blendQuat | 39.4 | 38.7 | 69.8 | slower (69.8 against 39.4), left unwired |
 | rotRows | 56.9 | 57.0 | 45.3 | wired (unwired since #2235, above) |
-| curves | 184.2 | 185.8 | 133.6 | wired (unwired since #2235, above) |
+| curves | 184.2 | 185.8 | 133.6 | wired (unwired after #2235; wired again on its new kernel, above) |
 | palette | 300.3 | 298.2 | 285.3 | wired (unwired since #2235, above) |
 | bones | 8,523.0 | 8,554.2 | 1,652.6 | wired |
 | world | 565.4 | 570.0 | 469.3 | wired (unwired since #2235, above) |
@@ -104,8 +113,8 @@ predate the reads taken before the kernel and the copy of the result.
   contraction, no strict aliasing, at the game's x86-64 level) into this crate, so they reach the game inside
   `liblongshot_rs.a`; `kernels/layout.c` measures the interfaces for `src/ffi.rs`'s test.
 - `src/lib.rs`: the switch, `HOS_AB`, the float-mode gate, the guest-memory resolvers the kernels are given, and
-  `callbacks()`, the engine callbacks `game_core::engine` installs at start (the bone matrices' alone; none with
-  `HOS_NATIVE_ANIMATION=0`); `end()` at the close.
+  `callbacks()`, the engine callbacks `game_core::engine` installs at start (the curves' and the bone matrices'; none
+  with `HOS_NATIVE_ANIMATION=0`); `end()` at the close.
 - `src/whole.rs`: the shared implementation for whole-function hooks: the gate, the kernel's staged answer, its outputs
   accepted before any write, the stores in the routine's order, check mode's compare. `src/rotations.rs` (the blends,
   the rotation rows), `src/curves.rs`, `src/world.rs` and `src/bones.rs` are each piece's own: its arguments, its
@@ -146,14 +155,18 @@ flags raised (`builder/crates/sem/src/fp.rs`), so a kernel is told every one of 
 kernels' interfaces assume it, and they report no status) and FPSR is left as it was. Check mode compares FPSR against
 the lifted code's: both leave it as it was.
 
-Each hook calls its kernel inside `native_hook::fp::at_default`: MXCSR at its default word (`0x1F80`, the caller's
-flags kept) for the call, the caller's whole word put back after. Since `LONGSHOT_FP_NATIVE` (#2235) a game thread's
-MXCSR follows FPCR.FZ, `0x9FC0` (FTZ and DAZ) while the game runs with FZ, and these kernels only save and restore it,
-so without the guard they would compute under a word their offline proofs never entered them at. The guard is one a
-hook call, around the whole kernel (the bone and palette kernels' loops over records are inside it), in on and check
-mode alike; check mode's lifted run stays outside it, at the thread's word. The unwired pieces' hooks keep it. A test
-runs the bone matrices' hook, and the unwired rotation rows', curves', palette's and world matrices', at `0x9FC0` and
-at `0x1F80` and finds the same answer and bytes, the kernel entered at the default, and the caller's word back.
+Each hook calls its kernel at the MXCSR its offline proof entered it at, the caller's whole word put back after. Since
+`LONGSHOT_FP_NATIVE` (#2235) a game thread's MXCSR follows FPCR.FZ, `0x9FC0` (FTZ and DAZ) while the game runs with
+FZ. The curves' kernel was proven at that word (its kit's interface): it runs inside `native_hook::fp::at_game_fz`,
+MXCSR at `0x1F80`, or `0x9FC0` under the call's FZ (the caller's flags kept); on a game thread, already at that word,
+it costs a read of MXCSR and no write. The other kernels were proven at the default word and only save and restore
+MXCSR, so they run inside `native_hook::fp::at_default` (`0x1F80`, the caller's flags kept); without it they would
+compute under a word their proofs never entered them at. The guard is one a hook call, around the whole kernel (the
+bone and palette kernels' loops over records are inside it), in on and check mode alike; check mode's lifted run stays
+outside it, at the thread's word. The unwired pieces' hooks keep it. A test runs the curves' and the bone matrices'
+hooks, and the unwired rotation rows', palette's and world matrices', at `0x9FC0` and at `0x1F80` and finds the same
+answer and bytes, each kernel entered at its proof's word, and the caller's word back; another runs the curves' at FZ
+off and on from either word.
 
 ## NaN results
 
@@ -164,7 +177,9 @@ gives a NaN, and the lifted code stores the lift's bits. It computes every bone 
 hook stores nothing of a declined call. A NaN only copied (a parent's matrix copied whole, the parent's last column in
 the compensated case) is not an operation's and is answered as before. The kernel's fast path never makes one: it
 answers only when every value it met lies within [2^-20, 2^20] or is zero, and the exact replay decides the rest. (The
-world matrices are unwired since; the decline stays in the kernel.)
+world matrices are unwired since; the decline stays in the kernel.) The curves' kernel of 2026-12-08 may decline a
+call whose curve values or cache floats would hold a NaN, made or carried from an input (its kit's interface), and
+gives every NaN it answers with the game's exact bits.
 
 ## Code mods (ExeFS patches)
 
@@ -180,7 +195,7 @@ code". What a patch meets, file by file, when the build collects it (`build-driv
 patch mods"):
 
 - A patch that writes any word an `animation.*` site is found or placed by (its signature words, its guard words, the
-  entry of its whole function: since #2235 the bone matrices' alone), or that makes a signature match a second place,
+  entry of its whole function: the curves' and the bone matrices'), or that makes a signature match a second place,
   is refused whole: the build leaves that patch file out (the Mods tab says "cannot be applied"), whatever
   `HOS_NATIVE_ANIMATION` is.
 - A patch that writes any other word of the wired routines, or of what their kernels absorb, goes in, and the pieces

@@ -40,7 +40,11 @@ typedef struct AnimCurvesPlan {
 
 /* One bone's curves: anim (the bone's animation header), result (its values), cache (its curves' 32-byte cache
    records): guest addresses; frame: the frame to evaluate at. Reads guest memory only through mem; writes only *plan.
-   1: done, *plan holds every write of the call (plan->n = 0: nothing to write); 0: declined (plan contents undefined). */
+   Host MXCSR on entry is 0x1F80 with guest FZ clear, 0x9FC0 with FZ set (FTZ and DAZ). Host arithmetic may
+   use this directly. The caller restores its full word on return. Guest inexact is set; an answer must add no flag.
+   1: done, *plan holds every write of the call (plan->n = 0: nothing to write).
+   0: declined, no guest writes, private plan discarded. A computed or propagated NaN in a result permits
+   decline after one final output check. On success every NaN sign and payload must be exact. */
 int anim_bone_curves(AnimMem mem, const AnimCurveLib *lib, uint64_t anim, uint64_t result, uint64_t cache, float frame,
                      AnimCurvesPlan *plan);
 

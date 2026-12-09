@@ -1,9 +1,9 @@
 # Native animation: seven pieces of the skeletal animation
 
 The game's skeletal animation (NintendoWare g3d's, under every animated model: the player, the townspeople, the
-enemies) runs one piece on host kernels behind `HOS_NATIVE_ANIMATION`, the bone matrices. The two additive blends, the
-rotation rows, the curves, the palette and the world matrices have kernels and hooks but are unwired: each is slower
-than `main`'s lift (below, "Unwired").
+enemies) runs two pieces on host kernels behind `HOS_NATIVE_ANIMATION`, a bone's curves and the bone matrices. The two
+additive blends, the rotation rows, the palette and the world matrices have kernels and hooks but are unwired: each is
+slower than `main`'s lift (below, "Unwired").
 The kernels were written from behavioural specs, and each hook hands back only what is read after it.
 This page says how the kernels were made, how they are hooked, what was proven, and how to test a change. The kernels
 are `game/crates/animation/kernels/anim_*.c`, C compiled into the game's Rust by the crate's `build.rs`; the hooks are
@@ -16,13 +16,25 @@ the Rust of `game/crates/animation/src/` (`lib.rs`'s top comment is the short ve
 | Additive blend of one bone, rotation as three angles (`rotations`) | f_814f6c60, whole | unwired | the bone's blended record (its first 0x48 bytes) |
 | The same blend, rotation a quaternion or three angles (`rotations`) | f_814f7080, whole | unwired | the same |
 | A bone's rotation as its local matrix's three rows (`rotations`) | f_814f5430, whole | unwired | the 48 bytes of rows, x0 = 1 |
-| One bone's curves at a frame (`curves`) | f_814f0620, whole | unwired | each curve's cache record (where it changes) and value |
+| One bone's curves at a frame (`curves`) | f_814f0620, whole | `animation.curves` (entry, can return) | each curve's cache record (where it changes) and value |
 | A model's skinning matrix palette (`palette`) | the two loops of f_81500200 | unwired | the palette, x10 |
 | The bones' world matrices (`world`) | f_81501180, whole | unwired | the world matrices of the bones given |
 | The bones' records to local matrices (`bones`) | f_814f9460, whole | `animation.bones` (entry, can return) | the output records |
 
 These routines run on the game's worker threads (the animation stage and the NPC jobs). The unwired pieces and any
-call the bone matrices' kernel declines run lifted.
+call the curves' or the bone matrices' kernel declines run lifted.
+
+## The curves: faster on their new kernel
+
+The curves were unwired after #2235 (their first kernel slower than the lift, below). Their kit was revised for speed on
+2026-12-08 and a new kernel written from it ("How the kernels were made"). Through the production hook (the branch's
+lift of the routine with the site and the release callback, against `main` @ `0ffba5481`'s own object of the routine;
+270 ordinary inputs on which main, off and on agree on every observable byte, each answered; every arm at the game
+thread's MXCSR for the case's FZ; one pinned core, interleaved arms, five trials of 28 rounds, medians): faster (106.23
+against 145.93 ns a call); the site's flag alone (the branch, site off) 147.03. Two more links of the same main object
+(the hook's counting or float entry changed, timing only) gave main 155.02 and 146.30, on 105.78 and 105.23: the same
+verdict at three code layouts. The bone matrices, timed in the same round: 2,074.61 against 6,892.99 ns a call (off
+6,851.36).
 
 ## Unwired
 
@@ -34,8 +46,8 @@ ns a call, before the hook's own cost and the float-control guard):
   bench), left unwired;
 - the blend with a quaternion: slower (28.64 against 19.67 ns a call, the kernel alone against `main` @
   `fe0f4577d`'s lift, offline bench), left unwired;
-- the curves: slower (275.30 against 267.24 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline
-  bench), left unwired;
+- the curves' first kernel: slower (275.30 against 267.24 ns a call, the kernel alone against `main` @ `fe0f4577d`'s
+  lift, offline bench), left unwired until its new kernel (above);
 - the world matrices: slower (596.74 against 488.31 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift,
   offline bench), left unwired.
 
@@ -48,15 +60,16 @@ the case's FZ; three interleaved trials of 28 rounds, the same sign in every tri
 - the palette: slower (297.57 against 97.07 ns a call, the production hook against `main` @ `fe0f4577d`'s lift), left
   unwired.
 
-The bone matrices stay wired. An unwired piece has no site and no callback: the game runs its translated code, as on `main`. Its kernel, its hook and their
-tests stay in the crate, the tests calling the hook directly.
+The bone matrices stay wired, and the curves are wired again on their new kernel (above). An unwired piece has no site
+and no callback: the game runs its translated code, as on `main`. Its kernel, its hook and their tests stay in the
+crate, the tests calling the hook directly.
 
 ## What a hook hands back
 
 The rule, from the review of #2036: memory, the return value and the callee-saved registers are what a caller can see.
 A hook writes those and what the rest of its own routine reads, and no other register and no flags.
 
-- **The whole functions' hooks** (wired: the bone matrices alone; the unwired ones' hooks alike) store what the
+- **The whole functions' hooks** (wired: the curves and the bone matrices; the unwired ones' hooks alike) store what the
   routine stores, in its order, and set x0 where the routine returns a value (the rotation rows' 1; the others return
   nothing, and the world matrices never write x0). A range the answer writes must be accepted by the hook's `store`
   resolver (in the guest window, no byte in the game's loaded image) or the call is declined before anything is
@@ -92,26 +105,33 @@ audited the same way. The crate's README says how each hook reads.
 
 ## The hooks are hook sites
 
-[hooks.md](../hooks.md) defines the forms. The one `animation.*` row of `game/sites/sites.toml`, `animation.bones`,
-says what it is and where it is in the supported build.
+[hooks.md](../hooks.md) defines the forms. The two `animation.*` rows of `game/sites/sites.toml`, `animation.curves`
+and `animation.bones`, say what each is and where it is in the supported build.
 
-- The wired whole function is an `entry` site that can return. Its signature is a short unique run of the routine's
-  words (two) at a read of an argument its callback binds; its guard is its read of the output records. Three words
-  in all.
+- The wired whole functions are `entry` sites that can return. The curves' signature is the routine's read of the
+  curve count, its guards its reads of the frame, the result and the cache records (four words in all); the bone
+  matrices' signature is a short unique run of the routine's words (two) at a read of an argument its callback binds,
+  its guard its read of the output records (three words in all).
 - The callback is installed only in the game build whose addresses `layout.rs` names (e0f3ccfa): the row could place
   the routine in another build, but the hook's addresses are that build's. With `HOS_NATIVE_ANIMATION=0` no animation
   callback is installed: the site costs a flag's load.
-- The unwired pieces' rows are gone from the table. As they were: the rotation rows an `entry` site (signature and
-  guards at its reads of the two coefficient cells and its first store of the rows), `animation.palette` a `jump` just
-  after the call that returns the palette's buffer, to the loops' way out, and `animation.paletteEnd`, a `before` site
-  at the way out, check mode's compare of the palette.
+- The unwired pieces' rows are gone from the table (the curves' came back with their new kernel). As they were: the
+  rotation rows an `entry` site (signature and guards at its reads of the two coefficient cells and its first store of
+  the rows), `animation.palette` a `jump` just after the call that returns the palette's buffer, to the loops' way out,
+  and `animation.paletteEnd`, a `before` site at the way out, check mode's compare of the palette.
 
 A code mod and these sites: the crate's README.
 
 ## The float status
 
 As the cloth's: the kernels run behind the float-mode gate (FPCR at its default but FZ), FZ as the guest thread has it
-(the world and bone kernels take it; the other specs decline every call whose bits it could change). The lift computes
+(the world and bone kernels take it; the curves' kernel runs under it; the other specs decline every call whose bits it
+could change). The curves' kernel is entered at the game's own float control for the call's FZ
+(`native_hook::fp::at_game_fz`: MXCSR `0x1F80`, or `0x9FC0` with FTZ and DAZ under FZ, the caller's word back after),
+the word its proof had (`curves/INTERFACE.md`; the kit names `at_default` as the boundary to adapt, and
+`at_game_fz` is that adaptation); since #2235 a game thread's MXCSR already follows FZ, so on the game's threads it
+costs a read of MXCSR and no write. The other kernels run inside `native_hook::fp::at_default`, at the default word
+their proofs had. The lift computes
 the game's floats with none of FPSR's cumulative flags raised (`builder/crates/sem/src/fp.rs`), so the kernels'
 interfaces tell them every flag is set already: they report none, and FPSR is left as it was. (The specs of the
 blends, the rows, the curves and the palette say the caller calls them only with FPSR's "inexact" already set: that is
@@ -153,6 +173,19 @@ repository: they need the game).
   narrows which calls are answered, and every other path of the kernel is as written), and proven offline against the
   game's routine in Unicorn, which decides from its own runs whether the routine computes a NaN into the matrices it
   writes (a rerun with FPCR.DN set) and requires a decline there.
+- **The curves' kernel, rewritten for speed** (2026-12-08). After #2235 the lift of the curves routine got faster than
+  their first kernel, so the kit was revised for speed (2026-12-08, a Codex run with gpt-6.2-astra,
+  `2026-12-08_205220_codex_speed-kit-curves`, session `01a258b7-59ca-7a42-8de0-6a08101810a1`): a speed target of 75 %
+  of `main` @ `0ffba5481`'s lift's time for the kernel alone, the kernel entered at the game's own float control for
+  the call's FZ (`curves/INTERFACE.md`), and a call whose curve values or cache floats would hold a NaN allowed to be
+  declined (`curves/SPEC.md` section 1). A fresh run then wrote the kernel from that revision alone, given only
+  `SPEC.md`, `INTERFACE.md`, the header and the check's output (`curves/BRIEF.md`): Codex with gpt-6.2-astra, run
+  `2026-12-08_210622_codex_speed-impl-curves`, session `01a258c4-31b2-7c30-9853-01fcd361f5fe`, about 39 minutes. Its
+  commands read those three files and its own candidate and ran the check, nothing else (no game code, no dump, no
+  earlier kernel, no harness source). It passed the check (four seeds of 20,000 calls, flush-to-zero off and on, every
+  build the interface names, data at 64 GB and just below 2^39: 0 mismatches, no plain declines; the builds without FMA
+  decline every call) at 99.77 against 201.27 ns a call for `main`'s lift, the kernel alone. The file is as the run
+  wrote it (line endings aside); the first curves kernel is gone, and its brief is `curves/BRIEF-2026-12-05.md`.
 - Each other folder holds the kit as it stands (`SPEC.md`, `INTERFACE.md`) and, beside it, the wording the kernel's
   writer was given (`SPEC-as-given.md`, `INTERFACE-as-given.md`). After those kernels were written, spec reviews
   clarified their kits' wording on 2026-12-05 (and the headers' comments, in the kits; the crate keeps the headers the
@@ -163,14 +196,14 @@ repository: they need the game).
 | Folder | Kernel | Run (model) | Session |
 |---|---|---|---|
 | `rotations` | `anim_rotations.c` | `2026-12-05_071838_codex_anim-a-astra-e5a7113c` (Codex, gpt-6.2-astra) | `01a2465b-4e87-7851-a05f-0d11d22ec980` |
-| `curves` | `anim_curves.c` | `2026-12-05_112702_codex_anim-b-2-sol-d19e58db` (Codex, gpt-6.2-sol) | `01a2473e-b6dd-76a2-a32c-3607ab3f74da` |
+| `curves` | `anim_curves.c` | `2026-12-08_210622_codex_speed-impl-curves` (Codex, gpt-6.2-astra; the first kernel, retired: `2026-12-05_112702_codex_anim-b-2-sol-d19e58db`, gpt-6.2-sol) | `01a258c4-31b2-7c30-9853-01fcd361f5fe` |
 | `palette` | `anim_palette.c` | `2026-12-05_084726_codex_anim-c-sol-1e39916f` (Codex, gpt-6.2-sol) | `01a246ac-99c6-7352-aa22-3ab29ec457c1` |
 | `world` | `anim_world.c` | `2026-12-05_162955_codex_world-fresh-astra-ced550ef` (Codex, gpt-6.2-astra) | `01a24854-0687-7d62-b77a-cc7f8da0548b` |
 | `bones` | `anim_bones.c` | `2026-12-05_093205_codex_bones-sol-9a6a2dda` (Codex, gpt-6.2-sol) | `01a246d5-7ba9-7a62-a066-232f8fa5d77f` |
 
-Each took 8 to 21 minutes and passed its check (four seeds of 20,000 cases a routine, flush-to-zero off and on, every
-build the interface names, data at 64 GB and just below 2^39). The kernels are in the crate as they were written (line
-endings aside).
+Each of the 2026-12-05 runs took 8 to 21 minutes and passed its check (four seeds of 20,000 cases a routine,
+flush-to-zero off and on, every build the interface names, data at 64 GB and just below 2^39). The kernels are in the
+crate as they were written (line endings aside).
 
 ## What was proven
 
@@ -195,6 +228,14 @@ endings aside).
 4. **CPU time**: an in-game A/B at a 60 fps cap, process CPU split by A/B side (A/A noise about ±1 %): animation
    −0.95 %, against `main` before #2235 and with the rotation rows, the curves, the palette and the world matrices
    wired; owed again.
+5. **The curves' new kernel** (2026-12-08): the kit's check on the crate's file, 0 mismatches over four seeds of 20,000
+   calls, every build, flush-to-zero off and on, data at 64 GB and just below 2^39, with the revised kit's NaN-result
+   cases; no plain declines, the builds without FMA declining every call; a planted fault (one curve value one bit off)
+   failed it. Its hook, the crate's own callback on the stand-in host (as in 2) fed the revised kit's cases against
+   Unicorn: 0 mismatches over four seeds of 20,000 calls (64 GB and just below 2^39), the cases' FPCR as drawn, with
+   the thread's MXCSR at the host's default and following FZ as a game thread's does, 12,149 to 12,419 calls answered a
+   seed; check mode on two seeds, 0 mismatches (12,419 and 12,361 compared), and a lifted-side change planted in a
+   destination caught every time (2,585 and 2,545). Speed: above, "The curves: faster on their new kernel".
 
 The checks are not in this repository: they need a dump of the game.
 
@@ -214,6 +255,6 @@ The checks are not in this repository: they need a dump of the game.
 - A code mod that changes these routines away from the words the sites check is not seen at run time: the kernels
   would still answer for them.
 - On by default, as the cloth. The in-game check (0 mismatches) and the CPU A/B (−0.95 %) above were run before the
-  fix round's bone and rotation-row reads; both are owed again on the current head, with the hook-level proof.
+  fix round's bone and rotation-row reads and before the curves' new kernel; both are owed again on the current head.
 - The Rust not yet built on a Linux system (its C compiled for Linux, the crate's build checked with Linux's target on
   this PC).

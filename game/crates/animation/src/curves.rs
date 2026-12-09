@@ -8,6 +8,11 @@
 //! and checks that nothing the call writes lies on anything it reads; it gives every write as a plan, which the hook
 //! stores in the routine's order. The library's dispatch (the four table words, the twelve evaluators the kernel
 //! knows) is the supported build's ([`crate::layout::CURVE_LIB`]).
+//!
+//! The kernel is entered at the game's own float control for the call's FPCR.FZ ([`native_hook::fp::at_game_fz`]:
+//! MXCSR `0x1F80`, or `0x9FC0` with FTZ and DAZ under FZ, the caller's word back after), the word its proof had; on the
+//! game's threads MXCSR already follows FZ, so it is not written. A call whose curve values or cache floats would hold
+//! a NaN may be declined (docs/dev/reference/native-animation/curves/INTERFACE.md).
 
 use core::cell::{Cell, RefCell};
 use std::thread::LocalKey;
@@ -90,8 +95,9 @@ impl Whole for Curves {
         let (anim, result, cache) = (c.x[ANIM_X], c.x[CURVES_RESULT_X], c.x[CACHE_X]);
         let frame = f32::from_bits(c.vreg[FRAME_V][0] as u32);
         let plan = &raw mut *s.plan;
-        // (at the float control its proof had: native_hook::fp)
-        if native_hook::fp::at_default(|| kernel()(anim, result, cache, frame, plan)) == 0 {
+        // (at the game's float control for the call's FZ, the word its proof had: no write of MXCSR on a game thread)
+        let fz = crate::fz(c.fpcr) != 0;
+        if native_hook::fp::at_game_fz(fz, || kernel()(anim, result, cache, frame, plan)) == 0 {
             return Err(Reason::Kernel(0));
         }
         (s.result, s.cache) = (result, cache);
@@ -157,8 +163,7 @@ impl Whole for Curves {
     }
 }
 
-/// `animation.curves` (an entry that could return; unwired: no site), first in `f_814f0620`.
-#[cfg_attr(not(test), allow(dead_code, reason = "measured slower than the lift; kept for offline checks"))]
+/// `animation.curves`: an entry that can return, first in `f_814f0620`.
 pub(crate) fn on_curves(cx: &mut SiteCx<'_, '_>) -> i32 {
     whole::hook::<Curves>(cx)
 }

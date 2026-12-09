@@ -36,8 +36,15 @@ Not built with `-ffast-math` (it may `#error` if `__FAST_MATH__` is defined).
   after the call: bytes the call does not change are the record's own), `plan->changed[i]` (1 if any of the 32 bytes
   differs from the record before the call, else 0), `plan->off[i]`, `plan->val[i]`. The caller stores them as SPEC.md 3
   step 8 says. Unused entries (index `n` and above) may hold anything.
-- Return 1: done. Return 0: declined (the caller runs the game's routine; the plan is not used).
+- Return 1 to commit a complete plan. Return 0 to decline the whole call and leave guest memory untouched.
+  The caller discards the private plan and runs the translated routine. A NaN produced by arithmetic or carried
+  from an input into a curve value or cache float output permits a decline. An answered NaN must match every bit.
+  The kernel may check the completed results once before returning.
 - The caller calls only when the game's float mode is plain (no control bit but flush to zero) and its status flag
-  "inexact" is already set. The kernel neither reads nor reports float status. The host float environment is the
-  default (round to nearest, no FTZ / DAZ); leave MXCSR as found.
+  "inexact" is already set. There is no guest-status output. Only answer when the game would leave status unchanged.
+- The required host entry word is `0x1F80` with guest FZ clear and `0x9FC0` with guest FZ set. Both round to
+  nearest, ties to even, and mask exceptions. The second enables FTZ and DAZ. Use ordinary host SSE arithmetic
+  under that environment. The caller saves and restores its full MXCSR around the call, including on a decline.
+  At integration the animation hook's `native_hook::fp::at_default` boundary must supply these case-specific settings.
+  The current area helper clears FTZ and DAZ in both modes and preserves incoming sticky flags.
 - `AnimCurvesPlan` is about 9 KB: the caller keeps one per thread; the kernel should not copy it.

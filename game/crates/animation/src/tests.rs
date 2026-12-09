@@ -63,11 +63,10 @@ const INPUTS: u64 = HEAP + 0x6100;
 const OUTPUTS: u64 = TOP + 0x2000;
 
 /// The pieces measured slower than `main`'s lift (#2235) and left unwired: their hooks are tested, not installed.
-const UNWIRED: [&str; 7] = [
+const UNWIRED: [&str; 6] = [
     "animation.blend",
     "animation.blendQuat",
     "animation.rotRows",
-    "animation.curves",
     "animation.palette",
     "animation.paletteEnd",
     "animation.world",
@@ -81,7 +80,6 @@ fn run(site: &str, c: &mut Ctx) -> i32 {
         "animation.blend" => Some(rotations::on_blend),
         "animation.blendQuat" => Some(rotations::on_blend_quat),
         "animation.rotRows" => Some(rotations::on_rot_rows),
-        "animation.curves" => Some(curves::on_curves),
         "animation.palette" => Some(palette::on_palette),
         "animation.paletteEnd" => Some(palette::on_palette_end),
         "animation.world" => Some(world::on_world),
@@ -314,7 +312,7 @@ fn the_switch_decides_the_callbacks() {
     assert!(crate::callbacks().is_empty(), "HOS_NATIVE_ANIMATION=0: no hook");
     crate::MODE.store(Mode::On as u8, Relaxed);
     let on: Vec<&str> = crate::callbacks().iter().map(|(s, _)| *s).collect();
-    assert_eq!(on, ["animation.bones"]);
+    assert_eq!(on, ["animation.curves", "animation.bones"]);
     // the unwired pieces (slower than the lift): no callback, no site
     for site in UNWIRED {
         assert!(SiteId::by_name(site).is_none(), "{site}: unwired, no site");
@@ -326,7 +324,7 @@ fn the_switch_decides_the_callbacks() {
     table.sort_unstable();
     check.sort_unstable();
     assert_eq!(table, check);
-    assert_eq!(check, ["animation.bones"], "check mode installs no compare of an unwired piece");
+    assert_eq!(check, ["animation.bones", "animation.curves"], "check mode installs no compare of an unwired piece");
 }
 
 #[test]
@@ -1075,7 +1073,7 @@ fn another_game_build_installs_no_hook() {
     fake::set_build("test", "0123456789abcdef0123456789abcdef01234567");
     assert!(crate::callbacks().is_empty(), "the addresses are e0f3ccfa's");
     fake::set_build("test", crate::layout::BUILD);
-    assert_eq!(crate::callbacks().len(), 1);
+    assert_eq!(crate::callbacks().len(), 2);
 }
 
 #[test]
@@ -1324,7 +1322,7 @@ impl Drop for AtWord {
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn on_a_game_threads_float_control_each_kernel_runs_at_its_proofs_and_the_callers_comes_back() {
-    use native_hook::fp::{DEFAULT, mxcsr};
+    use native_hook::fp::{DEFAULT, FLUSH, mxcsr};
     // a game thread under FZ since #2235: FTZ and DAZ, with a flag (precision) raised; and one at the default
     const GAME: u32 = 0x9FC0 | 0x20;
     let _g = test_start(Mode::On);
@@ -1345,7 +1343,9 @@ fn on_a_game_threads_float_control_each_kernel_runs_at_its_proofs_and_the_caller
             let after = mxcsr();
             drop(at);
             assert_eq!(after, word, "{}: the caller's word back", w.site);
-            assert_eq!(SEEN.get(), DEFAULT | (word & 0x3f), "{}: the kernel entered at the default", w.site);
+            // (the curves' kernel at the game's own word for FZ, the others' at the default)
+            let entered = if w.piece == Piece::Curves { FLUSH } else { DEFAULT };
+            assert_eq!(SEEN.get(), entered | (word & 0x3f), "{}: the kernel entered at its proof's word", w.site);
             assert_eq!(answered, i32::from(fma || !w.fma), "{}", w.site);
             got.push((answered, fake::read(w.out.0, w.out.1), c.x, c.vreg, c.fpsr, c.n, c.z));
         }
@@ -1370,4 +1370,37 @@ fn on_a_game_threads_float_control_each_kernel_runs_at_its_proofs_and_the_caller
     drop(at);
     assert_eq!((after, SEEN.get(), lifted_at.load(Relaxed)), (GAME, DEFAULT | 0x20, GAME));
     assert_eq!((stats::total(Piece::World, S::Checked), stats::total(Piece::World, S::Mismatch)), (1, 0));
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn the_curves_kernel_runs_at_the_games_word_for_the_calls_fz() {
+    use native_hook::fp::{DEFAULT, FLUSH, mxcsr};
+    let _g = test_start(Mode::On);
+    curves::KERNEL.set(seen_curves);
+    let fma = ffi::kernels_fma();
+    // FZ off and on, from a thread at either word (with a flag raised) and at the host's default
+    for fz in [false, true] {
+        let want = if fz { FLUSH } else { DEFAULT };
+        let mut got = Vec::new();
+        for word in [DEFAULT, DEFAULT | 0x20, FLUSH | 0x20] {
+            let mut c = curves_call(1.5);
+            c.fpcr = u64::from(fz) << 24;
+            SEEN.set(0);
+            let at = AtWord::set(word);
+            let answered = run("animation.curves", &mut c);
+            let after = mxcsr();
+            drop(at);
+            if word & !0x3f == want {
+                // (a thread already at the word: MXCSR not written, so the flags the kernel raised stay)
+                assert_eq!(after & !0x3f, word & !0x3f, "fz {fz} {word:#x}: the caller's control bits as they were");
+            } else {
+                assert_eq!(after, word, "fz {fz} {word:#x}: the caller's word back");
+            }
+            assert_eq!(SEEN.get(), want | (word & 0x3f), "fz {fz} {word:#x}: the game's word for the call's FZ");
+            assert_eq!(answered, i32::from(fma), "fz {fz} {word:#x}");
+            got.push((answered, fake::read(CACHE, 32), fake::read(VALUES, 16), c.x, c.vreg, c.fpsr));
+        }
+        assert!(got.iter().all(|g| *g == got[0]), "fz {fz}: the same answer from every thread word");
+    }
 }
