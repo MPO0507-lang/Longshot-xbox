@@ -35,7 +35,7 @@ Your choices are saved with your profile ([where the files go](updates-and-saves
 ## Good starting points
 
 On a first start the **Quality preset** is **Auto (this PC)**: it picks settings for your graphics card and its video
-memory, then fine-tunes the sharpness, the DLSS model and the render resolution while play runs. On a Steam Deck it does
+memory, then fine-tunes the DLSS model, the render resolution and the sharpness while play runs. On a Steam Deck it does
 not fine-tune them: its rows hold where Auto put them, for the reason under **Auto (this PC)** below. If you change nothing, that is what you get. The **Output resolution** starts at 2560x1440, or at your screen's size where that is smaller, in your screen's shape.
 
 | Your PC | Quality preset | Upscaler | Frame generation |
@@ -298,9 +298,9 @@ holds workarounds to try when a helper asks you to. The **FPS counter** is on th
   the sharpness sets the row by hand and the game leaves it there. A Deck that was already on Auto when this changed keeps
   the row it was given until Auto chooses again: it does that by itself when the card it reports or the screen it starts on
   changes, and you can make it choose by setting another preset and back to **Auto (this PC)**. Elsewhere, once enough windows of play have been measured, while
-  frames are missed with the GPU busy, Auto lowers one thing at a time, the least visible first: **Sharpness** to 0%, then
-  the **DLSS model** to the CNN (on an NVIDIA card running the transformer), then the Render resolution a step, at most
-  two. With the cap held and the GPU under half busy it raises the Render resolution a step instead, and a step of its own
+  frames are missed with the GPU busy, Auto lowers one thing at a time: the **DLSS model** to the CNN (on an NVIDIA card
+  running the transformer), then the Render resolution a step, at most two, and **Sharpness** to 0% last (a step smaller
+  with sharpening kept looks crisper than the larger one without, and runs faster). With the cap held and the GPU under half busy it raises the Render resolution a step instead, and a step of its own
   up is the first undone; never back up after a step down. A **DLSS model** other than the default transformer (K) is
   left alone, and what it lowered comes back when you choose Auto or another preset than Custom again. It chooses again
   when the card or the screen changes; `longshot_log.txt`'s `Auto (this PC)` lines say what it chose and why.

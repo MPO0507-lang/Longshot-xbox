@@ -27,8 +27,8 @@ void auto_for_gpu(const VkPhysicalDeviceProperties& props, ::auto_settings::Hard
 /// (longshot) The Quality preset Auto (this PC) measured in play (auto_settings.h measure): each of the replay's 120-present
 /// windows (vk_replay.cpp) of play gathered, and every 8 of them what they say (frames missed with the GPU the cause, the
 /// CPU holding the frame rate, room to spare, or held) reported in the status (auto_load, auto_load_serial). The game
-/// decides what follows (longshot-game engine_rules auto_tune: Sharpness, the DLSS model, then the Render resolution a
-/// step lighter, or a step heavier, one a measurement, no seesaw, kept in
+/// decides what follows (longshot-game engine_rules auto_tune: the DLSS model, the Render resolution a step lighter,
+/// then Sharpness, or a step heavier, one a measurement, no seesaw, kept in
 /// its auto_steps and auto_tuned settings). Only under Auto, not with Frame generation on (the frames shown are not the
 /// game's). RX_VK_AUTO_TUNE=0: nothing measured
 std::atomic<uint8_t> auto_load{0};

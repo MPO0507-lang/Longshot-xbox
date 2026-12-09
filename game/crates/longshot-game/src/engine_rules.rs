@@ -371,9 +371,11 @@ pub enum Rung {
     Resolution,
 }
 
-/// The order Auto (this PC)'s tuning lowers its rungs in, the least visible first, one a measurement; the way back
-/// up is the other way round. Reorder it here, and only here: no setting chooses it.
-pub const AUTO_RUNGS: [Rung; 3] = [Rung::Sharpness, Rung::DlssModel, Rung::Resolution];
+/// The order Auto (this PC)'s tuning lowers its rungs in, one a measurement; the way back up is the other way round.
+/// Sharpness last: a Render resolution a step smaller with sharpening kept drew crisper and faster than the larger one
+/// at Sharpness 0 % (Radeon 860M, 1080p, every upscaler: 2 to 6 % more frames, where Sharpness to 0 % alone gave
+/// about 1 %, nothing with MAKO). Reorder it here, and only here: no setting chooses it.
+pub const AUTO_RUNGS: [Rung; 3] = [Rung::DlssModel, Rung::Resolution, Rung::Sharpness];
 
 /// The DLSS model row's value for NVIDIA's CNN, preset E (`upscaler_rows.h` `MODEL_E`); its transformer K is 0.
 pub const DLSS_MODEL_CNN: i64 = 4;
@@ -665,11 +667,11 @@ mod tests {
         assert_eq!(Tuning { steps: 1, went_down: false, lowered: 0 }.text(), "1,0");
     }
 
-    /// The GPU holds the frame rate back: Sharpness first, then the DLSS model, then the Render resolution's two steps,
+    /// The GPU holds the frame rate back: the DLSS model first, then the Render resolution's two steps, then Sharpness,
     /// one a measurement (the renderer's measurement, 8 windows of 120 frames, is the wait between two), and never one
     /// back up after.
     #[test]
-    fn autos_tuning_lowers_the_least_visible_first_one_rung_a_measurement() {
+    fn autos_tuning_lowers_one_rung_a_measurement_sharpness_last() {
         let all = |_| true;
         let mut t = Tuning::default();
         let mut res = QUALITY;
@@ -684,12 +686,12 @@ mod tests {
                 _ => break,
             }
         }
-        assert_eq!(made, [Rung::Sharpness, Rung::DlssModel, Rung::Resolution, Rung::Resolution], "one a measurement");
+        assert_eq!(made, [Rung::DlssModel, Rung::Resolution, Rung::Resolution, Rung::Sharpness], "one a measurement");
         assert_eq!(t, Tuning { steps: 2, went_down: true, lowered: 3 });
         assert_eq!(Tuning::parse(&t.text()), t, "kept over a restart: {}", t.text());
         // (room to spare after a rung down: kept, settled; no seesaw)
         let mut t = Tuning::default();
-        assert_eq!(auto_tune(Load::Over, up::DLSS, QUALITY, &mut t, all), Some(Tuned::Lower(Rung::Sharpness)));
+        assert_eq!(auto_tune(Load::Over, up::DLSS, QUALITY, &mut t, all), Some(Tuned::Lower(Rung::DlssModel)));
         assert_eq!(auto_tune(Load::Room, up::DLSS, 4, &mut t, all), Some(Tuned::Settled), "never up after a rung down");
         // (frames held: nothing lowered)
         let mut t = Tuning::default();
@@ -697,8 +699,14 @@ mod tests {
         assert_eq!(t, Tuning::default());
         // (a rung that would change nothing, or is the player's: the next one)
         let mut t = Tuning::default();
-        let no_sharpness = |r| r != Rung::Sharpness;
-        assert_eq!(auto_tune(Load::Over, up::DLSS, QUALITY, &mut t, no_sharpness), Some(Tuned::Lower(Rung::DlssModel)));
+        let no_dlss_model = |r| r != Rung::DlssModel;
+        assert_eq!(auto_tune(Load::Over, up::DLSS, QUALITY, &mut t, no_dlss_model), Some(Tuned::Step(5)));
+        let mut t = Tuning::default();
+        assert_eq!(
+            auto_tune(Load::Over, up::GAME, 4, &mut t, no_dlss_model),
+            Some(Tuned::Lower(Rung::Sharpness)),
+            "no lighter step left: Sharpness"
+        );
         let none = |_| false;
         let mut t = Tuning::default();
         assert_eq!(
@@ -713,10 +721,10 @@ mod tests {
     fn autos_own_step_up_is_undone_before_a_rung() {
         let all = |_| true;
         let mut t = Tuning::default();
-        // (DLSS Balanced 58 %: room, up to Quality 67 %; then frames missed: back to 58 %, then Sharpness)
+        // (DLSS Balanced 58 %: room, up to Quality 67 %; then frames missed: back to 58 %, then the DLSS model)
         assert_eq!(auto_tune(Load::Room, up::DLSS, 5, &mut t, all), Some(Tuned::Step(QUALITY)));
         assert_eq!(auto_tune(Load::Over, up::DLSS, QUALITY, &mut t, all), Some(Tuned::Step(5)), "its own step undone");
-        assert_eq!(auto_tune(Load::Over, up::DLSS, 5, &mut t, all), Some(Tuned::Lower(Rung::Sharpness)));
+        assert_eq!(auto_tune(Load::Over, up::DLSS, 5, &mut t, all), Some(Tuned::Lower(Rung::DlssModel)));
     }
 
     /// The DLSS model rung changes nothing where DLSS does not run (AMD, Intel, the game's own), where the player chose

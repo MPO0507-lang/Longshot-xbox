@@ -1710,7 +1710,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_lowers_sharpness_then_the_dlss_model_then_the_render_resolution() {
+    fn auto_lowers_the_dlss_model_then_the_render_resolution_then_sharpness() {
         let _one = lock(&FAKE_LINK);
         use host_sys::settings_link::{LsCapabilities, LsRendererStatus, fake_set};
         // (an RTX card with 16 GB: DLSS runs, its transformer K too; High with DLSS at Quality, Sharpness 40 %)
@@ -1728,27 +1728,32 @@ mod tests {
         let d =
             doc("quality_preset=6\nauto_for=00000000000000ab\ndlss=1\nresolution=3\nsharpness=40\ndlss_model=0\n", &[]);
         d.take_facts();
-        assert!(has_line(&d, "sharpness=0") && has_line(&d, "resolution=3"), "Sharpness first: {}", d.text());
-        assert!(has_line(&d, "dlss_model=0") && has_line(&d, "auto_steps=0,1,1"), "one rung: {}", d.text());
+        assert!(has_line(&d, "dlss_model=4") && has_line(&d, "resolution=3"), "the CNN first: {}", d.text());
+        assert!(has_line(&d, "sharpness=40") && has_line(&d, "auto_steps=0,1,2"), "one rung: {}", d.text());
         fake_set(Some(caps.clone()), Some(over(2)));
         d.take_facts();
-        assert!(has_line(&d, "dlss_model=4") && has_line(&d, "resolution=3"), "then the CNN: {}", d.text());
+        assert!(!has_line(&d, "resolution=3") && has_line(&d, "auto_steps=1,1,2"), "then a step: {}", d.text());
+        let one_step = d.line("resolution");
         fake_set(Some(caps.clone()), Some(over(3)));
         d.take_facts();
-        assert!(!has_line(&d, "resolution=3") && has_line(&d, "auto_steps=1,1,3"), "then a step: {}", d.text());
+        assert!(d.line("resolution") != one_step && has_line(&d, "auto_steps=2,1,2"), "a second: {}", d.text());
+        assert!(has_line(&d, "sharpness=40"), "Sharpness kept while a step is left: {}", d.text());
+        fake_set(Some(caps.clone()), Some(over(4)));
+        d.take_facts();
+        assert!(has_line(&d, "sharpness=0") && has_line(&d, "auto_steps=2,1,3"), "Sharpness last: {}", d.text());
         assert!(has_line(&d, "quality_preset=6"), "Auto's own changes: still Auto: {}", d.text());
         // (Auto chosen again: the DLSS model it lowered back to K, Sharpness the tier's)
         d.set_line("quality_preset", "4");
         d.set_line("quality_preset", "6");
         assert!(has_line(&d, "dlss_model=0") && has_line(&d, "sharpness=40"), "put back: {}", d.text());
         // (a DLSS model the player chose is theirs: never lowered, never put back)
-        fake_set(Some(caps.clone()), Some(over(4)));
+        fake_set(Some(caps.clone()), Some(over(5)));
         let mine =
             doc("quality_preset=6\nauto_for=00000000000000ab\ndlss=1\nresolution=3\nsharpness=0\ndlss_model=1\n", &[]);
         mine.take_facts();
         assert!(has_line(&mine, "dlss_model=1") && !has_line(&mine, "resolution=3"), "{}", mine.text());
         // (K already drawn as the CNN here (the renderer's status), and Sharpness set by this run: neither rung)
-        let held = LsRendererStatus { row_bits: host_sys::settings_link::ROW_DLSS_SMALL_VRAM, ..over(5) };
+        let held = LsRendererStatus { row_bits: host_sys::settings_link::ROW_DLSS_SMALL_VRAM, ..over(6) };
         fake_set(Some(caps.clone()), Some(held));
         let run = doc(
             "quality_preset=6\nauto_for=00000000000000ab\ndlss=1\nresolution=3\nsharpness=40\ndlss_model=0\n",
@@ -1757,8 +1762,10 @@ mod tests {
         run.take_facts();
         assert!(has_line(&run, "dlss_model=0") && !has_line(&run, "resolution=3"), "{}", run.text());
         assert_eq!(run.line("sharpness").as_deref(), Some("40"), "the run's Sharpness kept");
-        // (the hardware changed under Auto: the DLSS model it lowered back to K on the Auto path alone)
-        fake_set(Some(LsCapabilities { auto_fingerprint: 0xcd, ..caps.clone() }), Some(over(6)));
+        // (the hardware changed under Auto: the DLSS model it lowered back to K on the Auto path alone; no verdict in
+        // play yet, else its first rung, the DLSS model, would be lowered again at once)
+        let none_yet = LsRendererStatus { auto_load_serial: 7, ..Default::default() };
+        fake_set(Some(LsCapabilities { auto_fingerprint: 0xcd, ..caps.clone() }), Some(none_yet));
         let moved = doc(
             "quality_preset=6\nauto_for=00000000000000ab\nauto_steps=1,1,3\ndlss=1\nresolution=5\nsharpness=0\ndlss_model=4\n",
             &[],
@@ -1766,7 +1773,7 @@ mod tests {
         moved.take_facts();
         assert!(has_line(&moved, "dlss_model=0") && has_line(&moved, "auto_for=00000000000000cd"), "{}", moved.text());
         // (the CNN chosen by the player after Auto set it: theirs, not put back; nor a model other than the CNN)
-        fake_set(Some(caps.clone()), Some(over(7)));
+        fake_set(Some(caps.clone()), Some(over(8)));
         let chose = doc(
             "quality_preset=6\nauto_for=00000000000000ab\nauto_steps=1,1,3\ndlss=1\nresolution=5\nsharpness=0\ndlss_model=4\n",
             &[],
