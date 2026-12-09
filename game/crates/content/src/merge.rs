@@ -514,6 +514,8 @@ struct PutOne {
     data: Vec<u8>,
     /// A member the pack lacks is not added (a carrier other than the archive a member file names).
     only_replace: bool,
+    /// The layer of the member file whose bytes these are (`None`: a patch's).
+    layer: Option<usize>,
 }
 
 impl Step<'_, '_, '_> {
@@ -660,10 +662,17 @@ impl Step<'_, '_, '_> {
         sarc::find(&data, member.as_bytes()).ok()?.first().map(|d| d.to_vec())
     }
 
-    fn put(&mut self, pack: &str, member: &str, data: Vec<u8>, only_replace: bool) {
+    fn put(&mut self, pack: &str, member: &str, data: Vec<u8>, only_replace: bool, layer: Option<usize>) {
         let e = self.puts.entry(layers::key(pack)).or_insert_with(|| (pack.to_owned(), BTreeMap::new()));
-        let only_replace = e.1.get(member).map_or(only_replace, |p| p.only_replace && only_replace);
-        e.1.insert(member.to_owned(), PutOne { data, only_replace });
+        let prev = e.1.get(member);
+        let only_replace = prev.map_or(only_replace, |p| p.only_replace && only_replace);
+        let layer = layer.or_else(|| prev.and_then(|p| p.layer));
+        e.1.insert(member.to_owned(), PutOne { data, only_replace, layer });
+    }
+
+    /// The member put in a pack this step already: its member file's layer, and whether it is only replaced.
+    fn put_one(&mut self, pack: &str, member: &str) -> Option<&mut PutOne> {
+        self.puts.get_mut(&layers::key(pack))?.1.get_mut(member)
     }
 
     /// The top layer of a pack, when it is a mod's copy that changes `member` from the game's (a mod lower in the list
@@ -911,13 +920,13 @@ impl Step<'_, '_, '_> {
             .collect();
         // (the lowest in the list first; a pack a lower layer put the member in is not given a higher one's)
         groups.sort_by_key(|(_, files)| std::cmp::Reverse(files.last().map_or(0, |m| m.layer)));
-        let mut put_by: BTreeMap<(String, String), usize> = BTreeMap::new();
         for ((_, member), files) in groups {
             let Some(&last) = files.last() else { continue };
             let lost = &files[..files.len() - 1];
+            let own = format!("{} (lower in the list) puts its own in", (self.names)(last.layer));
             let Some(data) = self.rom.host(&last.host, false) else {
                 self.count(last.layer).members_unused += 1;
-                self.say_lost(lost, &member, last.layer);
+                self.say_lost(lost, &member, &own);
                 continue;
             };
             let mut packs: Vec<(String, bool)> = Vec::new();
@@ -928,37 +937,35 @@ impl Step<'_, '_, '_> {
             let carriers = self.carriers().get(&member).cloned().unwrap_or_default();
             packs.extend(carriers.into_iter().filter(|p| layers::key(p) != named).map(|p| (p, true)));
             let mut used = false;
-            let mut beaten = None;
+            // (the layers lower in the list that won a pack it would go into, and those packs)
+            let mut won: BTreeMap<usize, Vec<String>> = BTreeMap::new();
             for (pack, only_replace) in packs {
                 // (a mod lower in the list whose whole copy of the pack changes the member wins)
-                if self.pack_changes(&pack, &member).is_some_and(|top| top > last.layer) {
+                if let Some(top) = self.pack_changes(&pack, &member).filter(|&top| top > last.layer) {
+                    won.entry(top).or_default().push(pack);
                     continue;
                 }
-                // (and one whose member file, through another archive, put the member in this pack)
-                let at = (layers::key(&pack), member.clone());
-                if let Some(&won) = put_by.get(&at)
-                    && won > last.layer
+                // (and one whose member file, through another archive, put the member in this pack: its bytes stay,
+                // and the archive this one names still has the member added when it lacks it)
+                if let Some(p) = self.put_one(&pack, &member)
+                    && let Some(top) = p.layer.filter(|&top| top > last.layer)
                 {
-                    beaten = Some(won);
+                    p.only_replace &= only_replace;
+                    won.entry(top).or_default().push(pack);
                     continue;
                 }
-                put_by.insert(at, last.layer);
-                self.put(&pack, &member, data.clone(), only_replace);
+                self.put(&pack, &member, data.clone(), only_replace, Some(last.layer));
                 used = true;
             }
-            // (the group's other files lost to its last one, or to the layer that beat it in every pack)
-            self.say_lost(lost, &member, if used { last.layer } else { beaten.unwrap_or(last.layer) });
+            let who = if used || won.is_empty() { own } else { self.winners(&won) };
+            // (the group's other files lost to its last one, or to the layers that beat it in every pack)
+            self.say_lost(lost, &member, &who);
             let c = self.count(last.layer);
             if used {
                 c.members_used += 1;
-            } else if let Some(won) = beaten {
+            } else if !won.is_empty() {
                 c.members_unused += 1;
-                let line = format!(
-                    "{}'s {}/{member} is not used: {} (lower in the list) puts its own in",
-                    (self.names)(last.layer),
-                    last.archive,
-                    (self.names)(won)
-                );
+                let line = format!("{}'s {}/{member} is not used: {who}", (self.names)(last.layer), last.archive);
                 self.say(&line);
             } else {
                 c.members_unused += 1;
@@ -972,18 +979,23 @@ impl Step<'_, '_, '_> {
         }
     }
 
-    /// Member files that lost to `winner`'s: counted unused, each said.
-    fn say_lost(&mut self, lost: &[&MemberFile], member: &str, winner: usize) {
+    /// Member files that lost (`who`: to whom): counted unused, each said.
+    fn say_lost(&mut self, lost: &[&MemberFile], member: &str, who: &str) {
         for m in lost {
             self.count(m.layer).members_unused += 1;
-            let line = format!(
-                "{}'s {}/{member} is not used: {} (lower in the list) puts its own in",
-                (self.names)(m.layer),
-                m.archive,
-                (self.names)(winner)
-            );
+            let line = format!("{}'s {}/{member} is not used: {who}", (self.names)(m.layer), m.archive);
             self.say(&line);
         }
+    }
+
+    /// The mods lower in the list that won a member's packs, each with the packs it won.
+    fn winners(&self, won: &BTreeMap<usize, Vec<String>>) -> String {
+        if let [(layer, packs)] = &won.iter().collect::<Vec<_>>()[..] {
+            return format!("{} (lower in the list) puts its own in {}", (self.names)(**layer), packs.join(", "));
+        }
+        let each: Vec<String> =
+            won.iter().map(|(layer, packs)| format!("{} in {}", (self.names)(*layer), packs.join(", "))).collect();
+        format!("mods lower in the list put their own in: {}", each.join("; "))
     }
 
     /// The patches of one target applied to `base` (a BYML document, a text archive or an event flow): the bytes
@@ -1231,7 +1243,7 @@ impl Step<'_, '_, '_> {
                 self.apply(member, &base, &kept, parts)
             };
             if let Some(made) = made {
-                self.put(&pack, member, made, true);
+                self.put(&pack, member, made, true, None);
             }
         }
     }
@@ -1261,10 +1273,12 @@ impl Step<'_, '_, '_> {
                 }
             }
             let Some(archive) = out.archive else { continue };
-            let mut key = mix_str(mix(SEED, b"longshot pack put 1"), &pack);
+            // (2: whether a member is only replaced is in the key, since it decides whether one the base lacks is added)
+            let mut key = mix_str(mix(SEED, b"longshot pack put 2"), &pack);
             key = mix(key, &mix(SEED, &base).to_le_bytes());
             for q in &list {
                 key = mix(mix_str(key, q.name), &mix(SEED, q.data).to_le_bytes());
+                key = mix(key, &[u8::from(q.only_replace)]);
             }
             self.serve(&pack, key, &archive);
         }
