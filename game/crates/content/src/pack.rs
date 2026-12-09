@@ -627,6 +627,11 @@ fn is_work_gyml(n: Option<&Node>) -> Option<String> {
 /// member path ("" when the actor takes it away) and the name it has (`reference`, or `reference` + `"Ref"`, which a
 /// component's change may leave out). `None` when neither is found.
 fn resolve_ref(pack: &[u8], from: &str, reference: &str) -> Option<(String, String)> {
+    resolve_ref_in(&Index::of(pack), from, reference)
+}
+
+/// [`resolve_ref`] in a pack's [`Index`] (its table read once for the whole chain, both names).
+fn resolve_ref_in(pack: &Index<'_>, from: &str, reference: &str) -> Option<(String, String)> {
     for pass in 0..2 {
         if pass == 1 && reference.len() >= 3 && reference.ends_with("Ref") {
             break;
@@ -634,7 +639,7 @@ fn resolve_ref(pack: &[u8], from: &str, reference: &str) -> Option<(String, Stri
         let r = if pass == 1 { format!("{reference}Ref") } else { reference.to_owned() };
         let mut m = format!("Actor/{from}.engine__actor__ActorParam.bgyml");
         for _ in 0..CHAIN {
-            let Some(doc) = member(pack, &m) else { break };
+            let Some(doc) = pack.get(&m).and_then(|d| Document::read(d).ok()) else { break };
             let v = root_child(&doc, "Components").and_then(|c| c.get(&r));
             if let Some(Node::String(s)) = v {
                 let s = lossy(s);
@@ -1129,16 +1134,10 @@ struct AddPlan {
     staged: usize,
 }
 
-/// The add's walk of one read of its donor (`donor`, `index` its members): what [`AddPlan`] holds, stopping at
-/// `staged`.
-fn walk_add(
-    base: &Index<'_>,
-    donor: &[u8],
-    index: &Index<'_>,
-    l: &Line,
-    staged: &[String],
-) -> Result<AddPlan, PackError> {
-    let (member, used) = resolve_ref(donor, &l.arg, &l.reference)
+/// The add's walk of one read of its donor (`index`, its members): what [`AddPlan`] holds, stopping at `staged`.
+/// `base`: the base pack's members.
+fn walk_add(base: &Index<'_>, index: &Index<'_>, l: &Line, staged: &[String]) -> Result<AddPlan, PackError> {
+    let (member, used) = resolve_ref_in(index, &l.arg, &l.reference)
         .filter(|(m, _)| !m.is_empty())
         .ok_or_else(|| PackError::NoDonorComponent { donor: l.arg.clone(), reference: l.reference.clone() })?;
     let mut needs = Vec::new();
@@ -1150,7 +1149,7 @@ fn walk_add(
 /// `staged`: the files lines before it put (where the donor walk stops); `bytes`: what the adds planned so far copy,
 /// this one's added (past `PACK_MAX`, refused here).
 fn plan_add(
-    base: &[u8],
+    base: &Index<'_>,
     read: &mut Read<'_>,
     l: &Line,
     staged: &[String],
@@ -1158,7 +1157,7 @@ fn plan_add(
 ) -> Result<AddPlan, PackError> {
     let donor = read(&format!("pack:{}", l.arg))
         .ok_or_else(|| PackError::NoDonorPack { donor: l.arg.clone(), reference: l.reference.clone() })?;
-    let plan = walk_add(&Index::of(base), &donor, &Index::of(&donor), l, staged)?;
+    let plan = walk_add(base, &Index::of(&donor), l, staged)?;
     *bytes = plan.files.iter().fold(*bytes, |b, (_, n)| b.saturating_add(*n));
     if *bytes > PACK_MAX {
         return Err(PackError::PackTooLarge);
@@ -1169,7 +1168,7 @@ fn plan_add(
 /// An add's files, read out of its donor's pack again, once the pack is known to take them. `staged`: every name
 /// staged, of which the plan's walk stopped at the first `plan.staged`.
 fn take_add(
-    base: &[u8],
+    base: &Index<'_>,
     read: &mut Read<'_>,
     l: &Line,
     plan: &AddPlan,
@@ -1180,25 +1179,18 @@ fn take_add(
     let index = Index::of(&donor);
     // (every planned file, or none: a donor that lost one since the plan read it, a mod's layer serving another pack
     // now, is refused as at the plan, never made with a component naming a file the pack lacks)
-    let files = plan
-        .files
-        .iter()
-        .map(|(n, _)| {
-            index
-                .get(n)
-                .map(|d| {
-                    #[cfg(test)]
-                    tests::COPIED.with(|c| c.set(c.get() + 1));
-                    (n.clone(), d.to_vec())
-                })
-                .ok_or_else(|| PackError::NotInDonor { member: n.clone() })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    if let Some((n, _)) = plan.files.iter().find(|(n, _)| index.get(n).is_none()) {
+        return Err(PackError::NotInDonor { member: n.clone() });
+    }
     // (and the same walk: a donor replaced with the same names can name other files, or give one another size, which
-    // the counts before were not of)
-    if walk_add(&Index::of(base), &donor, &index, l, &staged[..plan.staged])? != *plan {
+    // the counts before were not of; both checked before any of its bytes are copied)
+    if walk_add(base, &index, l, &staged[..plan.staged])? != *plan {
         return Err(PackError::DonorChanged { donor: l.arg.clone(), reference: l.reference.clone() });
     }
+    let files: Vec<(String, Vec<u8>)> =
+        plan.files.iter().filter_map(|(n, _)| index.get(n).map(|d| (n.clone(), d.to_vec()))).collect();
+    #[cfg(test)]
+    tests::COPIED.with(|c| c.set(c.get() + files.len()));
     Ok(files)
 }
 
@@ -1221,6 +1213,8 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
         root: Some(if in_place { src.root.unwrap_or(Node::Null) } else { Node::Dict(Dict::new()) }),
     };
     let names = sarc::Names::of(base).ok_or(PackError::PackUnreadable)?;
+    // (its members by name, read once for every reference followed in it and every add's walk)
+    let base_ix = Index::of(base);
     // the names the lines put, kept from the copies a change makes (`staged`: those put before the next add, in the
     // lines' order); each add planned, its error kept for its line
     let mut reserved = vec![new_param.clone()];
@@ -1231,7 +1225,7 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
         let mut add = None;
         match l.kind {
             LineKind::Component => {
-                if let Some((m, _)) = resolve_ref(base, &s.from, &l.reference)
+                if let Some((m, _)) = resolve_ref_in(&base_ix, &s.from, &l.reference)
                     && let Some(n) = renamed(&m, &s.name)
                 {
                     reserved.push(n.clone());
@@ -1239,7 +1233,7 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
                 }
             }
             LineKind::AddFrom => {
-                let plan = plan_add(base, &mut *read, l, &staged, &mut add_bytes);
+                let plan = plan_add(&base_ix, &mut *read, l, &staged, &mut add_bytes);
                 if let Ok(p) = &plan {
                     reserved.extend(p.files.iter().map(|(n, _)| n.clone()));
                     staged.extend(p.files.iter().map(|(n, _)| n.clone()));
@@ -1287,8 +1281,9 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
         let no_component = || PackError::NoComponent { actor: s.from.clone(), reference: l.reference.clone() };
         let (reference, value) = match l.kind {
             LineKind::Remove => {
-                let (_, used) =
-                    resolve_ref(base, &s.from, &l.reference).filter(|(m, _)| !m.is_empty()).ok_or_else(no_component)?;
+                let (_, used) = resolve_ref_in(&base_ix, &s.from, &l.reference)
+                    .filter(|(m, _)| !m.is_empty())
+                    .ok_or_else(no_component)?;
                 if let Some((node, file)) = tree_uses(base, &used) {
                     return Err(PackError::RemoveUsed { actor: s.from.clone(), reference: used, file, node });
                 }
@@ -1318,7 +1313,7 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
                 if put.saturating_add(mine).saturating_add(add_bytes_left) > PACK_MAX {
                     return Err(PackError::PackTooLarge);
                 }
-                for (name, data) in take_add(base, &mut *read, l, &plan, &staged)? {
+                for (name, data) in take_add(&base_ix, &mut *read, l, &plan, &staged)? {
                     if b.put_index(&name).is_none() {
                         b.put_file(&name, data)?;
                     }
@@ -1327,8 +1322,9 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
             }
             // the copied file, changed, under the new name
             LineKind::Component | LineKind::Tree => {
-                let (from_member, used) =
-                    resolve_ref(base, &s.from, &l.reference).filter(|(m, _)| !m.is_empty()).ok_or_else(no_component)?;
+                let (from_member, used) = resolve_ref_in(&base_ix, &s.from, &l.reference)
+                    .filter(|(m, _)| !m.is_empty())
+                    .ok_or_else(no_component)?;
                 let source = match raw_member(base, &from_member) {
                     Some(bytes) => Document::read(bytes).ok(),
                     None => read(&format!("romfs:{from_member}")).and_then(|bytes| Document::read(&bytes).ok()),
