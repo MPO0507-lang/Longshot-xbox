@@ -120,6 +120,9 @@ export type Enemy = {
 export type Walk = { readonly speed: number; readonly near: number; readonly state?: string; readonly stand?: string };
 
 const NAME = /^[a-z][a-z0-9-]{0,31}$/;
+/** The keys of a value that should be an object of free names (sounds, cues): none for one that is not, which `object`
+ *  then refuses with its place (`Object.keys(null)` throws a bare TypeError, with no file). */
+export const keysOf = (v: Json | undefined): string[] => (v !== null && typeof v === "object" && !Array.isArray(v) ? Object.keys(v) : []);
 const bool = (x: Json, a: At): boolean => (typeof x === "boolean" ? x : a.fail("wants true or false"));
 
 function readMesh(v: Json, at: At): Mesh {
@@ -277,7 +280,7 @@ function readMove(v: Json, at: At): Move {
 }
 
 function readCues(v: Json, at: At): { [name: string]: Cue[] } {
-  const o = object(v, at, Object.keys(v as object));
+  const o = object(v, at, keysOf(v));
   const out: { [name: string]: Cue[] } = {};
   for (const [name, l] of Object.entries(o)) {
     const a = at.field(name);
@@ -312,7 +315,7 @@ function readEnemy(o: { readonly [key: string]: Json }, at: At): Enemy {
   });
   const s = object(o.stats ?? at.field("stats").fail("wants its stats"), at.field("stats"), ["life", "attack", "guard"]);
   const mesh = optional(o, "mesh", at, readMesh);
-  const so = optional(o, "sounds", at, (x, a) => object(x, a, Object.keys(x as object))) ?? {};
+  const so = optional(o, "sounds", at, (x, a) => object(x, a, keysOf(x))) ?? {};
   if (Object.keys(so).length > 16) at.field("sounds").fail("wants at most 16 sounds");
   const sounds: { [name: string]: string } = {};
   for (const [k, f] of Object.entries(so)) {
@@ -325,6 +328,12 @@ function readEnemy(o: { readonly [key: string]: Json }, at: At): Enemy {
       const a = at.field("moves").index(i).field("steps").index(k);
       if (st.step === "clip" && !bones && !mesh?.rig) a.fail('plays a clip of its own: wants the enemy\'s "bones" (its game body\'s clips) or a mesh "rig"');
       if (st.step === "sound" && !sounds[st.sound]) a.fail(`plays "${st.sound}": not one of its sounds`);
+      // (a wait on a clip, its mark or its end, is a wait on a clip of its `bones` a step before it started: with none
+      //  it would pass at once, the move's timing gone without a word; a rig's clip is waited for in seconds)
+      if (st.step === "wait" && st.mark !== undefined) {
+        if (!bones) a.fail(`waits on a clip ("${st.mark}"): wants the enemy's "bones" (a rig's clip is waited for in seconds)`);
+        if (!m.steps.slice(0, k).some((x) => x.step === "clip")) a.fail(`waits on a clip ("${st.mark}"): wants a "clip" step before it`);
+      }
     }),
   );
   const cues = optional(o, "cues", at, readCues) ?? {};
@@ -369,6 +378,8 @@ function migrateV1(v: { readonly [key: string]: Json }): { readonly [key: string
   // (a sound step only for a sound it has: version 1 played its moves' sounds when they were there)
   const has = (name: string) => v.sounds !== null && typeof v.sounds === "object" && !Array.isArray(v.sounds) && name in v.sounds;
   const sound = (name: string, at?: "aim"): Json[] => (has(name) ? [{ sound: name, ...(at ? { at } : {}) }] : []);
+  const mesh = v.mesh;
+  const rigged = mesh !== null && typeof mesh === "object" && !Array.isArray(mesh) && (mesh as { readonly [k: string]: Json }).rig !== undefined;
   const out = moves.map((m) => {
     if (m === null || typeof m !== "object" || Array.isArray(m)) return m;
     const o = m as { readonly [k: string]: Json };
@@ -386,7 +397,9 @@ function migrateV1(v: { readonly [key: string]: Json }): { readonly [key: string
       }
       case "ground-slam": {
         const radius = typeof o.radius === "number" ? o.radius : 3;
-        steps = [{ ring: "self", radius }, { clip: "attack" }, { wait: windup }, hit("self", radius), { wait: 0.25 }];
+        // (version 1 played the rig's attack clip when the enemy had a rig, whose own mark plays the slam; with none it
+        //  played the enemy's `slam` sound as it struck: a `clip` step with no rig would not read)
+        steps = [{ ring: "self", radius }, ...(rigged ? [{ clip: "attack" }] : []), { wait: windup }, ...(rigged ? [] : sound("slam")), hit("self", radius), { wait: 0.25 }];
         break;
       }
       case "bone-throw":
