@@ -49,10 +49,11 @@ struct Texture {
     int w = 0, h = 0;
     Format format = Format::kRgba8;
     bool kept = false;                 // (its pixels stay for updates: UI's pages, the glyph atlas)
-    std::vector<unsigned char> pixels;  // (until it is up; a kept one's always)
+    std::vector<unsigned char> pixels;  // (until it is up; a kept one's and a colour one's always)
     struct Rect { int x, y, w, h; };
     std::vector<Rect> updates;          // (a kept one's rects changed since its last upload)
     bool up = false;                    // (made on the GPU: its layout SHADER_READ_ONLY_OPTIMAL)
+    uint32_t coded = 0;                 // (a colour one's coding for the window when it was made: upload)
     VkImage image = VK_NULL_HANDLE;
     VmaAllocation alloc = nullptr;
     VkImageView view = VK_NULL_HANDLE;
@@ -932,6 +933,20 @@ bool give_set(Texture& tex) {
 
 /// tex made on the GPU (its whole) or its changed rects copied in, on cmd. False: it could not be (nothing recorded)
 bool upload(VkCommandBuffer cmd, Texture& tex) {
+    // (how a colour image is coded for the window now: HDR10 at the paper white, pixels, or an sRGB image, below. The draw
+    // reads it by the window's coding of the time (record: image_tint), and the HDR row and the paper white change in play
+    // (create_swapchain): an image made for another is made again, whole, from its pixels)
+    const uint32_t coded = tex.format != Format::kRgba8 ? 0u
+                           : (srgb_target ? 1u : 0u) |
+                                 (dev.hdr ? (uint32_t)std::clamp(settings_now().hdr_paper_white, 80, 400) << 1 : 0u);
+    if (tex.up && coded != tex.coded) {
+        Dead d{presents};
+        d.image = tex.image, d.alloc = tex.alloc, d.view = tex.view, d.set = tex.set;
+        dead.push_back(d);   // (let go as a released texture's: kFramesLater)
+        tex.image = VK_NULL_HANDLE, tex.alloc = nullptr, tex.view = VK_NULL_HANDLE, tex.set = VK_NULL_HANDLE;
+        tex.up = false;
+        tex.updates.clear();   // (the whole made again)
+    }
     const bool create = !tex.up;
     if (!create && tex.image && !tex.set) give_set(tex);   // (none at its creation: tried again)
     if (!create && tex.updates.empty()) return true;
@@ -1005,7 +1020,9 @@ bool upload(VkCommandBuffer cmd, Texture& tex) {
     d.buf = buf, d.buf_alloc = buf_alloc;
     dead.push_back(d);   // (the staging buffer: let go once the presents in flight are done, kFramesLater)
     tex.up = true;
-    if (!tex.kept) tex.pixels.clear(), tex.pixels.shrink_to_fit();   // (its pixels are the GPU's now)
+    if (create) tex.coded = coded;
+    // (its pixels are the GPU's now; a colour image's stay, to be coded again for another window)
+    if (!tex.kept && tex.format != Format::kRgba8) tex.pixels.clear(), tex.pixels.shrink_to_fit();
     return true;
 }
 

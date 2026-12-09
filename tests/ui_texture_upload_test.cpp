@@ -239,7 +239,8 @@ int main(int argc,char**argv) {
     srgb_target=alpha;
     require(upload({},tex),"upload");
     require(tex.up && tex.set && pending.size()==1 && barriers==2,"successful upload publication/recording");
-    require(dirty ? tex.updates.empty() && !tex.pixels.empty() : tex.pixels.empty(),"a kept texture keeps its pixels, another lets them go");
+    require(dirty ? tex.updates.empty() && !tex.pixels.empty() : tex.pixels.empty()==alpha,
+            "a kept texture keeps its pixels, and so does a colour one (coded again for another window); a coverage one lets them go");
     require(flushes<=1,"one staging range is sufficient");
     auto& staged=buffers.at(pending[0].buffer); if(flushes) require(flushed_bytes<=staged.cpu.size() && flushed_bytes>0,"flush must cover the packed staging range");
     VkImage image=pending[0].image; submit();
