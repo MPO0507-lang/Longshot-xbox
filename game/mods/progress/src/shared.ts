@@ -250,7 +250,9 @@ void loaded.then((c) => {
     return;
   mapLoaded.on(() => {
     positionsMap = "";
+    positions = new Map();   // (a read of the map before that fails after the load is not taken for this one's)
     failedMap = "";
+    retryMs = 0;
     values = null;   // (another save's maybe: the next read is a whole one, at once, and the one under way ends)
     readNo++;
     readingAt = null;

@@ -90,11 +90,16 @@ let cornerArea = "";
 /** The Progress window is open: HUD roots are drawn under the windows and its card is the menu's, 90% opaque, so the
  *  panel would show through it; it says the same as the window, so it stays off until the window closes */
 let underWindow = false;
+/** Whether the window is still mounted (main.tsx's): one the game let go of by itself, or whose mount threw, closes
+ *  through no onClose, and the panel would stay off for good */
+let windowUp: () => boolean = () => false;
 
 /** The window opened or closed (main.tsx): open, the panel goes at once; closed, the next tick shows it again if it
- *  is always shown (on entering an area, the next area's) */
-export function cornerUnderWindow(open: boolean): void {
+ *  is always shown (on entering an area, the next area's). `up` says whether it is still there. */
+export function cornerUnderWindow(open: boolean, up?: () => boolean): void {
   underWindow = open;
+  if (up)
+    windowUp = up;
   if (open && corner?.isMounted) {
     corner.unmount();
     corner = null;
@@ -215,6 +220,8 @@ function tick(c: Catalogue, changed = false): void {
   const shown = corner?.isMounted === true;
   // (the panel needs the game's values on entering an area, while it shows, or always shown; the labels always. On
   //  entering an area, once its seconds are over and the labels off, nothing is read until the next area)
+  if (underWindow && !windowUp())
+    underWindow = false;
   const cornerReads = cornerMode !== CORNER_OFF && inPlay >= CORNER_AFTER && !underWindow
     && (area !== cornerArea || shown || always);
   if (!cornerReads && !marksOn)

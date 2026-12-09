@@ -437,8 +437,8 @@ export default {
     game.setFlag(CLIFF_CHEST, 1, { kind: "bool" });
     await game.frames(120);
     assert.equal(feasible(), was - 1, "the panel shown, its count a second later");
-    // (its 8 s over, and its exit)
-    await game.frames(8 * 60);
+    // (8 s from when it showed, not from the change: drawn again in place, its seconds left as they were)
+    await game.frames(8 * 60 - 120 + 40);
     assert.equal(feasible(), -1, "the panel gone: " + game.ui.text().slice(0, 300));
     // (the same area, the labels off: nothing shows the game's values, so nothing reads them, and no change is told)
     const told = changes(game);
@@ -457,6 +457,36 @@ export default {
     game.setSetting("progress_corner", 0);
     await game.frames(90);
     assert.equal(huds(), 0, "gone at the next tick, not when its seconds run out");
+  },
+
+  "the line chosen stays chosen when a line above it is done and leaves the list": async (game, assert) => {
+    game.enterMap("GerudoValley");
+    game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
+    await catalogueRead(game);
+    game.setSetting("progress_corner", 0);
+    game.setSetting("progress_marks", false);
+    await game.frames(1);
+    await pressKey(game);
+    game.ui.activate("Left");
+    await drawn(game);
+    const lines = (): UiTreeNode => game.ui.find({ focusKey: "lines" });
+    // (the text under the area's list: the line shown in full, then the controller's help)
+    const under = (): string => {
+      const all = game.ui.text(), inList = game.ui.text(lines());
+      return all.slice(all.indexOf(inList) + inList.length).trim();
+    };
+    const CLIFF = "Piece of Heart: Cliff Chest";
+    for (let k = 1; k < 60 && !under().startsWith(CLIFF); k++) {
+      game.ui.change(lines(), k);
+      await game.frames(3);
+    }
+    assert.ok(under().startsWith(CLIFF), under().slice(0, 200));
+    // (the Piece of Heart behind the waterfall, the line above it, checked: it leaves what is left, the rows move up)
+    game.checkPlace("dfd66c63357cdea7", { map: "GerudoValley" });
+    await game.frames(30);
+    await drawn(game);
+    assert.ok(!game.ui.text(lines()).includes("Waterfall"), "done, it left the list");
+    assert.ok(under().startsWith(CLIFF), "still the line chosen: " + under().slice(0, 200));
   },
 
   "the line shown in full is the List's, when a filter leaves fewer lines than the place chosen": async (game, assert) => {

@@ -418,7 +418,7 @@ export function toggleWindow(): void {
     closeWindow();
   else {
     // (the corner panel off first: it would show through the window's card)
-    cornerUnderWindow(true);
+    cornerUnderWindow(true, () => win?.isMounted === true);
     win = mount(<Progress onClose={closeWindow} />, { open: true, focus: true });
   }
 }

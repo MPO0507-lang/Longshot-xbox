@@ -124,15 +124,31 @@ pub(crate) fn save_progress_mark(profile: &Path, a: &SaveProgressMarkArgs) -> Re
     if build_core::user_folder::journal_pending(&profile.join("saves")) {
         return Err(OpError::refused("Start the game once and quit it: it has a save to finish first."));
     }
+    let backups = profile.join("saves").join("progress-backups");
+    leftovers_removed(file.parent().unwrap_or(profile), "progress.sav.");
+    leftovers_removed(&backups, "-progress.sav.");
     let before = read_save(&file)?;
     // (another uid's slot made the newest since the read, a copy or an import, or this save written meanwhile)
     if revision(&file, &before) != a.revision {
         return Err(OpError::refused("The save changed since it was read: read it again, then mark the line."));
     }
     let after = progress::complete(&before, item).map_err(|e| OpError::refused(e.to_string()))?;
-    let backup = new_backup(&profile.join("saves").join("progress-backups"), a.slot, &before)?;
-    build_core::fsx::write_atomic(&file, &after).map_err(|e| failed(e.to_string()))?;
+    let backup = new_backup(&backups, a.slot, &before)?;
+    build_core::fsx::write_atomic(&file, &after)
+        .map_err(|e| failed(format!("{e} (the save before is kept: {})", backup.display())))?;
     Ok(json!({ "backup": backup.display().to_string() }))
+}
+
+/// The temporary files a mark cut short left in `dir` (write_atomic's or a backup's: `<..><part><pid>-<n>.tmp`),
+/// removed: the save lock is held, so none is another mark's under way, and a slot's copy would carry them.
+fn leftovers_removed(dir: &Path, part: &str) {
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let n = e.file_name();
+        let n = n.to_string_lossy();
+        if n.contains(part) && n.ends_with(".tmp") && e.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
 }
 
 /// `d` written as a new file in `dir`, never over an earlier backup: `<ms>-slot_NN-progress.sav`, `-2`… then. Written
@@ -262,6 +278,28 @@ mod tests {
         // (read again: the newest is marked)
         assert!(save_progress_mark(s.path(), &cliff(&s)).is_ok());
         assert_ne!(fs::read(&second).unwrap(), was_second);
+        // (a copy of the same bytes made the newest under a third uid: the same save to the byte, another adventure)
+        let a = cliff(&s);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let third = s.write("saves/save/c/slot_00/progress.sav", fs::read(&second).unwrap());
+        let was_third = fs::read(&third).unwrap();
+        assert!(save_progress_mark(s.path(), &a).unwrap_err().text.contains("changed since"));
+        assert_eq!(fs::read(&third).unwrap(), was_third, "the copy, untouched");
+    }
+
+    /// A mark cut short (the launcher killed) leaves its temporary files: the next one removes them, as a slot's copy
+    /// would carry them.
+    #[test]
+    fn a_mark_removes_what_a_mark_cut_short_left() {
+        let s = Scratch::new("progress-leftovers");
+        s.write("saves/save/u/slot_00/progress.sav", progress::blank_save(&every_value(), &[]));
+        s.write("saves/save/u/slot_00/progress.sav.123-0.tmp", b"half");
+        s.write("saves/progress-backups/1-slot_00-progress.sav.123-1.tmp", b"half");
+        s.write("saves/progress-backups/keep.tmp", b"someone's");
+        save_progress_mark(s.path(), &cliff(&s)).unwrap();
+        assert_eq!(names(&s, "saves/save/u/slot_00"), ["progress.sav"]);
+        let left = names(&s, "saves/progress-backups");
+        assert!(left.len() == 2 && left.contains(&"keep.tmp".to_owned()), "{left:?}");
     }
 
     /// A slot's file larger than any save is refused before it is read whole; a folder in its place is no save.
