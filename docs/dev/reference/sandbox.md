@@ -563,10 +563,12 @@ from the start, which the network bounds read: the launcher may have replaced th
 `stale` and leaves the file as it is: the mod may be replaced between the game's check of the file and the builder's
 write, and a grant taken back from the old copy is not the replacement's to lose. The game's `from` only ever stops a
 change; a request without it (an older game's) is bound to the builder's copy, as before. The request also says when the
-game stops waiting for the answer (`until`): the builder makes no change after it (`late`), so the file never holds one
-the game has already said was not kept. An entry whose `"from"` is not the loaded copy's, or that has none, counts for
-nothing, and a yes for the new copy starts the entry again: a mod removed and another installed with its id, one from
-another source, or one whose `mod.toml`, scripts or sites were edited is asked again.
+game stops waiting for the answer (`until`): the builder starts no write of the change after it (`late`), checking the
+time last once the write's `.bak` is flushed. A write begun in time is not called back and may end after `until`: the
+file then holds the grant taken back that the game said was not kept, the player's own change, never a widening. An
+entry whose `"from"` is not the loaded copy's, or that has none, counts for nothing, and a yes for the new copy starts
+the entry again: a mod removed and another installed with its id, one from another source, or one whose `mod.toml`,
+scripts or sites were edited is asked again.
 
 ## The session bus
 

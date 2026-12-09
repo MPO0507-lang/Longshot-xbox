@@ -872,13 +872,14 @@ pub unsafe extern "C" fn game_builder_trust(
 /// waited for, `api::loader::trust_flush`.)
 const TRUST_CALL_WAIT: Duration = Duration::from_secs(5);
 
-/// The part of [`TRUST_CALL_WAIT`] the builder is given to make the change (the request's `until`): the rest is for
-/// its write and its answer, so a change is never made after the game has stopped waiting and said it was not kept.
+/// The part of [`TRUST_CALL_WAIT`] the builder is given to start the change's write (the request's `until`): the rest
+/// is for the write and its answer. A write begun in time that stalls may still end after the game has stopped waiting
+/// and said the change was not kept: the file then holds the grant taken back, the player's own change.
 const TRUST_MAKE_WAIT: Duration = Duration::from_secs(4);
 
 /// [`game_builder_trust`]'s request on the channel `l` and what its answer is to the C, waited for [`TRUST_CALL_WAIT`]
 /// at most. The request says when the game stops waiting (`until`, Unix ms, [`TRUST_MAKE_WAIT`] from now): the builder
-/// makes no change after it.
+/// starts no write of the change after it.
 fn trust_call(l: &Link, id: &str, key: &str, value: &str, from: Option<&str>) -> core::ffi::c_int {
     let mut args = json!({ "id": id, "key": key, "value": value });
     if let Some(from) = from {

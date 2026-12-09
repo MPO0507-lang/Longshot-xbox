@@ -277,8 +277,9 @@ impl GameOps {
             Some(Value::String(f)) if trust::from_ok(f) => Some(f.as_str()),
             Some(_) => return Err(OpError::new("bad_args", "trust's from is a copy's \"from\", a string")),
         };
-        // (when the game stops waiting for the answer, Unix ms: the change is never made after it, so the file never
-        // holds one the game has said was not kept; none, an older game's request)
+        // (when the game stops waiting for the answer, Unix ms: no write of the change starts after it, the time
+        // checked last once the write's `.bak` is flushed; the in-place write begun before it may end after it. None,
+        // an older game's request)
         let until = match args.get("until") {
             None => None,
             // (checked: a time past what the system's clock can hold is refused, never a panic)
@@ -330,8 +331,9 @@ impl GameOps {
             Ok(_) if left() == Some(None) => late(),
             Ok((_, _, out)) => {
                 // (in place: the file stays the one the game's start named; the game's wait checked again once the
-                // `.bak` is flushed, before the file is touched. The write itself is one small file's, within the last
-                // second of the game's wait that `until` leaves it)
+                // `.bak` is flushed, before the file is touched. The write itself, one small file's, is not called back
+                // once begun, and may end after `until`: the game leaves it the last second of its wait. Ending late,
+                // the file holds the grant taken back that the game said was not kept: the player's own change)
                 let go = || left() != Some(None);
                 let written = launcher_profile::write_in_place_if(&path, out.as_bytes(), &go)
                     .map_err(|e| OpError::new("failed", format!("the trust file cannot be written ({e})")))?;
@@ -988,9 +990,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A confined game's change says when the game stops waiting for it (`until`, Unix ms): the builder never makes it
-    /// after that, its wait for the lock or a request handled late (queued behind another op) included, so the file
-    /// never holds a change the game has already said was not kept. Before it, the change is made as ever.
+    /// A confined game's change says when the game stops waiting for it (`until`, Unix ms): the builder starts no write
+    /// of it after that, its wait for the lock or a request handled late (queued behind another op) included. Before
+    /// it, the change is made as ever.
     #[test]
     fn trust_is_not_made_once_the_game_stopped_waiting() {
         let dir = crate::scratch("trust-until");
