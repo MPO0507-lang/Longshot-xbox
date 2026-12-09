@@ -266,16 +266,21 @@ pub(crate) fn run(op: Op, args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) 
             let r = perform(cx, ops::Op::SaveProgress(ops::SaveProgressArgs { slot }))?;
             let lines = r["lines"].as_array().map_or(&[][..], Vec::as_slice);
             let done = lines.iter().filter(|l| l["done"] == true).count();
-            out.line(format!("slot {slot}: {done} of {} done ({})", lines.len(), s(&r, "file")));
+            out.line(format!(
+                "slot {slot}: {done} of {} done ({}, revision {})",
+                lines.len(),
+                s(&r, "file"),
+                s(&r, "revision")
+            ));
             out.result(r);
         }
         Op::SaveProgressMark => {
             let a = Args::parse("save-progress-mark", args, &[], &[])?;
-            let [slot, line] = a.at_most("save-progress-mark", 2)? else {
-                return Err(Error::Usage("mod save-progress-mark <slot> <line>".into()));
+            let [slot, line, revision] = a.at_most("save-progress-mark", 3)? else {
+                return Err(Error::Usage("mod save-progress-mark <slot> <line> <revision>".into()));
             };
-            let (slot, line) = (number(slot, "slot")?, number(line, "line")?);
-            let r = perform(cx, ops::Op::SaveProgressMark(ops::SaveProgressMarkArgs { slot, line }))?;
+            let (slot, line, revision) = (number(slot, "slot")?, number(line, "line")?, revision.clone());
+            let r = perform(cx, ops::Op::SaveProgressMark(ops::SaveProgressMarkArgs { slot, line, revision }))?;
             out.line(format!("line {line} marked done in slot {slot}; the save before is {}", s(&r, "backup")));
             out.result(r);
         }

@@ -101,6 +101,9 @@ pub struct SaveProgressMarkArgs {
     pub slot: u8,
     /// The line: its index in `save_progress`' `lines`.
     pub line: usize,
+    /// `save_progress`' `revision` of the save the player saw: a mark on another (another uid's slot made the newest
+    /// since, or the save written meanwhile) is refused.
+    pub revision: String,
 }
 
 /// The ops the builder's channel hands this crate (`build_driver::modhook::serve`; what `hello` lists beside the

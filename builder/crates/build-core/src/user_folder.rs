@@ -183,12 +183,20 @@ fn carry_shared(from: &Path, to: &Path, notes: &mut Vec<String>) {
     }
 }
 
-/// Whether a save's journal is not finished in `user` (its `save-work/` has a `.journal`, or cannot be read).
-fn journal_pending(user: &Path) -> bool {
+/// Whether a save's journal is not finished in `user` (its `save-work/` has a `.journal`, or cannot be read: opened,
+/// listed or any entry of it). Also the Progress mark's check (modtool), the profile's `saves/` as `user`.
+#[must_use]
+pub fn journal_pending(user: &Path) -> bool {
     match std::fs::read_dir(user.join("save-work")) {
-        Ok(rd) => rd.flatten().any(|e| e.file_name().as_encoded_bytes().ends_with(b".journal")),
+        Ok(rd) => any_journal(rd.map(|e| e.map(|e| e.file_name()))),
         Err(e) => !matches!(e.kind(), std::io::ErrorKind::NotFound),
     }
+}
+
+/// Whether a listing's names have a `.journal`, an entry the listing could not read counting as one.
+fn any_journal(names: impl Iterator<Item = std::io::Result<std::ffi::OsString>>) -> bool {
+    let mut names = names;
+    names.any(|n| n.map_or(true, |n| n.as_encoded_bytes().ends_with(b".journal")))
 }
 
 /// A link (Windows: a symbolic link or a junction, any reparse point).
@@ -789,5 +797,15 @@ mod tests {
         let rel = |k: &str| (k == "LONGSHOT_PROFILE").then(|| OsString::from("relative/p"));
         assert!(saves_of(&rel).unwrap_err().contains("is not a whole path"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A `save-work/` listed with an entry it could not read (an I/O error past its opening) may hide a journal: it
+    /// counts as one, as a folder that cannot be opened does.
+    #[test]
+    fn an_entry_the_listing_cannot_read_counts_as_a_journal() {
+        let name = |n: &str| Ok(OsString::from(n));
+        assert!(!any_journal([name("a.sav"), name("b.tmp")].into_iter()));
+        assert!(any_journal([name("a.sav"), name("u.journal")].into_iter()));
+        assert!(any_journal([name("a.sav"), Err(std::io::Error::other("lost"))].into_iter()));
     }
 }

@@ -4,11 +4,12 @@
 //!
 //! A mark writes the save while nothing plays the profile: its save lock (`.longshot-save-transfer.lock`, build_core's
 //! SaveLock, which the builder's play holds for the game's run and the launcher for its own save changes) is taken for
-//! the write, so neither the game nor a launcher transfer runs in the middle of it; the save is copied to
-//! `saves/progress-backups/` first, then replaced whole through a temporary file.
+//! the write, so neither the game nor a launcher transfer runs in the middle of it, and the slot's save is chosen under
+//! it; the mark names the save it was read from (`revision`), so a save made the slot's newest since is not marked; the
+//! save is copied to `saves/progress-backups/` first, then replaced whole (build_core's `write_atomic`).
 
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -18,6 +19,8 @@ use crate::ops::{OpError, SaveProgressArgs, SaveProgressMarkArgs};
 
 /// The highest slot a profile has (`slot_00` to `slot_99`).
 const SLOT_MAX: u8 = 99;
+/// The largest save read, bytes: a slot's `progress.sav` is some 120 KB, the game's whole save data 0.7 MB.
+const SAVE_MAX: u64 = 4 << 20;
 
 fn failed(text: impl Into<String>) -> OpError {
     OpError::new("failed", text)
@@ -46,6 +49,31 @@ pub(crate) fn save_file(profile: &Path, slot: u8) -> Result<PathBuf, OpError> {
         .ok_or_else(|| OpError::new("not_found", format!("no save in slot {slot} of {}", profile.display())))
 }
 
+/// The save `file` read whole: a regular file of at most SAVE_MAX bytes, held to it while it is read too (one that grows
+/// meanwhile is refused, not read on).
+fn read_save(file: &Path) -> Result<Vec<u8>, OpError> {
+    let why = |e: std::io::Error| failed(format!("{}: {e}", file.display()));
+    // (a folder, a pipe or a device where the save should be: not opened, a pipe's open would wait for a writer)
+    if !fs::metadata(file).map_err(why)?.is_file() {
+        return Err(failed(format!("{} is not a file", file.display())));
+    }
+    let mut d = Vec::new();
+    fs::File::open(file).map_err(why)?.take(SAVE_MAX + 1).read_to_end(&mut d).map_err(why)?;
+    if d.len() as u64 > SAVE_MAX {
+        return Err(failed(format!("{} is larger than a save ({SAVE_MAX} bytes at most)", file.display())));
+    }
+    Ok(d)
+}
+
+/// Which save `save_progress` read: its file and its bytes, hashed (FNV-1a, 64 bits), as hex.
+fn revision(file: &Path, d: &[u8]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in file.as_os_str().as_encoded_bytes().iter().chain(&[0]).chain(d) {
+        h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
 fn pair(p: [&str; 2]) -> Value {
     json!([p[0], p[1]])
 }
@@ -54,7 +82,7 @@ fn pair(p: [&str; 2]) -> Value {
 pub(crate) fn save_progress(profile: &Path, a: &SaveProgressArgs) -> Result<Value, OpError> {
     let c = catalogue()?;
     let file = save_file(profile, a.slot)?;
-    let d = fs::read(&file).map_err(|e| failed(format!("{}: {e}", file.display())))?;
+    let d = read_save(&file)?;
     let s = progress::Save::read(&d).ok_or_else(|| failed(format!("{} is not a save this reads", file.display())))?;
     let lines: Vec<Value> = c
         .items
@@ -73,6 +101,7 @@ pub(crate) fn save_progress(profile: &Path, a: &SaveProgressArgs) -> Result<Valu
         c.places.iter().map(|(k, v)| (k.clone(), pair([v[0].as_str(), v[1].as_str()]))).collect();
     Ok(json!({
         "file": file.display().to_string(),
+        "revision": revision(&file, &d),
         "chapters": c.chapters.iter().map(|ch| pair([ch[0].as_str(), ch[1].as_str()])).collect::<Vec<_>>(),
         "places": places,
         "lines": lines,
@@ -83,64 +112,58 @@ pub(crate) fn save_progress(profile: &Path, a: &SaveProgressArgs) -> Result<Valu
 pub(crate) fn save_progress_mark(profile: &Path, a: &SaveProgressMarkArgs) -> Result<Value, OpError> {
     let c = catalogue()?;
     let item = c.items.get(a.line).ok_or_else(|| OpError::new("bad_args", format!("no line {}", a.line)))?;
-    let file = save_file(profile, a.slot)?;
+    // (the lock first: the slot's newest save is chosen while nothing can write a newer one)
     let Some(_saves) = build_core::lock::SaveLock::take(profile).map_err(|e| failed(e.to_string()))? else {
         return Err(OpError::refused(
             "Close the game first: it is playing this profile, or the launcher is changing its saves.",
         ));
     };
-    // (a save the game left half written is put back by the game from its journal at its next start, over a mark)
-    if pending_journal(profile) {
+    let file = save_file(profile, a.slot)?;
+    // (a save the game left half written is put back by the game from its journal at its next start, over a mark; a
+    //  save-work/ that can't be read, opened or listed, counts as one: build_core's check, the user folder's)
+    if build_core::user_folder::journal_pending(&profile.join("saves")) {
         return Err(OpError::refused("Start the game once and quit it: it has a save to finish first."));
     }
-    let before = fs::read(&file).map_err(|e| failed(format!("{}: {e}", file.display())))?;
+    let before = read_save(&file)?;
+    // (another uid's slot made the newest since the read, a copy or an import, or this save written meanwhile)
+    if revision(&file, &before) != a.revision {
+        return Err(OpError::refused("The save changed since it was read: read it again, then mark the line."));
+    }
     let after = progress::complete(&before, item).map_err(|e| OpError::refused(e.to_string()))?;
     let backup = new_backup(&profile.join("saves").join("progress-backups"), a.slot, &before)?;
-    let temporary = file.with_extension("sav.progress");
-    let written = write_synced(&temporary, &after).and_then(|()| fs::rename(&temporary, &file));
-    if let Err(e) = written {
-        let _ = fs::remove_file(&temporary);
-        return Err(failed(format!("{}: {e}", file.display())));
-    }
+    build_core::fsx::write_atomic(&file, &after).map_err(|e| failed(e.to_string()))?;
     Ok(json!({ "backup": backup.display().to_string() }))
 }
 
-/// `d` written as a new file in `dir`, never over an earlier backup: `<ms>-slot_NN-progress.sav`, `-2`… then.
+/// `d` written as a new file in `dir`, never over an earlier backup: `<ms>-slot_NN-progress.sav`, `-2`… then. Written
+/// and flushed under a temporary name first, then renamed to it: a backup's name always holds a whole save. (The save
+/// lock is held: no other mark names one meanwhile.)
 fn new_backup(dir: &Path, slot: u8, d: &[u8]) -> Result<PathBuf, OpError> {
     fs::create_dir_all(dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
     let when = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis());
-    for n in 1..100 {
-        let p = dir.join(if n == 1 {
-            format!("{when}-slot_{slot:02}-progress.sav")
-        } else {
-            format!("{when}-slot_{slot:02}-{n}-progress.sav")
-        });
-        match fs::OpenOptions::new().write(true).create_new(true).open(&p) {
-            Ok(mut f) => {
-                return f.write_all(d).and_then(|()| f.sync_all()).map(|()| p).map_err(|e| failed(e.to_string()));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(failed(format!("{}: {e}", p.display()))),
-        }
+    let free = |p: &Path| matches!(fs::symlink_metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    let p = (1..100)
+        .map(|n| {
+            dir.join(if n == 1 {
+                format!("{when}-slot_{slot:02}-progress.sav")
+            } else {
+                format!("{when}-slot_{slot:02}-{n}-progress.sav")
+            })
+        })
+        .find(|p| free(p))
+        .ok_or_else(|| failed("too many backups at once"))?;
+    let part = build_core::fsx::temporary(&p);
+    let written = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&part)
+        .and_then(|mut f| f.write_all(d).and_then(|()| f.sync_all()))
+        .and_then(|()| build_core::fsx::rename(&part, &p));
+    if let Err(e) = written {
+        let _ = fs::remove_file(&part);
+        return Err(failed(format!("{}: {e}", p.display())));
     }
-    Err(failed("too many backups at once"))
-}
-
-/// `d` written to `path` and flushed to the disk before the rename that puts it in place.
-fn write_synced(path: &Path, d: &[u8]) -> std::io::Result<()> {
-    let mut f = fs::File::create(path)?;
-    f.write_all(d)?;
-    f.sync_all()
-}
-
-/// Whether the game left a save journal to replay (`saves/save-work/*.journal`): it writes its saves through one and
-/// puts them in place again from it at its next start. A `save-work` that is there but can't be read counts as one,
-/// as build_core's user folder counts it.
-fn pending_journal(profile: &Path) -> bool {
-    match fs::read_dir(profile.join("saves").join("save-work")) {
-        Ok(rd) => rd.flatten().any(|e| e.path().extension().is_some_and(|x| x == "journal")),
-        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
-    }
+    Ok(p)
 }
 
 #[cfg(test)]
@@ -171,6 +194,21 @@ mod tests {
         c.items.iter().position(|i| i.name(true) == english).expect(english)
     }
 
+    /// A mark of the Piece of Heart in the cliff's chest in slot 0, of the save as read now (its revision).
+    fn cliff(s: &Scratch) -> SaveProgressMarkArgs {
+        let r = save_progress(s.path(), &SaveProgressArgs { slot: 0 }).unwrap();
+        let revision = r["revision"].as_str().unwrap().to_owned();
+        SaveProgressMarkArgs { slot: 0, line: line("Piece of Heart: Cliff Chest"), revision }
+    }
+
+    /// The names in folder `rel` of the scratch.
+    fn names(s: &Scratch, rel: &str) -> Vec<String> {
+        let mut n: Vec<String> =
+            fs::read_dir(s.path().join(rel)).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        n.sort();
+        n
+    }
+
     #[test]
     fn a_slot_reads_from_the_newest_save_and_a_slot_without_one_is_not_found() {
         let s = Scratch::new("progress-read");
@@ -193,13 +231,63 @@ mod tests {
         let s = Scratch::new("progress-mark");
         let file = s.write("saves/save/u/slot_00/progress.sav", progress::blank_save(&every_value(), &[]));
         let before = fs::read(&file).unwrap();
-        let a = SaveProgressMarkArgs { slot: 0, line: line("Piece of Heart: Cliff Chest") };
+        let a = cliff(&s);
         let r = save_progress_mark(s.path(), &a).unwrap();
         assert_eq!(fs::read(r["backup"].as_str().unwrap()).unwrap(), before, "the save before, kept");
         let after = save_progress(s.path(), &SaveProgressArgs { slot: 0 }).unwrap();
         assert_eq!(after["lines"][a.line]["done"], true);
-        assert_eq!(save_progress_mark(s.path(), &a).unwrap_err().code, "refused", "done already");
-        assert!(!s.path().join("saves/save/u/slot_00/progress.sav.progress").exists(), "no temporary file left");
+        let e = save_progress_mark(s.path(), &cliff(&s)).unwrap_err();
+        assert!(e.code == "refused" && !e.text.contains("changed since"), "done already: {}", e.text);
+        assert_eq!(names(&s, "saves/save/u/slot_00"), ["progress.sav"], "no temporary file left");
+        assert_eq!(names(&s, "saves/progress-backups").len(), 1, "one backup, no temporary file");
+    }
+
+    /// The player read slot 0 of uid `a`; a copy or an import then made uid `b`'s slot 0 the newest. A mark of what
+    /// they read must not write `b`'s adventure, nor `a`'s once it is no longer the slot's save.
+    #[test]
+    fn a_mark_of_a_save_no_longer_the_slots_is_refused_and_writes_nothing() {
+        let s = Scratch::new("progress-stale");
+        let first = s.write("saves/save/a/slot_00/progress.sav", progress::blank_save(&every_value(), &[]));
+        let a = cliff(&s);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let mut other = every_value();
+        other.push((progress::hash(b"Step_Other"), 0));
+        let second = s.write("saves/save/b/slot_00/progress.sav", progress::blank_save(&other, &[]));
+        let (was_first, was_second) = (fs::read(&first).unwrap(), fs::read(&second).unwrap());
+        let e = save_progress_mark(s.path(), &a).unwrap_err();
+        assert!(e.code == "refused" && e.text.contains("changed since"), "{}", e.text);
+        assert_eq!(fs::read(&first).unwrap(), was_first, "the save read, untouched");
+        assert_eq!(fs::read(&second).unwrap(), was_second, "the newest, another adventure, untouched");
+        assert!(!s.path().join("saves/progress-backups").exists(), "no backup made");
+        // (read again: the newest is marked)
+        assert!(save_progress_mark(s.path(), &cliff(&s)).is_ok());
+        assert_ne!(fs::read(&second).unwrap(), was_second);
+    }
+
+    /// A slot's file larger than any save is refused before it is read whole; a folder in its place is no save.
+    #[test]
+    fn a_file_larger_than_a_save_is_refused_unread() {
+        let s = Scratch::new("progress-large");
+        let mut big = progress::blank_save(&every_value(), &[]);
+        big.resize(usize::try_from(SAVE_MAX).unwrap() + 1, 0);
+        s.write("saves/save/u/slot_00/progress.sav", &big);
+        let e = save_progress(s.path(), &SaveProgressArgs { slot: 0 }).unwrap_err();
+        assert!(e.text.contains("larger than a save"), "{}", e.text);
+        fs::create_dir_all(s.path().join("saves/save/v/slot_01/progress.sav")).unwrap();
+        let e = save_progress(s.path(), &SaveProgressArgs { slot: 1 }).unwrap_err();
+        assert!(e.text.contains("is not a file"), "{}", e.text);
+    }
+
+    /// Something left at the name an earlier mark wrote its new save to (`progress.sav.progress`) is neither followed
+    /// nor in the way: each write takes a temporary name of its own.
+    #[test]
+    fn a_mark_takes_a_temporary_name_of_its_own() {
+        let s = Scratch::new("progress-temporary");
+        s.write("saves/save/u/slot_00/progress.sav", progress::blank_save(&every_value(), &[]));
+        let left = s.write("saves/save/u/slot_00/progress.sav.progress/kept", b"someone's");
+        save_progress_mark(s.path(), &cliff(&s)).unwrap();
+        assert_eq!(fs::read(&left).unwrap(), b"someone's");
+        assert_eq!(names(&s, "saves/save/u/slot_00"), ["progress.sav", "progress.sav.progress"]);
     }
 
     #[test]
@@ -208,7 +296,7 @@ mod tests {
         let file = s.write("saves/save/u/slot_00/progress.sav", progress::blank_save(&every_value(), &[]));
         s.write("saves/save-work/u.journal", b"pending");
         let before = fs::read(&file).unwrap();
-        let a = SaveProgressMarkArgs { slot: 0, line: line("Piece of Heart: Cliff Chest") };
+        let a = cliff(&s);
         assert_eq!(save_progress_mark(s.path(), &a).unwrap_err().code, "refused");
         assert_eq!(fs::read(&file).unwrap(), before, "the save untouched");
     }
@@ -220,7 +308,7 @@ mod tests {
         // (a file where the folder should be: read_dir fails, and what it holds is not known)
         s.write("saves/save-work", b"not a folder");
         let before = fs::read(&file).unwrap();
-        let a = SaveProgressMarkArgs { slot: 0, line: line("Piece of Heart: Cliff Chest") };
+        let a = cliff(&s);
         assert_eq!(save_progress_mark(s.path(), &a).unwrap_err().code, "refused");
         assert_eq!(fs::read(&file).unwrap(), before, "the save untouched");
     }
@@ -232,7 +320,7 @@ mod tests {
         let before = fs::read(&file).unwrap();
         // (the game's run holds it from the builder's play, and the launcher's import, copy or mark holds it too)
         let playing = build_core::lock::SaveLock::take(s.path()).unwrap().expect("the lock");
-        let a = SaveProgressMarkArgs { slot: 0, line: line("Piece of Heart: Cliff Chest") };
+        let a = cliff(&s);
         let e = save_progress_mark(s.path(), &a).unwrap_err();
         assert_eq!(e.code, "refused");
         assert_eq!(fs::read(&file).unwrap(), before, "the save untouched");
