@@ -7,7 +7,7 @@
 
 import files from "../data/files.ts";
 
-import { At, type Json, assetFiles, dataDir } from "../data/read.ts";
+import { At, type Json, assetFiles, dataDir, parsed } from "../data/read.ts";
 import { NPCS } from "../npcs/catalog.ts";
 import type { Npc } from "../npcs/npc.ts";
 import { type Dialog, readDialogFile } from "./dialog.ts";
@@ -67,7 +67,7 @@ function* dialogsRead(known: Known, read: (file: string) => string, exists: (fil
   const byNpc = new Map<string, string>();
   const tiers = known.items ? new Set(known.items.flatMap((it) => it.tiers.map((t) => t.id))) : null;
   for (const file of assetFiles(list, dialogsDir(), "dialog")) {
-    const d = readDialogFile(file, JSON.parse(read(file)) as Json);
+    const d = readDialogFile(file, parsed(file, read(file)));
     const at = new At(file);
     // (an item named in lower case is a tier of the campaign's: a name that is none is asked of the game at each pick,
     // which knows no such item)

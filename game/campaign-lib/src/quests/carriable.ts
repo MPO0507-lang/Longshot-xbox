@@ -9,7 +9,7 @@
 
 import files from "../data/files.ts";
 
-import { At, ID, type Json, type Localized, type Versions, assetFiles, dataDir, list, localized, number, object, optional, readFile, text } from "../data/read.ts";
+import { At, ID, type Json, type Localized, type Versions, assetFiles, dataDir, list, localized, number, object, optional, readFile, text, parsed } from "../data/read.ts";
 
 type Point = readonly [number, number, number];
 
@@ -89,7 +89,7 @@ export function readCarriables(read: (file: string) => string = files.textSync):
   const out: Carriable[] = [];
   const ids = new Map<string, string>();
   for (const file of assetFiles(files.list, dataDir(CARRIABLES), "carriable")) {
-    const c = readCarriableFile(file, JSON.parse(read(file)) as Json);
+    const c = readCarriableFile(file, parsed(file, read(file)));
     if (ids.has(c.id)) new At(file).field("id").fail(`the id "${c.id}" is ${ids.get(c.id)}'s too`);
     ids.set(c.id, file);
     out.push(c);

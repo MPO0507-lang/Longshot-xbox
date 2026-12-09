@@ -6,7 +6,7 @@
 
 import files from "../data/files.ts";
 
-import { At, GAME_NAME, ID, type Json, type Localized, type Versions, assetFiles, dataDir, list, localized, number, object, optional, readFile, text } from "../data/read.ts";
+import { At, GAME_NAME, ID, type Json, type Localized, type Versions, assetFiles, dataDir, list, localized, number, object, optional, readFile, text, parsed } from "../data/read.ts";
 
 type Point = readonly [number, number, number];
 
@@ -105,7 +105,7 @@ export const FINALES = "finale";
 export function readFinale(read: (file: string) => string = files.textSync): Finale | null {
   const found = assetFiles(files.list, dataDir(FINALES), "finale");
   if (found.length > 1) new At(found[1]).fail("a campaign has one finale: its ending");
-  return found.length ? readFinaleFile(found[0], JSON.parse(read(found[0])) as Json) : null;
+  return found.length ? readFinaleFile(found[0], parsed(found[0], read(found[0]))) : null;
 }
 
 /** A text in `lang`, else English. */

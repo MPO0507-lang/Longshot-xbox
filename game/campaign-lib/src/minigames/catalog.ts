@@ -4,7 +4,7 @@
 
 import files from "../data/files.ts";
 
-import { At, type Json, assetFiles, dataDir } from "../data/read.ts";
+import { At, type Json, assetFiles, dataDir, parsed } from "../data/read.ts";
 import type { Item } from "../items/item.ts";
 import { type Minigame, readMinigameFile } from "./minigame.ts";
 import { MODS } from "../data/mods.ts";
@@ -18,7 +18,7 @@ export const MINIGAMES_MOD = MODS.minigames;
 const gameFiles = (): string[] => assetFiles(files.list, dataDir(MINIGAMES), "minigame");
 
 export function readMinigames(items: readonly Item[], read: (file: string) => string = files.textSync): Minigame[] {
-  return checked(gameFiles().map((file) => ({ file, game: readMinigameFile(file, JSON.parse(read(file)) as Json) })), items);
+  return checked(gameFiles().map((file) => ({ file, game: readMinigameFile(file, parsed(file, read(file))) })), items);
 }
 
 function checked(read: { file: string; game: Minigame }[], items: readonly Item[]): Minigame[] {

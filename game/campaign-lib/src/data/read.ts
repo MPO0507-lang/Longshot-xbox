@@ -42,6 +42,16 @@ export class At {
   }
 }
 
+/** A data file's text as JSON. Text that is not JSON (a trailing comma, a missing quote) is a broken file like any
+ *  other: said with the file's name, which the parser's own error does not have. */
+export function parsed(file: string, text: string): Json {
+  try {
+    return JSON.parse(text) as Json;
+  } catch (e) {
+    return new At(file).fail(`is not JSON: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
 /** An object, whose fields are only those named: a field the structure does not have is a mistake (a typo, or a
  *  field of a newer version), said with its name. `x-` fields are the author's own notes, never read. */
 export function object(v: Json | undefined, at: At, fields: readonly string[]): { readonly [key: string]: Json } {
