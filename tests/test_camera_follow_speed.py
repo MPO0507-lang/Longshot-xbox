@@ -12,15 +12,14 @@ the_follow_speed_callback). This checks the other half, the hook between the two
   distance), s4 (the parameter) and s10 (the camera's step), a data site on the worker thread; its guard holds the
   parameter's load, the fsqrt s0, s0 at the site and the fdiv s0, s0, s4 after it, each word exact, and the decoder
   reads those two as the square root and the divide; its row names its engine callback, which game-core installs;
-- the hook as the lift lowers it (tests/sitehooks.py, longshot-builder dev site-hooks) in an authored function of the
-  game's three instructions (the parameter into s4, s0 the square root of a made-up squared distance, the hook, the
-  divide), with a C stand-in in the slot that applies game-core's rule to a step and a timed flag the fixture sets:
+- the hook as the lift lowers it (tests/sitehooks.py, longshot-builder dev site-hooks) in a synthetic function
+  containing a square root, a divide and a return, with the site attached to the square root. A C stand-in applies
+  game-core's rule to a step and a timed flag the fixture sets:
   the callback sees s0 as the square root left it and s4 and s10 as loaded; on a short timed step (0.5) the divide
   consumes the corrected s0 (twice the root); on a whole step (1), a longer one (2) and an untimed short one it consumes
   the root itself; with the site's flag off the callback is not called and the divide takes the root; q0 past s0, s4,
-  s10 and the other registers are as they were;
-- the same function with the hook before the square root fails the short-step check (what the square root writes is
-  what the divide reads: a hook in the wrong place does nothing).
+  s10 and the other registers are as they were. If the lifter puts the hook before the square root, both the callback's
+  input and the short-step divide result fail their checks.
 The values are chosen for the test, not measured in the game; no game files or lifted function body are used.
 
 python -I -B tests/test_camera_follow_speed.py [--cc clang] [--cargo cargo]
@@ -79,16 +78,7 @@ int hos_site_camera_follow_speed(Ctx *c) {
     return 0;
 }
 @SLOT@
-/* (an authored camera update's three instructions: the parameter's load, the square root, the divide) */
-static float follow(Ctx *c, float param, float cam_step) {   /* (s0: the squared distance) */
-    c->vreg[4][0] = fb(param), c->vreg[4][1] = 0;   /* ldr s4, [x19, #0x1c0] */
-    c->vreg[10][0] = fb(cam_step), c->vreg[10][1] = 0;   /* (the camera's step) */
-@BEFORE@
-    c->vreg[0][0] = fb(sqrtf(bf((uint32_t)c->vreg[0][0]))), c->vreg[0][1] = 0;   /* fsqrt s0, s0 */
-@AFTER@
-    c->vreg[0][0] = fb(bf((uint32_t)c->vreg[0][0]) / bf((uint32_t)c->vreg[4][0])), c->vreg[0][1] = 0;   /* fdiv s0, s0, s4 */
-    return bf((uint32_t)c->vreg[0][0]);
-}
+int follow(Ctx *c);
 static int failures, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { printf("FAIL: " __VA_ARGS__); printf("\n"); failures++; } } while (0)
 /* (one update: the divide's result, and the callback's view and the registers it must leave checked) */
@@ -98,10 +88,13 @@ static float update(const char *what, float moved_squared, float param, float ca
     for (int i = 0; i < 32; i++) c.vreg[i][0] = 0x1111111100000000ULL * (uint64_t)(i % 15 + 1) + (uint64_t)i, c.vreg[i][1] = ~(uint64_t)i;
     for (int i = 0; i < 32; i++) c.x[i] = 0xa5a5000000000000ULL + (uint64_t)i;
     c.vreg[0][0] = fb(moved_squared), c.vreg[0][1] = 0x5a5a5a5a5a5a5a5aULL;
+    c.vreg[4][0] = fb(param), c.vreg[4][1] = 0;
+    c.vreg[10][0] = fb(cam_step), c.vreg[10][1] = 0;
     Ctx before = c;
     const int was = calls;
     seen_s0 = seen_s4 = seen_s10 = 0;
-    const float out = follow(&c, param, cam_step);
+    follow(&c);
+    const float out = bf((uint32_t)c.vreg[0][0]);
     CHECK(calls - was == want_call, "%s: the callback ran %d times, not %d", what, calls - was, want_call);
     if (want_call) {
         CHECK(seen_s0 == fb(sqrtf(moved_squared)), "%s: the callback saw s0 %#llx, not the square root's", what,
@@ -146,18 +139,16 @@ int main(void) {
 '''
 
 
-def build_and_run(cc, x, directory, tag, before=False):
-    """the fixture with the site's hook after the square root (before=True: ahead of it), built and run"""
-    hook = sitehooks.line(x)
-    text = (FIXTURE.replace("@SLOT@", slot(x)).replace("@BEFORE@", hook if before else "")
-            .replace("@AFTER@", "" if before else hook))
-    source, binary = Path(directory) / ("fixture-%s.c" % tag), Path(directory) / ("fixture-%s.exe" % tag)
-    source.write_text(text, encoding="utf-8")
-    made = subprocess.run([*parse_compiler(cc), "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-label",
-                           str(source), *sitehooks.objects(directory, text), "-o", str(binary)]
+def build_and_run(cc, x, directory):
+    """Lift the synthetic function with the real site's placement and run it from C."""
+    obj = sitehooks.build(directory, [f"{sitehooks.spec(x, 'follow')}+{FSQRT:08x},{FDIV:08x}"])
+    source, binary = Path(directory) / "fixture.c", Path(directory) / "fixture.exe"
+    source.write_text(FIXTURE.replace("@SLOT@", slot(x)), encoding="utf-8")
+    made = subprocess.run([*parse_compiler(cc), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                           str(source), obj, "-o", str(binary)]
                           + ([] if os.name == "nt" else ["-lm"]),   # (Windows: no separate maths library)
                           capture_output=True, text=True)
-    check(made.returncode == 0, "the fixture (%s) does not build:\n%s" % (tag, made.stderr))
+    check(made.returncode == 0, "the fixture does not build:\n" + made.stderr)
     return subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
 
 
@@ -205,13 +196,9 @@ def main():
     sitehooks.use(args.cc, args.cargo)
     x = check_table(args.cargo)
     with tempfile.TemporaryDirectory(prefix="camera-follow-speed-") as directory:
-        ran = build_and_run(args.cc, x, directory, "after")
+        ran = build_and_run(args.cc, x, directory)
         print(ran.stdout, end="")
         check(ran.returncode == 0, "camera.followSpeed's hook between the square root and the divide\n" + ran.stderr)
-        ran = build_and_run(args.cc, x, directory, "before", before=True)
-        check(ran.returncode != 0 and "FAIL: short step:" in ran.stdout,
-              "the hook before the square root did not fail the short-step check:\n" + ran.stdout + ran.stderr)
-        print("PASS: the hook before the square root fails the short-step check")
 
 
 if __name__ == "__main__":
