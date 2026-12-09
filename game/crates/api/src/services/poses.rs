@@ -117,7 +117,7 @@ pub(crate) fn check_bone(b: &BonePose) -> ApiResult<game_core::pose::BonePose> {
         PoseMode::Add => game_core::pose::PoseMode::Add,
         PoseMode::Set => game_core::pose::PoseMode::Set,
     };
-    Ok(game_core::pose::BonePose { bone, mode, rotation, translation, scale })
+    Ok(game_core::pose::BonePose { bone, mode, rotation, translation, scale, plant: b.plant.unwrap_or(false) })
 }
 
 /// A bone named by one of Link's aliases (`head`) as his model names it, for Link's actor; any other name as it is.

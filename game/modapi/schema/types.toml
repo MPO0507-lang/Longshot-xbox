@@ -976,6 +976,7 @@ fields = [
   { name = "translation", type = "ActorPoint", doc = "A move in the parent's space, in the model's units: added for `add`, the place for `set`." },
   { name = "scale", type = "ActorPoint", doc = "A scale along the bone's axes: multiplied for `add`, the scale for `set`; each 0.01 to 100." },
   { name = "mode", type = "PoseMode", doc = "How it meets the game's animation; left out, `add`." },
+  { name = "plant", type = "bool", doc = "True: the bone stays where the game's own transforms put it this frame (a foot on the ground, a hand on a ledge): after the pose, its parent and its grandparent (the shin and the thigh, for a foot) are turned so it reaches there, the parent bent on the side the pose bends it. Its `rotation`, for `add`, turns it from the game's in its own axes; left out, it keeps the game's turn in the model. A bone needs a parent and a grandparent; one out of reach is reached for as far as the two go." },
 ]
 
 [[record]]

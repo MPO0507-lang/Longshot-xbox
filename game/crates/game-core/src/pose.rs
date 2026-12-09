@@ -125,6 +125,9 @@ pub struct BonePose {
     pub translation: Option<[f32; 3]>,
     /// A scale along the bone's own axes.
     pub scale: Option<[f32; 3]>,
+    /// Planted: the bone stays where the game's own transforms put it this frame, its parent and grandparent turned
+    /// so it reaches there ([`plant`]); its rotation, if given, turns it from the game's in its own axes.
+    pub plant: bool,
 }
 
 /// One bone of a skeleton as the main thread read it.
@@ -244,6 +247,8 @@ pub struct Applied {
     pub translation: Option<[f32; 3]>,
     /// The scale.
     pub scale: Option<[f32; 3]>,
+    /// Planted ([`BonePose::plant`]).
+    pub plant: bool,
 }
 
 impl Applied {
@@ -256,6 +261,7 @@ impl Applied {
             rows: p.rotation.map(|r| transpose(&r)),
             translation: p.translation,
             scale: p.scale,
+            plant: p.plant,
         }
     }
 
@@ -377,6 +383,240 @@ fn write_local(local: u64, index: u16, b: &[u8; layout::LOCAL_SIZE]) -> bool {
     mem::write_bytes(local, u64::from(index) * layout::LOCAL_SIZE as u64, b)
 }
 
+// ---- a planted bone: its parent and grandparent turned so it stays where the game put it ----
+
+type V3 = [f32; 3];
+
+/// `m v`, `m` a 3x3 by rows.
+fn mv(m: &[f32; 9], v: V3) -> V3 {
+    core::array::from_fn(|i| m[3 * i] * v[0] + m[3 * i + 1] * v[1] + m[3 * i + 2] * v[2])
+}
+fn add3(a: V3, b: V3) -> V3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+fn sub3(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn scaled(a: V3, k: f32) -> V3 {
+    [a[0] * k, a[1] * k, a[2] * k]
+}
+fn dot3(a: V3, b: V3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross3(a: V3, b: V3) -> V3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+fn len3(a: V3) -> f32 {
+    dot3(a, a).sqrt()
+}
+
+/// The turn by `angle` (radians) about the unit axis `ax`, a 3x3 by rows (game form: it turns column vectors).
+fn axis_angle(ax: V3, angle: f32) -> [f32; 9] {
+    let (s, c) = angle.sin_cos();
+    let k = 1.0 - c;
+    let [x, y, z] = ax;
+    [
+        c + x * x * k,
+        x * y * k - z * s,
+        x * z * k + y * s,
+        y * x * k + z * s,
+        c + y * y * k,
+        y * z * k - x * s,
+        z * x * k - y * s,
+        z * y * k + x * s,
+        c + z * z * k,
+    ]
+}
+
+/// The least turn taking direction `a` to direction `b`.
+fn between(a: V3, b: V3) -> [f32; 9] {
+    let (la, lb) = (len3(a), len3(b));
+    if la < 1e-9 || lb < 1e-9 {
+        return IDENTITY;
+    }
+    let (a, b) = (scaled(a, 1.0 / la), scaled(b, 1.0 / lb));
+    let ax = cross3(a, b);
+    let s = len3(ax);
+    if s < 1e-7 {
+        return IDENTITY; // (the same way, or opposite: a leg never folds back on itself here)
+    }
+    axis_angle(scaled(ax, 1.0 / s), s.atan2(dot3(a, b)))
+}
+
+/// A bone's local transform as the game left it this frame: what the site found under its own write while the game
+/// has not written the bone since, else what is there now.
+fn game_record(local: u64, memo: &[Memo], index: u16) -> Option<[u8; layout::LOCAL_SIZE]> {
+    let now = read_local(local, index)?;
+    Some(match memo.iter().find(|m| m.index == index) {
+        Some(m) if m.written == now => m.found,
+        _ => now,
+    })
+}
+
+/// A bone's world turn (game form) and place in the model, from the root down, each bone's local transform as `local_of`
+/// gives it (scales taken as one).
+fn world_of(
+    parents: &[Option<u16>],
+    index: u16,
+    local_of: &mut dyn FnMut(u16) -> Option<Local>,
+) -> Option<([f32; 9], V3)> {
+    let mut path = vec![index];
+    let mut at = index;
+    while let Some(p) = parents.get(usize::from(at)).copied().flatten() {
+        if path.len() > parents.len() {
+            return None; // (a loop: not a skeleton)
+        }
+        path.push(p);
+        at = p;
+    }
+    let (mut r, mut pos) = (IDENTITY, [0.0; 3]);
+    for &i in path.iter().rev() {
+        let l = local_of(i)?;
+        pos = add3(pos, mv(&r, l.translation));
+        r = mul(&r, &l.rotation());
+    }
+    Some((r, pos))
+}
+
+/// The bones a planted bone turns: its parent and grandparent, `None` when it has not both.
+fn plant_chain(parents: &[Option<u16>], bone: u16) -> Option<(u16, u16)> {
+    let shin = parents.get(usize::from(bone)).copied().flatten()?;
+    let thigh = parents.get(usize::from(shin)).copied().flatten()?;
+    Some((thigh, shin))
+}
+
+/// A skeleton's bones' parents (`None` for a root), `None` when its records are not readable.
+fn read_parents(skeleton: u64, count: u16) -> Option<Vec<Option<u16>>> {
+    let records = ptr(ptr(skeleton, layout::SKELETON_RESOURCE)?, layout::RESOURCE_BONES)?;
+    Some(
+        (0..count)
+            .map(|i| {
+                layout::BONE_PARENT
+                    .read(records + u64::from(i) * layout::BONE_SIZE)
+                    .filter(|&p| p != layout::NO_PARENT && p < count)
+            })
+            .collect(),
+    )
+}
+
+/// The new local turns (game form) of a planted bone's grandparent (`thigh`), parent (`shin`) and own (`bone`), given
+/// each bone's local transform as posed (`posed`) and as the game left it (`game`): the bone reaches where the game put
+/// it, the shin bent on the side the pose bends it (from the line hip to bone), the bone turned as the game turned it
+/// in the model, then by the pose's own `turn` of it. `None` when the chain cannot be solved (no length, no side).
+#[allow(clippy::many_single_char_names, reason = "a two-bone solve's usual names")]
+fn solve_plant(
+    parents: &[Option<u16>],
+    bone: u16,
+    turn: Option<[f32; 9]>,
+    posed: &mut dyn FnMut(u16) -> Option<Local>,
+    game: &mut dyn FnMut(u16) -> Option<Local>,
+) -> Option<[(u16, [f32; 9]); 3]> {
+    let (thigh, shin) = plant_chain(parents, bone)?;
+    let (game_turn, target) = world_of(parents, bone, game)?;
+    let above = parents.get(usize::from(thigh)).copied().flatten();
+    let (parent_turn, _) = match above {
+        Some(p) => world_of(parents, p, posed)?,
+        None => (IDENTITY, [0.0; 3]),
+    };
+    let (_, hip) = world_of(parents, thigh, posed)?;
+    let (lt, ls, lb) = (posed(thigh)?, posed(shin)?, posed(bone)?);
+    let (l1, l2) = (len3(ls.translation), len3(lb.translation));
+    if l1 < 1e-6 || l2 < 1e-6 {
+        return None;
+    }
+    // (the chain as posed: its knee gives the side the knee bends to)
+    let wt0 = mul(&parent_turn, &lt.rotation());
+    let knee0 = add3(hip, mv(&wt0, ls.translation));
+    let to = sub3(target, hip);
+    let d = len3(to);
+    if d < 1e-6 {
+        return None;
+    }
+    let u = scaled(to, 1.0 / d);
+    let reach = d.clamp((l1 - l2).abs() + 1e-5, l1 + l2 - 1e-5);
+    // (the side the knee bends to: the posed knee off the line from the hip to the posed bone; a leg posed straight
+    // takes the game's own bend; then square to the line the solve reaches along)
+    let off_line = |hip: V3, knee: V3, end: V3| {
+        let line = sub3(end, hip);
+        let l = len3(line);
+        if l < 1e-6 {
+            return [0.0; 3];
+        }
+        let w = scaled(line, 1.0 / l);
+        let k = sub3(knee, hip);
+        sub3(k, scaled(w, dot3(k, w)))
+    };
+    let end0 = add3(knee0, mv(&mul(&wt0, &ls.rotation()), lb.translation));
+    let mut side = off_line(hip, knee0, end0);
+    if len3(side) < 1e-4 * l1 {
+        let (_, game_hip) = world_of(parents, thigh, game)?;
+        let (_, game_knee) = world_of(parents, shin, game)?;
+        side = off_line(game_hip, game_knee, target);
+    }
+    let side = sub3(side, scaled(u, dot3(side, u)));
+    let side_len = len3(side);
+    if side_len < 1e-4 * l1 {
+        return None; // (straight as posed and as the game has it: no side to bend to)
+    }
+    let side = scaled(side, 1.0 / side_len);
+    let along = (l1 * l1 - l2 * l2 + reach * reach) / (2.0 * reach);
+    let up = (l1 * l1 - along * along).max(0.0).sqrt();
+    let knee = add3(hip, add3(scaled(u, along), scaled(side, up)));
+    let wt = mul(&between(mv(&wt0, ls.translation), sub3(knee, hip)), &wt0);
+    let ws0 = mul(&wt, &ls.rotation());
+    let ws = mul(&between(mv(&ws0, lb.translation), sub3(target, knee)), &ws0);
+    let wb = match turn {
+        Some(t) => mul(&game_turn, &t),
+        None => game_turn,
+    };
+    Some([
+        (thigh, mul(&transpose(&parent_turn), &wt)),
+        (shin, mul(&transpose(&wt), &ws)),
+        (bone, mul(&transpose(&ws), &wb)),
+    ])
+}
+
+/// The planted bones of a skeleton's pose, after its posed bones were written ([`site_pose`]): each chain's three local
+/// turns written, noted in `memo` as the site's own writes (what the game left there kept as found).
+fn plant(bones: &[Applied], parents: &[Option<u16>], local: u64, memo: &mut Vec<Memo>) {
+    for b in bones.iter().filter(|b| b.plant) {
+        let found: Vec<Memo> = memo.clone();
+        let posed_set: Vec<u16> = bones.iter().map(|x| x.index).collect();
+        let mut game = |i: u16| game_record(local, &found, i).map(|r| Local::read(&r));
+        let mut posed = |i: u16| {
+            // (a bone the pose sets reads as written this frame; any other as the game left it)
+            let rec = if posed_set.contains(&i) { read_local(local, i) } else { game_record(local, &found, i) };
+            rec.map(|r| Local::read(&r))
+        };
+        // (the bone's own turn, for `add`: on top of the game's turn of it in the model)
+        let turn = match b.mode {
+            PoseMode::Add => b.rows.map(|r| transpose(&r)),
+            PoseMode::Set => None,
+        };
+        let Some(solved) = solve_plant(parents, b.index, turn, &mut posed, &mut game) else { continue };
+        for (i, r) in solved {
+            let (Some(base), Some(game_rec)) = (
+                if posed_set.contains(&i) { read_local(local, i) } else { game_record(local, &found, i) },
+                game_record(local, &found, i),
+            ) else {
+                continue;
+            };
+            let mut l = Local::read(&base);
+            l.rows = transpose(&r);
+            let mut written = base;
+            l.write(&mut written, true, false);
+            if !write_local(local, i, &written) {
+                continue;
+            }
+            let m = Memo { index: i, written, found: game_rec };
+            match memo.iter().position(|x| x.index == i) {
+                Some(k) => memo[k] = m,
+                None => memo.push(m),
+            }
+        }
+    }
+}
+
 /// The work of the site `actors.pose` and its four siblings, one at the entry of each skeleton step method (`hos_actor_pose`, the inline C's call): the posed bones of the skeleton's actor
 /// written in its local transforms, before the skeleton makes its world matrices from them, on the thread making them.
 pub fn site_pose(table: &PoseTable, skeleton: u64) {
@@ -386,9 +626,22 @@ pub fn site_pose(table: &PoseTable, skeleton: u64) {
     e.shared.skeleton.store(skeleton, Ordering::Release);
     let (Some(count), Some(local)) = (bone_count(skeleton), ptr(skeleton, layout::SKELETON_LOCAL)) else { return };
     let mut memo = e.shared.memo();
+    // (a planted bone's chain: its parent and grandparent are the site's to write too)
+    let parents = if e.bones.iter().any(|b| b.plant) { read_parents(skeleton, count) } else { None };
+    let chains: Vec<u16> = parents
+        .as_deref()
+        .map(|p| {
+            e.bones
+                .iter()
+                .filter(|b| b.plant)
+                .filter_map(|b| plant_chain(p, b.index).map(|(t, s)| [t, s]))
+                .flatten()
+                .collect()
+        })
+        .unwrap_or_default();
     // (a bone no longer posed: put back as found, while the game has not written it since)
     memo.retain(|m| {
-        if e.bones.iter().any(|b| b.index == m.index) {
+        if e.bones.iter().any(|b| b.index == m.index) || chains.contains(&m.index) {
             return true;
         }
         if m.index < count && read_local(local, m.index) == Some(m.written) {
@@ -416,6 +669,9 @@ pub fn site_pose(table: &PoseTable, skeleton: u64) {
             Some(k) => memo[k] = m,
             None => memo.push(m),
         }
+    }
+    if let Some(p) = &parents {
+        plant(&e.bones, p, local, &mut memo);
     }
 }
 
@@ -855,6 +1111,7 @@ mod tests {
             rotation: Some(r),
             translation: Some([0.0, 0.5, 0.0]),
             scale: None,
+            plant: false,
         };
         let out = Local::read(&Applied::new(1, &p).apply(&base));
         assert_eq!(out.flags & layout::FLAGS_IDENTITY, 0, "the rows are read");
@@ -877,6 +1134,7 @@ mod tests {
             rotation: None,
             translation: None,
             scale: Some([0.5, 1.0, 1.0]),
+            plant: false,
         };
         let out = Local::read(&Applied::new(0, &p).apply(&base));
         assert!(close(&out.rows, &rows) && close(&out.translation, &[1.0, 2.0, 3.0]));
@@ -958,6 +1216,7 @@ mod tests {
             rotation: Some(turn),
             translation: None,
             scale: None,
+            plant: false,
         };
         assert!(p.pose_bone(actor(0), &pose));
         // (the first frame finds the skeleton; the next resolves the name and writes the bone)
@@ -995,6 +1254,7 @@ mod tests {
             rotation: Some(rotation_from_angles(0.0, 0.0, 40.0)),
             translation: None,
             scale: None,
+            plant: false,
         };
         assert!(p.pose_bone(actor(0), &pose));
         frame_of(&mut p, skeleton);
@@ -1021,6 +1281,7 @@ mod tests {
             rotation: Some(rotation_from_angles(deg, 0.0, 0.0)),
             translation: None,
             scale: None,
+            plant: false,
         };
         assert!(p.pose_bone(actor(0), &turn(0, 10.0)));
         frame_of(&mut p, skeleton);
@@ -1034,6 +1295,64 @@ mod tests {
         assert_eq!(local_of(skeleton, 2).rows, IDENTITY, "an empty pose clears");
         assert_eq!(link_bone("head"), Some("Head"));
         assert_eq!(link_alias("Weapon_R"), Some("weapon"));
+    }
+
+    #[test]
+    fn a_planted_bone_stays_where_the_game_put_it_with_its_chain_bent_the_poses_way() {
+        // (a leg: Root the hip 1 up, Spine the knee 0.5 below it, Head the foot 0.5 below that: on the ground)
+        let skeleton = pose_world();
+        let local = ptr(skeleton, layout::SKELETON_LOCAL).unwrap();
+        let flags = layout::FLAGS_SCALE_ONE;
+        for (i, t) in [[0.0, 1.0, 0.0], [0.0, -0.5, 0.0], [0.0, -0.5, 0.0]].into_iter().enumerate() {
+            fake::write(local + (layout::LOCAL_SIZE * i) as u64, &record(flags, IDENTITY, t, [1.0; 3]));
+        }
+        let parents = [None, Some(0), Some(1)];
+        let place = |skeleton: u64| {
+            let mut of = |i: u16| Some(local_of(skeleton, i));
+            (world_of(&parents, 2, &mut of).unwrap(), world_of(&parents, 1, &mut of).unwrap().1)
+        };
+        let pose = |i: u16, rotation: Option<[f32; 9]>, translation: Option<[f32; 3]>, plant: bool| BonePose {
+            bone: BoneRef::Index(i),
+            mode: PoseMode::Add,
+            rotation,
+            translation,
+            scale: None,
+            plant,
+        };
+        let mut p = Poser::new();
+        // (the hips 0.2 down, the knee posed a little forward, the foot planted)
+        assert!(p.set_pose(
+            actor(0),
+            &[
+                pose(0, None, Some([0.0, -0.2, 0.0]), false),
+                pose(1, Some(rotation_from_angles(0.0, 10.0, 0.0)), None, false),
+                pose(2, None, None, true),
+            ]
+        ));
+        for _ in 0..3 {
+            frame_of(&mut p, skeleton);
+        }
+        let ((foot_turn, foot), knee) = place(skeleton);
+        assert!(close(&foot, &[0.0, 0.0, 0.0]), "the foot where the game put it: {foot:?}");
+        assert!(close(&foot_turn, &IDENTITY), "turned as the game turned it: {foot_turn:?}");
+        assert!((len3(sub3(knee, [0.0, 0.8, 0.0])) - 0.5).abs() < 1e-5, "the thigh keeps its length");
+        assert!(knee[2].abs() > 0.1, "the knee bent out of the line, on one side: {knee:?}");
+        let side = knee[2].signum();
+        // (the game writes the bones again each frame, as an animation does: the same solve, nothing added up)
+        for i in 0..3u16 {
+            let t = [[0.0, 1.0, 0.0], [0.0, -0.5, 0.0], [0.0, -0.5, 0.0]][usize::from(i)];
+            fake::write(local + layout::LOCAL_SIZE as u64 * u64::from(i), &record(flags, IDENTITY, t, [1.0; 3]));
+        }
+        frame_of(&mut p, skeleton);
+        let ((_, again), knee_again) = place(skeleton);
+        assert!(close(&again, &[0.0, 0.0, 0.0]) && close(&knee_again, &knee), "{again:?} {knee_again:?}");
+        assert_eq!(knee_again[2].signum(), side);
+        // (cleared: every bone put back as the game left it)
+        p.clear_pose(actor(0));
+        frame_of(&mut p, skeleton);
+        assert_eq!(local_of(skeleton, 1).rows, IDENTITY);
+        assert_eq!(local_of(skeleton, 0).rows, IDENTITY);
+        assert!(close(&local_of(skeleton, 0).translation, &[0.0, 1.0, 0.0]));
     }
 
     #[test]
