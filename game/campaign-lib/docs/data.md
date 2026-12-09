@@ -1,6 +1,6 @@
 # A campaign's data API
 
-Everything Flame of Hope adds to the game is **data** (`data/`), run by **systems** (`src/`, code). **Each asset is
+Everything a campaign adds to the game is **data** (`data/`), run by **systems** (`src/`, code). **Each asset is
 one folder**, `data/<structure>/<id>/`: its JSON (`<structure>.json`), every file it uses (models, sounds, icons, made in
 Blender and image tools) and its own sources (a `.blend`, the script that makes it). Moving, copying or deleting an
 asset is moving, copying or deleting its folder. Each kind of data is a **structure** with a written API, so the
