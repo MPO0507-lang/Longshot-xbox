@@ -475,6 +475,31 @@ impl Perms {
         before
     }
 
+    /// The mod a test runner holds the grants of, while the runner is made and not gone ([`Perms::runner_of`] to
+    /// [`Perms::gone`], or the next runner made): `None` for any other id.
+    #[must_use]
+    pub fn runner_parent(&self, runner: &str) -> Option<&str> {
+        self.runners.get(runner).map(|r| r.of.as_str())
+    }
+
+    /// The test runners now, each with the mod it holds the grants of.
+    pub fn runners(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.runners.iter().map(|(id, r)| (id.as_str(), r.of.as_str()))
+    }
+
+    /// Whether the runner's setup calls the game now ([`Perms::runner_setup`]): what a call queues then is its setup's.
+    #[must_use]
+    pub fn in_setup(&self, runner: &str) -> bool {
+        self.runners.get(runner).is_some_and(|r| r.in_setup)
+    }
+
+    /// Whether the runner's setup holds `permission` (by its schema name), whether or not the setup calls now: a write
+    /// its setup queued is made with it while the runner is there.
+    #[must_use]
+    pub fn setup_has(&self, runner: &str, permission: &str) -> bool {
+        self.runners.get(runner).is_some_and(|r| ManifestPermission::parse(permission).is_some_and(|p| r.setup.has(&p)))
+    }
+
     /// Whether an event or a filter of `p` reaches what the mod subscribed to: it holds `p` now, or it is a test
     /// runner whose setup holds it (a test's own code subscribed with the mod's grants alone).
     #[must_use]

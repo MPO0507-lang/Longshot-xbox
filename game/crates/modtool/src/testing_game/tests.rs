@@ -974,6 +974,66 @@ actors.spawned.on((a) => { log.info("spawned " + a.type); try { log.info("set " 
     assert_eq!(status_of(&r, "the write").status, Status::Passed, "{r:#?}");
 }
 
+/// A mod whose permissions are `permissions`, with no code of its own, and one test file (test/t.test.js).
+fn a_mod_granted(name: &str, permissions: &str, tests: &str) -> Scratch {
+    let s = Scratch::new(name);
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(&format!(
+            r#"{{ "id": "local/{name}", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "multiplayer": "all", "permissions": {permissions} }}"#
+        )),
+    );
+    s.write("src/main.js", "");
+    s.write("test/t.test.js", tests);
+    s
+}
+
+/// A test's own code writes the game as its mod would (it runs as `tests:<id>`, with the mod's grants): its
+/// `flags.set` of a counter is made at the frame's writes.
+#[test]
+fn a_tests_own_flag_write_is_made() {
+    let s = a_mod_granted(
+        "test-writes",
+        r#"["state.read", "state.write"]"#,
+        r#"import { flags } from "longshot/game";
+export default {
+  "the write": async (game, assert) => {
+    game.enterMap("f").setFlag("Test.Int", 1);
+    await game.frames(1);
+    assert.equal(flags.set("Test.Int", 5), true);
+    await game.frames(2);
+    assert.equal(game.flag("Test.Int"), 5, JSON.stringify(game.writes));
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "the write").status, Status::Passed, "{r:#?}");
+}
+
+/// A test's own answer hook (`actors.answer`, registered by the test's code: owned by `tests:<id>`) is asked as its
+/// mod's would be, and its answer for a matching actor reaches the game; an actor it does not match keeps the game's.
+#[test]
+fn a_tests_own_answer_reaches_the_game() {
+    let s = a_mod_granted(
+        "test-answers",
+        r#"["state.read", "actors.read", "actors.write"]"#,
+        r#"import { answer } from "longshot/actors";
+export default {
+  "the answer": async (game, assert) => {
+    game.enterMap("f")
+      .setActor("k", { type: "Enemy_Keese", life: 2, maxLife: 2, position: { x: 1, y: 0, z: 0 } })
+      .setActor("o", { type: "Enemy_Octorok", life: 8, maxLife: 8, position: { x: 2, y: 0, z: 0 } });
+    answer("isDead", { type: "Enemy_Keese" }, () => true);
+    await game.frames(2);
+    assert.deepEqual(game.answers("isDead"), { k: true });
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "the answer").status, Status::Passed, "{r:#?}");
+}
+
 /// One example's tests with its log, for a diagnosis: `MT_EXAMPLE=<name> cargo test -p modtool one_example -- --ignored
 /// --nocapture`.
 #[test]

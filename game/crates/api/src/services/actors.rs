@@ -15,7 +15,6 @@
 //! ones are dropped. Attachments, spawned actors and answer hooks are live effects in the journal.
 
 use std::collections::BTreeMap;
-use std::rc::Rc;
 
 use game_sites::MainThread;
 
@@ -106,6 +105,9 @@ struct Queued {
     owner: ModId,
     /// The permission the write needs when it is made: `actors.write`, or `state.write` for Link's own.
     perm: &'static str,
+    /// Queued by a test runner's setup API (its grants beside the mod's, `native.setup`): made with its setup's grants
+    /// too while that runner is there, as its setup asked it with them. A test's own call is made with the mod's alone.
+    setup: bool,
     w: ActorWrite,
 }
 
@@ -146,6 +148,8 @@ pub(crate) struct PlayerKill {
     link: u64,
     wait: u32,
     hits: u32,
+    /// Asked for by a test runner's setup API: its hits are made as its first was ([`Queued::setup`]).
+    setup: bool,
 }
 
 /// Frames between the hits of `player.kill`, and the most hits it makes.
@@ -348,8 +352,9 @@ impl Services {
     }
 
     /// Link's life written by `player.set` or `game.flags.set`: the same value to his life component, at his next
-    /// update (the flag alone does not hold: the game copies his component into it each frame).
-    pub(crate) fn actor_player_life(&self, id: &ModId, life: i64) {
+    /// update (the flag alone does not hold: the game copies his component into it each frame). `setup`: the flag's
+    /// write was a test runner's setup's, and so is this one.
+    pub(crate) fn actor_player_life(&self, id: &ModId, life: i64, setup: bool) {
         let Some(link) = game_core::player::actor() else { return };
         if !game_core::actors::features().contains(game_core::actors::Features::LIFE) {
             return;
@@ -360,7 +365,7 @@ impl Services {
         }
         let mut w = ActorWrite::new(WriteTarget::Address(link));
         w.life = Some(life.clamp(0, i64::from(i32::MAX)) as i32);
-        s.queued.push(Queued { owner: id.clone(), perm: "state.write", w });
+        s.queued.push(Queued { owner: id.clone(), perm: "state.write", setup, w });
     }
 
     /// `player.setPosition`: Link moved by his character controller at his next update.
@@ -406,12 +411,14 @@ impl Services {
         };
         let taken = self.queue_write(main, cx.mod_id, "state.write", player_kill_write(link, tag))?;
         if taken {
+            let setup = self.perms.borrow().in_setup(cx.mod_id.as_str());
             self.actors.borrow_mut().pending_kills.push(PlayerKill {
                 owner: cx.mod_id.clone(),
                 tag,
                 link,
                 wait: PLAYER_KILL_EVERY,
                 hits: 1,
+                setup,
             });
         }
         Ok(taken)
@@ -492,8 +499,10 @@ impl Services {
     }
 
     /// A write queued for the frame, merged into one queued before for the same actor by the same mod (never a hit or
-    /// an air peak reset: each a write of its own; a second reset of the frame is the first).
+    /// an air peak reset: each a write of its own; a second reset of the frame is the first). One a test runner's setup
+    /// queues is marked so ([`Queued::setup`]), and merged only with its setup's own.
     fn queue_write(&self, main: &MainThread, id: &ModId, perm: &'static str, w: ActorWrite) -> ApiResult<bool> {
+        let setup = self.perms.borrow().in_setup(id.as_str());
         let mut s = self.actors.borrow_mut();
         let frame_max = game_core::actors::WRITES_MAX / 2;
         let mine = s.queued.iter().filter(|q| &q.owner == id).count();
@@ -501,11 +510,9 @@ impl Services {
         if w.air_peak && s.queued.iter().any(|q| &q.owner == id && q.w.target == w.target && q.w.air_peak) {
             return Ok(true);
         }
-        if let Some(q) = s
-            .queued
-            .iter_mut()
-            .find(|q| &q.owner == id && q.perm == perm && q.w.target == w.target && !alone(&q.w) && !alone(&w))
-        {
+        if let Some(q) = s.queued.iter_mut().find(|q| {
+            &q.owner == id && q.perm == perm && q.setup == setup && q.w.target == w.target && !alone(&q.w) && !alone(&w)
+        }) {
             q.w.life = w.life.or(q.w.life);
             q.w.pos = w.pos.or(q.w.pos);
             q.w.rot = w.rot.or(q.w.rot);
@@ -523,7 +530,7 @@ impl Services {
                 "the game's table of writes waiting for their actors is full: try again at a later frame",
             ));
         }
-        s.queued.push(Queued { owner: id.clone(), perm, w });
+        s.queued.push(Queued { owner: id.clone(), perm, setup, w });
         Ok(true)
     }
 
@@ -709,9 +716,7 @@ impl Services {
             }
         }
         game_core::actors::lights_frame(main);
-        let queued = std::mem::take(&mut self.actors.get_mut().queued);
-        let w: Vec<ActorWrite> =
-            queued.into_iter().filter(|q| self.writes_from(&q.owner) && self.holds(&q.owner, q.perm)).map(|q| q.w).collect();
+        let w = self.actor_writes_due();
         let s = self.actors.get_mut();
         if !w.is_empty() && !s.told_writes {
             s.told_writes = true;
@@ -741,12 +746,39 @@ impl Services {
         }
     }
 
+    /// The frame's queued writes taken, those still to make kept: their mod runs (or is a running mod's test runner) and
+    /// holds the write's permission now, or the write was its runner's setup's and the setup holds it.
+    fn actor_writes_due(&mut self) -> Vec<ActorWrite> {
+        let queued = std::mem::take(&mut self.actors.get_mut().queued);
+        queued
+            .into_iter()
+            .filter(|q| {
+                self.writes_from(&q.owner)
+                    && (self.holds(&q.owner, q.perm)
+                        || q.setup && self.perms.borrow().setup_has(q.owner.as_str(), q.perm))
+            })
+            .map(|q| q.w)
+            .collect()
+    }
+
+    /// The kills whose mod no longer writes (a test runner whose mod stopped: its own stop has not come, so
+    /// [`Services::actors_gone`] did not take them) dropped, their tags taken back at once with the stopped mods'.
+    fn kills_lost(&mut self) {
+        let kills = std::mem::take(&mut self.actors.get_mut().pending_kills);
+        let (kept, lost): (Vec<PlayerKill>, Vec<PlayerKill>) =
+            kills.into_iter().partition(|k| self.writes_from(&k.owner));
+        let s = self.actors.get_mut();
+        s.pending_kills = kept;
+        s.cancel_kills.extend(lost.iter().map(|k| k.tag));
+    }
+
     /// The repeat of `player.kill`: its hit made again every [`PLAYER_KILL_EVERY`] frames while Link lives, up to [`PLAYER_KILL_HITS`].
     fn player_kill_step(&mut self, main: &MainThread) {
+        self.kills_lost();
         for tag in std::mem::take(&mut self.actors.get_mut().cancel_kills) {
-            // (a stopped mod's hits still waiting are taken back by their tag, shown or hidden Link alike, and its hit
-            // made and not applied yet (a pause holds it) is refused when the game applies it; one his update holds
-            // now is his to make; the other mods' hits stay)
+            // (a stopped mod's hits, or a lost kill's, still waiting are taken back by their tag, shown or hidden Link
+            // alike, and its hit made and not applied yet (a pause holds it) is refused when the game applies it; one
+            // his update holds now is his to make; the other mods' hits stay)
             game_core::actors::cancel_hits(main, tag);
         }
         let kills = std::mem::take(&mut self.actors.get_mut().pending_kills);
@@ -758,10 +790,8 @@ impl Services {
         let mode = self.game_mode();
         let (play, title) = (mode == GameMode::Play, mode == GameMode::Title);
         let mut kept = Vec::with_capacity(kills.len());
+        // (every kill's mod still writes: kills_lost took the others, their hits taken back above)
         for mut k in kills {
-            if !self.writes_from(&k.owner) {
-                continue;
-            }
             match player_kill_next(link, life, play, title, &mut k) {
                 Some(true) => {
                     // (only with room in the core's table for it: a hit not queued is not counted, and is tried at
@@ -771,6 +801,7 @@ impl Services {
                         s.queued.push(Queued {
                             owner: k.owner.clone(),
                             perm: "state.write",
+                            setup: k.setup,
                             w: player_kill_write(k.link, k.tag),
                         });
                         k.hits += 1;
@@ -892,7 +923,7 @@ impl Services {
             })
             .collect();
         self.actors.get_mut().hooks = keep;
-        let order = Rc::clone(self.load_order.get_mut());
+        let order = self.answer_order();
         let n = game_core::actors::count(main);
         let mut any = false;
         for q in game_core::queries::Query::ALL {
@@ -959,6 +990,21 @@ impl Services {
             }
         }
         self.actors.get_mut().answering = any;
+    }
+
+    /// Whose answer hooks are asked, in order (the first answer for an actor is the one the game gets): the mods in
+    /// load order, each one's test runner (`tests:<id>`, its tests, which run as it) right after it. A test's hooks
+    /// answer where its mod's would, after the mod's own; the other mods keep their places.
+    fn answer_order(&mut self) -> Vec<ModId> {
+        let runners: Vec<(ModId, ModId)> =
+            self.perms.borrow().runners().map(|(r, of)| (ModId::new(r), ModId::new(of))).collect();
+        self.load_order
+            .get_mut()
+            .iter()
+            .flat_map(|id| {
+                std::iter::once(id.clone()).chain(runners.iter().filter(move |(_, of)| of == id).map(|(r, _)| r.clone()))
+            })
+            .collect()
     }
 
     fn actor_hook_drop(&self, id: &ModId, cb: CallbackId) -> Option<LiveKey> {
@@ -1723,7 +1769,6 @@ mod tests {
     #[test]
     fn a_stopped_mods_kill_is_dropped_and_only_its_tag_taken_back() {
         let s = crate::services::Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
-        let kill = |owner: &str, tag| PlayerKill { owner: ModId::new(owner), tag, link: 0x1000, wait: 1, hits: 1 };
         s.actors.borrow_mut().pending_kills = vec![kill("local/a", 3), kill("local/b", 4)];
         s.actors_gone(&ModId::new("local/a"));
         let st = s.actors.borrow();
@@ -1731,10 +1776,86 @@ mod tests {
         assert_eq!(st.cancel_kills, [3], "only the stopped mod's hits are taken back");
     }
 
+    fn kill(owner: &str, tag: u32) -> PlayerKill {
+        PlayerKill { owner: ModId::new(owner), tag, link: 0x1000, wait: 1, hits: 1, setup: false }
+    }
+
+    /// Services with these mods running, each granted `grants`.
+    fn running(main: &MainThread, ids: &[&str], grants: &[&str]) -> Services {
+        use crate::manifest::{Reader, parse};
+        let mut s = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
+        for id in ids {
+            let json = format!(r#"{{"id":"{id}","name":"M","version":"1.0.0"}}"#);
+            let m = std::sync::Arc::new(parse(json.as_bytes(), Reader::Player).unwrap());
+            let g = crate::perms::Grants::from_names(grants.iter().copied());
+            s.mod_starting(main, &ModId::new(*id), &m, &g, false);
+        }
+        s
+    }
+
+    /// A test runner whose mod stopped (its own stop not come yet: `actors_gone` did not see it) has its pending kill
+    /// dropped, and the kill's tag taken back at once with the stopped mods' (its hit published and waiting, or made
+    /// and held by a pause, never lands); a running mod's kill goes on, its hits left (the core takes back one tag's
+    /// alone: game-core's `cancel_hits` tests).
+    #[test]
+    fn a_kill_whose_mod_no_longer_writes_is_taken_back() {
+        let main = MainThread::for_tests();
+        let mut s = running(&main, &["local/a", "local/b"], &["state.write"]);
+        s.perms.get_mut().runner_of("tests:local/a", "local/a", crate::perms::Grants::default());
+        s.actors.get_mut().pending_kills = vec![kill("tests:local/a", 3), kill("local/b", 4)];
+        s.kills_lost();
+        assert_eq!(s.actors.get_mut().pending_kills.len(), 2, "both mods write: both kills go on");
+        s.mod_stopped(&main, &ModId::new("local/a"));
+        s.kills_lost();
+        let st = s.actors.get_mut();
+        assert_eq!(st.pending_kills.iter().map(|k| k.tag).collect::<Vec<_>>(), [4], "the running mod's kill goes on");
+        assert_eq!(st.cancel_kills, [3], "the runner's hits are taken back, not the other mod's");
+        // (the step takes them back at once)
+        s.player_kill_step(&main);
+        assert!(s.actors.get_mut().cancel_kills.is_empty());
+    }
+
+    /// A test runner's setup API (`native.setup`, the runner's grants beside the mod's: game.setPosition) moves Link
+    /// for a mod without `state.write`: the write it queued is made with its setup's grants while the runner is there,
+    /// as its setup asked for it. The test's own call (the mod's grants alone) is not, nor the setup's once the runner
+    /// is gone; a mod that holds the grant has its own writes made as before.
+    #[test]
+    fn a_runner_s_setup_write_is_made_with_its_setup_s_grants() {
+        let main = MainThread::for_tests();
+        let mut s = running(&main, &["local/a"], &[]);
+        s.perms.get_mut().runner_of("tests:local/a", "local/a", crate::perms::Grants::from_names(["state.write"]));
+        let runner = ModId::new("tests:local/a");
+        let to = |x: f32| {
+            let mut w = ActorWrite::new(WriteTarget::Address(0x1000));
+            w.pos = Some([x, 0.0, 0.0]);
+            w
+        };
+        let setup = |s: &mut Services, on| s.perms.get_mut().runner_setup("tests:local/a", on);
+        setup(&mut s, true);
+        assert_eq!(s.queue_write(&main, &runner, "state.write", to(1.0)), Ok(true), "its setup's");
+        setup(&mut s, false);
+        assert_eq!(s.queue_write(&main, &runner, "state.write", to(2.0)), Ok(true), "the test's own");
+        let due = |s: &mut Services| s.actor_writes_due().into_iter().map(|w| w.pos).collect::<Vec<_>>();
+        assert_eq!(due(&mut s), [Some([1.0, 0.0, 0.0])], "the setup's write alone, not merged with the test's");
+        // the runner gone (its stop, or another made) before the drain: its setup's write is not made
+        setup(&mut s, true);
+        assert_eq!(s.queue_write(&main, &runner, "state.write", to(3.0)), Ok(true));
+        setup(&mut s, false);
+        s.perms.get_mut().gone("tests:local/a");
+        assert!(due(&mut s).is_empty(), "the runner is gone");
+        // a mod that holds the grant: its own write and its runner's test's are made
+        let mut s = running(&main, &["local/b"], &["state.write"]);
+        s.perms.get_mut().runner_of("tests:local/b", "local/b", crate::perms::Grants::default());
+        assert_eq!(s.queue_write(&main, &ModId::new("local/b"), "state.write", to(4.0)), Ok(true));
+        assert_eq!(s.queue_write(&main, &ModId::new("tests:local/b"), "state.write", to(5.0)), Ok(true));
+        assert_eq!(due(&mut s), [Some([4.0, 0.0, 0.0]), Some([5.0, 0.0, 0.0])]);
+    }
+
     #[test]
     fn a_kill_is_hit_again_every_ten_frames_until_link_falls_and_waits_while_he_is_hidden() {
         const LINK: u64 = 0x1000;
-        let kill = |wait, hits| PlayerKill { owner: ModId::new("local/test"), tag: 1, link: LINK, wait, hits };
+        let kill =
+            |wait, hits| PlayerKill { owner: ModId::new("local/test"), tag: 1, link: LINK, wait, hits, setup: false };
         let mut k = kill(PLAYER_KILL_EVERY, 1);
         // (the first hit was asked for at the call: nine frames wait, the tenth hits again; the caller counts it)
         for _ in 1..PLAYER_KILL_EVERY {

@@ -121,6 +121,8 @@ struct Pending {
     hash: u32,
     kind: FlagKind,
     first: bool,
+    /// Queued by a test runner's setup API (`native.setup`): Link's life component's write that goes with it is too.
+    setup: bool,
 }
 
 /// The writes' state: the frame's queue, the trace, Link's life hold, each mod's count of writes taken.
@@ -327,7 +329,7 @@ impl Services {
                 return fail(a, ApiError::argument(m));
             }
         }
-        Ok(Checked::Take(Pending { attempt: a, hash, kind: k, first: false }))
+        Ok(Checked::Take(Pending { attempt: a, hash, kind: k, first: false, setup: false }))
     }
 
     fn enqueue(&self, cx: &CallCx<'_>, ps: Vec<Pending>) -> ApiResult<bool> {
@@ -341,9 +343,11 @@ impl Services {
                 "more than {WRITES_A_FRAME} writes in one frame (all mods together): nothing of this call was written"
             )));
         }
+        let setup = self.perms.borrow().in_setup(cx.mod_id.as_str());
         for mut p in ps {
             let n = w.taken.entry(cx.mod_id.clone()).or_default();
             p.first = *n == 0;
+            p.setup = setup;
             *n += 1;
             w.queue.push(p);
         }
@@ -436,6 +440,8 @@ impl Services {
         }
         let life_hash = flag_hash(LIFE_FLAG);
         let magic_hash = flag_hash(MAGIC_FLAG);
+        // (each flag's value as this drain left it, by hash: what a later write of it in the same drain replaces)
+        let mut made: Vec<(u32, i64)> = Vec::new();
         for mut p in queue {
             let id = p.attempt.mod_id.clone();
             if !self.writes_from(&id) {
@@ -454,6 +460,13 @@ impl Services {
                 self.writes.get_mut().record(&p.attempt, "outside its range when it was made");
                 continue;
             }
+            // (the value the write replaces, read as it is made: another mod's write of the same flag earlier in this
+            // drain, not what its call read before that one was made, so its undo puts back what the other wrote. A
+            // switch's setter queues its value for the game's next update: the drain's own last value of it counts)
+            let replaced = made.iter().rev().find(|(h, _)| *h == p.hash).map(|&(_, v)| v);
+            if let Some(v) = replaced.or_else(|| flag_now(p.hash, p.kind)) {
+                p.attempt.before = v;
+            }
             if !flag_write(p.hash, p.kind, p.attempt.value) {
                 p.attempt.status = WriteStatus::Refused(ErrorClass::WriteRefused);
                 host_sys::log::warn(&format!(
@@ -463,6 +476,7 @@ impl Services {
                 self.writes.get_mut().record(&p.attempt, "the game did not take it");
                 continue;
             }
+            made.push((p.hash, p.attempt.value));
             self.writes.get_mut().record(&p.attempt, "");
             self.journal.get_mut().write(
                 main,
@@ -494,7 +508,7 @@ impl Services {
             }
             if p.hash == life_hash {
                 // (Link's life: his life component too)
-                self.actor_player_life(&id, p.attempt.value);
+                self.actor_player_life(&id, p.attempt.value, p.setup);
                 let l = &mut self.writes.get_mut().life;
                 l.value = p.attempt.value;
                 l.frames = LIFE_HOLD_FRAMES;
@@ -725,43 +739,164 @@ mod tests {
             before: 0,
             status: WriteStatus::Ok,
         };
-        w.queue.push(Pending { attempt: a, hash: 1, kind: FlagKind::Bool, first: true });
+        w.queue.push(Pending { attempt: a, hash: 1, kind: FlagKind::Bool, first: true, setup: false });
         w.gone(&id);
         assert!(w.queue.is_empty());
         assert_eq!(w.trace[0].status, WriteStatus::Refused(ErrorClass::WriteRefused));
     }
 
-    /// A mod's tests write as "tests:<id>" while the mod runs (the game's test runner, script/host.rs): their writes
-    /// are made as the mod's own are, not refused as a stopped mod's. Tests of a mod that does not run are.
+    /// The game's flags in this test thread's memory, where `GameData::current` finds them (the flags manager's
+    /// location, its holder, the manager): an Int container holding `ints` (name, value), and the map's text flag set,
+    /// so that with Link seen just now the game reads as in play.
+    fn flags_in_play(ints: &[(&str, i32)]) {
+        use game_core::flags::{FlagKind as K, hash};
+        use game_core::layout::{flags as lf, state as ls};
+        use game_core::locations::{Location, fake as locations};
+        use host_sys::fake;
+        const MGR: u64 = 0x4000_0000;
+        const SLOTS: u32 = 64;
+        fake::reset();
+        locations::reset();
+        fake::map(MGR, 0x10_0000);
+        let (global, holder, map_name) = (MGR + 0x8_0000, MGR + 0x8_0010, MGR + 0x8_0100);
+        fake::write_u64(global, holder);
+        fake::write_u64(holder, MGR);
+        locations::set(Location::flags_manager, global);
+        let place = |kind: K, entries: u64, table: u64, hashes: &[u32]| {
+            let head = MGR + kind.container().at;
+            fake::write_u32(head + lf::HEADER_COUNT.offset(), u32::try_from(hashes.len()).unwrap());
+            fake::write_u64(head + lf::HEADER_ENTRIES.offset(), entries);
+            fake::write_u64(head + lf::HEADER_TABLE.offset(), table);
+            fake::write_u32(head + lf::HEADER_SIZE.offset(), SLOTS);
+            for (i, &h) in hashes.iter().enumerate() {
+                let mut slot = h % SLOTS;
+                while fake::read(table + u64::from(slot) * lf::SLOT_SIZE, 4) != [0; 4] {
+                    slot = (slot + 1) % SLOTS;
+                }
+                fake::write_u32(table + u64::from(slot) * lf::SLOT_SIZE, h);
+                fake::write_u32(table + u64::from(slot) * lf::SLOT_SIZE + 4, u32::try_from(i).unwrap());
+            }
+        };
+        let int_entries = MGR + 0x1_0000;
+        place(K::Int, int_entries, MGR + 0x2_0000, &ints.iter().map(|(n, _)| hash(n.as_bytes())).collect::<Vec<_>>());
+        for (i, &(_, v)) in ints.iter().enumerate() {
+            let c = K::Int.container();
+            fake::write_u32(int_entries + i as u64 * c.stride + c.value, v.cast_unsigned());
+        }
+        let text_entries = MGR + 0x3_0000;
+        place(K::Text, text_entries, MGR + 0x4_0000, &[ls::FLAG_CURRENT_BANC]);
+        fake::write_u64(text_entries + K::Text.container().value, map_name);
+        fake::write(map_name, b"TestField\0");
+        // (Link seen now: the game in play while this thread's clock stays there)
+        fake::set_now(1_000_000_000);
+        game_core::player::seen(0);
+    }
+
+    struct NoHost;
+    impl crate::call::CallHost for NoHost {
+        fn promise(&mut self) -> crate::call::Promise {
+            unreachable!()
+        }
+        fn call_now(&mut self, _: crate::value::CallbackId) -> ApiResult<crate::value::Value> {
+            unreachable!()
+        }
+        fn keep(&mut self, _: crate::value::CallbackId) {}
+        fn release(&mut self, _: crate::value::CallbackId) {}
+        fn charge(&mut self, _: usize) -> Option<crate::call::HeapCharge> {
+            None
+        }
+        fn fault(&mut self, _: &str, _: &str) {}
+    }
+
+    /// `game.flags.set` called by `by`, as the binding calls it on the main thread.
+    fn set(s: &Services, main: &MainThread, by: &str, flag: &str, value: i64) -> ApiResult<bool> {
+        let (id, mut host) = (ModId::new(by), NoHost);
+        s.flag_set(&CallCx::on_main(main, &id, &mut host), flag, value)
+    }
+
+    /// Services with these mods running, each granted `state.write`.
+    fn running(main: &MainThread, ids: &[&str]) -> Services {
+        use crate::manifest::{Reader, parse};
+        let mut s = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
+        for id in ids {
+            let json = format!(r#"{{"id":"{id}","name":"M","version":"1.0.0"}}"#);
+            let m = std::sync::Arc::new(parse(json.as_bytes(), Reader::Player).unwrap());
+            s.mod_starting(main, &ModId::new(*id), &m, &crate::perms::Grants::from_names(["state.write"]), false);
+        }
+        s
+    }
+
+    fn undo_frame(s: &mut Services, main: &MainThread) {
+        s.journal.get_mut().frame(main, 1, &mut GameUndo { main });
+    }
+
+    /// A mod's tests run as "tests:<id>", the game's test runner, holding the mod's grants (script/host.rs): while the
+    /// mod runs and the runner is there, its `game.flags.set` of a counter is made as the mod's own would be, and its
+    /// stop puts the counter back. Once its mod stopped, or once the runner is gone (its stop, or another runner made),
+    /// a write it queued is refused and the counter left as it is; a runner never made writes nothing.
     #[test]
     fn a_running_mods_tests_writes_are_made() {
-        use crate::manifest::{Reader, parse};
-        use crate::perms::Grants;
-        host_sys::fake::reset();
+        const C: &str = "Test.Counter";
+        flags_in_play(&[(C, 0)]);
         let main = MainThread::for_tests();
-        let mut s = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
-        let id = ModId::new("app/w");
-        let m = std::sync::Arc::new(parse(br#"{"id":"app/w","name":"W","version":"1.0.0"}"#, Reader::Player).unwrap());
-        s.mod_starting(&main, &id, &m, &Grants::from_names(["state.write"]), false);
-        s.perms.get_mut().runner_of("tests:app/w", "app/w", Grants::default());
-        for by in ["tests:app/w", "tests:app/x"] {
-            let a = WriteAttempt {
-                mod_id: ModId::new(by),
-                call: "game.flags.set",
-                flag: "F".into(),
-                value: 1,
-                before: 0,
-                status: WriteStatus::Ok,
-            };
-            s.writes.get_mut().queue.push(Pending { attempt: a, hash: 1, kind: FlagKind::Bool, first: true });
-        }
+        let counter = || flag_now(flag_hash(C), FlagKind::Int);
+        assert_eq!(counter(), Some(0), "the fixture's counter");
+        // (another mod runs throughout: the drain looks at each write, never ends at once for want of a running mod)
+        let mut s = running(&main, &["app/w", "app/other"]);
+        s.perms.get_mut().runner_of("tests:app/w", "app/w", crate::perms::Grants::default());
+        assert_eq!(set(&s, &main, "tests:app/w", C, 5), Ok(true), "queued");
         s.writes_apply_step(&main);
-        let stopped = |by: &str| {
-            host_sys::fake::log_lines()
-                .iter()
-                .any(|(_, l)| l.contains(&format!("{by}: write refused")) && l.contains("its mod stopped"))
-        };
-        assert!(!stopped("tests:app/w"), "the running mod's tests write as it does");
-        assert!(stopped("tests:app/x"), "tests of a mod that does not run write nothing");
+        assert_eq!(counter(), Some(5), "the running mod's tests write as it does");
+        assert_eq!(s.write_trace()[0].status, WriteStatus::Ok);
+        s.mod_stopped(&main, &ModId::new("tests:app/w"));
+        undo_frame(&mut s, &main);
+        assert_eq!(counter(), Some(0), "the runner's stop puts back what it wrote");
+        let refused = |s: &Services| s.write_trace()[0].status == WriteStatus::Refused(ErrorClass::WriteRefused);
+        // the runner's mod stopped before its write was made
+        s.perms.get_mut().runner_of("tests:app/w", "app/w", crate::perms::Grants::default());
+        assert_eq!(set(&s, &main, "tests:app/w", C, 7), Ok(true));
+        s.mod_stopped(&main, &ModId::new("app/w"));
+        s.writes_apply_step(&main);
+        assert!(refused(&s), "its mod stopped: {:?}", s.write_trace()[0]);
+        assert_eq!(counter(), Some(0), "the target left as it was");
+        // another mod's runner made after it: it is gone, though its mod runs
+        let mut s = running(&main, &["app/w", "app/other"]);
+        s.perms.get_mut().runner_of("tests:app/w", "app/w", crate::perms::Grants::default());
+        assert_eq!(set(&s, &main, "tests:app/w", C, 9), Ok(true));
+        s.perms.get_mut().runner_of("tests:app/other", "app/other", crate::perms::Grants::default());
+        s.writes_apply_step(&main);
+        assert!(refused(&s), "its runner is gone: {:?}", s.write_trace()[0]);
+        assert_eq!(counter(), Some(0));
+        // tests of a running mod that has no runner now, and of a mod that does not run
+        for by in ["tests:app/w", "tests:app/x"] {
+            assert_eq!(set(&s, &main, by, C, 3), Ok(true));
+            s.writes_apply_step(&main);
+            assert!(refused(&s), "{by}: {:?}", s.write_trace()[0]);
+            assert_eq!(counter(), Some(0), "{by}");
+        }
+    }
+
+    /// A mod and its tests' runner write one counter in the same frame (the mod's first): each write replaces the value
+    /// the one before it left, not the value both calls read, so the runner's stop shows the mod's write again, and the
+    /// mod's stop then the counter's first value.
+    #[test]
+    fn a_write_replaces_what_an_earlier_write_of_the_frame_left() {
+        const RUPEES: &str = "PlayerStatus.CurrentRupee";
+        flags_in_play(&[(RUPEES, 0)]);
+        let main = MainThread::for_tests();
+        let rupees = || flag_now(flag_hash(RUPEES), FlagKind::Int);
+        let mut s = running(&main, &["app/w"]);
+        s.perms.get_mut().runner_of("tests:app/w", "app/w", crate::perms::Grants::default());
+        assert_eq!(set(&s, &main, "app/w", RUPEES, 3), Ok(true));
+        assert_eq!(set(&s, &main, "tests:app/w", RUPEES, 5), Ok(true));
+        s.writes_apply_step(&main);
+        assert_eq!(rupees(), Some(5), "the later write stands");
+        assert_eq!(s.write_trace()[0].before, 3, "the runner's write replaced the mod's");
+        s.mod_stopped(&main, &ModId::new("tests:app/w"));
+        undo_frame(&mut s, &main);
+        assert_eq!(rupees(), Some(3), "the runner's stop shows the mod's write, which still stands");
+        s.mod_stopped(&main, &ModId::new("app/w"));
+        undo_frame(&mut s, &main);
+        assert_eq!(rupees(), Some(0), "and the mod's stop the first value");
     }
 }

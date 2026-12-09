@@ -72,6 +72,9 @@ schema.workspace = true
 game-files.workspace = true
 guest = { workspace = true, features = ["fake"] }
 game-sites = { workspace = true, features = ["fake"] }
+# (the game's named locations a test sets, per thread: the flags' writes made on flags in the test's memory,
+# services/writes.rs's tests)
+game-core = { workspace = true, features = ["fake"] }
 # (mod.toml's schema checked by a JSON Schema validator: manifest/schema/tests.rs)
 jsonschema.workspace = true
 

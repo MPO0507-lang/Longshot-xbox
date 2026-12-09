@@ -344,11 +344,13 @@ impl Services {
         self.running.borrow().contains_key(id)
     }
 
-    /// Whether a write queued by `id` is made: it runs, or it is a running mod's tests (`tests:<id>`, the game's test
-    /// runner, which holds its mod's grants): their writes to the game are made as the mod's own are.
+    /// Whether a write queued by `id` is made: it runs, or it is a running mod's tests' runner (`tests:<id>`, which holds
+    /// its mod's grants) while that runner is made and not gone: from [`crate::perms::Perms::runner_of`] (its start) to
+    /// its stop's [`Services::mod_stopped`], which a start that failed after it was made calls too. Their writes to the
+    /// game are made as the mod's own are; a runner's left after its start failed, or after another was made, never.
     #[must_use]
     pub fn writes_from(&self, id: &ModId) -> bool {
-        self.runs(id) || id.as_str().strip_prefix("tests:").is_some_and(|of| self.runs_id(of))
+        self.runs(id) || self.perms.borrow().runner_parent(id.as_str()).is_some_and(|of| self.runs_id(of))
     }
 
     /// The ids of the mods that run now, in id order.

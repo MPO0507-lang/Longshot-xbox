@@ -382,8 +382,9 @@ impl QuickJsHost {
         // (the runner holds the mod's grants alone, as they change: its tests run as the mod does; its setup API adds
         // the runner's own for each of its calls, testing.rs's native.setup)
         let setup = api::perms::Grants::from_names(crate::testing::RUNNER_GRANTS.iter().copied());
-        services.perms.get_mut().runner_of(&format!("tests:{id}"), id.as_str(), setup);
-        let host = RuntimeHost::for_mod(ModId::new(format!("tests:{id}")), root.to_path_buf(), false);
+        let runner = ModId::new(format!("tests:{id}"));
+        services.perms.get_mut().runner_of(runner.as_str(), id.as_str(), setup);
+        let host = RuntimeHost::for_mod(runner.clone(), root.to_path_buf(), false);
         let limits = self.limits;
         let shared = Rc::clone(&self.shared);
         let filter = filter.filter(|f| !f.is_empty()).map(str::to_string);
@@ -407,7 +408,17 @@ impl QuickJsHost {
                 return Err(why);
             }
             Ok(m)
-        })?;
+        });
+        let made = match made {
+            Ok(m) => m,
+            Err(why) => {
+                // (made, and its start failed: no reap tells of it, so what its entry set up is taken down here, as at a
+                // runner's stop. Its writes still queued go unmade, its live effects are undone, and it is gone from
+                // the grants, so nothing of it is made as its mod's)
+                services.mod_stopped(main, &runner);
+                return Err(why);
+            }
+        };
         host_sys::log::info(&format!(
             "mod tests: {id}: {n} test file{} of test/ run{}{}",
             if n == 1 { "" } else { "s" },
@@ -839,5 +850,103 @@ impl Drop for QuickJsHost {
         for m in self.running.drain(..) {
             Self::destroy(&m);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use api::call::ModId;
+    use api::disk::MemDisk;
+    use api::manifest::{Reader, parse};
+    use api::perms::Grants;
+    use api::services::Services;
+    use api::services::host::{GameMemory, Hosts, MemPart};
+    use game_sites::{MainThread, Phase};
+
+    use crate::testing::NoTestHooks;
+    use crate::{QuickJsHost, ServiceHooks};
+
+    const HEAP: u64 = 0x8000_0000;
+
+    /// A page of the game's heap, its writes counted.
+    struct Page(Mutex<usize>);
+
+    impl GameMemory for Page {
+        fn part(&self, addr: u64, len: u64) -> MemPart {
+            if addr >= HEAP && addr + len <= HEAP + 0x1000 { MemPart::Heap } else { MemPart::Unmapped }
+        }
+        fn parts(&self) -> Vec<(u64, u64, MemPart)> {
+            vec![(HEAP, 0x1000, MemPart::Heap)]
+        }
+        fn copy_out(&self, _: u64, out: &mut [u8]) -> bool {
+            out.fill(0);
+            true
+        }
+        fn copy_in(&self, _: u64, _: &[u8]) -> bool {
+            *self.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+            true
+        }
+        fn main_base(&self) -> u64 {
+            0
+        }
+        fn main_code_end(&self) -> u64 {
+            0
+        }
+        fn heap_base(&self) -> u64 {
+            HEAP
+        }
+    }
+
+    /// `app/w` running with `memory.write`, and its tests started for the game's test mode, their one file `test`
+    /// (its top level runs at the runner's start); then one frame of the game. Whether the start went, whether the
+    /// runner wrote as its mod after it, and how many of the game's memory writes the frame made.
+    fn start_then_frame(name: &str, test: &str) -> (Result<(), String>, bool, usize) {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let dir = std::env::temp_dir().join(format!("longshot-runner-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("test")).expect("made");
+        std::fs::write(dir.join("test/w.test.js"), test).expect("written");
+        let mut s = Services::for_tests(Arc::new(MemDisk::new()));
+        let page = Arc::new(Page(Mutex::new(0)));
+        s.set_hosts(Hosts { memory: Some(page.clone()), ..Hosts::default() });
+        let id = ModId::new("app/w");
+        let m = Arc::new(
+            parse(
+                br#"{"id":"app/w","name":"W","version":"1.0.0","api":"0.3","runtime":"js","entry":"main.js"}"#,
+                Reader::Player,
+            )
+            .expect("a manifest"),
+        );
+        s.mod_starting(&main, &id, &m, &Grants::from_names(["memory.write"]), false);
+        let workers: crate::worker::WorkerServices =
+            Arc::new(|| Box::new(Services::for_tests(Arc::new(MemDisk::new()))) as Box<dyn api::bindings::ApiServices>);
+        let mut host = QuickJsHost::new(crate::NATIVES, Box::new(ServiceHooks), workers);
+        let started = host.start_batch_tests(&main, &mut s, &id, &dir, Rc::new(NoTestHooks));
+        let writes = s.writes_from(&ModId::new("tests:app/w"));
+        s.frame(&main, Phase::Acquire, 1, 1.0 / 60.0, &mut host);
+        let made = *page.0.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(host);
+        let _ = std::fs::remove_dir_all(&dir);
+        (started, writes, made)
+    }
+
+    const WRITE: &str = "import memory from \"longshot/memory\";\nmemory.write(0x80000010, new Uint8Array([7]));\n";
+
+    /// A runner whose start failed after it was made (its test file's top level queued a write, then threw) is taken
+    /// down as at its stop: it no longer writes as its mod, and the write it queued is not made (no stop of it would
+    /// come to undo it). One that started writes as its mod.
+    #[test]
+    fn a_runner_whose_start_failed_writes_nothing() {
+        let (started, writes, made) = start_then_frame("ok", &format!("{WRITE}export default {{ t: () => {{}} }};\n"));
+        assert_eq!(started, Ok(()));
+        assert!(writes, "a runner that started writes as its mod");
+        assert_eq!(made, 1, "the write its top level queued is made");
+        let (started, writes, made) = start_then_frame("threw", &format!("{WRITE}throw new Error(\"no start\");\n"));
+        assert!(started.is_err(), "its start failed");
+        assert!(!writes, "gone with its start: it no longer writes as its mod");
+        assert_eq!(made, 0, "the write its top level queued is not made");
     }
 }
