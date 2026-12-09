@@ -1206,15 +1206,18 @@ impl Services {
             }
             mine.compiled.push(Arc::new(c));
         }
-        {
+        let before = {
             let mut h = self.hooks.borrow_mut();
-            if mine.compiled.is_empty() {
-                h.rules.remove(id);
-            } else {
-                h.rules.insert(id.clone(), mine);
-            }
-        }
-        self.rules_publish()
+            if mine.compiled.is_empty() { h.rules.remove(id) } else { h.rules.insert(id.clone(), mine) }
+        };
+        // (a site's program can still refuse every mod's rules together: the mod's before are put back, as run)
+        self.rules_publish().inspect_err(|_| {
+            let mut h = self.hooks.borrow_mut();
+            match before {
+                Some(b) => h.rules.insert(id.clone(), b),
+                None => h.rules.remove(id),
+            };
+        })
     }
 
     /// A starting mod's handlers: its `src/sites.ts` read (when its folder has one), made a site runtime by the

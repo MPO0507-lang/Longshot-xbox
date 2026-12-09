@@ -889,8 +889,13 @@ impl Inner {
     fn delete_scope_file(&mut self, writer: &Arc<WriterShared>, k: usize, slot: i32) {
         let path = self.cfg.scope_path(&self.stores[k].file, Scope::Save, slot);
         writer.enqueue(Job::DeleteFile(path));
-        if self.stores[k].base.as_ref().is_some_and(|b| b.0 == slot) {
-            self.stores[k].base = None;
+        let s = &mut self.stores[k];
+        if s.base.as_ref().is_some_and(|b| b.0 == slot) {
+            s.base = None;
+        }
+        // (a refusal holds while its file is there: gone, the slot has no data)
+        if s.base_refused.as_ref().is_some_and(|b| b.0 == slot) {
+            s.base_refused = None;
         }
     }
 
@@ -1013,6 +1018,9 @@ impl Inner {
                     s.staged.retain(|x| x.slot != slot);
                     if s.base.as_ref().is_some_and(|b| b.0 == slot) {
                         s.base = None;
+                    }
+                    if s.base_refused.as_ref().is_some_and(|b| b.0 == slot) {
+                        s.base_refused = None;
                     }
                 }
                 if self.cur_slot == Some(slot) {

@@ -86,6 +86,15 @@ pub struct UiMod {
     world_sent: HashMap<u32, Option<WorldPlace>>,
     /// The player's HUD places told the UI thread, by root.
     places_sent: HashMap<u32, (Option<u8>, bool)>,
+    /// Its Window roots the player closed since they were mounted (still mounted, not drawn).
+    closed: std::collections::BTreeSet<u32>,
+}
+
+impl UiMod {
+    /// A Window of its own mounted and not closed by the player: open (a pointer capture of its takes the mouse).
+    fn window_open(&self) -> bool {
+        self.shadow.mounts().any(|(i, s)| matches!(s, Surface::Window { .. }) && !self.closed.contains(&i))
+    }
 }
 
 /// A HUD root's mount's `id` and `title`.
@@ -316,7 +325,7 @@ impl Services {
         if let Some(bad) = close_ons(&batch).find(|a| !action(a)) {
             return Err(format!("closeOn {bad:?} is not one of the mod's keybind settings (its actions)"));
         }
-        let (serial, changes) = {
+        let (serial, changes, open) = {
             let mut g = self.ui.borrow_mut();
             let Some(u) = g.mods.get_mut(id) else { return Err("the mod has no UI".into()) };
             let mut hud = u.hud.clone();
@@ -328,18 +337,27 @@ impl Services {
                     game_ui::ops::Change::Style(sid, def) => u.styles.define(*sid, Arc::clone(def)),
                     game_ui::ops::Change::Unstyle(sid) => u.styles.undefine(*sid),
                     game_ui::ops::Change::Reset => u.styles.clear(),
+                    // (a window mounted again is open again, as the UI thread shows it)
+                    game_ui::ops::Change::Mount(i, _) => {
+                        u.closed.remove(i);
+                    }
                     _ => {}
                 }
             }
-            // (the HUD roots' names of those mounted on the HUD now)
+            // (the HUD roots' names of those mounted on the HUD now; the windows the player closed that are still
+            // mounted; whether one is open)
+            let mounts: Vec<(u32, Surface)> = u.shadow.mounts().collect();
             let shown: std::collections::BTreeSet<u32> =
-                u.shadow.mounts().filter(|(_, s)| matches!(s, Surface::Hud { .. })).map(|(i, _)| i).collect();
+                mounts.iter().filter(|(_, s)| matches!(s, Surface::Hud { .. })).map(|(i, _)| *i).collect();
             hud.retain(|i, _| shown.contains(i));
             u.hud = hud;
             u.world_sent.retain(|i, _| u.shadow.props(*i).is_some());
             u.places_sent.retain(|i, _| shown.contains(i));
-            (u.serial, c)
+            u.closed.retain(|i| mounts.iter().any(|(m, _)| m == i));
+            let open = mounts.iter().any(|(i, s)| matches!(s, Surface::Window { .. }) && !u.closed.contains(i));
+            (u.serial, c, open)
         };
+        self.set_window_open(id, open);
         self.ui_images_follow(id);
         let name: Arc<str> =
             self.manifests.borrow().get(id).map_or_else(|| Arc::from(id.as_str()), |m| Arc::from(m.name.as_str()));
@@ -610,6 +628,7 @@ impl Services {
     /// A mod's UI given back (its stop): the UI thread told.
     pub fn ui_gone(&self, id: &ModId) {
         let gone = self.ui.borrow_mut().mods.remove(id);
+        self.set_window_open(id, false);
         if let (Some(u), Some(sink)) = (gone, self.ui_sink()) {
             sink.send(Msg::Gone(u.serial));
         }
@@ -632,6 +651,23 @@ impl Services {
         }
         if taken.is_empty() {
             return;
+        }
+        // (a window the player closed, or whose lifetime ran out, stays mounted, not drawn: closed until its mod mounts
+        // it again)
+        let mut shut = Vec::new();
+        let closes =
+            |k: game_ui::events::Kind| matches!(k, game_ui::events::Kind::Close | game_ui::events::Kind::Expire);
+        for e in taken.iter().filter(|e| closes(e.kind)) {
+            let mut g = self.ui.borrow_mut();
+            let Some((id, u)) = g.mods.iter_mut().find(|(_, u)| u.serial == e.mod_serial) else { continue };
+            if u.shadow.mounts().any(|(i, s)| i == e.node && matches!(s, Surface::Window { .. }))
+                && u.closed.insert(e.node)
+            {
+                shut.push((id.clone(), u.window_open()));
+            }
+        }
+        for (id, open) in shut {
+            self.set_window_open(&id, open);
         }
         {
             // (an engine tree's events kept for it to take: it has no onEvents)
