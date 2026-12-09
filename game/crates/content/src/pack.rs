@@ -1199,9 +1199,9 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
         }
         _ => return Err(PackError::ActorParamNotDict { actor: s.from.clone() }),
     }
-    // every other line first, then the adds: what the others put (the copies their changes make too) is known
-    // before an add's files are copied out of its donor, and counted with the adds after it, the trees and the
-    // ActorParam
+    // every other line's files first, then the adds': what the others put (the copies their changes make too) is
+    // known before an add's files are copied out of its donor, and counted with the adds after it, the trees and the
+    // ActorParam. The references the lines set are set in the spec's order after (`sets`): a later line's wins.
     let trees = s.lines.iter().filter(|l| l.kind == LineKind::Tree).count();
     let mut adds_left: usize = adds.iter().flatten().flatten().map(|p| p.files.len()).sum();
     let mut add_bytes_left: usize = adds.iter().flatten().flatten().flat_map(|p| &p.files).map(|(_, n)| n).sum();
@@ -1209,9 +1209,11 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
         .lines
         .iter()
         .zip(adds)
-        .filter(|(l, _)| l.kind != LineKind::Tree)
-        .partition(|(l, _)| l.kind == LineKind::AddFrom);
-    for (l, add) in others.into_iter().chain(add_lines) {
+        .enumerate()
+        .filter(|(_, (l, _))| l.kind != LineKind::Tree)
+        .partition(|(_, (l, _))| l.kind == LineKind::AddFrom);
+    let mut sets: Vec<(usize, String, String)> = Vec::with_capacity(s.lines.len());
+    for (i, (l, add)) in others.into_iter().chain(add_lines) {
         let no_component = || PackError::NoComponent { actor: s.from.clone(), reference: l.reference.clone() };
         let (reference, value) = match l.kind {
             LineKind::Remove => {
@@ -1284,6 +1286,10 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
                 (used, value)
             }
         };
+        sets.push((i, reference, value));
+    }
+    sets.sort_by_key(|(i, ..)| *i);
+    for (_, reference, value) in sets {
         // a changed game actor's own reference takes its new value; a new actor's is added once
         if in_place && let Some(v) = comps.get_mut(&reference) {
             *v = Node::string(&value);

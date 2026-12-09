@@ -40,8 +40,10 @@ read). The builder copies the pack of the `from` actor and makes the changes:
   through a reference a change already set to a copy is that copy, changed again. None free: `pack.made_twice`;
 - **add**: `add-file` points a reference at a member the pack has; `add-from` copies another actor's component of that
   reference from its pack, with the files it needs (at most 32 adds an actor). Each add is planned first, its files by
-  name and size; the adds are put after every other line, and an add's files are read out of the donor only once the
-  pack is known to take them (512 writes with what is put, the later adds, the trees and the ActorParam; 256 MiB);
+  name and size. The changes' and the removals' files are put first, then the adds' (each read out of its donor a
+  second time, only once the pack is known to take it: 512 writes with what is put, the later adds, the trees and the
+  ActorParam; 256 MiB), then the trees'. The references the lines set are set in the spec's order, whatever order
+  their files were put in: of two lines setting one reference, the later one's value is the one kept;
 - **remove**: the reference set to `""` (at most 32). A removal is **refused** when the actor's own behaviour trees
   have a node whose name holds the component's word as a CamelCase word (`LiftableRef`: a node
   `QueryLiftableIsBindState`); the error names the node and its tree. The game's code may still use a component no tree
