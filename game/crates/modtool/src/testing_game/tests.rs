@@ -113,6 +113,11 @@ export default {
   "throws: null": async (game, assert) => {
     assert.throws(() => { throw null; }, new Error("want"));
   },
+  "throws: a function": async (game, assert) => {
+    const fn = () => {};
+    fn.message = "want";
+    assert.throws(() => { throw fn; }, { message: "want" });
+  },
   "rejects: undefined": async (game, assert) => {
     await assert.rejects(Promise.reject(undefined), new Error("want"));
   },
@@ -141,6 +146,7 @@ export default {
         ("throws: the same message, another name", Status::Failed),
         ("throws: the error", Status::Passed),
         ("throws: null", Status::Failed),
+        ("throws: a function", Status::Failed),
         ("rejects: undefined", Status::Failed),
         ("deepStrictEqual: two errors", Status::Failed),
         ("notDeepStrictEqual: two errors", Status::Passed),
