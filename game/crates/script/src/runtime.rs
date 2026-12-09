@@ -1485,7 +1485,15 @@ mod tests {
              const a = [];\n\
              Object.defineProperty(a, 'constructor', { value: { [Symbol.species]: function () { b.length = 2 ** 23; return []; } } });\n\
              let e = null; try { a.concat(b); } catch (x) { e = x; }\n\
-             if (!(e instanceof RangeError)) throw new Error('walked: ' + e);\n",
+             if (!(e instanceof RangeError)) throw new Error('walked: ' + e);\n\
+             const c = [], d = [];\n\
+             Object.defineProperty(d, 0, { get() { c.length = 2 ** 23; return 1; } });\n\
+             e = null; try { d.concat(c); } catch (x) { e = x; }\n\
+             if (!(e instanceof RangeError)) throw new Error('an element\\'s getter: walked: ' + e);\n\
+             const f = [1], g = [];\n\
+             Object.defineProperty(g, 0, { get() { f.length = 2 ** 23; return 2; } });\n\
+             const r = f.concat(g);\n\
+             if (r.length !== 2 || r[1] !== 2) throw new Error('an item copied before a getter lengthened it: ' + r.length);\n",
         );
     }
 
