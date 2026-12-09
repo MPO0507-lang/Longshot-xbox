@@ -87,7 +87,7 @@ pub(crate) fn save_progress(profile: &Path, a: &SaveProgressArgs) -> Result<Valu
     let stats: Vec<Value> = c
         .stat_names
         .iter()
-        .map(|n| json!({ "name": n, "value": c.stats.get(n).and_then(|h| s.values.get(h)) }))
+        .map(|n| json!({ "key": n, "value": c.stats.get(n).and_then(|h| s.values.get(h)) }))
         .collect();
     // (the slot's caption, beside its save: where the save was made, for the file list)
     let mut head = vec![];
@@ -242,8 +242,8 @@ mod tests {
         // the areas in story order, the totals' values in this save, the needs' words, each line's test
         assert_eq!(keys(&r, "areas").len(), progress::AREA_ORDER.len());
         assert_eq!(r["areas"][0], json!({ "key": "KokiriForest", "name": r["places"]["KokiriForest"] }));
-        assert_eq!(r["stats"][0], json!({ "name": "PlayerStatus.MPMax", "value": null }), "a value the save lacks");
-        assert_eq!(r["stats"][1], json!({ "name": "PlayerStatus.MaxLife", "value": 12 }), "the save's value");
+        assert_eq!(r["stats"][0], json!({ "key": "PlayerStatus.MPMax", "value": null }), "a value the save lacks");
+        assert_eq!(r["stats"][1], json!({ "key": "PlayerStatus.MaxLife", "value": 12 }), "the save's value");
         assert_eq!(fr["words"]["or"], json!(["ou"]));
         assert!(r["words"]["adult_only"].as_array().unwrap().contains(&json!("hookshot")));
         assert_eq!(cliff["test"], "bool IsTreasureBoxOpen.15856256242099990922 0");
@@ -251,8 +251,11 @@ mod tests {
         assert_eq!(fall["placements"], json!([format!("{:016x}", 16129198288828948135u64)]), "a key's placement");
         assert_eq!(cliff["placements"], json!(["dc0cbd0ac9f0b18a"]), "a chest's placement");
         let item = &progress::CATALOGUE.as_ref().unwrap().items[index(CLIFF)];
-        assert_eq!((&cliff["needs_tests"], &cliff["effects"]), (&json!(item.needs_text), &json!(item.effects)));
-        assert!(!item.effects.is_empty() && cliff["needs"] != cliff["needs_tests"], "the catalogue's, not the text");
+        assert_eq!(cliff["effects"], json!(item.effects));
+        assert!(!item.effects.is_empty());
+        // (a line with needs: the catalogue's tests, as catalogue() gives them)
+        let poe = "chest.hyrule_field.north_poe_chest";
+        assert_eq!(lines[index(poe)]["needs_tests"], json!([[["bool IsGet.Weapon_Sword_Master 0"]]]));
         assert_eq!(r["saved_area"], Value::Null, "no caption");
         let mut caption = vec![0u8; 800];
         caption[..4].copy_from_slice(&[4, 3, 2, 1]);

@@ -59,7 +59,8 @@ of `catalogue()` says, `textKey` the key of its name for `text`. `chapters`: the
 them). `kinds`: the kinds of lines in the order an area shows them, each with `rewardInName`, true when its lines say \
 what they give by their kind or name (a Piece of Heart, a token). `rewards`: the kinds of reward in a filter's order, \
 the last (`other`) taking what no other fits. `stats`: the flags of the totals the game keeps (hearts, magic, Pieces \
-of Heart, tokens, rupees), `{ key }` alone: the flag's name, read with `flags.get`. `needsWords`: the words the lines' needs texts use, each text \
+of Heart, tokens, rupees), `{ key }` alone: the flag's name, read with `flags.get`. `needsWords`: the words the \
+lines' needs texts use, each text \
 (`needs.<key>`) lower case with `|` between them: `adult_only` and `child_only` the items only one age uses, \
 `adult_has` what an adult has had since the way to the Master Sword, `adult` and `child` the words a needs text ends \
 with after ` · ` for an age, `or` the word between two ways. Counts the catalogue does not keep (enemies defeated, \

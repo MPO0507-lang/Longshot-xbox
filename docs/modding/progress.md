@@ -55,14 +55,15 @@ for (const k of kinds) {
 `lists()` gives the catalogue's lists, each in the order the game's Progress shows them, the same for the whole run;
 each entry is `{ key, textKey }`, `key` what a line says and `textKey` the key of its name for `text`:
 
-- `chapters`: the story's chapters (`key` is a line's `chapter`, a number from 0); `places`: every key a line's `place` or `area`
-  can be; `areas`: the game's areas in the order the story reaches them (an area not listed comes after them).
+- `chapters`: the story's chapters (`key` is a line's `chapter`, a number from 0); `places`: every key a line's
+  `place` or `area` can be; `areas`: the game's areas in the order the story reaches them (an area not listed comes
+  after them).
 - `kinds`: the kinds of lines in the order an area shows them, each with `rewardInName` (its lines say what they give
   by their kind or name: a Piece of Heart, a token); `rewards`: the kinds of reward in a filter's order, the last
   (`other`) taking what no other fits.
 - `stats`: the flags of the totals the game keeps (hearts, magic, Pieces of Heart, tokens, rupees), `{ key }` alone,
-  the flag's name, read with `flags.get` (`longshot/game`). A count the catalogue does not keep, such as the enemies defeated
-  (`DefeatedEnemyNum.<enemy>`), is a flag as well, read by its name the same way.
+  the flag's name, read with `flags.get` (`longshot/game`). A count the catalogue does not keep, such as the enemies
+  defeated (`DefeatedEnemyNum.<enemy>`), is a flag as well, read by its name the same way.
 - `needsWords`: the words the needs texts use, each text (`needs.<key>`) lower case with `|` between them, in the
   language asked: `adult_only` and `child_only` (items only one age uses), `adult_has` (what an adult has had since
   the way to the Master Sword), `adult` and `child` (the words a needs text ends with after ` · ` for an age) and `or`

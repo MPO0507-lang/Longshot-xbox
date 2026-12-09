@@ -432,8 +432,8 @@ static STRINGS: [LazyLock<HashMap<String, String>>; 2] = [
 ];
 
 /// A text of the catalogue by its key (a line's id for its name, `<id>.reward`, `<id>.needs`, `<id>.detail`,
-/// `chapter.<n>`, `place.<key>`, `kind.<key>`, `reward.<key>`, `needs.<word>`), in `language` (`fr`, `pt-BR`: the language, else its
-/// part before `-`), in English when that language does not have it; `None` for a key no language has.
+/// `chapter.<n>`, `place.<key>`, `kind.<key>`, `reward.<key>`, `needs.<word>`), in `language` (`fr`, `pt-BR`: the
+/// language, else its part before `-`), in English when that language does not have it; `None` for a key no language has.
 pub fn text(language: &str, key: &str) -> Option<&'static str> {
     let base = language.split('-').next().unwrap_or(language);
     let at = LANGUAGES.iter().position(|l| *l == language).or_else(|| LANGUAGES.iter().position(|l| *l == base));
@@ -536,7 +536,8 @@ const CAPTION_SCENE: std::ops::Range<usize> = 684..748;
 
 /// The area a save was made in, from the start of its slot's `caption.sav` (its first [`CAPTION_READ`] bytes): its
 /// scene's area key (`Graveyard`, a key of the places). None for a file too short, of another layout (it starts
-/// `04 03 02 01`, its scene is printable ASCII: as the host's `caption_json` reads it) or without a scene.
+/// `04 03 02 01`, its scene is printable ASCII: the host's `caption_json` checks the same, and its map's name and a
+/// file of 1400 bytes as well) or without a scene.
 pub fn caption_area(d: &[u8]) -> Option<String> {
     let raw = d.get(CAPTION_SCENE).filter(|_| d.starts_with(&[4, 3, 2, 1]))?;
     let scene = &raw[..raw.iter().position(|&b| b == 0).unwrap_or(raw.len())];
