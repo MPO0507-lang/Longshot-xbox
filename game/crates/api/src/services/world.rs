@@ -713,7 +713,27 @@ impl WorldApi for Services {
                 ));
             }
         }
-        self.travel_queue(cx, game_core::travel::ask_teleport_at(i, start), false, promise);
+        // (the actor that starts its event: a doorway's entrance actor, as at the game's own doors)
+        let starter = match options.starter.as_deref() {
+            None => None,
+            Some(key) => {
+                let Some(h) = key_handle(key) else {
+                    let shown: String = key.chars().take(40).collect();
+                    return Err(ApiError::argument(format!(
+                        "options.starter {shown:?} is no actor's key (actors.list's `key`)"
+                    )));
+                };
+                let Some(a) = game_core::actors::find(cx.main()?, h) else {
+                    resolve::world_travel(
+                        promise,
+                        travel_json(false, None, Some("its starter actor is not listed now")),
+                    );
+                    return Ok(());
+                };
+                Some(game_core::actors::ActorRef { address: a.address, serial: a.serial })
+            }
+        };
+        self.travel_queue(cx, game_core::travel::ask_teleport_from(i, start, starter), false, promise);
         Ok(())
     }
 

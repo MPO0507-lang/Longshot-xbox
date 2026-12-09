@@ -22,6 +22,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use guest::GuestCtx;
 use host_sys::log;
 
+use crate::actors::ActorRef;
 use crate::call::travel as calls;
 use crate::flags::{FlagKind, GameData};
 use crate::layout::travel as layout;
@@ -584,6 +585,8 @@ struct Teleport {
     age_wait: Option<AgeWait>,
     /// The start position the last request named in place of its destination's (sent again with it).
     start: Option<&'static str>,
+    /// The starter the last request named in place of Link (sent again with it).
+    starter: Option<ActorRef>,
 }
 
 /// What Link's update keeps for travel: the teleport's state, the guest memory of its strings, and the refreshes'
@@ -625,6 +628,7 @@ impl Traveller {
                 pending: None,
                 age_wait: None,
                 start: None,
+                starter: None,
             },
             strings: 0,
             inventory_next: 0,
@@ -642,19 +646,22 @@ impl Traveller {
     /// (`actor` is his, the event's starter). What the request's answer is, is only logged and kept for the
     /// follow-up: [`Sent::accepted`].
     pub fn teleport(&mut self, g: &mut GuestCtx<'_>, actor: u64, index: usize) -> Result<Sent, Refusal> {
-        self.teleport_as(g, actor, index, None, None)
+        self.teleport_as(g, actor, index, None, None, None)
     }
 
     /// [`Self::teleport`], arriving at the start position `start` of the map in place of the destination's own
-    /// (`world.travel`'s `start`; [`ask_teleport_at`]).
+    /// (`world.travel`'s `start`; [`ask_teleport_at`]), the event started by `starter` in place of Link when it names
+    /// an actor still there (`world.travel`'s `starter`: a doorway's entrance actor, whose anchors the game's leaving
+    /// event walks Link to, as the game's own doors start it).
     pub fn teleport_at(
         &mut self,
         g: &mut GuestCtx<'_>,
         actor: u64,
         index: usize,
         start: Option<&'static str>,
+        starter: Option<ActorRef>,
     ) -> Result<Sent, Refusal> {
-        self.teleport_as(g, actor, index, None, start)
+        self.teleport_as(g, actor, index, None, start, starter)
     }
 
     /// [`teleport`](Self::teleport), to the map of the age `child` says, or of Link's own when `None`, arriving at the
@@ -666,6 +673,7 @@ impl Traveller {
         index: usize,
         child: Option<bool>,
         start: Option<&'static str>,
+        starter: Option<ActorRef>,
     ) -> Result<Sent, Refusal> {
         let d = destination(index).ok_or(Refusal::NoSuchDestination)?;
         let now = host_sys::time::now_ns();
@@ -715,7 +723,13 @@ impl Traveller {
 
         let event = teleport_event();
         let with_starter = teleport_with_starter();
-        let sent = send_request(g, events, event, with_starter.then_some(actor), |arg| {
+        // (the starter named, when it is still that actor: else Link, and said)
+        let named = starter.filter(|&r| crate::events::starter_here(r));
+        if starter.is_some() && named.is_none() {
+            log::info("cheats: teleport: its starter actor is gone: Link starts it");
+        }
+        let starter_actor = named.map_or(actor, |r| r.address);
+        let sent = send_request(g, events, event, with_starter.then_some(starter_actor), |arg| {
             event_arg(arg, "NextBanc", EventArg::Text(strings))
                 && event_arg(arg, "NextStartPos", EventArg::Text(strings + layout::STRINGS_START_AT))
                 && event_arg(arg, "BootEventName", EventArg::Text(strings + layout::STRINGS_BOOT_AT))
@@ -750,14 +764,16 @@ impl Traveller {
         self.last.destination = index;
         self.last.pending = ok.then_some(to.map);
         self.last.start = start;
+        self.last.starter = starter;
         self.last.answer = answer;
         self.last.age_wait = None;
         log::info(&format!(
-            "cheats: teleport {age} to {} at {} (boot {}, event {event}, starter {}): request {}, result {answer:#x}",
+            "cheats: teleport {age} to {} at {} (boot {}, event {event}, starter {}{}): request {}, result {answer:#x}",
             to.map,
             to.start,
             to.boot,
             u8::from(with_starter),
+            if named.is_some() { ", an actor's" } else { "" },
             if ok { "sent" } else { "not built" },
         ));
         if ok { Ok(Sent { map: to.map, accepted: answer != 0 }) } else { Err(Refusal::NotBuilt) }
@@ -788,7 +804,7 @@ impl Traveller {
             if child { "child" } else { "adult" },
             if child { "adult" } else { "child" },
         ));
-        let sent = self.teleport_as(g, actor, target, Some(!child), None).inspect_err(|_| {
+        let sent = self.teleport_as(g, actor, target, Some(!child), None, None).inspect_err(|_| {
             log::info("cheats: age toggle not made, the map change was not requested");
         })?;
         if sent.accepted {
@@ -853,9 +869,9 @@ impl Traveller {
                  sending it again"
             ));
             self.last.requested_at = 0;
-            let (destination, start) = (self.last.destination, self.last.start);
+            let (destination, start, starter) = (self.last.destination, self.last.start, self.last.starter);
             let wait = self.last.age_wait.take();
-            let sent = self.teleport_as(g, actor, destination, wait.map(|w| w.child), start);
+            let sent = self.teleport_as(g, actor, destination, wait.map(|w| w.child), start, starter);
             self.last.resent = true; // (teleport set it for a new request: this one is the same)
             match sent {
                 Ok(sent) if sent.accepted => {
@@ -1147,8 +1163,9 @@ pub struct Ticket(pub i32);
 /// What was asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ask {
-    /// A teleport to the destination of that number, at the start position named (`None`: the destination's own).
-    Teleport(usize, Option<&'static str>),
+    /// A teleport to the destination of that number, at the start position named (`None`: the destination's own),
+    /// its event started by the actor named (`None`: Link).
+    Teleport(usize, Option<&'static str>, Option<ActorRef>),
     /// The age switch, to the adult (`true`) or the child. The age wanted is checked when it is taken (the asker's
     /// sample of Link's age can be old): Link already that age, nothing is done.
     Age {
@@ -1266,11 +1283,18 @@ pub fn ask_teleport(index: usize) -> Option<Ticket> {
 /// `start`), in place of the destination's own: as [`ask_teleport`]. `None` for no such destination, or a name that
 /// is no start position's (empty, longer than [`START_NAME_MAX`], a character other than a letter, a digit or `_`).
 pub fn ask_teleport_at(index: usize, start: Option<&str>) -> Option<Ticket> {
+    ask_teleport_from(index, start, None)
+}
+
+/// [`ask_teleport_at`], the event started by `starter` in place of Link (`world.travel`'s `starter`: a doorway's
+/// entrance actor, as the game's own doors start the leaving event, which walks Link to that door's anchors). An
+/// actor gone by the time it is taken leaves Link to start it.
+pub fn ask_teleport_from(index: usize, start: Option<&str>, starter: Option<ActorRef>) -> Option<Ticket> {
     let start = match start {
         None => None,
         Some(s) => Some(start_name(s)?),
     };
-    destination(index).is_some().then(|| ask(Ask::Teleport(index, start)))
+    destination(index).is_some().then(|| ask(Ask::Teleport(index, start, starter)))
 }
 
 /// A start position's name, at most this long.
@@ -2101,14 +2125,14 @@ mod tests {
     #[test]
     fn the_queue_keeps_one_ask_and_its_outcome() {
         let mut q = BridgeQueue::new();
-        let first = q.ask(Ask::Teleport(2, None));
+        let first = q.ask(Ask::Teleport(2, None, None));
         let second = q.ask(Ask::Age { adult: true });
         assert_eq!(q.state(first), TicketState::Gone, "replaced by a later ask");
         assert_eq!(q.state(second), TicketState::Waiting);
         assert_eq!(q.take(), Some((second, Ask::Age { adult: true })));
         assert_eq!(q.take(), None);
         assert_eq!(q.state(second), TicketState::Waiting, "being taken");
-        let third = q.ask(Ask::Teleport(5, None));
+        let third = q.ask(Ask::Teleport(5, None, None));
         q.finish(second, Outcome::AlreadyThatAge);
         assert_eq!(q.state(second), TicketState::Done(Outcome::AlreadyThatAge));
         q.cancel(third);
@@ -2127,10 +2151,23 @@ mod tests {
         assert_eq!(start("Bad Name"), None, "a start's name is letters, digits and _");
         assert_eq!(start(&"x".repeat(START_NAME_MAX + 1)), None);
         let mut q = BridgeQueue::new();
-        let t = q.ask(Ask::Teleport(3, start("FromCinderHall")));
-        assert_eq!(q.take(), Some((t, Ask::Teleport(3, Some("FromCinderHall")))));
+        let t = q.ask(Ask::Teleport(3, start("FromCinderHall"), None));
+        assert_eq!(q.take(), Some((t, Ask::Teleport(3, Some("FromCinderHall"), None))));
         assert_eq!(ask_teleport_at(usize::MAX, Some("Gate")), None, "no such destination");
         assert_eq!(ask_teleport_at(0, Some("no good")), None, "no start's name");
+    }
+
+    #[test]
+    fn a_travel_may_name_the_actor_that_starts_its_leaving_event() {
+        // (the game's doors start the leaving event themselves, and it walks Link to their anchors through the
+        // doorway; started by Link, who has no door, it walked him toward the map's origin: world.travel's starter,
+        // a doorway's entrance actor, kept with the ask and taken with it)
+        let door = ActorRef { address: 0x5000_0000, serial: 7 };
+        let mut q = BridgeQueue::new();
+        let t = q.ask(Ask::Teleport(3, start_name("FromChamber"), Some(door)));
+        assert_eq!(q.take(), Some((t, Ask::Teleport(3, Some("FromChamber"), Some(door)))));
+        assert_eq!(ask_teleport_from(usize::MAX, None, Some(door)), None, "no such destination");
+        assert!(!crate::events::starter_here(door), "an address that is no game actor's: Link starts it");
     }
 
     #[test]

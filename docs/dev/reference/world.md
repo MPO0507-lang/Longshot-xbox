@@ -215,7 +215,11 @@ map, why }` once sent (with `why` when the event manager did not take it), not d
 travel, or not taken within 1,800 frames (30 s at 60: Link was not in play). Link arrives at the map's first entrance,
 or at the start position `options.start` names: the request's `NextStartPos` is that name in place of the
 destination's (`game_core::travel::ask_teleport_at`, `Ask::Teleport`'s start, kept with the request so the follow-up's
-second send names it too). The name is checked as a start's (letters, digits, `_`, at most 64), not against the map.
+second send names it too). The name is checked as a start's (letters, digits, `_`, at most 64), not against the map. `options.starter`
+(an actor's key) starts the event in place of Link, as a door starts it at the game's own doors: the leaving event
+walks Link to the `FieldDungeonEntranceGo` anchor linked to its starter (a mod's map's door: its start's `go`,
+[content](content.md#maps)); started by Link, it walks him toward the map's origin. The actor is checked when the
+travel is taken (`game_core::events::starter_here`): gone by then, Link starts it, and the log says so.
 
 ## The world's state
 

@@ -198,12 +198,14 @@ What `content.map` writes and why, as game runs showed (a mod's map, `maptest` r
   only its `StartPos` stays black and silent. Each start gets one in the static file: a
   `FieldAndDungeonEntranceEventRequestActor` named as the start (its way back out to the same arrival), linked
   (`Reference`) to two `DestinationAnchor`s, `FieldDungeonEntranceGo` and `HorsePos`.
-- **Leaving walks Link to a door's `FieldDungeonEntranceGo`.** The leaving event (`Dm_SY_BancChangeGo`, what a travel
-  plays) walks Link toward a `FieldDungeonEntranceGo` anchor while the screen fades out. The game's maps place it
-  through the doorway, metres behind the arrival (Kakariko's: 8 to 28 m behind each `StartPos`, read from its Banc
-  files), so Link walks on into the door. An anchor at the arrival itself (a start without `go`) turned him round
-  and walked him back out of the mine's mouth he had just walked into (Flame of Hope, 2026-12-08). A start's `go`
-  places it.
+- **Leaving walks Link to his door's `FieldDungeonEntranceGo`.** The leaving event (`Dm_SY_BancChangeGo`, what a
+  travel plays) walks Link toward the `FieldDungeonEntranceGo` anchor linked to the event's starter while the screen
+  fades out: at the game's doors the starter is the door itself, and its anchor is through the doorway, metres behind
+  the arrival (Kakariko's: 8 to 28 m behind each `StartPos`, read from its Banc files), so Link walks on into the door.
+  A start's `go` places its door's anchor; `world.travel`'s `starter` names the door that starts the event (the
+  doorway's entrance actor, named as the start). Started by Link (no door, no link), the event walked him toward the
+  map's origin, whatever way he was going: the yaw he took matched the origin's to a tenth of a degree from the
+  kids' hole, the mine's mouth and the Goron Chamber's doorframe (Flame of Hope, 2026-12-08).
 - **Placed actors do not collide.** A static actor's collision is the one its map's compound body holds for it (the
   game bakes every static actor's shape into the map's `Phive/StaticCompoundBody` file), so the game's floor pieces,
   blocks and scaled invisible walls (`FldObj_AirWall_*`) placed in a mod's map hold nothing, static or dynamic; an

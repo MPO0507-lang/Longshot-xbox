@@ -504,6 +504,7 @@ impl Tools {
         let mut bridge: Option<Ticket> = None;
         let mut bridge_adult: Option<bool> = None;
         let mut bridge_start: Option<&'static str> = None;
+        let mut bridge_starter: Option<crate::actors::ActorRef> = None;
         if code == 0
             && let Some((ticket, ask)) = travel::take()
         {
@@ -513,9 +514,10 @@ impl Tools {
                     code = AGE_ACTION;
                     bridge_adult = Some(adult);
                 }
-                Ask::Teleport(i, start) => {
+                Ask::Teleport(i, start, starter) => {
                     code = Action::Teleport(i).code();
                     bridge_start = start;
+                    bridge_starter = starter;
                 }
             }
         }
@@ -530,6 +532,7 @@ impl Tools {
         if code != live {
             bridge_adult = None; // (the recording's age switch: a switch, as it was taken)
             bridge_start = None; // (the recording's teleport: to its destination's own start)
+            bridge_starter = None;
         }
         // (what the game took, for an input recording: not an age switch to the age Link has)
         let mut taken = code;
@@ -560,7 +563,7 @@ impl Tools {
                 }
             }
             Some(Action::Teleport(i)) => {
-                let r = self.travel.teleport_at(g, actor, i, bridge_start);
+                let r = self.travel.teleport_at(g, actor, i, bridge_start, bridge_starter);
                 if let Some(t) = bridge {
                     travel::finish(t, Outcome::of(r));
                 }

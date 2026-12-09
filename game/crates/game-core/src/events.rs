@@ -160,7 +160,7 @@ fn finish(q: &mut Queue, ticket: i32, outcome: Outcome) {
 
 /// Whether the starter named is still that actor: a game actor there, its serial the one asked with, not being
 /// deleted.
-fn starter_here(r: ActorRef) -> bool {
+pub(crate) fn starter_here(r: ActorRef) -> bool {
     crate::actors::is_game_actor(r.address)
         && actor_layout::SERIAL.read(r.address) == Some(r.serial)
         && actor_layout::STATE
