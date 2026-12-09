@@ -12,7 +12,7 @@ use std::thread::LocalKey;
 
 use game_sites::SiteCx;
 use host_sys::ctx::Ctx;
-use native_hook::{Regs, Stock};
+use native_hook::Regs;
 
 use crate::ffi::{self, WorldBoxCall};
 use crate::layout::{BOX_BYTES, CONSTANTS_CELL, WORLDBOX_BOX_X, WORLDBOX_FN, WORLDBOX_SHAPE_X, WORLDBOX_TRANSFORM_X};
@@ -37,9 +37,6 @@ impl Whole for WorldBox {
         &INSIDE
     }
     /// (not wired: lib.rs's `UNWIRED`)
-    fn stock() -> Option<&'static Stock> {
-        None
-    }
     fn answer<const CHECK: bool>(c: &Ctx) -> Result<Done, Reason> {
         let call = WorldBoxCall {
             shape: c.x[WORLDBOX_SHAPE_X],

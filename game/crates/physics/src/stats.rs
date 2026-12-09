@@ -101,8 +101,6 @@ pub(crate) enum S {
 pub(crate) enum Reason {
     /// The float-mode gate: FPCR other than its default but FZ.
     Gate,
-    /// `HOS_AB`'s side 1, which runs the switch off.
-    Ab,
     /// A region the routine may write in the game's loaded image.
     Output,
     /// A value the hook reads for the kernel (a data cell, a stack argument, a field) not readable.
@@ -116,15 +114,13 @@ pub(crate) enum Reason {
     /// The module's data a kernel follows may have been changed by a code mod (or the host cannot tell).
     #[cfg_attr(not(test), allow(dead_code, reason = "used by offline hooks"))]
     Patched,
-    /// An ExeFS patch of the build may write the code the piece stands in for (or the host cannot tell).
-    Code,
     /// The kernel's reason, by its code (the contact set-up's `why`; the others' answer, negated).
     Kernel(i32),
 }
 
 const NAMED: usize = 6;
 /// The hook's own reasons.
-const HOOK_REASONS: usize = 8;
+const HOOK_REASONS: usize = 6;
 /// The most codes a kernel has ([`ffi::BODYBOX_WHY`]).
 const KERNEL_CODES: usize = 8;
 /// The hook's reasons, then one a kernel code, then the codes outside the kernel's list.
@@ -136,13 +132,11 @@ impl Reason {
         NAMED
             + match self {
                 Reason::Gate => 0,
-                Reason::Ab => 1,
-                Reason::Output => 2,
-                Reason::Range => 3,
-                Reason::Stack => 4,
-                Reason::Overlap => 5,
-                Reason::Patched => 6,
-                Reason::Code => 7,
+                Reason::Output => 1,
+                Reason::Range => 2,
+                Reason::Stack => 3,
+                Reason::Overlap => 4,
+                Reason::Patched => 5,
                 Reason::Kernel(k) => {
                     HOOK_REASONS + usize::try_from(k).ok().filter(|&k| k < KERNEL_CODES).unwrap_or(KERNEL_CODES)
                 }
@@ -152,15 +146,13 @@ impl Reason {
     fn why(k: Piece, slot: usize) -> Why {
         let (what, cls) = match slot - NAMED {
             0 => ("gate: FPCR", Class::Call),
-            1 => ("HOS_AB: the switch's side off", Class::Call),
-            2 => ("memory: a region the routine writes in the game's image", Class::Call),
-            3 => ("memory: a value the hook reads for the kernel not readable", Class::Call),
-            4 => {
+            1 => ("memory: a region the routine writes in the game's image", Class::Call),
+            2 => ("memory: a value the hook reads for the kernel not readable", Class::Call),
+            3 => {
                 ("stack: the frame below the stack pointer misaligned, outside the window or in the image", Class::Call)
             }
-            5 => ("memory: a value the hook reads where the routine writes first", Class::Call),
-            6 => ("module data a code mod may have changed, or the host cannot tell", Class::Call),
-            7 => ("patched or unknown code", Class::Call),
+            4 => ("memory: a value the hook reads where the routine writes first", Class::Call),
+            5 => ("module data a code mod may have changed, or the host cannot tell", Class::Call),
             c => {
                 let names = k.kernel_why();
                 (names.get(c - HOOK_REASONS).copied().unwrap_or(ffi::NO_REASON), Class::Kernel)

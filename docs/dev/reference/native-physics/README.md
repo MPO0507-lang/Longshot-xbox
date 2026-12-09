@@ -40,8 +40,9 @@ every trial; medians) finds one more piece slower, the hook's own cost and the g
 - world box: slower (51.30 against 43.00 ns a call, the production hook against `main` @ `fe0f4577d`'s lift), left
   unwired.
 
-Each piece has its own kernel and Rust module. The installed pieces also have rows in `lib.rs`'s `ENGINE` and
-`game/sites/sites.toml`. The tolerance test of three vectors (f_803be11c) was given a kit too; it measured slower
+Each piece has its own kernel and Rust module. The wired pieces also have native rows in `game/sites/sites.toml`
+(`native = "physics"`), an adapter in `kernels/physics_native.c` that the lift's wrapper of the routine calls directly,
+and a check entry in `lib.rs` ([native pieces](../hooks.md#native-pieces)). The tolerance test of three vectors (f_803be11c) was given a kit too; it measured slower
 than main's lift and is not in this change (neither its kit nor a kernel).
 
 ## What a hook hands back
@@ -92,8 +93,9 @@ commit a page, and a word they cannot copy declines the call (the crate's README
 and where it is in the supported build. Each signature is the routine's first reads of its arguments (at most four
 words, each found once in the image). The vertex box's and the EPA box's guard is the initial bound's address being
 formed (two words: the page's, its page bits masked, and the low bits'). An unwired piece has no row. An ExeFS patch that changes any of those words is refused by the clash check, as for the other rows.
-The callbacks in `src/layout.rs` name addresses from the supported build, and only that build installs them.
-With `HOS_NATIVE_PHYSICS=0`, the sites run lifted and each site still checks its flag.
+The adapters and hooks name addresses from the supported build (`src/layout.rs`), and the lift writes the wired
+pieces' wrappers in that build alone (the rows' `builds.e0f3ccfa`). With `HOS_NATIVE_PHYSICS=0` the area's byte is 0:
+each wrapper tests it and runs the routine's own body.
 
 ## The float status
 
@@ -229,9 +231,8 @@ The checks are not in this repository: they need a dump of the game.
 
 ## Open points
 
-- Patched code runs translated: a wired piece answers only while no ExeFS patch of the build may write a byte of its
-  routine or of a routine its kernel absorbs (the crate's README, "Code mods"). The unwired pieces name no code yet:
-  each is wired with it.
+- Patched code runs translated: the lift writes a wired piece's wrapper only where no ExeFS patch of the build writes a
+  byte of its routine or of a routine it reaches by a direct call or a tail call (the crate's README, "Code mods").
 - Check mode runs each kernel on private copies of the memory it is given (`src/shadow.rs`), so the lifted routine
   always runs on memory as the call found it; a call whose regions cannot all be copied is not counted as compared.
 - A Linux build and run remain open.

@@ -1,10 +1,10 @@
 //! Build e0f3ccfa's addresses and the guest fields the hooks read (docs/dev/reference/hooks.md: a callback naming an
 //! address belongs to the build whose table names its site; a second build's table brings its own values for these).
+//! The wired pieces are native rows located in that build alone (`builds.e0f3ccfa`): the lift writes their wrappers in
+//! no other build. Their adapters' copy of the values they use is `kernels/physics_native.c`'s, held to these by the
+//! tests.
 //! Each routine takes its arguments in the AArch64 calling convention's registers (x0 up, s0, the stack); the fields
 //! are those the kits' interfaces name by meaning (docs/dev/reference/native-physics/).
-
-/// The game build these addresses and fields are of: the hooks are installed only in it.
-pub(crate) const BUILD: &str = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
 
 // ---- the routines, run whole from their callbacks in check mode ----
 
@@ -30,16 +30,6 @@ pub(crate) const RELXF_FN: u64 = 0x8170_36a0;
 /// The triangle set-up of the narrow phase: `physics.triangle`'s.
 #[cfg(test)]
 pub(crate) const TRIANGLE_FN: u64 = 0x8017_1a90;
-
-// ---- the code each wired piece stands in for (address, bytes): its routine and every routine its kernel absorbs (none
-// of them calls back through the game). A hook answers only while no ExeFS patch of the build writes a byte of them
-// (native-hook's `Stock`). The lengths are the lift's function table's (`scripts/re.py fn`: each routine one run,
-// its instructions times 4) ----
-
-/// The vertex box: `f_81746440`, 124 instructions, a leaf.
-pub(crate) const VBOX_CODE: [(u64, u64); 1] = [(VBOX_FN, 124 * 4)];
-/// The EPA box: `f_8170a4e0`, 119 instructions, a leaf.
-pub(crate) const EPABOX_CODE: [(u64, u64); 1] = [(EPABOX_FN, 119 * 4)];
 
 // ---- the module's data the kernels are given (read at each call, never pinned) ----
 

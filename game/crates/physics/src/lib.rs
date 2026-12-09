@@ -1,12 +1,15 @@
 //! `HOS_NATIVE_PHYSICS`: routines of the game's physics (Havok's narrow phase, solver and broadphase boxes) on host
-//! code, bit for bit. On by default. `HOS_NATIVE_PHYSICS=0` runs the installed pieces ([`ENGINE`]) lifted.
-//! [`UNWIRED`] lists the other kernels, whose routines run lifted in every mode.
+//! code, bit for bit. On by default. `HOS_NATIVE_PHYSICS=0` runs the wired pieces ([`WIRED`]) lifted. [`UNWIRED`]
+//! lists the other kernels, whose routines run lifted in every mode.
 //!
 //! Each kernel (`kernels/physics_*.c`) was written from a behavioural spec in docs/dev/reference/native-physics/.
-//! An installed piece hooks a whole function at its entry and can return from it, and answers only while its code is
-//! the game's own: where an ExeFS patch of the build may write a byte of the routine or of a routine its kernel absorbs
-//! (`layout.rs`'s `*_CODE`), or the host cannot tell, the call runs translated (native-hook's README, "Patched code runs
-//! translated").
+//! A wired piece answers a whole function, called directly by the lift: its site row is a native one (`native =
+//! "physics"`), so the lift writes the routine as a thin wrapper that reads the area's byte ([`hos_native_physics`]) and
+//! calls the piece's adapter (`kernels/physics_native.c`, C over native-hook's `include/native_hook.h`) or its check
+//! entry, and runs the routine's own body when the call is declined. The lift writes that wrapper only in the build the
+//! row's entry names (`builds.e0f3ccfa`, whose addresses `layout.rs` holds) and only where the routine's code and every
+//! routine its kernel absorbs is the game's own: an ExeFS patch of the build over any of it leaves the routine
+//! translated alone (native-hook's README, "Patched code runs translated"). Nothing of that is asked during the run.
 //!
 //! | piece | routine | what | module |
 //! |---|---|---|---|
@@ -26,24 +29,26 @@
 //! by routine). The pieces leave nothing below the stack pointer that later code reads: five have no frame;
 //! for the world box, the body box update and the contact set-up no reader of their frames' bytes was found.
 //!
-//! Each hook is a hook site (docs/dev/reference/hooks.md): the `physics.*` rows of `game/sites/sites.toml`. The
-//! callbacks are engine callbacks ([`callbacks`], installed at start by `game_core::engine`).
+//! Each piece is a hook site (docs/dev/reference/hooks.md): the `physics.*` rows of `game/sites/sites.toml`, the wired
+//! ones native rows. The switch is read once at start ([`start`], from `game_core::engine::install`) into the area's
+//! byte, which every wrapper reads:
 //!
-//! - `HOS_NATIVE_PHYSICS=0`: no callback is installed: every call runs lifted, as without this.
-//! - unset or `1`: a call on the host when its kernel can give the game's bits, else lifted. `HOS_AB` may flip it to
-//!   lifted within a run ([`ab_off`]).
-//! - `check`: the kernel run on private copies of the memory ([`shadow`]), the lifted code run for real on memory the
-//!   kernel never touched, and both compared at the routine's return (every byte of every destination the routine may
-//!   write, found from its arguments; x0 where the routine sets it; the callee-saved registers; FPSR). The lifted
-//!   result is the one kept. Slow: for a look in the game.
+//! - `HOS_NATIVE_PHYSICS=0` (byte 0): every call runs lifted, as without this.
+//! - unset or `1` (byte 1): a call on the host when its kernel can give the game's bits, else lifted. `HOS_AB` may flip
+//!   the byte within a run (`HOS_AB=HOS_NATIVE_PHYSICS=0`: the host's A/B writes it at each change of side).
+//! - `check` (byte 2): the kernel run on private copies of the memory ([`shadow`]), the lifted code run for real on
+//!   memory the kernel never touched, and both compared at the routine's return (every byte of every destination the
+//!   routine may write, found from its arguments; x0 where the routine sets it; the callee-saved registers; FPSR). The
+//!   lifted result is the one kept. Slow: for a look in the game.
 //!
 //! The float status, as the cloth's ([`gate_open`], [`FPSR_IN`]): the kernels run behind the float-mode gate (FPCR at
 //! its default but FZ), FZ as the guest thread has it. The lift raises none of FPSR's cumulative IEEE flags, so a
 //! kernel is told every one of them is set already and reports none; FPSR is left as it was. The one flag the lift
 //! keeps is QC (saturation), which the body box update can raise: its kernel reports it, and the hook ORs it in.
 //!
-//! The log: a `physics` line at most every 10 s while calls come, and at the close with a `physics declines` line a
-//! piece ([`stats`]); in check mode the first mismatch's detail.
+//! The log: in check mode, a `physics` line at most every 10 s while calls come, and at the close with a
+//! `physics declines` line a piece ([`stats`]), and the first mismatch's detail. The plain path counts nothing (the
+//! adapters keep no counts: a check run's lines are the in-game proof).
 #![allow(unsafe_code)]
 
 #[cfg(all(test, feature = "fake"))]
@@ -67,6 +72,12 @@ mod whole;
 mod worldbox;
 
 use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
+
+/// The area's byte, which the lift's wrapper of every wired piece reads (`builder/crates/edits`, `Wrap::Native`): 0 off,
+/// 1 on, 2 check. 0 until [`start`] sets it from the switch, before the game's first frame.
+#[unsafe(no_mangle)]
+#[allow(non_upper_case_globals)]
+pub static hos_native_physics: AtomicU8 = AtomicU8::new(0);
 
 use game_sites::{SiteCx, SiteFn};
 use host_sys::ctx::Ctx;
@@ -107,16 +118,16 @@ pub fn mode() -> Mode {
     mode_of(mode_bits())
 }
 
-/// The mode at a hook's call: the first call says it in the log (the start line; the callbacks are installed before
-/// the log is open).
+/// The mode at a check call: the first call says it in the log (the start line; the switch is read before the log is
+/// open).
 fn mode_at_call() -> Mode {
     let m = mode_bits();
     if m & UNLOGGED != 0 && MODE.compare_exchange(m, m & !UNLOGGED, Relaxed, Relaxed).is_ok() {
         let mode = mode_of(m);
         if mode != Mode::Off {
             host_sys::log::info(&format!(
-                "physics: {} physics routines on the host ({SWITCH}{})",
-                ENGINE.len(),
+                "physics: {} physics routines on the host, called by the lift directly ({SWITCH}{})",
+                WIRED.len(),
                 if mode == Mode::Check {
                     "=check: each call compared with the lifted code, which is kept"
                 } else {
@@ -128,31 +139,47 @@ fn mode_at_call() -> Mode {
     mode_of(m)
 }
 
-/// The physics' engine callbacks, by site: none with `HOS_NATIVE_PHYSICS=0`, and none in a game build other than the
-/// one whose addresses `layout.rs` names (the site rows may find these routines in another build; the hooks' data
-/// cells and routines are e0f3ccfa's). Called once at start (`game_core::engine::install`).
-#[must_use]
-pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
-    let mut v = Vec::new();
-    if mode() == Mode::Off {
-        return v;
+/// The switch into the area's byte, which the lift's wrappers read ([`hos_native_physics`]), and on the plain path the
+/// byte bound to `HOS_AB` (the host's A/B writes it at each change of side). Called once at start, before the game's
+/// first frame (`game_core::engine::install`).
+pub fn start() {
+    let m = mode();
+    hos_native_physics.store(m as u8, Relaxed);
+    if m == Mode::On {
+        host_sys::paths::ab_bind(c"HOS_NATIVE_PHYSICS", &hos_native_physics);
     }
-    if host_sys::info::build_id() != layout::BUILD {
-        host_sys::log::info(&format!(
-            "physics: this game build is not the one the hooks' addresses are of ({}): no physics hook installed",
-            &layout::BUILD[..8]
-        ));
-        return v;
-    }
-    v.extend_from_slice(ENGINE);
-    v
 }
 
-/// The installed hooks, each backed by an entry site.
-const ENGINE: &[(&str, SiteFn)] = &[("physics.vertexBox", vbox::on_vbox), ("physics.epaBox", epabox::on_epabox)];
+/// The wired pieces' check entries (`native_check_<piece>`), which the lift's wrapper of each routine jumps to with the
+/// routine's own body while the byte says `check`: the kernel on copies, the body, the compare; the body alone where
+/// the call cannot be compared. The body's result is the one kept.
+///
+/// # Safety
+///
+/// `c` is the calling guest thread's own context, as the lifted code hands it; `body` the routine's own body.
+#[unsafe(no_mangle)]
+#[allow(non_snake_case)]
+pub unsafe extern "C" fn native_check_physics_vertexBox(c: *mut Ctx, body: whole::Body) {
+    whole::check_entry::<vbox::VBox>(c, body);
+}
 
-/// The pieces whose hooks are kept for tests. Their site rows are absent so the lift adds no flag check. A piece moved
-/// to [`ENGINE`] names its code first (its `Whole::stock`).
+/// The EPA box's check entry ([`native_check_physics_vertexBox`]'s rule).
+///
+/// # Safety
+///
+/// As [`native_check_physics_vertexBox`].
+#[unsafe(no_mangle)]
+#[allow(non_snake_case)]
+pub unsafe extern "C" fn native_check_physics_epaBox(c: *mut Ctx, body: whole::Body) {
+    whole::check_entry::<epabox::EpaBox>(c, body);
+}
+
+/// The wired pieces, by site: their adapters and check entries are what the game runs; their hooks behind a site's
+/// callback are the adapters' reference in the tests.
+pub(crate) const WIRED: &[(&str, SiteFn)] =
+    &[("physics.vertexBox", vbox::on_vbox), ("physics.epaBox", epabox::on_epabox)];
+
+/// The pieces whose hooks are kept for tests. Their site rows are absent so the lift adds no flag check.
 #[cfg(test)]
 pub(crate) const UNWIRED: &[(&str, SiteFn, &str)] = &[
     ("physics.bodyBox", bodybox::on_bodybox, "off: timed with faulting stream reads, its non-faulting probes untimed"),
@@ -171,18 +198,18 @@ pub(crate) const UNWIRED: &[(&str, SiteFn, &str)] = &[
     ),
 ];
 
-/// At the close (the game's shutdown): the run's counts, and a line a piece with the reasons calls ran lifted.
+/// At the close (the game's shutdown): in check mode, the run's counts, and a line a piece with the reasons calls ran
+/// lifted.
 pub fn end() {
-    if mode() != Mode::Off {
-        stats::end();
+    match mode() {
+        Mode::Check => stats::end(),
+        Mode::On => host_sys::log::info(&format!(
+            "physics: {} physics routines on the host, called by the lift directly ({SWITCH}, on by default; =0 runs \
+             them lifted; the plain path counts nothing, =check counts and compares)",
+            WIRED.len()
+        )),
+        Mode::Off => {}
     }
-}
-
-/// `HOS_AB`'s side that runs the switch off (`HOS_AB=HOS_NATIVE_PHYSICS=0`): this call runs lifted. Asked once a
-/// call, on the plain path only (check mode is not measured): each call is answered alone, nothing kept between two,
-/// so a flip between any two calls is safe. One relaxed load when no A/B runs.
-fn ab_off() -> bool {
-    host_sys::paths::ab_value(c"HOS_NATIVE_PHYSICS", 1) == 0
 }
 
 /// The kernels' float-mode gate. The lift computes the game's floats by the host's model
@@ -240,9 +267,10 @@ extern "C" fn range<const CHECK: bool, const FRAMED: bool>(a: u64, n: u64) -> *m
 }
 
 /// Whether any byte of `[a, a + n)` lies in the game's loaded image (every module the host reports: rtld, main, the
-/// subsdks, the sdk; their code and data, which these routines never write), or in the main module.
+/// subsdks, the sdk; their code and data, which these routines never write), or in the main module
+/// (`native_hook::mem::in_image`, as the adapters' `nh_in_image` asks it).
 pub(crate) fn in_image(a: u64, n: u64) -> bool {
-    Image::load().overlaps(a, n)
+    native_hook::mem::in_image(a, n)
 }
 
 pub(crate) struct Image {
@@ -345,10 +373,6 @@ pub(crate) fn probe32<const CHECK: bool, const FRAMED: bool>(a: u64) -> Option<u
     probe::<CHECK, FRAMED, 4>(a).map(u32::from_le_bytes)
 }
 
-/// The wired pieces' code, for the tests (`forget` between cases).
-#[cfg(test)]
-pub(crate) static WIRED_STOCK: [&native_hook::Stock; 2] = [&vbox::STOCK, &epabox::STOCK];
-
 /// Serialises the tests that use the crate's shared state (the mode, the totals).
 #[cfg(test)]
 static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -359,13 +383,9 @@ static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub(crate) fn test_start(m: Mode) -> std::sync::MutexGuard<'static, ()> {
     let g = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     host_sys::fake::reset();
-    host_sys::fake::set_build("test", layout::BUILD);
     MODE.store(m as u8, Relaxed);
-    // (a build whose patches write none of the pieces' code, each piece asking again)
+    hos_native_physics.store(0, Relaxed);
     host_sys::info::set_exefs_writes(Some(Vec::new()));
-    for s in WIRED_STOCK {
-        s.forget();
-    }
     stats::reset();
     whole::FAULT.set(None);
     shadow::reset();

@@ -18,6 +18,11 @@
 //! file (it is `-frounding-math` with `-ffp-exception-behavior=strict`: no float operation moves across the MXCSR
 //! intrinsics). The no-contraction rule stays (`-ffp-contract=off` after it). A new kernel that writes MXCSR goes in
 //! [`FENV`] or carries the pragma.
+//!
+//! The wired pieces' adapters ([`ADAPTERS`]: what the lift's wrapper of each routine calls directly) are C over
+//! native-hook's `include/native_hook.h` and the lift's guest model (`builder/rt/a64.h`), built twice: for the game, and
+//! over the stand-in host for the crate's tests (`NATIVE_HOOK_FAKE`, its symbols `fake_native_...`, which nothing of the
+//! game names, so the game's link never takes that object).
 
 /// The game's kernels: the convex vertex box and the EPA points box.
 const KERNELS: &[&str] = &["kernels/physics_vbox.c", "kernels/physics_epabox.c"];
@@ -30,6 +35,9 @@ const OFFLINE: &[&str] = &[
     "kernels/physics_relxf.c",
     "kernels/physics_triangle.c",
 ];
+
+/// The wired pieces' adapters (the vertex box's and the EPA box's), called by the lift's wrappers.
+const ADAPTERS: &str = "kernels/physics_native.c";
 
 /// The kernels that write MXCSR without `#pragma STDC FENV_ACCESS ON`, compiled with
 /// `-ffp-model=strict` (the crate's rule above): the convex vertex box, the body box update, the relative placement.
@@ -47,6 +55,20 @@ fn main() {
     println!("cargo:rerun-if-changed=kernels");
     b.compile("physics_kernels");
     build(true).files(fenv).compile("physics_kernels_fenv");
+    let here = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo's manifest folder"));
+    let hook = here.join("../native-hook/include");
+    let rt = here.join("../../../builder/rt");
+    for dir in [&hook, &rt] {
+        println!("cargo:rerun-if-changed={}", dir.display());
+    }
+    for (name, fake) in [("physics_native", false), ("physics_native_fake", true)] {
+        let mut a = build(false);
+        a.file(ADAPTERS).include("kernels").include(&hook).include(&rt);
+        if fake {
+            a.define("NATIVE_HOOK_FAKE", None);
+        }
+        a.compile(name);
+    }
 }
 
 /// The kernels' compile: gnu11, -O2, no contraction, no strict aliasing, the game's CPU level, clang

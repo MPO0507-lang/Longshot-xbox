@@ -8,7 +8,7 @@ use std::thread::LocalKey;
 
 use game_sites::SiteCx;
 use host_sys::ctx::Ctx;
-use native_hook::{Regs, Stock};
+use native_hook::Regs;
 
 use crate::ffi::{self, RelXfCall};
 use crate::layout::{RELXF_FN, RELXF_REFERENCE_X, RELXF_RESULT_BYTES, RELXF_RESULT_X, RELXF_SUBJECT_X};
@@ -32,9 +32,6 @@ impl Whole for RelXf {
         &INSIDE
     }
     /// (not wired: lib.rs's `UNWIRED`)
-    fn stock() -> Option<&'static Stock> {
-        None
-    }
     fn answer<const CHECK: bool>(c: &Ctx) -> Result<Done, Reason> {
         let call = RelXfCall {
             result: c.x[RELXF_RESULT_X],
