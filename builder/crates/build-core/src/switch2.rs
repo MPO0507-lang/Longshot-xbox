@@ -1525,9 +1525,15 @@ mod os {
         }
     }
 
+    /// The rumble of a controller just there on link `O`: its samples only where the link can play them
+    /// ([`Out::SAMPLES`]).
+    fn fresh<O: Out>() -> Rumble {
+        Rumble::with_samples(O::SAMPLES)
+    }
+
     /// A link's rumble (`link` its shared state, `now` where its reports go while a controller is there).
     fn rumble<O: Out>(link: &Shared, now: &Mutex<Option<Arc<O>>>, generation: &AtomicU32) {
-        let mut r = Rumble::with_samples(O::SAMPLES);
+        let mut r = fresh::<O>();
         let mut seen = u32::MAX;
         let ev = Event::new();
         let (mut was_own, mut silence) = (false, 0u8);
@@ -1541,7 +1547,7 @@ mod os {
             let Some(out) = now.lock().unwrap_or_else(PoisonError::into_inner).clone() else { continue };
             let g = generation.load(Ordering::SeqCst);
             if g != seen {
-                (seen, r) = (g, Rumble::with_samples(O::SAMPLES));
+                (seen, r) = (g, fresh::<O>());
             }
             if own {
                 let report = link.game.lock().unwrap_or_else(PoisonError::into_inner).0.take();
@@ -1772,6 +1778,22 @@ mod os {
         let _l = RESTARTS.hold(ticket, &usb.lock).ok_or(())?;
         let mut back = [0u8; 64];
         Ok(super::command(&*usb, cmd, &mut back).ok())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// Each link's rumble as `rumble::<O>` makes it, at the start and at each new controller: the cable's turns
+        /// to its samples on the third refused report; the Bluetooth link's never does (`ask_raw` would send them to
+        /// the controller on the cable).
+        #[test]
+        fn only_the_cable_s_rumble_turns_to_the_samples() {
+            let mut usb = fresh::<Hid>();
+            assert!(!usb.written(false) && !usb.written(false) && usb.written(false) && usb.stuck());
+            let mut ble = fresh::<crate::switch2::ble::os::Link>();
+            assert!((0..10).all(|_| !ble.written(false)) && !ble.stuck());
+        }
     }
 }
 
