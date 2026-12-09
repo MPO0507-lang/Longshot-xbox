@@ -873,9 +873,11 @@ pub unsafe extern "C" fn game_builder_trust(
 const TRUST_CALL_WAIT: Duration = Duration::from_secs(5);
 
 /// The deadline to start the change's write (the request's `until`), from the request: the last second of
-/// [`TRUST_CALL_WAIT`] is for the write to end and the builder's reply. The change is said kept only when that reply
-/// arrives within the wait; a reply that comes later, even for a write that ended in time, is said not kept while the
-/// file holds the change: the grant taken back, the player's own change.
+/// [`TRUST_CALL_WAIT`] is for the write to end and the builder's reply. The change is said kept only when the game has
+/// that reply as the wait ends: [`Link::wait_for`] takes a reply already queued before it looks at the clock, so one
+/// queued just past the 5 s, before the waiting thread wakes, may count (a true answer: the builder made the change).
+/// A reply that comes later, even for a write that ended in time, is said not kept while the file holds the change:
+/// the grant taken back, the player's own change.
 const TRUST_MAKE_WAIT: Duration = Duration::from_secs(4);
 
 /// [`game_builder_trust`]'s request on the channel `l` and what its answer is to the C, waited for [`TRUST_CALL_WAIT`]
