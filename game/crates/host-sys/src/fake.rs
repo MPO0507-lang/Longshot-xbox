@@ -83,6 +83,8 @@ struct Host {
     mouse: MouseState,
     control_on: bool,
     ab: HashMap<String, i32>,
+    /// The bytes bound to the A/B ([`crate::paths::ab_bind`]): each one's switch, the byte, its normal value.
+    ab_bytes: Vec<(String, &'static core::sync::atomic::AtomicU8, u8)>,
     dirs: HashMap<crate::paths::Dir, PathBuf>,
     switches: HashMap<String, String>,
     renderer_options: HashMap<i32, i32>,
@@ -554,16 +556,40 @@ pub(crate) fn control_on() -> bool {
     with(|h| h.control_on)
 }
 
-/// Runs an A/B's side 1 for a switch: `paths::ab_value` of that name gives `value` (`None`: no A/B for it).
+/// Runs an A/B's side 1 for a switch: `paths::ab_value` of that name gives `value` (`None`: no A/B for it), and its
+/// bound bytes ([`crate::paths::ab_bind`]) are written as the host's A/B writes them (side 1: 0 for a value of 0, else 1;
+/// `None`: their normal value).
 pub fn set_ab(name: &str, value: Option<i32>) {
-    with(|h| match value {
-        Some(v) => {
-            h.ab.insert(name.to_owned(), v);
+    with(|h| {
+        match value {
+            Some(v) => {
+                h.ab.insert(name.to_owned(), v);
+            }
+            None => {
+                h.ab.remove(name);
+            }
         }
-        None => {
-            h.ab.remove(name);
+        for (n, byte, normal) in &h.ab_bytes {
+            if n == name {
+                byte.store(value.map_or(*normal, |v| u8::from(v != 0)), core::sync::atomic::Ordering::Relaxed);
+            }
         }
     });
+}
+
+pub(crate) fn ab_bind(name: &core::ffi::CStr, byte: &'static core::sync::atomic::AtomicU8) -> bool {
+    let name = name.to_string_lossy().into_owned();
+    with(|h| {
+        if h.ab_bytes.len() == 8 {
+            return false;
+        }
+        let normal = byte.load(core::sync::atomic::Ordering::Relaxed);
+        if let Some(&v) = h.ab.get(&name) {
+            byte.store(u8::from(v != 0), core::sync::atomic::Ordering::Relaxed);
+        }
+        h.ab_bytes.push((name, byte, normal));
+        true
+    })
 }
 
 pub(crate) fn ab_value(name: &core::ffi::CStr, normal: i32) -> i32 {

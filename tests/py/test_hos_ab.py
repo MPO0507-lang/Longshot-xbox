@@ -32,8 +32,8 @@ WIRED = {
     # and limiter's state is the same fields either way: host/tests/audio/native_dsp.c flips it every frame)
     "HOS_NATIVE_AUDIO_DSP": "host/nn_audio.c",
     "HOS_NATIVE_OCC_RASTER": "game/crates/occ-raster/src/lib.rs",
-    # (read at each call of the physics hooks on the plain path; a call is answered alone, the host kernel giving the
-    # lifted routine's exact bytes, and nothing is kept between two calls)
+    # (its byte bound by hos_ab_bind and read by the lifted code's wrapper at each call of a physics piece; a call is
+    # answered alone, the host kernel giving the lifted routine's exact bytes, and nothing is kept between two calls)
     "HOS_NATIVE_PHYSICS": "game/crates/physics/src/lib.rs",
     "HOS_OS_YIELD": "host/hos_thread.c",
     "HOS_STEP_SHOWN": "host/nn_vi.c",
@@ -94,11 +94,12 @@ def wiring_checks():
     for path in [p for p in sorted((ROOT / "host").rglob("*.c")) + sorted((ROOT / "game").rglob("*.c")) if "/tests/" not in p.as_posix()]:
         for m in re.finditer(r'hos_ab_value\("([A-Z0-9_]+)"', path.read_text(encoding="utf-8")):
             found.setdefault(m.group(1), []).append(path.relative_to(ROOT).as_posix())
-    for top in ("game/crates", "game/mods"):   # (the game side's readers: host-sys's paths::ab_value, hos_ab_value_at)
+    # (the game side's readers: host-sys's paths::ab_value, hos_ab_value_at, and paths::ab_bind for bound bytes)
+    for top in ("game/crates", "game/mods"):
         for path in sorted((ROOT / top).rglob("*.rs")):
             if path.relative_to(ROOT).as_posix().startswith("game/crates/host-sys/"):
                 continue
-            for m in re.finditer(r'\bab_value\(c"([A-Z0-9_]+)"', path.read_text(encoding="utf-8")):
+            for m in re.finditer(r'\bab_(?:value|bind)\(c"([A-Z0-9_]+)"', path.read_text(encoding="utf-8")):
                 found.setdefault(m.group(1), []).append(path.relative_to(ROOT).as_posix())
     for path in sorted((ROOT / "gpu/vk").glob("*.cpp")):   # ((longshot) the renderer's readers: through the host's table)
         text = path.read_text(encoding="utf-8")

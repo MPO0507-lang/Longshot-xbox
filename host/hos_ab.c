@@ -127,11 +127,42 @@ int hos_ab_frame(int64_t from_ns, int64_t to_ns) {
     const int64_t start = ab_period_start(&ab, to_ns);
     return side + (from_ns < start || to_ns - start < AB_SETTLE_NS ? 2 : 0);
 }
+/* ---- a switch's byte the lifted code reads (a native area's hos_native_<area>: builder/crates/edits' native wrapper),
+   set by the A/B at each change of side, so its readers ask nothing a call. Bound at the game's start, before the game's
+   threads (its area's start, from game_core::engine::install); its normal value is the one it holds then. Side 1 makes
+   it 0 for an A/B value of 0, else 1 */
+#define AB_BYTES 8
+static struct { const char *name; volatile unsigned char *byte; unsigned char normal; } ab_bytes[AB_BYTES];
+static int ab_nbytes;
+static void ab_set_byte(int i, int side) {
+    __atomic_store_n(ab_bytes[i].byte, side == 1 ? (unsigned char)(ab.value != 0) : ab_bytes[i].normal, __ATOMIC_RELAXED);
+}
+/* the bound bytes of the A/B's switch, for side (its readers count as reading it) */
+static void ab_set_bytes(int side) {
+    const int n = __atomic_load_n(&ab_nbytes, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < n; i++)
+        if (!strcmp(ab_bytes[i].name, ab.name)) {
+            ab_set_byte(i, side);
+            __atomic_store_n(&ab_read, 1, __ATOMIC_RELAXED);
+        }
+}
+int hos_ab_bind(const char *name, volatile unsigned char *byte) {
+    const int i = ab_nbytes;
+    if (i == AB_BYTES) return 0;
+    ab_bytes[i].name = name, ab_bytes[i].byte = byte, ab_bytes[i].normal = *byte;
+    __atomic_store_n(&ab_nbytes, i + 1, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&ab.on, __ATOMIC_ACQUIRE) && !strcmp(name, ab.name)) {
+        __atomic_store_n(&ab_read, 1, __ATOMIC_RELAXED);
+        ab_set_byte(i, hos_ab_side());
+    }
+    return 1;
+}
 /* the side at now made the one hos_ab_side says; the time of the next change */
 static int64_t hos_ab_tick(int64_t now) {
     if (!ab.on) return INT64_MAX;
     const int side = ab_side_at(&ab, now);
     const int was = __atomic_exchange_n(&hos_ab_side_now, side, __ATOMIC_RELAXED);
+    if (side != was) ab_set_bytes(side);
     if (side != was && was < 0)
         hos_log("ab: the warm-up is over: %s alternates now, its normal value and %d, %.1f s each", ab.name, ab.value, ab.period_s);
     else if (side != was)

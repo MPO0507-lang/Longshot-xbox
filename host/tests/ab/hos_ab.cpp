@@ -3,7 +3,7 @@
 
 extern "C" int hos_ab_case(const char* mode);
 
-TEST_CASE("the A/B's parser, schedule, frames, cheap path, wired switch and sums") {
+TEST_CASE("the A/B's parser, schedule, frames, cheap path, wired switch, bound byte and sums") {
     {
         ScopedEnv e("HOS_COLLECT_WIDE", nullptr);
         const SelfRun r = run_self("main");
