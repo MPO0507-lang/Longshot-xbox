@@ -1410,7 +1410,9 @@ struct CapBuf {
     std::vector<uint64_t> bh;
     std::vector<uint8_t> bh_ok;
     const uint64_t* hashes(uint32_t slot) const {
-        return slot < bh_ok.size() && bh_ok[slot] ? bh.data() + (uint64_t)slot * msync_diff::kBlocks : nullptr;
+        return slot < bh_ok.size() && bh_ok[slot] && ((uint64_t)slot + 1) * msync_diff::kBlocks <= bh.size()
+                   ? bh.data() + (uint64_t)slot * msync_diff::kBlocks
+                   : nullptr;
     }
 };
 std::map<uint64_t, CapBuf> cap_bufs;
@@ -2837,6 +2839,7 @@ void copy_pages(const uint32_t* pages, int64_t n, uint8_t* out, uint8_t* ok, uin
     if (hashed) {   // (a slow link: the blocks' hashes too, msync_diff.h)
         try {
             const NewNothrow nothrow;   // (a refusal: no hashes, the pages synced whole, not the new_handler's wait and stop)
+            if (hashed->bh.capacity() < (size_t)n * msync_diff::kBlocks) hashed->bh.clear();   // (its old hashes not copied over)
             if (hashed->bh.size() < (size_t)n * msync_diff::kBlocks) hashed->bh.resize((size_t)n * msync_diff::kBlocks);
             hashed->bh_ok.assign((size_t)n, 0);
             w.bh = hashed->bh.data(), w.bh_ok = hashed->bh_ok.data(), w.bh_from_out = hashed->buf_cached;

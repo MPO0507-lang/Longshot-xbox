@@ -215,7 +215,7 @@ int main() {
         std::vector<uint64_t> big(need * 50), kept;
         for (size_t i = 0; i < big.size(); i++) big[i] = i * 3 + 1;
         const uint64_t* big_data = big.data();
-        bh_keep(kept, big, n);
+        CHECK(bh_keep(kept, big, n));
         CHECK(kept.size() == need && big.empty());
         for (size_t i = 0; i < need; i++) CHECK(kept[i] == i * 3 + 1);
         std::vector<uint64_t> back;
@@ -223,7 +223,7 @@ int main() {
         CHECK(back.data() == big_data && back.size() == need * 50);
         std::vector<uint64_t> fit(need + need / 2), kept2;
         const uint64_t* fit_data = fit.data();
-        bh_keep(kept2, fit, n);
+        CHECK(bh_keep(kept2, fit, n));
         CHECK(kept2.data() == fit_data && kept2.size() == need + need / 2 && fit.empty());
         std::vector<uint64_t> none;
         bh_get(none);
@@ -234,7 +234,7 @@ int main() {
         roomy.reserve(need * 50);
         roomy.resize(need + need / 2, 7);
         const uint64_t* roomy_data = roomy.data();
-        bh_keep(kept3, roomy, n);
+        CHECK(bh_keep(kept3, roomy, n));
         CHECK(kept3.size() >= need && kept3.capacity() <= 2 * need && kept3.data() != roomy_data);
         for (size_t i = 0; i < need; i++) CHECK(kept3[i] == 7);
         std::vector<uint64_t> back3;
@@ -257,9 +257,9 @@ int main() {
         const size_t need = (size_t)n * msync_diff::kBlocks;
         std::vector<uint64_t> big(need * 50, 5), kept;
         refuse_from = need * sizeof(uint64_t);
-        bh_keep(kept, big, (size_t)n);
+        const bool kept_ok = bh_keep(kept, big, (size_t)n);
         refuse_from = SIZE_MAX;
-        CHECK(kept.empty());
+        CHECK(!kept_ok && kept.empty());   // (false: take_capture keeps no validity for hashes it has not)
         std::vector<uint64_t> drain;
         while (bh_get(drain), !drain.empty()) drain.clear();
     }
