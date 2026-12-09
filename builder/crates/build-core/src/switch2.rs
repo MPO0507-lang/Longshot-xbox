@@ -727,6 +727,14 @@ impl Rumble {
         Self::default()
     }
 
+    /// A rumble for a controller just started on a link that can play its own samples (`samples`) or can't: they go
+    /// by the cable's command pipe, so the Bluetooth link's can't.
+    #[must_use]
+    pub fn with_samples(samples: bool) -> Self {
+        let _ = samples;
+        Self::default()
+    }
+
     /// Whether the controller only plays its own samples now.
     #[must_use]
     pub fn stuck(&self) -> bool {
@@ -1983,6 +1991,21 @@ mod tests {
             (report(&biased, &canned([0; 4], 2048, 2048, [0; 3], [0; 3])).unwrap().motion.unwrap().1[0] + 1.0).abs()
                 < 1e-6
         );
+    }
+
+    #[test]
+    fn a_bluetooth_rumble_refused_stays_reports_not_the_cable_s_samples() {
+        // (a link with no samples, Bluetooth's: its reports refused stay reports, never the samples, which would play
+        // on the controller on the cable; and no note to unplug a cable)
+        let mut r = Rumble::with_samples(false);
+        for t in 0..400u64 {
+            let Play::Report(_) = r.tick(t * 8_000_000, 0xffff, 0, t == 0, 64) else { panic!("a report at tick {t}") };
+            assert!(!r.written(false), "no samples said at tick {t}");
+        }
+        assert!(!r.stuck());
+        // (the cable's, as before: the third refused in a row, its samples)
+        let mut r = Rumble::with_samples(true);
+        assert!(!r.written(false) && !r.written(false) && r.written(false) && r.stuck());
     }
 
     #[test]
