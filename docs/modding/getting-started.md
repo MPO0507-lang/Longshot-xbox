@@ -395,7 +395,8 @@ but never used is a warning, since the player is still asked for it. Errors fail
 
 **Share it in Longshot Mods**, the mods repository every player has: change the `local` owner in the id to your
 account on git.magicbean.dev (`id = "yourname/first-mod"`), add a `LICENSE` file with your licence's text beside
-`mod.toml` (what else a submission needs: [host the mod](submitting.md#1-host-the-mod)), push the mod to a public git
+`mod.toml`, give `mod.toml` a `description` and a `sourceCode` (your repository's page), which the index shows (what
+else a submission needs: [host the mod](submitting.md#1-host-the-mod)), push the mod to a public git
 repository (GitHub or GitLab is fine), tag the release, and submit it on [longshot-mods.magicbean.dev](https://longshot-mods.magicbean.dev). Once
 it is checked and published, players find it under **Discover mods** ([submitting a mod](submitting.md)).
 
