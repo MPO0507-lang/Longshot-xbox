@@ -1196,6 +1196,10 @@ struct Locks {
     refuse_at: std::sync::atomic::AtomicUsize,
     /// Every write of the trust file refused.
     refuse_all: std::sync::atomic::AtomicBool,
+    /// The trust file's writes refused by number: bit `n` the write `n` (1 the first).
+    refuse_mask: std::sync::atomic::AtomicU64,
+    /// The trust writer's reads of the trust file: one a change, confined (before its request to the builder) or not.
+    worker_reads: std::sync::atomic::AtomicUsize,
 }
 
 /// Waits (ten seconds at most) until `done`.
@@ -1222,6 +1226,8 @@ impl Locks {
             torn: std::sync::atomic::AtomicBool::new(false),
             refuse_at: std::sync::atomic::AtomicUsize::new(0),
             refuse_all: std::sync::atomic::AtomicBool::new(false),
+            refuse_mask: std::sync::atomic::AtomicU64::new(0),
+            worker_reads: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 }
@@ -1232,6 +1238,9 @@ impl Disk for Locks {
         if path.ends_with("trust.json") {
             let ms = self.read_stall_ms.load(std::sync::atomic::Ordering::Relaxed);
             std::thread::sleep(std::time::Duration::from_millis(ms));
+            if std::thread::current().name() == Some("mods-trust") {
+                self.worker_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             if std::thread::current().name() == Some("mods-trust")
                 && self.read_hold.load(std::sync::atomic::Ordering::Relaxed)
             {
@@ -1261,6 +1270,7 @@ impl Disk for Locks {
             std::thread::sleep(std::time::Duration::from_millis(ms));
             if n == self.refuse_at.load(std::sync::atomic::Ordering::Relaxed)
                 || self.refuse_all.load(std::sync::atomic::Ordering::Relaxed)
+                || (n < 64 && self.refuse_mask.load(std::sync::atomic::Ordering::Relaxed) & (1 << n) != 0)
             {
                 return false;
             }
@@ -4504,10 +4514,77 @@ fn changes_of_the_grants_never_kept_end() {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(l.trust_queued.is_empty(), "they end (confined: {sandboxed})");
-        let writes = locks.writes.load(std::sync::atomic::Ordering::Relaxed);
-        assert!(writes <= 4, "at most one change more each: {writes} writes (confined: {sandboxed})");
+        // (each change reads the file once, a confined game's before its request to the builder: the changes made)
+        let made = locks.worker_reads.load(std::sync::atomic::Ordering::Relaxed);
+        let most = if sandboxed { 2 } else { 4 };
+        assert!(made <= most, "at most one change more each: {made} made (confined: {sandboxed})");
         assert_eq!(l.trust_close(std::time::Duration::from_secs(5)), 0);
     }
+}
+
+/// The Mods tab says a change was not kept until the file holds what the mod was asked to have: a revocation and its
+/// follow-up both not kept, a later change of another permission made behind them (from the follow-up's list) does not
+/// clear the note while the revoked permission is still in the file.
+#[test]
+fn a_revocation_never_kept_is_said_after_a_later_change_is_kept() {
+    let mem = Arc::new(MemDisk::new());
+    profile(&mem, &[("a/peek", true)]);
+    let dir = "/p/mods/a/peek";
+    mem.put(
+        format!("{dir}/mod.toml"),
+        format!("{}optionalPermissions = [\"memory.read\", \"memory.write\"]\n", script_mod("a/peek", "")),
+    );
+    mem.put(format!("{dir}/main.js"), "");
+    mem.put(
+        "/p/trust.json",
+        format!(
+            "{{\"mods\":[{{\"id\":\"a/peek\",\"from\":\"{}\",\"granted\":[\"memory.read\",\"memory.write\"]}}]}}",
+            disk_from(&*mem, dir)
+        ),
+    );
+    let locks = Arc::new(Locks::new(&mem, false));
+    let mut cfg = config(&mem, &[]);
+    cfg.disk = Arc::clone(&locks) as Arc<dyn Disk>;
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&mem) as Arc<dyn Disk>);
+    let mut l = Loader::new(cfg);
+    l.scan();
+    let _ = l.reshade_packs(&[]);
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    for _ in 0..2 {
+        l.frame(&main, &mut services, &mut s);
+    }
+    let edit = |l: &mut Loader, services: &mut Services, s: &mut Scripts, name: &str, on: bool| {
+        l.tab().edit(Edit::Permission { id: "a/peek".into(), name: name.into(), on });
+        l.frame(&main, services, s);
+    };
+    // (memory.write taken back, then memory.read: the first's write refused, the second's kept; the first's follow-up
+    // refused too, and memory.read granted again while it is on its way)
+    locks.refuse_mask.store((1 << 1) | (1 << 3), std::sync::atomic::Ordering::Relaxed);
+    locks.read_hold.store(true, std::sync::atomic::Ordering::Relaxed);
+    edit(&mut l, &mut services, &mut s, "memory.write", false);
+    edit(&mut l, &mut services, &mut s, "memory.read", false);
+    locks.read_hold.store(false, std::sync::atomic::Ordering::Relaxed);
+    wait_until(|| locks.writes.load(std::sync::atomic::Ordering::Relaxed) >= 2);
+    let held = locks.reads_held.load(std::sync::atomic::Ordering::Relaxed);
+    locks.read_hold.store(true, std::sync::atomic::Ordering::Relaxed);
+    frames_until(&mut l, &main, &mut services, || locks.reads_held.load(std::sync::atomic::Ordering::Relaxed) > held);
+    edit(&mut l, &mut services, &mut s, "memory.read", true);
+    locks.read_hold.store(false, std::sync::atomic::Ordering::Relaxed);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !l.trust_queued.is_empty() && std::time::Instant::now() < until {
+        l.frame(&main, &mut services, &mut s);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(l.trust_queued.is_empty(), "answered");
+    assert_eq!(l.trust_close(std::time::Duration::from_secs(5)), 0);
+    let kept_write = trust_entry(&mem, "a/peek", dir).1.is_some_and(|g| g.contains("memory.write"));
+    assert!(
+        !kept_write || l.trust_failed.iter().any(|f| f == "a/peek"),
+        "memory.write still in the file, and the tab says nothing: {:?}",
+        mem.text("/p/trust.json")
+    );
 }
 
 /// The builder's `profile_changed`, and the frames it takes effect in.
