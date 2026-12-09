@@ -537,11 +537,12 @@ impl<'a> Forge<'a> {
 
     /// A small file of a release (a manifest) into memory, checked for its size and SHA-256.
     pub fn fetch_small(&self, file: &FileRef, max: u64) -> Result<Vec<u8>, FetchError> {
-        if file.size > max {
+        // (a size over max from the mirror's list may be its stale one: the forge's copy, judged by its signed SHA-256)
+        if file.size > max && forge_of(&file.url).is_none() {
             return Err(FetchError::new("release_refused", format!("{} is larger than expected", file.name)));
         }
         let good = |b: &Vec<u8>| b.len() as u64 == file.size && crate::sha256_hex(b) == file.sha256;
-        let bytes = self.small(&file.url, file.size, &file.name);
+        let bytes = self.small(&file.url, file.size.min(max), &file.name);
         // (the mirror's copy unreadable or not the signed file: the forge's. Its size from the mirror's list may be
         // the stale one, so the forge's copy is taken up to `max` and judged by the signed SHA-256 alone)
         if let Some(forge) = forge_of(&file.url)
@@ -712,6 +713,9 @@ mod tests {
         // (the mirror's list gave the stale copy's size)
         let file = FileRef { name: "m.json".into(), url: mirror.into(), sha256: crate::sha256_hex(&good), size: 5 };
         assert_eq!(forge.fetch_small(&file, 1 << 20).unwrap(), good);
+        // (a listed size over the limit: straight to the forge's copy)
+        let big = FileRef { size: 1 << 30, ..file.clone() };
+        assert_eq!(forge.fetch_small(&big, 1 << 20).unwrap(), good);
         let bad = FileRef { sha256: crate::sha256_hex(b"other"), ..file };
         assert!(forge.fetch_small(&bad, 1 << 20).is_err());
         let _ = std::fs::remove_dir_all(&dir);
