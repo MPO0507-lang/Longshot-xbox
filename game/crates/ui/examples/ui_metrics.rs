@@ -158,11 +158,12 @@ fn cjk_4k() {
 
 fn atlas_repack() {
     let mut u = Ui::new(11520, 6480);
-    // (at 6x, six of these slightly different sizes of A fit per page)
+    // (at 6x, six of these slightly different sizes of A fit per page, three to a shelf, when drawn tallest first: the
+    //  larger `i`, the smaller the A; a shelf takes no glyph taller than itself)
     let draw = |sizes: Vec<u32>| {
         let commands: Vec<_> = sizes
             .into_iter()
-            .map(|i| json!(["text", 0, 0, "A", "ink", 89.0 + f64::from(i) / 16.0, "start", false, null]))
+            .map(|i| json!(["text", 0, 0, "A", "ink", 89.0 + (44.0 - f64::from(i)) / 16.0, "start", false, null]))
             .collect();
         json!(["draw", 1, commands])
     };

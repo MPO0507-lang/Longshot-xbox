@@ -4619,11 +4619,13 @@ fn a_root_whose_only_glyph_found_no_room_is_drawn_again_after_the_repack() {
     }
 }
 
-/// Six of these differently sized A's fit on a page at 6x (three to a shelf, two shelves).
+/// Six of these differently sized A's fit on a page at 6x (three to a shelf, two shelves), drawn in their order: the
+/// larger `i`, the smaller the A (about 326 x 359 texels), so a shelf one makes takes those after it (a shelf takes no
+/// glyph taller than itself: with the sizes growing, each new height made a shelf of its own, and four filled a page).
 fn atlas_letters(id: u32, sizes: impl IntoIterator<Item = u32>) -> Value {
     let commands: Vec<_> = sizes
         .into_iter()
-        .map(|i| json!(["text", 0, 0, "A", "ink", 89.0 + f64::from(i) / 16.0, "start", false, null]))
+        .map(|i| json!(["text", 0, 0, "A", "ink", 89.0 + (18.0 - f64::from(i)) / 16.0, "start", false, null]))
         .collect();
     json!(["draw", id, commands])
 }
@@ -4693,6 +4695,35 @@ fn a_partial_repack_waits_for_a_fading_roots_page_and_retries_as_it_ends() {
     gpu.take(&fading, &u.core.atlas, "the exit continues");
     assert!(fading.dropped_pages.is_empty());
     assert_eq!(glyph_quads(&fading), 12);
+    let recovered = atlas_tick(&mut u, 0.5).unwrap();
+    gpu.take(&recovered, &u.core.atlas, "the first frame after the exit");
+    assert!(recovered.dropped_pages.contains(&held));
+    assert_eq!(glyph_quads(&recovered), 7, "all the live glyphs as soon as the exit ends");
+    assert_eq!(u.core.atlas.stats().repacks, 2);
+}
+
+#[test]
+fn a_partial_repack_retries_as_the_exit_ends_though_its_held_page_has_a_glyph_no_list_draws() {
+    let (mut u, mut gpu, held) = full_atlas_with_two_roots();
+    // (root 1 lets one of its A's go: still on the page the exit will hold, drawn by no list)
+    u.commit(json!([atlas_letters(1, 0..5)]));
+    let fewer = atlas_tick(&mut u, 0.0).unwrap();
+    gpu.take(&fewer, &u.core.atlas, "root 1 draws five");
+    assert_eq!(glyph_quads(&fewer), 11);
+    u.commit(json!([["unmount", 1], ["remove", 1], atlas_letters(2, std::iter::once(6).chain(12..18))]));
+    let missed = atlas_tick(&mut u, 0.0).unwrap();
+    gpu.take(&missed, &u.core.atlas, "the exit starts");
+    assert_eq!(glyph_quads(&missed), 6, "five fading glyphs and one glyph from the live root");
+    let partial = atlas_tick(&mut u, 0.25).unwrap();
+    gpu.take(&partial, &u.core.atlas, "the partial repack");
+    assert!(!partial.dropped_pages.contains(&held), "the exit still samples its page");
+    assert_eq!(glyph_quads(&partial), 11, "one live glyph still has no room");
+
+    let fading = atlas_tick(&mut u, 0.25).unwrap();
+    gpu.take(&fading, &u.core.atlas, "the exit continues");
+    assert!(fading.dropped_pages.is_empty());
+    // (a glyph no list draws on the held page: the miss is the exit's, not text overflowing the atlas, so the retry
+    //  comes as the exit ends and not REPACK_GAP ticks later)
     let recovered = atlas_tick(&mut u, 0.5).unwrap();
     gpu.take(&recovered, &u.core.atlas, "the first frame after the exit");
     assert!(recovered.dropped_pages.contains(&held));
