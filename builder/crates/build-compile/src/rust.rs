@@ -85,11 +85,16 @@ impl Target {
         }
     }
 
-    /// What Rust's standard library needs of the system, past what the host already links.
+    /// What Rust's standard library needs of the system, past what the host already links. `synchronization` is
+    /// WaitOnAddress and WakeByAddress*: Rust 1.99's std carried its own import stubs for them, 1.100's std asks for
+    /// the library instead (`rustc --print native-static-libs` on x86_64-pc-windows-gnullvm), so without it a game
+    /// whose Rust is built by 1.100 does not link (`undefined symbol: WaitOnAddress`); with 1.99 it is unused.
     pub fn system_libs(self) -> &'static [&'static str] {
         match self {
             Target::Linux => &[],
-            Target::WindowsGnu | Target::WindowsMsvc => &["-lntdll", "-luserenv", "-lws2_32", "-lbcrypt"],
+            Target::WindowsGnu | Target::WindowsMsvc => {
+                &["-lntdll", "-luserenv", "-lws2_32", "-lbcrypt", "-lsynchronization"]
+            }
         }
     }
 }
@@ -477,6 +482,16 @@ mod tests {
             native_cpu: None,
             nm: None,
         }
+    }
+
+    /// Rust 1.100's std for Windows asks for `synchronization` (WaitOnAddress and WakeByAddress*); without it the game
+    /// does not link. Linux needs no system library.
+    #[test]
+    fn windows_targets_link_synchronization() {
+        for t in [Target::WindowsGnu, Target::WindowsMsvc] {
+            assert!(t.system_libs().contains(&"-lsynchronization"), "{t:?}");
+        }
+        assert!(Target::Linux.system_libs().is_empty());
     }
 
     /// The game's Rust is built for the C's CPU level, on Linux and on llvm-mingw's Windows, and the flag reaches
