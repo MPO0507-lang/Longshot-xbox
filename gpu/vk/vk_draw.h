@@ -82,7 +82,7 @@ void occ_draw_counts(uint64_t out[3]);
 void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float rgba[4], uint32_t mask);
 void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool depth_mask, uint32_t stencil,
                          uint32_t stencil_mask);
-void clear_stats(int64_t* clears, int64_t* masked);
+void clear_stats(int64_t* clears, int64_t* masked, int64_t* load_op = nullptr);
 /// (longshot, RX_VK_MESH_CONV: mesh_conv.h) Whether this recording converts the indirect mesh draws after each barrier of the
 /// game's at once (2, with mesh shaders); its value; the batch's conversion right after such a barrier, of the draws scanned
 /// after it (none: the last batch let go); and the counts since the last call (vk_draw.cpp mesh_conv_stats)

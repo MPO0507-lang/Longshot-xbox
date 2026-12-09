@@ -342,7 +342,7 @@ int main() {
 '''
 
 
-def make_draw_fixture(begin_src: str, clear_src: str, helper_src: str) -> str:
+def make_draw_fixture(begin_src: str, clear_src: str, helper_src: str, pending_struct_src: str, match_src: str) -> str:
     has_helper = bool(helper_src)
     return r'''
 #define VK_NO_PROTOTYPES
@@ -379,8 +379,10 @@ struct Targets {
     int n = 0;
     bool has_block_images = false;
     uint32_t width = 1280, height = 720;
+    VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
     uint64_t rt_serial = ~0ull;
 };
+''' + pending_struct_src + r'''
 struct Pass {
     bool open = false;
     VkImageView color[8]{};
@@ -403,8 +405,11 @@ struct Pass {
     uint16_t sampled_targets = 0;
     uint16_t written = 0;
     uint64_t rt_serial = ~0ull;
+    PendingClears pending;
 };
 static bool cmd_fast_on() { return true; }
+static bool g_clear_load_op = false;
+static bool clear_load_op_on() { return g_clear_load_op; }
 struct NvnState {
     VkRect2D scissor{{0, 0}, {1280, 720}};
 };
@@ -415,7 +420,7 @@ static Pass& pass() { return g_pass; }
 static Targets targets(NvnState&) { return g_targets; }
 static VkRect2D clear_rect(const NvnState& s, uint32_t, uint32_t) { return s.scissor; }
 static bool work_since_barrier = false;
-static int64_t st_passes = 0, st_clears = 0;
+static int64_t st_passes = 0, st_clears = 0, st_load_op_clears = 0;
 
 struct TransRec { Texture* tex; VkImageLayout from, to; bool discard; };
 struct BeginRec {
@@ -433,7 +438,7 @@ static std::vector<BeginRec> begins;
 static std::vector<ClearAttRec> clear_atts;
 static int end_count = 0, tex_written_count = 0;
 
-static void end_pass(VkCommandBuffer) { if (g_pass.open) { g_pass.open = false; end_count++; } }
+static void end_pass(VkCommandBuffer cmd);
 static void clear_after_draws(VkCommandBuffer cmd) { if (g_pass.open && g_pass.draws > 0) end_pass(cmd); }
 static void full_barrier(VkCommandBuffer, const char* = "") {}
 static void pass_start_barrier(VkCommandBuffer) {}
@@ -474,7 +479,21 @@ static void vkCmdClearAttachments(VkCommandBuffer, uint32_t n, const VkClearAtta
         clear_atts.push_back({a[i].aspectMask, a[i].clearValue.depthStencil, cr->rect});
 }
 
-''' + helper_src + "\n" + begin_src + "\n" + clear_src + r'''
+''' + helper_src + "\n" + match_src + "\n" + begin_src + "\n" + clear_src + r'''
+
+static void end_pass(VkCommandBuffer cmd) {
+    if (g_pass.pending.active) {
+        PendingClears pend = g_pass.pending;
+        g_pass.pending = PendingClears{};
+        begin_pass(cmd, pend.at, pend.ds_aspect, pend.ds_val, pend.color_mask, pend.color_val);
+        g_pass.clears += pend.count;
+    }
+    if (g_pass.open) {
+        g_pass.open = false;
+        g_pass.depth_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        end_count++;
+    }
+}
 
 static void reset_log() {
     transitions.clear();
@@ -598,6 +617,49 @@ int main() {
 ''' if has_helper else r'''
     EXPECT(false, "depth_attachment_layout helper missing in vk_draw.cpp");
 ''') + r'''
+    // 9. RX_VK_CLEAR_LOAD_OP=1: deferred depth clear still enforces optimal layouts and discard rules on materialize.
+    g_clear_load_op = true;
+    end_pass(cmd);
+    d32.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    g_targets.depth = &d32;
+    g_targets.depth_view = reinterpret_cast<VkImageView>(0x200);
+    g_targets.depth_format = d32.format;
+    g_targets.depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    begin_pass(cmd, g_targets);
+    reset_log();
+    clear_depth_stencil(cmd, s, 1.0f, true, 0, 0);
+    EXPECT(end_count == 1 && begins.empty() && g_pass.pending.active,
+           "deferred depth clear closes READ_ONLY pass and queues pending LOAD_OP_CLEAR");
+    g_targets.depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    begin_pass(cmd, g_targets);
+    EXPECT(begins.size() == 1 && clear_atts.empty() && !g_pass.pending.active,
+           "begin_pass consumes pending depth clear into LOAD_OP_CLEAR");
+    if (!begins.empty()) {
+        EXPECT(begins[0].depth_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL &&
+                   begins[0].depth_load == VK_ATTACHMENT_LOAD_OP_CLEAR && begins[0].clear_val.depth == 1.0f,
+               "consumed depth clear uses ATTACHMENT_OPTIMAL + LOAD_OP_CLEAR + value");
+    }
+    EXPECT(transitions.size() == 1 && transitions[0].discard,
+           "consumed single-mip single-layer full-aspect depth clear discards prior contents");
+    end_pass(cmd);
+    // D24S8 depth-only clear deferred then flushed via end_pass must NOT discard (stencil preserved).
+    reset_log();
+    d24s8.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    g_targets.depth = &d24s8;
+    g_targets.depth_view = reinterpret_cast<VkImageView>(0x300);
+    g_targets.depth_format = d24s8.format;
+    clear_depth_stencil(cmd, s, 1.0f, true, 0, 0);
+    end_pass(cmd);
+    EXPECT(begins.size() == 1 && end_count == 1 && clear_atts.empty(),
+           "end_pass flushes clear-only deferred depth clear");
+    if (!begins.empty()) {
+        EXPECT(begins[0].depth_load == VK_ATTACHMENT_LOAD_OP_CLEAR &&
+                   begins[0].stencil_load == VK_ATTACHMENT_LOAD_OP_LOAD,
+               "deferred D24S8 depth-only clear loads stencil");
+    }
+    EXPECT(transitions.size() == 1 && !transitions[0].discard,
+           "deferred D24S8 depth-only clear must NOT discard");
+
     if (fails) return 1;
     std::puts("PASS: begin_pass + clear_depth_stencil + Rule 5 depth layouts");
     return 0;
@@ -923,7 +985,13 @@ def main():
         begin_src = block(draw_src, "void begin_pass(")
         clear_src = block(draw_src, "void clear_depth_stencil(")
         helper_src = block(draw_src, "VkImageLayout depth_attachment_layout(") if "VkImageLayout depth_attachment_layout(" in draw_src else ""
-        rc, out, err = build_and_run(a.cxx, a.headers, "depth_draw", make_draw_fixture(begin_src, clear_src, helper_src), tmp)
+        pending_struct_src = block(draw_src, "struct PendingClears {") + ";"
+        match_src = block(draw_src, "bool pending_targets_match(")
+        rc, out, err = build_and_run(
+            a.cxx, a.headers, "depth_draw",
+            make_draw_fixture(begin_src, clear_src, helper_src, pending_struct_src, match_src),
+            tmp,
+        )
         if out:
             print(out, end="")
         if rc:

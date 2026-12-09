@@ -7309,6 +7309,15 @@ void checkpoints_report() {
 namespace {
 
 // ---- the open render pass ----
+struct PendingClears {
+    bool active = false;
+    Targets at{};
+    uint8_t color_mask = 0;           // bit i: colour target i has a deferred full-rect LOAD_OP_CLEAR
+    VkClearColorValue color_val[8]{};
+    VkImageAspectFlags ds_aspect = 0; // DEPTH_BIT and/or STENCIL_BIT
+    VkClearDepthStencilValue ds_val{};
+    int count = 0;                    // logical clears folded into this pending pass (for pass().clears)
+};
 struct Pass {
     bool open = false;
     VkImageView color[8]{};
@@ -7332,12 +7341,16 @@ struct Pass {
     uint16_t sampled_targets = 0;          // (colour i bit i, depth bit 8: targets earlier draws sampled)
     uint16_t written = 0;                  // (its targets written so far: colour i bit i, depth bit 8)
     uint64_t rt_serial = ~0ull;
+    PendingClears pending;                 // (RX_VK_CLEAR_LOAD_OP: deferred full-rect clears; mutually exclusive with open)
 };
 TLS_OBJECT(pass, Pass)
 /// (vk_replay.cpp maybe_split) whether this thread's command buffer is inside a render pass: a part that ends with none open
 /// ends no pass of the game's early (nothing written out and read back in)
 }   // namespace
-bool draw_pass_open() { return pass().open; }
+bool draw_pass_open() {
+    const Pass& ps = pass();
+    return ps.open || ps.pending.active;
+}
 namespace {
 thread_local bool work_since_barrier = false;   // (GPU work recorded since the last full barrier: a dispatch orders after it)
 // what the command buffer has bound (draws skip what is already there): CmdBound, below, with the types it is made of
@@ -7460,18 +7473,38 @@ VkImageLayout depth_attachment_layout(bool samples_depth, bool writes_depth, boo
     return VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 }
 
+bool pending_targets_match(const Targets& a, const Targets& b) {
+    if (a.depth_view != b.depth_view || a.n != b.n || a.width != b.width || a.height != b.height ||
+        a.samples != b.samples)
+        return false;
+    if (a.depth && a.depth_layout != b.depth_layout) return false;
+    for (int i = 0; i < a.n; i++)
+        if (a.color_view[i] != b.color_view[i]) return false;
+    return true;
+}
+
 void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth_clear_aspect = 0,
-                VkClearDepthStencilValue depth_clear_val = VkClearDepthStencilValue()) {
+                VkClearDepthStencilValue depth_clear_val = VkClearDepthStencilValue(),
+                uint8_t color_clear_mask = 0, const VkClearColorValue* color_clear_val = nullptr) {
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
     bool same = false;
     if (cmd_fast_on() && ps.open && ps.rt_serial != ~0ull && ps.rt_serial == at.rt_serial) {
-        same = (!at.depth || ps.depth_layout == at.depth_layout) && !depth_clear_aspect;
+        same = (!at.depth || ps.depth_layout == at.depth_layout) && !depth_clear_aspect && !color_clear_mask;
     } else {
         same = ps.open && ps.depth == at.depth_view && (!at.depth || ps.depth_layout == at.depth_layout) &&
-               ps.n == at.n && ps.width == at.width && ps.height == at.height && !depth_clear_aspect;
+               ps.n == at.n && ps.width == at.width && ps.height == at.height && !depth_clear_aspect && !color_clear_mask;
         for (int i = 0; i < at.n && same; i++) same = ps.color[i] == at.color_view[i];
     }
     if (same) return;
+    PendingClears consumed{};
+    if (ps.pending.active && !depth_clear_aspect && !color_clear_mask && pending_targets_match(ps.pending.at, at)) {
+        consumed = ps.pending;
+        ps.pending = PendingClears{};
+        color_clear_mask = consumed.color_mask;
+        color_clear_val = consumed.color_val;
+        depth_clear_aspect = consumed.ds_aspect;
+        depth_clear_val = consumed.ds_val;
+    }
     end_pass(cmd);
     if (at.has_block_images) {
         full_barrier(cmd, "barrier (before BC slice loads)");
@@ -7493,7 +7526,12 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth
         ca[i].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
         ca[i].imageView = at.color_view[i];
         ca[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-        ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        if ((color_clear_mask & (1u << i)) && at.color_view[i] && color_clear_val) {
+            ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            ca[i].clearValue.color = color_clear_val[i];
+        } else {
+            ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        }
         ca[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         ps.color[i] = at.color_view[i];
         ps.block_image[i] = at.block_image[i];
@@ -7532,8 +7570,10 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth
     gprof_begin(cmd);
     ps.draws = 0, ps.format0 = at.n ? at.color_format[0] : at.depth_format;
     ps.wm_or = 0, ps.wm_n = 0;
-    ps.clears = 0, ps.first_prog = 0;
+    ps.clears = consumed.count, ps.first_prog = 0;
     ps.sampled.clear(), ps.sampled_targets = 0, ps.written = 0;
+    if (color_clear_mask) ps.written |= (uint16_t)color_clear_mask;
+    if (depth_clear_aspect) ps.written |= 1u << 8;
     vkCmdBeginRendering(cmd, &ri);
     ps.open = true;
     st_passes++;
@@ -8313,7 +8353,8 @@ int format_kind(VkFormat f) {   // 0 float, 1 unsigned integer, 2 signed integer
     }
 }
 
-int64_t st_clears, st_masked_clears;
+int64_t st_clears, st_masked_clears, st_load_op_clears;
+bool clear_load_op_on();
 
 // doc: docs/dev/reference/architecture.md#rules-from-mkw (rule 5: clears after draws get a pass of their own)
 /// A clear after draws of the open pass: in a pass of its own, after a full barrier (begin_pass makes it). In the pass
@@ -8402,7 +8443,14 @@ uint16_t draw_hazards(VkCommandBuffer cmd, const Program& p, const NvnState& s, 
             logf("vk: a draw (program %016llx) samples targets it writes (mask %#x, %ux%u)",
                  (unsigned long long)p.key, (unsigned)feedback, at.width, at.height);
     }
-    if (!ps.open) return writes;
+    if (!ps.open) {
+        if (ps.pending.active && samples && pending_targets_match(ps.pending.at, at)) {
+            const uint16_t pending_written =
+                (uint16_t)(ps.pending.color_mask | (ps.pending.ds_aspect ? (1u << 8) : 0));
+            if (samples & pending_written) end_pass(cmd);
+        }
+        return writes;
+    }
     if (cmd_fast_on() && !samples && !ps.sampled_targets) return writes;
     bool same = false;
     if (cmd_fast_on() && ps.rt_serial != ~0ull && ps.rt_serial == at.rt_serial) {
@@ -8435,9 +8483,34 @@ void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float
     const Targets at = targets(s);
     if (index < 0 || index >= at.n || !at.color_view[index]) return;
     clear_after_draws(cmd);
-    begin_pass(cmd, at);
     const uint32_t lw = at.width, lh = at.height;
     const VkRect2D rect = clear_rect(s, lw, lh);
+    const bool full_rect = rect.offset.x == 0 && rect.offset.y == 0 &&
+                           rect.extent.width == lw && rect.extent.height == lh;
+    if (clear_load_op_on()) {
+        if (!rect.extent.width || !rect.extent.height) return;
+        if (mask == 0xF && full_rect) {
+            Pass& ps = pass();
+            bool same_open = ps.open && ps.depth == at.depth_view && (!at.depth || ps.depth_layout == at.depth_layout) &&
+                             ps.n == at.n && ps.width == at.width && ps.height == at.height;
+            for (int i = 0; i < at.n && same_open; i++) same_open = ps.color[i] == at.color_view[i];
+            if (!same_open) {
+                if (ps.open) end_pass(cmd);
+                if (ps.pending.active && !pending_targets_match(ps.pending.at, at)) end_pass(cmd);
+                if (!ps.pending.active) {
+                    ps.pending = PendingClears{};
+                    ps.pending.active = true;
+                    ps.pending.at = at;
+                }
+                ps.pending.color_mask |= (uint8_t)(1u << index);
+                std::memcpy(&ps.pending.color_val[index], rgba, 16);
+                ps.pending.count++;
+                st_clears++, st_load_op_clears++;
+                return;
+            }
+        }
+    }
+    begin_pass(cmd, at);
     if (!rect.extent.width || !rect.extent.height) return;
     st_clears++, pass().clears++;
     if (mask == 0xF) {
@@ -8491,7 +8564,24 @@ void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool dep
     const bool full_rect = rect.offset.x == 0 && rect.offset.y == 0 &&
                            rect.extent.width == at.width && rect.extent.height == at.height;
     if (!same_open && full_rect) {
+        if (clear_load_op_on()) {
+            if (ps.open) end_pass(cmd);
+            if (ps.pending.active && !pending_targets_match(ps.pending.at, at)) end_pass(cmd);
+            if (!ps.pending.active) {
+                ps.pending = PendingClears{};
+                ps.pending.active = true;
+                ps.pending.at = at;
+            }
+            ps.pending.at.depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            ps.pending.ds_aspect |= aspect;
+            if (aspect & VK_IMAGE_ASPECT_DEPTH_BIT) ps.pending.ds_val.depth = val.depth;
+            if (aspect & VK_IMAGE_ASPECT_STENCIL_BIT) ps.pending.ds_val.stencil = val.stencil;
+            ps.pending.count++;
+            st_clears++, st_load_op_clears++;
+            return;
+        }
         begin_pass(cmd, at, aspect, val);
+        st_load_op_clears++;
     } else {
         begin_pass(cmd, at);
         VkClearAttachment ca{};
@@ -8504,8 +8594,9 @@ void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool dep
     st_clears++, pass().clears++;
 }
 
-void clear_stats(int64_t* clears, int64_t* masked) {
+void clear_stats(int64_t* clears, int64_t* masked, int64_t* load_op) {
     *clears = st_clears, *masked = st_masked_clears;
+    if (load_op) *load_op = st_load_op_clears;
 }
 void push_constants_disturbed() { bound().push_valid = false; }
 
@@ -8534,6 +8625,14 @@ void cmd_fast_begin_recording() {
     const int v = host && host->ab_value ? host->ab_value("RX_VK_CMD_FAST", env) : env;
     g_cmd_fast = v != 0;
 }
+thread_local bool g_clear_load_op = true;
+void clear_load_op_begin_recording() {
+    static const int env = env_on_or("RX_VK_CLEAR_LOAD_OP", 1) ? 1 : 0;
+    // (HOS_AB=RX_VK_CLEAR_LOAD_OP=<v>: each recording runs one way whole; end_pass flushes pending clears before recording end)
+    const int v = host && host->ab_value ? host->ab_value("RX_VK_CLEAR_LOAD_OP", env) : env;
+    g_clear_load_op = v != 0;
+}
+bool clear_load_op_on() { return g_clear_load_op; }
 } // namespace
 bool cmd_fast_on() { return g_cmd_fast; }
 static void sim_turf_begin_recording(RecordingRes& r) {
@@ -8582,6 +8681,7 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     rec_cmd = cmd;
     pipelines_undrawn_tick();   // (the pipelines made ahead that no draw took, let go after a while)
     cmd_fast_begin_recording();      // (RX_VK_CMD_FAST read for the recording; HOS_AB flips between recordings)
+    clear_load_op_begin_recording(); // (RX_VK_CLEAR_LOAD_OP read for the recording; HOS_AB flips between recordings)
     mesh_conv_begin_recording();   // (RX_VK_MESH_CONV read for the recording; the last batch let go)
     desc_span_fast_begin_recording();  // (RX_VK_DESC_SPAN_FAST read for the recording; HOS_AB flips between recordings)
     tex_desc_memo_begin_recording();   // (RX_VK_TEX_DESC_MEMO read for the recording; HOS_AB flips between recordings)
@@ -8906,6 +9006,12 @@ TLS_OBJECT(dump_mesh_indirect, std::vector<std::pair<uint64_t, uint64_t>>)   // 
 } // namespace
 void end_pass(VkCommandBuffer cmd) {
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
+    if (ps.pending.active) {
+        PendingClears pend = ps.pending;
+        ps.pending = PendingClears{};
+        begin_pass(cmd, pend.at, pend.ds_aspect, pend.ds_val, pend.color_mask, pend.color_val);
+        ps.clears += pend.count;
+    }
     if (!ps.open) return;
     vkCmdEndRendering(cmd);
     ps.open = false;
@@ -12415,6 +12521,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         if (!is_depth_texture(t)) continue;
         const VkImageLayout want = (depth_fb && t == at.depth) ? VK_IMAGE_LAYOUT_GENERAL
                                                                : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        if (ps.pending.active && ps.pending.at.depth == t) end_pass(cmd);
         if (t->layout != want) end_pass(cmd);
         texture_transition_layout(cmd, t, want);
     }
