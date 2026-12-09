@@ -1737,6 +1737,31 @@ mod tests {
         assert_eq!(windows(&it), [("other/mod", 3)]);
     }
 
+    /// A mod's stop: the rows it owns show nothing more, and the Promises it holds go, each by its own owner (a test's
+    /// grant is the mod's row with the runner's Promise; the last row, of another mod with the mod's Promise, pins the
+    /// two apart).
+    #[test]
+    fn a_stop_takes_the_shows_it_owns_and_the_promises_it_holds() {
+        let mut h = Host(std::sync::Arc::default());
+        let mut row = |owner: &str, promise_of: &str| {
+            let mut g = Grant::new(owner, "Item_Bomb", 1, "", GrantState::Queued);
+            (g.show, g.promise) = (true, Some(h.promise()));
+            promise_of.clone_into(&mut g.promise_of);
+            g
+        };
+        let rows = [
+            row("me/mod", "me/mod"),
+            row("me/mod", "tests:me/mod"),
+            row("other/mod", "other/mod"),
+            row("other/mod", "me/mod"),
+        ];
+        let mut it = ItemsService::default();
+        it.grants.extend(rows);
+        it.stopped("me/mod");
+        let left: Vec<_> = it.grants.iter().map(|g| (g.show, g.promise.is_some())).collect();
+        assert_eq!(left, [(false, false), (false, true), (true, true), (true, false)], "(show, a Promise) of each row");
+    }
+
     #[test]
     fn a_grant_off_the_main_thread_is_refused() {
         let s = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
