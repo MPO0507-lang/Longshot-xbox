@@ -135,7 +135,7 @@ What stands in for something not in this tree yet, or binds what will move:
   locations, which the lift writes into `gen/locations.c` from `sites/sites.toml`'s `[[location]]` entries for the build; `hos_input_movie_clock`
   (`host/input_movie.c`), `hos_mouse_left_held` (`host/display.c`, Windows only), `hos_note_slept`, `hos_wait_bound`,
   `hos_wait_on`, `hos_wake_all` (`host/hos_thread.c`, a wait on a word of host memory: the job barriers'), declared in
-  `host/hos.h`; `hos_guest_bytes`, `hos_free`, `hos_mem_copy_out` (`host/game_guest.c`), `hos_site_callee_get`/`_set` (the lift
+  `host/hos.h`; `hos_guest_bytes`, `hos_free`, `hos_mem_copy_out`, `hos_mem_copy_in` (`host/game_guest.c`), `hos_site_callee_get`/`_set` (the lift
   runtime's, `builder/rt/a64_rt.c`),
   `hos_thread_cpu_ns`, `hos_thread_major_faults` (`host/hos_thread.c`), and `hos_game_folder`, `hos_switch`,
   `hos_write_whole`, `hos_input_taken`, `hos_key_down`, `hos_switch_set` (`host/game_host.c`),
@@ -193,8 +193,9 @@ What stands in for something not in this tree yet, or binds what will move:
   finds its sites in a lift's image of another build, with the lift's own search).
 - The game's memory for the mod API (`longshot-game::hosts::Memory`) is `hos_mem_region` and the guest window: the
   image is its code and, after it, data (the host's map does not tell read-only data apart); the heap's and regions'
-  extents are not listed. Its reads go through `hos_mem_copy_out` (`host/game_guest.c`), which refuses a page with
-  nothing behind it on Windows instead of faulting it in.
+  extents are not listed. Its reads go through `hos_mem_copy_out` and its writes through `hos_mem_copy_in`
+  (`host/game_guest.c`), which refuse a page with nothing (writable) behind it on Windows instead of faulting it in; a
+  write is made only once the bytes it replaces were read whole, for its undo.
 - The game's sub mixes are not known as groups (`has("audio.setGroupVolume")` and `has("audio.duck")` are false).
 - A mod's screen effects, output effects (the CRT filter's among them) and world layer are drawn by the renderer
   (`gpu/vk/vk_effects.cpp` over `game_post_passes`' shader and output passes, reported back through `game_post_report`; `gpu/vk/vk_world_layer.cpp` over `game_world_draws`, with

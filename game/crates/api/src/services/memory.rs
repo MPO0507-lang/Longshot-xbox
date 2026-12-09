@@ -5,7 +5,8 @@
 //! two. Longshot's own objects and anything unmapped are refused (`MemoryError` "system", "unmapped"), never faulted.
 //! Reads copy at the call. Writes to the game's code or read-only data are refused ("code", "readOnly"); one that
 //! passes is copied, queued, and made after `update` in the order of the calls, checked again then, and journaled with
-//! the bytes it replaced so turning the mod off puts them back.
+//! the bytes it replaced so turning the mod off puts them back: one whose bytes before cannot be read whole then is
+//! dropped and logged, never made unjournaled, and the host's copy in refuses a page with nothing writable behind it.
 //!
 //! System mods (the cheats) write at once and in order through [`Services::memory_write_now`], journaled the same.
 //!
@@ -27,7 +28,7 @@ use crate::journal::Write;
 use crate::value::INT_MAX;
 
 use super::Services;
-use super::host::MemPart;
+use super::host::{GameMemory, MemPart};
 
 /// The most bytes one read or write takes.
 pub const READ_MAX: i64 = 65_536;
@@ -139,6 +140,22 @@ pub fn romfs_path_ok(p: &str) -> bool {
         && !p.chars().any(|c| c < ' ' || c == '\u{7f}' || c == '\\' || c == ':')
 }
 
+/// The guest's page: a write that failed is put back a page at a time.
+const PAGE: u64 = 0x1000;
+
+/// A write that failed part way (a page given back between the read of its bytes before and its copy): the bytes before
+/// put back on every page that still has memory behind it, so no part of it stays unjournaled.
+fn put_back(mem: &dyn GameMemory, addr: u64, was: &[u8]) {
+    let mut at = addr;
+    let mut rest = was;
+    while !rest.is_empty() {
+        let n = usize::try_from((at / PAGE + 1) * PAGE - at).unwrap_or(rest.len()).min(rest.len());
+        let _ = mem.copy_in(at, &rest[..n]);
+        at += n as u64;
+        rest = &rest[n..];
+    }
+}
+
 impl Services {
     /// The part a range is in, refused unless a mod may read (or write) it.
     fn memory_check(&self, address: i64, length: i64, write: bool) -> ApiResult<MemPart> {
@@ -180,14 +197,21 @@ impl Services {
         let Some(m) = self.hosts().memory else {
             return Err(refuse(address, data.len() as u64, "unmapped", "is not mapped"));
         };
+        // (the bytes it replaces first, whole: a write that could not be undone is not made)
         let mut was = vec![0; data.len()];
-        let had = m.copy_out(address, &mut was);
+        if !m.copy_out(address, &mut was) {
+            return Err(refuse(
+                address,
+                data.len() as u64,
+                "unmapped",
+                "has pages with no memory behind them now: its bytes before could not be read, so it is not written",
+            ));
+        }
         if !m.copy_in(address, data) {
+            put_back(&*m, address, &was);
             return Err(refuse(address, data.len() as u64, "unmapped", "has pages with no memory behind them now"));
         }
-        if had {
-            self.journal.borrow_mut().write(main, id, Write::Memory { addr: address, was, now: data.to_vec() });
-        }
+        self.journal.borrow_mut().write(main, id, Write::Memory { addr: address, was, now: data.to_vec() });
         Ok(())
     }
 
@@ -222,9 +246,21 @@ impl Services {
                 ));
                 continue;
             }
+            // (the bytes it replaces read whole first, for its undo: a write whose bytes before cannot be read is not
+            // made, so nothing a mod writes stays in the game unjournaled)
             let mut was = vec![0; w.data.len()];
-            let had = mem.copy_out(w.addr, &mut was);
+            if !mem.copy_out(w.addr, &mut was) {
+                host_sys::log::warn(&format!(
+                    "mod runtime: {}: its write of {} bytes at 0x{:x} is dropped: its bytes before could not be read (a \
+                     page of it has no memory behind it now), so it could not be undone",
+                    w.owner,
+                    w.data.len(),
+                    w.addr
+                ));
+                continue;
+            }
             if !mem.copy_in(w.addr, &w.data) {
+                put_back(&*mem, w.addr, &was);
                 host_sys::log::warn(&format!(
                     "mod runtime: {}: its write of {} bytes at 0x{:x} is dropped: a page of it has no memory behind it now",
                     w.owner,
@@ -233,9 +269,7 @@ impl Services {
                 ));
                 continue;
             }
-            if had {
-                self.journal.get_mut().write(main, &w.owner, Write::Memory { addr: w.addr, was, now: w.data.clone() });
-            }
+            self.journal.get_mut().write(main, &w.owner, Write::Memory { addr: w.addr, was, now: w.data.clone() });
             let n = self.memory.get_mut().made.entry(w.owner.clone()).or_default();
             let line =
                 format!("mod runtime: {} changed the game's memory: {} bytes at 0x{:x}", w.owner, w.data.len(), w.addr);
@@ -500,5 +534,105 @@ mod tests {
         assert_eq!(s.romfs_bytes("Data/a.bin", 200, Some(5)).unwrap(), Some(Vec::new()));
         assert_eq!(s.romfs_bytes("Data/a.bin", 0, None).unwrap(), Some(bytes));
         assert_eq!(s.romfs_bytes("Data/none.bin", 0, None).unwrap(), None);
+    }
+
+    /// A part of the game's heap whose bytes can be read or not (`readable`: false, as pages the game has given back)
+    /// and written or not, its writes made counted.
+    struct Heap {
+        readable: bool,
+        writable: bool,
+        written: Mutex<Vec<(u64, Vec<u8>)>>,
+    }
+
+    impl GameMemory for Heap {
+        fn part(&self, _: u64, _: u64) -> MemPart {
+            MemPart::Heap
+        }
+        fn parts(&self) -> Vec<(u64, u64, MemPart)> {
+            Vec::new()
+        }
+        fn copy_out(&self, _: u64, out: &mut [u8]) -> bool {
+            out.fill(0x55);
+            self.readable
+        }
+        fn copy_in(&self, addr: u64, data: &[u8]) -> bool {
+            if self.writable {
+                self.written.lock().unwrap_or_else(PoisonError::into_inner).push((addr, data.to_vec()));
+            }
+            self.writable
+        }
+        fn main_base(&self) -> u64 {
+            0
+        }
+        fn main_code_end(&self) -> u64 {
+            0
+        }
+        fn heap_base(&self) -> u64 {
+            0
+        }
+    }
+
+    /// Services with `app/m` running over that heap, and one write of 3 bytes it queued.
+    fn queued_over(readable: bool, writable: bool) -> (MainThread, Services, Arc<Heap>, ModId) {
+        use crate::manifest::{Reader, parse};
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let mut s = Services::for_tests(Arc::new(crate::disk::MemDisk::new()));
+        let id = ModId::new("app/m");
+        let m = Arc::new(parse(br#"{"id":"app/m","name":"M","version":"1.0.0"}"#, Reader::Player).unwrap());
+        s.mod_starting(&main, &id, &m, &crate::perms::Grants::from_names(["memory.write"]), false);
+        let heap = Arc::new(Heap { readable, writable, written: Mutex::default() });
+        s.set_hosts(super::super::host::Hosts { memory: Some(heap.clone()), ..Default::default() });
+        s.memory.get_mut().queue.push(Queued { owner: id.clone(), addr: 0x8000_0ffe, data: vec![1, 2, 3] });
+        (main, s, heap, id)
+    }
+
+    fn said(what: &str) -> bool {
+        host_sys::fake::log_lines().iter().any(|(_, l)| l.contains(what))
+    }
+
+    /// A write is made only with the bytes it replaces read whole first, for its undo: one whose bytes cannot be read
+    /// (a page of it given back) is not stored at all, not journaled and not logged as made, its refusal logged; a
+    /// system mod's write at once is refused the same. One whose copy fails part way is not journaled either, the
+    /// bytes before put back a page at a time.
+    #[test]
+    fn a_write_whose_bytes_before_cannot_be_read_is_not_made() {
+        let made = "app/m changed the game's memory";
+        // (readable and writable: made, journaled, logged)
+        let (main, mut s, heap, id) = queued_over(true, true);
+        s.memory_step(&main);
+        assert_eq!(heap.written.lock().unwrap().as_slice(), [(0x8000_0ffe, vec![1, 2, 3])]);
+        assert_eq!(s.journal.borrow().count(&id).unsaved, 1);
+        assert!(said(made));
+        // (its bytes before unreadable: nothing stored)
+        let (main, mut s, heap, id) = queued_over(false, true);
+        s.memory_step(&main);
+        assert!(heap.written.lock().unwrap().is_empty(), "nothing stored");
+        assert_eq!(s.journal.borrow().count(&id).unsaved, 0, "nothing journaled");
+        assert!(!said(made), "no success logged");
+        assert!(said("is dropped: its bytes before could not be read"), "its refusal logged");
+        assert!(s.memory.get_mut().made.is_empty(), "none counted made");
+        let e = s.memory_write_now(&main, &id, 0x8000_0ffe, &[1]).expect_err("refused at once");
+        assert_eq!(e.class, ErrorClass::Memory);
+        assert!(e.message.contains("could not be read"), "{}", e.message);
+        assert!(heap.written.lock().unwrap().is_empty(), "nothing stored by the system write");
+        assert_eq!(s.journal.borrow().count(&id).unsaved, 0);
+        // (read, and its copy refused: nothing journaled, nothing logged as made)
+        let (main, mut s, _, id) = queued_over(true, false);
+        s.memory_step(&main);
+        assert_eq!(s.journal.borrow().count(&id).unsaved, 0);
+        assert!(!said(made));
+        assert!(said("is dropped: a page of it has no memory behind it now"));
+    }
+
+    #[test]
+    fn a_failed_write_is_put_back_a_page_at_a_time() {
+        let heap = Heap { readable: true, writable: true, written: Mutex::default() };
+        put_back(&heap, 0x8000_0ffe, &[7, 8, 9, 10]);
+        put_back(&heap, 0x9000, &[1]);
+        assert_eq!(
+            heap.written.lock().unwrap().as_slice(),
+            [(0x8000_0ffe, vec![7, 8]), (0x8000_1000, vec![9, 10]), (0x9000, vec![1])]
+        );
     }
 }

@@ -52,7 +52,8 @@ pub trait GameMemory: Send + Sync {
     /// Copies the bytes at `addr` out: `false` when a page has no memory behind it now (never faults, never commits).
     fn copy_out(&self, addr: u64, out: &mut [u8]) -> bool;
     /// Writes the bytes at `addr`, marked for the renderer's copies as the game's own writes are: `false` when a page
-    /// has no memory behind it now.
+    /// has no writable memory behind it now (never faults, never commits: a page given back before the copy fails it,
+    /// and the bytes before that page may be written).
     fn copy_in(&self, addr: u64, data: &[u8]) -> bool;
     /// Where the main module's image starts.
     fn main_base(&self) -> u64;

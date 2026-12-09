@@ -85,6 +85,35 @@ int hos_mem_copy_out(uint64_t a, void *dst, uint64_t n) {
 #endif
 }
 
+/* The n host bytes at src written to the n guest bytes at a, never faulting or committing a page: 1 with every one
+   written; 0 when the range is not all in the guest window, or on Windows a page of it is not committed and writable
+   now (reserved and never touched, or given back: a plain write would fault into commit_on_touch and commit it). There
+   each page is looked at first, then the copy is WriteProcessMemory's on our own process, through the kernel: a page
+   given back between the two fails the copy instead of faulting (the bytes before that page may then be written). Not
+   marked: the caller marks what it wrote (hos_guest_mark). 1 for n 0. The mod API's memory.write (Longshot-game's
+   hosts.rs), which has read the bytes it replaces first. */
+int hos_mem_copy_in(uint64_t a, const void *src, uint64_t n) {
+    if (!n) return 1;
+    void *const dst = hos_guest_range(a, n);
+    if (!dst || !src) return 0;
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    const DWORD writable = PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    const char *const end = (const char *)dst + n;
+    for (const char *at = (const char *)dst; at < end;) {
+        MEMORY_BASIC_INFORMATION mi;
+        if (!VirtualQuery(at, &mi, sizeof mi) || mi.State != MEM_COMMIT || (mi.Protect & PAGE_GUARD) ||
+            !(mi.Protect & writable))
+            return 0;
+        at = (const char *)mi.BaseAddress + mi.RegionSize;
+    }
+    SIZE_T put = 0;
+    return WriteProcessMemory(GetCurrentProcess(), dst, src, (SIZE_T)n, &put) && put == (SIZE_T)n;
+#else
+    memcpy(dst, src, (size_t)n);
+    return 1;
+#endif
+}
+
 /* ---- what the host allocated for the game (hos_romfs_read's and hos_zs_read_romfs's buffers): freed by the C
    library that allocated it, which the Rust cannot be sure to share */
 void hos_free(void *p) { free(p); }

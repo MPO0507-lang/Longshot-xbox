@@ -111,6 +111,31 @@ pub fn copy_out(addr: u64, out: &mut [u8]) -> bool {
     }
 }
 
+/// `data` written to the guest bytes at `addr` without ever faulting or committing a page: `false` when any of them is
+/// outside the guest window or, on Windows, on a page that is not committed and writable now (a page reserved and not
+/// touched yet, or given back: a plain write would fault and commit it). The copy is the kernel's there, so a page given
+/// back between the look and the copy fails it, and the bytes before that page may be written. Not marked: the caller
+/// marks what it wrote ([`mark`]). For writes to memory the game may have let go of (the mod API's `memory.write`).
+#[must_use]
+pub fn copy_in(addr: u64, data: &[u8]) -> bool {
+    if data.is_empty() {
+        return true;
+    }
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: data is readable for its length; the host checks the guest range and, on Windows, each page's
+        // backing, and copies through the kernel, so no page fault is taken.
+        unsafe { crate::ffi::hos_mem_copy_in(addr, data.as_ptr().cast(), data.len() as u64) != 0 }
+    }
+    #[cfg(feature = "fake")]
+    {
+        let Some(p) = crate::fake::range(addr, data.len() as u64) else { return false };
+        // SAFETY: the stand-in's range is one of this thread's buffers, data.len() bytes long from p.
+        unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), p.as_ptr(), data.len()) };
+        true
+    }
+}
+
 /// `size` bytes of guest memory from the system region (`hos_sys_alloc`), aligned to `align`, zeroed and never
 /// freed: its guest address, or `None` when the region is full. For what lives as long as the run and the game
 /// reads (a table the lifted code follows, strings an event reads after its request returns).

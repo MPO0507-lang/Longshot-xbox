@@ -73,9 +73,11 @@ impl GameMemory for Memory {
         if data.is_empty() {
             return true;
         }
-        let Some(p) = host_sys::mem::range(addr, data.len() as u64) else { return false };
-        // SAFETY: as copy_out, written instead; marked for the renderer's copies right after.
-        unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), p.as_ptr(), data.len()) };
+        // (through the kernel on Windows, each page looked at first: one reserved and not committed, or given back, is
+        // refused, never committed by the write's touch; marked for the renderer's copies once written)
+        if !host_sys::mem::copy_in(addr, data) {
+            return false;
+        }
         host_sys::mem::mark(addr, data.len() as u64);
         true
     }
