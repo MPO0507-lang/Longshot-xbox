@@ -1088,24 +1088,21 @@ fn needs_of(
 }
 
 /// What an add (`add-from`) takes from its donor, planned before any line is made: the component's member, the
-/// reference it is under and the files it copies ([`needs_of`]), with their bytes. Only those are kept: the donor's
-/// pack is let go once they are read.
+/// reference it is under and the files it copies ([`needs_of`]), each by its name and size. No bytes are kept: the
+/// donor's pack is let go, and read again for the files when the add is put ([`take_add`]), after every other line.
 struct AddPlan {
     member: String,
     used: String,
-    files: Vec<(String, Vec<u8>)>,
+    files: Vec<(String, usize)>,
 }
 
-/// `staged`: the files lines before it put (where the donor walk stops); `writes`: every write the pack is known to
-/// make besides this add's (those, the new ActorParam and the trees); `bytes`: what the adds planned so far copy,
-/// this one's added. Its files are counted against the pack's limits (`PUTS` writes, `PACK_MAX` bytes) before any is
-/// copied out of the donor.
+/// `staged`: the files lines before it put (where the donor walk stops); `bytes`: what the adds planned so far copy,
+/// this one's added (past `PACK_MAX`, refused here).
 fn plan_add(
     base: &[u8],
     read: &mut Read<'_>,
     l: &Line,
     staged: &[String],
-    writes: usize,
     bytes: &mut usize,
 ) -> Result<AddPlan, PackError> {
     let donor = read(&format!("pack:{}", l.arg))
@@ -1115,20 +1112,24 @@ fn plan_add(
         .ok_or_else(|| PackError::NoDonorComponent { donor: l.arg.clone(), reference: l.reference.clone() })?;
     let mut needs = Vec::new();
     needs_of(base, &donor, &member, 0, staged, &mut needs)?;
-    if writes + needs.len() > PUTS {
-        return Err(PackError::TooManyFiles);
-    }
-    for n in &needs {
-        *bytes = bytes.saturating_add(raw_member(&donor, n).map_or(0, <[u8]>::len));
-    }
+    let files: Vec<(String, usize)> =
+        needs.into_iter().filter_map(|n| raw_member(&donor, &n).map(|d| (n, d.len()))).collect();
+    *bytes = files.iter().fold(*bytes, |b, (_, n)| b.saturating_add(*n));
     if *bytes > PACK_MAX {
         return Err(PackError::PackTooLarge);
     }
+    Ok(AddPlan { member, used, files })
+}
+
+/// An add's files, read out of its donor's pack again, once the pack is known to take them.
+fn take_add(read: &mut Read<'_>, l: &Line, plan: &AddPlan) -> Result<Vec<(String, Vec<u8>)>, PackError> {
+    let donor = read(&format!("pack:{}", l.arg))
+        .ok_or_else(|| PackError::NoDonorPack { donor: l.arg.clone(), reference: l.reference.clone() })?;
     let files: Vec<(String, Vec<u8>)> =
-        needs.into_iter().filter_map(|n| raw_member(&donor, &n).map(|d| (n, d.to_vec()))).collect();
+        plan.files.iter().filter_map(|(n, _)| raw_member(&donor, n).map(|d| (n.clone(), d.to_vec()))).collect();
     #[cfg(test)]
     tests::COPIED.with(|c| c.set(c.get() + files.len()));
-    Ok(AddPlan { member, used, files })
+    Ok(files)
 }
 
 /// A new actor's pack: `base` (the decompressed pack of the actor it copies, as the layers serve it), `spec` (its
@@ -1155,8 +1156,6 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
     let mut reserved = vec![new_param.clone()];
     let mut staged: Vec<String> = Vec::new();
     let mut add_bytes = 0usize;
-    // (the writes every pack makes besides its lines' files: the new ActorParam, and each tree)
-    let fixed = 1 + s.lines.iter().filter(|l| l.kind == LineKind::Tree).count();
     let mut adds: Vec<Option<Result<AddPlan, PackError>>> = Vec::with_capacity(s.lines.len());
     for l in &s.lines {
         let mut add = None;
@@ -1170,7 +1169,7 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
                 }
             }
             LineKind::AddFrom => {
-                let plan = plan_add(base, &mut *read, l, &staged, fixed + staged.len(), &mut add_bytes);
+                let plan = plan_add(base, &mut *read, l, &staged, &mut add_bytes);
                 if let Ok(p) = &plan {
                     reserved.extend(p.files.iter().map(|(n, _)| n.clone()));
                     staged.extend(p.files.iter().map(|(n, _)| n.clone()));
@@ -1200,7 +1199,19 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
         }
         _ => return Err(PackError::ActorParamNotDict { actor: s.from.clone() }),
     }
-    for (l, add) in s.lines.iter().zip(adds).filter(|(l, _)| l.kind != LineKind::Tree) {
+    // every other line first, then the adds: what the others put (the copies their changes make too) is known
+    // before an add's files are copied out of its donor, and counted with the adds after it, the trees and the
+    // ActorParam
+    let trees = s.lines.iter().filter(|l| l.kind == LineKind::Tree).count();
+    let mut adds_left: usize = adds.iter().flatten().flatten().map(|p| p.files.len()).sum();
+    let mut add_bytes_left: usize = adds.iter().flatten().flatten().flat_map(|p| &p.files).map(|(_, n)| n).sum();
+    let (add_lines, others): (Vec<_>, Vec<_>) = s
+        .lines
+        .iter()
+        .zip(adds)
+        .filter(|(l, _)| l.kind != LineKind::Tree)
+        .partition(|(l, _)| l.kind == LineKind::AddFrom);
+    for (l, add) in others.into_iter().chain(add_lines) {
         let no_component = || PackError::NoComponent { actor: s.from.clone(), reference: l.reference.clone() };
         let (reference, value) = match l.kind {
             LineKind::Remove => {
@@ -1224,7 +1235,18 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
             }
             LineKind::AddFrom => {
                 let plan = add.ok_or(PackError::NotSpec)??; // (planned for every add line)
-                for (name, data) in plan.files {
+                adds_left -= plan.files.len();
+                add_bytes_left -= plan.files.iter().map(|(_, n)| n).sum::<usize>();
+                let new = plan.files.iter().filter(|(n, _)| b.put_index(n).is_none()).count();
+                if b.puts.len() + new + adds_left + trees + 1 > PUTS {
+                    return Err(PackError::TooManyFiles);
+                }
+                let put: usize = b.puts.iter().map(|(_, d)| d.len()).sum();
+                let mine: usize = plan.files.iter().map(|(_, n)| n).sum();
+                if put.saturating_add(mine).saturating_add(add_bytes_left) > PACK_MAX {
+                    return Err(PackError::PackTooLarge);
+                }
+                for (name, data) in take_add(&mut *read, l, &plan)? {
                     if b.put_index(&name).is_none() {
                         b.put_file(&name, data)?;
                     }
