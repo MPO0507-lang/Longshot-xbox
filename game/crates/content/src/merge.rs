@@ -2294,6 +2294,100 @@ mod tests {
         }
     }
 
+    /// A member file of `layer` naming `archive`, of `member`, at its place under `/mods/<layer>/romfs/`.
+    fn member_file(layer: usize, archive: &str, member: &str) -> MemberFile {
+        MemberFile {
+            layer,
+            archive: archive.into(),
+            member: member.into(),
+            host: format!("/mods/{layer}/romfs/{archive}/{member}").into(),
+        }
+    }
+
+    /// The merge of `parts` over the whole copies `copies`, its counts, and the archives served at `ask`.
+    fn run_out(
+        rom: &MemRom,
+        parts: &Parts,
+        copies: &[(&str, usize, &str)],
+        ask: &[&str],
+    ) -> (Merged, Vec<Option<Vec<u8>>>) {
+        let layers = Layers::new();
+        let mut b = layers.builder();
+        for (rel, layer, host) in copies {
+            b.add(&layers::key(rel), Path::new(host), rel, 1, 1, false, *layer);
+        }
+        let out = merge(&mut b, parts, rom, Path::new("/g/modcache"), &name);
+        let served =
+            ask.iter().map(|rel| b.find(&layers::key(rel))?.made().map(|m| rom.host(m, false).unwrap())).collect();
+        (out, served)
+    }
+
+    /// The member files of two mods through two archives, under a mod above both whose whole copy of one of them leaves
+    /// the member out: the upper mod's file is not used, but the archive it names still gets the member added (as on
+    /// `main`), with the lower mod's bytes.
+    #[test]
+    fn a_member_file_that_loses_still_has_the_member_added_to_the_archive_it_names() {
+        let (a, b) = ("Pack/Actor/A.pack.zs", "Pack/Actor/B.pack.zs");
+        let mut rom = MemRom::default();
+        rom.game.insert(a.into(), sarc::build(&[("x", b"X0"), ("y", b"Y0")]).unwrap());
+        rom.game.insert(b.into(), sarc::build(&[("x", b"X0")]).unwrap());
+        rom.put("/mods/0/A.pack.zs", &sarc::build(&[("y", b"Y0")]).unwrap());
+        rom.put("/mods/1/romfs/Pack/Actor/A.pack.zs/x", b"X1");
+        rom.put("/mods/2/romfs/Pack/Actor/B.pack.zs/x", b"X2");
+        let parts = Parts { members: vec![member_file(1, a, "x"), member_file(2, b, "x")], ..Parts::default() };
+        let (out, served) = run_out(&rom, &parts, &[(a, 0, "/mods/0/A.pack.zs")], &[a, b]);
+        for (rel, pack) in [a, b].iter().zip(&served) {
+            let pack = pack.as_ref().unwrap_or_else(|| panic!("{rel} made"));
+            assert_eq!(sarc::find(pack, b"x").unwrap(), [&b"X2"[..]], "{rel}: the lower mod's member");
+        }
+        assert_eq!((out.counts[&1].members_used, out.counts[&1].members_unused), (0, 1));
+    }
+
+    /// The same files made one start with a member added to a pack, the next with it only replaced (its mod names another
+    /// archive): the next start does not serve the first one's archive from the cache.
+    #[test]
+    fn a_pack_whose_member_is_no_longer_added_is_not_taken_from_the_cache() {
+        let (a, b) = ("Pack/Actor/A.pack.zs", "Pack/Actor/B.pack.zs");
+        let mut rom = MemRom::default();
+        rom.game.insert(a.into(), sarc::build(&[("x", b"X0"), ("y", b"Y0")]).unwrap());
+        rom.game.insert(b.into(), sarc::build(&[("x", b"X0")]).unwrap());
+        // (a whole copy of A without x, and a mod below it that changes y: A is made at both starts)
+        rom.put("/mods/0/A.pack.zs", &sarc::build(&[("y", b"Y0")]).unwrap());
+        rom.put("/mods/3/romfs/Pack/Actor/A.pack.zs/y", b"Y3");
+        rom.put("/mods/1/romfs/Pack/Actor/A.pack.zs/x", b"X1");
+        rom.put("/mods/1/romfs/Pack/Actor/B.pack.zs/x", b"X1");
+        let copies = [(a, 0, "/mods/0/A.pack.zs")];
+        let first = Parts { members: vec![member_file(1, a, "x"), member_file(3, a, "y")], ..Parts::default() };
+        let (_, served) = run_out(&rom, &first, &copies, &[a]);
+        assert_eq!(sarc::find(served[0].as_ref().unwrap(), b"x").unwrap(), [&b"X1"[..]], "named: added");
+        let next = Parts { members: vec![member_file(1, b, "x"), member_file(3, a, "y")], ..Parts::default() };
+        let (_, served) = run_out(&rom, &next, &copies, &[a]);
+        let pack = served[0].as_ref().unwrap();
+        assert!(sarc::find(pack, b"x").unwrap().is_empty(), "only replaced in a copy without it: not added");
+        assert_eq!(sarc::find(pack, b"y").unwrap(), [&b"Y3"[..]]);
+    }
+
+    /// A member file that loses its packs to two mods lower in the list (one's whole copy, one's member file) is said
+    /// lost to both, each with the pack it won.
+    #[test]
+    fn a_member_file_that_loses_to_two_mods_names_both() {
+        let (a, b) = ("Pack/Actor/A.pack.zs", "Pack/Actor/B.pack.zs");
+        host_sys::fake::reset();
+        let mut rom = MemRom::default();
+        rom.game.insert(a.into(), sarc::build(&[("x", b"X0")]).unwrap());
+        rom.game.insert(b.into(), sarc::build(&[("x", b"X0")]).unwrap());
+        rom.put("/mods/3/A.pack.zs", &sarc::build(&[("x", b"X3")]).unwrap());
+        rom.put("/mods/1/romfs/Pack/Actor/A.pack.zs/x", b"X1");
+        rom.put("/mods/2/romfs/Pack/Actor/B.pack.zs/x", b"X2");
+        let parts = Parts { members: vec![member_file(1, a, "x"), member_file(2, b, "x")], ..Parts::default() };
+        run_out(&rom, &parts, &[(a, 3, "/mods/3/A.pack.zs")], &[a, b]);
+        let lines: Vec<String> = host_sys::fake::log_lines().into_iter().map(|(_, t)| t).collect();
+        let want = format!(
+            "mods: mod1's {a}/x is not used: mods lower in the list put their own in: mod2 in {b}; mod3 in {a}"
+        );
+        assert!(lines.contains(&want), "{lines:#?}");
+    }
+
     #[test]
     fn a_translation_patch_changes_the_served_text_archive() {
         let mals = "Mals/USen.Product.1.sarc.zs";
