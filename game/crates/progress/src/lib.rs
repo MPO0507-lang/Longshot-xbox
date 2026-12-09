@@ -754,7 +754,9 @@ pub fn check(t: &Test, s: &Save) -> bool {
 /// `from F V O…` (the following ones only if step F was before V at the start); `key K`; `stock S N CAP` (a counter
 /// raised by N within CAP, or lowered for a negative N; CAP = `max:M` or `bag:F1=T1,F2=T2…[|base:B]`, the largest bag
 /// held); `fill S CAP`; `piece P L M` (a Piece of Heart: four make a heart); `container L M`; `heal L M`;
-/// `bottle OK1:ITEM1,… EMPTY FULL` (the first empty bottle filled). Flags and values are names or numbers.
+/// `bottle OK1:ITEM1,… EMPTY FULL` (the first empty bottle filled); `newbottle OK1:ITEM1,… HELD CONTENT` (a bottle
+/// given: the first slot not held takes it with CONTENT, HELD grows by one); `upgrade F1&G1,F2&G2,…` (the level after
+/// the largest held, by its first flag, gets each of its flags set). Flags and values are names or numbers.
 pub fn complete(d: &[u8], item: &Item) -> Result<Vec<u8>> {
     let Some(s) = Save::read(d) else { return fail("the save cannot be read") };
     if item.done(&s) {
@@ -882,6 +884,40 @@ pub fn complete(d: &[u8], item: &Item) -> Result<Vec<u8>> {
                         set(&mut out, it, full)?;
                         break;
                     }
+                }
+            }
+            "newbottle" => {
+                // a bottle given: the first slot not held takes it, with CONTENT in it, and the bottles held grow by
+                // one (as the game's own add, game_core::travel::Bottles); every slot held, the line is refused
+                let (held, content) = (arg(&a, 2)?, arg(&a, 3)?);
+                let mut free = None;
+                for pair in a.get(1).copied().unwrap_or("").split(',') {
+                    let Some((ok, it)) = pair.split_once(':') else { return fail(format!("bad bottle {pair}")) };
+                    let (ok, it) = (value(ok)?, value(it)?);
+                    if get(&out, ok) == 0 {
+                        free = Some((ok, it));
+                        break;
+                    }
+                }
+                let Some((ok, it)) = free else { return fail("every bottle slot is held") };
+                set(&mut out, ok, 1)?;
+                set(&mut out, it, content)?;
+                let n = get(&out, held).saturating_add(1);
+                set(&mut out, held, n)?;
+            }
+            "upgrade" => {
+                // the next level of a chain (a bag): the one after the largest held, each of its flags set to 1;
+                // the largest held already, nothing
+                let levels: Vec<Vec<u32>> = a
+                    .get(1)
+                    .copied()
+                    .unwrap_or("")
+                    .split(',')
+                    .map(|l| l.split('&').map(value).collect::<Result<_>>())
+                    .collect::<Result<_>>()?;
+                let next = levels.iter().rposition(|l| get(&out, l[0]) != 0).map_or(0, |i| i + 1);
+                for &f in levels.get(next).into_iter().flatten() {
+                    set(&mut out, f, 1)?;
                 }
             }
             other => return fail(format!("unknown effect {other}")),

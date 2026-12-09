@@ -224,8 +224,16 @@ fn the_built_in_catalogue_names_its_flags() {
 fn the_built_in_catalogue_holds_no_placement_id() {
     for (n, l) in SOURCE.lines().enumerate().filter(|(_, l)| !l.starts_with('#') && !l.is_empty()) {
         for c in l.split('\t').skip(6) {
-            let digits = c.split(|ch: char| !ch.is_ascii_digit()).map(str::len).max().unwrap_or(0);
-            assert!(digits < 9, "line {}: a number of {digits} digits in {c:?}", n + 1);
+            // (a whole word may be a 32-bit flag hash whose name is not known, as the bottles held; a placement id is
+            // 64-bit, and never a key's, a Gold Skulltula's or a part of a flag name)
+            let words: Vec<&str> = c.split(' ').collect();
+            for (i, w) in words.iter().enumerate() {
+                let hash = w.bytes().all(|b| b.is_ascii_digit())
+                    && w.parse::<u32>().is_ok()
+                    && !matches!(words.get(i.wrapping_sub(1)), Some(&"key" | &"gs"));
+                let digits = w.split(|ch: char| !ch.is_ascii_digit()).map(str::len).max().unwrap_or(0);
+                assert!(hash || digits < 9, "line {}: a number of {digits} digits in {c:?}", n + 1);
+            }
             for s in c.split('@').skip(1) {
                 assert!(reference(s).is_some(), "line {}: @{s}", n + 1);
             }
@@ -379,6 +387,73 @@ fn a_quest_moves_on_only_from_where_it_is_and_never_back() {
     let d = save(&[(flag, 0), (other, 0)], &[(step, c)], &[]);
     let s = Save::read(&complete(&d, &l).unwrap()).unwrap();
     assert_eq!((s.values[&flag], s.values[&other], s.values[&step]), (0, 1, done));
+}
+
+/// A shipped line, its needs dropped, and a save holding every flag its effects name at 0 but `set`: the line's mark
+/// read back as the save's values.
+fn marked(id: &str, set: &[(&str, u32)]) -> Result<HashMap<u32, u32>> {
+    let mut item = shipped().items.into_iter().find(|i| i.id == id).unwrap();
+    item.needs.clear();
+    let mut values: Vec<(u32, u32)> = item
+        .effects
+        .split([' ', ';', ',', ':', '&', '='])
+        .filter(|t| t.contains('.') || t.contains('_') || t.bytes().all(|b| b.is_ascii_digit()) && t.len() > 3)
+        .map(|t| (value(t).unwrap(), 0))
+        .collect();
+    values.sort_unstable();
+    values.dedup();
+    for (name, v) in set {
+        let h = value(name).unwrap();
+        values.iter_mut().find(|(k, _)| *k == h).unwrap().1 = *v;
+    }
+    Ok(Save::read(&complete(&save(&values, &[], &[]), &item)?).unwrap().values)
+}
+
+#[test]
+fn a_bottle_reward_gives_a_bottle_in_the_first_free_slot() {
+    let slot = |x: char, m: &str| value(&format!("PlayerStatus.AssignableItem.BottleInfo.Bottle{x}.{m}")).unwrap();
+    let held = 0x8a5e_eacf;
+    // no bottle yet: slot A takes it, empty, and the HUD's count reads 1
+    let v = marked("minigame.kakariko_village.kakarikos_cucco_lady", &[]).unwrap();
+    assert_eq!((v[&slot('A', "IsValid")], v[&slot('A', "BottleItem")], v[&held]), (1, hash(b"Empty"), 1));
+    assert_eq!(v[&slot('B', "IsValid")], 0);
+    // two held (one with a fairy): the third slot takes Talon's milk, the two others untouched
+    let two = [
+        ("PlayerStatus.AssignableItem.BottleInfo.BottleA.IsValid", 1),
+        ("PlayerStatus.AssignableItem.BottleInfo.BottleA.BottleItem", hash(b"Fairy")),
+        ("PlayerStatus.AssignableItem.BottleInfo.BottleB.IsValid", 1),
+        ("2321476303", 2),
+    ];
+    let v = marked("minigame.lon_lon_ranch.talons_super_cuccos", &two).unwrap();
+    assert_eq!((v[&slot('C', "IsValid")], v[&slot('C', "BottleItem")], v[&held]), (1, hash(b"MaxMilk"), 3));
+    assert_eq!(v[&slot('A', "BottleItem")], hash(b"Fairy"));
+    let v = marked("quest.market.potion_shop_empty_bottle", &two).unwrap();
+    assert_eq!((v[&slot('C', "IsValid")], v[&slot('C', "BottleItem")]), (1, hash(b"Empty")));
+    // every slot held: refused, rather than a bottle that does not show
+    let all: Vec<(String, u32)> =
+        "ABCDE".chars().map(|x| (format!("PlayerStatus.AssignableItem.BottleInfo.Bottle{x}.IsValid"), 1)).collect();
+    let all: Vec<(&str, u32)> = all.iter().map(|(n, v)| (n.as_str(), *v)).collect();
+    assert!(marked("minigame.kakariko_village.kakarikos_cucco_lady", &all).is_err());
+}
+
+#[test]
+fn a_bomb_bag_prize_gives_the_next_bag_and_fills_it() {
+    let (small, medium, large) = ("IsGet.Item_BombBag_Small", "IsGet.Item_BombBag_Medium", "IsGet.Item_BombBag_Large");
+    let (bombs, chus) =
+        (value("PouchData.Item_Bomb.StockNum").unwrap(), value("PouchData.Item_Bombchu.StockNum").unwrap());
+    let bags = |v: &HashMap<u32, u32>| [small, medium, large].map(|b| v[&value(b).unwrap()]);
+    for id in ["minigame.goron_city.the_rolling_goron_bomb_bag", "minigame.market.bombchu_bowling_level_2"] {
+        // the small bag: the medium one, its get event played, bombs filled to 30
+        let v = marked(id, &[(small, 1), ("PouchData.Item_Bomb.StockNum", 5)]).unwrap();
+        assert_eq!(bags(&v), [1, 1, 0], "{id}");
+        assert_eq!(v[&value("HavePlayedGetEvent.Item_BombBag_Medium").unwrap()], 1, "{id}");
+        assert_eq!((v[&bombs], v[&chus]), (30, 30), "{id}");
+        // the medium bag: the large one, 40
+        let v = marked(id, &[(small, 1), (medium, 1)]).unwrap();
+        assert_eq!(bags(&v), [1, 1, 1], "{id}");
+        assert_eq!(v[&value("HavePlayedGetEvent.Item_BombBag_Large").unwrap()], 1, "{id}");
+        assert_eq!(v[&bombs], 40, "{id}");
+    }
 }
 
 #[test]
