@@ -873,7 +873,7 @@ impl Session {
         self.scripts.workers_settle(std::time::Duration::from_secs(5));
         // (and the content reads: what the reader's thread answered is there at this frame; the fake reader answers
         // whole, so no read waits on a settle for its parts)
-        self.services.content_reads_settle(std::time::Duration::from_secs(5));
+        let _ = self.services.content_reads_settle(std::time::Duration::from_secs(5));
         self.beside_frame();
         {
             let mut host = super::beside::Beside::new(&mut self.scripts, &self.game);
