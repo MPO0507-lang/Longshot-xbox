@@ -122,14 +122,14 @@ static EVENT_SKIP: Mutex<EventSkipState> = Mutex::new(EventSkipState {
     told: Vec::new(),
 });
 
-/// Pure decision helper for `on_event_skip`: enforces gameplay state, `Dm_*` filtering
-/// (excluding `Dm_SY_BancChange*`), and a frame-rate-independent 750 ms fade-in grace period.
 /// Whether the skip takes a name for a cutscene it skips: a `Dm_*` name, not a map change's `Dm_SY_BancChange*` (the
 /// name as taken: whole, or the UTF-8 bytes read before a read stopped). The log's notes follow the same rule.
 fn event_skip_cutscene(name: &str) -> bool {
     name.starts_with("Dm_") && !name.starts_with("Dm_SY_BancChange")
 }
 
+/// Pure decision helper for `on_event_skip`: enforces gameplay state, `Dm_*` filtering
+/// (excluding `Dm_SY_BancChange*`), and a frame-rate-independent 750 ms fade-in grace period.
 fn event_skip_step(
     state: &mut EventSkipState,
     enabled: bool,
