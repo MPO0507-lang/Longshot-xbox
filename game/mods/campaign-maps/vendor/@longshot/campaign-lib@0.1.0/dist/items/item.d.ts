@@ -64,7 +64,7 @@ export type Tier = {
     readonly game?: string;
     /** The game's own item this tier takes over (`Item_ZeldaLetter`): the game's item given and taken, with its enum, its
      *  slot, its use and its get demo, but the tier's name, texts and icon in place of the game's, and its `model` as its
-     *  look (the game's actor changed while the campaign is played). The Sun Pearl is the game's Wake-Up Cucco so. */
+     *  look (the game's actor changed while the campaign is played). Flame of Hope's Sun Pearl is Zelda's Letter so. */
     readonly takes?: string;
     /** Its look made a game model (`game/mods/campaign-items/tools/game_model.py` writes one from the tier's make.py): the game draws it
      *  as its own, lying in a map, in hand, in the get demo and the pause menu; nothing of the campaign's is drawn over
@@ -128,7 +128,7 @@ export type Item = {
     readonly slot: "shared" | "none" | "own";
     /** With `slot: "own"`, how ZL or ZR uses it once chosen: "game" (the default), the game's own use of `from` (a trade
      *  item's: the game holds it up and plays the event of the character before Link that wants its type, or "This doesn't
-     *  seem useful here...": the pearl, on the Wake-Up Cucco, shown to the smith); "own", the campaign's show (show.ts:
+     *  seem useful here..."); "own", the campaign's show (game/mods/campaign-items/src/show.ts:
      *  held up in a glow, the NPCs near reacting, their `reacts`). */
     readonly use: "game" | "own";
     /** With `use: "own"`: a sound of its folder played as Link shows it (`shine.wav`). */
@@ -175,8 +175,9 @@ export declare function readMount(v: Json, at: At): Mount;
 export declare const ITEM: Versions<Item>;
 /** One item file read: its value as JSON, its path for the messages. */
 export declare function readItemFile(file: string, value: Json): Item;
-/** Every tier's id across a list of items is unique (the game knows each tier as an item of its own), and a figure
- *  gives one item. */
+/** Every tier's id across a list of items is unique (the game knows each tier as an item of its own) and so is its
+ *  name in the game (`x-1` and `x1` are both `X1`), a figure gives one item, and an upgrade's cost names the game's
+ *  items or tiers there are (a lower-case name is a tier's id). */
 export declare function checkCatalog(items: readonly {
     file: string;
     item: Item;
