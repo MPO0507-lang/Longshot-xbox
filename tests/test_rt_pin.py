@@ -1716,8 +1716,7 @@ def check_source():
          "rt_home_frame sets the affinity at the guard's act, and else only to make a waiting thread's rescue its own")
     fps = (ROOT / "gpu/vk/vk_fps.cpp").read_text(encoding="utf-8")
     need("rt_waited += ns" in block(fps, "FpsRtWait::~FpsRtWait() {"), "FpsRtWait no longer sums the render thread's waits for the guard")
-    fence = ("    const VkResult copy_ready = f.copy_dropped ? VK_SUCCESS : [&] { FpsRtWait rt_fence(-1); "
-             "return vkWaitForFences(dev.device, 1, &f.done, VK_TRUE, "
+    fence = ("    const VkResult copy_ready = [&] { FpsRtWait rt_fence(-1); return vkWaitForFences(dev.device, 1, &f.done, VK_TRUE, "
              "UINT64_MAX); }();")
     need(replay.count(fence) == 1 and replay.count("FpsRtWait rt_fence(") == 1,
          "the present's fence wait is not inside its own FpsRtWait(-1) scope (the guard would take a long one for lost time)")

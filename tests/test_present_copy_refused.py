@@ -1,34 +1,36 @@
-"""A present's copy the driver refuses for want of memory, and drops, no longer freezes the game three presents later.
+"""A present's copy the driver refuses on every try is never dropped: the game ends with a report instead of freezing.
 
 present_image resets its frame slot's fence (f.done) and submits the copy into the window's image with it, through
-submit_or_retry. A copy refused for want of memory on every try (three, or one with RX_VK_SUBMIT_RETRY=0) was dropped, and
-present_image went on as if it had been made: the image was presented, its present waiting for a semaphore nothing signals,
-and at the slot's next present, three presents later, vkWaitForFences(f.done, UINT64_MAX) waited for a fence nothing would
-signal any more. The render thread stopped there with present_image_mu held: no frame again, and no report (the GPU hang watch
-reads the timeline, which owed nothing).
+submit_or_retry. A copy refused on every try (for want of memory, three tries, or one with RX_VK_SUBMIT_RETRY=0) was
+dropped, and present_image went on as if it had been made: the image was presented, its present waiting for a semaphore
+nothing signals, and at the slot's next present, three presents later, vkWaitForFences(f.done, UINT64_MAX) waited for a
+fence nothing would signal any more. The render thread stopped there with present_image_mu held: no frame again, and no
+report (the GPU hang watch reads the timeline, which owed nothing).
+
+Dropping the copy is not safe either: its command buffer holds more than the copy (the overlays' uploads, the first layouts
+of the output images made for it, the pop-outs' reads), all counted as made once recorded. So a copy refused on every try
+ends the game with a report (replay_fatal).
 
 present_image's slot fence wait, its acquire up to the command pool's reset, its copy's submit info and everything after the
 queue's lock is taken (the submit, frame generation's present ahead, the present) are cut out of gpu/vk/vk_replay.cpp with
 the helpers before present_image (the image's fence, the held image, the retired acquires), and compiled against a model of
-the queue (a submit's waits, signals and fence, the fence signalled once a wait looks at it) and of a presentation engine
-that hands images back at once. Each platform's side of the source's _WIN32 lines is compiled on its own: on Windows the
-acquire signals a semaphore too (NVIDIA's; other vendors' Windows code is the Linux side's, its timeout aside). Checked:
+the queue (a submit's waits, signals and fence, the fence signalled once a wait looks at it; submit_or_retry's tries as one
+call, refused on every try when asked) and of a presentation engine that hands images back at once. Each platform's side
+of the source's _WIN32 lines is compiled on its own (on Windows the acquire signals a semaphore too, NVIDIA's). Checked:
 
-- one copy dropped: no wait without end, no image presented without its copy, the frames after it shown, one per present;
-- three copies dropped in a row (every slot), and a copy dropped every third present for 60 presents: the same, and no image
-  or acquire semaphore lost (the engine's images run out otherwise);
-- frame generation's present ahead (present_defer_into): a dropped copy is not handed to present_commit;
-- the swapchain made again while the image of a dropped copy is held: its acquire fence and semaphore are not lost.
+- a copy refused for want of device memory, or of host memory, or for another reason: the game ends with a report and a log
+  line, the image not presented, no wait without end;
+- the same with frame generation's present ahead (present_defer_into): the refused copy not handed to present_commit;
+- the frames before it shown, one per present, a present ahead's among them.
 
-Not modelled: an image held because the engine has not given it back (#1376) together with a dropped copy, acquire ahead,
-the presenter thread's hand-over, the frame log, the overlays and the pop-out windows (what the dropped command buffer held
-for them is lost with it).
+Not modelled: submit_or_retry's tries themselves (tests/test_submit_oom.py), the present gate, the presenter thread's
+hand-over, the frame log, what the command buffer holds besides the copy, and RX_VK_TEST_SUBMIT_REFUSE.
 
 Broken variants that must fail are in BROKEN below.
 
 No GPU.
 
-python -I -B tests/test_present_copy_refused.py [--cxx clang++]
+python -I -B tests/test_present_copy_refused.py [--cxx "<compiler command>"]
 """
 import argparse
 import subprocess
@@ -37,11 +39,13 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
+from compiler_command import compiler_command, parse_compiler   # noqa: E402
 from srccut import between, block   # noqa: E402
 from test_present_image_free import platform_side   # noqa: E402
 
-RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+RUN_ALL_ARGS = ["--cxx", "{cxx_command}"]
 ROOT = Path(__file__).resolve().parents[1]
+INCLUDE = ROOT / "gpu/vk"
 
 FIXTURE_HEAD = r'''
 #include <atomic>
@@ -56,7 +60,8 @@ using VkFence = uint64_t; using VkSemaphore = uint64_t; using VkSwapchainKHR = u
 using VkCommandPool = uint64_t; using VkImage = uint64_t; using VkImageView = uint64_t; using VkFormat = int;
 struct PresentRect;   // (the helpers' declaration of vk_framegen.cpp's framegen_hudless_for_dlssg)
 constexpr uint64_t VK_NULL_HANDLE = 0;
-constexpr VkResult VK_SUCCESS = 0, VK_NOT_READY = 1, VK_TIMEOUT = 2, VK_ERROR_OUT_OF_DEVICE_MEMORY = -2,
+constexpr VkResult VK_SUCCESS = 0, VK_NOT_READY = 1, VK_TIMEOUT = 2, VK_ERROR_OUT_OF_HOST_MEMORY = -1,
+    VK_ERROR_OUT_OF_DEVICE_MEMORY = -2, VK_ERROR_UNKNOWN = -13,
     VK_ERROR_DEVICE_LOST = -4, VK_ERROR_SURFACE_LOST_KHR = -1000000000, VK_SUBOPTIMAL_KHR = 1000001003,
     VK_ERROR_OUT_OF_DATE_KHR = -1000001004, VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT = -1000255000;
 constexpr int VK_TRUE = 1, VK_STRUCTURE_TYPE_FENCE_CREATE_INFO = 8, VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO = 9,
@@ -83,17 +88,19 @@ struct Device { int device = 1; VkSwapchainKHR swapchain = 1; uint64_t swapchain
 namespace fps_stats { enum { kGpuWait, kPace }; }
 namespace gpu_wait_stats { struct Exclude { Exclude() {} }; }
 namespace ui { void popouts_fence_done(VkFence) {} }
+#include "submit_retry.h"
 struct FpsRtWait { explicit FpsRtWait(int) {} };
 void fps_wait(int, int64_t) {}
 int64_t now_ns = 0;
 int64_t fps_clock() { return now_ns; }
-int dropped_lines = 0;
-template<class... T> void logf(const char* f, T...) { if (std::strstr(f, "dropped")) ++dropped_lines; }
+int refused_lines = 0;
+template<class... T> void logf(const char* f, T...) { if (std::strstr(f, "refused")) ++refused_lines; }
 int problems = 0;
 void problem(const char* what) { if (++problems <= 12) std::printf("FAIL (%s): %s\n", PLATFORM, what); }
 struct Lost {};
 struct Frozen {};
-[[noreturn]] void device_lost() { throw Lost{}; }
+[[noreturn]] void device_lost(const char* = nullptr) { throw Lost{}; }   // (the report, then the process ends)
+[[noreturn]] void replay_fatal(const char*) { throw Lost{}; }
 void present_thread_drain() {}
 bool invalidate_lost_surface(VkResult) { return true; }
 bool swapchain_made_ready() { return true; }
@@ -108,7 +115,8 @@ std::vector<VkFence> signaled;          // (fences signalled)
 std::vector<VkFence> in_flight;         // (fences of copies submitted, signalled once a wait looks at them: the GPU's time)
 std::vector<VkSemaphore> sem_signaled;  // (binary semaphores signalled and not waited for yet)
 bool acquired[kImages];
-int next_image = 0, refuse_copies = 0, copies = 0, shown_frames = 0;
+int next_image = 0, copies = 0, shown_frames = 0;
+VkResult refuse_with = VK_SUCCESS;   // (the next copy refused on every try with it)
 uint64_t next_handle = 500;
 VkResult vkCreateSemaphore(int, const VkSemaphoreCreateInfo*, void*, VkSemaphore* made) { *made = ++next_handle; return VK_SUCCESS; }
 void vkDestroySemaphore(int, VkSemaphore s, void*) { drop(sem_signaled, s); }
@@ -138,7 +146,7 @@ VkResult vkAcquireNextImageKHR(int, VkSwapchainKHR, uint64_t, VkSemaphore sem, V
     int i = 0;
     while (i < kImages && acquired[(next_image + i) % kImages]) i++;
     if (i == kImages) {
-        problem("every image of the swapchain acquired and none presented: the images of dropped copies never given back");
+        problem("every image of the swapchain acquired and none presented: the images of refused copies never given back");
         throw Frozen{};
     }
     *index = (uint32_t)((next_image + i) % kImages);
@@ -148,12 +156,12 @@ VkResult vkAcquireNextImageKHR(int, VkSwapchainKHR, uint64_t, VkSemaphore sem, V
     if (sem) sem_signaled.push_back(sem);
     return VK_SUCCESS;
 }
-/// (vk_replay.cpp's, made by the GPU: the model's) the copy refused while refuse_copies says so, as a driver short of memory
-/// refused it on every try
+/// (vk_replay.cpp's, made by the GPU: the model's) its tries, refused on every one when refuse_with says so. A refused
+/// submit changes nothing: its waits, signals and fence untouched
 VkResult submit_or_retry(const VkSubmitInfo2& si, VkFence fence) {
-    if (refuse_copies > 0) {
-        refuse_copies--;
-        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    if (const VkResult r = refuse_with) {
+        refuse_with = VK_SUCCESS;
+        return r;
     }
     for (uint32_t i = 0; i < si.waitSemaphoreInfoCount; i++) {
         const VkSemaphore s = si.pWaitSemaphoreInfos[i].semaphore;
@@ -221,14 +229,16 @@ void present_image(Frame* frames, VkImage src) {
 @@AFTER@@
 
 Frame frames[3];
-bool frozen = false;
+bool frozen = false, lost = false;
 void present() {
-    if (frozen) return;
+    if (frozen || lost) return;
     now_ns += 16000000;
     try {
         present_image(frames, 1);
     } catch (const Frozen&) {
         frozen = true;
+    } catch (const Lost&) {
+        lost = true;
     }
 }
 /// n presents, each copied and shown
@@ -237,62 +247,50 @@ void expect_shown(int n, const char* what) {
     for (int i = 0; i < n; i++) present();
     if (!frozen && shown_frames != was + n) problem(what);
 }
+/// a present whose copy is refused on every try: the game ends with a report, its image not presented
+void expect_ended(VkResult refused, const char* what) {
+    const int was = shown_frames, lines = refused_lines;
+    refuse_with = refused;
+    present();
+    if (!lost) problem(what);
+    if (shown_frames != was) problem("a refused copy's image presented");
+    if (lost && refused_lines == lines) problem("the game ended over a refused copy without a log line saying so");
+}
 
-int main() {
+int main(int argc, char** argv) {
     for (int i = 0; i < 3; i++) {
         frames[i].done = 101 + (uint64_t)i;
         signaled.push_back(frames[i].done);   // (made signaled: vk_replay.cpp's VK_FENCE_CREATE_SIGNALED_BIT)
     }
     expect_shown(6, "before any refusal: not one frame shown each present");
-    // 1. one copy dropped: that frame not shown, the ones after it shown, and none waited for without end
-    refuse_copies = 1;
-    present();
-    if (!dropped_lines) problem("a present's copy dropped without a log line saying so");
-    expect_shown(9, "after one copy dropped: not one frame shown each present");
-    // 2. three dropped in a row, on every slot
-    refuse_copies = 3;
-    for (int i = 0; i < 3; i++) present();
-    expect_shown(9, "after three copies dropped in a row: not one frame shown each present");
-    // 3. a copy dropped every third present: nothing lost (the images or the acquire's semaphore)
-    for (int i = 0; i < 20; i++) {
-        refuse_copies = 1;
-        present();
-        expect_shown(2, "a copy dropped every third present: the presents between them not shown");
-    }
-    // 4. frame generation's present ahead: a dropped copy not handed to present_commit
-    {
+    {   // frame generation's present ahead: a copy made handed to present_commit
         PendingPresent p;
         present_defer_into = &p;
-        refuse_copies = 1;
         present();
         present_defer_into = nullptr;
-        if (p.used) problem("a dropped copy handed to present_commit as made (frame generation's present ahead)");
-        PendingPresent q;
-        present_defer_into = &q;
-        present();
-        present_defer_into = nullptr;
-        if (!frozen && !q.used) problem("a copy made not handed to present_commit (frame generation's present ahead)");
-        if (q.used) {
+        if (!p.used) problem("a copy made not handed to present_commit (present ahead)");
+        else {
             std::unique_lock qk(dev.present_mu);
-            present_out(q.index, qk);
+            present_out(p.index, qk);
         }
-        expect_shown(6, "after frame generation's dropped copy: not one frame shown each present");
     }
-    // 5. the swapchain made again while the image of a dropped copy is held: its fence and semaphore not lost
-    refuse_copies = 1;
-    present();
-    dev.swapchain_generation++, dev.swapchain++;
-    for (bool& a : acquired) a = false;   // (a new swapchain's images: all free)
-    next_image = 0;
-    expect_shown(9, "after the swapchain was made again over a dropped copy's image: not one frame shown each present");
-    if (!retired_acquires.empty())
-        problem("the acquire semaphore of a dropped copy's image, its swapchain made again, never waited for");
-    if (!fences_let_go.empty())
-        problem("the acquire fence of a dropped copy's image let go as if the engine could still signal it");
+    expect_shown(4, "not one frame shown each present");
+    const int mode = argc > 1 ? argv[1][0] - '0' : 0;
+    const VkResult refused = mode == 1 ? VK_ERROR_OUT_OF_HOST_MEMORY : mode == 2 ? VK_ERROR_UNKNOWN : VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    PendingPresent ahead;
+    if (mode == 3) present_defer_into = &ahead;   // (frame generation's present ahead: the refused copy's)
+    expect_ended(refused, "a copy refused on every try: the game neither shows it nor ends with a report");
+    present_defer_into = nullptr;
+    if (ahead.used) problem("a refused copy handed to present_commit (frame generation's present ahead)");
+    if (ahead.used && !lost) {
+        std::unique_lock qk(dev.present_mu);
+        present_out(ahead.index, qk);
+    }
+    for (int i = 0; i < 3; i++) present();   // (only where the game went on: the refused copy's slot again)
     if (frozen) problem("the game frozen");
     if (problems) return 1;
-    std::printf("PASS (%s): a dropped present copy is not presented nor waited for; the frames after it shown, one each "
-                "present; nothing lost over 25 drops, frame generation's present ahead and a swapchain made again\n", PLATFORM);
+    std::printf("PASS (%s, VkResult %d%s): a copy refused on every try ends the game with a report, never presented without "
+                "it nor waited for without end\n", PLATFORM, refused, mode == 3 ? ", present ahead" : "");
     return 0;
 }
 '''
@@ -306,18 +304,19 @@ AFTER = "    reflex_submit_ends();"
 
 # (what it breaks, the source's text, what it is replaced with): each must fail
 BROKEN = [
-    ("the slot's fence waited for after its copy was dropped (main before this check)",
-     "f.copy_dropped ? VK_SUCCESS : ", ""),
-    ("the slot's fence never waited for",
-     "f.copy_dropped ? VK_SUCCESS : ", "true ? VK_SUCCESS : "),
-    ("the dropped copy's image presented",
-     "    if (f.copy_dropped) {", "    if (false) {"),
-    ("the dropped copy's image held without its fence marked waited for",
-     ".ahead = false, .free = true};", ".ahead = false, .free = false};"),
-    ("the acquire's semaphore not given back at a dropped copy",
-     "        std::swap(f.acquired, acquire_semaphore);   // (not waited for:", "        (void)0;   // ("),
-    ("a held free image's fence let go with its swapchain",
-     "    if (was_free || image_free(0)) return;", "    if (image_free(0)) return;"),
+    ("a refused copy presented anyway (main before this check)",
+     "    if (res != VK_SUCCESS) {\n        logf(\"vk: the window's copy", "    if (false) {\n        logf(\"vk: the window's copy"),
+    ("only a refusal for want of memory ends the game",
+     "    if (res != VK_SUCCESS) {\n        logf(\"vk: the window's copy",
+     "    if (submit_retry::refused_for_memory((int)res)) {\n        logf(\"vk: the window's copy"),
+    ("only a refusal for want of device memory ends the game",
+     "    if (res != VK_SUCCESS) {\n        logf(\"vk: the window's copy",
+     "    if (res == VK_ERROR_OUT_OF_DEVICE_MEMORY) {\n        logf(\"vk: the window's copy"),
+    ("a refused copy handed to frame generation's present ahead",
+     "    if (res != VK_SUCCESS) {\n        logf(\"vk: the window's copy",
+     "    if (res != VK_SUCCESS && !present_defer_into) {\n        logf(\"vk: the window's copy"),
+    ("a refused copy logged but the game not ended",
+     "        replay_fatal(why);\n    }\n    if (present_defer_into)", "    }\n    if (present_defer_into)"),
 ]
 
 
@@ -337,34 +336,42 @@ def fixture(replay, windows):
 
 
 def build_and_run(cxx, replay, windows, temp, name, quiet=False):
-    """Whether the fixture compiled and passed (None: it did not compile)"""
+    """Whether the fixture compiled and passed, its copy refused for want of device memory, of host memory, or for another
+    reason, or with frame generation's present ahead (None: it did not compile)"""
     cpp, exe = Path(temp) / (name + ".cpp"), Path(temp) / (name + ".exe")
     cpp.write_text(fixture(replay, windows), encoding="utf-8")
-    c = subprocess.run([cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-variable",
-                        "-Wno-unused-parameter", "-Wno-unused-function", "-Wno-missing-field-initializers", str(cpp), "-o",
+    c = subprocess.run([*cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-variable",
+                        "-Wno-unused-parameter", "-Wno-unused-function", "-Wno-missing-field-initializers", "-I" + str(INCLUDE), str(cpp), "-o",
                         str(exe)], capture_output=quiet, text=True)
     if c.returncode:
         print("FAIL (%s): the fixture does not compile" % name)
         return None
-    return subprocess.run([str(exe)], timeout=60, capture_output=quiet, text=True).returncode == 0
+    return all([subprocess.run([str(exe), mode], timeout=60, capture_output=quiet, text=True).returncode == 0
+                for mode in ("0", "1", "2", "3")])
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--source", type=Path, default=ROOT)
-    p.add_argument("--cxx", default="clang++")
+    p.add_argument("--cxx", help="the C++ compiler command (default: CXX, else clang++ or g++)")
     a = p.parse_args()
-    replay = (a.source / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
+    cxx = parse_compiler(a.cxx) if a.cxx else compiler_command("CXX", "clang++", "g++")
+    if not cxx or not cxx[0]:
+        print("FAIL: no C++ compiler (--cxx, CXX, clang++ or g++)")
+        raise SystemExit(1)
+    global INCLUDE
+    INCLUDE = a.source / "gpu/vk"   # (submit_retry.h)
+    replay = (INCLUDE / "vk_replay.cpp").read_text(encoding="utf-8")
     failed = False
     with tempfile.TemporaryDirectory(prefix="present-copy-refused-") as temp:
         for windows in (True, False):
-            failed |= not build_and_run(a.cxx, replay, windows, temp, "Windows" if windows else "Linux")
+            failed |= not build_and_run(cxx, replay, windows, temp, "Windows" if windows else "Linux")
         for what, old, new in BROKEN:
             if replay.count(old) != 1:
                 print("FAIL: the broken variant '%s' finds its place %d times, not once (the source changed?)" % (what, replay.count(old)))
                 failed = True
                 continue
-            ran = [build_and_run(a.cxx, replay.replace(old, new), windows, temp, "broken", quiet=True) for windows in (True, False)]
+            ran = [build_and_run(cxx, replay.replace(old, new), windows, temp, "broken", quiet=True) for windows in (True, False)]
             if None in ran or all(ran):
                 print("FAIL: the broken variant '%s' %s" % (what, "does not compile" if None in ran else
                                                             "passes: the check does not see it"))
