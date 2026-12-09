@@ -11,9 +11,11 @@ crash or a lost device.
 The check compiles the real code, cut out of vk_effects.cpp with stand-ins for Vulkan: make_output's loop that makes a
 pass's pipelines, runs, in_stage, nits_format, and fx_output_run's two lines that choose the format a last pass is bound
 in. For two effects of each kind (SDR only, hdr, hdr in full floats), each way the game presents, both stages and a small
-GPU or not, every effect the stage runs has a pipeline in the format it is bound in; and an effect makes no full-float
-pipeline it can never draw with (none on a small or integrated GPU, which keeps nits in half floats, none for an SDR-only
-effect).
+GPU or not, and the driver refusing one effect's full-float pipeline or not: the stage is drawn in the format it should
+be (RGBA8 for the SDR picture; in nits, full floats only while an effect asks for them on a GPU that is not small and no
+effect of the stage lost that pipeline), every effect the stage runs has a pipeline in that format, an effect whose
+full-float pipeline was refused is still made, and an effect makes no full-float pipeline it can never draw with (none on
+a small or integrated GPU, which keeps nits in half floats, none for an SDR-only effect).
 python -I -B tests/test_fx_output_nits.py [--cxx COMPILER]   (default: $CXX, else g++, else clang++; a command with flags too)
 """
 import argparse
@@ -67,8 +69,11 @@ struct State {
 };
 struct Taken { GameOutStep out{}; };
 
+[[maybe_unused]] static void logf(const char*, ...) {}
+
 static const char token = 0;
-static VkPipeline graphics(State&, VkShaderModule, int, VkFormat) { return &token; }
+static bool refuse32 = false;   // (the driver of the case refuses this effect's RGBA32F pipeline)
+static VkPipeline graphics(State&, VkShaderModule, int, VkFormat f) { return refuse32 && f == GAME_OUT_RGBA32F ? nullptr : &token; }
 static bool small_now = false;   // (the GPU of the case: small_gpu as the device policy would answer)
 static bool small_gpu() { return small_now; }
 static bool full_floats_here(State&) { return !small_gpu(); }
@@ -104,18 +109,22 @@ static const char* const kPresent[] = {"SDR", "Expanded HDR", "Native HDR"};
 static const char* const kFormat[] = {"RGBA16F", "RGBA8", "RGBA32F"};
 
 int main() {
+    // (refused: 0 none, 1 the first effect's RGBA32F pipeline refused by the driver, 2 the second's)
     for (int small = 0; small < 2; small++)
+        for (int refused = 0; refused < 3; refused++)
         for (int a = 0; a < 3; a++)
             for (int b = 0; b < 3; b++) {
                 State s;
                 small_now = small;
                 for (int hdr : {a, b}) {
+                    refuse32 = refused == (int)s.fx.size() + 1;
                     Effect ef;
                     ef.e.id = s.fx.size() + 1, ef.e.on = 1, ef.e.point = MKWVK_FX_OUTPUT, ef.hdr = hdr;
                     Taken first, second;
                     first.out.format = GAME_OUT_RGBA16F;
                     if (!make_pass(s, ef, first, false) || !make_pass(s, ef, second, true)) {
-                        std::printf("FAIL: an effect (%s) was not made: %s\n", kHdr[hdr], ef.why.c_str());
+                        std::printf("FAIL: an effect (%s) was not made%s: %s\n", kHdr[hdr],
+                                    refuse32 ? " (its full-float pipeline refused)" : "", ef.why.c_str());
                         failed++;
                     }
                     const OutStep& last = ef.steps.back();
@@ -129,12 +138,27 @@ int main() {
                 for (int present = MKWVK_FX_PRESENT_SDR; present <= MKWVK_FX_PRESENT_NATIVE; present++)
                     for (int stage = MKWVK_FX_STAGE_SDR; stage <= MKWVK_FX_STAGE_NITS; stage++) {
                         const int fi = bound_format(s, stage, present);
+                        // (the format it should be: RGBA8 for the SDR picture; in nits, full floats while an effect of the
+                        // stage asks for them on a GPU that is not small and none of its effects lost that pipeline)
+                        bool asked = false, lost = false;
+                        for (const Effect& ef : s.fx)
+                            if (runs(s, ef) && in_stage(ef, stage, present))
+                                asked |= ef.hdr == 2, lost |= refused == (int)ef.e.id && ef.hdr;
+                        const int want = stage == MKWVK_FX_STAGE_SDR ? GAME_OUT_RGBA8
+                                         : asked && !small && !lost ? GAME_OUT_RGBA32F : GAME_OUT_RGBA16F;
+                        if (fi != want) {
+                            std::printf("FAIL: %s and %s on a %s GPU%s, %s, the %s stage: drawn in %s, not %s\n", kHdr[a],
+                                        kHdr[b], small ? "small" : "big", refused ? ", a full-float pipeline refused" : "",
+                                        kPresent[present], stage ? "nits" : "SDR", kFormat[fi], kFormat[want]);
+                            failed++;
+                        }
                         for (const Effect& ef : s.fx) {
                             if (!runs(s, ef) || !in_stage(ef, stage, present)) continue;
                             if (!ef.steps.back().pipe[fi]) {
-                                std::printf("FAIL: %s and %s on a %s GPU, %s, the %s stage: the %s effect's last pass is "
-                                            "bound in %s, a null pipeline\n", kHdr[a], kHdr[b], small ? "small" : "big",
-                                            kPresent[present], stage ? "nits" : "SDR", kHdr[ef.hdr], kFormat[fi]);
+                                std::printf("FAIL: %s and %s on a %s GPU%s, %s, the %s stage: the %s effect's last pass "
+                                            "is bound in %s, a null pipeline\n", kHdr[a], kHdr[b], small ? "small" : "big",
+                                            refused ? ", a full-float pipeline refused" : "", kPresent[present],
+                                            stage ? "nits" : "SDR", kHdr[ef.hdr], kFormat[fi]);
                                 failed++;
                             }
                         }
