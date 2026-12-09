@@ -168,13 +168,15 @@ static uint64_t stream_alloc(uint64_t n, uint64_t align) {
 }
 
 // (the game's memory as bound: one VkBuffer at the address; bind_from_stream: served from a copy in the stream instead,
-// as RX_VK_ASYNC_IMPORT=1 serves a range not yet imported)
+// as RX_VK_ASYNC_IMPORT=1 serves a read of a range no import covers yet. A range the GPU writes was imported when it was
+// bound for that write, so it is bound in the game's memory, where the GPU's write lands, never copied: vk_memory.cpp's
+// gpu_buffer_bind copies only for import_in_background)
 static VkBuffer const kGame = reinterpret_cast<VkBuffer>(0x6a);
 static bool bind_from_stream;
 static BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool) {
     if (!gpu) return {};
     BufferRef r;
-    if (bind_from_stream) {
+    if (bind_from_stream && !memory_gpu_written(gpu, size)) {
         const uint64_t at = stream_alloc(size, 16);
         if (at == UINT64_MAX) return {};
         std::memcpy(cur->mapped + at, guest.data() + gpu, size);
@@ -469,9 +471,11 @@ int main(int argc, char** argv) {
     CHECK(!run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && ib.binds == 0 && stream_allocs == 0 && rec.used == 0x1230);
     default_pools();
     CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && !dc.counted && dc.max == 2 && stream_allocs == 1);
-    gpu_writes = {{0x600, 0x604, 1}};   // (the GPU's count: bound, here from the stream, after the widening)
-    CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && dc.counted && dc.cnt == kStream && stream_allocs == 2);
-    CHECK(dc.args == kStream && args_reach() == 12 && ib.buffer == kStream);
+    // (the GPU's count: bound after the widening, in the game's memory where its write lands, the draw counting what the
+    // GPU wrote there, not a copy of guest memory's)
+    gpu_writes = {{0x600, 0x604, 1}};
+    CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && dc.counted && dc.max == 2 && stream_allocs == 1);
+    CHECK(dc.cnt == kGame && dc.cnt_offset == 0x600 && dc.args == kStream && args_reach() == 12 && ib.buffer == kStream);
     gpu_writes = {}, bind_from_stream = false, d.count_addr = 0;
     d.indirect = 0, d.max = 0, d.stride = 0;
 
