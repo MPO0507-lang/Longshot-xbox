@@ -24,9 +24,13 @@ everywhere.
 
 ## Turn it on
 
+:::caution
+Turning off CSM (step 4) works only for a system installed in UEFI mode: on one installed in *Legacy* mode the PC would
+no longer start it. Check step 1 first. To undo any of this, set CSM back to Enabled, or load the BIOS defaults.
+:::
+
 1. **Check that your PC starts in UEFI mode**, which Resizable BAR needs. Windows: run `msinfo32`; **BIOS Mode** must
-   say **UEFI**. Linux: `[ -d /sys/firmware/efi ] && echo UEFI || echo legacy`. If it says *Legacy*, stop here: the
-   steps below would stop that system from starting.
+   say **UEFI**. Linux: `[ -d /sys/firmware/efi ] && echo UEFI || echo legacy`. If it says *Legacy*, stop here.
 2. **Update the BIOS if it is from before 2021.** Older BIOS versions don't have the option. Your motherboard maker's
    support page has the update and its instructions.
 3. **Open the BIOS**: press <kbd>Del</kbd> or <kbd>F2</kbd> right after switching the PC on, and switch to its
@@ -47,8 +51,6 @@ Where the options usually are:
 | Gigabyte | **Settings** → **IO Ports** |
 | ASRock | **Advanced** → **Chipset Configuration** |
 
-If something goes wrong, set CSM back to Enabled (or load the BIOS defaults) and the PC starts as before.
-
 ## When you can't turn it on
 
 - **NVIDIA GeForce GTX 10 and 16 series and RTX 20 series** cards don't support it. Some early RTX 30 series cards need
@@ -60,3 +62,6 @@ If something goes wrong, set CSM back to Enabled (or load the BIOS defaults) and
 
 Longshot still runs without it, more slowly. [Low FPS](/help/#low-fps-or-it-slows-down-after-a-while)
 has the other things to check.
+
+Still stuck? [Ask on Discord](https://discord.gg/magicbean) or [report a problem](/help/report/), with your
+motherboard, your graphics card and your `longshot_log.txt`.
