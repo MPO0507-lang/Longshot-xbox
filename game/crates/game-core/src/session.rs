@@ -82,8 +82,12 @@ enum NameRead {
     Unreadable,
     /// No end (a 0 byte) in the first 79 bytes.
     Unterminated,
-    /// Bytes that are not UTF-8.
+    /// Bytes that are not UTF-8, up to a 0.
     NotUtf8,
+    /// Bytes that are not UTF-8, and a byte after them that cannot be read.
+    UnreadableNotUtf8,
+    /// Bytes that are not UTF-8, and no end (a 0 byte) in the first 79.
+    UnterminatedNotUtf8,
     /// A whole name (possibly empty).
     Read,
 }
@@ -180,6 +184,8 @@ fn event_skip_notes(state: &mut EventSkipState, player: u64, read: NameRead, nam
         NameRead::Unreadable => "its event player's name cannot be read",
         NameRead::Unterminated => "its event player's name has no end within 79 bytes",
         NameRead::NotUtf8 => "its event player's name is not UTF-8",
+        NameRead::UnreadableNotUtf8 => "its event player's name cannot be read, and the bytes before are not UTF-8",
+        NameRead::UnterminatedNotUtf8 => "its event player's name has no end within 79 bytes, and is not UTF-8",
         NameRead::Read if name.is_empty() => "its event player has no name",
         NameRead::Read if !named => "its event player's name is not an event name (not written out)",
         NameRead::Read if !name.starts_with("Dm_") => "not a cutscene (Dm_*)",
@@ -223,7 +229,11 @@ fn event_name_read(byte: impl Fn(u64) -> Option<u8>, name: &mut String) -> NameR
             name.push_str(s);
             end
         }
-        Err(_) => NameRead::NotUtf8,
+        Err(_) => match end {
+            NameRead::Unreadable => NameRead::UnreadableNotUtf8,
+            NameRead::Unterminated => NameRead::UnterminatedNotUtf8,
+            _ => NameRead::NotUtf8,
+        },
     }
 }
 
