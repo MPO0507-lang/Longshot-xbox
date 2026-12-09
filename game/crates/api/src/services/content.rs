@@ -144,6 +144,17 @@ fn word_ok(s: &str, max: usize, underscore: bool) -> bool {
 }
 
 impl Services {
+    /// (the fake game, modtool's) Waits until the reader's thread has answered every read (at most `limit`), so that
+    /// what it answered is settled at this frame, as the workers' turns are: a test's frames go by faster than the
+    /// game's, and a read asked at one frame would otherwise come a number of frames later that the PC's load decides.
+    pub fn content_reads_settle(&self, limit: Duration) {
+        let waiting = Arc::clone(&self.content.borrow().waiting);
+        let t0 = std::time::Instant::now();
+        while *waiting.lock().unwrap_or_else(PoisonError::into_inner) > 0 && t0.elapsed() < limit {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// The content stage of a mod begins: its module's declarations are kept until [`Services::content_end`].
     /// `allow_saved`: the mod holds `save.flags` (saved flags may be declared).
     pub fn content_begin(&self, id: &ModId, default_language: &str, allow_saved: bool) {
