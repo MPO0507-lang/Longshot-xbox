@@ -329,9 +329,15 @@ impl GameOps {
             // (the game's wait over while the builder read the profile: not made)
             Ok(_) if left() == Some(None) => late(),
             Ok((_, _, out)) => {
-                // (in place: the file stays the one the game's start named)
-                launcher_profile::write_in_place(&path, out.as_bytes())
+                // (in place: the file stays the one the game's start named; the game's wait checked again once the
+                // `.bak` is flushed, before the file is touched. The write itself is one small file's, within the last
+                // second of the game's wait that `until` leaves it)
+                let go = || left() != Some(None);
+                let written = launcher_profile::write_in_place_if(&path, out.as_bytes(), &go)
                     .map_err(|e| OpError::new("failed", format!("the trust file cannot be written ({e})")))?;
+                if !written {
+                    return late();
+                }
                 *kept += 1;
                 Ok(json!({}))
             }
