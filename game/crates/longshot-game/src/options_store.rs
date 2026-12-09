@@ -726,6 +726,19 @@ mod tests {
     }
 
     #[test]
+    fn an_older_files_nfc_tag_keeps_its_tag_past_the_rows_none() {
+        // (the old menu's 0 was the folder's first tag; the row lists None first now)
+        let doc = OptionsDoc::parse("options_version=9\nnfc_tag=1\n");
+        let mut v = read_values(&doc, &area_decls());
+        migrate(&doc, &mut v, None);
+        assert_eq!(v["nfc_tag"], Saved::Int(2), "the second tag, the row's third entry");
+        let doc = OptionsDoc::parse("options_version=9\nvsync=0\n");
+        let mut v = read_values(&doc, &area_decls());
+        migrate(&doc, &mut v, None);
+        assert_eq!(v["nfc_tag"], Saved::Int(0), "none saved: None");
+    }
+
+    #[test]
     fn an_older_files_fixed_frame_generation_is_fixed_at_its_multiplier() {
         let moved = |text: &str| {
             let doc = OptionsDoc::parse(text);
