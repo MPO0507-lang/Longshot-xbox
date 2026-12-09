@@ -994,7 +994,8 @@ BROKEN = [
 def sources():
     nvn = (ROOT / "host" / "nvn_native.c").read_text(encoding="utf-8")
     vk = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
-    types = "\n".join((between(nvn, "#define OP_RESERVE", "\n"), between(nvn, "typedef struct { uint64_t owner;", "\n")))
+    types = "\n".join((between(nvn, "#define OP_RESERVE", "\n"),   # (cmd_rec, then PSEEN)
+                       between(nvn, "typedef struct { uint64_t owner;", "\n#define CMD_CHUNK_BITS")))
     parts = [
         between(nvn, "#define NV(name)", "\n"),
         between(nvn, "#define NVN_OBJ_MIN", "\n"),

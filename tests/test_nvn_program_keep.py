@@ -368,6 +368,10 @@ uint64_t fx_record_calling(uint64_t called) {   /* (CallCommands of a recording)
 }
 void fx_begin_bind(void) { Ctx c; fx_begin(&c); fx_bind(&c); }   /* (a recording left before its end) */
 uint64_t fx_end_recording(void) { return fx_end(); }   /* (fx_begin_bind's, ended) */
+void fx_bind_more(uint64_t obj) { Ctx c; memset(&c, 0, sizeof c); fx_bind_obj(&c, obj); }   /* (in the recording begun) */
+void fx_list(uint64_t *list, uint32_t *n, uint32_t *cap, size_t *slot) {   /* (the command buffer's: rec_prog's list) */
+    *list = (uint64_t)(uintptr_t)host_rec.progs, *n = host_rec.nprogs, *cap = host_rec.cap_progs, *slot = sizeof host_rec;
+}
 void fx_submit(uint64_t h) {   /* (the game's nvnQueueSubmitCommands of one handle) */
     Ctx c;
     memset(&c, 0, sizeof c);
@@ -450,6 +454,8 @@ uint64_t fx_record_none(void);
 uint64_t fx_record_calling(uint64_t called);
 void fx_begin_bind(void);
 uint64_t fx_end_recording(void);
+void fx_bind_more(uint64_t obj);
+void fx_list(uint64_t *list, uint32_t *n, uint32_t *cap, size_t *slot);
 void fx_arm_move(uint64_t called);
 int fx_moved(void);
 extern void (*fx_settle)(void);
@@ -1155,6 +1161,32 @@ int main(int argc, char **argv) {
         if (!fails) std::printf("PASS: %s: a recording begun again lets its binds go\n", k);
         return fails ? 1 : 0;
     }
+    if (!std::strcmp(k, "filter") || !std::strcmp(k, "filter_off")) {   // (rec_prog's filter: with the switch at 0, none)
+        const char* sw = std::getenv("HOS_NVN_PROG_KEEP");
+        const bool on = !sw || std::strcmp(sw, "0");
+        const uint64_t sd[2] = {B_CODE, B_CTL};
+        fx_set_shaders_obj(PROG2_G, 1, sd);   // (the second program, a serial of its own)
+        fx_begin_bind();   // (3 binds of 2 programs in one recording)
+        fx_bind_more(PROG_G);
+        fx_bind_more(PROG2_G);
+        uint64_t list = 0;
+        uint32_t n = 0, cap = 0;
+        size_t slot = 0;
+        fx_list(&list, &n, &cap, &slot);
+        CHECK(slot < 64 * sizeof(uint64_t), "FAIL: own memory: a command buffer's slot is %zu bytes: rec_prog's filter is in it, "
+              "with HOS_NVN_PROG_KEEP=0 too", slot);
+        if (on)
+            CHECK(n == 2, "FAIL: own count: 3 binds of 2 programs listed %u serials on the recording, 2 wanted (the filter)", n);
+        else
+            CHECK(!list && !cap, "FAIL: own memory: with HOS_NVN_PROG_KEEP=0 a recording's binds made a list (%u serials, %u "
+                  "words and its filter)", n, cap);
+        fx_end_recording();
+        fx_list(&list, &n, &cap, &slot);
+        CHECK(n == 0, "FAIL: own count: %u serials still listed after the recording's end", n);
+        if (!fails) std::printf("PASS: %s: %s\n", k, on ? "a program bound again is listed once" : "with the switch at 0 a "
+                                "command buffer has no list and no filter");
+        return fails ? 1 : 0;
+    }
     std::fprintf(stderr, "unknown case %s\n", k);
     return 2;
 }
@@ -1194,6 +1226,7 @@ CASES = [
     ("moved", {}, None),   # (no KEEP_OFF run: nothing kept, no look, the move is never made)
     ("deferred", {}, None), ("deferred", KEEP_OFF, "count"),
     ("own", {}, None),   # (no KEEP_OFF run: nothing listed, nothing to count down)
+    ("filter", {}, None), ("filter_off", KEEP_OFF, None),   # (rec_prog's filter: listed once; at 0, none in a slot)
 ]
 # (left out of every run's environment: every host and renderer switch, HOS_NVN_NO_SWEEP's kind too, and the dumps, which
 # would write outside the temporary directory)
@@ -1202,9 +1235,15 @@ SWITCHES = ("HOS_", "RX_VK_")
 # must fail on that build and the failure it must show)
 HOOK = "    if (fx_settle) { void (*f)(void) = fx_settle; fx_settle = NULL; f(); }\n"   # (copy_unlock_let_go's, sources())
 BROKEN = [
-    ("    if (r->nprogs) memset(r->pseen, 0, sizeof r->pseen);   /* (rec_prog's: the next recording counts its own) */\n", "",
-     "rebound", "code"),
-    ("    memset(r->pseen, 0, sizeof r->pseen);   /* (rec_prog's: begun again, its binds are listed anew) */\n", "", "rebegun", "code"),
+    ("    if (r->nprogs) memset(r->progs - PSEEN, 0, PSEEN * sizeof *r->progs);   /* (rec_prog's: the next recording counts its own) */\n",
+     "", "rebound", "code"),
+    ("    memset(r->progs - PSEEN, 0, PSEEN * sizeof *r->progs);   /* (rec_prog's: begun again, its binds are listed anew) */\n", "",
+     "rebegun", "code"),
+    ("uint32_t nprogs, cap_progs; SRWLOCK plock; } cmd_rec;",   # (the filter in every slot again)
+     "uint32_t nprogs, cap_progs; uint64_t in_slot[64]; SRWLOCK plock; } cmd_rec;", "filter_off", "memory"),
+    ("if (keep_on && r->prog.serial) rec_prog(cmd_host(o), r->prog.serial);",   # (listed with the switch at 0)
+     "if (r->prog.serial) rec_prog(cmd_host(o), r->prog.serial);", "filter_off", "memory"),
+    ("    if (r->progs && (r->progs - PSEEN)[h] == serial) return;\n", "", "filter", "count"),   # (the filter never asked)
     ("    progs_count(r->progs, r->nprogs, 1);   /* (before the list empties", "    (void)0;   /* (before the list empties", "rebound",
      "code"),
     ("        if (recording_lists(serial)) return 2;", "        (void)recording_lists;", "midrec", "code"),
@@ -1301,7 +1340,7 @@ def sources():
     shh = (ROOT / "gpu" / "vk" / "vk_shader.h").read_text(encoding="utf-8")
     bank = (ROOT / "gpu" / "vk" / "vk_bank.cpp").read_text(encoding="utf-8")
     vk = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
-    types = "\n".join((between(nvn, "#define OP_RESERVE", "\n"), between(nvn, "typedef struct { uint64_t owner;", "\n")))
+    types = "\n".join((between(nvn, "#define OP_RESERVE", "\n"), between(nvn, "typedef struct { uint64_t owner;", "\n#define CMD_CHUNK_BITS")))
     parts = [
         between(nvn, "#define NV(name)", "\n"),
         between(nvn, "#define NVN_OBJ_MIN", "\n"),

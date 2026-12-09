@@ -1496,7 +1496,8 @@ static void pool_put(void *b, unsigned cls) {
    object (guest memory). The object holds its slot's number; a slot names the object it belongs to, so a slot number
    that is not the object's own is not used: the object gets a new slot, as an object never initialized does. Slots are
    in chunks that are never freed, so a lookup needs no lock (a command buffer records on one thread at a time). */
-typedef struct { uint64_t owner; uint8_t *seg, *cur, *end; uint64_t *progs; uint32_t nprogs, cap_progs; uint64_t pseen[64]; SRWLOCK plock; } cmd_rec;   /* (progs, pseen, plock: rec_prog) */
+typedef struct { uint64_t owner; uint8_t *seg, *cur, *end; uint64_t *progs; uint32_t nprogs, cap_progs; SRWLOCK plock; } cmd_rec;   /* (progs, plock: rec_prog) */
+#define PSEEN 64   /* (rec_prog's filter: PSEEN words before progs, in its allocation; none while nothing is listed) */
 #define CMD_CHUNK_BITS 10
 #define CMD_CHUNKS 4096u                     /* (4M command buffers at once) */
 static cmd_rec *volatile cmd_chunks[CMD_CHUNKS];
@@ -1541,7 +1542,7 @@ static void cmd_release(nvn_cmd *o) {   /* the object's slot and recording buffe
         return;
     }
     rec_progs_let_go(r);
-    free(r->progs);
+    if (r->progs) free(r->progs - PSEEN);
     if (r->seg) {
         InterlockedAdd64(&seg_bytes, -(LONG64)(r->end - r->seg));
         InterlockedDecrement64(&seg_count);
@@ -1754,33 +1755,35 @@ static void progs_count(const uint64_t *s, size_t n, int32_t d) {
         if (s[i]) prog_add_locked(s[i], d);
     ReleaseSRWLockExclusive(&prog_lock);
 }
-/* (a bind recorded: its serial listed on the recording, once but for pseen's collisions. pseen: the serials in the list, one
-   per slot, cleared with it, as an empty slot says nothing is listed. plock: recording_lists reads the list; only this thread
-   writes it, so no other thread's lock is taken here. Counted at the recording's end: counted at each bind, 12 of a
+/* (a bind recorded: its serial listed on the recording, once but for the filter's collisions. The filter: the serials in the
+   list, one per word, cleared with it, as an empty word says nothing is listed; PSEEN words before the list, in its
+   allocation, made at the first bind listed: with HOS_NVN_PROG_KEEP=0 a slot has neither. plock: recording_lists reads
+   the list; only this thread writes it, so no other thread's lock is taken here. Counted at the recording's end: counted at each bind, 12 of a
    recording's 14 binds took prog_lock exclusively on the recording threads, 0.84 ms at p99 in the Market) */
 static void rec_prog(cmd_rec *r, uint64_t serial) {
-    uint64_t *slot = &r->pseen[(serial * 0x9E3779B97F4A7C15ull) >> 58];
-    if (*slot == serial) return;
-    *slot = serial;
+    const unsigned h = (unsigned)((serial * 0x9E3779B97F4A7C15ull) >> 58);
+    if (r->progs && (r->progs - PSEEN)[h] == serial) return;
     uint64_t *grown = NULL, *old = NULL;
     uint32_t cap = r->cap_progs;
     if (r->nprogs == cap) {   /* (made outside plock: recording_lists waits for no allocation) */
         cap = cap ? cap * 2 : 16;
-        grown = (uint64_t *)hos_xrealloc(NULL, cap * sizeof *grown, "native NVN: recordings' programs");
-        if (r->nprogs) memcpy(grown, r->progs, r->nprogs * sizeof *grown);
+        grown = (uint64_t *)hos_xrealloc(NULL, (PSEEN + cap) * sizeof *grown, "native NVN: recordings' programs") + PSEEN;
+        if (r->progs) memcpy(grown - PSEEN, r->progs - PSEEN, (PSEEN + r->nprogs) * sizeof *grown);
+        else memset(grown - PSEEN, 0, PSEEN * sizeof *grown);
     }
     AcquireSRWLockExclusive(&r->plock);
     if (grown) old = r->progs, r->progs = grown, r->cap_progs = cap;
     r->progs[r->nprogs++] = serial;
     ReleaseSRWLockExclusive(&r->plock);
-    free(old);
+    if (old) free(old - PSEEN);
+    (r->progs - PSEEN)[h] = serial;
     uint64_t *seen = &prog_seen[serial % PROG_SLOTS], had = __atomic_load_n(seen, __ATOMIC_RELAXED);
     while (had < serial && !__atomic_compare_exchange_n(seen, &had, serial, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {}
 }
 static void rec_progs_let_go(cmd_rec *r) {   /* (a recording begun again before its end, or the command buffer's slot back:
                                                  its list, never counted) */
     if (!r->nprogs) return;
-    memset(r->pseen, 0, sizeof r->pseen);   /* (rec_prog's: begun again, its binds are listed anew) */
+    memset(r->progs - PSEEN, 0, PSEEN * sizeof *r->progs);   /* (rec_prog's: begun again, its binds are listed anew) */
     AcquireSRWLockExclusive(&r->plock);
     r->nprogs = 0;
     ReleaseSRWLockExclusive(&r->plock);
@@ -2042,7 +2045,7 @@ static uint8_t *flatten(const uint8_t *p, size_t n, const uint64_t *progs, size_
 static uint8_t *recording_copy(cmd_rec *r) {   /* (EndRecording's: its serials, counted now, are the copy's) */
     progs_count(r->progs, r->nprogs, 1);   /* (before the list empties: the list or the count has each serial throughout) */
     uint8_t *copy = flatten(r->seg, (size_t)(r->cur - r->seg), r->progs, r->nprogs);
-    if (r->nprogs) memset(r->pseen, 0, sizeof r->pseen);   /* (rec_prog's: the next recording counts its own) */
+    if (r->nprogs) memset(r->progs - PSEEN, 0, PSEEN * sizeof *r->progs);   /* (rec_prog's: the next recording counts its own) */
     AcquireSRWLockExclusive(&r->plock);
     r->nprogs = 0;
     ReleaseSRWLockExclusive(&r->plock);
