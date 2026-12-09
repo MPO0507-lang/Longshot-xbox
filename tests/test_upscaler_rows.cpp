@@ -90,7 +90,7 @@ int main() {
         CHECK("the model row waits with FSR 4", ur::model_fixed(FSR4, false) && ur::model_fixed(FSR4_AA, false));
     }
     // Off (no upscaler, the game's network left out too): after FSR 4's native AA (saved values keep their meaning), on every
-    // PC (the menu's mask always has it), with its own Render resolution steps
+    // PC (the menu's mask always has it), using FSR 3.1's Render resolution steps
     {
         using ur::OFF;
         const unsigned menu_min = ur::bit(GAME) | ur::bit(OFF);   // (the menu's mask on a PC with nothing else)
