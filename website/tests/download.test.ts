@@ -127,10 +127,26 @@ test("the launcher's and the game's lists are asked for at once, through the CDN
   const { versions } = await fetchVersions(ctx);
   assert.equal(most, 2);
   assert.equal(versions.channels.stable.game, "v3.2.0");
-  assert(asked.every((url) => url.startsWith("https://git-cdn.magicbean.dev/")));
+  // (the mirror first, which has no list here, then the forge's through the CDN)
+  assert(asked.every((url) => url.startsWith("https://git-cdn.magicbean.dev/") || url.startsWith("https://releases.magicbean.dev/")));
   const failing = withFetch(t, { [LAUNCHER_API]: Response.json([rel("v1.0.0", false, false)]), [GAME_API]: new Response("", { status: 500 }) });
   assert.equal((await fetchVersions(ctx)).versions.channels.stable.game, undefined);
-  assert.equal(failing.length, 2);
+  assert.equal(failing.filter((url) => url.startsWith("https://git-cdn.")).length, 2);
+});
+
+test("the release mirror's list is read first, and the forge is not asked", async (t) => {
+  const mirror = "https://releases.magicbean.dev/MagicBeanDev/LongshotLauncher/releases.json";
+  const base = "https://releases.magicbean.dev/MagicBeanDev/LongshotLauncher/releases/download/v1.0.0/";
+  const listed = rel("v1.0.0", false, false);
+  listed.assets = listed.assets.map((a) => ({ ...a, browser_download_url: base + a.name }));
+  const asked = withFetch(t, { [mirror]: Response.json([listed]) });
+  const releases = await fetchReleases(ctx);
+  assert.deepEqual(asked, [mirror]);
+  assert(releases[0].assets.every((a) => a.browser_download_url.startsWith(base)));
+  assert.equal(launcherVersions(releases).channels.stable.tag, "v1.0.0");
+  const empty = withFetch(t, { [mirror]: Response.json([]), [LAUNCHER_API]: Response.json([rel("v1.0.0", false, false)]) });
+  assert.equal((await fetchReleases(ctx))[0].tag_name, "v1.0.0");
+  assert(empty.some((url) => url.startsWith(LAUNCHER_API)));
 });
 
 test("which /download/ paths could be answered, read without the releases", () => {

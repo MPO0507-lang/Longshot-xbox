@@ -3,8 +3,8 @@
 //
 // The channels follow the launcher's rules (Core/ReleaseManifest.cs, Newest; scripts/release.py, newest): drafts never;
 // stable the newest vX.Y.Z (X >= 1) that is not a pre-release; nightly the newest nightly-<count>-<8 hex> by its count.
-// An old vX.Y.Z-rc.N is on no channel. The release lists are read through git-cdn.magicbean.dev and kept 60 seconds in
-// Cloudflare's cache.
+// An old vX.Y.Z-rc.N is on no channel. The release lists are the release mirror's (else git-cdn.magicbean.dev's), kept 60
+// seconds in Cloudflare's cache.
 import releaseKeys from '../../../scripts/release_keys.json' with { type: 'json' };
 import { FORGE, GAME_REPO, LAUNCHER_REPO, USER_AGENT } from './forge.ts';
 import { CHANNELS, KINDS, type Channel, type Kind, type LauncherVersions } from './launcher-view.ts';
@@ -15,6 +15,10 @@ export const RELEASE_KEYS: string[] = releaseKeys.keys;
 // The release list is read through git-cdn.magicbean.dev (the same API path), which keeps it at Cloudflare's edge: each
 // location of this Worker asking git.magicbean.dev itself every minute was ~40 requests a minute to Forgejo (2026-11-30).
 const FORGE_CDN = FORGE.replace('//git.', '//git-cdn.');
+// The release mirror (Tooling's release.py mirror): <repo>/releases.json, the published releases as the forge lists them
+// in one file, and their files at the forge's paths, served with no Worker in front. A git-cdn request is a paid Worker
+// request; this is not. Read first; the forge's list, through git-cdn, when it can't be had.
+export const MIRROR = FORGE.replace('//git.', '//releases.');
 export const CACHE_SECONDS = 60;
 const FIRST_MAJOR = 1;
 // (release candidates are gone: links to their channel go to stable)
@@ -124,6 +128,28 @@ export async function fetchReleases(ctx: Context, repo = LAUNCHER_REPO): Promise
   const key = new Request(`${FORGE}/api/v1/repos/${repo}/releases?magicbean-site-cache=1`);
   const hit = cache && await cache.match(key);
   if (hit) return hit.json();
+  const all = await mirrored(repo) ?? await fromForge(repo);
+  const slim: Release[] = all.map(r => ({
+    tag_name: r.tag_name, draft: !!r.draft, prerelease: !!r.prerelease, html_url: r.html_url, published_at: r.published_at,
+    assets: (r.assets || []).map((a: any) => ({ name: a.name, size: a.size, browser_download_url: viaCdn(a.browser_download_url) })),
+  }));
+  if (cache) ctx.waitUntil(cache.put(key, cacheable(slim)));
+  return slim;
+}
+
+/** The mirror's list of repo, or null when it can't be had (no answer, not a list, an empty one: a mirror not yet written) */
+async function mirrored(repo: string): Promise<any[] | null> {
+  try {
+    const r = await fetch(`${MIRROR}/${repo}/releases.json`, { headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' } });
+    if (!r.ok) return null;
+    const items = await r.json();
+    return Array.isArray(items) && items.length ? items : null;
+  } catch {
+    return null;
+  }
+}
+
+async function fromForge(repo: string): Promise<any[]> {
   const all: any[] = [];
   for (let page = 1; page <= 5; page++) {
     const r = await fetch(`${FORGE_CDN}/api/v1/repos/${repo}/releases?limit=50&page=${page}`,
@@ -134,12 +160,7 @@ export async function fetchReleases(ctx: Context, repo = LAUNCHER_REPO): Promise
     all.push(...items);
     if (items.length < 50) break;
   }
-  const slim: Release[] = all.map(r => ({
-    tag_name: r.tag_name, draft: !!r.draft, prerelease: !!r.prerelease, html_url: r.html_url, published_at: r.published_at,
-    assets: (r.assets || []).map((a: any) => ({ name: a.name, size: a.size, browser_download_url: viaCdn(a.browser_download_url) })),
-  }));
-  if (cache) ctx.waitUntil(cache.put(key, cacheable(slim)));
-  return slim;
+  return all;
 }
 
 /** The launcher's releases and versions, with the game version each channel builds when the game's releases can be
@@ -232,7 +253,8 @@ export async function checkedHashes(release: Release, ctx: Context, repo = LAUNC
   return hashes;
 }
 
-// Release files are served by git-cdn.magicbean.dev, from Cloudflare's edge: the same path on its own host.
+// Release files are served by git-cdn.magicbean.dev, from Cloudflare's edge: the same path on its own host. The mirror's
+// links (releases.magicbean.dev) are kept as they are.
 export function viaCdn(url: string): string {
   return typeof url === 'string' && url.startsWith(FORGE + '/') ? FORGE_CDN + url.slice(FORGE.length) : url;
 }
