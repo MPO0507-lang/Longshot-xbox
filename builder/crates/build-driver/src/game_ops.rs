@@ -281,8 +281,9 @@ impl GameOps {
         // holds one the game has said was not kept; none, an older game's request)
         let until = match args.get("until") {
             None => None,
-            Some(u) => match u.as_u64() {
-                Some(ms) => Some(std::time::UNIX_EPOCH + Duration::from_millis(ms)),
+            // (checked: a time past what the system's clock can hold is refused, never a panic)
+            Some(u) => match u.as_u64().and_then(|ms| std::time::UNIX_EPOCH.checked_add(Duration::from_millis(ms))) {
+                Some(t) => Some(t),
                 None => return Err(OpError::new("bad_args", "trust's until is a time in Unix ms, a whole number")),
             },
         };
