@@ -101,7 +101,7 @@ the same with `\`.
 | the profile's `mods/`, each `LONGSHOT_DEV_MODS` folder, the test mode's folder (`--mod-tests`, else `HOS_MOD_TESTS`), the mod store's `blobs/` and `versions/`, `--romfs`, the image (Linux: also `HOS_SYSTEM_MODS_DIR`) | read | the test mode's folder because the game names its mods in `LONGSHOT_DEV_MODS` only once started, after the builder made the plan. On Windows these development folders are four at most, the test mode's first |
 | your `.nup`, wherever it is | read, alone | the game reads its files in place from it ([the game files' index](../../../host/romfs_index.h) names it). On Windows it is also handed over open |
 | Windows, a game folder with Streamline (`sl.interposer.dll`): NVIDIA's models folder, `%ProgramData%\NVIDIA\NGX\models` | list, the folder alone | Streamline's plugins ask what that folder is as they load, and are unloaded when refused. Nothing in it is opened, and nothing is written. Taken only as a folder of its own: none when it, or a folder above it, is a link (any program may write there) |
-| files written in place, in the user folder: the mods' items journal `longshot_mod_items.txt` and `mouse_sens.txt` (`USER_FILES`) | read and written whole, never removed | each with its stand-in `<file>.hosnew`, which the game writes and moves over it (`host/hos_atomic_file.h`, `files_rules` `STAND_IN`). Not the game folder's `language.txt`: the game reads one a build from before left there, with the game folder, and writes none |
+| files written in place, in the user folder: the mods' items journal `longshot_mod_items.txt` and `mouse_sens.txt` (`USER_FILES`) | read and written whole, never removed | each with its stand-in `<file>.hosnew`, which the game writes and moves over it (`host/hos_atomic_file.h`, `files_rules` `STAND_IN`). The items journal is not a root of a launcher profile's start of a game that keeps it with its saves (its build record's `items_per_save_tree`, `game_layout::has_feature`): that game keeps its own in the profile's `saves/modstore/` (written above), and never opens the user folder's, which held every profile's grants before. This removes the file's own root only: another root that covers it (the user folder's listing, or the game folder's read root when the user folder is inside it) still reaches it as that root allows, but the game does not open it. An older game reads the user folder's in every run, so its profile start keeps the root. Not the game folder's `language.txt`: the game reads one a build from before left there, with the game folder, and writes none |
 | the renderer's shader store, which every game folder shares (`~/.cache/longshot/shaders`, `%LOCALAPPDATA%\Longshot\shaders`, or `LONGSHOT_SHADER_STORE` when it names a narrow folder) | write | made first |
 | the builder's shader caches for the game it plays (`LONGSHOT_SHADER_CACHE`: `<the builder's cache>/shaders/<translator stamp>/<driver>/`, [where things are](build.md#where-things-are)) | write | the prepared programs, the pipeline cache and its play files, the pipeline notes: so a second start compiles nothing (`files_rules` `SHADER_CACHE`) |
 | the NFC tags (`LONGSHOT_NFC_DIR`; `~/.local/share/longshot/nfc`, `%LOCALAPPDATA%\Longshot\nfc`) | write | |
@@ -145,7 +145,7 @@ Steam Deck's own motion sensors ([below](#what-the-builder-does-for-the-game)).
 **Sockets** (Landlock ABI 9; below it, the same list through [the private folders](#the-private-folders)): the Wayland,
 X11, PipeWire and PulseAudio sockets (also where `PULSE_SERVER` or `PIPEWIRE_REMOTE` names one, as in Steam's runtime),
 the system log and nvidia-persistenced. Not the session bus ([below](#the-session-bus)) or the system bus, not another program's (a mod's local IPC is the builder's), not ssh-agent's or
-gpg-agent's, not anything else in `$XDG_RUNTIME_DIR`. With the Headset row on, also the OpenXR runtime's one socket
+gpg-agent's, not anything else in `$XDG_RUNTIME_DIR`. With the VR Headset row on, also the OpenXR runtime's one socket
 ([below](#a-headset)).
 
 **The network** (seccomp, on every kernel): a socket can be made for local connections (`AF_UNIX`: the window's and the
@@ -225,7 +225,7 @@ make one inside its own), so a player's script mods run; abstract sockets are sc
   the first an out-of-memory stop ends).
 - **Under Steam, `/dev/shm`**, for the Steam overlay: the Steam client's own shared memory is there too (and JACK's, when it
   runs), and the game could change it. Started by anything else, `/dev/shm` is closed.
-- **With the Headset row on, the OpenXR runtime's service** (Monado's, WiVRn's): the game may ask it whatever any client
+- **With the VR Headset row on, the OpenXR runtime's service** (Monado's, WiVRn's): the game may ask it whatever any client
   of its socket may (the OpenXR calls, and the service's own control messages), and the service is not confined.
 - **A shader cache other programs share**: AMDVLK's `~/.cache/AMD/VkCache`, and Mesa's or NVIDIA's when you or Steam
   named one (`MESA_SHADER_CACHE_DIR`, `__GL_SHADER_DISK_CACHE_PATH`; Steam's is the game's own folder of its shader
@@ -296,7 +296,7 @@ and a test in `addons.rs`. The table is code, reviewed as code: no file a player
 
 ## A headset
 
-With the **Headset** row on (`headset=1` in the settings file, read as the renderer reads it: [headset](headset.md)), the
+With the **VR Headset** row on (`headset=1` in the settings file, read as the renderer reads it: [headset](headset.md)), the
 game reaches the active OpenXR runtime, and only it. With the row off not a rule changes. The runtime is found as the
 OpenXR loader finds it on Linux: `XR_RUNTIME_JSON` alone when it is set; else the first of `$XDG_CONFIG_HOME` (`~/.config`),
 each folder of `$XDG_CONFIG_DIRS` (`/etc/xdg`) and `/etc` (the system loader's own; a loader built for `/usr/local` may
@@ -424,7 +424,8 @@ the builder then trusts: each op holds what it is given to its own rule.
   profile the game folder's `settings/` stays written: its file is the game's own to write. The profile's
   `profile.json` is the builder's to write too (the channel's `set_mods`). The few files the game writes in place while
   it runs are roots of a file each, nothing made or removed beside them but their stand-in ([Files](#files)): the mods'
-  items journal (`longshot_mod_items.txt`, the items service) and `mouse_sens.txt`, in the user folder.
+  items journal (`longshot_mod_items.txt`, the items service; not for a profile's start of a game whose record has
+  `items_per_save_tree`, whose own is in its `saves/modstore/`) and `mouse_sens.txt`, in the user folder.
 - **The crash record** is the builder's ([crash window](crash-window.md#how-it-runs)): it hands every game it starts
   (`play` and `game`; not under `game --wait-for-debugger`) a crash
   block (`LONGSHOT_CRASH_BLOCK`: Linux a memory file's descriptor; Windows a mapping and two events, in the confined

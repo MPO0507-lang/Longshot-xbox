@@ -4,7 +4,7 @@ ui_present (MkwVkHost, gpu/vk/vk_api.h) takes the renderer's MkwUiInput and fill
 before the renderer reads the frame's MKW_UI_VERSION. MkwUiOutput grew from 104 to 112 bytes with its `moves`
 (MKW_UI_VERSION 17): a renderer of MKWVK_API_VERSION 102 beside a newer game would hand game_ui_present a 104-byte
 output on its stack, and the game side would write 112. Only the load's version check stands between them, so the
-change came with MKWVK_API_VERSION 103.
+change came with MKWVK_API_VERSION 105.
 
   - vk_main.cpp's init_body, up to its load_global, is cut out and run with the real vk_api.h: a host of version 102
     is refused before the renderer keeps it or loads anything; a host of its own version gets that far;

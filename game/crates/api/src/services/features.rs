@@ -214,6 +214,9 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "game.flags.set" => game_core::locations::Location::flags_setBool.func().is_some(),
         "game.pause" => state_has(st::MODE) && game_core::pause::features() & game_core::pause::feature::HOLD != 0,
         "player" | "player.state" => player_has(game_core::player::field::PRESENT),
+        "player.magic" => game_core::magic::read_available(),
+        "player.refillMagic" => game_core::magic::refill_available(),
+        "player.setFullMagicHighlight" => game_core::magic::highlight_available(),
         "player.state.position" => player_has(game_core::player::field::POS),
         "player.state.velocity" => player_has(game_core::player::field::VEL),
         "player.state.life" => player_has(game_core::player::field::LIFE),
@@ -225,6 +228,10 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "player.state.skulltulas" => player_has(game_core::player::field::TOKENS),
         "player.state.heartPieces" => player_has(game_core::player::field::PIECES),
         "player.state.airPeakY" => player_has(game_core::player::field::AIR_PEAK),
+        // (the attention system's variable named in this build; the actor named through the list)
+        "player.target" => player_has(game_core::player::field::TARGET) && actors_have(Actors::LIST),
+        // (Navi's owner and class named in this build; the actor named through the list)
+        "player.attention" => player_has(game_core::player::field::ATTENTION) && actors_have(Actors::LIST),
         "player.resetAirPeak" => player_has(game_core::player::field::PRESENT | game_core::player::field::AIR_PEAK),
         "player.set" => {
             use game_core::player::field as p;
@@ -257,6 +264,12 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "items.granted" => items.granted,
         "items.grant" | "items.pending" | "items.remove" => items.give,
         "items.held" => items.held,
+        "items.equipmentEligible" | "items.setEquipment" | "items.clearEquipment" => game_core::gear::available(),
+        "items.setAccessoryWorn" => game_core::gear::wear_available(),
+        "items.nativeItemEligible" | "items.nativeItemSelected" | "items.selectNativeItem" => {
+            game_core::quick_select::selection_available()
+        }
+        "items.setQuickSelectHidden" => game_core::quick_select::filter_available(),
         "items.registerUsable" | "items.isSelected" | "items.setUsableCount" => game_core::equipment::available(),
         "content.item.independentSlot" => game_core::equipment::independent_slots_available(),
         "rules" | "rules.remove" => rules.damage || rules.spawn,

@@ -13,8 +13,9 @@ use std::collections::BTreeSet;
 use game_sites::MainThread;
 
 use crate::bindings::{
-    Age, EventId, FilterId, FlagChange, GameApi, GameFlagsApi, GameMode, GamePaused, GameState, MapLoaded, MapLoading,
-    PlayerApi, PlayerChanges, PlayerStat, PlayerState, SaveWriting, Song, SongPlayed, SongSource, TextShown, Vec3,
+    ActorInfo, Age, EventId, FilterId, FlagChange, GameApi, GameFlagsApi, GameMode, GamePaused, GameState, MagicMeter,
+    MapLoaded, MapLoading, PlayerApi, PlayerAttention, PlayerChanges, PlayerStat, PlayerState, SaveWriting, Song,
+    SongPlayed, SongSource, TextShown, Vec3,
 };
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
@@ -550,6 +551,36 @@ impl GameFlagsApi for Services {
 }
 
 impl PlayerApi for Services {
+    fn magic(&self, cx: &mut CallCx<'_>) -> ApiResult<Option<MagicMeter>> {
+        let _ = cx.main()?;
+        Ok(game_core::magic::read().map(|meter| MagicMeter {
+            current: i64::from(meter.current),
+            capacity: i64::from(meter.capacity),
+            acquired: meter.capacity > 0,
+        }))
+    }
+
+    fn refill_magic(&self, cx: &mut CallCx<'_>) -> ApiResult<bool> {
+        use crate::journal::{NativeChange, NativeWrite, Write};
+        let main = cx.main()?;
+        let Some(before) = game_core::magic::read() else { return Ok(false) };
+        let accepted = game_core::magic::refill();
+        let Some(after) = game_core::magic::read() else { return Ok(false) };
+        if accepted || before != after {
+            self.journal.borrow_mut().write(
+                main,
+                cx.mod_id,
+                Write::Native(NativeWrite::Magic(NativeChange { before, after })),
+            );
+        }
+        Ok(accepted)
+    }
+
+    fn set_full_magic_highlight(&self, cx: &mut CallCx<'_>, enabled: bool) -> ApiResult<()> {
+        game_core::magic::highlight(cx.mod_id.as_str(), enabled);
+        Ok(())
+    }
+
     fn state(&self, _cx: &mut CallCx<'_>) -> ApiResult<Option<PlayerState>> {
         let p = game_core::player::read();
         if !p.present {
@@ -567,6 +598,14 @@ impl PlayerApi for Services {
             heart_pieces: p.pieces,
             air_peak_y: p.air_peak.map(f64::from),
         }))
+    }
+
+    fn target(&self, cx: &mut CallCx<'_>) -> ApiResult<Option<ActorInfo>> {
+        self.player_target(cx)
+    }
+
+    fn attention(&self, cx: &mut CallCx<'_>) -> ApiResult<Option<PlayerAttention>> {
+        self.player_attention(cx)
     }
 
     fn set(&self, cx: &mut CallCx<'_>, changes: &PlayerChanges) -> ApiResult<bool> {

@@ -260,7 +260,7 @@ typedef struct MkwUiOutput {
                                  4 floats (left, top, right, bottom, pixels): the windows open there and an open dropdown's
                                  options (MkwVkHost.ui_hits) */
     uint64_t seen;            /* (version 16) the serial of the newest input this output answers (MkwUiInput.serial) */
-    uint8_t moves[4];         /* (version 17, MKWVK_API_VERSION 103) the keys at a US keyboard's W, A, S and D places on the Keyboard layout's
+    uint8_t moves[4];         /* (version 17, MKWVK_API_VERSION 105) the keys at a US keyboard's W, A, S and D places on the Keyboard layout's
                                  keyboard (0: that letter): the hosted page's moves, the held ones the renderer repeats */
 } MkwUiOutput;
 

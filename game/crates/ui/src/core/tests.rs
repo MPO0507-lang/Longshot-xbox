@@ -99,7 +99,7 @@ fn rtl_mirrors_a_row_and_its_inline_padding() {
 }
 
 fn window(u: &mut Ui) {
-    u.commit(json!([["create", 1, "Window", {"title": "W", "onClose": true}],
+    u.commit(json!([["create", 1, "Window", {"title": "W", "onClose": true, "popOut": true}],
         ["create", 2, "Pressable", {"onPress": true, "onFocus": true}], ["create", 3, "Pressable", {"onPress": true}],
         ["style", 91, {"size": {"width": 540, "height": 60}}], ["create", 4, "Slider", {"style": 91, "min": 0, "max": 10, "step": 1, "value": 5, "onChange": true}],
         ["style", 1, {"size": {"height": 60}}], ["set", 2, {"style": 1}], ["set", 3, {"style": 1}],
@@ -1651,11 +1651,11 @@ fn a_long_dropdowns_list_has_the_shared_scrollbar_dragged_one_to_one() {
 #[test]
 fn the_output_tells_where_a_click_is_the_uis_its_windows_and_an_open_dropdown_not_a_popped_out_window() {
     let mut u = Ui::new();
-    u.commit(json!([["create", 1, "Window", {"title": "W", "x": 100, "y": 100, "passInput": true}],
+    u.commit(json!([["create", 1, "Window", {"title": "W", "x": 100, "y": 100, "passInput": true, "popOut": true}],
         ["style", 90, {"size": {"width": 300, "height": 40}}],
         ["create", 2, "Choice", {"style": 90, "options": ["A", "B", "C", "D", "E", "F", "G", "H"], "value": 0, "onChange": true}],
         ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}],
-        ["create", 10, "Window", {"title": "Out", "x": 900, "y": 100}], ["mount", 10, "window", null],
+        ["create", 10, "Window", {"title": "Out", "x": 900, "y": 100, "popOut": true}], ["mount", 10, "window", null],
         ["create", 20, "Box", {"style": 90}], ["mount", 20, "hud", {"region": "top-left"}]]));
     let can = Input { flags: flag::POPOUTS, ..Input::default() };
     u.tick(&can);
@@ -3061,7 +3061,7 @@ const POPPED: u64 = 1 << 32 | 1;
 
 fn popped_out_list() -> (Ui, Input) {
     let mut u = Ui::new();
-    u.commit(json!([["create", 1, "Window", {"title": "W"}], ["style", 1, {"size": {"height": 120}}],
+    u.commit(json!([["create", 1, "Window", {"title": "W", "popOut": true}], ["style", 1, {"size": {"height": 120}}],
         ["create", 2, "List", {"count": 3, "itemSize": 40, "style": 1, "autoFocus": true,
             "onPress": true, "onChange": true}],
         ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]));
@@ -3105,7 +3105,7 @@ fn a_fresh_up_moves_a_popped_out_list_with_a_down_repeat_queued() {
 #[test]
 fn a_choice_in_a_popped_out_windows_slot_takes_repeats_and_back() {
     let mut u = Ui::new();
-    u.commit(json!([["create", 1, "Window", {"title": "W", "width": 600}],
+    u.commit(json!([["create", 1, "Window", {"title": "W", "width": 600, "popOut": true}],
         ["create", 3, "Slot", {"name": "body"}], ["insert", 1, 3, 0], ["mount", 1, "window", {"focus": true}]]));
     let hash = format!("{:x}", crate::ops::slot_hash("test", "body"));
     let b = json!([["style", 1, {"size": {"width": 540, "height": 60}}],
@@ -3145,7 +3145,7 @@ fn a_choice_in_a_popped_out_windows_slot_takes_repeats_and_back() {
 #[test]
 fn a_popout_repeat_cannot_bind_a_key_on_the_click_that_starts_listening() {
     let mut u = Ui::new();
-    u.commit(json!([["create", 1, "Window", {"title": "W"}], ["style", 91, {"size": {"width": 540, "height": 60}}],
+    u.commit(json!([["create", 1, "Window", {"title": "W", "popOut": true}], ["style", 91, {"size": {"width": 540, "height": 60}}],
         ["create", 2, "Keybind", {"style": 91, "onChange": true}], ["insert", 1, 2, 0],
         ["create", 3, "Pressable", {"style": 91}], ["insert", 1, 3, 0],
         ["mount", 1, "window", {"focus": true}]]));
@@ -3198,6 +3198,18 @@ fn click(u: &mut Ui, base: &Input, p: [f32; 2]) {
 }
 
 #[test]
+fn a_window_has_no_pop_out_box_unless_its_mod_gives_it_pop_out() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W", "onClose": true}], ["mount", 1, "window", {"focus": true}]]));
+    let can = Input { flags: flag::POPOUTS, ..Input::default() };
+    u.tick(&can);
+    assert_eq!(u.core.pop_box((1, 1)), None, "left out: no box, the window stays in the game's picture");
+    u.commit(json!([["set", 1, {"popOut": true}]]));
+    u.tick(&can);
+    assert!(u.core.pop_box((1, 1)).is_some(), "popOut: its box");
+}
+
+#[test]
 fn a_window_has_a_pop_out_box_only_where_its_host_can_pop_windows_out() {
     let mut u = Ui::new();
     window(&mut u);
@@ -3214,7 +3226,7 @@ fn a_window_has_a_pop_out_box_only_where_its_host_can_pop_windows_out() {
     let pb = u.core.pop_box((1, 1)).expect("its box, left of the close box");
     assert!(pb[2] <= f[2] - TITLE_BAR * u.core.scale + 0.01 && pb[0] >= f[0]);
     // (a fullscreen window has none)
-    u.commit(json!([["set", 1, {"title": "W", "onClose": true, "fullscreen": true}]]));
+    u.commit(json!([["set", 1, {"title": "W", "onClose": true, "fullscreen": true, "popOut": true}]]));
     u.tick(&can);
     assert_eq!(u.core.pop_box((1, 1)), None);
 }
@@ -3429,7 +3441,7 @@ fn pop_out_on_top_rides_on_the_ask_and_its_change_reaches_the_window_out() {
     let shown = Input { popouts: vec![Popout { key: POPPED, scale: 1.0, close: false }], ..can.clone() };
     u.tick(&shown);
     // (its mod turns it on while it is out: the same window, asked on top; its host sets it on the one open)
-    u.commit(json!([["set", 1, {"title": "W", "onClose": true, "popOutOnTop": true}]]));
+    u.commit(json!([["set", 1, {"title": "W", "onClose": true, "popOutOnTop": true, "popOut": true}]]));
     u.tick(&shown);
     let asks = u.core.output().popouts;
     assert_eq!(asks.len(), 1, "still out");
@@ -3447,7 +3459,7 @@ fn pop_out_on_top_rides_on_the_ask_and_its_change_reaches_the_window_out() {
 #[test]
 fn a_window_with_pop_out_on_top_is_asked_on_top_from_its_first_present_out() {
     let mut u = Ui::new();
-    u.commit(json!([["create", 1, "Window", {"title": "W", "onClose": true, "popOutOnTop": true}],
+    u.commit(json!([["create", 1, "Window", {"title": "W", "onClose": true, "popOutOnTop": true, "popOut": true}],
         ["style", 1, {"size": {"height": 60}}], ["create", 2, "Pressable", {"onPress": true, "style": 1}],
         ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]));
     let can = Input { flags: flag::POPOUTS, ..Input::default() };
@@ -3463,7 +3475,7 @@ fn a_window_with_pop_out_on_top_is_asked_on_top_from_its_first_present_out() {
 fn a_placed_window_brought_back_by_its_props_returns_to_its_place() {
     for prop in ["popOut", "titleBar"] {
         let mut u = Ui::new();
-        u.commit(json!([["create", 1, "Window", {"title": "W", "onClose": true, "x": 300, "y": 200}],
+        u.commit(json!([["create", 1, "Window", {"title": "W", "onClose": true, "x": 300, "y": 200, "popOut": true}],
             ["style", 1, {"size": {"height": 60}}], ["create", 2, "Pressable", {"onPress": true, "style": 1}],
             ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]));
         let can = Input { flags: flag::POPOUTS, ..Input::default() };
@@ -3490,7 +3502,7 @@ fn a_click_from_a_desktop_window_brought_back_that_tick_reaches_no_window_in_the
     let mut u = Ui::new();
     window(&mut u);
     // (a second window, its close box where the popped-out window's own pixels will be pressed)
-    u.commit(json!([["create", 10, "Window", {"title": "B", "onClose": true, "x": 0, "y": 0, "width": 300}],
+    u.commit(json!([["create", 10, "Window", {"title": "B", "onClose": true, "x": 0, "y": 0, "width": 300, "popOut": true}],
         ["mount", 10, "window", null]]));
     let can = Input { flags: flag::POPOUTS, ..Input::default() };
     u.tick(&can);
@@ -3647,7 +3659,7 @@ fn text_typed_in_a_popped_out_window_survives_its_focus_going_away_and_back_whil
 #[test]
 fn text_typed_before_a_click_on_another_field_in_merged_presents_reaches_the_field_it_was_typed_into() {
     let mut u = Ui::new();
-    u.commit(json!([["create", 1, "Window", {"title": "W", "width": 600}],
+    u.commit(json!([["create", 1, "Window", {"title": "W", "width": 600, "popOut": true}],
         ["style", 1, {"size": {"width": 400, "height": 60}, "flexShrink": 0}],
         ["create", 2, "TextInput", {"value": "", "onChange": true, "style": 1}],
         ["create", 3, "TextInput", {"value": "", "onChange": true, "style": 1}],
@@ -3694,7 +3706,7 @@ fn text_typed_before_a_click_on_another_field_in_merged_presents_reaches_the_fie
 #[test]
 fn text_typed_after_a_click_on_a_field_stays_after_it_when_a_later_press_is_merged_in() {
     let mut u = Ui::new();
-    u.commit(json!([["create", 1, "Window", {"title": "W", "width": 600}],
+    u.commit(json!([["create", 1, "Window", {"title": "W", "width": 600, "popOut": true}],
         ["style", 1, {"size": {"width": 400, "height": 60}, "flexShrink": 0}],
         ["create", 2, "TextInput", {"value": "", "onChange": true, "style": 1}],
         ["create", 3, "TextInput", {"value": "", "onChange": true, "style": 1}],
@@ -4407,4 +4419,42 @@ fn a_hold_ends_when_the_list_changes_and_a_list_without_on_reorder_has_none() {
     let p = u.core.middle_of((1, 31)).unwrap();
     u.tick(&Input { flags: flag::POINTER_IN, pointer: [p[0] - 200.0, p[1]], ..Input::default() });
     assert!(u.core.widgets.reorder.is_none());
+}
+
+/// The Insert menu's power button (its hosted page's `banner` Choice named "power"), drawn in the host's banner: its
+/// word ("Exit", its label) before its icon, red in every theme (POWER_RED, sRGB #e0403a; the themes' danger is a coral,
+/// its green over a quarter of its red), on a red fill with a red edge round both, a red glow round it.
+#[test]
+fn the_power_button_is_red_on_a_red_fill_with_a_red_glow_and_says_exit() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Box", null],
+        ["create", 2, "Choice", {"options": ["Save", "Restart", "Quit"], "value": -1, "banner": true, "name": "power",
+            "label": "Exit", "onChange": true}],
+        ["insert", 1, 2, 0], ["mount", 1, "settings", null]]));
+    let mut frame = None;
+    for _ in 0..3 {
+        frame = u.tick(&menu_input(false, 0)).or(frame);
+    }
+    let f = frame.expect("a frame");
+    // (linear and premultiplied: red when its green and blue are each under a quarter of its red)
+    let red = |c: [f32; 4]| c[0] > 0.0 && c[1] * 4.0 < c[0] && c[2] * 4.0 < c[0];
+    let action = menu_of(false).action.expect("the banner's action place");
+    let near = |r: [f32; 4]| r[0] < action[2] && r[2] > action[0] && r[1] < action[3] && r[3] > action[1];
+    let glow = f.list.quads.iter().find(|q| q.kind == crate::draw::quad::SHADOW && near(q.rect) && red(q.color));
+    // (its box the button's grown a little; the renderer draws it 3 sigma past that)
+    assert!(glow.is_some_and(|q| q.blur >= 4.0), "a red glow round it: {glow:?}");
+    let fill = f.list.quads.iter().find(|q| q.kind == crate::draw::quad::SHAPE && near(q.rect) && red(q.color));
+    assert!(
+        fill.is_some_and(|q| q.color[3] < 0.5 && red(q.border_color) && q.border[0] > 0.0),
+        "a faint red fill, a red edge: {fill:?}"
+    );
+    // (the word's glyphs before the icon's square, in the place; the fill round them too)
+    let icon_left = action[2] - (action[3] - action[1]);
+    let glyphs: Vec<_> = f.list.quads.iter().filter(|q| q.kind == crate::draw::quad::MASK && near(q.rect)).collect();
+    assert!(
+        glyphs.len() >= 4 && glyphs.iter().all(|q| q.rect[0] >= action[0] && q.rect[2] <= icon_left + 4.0),
+        "Exit, before the icon: {glyphs:?}"
+    );
+    let left = glyphs.iter().map(|q| q.rect[0]).fold(f32::INFINITY, f32::min);
+    assert!(fill.is_some_and(|q| q.rect[0] < left), "the fill round the word too");
 }
