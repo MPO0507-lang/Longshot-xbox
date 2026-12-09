@@ -10,6 +10,10 @@
 //
 // A mod that uses this names the flags submod in its `dependencies` and holds `state.read` (the game's flags, the
 // title screen) and `storage` (a load is heard as it happens: nothing is written over the playthrough left meanwhile).
+//
+// Set a flag through `setFlag` here, not through the flags submod's own export `set`: the export does not know the
+// title screen (it holds `storage` alone) and takes a flag there, which may still be there in the playthrough begun
+// next; `setFlag` refuses there. A mod that calls the export itself checks the game's mode first.
 
 import { flags as game, state } from "longshot/game";
 import * as log from "longshot/log";
@@ -118,7 +122,9 @@ const NAME = /^:[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 /** One of the campaign's own flags set (`:id`, to a whole number of 32 bits), kept when the game saves. False when
  *  there is no playthrough to keep it in (the title screen), or its flags are not read yet. A new game has no slot
  *  until its first save: its flags are the playthrough's all the same. A name or a value the flags submod does not
- *  keep throws here, as it is set (it would be refused there a frame later, and lost at the next load). */
+ *  keep throws here, as it is set (it would be refused there a frame later, and lost at the next load).
+ *  This, not the flags submod's export `set`, is how a mod sets a flag: the export takes one on the title screen too
+ *  (call it only after checking the game's mode yourself). */
 export function setFlag(name: string, value: number): boolean {
   if (!name.startsWith(":")) throw new Error(`${name}: the campaign writes its own flags only (":id")`);
   if (!NAME.test(name)) throw new Error(`${name}: a campaign flag is ":", a letter, then letters, digits, "_", "-" and ".", at most 64`);
