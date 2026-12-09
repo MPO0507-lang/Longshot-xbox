@@ -187,6 +187,7 @@ struct Node<'a> {
     at: u32,
 }
 
+#[derive(Clone)]
 struct Arc<'a> {
     v: Vec<Node<'a>>,
     key: u32,
@@ -219,6 +220,46 @@ fn arc_read(p: &[u8]) -> Option<Arc<'_>> {
     }
     v.sort_by(|x, y| x.name.cmp(y.name).then(x.at.cmp(&y.at)));
     Some(Arc { v, key: l.key, version: l.version })
+}
+
+/// An archive read once as [`put`] reads it (`None` from [`Archive::read`] where [`put`] would refuse it as
+/// unreadable): its members, its [`Names`], and [`put_read`] from it, with no read of its table again.
+pub struct Archive<'a> {
+    arc: Arc<'a>,
+    /// The archive's length in bytes.
+    len: usize,
+}
+
+impl<'a> Archive<'a> {
+    /// `p` read (`None`: not an archive [`put`] can take).
+    #[must_use]
+    pub fn read(p: &'a [u8]) -> Option<Archive<'a>> {
+        arc_read(p).map(|arc| Archive { arc, len: p.len() })
+    }
+
+    /// Its members, in the archive's order.
+    #[must_use]
+    pub fn members(&self) -> Vec<Member<'a>> {
+        let mut v: Vec<&Node<'a>> = self.arc.v.iter().collect();
+        v.sort_by_key(|n| n.at);
+        v.into_iter().map(|n| Member { name: n.name, data: n.data }).collect()
+    }
+
+    /// Its names and hashes, as [`Names::of`] reads them.
+    #[must_use]
+    pub fn names(&self) -> Names<'a> {
+        let mut names: Vec<(&'a [u8], usize)> = Vec::with_capacity(self.arc.v.len());
+        // (the nodes sorted by name already)
+        for n in &self.arc.v {
+            match names.last_mut() {
+                Some((last, k)) if *last == n.name => *k += 1,
+                _ => names.push((n.name, 1)),
+            }
+        }
+        let mut hashes: Vec<u32> = self.arc.v.iter().map(|n| n.hash).collect();
+        hashes.sort_unstable();
+        Names { key: self.arc.key, names, hashes }
+    }
 }
 
 /// The nodes of one name starting at `at`, in their archive's order.
@@ -405,9 +446,14 @@ fn ext_of(name: &[u8]) -> &[u8] {
 /// larger than `base` and the puts together (with each member's padding to its alignment, and an added member's table
 /// entry and name).
 pub fn put(base: &[u8], puts: &[Put<'_>], limit: usize) -> Result<PutOutput, SarcError> {
-    let mut b = arc_read(base).ok_or(SarcError::Unreadable)?;
+    put_read(&Archive::read(base).ok_or(SarcError::Unreadable)?, puts, limit)
+}
+
+/// [`put`] into an archive read before.
+pub fn put_read(base: &Archive<'_>, puts: &[Put<'_>], limit: usize) -> Result<PutOutput, SarcError> {
+    let mut b = base.arc.clone();
     let mut status = vec![PutStatus::Not; puts.len()];
-    let mut inputs = base.len() as u64 + puts.iter().map(|q| q.data.len() as u64).sum::<u64>();
+    let mut inputs = base.len as u64 + puts.iter().map(|q| q.data.len() as u64).sum::<u64>();
     let mut added: Vec<Node<'_>> = Vec::new();
     let mut changed = 0;
     for (i, q) in puts.iter().enumerate() {

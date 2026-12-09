@@ -587,6 +587,11 @@ fn raw_member<'p>(pack: &'p [u8], name: &str) -> Option<&'p [u8]> {
     if let [one] = found[..] { Some(one) } else { None }
 }
 
+/// The member of `name` of an [`Index`] read as a BYML document.
+fn member_in(pack: &Index<'_>, name: &str) -> Option<Document> {
+    Document::read(pack.get(name)?).ok()
+}
+
 /// The member of `name` read as a BYML document.
 fn member(pack: &[u8], name: &str) -> Option<Document> {
     Document::read(raw_member(pack, name)?).ok()
@@ -670,7 +675,8 @@ fn cut(s: &str, max: usize) -> &str {
 // ---- the files put into the new pack
 
 struct Build<'a> {
-    base: &'a [u8],
+    /// The base pack's members, read once.
+    base: &'a Index<'a>,
     /// `base`'s names and hashes, read once.
     names: sarc::Names<'a>,
     /// The new actor's name.
@@ -777,10 +783,15 @@ fn walk_mut<'n>(n: Option<&'n mut Node>, parts: &[String]) -> Option<&'n mut Nod
 
 /// The parents' chain of a file in the pack, nearest first.
 fn chain_of(pack: &[u8], doc: &Document) -> Vec<Document> {
+    chain_of_in(&Index::of(pack), doc)
+}
+
+/// [`chain_of`] in a pack's [`Index`].
+fn chain_of_in(pack: &Index<'_>, doc: &Document) -> Vec<Document> {
     let mut out: Vec<Document> = Vec::new();
     let mut parent = str_of(root_child(doc, "$parent"));
     while out.len() < CHAIN {
-        let Some(d) = parent.as_deref().and_then(work_member).and_then(|m| member(pack, &m)) else { break };
+        let Some(d) = parent.as_deref().and_then(work_member).and_then(|m| member_in(pack, &m)) else { break };
         parent = str_of(root_child(&d, "$parent"));
         out.push(d);
     }
@@ -876,7 +887,7 @@ fn patch_doc(b: &mut Build<'_>, doc: &mut Document, p: &Patch, what: &str, depth
     let nops = p.ops.len();
     // 0 to do, 1 done, 2 applied in a copy and its reference still to set
     let mut done = vec![0u8; nops];
-    let parents = chain_of(b.base, doc);
+    let parents = chain_of_in(b.base, doc);
     let change = |op: &PatchOp, why: String| PackError::Change { what: what.to_owned(), path: op.path.clone(), why };
     for k in 0..nops {
         if done[k] != 0 {
@@ -939,7 +950,7 @@ fn patch_doc(b: &mut Build<'_>, doc: &mut Document, p: &Patch, what: &str, depth
         let prior = b.put_index(&copy);
         let sub = match prior {
             Some(i) => Document::read(&b.puts[i].1).ok(),
-            None => member(b.base, &m),
+            None => member_in(b.base, &m),
         };
         let Some(mut sub) = sub else {
             return Err(PackError::ThroughNotInPack {
@@ -1027,9 +1038,9 @@ fn word_of(reference: &str) -> &str {
     if r.len() > 5 { r.strip_suffix("Param").unwrap_or(r) } else { r }
 }
 
-/// The behaviour trees (`.ainb` members) of a pack, read; a member that is not one is passed over.
-fn trees(pack: &[u8]) -> impl Iterator<Item = (String, Ainb)> + '_ {
-    sarc::members(pack).unwrap_or_default().into_iter().filter_map(|m| {
+/// The behaviour trees (`.ainb` members) of a pack's members, read; a member that is not one is passed over.
+fn trees<'m>(members: &'m [sarc::Member<'_>]) -> impl Iterator<Item = (String, Ainb)> + 'm {
+    members.iter().filter_map(|m| {
         let name = m.name_str()?;
         if !name.ends_with(".ainb") {
             return None;
@@ -1043,8 +1054,13 @@ fn trees(pack: &[u8]) -> impl Iterator<Item = (String, Ainb)> + '_ {
 /// a removal is refused by.
 #[must_use]
 pub fn tree_uses(pack: &[u8], reference: &str) -> Option<(String, String)> {
+    tree_uses_in(&sarc::members(pack).unwrap_or_default(), reference)
+}
+
+/// [`tree_uses`] of a pack's members read before.
+fn tree_uses_in(members: &[sarc::Member<'_>], reference: &str) -> Option<(String, String)> {
     let word = word_of(reference);
-    for (file, tree) in trees(pack) {
+    for (file, tree) in trees(members) {
         for i in 0..tree.node_count() {
             if let Some(node) = tree.node_name(i).filter(|n| word_in(n, word)) {
                 return Some((cut(node, 119).to_owned(), cut(&file, 199).to_owned()));
@@ -1058,7 +1074,8 @@ pub fn tree_uses(pack: &[u8], reference: &str) -> Option<(String, String)> {
 /// is. What the skeleton check holds a model given to the actor to, with its animations' and components'.
 #[must_use]
 pub fn tree_bones(pack: &[u8]) -> Vec<String> {
-    trees(pack).flat_map(|(_, t)| t.bones()).collect()
+    let members = sarc::members(pack).unwrap_or_default();
+    trees(&members).flat_map(|(_, t)| t.bones()).collect()
 }
 
 // ---- the files a component copied from another actor's pack needs
@@ -1069,8 +1086,13 @@ struct Index<'p>(HashMap<&'p [u8], Option<&'p [u8]>>);
 
 impl<'p> Index<'p> {
     fn of(pack: &'p [u8]) -> Self {
-        let mut by_name: HashMap<&[u8], Option<&[u8]>> = HashMap::new();
-        for m in sarc::members(pack).unwrap_or_default() {
+        Index::of_members(&sarc::members(pack).unwrap_or_default())
+    }
+
+    /// The index of a pack's members read before (its table not read again).
+    fn of_members(members: &[sarc::Member<'p>]) -> Self {
+        let mut by_name: HashMap<&[u8], Option<&[u8]>> = HashMap::with_capacity(members.len());
+        for m in members {
             by_name.entry(m.name).and_modify(|d| *d = None).or_insert(Some(m.data));
         }
         Index(by_name)
@@ -1205,16 +1227,18 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
     let s = Spec::parse(spec).ok_or(PackError::NotSpec)?;
     let from_param = format!("Actor/{}.engine__actor__ActorParam.bgyml", s.from);
     let new_param = format!("Actor/{}.engine__actor__ActorParam.bgyml", s.name);
-    let src = member(base, &from_param).ok_or_else(|| PackError::NoActorParam { param: from_param.clone() })?;
+    // (the base's table read once, as the writer reads it: every lookup in it below, and the writing, from this)
+    let arc = sarc::Archive::read(base).ok_or(PackError::PackUnreadable)?;
+    let base_members = arc.members();
+    let base_ix = Index::of_members(&base_members);
+    let src = member_in(&base_ix, &from_param).ok_or_else(|| PackError::NoActorParam { param: from_param.clone() })?;
     let in_place = s.name == s.from;
     let mut doc = Document {
         big_endian: src.big_endian,
         version: src.version,
         root: Some(if in_place { src.root.unwrap_or(Node::Null) } else { Node::Dict(Dict::new()) }),
     };
-    let names = sarc::Names::of(base).ok_or(PackError::PackUnreadable)?;
-    // (its members by name, read once for every reference followed in it and every add's walk)
-    let base_ix = Index::of(base);
+    let names = arc.names();
     // the names the lines put, kept from the copies a change makes (`staged`: those put before the next add, in the
     // lines' order); each add planned, its error kept for its line
     let mut reserved = vec![new_param.clone()];
@@ -1245,7 +1269,7 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
         }
         adds.push(add);
     }
-    let mut b = Build { base, names, name: &s.name, puts: Vec::new(), copies: Vec::new(), reserved };
+    let mut b = Build { base: &base_ix, names, name: &s.name, puts: Vec::new(), copies: Vec::new(), reserved };
     // the Components dictionary, taken out of the document while the lines change it and put back after
     let mut had_components = false;
     let mut comps = Dict::new();
@@ -1284,14 +1308,14 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
                 let (_, used) = resolve_ref_in(&base_ix, &s.from, &l.reference)
                     .filter(|(m, _)| !m.is_empty())
                     .ok_or_else(no_component)?;
-                if let Some((node, file)) = tree_uses(base, &used) {
+                if let Some((node, file)) = tree_uses_in(&base_members, &used) {
                     return Err(PackError::RemoveUsed { actor: s.from.clone(), reference: used, file, node });
                 }
                 // (the game's own way: "" takes a parent's component away)
                 (used, String::new())
             }
             LineKind::AddFile => {
-                if raw_member(base, &l.arg).is_none() {
+                if base_ix.get(&l.arg).is_none() {
                     return Err(PackError::NoAddFile {
                         actor: s.from.clone(),
                         member: l.arg.clone(),
@@ -1325,7 +1349,7 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
                 let (from_member, used) = resolve_ref_in(&base_ix, &s.from, &l.reference)
                     .filter(|(m, _)| !m.is_empty())
                     .ok_or_else(no_component)?;
-                let source = match raw_member(base, &from_member) {
+                let source = match base_ix.get(&from_member) {
                     Some(bytes) => Document::read(bytes).ok(),
                     None => read(&format!("romfs:{from_member}")).and_then(|bytes| Document::read(&bytes).ok()),
                 };
@@ -1386,7 +1410,7 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
         .iter()
         .map(|(name, data)| Put { name: name.as_str(), data: data.as_slice(), only_replace: false })
         .collect();
-    let out = match sarc::put(base, &puts, PACK_MAX) {
+    let out = match sarc::put_read(&arc, &puts, PACK_MAX) {
         Ok(out) => out,
         Err(sarc::SarcError::TooLarge) => return Err(PackError::PackTooLarge),
         Err(_) => return Err(PackError::PackUnreadable),
