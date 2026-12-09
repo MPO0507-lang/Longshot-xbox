@@ -998,7 +998,8 @@ fn replaced_copy(text: &[u8], job: &TrustJob) -> bool {
 }
 
 /// The `"granted"` list a change makes of the mod's entry as the file holds it now (`text`): its names, less those the
-/// change took back from `before`, and those it added after them.
+/// change took back from `before`, and those it added to `before` after them. A name it left as it was stays as the
+/// file has it: one another program took away meanwhile is not put back.
 fn granted_now(text: Option<&[u8]>, job: &TrustJob) -> String {
     let (before, wanted) = (trust::names(&job.before), trust::names(&job.value));
     let now = text
@@ -1007,7 +1008,7 @@ fn granted_now(text: Option<&[u8]>, job: &TrustJob) -> String {
         .unwrap_or_default();
     let mut out: Vec<String> = now.into_iter().filter(|n| wanted.contains(n) || !before.contains(n)).collect();
     for n in wanted {
-        if !out.contains(&n) {
+        if !before.contains(&n) && !out.contains(&n) {
             out.push(n);
         }
     }
@@ -2294,17 +2295,20 @@ impl Loader {
         self.trust_queued.iter().find(|(q, k, _, _)| *q == copy && k == "granted").map(|(_, _, v, _)| v.clone())
     }
 
-    /// The trust file's unsafe grants the mod `id`'s copy is started with (JSON text): a change of them on its way, as
-    /// asked; else its entry in the file as last read whole. None while the last reading was not whole: the view kept
-    /// from before may name a grant taken back since (BeanBot's L17), so the copy has none and is asked again.
+    /// The trust file's unsafe grants the mod `id`'s copy is started with (JSON text): its entry in the file as last
+    /// read whole, less what a change of them on its way takes away (the file may not show that yet); never what the
+    /// change grants before the file holds it (the file read since may have none: the tools cleared it, BeanBot's L18).
+    /// None while the last reading was not whole: the view kept from before may name a grant taken back since
+    /// (BeanBot's L17), so the copy has none and is asked again.
     pub(super) fn saved_unsafe(&self, id: &str) -> Option<String> {
-        if let Some(v) = self.granted_on_its_way(id) {
-            return Some(v);
-        }
         if !self.trust_whole {
             return None;
         }
-        self.trusted(id).and_then(|e| e.raw("granted")).map(str::to_owned)
+        let saved = self.trusted(id).and_then(|e| e.raw("granted"))?;
+        let Some(asked) = self.granted_on_its_way(id) else { return Some(saved.to_owned()) };
+        let asked = trust::names(&asked);
+        let kept: Vec<String> = trust::names(saved).into_iter().filter(|n| asked.contains(n)).collect();
+        Some(serde_json::to_string(&kept).unwrap_or_else(|_| "[]".into()))
     }
 
     /// The profile's `trust.json`, read at the scan: nothing of a file that is not a
