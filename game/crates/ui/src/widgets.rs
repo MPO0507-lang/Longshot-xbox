@@ -10,7 +10,8 @@ use crate::ops::{Kind, NodeProps};
 /// A node's key: its mod's serial and its id.
 pub type Key = (u32, u32);
 
-/// A window's place as the player left it: its frame's top-left and size, virtual px.
+/// A window's place as the player left it: its frame's top-left (virtual px of the screen) and size (its own virtual
+/// px, as its `width` and `height` props).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Place {
     /// Its frame's top-left.
@@ -25,12 +26,28 @@ pub struct Place {
     pub against: [Option<f32>; 4],
 }
 
+impl Place {
+    /// Whether it still holds with the window's props now (x, y, width, height): the ones it was dropped against, its
+    /// size the one the player left taken as the mod's own (`onResize`'s, written back).
+    #[must_use]
+    pub fn holds(&self, props: [Option<f32>; 4]) -> bool {
+        props[..2] == self.against[..2] && (props[2..] == self.against[2..] || self.size_holds(props))
+    }
+
+    /// Whether its size still holds with the window's props now: the width and height it was resized against, or its
+    /// own taken by the mod; whatever its x and y (a mod that writes `onMove`'s place back keeps the player's size).
+    #[must_use]
+    pub fn size_holds(&self, props: [Option<f32>; 4]) -> bool {
+        self.w > 0.0 && (props[2..] == self.against[2..] || props[2..] == [Some(self.w), Some(self.h)])
+    }
+}
+
 /// What the player drags.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Drag {
     /// A window by its title bar, from where the pointer took it (its offset into the frame).
     Move(Key, [f32; 2]),
-    /// A window by its grip.
+    /// A window by its grip, from where the pointer took it (its offset from the frame's bottom-right).
     Resize(Key, [f32; 2]),
     /// A Slider's thumb.
     Slider(Key),
