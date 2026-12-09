@@ -373,7 +373,7 @@ pub enum Rung {
 
 /// The order Auto (this PC)'s tuning lowers its rungs in, the least visible first, one a measurement; the way back
 /// up is the other way round. Reorder it here, and only here: no setting chooses it.
-pub const AUTO_RUNGS: [Rung; 1] = [Rung::Resolution];
+pub const AUTO_RUNGS: [Rung; 3] = [Rung::Sharpness, Rung::DlssModel, Rung::Resolution];
 
 /// The DLSS model row's value for NVIDIA's CNN, preset E (`upscaler_rows.h` `MODEL_E`); its transformer K is 0.
 pub const DLSS_MODEL_CNN: i64 = 4;

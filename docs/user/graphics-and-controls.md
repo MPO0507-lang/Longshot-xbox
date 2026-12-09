@@ -35,7 +35,7 @@ Your choices are saved with your profile ([where the files go](updates-and-saves
 ## Good starting points
 
 On a first start the **Quality preset** is **Auto (this PC)**: it picks settings for your graphics card and its video
-memory, then fine-tunes the render resolution during the first minute of play. If you change nothing, that is what you
+memory, then fine-tunes the sharpness, the DLSS model and the render resolution during the first minutes of play. If you change nothing, that is what you
 get. The **Output resolution** starts at 2560x1440, or at your screen's size where that is smaller, in your screen's shape.
 
 | Your PC | Quality preset | Upscaler | Frame generation |
@@ -279,8 +279,11 @@ holds workarounds to try when a helper asks you to. The **FPS counter** is on th
   decorative blades separately.
 - **Auto (this PC)** chooses for the PC it runs on: the memory tier from the card's video memory (Minimum on an
   integrated GPU, a Steam Deck or a card without mesh shaders), DLSS on an NVIDIA RTX card or FSR 4 on an AMD RDNA 4 card (RX 9000)
-  where the build has them. In the first minute of play it lowers the Render resolution a step while frames are missed
-  with the GPU busy, or raises it while the cap holds with the GPU under half busy: at most two steps. It chooses again
+  where the build has them. In the first minutes of play, while frames are missed with the GPU busy, it lowers one
+  thing at a time, the least visible first: **Sharpness** to 0%, then the **DLSS model** to the CNN (on an NVIDIA card
+  running the transformer), then the Render resolution a step, at most two. With the cap held and the GPU under half
+  busy it raises the Render resolution a step instead; never back up after a step down. A **DLSS model** you picked
+  yourself is left alone, and what it lowered comes back when you choose a preset or Auto again. It chooses again
   when the card or the screen changes; `longshot_log.txt`'s `Auto (this PC)` lines say what it chose and why.
 - **The scaling rows**, in the picture's order: **Output resolution** is the size of the whole frame, HUD included. The
   **Upscaler** fills it from the 3D, whose share is the **Render resolution**. **Off** is no upscaler at all, not even

@@ -27,19 +27,22 @@ void auto_for_gpu(const VkPhysicalDeviceProperties& props, ::auto_settings::Hard
 /// (longshot) The Quality preset Auto (this PC) measured in play (auto_settings.h measure): each of the replay's 120-present
 /// windows (vk_replay.cpp) of play gathered, and every 8 of them what they say (frames missed with the GPU the cause, the
 /// CPU holding the frame rate, room to spare, or held) reported in the status (auto_load, auto_load_serial). The game
-/// decides what follows (longshot-game engine_rules auto_tune: a step lighter or heavier, at most two, no seesaw, kept in
+/// decides what follows (longshot-game engine_rules auto_tune: Sharpness, the DLSS model, then the Render resolution a
+/// step lighter, or a step heavier, one a measurement, no seesaw, kept in
 /// its auto_steps and auto_tuned settings). Only under Auto, not with Frame generation on (the frames shown are not the
 /// game's). RX_VK_AUTO_TUNE=0: nothing measured
 std::atomic<uint8_t> auto_load{0};
 std::atomic<uint32_t> auto_load_serial{0};
 void auto_tune_measure(double gpu_ms, double draws, double fps) {
     static const bool on = env_int("RX_VK_AUTO_TUNE", 1) != 0;
-    static int at_resolution = -1, at_upscaler = -1;
+    static int at_resolution = -1, at_upscaler = -1, at_sharpness = -1, at_model = -1;
     std::lock_guard lk(settings_mu);
     const LsSettings& s = settings_now();
     if (!on || s.quality_preset != kAutoPreset || framegen_running()) return;
-    // (the windows gathered at another Render resolution or upscaler measure another picture: gathered again)
-    if (s.resolution != at_resolution || upscaler() != at_upscaler) auto_tuning = {}, at_resolution = s.resolution, at_upscaler = upscaler();
+    // (the windows gathered at another Render resolution, upscaler, Sharpness or DLSS model, the rungs the game's tuning
+    // lowers, measure another picture: gathered again, so each rung waits a whole measurement before the next)
+    if (s.resolution != at_resolution || upscaler() != at_upscaler || s.sharpness != at_sharpness || s.dlss_model != at_model)
+        auto_tuning = {}, at_resolution = s.resolution, at_upscaler = upscaler(), at_sharpness = s.sharpness, at_model = s.dlss_model;
     // (the frame time the game runs to: the cap it started with, HOS_FPS_MAX over it, or the display's refresh with V-Sync On;
     // as the FPS counter's line. Uncapped without V-Sync: the display's refresh, else 60)
     const double target = fps_target_ms();

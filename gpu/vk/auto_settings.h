@@ -123,7 +123,8 @@ inline uint64_t fingerprint(const Hardware& h, uint32_t vendor_id, uint32_t devi
     return f;
 }
 
-// Measured in play, for the game's tuning (longshot-game engine_rules auto_tune, which steps the Render resolution): each
+// Measured in play, for the game's tuning (longshot-game engine_rules auto_tune, which lowers Sharpness, the DLSS model,
+// then the Render resolution, or steps the Render resolution up): each
 // window is the replay's 120 presents (vk_replay.cpp): the GPU's time a frame, the draws a frame and the frame rate. Only
 // windows of play count (150 draws a frame or more, as the control bridge's "play"; menus and loading screens draw fewer).
 // After kWindows of them, their middle values say (LsRendererStatus.auto_load, game/settings_caps.h LS_LOAD_*):
