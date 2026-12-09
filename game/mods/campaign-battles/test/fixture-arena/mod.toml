@@ -1,0 +1,17 @@
+# A campaign of the tests' (test/runtime.test.ts): one enemy of its own with stats and a thrown thing, an encounter in
+# a map of the game's, and one whose arena is in a map joined to another (the maps mod, stood in by the test, says where it lies).
+id = "test/fixture-arena"
+name = "Fixture: an arena in a joined map"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-battles >= 0.1.0"]
+
+[campaign]
+title = "Fixture: an arena in a joined map"
+
+[game]
+builds = ["*"]

@@ -1,0 +1,8 @@
+{
+  "format": "flame.encounter/1",
+  "x-fixture": "Made up for the tests: its id is another encounter's too.",
+  "id": "the-same",
+  "name": "The Same",
+  "arena": { "map": "TestVillage", "at": [0, 0, 0] },
+  "waves": [{ "foes": [{ "enemy": "Enemy_Octorok", "at": [0, 0, 4] }] }]
+}

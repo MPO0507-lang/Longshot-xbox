@@ -1,0 +1,16 @@
+# A campaign of the tests' (test/checks.test.ts): two encounters of one id, which the catalog refuses.
+id = "test/fixture-twins"
+name = "Fixture: two encounters of one id"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-battles >= 0.1.0"]
+
+[campaign]
+title = "Fixture: two encounters of one id"
+
+[game]
+builds = ["*"]

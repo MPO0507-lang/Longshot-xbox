@@ -1,0 +1,27 @@
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+# The campaign's battles: a submod of the campaign (inline, game/mods/campaign-battles), anchored at the campaign's data folder so it
+# plays the battles of whichever campaign it is played with (data/enemies: game/mods/campaign-battles/docs/enemy.md; data/encounters:
+# game/mods/campaign-battles/docs/encounter.md). Its content module makes each enemy of the campaign a copy of its game enemy with its own
+# life; its entry starts an encounter when Link walks into its arena, spawns its waves, draws a campaign enemy's own
+# mesh over it and plays its moves, clips and sounds, gives a win's prize and counts it in the playthrough's flag
+# `:won.<id>`; its HUD line, and the debug page "Mapmaking toolbox: Battles". Its readers (game/campaign-lib/src/battles/: an enemy, an
+# encounter, a body's clips, the catalog and its won flag) are shared code: the campaign reads them for its debug
+# page's flags. Why each permission: the campaign's REVISIT.md.
+id = "system/campaign-battles"
+name = "Mapmaking toolbox: Battles"
+version = "0.1.0"
+description = "The campaign's battles: waves of the game's enemies and the campaign's own (their meshes, moves and sounds), each started when Link walks into its arena, a win's prize given."
+author = "Longshot"
+license = "GPL-3.0-or-later"
+api = "0.1"
+runtime = "js"
+anchor = "data"
+content = "src/content.ts"
+entry = "src/main.tsx"
+permissions = ["actors.animate", "actors.pose", "actors.read", "actors.spawn", "actors.write", "audio", "content.add", "gfx.world", "input.write", "items.grant", "items.read", "state.read", "state.write", "storage", "ui.settings", "ui.window"]
+dependencies = ["system/campaign-flags >= 0.1.0", "system/campaign-hud >= 0.1.0", "system/campaign-items >= 0.1.0", "system/campaign-maps >= 0.1.0"]
+multiplayer = "all"
+system = { enabled = "with-mods", required = false }
+
+[game]
+builds = ["*"]

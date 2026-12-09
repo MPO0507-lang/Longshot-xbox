@@ -1,0 +1,15 @@
+{
+  "format": "flame.enemy/2",
+  "x-fixture": "Made up for the tests: a copy of the game's Stalfos that hits twice as hard and takes half, and throws a rock (a mesh of its folder) at Link from afar.",
+  "id": "brute",
+  "name": "Brute",
+  "from": "Enemy_Stalfos",
+  "stats": { "life": 20, "attack": 2, "guard": 0.5 },
+  "rest": 0.5,
+  "moves": [
+    {
+      "move": "rock-throw", "every": 2, "first": 0.2, "range": [2, 30],
+      "steps": [{ "spawn": "rock.glb", "speed": 20, "reach": 30, "radius": 0.9, "damage": 2 }]
+    }
+  ]
+}

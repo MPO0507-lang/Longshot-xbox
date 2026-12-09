@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://longshot.magicbean.dev/schemas/campaign/bones.schema.json",
+  "title": "flame.bones/1",
+  "description": "An enemy's body clips, written by game/mods/campaign-battles/tools/export_bones.py. game/mods/campaign-battles/docs/bones.md",
+  "type": "object",
+  "required": ["format", "fps", "clips"],
+  "patternProperties": { "^x-": {} },
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "format": { "const": "flame.bones/1" },
+    "fps": { "type": "number", "minimum": 1, "maximum": 120 },
+    "clips": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["length", "bones", "frames"],
+        "patternProperties": { "^x-": {} },
+        "additionalProperties": false,
+        "properties": {
+          "loop": { "type": "boolean" },
+          "length": { "type": "number", "minimum": 0, "maximum": 120 },
+          "bones": { "type": "array", "maxItems": 64, "items": { "type": "string", "pattern": "^[ -~]{1,63}$" } },
+          "frames": { "type": "array", "minItems": 1, "maxItems": 3600, "items": { "type": "array", "items": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -720, "maximum": 720 } } } },
+          "marks": { "type": "array", "maxItems": 32, "items": { "type": "object", "required": ["at", "name"], "patternProperties": { "^x-": {} }, "additionalProperties": false, "properties": { "at": { "type": "number", "minimum": 0, "maximum": 120 }, "name": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" } } } }
+        }
+      }
+    }
+  }
+}

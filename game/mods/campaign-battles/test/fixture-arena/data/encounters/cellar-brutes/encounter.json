@@ -1,0 +1,8 @@
+{
+  "format": "flame.encounter/1",
+  "x-fixture": "Made up for the tests: two brutes in the cellar, a map joined to the keep, moved and turned in the keep's game map.",
+  "id": "cellar-brutes",
+  "name": "The Cellar's Brutes",
+  "arena": { "map": "cellar", "at": [10, 0, 0], "radius": 5 },
+  "waves": [{ "foes": [{ "enemy": "brute", "at": [0, 0, 4] }, { "enemy": "brute", "at": [2, 0, 4] }] }]
+}

@@ -1,0 +1,13 @@
+{
+  "format": "flame.encounter/1",
+  "x-fixture": "Made up for the tests: two brutes, then a third, in a yard of a map of the game's (a made-up name).",
+  "id": "yard-brutes",
+  "name": "The Yard's Brutes",
+  "arena": { "map": "BruteYard", "at": [60, 0, 60], "radius": 5 },
+  "waves": [
+    { "foes": [{ "enemy": "brute", "at": [0, 0, 4] }, { "enemy": "brute", "at": [2, 0, 4] }] },
+    { "foes": [{ "enemy": "brute", "at": [0, 0, 4] }] }
+  ],
+  "sets": [":YardDone"],
+  "gives": [{ "rupees": 5 }]
+}

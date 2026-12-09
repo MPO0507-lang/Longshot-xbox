@@ -1,0 +1,13 @@
+{
+  "format": "flame.encounter/1",
+  "x-model": "The game's own: a dungeon room that shuts as Link walks in and opens once its two Stalfos are down, one after the other, with a chest to show for it.",
+  "x-not-yet": "The room's bars and its chest appearing are the game's placements: an encounter sets a flag and gives rupees or items, it does not open doors or place a chest. The second Stalfos comes as the first falls here, as a second wave.",
+  "id": "stalfos-room",
+  "name": "Two Stalfos",
+  "arena": { "map": "ForestTemple", "at": [0, 0, 0], "radius": 5 },
+  "waves": [
+    { "foes": [{ "enemy": "Enemy_Stalfos", "at": [0, 0, 6], "yaw": 180 }] },
+    { "foes": [{ "enemy": "Enemy_Stalfos", "at": [0, 0, -6] }] }
+  ],
+  "gives": [{ "item": "Item_Heart" }]
+}

@@ -1,0 +1,12 @@
+{
+  "format": "flame.enemy/2",
+  "x-model": "An enemy of the campaign's own with no game enemy of its look: a floating wisp, its mesh all of it, carried by the default carrier (no \"carrier\": shared/enemy.ts's DEFAULT_CARRIER) for its life, hit box and damage events. It dashes at Link and burns him on touch.",
+  "id": "ember-wisp",
+  "name": "Ember Wisp",
+  "from": "own",
+  "stats": { "life": 6 },
+  "mesh": { "file": "wisp.glb" },
+  "moves": [
+    { "move": "rush", "every": 3, "range": [1, 8], "steps": [{ "dash": 0.6, "speed": 8 }, { "hit": "self", "radius": 1, "damage": 2, "shieldable": false }] }
+  ]
+}

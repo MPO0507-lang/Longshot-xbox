@@ -1,0 +1,8 @@
+{
+  "format": "flame.enemy/2",
+  "x-model": "The game's own Octorok, as a mod over the original story would toughen it: three times its life, its rocks hitting twice as hard. (The game's own life is its pack's, not read here: the number is made up.)",
+  "id": "stronger-octorok",
+  "name": "Stronger Octorok",
+  "from": "Enemy_Octorok",
+  "stats": { "life": 12, "attack": 2 }
+}

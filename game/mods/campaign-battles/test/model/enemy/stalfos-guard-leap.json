@@ -1,0 +1,25 @@
+{
+  "format": "flame.enemy/2",
+  "x-model": "The game's own Stalfos fights so: its guard up while Link swings, then a jump at him and a slash where it lands. Its moves as steps, the game's Stalfos carrying them (its own blows still its own): a guard, the spot where Link stands marked, a leap onto it, a hit there. The numbers are made up (nothing read from the game).",
+  "id": "guarding-stalfos",
+  "name": "Guarding Stalfos",
+  "from": "Enemy_Stalfos",
+  "stats": { "life": 24 },
+  "walk": { "speed": 1.2, "near": 2.5 },
+  "pick": "random",
+  "rest": 0.8,
+  "moves": [
+    { "move": "guard", "every": 5, "first": 1, "range": [0, 4], "odds": 2, "steps": [{ "guard": 1.2 }] },
+    {
+      "move": "jump-slash", "every": 6, "range": [2, 7], "odds": 1, "face": "aim",
+      "steps": [
+        { "aim": "link" },
+        { "ring": "aim", "radius": 1.5 },
+        { "wait": 0.4 },
+        { "leap": 0.5, "height": 2 },
+        { "hit": "aim", "radius": 1.5, "damage": 4 },
+        { "wait": 0.3 }
+      ]
+    }
+  ]
+}
