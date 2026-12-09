@@ -836,7 +836,8 @@ def main():
     marking = prepare.find("mark_view(st, d, k, lo, hi, p.key)")
     if marking < 0 or marking > prepare.find("const bool takes"):
         failed.append("the wiring: live_prepare marks the program's written storage buffers first")
-    mirrors = between(draw, "struct Mirror {", "/// Whether the mirrors are made and kept") + "\n".join(
+    # (mirrors_bytes, vram_more_line's, is declared just before mirrors_make, outside the blocks cut)
+    mirrors = between(draw, "struct Mirror {", "/// Whether the mirrors are made and kept") + "\nuint64_t mirrors_bytes = 0;\n" + "\n".join(
         block(draw, m) for m in ("bool mirrors_wanted() {", "uint64_t mirror_mark(uint64_t lo, uint64_t hi) {",
                                  "uint64_t pointer_mark(uint64_t lo, uint64_t hi) {", "uint64_t store_mark(uint64_t lo, uint64_t hi) {",
                                  "uint64_t back_mark(uint64_t lo, uint64_t hi) {",
