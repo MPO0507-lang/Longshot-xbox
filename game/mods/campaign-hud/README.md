@@ -1,6 +1,6 @@
 # Mapmaking toolbox: HUD
 
-`system/campaign-hud`, a submod of the Flame of Hope campaign (`game/mods/campaign-hud`): the one place the campaign's lines
+`system/campaign-hud`, a Mapmaking toolbox mod (`game/mods/campaign-hud`): the one place the campaign's lines
 are drawn over the game. They sit in the top-right corner, one under the other in the order they came, each on one
 line in a dark box: a battle's wave and the foes left, a dive round's count and clock (Flame of Hope's two; any mod
 may say its own).
@@ -42,7 +42,7 @@ const hud = await load<{ show(id: string, text: string | null): void }>("system/
 await hud?.show("clock", "40 s");
 ```
 
-The player may move the lines to another corner or hide them: they are one HUD root, named "Flame of Hope" in the
+The player may move the lines to another corner or hide them: they are one HUD root, named "Campaign" in the
 Mods tab's HUD layout (`mount`'s `title` in `src/main.tsx`: another campaign's copy says its own name there). They are
 64 px down from the corner, under the game's rupees, which the pause menu keeps up.
 
