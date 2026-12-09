@@ -14,6 +14,7 @@ python -I tests/test_cleared_upload_retry.py [--cxx g++]
 """
 import argparse
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -168,7 +169,9 @@ def main():
                             str(tmp / "fixture.cpp"), "-o", str(exe)], capture_output=True, text=True)
         if r.returncode:
             raise SystemExit(f"FAIL: fixture compile failed:\n{r.stdout}{r.stderr}")
-        r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+        env = dict(os.environ)   # (a compiler's runtime DLLs, llvm-mingw's: next to it, found through PATH)
+        env["PATH"] = str(Path(shutil.which(cxx[0]) or cxx[0]).parent) + os.pathsep + env.get("PATH", "")
+        r = subprocess.run([str(exe)], env=env, capture_output=True, text=True, timeout=60)
         print(r.stdout.strip())
         if r.returncode:
             raise SystemExit(f"FAIL: fixture run failed:\n{r.stdout}{r.stderr}")
