@@ -527,6 +527,23 @@ mod tests {
     }
 
     #[test]
+    fn a_cutscene_name_read_cut_short_waits_its_grace_silently() {
+        // (a name cut short but UTF-8, `Dm_...`: the skip takes it for a cutscene and waits its grace; the notes say
+        // nothing then, as for a whole one)
+        for (read, name) in
+            [(NameRead::Unreadable, "Dm_K".to_owned()), (NameRead::Unterminated, format!("Dm_{}", "K".repeat(76)))]
+        {
+            let mut st = EventSkipState { reached: true, ..Default::default() };
+            assert_eq!(event_skip_step(&mut st, true, true, 0x500, &name, 0), (false, false), "in its grace");
+            assert!(event_skip_notes(&mut st, 0x500, read, &name).is_empty(), "{read:?}: silent in the grace");
+        }
+        // (one the skip does not take, cut short, still says why)
+        let mut st = EventSkipState { reached: true, ..Default::default() };
+        let lines = event_skip_notes(&mut st, 0x500, NameRead::Unreadable, "Npc_K");
+        assert!(lines.len() == 1 && lines[0].contains("cannot be read"), "{lines:?}");
+    }
+
+    #[test]
     fn event_skip_respects_grace_period_and_filters() {
         let mut st = EventSkipState::default();
         // Disabled or title screen never skips.
