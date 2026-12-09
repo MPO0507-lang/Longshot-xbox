@@ -118,7 +118,9 @@ pub fn stand_in_manifest(id: &str, spec: &J) -> Result<(ModManifest, J), String>
         "exports": exports,
     });
     let text = manifest.to_string();
-    let m = api::manifest::parse(text.as_bytes(), api::manifest::Reader::Player)
+    // (a stand-in for one of Longshot's system mods has its id: read as the build's own are)
+    let reader = if id.starts_with("system/") { api::manifest::Reader::System } else { api::manifest::Reader::Player };
+    let m = api::manifest::parse(text.as_bytes(), reader)
         .map_err(|e| format!("fakeMod(\"{id}\"): its manifest: {e}"))?;
     Ok((m, manifest))
 }
@@ -740,6 +742,9 @@ fn fake_mod(g: &mut Game, a: &J, before: bool) -> Result<J, String> {
     if !before {
         return Err(format!("fakeMod(\"{id}\"): before the game starts (its first frames())"));
     }
+    // (a system mod the tested mod depends on, which the game would run beside it: the stand-in takes its place, so a
+    // test of one system mod can stand in for another it needs, as it stands in for any mod)
+    g.systems.retain(|m| m.id != id);
     if is_mod(g, &id) {
         return Err(format!("fakeMod(\"{id}\"): the game has a mod of that id already"));
     }

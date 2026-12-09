@@ -41,6 +41,57 @@ update.on(() => {
 });
 "#;
 
+/// A system mod the tested mod depends on is run beside it by the fake game; a test may stand in for it instead
+/// (`game.fakeMod("system/<name>")`): the stand-in takes its place, and its exports are the ones the mod calls. An id
+/// the game has otherwise (the tested mod's own) is still refused.
+#[test]
+fn a_stand_in_takes_the_place_of_a_system_mod_the_game_would_run() {
+    let s = Scratch::new("stand-in-for-a-system-mod");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read"], "dependencies": ["system/discord"] }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"
+import { load } from "longshot/mods";
+import log from "longshot/log";
+const discord = await load("system/discord");
+// (the real one refuses a caller without its permission: said, not thrown)
+try {
+  log.info(`set: ${JSON.stringify(await discord.setActivity({ details: "from the mod" }))}`);
+} catch (e) {
+  log.info(`refused: ${e.name}`);
+}
+"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "a stand-in for the system mod": async (game, assert) => {
+    const lib = game.fakeMod("system/discord", { exports: { setActivity: (a) => `stood in for ${a.details}` } });
+    for (let i = 0; i < 20 && game.logs.length === 0; i++) await game.frames(1);
+    assert.deepEqual(lib.calls, [{ caller: "local/t", name: "setActivity", args: [{ details: "from the mod" }] }]);
+    assert.deepEqual(game.logs.map((l) => l.text), ['set: "stood in for from the mod"']);
+  },
+  "an id the game has otherwise": async (game, assert) => {
+    assert.throws(() => game.fakeMod("local/t", { exports: {} }), /the game has a mod of that id already/);
+    // (no stand-in: the build's own system mod is the one called)
+    for (let i = 0; i < 20 && game.logs.length === 0; i++) await game.frames(1);
+    assert.deepEqual(game.logs.map((l) => l.text), ["refused: PermissionError"]);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    for t in &r.tests {
+        assert_eq!(t.status, Status::Passed, "{}: {:?}", t.name, t.message);
+    }
+    assert_eq!(r.tests.len(), 2);
+}
+
 #[test]
 fn a_passing_and_a_failing_test_each_in_a_game_of_its_own() {
     let s = a_mod(
