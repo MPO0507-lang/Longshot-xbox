@@ -1,0 +1,30 @@
+{
+  "format": "flame.npc/2",
+  "id": "walker",
+  "name": {
+    "en": "Walker"
+  },
+  "x-why": "A plain day across two campaign maps (the second made up: the fixture draws no such map): a copy in each, both kept by the game's schedule; the one in the map its day has left is taken away (test/runtime.test.ts).",
+  "look": "Npc_Hylia_003_Child",
+  "age": "child",
+  "day": [
+    {
+      "at": "6:00",
+      "map": "emberfall",
+      "go": [
+        2,
+        0,
+        2
+      ]
+    },
+    {
+      "at": "20:00",
+      "map": "meadow",
+      "go": [
+        1,
+        0,
+        1
+      ]
+    }
+  ]
+}

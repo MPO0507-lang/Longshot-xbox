@@ -1,0 +1,14 @@
+{
+  "format": "flame.npc/2",
+  "x-model": "The game's own: a Kakariko villager in the day's square by the well, walking home as night comes, its look's own walk (the game's characters walk between the places of their schedules, they do not appear there).",
+  "x-not-yet": "The places are made up. In the game's own maps the game walks it by its schedule (its gait given to it); `moves` is what the campaign's runtime walks it with in a campaign map, where the game has no schedule for it.",
+  "id": "kakariko-villager",
+  "name": "Kakariko villager",
+  "look": "Npc_Hylia_035_Child",
+  "age": "child",
+  "moves": { "walk": { "play": "Walk", "speed": 1.1 } },
+  "day": [
+    { "id": "square", "at": "6:00", "map": "KakarikoVillage", "go": [10, 0, 12], "face": 90 },
+    { "id": "home", "at": "19:00", "map": "KakarikoVillage", "go": [-18, 0, 30], "face": 180, "gait": "walk" }
+  ]
+}

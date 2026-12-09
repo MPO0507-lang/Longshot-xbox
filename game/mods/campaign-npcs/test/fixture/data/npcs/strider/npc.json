@@ -1,0 +1,48 @@
+{
+  "format": "flame.npc/2",
+  "id": "strider",
+  "name": {
+    "en": "Strider"
+  },
+  "x-why": "Moved by a flag between two places of one campaign map, walking there with its look's walk, and reacting to an item shown (test/runtime.test.ts).",
+  "look": "Npc_Hylia_003_Child",
+  "age": "child",
+  "moves": {
+    "walk": {
+      "play": "Walk",
+      "speed": 1
+    }
+  },
+  "reacts": [
+    {
+      "to": "pearl",
+      "within": 6,
+      "play": "Roll",
+      "for": 1
+    }
+  ],
+  "day": [
+    {
+      "id": "first",
+      "at": 0,
+      "map": "emberfall",
+      "go": [
+        20,
+        0,
+        0
+      ],
+      "while": "!Moved"
+    },
+    {
+      "id": "second",
+      "at": 0,
+      "map": "emberfall",
+      "go": [
+        20,
+        0,
+        30
+      ],
+      "while": "Moved"
+    }
+  ]
+}

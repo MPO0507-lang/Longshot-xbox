@@ -1,0 +1,342 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://longshot.magicbean.dev/schemas/campaign/npc.schema.json",
+ "title": "flame.npc/2",
+ "description": "A character of the campaign: its look, its day across the maps, its talk. game/mods/campaign-npcs/docs/npc.md",
+ "type": "object",
+ "required": [
+  "format",
+  "id",
+  "name",
+  "look",
+  "age",
+  "day"
+ ],
+ "patternProperties": {
+  "^x-": {}
+ },
+ "additionalProperties": false,
+ "properties": {
+  "$schema": {
+   "type": "string"
+  },
+  "format": {
+   "const": "flame.npc/2"
+  },
+  "id": {
+   "type": "string",
+   "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+   "maxLength": 20
+  },
+  "name": {
+   "$ref": "#/$defs/localized"
+  },
+  "look": {
+   "$ref": "#/$defs/gameName"
+  },
+  "age": {
+   "enum": [
+    "child",
+    "adult"
+   ]
+  },
+  "day": {
+   "type": "array",
+   "minItems": 1,
+   "maxItems": 16,
+   "items": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/action"
+     },
+     {
+      "$ref": "#/$defs/hide"
+     }
+    ]
+   }
+  },
+  "talk": {
+   "type": "object",
+   "additionalProperties": false,
+   "not": {
+    "required": [
+     "shop",
+     "minigame"
+    ]
+   },
+   "properties": {
+    "shop": {
+     "$ref": "#/$defs/id"
+    },
+    "minigame": {
+     "$ref": "#/$defs/id"
+    }
+   },
+   "anyOf": [
+    {
+     "required": [
+      "shop"
+     ]
+    },
+    {
+     "required": [
+      "minigame"
+     ]
+    }
+   ]
+  },
+  "moves": {
+   "type": "object",
+   "additionalProperties": false,
+   "minProperties": 1,
+   "description": "How it walks and runs between the places of its day in a campaign map: its look's own states (npc.md, Moves)",
+   "properties": { "walk": { "$ref": "#/$defs/move" }, "run": { "$ref": "#/$defs/move" } }
+  },
+  "voice": {
+   "$ref": "#/$defs/soundFile"
+  },
+  "unseen": {
+   "type": "boolean",
+   "description": "Its body hidden once spawned: a presence Link talks to where something of the map stands (Flame of Hope's Flame Altar). game/mods/campaign-npcs/docs/npc.md"
+  },
+  "reacts": {
+   "type": "array",
+   "minItems": 1,
+   "maxItems": 8,
+   "description": "How it reacts to an item Link shows near it (an item with slot own, used with ZL or ZR), as the game's characters react to a trade item. game/mods/campaign-npcs/docs/npc.md",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["to"],
+    "anyOf": [{ "required": ["play"] }, { "required": ["expression"] }, { "required": ["sound"] }, { "required": ["set"] }],
+    "properties": {
+     "to": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "description": "The item shown: its id or a tier's (pearl); or the carriable brought" },
+     "within": { "type": "number", "minimum": 0.5, "maximum": 20, "default": 3, "description": "How near Link it reacts (metres)" },
+     "while": { "type": "string", "pattern": "^!?[A-Za-z][A-Za-z0-9_.-]{0,63}$", "description": "Only while this campaign flag is set (!: while it is not)" },
+     "play": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$", "description": "A state of its look's body, played once (Act_Ocarina_Applause)" },
+     "expression": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$", "description": "A face animation of its look, played with it" },
+     "sound": { "type": "string", "pattern": "^[a-z0-9_][a-z0-9_./-]*\\.(wav|ogg)$", "maxLength": 200, "description": "A sound of its folder, played on it" },
+     "set": { "type": "string", "pattern": "^:[A-Za-z][A-Za-z0-9_.-]{0,63}$", "description": "The campaign's flag set to 1 (:PearlShown)" },
+     "for": { "type": "number", "minimum": 0.2, "maximum": 20, "default": 2.5, "description": "How long it reacts before going back to what it did (seconds)" }
+    }
+   }
+  }
+ },
+ "$defs": {
+  "move": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": ["play", "speed"],
+   "properties": {
+    "play": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$", "description": "A state of the look's animation graph, as actors.play takes it (Walk, Run; the graphs' clips Def_Move_Walk and Def_Move_Run are refused)" },
+    "speed": { "type": "number", "minimum": 0.2, "maximum": 12, "description": "Metres a second" }
+   }
+  },
+  "id": {
+   "type": "string",
+   "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+   "maxLength": 40
+  },
+  "gameName": {
+   "type": "string",
+   "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$"
+  },
+  "localized": {
+   "anyOf": [
+    {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 200
+    },
+    {
+     "type": "object",
+     "required": [
+      "en"
+     ],
+     "propertyNames": {
+      "pattern": "^[a-z]{2}(-[A-Z]{2})?$"
+     },
+     "additionalProperties": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+     }
+    }
+   ]
+  },
+  "soundFile": {
+   "type": "string",
+   "pattern": "^[a-z0-9_][a-z0-9_./-]*\\.(wav|ogg)$",
+   "maxLength": 200
+  },
+  "point": {
+   "type": "array",
+   "minItems": 3,
+   "maxItems": 3,
+   "items": {
+    "type": "number",
+    "minimum": -100000,
+    "maximum": 100000
+   }
+  },
+  "action": {
+   "type": "object",
+   "required": [
+    "map"
+   ],
+   "additionalProperties": false,
+   "dependentRequired": { "rate": ["pose"] },
+   "oneOf": [
+    {
+     "required": [
+      "path"
+     ],
+     "not": { "anyOf": [{ "required": ["go"] }, { "required": ["walk"] }, { "required": ["closed"] }, { "required": ["face"] }, { "required": ["animation"] }, { "required": ["by"] }, { "required": ["pose"] }, { "required": ["rate"] }, { "required": ["expression"] }, { "required": ["sound"] }] }
+    },
+    {
+     "required": [
+      "go"
+     ],
+     "not": {
+      "required": [
+       "closed"
+      ]
+     }
+    },
+    {
+     "required": [
+      "walk"
+     ],
+     "not": { "anyOf": [{ "required": ["face"] }, { "required": ["animation"] }, { "required": ["sound"] }, { "required": ["pose"] }, { "required": ["rate"] }, { "required": ["expression"] }, { "required": ["by"] }] }
+    }
+   ],
+   "properties": {
+    "at": {
+     "anyOf": [
+      {
+       "type": "string",
+       "pattern": "^([01]?\\d|2[0-3]):[0-5]\\d$"
+      },
+      {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 23
+      }
+     ]
+    },
+    "map": {
+     "type": "string",
+     "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+    },
+    "gait": {
+     "enum": [
+      "walk",
+      "run"
+     ]
+    },
+    "go": {
+     "$ref": "#/$defs/point"
+    },
+    "path": {
+     "type": "string",
+     "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+     "description": "In a campaign map: a path drawn in the map (its empties walk = \"<path>/<k>\"), walked round or there and back"
+    },
+    "by": {
+     "type": "string",
+     "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+     "description": "With go, in a campaign map: a path drawn in the map it walks along on its way to this place"
+    },
+    "out": {
+     "$ref": "#/$defs/point",
+     "description": "Where it leaves this campaign map when its day's next action is in another: it walks there, then is gone"
+    },
+    "face": {
+     "type": "number",
+     "minimum": -360,
+     "maximum": 360
+    },
+    "animation": {
+     "type": "string",
+     "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
+    },
+    "sound": {
+     "type": "object",
+     "required": [
+      "file",
+      "every"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "file": {
+       "$ref": "#/$defs/soundFile"
+      },
+      "every": {
+       "type": "array",
+       "minItems": 2,
+       "maxItems": 2,
+       "items": {
+        "type": "number",
+        "minimum": 0.5,
+        "maximum": 600
+       }
+      }
+     }
+    },
+    "walk": {
+     "type": "array",
+     "minItems": 2,
+     "maxItems": 64,
+     "items": {
+      "$ref": "#/$defs/point"
+     }
+    },
+    "closed": {
+     "type": "boolean"
+    },
+    "id": {
+     "type": "string",
+     "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+     "maxLength": 32,
+     "description": "Its name, for a dialog's when.at"
+    },
+    "pose": {
+     "description": "In a campaign map: a state of the look's animation graph held there (Ball_Wait)",
+     "type": "string",
+     "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$"
+    },
+    "while": {
+     "description": "Held only while this campaign flag is set (! before it: while unset)",
+     "type": "string",
+     "pattern": "^!?[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+    },
+    "rate": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 16,
+     "description": "With pose: the speed its pose plays at (1 its own; 0 held at its first frame: the smith bent over, his hands on his face, Crouch_Ed held)"
+    },
+    "expression": {
+     "type": "string",
+     "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$",
+     "description": "In a campaign map: a face animation of its look held there (Face_Def_Sad_Wait; actors.faceNames lists a look's)"
+    }
+   }
+  },
+  "hide": {
+   "type": "object",
+   "required": [
+    "hide"
+   ],
+   "additionalProperties": false,
+   "description": "Hides at the spots of that seek (game/mods/campaign-minigames/docs/seek.md) while it picks one for this NPC; once a day",
+   "properties": {
+    "hide": {
+     "type": "string",
+     "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+     "maxLength": 24
+    }
+   }
+  }
+ }
+}

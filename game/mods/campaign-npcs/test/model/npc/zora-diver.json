@@ -1,0 +1,13 @@
+{
+  "format": "flame.npc/2",
+  "x-model": "The game's own: a Zora as a child that dives by day (its own animation, Act_Dive, as its schedule names it) and looks up at night.",
+  "x-not-yet": "The places and hours are made up: the game's are its placements' and schedule's own, not read here. The splash is the game's own (the dive animation's sound): the campaign's diver adds one of its own.",
+  "id": "zora-diver",
+  "name": "Zora diver",
+  "look": "Npc_Zora_002",
+  "age": "child",
+  "day": [
+    { "at": "8:00", "map": "ZoraDomain", "go": [4, 0, 10], "face": 90, "animation": "Act_Dive" },
+    { "at": "20:00", "map": "ZoraDomain", "go": [0, 0, 2], "animation": "Act_LookUp" }
+  ]
+}

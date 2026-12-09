@@ -1,0 +1,13 @@
+{
+  "format": "flame.npc/2",
+  "x-model": "The game's own: the carpenters' boss (the Master Craftsman) in Kakariko Village as a child, watching the building site by day and back home at night.",
+  "x-not-yet": "The places are made up: the game's are its placements' own, not read here. His day in the game changes with the story too (the building done): a day under a flag is not said by this structure.",
+  "id": "carpenter-boss",
+  "name": "Carpenters' boss",
+  "look": "Npc_Hylia_012_Child",
+  "age": "child",
+  "day": [
+    { "at": "6:00", "map": "KakarikoVillage", "go": [20, 0, 30], "face": 0 },
+    { "at": "18:00", "map": "KakarikoVillage", "go": [40, 0, 50], "face": 180 }
+  ]
+}

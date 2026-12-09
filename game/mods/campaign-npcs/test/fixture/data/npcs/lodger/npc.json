@@ -1,0 +1,31 @@
+{
+  "format": "flame.npc/2",
+  "id": "lodger",
+  "name": {
+    "en": "Lodger"
+  },
+  "x-why": "Held by a flag in one campaign map (spawned there by the runtime), then plain in another (the game's schedule there): its spawned copy goes when its day moves on (test/runtime.test.ts).",
+  "look": "Npc_Hylia_003_Child",
+  "age": "child",
+  "day": [
+    {
+      "at": 0,
+      "map": "emberfall",
+      "go": [
+        4,
+        0,
+        4
+      ],
+      "while": "!Away"
+    },
+    {
+      "at": "20:00",
+      "map": "meadow",
+      "go": [
+        1,
+        0,
+        1
+      ]
+    }
+  ]
+}

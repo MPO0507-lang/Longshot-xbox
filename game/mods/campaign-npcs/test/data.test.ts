@@ -1,0 +1,28 @@
+// The data reader's top of a file (the package's data/read.ts `readFile`, every structure's): a data file may name
+// its JSON Schema for an editor (`"$schema"`, as each structure's schema allows at its top), which no structure
+// reads; any other key the structure has not is still refused, and so is `$schema` deeper in the file. Game-free.
+
+import type { FakeGame, Tests } from "longshot/testing";
+
+import type { Json } from "@longshot/campaign-lib/data/read";
+import { readNpcFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/npc.js";
+
+const npc = (more: { [key: string]: unknown } = {}, action: { [key: string]: unknown } = {}): Json =>
+  ({ format: "flame.npc/2", id: "x", name: "X", look: "Npc_Test", age: "child", day: [{ map: "TestVillage", go: [0, 0, 0], ...action }], ...more }) as unknown as Json;
+
+export default {
+  "data: a file may name its JSON Schema at its top; the structure reads as without it": (_game: FakeGame, assert) => {
+    const plain = readNpcFile("npcs/x/npc.json", npc());
+    assert.deepEqual(readNpcFile("npcs/x/npc.json", npc({ $schema: "../../../mods/npcs/schemas/npc.schema.json" })), plain);
+    // (an older version's file too: its migration never sees the key)
+    assert.equal(readNpcFile("npcs/x/npc.json", { ...(npc({ $schema: "npc.schema.json" }) as object), format: "flame.npc/1" } as Json).id, "x");
+    assert.throws(() => readNpcFile("npcs/x/npc.json", npc({ $schema: 3 })), /\$schema.*text/, "its address is a text");
+  },
+  "data: another key the structure has not is still refused, and $schema deeper in the file": (_game: FakeGame, assert) => {
+    assert.throws(() => readNpcFile("npcs/x/npc.json", npc({ schema: "npc.schema.json" })), /no field "schema"/);
+    assert.throws(() => readNpcFile("npcs/x/npc.json", npc({ $id: "x" })), /no field "\$id"/);
+    assert.throws(() => readNpcFile("npcs/x/npc.json", npc({}, { $schema: "npc.schema.json" })), /no field "\$schema"/, "an action's: not the file's top");
+    // (a note of the maker's own is still any key beginning x-)
+    assert.equal(readNpcFile("npcs/x/npc.json", npc({ "x-note": "kept out of the read" })).id, "x");
+  },
+} satisfies Tests;

@@ -1,0 +1,9 @@
+{
+  "format": "flame.map/1",
+  "id": "emberfall",
+  "name": {
+    "en": "Emberfall"
+  },
+  "scene": "map.glb",
+  "base": "SageRoom"
+}

@@ -1,0 +1,43 @@
+// The NPCs' content module: each NPC of the campaign's data/npcs a copy of its look in every map of its day, scheduled
+// there in a map of the game's (declare.ts), named by this mod (`M<word>_<GameId><k>`: shared/names.ts). An NPC with a
+// dialog (data/npcs/<id>/dialog.json) talks through its dialog's talk, the row the campaign's dialogs make by its name.
+
+import files from "longshot/files";
+import * as log from "longshot/log";
+
+import { anchoredAtData, dataDir } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
+import { readSeeks } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/seek.js";
+import { NPCS, checkMoves, checkSeeks, readNpcs } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/catalog.js";
+import { showRow, talkRow } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/names.js";
+import { readBegin } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/begin.js";
+import { placesOf, setPlaces, setWalkPaths, walksOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js";
+import { readMaps } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/read.js";
+import { readPickups } from "../vendor/@longshot/campaign-lib@0.1.0/dist/pickups/pickup.js";
+import { readShopsForMaps } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/shelf.js";
+import { declareNpcs } from "./declare.ts";
+
+anchoredAtData();
+// (the campaign's maps laid out as the maps submod lays them: an NPC placed in one stands where the map lies in the game)
+const maps = readMaps(readPickups(), readShopsForMaps());
+setPlaces(placesOf(maps, readBegin()?.map));
+setWalkPaths(walksOf(maps));
+const seeks = readSeeks();
+const npcs = readNpcs({ seeks });
+checkSeeks(seeks, npcs);
+// (an NPC the runtime moves between places walks there: never a jump)
+checkMoves(npcs);
+const talks = Object.fromEntries(npcs.filter((n) => files.exists(`${dataDir(NPCS)}/${n.id}/dialog.json`)).map((n) => [n.id, talkRow(n.id)] as const));
+// (an NPC whose dialog answers an item shown (a trigger's `when.shown`): its show, the row the dialogs make beside its
+// talk, played by the game when Link shows it the item)
+const shows = Object.fromEntries(
+  Object.keys(talks)
+    .filter((id) => {
+      // (only looked into: the dialogs submod reads and checks the dialog; one that is not as it should be answers no show here)
+      const d = JSON.parse(files.textSync(`${dataDir(NPCS)}/${id}/dialog.json`)) as { triggers?: unknown } | null;
+      const triggers: readonly unknown[] = Array.isArray(d?.triggers) ? d.triggers : [];
+      return triggers.some((t) => (t as { when?: { shown?: unknown } } | null)?.when?.shown !== undefined);
+    })
+    .map((id) => [id, showRow(id)] as const),
+);
+const copies = declareNpcs(npcs, talks, shows);
+log.info(`Mapmaking toolbox: NPCs: ${npcs.length} NPCs, ${Object.values(copies).reduce((n, m) => n + Object.keys(m).length, 0)} copies placed, ${Object.keys(talks).length} talking through their dialogs, ${Object.keys(shows).length} answering an item shown`);

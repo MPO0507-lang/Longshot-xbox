@@ -1,0 +1,110 @@
+// The NPCs' content part: each NPC is the game's plain character (BASE) with its look's body (BODY), one copy in every
+// map of its day, placed where its day starts there, walking that map's part of its day (the game's own schedule: a
+// rail and its places), and talking through its dialog's own talk (the dialogs submod's game/mods/campaign-dialogs/src/declare.ts makes it,
+// by the row's name: shared/names.ts `talkRow`). A map of the campaign's own is one of the game's maps too (the maps
+// submod's, by its game name): the copy is placed in it as in the game's, its places and drawn paths where the map lies
+// in the game (the maps' places, set by content.ts before this runs).
+
+import { actor, path, place, schedule } from "longshot/content";
+import type { ContentScheduleAction } from "longshot/content";
+
+import { campaignMap, mapGameName } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/names.js";
+import { placed, turnOf, walkPathOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js";
+import { copies, scheduledIn } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/catalog.js";
+import { BASE, SHOW_DONOR } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/names.js";
+import type { Action, Npc, Point } from "@longshot/campaign-lib/npcs/npc";
+
+/** An EventSetting row as the game names an event to play (`Work/Event/EventSetting/<row>...`). */
+const eventSetting = (row: string): string => `Work/Event/EventSetting/${row}.engine__event__EventSettingParam.gyml`;
+
+/** A path an NPC walks round (closed) or there and back. */
+type Round = { readonly points: readonly Point[]; readonly closed: boolean };
+
+const clock = (h: number): string => `${Math.floor(h)}:${String(Math.round((h % 1) * 60)).padStart(2, "0")}`;
+
+/** What an NPC takes of its look: its body (model, animations, skeleton and the effects bound to it, its physical
+ *  size, its voice, how it moves and is seen). Each of the game's characters has these. */
+export const BODY = [
+  "ModelInfoRef",
+  "AnimationRef",
+  "ASRef",
+  "BSARef",
+  "BlackboardRef",
+  "ActorPositionCalculatorRef",
+  "ELinkRef",
+  "SLinkRef",
+  "PhysicsRef",
+  "VoiceRef",
+  "NpcMovementInfoRef",
+  "PathFindingRef",
+  "PerceptionEmitterRef",
+  "PerceptionReceiverRef",
+  "AttentionSenderRef",
+] as const;
+
+/** Each NPC's copies (one a map of its day): the base character with its look's body, its talk the dialog's
+ *  (`talks`: the EventSetting row by NPC, made by the campaign's dialogs). */
+export function declareNpcs(
+  npcs: readonly Npc[],
+  talks: { readonly [npc: string]: string } = {},
+  shows: { readonly [npc: string]: string } = {},
+): { [npc: string]: { [map: string]: string } } {
+  const made: { [npc: string]: { [map: string]: string } } = {};
+  for (const npc of npcs) {
+    made[npc.id] = {};
+    const talk = talks[npc.id];
+    // (shown an item it answers, the game plays its show's event: the entry the game's own character who wants one has,
+    // the guard's (Zelda's Letter's type), its event the NPC's show row)
+    const show = shows[npc.id];
+    const gameParams = show
+      ? { ShowItemReplaceEventParam: { from: SHOW_DONOR, set: { "ShowItemReplaceEventParamList/0/EventName": eventSetting(show) } } }
+      : undefined;
+    for (const [map, id] of copies(npc)) {
+      const acts = npc.day.filter((a) => a.map === map);
+      const copy = actor({
+        id,
+        from: BASE,
+        add: BODY.map((ref) => ({ ref, from: npc.look })),
+        ...(talk ? { talk } : {}),
+        ...(gameParams ? { gameParams } : {}),
+      });
+      made[npc.id][map] = copy;
+      // (a campaign map: its game name, its points where it lies in the game and its headings turned with it; a walk
+      // there may be a path drawn in the map, by name)
+      const own = campaignMap(map);
+      // (one the schedule cannot say yet: the copy alone, which the runtime spawns there)
+      if (own && !scheduledIn(npc, map)) continue;
+      const game = own ? mapGameName(map) : map;
+      const at = (p: Point): Point => (own ? placed(map, p) : p);
+      const face = (deg: number): number => (own ? deg + turnOf(map) : deg);
+      const round = (a: Action): Round | null => {
+        if ("walk" in a) return { points: a.walk, closed: a.closed };
+        if ("path" in a) {
+          const drawn = own ? walkPathOf(map, a.path) : null;
+          if (!drawn) throw new Error(`data/npcs/${npc.id}: its day walks the path "${a.path}", which ${map} does not draw`);
+          return drawn;
+        }
+        return null;
+      };
+      const first = acts[0];
+      const firstRound = round(first);
+      const placement = place({
+        id: `${id}At`,
+        map: game,
+        age: npc.age,
+        layer: "static",
+        actor: copy,
+        position: at("go" in first ? first.go : firstRound!.points[0]),
+      });
+      const walker = acts.map(round).find((r) => r !== null) ?? null;
+      const rail = walker ? path({ id: `${id}Path`, map: game, age: npc.age, points: walker.points.map(at), closed: walker.closed }) : null;
+      const actions: ContentScheduleAction[] = acts.map((a) => {
+        const when = acts.length > 1 ? { at: clock(a.at) } : {};
+        if (!("go" in a)) return { ...when, gait: a.gait, walk: rail! };
+        return { ...when, gait: a.gait, go: at(a.go), ...(a.face !== undefined ? { face: face(a.face) } : {}), ...(a.animation ? { animation: a.animation } : {}) };
+      });
+      schedule({ actor: copy, placement, map: game, age: npc.age, actions });
+    }
+  }
+  return made;
+}

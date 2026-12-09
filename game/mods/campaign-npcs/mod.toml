@@ -1,0 +1,27 @@
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+# The campaign's NPCs: a submod of the campaign (inline, game/mods/campaign-npcs), anchored at the campaign's data folder so it makes
+# and runs the NPCs of whichever campaign it is played with (data/npcs: game/mods/campaign-npcs/docs/npc.md). Its content module makes
+# each NPC a copy of its look in every map of its day, scheduled there in a map of the game's, named by this mod
+# (`M<its word>_<GameId><k>`), talking through its dialog's talk (the row the campaign's dialogs make). Its entry takes a
+# copy away while its NPC's day has it elsewhere, spawns the copies in the campaign's own maps by the hour, plays the
+# work sounds, and has the debug page's NPCs. Its readers (game/campaign-lib/src/npcs/: an NPC and the catalog, the copies' names, where
+# each NPC is now, its voice) are shared code: the campaign's dialogs, quests, scenes and minigames read the NPCs and
+# find their copies with them.
+id = "system/campaign-npcs"
+name = "Mapmaking toolbox: NPCs"
+version = "0.1.0"
+description = "The campaign's NPCs: copies of the game's characters, each one's day across the maps, kept by the hour."
+author = "Longshot"
+license = "GPL-3.0-or-later"
+api = "0.1"
+runtime = "js"
+anchor = "data"
+content = "src/content.ts"
+entry = "src/main.tsx"
+permissions = ["actors.animate", "actors.read", "actors.remove", "actors.spawn", "actors.write", "audio", "content.add", "content.read", "state.read", "state.write", "storage", "ui.settings", "ui.window"]
+dependencies = ["system/campaign-flags >= 0.1.0", "system/campaign-items >= 0.1.0", "system/campaign-maps >= 0.1.0", "system/campaign-minigames >= 0.1.0", "system/campaign-pickups >= 0.1.0", "system/campaign-shops >= 0.1.0", "system/campaign-start >= 0.1.0"]
+multiplayer = "all"
+system = { enabled = "with-mods", required = false }
+
+[game]
+builds = ["*"]
