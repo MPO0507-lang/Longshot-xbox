@@ -56,6 +56,8 @@ pub enum Write {
         /// The value the mod wrote.
         after: i64,
     },
+    /// A confirmed change made through one of the game's native operations.
+    Native(NativeWrite),
     /// Items given to Link.
     ItemGiven {
         /// The item's name.
@@ -90,6 +92,80 @@ pub enum Write {
     },
 }
 
+/// The values before and after a native operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeChange<T> {
+    /// The state the game reported before the call.
+    pub before: T,
+    /// The state the game confirmed after the call.
+    pub after: T,
+}
+
+impl<T: PartialEq + Clone> NativeChange<T> {
+    fn extend(&mut self, next: &Self) -> bool {
+        if self.after != next.before {
+            // The game changed it between mod calls. The earlier change no longer owns this value.
+            self.before.clone_from(&next.before);
+        }
+        self.after.clone_from(&next.after);
+        self.before == self.after
+    }
+
+    fn inherit(&mut self, previous: Self) {
+        if previous.after == self.before {
+            self.before = previous.before;
+        }
+    }
+}
+
+/// One native target for an undo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NativeWrite {
+    /// An equipped actor and, for an accessory, whether it is worn.
+    Equipment(NativeChange<game_core::gear::Assignment>),
+    /// The active Quick Select assignment.
+    Shortcut(NativeChange<game_core::quick_select::Selection>),
+    /// The live meter, including its capacity so a later upgrade takes precedence.
+    Magic(NativeChange<game_core::magic::Meter>),
+}
+
+impl NativeWrite {
+    fn unchanged(&self) -> bool {
+        match self {
+            Self::Equipment(c) => c.before == c.after,
+            Self::Shortcut(c) => c.before == c.after,
+            Self::Magic(c) => c.before == c.after,
+        }
+    }
+
+    fn same_target(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Equipment(a), Self::Equipment(b)) => a.after.age == b.after.age && a.after.slot == b.after.slot,
+            (Self::Shortcut(a), Self::Shortcut(b)) => a.after.age == b.after.age,
+            (Self::Magic(_), Self::Magic(_)) => true,
+            _ => false,
+        }
+    }
+
+    fn extend(&mut self, next: &Self) -> bool {
+        match (self, next) {
+            (Self::Equipment(a), Self::Equipment(b)) => a.extend(b),
+            (Self::Shortcut(a), Self::Shortcut(b)) => a.extend(b),
+            (Self::Magic(a), Self::Magic(b)) => a.extend(b),
+            _ => false,
+        }
+    }
+
+    fn inherit(&mut self, previous: Self) {
+        match (self, previous) {
+            (Self::Equipment(a), Self::Equipment(b)) => a.inherit(b),
+            (Self::Shortcut(a), Self::Shortcut(b)) => a.inherit(b),
+            (Self::Magic(a), Self::Magic(b)) => a.inherit(b),
+            _ => {}
+        }
+    }
+}
+
 /// What the journal needs of the game to undo a write: the game's half, the services' over `game-core` (the tests' a
 /// scripted game).
 pub trait UndoGame {
@@ -102,6 +178,10 @@ pub trait UndoGame {
     }
     /// Writes a flag: `true` when the game took it.
     fn flag_write(&mut self, hash: u32, kind: FlagKind, value: i64) -> bool;
+    /// Put back a native change only if its confirmed value still matches.
+    fn undo_native(&mut self, _write: &NativeWrite) -> Undone {
+        Undone::Left
+    }
     /// Whether the pouch can be read and changed now (in play).
     fn items_ready(&mut self) -> bool;
     /// How many of an item Link holds.
@@ -122,7 +202,7 @@ pub trait UndoGame {
 
 /// How an undo of one write went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Undone {
+pub enum Undone {
     /// Put back.
     Yes,
     /// Left: the game no longer holds what the mod wrote.
@@ -234,6 +314,7 @@ impl Journal {
         self.supersede(id, &mut write);
         let nothing = match &write {
             Write::Flag { before, after, .. } => before == after,
+            Write::Native(write) => write.unchanged(),
             Write::ItemGiven { count, .. } | Write::ItemTaken { count, .. } => *count == 0,
             Write::Memory { was, now, .. } => was.is_empty() || was == now,
             Write::Placement { id, before, after } => *id == 0 || before == after,
@@ -256,11 +337,15 @@ impl Journal {
             .writes
             .iter()
             .rposition(|e| e.id == *id && e.state == SaveState::Made && !e.undoing && same_kind(&e.write, &write))
-            && !self.writes.iter().skip(at + 1).any(|e| e.id != *id && overlaps(&e.write, &write))
+            && !self.writes.iter().skip(at + 1).any(|e| {
+                overlaps(&e.write, &write)
+                    && (e.id != *id || matches!(write, Write::Native(_)) && !same_kind(&e.write, &write))
+            })
         {
             let e = &mut self.writes[at];
             e.frame = self.frame;
             let back = match (&mut e.write, &write) {
+                (Write::Native(kept), Write::Native(next)) => kept.extend(next),
                 (Write::Flag { before, after: kept, .. }, Write::Flag { after, .. }) => {
                     *kept = *after;
                     *before == *after
@@ -309,11 +394,20 @@ impl Journal {
     /// The mod's entries waiting for their undo (its old instance's) of the place `write` writes, taken out: `write`'s
     /// "before" becomes the oldest of theirs for the same flag or bytes.
     fn supersede(&mut self, id: &ModId, write: &mut Write) {
+        if matches!(write, Write::Native(_)) {
+            self.supersede_native(id, write);
+            return;
+        }
         let mut i = 0;
         let mut gone = false;
         while i < self.writes.len() {
             let e = &self.writes[i];
-            if e.id != *id || !e.undoing || e.state == SaveState::Saved || !overlaps(&e.write, write) {
+            if e.id != *id
+                || !e.undoing
+                || e.state == SaveState::Saved
+                || matches!(e.write, Write::Native(_))
+                || !overlaps(&e.write, write)
+            {
                 i += 1;
                 continue;
             }
@@ -330,6 +424,28 @@ impl Journal {
                 _ => {}
             }
             gone = true;
+        }
+        if gone {
+            self.recount();
+        }
+    }
+
+    fn supersede_native(&mut self, id: &ModId, write: &mut Write) {
+        let mut gone = false;
+        for i in (0..self.writes.len()).rev() {
+            let entry = &self.writes[i];
+            if !overlaps(&entry.write, write) {
+                continue;
+            }
+            if entry.id != *id || !entry.undoing || entry.state == SaveState::Saved || !same_kind(&entry.write, write) {
+                break;
+            }
+            if let (Some(WriteEntry { write: Write::Native(previous), .. }), Write::Native(next)) =
+                (self.writes.remove(i), &mut *write)
+            {
+                next.inherit(previous);
+                gone = true;
+            }
         }
         if gone {
             self.recount();
@@ -467,7 +583,7 @@ impl Journal {
                     r.id,
                     r.undone,
                     r.left,
-                    if r.waiting > 0 { " (items and Link's magic wait for play)" } else { "" }
+                    if r.waiting > 0 { " (native changes and items wait for play)" } else { "" }
                 ));
             }
             reports.push(r);
@@ -532,6 +648,7 @@ impl Journal {
 /// Whether a new write merges into an entry: the same flag, or the same bytes (address and length).
 fn same_kind(kept: &Write, new: &Write) -> bool {
     match (kept, new) {
+        (Write::Native(a), Write::Native(b)) => a.same_target(b),
         (Write::Flag { hash: a, .. }, Write::Flag { hash: b, .. }) => a == b,
         (Write::Memory { addr: a, was: w, .. }, Write::Memory { addr: b, was: v, .. }) => a == b && w.len() == v.len(),
         _ => false,
@@ -541,6 +658,11 @@ fn same_kind(kept: &Write, new: &Write) -> bool {
 /// Whether an entry wrote any of the place a new flag or memory write writes.
 fn overlaps(other: &Write, new: &Write) -> bool {
     match (other, new) {
+        (Write::Native(a), Write::Native(b)) => a.same_target(b),
+        (Write::Flag { hash, .. }, Write::Native(NativeWrite::Magic(_)))
+        | (Write::Native(NativeWrite::Magic(_)), Write::Flag { hash, .. }) => {
+            *hash == game_core::flags::hash(b"PlayerStatus.MP")
+        }
         (Write::Flag { hash: a, .. }, Write::Flag { hash: b, .. }) => a == b,
         (Write::Memory { addr: a, was: w, .. }, Write::Memory { addr: b, was: v, .. }) => {
             let (a_end, b_end) = (a.saturating_add(w.len() as u64), b.saturating_add(v.len() as u64));
@@ -562,6 +684,7 @@ fn undo_one(w: &Write, game: &mut dyn UndoGame) -> Undone {
             }
             ok(game.flag_write(*hash, *kind, *before))
         }
+        Write::Native(write) => game.undo_native(write),
         Write::ItemGiven { item, count } => {
             if !game.items_ready() {
                 return Undone::Later;

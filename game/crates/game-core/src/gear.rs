@@ -1,18 +1,18 @@
 //! Native equipment slots used by the Equipment page. Assignment and clearing use its own operations.
 
-use crate::call::{Caller, OwnThread};
+use crate::call::{self, Caller, OwnThread};
 use crate::flags::{GameData, hash};
+use crate::layout::items::{LIVE_EQUIPMENT, POUCH_SAVE_CONTEXT};
 use crate::locations::Location;
 use crate::{items, mem, quick_select, travel};
 
 const EQUIPMENT_LIST: u64 = 1;
 const MASK_CATEGORY: u64 = 9;
 const ADULT: u64 = 0;
-const POUCH_LIVE_EQUIPMENT: u64 = 1136;
 const LIVE_TUNIC_SLOT: u64 = 1;
 
 /// A native slot supported by the equipment operations.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Slot {
     /// The equipped sword.
     Weapon,
@@ -25,12 +25,12 @@ pub enum Slot {
 }
 
 impl Slot {
-    fn flag(self) -> u32 {
+    fn member(self) -> u32 {
         hash(match self {
-            Self::Weapon => b"PlayerStatus.EquipWeapon",
-            Self::Shield => b"PlayerStatus.EquipShield",
-            Self::Tunic => b"PlayerStatus.EquipArmor",
-            Self::Accessory => b"PlayerStatus.EquipHeadArmor",
+            Self::Weapon => b"EquipWeapon",
+            Self::Shield => b"EquipShield",
+            Self::Tunic => b"EquipArmor",
+            Self::Accessory => b"EquipHeadArmor",
         })
     }
 
@@ -46,12 +46,78 @@ impl Slot {
     }
 }
 
+/// The confirmed assignment of a native equipment slot for the current age.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Assignment {
+    /// The native age index.
+    pub age: u64,
+    /// The slot represented by this assignment.
+    pub slot: Slot,
+    /// The actor name, or empty for an unassigned slot or the default tunic.
+    pub actor: String,
+    /// Whether the assigned accessory is worn. Other slots use false.
+    pub worn: bool,
+}
+
+fn current_actor(context: quick_select::Context, slot: Slot) -> Option<String> {
+    let mut caller = OwnThread;
+    let manager = GameData::current()?;
+    let record = mem::at(context.pouch, POUCH_SAVE_CONTEXT.offset(), 8)?;
+    let output = caller.stack_pointer()?.checked_sub(16)? & !15;
+    if !mem::write(output, 0, 0u64) {
+        return None;
+    }
+    let args = [manager.addr(), output, record, u64::from(slot.member()), 0];
+    if caller.call_at(Location::items_readEquipment.func()?, output, &args).ok()? & 1 == 0 {
+        return None;
+    }
+    if mem::read::<u64>(output, 0)? == 0 {
+        return Some(String::new());
+    }
+    let mut buffer = [0; 64];
+    Some(quick_select::read_name(output, &mut buffer)?.to_owned())
+}
+
+fn worn(context: quick_select::Context) -> Option<bool> {
+    call::at(&mut OwnThread, Location::items_accessoryWorn, &[context.pouch, MASK_CATEGORY])
+        .ok()
+        .map(|value| value & 1 != 0)
+}
+
+/// Read the authoritative assignment. The PlayerStatus mirrors are updated by a later game frame.
+pub fn assignment(slot: Slot) -> Option<Assignment> {
+    let context = quick_select::context()?;
+    let mut actor = current_actor(context, slot)?;
+    if slot == Slot::Tunic && actor == "Armor_Adult_Normal" {
+        actor.clear();
+    }
+    let worn = slot == Slot::Accessory && !actor.is_empty() && worn(context)?;
+    Some(Assignment { age: context.age, slot, actor, worn })
+}
+
+/// Put a confirmed assignment back through the equipment and wear operations.
+pub fn restore(assignment: &Assignment) -> bool {
+    if !quick_select::context().is_some_and(|context| context.age == assignment.age) {
+        return false;
+    }
+    let desired = (!assignment.actor.is_empty()).then_some(assignment.actor.as_str());
+    apply(assignment.slot, desired)
+        && (assignment.slot != Slot::Accessory || desired.is_none() || set_worn(assignment.worn))
+        && self::assignment(assignment.slot).as_ref() == Some(assignment)
+}
+
 /// Whether this build has the native change and clear routines.
 pub fn available() -> bool {
     quick_select::selection_available()
-        && [Location::items_equipByName, Location::items_clearEquipment, Location::items_equipmentChanged]
-            .into_iter()
-            .all(|location| location.func().is_some())
+        && [
+            Location::items_readEquipment,
+            Location::items_accessoryWorn,
+            Location::items_equipByName,
+            Location::items_clearEquipment,
+            Location::items_equipmentChanged,
+        ]
+        .into_iter()
+        .all(|location| location.func().is_some())
 }
 
 /// Whether this build has the native accessory-wear operation.
@@ -87,12 +153,12 @@ fn name_frame(caller: &mut OwnThread, name: &str) -> Option<u64> {
 
 fn apply_inner(slot: Slot, desired: Option<&str>) -> Option<()> {
     let context = quick_select::context()?;
-    let current = GameData::current()?.text(slot.flag())?;
+    let current = current_actor(context, slot)?;
     let clear_live_tunic = desired.is_none() && matches!(slot, Slot::Tunic) && context.age == ADULT;
     let name = match desired {
         Some(name) if eligible(slot, name) == Some(true) => name,
         Some(_) => return None,
-        None if current.is_empty() && clear_live_tunic => "",
+        None if clear_live_tunic && matches!(current.as_str(), "" | "Armor_Adult_Normal") => "",
         None if current.is_empty() => return Some(()),
         None if slot.matches(&current) => current.as_str(),
         None => return None,
@@ -112,7 +178,7 @@ fn apply_inner(slot: Slot, desired: Option<&str>) -> Option<()> {
     }
 
     let live_tunic = if clear_live_tunic {
-        Some((Location::items_clearLiveEquipment.func()?, mem::read_ptr(context.pouch, POUCH_LIVE_EQUIPMENT)?))
+        Some((Location::items_clearLiveEquipment.func()?, LIVE_EQUIPMENT.read_ptr(context.pouch)?))
     } else {
         None
     };
@@ -132,25 +198,26 @@ fn apply_inner(slot: Slot, desired: Option<&str>) -> Option<()> {
 
 /// Apply an eligible native assignment or clear the selected slot.
 pub fn apply(slot: Slot, desired: Option<&str>) -> bool {
-    apply_inner(slot, desired).is_some()
+    let accepted = apply_inner(slot, desired).is_some();
+    quick_select::invalidate_candidates();
+    accepted && assignment(slot).is_some_and(|value| value.actor == desired.unwrap_or_default())
 }
 
-fn set_worn_inner(worn: bool) -> Option<()> {
+fn set_worn_inner(desired: bool) -> Option<()> {
     let context = quick_select::context()?;
-    let manager = GameData::current()?;
-    let actor = manager.text(Slot::Accessory.flag())?;
+    let actor = current_actor(context, Slot::Accessory)?;
     if !Slot::Accessory.matches(&actor) {
         return None;
     }
-    if manager.bool(hash(b"PlayerStatus.IsActiveHeadArmor"))? == worn {
+    if worn(context)? == desired {
         return Some(());
     }
-    if (worn && eligible(Slot::Accessory, &actor) != Some(true)) || quick_select::context()? != context {
+    if (desired && eligible(Slot::Accessory, &actor) != Some(true)) || quick_select::context()? != context {
         return None;
     }
     let mut caller = OwnThread;
     let frame = name_frame(&mut caller, &actor)?;
-    let enabled = u64::from(worn);
+    let enabled = u64::from(desired);
     caller.call_at(Location::items_setAccessoryWorn.func()?, frame, &[context.pouch, MASK_CATEGORY, enabled]).ok()?;
     caller.call_at(Location::items_equipmentChanged.func()?, frame, &[context.pouch, frame, enabled]).ok()?;
     Some(())
@@ -159,4 +226,5 @@ fn set_worn_inner(worn: bool) -> Option<()> {
 /// Set the assigned accessory's worn state while preserving its assignment.
 pub fn set_worn(worn: bool) -> bool {
     set_worn_inner(worn).is_some()
+        && assignment(Slot::Accessory).is_some_and(|value| !value.actor.is_empty() && value.worn == worn)
 }

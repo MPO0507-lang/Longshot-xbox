@@ -3605,6 +3605,12 @@ builds.e0f3ccfa = { fn = "f_80a95770" }
 name = "items.shortcutWheelSort"
 builds.e0f3ccfa = { fn = "f_8330a730" }
 [[location]]
+name = "items.readEquipment"
+builds.e0f3ccfa = { fn = "f_80a9a860" }
+[[location]]
+name = "items.accessoryWorn"
+builds.e0f3ccfa = { fn = "f_802f04a0" }
+[[location]]
 name = "items.equipByName"
 builds.e0f3ccfa = { fn = "f_80a9acd0" }
 [[location]]

@@ -7,16 +7,17 @@ use game_sites::SiteCx;
 
 use crate::call::{self, Caller, OwnThread};
 use crate::flags::GameData;
+use crate::layout::{items as items_layout, magic as layout};
 use crate::locations::Location;
-use crate::{items, mem, pause, player};
+use crate::{items, mem, player};
 
-const MAX_MAGIC: u32 = 0x39e8_a20d;
-const CURRENT_MAGIC: u32 = 0xcbca_2f4d;
+// The native pouch getter keys its subrecord by the member names. The global flag uses PlayerStatus.MP.
+const MAX_MAGIC: u32 = 0x39e8_a20d; // MPMax
+const CURRENT_MAGIC: u32 = 0xcbca_2f4d; // MP
 const HIGHLIGHT_SITE: &str = "magic.fullHighlight";
-const POUCH_SAVE_CONTEXT: u64 = 0x3bc0;
 
 /// A checked snapshot of the native meter, in the game's own units.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Meter {
     /// Magic currently usable.
     pub current: i32,
@@ -43,13 +44,13 @@ struct Context {
 
 impl Context {
     fn active() -> Option<Self> {
-        if !items::ready() || pause::types()? != 0 {
+        if !items::native_play() {
             return None;
         }
         let manager = mem::read_ptr(Location::items_pouchManager.addr(), 0)?;
         Some(Self {
             mgr: GameData::current()?,
-            data: mem::at(manager, POUCH_SAVE_CONTEXT, 8)?,
+            data: mem::at(manager, items_layout::POUCH_SAVE_CONTEXT.offset(), 8)?,
             actor: player::actor()?,
         })
     }
@@ -63,6 +64,12 @@ impl Context {
 
     fn meter(self, caller: &mut OwnThread) -> Option<Meter> {
         Meter::checked(self.value(caller, CURRENT_MAGIC)?, self.value(caller, MAX_MAGIC)?)
+    }
+
+    fn set_current(self, caller: &mut OwnThread, value: i32) -> Option<()> {
+        let args = [self.mgr.addr(), value as u64, self.data, u64::from(CURRENT_MAGIC), 0];
+        call::at(caller, Location::magic_writeValue, &args).ok()?;
+        (self.value(caller, CURRENT_MAGIC)? == value).then_some(())
     }
 }
 
@@ -93,14 +100,14 @@ fn refill_inside() -> Option<()> {
         return None;
     }
     let component = call::at(&mut caller, Location::magic_component, &[active.actor]).ok()?;
-    if mem::read::<u64>(component, 0)? != Location::magic_componentVtable.addr()
-        || mem::read::<u64>(component, 0x18)? != active.actor
-        || mem::read::<i32>(component, 0x1b90)? > 0
+    if layout::COMPONENT_VTABLE.read(component)? != Location::magic_componentVtable.addr()
+        || layout::COMPONENT_OWNER.read(component)? != active.actor
+        || layout::REFILL_GUARD.read(component)? > 0
         || Context::active()? != active
     {
         return None;
     }
-    let display = mem::read::<i32>(component, 0x1bbc)?;
+    let display = layout::DISPLAY_VALUE.read(component)?;
     if !(0..=meter.capacity).contains(&display) {
         return None;
     }
@@ -108,12 +115,7 @@ fn refill_inside() -> Option<()> {
         call::at(&mut caller, Location::magic_refill, &[component]).ok()?;
     }
     if !meter.full() {
-        call::at(
-            &mut caller,
-            Location::magic_writeValue,
-            &[active.mgr.addr(), meter.capacity as u64, active.data, u64::from(CURRENT_MAGIC), 0],
-        )
-        .ok()?;
+        active.set_current(&mut caller, meter.capacity)?;
     }
     Some(())
 }
@@ -121,6 +123,16 @@ fn refill_inside() -> Option<()> {
 /// Refill an acquired meter during gameplay, including its native animation.
 pub fn refill() -> bool {
     refill_inside().is_some()
+}
+
+/// Restore a prior amount through the same authoritative setter as a native refill.
+pub fn restore(meter: Meter) -> bool {
+    let Some(context) = Context::active() else { return false };
+    let mut caller = OwnThread;
+    let Some(now) = context.meter(&mut caller) else { return false };
+    now.capacity == meter.capacity
+        && Context::active() == Some(context)
+        && context.set_current(&mut caller, meter.current).is_some()
 }
 
 static HIGHLIGHT: LazyLock<Mutex<BTreeSet<String>>> = LazyLock::new(Default::default);
@@ -148,8 +160,9 @@ pub(crate) fn full_highlight(site: &mut SiteCx<'_, '_>) -> i32 {
     let g = site.guest();
     let widget = g.x(19);
     if !highlight_owners().is_empty()
-        && mem::read::<i32>(widget, 0x88)
-            .zip(mem::read::<i32>(widget, 0x8c))
+        && layout::WIDGET_CURRENT
+            .read(widget)
+            .zip(layout::WIDGET_CAPACITY.read(widget))
             .and_then(|(current, capacity)| Meter::checked(current, capacity))
             .is_some_and(Meter::full)
     {

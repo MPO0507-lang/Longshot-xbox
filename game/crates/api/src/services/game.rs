@@ -561,8 +561,17 @@ impl PlayerApi for Services {
     }
 
     fn refill_magic(&self, cx: &mut CallCx<'_>) -> ApiResult<bool> {
-        let _ = cx.main()?;
-        Ok(game_core::magic::refill())
+        use crate::journal::{NativeChange, NativeWrite, Write};
+        let main = cx.main()?;
+        let Some(before) = game_core::magic::read() else { return Ok(false) };
+        let accepted = game_core::magic::refill();
+        let Some(after) = game_core::magic::read() else { return Ok(false) };
+        self.journal.borrow_mut().write(
+            main,
+            cx.mod_id,
+            Write::Native(NativeWrite::Magic(NativeChange { before, after })),
+        );
+        Ok(accepted)
     }
 
     fn set_full_magic_highlight(&self, cx: &mut CallCx<'_>, enabled: bool) -> ApiResult<()> {

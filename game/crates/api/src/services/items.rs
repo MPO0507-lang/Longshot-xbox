@@ -1025,6 +1025,27 @@ fn not_an_item(item: &str) -> ApiError {
 }
 
 impl Services {
+    fn change_native_gear(
+        &self,
+        cx: &CallCx<'_>,
+        slot: game_core::gear::Slot,
+        change: impl FnOnce() -> bool,
+    ) -> ApiResult<bool> {
+        use crate::journal::{NativeChange, NativeWrite};
+        let main = cx.main()?;
+        let Some(before) = game_core::gear::assignment(slot) else { return Ok(false) };
+        let accepted = change();
+        let Some(after) = game_core::gear::assignment(slot).filter(|after| after.age == before.age) else {
+            return Ok(false);
+        };
+        self.journal.borrow_mut().write(
+            main,
+            cx.mod_id,
+            Write::Native(NativeWrite::Equipment(NativeChange { before, after })),
+        );
+        Ok(accepted)
+    }
+
     fn own_usable_name(&self, owner: &ModId, item: &str) -> ApiResult<String> {
         let (prefix, _) = item.split_once(':').ok_or_else(|| not_an_item(item))?;
         if !prefix.is_empty() && prefix != owner.as_str() {
@@ -1062,17 +1083,17 @@ impl ItemsApi for Services {
         if !game_core::items::name_ok(&name) {
             return Err(not_an_item(&name));
         }
-        Ok(game_core::gear::apply(native_slot(slot), Some(&name)))
+        let slot = native_slot(slot);
+        self.change_native_gear(cx, slot, || game_core::gear::apply(slot, Some(&name)))
     }
 
     fn clear_equipment(&self, cx: &mut CallCx<'_>, slot: EquipmentSlot) -> ApiResult<bool> {
-        let _ = cx.main()?;
-        Ok(game_core::gear::apply(native_slot(slot), None))
+        let slot = native_slot(slot);
+        self.change_native_gear(cx, slot, || game_core::gear::apply(slot, None))
     }
 
     fn set_accessory_worn(&self, cx: &mut CallCx<'_>, worn: bool) -> ApiResult<bool> {
-        let _ = cx.main()?;
-        Ok(game_core::gear::set_worn(worn))
+        self.change_native_gear(cx, game_core::gear::Slot::Accessory, || game_core::gear::set_worn(worn))
     }
 
     fn native_item_eligible(&self, cx: &mut CallCx<'_>, item: &str) -> ApiResult<Option<bool>> {
@@ -1090,7 +1111,19 @@ impl ItemsApi for Services {
         if !game_core::items::name_ok(&name) {
             return Err(not_an_item(&name));
         }
-        Ok(game_core::quick_select::select(&name))
+        use crate::journal::{NativeChange, NativeWrite};
+        let main = cx.main()?;
+        let Some(before) = game_core::quick_select::selection() else { return Ok(false) };
+        let accepted = game_core::quick_select::select(&name);
+        let Some(after) = game_core::quick_select::selection().filter(|after| after.age == before.age) else {
+            return Ok(false);
+        };
+        self.journal.borrow_mut().write(
+            main,
+            cx.mod_id,
+            Write::Native(NativeWrite::Shortcut(NativeChange { before, after })),
+        );
+        Ok(accepted)
     }
 
     fn native_item_selected(&self, cx: &mut CallCx<'_>, item: &str) -> ApiResult<Option<bool>> {

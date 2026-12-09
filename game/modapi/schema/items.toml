@@ -87,7 +87,7 @@ name = "setEquipment"
 since = "0.1"
 permission = "state.write"
 contexts = ["mod"]
-doc = "Assigns an eligible equipment actor to a slot in gameplay through the game's normal equipment operation."
+doc = "Assigns an eligible equipment actor to a slot in gameplay through the game's normal equipment operation. Longshot journals confirmed changes to this slot."
 params = [
   { name = "slot", type = "EquipmentSlot", doc = "The native equipment slot." },
   { name = "item", type = "string", doc = "The game's actor name." },
@@ -101,7 +101,7 @@ name = "clearEquipment"
 since = "0.1"
 permission = "state.write"
 contexts = ["mod"]
-doc = "Clears an equipped actor from the requested slot in gameplay using the game's own clear operation."
+doc = "Clears an equipped actor from the requested slot in gameplay using the game's own clear operation. Longshot journals confirmed changes to this slot."
 params = [{ name = "slot", type = "EquipmentSlot", doc = "The native equipment slot." }]
 returns = { type = "bool", doc = "True when the change was made or the slot was already empty." }
 
@@ -110,7 +110,7 @@ name = "setAccessoryWorn"
 since = "0.1"
 permission = "state.write"
 contexts = ["mod"]
-doc = "Changes whether Link wears the assigned accessory through the native wear operation. The accessory remains assigned."
+doc = "Changes whether Link wears the assigned accessory through the native wear operation. The accessory remains assigned. Longshot journals confirmed changes to its wear state."
 params = [{ name = "worn", type = "bool", doc = "True to wear, false to take off." }]
 returns = { type = "bool", doc = "True when the game accepted the request or already had the requested wear state." }
 
@@ -141,7 +141,7 @@ name = "selectNativeItem"
 since = "0.1"
 permission = "state.write"
 contexts = ["mod"]
-doc = "Assigns an eligible native Quick Select item in gameplay using the game's own confirmation operation. Selection leaves the item available for the player's next use."
+doc = "Assigns an eligible native Quick Select item in gameplay using the game's own confirmation operation. Selection leaves the item available for the player's next use. Longshot journals confirmed changes to the selection."
 params = [{ name = "item", type = "string", doc = "The game's actor name, such as `Item_DinFire` or `Item_Arrow_Fire`." }]
 returns = { type = "bool", doc = "True when the game confirmed the selected item, false when the item or game state did not permit it." }
 throws = ["UnknownNameError"]

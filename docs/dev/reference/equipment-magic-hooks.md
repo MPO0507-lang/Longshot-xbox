@@ -6,6 +6,9 @@ Hyrule HUD Suite, a port of PixelSage's HUD mods, is the first use case for thes
 
 - Use game actor IDs and named equipment or item slots supported by the build. Keep each slot's native eligibility rules and the build-specific hook addresses inside Longshot.
 - Expose read queries and checked mutations as independently detectable features. Give mutations the relevant write permission, so a tracker can read state without permission to change it. Distinguish an empty slot from unavailable game state or an unsupported feature. [Longshot feature detection and permissions](../../modding/api-guide.md)
+- Read Happy Mask Shop unlock progress with `game.flags.enumValue("Step_SubEvent_MaskSalesman")` and
+  `game.flags.enumValues("Step_SubEvent_MaskSalesman")`. The catalog lists the flag and its steps.
+  [Flag names](../../modding/flag-names.md)
 - Reuse `items.held()` for pouch counts, `game.flags.text()` for equipped actor names, and `game.flags.get("PlayerStatus.IsActiveHeadArmor")` for native mask wear state. A typed equipment snapshot can include those values if it reads from the same existing services. [Read-only equipment flags](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/3473)
 
 ## Equipment and Quick Select
@@ -24,6 +27,11 @@ Check `items.nativeItemSelected(actor)` to mark the active choice. For example, 
 
 The wheel commits at `f_833e98f0` through the function already named by the `items.nativeSelected` site. The native actor lookup maps an actor to its usable-item ID before calling that function. The same path handles the bow, each elemental arrow and all three fairy spells. For mask wear, the D-pad action calls `f_833c7760` for pouch category 9. The equipment menu uses `f_833cc230` to notify the game of changes. [Current custom-item support](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/2528) · [Native hook table](../../../game/sites/sites.toml)
 
+Longshot confirms equipment and wear changes through the pouch and live accessory getters. The `PlayerStatus`
+flags reflect those changes on a later update. Longshot journals the confirmed change for the mod that made it. Disabling
+the mod restores unsaved matches when Link is back in play and is the same age. A newer assignment or a completed
+save takes precedence.
+
 ## Magic meter
 
 | Capability | Contract |
@@ -31,6 +39,9 @@ The wheel commits at `f_833e98f0` through the function already named by the `ite
 | Live meter snapshot | `player.magic()` reads current and maximum usable magic and whether the meter is acquired. |
 | Checked refill | `player.refillMagic()` restores the meter to its current capacity and uses the native refill animation when the magic component can take it. |
 | Native full-meter highlight | `player.setFullMagicHighlight(enabled)` holds a mod-owned visual request while the acquired meter is full. The game's own highlights continue normally. |
+
+Longshot journals a native refill after the meter reports its new value. The undo restores the amount through the
+same native value setter if the meter still matches. A later spend, upgrade or completed save takes precedence.
 
 ## Public upstream anchors
 

@@ -69,7 +69,7 @@ name = "refillMagic"
 since = "0.1"
 permission = "state.write"
 contexts = ["mod"]
-doc = "Refills an acquired meter to capacity in gameplay through its native refill path. The game keeps its animation and may refuse while it is handling another transition."
+doc = "Refills an acquired meter to capacity in gameplay through its native refill path. The game keeps its animation and may refuse while it is handling another transition. Longshot journals the refill after the meter confirms it."
 returns = { type = "bool", doc = "True when refill was accepted or the meter was already full." }
 
 [[function]]

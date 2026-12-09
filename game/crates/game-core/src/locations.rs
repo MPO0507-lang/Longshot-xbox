@@ -86,6 +86,10 @@ locations! {
     items_shortcutWheelRefresh = "items.shortcutWheelRefresh",
     /// The Quick Select sort toggle rebuilds the list in the new order.
     items_shortcutWheelSort = "items.shortcutWheelSort",
+    /// Reads the authoritative equipment name in the pouch's player context.
+    items_readEquipment = "items.readEquipment",
+    /// Reads the live wear state of an assigned accessory.
+    items_accessoryWorn = "items.accessoryWorn",
     /// Assigns an equipment actor by name.
     items_equipByName = "items.equipByName",
     /// Clears the slot of the named equipped actor.

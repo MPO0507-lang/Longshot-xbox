@@ -1,13 +1,15 @@
 //! Native Quick Select eligibility, assignment and presentation. The game's pouch and pause inventory stay intact.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use game_sites::SiteCx;
 
 use crate::call::{self, Caller, OwnThread};
+use crate::layout::items as layout;
 use crate::locations::Location;
-use crate::{items, mem, pause, player};
+use crate::{items, mem, player};
 
 const FILTER_SITES: [&str; 3] =
     ["items.quickSelectFilter", "items.quickSelectGroupedFilter", "items.quickSelectKeepHiddenAssignment"];
@@ -76,8 +78,8 @@ pub fn drop_owner(owner: &str) {
     hidden().remove(owner);
 }
 
-fn read_name(wrapper: u64, buffer: &mut [u8; NAME_CAPACITY]) -> Option<&str> {
-    let ptr = mem::read_ptr(wrapper, 0)?;
+pub(crate) fn read_name(wrapper: u64, buffer: &mut [u8; NAME_CAPACITY]) -> Option<&str> {
+    let ptr = layout::ACTOR_NAME.read_ptr(wrapper)?;
     for offset in 0..NAME_CAPACITY {
         buffer[offset] = mem::read(ptr, offset as u64)?;
         if buffer[offset] == 0 {
@@ -91,7 +93,7 @@ fn read_name(wrapper: u64, buffer: &mut [u8; NAME_CAPACITY]) -> Option<&str> {
 pub(crate) fn filter_entry(site: &mut SiteCx<'_, '_>) -> i32 {
     let g = site.guest();
     // The list builder saves its caller's return address in the standard frame record.
-    let Some(return_pc) = mem::read::<u64>(g.x(29), 8) else { return 0 };
+    let Some(return_pc) = layout::FRAME_RETURN_ADDRESS.read(g.x(29)) else { return 0 };
     if !WHEEL_CALLERS
         .into_iter()
         .any(|(location, offset)| location.func().is_some_and(|entry| return_pc == entry.0 + offset))
@@ -110,7 +112,7 @@ pub(crate) fn filter_entry(site: &mut SiteCx<'_, '_>) -> i32 {
 /// also make the selection indices disagree with the displayed list.
 pub(crate) fn keep_hidden_assignment(site: &mut SiteCx<'_, '_>) -> i32 {
     // The opening routine stores the resolved actor's name wrapper at SP + 8, 552 bytes below FP.
-    let Some(name) = site.guest().x(29).checked_sub(552) else { return 0 };
+    let Some(name) = site.guest().x(29).checked_sub(layout::WHEEL_ACTOR_BELOW_FP) else { return 0 };
     i32::from(is_hidden_actor(name))
 }
 
@@ -131,12 +133,13 @@ pub(crate) struct Context {
 }
 
 pub(crate) fn context() -> Option<Context> {
-    if !items::ready() || pause::types()? != 0 {
+    if !items::native_play() {
+        invalidate_candidates();
         return None;
     }
     let pouch = mem::read_ptr(mem::read_ptr(Location::items_pouch.addr(), 0)?, 0)?;
     let state = mem::read_ptr(mem::read_ptr(Location::items_pouchState.addr(), 0)?, 0)?;
-    let age = u64::from(mem::read::<u8>(state, 1472)?);
+    let age = u64::from(layout::SHORTCUT_AGE.read(state)?);
     (age <= 1).then_some(Context { pouch, actor: player::actor()?, age })
 }
 
@@ -145,17 +148,40 @@ fn native_id(caller: &mut OwnThread, pouch: u64, name: u64) -> Option<i32> {
     (0..=MAX_NATIVE_ID).contains(&id).then_some(id)
 }
 
-pub(crate) fn eligible_name(context: Context, actor: &str, list: u64) -> Option<Option<u64>> {
+#[derive(Clone, Copy)]
+struct Candidate {
+    name: u64,
+    category: u64,
+    entry: u64,
+}
+
+struct CandidateList {
+    context: Context,
+    list: u64,
+    entries: Vec<(String, Candidate)>,
+}
+
+thread_local! {
+    static CANDIDATES: RefCell<Vec<CandidateList>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Start the API's update with a fresh view of native candidate lists.
+pub fn invalidate_candidates() {
+    CANDIDATES.with_borrow_mut(Vec::clear);
+}
+
+fn scan_candidates(context: Context, list: u64) -> Option<CandidateList> {
     let mut caller = OwnThread;
     let groups = call::at(&mut caller, Location::items_shortcutGroups, &[context.pouch, list]).ok()?;
-    let len = mem::read::<u32>(groups, 8)?;
+    let len = layout::SHORTCUT_GROUP_COUNT.read(groups)?;
     if len > MAX_GROUPS {
         return None;
     }
-    let entries = mem::read_ptr(groups, 0x10)?;
+    let entries = layout::SHORTCUT_GROUPS.read_ptr(groups)?;
     let entry = Location::items_shortcutEntry.func()?;
     let frame = caller.stack_pointer()?.checked_sub(32)? & !15;
     let mut buffer = [0; NAME_CAPACITY];
+    let mut scanned = Vec::with_capacity(len as usize);
     for index in 0..u64::from(len) {
         // The native helper writes its category and variant to two int out parameters on the caller's stack.
         mem::read_ptr(entries, index * 8)?;
@@ -168,18 +194,40 @@ pub(crate) fn eligible_name(context: Context, actor: &str, list: u64) -> Option<
         }
         let category = u64::from(mem::read::<u32>(frame, 0)?);
         let name = call::at(&mut caller, Location::items_shortcutName, &[candidate]).ok()?;
-        if read_name(name, &mut buffer) != Some(actor) {
-            continue;
+        if let Some(actor) = read_name(name, &mut buffer) {
+            scanned.push((actor.to_owned(), Candidate { name, category, entry: candidate }));
         }
+    }
+    Some(CandidateList { context, list, entries: scanned })
+}
+
+pub(crate) fn eligible_name(context: Context, actor: &str, list: u64) -> Option<Option<u64>> {
+    let matching = |list: &CandidateList| {
+        list.entries.iter().filter(|(name, _)| name == actor).map(|(_, entry)| *entry).collect::<Vec<_>>()
+    };
+    let cached = CANDIDATES.with_borrow(|lists| {
+        lists.iter().find(|stored| stored.context == context && stored.list == list).map(matching)
+    });
+    let candidates = if let Some(cached) = cached {
+        cached
+    } else {
+        let scanned = scan_candidates(context, list)?;
+        let result = matching(&scanned);
+        CANDIDATES.with_borrow_mut(|lists| {
+            lists.retain(|stored| stored.context == context && stored.list != list);
+            lists.push(scanned);
+        });
+        result
+    };
+    let mut caller = OwnThread;
+    for Candidate { name, category, entry } in candidates {
         let allowed = call::at(
             &mut caller,
             Location::items_shortcutAllowed,
-            &[context.pouch, name, category, candidate, context.age],
+            &[context.pouch, name, category, entry, context.age],
         )
-        .ok()?
-            & 1
-            != 0;
-        if allowed {
+        .ok()?;
+        if allowed & 1 != 0 {
             return Some(Some(name));
         }
     }
@@ -229,6 +277,48 @@ fn current_id(context: Context) -> Option<i32> {
     Some(id as i32)
 }
 
+/// A native quick item slot and any registered custom selection over it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selection {
+    /// The native age index.
+    pub age: u64,
+    id: i32,
+    custom: Option<crate::equipment::CustomShortcut>,
+}
+
+/// Read the current selection even when the item is out of ammo or hidden.
+pub fn selection() -> Option<Selection> {
+    let now = context()?;
+    let id = current_id(now)?;
+    (-1..=MAX_NATIVE_ID).contains(&id).then(|| Selection {
+        age: now.age,
+        id,
+        custom: crate::equipment::custom_shortcut(),
+    })
+}
+
+fn assign_id(now: Context, id: i32) -> bool {
+    if context() != Some(now) {
+        return false;
+    }
+    let args = [now.pouch, now.age, id as u64, 1, 1];
+    let taken = call::at(&mut OwnThread, Location::items_shortcutSelect, &args).is_ok();
+    invalidate_candidates();
+    taken && current_id(now) == Some(id) && !crate::equipment::custom_selected()
+}
+
+/// Restore a prior shortcut through the native assignment operation.
+pub fn restore(selection: &Selection) -> bool {
+    let Some(now) = context().filter(|now| now.age == selection.age) else { return false };
+    if selection.custom.as_ref().is_some_and(|shortcut| !crate::equipment::can_restore_custom(shortcut))
+        || !assign_id(now, selection.id)
+    {
+        return false;
+    }
+    selection.custom.as_ref().is_none_or(crate::equipment::restore_custom)
+        && self::selection().as_ref() == Some(selection)
+}
+
 /// Whether this actor is the current native selection, regardless of ammunition or visibility in the wheel.
 pub fn selected(actor: &str) -> Option<bool> {
     let context = context()?;
@@ -243,16 +333,7 @@ pub fn selected(actor: &str) -> Option<bool> {
 pub fn select(actor: &str) -> bool {
     let Some(now) = context() else { return false };
     let Some(Some(id)) = entry_id(now, actor) else { return false };
-    if context() != Some(now) {
-        return false;
-    }
-    let mut caller = OwnThread;
-    let args = [now.pouch, now.age, id as u64, 1, 1];
-    if call::at(&mut caller, Location::items_shortcutSelect, &args).is_err() {
-        return false;
-    }
-    call::at(&mut caller, Location::items_shortcutCurrent, &[now.pouch, now.age, ITEM_SLOT])
-        .is_ok_and(|value| value as i32 == id)
+    assign_id(now, id)
 }
 
 #[cfg(test)]
