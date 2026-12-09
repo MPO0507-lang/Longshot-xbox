@@ -11447,7 +11447,8 @@ bool u8_gpu_written(uint64_t gpu, uint64_t n) {
     return false;
 }
 /// (longshot) A draw left out because the GPU writes its 8-bit indices or records before it (u8_gpu_written): said the
-/// first 4 times, then at each power of two, with the count so far (the last line's count is the whole)
+/// first 4 times, then at each power of two, with the count so far (the last line's N is a lower bound: the whole count is at
+/// least N and under 2N)
 void u8_gpu_written_left_out(const char* what) {
     static std::atomic<int64_t> n{0};
     const int64_t k = n.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -11551,14 +11552,16 @@ U8Widened u8_indices_widened(const DrawArgs& d, bool restart, bool count_buffer_
     uint8_t* const scratch = u8_scratch_for(record_bytes + n);   // (grown keeping the records read)
     const uint8_t* const src = scratch + record_bytes;
     if (!memory_read_as_submitted(d.ibuf, scratch + record_bytes, n)) return {};
-    if (record_bytes) {   // (the very records scanned, the copy the GPU runs: in the stream only now the draw is widened)
-        const uint64_t ra = stream_alloc(record_bytes, 16);
-        if (ra == UINT64_MAX) return {};
+    // (the very records scanned, the copy the GPU runs, then the indices: one piece of the stream, so a draw without room for
+    // both takes none of it)
+    const uint64_t records_room = (record_bytes + 15) & ~uint64_t{15};
+    const uint64_t ra = stream_alloc(records_room + n * 2, 16);
+    if (ra == UINT64_MAX) return {};
+    if (record_bytes) {
         std::memcpy(cur->mapped + ra, scratch, record_bytes);
         w.args.buffer = cur->stream, w.args.offset = ra, w.args.size = record_bytes;
     }
-    const uint64_t at = stream_alloc(n * 2, 16);
-    if (at == UINT64_MAX) return {};
+    const uint64_t at = ra + records_room;
     uint8_t* const slice = cur->mapped + at;
     uint16_t piece[2048];   // (widened in cached memory, then written to the stream whole)
     for (uint64_t i = 0; i < n; i += 2048) {
