@@ -274,7 +274,12 @@ jobs:
           else
             longshot-builder mod check
           fi
-          if [ -n "$(find test tests src -name '*.test.*' -print -quit 2> /dev/null)" ]; then
+          # (the files mod test runs: *.test.ts, .mts, .tsx, .js or .mjs in test/, tests/ or src/, not in a dot
+          # folder or node_modules, 8 folders down at most, as the builder finds them)
+          tests=$(find test tests src -mindepth 1 -maxdepth 9 \( -name '.*' -o -name node_modules \) -prune -o \
+            -type f \( -name '?*.test.ts' -o -name '?*.test.mts' -o -name '?*.test.tsx' -o -name '?*.test.js' \
+            -o -name '?*.test.mjs' \) -print -quit 2> /dev/null || true)
+          if [ -n "$tests" ]; then
             longshot-builder mod test
           fi
       - name: The tag is the version
@@ -362,6 +367,8 @@ Notes:
 The same check as a GitLab job, in `.gitlab-ci.yml`. GitLab has none of GitHub's `RUNNER_TEMP`, `GITHUB_PATH` or
 `GITHUB_REF_NAME`: the builder goes in a folder of the job's own, on `PATH` with `export`, and the tag is
 `CI_COMMIT_TAG`. The `node:24` image has `curl`, `openssl` and Node, which reads the JSON here (it has no `jq`).
+The builder is Linux x86-64, so run the job on an x86-64 runner: an ARM64 runner can pull `node:24`
+but can't run the builder.
 
 ```yaml
 # .gitlab-ci.yml: check a Longshot mod on a v* tag (an example to copy)
@@ -394,7 +401,12 @@ check:
       else
         longshot-builder mod check
       fi
-      if [ -n "$(find test tests src -name '*.test.*' -print -quit 2> /dev/null)" ]; then
+      # (the files mod test runs: *.test.ts, .mts, .tsx, .js or .mjs in test/, tests/ or src/, not in a dot
+      # folder or node_modules, 8 folders down at most, as the builder finds them)
+      tests=$(find test tests src -mindepth 1 -maxdepth 9 \( -name '.*' -o -name node_modules \) -prune -o \
+        -type f \( -name '?*.test.ts' -o -name '?*.test.mts' -o -name '?*.test.tsx' -o -name '?*.test.js' \
+        -o -name '?*.test.mjs' \) -print -quit 2> /dev/null || true)
+      if [ -n "$tests" ]; then
         longshot-builder mod test
       fi
       version=$(longshot-builder --output json mod check | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).result.version')
