@@ -95,8 +95,10 @@ def check_sources(framegen, main_cpp, dlss, menu, replay):
         "choice_top: DLSS FG's top is the runtime's most + 1, none while not known"
     assert "out->dlss_fg_most = (uint8_t)std::clamp(dlss_fg_most(), 0, 255);" in menu, \
         "the capabilities do not give dlss_fg_most"
-    assert "std::min(now.frame_generation_multiplier, fgr::fixed_top(dlss_fg_most()))" in menu and \
-        "take_setting(opts.framegen, v);" in menu, "the renderer does not take the game's Frame generation, at most DLSS FG's top"
+    # (taken as the row has it: DLSS FG's top caps it where it runs, framegen_now above, by the rows of the time;
+    # tests/test_framegen_applier_order.py)
+    assert "now.frame_generation < 2 ? now.frame_generation : now.frame_generation_multiplier;" in menu and \
+        "take_setting(opts.framegen, v);" in menu, "the renderer does not take the game's Frame generation as the row has it"
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
