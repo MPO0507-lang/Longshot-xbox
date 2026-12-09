@@ -1,0 +1,17 @@
+# A campaign whose quests are all done in talks (test/runtime.test.ts): no step is done by itself, and one talk's step
+# has `past` flags, gone past with no talk once the story is beyond it.
+id = "test/fixture-talks"
+name = "Fixture: talks only"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-quests >= 0.1.0"]
+
+[campaign]
+title = "Fixture: talks only"
+
+[game]
+builds = ["*"]

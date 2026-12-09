@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://longshot.magicbean.dev/schemas/campaign/carriable.schema.json",
+  "title": "Flame of Hope carriable (flame.carriable/1)",
+  "description": "A thing of the campaign's that Link carries in his hands, never in his pouch, as the game's cuccos are carried: the game's liftable actor (by) hidden, the carriable's mesh drawn on it. A quest step hands it, another's needs it brought. game/mods/campaign-quests/docs/carriable.md",
+  "type": "object",
+  "required": [
+    "format",
+    "id",
+    "name",
+    "mesh",
+    "home"
+  ],
+  "additionalProperties": false,
+  "patternProperties": {
+    "^x-": {}
+  },
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "format": {
+      "const": "flame.carriable/1"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+      "maxLength": 24
+    },
+    "name": {
+      "description": "Its name: a text, or one by language (English required)",
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        {
+          "type": "object",
+          "required": [
+            "en"
+          ],
+          "propertyNames": {
+            "pattern": "^[a-z]{2}(-[A-Z]{2})?$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        }
+      ]
+    },
+    "mesh": {
+      "description": "Its look: a .glb of its folder",
+      "type": "string",
+      "pattern": "\\.glb$"
+    },
+    "scale": {
+      "description": "The look's size on the actor (1: as modelled)",
+      "type": "number",
+      "minimum": 0.05,
+      "maximum": 20
+    },
+    "offset": {
+      "description": "Where the look sits on the actor's origin, metres",
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "type": "number",
+        "minimum": -5,
+        "maximum": 5
+      }
+    },
+    "by": {
+      "description": "The game's liftable actor it is carried as (Animal_Cucco)",
+      "type": "string",
+      "pattern": "^[A-Z][A-Za-z0-9_]{0,63}$"
+    },
+    "home": {
+      "description": "Where it lies until carried, and after a load or once lost",
+      "type": "object",
+      "required": [
+        "map",
+        "at"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "properties": {
+        "map": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,63}$"
+        },
+        "at": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number"
+          }
+        }
+      }
+    },
+    "within": {
+      "description": "How near the NPC it is put down to be brought, metres",
+      "type": "number",
+      "minimum": 0.5,
+      "maximum": 20
+    },
+    "lost": {
+      "description": "How far below where it left Link's hands it may fall before it is lost, metres (15 when left out)",
+      "type": "number",
+      "minimum": 1,
+      "maximum": 1000
+    },
+    "wakes": {
+      "description": "How near Link its actor is let go while it lies, metres (3 when left out): held still farther",
+      "type": "number",
+      "minimum": 0.5,
+      "maximum": 20
+    }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "format": "flame.quest/3",
+  "id": "nessas-secret",
+  "name": {
+    "en": "Nessa's Ice Secret",
+    "fr": "Le secret glacé de Nessa"
+  },
+  "kind": "side",
+  "requires": [
+    ":KidsFound"
+  ],
+  "steps": [
+    {
+      "id": "the-ice-secret",
+      "npc": "diver",
+      "needs": {
+        "rupees": 100
+      },
+      "log": {
+        "text": {
+          "en": "Nessa sold me her secret for 100 rupees: she dipped my slingshot\nin the Zoras' cold spring. Its seeds now freeze what they hit.",
+          "fr": "Nessa m'a vendu son secret pour 100 rubis : elle a trempé mon lance-pierre\ndans la source froide des Zoras. Ses graines gèlent ce qu'elles touchent."
+        }
+      }
+    }
+  ]
+}

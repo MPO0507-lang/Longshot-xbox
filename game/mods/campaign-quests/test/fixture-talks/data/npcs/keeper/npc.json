@@ -1,0 +1,19 @@
+{
+  "format": "flame.npc/2",
+  "id": "keeper",
+  "name": {
+    "en": "Keeper"
+  },
+  "look": "Npc_Hylia_003_Child",
+  "age": "child",
+  "day": [
+    {
+      "map": "TestVillage",
+      "go": [
+        0,
+        0,
+        0
+      ]
+    }
+  ]
+}

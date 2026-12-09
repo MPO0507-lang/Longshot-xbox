@@ -1,0 +1,25 @@
+{
+  "format": "flame.quest/4",
+  "id": "the-errand",
+  "name": {
+    "en": "The Errand"
+  },
+  "steps": [
+    {
+      "id": "asked",
+      "npc": "diver",
+      "hands": [
+        "lost-cucco"
+      ]
+    },
+    {
+      "id": "home-again",
+      "npc": "diver",
+      "needs": {
+        "brought": [
+          "lost-cucco"
+        ]
+      }
+    }
+  ]
+}

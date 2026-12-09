@@ -1,0 +1,23 @@
+{
+  "format": "flame.quest/4",
+  "id": "the-web",
+  "name": {
+    "en": "The Web"
+  },
+  "steps": [
+    {
+      "id": "told",
+      "npc": "keeper",
+      "past": [
+        ":WebBurnt"
+      ],
+      "sets": [
+        ":Told"
+      ]
+    },
+    {
+      "id": "thanked",
+      "npc": "keeper"
+    }
+  ]
+}

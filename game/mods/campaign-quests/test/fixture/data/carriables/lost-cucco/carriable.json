@@ -1,0 +1,18 @@
+{
+  "format": "flame.carriable/1",
+  "id": "lost-cucco",
+  "name": {
+    "en": "Lost Cucco"
+  },
+  "x-why": "A carriable for the runtime's tests (test/runtime.test.ts): handed by the errand's first step, brought to its second. Its look's file is not in the fixture: the runtime says so and carries on.",
+  "mesh": "cucco.glb",
+  "home": {
+    "map": "meadow",
+    "at": [
+      4,
+      0,
+      6
+    ]
+  },
+  "lost": 15
+}

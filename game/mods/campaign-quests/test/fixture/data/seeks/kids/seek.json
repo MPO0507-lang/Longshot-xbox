@@ -1,0 +1,25 @@
+{
+  "format": "flame.seek/1",
+  "id": "kids",
+  "name": {
+    "en": "Hide-and-Seek"
+  },
+  "gait": "run",
+  "hiders": [
+    {
+      "npc": "diver",
+      "found": ":found-diver"
+    }
+  ],
+  "spots": [
+    {
+      "map": "emberfall",
+      "at": [
+        0,
+        0,
+        0
+      ],
+      "face": 0
+    }
+  ]
+}

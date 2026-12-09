@@ -1,0 +1,125 @@
+# Quest (`flame.quest/4`)
+
+A quest: steps in order, each done by talking to its NPC once what it needs is there. A step takes what it asks for,
+sets the campaign's flags and gives a reward; how many steps are done is kept with the playthrough
+(`:quest.<id>`). What the NPC says is its [dialog](../../dialogs/docs/dialog.md)'s: a trigger on the step (`"when": { "step":
+"<quest>/<step>" }`), and one on `waiting` for its words while the step still needs something.
+
+The names in this page's examples (The Last Fire, the smith, Bolder, Nessa, Old Wren) are Flame of Hope's, the
+campaign these mods were made for: in a campaign of your own they are your quests and NPCs. The names written
+`Like_This` are the game's own.
+
+A quest whose steps each have a `log` is in the game's own **quest log**, the Threads of Time (the
+[quest-log mod](../../quest-log/README.md) gives it the campaign's name: Flame of Hope's is "Flame of Hope"): its name, and once a step is done its `log` (what
+happened, and the hint for what to do next); after the last step, that step's text as the quest done. No window of the
+campaign's: the game's menu shows it (Minus, its middle tab). The step's talk moves it on, as the game's own talks do.
+
+```json
+{
+  "format": "flame.quest/4",
+  "id": "the-last-fire",
+  "name": "The Last Fire",
+  "kind": "main",
+  "steps": [
+    {
+      "id": "the-dying-forge",
+      "npc": "smith",
+      "log": {
+        "text": "Brann the Smith's forge fire is dying. Ember ore from\nBolder's mine up the mountain would wake it.",
+        "next": "Get ember ore from Bolder the Miner."
+      }
+    },
+    {
+      "id": "the-ore-vein",
+      "npc": "miner",
+      "needs": { "items": { "Item_Bomb": 5 } },
+      "sets": [":HasEmberOre"]
+    },
+    {
+      "id": "the-fire-wakes",
+      "npc": "smith",
+      "needs": { "flags": [":HasEmberOre", ":HasPearl"] },
+      "sets": [":FlameBladeForged"],
+      "gives": [{ "rupees": 50 }]
+    }
+  ]
+}
+```
+
+## Fields
+
+| Field | Type | | What |
+|---|---|---|---|
+| `format` | `"flame.quest/4"` | required | The structure and its version |
+| `id` | id | required | The quest's id |
+| `name` | text | required | Its name (the quest log's title too) |
+| `kind` | `"main"` or `"side"` | `"side"` | Where the game's quest log lists it: with the main story or the side events |
+| `requires` | list of flags | none | Flags that must be set before its first step can be done |
+| `steps` | list of 1 to 32 | required | Its steps, done in this order |
+
+### A step
+
+| Field | Type | | What |
+|---|---|---|---|
+| `id` | id | required | The step's id, once in the quest |
+| `npc` | NPC id or game character name | none | Who it is done with: an NPC of `data/npcs` (checked), or the game's character (a model). Without one the step is done by itself as soon as all it needs is there (checked a few times a second in play): it must then need something, a flag or an item (The Last Fire's `the-web-burns` needs `:WebBurnt`, which the burnt web's `gone` sets) |
+| `needs` | `{ flags, items, rupees, brought }` | nothing | Flags set (the campaign's `:name` or the game's), items held (`{ "Item_Bomb": 5 }`, a tier by its id), rupees, [carriables](carriable.md) brought (`["lost-cucco"]`: each put down by the step's NPC while the step is next; the step's `npc` is then an NPC of the campaign's, checked, and one step wants a carriable) |
+| `takes` | boolean | `true` | Whether the items and rupees it needs are taken, or only shown |
+| `past` | list of 1 to 16 flags | none | For a talk's step: flags that show the story has gone past it. Once all are set while the step is next, it is done with no talk: nothing is taken, what it `sets` and `gives` is still set and given, its `log` entry is written. Without it only the talk does the step, and a player who did things out of order is stuck behind it: The Last Fire's `a-stick-and-a-flame` (showing Old Wren the stick) is past once `:WebBurnt` is set, `free-at-last` (Bolder's thanks) once `:HeartContainerTaken` is. What the NPC's dialog does on that step (`does`) is not done: give `past` only to a talk whose dialog gives nothing the story needs |
+| `sets` | list of the campaign's flags | none | Set as it is done (`:FlameBladeForged`: what an item's upgrade or a shop's offer may wait for) |
+| `gives` | list of 1 to 8 | none | Each an `item` (`count`) and/or `rupees` |
+| `hands` | list of 1 to 4 [carriables](carriable.md) | none | Handed to Link as it is done: each lies at his feet then, his to carry (`["lost-cucco"]`). One step hands a carriable (checked) |
+| `log` | `{ text, next? }` | none | The game's quest log once it is done: `text` what happened (up to 200 characters; `\n` breaks a line, about 55 characters a line as the game's), `next` the hint for what to do next. Every step of a quest has one or the quest is not in the log |
+
+## What the systems do with it
+
+| Part | Status |
+|---|---|
+| Read and checked at the start (each step's NPC and items, its `hands` and `brought` against data/carriables) | Done: `game/campaign-lib/src/quests/catalog.ts` |
+| Carriables handed and brought ([carriable.md](carriable.md)) | Done: `game/mods/campaign-quests/src/carry.ts`; its routes tested (`game/mods/campaign-quests/test/carry.test.ts`) |
+| Talking to an NPC does the next step of each quest that is its own, when all is there (its dialog's trigger on the step says it; its `waiting` trigger while it still needs something) | Done: `game/campaign-lib/src/quests/runtime.ts`; "The Last Fire" played through in the fake game |
+| The quests submod's debug page, "Mapmaking toolbox: Quests": progress, the next step and what it still needs, Reset | Done |
+| Talking in the game itself | The game's own talk ([dialog.md](../../dialogs/docs/dialog.md)) |
+| In the game's quest log: each quest a challenge of the game's (a row of its Challenge table copied from a listed side event, `SubEvent_GetMelodySun`, with the quest's kind and steps; its entry in the log's own list, `Game/UI/ChallengeMenu/ChallengeMenuTable`, without which it is never shown; its texts `ChallengeMsg/Info_<name>.msbt` in every language; its progress the Enum flag `Step_<name>`: `NotReady`, `Ready`, the steps, `Complete`). A step's talk moves it with the game's challenge action (`ChallengeSystemActor.EventExecuteProgressChallengeStep`, as the game's opening does); the game does not save a mod's flag, so in play the flag is set when it is behind the quest's progress (never ahead of a talk's own move; put back only when the quest itself went back: the debug page's Reset, an older save loaded). The log's tab opened (`UI_IsFinishChallengeMenuOpenEvent`, `UI_IsOpenChallengeMenuOnce`: the game's story sets them, which a new campaign game skips; without, the tab is "???", "Unavailable right now.") | Done: `game/campaign-lib/src/quests/challenge.ts` (the names and values), `game/mods/campaign-quests/src/declare.ts` (the content), `src/log.ts` (the flag kept up), the talk's action in `game/mods/campaign-dialogs/src/declare.ts`; the flag's values in the fake game (`test/quests.test.ts`); in the game: the list shows "The Last Fire" at its first step after the smith's talk (2026-12-02) |
+
+## Modelled from the game
+
+| Model | What it says |
+|---|---|
+| `test/model/quest/biggoron-trades.json` | Two trades of the chain that ends with the Biggoron's Sword: the carpenters' boss (the saw for the broken sword), King Zora (the prescription for the frog) |
+
+## Not yet
+
+- A quest that `requires` flags not set yet is meant to stay out of the game's quest log until they are. The flag is
+  only ever moved forward here, and whether the game itself puts a challenge at `Ready` as a save loads has not been
+  checked in the game: such a quest may show in the log early.
+- A step against the clock (the game's frog that must reach the lab in time).
+- A step done by something other than talking: a place reached, a minigame won (a step done by itself reads what the
+  win left: The Last Fire's `the-pearl` needs the pearl, the Ember Pool's first prize, which Nessa's talk gives as the
+  round is won; a step could need `:wins.<id>`).
+- Branches: a step with two ways on.
+
+## In a campaign of your own
+
+- **What it needs beside it**: the flags mod (a quest's progress `:quest.<id>`, a step's flags), the items mod (what
+  a step needs, takes and gives), the NPCs mod (who a step is done with; its reader reads the maps, pickups and
+  minigames mods' data), as its `mod.toml` names them. A step's words are the dialogs mod's: a quest with no dialog on
+  its steps is never done in a talk (the dialogs mod checks that every step is said).
+- **The quest log** holds the game's 20 entries: each logged quest takes the place of one of the game's own, from the
+  last. Its texts are read in each of the game's languages: `{ "en": ..., "fr": ..., "pt-BR": ... }`, a region's own
+  text before the language's, English where there is none.
+- **Two steps of one look are never paid with the same items or rupees**: a step done by itself that takes what
+  another just took waits for the next look.
+- **Out of order**: give a talk's step its `past` flags when the story can go past it, or a player who did things in
+  another order is stuck behind it.
+- The debug page (the menu's Mods tab) shows each quest's progress and what its next step still needs, and resets one.
+- A data file may name this page's schema for your editor: `"$schema": "<path to>/mods/quests/schemas/quest.schema.json"`.
+
+## Versions
+
+- **1** (2026-11-30): the first.
+- **2** (2026-12-01): a step's words (`says`, `waiting`) are gone: the NPC's [dialog](../../dialogs/docs/dialog.md) says them (a trigger
+  on the step, one on `waiting`). Migration: a version-1 file reads with its words dropped; write them in the dialog.
+- **3** (2026-12-02): the quest's `kind` and its steps' `log`, for the game's quest log. Both optional: a version-2 file
+  reads as it is (a side quest, not in the log).
+- **4** (2026-12-09): a step's `past`. Optional: a version-3 file reads as it is.

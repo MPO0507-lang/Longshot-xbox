@@ -1,0 +1,245 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://longshot.magicbean.dev/schemas/campaign/quest.schema.json",
+  "title": "flame.quest/4",
+  "description": "A quest of the campaign: steps in order, each done by talking to its NPC. game/mods/campaign-quests/docs/quest.md",
+  "type": "object",
+  "required": [
+    "format",
+    "id",
+    "name",
+    "steps"
+  ],
+  "patternProperties": {
+    "^x-": {}
+  },
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "format": {
+      "const": "flame.quest/4"
+    },
+    "id": {
+      "$ref": "#/$defs/id"
+    },
+    "name": {
+      "$ref": "#/$defs/localized"
+    },
+    "kind": {
+      "enum": [
+        "main",
+        "side"
+      ],
+      "description": "Where the game's quest log lists it: the main story or the side events (side when left out)"
+    },
+    "requires": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "$ref": "#/$defs/flag"
+      }
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/$defs/step"
+      }
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+      "maxLength": 40
+    },
+    "gameName": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$"
+    },
+    "item": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/id"
+        },
+        {
+          "$ref": "#/$defs/gameName"
+        }
+      ]
+    },
+    "flag": {
+      "type": "string",
+      "pattern": "^(:[A-Za-z][A-Za-z0-9._-]{0,63}|[A-Za-z][A-Za-z0-9_.]{0,63})$"
+    },
+    "ownFlag": {
+      "type": "string",
+      "pattern": "^:[A-Za-z][A-Za-z0-9._-]{0,63}$"
+    },
+    "localized": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        {
+          "type": "object",
+          "required": [
+            "en"
+          ],
+          "propertyNames": {
+            "pattern": "^[a-z]{2}(-[A-Z]{2})?$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        }
+      ]
+    },
+    "step": {
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "patternProperties": { "^x-": {} },
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "npc": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "$ref": "#/$defs/gameName"
+            }
+          ]
+        },
+        "needs": {
+          "type": "object",
+          "patternProperties": { "^x-": {} },
+          "additionalProperties": false,
+          "properties": {
+            "flags": {
+              "type": "array",
+              "maxItems": 16,
+              "items": {
+                "$ref": "#/$defs/flag"
+              }
+            },
+            "items": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 999
+              }
+            },
+            "rupees": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 999
+            },
+            "brought": {
+              "description": "Carriables brought (data/carriables): each put down by the step's NPC while the step is next (carriable.md)",
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 4,
+              "items": {
+                "$ref": "#/$defs/id"
+              }
+            }
+          }
+        },
+        "takes": {
+          "type": "boolean"
+        },
+        "past": {
+          "description": "Flags that show the story has gone past this talk: once all are set while the step is next, it is done with no talk",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/flag"
+          }
+        },
+        "sets": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/ownFlag"
+          }
+        },
+        "gives": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "anyOf": [
+              {
+                "required": [
+                  "item"
+                ]
+              },
+              {
+                "required": [
+                  "rupees"
+                ]
+              }
+            ],
+            "patternProperties": { "^x-": {} },
+            "additionalProperties": false,
+            "properties": {
+              "item": {
+                "$ref": "#/$defs/item"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 99
+              },
+              "rupees": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 999
+              }
+            }
+          }
+        },
+        "hands": {
+          "description": "Carriables handed to Link as the step is done: each lies at his feet then (carriable.md)",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/$defs/id"
+          }
+        },
+        "log": {
+          "type": "object",
+          "patternProperties": { "^x-": {} },
+          "additionalProperties": false,
+          "required": [
+            "text"
+          ],
+          "description": "Its entry in the game's quest log once done: what happened, and what to do next. The last step's text is the quest's, done.",
+          "properties": {
+            "text": {
+              "$ref": "#/$defs/localized"
+            },
+            "next": {
+              "$ref": "#/$defs/localized"
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "format": "flame.quest/4",
+  "id": "the-toll",
+  "name": {
+    "en": "The Toll"
+  },
+  "x-why": "Two quests whose steps, done by themselves, are paid with the same 50 rupees: one look pays one of them.",
+  "steps": [
+    {
+      "id": "paid",
+      "needs": {
+        "flags": [
+          ":TollOpen"
+        ],
+        "rupees": 50
+      }
+    }
+  ]
+}
