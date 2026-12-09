@@ -12,7 +12,7 @@
 //! been. Stores through SP mark nothing to begin with; atomic and exclusive stores keep their own marks.
 
 use mir::{BinOp, BlockId, BlockOrigin, Dest, Edge, Function, Loc, Op, Space, Term, Type, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 /// The widest span one shared mark covers: wider and a page between its first and last could go unmarked.
 const SPAN: i64 = 4096;
@@ -173,22 +173,31 @@ fn compute_frame_states(f: &Function, callee_saved: bool) -> Vec<FrameState> {
             in_state[e.0 as usize] = FrameState::Unknown;
         }
     }
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for b in 0..nb {
-            if in_state[b] == FrameState::Unreached {
-                continue;
-            }
-            let out = step_frame_block(f, BlockId(b as u32), in_state[b], callee_saved);
-            if out != out_state[b] {
-                out_state[b] = out;
-                for &s in &succs[b] {
-                    let joined = in_state[s].join(out);
-                    if joined != in_state[s] {
-                        in_state[s] = joined;
-                        changed = true;
-                    }
+    // A worklist of the blocks whose entry state changed: a block is stepped again only when a predecessor's exit
+    // changed what it starts with, not on every round over the function. The states only fall (Known regs drop to
+    // None, sp_hi shrinks, Known goes to Unknown), so each block is queued a bounded number of times.
+    let mut queued = vec![false; nb];
+    let mut work: VecDeque<usize> = VecDeque::new();
+    for (b, state) in in_state.iter().enumerate() {
+        if *state != FrameState::Unreached {
+            queued[b] = true;
+            work.push_back(b);
+        }
+    }
+    while let Some(b) = work.pop_front() {
+        queued[b] = false;
+        let out = step_frame_block(f, BlockId(b as u32), in_state[b], callee_saved);
+        if out == out_state[b] {
+            continue;
+        }
+        out_state[b] = out;
+        for &s in &succs[b] {
+            let joined = in_state[s].join(out);
+            if joined != in_state[s] {
+                in_state[s] = joined;
+                if !queued[s] {
+                    queued[s] = true;
+                    work.push_back(s);
                 }
             }
         }
