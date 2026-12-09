@@ -323,6 +323,7 @@ pub fn fetch(
     let list = forge.list()?;
     let listed = find_release(forge, &list, &req.want)?;
     let tag = listed.tag.clone();
+    forge.still_published(&tag)?;
     let release = forge.verified(&listed)?;
     (tell.progress)(Progress { step: "manifest", hop: 0, hops: 0, bytes: 0, total: 0 });
     let manifest = manifest_of(forge, &release, p)?.ok_or_else(|| {

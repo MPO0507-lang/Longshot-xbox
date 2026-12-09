@@ -84,7 +84,8 @@ pub fn fetch(a: &FetchArgs, r: &Reporter, cancel: &Cancel, show: bool) -> Result
     let out = std::path::absolute(&a.out).map_err(|e| Error::io(&a.out, e))?;
     let made_out = !out.exists();
     let scratch = out.join(install::STAGING);
-    let forge = release::forge::Forge::new(&edge, release::trust::keys(&get), cancel, &scratch);
+    let forge = release::forge::Forge::new(&edge, release::trust::keys(&get), cancel, &scratch)
+        .with_mirror(release::forge::mirror_enabled_by(&get));
     let req =
         Request { want: Want::parse(&a.want), out: out.clone(), from: a.from.clone(), platform: a.platform.clone() };
     let mut ui: Box<dyn crate::progress::UserUi> =

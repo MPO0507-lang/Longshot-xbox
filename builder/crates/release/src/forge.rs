@@ -16,6 +16,14 @@
 //! just failed; it then redirects to its storage's signed link, which curl follows (https only). Cloudflare's 100 MB
 //! limit is on uploads alone: downloads of any size go through the edge. `LONGSHOT_NO_CDN=1` (or the launcher's
 //! `LONGSHOT_LAUNCHER_NO_CDN=1`) asks git.magicbean.dev alone.
+//!
+//! Before all of it, the release mirror (`https://releases.magicbean.dev`, MagicBeanDev/Release's `scripts/mirror.py`,
+//! written after each release): `<owner>/<repo>/releases.json`, the published releases as the API lists them in one
+//! file, its recent releases' files on the mirror at the forge's paths and the rest linked to the forge. It has no
+//! Worker in front, so a request costs nothing, where each of git-cdn's is a paid Worker request. A list it can't give
+//! is the API's, a file it can't give the forge's same path (edge first, as above), and a release taken from its list
+//! is confirmed with the forge itself before it is installed ([`Forge::still_published`]): a mirror behind the forge
+//! may still list a release pulled since. `LONGSHOT_NO_MIRROR=1` (or `LONGSHOT_LAUNCHER_NO_MIRROR=1`) skips it.
 
 use crate::trust::{self, Key};
 use crate::{Cancel, FetchError};
@@ -27,6 +35,10 @@ use std::path::Path;
 pub const ORIGIN: &str = "https://git.magicbean.dev";
 /// Cloudflare's edge in front of its release files and lists.
 pub const CDN: &str = "https://git-cdn.magicbean.dev";
+/// The release mirror: the releases' list in one file, and their files, with no Worker in front.
+pub const MIRROR: &str = "https://releases.magicbean.dev";
+/// The variables that turn the mirror off.
+pub const NO_MIRROR_VARIABLES: [&str; 2] = ["LONGSHOT_NO_MIRROR", "LONGSHOT_LAUNCHER_NO_MIRROR"];
 /// The repository whose releases these are.
 pub const REPO: &str = "MagicBeanDev/Longshot";
 /// The query that keeps git.magicbean.dev from redirecting a download to the edge.
@@ -82,11 +94,28 @@ pub fn cdn_of(url: &str) -> Option<String> {
     (release || path.starts_with("/api/packages/")).then(|| format!("{CDN}{path}"))
 }
 
+/// A mirror file's link on git.magicbean.dev (the same path); None for any other link.
+#[must_use]
+pub fn forge_of(url: &str) -> Option<String> {
+    let path = url.strip_prefix(MIRROR)?;
+    path.starts_with('/').then(|| format!("{ORIGIN}{path}"))
+}
+
+/// Whether the mirror is on (`get`: the environment).
+#[must_use]
+pub fn mirror_enabled_by(get: &dyn Fn(&str) -> Option<String>) -> bool {
+    !NO_MIRROR_VARIABLES.iter().any(|v| get(v).is_some_and(|x| x.trim() == "1"))
+}
+
 /// A release list's (any page) or a release's (by its tag) link on git.magicbean.dev's API, on the edge; None for any
 /// other.
 #[must_use]
 pub fn list_cdn_of(url: &str) -> Option<String> {
     let path = url.strip_prefix(ORIGIN)?;
+    // (asked of the forge itself: not an answer git-cdn may keep, such as whether a release is still published)
+    if path.split_once('?').is_some_and(|(_, q)| q.split('&').any(|p| p == NO_REDIRECT)) {
+        return None;
+    }
     let parts: Vec<&str> = path.split('?').next().unwrap_or("").split('/').collect();
     let ok = |p: &[&str]| p.iter().all(|s| !s.is_empty());
     let list = match parts.as_slice() {
@@ -153,6 +182,16 @@ impl Net for Edge<'_> {
     }
 
     fn download(&self, url: &str, to: &Path, max: u64, progress: &mut dyn FnMut(u64)) -> Result<(), NetError> {
+        if let Some(forge) = forge_of(url) {
+            match self.inner.download(url, to, max, progress) {
+                Ok(()) => return Ok(()),
+                Err(e) if e.cancelled => return Err(e),
+                Err(e) => {
+                    (self.said)(format!("releases.magicbean.dev failed ({}): trying the forge's copy", e.text));
+                    return self.download(&forge, to, max, progress);
+                }
+            }
+        }
         if self.enabled
             && let Some(cdn) = cdn_of(url)
         {
@@ -291,6 +330,8 @@ impl Release {
 pub struct Forge<'a> {
     net: &'a dyn Net,
     api: String,
+    mirror: bool,
+    from_mirror: std::cell::Cell<bool>,
     keys: Vec<Key>,
     cancel: &'a Cancel,
     scratch: std::path::PathBuf,
@@ -300,7 +341,55 @@ impl<'a> Forge<'a> {
     /// The forge's releases of [`REPO`] through `net`; `scratch`: a folder for small downloads (SHA256SUMS, manifests).
     #[must_use]
     pub fn new(net: &'a dyn Net, keys: Vec<Key>, cancel: &'a Cancel, scratch: &Path) -> Forge<'a> {
-        Forge { net, api: format!("{ORIGIN}/api/v1/repos/{REPO}"), keys, cancel, scratch: scratch.to_path_buf() }
+        Forge {
+            net,
+            api: format!("{ORIGIN}/api/v1/repos/{REPO}"),
+            mirror: false,
+            from_mirror: std::cell::Cell::new(false),
+            keys,
+            cancel,
+            scratch: scratch.to_path_buf(),
+        }
+    }
+
+    /// The same, the release mirror's list read first when `on` ([`MIRROR`]).
+    #[must_use]
+    pub fn with_mirror(mut self, on: bool) -> Forge<'a> {
+        self.mirror = on;
+        self
+    }
+
+    /// The mirror's list, or None when it can't be had or has no published release (a mirror not yet written).
+    fn mirrored(&self) -> Option<Vec<Listed>> {
+        if !self.mirror {
+            return None;
+        }
+        let text = self.net.text(&format!("{MIRROR}/{REPO}/releases.json"), MAX_TEXT).ok()?;
+        let list: Vec<Listed> = parse_list(&text).ok()?.into_iter().filter(|r| !r.draft).collect();
+        (!list.is_empty() && list.iter().all(|r| !r.tag.is_empty())).then_some(list)
+    }
+
+    /// Refuses a release the forge no longer publishes (pulled after a bad build, or back to a draft) that the mirror's
+    /// list still had: its old signature is still good, so only the forge can say it is withdrawn. Asked of the forge
+    /// itself ([`NO_REDIRECT`]), not of git-cdn's copy; only for a list that came from the mirror. A forge that doesn't
+    /// answer says nothing: the mirror's signed release is taken.
+    pub fn still_published(&self, tag: &str) -> Result<(), FetchError> {
+        if !self.from_mirror.get() {
+            return Ok(());
+        }
+        self.checked()?;
+        let withdrawn = match self.net.text(&format!("{}/releases/tags/{tag}?{NO_REDIRECT}", self.api), MAX_TEXT) {
+            Ok(text) => serde_json::from_str::<Value>(&text).is_ok_and(|v| {
+                let l = Listed::of(&v);
+                l.draft || l.tag != tag
+            }),
+            Err(e) if e.cancelled => return Err(FetchError::cancelled()),
+            Err(e) => e.text.contains("404"),
+        };
+        if withdrawn {
+            return Err(FetchError::new("no_such_release", format!("The release {tag} has been withdrawn.")));
+        }
+        Ok(())
     }
 
     fn checked(&self) -> Result<(), FetchError> {
@@ -317,6 +406,12 @@ impl<'a> Forge<'a> {
 
     /// The published releases, every page (drafts left out).
     pub fn list(&self) -> Result<Vec<Listed>, FetchError> {
+        self.checked()?;
+        if let Some(list) = self.mirrored() {
+            self.from_mirror.set(true);
+            return Ok(list);
+        }
+        self.from_mirror.set(false);
         let mut all = Vec::new();
         for page in 1..=MAX_PAGES {
             self.checked()?;
@@ -450,6 +545,113 @@ mod tests {
         assert_eq!(list_cdn_of("https://git.magicbean.dev/api/v1/repos/MagicBeanDev/Longshot/pulls"), None);
         assert!(!Edge::enabled_by(&|k| (k == "LONGSHOT_LAUNCHER_NO_CDN").then(|| "1".into())));
         assert!(Edge::enabled_by(&|_| None));
+    }
+
+    /// A network of fixed answers, each asked URL kept.
+    struct Fake {
+        texts: BTreeMap<String, Result<String, NetError>>,
+        files: BTreeMap<String, Vec<u8>>,
+        asked: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl Net for Fake {
+        fn text(&self, url: &str, _max: u64) -> Result<String, NetError> {
+            self.asked.borrow_mut().push(url.to_string());
+            self.texts.get(url).cloned().unwrap_or_else(|| Err(NetError::new("HTTP 404")))
+        }
+        fn download(&self, url: &str, to: &Path, _max: u64, _p: &mut dyn FnMut(u64)) -> Result<(), NetError> {
+            self.asked.borrow_mut().push(url.to_string());
+            let b = self.files.get(url).ok_or_else(|| NetError::new("HTTP 404"))?;
+            std::fs::write(to, b).map_err(|e| NetError::new(e.to_string()))
+        }
+    }
+
+    fn fake(texts: &[(&str, Result<&str, &str>)], files: &[(&str, &[u8])]) -> Fake {
+        Fake {
+            texts: texts.iter().map(|(u, r)| ((*u).into(), r.map(Into::into).map_err(NetError::new))).collect(),
+            files: files.iter().map(|(u, b)| ((*u).into(), b.to_vec())).collect(),
+            asked: std::cell::RefCell::default(),
+        }
+    }
+
+    const LIST: &str = "https://releases.magicbean.dev/MagicBeanDev/Longshot/releases.json";
+    const TAGS: &str = "https://git.magicbean.dev/api/v1/repos/MagicBeanDev/Longshot/releases/tags";
+
+    #[test]
+    fn the_list_comes_from_the_mirror_and_a_release_from_it_is_confirmed_with_the_forge() {
+        let one = r#"[{"tag_name":"v4.1.0","draft":false,"prerelease":false,"assets":[]},
+                      {"tag_name":"v4.2.0","draft":true,"prerelease":false,"assets":[]}]"#;
+        let published = r#"{"tag_name":"v4.1.0","draft":false,"prerelease":false,"assets":[]}"#;
+        let net = fake(&[(LIST, Ok(one)), (&format!("{TAGS}/v4.1.0?cdn=0"), Ok(published))], &[]);
+        let cancel = Cancel::default();
+        let forge = Forge::new(&net, vec![], &cancel, Path::new("/nonexistent")).with_mirror(true);
+        let list = forge.list().unwrap();
+        assert_eq!(list.iter().map(|r| r.tag.as_str()).collect::<Vec<_>>(), ["v4.1.0"]);
+        assert_eq!(*net.asked.borrow(), [LIST]);
+        forge.still_published("v4.1.0").unwrap();
+        // (pulled since: the forge says 404, or a draft)
+        assert!(forge.still_published("v4.0.0").is_err());
+        let draft = r#"{"tag_name":"v4.0.0","draft":true,"prerelease":false,"assets":[]}"#;
+        let net = fake(&[(LIST, Ok(one)), (&format!("{TAGS}/v4.0.0?cdn=0"), Ok(draft))], &[]);
+        let forge = Forge::new(&net, vec![], &cancel, Path::new("/nonexistent")).with_mirror(true);
+        forge.list().unwrap();
+        assert!(forge.still_published("v4.0.0").is_err());
+        // (a forge that doesn't answer says nothing)
+        let net = fake(&[(LIST, Ok(one)), (&format!("{TAGS}/v4.1.0?cdn=0"), Err("timed out"))], &[]);
+        let forge = Forge::new(&net, vec![], &cancel, Path::new("/nonexistent")).with_mirror(true);
+        forge.list().unwrap();
+        forge.still_published("v4.1.0").unwrap();
+    }
+
+    #[test]
+    fn without_a_usable_mirror_list_the_api_s() {
+        let api = "https://git.magicbean.dev/api/v1/repos/MagicBeanDev/Longshot/releases?limit=50&page=1";
+        let forge_list = r#"[{"tag_name":"v4.1.0","draft":false,"prerelease":false,"assets":[]}]"#;
+        let cancel = Cancel::default();
+        for mirror in [Err("HTTP 404"), Ok("[]"), Ok("<html>"), Ok(r#"[{"tag_name":"v1.0.0","draft":true}]"#)] {
+            let net = fake(&[(LIST, mirror), (api, Ok(forge_list))], &[]);
+            let forge = Forge::new(&net, vec![], &cancel, Path::new("/nonexistent")).with_mirror(true);
+            assert_eq!(forge.list().unwrap()[0].tag, "v4.1.0", "{mirror:?}");
+            assert_eq!(*net.asked.borrow(), [LIST, api]);
+            forge.still_published("v4.1.0").unwrap(); // (not from the mirror: nothing to confirm, nothing asked)
+            assert_eq!(net.asked.borrow().len(), 2);
+        }
+        // (the mirror off: never asked)
+        let net = fake(&[(api, Ok(forge_list))], &[]);
+        Forge::new(&net, vec![], &cancel, Path::new("/nonexistent")).list().unwrap();
+        assert_eq!(*net.asked.borrow(), [api]);
+        assert!(!mirror_enabled_by(&|k| (k == "LONGSHOT_LAUNCHER_NO_MIRROR").then(|| "1".into())));
+        assert!(mirror_enabled_by(&|_| None));
+    }
+
+    #[test]
+    fn a_mirror_file_that_fails_is_the_forge_s_through_the_edge() {
+        let mirror = "https://releases.magicbean.dev/MagicBeanDev/Longshot/releases/download/v4.1.0/SHA256SUMS";
+        let edge_copy = "https://git-cdn.magicbean.dev/MagicBeanDev/Longshot/releases/download/v4.1.0/SHA256SUMS";
+        let dir = std::env::temp_dir().join(format!("forge-mirror-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let to = dir.join("f");
+        let net = fake(&[], &[(edge_copy, b"sums")]);
+        let said = std::cell::RefCell::new(Vec::new());
+        let say = |s: String| said.borrow_mut().push(s);
+        let edge = Edge { inner: &net, enabled: true, said: &say };
+        edge.download(mirror, &to, 100, &mut |_| {}).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"sums");
+        assert_eq!(*net.asked.borrow(), [mirror, edge_copy]);
+        assert_eq!(said.borrow().len(), 1);
+        // (the mirror's own: asked once, nothing else)
+        let net = fake(&[], &[(mirror, b"sums")]);
+        let edge = Edge { inner: &net, enabled: true, said: &say };
+        edge.download(mirror, &to, 100, &mut |_| {}).unwrap();
+        assert_eq!(*net.asked.borrow(), [mirror]);
+        let _ = std::fs::remove_dir_all(&dir);
+        // (asked of the forge itself: git-cdn isn't asked)
+        assert_eq!(list_cdn_of(&format!("{TAGS}/v4.1.0?cdn=0")), None);
+        assert_eq!(
+            forge_of(mirror).as_deref(),
+            Some(mirror.replace("releases.magicbean.dev", "git.magicbean.dev").as_str())
+        );
+        assert_eq!(forge_of("https://releases.magicbean.dev.evil.example/x"), None);
     }
 
     #[test]
