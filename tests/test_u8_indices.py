@@ -152,15 +152,6 @@ static int memory_gpu_written(uint64_t guest, uint64_t size) {
 static bool memory_u8_writes_any() { return !gpu_writes.empty(); }
 static bool memory_u8_written(uint64_t guest, uint64_t size) { return memory_gpu_written(guest, size) != 0; }
 
-// (the game's memory as bound: one VkBuffer at the address)
-static VkBuffer const kGame = reinterpret_cast<VkBuffer>(0x6a);
-static BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool) {
-    if (!gpu) return {};
-    BufferRef r;
-    r.buffer = kGame, r.offset = gpu, r.size = size;
-    return r;
-}
-
 // (the recording's stream)
 static VkBuffer const kStream = reinterpret_cast<VkBuffer>(0x5e);
 static std::vector<uint8_t> stream_bytes(40u << 20);
@@ -174,6 +165,24 @@ static uint64_t stream_alloc(uint64_t n, uint64_t align) {
     if (at + n > cur->size) return UINT64_MAX;
     cur->used = at + n;
     return at;
+}
+
+// (the game's memory as bound: one VkBuffer at the address; bind_from_stream: served from a copy in the stream instead,
+// as RX_VK_ASYNC_IMPORT=1 serves a range not yet imported)
+static VkBuffer const kGame = reinterpret_cast<VkBuffer>(0x6a);
+static bool bind_from_stream;
+static BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool) {
+    if (!gpu) return {};
+    BufferRef r;
+    if (bind_from_stream) {
+        const uint64_t at = stream_alloc(size, 16);
+        if (at == UINT64_MAX) return {};
+        std::memcpy(cur->mapped + at, guest.data() + gpu, size);
+        r.buffer = kStream, r.offset = at, r.size = size;
+        return r;
+    }
+    r.buffer = kGame, r.offset = gpu, r.size = size;
+    return r;
 }
 static int logged;
 static void logf(const char*, ...) { logged++; }
@@ -450,6 +459,20 @@ int main(int argc, char** argv) {
     CHECK(!run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && ib.binds == 0 && rec.used == 0x1230);
     stream_room = 0;
     CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && widened() == 12 && args_reach() == 12);
+    // (a count served from a copy in the stream, as RX_VK_ASYNC_IMPORT=1 binds a range not yet imported: bound only where
+    // the widened draw binds it, a count the GPU writes, so a draw left out, or one whose count the CPU read, takes none of
+    // the stream for it: BeanBot's fourth review on #3614)
+    bind_from_stream = true, d.count_addr = 0x600;
+    n = 2;
+    std::memcpy(guest.data() + 0x600, &n, 4);
+    pools = {{0x100, 0x10b}, {0x400, 0x428}, {0x600, 0x604}};   // (the indices the records reach past their pool: left out)
+    CHECK(!run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && ib.binds == 0 && stream_allocs == 0 && rec.used == 0x1230);
+    default_pools();
+    CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && !dc.counted && dc.max == 2 && stream_allocs == 1);
+    gpu_writes = {{0x600, 0x604, 1}};   // (the GPU's count: bound, here from the stream, after the widening)
+    CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && dc.counted && dc.cnt == kStream && stream_allocs == 2);
+    CHECK(dc.args == kStream && args_reach() == 12 && ib.buffer == kStream);
+    gpu_writes = {}, bind_from_stream = false, d.count_addr = 0;
     d.indirect = 0, d.max = 0, d.stride = 0;
 
     // (quads and draws without indices: as before)
