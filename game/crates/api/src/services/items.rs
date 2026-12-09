@@ -30,7 +30,9 @@
 //! **A mod's tests** call as `tests:<id>` and hold their mod's grants: their grants and `pending()` are their mod's
 //! ([`owner_of`]), given while it runs, its keys theirs. A grant a test made is kept for that test run only: never in
 //! the file (a test run's grant, given or never saved, is not given again in a later game's play), and dropped when the
-//! run ends (a second run in the same game finds none of its keys known).
+//! run ends (a second run in the same game finds none of its keys known). A test's row makes none of the mod's own
+//! grants `known`, as it goes when the run ends; one given whose add is reported after the run ended is kept by its tag
+//! (`unreported`) until the report comes.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -67,7 +69,7 @@ pub const JOURNAL_MAX: usize = GRANTS_MAX * 820;
 pub const RELOAD_WAIT_FRAMES: i64 = 30;
 /// The slot of a saved grant with a key known in every slot (an older file's, from before grants had a slot).
 pub const EVERY_SLOT: i32 = -1;
-/// Grants a save dropped, or a test run's end took away, kept by tag, for an add reported after.
+/// Grants a save dropped kept by tag, for an add reported after the save.
 const RECENT: usize = 64;
 
 /// A grant's state.
@@ -112,6 +114,8 @@ pub struct Grant {
     told_full: bool,
     /// Made by a mod's tests: kept for this session only, not written to the file.
     from_tests: bool,
+    /// Given, and the game's add of it reported (its `items.granted` fired).
+    reported: bool,
     promise: Option<Promise>,
 }
 
@@ -129,6 +133,7 @@ impl Grant {
             given_at: 0,
             told_full: false,
             from_tests: false,
+            reported: false,
             promise: None,
         }
     }
@@ -244,9 +249,10 @@ pub(crate) struct ItemsService {
     frozen: bool,
     dirty: bool,
     next_tag: u32,
-    /// Each given grant no longer in the queue whose add may not have been reported yet: its tag, owner and key ("":
-    /// none), so its `items.granted` still names them.
-    recent: Vec<(u32, String, String)>,
+    recent: Vec<(u32, String)>,
+    /// The given grants a test run's end took out of the queue whose adds the game has yet to report: each its tag,
+    /// owner and key ("": none), kept until its report comes, so its `items.granted` still names them.
+    unreported: Vec<(u32, String, String)>,
     frames: i64,
     /// Storage's save serial at the last step.
     last_serial: u32,
@@ -403,7 +409,10 @@ impl ItemsService {
             }
             self.dirty = true;
             let g = &self.grants[i];
-            let same = |o: &Grant| !g.key.is_empty() && o.owner == g.owner && o.key == g.key;
+            // (a test's row makes no grant of the mod's own known: it goes when the run ends, and is never in the file)
+            let same = |o: &Grant| {
+                !g.key.is_empty() && o.owner == g.owner && o.key == g.key && (g.from_tests || !o.from_tests)
+            };
             if g.state == GrantState::Queued {
                 if self.grants.iter().any(|o| same(o) && knows(o.slot, Some(slot))) {
                     let mut g = self.grants.remove(i);
@@ -466,7 +475,7 @@ impl ItemsService {
                     (n.slot, n.from_tests) = (Some(to), g.from_tests);
                     if g.state == GrantState::Given {
                         // (the playthrough saved as `to` has it; `from`'s file does not)
-                        (n.tag, n.given_at, n.promise) = (g.tag, g.given_at, g.promise.take());
+                        (n.tag, n.given_at, n.reported, n.promise) = (g.tag, g.given_at, g.reported, g.promise.take());
                         (g.state, g.tag) = (GrantState::Queued, 0);
                     }
                     copies.push(n);
@@ -499,17 +508,6 @@ impl ItemsService {
             None => true,
         }
     }
-}
-
-/// A given grant leaving the queue kept by its tag, for its add reported at a later poll.
-fn remember(recent: &mut Vec<(u32, String, String)>, g: &Grant) {
-    if g.tag == 0 {
-        return;
-    }
-    if recent.len() == RECENT {
-        recent.remove(0);
-    }
-    recent.push((g.tag, g.owner.clone(), g.key.clone()));
 }
 
 /// Whether a grant's key, kept in `kept`, is known in `slot`: the same slot, or every slot.
@@ -609,11 +607,17 @@ impl Services {
                         Some(it.grants[i].owner.clone()),
                         (!it.grants[i].key.is_empty()).then(|| it.grants[i].key.clone()),
                     ),
-                    None => match it.recent.iter().find(|(t, _, _)| tag != 0 && *t == tag) {
-                        Some((_, m, k)) => (Some(m.clone()), (!k.is_empty()).then(|| k.clone())),
-                        None => (None, None),
+                    None => match it.unreported.iter().position(|(t, _, _)| tag != 0 && *t == tag) {
+                        Some(u) => {
+                            let (_, m, k) = it.unreported.remove(u);
+                            (Some(m), (!k.is_empty()).then_some(k))
+                        }
+                        None => (it.recent.iter().find(|(t, _)| tag != 0 && *t == tag).map(|(_, m)| m.clone()), None),
                     },
                 };
+                if let Some(i) = mine {
+                    it.grants[i].reported = true;
+                }
                 for (k, val) in fields.iter_mut() {
                     if k == "mod" {
                         *val = who.clone().map_or(crate::value::Value::Null, crate::value::Value::String);
@@ -663,7 +667,13 @@ impl Services {
                 }
                 it.dirty = true;
                 if it.grants[i].key.is_empty() {
-                    remember(&mut it.recent, &it.grants[i]);
+                    if it.grants[i].tag != 0 {
+                        if it.recent.len() == RECENT {
+                            it.recent.remove(0);
+                        }
+                        let (t, o) = (it.grants[i].tag, it.grants[i].owner.clone());
+                        it.recent.push((t, o));
+                    }
                     it.remove(i);
                 } else {
                     it.grants[i].state = GrantState::Saved;
@@ -704,8 +714,7 @@ impl Services {
                 }
             }
             Ok(game_core::items::Given::Taken(added)) => {
-                g.state = GrantState::Given;
-                g.given_at = frames;
+                (g.state, g.given_at, g.reported) = (GrantState::Given, frames, false);
                 // (what the game added, not what the grant asked: a song known already adds none, so a stop takes
                 // back none of what the player earned)
                 let (owner, item, count) = (ModId::new(g.owner.as_str()), g.item.clone(), added.unsigned_abs());
@@ -743,8 +752,10 @@ impl Services {
             let (gone, kept): (Vec<_>, Vec<_>) =
                 std::mem::take(&mut it.grants).into_iter().partition(|g| g.from_tests && g.owner == owner);
             it.grants = kept;
-            for g in gone.iter().filter(|g| g.state == GrantState::Given) {
-                remember(&mut it.recent, g);
+            for g in gone.iter().filter(|g| g.state == GrantState::Given && g.tag != 0 && !g.reported) {
+                if it.unreported.len() < GRANTS_MAX {
+                    it.unreported.push((g.tag, g.owner.clone(), g.key.clone()));
+                }
             }
             return;
         }
@@ -819,8 +830,11 @@ impl ItemsApi for Services {
         let mut it = self.items.borrow_mut();
         it.load(self.disk.as_ref());
         let owner = owner_of(cx.mod_id);
+        let test = owner != cx.mod_id.as_str();
         if !key.is_empty() {
-            if it.grants.iter().any(|g| g.owner == owner && g.key == key && knows(g.slot, slot)) {
+            // (a test's row makes none of the mod's own grants known: as in `bind`)
+            let known = |g: &Grant| g.owner == owner && g.key == key && knows(g.slot, slot) && (test || !g.from_tests);
+            if it.grants.iter().any(known) {
                 crate::bindings::resolve::items_grant(promise, GrantResult::Known);
                 return Ok(());
             }
@@ -845,7 +859,7 @@ impl ItemsApi for Services {
         }
         let mut g = Grant::new(owner, &name, i32::try_from(count).unwrap_or(1), &key, GrantState::Queued);
         g.slot = slot;
-        g.from_tests = owner != cx.mod_id.as_str();
+        g.from_tests = test;
         g.promise = Some(promise);
         it.grants.push(g);
         it.dirty = true;
