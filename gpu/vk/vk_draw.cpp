@@ -7874,8 +7874,8 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
             jitter_tie::Draw tie;
             tie.tests = true, tie.writes = false, tie.blends = true;
             tie.own_bias = s.poly.offset_en != 0;
-            tie.nearer_wins = d.dop == VK_COMPARE_OP_LESS || d.dop == VK_COMPARE_OP_LESS_OR_EQUAL;
-            if (!tie.own_bias && tie.nearer_wins) {   // (the two asks only for a draw the rule can take)
+            tie.ties_win = d.dop == VK_COMPARE_OP_LESS_OR_EQUAL;   // (LESS: the game leaves a tie to the surface)
+            if (!tie.own_bias && tie.ties_win) {   // (the two asks only for a draw the rule can take)
                 tie.scene_depth = tie_scene_depth(at.depth);
                 tie.jitter = tie_jitter_on();
             }

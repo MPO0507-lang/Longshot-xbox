@@ -19,7 +19,7 @@ static void check(bool ok, const char* what) {
 // (the light wall's draws: blended, testing the scene's depth LESS_OR_EQUAL, not writing it, no polygon offset of their own)
 static jt::Draw wall(bool jitter) {
     jt::Draw d;
-    d.jitter = jitter, d.scene_depth = true, d.tests = true, d.writes = false, d.blends = true, d.nearer_wins = true;
+    d.jitter = jitter, d.scene_depth = true, d.tests = true, d.writes = false, d.blends = true, d.ties_win = true;
     d.own_bias = false;
     return d;
 }
@@ -59,8 +59,8 @@ int main() {
     d.tests = false;
     check(!biased(d, b), "a draw that does not test depth: no bias");
     d = wall(true);
-    d.nearer_wins = false;
-    check(!biased(d, b), "a draw that keeps the farther (GREATER, GREATER_OR_EQUAL): no bias");
+    d.ties_win = false;
+    check(!biased(d, b), "a draw that tests LESS (the game leaves ties to the surface) or keeps the farther: no bias");
     d = wall(true);
     d.scene_depth = false;
     check(!biased(d, b), "a draw on another depth than the scene's (a shadow map, a portrait): no bias");

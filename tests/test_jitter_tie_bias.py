@@ -4,9 +4,10 @@ vk_draw.cpp dynamic_state).
 The light wall around the Chamber of Sages' platform stands on the platform's rim with no depth bias of its own: blended,
 testing the scene's depth LESS_OR_EQUAL, not writing it. Without the temporal upscalers' camera jitter, which of the two
 equal depths wins never changes. With it the winner flips every frame and the wall's foot goes dark in flashes, with every
-temporal upscaler and never with Upscaler Off. Such a draw gets the game's own decal bias (constant -5, slope -0.5) while
-the jitter is on; a draw the game biases itself, one that writes depth, does not blend, keeps the farther or draws on
-another depth, and every draw while no jitter is on, keeps what the game set. RX_VK_JITTER_TIE_BIAS=0 turns it off.
+temporal upscaler and never with Upscaler Off. Its LESS_OR_EQUAL is the game asking to win such a tie: while the jitter is
+on it gets the game's own decal bias (constant -5, slope -0.5). A draw the game biases itself, one that writes depth, does
+not blend, tests LESS (ties left to the surface) or keeps the farther, or draws on another depth, and every draw while no
+jitter is on, keeps what the game set. RX_VK_JITTER_TIE_BIAS=0 turns it off.
 
 The C++ part plays the wall's draw and the draws it must leave alone through the rule; the Python part checks that
 dynamic_state hands it the draw as described, after the game's bias and compare op are read and before the bias is set,
@@ -45,7 +46,7 @@ def check_sources():
     rule = block(state, "if (tie_on && blends && d.dt && !d.dw")
     for part in (
         "tie.own_bias = s.poly.offset_en != 0;",
-        "tie.nearer_wins = d.dop == VK_COMPARE_OP_LESS || d.dop == VK_COMPARE_OP_LESS_OR_EQUAL;",
+        "tie.ties_win = d.dop == VK_COMPARE_OP_LESS_OR_EQUAL;",
         "tie.scene_depth = tie_scene_depth(at.depth);",
         "tie.jitter = tie_jitter_on();",
         "d.bias_en = bias_on ? VK_TRUE : VK_FALSE;",

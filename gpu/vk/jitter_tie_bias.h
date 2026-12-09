@@ -11,10 +11,12 @@
 // and the winner flips with it: the wall's foot goes dark in flashes, with every temporal upscaler and never with
 // Upscaler Off, and steady with RX_VK_DLSS_JITTER=0.
 //
-// Such a draw gets the bias the game gives its own decal-like effects (their polygon offset: constant -5, slope -0.5), so
-// it wins the tie at every jitter step. A draw the game biases itself keeps the game's bias; a draw that writes depth, does
-// not blend, keeps the farther one (GREATER, GREATER_OR_EQUAL), or draws on another depth than the scene's is left as the
-// game set it, and nothing changes while no jitter is on.
+// The game says who wins such a tie: a draw that tests LESS_OR_EQUAL asks to be drawn where its depth equals what is there,
+// one that tests LESS asks the surface to stay. Such a LESS_OR_EQUAL draw gets the bias the game gives its own decal-like
+// effects (their polygon offset: constant -5, slope -0.5), so it wins the tie it asks for at every jitter step. A draw the
+// game biases itself keeps the game's bias; a draw that writes depth, does not blend, tests LESS (ties to the surface) or
+// keeps the farther, or draws on another depth than the scene's is left as the game set it, and nothing changes while no
+// jitter is on.
 #pragma once
 
 namespace mkwvk::jitter_tie {
@@ -29,13 +31,13 @@ struct Draw {
     bool tests = false;         // (depth test on)
     bool writes = false;        // (depth write on)
     bool blends = false;        // (a target blends: a see-through effect)
-    bool nearer_wins = false;   // (the test keeps the nearer: LESS or LESS_OR_EQUAL)
+    bool ties_win = false;      // (the test is LESS_OR_EQUAL: the game asks to be drawn where the depths are equal)
     bool own_bias = false;      // (the game's polygon offset is on for it)
 };
 
 /// Whether the draw gets the tie bias
 inline bool wanted(const Draw& d) {
-    return d.jitter && d.scene_depth && d.tests && !d.writes && d.blends && d.nearer_wins && !d.own_bias;
+    return d.jitter && d.scene_depth && d.tests && !d.writes && d.blends && d.ties_win && !d.own_bias;
 }
 
 /// The draw's bias (constant, clamp, slope, as DynState::bias) and whether it is on, with the tie bias where wanted
