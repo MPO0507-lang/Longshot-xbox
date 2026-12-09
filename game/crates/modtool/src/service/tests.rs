@@ -1328,7 +1328,7 @@ fn a_default_repo_that_moved_is_one_source_at_its_new_url_its_key_and_mods_kept(
         "{list}"
     );
     let defaults = std::fs::read_to_string(w.b.cache.path().join("mods/defaults.json")).unwrap();
-    assert!(defaults.contains(new) && !defaults.contains(old), "{defaults}");
+    assert!(defaults.contains(new) && defaults.contains(old), "the old one kept for a builder from before: {defaults}");
     // (the mod installed from its old URL is updated from the new one)
     let ups = w.cli(Op::CheckUpdates(SourcesArgs::default()));
     assert_eq!(ups[0]["to"]["version"], "1.1.0", "{ups}");
@@ -1358,7 +1358,44 @@ fn a_default_repo_removed_at_its_old_url_stays_removed_once_it_moved() {
     let list = w.cli(Op::Sources(SourcesArgs::default()));
     assert_eq!(list.as_array().map(Vec::len), Some(1), "still removed after a write: {list}");
     let defaults = std::fs::read_to_string(w.b.cache.path().join("mods/defaults.json")).unwrap();
-    assert!(defaults.contains(new) && !defaults.contains(old), "{defaults}");
+    assert!(defaults.contains(old), "a builder from before the move, run again, keeps it removed: {defaults}");
+}
+
+#[test]
+fn an_update_first_thing_after_the_move_uses_the_new_address() {
+    let w = World::new("defaults-moved-update-first");
+    let (old, new) = (MOVED_FROM, MOVED_TO);
+    let (sk, pk) = keys(4);
+    let key: &'static str = Box::leak(pk.clone().into_boxed_str());
+    let one = mod_files("official/timer", "1.0.0", "");
+    let two = mod_files("official/timer", "1.1.0", "");
+    w.net.serve("https://forge.example/1.0.0.lsmod", lsmod(&borrowed(&one)));
+    w.net.serve("https://forge.example/1.1.0.lsmod", lsmod(&borrowed(&two)));
+    w.net.serve_git(old, default_index(&sk, &pk, &[("official/timer", "1.0.0", &one)]));
+    crate::sources::set_test_defaults(vec![crate::repo::DefaultRepo { url: old, name: "Default", key, former: &[] }]);
+    w.cli(Op::Sources(SourcesArgs::default()));
+    w.cli(Op::Install(Pick { id: "official/timer".into(), source: None, version: None, sha256: None, plan: false }));
+    w.net.serve_git(new, default_index(&sk, &pk, &[("official/timer", "1.1.0", &two)]));
+    crate::sources::set_test_defaults(vec![crate::repo::DefaultRepo { url: new, name: "Default", key, former: MOVED }]);
+    // (no list first: the update itself reads the moved source at its new address)
+    w.cli(Op::Update(Pick { id: "official/timer".into(), source: None, version: None, sha256: None, plan: false }));
+    assert_eq!(w.pin("official/timer"), Some(Pin::Source { version: "1.1.0".into(), hash: hash(&two) }));
+}
+
+#[test]
+fn a_moved_source_keeps_its_last_listing_while_the_new_address_fails() {
+    let w = World::new("defaults-moved-offline");
+    let (old, new) = (MOVED_FROM, MOVED_TO);
+    let (sk, pk) = keys(4);
+    let key: &'static str = Box::leak(pk.clone().into_boxed_str());
+    let one = mod_files("official/timer", "1.0.0", "");
+    w.net.serve_git(old, default_index(&sk, &pk, &[("official/timer", "1.0.0", &one)]));
+    crate::sources::set_test_defaults(vec![crate::repo::DefaultRepo { url: old, name: "Default", key, former: &[] }]);
+    w.cli(Op::Sources(SourcesArgs::default()));
+    // (moved, and the new address doesn't answer: nothing served there)
+    crate::sources::set_test_defaults(vec![crate::repo::DefaultRepo { url: new, name: "Default", key, former: MOVED }]);
+    let list = w.cli(Op::Sources(SourcesArgs::default()));
+    assert_eq!((list[0]["url"].as_str(), list[0]["mods"].as_u64()), (Some(new), Some(1)), "{list}");
 }
 
 /// The profile's switch of `id`.

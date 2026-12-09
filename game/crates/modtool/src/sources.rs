@@ -645,9 +645,13 @@ impl Place {
         for s in &mut f.sources {
             let now = moved(&s.url, s.path.as_deref());
             if now != s.url {
+                let old = self.dir_of(s);
                 s.url = now;
                 s.fetched = None;
                 s.error = None;
+                // (its last verified listing comes along, the same key's: it is what it offers until the new address
+                // answers, offline or if the first fetch there fails, and what `mod update` finds first)
+                self.carry_listing(&old, &self.dir_of(s));
             }
         }
         let mut seen = std::collections::BTreeSet::new();
@@ -669,6 +673,22 @@ impl Place {
             });
         }
         Ok(f)
+    }
+
+    /// A moved source's cached files (its listing) copied to its new folder, when that has none yet.
+    fn carry_listing(&self, from: &Path, to: &Path) {
+        if to.join("listing.json").exists() || !from.join("listing.json").exists() {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(from) else { return };
+        if std::fs::create_dir_all(to).is_err() {
+            return;
+        }
+        for e in entries.flatten() {
+            if e.file_type().is_ok_and(|t| t.is_file()) {
+                let _ = std::fs::copy(e.path(), to.join(e.file_name()));
+            }
+        }
     }
 
     /// The default repos added already, each by its URL now (a former URL moved), once.
@@ -702,13 +722,17 @@ impl Place {
         let mut text = serde_json::to_vec_pretty(f).map_err(|e| OpError::new("failed", e.to_string()))?;
         text.push(b'\n');
         build_core::fsx::write_atomic(&self.file(), &text).map_err(|e| OpError::new("failed", e.to_string()))?;
-        let mut added = self.defaults_added()?;
+        // (as recorded, a former URL kept: a builder from before the move, run again, still finds the repo added, and
+        // a removed one stays removed for it too)
+        // (and every default repo by its URL now as well, written out, not only through a former one)
+        let recorded = self.defaults_recorded()?;
+        let mut added = recorded.clone();
         for d in defaults() {
             if !added.iter().any(|u| u == d.url) {
                 added.push(d.url.to_owned());
             }
         }
-        if added == self.defaults_recorded()? {
+        if added == recorded {
             return Ok(());
         }
         let mut text = serde_json::to_vec_pretty(&DefaultsFile { v: 1, added })

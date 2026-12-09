@@ -191,10 +191,19 @@ impl SystemNet {
             .args(["-c", "advice.detachedHead=false", "-c", "init.defaultBranch=main"])
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            // (nor the player's own git config: a global filter, such as Git LFS's, or line-end setting would change
-            // the files checked out, and their hash with them)
-            .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
             .stdin(Stdio::null());
+        c
+    }
+
+    /// The checkout of a fetched commit into `into`, as committed: [`Self::git`] without the player's own git config
+    /// either (a global filter, such as Git LFS's, or line-end setting would change the files, and their content hash
+    /// with them). Only here: fetching keeps the player's config (a proxy, a certificate authority).
+    fn checkout_command(into: &Path) -> Command {
+        let mut c = Self::git();
+        c.arg("-C")
+            .arg(into)
+            .args(["checkout", "-q", "--detach", "FETCH_HEAD"])
+            .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" });
         c
     }
 
@@ -314,7 +323,7 @@ impl Net for SystemNet {
         if (watch.cancelled)() {
             return Err(NetError::Cancelled);
         }
-        Self::run_git(Self::git().arg("-C").arg(into).args(["checkout", "-q", "--detach", "FETCH_HEAD"]), url)?;
+        Self::run_git(&mut Self::checkout_command(into), url)?;
         let head = Self::run_git(Self::git().arg("-C").arg(into).args(["rev-parse", "HEAD"]), url)?;
         Ok(String::from_utf8_lossy(&head).trim().to_owned())
     }
@@ -506,6 +515,49 @@ impl Net for FakeNet {
 
 #[cfg(test)]
 mod tests {
+
+    /// A commit's files are checked out as committed, whatever the player's git config says of line ends: with
+    /// `core.autocrlf = true` in it (common on Windows) git used to turn LF into CRLF and every git mod's hash failed.
+    #[test]
+    fn a_checkout_keeps_the_committed_bytes_under_the_players_autocrlf() {
+        let tmp = crate::testing::Scratch::new("checkout-autocrlf");
+        let run = |dir: &Path, args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .map(|o| o.status.success());
+            ok.unwrap_or(false)
+        };
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        if !run(&src, &["init", "-q"]) {
+            return; // (no git here)
+        }
+        std::fs::write(src.join("mod.toml"), "id = \"a/b\"\nversion = \"1.0.0\"\n").unwrap();
+        assert!(run(&src, &["add", "mod.toml"]));
+        assert!(run(&src, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x"]));
+        let into = tmp.path().join("into");
+        std::fs::create_dir_all(&into).unwrap();
+        assert!(run(&into, &["init", "-q"]));
+        assert!(run(&into, &["fetch", "-q", "--", src.to_str().unwrap(), "HEAD"]));
+        // (the player's own git config, as git finds it in their home)
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join(".gitconfig"), "[core]\n\tautocrlf = true\n").unwrap();
+        let out = SystemNet::checkout_command(&into)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env_remove("XDG_CONFIG_HOME")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(std::fs::read(into.join("mod.toml")).unwrap(), b"id = \"a/b\"\nversion = \"1.0.0\"\n");
+    }
+
     use super::*;
 
     #[test]

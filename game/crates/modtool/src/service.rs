@@ -885,6 +885,9 @@ fn installed(a: &InstalledArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
 fn check_updates(a: &SourcesArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
     if a.refresh {
         refresh_all(env)?;
+    } else {
+        // (a source never fetched, a default repo just moved to its new address, read first)
+        fetch_new(env)?;
     }
     let list = installed_list(env, &env.profile_dir()?)?;
     Ok(Value::Array(
@@ -1089,6 +1092,11 @@ fn install_fresh(caller: Caller, p: &Pick, env: &Env<'_, '_>, update: bool) -> R
 fn install(caller: Caller, p: &Pick, env: &Env<'_, '_>, update: bool) -> Result<Value, OpError> {
     if caller == Caller::Game && (p.source.is_none() || p.version.is_none() || p.sha256.is_none()) {
         return Err(OpError::refused("the game names the mod's source, version and sha256, as the source lists them"));
+    }
+    if caller != Caller::Game {
+        // (a source never fetched, a default repo just moved to its new address, read first: an install or an update
+        // may be the first command after the builder was updated)
+        fetch_new(env)?;
     }
     let dir = env.profile_dir()?;
     // (a mod of mods/ only written down is not one installed: an install takes its place)
