@@ -260,6 +260,13 @@ void note_scene_draw(const Texture* color0, uint32_t width, uint32_t height, Tex
     k.valid = true;
 }
 
+bool scene_depth_jittered(const Texture* depth) {
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    return depth && s.cam.valid && s.cam.depth == depth && s.cam.frame == texture_frame_no() &&
+           (s.cam.jitter[0] != 0.0f || s.cam.jitter[1] != 0.0f);
+}
+
 bool is_scene(const Texture* in) {
     State& s = st();
     std::lock_guard lk(s.mu);

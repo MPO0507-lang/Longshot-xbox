@@ -1,5 +1,5 @@
-// tests/test_jitter_tie_bias.py's C++ part: gpu/vk/jitter_tie_bias.h on the Master Sword cutscene's light wall and the draws
-// it must leave as the game set them.
+// tests/test_jitter_tie_bias.py's C++ unit part: gpu/vk/jitter_tie_bias.h on the Master Sword cutscene's light wall and the
+// draws it must leave as the game set them. (The Python part runs dynamic_state's own lines over consecutive draws.)
 #include "../gpu/vk/jitter_tie_bias.h"
 
 #include <cstdio>
@@ -7,68 +7,63 @@
 
 namespace jt = mkwvk::jitter_tie;
 
-static int failures = 0;
+static int checks = 0, failures = 0;
 
 static void check(bool ok, const char* what) {
+    checks++;
     if (!ok) {
         std::fprintf(stderr, "FAIL: %s\n", what);
         failures++;
     }
 }
 
-// (the light wall's draws: blended, testing the scene's depth LESS_OR_EQUAL, not writing it, no polygon offset of their own)
-static jt::Draw wall(bool jitter) {
+// (the light wall's draws: blended over what is there, testing the scene's depth LESS_OR_EQUAL, not writing it, no bias of
+// their own, while a temporal upscaler's jitter is on the scene's camera)
+static jt::Draw wall() {
     jt::Draw d;
-    d.jitter = jitter, d.scene_depth = true, d.tests = true, d.writes = false, d.blends = true, d.ties_win = true;
-    d.own_bias = false;
+    d.switch_on = true, d.scene_jittered = true, d.tests = true, d.writes = false, d.reads_destination = true;
+    d.ties_win = true, d.own_bias = false;
     return d;
 }
 
-// (what dynamic_state hands over: the game's polygon offset, or zeros with it off)
-static bool biased(const jt::Draw& d, float out[3], float game_constant = 0.0f, float game_slope = 0.0f) {
-    out[0] = game_constant, out[1] = 0.0f, out[2] = game_slope;
-    bool on = d.own_bias;
-    jt::apply(d, out, on);
-    return on;
-}
-
 int main() {
-    float b[3];
-
-    // (the wall while a temporal upscaler jitters: the game's own decal bias, so it wins the tie at every jitter step)
-    check(biased(wall(true), b), "the light wall, jitter on: biased");
-    check(b[0] == -5.0f && b[1] == 0.0f && b[2] == -0.5f, "the light wall, jitter on: constant -5, clamp 0, slope -0.5");
-
-    // (no jitter: Upscaler Off and the game's own network: as the game set it, as on the console)
-    check(!biased(wall(false), b) && b[0] == 0.0f && b[2] == 0.0f, "jitter off: no bias");
-
-    // (a draw the game biases itself keeps the game's bias, not ours on top)
-    jt::Draw own = wall(true);
-    own.own_bias = true;
-    check(biased(own, b, -5.0f, -0.5f) && b[0] == -5.0f && b[2] == -0.5f, "the game's own bias kept as it is");
-    check(biased(own, b, -2.0f, -1.0f) && b[0] == -2.0f && b[2] == -1.0f, "another bias of the game's kept as it is");
+    check(jt::wanted(wall()), "the light wall with the jitter on: the tie bias");
+    float b[3] = {0.0f, 0.0f, 0.0f};
+    bool on = false;
+    jt::apply(true, b, on);
+    check(on && b[0] == -5.0f && b[1] == 0.0f && b[2] == -0.5f, "the tie bias: constant -5, clamp 0, slope -0.5, on");
+    float g[3] = {-2.0f, 0.0f, -1.0f};
+    bool g_on = true;
+    jt::apply(false, g, g_on);
+    check(g_on && g[0] == -2.0f && g[2] == -1.0f, "no tie bias: the draw's own bias as it was");
 
     // (each condition on its own)
-    jt::Draw d = wall(true);
+    jt::Draw d = wall();
+    d.switch_on = false;
+    check(!jt::wanted(d), "RX_VK_JITTER_TIE_BIAS=0: none");
+    d = wall();
+    d.scene_jittered = false;
+    check(!jt::wanted(d), "no jitter on the scene's camera (Upscaler Off, the game's own network, another view): none");
+    d = wall();
+    d.own_bias = true;
+    check(!jt::wanted(d), "a bias of its own (the game's polygon offset, a mod's override): kept, none of ours");
+    d = wall();
     d.writes = true;
-    check(!biased(d, b), "a draw that writes depth: no bias");
-    d = wall(true);
-    d.blends = false;
-    check(!biased(d, b), "a draw that does not blend: no bias");
-    d = wall(true);
+    check(!jt::wanted(d), "a draw that writes depth: none");
+    d = wall();
+    d.reads_destination = false;
+    check(!jt::wanted(d), "a draw whose colour does not depend on what is under it: none");
+    d = wall();
     d.tests = false;
-    check(!biased(d, b), "a draw that does not test depth: no bias");
-    d = wall(true);
+    check(!jt::wanted(d), "a draw that does not test depth: none");
+    d = wall();
     d.ties_win = false;
-    check(!biased(d, b), "a draw that tests LESS (the game leaves ties to the surface) or keeps the farther: no bias");
-    d = wall(true);
-    d.scene_depth = false;
-    check(!biased(d, b), "a draw on another depth than the scene's (a shadow map, a portrait): no bias");
+    check(!jt::wanted(d), "a draw that tests LESS (the game leaves ties to the surface) or anything else: none");
 
     if (failures) {
-        std::fprintf(stderr, "%d check(s) failed\n", failures);
+        std::fprintf(stderr, "%d of %d checks failed\n", failures, checks);
         return EXIT_FAILURE;
     }
-    std::printf("jitter tie bias: 11 cases ok\n");
+    std::printf("jitter tie bias rule: %d checks ok\n", checks);
     return EXIT_SUCCESS;
 }

@@ -1406,6 +1406,13 @@ bool temporal_scene_depth_is(const Texture* depth) {
     return depth && s.cam.valid && s.cam.depth == depth && s.cam.frame == texture_frame_no();
 }
 
+bool temporal_scene_depth_jittered(const Texture* depth) {
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    return depth && s.cam.valid && s.cam.depth == depth && s.cam.frame == texture_frame_no() &&
+           (s.cam.jitter[0] != 0.0f || s.cam.jitter[1] != 0.0f);
+}
+
 VkImageView temporal_reshade_depth(VkCommandBuffer cmd, uint32_t width, uint32_t height) {
     State& s = st();
     std::lock_guard lk(s.mu);

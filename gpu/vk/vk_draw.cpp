@@ -7573,6 +7573,7 @@ struct DynFast {
     int nb = 0;
     uint32_t wm0 = 0, wm_n = 0;
     uint64_t hooks_gen = 0;   // (the pipeline hooks' generation it was made under; 0 none)
+    bool tie = false;         // (the tie bias was on for it: tie_bias_wanted)
 };
 /// What this thread's command buffer has bound, which the next draw does not bind or set again: the pipeline, the vertex
 /// streams, the index buffer, the dynamic state and the graphics descriptors. One object a recording thread (bound()), so
@@ -7744,25 +7745,54 @@ int dyn_pack(const NvnState& s, const Targets& at, VkPrimitiveTopology topo, boo
 }
 
 /// p: the draw's program, for its dynamic write masks
-/// (longshot) Whether a temporal upscaler's camera jitter is on this frame: the chain's, else FSR 3.1's own inputs', as the
-/// host is given it (jitter_option in vk_replay.cpp). Asked once a frame and recording thread: each asks a lock
-bool tie_jitter_on() {
-    thread_local uint64_t frame = ~0ull;
-    thread_local bool on = false;
-    const uint64_t now = texture_frame_no();
-    if (frame != now) frame = now, on = temporal_jitter_size(0) != 0 || fsr3_inputs::jitter_size(0) != 0;
-    return on;
+/// (longshot) Whether target i's blend reads what is under it (jitter_tie_bias.h's see-through draw): a written channel whose
+/// blend takes the destination as a factor or through MIN or MAX
+bool tie_reads_destination(const NvnState& s, const Targets& at, const Program& p, int i) {
+    if (!(s.color.blend_en >> i & 1) || !at.color_format[i]) return false;
+    const uint32_t wm = target_write_mask(p, s, i);
+    const nvn_blend_st& b = s.blend[i];
+    const auto reads = [](VkBlendFactor f) {
+        return f == VK_BLEND_FACTOR_DST_COLOR || f == VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR || f == VK_BLEND_FACTOR_DST_ALPHA ||
+               f == VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA || f == VK_BLEND_FACTOR_SRC_ALPHA_SATURATE;
+    };
+    const auto part = [&](uint32_t src, uint32_t dst, uint32_t eq) {
+        const VkBlendOp op = blend_op(eq);
+        return op == VK_BLEND_OP_MIN || op == VK_BLEND_OP_MAX || blend_factor(dst) != VK_BLEND_FACTOR_ZERO ||
+               reads(blend_factor(src));
+    };
+    const uint32_t rgb = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT;
+    return ((wm & rgb) && part(b.src_rgb, b.dst_rgb, b.eq_rgb)) ||
+           ((wm & VK_COLOR_COMPONENT_A_BIT) && part(b.src_a, b.dst_a, b.eq_a));
 }
 
-/// (longshot) Whether depth is this frame's scene depth (temporal_scene_depth_is, under the chain's lock): asked again only
-/// for another depth or another frame
-bool tie_scene_depth(const Texture* depth) {
-    thread_local uint64_t frame = ~0ull;
-    thread_local const Texture* last = nullptr;
-    thread_local bool is = false;
-    const uint64_t now = texture_frame_no();
-    if (frame != now || last != depth) frame = now, last = depth, is = depth && temporal_scene_depth_is(depth);
-    return is;
+/// (longshot) Whether the draw gets the tie bias (jitter_tie_bias.h): decided before dynamic_state's fast path, which
+/// compares it too, since it depends on the depth target and the frame's jitter, which the packed state does not hold.
+/// The cheap conditions first: the scene's camera is asked (two short locks) only for a draw the rule can take
+bool tie_bias_wanted(const NvnState& s, const Targets& at, const Program& p, const program_hooks::Table* hooks,
+                     bool pipeline_hooks) {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_JITTER_TIE_BIAS");
+        return !(e && env_value_off(e));
+    }();
+    if (!on || sw().no_depth || !at.depth || !depth_aspect(at.depth_format)) return false;
+    jitter_tie::Draw t;
+    t.switch_on = true;
+    t.tests = s.ds.dt, t.writes = s.ds.dw;
+    t.ties_win = compare_op(s.ds.df) == VK_COMPARE_OP_LESS_OR_EQUAL;   // (LESS: the game leaves a tie to the surface)
+    t.own_bias = s.poly.offset_en != 0;
+    if (!t.tests || t.writes || !t.ties_win || t.own_bias) return false;
+    for (int i = 0; i < at.n && !t.reads_destination; i++) t.reads_destination = tie_reads_destination(s, at, p, i);
+    if (!t.reads_destination) return false;
+    if (pipeline_hooks) {   // (a mod's bias override for it: the mod's choice stands, a zero one too)
+        program_hooks::Bias b{0.0f, 0.0f, 0.0f, false};
+        t.own_bias = hooks->bias(p.key, {(uint32_t)at.n, at.depth != nullptr, at.width, at.height}, b);
+        if (t.own_bias) return false;
+    }
+    // (the scene depth as the chain or FSR 3.1's own inputs took it this frame, its camera's jitter as read back from its
+    // uniform buffer: a view the jitter was not put on (another shape) or another level or layer does not count)
+    t.scene_jittered = at.depth_level == 0 && at.depth_layer == 0 &&
+                       (temporal_scene_depth_jittered(at.depth) || fsr3_inputs::scene_depth_jittered(at.depth));
+    return jitter_tie::wanted(t);
 }
 
 void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, bool mesh, const Program& p) {
@@ -7778,8 +7808,9 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
     const program_hooks::Table* hooks = program_hooks_now();
     const bool pipeline_hooks = hooks && !hooks->pipelines.empty();
     const uint64_t hooks_gen = pipeline_hooks ? hooks->generation : 0;
+    const bool tie = tie_bias_wanted(s, at, p, hooks, pipeline_hooks);   // (the packed state does not hold it: compared too)
     if (!dump_on() && !(pipeline_hooks && hooks->pipelines_by_program) && cb.dyn_valid && cb.dyn_fast.on &&
-        cb.dyn_fast.hooks_gen == hooks_gen && cb.dyn_fast.nb == nb &&
+        cb.dyn_fast.hooks_gen == hooks_gen && cb.dyn_fast.tie == tie && cb.dyn_fast.nb == nb &&
         dyn_same(df, kDynF, du, kDynU, db, nb, cb.dyn_fast.fp, cb.dyn_fast.up, cb.dyn_fast.raw)) {
         ps.wm_or |= cb.dyn_fast.wm0, ps.wm_n = cb.dyn_fast.wm_n;   // (the pass trace still sees the masks)
         FINE_N(FC_DYN_FAST, 1);
@@ -7863,22 +7894,10 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
             d.bias_en = VK_TRUE;
             d.bias[0] = -eq_bias, d.bias[1] = 0.0f, d.bias[2] = 0.0f;
         }
-        // (longshot) A see-through effect the game lays on a surface with no bias of its own (the Master Sword cutscene's light
-        // wall on the platform's rim) gets the game's own decal bias while a temporal upscaler's camera jitter is on: the two
-        // equal depths' winner then no longer flips with the jitter step (jitter_tie_bias.h). RX_VK_JITTER_TIE_BIAS=0: off
-        static const bool tie_on = [] {
-            const char* e = getenv("RX_VK_JITTER_TIE_BIAS");
-            return !(e && env_value_off(e));
-        }();
-        if (tie_on && blends && d.dt && !d.dw) {
-            jitter_tie::Draw tie;
-            tie.tests = true, tie.writes = false, tie.blends = true;
-            tie.own_bias = s.poly.offset_en != 0;
-            tie.ties_win = d.dop == VK_COMPARE_OP_LESS_OR_EQUAL;   // (LESS: the game leaves a tie to the surface)
-            if (!tie.own_bias && tie.ties_win) {   // (the two asks only for a draw the rule can take)
-                tie.scene_depth = tie_scene_depth(at.depth);
-                tie.jitter = tie_jitter_on();
-            }
+        // (longshot) A see-through effect the game lays on a surface with no bias of its own (the light wall in the Master Sword
+        // cutscene on the platform's rim) gets the game's own decal bias while a temporal upscaler's camera jitter is on: the
+        // two equal depths' winner then no longer flips with the jitter step (jitter_tie_bias.h, tie_bias_wanted)
+        if (tie) {
             bool bias_on = d.bias_en != VK_FALSE;
             jitter_tie::apply(tie, d.bias, bias_on);
             d.bias_en = bias_on ? VK_TRUE : VK_FALSE;
@@ -7962,7 +7981,7 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
     }
     cb.dyn = d;
     cb.dyn_valid = true;
-    cb.dyn_fast.on = true, cb.dyn_fast.nb = nb, cb.dyn_fast.hooks_gen = hooks_gen;
+    cb.dyn_fast.on = true, cb.dyn_fast.nb = nb, cb.dyn_fast.hooks_gen = hooks_gen, cb.dyn_fast.tie = tie;
     std::memcpy(cb.dyn_fast.fp, df, sizeof df);
     std::memcpy(cb.dyn_fast.up, du, sizeof du);
     std::memcpy(cb.dyn_fast.raw, db, (size_t)nb);
