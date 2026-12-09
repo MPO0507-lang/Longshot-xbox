@@ -171,12 +171,20 @@ fn turf_of(
 /// maps light theirs, dark at night (measured in the dev game: 0 left them lit by the sun alone, 1 white).
 const SKY_DIFFUSE: f64 = 0.25;
 
+/// How much of a palette's caustics (`CausticsIntensity`, the light the water's surface throws on what is under it) a
+/// map's own world keeps: a field's are a million at noon, made for its baked light, and on a mod's map they lit
+/// everything under its water white, yellow and red, flickering (Link and the rupees in the Ember Mine's pool,
+/// 2026-12-08). A ten-thousandth of it (a hundred at noon, as the game's water dungeons have) showed the water's light on
+/// Link without burning him out (measured in the dev game: 1000 burned his hands white, 0 left no caustics).
+const CAUSTICS: f64 = 0.0001;
+
 /// A map's world of the day: its world manager's name and its files (romfs paths and their documents).
 type World = (String, Vec<(String, Node)>);
 
 /// The world a map's sky makes when the game map it names has a world of the day (its world manager's time tables of
 /// palettes: a field's, its sun and moon going round): the map's own world manager over that one, whose time tables
-/// are the game's own with each palette the game's but for its sky light ([`SKY_DIFFUSE`]). Its files (romfs paths
+/// are the game's own with each palette the game's but for its sky light ([`SKY_DIFFUSE`]) and its caustics
+/// ([`CAUSTICS`]). Its files (romfs paths
 /// and their documents) and its world manager's name for the map's parameters; none when the named map's world has
 /// no time tables (a dungeon's fixed palette: the base's world stays, as before) or the game has no such files.
 fn world_of(g: &Game<'_>, sky: &str, map: &str) -> Result<Option<World>, String> {
@@ -232,6 +240,9 @@ fn world_of(g: &Game<'_>, sky: &str, map: &str) -> Result<Option<World>, String>
                 own.insert("$parent", Node::String(palette.clone().into_bytes()));
                 if let Some(sky_light) = inherited(&palette, "BgDifIntensity").and_then(|n| n.as_f64()) {
                     own.insert("BgDifIntensity", Node::Float((sky_light * SKY_DIFFUSE) as f32));
+                }
+                if let Some(caustics) = inherited(&palette, "CausticsIntensity").and_then(|n| n.as_f64()) {
+                    own.insert("CausticsIntensity", Node::Float((caustics * CAUSTICS) as f32));
                 }
                 out.push((path.clone(), Node::Dict(own)));
             }
@@ -4439,7 +4450,13 @@ mod map_tests {
                 &doc(dict(vec![("TimeTableArray", Node::Array(vec![entry(12, noon), entry(21, night)]))])),
             ),
             (&member(noon), &doc(dict(vec![("$parent", text(main_noon)), ("ExposureValue", Node::Float(14.0))]))),
-            (&member(main_noon), &doc(dict(vec![("BgDifIntensity", Node::Float(110000.0))]))),
+            (
+                &member(main_noon),
+                &doc(dict(vec![
+                    ("BgDifIntensity", Node::Float(110000.0)),
+                    ("CausticsIntensity", Node::Float(1000000.0)),
+                ])),
+            ),
             (&member(night), &doc(dict(vec![("BgDifIntensity", Node::Float(64.0))]))),
         ])
         .unwrap();
@@ -4498,6 +4515,9 @@ mod map_tests {
         // (the sky light found up the palette's parents, a quarter of it)
         assert_eq!(p_noon.get("BgDifIntensity").and_then(Node::as_f64), Some(110000.0 * SKY_DIFFUSE));
         assert_eq!(p_night.get("BgDifIntensity").and_then(Node::as_f64), Some(64.0 * SKY_DIFFUSE));
+        // (the caustics found up its parents, a ten-thousandth of them; none where the game's palette has none)
+        assert_eq!(p_noon.get("CausticsIntensity").and_then(Node::as_f64), Some(1000000.0 * CAUSTICS));
+        assert!(p_night.get("CausticsIntensity").is_none(), "no caustics of its own where the game gives none");
         // (a dungeon's world, no time tables: the base's world stays)
         let mut rom = rom;
         rom.0[2].1 = doc(dict(vec![("DefaultEnvPalette", text(noon))]));
