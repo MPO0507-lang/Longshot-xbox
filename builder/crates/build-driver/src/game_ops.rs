@@ -955,6 +955,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A confined game's change says when the game stops waiting for it (`until`, Unix ms): the builder never makes it
+    /// after that, its wait for the lock or a request handled late (queued behind another op) included, so the file
+    /// never holds a change the game has already said was not kept. Before it, the change is made as ever.
+    #[test]
+    fn trust_is_not_made_once_the_game_stopped_waiting() {
+        let dir = crate::scratch("trust-until");
+        let from = format!("content:sha256:{}", "1".repeat(64));
+        let had = api::loader::trust::edit(None, "mooki/x", &from, "granted", "[\"memory.read\"]").unwrap();
+        std::fs::write(dir.join("trust.json"), &had).unwrap();
+        let b = GameOps::default();
+        let finds = |_: &str| Some(from.clone());
+        let now = || {
+            u64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis())
+                .unwrap()
+        };
+        let ask =
+            |until: Value| json!({"id": "mooki/x", "key": "granted", "value": "[]", "from": from, "until": until});
+        let late = b.trust(&dir, &ask(json!(now() - 1)), &finds).map(|_| ()).unwrap_err();
+        assert_eq!(late.code, "late", "{}", late.text);
+        assert_eq!(std::fs::read_to_string(dir.join("trust.json")).unwrap(), had, "left as it was");
+        // (the lock held past the game's wait: not made once the wait is over, never after)
+        let held = launcher_profile::EditGuard::take(&dir, Duration::ZERO).unwrap();
+        let late = b.trust(&dir, &ask(json!(now() + 50)), &finds).map(|_| ()).unwrap_err();
+        assert_eq!(late.code, "late", "{}", late.text);
+        drop(held);
+        assert_eq!(std::fs::read_to_string(dir.join("trust.json")).unwrap(), had, "left as it was");
+        for bad in [json!("soon"), json!(-1), json!(1.5)] {
+            assert_eq!(b.trust(&dir, &ask(bad.clone()), &finds).map(|_| ()).unwrap_err().code, "bad_args", "{bad}");
+        }
+        b.trust(&dir, &ask(json!(now() + 60_000)), &finds).expect("made while the game waits");
+        assert!(!std::fs::read_to_string(dir.join("trust.json")).unwrap().contains("memory.read"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A confined game's change names the copy it is for (`from`): when the builder finds another in the profile (the
     /// mod replaced between the game's check and the builder's lock), it is answered `stale` and leaves the
     /// replacement's entry as it is; no copy at all is `refused`, as ever; the copy the builder finds is changed as
