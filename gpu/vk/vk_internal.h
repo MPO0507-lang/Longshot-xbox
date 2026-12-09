@@ -427,7 +427,7 @@ uint64_t gpu_pool_end(uint64_t gpu);   // (longshot) where the memory pool holdi
 uint64_t gpu_pool_start(uint64_t gpu); // (EvilOOT) and where it begins
 uint64_t gpu_pool_piece(uint64_t gpu, uint64_t n, bool& in_pool);   // (longshot) how much of a range from gpu one import can hold (vk_memory.cpp)
 bool create_buffer_cached(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buffer, VmaAllocation& allocation,
-                          void** mapped, bool dedicated = false);   // (vk_vma.cpp: cached host memory, mapped)
+                          void** mapped, bool dedicated = false, bool require_coherent_cached = false);
 void flush_mapped(VmaAllocation allocation, uint64_t size);
 bool host_cached(VmaAllocation allocation);   // (its memory type has VK_MEMORY_PROPERTY_HOST_CACHED_BIT)
 bool host_coherent(VmaAllocation allocation);   // (its memory type has VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
@@ -680,6 +680,10 @@ uint64_t device_vram_bytes();
 /// the card has. So a large card plays a small one's whole policy; RX_VK_TEST_ALLOWED_MB lowers the allowance alone. Unset:
 /// the card's own)
 uint64_t test_vram_bytes(uint64_t heap);
+/// (vk_programs.cpp) The PC's RAM in MB as the renderer's RAM rules take it (ram_budget.h, auto_settings.h, device_policy.h), 0
+/// when it is not known: Windows' physical memory, Linux's, or a hard memory limit on the process or an ancestor cgroup where
+/// that is lower; a test's RX_VK_TEST_RAM_MB=<n> takes it as at most n MB, to play a smaller PC's choices (not its memory)
+uint32_t ram_total_mb();
 /// vram_usage asked of the driver now (VMA asks again for a new frame index), for the status line; false when the driver
 /// gives no budget (VK_EXT_memory_budget): used is then the game's own allocations
 bool vram_usage_now(uint64_t* used, uint64_t* budget);
