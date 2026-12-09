@@ -976,6 +976,13 @@ mod tests {
         assert!(save.access == Access::Write && save.make);
         assert!(has(&p, r"D:\Profiles\two\saves\save-work", Access::Write));
         assert!(has(&p, r"D:\Profiles\two\saves\modstore", Access::Write));
+        // (the mods' grant queue is the profile's, in its saves\modstore\: the user folder's, every profile's from
+        // before, is never reached, so its grants are not given in this profile's play; the other single file kept)
+        assert!(
+            p.find(r"C:\Users\p\AppData\Roaming\Longshot\longshot_mod_items.txt").is_none(),
+            "a profile's run is granted the user folder's grant queue"
+        );
+        assert!(has(&p, r"C:\Users\p\AppData\Roaming\Longshot\mouse_sens.txt", Access::FileWrite), "mouse_sens.txt");
         assert!(
             p.find(r"D:\Profiles\one\saves\save").is_none()
                 && p.find(r"D:\Profiles\two").is_none()

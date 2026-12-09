@@ -2360,6 +2360,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// The mods' grant queue is the profile's (in its `saves/modstore/`, written already): a profile's start is never
+    /// given the user folder's, every profile's from before, whose grants of no slot would be given in its play; a
+    /// start with no profile is, as before. The other single file of the user folder stays a root either way.
+    #[test]
+    fn a_profile_s_start_has_none_of_the_user_folder_s_grant_queue() {
+        let root = std::env::temp_dir().join(format!("l-sbx-items-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, game, profile) = (root.join("home"), root.join("game"), root.join("profile"));
+        for d in [&home, &game, &profile] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(game.join("image.bin"), "x").unwrap();
+        std::fs::write(game.join("longshot-game-process"), "x").unwrap();
+        let exe = game.join("longshot-game-process");
+        let user = home.join(".local/share/longshot");
+        let (items, sens) = (user.join("longshot_mod_items.txt"), user.join("mouse_sens.txt"));
+        let mut env = Env::new();
+        env.insert("HOME".into(), home.clone().into());
+        let (i, _) = gathered(&env, &exe, &[], &game);
+        assert!(i.writable_files.contains(&items) && items.is_file(), "no profile: the user folder's, made first");
+        std::fs::remove_file(&items).unwrap();
+        env.insert("LONGSHOT_PROFILE".into(), profile.clone().into());
+        let (i, _) = gathered(&env, &exe, &[], &game);
+        assert!(!i.writable_files.contains(&items), "a profile's start has the user folder's grant queue");
+        assert!(!items.exists(), "made for a profile's start");
+        assert!(i.writable_files.contains(&sens), "mouse_sens.txt kept");
+        assert!(
+            served_roots(&i)
+                .iter()
+                .filter(|(_, p, _)| items.starts_with(p))
+                .all(|(a, p, _)| *p == user && *a == Access::FileRead),
+            "no root reaches it but the user folder's, which lists it alone"
+        );
+        assert!(
+            served_roots(&i).iter().any(|(a, p, _)| *a == Access::Write && *p == profile.join("saves/modstore")),
+            "the profile's own (saves/modstore) written"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// The test mode's folder (`--mod-tests`, else `HOS_MOD_TESTS`) is read: the game names its mods
     /// (`LONGSHOT_DEV_MODS`) only once started, past the plan, and `dev.py game-tests` found no mod.
     #[test]

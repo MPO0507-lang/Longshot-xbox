@@ -1132,6 +1132,67 @@ mod tests {
         assert!(key_unescape("%zz").is_none());
     }
 
+    /// Each launcher profile's run keeps its mods' grants with its own saves (the Willow Woods team's report): a grant
+    /// made in one profile's slot 4 is not pending in another profile's slot 4, nor in a mod's own save profile; and no
+    /// profile's run reads the user folder's file, whose grants of no slot (an older Longshot's, every profile's)
+    /// would be given in whatever it plays. A run with no profile reads that one, as before.
+    #[test]
+    fn each_launcher_profile_keeps_its_grants_and_reads_none_of_the_user_folders() {
+        use crate::disk::{Disk, MemDisk};
+        use crate::services::ServicesConfig;
+        use crate::storage::Note;
+        use std::path::Path;
+        use std::sync::Arc;
+
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let disk = Arc::new(MemDisk::new());
+        for d in ["/u/modstore", "/p/one/saves/modstore", "/p/two/saves/modstore"] {
+            assert!(disk.make_dirs(Path::new(d)));
+        }
+        // (the user folder's file from before: one grant of no slot, one of slot 4)
+        let old = b"q - 1 me/mod Item_Bow -\nq 4 1 me/mod Item_Boomerang -\n";
+        assert!(disk.write_atomic(Path::new("/u/longshot_mod_items.txt"), old));
+        let run = |saves: Option<&str>, profile: Option<&str>| {
+            let mut s = Services::new(ServicesConfig {
+                disk: Arc::clone(&disk) as Arc<dyn Disk>,
+                storage_root: "/u/modstore".into(),
+                save_storage_root: saves.map(|s| Path::new(s).join("modstore")),
+                save_profile: profile.map(str::to_owned),
+                mods_list: None,
+                save_user: Box::new(|| Some("0001".into())),
+                options: Arc::new(crate::settings::options::MemOptions::default()),
+                setting_switch: Box::new(|_, _| None),
+            });
+            // (slot 4's playthrough loaded)
+            let storage = s.storage.get_mut();
+            storage.watch(&main);
+            storage.notes().note(Note::Read(4));
+            storage.frame(&main, 0, None, s.journal.get_mut());
+            s
+        };
+        let id = ModId::new("me/mod");
+        let mut h = Host(Arc::default());
+        let mut cx = CallCx::on_main(&main, &id, &mut h);
+        let pending = |s: &Services, cx: &mut CallCx<'_>| ItemsApi::pending(s, cx).unwrap();
+
+        let one = run(Some("/p/one/saves"), None);
+        assert_eq!(pending(&one, &mut cx), 0, "profile one's run read the user folder's grants");
+        let p = cx.host.promise();
+        ItemsApi::grant(&one, &mut cx, "Item_Bomb", &GrantOptions { count: None, key: None, show: None }, p).unwrap();
+        assert_eq!(pending(&one, &mut cx), 1);
+        one.items.borrow_mut().write(disk.as_ref());
+
+        let two = run(Some("/p/two/saves"), None);
+        assert_eq!(pending(&two, &mut cx), 0, "profile two's slot 4 has profile one's grant");
+        let rando = run(Some("/p/one/saves"), Some("a~rando@seed-1"));
+        assert_eq!(pending(&rando, &mut cx), 0, "a mod's own save profile has its launcher profile's grant");
+        assert_eq!(pending(&run(Some("/p/one/saves"), None), &mut cx), 1, "profile one's grant is kept for it");
+        let none = run(None, None);
+        assert_eq!(pending(&none, &mut cx), 2, "a run with no profile reads the user folder's file, as before");
+        assert_eq!(disk.read(Path::new("/u/longshot_mod_items.txt"), 1 << 16).ok().as_deref(), Some(&old[..]));
+    }
+
     #[test]
     fn a_line_reads_back_and_a_given_grant_is_queued_again() {
         let g = parse_line("g 3 me/mod Item_Bomb k1").unwrap();
