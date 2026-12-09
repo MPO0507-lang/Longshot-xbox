@@ -633,7 +633,8 @@ pub fn serve_with(
                 shared.send(&r.line(Some(id)));
             }
             "trust" => {
-                // (bound to the copy the builder finds itself, never one the game names)
+                // (bound to the copy the builder finds itself, never one the game names: the game's `from` can only
+                // stop the change, `stale`)
                 let from_of = |id: &str| mod_from(&shared, id);
                 let r = Reply::of(shared.ops.trust(&shared.cfg.profile, &args, &from_of));
                 shared.send(&r.line(Some(id)));

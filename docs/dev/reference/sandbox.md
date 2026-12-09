@@ -546,7 +546,7 @@ before the Accept granted it, change it under the profile's edit lock (`.longsho
 builder's: `api::disk::Disk::edit_lock`), from the file as it is then. When the loader's write
 of it fails, it asks the builder
 (`game_host.h` `hos_trust_set`, `game/game.h` `game_builder_trust`: the channel's `trust` op), and the builder keeps only
-what narrows the file: a grant taken back (`api::loader::trust::record`, `build_driver::game_ops`). Code accepted and an
+what narrows the file: a grant taken back (`api::loader::trust::record_for`, `build_driver::game_ops`). Code accepted and an
 unsafe grant added are refused: a confined game's yes to those lasts its run, and the Mods tab asks again at the next
 start; the launcher, or a run with the sandbox off, writes the file itself. The file is the profile's the builder plays,
 never one the game names; the builder writes it in place under the profile's edit lock, at most 256 a run.
@@ -557,7 +557,11 @@ id; a folder or package added by hand by its content, a hash of its `mod.toml`, 
 and its `sites.toml` (not the whole folder: its art and RomFS are not part of it). Every writer computes it from its own
 reading of the mod: the loader, `Longshot.exe mod allow`, and the builder, whose `trust` op and network confirmation
 bind to the copy it finds in the profile itself (`modtool::trust_from`, `modtool::loading_mods`), never one the game
-names (no copy: `refused`). An entry whose `"from"` is not the loaded copy's, or that has none, counts for nothing,
+names (no copy: `refused`). The game's `trust` request names the copy it loaded (`from`), and the builder makes the
+change only when that is the copy it finds under the edit lock; another, it answers `stale` and leaves the file as it is: the
+mod may be replaced between the game's check of the file and the builder's write, and a grant taken back from the old
+copy is not the replacement's to lose. The game's `from` only ever stops a change; a request without it (an older
+game's) is bound to the builder's copy, as before. An entry whose `"from"` is not the loaded copy's, or that has none, counts for nothing,
 and a yes for the new copy starts the entry again: a mod removed and another installed with its id, one from another
 source, or one whose `mod.toml`, scripts or sites were edited is asked again.
 

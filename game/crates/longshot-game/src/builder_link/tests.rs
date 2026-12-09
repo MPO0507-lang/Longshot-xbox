@@ -95,6 +95,43 @@ fn the_trust_request_names_its_copy() {
     }
 }
 
+/// `game_builder_trust` sends the copy it is for, and gives the C what the builder said: kept 1, `stale` (another copy
+/// of the mod in the profile now) 2, anything else 0; with no copy named, the request is an older game's.
+#[test]
+fn a_trust_change_asks_for_its_copy_and_says_what_came_of_it() {
+    let (link, mut b) = linked(&all_ops());
+    let from = format!("content:sha256:{}", "1".repeat(64));
+    let builder = std::thread::spawn({
+        let from = from.clone();
+        move || {
+            let stale = "mooki/x: the copy the change is for is no longer the profile's";
+            for (answer, named) in [
+                (json!({"ok": true, "result": {}}), true),
+                (json!({"ok": false, "code": "stale", "text": stale}), true),
+                (json!({"ok": false, "code": "refused", "text": "a widening"}), true),
+                (json!({"ok": true, "result": {}}), false),
+            ] {
+                let call = b.next();
+                assert_eq!(call["op"], "trust");
+                let mut args = json!({"id": "mooki/x", "key": "granted", "value": "[]"});
+                if named {
+                    args["from"] = json!(from);
+                }
+                assert_eq!(call["args"], args);
+                let mut reply = answer;
+                reply["id"] = call["id"].clone();
+                b.say(&reply);
+            }
+            b
+        }
+    });
+    assert_eq!(trust_call(&link, "mooki/x", "granted", "[]", Some(&from)), 1);
+    assert_eq!(trust_call(&link, "mooki/x", "granted", "[]", Some(&from)), 2, "stale");
+    assert_eq!(trust_call(&link, "mooki/x", "granted", "[]", Some(&from)), 0, "refused");
+    assert_eq!(trust_call(&link, "mooki/x", "granted", "[]", None), 1, "an older game's, naming no copy");
+    let _b = builder.join().unwrap();
+}
+
 #[test]
 fn a_refused_op_is_the_players_to_see_and_a_closed_channel_answers_what_waits() {
     let (link, mut b) = linked(&["hello", "set_mods", "remove"]);

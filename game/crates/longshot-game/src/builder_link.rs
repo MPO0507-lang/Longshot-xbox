@@ -707,8 +707,12 @@ pub fn check(op: &str, args: &Value, releases: &HashSet<Release>) -> Result<(), 
         "open" if a.len() != 1 || !a.get("what").is_some_and(Value::is_string) => {
             return refused("open takes what alone, a link or a path".into());
         }
-        "trust" if a.len() != 3 || ["id", "key", "value"].iter().any(|k| !a.get(*k).is_some_and(Value::is_string)) => {
-            return refused("trust takes id, key and value alone, three strings".into());
+        "trust"
+            if a.len() != 3 + usize::from(a.contains_key("from"))
+                || ["id", "key", "value"].iter().any(|k| !a.get(*k).is_some_and(Value::is_string))
+                || a.get("from").is_some_and(|f| !f.is_string()) =>
+        {
+            return refused("trust takes id, key, value and from alone, strings".into());
         }
         "mods_watch" if !a.is_empty() => return refused("mods_watch takes nothing".into()),
         "net_channel" if !a.is_empty() => return refused("net_channel takes nothing".into()),
@@ -828,17 +832,20 @@ pub extern "C" fn game_builder_clip_cursor(on: core::ffi::c_int) -> core::ffi::c
 }
 
 /// The builder's `trust` (build_driver::game_ops: kept only when it narrows the profile's `trust.json`, a grant taken
-/// back): 1 kept, 0 not, -1 when the game has no channel to a builder. `host/game_host.h` `hos_trust_set`, any thread
-/// but a frame's (it waits for the answer).
+/// back, in the entry of the copy `from`, the one the game loaded): 1 kept, 0 not, 2 not made because the builder finds
+/// another copy of the mod in the profile, or none (replaced or removed since), -1 when the game has no channel to a
+/// builder. `from` null: the request names no copy, and the builder binds it to its own (an older game's). `host/
+/// game_host.h` `hos_trust_set`, any thread but a frame's (it waits for the answer).
 ///
 /// # Safety
 ///
-/// `id`, `key` and `value` are each null or a NUL-terminated string.
+/// `id`, `key`, `value` and `from` are each null or a NUL-terminated string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn game_builder_trust(
     id: *const core::ffi::c_char,
     key: *const core::ffi::c_char,
     value: *const core::ffi::c_char,
+    from: *const core::ffi::c_char,
 ) -> core::ffi::c_int {
     let Some(l) = link() else { return -1 };
     // SAFETY: the caller's contract.
@@ -846,9 +853,29 @@ pub unsafe extern "C" fn game_builder_trust(
         (!p.is_null()).then(|| unsafe { core::ffi::CStr::from_ptr(p) }.to_str().ok()).flatten()
     };
     let (Some(id), Some(key), Some(value)) = (text(id), text(key), text(value)) else { return 0 };
-    match l.call("trust", json!({ "id": id, "key": key, "value": value })) {
+    let from = match from.is_null() {
+        true => None,
+        false => match text(from) {
+            Some(f) => Some(f),
+            None => return 0,
+        },
+    };
+    trust_call(l, id, key, value, from)
+}
+
+/// [`game_builder_trust`]'s request on the channel `l` and what its answer is to the C.
+fn trust_call(l: &Link, id: &str, key: &str, value: &str, from: Option<&str>) -> core::ffi::c_int {
+    let mut args = json!({ "id": id, "key": key, "value": value });
+    if let Some(from) = from {
+        args["from"] = json!(from);
+    }
+    match l.call("trust", args) {
         Ok(_) => 1,
         Err(r) if r.code == "mod_tooling_missing" => -1,
+        Err(r) if r.code == "stale" => {
+            host_sys::log::info(&format!("trust: {id}: {key} not made: {}", r.text));
+            2
+        }
         Err(r) => {
             host_sys::log::info(&format!("trust: {id}: {key} not kept ({}: {})", r.code, r.text));
             0

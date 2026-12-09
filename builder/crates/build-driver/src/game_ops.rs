@@ -12,12 +12,15 @@
 //!   is the game folder, which the game cannot write, so it cannot rename `logs/` or `bug-reports/`; a folder in them it
 //!   swaps after that last check is its own to show (Windows: a folder's name holds no '.', so a swapped-in file is one
 //!   no program is bound to). One a second (`busy` sooner), a refused path or link counting too (`refused`).
-//! - `trust` `{"id": "<mod>", "key": "accepted" | "granted" | "net", "value": "<text>"}`: a change of the profile's
-//!   `trust.json` kept only when it narrows what the file holds, a grant taken back (`api::loader::trust::record`,
-//!   the game's own rule), written in place under the profile's edit lock. The change is bound to the copy of the mod
-//!   the builder finds in the profile itself (its entry's `"from"`, `modtool::trust_from`), never one the game names:
-//!   no copy, `refused`. Code accepted and an unsafe grant added are
-//!   `refused`: the game may have been taken over. At most [`TRUST_MAX`] kept a run (`busy` after).
+//! - `trust` `{"id": "<mod>", "key": "accepted" | "granted" | "net", "value": "<text>", "from": "<copy>"}`: a change of
+//!   the profile's `trust.json` kept only when it narrows what the file holds, a grant taken back
+//!   (`api::loader::trust::record_for`, the game's own rule), written in place under the profile's edit lock. The
+//!   change is bound to the copy of the mod the builder finds in the profile itself (its entry's `"from"`,
+//!   `modtool::trust_from`, read under the lock), never one the game names: no copy, `refused`. `from` is the copy the
+//!   game loaded and checked the change against: when the builder finds another (the mod replaced since), the change
+//!   is not made and the answer is `stale`. A request without `from` is an older game's: bound to
+//!   the builder's copy, as before. Code accepted and an unsafe grant added are `refused`: the game may have been taken
+//!   over. At most [`TRUST_MAX`] kept a run (`busy` after).
 //! - `perf_send` `{"path": "<a summary>"}`: a performance summary posted to the stamp's `perf_reports=` address (never
 //!   one the game names), with the system's curl (`crash::post`). The path is the builder's to check: a `.json` file of
 //!   at most 1 MiB directly in the game folder's `perf_pending/` (an organized folder's `diagnostics/perf_pending/`),
@@ -268,8 +271,14 @@ impl GameOps {
         let (Some(id), Some(key), Some(value)) = (field("id"), field("key"), field("value")) else {
             return Err(OpError::new("bad_args", "trust takes args.id, args.key and args.value, three strings"));
         };
-        if args.as_object().is_some_and(|a| a.len() != 3) {
-            return Err(OpError::new("bad_args", "trust takes id, key and value alone"));
+        // (the copy the game asks for: only ever compared with the builder's own; none, an older game's request)
+        let named = match args.get("from") {
+            None => None,
+            Some(Value::String(f)) if trust::from_ok(f) => Some(f.as_str()),
+            Some(_) => return Err(OpError::new("bad_args", "trust's from is a copy's \"from\", a string")),
+        };
+        if args.as_object().is_some_and(|a| a.len() != 3 + usize::from(named.is_some())) {
+            return Err(OpError::new("bad_args", "trust takes id, key, value and from alone"));
         }
         let mut kept = self.trusted.lock().unwrap_or_else(|p| p.into_inner());
         if *kept >= TRUST_MAX {
@@ -291,7 +300,7 @@ impl GameOps {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(OpError::new("failed", format!("the trust file cannot be read ({e})"))),
         };
-        match trust::record(text.as_deref(), &trust::request(id, key, value), from_of) {
+        match trust::record_for(text.as_deref(), &trust::request(id, key, value), named, from_of) {
             Ok((_, _, out)) => {
                 // (in place: the file stays the one the game's start named)
                 launcher_profile::write_in_place(&path, out.as_bytes())
@@ -302,6 +311,7 @@ impl GameOps {
             Err(e @ (trust::RecordError::NotAList(_) | trust::RecordError::TooLarge(_))) => {
                 Err(OpError::new("failed", e.to_string()))
             }
+            Err(e @ trust::RecordError::Replaced(_)) => Err(OpError::new("stale", e.to_string())),
             Err(e) => Err(OpError::new("refused", e.to_string())),
         }
     }
