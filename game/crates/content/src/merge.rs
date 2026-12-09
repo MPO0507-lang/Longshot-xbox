@@ -904,7 +904,8 @@ impl Step<'_, '_, '_> {
 
     /// The member files: each member's last layer's file into the archive it names (added there when it lacks it) and
     /// into every game pack that carries it. Two mods' files of one member through different archives: the lower
-    /// one's goes into each pack both reach, whichever archive each names.
+    /// one's goes into each pack both reach, whichever archive each names (the archive the upper one names still has
+    /// the member added, with the lower one's bytes).
     fn members(&mut self, parts: &Parts) {
         let mut by: BTreeMap<(String, String), Vec<&MemberFile>> = BTreeMap::new();
         for m in &parts.members {
@@ -2138,18 +2139,7 @@ mod tests {
         ask: &[&str],
         names: &dyn Fn(usize) -> String,
     ) -> Vec<Option<Vec<u8>>> {
-        let layers = Layers::new();
-        let mut b = layers.builder();
-        for (rel, layer, host) in copies {
-            b.add(&layers::key(rel), Path::new(host), rel, 1, 1, false, *layer);
-        }
-        merge(&mut b, parts, rom, Path::new("/g/modcache"), names);
-        ask.iter()
-            .map(|rel| {
-                let e = b.find(&layers::key(rel))?;
-                e.made().map(|m| rom.host(m, false).unwrap())
-            })
-            .collect()
+        run_out(rom, parts, copies, ask, names).1
     }
 
     const OCTOROK: &str = "Param/Octorok.bgyml";
@@ -2318,19 +2308,21 @@ mod tests {
         }
     }
 
-    /// The merge of `parts` over the whole copies `copies`, its counts, and the archives served at `ask`.
+    /// The merge of `parts` over the whole copies `copies`, each layer's mod named by `names`: its counts, and the
+    /// archives served at `ask`.
     fn run_out(
         rom: &MemRom,
         parts: &Parts,
         copies: &[(&str, usize, &str)],
         ask: &[&str],
+        names: &dyn Fn(usize) -> String,
     ) -> (Merged, Vec<Option<Vec<u8>>>) {
         let layers = Layers::new();
         let mut b = layers.builder();
         for (rel, layer, host) in copies {
             b.add(&layers::key(rel), Path::new(host), rel, 1, 1, false, *layer);
         }
-        let out = merge(&mut b, parts, rom, Path::new("/g/modcache"), &name);
+        let out = merge(&mut b, parts, rom, Path::new("/g/modcache"), names);
         let served =
             ask.iter().map(|rel| b.find(&layers::key(rel))?.made().map(|m| rom.host(m, false).unwrap())).collect();
         (out, served)
@@ -2349,7 +2341,7 @@ mod tests {
         rom.put("/mods/1/romfs/Pack/Actor/A.pack.zs/x", b"X1");
         rom.put("/mods/2/romfs/Pack/Actor/B.pack.zs/x", b"X2");
         let parts = Parts { members: vec![member_file(1, a, "x"), member_file(2, b, "x")], ..Parts::default() };
-        let (out, served) = run_out(&rom, &parts, &[(a, 0, "/mods/0/A.pack.zs")], &[a, b]);
+        let (out, served) = run_out(&rom, &parts, &[(a, 0, "/mods/0/A.pack.zs")], &[a, b], &name);
         for (rel, pack) in [a, b].iter().zip(&served) {
             let pack = pack.as_ref().unwrap_or_else(|| panic!("{rel} made"));
             assert_eq!(sarc::find(pack, b"x").unwrap(), [&b"X2"[..]], "{rel}: the lower mod's member");
@@ -2372,17 +2364,18 @@ mod tests {
         rom.put("/mods/1/romfs/Pack/Actor/B.pack.zs/x", b"X1");
         let copies = [(a, 0, "/mods/0/A.pack.zs")];
         let first = Parts { members: vec![member_file(1, a, "x"), member_file(3, a, "y")], ..Parts::default() };
-        let (_, served) = run_out(&rom, &first, &copies, &[a]);
+        let (_, served) = run_out(&rom, &first, &copies, &[a], &name);
         assert_eq!(sarc::find(served[0].as_ref().unwrap(), b"x").unwrap(), [&b"X1"[..]], "named: added");
         let next = Parts { members: vec![member_file(1, b, "x"), member_file(3, a, "y")], ..Parts::default() };
-        let (_, served) = run_out(&rom, &next, &copies, &[a]);
+        let (_, served) = run_out(&rom, &next, &copies, &[a], &name);
         let pack = served[0].as_ref().unwrap();
         assert!(sarc::find(pack, b"x").unwrap().is_empty(), "only replaced in a copy without it: not added");
         assert_eq!(sarc::find(pack, b"y").unwrap(), [&b"Y3"[..]]);
     }
 
     /// A member file that loses its packs to two mods lower in the list (one's whole copy, one's member file) is said
-    /// lost to both, each with the pack it won.
+    /// lost to both, each with the pack it won, and so is a file of its group it beat; one that loses every pack to one
+    /// mod is said lost to it, with those packs.
     #[test]
     fn a_member_file_that_loses_to_two_mods_names_both() {
         let (a, b) = ("Pack/Actor/A.pack.zs", "Pack/Actor/B.pack.zs");
@@ -2393,12 +2386,23 @@ mod tests {
         rom.put("/mods/3/A.pack.zs", &sarc::build(&[("x", b"X3")]).unwrap());
         rom.put("/mods/1/romfs/Pack/Actor/A.pack.zs/x", b"X1");
         rom.put("/mods/2/romfs/Pack/Actor/B.pack.zs/x", b"X2");
-        let parts = Parts { members: vec![member_file(1, a, "x"), member_file(2, b, "x")], ..Parts::default() };
-        run_out(&rom, &parts, &[(a, 3, "/mods/3/A.pack.zs")], &[a, b]);
+        rom.put("/mods/0/romfs/Pack/Actor/A.pack.zs/x", b"X0");
+        let members = vec![member_file(0, a, "x"), member_file(1, a, "x"), member_file(2, b, "x")];
+        let parts = Parts { members, ..Parts::default() };
+        run_out(&rom, &parts, &[(a, 3, "/mods/3/A.pack.zs")], &[a, b], &name);
         let lines: Vec<String> = host_sys::fake::log_lines().into_iter().map(|(_, t)| t).collect();
-        let want = format!(
-            "mods: mod1's {a}/x is not used: mods lower in the list put their own in: mod2 in {b}; mod3 in {a}"
-        );
+        for m in ["mod0", "mod1"] {
+            let want = format!(
+                "mods: {m}'s {a}/x is not used: mods lower in the list put their own in: mod2 in {b}; mod3 in {a}"
+            );
+            assert!(lines.contains(&want), "{m}: {lines:#?}");
+        }
+        // (no whole copy: mod2's file wins both packs)
+        host_sys::fake::reset();
+        let parts = Parts { members: vec![member_file(1, a, "x"), member_file(2, b, "x")], ..Parts::default() };
+        run_out(&rom, &parts, &[], &[a, b], &name);
+        let lines: Vec<String> = host_sys::fake::log_lines().into_iter().map(|(_, t)| t).collect();
+        let want = format!("mods: mod1's {a}/x is not used: mod2 (lower in the list) puts its own in {a}, {b}");
         assert!(lines.contains(&want), "{lines:#?}");
     }
 
