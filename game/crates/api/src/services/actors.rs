@@ -1002,7 +1002,8 @@ impl Services {
             .get_mut()
             .iter()
             .flat_map(|id| {
-                std::iter::once(id.clone()).chain(runners.iter().filter(move |(_, of)| of == id).map(|(r, _)| r.clone()))
+                std::iter::once(id.clone())
+                    .chain(runners.iter().filter(move |(_, of)| of == id).map(|(r, _)| r.clone()))
             })
             .collect()
     }
