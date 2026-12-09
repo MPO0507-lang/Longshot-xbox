@@ -1014,10 +1014,13 @@ mod tests {
         assert_eq!(late.code, "late", "{}", late.text);
         drop(held);
         assert_eq!(std::fs::read_to_string(dir.join("trust.json")).unwrap(), had, "left as it was");
-        // (a time past what the system's clock can hold is refused, never a panic of the builder's channel)
-        for bad in [json!("soon"), json!(-1), json!(1.5), json!(u64::MAX)] {
+        for bad in [json!("soon"), json!(-1), json!(1.5)] {
             assert_eq!(b.trust(&dir, &ask(bad.clone()), &finds).map(|_| ()).unwrap_err().code, "bad_args", "{bad}");
         }
+        // (a time past what the system's clock can hold is refused, never a panic of the builder's channel: Windows'
+        // clock, 100 ns steps in 64 bits, can't hold `u64::MAX` ms; a 64-bit Unix clock can, and makes the change then)
+        #[cfg(windows)]
+        assert_eq!(b.trust(&dir, &ask(json!(u64::MAX)), &finds).map(|_| ()).unwrap_err().code, "bad_args");
         b.trust(&dir, &ask(json!(now() + 60_000)), &finds).expect("made while the game waits");
         assert!(!std::fs::read_to_string(dir.join("trust.json")).unwrap().contains("memory.read"));
         let _ = std::fs::remove_dir_all(&dir);
