@@ -119,7 +119,7 @@ fn a_trust_change_asks_for_its_copy_and_says_what_came_of_it() {
                 let mut call = b.next();
                 assert_eq!(call["op"], "trust");
                 // (the deadline to start the write: 4 s from now, the last second of the 5 s wait left for the write
-                // to end and its answer)
+                // to end and the reply to arrive)
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
                 let until = u128::from(call["args"]["until"].as_u64().expect("the request says until when"));
                 assert!(until > now + 3000 && until <= now + 4000, "until {until}, now {now}");

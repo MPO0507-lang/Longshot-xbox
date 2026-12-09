@@ -278,8 +278,8 @@ impl GameOps {
             Some(_) => return Err(OpError::new("bad_args", "trust's from is a copy's \"from\", a string")),
         };
         // (the deadline to start the change's write, Unix ms, 4 s after the game sent it: no write starts after it, the
-        // time checked last once the write's `.bak` is flushed. A write started by then may end after it, and is still
-        // answered within the game's 5 s wait. None, an older game's request)
+        // time checked last once the write's `.bak` is flushed. A write started by then may end after it; the game
+        // says the change kept only when this reply reaches it within its 5 s wait. None, an older game's request)
         let until = match args.get("until") {
             None => None,
             // (checked: a time past what the system's clock can hold is refused, never a panic)
@@ -330,9 +330,10 @@ impl GameOps {
             Ok((_, _, out)) => {
                 // (in place: the file stays the one the game's start named; `until` checked again once the `.bak` is
                 // flushed, before the file is touched. The write itself, one small file's, is not called back once
-                // started: it may end after `until`, and is answered within the game's 5 s wait, which leaves it the
-                // last second. Only one that runs past those 5 s is said not kept while the file holds it: the grant
-                // taken back, the player's own change)
+                // started, and may end after `until`. The game says the change kept only when this reply reaches it
+                // within its 5 s wait, which leaves the last second for the write and the reply; a reply that comes
+                // later, even for a write that ended in time, is said not kept while the file holds the change: the
+                // grant taken back, the player's own change)
                 let go = || left() != Some(None);
                 let written = launcher_profile::write_in_place_if(&path, out.as_bytes(), &go)
                     .map_err(|e| OpError::new("failed", format!("the trust file cannot be written ({e})")))?;
