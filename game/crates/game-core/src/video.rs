@@ -1320,6 +1320,14 @@ pub fn set_fast_forward_percent(pct: i32) {
     FAST_FORWARD_PERCENT.store(pct, Ordering::Relaxed);
 }
 
+/// The game time a frame gets for each unit of real time: 1 normally, the held Fast-forward's multiplier (1.5 to 4)
+/// while it is held, as [`presented`] scales the timed step by it.
+#[must_use]
+pub fn fast_forward_mult() -> f32 {
+    let pct = FAST_FORWARD_PERCENT.load(Ordering::Relaxed);
+    if pct > 100 { pct.clamp(150, 400) as f32 / 100.0 } else { 1.0 }
+}
+
 static REALTIME: Mutex<Realtime> = Mutex::new(Realtime::new());
 
 /// The game presented a frame (`realtime_step`'s game part, from `hos_vi_native_presented`), at `now_ns` on the host
