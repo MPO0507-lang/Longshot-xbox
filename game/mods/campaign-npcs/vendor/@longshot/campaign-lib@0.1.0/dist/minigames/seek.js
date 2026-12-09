@@ -1,13 +1,6 @@
-// The seek structure (the minigames submod's shared code: the NPCs read it to place a hider), "flame.seek/1" (game/mods/campaign-minigames/docs/seek.md): a game of hide-and-seek. Its hiders are NPCs of the
-// campaign; once the flags it `requires` are set, each new playthrough picks a hiding spot for each of them among the
-// seek's hand-placed `spots` (one a hider, none twice, kept with the playthrough), and the hider stands there until Link
-// finds it (its `found` flag, set by its dialog's words: found = talked to); then back to its own place in its day.
-// All found: the seek `gives` and `sets`. A hider's day names the seek (`{ "hide": "<seek>" }`): the NPCs system
-// places it at its spot through one action a spot, each held while its spot's flag is set (hideFlag).
 import files from "../data/files.js";
 import { At, FLAG, ID, assetFiles, dataDir, list, localized, number, object, optional, readFile, text, parsed } from "../data/read.js";
 import { itemName, readGift } from "../items/gift.js";
-/** A campaign flag (`:id`), as a dialog sets one. */
 const OWN = /^:[A-Za-z][A-Za-z0-9._-]{0,63}$/;
 const MAP = /^[a-z][a-z0-9-]{0,63}$/;
 function readSpot(v, at) {
@@ -60,9 +53,7 @@ export const SEEK = { structure: "seek", current: 1, migrate: {}, read: readSeek
 export function readSeekFile(file, value) {
     return readFile(SEEK, file, value);
 }
-/** The folder of the campaign's seeks, in its data folder (`dataDir(SEEKS)` reads it). */
 export const SEEKS = "seeks";
-/** The campaign's seeks, read: ids each once. (Their hiders checked against the NPCs where those are read.) */
 export function readSeeks(read = files.textSync) {
     const out = [];
     const ids = new Map();
@@ -76,9 +67,6 @@ export function readSeeks(read = files.textSync) {
     return out;
 }
 const word = (s) => s.replace(/-/g, "_");
-/** The campaign flag (its id, no `:`) set while `npc` hides at the seek's spot `k`: its day's action there holds. */
 export const hideFlag = (seek, npc, k) => `Hides_${word(seek)}_${word(npc)}_${k}`;
-/** The campaign flag keeping the spot picked for `npc` this playthrough: its index + 1 (0: not picked yet). */
 export const spotFlag = (seek, npc) => `:Spot_${word(seek)}_${word(npc)}`;
-/** The campaign flag set once every hider is found and the seek has given. */
 export const doneFlag = (seek) => `:Seek_${word(seek)}_done`;
