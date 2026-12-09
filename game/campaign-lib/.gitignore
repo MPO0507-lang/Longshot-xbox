@@ -1,0 +1,2 @@
+# The package built (vendor.py writes it; the system mods ship their vendored copies)
+dist/

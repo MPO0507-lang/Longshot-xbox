@@ -1,0 +1,24 @@
+{
+  // The package's build (tools/vendor.py): its TypeScript sources (src/) compiled to JavaScript and declarations in
+  // dist/, which `mod vendor` copies into the submods (the game loads only .js from a package). Its relative imports
+  // name the source file (./read.ts) and come out naming the built one (./read.js).
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023"],
+    "module": "ESNext",
+    "moduleDetection": "force",
+    "moduleResolution": "Bundler",
+    "rewriteRelativeImportExtensions": true,
+    "jsx": "react-jsx",
+    "jsxImportSource": "longshot/ui",
+    "types": [],
+    "strict": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "resolveJsonModule": true,
+    "declaration": true,
+    "rootDir": "src",
+    "outDir": "dist"
+  },
+  "include": ["src", "../mods/campaign-core/types"]
+}

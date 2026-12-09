@@ -1,0 +1,10 @@
+{
+  "name": "@longshot/campaign-lib",
+  "version": "0.1.0",
+  "description": "The campaign systems' shared code: the data API's reader and each system's structures, names and helpers. Built to dist/ (JavaScript and its types) and copied into each submod that uses it by `Longshot.exe mod vendor` (tools/vendor.py).",
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "exports": {
+    "./*": { "types": "./dist/*.d.ts", "default": "./dist/*.js" }
+  }
+}
