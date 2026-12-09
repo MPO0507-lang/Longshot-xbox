@@ -1691,6 +1691,9 @@ mod tests {
         put_f32(slot_object(w, 5).unwrap() + layout::SLOT_RATE.offset(), 0.5);
         for _ in 0..=OP_FRAMES {
             rate_frame(&mut a, &mut table);
+            if let Some(t) = &table {
+                site_advance(t, w);
+            }
         }
         assert_eq!(rate_of(w, 5), 0.5);
     }
@@ -1803,6 +1806,19 @@ mod tests {
         // (cleared on an actor that does not update: they wait for its advance)
         a.clear_rate(actor(0), None);
         assert!(a.set_rate(actor(0), RATES_MAX as u32, 0.5), "a cleared speed does not count as held");
+    }
+
+    #[test]
+    fn a_hold_of_another_actor_in_the_same_memory_replaces_the_old_one_at_the_cap() {
+        anim_world();
+        let mut a = Animator::new();
+        for slot in 0..RATES_MAX as u32 {
+            assert!(a.set_rate(actor(0), slot, 0.5));
+        }
+        // (the actor gone, another made at the same address: its hold takes the old one's place, not one more)
+        fake::write_u32(actor(0) + actor_layout::SERIAL.offset(), 101);
+        assert!(a.set_rate(actor(0), 0, 2.0), "replaces the old actor's hold of that slot");
+        assert!(!a.set_rate(actor(0), RATES_MAX as u32, 2.0), "still full");
     }
 
     #[test]
