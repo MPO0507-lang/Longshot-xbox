@@ -1,15 +1,6 @@
-// The carriable structure (the quests submod's shared code), "flame.carriable/1" (game/mods/campaign-quests/docs/carriable.md): a
-// thing of the campaign's that Link carries in his hands, never in his pouch, the way the game's cuccos are carried:
-// the game's own liftable actor (`by`: the game's cucco) hidden, its look the carriable's mesh drawn on it, so lifting
-// it, carrying it over his head, gliding down with it, putting it down and throwing it are the game's. A quest's step
-// hands it to Link (`hands`: it lies at his feet as the step is done) and another's needs it brought (`needs.brought`:
-// put down by the step's NPC while that step is next, and taken: gone from Link's hands and the world). Until then it
-// lies where Link left it while he stays in its map, at its `home` after a load or once it is lost (fallen far below
-// where he could fetch it).
 import files from "../data/files.js";
 import { At, ID, assetFiles, dataDir, list, localized, number, object, optional, readFile, text, parsed } from "../data/read.js";
 const MAP = /^[a-z][a-z0-9-]{0,63}$/;
-/** A game actor's name. */
 const ACTOR = /^[A-Z][A-Za-z0-9_]{0,63}$/;
 function point(v, at, min = -10000, max = 10000) {
     const p = list(v, at, { min: 3, max: 3 }).map((n, i) => number(n, at.index(i), { min, max }));
@@ -35,13 +26,9 @@ function readCarriable(o, at) {
 export const CARRIABLE = { structure: "carriable", current: 1, migrate: {}, read: readCarriable };
 export function readCarriableFile(file, value) {
     const c = readFile(CARRIABLE, file, value);
-    // (its mesh read from its folder: the path the runtime loads)
     return { ...c, mesh: `${file.slice(0, file.lastIndexOf("/") + 1)}${c.mesh}` };
 }
-/** The folder of the campaign's carriables, in its data folder (`dataDir(CARRIABLES)` reads it). */
 export const CARRIABLES = "carriables";
-/** The campaign's carriables, read: ids each once. */
-/** Whether the campaign has carriables (a campaign may have none: no data/carriables folder). */
 export function hasCarriables() {
     try {
         return files.list(dataDir(CARRIABLES)).length > 0;
@@ -64,5 +51,4 @@ export function readCarriables(read = files.textSync) {
     }
     return out;
 }
-/** The campaign flag set once a carriable is brought to the step that needs it (its `needs.brought`). */
 export const broughtFlag = (id) => `:brought.${id}`;

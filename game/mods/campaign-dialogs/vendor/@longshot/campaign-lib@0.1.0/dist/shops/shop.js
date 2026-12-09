@@ -1,11 +1,6 @@
-// The shop structure, "flame.shop/1" (game/mods/campaign-shops/docs/shop.md): a keeper, where the shop is, how it sells (its `way`: in the
-// keeper's talk, or the game's own shelf) and its offers, each an item (the campaign's tier or the game's own item), how
-// many, its price, its stock and the flags it waits for; a shelf's offer also the game's goods set out for it.
 import { At, FLAG, GAME_NAME, ID, boxed, list, localized, number, object, optional, readFile, text, } from "../data/read.js";
 export const WAYS = ["talk", "shelf"];
-/** One of the game's actors by name (its first letter a capital), not one of the campaign's ids (lower case). */
 const GAME_ACTOR = /^[A-Z][A-Za-z0-9_]{0,62}$/;
-/** The highest `slot`: the game's keepers have eight goods (0 to 7); a list of more is a mod's. */
 const SLOTS = 31;
 function readOffer(v, at, way) {
     const o = object(v, at, ["item", "name", "count", "price", "stock", "requires", "needs", "goods", "slot", "tag"]);
@@ -53,7 +48,6 @@ function readShop(o, at) {
     const map = optional(o, "map", at, (x, a) => text(x, a, { pattern: /^[A-Za-z][A-Za-z0-9_-]{0,63}$/ }));
     const greeting = optional(o, "greeting", at, (x, a) => boxed(localized(x, a), a));
     if (way === "shelf") {
-        // (the game's shelf: its own shopkeeper, placed in a campaign map's scene with the goods; its talk is the game's)
         if (keeper === undefined || !GAME_ACTOR.test(keeper))
             at.field("keeper").fail("wants the game's shopkeeper of the shelf (Npc_Goron_011_Shop_Child): its talk and its list of goods sell");
         if (map === undefined)
@@ -82,7 +76,6 @@ function readShop(o, at) {
     };
 }
 export const SHOP = { structure: "shop", current: 1, migrate: {}, read: readShop };
-/** One shop file read: its value as JSON, its path for the messages. */
 export function readShopFile(file, value) {
     return readFile(SHOP, file, value);
 }

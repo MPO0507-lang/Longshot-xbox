@@ -1,5 +1,3 @@
-// What a step, a battle or a seek gives (an item, by a tier's id or the game's name, and rupees), as the campaign's
-// data writes it: one reader for every system that gives.
 import { GAME_NAME, ID, number, object, optional, text } from "../data/read.js";
 export function itemName(v, at) {
     const s = text(v, at);

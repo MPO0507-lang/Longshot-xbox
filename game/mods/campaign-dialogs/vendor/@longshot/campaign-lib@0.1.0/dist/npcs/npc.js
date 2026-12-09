@@ -1,12 +1,5 @@
-// The NPC structure, "flame.npc/2" (game/mods/campaign-npcs/docs/npc.md): a character of the campaign, its look (a game character it is
-// a copy of), its name, its day across the maps (where it is from each hour, standing or walking), and what talking to
-// it does. Shared code of the NPCs submod: the campaign's dialogs, quests and scenes read the NPCs with it.
 import { GAME_NAME, ID, list, localized, number, object, optional, path, readFile, text, } from "../data/read.js";
-// (a day's map of the campaign's own, `campaignMap`: there the runtime spawns the NPC (src/present.ts), at the map's
-// own positions (its scene's metres, y up, lifted as the map is), as the game's schedules cannot be written into a
-// mod's map yet)
 import { campaignMap } from "../maps/names.js";
-/** A path drawn in a map: its name (map.ts `WalkPath`). */
 const PATH_NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const SOUND = [".wav", ".ogg"];
 function readWorkSound(v, at) {
@@ -127,7 +120,6 @@ function readMove(v, at) {
     return { play: text(o.play, at.field("play"), { pattern: STATE }), speed: number(o.speed, at.field("speed"), { min: 0.2, max: 12 }) };
 }
 function readTalk(v, at) {
-    // ("says" was here: an NPC's words are its dialog's now, data/npcs/<id>/dialog.json)
     const o = object(v, at, ["shop", "minigame"]);
     const shop = optional(o, "shop", at, (x, a) => text(x, a, { pattern: ID }));
     const minigame = optional(o, "minigame", at, (x, a) => text(x, a, { pattern: ID }));
@@ -143,7 +135,6 @@ function readNpc(o, at) {
     if (age !== "child" && age !== "adult")
         return at.field("age").fail('wants "child" or "adult"');
     const all = list(o.day, at.field("day"), { min: 1, max: 16 });
-    // (a hiding: its seek named; its places are the seek's, added once the seeks are read)
     const hides = all.flatMap((x, i) => (x !== null && typeof x === "object" && !Array.isArray(x) && "hide" in x ? [i] : []));
     if (hides.length > 1)
         at.field("day").index(hides[1]).fail("hides twice: one seek a day");
@@ -154,7 +145,6 @@ function readNpc(o, at) {
     if (!raw.length)
         at.field("day").fail("only hides: wants its own place too, where it is when not hiding");
     const day = raw.map((x, i) => readAction(x, at.field("day").index(all.indexOf(x)), raw.length === 1));
-    // (two actions may start at one hour when their `while` tells them apart: one held while a flag is set, one while not)
     const apart = (x, y) => !!x.while && !!y.while && x.while.flag === y.while.flag && !x.while.not !== !y.while.not;
     for (let i = 1; i < day.length; i++) {
         if (day[i].at < day[i - 1].at || (day[i].at === day[i - 1].at && !apart(day[i], day[i - 1]))) {
@@ -169,7 +159,6 @@ function readNpc(o, at) {
     for (const a of day)
         maps.set(a.map, [...(maps.get(a.map) ?? []), a]);
     for (const [map, acts] of maps) {
-        // (what the game's schedule of one character in one map holds: one path, 9 places, 10 actions)
         if (acts.filter((a) => "walk" in a || "path" in a).length > 1)
             at.field("day").fail(`walks two paths in ${map}: one a map`);
         if (acts.filter((a) => "go" in a).length > 9)
@@ -205,8 +194,6 @@ function readNpc(o, at) {
         ...(moves !== undefined ? { moves } : {}),
     };
 }
-/** Version 1's `talk.says`: its words are the NPC's dialog's now (data/npcs/<id>/dialog.json), not carried over; a talk that only
- *  said something is gone. */
 function fromV1(o) {
     const talk = o.talk;
     if (talk === null || typeof talk !== "object" || Array.isArray(talk))
@@ -219,16 +206,11 @@ export const NPC = { structure: "npc", current: 2, migrate: { 1: fromV1 }, read:
 export function readNpcFile(file, value) {
     return readFile(NPC, file, value);
 }
-/** How the runtime reads a campaign flag by its id (the flags submod's client); until it says, every flag reads unset
- *  (the content stage). Each mod running this file has its own: the NPCs submod's entry and the campaign's each say. */
 let flagSet = () => false;
 export function readFlagsWith(read) {
     flagSet = read;
 }
-/** Whether an action holds now by its `while`. */
 export const holdsNow = (a) => !a.while || flagSet(a.while.flag) !== Boolean(a.while.not);
-/** What its day has it do at this hour: of the actions holding now (their `while`), the last started by then (the
- *  last of the day before the first); all of them when none holds. */
 export function actionAt(npc, hour) {
     const day = npc.day.filter(holdsNow);
     const of = day.length ? day : npc.day;
@@ -238,5 +220,4 @@ export function actionAt(npc, hour) {
             a = x;
     return a;
 }
-/** The maps of its day, in the order first gone to. */
 export const mapsOf = (npc) => [...new Set(npc.day.map((a) => a.map))];

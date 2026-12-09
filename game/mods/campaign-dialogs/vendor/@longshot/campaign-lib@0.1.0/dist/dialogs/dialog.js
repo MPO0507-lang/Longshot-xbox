@@ -1,16 +1,9 @@
-// The dialog structure, "flame.dialog/2" (game/mods/campaign-dialogs/docs/dialog.md): what an NPC says, as triggers (the moments it speaks:
-// a quest's step done or waiting, flags set, the hours, the place of its day it is at, items Link has or lacks, a mask
-// he wears, or
-// nothing, its everyday words), each a list of inquiries (the lines it says in turn: a text, and with it a sound and an
-// animation of the NPC's own), said a number of times at most (`uses`), and what saying it does (items and rupees given,
-// flags set or cleared).
 import { FLAG, ID, boxed, list, localized, number, object, optional, path, readFile, text } from "../data/read.js";
 import { itemName, readGift } from "../items/gift.js";
 import { prizeFlag } from "../minigames/catalog.js";
 const SOUND = [".wav", ".ogg"];
 const CLIP = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const STEP = /^[a-z][a-z0-9]*(-[a-z0-9]+)*\/[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
-/** An hour of the day, 0 up to 24 (midnight, the day's end: "24:00", nothing past it). */
 function readHour(v, at) {
     if (typeof v === "number")
         return number(v, at, { min: 0, max: 24 });
@@ -20,7 +13,6 @@ function readHour(v, at) {
     return Number(m[1]) + Number(m[2]) / 60;
 }
 function readInquiry(v, at) {
-    // (a bare text is an inquiry of that text alone)
     if (typeof v === "string")
         return { text: boxed(localized(v, at), at) };
     const o = object(v, at, ["text", "sound", "animation", "expression"]);
@@ -46,9 +38,6 @@ function readWhen(v, at) {
     const flags = optional(o, "flags", at, readFlags);
     const unset = optional(o, "unset", at, readFlags);
     const hours = optional(o, "hours", at, (x, a) => {
-        // (midnight is one hour, written 0 or 24: read as 0 where the hours start and 24 where they end, so "from
-        // midnight" and "to midnight" both hold as written. From midnight to midnight the other way round, 24 to 0, is no
-        // time at all: refused, as two hours that are the same)
         const [f, t] = list(x, a, { min: 2, max: 2 }).map((h, i) => readHour(h, a.index(i)));
         if (f === t || (f === 24 && t === 0))
             a.fail("wants two different hours");
@@ -146,7 +135,6 @@ function readDialog(o, at) {
         triggers,
     };
 }
-/** Version 1's `once: true` is `uses: 1`. */
 function fromV1(o) {
     if (!Array.isArray(o.triggers))
         return o;
@@ -162,9 +150,7 @@ export const DIALOG = { structure: "dialog", current: 2, migrate: { 1: fromV1 },
 export function readDialogFile(file, value) {
     return readFile(DIALOG, file, value);
 }
-/** The count of a trigger's times said (a trigger of `uses`). */
 export const saidFlag = (d, t) => `:said.${d.id}.${t.id}`;
-/** Whether `when` holds at `m`. */
 export function holds(when, m) {
     if (when.step !== undefined && !m.done.includes(when.step))
         return false;
@@ -196,8 +182,6 @@ export function holds(when, m) {
         return false;
     return true;
 }
-/** The triggers said at `m` (`shown`: in the NPC's show, its `when.shown` ones; else in its talk, the others), in order: every one that holds whose step is done now (a talk that does two quests' steps
- *  says both), else the first that holds; one said its `uses` times already is passed over. */
 export function pick(d, m, shown = false) {
     const fresh = d.triggers.filter((t) => (t.when.shown !== undefined) === shown && !(t.uses > 0 && m.count(saidFlag(d, t)) >= t.uses) && holds(t.when, m));
     const steps = fresh.filter((t) => t.when.step !== undefined);
@@ -205,34 +189,19 @@ export function pick(d, m, shown = false) {
         return steps;
     return fresh.length ? [fresh[0]] : [];
 }
-/** The names the content part gives a dialog's pieces in the game, and the runtime reads: by the dialog's place `d`
- *  among the campaign's (sorted by file) and each trigger's place `k` among all of theirs. Content flags and flow ids
- *  are letters and digits, 24 at most. */
 export const names = {
-    /** Set while Link stands by the NPC and this trigger is the one to say: the NPC's talk takes its branch. */
     say: (k) => `Say${k}`,
-    /** Set by the talk as the line shows (its sound and face are the runtime's). */
     line: (k, i) => `Line${k}n${i}`,
-    /** Set by the talk as its last line closes. */
     done: (d) => `Done${d}`,
-    /** Set by the NPC's show (its `when.shown` triggers' own event) as its last line closes. */
     shownDone: (d) => `Shown${d}`,
-    /** Set by a talk that ended with nothing done: a question answered no, or yes without the fee. */
     off: (d) => `Off${d}`,
-    /** Set by a talk with no trigger to say (it ends at once). */
     quiet: "Quiet",
-    /** The line's message label, in the campaign's talk file. */
     label: (dialog, t, i) => `${dialog.id}_${t.id}_${i}`,
-    /** An answer's label: the game names a question's answers by number, a label of four digits in the question's own
-     *  file (`ChoiceLabel1` 7: "0007"). `n` from 1, each question's two in a row. */
     answer: (n) => String(n).padStart(4, "0"),
 };
-/** Every line a trigger may say, each by its place `i` (its flag `Line<k>n<i>`, its label): its inquiries, then its
- *  question's `declined` lines, then its `short` ones. */
 export function spoken(t) {
     return [...t.inquiries, ...(t.ask?.declined ?? []), ...(t.ask?.short ?? [])];
 }
-/** Each dialog's triggers with their place among all the campaign's (`k`), in order. */
 export function numbered(dialogs) {
     let k = 0;
     return dialogs.map((dialog, d) => ({ d, dialog, triggers: dialog.triggers.map((t) => ({ k: k++, t })) }));

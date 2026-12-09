@@ -1,12 +1,5 @@
-// The ways between the campaign's maps, for an NPC going from one map to another (the user's rule, 2026-12-08: an NPC
-// walks out of the map it is in by its way toward the other, and walks into the other from the way it came, as the
-// game's villagers leave and enter by their doors). Each map's exits (a loading zone to another map's arrival), its
-// arrivals and its seams (a joined map's box), placed in the game. The maps submod reads them with the maps and hands
-// them over (laid.ts); `setWays` keeps them for this mod. Shared code.
 import { placed } from "./places.js";
-/** A box's place on its ground (its centre, at its bottom). */
 const ground = (b) => [b.position[0], b.position[1] - b.size[1] / 2, b.position[2]];
-/** Each map's ways, its places set (`setPlaces`) first. */
 export function waysOf(maps) {
     return maps.map((m) => [
         m.data.id,
@@ -18,18 +11,13 @@ export function waysOf(maps) {
     ]);
 }
 let ways = new Map();
-/** The maps' ways, as the maps submod laid them. */
 export function setWays(w) {
     ways = new Map(w);
 }
-/** The maps a map's exits and seams lead to. */
 const next = (m) => {
     const w = ways.get(m);
     return w ? [...w.exits.map((e) => e.to), ...w.seams.map((s) => s.to)] : [];
 };
-/** The maps on the shortest way from `from` to `to`, both ends in it, `next` giving the maps each one leads to; null
- *  when there is none. (A kid found in the mine goes home to the hideout through Emberfall: out of the mine toward
- *  Emberfall first.) */
 export function shortestWay(next, from, to) {
     if (from === to)
         return [from];
@@ -52,10 +40,7 @@ export function shortestWay(next, from, to) {
     }
     return null;
 }
-/** The maps on the shortest way between two campaign maps over their exits and seams. */
 const mapsBetween = (from, to) => shortestWay(next, from, to);
-/** Where an NPC leaves `from` toward `to`: its exit to the next map on the way there, else its seam to it, else null
- *  (no way between them). */
 export function wayOut(from, to) {
     const w = ways.get(from);
     const hop = mapsBetween(from, to)?.[1];
@@ -63,9 +48,6 @@ export function wayOut(from, to) {
         return null;
     return w.exits.find((e) => e.to === hop)?.at ?? w.seams.find((s) => s.to === hop)?.at ?? null;
 }
-/** Where an NPC comes into `to` from `from` (by the map before `to` on the way from `from`, when they do not join): the
- *  arrival that map's exit to it names, else its seam to that map, else its arrival named after that map
- *  (`FromEmberMine`), else null. */
 export function wayIn(to, far) {
     const w = ways.get(to);
     const way = mapsBetween(far, to);

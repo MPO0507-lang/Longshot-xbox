@@ -1,11 +1,7 @@
-// An NPC's voice (its npc.json's `voice`), played on its copy in the map Link is in, or where Link is when its copy is
-// not there: when Link talks to it (the campaign's debug page's Talk). Shared code: the sounds it loads are the
-// importer's (its module state its own), nothing at import.
 import audio from "longshot/audio";
 import * as log from "longshot/log";
 import { copyHere } from "./present.js";
 const voices = new Map();
-/** Its voice played on its copy (or where Link is, when its copy is not in this map). */
 export function speak(npc) {
     if (!npc.voice)
         return;

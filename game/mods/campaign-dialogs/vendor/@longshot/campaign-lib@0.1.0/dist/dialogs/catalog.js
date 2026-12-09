@@ -1,20 +1,9 @@
-// The dialogs system's catalog: the campaign's dialogs read through the data API, each in its NPC's folder
-// (data/npcs/<npc>/dialog.json, beside its npc.json), each checked against the NPCs and quests it names: its NPC is
-// the campaign's and the folder's (one dialog an NPC, its id the folder's name too), each step it names is that NPC's
-// step of a quest, each action of its day an action of the NPC's, each item a tier of the campaign's (when the reader
-// is given the items), its sounds are in its folder, every step of a campaign NPC's is said by its NPC's dialog, and
-// an NPC that sells or hosts in its talk has the dialog (and the question) its talk needs.
 import files from "../data/files.js";
 import { At, assetFiles, dataDir, parsed } from "../data/read.js";
 import { NPCS } from "../npcs/catalog.js";
 import { readDialogFile } from "./dialog.js";
-/** Where the dialogs are: each NPC's folder (`dialog.json` beside its `npc.json`), as this mod reads it (`dataDir`: read
- *  when called, once a submod has said it is anchored at the data folder). */
 export const dialogsDir = () => dataDir(NPCS);
-/** A name the data writes in lower case is the campaign's own (a tier's id); the game's are written as the game does. */
 const OWN = /^[a-z]/;
-/** A reader run to its end at once (the content stage), or a frame between its files (`pause`: the runtime's start,
- *  each step within the 5 ms a callback may run). */
 function runAll(g) {
     for (;;) {
         const r = g.next();
@@ -30,12 +19,9 @@ async function runSpread(g, pause) {
         await pause();
     }
 }
-/** The campaign's dialogs, read and checked. `read`, `exists` and `list` are the campaign's files (a test hands its
- *  own: a dialog of its words, with no campaign to list). */
 export function readDialogs(known, read = files.textSync, exists = files.exists, list = files.list) {
     return runAll(dialogsRead(known, read, exists, list));
 }
-/** `readDialogs`, a frame between its dialogs (the runtime's start). */
 export function readDialogsSpread(known, read, pause) {
     return runSpread(dialogsRead(known, read, files.exists, files.list), pause);
 }
@@ -47,8 +33,6 @@ function* dialogsRead(known, read, exists, list) {
     for (const file of assetFiles(list, dialogsDir(), "dialog")) {
         const d = readDialogFile(file, parsed(file, read(file)));
         const at = new At(file);
-        // (an item named in lower case is a tier of the campaign's: a name that is none is asked of the game at each pick,
-        // which knows no such item)
         const tier = (name, where) => {
             if (tiers && OWN.test(name) && !tiers.has(name))
                 where.fail(`"${name}" is no tier of the campaign's items`);
@@ -63,12 +47,8 @@ function* dialogsRead(known, read, exists, list) {
         if (other)
             at.field("npc").fail(`${other} is "${d.npc}"'s dialog already: one dialog an NPC`);
         byNpc.set(d.npc, file);
-        // (its id names its lines' labels and its triggers' counts, `:said.<id>.<trigger>`: its folder's name, as its
-        // NPC's, so no two dialogs share one)
         if (d.id !== folder)
             at.field("id").fail(`a dialog's id is its folder's name: "${folder}", not "${d.id}"`);
-        // (the game's show plays the NPC's one show: it does not say which item was shown, so the triggers said there
-        // answer one item)
         const shown = [...new Set(d.triggers.flatMap((t) => (t.when.shown !== undefined ? [t.when.shown] : [])))];
         if (shown.length > 1)
             at.field("triggers").fail(`answers ${shown.length} items shown (${shown.join(", ")}): an NPC's show answers one item (its triggers may differ by their other requirements)`);
@@ -80,7 +60,6 @@ function* dialogsRead(known, read, exists, list) {
                     continue;
                 if (!steps.has(s))
                     ta.field("when").field(k).fail(`no step "${s}" in data/quests`);
-                // (a step done by itself (no NPC) may be waited on by any NPC: its words while the quest waits on it)
                 else if (steps.get(s) !== d.npc && !(k === "waiting" && steps.get(s) === null))
                     ta.field("when").field(k).fail(`"${s}" is ${steps.get(s) ?? "no NPC"}'s step, not ${d.npc}'s`);
             }
@@ -95,7 +74,6 @@ function* dialogsRead(known, read, exists, list) {
             }
             if (t.when.won !== undefined && t.ask)
                 ta.field("ask").fail("a minigame's prize is given, not asked for");
-            // (a prize is owed until its trigger is said: one passed over once used would leave it owed for good)
             if (t.when.won !== undefined && t.uses > 0)
                 ta.field("uses").fail("a minigame's prize is told each time it is won: no uses");
             for (const name of Object.keys(t.when.has ?? {}))
@@ -122,8 +100,6 @@ function* dialogsRead(known, read, exists, list) {
         out.push({ file, d });
         yield;
     }
-    // (an NPC that sells or hosts in its talk: its sale follows its dialog's words and a round its question's yes, so
-    // without them its shop or its minigame is never reached, with nothing said of it)
     for (const npc of known.npcs) {
         if (!npc.talk)
             continue;
@@ -136,7 +112,6 @@ function* dialogsRead(known, read, exists, list) {
             where.field("triggers").fail(`${npc.id} ${what}: a round starts at the yes of a question, so one of its triggers asks ("ask"), on no quest step`);
         }
     }
-    // (a step of a campaign NPC's with nothing said: its NPC would do it in silence)
     for (const [s, npc] of steps) {
         if (npc === null || !known.npcs.some((n) => n.id === npc))
             continue;
