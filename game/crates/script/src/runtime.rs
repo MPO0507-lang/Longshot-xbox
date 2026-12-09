@@ -1435,8 +1435,10 @@ mod tests {
     /// The entry `src` runs to its end (its own checks throw on a wrong answer).
     fn entry_passes(src: &str) {
         let (m, r) = with_entry(src);
-        assert_eq!(r, Ok(()), "{:?}", m.last_error.borrow());
+        let why = format!("{:?}", m.last_error.borrow());
+        // (destroyed before the assert, so a failing test leaves no runtime with the watchdog)
         m.destroy();
+        assert_eq!(r, Ok(()), "{why}");
     }
 
     // Most of Array.prototype's C walks a length with no step of the interpreter, so no budget stops it before it
@@ -1516,6 +1518,42 @@ mod tests {
         entry_passes(
             "let e = null; try { Array.prototype.join.call('x'.repeat(2 ** 23)); } catch (x) { e = x; }\n\
              if (!(e instanceof RangeError)) throw new Error('walked: ' + e);\n",
+        );
+    }
+
+    #[test]
+    fn the_proxy_around_a_mods_answers_to_none_of_its_traps() {
+        // (the language checks a trap's answer against the Proxy's target: around the mod's own Proxy, a fixed length of
+        // 1.5 was refused, and the mod's descriptor trap asked after a write that had worked)
+        entry_passes(
+            "const t = { 0: 'a' }; Object.defineProperty(t, 'length', { value: 1.5 });\n\
+             if (Array.prototype.join.call(new Proxy(t, {}), '-') !== 'a') throw new Error('a fixed length of 1.5');\n\
+             const a = [0];\n\
+             const p = new Proxy(a, {\n\
+               set(o, k, v) { o[k] = v; return true; },\n\
+               getOwnPropertyDescriptor(o, k) { if (k === '0') throw new Error('asked after the write'); return Reflect.getOwnPropertyDescriptor(o, k); },\n\
+             });\n\
+             Array.prototype.fill.call(p, 7, 0, 1);\n\
+             if (a[0] !== 7) throw new Error('not written');\n\
+             const s = Array.prototype.slice.call(new Proxy([1, 2, 3], {}), 1);\n\
+             if (!Array.isArray(s) || s.join() !== '2,3') throw new Error('sliced: ' + s);\n\
+             class Mine extends Array {}\n\
+             if (!(Array.prototype.slice.call(new Proxy(Mine.from([1, 2]), {}), 1) instanceof Mine)) throw new Error('the species of a Proxy');\n",
+        );
+    }
+
+    #[test]
+    fn a_long_string_search_walks_the_length_it_read() {
+        // (the search for a string past 4,096 characters, done here: a whole length, read once)
+        entry_passes(
+            "const needle = 'x'.repeat(5000);\n\
+             const half = new Proxy({ 0: needle, get length() { return 1.5; } }, {});\n\
+             if (Array.prototype.lastIndexOf.call(half, needle) !== 0) throw new Error('a length of 1.5');\n\
+             if (Array.prototype.indexOf.call(half, needle) !== 0 || !Array.prototype.includes.call(half, needle)) throw new Error('not found');\n\
+             let reads = 0;\n\
+             const grows = new Proxy({ 0: needle, 2: needle, get length() { return reads++ ? 3 : 1; } }, {});\n\
+             const i = Array.prototype.lastIndexOf.call(grows, needle);\n\
+             if (i !== 0 || reads !== 1) throw new Error('found at ' + i + ' after ' + reads + ' reads');\n",
         );
     }
 
