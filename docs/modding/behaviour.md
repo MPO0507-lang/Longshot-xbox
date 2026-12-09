@@ -46,7 +46,9 @@ usual way. At most 64 a mod.
 - **a game's type**: `attach("Enemy_Octorok", flee)` (or the component's name). It returns `{ off() }`, which detaches it
   and drops its states.
 
-The actors there when it is attached get `onSpawn` then; those that appear later, at their first frame.
+The actors there when it is attached get `onSpawn` then; those that appear later, at their first frame. If one of
+those `onSpawn` throws, the others still run and `attach()` (or `component()`) throws the first throw after: the
+component stays attached, and `attach()` called again returns its `{ off() }`.
 
 **The callbacks** are given the actor (`a`: its snapshot this frame for `onSpawn` and `onUpdate`, with `position`,
 `life`, `maxLife`...; the event for the others: every one has `actor`, `key` and `type`), its state (`s`) and:
@@ -190,8 +192,9 @@ query("M1a2b3c4d.Near", () => near);                     // true or false, once 
 ```
 
 - `call(flag, fn)`: a tree's node that sets your flag (`OneShotSetNonStructGameDataBool`, or `...Int` for an `int` flag)
-  calls `fn(value)` at the next frame's serial point, and the flag is set back to 0 so the next set is heard too. The sets
-  of one frame are one call, and no actor is passed. Needs `state.read` and `state.write`.
+  calls `fn(value)` at the next frame's serial point, and the flag is set back to 0 so the next set is heard too (in an
+  event or a pause the game writes no flag: it is set back once the game is in play again, and a set before then is not
+  heard). The sets of one frame are one call, and no actor is passed. Needs `state.read` and `state.write`.
 - `query(flag, fn)`: once a frame `fn()` answers `true`, `false` or a whole number, written to your flag when it holds
   another; a tree's query of a game flag (`QueryGetNonStructGameDataBool` or `...Int`) pointed at your flag with a
   `patch` reads it, a frame late. One answer for every actor: an answer for each actor is not yet. Needs `state.write`.

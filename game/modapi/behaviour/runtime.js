@@ -123,8 +123,8 @@
       return;
     try {
       run(componentsOf(rec.type).map((c) => () => {
-        if (c.def.onRemoved && rec.states.has(c.name))
-          c.def.onRemoved(e, rec.states.get(c.name));
+        if (c.def.onRemoved && rec.last.has(c.name))   // (the component ran for it: its state, made now if no callback made it)
+          c.def.onRemoved(e, stateOf(rec, c));
       }));
     } finally {
       live.delete(e.key);   // (its state dropped)
@@ -233,8 +233,7 @@
     t.names.push(name);
     watchUpdate();
     if (defs.has(name))
-      for (const info of A.list({ type }))
-        spawnOne(info, defs.get(name));
+      run(A.list({ type }).map((info) => () => spawnOne(info, defs.get(name))));
   }
   // a component newly attached to an actor already there: its own onSpawn only
   function spawnOne(info, c) {
@@ -286,15 +285,21 @@
       throw limitError("component()", "a mod has at most " + COMPONENTS + " components");
     const c = freeze({ name, def: freeze(ObjectC.assign({}, def)), rate });
     defs.set(name, c);
-    // (the types the mod's content attached it to, now that it exists)
+    // (the types the mod's content attached it to, now that it exists; each attach and each actor's onSpawn run though
+    //  one throws, the first throw thrown at the end)
+    const todo = [];
     for (const pair of native.attached())
       if (pair[1] === name)
-        attachOne(pair[0], name);
+        todo.push(() => attachOne(pair[0], name));
     for (const [type, t] of types)
       if (t.names.includes(name))
         for (const info of A.list({ type }))
-          spawnOne(info, c);
-    watchUpdate();
+          todo.push(() => spawnOne(info, c));
+    try {
+      run(todo);
+    } finally {
+      watchUpdate();
+    }
     return freeze({ name });
   }
 
@@ -338,6 +343,34 @@
     return freeze({ off, [typeof SymbolC.dispose === "symbol" ? SymbolC.dispose : "dispose"]: off });
   }
 
+  // a call's flag set back to 0; out of play the game writes nothing (set is false), so again at each game.update in
+  // play until it is (else the flag stays at 1, and a tree's next set changes nothing: no call heard again)
+  const unset = new Set();
+  let unsetSub = null;
+  function watchUnset() {
+    if (unset.size && !unsetSub) {
+      unsetSub = G.update.on(() => {
+        if (G.state()?.mode === "play")   // (out of play every set is refused: none tried)
+          run([...unset].map((n) => () => backToZero(n)));
+      });
+    } else if (!unset.size && unsetSub) {
+      unsetSub.off();
+      unsetSub = null;
+    }
+  }
+  function backToZero(name) {
+    let took = false;
+    try {
+      took = G.flags.set(name, 0) !== false;
+    } finally {
+      if (took)
+        unset.delete(name);
+      else
+        unset.add(name);   // (refused, or a throw such as the frame's writes full: tried again)
+      watchUnset();
+    }
+  }
+
   function call(name, fn) {
     name = flagOf("call()", name);
     if (typeof fn !== "function")
@@ -355,7 +388,7 @@
       try {
         fn(e.value);
       } finally {
-        G.flags.set(name, 0);
+        backToZero(name);
       }
     }, { flag: name });
     calls.set(name, { fn, sub });
@@ -366,6 +399,8 @@
       done = true;
       sub.off();
       calls.delete(name);
+      unset.delete(name);   // (the flag is the mod's again: no late write of 0)
+      watchUnset();
     });
   }
 

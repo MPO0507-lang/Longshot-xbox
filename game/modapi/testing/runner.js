@@ -253,9 +253,14 @@
       return [...a].every(([k, v]) => b.has(k) && same(v, b.get(k), seen));
     }
     if (ArrayBuffer.isView(a) || a instanceof ArrayBuffer) {
-      const x = new Uint8Array(a.buffer ?? a), y = new Uint8Array(b.buffer ?? b);
+      // (a view's own bytes, not the whole buffer under it)
+      const bytes = (v) => ArrayBuffer.isView(v) ? new Uint8Array(v.buffer, v.byteOffset, v.byteLength) : new Uint8Array(v);
+      const x = bytes(a), y = bytes(b);
       return x.length === y.length && x.every((v, i) => v === y[i]);
     }
+    // (an Error's name and message are its own but not enumerable: compared as Node does)
+    if (a instanceof Error && (a.name !== b.name || a.message !== b.message))
+      return false;
     const ka = Object.keys(a), kb = Object.keys(b);
     if (ka.length !== kb.length)
       return false;
@@ -278,9 +283,12 @@
         return false;
       return want.call({}, err) === true;
     }
-    if (want && typeof want === "object")
-      return Object.keys(want).every((k) => want[k] instanceof RegExp && typeof err[k] === "string"
+    if (want && typeof want === "object") {
+      // (an Error expected: its name and message too, which are not enumerable)
+      const keys = Object.keys(want).concat(want instanceof Error ? ["name", "message"] : []);
+      return keys.every((k) => want[k] instanceof RegExp && typeof err[k] === "string"
         ? want[k].test(err[k]) : same(err[k], want[k]));
+    }
     return false;
   }
   const assert = function ok(value, message) {
