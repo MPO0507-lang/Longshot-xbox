@@ -47,15 +47,23 @@ fs::Ring<fs::kRing> ring;   // (ring_mu)
 std::atomic<int64_t> render_ns{0};   // (the game's thread's time in the renderer's entries so far: FpsRender)
 std::atomic<int> made_last{0};       // (XeSS-FG's made frames at the last present: shown beside the game's)
 thread_local int render_depth = 0;
+std::atomic<int64_t> waited_ns[fps_stats::kParts] = {};   // (FpsWait's waits so far by part: the present's, d3d_present.cpp)
 }  // namespace
 
 void fps_presented() {
-    static int64_t last_at = 0, last_render = 0, last_gpu = 0;
+    static int64_t last_at = 0, last_render = 0, last_gpu = 0, last_waited[fs::kParts] = {};
     const int64_t now = fps_clock(), r = render_ns.load(std::memory_order_relaxed), g = d3d::gpu_time_total();
+    double waited[fs::kParts] = {};   // (ms since the frame before; inside the renderer's entries, so taken out of its time)
+    double waits = 0;
+    for (int p = 0; p < fs::kParts; p++) {
+        const int64_t w = waited_ns[p].load(std::memory_order_relaxed);
+        waited[p] = std::max<int64_t>(0, w - last_waited[p]) / 1e6, waits += waited[p], last_waited[p] = w;
+    }
     if (last_at && now > last_at) {
         fs::Frame f;
         f.at_ns = now;
-        fs::split(f, (now - last_at) / 1e6, (r - last_render) / 1e6, 0, 0);
+        fs::split(f, (now - last_at) / 1e6, std::max(0.0, (r - last_render) / 1e6 - waits), waited[fs::kGpuWait],
+                  waited[fs::kPace], waited[fs::kWaitRender], waited[fs::kWaitGpu], 0, 0, waited[fs::kWaitMain]);
         f.gpu_ms = (float)std::max(0.0, (g - last_gpu) / 1e6);
         std::lock_guard<std::mutex> lk(ring_mu);
         ring.push(f);
@@ -67,7 +75,9 @@ fps_stats::Frame fps_last_frame() {
     std::lock_guard<std::mutex> lk(ring_mu);
     return ring.size() ? ring.back(0) : fs::Frame{};
 }
-void fps_wait(int, int64_t) {}
+void fps_wait(int part, int64_t ns) {
+    if (part >= 0 && part < fs::kParts && ns > 0) waited_ns[part].fetch_add(ns, std::memory_order_relaxed);
+}
 int fps_gpu_wait_kind() { return 0; }
 void fps_render_thread() {}
 bool fps_render_thread_on() { return false; }
@@ -179,10 +189,24 @@ int stats_fill(LsFrameStats* out, int detail) {
     *out = LsFrameStats{};
     out->size = sizeof *out;
     out->layout = LS_CAPS_LAYOUT;
-    const int level = fs::level_of(detail & 15);
-    out->detail = (uint32_t)(level | (detail & LS_STATS_RENDER));
-    mkwvk::fps_level_now.store(level, std::memory_order_relaxed);
+    // (the level the answer is at: the most any reader asked within the last second, as gpu/vk/vk_stats.cpp: the graph's
+    //  and the footer's reads ask with 0, "nothing more", and still want the counter's columns and names)
+    static std::atomic<int> asked{0};
+    static std::atomic<int> held{0};             // (what the second before asked)
+    static std::atomic<int64_t> window_at{0};
     const int64_t now = mkwvk::fps_clock();
+    if (int64_t at = window_at.load(std::memory_order_relaxed);
+        (now - at >= fs::kSecond || now < at) && window_at.compare_exchange_strong(at, now, std::memory_order_relaxed))
+        held.store(asked.exchange(0, std::memory_order_relaxed), std::memory_order_relaxed);
+    if (detail > 0) {
+        int was = asked.load(std::memory_order_relaxed), want;
+        do want = std::max(was & 15, detail & 15) | ((was | detail) & LS_STATS_RENDER);
+        while (want != was && !asked.compare_exchange_weak(was, want, std::memory_order_relaxed));
+    }
+    const int a = asked.load(std::memory_order_relaxed), h = held.load(std::memory_order_relaxed);
+    const int level = fs::level_of(std::max(a & 15, h & 15));
+    out->detail = (uint32_t)(level | ((a | h) & LS_STATS_RENDER));
+    mkwvk::fps_level_now.store(level, std::memory_order_relaxed);
     std::lock_guard<std::mutex> lk(mkwvk::ring_mu);
     const fs::Summary half = fs::summarize(mkwvk::ring, now, fs::kSecond / 2, level >= fs::kFrameTime ? fs::kLowWindow : 0);
     const int made = xefg_making() ? mkwvk::made_last.load(std::memory_order_relaxed) : 0;
