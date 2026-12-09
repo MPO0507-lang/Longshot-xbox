@@ -85,6 +85,9 @@ fn settle(r: &Resolution, promise: Promise, details: bool) {
 /// The resolution's end: its result kept, then the calls that waited for it settled (a call made from now on finds it
 /// done, as it looks under the same lock: [`Services::progress_answer`]).
 fn finish(r: &Resolution, result: Result<Resolved, String>) {
+    if let Err(why) = &result {
+        host_sys::log::warn(&format!("mods: longshot/progress: not available this run: {why}"));
+    }
     let _ = r.done.set(result);
     let waiting = std::mem::take(&mut *r.waiting.lock().unwrap_or_else(PoisonError::into_inner));
     for (promise, details) in waiting {
@@ -278,11 +281,12 @@ impl Services {
 
     /// The frame's part of the reads, and `changed` fired: after the frame's other events (order 35).
     pub(crate) fn progress_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
-        let listened = self.heard(scripts, EventId::ProgressChanged, "state.read");
+        let listened = self.heard(scripts, EventId::ProgressChanged, crate::bindings::Permission::StateRead);
         // (no mod listening and nothing under way: the frame's usual case reads nothing, the game's mode included; a
-        // save's change is still seen, by its serial, at the next read)
+        // save's change is still seen, by its serial, at the next read; the changes a read found while no listener could
+        // be told wait in `pending` for the next one, dropped if the save changes before)
         let p = self.progress.get_mut();
-        if !listened && p.reading.is_none() && p.pending.is_empty() {
+        if !listened && p.reading.is_none() {
             return;
         }
         let (serial, mode) = self.progress_save();
@@ -292,7 +296,7 @@ impl Services {
             p.reading = None;
             p.pending.clear();
         }
-        if mode != Some(true) || (!listened && p.reading.is_none() && p.pending.is_empty()) {
+        if mode != Some(true) || (!listened && p.reading.is_none()) {
             return;
         }
         let resolution = self.progress_resolution();
@@ -318,9 +322,13 @@ impl Services {
                 p.keep(c, r.flags, keys, now, serial, &mut changes);
             }
         }
-        if !changes.is_empty() && listened {
-            let payload = ProgressChange { frame: self.frame_no(), lines: changes }.to_value();
-            scripts.fire(main, self, EventId::ProgressChanged as u16, &payload, None);
+        if !changes.is_empty() {
+            if listened {
+                let payload = ProgressChange { frame: self.frame_no(), lines: changes }.to_value();
+                scripts.fire(main, self, EventId::ProgressChanged as u16, &payload, None);
+            } else {
+                p.pending = changes;
+            }
         }
     }
 

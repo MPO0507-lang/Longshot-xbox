@@ -725,7 +725,7 @@ impl Services {
         self.held_by_any_p(Permission::ItemsRead)
             && [EventId::ItemsChecked, EventId::ItemsChecksReset, EventId::ItemsGranted]
                 .into_iter()
-                .any(|ev| self.heard(scripts, ev, "items.read"))
+                .any(|ev| self.heard(scripts, ev, Permission::ItemsRead))
     }
 
     /// Apply changes in subscriptions made later in the frame, before the next game update.
