@@ -1024,6 +1024,7 @@ export default {
     game.enterMap("f")
       .setActor("k", { type: "Enemy_Keese", life: 2, maxLife: 2, position: { x: 1, y: 0, z: 0 } })
       .setActor("o", { type: "Enemy_Octorok", life: 8, maxLife: 8, position: { x: 2, y: 0, z: 0 } });
+    await game.frames(1);
     answer("isDead", { type: "Enemy_Keese" }, () => true);
     await game.frames(2);
     assert.deepEqual(game.answers("isDead"), { k: true });
