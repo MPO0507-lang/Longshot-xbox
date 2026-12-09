@@ -502,8 +502,9 @@ manifest's stamps). The launcher calls it for every version it installs; the ste
 Every download is an anonymous `GET` over https by the system's curl (Windows' own `System32\curl.exe`), redirects
 followed over https only; no token or cookie is sent, so none can follow a redirect to the forge's storage.
 `LONGSHOT_NO_CDN=1` (or `LONGSHOT_LAUNCHER_NO_CDN=1`) asks git.magicbean.dev alone. A file linked on the mirror that
-fails is asked of the forge's same path (edge first); `LONGSHOT_NO_MIRROR=1` (or `LONGSHOT_LAUNCHER_NO_MIRROR=1`) skips
-the mirror. It is cancellable (the progress
+fails is asked of the forge's same path (edge first); `LONGSHOT_NO_MIRROR=1` (or `LONGSHOT_LAUNCHER_NO_MIRROR=1`) skips the mirror, and so do the CDN switches: with those,
+git.magicbean.dev alone. The forge has 10 seconds to confirm a release taken from the mirror's list; one that doesn't
+answer in time, or answers other than 404, leaves it taken. It is cancellable (the progress
 window's Cancel in the builder's windows; a launcher ends the process, and the next fetch clears what was left). With
 `--output json` it says `fetch_progress` events, its `log` lines (which delta, why a fall back), then `fetched` or an
 `error` ([events](build-events.md#the-events)). Exit status 0 done, 1 stopped.
