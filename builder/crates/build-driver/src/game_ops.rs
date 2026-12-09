@@ -1007,7 +1007,8 @@ mod tests {
         assert_eq!(late.code, "late", "{}", late.text);
         drop(held);
         assert_eq!(std::fs::read_to_string(dir.join("trust.json")).unwrap(), had, "left as it was");
-        for bad in [json!("soon"), json!(-1), json!(1.5)] {
+        // (a time past what the system's clock can hold is refused, never a panic of the builder's channel)
+        for bad in [json!("soon"), json!(-1), json!(1.5), json!(u64::MAX)] {
             assert_eq!(b.trust(&dir, &ask(bad.clone()), &finds).map(|_| ()).unwrap_err().code, "bad_args", "{bad}");
         }
         b.trust(&dir, &ask(json!(now() + 60_000)), &finds).expect("made while the game waits");
