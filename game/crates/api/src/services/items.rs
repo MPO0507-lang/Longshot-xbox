@@ -1038,11 +1038,13 @@ impl Services {
         let Some(after) = game_core::gear::assignment(slot).filter(|after| after.age == before.age) else {
             return Ok(false);
         };
-        self.journal.borrow_mut().write(
-            main,
-            cx.mod_id,
-            Write::Native(NativeWrite::Equipment(NativeChange { before, after })),
-        );
+        if accepted || before != after {
+            self.journal.borrow_mut().write(
+                main,
+                cx.mod_id,
+                Write::Native(NativeWrite::Equipment(NativeChange { before, after })),
+            );
+        }
         Ok(accepted)
     }
 
@@ -1118,11 +1120,13 @@ impl ItemsApi for Services {
         let Some(after) = game_core::quick_select::selection().filter(|after| after.age == before.age) else {
             return Ok(false);
         };
-        self.journal.borrow_mut().write(
-            main,
-            cx.mod_id,
-            Write::Native(NativeWrite::Shortcut(NativeChange { before, after })),
-        );
+        if accepted || before != after {
+            self.journal.borrow_mut().write(
+                main,
+                cx.mod_id,
+                Write::Native(NativeWrite::Shortcut(NativeChange { before, after })),
+            );
+        }
         Ok(accepted)
     }
 

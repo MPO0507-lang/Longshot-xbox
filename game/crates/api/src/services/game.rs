@@ -566,11 +566,13 @@ impl PlayerApi for Services {
         let Some(before) = game_core::magic::read() else { return Ok(false) };
         let accepted = game_core::magic::refill();
         let Some(after) = game_core::magic::read() else { return Ok(false) };
-        self.journal.borrow_mut().write(
-            main,
-            cx.mod_id,
-            Write::Native(NativeWrite::Magic(NativeChange { before, after })),
-        );
+        if accepted || before != after {
+            self.journal.borrow_mut().write(
+                main,
+                cx.mod_id,
+                Write::Native(NativeWrite::Magic(NativeChange { before, after })),
+            );
+        }
         Ok(accepted)
     }
 
