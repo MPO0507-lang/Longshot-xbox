@@ -1,0 +1,16 @@
+{
+  "format": "flame.seek/1",
+  "x-fixture": "Made up for the tests: two hiders, five rupees once both are found.",
+  "id": "pair",
+  "name": "The Pair",
+  "hiders": [
+    { "npc": "kid-a", "found": ":found-a" },
+    { "npc": "kid-b", "found": ":found-b" }
+  ],
+  "spots": [
+    { "map": "yard", "at": [1, 0, 1] },
+    { "map": "yard", "at": [5, 0, 5] }
+  ],
+  "gives": [{ "rupees": 5 }],
+  "sets": [":PairFound"]
+}

@@ -1,0 +1,16 @@
+{
+  "format": "flame.minigame/1",
+  "x-fixture": "Made up for the tests: three rupees set out round Link at once, with no host.",
+  "id": "plain",
+  "name": "The Plain Round",
+  "kind": "dive",
+  "fee": 10,
+  "time": 10,
+  "origin": "player",
+  "targets": [
+    { "actor": "Obj_Rupee_Blue", "at": [3, 0, 0] },
+    { "actor": "Obj_Rupee_Blue", "at": [-3, 0, 0] },
+    { "actor": "Obj_Rupee_Blue", "at": [0, 0, 4] }
+  ],
+  "prizes": [{ "item": "Item_Heart" }, { "rupees": 20 }]
+}

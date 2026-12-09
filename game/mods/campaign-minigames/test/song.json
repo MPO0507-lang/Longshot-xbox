@@ -1,0 +1,80 @@
+{
+  "format": "flame.minigame/1",
+  "id": "test-dive",
+  "name": {
+    "en": "The Ember Pool Dive",
+    "fr": "La Plongée du bassin de braise"
+  },
+  "kind": "dive",
+  "host": "diver",
+  "map": "ember-mine",
+  "fee": 10,
+  "time": 45,
+  "origin": "map",
+  "targets": [
+    {
+      "actor": "Obj_Rupee_Green",
+      "at": [
+        11,
+        -2,
+        3
+      ]
+    },
+    {
+      "actor": "Obj_Rupee_Green",
+      "at": [
+        18,
+        -2,
+        6
+      ]
+    },
+    {
+      "actor": "Obj_Rupee_Blue",
+      "at": [
+        12,
+        -2,
+        12
+      ]
+    },
+    {
+      "actor": "Obj_Rupee_Blue",
+      "at": [
+        19,
+        -2,
+        15
+      ]
+    },
+    {
+      "actor": "Obj_Rupee_Red",
+      "at": [
+        15,
+        -2,
+        18
+      ]
+    }
+  ],
+  "prizes": [
+    {
+      "rupees": 20
+    }
+  ],
+  "throw": {
+    "eye": [
+      4.0,
+      3.6,
+      5.0
+    ],
+    "look": [
+      14,
+      -1.2,
+      10.5
+    ],
+    "play": "Talk",
+    "every": 0.35,
+    "flight": 1.0,
+    "land": -0.4
+  },
+  "music": "song.ogg",
+  "win": "yay.ogg",
+  "lose": "aww.ogg"
+}

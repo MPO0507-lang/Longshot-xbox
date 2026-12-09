@@ -1,0 +1,112 @@
+// The minigames' runtime: the dive game's rounds (dive.ts), its HUD line, and the debug page's Minigames (ui.tsx); the
+// hide-and-seek games (seeks.ts: each hider's spot picked and kept, the gifts once all are found; where a hider stands
+// is the NPCs', who read the seeks through this submod's shared code, game/campaign-lib/src/minigames/seek.ts).
+// `startRound` starts a round for another mod: the campaign's talk, after a yes to its host's question, names the
+// host's actor (the campaign's NPCs are the campaign's), which throws the targets out.
+
+import { list as actorList } from "longshot/actors";
+import audio from "longshot/audio";
+import * as log from "longshot/log";
+import { event, load, registry } from "longshot/mods";
+import { Scroll, Window, mount, useState } from "longshot/ui";
+
+import { loadData } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/load.js";
+import { anchoredAtData, dataDir } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
+import { ITEMS, readItems } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
+import { type MapsLib, useMapsLaid } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/laid.js";
+import { MAPS_MOD } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/names.js";
+import { cannotStart, startDive } from "./dive.ts";
+import { MINIGAMES, type PrizeTeller, type PrizeWon, prizeFlag, readMinigames } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/catalog.js";
+import type { Minigame } from "@longshot/campaign-lib/minigames/minigame";
+import { getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
+import { addRupees, giveItem } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/purse.js";
+import { SEEKS, readSeeks } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/seek.js";
+import { startSeeks } from "./seeks.ts";
+import { MinigamesPage, startDiveHud } from "./ui.tsx";
+
+anchoredAtData();
+// (made before anything is awaited: there for the mods that start after this one)
+/** The hosts' talks that give a win's prize (this submod's registry "tellers"): the dialogs submod adds one for each
+ *  `when.won` trigger of a host's dialog, `{ minigame, prize }`. Watched from the start, so it is there for them. */
+const tellers = registry<PrizeTeller>("tellers");
+tellers.changed.on(() => log.info(`minigames: ${tellers.list().length} prizes told by their hosts' talks`));
+
+const read = await loadData([dataDir(ITEMS), dataDir(MINIGAMES), dataDir(SEEKS)]);
+const items = readItems(read);
+const minigames = readMinigames(items, read);
+startDiveHud();
+const seeks = readSeeks(read);
+startSeeks(items, seeks);
+log.info(`seeks: ${seeks.length} read; started`);
+// (a minigame's targets are measured from its map's scene origin: where the maps submod laid each map)
+const laid = useMapsLaid().then(
+  (l) => void (l ?? log.warn("minigames: the maps submod laid no map")),
+  (e: unknown) => log.warn(`minigames: the maps not read: ${String(e)}`),
+);
+
+/** A round's music in the map's music's place, or the map's back (null): the maps submod plays them. */
+const playMusic = (file: string | null) => {
+  void (load(MAPS_MOD) as Promise<MapsLib | null>)
+    .then((lib) => lib?.music(file))
+    .then((ok) => void (ok === false && log.warn(`minigames: ${file ?? "the map's music"}: not played`)))
+    .catch((e: unknown) => log.warn(`minigames: the round's music: ${String(e)}`));
+};
+
+/** A round's win or lose sound, played once (each file loaded once). */
+const loadedSounds = new Map<string, ReturnType<typeof audio.load>>();
+const playSound = (file: string) => {
+  try {
+    let s = loadedSounds.get(file);
+    if (!s) loadedSounds.set(file, (s = audio.load(file)));
+    audio.play(s);
+    log.info(`minigames: ${file} plays`);
+  } catch (e) {
+    log.warn(`minigames: ${file}: not played: ${String(e)}`);
+  }
+};
+
+/** A win whose prize its host's talk gives: heard by the dialogs submod, which has the host speak to Link at once. */
+const won = event<PrizeWon>("won");
+
+/** A win's prize handed to its host's talk, when one tells it: owed (`:prize.<id>`, kept with the playthrough until
+ *  the talk gave it) and the host called on; else `false`, given at once by the round. */
+const award = (g: Minigame, n: number): boolean => {
+  if (!tellers.list().some(({ entry }) => entry.minigame === g.id && entry.prize === n)) return false;
+  // (a prize still owed, its host's talk not had yet: one flag holds what is owed, so the older one is given here, at
+  //  once, before this win's takes its place; it would never be offered again)
+  const owed = g.prizes[getFlag(prizeFlag(g.id)) - 1];
+  if (owed) {
+    if (owed.item) giveItem(items, owed.item, owed.count);
+    if (owed.rupees) addRupees(owed.rupees);
+    log.info(`minigames: ${g.id}: the prize still owed given at once, before this win's`);
+  }
+  setFlag(prizeFlag(g.id), n);
+  won.emit({ minigame: g.id, prize: n });
+  log.info(`minigames: ${g.id}: prize ${n} owed, its host's talk gives it`);
+  return true;
+};
+
+/** A round of the minigame `id` started (the campaign's talk, after a yes to its host's question); `host` the key of
+ *  its host's actor where Link is, which throws the targets out when the minigame says so. `null` once it is on, else
+ *  why it could not start. */
+export async function startRound(id: string, host?: string | null): Promise<string | null> {
+  await laid;
+  const g = minigames.find((m) => m.id === id);
+  if (!g) return `no minigame "${id}" in data/minigames`;
+  const why = cannotStart(g);
+  if (why) return why;
+  const actor = () => (host ? actorList({ key: host })[0]?.actor : undefined);
+  void startDive(items, g, { host: actor, music: playMusic, sound: playSound, award }).catch((e: unknown) => log.warn(`${g.id}: ${String(e)}`));
+  return null;
+}
+
+function Debug() {
+  const [open, setOpen] = useState(false);
+  return (
+    <Window title="Mapmaking toolbox: Minigames" onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>
+      {open ? <Scroll><MinigamesPage campaign={items} games={minigames} start={(id) => startRound(id)} /></Scroll> : null}
+    </Window>
+  );
+}
+mount(<Debug />, { surface: "debug" });
+void laid.finally(() => log.info("minigames: started"));

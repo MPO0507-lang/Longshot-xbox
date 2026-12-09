@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://longshot.magicbean.dev/schemas/campaign/minigame.schema.json",
+  "title": "flame.minigame/1",
+  "description": "A minigame of the campaign: its host, fee, time, targets and prizes. game/mods/campaign-minigames/docs/minigame.md",
+  "type": "object",
+  "required": ["format", "id", "name", "kind", "time", "targets", "prizes"],
+  "patternProperties": { "^x-": {} },
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "format": { "const": "flame.minigame/1" },
+    "id": { "$ref": "#/$defs/id" },
+    "name": { "$ref": "#/$defs/localized" },
+    "kind": { "const": "dive" },
+    "host": { "anyOf": [{ "$ref": "#/$defs/id" }, { "$ref": "#/$defs/gameName" }] },
+    "map": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$" },
+    "fee": { "type": "integer", "minimum": 0, "maximum": 999 },
+    "time": { "type": "number", "minimum": 5, "maximum": 600 },
+    "origin": { "enum": ["map", "player"] },
+    "targets": { "type": "array", "minItems": 1, "maxItems": 16, "items": { "$ref": "#/$defs/target" } },
+    "prizes": { "type": "array", "minItems": 1, "maxItems": 8, "items": { "$ref": "#/$defs/prize" } },
+    "requires": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/flag" } },
+    "throw": { "$ref": "#/$defs/throw" },
+    "music": {
+      "description": "The round's music, a file of the minigame's folder: it plays in the map's music's place from the clock's start to the round's end.",
+      "type": "string",
+      "maxLength": 200,
+      "pattern": "^[a-z0-9_][a-z0-9_./-]*\\.(ogg|wav)$"
+    },
+    "win": {
+      "description": "The sound of a win, a file of the minigame's folder: played once as the round is won.",
+      "type": "string",
+      "maxLength": 200,
+      "pattern": "^[a-z0-9_][a-z0-9_./-]*\\.(ogg|wav)$"
+    },
+    "lose": {
+      "description": "The sound of a loss, a file of the minigame's folder: played once as the round is lost (time out, Link gone, stopped).",
+      "type": "string",
+      "maxLength": 200,
+      "pattern": "^[a-z0-9_][a-z0-9_./-]*\\.(ogg|wav)$"
+    }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 40 },
+    "gameName": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$" },
+    "flag": { "type": "string", "pattern": "^(:[A-Za-z][A-Za-z0-9._-]{0,63}|[A-Za-z][A-Za-z0-9_.]{0,63})$" },
+    "localized": {
+      "anyOf": [
+        { "type": "string", "minLength": 1, "maxLength": 200 },
+        { "type": "object", "required": ["en"], "propertyNames": { "pattern": "^[a-z]{2}(-[A-Z]{2})?$" }, "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 200 } }
+      ]
+    },
+    "target": {
+      "type": "object",
+      "required": ["actor", "at"],
+      "patternProperties": { "^x-": {} },
+      "additionalProperties": false,
+      "properties": {
+        "actor": { "$ref": "#/$defs/gameName" },
+        "at": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -100000, "maximum": 100000 } }
+      }
+    },
+    "throw": {
+      "type": "object",
+      "required": ["eye", "look"],
+      "patternProperties": { "^x-": {} },
+      "additionalProperties": false,
+      "properties": {
+        "eye": { "$ref": "#/$defs/vec3" },
+        "look": { "$ref": "#/$defs/vec3" },
+        "play": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$" },
+        "every": { "type": "number", "minimum": 0.1, "maximum": 2 },
+        "flight": { "type": "number", "minimum": 0.3, "maximum": 3 },
+        "land": { "type": "number", "minimum": -100000, "maximum": 100000 }
+      }
+    },
+    "vec3": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -100000, "maximum": 100000 } },
+    "prize": {
+      "type": "object",
+      "anyOf": [{ "required": ["item"] }, { "required": ["rupees"] }],
+      "patternProperties": { "^x-": {} },
+      "additionalProperties": false,
+      "properties": {
+        "item": { "anyOf": [{ "$ref": "#/$defs/id" }, { "$ref": "#/$defs/gameName" }] },
+        "count": { "type": "integer", "minimum": 1, "maximum": 99 },
+        "rupees": { "type": "integer", "minimum": 1, "maximum": 999 }
+      }
+    }
+  }
+}

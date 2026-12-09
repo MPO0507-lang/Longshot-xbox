@@ -1,0 +1,18 @@
+# A campaign of the tests' (test/runtime.test.ts): a minigame its host throws out, one set out at once, and a seek of
+# two hiders. Its own code starts a round as a campaign's talk does (the mod's export `startRound`, naming the host's
+# actor) when the test's driver says so.
+id = "test/fixture-rounds"
+name = "Fixture: rounds"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-minigames >= 0.1.0"]
+
+[campaign]
+title = "Fixture: rounds"
+
+[game]
+builds = ["*"]

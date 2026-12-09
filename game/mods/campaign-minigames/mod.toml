@@ -1,0 +1,26 @@
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+# The campaign's minigames: a submod of the campaign (inline, game/mods/campaign-minigames), anchored at the campaign's data folder
+# so it plays the minigames of whichever campaign it is played with (data/minigames: game/mods/campaign-minigames/docs/minigame.md). Its entry
+# plays the dive game's rounds (a fee paid, the targets set out or thrown out by the host, each one picked up counted,
+# a win's prize given and counted in the playthrough's flag `:wins.<id>`), its HUD line, and the debug page's
+# Minigames. `startRound` starts a round for another mod: the campaign's talk, after a yes to its host's question,
+# naming the host's actor. Its readers (game/campaign-lib/src/minigames/: a minigame, the catalog and its wins flag) are shared code: the
+# campaign reads them for its NPCs' talks and its debug page's flags.
+id = "system/campaign-minigames"
+name = "Mapmaking toolbox: Minigames"
+version = "0.1.0"
+description = "The campaign's minigames: the dive game's rounds, thrown out by its host, played for a prize; the hide-and-seek games, each hider's spot picked and kept, the gifts once all are found."
+author = "Longshot"
+license = "GPL-3.0-or-later"
+api = "0.1"
+runtime = "js"
+anchor = "data"
+entry = "src/main.tsx"
+permissions = ["actors.animate", "actors.read", "actors.spawn", "actors.write", "audio", "camera.write", "input.write", "items.grant", "items.read", "state.read", "state.write", "storage", "ui.settings", "ui.window"]
+exports = ["startRound"]
+dependencies = ["system/campaign-flags >= 0.1.0", "system/campaign-hud >= 0.1.0", "system/campaign-items >= 0.1.0", "system/campaign-maps >= 0.1.0", "system/campaign-pickups >= 0.1.0", "system/campaign-shops >= 0.1.0", "system/campaign-start >= 0.1.0"]
+multiplayer = "all"
+system = { enabled = "with-mods", required = false }
+
+[game]
+builds = ["*"]

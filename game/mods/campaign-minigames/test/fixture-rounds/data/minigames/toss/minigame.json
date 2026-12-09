@@ -1,0 +1,18 @@
+{
+  "format": "flame.minigame/1",
+  "x-fixture": "Made up for the tests: three rupees its host throws out round Link, a heart for the first win and rupees after.",
+  "id": "toss",
+  "name": "The Toss",
+  "kind": "dive",
+  "host": "thrower",
+  "fee": 10,
+  "time": 30,
+  "origin": "player",
+  "targets": [
+    { "actor": "Obj_Rupee_Green", "at": [3, 0, 0] },
+    { "actor": "Obj_Rupee_Green", "at": [-3, 0, 0] },
+    { "actor": "Obj_Rupee_Green", "at": [0, 0, 4] }
+  ],
+  "prizes": [{ "item": "Item_Heart" }, { "rupees": 20 }],
+  "throw": { "eye": [0, 4, -6], "look": [0, 0, 2], "every": 0.5, "flight": 0.5 }
+}
