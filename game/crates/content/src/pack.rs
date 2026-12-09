@@ -2169,6 +2169,32 @@ mod tests {
         sarc::TABLES_READ.with(std::cell::Cell::get)
     }
 
+    /// The member tables read by `make` of a new actor (Obj_N, from Obj_A) of the spec's `lines`, with `files`.
+    fn tables_read_by(lines: &str, files: &[(&str, &str)]) -> usize {
+        let files = files.iter().map(|(f, t)| ((*f).to_owned(), t.as_bytes().to_vec())).collect();
+        let spec = format!("longshot content pack 1\nname Obj_N\nfrom Obj_A\n{lines}");
+        sarc::TABLES_READ.with(|c| c.set(0));
+        let made = make(&base_pack(), spec.as_bytes(), &mut reader(files));
+        assert!(made.is_ok(), "{made:?}");
+        sarc::TABLES_READ.with(std::cell::Cell::get)
+    }
+
+    /// `make` reads the base pack's member table once, whatever its lines: the ActorParam, a component changed
+    /// through a file of its own (the component, the file and the copies' names), a removal (the trees it is checked
+    /// against) and the writing of the pack all look the base up in that one read.
+    #[test]
+    fn make_reads_the_base_packs_table_once() {
+        let life = r#"{"target": "component", "ops": [{"op": "set", "path": "Params/MaxLife", "value": 9}]}"#;
+        assert_eq!(
+            (
+                tables_read_by("", &[]),
+                tables_read_by("component LifeRef life.json\n", &[("life.json", life)]),
+                tables_read_by("remove LifeRef\n", &[]),
+            ),
+            (1, 1, 1)
+        );
+    }
+
     /// An add whose component its donor's ActorParam takes from its parent: each of the two reads of the donor reads
     /// its member table once (its reference followed through the parent, its files walked and copied by one index),
     /// and the base pack's is read once for all the adds, not again for each.

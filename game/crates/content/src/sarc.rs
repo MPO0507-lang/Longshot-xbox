@@ -133,7 +133,8 @@ fn raw<'a>(p: &'a [u8], l: &Layout, i: usize) -> Option<Raw<'a>> {
 
 #[cfg(test)]
 thread_local! {
-    /// The member tables [`members`] has read on this thread (what the pack builder's tests count its lookups by).
+    /// The member tables read on this thread ([`members`], [`Names::of`] and the writer's read): what the pack
+    /// builder's tests count its lookups by.
     pub(crate) static TABLES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -199,6 +200,8 @@ fn name_checked(s: &[u8], key: u32, hash: u32) -> bool {
 
 /// The archive's nodes sorted by name (one name's in their order); `None` when it is not one the merge can take.
 fn arc_read(p: &[u8]) -> Option<Arc<'_>> {
+    #[cfg(test)]
+    TABLES_READ.with(|c| c.set(c.get() + 1));
     let l = layout(p)?;
     let mut v = Vec::with_capacity(l.count);
     for i in 0..l.count {
@@ -349,6 +352,8 @@ impl<'a> Names<'a> {
     /// `None` when it is not a SARC archive or a member lies outside it.
     #[must_use]
     pub fn of(p: &'a [u8]) -> Option<Names<'a>> {
+        #[cfg(test)]
+        TABLES_READ.with(|c| c.set(c.get() + 1));
         let l = layout(p)?;
         let mut all = Vec::with_capacity(l.count);
         let mut hashes = Vec::with_capacity(l.count);
