@@ -1,0 +1,38 @@
+{
+  "format": "flame.npc/2",
+  "id": "diver",
+  "name": {
+    "en": "Nessa the Diver"
+  },
+  "look": "Npc_Zora_002",
+  "age": "child",
+  "day": [
+    {
+      "at": "8:00",
+      "map": "ZoraDomain",
+      "go": [
+        4,
+        0,
+        10
+      ],
+      "face": 90,
+      "animation": "Act_Dive"
+    },
+    {
+      "at": "20:00",
+      "map": "ZoraDomain",
+      "go": [
+        0,
+        0,
+        2
+      ],
+      "animation": "Act_LookUp"
+    },
+    {
+      "hide": "kids"
+    }
+  ],
+  "talk": {
+    "minigame": "ember-pool-dive"
+  }
+}

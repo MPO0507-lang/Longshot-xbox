@@ -1,0 +1,67 @@
+{
+  "format": "flame.minigame/1",
+  "id": "ember-pool-dive",
+  "name": {
+    "en": "The Ember Pool Dive",
+    "fr": "La Plongée du bassin de braise"
+  },
+  "kind": "dive",
+  "host": "diver",
+  "map": "ember-mine",
+  "fee": 10,
+  "time": 45,
+  "origin": "map",
+  "targets": [
+    {
+      "actor": "Obj_Rupee_Green",
+      "at": [
+        11,
+        -2,
+        3
+      ]
+    },
+    {
+      "actor": "Obj_Rupee_Green",
+      "at": [
+        18,
+        -2,
+        6
+      ]
+    },
+    {
+      "actor": "Obj_Rupee_Blue",
+      "at": [
+        12,
+        -2,
+        12
+      ]
+    },
+    {
+      "actor": "Obj_Rupee_Blue",
+      "at": [
+        19,
+        -2,
+        15
+      ]
+    },
+    {
+      "actor": "Obj_Rupee_Red",
+      "at": [
+        15,
+        -2,
+        18
+      ]
+    }
+  ],
+  "prizes": [
+    {
+      "rupees": 20
+    }
+  ],
+  "x-throw": "Nessa throws the round's rupees into her pool, as a diving game's host does: the camera behind her and up, on the water; measured from the map's origin as the targets are (she stands at 6.5, 0, 9, facing the pool); each rupee flies to the water's surface over its place (land, -0.4) and sinks onto it.",
+  "x-sounds": "The sound points, each a file of this folder (.ogg or .wav), each a STUB made by tools/make_minigame_sounds.py to be replaced by the real one (the same name, or another named here): music in the mine's music's place while the clock runs, win once as a round is won, lose once as it is lost (game/mods/campaign-minigames/docs/minigame.md).",
+  "music": "round.ogg",
+  "win": "win.ogg",
+  "lose": "lose.ogg",
+  "throw": { "eye": [4.0, 3.6, 5.0], "look": [14, -1.2, 10.5], "play": "Talk", "every": 0.35, "flight": 1.0, "land": -0.4 }
+}

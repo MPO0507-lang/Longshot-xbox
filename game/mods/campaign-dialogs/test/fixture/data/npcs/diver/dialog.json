@@ -1,0 +1,40 @@
+{
+  "format": "flame.dialog/2",
+  "id": "diver",
+  "npc": "diver",
+  "x-why": "A question on a quest step in the game's quest log (a sale: yes does the step), and the question whose yes starts a round of her minigame: what a talk's flow is made of.",
+  "triggers": [
+    {
+      "id": "the-secret",
+      "when": {
+        "step": "nessas-secret/the-ice-secret"
+      },
+      "inquiries": [
+        "A Zora secret, for 100 rupees."
+      ],
+      "ask": {
+        "yes": "Tell me.",
+        "no": "Not now.",
+        "declined": [
+          "Another time, then."
+        ]
+      }
+    },
+    {
+      "id": "hello",
+      "inquiries": [
+        "The pool is warm today. A dive, for ten rupees?"
+      ],
+      "ask": {
+        "yes": "Let's dive!",
+        "no": "Not now.",
+        "declined": [
+          "The pool isn't going anywhere."
+        ],
+        "short": [
+          "Ten rupees, friend."
+        ]
+      }
+    }
+  ]
+}
