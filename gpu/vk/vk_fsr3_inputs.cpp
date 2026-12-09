@@ -26,6 +26,7 @@
 #include "vk_fsr3fi.h"
 #include "settings/options.h"
 #include "vk_temporal.h"   // (temporal_camera_cut)
+#include "jitter_tie_bias.h"   // (scene_key: the jittered scene depth for vk_draw.cpp tie_bias_wanted)
 #include "vk_texture.h"
 
 #include "vk_builtin_spv.h"   // (RX_VK_SHADER_DIR)
@@ -62,6 +63,7 @@ struct Camera {
 struct State {
     std::mutex mu;
     Camera cam;               // (this frame's, since the last prepare)
+    std::atomic<uint64_t> jittered_scene{0};   // (jitter_tie::scene_key of this frame's jittered scene depth, 0 none: read without mu)
     Image color, depth, motion;
     VkDescriptorSetLayout set = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
@@ -258,13 +260,12 @@ void note_scene_draw(const Texture* color0, uint32_t width, uint32_t height, Tex
     k.jitter[0] = -c[0x78 / 4], k.jitter[1] = -c[0x88 / 4];
     k.width = width, k.height = height, k.depth = depth, k.depth_gen = texture_destroy_generation(), k.frame = now;
     k.valid = true;
+    s.jittered_scene.store(k.jitter[0] != 0.0f || k.jitter[1] != 0.0f ? jitter_tie::scene_key(now, depth->id) : 0,
+                           std::memory_order_release);
 }
 
 bool scene_depth_jittered(const Texture* depth) {
-    State& s = st();
-    std::lock_guard lk(s.mu);
-    return depth && s.cam.valid && s.cam.depth == depth && s.cam.frame == texture_frame_no() &&
-           (s.cam.jitter[0] != 0.0f || s.cam.jitter[1] != 0.0f);
+    return depth && st().jittered_scene.load(std::memory_order_acquire) == jitter_tie::scene_key(texture_frame_no(), depth->id);
 }
 
 bool is_scene(const Texture* in) {

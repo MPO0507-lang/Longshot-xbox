@@ -7767,7 +7767,7 @@ bool tie_reads_destination(const NvnState& s, const Targets& at, const Program& 
 
 /// (longshot) Whether the draw gets the tie bias (jitter_tie_bias.h): decided before dynamic_state's fast path, which
 /// compares it too, since it depends on the depth target and the frame's jitter, which the packed state does not hold.
-/// The cheap conditions first: the scene's camera is asked (two short locks) only for a draw the rule can take
+/// The cheap conditions first; the scene cameras' published answer last, read without a lock
 bool tie_bias_wanted(const NvnState& s, const Targets& at, const Program& p, const program_hooks::Table* hooks,
                      bool pipeline_hooks) {
     static const bool on = [] {

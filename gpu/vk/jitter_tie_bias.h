@@ -19,6 +19,8 @@
 // scene depth (another view, another level or layer) is left as the game set it, and nothing changes while no jitter is on.
 #pragma once
 
+#include <cstdint>
+
 namespace mkwvk::jitter_tie {
 
 constexpr float kConstant = -5.0f;   // (units: the game's own constant for its decal-like effects)
@@ -34,6 +36,14 @@ struct Draw {
     bool ties_win = false;         // (the test is LESS_OR_EQUAL: the game asks to be drawn where the depths are equal)
     bool own_bias = false;         // (the game's polygon offset is on, or a mod's bias override matched it)
 };
+
+/// The jittered scene depth of a frame as one value: the frame's low 32 bits and the depth texture's creation number
+/// (Texture::id). A scene camera publishes it in one atomic store when it is taken and carries a jitter (0 otherwise), and a
+/// draw compares it in one load: no lock on the draw's path (vk_temporal.cpp temporal_scene_depth_jittered,
+/// vk_fsr3_inputs.cpp scene_depth_jittered). Never 0: frames count from 1
+inline uint64_t scene_key(uint64_t frame, uint32_t depth_id) {
+    return (frame & 0xffffffffull) << 32 | depth_id;
+}
 
 /// Whether the draw gets the tie bias
 inline bool wanted(const Draw& d) {

@@ -71,13 +71,18 @@ def check_glue(draw):
     decide = "const bool tie = tie_bias_wanted(s, at, p, hooks, pipeline_hooks);"
     if decide not in state or not state.index(decide) < state.index("if (!dump_on() && !(pipeline_hooks"):
         raise SystemExit("dynamic_state must decide the tie bias before its fast path")
+    # (each scene camera publishes the answer in one atomic store when it is taken, only with a jitter on it; a draw reads it
+    # in one load, no lock: the chain's and FSR 3.1's own inputs')
+    publish = ("s.jittered_scene.store(k.jitter[0] != 0.0f || k.jitter[1] != 0.0f ? jitter_tie::scene_key(now, depth->id) : 0,")
+    read = "st().jittered_scene.load(std::memory_order_acquire) == jitter_tie::scene_key(texture_frame_no(), depth->id)"
     for path, name in ((VK / "vk_temporal.cpp", "bool temporal_scene_depth_jittered("),
                        (VK / "vk_fsr3_inputs.cpp", "bool scene_depth_jittered(")):
-        body = block(path.read_text(encoding="utf-8"), name)
-        for part in ("s.cam.depth == depth", "s.cam.frame == texture_frame_no()",
-                     "s.cam.jitter[0] != 0.0f || s.cam.jitter[1] != 0.0f", "std::lock_guard"):
-            if part not in body:
-                raise SystemExit("%s: %s lacks %r" % (path.name, name, part))
+        text = path.read_text(encoding="utf-8")
+        body = block(text, name)
+        if read not in body or "lock" in body:
+            raise SystemExit("%s: %s does not read the published key without a lock" % (path.name, name))
+        if text.count(publish) != 1 or not text.index("k.jitter[0] = -c[0x78 / 4]") < text.index(publish):
+            raise SystemExit("%s: the scene camera does not publish its key after its jitter is read" % path.name)
     switches = (VK / "switches.def").read_text(encoding="utf-8")
     if "SW(RX_VK_JITTER_TIE_BIAS, kill, bool," not in switches:
         raise SystemExit("switches.def has no row for RX_VK_JITTER_TIE_BIAS")

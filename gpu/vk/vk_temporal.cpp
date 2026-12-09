@@ -52,6 +52,7 @@
 // in it); =alternate: every other frame the game's own upscale (a test's reference beside the engine's). (The names are
 // DLSS's from before FSR came: they apply to every engine of the chain, FSR 3.1 on it too.)
 #include "vk_temporal.h"
+#include "jitter_tie_bias.h"   // (scene_key: the jittered scene depth for vk_draw.cpp tie_bias_wanted)
 #include "upscale_route.h"   // (the FPS counter footer's record of the gameplay upscale as drawn)
 
 #include <algorithm>
@@ -226,6 +227,7 @@ struct Engine {
 
 struct State {
     std::mutex mu;
+    std::atomic<uint64_t> jittered_scene{0};   // (jitter_tie::scene_key of this frame's jittered scene depth, 0 none: read without mu)
     Engine engines[5];               // (DLSS, FSR 4, FSR 3.1, XeSS, GSR 2: engine_of)
     const TemporalEngine* drawing = nullptr;   // (the engine that drew last: another one starts a new history)
     int drawn_mode = ur::GAME;
@@ -1098,6 +1100,10 @@ void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t he
     k.color = color0;
     k.valid = true;
     if (sharpen_only) return;
+    // (longshot) the tie bias's question, answered here once: this depth is this frame's scene depth and its camera carries
+    // a jitter (vk_draw.cpp tie_bias_wanted reads it without a lock)
+    s.jittered_scene.store(k.jitter[0] != 0.0f || k.jitter[1] != 0.0f ? jitter_tie::scene_key(now, depth->id) : 0,
+                           std::memory_order_release);
     if (world) s.world_cam = k;
     if (reshade::depth_requested.load(std::memory_order_relaxed))
         s.reshade_depth = {depth, width, height, k.depth_gen, now};
@@ -1407,10 +1413,7 @@ bool temporal_scene_depth_is(const Texture* depth) {
 }
 
 bool temporal_scene_depth_jittered(const Texture* depth) {
-    State& s = st();
-    std::lock_guard lk(s.mu);
-    return depth && s.cam.valid && s.cam.depth == depth && s.cam.frame == texture_frame_no() &&
-           (s.cam.jitter[0] != 0.0f || s.cam.jitter[1] != 0.0f);
+    return depth && st().jittered_scene.load(std::memory_order_acquire) == jitter_tie::scene_key(texture_frame_no(), depth->id);
 }
 
 VkImageView temporal_reshade_depth(VkCommandBuffer cmd, uint32_t width, uint32_t height) {

@@ -60,6 +60,11 @@ int main() {
     d.ties_win = false;
     check(!jt::wanted(d), "a draw that tests LESS (the game leaves ties to the surface) or anything else: none");
 
+    // (the published key: one value for a frame and a depth texture, never 0)
+    check(jt::scene_key(1, 0) != 0 && jt::scene_key(7, 42) == jt::scene_key(7, 42), "the key: never 0, the same for the same");
+    check(jt::scene_key(7, 42) != jt::scene_key(8, 42) && jt::scene_key(7, 42) != jt::scene_key(7, 43),
+          "the key: another frame or another depth texture is another key");
+
     if (failures) {
         std::fprintf(stderr, "%d of %d checks failed\n", failures, checks);
         return EXIT_FAILURE;
