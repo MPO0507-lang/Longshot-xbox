@@ -505,6 +505,15 @@ mod tests {
     }
 
     #[test]
+    fn off_uses_fsr3_steps() {
+        assert_eq!(steps(up::OFF), &FSR3_STEPS);
+        assert_eq!(snap_render(up::OFF, 9), 9);
+        assert_eq!(snap_render(up::OFF, 8), 8);
+        assert_eq!(snap_render(up::OFF, 5), 5);
+        assert_eq!(step(up::OFF, 1, 1), 9);
+    }
+
+    #[test]
     fn the_tiers_render_resolution_is_auto_settings() {
         // (Auto (this PC)'s tuning starts from its tier's Render resolution, gpu/vk/auto_settings.h kTierResolution,
         // index 0 none; the presets' column is the same)
