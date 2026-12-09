@@ -6,7 +6,8 @@ made, whatever the other caller has queued, and none may wait forever. A caller 
 with every helper busy on another caller's copies, copy_pairs (pools_mu and shadow_mu held) still returns. The shadow pass itself is checked by its shape:
 the pages copied now keep their slots and are copied through copy_pairs, the others written are erased.
 A slow link's block hashes (copy_pages(..., &cap)) are those of the bytes each slot got, and a capture's kept buffer holds
-only the part of a recycled hash vector it uses (bh_keep): a load's long vector goes back for the next captures.
+only the part of a recycled hash vector it uses (bh_keep): a load's long vector, by its capacity, goes back for the next
+captures. At the commit limit the hashes are optional: a refused vector or copy (in a NewNothrow scope) leaves no hashes.
 
 python -I -B tests/test_capture_copy_helpers.py [--cxx g++]
 """
@@ -102,6 +103,24 @@ static void SetThreadDescription(int, const wchar_t*) {}
 #include "''' + (ROOT / "gpu" / "vk" / "msync_diff.h").as_posix() + r'''"
 namespace msync_diff = mkwvk::msync_diff;
 struct Capture { std::vector<uint64_t> bh; std::vector<uint8_t> bh_ok; bool buf_cached = false; };   // (copy_pages' hashes: a slow link's)
+#include "''' + (ROOT / "gpu" / "vk" / "vk_new.h").as_posix() + r'''"
+using mkwvk::NewNothrow;
+#include <new>
+// (the commit limit: an allocation of refuse_from bytes or more refused. The game's new_handler throws only in a NewNothrow
+// scope; outside one it waits, then stops the game: a refusal there fails this check)
+static size_t refuse_from = SIZE_MAX;
+void* operator new(std::size_t n) {
+    if (n >= refuse_from) {
+        if (!mkwvk::t_new_nothrow) {
+            std::fprintf(stderr, "FAIL: %zu bytes refused outside a NewNothrow scope: the game would stop\n", n);
+            std::fflush(stderr);
+            std::_Exit(1);
+        }
+        throw std::bad_alloc();
+    }
+    if (void* p = std::malloc(n ? n : 1)) return p;   // (as the C++ library's own new: its delete frees it)
+    throw std::bad_alloc();
+}
 ''' + "\n".join(parts) + r'''
 static void fill(uint8_t* p, uint32_t seed) { for (int i = 0; i < 4096; i += 4) { uint32_t v = seed * 2654435761u + i; std::memcpy(p + i, &v, 4); } }
 int main() {
@@ -209,6 +228,40 @@ int main() {
         std::vector<uint64_t> none;
         bh_get(none);
         CHECK(none.empty());   // (nothing was given back)
+        // (a vector whose size is within the cutoff but whose capacity is not, as libstdc++'s growth leaves one: the kept
+        // buffer gets a copy of the part used, not the long allocation)
+        std::vector<uint64_t> roomy, kept3;
+        roomy.reserve(need * 50);
+        roomy.resize(need + need / 2, 7);
+        const uint64_t* roomy_data = roomy.data();
+        bh_keep(kept3, roomy, n);
+        CHECK(kept3.size() >= need && kept3.capacity() <= 2 * need && kept3.data() != roomy_data);
+        for (size_t i = 0; i < need; i++) CHECK(kept3[i] == 7);
+        std::vector<uint64_t> back3;
+        bh_get(back3);
+        CHECK(back3.data() == roomy_data);   // (the long one free for the next captures)
+    }
+    {   // (the commit limit: the hashes are optional, the capture is not. A refused hash vector leaves the pages copied and
+        // none hashed, so they sync whole; a refused copy into the kept buffer leaves it with no hashes)
+        const int64_t n = 40;
+        std::vector<uint32_t> pages(n);
+        for (int64_t i = 0; i < n; i++) pages[i] = (uint32_t)(200 + i);
+        std::vector<uint8_t> out(n * 4096), ok(n);
+        Capture cap;
+        cap.buf_cached = true;
+        refuse_from = (size_t)n * msync_diff::kBlocks * sizeof(uint64_t);
+        copy_pages(pages.data(), n, out.data(), ok.data(), nullptr, nullptr, &cap);
+        refuse_from = SIZE_MAX;
+        CHECK(cap.bh_ok.empty());
+        for (int64_t i = 0; i < n; i++) CHECK(ok[i] && std::memcmp(out.data() + i * 4096, guest.data() + (uint64_t)pages[i] * 4096, 4096) == 0);
+        const size_t need = (size_t)n * msync_diff::kBlocks;
+        std::vector<uint64_t> big(need * 50, 5), kept;
+        refuse_from = need * sizeof(uint64_t);
+        bh_keep(kept, big, (size_t)n);
+        refuse_from = SIZE_MAX;
+        CHECK(kept.empty());
+        std::vector<uint64_t> drain;
+        while (bh_get(drain), !drain.empty()) drain.clear();
     }
     std::printf("PASS: copy_pairs and copy_pages share the helpers; each call returns with its own copies made, "
                 "its own parts run by itself when the helpers are busy\n");
