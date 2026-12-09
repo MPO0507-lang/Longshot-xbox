@@ -224,6 +224,82 @@ export default {
     );
 }
 
+/// `actors.attach` then `detach`, more times than the game has bind slots ([`game_core::attach::SLOTS`]), with no
+/// actor gone meanwhile and with one gone each time: each ended attachment gives its slot back, so every attach still
+/// takes one (none refused for want of a slot, none over the mods' limit). And one the game ends itself (its own bind
+/// of the child, made before the mod's) gives its slot back too, never detached: more than a mod's 16 at once, each a
+/// pot of its own that stays, are all taken.
+#[test]
+fn an_ended_attachment_gives_its_slot_back() {
+    let s = Scratch::new("attach-again");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/attach-again", "name": "A", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "multiplayer": "all", "permissions": ["actors.read", "actors.write", "state.read"] }"#,
+        ),
+    );
+    s.write("src/main.js", "");
+    s.write(
+        "test/t.test.js",
+        format!(
+            r#"import actors from "longshot/actors";
+const past = async (game, assert, gone) => {{
+    game.enterMap("test-field").setPlayer({{ life: 12, position: {{ x: 0, y: 0, z: 0 }} }})
+      .setActor("link", {{ type: "Player", life: 12, maxLife: 12, position: {{ x: 0, y: 0, z: 0 }} }})
+      .setActor("pot", {{ type: "Pot", file: "Obj_Pot_A_01", position: {{ x: 1, y: 0, z: 0 }} }});
+    await game.frames(1);
+    const [link] = actors.list({{ type: "Player", limit: 1 }});
+    const [pot] = actors.list({{ file: "Obj_Pot_A_01", limit: 1 }});
+    const refused = [];
+    for (let i = 0; i < {n}; i++) {{
+      let made;
+      try {{ made = actors.attach(pot.actor, link.actor, {{ bone: "Head", offset: {{ x: 0, y: 0.5, z: 0 }} }}); }}
+      catch (e) {{ made = String(e?.message ?? e); }}
+      if (made !== true) refused.push([i, made]);
+      await game.frames(2);
+      actors.detach(pot.actor);
+      if (gone) game.setActor("rock" + i, {{ type: "Rock", file: "Obj_Rock_01", position: {{ x: 5, y: 0, z: 0 }} }});
+      await game.frames(2);
+      if (gone) game.removeActor("rock" + i);
+      await game.frames(1);
+    }}
+    assert.deepEqual(refused, [], "every attach took a slot: " + JSON.stringify(refused.slice(0, 2)));
+    assert.equal(game.attached.live.length, 0, "none left bound");
+}};
+export default {{
+  "attached and detached past the slots": (game, assert) => past(game, assert, false),
+  "the same with an actor gone each time": (game, assert) => past(game, assert, true),
+  "the game's own bind of each, never detached": async (game, assert) => {{
+    game.enterMap("test-field").setPlayer({{ life: 12, position: {{ x: 0, y: 0, z: 0 }} }})
+      .setActor("link", {{ type: "Player", life: 12, maxLife: 12, position: {{ x: 0, y: 0, z: 0 }} }});
+    for (let i = 0; i < 20; i++)
+      game.setActor("pot" + i, {{ type: "Pot", file: "Obj_Test_" + i, position: {{ x: 1 + i, y: 0, z: 0 }} }});
+    await game.frames(1);
+    const [link] = actors.list({{ type: "Player", limit: 1 }});
+    const refused = [];
+    for (let i = 0; i < 20; i++) {{
+      const [pot] = actors.list({{ file: "Obj_Test_" + i, limit: 1 }});
+      let made;
+      try {{ made = actors.attach(pot.actor, link.actor, {{ bone: "Head" }}); }}
+      catch (e) {{ made = String(e?.message ?? e); }}
+      if (made !== true) refused.push([i, made]);
+      game.holdActor("pot" + i);
+      await game.frames(2);
+      if (actors.attached(pot.actor)) refused.push([i, "still attached"]);
+    }}
+    assert.deepEqual(refused, [], "every attach took a slot: " + JSON.stringify(refused.slice(0, 2)));
+  }},
+}};"#,
+            n = game_core::attach::SLOTS + 16
+        ),
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "attached and detached past the slots").status, Status::Passed, "{r:#?}");
+    assert_eq!(status_of(&r, "the same with an actor gone each time").status, Status::Passed, "{r:#?}");
+    assert_eq!(status_of(&r, "the game's own bind of each, never detached").status, Status::Passed, "{r:#?}");
+}
+
 /// `player.attention()` through the script API: the fake game's Navi (`setAttention`) read as the list's snapshot of
 /// that actor with its kind, null when she attends to nothing, outside play and for an actor gone.
 #[test]

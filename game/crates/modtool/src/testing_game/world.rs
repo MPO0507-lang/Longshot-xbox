@@ -1035,7 +1035,9 @@ impl World {
                 mb + lt::MODELBIND_ID.offset(),
                 &host_sys::fake::read(link + lt::LINK_ID.offset(), 4),
             );
-            let bone = mem_text(read_u64(req + lt::REQ_BONE as u64));
+            // (the bone's room only: the last slot's block ends with it)
+            let b = host_sys::fake::read(read_u64(req + lt::REQ_BONE as u64), game_core::attach::BONE_MAX);
+            let bone = String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned();
             let ty =
                 u32::from_le_bytes(host_sys::fake::read(req + lt::REQ_TYPE as u64, 4).try_into().unwrap_or_default());
             let f = |i: u64| {
