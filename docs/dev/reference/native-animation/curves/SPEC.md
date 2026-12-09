@@ -23,6 +23,20 @@ float bits retain their original bits. Plain host arithmetic can use this enviro
 preserve guest status, including at the underflow boundary where a tiny exact result could round up to the smallest
 normal. The caller guarantees only that inexact is already set.
 
+### Host status at entry
+
+The host thread may already have recorded any combination of invalid, denormal operand, divide by zero,
+overflow, underflow and precision (inexact). These sticky indicators describe the thread's earlier work.
+For identical guest bytes, frame and guest float state, every combination has exactly the same wrapped
+frame, key search, rounded intermediate values, cache bytes, ordered outputs and guest status. All the
+rounding points in sections 4 and 5 apply unchanged. This also holds for an empty bone, a cache hit, a
+cache miss, and either flush setting. A required ordinary answer remains required with any entry combination.
+
+An operation in this call can raise an exception whose host indicator was already set. For example, a
+subnormal arithmetic operand under flushing can produce a finite zero and raise guest input-denormal.
+The guest inexact guarantee covers only inexact. A finite answer still requires the status proof in
+section 1.2, even if the host indicators have exactly the same values before and after evaluation.
+
 ### 1.2 The acceptance rule
 
 The following bounds are a conservative way to establish float and status safety. They describe the ordinary calls

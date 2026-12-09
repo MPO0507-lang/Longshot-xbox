@@ -42,9 +42,13 @@ Not built with `-ffast-math` (it may `#error` if `__FAST_MATH__` is defined).
   The kernel may check the completed results once before returning.
 - The caller calls only when the game's float mode is plain (no control bit but flush to zero) and its status flag
   "inexact" is already set. There is no guest-status output. Only answer when the game would leave status unchanged.
-- The required host entry word is `0x1F80` with guest FZ clear and `0x9FC0` with guest FZ set. Both round to
-  nearest, ties to even, and mask exceptions. The second enables FTZ and DAZ. Use ordinary host SSE arithmetic
-  under that environment. The caller saves and restores its full MXCSR around the call, including on a decline.
-  At integration the animation hook's `native_hook::fp::at_default` boundary must supply these case-specific settings.
-  The current area helper clears FTZ and DAZ in both modes and preserves incoming sticky flags.
+- Host MXCSR at entry is `control | sticky`. Control is `0x1F80` with guest FZ clear or `0x9FC0` with guest FZ
+  set (FTZ and DAZ). Both round to nearest, ties to even, with exceptions masked. The low six sticky bits may
+  have any value from 0 through 63. In ascending bit order they denote invalid, denormal operand, divide by
+  zero, overflow, underflow and precision. The animation hook's `native_hook::fp::at_game_fz` carries these
+  bits through from the calling thread, including when it changes the controls.
+- Preserve the entry controls and all previously set sticky bits on every return, including a decline.
+  Ordinary arithmetic may accumulate additional host sticky bits. Keep guest status unchanged on every
+  answer. An incoming host bit gives no information about the corresponding guest bit. A test that only
+  compares the before and after host words can miss a new guest exception of the same kind.
 - `AnimCurvesPlan` is about 9 KB: the caller keeps one per thread; the kernel should not copy it.

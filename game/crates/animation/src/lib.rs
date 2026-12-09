@@ -152,7 +152,7 @@ pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
     v
 }
 
-/// The pieces that beat the lift: the curves (on their kernel of 2026-12-08) and the bone matrices. Unwired, slower than
+/// The pieces that beat the lift: the curves (on their kernel of 2026-12-09) and the bone matrices. Unwired, slower than
 /// `main` @ `fe0f4577d`'s lift (#2235), their kernels and hooks kept and tested: the two blends, the world matrices (the
 /// kernel alone, offline bench), the rotation rows and the palette's loops (the production hook).
 const ENGINE: &[(&str, SiteFn)] = &[("animation.curves", curves::on_curves), ("animation.bones", bones::on_bones)];

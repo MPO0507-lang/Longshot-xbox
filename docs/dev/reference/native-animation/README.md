@@ -27,14 +27,17 @@ call the curves' or the bone matrices' kernel declines run lifted.
 ## The curves: faster on their new kernel
 
 The curves were unwired after #2235 (their first kernel slower than the lift, below). Their kit was revised for speed on
-2026-12-08 and a new kernel written from it ("How the kernels were made"). Through the production hook (the branch's
-lift of the routine with the site and the release callback, against `main` @ `0ffba5481`'s own object of the routine;
-270 ordinary inputs on which main, off and on agree on every observable byte, each answered; every arm at the game
-thread's MXCSR for the case's FZ; one pinned core, interleaved arms, five trials of 28 rounds, medians): faster (106.23
-against 145.93 ns a call); the site's flag alone (the branch, site off) 147.03. Two more links of the same main object
-(the hook's counting or float entry changed, timing only) gave main 155.02 and 146.30, on 105.78 and 105.23: the same
-verdict at three code layouts. The bone matrices, timed in the same round: 2,074.61 against 6,892.99 ns a call (off
-6,851.36).
+2026-12-08, widened on 2026-12-09 to the exception flags a game thread's MXCSR already holds, and the kernel in the
+crate written from it ("How the kernels were made"). Through the production hook (the branch's lift of the routine
+with the site and the release callback, against `main` @ `0ffba5481`'s own object of the routine; 270 ordinary inputs
+on which main, off and on agree on every observable byte, each answered; every arm at the game thread's MXCSR for the
+case's FZ, carrying prior exception flags as the widened kit's mix has them, two of every three calls a flag other
+than inexact; one pinned core, interleaved arms, five trials of 28 rounds, medians): faster (129.58 against 146.51 ns
+a call); the site's flag alone (the branch, site off) 147.63. Two more links of the same objects, every function moved
+by 720 and by 4,432 bytes (timing only, three trials each), gave main 146.70 and 146.44, on 124.55 and 124.99: the
+same verdict at three code layouts. The kernel of 2026-12-08, through the same hook with no prior flags, gave 106.23
+against 145.93, but declined two thirds of the game's calls (below). The bone matrices, timed on 2026-12-08: 2,074.61
+against 6,892.99 ns a call (off 6,851.36).
 
 ## Unwired
 
@@ -128,11 +131,12 @@ As the cloth's: the kernels run behind the float-mode gate (FPCR at its default 
 (the world and bone kernels take it; the curves' kernel runs under it; the other specs decline every call whose bits it
 could change). The curves' kernel is entered at the game's own float control for the call's FZ
 (`native_hook::fp::at_game_fz`: MXCSR `0x1F80`, or `0x9FC0` with FTZ and DAZ under FZ, the caller's word back after),
-the word its proof had (`curves/INTERFACE.md`; the kit names `at_default` as the boundary to adapt, and
-`at_game_fz` is that adaptation); since #2235 a game thread's MXCSR already follows FZ, so on the game's threads it
-costs a read of MXCSR and no write. The other kernels run inside `native_hook::fp::at_default`, at the default word
-their proofs had. The lift computes
-the game's floats with none of FPSR's cumulative flags raised (`builder/crates/sem/src/fp.rs`), so the kernels'
+the word its proof had (`curves/INTERFACE.md`, which names `at_game_fz`); since #2235 a game thread's MXCSR already
+follows FZ, so on the game's threads it costs a read of MXCSR and no write. The thread's six exception flags come in as
+the thread has them, from its earlier work: the kernel answers under any of them as with none, and leaves them set (its
+kit's check enters every case clean and again with prior flags; a crate test runs the hook from all 64). The other
+kernels run inside `native_hook::fp::at_default`, at the default word their proofs had. The lift computes the game's
+floats with none of FPSR's cumulative flags raised (`builder/crates/sem/src/fp.rs`), so the kernels'
 interfaces tell them every flag is set already: they report none, and FPSR is left as it was. (The specs of the
 blends, the rows, the curves and the palette say the caller calls them only with FPSR's "inexact" already set: that is
 this, and nothing they compute reads FPSR.) Check mode compares FPSR against the lifted code's (both unchanged).
@@ -179,13 +183,29 @@ repository: they need the game).
   of `main` @ `0ffba5481`'s lift's time for the kernel alone, the kernel entered at the game's own float control for
   the call's FZ (`curves/INTERFACE.md`), and a call whose curve values or cache floats would hold a NaN allowed to be
   declined (`curves/SPEC.md` section 1). A fresh run then wrote the kernel from that revision alone, given only
-  `SPEC.md`, `INTERFACE.md`, the header and the check's output (`curves/BRIEF.md`): Codex with gpt-6.2-astra, run
-  `2026-12-08_210622_codex_speed-impl-curves`, session `01a258c4-31b2-7c30-9853-01fcd361f5fe`, about 39 minutes. Its
-  commands read those three files and its own candidate and ran the check, nothing else (no game code, no dump, no
-  earlier kernel, no harness source). It passed the check (four seeds of 20,000 calls, flush-to-zero off and on, every
-  build the interface names, data at 64 GB and just below 2^39: 0 mismatches, no plain declines; the builds without FMA
-  decline every call) at 99.77 against 201.27 ns a call for `main`'s lift, the kernel alone. The file is as the run
-  wrote it (line endings aside); the first curves kernel is gone, and its brief is `curves/BRIEF-2026-12-05.md`.
+  `SPEC.md`, `INTERFACE.md`, the header and the check's output (`curves/BRIEF-2026-12-08.md`): Codex with
+  gpt-6.2-astra, run `2026-12-08_210622_codex_speed-impl-curves`, session `01a258c4-31b2-7c30-9853-01fcd361f5fe`, about
+  39 minutes. Its commands read those three files and its own candidate and ran the check, nothing else (no game code,
+  no dump, no earlier kernel, no harness source). It passed the check (four seeds of 20,000 calls, flush-to-zero off
+  and on, every build the interface names, data at 64 GB and just below 2^39: 0 mismatches, no plain declines; the
+  builds without FMA decline every call) at 99.77 against 201.27 ns a call for `main`'s lift, the kernel alone. The
+  first curves kernel is gone, and its brief is `curves/BRIEF-2026-12-05.md`.
+- **The curves' kernel, again** (2026-12-09). Wired, that kernel compared 0 mismatches in the game but declined 64 to
+  68 % of its calls: a game thread's MXCSR keeps the exception flags of its earlier work (`at_game_fz` carries them in,
+  as it must: it writes no MXCSR on the game's threads), the kit's check had entered every call with none, and the
+  kernel took a prior flag other than inexact for one of its own. The kit was widened to the game's entry state
+  (a Codex run with gpt-6.2-astra, `2026-12-09_005856_codex_speed-kit-curves-widen`, session
+  `01a25999-1ce4-7963-8cd8-5ad0d03a8f21`): any of the 64 combinations of the six flags at entry, the answer the same as
+  with none, the flags left set (`curves/SPEC.md` section 1, "Host status at entry", and `curves/INTERFACE.md`); its
+  check runs every case clean and again with two of every three entries carrying a prior flag other than inexact, a
+  decline of an ordinary call under either a failure. That kernel failed it (26,413 plain declines). A fresh run
+  wrote the kernel in the crate from the widened kit alone (`curves/BRIEF.md`): Codex with gpt-6.2-astra, run
+  `2026-12-09_011816_codex_speed-impl-curves2`, session `01a259aa-d14b-7ab1-9e29-25affdddea20`, about 41 minutes. Its
+  commands read the kit's `SPEC.md`, `INTERFACE.md` and header and its own candidate and ran the check, nothing else
+  (no game code, no dump, no earlier kernel, no harness source). It passed the check (four seeds of 20,000 calls, every
+  build, clean and mixed entry flags: 0 mismatches, no plain declines, the same answers under both) at 118.93 against
+  199.56 ns a call for `main` @ `0ffba5481`'s lift, the kernel alone at the mixed flags. The file is as the run wrote
+  it (line endings aside); the kernel of 2026-12-08 is gone, and its brief is `curves/BRIEF-2026-12-08.md`.
 - Each other folder holds the kit as it stands (`SPEC.md`, `INTERFACE.md`) and, beside it, the wording the kernel's
   writer was given (`SPEC-as-given.md`, `INTERFACE-as-given.md`). After those kernels were written, spec reviews
   clarified their kits' wording on 2026-12-05 (and the headers' comments, in the kits; the crate keeps the headers the
@@ -196,7 +216,7 @@ repository: they need the game).
 | Folder | Kernel | Run (model) | Session |
 |---|---|---|---|
 | `rotations` | `anim_rotations.c` | `2026-12-05_071838_codex_anim-a-astra-e5a7113c` (Codex, gpt-6.2-astra) | `01a2465b-4e87-7851-a05f-0d11d22ec980` |
-| `curves` | `anim_curves.c` | `2026-12-08_210622_codex_speed-impl-curves` (Codex, gpt-6.2-astra; the first kernel, retired: `2026-12-05_112702_codex_anim-b-2-sol-d19e58db`, gpt-6.2-sol) | `01a258c4-31b2-7c30-9853-01fcd361f5fe` |
+| `curves` | `anim_curves.c` | `2026-12-09_011816_codex_speed-impl-curves2` (Codex, gpt-6.2-astra; retired: `2026-12-08_210622_codex_speed-impl-curves`, gpt-6.2-astra, and the first, `2026-12-05_112702_codex_anim-b-2-sol-d19e58db`, gpt-6.2-sol) | `01a259aa-d14b-7ab1-9e29-25affdddea20` |
 | `palette` | `anim_palette.c` | `2026-12-05_084726_codex_anim-c-sol-1e39916f` (Codex, gpt-6.2-sol) | `01a246ac-99c6-7352-aa22-3ab29ec457c1` |
 | `world` | `anim_world.c` | `2026-12-05_162955_codex_world-fresh-astra-ced550ef` (Codex, gpt-6.2-astra) | `01a24854-0687-7d62-b77a-cc7f8da0548b` |
 | `bones` | `anim_bones.c` | `2026-12-05_093205_codex_bones-sol-9a6a2dda` (Codex, gpt-6.2-sol) | `01a246d5-7ba9-7a62-a066-232f8fa5d77f` |
@@ -228,14 +248,20 @@ crate as they were written (line endings aside).
 4. **CPU time**: an in-game A/B at a 60 fps cap, process CPU split by A/B side (A/A noise about ±1 %): animation
    −0.95 %, against `main` before #2235 and with the rotation rows, the curves, the palette and the world matrices
    wired; owed again.
-5. **The curves' new kernel** (2026-12-08): the kit's check on the crate's file, 0 mismatches over four seeds of 20,000
-   calls, every build, flush-to-zero off and on, data at 64 GB and just below 2^39, with the revised kit's NaN-result
-   cases; no plain declines, the builds without FMA declining every call; a planted fault (one curve value one bit off)
-   failed it. Its hook, the crate's own callback on the stand-in host (as in 2) fed the revised kit's cases against
-   Unicorn: 0 mismatches over four seeds of 20,000 calls (64 GB and just below 2^39), the cases' FPCR as drawn, with
-   the thread's MXCSR at the host's default and following FZ as a game thread's does, 12,149 to 12,419 calls answered a
-   seed; check mode on two seeds, 0 mismatches (12,419 and 12,361 compared), and a lifted-side change planted in a
-   destination caught every time (2,585 and 2,545). Speed: above, "The curves: faster on their new kernel".
+5. **The curves' new kernel** (2026-12-09): the widened kit's check on the crate's file, 0 mismatches over four seeds of
+   20,000 calls, every build, flush-to-zero off and on, data at 64 GB and just below 2^39, with the kit's NaN-result
+   and entry-status cases, every case entered clean and again with prior flags (two of every three entries a flag other
+   than inexact): no plain declines, the same answers under both (11,189 to 11,418 a seed), the builds without FMA
+   declining every call; a planted fault (one curve value one bit off) failed it. Its hook, the crate's own callback on
+   the stand-in host (as in 2) fed the widened kit's cases against Unicorn: four seeds of 20,000 calls (64 GB and just
+   below 2^39), the cases' FPCR as drawn, the thread's MXCSR following FZ as a game thread's does, once with no prior
+   flag and once with the kit's mix of prior flags (and once more with the mix at the host's default word): 0
+   mismatches, 12,080 to 12,379 calls answered a seed, the same calls with the flags as without (with a flag other than
+   inexact: 8,044 to 8,246 of 13,338 to 13,353 calls answered; without one: 4,036 to 4,144 of 6,670 to 6,677), the
+   thread's control bits and prior flags as they were after every call; check mode on two seeds with the mix, 0
+   mismatches (12,379 and 12,278 compared), and a lifted-side change planted in a destination caught every time (2,562
+   and 2,540). Speed: above, "The curves: faster on their new kernel". The kernel of 2026-12-08 had the same proof with
+   no prior flags (12,149 to 12,419 answered a seed); in the game it declined 64 to 68 % of the calls.
 
 The checks are not in this repository: they need a dump of the game.
 

@@ -1404,3 +1404,36 @@ fn the_curves_kernel_runs_at_the_games_word_for_the_calls_fz() {
         assert!(got.iter().all(|g| *g == got[0]), "fz {fz}: the same answer from every thread word");
     }
 }
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn the_curves_kernel_answers_whatever_flags_the_thread_already_has() {
+    // A game thread's MXCSR keeps the flags of its earlier work (at_game_fz carries them into the kernel): an invalid,
+    // a denormal, a division by zero, an overflow or an underflow raised before the call says nothing of this call.
+    // The kernel of 2026-12-08 read a prior flag as its own and declined (64 to 68 % of the game's calls). Run at
+    // x86-64-v3 or above: at the baseline the kernel declines every call.
+    use native_hook::fp::{DEFAULT, FLUSH, mxcsr};
+    let fma = ffi::kernels_fma();
+    for fz in [false, true] {
+        let control = if fz { FLUSH } else { DEFAULT };
+        let mut clean = None;
+        // the six flags in every combination, the clean word first
+        for flags in 0..0x40u32 {
+            let _g = test_start(Mode::On);
+            let mut c = curves_call(1.5);
+            c.fpcr = u64::from(fz) << 24;
+            let word = control | flags;
+            let at = AtWord::set(word);
+            let answered = run("animation.curves", &mut c);
+            let after = mxcsr();
+            drop(at);
+            assert_eq!(after & !0x3f, control, "fz {fz} {word:#x}: the control bits as they were");
+            assert_eq!(after & flags, flags, "fz {fz} {word:#x}: the thread's flags kept");
+            let got = (answered, fake::read(CACHE, 32), fake::read(VALUES, 16), c.x, c.vreg, c.fpsr);
+            let clean = clean.get_or_insert_with(|| got.clone());
+            assert_eq!(clean.0, i32::from(fma), "fz {fz}: the clean word answered (with FMA)");
+            assert!(got == *clean, "fz {fz} {word:#x}: the same answer and bytes as from the clean word");
+            assert_eq!(stats::total_why(Piece::Curves, Reason::Kernel(0)), i64::from(!fma), "fz {fz} {word:#x}");
+        }
+    }
+}

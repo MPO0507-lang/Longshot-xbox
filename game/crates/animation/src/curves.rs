@@ -11,8 +11,10 @@
 //!
 //! The kernel is entered at the game's own float control for the call's FPCR.FZ ([`native_hook::fp::at_game_fz`]:
 //! MXCSR `0x1F80`, or `0x9FC0` with FTZ and DAZ under FZ, the caller's word back after), the word its proof had; on the
-//! game's threads MXCSR already follows FZ, so it is not written. A call whose curve values or cache floats would hold
-//! a NaN may be declined (docs/dev/reference/native-animation/curves/INTERFACE.md).
+//! game's threads MXCSR already follows FZ, so it is not written. The thread's six exception flags come in as the
+//! thread has them (its earlier work's): the kernel answers under any of them as it does with none, and leaves them
+//! set. A call whose curve values or cache floats would hold a NaN may be declined
+//! (docs/dev/reference/native-animation/curves/INTERFACE.md).
 
 use core::cell::{Cell, RefCell};
 use std::thread::LocalKey;
@@ -95,7 +97,8 @@ impl Whole for Curves {
         let (anim, result, cache) = (c.x[ANIM_X], c.x[CURVES_RESULT_X], c.x[CACHE_X]);
         let frame = f32::from_bits(c.vreg[FRAME_V][0] as u32);
         let plan = &raw mut *s.plan;
-        // (at the game's float control for the call's FZ, the word its proof had: no write of MXCSR on a game thread)
+        // (at the game's float control for the call's FZ, the word its proof had, the thread's flags kept: no write of
+        // MXCSR on a game thread)
         let fz = crate::fz(c.fpcr) != 0;
         if native_hook::fp::at_game_fz(fz, || kernel()(anim, result, cache, frame, plan)) == 0 {
             return Err(Reason::Kernel(0));
