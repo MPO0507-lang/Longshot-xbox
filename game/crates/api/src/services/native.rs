@@ -349,6 +349,12 @@ impl ModGfx<'_, '_> {
         a.services.program_curve(a.main, a.id, patch)
     }
 
+    /// Whether an owned curve receives the game's local exposure adjustment when its fit has one.
+    pub fn set_curve_local_exposure(&mut self, hook: Handle, enabled: bool) -> ApiResult<()> {
+        self.api.require(Permission::GfxCurve)?;
+        self.api.services.program_curve_local_exposure_set(self.api.id, hook, enabled)
+    }
+
     /// `gfx.programs.scaleConstant(program, options)` (`gfx.constants`).
     pub fn scale_constant(&mut self, program: &str, options: &serde_json::Value) -> ApiResult<Handle> {
         self.api.require(Permission::GfxConstants)?;

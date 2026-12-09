@@ -86,3 +86,14 @@ abi = ["renderer"]
 shownIf = "hdr"
 shownIn = [2]
 place = { tab = "hdr_custom", order = 50 }
+
+[[settings]]
+id = "psychov35_local_exposure"
+type = "toggle"
+default = true
+label = "PsychoV35 local exposure"
+help = "With Native HDR and PsychoV35, keep the game's local brightness adjustment. Turn off to compare with the game's base exposure alone."
+store = "options"
+presetExempt = true
+hideWhen = "hdr != 2 || hdr_tone_mapper != 1"
+place = { tab = "hdr_custom", order = 60 }

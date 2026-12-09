@@ -90,6 +90,7 @@ preset.
 | | HDR peak brightness | 400 to 4000 nits, in steps of 100 (while HDR is on) | 1000 nits |
 | | HDR contrast | 50% to 200% around mid grey, in steps of 5 (while HDR is on) | 100% |
 | | HDR tone mapper | Vanilla (the game's curve), PsychoV35 (RenoDX's; with HDR set to Native). Compatible DLSS/DLAA, FSR 4/native AA, shared-chain FSR 3.1 and Snapdragon GSR 2 upscaling run automatically. Off, MAKO Scaler and the spatial/FXAA TAAU replacement support PsychoV35 directly. FSR 3.1 FG remains separately opt-in and 2x only; legacy own-input FSR upscaling remains unsupported | Vanilla |
+| | PsychoV35 local exposure | Keeps the game's local brightness adjustment with Native HDR and PsychoV35. Off uses the game's base exposure for the tone curve. | On |
 | Graphics | Quality preset | Custom, Minimum (4GB), Low (6GB), Balanced (8GB), High (12GB), Ultra (16GB+), Auto (this PC) | Auto (this PC) on a first start; Custom in an options file from before it |
 | | Profile | Docked, Handheld (after a restart) | Docked; a quality preset sets it (Minimum: Handheld) |
 | | Game frame rate cap | Uncapped, 30, 40, 45, 48, 50, 60 (the console's), 72, 80, 90, 100, 120, 144, 165, 180, 240, Custom (changes at once) | 60 |

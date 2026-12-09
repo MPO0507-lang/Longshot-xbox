@@ -488,6 +488,8 @@ pub enum ProgramHookKind {
         weights: [f32; 3],
         /// The curve, `game.h`'s words (4 an operation, [`super::curve::encode`]).
         ops: Arc<[u32]>,
+        /// Give the curve the base game exposure, omitting the shared local adjustment when present.
+        base_exposure_only: bool,
     },
     /// One float word of a uniform buffer of the program scaled where positive, by `factor` (`power` 1) or its
     /// reciprocal (-1), as it is uploaded (`gfx.programs.scaleConstant`).

@@ -101,7 +101,8 @@ struct Curve {
     std::vector<float> find;   // (find[0] and find[1]: each channel's fit's FMA)
     float weights[3]{};
     std::vector<uint32_t> ops;   // (GAME_CURVE_*, 4 words each)
-    uint64_t hash = 0;           // (of find, weights and ops: in the key of every program it takes)
+    bool base_exposure_only = false;
+    uint64_t hash = 0;           // (of find, weights, ops and exposure mode: in the program key)
     static constexpr uint32_t kUnmatchedLimit = 100000;
 
     /// Whether code holding words may be one this curve takes
@@ -287,6 +288,7 @@ inline const char* refuse(const GameProgramHook& h) {
         if (!std::isfinite(h.bias_constant) || !std::isfinite(h.bias_slope) || !std::isfinite(h.bias_clamp))
             return "its depth bias is not a number";
         return nullptr;
+    case GAME_HOOK_CURVE_BASE_EXPOSURE:
     case GAME_HOOK_CURVE:
         if (!h.curve_find || h.curve_find_count < 2 || h.curve_find_count > kCurveFindMax)
             return "its curve has not 2 to 16 constants to find";
@@ -335,9 +337,11 @@ inline std::shared_ptr<const Table> take(const GameProgramHookList* l) {
             t->pipelines.push_back({h.by_shape != 0, h.by_shape ? 0 : h.program, h.shape, h.bias_constant, h.bias_slope,
                                     h.bias_clamp, h.bias_replace != 0});
             break;
+        case GAME_HOOK_CURVE_BASE_EXPOSURE:
         case GAME_HOOK_CURVE: {
             auto c = std::make_shared<Curve>();
             c->id = h.id;
+            c->base_exposure_only = h.kind == GAME_HOOK_CURVE_BASE_EXPOSURE;
             c->find.assign(h.curve_find, h.curve_find + h.curve_find_count);
             std::memcpy(c->weights, h.curve_weights, sizeof c->weights);
             c->ops.assign(h.curve_ops, h.curve_ops + 4 * size_t(h.curve_op_count));
@@ -345,6 +349,8 @@ inline std::shared_ptr<const Table> take(const GameProgramHookList* l) {
             k = hash_on(c->find.data(), c->find.size() * 4, k);
             k = hash_on(c->weights, sizeof c->weights, k);
             k = hash_on(c->ops.data(), c->ops.size() * 4, k);
+            // Keep the existing curve identity for the default mode.
+            if (c->base_exposure_only) k = hash_on(&h.kind, sizeof h.kind, k);
             c->hash = k ? k : 1;
             t->curves_hash = hash_on(&c->hash, 8, t->curves_hash ? t->curves_hash : hash_start);
             t->curves.push_back(std::move(c));

@@ -220,6 +220,9 @@ struct MkwUiOutput;
 // opaque world is lit.
 #define GAME_HOOK_WORLD 6
 
+// A curve that takes the game's base exposure without the optional local multiplier.
+#define GAME_HOOK_CURVE_BASE_EXPOSURE 7
+
 // A `GameTargetShape` field that matches anything.
 #define GAME_HOOK_ANY 4294967295
 

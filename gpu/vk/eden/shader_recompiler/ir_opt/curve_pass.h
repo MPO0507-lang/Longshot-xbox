@@ -30,6 +30,7 @@ struct CurveSpec {
     float weights[3]{};
     const uint32_t* ops = nullptr;
     uint32_t count = 0;
+    bool base_exposure_only = false;
 };
 /// GAME_CURVE_* (vk_shader.cpp asserts they are game.h's)
 enum CurveOp : uint32_t {
@@ -194,7 +195,7 @@ inline const char* CurvePass(IR::Program& program, const CurveSpec& spec) {
         bool scaled = false;
         if (at < 0) {
             // The adapted scene permutation multiplies (scene * base exposure) by exp2(adjustment).
-            // Keep that common multiplier in the exposure, rather than leaving this permutation on Vanilla.
+            // Identify the same shared multiplier in all three channels, even when the curve omits it.
             for (size_t side = 0; side < 2; side++) {
                 const IR::Value extra{mul->Arg(1 - side)}, inner{mul->Arg(side)};
                 if (extra.IsImmediate() || inner.IsImmediate() ||
@@ -240,7 +241,7 @@ inline const char* CurvePass(IR::Program& program, const CurveSpec& spec) {
         if (&inst == writes[0] || &inst == writes[1] || &inst == writes[2]) last = &inst;
     auto& list{block->Instructions()};
     IR::IREmitter ir{*block, list.iterator_to(*last)};
-    if (adapted) gain = ir.FPMul(gain, IR::F32{adaptation});
+    if (adapted && !spec.base_exposure_only) gain = ir.FPMul(gain, IR::F32{adaptation});
     // (a peak under the paper white, or none: the SDR range)
     const IR::F32 safe_peak{ir.FPMax(peak, ir.Imm32(1.0f))};
     const auto out = EmitCurve(ir, spec, {scene[0], scene[1], scene[2], gain, safe_peak});

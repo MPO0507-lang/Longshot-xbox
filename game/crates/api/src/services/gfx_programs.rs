@@ -190,7 +190,12 @@ pub fn curve_hook(p: &CurvePatch) -> ApiResult<ProgramHookKind> {
         return Err(ApiError::argument("options.weights is three different finite numbers: red, green, blue"));
     }
     curve::check(&p.ops).map_err(|e| ApiError::argument(format!("options.curve: {e}")))?;
-    Ok(ProgramHookKind::Curve { find: p.find.as_slice().into(), weights: p.weights, ops: curve::encode(&p.ops).into() })
+    Ok(ProgramHookKind::Curve {
+        find: p.find.as_slice().into(),
+        weights: p.weights,
+        ops: curve::encode(&p.ops).into(),
+        base_exposure_only: false,
+    })
 }
 
 /// `patchCurve`'s options as a patch.
@@ -439,6 +444,21 @@ impl Services {
         Ok(())
     }
 
+    /// Changes an owned curve's exposure input in place, preserving its order among other hooks.
+    pub(crate) fn program_curve_local_exposure_set(&self, id: &ModId, h: Handle, enabled: bool) -> ApiResult<()> {
+        let mut g = self.programs.borrow_mut();
+        let k = g.hooks.get_mut(id, h).ok_or_else(|| ApiError::stale("program hook"))?;
+        let ProgramHookKind::Curve { base_exposure_only, .. } = &mut k.kind else {
+            return Err(ApiError::argument("local exposure is a curve hook's option"));
+        };
+        let requested = !enabled;
+        if *base_exposure_only != requested {
+            *base_exposure_only = requested;
+            g.dirty = true;
+        }
+        Ok(())
+    }
+
     /// At the frame's end: the hooks published when any changed.
     pub(crate) fn programs_step(&mut self) {
         let hosts = self.hosts();
@@ -544,7 +564,10 @@ mod tests {
                         "curve": [["imm", 2], ["mul", 0, 5], ["mul", 1, 5], ["mul", 2, 5]] });
         let p = curve_of(&o).unwrap();
         assert_eq!(p.find, vec![2.51, 0.03, 2.43]);
-        let ProgramHookKind::Curve { find, weights, ops } = curve_hook(&p).unwrap() else { panic!("not a curve") };
+        let ProgramHookKind::Curve { find, weights, ops, base_exposure_only } = curve_hook(&p).unwrap() else {
+            panic!("not a curve")
+        };
+        assert!(!base_exposure_only);
         assert_eq!((find.len(), weights, ops.len()), (3, [0.3, 0.59, 0.11], 16));
         for bad in [
             json!({ "find": [2.51], "weights": [0.3, 0.59, 0.11], "curve": [["imm", 1], ["imm", 1], ["imm", 1]] }),

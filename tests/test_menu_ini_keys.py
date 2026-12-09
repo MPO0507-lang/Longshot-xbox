@@ -150,6 +150,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "hdr_paper_white": "&opts.hdr_white",
     "hdr_peak_brightness": "&opts.hdr_peak",
     "hdr_tone_mapper": "&opts.hdr_tonemap",
+    "psychov35_local_exposure": "game:HDR",
     "headset": "&opts.headset",
     "hud_buttons_scale": "&opts.hud_buttons_scale",
     "hud_buttons_x": "&opts.hud_buttons_x",

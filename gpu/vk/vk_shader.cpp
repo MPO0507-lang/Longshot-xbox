@@ -1927,6 +1927,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
                     spec.fit_a = c.find[0], spec.fit_b = c.find[1];
                     std::memcpy(spec.weights, c.weights, sizeof spec.weights);
                     spec.ops = c.ops.data(), spec.count = (uint32_t)(c.ops.size() / 4);
+                    spec.base_exposure_only = c.base_exposure_only;
                     const char* why = Shader::Optimization::CurvePass(fs->program, spec);
                     static std::atomic<int> told{0};
                     if (told++ < 64)

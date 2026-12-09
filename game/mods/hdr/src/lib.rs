@@ -27,6 +27,8 @@ pub const ID: &str = "system/hdr";
 pub const HDR: &str = "hdr";
 /// The tone mapper's key: 0 Vanilla, 1 PsychoV35.
 pub const TONE_MAPPER: &str = "hdr_tone_mapper";
+/// Keep the game’s local exposure in the PsychoV35 curve.
+pub const LOCAL_EXPOSURE: &str = "psychov35_local_exposure";
 /// HDR's Native.
 pub const NATIVE: i64 = 2;
 /// The tone mapper's PsychoV35.
@@ -39,15 +41,17 @@ pub struct Plan {
     pub curve: bool,
     /// The scene buffer RGBA16F.
     pub rgba16f_scene: bool,
+    /// Give the active curve the game's base exposure.
+    pub base_exposure_only: bool,
 }
 
 impl Plan {
     /// The plan for HDR `hdr`, the tone mapper `tone`, and whether the display is HDR (`display_hdr`: the renderer's
     /// HDR10 swapchain; without one, Native shows the game's SDR picture and its fit stays).
     #[must_use]
-    pub fn of(hdr: i64, tone: i64, display_hdr: bool) -> Plan {
+    pub fn of(hdr: i64, tone: i64, display_hdr: bool, base_exposure_only: bool) -> Plan {
         let on = hdr == NATIVE && tone == PSYCHOV35 && display_hdr;
-        Plan { curve: on, rgba16f_scene: on }
+        Plan { curve: on, rgba16f_scene: on, base_exposure_only: on && base_exposure_only }
     }
 }
 
@@ -56,9 +60,10 @@ impl Plan {
 pub struct Hdr {
     hook: Option<Handle>,
     applied: Option<Plan>,
-    /// HDR and the tone mapper as last read: at the start and when either changes, not each frame.
+    /// Settings read at start and after a change.
     hdr: i64,
     tone: i64,
+    base_exposure_only: bool,
 }
 
 fn setting_i64(cx: &mut ModCx<'_>, key: &str) -> i64 {
@@ -71,16 +76,17 @@ fn want_scene(on: bool) {
 }
 
 impl Hdr {
-    /// The two settings read again (at the start and when one changed).
+    /// Read the settings at start and when one changes.
     fn read(&mut self, cx: &mut ModCx<'_>) {
         self.hdr = setting_i64(cx, HDR);
         self.tone = setting_i64(cx, TONE_MAPPER);
+        self.base_exposure_only = cx.settings().get(LOCAL_EXPOSURE).is_some_and(|v| !bool::of_value(&v));
     }
 
     /// The plan of the settings and the renderer now, applied when it changed.
     fn follow(&mut self, cx: &mut ModCx<'_>) {
         let display_hdr = cx.api.gfx().renderer().hdr;
-        let plan = Plan::of(self.hdr, self.tone, display_hdr);
+        let plan = Plan::of(self.hdr, self.tone, display_hdr, self.base_exposure_only);
         if self.applied == Some(plan) {
             return;
         }
@@ -94,7 +100,14 @@ impl Hdr {
         {
             cx.api.gfx().release_hook(h);
         }
-        want_scene(plan.rgba16f_scene);
+        if let Some(h) = self.hook
+            && let Err(e) = cx.api.gfx().set_curve_local_exposure(h, !plan.base_exposure_only)
+        {
+            cx.api.log(api::services::LogLevel::Warn, &format!("hdr: PsychoV35 local exposure: {e}"));
+        }
+        if self.applied.map(|old| old.rgba16f_scene) != Some(plan.rgba16f_scene) {
+            want_scene(plan.rgba16f_scene);
+        }
         self.applied = Some(plan);
     }
 }
@@ -115,7 +128,7 @@ impl Mod for Hdr {
     }
 
     fn setting_changed(&mut self, cx: &mut ModCx<'_>, key: &str) {
-        if key == HDR || key == TONE_MAPPER {
+        if matches!(key, HDR | TONE_MAPPER | LOCAL_EXPOSURE) {
             self.read(cx);
             self.follow(cx);
         }
@@ -128,7 +141,7 @@ impl Mod for Hdr {
     }
 }
 
-api::native_mod!(Hdr::default(), keys: [HDR, TONE_MAPPER]);
+api::native_mod!(Hdr::default(), keys: [HDR, TONE_MAPPER, LOCAL_EXPOSURE]);
 
 #[cfg(test)]
 mod reference;
@@ -143,7 +156,11 @@ mod tests {
         assert_eq!(m.id, ID);
         assert_eq!(m.permissions.as_ref(), ["gfx.curve"]);
         let keys: Vec<&str> = m.settings.iter().map(|s| s.key.as_ref()).collect();
-        assert_eq!(keys, ["hdr", "hdr_paper_white", "hdr_peak_brightness", "hdr_contrast", "hdr_tone_mapper"]);
+        assert_eq!(
+            keys,
+            ["hdr", "hdr_paper_white", "hdr_peak_brightness", "hdr_contrast", "hdr_tone_mapper", LOCAL_EXPOSURE]
+        );
+        assert_eq!(m.settings[5].default, SettingValue::Bool(true));
         for s in m.settings.iter() {
             assert!(matches!(s.store, api::settings::Store::Options), "{}", s.key);
         }
@@ -154,9 +171,15 @@ mod tests {
         for hdr in 0..=2 {
             for tone in 0..=1 {
                 for display in [false, true] {
-                    let p = Plan::of(hdr, tone, display);
-                    let on = hdr == 2 && tone == 1 && display;
-                    assert_eq!(p, Plan { curve: on, rgba16f_scene: on }, "hdr {hdr}, tone {tone}, display {display}");
+                    for base_exposure_only in [false, true] {
+                        let p = Plan::of(hdr, tone, display, base_exposure_only);
+                        let on = hdr == 2 && tone == 1 && display;
+                        assert_eq!(
+                            p,
+                            Plan { curve: on, rgba16f_scene: on, base_exposure_only: on && base_exposure_only },
+                            "hdr {hdr}, tone {tone}, display {display}, base exposure only {base_exposure_only}"
+                        );
+                    }
                 }
             }
         }
@@ -174,7 +197,10 @@ mod tests {
     fn the_patch_is_one_the_renderer_takes() {
         let p = psychov35::patch();
         let k = api::services::gfx_programs::curve_hook(&p).unwrap();
-        let api::services::host::ProgramHookKind::Curve { find, weights, ops } = k else { panic!("not a curve") };
+        let api::services::host::ProgramHookKind::Curve { find, weights, ops, base_exposure_only } = k else {
+            panic!("not a curve")
+        };
+        assert!(!base_exposure_only);
         assert_eq!(&*find, &psychov35::FIT);
         assert_eq!(weights, psychov35::CHANNEL_WEIGHTS);
         assert_eq!(ops.len(), p.ops.len() * 4);

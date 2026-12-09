@@ -405,7 +405,7 @@ const PLACED: Record<string, readonly string[]> = {
     "dlss_fg_through", "# crt", "crt_filter", "crt_lines", "# accessibility", "colour_vision",
   ],
   hdr_custom: [
-    "hdr_paper_white", "hdr_peak_brightness", "hdr_contrast", "hdr_tone_mapper",
+    "hdr_paper_white", "hdr_peak_brightness", "hdr_contrast", "hdr_tone_mapper", "psychov35_local_exposure",
   ],
   // (Graphics: Global (the preset, the profile, the frame rate cap, the FPS counter), Upscaling, Neural Rendering, then
   //  Detail as a section, Ray tracing first, and More graphics settings, its page's link first)
@@ -1279,6 +1279,12 @@ export default {
     assert.ok(shows(game, "Customize HDR"), "the page's title");
     assert.deepEqual(drawnKeys(game), ["@back", "hdr_paper_white", "hdr_peak_brightness", "hdr_contrast",
       "hdr_tone_mapper"], "the HDR tuning's rows");
+    game.menu.setRow("hdr", { value: 2 });
+    await reread(game);
+    assert.ok(!drawnKeys(game).includes("psychov35_local_exposure"), "Vanilla has no local exposure row");
+    game.menu.setRow("hdr_tone_mapper", { value: 1 });
+    await reread(game);
+    assert.ok(inOrder(drawnKeys(game), ["hdr_tone_mapper", "psychov35_local_exposure"]), "local exposure follows PsychoV35");
   },
 
   "Gameplay: the HUD's groups on a page its link shows from Middle 16:9 on": async (game: Game, assert: Assert) => {

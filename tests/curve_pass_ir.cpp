@@ -263,6 +263,20 @@ int main() {
         }
     }
     std::printf("adapted exposure: complete gain preserved, either product order and early colour write\n");
+    for (const Shape shape : {Shape::Game, Shape::Adapted, Shape::AdaptedFirst, Shape::AdaptedRedFirst}) {
+        Built b;
+        build(b, shape);
+        auto base = spec();
+        base.base_exposure_only = true;
+        CHECK(Optimization::CurvePass(b.program, base) == nullptr);
+        for (const auto& scene : {std::array{0.18f, 0.18f, 0.18f}, std::array{0.04f, 0.9f, 3.0f}}) {
+            const auto want = run_curve(scene, 1.2f, 6.0f);
+            for (const float stops : {-3.0f, 0.0f, 1.0f}) {
+                Eval e{scene, 1.2f, stops, 6.0f, {}};
+                for (int c = 0; c < 3; c++) CHECK(std::fabs(float(e(b.writes[c]->Arg(2))) - want[c]) < 1e-5f);
+            }
+        }
+    }
     for (const Shape shape : {Shape::NoLuminance, Shape::TwoExposures, Shape::DifferentAdaptation,
                               Shape::MixedAdaptation, Shape::NonExposureScale, Shape::AdaptedTwoExposures}) {
         Built b;

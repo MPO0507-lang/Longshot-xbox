@@ -25,6 +25,8 @@ pub const GAME_HOOK_HISTORY: u32 = 5;
 /// Which program is the world's lighting composite (`system/scene`'s), by which the renderer's ray tracing knows the
 /// opaque world is lit.
 pub const GAME_HOOK_WORLD: u32 = 6;
+/// A curve given the base game exposure without the shared local adjustment.
+pub const GAME_HOOK_CURVE_BASE_EXPOSURE: u32 = 7;
 /// A `GameTargetShape` field that matches anything.
 pub const GAME_HOOK_ANY: u32 = 0xFFFF_FFFF;
 
@@ -183,8 +185,8 @@ fn entry(h: &ProgramHook, owner: *const c_char) -> GameProgramHook {
             (e.bias_constant, e.bias_slope, e.bias_clamp, e.bias_replace) =
                 (*constant, *slope, *clamp, u32::from(*replace));
         }
-        ProgramHookKind::Curve { find, weights, ops } => {
-            e.kind = GAME_HOOK_CURVE;
+        ProgramHookKind::Curve { find, weights, ops, base_exposure_only } => {
+            e.kind = if *base_exposure_only { GAME_HOOK_CURVE_BASE_EXPOSURE } else { GAME_HOOK_CURVE };
             e.curve_find = find.as_ptr();
             e.curve_find_count = u32::try_from(find.len()).unwrap_or(0);
             e.curve_weights = *weights;
@@ -350,7 +352,12 @@ mod tests {
                 ),
                 hook(
                     3,
-                    ProgramHookKind::Curve { find: Arc::clone(&find), weights: [0.3, 0.6, 0.1], ops: Arc::clone(&ops) },
+                    ProgramHookKind::Curve {
+                        find: Arc::clone(&find),
+                        weights: [0.3, 0.6, 0.1],
+                        ops: Arc::clone(&ops),
+                        base_exposure_only: false,
+                    },
                 ),
                 hook(4, ProgramHookKind::Constant { program: 9, buffer: 3, word: 46, factor: 2.0, power: -1 }),
             ],

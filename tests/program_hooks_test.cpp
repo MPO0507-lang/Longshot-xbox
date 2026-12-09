@@ -265,6 +265,21 @@ void a_curve_takes_the_programs_that_hold_its_constants() {
     assert(table({})->curves_hash == 0);
 }
 
+void the_base_exposure_curve_has_a_separate_cache_identity() {
+    const float find[] = {2.51f, 0.03f};
+    auto h = curve(find, 2, &kIdentity[0][0], 4);
+    const auto normal = table({h});
+    h.kind = GAME_HOOK_CURVE_BASE_EXPOSURE;
+    const auto base = table({h});
+    assert(normal->refused.empty() && base->refused.empty());
+    assert(!normal->curves[0]->base_exposure_only && base->curves[0]->base_exposure_only);
+    assert(base->curves[0]->ops == normal->curves[0]->ops);
+    assert(base->curves[0]->hash != normal->curves[0]->hash);
+    assert(base->curves_hash != normal->curves_hash);
+    h.kind = GAME_HOOK_CURVE;
+    assert(table({h})->curves_hash == normal->curves_hash);
+}
+
 void a_small_shader_does_not_shadow_a_later_matching_curve() {
     const float missing[] = {2.5f, 0.5f}, present[] = {0.625f, 0.375f};
     auto first = curve(missing, 2, &kIdentity[0][0], 4);
@@ -345,6 +360,7 @@ int main() {
     one_history_a_program_with_its_options();
     a_large_shader_does_not_match_a_curve_without_its_constants();
     a_curve_takes_the_programs_that_hold_its_constants();
+    the_base_exposure_curve_has_a_separate_cache_identity();
     a_small_shader_does_not_shadow_a_later_matching_curve();
     an_unmatched_curve_warns_once_and_a_match_prevents_a_warning();
     seen_counts_presents_and_carries_over();
