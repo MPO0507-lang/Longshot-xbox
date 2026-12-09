@@ -156,6 +156,7 @@ Ref<ID3D12RootSignature> root_compute;   // (setup's: made, then given to the wo
 %(early_root)s
 
 %(pipe)s;
+%(use)s
 %(cut)s
 %(early)s
 
@@ -394,6 +395,7 @@ def main():
     code = HARNESS % {
         "early_root": between(draw, "std::atomic<ID3D12RootSignature*> early_root{nullptr};", "\n"),
         "pipe": block(draw, "struct Pipe {"),
+        "use": between(draw, "int64_t pipes_present = 0;", "int64_t st_pipes_memo = 0, st_pipes_asked = 0;"),
         "cut": between(draw, "std::unordered_map<const Stage*, std::unique_ptr<Pipe>> compute_pipelines;",
                        "\n}  // namespace\n\nvoid pipelines_early(const Program& p) {"),
         "early": block(draw, "void pipelines_early(const Program& p) {"),

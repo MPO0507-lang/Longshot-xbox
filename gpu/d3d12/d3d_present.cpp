@@ -569,6 +569,7 @@ void present(const nvn_tex* t, const int crop[4]) {
         // (RX_D3D12_RECORDER: the frame's lists executed before what follows marks them sent and the present goes on the queue)
         rec::settle();
         pipes_remade(number);   // (here, with no list open: what drew with the pipelines put out of use ends at or before gpu)
+        pipes_let_go(number);   // (as the remade: the unused pipelines' pso released once the GPU passes what drew with them)
         ui_sent(gpu);   // (what the overlays let go before: released once the GPU passed it)
         xell_submitted();   // (XeLL: the frame's last list sent)
         if (swap && !dev.lost) {
@@ -621,10 +622,10 @@ void present(const nvn_tex* t, const int crop[4]) {
             if (dev.adapter && SUCCEEDED(dev.adapter->QueryInterface(IID_PPV_ARGS(a3.put()))) &&
                 SUCCEEDED(a3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local)) &&
                 SUCCEEDED(a3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &system)))
-                logf("d3d12: video memory at present %lld: %llu MB of a budget of %llu MB in VRAM, %llu MB of %llu MB in system memory; %s; %s",
+                logf("d3d12: video memory at present %lld: %llu MB of a budget of %llu MB in VRAM, %llu MB of %llu MB in system memory; %s; %s; %s; %s",
                      (long long)number, (unsigned long long)(local.CurrentUsage >> 20), (unsigned long long)(local.Budget >> 20),
                      (unsigned long long)(system.CurrentUsage >> 20), (unsigned long long)(system.Budget >> 20),
-                     textures_line().c_str(), targets_line().c_str());
+                     textures_line().c_str(), targets_line().c_str(), pipelines_line().c_str(), vram_more_line().c_str());
             // (the same in the Vulkan back end's words, which the Test Farm's VRAM probe reads: gpu/vk/vk_texture.cpp)
             if (local.Budget)
                 logf("vk: VRAM: %llu MB used of %llu MB allowed (Direct3D 12: the process's, as DXGI says)",

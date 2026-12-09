@@ -396,6 +396,8 @@ std::string textures_line();   // (replay_mu) the sampled textures held, their V
 /// (replay_mu) the render targets held and their VRAM: those not used lately, those an address's newer target took over from, the
 /// dead ones let go, and the sizes that hold the most
 std::string targets_line();
+std::string pipelines_line();   // (replay_mu) the graphics and compute pipelines held (d3d_draw.cpp)
+std::string vram_more_line();   // (replay_mu) the mesh batches' records and the VRAM mirrors, for the video memory line
 /// (any thread: the game finalized t) its storage's address kept for targets_pressure
 void target_released_note(const nvn_tex* t);
 /// (replay_mu, after textures_frame) the render targets of textures the game finalized, unused since, let go while VRAM is short

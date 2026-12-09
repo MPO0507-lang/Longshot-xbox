@@ -821,10 +821,10 @@ def wiring(fails):
     # (graphics_pipeline_keyed makes the pipeline graphics_pipeline asks for, its memo's miss)
     for marker in ("Pipe* graphics_pipeline_keyed(const std::vector<Stage>& sv, uint64_t pkey,", make_marker):
         body = block(draw_src, marker)
-        if "job_push([pe, d, " not in body or "job_push([&" in body:
+        if "pe->make = [pe, d, " not in body or "job_push(pe->make" not in body or "pe->make = [&" in body:
             fails.append("%s: made on a worker from copies (no capture by reference)" % marker.split("(")[0])
     stage = block(draw_src, "Pipe* stage_pipeline(const Stage& st, uint64_t key, bool urgent = false, bool* fresh = nullptr) {")
-    if ("}, urgent);" not in block(draw_src, make_marker) or "if (fresh) *fresh = true;" not in stage
+    if ("pe->job = job_push(pe->make, urgent);" not in block(draw_src, make_marker) or "if (fresh) *fresh = true;" not in stage
             or "compute_pipe_make(st, root_compute.get(), key, urgent)" not in stage):
         fails.append("stage_pipeline: pushed urgent when asked, and says when it started the pipeline")
     if "return stage_pipeline(p.stages[0], p.key, true, fresh);" not in block(draw_src, "Pipe* compute_pipeline(const Program& p, bool* fresh) {"):

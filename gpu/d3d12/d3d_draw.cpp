@@ -2451,6 +2451,7 @@ void mirrors_audit() {
 /// most a present (the rest at the next), each filled from guest memory as the CPU has it (the pages GPU work writes are read
 /// in place); RX_D3D12_MIRROR_MB of them held at once, and none where the card has no GPU upload heaps. Then the audit's
 /// look, and mirrors_line's every 600 presents
+uint64_t mirrors_bytes = 0;   // (replay_mu) the bytes of the mirrors there are (mirrors_make), for vram_more_line
 void mirrors_make() {
     if (!mirrors_wanted() || !ready || dev.lost || mirrors.empty()) return;
     static const uint64_t cap = (uint64_t)std::max(0, env_int("RX_D3D12_MIRROR_MB", 1536)) << 20;
@@ -2465,7 +2466,7 @@ void mirrors_make() {
     if (!heap || !g) return;
     mirror_pages_due();   // (RX_D3D12_MIRROR_PAGES: the twin takes the views of mirrors made at earlier presents)
     static int64_t made_all = 0, refused_all = 0, dropped_all = 0;
-    static uint64_t held = 0;   // (the bytes of the mirrors there are)
+    uint64_t& held = mirrors_bytes;
     // (given up: the buffer released once the GPU passed the open list, which may read it: the open list's timeline value)
     static std::vector<std::pair<uint64_t, ID3D12Resource*>> dying;
     // (looked for every 8 presents when the game's pools changed: a lookup a mirror, of hundreds, under replay_mu. A mirror
@@ -3153,8 +3154,11 @@ bool push_block(const Program& p, uint32_t width, uint32_t height, uint32_t out[
 /// A pipeline, made on a worker or where a draw waits for it first (d3d_jobs.cpp)
 struct Pipe {
     JobRef job;                          // its making: pso is read once it is done (pipe_made)
-    Ref<ID3D12PipelineState> pso;        // (null: the device refused it)
+    Ref<ID3D12PipelineState> pso;        // (null: the device refused it, or pipes_let_go let it go)
     D3D12_INPUT_ELEMENT_DESC e[16]{};    // (a graphics pipeline's input elements, for the worker)
+    std::function<void()> make;          // (its job's work, queued again when one asks for it once it was let go: pipe_use)
+    bool let_go = false;                 // (replay_mu) its pso let go by pipes_let_go while unused
+    int64_t used = 0;                    // (replay_mu) the present it was last asked for at
 };
 std::unordered_map<uint64_t, std::unique_ptr<Pipe>> pipelines;   // (replay_mu) by state key
 
@@ -3314,6 +3318,24 @@ HRESULT make_pipeline(const Desc& d, Ref<ID3D12PipelineState>& out, bool* stored
     return hr;
 }
 
+int64_t pipes_present = 0;     // (replay_mu) the present pipes_let_go last saw
+int64_t pipes_let_go_n = 0;    // (replay_mu) the pipelines let go in the run
+int64_t pipes_back_n = 0;      // (replay_mu) and made again after
+
+// doc: docs/d3d12.md#37-the-pipeline-store
+/// (replay_mu) A pipeline a draw or dispatch asks for: the present noted (pipes_let_go lets go of those unused longest), and
+/// one let go made again, its job queued as its first was (urgent: ahead of the jobs queued); its callers wait for it or
+/// leave the draw out as for a new one
+Pipe* pipe_use(Pipe* pe, bool urgent = false) {
+    pe->used = pipes_present;
+    if (pe->let_go) {
+        pe->let_go = false;
+        pipes_back_n++;
+        pe->job = job_push(pe->make, urgent);
+    }
+    return pe;
+}
+
 int64_t st_pipes_memo = 0, st_pipes_asked = 0;   // (replay_mu, RX_D3D12_MEMOS & 8: rings_line's window)
 /// (replay_mu, RX_D3D12_MEMOS & 8) What graphics_pipeline found for the last draws, by all it keys a pipeline by, compared
 /// whole: most draws follow one of the last few with the same program and state, and the key's hashes and the map took 3 %
@@ -3365,7 +3387,7 @@ Pipe* graphics_pipeline_keyed(const std::vector<Stage>& sv, uint64_t pkey, const
     key = hash_of(nrt, key);
     key = hash_of(dsv, key);
     key = hash_of(samples, key);
-    if (const auto it = pipelines.find(key); it != pipelines.end()) return it->second.get();
+    if (const auto it = pipelines.find(key); it != pipelines.end()) return pipe_use(it->second.get());
     auto made = std::make_unique<Pipe>();
     Pipe* pe = made.get();
     std::copy(il.e, il.e + il.n, pe->e);   // (their SemanticName: input_layout's literal)
@@ -3384,7 +3406,7 @@ Pipe* graphics_pipeline_keyed(const std::vector<Stage>& sv, uint64_t pkey, const
     for (UINT i = 0; i < 8; i++) d.RTVFormats[i] = i < nrt ? rtv[i] : DXGI_FORMAT_UNKNOWN;
     d.DSVFormat = dsv;
     d.SampleDesc.Count = (UINT)std::max(samples, 1);
-    pe->job = job_push([pe, d, pkey] {
+    pe->make = [pe, d, pkey] {
         const int64_t t0 = work_clock();
         bool stored = false;
         const HRESULT hr = make_pipeline(d, pe->pso, &stored);
@@ -3407,9 +3429,10 @@ Pipe* graphics_pipeline_keyed(const std::vector<Stage>& sv, uint64_t pkey, const
                 debug_messages();
             }
         }
-    });
+    };
+    pe->job = job_push(pe->make);
     pipelines.emplace(key, std::move(made));
-    return pe;
+    return pipe_use(pe);
 }
 
 // doc: docs/d3d12.md#36-workers
@@ -3422,7 +3445,7 @@ Pipe* graphics_pipeline(const Program& p, const Fixed& fx, const InputLayout& il
     const bool memo = memos_now.load(std::memory_order_relaxed) & 8;
     if (memo) {
         st_pipes_asked++;
-        if (Pipe* pe = pipe_asked(&sv, fx, il, rtv, nrt, dsv, samples)) return st_pipes_memo++, pe;
+        if (Pipe* pe = pipe_asked(&sv, fx, il, rtv, nrt, dsv, samples)) return st_pipes_memo++, pipe_use(pe);
     }
     Pipe* const pe = graphics_pipeline_keyed(sv, p.key, fx, il, rtv, nrt, dsv, samples);
     if (memo) pipe_keep(&sv, fx, il, rtv, nrt, dsv, samples, pe);
@@ -3448,7 +3471,7 @@ std::unique_ptr<Pipe> compute_pipe_make(const Stage& st, ID3D12RootSignature* ro
     d.pRootSignature = root;
     d.CS = {st.dxil.data(), st.dxil.size()};
     const int nvn_stage = st.nvn_stage;
-    pe->job = job_push([pe, d, key, nvn_stage] {
+    pe->make = [pe, d, key, nvn_stage] {
         const int64_t t0 = work_clock();
         bool stored = false;
         const HRESULT hr = make_pipeline(d, pe->pso, &stored);
@@ -3470,7 +3493,8 @@ std::unique_ptr<Pipe> compute_pipe_make(const Stage& st, ID3D12RootSignature* ro
                 debug_messages();
             }
         }
-    }, urgent);
+    };
+    pe->job = job_push(pe->make, urgent);
     return made;
 }
 
@@ -3480,7 +3504,11 @@ std::unique_ptr<Pipe> compute_pipe_make(const Stage& st, ID3D12RootSignature* ro
 /// not made yet, whose job then goes ahead of the jobs queued when urgent, as the caller's own would have
 Pipe* stage_pipeline(const Stage& st, uint64_t key, bool urgent = false, bool* fresh = nullptr) {
     if (fresh) *fresh = false;
-    if (const auto it = compute_pipelines.find(&st); it != compute_pipelines.end()) return it->second.get();
+    if (const auto it = compute_pipelines.find(&st); it != compute_pipelines.end()) {
+        Pipe* pe = it->second.get();
+        if (pe->let_go && fresh) *fresh = true;   // (made again here: waited for as one it started, the driver's cache quick)
+        return pipe_use(pe, urgent);
+    }
     std::unique_ptr<Pipe> made;
     {
         std::lock_guard<std::mutex> g(early_mu);
@@ -3495,7 +3523,7 @@ Pipe* stage_pipeline(const Stage& st, uint64_t key, bool urgent = false, bool* f
     }
     Pipe* pe = made.get();
     compute_pipelines.emplace(&st, std::move(made));
-    return pe;
+    return pipe_use(pe);
 }
 
 }  // namespace
@@ -4238,6 +4266,65 @@ void pipes_remade(int64_t present) {
         logf("d3d12: the pipeline store: %lld of its graphics pipelines made again from their shaders and in place, at present "
              "%lld", (long long)total, (long long)present);
     }
+}
+
+// doc: docs/d3d12.md#37-the-pipeline-store
+/// (a present, after pipes_remade: no list open) The pipelines no draw or dispatch asked for in RX_D3D12_PIPES_UNUSED
+/// presents (3600) let go, those unused longest first, while more than RX_D3D12_PIPES_KEEP (512) are held; each is made
+/// again when one asks for it (pipe_use). Each holds the driver's memory for its code, about 1 MB of VRAM on an A750, and
+/// the maps keep every one made: 1,700 of them ran an 8 GB card out of memory in 9 minutes of play. Its pso goes as the
+/// store's do (retired): released once the GPU passed the lists executed before this present, the last that drew with it.
+/// Not while the store's are made again (a remake waiting puts its pso in place at a present). RX_D3D12_PIPES_UNUSED=0:
+/// none let go
+void pipes_let_go(int64_t present) {
+    pipes_present = present;
+    static const int64_t unused = env_int("RX_D3D12_PIPES_UNUSED", 3600);
+    static const int64_t keep = std::max(0, env_int("RX_D3D12_PIPES_KEEP", 512));
+    if (unused <= 0 || present % 60 || remakes_left.load() > 0) return;
+    std::vector<Pipe*> held, old;
+    const auto look = [&](Pipe* pe) {
+        if (!pe->pso.p || !pipe_made(*pe)) return;   // (refused, let go already, or being made)
+        held.push_back(pe);
+        if (present - pe->used >= unused) old.push_back(pe);
+    };
+    for (auto& kv : pipelines) look(kv.second.get());
+    for (auto& kv : compute_pipelines) look(kv.second.get());
+    if ((int64_t)held.size() <= keep || old.empty()) return;
+    const size_t n = std::min(old.size(), held.size() - (size_t)keep);
+    std::partial_sort(old.begin(), old.begin() + (std::ptrdiff_t)n, old.end(),
+                      [](const Pipe* a, const Pipe* b) { return a->used < b->used; });
+    for (size_t i = 0; i < n; i++) {
+        Pipe* pe = old[i];
+        retired.push_back({dev.signaled, pe->pso.p});   // (every list that drew with it is executed)
+        pe->pso.p = nullptr;
+        pe->let_go = true;
+    }
+    pipes_let_go_n += (int64_t)n;
+    static int64_t told_at = INT64_MIN / 2;
+    if (present - told_at >= 1800) {
+        told_at = present;
+        logf("d3d12: pipelines: %zu unused in %lld presents let go at present %lld (%zu held), %lld let go and %lld made "
+             "again in the run", n, (long long)unused, (long long)present, held.size() - n, (long long)pipes_let_go_n,
+             (long long)pipes_back_n);
+    }
+}
+
+/// (replay_mu) The pipelines the run holds, for the video memory line (d3d_present.cpp): the map keeps every one it made, and
+/// each takes the driver's VRAM for its shaders' code, which no line counts otherwise; the store's made again hold two a while
+std::string pipelines_line() {
+    size_t waiting = 0;
+    {
+        std::lock_guard<std::mutex> g(remade_mu);
+        waiting = remade.size();
+    }
+    size_t graphics = 0, compute = 0;   // (with a pso: not refused, not let go)
+    for (const auto& kv : pipelines) graphics += kv.second->pso.p != nullptr;
+    for (const auto& kv : compute_pipelines) compute += kv.second->pso.p != nullptr;
+    char b[300];
+    snprintf(b, sizeof b, "pipelines: %zu graphics, %zu compute held, %zu put out of use not let go yet, %zu made again waiting, "
+             "%lld let go unused and %lld made again after in the run",
+             graphics, compute, retired.size(), waiting, (long long)pipes_let_go_n, (long long)pipes_back_n);
+    return b;
 }
 
 void inplace_flush() {
@@ -5917,6 +6004,22 @@ ID3D12Resource* batch_slot(uint32_t k) {
     }
     return batch_records[k].get();
 }
+
+}  // namespace
+
+/// (replay_mu) The VRAM the video memory line (d3d_present.cpp) does not count otherwise: the mesh batches' record slots
+/// (128 MB each, kept for the run once made) and payload, and the VRAM mirrors of guest memory (RX_D3D12_MIRROR_MB at most)
+std::string vram_more_line() {
+    char b[200];
+    snprintf(b, sizeof b, "mesh batches: %u slots of records, %llu MB, a payload of %llu MB; VRAM mirrors: %llu MB held",
+             batch_slots_made,
+             (unsigned long long)(((uint64_t)batch_slots_made * (Shader::Backend::SPIRV::MESH_FALLBACK_HEADER_WORDS +
+                                                                 Shader::Backend::SPIRV::MESH_FALLBACK_RECORD_WORDS) * 4) >> 20),
+             (unsigned long long)(batch_payload_bytes >> 20), (unsigned long long)(mirrors_bytes >> 20));
+    return b;
+}
+
+namespace {
 
 /// The batch's payload buffer, `bytes` at least (its view at kBatchViews + kBatchSlots): made again larger when it is not, once
 /// the GPU is idle (the batch waiting recorded first, cmd_flush). Before a draw's take: that sends the open list

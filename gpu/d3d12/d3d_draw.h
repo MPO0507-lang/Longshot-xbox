@@ -52,6 +52,7 @@ void draws_frame_end();   // (at each present: the bounce's homes age)
 /// (replay_mu, at each present, no list open) The pipeline store's graphics pipelines made again from their shaders, in place
 /// of the ones its blobs made; those are let go once the GPU is past the work that drew with them (docs/d3d12.md section 3.7)
 void pipes_remade(int64_t present);
+void pipes_let_go(int64_t present);   // (after pipes_remade) the pipelines unused longest let go, made again when asked for
 /// (replay_mu) the op stream writes [dst, dst + n) from the CPU (a clear, a copy, a uniform update): the open list's uniform
 /// copies over it are not given again
 void homes_stream_write(uint64_t dst, uint64_t n, const char* what);

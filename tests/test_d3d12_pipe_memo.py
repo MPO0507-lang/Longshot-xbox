@@ -125,6 +125,8 @@ Pipe* graphics_pipeline_keyed(const std::vector<Stage>& sv, uint64_t pkey, const
     return p.get();
 }
 
+Pipe* pipe_use(Pipe* pe, bool = false) { return pe; }   // (its use noted: test_d3d12_compute_early.py runs the real one)
+
 // ---- gpu/d3d12/d3d_draw.cpp, cut
 @@MEMO@@
 @@WRAPPER@@
