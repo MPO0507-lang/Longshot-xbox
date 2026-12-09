@@ -5,7 +5,7 @@
       "name": "@longshot/campaign-lib",
       "version": "0.1.0",
       "license": "GPL-3.0-or-later",
-      "sha256": "03f933a72975068345fc7cfa5480c7c1568e465a3350bb2b2ad273690da4b0bc",
+      "sha256": "00e9959c3fef634a00f051364b571b654f887fbed58b336046cf49951fd0d20c",
       "files": [
         "dist/battles/bones.d.ts",
         "dist/battles/bones.js",
