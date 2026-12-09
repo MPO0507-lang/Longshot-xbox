@@ -7,7 +7,7 @@
 
 import files from "../data/files.ts";
 
-import { At, FLAG, ID, type Json, type Localized, type Versions, assetFiles, dataDir, list, localized, number, object, optional, readFile, text } from "../data/read.ts";
+import { At, FLAG, ID, type Json, type Localized, type Versions, assetFiles, dataDir, list, localized, number, object, optional, readFile, text, parsed } from "../data/read.ts";
 import { type Gift, itemName, readGift } from "../items/gift.ts";
 
 type Point = readonly [number, number, number];
@@ -93,7 +93,7 @@ export function readSeeks(read: (file: string) => string = files.textSync): Seek
   const out: Seek[] = [];
   const ids = new Map<string, string>();
   for (const file of assetFiles(files.list, dataDir(SEEKS), "seek")) {
-    const s = readSeekFile(file, JSON.parse(read(file)) as Json);
+    const s = readSeekFile(file, parsed(file, read(file)));
     if (ids.has(s.id)) new At(file).field("id").fail(`the id "${s.id}" is ${ids.get(s.id)}'s too`);
     ids.set(s.id, file);
     out.push(s);

@@ -3,7 +3,7 @@
 
 import files from "../data/files.ts";
 
-import { At, type Json, assetFiles, dataDir } from "../data/read.ts";
+import { At, type Json, assetFiles, dataDir, parsed } from "../data/read.ts";
 import { offerItem, own, tierOf } from "../items/catalog.ts";
 export { offerItem, tierOf };
 import type { Item } from "../items/item.ts";
@@ -19,7 +19,7 @@ const shopFiles = (): string[] => assetFiles(files.list, dataDir(SHOPS), "shop")
 /** The shops, read and checked against the campaign's items (`read` a file's text: `files.textSync` in the content
  *  stage). */
 export function readShops(items: readonly Item[], read: (file: string) => string = files.textSync): Shop[] {
-  return checked(shopFiles().map((file) => ({ file, shop: readShopFile(file, JSON.parse(read(file)) as Json) })), items);
+  return checked(shopFiles().map((file) => ({ file, shop: readShopFile(file, parsed(file, read(file))) })), items);
 }
 
 function checked(read: { file: string; shop: Shop }[], items: readonly Item[]): Shop[] {
