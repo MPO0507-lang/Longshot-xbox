@@ -1657,10 +1657,12 @@ fn a_grant_with_show_puts_up_the_pickup_window_one_at_a_time() {
     );
     s.write(
         "src/main.js",
-        r#"import { grant, held } from "longshot/items";
+        r#"import { grant, granted, held } from "longshot/items";
 import log from "longshot/log";
 import settings, { changed } from "longshot/settings";
 import { save } from "longshot/storage";
+// (a listener, so items.read alone keeps the items watched once items.grant is taken back)
+granted.on(() => {});
 const give = (list) => {
   for (const item of list.split(" "))
     void grant(item.replace("!", ""), { count: 2, show: !item.endsWith("!") }).catch(() => {});

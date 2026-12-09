@@ -725,7 +725,7 @@ impl Services {
             self.items.get_mut().checks_reset = seen.checks_reset;
             self.items_apply(seen, main, scripts);
             let serial = self.storage.get_mut().save_serial();
-            if self.items.get_mut().may_give(serial, reloaded) && grant && game_core::items::features().give {
+            if self.items.get_mut().may_give(serial, reloaded) && grant && f.give {
                 let now = self.storage.get_mut().slot(main);
                 self.give_one(main, &grant_ids, now, f.show);
             }
@@ -1467,6 +1467,7 @@ mod tests {
         s.mod_stopped(&main, &id);
         let mut told = Told::default();
         s.items_apply(Seen { out: vec![added(7), added(7)], ..Seen::default() }, &main, &mut told);
+        assert!(s.items.get_mut().unreported.is_empty(), "let go once its adds are reported");
         for v in &told.0 {
             assert_eq!(v.field("mod"), Some(&Value::String("me/mod".into())));
             assert_eq!(v.field("key"), Some(&Value::String("k".into())));
