@@ -1936,6 +1936,11 @@ mod tests {
     /// `make` of a new actor (Obj_N, from Obj_A) with one add (`ManyRef` from Obj_D) whose donor component names `n`
     /// files: its result, and how many donor files it copied.
     fn make_add_of(n: usize) -> (Result<Vec<u8>, PackError>, usize) {
+        make_add_then(n, "", &[])
+    }
+
+    /// As [`make_add_of`], with the spec's `later` lines after the add and the `patches` they read.
+    fn make_add_then(n: usize, later: &str, patches: &[(&str, &str)]) -> (Result<Vec<u8>, PackError>, usize) {
         const COMP: &str = "Component/Many/Obj_D.game__component__Many.bgyml";
         let names: Vec<String> = (0..n).map(|i| format!("Component/Many/F{i}.game__many__M.bgyml")).collect();
         let list = Node::Array(names.iter().map(|m| Node::string(&member_work(m).unwrap())).collect());
@@ -1946,9 +1951,10 @@ mod tests {
         members.extend(names.iter().map(|m| (m.as_str(), &b"x"[..])));
         let mut files = HashMap::new();
         files.insert("pack:Obj_D".to_owned(), sarc::build(&members).unwrap());
-        let spec = b"longshot content pack 1\nname Obj_N\nfrom Obj_A\nadd-from Many Obj_D\n";
+        files.extend(patches.iter().map(|(f, p)| ((*f).to_owned(), p.as_bytes().to_vec())));
+        let spec = format!("longshot content pack 1\nname Obj_N\nfrom Obj_A\nadd-from Many Obj_D\n{later}");
         COPIED.with(|c| c.set(0));
-        let made = make(&base_pack(), spec, &mut reader(files));
+        let made = make(&base_pack(), spec.as_bytes(), &mut reader(files));
         (made, COPIED.with(std::cell::Cell::get))
     }
 
@@ -1964,6 +1970,33 @@ mod tests {
     #[test]
     fn an_add_that_the_actor_param_takes_past_the_limit_copies_nothing() {
         assert_eq!(make_add_of(PUTS - 1), (Err(PackError::TooManyFiles), 0));
+    }
+
+    /// A model change written after the add (the ModelInfo component's line, as the plan writes it after the adds)
+    /// that takes the pack past the limit: the component and its 510 files, the ModelInfo copy and the ActorParam,
+    /// 513 writes. Refused before any donor file is copied.
+    #[test]
+    fn an_add_that_a_later_model_change_takes_past_the_limit_copies_nothing() {
+        let mi = r#"{"target": "component", "ops": [{"op": "set", "path": "Name", "value": "n"}]}"#;
+        let later = "component ModelInfoRef mi.json\n";
+        assert_eq!(make_add_then(PUTS - 2, later, &[("mi.json", mi)]), (Err(PackError::TooManyFiles), 0));
+        // (one file fewer: 512 writes, made)
+        let (made, copied) = make_add_then(PUTS - 3, later, &[("mi.json", mi)]);
+        assert!(made.is_ok(), "{made:?}");
+        assert_eq!(copied, PUTS - 2);
+    }
+
+    /// A later change that goes through a file (Life's Params: the Life copy and the Params file's copy) that takes the
+    /// pack past the limit: the component and its 509 files, two copies and the ActorParam, 513 writes. Refused
+    /// before any donor file is copied.
+    #[test]
+    fn an_add_that_a_later_change_through_a_file_takes_past_the_limit_copies_nothing() {
+        let life = r#"{"target": "component", "ops": [{"op": "set", "path": "Params/MaxLife", "value": 9}]}"#;
+        let later = "component LifeRef life.json\n";
+        assert_eq!(make_add_then(PUTS - 3, later, &[("life.json", life)]), (Err(PackError::TooManyFiles), 0));
+        let (made, copied) = make_add_then(PUTS - 4, later, &[("life.json", life)]);
+        assert!(made.is_ok(), "{made:?}");
+        assert_eq!(copied, PUTS - 3);
     }
 
     /// An add that just fits (the component and its 510 files, with the new ActorParam: 512 writes) is made, its
