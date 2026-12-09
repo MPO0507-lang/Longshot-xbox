@@ -62,8 +62,10 @@ Longshot.exe mod check --types .
 Longshot.exe mod test game/mods/campaign-npcs
 ```
 
-`mod test` reads every NPC of `data/npcs` with the campaign beside it, over the fake game. A field it does not know or
-a value out of range fails here, naming the file and the field, so fix it before you play.
+`mod check` checks the mods' code and manifests; it does not read the campaign's data, so a mistake in `npc.json`
+still gives "no problems" there. `mod test` reads every NPC of `data/npcs` with the campaign beside it, over the fake
+game: a field it does not know or a value out of range fails there, naming the file and the field (as the game's
+start does, in its log), so fix it before you play.
 
 ## 4. See it in the game
 
