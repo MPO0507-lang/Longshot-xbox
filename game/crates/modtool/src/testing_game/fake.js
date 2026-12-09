@@ -1300,6 +1300,12 @@
         call("amiibo", { id });
         return self();
       },
+      /** The events game.playEvent asked for, not sent yet: [{ name, starter }] (starter an actor's list key, null for Link) */
+      get events() { return call("events"); },
+      /** Every event asked for sent, as Link's update sends them: played (the default) or not taken; how many */
+      playEvents(played) {
+        return call("playEvents", { played: played ?? true });
+      },
       removeActor(key) {
         call("removeActor", key);
         return self();

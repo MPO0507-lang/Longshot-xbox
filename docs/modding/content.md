@@ -162,6 +162,21 @@ A copy that only borrows a character's body is made from a plain character of th
 body taken in (`add: [{ ref, from }]` of its `ModelInfo`, `Animation`, `AS`, `BSA`, `Physics`...): its behaviour and
 schedule are the plain one's. With a [schedule](#a-schedule) as well, the talk goes into the same schedule.
 
+The character speaks first with `game.playEvent`: the row started by its name, the copy its starter (the one who
+speaks), as the game's own flows start an event by name. A minigame's host calling Link over as a round is won, a
+guard stopping him at a gate:
+
+```ts
+import { list } from "longshot/actors";
+import { playEvent } from "longshot/game";
+
+const smith = list({ type: "Npc_M<word>_Smith" })[0];
+const { played, why } = await playEvent("Mb_Talk_Smith", { starter: smith.key });
+```
+
+It is sent at Link's next update in play, out of an event and a load (it waits up to 30 s), the same request a
+teleport sends; `played` is false, with `why`, when the starter is gone or the game would not start it.
+
 ### Changing the game's actors
 
 A copy is a new actor, placed where you place it. To change **the game's own** actor, every one the game places, give

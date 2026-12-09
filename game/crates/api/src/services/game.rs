@@ -14,8 +14,8 @@ use game_sites::MainThread;
 
 use crate::bindings::{
     ActorInfo, Age, EventId, FilterId, FlagChange, GameApi, GameFlagsApi, GameMode, GamePaused, GameState, MapLoaded,
-    MapLoading, PlayerApi, PlayerAttention, PlayerChanges, PlayerStat, PlayerState, SaveWriting, Song, SongPlayed,
-    SongSource, TextShown, Vec3,
+    MapLoading, PlayEventOptions, PlayerApi, PlayerAttention, PlayerChanges, PlayerStat, PlayerState, SaveWriting, Song,
+    SongPlayed, SongSource, TextShown, Vec3,
 };
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
@@ -440,6 +440,10 @@ impl GameApi for Services {
 
     fn skip_prompt(&self, cx: &mut CallCx<'_>) -> ApiResult<Handle> {
         self.skip_prompt_open(cx)
+    }
+
+    fn play_event(&self, cx: &mut CallCx<'_>, name: &str, options: &PlayEventOptions, promise: Promise) -> ApiResult<()> {
+        self.play_event(cx, name, options.starter.as_deref(), promise)
     }
 
     fn set_time(&self, cx: &mut CallCx<'_>, hours: f64) -> ApiResult<bool> {

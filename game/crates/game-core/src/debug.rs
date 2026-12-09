@@ -449,6 +449,8 @@ pub fn player_update(g: &mut GuestCtx<'_>, actor: u64) {
     crate::fixes::high_fps::note_link(components);
     crate::spawn::link_update(g);
     crate::invincible::link_update(g, components);
+    // (an event a mod asked for by name: sent from here, as a teleport is)
+    crate::events::link_update(g, actor);
 
     let mut tools = match TOOLS.try_lock() {
         Ok(t) => t,

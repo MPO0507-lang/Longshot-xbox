@@ -715,34 +715,13 @@ impl Traveller {
 
         let event = teleport_event();
         let with_starter = teleport_with_starter();
-        let arg = (g.sp().wrapping_sub(layout::EVENT_ARG_SIZE + layout::EVENT_ARG_GAP)) & !0xf;
-        let mut ok = calls::make_arg(g, arg).is_ok();
-        {
-            // the event's name: the arg points at its buffer, with the buffer's capacity beside it
-            let name = with_nul(event);
-            let buf = layout::ARG_EVENT_NAME.read_ptr(arg).unwrap_or(0);
-            let cap = layout::ARG_EVENT_NAME_CAP.read(arg).unwrap_or(0);
-            let fits = buf != 0 && name.len() as u64 <= u64::from(cap) && mem::at(buf, 0, name.len() as u64).is_some();
-            if !fits {
-                ok = false;
-            } else if ok {
-                ok = mem::write_bytes(buf, 0, &name);
-            }
-        }
-        ok = ok && event_arg(arg, "NextBanc", EventArg::Text(strings));
-        ok = ok && event_arg(arg, "NextStartPos", EventArg::Text(strings + layout::STRINGS_START_AT));
-        ok = ok && event_arg(arg, "BootEventName", EventArg::Text(strings + layout::STRINGS_BOOT_AT));
-        ok = ok && event_arg(arg, "IsCheckAir", EventArg::Bool(false));
-        if ok && with_starter {
-            // the starter actor, as OneShotEventMemberRequestEventByEventName sets it
-            let _ = calls::set_link(g, arg, arg + layout::ARG_STARTER_LINK, actor);
-        }
-        let answer = if ok { calls::request(g, events, arg).unwrap_or(0) } else { 0 };
-        // SeqOneShotRequestEvent's clean-up of the arg's two actor links
-        for link in [layout::ARG_OTHER_LINK, layout::ARG_STARTER_LINK] {
-            let _ = mem::write::<u64>(arg, link, layout::LINK_RELEASED);
-            let _ = calls::release_link(g, arg, arg + link);
-        }
+        let sent = send_request(g, events, event, with_starter.then_some(actor), |arg| {
+            event_arg(arg, "NextBanc", EventArg::Text(strings))
+                && event_arg(arg, "NextStartPos", EventArg::Text(strings + layout::STRINGS_START_AT))
+                && event_arg(arg, "BootEventName", EventArg::Text(strings + layout::STRINGS_BOOT_AT))
+                && event_arg(arg, "IsCheckAir", EventArg::Bool(false))
+        });
+        let (ok, answer) = (sent.is_some(), sent.unwrap_or(0));
         // A map-hiding area can leave this saved flag set when a debug teleport skips its exit. Only clear it once
         // the event manager takes the request; the destination may hide its own minimap. The game's Bool setter
         // queues the change for the live value and the save's copy (writing only the live byte restores the HUD until
@@ -1088,6 +1067,45 @@ fn read_pos(actor: u64) -> Option<[f32; 3]> {
         *p = mem::read::<f32>(actor, layout::ACTOR_POS + 4 * i as u64).filter(|v| v.is_finite() && v.abs() <= 1e6)?;
     }
     Some(pos)
+}
+
+/// Builds an event request's arg below the caller's stack and sends it to the event manager `events`, as
+/// `SeqOneShotRequestEvent` makes it: the arg made empty, the event's name written into its buffer, `args` filling its
+/// arguments (a teleport's `NextBanc`...), the starter actor linked when there is one (as
+/// `OneShotEventMemberRequestEventByEventName` sets it), the request sent, then the arg's two actor links released.
+/// `None` when the arg could not be built (nothing sent), else the manager's answer (0: not taken).
+pub(crate) fn send_request(
+    g: &mut GuestCtx<'_>,
+    events: u64,
+    event: &str,
+    starter: Option<u64>,
+    args: impl FnOnce(u64) -> bool,
+) -> Option<u64> {
+    let arg = (g.sp().wrapping_sub(layout::EVENT_ARG_SIZE + layout::EVENT_ARG_GAP)) & !0xf;
+    let mut ok = calls::make_arg(g, arg).is_ok();
+    {
+        // the event's name: the arg points at its buffer, with the buffer's capacity beside it
+        let name = with_nul(event);
+        let buf = layout::ARG_EVENT_NAME.read_ptr(arg).unwrap_or(0);
+        let cap = layout::ARG_EVENT_NAME_CAP.read(arg).unwrap_or(0);
+        let fits = buf != 0 && name.len() as u64 <= u64::from(cap) && mem::at(buf, 0, name.len() as u64).is_some();
+        if !fits {
+            ok = false;
+        } else if ok {
+            ok = mem::write_bytes(buf, 0, &name);
+        }
+    }
+    ok = ok && args(arg);
+    if ok && let Some(actor) = starter {
+        let _ = calls::set_link(g, arg, arg + layout::ARG_STARTER_LINK, actor);
+    }
+    let answer = if ok { calls::request(g, events, arg).unwrap_or(0) } else { 0 };
+    // SeqOneShotRequestEvent's clean-up of the arg's two actor links
+    for link in [layout::ARG_OTHER_LINK, layout::ARG_STARTER_LINK] {
+        let _ = mem::write::<u64>(arg, link, layout::LINK_RELEASED);
+        let _ = calls::release_link(g, arg, arg + link);
+    }
+    ok.then_some(answer)
 }
 
 /// One argument of an event request's arg: a string's pointer (which the request does not copy) or a bool.

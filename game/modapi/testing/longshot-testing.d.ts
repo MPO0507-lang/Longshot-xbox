@@ -871,6 +871,13 @@ declare module "longshot/testing" {
     /** What Navi attends to (`player.attention()`): an actor's key and the game's kind for it (1 unless given: 1 a
      *  Kokiri, 2 a sign, 3 an enemy in the real game), or null for nothing. In the real game, walk Link near it instead. */
     setAttention(key: string | null, kind?: number): this;
+    /** The events `game.playEvent` asked for and not sent yet, oldest first: each its name and its starter (the actor's
+     *  list key; null for Link). The fake game's Link has no update: they wait until `playEvents`. */
+    readonly events: { name: string; starter: string | null }[];
+    /** Every event asked for sent, as Link's update would send them: `played` (true, the default) settles each
+     *  `{ played: true }`, false as the game's event manager not taking it. The Promises settle at the next frame.
+     *  Answers how many. Nothing of the event plays: a test does what the event would (its flags, its gifts). */
+    playEvents(played?: boolean): number;
     /** A hit, as the game deals it where it writes a life, with the rules it was last given: "Player" (Link, the default)
      *  or an actor's key; `source` the actor's key that hit and `owner` the one that threw it (the life's attacker, as
      *  the game records it), `damageType` what it was dealt with (a DamageType: "smallWeapon", "slingshotBullet").

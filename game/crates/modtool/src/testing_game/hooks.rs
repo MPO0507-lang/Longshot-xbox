@@ -1327,6 +1327,23 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             g.world.take_item(item, count, reason);
             Ok(J::Null)
         }
+        "events" => {
+            // (the events asked for by `game.playEvent`, not sent yet: the fake game's Link has no update to send them)
+            let list = game_core::events::waiting().into_iter().map(|(name, starter)| {
+                let key = starter.and_then(|r| {
+                    main.and_then(|m| game_core::actors::by_address(m, r.address, r.serial))
+                        .map(|a| format!("{}.{}", a.handle.id, a.handle.generation))
+                });
+                json!({ "name": name, "starter": key })
+            });
+            Ok(J::Array(list.collect()))
+        }
+        "playEvents" => {
+            use game_core::events::{Outcome, Refusal};
+            let played = a.get("played").and_then(J::as_bool).unwrap_or(true);
+            let outcome = if played { Outcome::Started } else { Outcome::Refused(Refusal::NotTaken) };
+            Ok(json!(game_core::events::finish_waiting(outcome)))
+        }
         "removeActor" => {
             let key = str_of(a, "removeActor(key): the key")?;
             // (a spawned one the game took: its end is the game's, not the spawner's)

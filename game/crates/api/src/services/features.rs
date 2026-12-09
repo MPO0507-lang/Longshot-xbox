@@ -221,6 +221,8 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "game.holdMap" => state_has(st::LOADING | st::MAP) && game_core::locations::Location::flags_setBool.func().is_some(),
         // (the game's own skip prompt screen and its find: api::services::skip_prompt)
         "game.skipPrompt" => game_core::skip_prompt::available(),
+        // (the event request a teleport sends, as world.travel: a build without its calls refuses each ask, saying so)
+        "game.playEvent" => true,
         "game.flags.set" => game_core::locations::Location::flags_setBool.func().is_some(),
         "game.pause" => state_has(st::MODE) && game_core::pause::features() & game_core::pause::feature::HOLD != 0,
         "player" | "player.state" => player_has(game_core::player::field::PRESENT),

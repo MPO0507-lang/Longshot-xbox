@@ -3,8 +3,9 @@
 //!
 //! A ray is asked into game-core's slots and settled at a later frame's world step with its hit (or null: no world to ask,
 //! or not cast in [`RAY_FRAMES`] frames). A travel or an age switch goes into the host's one queue of map changes and
-//! is settled by ticket once taken (or given up after [`TRAVEL_WAIT_FRAMES`]). With nothing asked, a frame costs a
-//! load.
+//! is settled by ticket once taken (or given up after [`TRAVEL_WAIT_FRAMES`]). `game.playEvent`'s asks go the same
+//! way through game-core's queue of events (sent from Link's update, as a teleport is). With nothing asked, a frame
+//! costs a load.
 
 use game_sites::MainThread;
 
@@ -83,11 +84,30 @@ struct Travel {
     frames: i64,
 }
 
+/// A `game.playEvent` ask waiting to be sent: settled once game-core says what came of it.
+struct EventWait {
+    owner: ModId,
+    promise: Promise,
+    ticket: game_core::events::Ticket,
+    frames: i64,
+}
+
 /// The world service's state.
 #[derive(Default)]
 pub(crate) struct WorldService {
     rays: Vec<Ray>,
     travels: Vec<Travel>,
+    events: Vec<EventWait>,
+}
+
+fn event_json(played: bool, why: Option<&str>) -> Json {
+    Json::from_value(&serde_json::json!({ "played": played, "why": why })).unwrap_or_else(|_| Json::null())
+}
+
+/// An actor's key (`actors.list`'s `key`: `<id>.<generation>`) as the list's handle.
+fn key_handle(key: &str) -> Option<game_core::actors::Handle> {
+    let (id, generation) = key.split_once('.')?;
+    Some(game_core::actors::Handle { id: id.parse().ok()?, generation: generation.parse().ok()? })
 }
 
 fn find_state(name: &str) -> ApiResult<&'static WorldState> {
@@ -202,6 +222,48 @@ impl Services {
         ));
     }
 
+    /// `game.playEvent`: the ask handed to game-core's queue of events, settled at a later world step.
+    pub(crate) fn play_event(
+        &self,
+        cx: &CallCx<'_>,
+        name: &str,
+        starter: Option<&str>,
+        promise: Promise,
+    ) -> ApiResult<()> {
+        let main = cx.main()?;
+        if !game_core::events::valid_name(name) {
+            let shown: String = name.chars().take(80).collect();
+            return Err(ApiError::argument(format!(
+                "{shown:?} is no event's name (1 to {} letters, digits and _)",
+                game_core::events::NAME_MAX
+            )));
+        }
+        let starter = match starter {
+            None => None,
+            Some(key) => {
+                let Some(h) = key_handle(key) else {
+                    let shown: String = key.chars().take(40).collect();
+                    return Err(ApiError::argument(format!(
+                        "options.starter {shown:?} is no actor's key (actors.list's `key`)"
+                    )));
+                };
+                let Some(a) = game_core::actors::find(main, h) else {
+                    resolve::game_play_event(promise, event_json(false, Some("its starter actor is not listed now")));
+                    return Ok(());
+                };
+                Some(game_core::actors::ActorRef { address: a.address, serial: a.serial })
+            }
+        };
+        let mut w = self.world.borrow_mut();
+        let Some(ticket) = game_core::events::ask(name, starter) else {
+            resolve::game_play_event(promise, event_json(false, Some("too many events asked for, waiting")));
+            return Ok(());
+        };
+        w.events.push(EventWait { owner: cx.mod_id.clone(), promise, ticket, frames: 0 });
+        host_sys::log::info(&format!("events: {} asked for {name} (ticket {})", cx.mod_id, ticket.0));
+        Ok(())
+    }
+
     /// `player.setAge`.
     pub(crate) fn travel_age(&self, cx: &CallCx<'_>, age: &str, promise: Promise) -> ApiResult<()> {
         let adult = match age {
@@ -274,11 +336,46 @@ impl Services {
                 }
             }
         }
+        let events = std::mem::take(&mut w.events);
+        for mut e in events {
+            use game_core::events::{Outcome, State};
+            match game_core::events::state(e.ticket) {
+                State::Waiting => {
+                    e.frames += 1;
+                    if e.frames < TRAVEL_WAIT_FRAMES {
+                        w.events.push(e);
+                        continue;
+                    }
+                    game_core::events::cancel(e.ticket);
+                    let why = "not sent: Link was not in play (a menu, an event, a load) for 30 s";
+                    resolve::game_play_event(e.promise, event_json(false, Some(why)));
+                }
+                State::Done(o) => {
+                    game_core::events::cancel(e.ticket);
+                    match o {
+                        Outcome::Started => resolve::game_play_event(e.promise, event_json(true, None)),
+                        Outcome::Refused(why) => {
+                            resolve::game_play_event(e.promise, event_json(false, Some(&why.to_string())));
+                        }
+                    }
+                }
+                State::Gone => resolve::game_play_event(e.promise, event_json(false, Some("cancelled"))),
+            }
+        }
     }
 
     /// A stopped mod's rays let go.
     pub(crate) fn world_gone(&self, main: &MainThread, id: &ModId) {
         let mut w = self.world.borrow_mut();
+        // (its events not sent yet are not sent: its Promises go with it)
+        w.events.retain(|e| {
+            if &e.owner == id {
+                game_core::events::cancel(e.ticket);
+                false
+            } else {
+                true
+            }
+        });
         w.rays.retain(|r| {
             if &r.owner == id {
                 game_core::rays::cancel(main, r.slot);

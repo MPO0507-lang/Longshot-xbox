@@ -2512,3 +2512,58 @@ update.on(() => {
     let r = run_dir(&s, None);
     assert_eq!(status_of(&r, "the clock set").status, Status::Passed, "{r:#?}");
 }
+
+#[test]
+fn game_play_event_asks_for_an_event_by_name_with_its_starter_and_settles_once_sent() {
+    let s = Scratch::new("play-event");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "multiplayer": "all", "entry": "src/main.js", "permissions": ["state.read", "state.write", "actors.read"] }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"
+import { has } from "longshot";
+import { list } from "longshot/actors";
+import { playEvent, update } from "longshot/game";
+import log from "longshot/log";
+let asked = false;
+update.on(() => {
+  if (asked || !has("game.playEvent")) return;
+  const host = list({ type: "Npc_Host" })[0];
+  if (!host) return;
+  asked = true;
+  playEvent("Mb_Talk_Host", { starter: host.key }).then((r) => log.info(`host: ${r.played} ${r.why}`));
+  playEvent("Mb_Get_Prize").then((r) => log.info(`link: ${r.played} ${r.why}`));
+  try { playEvent("no good"); } catch (e) { log.info(e.name); }
+  try { playEvent("Mb_X", { starter: "nope" }); } catch (e) { log.info(e.name); }
+});
+"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "asked, then sent": async (game, assert) => {
+    game.enterMap("test-field");
+    game.setActor("host", { type: "Npc_Host", position: { x: 2, y: 0, z: 0 } });
+    await game.frames(4);
+    assert.deepEqual(game.logs.map((l) => l.text), ["ArgumentError", "ArgumentError"]);
+    const asked = game.events;
+    assert.equal(asked.length, 2);
+    assert.equal(asked[0].name, "Mb_Talk_Host");
+    assert.ok(asked[0].starter, "the host's key");
+    assert.deepEqual(asked[1], { name: "Mb_Get_Prize", starter: null }, "Link's");
+    assert.equal(game.playEvents(), 2);
+    await game.frames(2);
+    assert.deepEqual(game.logs.map((l) => l.text).slice(2), ["host: true null", "link: true null"]);
+    assert.equal(game.events.length, 0);
+  },
+};
+"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "asked, then sent").status, Status::Passed, "{r:#?}");
+}

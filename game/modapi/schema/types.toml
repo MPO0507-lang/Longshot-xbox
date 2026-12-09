@@ -1594,6 +1594,15 @@ fields = [
 ]
 
 [[record]]
+name = "PlayEventOptions"
+since = "0.1"
+options = true
+doc = "Who starts an event `game.playEvent` asks for."
+fields = [
+  { name = "starter", type = "string", doc = "The starter actor, by its key (`actors.list`'s `key`): the event's `Npc_EventStarter`, the one who speaks in a talk; left out, Link. One gone when the event is sent is refused." },
+]
+
+[[record]]
 name = "NavPoint"
 since = "0.1"
 doc = "A point on the game's navmesh (`nav.closest`). Frozen."
