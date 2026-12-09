@@ -707,14 +707,16 @@ pub enum Play {
 /// The rumble, about every 12 ms while it plays and a few times when it stops. A controller can stop taking its
 /// reports: the write then stays pending for good (seen for a whole day, in the old driver and in that bridge alike,
 /// until the cable was pulled and put back). So a write is given 40 ms and then cancelled, and after three in a row the
-/// rumble goes on with what such a controller still plays: its own samples, coarser but felt. Started again (a
-/// controller plugged in anew), it is tried with reports again.
+/// rumble goes on with what such a controller still plays: its own samples, coarser but felt (on the cable only: the
+/// samples go by its command pipe, [`Rumble::with_samples`]). Started again (a controller plugged in anew), it is tried
+/// with reports again.
 #[derive(Debug, Default)]
 pub struct Rumble {
     count: u8,
     stops: u8,
     refused: u8,
     stuck: bool,
+    no_samples: bool,
     playing: bool,
     buzz_until: u64,
     click_at: u64,
@@ -731,8 +733,7 @@ impl Rumble {
     /// by the cable's command pipe, so the Bluetooth link's can't.
     #[must_use]
     pub fn with_samples(samples: bool) -> Self {
-        let _ = samples;
-        Self::default()
+        Self { no_samples: !samples, ..Self::default() }
     }
 
     /// Whether the controller only plays its own samples now.
@@ -785,14 +786,14 @@ impl Rumble {
     }
 
     /// Whether the last report was taken: the third refused in a row makes the rumble the controller's samples (said
-    /// once, `true`).
+    /// once, `true`), on a link that has them.
     pub fn written(&mut self, taken: bool) -> bool {
         if taken {
             self.refused = 0;
             return false;
         }
-        self.refused += 1;
-        if self.refused >= 3 && !self.stuck {
+        self.refused = self.refused.saturating_add(1);
+        if self.refused >= 3 && !self.stuck && !self.no_samples {
             self.stuck = true;
             return true;
         }
@@ -1300,6 +1301,9 @@ mod os {
     trait Out: Send + Sync {
         /// How often the motors' report is sent while they play (a report holds 15 ms of frames).
         const EVERY_MS: u64 = 12;
+        /// Whether a controller that stops taking the reports can play its own samples instead ([`ask_raw`]: by the
+        /// cable's command pipe, so only the cable's).
+        const SAMPLES: bool = true;
         /// The output report's length.
         fn len(&self) -> usize;
         /// An output report written (`ev` the thread's event): whether it was taken.
@@ -1319,6 +1323,9 @@ mod os {
         /// (over the air one is lost now and then, unacknowledged: at 12 ms a loss left a gap felt in most of the
         /// Test vibration's runs; at 8 ms the next report comes before the last one's 15 ms have played)
         const EVERY_MS: u64 = 8;
+        /// (a report refused here, no vibration characteristic or the link dropped, stays refused: the samples would
+        /// play on the controller on the cable)
+        const SAMPLES: bool = false;
         fn len(&self) -> usize {
             64
         }
@@ -1520,7 +1527,7 @@ mod os {
 
     /// A link's rumble (`link` its shared state, `now` where its reports go while a controller is there).
     fn rumble<O: Out>(link: &Shared, now: &Mutex<Option<Arc<O>>>, generation: &AtomicU32) {
-        let mut r = Rumble::new();
+        let mut r = Rumble::with_samples(O::SAMPLES);
         let mut seen = u32::MAX;
         let ev = Event::new();
         let (mut was_own, mut silence) = (false, 0u8);
@@ -1534,7 +1541,7 @@ mod os {
             let Some(out) = now.lock().unwrap_or_else(PoisonError::into_inner).clone() else { continue };
             let g = generation.load(Ordering::SeqCst);
             if g != seen {
-                (seen, r) = (g, Rumble::new());
+                (seen, r) = (g, Rumble::with_samples(O::SAMPLES));
             }
             if own {
                 let report = link.game.lock().unwrap_or_else(PoisonError::into_inner).0.take();
