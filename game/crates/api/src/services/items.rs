@@ -28,8 +28,9 @@
 //! none, and a saved one with a key as known in every slot (`*`), so nothing granted before is granted twice in any slot.
 //!
 //! **A mod's tests** call as `tests:<id>` and hold their mod's grants: their grants and `pending()` are their mod's
-//! ([`owner_of`]), given while it runs, its keys theirs. A grant a test made is kept for this session only, never in the
-//! file: a test run's grant (given, or never saved) is not given again in a later game's play.
+//! ([`owner_of`]), given while it runs, its keys theirs. A grant a test made is kept for that test run only: never in
+//! the file (a test run's grant, given or never saved, is not given again in a later game's play), and dropped when the
+//! run ends (a second run in the same game finds none of its keys known).
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -720,9 +721,16 @@ impl Services {
         mine.map(|g| (g.item.clone(), g.count, g.key.clone(), g.state.char(), g.slot)).collect()
     }
 
-    /// A stopped mod's Promises let go; its grants wait for its next start.
+    /// A stopped mod's Promises let go; its grants wait for its next start. A mod's tests ended (`tests:<id>`): the
+    /// grants they made go, kept for that run only, so the next run in this game finds none of their keys known.
     pub(crate) fn items_gone(&self, id: &ModId) {
-        for g in self.items.borrow_mut().grants.iter_mut().filter(|g| g.owner == id.as_str()) {
+        let mut it = self.items.borrow_mut();
+        if id.as_str().starts_with("tests:") {
+            let owner = owner_of(id);
+            it.grants.retain(|g| !(g.from_tests && g.owner == owner));
+            return;
+        }
+        for g in it.grants.iter_mut().filter(|g| g.owner == id.as_str()) {
             g.promise = None;
         }
     }
@@ -1096,6 +1104,32 @@ mod tests {
             [("me/mod", "mod", Some(1)), ("me/mod", "mod", Some(2))],
             "the test's grant is not given again"
         );
+    }
+
+    /// A mod's tests ended (their runner stopped): the grants they made go, so a second test run in the same game is
+    /// not told `known` for a key the first used; the mod's own grants stay.
+    #[test]
+    fn a_test_runs_grants_go_when_it_ends() {
+        let main = MainThread::for_tests();
+        let mut s = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
+        let mut h = Host(std::sync::Arc::default());
+        let mut grant = |s: &Services, caller: &str, key: &str| {
+            let id = ModId::new(caller);
+            let mut cx = CallCx::on_main(&main, &id, &mut h);
+            let p = cx.host.promise();
+            let opts = GrantOptions { count: None, key: Some(key.into()) };
+            ItemsApi::grant(s, &mut cx, "Item_Bomb", &opts, p).unwrap();
+        };
+        grant(&s, "me/mod", "mod");
+        grant(&s, "tests:me/mod", "k");
+        assert_eq!(s.items.get_mut().grants.len(), 2);
+        s.mod_stopped(&main, &ModId::new("tests:me/mod"));
+        let keys: Vec<_> = s.items.get_mut().grants.iter().map(|g| g.key.clone()).collect();
+        assert_eq!(keys, ["mod"], "the run's grant gone, the mod's kept");
+        grant(&s, "tests:me/mod", "k");
+        let it = s.items.get_mut();
+        let rows: Vec<_> = it.grants.iter().map(|g| (g.key.as_str(), g.state)).collect();
+        assert_eq!(rows, [("mod", GrantState::Queued), ("k", GrantState::Queued)], "the second run's grant is queued");
     }
 
     #[test]
