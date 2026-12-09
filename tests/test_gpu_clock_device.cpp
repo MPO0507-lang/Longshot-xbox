@@ -999,7 +999,7 @@ void whole_cases() {
                   seq({vk_props(), level_read(n, 48), kOpen, kFstat, kVersion, kAlloc, pstate(gpu_clock::STANDARD), level_read(n + 1, 48),
                        "pthread_create refused",
                        unread ? fmt("fopen %s r (none)", kLevelPath) : level_read(n + 2, 48)}));
-        check(logged(unread ? "could not be read: the standard state stays" : "no longer the standard state (set elsewhere, or put back by the driver, as after a resume): it stays as it is"),
+        check(logged(unread ? "could not be read: nothing more asked (the last asked: the standard state)" : "no longer the standard state (set elsewhere, or put back by the driver, as after a resume): it stays as it is"),
               fmt("no thread, the level %s: logged", unread ? "not read" : "the player's"));
     }
 
@@ -1082,7 +1082,7 @@ void whole_cases() {
     calls_through_are("the rule's thread: a read that failed, no change; the level read, then the peak on the start's file and context",
                       pstate(gpu_clock::PEAK, kFd, 41),
                       seq({fmt("fopen %s r (none)", l129.c_str()), level_read(n, 48, l129.c_str()), pstate(gpu_clock::PEAK, kFd, 41)}));
-    check(logged("could not be read; the standard state stays until it can be"), "the rule's thread: the failed read logged");
+    check(logged("could not be read; no change asked (the last asked: the standard state) until it can be"), "the rule's thread: the failed read logged");
     // (the change's log comes after its hold is timed: the clock is moved on only after it, up to 30 s for a loaded machine)
     must(logged_soon("adaptive: peak", 30000), "the rule's thread: its change logged within 30 s");
     std::this_thread::sleep_for(std::chrono::milliseconds(1600));   // (three ticks after it)

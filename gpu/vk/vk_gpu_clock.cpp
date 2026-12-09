@@ -119,7 +119,8 @@ struct DrmIo {
         return false;
     }
     static void unread(unsigned held) {
-        logf("vk: GPU clock: adaptive: the power level could not be read; the %s state stays until it can be", gpu_clock::name(held));
+        logf("vk: GPU clock: adaptive: the power level could not be read; no change asked (the last asked: the %s state) "
+             "until it can be", gpu_clock::name(held));
     }
     static void theirs(const char* level, unsigned held) {
         logf("vk: GPU clock: adaptive ends: the power level is %s, not the %s state it held (set elsewhere, or put back by the "
@@ -164,8 +165,8 @@ void adapt_start(int fd, uint32_t id, const char* path, unsigned start) {
             logf("vk: GPU clock: adaptive ends: no thread for it (%s); the peak held instead, as with the render thread", e.what());
             break;
         case gpu_clock::NoWorker::unread:
-            logf("vk: GPU clock: adaptive ends: no thread for it (%s); the power level could not be read: the standard state "
-                 "stays", e.what());
+            logf("vk: GPU clock: adaptive ends: no thread for it (%s); the power level could not be read: nothing more asked "
+                 "(the last asked: the standard state)", e.what());
             break;
         case gpu_clock::NoWorker::theirs:
             logf("vk: GPU clock: adaptive ends: no thread for it (%s); the power level is no longer the standard state (set "
