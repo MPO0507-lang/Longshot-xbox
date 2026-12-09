@@ -10,20 +10,43 @@ compare_folded is cut from the source and run with a counting stand-in for hos_r
 - two names sharing a 47-byte prefix fold at most a few bytes, not the whole prefix.
 Not checked: the speed of passing the shared bytes 8 at a time (what is counted is the folding). No game required.
 
-python -I -B tests/test_romfs_folded_compare.py [--cc clang]   (default: $CC, else gcc, else clang)
+python -I -B tests/test_romfs_folded_compare.py [--cc clang]   (default: $CC, else on Windows LONGSHOT_MINGW's clang,
+else gcc, clang or cc on PATH)
 """
 import argparse
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cc", "{cc}"]
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 from srccut import block  # noqa: E402
-from compiler_command import compiler_command, parse_compiler  # noqa: E402
+from compiler_command import parse_compiler  # noqa: E402
+
+
+def compiler(given):
+    """--cc, else $CC (a path, or a command with flags, split as tests/compiler_command.py splits it), else the
+    configured llvm-mingw's clang (LONGSHOT_MINGW, Windows: run_all.py sets it to the clone's folder), else gcc, clang
+    or cc on PATH; a command as a list"""
+    for configured in (given, os.environ.get("CC")):
+        if configured:
+            try:
+                command = parse_compiler(configured)
+            except ValueError as e:
+                raise SystemExit("test_romfs_folded_compare: cannot read the compiler command %r: %s" % (configured, e))
+            if not command:
+                raise SystemExit("test_romfs_folded_compare: an empty compiler command %r" % configured)
+            return command
+    mingw = os.environ.get("LONGSHOT_MINGW", "") if os.name == "nt" else ""
+    if mingw and os.path.isfile(os.path.join(mingw, "bin", "clang.exe")):
+        return [os.path.join(mingw, "bin", "clang.exe")]
+    for n in ("gcc", "clang", "cc"):
+        if shutil.which(n):
+            return [shutil.which(n)]
+    raise SystemExit("test_romfs_folded_compare: no C compiler (pass --cc or set CC)")
 
 DRIVER = r'''#include <stdint.h>
 #include <stdio.h>
@@ -80,9 +103,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--cc")
     a = p.parse_args()
-    cc = parse_compiler(a.cc) if a.cc is not None else compiler_command("CC", "gcc", "clang")
-    if not cc or not cc[0]:
-        raise SystemExit("missing C compiler (set CC or install gcc or clang)")
+    cc = compiler(a.cc)
     src = (ROOT / "host" / "romfs_index.c").read_text(encoding="utf-8")
     compare = block(src, "static int compare_folded(const char *a, size_t an, const char *b, size_t bn) {")
     code = DRIVER.replace("/* COMPARE */", compare)
