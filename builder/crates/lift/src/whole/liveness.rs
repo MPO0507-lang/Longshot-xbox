@@ -2,24 +2,47 @@
 //! [`llvm::Module::add_with_liveness`] drop dead writes, dead context spills, and phantom entry reloads of registers
 //! and flags nothing reads.
 //!
-//! For every discovered function `f`, three monotone fixed-point passes compute:
+//! For every discovered function `f`, three monotone analyses compute:
 //!
-//! 1. `may_preserve[f]`: locations that may reach a `RET` of `f` from its entry without being overwritten.
-//! 2. `reads[f]`: locations `f` (or its transitive callees) may read before writing, together with `blr_reads` (what
-//!    indirectly-callable functions may read).
-//! 3. `ret_live[f]`: locations any caller of `f` (direct, indirect `BLR`/`BR`, or host) may read after `f` returns.
+//! 1. `may_preserve[f]`: locations that may reach a return of `f` from its entry without being overwritten.
+//! 2. `reads[f]`: locations `f` (or its transitive callees) may read before writing.
+//! 3. `ret_live[f]`: locations a caller of `f` may read after `f` returns.
+//!
+//! Each runs to its least fixed point on a worklist ([`solve`]): a function is evaluated again only when a value it
+//! reads has grown, on the lift's workers, with no cap on the rounds (a value only grows, within 72 bits, so it ends).
+//! The callee summaries code generation uses ([`WholeLiveness::callee`]) are the solved values, and the functions whose
+//! callers see every location read and kept ([`CalleeSummary::ALL`]: edited and mod-switched functions, setjmp owners,
+//! host hooks that are discovered functions) have that value in the fixed points too: no caller is solved against a
+//! narrower contract than the one its code is generated with.
+//!
+//! What crosses each boundary:
+//! - **Direct calls and tail calls** (a BL, a B or a jump table's case into another entry, a PLT stub's jump, a
+//!   devirtualised BLR's usual target on a hit, a setjmp owner's resume entries for its caller): exact, both ways. A
+//!   caller's live-after set reaches the callee's `ret_live`, and the callee's `reads` and `may_preserve` reach the
+//!   caller, so `-moutline` helpers and hand-written code that pass scratch registers or flags keep them.
+//! - **Edited and mod-switched functions** are lifted with every location live ([`Liveness::all_with_kept`]). Their
+//!   callers see them read and keep everything, and every function their lifted code may call or tail call (in each of
+//!   their versions, and through their edits' gotos and labels: [`emitted_targets`]) gives back every location, seeded
+//!   before solving so that the demand reaches those functions' own calls and tail calls too.
+//! - **Indirect boundaries** (a BLR's target on a miss or with no usual one, a BR that is no table, a jump table's
+//!   runtime fallback for a target outside its cases, the host's calls into guest code): the AAPCS64 contract. The
+//!   target reads [`HOST_ABI_READS`] and gives back [`HOST_ABI_RET`]; the caller keeps whatever the target may leave
+//!   untouched. The game's compiler never reaches a non-AAPCS64 helper through a register, and `Options::callee_saved`
+//!   already assumes the convention's callee-saved registers at every call; an edit at the entry of a function reached
+//!   only that way, or after such a call, sees the locations the convention defines there.
+//! - **SVCs and host functions at guest addresses** read [`HOST_ABI_READS`]: the host reads the arguments, X30, SP and
+//!   the callee-saved registers, never X9 to X18, a flag or V16 to V31. A trap reads nothing more: what the crash path
+//!   records of a caller's scratch register that the faulting code never reads may be stale, as a register held in a
+//!   host register already is at a host fault. `--sync-all-at-calls` turns the analysis off, for exact registers there.
 //!
 //! Soundness invariants:
 //! - Every instruction's `(may_read, must_write)` over-approximates reads and under-approximates writes relative to
 //!   [`sem::lower`] (verified by unit tests across all instruction families).
-//! - Any non-AAPCS64 outlined helper (`-moutline`) or hand-written assembly that reads/writes scratch registers or
-//!   flags keeps those exact bits in `reads` / `ret_live` automatically.
 //! - Callee-saved locations (`X19..X29`, `SP`) are always kept in `ret_live` so a callee that saves and restores them
 //!   always flushes the restored values on `RET`, while callers skip spilling them across callees that never read them.
 //! - System state (`TPIDR_EL0`, `TPIDRRO_EL0`, `FPCR`, `FPSR`) is always kept in `ret_live` and `HOST_ABI_READS`.
-//! - Functions touched by `edits` or `switched` conservatively use [`mir::Liveness::all_with_kept`] when lifted, and
-//!   their direct callees conservatively get `ret_live = ALL`.
 
+use crate::switch::Version;
 use crate::whole::edits::Edits;
 use crate::whole::switches::Switched;
 use a64::{
@@ -32,6 +55,8 @@ use image::Image;
 use mir::{ALL_LOCS, CALLEE_SAVED_LOCS, CalleeLiveness, CalleeSummary, Liveness, Loc};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 const ALL: u128 = ALL_LOCS;
@@ -136,17 +161,25 @@ impl WholeLiveness {
             return WholeLiveness::disabled(callee_saved);
         }
         let t0 = Instant::now();
+        let jobs = jobs.max(1);
         let entries: Vec<u64> = plan.functions.keys().copied().collect();
         let n = entries.len();
         let index: HashMap<u64, u32> = entries.iter().enumerate().map(|(i, &e)| (e, i as u32)).collect();
 
-        // Functions with edits or mod switches are lifted conservatively; their direct callees also keep full ret_live
-        // in case an edit after a BL reads an arbitrary register.
+        // Functions with edits or mod switches are lifted conservatively (every location live in their own code).
         let mut conservative: BTreeSet<u64> = edits.functions.keys().copied().collect();
         conservative.extend(switched.keys().copied());
+        let lifted_all: Vec<bool> = entries.iter().map(|e| conservative.contains(e)).collect();
+        // (their callers, and those of setjmp owners and of host hooks that are discovered functions, see every
+        // location read and kept, CalleeSummary::ALL: in the fixed points as in the code, so these are never evaluated)
+        let opaque: Vec<bool> = entries
+            .iter()
+            .zip(&lifted_all)
+            .map(|(e, &all)| all || plan.hooks.contains_key(e) || plan.setjmp_owners.contains_key(e))
+            .collect();
 
         // Phase 1: build compact per-function CFG summaries in parallel.
-        let per = n.div_ceil(jobs.max(1)).max(1);
+        let per = n.div_ceil(jobs).max(1);
         let built: Vec<(FnSummary, FnDeps)> = std::thread::scope(|sc| {
             let parts: Vec<_> = entries
                 .chunks(per)
@@ -165,176 +198,77 @@ impl WholeLiveness {
             deps.push(d);
         }
 
-        // Phase 2: Fixed-point 1 — may_preserve[f] (forward MAY-not-written from entry to Return).
-        let mut may_preserve = vec![0u128; n];
-        for (i, &e) in entries.iter().enumerate() {
-            if conservative.contains(&e) || plan.hooks.contains_key(&e) || plan.setjmp_owners.contains_key(&e) {
-                may_preserve[i] = ALL;
+        // Who reads each function's `may_preserve` and `reads`: its callers (direct, tail, a BLR's usual target).
+        let mut callers: Vec<Vec<u32>> = vec![Vec::new(); n];
+        for (i, f) in fns.iter().enumerate() {
+            if !opaque[i] {
+                for c in f.callees() {
+                    callers[c as usize].push(i as u32);
+                }
             }
         }
-        let mut preserve_iters = 0usize;
-        loop {
-            preserve_iters += 1;
-            let next: Vec<u128> = std::thread::scope(|sc| {
-                let parts: Vec<_> = (0..n)
-                    .collect::<Vec<_>>()
-                    .chunks(per)
-                    .map(|chunk| {
-                        let chunk = chunk.to_vec();
-                        let mp = &may_preserve;
-                        let fns = &fns;
-                        sc.spawn(move || {
-                            chunk
-                                .into_iter()
-                                .map(|i| if mp[i] == ALL { ALL } else { mp[i] | eval_may_preserve(&fns[i], mp) })
-                                .collect::<Vec<_>>()
-                        })
-                    })
-                    .collect();
-                parts.into_iter().flat_map(|h| h.join().expect("a may_preserve worker panicked")).collect()
-            });
-            if next == may_preserve {
-                break;
-            }
-            may_preserve = next;
-            if preserve_iters >= 64 {
-                break;
-            }
-        }
+        let evaluated: Vec<u32> = (0..n as u32).filter(|&i| !opaque[i as usize]).collect();
+        let seeds = || -> Vec<Bits> { opaque.iter().map(|&o| Bits::new(if o { ALL } else { 0 })).collect() };
 
-        // Phase 3: Fixed-point 2 — reads[f] across direct calls/tails (indirect BLR/BR follow AAPCS64 HOST_ABI_READS,
-        // matching `Options::callee_saved`, while direct BL/B calls still track exact non-AAPCS64 outlined helpers).
+        // Phase 2: may_preserve[f] (forward MAY-not-written from entry to a return).
+        let mp = seeds();
+        let mp_evals =
+            solve(&mp, jobs, evaluated.clone(), Requeue::Callers(&callers), &|i: usize, out: &mut Vec<(u32, u128)>| {
+                out.push((i as u32, eval_may_preserve(&fns[i], &|j: usize| mp[j].get())));
+            });
+        let may_preserve: Vec<u128> = mp.iter().map(Bits::get).collect();
+
+        // Phase 3: reads[f] across direct calls and tails (indirect BLR/BR targets read `blr_reads`, AAPCS64's
+        // arguments, matching `Options::callee_saved`, while direct BL/B calls track exact non-AAPCS64 outlined
+        // helpers).
         let blr_reads = HOST_ABI_READS;
-        let mut reads = vec![0u128; n];
-        for (i, &e) in entries.iter().enumerate() {
-            if plan.hooks.contains_key(&e) || plan.setjmp_owners.contains_key(&e) || conservative.contains(&e) {
-                reads[i] = HOST_ABI_READS;
-            }
-        }
-        let mut reads_iters = 0usize;
-        loop {
-            reads_iters += 1;
-            let next_reads: Vec<u128> = std::thread::scope(|sc| {
-                let parts: Vec<_> = (0..n)
-                    .collect::<Vec<_>>()
-                    .chunks(per)
-                    .map(|chunk| {
-                        let chunk = chunk.to_vec();
-                        let r = &reads;
-                        let mp = &may_preserve;
-                        let fns = &fns;
-                        let entries = &entries;
-                        sc.spawn(move || {
-                            chunk
-                                .into_iter()
-                                .map(|i| {
-                                    if plan.hooks.contains_key(&entries[i]) {
-                                        HOST_ABI_READS
-                                    } else {
-                                        r[i] | eval_reads(&fns[i], r, mp, blr_reads)
-                                    }
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                    })
-                    .collect();
-                parts.into_iter().flat_map(|h| h.join().expect("a reads worker panicked")).collect()
+        let rd = seeds();
+        let reads_evals =
+            solve(&rd, jobs, evaluated, Requeue::Callers(&callers), &|i: usize, out: &mut Vec<(u32, u128)>| {
+                let live = backward(&fns[i], 0, &|j: usize| rd[j].get(), &|j: usize| may_preserve[j], blr_reads);
+                out.push((i as u32, live.first().copied().unwrap_or(0) & VALID_MASK));
             });
-            if next_reads == reads {
-                break;
-            }
-            reads = next_reads;
-            if reads_iters >= 64 {
-                break;
-            }
-        }
+        let reads: Vec<u128> = rd.iter().map(Bits::get).collect();
 
-        // Phase 4: Fixed-point 3 — ret_live[f] across direct callers and tail calls.
-        // Every function starts with HOST_ABI_RET (AAPCS64 return + callee-saved registers, sound for indirect BLR/BR
-        // and host callers), and direct callers propagate any additional live-after bits (e.g. outlined helpers
-        // returning condition flags or scratch registers). Conservative `ALL` overrides for edited/switched functions
-        // and their direct callees are applied after convergence.
-        let mut ret_live = vec![HOST_ABI_RET; n];
-        let mut ret_iters = 0usize;
-        loop {
-            ret_iters += 1;
-            let updates: Vec<Vec<(u32, u128)>> = std::thread::scope(|sc| {
-                let parts: Vec<_> = (0..n)
-                    .collect::<Vec<_>>()
-                    .chunks(per)
-                    .map(|chunk| {
-                        let chunk = chunk.to_vec();
-                        let r = &reads;
-                        let mp = &may_preserve;
-                        let rl = &ret_live;
-                        let fns = &fns;
-                        let entries = &entries;
-                        sc.spawn(move || {
-                            let mut callee_updates: Vec<(u32, u128)> = Vec::new();
-                            for i in chunk {
-                                if plan.hooks.contains_key(&entries[i]) {
-                                    continue;
-                                }
-                                eval_ret_live(&fns[i], rl[i], r, mp, blr_reads, &mut callee_updates);
-                            }
-                            callee_updates
-                        })
-                    })
-                    .collect();
-                parts.into_iter().map(|h| h.join().expect("a ret_live worker panicked")).collect()
-            });
-            let mut changed = false;
-            for callee_updates in updates {
-                for (ci, bits) in callee_updates {
-                    let old = ret_live[ci as usize];
-                    let new = old | bits;
-                    if new != old {
-                        ret_live[ci as usize] = new;
-                        changed = true;
-                    }
-                }
-            }
-            if !changed || ret_iters >= 64 {
-                break;
-            }
-        }
-
-        // Apply conservative ret_live overrides for edited/switched/hook/setjmp functions and direct callees of
-        // edited/switched functions (in case an edit placed after a BL reads an arbitrary register).
+        // Phase 4: ret_live[f], pushed from each function to its callees and tail calls. Every function starts with
+        // HOST_ABI_RET (AAPCS64 return + callee-saved registers, what indirect and host callers read); the opaque
+        // ones, and every function the conservatively lifted ones may call or tail call, start with everything, before
+        // solving, so that demand reaches their own callees and tails too.
+        let mut ret_seed: Vec<u128> = opaque.iter().map(|&o| if o { ALL } else { HOST_ABI_RET }).collect();
         for (i, &e) in entries.iter().enumerate() {
-            if conservative.contains(&e) || plan.hooks.contains_key(&e) || plan.setjmp_owners.contains_key(&e) {
-                ret_live[i] = ALL;
-            }
-            if conservative.contains(&e) {
-                for &callee in &deps[i].callees {
-                    if let Some(&ci) = index.get(&callee) {
-                        ret_live[ci as usize] = ALL;
-                    }
+            if lifted_all[i] {
+                for t in emitted_targets(image, plan, edits, switched.get(&e), &index, e) {
+                    ret_seed[t as usize] = ALL;
                 }
             }
         }
+        let gives_all = ret_seed.iter().filter(|&&r| r == ALL).count();
+        let rl: Vec<Bits> = ret_seed.into_iter().map(Bits::new).collect();
+        // (a conservatively lifted function pushes nothing: every function it may call or tail call has everything)
+        let pushers: Vec<u32> = (0..n as u32).filter(|&i| !lifted_all[i as usize]).collect();
+        let ret_evals = solve(&rl, jobs, pushers, Requeue::Itself, &|i: usize, out: &mut Vec<(u32, u128)>| {
+            eval_ret_live(&fns[i], rl[i].get(), &reads, &may_preserve, blr_reads, out);
+        });
+        let ret_live: Vec<u128> = rl.iter().map(|r| (r.get() & VALID_MASK) | KEPT | SYS_STATE).collect();
 
-        // Build final direct-callee summaries: conservative/hook/setjmp functions expose ALL to direct callers.
-        let mut summaries = Vec::with_capacity(n);
-        for (i, &e) in entries.iter().enumerate() {
-            if conservative.contains(&e) || plan.hooks.contains_key(&e) || plan.setjmp_owners.contains_key(&e) {
-                summaries.push(CalleeSummary::ALL);
-            } else {
-                summaries
-                    .push(CalleeSummary { reads: reads[i] & VALID_MASK, may_preserve: may_preserve[i] & VALID_MASK });
-            }
-        }
-        for r in &mut ret_live {
-            *r = (*r & VALID_MASK) | KEPT | SYS_STATE;
-        }
+        // Final direct-callee summaries: the solved values (opaque functions' are everything, as solved).
+        let summaries: Vec<CalleeSummary> = (0..n)
+            .map(|i| {
+                if opaque[i] {
+                    CalleeSummary::ALL
+                } else {
+                    CalleeSummary { reads: reads[i] & VALID_MASK, may_preserve: may_preserve[i] & VALID_MASK }
+                }
+            })
+            .collect();
 
-        let avg_reads = summaries.iter().map(|s| s.reads.count_ones() as f64).sum::<f64>() / n as f64;
+        let avg_reads = summaries.iter().map(|s| (s.reads & VALID_MASK).count_ones() as f64).sum::<f64>() / n as f64;
         let avg_ret = ret_live.iter().map(|r| r.count_ones() as f64).sum::<f64>() / n as f64;
         let abi_ret_count = ret_live.iter().filter(|&&r| r == HOST_ABI_RET).count();
         let summary_line = format!(
-            "lift: whole-program liveness for {n} functions ({} conservative): \
-             avg reads {avg_reads:.1}/72, avg ret_live {avg_ret:.1}/72 ({abi_ret_count} at ABI ret), \
-             blr_reads {}/72 [iters {preserve_iters}/{reads_iters}/{ret_iters}] ({:.2} s)",
+            "lift: whole-program liveness for {n} functions ({} conservative, {gives_all} giving back every location \
+             before solving): avg reads {avg_reads:.1}/72, avg ret_live {avg_ret:.1}/72 ({abi_ret_count} at ABI ret), \
+             blr_reads {}/72 [evaluations {mp_evals}/{reads_evals}/{ret_evals}] ({:.2} s)",
             conservative.len(),
             blr_reads.count_ones(),
             t0.elapsed().as_secs_f64()
@@ -376,19 +310,145 @@ impl WholeLiveness {
     }
 }
 
+// ---- the worklist ----
+
+/// A location set that workers grow at once: two halves, each only ever or-ed into. A read between another worker's
+/// updates of the two halves sees part of the new value, a subset of it: enough for a monotone analysis, as the worker
+/// that grew it queues the readers again after both.
+struct Bits([AtomicU64; 2]);
+
+impl Bits {
+    fn new(v: u128) -> Bits {
+        Bits([AtomicU64::new(v as u64), AtomicU64::new((v >> 64) as u64)])
+    }
+
+    fn get(&self) -> u128 {
+        u128::from(self.0[0].load(Ordering::SeqCst)) | (u128::from(self.0[1].load(Ordering::SeqCst)) << 64)
+    }
+
+    /// `v` or-ed in; whether that grew it.
+    fn grow(&self, v: u128) -> bool {
+        let mut grew = false;
+        for (half, bits) in self.0.iter().zip([v as u64, (v >> 64) as u64]) {
+            if bits != 0 && half.load(Ordering::SeqCst) & bits != bits {
+                grew |= half.fetch_or(bits, Ordering::SeqCst) & bits != bits;
+            }
+        }
+        grew
+    }
+}
+
+/// Which functions to evaluate again when a function's value grows.
+#[derive(Clone, Copy)]
+enum Requeue<'a> {
+    /// Those that read it, its callers (`may_preserve`, `reads`: pulled from the callees).
+    Callers(&'a [Vec<u32>]),
+    /// The function itself, which passes its value on to its callees and tail calls (`ret_live`: pushed to them).
+    Itself,
+}
+
+/// How many queued functions a worker takes at once.
+const BATCH: usize = 256;
+
+/// Runs a monotone analysis to its least fixed point on `jobs` workers (started once for the whole run): `eval(i, out)`
+/// evaluates function `i` against the current `values` and lists `(j, bits)` to or into `values[j]`. Each function of
+/// `start` is evaluated, and a function again whenever a value it reads (as `requeue` says) grows after its evaluation
+/// began, so nothing is evaluated against a value that later changed. A value only grows, within 72 bits, so this ends
+/// without a cap, and in any order it ends at the same values. How many evaluations it took.
+fn solve<E>(values: &[Bits], jobs: usize, start: Vec<u32>, requeue: Requeue<'_>, eval: &E) -> usize
+where
+    E: Fn(usize, &mut Vec<(u32, u128)>) + Sync,
+{
+    let queued: Vec<AtomicBool> = (0..values.len()).map(|_| AtomicBool::new(false)).collect();
+    for &i in &start {
+        queued[i as usize].store(true, Ordering::SeqCst);
+    }
+    // (queued or being evaluated: a worker that finds the queue empty stops only once nothing is)
+    let pending = AtomicUsize::new(start.len());
+    let evaluations = AtomicUsize::new(0);
+    let queue = Mutex::new(start);
+    let work = || {
+        let (mut updates, mut more) = (Vec::new(), Vec::new());
+        let (mut done, mut idle) = (0usize, 0u32);
+        loop {
+            let batch = {
+                let mut q = queue.lock().unwrap_or_else(PoisonError::into_inner);
+                let keep = q.len().saturating_sub(BATCH);
+                q.split_off(keep)
+            };
+            if batch.is_empty() {
+                if pending.load(Ordering::SeqCst) == 0 {
+                    break;
+                }
+                idle = idle.saturating_add(1);
+                if idle < 64 {
+                    std::hint::spin_loop();
+                } else {
+                    std::thread::yield_now();
+                }
+                continue;
+            }
+            idle = 0;
+            for &i in &batch {
+                // (cleared first: a value it reads that grows from here on queues it again)
+                queued[i as usize].store(false, Ordering::SeqCst);
+                updates.clear();
+                eval(i as usize, &mut updates);
+                done += 1;
+                for &(j, bits) in &updates {
+                    if !values[j as usize].grow(bits) {
+                        continue;
+                    }
+                    let mut wake = |d: u32| {
+                        if !queued[d as usize].swap(true, Ordering::SeqCst) {
+                            more.push(d);
+                        }
+                    };
+                    match requeue {
+                        Requeue::Callers(callers) => callers[j as usize].iter().for_each(|&d| wake(d)),
+                        Requeue::Itself => wake(j),
+                    }
+                }
+            }
+            if !more.is_empty() {
+                pending.fetch_add(more.len(), Ordering::SeqCst);
+                queue.lock().unwrap_or_else(PoisonError::into_inner).append(&mut more);
+            }
+            pending.fetch_sub(batch.len(), Ordering::SeqCst);
+        }
+        evaluations.fetch_add(done, Ordering::SeqCst);
+    };
+    if jobs <= 1 {
+        work();
+    } else {
+        std::thread::scope(|sc| {
+            for _ in 0..jobs {
+                sc.spawn(&work);
+            }
+        });
+    }
+    evaluations.into_inner()
+}
+
 // ---- compact per-function CFG summary ----
 
 #[derive(Clone, Copy)]
 enum Event {
     /// A straight-line run of instructions compressed into `(may_read_before_write, must_write)`.
     Step { uses: u128, kill: u128 },
-    /// Direct `BL` to known function index.
+    /// Direct `BL` to known function index (the lift's `Op::Call`).
     Call(u32),
-    /// `BLR` (with optional devirtualised direct target index).
+    /// `BLR` (the lift's `Op::CallIndirect`), with its devirtualised usual target's index: a hit calls it directly, a
+    /// miss goes through the site's cache to any function, or returns at once for a target of 0 (`a64_call_miss`).
     Blr(Option<u32>),
-    /// Host HLE hook, `SVC`, or `SetjmpCall`: reads `HOST_ABI_READS` and may preserve any location.
+    /// `BL` to a setjmp owner (the lift's `Op::SetjmpCall`): it reads and may write every location; its return demand
+    /// reaches the resume entries `FnSummary::resumes[from..to]`, which return in its place after a longjmp.
+    Setjmp { from: u32, to: u32 },
+    /// `SVC`, or `BL` to a host HLE hook that is no discovered function: reads `HOST_ABI_READS`, may preserve any
+    /// location.
     HostCall,
-    /// Direct call to an unknown entry neither in `plan.functions` nor in `plan.hooks`.
+    /// Direct call to an entry neither in `plan.functions` nor in `plan.hooks`, or a devirtualised BLR's usual target
+    /// that is such an entry: reads every location (its summary is `CalleeSummary::ALL`).
     AllCall,
 }
 
@@ -398,12 +458,36 @@ struct BlockSummary {
     succs: Vec<u32>,
     tails: Vec<u32>,
     has_hook_tail: bool,
+    /// A tail call of an entry neither in `plan.functions` nor in `plan.hooks` (its summary is `CalleeSummary::ALL`).
+    has_all_tail: bool,
     has_return: bool,
+    /// An indirect jump: a BR that is no table, or a jump table's runtime fallback for a target outside its cases.
     has_indirect_jump: bool,
 }
 
 struct FnSummary {
     blocks: Vec<BlockSummary>,
+    /// The resume entries of the setjmp owners it calls ([`Event::Setjmp`]).
+    resumes: Vec<u32>,
+}
+
+impl FnSummary {
+    /// The functions whose `reads` and `may_preserve` it reads: direct callees, tail calls, BLRs' usual targets.
+    fn callees(&self) -> Vec<u32> {
+        let mut out = Vec::new();
+        for b in &self.blocks {
+            out.extend(&b.tails);
+            for ev in &b.events {
+                match *ev {
+                    Event::Call(c) | Event::Blr(Some(c)) => out.push(c),
+                    _ => {}
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
 }
 
 /// Build the compact block-level summary for function `entry`, mirroring `lift::Builder`.
@@ -419,12 +503,14 @@ fn build_fn_summary(image: &Image, plan: &Plan, index: &HashMap<u64, u32>, entry
             deps.callees.push(target);
         } else if plan.hooks.contains_key(&target) {
             b.has_hook_tail = true;
+        } else {
+            b.has_all_tail = true;
         }
-        return (FnSummary { blocks: vec![b] }, deps);
+        return (FnSummary { blocks: vec![b], resumes: Vec::new() }, deps);
     }
 
     let Some(func) = plan.functions.get(&entry) else {
-        return (FnSummary { blocks: Vec::new() }, FnDeps::default());
+        return (FnSummary { blocks: Vec::new(), resumes: Vec::new() }, FnDeps::default());
     };
     let pcs: Vec<u64> = func.pcs().collect();
     let body: BTreeSet<u64> = pcs.iter().copied().collect();
@@ -468,9 +554,11 @@ fn build_fn_summary(image: &Image, plan: &Plan, index: &HashMap<u64, u32>, entry
         }
     }
     let mut blocks: Vec<BlockSummary> = (0..next_id).map(|_| BlockSummary::default()).collect();
+    let mut resumes: Vec<u32> = Vec::new();
     let mut callee_set: BTreeSet<u64> = BTreeSet::new();
     let mut has_blr = false;
 
+    // (as lift::Builder::transfer: a block of the function, a tail call of another entry, or a trap)
     let add_edge = |b: &mut BlockSummary, t: u64, callee_set: &mut BTreeSet<u64>| {
         if body.contains(&t) && (!plan.entries.contains(&t) || t == entry) {
             let s = block_idx[&t];
@@ -486,6 +574,8 @@ fn build_fn_summary(image: &Image, plan: &Plan, index: &HashMap<u64, u32>, entry
                 callee_set.insert(c);
             } else if plan.hooks.contains_key(&c) {
                 b.has_hook_tail = true;
+            } else {
+                b.has_all_tail = true;
             }
         }
     };
@@ -562,11 +652,15 @@ fn build_fn_summary(image: &Image, plan: &Plan, index: &HashMap<u64, u32>, entry
                     // BL writes X30 = pc + 4 right before calling.
                     cur_kill |= X30;
                     flush(&mut blocks[bi], &mut cur_gen, &mut cur_kill);
-                    if plan.setjmp_owners.contains_key(&t) || plan.hooks.contains_key(&t) {
-                        blocks[bi].events.push(Event::HostCall);
+                    if let Some(owned) = plan.setjmp_owners.get(&t) {
+                        let from = resumes.len() as u32;
+                        resumes.extend(owned.iter().filter_map(|r| index.get(r).copied()));
+                        blocks[bi].events.push(Event::Setjmp { from, to: resumes.len() as u32 });
                     } else if let Some(&ci) = index.get(&t) {
                         blocks[bi].events.push(Event::Call(ci));
                         callee_set.insert(t);
+                    } else if plan.hooks.contains_key(&t) {
+                        blocks[bi].events.push(Event::HostCall);
                     } else {
                         blocks[bi].events.push(Event::AllCall);
                     }
@@ -581,16 +675,20 @@ fn build_fn_summary(image: &Image, plan: &Plan, index: &HashMap<u64, u32>, entry
                 cur_gen |= r & !cur_kill;
                 cur_kill |= X30;
                 flush(&mut blocks[bi], &mut cur_gen, &mut cur_kill);
-                let usual = plan.devirt.get(&pc).copied().and_then(|addr| {
-                    let c = plan.callee(addr);
-                    if plan.entries.contains(&c) {
-                        callee_set.insert(c);
-                        index.get(&c).copied()
-                    } else {
-                        None
-                    }
-                });
-                blocks[bi].events.push(Event::Blr(usual));
+                // (as lift::Builder: the usual address's function, when it is an entry)
+                let usual = plan.devirt.get(&pc).map(|&addr| plan.callee(addr)).filter(|c| plan.entries.contains(c));
+                let ev = match usual {
+                    None => Event::Blr(None),
+                    Some(c) => match index.get(&c) {
+                        Some(&ui) => {
+                            callee_set.insert(c);
+                            Event::Blr(Some(ui))
+                        }
+                        None if plan.hooks.contains_key(&c) => Event::Blr(None),
+                        None => Event::AllCall,
+                    },
+                };
+                blocks[bi].events.push(ev);
                 has_blr = true;
             }
             Flow::JumpReg => {
@@ -602,9 +700,9 @@ fn build_fn_summary(image: &Image, plan: &Plan, index: &HashMap<u64, u32>, entry
                     for t in distinct {
                         add_edge(&mut blocks[bi], t, &mut callee_set);
                     }
-                } else {
-                    blocks[bi].has_indirect_jump = true;
                 }
+                // (a table's switch goes on as an indirect jump for any other target: llvm's `Term::Switch` default)
+                blocks[bi].has_indirect_jump = true;
                 terminated = true;
             }
             Flow::Return => {
@@ -637,13 +735,88 @@ fn build_fn_summary(image: &Image, plan: &Plan, index: &HashMap<u64, u32>, entry
         add_edge(&mut blocks[bi], last + 4, &mut callee_set);
     }
 
-    (FnSummary { blocks }, FnDeps { callees: callee_set.into_iter().collect(), has_blr })
+    (FnSummary { blocks, resumes }, FnDeps { callees: callee_set.into_iter().collect(), has_blr })
 }
 
-// ---- per-function fixed-point evaluators ----
+/// The functions the lifted code of `entry`, a function the edits or the mods' switches change, may call or tail call,
+/// as `Program::lift` resolves them (`Program::inputs` lists the same places): from its instructions as the image has
+/// them, from each version's (`versions`: its words and jump tables), and through its edits' gotos and labels; with the
+/// resume entries of any setjmp owner among them. Its edits' code may read any location after any of them returns.
+fn emitted_targets(
+    image: &Image,
+    plan: &Plan,
+    edits: &Edits,
+    versions: Option<&Switched>,
+    index: &HashMap<u64, u32>,
+    entry: u64,
+) -> BTreeSet<u32> {
+    let mut out = BTreeSet::new();
+    let Some(own) = plan.functions.get(&entry) else {
+        return out;
+    };
+    let mut add = |f: u64| {
+        if let Some(&i) = index.get(&f) {
+            out.insert(i);
+        }
+        for r in plan.setjmp_owners.get(&f).into_iter().flatten() {
+            if let Some(&i) = index.get(r) {
+                out.insert(i);
+            }
+        }
+    };
+    let bodies = std::iter::once((own, None))
+        .chain(versions.into_iter().flat_map(|s| &s.versions).map(|v: &Version| (&v.function, Some(v))));
+    for (func, version) in bodies {
+        let word =
+            |pc: u64| version.and_then(|v| v.words.get(&pc).copied()).unwrap_or_else(|| image.insn(pc).unwrap_or(0));
+        let table = |pc: u64| match version {
+            Some(v) => v.jump_tables.get(&pc),
+            None => plan.jump_tables.get(&pc),
+        };
+        let mut transfers: BTreeSet<u64> = BTreeSet::new();
+        for pc in func.pcs() {
+            transfers.insert(pc + 4);
+            match a64::decode(word(pc)).map(|i| i.flow()) {
+                Some(Flow::Jump { offset } | Flow::CondJump { offset }) => {
+                    transfers.insert(pc.wrapping_add(offset as u64));
+                }
+                Some(Flow::Call { offset }) => {
+                    let t = plan.callee(pc.wrapping_add(offset as u64));
+                    if plan.entries.contains(&t) {
+                        add(t);
+                    }
+                }
+                Some(Flow::CallReg) => {
+                    if let Some(&u) = plan.devirt.get(&pc) {
+                        let c = plan.callee(u);
+                        if plan.entries.contains(&c) {
+                            add(c);
+                        }
+                    }
+                }
+                Some(Flow::JumpReg) => transfers.extend(table(pc).into_iter().flatten().copied()),
+                _ => {}
+            }
+        }
+        if let Some(e) = edits.functions.get(&entry) {
+            transfers.extend(e.targets());
+        }
+        for t in transfers {
+            if func.contains(t) && (!plan.entries.contains(&t) || t == entry) {
+                continue;
+            }
+            if plan.entries.contains(&t) {
+                add(plan.callee(t));
+            }
+        }
+    }
+    out
+}
+
+// ---- per-function evaluators ----
 
 /// Forward MAY-not-written from block 0 to any Return / Tail / IndirectJump of `f`.
-fn eval_may_preserve(f: &FnSummary, may_preserve: &[u128]) -> u128 {
+fn eval_may_preserve(f: &FnSummary, may_preserve: &impl Fn(usize) -> u128) -> u128 {
     let nb = f.blocks.len();
     if nb == 0 {
         return 0;
@@ -663,8 +836,9 @@ fn eval_may_preserve(f: &FnSummary, may_preserve: &[u128]) -> u128 {
             for ev in &f.blocks[b].events {
                 match *ev {
                     Event::Step { kill, .. } => p &= !kill,
-                    Event::Call(ci) => p &= may_preserve[ci as usize],
-                    Event::Blr(_) | Event::HostCall | Event::AllCall => {} // may preserve any location
+                    Event::Call(ci) => p &= may_preserve(ci as usize),
+                    // (may preserve any location)
+                    Event::Blr(_) | Event::Setjmp { .. } | Event::HostCall | Event::AllCall => {}
                 }
             }
             if p != pres_out[b] {
@@ -687,55 +861,89 @@ fn eval_may_preserve(f: &FnSummary, may_preserve: &[u128]) -> u128 {
         if p == 0 {
             continue;
         }
-        if blk.has_return || blk.has_indirect_jump || blk.has_hook_tail {
+        if blk.has_return || blk.has_indirect_jump || blk.has_hook_tail || blk.has_all_tail {
             out |= p;
         }
         for &ti in &blk.tails {
-            out |= p & may_preserve[ti as usize];
+            out |= p & may_preserve(ti as usize);
         }
     }
     out
 }
 
-/// Backward MAY-read before write from block 0 (starting from 0 at `Return`).
-fn eval_reads(f: &FnSummary, reads: &[u128], may_preserve: &[u128], blr_reads: u128) -> u128 {
-    let nb = f.blocks.len();
-    if nb == 0 {
-        return 0;
+/// Locations live where block `blk` leaves (its successors' `live_in`, its exits'), with `ret` live at a return.
+fn block_exit(
+    blk: &BlockSummary,
+    ret: u128,
+    live_in: &[u128],
+    reads: &impl Fn(usize) -> u128,
+    may_preserve: &impl Fn(usize) -> u128,
+    blr_reads: u128,
+) -> u128 {
+    let mut live = 0u128;
+    if blk.has_return {
+        live |= ret;
     }
+    if blk.has_indirect_jump {
+        live |= blr_reads | ret;
+    }
+    if blk.has_hook_tail {
+        live |= HOST_ABI_READS | ret;
+    }
+    if blk.has_all_tail {
+        live = ALL;
+    }
+    for &s in &blk.succs {
+        live |= live_in[s as usize];
+    }
+    for &ti in &blk.tails {
+        let ti = ti as usize;
+        live |= reads(ti) | (ret & may_preserve(ti));
+    }
+    live
+}
+
+/// Locations live before event `ev` when `live` are live after it (the lift's `Liveness::live_before_op`, with the
+/// same callee summaries).
+fn live_before(
+    ev: Event,
+    live: u128,
+    reads: &impl Fn(usize) -> u128,
+    may_preserve: &impl Fn(usize) -> u128,
+    blr_reads: u128,
+) -> u128 {
+    match ev {
+        Event::Step { uses, kill } => uses | (live & !kill),
+        Event::Call(ci) => {
+            let ci = ci as usize;
+            (live & KEPT) | reads(ci) | ((live & !KEPT) & may_preserve(ci))
+        }
+        Event::Blr(usual) => live | blr_reads | usual.map_or(0, |u| reads(u as usize)),
+        Event::HostCall => live | HOST_ABI_READS,
+        // (a setjmp owner's call reads and may write everything, `Op::SetjmpCall`; so does an unknown callee)
+        Event::Setjmp { .. } | Event::AllCall => ALL,
+    }
+}
+
+/// Backward liveness of `f` with `ret` live at its returns: each block's live-in. With `ret` 0, block 0's is what `f`
+/// reads before writing (`reads[f]`; what a return passes on is the caller's `may_preserve` side).
+fn backward(
+    f: &FnSummary,
+    ret: u128,
+    reads: &impl Fn(usize) -> u128,
+    may_preserve: &impl Fn(usize) -> u128,
+    blr_reads: u128,
+) -> Vec<u128> {
+    let nb = f.blocks.len();
     let mut live_in = vec![0u128; nb];
     let mut changed = true;
     while changed {
         changed = false;
         for b in (0..nb).rev() {
             let blk = &f.blocks[b];
-            let mut live = 0u128;
-            if blk.has_indirect_jump {
-                live |= blr_reads;
-            }
-            if blk.has_hook_tail {
-                live |= HOST_ABI_READS;
-            }
-            for &s in &blk.succs {
-                live |= live_in[s as usize];
-            }
-            for &ti in &blk.tails {
-                live |= reads[ti as usize];
-            }
-            for ev in blk.events.iter().rev() {
-                match *ev {
-                    Event::Step { uses, kill } => live = uses | (live & !kill),
-                    Event::Call(ci) => {
-                        let ci = ci as usize;
-                        live = (live & KEPT) | reads[ci] | ((live & !KEPT) & may_preserve[ci]);
-                    }
-                    Event::Blr(usual) => {
-                        let extra = usual.map_or(0, |u| reads[u as usize]);
-                        live = (live & KEPT) | blr_reads | extra | (live & !KEPT);
-                    }
-                    Event::HostCall => live |= HOST_ABI_READS,
-                    Event::AllCall => live = ALL,
-                }
+            let mut live = block_exit(blk, ret, &live_in, reads, may_preserve, blr_reads);
+            for &ev in blk.events.iter().rev() {
+                live = live_before(ev, live, reads, may_preserve, blr_reads);
             }
             if live != live_in[b] {
                 live_in[b] = live;
@@ -743,11 +951,11 @@ fn eval_reads(f: &FnSummary, reads: &[u128], may_preserve: &[u128], blr_reads: u
             }
         }
     }
-    live_in[0] & VALID_MASK
+    live_in
 }
 
-/// Backward liveness starting from `ret_live` at `Return` to propagate caller live-after sets to direct callees and
-/// tail calls.
+/// `ret_live` pushed on from `f` (its own being `ret_live`): to each tail call its own, to each direct callee, BLR's
+/// usual target and setjmp owner's resume entry what is live after the call.
 fn eval_ret_live(
     f: &FnSummary,
     ret_live: u128,
@@ -756,96 +964,29 @@ fn eval_ret_live(
     blr_reads: u128,
     callee_updates: &mut Vec<(u32, u128)>,
 ) {
-    let nb = f.blocks.len();
-    if nb == 0 {
-        return;
-    }
+    let reads = |i: usize| reads[i];
+    let may_preserve = |i: usize| may_preserve[i];
     let ret_non_kept = ret_live & !KEPT;
-    let mut live_in = vec![0u128; nb];
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for b in (0..nb).rev() {
-            let blk = &f.blocks[b];
-            let mut live = 0u128;
-            if blk.has_return {
-                live |= ret_non_kept;
-            }
-            if blk.has_indirect_jump {
-                live |= blr_reads | ret_non_kept;
-            }
-            if blk.has_hook_tail {
-                live |= HOST_ABI_READS | ret_non_kept;
-            }
-            for &s in &blk.succs {
-                live |= live_in[s as usize];
-            }
-            for &ti in &blk.tails {
-                let ti = ti as usize;
-                live |= reads[ti] | (ret_non_kept & may_preserve[ti]);
-            }
-            for ev in blk.events.iter().rev() {
-                match *ev {
-                    Event::Step { uses, kill } => live = uses | (live & !kill),
-                    Event::Call(ci) => {
-                        let ci = ci as usize;
-                        live = (live & KEPT) | reads[ci] | ((live & !KEPT) & may_preserve[ci]);
-                    }
-                    Event::Blr(usual) => {
-                        let extra = usual.map_or(0, |u| reads[u as usize]);
-                        live = (live & KEPT) | blr_reads | extra | (live & !KEPT);
-                    }
-                    Event::HostCall => live |= HOST_ABI_READS,
-                    Event::AllCall => live = ALL,
-                }
-            }
-            if live != live_in[b] {
-                live_in[b] = live;
-                changed = true;
-            }
-        }
-    }
-
-    // Collect updates at all direct call and tail-call sites.
+    let live_in = backward(f, ret_non_kept, &reads, &may_preserve, blr_reads);
     for blk in &f.blocks {
         for &ti in &blk.tails {
             callee_updates.push((ti, ret_live & VALID_MASK));
         }
-        let mut live = 0u128;
-        if blk.has_return {
-            live |= ret_non_kept;
-        }
-        if blk.has_indirect_jump {
-            live |= blr_reads | ret_non_kept;
-        }
-        if blk.has_hook_tail {
-            live |= HOST_ABI_READS | ret_non_kept;
-        }
-        for &s in &blk.succs {
-            live |= live_in[s as usize];
-        }
-        for &ti in &blk.tails {
-            let ti = ti as usize;
-            live |= reads[ti] | (ret_non_kept & may_preserve[ti]);
-        }
-        for ev in blk.events.iter().rev() {
-            match *ev {
-                Event::Step { uses, kill } => live = uses | (live & !kill),
-                Event::Call(ci) => {
-                    let after = live & !KEPT & VALID_MASK;
-                    if after != 0 {
-                        callee_updates.push((ci, after));
+        let mut live = block_exit(blk, ret_non_kept, &live_in, &reads, &may_preserve, blr_reads);
+        for &ev in blk.events.iter().rev() {
+            let after = live & !KEPT & VALID_MASK;
+            if after != 0 {
+                match ev {
+                    Event::Call(ci) | Event::Blr(Some(ci)) => callee_updates.push((ci, after)),
+                    Event::Setjmp { from, to } => {
+                        for &r in &f.resumes[from as usize..to as usize] {
+                            callee_updates.push((r, after));
+                        }
                     }
-                    let ci = ci as usize;
-                    live = (live & KEPT) | reads[ci] | ((live & !KEPT) & may_preserve[ci]);
+                    _ => {}
                 }
-                Event::Blr(usual) => {
-                    let extra = usual.map_or(0, |u| reads[u as usize]);
-                    live = (live & KEPT) | blr_reads | extra | (live & !KEPT);
-                }
-                Event::HostCall => live |= HOST_ABI_READS,
-                Event::AllCall => live = ALL,
             }
+            live = live_before(ev, live, &reads, &may_preserve, blr_reads);
         }
     }
 }
@@ -1549,5 +1690,223 @@ mod tests {
         let mut k = String::new();
         wl.key_text(0x1000, &mut k);
         assert!(k.contains("1020:") && k.contains("1040:"), "cache key holds direct callees: {k}");
+    }
+
+    // ---- the boundaries the review of #3592 found unsound (L1 to L7) ----
+
+    const BASE: u64 = 0x1000;
+    const SIZE: u64 = 0x2000;
+    const RET: u32 = 0xD65F_03C0;
+    const BEQ_8: u32 = 0x5400_0040; // b.eq .+8
+    const CMP_X0_0: u32 = 0xF100_001F; // cmp x0, #0 (writes NZCV)
+    const CMP_X9_5: u32 = 0xF100_153F; // cmp x9, #5 (reads X9, writes NZCV)
+    const BLR_X8: u32 = 0xD63F_0100;
+
+    fn movz(rd: u32, imm: u32) -> u32 {
+        0xD280_0000 | (imm << 5) | rd
+    }
+
+    fn b_to(from: u64, to: u64) -> u32 {
+        0x1400_0000 | ((to.wrapping_sub(from) >> 2) as u32 & 0x03FF_FFFF)
+    }
+
+    fn bl_to(from: u64, to: u64) -> u32 {
+        0x9400_0000 | ((to.wrapping_sub(from) >> 2) as u32 & 0x03FF_FFFF)
+    }
+
+    /// An image of these functions (each its entry and its words) and its plan: each an entry and a function of its
+    /// words' addresses.
+    fn program(funcs: &[(u64, Vec<u32>)]) -> (Image, Plan) {
+        let mut mem = vec![0u8; SIZE as usize];
+        let mut plan = Plan { base: BASE, code: std::iter::once(BASE..BASE + SIZE).collect(), ..Plan::default() };
+        for (entry, words) in funcs {
+            for (k, w) in words.iter().enumerate() {
+                let off = (entry - BASE) as usize + 4 * k;
+                mem[off..off + 4].copy_from_slice(&w.to_le_bytes());
+            }
+            plan.entries.insert(*entry);
+            let pcs = (0..words.len() as u64).map(|k| entry + 4 * k);
+            plan.functions.insert(*entry, cfg::plan::Function::from_pcs(pcs, BTreeSet::new()));
+        }
+        let segments = vec![image::Segment { name: ".text".into(), addr: BASE, size: SIZE }];
+        let module = image::Module { name: "main".into(), base: BASE, size: SIZE, build_id: String::new(), segments };
+        (Image::new(BASE, mem, vec![module]).unwrap(), plan)
+    }
+
+    fn edited(entries: &[(u64, ::edits::FunctionEdits)]) -> Edits {
+        Edits { functions: entries.iter().cloned().collect(), ..Edits::default() }
+    }
+
+    /// The locations `entry`'s lifted code still writes after [`passes::simplify_with`] under `wl`'s view of it.
+    fn writes(img: &Image, plan: &Plan, wl: &WholeLiveness, entry: u64) -> BTreeSet<Loc> {
+        let no_edits = ::edits::Edits::new();
+        let mut f = crate::Program::new(img, plan, &no_edits).lift(entry).expect("a function").body;
+        passes::simplify_with(&mut f, &wl.for_function(entry));
+        f.verify().unwrap();
+        let mut out = BTreeSet::new();
+        for (_, b) in f.blocks() {
+            for &v in &b.insts {
+                if let Op::Set(loc, _) = f.inst(v).op {
+                    out.insert(loc);
+                }
+            }
+        }
+        out
+    }
+
+    /// L1: a call chain longer than the old 64 rounds. P sets X0 and X9 and calls F0, which tail calls F1, ... F100;
+    /// F100 reads X9, writes the flags and returns with X0 untouched; P branches on Z after the call. Each of the three
+    /// analyses carries its bit one hop of the chain per round, so a cap of 64 rounds left P's writes of X0 and X9 and
+    /// F100's flag write out. Solved to the end, on one worker or eight, they stay, with the same summaries.
+    #[test]
+    fn a_call_chain_longer_than_64_hops_is_solved_to_the_end() {
+        const P: u64 = 0x1000;
+        const CHAIN: u64 = 0x1100;
+        const HOPS: u64 = 100;
+        let f = |k: u64| CHAIN + 4 * k;
+        let mut funcs = vec![(P, vec![movz(0, 1), movz(9, 5), bl_to(P + 8, f(0)), BEQ_8, RET, RET])];
+        for k in 0..HOPS {
+            funcs.push((f(k), vec![b_to(f(k), f(k + 1))]));
+        }
+        funcs.push((f(HOPS), vec![CMP_X9_5, RET]));
+        let (img, plan) = program(&funcs);
+        let wl = WholeLiveness::compute(&img, &plan, &Edits::default(), &BTreeMap::new(), true, 1);
+        let head = wl.callee(f(0));
+        assert_ne!(head.may_preserve & Loc::X(0).bit(), 0, "X0 passes the whole chain untouched");
+        assert_ne!(head.reads & Loc::X(9).bit(), 0, "the chain's last function reads X9");
+        assert_ne!(wl.for_function(f(HOPS)).ret_live & FLAG_Z, 0, "P branches on the last function's Z");
+        let p = writes(&img, &plan, &wl, P);
+        assert!(p.contains(&Loc::X(0)) && p.contains(&Loc::X(9)), "P keeps X0 and X9 for the chain: {p:?}");
+        assert!(writes(&img, &plan, &wl, f(HOPS)).contains(&Loc::Flag(mir::Flag::Z)), "the chain's end keeps Z");
+
+        let parallel = WholeLiveness::compute(&img, &plan, &Edits::default(), &BTreeMap::new(), true, 8);
+        assert_eq!(parallel.summaries, wl.summaries, "the same summaries on eight workers");
+        assert_eq!(parallel.ret_live, wl.ret_live, "the same ret_live on eight workers");
+    }
+
+    /// L2: P sets X9 and calls A, which tail calls E, a function with an entry edit that reads X9 (its own code reads
+    /// nothing). E reads everything for its callers in the code, so in the fixed point too: A reads X9, and P keeps it.
+    #[test]
+    fn an_edited_callee_behind_a_forwarding_function_keeps_its_callers_writes() {
+        const P: u64 = 0x1000;
+        const A: u64 = 0x1100;
+        const E: u64 = 0x1200;
+        let (img, plan) =
+            program(&[(P, vec![movz(9, 5), bl_to(P + 4, A), RET]), (A, vec![b_to(A, E)]), (E, vec![RET])]);
+        let reads_x9 = ::edits::Stmt::Set(Loc::X(0), ::edits::Expr::Reg(Loc::X(9)));
+        let edits = edited(&[(E, ::edits::FunctionEdits { entry: vec![reads_x9], ..Default::default() })]);
+        let wl = WholeLiveness::compute(&img, &plan, &edits, &BTreeMap::new(), true, 1);
+        assert_eq!(wl.callee(E), CalleeSummary::ALL);
+        assert_ne!(wl.callee(A).reads & Loc::X(9).bit(), 0, "A forwards to an edited function: it reads X9");
+        assert!(writes(&img, &plan, &wl, P).contains(&Loc::X(9)), "P keeps X9 for E's entry edit");
+    }
+
+    /// L3: C is edited after its call of A (its edit reads X9); A calls B, which writes X9 and returns, and A returns
+    /// with B's X9. A gives back everything (a direct callee of an edited function) before solving, so the demand
+    /// reaches B: B keeps its write of X9.
+    #[test]
+    fn an_edited_callers_demand_reaches_a_nested_call() {
+        const C: u64 = 0x1000;
+        const A: u64 = 0x1100;
+        const B: u64 = 0x1200;
+        let (img, plan) =
+            program(&[(C, vec![bl_to(C, A), RET]), (A, vec![bl_to(A, B), RET]), (B, vec![movz(9, 3), RET])]);
+        let reads_x9 = ::edits::Stmt::Set(Loc::X(0), ::edits::Expr::Reg(Loc::X(9)));
+        let after = BTreeMap::from([(C, vec![reads_x9])]);
+        let edits = edited(&[(C, ::edits::FunctionEdits { after, ..Default::default() })]);
+        let wl = WholeLiveness::compute(&img, &plan, &edits, &BTreeMap::new(), true, 1);
+        assert_eq!(wl.for_function(A).ret_live & VALID_MASK, VALID_MASK, "A gives back everything");
+        assert_ne!(wl.for_function(B).ret_live & Loc::X(9).bit(), 0, "B gives back X9 through A");
+        assert!(writes(&img, &plan, &wl, B).contains(&Loc::X(9)), "B keeps its write of X9");
+    }
+
+    /// L4: E is switched by a code mod: on (the image) it calls A, off (its version) it calls B, whose flags it
+    /// branches on; and G's edit goes to H, which no instruction of G's reaches. Both B and H give back everything.
+    #[test]
+    fn every_version_and_edit_of_a_conservative_function_names_its_targets() {
+        const E: u64 = 0x1000;
+        const A: u64 = 0x1100;
+        const B: u64 = 0x1200;
+        const G: u64 = 0x1300;
+        const H: u64 = 0x1400;
+        let (img, plan) = program(&[
+            (E, vec![bl_to(E, A), BEQ_8, RET, RET]),
+            (A, vec![RET]),
+            (B, vec![CMP_X0_0, RET]),
+            (G, vec![RET]),
+            (H, vec![movz(9, 1), RET]),
+        ]);
+        let off = Version {
+            entry: E,
+            state: 0,
+            function: plan.functions[&E].clone(),
+            jump_tables: BTreeMap::new(),
+            words: BTreeMap::from([(E, bl_to(E, B))]),
+        };
+        let switched = BTreeMap::from([(E, Switched { switches: vec![0], versions: vec![off] })]);
+        let goto_h = BTreeMap::from([(G, vec![::edits::Stmt::Goto(::edits::Target::Pc(H))])]);
+        let edits = edited(&[(G, ::edits::FunctionEdits { before: goto_h, ..Default::default() })]);
+        let wl = WholeLiveness::compute(&img, &plan, &edits, &switched, true, 1);
+        assert_ne!(wl.for_function(B).ret_live & FLAG_Z, 0, "the off version branches on B's Z");
+        assert!(writes(&img, &plan, &wl, B).contains(&Loc::Flag(mir::Flag::Z)), "B keeps its flags");
+        assert_ne!(wl.for_function(H).ret_live & Loc::X(9).bit(), 0, "H, an edit's goto target, gives back X9");
+        assert!(writes(&img, &plan, &wl, H).contains(&Loc::X(9)), "H keeps its write of X9");
+    }
+
+    /// L5: a BLR's usual target U writes the flags its caller G branches on after the call (a hit calls U directly): U
+    /// keeps them. An unresolved BLR in G2 keeps the AAPCS64 arguments (X1) and what may pass through an unknown target
+    /// to a later read (X10); a scratch register no target reads and nothing reads after (X9) goes, by the convention.
+    #[test]
+    fn a_blr_sends_its_demand_to_its_usual_target_and_keeps_the_convention_on_a_miss() {
+        const G: u64 = 0x1000;
+        const U: u64 = 0x1100;
+        const G2: u64 = 0x1200;
+        let (img, mut plan) = program(&[
+            (G, vec![BLR_X8, BEQ_8, RET, RET]),
+            (U, vec![CMP_X0_0, RET]),
+            // movz x1; movz x9; movz x10; blr x8; mov x2, x10; ret
+            (G2, vec![movz(1, 1), movz(9, 2), movz(10, 3), BLR_X8, 0xAA0A_03E2, RET]),
+        ]);
+        plan.devirt.insert(G, U);
+        let wl = WholeLiveness::compute(&img, &plan, &Edits::default(), &BTreeMap::new(), true, 1);
+        assert_ne!(wl.for_function(U).ret_live & FLAG_Z, 0, "G branches on U's Z after a hit");
+        assert!(writes(&img, &plan, &wl, U).contains(&Loc::Flag(mir::Flag::Z)), "U keeps its flags");
+        let g2 = writes(&img, &plan, &wl, G2);
+        assert!(g2.contains(&Loc::X(1)), "an argument for an unknown target stays: {g2:?}");
+        assert!(g2.contains(&Loc::X(10)), "a value an unknown target may pass back stays: {g2:?}");
+        assert!(!g2.contains(&Loc::X(9)), "a scratch register outside the convention goes: {g2:?}");
+    }
+
+    /// L6: every case of F's jump table writes X0, but a target outside them goes on as an indirect jump (0 returns at
+    /// once, `a64_call_miss`), with X0 untouched: F may preserve X0, and P, which reads it after the call, keeps it.
+    #[test]
+    fn a_jump_tables_runtime_fallback_may_return_with_x0_untouched() {
+        const P: u64 = 0x1000;
+        const F: u64 = 0x1100;
+        let (img, mut plan) = program(&[
+            (P, vec![movz(0, 7), bl_to(P + 4, F), RET]),
+            // br x1; case 1: movz x0, #1; ret; case 2: movz x0, #2; ret
+            (F, vec![0xD61F_0020, movz(0, 1), RET, movz(0, 2), RET]),
+        ]);
+        plan.jump_tables.insert(F, vec![F + 4, F + 12]);
+        let wl = WholeLiveness::compute(&img, &plan, &Edits::default(), &BTreeMap::new(), true, 1);
+        assert_ne!(wl.callee(F).may_preserve & Loc::X(0).bit(), 0, "the fallback may leave X0 as it was");
+        assert!(writes(&img, &plan, &wl, P).contains(&Loc::X(0)), "P keeps X0 for F's fallback");
+    }
+
+    /// L7: P calls setjmp owner O and reads X9 after it; after a longjmp, O's resume entry R returns in O's place, and
+    /// R writes X9. P's demand reaches R: it keeps its write of X9.
+    #[test]
+    fn a_setjmp_callers_demand_reaches_the_owners_resume_entries() {
+        const P: u64 = 0x1000;
+        const O: u64 = 0x1100;
+        const R: u64 = 0x1200;
+        // P: bl O; mov x0, x9; ret
+        let (img, mut plan) =
+            program(&[(P, vec![bl_to(P, O), 0xAA09_03E0, RET]), (O, vec![RET]), (R, vec![movz(9, 3), RET])]);
+        plan.setjmp_owners.insert(O, vec![R]);
+        let wl = WholeLiveness::compute(&img, &plan, &Edits::default(), &BTreeMap::new(), true, 1);
+        assert_ne!(wl.for_function(R).ret_live & Loc::X(9).bit(), 0, "R returns to P, which reads X9");
+        assert!(writes(&img, &plan, &wl, R).contains(&Loc::X(9)), "R keeps its write of X9");
     }
 }
