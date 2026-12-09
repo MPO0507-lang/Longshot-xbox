@@ -894,28 +894,30 @@ impl Step<'_, '_, '_> {
     }
 
     /// The member files: each member's last layer's file into the archive it names (added there when it lacks it) and
-    /// into every game pack that carries it.
+    /// into every game pack that carries it. Two mods' files of one member through different archives: the lower
+    /// one's goes into each pack both reach, whichever archive each names.
     fn members(&mut self, parts: &Parts) {
         let mut by: BTreeMap<(String, String), Vec<&MemberFile>> = BTreeMap::new();
         for m in &parts.members {
             self.count(m.layer).members += 1;
             by.entry((layers::key(&m.archive), m.member.clone())).or_default().push(m);
         }
-        for ((_, member), mut files) in by {
-            files.sort_by_key(|m| m.layer);
+        let mut groups: Vec<_> = by
+            .into_iter()
+            .map(|(k, mut files)| {
+                files.sort_by_key(|m| m.layer);
+                (k, files)
+            })
+            .collect();
+        // (the lowest in the list first; a pack a lower layer put the member in is not given a higher one's)
+        groups.sort_by_key(|(_, files)| std::cmp::Reverse(files.last().map_or(0, |m| m.layer)));
+        let mut put_by: BTreeMap<(String, String), usize> = BTreeMap::new();
+        for ((_, member), files) in groups {
             let Some(&last) = files.last() else { continue };
-            for lost in &files[..files.len() - 1] {
-                self.count(lost.layer).members_unused += 1;
-                let line = format!(
-                    "{}'s {}/{member} is not used: {} (lower in the list) puts its own in",
-                    (self.names)(lost.layer),
-                    lost.archive,
-                    (self.names)(last.layer)
-                );
-                self.say(&line);
-            }
+            let lost = &files[..files.len() - 1];
             let Some(data) = self.rom.host(&last.host, false) else {
                 self.count(last.layer).members_unused += 1;
+                self.say_lost(lost, &member, last.layer);
                 continue;
             };
             let mut packs: Vec<(String, bool)> = Vec::new();
@@ -926,17 +928,38 @@ impl Step<'_, '_, '_> {
             let carriers = self.carriers().get(&member).cloned().unwrap_or_default();
             packs.extend(carriers.into_iter().filter(|p| layers::key(p) != named).map(|p| (p, true)));
             let mut used = false;
+            let mut beaten = None;
             for (pack, only_replace) in packs {
                 // (a mod lower in the list whose whole copy of the pack changes the member wins)
                 if self.pack_changes(&pack, &member).is_some_and(|top| top > last.layer) {
                     continue;
                 }
+                // (and one whose member file, through another archive, put the member in this pack)
+                let at = (layers::key(&pack), member.clone());
+                if let Some(&won) = put_by.get(&at)
+                    && won > last.layer
+                {
+                    beaten = Some(won);
+                    continue;
+                }
+                put_by.insert(at, last.layer);
                 self.put(&pack, &member, data.clone(), only_replace);
                 used = true;
             }
+            // (the group's other files lost to its last one, or to the layer that beat it in every pack)
+            self.say_lost(lost, &member, if used { last.layer } else { beaten.unwrap_or(last.layer) });
             let c = self.count(last.layer);
             if used {
                 c.members_used += 1;
+            } else if let Some(won) = beaten {
+                c.members_unused += 1;
+                let line = format!(
+                    "{}'s {}/{member} is not used: {} (lower in the list) puts its own in",
+                    (self.names)(last.layer),
+                    last.archive,
+                    (self.names)(won)
+                );
+                self.say(&line);
             } else {
                 c.members_unused += 1;
                 let line = format!(
@@ -946,6 +969,20 @@ impl Step<'_, '_, '_> {
                 );
                 self.say(&line);
             }
+        }
+    }
+
+    /// Member files that lost to `winner`'s: counted unused, each said.
+    fn say_lost(&mut self, lost: &[&MemberFile], member: &str, winner: usize) {
+        for m in lost {
+            self.count(m.layer).members_unused += 1;
+            let line = format!(
+                "{}'s {}/{member} is not used: {} (lower in the list) puts its own in",
+                (self.names)(m.layer),
+                m.archive,
+                (self.names)(winner)
+            );
+            self.say(&line);
         }
     }
 
