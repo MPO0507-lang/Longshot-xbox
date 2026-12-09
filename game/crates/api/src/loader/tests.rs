@@ -1192,6 +1192,8 @@ struct Locks {
     tear_at: std::sync::atomic::AtomicUsize,
     tear_hold: std::sync::atomic::AtomicBool,
     torn: std::sync::atomic::AtomicBool,
+    /// The trust file's write of this number (1 the first) is refused, the file as it was; 0 none.
+    refuse_at: std::sync::atomic::AtomicUsize,
 }
 
 /// Waits (ten seconds at most) until `done`.
@@ -1216,6 +1218,7 @@ impl Locks {
             tear_at: std::sync::atomic::AtomicUsize::new(0),
             tear_hold: std::sync::atomic::AtomicBool::new(false),
             torn: std::sync::atomic::AtomicBool::new(false),
+            refuse_at: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 }
@@ -1253,6 +1256,9 @@ impl Disk for Locks {
             let n = self.writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             let ms = self.stall_ms.load(std::sync::atomic::Ordering::Relaxed);
             std::thread::sleep(std::time::Duration::from_millis(ms));
+            if n == self.refuse_at.load(std::sync::atomic::Ordering::Relaxed) {
+                return false;
+            }
             if n == self.tear_at.load(std::sync::atomic::Ordering::Relaxed) {
                 // (the new bytes over the old, not yet cut: what a reader without the lock sees part way)
                 let mut torn = data.to_vec();
@@ -4388,6 +4394,61 @@ fn a_copy_put_back_after_its_entry_was_cleared_has_no_grant_from_a_change_on_its
     assert!(
         granted.as_deref().is_none_or(|g| !g.contains("memory.read")),
         "the cleared grant not written back: {:?}",
+        mem.text("/p/trust.json")
+    );
+}
+
+/// A grant whose write fails while a second permission is switched on and off again behind it is made all the same
+/// (BeanBot's also-noticed on 5e72e7c1f): the newest change asked ends at the failed one's list, but the changes after it
+/// each make only what they changed, so the failed one's own change is made again after them.
+#[test]
+fn a_failed_grant_is_made_again_after_changes_that_end_where_it_did() {
+    let mem = Arc::new(MemDisk::new());
+    profile(&mem, &[("a/peek", true)]);
+    let dir = "/p/mods/a/peek";
+    mem.put(
+        format!("{dir}/mod.toml"),
+        format!("{}optionalPermissions = [\"memory.read\", \"memory.write\"]\n", script_mod("a/peek", "")),
+    );
+    mem.put(format!("{dir}/main.js"), "");
+    mem.put("/p/trust.json", "{\"mods\":[]}");
+    let locks = Arc::new(Locks::new(&mem, false));
+    let mut cfg = config(&mem, &[]);
+    cfg.disk = Arc::clone(&locks) as Arc<dyn Disk>;
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&mem) as Arc<dyn Disk>);
+    let mut l = Loader::new(cfg);
+    l.scan();
+    let _ = l.reshade_packs(&[]);
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    for _ in 0..2 {
+        l.frame(&main, &mut services, &mut s);
+    }
+    // (memory.read granted, its write refused; memory.write switched on and off behind it, the writer's reads held
+    // until all three are asked)
+    locks.refuse_at.store(1, std::sync::atomic::Ordering::Relaxed);
+    locks.read_hold.store(true, std::sync::atomic::Ordering::Relaxed);
+    let edit = |l: &mut Loader, services: &mut Services, s: &mut Scripts, name: &str, on: bool| {
+        l.tab().edit(Edit::Permission { id: "a/peek".into(), name: name.into(), on });
+        l.frame(&main, services, s);
+    };
+    edit(&mut l, &mut services, &mut s, "memory.read", true);
+    edit(&mut l, &mut services, &mut s, "memory.write", true);
+    edit(&mut l, &mut services, &mut s, "memory.write", false);
+    locks.read_hold.store(false, std::sync::atomic::Ordering::Relaxed);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !l.trust_queued.is_empty() && std::time::Instant::now() < until {
+        l.frame(&main, &mut services, &mut s);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(l.trust_queued.is_empty(), "answered");
+    assert_eq!(l.trust_close(std::time::Duration::from_secs(5)), 0);
+    assert!(locks.writes.load(std::sync::atomic::Ordering::Relaxed) >= 3, "every change written");
+    assert_eq!(
+        trust_entry(&mem, "a/peek", dir).1.as_deref(),
+        Some("[\"memory.read\"]"),
+        "the failed grant made again: {:?}",
         mem.text("/p/trust.json")
     );
 }
