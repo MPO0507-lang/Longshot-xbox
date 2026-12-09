@@ -321,6 +321,7 @@ export default {{
     await game.frames(3);
     sub.off();
     assert.equal(got, true, "the attach in that update: " + got);
+    assert.ok(game.attached.live.some((a) => a.child === "pot16"), "and the game made its bind");
   }},
 }};"#,
             n = game_core::attach::SLOTS + 16
