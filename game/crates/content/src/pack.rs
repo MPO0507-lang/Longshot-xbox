@@ -2030,6 +2030,37 @@ mod tests {
         assert_eq!(copied, PUTS - 1);
     }
 
+    /// A changed game actor (Obj_A, ModelInfoRef in its own ActorParam) with an add of ModelInfoRef from another actor
+    /// and then its model's change of ModelInfo (the plan writes the model's line after the adds): the lines set the
+    /// reference in the spec's order, so the model's change is the one the actor has.
+    #[test]
+    fn a_model_change_after_an_add_of_its_reference_is_the_one_kept() {
+        const MI_A: &str = "Component/ModelInfo/Obj_A.game__component__ModelInfo.bgyml";
+        const MI_D: &str = "Component/ModelInfo/Obj_D.game__component__ModelInfo.bgyml";
+        let param = file(dict(&[("Components", dict(&[("ModelInfoRef", Node::string(&format!("?{MI_A}")))]))]));
+        let model = file(dict(&[("Name", Node::string("a"))]));
+        let base = sarc::build(&[(PARAM_A, &param), (MI_A, &model)]).unwrap();
+        let donor_param = file(dict(&[("Components", dict(&[("ModelInfoRef", Node::string(&format!("?{MI_D}")))]))]));
+        let donor_model = file(dict(&[("Name", Node::string("d"))]));
+        let mut files = HashMap::new();
+        files.insert(
+            "pack:Obj_D".to_owned(),
+            sarc::build(&[("Actor/Obj_D.engine__actor__ActorParam.bgyml", &donor_param), (MI_D, &donor_model)])
+                .unwrap(),
+        );
+        files.insert(
+            "mi.json".to_owned(),
+            br#"{"target": "component", "ops": [{"op": "set", "path": "Name", "value": "mine"}]}"#.to_vec(),
+        );
+        // (and an add of another reference: the ActorParam changed whichever line wins, as a written game file is)
+        let spec = b"longshot content pack 1\nname Obj_A\nfrom Obj_A\nadd-from ModelInfoRef Obj_D\n\
+                     component ModelInfoRef mi.json\nadd-file Extra Component/ModelInfo/Obj_A.game__component__ModelInfo.bgyml\n";
+        let made = make(&base, spec, &mut reader(files)).unwrap();
+        let comps = read_member(&made, PARAM_A).get("Components").cloned().unwrap();
+        assert_eq!(comps.get("ModelInfoRef").and_then(Node::text), Some(format!("?{MI_A}").as_str()));
+        assert_eq!(read_member(&made, MI_A).get("Name").and_then(Node::text), Some("mine"));
+    }
+
     /// A changed game actor (Obj_A, its own LifeParam file in the pack) whose path through Shared would make
     /// `Obj_A_Shared`, with an add whose donor file names a file of that same name: the add's file is the donor's,
     /// the copy takes another name.
