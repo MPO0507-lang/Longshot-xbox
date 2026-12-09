@@ -1871,6 +1871,12 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 self.line("ret void");
             }
             Dest::BadTarget(t) => self.trap(t, 0),
+            Dest::Body(entry) => {
+                // (the body is in the same unit: the lift writes a wrapped function's body beside its wrapper)
+                self.spill_exit();
+                self.line(format!("musttail call void @{}(ptr %c)", mir::body_symbol(entry)));
+                self.line("ret void");
+            }
             Dest::Version { entry, state } => {
                 // (the version is in the same unit: the lift writes a function's versions beside it)
                 self.spill_exit();

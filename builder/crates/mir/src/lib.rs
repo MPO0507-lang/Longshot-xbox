@@ -661,6 +661,14 @@ pub fn version_symbol(entry: u64, state: u32) -> String {
     format!("f_{entry:08x}__s{state}")
 }
 
+/// The symbol a wrapped function's body is lifted as: `f_1<entry>`, nine hex digits (no guest function's name), under
+/// the wrapper `f_<entry>` that has the function's name ([`Dest::Body`]).
+pub fn body_symbol(entry: u64) -> String {
+    // (eight digits after the 1: an entry of more would make a name another entry's f_ could have)
+    assert!(entry < 1 << 32, "a wrapped function's entry {entry:#x} is past 32 bits");
+    format!("f_1{entry:08x}")
+}
+
 /// The host function an [`Op::HostCall`] calls.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Callee {
@@ -955,6 +963,9 @@ pub enum Dest {
         /// The switches' state the version is lifted for.
         state: u32,
     },
+    /// The body of the function at this entry, under its wrapper (`f_1<entry>`: [`body_symbol`]), by a tail call: a
+    /// native piece's wrapper going on to the function's own code.
+    Body(u64),
     /// Another piece of the same split function ([`Pieces`]), entered at its entry block `entry` (an index into that
     /// piece's [`Function::entries`]): the state goes through the context, as across a tail call.
     Piece {
@@ -1625,6 +1636,7 @@ impl Display for Edge {
             Dest::Tail(t) => write!(f, "tail f_{t:08x}")?,
             Dest::BadTarget(t) => write!(f, "bad {t:#x}")?,
             Dest::Version { entry, state } => write!(f, "tail {}", version_symbol(entry, state))?,
+            Dest::Body(e) => write!(f, "tail {}", body_symbol(e))?,
             Dest::Piece { piece, entry } => write!(f, "piece {piece} entry {entry}")?,
         }
         if self.poll { f.write_str(" (poll)") } else { Ok(()) }

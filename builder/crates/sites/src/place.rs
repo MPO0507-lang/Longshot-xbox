@@ -93,6 +93,14 @@ pub enum Hook {
         /// The host function.
         host: String,
     },
+    /// A native piece's (an entry site that can return, `native = "<area>"`): the function runs under a thin wrapper
+    /// that reads the area's switch byte `hos_native_<area>` and calls the piece's adapter `native_<ident>` (on), or
+    /// its check entry `native_check_<ident>` with the body (check), and tail-calls the function's own body when the
+    /// byte is off or the call is declined (no flag, no slot).
+    Native {
+        /// The area.
+        area: String,
+    },
 }
 
 /// One placed site.
@@ -230,7 +238,10 @@ pub fn place(sites: &[Site], lift: &Lift<'_>, found: &Found, host: &HostList) ->
         }
         let hook = match (&c.rule, &c.wrapper) {
             (None, Some(host)) => Hook::Wrapper { host: host.clone() },
-            (None, None) => Hook::Callback,
+            (None, None) => match &c.native {
+                Some(area) => Hook::Native { area: area.clone() },
+                None => Hook::Callback,
+            },
             (Some(r), _) => Hook::Rule {
                 rule: r.rule,
                 value: r.value.clone(),
