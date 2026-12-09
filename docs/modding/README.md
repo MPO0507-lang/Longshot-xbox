@@ -39,7 +39,8 @@ Most mods are script mods, often with some files of their own.
   pull request, and it is checked and published ([submitting a mod](submitting.md)).
 - **From a repository of your own**: players add its address themselves. A mod's git repository is one already; a
   signed repo of several mods is made with `Longshot.exe mod publish` ([publishing](publishing.md)).
-- **As one file**: `Longshot.exe mod pack` makes an `.lsmod` a player adds with **Add mods** ([the tools](tools.md#pack)).
+- **As one file**: for a mod with a `mod.toml`, `Longshot.exe mod pack` makes an `.lsmod` ([the tools](tools.md#pack));
+  a file mod with no manifest is shared as a `.zip`. Players add either with **Add mods**.
 
 With a coding agent: [making mods with a coding agent](agents.md). The builder's `Longshot.exe mod` commands make a
 mod, check and type-check it, run its tests over the fake game, play the game with it linked in, and publish it.
