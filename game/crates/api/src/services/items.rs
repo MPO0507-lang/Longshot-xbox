@@ -601,12 +601,15 @@ impl ItemsService {
     /// after it asked), and the Promises it holds go (a test's grant of the mod's keeps the runner's).
     fn stopped(&mut self, owner: &str) {
         self.shows.retain(|s| s.owner != owner);
-        for g in self.grants.iter_mut().filter(|g| g.owner == owner) {
-            g.show = false;
-        }
-        // (by whose Promise it is: a test's grant is the mod's, its Promise the runner's, let go when the run ends)
-        for g in self.grants.iter_mut().filter(|g| g.promise_of == owner) {
-            g.promise = None;
+        // (one pass: show by the row's owner, the Promise by whose it is; a test's grant is the mod's, its Promise the
+        // runner's, let go when the run ends)
+        for g in &mut self.grants {
+            if g.owner == owner {
+                g.show = false;
+            }
+            if g.promise_of == owner {
+                g.promise = None;
+            }
         }
     }
 
