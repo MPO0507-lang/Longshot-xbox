@@ -2435,3 +2435,157 @@ songPlayed.on((e) => log.info(`song ${e.frame}`));
     let t = status_of(&r, "in order");
     assert_eq!(t.status, Status::Passed, "{r:#?}");
 }
+
+/// `longshot/behaviour`'s callbacks each run whatever another threw, as the docs promise: a component attached to
+/// (or declared for) actors already there spawns on each of them though its `onSpawn` throws for the first; a component
+/// with no `onSpawn` hears `onRemoved`; and a tree's call made as the game leaves play (its flag not set back then) is
+/// set back once in play, so the tree's next call is heard.
+#[test]
+fn behaviour_callbacks_run_past_a_throw_and_a_call_survives_an_event() {
+    let s = Scratch::new("behaviour-faults");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/b", "name": "B", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["actors.read", "state.read", "state.write"], "multiplayer": "all",
+  "settings": [{ "id": "go", "type": "slider", "label": "Go", "min": 1, "max": 10, "step": 1, "default": 1 },
+    { "id": "stop", "type": "slider", "label": "Stop", "min": 1, "max": 10, "step": 1, "default": 1 }] }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"import { attach, call, component, stats } from "longshot/behaviour";
+import { changed } from "longshot/settings";
+import log from "longshot/log";
+let h = 0x811c9dc5;
+for (const c of "local/b") h = Math.imul(h ^ c.charCodeAt(0), 0x01000193) >>> 0;
+const PING = "M" + h.toString(16).padStart(8, "0") + ".Ping";
+const ping = call(PING, (v) => log.info(`called ${v}`));
+changed.on("stop", () => ping.off());
+const once = (what) => { let n = 0; return (a) => { if (n++ === 0) throw new Error(`${what}: the first`); log.info(`${what} ${a.key}`); }; };
+const Count = component("b.Count", { onSpawn: once("count") });
+attach("Enemy_Wolfos", component("b.Gone", { onRemoved: (a) => log.info(`removed ${a.key}`) }));
+attach("Enemy_Octorok", "b.Late");
+changed.on("go", () => {
+  try { attach("Enemy_Octorok", Count); } catch (e) { log.info(`attach threw: ${e.message}`); }
+  try { component("b.Late", { onSpawn: once("late") }); } catch (e) { log.info(`component threw: ${e.message}`); }
+  log.info(`actors ${stats().actors}`);
+});
+"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"let h = 0x811c9dc5;
+for (const c of "local/b") h = Math.imul(h ^ c.charCodeAt(0), 0x01000193) >>> 0;
+const PING = "M" + h.toString(16).padStart(8, "0") + ".Ping";
+const said = (game, p) => game.logs.map((l) => l.text).filter((t) => t.startsWith(p));
+export default {
+  "spawned on each actor there": async (game, assert) => {
+    game.enterMap("test-field").setFlag(PING, 0, { kind: "int" });
+    for (const k of ["o1", "o2", "o3"])
+      game.setActor(k, { type: "Enemy_Octorok", life: 8, maxLife: 8 });
+    await game.frames(2);
+    game.setSetting("go", 2);
+    await game.frames(2);
+    assert.equal(said(game, "count ").length, 2, JSON.stringify(game.logs));
+    assert.equal(said(game, "late ").length, 2, JSON.stringify(game.logs));
+    assert.deepEqual(said(game, "actors "), ["actors 3"]);
+    assert.deepEqual(said(game, "attach threw"), ["attach threw: count: the first"], "the first throw, thrown after");
+    assert.deepEqual(said(game, "component threw"), ["component threw: late: the first"]);
+  },
+  "removed with no onSpawn": async (game, assert) => {
+    game.enterMap("test-field").setFlag(PING, 0, { kind: "int" });
+    game.setActor("w", { type: "Enemy_Wolfos", life: 20, maxLife: 20 });
+    await game.frames(2);
+    game.removeActor("w");
+    await game.frames(2);
+    assert.equal(said(game, "removed ").length, 1, JSON.stringify(game.logs));
+  },
+  "a call heard in an event, then again in play": async (game, assert) => {
+    game.enterMap("test-field").setFlag(PING, 0, { kind: "int" });
+    await game.frames(2);
+    game.setFlag(PING, 1);   // (a tree's set)
+    game.setState({ mode: "movie" });   // (the serial point that hears it: an event)
+    await game.frames(2);
+    assert.deepEqual(said(game, "called "), ["called 1"]);
+    game.setState({ mode: "play" });
+    await game.frames(2);
+    assert.equal(game.flag(PING), 0, "set back in play");
+    game.setFlag(PING, 1);
+    await game.frames(2);
+    assert.deepEqual(said(game, "called "), ["called 1", "called 1"], "the next call heard");
+  },
+  "a call ended while its flag waits leaves the flag alone": async (game, assert) => {
+    game.enterMap("test-field").setFlag(PING, 0, { kind: "int" });
+    await game.frames(2);
+    game.setFlag(PING, 1);
+    game.setState({ mode: "movie" });
+    await game.frames(2);
+    game.setSetting("stop", 2);
+    await game.frames(2);
+    game.setState({ mode: "play" });
+    await game.frames(3);
+    assert.deepEqual(said(game, "called "), ["called 1"]);
+    assert.equal(game.flag(PING), 1, "no write of 0 after off()");
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    for name in [
+        "spawned on each actor there",
+        "removed with no onSpawn",
+        "a call heard in an event, then again in play",
+        "a call ended while its flag waits leaves the flag alone",
+    ] {
+        assert_eq!(status_of(&r, name).status, Status::Passed, "{name}: {r:#?}");
+    }
+}
+
+/// `longshot/testing`'s assert is node:assert/strict's: an Error expected by `throws` is matched by its name and
+/// message, two Errors are deep-equal only with the same name and message, and a typed array compares its own bytes,
+/// not the whole buffer under it.
+#[test]
+fn assert_compares_errors_and_views_as_node_does() {
+    let s = a_mod(
+        "assert-node",
+        "",
+        r#"const b = new Uint8Array([1, 2, 3, 4]);
+export default {
+  "throws: another error": async (game, assert) => {
+    assert.throws(() => { throw new RangeError("other"); }, new TypeError("want"));
+  },
+  "throws: the error": async (game, assert) => {
+    assert.throws(() => { throw new TypeError("want"); }, new TypeError("want"));
+  },
+  "deepStrictEqual: two errors": async (game, assert) => {
+    assert.deepStrictEqual(new Error("a"), new Error("b"));
+  },
+  "notDeepStrictEqual: two errors": async (game, assert) => {
+    assert.notDeepStrictEqual(new Error("a"), new Error("b"));
+    assert.deepStrictEqual(new Error("a"), new Error("a"));
+    const renamed = Object.defineProperty(new Error("a"), "name", { value: "Other" });
+    assert.notDeepStrictEqual(renamed, new Error("a"));
+  },
+  "throws: the same message, another name": async (game, assert) => {
+    assert.throws(() => { throw Object.defineProperty(new Error("want"), "name", { value: "Other" }); }, new Error("want"));
+  },
+  "deepStrictEqual: views": async (game, assert) => {
+    assert.notDeepStrictEqual(b.subarray(0, 2), b.subarray(2, 4));
+    assert.deepStrictEqual(b.subarray(0, 2), new Uint8Array([1, 2]));
+    assert.deepStrictEqual(new Uint8Array(b.buffer, 2, 2), new Uint8Array([3, 4]));
+    assert.notDeepStrictEqual(new DataView(b.buffer, 0, 2), new DataView(b.buffer, 2, 2));
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    for (name, want) in [
+        ("throws: another error", Status::Failed),
+        ("throws: the error", Status::Passed),
+        ("deepStrictEqual: two errors", Status::Failed),
+        ("notDeepStrictEqual: two errors", Status::Passed),
+        ("deepStrictEqual: views", Status::Passed),
+        ("throws: the same message, another name", Status::Failed),
+    ] {
+        assert_eq!(status_of(&r, name).status, want, "{name}: {r:#?}");
+    }
+}
