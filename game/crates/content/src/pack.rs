@@ -127,6 +127,15 @@ pub enum PackError {
         /// The reference.
         reference: String,
     },
+    /// An add's donor read again to copy its files is not the pack the add was planned on: its component needs other
+    /// files, or one of another size.
+    #[error("{donor} (whose {reference} is copied) changed while the pack was made")]
+    DonorChanged {
+        /// The actor copied from.
+        donor: String,
+        /// The reference.
+        reference: String,
+    },
     /// A file a copied component needs is not in the donor's pack.
     #[error("{member} is not in the pack it is copied from")]
     NotInDonor {
@@ -311,6 +320,7 @@ impl PackError {
             PackError::NoDonorPack { .. } => "pack.no_donor_pack",
             PackError::NoDonorComponent { .. } => "pack.no_donor_component",
             PackError::NotInDonor { .. } => "pack.not_in_donor",
+            PackError::DonorChanged { .. } => "pack.donor_changed",
             PackError::ComponentNotInPack { .. } => "pack.component_not_in_pack",
             PackError::Changes { .. } => "pack.changes",
             PackError::NoType { .. } => "pack.no_type",
@@ -1088,12 +1098,27 @@ fn needs_of(
 }
 
 /// What an add (`add-from`) takes from its donor, planned before any line is made: the component's member, the
-/// reference it is under and the files it copies ([`needs_of`]), each by its name and size. No bytes are kept: the
-/// donor's pack is let go, and read again for the files when the add is put ([`take_add`]), after every other line.
+/// reference it is under and the files it copies ([`needs_of`]), each by its name and size, and how many of the
+/// staged names the walk stopped at (`staged`). No bytes are kept: the donor's pack is let go, and read again for the
+/// files when the add is put ([`take_add`]), after every other line.
+#[derive(PartialEq)]
 struct AddPlan {
     member: String,
     used: String,
     files: Vec<(String, usize)>,
+    staged: usize,
+}
+
+/// The add's walk of one read of its donor: what [`AddPlan`] holds, stopping at `staged`.
+fn walk_add(base: &[u8], donor: &[u8], l: &Line, staged: &[String]) -> Result<AddPlan, PackError> {
+    let (member, used) = resolve_ref(donor, &l.arg, &l.reference)
+        .filter(|(m, _)| !m.is_empty())
+        .ok_or_else(|| PackError::NoDonorComponent { donor: l.arg.clone(), reference: l.reference.clone() })?;
+    let mut needs = Vec::new();
+    needs_of(base, donor, &member, 0, staged, &mut needs)?;
+    let files: Vec<(String, usize)> =
+        needs.into_iter().filter_map(|n| raw_member(donor, &n).map(|d| (n, d.len()))).collect();
+    Ok(AddPlan { member, used, files, staged: staged.len() })
 }
 
 /// `staged`: the files lines before it put (where the donor walk stops); `bytes`: what the adds planned so far copy,
@@ -1107,22 +1132,23 @@ fn plan_add(
 ) -> Result<AddPlan, PackError> {
     let donor = read(&format!("pack:{}", l.arg))
         .ok_or_else(|| PackError::NoDonorPack { donor: l.arg.clone(), reference: l.reference.clone() })?;
-    let (member, used) = resolve_ref(&donor, &l.arg, &l.reference)
-        .filter(|(m, _)| !m.is_empty())
-        .ok_or_else(|| PackError::NoDonorComponent { donor: l.arg.clone(), reference: l.reference.clone() })?;
-    let mut needs = Vec::new();
-    needs_of(base, &donor, &member, 0, staged, &mut needs)?;
-    let files: Vec<(String, usize)> =
-        needs.into_iter().filter_map(|n| raw_member(&donor, &n).map(|d| (n, d.len()))).collect();
-    *bytes = files.iter().fold(*bytes, |b, (_, n)| b.saturating_add(*n));
+    let plan = walk_add(base, &donor, l, staged)?;
+    *bytes = plan.files.iter().fold(*bytes, |b, (_, n)| b.saturating_add(*n));
     if *bytes > PACK_MAX {
         return Err(PackError::PackTooLarge);
     }
-    Ok(AddPlan { member, used, files })
+    Ok(plan)
 }
 
-/// An add's files, read out of its donor's pack again, once the pack is known to take them.
-fn take_add(read: &mut Read<'_>, l: &Line, plan: &AddPlan) -> Result<Vec<(String, Vec<u8>)>, PackError> {
+/// An add's files, read out of its donor's pack again, once the pack is known to take them. `staged`: every name
+/// staged, of which the plan's walk stopped at the first `plan.staged`.
+fn take_add(
+    base: &[u8],
+    read: &mut Read<'_>,
+    l: &Line,
+    plan: &AddPlan,
+    staged: &[String],
+) -> Result<Vec<(String, Vec<u8>)>, PackError> {
     let donor = read(&format!("pack:{}", l.arg))
         .ok_or_else(|| PackError::NoDonorPack { donor: l.arg.clone(), reference: l.reference.clone() })?;
     // (every planned file, or none: a donor that lost one since the plan read it, a mod's layer serving another pack
@@ -1136,6 +1162,11 @@ fn take_add(read: &mut Read<'_>, l: &Line, plan: &AddPlan) -> Result<Vec<(String
                 .ok_or_else(|| PackError::NotInDonor { member: n.clone() })
         })
         .collect::<Result<Vec<_>, _>>()?;
+    // (and the same walk: a donor replaced with the same names can name other files, or give one another size, which
+    // the counts before were not of)
+    if walk_add(base, &donor, l, &staged[..plan.staged])? != *plan {
+        return Err(PackError::DonorChanged { donor: l.arg.clone(), reference: l.reference.clone() });
+    }
     #[cfg(test)]
     tests::COPIED.with(|c| c.set(c.get() + files.len()));
     Ok(files)
@@ -1257,7 +1288,7 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
                 if put.saturating_add(mine).saturating_add(add_bytes_left) > PACK_MAX {
                     return Err(PackError::PackTooLarge);
                 }
-                for (name, data) in take_add(&mut *read, l, &plan)? {
+                for (name, data) in take_add(base, &mut *read, l, &plan, &staged)? {
                     if b.put_index(&name).is_none() {
                         b.put_file(&name, data)?;
                     }
