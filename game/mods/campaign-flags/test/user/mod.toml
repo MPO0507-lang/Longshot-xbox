@@ -1,0 +1,14 @@
+# A mod of the flags' tests: another system's way to the flags (the shared client, as every system of a campaign reads
+# and writes them; and the flags mod's exports themselves), doing what the test asks of it by an event.
+id = "local/campaign-flags-user"
+name = "Flags user (test)"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.ts"
+permissions = ["state.read", "storage"]
+dependencies = ["system/campaign-flags >= 0.1.0"]
+multiplayer = "all"
+
+[game]
+builds = ["*"]
