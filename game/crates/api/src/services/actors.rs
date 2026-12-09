@@ -644,6 +644,7 @@ impl Services {
         }
         self.spawn_step(main);
         self.answers_step(main, scripts);
+        self.attach_sweep(main);
         game_core::attach::frame(main);
         game_core::pose::frame(main);
         self.anims_frame(main);
@@ -877,14 +878,28 @@ impl Services {
                 host_sys::log::info(&format!("mods: {id}: an attachment ended ({why}): {what}"));
             }
         }
-        // (an ended one's slot is freed once the game is done with it)
-        s.attachments.retain(|a| {
-            !(a.ending
-                && matches!(
-                    game_core::attach::poll(main, a.slot),
-                    game_core::attach::AttachState::None | game_core::attach::AttachState::Ended(_)
-                ))
+    }
+
+    /// Once a frame: an ended attachment leaves the list once the game is done with it, its slot given back to the
+    /// game's side and its live entry ended. Ended by the mod's side (a detach, a re-attach, a stop, an actor gone) or
+    /// by the game's (its own bind of the child, a bind refused or given up).
+    fn attach_sweep(&self, main: &MainThread) {
+        let mut over = Vec::new();
+        self.actors.borrow_mut().attachments.retain(|a| match game_core::attach::poll(main, a.slot) {
+            game_core::attach::AttachState::Ended(_) => {
+                game_core::attach::release(main, a.slot);
+                over.push(a.live);
+                false
+            }
+            game_core::attach::AttachState::None => {
+                over.push(a.live);
+                false
+            }
+            _ => true,
         });
+        for k in over {
+            self.live_end(k);
+        }
     }
 
     fn attach_drop(&self, main: &MainThread, id: &ModId, child: Handle) -> Option<LiveKey> {
