@@ -1,0 +1,17 @@
+# A tiny campaign with a mistake in it, for this mod's tests (test/review.test.ts): a torch placed with `lit` whose
+# actor the maps' gimmicks file has no `lights` rule for. The content stage says so in words.
+id = "test/fixture-lit"
+name = "Fixture: a lit torch with no rule"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-maps >= 0.1.0"]
+
+[campaign]
+title = "Fixture: a lit torch with no rule"
+
+[game]
+builds = ["*"]

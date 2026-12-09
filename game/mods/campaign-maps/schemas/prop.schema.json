@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://longshot.magicbean.dev/schemas/campaign/prop.schema.json",
+  "title": "flame.prop/1",
+  "description": "A prop of the campaign's own (data/props/<id>/prop.json, its look prop.glb beside it): how it holds Link where a map's empty `prop = \"<id>\"` places it. game/mods/campaign-maps/docs/props.md",
+  "type": "object",
+  "required": ["format", "id"],
+  "patternProperties": { "^x-": {} },
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "format": { "const": "flame.prop/1" },
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$", "description": "Its folder's name." },
+    "name": {
+      "type": "object",
+      "description": "Its name by language, for the asset library.",
+      "additionalProperties": { "type": "string" }
+    },
+    "solid": {
+      "type": "boolean",
+      "default": true,
+      "description": "Each of its meshes solid as its bounds (true), or it only draws (false). Ignored with walls."
+    },
+    "walls": {
+      "type": "array",
+      "description": "Boxes holding Link in place of its meshes' bounds, in its own space (Blender's: Z up, metres).",
+      "items": {
+        "type": "object",
+        "required": ["at", "size"],
+        "additionalProperties": false,
+        "properties": {
+          "at": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3, "description": "Its middle." },
+          "size": { "type": "array", "items": { "type": "number", "exclusiveMinimum": 0 }, "minItems": 3, "maxItems": 3 }
+        }
+      }
+    }
+  }
+}

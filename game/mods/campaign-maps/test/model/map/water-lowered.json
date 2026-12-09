@@ -1,0 +1,15 @@
+{
+  "x-what": "The water of the temple's well room lowered by a flag: the game's high water plane there while the flag is unset, its low one once it is, each by its Presence (as the game's own room does). Their look follows the flag; the water Link swims in does not yet: a water box by a flag (`level`) needs Longshot (game/mods/campaign-maps/docs/map.md, Not yet), so this map's water is the low one's alone. A made-up map; the flag is its own.",
+  "map": {
+    "format": "flame.map/1",
+    "id": "well-room",
+    "name": { "en": "Well Room", "fr": "Salle du puits" },
+    "base": "SageRoom"
+  },
+  "nodes": [
+    { "name": "Ledge", "translation": [0, 0, 0], "extras": { "start": "Ledge" } },
+    { "name": "HighWater", "translation": [0, -1, -10], "scale": [8, 1, 8], "extras": { "actor": "Obj_ForestTemple_WaterPlaneDynamic_A_01", "static": 1, "presence": "!WellLowered" } },
+    { "name": "LowWater", "translation": [0, -12, -10], "scale": [8, 1, 8], "extras": { "actor": "Obj_WaterPlane_Field_A_01", "static": 1, "presence": "WellLowered" } },
+    { "name": "Pool", "translation": [0, -13, -10], "scale": [8, 2, 8], "extras": { "water": 1 } }
+  ]
+}

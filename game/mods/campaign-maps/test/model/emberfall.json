@@ -1,0 +1,15 @@
+{
+  "format": "flame.map/1",
+  "id": "emberfall",
+  "name": {
+    "en": "Emberfall",
+    "fr": "Braiselieu"
+  },
+  "scene": "map.glb",
+  "base": "SageRoom",
+  "sky": "DeathMountainTrail_Child",
+  "clock": true,
+  "music": "music.ogg",
+  "ambient": "ambient.ogg",
+  "joins": ["ember-mine"]
+}

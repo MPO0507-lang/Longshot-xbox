@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://longshot.magicbean.dev/schemas/campaign/gimmicks.schema.json",
+  "title": "flame.gimmicks/1",
+  "description": "How the game's own switches and torches tell the campaign they are on (a map placement's `on`), what a slingshot shot is (a placement's `shot`), and how the campaign lights a torch (`own`, `lit`) and how a placement with `falls` is held up and let fall. game/mods/campaign-maps/docs/map.md#gimmicks",
+  "type": "object",
+  "required": ["format"],
+  "patternProperties": { "^x-": {} },
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "format": { "const": "flame.gimmicks/1" },
+    "on": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "required": ["actor", "tree", "node", "link", "child"],
+        "patternProperties": { "^x-": {} },
+        "additionalProperties": false,
+        "properties": {
+          "actor": { "description": "The game's actor, by name: one recipe an actor", "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$" },
+          "tree": { "description": "Its root behaviour tree, in its own pack", "type": "string", "pattern": "^AI/[A-Za-z0-9_]{1,80}\\.root\\.ainb$" },
+          "node": { "description": "The node whose child is taken once the actor is on", "type": "integer", "minimum": 0, "maximum": 65534 },
+          "link": { "description": "That child's index among the node's children", "type": "integer", "minimum": 0, "maximum": 255 },
+          "child": { "description": "The node that child is in the game's tree", "type": "integer", "minimum": 0, "maximum": 65534 }
+        }
+      }
+    },
+    "shot": {
+      "type": "object",
+      "required": ["seed", "ammo", "near", "far", "lift"],
+      "patternProperties": { "^x-": {} },
+      "additionalProperties": false,
+      "properties": {
+        "seed": { "description": "The game's seed actor", "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$" },
+        "ammo": { "description": "The game's item its ammo is", "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$" },
+        "near": { "description": "How near Link's line of sight a target is hit (metres)", "type": "number", "minimum": 0.1, "maximum": 10 },
+        "far": { "description": "How far a shot flies at most (metres)", "type": "number", "minimum": 1, "maximum": 200 },
+        "lift": { "description": "How high over a target's feet its middle is (metres)", "type": "number", "minimum": 0, "maximum": 10 }
+      }
+    },
+    "falls": {
+      "type": "object",
+      "patternProperties": { "^x-": {} },
+      "additionalProperties": false,
+      "required": ["carrier", "bone", "above"],
+      "description": "How a placement with falls hangs at its mark and falls: the game's carrier (a moving body) made hidden over the mark, the placement bound to its bone, the carrier held there then moved down; the placement let go once down.",
+      "properties": {
+        "carrier": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$", "description": "The game's actor that carries it: a moving body (Obj_LiftRock_A_01)." },
+        "bone": { "type": "string", "pattern": "^[!-~]{1,63}$", "description": "The carrier's bone the placement is bound to." },
+        "above": { "type": "number", "minimum": 0, "maximum": 5, "description": "Metres the carrier is over the placement's feet." }
+      }
+    },
+    "lights": {
+      "description": "How the campaign lights one of the game's torches (lit before a load, or lit by a flag): the game's fire made over it for a moment",
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "required": ["actor", "fire", "lift", "seconds"],
+        "patternProperties": { "^x-": {} },
+        "additionalProperties": false,
+        "properties": {
+          "actor": { "description": "The game's torch it lights: one rule an actor", "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$" },
+          "fire": { "description": "The game's fire actor made at its flame (Obj_ChemicalCollision_For_CandleStick_A_01)", "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$" },
+          "lift": { "description": "How high over the torch's feet (metres, by the torch's size)", "type": "number", "minimum": 0, "maximum": 10 },
+          "seconds": { "description": "How long the fire stays", "type": "number", "minimum": 0.1, "maximum": 10 }
+        }
+      }
+    }
+  }
+}

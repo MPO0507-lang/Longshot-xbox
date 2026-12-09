@@ -1,0 +1,43 @@
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+# The campaign's maps: a submod of the campaign (inline, game/mods/campaign-maps), anchored at the campaign's data folder so it makes
+# and runs the maps of whichever campaign it is played with (data/maps: game/mods/campaign-maps/docs/map.md). Its content module makes
+# each map (or group of joined maps) a map of the game, named by this mod (`M<its word>_<GameId>`); its entry draws a
+# map's look, plays its music, takes its exits and seams, keeps its placements' flags (struck, gone), heaves the rocks
+# too big for the game, and has the debug page's Maps. `goTo` takes Link to a map's arrival for another mod (the
+# start's beginning). Its readers (game/campaign-lib/src/maps/: a map and its scene, where each map is, its game name, which map Link is
+# in) are shared code: the campaign's NPCs, battles, scenes and minigames place things in its maps with them.
+id = "system/campaign-maps"
+name = "Mapmaking toolbox: Maps"
+version = "0.1.0"
+description = "The campaign's maps: made maps of the game, their looks, music, exits and placements kept in play."
+author = "Longshot"
+license = "GPL-3.0-or-later"
+api = "0.1"
+runtime = "js"
+anchor = "data"
+content = "src/content.ts"
+entry = "src/main.tsx"
+permissions = ["actors.read", "actors.remove", "actors.spawn", "actors.write", "audio", "content.add", "content.patch", "gfx.world", "input.write", "items.read", "save.flags", "state.read", "state.write", "storage", "ui.settings", "ui.window"]
+exports = ["goTo", "laid", "music", "room", "rooms"]
+dependencies = ["system/campaign-flags >= 0.1.0", "system/campaign-items >= 0.1.0", "system/campaign-pickups >= 0.1.0", "system/campaign-shops >= 0.1.0"]
+multiplayer = "all"
+system = { enabled = "with-mods", required = false }
+
+[game]
+builds = ["*"]
+
+[[settings]]
+id = "time_speed"
+type = "choice"
+label = "Time speed"
+options = ["0.5x", "1x", "2x", "4x"]
+default = 1
+help = "How fast the campaign's day goes by, against the game's own (1x: a 12-minute day where the clock runs). The people's days, the sky and the lamps follow the hour as it goes; where the game's clock stands still, it stands still at any speed."
+
+[[settings]]
+id = "gameLook"
+type = "toggle"
+label = "All maps drawn by the game"
+help = "Every map's look made the game's own models (its light, shadows, fog and upscaler), not only those already checked (Emberfall). Off: the maps not yet checked are drawn by Longshot's world layer."
+default = false
+restart = true

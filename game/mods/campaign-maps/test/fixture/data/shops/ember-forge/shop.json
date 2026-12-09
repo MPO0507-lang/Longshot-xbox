@@ -1,0 +1,12 @@
+{
+  "format": "flame.shop/1",
+  "id": "ember-forge",
+  "name": { "en": "The Ember Forge", "fr": "La Forge de braise" },
+  "keeper": "smith",
+  "greeting": { "en": "Steel for the brave, fire for the bold.", "fr": "De l'acier pour les braves, du feu pour les audacieux." },
+  "offers": [
+    { "item": "Item_DekuNut", "name": { "en": "Deku Nuts", "fr": "Noix Mojo" }, "count": 5, "price": 15, "needs": ["Item_NutBag_Small"] },
+    { "item": "Item_Arrow", "name": { "en": "Arrows", "fr": "Flèches" }, "count": 10, "price": 20, "needs": ["Weapon_Range_Bow"] },
+    { "item": "Item_Bomb", "name": { "en": "Bombs", "fr": "Bombes" }, "count": 5, "price": 25, "requires": [":FlameBladeForged"], "needs": ["Item_BombBag_Small"] }
+  ]
+}

@@ -1,0 +1,73 @@
+{
+  "x-what": "The well under the village seen through the Lens of Truth: a wall of the game's own that is not there (gone under the lens, Link walks through it), a floor of the game's own over a pit, seen only through it, and the game's own lens chest, shown only through it. The game's lens actors need nothing. A made-up map.",
+  "map": {
+    "format": "flame.map/1",
+    "id": "under-well",
+    "name": {
+      "en": "Under the Well",
+      "fr": "Sous le puits"
+    },
+    "base": "SageRoom"
+  },
+  "nodes": [
+    {
+      "name": "Rope",
+      "translation": [
+        0,
+        0,
+        0
+      ],
+      "extras": {
+        "start": "Rope"
+      }
+    },
+    {
+      "name": "FalseWall",
+      "translation": [
+        0,
+        0,
+        -6
+      ],
+      "extras": {
+        "actor": "Obj_Well_GlassTruth_A_01"
+      }
+    },
+    {
+      "name": "HiddenFloor",
+      "translation": [
+        4,
+        0,
+        -3
+      ],
+      "extras": {
+        "actor": "Obj_Well_GlassTruth_A_13"
+      }
+    },
+    {
+      "name": "Chest",
+      "translation": [
+        0,
+        0,
+        -9
+      ],
+      "extras": {
+        "actor": "Obj_TBox_GlassTruth_A_01",
+        "flag": 1,
+        "params": {
+          "Drop__DropActor": "TBox_Rupee_Blue"
+        }
+      }
+    },
+    {
+      "name": "Keese",
+      "translation": [
+        -3,
+        3,
+        -4
+      ],
+      "extras": {
+        "actor": "Enemy_Keese_Truth"
+      }
+    }
+  ]
+}

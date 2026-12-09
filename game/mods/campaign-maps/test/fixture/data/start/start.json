@@ -1,0 +1,6 @@
+{
+  "format": "flame.start/1",
+  "x-model": "The game's own: what Longshot's Skip opening (system/skip-title) skips on a new game, the opening's two events, as the game asks for them.",
+  "x-not-yet": "A start in another place than the game's (a map, Link's age, his items) is not said by this structure.",
+  "skip": ["Opening_Introduction", "Opening_LoadingKokiriForest"]
+}

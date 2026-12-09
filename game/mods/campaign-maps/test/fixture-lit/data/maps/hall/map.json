@@ -1,0 +1,9 @@
+{
+  "format": "flame.map/1",
+  "id": "hall",
+  "name": {
+    "en": "Hall"
+  },
+  "scene": "map.glb",
+  "base": "SageRoom"
+}

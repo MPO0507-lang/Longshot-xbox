@@ -1,0 +1,31 @@
+{
+  "format": "flame.gimmicks/1",
+  "x-why": "The model: the game's floor switch and puzzle torch saying they are on, and its slingshot seed, as data/maps/gimmicks.json writes them.",
+  "on": [
+    {
+      "actor": "Obj_StepSwitch_A_02",
+      "x-what": "The game's floor switch, its root tree in its own pack: node 67 is its SelectorSwitchStepBootup's On branch (a simultaneous of four), its third child (68, an ExecuteBlackboardSetBool) run beside the flag's set.",
+      "tree": "AI/Obj_StepSwitch_A_02.root.ainb",
+      "node": 67,
+      "link": 2,
+      "child": 68
+    },
+    {
+      "actor": "Obj_CandleStick_A_02",
+      "x-what": "The game's puzzle torch, unlit until fire touches it (a lit Deku stick): node 2 picks on its QueryChecmicalGetState's IsBurning, its True child (3, the LookOnly attention turned off) run beside the flag's set.",
+      "tree": "AI/BurnAndLockOnAttentionControlCandlestick.root.ainb",
+      "node": 2,
+      "link": 0,
+      "child": 3
+    }
+  ],
+  "shot": {
+    "x-what": "The slingshot's seed, as items/shots.ts knows it: made when Link aims, taken away when it breaks; loosed when his Deku Seeds go down.",
+    "seed": "Shootable_DekuSeed",
+    "ammo": "Item_DekuSeed",
+    "near": 1.5,
+    "far": 40,
+    "lift": 1.5,
+    "x-lift": "A target's middle, 1.5 m over its feet: the middle of the game's wall web, 3.4 m tall."
+  }
+}

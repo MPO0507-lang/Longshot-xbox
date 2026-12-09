@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://longshot.magicbean.dev/schemas/campaign/mapedit.schema.json",
+  "title": "flame.mapedit/1",
+  "description": "A campaign's edit of one of the game's maps (data/mapedits/<id>/mapedit.json): its placements removed, changed or added, by Hash, as Longshot's placement patch. game/mods/campaign-maps/docs/mapedit.md",
+  "type": "object",
+  "required": ["format", "id", "map"],
+  "patternProperties": { "^x-": {} },
+  "additionalProperties": false,
+  "$defs": {
+    "hash": { "type": "string", "pattern": "^0x[0-9a-f]{1,16}$" },
+    "three": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+    "gameName": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$" },
+    "op": {
+      "type": "object",
+      "required": ["op", "hash"],
+      "patternProperties": { "^x-": {} },
+      "additionalProperties": false,
+      "properties": {
+        "op": { "enum": ["remove", "set", "add"] },
+        "hash": { "$ref": "#/$defs/hash" },
+        "path": { "enum": ["Translate", "Rotate", "Scale", "Gyaml"] },
+        "value": {}
+      },
+      "allOf": [
+        { "if": { "properties": { "op": { "const": "set" } } }, "then": { "required": ["path", "value"] } },
+        { "if": { "properties": { "op": { "const": "add" } } }, "then": {
+          "required": ["value"],
+          "properties": { "value": {
+            "type": "object", "required": ["Gyaml", "Translate"], "additionalProperties": false,
+            "properties": { "Gyaml": { "$ref": "#/$defs/gameName" }, "Translate": { "$ref": "#/$defs/three" },
+              "Rotate": { "$ref": "#/$defs/three" }, "Scale": { "$ref": "#/$defs/three" } } } } } }
+      ]
+    }
+  },
+  "properties": {
+    "$schema": { "type": "string" },
+    "format": { "const": "flame.mapedit/1" },
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "description": "Its folder's name." },
+    "map": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]*(_[A-Za-z0-9]+)*$", "description": "The game map (KakarikoVillage_Child)." },
+    "as": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]{0,31}$", "description": "A map of the campaign's own made of the game map's files, this its id (OldKakariko): the edit is applied to it, the game's map left as it is. Left out: the edit is the game map's." },
+    "static": { "type": "array", "items": { "$ref": "#/$defs/op" } },
+    "dynamic": { "type": "array", "items": { "$ref": "#/$defs/op" } }
+  }
+}

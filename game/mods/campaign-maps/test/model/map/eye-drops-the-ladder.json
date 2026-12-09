@@ -1,0 +1,15 @@
+{
+  "x-what": "The Deku Tree's eye over its locked room: a slingshot's seed in the game's eye switch, and the ladder the room holds up comes down, there for good. A made-up map; the flag is the map's own. The game's eye tells its room's logic module, which a campaign map has none of: here the eye sets its flag and the ladder is there by it (its Presence).",
+  "map": {
+    "format": "flame.map/1",
+    "id": "tree-hollow",
+    "name": { "en": "Tree Hollow", "fr": "Creux de l'arbre" },
+    "base": "SageRoom"
+  },
+  "nodes": [
+    { "name": "Door", "translation": [0, 0, 8], "extras": { "start": "Door" } },
+    { "name": "Eye", "translation": [0, 6, -10], "rotation": [0, -0.7071068, -0.7071068, 0], "extras": { "actor": "Obj_EyeSwitch_A_02", "static": 1, "eye": "LadderDown", "by": "seed" } },
+    { "name": "Ladder", "translation": [3, 0, -9.5], "extras": { "actor": "Obj_InsideTheDekuTree_FallingLadder_A_01", "presence": "LadderDown" } },
+    { "name": "LadderUp", "translation": [3, 4, -9.5], "extras": { "actor": "Obj_InsideTheDekuTree_Stopper_A_01", "presence": "!LadderDown" } }
+  ]
+}

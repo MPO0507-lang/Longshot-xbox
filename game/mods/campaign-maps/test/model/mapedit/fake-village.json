@@ -1,0 +1,16 @@
+{
+  "format": "flame.mapedit/1",
+  "id": "fake-village",
+  "map": "FakeVillage_Adult_Alternative",
+  "x-model": "A village's square changed: a crate taken out of the way, a pot moved and turned to the well, a cucco added by the gate, the shop's sign made another. Made-up map and hashes.",
+  "static": [
+    { "op": "set", "hash": "0x5", "path": "Gyaml", "value": "Obj_Sign_A_02" }
+  ],
+  "dynamic": [
+    { "op": "remove", "hash": "0x1a2b3c4d5e6f7081" },
+    { "op": "set", "hash": "0xfedcba9876543210", "path": "Translate", "value": [-40.5, 99.2, 71.7] },
+    { "op": "set", "hash": "0xfedcba9876543210", "path": "Rotate", "value": [0, 1.5708, 0] },
+    { "op": "add", "hash": "0x9f3c2a1b4d5e6f70", "x-name": "GateCucco",
+      "value": { "Gyaml": "Animal_Cucco", "Translate": [1, 3, -2], "Rotate": [0, 0, 0], "Scale": [1, 1, 1] } }
+  ]
+}

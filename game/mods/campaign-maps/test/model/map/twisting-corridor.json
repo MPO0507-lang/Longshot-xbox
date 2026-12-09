@@ -1,0 +1,29 @@
+{
+  "x-what": "A corridor that turns about its length as Link walks it, its floor becoming a wall and a wall the floor, as a dungeon of the game has one: the corridor a room that moves, its animation Twist (a quarter turn about its long axis, played on from code, looped); and a drawbridge lowered when its flag is set, a room whose `when` plays its animation Lower about the hinge. Made-up maps and flags, of the tests only: never the campaign's.",
+  "map": {
+    "format": "flame.map/1",
+    "id": "twisting-corridor",
+    "name": { "en": "Twisting Corridor", "fr": "Couloir tordu" },
+    "base": "SageRoom"
+  },
+  "accessors": [{ "min": [-1, -1, -1], "max": [1, 1, 1] }],
+  "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 } }] }],
+  "nodes": [
+    { "name": "In", "translation": [0, 0, 14], "extras": { "start": "In" } },
+    { "name": "Hall", "mesh": 0, "translation": [0, -0.25, 18], "scale": [4, 0.25, 4] },
+    { "name": "CorridorFloor", "mesh": 0, "translation": [0, -0.25, 0], "scale": [2, 0.25, 10], "extras": { "room": "Corridor" } },
+    { "name": "CorridorWall", "mesh": 0, "translation": [2, 2, 0], "scale": [0.1, 2, 10], "extras": { "room": "Corridor", "wall": 1 } },
+    { "name": "RoomCorridor", "translation": [0, 2, 0], "extras": { "room": {
+      "name": "Corridor", "near": 30, "moves": true,
+      "bounds": { "min": [-2, -0.5, -10], "max": [2.1, 4, 10] },
+      "anims": { "Twist": { "length": 2, "keys": [[0, 0, 0, 0, 0, 0, 0], [1, 0, 0, 0, 0, 0, 45], [2, 0, 0, 0, 0, 0, 90]] } }
+    } } },
+    { "name": "Bridge", "mesh": 0, "translation": [0, 3, -14], "scale": [1.5, 3, 0.1], "extras": { "room": "Bridge" } },
+    { "name": "RoomBridge", "translation": [0, 0, -14], "extras": { "room": {
+      "name": "Bridge", "near": 20,
+      "bounds": { "min": [-1.5, 0, -14.1], "max": [1.5, 6, -13.9] },
+      "when": { "BridgeDown": "Lower" },
+      "anims": { "Lower": { "length": 3, "keys": [[0, 0, 0, 0, 0, 0, 0], [3, 0, 0, 0, 0, -90, 0]] } }
+    } } }
+  ]
+}

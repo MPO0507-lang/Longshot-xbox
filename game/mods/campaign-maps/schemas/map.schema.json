@@ -1,0 +1,510 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "flame.map/1",
+  "title": "A map of the campaign's own (game/mods/campaign-maps/docs/map.md)",
+  "type": "object",
+  "required": [
+    "format",
+    "id",
+    "name"
+  ],
+  "additionalProperties": false,
+  "patternProperties": {
+    "^x-": {}
+  },
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "format": {
+      "const": "flame.map/1"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
+    },
+    "name": {
+      "type": "object",
+      "required": [
+        "en"
+      ],
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "scene": {
+      "type": "string",
+      "pattern": "^[a-z0-9_][a-z0-9_./-]*\\.glb$",
+      "default": "map.glb"
+    },
+    "base": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_]+$",
+      "default": "SageRoom"
+    },
+    "sky": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_]+$",
+      "description": "A game map whose sky the map stands under, by its parameters' name (DeathMountainTrail_Child)"
+    },
+    "clock": {
+      "type": "boolean",
+      "description": "true: the hour passes there, its sky following it (day, dusk, night) and the Sun's Song changing it; false: time stands still there"
+    },
+    "gameLook": {
+      "type": "boolean",
+      "description": "true: the map's look drawn by the game as its own models (its look cut into look/pieces.json), whatever the maps' setting gameLook says; left out: by Longshot's world layer unless that setting is on"
+    },
+    "light": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 24,
+      "description": "The light the map's campaign meshes (its look, its pieces) are lit by through the day: keys by their hour, the hour between two mixed from both (round the clock); one key, the same at every hour (a cave by its torches). Left out, Longshot's default (white from above). The game's own actors keep the game's light",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "hour": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 24,
+            "description": "The hour of the key (0 to 24); left out, 0"
+          },
+          "elevation": {
+            "type": "number",
+            "minimum": -90,
+            "maximum": 90,
+            "description": "The sun's or moon's height over the horizon, degrees (90 straight above); left out, 61"
+          },
+          "azimuth": {
+            "type": "number",
+            "minimum": -360,
+            "maximum": 360,
+            "description": "Which way it stands, degrees, as an actor's yaw (0 toward +z, 90 toward +x); left out, 40"
+          },
+          "color": {
+            "type": "string",
+            "pattern": "^#[0-9a-fA-F]{6}$",
+            "description": "The sun's or moon's colour; left out, white"
+          },
+          "strength": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 4,
+            "description": "How much of it lights a face turned to it; left out, 0.55"
+          },
+          "ambient": {
+            "type": "string",
+            "pattern": "^#[0-9a-fA-F]{6}$",
+            "description": "The colour of the light from everywhere (every face, the shadowed ones too); left out, white"
+          },
+          "ambientStrength": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 4,
+            "description": "How much of it; left out, 0.45"
+          }
+        }
+      }
+    },
+    "music": {
+      "type": "string",
+      "pattern": "^[a-z0-9_][a-z0-9_./-]*\\.(ogg|wav)$"
+    },
+    "ambient": {
+      "type": "string",
+      "pattern": "^[a-z0-9_][a-z0-9_./-]*\\.(ogg|wav)$"
+    },
+    "joins": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
+      },
+      "uniqueItems": true
+    }
+  },
+  "$defs": {
+    "sceneObject": {
+      "description": "The custom properties of one object of a map's scene (map.glb, Object Properties > Custom Properties: game/mods/campaign-maps/docs/map.md, The scene). The reader (game/campaign-lib/src/maps/map.ts) checks them as it lays the scene out.",
+      "type": "object",
+      "properties": {
+        "actor": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_]+$",
+          "description": "One of the game's actors placed there, by name"
+        },
+        "static": {
+          "enum": [
+            0,
+            1,
+            true,
+            false
+          ]
+        },
+        "presence": {
+          "type": "string",
+          "pattern": "^!?([A-Za-z][A-Za-z0-9_]{0,63}|@Lens)$",
+          "description": "There only while that campaign flag is set (! before it: while unset). On a placed actor: the game's Presence. On a mesh of the look or a wall box (or a collection holding them, its Collection Properties): a piece, drawn from its own file piece-<flag>.glb / piece-not-<flag>.glb and solid for Link while there (game/mods/campaign-maps/docs/map.md, Pieces). Not on start, exit, join or water"
+        },
+        "struck": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "description": "That flag set when the actor is struck"
+        },
+        "gone": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "description": "That flag set when the actor is gone for good while Link is near"
+        },
+        "heave": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_]+$",
+          "description": "Lifted all the same with this gauntlet of the game's or a better one"
+        },
+        "eye": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "description": "The game's eye switch: that flag set when a shot hits it (game/mods/campaign-maps/src/eyes.ts)"
+        },
+        "by": {
+          "enum": [
+            "seed",
+            "arrow",
+            "fire"
+          ],
+          "description": "With eye: the one shot it takes (a fire arrow is an arrow too); any when left out"
+        },
+        "falls": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "description": "Placed where it rests, held up at its hangs mark until that flag is set, then falling under gravity to its place (game/mods/campaign-maps/src/gimmicks.ts): a chest stuck to a roof in a web"
+        },
+        "hangs": {
+          "type": "string",
+          "description": "With falls: the mark it hangs at until then, another actor's object by name"
+        },
+        "landed": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "description": "With falls: that flag set once it is down; from then on it is left where it is placed"
+        },
+        "start": {
+          "type": "string"
+        },
+        "exit": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*:[A-Za-z][A-Za-z0-9_]*$"
+        },
+        "open": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
+        },
+        "join": {
+          "type": "string"
+        },
+        "pickup": {
+          "type": "string"
+        },
+        "wall": {
+          "enum": [
+            1,
+            true
+          ]
+        },
+        "water": {
+          "enum": [
+            1,
+            true
+          ],
+          "description": "A box of water; always there (a level by a flag is not yet)"
+        },
+        "solid": {
+          "enum": [
+            0,
+            1
+          ]
+        },
+        "on": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9]{0,17}$",
+          "description": "With actor: that campaign flag set once the actor is on (a floor switch pressed, a torch lit), by its recipe in data/maps/gimmicks.json; several placements naming it, once each is"
+        },
+        "own": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9]{0,17}$",
+          "description": "With on: the placement's own flag, kept with the playthrough (left out: <on>On<n>)"
+        },
+        "lit": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "description": "With actor: one of the game's torches lit while that campaign flag is set, by its lights rule in data/maps/gimmicks.json"
+        },
+        "shot": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "description": "With actor: that campaign flag set when a slingshot seed Link looses is aimed at it"
+        },
+        "rotate": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "With actor: its whole rotation, degrees about the game's X, Y and Z (each -360 to 360), in place of the arrow's heading"
+        },
+        "size": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": 0.001,
+            "maximum": 1000
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "With actor: its scale along the game's x, y (up) and z, in place of the empty's scale"
+        },
+        "rail": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -1000,
+            "maximum": 1000
+          },
+          "minItems": 6,
+          "maxItems": 192,
+          "description": "With actor: the rail it moves along, 2 to 64 points from where it stands, x, y (up), z one after the other"
+        },
+        "params": {
+          "type": "object",
+          "description": "With actor: its placement's parameters, each true/false, a number, a text, or { value, type }"
+        },
+        "place_name": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$",
+          "description": "With actor: its placement's name, as the game's (AvoidTarget)"
+        },
+        "links": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "description": "With actor: the other actors' objects it links to, each by name (a Reference) or [name, the game's link type]"
+        },
+        "flag": {
+          "oneOf": [
+            {
+              "enum": [
+                1,
+                true
+              ]
+            },
+            {
+              "type": "integer",
+              "minimum": 2
+            }
+          ],
+          "description": "With actor: its saved done flag (1), or the game's reset type"
+        },
+        "shelf": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*(/\\d{1,2})?$",
+          "description": "A shelf shop's keeper stands here (<shop>), or one of its offers' goods (<shop>/<offer>)"
+        },
+        "group": {
+          "type": "string",
+          "pattern": "^Logic/Module/[A-Za-z0-9_]+/[A-Za-z0-9_]+\\.logic\\.module\\.ain$",
+          "description": "One of the game's logic modules run over some of the map's actors (refs)"
+        },
+        "refs": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "description": "With group: the names the module knows each actor (or held group) by, to its object's name or [name, its path in the group]"
+        },
+        "walk": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*/\\d{1,2}$",
+          "description": "A point of a way the map's characters walk: <path>/<its place along it, from 0>"
+        },
+        "closed": {
+          "enum": [
+            0,
+            1,
+            true,
+            false
+          ],
+          "description": "With walk, on one point: the way goes round"
+        },
+        "turf": {
+          "enum": [
+            "Default",
+            "Fresh",
+            "FreshHalf"
+          ],
+          "description": "The game's field grass over the object's rectangle (a stand-in mesh)"
+        },
+        "navmesh": {
+          "enum": [
+            0,
+            1
+          ],
+          "description": "0, on a wall or a mesh of the look: a solid left out of the map's navmesh. 1, on a mesh of its own: walkable ground of the navmesh (exported as its triangles, never as a mesh)"
+        },
+        "presets": {
+          "type": "string",
+          "description": "With wall: the game's material presets of its surface, one to eight by name, commas between (HotStone)"
+        },
+        "lens": {
+          "enum": [
+            "shown",
+            "hidden"
+          ],
+          "description": "There only through the Lens of Truth (shown) or only without it (hidden): the object's presence on the game's own flag, so not beside presence"
+        },
+        "plane": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$",
+          "description": "With water: the game's water plane drawing it; left out, the open water's"
+        },
+        "room": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9]{0,31}$"
+            },
+            {
+              "type": "object"
+            }
+          ],
+          "description": "The room of the map it is in (its collection's room: the exporter writes it on each of its meshes and walls); not beside presence. On the exporter's own node Room<Name>: the room itself (name, near, bounds, moves, when, anims)"
+        },
+        "prop": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+          "description": "On an empty in Blender: one of the campaign's props (data/props/<id>) standing there; the exporter writes its meshes and walls in the empty's stead (game/mods/campaign-maps/docs/props.md)"
+        }
+      },
+      "dependentRequired": {
+        "by": [
+          "eye"
+        ],
+        "eye": [
+          "actor"
+        ],
+        "falls": [
+          "hangs",
+          "landed",
+          "actor"
+        ],
+        "hangs": [
+          "falls"
+        ],
+        "landed": [
+          "falls"
+        ],
+        "own": [
+          "on"
+        ],
+        "on": [
+          "actor"
+        ],
+        "lit": [
+          "actor"
+        ],
+        "shot": [
+          "actor"
+        ],
+        "plane": [
+          "water"
+        ],
+        "closed": [
+          "walk"
+        ],
+        "refs": [
+          "group"
+        ],
+        "group": [
+          "refs"
+        ],
+        "presets": [
+          "wall"
+        ]
+      },
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "water",
+              "level"
+            ]
+          },
+          {
+            "required": [
+              "presence",
+              "start"
+            ]
+          },
+          {
+            "required": [
+              "presence",
+              "exit"
+            ]
+          },
+          {
+            "required": [
+              "presence",
+              "join"
+            ]
+          },
+          {
+            "required": [
+              "presence",
+              "water"
+            ]
+          },
+          {
+            "required": [
+              "lens",
+              "presence"
+            ]
+          },
+          {
+            "required": [
+              "room",
+              "presence"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,17 @@
+# A campaign that holds maps and nothing else, for this mod's tests (test/maps-only.test.ts): no data/pickups, no
+# data/shops, no data/start, no gimmicks file. A structure a campaign does not have is none of it, not a fault.
+id = "test/fixture-maps-only"
+name = "Fixture: maps only"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-maps >= 0.1.0"]
+
+[campaign]
+title = "Fixture: maps only"
+
+[game]
+builds = ["*"]
