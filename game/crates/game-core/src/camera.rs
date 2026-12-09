@@ -6,6 +6,11 @@
 //! projection, [`near_hook`] (a rig's near plane, [`crate::layout::camera`]). The mod API reads and
 //! sets the camera at the acquire phase ([`watch`], [`last`], [`set`]). docs/dev/reference/camera.md has the whole.
 //!
+//! A turn of the view ([`set_view_turn`]) turns the view the game drew (its eye kept, the way it looks turned by degrees
+//! up and to the right) and nothing else: the game's camera and its aim are left as they are, so a shot flies where the
+//! game aims and the picture shows another way (a bow mod's recoil, shown less than the aim takes it). An override wins
+//! over it.
+//!
 //! A mod's view is a rig ([`View`]): the view hook works it out each time the game builds its view, from Link's feet
 //! and facing when it is attached to him (read there, bounded reads), its target point or its yaw and pitch, and its
 //! blend in from the game's view, so it has no frame of delay.
@@ -422,6 +427,10 @@ struct Service {
     /// The vertical half-angle's cotangent the gameplay projection was last built with (f32 bits; 0: none seen),
     /// which tells its projection rows from other views' at the jitter sites.
     lens_cot: AtomicU32,
+    /// The view's turn ([`set_view_turn`]): degrees up (f32 bits, high word) and to the right (low word).
+    turn: AtomicU64,
+    /// A turn is on (not both 0).
+    turn_on: AtomicBool,
 }
 
 /// [`Service::facing_offset`] before the game's views have shown it.
@@ -450,12 +459,34 @@ impl Service {
             facing_offset: AtomicI32::new(FACING_UNKNOWN),
             lens_on: AtomicBool::new(false),
             lens_cot: AtomicU32::new(0),
+            turn: AtomicU64::new(0),
+            turn_on: AtomicBool::new(false),
         }
     }
 
     fn update_active(&self) {
-        let on = self.watch.load(Ordering::Relaxed) & 1 != 0 || self.set_on.load(Ordering::Relaxed);
+        let on = self.watch.load(Ordering::Relaxed) & 1 != 0
+            || self.set_on.load(Ordering::Relaxed)
+            || self.turn_on.load(Ordering::Relaxed);
         self.active.store(on, Ordering::Release);
+    }
+
+    fn set_view_turn(&self, up: f32, right: f32) {
+        let (up, right) = (if up.is_finite() { up } else { 0.0 }, if right.is_finite() { right } else { 0.0 });
+        self.turn.store((u64::from(up.to_bits()) << 32) | u64::from(right.to_bits()), Ordering::Relaxed);
+        self.turn_on.store(up != 0.0 || right != 0.0, Ordering::Relaxed);
+        self.update_active();
+    }
+
+    /// The game's view turned by the view's turn: its eye, and its target turned about it; `None` with no turn on.
+    fn turned(&self, eye: [f64; 3], target: [f64; 3]) -> Option<([f64; 3], [f64; 3])> {
+        if !self.turn_on.load(Ordering::Relaxed) {
+            return None;
+        }
+        let bits = self.turn.load(Ordering::Relaxed);
+        #[allow(clippy::cast_possible_truncation, reason = "the two f32s' bits, the high and the low word")]
+        let (up, right) = (f32::from_bits((bits >> 32) as u32), f32::from_bits(bits as u32));
+        Some((eye, view_turned(eye, target, f64::from(up), f64::from(right))?))
     }
 
     fn active(&self) -> bool {
@@ -552,11 +583,13 @@ impl Service {
         let over = self.get_set().and_then(|o| o.v.now((eye, target), host_sys::time::now_ns(), || anchor_now(&o.v)));
         let view_yaw = over.and_then(|(e, t)| yaw_of(e, t)).unwrap_or(f64::NAN);
         self.facing_view.store(view_yaw.to_bits(), Ordering::Relaxed);
+        // (no override: the game's view, turned when a turn is on; the game's camera and aim are not written)
+        let drawn = over.or_else(|| self.turned(eye, target));
         if let Some(w) = self.watched() {
-            // (with an override on, what the camera is now is the override's: the mods' camera state says so)
-            self.record(w, Some(over.unwrap_or((eye, target))), None);
+            // (with an override or a turn on, what the camera is now is the view drawn: the mods' camera state says so)
+            self.record(w, Some(drawn.unwrap_or((eye, target))), None);
         }
-        over
+        drawn
     }
 
     fn matrix_hook(&self, m: &[f32; 12]) {
@@ -843,6 +876,29 @@ pub fn lensed(row: [f32; 4], axis: usize, lens: [f32; 3]) -> [f32; 4] {
     r
 }
 
+/// The view the game draws from its next build on, turned from the game's own by `up` and `right` degrees about its eye
+/// (`camera.setViewTurn`): the picture only, the game's camera and its aim left alone. 0 and 0 (or not finite): the
+/// game's view. An override wins over it.
+pub fn set_view_turn(up: f32, right: f32) {
+    CAMERA.set_view_turn(up, right);
+}
+
+/// `target` turned about `eye` by `up` degrees of pitch (held within 89 of level) and `right` degrees of yaw, at its
+/// distance; `None` for a target on the eye.
+#[must_use]
+pub fn view_turned(eye: [f64; 3], target: [f64; 3], up: f64, right: f64) -> Option<[f64; 3]> {
+    let d = [target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]];
+    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if len.is_nan() || len <= 1e-6 {
+        return None;
+    }
+    // (the yaw from +z toward +x: a right turn takes it down, the view's right being -x looking along +z)
+    let yaw = d[0].atan2(d[2]).to_degrees();
+    let pitch = d[1].atan2(d[0].hypot(d[2])).to_degrees();
+    let dir = direction(yaw - right, (pitch + up).clamp(-89.0, 89.0));
+    Some([eye[0] + len * dir[0], eye[1] + len * dir[1], eye[2] + len * dir[2]])
+}
+
 /// Whether anything is watched or set (`game_camera_active`): the hooks' first look, one load.
 #[must_use]
 pub fn active() -> bool {
@@ -885,6 +941,30 @@ mod tests {
         };
         let o = Override { on: true, v };
         assert_eq!(override_from_words(&override_to_words(&o)), o);
+    }
+
+    #[test]
+    fn a_view_turn_turns_the_drawn_view_about_its_eye_and_none_gives_the_games_back() {
+        let s = Service::new();
+        let (eye, target) = ([1.0, 2.0, 3.0], [1.0, 2.0, 13.0]); // (looking along +z, 10 m)
+        assert_eq!(s.view_hook(eye, target), None, "no turn: the game's view");
+        s.set_view_turn(10.0, 0.0);
+        let (e, t) = s.view_hook(eye, target).expect("turned");
+        assert_eq!(e, eye, "the eye kept");
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        assert!(close(t[1] - 2.0, 10.0 * 10f64.to_radians().sin()), "10 degrees up: {t:?}");
+        assert!(close(t[0], 1.0), "no yaw");
+        s.set_view_turn(0.0, 30.0);
+        let (_, t) = s.view_hook(eye, target).expect("turned");
+        let right = crate::debug::view_axes(core::f64::consts::PI, 0.0)[0]; // (the view's right, looking along +z)
+        assert!((t[0] - 1.0) * right[0] > 0.0, "a right turn goes to the view's right: {t:?}");
+        assert!(close(((t[0] - 1.0).powi(2) + (t[2] - 3.0).powi(2)).sqrt(), 10.0), "at its distance");
+        s.set_view_turn(0.0, 0.0);
+        assert_eq!(s.view_hook(eye, target), None, "none: the game's again");
+        s.set_view_turn(f32::NAN, f32::INFINITY);
+        assert!(!s.active(), "not finite: none");
+        assert_eq!(view_turned(eye, eye, 5.0, 5.0), None, "a target on the eye");
+        assert!(close(view_turned(eye, target, 120.0, 0.0).unwrap()[1] - 2.0, 10.0 * 89f64.to_radians().sin()));
     }
 
     #[test]

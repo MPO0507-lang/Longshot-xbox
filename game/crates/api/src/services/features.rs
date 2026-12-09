@@ -211,7 +211,7 @@ fn sites_of(name: &str) -> &'static [&'static str] {
         "items.granted" => &["items.pouchAdded"],
         "camera.override.near" | "camera.setFovScale" => &["camera.lens"],
         "camera.override.drivePlayerFacing" => &["camera.update"],
-        "camera.override.roll" => &["camera.view"],
+        "camera.override.roll" | "camera.setViewTurn" => &["camera.view"],
         "camera.override.lens" => &["camera.lens", "jitter.viewRows", "jitter.viewRowX", "jitter.viewRowY"],
         "camera.override.collide" => &["physics.stepped", "physics.steppedOther"],
         "game.songPlayed" => &["ocarina.melody"],
@@ -408,6 +408,8 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "camera" | "camera.state" | "camera.state.fov" | "camera.override" => state_has(st::MODE),
         // (the core's lens: through camera.lens, above)
         "camera.setFovScale" => state_has(st::MODE),
+        // (the core's view, at the free camera's view site: camera.view, above)
+        "camera.setViewTurn" => state_has(st::MODE),
         // (a rig's options: each through its site, above)
         "camera.override.near" => state_has(st::MODE),
         // (the view site writes a rolled view's matrix; the lens is put on the projection's rows at the jitter sites)

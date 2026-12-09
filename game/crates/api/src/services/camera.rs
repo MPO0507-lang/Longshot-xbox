@@ -135,6 +135,9 @@ struct Followed {
 /// A field-of-view factor, the least and the most (`setFovScale`).
 pub const FOV_SCALE_RANGE: core::ops::RangeInclusive<f64> = 0.1..=10.0;
 
+/// A view's turn, each way, the most (`setViewTurn`, degrees).
+pub const VIEW_TURN_MAX: f64 = 45.0;
+
 /// A colliding rig's eye is kept this far (metres) in front of what its ray hit ...
 pub const COLLIDE_CLEARANCE: f64 = 0.2;
 /// ... and at least this far from its pivot.
@@ -335,6 +338,8 @@ pub(crate) struct CameraService {
     turned_ns: i64,
     /// The mods' field-of-view factors (`setFovScale`), in the order they were first set, each a live effect.
     fov_scales: Vec<(ModId, f64, LiveKey)>,
+    /// The mods' turns of the view (`setViewTurn`): degrees up and right, each a live effect.
+    view_turns: Vec<(ModId, [f64; 2], LiveKey)>,
 }
 
 impl Default for CameraService {
@@ -354,6 +359,7 @@ impl Default for CameraService {
             proj_frame: -1,
             turned_ns: 0,
             fov_scales: Vec::new(),
+            view_turns: Vec::new(),
         }
     }
 }
@@ -502,6 +508,13 @@ impl CameraService {
         game_core::camera::lens::set_scale(game_core::camera::lens::compose(
             self.fov_scales.iter().map(|(_, k, _)| *k),
         ));
+    }
+
+    /// The mods' turns of the view handed to the game's view, added.
+    fn publish_view_turn(&self) {
+        let (up, right) = self.view_turns.iter().fold((0.0, 0.0), |(u, r), (_, t, _)| (u + t[0], r + t[1]));
+        #[allow(clippy::cast_possible_truncation, reason = "degrees: an f32 holds them")]
+        game_core::camera::set_view_turn(up as f32, right as f32);
     }
 
     fn publish(&self) {
@@ -926,6 +939,15 @@ impl Services {
         Some(key)
     }
 
+    /// A mod's turn of the view taken away: its live effect's key, if it had one.
+    fn view_turn_give(&self, id: &ModId) -> Option<LiveKey> {
+        let mut c = self.camera.borrow_mut();
+        let at = c.view_turns.iter().position(|(m, _, _)| m == id)?;
+        let (_, _, key) = c.view_turns.remove(at);
+        c.publish_view_turn();
+        Some(key)
+    }
+
     fn override_release(&self, main: &MainThread, id: &ModId, h: Handle) -> Option<LiveKey> {
         let mut c = self.camera.borrow_mut();
         let o = c.over.remove(id, h)?;
@@ -976,6 +998,40 @@ impl CameraApi for Services {
         let mut c = self.camera.borrow_mut();
         c.fov_scales.push((id, scale, key));
         c.publish_fov_scale();
+        Ok(())
+    }
+
+    fn set_view_turn(&self, cx: &mut CallCx<'_>, up: f64, right: f64) -> ApiResult<()> {
+        let main = cx.main()?;
+        let within = |d: f64| d.is_finite() && d.abs() <= VIEW_TURN_MAX;
+        if !(within(up) && within(right)) {
+            return Err(ApiError::argument(format!(
+                "a view's turn is -{VIEW_TURN_MAX} to {VIEW_TURN_MAX} degrees each way, given up {up} and right {right}"
+            )));
+        }
+        let id = cx.mod_id.clone();
+        #[allow(clippy::float_cmp, reason = "0 exactly is no turn")]
+        if up == 0.0 && right == 0.0 {
+            if let Some(key) = self.view_turn_give(&id) {
+                self.live_end(key);
+            }
+            return Ok(());
+        }
+        {
+            let mut c = self.camera.borrow_mut();
+            if let Some(e) = c.view_turns.iter_mut().find(|(m, _, _)| *m == id) {
+                e.1 = [up, right];
+                c.publish_view_turn();
+                return Ok(());
+            }
+        }
+        let owner = id.clone();
+        let key = self.live_add(main, &id, "a turn of the view (camera.setViewTurn)".into(), move |s, _| {
+            s.view_turn_give(&owner);
+        });
+        let mut c = self.camera.borrow_mut();
+        c.view_turns.push((id, [up, right], key));
+        c.publish_view_turn();
         Ok(())
     }
 
@@ -1295,6 +1351,29 @@ mod tests {
         assert!(s.camera.borrow().fov_scales.is_empty());
         s.mod_stopped(&main, &a);
         assert_eq!(game_core::camera::lens::scale(), 1.0);
+    }
+
+    #[test]
+    fn a_views_turn_is_held_to_45_degrees_replaced_by_each_call_and_0_takes_it_away() {
+        let main = MainThread::for_tests();
+        let mut s = Services::for_tests(Arc::new(MemDisk::new()));
+        let a = ModId::new("a/x");
+        let json =
+            format!("{{\"id\":\"{a}\",\"name\":\"X\",\"version\":\"1.0.0\",\"permissions\":[\"camera.write\"]}}");
+        let m = Arc::new(parse(json.as_bytes(), Reader::Player).unwrap());
+        s.mod_starting(&main, &a, &m, &Grants::from_names(["camera.write"]), true);
+        let mut h = Host(Arc::default());
+        let mut cx = CallCx::on_main(&main, &a, &mut h);
+        CameraApi::set_view_turn(&s, &mut cx, 2.0, -1.0).unwrap();
+        assert_eq!(s.camera.borrow().view_turns.len(), 1);
+        CameraApi::set_view_turn(&s, &mut cx, 3.0, 0.5).unwrap();
+        assert_eq!(s.camera.borrow().view_turns[0].1, [3.0, 0.5], "replaced");
+        CameraApi::set_view_turn(&s, &mut cx, 0.0, 0.0).unwrap();
+        assert!(s.camera.borrow().view_turns.is_empty(), "0 and 0: taken away");
+        for (up, right) in [(45.5, 0.0), (0.0, -46.0), (f64::NAN, 0.0), (0.0, f64::INFINITY)] {
+            let e = CameraApi::set_view_turn(&s, &mut cx, up, right).expect_err("out of range");
+            assert_eq!(e.class, ErrorClass::Argument, "{up} {right}");
+        }
     }
 
     #[test]

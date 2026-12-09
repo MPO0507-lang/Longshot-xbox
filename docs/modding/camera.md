@@ -8,7 +8,7 @@ member; [`photo-mode`](examples/photo-mode) is a worked example. How it works in
 | Permission | Allows |
 |---|---|
 | `state.read` | `camera.state()` |
-| `camera.write` | `camera.override()` and its handle's setters, `camera.setFovScale()`, `game.pause()`, `longshot/ui`'s `hideGameHud()` |
+| `camera.write` | `camera.override()` and its handle's setters, `camera.setFovScale()`, `camera.setViewTurn()`, `game.pause()`, `longshot/ui`'s `hideGameHud()` |
 
 ## Reading the camera
 
@@ -42,6 +42,33 @@ kept within 5 to 140 degrees (before a screen narrower than 16:9 adds to it). On
 cutscene's or a conversation's camera keeps its own angle, and so do portraits, reflections and the UI. The game's own
 lens applies it, with no script running there, and `state().fov` reads the angle after it. An override with a `fov` sets
 the angle in its place. The built-in Field of view setting (`game/mods/fov`) is this call and a slider.
+
+## Turning the view alone: camera.setViewTurn
+
+```js
+import camera from "longshot/camera";
+import { update } from "longshot/game";
+
+let t = 0;
+const sway = update.on(() => {
+  t += 1 / 60;
+  camera.setViewTurn(0.4 * Math.sin(t * 1.3), 0.6 * Math.sin(t)); // a gentle sway; the aim stays where it is
+});
+
+function stopSway() {
+  sway.off();
+  camera.setViewTurn(0, 0); // the game's view again
+}
+```
+
+`setViewTurn(up, right)` turns the view the game draws by those degrees (-45 to 45 each) about its eye, from the next
+view it builds, and nothing else: the game's camera and its aim are not written, so a shot still flies where the game
+aims while the picture looks another way. A sway or a shake is a turn changed each frame; with a turn of the aim of
+its own it splits a recoil between the shot and the screen (the aim takes the whole kick and the view is turned back
+by the part the player should not see). Each call replaces the mod's
+turn and every mod's turn adds; 0 and 0, or the mod stopping, takes it away. An override wins over it. It is applied
+where the game builds its view (`camera.view`, as an override's view is), with no script running there; `state()`
+reads the view drawn.
 
 ## Setting the view: camera.override
 
