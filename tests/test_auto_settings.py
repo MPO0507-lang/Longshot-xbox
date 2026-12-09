@@ -63,10 +63,18 @@ def check_source():
     # held by its tests, and settings_now.rs take_facts)
     need("vk_menu.cpp", menu, ["::auto_settings::choose(hw)", "auto_fp = ::auto_settings::fingerprint(hw, props.vendorID, props.deviceID);",
                                "out->auto_fingerprint = auto_fp;", "::auto_settings::measure(auto_tuning,",
-                               "out->auto_load = auto_load.load(std::memory_order_relaxed);"])
+                               "const uint64_t verdict = auto_verdict.load(std::memory_order_acquire);",
+                               "out->auto_load = (uint8_t)(verdict & 0xff);",
+                               "out->auto_load_serial = (uint32_t)(verdict >> 8);"])
     # (a rung the game's tuning lowered, Sharpness or the DLSS model, starts the measuring again, as a Render resolution
     # step does: each rung waits a whole measurement of the new picture before the next)
     need("vk_auto.cpp", menu, ["s.sharpness != at_sharpness", "s.dlss_model != at_model"])
+    # (and the windows that cross a change, the one ending then and the next, while DLSS settles the new model or mode,
+    # are not counted: neither picture's alone)
+    need("vk_auto.cpp", menu, ["crossing = 2;", "if (crossing > 0) {"])
+    if menu.index("crossing = 2;") > menu.index("if (crossing > 0) {") or \
+            menu.index("if (crossing > 0) {") > menu.index("::auto_settings::measure(auto_tuning,"):
+        raise SystemExit("vk_auto.cpp: a window crossing a change is measured before it is skipped")
     for gone in ("hand_line(", "auto_chosen", "apply_auto", "apply_preset", "game_options_load"):
         if gone in menu:
             raise SystemExit("vk_menu.cpp: %s is back: the game makes Auto (this PC)'s rules and keeps its lines" % gone)
@@ -99,15 +107,16 @@ def check_source():
     # else in the function would step a Deck's ladder past this gate)
     need("auto_tune_measure", tune, ["const bool publish = ::auto_settings::publish_load(auto_choice.deck, load);",
                                      "if (last_said != (int)load) last_said = (int)load, logf(",
-                                     "if (!publish) return;", "auto_load.store((uint8_t)load",
-                                     "auto_load_serial.fetch_add(1"])
+                                     "if (!publish) return;",
+                                     "const uint64_t serial = (auto_verdict.load(std::memory_order_relaxed) >> 8) + 1;",
+                                     "auto_verdict.store(serial << 8 | (uint8_t)load"])
     said_at = tune.index("last_said = (int)load")
     gate, ret = tune.index("publish_load(auto_choice.deck, load)"), tune.index("if (!publish) return;")
-    store, serial = tune.index("auto_load.store((uint8_t)load"), tune.index("auto_load_serial.fetch_add(1")
-    if not (gate < said_at < ret and ret < store < serial):
+    serial, store = tune.index("const uint64_t serial = (auto_verdict.load("), tune.index("auto_verdict.store(serial")
+    if not (gate < said_at < ret and ret < serial < store):
         raise SystemExit("auto_tune_measure: the order through the Deck's gate is gone: the verdict must be said and the "
-                         "predicate asked before the guard's return, and the store and its serial after it")
-    if tune.count("auto_load.store(") != 1 or tune.count("auto_load_serial.fetch_add(") != 1:
+                         "predicate asked before the guard's return, and the store with its serial after it")
+    if tune.count("auto_verdict.store(") != 1:
         raise SystemExit("auto_tune_measure: the verdict is published more than once: a Deck's ladder could be stepped "
                          "around the gate")
     if "publish" not in tune[gate:ret]:
@@ -115,8 +124,8 @@ def check_source():
     # (the guard and the publish are one run of statements with nothing between them: wrap the return in another
     # condition, or put the store ahead of it, and this stops matching, which is the point - a Deck's ladder is stepped
     # by these two lines and by nothing else in the function)
-    if not re.search(r"if \(!publish\) return;\s*auto_load\.store\(\(uint8_t\)load[^;]*;\s*"
-                      r"auto_load_serial\.fetch_add\(1[^;]*;", tune):
+    if not re.search(r"if \(!publish\) return;\s*const uint64_t serial = \(auto_verdict\.load\([^;]*;\s*"
+                      r"auto_verdict\.store\(serial << 8 \| \(uint8_t\)load[^;]*;", tune):
         raise SystemExit("auto_tune_measure: the guard's return and the publish are no longer one run of statements, so "
                          "something other than the Deck's gate can step the row")
     # (the Deck's block says its piece and goes on measuring: a return in there means a Deck never gets a verdict said,

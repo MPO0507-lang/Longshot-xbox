@@ -506,6 +506,27 @@ impl DocOptions {
         changed
     }
 
+    /// `key`'s line in the file alone (not a fog profile's): a run's value over it, --set or LONGSHOT_SET, stays.
+    /// `true` when the line changed.
+    fn put_saved(&self, key: &str, text: &str) -> bool {
+        let mut doc = self.doc();
+        let changed = doc.value_text(key) != Some(text);
+        if changed {
+            doc.set(key, text);
+        }
+        changed
+    }
+
+    /// The DLSS model row now the player's ([`engine_rules::MODEL_CHOSEN`]), Auto's CNN no longer its own to put back:
+    /// `true` when `auto_steps` changed.
+    fn model_chosen(&self) -> bool {
+        let mut t = engine_rules::Tuning::parse(&self.line("auto_steps").unwrap_or_default());
+        let was = t;
+        t.forget(engine_rules::Rung::DlssModel);
+        t.lowered |= engine_rules::MODEL_CHOSEN;
+        t != was && self.put("auto_steps", &t.text())
+    }
+
     /// The renderer's facts taken by the game's rules, at the game's frame ([`frame`]): once the card is known (its
     /// capabilities), Auto (this PC) at the start (a first start, or the hardware it chose for changed), a low-spec
     /// first start's rows and a new install's Output resolution; then each measurement in play (its status), Auto (this
@@ -855,14 +876,6 @@ impl DocOptions {
         if key == "resolution" && engine_rules::fixed_stop(int("resolution")) {
             self.last_fixed.store(int("resolution"), Ordering::Relaxed);
         }
-        // (a DLSS model chosen, by the player: theirs from now on, never put back by Auto's tuning)
-        if key == "dlss_model" {
-            let mut t = engine_rules::Tuning::parse(&self.line("auto_steps").unwrap_or_default());
-            if t.has_lowered(engine_rules::Rung::DlssModel) {
-                t.forget(engine_rules::Rung::DlssModel);
-                self.put("auto_steps", &t.text());
-            }
-        }
         // (Sprint turned on or off: it gets Shift and the left stick's press, or gives them back)
         if key == "sprint" {
             let on = int("sprint") != 0;
@@ -889,14 +902,16 @@ impl DocOptions {
             let preset = int("quality_preset");
             let lines = engine_rules::preset_lines(preset, int("dlss"), has, auto);
             let tier = lines.iter().any(|(k, _)| *k == "resolution");
-            // (a tier, or Auto chosen again: the DLSS model Auto's tuning lowered back to K, if it is still the CNN it
-            // set; no preset sets that row, the tier's lines put Sharpness back)
+            // (a tier, or Auto chosen again: the DLSS model Auto's tuning lowered back to K in the file, if the file
+            // still holds the CNN it set; a run's --set or LONGSHOT_SET left over it. No preset sets that row, the tier's
+            // lines put Sharpness back)
             let mut t = engine_rules::Tuning::parse(&self.line("auto_steps").unwrap_or_default());
-            if tier && t.lowered != 0 {
-                if t.has_lowered(engine_rules::Rung::DlssModel) && int("dlss_model") == engine_rules::DLSS_MODEL_CNN {
-                    self.put("dlss_model", "0");
+            if tier && t.lowered & !engine_rules::MODEL_CHOSEN != 0 {
+                let saved = self.file_line("dlss_model").map_or(0, |v| options_store::atoi(&v));
+                if t.has_lowered(engine_rules::Rung::DlssModel) && saved == engine_rules::DLSS_MODEL_CNN {
+                    self.put_saved("dlss_model", "0");
                 }
-                t.lowered = 0;
+                t.lowered &= engine_rules::MODEL_CHOSEN;
                 self.put("auto_steps", &t.text());
             }
             // (Auto (this PC) chosen, on its row or by the game at a start: for this PC's hardware, its tuning begun again)
@@ -904,9 +919,12 @@ impl DocOptions {
                 && let Some(fp) = caps.as_ref().map(|c| c.auto_fingerprint).filter(|f| *f != 0)
             {
                 self.put("auto_for", &format!("{fp:016x}"));
-                for k in ["auto_tuned", "auto_steps"] {
-                    if self.line(k).is_some() {
-                        self.put(k, "");
+                // (the player's DLSS model kept theirs)
+                let t = engine_rules::Tuning::parse(&self.line("auto_steps").unwrap_or_default()).chosen_only();
+                let steps = if t.model_chosen() { t.text() } else { String::new() };
+                for (k, v) in [("auto_tuned", ""), ("auto_steps", steps.as_str())] {
+                    if self.line(k).is_some() || !v.is_empty() {
+                        self.put(k, v);
                     }
                 }
                 self.facts.tuned.store(false, Ordering::Release);
@@ -1043,8 +1061,13 @@ impl OptionsFile for DocOptions {
     }
 
     fn set_line(&self, key: &str, text: &str) {
-        if self.put(key, text) {
+        let changed = self.put(key, text);
+        // (a DLSS model chosen, by the player, K or the value Auto set too: theirs from now on, never Auto's rung)
+        let chosen = key == "dlss_model" && self.model_chosen();
+        if changed {
             self.rules_after(key);
+        }
+        if changed || chosen {
             self.changed();
         }
     }
@@ -1765,7 +1788,7 @@ mod tests {
         // (the hardware changed under Auto: the DLSS model it lowered back to K on the Auto path alone; no verdict in
         // play yet, else its first rung, the DLSS model, would be lowered again at once)
         let none_yet = LsRendererStatus { auto_load_serial: 7, ..Default::default() };
-        fake_set(Some(LsCapabilities { auto_fingerprint: 0xcd, ..caps.clone() }), Some(none_yet));
+        fake_set(Some(LsCapabilities { auto_fingerprint: 0xcd, ..caps.clone() }), Some(none_yet.clone()));
         let moved = doc(
             "quality_preset=6\nauto_for=00000000000000ab\nauto_steps=1,1,3\ndlss=1\nresolution=5\nsharpness=0\ndlss_model=4\n",
             &[],
@@ -1788,6 +1811,47 @@ mod tests {
         );
         other.set_line("quality_preset", "4");
         assert!(has_line(&other, "dlss_model=1") && has_line(&other, "auto_steps=1,1"), "{}", other.text());
+        // (the hardware changed under Auto with the CNN Auto saved and a run's model over it: the file's CNN back to K,
+        // the run's model kept for the run, whichever it is)
+        for run_model in ["4", "1"] {
+            fake_set(Some(LsCapabilities { auto_fingerprint: 0xcd, ..caps.clone() }), Some(none_yet.clone()));
+            let over_run = doc(
+                "quality_preset=6\nauto_for=00000000000000ab\nauto_steps=1,1,3\ndlss=1\nresolution=5\nsharpness=0\ndlss_model=4\n",
+                &[("dlss_model".to_owned(), run_model.to_owned())],
+            );
+            over_run.take_facts();
+            assert_eq!(over_run.file_line("dlss_model").as_deref(), Some("0"), "{run_model}: {}", over_run.text());
+            assert_eq!(over_run.line("dlss_model").as_deref(), Some(run_model), "the run's model kept");
+            assert!(over_run.set_by_run("dlss_model"), "{run_model}: the run's value still over the file");
+        }
+        // (K chosen by the player, before any tuning or after Auto lowered it to the CNN: theirs, never lowered)
+        for start in ["dlss_model=0\n", "auto_steps=0,1,2\ndlss_model=4\n"] {
+            fake_set(Some(caps.clone()), Some(over(9)));
+            let k = doc(
+                &format!("quality_preset=6\nauto_for=00000000000000ab\ndlss=1\nresolution=3\nsharpness=40\n{start}"),
+                &[],
+            );
+            k.set_line("dlss_model", "0");
+            k.take_facts();
+            assert!(has_line(&k, "dlss_model=0") && !has_line(&k, "resolution=3"), "{start}: {}", k.text());
+            // (still theirs once Auto is chosen again)
+            k.set_line("quality_preset", "4");
+            k.set_line("quality_preset", "6");
+            fake_set(Some(caps.clone()), Some(over(10)));
+            k.take_facts();
+            assert!(has_line(&k, "dlss_model=0"), "{start}: after Auto again: {}", k.text());
+        }
+        // (the CNN Auto set, chosen again by the player with the same value: theirs, the file written, kept on a tier)
+        fake_set(Some(caps.clone()), Some(over(11)));
+        let same = doc(
+            "quality_preset=6\nauto_for=00000000000000ab\nauto_steps=0,1,2\ndlss=1\nresolution=3\nsharpness=40\ndlss_model=4\n",
+            &[],
+        );
+        same.dirty.store(false, Ordering::Release);
+        same.set_line("dlss_model", "4");
+        assert!(same.dirty.load(Ordering::Acquire), "the choice alone is a change to write");
+        same.set_line("quality_preset", "4");
+        assert!(has_line(&same, "dlss_model=4"), "the player's CNN kept: {}", same.text());
         fake_set(None, None);
     }
 

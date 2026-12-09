@@ -26,13 +26,12 @@ void auto_for_gpu(const VkPhysicalDeviceProperties& props, ::auto_settings::Hard
 
 /// (longshot) The Quality preset Auto (this PC) measured in play (auto_settings.h measure): each of the replay's 120-present
 /// windows (vk_replay.cpp) of play gathered, and every 8 of them what they say (frames missed with the GPU the cause, the
-/// CPU holding the frame rate, room to spare, or held) reported in the status (auto_load, auto_load_serial). The game
+/// CPU holding the frame rate, room to spare, or held) reported in the status (auto_load, auto_load_serial, both from auto_verdict). The game
 /// decides what follows (longshot-game engine_rules auto_tune: the DLSS model, the Render resolution a step lighter,
 /// then Sharpness, or a step heavier, one a measurement, no seesaw, kept in
 /// its auto_steps and auto_tuned settings). Only under Auto, not with Frame generation on (the frames shown are not the
 /// game's). RX_VK_AUTO_TUNE=0: nothing measured
-std::atomic<uint8_t> auto_load{0};
-std::atomic<uint32_t> auto_load_serial{0};
+std::atomic<uint64_t> auto_verdict{0};
 void auto_tune_measure(double gpu_ms, double draws, double fps) {
     static const bool on = env_on_or("RX_VK_AUTO_TUNE", 1);   // (the switch table's bool rule: 0, off, false, no or empty all stop it)
     static int at_resolution = -1, at_upscaler = -1, at_sharpness = -1, at_model = -1;
@@ -47,9 +46,18 @@ void auto_tune_measure(double gpu_ms, double draws, double fps) {
         if (!said) said = true, logf("vk: Auto (this PC): on a Deck the Render resolution is not stepped in play: its row holds where Auto put it");
     }
     // (the windows gathered at another Render resolution, upscaler, Sharpness or DLSS model, the rungs the game's tuning
-    // lowers, measure another picture: gathered again, so each rung waits a whole measurement before the next)
+    // lowers, measure another picture: gathered again, so each rung waits a whole measurement before the next. Nor do the
+    // windows that cross the change count: the one that ends now held the old picture for part of it, and the next one
+    // can too, since DLSS takes a new model or quality mode once the row has held it 30 frames (vk_dlss.cpp
+    // kPresetSettle), then makes its feature again. The first window counted starts after both)
+    static int crossing = 0;
     if (s.resolution != at_resolution || upscaler() != at_upscaler || s.sharpness != at_sharpness || s.dlss_model != at_model)
-        auto_tuning = {}, at_resolution = s.resolution, at_upscaler = upscaler(), at_sharpness = s.sharpness, at_model = s.dlss_model;
+        auto_tuning = {}, at_resolution = s.resolution, at_upscaler = upscaler(), at_sharpness = s.sharpness, at_model = s.dlss_model,
+        crossing = 2;
+    if (crossing > 0) {
+        --crossing;
+        return;
+    }
     // (the frame time the game runs to: the cap it started with, HOS_FPS_MAX over it, or the display's refresh with V-Sync On;
     // as the FPS counter's line. Uncapped without V-Sync: the display's refresh, else 60)
     const double target = fps_target_ms();
@@ -70,8 +78,10 @@ void auto_tune_measure(double gpu_ms, double draws, double fps) {
          cap, auto_tuning.gpu_mid, 1000.0 / cap, said[load], publish ? "" : "; measured, not published: a Deck's row is not stepped");
     if (!publish) return;
     // (a fact for the game's tuning, engine_rules auto_tune: it lowers a rung or steps the Render resolution, or keeps them)
-    auto_load.store((uint8_t)load, std::memory_order_relaxed);
-    auto_load_serial.fetch_add(1, std::memory_order_release);
+    // (the verdict and its serial in one word, so a reader never pairs a new serial with the verdict before it; one
+    // writer, under settings_mu)
+    const uint64_t serial = (auto_verdict.load(std::memory_order_relaxed) >> 8) + 1;
+    auto_verdict.store(serial << 8 | (uint8_t)load, std::memory_order_release);
 }
 
 /// (longshot) Continuous framegen-aware host DRS (drs.h) for Render resolution = Auto (opts.resolution == 0).
