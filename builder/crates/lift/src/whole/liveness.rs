@@ -423,7 +423,8 @@ where
     } else {
         std::thread::scope(|sc| {
             for _ in 0..jobs {
-                sc.spawn(&work);
+                // (the closure holds shared references alone: each worker takes a copy)
+                sc.spawn(work);
             }
         });
     }
