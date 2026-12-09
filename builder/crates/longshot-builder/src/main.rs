@@ -1864,6 +1864,25 @@ mod tests {
         }
     }
 
+    /// The commit's own builder takes the command line `from-source --commit` hands it (its archive downloaded, the
+    /// repository it came from, `--self`): the hand-off of a build from a commit is not refused as a usage error.
+    #[test]
+    fn the_compiled_builder_takes_the_hand_off_s_command_line() {
+        let c = "72beb786419f0123456789abcdef0123456789ab";
+        for (url, jobs, json) in [(Some(build_tools::source::REPOSITORY), None, false), (None, Some(3), true)] {
+            let given =
+                from_source::hand_over_args(Path::new("a.tar.gz"), c, "main-72beb786", Path::new("v"), url, jobs, json);
+            let w: Vec<String> = given.iter().map(|s| s.to_string_lossy().into_owned()).collect();
+            let a = match parse(&w, false) {
+                Ok(a) => a,
+                Err(Usage(e)) => panic!("{w:?}: refused: {e}"),
+            };
+            assert!(a.this, "{w:?}");
+            assert_eq!((a.commit.as_deref(), a.archive.as_deref()), (Some(c), Some(Path::new("a.tar.gz"))));
+            assert_eq!((a.url.as_deref(), a.jobs, a.name.as_deref()), (url, jobs, Some("main-72beb786")));
+        }
+    }
+
     /// The player's commands take no places (the environment's) and only the profile's settings, which build alone
     /// writes; a developer's are under `dev`.
     #[test]
