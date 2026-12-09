@@ -728,6 +728,7 @@ mod tests {
         in_play: bool,
         /// Flags whose undo must wait (Link's magic while his record is not there).
         not_ready: Vec<u32>,
+        meter: Option<game_core::magic::Meter>,
     }
 
     impl UndoGame for Game {
@@ -740,6 +741,19 @@ mod tests {
         fn flag_write(&mut self, hash: u32, _: FlagKind, value: i64) -> bool {
             self.flags.insert(hash, value);
             true
+        }
+        fn undo_native(&mut self, write: &NativeWrite) -> Undone {
+            if !self.in_play {
+                return Undone::Later;
+            }
+            if let NativeWrite::Magic(change) = write
+                && self.meter == Some(change.after)
+            {
+                self.meter = Some(change.before);
+                Undone::Yes
+            } else {
+                Undone::Left
+            }
         }
         fn items_ready(&mut self) -> bool {
             self.in_play
@@ -853,6 +867,34 @@ mod tests {
         assert!(j.undo(&a));
         j.frame(&main, 2, &mut g);
         assert_eq!(g.flags[&1], 0, "stopping it puts back what the game had before either");
+    }
+
+    #[test]
+    fn another_mods_native_write_blocks_inheritance_but_the_old_undo_cannot_overwrite_a_restart() {
+        use game_core::magic::Meter;
+
+        let main = MainThread::for_tests();
+        let a = ModId::new("a/mod");
+        let b = ModId::new("b/mod");
+        let mut journal = Journal::new();
+        let meter = |current| Meter { current, capacity: 240 };
+        let change = |before, after| {
+            Write::Native(NativeWrite::Magic(NativeChange { before: meter(before), after: meter(after) }))
+        };
+        let mut game = Game { meter: Some(meter(80)), ..Game::default() };
+
+        journal.write(&main, &a, change(40, 80));
+        assert!(journal.undo(&a));
+        assert_eq!(journal.frame(&main, 1, &mut game)[0].waiting, 1);
+
+        game.in_play = true;
+        journal.write(&main, &b, change(80, 120));
+        journal.write(&main, &a, change(120, 80));
+        journal.frame(&main, 2, &mut game);
+        assert_eq!(game.meter, Some(meter(80)), "the restarted mod still owns its confirmed value");
+        assert!(journal.undo(&a));
+        journal.frame(&main, 3, &mut game);
+        assert_eq!(game.meter, Some(meter(120)), "the other mod's value is restored");
     }
 
     #[test]
