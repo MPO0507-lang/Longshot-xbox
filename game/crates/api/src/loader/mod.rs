@@ -1971,7 +1971,6 @@ impl Loader {
                 log(&format!("mods: {} mods from the profile ({})", self.rows.len(), dir.display()));
             }
         }
-        let profile_found = self.found.len();
         for dir in self.cfg.dev_mods.clone() {
             let before = self.rows.len();
             let rel = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1988,28 +1987,6 @@ impl Loader {
                 r.dev = true;
                 r.enabled = true;
             }
-        }
-        // (a development mod runs in place of the profile's copies of its id: they are not found at all, and the
-        // profile's entry for the id stays as it is)
-        let dev_ids: Vec<String> =
-            self.found[profile_found..].iter().filter(|f| f.ok()).map(|f| f.id.clone()).collect();
-        if !dev_ids.is_empty() {
-            let mut i = 0;
-            self.found.retain(|f| {
-                i += 1;
-                i > profile_found || !dev_ids.contains(&f.id)
-            });
-            self.rows.retain(|r| {
-                let out = !r.dev && r.is_manifest() && dev_ids.contains(&r.id);
-                if out {
-                    log(&format!(
-                        "mods: {}: {}: a development mod of its id runs in its place",
-                        r.id,
-                        r.path.display()
-                    ));
-                }
-                !out
-            });
         }
         self.merge_ids();
     }

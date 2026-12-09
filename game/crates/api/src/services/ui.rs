@@ -346,15 +346,23 @@ impl Services {
             }
             // (the HUD roots' names of those mounted on the HUD now; the windows the player closed that are still
             // mounted; whether one is open)
-            let mounts: Vec<(u32, Surface)> = u.shadow.mounts().collect();
-            let shown: std::collections::BTreeSet<u32> =
-                mounts.iter().filter(|(_, s)| matches!(s, Surface::Hud { .. })).map(|(i, _)| *i).collect();
+            let mut shown = std::collections::BTreeSet::new();
+            let mut windows = Vec::new();
+            for (i, s) in u.shadow.mounts() {
+                match s {
+                    Surface::Hud { .. } => {
+                        shown.insert(i);
+                    }
+                    Surface::Window { .. } => windows.push(i),
+                    _ => {}
+                }
+            }
             hud.retain(|i, _| shown.contains(i));
             u.hud = hud;
             u.world_sent.retain(|i, _| u.shadow.props(*i).is_some());
             u.places_sent.retain(|i, _| shown.contains(i));
-            u.closed.retain(|i| mounts.iter().any(|(m, _)| m == i));
-            let open = mounts.iter().any(|(i, s)| matches!(s, Surface::Window { .. }) && !u.closed.contains(i));
+            u.closed.retain(|i| windows.contains(i));
+            let open = windows.iter().any(|i| !u.closed.contains(i));
             (u.serial, c, open)
         };
         self.set_window_open(id, open);

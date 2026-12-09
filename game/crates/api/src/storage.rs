@@ -834,14 +834,19 @@ impl Inner {
 
     /// The slot's committed data into the store's base (from memory, the writer's queue or the disk).
     fn load_base(&mut self, writer: &WriterShared, k: usize, slot: i32) {
-        if self.stores[k].base.as_ref().is_some_and(|b| b.0 == slot)
-            || self.stores[k].base_refused.as_ref().is_some_and(|b| b.0 == slot)
+        if self.stores[k].base.as_ref().is_some_and(|b| b.0 == slot) {
+            return;
+        }
+        let path = self.cfg.scope_path(&self.stores[k].file, Scope::Save, slot);
+        // (a refusal holds while its file is there, or while a job for it waits: once the writer removed it (a save of
+        // nothing, the slot deleted), the slot has no data. A removal that failed leaves the file, still refused)
+        if self.stores[k].base_refused.as_ref().is_some_and(|b| b.0 == slot)
+            && (writer.peek(&path).is_some() || self.cfg.disk.kind(&path).is_some())
         {
             return;
         }
         self.stores[k].base = None;
         self.stores[k].base_refused = None;
-        let path = self.cfg.scope_path(&self.stores[k].file, Scope::Save, slot);
         match writer.peek(&path) {
             Some(Some(d)) => self.stores[k].base = Some((slot, d)),
             Some(None) => self.stores[k].base = Some((slot, Data::default())),
@@ -889,13 +894,8 @@ impl Inner {
     fn delete_scope_file(&mut self, writer: &Arc<WriterShared>, k: usize, slot: i32) {
         let path = self.cfg.scope_path(&self.stores[k].file, Scope::Save, slot);
         writer.enqueue(Job::DeleteFile(path));
-        let s = &mut self.stores[k];
-        if s.base.as_ref().is_some_and(|b| b.0 == slot) {
-            s.base = None;
-        }
-        // (a refusal holds while its file is there: gone, the slot has no data)
-        if s.base_refused.as_ref().is_some_and(|b| b.0 == slot) {
-            s.base_refused = None;
+        if self.stores[k].base.as_ref().is_some_and(|b| b.0 == slot) {
+            self.stores[k].base = None;
         }
     }
 
@@ -1018,9 +1018,6 @@ impl Inner {
                     s.staged.retain(|x| x.slot != slot);
                     if s.base.as_ref().is_some_and(|b| b.0 == slot) {
                         s.base = None;
-                    }
-                    if s.base_refused.as_ref().is_some_and(|b| b.0 == slot) {
-                        s.base_refused = None;
                     }
                 }
                 if self.cur_slot == Some(slot) {
@@ -1693,6 +1690,22 @@ mod tests {
             notes.note(Note::Read(3)); // (another slot loaded: slot 2 read from the disk again next time)
             s.frame(&main, 0, None, &mut j);
         }
+        // (a removal still waiting in the writer, then one that failed: the file still there, still refused, and never
+        // written over)
+        disk.put(path, newer);
+        notes.note(Note::Read(2));
+        s.frame(&main, 0, None, &mut j);
+        s.writer.lock().jobs.push_back(Job::DeleteFile(path.into()));
+        notes.note(Note::Read(2));
+        s.frame(&main, 0, None, &mut j);
+        assert_eq!(s.get(&main, "a/b", Scope::Save, "k").unwrap_err().class, ErrorClass::NewerData, "removal waiting");
+        s.writer.lock().jobs.clear();
+        notes.note(Note::Read(2));
+        s.frame(&main, 0, None, &mut j);
+        assert_eq!(s.get(&main, "a/b", Scope::Save, "k").unwrap_err().class, ErrorClass::NewerData, "removal failed");
+        notes.note(Note::Written(2));
+        s.frame(&main, 0, None, &mut j);
+        assert_eq!(disk.text(path).as_deref(), Some(newer), "kept as it is");
     }
 
     #[test]

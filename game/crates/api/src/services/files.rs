@@ -143,8 +143,9 @@ pub fn path_ok(p: &str, folder: bool) -> ApiResult<String> {
     Ok(p.to_owned())
 }
 
-/// What `rel` is inside `root`: a file and its size, a folder, or nothing (every part checked: no link followed).
-fn look(disk: &dyn Disk, root: &Path, rel: &str) -> Option<(EntryKind, u64)> {
+/// What `rel` is inside `root`: a file and its size (0 unless `sized`), a folder, or nothing (every part checked: no
+/// link followed).
+fn look(disk: &dyn Disk, root: &Path, rel: &str, sized: bool) -> Option<(EntryKind, u64)> {
     let mut at = root.to_path_buf();
     let parts: Vec<&str> = rel.split('/').collect();
     for (i, part) in parts.iter().enumerate() {
@@ -156,7 +157,7 @@ fn look(disk: &dyn Disk, root: &Path, rel: &str) -> Option<(EntryKind, u64)> {
         }
         if last {
             // (the disk's size: a store mod's or a system mod's file is in no folder of the real disk)
-            let size = if k == EntryKind::File { disk.meta(&at).map_or(0, |(s, _)| s) } else { 0 };
+            let size = if sized && k == EntryKind::File { disk.meta(&at).map_or(0, |(s, _)| s) } else { 0 };
             return (k != EntryKind::Other).then_some((k, size));
         }
     }
@@ -197,7 +198,7 @@ impl Services {
     fn files_enqueue(&self, cx: &CallCx<'_>, path: &str, kind: Kind, promise: Promise) -> ApiResult<()> {
         let rel = path_ok(path, false)?;
         let root = self.files_root(cx)?;
-        let size = match look(self.disk.as_ref(), &root, &rel) {
+        let size = match look(self.disk.as_ref(), &root, &rel, true) {
             Some((EntryKind::File, s)) => usize::try_from(s).unwrap_or(usize::MAX),
             _ => {
                 promise.reject(ApiError::new(ErrorClass::NotFound, format!("{rel}: no such file in the mod's folder")));
@@ -272,7 +273,7 @@ impl FilesApi for Services {
     fn list(&self, cx: &mut CallCx<'_>, folder: &str) -> ApiResult<Vec<String>> {
         let rel = path_ok(folder, true)?;
         let root = self.files_root(cx)?;
-        if !rel.is_empty() && !matches!(look(self.disk.as_ref(), &root, &rel), Some((EntryKind::Dir, _))) {
+        if !rel.is_empty() && !matches!(look(self.disk.as_ref(), &root, &rel, false), Some((EntryKind::Dir, _))) {
             return Err(ApiError::new(ErrorClass::NotFound, format!("{rel}: no such folder in the mod's folder")));
         }
         let mut out = Vec::new();
@@ -290,12 +291,12 @@ impl FilesApi for Services {
         let rel = path_ok(path, false)?;
         Ok(self
             .mod_root(cx.mod_id)
-            .is_some_and(|root| matches!(look(self.disk.as_ref(), &root, &rel), Some((EntryKind::File, _)))))
+            .is_some_and(|root| matches!(look(self.disk.as_ref(), &root, &rel, false), Some((EntryKind::File, _)))))
     }
 
     fn size(&self, cx: &mut CallCx<'_>, path: &str) -> ApiResult<Option<i64>> {
         let rel = path_ok(path, false)?;
-        Ok(self.mod_root(cx.mod_id).and_then(|root| match look(self.disk.as_ref(), &root, &rel) {
+        Ok(self.mod_root(cx.mod_id).and_then(|root| match look(self.disk.as_ref(), &root, &rel, true) {
             Some((EntryKind::File, s)) => Some(i64::try_from(s).unwrap_or(i64::MAX)),
             _ => None,
         }))
@@ -339,9 +340,9 @@ mod tests {
         let disk = crate::disk::MemDisk::new();
         disk.put("/store/@pin/a~b/data/big.bin", vec![0u8; 6000]);
         let root = Path::new("/store/@pin/a~b");
-        assert_eq!(look(&disk, root, "data/big.bin"), Some((EntryKind::File, 6000)));
-        assert_eq!(look(&disk, root, "data"), Some((EntryKind::Dir, 0)));
-        assert_eq!(look(&disk, root, "data/none.bin"), None);
+        assert_eq!(look(&disk, root, "data/big.bin", true), Some((EntryKind::File, 6000)));
+        assert_eq!(look(&disk, root, "data", true), Some((EntryKind::Dir, 0)));
+        assert_eq!(look(&disk, root, "data/none.bin", true), None);
     }
 
     #[test]

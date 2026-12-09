@@ -56,17 +56,13 @@ impl Loader {
         let mut owner: Vec<Option<usize>> = vec![None; old.len()];
         let mut named: Vec<bool> = vec![true; n];
         for i in 0..n {
-            // (a development mod is this run's alone: the profile's entry for its id is a mod not there, kept as it is)
-            if self.rows[i].dev {
-                named[i] = false;
-                continue;
-            }
             if let Some(e) = (0..old.len()).find(|&e| owner[e].is_none() && old[e].id == self.rows[i].id) {
                 entry[i] = Some(e);
                 owner[e] = Some(i);
             }
-            // (a system mod gets an entry only once the player switched it: until then its manifest's default holds)
-            if self.rows[i].system && entry[i].is_none() && !self.tab_switched(&self.rows[i]) {
+            // (a system mod gets an entry only once the player switched it: until then its manifest's default holds; a
+            // development mod never gets one, it is not the profile's)
+            if (self.rows[i].system && entry[i].is_none() && !self.tab_switched(&self.rows[i])) || self.rows[i].dev {
                 named[i] = false;
             }
         }
@@ -122,12 +118,18 @@ impl Loader {
                 }
             }
         }
-        // (the grants of a development mod's are this run's too: the profile's entry for its id keeps its own)
+        // (a folder mod run linked in is this run's alone: the profile keeps its own entry for that id as it was, and
+        // gets none when it had none)
         let dev: Vec<&str> = self.rows.iter().filter(|r| r.dev).map(|r| r.id.as_str()).collect();
+        out.retain(|m| !dev.contains(&m.id.as_str()) || old.iter().any(|o| o.id == m.id));
         for m in &mut out {
-            if dev.contains(&m.id.as_str()) {
-                continue;
+            if dev.contains(&m.id.as_str())
+                && let Some(o) = old.iter().find(|o| o.id == m.id)
+            {
+                *m = o.clone();
             }
+        }
+        for m in &mut out {
             if let Some((_, g)) = self.granted_now.iter().find(|(id, _)| *id == m.id) {
                 m.set_raw("granted", g.clone());
             }
