@@ -1316,6 +1316,39 @@ export default {
     assert.ok(drawnKeys(game).includes("anisotropic_filtering"), "Back: the Graphics tab");
   },
 
+
+  "search: local exposure follows the Native PsychoV35 selection": async (game: Game, assert: Assert) => {
+    await started(game, menuDecls(game));
+    const found = () => drawnKeys(game).includes("@result:psychov35_local_exposure");
+    const type = async (text: string) => {
+      game.ui.change(input(game, "@search"), text);
+      await game.frames(300);
+      await drawn(game);
+    };
+    game.menu.setRow("hdr", { value: 2 });
+    game.menu.setRow("hdr_tone_mapper", { value: 0 });
+    await reread(game);
+    await type("local exposure");
+    assert.ok(!found(), "Vanilla is excluded from a new search");
+    await type("");
+    game.menu.setRow("hdr_tone_mapper", { value: 1 });
+    await reread(game);
+    await type("local exposure");
+    assert.ok(found(), "Native PsychoV35 is included");
+    game.menu.setRow("hdr_tone_mapper", { value: 0 });
+    await game.frames(300);
+    await drawn(game);
+    assert.ok(!found(), "An open search drops the row after leaving PsychoV35");
+    game.menu.setRow("hdr_tone_mapper", { value: 1 });
+    await game.frames(300);
+    await drawn(game);
+    assert.ok(found(), "An open search adds the row after returning to PsychoV35");
+    game.menu.setRow("hdr", { value: 1 });
+    await game.frames(300);
+    await drawn(game);
+    assert.ok(!found(), "Expanded HDR is excluded even with a saved PsychoV35 selection");
+  },
+
   "search: finds a setting on any page by its name, and takes you to it": async (game: Game, assert: Assert) => {
     await started(game, menuDecls(game));
     assert.notEqual(focusedKey(game), "@search", "the menu's focus starts on a row, not the search");

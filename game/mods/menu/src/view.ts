@@ -20,6 +20,19 @@ const SHOWN_WITH: ReadonlyMap<string, { readonly key: string; readonly any: bool
 /** The links' entries of the layout, by key. */
 const LINKS = new Map([...TABS, ...PAGES].flatMap((p) => p.entries.flatMap((e) => ("link" in e ? [[e.link, e] as const] : []))));
 
+/** What of the rows the page's layout depends on, one character a key: whether it is read and shown, and for a row a
+ *  link shows with, whether it is on. A row's value changing elsewhere leaves it the same, so the page is not laid out
+ *  again; only that row's line is drawn. */
+export function layoutOf(keys: readonly string[]) {
+  return (rows: readonly (SettingsHostRow | null)[]): string => {
+    let out = "";
+    rows.forEach((r, i) => {
+      out += !r ? "-" : !r.shown ? "0" : SHOWN_WITH_ROWS.has(keys[i] ?? "") && r.value === 0 ? "1" : "2";
+    });
+    return out;
+  };
+}
+
 /** The row whose value a line shows: a link's (layout.ts `value`) or a picking button's (PICK_VALUES); undefined none. */
 export function valueKeyOf(d: SettingsHostDecl): string | undefined {
   if (d.kind === "link")
