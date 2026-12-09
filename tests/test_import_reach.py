@@ -45,7 +45,8 @@ def excerpts(memory):
     fast = (ROOT / "gpu/vk/ubo_ssbo_fast.h").read_text(encoding="utf-8")
     types = "\n".join(block(fast, marker) for marker in ("inline uint64_t read_span_heat_cap()", "inline uint64_t read_span_heat_of(")) + "\n"
     # (Pool's msd: a slow link's blocks)
-    types += '#include "%s"\nnamespace msync_diff = mkwvk::msync_diff;\n' % (ROOT / "gpu/vk/msync_diff.h").as_posix()
+    # (the header at file scope: the types go inside the fixture's namespace mkwvk, and it includes standard headers)
+    types += '}  // namespace mkwvk\n#include "%s"\nnamespace mkwvk {\n' % (ROOT / "gpu/vk/msync_diff.h").as_posix()
     types += "\n".join(block(memory, marker) + ";" for marker in ("struct Pool {", "struct GuestPool {"))
     code = ""
     if reach:
