@@ -110,7 +110,7 @@ pub const GROUPS: &[GroupDef] = &[
     },
     story(
         "ocarina_of_time",
-        "Ocarina of Time",
+        "The Ocarina",
         &[step_to("Step_DoorOfTime", "Step05")],
         &[],
         &[],
