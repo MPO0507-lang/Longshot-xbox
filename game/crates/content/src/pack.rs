@@ -783,6 +783,10 @@ fn walk_mut<'n>(n: Option<&'n mut Node>, parts: &[String]) -> Option<&'n mut Nod
 
 /// The parents' chain of a file in the pack, nearest first.
 fn chain_of(pack: &[u8], doc: &Document) -> Vec<Document> {
+    // (a file with no parent: no index of the pack made for it)
+    if str_of(root_child(doc, "$parent")).as_deref().and_then(work_member).is_none() {
+        return Vec::new();
+    }
     chain_of_in(&Index::of(pack), doc)
 }
 
@@ -1395,7 +1399,7 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
         // (a tree that adds nodes: the player's game's schema, what its new nodes are checked by)
         let adds = text.windows(5).any(|w| w == b"\"add\"");
         let schema = if adds { read("schema:ainb") } else { None };
-        let made = ainb::tree(base, &text, schema.as_deref())
+        let made = ainb::tree_in(|m| base_ix.get(m), &text, schema.as_deref())
             .map_err(|e| PackError::Tree { tree: l.reference.clone(), why: e.to_string() })?;
         b.put_file(&l.arg2, made)?;
     }
@@ -1410,7 +1414,7 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
         .iter()
         .map(|(name, data)| Put { name: name.as_str(), data: data.as_slice(), only_replace: false })
         .collect();
-    let out = match sarc::put_read(&arc, &puts, PACK_MAX) {
+    let out = match sarc::put_read(arc, &puts, PACK_MAX) {
         Ok(out) => out,
         Err(sarc::SarcError::TooLarge) => return Err(PackError::PackTooLarge),
         Err(_) => return Err(PackError::PackUnreadable),

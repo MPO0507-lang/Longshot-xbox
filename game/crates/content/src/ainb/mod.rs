@@ -948,6 +948,23 @@ fn format_g(x: f64, precision: usize) -> String {
 /// made, which refuses an `"add"`), then its changes, which may name the new nodes by their ids, then, when it gained
 /// nodes, [`add::check`]. The file, or why (`"add[1] (wait): ..."`, `"patch[0]: ..."`).
 pub fn tree(pack: &[u8], spec: &[u8], schema: Option<&[u8]>) -> Result<Vec<u8>, AinbError> {
+    tree_in(
+        |m| match crate::sarc::find(pack, m.as_bytes()) {
+            Ok(found) if found.len() == 1 => Some(found[0]),
+            _ => None,
+        },
+        spec,
+        schema,
+    )
+}
+
+/// [`tree`] of the pack whose member of a name (when it has that name once) `member` gives: the pack builder's, out
+/// of the pack it read once.
+pub(crate) fn tree_in<'p>(
+    member: impl Fn(&str) -> Option<&'p [u8]>,
+    spec: &[u8],
+    schema: Option<&[u8]>,
+) -> Result<Vec<u8>, AinbError> {
     let s = json::parse(spec).map_err(AinbError::SpecNotJson)?;
     let from = s.get("from").and_then(Json::as_str);
     let name = s.get("name").and_then(Json::as_str);
@@ -959,10 +976,7 @@ pub fn tree(pack: &[u8], spec: &[u8], schema: Option<&[u8]>) -> Result<Vec<u8>, 
     if patch.is_some_and(|p| p.as_array().is_none()) || add.is_some_and(|a| a.as_array().is_none()) {
         return Err(AinbError::NotTreeChanges);
     }
-    let src = match crate::sarc::find(pack, from.as_bytes()) {
-        Ok(found) if found.len() == 1 => found[0],
-        _ => return Err(AinbError::NoMember(from.to_owned())),
-    };
+    let src = member(from).ok_or_else(|| AinbError::NoMember(from.to_owned()))?;
     // (new nodes first, appended: no node of the tree moves)
     let adding = add.filter(|a| a.as_array().is_some_and(|v| !v.is_empty()));
     let grown = match adding {

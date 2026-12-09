@@ -187,7 +187,6 @@ struct Node<'a> {
     at: u32,
 }
 
-#[derive(Clone)]
 struct Arc<'a> {
     v: Vec<Node<'a>>,
     key: u32,
@@ -446,14 +445,14 @@ fn ext_of(name: &[u8]) -> &[u8] {
 /// larger than `base` and the puts together (with each member's padding to its alignment, and an added member's table
 /// entry and name).
 pub fn put(base: &[u8], puts: &[Put<'_>], limit: usize) -> Result<PutOutput, SarcError> {
-    put_read(&Archive::read(base).ok_or(SarcError::Unreadable)?, puts, limit)
+    put_read(Archive::read(base).ok_or(SarcError::Unreadable)?, puts, limit)
 }
 
-/// [`put`] into an archive read before.
-pub fn put_read(base: &Archive<'_>, puts: &[Put<'_>], limit: usize) -> Result<PutOutput, SarcError> {
-    let mut b = base.arc.clone();
+/// [`put`] into an archive read before (taken: its nodes are the new archive's, not copied).
+pub fn put_read(base: Archive<'_>, puts: &[Put<'_>], limit: usize) -> Result<PutOutput, SarcError> {
+    let Archive { arc: mut b, len } = base;
     let mut status = vec![PutStatus::Not; puts.len()];
-    let mut inputs = base.len as u64 + puts.iter().map(|q| q.data.len() as u64).sum::<u64>();
+    let mut inputs = len as u64 + puts.iter().map(|q| q.data.len() as u64).sum::<u64>();
     let mut added: Vec<Node<'_>> = Vec::new();
     let mut changed = 0;
     for (i, q) in puts.iter().enumerate() {
