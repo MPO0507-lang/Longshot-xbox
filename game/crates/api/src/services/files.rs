@@ -157,7 +157,8 @@ fn look(disk: &dyn Disk, root: &Path, rel: &str, sized: bool) -> Option<(EntryKi
         }
         if last {
             // (the disk's size: a store mod's or a system mod's file is in no folder of the real disk)
-            let size = if sized && k == EntryKind::File { disk.meta(&at).map_or(0, |(s, _)| s) } else { 0 };
+            // (no size from the disk: nothing, not a file of 0 bytes a read would be charged nothing for)
+            let size = if sized && k == EntryKind::File { disk.meta(&at)?.0 } else { 0 };
             return (k != EntryKind::Other).then_some((k, size));
         }
     }
@@ -343,6 +344,16 @@ mod tests {
         assert_eq!(look(&disk, root, "data/big.bin", true), Some((EntryKind::File, 6000)));
         assert_eq!(look(&disk, root, "data", true), Some((EntryKind::Dir, 0)));
         assert_eq!(look(&disk, root, "data/none.bin", true), None);
+        // (and through the service, as a mod calls it)
+        let disk = Arc::new(disk);
+        let s = Services::for_tests(disk);
+        let id = ModId::new("a/b");
+        s.set_mod_root(&id, Some(root.to_path_buf()));
+        let main = game_sites::MainThread::for_tests();
+        let mut host = crate::services::together::tests::Host::new();
+        let mut cx = CallCx::on_main(&main, &id, &mut host);
+        assert_eq!(s.size(&mut cx, "data/big.bin").unwrap(), Some(6000));
+        assert!(s.exists(&mut cx, "data/big.bin").unwrap());
     }
 
     #[test]
