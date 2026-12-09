@@ -681,7 +681,7 @@ static const MkwVkHost vk_host = {
     .nvn_gpu_snapshot = nvn_gpu_snapshot,   /* (version 103, longshot: and read by a copy that holds the mapping, commits nothing) */
 };
 
-static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */
+static const MkwVkRenderer *vk;   /* the back end that started: Vulkan, or Direct3D 12 with RX_D3D12=1 (the same table) */
 static HMODULE vk_module;   /* (the last back end loaded: rx_close_asked) */
 /* (longshot) its mkwvk_texture_decode (hos_texture_decode), set once the module is loaded: before its start, which can take
    minutes (the shaders prepared) */
@@ -750,8 +750,10 @@ static void flush_early(void) {
     ReleaseSRWLockExclusive(&early_lock);
 }
 
-/* dll: longshot_vk.dll (longshot_vk.so on Linux), the Vulkan back end: one export */
+/* dll: longshot_vk.dll (longshot_vk.so on Linux), the Vulkan back end: one export. (longshot) Or longshot_d3d12.dll, the
+   Direct3D 12 back end, after whose failure Vulkan starts (rx_start): its lines say what failed, not that nothing is drawn */
 static const MkwVkRenderer *load_vulkan(const char *dll) {
+    const char *then = strcmp(dll, "longshot_d3d12.dll") ? ": nothing is drawn" : "";   /* (what a failure leaves) */
     char path[MAX_PATH];
     const DWORD n = GetModuleFileNameA(NULL, path, MAX_PATH);
     char *slash = n ? (strrchr(path, '\\') ? strrchr(path, '\\') : strrchr(path, '/')) : NULL;   /* (linux: '/') */
@@ -760,7 +762,7 @@ static const MkwVkRenderer *load_vulkan(const char *dll) {
     HMODULE m = LoadLibraryA(path);
     if (!m) {
 #ifdef _WIN32
-        hos_log("rx: %s did not load (%lu): nothing is drawn", path, GetLastError());
+        hos_log("rx: %s did not load (%lu)%s", path, GetLastError(), then);
 #else   /* (why, as dlerror() said: a missing file, a glibc too old, a wrong ELF class. The line names the file
            LoadLibraryA opened, longshot_vk.so, and drops dlerror()'s leading "<that file>: ", so the path, home folder
            included, is in it once. wgr_start draws nothing) */
@@ -769,7 +771,7 @@ static const MkwVkRenderer *load_vulkan(const char *dll) {
         const char *why = hos_load_error();
         const size_t n_path = strlen(path);
         if (!strncmp(why, path, n_path) && !strncmp(why + n_path, ": ", 2)) why += n_path + 2;
-        hos_log("rx: %s did not load (%s): nothing is drawn", path, why);
+        hos_log("rx: %s did not load (%s)%s", path, why, then);
 #endif
         return NULL;
     }
@@ -778,23 +780,43 @@ static const MkwVkRenderer *load_vulkan(const char *dll) {
     (void)InterlockedExchangePointer((PVOID *)&texture_decoder, (void *)GetProcAddress(m, "mkwvk_texture_decode"));   /* (longshot) */
     mkwvk_init_fn init = (mkwvk_init_fn)(void *)GetProcAddress(m, "mkwvk_init");
     if (!init) {
-        hos_log("rx: %s has no mkwvk_init: nothing is drawn", path);
+        hos_log("rx: %s has no mkwvk_init%s", path, then);
         return NULL;
     }
     const MkwVkRenderer *r = init(&vk_host);
     if (!r) {
-        hos_log("rx: mkwvk_init returned NULL: nothing is drawn");
+        hos_log("rx: mkwvk_init returned NULL%s", then);
         return NULL;
     }
     if (r->version != MKWVK_API_VERSION) {
-        hos_log("rx: mkwvk_init version mismatch (%u vs %u): nothing is drawn", r->version, MKWVK_API_VERSION);
+        hos_log("rx: mkwvk_init version mismatch (%u vs %u)%s", r->version, MKWVK_API_VERSION, then);
         return NULL;
     }
     return r;
 }
 
 int rx_start(void *hwnd) {
-    /* (longshot: Vulkan, the only renderer; RX_BACKEND, which once picked the WebGPU one, is not read) */
+#ifdef _WIN32
+    /* (longshot) RX_D3D12=1: the Direct3D 12 back end (longshot_d3d12.dll beside the executable, docs/d3d12.md) in place of
+       Vulkan, which starts instead when that DLL is missing or does not start. HOS_D3D12=1 the same, where RX_D3D12 is unset:
+       the Test Farm's scenarios set only RX_VK_, HOS_ and LONGSHOT_ names */
+    const char *d3d12 = getenv("RX_D3D12");
+    if (!d3d12) d3d12 = getenv("HOS_D3D12");
+    if (d3d12 && d3d12[0] == '1') {
+        const MkwVkRenderer *d = load_vulkan("longshot_d3d12.dll");
+        /* (the crash report's renderer, as Vulkan's below: before start(), which makes the swapchain and starts Intel XeSS
+           and the shader preparation. A start that fails is followed by Vulkan's line, the last, which the report reads) */
+        if (d) hos_log("report: renderer Direct3D 12");
+        if (d && d->start(hwnd)) {
+            vk = d;
+            hos_log("rx: renderer: Direct3D 12 (longshot_d3d12.dll)");
+            flush_early();
+            return 1;
+        }
+        hos_log("rx: the Direct3D 12 back end did not start: Vulkan instead");
+    }
+#endif
+    /* (longshot: Vulkan, the renderer; RX_BACKEND, which once picked the WebGPU one, is not read) */
     const char *dll = "longshot_vk.dll";
     const MkwVkRenderer *r = load_vulkan(dll);
     /* (the crash report's renderer: builder/crates/crash/src/facts.rs reads it. Before start(), which prepares the shaders: a crash in there

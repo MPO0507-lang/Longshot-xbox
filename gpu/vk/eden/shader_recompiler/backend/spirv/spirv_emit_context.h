@@ -258,6 +258,17 @@ public:
 
     std::array<UniformDefinitions, Info::MAX_CBUFS> cbufs{};
     std::array<StorageDefinitions, Info::MAX_SSBOS> ssbos{};
+    // (longshot, mma_layout.h storage_search_loop) StorageArrayMode: the singles are one array variable per typed view, which
+    // ssbos[] then holds for each of them; a single is reached only through SsboStruct and SsboChain, never ssbos[] itself
+    bool ssbo_array_mode{};
+    /// Storage buffer `index`'s block (a pointer to its struct) in that view, for OpArrayLength and the CAS functions
+    Id SsboStruct(size_t index, Id StorageDefinitions::*member);
+    /// OpAccessChain(result_type, storage buffer `index`'s block, rest...): through the array, index first, in array mode
+    Id SsboChain(size_t index, Id StorageDefinitions::*member, Id result_type, std::span<const Id> rest);
+    template <typename... Ts>
+    Id SsboChain(size_t index, Id StorageDefinitions::*member, Id result_type, Ts&&... rest) {
+        return SsboChain(index, member, result_type, std::span<const Id>({rest...}));
+    }
     std::vector<TextureBufferDefinition> texture_buffers;
     std::vector<ImageBufferDefinition> image_buffers;
     std::vector<TextureDefinition> textures;
@@ -310,6 +321,7 @@ public:
     u32 guest_pages_member_index{};   // (longshot: GUEST_PAGES_PUSH_OFFSET's member, compute only)
     bool wants_guest_pages{};
     Id probe_log{};   // (EvilOOT, RX_VK_BLOCK_PROBE: the miss log's U32 storage buffer, per-block entry counters at word 128+)
+    size_t probe_log_index{};   // (its descriptor: emit_spirv.cpp reaches it through SsboChain)
     u32 mesh_first_member_index{};    // (longshot: MESH_FIRST_PUSH_OFFSET's member, task programs)
     bool wants_mesh_first{};
     Id mesh_first_block_pointer{};    // (a PhysicalStorageBuffer pointer to a block of one u32, and to its member)
@@ -339,6 +351,7 @@ public:
     Id decrement_cas_shared{};
     Id decrement_cas_ssbo{};
     Id f32_add_cas{};
+    Id f32_add_combined{};   // (longshot) f32_add_cas behind the subgroup's sum (CombinedF32Add), where the profile asks
     bool native_f32_add{};   // (longshot) the float adds are OpAtomicFAddEXT, not f32_add_cas (DefineStorageBuffers)
     Id f16x2_add_cas{};
     Id f16x2_min_cas{};
@@ -454,6 +467,26 @@ public:
     std::array<Id, 2> mesh_outputs_marker{};
     bool mesh_zero_outputs_marker{};   ///< (longshot) OpStore(zero, zero): OpSetMeshOutputsEXT 0 0 where a branch has no target
     std::array<Id, 4> mesh_tasks_marker{};
+    /// (longshot) profile.group_f32_adds in a stage that has it (DefineGroupF32Adds): a slot of workgroup memory for each
+    /// float add in the code (StorageAtomicAddF32, in the syntax list's order), keys[j] the word index + 1 its first add
+    /// claimed (0: none yet) and sums[j] the bits of the workgroup's sum. An add to another word than its slot's takes the
+    /// storage buffer's loop at once. Emitted: the slots zeroed and a group barrier in a block of its own at the top of the
+    /// entry point, then the program's body inside a loop that runs once (EmitGroupF32Start). Each return leaves that loop
+    /// (EmitGroupF32Return: the last through its continue block), and after it, where every invocation arrives, come a group
+    /// barrier, the first invocation's loops and the one return (EmitGroupF32End)
+    struct GroupF32Adds {
+        bool active{};
+        u32 next{};                  ///< (the next add's slot: EmitStorageAtomicAddF32)
+        std::vector<u32> bindings;   ///< (each slot's storage buffer)
+        std::vector<Id> adds;        ///< (each slot's add: (word index, value, buffer) -> f32, the subgroup's sum first)
+        Id keys{}, sums{};           ///< (Workgroup u32[slots])
+        Id word_pointer{};           ///< (Workgroup u32 pointer)
+        Id local_index{};            ///< (LocalInvocationIndex)
+        Id header{}, continue_label{}, merge{};   ///< (the loop that runs once)
+    } group_f32;
+    void EmitGroupF32Start(Id first);
+    void EmitGroupF32Return(bool last);
+    void EmitGroupF32End();
 
     // (longshot) a GPU without VK_EXT_mesh_shader: Task and Mesh are compute shaders. Their stage buffer outputs go to
     // the payload, map and record buffers, pushed as device addresses; a generated vertex stage reads the records.
@@ -519,6 +552,7 @@ private:
     void DefineConstantBuffers(const Info& info, u32& binding);
     void DefineConstantBufferIndirectFunctions(const Info& info);
     void DefineStorageBuffers(const Info& info, u32& binding);
+    void DefineGroupF32Adds(const IR::Program& program);
     void DefineTextureBuffers(const Info& info, u32& binding);
     void DefineImageBuffers(const Info& info, u32& binding);
     void DefineTextures(const Info& info, u32& binding, u32& scaling_index);

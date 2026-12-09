@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <span>
+#include <stdexcept>
+#include <string>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -143,6 +145,8 @@ Id TypeId(const EmitContext& ctx, IR::Type type) {
 
 void Traverse(EmitContext& ctx, IR::Program& program) {
     IR::Block* current_block{};
+    bool group_started{};   // (longshot: GroupF32Adds' start emitted, in the first block)
+    u32 loop_depth{};       // (longshot: the program's loops around the node, for GroupF32Adds' unreachable ends)
     // (EvilOOT, RX_VK_BLOCK_PROBE=1 with RX_VK_MISS_LOG=1 and RX_VK_MISS_LOG_PROG=<key>: each block's entries counted, by
     // invocation, in the miss log's words 128 + the block's index in program.blocks: IR::DumpProgram's "Block $n")
     static const bool probe_env{std::getenv("RX_VK_BLOCK_PROBE") != nullptr};
@@ -159,14 +163,18 @@ void Traverse(EmitContext& ctx, IR::Program& program) {
                 ctx.OpBranch(label);
             }
             current_block = node.data.block;
+            if (ctx.group_f32.active && !group_started) {   // (longshot) GroupF32Adds' slots zeroed and its loop, first of all
+                group_started = true;
+                ctx.EmitGroupF32Start(label);
+            }
             ctx.AddLabel(label);
             bool probed{!probe};
             for (IR::Inst& inst : node.data.block->Instructions()) {
                 if (!probed && inst.GetOpcode() != IR::Opcode::Phi) {   // (after the phis: they must lead the block)
                     probed = true;
                     const u32 at{128U + std::min<u32>(block_index(node.data.block), 4000U)};
-                    const Id counter{ctx.OpAccessChain(ctx.storage_types.U32.element, ctx.probe_log, ctx.u32_zero_value,
-                                                       ctx.Const(at))};
+                    const Id counter{ctx.SsboChain(ctx.probe_log_index, &StorageDefinitions::U32, ctx.storage_types.U32.element,
+                                                   ctx.u32_zero_value, ctx.Const(at))};
                     ctx.OpAtomicIAdd(ctx.U32[1], counter, ctx.Const(static_cast<u32>(spv::Scope::Device)), ctx.u32_zero_value,
                                      ctx.Const(1U));
                 }
@@ -177,7 +185,12 @@ void Traverse(EmitContext& ctx, IR::Program& program) {
                         continue;
                     }
                 }
-                EmitInst(ctx, &inst);
+                try {
+                    EmitInst(ctx, &inst);
+                } catch (const std::runtime_error& e) {
+                    // (longshot) sirit's errors name the IR instruction they came from (an operand with no definition)
+                    throw std::runtime_error(std::string(e.what()) + " in " + std::string(IR::NameOf(inst.GetOpcode())));
+                }
             }
             break;
         }
@@ -197,6 +210,7 @@ void Traverse(EmitContext& ctx, IR::Program& program) {
 
             ctx.OpLoopMerge(endloop_label, continue_label, spv::LoopControlMask::MaskNone);
             ctx.OpBranch(body_label);
+            ++loop_depth;
             break;
         }
         case IR::AbstractSyntaxNode::Type::Break: {
@@ -231,9 +245,14 @@ void Traverse(EmitContext& ctx, IR::Program& program) {
             const Id loop_header_label{node.data.repeat.loop_header->Definition<Id>()};
             const Id merge_label{node.data.repeat.merge->Definition<Id>()};
             ctx.OpBranchConditional(cond, loop_header_label, merge_label);
+            loop_depth -= loop_depth ? 1 : 0;
             break;
         }
         case IR::AbstractSyntaxNode::Type::Return:
+            if (ctx.group_f32.active) {   // (longshot) out of GroupF32Adds' loop, to its end (DefineGroupF32Adds)
+                ctx.EmitGroupF32Return(&node == &program.syntax_list.back());
+                break;
+            }
             ctx.OpReturn();
             break;
         case IR::AbstractSyntaxNode::Type::Unreachable:
@@ -245,6 +264,8 @@ void Traverse(EmitContext& ctx, IR::Program& program) {
                 ctx.OpStore(ctx.u32_zero_value, ctx.u32_zero_value);
                 ctx.mesh_zero_outputs_marker = true;
                 ctx.OpReturn();
+            } else if (ctx.group_f32.active && loop_depth == 0) {   // (longshot) out of GroupF32Adds' loop, as a return
+                ctx.EmitGroupF32Return(false);
             } else {
                 ctx.OpUnreachable();
             }
@@ -253,6 +274,9 @@ void Traverse(EmitContext& ctx, IR::Program& program) {
         if (node.type != IR::AbstractSyntaxNode::Type::Block) {
             current_block = nullptr;
         }
+    }
+    if (ctx.group_f32.active) {   // (longshot) GroupF32Adds' end, after the program's code: its barrier, sums and return
+        ctx.EmitGroupF32End();
     }
 }
 
