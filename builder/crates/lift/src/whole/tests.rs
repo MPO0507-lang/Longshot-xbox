@@ -209,7 +209,10 @@ fn a_back_edge_poll_on_a_loop_through_tail_calls_survives_the_lift_s_passes() {
     assert_eq!(thunk_calls(&b), 0, "{b}");
     assert_eq!(thunk_calls(&c), 0, "a back edge on the way to a return loses its poll:\n{c}");
     assert!(
-        log.contains("lift: back-edge polls: 1 of 2 cleared (on no loop), 1 kept on no loop for a way out"),
+        log.contains("lift: back-edge polls, in the ")
+            && log.contains(
+                "units made now (not those kept from before): 1 of 2 cleared (on no loop), 1 kept on no loop"
+            ),
         "{log}"
     );
     if let Some(cc) = clang() {
@@ -380,6 +383,9 @@ fn without_the_texts_kept_a_unit_s_text_is_made_when_asked_the_same_as_its_file(
             let file = std::fs::read_to_string(kept.gen_dir.join(format!("{}.ll", u.name))).unwrap();
             assert_eq!(texts.text(&format!("{}.ll", u.name)).unwrap(), file);
         }
+        // (the log's line of the units made as the compile asked: the lift itself made none, so said nothing)
+        let note = texts.polls_note().unwrap_or_default();
+        assert!(note.starts_with("lift: back-edge polls, in the 2 units made now"), "{note}");
         texts.finish().unwrap();
     }
     assert!(texts_not_of_this_lift(&o));

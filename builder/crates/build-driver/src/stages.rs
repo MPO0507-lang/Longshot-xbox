@@ -252,6 +252,9 @@ impl LiftTexts {
         if let Some(note) = self.0.fp_native_note() {
             r.log(note);
         }
+        if let Some(note) = self.0.polls_note() {
+            r.log(note);
+        }
         if let Err(e) = self.0.finish() {
             r.log(format!("lift: the units' list not updated ({e}): the next build makes those units' texts again"));
         }

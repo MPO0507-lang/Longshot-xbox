@@ -470,7 +470,6 @@ struct Made {
     counted: Vec<profile::Counted>,
     marks: passes::MarkStats,
     simplified: passes::SimplifyStats,
-    polls: passes::PollStats,
     /// The functions split, and the pieces they were split into.
     split: usize,
     pieces: usize,
@@ -514,6 +513,8 @@ pub struct Session {
     fp_nan_mid: Mutex<(sem::NanMidStats, BTreeSet<String>)>,
     /// What [`sem::native`] did in the units made so far, and those units (as `fp_nan_mid`).
     fp_native: Mutex<(sem::NativeStats, BTreeSet<String>)>,
+    /// What [`passes::prune_polls`] did in the units made so far, and those units (as `fp_nan_mid`).
+    polls: Mutex<(passes::PollStats, BTreeSet<String>)>,
 }
 
 impl Session {
@@ -578,6 +579,7 @@ impl Session {
             key,
             fp_nan_mid: Mutex::new(Default::default()),
             fp_native: Mutex::new(Default::default()),
+            polls: Mutex::new(Default::default()),
         };
         let program = s.program();
         let key_of = |entry: u64| -> String {
@@ -680,6 +682,23 @@ impl Session {
             sums.0.plain,
             sums.0.fpcr_writes,
             sem::NATIVE_FPCR_HOOK
+        ))
+    }
+
+    /// What [`passes::prune_polls`] did in the units made so far, as the log says it (None: no unit was made).
+    fn polls_note(&self) -> Option<String> {
+        let sums = self.polls.lock().unwrap_or_else(|p| p.into_inner());
+        if sums.1.is_empty() {
+            return None;
+        }
+        let s = sums.0;
+        Some(format!(
+            "lift: back-edge polls, in the {} units made now (not those kept from before): {} of {} cleared (on no \
+             loop), {} kept on no loop for a way out that may come back",
+            sums.1.len(),
+            s.pruned,
+            s.polled,
+            s.kept_for_exits
         ))
     }
 
@@ -792,10 +811,16 @@ impl Session {
                 sums.0 += native;
             }
         }
+        {
+            let mut sums = self.polls.lock().unwrap_or_else(|p| p.into_inner());
+            if sums.1.insert(unit.name.clone()) {
+                sums.0 += polls;
+            }
+        }
         let counted = m.counted().to_vec();
         let functions = m.len();
         let text = m.finish();
-        Ok(Made { text, sizes, functions, counted, marks, simplified, polls, split, pieces, unsupported })
+        Ok(Made { text, sizes, functions, counted, marks, simplified, split, pieces, unsupported })
     }
 
     /// The text of the unit whose file is `name` (`lifted_*.ll`), made now, and its line in `units.txt`.
@@ -875,6 +900,12 @@ impl Texts {
         self.session.get()?.as_ref().ok()?.fp_native_note()
     }
 
+    /// What [`passes::prune_polls`] did in the units whose texts were made, for the build's log (None: no unit was
+    /// made).
+    pub fn polls_note(&self) -> Option<String> {
+        self.session.get()?.as_ref().ok()?.polls_note()
+    }
+
     /// `units.txt` with the units made since noted: their content keys, sizes and costs (nothing when none were made).
     pub fn finish(&self) -> Result<()> {
         let made = std::mem::take(&mut *self.made.lock().unwrap_or_else(|p| p.into_inner()));
@@ -901,7 +932,6 @@ struct Done {
     counted: Vec<profile::Counted>,
     marks: passes::MarkStats,
     simplified: passes::SimplifyStats,
-    polls: passes::PollStats,
     /// The functions split, and the pieces they were split into.
     split: usize,
     pieces: usize,
@@ -920,8 +950,8 @@ fn write_unit(s: &Session, previous: &BTreeMap<String, Listed>, unit: &Unit) -> 
     if !same {
         fsx::write_atomic(&path, made.text.as_bytes())?;
     }
-    let Made { counted, marks, simplified, polls, split, pieces, unsupported, .. } = made;
-    Ok(Done { listed, written: !same, counted, marks, simplified, polls, split, pieces, unsupported })
+    let Made { counted, marks, simplified, split, pieces, unsupported, .. } = made;
+    Ok(Done { listed, written: !same, counted, marks, simplified, split, pieces, unsupported })
 }
 
 /// The hashes the switched functions are looked up by in the profile `p`: each one's own (the lift's image, every
@@ -1118,7 +1148,6 @@ pub fn run_with(o: &LiftOptions, r: &Reporter) -> Result<(LiftOutcome, Option<Ar
     });
     let mut map: BTreeMap<String, Vec<profile::Counted>> = BTreeMap::new();
     let (mut marks, mut simplified) = (passes::MarkStats::default(), passes::SimplifyStats::default());
-    let mut polls = passes::PollStats::default();
     let mut all = kept;
     let mut units_written = 0;
     let (mut split, mut pieces) = (0usize, 0usize);
@@ -1130,7 +1159,6 @@ pub fn run_with(o: &LiftOptions, r: &Reporter) -> Result<(LiftOutcome, Option<Ar
         }
         marks += d.marks;
         simplified += d.simplified;
-        polls += d.polls;
         units_written += usize::from(d.written);
         split += d.split;
         pieces += d.pieces;
@@ -1210,12 +1238,14 @@ pub fn run_with(o: &LiftOptions, r: &Reporter) -> Result<(LiftOutcome, Option<Ar
             simplified.dead_writes,
             simplified.dead_values
         ));
-        // (passes::prune_polls: a back edge's poll kept only on a loop of its function, or where its target can leave
-        // the function by a way that may come back in at the same stack depth)
-        r.log(format!(
-            "lift: back-edge polls: {} of {} cleared (on no loop), {} kept on no loop for a way out that may come back",
-            polls.pruned, polls.polled, polls.kept_for_exits
-        ));
+    }
+    // (passes::prune_polls: a back edge's poll kept only on a loop of its function, or where its target can leave the
+    // function by a way that may come back in at the same stack depth. A lift whose texts are made as the compile asks
+    // for them makes none here: LiftTexts::note logs the line after the compile)
+    if units_lifted > 0
+        && let Some(note) = s.polls_note()
+    {
+        r.log(note);
     }
     if units_lifted > 0
         && let Some(note) = s.fp_nan_mid_note()
