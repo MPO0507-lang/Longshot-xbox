@@ -198,8 +198,15 @@ impl Net for Edge<'_> {
     }
 
     fn text_within(&self, url: &str, max: u64, seconds: u64) -> Result<String, NetError> {
-        if self.enabled && list_cdn_of(url).is_some() {
-            return self.text(url, max);
+        // (the deadline on each try: the edge's, then the forge's)
+        if self.enabled
+            && let Some(cdn) = list_cdn_of(url)
+        {
+            match self.inner.text_within(&cdn, max, seconds) {
+                Ok(t) => return Ok(t),
+                Err(e) if e.cancelled => return Err(e),
+                Err(e) => (self.said)(format!("git-cdn.magicbean.dev failed ({}): trying git.magicbean.dev", e.text)),
+            }
         }
         self.inner.text_within(url, max, seconds)
     }
@@ -534,12 +541,20 @@ impl<'a> Forge<'a> {
             return Err(FetchError::new("release_refused", format!("{} is larger than expected", file.name)));
         }
         let good = |b: &Vec<u8>| b.len() as u64 == file.size && crate::sha256_hex(b) == file.sha256;
-        let mut bytes = self.small(&file.url, file.size, &file.name);
-        // (the mirror's copy unreadable or not the signed file: the forge's)
+        let bytes = self.small(&file.url, file.size, &file.name);
+        // (the mirror's copy unreadable or not the signed file: the forge's. Its size from the mirror's list may be
+        // the stale one, so the forge's copy is taken up to `max` and judged by the signed SHA-256 alone)
         if let Some(forge) = forge_of(&file.url)
             && bytes.as_ref().map_or_else(|e| e.code != "cancelled", |b| !good(b))
         {
-            bytes = self.small(&forge, file.size, &file.name);
+            let bytes = self.small(&forge, max, &file.name)?;
+            if crate::sha256_hex(&bytes) != file.sha256 {
+                return Err(FetchError::new(
+                    "release_refused",
+                    format!("{} is not the file its release names (SHA-256)", file.name),
+                ));
+            }
+            return Ok(bytes);
         }
         let bytes = bytes?;
         if !good(&bytes) {
@@ -662,6 +677,44 @@ mod tests {
         assert_eq!(forge.by_tag("v3.0.0").unwrap().tag, "v3.0.0");
         forge.still_published("v3.0.0").unwrap();
         assert_eq!(net.asked.borrow().len(), 2); // (the list and the tag: no confirmation)
+    }
+
+    #[test]
+    fn with_a_cdn_switch_every_request_is_git_magicbean_dev_s() {
+        // (as fetch_cmd builds them: the edge and the mirror each by the environment)
+        let api = "https://git.magicbean.dev/api/v1/repos/MagicBeanDev/Longshot/releases?limit=50&page=1";
+        let one = r#"[{"tag_name":"v4.1.0","draft":false,"prerelease":false,"assets":[]}]"#;
+        let cancel = Cancel::default();
+        for name in ["LONGSHOT_NO_CDN", "LONGSHOT_LAUNCHER_NO_CDN"] {
+            let get = |k: &str| (k == name).then(|| "1".to_string());
+            let net = fake(&[(LIST, Ok(one)), (api, Ok(one))], &[]);
+            let said = |_: String| {};
+            let edge = Edge { inner: &net, enabled: Edge::enabled_by(&get), said: &said };
+            let forge =
+                Forge::new(&edge, vec![], &cancel, Path::new("/nonexistent")).with_mirror(mirror_enabled_by(&get));
+            forge.list().unwrap();
+            forge.still_published("v4.1.0").unwrap();
+            assert_eq!(*net.asked.borrow(), [api], "{name}");
+        }
+    }
+
+    #[test]
+    fn the_forge_s_copy_is_judged_by_its_signed_sha_256_not_a_stale_listed_size() {
+        let mirror = "https://releases.magicbean.dev/MagicBeanDev/Longshot/releases/download/v4.1.0/m.json";
+        let edge = "https://git-cdn.magicbean.dev/MagicBeanDev/Longshot/releases/download/v4.1.0/m.json";
+        let good = b"the signed manifest".to_vec();
+        let net = fake(&[], &[(mirror, b"stale"), (edge, &good)]);
+        let said = |_: String| {};
+        let e = Edge { inner: &net, enabled: true, said: &said };
+        let cancel = Cancel::default();
+        let dir = std::env::temp_dir().join(format!("forge-stale-size-test-{}", std::process::id()));
+        let forge = Forge::new(&e, vec![], &cancel, &dir);
+        // (the mirror's list gave the stale copy's size)
+        let file = FileRef { name: "m.json".into(), url: mirror.into(), sha256: crate::sha256_hex(&good), size: 5 };
+        assert_eq!(forge.fetch_small(&file, 1 << 20).unwrap(), good);
+        let bad = FileRef { sha256: crate::sha256_hex(b"other"), ..file };
+        assert!(forge.fetch_small(&bad, 1 << 20).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
