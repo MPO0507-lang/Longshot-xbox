@@ -480,8 +480,9 @@ pub struct Loader {
     unsaved: bool,
     /// The trust file's writer, off the frame ([`Loader::trust_keep`]): made at its first change.
     trust_saver: Option<TrustSaver>,
-    /// The mods whose last change of the trust file could not be kept: the Mods tab says so.
-    trust_failed: Vec<String>,
+    /// The mods whose change of the trust file could not be kept, with the permissions it changed: the Mods tab says so
+    /// until the file holds what a later change asks of those permissions.
+    trust_failed: Vec<(String, Vec<String>)>,
     /// The changes of the trust file asked and not answered yet, the newest of each mod's copy's key (its
     /// [`copy_key`], key, value, its sequence): what the next change of that copy compares with while one is on its
     /// way. None: the file, as the loader last read it.
@@ -2640,7 +2641,7 @@ impl Loader {
         }
         if saved == TrustSaved::Stale {
             // (a replacement's entry left as it is)
-            self.trust_failed.retain(|f| f != id);
+            self.trust_failed.retain(|f| f.0 != id);
         } else if saved == TrustSaved::Kept {
             // (said no longer once the file holds what the change asked for, below: one made behind a change not kept
             // makes only what it changed, and leaves that one's in the file)
@@ -2652,8 +2653,24 @@ impl Loader {
             // (a confined game's widening is the builder's to refuse, by design: its yes lasts the run, as it says)
             let (before, wanted) = (trust::names(&job.before), trust::names(&job.value));
             let widens = before.iter().all(|n| wanted.contains(n));
-            if !(job.confined && widens) && !self.trust_failed.iter().any(|f| f == id) {
-                self.trust_failed.push(id.to_owned());
+            if !(job.confined && widens) {
+                // (the permissions it changed, which the file may not hold as asked)
+                let changed: Vec<String> = before
+                    .iter()
+                    .filter(|n| !wanted.contains(n))
+                    .chain(wanted.iter().filter(|n| !before.contains(n)))
+                    .cloned()
+                    .collect();
+                match self.trust_failed.iter_mut().find(|f| f.0 == id) {
+                    Some(f) => {
+                        for n in changed {
+                            if !f.1.contains(&n) {
+                                f.1.push(n);
+                            }
+                        }
+                    }
+                    None => self.trust_failed.push((id.to_owned(), changed)),
+                }
             }
             // (a newer change of the copy is on its way, made from this one's value: one more after it, from what this one
             // was asked from to the latest, so what this one changed is made. Even when the latest is this one's list
@@ -2687,23 +2704,25 @@ impl Loader {
             Some(text) => self.trust_seen(text.as_deref()),
             None => self.reread_trust(),
         }
-        if saved == TrustSaved::Kept && self.trust_failed.iter().any(|f| f == id) {
-            // (a change not kept earlier is said until the file holds what the mod was asked to have: its entry's list
-            // the kept change's, whatever their order)
-            let mut asked = trust::names(&job.value);
-            let mut holds = trust::entry(&self.trust, id, &job.from)
+        if saved == TrustSaved::Kept
+            && let Some(at) = self.trust_failed.iter().position(|f| f.0 == id)
+        {
+            // (a change not kept earlier is said until the file holds what this one asks of the permissions it changed:
+            // a grant another program added meanwhile, an Accept's exefs, is not one of them)
+            let asked = trust::names(&job.value);
+            let holds = trust::entry(&self.trust, id, &job.from)
                 .and_then(|e| e.raw("granted"))
                 .map(trust::names)
                 .unwrap_or_default();
-            asked.sort();
-            holds.sort();
-            if job.key != "granted" || asked == holds {
-                self.trust_failed.retain(|f| f != id);
+            let unmade: Vec<String> =
+                self.trust_failed[at].1.iter().filter(|n| asked.contains(n) != holds.contains(n)).cloned().collect();
+            if job.key != "granted" || unmade.is_empty() {
+                self.trust_failed.remove(at);
             } else {
                 log(&format!(
-                    "mods: {id}: the trust file holds {holds:?} of its unsafe permissions, not the {asked:?} asked: an \
-                     earlier change was not kept"
+                    "mods: {id}: the trust file does not hold what was asked of {unmade:?}: an earlier change was not kept"
                 ));
+                self.trust_failed[at].1 = unmade;
             }
         }
         self.tab_dirty = true;

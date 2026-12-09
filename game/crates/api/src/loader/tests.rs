@@ -4581,7 +4581,7 @@ fn a_revocation_never_kept_is_said_after_a_later_change_is_kept() {
     assert_eq!(l.trust_close(std::time::Duration::from_secs(5)), 0);
     let kept_write = trust_entry(&mem, "a/peek", dir).1.is_some_and(|g| g.contains("memory.write"));
     assert!(
-        !kept_write || l.trust_failed.iter().any(|f| f == "a/peek"),
+        !kept_write || l.trust_failed.iter().any(|f| f.0 == "a/peek"),
         "memory.write still in the file, and the tab says nothing: {:?}",
         mem.text("/p/trust.json")
     );
@@ -4625,7 +4625,7 @@ fn a_change_made_again_clears_the_note_though_another_grant_was_added_meanwhile(
         }
         assert!(l.trust_queued.is_empty(), "answered");
     };
-    let said = |l: &Loader| l.trust_failed.iter().any(|f| f == "a/peek");
+    let said = |l: &Loader| l.trust_failed.iter().any(|f| f.0 == "a/peek");
     // (memory.write taken back, its write refused: said)
     locks.refuse_at.store(1, std::sync::atomic::Ordering::Relaxed);
     l.tab().edit(Edit::Permission { id: "a/peek".into(), name: "memory.write".into(), on: false });
