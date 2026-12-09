@@ -9,19 +9,25 @@ The catalogue is one file shipped with Longshot (`game/crates/progress/data/cata
 launcher alike (its `save-progress` op reads a save slot's file with the same code: [mod ops](../dev/reference/mod-ops.md)),
 so a line's state is the same in both. The game works the states out once for every mod that asks.
 
+The file names each placement (a chest, a Piece of Heart, a Gold Skulltula) by its map, its actor and its rank among
+that actor's placements there, never by its id: ids are the game's data. Both readers turn those into ids from the
+player's own game files: the game at the first ask of the run (a call, or a listener of `changed`), on a thread of its
+own, in a fraction of a second. So `catalogue()` and `details()` return promises, and `states()` is null until then. A
+placement a game lacks (a map a mod changed) leaves its line never done, with no `placements`; the log names it.
+
 ## The catalogue
 
 ```ts
 import { catalogue, text } from "longshot/progress";
 
-const lines = catalogue();
+const lines = await catalogue();
 for (const l of lines) {
   // l.id: "chest.forest_temple.boss_key_chest", l.kind: "chest", l.area: "ForestTemple", ...
   console.log(text(l.id), text(`kind.${l.kind}`));
 }
 ```
 
-`catalogue()` is the same list for the whole run. Each line has:
+`catalogue()` settles with the same list for the whole run. Each line has:
 
 - `id`: `<kind>.<area>.<name>`, lower case. It is stable: save it to name a line (an achievement unlocked, a line
   pinned). A line is never renamed; a line removed from the catalogue no longer shows.
@@ -45,7 +51,7 @@ syntax). For a tool that checks or edits a save line by line.
 import { catalogue, lists, text } from "longshot/progress";
 
 const { areas, kinds, rewards } = lists();
-const lines = catalogue();
+const lines = await catalogue();
 for (const k of kinds) {
   // k.key: "chest", k.textKey: "kind.chest"; the kinds in the order an area shows them
   console.log(text(k.textKey), lines.filter((l) => l.kind === k.key).length);
@@ -82,8 +88,8 @@ language gets the English text until it has its own. An area's name as the game 
 ```ts
 import { catalogue, states, changed } from "longshot/progress";
 
-const ids = catalogue().map((l) => l.id);
-const now = states(); // ["done", "available", "locked", ...] or null on the title screen
+const ids = (await catalogue()).map((l) => l.id);
+const now = states(); // ["done", "available", "locked", ...], or null (the title screen, the placements not resolved yet)
 changed.on(({ lines }) => {
   for (const l of lines) console.log(l.id, l.previous, "->", l.state);
 });

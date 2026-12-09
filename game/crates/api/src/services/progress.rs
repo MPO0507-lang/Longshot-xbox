@@ -8,20 +8,26 @@
 //! states out again only when a value differs from the last read; the lines whose state moved go to `changed`'s
 //! listeners. A load of a save (storage's save serial) or the title screen drops what was read: the next read is the
 //! save's states as a whole, told with no `previous`.
+//!
+//! **The placements.** The catalogue names them by map, actor and rank (`progress::resolve`), never by id: at the first
+//! ask (a call, or a listener at a step) a thread of its own reads those maps' placements through the content reader
+//! (the player's own game files, as `content.read.placements` reads them) and resolves them, once for the run. Until
+//! then `states()` is null and `catalogue()` and `details()` wait.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
 use game_sites::MainThread;
 
 use crate::bindings::{
     EventId, GameMode, ProgressApi, ProgressChange, ProgressLineChange, ProgressState, ProgressTextOptions,
 };
-use crate::call::CallCx;
+use crate::call::{CallCx, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
 use crate::script::ScriptHost;
-use crate::value::{Json, ToValue};
+use crate::value::{Json, ToValue, Value};
 
 use super::Services;
+use super::host::{ContentReader, ReadJob};
 
 /// The flags one frame of a spread read reads (some 6 frames for the catalogue's).
 const PART: usize = 64;
@@ -44,6 +50,86 @@ pub(crate) struct ProgressService {
     started: i64,
     /// Changes found by a `states()` call's read, for the listeners at the next step.
     pending: Vec<ProgressLineChange>,
+    /// The catalogue's placements resolved, or being resolved: from the first ask on.
+    resolution: Option<Arc<Resolution>>,
+}
+
+/// The catalogue resolved against the player's game, and `catalogue()`'s and `details()`' answers, made once.
+struct Resolved {
+    c: progress::Catalogue,
+    lines: Json,
+    details: Json,
+}
+
+/// A resolution, shared with its thread: its result once there, and the calls waiting for it.
+#[derive(Default)]
+struct Resolution {
+    done: OnceLock<Result<Resolved, String>>,
+    /// `catalogue()` (false) and `details()` (true) calls made before it was done.
+    waiting: Mutex<Vec<(Promise, bool)>>,
+}
+
+fn not_available(e: &str) -> ApiError {
+    ApiError::new(ErrorClass::NotAvailable, format!("longshot/progress: its catalogue cannot be read: {e}"))
+}
+
+/// A call's promise settled from the resolution, which is done.
+fn settle(r: &Resolution, promise: Promise, details: bool) {
+    match r.done.get() {
+        Some(Ok(d)) => promise.resolve(Value::Json(if details { d.details.clone() } else { d.lines.clone() })),
+        Some(Err(e)) => promise.reject(not_available(e)),
+        None => promise.reject(not_available("not resolved")),
+    }
+}
+
+/// The resolution's end: its result kept, then the calls that waited for it settled (a call made from now on finds it
+/// done, as it looks under the same lock: [`Services::progress_answer`]).
+fn finish(r: &Resolution, result: Result<Resolved, String>) {
+    let _ = r.done.set(result);
+    let waiting = std::mem::take(&mut *r.waiting.lock().unwrap_or_else(PoisonError::into_inner));
+    for (promise, details) in waiting {
+        settle(r, promise, details);
+    }
+}
+
+/// The shipped catalogue resolved from the placements `reader` reads (the player's game): a map or an actor it lacks
+/// leaves the lines naming it never done (`progress::resolve`), told in the log.
+fn resolve_with(reader: &dyn ContentReader) -> Result<Resolved, String> {
+    let t0 = host_sys::time::now_ns();
+    let wanted = progress::references(progress::SOURCE);
+    let mut placements = progress::Placements::new();
+    for (map, actor) in &wanted {
+        let job = ReadJob::Placements { map: map.clone(), param: None, actor: Some(actor.clone()) };
+        let rows = match reader.read(&job) {
+            Ok(Some(json)) => serde_json::from_str::<Vec<serde_json::Value>>(&json).map_err(|e| e.to_string()),
+            Ok(None) => Ok(vec![]),
+            Err((_, why)) => Err(why),
+        };
+        match rows {
+            Ok(rows) => {
+                let ids = rows.iter().filter_map(|r| u64::from_str_radix(r["id"].as_str()?, 16).ok()).collect();
+                placements.insert((map.clone(), actor.clone()), ids);
+            }
+            Err(why) => host_sys::log::warn(&format!("mods: longshot/progress: map {map}'s {actor}: {why}")),
+        }
+    }
+    let r = progress::resolve(progress::SOURCE, &placements);
+    if !r.unresolved.is_empty() {
+        host_sys::log::warn(&format!(
+            "mods: longshot/progress: {} placements not in this game, their lines never done: {}",
+            r.unresolved.len(),
+            r.unresolved.join(" ")
+        ));
+    }
+    let c = progress::Catalogue::read(&r.text).map_err(|e| e.to_string())?;
+    let (lines, details) = (lines_of(&c)?, details_of(&c)?);
+    let maps = wanted.iter().map(|(m, _)| m).collect::<std::collections::BTreeSet<_>>().len();
+    host_sys::log::info(&format!(
+        "mods: longshot/progress: the placements of {} actors in {maps} maps read and resolved ({:.1} ms)",
+        wanted.len(),
+        (host_sys::time::now_ns() - t0) as f64 / 1e6
+    ));
+    Ok(Resolved { c, lines, details })
 }
 
 struct Last {
@@ -60,16 +146,8 @@ struct Reading {
     serial: u32,
 }
 
-/// The catalogue Longshot ships, read at its first use.
-fn catalogue() -> ApiResult<&'static progress::Catalogue> {
-    progress::CATALOGUE.as_ref().map_err(|e| {
-        ApiError::new(ErrorClass::NotAvailable, format!("longshot/progress: its catalogue cannot be read: {e}"))
-    })
-}
-
-/// `catalogue()`'s answer, made once.
-static LINES: LazyLock<Result<Json, String>> = LazyLock::new(|| {
-    let c = progress::CATALOGUE.as_ref().map_err(Clone::clone)?;
+/// `catalogue()`'s answer.
+fn lines_of(c: &progress::Catalogue) -> Result<Json, String> {
     let hex = |k: &u64| serde_json::Value::String(format!("{k:016x}"));
     let lines = c
         .items
@@ -84,21 +162,21 @@ static LINES: LazyLock<Result<Json, String>> = LazyLock::new(|| {
         })
         .collect();
     Json::tree(serde_json::Value::Array(lines)).map_err(|e| e.message)
-});
+}
 
-/// `details()`'s answer, made once: each line's test and effects, apart from `catalogue()` (their text, about 400 KB,
-/// would be copied to every mod that reads the lines).
-static DETAILS: LazyLock<Result<Json, String>> = LazyLock::new(|| {
-    let c = progress::CATALOGUE.as_ref().map_err(Clone::clone)?;
+/// `details()`'s answer: each line's test and effects, apart from `catalogue()` (their text, about 400 KB, would be
+/// copied to every mod that reads the lines).
+fn details_of(c: &progress::Catalogue) -> Result<Json, String> {
     let details =
         c.items.iter().map(|i| serde_json::json!({ "id": i.id, "test": i.test_text, "effects": i.effects })).collect();
     Json::tree(serde_json::Value::Array(details)).map_err(|e| e.message)
-});
+}
 
 /// `lists()`'s answer, made once: every list the catalogue keeps, in its order, each entry with the key of its name.
+/// None of it depends on the placements: the outline's.
 static LISTS: LazyLock<Result<Json, String>> = LazyLock::new(|| {
     use serde_json::{Value, json};
-    let c = progress::CATALOGUE.as_ref().map_err(Clone::clone)?;
+    let c = progress::OUTLINE.as_ref().map_err(Clone::clone)?;
     let keyed = |keys: &mut dyn Iterator<Item = &str>, prefix: &str| -> Vec<Value> {
         keys.map(|k| json!({ "key": k, "textKey": format!("{prefix}.{k}") })).collect()
     };
@@ -214,7 +292,10 @@ impl Services {
         if mode != Some(true) || (!listened && p.reading.is_none() && p.pending.is_empty()) {
             return;
         }
-        let Ok(c) = catalogue() else { return };
+        let resolution = self.progress_resolution();
+        let Some(Ok(resolved)) = resolution.done.get() else { return };
+        let c = &resolved.c;
+        let p = self.progress.get_mut();
         let now = host_sys::time::now_ns();
         let mut changes = std::mem::take(&mut p.pending);
         if p.reading.as_ref().is_some_and(|r| r.serial != serial || now - r.at > LOST_NS) {
@@ -239,25 +320,59 @@ impl Services {
             scripts.fire(main, self, EventId::ProgressChanged as u16, &payload, None);
         }
     }
+
+    /// The catalogue's resolution: started at the first ask, on a thread of its own that reads the player's maps
+    /// through the content reader (counted among the reads waiting, so the fake game's frame waits for it as for a
+    /// mod's), then kept for the run.
+    fn progress_resolution(&self) -> Arc<Resolution> {
+        let mut p = self.progress.borrow_mut();
+        if let Some(r) = &p.resolution {
+            return Arc::clone(r);
+        }
+        let r = Arc::new(Resolution::default());
+        p.resolution = Some(Arc::clone(&r));
+        drop(p);
+        let Some(reader) = self.hosts().reader else {
+            finish(&r, Err("no reader of the game's data in this build".into()));
+            return r;
+        };
+        let (theirs, hold) = (Arc::clone(&r), self.content_read_hold());
+        let made = std::thread::Builder::new().name("lsmod-progress".into()).spawn(move || {
+            finish(&theirs, resolve_with(reader.as_ref()));
+            drop(hold);
+        });
+        if made.is_err() {
+            finish(&r, Err("its thread could not be started".into()));
+        }
+        r
+    }
+
+    /// `catalogue()` (`details` false) or `details()` answered: now when the resolution is done, else when it is.
+    fn progress_answer(&self, promise: Promise, details: bool) {
+        let r = self.progress_resolution();
+        let mut waiting = r.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        if r.done.get().is_some() {
+            drop(waiting);
+            settle(&r, promise, details);
+        } else {
+            waiting.push((promise, details));
+        }
+    }
 }
 
 impl ProgressApi for Services {
-    fn catalogue(&self, _cx: &mut CallCx<'_>) -> ApiResult<Json> {
-        LINES.as_ref().cloned().map_err(|e| {
-            ApiError::new(ErrorClass::NotAvailable, format!("longshot/progress: its catalogue cannot be read: {e}"))
-        })
+    fn catalogue(&self, _cx: &mut CallCx<'_>, promise: Promise) -> ApiResult<()> {
+        self.progress_answer(promise, false);
+        Ok(())
     }
 
     fn lists(&self, _cx: &mut CallCx<'_>) -> ApiResult<Json> {
-        LISTS.as_ref().cloned().map_err(|e| {
-            ApiError::new(ErrorClass::NotAvailable, format!("longshot/progress: its catalogue cannot be read: {e}"))
-        })
+        LISTS.as_ref().cloned().map_err(|e| not_available(e))
     }
 
-    fn details(&self, _cx: &mut CallCx<'_>) -> ApiResult<Json> {
-        DETAILS.as_ref().cloned().map_err(|e| {
-            ApiError::new(ErrorClass::NotAvailable, format!("longshot/progress: its catalogue cannot be read: {e}"))
-        })
+    fn details(&self, _cx: &mut CallCx<'_>, promise: Promise) -> ApiResult<()> {
+        self.progress_answer(promise, true);
+        Ok(())
     }
 
     fn text(&self, _cx: &mut CallCx<'_>, key: &str, options: &ProgressTextOptions) -> ApiResult<Option<String>> {
@@ -269,7 +384,13 @@ impl ProgressApi for Services {
     }
 
     fn states(&self, _cx: &mut CallCx<'_>) -> ApiResult<Json> {
-        let c = catalogue()?;
+        let resolution = self.progress_resolution();
+        let c = match resolution.done.get() {
+            Some(Ok(d)) => &d.c,
+            Some(Err(e)) => return Err(not_available(e)),
+            // (the placements still being resolved: as on the title screen, nothing yet)
+            None => return Json::tree(serde_json::Value::Null),
+        };
         let (serial, mode) = self.progress_save();
         let now = host_sys::time::now_ns();
         let mut p = self.progress.borrow_mut();
@@ -313,8 +434,11 @@ mod tests {
 
     #[test]
     fn the_catalogue_reads_and_names_each_line() {
-        let c = catalogue().expect("the catalogue");
-        let Ok(lines) = LINES.as_ref() else { panic!("the lines") };
+        let c = &progress::Catalogue::read(
+            &progress::resolve(progress::SOURCE, &progress::test_placements(progress::SOURCE)).text,
+        )
+        .expect("the catalogue, its placements made up");
+        let Ok(lines) = lines_of(c) else { panic!("the lines") };
         let lines = lines.as_tree().and_then(serde_json::Value::as_array).expect("a list");
         assert_eq!(lines.len(), c.items.len());
         // every list in the crate's order, each entry with the key of its name, which the catalogue's texts have
@@ -347,7 +471,7 @@ mod tests {
         assert_eq!(answer["chapters"][1], serde_json::json!({ "key": 1, "textKey": "chapter.1" }));
         assert_eq!(answer["stats"][1], serde_json::json!({ "key": "PlayerStatus.MaxLife" }));
         // each line's test and effects apart, in the lines' order
-        let Ok(details) = DETAILS.as_ref() else { panic!("the details") };
+        let Ok(details) = details_of(c) else { panic!("the details") };
         let details = details.as_tree().and_then(serde_json::Value::as_array).expect("a list");
         assert_eq!(details.len(), lines.len());
         assert!(details.iter().zip(lines).all(|(d, l)| d["id"] == l["id"]));
@@ -357,13 +481,44 @@ mod tests {
         assert_eq!(lines[0]["id"], "story.kokiri_forest.link_wakes_up");
         let chest =
             lines.iter().find(|l| l["id"] == "chest.shadow_temple.invisible_floormaster_chest").expect("a chest");
-        assert_eq!(chest["placements"], serde_json::json!(["f872a2d9f751b318"]), "its IsTreasureBoxOpen id, in hex");
+        let (_, item) = c.line("chest.shadow_temple.invisible_floormaster_chest").expect("its line");
+        assert!(item.test_text.contains(&format!("IsTreasureBoxOpen.{}", item.placements[0])));
+        assert_eq!(chest["placements"], serde_json::json!([format!("{:016x}", item.placements[0])]), "in hex");
         assert_eq!(chest["needs"][0][0][0], "bool IsGet.Item_Melody_ZeldaLullaby 0");
+    }
+
+    /// The placements come from the content reader (the player's game), map by map: what it reads is resolved, a map it
+    /// cannot read leaves its lines never done, and the rest is read all the same. Made-up ids: no game data.
+    #[test]
+    fn the_placements_are_resolved_from_the_content_reader() {
+        struct Maps(progress::Placements);
+        impl ContentReader for Maps {
+            fn read(&self, job: &ReadJob) -> Result<Option<String>, (ErrorClass, String)> {
+                let ReadJob::Placements { map, actor: Some(actor), .. } = job else { return Ok(None) };
+                if map == "GerudoValley_Adult" {
+                    return Err((ErrorClass::Host, "broken".into()));
+                }
+                let rows: Vec<_> = self.0[&(map.clone(), actor.clone())]
+                    .iter()
+                    .map(|k| serde_json::json!({ "id": format!("{k:016x}"), "actor": actor }))
+                    .collect();
+                Ok(Some(serde_json::Value::Array(rows).to_string()))
+            }
+        }
+        let made_up = progress::test_placements(progress::SOURCE);
+        let r = resolve_with(&Maps(made_up.clone())).expect("resolved");
+        let expected = progress::Catalogue::read(&progress::resolve(progress::SOURCE, &made_up).text).unwrap();
+        let (_, fall) = r.c.line("heart.gerudo_valley.waterfall").expect("a line");
+        let (_, poe) = r.c.line("chest.hyrule_field.north_poe_chest").expect("a line");
+        assert_eq!(poe.placements, expected.line(&poe.id).unwrap().1.placements, "read and resolved");
+        assert!(!poe.placements.is_empty());
+        assert!(fall.placements.is_empty() && !fall.can_mark(), "its map not read: never done, never marked");
+        assert_eq!(r.c.items.len(), expected.items.len());
     }
 
     #[test]
     fn the_catalogue_hashes_a_flag_as_the_game_does() {
-        for name in ["IsGet.Weapon_Sword_Master", "Step_Meet_DekuTree", "IsTreasureBoxOpen.9891111455604007674"] {
+        for name in ["IsGet.Weapon_Sword_Master", "Step_Meet_DekuTree", "IsTreasureBoxOpen.1234"] {
             assert_eq!(progress::hash(name.as_bytes()), game_core::flags::hash(name.as_bytes()), "{name}");
         }
     }

@@ -159,7 +159,10 @@ Accept"); only Accept writes it, an unsafe one into `trust.json`'s `granted`, a 
 The Progress catalogue (`game/crates/progress/data/catalogue.tsv`, read by the crate `progress`) against a save slot of
 the profile, for the launcher's Progress page: the game reads the same catalogue for the live save (`longshot/progress`,
 [its guide](../../modding/progress.md)), so the two agree. The slot's file is
-`<profile>/saves/save/<uid>/slot_NN/progress.sav` (the newest, when there are several uids).
+`<profile>/saves/save/<uid>/slot_NN/progress.sav` (the newest, when there are several uids). The catalogue names its
+placements by map, actor and rank, never by id: both ops read those maps' placements from the player's game files (the
+version's romfs, as `mod data` reads it) and resolve them first, so they fail (`failed`) before the game is built. A
+placement the files lack leaves its line never done and not markable (`can_mark` false).
 
 | Op | Args | Result | Game |
 |---|---|---|---|

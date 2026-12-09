@@ -22,6 +22,13 @@ fn save(flags: &[(u32, u32)], quests: &[(u32, u32)], keys: &[u64]) -> Vec<u8> {
     d
 }
 
+/// The shipped catalogue, its references resolved against made-up placements (no game data).
+fn shipped() -> Catalogue {
+    let r = resolve(SOURCE, &test_placements(SOURCE));
+    assert!(r.unresolved.is_empty(), "{:?}", r.unresolved);
+    Catalogue::read(&r.text).unwrap()
+}
+
 /// One catalogue line (chapter 0, a place, a test, its needs and its effects), read as Longshot reads it.
 fn line(test: &str, needs: &str, effects: &str) -> Item {
     let text = format!("#chapter\t0\nchest.field.l\t0\tField\tField\tchest\titem\t{test}\t{needs}\t{effects}\n");
@@ -37,7 +44,7 @@ fn the_hash_is_murmur3_x86_32_with_seed_0() {
 
 #[test]
 fn the_built_in_catalogue_reads() {
-    let c = CATALOGUE.as_ref().unwrap();
+    let c = shipped();
     assert!(c.chapters >= 11 && c.items.len() > 400);
     assert!(c.items.iter().all(|i| i.chapter < c.chapters));
     assert!(c.hashes.len() > 300 && c.keys.len() > 200, "{} flags, {} keys", c.hashes.len(), c.keys.len());
@@ -46,7 +53,7 @@ fn the_built_in_catalogue_reads() {
 /// Every line, chapter, area, kind and reward has its name in English and in French; English has every key French has.
 #[test]
 fn every_text_of_the_built_in_catalogue_is_written() {
-    let c = CATALOGUE.as_ref().unwrap();
+    let c = shipped();
     let keys = c
         .items
         .iter()
@@ -154,7 +161,7 @@ fn a_caption_tells_the_area_of_its_save() {
 /// saved achievements that name it).
 #[test]
 fn the_built_in_ids_are_named_and_stable() {
-    let c = CATALOGUE.as_ref().unwrap();
+    let c = shipped();
     assert_eq!(c.items[0].id, "story.kokiri_forest.link_wakes_up");
     assert!(c.line("chest.shadow_temple.invisible_floormaster_chest").is_some());
     assert!(c.line("skulltula.zora_river.behind_the_rocks_at_the_rivers_end").is_some());
@@ -211,11 +218,58 @@ fn the_built_in_catalogue_names_its_flags() {
     }
 }
 
+/// The shipped catalogue holds no placement id (the game's data): its tests, needs and effects name placements by
+/// reference only, each reference well formed, and the outline reads without the player's game.
+#[test]
+fn the_built_in_catalogue_holds_no_placement_id() {
+    for (n, l) in SOURCE.lines().enumerate().filter(|(_, l)| !l.starts_with('#') && !l.is_empty()) {
+        for c in l.split('\t').skip(6) {
+            let digits = c.split(|ch: char| !ch.is_ascii_digit()).map(str::len).max().unwrap_or(0);
+            assert!(digits < 9, "line {}: a number of {digits} digits in {c:?}", n + 1);
+            for s in c.split('@').skip(1) {
+                assert!(reference(s).is_some(), "line {}: @{s}", n + 1);
+            }
+        }
+    }
+    assert!(references(SOURCE).len() > 100);
+    let outline = OUTLINE.as_ref().unwrap();
+    assert_eq!(outline.items.len(), shipped().items.len());
+    assert!(outline.items.iter().any(|i| i.placements.is_empty() && i.effects.is_empty()), "nothing resolved");
+}
+
+/// A reference is resolved from the placements given: the only one, or the rank-th by id, plus an offset; one that is
+/// not there (or ambiguous, without a rank) is 0, and its line loses its effects so it is never marked.
+#[test]
+fn a_reference_resolves_from_the_players_placements() {
+    let placements: Placements =
+        [(("Field".into(), "Chest".into()), vec![30, 10, 20, 10]), (("Field".into(), "Heart".into()), vec![7])].into();
+    let text = "#chapter\t0\n\
+                chest.field.a\t0\tField\tField\tchest\titem\tbool IsTreasureBoxOpen.@Field:Chest:2 0\t\tset IsTreasureBoxOpen.@Field:Chest:2 1\n\
+                heart.field.b\t0\tField\tField\theart\theart\tkey @Field:Heart\tkey @Field:Chest:3\tkey @Field:Heart ; key @Field:Heart+2\n\
+                heart.field.c\t0\tField\tField\theart\theart\tgs @Field:Heart-2\t\tkey @Field:Chest\n\
+                heart.field.d\t0\tField\tField\theart\theart\tkey @Cave:Heart\t\tkey @Cave:Heart";
+    assert_eq!(
+        references(text),
+        [("Cave".into(), "Heart".into()), ("Field".into(), "Chest".into()), ("Field".into(), "Heart".into())]
+    );
+    let r = resolve(text, &placements);
+    let lines: Vec<Vec<&str>> = r.text.lines().skip(1).map(|l| l.split('\t').collect()).collect();
+    assert_eq!(lines[0][6..], ["bool IsTreasureBoxOpen.20 0", "", "set IsTreasureBoxOpen.20 1"], "by id, the 2nd");
+    assert_eq!(lines[1][6..], ["key 7", "key 30", "key 7 ; key 9"], "the only one; the 3rd; an offset");
+    assert_eq!(lines[2][6..], ["gs 5", "", ""], "Field:Chest has three: no rank, no id, and no effects then");
+    assert_eq!(lines[3][6..], ["key 0", "", ""], "a map the game lacks");
+    assert_eq!(r.unresolved, ["@Cave:Heart", "@Field:Chest"]);
+    let c = Catalogue::read(&r.text).unwrap();
+    assert_eq!((c.items[0].placements.as_slice(), c.items[3].placements.as_slice()), (&[20u64][..], &[][..]));
+    assert!(!c.items[3].can_mark() && c.items[1].can_mark());
+    assert!(Catalogue::read(text).is_err(), "a text not resolved is refused, not read with its references hashed");
+}
+
 /// Every Piece of Heart line gives exactly one Piece of Heart when marked, minigame rewards included (Fishing Pond and
 /// the Lab Diving Test are given by the minigame's code, not by a scene).
 #[test]
 fn each_piece_of_heart_line_gives_one_piece() {
-    let c = CATALOGUE.as_ref().unwrap();
+    let c = shipped();
     let pieces: Vec<&Item> = c.items.iter().filter(|i| i.name("en").starts_with("Piece of Heart")).collect();
     assert!(pieces.len() >= 36);
     for i in pieces {

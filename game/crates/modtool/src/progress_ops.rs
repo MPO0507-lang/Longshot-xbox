@@ -6,14 +6,20 @@
 //! SaveLock, which the builder's play holds for the game's run and the launcher for its own save changes) is taken for
 //! the write, so neither the game nor a launcher transfer runs in the middle of it; the save is copied to
 //! `saves/progress-backups/` first, then replaced whole through a temporary file.
+//!
+//! The catalogue names its placements by map, actor and rank, never by id: [`catalogue`] reads those maps'
+//! placements from the player's own game files (the builder's romfs) and resolves them, as the game does at run time.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use build_assets::romfs::Romfs;
 use serde_json::{Value, json};
 
+use crate::cx::BuilderCx;
 use crate::ops::{OpError, SaveProgressArgs, SaveProgressMarkArgs};
 
 /// The highest slot a profile has (`slot_00` to `slot_99`).
@@ -26,8 +32,44 @@ fn failed(text: impl Into<String>) -> OpError {
     OpError::new("failed", text)
 }
 
-fn catalogue() -> Result<&'static progress::Catalogue, OpError> {
-    progress::CATALOGUE.as_ref().map_err(|e| failed(format!("the Progress catalogue: {e}")))
+/// The shipped catalogue, its placements resolved from the player's game files. A reference the files lack leaves its
+/// line never done and not markable (`progress::resolve`).
+pub(crate) fn catalogue(cx: &BuilderCx<'_>) -> Result<progress::Catalogue, OpError> {
+    let romfs = crate::cmd::data::open_romfs(cx).map_err(|e| failed(e.to_string()))?;
+    let placements = read_placements(romfs.as_ref(), &progress::references(progress::SOURCE))?;
+    progress::Catalogue::read(&progress::resolve(progress::SOURCE, &placements).text)
+        .map_err(|e| failed(format!("the Progress catalogue: {e}")))
+}
+
+/// The ids of each (map, actor)'s placements in `romfs`: each map's `Banc/<folder>/<map>_Dynamic` and `_Static` files,
+/// read as `content.read.placements` reads them in the game. A map the romfs lacks has none.
+fn read_placements(romfs: &dyn Romfs, wanted: &[(String, String)]) -> Result<progress::Placements, OpError> {
+    let files = romfs.files().map_err(|e| failed(format!("the game's files: {e}")))?;
+    let mut decoder = crate::cmd::data::decoder(romfs).map_err(|e| failed(e.to_string()))?;
+    let mut by_map: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (map, actor) in wanted {
+        by_map.entry(map).or_default().push(actor);
+    }
+    let mut out = progress::Placements::new();
+    for (map, actors) in by_map {
+        for layer in ["Dynamic", "Static"] {
+            let name = format!("/{map}_{layer}.bcett.byml.zs");
+            let Some(rel) = files.iter().find(|f| f.starts_with("Banc/") && f.ends_with(&name)) else { continue };
+            let bad = |e: &dyn std::fmt::Display| failed(format!("{rel}: {e}"));
+            let data = romfs.read(rel).map_err(|e| bad(&e))?;
+            let data = decoder.unpack(&data, rel).map_err(|e| bad(&e))?;
+            for &actor in &actors {
+                let q = content::read::PlacementQuery { layer, file: Some(rel), param: None, actor: Some(actor) };
+                let (mut json, mut count) = (String::from("["), 0);
+                content::read::placements_json(&data, &q, &mut json, &mut count).map_err(|e| bad(&e))?;
+                json.push(']');
+                let rows: Vec<Value> = serde_json::from_str(&json).map_err(|e| bad(&e))?;
+                let ids = out.entry((map.to_owned(), actor.to_owned())).or_default();
+                ids.extend(rows.iter().filter_map(|r| u64::from_str_radix(r["id"].as_str()?, 16).ok()));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The slot's save: `<profile>/saves/save/<uid>/slot_NN/progress.sav`, the newest when there are several uids.
@@ -89,8 +131,7 @@ fn read_save(file: &Path) -> Result<Vec<u8>, OpError> {
 
 /// Every line of the catalogue, its texts in the language asked for (English by default, and where that language has
 /// none) and its state in the slot's save.
-pub(crate) fn save_progress(profile: &Path, a: &SaveProgressArgs) -> Result<Value, OpError> {
-    let c = catalogue()?;
+pub(crate) fn save_progress(profile: &Path, c: &progress::Catalogue, a: &SaveProgressArgs) -> Result<Value, OpError> {
     // (the save and its caption are one record: read with the lock held, no save journal waiting)
     let (_saves, file) = locked_save(profile, a.slot)?;
     let d = read_save(&file)?;
@@ -152,8 +193,11 @@ pub(crate) fn save_progress(profile: &Path, a: &SaveProgressArgs) -> Result<Valu
 }
 
 /// Line `a.line` marked done in the slot's save, the profile's save lock held throughout.
-pub(crate) fn save_progress_mark(profile: &Path, a: &SaveProgressMarkArgs) -> Result<Value, OpError> {
-    let c = catalogue()?;
+pub(crate) fn save_progress_mark(
+    profile: &Path,
+    c: &progress::Catalogue,
+    a: &SaveProgressMarkArgs,
+) -> Result<Value, OpError> {
     let (_, item) = c.line(&a.line).ok_or_else(|| OpError::new("bad_args", format!("no line {}", a.line)))?;
     let (_saves, file) = locked_save(profile, a.slot)?;
     let before = read_save(&file)?;
@@ -197,9 +241,24 @@ mod tests {
     use super::*;
     use crate::testing::Scratch;
 
+    /// The shipped catalogue's text, its references resolved against made-up placements (no game data).
+    static TEXT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        progress::resolve(progress::SOURCE, &progress::test_placements(progress::SOURCE)).text
+    });
+    static CATALOGUE: std::sync::LazyLock<progress::Catalogue> =
+        std::sync::LazyLock::new(|| progress::Catalogue::read(&TEXT).unwrap());
+
+    fn save_progress(profile: &Path, a: &SaveProgressArgs) -> Result<Value, OpError> {
+        super::save_progress(profile, &CATALOGUE, a)
+    }
+
+    fn save_progress_mark(profile: &Path, a: &SaveProgressMarkArgs) -> Result<Value, OpError> {
+        super::save_progress_mark(profile, &CATALOGUE, a)
+    }
+
     /// Every flag and enum value the catalogue names, at 0: a save that has a place for whatever a line writes.
     fn every_value() -> Vec<(u32, u32)> {
-        let text = include_str!("../../progress/data/catalogue.tsv");
+        let text = TEXT.as_str();
         let mut seen = std::collections::BTreeSet::new();
         for l in text.lines().filter(|l| !l.starts_with('#')) {
             let col: Vec<&str> = l.split('\t').collect();
@@ -218,7 +277,7 @@ mod tests {
     const CLIFF: &str = "heart.gerudo_valley.cliff_chest";
 
     fn index(id: &str) -> usize {
-        progress::CATALOGUE.as_ref().unwrap().line(id).expect(id).0
+        CATALOGUE.line(id).expect(id).0
     }
 
     fn read(slot: u8, language: Option<&str>) -> SaveProgressArgs {
@@ -228,7 +287,10 @@ mod tests {
     #[test]
     fn a_slot_reads_from_the_newest_save_and_a_slot_without_one_is_not_found() {
         let s = Scratch::new("progress-read");
-        let chest = progress::hash(b"IsTreasureBoxOpen.15856256242099990922");
+        // (the cliff chest's flag, as resolved: IsTreasureBoxOpen.<its made-up placement id>)
+        let chest_id = CATALOGUE.items[index(CLIFF)].placements[0];
+        let chest_flag = format!("IsTreasureBoxOpen.{chest_id}");
+        let chest = progress::hash(chest_flag.as_bytes());
         let max_life = progress::hash(b"PlayerStatus.MaxLife");
         // (the newer one written first, and the dates set: the newest is by date, not by when it was made)
         let new =
@@ -241,7 +303,7 @@ mod tests {
         let r = save_progress(s.path(), &read(1, None)).unwrap();
         assert!(r["file"].as_str().unwrap().contains("new"));
         let lines = r["lines"].as_array().unwrap();
-        assert_eq!(lines.len(), progress::CATALOGUE.as_ref().unwrap().items.len());
+        assert_eq!(lines.len(), CATALOGUE.items.len());
         let cliff = &lines[index(CLIFF)];
         assert_eq!((cliff["id"].as_str(), cliff["state"].as_str()), (Some(CLIFF), Some("done")));
         assert_eq!(cliff["name"], "Piece of Heart: Cliff Chest", "English by default");
@@ -269,11 +331,13 @@ mod tests {
         assert_eq!(r["stats"][1], json!({ "key": "PlayerStatus.MaxLife", "value": 12 }), "the save's value");
         assert_eq!(fr["words"]["or"], json!(["ou"]));
         assert!(r["words"]["adult_only"].as_array().unwrap().contains(&json!("hookshot")));
-        assert_eq!(cliff["test"], "bool IsTreasureBoxOpen.15856256242099990922 0");
+        assert_eq!(cliff["test"], format!("bool {chest_flag} 0"));
         let fall = &lines[index("heart.gerudo_valley.waterfall")];
-        assert_eq!(fall["placements"], json!([format!("{:016x}", 16129198288828948135u64)]), "a key's placement");
-        assert_eq!(cliff["placements"], json!(["dc0cbd0ac9f0b18a"]), "a chest's placement");
-        let item = &progress::CATALOGUE.as_ref().unwrap().items[index(CLIFF)];
+        let fall_id = CATALOGUE.items[index("heart.gerudo_valley.waterfall")].placements[0];
+        assert!(CATALOGUE.items[index("heart.gerudo_valley.waterfall")].test_text.ends_with(&format!("key {fall_id}")));
+        assert_eq!(fall["placements"], json!([format!("{fall_id:016x}")]), "a key's placement");
+        assert_eq!(cliff["placements"], json!([format!("{chest_id:016x}")]), "a chest's placement");
+        let item = &CATALOGUE.items[index(CLIFF)];
         assert_eq!(cliff["effects"], json!(item.effects));
         assert!(!item.effects.is_empty());
         // (a line with needs: the catalogue's tests, as catalogue() gives them)
@@ -291,6 +355,44 @@ mod tests {
         assert_eq!(ja["lines"][index(CLIFF)]["name"], cliff["name"], "a language with no texts: English");
         assert_eq!(save_progress(s.path(), &read(2, None)).unwrap_err().code, "not_found");
         assert_eq!(save_progress(s.path(), &read(100, None)).unwrap_err().code, "bad_args");
+    }
+
+    /// The placements a reference names are read from the game's map files, both layers, that actor's only; a map the
+    /// game lacks gives none (its references stay unresolved). Made-up maps: no game data.
+    #[test]
+    fn placements_are_read_from_the_games_map_files() {
+        use content::byml::{Dict, Document, Node};
+        let s = Scratch::new("progress-placements");
+        let actor = |gyaml: &str, id: u64| {
+            let mut d = Dict::new();
+            d.insert("Gyaml", Node::string(gyaml));
+            d.insert("Hash", Node::UInt64(id));
+            Node::Dict(d)
+        };
+        let map = |actors: Vec<Node>| {
+            let mut root = Dict::new();
+            root.insert("Actors", Node::Array(actors));
+            Document { big_endian: false, version: 7, root: Some(Node::Dict(root)) }.write().unwrap()
+        };
+        s.write(
+            "romfs/Banc/Field/Field_Child_Dynamic.bcett.byml.zs",
+            map(vec![actor("Chest", 0x30), actor("Grass", 9)]),
+        );
+        s.write(
+            "romfs/Banc/Field/Field_Child_Static.bcett.byml.zs",
+            map(vec![actor("Chest", 0x10), actor("Chest", 0x20)]),
+        );
+        s.write("romfs/Banc/Field/Field_Adult_Dynamic.bcett.byml.zs", map(vec![actor("Chest", 0x40)]));
+        let romfs = build_assets::romfs::Folder::new(&s.path().join("romfs")).unwrap();
+        let (field, cave) = (("Field_Child".to_owned(), "Chest".to_owned()), ("Cave".to_owned(), "Chest".to_owned()));
+        let p = read_placements(&romfs, &[field.clone(), cave.clone()]).unwrap();
+        let mut ids = p[&field].clone();
+        ids.sort_unstable();
+        assert_eq!(ids, [0x10, 0x20, 0x30], "both layers of that map, that actor only");
+        assert!(p.get(&cave).is_none_or(Vec::is_empty), "a map the game lacks");
+        let text = "#chapter\t0\nchest.field.a\t0\tField\tField\tchest\titem\tbool IsTreasureBoxOpen.@Field_Child:Chest:2 0\t\t";
+        let c = progress::Catalogue::read(&progress::resolve(text, &p).text).unwrap();
+        assert_eq!(c.items[0].placements, [0x20], "the second by id");
     }
 
     #[test]

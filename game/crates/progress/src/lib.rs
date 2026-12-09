@@ -7,7 +7,8 @@
 //! The texts are not in the catalogue: they are strings by key ([`text`]), the line's id for its name.
 //!
 //! The catalogue names flags and enum values by the game's own names, read as their MurmurHash3 ([`hash`]); a token
-//! made only of digits is a number. The save format: header, a table of (hash, value) pairs in 33 sections, the data,
+//! made only of digits is a number. It names placements by reference (`@<map>:<actor>:<rank>`), never by their ids,
+//! which are the game's data: each reader resolves them from the player's own game files ([`resolve`]). The save format: header, a table of (hash, value) pairs in 33 sections, the data,
 //! then the list of 64-bit keys ended by 0. The game keeps no checksum.
 
 #[cfg(test)]
@@ -307,6 +308,9 @@ impl Catalogue {
                     if col.len() != 9 {
                         return Err(at(Error("9 columns expected".into())));
                     }
+                    if col[6..].iter().any(|c| c.contains('@')) {
+                        return Err(at(Error("a placement reference: resolve the text first".into())));
+                    }
                     if !valid_id(id) || !ids.insert(id.to_owned()) {
                         return Err(at(Error(format!("{id:?}: an id is kind.area.name, lower case, once"))));
                     }
@@ -406,7 +410,8 @@ fn placements_of(test: &str) -> Vec<u64> {
     let mut out = vec![];
     for t in test.split('/').filter(|t| !t.starts_with("not ")) {
         let w: Vec<&str> = t.split(' ').collect();
-        let id = |s: Option<&&str>| s.and_then(|s| s.parse::<u64>().ok());
+        // (0: a reference the player's game did not have, [`resolve`])
+        let id = |s: Option<&&str>| s.and_then(|s| s.parse::<u64>().ok()).filter(|&k| k != 0);
         match w[0] {
             "key" => out.extend(id(w.get(1))),
             "gs" => out.extend(id(w.get(1)).into_iter().flat_map(|k| [k, k + 2])),
@@ -417,9 +422,155 @@ fn placements_of(test: &str) -> Vec<u64> {
     out
 }
 
-/// The catalogue Longshot ships (`data/catalogue.tsv`).
-pub static CATALOGUE: LazyLock<std::result::Result<Catalogue, String>> =
-    LazyLock::new(|| Catalogue::read(include_str!("../data/catalogue.tsv")).map_err(|e| e.to_string()));
+/// The catalogue Longshot ships (`data/catalogue.tsv`), its placements named by reference: [`resolve`] it against the
+/// player's game, then [`Catalogue::read`] it.
+pub const SOURCE: &str = include_str!("../data/catalogue.tsv");
+
+/// The shipped catalogue with no placement resolved (each reference read as 0, its line never done and not markable):
+/// for what does not depend on the player's game, its lines' ids and fields, chapters, places and totals.
+pub static OUTLINE: LazyLock<std::result::Result<Catalogue, String>> =
+    LazyLock::new(|| Catalogue::read(&resolve(SOURCE, &HashMap::new()).text).map_err(|e| e.to_string()));
+
+/// A map's placements of an actor (`(map, actor)`, as `content.read.placements` takes them): their ids.
+pub type Placements = HashMap<(String, String), Vec<u64>>;
+
+/// A placement named in the catalogue: `@<map>:<actor>`, the only placement of that actor in that map (its two layers,
+/// `_Dynamic` and `_Static`, together); `@<map>:<actor>:<rank>`, the rank-th of them by id, from 1, the smallest first;
+/// either followed by `+N` or `-N`, a number added to the id (a Gold Skulltula's other key). The map and the actor are
+/// the game's names, as `content.read.placements` takes them.
+struct Reference<'t> {
+    map: &'t str,
+    actor: &'t str,
+    rank: Option<usize>,
+    offset: i64,
+}
+
+/// The reference at the start of `s` (after its `@`), and its length.
+fn reference(s: &str) -> Option<(Reference<'_>, usize)> {
+    let name = |s: &str| s.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(s.len());
+    let map_end = name(s);
+    let rest = s[map_end..].strip_prefix(':')?;
+    let actor_end = name(rest);
+    let (map, actor) = (&s[..map_end], &rest[..actor_end]);
+    if map.is_empty() || actor.is_empty() {
+        return None;
+    }
+    let mut at = map_end + 1 + actor_end;
+    let digits = |s: &str| s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    let mut rank = None;
+    if let Some(r) = s[at..].strip_prefix(':') {
+        let n = digits(r);
+        rank = Some(r[..n].parse().ok().filter(|&r: &usize| r > 0)?);
+        at += 1 + n;
+    }
+    let mut offset = 0;
+    if let Some(sign @ ('+' | '-')) = s[at..].chars().next() {
+        let n = digits(&s[at + 1..]);
+        let v: i64 = s[at + 1..at + 1 + n].parse().ok()?;
+        offset = if sign == '-' { -v } else { v };
+        at += 1 + n;
+    }
+    Some((Reference { map, actor, rank, offset }, at))
+}
+
+/// Every (map, actor) the references of `text` name, each once, sorted: the placements [`resolve`] needs.
+pub fn references(text: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = text
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .flat_map(|l| l.split('@').skip(1))
+        .filter_map(|s| reference(s).map(|(r, _)| (r.map.to_owned(), r.actor.to_owned())))
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// A catalogue's text with its references resolved.
+pub struct Resolved {
+    /// The text, each reference written as its placement's id (decimal), for [`Catalogue::read`].
+    pub text: String,
+    /// The references the placements given did not have (written as 0; their line's effects left out, so it is not
+    /// marked): a map or an actor the game lacks, or a rank past its placements.
+    pub unresolved: Vec<String>,
+}
+
+/// `text` with each placement reference (README) written as its id, from `placements` (the player's own game's, read
+/// at run time: the catalogue holds no id). A line with a reference not found keeps it as 0 (never done) and no
+/// effects (not markable).
+pub fn resolve(text: &str, placements: &Placements) -> Resolved {
+    let mut sorted: HashMap<(&str, &str), Vec<u64>> = HashMap::new();
+    for ((m, a), ids) in placements {
+        let mut ids = ids.clone();
+        ids.sort_unstable();
+        ids.dedup();
+        sorted.insert((m.as_str(), a.as_str()), ids);
+    }
+    let mut unresolved = vec![];
+    let mut lines = vec![];
+    for line in text.split('\n') {
+        if line.starts_with('#') || !line.contains('@') {
+            lines.push(line.to_owned());
+            continue;
+        }
+        let mut missing = false;
+        let mut col: Vec<String> = line.split('\t').map(str::to_owned).collect();
+        for c in col.iter_mut().skip(6) {
+            let mut out = String::with_capacity(c.len());
+            let mut rest = c.as_str();
+            while let Some(at) = rest.find('@') {
+                out.push_str(&rest[..at]);
+                let after = &rest[at + 1..];
+                let Some((r, len)) = reference(after) else {
+                    out.push('@');
+                    rest = after;
+                    continue;
+                };
+                let id = sorted.get(&(r.map, r.actor)).and_then(|ids| match r.rank {
+                    None if ids.len() == 1 => Some(ids[0]),
+                    None => None,
+                    Some(n) => ids.get(n - 1).copied(),
+                });
+                match id.and_then(|id| id.checked_add_signed(r.offset)) {
+                    Some(id) => out.push_str(&id.to_string()),
+                    None => {
+                        missing = true;
+                        unresolved.push(format!("@{}", &after[..len]));
+                        out.push('0');
+                    }
+                }
+                rest = &after[len..];
+            }
+            out.push_str(rest);
+            *c = out;
+        }
+        if missing && let Some(effects) = col.get_mut(8) {
+            effects.clear();
+        }
+        lines.push(col.join("\t"));
+    }
+    unresolved.sort_unstable();
+    unresolved.dedup();
+    Resolved { text: lines.join("\n"), unresolved }
+}
+
+/// Made-up placements for every reference of `text`: as many ids as its ranks ask, none of them the game's. For tests,
+/// which never hold the game's ids.
+pub fn test_placements(text: &str) -> Placements {
+    let mut need: HashMap<(String, String), usize> = HashMap::new();
+    for s in text.lines().filter(|l| !l.starts_with('#')).flat_map(|l| l.split('@').skip(1)) {
+        if let Some((r, _)) = reference(s) {
+            let n = need.entry((r.map.to_owned(), r.actor.to_owned())).or_default();
+            *n = (*n).max(r.rank.unwrap_or(1));
+        }
+    }
+    need.into_iter()
+        .map(|(k, n)| {
+            let base = u64::from(hash(format!("{}:{}", k.0, k.1).as_bytes())) << 16;
+            (k, (1..=n as u64).map(|i| base + i * 4).collect())
+        })
+        .collect()
+}
 
 /// The languages the catalogue's texts are written in (`strings/<language>.json`), English first: the one every key
 /// has, which the others fall back to.

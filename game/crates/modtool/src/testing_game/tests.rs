@@ -744,28 +744,41 @@ import { catalogue, changed, details, lists, states, text } from "longshot/progr
 import { save } from "longshot/storage";
 import log from "longshot/log";
 const FALL = "heart.gerudo_valley.waterfall", POE = "chest.hyrule_field.north_poe_chest";
-const lines = catalogue(), ids = lines.map((l) => l.id);
-log.info(`catalogue ${ids.length > 400} ${lines[ids.indexOf(FALL)].placements} ${text(POE, { language: "fr" }) !== text(POE, { language: "en" })} ${text("no.such.key")} ${details()[ids.indexOf(FALL)].test.split(" ")[0]} ${"effects" in lines[0]}`);
 const { kinds, rewards, areas, stats, needsWords } = lists();
 log.info(`kinds ${kinds.map((k) => k.key).join(",")} ${text(kinds[4].textKey, { language: "en" })} ${rewards.map((r) => r.key).join(",")} ${text(rewards[7].textKey, { language: "fr" })} ${areas[0].key} ${stats.length} ${text(needsWords.find((w) => w.key === "or").textKey, { language: "fr" })}`);
-changed.on((e) => {
-  const mine = e.lines.filter((l) => l.id === FALL || l.id === POE).map((l) => `${l.id} ${l.previous}->${l.state}`);
-  log.info(`changed ${e.lines.length === ids.length ? "all" : "some"} ${mine.join(", ")}`);
-});
 checksReset.on(() => log.info("reset"));
 granted.on((e) => log.info(`granted ${e.item} ${e.currentSave} ${e.pendingPlaythroughId}`));
 save.loaded.on((e) => log.info(`loaded ${typeof e.playthroughId}`));
-let n = 0;
-update.on(() => {
-  if (++n !== 3) return;
-  const st = states();
-  log.info(`states ${st.length === ids.length} ${st[ids.indexOf(FALL)]} ${st[ids.indexOf(POE)]}`);
+// (asked once the test has given the fake game its maps: the first ask resolves the catalogue's placements)
+let n = 0, ids = null;
+update.on(async () => {
+  ++n;
+  if (n === 2) {
+    log.info(`before ${states()}`);
+    const lines = await catalogue(), d = await details();
+    ids = lines.map((l) => l.id);
+    log.info(`catalogue ${ids.length > 400} ${lines[ids.indexOf(FALL)].placements} ${lines[ids.indexOf(POE)].placements} ${d[ids.indexOf(POE)].test} ${text(POE, { language: "fr" }) !== text(POE, { language: "en" })} ${text("no.such.key")} ${"effects" in lines[0]}`);
+    changed.on((e) => {
+      const mine = e.lines.filter((l) => l.id === FALL || l.id === POE).map((l) => `${l.id} ${l.previous}->${l.state}`);
+      log.info(`changed ${e.lines.length === ids.length ? "all" : "some"} ${mine.join(", ")}`);
+    });
+  }
+  if (n === 6) {
+    const st = states();
+    log.info(`states ${st.length === ids.length} ${st[ids.indexOf(FALL)]} ${st[ids.indexOf(POE)]}`);
+  }
 });"#,
     );
     s.write(
         "test/t.test.js",
         r#"export default {
   "states and their changes": async (game, assert) => {
+    // (made-up placements for the two lines' maps, as the player's game would give them: the Poe chest is the second
+    // of its actor there by id; every other map is missing, its lines never done)
+    game.contentData({ placements: {
+      GerudoValley_Adult: [{ id: "00000000000b0001", actor: "Obj_GerudoValley_Heart_Piece" }],
+      HyruleField_Adult: [{ id: "00000000000a0009", actor: "Obj_TBox_A_01" }, { id: "00000000000a0002", actor: "Obj_TBox_A_01" }],
+    } });
     game.enterMap("test-field");
     game.saveGame(0);
     game.loadSlot(0);
@@ -773,15 +786,16 @@ update.on(() => {
     game.setFlag("IsGet.Weapon_Sword_Master", true);
     game.takeItem("Item_Bomb");
     await game.frames(90);
-    game.checkPlace("dfd66c63357cdea7");
-    game.setFlag("IsTreasureBoxOpen.9891111455604007674", true);
+    game.checkPlace("00000000000b0001");
+    game.setFlag("IsTreasureBoxOpen.655369", true);
     await game.frames(90);
     // (the slot loaded again: its saved values back, the items' watch told of it, the states told as a whole)
     game.loadSlot(0);
     await game.frames(90);
     const said = (p) => game.logs.map((l) => l.text).filter((t) => t.startsWith(p));
     const all = game.logs.map((l) => l.text).join("\n");
-    assert.deepEqual(said("catalogue "), ["catalogue true dfd66c63357cdea7 true null key false"], all);
+    assert.deepEqual(said("before "), ["before null"], "nothing before the placements are resolved: " + all);
+    assert.deepEqual(said("catalogue "), ["catalogue true 00000000000b0001 00000000000a0009 bool IsTreasureBoxOpen.655369 0 true null false"], all);
     assert.deepEqual(said("kinds "), [
       "kinds story,quest,minigame,trade,chest,heart,fairy,bean,poe,skulltula Chests item,heart,skulltula,fairy,rupees,dungeon,upgrade,other Tout le reste KokiriForest 5 ou",
     ], all);

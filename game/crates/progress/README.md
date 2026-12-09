@@ -10,8 +10,18 @@ locked), evaluated here once for both of its readers, so they always agree:
 
 ## `data/catalogue.tsv`
 
-Written by hand from the game's own flag names, enum value names and placement ids; no game file, no text. Tab
-separated; a line beginning `# ` is a comment.
+Written by hand from the game's own flag names and enum value names; no game file, no text, and no placement id (an
+id is the game's data). Tab separated; a line beginning `# ` is a comment.
+
+A placement is named by reference: `@<map>:<actor>` (the only placement of that actor in that map, its `_Dynamic` and
+`_Static` layers together), `@<map>:<actor>:<rank>` (the rank-th of them by id, from 1, the smallest first), either
+followed by `+N` or `-N` (a number added to the id: a Gold Skulltula's other key). The map and the actor are the game's
+names, as `content.read.placements` takes them. A reference stands where an id would: `key @...`, `gs @...`, a chest's
+flag `IsTreasureBoxOpen.@...`. Each reader resolves the text against the player's own game files before reading it
+(`resolve`: the game's service through its content reader, the modtool ops through the builder's romfs);
+`Catalogue::read` refuses a text with a reference left. A reference the player's game does not have is written 0: its
+line is never done, and its effects are dropped so it is never marked. The tests resolve against made-up ids
+(`test_placements`).
 
 - `#chapter <n>`: the story's chapters, numbered from 0 in order (names: the string `chapter.<n>`).
 - `#place <key>`: an area's key, the game's map name (names: the string `place.<key>`; show the game's own,

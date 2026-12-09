@@ -167,11 +167,11 @@ pub fn perform(caller: Caller, op: Op, env: &Env<'_, '_>) -> Result<Value, OpErr
         }
         Op::SaveProgress(a) => {
             not_game("read a save slot's progress (its own window reads the game)")?;
-            crate::progress_ops::save_progress(&env.profile_dir()?, &a)
+            crate::progress_ops::save_progress(&env.profile_dir()?, &crate::progress_ops::catalogue(env.cx)?, &a)
         }
         Op::SaveProgressMark(a) => {
             not_game("write a save")?;
-            crate::progress_ops::save_progress_mark(&env.profile_dir()?, &a)
+            crate::progress_ops::save_progress_mark(&env.profile_dir()?, &crate::progress_ops::catalogue(env.cx)?, &a)
         }
         Op::SetMods(_) | Op::RequestTrust(_) | Op::Resolve(_) => {
             Err(OpError::new("mod_tooling_missing", "the profile layer's op"))

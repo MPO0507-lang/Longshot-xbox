@@ -28,9 +28,14 @@ belongs to, from 0 (`text("chapter.<n>")`). `reward`: what it gives, `item`, `he
 `id`) where a map has the thing, possibly none. `needs`: what it takes, as the catalogue writes it: a list of paths \
 (one is enough), each a list of requirements (all needed), each a list of tests (one is enough), each a test's text \
 (`bool IsGet.Weapon_Bow 0`); empty when it takes nothing. The lists that order and name these fields are \
-`lists()`; each line's test and effects, `details()`."""
-returns = { type = "value", doc = "The lines, a list of records." }
-ts = "catalogue(): { id: string; kind: string; area: string; place: string; chapter: number; reward: string; placements: string[]; needs: string[][][] }[]"
+`lists()`; each line's test and effects, `details()`. \
+The catalogue Longshot ships names its placements by map, actor and rank, never by id (the ids are the game's data): \
+the game reads those maps' placements from the player's own game files at the first ask of the run (a call, or a \
+listener of `changed`), on a thread of its own, and resolves them; this promise settles once that is done (a fraction \
+of a second), at once after. A placement this game lacks (a map a mod changed) leaves its line never done and \
+`placements` empty, told in the log."""
+returns = { type = "value", async = true, doc = "The lines, a list of records." }
+ts = "catalogue(): Promise<{ id: string; kind: string; area: string; place: string; chapter: number; reward: string; placements: string[]; needs: string[][][] }[]>"
 
 [[function]]
 name = "details"
@@ -42,9 +47,10 @@ apart from `catalogue()` because their text is large (about 400 KB). `test`: how
 the catalogue writes it (`bool F D`, `enum F D END`, `min F D N`, `oneof F D V...`, `gs ID`, `key ID`, \
 `not TEST`, `TEST/TEST`: the crate progress' README). `effects`: what the game writes when the line is done, as \
 the catalogue writes it, operations separated by `;` (`set IsGet.Obj_Heart_Piece 1`); empty when not known. For a \
-tool that checks or edits a save line by line."""
-returns = { type = "value", doc = "A record per line." }
-ts = "details(): { id: string; test: string; effects: string }[]"
+tool that checks or edits a save line by line. Placements are written as their ids in the player's game (decimal: \
+`key 1234`, `IsTreasureBoxOpen.1234`), resolved as for `catalogue()`, whose promise this settles with."""
+returns = { type = "value", async = true, doc = "A record per line." }
+ts = "details(): Promise<{ id: string; test: string; effects: string }[]>"
 
 [[function]]
 name = "lists"
@@ -91,7 +97,8 @@ permission = "state.read"
 contexts = ["mod"]
 doc = """Each line's state in the save being played, in the catalogue's order (`catalogue()`'s): `done`, `available` \
 (not done, and every need of one of its paths met: it can be got now) or `locked`. Null with no save loaded (the \
-title screen), or while the game's list of placements cannot be read yet and nothing was read before. The states of the game's values read last, at most 3 s old: the first call after a save is loaded, or \
+title screen), while the catalogue's placements are being resolved (the run's first ask starts it, as for \
+`catalogue()`), or while the game's list of placements cannot be read yet and nothing was read before. The states of the game's values read last, at most 3 s old: the first call after a save is loaded, or \
 after 3 s without a read, reads the game's values for the whole catalogue at once, in that frame; any other call \
 answers from the last read and starts a new one, spread over the next few frames (one a second at most, whatever the \
 calls), whose changes `changed` tells. While an area loads, the last read's states."""
