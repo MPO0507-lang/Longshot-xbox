@@ -214,11 +214,11 @@ pub mod high_fps {
     pub const SOUND_STEP_VREG: usize = 0;
     /// sound.moduleUpdate*: the module (x0).
     pub const SOUND_MODULE_REG: usize = 0;
-    /// sound.systemHeld and sound.systemCount: the system (x19).
+    /// sound.systemHeld: the system (x19).
     pub const SOUND_SYSTEM_REG: usize = 19;
     /// sound.systemHeld: its engine (x21).
     pub const SOUND_ENGINE_REG: usize = 21;
-    /// sound.systemCount: the count plus 1 the update stores (w8).
+    /// sound.systemHeld: the epilogue's count before its add (w8).
     pub const SOUND_COUNT_REG: usize = 8;
     /// music.time: the step (s8).
     pub const MUSIC_STEP_VREG: usize = 8;

@@ -11,8 +11,8 @@ queue never filled: 96 of 512 at most). Checked here, over the table, on a held 
 
 - phase 0 calls the update, and the update takes the queued commands (as at 60 fps, on the frame they were queued);
 - the flush, the engine's calls, the count's load and the rest of f_80435860 after the update (the engine's calls, the
-  third module loop) are jumped past, and the count's store has a site (the callback keeps the count: game-core's
-  tests);
+  third module loop) are jumped past. The epilogue still adds and stores the count, using w8 from the jump
+  callback (game-core's tests);
 - on a frame the job runs, a site of the gate jumps nowhere (the callbacks answer 0: game-core's tests).
 
 A jump site of the gate (the sound.* sites in these two functions, not the module sites, which pick by the module) is
@@ -39,10 +39,11 @@ POINTS = (
     ("the engine's vt+16 call in the update", UPDATE, 0x250, False),
     ("the engine's vt+24 call in the update", UPDATE, 0x270, False),
     ("the load of the update's call count (ldr w8, [x19, #2456])", UPDATE, 0x288, False),
+    ("the epilogue's count add (add w8, w8, #1)", UPDATE, 0x294, True),
+    ("the epilogue's count store (str w8, [x19, #2456])", UPDATE, 0x2a4, True),
     ("the engine's vt+24 call after the update", PHASE0, 0xf0, False),
     ("the third module loop's call", PHASE0, 0x118, False),
 )
-COUNT_STORE = 0x2a4   # (str w8, [x19, #2456]: the count, plus 1, stored among the epilogue's loads)
 
 
 def jumps():
@@ -64,9 +65,12 @@ def main():
                                                                        "run" if held else "not"))
     for s in sites:
         check(s.to > s.offset, "%s jumps back" % s.name)
-    count = [s for s in load(BUILD) if s.function == UPDATE and s.at == "before" and s.offset == COUNT_STORE
-             and s.name.startswith("sound.")]
-    check(len(count) == 1, "no site of the gate at the update's count store (%s+%#x)" % (UPDATE, COUNT_STORE))
+    phase0 = next(s for s in sites if s.name == "sound.systemUpdate")
+    call = (0xc4 - phase0.signature_offset) // 4
+    check(phase0.signature[call] == (0x97f3e827, 0xffffffff), "phase 0's call target must be checked exactly")
+    update = next(s for s in sites if s.name == "sound.systemHeld")
+    for offset, word in [(0x294, 0x11000508), (0x2a4, 0xb9099a68)]:
+        check((offset, ((word, 0xffffffff),)) in update.guards, "the held jump must guard the epilogue at +%#x" % offset)
     print("ok: a held frame takes the sound system's queued commands; its flush, engine calls and count wait for a run")
 
 
