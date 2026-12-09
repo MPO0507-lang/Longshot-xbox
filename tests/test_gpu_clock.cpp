@@ -879,6 +879,21 @@ int main() {
         expect(ended && io.theirs_n == 1 && !io.begun && io.asked.empty(),
                "worker confirming: the first level read is another: it ends, nothing asked, the rule never begun (L1)");
     }
+    {   // (a 3 ms pause after a tick's first clock read, then 250 ms after its closing one: the try after it reads the waits
+        // again, past the long pause, and the tick counted is the last try's clock and waits, one point; a rule given the
+        // first try's waits with the last try's clock is not)
+        PausingIo io;
+        Worker<PausingIo> wk(io, STANDARD);
+        bool on = true, one = true;
+        for (int i = 1; on && i <= 40; i++) {
+            io.pt += 500'000'000, io.pw += (int64_t)(io.rate * 500'000'000);
+            io.arm({3'000'000, 250'000'000});
+            const int64_t before = wk.a.tick_t;
+            on = wk.tick();
+            one = one && io.one_point(wk.a) && wk.a.tick_t != before;
+        }
+        expect(on && one, "worker: a tick tried again past a long pause counts its last try's clock and waits together");
+    }
     {   // (a scene that waits for the CPU: nothing read, nothing asked)
         FakeIo io;
         Worker<FakeIo> wk(io, STANDARD);
