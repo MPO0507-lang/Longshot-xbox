@@ -13,8 +13,12 @@ cache cut from the source too:
 - the driver's own cache holds them: not lost, as before;
 - every ask is one that compiles nothing (the cold flag given), and the thread's asking is put back after;
 - the sample is asked on several threads (it stood on the way to the first frame, 50-181 ms a start asked one after
-  another), each program's asks on one of them (AMD's gate answers a cold ask of a program another thread is building as
+  another), as many as the CPUs, 8 at most, each one taking part (fork_join's stand-in counts them, and each thread's first
+  borrow waits for the others to have claimed a program, so the spread is the check's and not the scheduler's), each
+  program's asks on one of them under one borrow (AMD's gate answers a cold ask of a program another thread is building as
   a compile required: driver_faults.h), and every thread asks our cache;
+- the sample is read from the notes' file on the calling thread alone, before any ask, and a note that is not the one its
+  reference names (the file replaced since: another profile's builder sharing the cache) is left out;
 - on Windows Intel with its compiler gate on (IntelDriverGate), on one thread: an ask only tries the gate, and one held by
   another of the check's threads making a program's modules answered "compile required", counted as lost.
 Not modelled: the driver itself, other threads of the game building at the same time, pcache_built_since_save.
@@ -40,6 +44,7 @@ from srccut import block, between  # noqa: E402
 DRIVER = r'''#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -78,6 +83,11 @@ static std::string logged;
 static std::mutex mu;
 static std::map<uint64_t, std::set<std::thread::id>> prog_threads;
 static std::set<std::thread::id> ask_threads;
+// (fork_join's participants (the stand-in below), and the threads that read a note from the file: this one alone)
+static unsigned participants, fork_joins;
+static std::set<std::thread::id> arrived, note_threads;
+static std::condition_variable arrive_cv;
+static int64_t stale_at = -1;   // (a note whose file changed since its reference was taken: another key at that place)
 static unsigned cpus = 4;
 static unsigned usable_cpus() { return cpus; }
 static void ub_thread_off() {}
@@ -114,24 +124,33 @@ constexpr uint64_t kProgs = 24;
 struct NoteRef { uint64_t key = 0, prog = 0, variant = 0; int64_t at = 0; };
 struct NvnState {};
 struct Targets {};
-struct PipeNote { uint64_t prog = 0; uint32_t variant = 0; NvnState s; uint32_t topo = 3; };
+struct PipeNote { uint64_t key = 0, prog = 0; uint32_t variant = 0; NvnState s; uint32_t topo = 3; };
 struct Program { uint64_t key = 0; uint32_t variant = 7; };
 struct BorrowTplGuard { explicit BorrowTplGuard(Program&) {} ~BorrowTplGuard() {} };
 static std::vector<NoteRef> start_note_refs(bool) {
     std::vector<NoteRef> refs(300);
-    for (size_t i = 0; i < refs.size(); i++) refs[i].at = (int64_t)i, refs[i].prog = i * kProgs / refs.size(), refs[i].variant = 7;
+    for (size_t i = 0; i < refs.size(); i++)
+        refs[i].key = 1000 + i, refs[i].at = (int64_t)i, refs[i].prog = i * kProgs / refs.size(), refs[i].variant = 7;
     return refs;
 }
 static std::string pipe_notes_path() { return __FILE__; }   // (a file that is there: the notes' file is opened and closed)
 static bool pipe_note_at(FILE* f, int64_t at, PipeNote* n) {
     if (!f) return false;
-    n->prog = (uint64_t)at * kProgs / 300, n->variant = 7;
+    {
+        std::lock_guard lk(mu);
+        note_threads.insert(std::this_thread::get_id());
+    }
+    n->key = at == stale_at ? 5 : 1000 + (uint64_t)at, n->prog = (uint64_t)at * kProgs / 300, n->variant = 7;
     return true;
 }
 template <class F> static void program_cache_borrow(uint64_t key, F fn) {
     {
-        std::lock_guard lk(mu);
+        // (each thread's first borrow waits for every participant to have claimed a program: the sample's spread over the
+        // threads is then the check's, not the scheduler's. 5 s at most: a participant that never comes fails the counts below)
+        std::unique_lock lk(mu);
         prog_threads[key].insert(std::this_thread::get_id());
+        if (arrived.insert(std::this_thread::get_id()).second) arrive_cv.notify_all();
+        arrive_cv.wait_for(lk, std::chrono::seconds(5), [] { return arrived.size() >= participants; });
     }
     if (intel) {   // (its modules made, in Intel's compiler)
         std::lock_guard g(intel_gate);
@@ -172,6 +191,26 @@ static VkPipeline build_graphics(Program&, const NvnState&, Targets, VkPrimitive
     return VK_NULL_HANDLE;
 }
 
+}  // namespace stub
+namespace mkwvk::cxx_escape {
+// (fork_join's stand-in: part(0) on this thread, part(1) .. part(n - 1) on threads of their own, all joined before it returns;
+// its n counted as the participants)
+template <class F> void fork_join(const char*, unsigned n, F&& part, void (*start)() = nullptr) {
+    {
+        std::lock_guard lk(stub::mu);
+        stub::participants = n, stub::fork_joins++, stub::arrived.clear();
+    }
+    std::vector<std::thread> pool;
+    for (unsigned t = 1; t < n; t++)
+        pool.emplace_back([&part, start, t] {
+            if (start) start();
+            part(t);
+        });
+    part(0u);
+    for (std::thread& t : pool) t.join();
+}
+}  // namespace mkwvk::cxx_escape
+namespace stub {
 /* CHECK */
 }  // namespace stub
 using namespace stub;
@@ -180,11 +219,17 @@ static bool ask(bool driver, bool ours_holds) {
     driver_has = driver, ours_answers = ours_holds;
     asked_with.clear(), logged.clear(), prog_threads.clear(), ask_threads.clear();
     scratch_made = scratch_let_go = made = let_go = asked_compiling = 0;
+    note_threads.clear(), fork_joins = 0;
     const bool lost = notes_lost_by_driver();
-    CHECK(asked_with.size() == 48);                                    // (the whole sample asked, whatever thread asked it)
-    // (on several threads, as many as the CPUs allow and no more; each program's notes on one: AMD's gate, driver_faults.h)
-    CHECK(ask_threads.size() > 1 && ask_threads.size() <= cpus);
+    CHECK(asked_with.size() == (stale_at < 0 ? 48u : 47u));   // (the whole sample asked, whatever thread asked it; a stale note not)
+    // (on as many threads as the CPUs allow, 8 at most (the 24 programs are more), each one asking; each program's notes on
+    // one, under one borrow: AMD's gate, driver_faults.h)
+    const unsigned want = std::min(cpus, 8u);
+    CHECK(fork_joins == 1 && participants == want);
+    CHECK(ask_threads.size() == want);
     for (const auto& [prog, threads] : prog_threads) CHECK(threads.size() == 1);
+    // (the notes read from the file on this thread alone, before any ask: a helper never opens it again)
+    CHECK(note_threads.size() == 1 && *note_threads.begin() == std::this_thread::get_id());
     CHECK(asked_compiling == 0);                                       // (the cold flag on every ask: nothing compiled)
     CHECK(unflagged == 0);                                             // (each thread asks as the check, not as a build)
     CHECK(!driver_cache_only && driver_ask_cache == VK_NULL_HANDLE);   // (the thread's asking put back)
@@ -213,6 +258,15 @@ int main() {
     CHECK(ask(false, true));
     CHECK(!ask(true, true));
     pcache = ours;
+    // (16 CPUs: 8 threads, no more)
+    cpus = 16;
+    CHECK(!ask(false, true));
+    cpus = 4;
+    // (the notes' file changed since the references were taken (another profile's builder sharing the cache): a note that is
+    // not the one its reference names is left out, not asked as another program's)
+    stale_at = 0;
+    CHECK(!ask(false, true));
+    stale_at = -1;
     // (Windows Intel with its compiler gate on: on one thread, as before. Asked on several, an ask met the gate held by
     // another thread's module compile, counted cold: "it lost them" and the 70-90 s warm pass again at a start that lost none)
     intel = true, intel_busy = 0;

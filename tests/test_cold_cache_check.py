@@ -28,11 +28,14 @@ class ColdCacheCheckTests(unittest.TestCase):
         self.assertIn("driver_cache_only = true, driver_ask_cache = pcache;", check)
         self.assertIn("&cold);", check)
         self.assertLess(check.index("driver_cache_only = true, driver_ask_cache = pcache;"), check.index("build_graphics("))
-        # (put back by a guard however the function ends, a throw included: the file let go with it)
-        guard = check[check.index("struct Restore"):check.index("} restore{f};")]
-        for part in ("~Restore()", "driver_cache_only = false, driver_ask_cache = VK_NULL_HANDLE;", "fclose(f);"):
+        # (put back by a guard however the function ends, a throw included; the notes' file owned from its open, let go
+        # however it ends too)
+        guard = check[check.index("struct Restore"):check.index("} restore;")]
+        for part in ("~Restore()", "driver_cache_only = false, driver_ask_cache = VK_NULL_HANDLE;"):
             self.assertIn(part, guard, part)
-        self.assertLess(check.index("} restore{f};"), check.index("driver_cache_only = true, driver_ask_cache = pcache;"))
+        self.assertLess(check.index("} restore;"), check.index("driver_cache_only = true, driver_ask_cache = pcache;"))
+        self.assertIn("const std::unique_ptr<FILE, int (*)(FILE*)> f(fopen(pipe_notes_path().c_str(), \"rb\"), fclose);", check)
+        self.assertNotIn("fopen(", check.replace("f(fopen(pipe_notes_path()", "", 1))   # (opened once, by its owner)
 
     def test_lost_means_most_of_an_asked_sample(self):
         check = block(DRAW, "bool notes_lost_by_driver()")
