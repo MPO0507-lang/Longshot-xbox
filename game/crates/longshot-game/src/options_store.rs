@@ -312,7 +312,7 @@ pub fn read_values(doc: &OptionsDoc, decls: &[SettingDecl]) -> BTreeMap<String, 
             (Saved::Key(vk), _) => {
                 // (its key's name, before a controller part's `+`; a name that is none: no key)
                 if let Some(t) = doc.value_text(line) {
-                    *vk = key_names::vk(t.split_once('+').map_or(t, |(k, _)| k).trim()).unwrap_or(0);
+                    *vk = key_names::vk(key_names::split_bind(t).0.trim()).unwrap_or(0);
                 }
             }
         }

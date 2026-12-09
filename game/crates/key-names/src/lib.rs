@@ -115,6 +115,17 @@ pub fn is_name(name: &str) -> bool {
     vk(name).is_some()
 }
 
+/// A keybind's line (`<key>+<pad>`, `<key>`, `+<pad>`) cut into its key's name and its controller part, at the `+`
+/// that ends a key's name: `Num+` is a key whose name ends in that `+` (`"Num++L"` is `Num+` and `L`). A line with no
+/// such `+` is all key. Blanks around the key's name are let through to find the cut, and kept in what it returns.
+#[must_use]
+pub fn split_bind(line: &str) -> (&str, Option<&str>) {
+    line.match_indices('+')
+        .map(|(at, _)| at)
+        .find(|&at| at == 0 || is_name(line[..at].trim()))
+        .map_or((line, None), |at| (&line[..at], Some(&line[at + 1..])))
+}
+
 /// A key's name as the Controls grid shows it (`"F7"`, `"Num 3"`, `"Page Up"`, `"Left click"`), `None` for one with no
 /// name of its own (shown `Key %d`).
 #[must_use]
@@ -167,5 +178,29 @@ mod tests {
         assert_eq!(shown(0x63).as_deref(), Some("Num 3"));
         assert_eq!(shown(0xA1).as_deref(), Some("Right Shift"));
         assert_eq!(shown(0x07), None);
+    }
+
+    #[test]
+    fn a_keybind_line_is_cut_after_its_key_name() {
+        for (line, want) in [
+            ("Num+", ("Num+", None)),
+            ("Num++L", ("Num+", Some("L"))),
+            ("Num++L+R", ("Num+", Some("L+R"))),
+            ("A+ZR", ("A", Some("ZR"))),
+            ("=+L", ("=", Some("L"))),
+            ("+L", ("", Some("L"))),
+            ("RShift", ("RShift", None)),
+            ("", ("", None)),
+            ("Nope+L", ("Nope+L", None)),
+        ] {
+            assert_eq!(split_bind(line), want, "{line}");
+        }
+        // (every key's name, alone and before a chord)
+        for code in 1..=0xFEu16 {
+            if let Some(n) = name(code) {
+                assert_eq!(split_bind(&n), (n.as_str(), None), "{n}");
+                assert_eq!(split_bind(&format!("{n}+L+R")), (n.as_str(), Some("L+R")), "{n}");
+            }
+        }
     }
 }

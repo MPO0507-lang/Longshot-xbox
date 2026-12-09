@@ -4,11 +4,11 @@ The keys' names, one table for every reader: a Keybind's name of each Windows vi
 
 ## Main parts
 
-- [`src/lib.rs`](src/lib.rs): `NAMED` (each named key's code, name and shown name: `Named`), `MOUSE` (the mouse buttons' bits and codes), `name`, `vk`, `is_name`, `shown`.
+- [`src/lib.rs`](src/lib.rs): `NAMED` (each named key's code, name and shown name: `Named`), `MOUSE` (the mouse buttons' bits and codes), `name`, `vk`, `is_name`, `shown`, `split_bind` (a keybind's line, `<key>+<pad>`, cut after its key's name: `Num+` ends in a `+`).
 
 ## Used by / uses
 
-Used by `ui` (the Keybind widget), `api` (a manifest keybind's key check) and `host-sys` (the host's key reads and bindings). The renderer is sent codes, never names. Uses no other crate of ours.
+Used by `ui` (the Keybind widget), `api` (a manifest keybind's key check, a keybind's line read back), `longshot-game` (the Compact menu key's line) and `host-sys` (the host's key reads and bindings). The renderer is sent codes, never names. Uses no other crate of ours.
 
 ## Tests
 

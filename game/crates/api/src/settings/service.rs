@@ -307,7 +307,7 @@ pub fn line_value(s: &SettingSpec, text: &str) -> Option<J> {
         }
         SettingType::Text { .. } | SettingType::Color => J::String(text.to_owned()),
         SettingType::Keybind => {
-            let (k, p) = text.split_once('+').map_or((text, None), |(k, p)| (k, Some(p)));
+            let (k, p) = key_names::split_bind(text);
             setting::keybind((!k.is_empty()).then_some(k), p.filter(|p| !p.is_empty()))
         }
         SettingType::Button => return None,
