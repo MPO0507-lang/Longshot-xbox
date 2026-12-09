@@ -235,6 +235,7 @@ int ioctl_answer(int fd, unsigned long req, const uint32_t* in, unsigned char* a
     return errno = EINVAL, -1;
 }
 std::mutex slept_mu;
+std::atomic<int> sampling_at_sleep{0};   // (the code's threads' sleeps with the game's waits sampled, gpu_clock_adapting)
 std::vector<int64_t> slept;   // (each sleep asked, in ms: the test's threads' and the rule's)
 int __real_nanosleep(const struct timespec* req, struct timespec* rem);
 int __wrap_nanosleep(const struct timespec* req, struct timespec* rem) {
@@ -243,7 +244,10 @@ int __wrap_nanosleep(const struct timespec* req, struct timespec* rem) {
         std::lock_guard lk(slept_mu);
         slept.push_back(ms);
     }
-    if (code_thread) event(ms == 500 ? 'S' : 's');
+    if (code_thread) {
+        event(ms == 500 ? 'S' : 's');
+        if (mkwvk::gpu_clock_adapting.load()) sampling_at_sleep.fetch_add(1);
+    }
     return __real_nanosleep(req, rem);
 }
 std::atomic<int64_t> skew{0};   // (ns added to the monotonic clock: the rule's time moved on)
@@ -941,6 +945,7 @@ void whole_cases() {
     }
     {
         const int ended0 = code_threads_ended.load();
+        sampling_at_sleep.store(0);
         n = stream();
         mkwvk::gpu_clock_device_created(true);
         const bool sampling = mkwvk::gpu_clock_adapting.load();
@@ -949,6 +954,7 @@ void whole_cases() {
                   seq({vk_props(), level_read(n, 48), kOpen, kFstat, kVersion, kAlloc, pstate(gpu_clock::STANDARD),
                        fmt("fopen %s r (none)", kLevelPath), "pthread_create", level_read(n + 1, 48)}));
         check(logged("once the level reads back (not read yet)") && !sampling && !mkwvk::gpu_clock_adapting.load() &&
+                  sampling_at_sleep.load() == 0 &&
                   logged("adaptive ends: the power level is manual") && !logged("the rule begins"),
               "the Deck, Auto, the level not read back: said, the waits not sampled, the thread's end logged");
     }

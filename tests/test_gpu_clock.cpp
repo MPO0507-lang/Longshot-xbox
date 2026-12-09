@@ -164,6 +164,7 @@ struct PausingIo : FakeIo {
     mutable int64_t pt = 0, pw = 0;
     mutable std::vector<int64_t> pauses;
     mutable bool first = true;
+    mutable int clock_reads = 0;   // (now()'s calls: a tick read once has two, one tried again more)
     double rate = 0.099;
     void arm(std::vector<int64_t> p) { pauses = std::move(p), first = true; }
     void pause() const {
@@ -174,6 +175,7 @@ struct PausingIo : FakeIo {
     }
     int64_t now() const {
         const int64_t r = pt;
+        clock_reads++;
         pause();
         return r;
     }
@@ -209,6 +211,8 @@ int main() {
     expect(steam_deck("AMD Custom GPU 0405 (RADV VANGOGH)", nullptr, true), "the Deck LCD by its name");
     expect(steam_deck("AMD Custom GPU 0932 (RADV VANGOGH)", nullptr, true), "the Deck OLED by its name");
     expect(steam_deck("AMD Radeon 780M (RADV PHOENIX)", "1", true), "SteamOS's SteamDeck=1");
+    expect(steam_deck("AMD Radeon 780M (RADV PHOENIX)", "01", true) && !steam_deck("AMD Radeon 780M (RADV PHOENIX)", "2", true),
+           "SteamDeck's flag read as the device policy reads it (atoi): 01 is 1, 2 is not");
     expect(!steam_deck("AMD Radeon 780M (RADV PHOENIX)", "0", true) && !steam_deck("AMD Radeon 780M (RADV PHOENIX)", nullptr, true),
            "another APU is not the Deck");
     expect(!steam_deck("AMD Radeon RX 7900 XTX (RADV NAVI31)", "1", false),
@@ -818,12 +822,16 @@ int main() {
         PausingIo io;
         Worker<PausingIo> wk(io, STANDARD);
         bool on = true;
+        bool skipped = true;
         for (int i = 1; on && i <= 240; i++) {
             io.pt += 500'000'000, io.pw += (int64_t)(io.rate * 500'000'000);
             io.arm(i % 4 == 1 ? std::vector<int64_t>{3'000'000, 3'000'000, 3'000'000, 250'000'000} : std::vector<int64_t>{});
+            const int64_t before = wk.a.tick_t;
             on = wk.tick();
+            if (i % 4 == 1 && i > 1) skipped = skipped && wk.a.tick_t == before;   // (its pauses' tick: not counted)
         }
         expect(on && io.asked.empty(), "worker: reads still apart after the tries: the tick not counted, 9.9 % waits stay at the standard");
+        expect(skipped, "worker: a tick whose reads stay 3 ms and more apart through the tries is not counted");
     }
     {   // (a 3 ms pause after the first read of the clock at every tick, the game waiting 15 %: the second try reads close
         // together, so the ticks count and the peak comes; read once only, every tick would be skipped)
@@ -831,11 +839,15 @@ int main() {
         io.rate = 0.15;
         Worker<PausingIo> wk(io, STANDARD);
         bool on = true;
+        bool retried = true;
         for (int i = 1; on && i <= 40 && io.asked.empty(); i++) {
             io.pt += 500'000'000, io.pw += (int64_t)(io.rate * 500'000'000);
             io.arm({3'000'000});
+            const int reads = io.clock_reads;
             on = wk.tick();
+            retried = retried && io.clock_reads - reads >= 3;   // (3 ms apart: read again, not taken)
         }
+        expect(retried, "worker: two clock reads 3 ms apart are read again, not counted as they are");
         expect(on && io.asked.size() == 1 && io.asked[0].second == PEAK,
                "worker: a short pause at every tick's first read: the tries read again, the ticks count, 15 % waits ask the peak");
     }

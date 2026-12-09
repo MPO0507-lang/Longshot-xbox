@@ -9,6 +9,7 @@ python -I -B tests/test_gpu_clock.py [--cxx g++]
 import argparse
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -244,7 +245,7 @@ STABLE_PSTATE_DEFINE = re.compile(r"^#define\s+AMDGPU_CTX_(?:OP_(?:GET|SET)_STAB
 
 def system_drm_dir(cxx):
     """The folder of the <drm/amdgpu_drm.h> the compiler finds, or None"""
-    found = subprocess.run([cxx, "-std=c++20", "-x", "c++", "-M", "-"], input="#include <drm/amdgpu_drm.h>\n",
+    found = subprocess.run([*cxx, "-std=c++20", "-x", "c++", "-M", "-"], input="#include <drm/amdgpu_drm.h>\n",
                            capture_output=True, text=True)
     if found.returncode:
         return None
@@ -270,7 +271,7 @@ def old_header(drm_dir, into):
 
 
 def build_and_run(cxx, exe, extra=()):
-    subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", *extra,
+    subprocess.run([*cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", *extra,
                     str(ROOT / "tests/test_gpu_clock.cpp"), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
 
@@ -285,9 +286,9 @@ WRAPPED = ("open", "fstat", "ioctl", "close", "fopen", "fgets", "fclose", "opena
            "clock_gettime", "nanosleep")
 
 
-def device_run(cxx, tmp):
-    """Build and run tests/test_gpu_clock_device.cpp: gpu/vk/vk_gpu_clock.cpp as it is, beside tests/gpu_clock_device's
-    made-up renderer headers (so that its includes find them), its calls to the system linked to the test's recorder"""
+def device_tree(tmp):
+    """gpu/vk/vk_gpu_clock.cpp as it is, beside tests/gpu_clock_device's made-up renderer headers (so that its includes
+    find them): its folder"""
     vk = tmp / "device" / "gpu" / "vk"   # (as in the tree, so gpu_clock.h's "../../host/deck_identity.h" is found)
     (vk / "settings").mkdir(parents=True)
     (tmp / "device" / "host").mkdir()
@@ -296,12 +297,19 @@ def device_run(cxx, tmp):
     (tmp / "device" / "host" / "deck_identity.h").write_bytes((ROOT / "host/deck_identity.h").read_bytes())
     for name in ("vk_internal.h", "settings/settings.h"):
         (vk / name).write_bytes((ROOT / "tests/gpu_clock_device" / name).read_bytes())
+    return vk
+
+
+def device_run(cxx, tmp):
+    """Build and run tests/test_gpu_clock_device.cpp: the device tree's vk_gpu_clock.cpp, its calls to the system linked
+    to the test's recorder"""
+    vk = device_tree(tmp)
     exe = tmp / "gpu-clock-device"
     # (warnings shown, not refused: the renderer's source is built here as its behaviour is checked, not under flags stricter
     # than its own build's)
     # (libstdc++ linked into the test: std::thread calls pthread_create from inside it, which --wrap reaches only there;
     # the test checks that it does)
-    subprocess.run([cxx, "-std=c++20", "-Wall", "-O0", "-U_FORTIFY_SOURCE", "-pthread", "-static-libstdc++", "-static-libgcc",
+    subprocess.run([*cxx, "-std=c++20", "-Wall", "-O0", "-U_FORTIFY_SOURCE", "-pthread", "-static-libstdc++", "-static-libgcc",
                     "-I", str(vk),
                     str(ROOT / "tests/test_gpu_clock_device.cpp"), "-o", str(exe),
                     "-Wl," + ",".join("--wrap=" + w for w in WRAPPED)], check=True)
@@ -312,6 +320,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default=os.environ.get("CXX") or "g++")   # (run_all gives its own: RUN_ALL_ARGS)
     args = parser.parse_args()
+    args.cxx = shlex.split(args.cxx)   # (a command, as CXX may be: "ccache clang++")
     check_source()
     with tempfile.TemporaryDirectory(prefix="gpu-clock-") as tmp:
         build_and_run(args.cxx, Path(tmp) / "gpu-clock")
@@ -326,6 +335,9 @@ def main():
             return
         old = old_header(drm_dir, Path(tmp))
         build_and_run(args.cxx, Path(tmp) / "gpu-clock-old-header", ["-isystem", str(old)])
+        if sys.platform.startswith("linux"):   # (the renderer's own file too, its device code with that header first)
+            subprocess.run([*args.cxx, "-std=c++20", "-fsyntax-only", "-isystem", str(old), "-I", str(device_tree(Path(tmp) / "old")),
+                            str(Path(tmp) / "old" / "device" / "gpu" / "vk" / "vk_gpu_clock.cpp")], check=True)
 
 
 if __name__ == "__main__":

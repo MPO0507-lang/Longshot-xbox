@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 
 #include "../../host/deck_identity.h"   // (the Deck's own model name, Jupiter and Galileo: the same read host/hos_video_order.h makes)
@@ -73,7 +74,7 @@ inline bool deck_apu(const char* device_name) { return deck_variant(device_name)
 /// The Steam Deck's APU, or Steam's flag (SteamDeck=1) on an integrated GPU: as vk_main.cpp auto_profile's hw.handheld (Steam
 /// sets the flag in Gaming Mode on desktops with a discrete card too)
 inline bool steam_deck(const char* device_name, const char* steamdeck_env, bool integrated) {
-    return (steamdeck_env && !strcmp(steamdeck_env, "1") && integrated) || deck_apu(device_name);
+    return (steamdeck_env && atoi(steamdeck_env) == 1 && integrated) || deck_apu(device_name);   // (atoi, as vk_main.cpp's)
 }
 
 struct Facts {
