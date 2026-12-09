@@ -148,7 +148,7 @@ async function mirrored(repo: string): Promise<any[] | null> {
       { headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' }, signal: AbortSignal.timeout(MIRROR_MS) });
     if (!r.ok) return null;
     const items = await r.json();
-    return Array.isArray(items) && items.length && items.every(usable) ? items : null;
+    return Array.isArray(items) && items.length && items.every(r => usable(r, repo)) ? items : null;
   } catch {
     return null;
   }
@@ -168,11 +168,22 @@ function ourLink(href: unknown): boolean {
   }
 }
 
+/** A release's page: on the forge, under repo's releases (what the install page's validateLauncherVersions takes) */
+function releasePage(href: unknown, repo: string): boolean {
+  if (typeof href !== 'string') return false;
+  try {
+    const url = new URL(href);
+    return url.origin === FORGE && url.pathname.startsWith(`/${repo}/releases/`) && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
 /** A release entry with what the site reads of it, the types right and the links ours: one that isn't makes the whole
  * list the forge's */
-function usable(r: any): boolean {
+function usable(r: any, repo: string): boolean {
   return !!r && typeof r === 'object' && typeof r.tag_name === 'string' && Array.isArray(r.assets)
-    && (r.html_url === undefined || ourLink(r.html_url))
+    && (r.html_url === undefined || releasePage(r.html_url, repo))
     && r.assets.every((a: any) => !!a && typeof a === 'object' && typeof a.name === 'string'
       && ourLink(a.browser_download_url) && (a.size === undefined || (Number.isSafeInteger(a.size) && a.size >= 0)));
 }

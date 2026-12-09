@@ -148,6 +148,7 @@ test("the release mirror's list is read first, and the forge is not asked", asyn
   // (the install page's channel picker takes the mirror's links)
   const checked = validateLauncherVersions(structuredClone(launcherVersions(releases)));
   assert(Object.values(checked.channels.stable.downloads).every((u) => u.startsWith(base)));
+  assert.equal(checked.channels.stable.url, "https://git.magicbean.dev/MagicBeanDev/LongshotLauncher/releases/tag/v1.0.0");
   const empty = withFetch(t, { [mirror]: Response.json([]), [LAUNCHER_API]: Response.json([rel("v1.0.0", false, false)]) });
   assert.equal((await fetchReleases(ctx))[0].tag_name, "v1.0.0");
   assert(empty.some((url) => url.startsWith(LAUNCHER_API)));
@@ -158,7 +159,11 @@ test("a mirror list that isn't usable is the forge's: malformed entries, or no a
   const asset = (url) => [{ tag_name: "v1.0.0", assets: [{ name: "LongshotLauncher-v1.0.0-x86_64.AppImage", browser_download_url: url }] }];
   for (const bad of [[null], [{ tag_name: "v1.0.0" }], [{ tag_name: "v1.0.0", assets: [{ name: 1 }] }],
                      asset("not a url"), asset("http://releases.magicbean.dev/x"), asset("https://evil.example/x"),
-                     asset("https://user@releases.magicbean.dev/x"), asset("https://releases.magicbean.dev:8443/x")]) {
+                     asset("https://user@releases.magicbean.dev/x"), asset("https://releases.magicbean.dev:8443/x"),
+                     ...["https://releases.magicbean.dev/MagicBeanDev/LongshotLauncher/releases/tag/v1.0.0",
+                         "https://git.magicbean.dev/MagicBeanDev/Longshot/releases/tag/v1.0.0", "https://git.magicbean.dev/x"]
+                       .map((page) => [{ ...rel("v1.0.0", false, false), html_url: page,
+                                         assets: [] }])]) {
     const asked = withFetch(t, { [mirror]: Response.json(bad), [LAUNCHER_API]: Response.json([rel("v1.0.0", false, false)]) });
     assert.equal(launcherVersions(await fetchReleases(ctx)).channels.stable.tag, "v1.0.0", JSON.stringify(bad));
     assert(asked.some((url) => url.startsWith(LAUNCHER_API)));
@@ -182,7 +187,7 @@ test("a mirror list that isn't usable is the forge's: malformed entries, or no a
 
 test("the launcher's and the game's lists both come from the mirror, and git-cdn isn't asked", async (t) => {
   const at = (repo) => `https://releases.magicbean.dev/MagicBeanDev/${repo}/releases.json`;
-  const onMirror = (r, repo) => ({ ...r, assets: r.assets.map((a) => ({ ...a, browser_download_url:
+  const onMirror = (r, repo) => ({ ...r, html_url: `https://git.magicbean.dev/MagicBeanDev/${repo}/releases/tag/${r.tag_name}`, assets: r.assets.map((a) => ({ ...a, browser_download_url:
     `https://releases.magicbean.dev/MagicBeanDev/${repo}/releases/download/${r.tag_name}/${a.name}` })) });
   const asked = withFetch(t, { [at("LongshotLauncher")]: Response.json([onMirror(rel("v1.0.0", false, false), "LongshotLauncher")]),
                                [at("Longshot")]: Response.json([onMirror(rel("v3.2.0", false, false, []), "Longshot")]) });
