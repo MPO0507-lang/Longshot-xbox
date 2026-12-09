@@ -874,6 +874,47 @@ mod tests {
     }
 
     #[test]
+    fn a_mods_window_is_open_from_its_mount_until_it_is_closed() {
+        // (a pointer capture takes the mouse while its mod has a window open: the input service is told)
+        struct Sink(std::sync::Mutex<Vec<Event>>);
+        impl UiSink for Sink {
+            fn send(&self, _: Msg) {}
+            fn take_events(&self) -> (Vec<Event>, u64) {
+                (std::mem::take(&mut *self.0.lock().unwrap()), 0)
+            }
+        }
+        let mut services = Services::for_tests(Arc::new(MemDisk::default()));
+        let sink = Arc::new(Sink(std::sync::Mutex::default()));
+        services.set_hosts(super::super::host::Hosts { ui: Some(sink.clone()), ..Default::default() });
+        let main = MainThread::for_tests();
+        let id = ModId::new("a/map");
+        let serial = SERIAL_BIT | 1;
+        services.ui.borrow_mut().mods.insert(id.clone(), UiMod { serial, ..UiMod::default() });
+        *services.load_order.borrow_mut() = Rc::new(vec![id.clone()]);
+        let grants = Grants { hud: false, window: true, settings: false, world: false };
+        let commit = |s: &Services, batch: &str| s.ui_commit_text(&id, grants, batch, &[], &mut |_| true).unwrap();
+        let open = |s: &Services| s.input.borrow().windows.contains(&id);
+        assert!(!open(&services));
+        commit(&services, r#"[["create", 1, "Window", {}], ["mount", 1, "window", {}]]"#);
+        assert!(open(&services), "mounted: open");
+        let close = Event { mod_serial: serial, node: 1, kind: game_ui::events::Kind::Close, payload: Payload::None };
+        sink.0.lock().unwrap().push(close.clone());
+        services.ui_frame_begin(&main, &mut RecordingScripts { calls: Vec::new() });
+        assert!(!open(&services), "closed by the player");
+        commit(&services, r#"[["unmount", 1], ["mount", 1, "window", {}]]"#);
+        assert!(open(&services), "mounted again");
+        sink.0.lock().unwrap().push(Event { kind: game_ui::events::Kind::Expire, ..close });
+        services.ui_frame_begin(&main, &mut RecordingScripts { calls: Vec::new() });
+        assert!(!open(&services), "its lifetime over");
+        commit(&services, r#"[["mount", 1, "window", {}]]"#);
+        commit(&services, r#"[["unmount", 1]]"#);
+        assert!(!open(&services), "closed by its mod");
+        commit(&services, r#"[["mount", 1, "window", {}]]"#);
+        services.ui_gone(&id);
+        assert!(!open(&services), "its UI gone with its mod");
+    }
+
+    #[test]
     fn mounted_leaf_node_counts_as_real_ui_and_consumes_startup_allowance() {
         struct LeafOnFlush {
             commit_on: CallbackId,

@@ -333,6 +333,17 @@ mod tests {
     }
 
     #[test]
+    fn a_files_size_is_its_disks() {
+        // (a mod from the store or a system mod is in no folder of the real disk: its size is what its disk says)
+        let disk = crate::disk::MemDisk::new();
+        disk.put("/store/@pin/a~b/data/big.bin", vec![0u8; 6000]);
+        let root = Path::new("/store/@pin/a~b");
+        assert_eq!(look(&disk, root, "data/big.bin"), Some((EntryKind::File, 6000)));
+        assert_eq!(look(&disk, root, "data"), Some((EntryKind::Dir, 0)));
+        assert_eq!(look(&disk, root, "data/none.bin"), None);
+    }
+
+    #[test]
     fn paths_stay_inside_the_mods_folder() {
         assert_eq!(path_ok("data/table.json", false).as_deref(), Ok("data/table.json"));
         assert_eq!(path_ok("", true).as_deref(), Ok(""));

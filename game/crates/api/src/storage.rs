@@ -1651,6 +1651,43 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_save_file_gone_is_refused_no_more() {
+        // (a newer version's file in a slot: refused while it is there; once a save of nothing or a deletion of the
+        // slot removed it, the slot has no data and the mod's are empty, not a newer version's)
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let disk = Arc::new(MemDisk::new());
+        let newer = "{\"format\":1,\"mod\":\"a/b\",\"modVersion\":\"2.0.0\",\"scope\":\"save\",\"dataVersion\":0,\"data\":{}}\n";
+        let path = "/u/modstore/save/0001/slot_02/a~b.json";
+        let mut s = storage(&disk);
+        Arc::get_mut(&mut s.writer).unwrap().synchronous = true;
+        let mut j = Journal::new();
+        s.attach(&main, "a/b", Version::new(1, 0, 0));
+        let notes = s.notes();
+        for gone in [Note::Written(2), Note::Deleted(2)] {
+            disk.put(path, newer);
+            notes.note(Note::Read(2));
+            s.frame(&main, 0, None, &mut j);
+            let e = s.get(&main, "a/b", Scope::Save, "k").unwrap_err();
+            assert_eq!(e.class, ErrorClass::NewerData);
+            s.frame(&main, 0, Some(false), &mut j);
+            s.frame(&main, 0, Some(true), &mut j); // (back to the title screen: a new game, saved in slot 2)
+            notes.note(gone);
+            s.frame(&main, 0, None, &mut j);
+            assert_eq!(disk.get(path), None, "{gone:?}: the file is gone");
+            notes.note(Note::Read(2));
+            s.frame(&main, 0, None, &mut j);
+            assert_eq!(s.get(&main, "a/b", Scope::Save, "k").unwrap(), None, "{gone:?}: no file, no data, no refusal");
+            s.set(&main, "a/b", Scope::Save, "k", "1").unwrap();
+            notes.note(Note::Written(2));
+            s.frame(&main, 0, None, &mut j);
+            assert!(disk.text(path).unwrap().contains("\"k\":1"), "{gone:?}: the slot's data written");
+            notes.note(Note::Read(3)); // (another slot loaded: slot 2 read from the disk again next time)
+            s.frame(&main, 0, None, &mut j);
+        }
+    }
+
+    #[test]
     fn quotas_and_keys() {
         host_sys::fake::reset();
         let main = MainThread::for_tests();

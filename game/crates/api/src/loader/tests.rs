@@ -2094,6 +2094,52 @@ fn a_development_mod_loads_and_is_never_the_profiles() {
     assert!(text.contains("\"on\": false") && !text.contains("a/hud"), "{text}");
 }
 
+/// A development mod of an id the profile has too runs in place of the profile's copy (`mod run`'s), wherever that copy
+/// is in `mods/`, and the profile's entry for the id stays as it was.
+#[test]
+fn a_development_mod_runs_in_place_of_the_profiles_copy() {
+    for at in ["hud", "a/hud"] {
+        let disk = Arc::new(MemDisk::new());
+        disk.put(format!("/p/mods/{at}/mod.toml"), script_mod("a/hud", ""));
+        disk.put(format!("/p/mods/{at}/main.js"), "");
+        disk.put("/dev/hud/mod.toml", script_mod("a/hud", ""));
+        disk.put("/dev/hud/main.js", "");
+        files_mod(&disk, "grass");
+        let hud = format!("{{\"id\": \"a/hud\", \"path\": \"mods/{at}\", \"on\": false, \"granted\": []}}");
+        let list = format!(
+            "{{\"v\": 1, \"mods\": [{{\"id\": \"local/grass\", \"path\": \"mods/grass\", \"on\": true}}, {hud}]}}"
+        );
+        disk.put("/p/profile.json", list.as_str());
+        let main = MainThread::for_tests();
+        let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+        let mut cfg = config(&disk, &[]);
+        cfg.dev_mods = vec![PathBuf::from("/dev/hud")];
+        let mut l = Loader::new(cfg);
+        l.start(&main, &mut services);
+        let rows: Vec<&Row> = l.rows().iter().filter(|r| r.id == "a/hud").collect();
+        assert_eq!(rows.len(), 1, "{at}: one row");
+        let r = rows[0];
+        assert!(r.dev && r.enabled && r.path == Path::new("/dev/hud"), "{at}: the development copy: {r:?}");
+        assert_ne!(r.state, State::Broken, "{at}: {}", r.why);
+        let chosen = r.chosen.map(|c| l.found[c].path.clone());
+        assert_eq!(chosen.as_deref(), Some(Path::new("/dev/hud")), "{at}: the development copy's code runs");
+        // (the tab moved and written: the profile's entry for the id stays as it was)
+        l.tab().edit(Edit::Move { id: "local/grass".into(), up: false });
+        l.tab().edit(Edit::Switch { id: "local/grass".into(), on: false });
+        l.frame(&main, &mut services, &mut Scripts::default());
+        let text = disk.text("/p/profile.json").unwrap();
+        assert_ne!(text, list, "{at}: written");
+        let entry = text.find("\"a/hud\"").map(|i| &text[i..]).unwrap_or_default();
+        let entry = &entry[..entry.find('}').unwrap_or(entry.len())];
+        assert!(
+            entry.contains(&format!("\"mods/{at}\""))
+                && entry.contains("\"on\": false")
+                && entry.contains("\"granted\""),
+            "{at}: the profile's entry kept: {text}"
+        );
+    }
+}
+
 /// Without the builder's mod store (`LONGSHOT_MOD_STORE`) there are no source mods: one is left out, its entry kept,
 /// and nothing is unpacked or read for it.
 #[test]

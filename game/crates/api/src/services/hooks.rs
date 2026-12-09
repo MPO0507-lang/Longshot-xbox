@@ -1728,6 +1728,31 @@ mod tests {
     }
 
     #[test]
+    fn rules_a_site_cannot_take_leave_the_mods_rules_as_they_were() {
+        // (each rule passes its own checks, but the site's program refuses them together: 5 rules of 4 kept fields
+        // each, 20 fields at one site. The rule before only captures: other tests hit the site's chain meanwhile)
+        let main = MainThread::for_tests();
+        let watch =
+            "format = 1\n[[rule]]\nsite = \"camera.lens\"\ncapture = { name = \"lens\", values = [\"angle\"] }\n";
+        let (mut s, id) = started(&main, "\"hooks.unsafe\"", watch);
+        s.rules_start(&id).unwrap();
+        let mut too_many = String::from("format = 1\n");
+        for r in 0..5 {
+            let fields: Vec<String> =
+                (0..4).map(|f| format!("\"camera+0x{:x}:f32\"", 0x100 + 16 * r + 4 * f)).collect();
+            too_many +=
+                &format!("[[rule]]\nsite = \"camera.lens\"\nkeep = {{ fields = [{}], by = 2 }}\n", fields.join(", "));
+        }
+        let mut h = Host(Arc::default());
+        let mut cx = CallCx::on_main(&main, &id, &mut h);
+        let e = HooksApi::set_rules(&s, &mut cx, &too_many).unwrap_err();
+        assert!(e.to_string().contains("fields kept"), "{e}");
+        let kept = s.hooks.borrow().rules.get(&id).map(|r| r.compiled.len());
+        assert_eq!(kept, Some(1), "a refused text changes nothing: the mod's rules are the ones that run");
+        s.mod_stopped(&main, &id);
+    }
+
+    #[test]
     fn a_rule_past_the_mods_tier_stops_its_start() {
         let main = MainThread::for_tests();
         let (s, id) = started(&main, "\"hooks.observe\"", LENS);
