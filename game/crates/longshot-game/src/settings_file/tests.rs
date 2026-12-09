@@ -219,3 +219,18 @@ fn the_menu_theme_is_named_and_a_mods_theme_not_there_is_kept() {
     crate::options_store::write_values(&mut doc, &decls, &values);
     assert_eq!(doc.value_text("menu_theme"), Some("me/gone:theme"));
 }
+
+/// The Compact menu key on the numpad's `+` (`Num+`), written to the settings file and read back from it as the game
+/// reads it at its start.
+#[test]
+fn a_key_on_the_numpad_plus_is_read_back_from_the_file() {
+    let s = schema();
+    let decls = crate::options_store::area_decls();
+    let doc = lines("compact_menu_key=Num+\n");
+    let text = write(&doc, &s, &BTreeMap::new());
+    let back = read(&text, &s).expect("read");
+    assert!(back.dropped.is_empty(), "{:?}\n{text}", back.dropped);
+    assert_eq!(back.doc.value_text("compact_menu_key"), Some("Num+"), "{text}");
+    let values = crate::options_store::read_values(&back.doc, &decls);
+    assert_eq!(values["compact_menu_key"], crate::options_store::Saved::Key(0x6B), "{text}");
+}

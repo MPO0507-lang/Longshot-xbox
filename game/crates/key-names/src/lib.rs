@@ -118,11 +118,14 @@ pub fn is_name(name: &str) -> bool {
 /// A keybind's line (`<key>+<pad>`, `<key>`, `+<pad>`) cut into its key's name and its controller part, at the `+`
 /// that ends a key's name: `Num+` is a key whose name ends in that `+` (`"Num++L"` is `Num+` and `L`). A line with no
 /// such `+` is all key. Blanks around the key's name are let through to find the cut, and kept in what it returns.
+/// A name has at most one `+`, its last character, so only the line's first two `+` are looked at, however long the
+/// line.
 #[must_use]
 pub fn split_bind(line: &str) -> (&str, Option<&str>) {
-    line.match_indices('+')
-        .map(|(at, _)| at)
-        .find(|&at| at == 0 || is_name(line[..at].trim()))
+    let mut plus = line.match_indices('+').map(|(at, _)| at);
+    plus.next()
+        .filter(|&at| at == 0 || is_name(line[..at].trim()))
+        .or_else(|| plus.next().filter(|&at| is_name(line[..at].trim())))
         .map_or((line, None), |at| (&line[..at], Some(&line[at + 1..])))
 }
 
@@ -195,6 +198,13 @@ mod tests {
         ] {
             assert_eq!(split_bind(line), want, "{line}");
         }
+        // (what the cut counts on: a name has at most one `+`, its last character)
+        for n in NAMED {
+            assert!(!n.name.trim_end_matches('+').contains('+') && n.name.matches('+').count() <= 1, "{}", n.name);
+        }
+        // (a long line of blanks and `+`: no key's name, all key)
+        let long = format!("{}{}", " ".repeat(1 << 16), "+".repeat(1 << 16));
+        assert_eq!(split_bind(&long), (long.as_str(), None));
         // (every key's name, alone and before a chord)
         for code in 1..=0xFEu16 {
             if let Some(n) = name(code) {
