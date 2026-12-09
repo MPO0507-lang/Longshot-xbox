@@ -1815,11 +1815,11 @@ fn map_ok(c: &Content, d: &Json) -> R<String> {
     }
     let starts = d.get("starts").and_then(Json::as_array).unwrap_or_default();
     if starts.is_empty() || starts.len() > MAP_STARTS {
-        bail!("a map's \"starts\" are where Link arrives: 1 to {MAP_STARTS}, each {{ name, position, turn? }}");
+        bail!("a map's \"starts\" are where Link arrives: 1 to {MAP_STARTS}, each {{ name, position, turn?, go? }}");
     }
     let mut names: Vec<&str> = Vec::new();
     for (k, st) in starts.iter().enumerate() {
-        only(st, &["name", "position", "turn"], "a map's start")?;
+        only(st, &["name", "position", "turn", "go"], "a map's start")?;
         let Some(name) = str_field(st, "name").filter(|n| game_name_ok(n)) else {
             bail!("a map's starts[{k}].name is letters, digits and '_' (Gate)");
         };
@@ -1832,6 +1832,9 @@ fn map_ok(c: &Content, d: &Json) -> R<String> {
         }
         if st.get("turn").is_some_and(|t| !t.as_f64().is_some_and(|t| (-360.0..=360.0).contains(&t))) {
             bail!("a map's starts[{k}].turn is degrees about the up axis, -360 to 360");
+        }
+        if st.get("go").is_some() && !number_list(st.get("go"), 3) {
+            bail!("a map's starts[{k}].go is [x, y, z]: where Link walks as he leaves by its doorway");
         }
     }
     let actors = match d.get("actors") {

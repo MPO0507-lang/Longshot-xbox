@@ -353,7 +353,15 @@ export type ContentMap = {
   readonly clock?: boolean;
   /** Where Link arrives (1 to 16): the first is where `world.travel` takes him. `turn`: the way he faces, in degrees
    *  about the up axis (0: +z). */
-  readonly starts: readonly { readonly name: string; readonly position: readonly [number, number, number]; readonly turn?: number }[];
+  readonly starts: readonly {
+    readonly name: string;
+    readonly position: readonly [number, number, number];
+    readonly turn?: number;
+    /** Where Link walks as he leaves by this arrival's doorway (the game's leaving event walks him there while the
+     *  screen fades): through the doorway, behind the arrival, as the game's maps place it. The arrival itself when
+     *  left out. */
+    readonly go?: readonly [number, number, number];
+  }[];
   /** The game's actors placed in it (at most 1024), by name: `rotate` in radians, `scale` per axis. Placed actors
    *  have no collision here (the game bakes a static actor's into its map's): floors and walls are `solids`.
    *  `static`: true puts it in the map's static placements, where the game's own maps keep their scenery (a water

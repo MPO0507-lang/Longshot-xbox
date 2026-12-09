@@ -1136,7 +1136,9 @@ impl Content {
                 map_groups(&e.json, hash_of, |k| place_hash(&self.mod_id, &file, &format!("{}~group#{k}", e.id)));
             // (each arrival's doorway: the game's arrival event looks for the entrance actor named as the start and
             // ends (the fade in, the HUD) only when it finds one, as at the game's own doors; its two anchors are where
-            // Link walks out and where his horse waits. Walking back out leads to the same arrival.)
+            // Link walks out and where his horse waits. Walking back out leads to the same arrival. Where he walks out:
+            // the start's `go`, through its doorway, as the game's maps place it (the leaving event, Dm_SY_BancChangeGo,
+            // walks him there while the screen fades); without one, the arrival itself.)
             // (the mod's actors are the Dynamic file's, as the game's own scaled air walls and pots: each makes its own
             // body there; a Static actor's collision is the one the map's compound body holds for it, which a mod's
             // map has not)
@@ -1146,11 +1148,12 @@ impl Content {
                 let at = floats(st.get("position"));
                 let turn = [0.0, st.get("turn").and_then(Json::as_f64).unwrap_or(0.0).to_radians(), 0.0];
                 let h = |what: &str| place_hash(&self.mod_id, &file, &format!("{}@{n}/{what}", e.id));
+                let go = if st.get("go").is_some() { floats(st.get("go")) } else { at };
                 doors.push(placement(
                     h("go"),
                     "DestinationAnchor",
                     Some("FieldDungeonEntranceGo"),
-                    at,
+                    go,
                     Some(turn),
                     None,
                 ));
@@ -5055,6 +5058,56 @@ mod map_tests {
         hashes.sort_unstable();
         hashes.dedup();
         assert_eq!(hashes.len(), actors.len(), "every placement its own hash");
+    }
+
+    #[test]
+    fn an_arrivals_go_point_is_where_its_doorway_walks_link_out() {
+        // (the game's doors: the leaving event, Dm_SY_BancChangeGo, walks Link to the door's FieldDungeonEntranceGo
+        // anchor, which the game's maps place through the doorway, metres behind the arrival (Kakariko's well side 8.4
+        // m behind its start): at the arrival itself he would turn round and walk back out of the doorway he takes)
+        let mut c = Content::new("me/maps", "");
+        let name = c
+            .declare(
+                "map",
+                br#"{"id": "Hollow", "base": "SageRoom",
+                     "starts": [{"name": "Gate", "position": [1, 100, 2], "turn": 0, "go": [1, 100, -6]},
+                                {"name": "Back", "position": [5, 100, 5], "turn": 180}]}"#,
+            )
+            .expect("declared");
+        let word = c.word().to_owned();
+        let out = c.outputs(&Game::default()).expect("made");
+        let stat = Document::read(file(&out, &format!("romfs/Banc/{word}/{name}_Static.bcett.byml.zs")))
+            .unwrap()
+            .root
+            .unwrap();
+        let actors = stat.get("Actors").and_then(Node::as_array).unwrap();
+        let at = |start: &str, anchor: &str| -> Vec<f32> {
+            let door = actors
+                .iter()
+                .find(|a| {
+                    a.get("Gyaml").and_then(Node::text) == Some("FieldAndDungeonEntranceEventRequestActor")
+                        && a.get("Name").and_then(Node::text) == Some(start)
+                })
+                .unwrap_or_else(|| panic!("no doorway named {start}"));
+            let links = door.get("Links").and_then(Node::as_array).unwrap();
+            let to = links
+                .iter()
+                .find_map(|l| {
+                    let Some(Node::UInt64(dst)) = l.get("Dst") else { return None };
+                    actors.iter().find(|a| {
+                        a.get("Hash") == Some(&Node::UInt64(*dst)) && a.get("Name").and_then(Node::text) == Some(anchor)
+                    })
+                })
+                .unwrap_or_else(|| panic!("{start}'s doorway has no {anchor}"));
+            let Some(Node::Array(v)) = to.get("Translate") else { panic!("no Translate") };
+            v.iter().map(|x| if let Node::Float(f) = x { *f } else { panic!("a float") }).collect()
+        };
+        assert_eq!(at("Gate", "FieldDungeonEntranceGo"), [1.0, 100.0, -6.0], "through the doorway, as the game's");
+        assert_eq!(at("Gate", "HorsePos"), [1.0, 100.0, 2.0], "the horse waits at the arrival");
+        assert_eq!(at("Back", "FieldDungeonEntranceGo"), [5.0, 100.0, 5.0], "no go: at the arrival, as before");
+        let bad =
+            br#"{"id": "Bad", "base": "SageRoom", "starts": [{"name": "G", "position": [0, 0, 0], "go": [0, 0]}]}"#;
+        assert!(c.declare("map", bad).unwrap_err().to_string().contains("starts[0].go"));
     }
 
     #[test]
