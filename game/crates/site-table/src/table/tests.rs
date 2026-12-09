@@ -165,6 +165,40 @@ fn a_wrap_site_names_its_wrapper() {
 }
 
 #[test]
+fn a_native_site_names_its_area() {
+    let native = |more: &[(&str, Option<&str>)]| {
+        let mut keys = vec![
+            ("at", Some("\"entry\"")),
+            ("offset", None),
+            ("can_return", Some("true")),
+            ("thread", Some("\"worker\"")),
+            ("native", Some("\"test\"")),
+        ];
+        for &(k, v) in more {
+            match keys.iter_mut().find(|(have, _)| *have == k) {
+                Some(slot) => slot.1 = v,
+                None => keys.push((k, v)),
+            }
+        }
+        site(&keys)
+    };
+    let engine: BTreeSet<String> = BTreeSet::new();
+    let s = read(&table(&[&native(&[])]), Some(&engine)).unwrap();
+    let c = s[0].code().unwrap();
+    assert_eq!((c.form, c.can_return, c.native.as_deref()), (Form::Entry, true, Some("test")));
+    let row: Table = native(&[]).replace("[[site]]", "").parse().unwrap();
+    assert!(!row_decides_on_worker(&row), "no callback at all: the lift calls the area's code directly");
+    bad(&table(&[&native(&[("can_return", None)])]), &["entry site that can return"]);
+    bad(&table(&[&native(&[("at", Some("\"before\"")), ("offset", Some("8"))])]), &["can_return is for"]);
+    bad(&table(&[&native(&[("engine", Some("\"hos_site_test\""))])]), &["no rule, no engine"]);
+    bad(&table(&[&native(&[("native", Some("\"Test\""))])]), &["native: the area"]);
+    bad(&table(&[&native(&[("native", Some("\"other\""))])]), &["named other.<piece>"]);
+    // (a worker site that can return with neither an engine nor a native area is refused, as before)
+    let e = read(&table(&[&native(&[("native", None)])]), Some(&engine)).expect_err("no engine").to_string();
+    assert!(e.contains("changes the game's outcome"), "{e}");
+}
+
+#[test]
 fn allow_and_jump_read() {
     let s = read(&table(&[&site(&[("at", Some("\"jump\"")), ("to", Some("0x14"))])]), None).unwrap();
     let c = s[0].code().unwrap();

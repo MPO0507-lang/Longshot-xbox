@@ -232,6 +232,12 @@ fn module(tables: &Tables, build: &str, specs: &[Spec]) -> Result<String, String
                 s.site
             ));
         }
+        if c.native.is_some() {
+            return Err(format!(
+                "{}: a native site calls its area's adapter directly, not a callback: nothing to test here",
+                s.site
+            ));
+        }
         let mut sh = shape(c.form, c.can_return, c.rule.is_some(), a, s.call, s.callee);
         if let Some(words) = s.instructions {
             if !matches!(c.form, sites::Form::Before | sites::Form::After) {
