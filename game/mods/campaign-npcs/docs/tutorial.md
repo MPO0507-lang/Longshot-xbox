@@ -30,7 +30,7 @@ Longshot.exe mod data --lists actors --out ~/longshot-actors.json   # outside th
 
 The Hylian villagers are `Npc_Hylia_<nnn>_Child` and `_Adult`. A look that walks has the `Walk` state:
 [npc.md, Moves](npc.md#moves) lists the ones tried in the game. This tutorial takes `Npc_Hylia_003_Child`, which
-walks. With the catalog set up in Blender ([game/campaign-tools/catalog](../../catalog/README.md)), each look is also a model in the
+walks. With the catalog set up in Blender ([game/campaign-tools/catalog](../../../campaign-tools/catalog/README.md)), each look is also a model in the
 asset browser's Actors.
 
 ## 2. Write its file
@@ -73,7 +73,7 @@ start does, in its log), so fix it before you play.
 LONGSHOT_DEV_MODS="$PWD" Longshot.exe mod run "$PWD"
 ```
 
-Start a **new game**. The campaign opens in Emberfall ([start](../../start/docs/start.md)), and its opening leaves Link
+Start a **new game**. The campaign opens in Emberfall ([start](../../campaign-start/docs/start.md)), and its opening leaves Link
 before the forge. Turn round: Tamsin stands a few steps behind him. The NPCs spawn once the playthrough has begun, about two seconds after the arrival.
 
 Nothing there? The log (`Longshot.exe`'s console) says why, on a line starting with this mod's id
@@ -95,7 +95,7 @@ Copy the numbers into `go`, quit the game, and run it again: Tamsin stands there
 
 ## 6. Give it something to say
 
-What an NPC says is its dialog's, the dialogs submod's ([dialog](../../dialogs/docs/dialog.md)). Beside `npc.json`,
+What an NPC says is its dialog's, the dialogs submod's ([dialog](../../campaign-dialogs/docs/dialog.md)). Beside `npc.json`,
 add `dialog.json`:
 
 ```json
@@ -127,7 +127,7 @@ Give the day a second action, later. Tamsin walks there on her own, with her loo
 - With two actions, each needs its `at`. Each holds until the next one's hour.
 - `moves.walk` is how she walks between them. Every NPC the runtime moves needs one, so `mod test` refuses a day
   that moves without it.
-- A new game begins at 9:00 ([start](../../start/docs/start.md)). At 10:00 of the game's clock, about 12 real minutes
+- A new game begins at 9:00 ([start](../../campaign-start/docs/start.md)). At 10:00 of the game's clock, about 12 real minutes
   later, she walks from the square to her second place. To see it sooner, set the first `at` to `6:00` and the second to
   `9:15`.
 
@@ -147,5 +147,5 @@ The saves you played belong to the campaign's playthroughs, so they are disposab
 - A place's work sound and a voice: `sound` and `voice` ([npc.md](npc.md)), any `.wav` or `.ogg` in the NPC's folder
   (Flame of Hope makes its own with its `tools/make_npc_sounds.py`).
 - A pose held at a place (`pose`), a part of the day only while a flag holds (`while`): the [flags
-  tutorial](../../flags/docs/tutorial.md) sets one from a talk.
-- Running a minigame: `talk.minigame` ([minigames tutorial](../../minigames/docs/tutorial.md)).
+  tutorial](../../campaign-flags/docs/tutorial.md) sets one from a talk.
+- Running a minigame: `talk.minigame` ([minigames tutorial](../../campaign-minigames/docs/tutorial.md)).

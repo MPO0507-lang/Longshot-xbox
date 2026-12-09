@@ -35,14 +35,14 @@ map names written `Like_This` are the game's own.
 | `format` | `"flame.npc/2"` | required | The structure and its version |
 | `id` | id, at most 20 | required | The NPC's id (shops' `keeper` and minigames' `host` name it) |
 | `name` | text | required | Its name |
-| `look` | game actor name | required | The game's character whose body it has: its model, animations and their sounds, skeleton, size and voice (`Npc_Hylia_031_Child`). Its behaviour and its talk are not that character's: every NPC is the game's plain `Npc_Hylia_001_Adult` with the look's body, and talks through its [dialog](../../dialogs/docs/dialog.md), so no character of the look's story comes with it. It must be a name of the player's game: `mod data` lists them (on your PC only) |
+| `look` | game actor name | required | The game's character whose body it has: its model, animations and their sounds, skeleton, size and voice (`Npc_Hylia_031_Child`). Its behaviour and its talk are not that character's: every NPC is the game's plain `Npc_Hylia_001_Adult` with the look's body, and talks through its [dialog](../../campaign-dialogs/docs/dialog.md), so no character of the look's story comes with it. It must be a name of the player's game: `mod data` lists them (on your PC only) |
 | `age` | `"child"` or `"adult"` | required | Which version of the maps it lives in |
 | `day` | list of 1 to 16 actions | required | Its day, in the order of the hours: each holds from its hour until the next one's, the last through the night |
-| `talk` | object | | What talking to it does after its words: `shop` (it sells that shop's offers in the same talk, the game's way: [shop](../../shops/docs/shop.md)) or `minigame` (starts a round). Its words are its [dialog](../../dialogs/docs/dialog.md)'s |
+| `talk` | object | | What talking to it does after its words: `shop` (it sells that shop's offers in the same talk, the game's way: [shop](../../campaign-shops/docs/shop.md)) or `minigame` (starts a round). Its words are its [dialog](../../campaign-dialogs/docs/dialog.md)'s |
 | `unseen` | `true` | | Its body hidden once it is spawned (`actors.setVisible`, the game's own model's shown flag): a presence Link talks to where something of the map stands, its name in the talk box (Flame of Hope's Flame Altar, its `data/npcs/the-altar`, before the altar's brazier). Its body is still there and still hit (stand it where Link does not walk); the game's Talk prompt shows on it as on any NPC |
 | `moves` | `{ "walk"?, "run"? }`, each `{ "play", "speed" }` | | How it walks and runs between its places in a campaign map ([Moves](#moves)): `play` its look's own state (`Walk`, `Run`), `speed` in metres a second (0.2 to 12). Every visible NPC this mod moves has the move of each gait it goes by: a day that moves without it is refused when the data is read (`checkMoves`) |
 | `voice` | `.wav` or `.ogg` of the campaign | | Its voice, played on it as each of its lines shows when its dialog's line has no sound of its own (a babble of the campaign's own, not the game's voices) |
-| `reacts` | 1 to 8 reactions (below) | | How it reacts to an item Link **shows** near it (an [item](../../items/docs/item.md) with `slot: "own"`, chosen in the item selector and used with ZL or ZR), or to a [carriable](../../quests/docs/carriable.md) **brought** to it (put down by it while the quest step that needs it is next), as the game's characters react to a trade item shown them (Flame of Hope's smith seeing the Sun Pearl) |
+| `reacts` | 1 to 8 reactions (below) | | How it reacts to an item Link **shows** near it (an [item](../../campaign-items/docs/item.md) with `slot: "own"`, chosen in the item selector and used with ZL or ZR), or to a [carriable](../../campaign-quests/docs/carriable.md) **brought** to it (put down by it while the quest step that needs it is next), as the game's characters react to a trade item shown them (Flame of Hope's smith seeing the Sun Pearl) |
 
 ### An action
 
@@ -59,7 +59,7 @@ map names written `Like_This` are the game's own.
 | `while` | a campaign flag's id, `!` before it for "while unset" | always | Only while that flag says so: an action the day passes over otherwise. Two actions may start at the same hour when their `while` tells them apart (the same flag, one with `!`): in Flame of Hope, Bolder pinned in the Goron Chamber `while: "!BoulderBlown"`, standing there freed `while: "BoulderBlown"`. A quest's progress is a flag too (`quest.<quest id>`, set once its first step is done: Flame of Hope's smith mourns `while: "!quest.the-last-fire"`, until Link first talks to him). The flags are the flags mod's. Read again every half second: as the flag changes, the NPC walks to its new place ([Moves](#moves)). In a campaign map only: in a map of the game's the game's schedule cannot say it yet ([Not yet](#not-yet)) |
 | `sound` | `{ "file", "every": [least, most] }` | with `go` | Its work there, heard on it every `least` to `most` seconds (0.5 to 600) while it stands within 2.5 m of the place |
 | `walk` | 2 to 64 points | one of `go`, `walk`, `path` | A path it walks (3 or more with `closed: true`, a circuit) |
-| `path` | a path's name | one of `go`, `walk`, `path`; in a campaign map | A path drawn in the map (its empties `walk = "<path>/<k>"`, [map](../../maps/docs/map.md)) it walks round (closed) or there and back (Flame of Hope's diver round the pool, `pool-round`) |
+| `path` | a path's name | one of `go`, `walk`, `path`; in a campaign map | A path drawn in the map (its empties `walk = "<path>/<k>"`, [map](../../campaign-maps/docs/map.md)) it walks round (closed) or there and back (Flame of Hope's diver round the pool, `pool-round`) |
 | `by` | a path's name | with `go`, in a campaign map | A path drawn in the map it walks along on its way to this place, on at its end nearest to it |
 | `gait` | `"walk"` or `"run"` | `"walk"` | How it gets there (most villagers have no run): in a game map given to the game's schedule; in a campaign map, the look's `moves` of that gait |
 | `out` | `[x, y, z]` | in a campaign map | Where it leaves this map when its day's next action is in another: Link there, it walks (its `gait`) to `out`, then is gone (Flame of Hope's Bolder out of his chamber's doorway). Without it, it leaves by the map's exit or seam toward the other map ([Moves](#moves)) |
@@ -79,7 +79,7 @@ map names written `Like_This` are the game's own.
 
 It turns to Link as it reacts. One of `play`, `expression`, `sound` or `set` is needed.
 
-A day may also hold one `{ "hide": "<seek>" }`: the NPC hides for that [seek](../../minigames/docs/seek.md), at the spot it picked for
+A day may also hold one `{ "hide": "<seek>" }`: the NPC hides for that [seek](../../campaign-minigames/docs/seek.md), at the spot it picked for
 it, until Link finds it (one action a spot of the seek, after the day's own; the day still needs its own place).
 
 In one map a day walks at most one path, goes to at most 9 places and has at most 10 actions (what the game's
@@ -110,7 +110,7 @@ same way (`game/mods/campaign-npcs/src/walks.ts`), with the look's `moves`:
   and walks to its place, as the game's villagers come in at their doors. The maps submod hands the
   ways over with the maps laid (`ways` in `laid()`, the package's `maps/ways.ts`).
 - **The way**: the game's own path over the map's navmesh (`nav.path`: the campaign's maps have one, made by the game
-  of their solids as they load, [map](../../maps/docs/map.md#navmesh)); where it finds no whole way, the path drawn in
+  of their solids as they load, [map](../../campaign-maps/docs/map.md#navmesh)); where it finds no whole way, the path drawn in
   the map (the action's `by`); else a straight line on one level. A round (`walk`, `path` round) is walked along its
   own points, straight between them.
   Between two levels with no way (a grotto under a town) it is put at its place.
@@ -121,7 +121,7 @@ same way (`game/mods/campaign-npcs/src/walks.ts`), with the look's `moves`:
 - **Joined maps** (the maps mod's seams: several campaign maps laid side by side as one map of the game): an NPC has a
   copy for each map of its day, and its spots are each map's own metres wherever the map lies in the game. Its facing
   is turned as its map is. The debug page's Ground and Place here answer in the map's own metres too.
-- What it says on its way: a dialog's `when.going` ([dialog](../../dialogs/docs/dialog.md)).
+- What it says on its way: a dialog's `when.going` ([dialog](../../campaign-dialogs/docs/dialog.md)).
 
 A move's `play` is a **state** of the look's animation graph, as `actors.play` takes it: `Walk` and `Run` (the
 graphs' `Def_Move_Walk` and `Def_Move_Run` are clips inside them, refused by `play`). Read in the game (2026-12-05):
@@ -150,7 +150,7 @@ with `presentNow` (`game/campaign-lib/src/npcs/present.ts`): in a campaign map a
 | Its facing at a place of a campaign map: the spawn's rotation, and set again once the game lists it (`actors.setRotation`): the child Goron did not keep the spawn's | Done (`game/mods/campaign-npcs/src/present.ts`); tested; in the game (2026-12-03), Bolder freed faces the entrance |
 | A part of its day by a flag (`while`): the day's actions that do not hold are passed over | Done: `game/campaign-lib/src/npcs/npc.ts` (`actionAt`, the runtime's flags); tested; in the game, Bolder pinned in the chamber until the boulder is blown |
 | Its sounds: its look's own (its animations' steps and gestures, the game's); a place's work sound on its copy while it stands there; its voice when talked to | Done: `game/mods/campaign-npcs/src/sounds.ts` (the voice: `game/campaign-lib/src/npcs/voice.ts`, the dialogs' debug Talk); any `.wav` or `.ogg` of the NPC's folder (Flame of Hope's are synthesised by its own `tools/make_npc_sounds.py`); tested in the fake game |
-| Talking to it: what it says (its [dialog](../../dialogs/docs/dialog.md)), then its shop's sale in the same talk, or a round of its minigame | The game's own talk (Talk prompt, A, the message box): `game/mods/campaign-dialogs`; also from the campaign's debug page, its Talks tab (Talk); where each stands against the ground: the NPCs submod's own debug page (Ground, Place here) |
+| Talking to it: what it says (its [dialog](../../campaign-dialogs/docs/dialog.md)), then its shop's sale in the same talk, or a round of its minigame | The game's own talk (Talk prompt, A, the message box): `game/mods/campaign-dialogs`; also from the campaign's debug page, its Talks tab (Talk); where each stands against the ground: the NPCs submod's own debug page (Ground, Place here) |
 | Walking between its places in a campaign map, as the hour or a requirement moves it (`moves`, a `walk` or `path` round, `by`, `out`): the game's path over the map's navmesh (`nav.path`), the path drawn in the map where it finds no whole way, else a straight line on one level | Done: `game/mods/campaign-npcs/src/walks.ts`, `src/present.ts`; tested in the fake game (the diver round the pool and back to it at 6:00, a way over the fake navmesh and without one, a talk stopping her, a look without the state; Bolder freed by the boulder blown running to his place: the campaign's test/talks.test.ts); the drawn paths read by the maps submod (game/mods/campaign-maps/test) |
 | Reacting to an item shown (`reacts`): the items submod's event `shown` heard, the NPCs of Link's map near him that react to it turned to him, their body and face played, a sound, a flag set | Done: `game/mods/campaign-npcs/src/react.ts` (the shown item: `game/mods/campaign-items/src/show.ts`); tested in the fake game |
 
@@ -192,7 +192,7 @@ with `presentNow` (`game/campaign-lib/src/npcs/present.ts`): in a campaign map a
 - **Spots** are set in the game, not typed: the debug page's Place here writes the data's line where Link stands.
 - **Ids**: an NPC's id names its folder, its copies and its talk's row in the game, at most 20 characters, lower case
   words with `-`. Changing it later renames them.
-- A data file may name this page's schema for your editor: `"$schema": "<path to>/mods/npcs/schemas/npc.schema.json"`
+- A data file may name this page's schema for your editor: `"$schema": "<path to>/game/mods/campaign-npcs/schemas/npc.schema.json"`
   at its top. The reader is the reference; the schema says the same for the fields it can.
 
 ## Versions
@@ -200,6 +200,6 @@ with `presentNow` (`game/campaign-lib/src/npcs/present.ts`): in a campaign map a
 - **1** (2026-11-30): the first. Added the same day (optional, so still 1): `voice`, and a place's `sound`.
 - Added 2026-12-03 (optional, so still 2): an action's `while` and `pose`.
 - Added 2026-12-05 (optional, so still 2): `unseen`; `moves` and an action's `out`.
-- **2** (2026-12-01): `talk.says` is gone (the words are the NPC's [dialog](../../dialogs/docs/dialog.md)'s), and a `talk` names a shop or
+- **2** (2026-12-01): `talk.says` is gone (the words are the NPC's [dialog](../../campaign-dialogs/docs/dialog.md)'s), and a `talk` names a shop or
   a minigame. Migration: a version-1 file reads with `talk.says` dropped (a talk that only said something is gone);
   write the words in the dialog.

@@ -3,7 +3,7 @@
 // item-get pose, the get box with the campaign's words): the Goron's Bracelet before the trapped Goron; the Star Iron
 // where the Cinder Hall's guardian fell, once it has; a bottle by Zora's Domain's pool.
 import files from "../data/files.js";
-import { At, GAME_NAME, ID, assetFiles, boxed, dataDir, list, localized, number, object, optional, readFile, text } from "../data/read.js";
+import { At, GAME_NAME, ID, assetFiles, boxed, dataDir, list, localized, number, object, optional, readFile, text, parsed } from "../data/read.js";
 import { gameId, wordOf } from "../items/catalog.js";
 import { MODS } from "../data/mods.js";
 /** A game map's name: a capital first (`ZoraDomain`); the campaign's own maps' ids are lower case (`emberfall`). */
@@ -59,7 +59,7 @@ export function readPickups(read = files.textSync) {
     const ids = new Map();
     const flags = new Map();
     for (const file of assetFiles(files.list, dataDir(PICKUPS), "pickup")) {
-        const p = readPickupFile(file, JSON.parse(read(file)));
+        const p = readPickupFile(file, parsed(file, read(file)));
         if (ids.has(p.id))
             new At(file).field("id").fail(`the id "${p.id}" is ${ids.get(p.id)}'s too`);
         if (flags.has(p.flag))

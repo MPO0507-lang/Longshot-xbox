@@ -8,7 +8,7 @@
 // while its offer is on the shelf (its flag below, the placement's Presence), a sold-out board once its stock is gone,
 // the offer's price (rules.prices), and its purchases counted with the playthrough (shops/src/runtime.ts).
 import files from "../data/files.js";
-import { assetFiles, dataDir } from "../data/read.js";
+import { assetFiles, dataDir, parsed } from "../data/read.js";
 import { readShopFile } from "./shop.js";
 /** The game's own pieces of a shop, by name. */
 export const SHELF = {
@@ -45,5 +45,5 @@ export const shelves = (shops) => shops.filter((s) => s.way === "shelf");
  *  content stage): read through the data API, not checked against the campaign's items (the shops' own content stage
  *  does that; the maps need only who stands where). */
 export function readShopsForMaps(read = files.textSync) {
-    return assetFiles(files.list, dataDir("shops"), "shop").map((file) => readShopFile(file, JSON.parse(read(file))));
+    return assetFiles(files.list, dataDir("shops"), "shop").map((file) => readShopFile(file, parsed(file, read(file))));
 }

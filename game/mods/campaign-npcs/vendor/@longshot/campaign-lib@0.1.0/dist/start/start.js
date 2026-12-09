@@ -4,7 +4,7 @@
 // events (cutscenes) it skips, as Longshot's Skip opening does (the game's opening, its intro video), and the map and
 // arrival point of the campaign's own a new game takes Link to.
 import files from "../data/files.js";
-import { dataDir, list, number, object, optional, readFile, text } from "../data/read.js";
+import { dataDir, list, number, object, optional, readFile, text, parsed } from "../data/read.js";
 /** An event's name as the game asks for it (`Opening_Introduction`): 1 to 79 letters, digits and `_`. */
 const EVENT = /^[A-Za-z][A-Za-z0-9_]{0,78}$/;
 /** A map's arrival point, as an exit names it: `<map id>:<arrival>` (`emberfall:Gate`). */
@@ -38,5 +38,5 @@ export function readStart(read = files.textSync) {
     const file = startFile();
     if (!files.exists(file))
         return { skip: [] };
-    return readStartFile(file, JSON.parse(read(file)));
+    return readStartFile(file, parsed(file, read(file)));
 }
