@@ -48,6 +48,9 @@
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
+#include <chrono>
+#include <memory>
+#include <thread>
 
 namespace d3d {
 
@@ -6802,6 +6805,54 @@ void draw_spans(std::vector<VaSpan>& out) {
 void list_state_lost() {
     heaps_set_at = graphics_root_at = compute_root_at = pso_at = topology_at = ~0ull;
     bound_targets.list = ~0ull;
+}
+
+// doc: docs/d3d12.md#37-the-pipeline-store
+size_t pipelines_prepare(const Program& p) {
+    static const bool on = env_int("RX_D3D12_PREPARE_PIPELINES", 1) != 0;
+    static std::atomic<int64_t> pending{0};   // (started, not yet made: their DXIL's copies held)
+    if (!on || p.failed || !(p.compute || p.mesh)) return 0;
+    ID3D12RootSignature* root = early_root.load(std::memory_order_acquire);
+    for (int i = 0; !root && i < 600; i++)   // (the preparation starts with the run: the draws' setup comes at the first frame)
+        std::this_thread::sleep_for(std::chrono::milliseconds(100)), root = early_root.load(std::memory_order_acquire);
+    if (!root) {
+        static std::atomic<int> told{0};
+        if (told++ < 1) logf("d3d12: the preparation: no draws' setup in a minute: compute pipelines are left to play");
+        return 0;
+    }
+    size_t n = 0;
+    const auto start = [&](const Stage& st) {
+        if (st.dxil.empty()) return;
+        auto dxil = std::make_shared<const std::vector<uint8_t>>(st.dxil.begin(), st.dxil.end());
+        D3D12_COMPUTE_PIPELINE_STATE_DESC d{};
+        d.pRootSignature = root;
+        d.CS = {dxil->data(), dxil->size()};
+        if (pipestore_has(pipe_key(d))) return;   // (as play's compute_pipe_make makes it: the same key)
+        // (on the workers, behind the jobs queued: play's urgent ones go first. The idle lane, two at a time, held the
+        // preparation to 0.2 programs a second on the A750, its compute pipelines 2 to 19 s each. At most 32 wait, so their
+        // copies stay few and the translations still go on: this thread waits meanwhile)
+        while (pending.load(std::memory_order_acquire) >= 32) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        pending++, n++;
+        (void)job_push([d, dxil] {
+            Ref<ID3D12PipelineState> pso;
+            bool stored = false;
+            const int64_t t0 = work_clock();
+            const HRESULT hr = make_pipeline(d, pso, &stored);   // (kept in the store; let go here)
+            const int64_t ns = work_clock() - t0;
+            static std::atomic<int64_t> made{0}, failed{0}, made_ns{0};
+            SUCCEEDED(hr) ? made++ : failed++;
+            made_ns += ns;
+            if (const int64_t m = made.load(); SUCCEEDED(hr) && (m == 1 || m % 100 == 0))
+                logf("d3d12: the preparation: %lld compute pipelines made into the pipeline store (%lld failed), %.0f s of the "
+                     "driver's compiler on the workers",
+                     (long long)m, (long long)failed.load(), (double)made_ns.load() / 1e9);
+            pending--;
+        });
+    };
+    if (p.compute && !p.stages.empty()) start(p.stages[0]);
+    if (p.mesh)
+        for (const Stage& st : p.mesh_cs) start(st);
+    return n;
 }
 
 }  // namespace d3d

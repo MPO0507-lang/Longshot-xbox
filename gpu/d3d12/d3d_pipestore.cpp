@@ -189,6 +189,12 @@ bool pipestore_find(const PipeKey& key, std::vector<uint8_t>& blob) {
     return file.find(key, blob);
 }
 
+bool pipestore_has(const PipeKey& key) {
+    std::lock_guard<std::mutex> lk(store_mu);
+    file_open();
+    return file.index.count(key) != 0;
+}
+
 void pipestore_add(const PipeKey& key, ID3D12PipelineState* pso, bool again) {
     {
         std::lock_guard<std::mutex> lk(store_mu);

@@ -95,6 +95,14 @@ void program_wait(const Program& p);
 /// program's pipeline started then, for the dispatch that asks for it later, and a mesh program's task and mesh stages' for its
 /// mesh draws. RX_D3D12_COMPUTE_EARLY=0: those start them
 void pipelines_early(const Program& p);
+/// (d3d_draw.cpp; the preparation's thread) A prepared compute program's pipeline, and a mesh program's task and mesh stages',
+/// made on the workers into the pipeline store and let go, unless the store has it: play's dispatch then makes it
+/// from its blob in a moment, where the driver's compiler took up to 19 s on an Arc. The first call waits for the draws' setup
+/// (its root signature), a minute at most. RX_D3D12_PREPARE_PIPELINES=0: none made. Returns how many it started
+size_t pipelines_prepare(const Program& p);
+/// (the preparation's thread) The pipelines_prepare of each variant of key the program cache has kept, read in as a draw's
+/// first want of it reads them (they stay, as that draw's would). Returns how many it started
+size_t pipelines_prepare_kept(uint64_t key);
 
 /// The program variant for the bound state, translated now if it is new (null: none bound, or it does not translate).
 /// color_types: the render targets' Shader::AttributeType (Float, SignedInt, UnsignedInt), for the fragment outputs

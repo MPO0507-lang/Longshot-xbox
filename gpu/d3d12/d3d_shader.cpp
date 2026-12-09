@@ -2447,7 +2447,10 @@ Prepared prepare_program(const PrepareStage* stages, size_t n, int inputs, std::
         std::lock_guard<std::mutex> lk(shader_mu);
         if (programs.count(key)) return Prepared::kKept;   // (this run's draws translated it, or read it in)
     }
-    if (const int has = progcache_has(key)) return has > 0 ? Prepared::kKept : Prepared::kNoCache;
+    if (const int has = progcache_has(key)) {
+        if (has > 0 && (compute || mesh)) pipelines_prepare_kept(key);   // (its pipelines, which no earlier preparation made)
+        return has > 0 ? Prepared::kKept : Prepared::kNoCache;
+    }
     // (parsed as codes_of parses a draw's)
     Code code[8];
     for (const int k : {0, 1, 5, 6, 7})
@@ -2480,6 +2483,20 @@ Prepared prepare_program(const PrepareStage* stages, size_t n, int inputs, std::
     if (!p->making) return asked ? Prepared::kAsksState : Prepared::kFailed;
     *out = std::move(p);
     return Prepared::kQueued;
+}
+
+size_t pipelines_prepare_kept(uint64_t key) {
+    std::vector<const Program*> kept;
+    {
+        std::lock_guard<std::mutex> lk(shader_mu);
+        auto& variants = programs[key];
+        if (variants.empty()) progcache_load(key, variants);   // (as a draw's first want of it: program_for)
+        for (const auto& p : variants) kept.push_back(p.get());
+    }
+    size_t n = 0;
+    for (const Program* p : kept)
+        if (program_made(*p)) n += pipelines_prepare(*p);
+    return n;
 }
 
 bool program_made(const Program& p) {

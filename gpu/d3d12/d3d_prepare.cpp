@@ -76,6 +76,7 @@ struct Counts {
     size_t looked = 0;            // programs of the list looked at
     size_t queued = 0, kept = 0;  // variants translated here; variants the cache (or this run) had already
     size_t made = 0, unmade = 0;  // back halves done: whole (kept), failed (not kept)
+    size_t pipelines = 0;         // compute pipelines started into the pipeline store (pipelines_prepare)
     size_t failed = 0, asks = 0, mesh = 0, odd = 0, bones = 0, snorm = 0;   // (mesh: mesh programs translated, of queued)
 };
 
@@ -143,6 +144,7 @@ void run() {
             for (auto it = flight.begin(); it != flight.end();)
                 if (program_made(**it)) {
                     (*it)->failed ? c.unmade++ : c.made++;
+                    c.pipelines += pipelines_prepare(**it);   // (a compute or mesh program's, into the pipeline store)
                     it = flight.erase(it);
                 } else {
                     ++it;

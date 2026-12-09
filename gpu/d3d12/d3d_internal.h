@@ -667,6 +667,8 @@ struct PipeKey {
 };
 /// (any thread) The driver's blob of the pipeline an earlier run made with key, into blob. false: the store has none (or is off)
 bool pipestore_find(const PipeKey& key, std::vector<uint8_t>& blob);
+/// (any thread) Whether the store has key's blob (nothing read: the preparation's question, d3d_draw.cpp pipelines_prepare)
+bool pipestore_has(const PipeKey& key);
 /// (any thread) pso's blob kept for the next runs, under key: once, unless again (the driver refused the blob kept, which this
 /// one replaces)
 void pipestore_add(const PipeKey& key, ID3D12PipelineState* pso, bool again = false);
