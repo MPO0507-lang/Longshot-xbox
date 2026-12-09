@@ -1,4 +1,4 @@
-// The quests in the game's own quest log (the Flame of Hope): the log opened (the game opens it in its story, which a
+// The quests in the game's own quest log (under the campaign's name): the log opened (the game opens it in its story, which a
 // campaign's new game skips), and each logged quest's challenge flag (game/campaign-lib/src/quests/challenge.ts) kept up with its
 // progress. A step's talk moves the flag itself (the game's challenge action, its banner shown); the game does not save
 // a mod's flag, so after each load it is back at its start: in play, a few times a second, each flag behind its quest's
