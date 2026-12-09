@@ -30,8 +30,17 @@ export declare function readPickupFile(file: string, value: Json): Pickup;
 export declare const PICKUPS = "pickups";
 /** The pickups submod: it makes each pickup's copy and swaps it for its item once taken. */
 export declare const PICKUPS_MOD: "system/campaign-pickups";
-/** The campaign's pickups, read and checked: ids and flags each once. */
-export declare function readPickups(read?: (file: string) => string): Pickup[];
+/** The campaign's pickups, read and checked (`checkPickups`). `tiers`: the ids of the campaign's items' tiers, for the
+ *  mods that have read the items (the pickups' own content and entry): what a pickup gives is then checked too. */
+export declare function readPickups(read?: (file: string) => string, tiers?: ReadonlySet<string>): Pickup[];
+/** The pickups together: ids and flags each once; the flag a pickup that `appears` lies there by (`<Id>Lies`,
+ *  `liesFlag`) no other pickup's flag, nor another's lies flag; and, with the campaign's tiers given, what each gives
+ *  one of them or an item of the game's (a capital first, as the game names its own: a lower-case name that is no tier
+ *  is a tier's id written wrong, said here and not found as the pickup is taken). */
+export declare function checkPickups(all: readonly {
+    readonly file: string;
+    readonly pickup: Pickup;
+}[], tiers?: ReadonlySet<string>): void;
 /** The game item made of it, as the pickups submod makes it (a copy of the piece of heart: `Obj_<word>_<Id>`, the
  *  submod's word), for the maps (a placement) and the runtime. */
 export declare const pickupItem: (p: Pickup) => string;

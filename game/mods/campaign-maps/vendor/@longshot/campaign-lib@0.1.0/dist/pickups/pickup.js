@@ -45,21 +45,36 @@ export function readPickupFile(file, value) {
 }
 export const PICKUPS = "pickups";
 export const PICKUPS_MOD = MODS.pickups;
-export function readPickups(read = files.textSync) {
-    const out = [];
+export function readPickups(read = files.textSync, tiers) {
+    const all = assetFiles(files.list, dataDir(PICKUPS), "pickup").map((file) => ({ file, pickup: readPickupFile(file, parsed(file, read(file))) }));
+    checkPickups(all, tiers);
+    return all.map((r) => r.pickup);
+}
+export function checkPickups(all, tiers) {
     const ids = new Map();
     const flags = new Map();
-    for (const file of assetFiles(files.list, dataDir(PICKUPS), "pickup")) {
-        const p = readPickupFile(file, parsed(file, read(file)));
+    for (const { file, pickup: p } of all) {
         if (ids.has(p.id))
             new At(file).field("id").fail(`the id "${p.id}" is ${ids.get(p.id)}'s too`);
         if (flags.has(p.flag))
             new At(file).field("flag").fail(`the flag "${p.flag}" is ${flags.get(p.flag)}'s too`);
         ids.set(p.id, file);
         flags.set(p.flag, file);
-        out.push(p);
+        if (tiers && /^[a-z]/.test(p.gives) && !tiers.has(p.gives))
+            new At(file).field("gives").fail(`"${p.gives}" is no tier of the campaign's items (the game's items are named as the game names them: Item_Bottle)`);
     }
-    return out;
+    const lies = new Map();
+    for (const { file, pickup: p } of all) {
+        const flag = liesFlag(p);
+        if (!flag)
+            continue;
+        const other = flags.get(flag) ?? lies.get(flag);
+        if (other)
+            new At(file).field("id").fail(`"${p.id}" lies there by the flag ${flag}, which is ${other}'s too: another id, or another flag there`);
+        if (flag === p.appears)
+            new At(file).field("appears").fail(`"${flag}" is the flag the pickup itself lies there by: the flag it waits for is another`);
+        lies.set(flag, file);
+    }
 }
 export const pickupItem = (p) => `Obj_${wordOf(PICKUPS_MOD)}_${gameId(p.id)}`;
 export const liesFlag = (p) => (p.appears ? `${gameId(p.id)}Lies` : null);
