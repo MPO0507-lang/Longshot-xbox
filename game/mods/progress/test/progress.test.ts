@@ -2,7 +2,7 @@
 // `cargo test -p modtool`): its rules alone (view.ts), and the window as the player opens and reads it, its lines read
 // from the fake game's flags and placements through flags.getMany and flags.placements.
 
-import type { FakeGame, Tests } from "longshot/testing";
+import type { FakeGame, Tests, UiTreeNode } from "longshot/testing";
 import log from "longshot/log";
 import { ageless, areaOf, catalogueSteps, brief, cell, check, conditions, groups, hash, kindCount, marks, nearestArea, parts, placementIds, readCatalogue, stateOf, zones } from "../src/view";
 import type { Show, Values } from "../src/view";
@@ -235,6 +235,9 @@ export default {
       ["0000000000000011", [1, 0, 0]], ["0000000000000022", [5, 0, 0]]]);
     assert.deepEqual(marks(c, states, at, [0, 0, 0], 5).map((m) => m.line), [1, 4, 0], "the locked one has no mark");
     assert.deepEqual(marks(c, states, at, [0, 0, 0], 1).map((m) => m.line), [1]);
+    // (none past the labels' reach from where they are seen: the renderer would not draw it, and it would take a slot)
+    assert.deepEqual(marks(c, states, at, [0, 0, 0], 5, 6).map((m) => m.line), [1, 4]);
+    assert.deepEqual(marks(c, states, at, [10, 0, 0], 5, 6).map((m) => m.line), [0, 4], "from elsewhere, its own nearest");
   },
 
   "F2 opens the window, which asks for a save on the title screen": async (game, assert) => {
@@ -401,6 +404,97 @@ export default {
     assert.ok(!game.ui.window(TITLE)?.open, "the window is closed");
     await game.frames(90);
     assert.ok(corner(), "the panel back once the window is closed");
+  },
+
+  // (an exit is drawn from the root's last picture for its time: it showed through the window's 90% card)
+  "the corner panel goes at once as the window opens over it, no exit drawn under the window": async (game, assert) => {
+    game.enterMap("GerudoValley");
+    game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
+    game.setSetting("progress_corner", 2);
+    await catalogueRead(game);
+    await game.frames(1);
+    const [hud] = game.ui.tree().filter((r) => r.surface === "hud" && !r.closed);
+    const box = { ...hud.node, mod: hud.mod };
+    assert.equal(game.ui.look(box).leaving, false, "the panel shown");
+    game.input.holdKey("F2");
+    await game.frames(1);
+    game.input.releaseKey("F2");
+    await game.frames(1);
+    assert.ok(game.ui.window(TITLE)?.open, "the window is open");
+    assert.throws(() => game.ui.look(box), undefined, "the panel gone, nothing of it drawn");
+  },
+
+  // (the default: the panel on entering an area, for CORNER_SECONDS)
+  "the panel shown on entering an area follows a chest opened while it shows, and reads nothing once its time is over": async (game, assert) => {
+    game.enterMap("GerudoValley");
+    game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
+    readers(game, "reader");
+    game.setSetting("progress_marks", false);
+    await catalogueRead(game);
+    const feasible = (): number => Number(/(\d+) feasible/.exec(game.ui.text())?.[1] ?? -1);
+    const was = feasible();
+    assert.ok(was > 0, game.ui.text().slice(0, 600));
+    game.setFlag(CLIFF_CHEST, 1, { kind: "bool" });
+    await game.frames(120);
+    assert.equal(feasible(), was - 1, "the panel shown, its count a second later");
+    // (its 8 s over, and its exit)
+    await game.frames(8 * 60);
+    assert.equal(feasible(), -1, "the panel gone: " + game.ui.text().slice(0, 300));
+    // (the same area, the labels off: nothing shows the game's values, so nothing reads them, and no change is told)
+    const told = changes(game);
+    game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
+    await game.frames(240);
+    assert.equal(changes(game), told, said(game, READER).join(" | "));
+  },
+
+  "the panel set to Off while it shows goes at once, the labels off too": async (game, assert) => {
+    game.enterMap("GerudoValley");
+    game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
+    game.setSetting("progress_marks", false);
+    await catalogueRead(game);
+    const huds = (): number => game.ui.tree().filter((r) => r.surface === "hud" && !r.closed).length;
+    assert.ok(huds() > 0, "the panel on entering the area");
+    game.setSetting("progress_corner", 0);
+    await game.frames(90);
+    assert.equal(huds(), 0, "gone at the next tick, not when its seconds run out");
+  },
+
+  "the line shown in full is the List's, when a filter leaves fewer lines than the place chosen": async (game, assert) => {
+    game.enterMap("GerudoValley");
+    game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
+    await catalogueRead(game);
+    game.setSetting("progress_corner", 0);
+    game.setSetting("progress_marks", false);
+    await game.frames(1);
+    await pressKey(game);
+    game.ui.activate("All");
+    await drawn(game);
+    // (the area's last line chosen: one not feasible yet)
+    const lines = (): UiTreeNode => game.ui.find({ focusKey: "lines" });
+    for (let k = 1, was = 0; k < 300; k++) {
+      try {
+        game.ui.change(lines(), k);
+      } catch {
+        break;
+      }
+      await game.frames(3);
+      const now = lines().props?.selected as number;
+      if (now <= was)
+        break;
+      was = now;
+    }
+    await drawn(game);
+    const chosen = lines().props?.selected as number;
+    assert.ok(chosen > 3, `the list's last line chosen: ${chosen}`);
+    game.ui.activate("Feasible");
+    await drawn(game);
+    const list = game.ui.find({ focusKey: "lines" });
+    const texts = game.ui.findAll({ kind: "Text" }, { within: list }).map((n) => n.text ?? "");
+    // (the List's chosen row now its last, a feasible line: its glyph, its name, its cell)
+    const name = texts[texts.length - 2];
+    const all = game.ui.text(), inList = game.ui.text(list);
+    const after = all.slice(all.indexOf(inList) + inList.length);
+    assert.ok(after.includes(name), `the line under the list is ${name}: ${after.slice(0, 300)}`);
   },
 
   // (a callback past 5 ms ends its every() for good: in play, the panel and the marks stopped for the session)

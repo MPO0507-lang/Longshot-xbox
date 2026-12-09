@@ -450,7 +450,7 @@ every(5, () => void check());       // the player's Progress panel and labels ma
 ```
 
 - **The answer**: `{ chapter, all, areas }`. `all` and each `areas[key]` are counts by kind, each `{ done, total }`:
-  `chest`, `heart` (Pieces of Heart), `skulltula` (Gold Skulltulas), `story` (the story's steps), `quest`, `minigame`,
+  `chest`, `heart` (Pieces of Heart and the bosses' Heart Containers, together), `skulltula` (Gold Skulltulas), `story` (the story's steps), `quest`, `minigame`,
   `trade`, `fairy` (Great Fairies), `bean`, `poe` (Big Poes); a kind an area has none of is left out. An area's key is
   the window's: a map's name to its first `_` (`GerudoValley`, `ForestTemple`; `read.mapName(key)` names it in the
   player's language), and `Story` the story's steps. `chapter` is the story's current chapter, 0 the first. The counts

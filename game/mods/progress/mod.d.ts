@@ -6,6 +6,7 @@ declare module "mod:system/progress" {
    *   first); null with no save loaded, an error when Progress's catalogue cannot be read. The game's values read last,
    *   at most 3 s old: a call reads the game again when they are older (about a millisecond, counted to the caller), else
    *   starts a read (one a second at most, whatever the calls), whose change of a count the event "changed" tells. Needs
-   *   the caller's state.read (PermissionError without it). */
+   *   the caller's state.read (PermissionError without it). `heart` counts the bosses' Heart Containers with the Pieces
+   *   of Heart. */
   export function totals(): Promise<Awaited<Promise<{ chapter: number; all: Record<string, { done: number; total: number; }>; areas: Record<string, Record<string, { done: number; total: number; }>>; } | null>>>;
 }

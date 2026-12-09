@@ -268,7 +268,7 @@ export const REWARD_NAMES: Record<string, string> = {
 /** The kinds' names, in English, as an area's groups head them */
 export const KIND_NAMES: Record<string, string> = {
   story: "Story", quest: "Side quests", minigame: "Minigames", trade: "Trades", chest: "Chests",
-  heart: "Pieces of Heart", fairy: "Great Fairies", bean: "Magic beans", poe: "Big Poes", skulltula: "Gold Skulltulas",
+  heart: "Pieces of Heart and containers", fairy: "Great Fairies", bean: "Magic beans", poe: "Big Poes", skulltula: "Gold Skulltulas",
 };
 
 /** Each kind's built-in icon (longshot/ui's Icon names) */
@@ -303,18 +303,21 @@ export function placementIds(l: Line): string[] {
 }
 
 /** The lines worth a mark in the world now: feasible, not done, with a placement in `positions` (by its id); at most
- *  `max`, the nearest to `from` first when it is known */
+ *  `max`, the nearest to `from` first when it is known, and none farther than `reach` metres from it */
 export function marks(c: Catalogue, states: State[], positions: ReadonlyMap<string, [number, number, number]>,
-  from: [number, number, number] | null, max: number): { line: number; at: [number, number, number] }[] {
-  // (each one's distance worked out once, not at every comparison of the sort)
+  from: [number, number, number] | null, max: number, reach = Infinity): { line: number; at: [number, number, number] }[] {
+  // (each one's distance worked out once, not at every comparison of the sort; none farther than reach from `from`)
   const out: { line: number; at: [number, number, number]; d: number }[] = [];
+  const far = from ? reach * reach : Infinity;
   for (let i = 0; i < c.lines.length; i++) {
     if (states[i].done || !states[i].feasible)
       continue;
     for (const id of placementIds(c.lines[i])) {
       const at = positions.get(id);
       if (at) {
-        out.push({ line: i, at, d: from ? (at[0] - from[0]) ** 2 + (at[1] - from[1]) ** 2 + (at[2] - from[2]) ** 2 : 0 });
+        const d = from ? (at[0] - from[0]) ** 2 + (at[1] - from[1]) ** 2 + (at[2] - from[2]) ** 2 : 0;
+        if (d <= far)
+          out.push({ line: i, at, d });
         break;
       }
     }
@@ -465,7 +468,7 @@ export function nextStep(c: Catalogue, states: State[]): number {
   return best;
 }
 
-/** Done and all of one kind, over the whole catalogue (the header's Skulltulas and Pieces of Heart) */
+/** Done and all of one kind, over the whole catalogue (the header's Skulltulas, and its hearts: Pieces of Heart and Heart Containers) */
 export function kindCount(c: Catalogue, states: State[], kind: string): { done: number; total: number } {
   let done = 0, total = 0;
   c.lines.forEach((l, i) => {
@@ -477,7 +480,7 @@ export function kindCount(c: Catalogue, states: State[], kind: string): { done: 
   return { done, total };
 }
 
-/** Done and all of each kind of line (KINDS' keys: "chest", "heart" for Pieces of Heart, "skulltula", "story"...) */
+/** Done and all of each kind of line (KINDS' keys: "chest", "heart" for Pieces of Heart and Heart Containers, "skulltula", "story"...) */
 export type Counts = Record<string, { done: number; total: number }>;
 
 /** What other mods read (the export `totals`, the event `changed`): each kind's counts in the whole game and in each

@@ -2,7 +2,7 @@
 // - the corner panel (HUD, at the right, under the game's own, never takes input): on entering an area, for CORNER_SECONDS, what is feasible
 //   there and the story's next step; or always shown, kept up to date;
 // - the marks in the world: over the chests, Pieces of Heart and Gold Skulltulas feasible now in the map Link is in,
-//   the nearest MARKS_MAX within the progress_marks_distance setting, dimmed behind walls (not hidden: a Gold Skulltula
+//   the nearest MARKS_MAX to the camera within the progress_marks_distance setting of it, dimmed behind walls (not hidden: a Gold Skulltula
 //   is in a wall, a tree or a pipe, so its own place is behind the scene's depth). Their places are the map's
 //   placements (content.read), read once a map.
 // Both read the game every COMPANION_EVERY seconds while they show something, nothing otherwise.
@@ -11,6 +11,7 @@ import { Box, Icon, Text, World, mount, styles } from "longshot/ui";
 import type { Mounted, UiNode } from "longshot/ui";
 import { mapLoaded, state } from "longshot/game";
 import { state as playerState } from "longshot/player";
+import { state as cameraState } from "longshot/camera";
 import settings from "longshot/settings";
 import { after, every, now } from "longshot/time";
 import { lang, t } from "longshot/i18n";
@@ -26,9 +27,9 @@ const COMPANION_EVERY = 1;
 const CORNER_OFF = 0, CORNER_ALWAYS = 2;
 
 const s = styles({
+  // (no exit: an exit is drawn for its time from the panel's last picture, under the Progress window opening over it)
   corner: { flexDirection: "column", gap: 6, padding: { left: 16, right: 16, top: 12, bottom: 12 }, size: { width: 420 },
-    background: "#120f0bec", borderRadius: "$radius", enter: { opacity: 0, translate: { x: 24 }, duration: 0.25 },
-    exit: { opacity: 0, duration: 0.4 } },
+    background: "#120f0bec", borderRadius: "$radius", enter: { opacity: 0, translate: { x: 24 }, duration: 0.25 } },
   head: { flexDirection: "row", alignItems: "baseline", gap: 10 },
   area: { fontSize: 24, fontWeight: "bold", flexGrow: 1, flexShrink: 1, minSize: { width: 0 } },
   count: { fontSize: 18, fontWeight: "bold", color: "$warn", flexShrink: 0 },
@@ -100,9 +101,11 @@ export function cornerUnderWindow(open: boolean): void {
   }
 }
 
-function showCorner(c: Catalogue, states: State[], area: string, always: boolean): void {
+/** `inPlace`: the panel shown is drawn again with `states`, its seconds left as they are (always shown, or on entering an
+ *  area while it still shows that area) */
+function showCorner(c: Catalogue, states: State[], area: string, always: boolean, inPlace: boolean): void {
   const el = <Corner c={c} states={states} area={area} />;
-  if (corner?.isMounted && always) {
+  if (corner?.isMounted && inPlace) {
     corner.update(el);
     return;
   }
@@ -132,8 +135,9 @@ function showMarks(c: Catalogue, states: State[], reach: number): void {
     clearMarks();
     pinsReach = reach;
   }
-  const me = playerState()?.position;
-  const want = marks(c, states, positionsNow(c), me ? [me.x, me.y, me.z] : null, MARKS_MAX);
+  // (from the camera, as the labels are drawn within reach of it: the nearest MARKS_MAX of those, none past it)
+  const eye = viewFrom();
+  const want = marks(c, states, positionsNow(c), eye, MARKS_MAX, reach);
   const keep = new Set(want.map((m) => m.line));
   for (const [line, h] of pins)
     if (!keep.has(line)) {
@@ -146,6 +150,18 @@ function showMarks(c: Catalogue, states: State[], reach: number): void {
         <World at={{ x: m.at[0], y: m.at[1], z: m.at[2] }} offset={{ x: 0, y: 1.2, z: 0 }} maxDistance={reach} occlude="fade">
           <Pin c={c} line={m.line} />
         </World>));
+}
+
+/** Where the labels are seen from: the camera's eye, or Link where the game build has no camera to read */
+function viewFrom(): [number, number, number] | null {
+  let p: { x: number; y: number; z: number } | undefined;
+  try {
+    p = cameraState()?.position;
+  } catch {
+    // (NotAvailableError on a build without camera.state: Link's place then)
+  }
+  p ??= playerState()?.position;
+  return p ? [p.x, p.y, p.z] : null;
 }
 
 function clearMarks(): void {
@@ -184,30 +200,33 @@ function tick(c: Catalogue, changed = false): void {
   const g = state();
   if (!changed)
     inPlay = g.mode === "play" ? inPlay + 1 : 0;
-  if (corner?.isMounted && (g.mode === "title" || (cornerMode !== CORNER_ALWAYS && cornerWasAlways))) {
+  const always = cornerMode === CORNER_ALWAYS;
+  if (corner?.isMounted && (g.mode === "title" || cornerMode === CORNER_OFF || (!always && cornerWasAlways))) {
     corner.unmount();
     corner = null;
   }
-  cornerWasAlways = cornerMode === CORNER_ALWAYS;
+  cornerWasAlways = always;
   if (g.mode !== "play" || (cornerMode === CORNER_OFF && !marksOn)) {
     if (!marksOn || g.mode === "title")
       clearMarks();
     return;
   }
+  const area = hereNow(c);
+  const shown = corner?.isMounted === true;
+  // (the panel needs the game's values on entering an area, while it shows, or always shown; the labels always. On
+  //  entering an area, once its seconds are over and the labels off, nothing is read until the next area)
+  const cornerReads = cornerMode !== CORNER_OFF && inPlay >= CORNER_AFTER && !underWindow
+    && (area !== cornerArea || shown || always);
+  if (!cornerReads && !marksOn)
+    return;
   const now = statesNow(c, !changed);
   if (!now)
     return;
-  const area = hereNow(c);
-  // (always shown, it is drawn again only when a line's state changed)
-  if (cornerMode !== CORNER_OFF && inPlay >= CORNER_AFTER && !underWindow && (area !== cornerArea
-    || (cornerMode === CORNER_ALWAYS && (now !== cornerStates || !corner?.isMounted)))) {
-    showCorner(c, now, area, cornerMode === CORNER_ALWAYS);
+  // (shown, it is drawn again only when a line's state changed, its seconds left as they are)
+  if (cornerReads && (area !== cornerArea || (shown ? now !== cornerStates : always))) {
+    showCorner(c, now, area, always, always || area === cornerArea);
     cornerArea = area;
     cornerStates = now;
-  }
-  if (cornerMode === CORNER_OFF && corner?.isMounted) {
-    corner.unmount();
-    corner = null;
   }
   if (marksOn) {
     // (on the next frame, with a callback's time of its own)

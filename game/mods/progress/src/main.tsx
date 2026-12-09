@@ -221,6 +221,10 @@ function Progress({ onClose }: { onClose: () => void }): UiNode {
   );
 }
 
+/** A row of an area's list: a kind's heading, or a line */
+type Row = { group: string; done: number; total: number } | { line: number; alt: boolean };
+const rowKey = (r: Row): string => ("line" in r ? `l${r.line}` : `g${r.group}`);
+
 function Atlas({ c }: { c: Catalogue }): UiNode {
   const { states, here: link } = useGame(c);
   const [kept, setKept] = useState(loadKept);
@@ -233,7 +237,8 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
     }
   };
   const [zone, setZone] = useState<string | null>(null);
-  const [at, setAt] = useState(0);
+  // (the line chosen: its row's key, kept while a filter or a read moves the list; its place when the key is gone)
+  const [at, setAt] = useState({ i: 0, key: "" });
   const [rewardsOpen, setRewardsOpen] = useState(false);
   const l: 0 | 1 = lang().startsWith("fr") ? 0 : 1;
   const off = useMemo(() => new Set(kept.off), [kept]);
@@ -262,8 +267,11 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
   const chapter = text(c.chapters[current(c, states)] ?? ["", ""], l);
   const placeName = (key: string): string => key === STORY ? t("Story")
     : gameName(c, key) ?? text(c.places.get(key) ?? [key, key], l);
-  // (the line shown in full: the one chosen, or on a kind's heading the first line under it)
-  const pickRow = rows.findIndex((r, i) => i >= at && "line" in r);
+  // (the row chosen, the same for the List and the line shown in full: the one chosen, or on a kind's heading the
+  //  first line under it)
+  const atRow = rows.findIndex((r) => rowKey(r) === at.key);
+  const sel = atRow >= 0 ? atRow : Math.max(0, Math.min(at.i, rows.length - 1));
+  const pickRow = rows.findIndex((r, i) => i >= sel && "line" in r);
   const pick = pickRow < 0 ? -1 : (rows[pickRow] as { line: number }).line;
   const showNames: Record<Show, string> = { feasible: t("Feasible"), left: t("Left"), all: t("All") };
   const z = list.find((x) => x.key === chosen);
@@ -317,7 +325,7 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
             keyOf={(x) => x.key}
             onChange={(_i, x) => {
               setZone(x.key);
-              setAt(0);
+              setAt({ i: 0, key: "" });
             }}
             render={(x, i) => (
               <Box style={[s.zone, i % 2 ? s.lineAlt : null, x.key === chosen ? s.zoneOn : null]}>
@@ -340,9 +348,9 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
               { done: z.done, feasible: z.feasible, later: z.total - z.done - z.feasible })}</Text> : null}
           </Box>
           {rows.length ? (
-            <List items={rows} itemSize={ROW} style={s.list} focusKey="lines" selected={Math.min(at, rows.length - 1)}
-              keyOf={(r) => ("line" in r ? `l${r.line}` : `g${r.group}`)}
-              onChange={(i) => setAt(i)}
+            <List items={rows} itemSize={ROW} style={s.list} focusKey="lines" selected={sel}
+              keyOf={rowKey}
+              onChange={(i, r) => setAt({ i, key: rowKey(r) })}
               render={(r, i) => {
                 if (!("line" in r))
                   return (

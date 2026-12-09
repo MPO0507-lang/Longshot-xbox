@@ -11,6 +11,7 @@ import { read } from "longshot/content";
 import { lang } from "longshot/i18n";
 import { after, now } from "longshot/time";
 import { emit } from "longshot/mods";
+import log from "longshot/log";
 import { areaOf, catalogueSteps, nearestArea, placementIds, stateOf, tally } from "./view";
 import type { Catalogue, State, Totals, Values } from "./view";
 
@@ -194,25 +195,48 @@ function tell(c: Catalogue): void {
 
 // ---- the map's placements, and the area Link is in ----
 
-/** The map whose placements were read last, and their positions by id (only the catalogue's lines') */
+/** The map whose placements were read last (or are being read), and their positions by id (only the catalogue's lines') */
 let positionsMap = "";
 let positions = new Map<string, [number, number, number]>();
+/** A read of a map's placements that failed (the content queue full of other mods' reads, say): asked again for that
+ *  map after `retryMs`, doubling up to RETRY_MAX_MS, said once in the log when it gets there */
+let failedMap = "";
+let retryAt = 0;
+let retryMs = 0;
+const RETRY_FIRST_MS = 1000, RETRY_MAX_MS = 30000;
 
 /** The positions of the catalogue's placements in the map Link is in, by id: empty until the map's are read */
 export function positionsNow(c: Catalogue): ReadonlyMap<string, [number, number, number]> {
   const map = state().map;
-  if (map && map !== positionsMap) {
+  if (map && map !== positionsMap && (map !== failedMap || now() >= retryAt)) {
     positionsMap = map;
     positions = new Map();
     const got = positions, wanted = new Set(c.lines.flatMap((l) => placementIds(l)));
     read.placements(map).then((list) => {
+      if (failedMap === map)
+        failedMap = "";
       for (const p of list ?? [])
         if (wanted.has(p.id))
           got.set(p.id, p.position);
-    }, () => {});
+    }, (e: unknown) => {
+      // (another map's read since, or a load: that one's)
+      if (positions !== got)
+        return;
+      positionsMap = "";
+      retryMs = failedMap === map ? Math.min(retryMs * 2, RETRY_MAX_MS) : RETRY_FIRST_MS;
+      failedMap = map;
+      retryAt = now() + retryMs;
+      if (retryMs === RETRY_MAX_MS && !saidFailed.has(map)) {
+        saidFailed.add(map);
+        log.warn(`progress: the placements of ${map} cannot be read (${(e as Error)?.message ?? e}): no labels there,`
+          + ` tried again every ${RETRY_MAX_MS / 1000} s`);
+      }
+    });
   }
   return positions;
 }
+/** The maps whose placements' failure the log has said */
+const saidFailed = new Set<string>();
 
 /** The area Link is in now (inside Hyrule Field, the area of the line nearest him) */
 export function hereNow(c: Catalogue): string {
@@ -226,6 +250,7 @@ void loaded.then((c) => {
     return;
   mapLoaded.on(() => {
     positionsMap = "";
+    failedMap = "";
     values = null;   // (another save's maybe: the next read is a whole one, at once, and the one under way ends)
     readNo++;
     readingAt = null;
