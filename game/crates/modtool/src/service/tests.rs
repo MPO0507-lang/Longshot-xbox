@@ -693,6 +693,78 @@ fn install_plans_and_brings_its_dependencies() {
     assert_eq!(d["versions"][0]["dependencies"], json!(["a/lib>=1.1.0", "?a/extra"]));
 }
 
+/// A dependency the profile has at a version the mod does not take is not installed over (its pin is there, and what
+/// the player accepted for it was dropped first): the install names it, to update, and its acceptance stays.
+#[test]
+fn a_dependency_installed_too_old_is_named_and_keeps_its_trust() {
+    let w = World::new("deps-old");
+    let old = mod_files("a/lib", "1.0.0", "");
+    let lib = mod_files("a/lib", "1.2.0", "");
+    let mut app = mod_files("a/app", "1.0.0", "");
+    app[1].1 = crate::testing::toml_of(
+        r#"{"id": "a/app", "name": "a/app", "version": "1.0.0", "dependencies": ["a/lib>=1.1.0"]}"#,
+    )
+    .into_bytes();
+    w.net.serve("https://cdn.example/old.lsmod", lsmod(&borrowed(&old)));
+    w.net.serve("https://cdn.example/lib.lsmod", lsmod(&borrowed(&lib)));
+    w.net.serve("https://cdn.example/app.lsmod", lsmod(&borrowed(&app)));
+    let mods = json!([
+        {"id": "a/lib", "releases": [release("1.0.0", &hash(&old), "https://cdn.example/old.lsmod"),
+                                     release("1.2.0", &hash(&lib), "https://cdn.example/lib.lsmod")]},
+        {"id": "a/app", "releases": [{"version": "1.0.0", "api": 1, "sha256": hash(&app), "size": 1,
+            "dependencies": ["a/lib>=1.1.0"], "files": [{"url": "https://cdn.example/app.lsmod"}]}]},
+    ]);
+    w.serve_repo("https://site.example/longshot-repo.json", 1, &mods);
+    w.add("https://site.example/longshot-repo.json");
+    let pick = |id: &str, version: Option<&str>, plan: bool| {
+        Op::Install(Pick { id: id.into(), source: None, version: version.map(Into::into), sha256: None, plan })
+    };
+    w.cli(pick("a/lib", Some("1.0.0"), false));
+    let dir = w.b.profile_dir.clone().unwrap();
+    let accepted = format!("sha256:{}", "a".repeat(64));
+    let copy = format!("source:sha256:{}", "b".repeat(64));
+    let mut t = crate::profile::Trust::read(&dir).unwrap();
+    t.set("a/lib", &copy, "accepted", &accepted).unwrap();
+    t.write().unwrap();
+
+    let p = w.cli(pick("a/app", None, true));
+    let ids: Vec<&str> = p["plan"].as_array().unwrap().iter().filter_map(|s| s["id"].as_str()).collect();
+    assert_eq!(ids, ["a/app"], "{p}");
+    assert_eq!(p["missing"][0]["id"], "a/lib", "{p}");
+    assert!(p["missing"][0]["why"].as_str().is_some_and(|w| w.contains("mod update a/lib")), "{p}");
+    let e = w.op(Caller::Cli, pick("a/app", None, false)).unwrap_err();
+    assert_eq!(e.code, "not_found", "{}", e.text);
+    assert!(e.text.contains("1.0.0 is installed"), "{}", e.text);
+    assert_eq!(w.pin("a/lib"), Some(Pin::Source { version: "1.0.0".into(), hash: hash(&old) }));
+    assert_eq!(w.pin("a/app"), None);
+    assert_eq!(
+        crate::profile::Trust::read(&dir).unwrap().accepted("a/lib", &copy),
+        Some(accepted),
+        "what the player accepted for it is kept"
+    );
+}
+
+/// A single git mod's tag named as another version than its `mod.toml` says is not offered: its install would always
+/// be refused (the store checks the `mod.toml`), and as the newest it would be every install's and update's.
+#[test]
+fn a_git_tag_named_as_another_version_than_its_manifest_is_no_release() {
+    let w = World::new("tag-other");
+    let url = "https://forge.example/o/hud.git";
+    let mut repo = FakeRepo { branch: "main".into(), ..FakeRepo::default() };
+    repo.commit(&borrowed(&mod_files("o/hud", "1.0.0", "")));
+    repo.tag("v1.0.0");
+    // (tagged v1.2.0, its mod.toml not moved on)
+    repo.commit(&borrowed(&mod_files("o/hud", "1.1.0", "next")));
+    repo.tag("v1.2.0");
+    w.net.serve_git(url, repo);
+    w.add(url);
+    let d = w.cli(Op::Details(DetailsArgs { id: "o/hud".into(), source: None }));
+    let versions: Vec<&str> = d["versions"].as_array().unwrap().iter().filter_map(|v| v["version"].as_str()).collect();
+    assert_eq!(versions, ["1.0.0"], "{d}");
+    let r = w.cli(Op::Install(Pick { id: "o/hud".into(), source: None, version: None, sha256: None, plan: false }));
+    assert_eq!(r["version"], "1.0.0");
+}
+
 #[test]
 fn each_release_says_whether_it_fits_this_game() {
     let w = World::new("fits");

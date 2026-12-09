@@ -463,6 +463,33 @@ mod tests {
         assert_eq!(std::fs::read_to_string(s.path().join("mod/sites.toml")).expect("there"), written);
     }
 
+    /// A longer signature from the `--from` build finds the site once, but its guard's word changed in the new build:
+    /// not found (the build would refuse the entry), nothing written.
+    #[test]
+    fn a_longer_signature_is_found_only_where_its_guards_hold() {
+        let s = Scratch::new("sites-guard");
+        image(&s.path().join("new"), BUILD, &[A, B, C, 0, A, B, E, 0x0bad_0007]);
+        image(&s.path().join("old/sa/image"), OTHER, &[9, 9, A, B, E, 0xf0f0_0006, 0, 0]);
+        let old_key = &OTHER[..8];
+        let table = format!(
+            "format = 1\n\n{}",
+            row(
+                "two",
+                "guards = [{ offset = 0xc, signature = \"f0f00006\" }]\n",
+                &format!("builds.{old_key} = {{ fn = \"f_80000008\", signature = \"aaaa0001 bbbb0002\" }}\n")
+            )
+        );
+        s.write("mod/sites.toml", &table);
+        let dir = s.path().join("mod").to_string_lossy().into_owned();
+        let new = s.path().join("new").to_string_lossy().into_owned();
+        let old = s.path().join("old").to_string_lossy().into_owned();
+        let b = FakeBuilder::new("sites-guard");
+        let (r, text) = b.run(&["sites", "port", &dir, "--to", &new, "--from", &old, "--write"]);
+        assert!(matches!(r, Err(Error::Failed(_))), "{text}");
+        assert!(text.contains("  needs a person  two:") && text.contains("guard at +0xc"), "{text}");
+        assert_eq!(std::fs::read_to_string(s.path().join("mod/sites.toml")).expect("there"), table, "nothing written");
+    }
+
     #[test]
     fn an_entry_goes_before_a_row_s_subtable_with_a_key_of_its_own() {
         let results = [Ported {

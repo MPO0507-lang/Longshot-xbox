@@ -1577,6 +1577,33 @@ mod tests {
         assert_eq!(new_lines(&[], &[l("x")]), [l("x")]);
         assert_eq!(new_lines(&before, &[l("x"), l("y")]), [l("x"), l("y")]);
     }
+
+    /// Followed, a mod with more lines than `--lines` shows its last ones once: the first ask is as long as the ones
+    /// after (else the longer window after it has no end in common with it, and all of it is printed again as new).
+    #[test]
+    fn follow_does_not_print_again_what_was_shown() {
+        let s = Scratch::new("live-follow");
+        let asks = std::sync::atomic::AtomicUsize::new(0);
+        let fake = FakeBridge::serve(
+            s.path(),
+            Box::new(move |req| {
+                // (120 lines kept, the same each time; the third ask finds the game closed)
+                if asks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 2 {
+                    return None;
+                }
+                let n = usize::try_from(req["lines"].as_u64().unwrap_or(0)).unwrap_or(0).min(120);
+                let lines: Vec<Value> =
+                    (120 - n + 1..=120).map(|i| json!({"level": "info", "text": format!("L{i}")})).collect();
+                Some(vec![ok(req, json!({"mod": "me/hud", "lines": lines}))])
+            }),
+        );
+        let b = FakeBuilder::new("live-follow");
+        let (r, text) = run(&b, &fake, &["log", "me/hud", "--follow", "--lines", "3", "--every", "10"]);
+        assert!(r.is_ok(), "{text}");
+        let shown: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("info  ")).collect();
+        assert_eq!(shown, ["L118", "L119", "L120"], "{text}");
+        assert!(text.contains("(the game closed)"), "{text}");
+    }
 }
 
 #[cfg(all(test, windows))]
