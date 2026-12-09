@@ -5522,6 +5522,48 @@ fn campaign_with_inline(disk: &MemDisk, list: &str) {
     disk.put("/p/profile.json", list);
 }
 
+/// A campaign made of Longshot's own systems: the system mod it names in its dependencies is brought by it (its saves'
+/// profile counts that one: `longshot-game`'s `choose_saves`), and no other system mod is; with no campaign played,
+/// none is.
+#[test]
+fn a_system_mod_a_played_campaign_names_is_brought_by_it() {
+    let two_systems = |disk: &Arc<MemDisk>| {
+        let mut cfg = system_glow(disk, "glow");
+        disk.put("/g/system_mods/lamp/mod.toml", glow_mod("system/lamp"));
+        disk.put("/g/system_mods/lamp/main.js", "");
+        let mut mods = cfg.system_table.mods.to_vec();
+        let mut lamp = mods[0].clone();
+        lamp.name = "lamp".to_owned().into();
+        mods.push(lamp);
+        cfg.system_table.mods = mods.into();
+        cfg
+    };
+    let disk = Arc::new(MemDisk::new());
+    let cfg = two_systems(&disk);
+    disk.put(
+        "/p/mods/mooki/story/mod.toml",
+        "id = \"mooki/story\"\nname = \"Story\"\nversion = \"1.0.0\"\napi = \"0.3\"\nsaves = \"separate\"\n\
+         dependencies = [\"system/glow\"]\n[campaign]\ntitle = \"Story\"\n",
+    );
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"mooki/story\"}]}");
+    let mut l = Loader::new(cfg);
+    l.scan();
+    assert_eq!(l.campaign(), Some("mooki/story"));
+    assert!(l.loads("system/glow") && l.loads("system/lamp"), "both system mods load");
+    assert!(l.brought_by_campaign("system/glow"), "the campaign names it");
+    assert!(!l.brought_by_campaign("system/lamp"), "a system mod the campaign does not name is the game's own");
+    assert!(!l.brought_by_campaign("mooki/story"), "the campaign is not brought by itself");
+
+    let disk = Arc::new(MemDisk::new());
+    let cfg = two_systems(&disk);
+    disk.put("/p/mods/a/plain/mod.toml", "id = \"a/plain\"\nname = \"Plain\"\nversion = \"1.0.0\"\napi = \"0.3\"\n");
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/plain\"}]}");
+    let mut l = Loader::new(cfg);
+    l.scan();
+    assert!(l.loads("system/glow"));
+    assert!(!l.brought_by_campaign("system/glow"), "no campaign is played");
+}
+
 #[test]
 fn a_campaign_s_inline_submod_loads_from_its_folder_while_the_campaign_is_played() {
     let disk = Arc::new(MemDisk::new());

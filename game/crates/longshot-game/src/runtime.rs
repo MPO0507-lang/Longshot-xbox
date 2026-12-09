@@ -86,7 +86,9 @@ pub fn choose_saves(loader: &Loader) -> profiles::Run {
     let mods: Vec<profiles::ProfileMod> = loader
         .rows()
         .iter()
-        .filter(|r| !r.system && loader.loads(&r.id))
+        // (the player's mods, and the system mods the played campaign brings: a campaign made of Longshot's own
+        // systems keeps its saved flags through them, in the campaign's profile)
+        .filter(|r| (!r.system || loader.brought_by_campaign(&r.id)) && loader.loads(&r.id))
         .filter_map(|r| loader.manifest(&r.id))
         .map(|m| profiles::ProfileMod::of(&m))
         .collect();

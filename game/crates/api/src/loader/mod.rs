@@ -1298,6 +1298,14 @@ impl Loader {
         })
     }
 
+    /// Whether a campaign that loads brings the mod `id`: names it in its dependencies, directly or through another
+    /// mod it brings. A system mod a campaign brings is part of that campaign's play (its saves' profile counts it:
+    /// `longshot-game`'s `choose_saves`), where every other system mod is the game's own.
+    #[must_use]
+    pub fn brought_by_campaign(&self, id: &str) -> bool {
+        self.row(id).is_some_and(|i| self.campaign_of(i).is_some())
+    }
+
     /// A library mod's anchored folder (`anchor` in its manifest): `None` when it has none, `Some(None)` when no
     /// campaign that loads brings it (said in the log), else the folder inside that campaign. The start's and the
     /// content stage's one rule, so the content module reads the same data as the entry. A packaged campaign is
