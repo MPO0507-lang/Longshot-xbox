@@ -79,11 +79,20 @@ static LINES: LazyLock<Result<Json, String>> = LazyLock::new(|| {
                 "id": i.id, "kind": i.kind, "area": i.area, "place": i.place, "chapter": i.chapter,
                 "reward": progress::REWARDS[i.reward].0,
                 "placements": i.placements.iter().map(hex).collect::<Vec<_>>(),
-                "needs": i.needs_text, "test": i.test_text, "effects": i.effects,
+                "needs": i.needs_text,
             })
         })
         .collect();
     Json::tree(serde_json::Value::Array(lines)).map_err(|e| e.message)
+});
+
+/// `details()`'s answer, made once: each line's test and effects, apart from `catalogue()` (their text, about 400 KB,
+/// would be copied to every mod that reads the lines).
+static DETAILS: LazyLock<Result<Json, String>> = LazyLock::new(|| {
+    let c = progress::CATALOGUE.as_ref().map_err(Clone::clone)?;
+    let details =
+        c.items.iter().map(|i| serde_json::json!({ "id": i.id, "test": i.test_text, "effects": i.effects })).collect();
+    Json::tree(serde_json::Value::Array(details)).map_err(|e| e.message)
 });
 
 /// `lists()`'s answer, made once: every list the catalogue keeps, in its order, each entry with the key of its name.
@@ -98,12 +107,12 @@ static LISTS: LazyLock<Result<Json, String>> = LazyLock::new(|| {
         k["rewardInName"] = progress::REWARD_IN_NAME.contains(key).into();
     }
     let answer = json!({
-        "chapters": (0..c.chapters).map(|n| json!({ "textKey": format!("chapter.{n}") })).collect::<Vec<_>>(),
+        "chapters": (0..c.chapters).map(|n| json!({ "key": n, "textKey": format!("chapter.{n}") })).collect::<Vec<_>>(),
         "places": keyed(&mut c.places.iter().map(String::as_str), "place"),
         "areas": keyed(&mut progress::AREA_ORDER.iter().copied(), "place"),
         "kinds": kinds,
         "rewards": keyed(&mut progress::REWARDS.iter().map(|r| r.0), "reward"),
-        "stats": c.stat_names,
+        "stats": c.stat_names.iter().map(|n| json!({ "key": n })).collect::<Vec<_>>(),
         "needsWords": keyed(&mut progress::NEEDS_WORDS.iter().copied(), "needs"),
     });
     Json::tree(answer).map_err(|e| e.message)
@@ -245,6 +254,12 @@ impl ProgressApi for Services {
         })
     }
 
+    fn details(&self, _cx: &mut CallCx<'_>) -> ApiResult<Json> {
+        DETAILS.as_ref().cloned().map_err(|e| {
+            ApiError::new(ErrorClass::NotAvailable, format!("longshot/progress: its catalogue cannot be read: {e}"))
+        })
+    }
+
     fn text(&self, _cx: &mut CallCx<'_>, key: &str, options: &ProgressTextOptions) -> ApiResult<Option<String>> {
         let language = match &options.language {
             Some(l) => l.clone(),
@@ -329,10 +344,16 @@ mod tests {
         );
         assert_eq!(answer["kinds"][5]["rewardInName"], true, "a Piece of Heart says what it gives");
         assert_eq!(answer["chapters"].as_array().map(Vec::len), Some(c.chapters));
-        assert_eq!(answer["chapters"][0]["textKey"], "chapter.0");
-        assert_eq!(answer["stats"][1], "PlayerStatus.MaxLife");
-        assert_eq!(lines[0]["test"].as_str().map(|t| t.starts_with("enum ")), Some(true));
-        assert!(lines.iter().any(|l| l["effects"].as_str().is_some_and(|e| e.contains("set IsGet."))));
+        assert_eq!(answer["chapters"][1], serde_json::json!({ "key": 1, "textKey": "chapter.1" }));
+        assert_eq!(answer["stats"][1], serde_json::json!({ "key": "PlayerStatus.MaxLife" }));
+        // each line's test and effects apart, in the lines' order
+        let Ok(details) = DETAILS.as_ref() else { panic!("the details") };
+        let details = details.as_tree().and_then(serde_json::Value::as_array).expect("a list");
+        assert_eq!(details.len(), lines.len());
+        assert!(details.iter().zip(lines).all(|(d, l)| d["id"] == l["id"]));
+        assert_eq!(details[0]["test"].as_str().map(|t| t.starts_with("enum ")), Some(true));
+        assert!(details.iter().any(|l| l["effects"].as_str().is_some_and(|e| e.contains("set IsGet."))));
+        assert!(lines[0].get("effects").is_none(), "not copied with every line");
         assert_eq!(lines[0]["id"], "story.kokiri_forest.link_wakes_up");
         let chest =
             lines.iter().find(|l| l["id"] == "chest.shadow_temple.invisible_floormaster_chest").expect("a chest");

@@ -8,7 +8,7 @@
 //! `saves/progress-backups/` first, then replaced whole through a temporary file.
 
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -90,7 +90,11 @@ pub(crate) fn save_progress(profile: &Path, a: &SaveProgressArgs) -> Result<Valu
         .map(|n| json!({ "name": n, "value": c.stats.get(n).and_then(|h| s.values.get(h)) }))
         .collect();
     // (the slot's caption, beside its save: where the save was made, for the file list)
-    let saved_area = fs::read(file.with_file_name("caption.sav")).ok().and_then(|d| progress::caption_area(&d));
+    let mut head = vec![];
+    let saved_area = fs::File::open(file.with_file_name("caption.sav"))
+        .and_then(|f| f.take(progress::CAPTION_READ as u64).read_to_end(&mut head))
+        .ok()
+        .and_then(|_| progress::caption_area(&head));
     Ok(json!({
         "file": file.display().to_string(),
         "chapters": (0..c.chapters).map(|n| text(&format!("chapter.{n}"))).collect::<Vec<_>>(),
@@ -209,7 +213,8 @@ mod tests {
         let chest = progress::hash(b"IsTreasureBoxOpen.15856256242099990922");
         s.write("saves/save/old/slot_01/progress.sav", progress::blank_save(&[(chest, 0)], &[]));
         std::thread::sleep(std::time::Duration::from_millis(50));
-        s.write("saves/save/new/slot_01/progress.sav", progress::blank_save(&[(chest, 1)], &[]));
+        let max_life = progress::hash(b"PlayerStatus.MaxLife");
+        s.write("saves/save/new/slot_01/progress.sav", progress::blank_save(&[(chest, 1), (max_life, 12)], &[]));
         let r = save_progress(s.path(), &read(1, None)).unwrap();
         assert!(r["file"].as_str().unwrap().contains("new"));
         let lines = r["lines"].as_array().unwrap();
@@ -238,14 +243,19 @@ mod tests {
         assert_eq!(keys(&r, "areas").len(), progress::AREA_ORDER.len());
         assert_eq!(r["areas"][0], json!({ "key": "KokiriForest", "name": r["places"]["KokiriForest"] }));
         assert_eq!(r["stats"][0], json!({ "name": "PlayerStatus.MPMax", "value": null }), "a value the save lacks");
+        assert_eq!(r["stats"][1], json!({ "name": "PlayerStatus.MaxLife", "value": 12 }), "the save's value");
         assert_eq!(fr["words"]["or"], json!(["ou"]));
         assert!(r["words"]["adult_only"].as_array().unwrap().contains(&json!("hookshot")));
         assert_eq!(cliff["test"], "bool IsTreasureBoxOpen.15856256242099990922 0");
         let fall = &lines[index("heart.gerudo_valley.waterfall")];
         assert_eq!(fall["placements"], json!([format!("{:016x}", 16129198288828948135u64)]), "a key's placement");
         assert_eq!(cliff["placements"], json!(["dc0cbd0ac9f0b18a"]), "a chest's placement");
+        let item = &progress::CATALOGUE.as_ref().unwrap().items[index(CLIFF)];
+        assert_eq!((&cliff["needs_tests"], &cliff["effects"]), (&json!(item.needs_text), &json!(item.effects)));
+        assert!(!item.effects.is_empty() && cliff["needs"] != cliff["needs_tests"], "the catalogue's, not the text");
         assert_eq!(r["saved_area"], Value::Null, "no caption");
         let mut caption = vec![0u8; 800];
+        caption[..4].copy_from_slice(&[4, 3, 2, 1]);
         caption[684..684 + 26].copy_from_slice(b"GerudoValley/GerudoValley_");
         s.write("saves/save/new/slot_01/caption.sav", caption);
         assert_eq!(save_progress(s.path(), &read(1, None)).unwrap()["saved_area"], "GerudoValley");

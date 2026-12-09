@@ -27,13 +27,24 @@ belongs to, from 0 (`text("chapter.<n>")`). `reward`: what it gives, `item`, `he
 `rupees`, `dungeon`, `upgrade` or `other`. `placements`: the placement ids (16 hex digits, `content.read.placements`' \
 `id`) where a map has the thing, possibly none. `needs`: what it takes, as the catalogue writes it: a list of paths \
 (one is enough), each a list of requirements (all needed), each a list of tests (one is enough), each a test's text \
-(`bool IsGet.Weapon_Bow 0`); empty when it takes nothing. `test`: how a save tells the line is done, as the catalogue \
-writes it (`bool F D`, `enum F D END`, `min F D N`, `oneof F D V...`, `gs ID`, `key ID`, `not TEST`, `TEST/TEST`: \
-the crate progress' README). `effects`: what the game writes when the line is done, as the catalogue writes it, \
-operations separated by `;` (`set IsGet.Obj_Heart_Piece 1`); empty when not known. The lists that order and name \
-these fields are `lists()`."""
+(`bool IsGet.Weapon_Bow 0`); empty when it takes nothing. The lists that order and name these fields are \
+`lists()`; each line's test and effects, `details()`."""
 returns = { type = "value", doc = "The lines, a list of records." }
-ts = "catalogue(): { id: string; kind: string; area: string; place: string; chapter: number; reward: string; placements: string[]; needs: string[][][]; test: string; effects: string }[]"
+ts = "catalogue(): { id: string; kind: string; area: string; place: string; chapter: number; reward: string; placements: string[]; needs: string[][][] }[]"
+
+[[function]]
+name = "details"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = """Each line's test and effects, in `catalogue()`'s order, the same for the whole run: `{ id, test, effects }`, \
+apart from `catalogue()` because their text is large (about 400 KB). `test`: how a save tells the line is done, as \
+the catalogue writes it (`bool F D`, `enum F D END`, `min F D N`, `oneof F D V...`, `gs ID`, `key ID`, \
+`not TEST`, `TEST/TEST`: the crate progress' README). `effects`: what the game writes when the line is done, as \
+the catalogue writes it, operations separated by `;` (`set IsGet.Obj_Heart_Piece 1`); empty when not known. For a \
+tool that checks or edits a save line by line."""
+returns = { type = "value", doc = "A record per line." }
+ts = "details(): { id: string; test: string; effects: string }[]"
 
 [[function]]
 name = "lists"
@@ -42,19 +53,19 @@ permission = "none"
 contexts = ["mod"]
 doc = """The catalogue's lists, each in the order a list or a filter shows them, the same for the whole run: \
 `{ chapters, places, areas, kinds, rewards, stats, needsWords }`. Each entry is `{ key, textKey }`: `key` what a line \
-of `catalogue()` says, `textKey` the key of its name for `text`. `chapters`: the story's chapters, a line's `chapter` \
-their index (`textKey` alone). `places`: every key a line's `place` or `area` can be (the areas, `Story`, \
+of `catalogue()` says, `textKey` the key of its name for `text`. `chapters`: the story's chapters, `key` a line's \
+`chapter` (a number, from 0). `places`: every key a line's `place` or `area` can be (the areas, `Story`, \
 `SideQuests`...). `areas`: the game's areas in the order the story reaches them (an area not listed comes after \
 them). `kinds`: the kinds of lines in the order an area shows them, each with `rewardInName`, true when its lines say \
 what they give by their kind or name (a Piece of Heart, a token). `rewards`: the kinds of reward in a filter's order, \
 the last (`other`) taking what no other fits. `stats`: the flags of the totals the game keeps (hearts, magic, Pieces \
-of Heart, tokens, rupees), read with `flags.get`. `needsWords`: the words the lines' needs texts use, each text \
+of Heart, tokens, rupees), `{ key }` alone: the flag's name, read with `flags.get`. `needsWords`: the words the lines' needs texts use, each text \
 (`needs.<key>`) lower case with `|` between them: `adult_only` and `child_only` the items only one age uses, \
 `adult_has` what an adult has had since the way to the Master Sword, `adult` and `child` the words a needs text ends \
 with after ` · ` for an age, `or` the word between two ways. Counts the catalogue does not keep (enemies defeated, \
 `DefeatedEnemyNum.<enemy>`) are flags too, read by their names with `flags.get`."""
 returns = { type = "value", doc = "The lists, a record." }
-ts = "lists(): { chapters: { textKey: string }[]; places: { key: string; textKey: string }[]; areas: { key: string; textKey: string }[]; kinds: { key: string; textKey: string; rewardInName: boolean }[]; rewards: { key: string; textKey: string }[]; stats: string[]; needsWords: { key: string; textKey: string }[] }"
+ts = "lists(): { chapters: { key: number; textKey: string }[]; places: { key: string; textKey: string }[]; areas: { key: string; textKey: string }[]; kinds: { key: string; textKey: string; rewardInName: boolean }[]; rewards: { key: string; textKey: string }[]; stats: { key: string }[]; needsWords: { key: string; textKey: string }[] }"
 
 [[function]]
 name = "text"

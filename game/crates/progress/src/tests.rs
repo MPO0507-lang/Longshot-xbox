@@ -77,7 +77,16 @@ fn the_kinds_rewards_and_areas_keep_their_order_and_names() {
     let rewards: Vec<&str> = REWARDS.iter().map(|r| r.0).collect();
     assert_eq!(kinds, ["story", "quest", "minigame", "trade", "chest", "heart", "fairy", "bean", "poe", "skulltula"]);
     assert_eq!(rewards, ["item", "heart", "skulltula", "fairy", "rupees", "dungeon", "upgrade", "other"]);
-    assert_eq!((AREA_ORDER.len(), AREA_ORDER[0], AREA_ORDER[34]), (35, "KokiriForest", "InsideGanonCastle"));
+    assert_eq!(REWARD_IN_NAME, ["heart", "skulltula", "fairy", "bean", "poe"]);
+    assert_eq!(NEEDS_WORDS, ["adult_only", "child_only", "adult_has", "adult", "child", "or"]);
+    assert_eq!(
+        AREA_ORDER.join(" "),
+        "KokiriForest InsideTheDekuTree LostWood SacredForestMeadow HyruleField LonLonRanch Market HyruleCastle \
+         KakarikoVillage Graveyard DeathMountainTrail GoronCity DodongoCavern DeathMountainCrater ZoraRiver ZoraDomain \
+         ZoraFountain InsideJabuJabuBelly LakeHylia TimeTemple ForestTemple BossRush FireTemple IceCavern WaterTemple \
+         BottomOfTheWell ShadowTemple GerudoValley GerudoFortress GerudoTrainingGround HountedWasteland DesertColossus \
+         SpiritTemple GanonCastle InsideGanonCastle"
+    );
     let names = |prefix: &str, keys: &[&str], language: &str| -> Vec<&'static str> {
         keys.iter().map(|k| text(language, &format!("{prefix}.{k}")).unwrap_or("")).collect()
     };
@@ -121,10 +130,19 @@ fn the_kinds_rewards_and_areas_keep_their_order_and_names() {
 #[test]
 fn a_caption_tells_the_area_of_its_save() {
     let mut d = vec![0u8; 800];
+    d[..4].copy_from_slice(&[4, 3, 2, 1]);
     d[684..684 + 25].copy_from_slice(b"Graveyard/Graveyard_Child");
     assert_eq!(caption_area(&d).as_deref(), Some("Graveyard"));
+    assert_eq!(caption_area(&d[..CAPTION_READ]).as_deref(), Some("Graveyard"), "what is read of it");
     assert_eq!(caption_area(&d[..700]), None, "cut short");
-    assert_eq!(caption_area(&[0; 800]), None, "no scene");
+    let mut other = d.clone();
+    other[0] = 5;
+    assert_eq!(caption_area(&other), None, "another layout");
+    other = d.clone();
+    other[690] = 0xc3;
+    assert_eq!(caption_area(&other), None, "not text");
+    d[684..748].fill(0);
+    assert_eq!(caption_area(&d), None, "no scene");
 }
 
 /// The ids are API: kind.area.name, each once, and the first lines' as shipped (a renamed id breaks the mods and the

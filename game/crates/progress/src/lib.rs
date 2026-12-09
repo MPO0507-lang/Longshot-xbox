@@ -534,14 +534,21 @@ impl Save {
 /// `<area>/<map>` (`Graveyard/Graveyard_Child`).
 const CAPTION_SCENE: std::ops::Range<usize> = 684..748;
 
-/// The area a save was made in, from its slot's `caption.sav`: its scene's area key (`Graveyard`, a key of the
-/// places); None for a file too short or without a scene.
+/// The area a save was made in, from the start of its slot's `caption.sav` (its first [`CAPTION_READ`] bytes): its
+/// scene's area key (`Graveyard`, a key of the places). None for a file too short, of another layout (it starts
+/// `04 03 02 01`, its scene is printable ASCII: as the host's `caption_json` reads it) or without a scene.
 pub fn caption_area(d: &[u8]) -> Option<String> {
-    let raw = d.get(CAPTION_SCENE)?;
+    let raw = d.get(CAPTION_SCENE).filter(|_| d.starts_with(&[4, 3, 2, 1]))?;
     let scene = &raw[..raw.iter().position(|&b| b == 0).unwrap_or(raw.len())];
-    let area = String::from_utf8_lossy(scene).split('/').next()?.to_owned();
-    (!area.is_empty()).then_some(area)
+    if !scene.iter().all(|b| (0x20..=0x7e).contains(b)) {
+        return None;
+    }
+    let area = std::str::from_utf8(scene).ok()?.split('/').next()?;
+    (!area.is_empty()).then(|| area.to_owned())
 }
+
+/// How much of a `caption.sav` [`caption_area`] reads.
+pub const CAPTION_READ: usize = CAPTION_SCENE.end;
 
 /// A save that holds only `values` (one section) and the 64-bit `keys`, in the game's format: no game data, for the
 /// tests of what reads and writes saves.

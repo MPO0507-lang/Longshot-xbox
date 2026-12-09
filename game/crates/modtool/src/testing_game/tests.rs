@@ -740,12 +740,12 @@ fn the_progress_states_follow_the_save_and_tell_their_changes() {
         "src/main.js",
         r#"import { update } from "longshot/game";
 import { checksReset, granted } from "longshot/items";
-import { catalogue, changed, lists, states, text } from "longshot/progress";
+import { catalogue, changed, details, lists, states, text } from "longshot/progress";
 import { save } from "longshot/storage";
 import log from "longshot/log";
 const FALL = "heart.gerudo_valley.waterfall", POE = "chest.hyrule_field.north_poe_chest";
 const lines = catalogue(), ids = lines.map((l) => l.id);
-log.info(`catalogue ${ids.length > 400} ${lines[ids.indexOf(FALL)].placements} ${text(POE, { language: "fr" }) !== text(POE, { language: "en" })} ${text("no.such.key")} ${lines[ids.indexOf(FALL)].test.split(" ")[0]}`);
+log.info(`catalogue ${ids.length > 400} ${lines[ids.indexOf(FALL)].placements} ${text(POE, { language: "fr" }) !== text(POE, { language: "en" })} ${text("no.such.key")} ${details()[ids.indexOf(FALL)].test.split(" ")[0]} ${"effects" in lines[0]}`);
 const { kinds, rewards, areas, stats, needsWords } = lists();
 log.info(`kinds ${kinds.map((k) => k.key).join(",")} ${text(kinds[4].textKey, { language: "en" })} ${rewards.map((r) => r.key).join(",")} ${text(rewards[7].textKey, { language: "fr" })} ${areas[0].key} ${stats.length} ${text(needsWords.find((w) => w.key === "or").textKey, { language: "fr" })}`);
 changed.on((e) => {
@@ -781,7 +781,7 @@ update.on(() => {
     await game.frames(90);
     const said = (p) => game.logs.map((l) => l.text).filter((t) => t.startsWith(p));
     const all = game.logs.map((l) => l.text).join("\n");
-    assert.deepEqual(said("catalogue "), ["catalogue true dfd66c63357cdea7 true null key"], all);
+    assert.deepEqual(said("catalogue "), ["catalogue true dfd66c63357cdea7 true null key false"], all);
     assert.deepEqual(said("kinds "), [
       "kinds story,quest,minigame,trade,chest,heart,fairy,bean,poe,skulltula Chests item,heart,skulltula,fairy,rupees,dungeon,upgrade,other Tout le reste KokiriForest 5 ou",
     ], all);
