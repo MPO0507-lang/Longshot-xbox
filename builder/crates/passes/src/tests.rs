@@ -747,7 +747,12 @@ fn dead_writes_with_liveness_drops_dead_call_and_return_writes_and_keeps_passthr
             b.insts.iter().filter_map(|&v| if let Op::Set(loc, _) = f.inst(v).op { Some(loc) } else { None })
         })
         .collect();
-    assert!(written.contains(&Loc::X(0)), "live arg + return X0 kept:\n{f}");
+    // (X0 is written twice, the leaf's argument and the value returned: each on its own side of the leaf's call)
+    let ops: Vec<&Op> = f.block(b).insts.iter().map(|&v| &f.inst(v).op).collect();
+    let leaf = ops.iter().position(|op| matches!(op, Op::Call { target: 0x2000 })).expect("the leaf's call stays");
+    let x0 = |ops: &[&Op]| ops.iter().any(|op| matches!(op, Op::Set(Loc::X(0), _)));
+    assert!(x0(&ops[..leaf]), "the leaf's argument X0 kept before its call:\n{f}");
+    assert!(x0(&ops[leaf..]), "the returned X0 kept after the leaf's call:\n{f}");
     assert!(written.contains(&Loc::X(19)), "callee-saved X19 kept:\n{f}");
     assert!(written.contains(&Loc::X(10)), "pass-through X10 across outlined helper kept:\n{f}");
     assert!(!written.contains(&Loc::X(9)), "dead X9 before leaf call dropped:\n{f}");
