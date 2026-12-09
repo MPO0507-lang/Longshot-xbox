@@ -6,7 +6,7 @@
 
 import files from "../data/files.ts";
 
-import { type Json, assetFiles, dataDir } from "../data/read.ts";
+import { type Json, assetFiles, dataDir, parsed } from "../data/read.ts";
 import { type Pickup, liesFlag, pickupItem } from "../pickups/pickup.ts";
 import type { Shop } from "../shops/shop.ts";
 import { ANCHOR_OUT, SHELF, STAND_OUT, TAG_BACK, TAG_DOWN, shelfFlag, shelfSpot, shelves, soldOutFlag } from "../shops/shelf.ts";
@@ -26,7 +26,7 @@ export type CampaignMap = { readonly data: MapData; readonly layout: Layout };
  *  shelf shops laid in them made what stands there. */
 export function readMaps(pickups: readonly Pickup[] = [], shops: readonly Shop[] = []): CampaignMap[] {
   const maps = assetFiles(files.list, dataDir(MAPS), "map").map((file) => {
-    const data = readMapFile(file, JSON.parse(files.textSync(file)) as Json);
+    const data = readMapFile(file, parsed(file, files.textSync(file)));
     if (!files.exists(data.scene)) throw new Error(`${file}: names ${data.scene}, which the campaign does not have`);
     const layout = layoutOf(data.scene, sceneNodes(glbJson(files.bytesSync(data.scene))));
     return { data, layout: withShelves(data.scene, data.id, withPickups(data.scene, layout, pickups), shops) };
@@ -76,7 +76,7 @@ export function withPickups(scene: string, layout: Layout, pickups: readonly Pic
 export async function loadMaps(pause: () => Promise<void> = () => Promise.resolve(), pickups: readonly Pickup[] = [], shops: readonly Shop[] = []): Promise<CampaignMap[]> {
   const out: CampaignMap[] = [];
   for (const file of assetFiles(files.list, dataDir(MAPS), "map")) {
-    const data = readMapFile(file, JSON.parse(await files.text(file)) as Json);
+    const data = readMapFile(file, parsed(file, await files.text(file)));
     await pause();
     // (each step below in its own frame: made text, parsed, walked, laid, then the pickups and shelves added. Timed in
     // the game on the biggest map (Emberfall, an 80 KB scene): the text and its parse in one step ran 3 to 8 ms, the

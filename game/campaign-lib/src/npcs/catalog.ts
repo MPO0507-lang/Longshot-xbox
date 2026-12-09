@@ -4,7 +4,7 @@
 
 import files from "../data/files.ts";
 
-import { At, type Json, assetFiles, dataDir } from "../data/read.ts";
+import { At, type Json, assetFiles, dataDir, parsed } from "../data/read.ts";
 import { gameId } from "../items/catalog.ts";
 import { type Action, type Npc, mapsOf, readNpcFile } from "./npc.ts";
 import { type Seek, hideFlag } from "../minigames/seek.ts";
@@ -23,7 +23,7 @@ export const HIDE = "hide";
 type Known = { readonly shops?: readonly { id: string; way?: string }[]; readonly minigames?: readonly { id: string }[]; readonly seeks?: readonly Seek[] };
 
 export function readNpcs(known: Known, read: (file: string) => string = files.textSync): Npc[] {
-  const read2 = npcFiles().map((file) => ({ file, npc: readNpcFile(file, JSON.parse(read(file)) as Json) }));
+  const read2 = npcFiles().map((file) => ({ file, npc: readNpcFile(file, parsed(file, read(file))) }));
   return checked(read2.map((r) => ({ file: r.file, npc: hiding(r.npc, known.seeks ?? [], new At(r.file)) })), known);
 }
 
@@ -33,7 +33,7 @@ export async function readNpcsSpread(known: Known, read: (file: string) => strin
   const names = npcFiles();
   for (const file of names) {
     await tick();
-    out.push({ file, npc: hiding(readNpcFile(file, JSON.parse(read(file)) as Json), known.seeks ?? [], new At(file)) });
+    out.push({ file, npc: hiding(readNpcFile(file, parsed(file, read(file))), known.seeks ?? [], new At(file)) });
   }
   await tick();
   return checked(out, known);

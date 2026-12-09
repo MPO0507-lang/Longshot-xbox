@@ -5,7 +5,7 @@
 
 import files from "../data/files.ts";
 
-import { type Json, dataDir } from "../data/read.ts";
+import { type Json, dataDir, parsed } from "../data/read.ts";
 
 /** A map's arrival point, as the start names it: `<map id>:<arrival>` (`emberfall:Gate`). */
 const ARRIVAL = /^[a-z][a-z0-9]*(-[a-z0-9]+)*:[A-Za-z][A-Za-z0-9_]*$/;
@@ -15,7 +15,7 @@ const ARRIVAL = /^[a-z][a-z0-9]*(-[a-z0-9]+)*:[A-Za-z][A-Za-z0-9_]*$/;
 export function readBegin(read: (file: string) => string = files.textSync): { map: string; start: string } | undefined {
   const file = `${dataDir("start")}/start.json`;
   if (!files.exists(file)) return undefined;
-  const arrive = (JSON.parse(read(file)) as { [key: string]: Json }).arrive;
+  const arrive = (parsed(file, read(file)) as { [key: string]: Json }).arrive;
   if (typeof arrive !== "string" || !ARRIVAL.test(arrive)) return undefined;
   const [map, start] = arrive.split(":");
   return { map, start };
