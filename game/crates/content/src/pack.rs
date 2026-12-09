@@ -36,6 +36,7 @@ use crate::bin::lossy;
 use crate::byml::{Dict, Document, Node};
 use crate::patch::{self, OpKind, Patch, PatchOp, PatchUse, Relative};
 use crate::sarc::{self, Put, PutStatus};
+use std::collections::HashMap;
 
 /// A reader of the stage's files (see the module's doc): a file's bytes by its name, `None` when there is none.
 pub type Read<'r> = dyn FnMut(&str) -> Option<Vec<u8>> + 'r;
@@ -1057,21 +1058,40 @@ pub fn tree_bones(pack: &[u8]) -> Vec<String> {
 
 // ---- the files a component copied from another actor's pack needs
 
+/// A pack's members by name, its table read once (a name the pack holds twice: none, as [`raw_member`] has it; an
+/// unreadable pack: no member).
+struct Index<'p>(HashMap<&'p [u8], Option<&'p [u8]>>);
+
+impl<'p> Index<'p> {
+    fn of(pack: &'p [u8]) -> Self {
+        let mut by_name: HashMap<&[u8], Option<&[u8]>> = HashMap::new();
+        for m in sarc::members(pack).unwrap_or_default() {
+            by_name.entry(m.name).and_modify(|d| *d = None).or_insert(Some(m.data));
+        }
+        Index(by_name)
+    }
+
+    /// The member of `name`, as [`raw_member`] reads it.
+    fn get(&self, name: &str) -> Option<&'p [u8]> {
+        self.0.get(name.as_bytes()).copied().flatten()
+    }
+}
+
 /// The members an add copies from the donor's pack: `m` with its parents and the files it names, each one `base` lacks
 /// and an earlier line does not put (`staged`, a file the pack gets already: not gone into either), in `out` (once
 /// each).
 fn needs_of(
-    base: &[u8],
-    donor: &[u8],
+    base: &Index<'_>,
+    donor: &Index<'_>,
     m: &str,
     depth: usize,
     staged: &[String],
     out: &mut Vec<String>,
 ) -> Result<(), PackError> {
-    if out.iter().chain(staged).any(|o| o == m) || raw_member(base, m).is_some() {
+    if out.iter().chain(staged).any(|o| o == m) || base.get(m).is_some() {
         return Ok(());
     }
-    let d = raw_member(donor, m).ok_or_else(|| PackError::NotInDonor { member: m.to_owned() })?;
+    let d = donor.get(m).ok_or_else(|| PackError::NotInDonor { member: m.to_owned() })?;
     out.push(m.to_owned());
     if depth >= 8 || d.len() < 2 || !(d.starts_with(b"YB") || d.starts_with(b"BY")) {
         return Ok(());
@@ -1089,7 +1109,7 @@ fn needs_of(
                 stack.extend(n.child(i));
             }
         } else if let Some(sub) = is_work_gyml(Some(n)).as_deref().and_then(work_member)
-            && raw_member(donor, &sub).is_some()
+            && donor.get(&sub).is_some()
         {
             needs_of(base, donor, &sub, depth + 1, staged, out)?;
         }
@@ -1109,15 +1129,21 @@ struct AddPlan {
     staged: usize,
 }
 
-/// The add's walk of one read of its donor: what [`AddPlan`] holds, stopping at `staged`.
-fn walk_add(base: &[u8], donor: &[u8], l: &Line, staged: &[String]) -> Result<AddPlan, PackError> {
+/// The add's walk of one read of its donor (`donor`, `index` its members): what [`AddPlan`] holds, stopping at
+/// `staged`.
+fn walk_add(
+    base: &Index<'_>,
+    donor: &[u8],
+    index: &Index<'_>,
+    l: &Line,
+    staged: &[String],
+) -> Result<AddPlan, PackError> {
     let (member, used) = resolve_ref(donor, &l.arg, &l.reference)
         .filter(|(m, _)| !m.is_empty())
         .ok_or_else(|| PackError::NoDonorComponent { donor: l.arg.clone(), reference: l.reference.clone() })?;
     let mut needs = Vec::new();
-    needs_of(base, donor, &member, 0, staged, &mut needs)?;
-    let files: Vec<(String, usize)> =
-        needs.into_iter().filter_map(|n| raw_member(donor, &n).map(|d| (n, d.len()))).collect();
+    needs_of(base, index, &member, 0, staged, &mut needs)?;
+    let files: Vec<(String, usize)> = needs.into_iter().filter_map(|n| index.get(&n).map(|d| (n, d.len()))).collect();
     Ok(AddPlan { member, used, files, staged: staged.len() })
 }
 
@@ -1132,7 +1158,7 @@ fn plan_add(
 ) -> Result<AddPlan, PackError> {
     let donor = read(&format!("pack:{}", l.arg))
         .ok_or_else(|| PackError::NoDonorPack { donor: l.arg.clone(), reference: l.reference.clone() })?;
-    let plan = walk_add(base, &donor, l, staged)?;
+    let plan = walk_add(&Index::of(base), &donor, &Index::of(&donor), l, staged)?;
     *bytes = plan.files.iter().fold(*bytes, |b, (_, n)| b.saturating_add(*n));
     if *bytes > PACK_MAX {
         return Err(PackError::PackTooLarge);
@@ -1151,20 +1177,19 @@ fn take_add(
 ) -> Result<Vec<(String, Vec<u8>)>, PackError> {
     let donor = read(&format!("pack:{}", l.arg))
         .ok_or_else(|| PackError::NoDonorPack { donor: l.arg.clone(), reference: l.reference.clone() })?;
+    let index = Index::of(&donor);
     // (every planned file, or none: a donor that lost one since the plan read it, a mod's layer serving another pack
     // now, is refused as at the plan, never made with a component naming a file the pack lacks)
     let files = plan
         .files
         .iter()
         .map(|(n, _)| {
-            raw_member(&donor, n)
-                .map(|d| (n.clone(), d.to_vec()))
-                .ok_or_else(|| PackError::NotInDonor { member: n.clone() })
+            index.get(n).map(|d| (n.clone(), d.to_vec())).ok_or_else(|| PackError::NotInDonor { member: n.clone() })
         })
         .collect::<Result<Vec<_>, _>>()?;
     // (and the same walk: a donor replaced with the same names can name other files, or give one another size, which
     // the counts before were not of)
-    if walk_add(base, &donor, l, &staged[..plan.staged])? != *plan {
+    if walk_add(&Index::of(base), &donor, &index, l, &staged[..plan.staged])? != *plan {
         return Err(PackError::DonorChanged { donor: l.arg.clone(), reference: l.reference.clone() });
     }
     #[cfg(test)]
