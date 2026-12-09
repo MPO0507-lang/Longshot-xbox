@@ -2126,6 +2126,7 @@ fn a_development_mod_runs_in_place_of_the_profiles_copy() {
         // (the tab moved and written: the profile's entry for the id stays as it was)
         l.tab().edit(Edit::Move { id: "local/grass".into(), up: false });
         l.tab().edit(Edit::Switch { id: "local/grass".into(), on: false });
+        l.granted_now.push(("a/hud".to_owned(), "[\"storage\"]".to_owned())); // (a grant to the development copy)
         l.frame(&main, &mut services, &mut Scripts::default());
         let text = disk.text("/p/profile.json").unwrap();
         assert_ne!(text, list, "{at}: written");
@@ -2134,7 +2135,7 @@ fn a_development_mod_runs_in_place_of_the_profiles_copy() {
         assert!(
             entry.contains(&format!("\"mods/{at}\""))
                 && entry.contains("\"on\": false")
-                && entry.contains("\"granted\""),
+                && entry.contains("\"granted\": []"),
             "{at}: the profile's entry kept: {text}"
         );
     }
