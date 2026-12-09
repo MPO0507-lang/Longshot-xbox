@@ -72,6 +72,7 @@ export default {
           assert.equal(passes[1].shader, "effects/lottes_linear.glsl");
           assert.deepEqual(passes[1].size, raster.size);
           assert.equal(passes[1].format, "rgba32f");
+          assert.deepEqual(passes[1].inputs, [{ from: "previous", filter: "linear", edge: "clamp" }]);
         }
         assert.equal(out.shader, shader);
         assert.equal(out.size, null, "the output's own");

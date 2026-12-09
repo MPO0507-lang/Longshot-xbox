@@ -115,19 +115,22 @@ def check_abi(adapter, name):
 def check_lottes(upstream, adapter):
     notice = upstream[upstream.index("// PUBLIC DOMAIN"):upstream.index("#pragma stage fragment")]
     require(notice in adapter, "Lottes dedication/attribution changed")
-    defaults(upstream, adapter, ("warpX", "warpY", "shadowMask"))
+    defaults(upstream, adapter, ("warpX", "warpY", "shadowMask", "brightBoost"))
     for macro in ("#define warpX (pc.style == 1.0 ? 0.0 : 0.031)",
                   "#define warpY (pc.style == 1.0 ? 0.0 : 0.041)",
                   "#define shadowMask (pc.style == 1.0 ? 2.0 : 1.0)"):
         require(macro in adapter, "Lottes style 1 must be flat grille and style 2 the original curved TV mask")
     require("#define DO_BLOOM 1" in adapter, "Lottes bloom disabled")
-    require(not re.search(r"^\s*#define SIMPLE_LINEAR_GAMMA", adapter, re.M), "Lottes default gamma changed")
+    require("SIMPLE_LINEAR_GAMMA" not in adapter and "ToLinear" not in adapter,
+            "Lottes must sample the already-decoded linear raster")
     original_fragment = upstream[upstream.index("#pragma stage fragment"):]
-    expected = original_fragment[original_fragment.index("//Uncomment"):original_fragment.index("void main()")]
+    expected = original_fragment[original_fragment.index("float ToSrgb1"):original_fragment.index("void main()")]
+    expected = expected.replace("#endif", "", 1)  # end of the old transfer toggle
+    expected = re.sub(r"#ifdef SIMPLE_LINEAR_GAMMA.*?#else\s*(.*?)#endif", r"\1", expected, flags=re.S)
     expected = expected.replace("params.", "").replace("global.", "pc.")
     expected = expected.replace("texture(Source,pos.xy)", "textureLod(Source,pos.xy,0.0)")
     expected = expected.replace("ToLinear(brightBoost * textureLod(Source,pos.xy,0.0).rgb)", "textureLod(Source,pos.xy,0.0).rgb")
-    actual = adapter[adapter.index("//Uncomment"):adapter.index("void main()")]
+    actual = adapter[adapter.index("float ToSrgb1"):adapter.index("void main()")]
     same(expected, actual, "Lottes transfer/filter/beam/bloom/warp/mask functions")
     expected = body(original_fragment).replace("params.", "").replace("global.", "pc.")
     expected = re.sub(r"#ifdef GL_ES.*?#endif", "", expected, flags=re.S)

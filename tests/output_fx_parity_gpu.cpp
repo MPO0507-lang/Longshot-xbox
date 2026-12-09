@@ -583,6 +583,7 @@ int main(int argc, char** argv) {
             crt_case(1920, 1080, 1920, 1080, lines, mode);
         }
     crt_case(2048, 1152, 1600, 900, 1, 2);   // (a picture larger than the window, as the scale pass's)
+    crt_case(1280, 720, 2560, 1440, 2, 2);   // (Lottes at all 720 raster lines, including the curved black border)
     crt_case(640, 360, 3840, 2160, 2, 3);    // (one smaller than the raster)
     // (mode 0: no correction, the nits stage's round trip alone; Native's old pass wrote its codes as they were, so its
     // new one is a decode and an encode through RGBA16F: two codes allowed)
