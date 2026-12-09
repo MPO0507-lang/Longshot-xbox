@@ -234,8 +234,7 @@ the game found. On Linux the game raises the driver's limit itself.
    `vk: over the driver's video-memory allowance`, choose a lower one: its smaller render resolution needs less video
    memory.
 2. **Turn on Resizable BAR** if the log says `resizable BAR 0` (in its `vk: policy: facts` line): without it, the FPS
-   can drop to a half or less for about half a minute after each area loads.
-   [Resizable BAR](https://longshot.magicbean.dev/help/resizable-bar/) shows how to turn it on in the BIOS.
+   can be much lower, in Longshot and in other games. [Resizable BAR](https://longshot.magicbean.dev/help/resizable-bar/) shows how to turn it on in the BIOS.
 3. **Walk through the same spot twice.** Note whether the slowdown clears the second time, or lasts until you restart.
 4. **Compare fairly.** Turn off **Frame generation**, so the FPS counts the game's own frames, and keep the resolution,
    upscaler and frame rate cap the same between runs.

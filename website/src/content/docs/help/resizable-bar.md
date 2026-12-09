@@ -7,10 +7,10 @@ description: What Resizable BAR is, why Longshot runs much slower without it, ho
 instead of a window of 256 MB. It is a setting of your PC's BIOS (UEFI), not of Windows or Linux, and many motherboards
 ship with it off.
 
-Longshot sends the game's data to the graphics card through that window. When it is only 256 MB, it overflows after
-each area loads, and the driver moves memory around on every frame until it settles. One player's Radeon RX 6700 XT
-showed 18 FPS for about 30 seconds after each area load, and 47 FPS afterwards in the same spot. With Resizable BAR on,
-the same PC held 60 FPS, its frame rate cap.
+Longshot sends the game's data to the graphics card through that window, and without Resizable BAR it is too small for
+it: the driver keeps moving memory around, and the processor and the graphics card wait for each other. One player's
+Radeon RX 6700 XT ran at 18 to 47 FPS without it. With Resizable BAR on, the same PC held 60 FPS, its frame rate cap,
+everywhere.
 
 ## Check whether it is on
 
@@ -58,5 +58,5 @@ If something goes wrong, set CSM back to Enabled (or load the BIOS defaults) and
 - **Handhelds and PCs without a separate graphics card** (Steam Deck, an AMD APU) don't need it: their graphics share
   the main memory, and the launcher doesn't warn on them.
 
-Longshot still runs without it, more slowly after area loads. [Low FPS](/help/#low-fps-or-it-slows-down-after-a-while)
+Longshot still runs without it, more slowly. [Low FPS](/help/#low-fps-or-it-slows-down-after-a-while)
 has the other things to check.
