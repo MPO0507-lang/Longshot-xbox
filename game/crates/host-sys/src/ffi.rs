@@ -167,6 +167,9 @@ unsafe extern "C" {
     /// A switch's value on `side`: `normal` unless the A/B names the switch and `side` is 1. `name` is looked up by its
     /// address, so it must be a string that lives as long as the run.
     pub fn hos_ab_value_at(name: *const c_char, normal: c_int, side: c_int) -> c_int;
+    /// A switch's byte the lifted code reads, bound to the A/B: written at each change of side (its value now on side 0,
+    /// on side 1 0 for an A/B value of 0, else 1). `name` and `byte` live as long as the run. 1 bound, 0 no room.
+    pub fn hos_ab_bind(name: *const c_char, byte: *const core::sync::atomic::AtomicU8) -> c_int;
     /// 1 once the control bridge runs (a `volatile int`).
     pub static hos_control_on: AtomicI32;
 

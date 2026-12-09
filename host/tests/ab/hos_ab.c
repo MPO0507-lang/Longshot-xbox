@@ -39,7 +39,7 @@ static int collect_wide(void) {
 static void ab_reset(void) {
     memset(&ab, 0, sizeof ab), memset(ab_seen, 0, sizeof ab_seen), memset(ab_frames, 0, sizeof ab_frames);
     memset(ab_ns, 0, sizeof ab_ns);
-    ab_read = 0, ab_last_present = 0, ab_ended = 0, hos_ab_side_now = -1;
+    ab_read = 0, ab_last_present = 0, ab_ended = 0, hos_ab_side_now = -1, ab_nbytes = 0;
 }
 static int seen_any(void) {
     for (int i = 0; i < 16; i++)
@@ -182,6 +182,37 @@ static void wired(const char *mode) {
     }
 }
 
+static void bound(void) {
+    step = "a bound byte";
+    ab_reset();
+    static volatile unsigned char on = 1, other = 1;
+    CHECK(hos_ab_bind("HOS_NATIVE_T", &on) && hos_ab_bind("HOS_OTHER", &other));
+    CHECK(hos_ab_setup("HOS_NATIVE_T=0,3,20", T0));
+    for (int ms = 0; ms <= 40000; ms += 250) {   /* (the byte follows the side; another switch's stays) */
+        at(ms / 1000.0);
+        const int side = expected_side(ms / 1000.0, 20, 3);
+        CHECK(on == (side == 1 ? 0 : 1) && other == 1);
+    }
+    CHECK(ab_read);
+    ab_reset();   /* (an A/B value other than 0 turns a byte bound at 0 on, on side 1) */
+    on = 0;
+    CHECK(hos_ab_bind("HOS_NATIVE_T", &on) && hos_ab_setup("HOS_NATIVE_T=1,3,20", T0));
+    at(21);
+    CHECK(on == 0);
+    at(24);
+    CHECK(on == 1);
+    at(27);
+    CHECK(on == 0);
+    ab_reset();   /* (bound once the A/B runs, on its side 1: set at once) */
+    on = 1;
+    CHECK(hos_ab_setup("HOS_NATIVE_T=0,3,20", T0));
+    at(24);
+    CHECK(hos_ab_bind("HOS_NATIVE_T", &on) && on == 0 && ab_read);
+    for (int i = 0; i < 7; i++) CHECK(hos_ab_bind("HOS_FULL", &other));
+    CHECK(!hos_ab_bind("HOS_FULL", &other));   /* (room for 8) */
+    ab_reset();
+}
+
 static void sums(void) {
     step = "the host's sums";
     ab_reset();
@@ -218,6 +249,7 @@ int hos_ab_case(const char *mode) {
         schedule();
         frames();
         values();
+        bound();
         sums();
     }
     wired(mode);

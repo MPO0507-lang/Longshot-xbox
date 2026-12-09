@@ -40,3 +40,7 @@ replace = [["ab_seconds(f[1], len[1], 1, 3600,", "ab_seconds(f[1], len[1], 0, 36
 [[hos_ab_c.mutant]]
 name = "a value that is no number accepted"
 replace = [["|| end != b + len[0] ||", "||"]]
+
+[[hos_ab_c.mutant]]
+name = "a bound byte left as it was"
+replace = [["    if (side != was) ab_set_bytes(side);\n", ""]]

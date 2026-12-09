@@ -203,6 +203,9 @@ static inline int hos_ab_value(const char *name, int normal) {
 }
 int hos_ab_frame(int64_t from_ns, int64_t to_ns);
 int hos_ab_names(const char *name, int *value);   /* (this run's A/B, its plan taken, names the switch; *value: its value) */
+/* a switch's byte the lifted code reads (a native area's hos_native_<area>), written by the A/B at each change of side: its
+   value now on side 0, 0 on side 1 for an A/B value of 0, else 1. 1 bound, 0 no room (8 bytes) */
+int hos_ab_bind(const char *name, volatile unsigned char *byte);
 void hos_ab_start(void);     /* (hos_main.c, before the game's threads) */
 void hos_ab_present(void);   /* (rx_nvn_present: the host's per-side sums) */
 void hos_ab_end(void);       /* (hos_close_finish: their line in the log) */
