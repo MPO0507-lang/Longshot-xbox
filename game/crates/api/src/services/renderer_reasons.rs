@@ -18,6 +18,7 @@ const TEXTS: &[(&str, &str)] = &[
         "window_is_output",
         "The window is the Output resolution's size: nothing to scale. The choice is kept for another size.",
     ),
+    ("xefg_keeps_xell", "XeSS Frame Generation keeps Intel XeLL on: it paces its frames through it."),
     (
         "queue_priority_env",
         "Set by RX_VK_QUEUE_PRIORITY (longshot_env.txt or the environment): remove that line to choose here.",

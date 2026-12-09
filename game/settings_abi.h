@@ -3,7 +3,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_SETTINGS_LAYOUT 0x14b76ea3220a3e92ull   /* the fields' hash: a snapshot of another is refused */
+#define LS_SETTINGS_LAYOUT 0x66467a5d817d02bfull   /* the fields' hash: a snapshot of another is refused */
 #define LS_SETTINGS_ID_BYTES 512
 
 /* The game's settings a native side reads, as the game holds them now: the renderer gets one at its start and at
@@ -133,6 +133,7 @@ typedef struct LsSettings {
     int32_t frame_rate_cap_custom;           /* frame_rate_cap_custom (graphics: renderer, host) */
     int32_t nvidia_reflex;                   /* nvidia_reflex (graphics: renderer) */
     int32_t amd_anti_lag_2;                  /* amd_anti-lag_2 (graphics: renderer) */
+    int32_t intel_xell;                      /* intel_xell (graphics: renderer, at the next start) */
     int32_t gpu_device;                      /* gpu_device (graphics: renderer, at the next start) */
     char gpu_device_id[LS_SETTINGS_ID_BYTES]; /* gpu_device (graphics: renderer, at the next start) */
     int32_t headset;                         /* headset (graphics: renderer, at the next start) */
@@ -433,6 +434,7 @@ typedef struct LsSettings {
     X(frame_rate_cap_custom, "frame_rate_cap_custom") \
     X(nvidia_reflex, "nvidia_reflex") \
     X(amd_anti_lag_2, "amd_anti-lag_2") \
+    X(intel_xell, "intel_xell") \
     X(headset, "headset") \
     X(ultrawide, "ultrawide") \
     X(handheld_profile, "handheld_profile") \

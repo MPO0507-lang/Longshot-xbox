@@ -16,6 +16,8 @@ namespace d3d {
 int settings_take(const LsSettings* now, const LsSettings* at_start);
 /// The latest snapshot; before the first, every field 0. Any thread
 const LsSettings& settings_now();
+/// The settings as the run started (the rows that apply at the next start read these), else settings_now's
+const LsSettings& settings_at_start();
 std::string options_summary();
 bool options_xess();
 bool options_xess_native();

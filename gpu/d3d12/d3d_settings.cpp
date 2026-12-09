@@ -31,6 +31,11 @@ int settings_take(const LsSettings* now, const LsSettings* at_start) {
     return 1;
 }
 
+const LsSettings& settings_at_start() {
+    const LsSettings* s = first.load(std::memory_order_acquire);
+    return s ? *s : settings_now();
+}
+
 const LsSettings& settings_now() {
     const LsSettings* s = latest.load(std::memory_order_acquire);
     return s ? *s : kNone;
@@ -39,8 +44,8 @@ const LsSettings& settings_now() {
 std::string options_summary() {
     const LsSettings& s = settings_now();
     char b[200];
-    snprintf(b, sizeof b, "Upscaler %d, Render resolution %d, Sharpness %d, V-Sync %d, Frame generation %d (x%d)",
-             s.dlss, s.resolution, s.sharpness, s.vsync, s.frame_generation, s.frame_generation_multiplier);
+    snprintf(b, sizeof b, "Upscaler %d, Render resolution %d, Sharpness %d, V-Sync %d, Frame generation %d (x%d), Intel XeLL %d",
+             s.dlss, s.resolution, s.sharpness, s.vsync, s.frame_generation, s.frame_generation_multiplier, s.intel_xell);
     return b;
 }
 
@@ -79,8 +84,10 @@ void options_vsync_now(bool tearing, unsigned* sync, bool* tear) {
     options_vsync_present(settings_now().vsync, env, tearing, sync, tear);
 }
 
-// (Intel XeLL: no row in the game's settings yet; RX_D3D12_XELL alone, d3d_present.cpp)
-bool options_xell() { return false; }
+// (the Intel XeLL row as the run started: it applies at the next start, d3d_present.cpp; RX_D3D12_XELL over it)
+bool options_xell() {
+    return settings_at_start().intel_xell != 0;
+}
 
 int options_framegen() {
     if (options_framegen_env()) return std::clamp(atoi(getenv("RX_D3D12_XEFG")), 0, 3);

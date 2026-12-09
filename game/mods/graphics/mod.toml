@@ -103,6 +103,7 @@ textWhen = [
   { when = "value == 1 && fg.running == 1 && status.fgMaker == 2", text = "Auto (DLSS FG)" },
   { when = "value == 1 && fg.running == 1 && status.fgMaker == 3", text = "Auto (FSR 3.1 FG)" },
   { when = "value == 1 && fg.running == 1 && status.fgMaker == 1", text = "Auto (Built-in FG)" },
+  { when = "value == 1 && fg.running == 1 && status.fgMaker == 5", text = "Auto (XeSS FG)" },
 ]
 restartWhen = "bit(status.fgBits, 8)"
 type = "choice"
@@ -344,6 +345,20 @@ store = "options"
 presetExempt = true
 abi = ["renderer"]
 place = { tab = "display", section = "output", order = 50 }
+
+[[settings]]
+id = "intel_xell"
+type = "choice"
+options = ["Off", "On"]
+hints = ["The game as without it.", "Each frame starts as late as the GPU allows, for less input delay. Applies at the next start."]
+needs = "xell"
+label = "Intel XeLL"
+help = "Intel's latency reduction (Direct3D 12): each frame starts as late as it can, for less input delay. XeSS Frame Generation keeps it on."
+store = "options"
+restart = true
+presetExempt = true
+abi = ["renderer"]
+place = { tab = "display", section = "output", order = 55 }
 
 [[settings]]
 id = "gpu_device"

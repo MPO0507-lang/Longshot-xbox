@@ -45,6 +45,8 @@ enum {
     /* (the Ray tracing rows are offered: the device traces (acceleration structures and ray queries enabled), and it is not an
        NVIDIA GTX card, whose driver traces in software: gpu/vk/rt_offered.h) */
     LS_CAP_RAY_TRACING = 1u << 25,
+    /* (Intel XeLL, Intel's latency reduction, runs here: the Direct3D 12 back end with Intel's libxell.dll beside the game) */
+    LS_CAP_XELL = 1u << 26,
 };
 
 #define LS_CAPS_SIZES 64     /* output sizes, at most */
@@ -177,7 +179,7 @@ typedef struct LsRendererStatus {
     uint32_t auto_load_serial; /* moves on with each measurement: the game takes each once */
     /* (the rows' lines the game words, #2434: the renderer's state, each by its own enum) */
     uint8_t fg_maker;         /* who makes the frames now: vk_framegen.h FgMaker (0 none, 1 built-in, 2 DLSS, 3 FSR 3.1,
-                                 4 DLSS paused) */
+                                 4 DLSS paused; 5 Intel XeSS-FG, the Direct3D 12 back end's) */
     uint8_t fg_unavailable;   /* why DLSS FG cannot run this run: vk_dlss.h FG_SKIP_* (0 it can), bit 7 RX_VK_DLSS_FG=1 chooses */
     uint8_t fg_skip;          /* why DLSS FG does not make the frames now: FG_SKIP_* (dlss_fg_skip) */
     uint8_t fg_most;          /* and its runtime's most made frames (FG_SKIP_TOO_MANY) */

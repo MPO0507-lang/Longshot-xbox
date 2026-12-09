@@ -5,7 +5,7 @@
 //! hands to the renderer and the host.
 
 /// The fields' hash (`LS_SETTINGS_LAYOUT`): a snapshot of another layout is refused.
-pub const LAYOUT: u64 = 0x14b76ea3220a3e92;
+pub const LAYOUT: u64 = 0x66467a5d817d02bf;
 /// The bytes of a device's id field, its NUL included.
 pub const ID_BYTES: usize = 512;
 
@@ -137,6 +137,7 @@ pub struct LsSettings {
     pub frame_rate_cap_custom: i32,
     pub nvidia_reflex: i32,
     pub amd_anti_lag_2: i32,
+    pub intel_xell: i32,
     pub gpu_device: i32,
     pub gpu_device_id: [u8; 512],
     pub headset: i32,
@@ -338,7 +339,7 @@ pub struct LsSettings {
 }
 
 /// Each setting the snapshot holds: (its key, its codec, its readers, restart).
-pub static SETTINGS: [(&str, &str, &[&str], bool); 312] = [
+pub static SETTINGS: [(&str, &str, &[&str], bool); 313] = [
     ("output_device", "device", &["host"], false),
     ("audio_output", "int", &["host"], true),
     ("microphone", "mic", &["host"], false),
@@ -455,6 +456,7 @@ pub static SETTINGS: [(&str, &str, &[&str], bool); 312] = [
     ("frame_rate_cap_custom", "int", &["renderer", "host"], false),
     ("nvidia_reflex", "int", &["renderer"], false),
     ("amd_anti-lag_2", "int", &["renderer"], false),
+    ("intel_xell", "int", &["renderer"], true),
     ("gpu_device", "gpu", &["renderer"], true),
     ("headset", "int", &["renderer"], true),
     ("ultrawide", "aspect", &["renderer", "host"], true),
@@ -781,6 +783,7 @@ impl LsSettings {
             frame_rate_cap_custom: 0,
             nvidia_reflex: 0,
             amd_anti_lag_2: 0,
+            intel_xell: 0,
             gpu_device: 0,
             gpu_device_id: [0; 512],
             headset: 0,
@@ -1102,6 +1105,7 @@ impl LsSettings {
             "frame_rate_cap_custom" => self.frame_rate_cap_custom = v,
             "nvidia_reflex" => self.nvidia_reflex = v,
             "amd_anti-lag_2" => self.amd_anti_lag_2 = v,
+            "intel_xell" => self.intel_xell = v,
             "gpu_device" => self.gpu_device = v,
             "headset" => self.headset = v,
             "ultrawide" => self.ultrawide = v,
@@ -1422,6 +1426,7 @@ impl LsSettings {
             "frame_rate_cap_custom" => self.frame_rate_cap_custom,
             "nvidia_reflex" => self.nvidia_reflex,
             "amd_anti-lag_2" => self.amd_anti_lag_2,
+            "intel_xell" => self.intel_xell,
             "gpu_device" => self.gpu_device,
             "headset" => self.headset,
             "ultrawide" => self.ultrawide,
