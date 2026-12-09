@@ -13,12 +13,30 @@ by the mod's `system = { titleSkip = "skip_title_screen" }` in `mod.toml` while 
 reads the result (`saves.titleSkip()`) and turns the row off when there was no save to start in:
 
 1. **The save**: the launcher's slot (`HOS_START_SLOT`) when it set one, else the newest save the file list can load:
-   a `slot_00` to `slot_05` folder with its `progress.sav` and `caption.sav`, the newest by `progress.sav`'s time.
+   a slot folder with its `progress.sav` and `caption.sav`, the newest by `progress.sav`'s time. The game's own
+   `slot_00` to `slot_05` are slots; while the save slots mod loads this run, so are the 100 folders it numbers
+   (`slot_00` to `slot_99`, each turned back into its quest and record), and with it off `slot_06` and up are refused.
+   The folder's files alone say it is a save: the list may still have no usable record for it (below). The
+   launcher's slot is that save or none, never another in its place; only the newest-save start falls back.
 2. **The title graph**: when the game opens `Sequence/NormalTitle.module.ainb`, it is served a copy whose save branch
    goes from the title's setup straight to the saved-game load (two links changed, found by the graph's shape:
    `content::ainb::title`). The title's setup still runs. A graph of another shape is left alone, and the title shows.
 3. **The pick**: once the title's graph has started, the save is picked as a card of the file list picks it
-   (`game_core::title`), and the game loads it its own way.
+   (`game_core::title`), and the game loads it its own way. A Master Quest save is picked only while the title's save
+   list is in Master Quest mode, and a save whose record the game gave no usable save (a record without its caption
+   heap, #3509: the game makes them for its own first records only) is not one it can show. For either, a slot the
+   launcher asked for fails (`failed`, the log line says why): the skip never chooses another save in its place
+   itself. But that failure is only at the pick, once the title has gone, so the game then loads whatever its list
+   last held, as on main — the skip cannot stop the game's own load. With no slot
+   asked, the newest usable save the list holds is picked in its place (the log line names it: the newest save,
+   `slot_NN`), and the skip names
+   that save (its slot and file). The pick
+   waits for the save list to be made and read; a list that is there but does not read its records within 10 s fails
+   (the row is turned off) rather than waiting the whole 90 s. Since the changed graph has no way back to the title,
+   the save is chosen from the files before it: with the save slots mod's slots, only the normal quest's first 13
+   records have a caption heap, so a save there is one the list can show. With no slot asked, the newest of those;
+   a slot asked for only when it is one. Otherwise the skip is refused before the graph changes (`refused`, the log
+   line says why): the title shows, as on main.
 
 `storage.saves.titleSkip()` says where it is: `none`, `waiting`, `changed`, `picked`, `refused` or `failed`, with the
 slot and why. The engine's log lines all begin `skip title:`.
@@ -56,8 +74,10 @@ The engine's parts have their own tests: `cargo test -p content ainb::title`, `c
 ## Known gaps
 
 - **A failed pick has no way back to the title.** Once the graph is changed the title screen is gone, so a pick that
-  cannot be made (`failed`) lets the game load the save its list last held. The row is turned off, so the next start
-  shows the title.
+  cannot be made (`failed`) leaves the game to load the save its list last held, as on main: the skip never chooses
+  another save itself, but it cannot stop the game's own load. The row is turned off, so the next start
+  shows the title. The files decide before the graph changes, so a slot asked for that the list cannot show is
+  refused there and the title stays; a pick fails only when the list disagrees with the files (its quest, say).
 - **Back to title loads the save again while the row is on.** The game keeps the changed title graph it loaded at the
   start and does not read the file again, so its save branch goes straight to the load once more (as in #2464;
   putting the links back while the title's selector runs takes the picture and the input in play). Turn the row off

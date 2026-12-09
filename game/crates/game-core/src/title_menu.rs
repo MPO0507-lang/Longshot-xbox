@@ -176,7 +176,7 @@ pub fn load(slot: u32) -> bool {
 /// Once a frame on the main thread: the slot asked for selected, the game's code called with the lock let go.
 pub fn step(caller: &mut impl Caller) {
     let Some(slot) = state().load.filter(|l| !l.picked).map(|l| l.slot) else { return };
-    let picked = title::pick(caller, slot);
+    let picked = title::pick(caller, None, slot, 50, false);
     settle(&mut state(), slot, picked);
 }
 
@@ -185,8 +185,9 @@ pub fn step(caller: &mut impl Caller) {
 fn settle(s: &mut State, slot: u32, picked: Pick) {
     let Some(load) = s.load.as_mut().filter(|l| l.slot == slot) else { return };
     match picked {
-        Pick::NotYet => {}
+        Pick::NotYet | Pick::Unready => {}
         Pick::Picked => load.picked = true,
+        Pick::FellBack { .. } => s.load = None,
         Pick::Cannot(why) => {
             host_sys::log::warn(&format!("title menu: save slot {slot} cannot be loaded: {why}"));
             s.load = None;

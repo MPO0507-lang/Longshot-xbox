@@ -4,10 +4,12 @@
 
 // ---- the slots
 
-/// The game's own number of slots (Master Quest's are the same 6 again, `slot_06` to `slot_11`).
-pub const GAME_SLOTS: i32 = 6;
-/// The most slots a quest has: 50, the two quests taking turns past the game's 6 up to `slot_99` ([`crate::files`]).
-pub const MAX_SLOTS: i32 = 50;
+/// The game's own number of slots (Master Quest's are the same 6 again, `slot_06` to `slot_11`), as the API's
+/// [`api::save_start::GAME_SLOTS`] has it: the title skip numbers the folders by it too.
+pub const GAME_SLOTS: i32 = api::save_start::GAME_SLOTS as i32;
+/// The most slots a quest has: 50, the two quests taking turns past the game's 6 up to `slot_99` ([`crate::files`]),
+/// [`api::save_start::SLOTS_PER_QUEST`].
+pub const MAX_SLOTS: i32 = api::save_start::SLOTS_PER_QUEST as i32;
 
 // ---- the caption manager (0xb8 bytes): what Continue, Load and the save list show of each slot
 

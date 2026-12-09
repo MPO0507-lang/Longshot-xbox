@@ -65,6 +65,19 @@ while the system mod's `system.titleSkip` toggle is on at the start (Skip title 
 slot (`HOS_START_SLOT`) alone starts none. The game's title graph (`Sequence/NormalTitle.module.ainb`) is served changed so that its \
 save branch goes from the title's setup straight to the saved-game load, and once the title has started the save is \
 picked as the file list's card picks it; the game then loads it its own way. The save is the launcher's slot, else \
-the newest one the file list can load (slot_00 to slot_05 with its `progress.sav` and `caption.sav`). `none` when \
+the newest one the file list can load: the game's `slot_00` to `slot_05`, and with the save slots mod's slots this \
+run, any of the 100 folders it numbers (`slot_00` to `slot_99`, each turned back into its quest and record), each \
+with its `progress.sav` and `caption.sav`. A Master Quest save is picked only while the title's save list is in \
+Master Quest mode, and a save whose record the game gave no usable save (a record without its caption heap, the save \
+slots mod's records past the game's first ones) is not one the list can show. The launcher's slot is that save or \
+none: one the list cannot show is `refused` before the graph changes (the title shows, as before), or, when the list \
+disagrees with the files and the pick fails after the title has gone, `failed`, and the game loads the save its list \
+last held, as on main: the skip never chooses another save itself, but it cannot stop the game's own load; it is \
+never swapped for another save. With no slot asked, the newest save the list can load is picked in its place \
+(the log names it: the newest save, `slot_NN`) and `slot`/`save` name it; the pick waits for the list to be made \
+and read. The \
+graph's change cannot be undone, so with no save the list can show (with the save slots mod's slots, the normal \
+quest's first 13 records alone have a caption heap), the skip is refused before the graph changes, and the title \
+shows. `none` when \
 no skip was asked for; `refused` (`why` says why) when nothing changed and the title shows."""
 returns = { type = "TitleSkip", doc = "The skip's state now, a fresh record." }
