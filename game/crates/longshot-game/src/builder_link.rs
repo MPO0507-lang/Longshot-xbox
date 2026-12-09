@@ -708,11 +708,12 @@ pub fn check(op: &str, args: &Value, releases: &HashSet<Release>) -> Result<(), 
             return refused("open takes what alone, a link or a path".into());
         }
         "trust"
-            if a.len() != 3 + usize::from(a.contains_key("from"))
+            if a.len() != 3 + usize::from(a.contains_key("from")) + usize::from(a.contains_key("until"))
                 || ["id", "key", "value"].iter().any(|k| !a.get(*k).is_some_and(Value::is_string))
-                || a.get("from").is_some_and(|f| !f.is_string()) =>
+                || a.get("from").is_some_and(|f| !f.is_string())
+                || a.get("until").is_some_and(|u| !u.is_u64()) =>
         {
-            return refused("trust takes id, key, value and from alone, strings".into());
+            return refused("trust takes id, key, value and from alone, strings, and until, Unix ms".into());
         }
         "mods_watch" if !a.is_empty() => return refused("mods_watch takes nothing".into()),
         "net_channel" if !a.is_empty() => return refused("net_channel takes nothing".into()),
@@ -864,17 +865,28 @@ pub unsafe extern "C" fn game_builder_trust(
     trust_call(l, id, key, value, from)
 }
 
-/// How long a `trust` request waits for the builder's answer ([`trust_call`]): the builder's own wait for the profile's
-/// edit lock is 2 s (build_driver::game_ops), and the game's close waits for a change under way however long it takes
-/// (`api::loader::trust_flush`), so never the channel's [`CALL_WAIT`].
+/// How long a `trust` request waits for the builder's answer ([`trust_call`]), as host-sys's `trust_set` says: the
+/// builder's own wait for the profile's edit lock is 2 s (build_driver::game_ops). The request waits on the trust
+/// file's own thread (`api::loader`'s writer), every later change of the file queued behind it, so not the channel's
+/// [`CALL_WAIT`]. (The game's close does not wait for it past its own deadline: only a write of the game's own is
+/// waited for, `api::loader::trust_flush`.)
 const TRUST_CALL_WAIT: Duration = Duration::from_secs(5);
 
+/// The part of [`TRUST_CALL_WAIT`] the builder is given to make the change (the request's `until`): the rest is for
+/// its write and its answer, so a change is never made after the game has stopped waiting and said it was not kept.
+const TRUST_MAKE_WAIT: Duration = Duration::from_secs(4);
+
 /// [`game_builder_trust`]'s request on the channel `l` and what its answer is to the C, waited for [`TRUST_CALL_WAIT`]
-/// at most.
+/// at most. The request says when the game stops waiting (`until`, Unix ms, [`TRUST_MAKE_WAIT`] from now): the builder
+/// makes no change after it.
 fn trust_call(l: &Link, id: &str, key: &str, value: &str, from: Option<&str>) -> core::ffi::c_int {
     let mut args = json!({ "id": id, "key": key, "value": value });
     if let Some(from) = from {
         args["from"] = json!(from);
+    }
+    let until = std::time::SystemTime::now() + TRUST_MAKE_WAIT;
+    if let Ok(ms) = until.duration_since(std::time::UNIX_EPOCH) {
+        args["until"] = json!(u64::try_from(ms.as_millis()).unwrap_or(u64::MAX));
     }
     match l.call_for("trust", args, TRUST_CALL_WAIT) {
         Ok(_) => 1,

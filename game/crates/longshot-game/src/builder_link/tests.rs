@@ -78,18 +78,23 @@ fn the_games_own_rules_refuse_before_anything_is_sent() {
 }
 
 /// A change of the trust file names the copy of the mod it is for (`from`), so the builder can leave a replacement's
-/// entry as it is; a request naming none stays an older game's, and anything else beside them is refused.
+/// entry as it is, and when the game stops waiting for it (`until`, Unix ms); a request naming neither stays an older
+/// game's, and anything else beside them is refused.
 #[test]
 fn the_trust_request_names_its_copy() {
     let none = HashSet::new();
     let from = format!("content:sha256:{}", "1".repeat(64));
     let ask = json!({"id": "mooki/x", "key": "granted", "value": "[]", "from": from});
     assert!(check("trust", &ask, &none).is_ok(), "{:?}", check("trust", &ask, &none).err().map(|r| r.text));
+    let timed = json!({"id": "mooki/x", "key": "granted", "value": "[]", "from": from, "until": 1_765_000_000_000_u64});
+    assert!(check("trust", &timed, &none).is_ok(), "{:?}", check("trust", &timed, &none).err().map(|r| r.text));
     assert!(check("trust", &json!({"id": "mooki/x", "key": "granted", "value": "[]"}), &none).is_ok());
     for bad in [
         json!({"id": "mooki/x", "key": "granted", "value": "[]", "from": 1}),
         json!({"id": "mooki/x", "key": "granted", "value": "[]", "from": from, "more": "x"}),
         json!({"id": "mooki/x", "key": "granted", "from": from}),
+        json!({"id": "mooki/x", "key": "granted", "value": "[]", "from": from, "until": "soon"}),
+        json!({"id": "mooki/x", "key": "granted", "value": "[]", "from": from, "until": -1}),
     ] {
         assert_eq!(check("trust", &bad, &none).unwrap_err().code, "refused", "{bad}");
     }
@@ -111,8 +116,13 @@ fn a_trust_change_asks_for_its_copy_and_says_what_came_of_it() {
                 (json!({"ok": false, "code": "refused", "text": "a widening"}), true),
                 (json!({"ok": true, "result": {}}), false),
             ] {
-                let call = b.next();
+                let mut call = b.next();
                 assert_eq!(call["op"], "trust");
+                // (when the game stops waiting: 4 s from now, the last second of its 5 s wait kept for the answer)
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+                let until = u128::from(call["args"]["until"].as_u64().expect("the request says until when"));
+                assert!(until > now + 3000 && until <= now + 4000, "until {until}, now {now}");
+                call["args"].as_object_mut().unwrap().remove("until");
                 let mut args = json!({"id": "mooki/x", "key": "granted", "value": "[]"});
                 if named {
                     args["from"] = json!(from);

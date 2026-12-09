@@ -277,15 +277,39 @@ impl GameOps {
             Some(Value::String(f)) if trust::from_ok(f) => Some(f.as_str()),
             Some(_) => return Err(OpError::new("bad_args", "trust's from is a copy's \"from\", a string")),
         };
-        if args.as_object().is_some_and(|a| a.len() != 3 + usize::from(named.is_some())) {
-            return Err(OpError::new("bad_args", "trust takes id, key, value and from alone"));
+        // (when the game stops waiting for the answer, Unix ms: the change is never made after it, so the file never
+        // holds one the game has said was not kept; none, an older game's request)
+        let until = match args.get("until") {
+            None => None,
+            Some(u) => match u.as_u64() {
+                Some(ms) => Some(std::time::UNIX_EPOCH + Duration::from_millis(ms)),
+                None => return Err(OpError::new("bad_args", "trust's until is a time in Unix ms, a whole number")),
+            },
+        };
+        if args.as_object().is_some_and(|a| a.len() != 3 + usize::from(named.is_some()) + usize::from(until.is_some()))
+        {
+            return Err(OpError::new("bad_args", "trust takes id, key, value, from and until alone"));
+        }
+        let late = || {
+            Err(OpError::new("late", "the game stopped waiting for this change: not made (the file is left as it is)"))
+        };
+        // (what is left of the game's wait, `None` once it is over)
+        let left = || until.map(|u| u.duration_since(std::time::SystemTime::now()).ok());
+        if left() == Some(None) {
+            return late();
         }
         let mut kept = self.trusted.lock().unwrap_or_else(|p| p.into_inner());
         if *kept >= TRUST_MAX {
             return Err(OpError::new("busy", "no more changes of the trust file this run"));
         }
-        let _lock = match launcher_profile::EditGuard::take(profile, TRUST_WAIT) {
+        let wait = match left() {
+            None => TRUST_WAIT,
+            Some(None) => return late(),
+            Some(Some(l)) => l.min(TRUST_WAIT),
+        };
+        let _lock = match launcher_profile::EditGuard::take(profile, wait) {
             Ok(l) => l,
+            Err(launcher_profile::LockError::Busy) if left() == Some(None) => return late(),
             Err(launcher_profile::LockError::Busy) => {
                 return Err(OpError::new("busy", "another change to the profile is going on"));
             }
@@ -301,6 +325,8 @@ impl GameOps {
             Err(e) => return Err(OpError::new("failed", format!("the trust file cannot be read ({e})"))),
         };
         match trust::record_for(text.as_deref(), &trust::request(id, key, value), named, from_of) {
+            // (the game's wait over while the builder read the profile: not made)
+            Ok(_) if left() == Some(None) => late(),
             Ok((_, _, out)) => {
                 // (in place: the file stays the one the game's start named)
                 launcher_profile::write_in_place(&path, out.as_bytes())
