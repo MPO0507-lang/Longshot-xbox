@@ -4828,3 +4828,24 @@ fn a_list_short_of_a_glyph_repacks_nothing_while_its_own_glyphs_fill_the_page_no
     assert!(atlas_tick(&mut u, 0.0).is_none(), "nothing short: the five old A's wait for a miss");
     assert_eq!(u.core.atlas.stats().repacks, 0);
 }
+
+#[test]
+fn text_changing_beside_a_list_the_atlas_cannot_hold_brings_no_repack_that_gives_no_list_its_glyphs() {
+    // (root 1 lacks twelve A's of room; root 2's one A takes a new size each frame, leaving its old one not drawn: room
+    //  for one A, less than the lists lack and less than an eighth of the two pages, so a repack would give neither
+    //  list its A's, every REPACK_GAP ticks while the text changes)
+    let mut u = atlas_ui(2);
+    u.commit(json!([["create", 2, "Canvas", {"style": 1}], ["mount", 2, "hud", null], atlas_letters(2, [0])]));
+    assert_eq!(glyph_quads(&atlas_tick(&mut u, 0.0).unwrap()), 1);
+    u.commit(json!([["create", 1, "Canvas", {"style": 1}], ["mount", 1, "hud", null], atlas_letters(1, 1..24)]));
+    assert_eq!(glyph_quads(&atlas_tick(&mut u, 0.0).unwrap()), 12, "eleven of root 1's 23 A's beside root 2's");
+    assert_eq!(u.core.atlas.stats().skipped, 12);
+    let gap = u32::try_from(crate::atlas::REPACK_GAP).unwrap();
+    for i in 24..24 + 3 * gap {
+        u.commit(json!([atlas_letters(2, [i])]));
+        let f = atlas_tick(&mut u, 0.0).expect("root 2's frame");
+        assert_eq!(glyph_quads(&f), 11, "root 1's eleven; root 2's A of size {i} finds no room");
+    }
+    assert_eq!(u.core.atlas.stats().repacks, 0);
+    assert!(atlas_tick(&mut u, 0.0).is_none(), "then idle");
+}
