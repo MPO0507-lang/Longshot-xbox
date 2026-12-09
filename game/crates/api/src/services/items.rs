@@ -1226,6 +1226,55 @@ mod tests {
         assert_eq!(v.field("key"), Some(&Value::String("k0".into())));
     }
 
+    /// A test's grant that made two adds of one tag (a quiver and its arrows), its run ended before the poll: both
+    /// adds, reported in one poll, name the mod and key.
+    #[test]
+    fn a_test_grants_two_adds_reported_after_its_run_both_name_its_mod() {
+        let main = MainThread::for_tests();
+        let mut s = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
+        let mut h = Host(std::sync::Arc::default());
+        let id = ModId::new("tests:me/mod");
+        {
+            let mut cx = CallCx::on_main(&main, &id, &mut h);
+            let p = cx.host.promise();
+            let opts = GrantOptions { count: None, key: Some("k".into()) };
+            ItemsApi::grant(&s, &mut cx, "Item_Bomb", &opts, p).unwrap();
+        }
+        let g = &mut s.items.get_mut().grants[0];
+        (g.state, g.tag) = (GrantState::Given, 7);
+        s.mod_stopped(&main, &id);
+        let mut told = Told::default();
+        s.items_apply(Seen { out: vec![added(7), added(7)], ..Seen::default() }, &main, &mut told);
+        for v in &told.0 {
+            assert_eq!(v.field("mod"), Some(&Value::String("me/mod".into())));
+            assert_eq!(v.field("key"), Some(&Value::String("k".into())));
+        }
+        assert_eq!(told.0.len(), 2);
+    }
+
+    /// A test's grant given whose add the game never reports (a song known already): its run ended, it is not kept
+    /// for ever, so the list leaves room for later runs' grants.
+    #[test]
+    fn a_test_grant_never_reported_is_let_go_after_a_while() {
+        let main = MainThread::for_tests();
+        let mut s = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
+        let mut h = Host(std::sync::Arc::default());
+        let id = ModId::new("tests:me/mod");
+        {
+            let mut cx = CallCx::on_main(&main, &id, &mut h);
+            let p = cx.host.promise();
+            ItemsApi::grant(&s, &mut cx, "Item_Bomb", &GrantOptions::default(), p).unwrap();
+        }
+        let g = &mut s.items.get_mut().grants[0];
+        (g.state, g.tag) = (GrantState::Given, 7);
+        s.mod_stopped(&main, &id);
+        assert_eq!(s.items.get_mut().unreported.len(), 1, "kept for a report to come");
+        let mut told = Told::default();
+        s.items.get_mut().frames += 100_000;
+        s.items_apply(Seen::default(), &main, &mut told);
+        assert!(s.items.get_mut().unreported.is_empty(), "let go long after");
+    }
+
     /// The mod's own grant of no slot, bound to a slot where only a test's row has its key: queued there, not
     /// `known` (the test's row goes when its run ends, and never goes in the file).
     #[test]
