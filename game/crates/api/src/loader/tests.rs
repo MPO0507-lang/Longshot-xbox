@@ -4319,6 +4319,79 @@ fn a_mod_rejoining_while_its_revocation_is_part_way_has_no_grant() {
     assert_eq!(trust_entry(&mem, "a/peek", dir).1.as_deref(), Some("[]"), "{:?}", mem.text("/p/trust.json"));
 }
 
+/// A mod put back after the tools cleared its trust entry, while a change of its unsafe grants is on its way, is not
+/// granted from that change (BeanBot's L18): a joining copy starts from the file as read, and the change on its way
+/// only takes away; and the change, once made, adds back none of the names it left as they were.
+#[test]
+fn a_copy_put_back_after_its_entry_was_cleared_has_no_grant_from_a_change_on_its_way() {
+    let mem = Arc::new(MemDisk::new());
+    profile(&mem, &[("a/peek", true)]);
+    let dir = "/p/mods/a/peek";
+    let put = |mem: &MemDisk| {
+        // (both optional: the mod starts with what it is granted)
+        mem.put(
+            format!("{dir}/mod.toml"),
+            format!("{}optionalPermissions = [\"memory.read\", \"memory.write\"]\n", script_mod("a/peek", "")),
+        );
+        mem.put(format!("{dir}/main.js"), "");
+    };
+    put(&mem);
+    mem.put(
+        "/p/trust.json",
+        format!(
+            "{{\"mods\":[{{\"id\":\"a/peek\",\"from\":\"{}\",\"granted\":[\"memory.read\",\"memory.write\"]}}]}}",
+            disk_from(&*mem, dir)
+        ),
+    );
+    let locks = Arc::new(Locks::new(&mem, false));
+    let mut cfg = config(&mem, &[]);
+    cfg.disk = Arc::clone(&locks) as Arc<dyn Disk>;
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&mem) as Arc<dyn Disk>);
+    let mut l = Loader::new(cfg);
+    l.scan();
+    let _ = l.reshade_packs(&[]);
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    for _ in 0..2 {
+        l.frame(&main, &mut services, &mut s);
+    }
+    let has = |services: &Services, p: &str| services.perms.borrow().has("a/peek", p);
+    assert!(has(&services, "memory.read") && has(&services, "memory.write"), "granted at the start");
+    // (memory.write taken back: its change on its way, the writer's read of the file held)
+    locks.read_hold.store(true, std::sync::atomic::Ordering::Relaxed);
+    l.tab().edit(Edit::Permission { id: "a/peek".into(), name: "memory.write".into(), on: false });
+    l.frame(&main, &mut services, &mut s);
+    wait_until(|| locks.reads_held.load(std::sync::atomic::Ordering::Relaxed) > 0);
+    assert!(has(&services, "memory.read") && !has(&services, "memory.write"), "memory.write taken back");
+    // (the mod taken away, its entry cleared by the tools, the same copy put back: the file read whole)
+    remove_tree(&mem, Path::new(dir));
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert!(l.row("a/peek").is_none(), "taken away");
+    mem.put("/p/trust.json", "{\"mods\":[]}");
+    put(&mem);
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert!(l.row("a/peek").is_some(), "back");
+    assert!(!has(&services, "memory.read"), "not granted from the change on its way");
+    assert!(!has(&services, "memory.write"));
+    // (the change made, and answered)
+    locks.read_hold.store(false, std::sync::atomic::Ordering::Relaxed);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !l.trust_queued.is_empty() && std::time::Instant::now() < until {
+        l.frame(&main, &mut services, &mut s);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(l.trust_queued.is_empty(), "answered");
+    assert!(!has(&services, "memory.read") && !has(&services, "memory.write"), "nor after the answer");
+    assert_eq!(l.trust_close(std::time::Duration::from_secs(5)), 0);
+    let granted = trust_entry(&mem, "a/peek", dir).1;
+    assert!(
+        granted.as_deref().is_none_or(|g| !g.contains("memory.read")),
+        "the cleared grant not written back: {:?}",
+        mem.text("/p/trust.json")
+    );
+}
+
 /// The builder's `profile_changed`, and the frames it takes effect in.
 fn changed_now(l: &mut Loader, main: &MainThread, services: &mut Services, s: &mut Scripts) {
     l.tab().edit(Edit::ProfileChanged);
