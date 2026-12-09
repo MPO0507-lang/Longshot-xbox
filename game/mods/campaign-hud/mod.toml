@@ -1,0 +1,22 @@
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+# The campaign's HUD: a submod of the campaign (inline, game/mods/campaign-hud), the one place its lines are drawn over the game, in
+# the top-right corner, one under the other (a battle's wave, a dive round's clock), each on one line in a dark box.
+# The other submods say their line through its export, `show(id, text)` (null takes it away), with its shared client
+# (game/campaign-lib/src/hud/client.ts: `hudLine`, each change sent once); none of them mounts on the HUD itself, so their lines never
+# pile up in one corner. Why each permission: the campaign's REVISIT.md.
+id = "system/campaign-hud"
+name = "Mapmaking toolbox: HUD"
+version = "0.1.0"
+description = "The campaign's HUD: the lines its systems show over the game (a battle's wave, a dive round's clock), one under the other."
+author = "Longshot"
+license = "GPL-3.0-or-later"
+api = "0.1"
+runtime = "js"
+entry = "src/main.tsx"
+permissions = ["ui.hud"]
+exports = ["show"]
+multiplayer = "all"
+system = { enabled = "with-mods", required = false }
+
+[game]
+builds = ["*"]

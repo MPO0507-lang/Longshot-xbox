@@ -1,0 +1,13 @@
+# A mod of the HUD's tests: another submod's way to the HUD (its shared client), on a schedule the test follows.
+id = "local/campaign-hud-teller"
+name = "HUD teller (test)"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.ts"
+permissions = ["state.read"]
+dependencies = ["system/campaign-hud >= 0.1.0"]
+multiplayer = "all"
+
+[game]
+builds = ["*"]

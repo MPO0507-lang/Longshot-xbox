@@ -1,0 +1,14 @@
+# A second mod of the HUD's tests: it says a line by the same id as the teller's ("battle"), through the HUD's export
+# itself, and another one later.
+id = "local/campaign-hud-other"
+name = "HUD other (test)"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.ts"
+permissions = ["state.read"]
+dependencies = ["system/campaign-hud >= 0.1.0"]
+multiplayer = "all"
+
+[game]
+builds = ["*"]
