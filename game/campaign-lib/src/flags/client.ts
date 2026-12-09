@@ -7,8 +7,12 @@
 // submod's `all` at the start and at each change of playthrough (its `reset`), kept current by its `changed`, and
 // written at once by `setFlag` (then sent to the submod). Until the copy is filled, `setFlag` writes nothing (false, as
 // with no playthrough): a system never counts a step over flags it has not read yet.
+//
+// A mod that uses this names the flags submod in its `dependencies` and holds `state.read` (the game's flags, the
+// title screen) and `storage` (a load is heard as it happens: nothing is written over the playthrough left meanwhile).
 
 import { flags as game, state } from "longshot/game";
+import * as log from "longshot/log";
 import { event, load } from "longshot/mods";
 import { save } from "longshot/storage";
 import { MODS } from "../data/mods.ts";
@@ -42,13 +46,29 @@ function fill(flags: { readonly [name: string]: number }): void {
   ready = true;
 }
 
+/** Said once: the flags submod does not answer. */
+let unanswered = false;
+
 function refill(): void {
   const g = ++generation;
   ready = false;
   all().then(
     (flags) => g === generation && fill(flags),
-    () => {}, // (the submod stopped: the campaign stops with it)
+    () => {
+      // (the submod is not running, or stopped: the copy stays not ready, so no write is taken nor said to be kept,
+      // and what waits for the flags waits)
+      if (unanswered) return;
+      unanswered = true;
+      log.warn(`flags: ${LIB} does not answer: the flags this mod sets are kept nowhere, and each reads as it last was (0 from its start)`);
+    },
   );
+}
+
+/** A write the flags submod did not keep (it answered false, or the call failed): no longer waited for, and the
+ *  playthrough's flags read again, so the copy is what is kept. */
+function notKept(name: string, value: number): void {
+  if (sent.get(name) === value) sent.delete(name);
+  refill();
 }
 
 event<{ name: string; value: number }>(`${LIB}:changed`).on(({ name, value }) => {
@@ -91,20 +111,27 @@ export function getFlag(name: string): number {
   }
 }
 
-/** One of the campaign's own flags set (`:id`), kept when the game saves. False when there is no playthrough to keep it
- *  in (the title screen), or its flags are not read yet. A new game has no slot until its first save: its flags are the
- *  playthrough's all the same. */
+/** A name the flags submod keeps (its store's rule, game/mods/campaign-flags/src/store.ts): ":" then a letter, then letters,
+ *  digits, "_", "-" and ".", at most 64 after the ":". */
+const NAME = /^:[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+
+/** One of the campaign's own flags set (`:id`, to a whole number of 32 bits), kept when the game saves. False when
+ *  there is no playthrough to keep it in (the title screen), or its flags are not read yet. A new game has no slot
+ *  until its first save: its flags are the playthrough's all the same. A name or a value the flags submod does not
+ *  keep throws here, as it is set (it would be refused there a frame later, and lost at the next load). */
 export function setFlag(name: string, value: number): boolean {
   if (!name.startsWith(":")) throw new Error(`${name}: the campaign writes its own flags only (":id")`);
+  if (!NAME.test(name)) throw new Error(`${name}: a campaign flag is ":", a letter, then letters, digits, "_", "-" and ".", at most 64`);
+  if (!Number.isInteger(value) || value < -0x80000000 || value > 0x7fffffff) throw new Error(`${name}: ${value} is not a whole number of 32 bits`);
   if (!ready || state().mode === "title") return false;
   if (copy[name] === value) return true;
   copy[name] = value;
   sent.set(name, value);
   set(name, value).then(
     (kept) => {
-      if (!kept) refill(); // (the playthrough went: read again)
+      if (!kept) notKept(name, value); // (the playthrough went: read again)
     },
-    () => {},
+    () => notKept(name, value), // (the submod stopped)
   );
   return true;
 }
