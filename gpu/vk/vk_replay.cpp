@@ -169,18 +169,28 @@ void submit_give_back(int tried, VkResult res) {
 // frame's work is submitted as before and only starts on the GPU once the present is made, ~0.15 ms after the copy. The copy
 // itself is before the gate (it is submitted before the hand-over), and every hand-over's value is signalled whatever its
 // present did, so a submit never waits for a value nothing will signal.
+// A FIFO present call the gate waits for is timed (present_gate_watch): NVIDIA's driver on Wayland does not come back
+// from vkQueuePresentKHR while the window is not shown (another workspace, a locked screen), and a gate that waited for the
+// call held every later submit on the GPU until the hang watch ended the game ("the GPU hung", 30 s after the window was
+// hidden). Once a call has been held kPresentGateHoldMs, the watch attempts to release its value from the CPU. It waits for the
+// values queued on the presents' queue before it (a CPU signal may not overtake a queued one), so the gate is held that long
+// plus the time those take: they have no present of their own to wait for. The next frame's work then goes on without its
+// present's order; the presenter, still in its call, waits for the window as every present did before the gate. Every other
+// signal of the gate goes on the presents' queue, as above.
 // Measured: Kokiri Forest, 4K DLSS from 1080p, V-Sync off, an RTX 3090 on Linux: fps the same (109.5 -> 108.9), 1% low 80 ->
 // 100 fps, real present intervals p99 18.1 -> 9.7 ms
 VkSemaphore present_gate = VK_NULL_HANDLE;
 std::atomic<uint64_t> present_gate_pending{0};   // (the value the next replay submit waits for, 0 none)
 std::atomic<uint64_t> present_gate_handed{0};    // (the newest value handed to the presenter: present_hand_off)
-uint64_t present_gate_upto = 0;
-bool present_gate_wanted();   // (below)                  // (the newest value signalled; dev.present_queue_mu held to read or write it)
+std::mutex present_gate_mu;                      // (present_gate_upto: inside dev.present_queue_mu on the queue's path, alone on the CPU's)
+uint64_t present_gate_upto = 0;                  // (the newest value signalled or queued: present_gate_mu)
+bool present_gate_wanted();   // (below)
 /// (dev.present_queue_mu held) Signals the gate's value v unless a later one already was, on the presents' queue: every signal
 /// of the gate goes there, in increasing values, so they run in order (a CPU signal could overtake one still queued). Refused,
 /// the presents' queue is waited for (its signals before this one done) and v signalled from the CPU; refused again, the device
 /// is taken as lost. present_gate_upto moves only once v is signalled or queued, so nothing waits for a value never signalled
 void present_gate_signal_locked(uint64_t v) {
+    std::lock_guard g(present_gate_mu);
     if (!present_gate || v <= present_gate_upto) return;
     VkSemaphoreSubmitInfo sig{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     sig.semaphore = present_gate, sig.value = v, sig.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -207,6 +217,125 @@ void present_gate_signal_locked(uint64_t v) {
 /// presenter, which waits for this lock to make it: the idle-wait would never end. For that frame the next frame's work may
 /// start before its present
 void present_gate_release_locked() { present_gate_signal_locked(present_gate_handed.load()); }
+/// (no lock held: the presenter may hold dev.present_queue_mu in a present call that does not come back) Signals the gate's value
+/// v from the CPU, unless it already was. A CPU signal may not overtake one still queued, so the values queued before it are
+/// waited for first (100 ms at most), outside present_gate_mu (a present that comes back meanwhile signals its value through
+/// it at once), on the driver's own call (no recorder boundary: this thread records nothing). 1 signalled here; 0 signalled
+/// already (by the call that came back, or an idle-wait's release); -1 not yet (the values before it not done in 100 ms, or one
+/// more queued meanwhile): tried again; -2 the driver refused (the VkResult in *err): tried again after a pause
+int present_gate_release_from_cpu(uint64_t v, VkResult* err) {
+    uint64_t before = 0;
+    {
+        std::lock_guard g(present_gate_mu);
+        if (!present_gate || v <= present_gate_upto) return 0;
+        before = present_gate_upto;
+    }
+    if (before) {
+        VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
+        wi.semaphoreCount = 1, wi.pSemaphores = &present_gate, wi.pValues = &before;
+        const VkResult r = (::vkx::vkWaitSemaphores)(dev.device, &wi, 100000000ull);   // (the name in brackets: vk_work.h's macro left out)
+        if (r == VK_ERROR_DEVICE_LOST) {
+            logf("vk: the present gate: CPU release of FIFO value %llu lost the device waiting for earlier signals",
+                 (unsigned long long)v);
+            device_lost();
+        }
+        if (r == VK_TIMEOUT) return -1;
+        if (r != VK_SUCCESS) return *err = r, -2;
+    }
+    std::lock_guard g(present_gate_mu);
+    if (v <= present_gate_upto) return 0;
+    if (present_gate_upto != before) return -1;   // (a value queued meanwhile, below v: waited for first)
+    VkSemaphoreSignalInfo ci{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO};
+    ci.semaphore = present_gate, ci.value = v;
+    const VkResult r = vkSignalSemaphore(dev.device, &ci);
+    if (r == VK_ERROR_DEVICE_LOST) {
+        logf("vk: the present gate: CPU release of FIFO value %llu lost the device signalling the value",
+             (unsigned long long)v);
+        device_lost();
+    }
+    if (r != VK_SUCCESS) return *err = r, -2;
+    present_gate_upto = v;
+    return 1;
+}
+/// (longshot) The present gate's watch attempts a CPU release after a FIFO present call has been held this long.
+/// The release waits for the values queued before it.
+constexpr int kPresentGateHoldMs = 100;
+/// The present call in progress, as the presenter publishes it: a sequence lock (seq odd while it writes), so the presenter
+/// makes no system call and takes no lock for it, and the watch reads a whole call or none
+struct PresentGateWatch {
+    std::atomic<uint64_t> seq{0};
+    std::atomic<uint64_t> value{0};     // (the gate value of the call in progress, 0 none)
+    std::atomic<int64_t> since_ns{0};   // (when the call started, steady clock)
+};
+PresentGateWatch present_gate_watch_state;
+int64_t present_gate_now_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+/// (a thread of its own, started at the first FIFO present call with a gate value) Reads the call in progress every 50 ms, or
+/// at its deadline, and attempts a CPU release after kPresentGateHoldMs. Logs the first attempt and the eventual release.
+void present_gate_watch() {
+    SetThreadDescription(GetCurrentThread(), L"mkw_vk present gate watch");
+    PresentGateWatch& w = present_gate_watch_state;
+    uint64_t done_seq = 0;   // (the call already released, or found signalled)
+    uint64_t attempted_seq = 0;
+    int logged_calls = 0, refused = 0;
+    bool tell = false;
+    for (;;) {
+        const uint64_t s1 = w.seq.load();
+        const uint64_t v = w.value.load();
+        const int64_t since = w.since_ns.load();
+        if ((s1 & 1) || s1 != w.seq.load()) continue;   // (being written: read again)
+        const int64_t deadline = since + kPresentGateHoldMs * 1000000LL, now = present_gate_now_ns();
+        if (!v || s1 == done_seq) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            continue;
+        }
+        if (now < deadline) {
+            std::this_thread::sleep_for(std::chrono::nanoseconds(deadline - now));
+            continue;
+        }
+        const bool first_attempt = attempted_seq != s1;
+        if (first_attempt) {
+            attempted_seq = s1;
+            tell = logged_calls < 4;
+            if (tell) logged_calls++;
+        }
+        if (tell && first_attempt)
+            logf("vk: the present gate: a present call held %.0f ms (FIFO; the window not shown?): attempting a CPU release "
+                 "of value %llu", (now - since) / 1e6, (unsigned long long)v);
+        VkResult err = VK_SUCCESS;
+        const int r = present_gate_release_from_cpu(v, &err);
+        if (r >= 0) {
+            done_seq = s1;
+            if (tell)
+                logf(r ? "vk: the present gate: value %llu released, %.0f ms after its present call started"
+                       : "vk: the present gate: value %llu signalled already (%.0f ms after its present call started)",
+                     (unsigned long long)v, (present_gate_now_ns() - since) / 1e6);
+        } else if (r == -2) {
+            if (refused < 4 || (tell && first_attempt)) {
+                if (refused < 4) refused++;
+                logf("vk: the present gate: CPU release of FIFO value %llu refused (VkResult %d): tried again in 100 ms",
+                     (unsigned long long)v, (int)err);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        } else if (tell && first_attempt) {
+            logf("vk: the present gate: CPU release of FIFO value %llu deferred for earlier queued signals",
+                 (unsigned long long)v);
+        }
+    }
+}
+/// (the presenter thread) A FIFO present call with the gate's value v unsignalled starts (v 0: the call ended)
+void present_gate_call(uint64_t v) {
+    if (v) {
+        static std::once_flag started;
+        std::call_once(started, [] { ::mkwvk::cxx_escape::spawn_needed("present gate watch", present_gate_watch); });
+    }
+    PresentGateWatch& w = present_gate_watch_state;
+    w.seq.fetch_add(1);
+    w.value.store(v);
+    if (v) w.since_ns.store(present_gate_now_ns());
+    w.seq.fetch_add(1);
+}
 /// (dev.present_mu held, right after the frame's copy is submitted and before the lock is let go) The gate's value for the
 /// present about to be handed over, 0 without the gate: the next replay submit waits for it, whichever thread makes it. The
 /// semaphore made at the first, under dev.present_queue_mu, as its readers read it
@@ -222,7 +351,9 @@ uint64_t present_gate_arm() {
             present_gate = VK_NULL_HANDLE;
             return 0;
         }
-        logf("vk: the present gate: on, each game frame presented on a queue of its own and the next frame's work held on the GPU until it is made (RX_VK_PRESENT_GATE=0: off)");
+        logf("vk: the present gate: on, each game frame presented on a queue of its own and the next frame's work held on the GPU "
+             "until it is made. For a FIFO present call held %d ms, the watch attempts a CPU release, waiting for earlier "
+             "queued signals first (RX_VK_PRESENT_GATE=0: off)", kPresentGateHoldMs);
     }
     const uint64_t v = present_gate_handed.fetch_add(1) + 1;
     present_gate_pending.store(v);
@@ -2043,6 +2174,50 @@ void mesh_conv_at_barrier(VkCommandBuffer cmd, const uint8_t* next, const uint8_
     mesh_conv_batch(cmd, items.data(), items.size());
 }
 
+/// (longshot) A released program (nvnProgramSetShaders, nvnProgramFinalize) whose code the replay may read again: a bind's copy
+/// names it (a recording made before the release, submitted after it), or a queue's state still has it bound at the release (its
+/// later draws need no bind). The release let the code go (program_released, in submit order) and such a draw makes it again; no
+/// later release names it, so a present releases it again, the first at which no queue's state has it bound. ponytail: the last
+/// 4096 releases remembered: a bind of a program released before those keeps its code (one entry for each such program, again
+/// whenever another recording binds one), and a finalized queue's state keeps its last program bound (one entry each). All under
+/// replay_mu
+std::unordered_set<uint64_t> released_serials;
+std::deque<uint64_t> released_order;
+std::unordered_map<uint64_t, nvn_prog> rebound;
+bool bound_now(uint64_t serial) {
+    const auto names = [serial](const auto& s) { return s.has_prog && s.prog.serial == serial; };
+    if (names(state)) return true;
+    for (const auto& kv : qstates)
+        if (names(kv.second)) return true;
+    return false;
+}
+void note_released(const nvn_prog& p) {
+    if (!p.serial) return;
+    if (bound_now(p.serial)) rebound.emplace(p.serial, p);
+    if (!released_serials.insert(p.serial).second) return;
+    released_order.push_back(p.serial);
+    if (released_order.size() > 4096) released_serials.erase(released_order.front()), released_order.pop_front();
+}
+void note_rebound(const nvn_prog& at) {
+    if (!released_serials.count(at.serial) || !rebound.emplace(at.serial, at).second) return;
+    static int64_t n = 0;
+    if (++n <= 20 || n % 1000 == 0)
+        logf("vk: program serial %llx bound after its release (a recording made before it, submitted after): released again at "
+             "the present (%lld)", (unsigned long long)at.serial, (long long)n);
+}
+void release_rebound() {
+    for (auto it = rebound.begin(); it != rebound.end();)
+        if (bound_now(it->first)) ++it;
+        else program_released(&it->second), it = rebound.erase(it);
+    // (and the released programs' code no live recording or queue's state binds: program_keep), timed: what it let go, said
+    const auto t0 = std::chrono::steady_clock::now();
+    const KeptDropped d = program_kept_drop(bound_now);
+    if (static int64_t n = 0; d.programs && (++n <= 20 || n % 1000 == 0))
+        logf("vk: kept program code let go at a present: %zu programs, %zu bytes, in %lld us (%zu programs kept now) (%lld)", d.programs,
+             d.bytes, (long long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count(),
+             d.now, (long long)n);
+}
+
 /// The state ops (vk_state.h's NvnState, and the ubo gens kept beside it): s as op leaves it; false for an op that is not
 /// one. One body for the replay (kReal: its logs too) and for the part plan's walk ahead of it (plan_run), so the two
 /// cannot keep the state apart. ubo_gen(): the state's ubo gens (ubo_gen_for); cond(addr, v): a condition's word at addr,
@@ -2069,11 +2244,20 @@ template <bool kReal, class Gens, class Cond>
     }
     case NOP_BIND_PROGRAM: {
         const auto b = payload<nvn_p_bind_program>(a, avail);
+        // (longshot) the program as it was at the bind when the record carries it (nvn_native.c, HOS_NVN_PROG_COPY): the game
+        // may have set the program object again since; else the object as it is now
+        nvn_prog at;
+        const nvn_prog* prog = b.prog;
+        if (prog && avail >= sizeof(nvn_p_bind_program_at)) {
+            std::memcpy(&at, a + offsetof(nvn_p_bind_program_at, prog), sizeof at);
+            if constexpr (kReal) note_rebound(at);   // (the replay's alone: plan_run walks the same ops ahead of it)
+            prog = &at;
+        }
         // (the same program bound again: its descriptors already stand)
-        const bool same = b.prog && s.has_prog ? std::memcmp(&s.prog, b.prog, sizeof s.prog) == 0 : !b.prog && !s.has_prog;
+        const bool same = prog && s.has_prog ? std::memcmp(&s.prog, prog, sizeof s.prog) == 0 : !prog && !s.has_prog;
         if (!same) s.bind_gen++;
-        if (b.prog) s.prog = *b.prog;
-        s.has_prog = b.prog != nullptr && b.prog->nstage > 0;
+        if (prog) s.prog = *prog;
+        s.has_prog = prog != nullptr && prog->nstage > 0;
         break;
     }
     case NOP_BIND_STATE: {
@@ -6660,6 +6844,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         bench_frame(presents);
         SlowWatch slow("present");
         frame_submits.clear();
+        release_rebound();   // (the programs this frame's binds named after their release: note_rebound)
         PROF(PROF_PRESENT);
         const uint64_t value = present_value ? present_value : ++q_values;
         present_value = 0;
@@ -8750,7 +8935,7 @@ void presenter_loop() {
         const auto gate_signal = [&] {
             gate_signalled = true;
             std::lock_guard q(dev.present_queue_mu);
-            present_gate_signal_locked(gate_value);   // (none when an idle-wait signalled it already)
+            present_gate_signal_locked(gate_value);   // (none when an idle-wait or the gate's watch signalled it already)
         };
         lk.unlock();
         const auto t0 = std::chrono::steady_clock::now();
@@ -8790,6 +8975,9 @@ void presenter_loop() {
                 antilag_present();
                 antilag_present_frame = kAntiLagThisFrame;
             }
+            // (the gate's watch times FIFO calls, including their locks' waits, for the hidden-window recovery)
+            const bool watch_gate = !gate_signalled && dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR;
+            if (watch_gate) present_gate_call(gate_value);
             {   // (on the queue the presents use (the replay's, or the Present queue row's), its lock held for the call only:
                 // the copy is done by now, so the call does not wait for the GPU (NVIDIA's driver on Linux would, ~4.5 ms, with
                 // the replay's submits held behind it). Lock order: the queue's, then presenter_queue_mu (the swapchain's)
@@ -8798,6 +8986,7 @@ void presenter_loop() {
                 std::lock_guard pq(dev.presenter_queue_mu);
                 res = vkQueuePresentKHR(own ? dev.present_queue : dev.queue, &pi);
             }
+            if (watch_gate) present_gate_call(0);
             if (!gate_signalled) gate_signal();
             res = exclusive_lost_as_out_of_date(res, "present");
             if (reflex) reflex_present_end(id);
@@ -9036,6 +9225,7 @@ void register_texture_locked(int id, const nvn_tex* t, const nvn_view* v) { regi
 void do_program_released(const nvn_prog* p) {
     std::lock_guard lk(replay_mu);   // (the replay may be translating it)
     program_released(p);
+    note_released(*p);
 }
 
 // ---- the render thread (RX_VK_ASYNC=1; unset or 0, the default: none, the replay on the submitting thread) ----
@@ -10494,6 +10684,16 @@ void texture_released_of(const nvn_tex* t) {
 }
 void program_released_locked(const nvn_prog* p) {
     if (!p) return;
+    {   // (its code while a recording may bind it, read before the game can write its memory again), timed
+        const auto t0 = std::chrono::steady_clock::now();
+        const ProgramKept k = program_keep(p);
+        static std::atomic<int64_t> n{0};
+        if (const int64_t i = k.kept ? ++n : 0; i && (i <= 20 || i % 1000 == 0))
+            logf("vk: program serial %llx released while a recording may bind it: its code kept (%zu bytes, %u stages unread, read in "
+                 "%lld us; %zu programs kept now) (%lld)", (unsigned long long)p->serial, k.bytes, k.unread,
+                 (long long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count(), k.now,
+                 (long long)i);
+    }
     programs_freed(p);   // (the program's life: the game's call, now; the replay's part follows in order below)
     if (!async_on()) {
         if (sync_waits_on() && blocked_n.load()) {   // (as texture releases, on held_mu)

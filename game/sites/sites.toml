@@ -1115,15 +1115,40 @@ builds.e0f3ccfa = { fn = "f_80435860", offset = 0x74, to = 0x78 }   # (blr x8: t
 [[site]]
 name = "sound.systemUpdate"
 engine = "hos_site_sound_system"
-doc = "The sound job's phase 0 is about to call the sound system's update, after its module loops; non-zero skips it and the rest of phase 0"
+doc = "The sound job's phase 0 has called the sound system's update, after its module loops; non-zero skips the rest of phase 0"
 at = "jump"
 shape = "data"
 thread = "worker"
 # e0f3ccfa: f_80435860 after its two module loops: bl f_8012f9c0 (the sound system's update), then the engine's own calls
-# and a third module loop. On a frame the gate held, all of it is skipped to the function's end (ldp x20, x19, [sp, #64]).
+# and a third module loop. On a frame the gate held, the update runs (its own site holds its timed part, below), and what
+# follows it is skipped to the function's end (ldp x20, x19, [sp, #64]).
 signature_offset = 0xb0
-signature = "b9000fea f9400160 f9000be8 b8417288 b80173e8 94000000/fc000000"   # (str w10, [sp, #12]; ldr x0, [x11]; str x8, [sp, #16]; ldur w8, [x20, #23]; stur w8, [sp, #23]; bl *)
-builds.e0f3ccfa = { fn = "f_80435860", offset = 0xc4, to = 0x14c }   # (bl f_8012f9c0) # (ldp x20, x19, [sp, #64]: the function's end)
+signature = "b9000fea f9400160 f9000be8 b8417288 b80173e8 97f3e827 90000008/9f00001f"   # (str w10, [sp, #12]; ldr x0, [x11]; str x8, [sp, #16]; ldur w8, [x20, #23]; stur w8, [sp, #23]; bl f_8012f9c0; adrp x8, *)
+builds.e0f3ccfa = { fn = "f_80435860", offset = 0xc8, to = 0x14c }   # (adrp x8, the engine's slot: after bl f_8012f9c0) # (ldp x20, x19, [sp, #64]: the function's end)
+
+[[site]]
+name = "sound.systemHeld"
+engine = "hos_site_sound_system_held"
+doc = "The sound system's update has taken the commands queued for it; non-zero (a frame the sound gate held, the sound system's own update) skips its flush and the engine's calls, with w8 set to keep its call count"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:system", "x21:ptr:engine"]
+# e0f3ccfa: f_8012f9c0, xlink's system update (the sound system's from f_80435860, the effects' from f_83b525b0): its
+# property triggers, then the commands the game queued (bl f_80130600 with w1 0, at +0x1e0), the lock's release, then
+# here: the flush (f_80130600 with w1 1, when a wait for it is set), the engine's vt+16 and vt+24, the count's load and
+# the clear of +0x50. On a frame the gate held, for the sound system alone, they are skipped to the epilogue's first load
+# (ldp x22, x21, [sp, #96]). The callback supplies the count minus one in w8, so the epilogue's add and store keep it.
+signature_offset = 0x204
+signature = "f9404668 f9404269 6b09011f 1a9f07e8 0a140108 7100051f"   # (ldr x8, [x19, #0x88]; ldr x9, [x19, #0x80]; cmp w8, w9; cset w8, ne; and w8, w8, w20; cmp w8, #1)
+guards = [
+    { offset = 0x34, signature = "aa0003f3" },   # (mov x19, x0: the system)
+    { offset = 0x8c, signature = "f9400115" },   # (ldr x21, [x8]: the engine, from the slot its getter names)
+    { offset = 0x288, signature = "b9499a68" },   # (ldr w8, [x19, #0x998])
+    { offset = 0x294, signature = "11000508" },   # (add w8, w8, #1)
+    { offset = 0x2a4, signature = "b9099a68" },   # (str w8, [x19, #0x998])
+]
+builds.e0f3ccfa = { fn = "f_8012f9c0", offset = 0x204, to = 0x290 }   # (ldr x8, [x19, #0x88]: the queue's end again) # (ldp x22, x21, [sp, #96])
 
 [[site]]
 name = "music.update"
@@ -2098,6 +2123,23 @@ args = ["x0:ptr:event", "x8:ptr:getValue"]
 signature_offset = 0x260
 signature = "b94166c8 8b081ae0 f9400308 d63f0100 7100041f"   # (ldr w8, [x22, #0x164]; add x0, x23, x8, lsl #6; ldr x8, [x24]; blr x8; cmp w0, #1)
 builds.e0f3ccfa = { fn = "f_805902c0", offset = 0x26c }
+
+# e0f3ccfa: f_8049dd00 sizes each shadow-casting character's shadow map every frame: the side is a float product (a factor of
+# the camera's distance, clamped to 0.01-5.0, times the object's base side at +0x6b0) made an integer, at least 1 (fcvtzs; cmp;
+# csinc), and stored at the shadow object's +0x5e8 (x27), which the render target's size, its viewport and its matrices are
+# made from (found with the write-watch). Before the store the host rounds w8 up to a multiple of 64 (HOS_SHADOW_SIDE=0: off),
+# so the map keeps one size over many frames and the render target pool its image.
+[[site]]
+name = "shadow.characterSide"
+engine = "hos_site_shadow_character_side"
+doc = "A character's shadow map side is about to be stored (w8, at x27 + 0x5e8): rounded up to a multiple of 64 (HOS_SHADOW_SIDE)"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["w8:u32:side", "x27:ptr:shadow"]
+signature_offset = 0x14d4
+signature = "bd46b361 1e200980 5e21d821 1e210800 1e380008 7100051f 1a9fc508 b905eb68"   # (ldr s1, [x27, #0x6b0]; fmul s0, s12, s0; scvtf s1, s1; fmul s0, s0, s1; fcvtzs w8, s0; cmp w8, #1; csinc w8, w8, wzr, gt; str w8, [x27, #0x5e8])
+builds.e0f3ccfa = { fn = "f_8049dd00", offset = 0x14f0 }
 
 [[site]]
 name = "frame.limiterWait"
@@ -3475,6 +3517,12 @@ builds.e0f3ccfa = { data = 0x84e98e28 }
 [[location]]
 name = "items.reasonScript"       # (the reason's text the action is given: the script's)
 builds.e0f3ccfa = { data = 0x83f0a6d8 }
+[[location]]
+name = "items.pickUpWindow"       # (the event action that asks the pickup window to show an item, as a chest's event does)
+builds.e0f3ccfa = { fn = "f_810355d0" }
+[[location]]
+name = "items.uiScreen"           # (a screen of the UI's, by its key: the action's own look-up)
+builds.e0f3ccfa = { fn = "f_81035510" }
 # the actors (game_core::actors) and Link (game_core::player)
 [[location]]
 name = "actors.update"            # (GameActor's per-frame method: the site actors.update's function)
@@ -3699,6 +3747,17 @@ builds.e0f3ccfa = { fn = "f_808f8c50" }
 [[location]]
 name = "player.lifeInvincible"    # (adds or takes off a name in a life component's no-reaction invincibility list)
 builds.e0f3ccfa = { fn = "f_808f75e0" }
+# Link's Z-target (game_core::player::target)
+[[location]]
+name = "player.attention"         # (the variable holding the attention system: its +0xb68 the actor link of what Link is locked on to; QueryAttentionSenderGetCheckIsLockedOn's f_80b52560 and QueryAttentionSystemLockOnCursorInfo's f_829d85d0 read it)
+builds.e0f3ccfa = { data = 0x84e44b28 }
+# What Navi attends to (game_core::player::attention)
+[[location]]
+name = "player.naviOwner"         # (the variable whose object's +0x1f0 parts table holds Navi's part at 34: QueryNaviGetAttentionActorLink's f_82a8c810 passes it to f_80ccf800)
+builds.e0f3ccfa = { data = 0x84eb7648 }
+[[location]]
+name = "player.naviClass"         # (slot 0 of Navi's part's vtable, which f_80ccf800 compares before it answers the part)
+builds.e0f3ccfa = { fn = "f_832b0430" }
 [[location]]
 name = "rules.priceRead"          # (a shop entry's price: the function the sites rules.price* follow the calls of)
 builds.e0f3ccfa = { fn = "f_82ed6f90" }
@@ -3927,7 +3986,7 @@ builds.e0f3ccfa = { fn = "f_80a8afe0" }
 name = "saves.pauseMessages"      # (the pause overlay's message file, {"LayoutMsg/MenuOverlay_00"}: its guides' Guide_Select ...)
 builds.e0f3ccfa = { data = 0x84c08df8 }
 [[location]]
-name = "saves.screenMgrRef"       # (the slot holding the UI's screen manager: [[this]] the manager, its index at +0x48)
+name = "saves.screenMgrRef"       # (the slot holding the UI's screen manager: [[this]] the manager, its index at +0x48; the save slots' and the pickup window's look-up)
 builds.e0f3ccfa = { data = 0x84c9e098 }
 [[location]]
 name = "saves.uiModuleRef"        # (the slot holding the UI module: [[this]] the module, its screen loader at +0xf0)
