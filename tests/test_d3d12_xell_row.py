@@ -1,95 +1,80 @@
-"""Intel XeLL's row (gpu/vk/menu/framegen.cpp, the Direct3D 12 back end's: d3d_menu.cpp xell_available, xell_locked), game-free.
+"""Intel XeLL's row on 4.x (the Direct3D 12 back end's), game-free: read from the sources.
 
-While XeSS Frame Generation runs it paces the frames through XeLL, which is on then whatever the row holds: the row is
-locked (xell_locked's reason). It still read the stored value, so with intel_xell=0 it said Off while XeLL ran, and its line
-was Off's ("The game as without it."). Now, as a locked row reads (menu/intel.cpp hn_intel_compiles: its line is the reason):
+In #2040 the row was the C++ menu's (gpu/vk/menu/framegen.cpp); 4.x's settings are the game's declarations, so the row
+is game/mods/graphics/mod.toml's intel_xell, shown where the renderer says XeLL runs (the xell capability), and locked while
+XeSS Frame Generation runs, which paces its frames through XeLL. It checks:
 
-- locked, the row reads On for either stored value, and its line is xell_locked's reason;
-- not locked, it reads the stored value, and its line is that value's own, as before (the Vulkan back end's xell_locked is
-  always nullptr: nothing changes there);
-- past its line (variant 1 and on) it has none, locked or not: measure_help's room for the row is the line alone.
+- the declaration: intel_xell, Off/On, needs "xell", applies at the next start (restart), read by the renderer (abi);
+- the capability: LS_CAP_XELL in game/settings_caps.h, and "xell" at that bit's place in both of the game's lists of the
+  capabilities' names (host-sys CAP_NAMES, api CAPABILITIES), so the declaration's "needs" reads that bit;
+- the back end: d3d_caps.cpp sets LS_CAP_XELL where Intel's libxell.dll is found, and while XeSS-FG runs locks
+  intel_xell with the reason xefg_keeps_xell, which the game words (renderer_reasons.rs); d3d_settings.cpp reads the row
+  as the run started, which d3d_present.cpp's XeLL start takes.
 
-tx_xell and hn_xell are cut from framegen.cpp and compiled with a stand-in xell_locked.
-
-    python -I -B tests/test_d3d12_xell_row.py --cxx clang++
+    python -I -B tests/test_d3d12_xell_row.py
 """
-import argparse
-import os
-import subprocess
+import re
 import sys
-import tempfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
-from srccut import block  # noqa: E402
-
-RUN_ALL_ARGS = ["--cxx", "{cxx}"]
-
 ROOT = Path(__file__).resolve().parents[1]
-FRAMEGEN = ROOT / "gpu" / "vk" / "menu" / "framegen.cpp"
-REASON = "On while XeSS Frame Generation runs, which paces the frames through it."   # (d3d_menu.cpp xell_locked's)
-
-HARNESS = r"""
-#include <cstdio>
-#include <cstring>
-
-const char* locked_why = nullptr;   // (d3d_menu.cpp xell_locked: the reason while XeSS-FG runs, else nullptr)
-const char* xell_locked() { return locked_why; }
-
-@tx_xell@
-@hn_xell@
-
-int bad = 0;
-void expect(bool ok, const char* what) {
-    if (!ok) std::printf("FAIL: %s\n", what), bad++;
-}
-bool same(const char* a, const char* b) { return a && b && !std::strcmp(a, b); }
-
-int main() {
-    const char* off_line = hn_xell(0, 0);
-    const char* on_line = hn_xell(1, 0);
-    expect(off_line && on_line && !same(off_line, on_line), "not locked: Off and On have no lines of their own");
-    expect(same(tx_xell(0), "Off") && same(tx_xell(1), "On"), "not locked: the row does not read its value");
-    expect(same(hn_xell(0, -1), off_line) && same(hn_xell(1, -1), on_line), "not locked: the line is not the value's");
-    expect(!hn_xell(0, 1) && !hn_xell(1, 1), "not locked: a line past the first");
-
-    locked_why = "@reason@";
-    expect(same(tx_xell(0), "On"), "locked, 0: the row reads Off, not On");
-    expect(same(tx_xell(1), "On"), "locked, 1: the row does not read On");
-    for (int v = 0; v <= 1; v++) {
-        expect(same(hn_xell(v, -1), locked_why), "locked: the line shown is not xell_locked's reason");
-        expect(same(hn_xell(v, 0), locked_why), "locked: the first variant is not xell_locked's reason");
-        expect(!hn_xell(v, 1), "locked: a line past the first (measure_help's room)");
-    }
-    if (!bad) std::printf("ok: XeLL's row reads On with xell_locked's reason while locked, its value otherwise\n");
-    return bad ? 1 : 0;
-}
-"""
 
 
-def harness():
-    src = FRAMEGEN.read_text(encoding="utf-8")
-    code = HARNESS.replace("@tx_xell@", block(src, "const char* tx_xell(int v) {"))
-    code = code.replace("@hn_xell@", block(src, "const char* hn_xell(int v, int variant) {"))
-    return code.replace("@reason@", REASON)
+def text(rel):
+    return (ROOT / rel).read_text(encoding="utf-8")
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--cxx", default=os.environ.get("CXX", "clang++"))
-    a = p.parse_args()
-    with tempfile.TemporaryDirectory(prefix="d3d12-xell-row-") as tmp:
-        cpp = os.path.join(tmp, "xell_row.cpp")
-        exe = os.path.join(tmp, "xell_row.exe" if os.name == "nt" else "xell_row")
-        Path(cpp).write_text(harness(), encoding="utf-8")
-        r = subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Werror", cpp, "-o", exe], capture_output=True, text=True)
-        if r.returncode:
-            print(r.stdout + r.stderr)
-            print("FAIL: tx_xell and hn_xell did not compile")
-            return 1
-        r = subprocess.run([exe], capture_output=True, text=True)
-        print(r.stdout, end="")
-        return r.returncode
+    bad = []
+
+    def need(ok, why):
+        if not ok:
+            bad.append(why)
+
+    toml = text("game/mods/graphics/mod.toml")
+    rows = [b for b in toml.split("[[settings]]") if re.search(r'^id = "intel_xell"$', b, re.M)]
+    need(len(rows) == 1, "game/mods/graphics/mod.toml: one intel_xell row, not %d" % len(rows))
+    if rows:
+        row = rows[0]
+        for line, why in ((r'^type = "choice"$', "a choice"), (r'^options = \["Off", "On"\]$', "Off and On"),
+                          (r'^needs = "xell"$', 'shown by the xell capability (needs = "xell")'),
+                          (r"^restart = true$", "applied at the next start (restart = true)"),
+                          (r'^abi = \[[^\]]*"renderer"', "read by the renderer (abi)")):
+            need(re.search(line, row, re.M), "intel_xell: " + why)
+
+    caps = text("game/settings_caps.h")
+    m = re.search(r"LS_CAP_XELL = 1u << (\d+),", caps)
+    need(m, "game/settings_caps.h: no LS_CAP_XELL bit")
+    bit = int(m.group(1)) if m else -1
+    for rel, name in (("game/crates/host-sys/src/settings_link.rs", "CAP_NAMES"),
+                      ("game/crates/api/src/settings/decl.rs", "CAPABILITIES")):
+        src = text(rel)
+        lst = re.search(r"pub const %s: [^=]+= &?\[(.*?)\];" % name, src, re.S)
+        names = re.findall(r'"(\w+)"', lst.group(1)) if lst else []
+        need(0 <= bit < len(names) and names[bit] == "xell",
+             "%s %s: \"xell\" is not at LS_CAP_XELL's place (%d)" % (rel, name, bit))
+
+    d3d_caps = text("gpu/d3d12/d3d_caps.cpp")
+    need(re.search(r'if \(intel_library_found\("libxell\.dll"\)\) bits \|= LS_CAP_XELL;', d3d_caps),
+         "d3d_caps.cpp does not offer XeLL where Intel's libxell.dll is found")
+    lock = re.search(r"if \(xefg_state\(\) == 1\) \{(.*?)\n    \}", d3d_caps, re.S)
+    need(lock and '"intel_xell"' in lock.group(1) and '"xefg_keeps_xell"' in lock.group(1),
+         "d3d_caps.cpp does not lock intel_xell with xefg_keeps_xell while XeSS-FG runs")
+    need('("xefg_keeps_xell", ' in text("game/crates/api/src/services/renderer_reasons.rs"),
+         "renderer_reasons.rs has no words for xefg_keeps_xell")
+
+    settings = text("gpu/d3d12/d3d_settings.cpp")
+    xell = re.search(r"bool options_xell\(\) \{(.*?)\n\}", settings, re.S)
+    need(xell and "settings_at_start().intel_xell" in xell.group(1),
+         "d3d_settings.cpp options_xell does not read the row as the run started")
+    need("options_xell()" in text("gpu/d3d12/d3d_present.cpp"), "d3d_present.cpp does not start XeLL by the row")
+
+    for b in bad:
+        print("FAIL: " + b)
+    if bad:
+        return 1
+    print("ok: the Intel XeLL row is declared, shown by its capability, locked by XeSS-FG, and read at the start")
+    return 0
 
 
 if __name__ == "__main__":
