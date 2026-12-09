@@ -1284,6 +1284,30 @@ mod tests {
         assert!(s.items.get_mut().unreported.is_empty(), "let go long after");
     }
 
+    /// A test's grant kept for its report, then no poll for longer than the wait (no mod watched the items): the
+    /// first poll after names no mod for its tag, as for any add reported that late.
+    #[test]
+    fn a_test_grant_kept_too_long_names_no_mod_at_the_next_poll() {
+        let main = MainThread::for_tests();
+        let mut s = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
+        let mut h = Host(std::sync::Arc::default());
+        let id = ModId::new("tests:me/mod");
+        {
+            let mut cx = CallCx::on_main(&main, &id, &mut h);
+            let p = cx.host.promise();
+            let opts = GrantOptions { count: None, key: Some("k".into()) };
+            ItemsApi::grant(&s, &mut cx, "Item_Bomb", &opts, p).unwrap();
+        }
+        let g = &mut s.items.get_mut().grants[0];
+        (g.state, g.tag) = (GrantState::Given, 7);
+        s.mod_stopped(&main, &id);
+        s.items.get_mut().frames += 100_000;
+        let mut told = Told::default();
+        s.items_apply(Seen { out: vec![added(7)], ..Seen::default() }, &main, &mut told);
+        assert_eq!(told.0[0].field("mod"), Some(&Value::Null), "let go before the poll's adds are named");
+        assert!(s.items.get_mut().unreported.is_empty());
+    }
+
     /// The mod's own grant of no slot, bound to a slot where only a test's row has its key: queued there, not
     /// `known` (the test's row goes when its run ends, and never goes in the file).
     #[test]
