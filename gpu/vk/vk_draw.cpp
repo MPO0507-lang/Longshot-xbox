@@ -11492,11 +11492,11 @@ uint8_t* u8_scratch_for(uint64_t n) {
 /// stream gets them only once the draw's indices are read too, u8_indices_widened), with U8Widened's records and gpu_count:
 /// the indices they reach (first index + count of each that draws), or 0: none, past 16M, records outside the game's pools
 /// or written by the GPU before the draw (u8_gpu_written)
-uint64_t u8_records(const DrawArgs& d, bool count_buffer_bound, U8Widened& w, uint64_t& bytes_read) {
+uint64_t u8_records(const DrawArgs& d, U8Widened& w, uint64_t& bytes_read) {
     if (d.max < 0 || d.stride < 0) return 0;
     const uint64_t stride = (uint64_t)std::max(d.stride, 20);
     uint32_t records = (uint32_t)std::max(d.max, 1);
-    if (count_buffer_bound && d.count_addr) {
+    if (d.count_addr) {   // (the count the CPU reads caps the records; one it cannot, the GPU's, is bound by draw())
         uint32_t n = 0;
         if (u8_gpu_written(d.count_addr, 4) || !memory_read_as_submitted(d.count_addr, &n, 4)) w.gpu_count = true;
         else records = std::min(records, n);
@@ -11530,7 +11530,7 @@ uint64_t u8_records(const DrawArgs& d, bool count_buffer_bound, U8Widened& w, ui
 /// (u8_scratch) and widened into the stream a piece at a time; with primitive restart on, 0xFF stays a restart (0xFFFF).
 /// Indices or records outside the game's pools, or that the GPU writes before the draw, are not read: the draw is left out,
 /// as before (u8_in_pools, u8_gpu_written), with nothing put in the stream. An indirect draw's records: u8_records
-U8Widened u8_indices_widened(const DrawArgs& d, bool restart, bool count_buffer_bound = true) {
+U8Widened u8_indices_widened(const DrawArgs& d, bool restart) {
     struct Trim {   // (a scratch past 1 MB let go once the draw is widened: a 16M-index draw's is not kept for good)
         ~Trim() { if (u8_scratch().size() > (1u << 20)) std::vector<uint8_t>().swap(u8_scratch()); }
     } trim;
@@ -11539,7 +11539,7 @@ U8Widened u8_indices_widened(const DrawArgs& d, bool restart, bool count_buffer_
     U8Widened w;
     uint64_t n = 0, record_bytes = 0;   // (an indirect draw's records, at the scratch's start: u8_records)
     if (d.indirect) {
-        n = u8_records(d, count_buffer_bound, w, record_bytes);
+        n = u8_records(d, w, record_bytes);
     } else if (d.count >= 0) {
         n = (uint64_t)std::max(d.count, 1);
         if (n > kU8MaxIndices) n = 0;
@@ -13213,16 +13213,19 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         // (a widened draw runs its records' copies, u8_indices_widened: the game's are not bound for it)
         BufferRef args = d.indexed && widen_u8 ? BufferRef{}
                                                : gpu_buffer_bind(d.indirect, (uint64_t)std::max(d.max, 1) * (uint64_t)ind_stride, false);
-        BufferRef cnt = d.count_addr ? gpu_buffer_bind(d.count_addr, 4, false) : BufferRef{};
+        // (a widened draw's count bound only once it is widened, and only where the GPU writes it: a binding can take stream
+        // space, RX_VK_ASYNC_IMPORT's copy, which a draw left out or one whose count the CPU read would not use)
+        BufferRef cnt = d.count_addr && !(d.indexed && widen_u8) ? gpu_buffer_bind(d.count_addr, 4, false) : BufferRef{};
         if (!args && !(d.indexed && widen_u8)) SKIP_HERE();
         if (d.indexed) {
             // (widened: the records' copies the widening was sized from, u8_indices_widened, and their count)
-            const U8Widened w = widen_u8 ? u8_indices_widened(d, restart_on, !!cnt) : U8Widened{};
+            const U8Widened w = widen_u8 ? u8_indices_widened(d, restart_on) : U8Widened{};
+            if (w.gpu_count) cnt = gpu_buffer_bind(d.count_addr, 4, false);   // (unbound: every record widened for runs)
             const BufferRef ib = widen_u8 ? w.ib : gpu_buffer_bind(d.ibuf, 4, false);
             if (!ib) SKIP_HERE();
             bind_index(cmd, ib.buffer, ib.offset, itype);
             occ.issue();
-            if (widen_u8 && w.gpu_count) vkCmdDrawIndexedIndirectCount(cmd, w.args.buffer, w.args.offset, cnt.buffer, cnt.offset, w.records, ind_stride);
+            if (widen_u8 && w.gpu_count && cnt) vkCmdDrawIndexedIndirectCount(cmd, w.args.buffer, w.args.offset, cnt.buffer, cnt.offset, w.records, ind_stride);
             else if (widen_u8) vkCmdDrawIndexedIndirect(cmd, w.args.buffer, w.args.offset, w.records, ind_stride);
             else if (cnt) vkCmdDrawIndexedIndirectCount(cmd, args.buffer, args.offset, cnt.buffer, cnt.offset, std::max(d.max, 1), ind_stride);
             else vkCmdDrawIndexedIndirect(cmd, args.buffer, args.offset, std::max(d.max, 1), ind_stride);
