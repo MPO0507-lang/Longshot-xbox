@@ -8,7 +8,7 @@
 //! `saves/progress-backups/` first, then replaced whole through a temporary file.
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -18,6 +18,9 @@ use crate::ops::{OpError, SaveProgressArgs, SaveProgressMarkArgs};
 
 /// The highest slot a profile has (`slot_00` to `slot_99`).
 const SLOT_MAX: u8 = 99;
+
+/// The largest save this reads, as the save tools' own limit.
+const SAVE_MAX: u64 = 4 << 20;
 
 fn failed(text: impl Into<String>) -> OpError {
     OpError::new("failed", text)
@@ -46,12 +49,51 @@ pub(crate) fn save_file(profile: &Path, slot: u8) -> Result<PathBuf, OpError> {
         .ok_or_else(|| OpError::new("not_found", format!("no save in slot {slot} of {}", profile.display())))
 }
 
+/// The profile's save lock taken (nothing writes a save while it is held), the slot's save picked under it, and no
+/// save journal waiting: a save read or written now is whole, and its caption is the same record's.
+fn locked_save(profile: &Path, slot: u8) -> Result<(build_core::lock::SaveLock, PathBuf), OpError> {
+    // (the lock first: the newest save is picked while nothing can write a newer one)
+    let Some(saves) = build_core::lock::SaveLock::take(profile).map_err(|e| failed(e.to_string()))? else {
+        return Err(OpError::refused(
+            "Close the game first: it is playing this profile, or the launcher is changing its saves.",
+        ));
+    };
+    let file = save_file(profile, slot)?;
+    // (a save the game left half written is put back by the game from its journal at its next start, over a mark)
+    if pending_journal(profile) {
+        return Err(OpError::refused("Start the game once and quit it: it has a save to finish first."));
+    }
+    Ok((saves, file))
+}
+
+/// `file` read whole: a regular file of at most `SAVE_MAX` bytes. At most one byte more is read, so a file that grows
+/// after it was looked at stays bounded.
+fn read_save(file: &Path) -> Result<Vec<u8>, OpError> {
+    let bad = |e: std::io::Error| failed(format!("{}: {e}", file.display()));
+    let not_regular = || failed(format!("{} is not a regular file", file.display()));
+    // (looked at before it is opened: opening a pipe would wait for a writer)
+    if !fs::metadata(file).map_err(bad)?.is_file() {
+        return Err(not_regular());
+    }
+    let f = fs::File::open(file).map_err(bad)?;
+    if !f.metadata().map_err(bad)?.is_file() {
+        return Err(not_regular());
+    }
+    let mut d = vec![];
+    f.take(SAVE_MAX + 1).read_to_end(&mut d).map_err(bad)?;
+    if d.len() as u64 > SAVE_MAX {
+        return Err(failed(format!("{} is larger than {SAVE_MAX} bytes", file.display())));
+    }
+    Ok(d)
+}
+
 /// Every line of the catalogue, its texts in the language asked for (English by default, and where that language has
 /// none) and its state in the slot's save.
 pub(crate) fn save_progress(profile: &Path, a: &SaveProgressArgs) -> Result<Value, OpError> {
     let c = catalogue()?;
-    let file = save_file(profile, a.slot)?;
-    let d = fs::read(&file).map_err(|e| failed(format!("{}: {e}", file.display())))?;
+    // (the save and its caption are one record: read with the lock held, no save journal waiting)
+    let (_saves, file) = locked_save(profile, a.slot)?;
+    let d = read_save(&file)?;
     let s = progress::Save::read(&d).ok_or_else(|| failed(format!("{} is not a save this reads", file.display())))?;
     let lang = a.language.as_deref().unwrap_or("en");
     let text = |key: &str| progress::text(lang, key).map_or_else(|| key.to_owned(), str::to_owned);
@@ -113,30 +155,17 @@ pub(crate) fn save_progress(profile: &Path, a: &SaveProgressArgs) -> Result<Valu
 pub(crate) fn save_progress_mark(profile: &Path, a: &SaveProgressMarkArgs) -> Result<Value, OpError> {
     let c = catalogue()?;
     let (_, item) = c.line(&a.line).ok_or_else(|| OpError::new("bad_args", format!("no line {}", a.line)))?;
-    // (the lock first: the newest save is picked while nothing can write a newer one)
-    let Some(_saves) = build_core::lock::SaveLock::take(profile).map_err(|e| failed(e.to_string()))? else {
-        return Err(OpError::refused(
-            "Close the game first: it is playing this profile, or the launcher is changing its saves.",
-        ));
-    };
-    let file = save_file(profile, a.slot)?;
-    // (a save the game left half written is put back by the game from its journal at its next start, over a mark)
-    if pending_journal(profile) {
-        return Err(OpError::refused("Start the game once and quit it: it has a save to finish first."));
-    }
-    let before = fs::read(&file).map_err(|e| failed(format!("{}: {e}", file.display())))?;
+    let (_saves, file) = locked_save(profile, a.slot)?;
+    let before = read_save(&file)?;
     let after = progress::complete(&before, item).map_err(|e| OpError::refused(e.to_string()))?;
     let backup = new_backup(&profile.join("saves").join("progress-backups"), a.slot, &before)?;
-    let temporary = file.with_extension("sav.progress");
-    let written = write_synced(&temporary, &after).and_then(|()| fs::rename(&temporary, &file));
-    if let Err(e) = written {
-        let _ = fs::remove_file(&temporary);
-        return Err(failed(format!("{}: {e}", file.display())));
-    }
+    build_core::fsx::write_atomic(&file, &after).map_err(|e| failed(e.to_string()))?;
     Ok(json!({ "backup": backup.display().to_string() }))
 }
 
-/// `d` written as a new file in `dir`, never over an earlier backup: `<ms>-slot_NN-progress.sav`, `-2`… then.
+/// `d` written as a new file in `dir`, never over an earlier backup: `<ms>-slot_NN-progress.sav`, `-2`… then. The
+/// name appears only once the copy is whole and flushed (a failed write leaves nothing under it); the save lock held
+/// by the caller means nothing else picks the same name meanwhile.
 fn new_backup(dir: &Path, slot: u8, d: &[u8]) -> Result<PathBuf, OpError> {
     fs::create_dir_all(dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
     let when = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis());
@@ -146,22 +175,11 @@ fn new_backup(dir: &Path, slot: u8, d: &[u8]) -> Result<PathBuf, OpError> {
         } else {
             format!("{when}-slot_{slot:02}-{n}-progress.sav")
         });
-        match fs::OpenOptions::new().write(true).create_new(true).open(&p) {
-            Ok(mut f) => {
-                return f.write_all(d).and_then(|()| f.sync_all()).map(|()| p).map_err(|e| failed(e.to_string()));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(failed(format!("{}: {e}", p.display()))),
+        if fs::symlink_metadata(&p).is_err() {
+            return build_core::fsx::write_atomic(&p, d).map(|()| p).map_err(|e| failed(e.to_string()));
         }
     }
     Err(failed("too many backups at once"))
-}
-
-/// `d` written to `path` and flushed to the disk before the rename that puts it in place.
-fn write_synced(path: &Path, d: &[u8]) -> std::io::Result<()> {
-    let mut f = fs::File::create(path)?;
-    f.write_all(d)?;
-    f.sync_all()
 }
 
 /// Whether the game left a save journal to replay (`saves/save-work/*.journal`): it writes its saves through one and
@@ -211,10 +229,15 @@ mod tests {
     fn a_slot_reads_from_the_newest_save_and_a_slot_without_one_is_not_found() {
         let s = Scratch::new("progress-read");
         let chest = progress::hash(b"IsTreasureBoxOpen.15856256242099990922");
-        s.write("saves/save/old/slot_01/progress.sav", progress::blank_save(&[(chest, 0)], &[]));
-        std::thread::sleep(std::time::Duration::from_millis(50));
         let max_life = progress::hash(b"PlayerStatus.MaxLife");
-        s.write("saves/save/new/slot_01/progress.sav", progress::blank_save(&[(chest, 1), (max_life, 12)], &[]));
+        // (the newer one written first, and the dates set: the newest is by date, not by when it was made)
+        let new =
+            s.write("saves/save/new/slot_01/progress.sav", progress::blank_save(&[(chest, 1), (max_life, 12)], &[]));
+        let old = s.write("saves/save/old/slot_01/progress.sav", progress::blank_save(&[(chest, 0)], &[]));
+        for (f, secs) in [(&old, 1_000_000), (&new, 2_000_000)] {
+            let t = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+            fs::File::options().write(true).open(f).unwrap().set_modified(t).unwrap();
+        }
         let r = save_progress(s.path(), &read(1, None)).unwrap();
         assert!(r["file"].as_str().unwrap().contains("new"));
         let lines = r["lines"].as_array().unwrap();
@@ -281,7 +304,64 @@ mod tests {
         let none = SaveProgressMarkArgs { slot: 0, line: "heart.nowhere.none".to_owned() };
         assert_eq!(save_progress_mark(s.path(), &none).unwrap_err().code, "bad_args", "no such line");
         assert_eq!(save_progress_mark(s.path(), &a).unwrap_err().code, "refused", "done already");
-        assert!(!s.path().join("saves/save/u/slot_00/progress.sav.progress").exists(), "no temporary file left");
+        let names: Vec<_> =
+            fs::read_dir(s.path().join("saves/save/u/slot_00")).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(names, ["progress.sav"], "no temporary file left");
+    }
+
+    #[test]
+    fn a_mark_leaves_a_file_at_the_old_fixed_temporary_name_alone() {
+        let s = Scratch::new("progress-mark-temp");
+        s.write("saves/save/u/slot_00/progress.sav", progress::blank_save(&every_value(), &[]));
+        let planted = s.write("saves/save/u/slot_00/progress.sav.progress", b"not ours");
+        let a = SaveProgressMarkArgs { slot: 0, line: CLIFF.to_owned() };
+        save_progress_mark(s.path(), &a).unwrap();
+        assert_eq!(fs::read(&planted).unwrap(), b"not ours", "the temporary file is a name of its own");
+    }
+
+    #[test]
+    fn backups_never_share_a_name_and_none_is_left_half_named() {
+        let s = Scratch::new("progress-backups");
+        let dir = s.path().join("saves/progress-backups");
+        // (more than one in the same millisecond: each takes the next free name)
+        let made: Vec<_> = (0u8..5).map(|n| new_backup(&dir, 3, &[n; 4]).unwrap()).collect();
+        for (n, p) in made.iter().enumerate() {
+            assert_eq!(fs::read(p).unwrap(), [n as u8; 4], "{}", p.display());
+        }
+        let names: Vec<_> =
+            fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        assert_eq!(names.len(), 5);
+        assert!(names.iter().all(|n| n.ends_with("-progress.sav")), "only whole copies under their names: {names:?}");
+    }
+
+    #[test]
+    fn a_save_that_is_too_large_or_not_a_file_is_not_read() {
+        let s = Scratch::new("progress-bounded");
+        let file = s.write("saves/save/u/slot_00/progress.sav", vec![0u8; SAVE_MAX as usize + 1]);
+        let a = SaveProgressMarkArgs { slot: 0, line: CLIFF.to_owned() };
+        for e in [save_progress(s.path(), &read(0, None)).unwrap_err(), save_progress_mark(s.path(), &a).unwrap_err()] {
+            assert!(e.text.contains("is larger than"), "{}", e.text);
+        }
+        assert_eq!(read_save(&file).unwrap_err().code, "failed");
+        fs::write(&file, vec![0u8; SAVE_MAX as usize]).unwrap();
+        assert_eq!(read_save(&file).unwrap().len() as u64, SAVE_MAX, "the limit itself is let through");
+        let dir = s.path().join("saves/save/u/slot_01/progress.sav");
+        fs::create_dir_all(&dir).unwrap();
+        let e = save_progress(s.path(), &read(1, None)).unwrap_err();
+        assert!(e.text.contains("not a regular file"), "{}", e.text);
+    }
+
+    #[test]
+    fn a_read_is_refused_while_the_saves_are_held_or_a_journal_waits() {
+        let s = Scratch::new("progress-read-refused");
+        s.write("saves/save/u/slot_00/progress.sav", progress::blank_save(&every_value(), &[]));
+        let playing = build_core::lock::SaveLock::take(s.path()).unwrap().expect("the lock");
+        assert_eq!(save_progress(s.path(), &read(0, None)).unwrap_err().code, "refused", "the lock is held");
+        drop(playing);
+        s.write("saves/save-work/u.journal", b"pending");
+        assert_eq!(save_progress(s.path(), &read(0, None)).unwrap_err().code, "refused", "a journal waits");
+        fs::remove_file(s.path().join("saves/save-work/u.journal")).unwrap();
+        assert!(save_progress(s.path(), &read(0, None)).is_ok(), "nothing in the way, it is read");
     }
 
     #[test]

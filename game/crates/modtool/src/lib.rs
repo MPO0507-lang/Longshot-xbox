@@ -141,6 +141,10 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
                                         (--name: the one mod's name)
     emulators                           the emulators here and their mods for this game (mod import one)
     gc [--dry-run]                      the store's versions no profile uses, removed
+    save-progress <slot> [language]     a save slot's Progress lines and what each is in that save (the lines in
+                                        full with --output json); refused while the game plays the profile
+    save-progress-mark <slot> <line>    a Progress line marked done in the slot's save, the save copied first;
+                                        refused while the game plays the profile
 
   folder: the mod's folder, with mod.toml (default: here).";
 
