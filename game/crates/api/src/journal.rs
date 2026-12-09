@@ -111,10 +111,12 @@ impl<T: PartialEq + Clone> NativeChange<T> {
         self.before == self.after
     }
 
-    fn inherit(&mut self, previous: Self) {
-        if previous.after == self.before {
-            self.before = previous.before;
+    fn inherit(&mut self, previous: Self) -> bool {
+        if previous.after != self.before {
+            return false;
         }
+        self.before = previous.before;
+        true
     }
 }
 
@@ -156,12 +158,12 @@ impl NativeWrite {
         }
     }
 
-    fn inherit(&mut self, previous: Self) {
+    fn inherit(&mut self, previous: Self) -> bool {
         match (self, previous) {
             (Self::Equipment(a), Self::Equipment(b)) => a.inherit(b),
             (Self::Shortcut(a), Self::Shortcut(b)) => a.inherit(b),
             (Self::Magic(a), Self::Magic(b)) => a.inherit(b),
-            _ => {}
+            _ => false,
         }
     }
 }
@@ -402,12 +404,7 @@ impl Journal {
         let mut gone = false;
         while i < self.writes.len() {
             let e = &self.writes[i];
-            if e.id != *id
-                || !e.undoing
-                || e.state == SaveState::Saved
-                || matches!(e.write, Write::Native(_))
-                || !overlaps(&e.write, write)
-            {
+            if e.id != *id || !e.undoing || e.state == SaveState::Saved || !overlaps(&e.write, write) {
                 i += 1;
                 continue;
             }
@@ -432,18 +429,23 @@ impl Journal {
 
     fn supersede_native(&mut self, id: &ModId, write: &mut Write) {
         let mut gone = false;
+        let mut contiguous = true;
         for i in (0..self.writes.len()).rev() {
             let entry = &self.writes[i];
             if !overlaps(&entry.write, write) {
                 continue;
             }
-            if entry.id != *id || !entry.undoing || entry.state == SaveState::Saved || !same_kind(&entry.write, write) {
-                break;
+            if entry.id != *id || !entry.undoing || entry.state == SaveState::Saved {
+                // Older undo requests must still be dropped, but another write sets the baseline.
+                contiguous = false;
+                continue;
             }
-            if let (Some(WriteEntry { write: Write::Native(previous), .. }), Write::Native(next)) =
-                (self.writes.remove(i), &mut *write)
-            {
-                next.inherit(previous);
+            if let Some(previous) = self.writes.remove(i) {
+                contiguous = contiguous
+                    && match (previous.write, &mut *write) {
+                        (Write::Native(previous), Write::Native(next)) => next.inherit(previous),
+                        _ => false,
+                    };
                 gone = true;
             }
         }
