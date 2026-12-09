@@ -1184,7 +1184,14 @@ fn take_add(
         .files
         .iter()
         .map(|(n, _)| {
-            index.get(n).map(|d| (n.clone(), d.to_vec())).ok_or_else(|| PackError::NotInDonor { member: n.clone() })
+            index
+                .get(n)
+                .map(|d| {
+                    #[cfg(test)]
+                    tests::COPIED.with(|c| c.set(c.get() + 1));
+                    (n.clone(), d.to_vec())
+                })
+                .ok_or_else(|| PackError::NotInDonor { member: n.clone() })
         })
         .collect::<Result<Vec<_>, _>>()?;
     // (and the same walk: a donor replaced with the same names can name other files, or give one another size, which
@@ -1192,8 +1199,6 @@ fn take_add(
     if walk_add(&Index::of(base), &donor, &index, l, &staged[..plan.staged])? != *plan {
         return Err(PackError::DonorChanged { donor: l.arg.clone(), reference: l.reference.clone() });
     }
-    #[cfg(test)]
-    tests::COPIED.with(|c| c.set(c.get() + files.len()));
     Ok(files)
 }
 
@@ -2095,8 +2100,9 @@ mod tests {
         sarc::build(&members).unwrap()
     }
 
-    /// A new actor with an add of ManyRef from Obj_D, its donor served as `first` at the first read and `second` after.
-    fn make_with_donor_reads(first: Vec<u8>, second: Vec<u8>) -> Result<(), &'static str> {
+    /// A new actor with an add of ManyRef from Obj_D, its donor served as `first` at the first read and `second` after:
+    /// the result (its error's code), and how many donor files were copied out.
+    fn make_with_donor_reads(first: Vec<u8>, second: Vec<u8>) -> (Result<(), &'static str>, usize) {
         let mut reads = 0;
         let mut read = |rel: &str| {
             (rel == "pack:Obj_D").then(|| {
@@ -2105,7 +2111,9 @@ mod tests {
             })
         };
         let spec = b"longshot content pack 1\nname Obj_N\nfrom Obj_A\nadd-from Many Obj_D\n";
-        make(&base_pack(), spec, &mut read).map(|_| ()).map_err(|e| e.code())
+        COPIED.with(|c| c.set(0));
+        let made = make(&base_pack(), spec, &mut read).map(|_| ()).map_err(|e| e.code());
+        (made, COPIED.with(std::cell::Cell::get))
     }
 
     const F0: &str = "Component/Many/F0.game__many__M.bgyml";
@@ -2113,25 +2121,67 @@ mod tests {
     const F2: &str = "Component/Many/F2.game__many__M.bgyml";
 
     /// An add whose donor, replaced between the plan and the copy, has the same files with one of another size: the
-    /// bytes counted are not those copied, so it is refused as a donor changed.
+    /// bytes counted are not those copied, so it is refused as a donor changed, before any file is copied out.
     #[test]
     fn an_add_whose_donor_file_changes_size_before_its_copy_is_refused() {
         let first = donor_of(&[(F0, b"x"), (F1, b"y")], &[0, 1]);
         let second = donor_of(&[(F0, b"x"), (F1, b"yyyyyyyy")], &[0, 1]);
-        assert_eq!(make_with_donor_reads(first, second), Err("pack.donor_changed"));
+        assert_eq!(make_with_donor_reads(first, second), (Err("pack.donor_changed"), 0));
     }
 
     /// An add whose donor, replaced between the plan and the copy, keeps every planned file but its component now
     /// names another (F2 for F1): copying the planned files would leave the component naming a file the pack lacks,
-    /// so it is refused as a donor changed.
+    /// so it is refused as a donor changed, before any file is copied out.
     #[test]
     fn an_add_whose_donor_changes_what_its_component_needs_before_its_copy_is_refused() {
         let first = donor_of(&[(F0, b"x"), (F1, b"y")], &[0, 1]);
         let second = donor_of(&[(F0, b"x"), (F1, b"y"), (F2, b"z")], &[0, 2]);
-        assert_eq!(make_with_donor_reads(first, second), Err("pack.donor_changed"));
-        // (the same donor at both reads: made)
+        assert_eq!(make_with_donor_reads(first, second), (Err("pack.donor_changed"), 0));
+        // (the same donor at both reads: made, its two files copied)
         let same = donor_of(&[(F0, b"x"), (F1, b"y")], &[0, 1]);
-        assert_eq!(make_with_donor_reads(same.clone(), same), Ok(()));
+        assert_eq!(make_with_donor_reads(same.clone(), same), (Ok(()), 3));
+    }
+
+    /// A donor pack of `name` whose `<reference>Ref` its ActorParam takes from its `$parent` (`<name>Base`), the
+    /// component naming one file.
+    fn inherited_donor(name: &str, reference: &str) -> Vec<u8> {
+        let comp = format!("Component/{reference}/{name}.game__component__{reference}.bgyml");
+        let f = format!("Component/{reference}/{name}F.game__many__M.bgyml");
+        let parent_work = format!("Work/Actor/{name}Base.engine__actor__ActorParam.gyml");
+        let param = file(dict(&[("$parent", Node::string(&parent_work))]));
+        let refs = dict(&[(&*format!("{reference}Ref"), Node::string(&format!("?{comp}")))]);
+        let parent = file(dict(&[("Components", refs)]));
+        let c = file(dict(&[("Files", Node::Array(vec![Node::string(&member_work(&f).unwrap())]))]));
+        let (pm, bm) = (
+            format!("Actor/{name}.engine__actor__ActorParam.bgyml"),
+            format!("Actor/{name}Base.engine__actor__ActorParam.bgyml"),
+        );
+        sarc::build(&[(&pm, &param), (&bm, &parent), (&comp, &c), (&f, b"x")]).unwrap()
+    }
+
+    /// The member tables read by `make` of a new actor (Obj_N, from Obj_A) with an add of each `(donor, reference)`.
+    fn tables_read_with_adds(adds: &[(&str, &str)]) -> usize {
+        let mut files = HashMap::new();
+        let mut spec = String::from("longshot content pack 1\nname Obj_N\nfrom Obj_A\n");
+        for (donor, reference) in adds {
+            files.insert(format!("pack:{donor}"), inherited_donor(donor, reference));
+            spec += &format!("add-from {reference} {donor}\n");
+        }
+        sarc::TABLES_READ.with(|c| c.set(0));
+        let made = make(&base_pack(), spec.as_bytes(), &mut reader(files));
+        assert!(made.is_ok(), "{made:?}");
+        sarc::TABLES_READ.with(std::cell::Cell::get)
+    }
+
+    /// An add whose component its donor's ActorParam takes from its parent: each of the two reads of the donor reads
+    /// its member table once (its reference followed through the parent, its files walked and copied by one index),
+    /// and the base pack's is read once for all the adds, not again for each.
+    #[test]
+    fn each_read_of_an_adds_donor_reads_its_table_once() {
+        let none = tables_read_with_adds(&[]);
+        let one = tables_read_with_adds(&[("Obj_D", "Many")]);
+        let two = tables_read_with_adds(&[("Obj_D", "Many"), ("Obj_E", "Other")]);
+        assert_eq!((one - none, two - none), (2, 4));
     }
 
     /// An add whose donor component names more files than a pack takes (the component and its 512 files: 513 writes,

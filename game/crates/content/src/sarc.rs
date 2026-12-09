@@ -131,9 +131,17 @@ fn raw<'a>(p: &'a [u8], l: &Layout, i: usize) -> Option<Raw<'a>> {
     Some(Raw { hash, flags: attr >> 24, name: Some(name), data, lo })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The member tables [`members`] has read on this thread (what the pack builder's tests count its lookups by).
+    pub(crate) static TABLES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The archive's named members, in its order (a member without a name is nothing the game looks up by path, and is
 /// left out). [`SarcError::Unreadable`] when it is not a SARC archive or a member lies outside it.
 pub fn members(p: &[u8]) -> Result<Vec<Member<'_>>, SarcError> {
+    #[cfg(test)]
+    TABLES_READ.with(|c| c.set(c.get() + 1));
     let l = layout(p).ok_or(SarcError::Unreadable)?;
     let mut out = Vec::with_capacity(l.count);
     for i in 0..l.count {
