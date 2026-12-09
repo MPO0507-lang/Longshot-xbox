@@ -200,6 +200,33 @@ fn event_skip_notes(state: &mut EventSkipState, player: u64, read: NameRead, nam
     out
 }
 
+/// An event player's name, read a byte at a time (`byte(i)`, `None` where it cannot be read) into `name`: the bytes up to
+/// a 0, a failed read or 79 of them, when they are UTF-8 (`name` left empty otherwise); and what the read found.
+fn event_name_read(byte: impl Fn(u64) -> Option<u8>, name: &mut String) -> NameRead {
+    let mut buf = [0u8; 80];
+    let mut len = 0;
+    let mut end = NameRead::Unterminated;
+    for (i, at) in buf.iter_mut().enumerate().take(79) {
+        let Some(b) = byte(i as u64) else {
+            end = NameRead::Unreadable;
+            break;
+        };
+        if b == 0 {
+            end = NameRead::Read;
+            break;
+        }
+        *at = b;
+        len = i + 1;
+    }
+    match std::str::from_utf8(&buf[..len]) {
+        Ok(s) => {
+            name.push_str(s);
+            end
+        }
+        Err(_) => NameRead::NotUtf8,
+    }
+}
+
 /// event.skip (`f_83b6b870+0x6f0`): when Debug > Skip cinematics is enabled during gameplay,
 /// sets bit 2 of `w8` after a 750 ms fade-in grace period so EventManager skips `Dm_*` cutscenes.
 pub(crate) fn on_event_skip(cx: &mut SiteCx<'_, '_>) -> i32 {
@@ -214,30 +241,7 @@ pub(crate) fn on_event_skip(cx: &mut SiteCx<'_, '_>) -> i32 {
         read = match mem::read::<u64>(player, 8) {
             None => NameRead::Unreadable,
             Some(0) => NameRead::NoPointer,
-            Some(name_ptr) => {
-                let mut buf = [0u8; 80];
-                let mut len = 0;
-                let mut end = NameRead::Unterminated;
-                for (i, at) in buf.iter_mut().enumerate().take(79) {
-                    let Some(b) = mem::read::<u8>(name_ptr, i as u64) else {
-                        end = NameRead::Unreadable;
-                        break;
-                    };
-                    if b == 0 {
-                        end = NameRead::Read;
-                        break;
-                    }
-                    *at = b;
-                    len = i + 1;
-                }
-                match std::str::from_utf8(&buf[..len]) {
-                    Ok(s) => {
-                        name.push_str(s);
-                        end
-                    }
-                    Err(_) => NameRead::NotUtf8,
-                }
-            }
+            Some(name_ptr) => event_name_read(|i| mem::read::<u8>(name_ptr, i), &mut name),
         };
     }
     let now_ns = host_sys::time::now_ns();
