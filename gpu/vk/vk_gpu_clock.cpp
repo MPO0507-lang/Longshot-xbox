@@ -122,7 +122,8 @@ struct DrmIo {
         logf("vk: GPU clock: adaptive: the power level could not be read; the %s state stays until it can be", gpu_clock::name(held));
     }
     static void theirs(const char* level, unsigned held) {
-        logf("vk: GPU clock: adaptive ends: the power level is %s, not the %s state it held (set by someone else): it stays theirs",
+        logf("vk: GPU clock: adaptive ends: the power level is %s, not the %s state it held (set elsewhere, or put back by the "
+             "driver, as after a resume): it stays as it is",
              level, gpu_clock::name(held));
     }
     void refused(unsigned want, unsigned held) const {

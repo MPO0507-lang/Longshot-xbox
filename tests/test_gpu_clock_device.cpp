@@ -1122,7 +1122,8 @@ void whole_cases() {
     again.join();
     check(!mkwvk::gpu_clock_adapting.load(), "the rule's thread: ended by a level someone else set");
     calls_are("the rule's thread, a level someone else set: read, then nothing", seq({level_read(n, 48, l129.c_str())}));
-    check(logged("it stays theirs"), "the rule's thread: its end logged");
+    check(logged("not the standard state it held (set elsewhere, or put back by the driver, as after a resume): it stays as it is"),
+          "the rule's thread: its end logged, not blamed on anyone");
     // (its ticks half a second apart: each of its sleeps 500 ms, and a tick (a read of the clock) after each)
     std::lock_guard lk(events_mu);
     const auto ticks = std::count(events.begin(), events.end(), 'S');
