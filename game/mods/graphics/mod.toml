@@ -372,7 +372,7 @@ hints = [
   "Nothing kept: a texture is decoded again when it comes back.",
 ]
 label = "Texture RAM cache"
-help = "When the graphics card runs out of room for textures, keeps the ones it lets go in the PC's memory, so that coming back to an area takes them back instead of decoding them again. Given back if the PC runs short of memory. Applies after a restart."
+help = "When the graphics card runs out of room for textures, keeps the ones it lets go in the PC's memory, so that coming back to an area takes them back instead of decoding them again. Given back if the PC runs short of memory, and off until the next start. Applies after a restart."
 store = "options"
 restart = true
 presetExempt = true

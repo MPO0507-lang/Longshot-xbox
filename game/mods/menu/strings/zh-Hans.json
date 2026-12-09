@@ -1029,7 +1029,7 @@
  "[EXPERIMENTAL] Opens the Ray tracing settings page: ambient occlusion, sun and lamp shadows, global illumination, lantern lights and reflections, each set on its own.": "[实验性] 打开“光线追踪设置”页面：环境光遮蔽、太阳和灯光阴影、全局光照、灯笼光照和反射，各自单独设置。",
  "Plays the chosen game sounds on a DualSense's speaker. Turn off to play all of them on the TV without losing your per-sound choices.": "通过 DualSense 手柄的扬声器播放所选游戏声音。关闭后将全部改由电视播放，且不会丢失各项声音的单独设置。",
  "Texture RAM cache": "纹理内存缓存",
- "When the graphics card runs out of room for textures, keeps the ones it lets go in the PC's memory, so that coming back to an area takes them back instead of decoding them again. Given back if the PC runs short of memory. Applies after a restart.": "当显卡的纹理空间不足时，将其释放的纹理保留在电脑内存中，回到某个区域时直接取回，而不必重新解码。电脑内存不足时会释放。重启后生效。",
+ "When the graphics card runs out of room for textures, keeps the ones it lets go in the PC's memory, so that coming back to an area takes them back instead of decoding them again. Given back if the PC runs short of memory, and off until the next start. Applies after a restart.": "当显卡的纹理空间不足时，将其释放的纹理保留在电脑内存中，回到某个区域时直接取回，而不必重新解码。电脑内存不足时会释放，并在下次启动前保持关闭。重启后生效。",
  "Up to 1 GB by the PC's memory: none under 12 GB, 256 MB at 12 GB, 512 MB at 16 GB, 1 GB from 24 GB; none on integrated graphics.": "根据电脑内存最多 1 GB：低于 12 GB 时不使用，12 GB 时 256 MB，16 GB 时 512 MB，24 GB 及以上 1 GB；集成显卡不使用。",
  "1 GB, whatever the PC's memory.": "1 GB，不论电脑内存多少。",
  "Nothing kept: a texture is decoded again when it comes back.": "不保留任何内容：纹理回来时会重新解码。",

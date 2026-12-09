@@ -123,7 +123,7 @@ preset.
 | | Post-processing | Opens the Post-processing page; the link shows the ReShade preset | — |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
 | | VR Headset | Off, On: the game on a screen in an OpenXR headset (after a restart; [what it needs](advanced.md#headset)) | Off |
-| | Texture RAM cache | Auto, Max, Off: when the graphics card runs out of room for textures, keeps the ones it lets go in the PC's memory, so coming back to an area takes them back instead of decoding them again; Auto keeps none under 12 GB of RAM or on integrated graphics, 256 MB at 12 GB up to 1 GB from 24 GB; Max 1 GB; given back if the PC runs short of memory (after a restart) | Auto |
+| | Texture RAM cache | Auto, Max, Off: when the graphics card runs out of room for textures, keeps the ones it lets go in the PC's memory, so coming back to an area takes them back instead of decoding them again; Auto keeps none under 12 GB of RAM or on integrated graphics, 256 MB at 12 GB up to 1 GB from 24 GB; Max 1 GB; given back if the PC runs short of memory, and then off until the next start (after a restart) | Auto |
 | | ReShade preset | Applies a built-in or imported preset to the gameplay scene before the HUD. Includes twenty Clarity looks for the game, depth effects and an HDR preset. See [ReShade FX presets](reshade-presets.md). | Off |
 | | User preset file | A ReShade INI from the profile's `reshade/presets` folder (with User selected). | No preset |
 | | Rescan ReShade presets | Refreshes the user preset list and reloads the selected file (with User selected). | — |
@@ -243,8 +243,8 @@ while HDR is on), the **Output** (with NVIDIA Reflex and AMD Anti-Lag 2), **Fram
 **Accessibility**. The **Graphics** tab starts with **Global**: the Quality preset, the Profile, the frame rate cap and
 the **FPS counter** (its position, size and lines on the **Customize FPS Counter** page, shown while it is on); then
 **Upscaling**, **Neural Rendering** (DLSS 5, only where it runs), **Detail**, and **More graphics settings**: the link to
-the **Post-processing** page, which shows its preset, the graphics card, the **VR Headset** and the **Texture RAM
-cache**. The **Gameplay** tab starts with the **HUD** (each part of it moved and sized on the **Customize HUD
+the **Post-processing** page (the link shows its preset), then, on the Graphics tab itself, the graphics card, the **VR
+Headset** and the **Texture RAM cache**. The **Gameplay** tab starts with the **HUD** (each part of it moved and sized on the **Customize HUD
 Placement** page, shown from **Middle 16:9** on), then the menu's own size, theme and languages under **Interface**,
 then the game's own rows under **General**.
 
