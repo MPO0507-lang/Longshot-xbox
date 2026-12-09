@@ -11,7 +11,13 @@ cache cut from the source too:
 - our cache holds the pipelines, the driver's own cache not (AMD's Windows driver): not lost;
 - neither holds them (NVIDIA with its cache emptied, our cache referring to it): lost, as before;
 - the driver's own cache holds them: not lost, as before;
-- every ask is one that compiles nothing (the cold flag given), and the thread's asking is put back after.
+- every ask is one that compiles nothing (the cold flag given), and the thread's asking is put back after;
+- the sample is asked on several threads (it stood on the way to the first frame, 50-181 ms a start asked one after
+  another), each program's asks on one of them (AMD's gate answers a cold ask of a program another thread is building as
+  a compile required: driver_faults.h), and every thread asks our cache;
+- on Windows Intel with its compiler gate on (IntelDriverGate), on one thread: an ask only tries the gate, and one held by
+  another of the check's threads making a program's modules answered "compile required", counted as lost.
+Not modelled: the driver itself, other threads of the game building at the same time, pcache_built_since_save.
 No game or GPU required.
 
 python -I -B tests/test_cold_check_asks_our_cache.py [--cxx g++]   (default: $CXX, else g++, else clang++)
@@ -31,13 +37,20 @@ VK = ROOT / "gpu" / "vk"
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 from srccut import block, between  # noqa: E402
 
-DRIVER = r'''#include <chrono>
+DRIVER = r'''#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <string>
+#include <thread>
+#include <unordered_map>
 #include <vector>
 static int fails;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); fails++; } } while (0)
@@ -61,6 +74,19 @@ static VkPipelineCache pcache = ours;
 static int scratch_made, scratch_let_go, made, let_go, asked_compiling;
 static std::vector<VkPipelineCache> asked_with;
 static std::string logged;
+// (the threads the sample was asked on, and each program's: the stand-ins below are called from every one of them)
+static std::mutex mu;
+static std::map<uint64_t, std::set<std::thread::id>> prog_threads;
+static std::set<std::thread::id> ask_threads;
+static unsigned cpus = 4;
+static unsigned usable_cpus() { return cpus; }
+static void ub_thread_off() {}
+// (Windows Intel: one thread in the compiler at a time, IntelDriverGate. A module's compile (the borrow) waits for it; an
+// ask without a compile only tries it, and answers "compile required" while another thread holds it: intel_gate_busy)
+static bool intel = false;
+static std::mutex intel_gate;
+static int intel_busy, unflagged;   // (unflagged: an ask made without driver_cache_only, which counts it as built into ours)
+static bool intel_gate_on() { return intel; }
 
 struct { struct { bool pipelineCreationCacheControl = true; } vk13; VkDevice device = nullptr; } dev;
 thread_local bool driver_cache_only = false;
@@ -72,8 +98,9 @@ static VkResult vkCreatePipelineCache(VkDevice, const VkPipelineCacheCreateInfo*
     return VK_SUCCESS;
 }
 static void vkDestroyPipelineCache(VkDevice, VkPipelineCache c, const void*) { scratch_let_go += c != VK_NULL_HANDLE; }
-static void vkDestroyPipeline(VkDevice, VkPipeline, const void*) { let_go++; }
+static void vkDestroyPipeline(VkDevice, VkPipeline, const void*) { std::lock_guard lk(mu); let_go++; }
 static void logf(const char* fmt, ...) {
+    std::lock_guard lk(mu);
     char buf[512];
     va_list a;
     va_start(a, fmt);
@@ -82,16 +109,38 @@ static void logf(const char* fmt, ...) {
     logged = buf;
 }
 
-struct NoteRef { uint64_t at; };
+// (300 notes of 24 programs, in runs of the same program as the notes' file has them: a note's place says its program)
+constexpr uint64_t kProgs = 24;
+struct NoteRef { uint64_t key = 0, prog = 0, variant = 0; int64_t at = 0; };
 struct NvnState {};
 struct Targets {};
 struct PipeNote { uint64_t prog = 0; uint32_t variant = 0; NvnState s; uint32_t topo = 3; };
-struct Program { uint32_t variant = 7; };
+struct Program { uint64_t key = 0; uint32_t variant = 7; };
 struct BorrowTplGuard { explicit BorrowTplGuard(Program&) {} ~BorrowTplGuard() {} };
-static std::vector<NoteRef> start_note_refs(bool) { return std::vector<NoteRef>(300, NoteRef{0}); }
+static std::vector<NoteRef> start_note_refs(bool) {
+    std::vector<NoteRef> refs(300);
+    for (size_t i = 0; i < refs.size(); i++) refs[i].at = (int64_t)i, refs[i].prog = i * kProgs / refs.size(), refs[i].variant = 7;
+    return refs;
+}
 static std::string pipe_notes_path() { return __FILE__; }   // (a file that is there: the notes' file is opened and closed)
-static bool pipe_note_at(FILE*, uint64_t, PipeNote* n) { n->prog = 1, n->variant = 7; return true; }
-template <class F> static void program_cache_borrow(uint64_t, F fn) { Program p; fn(p); }
+static bool pipe_note_at(FILE* f, int64_t at, PipeNote* n) {
+    if (!f) return false;
+    n->prog = (uint64_t)at * kProgs / 300, n->variant = 7;
+    return true;
+}
+template <class F> static void program_cache_borrow(uint64_t key, F fn) {
+    {
+        std::lock_guard lk(mu);
+        prog_threads[key].insert(std::this_thread::get_id());
+    }
+    if (intel) {   // (its modules made, in Intel's compiler)
+        std::lock_guard g(intel_gate);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    Program p;
+    p.key = key;
+    fn(p);
+}
 static void ensure_layout(Program&) {}
 static Targets note_targets(const PipeNote&) { return {}; }
 static VkPrimitiveTopology pipeline_topology(Program&, VkPrimitiveTopology t) { return t; }
@@ -102,6 +151,20 @@ static VkPrimitiveTopology pipeline_topology(Program&, VkPrimitiveTopology t) { 
 static VkPipeline build_graphics(Program&, const NvnState&, Targets, VkPrimitiveTopology, int part, bool* cold) {
     const bool quick_build = false, lib_cached = false;
     /* CACHE */;
+    std::unique_lock<std::mutex> gate;
+    if (intel) {
+        gate = std::unique_lock<std::mutex>(intel_gate, std::try_to_lock);
+        if (!gate.owns_lock()) {
+            std::lock_guard lk(mu);
+            intel_busy++;
+            if (cold) *cold = true;
+            return VK_NULL_HANDLE;
+        }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));   // (an ask's time in the driver: the other threads take the rest)
+    std::lock_guard lk(mu);
+    ask_threads.insert(std::this_thread::get_id());
+    unflagged += !driver_cache_only;
     asked_with.push_back(cache);
     if (!cold) asked_compiling++;
     if (driver_has || (cache && cache == pcache && ours_answers)) return made++, reinterpret_cast<VkPipeline>(0x1000 + made);
@@ -115,11 +178,15 @@ using namespace stub;
 
 static bool ask(bool driver, bool ours_holds) {
     driver_has = driver, ours_answers = ours_holds;
-    asked_with.clear(), logged.clear();
+    asked_with.clear(), logged.clear(), prog_threads.clear(), ask_threads.clear();
     scratch_made = scratch_let_go = made = let_go = asked_compiling = 0;
     const bool lost = notes_lost_by_driver();
-    CHECK(!asked_with.empty());
+    CHECK(asked_with.size() == 48);                                    // (the whole sample asked, whatever thread asked it)
+    // (on several threads, as many as the CPUs allow and no more; each program's notes on one: AMD's gate, driver_faults.h)
+    CHECK(ask_threads.size() > 1 && ask_threads.size() <= cpus);
+    for (const auto& [prog, threads] : prog_threads) CHECK(threads.size() == 1);
     CHECK(asked_compiling == 0);                                       // (the cold flag on every ask: nothing compiled)
+    CHECK(unflagged == 0);                                             // (each thread asks as the check, not as a build)
     CHECK(!driver_cache_only && driver_ask_cache == VK_NULL_HANDLE);   // (the thread's asking put back)
     CHECK(scratch_made == scratch_let_go);                             // (any cache it made, let go)
     CHECK(made == let_go);                                             // (every pipeline it got, let go)
@@ -146,6 +213,19 @@ int main() {
     CHECK(ask(false, true));
     CHECK(!ask(true, true));
     pcache = ours;
+    // (Windows Intel with its compiler gate on: on one thread, as before. Asked on several, an ask met the gate held by
+    // another thread's module compile, counted cold: "it lost them" and the 70-90 s warm pass again at a start that lost none)
+    intel = true, intel_busy = 0;
+    asked_with.clear(), ask_threads.clear(), logged.clear();
+    driver_has = false, ours_answers = true;
+    CHECK(!notes_lost_by_driver());
+    CHECK(intel_busy == 0 && asked_with.size() == 48 && ask_threads.size() == 1);
+    intel = false;
+    // (one CPU: one thread, the same answers)
+    cpus = 1;
+    asked_with.clear(), ask_threads.clear();
+    driver_has = false, ours_answers = true;
+    CHECK(!notes_lost_by_driver() && asked_with.size() == 48 && ask_threads.size() == 1);
     return fails ? 1 : 0;
 }
 '''
