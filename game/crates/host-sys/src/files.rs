@@ -172,10 +172,10 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> bool {
 pub enum TrustSet {
     /// Kept.
     Kept,
-    /// Refused or failed (the builder keeps only a narrowing, a grant taken back).
+    /// Refused or failed (the builder keeps only a narrowing, a grant taken back), or the profile has no copy of the mod.
     Not,
-    /// Not made: the builder finds another copy of the mod in the profile than the one named, or none (the mod was
-    /// replaced or removed since), and left the file as it is.
+    /// Not made: the builder finds another copy of the mod in the profile than the one named (the mod was replaced
+    /// since), and left the file as it is.
     Replaced,
 }
 

@@ -961,9 +961,8 @@ mod tests {
     /// ever, and a request naming none keeps an older game's meaning (the builder's copy).
     #[test]
     fn trust_names_the_copy_and_leaves_a_replacements_entry() {
-        let dir = std::env::temp_dir().join(format!("build-driver-trust-copy-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        // (the crate's own scratch folder, under the target folder: never one of the system's temporary folder)
+        let dir = crate::scratch("trust-copy");
         let (old, new) = (format!("content:sha256:{}", "1".repeat(64)), format!("content:sha256:{}", "2".repeat(64)));
         // (the replacement's entry: the player granted it memory.read in the launcher after the game checked the old)
         let had = api::loader::trust::edit(None, "mooki/x", &new, "granted", "[\"memory.read\"]").unwrap();

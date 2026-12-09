@@ -714,10 +714,11 @@ int game_builder_message_box(const char *title, const char *text);
 int game_builder_clip_cursor(int on);
 
 // The builder's `trust` (build_driver::game_ops: kept only when it narrows the profile's `trust.json`, a grant taken
-// back, in the entry of the copy `from`, the one the game loaded): 1 kept, 0 not, 2 not made because the builder finds
-// another copy of the mod in the profile, or none (replaced or removed since), -1 when the game has no channel to a
-// builder. `from` null: the request names no copy, and the builder binds it to its own (an older game's). `host/
-// game_host.h` `hos_trust_set`, any thread but a frame's (it waits for the answer).
+// back, in the entry of the copy `from`, the one the game loaded): 1 kept, 0 not (refused, failed, or no copy of the
+// mod in the profile at all), 2 not made because the builder finds another copy of the mod in the profile (replaced
+// since), -1 when the game has no channel to a builder. `from` null: the request names no copy, and the builder binds
+// it to its own (an older game's). `host/game_host.h` `hos_trust_set`, any thread but a frame's (it waits for the
+// answer).
 //
 // # Safety
 //
