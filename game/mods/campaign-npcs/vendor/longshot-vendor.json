@@ -5,7 +5,7 @@
       "name": "@longshot/campaign-lib",
       "version": "0.1.0",
       "license": "GPL-3.0-or-later",
-      "sha256": "be9ace8142c149e18a3ab41cfea4e1b60279803a95d65c43cd1cd395dc828377",
+      "sha256": "2ed65e0bdfb6f1974fa9275c746a1a5dc2b539ce0bfd44cffc91eafdac98b57e",
       "files": [
         "dist/data/files.d.ts",
         "dist/data/files.js",

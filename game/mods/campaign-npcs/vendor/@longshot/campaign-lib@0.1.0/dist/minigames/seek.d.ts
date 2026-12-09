@@ -33,6 +33,10 @@ export declare function readSeekFile(file: string, value: Json): Seek;
 export declare const SEEKS = "seeks";
 /** The campaign's seeks, read: ids each once. (Their hiders checked against the NPCs where those are read.) */
 export declare function readSeeks(read?: (file: string) => string): Seek[];
+/** A seek's flags are named of its id and each hider's, their `-` written `_`, joined by `_`: two seeks whose ids and
+ *  hiders spell the same name (`kids` + `old-rook`, `kids-old` + `rook`) would share a hider's spot and hide flags, one
+ *  seek's pick placing the other's hider. Refused, naming both. `seen` holds the names so far, each with its file. */
+export declare function checkFlagNames(s: Seek, file: string, seen: Map<string, string>): void;
 /** The campaign flag (its id, no `:`) set while `npc` hides at the seek's spot `k`: its day's action there holds. */
 export declare const hideFlag: (seek: string, npc: string, k: number) => string;
 /** The campaign flag keeping the spot picked for `npc` this playthrough: its index + 1 (0: not picked yet). */
