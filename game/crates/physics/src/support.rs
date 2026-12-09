@@ -15,7 +15,7 @@ use std::thread::LocalKey;
 
 use game_sites::SiteCx;
 use host_sys::ctx::Ctx;
-use native_hook::{Regs, Stock};
+use native_hook::Regs;
 
 use crate::ffi::{self, SupportCall, SupportTables};
 use crate::layout::{
@@ -68,9 +68,6 @@ impl Whole for Support {
         &INSIDE
     }
     /// (not wired: lib.rs's `UNWIRED`)
-    fn stock() -> Option<&'static Stock> {
-        None
-    }
     fn answer<const CHECK: bool>(c: &Ctx) -> Result<Done, Reason> {
         let call = SupportCall {
             descriptor: c.x[SUPPORT_DESCRIPTOR_X],

@@ -1033,12 +1033,14 @@ thread = "worker"
 builds.e0f3ccfa = { fn = "f_808226e0", within = "occ.raster", offset = 0x117c }   # (the way on)
 
 # The physics boxes on host kernels with HOS_NATIVE_PHYSICS (game/crates/physics).
-# A kernel gives the game's exact results or declines and lets the lifted code run. Two whole-function entry sites.
+# A kernel gives the game's exact results or declines and lets the lifted code run. Two native pieces: the lift writes each
+# routine as a thin wrapper that calls the area's adapter directly (behind the area's byte, hos_native_physics), in the
+# build its entry names alone and only where no ExeFS patch of the build writes the routine.
 
 [[site]]
 name = "physics.vertexBox"
-engine = "hos_site_physics_vertex_box"
-doc = "A convex vertex set's box is about to be computed (x0 the vertex array's descriptor, x1 the transform, x2 the box); a callback that answers non-zero has done it"
+native = "physics"
+doc = "A convex vertex set's box is about to be computed (x0 the vertex array's descriptor, x1 the transform, x2 the box); the area's adapter, answering non-zero, has done it"
 can_return = true
 shape = "data"
 thread = "worker"
@@ -1054,8 +1056,8 @@ builds.e0f3ccfa = { fn = "f_81746440" }
 
 [[site]]
 name = "physics.epaBox"
-engine = "hos_site_physics_epa_box"
-doc = "A set of points' box is about to be computed (x0 the points, w1 the count, x2 the transform, x3 the box); a callback that answers non-zero has done it"
+native = "physics"
+doc = "A set of points' box is about to be computed (x0 the points, w1 the count, x2 the transform, x3 the box); the area's adapter, answering non-zero, has done it"
 can_return = true
 shape = "data"
 thread = "worker"

@@ -1,6 +1,8 @@
-//! The hooks on the stand-in host, game-free: which callbacks the switch installs, what each hook writes and hands back
-//! against its kernel run on the same bytes, the declines and their reasons, check mode's compare (and planted faults
-//! it must catch: a byte wrong, a write dropped, a lifted routine that differs), `HOS_AB`, the counts' lines. The data
+//! The hooks on the stand-in host, game-free: the area's byte the switch sets (and `HOS_AB` flips), what each hook
+//! writes and hands back against its kernel run on the same bytes, the wired pieces' adapters (the C the lift's
+//! wrappers call) against their hooks on every kind of call, the declines and their reasons, check mode's compare (its
+//! entries given the routine's body, and planted faults it must catch: a byte wrong, a write dropped, a lifted routine
+//! that differs), the counts' lines. The data
 //! are made up (unit rotations, small boxes and points); guest memory sits at 64 GB and just below the window's top
 //! (2^39), as the game's heap and stacks do, and the module's data cells at their guest addresses. The kernels'
 //! exactness against the game's routines is held offline, in an Arm emulator: it needs the game.
@@ -14,9 +16,10 @@ use host_sys::fake;
 
 use crate::ffi::{self, BODYBOX_QC};
 use crate::layout::{
-    BODYBOX_FN, CONSTANTS_CELL, CONTACT_FN, EPABOX_CODE, EPABOX_FN, INITIAL_BOUND, RELXF_FN, SHAPE_TABLE_CELL,
-    SUPPORT_FN, SUPPORT_GROUPING, SUPPORT_LABELS, SUPPORT_ROUND_CELL, SUPPORT_THREE_WAY, TRIANGLE_FN, TRIANGLE_UNIT,
-    VBOX_CODE, VBOX_FN, WORLDBOX_FN,
+    BODYBOX_FN, BOX_BYTES, CONSTANTS_CELL, CONTACT_FN, EPA_BOX_X, EPA_COUNT_X, EPA_POINTS_X, EPA_TRANSFORM_X,
+    EPABOX_FN, INITIAL_BOUND, RELXF_FN, SHAPE_TABLE_CELL, SUPPORT_FN, SUPPORT_GROUPING, SUPPORT_LABELS,
+    SUPPORT_ROUND_CELL, SUPPORT_THREE_WAY, TRIANGLE_FN, TRIANGLE_UNIT, VBOX_BOX_X, VBOX_DESCRIPTOR_X, VBOX_FN,
+    VBOX_TRANSFORM_X, WORLDBOX_FN,
 };
 use crate::stats::{self, Piece, Reason, S};
 use crate::whole::{FAULT, Fault};
@@ -96,18 +99,55 @@ fn ctx() -> Ctx {
     c
 }
 
-/// The site's callback run on `c`, as the hook would.
+/// The site's hook run on `c`, behind a site's callback (a wired piece's is its adapter's reference).
 ///
-/// Unwired callbacks don't have a site row. They only use the raw context, so use a representative entry site.
+/// No piece has a flag and a slot (the wired rows are native, the unwired ones absent), and a hook uses only the raw
+/// context: any site's id stands in.
 fn run(site: &str, c: &mut Ctx) -> i32 {
-    let f = crate::callbacks()
-        .into_iter()
+    let f = crate::WIRED
+        .iter()
         .find(|(s, _)| *s == site)
-        .map(|(_, f)| f)
+        .map(|&(_, f)| f)
         .or_else(|| crate::UNWIRED.iter().find(|(s, _, _)| *s == site).map(|&(_, f, _)| f))
-        .unwrap_or_else(|| panic!("{site}: no callback"));
-    let id = SiteId::by_name(site).unwrap_or_else(|| SiteId::by_name("physics.vertexBox").unwrap());
-    Handler::Fn(f).run_for_test(id, c)
+        .unwrap_or_else(|| panic!("{site}: no hook"));
+    Handler::Fn(f).run_for_test(SiteId::all().next().expect("a site"), c)
+}
+
+#[allow(non_snake_case)]
+unsafe extern "C" {
+    /// The wired pieces' adapters as `kernels/physics_native.c` is built over the stand-in host.
+    fn fake_native_physics_vertexBox(c: *mut Ctx, body: crate::whole::Body);
+    fn fake_native_physics_epaBox(c: *mut Ctx, body: crate::whole::Body);
+    /// The values that file takes from `layout.rs`, in its order.
+    static fake_physics_native_layout: [u64; 9];
+}
+
+/// A wired site's adapter, as the lift's wrapper jumps to it.
+fn adapter(site: &str) -> unsafe extern "C" fn(*mut Ctx, crate::whole::Body) {
+    match site {
+        "physics.vertexBox" => fake_native_physics_vertexBox,
+        "physics.epaBox" => fake_native_physics_epaBox,
+        _ => panic!("{site}: not wired"),
+    }
+}
+
+thread_local! {
+    /// Whether the body an adapter was given ran (it declined).
+    static DECLINED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// The body an adapter is given in these tests: it notes that it ran and does nothing (the hooks' declines run
+/// nothing either), so a decline leaves the call as it found it.
+unsafe extern "C" fn noted_body(_: *mut Ctx) {
+    DECLINED.set(true);
+}
+
+/// A wired site's adapter run on `c`: 1 done, 0 declined (its body run).
+fn run_adapter(site: &str, c: &mut Ctx) -> i32 {
+    DECLINED.set(false);
+    // SAFETY: the stand-in's memory, as the made-up call set it up.
+    unsafe { adapter(site)(c, noted_body) };
+    i32::from(!DECLINED.get())
 }
 
 /// A resolver for the tests' own kernel calls: the stand-in's range check.
@@ -523,23 +563,26 @@ fn same_but_result(site: &str, a: &Ctx, b: &Ctx) {
 }
 
 #[test]
-fn the_switch_installs_only_measured_gains() {
-    let _g = test_start(Mode::Off);
-    assert!(crate::callbacks().is_empty());
-    let _g2 = {
-        drop(_g);
-        test_start(Mode::On)
-    };
-    let names: Vec<&str> = crate::callbacks().iter().map(|(s, _)| *s).collect();
-    assert_eq!(names, ["physics.vertexBox", "physics.epaBox"]);
-    for n in names {
-        assert!(SiteId::by_name(n).is_some(), "{n}: no row in sites.toml");
+fn the_switch_sets_the_areas_byte_and_hos_ab_flips_it_on_the_plain_path() {
+    use core::sync::atomic::Ordering::Relaxed;
+    for (m, byte) in [(Mode::Off, 0), (Mode::On, 1), (Mode::Check, 2)] {
+        let _g = test_start(m);
+        crate::start();
+        assert_eq!(crate::hos_native_physics.load(Relaxed), byte, "{m:?}");
+        // (HOS_AB=HOS_NATIVE_PHYSICS=0: its side 1 turns the plain path off; check mode is not measured)
+        fake::set_ab("HOS_NATIVE_PHYSICS", Some(0));
+        assert_eq!(crate::hos_native_physics.load(Relaxed), if m == Mode::On { 0 } else { byte }, "{m:?}");
+        fake::set_ab("HOS_NATIVE_PHYSICS", None);
+        assert_eq!(crate::hos_native_physics.load(Relaxed), byte, "{m:?}");
     }
+    let names: Vec<&str> = crate::WIRED.iter().map(|(s, _)| *s).collect();
+    assert_eq!(names, ["physics.vertexBox", "physics.epaBox"]);
     for &(n, _, _) in crate::UNWIRED {
         assert!(SiteId::by_name(n).is_none(), "{n}: an unwired site still costs a flag check");
     }
-    fake::set_build("test", "0000000000000000000000000000000000000000");
-    assert!(crate::callbacks().is_empty(), "another build: no hook");
+    for n in names {
+        assert!(SiteId::by_name(n).is_none(), "{n}: a native row has no flag and no slot");
+    }
 }
 
 fn epabox_with_no_points_writes_only_the_initial_box(count: i32) {
@@ -668,19 +711,15 @@ fn an_output_in_the_games_image_is_declined_before_any_store() {
 }
 
 #[test]
-fn the_float_mode_gate_and_hos_ab_run_the_lifted_code() {
+fn the_float_mode_gate_runs_the_lifted_code() {
     let _g = test_start(Mode::On);
     let mut c = relxf_call();
     c.fpcr = 1 << 25; // (default NaN)
     assert_eq!(run("physics.relXf", &mut c), 0);
     c.fpcr = 0;
-    fake::set_ab("HOS_NATIVE_PHYSICS", Some(0));
-    assert_eq!(run("physics.relXf", &mut c), 0);
-    fake::set_ab("HOS_NATIVE_PHYSICS", None);
     assert_eq!(run("physics.relXf", &mut c), 1);
     stats::commit();
     assert_eq!(stats::total_why(Piece::RelXf, Reason::Gate), 1);
-    assert_eq!(stats::total_why(Piece::RelXf, Reason::Ab), 1);
     assert_eq!(stats::total(Piece::RelXf, S::Native), 1);
 }
 
@@ -854,7 +893,15 @@ fn the_counts_lines_name_every_piece_and_each_reason() {
     assert_eq!(run("physics.vertexBox", &mut c), 1);
     c.x[0] = OUTSIDE;
     assert_eq!(run("physics.vertexBox", &mut c), 0);
+    // (the plain path in the game is the adapters', which count nothing: the close says so, and the lines are a check
+    // run's, or the hooks' here)
     crate::end();
+    let close: Vec<String> = fake::log_lines().into_iter().map(|(_, l)| l).collect();
+    assert!(
+        close.iter().any(|l| l.contains("called by the lift directly") && l.contains("counts nothing")),
+        "{close:?}"
+    );
+    stats::end();
     let lines: Vec<String> = fake::log_lines().into_iter().map(|(_, l)| l).collect();
     let all = lines.join("\n");
     assert!(all.contains("physics (HOS_NATIVE_PHYSICS=1) vertex box f_81746440: calls 2, native 1, lifted 1"), "{all}");
@@ -1011,79 +1058,6 @@ fn check_mode_catches_a_wrong_result_register() {
     assert_eq!(stats::total(Piece::Triangle, S::Mismatch), 1, "x0 one off: not caught");
 }
 
-/// The code a wired piece stands in for (`layout.rs`): a wired piece without it fails here.
-fn code_of(site: &str) -> &'static [(u64, u64)] {
-    match site {
-        "physics.vertexBox" => &VBOX_CODE,
-        "physics.epaBox" => &EPABOX_CODE,
-        _ => panic!("{site}: wired, but its code is not named"),
-    }
-}
-
-/// The build's ExeFS patch ranges published as `writes`, and each wired piece asking again.
-fn publish(writes: Option<Vec<(u64, u64)>>) {
-    host_sys::info::set_exefs_writes(writes);
-    for s in crate::WIRED_STOCK {
-        s.forget();
-    }
-}
-
-#[test]
-fn every_wired_piece_runs_translated_over_patched_or_unknown_code() {
-    let wired: Vec<&str> = {
-        let _g = test_start(Mode::On);
-        crate::callbacks().iter().map(|(s, _)| *s).collect()
-    };
-    assert_eq!(wired.len(), crate::WIRED_STOCK.len());
-    for site in wired {
-        let (_, piece, make, _) = *CASES.iter().find(|c| c.0 == site).unwrap();
-        let (at, n) = *code_of(site).last().unwrap();
-        let end = at + n;
-        let _g = test_start(Mode::On);
-        let mut c = make();
-        let r = regions_of(site);
-        let before = snapshot(&r);
-        let given = c.clone_regs();
-        // (a patch of the last byte of its last span; no ranges at all, an older build)
-        for writes in [Some(vec![(end - 1, end)]), None] {
-            publish(writes);
-            assert_eq!(run(site, &mut c), 0, "{site}: answered over patched or unknown code");
-            assert_eq!(snapshot(&r), before, "{site}: a declined call wrote");
-            same_but_result(site, &given, &c);
-            assert_eq!((c.x[0], c.fpsr), (given.x[0], given.fpsr), "{site}");
-        }
-        // (a patch just past its code; no patch)
-        for writes in [vec![(end, end + 1)], vec![]] {
-            publish(Some(writes));
-            assert_eq!(run(site, &mut c), 1, "{site}: declined over stock code");
-            restore(&r, &before);
-        }
-        stats::commit();
-        assert_eq!(stats::total(piece, S::Lifted), 2, "{site}");
-        assert_eq!(stats::total_why(piece, Reason::Code), 2, "{site}: not the patched code's reason");
-        assert_eq!(stats::total(piece, S::Native), 2, "{site}");
-    }
-}
-
-#[test]
-fn check_mode_leaves_a_patched_pieces_call_to_the_translation_uncompared() {
-    for site in ["physics.vertexBox", "physics.epaBox"] {
-        let (_, piece, make, _) = *CASES.iter().find(|c| c.0 == site).unwrap();
-        let (at, _) = code_of(site)[0];
-        let _g = test_start(Mode::Check);
-        let mut c = make();
-        let r = regions_of(site);
-        let before = snapshot(&r);
-        lifted(routine(site), r.clone(), r.iter().map(|&(_, n)| vec![0x11; n]).collect(), 0);
-        publish(Some(vec![(at, at + 1)]));
-        assert_eq!(run(site, &mut c), 0, "{site}: the translated routine runs on its own");
-        assert_eq!(snapshot(&r), before, "{site}");
-        stats::commit();
-        assert_eq!((stats::total(piece, S::Checked), stats::total(piece, S::Native)), (0, 0), "{site}");
-        assert_eq!(stats::total_why(piece, Reason::Code), 1, "{site}");
-    }
-}
-
 /// A game thread's MXCSR under FZ since #2235 (FTZ and DAZ), two sticky flags raised.
 #[cfg(target_arch = "x86_64")]
 const GAME_THREAD: u32 = 0x9FC0 | 0x21;
@@ -1107,7 +1081,7 @@ fn at_word(site: &str, word: u32, c: &mut Ctx) -> (i32, Vec<Vec<u8>>, u32) {
 #[test]
 fn a_game_threads_float_control_gives_each_wired_pieces_answer_at_the_default() {
     use native_hook::fp::DEFAULT;
-    for (site, _, make, _) in CASES.into_iter().filter(|(s, ..)| crate::ENGINE.iter().any(|(e, _)| e == s)) {
+    for (site, _, make, _) in CASES.into_iter().filter(|(s, ..)| crate::WIRED.iter().any(|(e, _)| e == s)) {
         for fz in [0, 1] {
             let _g = test_start(Mode::On);
             let mut c = make();
@@ -1273,4 +1247,174 @@ fn the_relative_placement_declines_a_nan_its_rows_make() {
     let _g = test_start(Mode::On);
     let mut c = relxf_call();
     answers_as_its_kernel("physics.relXf", Piece::RelXf, &mut c, relxf_kernel);
+}
+
+// ---- the wired pieces' adapters (the C the lift's wrappers call) against their hooks ----
+
+#[test]
+fn the_adapters_take_layouts_values() {
+    // SAFETY: a constant array of the adapters' file.
+    let got = unsafe { fake_physics_native_layout };
+    let want = [
+        INITIAL_BOUND,
+        BOX_BYTES as u64,
+        VBOX_DESCRIPTOR_X as u64,
+        VBOX_TRANSFORM_X as u64,
+        VBOX_BOX_X as u64,
+        EPA_POINTS_X as u64,
+        EPA_COUNT_X as u64,
+        EPA_TRANSFORM_X as u64,
+        EPA_BOX_X as u64,
+    ];
+    assert_eq!(got, want, "kernels/physics_native.c's values are not layout.rs's");
+}
+
+/// What a call left: its answer, its regions' bytes, the ranges it marked, the thread's MXCSR after it.
+type Outcome = (i32, Vec<Vec<u8>>, Vec<(u64, u64)>, u32);
+
+/// `go` run on `c` with the thread's MXCSR at `word` (x86-64; the thread's own elsewhere), from the regions' bytes
+/// `before`, which are put back after.
+fn outcome(site: &str, c: &mut Ctx, word: u32, before: &[Vec<u8>], go: fn(&str, &mut Ctx) -> i32) -> Outcome {
+    use native_hook::fp::{mxcsr, set_mxcsr};
+    let r = regions_of(site);
+    restore(&r, before);
+    let marked = fake::marks().len();
+    let start = mxcsr();
+    // SAFETY: a valid word; the test thread's own word is put back below.
+    unsafe { set_mxcsr(word) };
+    let answer = go(site, c);
+    let after = mxcsr();
+    // SAFETY: the word the test thread had.
+    unsafe { set_mxcsr(start) };
+    let bytes = snapshot(&r);
+    restore(&r, before);
+    (answer, bytes, fake::marks()[marked..].to_vec(), after)
+}
+
+/// The kinds of call each wired piece's adapter is held to its hook on: an ordinary one, under FZ, the gate shut, the
+/// output in the game's image, an input outside the window, a NaN coming in, a NaN made, a count the kernel declines.
+/// A kind of call: its name, and how it changes a made-up call (the site, the context).
+type Kind = (&'static str, fn(&str, &mut Ctx));
+
+const KINDS: [Kind; 8] = [
+    ("ordinary", |_, _| {}),
+    ("FZ", |_, c| c.fpcr = 1 << 24),
+    ("the gate shut (DN)", |_, c| c.fpcr = 1 << 25),
+    ("the output in the image", |site, c| {
+        let at = DATA_PAGE + 0x8000;
+        fake::write(at, &[0x55; 32]);
+        c.x[if site == "physics.epaBox" { EPA_BOX_X } else { VBOX_BOX_X }] = at;
+    }),
+    ("an input outside the window", |_, c| c.x[0] = OUTSIDE),
+    ("a NaN coming in", |_, _| fake::write(TRANSFORM + 48, &NAN_IN.to_le_bytes())),
+    ("a NaN made", |_, _| fake::write(TRANSFORM + 4, &f32s(&[f32::INFINITY]))),
+    ("a count declined", |site, c| {
+        if site == "physics.epaBox" {
+            c.x[EPA_COUNT_X] = 0xffff_ffff;
+        } else {
+            fake::write(HEAP + 0x104, &(-1i32).to_le_bytes());
+        }
+    }),
+];
+
+#[test]
+fn each_wired_pieces_adapter_answers_as_its_hook() {
+    // (the thread at the default word, and at a game thread's under FZ: the vertex box's adapter enters its kernel at
+    // the default, as the hook does, and the EPA box's kernel sets its own word)
+    #[cfg(target_arch = "x86_64")]
+    let words = [native_hook::fp::DEFAULT | 0x21, GAME_THREAD];
+    #[cfg(not(target_arch = "x86_64"))]
+    let words = [native_hook::fp::DEFAULT];
+    let (mut answered, mut declined) = (0, 0);
+    for (site, _, make, _) in CASES.into_iter().filter(|(s, ..)| crate::WIRED.iter().any(|(e, _)| e == s)) {
+        for (kind, change) in KINDS {
+            for word in words {
+                let _g = test_start(Mode::On);
+                let mut a = make();
+                change(site, &mut a);
+                let before = snapshot(&regions_of(site));
+                let mut b = a.clone_regs();
+                let hook = outcome(site, &mut a, word, &before, run);
+                let direct = outcome(site, &mut b, word, &before, run_adapter);
+                let what = format!("{site}, {kind}, MXCSR {word:#x}");
+                assert_eq!(direct.0, hook.0, "{what}: the answer");
+                assert_eq!(direct.1, hook.1, "{what}: the bytes");
+                assert_eq!(direct.3, hook.3, "{what}: the thread's MXCSR after");
+                // (the marks: the hook's are page by page through the host, the adapter's the lifted stores' own,
+                // the pages of the first and the last byte: the same pages)
+                let pages = |m: &[(u64, u64)]| {
+                    let mut p: Vec<u64> = m.iter().flat_map(|&(a, n)| [a >> 12, (a + n - 1) >> 12]).collect();
+                    p.dedup();
+                    p
+                };
+                assert_eq!(pages(&direct.2), pages(&hook.2), "{what}: the pages marked");
+                same_but_result(site, &a, &b);
+                assert_eq!((b.x[0], b.fpsr), (a.x[0], a.fpsr), "{what}: x0 or FPSR");
+                if hook.0 == 1 {
+                    answered += 1;
+                } else {
+                    declined += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        answered >= 8 && declined >= 16,
+        "the kinds both answer and decline: {answered} answered, {declined} declined"
+    );
+}
+
+/// A wired site's check entry, as the lift's wrapper jumps to it with the routine's body.
+fn check_entry(site: &str) -> unsafe extern "C" fn(*mut Ctx, crate::whole::Body) {
+    match site {
+        "physics.vertexBox" => crate::native_check_physics_vertexBox,
+        "physics.epaBox" => crate::native_check_physics_epaBox,
+        _ => panic!("{site}: not wired"),
+    }
+}
+
+/// The routine's own body as the lift hands it to a check entry: here the stand-in's routine at its address.
+unsafe extern "C" fn vbox_body(c: *mut Ctx) {
+    // SAFETY: the test's own context.
+    assert!(unsafe { host_sys::call::run_on(c, VBOX_FN) }, "no stand-in routine");
+}
+
+unsafe extern "C" fn epabox_body(c: *mut Ctx) {
+    // SAFETY: the test's own context.
+    assert!(unsafe { host_sys::call::run_on(c, EPABOX_FN) }, "no stand-in routine");
+}
+
+fn body(site: &str) -> crate::whole::Body {
+    match site {
+        "physics.vertexBox" => vbox_body,
+        _ => epabox_body,
+    }
+}
+
+#[test]
+fn the_check_entries_compare_with_the_body_they_are_given() {
+    // (none planted, a wrong byte, a dropped write, a body that differs: mismatches 0, 1, 1, 1)
+    type Planted = (Option<fn(Piece) -> Fault>, bool, i64);
+    let faults: [Planted; 4] =
+        [(None, false, 0), (Some(Fault::Byte), false, 1), (Some(Fault::Drop), false, 1), (None, true, 1)];
+    for (site, piece, make, kernel) in CASES.into_iter().filter(|(s, ..)| crate::WIRED.iter().any(|(e, _)| e == s)) {
+        for (fault, body_off, mismatches) in faults {
+            let _g = test_start(Mode::Check);
+            let c0 = make();
+            let mut want = kernel_bytes(site, &c0, kernel);
+            if body_off {
+                want[0][0] ^= 1;
+            }
+            lifted(routine(site), regions_of(site), want.clone(), 0x77);
+            FAULT.set(fault.map(|f| f(piece)));
+            let mut c = make();
+            // SAFETY: the stand-in's memory and the test's own context.
+            unsafe { check_entry(site)(&mut c, body(site)) };
+            assert_eq!(snapshot(&regions_of(site)), want, "{site}: the body's bytes are not the ones kept");
+            assert_eq!(c.x[0], 0x77, "{site}: the body's x0 not kept");
+            stats::commit();
+            assert_eq!(stats::total(piece, S::Checked), 1, "{site}: not compared");
+            assert_eq!(stats::total(piece, S::Mismatch), mismatches, "{site}, {fault:?} {body_off}");
+        }
+    }
 }

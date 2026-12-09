@@ -1,6 +1,9 @@
 # physics
 
-The convex vertex set's box and the EPA points' box run on host kernels with `HOS_NATIVE_PHYSICS` (on by default). The lift runs any call a hook declines.
+The convex vertex set's box and the EPA points' box run on host kernels with `HOS_NATIVE_PHYSICS` (on by default),
+called by the lift directly: their rows are native ones (`native = "physics"`), so the lift writes each routine as a thin
+wrapper that reads the area's byte and calls the piece's adapter, and runs the routine's own body on any call the adapter
+declines ([native pieces](../../../docs/dev/reference/hooks.md#native-pieces)).
 See [Native physics](../../../docs/dev/reference/native-physics/README.md) for the kernels' specs and proofs.
 
 ## Main parts
@@ -10,13 +13,20 @@ See [Native physics](../../../docs/dev/reference/native-physics/README.md) for t
   `physics_triangle.c`), each with its interface header (the call's arguments and results by meaning). `build.rs`
   compiles both wired kernels with `cc` (clang and the game's CPU level by `native-build`, gnu11, no contraction, no
   strict aliasing). The `fake` feature adds the unwired kernels, hooks and `kernels/layout.c` for the game-free tests.
-- `src/lib.rs`: the switch, `HOS_AB`, the float-mode gate, the guest-memory resolvers the kernels are given (the
-  routine's own frame refused; outputs outside the game's loaded image), and `callbacks()`, the engine callbacks
-  `game_core::engine` installs at start from `ENGINE`, and `end()` at the close. `HOS_NATIVE_PHYSICS=0` installs no
-  callbacks. `UNWIRED` keeps the other callbacks available for game-free tests.
-- `src/whole.rs`: the hook of a whole function, which every piece is (entry sites): the gate, the routine's frame
-  (aligned, in the window, outside the image), the regions the routine may write refused in the game's image before
-  any store, the kernel, the marks of what it wrote, x0 and FPSR's QC handed back, and check mode's compare.
+- `kernels/physics_native.c`: the wired pieces' adapters, `native_physics_vertexBox` and `native_physics_epaBox`, which
+  the lift's wrappers call: the gate, the box outside the game's image, the initial bound, the kernel (the vertex box's
+  at MXCSR's default word), the box's pages marked; C over `native-hook`'s `include/native_hook.h`. Built twice: for
+  the game, and over the stand-in host for the tests (`fake_native_...`).
+- `src/lib.rs`: the switch into the area's byte `hos_native_physics` (`start()`, from `game_core::engine::install`;
+  bound to `HOS_AB` on the plain path), the wired pieces' check entries (`native_check_physics_vertexBox`,
+  `native_check_physics_epaBox`), the float-mode gate, the guest-memory resolvers the hooks give the kernels (the
+  routine's own frame refused; outputs outside the game's loaded image), and `end()` at the close. `WIRED` keeps the
+  wired pieces' hooks behind a site's callback, their adapters' reference in the tests; `UNWIRED` the other hooks, for
+  game-free tests.
+- `src/whole.rs`: the hook of a whole function, which every piece is: the gate, the routine's frame (aligned, in the
+  window, outside the image), the regions the routine may write refused in the game's image before any store, the
+  kernel, the marks of what it wrote, x0 and FPSR's QC handed back, and check mode's compare, which a wired piece's
+  check entry runs with the routine's own body the lift's wrapper gives it.
 - `src/shadow.rs`: check mode's private copies: a checked call's kernel runs on copies of the memory it is given, so
   the lifted routine runs on memory the kernel never touched. `src/vbox.rs`, `worldbox.rs`, `bodybox.rs`, `contact.rs`, `epabox.rs`, `support.rs`,
   `relxf.rs` and `triangle.rs` are each piece's own: its arguments, the module's data it is given, the regions it may
@@ -91,8 +101,37 @@ counted. It is left unwired: its kernel, its hook (with its guard) and the tests
 |---|---:|---:|---|
 | worldBox | 51.30 | 43.00 | slower (51.30 against 43.00 ns a call, the production hook against `main` @ `fe0f4577d`'s lift), left unwired |
 
-The wired pieces have entry rows in `game/sites/sites.toml` and `builder/crates/sites/tests/site_owners.txt`.
-An unwired piece has neither row, so its lifted routine has no site flag to check.
+The wired pieces have native rows in `game/sites/sites.toml` (and their lines in `builder/crates/sites/tests/
+site_owners.txt`). An unwired piece has neither, so its lifted routine is lifted as without this.
+
+### Called by the lift directly
+
+Since the wired pieces' rows became native ones, the lift's wrapper of each routine jumps to its adapter (the
+[native pieces](../../../docs/dev/reference/hooks.md#native-pieces)). Timed on the r1207 production harness against
+`main` @ `0ffba5481`'s lift (main's own object of the routine; the branch's lift of it, wrapper and body, with the byte
+0 for off and 1 for on; today's hook the release callback of `native/physics` @ `cc6d7930b` behind its site, the same
+cases), every arm at the game thread's MXCSR for the case's FPCR, at four code layouts (a pad of 0, 1104, 2208 and
+3312 bytes linked first), five interleaved trials of 28 rounds of the 320 cases today's hook answered; ns per call,
+medians, each layout's range:
+
+| Piece | `main` | direct, off | direct, on | today's hook, on |
+|---|---:|---:|---:|---:|
+| vertexBox | 81.36 to 81.46 | 82.09 to 82.27 | 59.46 to 59.66 | 72.05 to 72.62 (95.81 at one layout) |
+| epaBox | 67.89 to 68.07 | 68.26 to 68.42 | 48.44 to 48.49 | 61.96 to 62.33 (87.15 at one layout) |
+
+Some links run a variant about 24 ns slower with the same code (today's hook at one layout each here, and the
+direct path's first, framed wrapper at two of the vertex box's): DESIGN.md's layout penalty. What each step left on
+the answered path costs, each taken out alone (timing only), at the layouts where neither ran slow:
+
+| Step | vertexBox | epaBox |
+|---|---:|---:|
+| the wrapper's byte test | 0.2 to 0.4 | under the noise |
+| the float-mode gate | about 0.3 | under the noise |
+| the output's image test | 0.8 to 1.0 | 0.1 to 0.3 |
+| the box's page marks | 0.6 to 0.8 | 0.6 to 0.7 |
+| the window checks (the kernel's resolver and the initial bound's) | 1.4 to 1.5 | about 0.3 |
+| MXCSR at the default word around the kernel (the vertex box alone) | 4.7 | (none: its kernel sets its own) |
+| all of them together | 6.5 to 6.9 | 1.5 to 1.9 |
 
 ### Body box with direct reads
 
@@ -179,19 +218,19 @@ patch mods"), and at run time (native-hook's README, "Patched code runs translat
 - A patch that writes any word a `physics.*` site is found or placed by (its signature words, its guard words, the
   entry of each of the routines), or that makes a signature match a second place, is refused whole: the build
   leaves that patch file out (the Mods tab says "cannot be applied"), whatever `HOS_NATIVE_PHYSICS` is.
-- A patch that writes any other byte of a wired piece's code goes in, and that piece stands aside: each wired piece
-  names its code (`layout.rs`'s `*_CODE`: the routine and any routine its kernel absorbs; the lengths are the lift's
-  function table's) and asks once, on its first call, whether a patch
-  of the build may write a byte of it (native-hook's `Stock`). Patched, or a game module without patch ranges (the
-  host cannot tell), every call of that piece runs translated, in check mode too, counted as declined ("patched or
-  unknown code"), before the hook reads any guest memory.
+- A patch that writes any other byte of a wired piece's code goes in, and that piece stands aside, decided when the
+  lift runs: the lift writes the piece's wrapper only where no patch of the build (the image's `patch_ranges`) writes a
+  byte of its routine or of any routine it reaches by a direct call or a tail call, and lifts the routine as it would
+  without the row otherwise (its log says `lift: native: physics.<piece>: ... runs translated`), in every mode. Nothing
+  is asked during the run.
 - The unwired support callback also checks its grouping policy (the module's data its kernel follows) against the
   build's ExeFS patch ranges (`host_sys::info::exefs_overlaps`). It declines when a patch may write the policy or the
   host cannot tell. The unwired pieces name no code: one is wired with its code named.
 
 ## Used by / uses
 
-Used by `game-core` (its engine callbacks) and `longshot-game` (`end()` at `game_shutdown`). Uses `host-sys` (guest
+Used by `game-core` (`start()` at its install) and `longshot-game` (`end()` at `game_shutdown`); the lifted code calls
+its adapters and check entries, and reads `hos_native_physics`. Uses `host-sys` (guest
 memory, the log, the switches, running the lifted routine), `game-sites` (the sites) and `native-hook` (what a native
 area's hooks share: the registers, checked guest memory, check mode's compares, the counts, the declines' lines).
 
@@ -201,15 +240,18 @@ area's hooks share: the registers, checked guest memory, check mode's compares, 
 cargo test -p physics
 ```
 
-On the stand-in host, game-free: which callbacks the switch installs, what each hook writes and hands back against its
+On the stand-in host, game-free: the area's byte each switch value sets and `HOS_AB` flips, each wired piece's adapter
+held to its hook on every kind of call (ordinary, under FZ, the gate shut, the output in the image, an input outside the
+window, a NaN coming in and one made, a count declined; at the default MXCSR and a game thread's: the answer, the
+bytes, the pages marked, x0, FPSR, the thread's word after), the adapters' copy of `layout.rs`'s values, the check
+entries given the routine's body (no mismatch, and the planted faults caught), what each hook writes and hands back against its
 kernel on the same bytes (guest memory at 64 GB and just below 2^39), each hook's decline of an input outside the window
 with nothing written, an output in the game's image declined before any store, the float-mode gate, `HOS_AB`, flush to
 zero, a game thread's float control (each wired piece's answer and bytes at MXCSR `0x9FC0` as at `0x1F80`, the caller's
 word back, the unwired world box's flush boundary class declined by its hook), a NaN the vertex box's or the relative placement's arithmetic
 makes declined with nothing written (a NaN the vertex box carries through, and an infinity the placement makes,
 answered), the body box's QC and its frame, the frames' alignment and reach, the body box's unreadable block and its
-lookup over its writes, each wired piece over patched or unknown code (a patch of the last byte of its code, no ranges;
-a patch just past it, none), the support point's patched policy, the marks of exactly what was written, check mode's
+lookup over its writes, the support point's patched policy, the marks of exactly what was written, check mode's
 compare on every piece and the planted faults it must catch (a wrong byte, a write dropped, a lifted routine that
 differs or that finds its memory touched, a wrong x0, a missing QC), a call it could not copy left uncompared, one
 detailed line for two mismatches, a nested call's counts published with the outer one, the counts' lines, and the

@@ -1,10 +1,13 @@
-//! The whole functions' hook, shared by the pieces (each an `entry` site that can return). Each piece says what is its
-//! own ([`Whole`]): how its kernel is called on the routine's arguments, what the routine returns, the ranges a done
-//! call wrote, and which regions the routine may write, found from its arguments.
+//! The whole functions' hook, shared by the pieces. Each piece says what is its own ([`Whole`]): how its kernel is
+//! called on the routine's arguments, what the routine returns, the ranges a done call wrote, and which regions the
+//! routine may write, found from its arguments.
 //!
-//! First, before any guest read, whether the piece's code is the game's own ([`Whole::stock`]): where an ExeFS patch of
-//! the build may write a byte of the routine or of a routine its kernel absorbs, or the host cannot tell, the call runs
-//! translated, in every mode, counted as declined ("patched or unknown code").
+//! A wired piece is called directly by the lift's wrapper of its routine (its site row is a native one): its plain path
+//! in the game is its C adapter (`kernels/physics_native.c`), and its check mode [`check_entry`], which the wrapper calls
+//! with the routine's own body while the area's byte says `check`. Whether the routine's code is the game's own (no ExeFS
+//! patch writing it or what its kernel absorbs) and the game's build are decided when the lift runs: it writes no
+//! wrapper otherwise. [`hook`], the plain path and check mode behind a site's callback, is the adapters' reference in the
+//! tests, and the unwired pieces' hook.
 //!
 //! The plain path: the float-mode gate; for a routine with a frame, the stack it writes below the stack pointer (the
 //! pointer 16-byte aligned, the frame wholly in the window and outside the game's image, or the call runs lifted);
@@ -33,12 +36,12 @@ use std::thread::LocalKey;
 
 use game_sites::SiteCx;
 use host_sys::ctx::Ctx;
+use native_hook::Regs;
 use native_hook::check::seen_diff;
-use native_hook::{Regs, Stock};
 
 use crate::shadow;
 use crate::stats::{self, Piece, Reason, S};
-use crate::{Mode, ab_off, gate_open};
+use crate::{Mode, gate_open};
 
 /// A region a routine may write: its guest address, its bytes, what it is (for a mismatch's words).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,10 +78,6 @@ pub(crate) trait Whole {
 
     /// Whether the hook is running the lifted routine on this thread (its own call then runs lifted).
     fn inside() -> &'static LocalKey<Cell<bool>>;
-    /// The code the piece stands in for (`layout.rs`'s `*_CODE`: the routine and the routines its kernel absorbs): the
-    /// call is answered only while it is stock. `None` only for a piece that is not wired (`lib.rs`'s `UNWIRED`); a
-    /// piece is wired with its code named (the tests' `every_wired_piece_runs_translated_over_patched_or_unknown_code`).
-    fn stock() -> Option<&'static Stock>;
     /// The kernel on the routine's arguments (`c`: the context at entry, behind the gate): done, its stores made; or
     /// why the call runs lifted, nothing written.
     fn answer<const CHECK: bool>(c: &Ctx) -> Result<Done, Reason>;
@@ -165,14 +164,8 @@ fn hand_back(r: &mut Regs, d: &Done) {
     r.fpsr |= u64::from(d.fpsr);
 }
 
-/// Whether the piece's code is the game's own (no patch of the build writes it, as far as the host can tell): asked
-/// once, then one load a call.
-#[inline]
-fn stock<W: Whole>() -> bool {
-    W::stock().is_none_or(Stock::is_stock)
-}
-
-/// A whole function's hook (the piece's callback calls it).
+/// A whole function's hook behind a site's callback (the unwired pieces', and the wired pieces' adapters' reference in
+/// the tests): the routine run by its address in check mode.
 pub(crate) fn hook<W: Whole>(cx: &mut SiteCx<'_, '_>) -> i32 {
     let c = crate::ctx(cx);
     match crate::mode_at_call() {
@@ -183,24 +176,16 @@ pub(crate) fn hook<W: Whole>(cx: &mut SiteCx<'_, '_>) -> i32 {
             }
             stats::begin();
             stats::count(W::PIECE, S::Calls, 1);
-            if !stock::<W>() {
-                // (patched or unknown code: not compared, the translated routine runs alone)
-                stats::lifted(W::PIECE, Reason::Code);
-                stats::call_done();
-                return 0;
-            }
             // SAFETY: the running hook's context.
-            check::<W>(c, &unsafe { Regs::load(c) })
+            let entry = unsafe { Regs::load(c) };
+            check::<W>(c, &entry, |c| {
+                // SAFETY: `c` is the running hook's own context, which the lifted code hands nothing else meanwhile.
+                host_sys::call::has(W::FN) && unsafe { host_sys::call::run_on(c, W::FN) }
+            })
         }
         Mode::On => {
-            let done = if !stock::<W>() {
-                Err(Reason::Code)
-            } else if ab_off() {
-                Err(Reason::Ab)
-            } else {
-                // SAFETY: the running hook's context; read while nothing writes it.
-                answer::<W, false>(unsafe { &*c })
-            };
+            // SAFETY: the running hook's context; read while nothing writes it.
+            let done = answer::<W, false>(unsafe { &*c });
             match done {
                 Ok(d) => {
                     // SAFETY: the running hook's context. Only the returned x0 and newly raised FPSR bits change.
@@ -250,8 +235,37 @@ fn diff(regions: &[Region], want: &[Option<Vec<u8>>]) -> Option<String> {
     None
 }
 
-/// Check mode (see the module's comment). A call that runs lifted on its own is answered 0.
-fn check<W: Whole>(c: *mut Ctx, entry: &Regs) -> i32 {
+/// The routine's own body, as the lift's wrapper hands it to a check entry (`f_1<entry>`, the function under its
+/// wrapper): run on the context, it does what the translated routine does.
+pub(crate) type Body = unsafe extern "C" fn(*mut Ctx);
+
+/// A wired piece's check entry (`native_check_<piece>`, which the lift's wrapper jumps to while the area's byte says
+/// `check`): check mode (the module's comment) with the routine's own `body` run on the context, called directly; the
+/// body alone where the call is not compared. The body runs once either way, and its result is the one kept.
+pub(crate) fn check_entry<W: Whole>(c: *mut Ctx, body: Body) {
+    let _ = crate::mode_at_call();
+    let ran = if W::inside().get() {
+        0
+    } else {
+        stats::begin();
+        stats::count(W::PIECE, S::Calls, 1);
+        // SAFETY: the context the lift's wrapper was given, its thread's own.
+        let entry = unsafe { Regs::load(c) };
+        check::<W>(c, &entry, |c| {
+            // SAFETY: the function's own body on its own context, as the wrapper would run it.
+            unsafe { body(c) };
+            true
+        })
+    };
+    if ran == 0 {
+        // SAFETY: as above: the routine runs as it would without the piece.
+        unsafe { body(c) };
+    }
+}
+
+/// Check mode (see the module's comment): `run` runs the lifted routine on the context (`false`: it could not, and
+/// the call was not compared). A call that runs lifted on its own is answered 0.
+fn check<W: Whole>(c: *mut Ctx, entry: &Regs, run: impl FnOnce(*mut Ctx) -> bool) -> i32 {
     let k = W::PIECE;
     let regions = W::destinations(entry);
     let spans: Vec<(u64, u64)> = regions.iter().map(|r| (r.at, r.n as u64)).collect();
@@ -279,16 +293,14 @@ fn check<W: Whole>(c: *mut Ctx, entry: &Regs) -> i32 {
     let mut host = left.regions;
     #[cfg(test)]
     plant(k, &mut host, first_entry, &mut d);
-    if !copied || !host_sys::call::has(W::FN) {
-        // (a region the kernel's copies could not hold, or no lifted routine to run from here: the routine runs
-        // lifted on its own, not compared)
+    if !copied {
+        // (a region the kernel's copies could not hold: the routine runs lifted on its own, not compared)
         stats::count(k, S::Unchecked, 1);
         stats::call_done();
         return 0;
     }
     W::inside().set(true);
-    // SAFETY: `c` is the running hook's own context, which the lifted code hands nothing else during the hook.
-    let ran = unsafe { host_sys::call::run_on(c, W::FN) };
+    let ran = run(c);
     W::inside().set(false);
     if ran {
         // SAFETY: as above.
