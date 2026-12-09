@@ -781,4 +781,17 @@ mod tests {
         assert_eq!(&s.microphone_id[..8], b"USB Mic\0");
         assert_eq!(s.int("frame_rate_cap"), Some(-1));
     }
+
+    /// The Compact menu key on the numpad's `+`: its line (`Num+`, a name that ends in a keybind line's `+`) is read
+    /// back as that key, not as none.
+    #[test]
+    fn a_key_on_the_numpad_plus_is_read_back() {
+        let decls = area_decls();
+        let mut doc = OptionsDoc::parse("");
+        let mut values = read_values(&doc, &decls);
+        values.insert("compact_menu_key".to_owned(), Saved::Key(0x6B));
+        write_values(&mut doc, &decls, &values);
+        assert_eq!(doc.value_text("compact_menu_key"), Some("Num+"));
+        assert_eq!(read_values(&doc, &decls)["compact_menu_key"], Saved::Key(0x6B));
+    }
 }

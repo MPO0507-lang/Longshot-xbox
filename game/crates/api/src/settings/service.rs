@@ -2110,4 +2110,22 @@ mod tests {
         assert_eq!(opts.line("game_language").as_deref(), Some(""));
         assert_eq!(get(&s, &st), SettingValue::Int(0));
     }
+
+    /// A keybind on the numpad's `+` (`Num+`, a name that ends in the line's own `+`) reads back as the key written,
+    /// with or without a controller part.
+    #[test]
+    fn a_keybind_on_the_numpad_plus_reads_back_as_written() {
+        let s = debug_key();
+        for (key, pad) in [
+            (Some("Num+"), None),
+            (Some("Num+"), Some("L")),
+            (Some("Num+"), Some("L+R")),
+            (Some("A"), Some("ZR")),
+            (None, Some("L")),
+        ] {
+            let v = setting::keybind(key, pad);
+            let line = options_text(&s, &v);
+            assert_eq!(line_value(&s, &line), Some(v), "{line}");
+        }
+    }
 }
