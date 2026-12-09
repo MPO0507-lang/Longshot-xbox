@@ -48,12 +48,17 @@ inline uint64_t scene_key(uint64_t frame, uint32_t depth_id) {
     return (frame & 0xffffffffull) << 32 | depth_id;
 }
 
-/// Whether a camera's projection offset (its P[0][2], P[1][2] negated, as Camera::jitter holds them) is exactly one phase of
-/// the jitter the host puts on the scene's views (host/rx_backend.c hos_dlss_jitter_clip, game-core engine.rs add_jitter:
-/// P[0][2] += 2 * px / w for the Halton (2, 3) phase px), for a sequence of `phases` phases over a w x h scene: both axes the
-/// same phase. A projection the game or a mod's lens shifted on its own, or a view the hook leaves alone, is not one
-inline bool engine_jitter(const float jitter[2], uint32_t w, uint32_t h, uint32_t phases) {
+/// Whether the host put its jitter on this camera's view, for whichever temporal upscaler runs (DLSS, DLAA, FSR 3.1, FSR 4,
+/// XeSS, GSR 2: one jitter, its hook named for DLSS, which came first): its projection p (row major, as the uniform buffer
+/// holds it) is one the host's hook jitters (host/rx_backend.c hos_dlss_jitter_clip runs dlss_jitter_clip on it, with the wide ratio wide:
+/// perspective, 16:9 or that ratio; the jitter lanes do not enter that test), and its offset (P[0][2], P[1][2] negated, as
+/// Camera::jitter holds them) is exactly one phase of the host's sequence (game-core engine.rs add_jitter: P[0][2] += 2 * px
+/// / w for the Halton (2, 3) phase px) of `phases` phases over a w x h scene, both axes the same phase. A view the hook leaves
+/// alone, or a projection the game or a mod's lens shifted on its own, is not one
+inline bool engine_jitter(const float p[16], const float jitter[2], float wide, uint32_t w, uint32_t h, uint32_t phases) {
     if (!w || !h || !phases) return false;
+    float applied[2];
+    if (!dlss_jitter_clip(p, wide, 0, (int)phases, (float)w, (float)h, applied)) return false;   // (the hook's own test)
     const float px = -jitter[0] * (float)w * 0.5f, py = -jitter[1] * (float)h * 0.5f;   // (back to pixels)
     for (uint32_t f = 0; f < phases; f++) {
         float p[2];

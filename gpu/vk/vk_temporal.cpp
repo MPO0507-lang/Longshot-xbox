@@ -227,6 +227,7 @@ struct Engine {
 
 struct State {
     std::mutex mu;
+    uint64_t cam_takes = 0, tie_seen = 0;   // (cameras taken; the take the tie key was last published for)
     std::atomic<uint64_t> jittered_scene{0};   // (jitter_tie::scene_key of this frame's jittered scene depth, 0 none: read without mu)
     Engine engines[5];               // (DLSS, FSR 4, FSR 3.1, XeSS, GSR 2: engine_of)
     const TemporalEngine* drawing = nullptr;   // (the engine that drew last: another one starts a new history)
@@ -1100,6 +1101,7 @@ void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t he
     k.color = color0;
     k.valid = true;
     if (sharpen_only) return;
+    s.cam_takes++;   // (longshot: the tie bias's publish asks whether this draw took it, temporal_note_tie_scene)
     if (world) s.world_cam = k;
     if (reshade::depth_requested.load(std::memory_order_relaxed))
         s.reshade_depth = {depth, width, height, k.depth_gen, now};
@@ -1408,14 +1410,15 @@ bool temporal_scene_depth_is(const Texture* depth) {
     return depth && s.cam.valid && s.cam.depth == depth && s.cam.frame == texture_frame_no();
 }
 
-void temporal_note_tie_scene(const Texture* depth, uint32_t level, uint32_t layer) {
-    if (!depth) return;
+void temporal_note_tie_scene(const Texture* depth, uint32_t level, uint32_t layer, float wide) {
     const MkwVkJitter j = temporal_jitter_sample();   // (its own lock, not mu)
     State& s = st();
     std::lock_guard lk(s.mu);
+    if (s.cam_takes == s.tie_seen) return;   // (this draw did not take the scene camera: the key stays as the draw that did left it)
+    s.tie_seen = s.cam_takes;
     const uint64_t now = texture_frame_no();
-    if (!s.cam.valid || s.cam.depth != depth || s.cam.frame != now) return;   // (not the scene camera this draw's depth has)
-    const bool ours = level == 0 && layer == 0 && jitter_tie::engine_jitter(s.cam.jitter, j.width, j.height, j.phases);
+    const bool ours = depth && s.cam.valid && s.cam.depth == depth && s.cam.frame == now && level == 0 && layer == 0 &&
+                      jitter_tie::engine_jitter(s.cam.projection, s.cam.jitter, wide, j.width, j.height, j.phases);
     s.jittered_scene.store(ours ? jitter_tie::scene_key(now, depth->id) : 0, std::memory_order_release);
 }
 

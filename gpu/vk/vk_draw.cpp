@@ -7753,6 +7753,12 @@ bool tie_switch_on() {
     return on;
 }
 
+/// (longshot) The wide ratio the host's jitter hook tests a view's shape against (host/hos_main.c sets hos_aspect_ratio and
+/// hos_wide_ratio together; 0: 16:9 only), for the tie bias's publish
+float tie_wide() {
+    return host && host->aspect_ratio ? host->aspect_ratio() : 0.0f;
+}
+
 /// (longshot) Whether target i's blend reads what is under it (jitter_tie_bias.h's see-through draw): a written channel whose
 /// blend takes the destination as a factor or through MIN or MAX
 bool tie_reads_destination(const NvnState& s, const Targets& at, const Program& p, int i) {
@@ -11824,11 +11830,11 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             if (draw_overhead_lean::scene_draw_ubo_ready(s.ubo[0][0].addr, s.ubo[0][0].size)) {
                 if (temporal_scene_on) [[unlikely]] {
                     temporal_note_scene_draw(at.color[0], at.width, at.height, at.depth, s.ubo[0][0].addr, s.ubo[0][0].size);
-                    if (tie_switch_on()) temporal_note_tie_scene(at.depth, at.depth_level, at.depth_layer);
+                    if (tie_switch_on()) temporal_note_tie_scene(at.depth, at.depth_level, at.depth_layer, tie_wide());
                 }
                 if (fsr3_scene_on) [[unlikely]] {
                     fsr3_inputs::note_scene_draw(at.color[0], at.width, at.height, at.depth, s.ubo[0][0].addr, s.ubo[0][0].size);
-                    if (tie_switch_on()) fsr3_inputs::note_tie_scene(at.depth, at.depth_level, at.depth_layer);
+                    if (tie_switch_on()) fsr3_inputs::note_tie_scene(at.depth, at.depth_level, at.depth_layer, tie_wide());
                 }
                 if (upscale_route::wanted_fast() && route_scene_format(at.color[0]->format) && upscale_route::wanted()) [[unlikely]]
                     upscale_route::note_scene(at.width, at.height);
@@ -11856,8 +11862,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             temporal_note_scene_draw(at.color[0], at.width, at.height, at.depth, s.ubo[0][0].addr, s.ubo[0][0].size);
             fsr3_inputs::note_scene_draw(at.color[0], at.width, at.height, at.depth, s.ubo[0][0].addr, s.ubo[0][0].size);
             if (tie_switch_on()) {
-                temporal_note_tie_scene(at.depth, at.depth_level, at.depth_layer);
-                fsr3_inputs::note_tie_scene(at.depth, at.depth_level, at.depth_layer);
+                temporal_note_tie_scene(at.depth, at.depth_level, at.depth_layer, tie_wide());
+                fsr3_inputs::note_tie_scene(at.depth, at.depth_level, at.depth_layer, tie_wide());
             }
             if (route_leg && ubo_ok && route_scene_format(at.color[0]->format))
                 upscale_route::note_scene(at.width, at.height);
@@ -11865,8 +11871,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             temporal_note_scene_draw(at.color[0], at.width, at.height, at.depth, s.ubo[0][0].addr, s.ubo[0][0].size);
             fsr3_inputs::note_scene_draw(at.color[0], at.width, at.height, at.depth, s.ubo[0][0].addr, s.ubo[0][0].size);
             if (tie_switch_on()) {
-                temporal_note_tie_scene(at.depth, at.depth_level, at.depth_layer);
-                fsr3_inputs::note_tie_scene(at.depth, at.depth_level, at.depth_layer);
+                temporal_note_tie_scene(at.depth, at.depth_level, at.depth_layer, tie_wide());
+                fsr3_inputs::note_tie_scene(at.depth, at.depth_level, at.depth_layer, tie_wide());
             }
             if (upscale_route::wanted() && s.ubo[0][0].addr && s.ubo[0][0].size >= 0x230 && route_scene_format(at.color[0]->format))
                 upscale_route::note_scene(at.width, at.height);

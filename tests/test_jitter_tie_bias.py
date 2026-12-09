@@ -56,8 +56,8 @@ def check_glue(draw):
         raise SystemExit("dynamic_state must decide the tie bias before its fast path")
     # (each scene draw publishes its camera's answer after taking it, at each of the scene draw's three places; a draw reads
     # it in one load, no lock)
-    for call in ("temporal_note_tie_scene(at.depth, at.depth_level, at.depth_layer);",
-                 "fsr3_inputs::note_tie_scene(at.depth, at.depth_level, at.depth_layer);"):
+    for call in ("temporal_note_tie_scene(at.depth, at.depth_level, at.depth_layer, tie_wide());",
+                 "fsr3_inputs::note_tie_scene(at.depth, at.depth_level, at.depth_layer, tie_wide());"):
         if draw.count(call) != 3:
             raise SystemExit("the scene draws do not all publish the tie key (%r: %d of 3)" % (call, draw.count(call)))
     for path, name in ((VK / "vk_temporal.cpp", "bool temporal_scene_depth_jittered("),
@@ -106,15 +106,17 @@ enum { FC_DYN_FAST, FC_DYN_FULL, FC_DYN_CALLS };
 struct Texture { uint32_t id = 7; };
 uint64_t frame_no = 100;
 uint64_t texture_frame_no() { return frame_no; }
-struct Camera { bool valid = false; const Texture* depth = nullptr; uint64_t frame = 0; float jitter[2] = {0, 0}; };
+struct Camera {
+    bool valid = false; const Texture* depth = nullptr; uint64_t frame = 0; float jitter[2] = {0, 0}; float projection[16]{};
+};
 MkwVkJitter engine{};   // (what the chain hands out: 0 with Upscaler Off)
 // (the chain's scene camera, as temporal_note_scene_draw left it)
-struct State { std::mutex mu; Camera cam; std::atomic<uint64_t> jittered_scene{0}; } chain;
+struct State { std::mutex mu; Camera cam; uint64_t cam_takes = 0, tie_seen = 0; std::atomic<uint64_t> jittered_scene{0}; } chain;
 State& st() { return chain; }
 MkwVkJitter temporal_jitter_sample() { return engine; }
 """ + camera + r"""
 namespace fsr3_inputs {   // (FSR 3.1's own inputs: no camera here)
-struct State { std::mutex mu; Camera cam; std::atomic<uint64_t> jittered_scene{0}; } own;
+struct State { std::mutex mu; Camera cam; uint64_t cam_takes = 0, tie_seen = 0; std::atomic<uint64_t> jittered_scene{0}; } own;
 State& st() { return own; }
 MkwVkJitter jitter_sample() { return {}; }
 """ + camera3 + r"""
@@ -189,12 +191,17 @@ NvnState wall() {   // (the light wall's draw: alpha-blended, LESS_OR_EQUAL (NVN
                   NVN_BLEND_FUNC_ONE, NVN_BLEND_FUNC_ZERO, NVN_BLEND_EQUATION_ADD};
     return s;
 }
-// (a frame: the scene camera taken on scene_depth (level, layer) with the offset P[0][2], P[1][2] the views carry, then
-// published by the replay's own code as the scene draw does)
-void frame(float p02, float p12, uint32_t level = 0, uint32_t layer = 0) {
+// (a frame: the scene camera taken by a draw on scene_depth (level, layer), its view a perspective projection of the shape
+// ratio with the offset P[0][2], P[1][2] it carries, as temporal_note_scene_draw leaves it; then that draw publishes by the
+// replay's own code. wide: the host's wide ratio, 0 for 16:9 only)
+float wide = 0.0f;
+void frame(float p02, float p12, uint32_t level = 0, uint32_t layer = 0, float ratio = 16.0f / 9.0f) {
     frame_no++;
-    chain.cam = {true, &scene_depth, frame_no, {-p02, -p12}};
-    temporal_note_tie_scene(&scene_depth, level, layer);
+    chain.cam = {true, &scene_depth, frame_no, {-p02, -p12}, {}};
+    float* p = chain.cam.projection;
+    p[0] = 1.0f, p[5] = ratio, p[2] = p02, p[6] = p12, p[10] = -1.0f, p[11] = -0.2f, p[14] = -1.0f;
+    chain.cam_takes++;
+    temporal_note_tie_scene(&scene_depth, level, layer, wide);
 }
 float host_offset(int axis, unsigned f) {   // (the host's own jitter for phase f: dlss_jitter_clip's out)
     float px[2];
@@ -236,9 +243,23 @@ int main(int argc, char** argv) {
     frame(host_offset(0, 6), host_offset(1, 6));
     draw(wall(), at);
     CHECK(biased());                                // (a later phase of the sequence)
+    temporal_note_tie_scene(&scene_depth, 0, 1, wide);   // (a draw on layer 1 that did not take the camera: the key stays)
+    draw(wall(), at);
+    CHECK(biased());
     frame(host_offset(0, 6), host_offset(1, 6), 0, 1);
     draw(wall(), at);
-    CHECK(!biased());                               // (the scene on layer 1 of that depth: none for the draw on layer 0)
+    CHECK(!biased());                               // (the scene taken on layer 1 of that depth: none for the draw on layer 0)
+    temporal_note_tie_scene(&scene_depth, 0, 0, wide);   // (a draw on layer 0 that did not take it: no key from it)
+    draw(wall(), at);
+    CHECK(!biased());
+    frame(host_offset(0, 2), host_offset(1, 2), 0, 0, 21.0f / 9.0f);
+    draw(wall(), at);
+    CHECK(!biased());                               // (a 21:9 view the hook leaves alone at 16:9: not jittered)
+    wide = 21.0f / 9.0f;
+    frame(host_offset(0, 2), host_offset(1, 2), 0, 0, 21.0f / 9.0f);
+    draw(wall(), at);
+    CHECK(biased());                                // (the same view with the host's wide ratio 21:9: jittered)
+    wide = 0.0f;
     frame(host_offset(0, 1), host_offset(1, 1));
     engine = {};
     frame(host_offset(0, 1), host_offset(1, 1));
