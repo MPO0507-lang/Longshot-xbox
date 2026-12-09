@@ -681,4 +681,15 @@ mod tests {
         assert_eq!(job(t)["state"], "done");
         assert_eq!(job(t)["code"], "failed", "taken once");
     }
+
+    /// A job the main thread is stepping (a restart stopping or starting its mod, a live run starting) is still the
+    /// bridge's: `mod_job` answers it is waiting, not that it was let go.
+    #[test]
+    fn a_job_being_stepped_is_waiting_for_the_bridge() {
+        let t = ask(Kind::Restart, "me/held", None).unwrap();
+        let held = take(t).expect("the main thread's step holds it");
+        assert_eq!(job(t)["state"], "waiting", "a job being stepped is not let go");
+        drop(held);
+        lock().jobs.retain(|j| j.ticket != t);
+    }
 }
