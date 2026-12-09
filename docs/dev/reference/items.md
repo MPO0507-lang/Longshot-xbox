@@ -50,9 +50,13 @@ loaded, Link in play, no event, nothing loading) and its mod runs. A pouch conte
 
 A grant is queued, then given (the game took it since its last save: a save loaded or the game's next start puts it
 back to queued), then saved (the game saved after it: one with a key is kept so for ever, so the key stays known; one
-without is dropped). The queue is one file in the player's user folder, `longshot_mod_items.txt`, written whole at a
-frame's end when it changed, one line a grant: `<q|g|s> <count> <mod id> <item> <key>`. It is per mod, not per save
-slot.
+without is dropped). Each grant belongs to the save slot whose playthrough was loaded when it was made. The queue is one
+file per save tree, `longshot_mod_items.txt`, as each tree has slots of its own: a launcher profile's run keeps it in the
+profile's `saves/modstore/`, a mod's own save profile (`"saves": "separate"`, `save.flags`) in `.profiles/<profile>/` of
+the run's per-save store (that `modstore/`, or the user folder's), and a run with neither in the player's user folder,
+as before. No other run reads that one: an older Longshot kept every profile's grants there, and its grants of no slot
+would be given in whatever is played. It is written whole at a frame's end when it changed, one line a grant:
+`<q|g|s> <slot> <count> <mod id> <item> <key>` (the module doc of `game/crates/api/src/services/items.rs` has the rest).
 
 ## Showing a grant
 

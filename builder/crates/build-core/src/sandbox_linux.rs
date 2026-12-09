@@ -1475,11 +1475,15 @@ pub fn gather(
     // (the user folder's single files, files_rules::USER_FILES: the items journal made first; mouse_sens.txt a root
     // whether or not it is there: the game writes it (host/nn_hid.c, with HOS_MOUSE_SENS) only when it was asked to,
     // and an empty one made here would read as a sensitivity of 0 (its folder held, its name made by the stand-in's
-    // move))
+    // move). The items journal for a start with no profile alone: a profile's own is in its saves/modstore/ (a root
+    // written above), and the user folder's holds every profile's grants from before, which are not this profile's)
     for u in &i.user_dirs {
         for name in crate::files_rules::USER_FILES {
             let f = u.join(name);
             if name == "longshot_mod_items.txt" {
+                if i.save_dir.is_some() || profile.is_some() {
+                    continue;
+                }
                 prepare_file(&f, "");
             }
             i.writable_files.push(f);

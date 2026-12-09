@@ -362,9 +362,12 @@ pub(crate) fn plan_for(cmd: &std::process::Command, settings: Option<&Path>) -> 
     }
     prepare_file(mods_list.as_deref(), "{\n  \"mods\": []\n}\n");
     prepare_file(trust.as_deref(), "{\n  \"mods\": []\n}\n");
-    prepare_file(plan::items_file(user.as_deref()).as_deref(), "");
-
     let save_dir = saves_of(&env);
+    // (the user folder's items journal for a start with no profile alone: a profile's own is in its saves\modstore\,
+    // which the game writes, plan::has_saves)
+    if save_dir.is_none() && env.get("LONGSHOT_PROFILE").is_none() {
+        prepare_file(plan::items_file(user.as_deref()).as_deref(), "");
+    }
     if save_dir.as_deref().is_some_and(|s| share_root(s) > 0) {
         return Err(
             "the profile's saves folder is on a network share, which the AppContainer cannot reach (it has no \

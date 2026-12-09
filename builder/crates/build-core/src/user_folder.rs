@@ -145,8 +145,10 @@ pub fn user_of(
     Some(chosen)
 }
 
-/// What of the player's the game keeps in its user folder outside a profile's saves and settings.
-const CARRIED: [&str; 4] = ["longshot_mod_items.txt", "mouse_sens.txt", "recordings", "screenshots"];
+/// What of the player's the game keeps in its user folder outside a profile's saves and settings. Not the mods' grant
+/// queue (`longshot_mod_items.txt`): grants still to give, which a copy would give in both places (its grants of no slot
+/// in whatever either plays), and a profile's own is in its `saves/modstore/` (game/crates/api/src/services/items.rs).
+const CARRIED: [&str; 3] = ["mouse_sens.txt", "recordings", "screenshots"];
 
 /// The mark that [`carry_shared`] is done.
 const CARRIED_MARK: &str = ".copied-from-shared";

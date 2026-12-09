@@ -22,7 +22,13 @@
 //! no slot; the played playthrough saved into another slot copies its saved and given grants there (its given ones are
 //! queued again in the slot it came from, whose file does not have them), and its queued ones stay with that slot.
 //!
-//! The queue is one file in the player's user folder, `longshot_mod_items.txt`, written whole at a frame's end when it
+//! **Save trees.** Slots are numbered within one tree of saves, and each launcher profile, and each save profile of a
+//! mod's own, has a tree of its own: so the queue is one file per tree ([`journal_path`]), and a grant made in one
+//! profile's slot 4 is never given in another's slot 4. A run with neither keeps the user folder's file, as before; no
+//! other run reads that one, which held every profile's grants (an older Longshot's): its grants of no slot would be
+//! given in whatever is played.
+//!
+//! The queue is one file of its tree, `longshot_mod_items.txt`, written whole at a frame's end when it
 //! changed: one line a grant, `<q|g|s> <slot> <count> <mod id> <item> <key>`, the slot `-` for none, `*` for every slot
 //! and the key %-escaped and `-` for none. A line of five fields (an older file's, with no slot) reads as belonging to
 //! none, and a saved one with a key as known in every slot (`*`), so nothing granted before is granted twice in any slot.
@@ -61,7 +67,7 @@ pub const KEYED_PER_MOD: usize = 16_384;
 pub const GIVEN_GRACE_FRAMES: i64 = 600;
 /// Frames a grant waits after a full pouch took nothing of it.
 pub const FULL_RETRY_FRAMES: i64 = 300;
-/// The queue's file, in the user folder.
+/// The queue's file's name, in its save tree's folder ([`journal_path`]).
 pub const JOURNAL_NAME: &str = "longshot_mod_items.txt";
 /// The file's most bytes read.
 pub const JOURNAL_MAX: usize = GRANTS_MAX * 820;
@@ -379,6 +385,25 @@ impl game_core::items::Sink for Seen {
     }
 }
 
+/// The queue's file of a run whose mods' stores are at `storage_root` (`<user>/modstore`), its per-save stores at
+/// `save_root` when it keeps its saves in a launcher profile (`<saves>/modstore`), played in a mod's own save profile
+/// `save_profile` (its folder's name, `api::profiles`): one file per tree of saves, as grants are kept per slot
+/// ([module](self)). A mod's save profile's is in `.profiles/<it>/` of the run's per-save store (as its slots' data,
+/// `StorageConfig::save_profile`), a launcher profile's in its per-save store, and a run with neither keeps the user
+/// folder's, as before. `None`: `storage_root` has no parent (kept for this session only).
+pub(crate) fn journal_path(
+    storage_root: &std::path::Path,
+    save_root: Option<&std::path::Path>,
+    save_profile: Option<&str>,
+) -> Option<PathBuf> {
+    let store = match (save_root, save_profile) {
+        (None, None) => return storage_root.parent().map(|user| user.join(JOURNAL_NAME)),
+        (root, None) => root.unwrap_or(storage_root).to_path_buf(),
+        (root, Some(p)) => root.unwrap_or(storage_root).join(crate::profiles::DIR).join(p),
+    };
+    Some(store.join(JOURNAL_NAME))
+}
+
 impl ItemsService {
     /// The service, its queue kept in the file at `path` (`None`: this session only).
     pub(crate) fn with_path(path: Option<PathBuf>) -> Self {
@@ -428,7 +453,11 @@ impl ItemsService {
         if self.frozen {
             return;
         }
-        if !disk.write_atomic(path, format(&self.grants).as_bytes()) {
+        let text = format(&self.grants);
+        // (a save tree's folder made the first time: a mod's save profile's in the per-save store)
+        if !disk.write_atomic(path, text.as_bytes())
+            && !(path.parent().is_some_and(|d| disk.make_dirs(d)) && disk.write_atomic(path, text.as_bytes()))
+        {
             host_sys::log::error(&format!("items: {JOURNAL_NAME} could not be written: the mods' grants may be lost"));
         }
     }

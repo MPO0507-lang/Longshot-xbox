@@ -315,7 +315,14 @@ pub fn game_subdir(leaf: &str, organized: bool) -> String {
     }
 }
 
-/// The mods' items journal in the user folder.
+/// Whether the start has a launcher profile's saves folder ([`Input::save_dir`]), so its mods' items journal is the
+/// profile's own, in its `saves\modstore\` (game/crates/api/src/services/items.rs): the user folder's is then neither
+/// granted nor made. One that is no whole path counts too (it is dropped, and the game does not start).
+pub fn has_saves(input: &Input) -> bool {
+    input.save_dir.as_deref().is_some_and(|s| !s.is_empty())
+}
+
+/// The mods' items journal in the user folder: a start's with no launcher profile alone ([`has_saves`]).
 pub fn items_file(user_dir: Option<&str>) -> Option<String> {
     let u = user_dir.filter(|u| !u.is_empty())?;
     let mut n = u.len();
@@ -425,9 +432,13 @@ pub fn plan(input: &Input) -> (bool, Grants) {
         "the profile's trust.json, read (the builder writes it)",
     );
     // (the user folder's single files, files_rules::USER_FILES; none in the game folder: the game writes no
-    // language.txt, it reads one a build from before left, with the game folder)
+    // language.txt, it reads one a build from before left, with the game folder. Not the items journal for a profile's
+    // start: its own is in its saves\modstore\, and the user folder's holds every profile's grants from before)
     if let Some(user) = i.user_dir.as_deref().and_then(path_norm) {
         for name in crate::files_rules::USER_FILES {
+            if name == ITEMS_NAME && has_saves(i) {
+                continue;
+            }
             p.add_in(
                 i,
                 Some(user.as_str()),

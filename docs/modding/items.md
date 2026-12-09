@@ -77,8 +77,10 @@ is not an item's name is `UnknownNameError`; a count or key out of range `Argume
 
 - The grant **waits in the mod's queue** and is given at the next frame where the game can take an item: in play, not
   in a cutscene, not loading. One is given a frame.
-- The queue is **kept on the PC** (`longshot_mod_items.txt` in the user folder), so a crash or a quit does not lose a
-  grant: the next session gives it.
+- The queue is **kept on the PC**, beside the saves it is for (`longshot_mod_items.txt`: in a launcher profile's
+  `saves/modstore/`, else in the user folder), so a crash or a quit does not lose a grant: the next session gives it.
+  Each launcher profile, and each save profile of a mod's own, has a queue of its own: a grant made in one is never
+  given in another's saves.
 - **A key makes a grant once only.** With a key, a second `grant` with the same key does nothing and settles `known`,
   in this session and later ones. A multiworld client uses the server's item index (or the sender and the location) as
   the key, and can then grant everything the server sends after a reconnect without counting.
