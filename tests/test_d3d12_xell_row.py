@@ -8,7 +8,8 @@ XeSS Frame Generation runs, which paces its frames through XeLL. It checks:
 - the capability: LS_CAP_XELL in game/settings_caps.h, and "xell" at that bit's place in both of the game's lists of the
   capabilities' names (host-sys CAP_NAMES, api CAPABILITIES), so the declaration's "needs" reads that bit;
 - the back end: d3d_caps.cpp sets LS_CAP_XELL where Intel's libxell.dll is found, and while XeSS-FG runs locks
-  intel_xell with the reason xefg_keeps_xell, which the game words (renderer_reasons.rs); d3d_settings.cpp reads the row
+  intel_xell with the reason xefg_keeps_xell, which the game words (renderer_reasons.rs), the row reading On meanwhile
+  (fgMaker 5, or 6 paused); d3d_settings.cpp reads the row
   as the run started, which d3d_present.cpp's XeLL start takes.
 
     python -I -B tests/test_d3d12_xell_row.py
@@ -39,7 +40,9 @@ def main():
         for line, why in ((r'^type = "choice"$', "a choice"), (r'^options = \["Off", "On"\]$', "Off and On"),
                           (r'^needs = "xell"$', 'shown by the xell capability (needs = "xell")'),
                           (r"^restart = true$", "applied at the next start (restart = true)"),
-                          (r'^abi = \[[^\]]*"renderer"', "read by the renderer (abi)")):
+                          (r'^abi = \[[^\]]*"renderer"', "read by the renderer (abi)"),
+                          (r'\{ when = "value == 0 && \(status\.fgMaker == 5 \|\| status\.fgMaker == 6\)", text = "On" \}',
+                           "reads On while XeSS-FG keeps it on (fgMaker 5, or 6 paused), as the Reflex row under Streamline")):
             need(re.search(line, row, re.M), "intel_xell: " + why)
 
     caps = text("game/settings_caps.h")
@@ -55,6 +58,8 @@ def main():
              "%s %s: \"xell\" is not at LS_CAP_XELL's place (%d)" % (rel, name, bit))
 
     d3d_caps = text("gpu/d3d12/d3d_caps.cpp")
+    need("out->fg_maker = xefg_making() ? 5 : xefg_state() == 1 ? 6 : 0;" in d3d_caps,
+         "d3d_caps.cpp does not report XeSS-FG as the frame maker (5 making, 6 paused) for the row's text")
     need(re.search(r'if \(intel_library_found\("libxell\.dll"\)\) bits \|= LS_CAP_XELL;', d3d_caps),
          "d3d_caps.cpp does not offer XeLL where Intel's libxell.dll is found")
     lock = re.search(r"if \(xefg_state\(\) == 1\) \{(.*?)\n    \}", d3d_caps, re.S)

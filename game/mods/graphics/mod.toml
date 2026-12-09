@@ -97,6 +97,7 @@ place = { tab = "display", section = "output", order = 30 }
 id = "frame_generation"
 hintWhen = [
   { when = "value == 1 && fg.running == 1 && bit(status.fgBits, 32)", text = "NVIDIA DLSS Frame Generation at the highest fixed multiplier the display shows at the game's frame rate cap, each frame at its own time." },
+  { when = "value > 0 && status.fgMaker == 6", text = "XeSS FG paused: it makes its frames from Intel XeSS's gameplay picture, which the menus, movies and loading screens do not draw, so only the game's own frames show." },
   { when = "value > 0 && status.fgNote == 1", text = "XeSS Frame Generation makes its frames from Intel XeSS's depth and motion: choose Intel XeSS on the Upscaler row. Only the game's own frames show now." },
   { when = "value > 0 && status.fgNote == 2", text = "XeSS Frame Generation did not start on this GPU (the log says why): only the game's own frames show." },
   { when = "value == 1 && status.fgNote == 3", text = "One made frame between each two of the game's: XeSS Frame Generation makes a fixed number." },
@@ -351,6 +352,9 @@ place = { tab = "display", section = "output", order = 50 }
 
 [[settings]]
 id = "intel_xell"
+textWhen = [
+  { when = "value == 0 && (status.fgMaker == 5 || status.fgMaker == 6)", text = "On" },
+]
 type = "choice"
 options = ["Off", "On"]
 hints = ["The game as without it.", "Each frame starts as late as the GPU allows, for less input delay. Applies at the next start."]

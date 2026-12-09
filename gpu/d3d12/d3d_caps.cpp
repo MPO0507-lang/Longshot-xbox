@@ -104,7 +104,9 @@ int status_fill(LsRendererStatus* out) {
     out->input_held = ui_modal() ? 1 : 0;
     out->dynres_scale = 10000;
     out->fg_running = (uint8_t)std::clamp(xefg_making() ? options_framegen() + 1 : 0, 0, 8);
-    out->fg_maker = xefg_making() ? 5 : 0;   // (game/settings_caps.h: 5 Intel XeSS-FG)
+    // (game/settings_caps.h: 5 Intel XeSS-FG making frames; 6 started and paused (the Insert menu open, no gameplay picture),
+    //  as the Vulkan back end's 4, DLSS paused: XeLL's row reads On through both, as XeSS-FG keeps it on)
+    out->fg_maker = xefg_making() ? 5 : xefg_state() == 1 ? 6 : 0;
     // (the row's line, as #2040's framegen_note_for gave it: fg_note_for, d3d_options.h)
     out->fg_note = (uint8_t)fg_note_for(settings_now().frame_generation, xefg_state(), options_xess() && temporal_xess_runs());
     // (XeSS-FG starts with the run or not at all: the row turned on or off waits for the next start)
