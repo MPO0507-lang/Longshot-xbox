@@ -152,6 +152,56 @@ fn the_aim_turns_by_the_mouse_and_takes_it_from_the_stick() {
 }
 
 #[test]
+fn a_mods_turn_moves_the_aim_while_the_game_aims_with_the_mouse_on_or_off() {
+    let mut t = T::new();
+    page(NODE);
+    page(SH);
+    aim_node(NODE, SH);
+    putf(NODE + 0x194, 10.0);
+    putf(NODE + 0x18c, 10.0);
+    putf(NODE + 0x190, 30.0);
+    putf(SH + 0x52c, 30.0);
+    t.h.clock_ns += 1_000_000_000;
+    assert!(!t.look.mod_turn(&mut t.h, 2.0, 1.0), "the game does not aim yet: dropped");
+    t.aim(NODE);
+    assert!(near(getf(NODE + 0x194), 10.0) && near(getf(SH + 0x52c), 30.0), "nothing waited");
+    t.h.clock_ns += FRAME_NS;
+    assert!(t.look.mod_turn(&mut t.h, 2.0, 1.0));
+    assert!(t.look.mod_turn(&mut t.h, 1.0, 0.0), "two turns add up");
+    t.aim(NODE);
+    assert!(near(getf(NODE + 0x194), 7.0) && near(getf(NODE + 0x18c), 7.0), "up: the pitch falls");
+    assert!(near(getf(SH + 0x52c), 29.0) && near(getf(NODE + 0x190), 29.0), "right: the yaw falls");
+    t.aim(NODE);
+    assert!(near(getf(NODE + 0x194), 7.0) && near(getf(SH + 0x52c), 29.0), "taken once");
+    // (the game's limits, and at most MOD_TURN_MAX waiting)
+    t.h.clock_ns += FRAME_NS;
+    assert!(t.look.mod_turn(&mut t.h, 500.0, 0.0));
+    t.aim(NODE);
+    assert!(near(getf(NODE + 0x194), 7.0 - super::super::nodes::MOD_TURN_MAX), "held to the most a turn waits with");
+    assert!(t.look.mod_turn(&mut t.h, 45.0, 0.0));
+    t.aim(NODE);
+    assert!(near(getf(NODE + 0x194), -60.0) && near(getf(NODE + 0x18c), -60.0), "the aim's limit");
+    // (the mouse camera off, or the stick's: a mod's turn still moves the aim)
+    t.h.native = false;
+    putf(NODE + 0x194, 0.0);
+    putf(NODE + 0x18c, 0.0);
+    assert!(t.look.mod_turn(&mut t.h, -3.0, -2.0));
+    t.aim(NODE);
+    assert!(near(getf(NODE + 0x194), 3.0) && near(getf(SH + 0x52c), 31.0), "down and left, the mouse off");
+    // (the game takes no turn now: dropped, not kept for later)
+    fake::write_u64(SH + 0x218, 1 << 30);
+    assert!(t.look.mod_turn(&mut t.h, 5.0, 5.0));
+    t.aim(NODE);
+    fake::write_u64(SH + 0x218, 0);
+    t.aim(NODE);
+    assert!(near(getf(NODE + 0x194), 3.0) && near(getf(SH + 0x52c), 31.0), "dropped");
+    // (the aim ended: dropped)
+    t.h.clock_ns += super::super::nodes::MOD_TURN_LIVE_NS;
+    assert!(!t.look.mod_turn(&mut t.h, 1.0, 0.0));
+    assert!(!t.look.mod_turn(&mut t.h, f32::NAN, 0.0));
+}
+
+#[test]
 fn the_aim_begins_at_the_views_pitch_and_the_follow_camera_keeps_its_view() {
     const N2: u64 = 0x9103_0040;
     const S2: u64 = 0x9104_0000;

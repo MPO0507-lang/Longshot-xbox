@@ -8,7 +8,7 @@ member; [`photo-mode`](examples/photo-mode) is a worked example. How it works in
 | Permission | Allows |
 |---|---|
 | `state.read` | `camera.state()` |
-| `camera.write` | `camera.override()` and its handle's setters, `camera.setFovScale()`, `game.pause()`, `longshot/ui`'s `hideGameHud()` |
+| `camera.write` | `camera.override()` and its handle's setters, `camera.setFovScale()`, `camera.turnAim()`, `game.pause()`, `longshot/ui`'s `hideGameHud()` |
 
 ## Reading the camera
 
@@ -42,6 +42,23 @@ kept within 5 to 140 degrees (before a screen narrower than 16:9 adds to it). On
 cutscene's or a conversation's camera keeps its own angle, and so do portraits, reflections and the UI. The game's own
 lens applies it, with no script running there, and `state().fov` reads the angle after it. An override with a `fov` sets
 the angle in its place. The built-in Field of view setting (`game/mods/fov`) is this call and a slider.
+
+## Turning the aim: camera.turnAim
+
+```js
+import camera from "longshot/camera";
+
+camera.turnAim(1.5, 0.3);            // a bow's kick: 1.5 degrees up, 0.3 to the right
+```
+
+`turnAim(up, right)` turns the game's aim (the bow, the slingshot, the hookshot, first person) by those degrees (-45 to
+45 each), added at its next update to what the mouse and the stick turn it by, where the native mouse look turns it
+(`camera.aim`): the view and the shot follow, as they follow the player's own turn, and the aim's own limits hold (its
+pitch stops where the player's would). It works with the mouse look on or off, and with a controller. It is taken only
+while the game aims: it returns false, and nothing waits for a later aim, when no aim is drawn, while the aim is locked
+on (Z-targeting's aim is another node), or while the game takes no turn. Turns made before the aim's next update add
+up, to 45 degrees each way. It takes no claim: every mod's turns add. A recoil is a kick a shot and the player's own
+turn back (or the mod's, a little each frame after).
 
 ## Setting the view: camera.override
 

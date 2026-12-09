@@ -550,6 +550,13 @@ pub fn aim(node: u64) {
     look().aim(&mut Live, node);
 }
 
+/// A mod's turn of the aim (`longshot/camera`'s `turnAim`): `up` and `right` degrees added at the aim's next update,
+/// as the mouse turns it. False when the game does not aim now (the turn is dropped).
+#[must_use]
+pub fn turn_aim(up: f32, right: f32) -> bool {
+    look().mod_turn(&mut Live, up, right)
+}
+
 /// `camera.turnYaw`'s (`axis` 0) and `camera.turnPitch`'s (1) call: the degrees to add to the stick's turn of this
 /// frame (exactly 0 with nothing to add).
 #[must_use]

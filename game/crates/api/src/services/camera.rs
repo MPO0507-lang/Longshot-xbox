@@ -135,6 +135,9 @@ struct Followed {
 /// A field-of-view factor, the least and the most (`setFovScale`).
 pub const FOV_SCALE_RANGE: core::ops::RangeInclusive<f64> = 0.1..=10.0;
 
+/// An aim's turn, each way, the most (`turnAim`, degrees).
+pub const TURN_AIM_MAX: f64 = 45.0;
+
 /// A colliding rig's eye is kept this far (metres) in front of what its ray hit ...
 pub const COLLIDE_CLEARANCE: f64 = 0.2;
 /// ... and at least this far from its pivot.
@@ -979,6 +982,18 @@ impl CameraApi for Services {
         Ok(())
     }
 
+    fn turn_aim(&self, cx: &mut CallCx<'_>, up: f64, right: f64) -> ApiResult<bool> {
+        cx.main()?;
+        let within = |d: f64| d.is_finite() && d.abs() <= TURN_AIM_MAX;
+        if !(within(up) && within(right)) {
+            return Err(ApiError::argument(format!(
+                "an aim's turn is -{TURN_AIM_MAX} to {TURN_AIM_MAX} degrees each way, given up {up} and right {right}"
+            )));
+        }
+        #[allow(clippy::cast_possible_truncation, reason = "within 45 degrees: an f32 holds it")]
+        Ok(game_core::camera::mouse::turn_aim(up as f32, right as f32))
+    }
+
     fn state(&self, _cx: &mut CallCx<'_>) -> ApiResult<Option<CameraState>> {
         let mut c = self.camera.borrow_mut();
         let Some(v) = c.read_view() else { return Ok(None) };
@@ -1295,6 +1310,24 @@ mod tests {
         assert!(s.camera.borrow().fov_scales.is_empty());
         s.mod_stopped(&main, &a);
         assert_eq!(game_core::camera::lens::scale(), 1.0);
+    }
+
+    #[test]
+    fn an_aims_turn_is_held_to_45_degrees_and_not_taken_while_the_game_does_not_aim() {
+        let main = MainThread::for_tests();
+        let mut s = Services::for_tests(Arc::new(MemDisk::new()));
+        let a = ModId::new("a/x");
+        let json =
+            format!("{{\"id\":\"{a}\",\"name\":\"X\",\"version\":\"1.0.0\",\"permissions\":[\"camera.write\"]}}");
+        let m = Arc::new(parse(json.as_bytes(), Reader::Player).unwrap());
+        s.mod_starting(&main, &a, &m, &Grants::from_names(["camera.write"]), true);
+        let mut h = Host(Arc::default());
+        let mut cx = CallCx::on_main(&main, &a, &mut h);
+        assert!(!CameraApi::turn_aim(&s, &mut cx, 2.0, -1.0).unwrap(), "no aim: not taken");
+        for (up, right) in [(45.5, 0.0), (0.0, -46.0), (f64::NAN, 0.0), (0.0, f64::INFINITY)] {
+            let e = CameraApi::turn_aim(&s, &mut cx, up, right).expect_err("out of range");
+            assert_eq!(e.class, ErrorClass::Argument, "{up} {right}");
+        }
     }
 
     #[test]

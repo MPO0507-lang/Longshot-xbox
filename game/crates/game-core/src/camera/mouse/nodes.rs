@@ -64,6 +64,10 @@ pub(super) const TRACE_UPDATES: u32 = 40;
 const TURN_KEEP_NS: i64 = 100_000_000;
 /// The aiming nodes logged as turning with the mouse, at most.
 const AIMS_SAID: u32 = 8;
+/// A mod's turn of the aim (`camera.turnAim`) is taken while the aim updated within this: the game aims now.
+pub(super) const MOD_TURN_LIVE_NS: i64 = 150_000_000;
+/// The most a mod's turns waiting for the aim's next update add up to, each way (degrees).
+pub(super) const MOD_TURN_MAX: f32 = 45.0;
 
 /// Where the aim last looked, for the follow camera to start from when the aim ends.
 #[derive(Debug, Clone, Copy)]
@@ -144,6 +148,10 @@ pub(super) struct Nodes {
     turn_applied: u64,
     /// The lock-on node and its mode last seen (for the log).
     lock_on: Option<(u64, i32)>,
+    /// The aiming node's update last ran then, whatever takes the mouse (a mod's turn is taken only while it runs).
+    pub(super) mod_aim_ns: Option<i64>,
+    /// The mods' turns of the aim waiting for its next update: degrees up and to the right (`camera.turnAim`).
+    pub(super) mod_turn: (f32, f32),
 }
 
 impl Nodes {
@@ -164,6 +172,8 @@ impl Nodes {
             latch: Latch::new(),
             turn_applied: 0,
             lock_on: None,
+            mod_aim_ns: None,
+            mod_turn: (0.0, 0.0),
         }
     }
 }
@@ -260,7 +270,13 @@ pub(super) fn view_pitch(shared: u64) -> Option<f32> {
 impl MouseLook {
     /// `camera.aim`: the aiming node at `node`, on the game's thread, once a frame while the game aims.
     pub(super) fn aim(&mut self, h: &mut impl Host, node: u64) {
-        if node == 0 || !natives(h) || !h.nodes_free() {
+        if node == 0 {
+            return;
+        }
+        // (a mod's turn first, whatever moves the aim: the mouse, the stick or the motion aim)
+        self.nodes.mod_aim_ns = Some(h.now());
+        self.mod_turn_apply(node);
+        if !natives(h) || !h.nodes_free() {
             return;
         }
         let Some(shared) = layout::SHARED.read_ptr(node) else { return };
@@ -334,6 +350,59 @@ impl MouseLook {
                 f64::from(y)
             ));
         }
+    }
+
+    /// A mod's turn of the aim (`camera.turnAim`): `up` and `right` degrees, added at the aim's next update to what the
+    /// mouse and the stick turn it by. Taken only while the game aims (the aiming node updated within
+    /// [`MOD_TURN_LIVE_NS`]); turns waiting add up, to [`MOD_TURN_MAX`] each way. True when it is taken.
+    pub(super) fn mod_turn(&mut self, h: &mut impl Host, up: f32, right: f32) -> bool {
+        if !(up.is_finite() && right.is_finite()) {
+            return false;
+        }
+        let live = self.nodes.mod_aim_ns.is_some_and(|at| h.now() - at < MOD_TURN_LIVE_NS);
+        if !live {
+            self.nodes.mod_turn = (0.0, 0.0);
+            return false;
+        }
+        let (u, r) = self.nodes.mod_turn;
+        self.nodes.mod_turn =
+            (clamp(u + up, -MOD_TURN_MAX, MOD_TURN_MAX), clamp(r + right, -MOD_TURN_MAX, MOD_TURN_MAX));
+        true
+    }
+
+    /// The mods' turns waiting, added to the aiming node at `node` as the mouse's are (its pitch and the pitch's goal
+    /// within the game's limits, the shared yaw and the yaw's goal), and taken away. Dropped when the node is not one
+    /// this build's offsets are for, or the game takes no turn now.
+    fn mod_turn_apply(&mut self, node: u64) {
+        let (up, right) = core::mem::take(&mut self.nodes.mod_turn);
+        if up == 0.0 && right == 0.0 {
+            return;
+        }
+        let Some(shared) = layout::SHARED.read_ptr(node) else { return };
+        let (Some(pitch), Some(pitch_goal), Some(yaw_goal), Some(yaw)) = (
+            layout::AIM_PITCH.read(node),
+            layout::AIM_PITCH_GOAL.read(node),
+            layout::AIM_YAW_GOAL.read(node),
+            layout::SHARED_YAW.read(shared),
+        ) else {
+            return;
+        };
+        if !(pitch.is_finite() && pitch_goal.is_finite() && yaw_goal.is_finite() && yaw.is_finite())
+            || pitch.abs() > 180.0
+            || yaw.abs() > 360.0
+            || layout::SHARED_FLAGS.read(shared).is_some_and(|f| f & layout::SHARED_NO_INPUT != 0)
+        {
+            return;
+        }
+        let (mut lo, mut hi) = pair(node, layout::AIM_LIMITS);
+        if !(lo.is_finite() && hi.is_finite() && lo < hi && lo >= -90.0 && hi <= 90.0) {
+            (lo, hi) = (-90.0, 90.0);
+        }
+        // (the pitch rises as the aim goes down, and the yaw falls as it goes right: the mouse's signs)
+        let _ = layout::AIM_PITCH.write(node, clamp(pitch - up, lo, hi));
+        let _ = layout::AIM_PITCH_GOAL.write(node, clamp(pitch_goal - up, lo, hi));
+        let _ = layout::SHARED_YAW.write(shared, wrap180(yaw - right));
+        let _ = layout::AIM_YAW_GOAL.write(node, wrap180(yaw_goal - right));
     }
 
     /// The aim's first update: what the follow camera's pitch differs from the view's by (for the aim's end), and the

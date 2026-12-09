@@ -210,6 +210,7 @@ fn sites_of(name: &str) -> &'static [&'static str] {
         "items.checked" | "items.grant" | "items.pending" | "items.remove" => &["items.pouchAdd"],
         "items.granted" => &["items.pouchAdded"],
         "camera.override.near" | "camera.setFovScale" => &["camera.lens"],
+        "camera.turnAim" => &["camera.aim"],
         "camera.override.drivePlayerFacing" => &["camera.update"],
         "camera.override.roll" => &["camera.view"],
         "camera.override.lens" => &["camera.lens", "jitter.viewRows", "jitter.viewRowX", "jitter.viewRowY"],
@@ -408,6 +409,8 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "camera" | "camera.state" | "camera.state.fov" | "camera.override" => state_has(st::MODE),
         // (the core's lens: through camera.lens, above)
         "camera.setFovScale" => state_has(st::MODE),
+        // (the core's mouse look, at the aim's site: camera.aim, above)
+        "camera.turnAim" => state_has(st::MODE),
         // (a rig's options: each through its site, above)
         "camera.override.near" => state_has(st::MODE),
         // (the view site writes a rolled view's matrix; the lens is put on the projection's rows at the jitter sites)
