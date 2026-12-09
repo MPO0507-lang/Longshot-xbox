@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use super::{Env, perform};
 use crate::net::{FakeNet, FakeRepo};
 use crate::ops::{
-    Caller, DetailsArgs, GcArgs, InstalledArgs, Op, OpError, PathArgs, Pick, RemoveArgs, SearchArgs, SourceAdd,
-    SourceOrder, SourceUrl, SourcesArgs,
+    Caller, DetailsArgs, GcArgs, InstalledArgs, Op, OpError, PathArgs, Pick, PinArgs, RemoveArgs, SearchArgs,
+    SourceAdd, SourceOrder, SourceUrl, SourcesArgs,
 };
 use crate::profile::{Pin, Profile};
 use crate::repo::tests::{keys, sign};
@@ -731,7 +731,8 @@ fn a_dependency_installed_too_old_is_named_and_keeps_its_trust() {
     let ids: Vec<&str> = p["plan"].as_array().unwrap().iter().filter_map(|s| s["id"].as_str()).collect();
     assert_eq!(ids, ["a/app"], "{p}");
     assert_eq!(p["missing"][0]["id"], "a/lib", "{p}");
-    assert!(p["missing"][0]["why"].as_str().is_some_and(|w| w.contains("mod update a/lib")), "{p}");
+    // (the update named takes a release the dependency takes, not the newest whatever it is)
+    assert!(p["missing"][0]["why"].as_str().is_some_and(|w| w.contains("`mod update a/lib --version 1.2.0`")), "{p}");
     let e = w.op(Caller::Cli, pick("a/app", None, false)).unwrap_err();
     assert_eq!(e.code, "not_found", "{}", e.text);
     assert!(e.text.contains("1.0.0 is installed"), "{}", e.text);
@@ -742,6 +743,42 @@ fn a_dependency_installed_too_old_is_named_and_keeps_its_trust() {
         Some(accepted),
         "what the player accepted for it is kept"
     );
+}
+
+/// The release a dependency at a version it does not take is told to move to is one its range takes, not the newest
+/// (here older than the one installed), and a pinned one is told to `mod pin` it there.
+#[test]
+fn a_dependency_it_does_not_take_is_told_the_release_that_fits() {
+    let w = World::new("deps-advice");
+    let lib = mod_files("a/lib", "1.2.0", "");
+    let lib3 = mod_files("a/lib", "3.0.0", "");
+    let mut app = mod_files("a/app", "1.0.0", "");
+    app[1].1 = crate::testing::toml_of(
+        r#"{"id": "a/app", "name": "a/app", "version": "1.0.0", "dependencies": ["a/lib<2.0.0"]}"#,
+    )
+    .into_bytes();
+    w.net.serve("https://cdn.example/lib.lsmod", lsmod(&borrowed(&lib)));
+    w.net.serve("https://cdn.example/lib3.lsmod", lsmod(&borrowed(&lib3)));
+    w.net.serve("https://cdn.example/app.lsmod", lsmod(&borrowed(&app)));
+    let mods = json!([
+        {"id": "a/lib", "releases": [release("1.2.0", &hash(&lib), "https://cdn.example/lib.lsmod"),
+                                     release("3.0.0", &hash(&lib3), "https://cdn.example/lib3.lsmod"),
+                                     release("3.1.0", &"3".repeat(64), "https://cdn.example/lib31.lsmod")]},
+        {"id": "a/app", "releases": [{"version": "1.0.0", "api": 1, "sha256": hash(&app), "size": 1,
+            "dependencies": ["a/lib<2.0.0"], "files": [{"url": "https://cdn.example/app.lsmod"}]}]},
+    ]);
+    w.serve_repo("https://site.example/longshot-repo.json", 1, &mods);
+    w.add("https://site.example/longshot-repo.json");
+    let pick = |id: &str, version: Option<&str>, plan: bool| {
+        Op::Install(Pick { id: id.into(), source: None, version: version.map(Into::into), sha256: None, plan })
+    };
+    w.cli(pick("a/lib", Some("3.0.0"), false));
+    let why = |p: &Value| p["missing"][0]["why"].as_str().unwrap_or_default().to_owned();
+    let p = w.cli(pick("a/app", None, true));
+    assert!(why(&p).contains("`mod update a/lib --version 1.2.0`"), "{p}");
+    w.cli(Op::Pin(PinArgs { id: "a/lib".into(), version: "3.0.0".into() }));
+    let p = w.cli(pick("a/app", None, true));
+    assert!(why(&p).contains("pinned: `mod pin a/lib 1.2.0`"), "{p}");
 }
 
 /// A single git mod's tag named as another version than its `mod.toml` says is not offered: its install would always
@@ -763,6 +800,18 @@ fn a_git_tag_named_as_another_version_than_its_manifest_is_no_release() {
     assert_eq!(versions, ["1.0.0"], "{d}");
     let r = w.cli(Op::Install(Pick { id: "o/hud".into(), source: None, version: None, sha256: None, plan: false }));
     assert_eq!(r["version"], "1.0.0");
+
+    // (a listing kept from before, which offered the tag under its name, offers it no longer, with no fetch)
+    let sources = w.b.cache.path().join("mods").join("sources");
+    let file = std::fs::read_dir(&sources).unwrap().next().unwrap().unwrap().path().join("listing.json");
+    let mut l: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let mut old = l["commits"].as_object().unwrap().values().find(|r| r["version"] == "1.1.0").unwrap().clone();
+    old["version"] = json!("1.2.0");
+    l["mods"][0]["releases"].as_array_mut().unwrap().insert(0, old);
+    std::fs::write(&file, serde_json::to_vec(&l).unwrap()).unwrap();
+    let d = w.cli(Op::Details(DetailsArgs { id: "o/hud".into(), source: None }));
+    let versions: Vec<&str> = d["versions"].as_array().unwrap().iter().filter_map(|v| v["version"].as_str()).collect();
+    assert_eq!(versions, ["1.0.0"], "{d}");
 }
 
 #[test]

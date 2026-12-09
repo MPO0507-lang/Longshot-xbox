@@ -349,7 +349,8 @@ build will find:
 - **found with a longer signature**: with `--from` (the image of a build the site has an entry for), its code there,
   its signature's words then the words after them, up to 16, finds it once and its guards hold: written as the new
   entry's signature;
-- **needs a person**: not there, or there several times.
+- **needs a person**: not there, there several times, or found once where a guard differs (its function changed);
+  `--write` still writes the entries of the other sites found.
 
 A row that names one of the game's own sites is the game's table's to find, and left out. Nothing is sent anywhere;
 the suggestion's words are your build's, so check them before you publish them. `--json` prints the result; the

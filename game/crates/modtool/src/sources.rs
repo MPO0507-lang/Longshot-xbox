@@ -685,10 +685,20 @@ impl Place {
     /// A source's last listing (an empty one when it has none).
     #[must_use]
     pub fn listing(&self, s: &Source) -> Listing {
-        std::fs::read(self.dir_of(s).join("listing.json"))
+        let mut l: Listing = std::fs::read(self.dir_of(s).join("listing.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // (a single git mod's listing fetched before a tag named as another version than its mod.toml was left out:
+        // such a release, whose commit's mod.toml says another version, left out here too)
+        let Listing { mods, commits, .. } = &mut l;
+        for m in mods {
+            m.releases.retain(|r| {
+                r.prerelease
+                    || r.git.as_ref().and_then(|g| commits.get(&g.commit)).is_none_or(|c| c.version == r.version)
+            });
+        }
+        l
     }
 
     /// A source's listing written.

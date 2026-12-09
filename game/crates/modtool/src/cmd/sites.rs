@@ -16,9 +16,9 @@
 //!   `--to` build's code once and its guards hold: its function there, which `--write` writes as the build's entry
 //!   (with the other entry's offset, signature and guards when the signature was that entry's);
 //! - else, with `--from` (the image of a build the site has an entry for), its code there grown into a longer signature,
-//!   the words after its signature in that build, up to [`sites::MAX_WORDS`], when that finds it once: written as the
-//!   entry's own signature;
-//! - else for a person: not there, or there several times.
+//!   the words after its signature in that build, up to [`sites::MAX_WORDS`], when that finds it once and its guards
+//!   hold: written as the entry's own signature;
+//! - else for a person: not there, there several times, or found once where a guard differs.
 //!
 //! The result (`--output json`, and `--json`'s text): `{"build", "sites": [{"name", "ok", "function", "why",
 //! "suggest": {"signature", "function"} | null}]}`. The command fails when a site is not found.

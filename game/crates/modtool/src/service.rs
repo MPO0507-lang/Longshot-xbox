@@ -1016,12 +1016,37 @@ fn plan(env: &Env<'_, '_>, first: Step) -> (Vec<Step>, Vec<Value>) {
             if d.is_longshot() || !d.kind.needs() || has(&d.id, &d) {
                 continue;
             }
-            // (in the profile at a version it does not take: an update's to move, not an install over it)
-            if let Some(Pin::Source { version, .. }) =
-                entries.iter().find(|e| e.id() == d.id).and_then(profile::Entry::pin)
+            // (the newest release that the dependency takes listed by `source`, else a configured source)
+            let taking = |source: Option<&str>| {
+                find(env, &d.id, source).ok().and_then(|o| {
+                    let release =
+                        o.m.releases
+                            .iter()
+                            .filter(|r| !r.prerelease && !r.withdrawn)
+                            .filter(|r| Version::parse(&r.version, false).is_some_and(|v| d.takes(v)))
+                            .max_by_key(|r| Version::parse(&r.version, false))
+                            .cloned()?;
+                    Some((o.source, release))
+                })
+            };
+            // (in the profile at a version it does not take: an update's to move, to a release it takes from the
+            // source it came from (as an update keeps to it), not an install over it)
+            if let Some(e) = entries.iter().find(|e| e.id() == d.id)
+                && let Some(Pin::Source { version, .. }) = e.pin()
             {
-                missing.push(json!({"id": d.id, "needs": step.id, "range": text,
-                                    "why": format!("{} {version} is installed: `mod update {}` first", d.id, d.id)}));
+                let id = &d.id;
+                let came = env.store().record(id, &version).ok().flatten().map(|r| r.source.url);
+                let why = match taking(came.as_deref()) {
+                    // (pinned: `mod pin` moves it and keeps it pinned)
+                    Some((_, r)) if e.pinned() => {
+                        format!("{id} {version} is installed, pinned: `mod pin {id} {}` first", r.version)
+                    }
+                    Some((_, r)) => {
+                        format!("{id} {version} is installed: `mod update {id} --version {}` first", r.version)
+                    }
+                    None => format!("{id} {version} is installed, and its source has no release it takes"),
+                };
+                missing.push(json!({"id": d.id, "needs": step.id, "range": text, "why": why}));
                 continue;
             }
             if let Some(s) = order.iter().chain(&todo).find(|s| s.id == d.id) {
@@ -1031,15 +1056,11 @@ fn plan(env: &Env<'_, '_>, first: Step) -> (Vec<Step>, Vec<Value>) {
                 }
                 continue;
             }
-            let found = find(env, &d.id, None).ok().and_then(|o| {
-                let release =
-                    o.m.releases
-                        .iter()
-                        .filter(|r| !r.prerelease && !r.withdrawn)
-                        .filter(|r| Version::parse(&r.version, false).is_some_and(|v| d.takes(v)))
-                        .max_by_key(|r| Version::parse(&r.version, false))
-                        .cloned()?;
-                Some(Step { id: d.id.clone(), source: o.source, release, needed_by: Some(step.id.clone()) })
+            let found = taking(None).map(|(source, release)| Step {
+                id: d.id.clone(),
+                source,
+                release,
+                needed_by: Some(step.id.clone()),
             });
             match found {
                 Some(s) => todo.push(s),
