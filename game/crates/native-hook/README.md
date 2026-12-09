@@ -19,6 +19,8 @@ pieces' names are the area's.
 | `check` | Check mode: a thread's `Scratch` for the copies, a `Part` (a region the call writes and its copy: `Part::copy`, `diff`, `diff_records`), and the registers a caller can see compared (`seen_diff`: x19-x29, SP, the low halves of v8-v15, the v registers in its mask whole, FPSR, but not x0-x18 or NZCV: an integer result is the area's to compare; `kept_diff`: the x and v registers in its masks, FPSR, but not NZCV, which `store` does not hand back either), each difference in words |
 | `stats` | The counts: `Totals` (a `static`) and `Local` (a `thread_local!`), `P` pieces by `S` counts, the thread's table into the totals every 256 calls, the log's line at most every 10 s (`log_due`), the first mismatch said once (`first_report`); `Lines` packs an area's line of whole parts under the logger's limit |
 | `fp` | The host's float control around a kernel: `at_default` runs it at MXCSR's default word (the caller's flags kept), the word an area's offline proofs entered their kernels at, and puts the caller's word back. Since `LONGSHOT_FP_NATIVE` (#2235) a game thread's MXCSR follows FPCR.FZ (FTZ and DAZ with FZ), so without it a kernel that leaves the control bits as it finds them computes under a word its proof never had; `mxcsr`, `set_mxcsr` |
+| `mem::in_image` | Whether a range meets the game's loaded image (every module's span, or the main module): what a whole function's outputs stay out of |
+| `include/native_hook.h` | The adapters' C ([below](#adapters)): the gate, the window check, the image test, the page marks, MXCSR at a kernel's word, all inline; `NATIVE_HOOK_FAKE` builds an adapter over the stand-in host (`fake_c`) |
 | `declines` | Why records run lifted: a `Table` a piece, each declined call put down to one reason (`Why`: what, and how it was found), the reasons by records in at most two lines |
 
 ## Reading guest memory in a hook
@@ -64,6 +66,30 @@ the areas after it.
 On the stand-in host (`host-sys`'s `fake`), a range with any byte nothing maps is declined, so a test sees a read of
 memory it never set up; `fake::set_unmapped_reads_zero(true)` gives the host's zeros instead.
 
+## Adapters
+
+A piece whose site row is a native one (`native = "<area>"`, [native pieces](../../../docs/dev/reference/hooks.md#native-pieces))
+is called by the lift directly: its function is a thin wrapper that reads the area's byte (`hos_native_<area>`: 0 off,
+1 on, 2 check) and jumps to the piece's adapter, `void native_<area>_<piece>(Ctx *, A64Fn body)`, or its check
+entry, `void native_check_<area>_<piece>(Ctx *, A64Fn body)`, with the function's own body, which the adapter runs
+itself when it declines (else to the body). No trampoline, no
+`SiteCx`, no Rust between the wrapper and the kernel on the plain path: an adapter is C over `include/native_hook.h`,
+which holds what an adapter asks per call, inline:
+
+- `nh_gate_open`, `nh_fz`: the float-mode gate and FZ, as `regs` has them;
+- `nh_range`, `nh_resolver`: a range wholly in the guest window (`host/hos.h`'s `hos_guest_range`), and the resolver a
+  kernel is given;
+- `nh_in_image`: an output outside the game's loaded image (`mem::in_image`'s test, over the same globals);
+- `nh_mark`: the pages of a store's first and last byte marked, as a lifted store marks its own (`A64_MARK`, through
+  the runtime's pointers to the marks);
+- `nh_default_enter`, `nh_default_leave`: `fp::at_default`, for a kernel proven at MXCSR's default word.
+
+What the build decided is never asked again: the game build (the row's `builds.<id>`), the ExeFS patches over the
+piece's code ([below](#patched-code-runs-translated)), and the switch (the byte). The plain path keeps no counts; the
+check entry does, as a site's check mode does (`check`, `stats`, `declines`). An area builds its adapters twice: for
+the game, and with `NATIVE_HOOK_FAKE` over the stand-in host (`fake_c`), its symbols `fake_native_...`, for its
+game-free tests (each adapter held to the area's own hook behind a site's callback) and its offline proofs.
+
 ## Patched code runs translated
 
 A mod's ExeFS patch can change an instruction anywhere in a routine, not only at a site's signature or guards, and
@@ -77,6 +103,11 @@ tell) leaves the call to the translation. The ranges are published once at the g
 `switches::apply`, after the hooks are installed and before the first guest instruction), so a piece asks on its
 first call and keeps the answer: a [`Stock`](src/stock.rs) a piece, `Stock::new(spans)`, and `is_stock()` before any
 guest memory is read. A piece found patched counts its calls as declined, with the reason.
+
+A native piece the lift calls directly asks nothing of this at run time: the lift writes its wrapper only where no
+patch of the build writes a byte of its function or of any function it reaches by a direct call or a tail call (from
+the same `patch_ranges`, in the image the lift reads), and where none of them calls through a register; else the
+function is lifted as it would be without the row (`builder/crates/edits/src/native.rs`).
 
 ## How cloth uses it
 

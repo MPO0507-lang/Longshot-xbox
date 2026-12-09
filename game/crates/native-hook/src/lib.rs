@@ -15,11 +15,19 @@
 //! - [`stock`]: whether a piece's code is the game's own, no ExeFS patch of the build writing it ([`Stock`]);
 //! - [`fp`]: the host's float control (MXCSR) around a kernel: [`fp::at_default`] enters it at the word its proof had.
 //!
+//! **Adapters** (`include/native_hook.h`): an area whose pieces the lift calls directly (a site row's `native`, the
+//! lift's thin wrapper over the piece's function) writes each piece's adapter in C over that header, which holds what an
+//! adapter asks per call, inline: the float-mode gate, the window check, the image test of an output, the page marks,
+//! MXCSR at a kernel's proven word. Its check mode stays Rust ([`check`], an area's `native_check_<piece>` entry). The
+//! header's stand-in build (`NATIVE_HOOK_FAKE`, over [`fake_c`]) runs an adapter in game-free tests.
+//!
 //! The text an area logs (its lines' heads, its pieces' names) is the area's own; this crate packs and writes it.
 #![allow(unsafe_code)]
 
 pub mod check;
 pub mod declines;
+#[cfg(any(test, feature = "fake"))]
+pub mod fake_c;
 pub mod fp;
 pub mod mem;
 pub mod regs;
