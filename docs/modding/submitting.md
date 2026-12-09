@@ -5,6 +5,12 @@ index, in their sources from the start ([the default repo](publishing.md#the-def
 launcher's Repositories and the game's Mods tab without anyone adding anything. Getting your mod there is a pull
 request to the index, which the mods website can open for you.
 
+> **Which builders see new mods.** The index is published on the release mirror,
+> `https://releases.magicbean.dev/MagicBeanDev/LongshotMods/longshot-repo.json`. Only a builder with
+> [#3697](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/3697) reads it there. An older builder reads the old
+> copy on LongshotMods' `main`, which no longer changes, so its players don't see a mod published since, however
+> often they refresh.
+
 The index is **only an index**. It hosts none of your mod's files: your mod lives in your own git repository, and the
 index records where each release is (a commit, or a package you host) and its content hash. This page is the guide:
 where to host the mod, how to make a release, how to submit it, and a CI workflow to copy. The full rules are in
@@ -42,8 +48,11 @@ over https, without credentials: a private repository can't be read.
   `*.skeleton.gltf`), not even in the repository's history. No compiled programs or bytecode either. At most 2 MiB of
   script.
 - **No `.gitattributes` that changes the files git checks out.** A line with `text` (`* text=auto`), `eol`, `ident`,
-  a `filter` (Git LFS's too) or `working-tree-encoding`, in the mod's folder or any folder above it, is refused: a
-  player's builder checks out the bytes as committed, and the content hash is over those. Remove such lines. No links
+  a `filter` (Git LFS's too) or `working-tree-encoding`, in the mod's folder or any folder above it, is refused: the
+  content hash is over the bytes as committed, and a player's builder must check out those same bytes. Remove such
+  lines. (A builder without [#3697](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/3697) also reads the
+  player's own git config, so `core.autocrlf=true`, common on Windows, still changes the line ends and the install
+  fails its content hash: [a package](#2-make-a-release) avoids that.) No links
   or submodules among the mod's files either, and no file name Windows can't check out anywhere in the repository
   (`aux.ts`, a name ending in a dot, `:` in a name).
 
@@ -53,7 +62,9 @@ Raise `version` in `mod.toml` (three numbers, `1.2.0`), commit, tag the commit w
 push both:
 
 ```sh
-git commit -am "Release 1.2.0"
+git add -A
+git status                  # only what the release should have: a new file (LICENSE, an asset) included
+git commit -m "Release 1.2.0"
 git tag v1.2.0
 git push origin HEAD v1.2.0
 ```
@@ -71,13 +82,16 @@ have. **A package** needs nothing on the player's PC but the download, so choose
 be able to install the mod, or when the repository is much larger than the mod. Each release is one kind or the other,
 never both.
 
-For a package release:
+For a package release, pack a clean checkout of the tag, so the package holds exactly what the tag does (a file
+added or changed in your working folder since would otherwise go in):
 
 ```sh
+git clone --depth 1 --branch v1.2.0 https://github.com/you/your-mod.git your-mod-v1.2.0
+cd your-mod-v1.2.0          # (and into the mod's folder, when mod.toml isn't at the root)
 Longshot.exe mod pack
 ```
 
-in the mod's folder checks the mod, writes `<owner>.<name>_<version>.lsmod` there and prints its `content hash:`
+`mod pack` checks the mod, writes `<owner>.<name>_<version>.lsmod` in the mod's folder and prints its `content hash:`
 (`--output json` before `mod` gives it as `result.sha256`). Upload the `.lsmod` where it stays forever at one URL: a
 GitHub or GitLab release's file is a good place ([the CI below](#example-ci-a-release-from-a-tag) does it). The content
 hash is the same for the folder, the package and the commit ([the content hash](publishing.md#the-content-hash)).
@@ -87,8 +101,12 @@ from the hash. A package is at most 512 MiB.
 Every mod your mod requires (a dependency with no prefix, or `~`) must already be in the index: publish a library
 first, then the mod that needs it.
 
-Before you submit, check the release as players will get it: `Longshot.exe mod check --types` and `Longshot.exe mod
-test` in the mod's folder ([check](tools.md#check), [testing](testing.md)).
+Before you submit, check the release as players will get it, in the mod's folder ([check](tools.md#check),
+[testing](testing.md)):
+
+- `Longshot.exe mod check`, every mod; `Longshot.exe mod check --types` instead for a mod with TypeScript and a
+  `tsconfig.json` (a texture pack or a theme has neither: `--types` fails without one);
+- `Longshot.exe mod test`, for a mod with tests (it fails when it finds none).
 
 ## 3. Submit it
 
@@ -120,7 +138,7 @@ Fork [MagicBeanDev/LongshotMods](https://git.magicbean.dev/MagicBeanDev/Longshot
 
 ```toml
 # mods/mooki/heart-tracker.toml
-owner_id = 1234          # your account's numeric id on git.magicbean.dev
+owner_id = 1234          # <owner>'s numeric id on git.magicbean.dev (below)
 summary  = "Your hearts on the HUD."
 tags     = ["hud"]
 icon     = "https://raw.githubusercontent.com/mooki/heart-tracker/main/icon.png"        # optional
@@ -139,10 +157,11 @@ git     = { url = "https://github.com/mooki/heart-tracker.git", commit = "<the f
 # sha256  = "<the content hash mod pack printed>"
 ```
 
-- `owner_id` is your account's numeric id: `id` at <https://git.magicbean.dev/api/v1/user> while you are signed in to
-  the forge. The check says so when it is wrong.
-- Everything else a player sees (the mod's name, description, source link, permissions, licence, dependencies, size)
-  is read from the release's own `mod.toml`. An unknown key in the file is refused.
+- `owner_id` is the numeric id of `<owner>`, the account or organisation the mod's id begins with (for a mod of an
+  organisation, the organisation's id, not yours): `id` at `https://git.magicbean.dev/api/v1/users/<owner>`. The
+  check says so when it is wrong.
+- Everything else a player sees about the mod (its name, description, source link, permissions, licence and
+  dependencies) is read from the release's own `mod.toml`. An unknown key in the file is refused.
 - To run the same check on your PC before you open the pull request, from a clone of LongshotMods (Python 3.11 or
   newer, and `git`): `python3 -I tools/check_entry.py mods/<owner>/<name>.toml`.
 
@@ -170,7 +189,8 @@ Some releases also need a Big Bean's approving review
 
 Any other release (scripts, typed patches, texts, your own textures, sounds, models and shaders) merges once the check
 passes. A merged release is signed and published **within about 10 minutes**, and players get it when their sources
-are next refreshed.
+are next refreshed, on a builder that reads the index from the release mirror
+([above](#submitting-a-mod-to-the-longshot-mods-index)).
 
 ## Later: releases, co-owners, withdrawals
 
@@ -186,17 +206,20 @@ are next refreshed.
 
 **An example to copy**, as `.github/workflows/release.yml` in your mod's repository. On a `v*` tag it:
 
-- downloads Longshot's builder for Linux, checks it against the release's `SHA256SUMS`, and checks your mod with it:
-  [`mod check --types`](tools.md#check) (with TypeScript 7's `tsgo`) and [`mod test`](tools.md#test), whose tests run
-  headless over the fake game. None of these needs the game or its files;
+- downloads Longshot's builder for Linux and checks it as the launcher does: `SHA256SUMS` against its signature, by
+  Longshot's release key (written in the workflow, so a download site can't swap both), then the builder against
+  `SHA256SUMS`;
+- checks your mod with it: [`mod check`](tools.md#check), with `--types` (TypeScript 7's `tsgo`) when the mod has a
+  `tsconfig.json`, and [`mod test`](tools.md#test) when it has tests, run headless over the fake game. None of these
+  needs the game or its files;
 - checks the tag is `v` and `mod.toml`'s version;
-- for a package release, packs the mod with [`mod pack`](tools.md#pack), attaches the `.lsmod` to the tag's GitHub
-  release, and writes its URL and content hash on the run's summary page, ready to submit.
+- for a package release, packs the mod with [`mod pack`](tools.md#pack) from the tag's checkout, attaches the `.lsmod`
+  to the tag's GitHub release, and writes its URL and content hash on the run's summary page, ready to submit.
 
 For a git release, delete the `package` job: there is nothing to build, and the `check` job still tells you the tag is
 good before you submit it. Set `LONGSHOT_VERSION` to the Longshot release your mod is written for (its `api`), and
-`MOD_DIR` to the mod's folder when it is not the repository's root. The actions are pinned by full commit id, and each
-job's token gets only the permissions it needs.
+`MOD_DIR` to the mod's folder when it is not the repository's root. The actions are pinned by full commit id, each
+job's token gets only the permissions it needs, and only the step that makes the release is given the token.
 
 ```yaml
 # .github/workflows/release.yml: check a Longshot mod on a v* tag, and (package releases) attach its .lsmod
@@ -211,6 +234,9 @@ permissions: {}
 env:
   LONGSHOT_VERSION: v4.1.0   # the Longshot release whose builder checks and packs the mod
   MOD_DIR: .                 # the folder with mod.toml
+  # Longshot's release key, as Longshot's scripts/release_keys.json has it: the key every release's SHA256SUMS is
+  # signed with
+  LONGSHOT_RELEASE_KEY: MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE5PKAyo4V9MLugswS3bMuUstnNAeNqaQBHbrDfpyhHu58osA/N8hEFI7WXqMwFh1oUFYfLaCe+AkTQ5IlTWirCQ==
 
 jobs:
   check:
@@ -224,23 +250,33 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - name: TypeScript 7 (tsgo)
-        run: npm install -g @typescript/native-preview
-      - name: Longshot's builder
+      - name: TypeScript 7 (tsgo), for a mod with a tsconfig.json
+        run: if [ -f "$MOD_DIR/tsconfig.json" ]; then npm install -g @typescript/native-preview; fi
+      - name: Longshot's builder, its signature checked
         run: |
           file="longshot-builder-$LONGSHOT_VERSION-linux-x64"
           base="https://releases.magicbean.dev/MagicBeanDev/Longshot/releases/download/$LONGSHOT_VERSION"
           mkdir -p "$RUNNER_TEMP/longshot" && cd "$RUNNER_TEMP/longshot"
           curl -fsSLO "$base/SHA256SUMS"
+          curl -fsSLO "$base/SHA256SUMS.sig"
           curl -fsSLO "$base/$file"
+          { echo "-----BEGIN PUBLIC KEY-----"; echo "$LONGSHOT_RELEASE_KEY" | fold -w 64; echo "-----END PUBLIC KEY-----"; } > key.pem
+          base64 -d SHA256SUMS.sig > SHA256SUMS.der
+          openssl dgst -sha256 -verify key.pem -signature SHA256SUMS.der SHA256SUMS
           grep " $file\$" SHA256SUMS | sha256sum -c -
           chmod +x "$file" && mv "$file" longshot-builder
           echo "$PWD" >> "$GITHUB_PATH"
       - name: Check and test
         working-directory: ${{ env.MOD_DIR }}
         run: |
-          longshot-builder mod check --types
-          longshot-builder mod test
+          if [ -f tsconfig.json ]; then
+            longshot-builder mod check --types
+          else
+            longshot-builder mod check
+          fi
+          if [ -n "$(find test tests src -name '*.test.*' -print -quit 2> /dev/null)" ]; then
+            longshot-builder mod test
+          fi
       - name: The tag is the version
         if: github.ref_type == 'tag'
         working-directory: ${{ env.MOD_DIR }}
@@ -262,30 +298,41 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Longshot's builder
+      - name: Longshot's builder, its signature checked
         run: |
           file="longshot-builder-$LONGSHOT_VERSION-linux-x64"
           base="https://releases.magicbean.dev/MagicBeanDev/Longshot/releases/download/$LONGSHOT_VERSION"
           mkdir -p "$RUNNER_TEMP/longshot" && cd "$RUNNER_TEMP/longshot"
           curl -fsSLO "$base/SHA256SUMS"
+          curl -fsSLO "$base/SHA256SUMS.sig"
           curl -fsSLO "$base/$file"
+          { echo "-----BEGIN PUBLIC KEY-----"; echo "$LONGSHOT_RELEASE_KEY" | fold -w 64; echo "-----END PUBLIC KEY-----"; } > key.pem
+          base64 -d SHA256SUMS.sig > SHA256SUMS.der
+          openssl dgst -sha256 -verify key.pem -signature SHA256SUMS.der SHA256SUMS
           grep " $file\$" SHA256SUMS | sha256sum -c -
           chmod +x "$file" && mv "$file" longshot-builder
           echo "$PWD" >> "$GITHUB_PATH"
-      - name: Pack and attach to the release
+      - name: Pack
         working-directory: ${{ env.MOD_DIR }}
+        run: |
+          longshot-builder --output json mod pack > "$RUNNER_TEMP/pack.json"
+          mkdir -p "$RUNNER_TEMP/package"
+          mv "$(jq -r .result.file "$RUNNER_TEMP/pack.json")" "$RUNNER_TEMP/package/"
+      - name: Attach it to the tag's release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          longshot-builder --output json mod pack > "$RUNNER_TEMP/pack.json"
-          package=$(jq -r .result.file "$RUNNER_TEMP/pack.json")
-          hash=$(jq -r .result.sha256 "$RUNNER_TEMP/pack.json")
           tag="$GITHUB_REF_NAME"
-          gh release view "$tag" > /dev/null 2>&1 ||
-            gh release create "$tag" --verify-tag --title "$tag" --notes "Content hash: $hash"
-          # (no --clobber: a file once submitted never changes)
-          gh release upload "$tag" "$package"
+          package=$(ls "$RUNNER_TEMP"/package/*.lsmod)
+          hash=$(jq -r .result.sha256 "$RUNNER_TEMP/pack.json")
+          if gh release view "$tag" > /dev/null 2>&1; then
+            # (no --clobber: a file once submitted never changes)
+            gh release upload "$tag" "$package"
+          else
+            # (the file given here is uploaded before the release is published, as immutable releases need)
+            gh release create "$tag" "$package" --verify-tag --title "$tag" --notes "Content hash: $hash"
+          fi
           url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$(basename "$package")"
           {
             echo "### Submit this release"
@@ -300,12 +347,63 @@ Notes:
 - To check every push to `main` and every pull request too, so a problem shows long before a release, add
   `branches: ["main"]` beside `tags`, and `pull_request:` under `on:`. The tag's step and the `package` job run only
   for a tag.
+- With GitHub's immutable releases on, let the workflow make the tag's release: a release you published by hand
+  before it can't take the file any more.
 - `longshot-builder` is the same program as `Longshot.exe` on your PC: the release's file, named
   `longshot-builder-<version>-linux-x64` ([a release's longshot-builder](../dev/setup.md#a-releases-longshot-builder)).
   It is about 225 MB; it needs nothing else installed.
 - `mod check --types` runs in the mod's folder (`working-directory`): it writes the API's types into `types/` first,
   so they need not be committed.
-- **GitLab CI** is the same steps in `.gitlab-ci.yml`: a job on a `v*` tag (`rules: - if: '$CI_COMMIT_TAG =~ /^v/'`)
-  in an image with Node, `curl` and `jq` (`node:24`), running the builder and check steps above. To host a package
-  there, upload it to the project's generic package registry and link it from the tag's release: its URL never
-  changes, unlike a job's artifacts, which expire.
+- If Longshot's release key ever changes, its releases say so: copy the new key from
+  [`scripts/release_keys.json`](../../scripts/release_keys.json).
+
+### GitLab CI
+
+The same check as a GitLab job, in `.gitlab-ci.yml`. GitLab has none of GitHub's `RUNNER_TEMP`, `GITHUB_PATH` or
+`GITHUB_REF_NAME`: the builder goes in a folder of the job's own, on `PATH` with `export`, and the tag is
+`CI_COMMIT_TAG`. The `node:24` image has `curl`, `openssl` and Node, which reads the JSON here (it has no `jq`).
+
+```yaml
+# .gitlab-ci.yml: check a Longshot mod on a v* tag (an example to copy)
+check:
+  image: node:24
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/
+  variables:
+    LONGSHOT_VERSION: v4.1.0
+    MOD_DIR: .
+    LONGSHOT_RELEASE_KEY: MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE5PKAyo4V9MLugswS3bMuUstnNAeNqaQBHbrDfpyhHu58osA/N8hEFI7WXqMwFh1oUFYfLaCe+AkTQ5IlTWirCQ==
+  script:
+    - |
+      file="longshot-builder-$LONGSHOT_VERSION-linux-x64"
+      base="https://releases.magicbean.dev/MagicBeanDev/Longshot/releases/download/$LONGSHOT_VERSION"
+      mkdir -p /tmp/longshot && cd /tmp/longshot
+      curl -fsSLO "$base/SHA256SUMS"
+      curl -fsSLO "$base/SHA256SUMS.sig"
+      curl -fsSLO "$base/$file"
+      { echo "-----BEGIN PUBLIC KEY-----"; echo "$LONGSHOT_RELEASE_KEY" | fold -w 64; echo "-----END PUBLIC KEY-----"; } > key.pem
+      base64 -d SHA256SUMS.sig > SHA256SUMS.der
+      openssl dgst -sha256 -verify key.pem -signature SHA256SUMS.der SHA256SUMS
+      grep " $file\$" SHA256SUMS | sha256sum -c -
+      chmod +x "$file" && mv "$file" longshot-builder
+      export PATH="/tmp/longshot:$PATH"
+      cd "$CI_PROJECT_DIR/$MOD_DIR"
+      if [ -f tsconfig.json ]; then
+        npm install -g @typescript/native-preview
+        longshot-builder mod check --types
+      else
+        longshot-builder mod check
+      fi
+      if [ -n "$(find test tests src -name '*.test.*' -print -quit 2> /dev/null)" ]; then
+        longshot-builder mod test
+      fi
+      version=$(longshot-builder --output json mod check | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).result.version')
+      if [ "v$version" != "$CI_COMMIT_TAG" ]; then
+        echo "the tag is $CI_COMMIT_TAG, but mod.toml's version is $version"
+        exit 1
+      fi
+```
+
+For a package release on GitLab, pack the same way (`longshot-builder mod pack` in that folder), upload the `.lsmod`
+to the project's generic package registry and link it from the tag's release: a package's URL there never changes,
+unlike a job's artifacts, which expire.

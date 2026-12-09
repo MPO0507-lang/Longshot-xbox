@@ -83,8 +83,9 @@ How to do one thing, each starting with an example:
   tools do not do yet.
 - [Publishing](publishing.md): releasing a mod with `mod publish`, repos and sources, how a player trusts them, and
   [setting up your own repository](publishing.md#set-up-your-own-repository) step by step.
-- [Submitting to the mods index](submitting.md): your mod in the index every player has, from your own repository (a
-  tag, a git or package release, the website or a pull request, what a Big Bean approves) and a CI workflow to copy.
+- [Submitting to the mods index](submitting.md): your mod in the index every player has (new mods reach builders that
+  read it from the release mirror), from your own repository (a tag, a git or package release, the website or a pull
+  request, what a Big Bean approves) and a CI workflow to copy.
 - [The manifest](manifest.md): every field of `mod.toml`, versions, dependencies, and why a mod is off.
 - [Packages](packages.md): `.lsmod` files, and every rule the archive reader checks.
 - [System mods](system-mods.md): the mods that ship with Longshot, the mod inspector (F8), the Discord status (wholly a
