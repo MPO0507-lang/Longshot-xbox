@@ -5656,7 +5656,19 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
         tex->checked_epoch = epoch;
         if (tex->retry_frame > frame_no) return tex;   // (an upload of what the CPU wrote that failed: tried again from then)
         static thread_local Ranges cpu, inner;
-        if (!texture_dirty(*tex, std::max(tex->upload_gen, tex->gpu_gen), cpu)) return tex;
+        if (!texture_dirty(*tex, std::max(tex->upload_gen, tex->gpu_gen), cpu) && tex->retry_dirty.empty()) return tex;
+        if (!tex->retry_dirty.empty()) {
+            // (longshot) and what an upload that failed had to take: a virtual texture's pages mapped anew are reported once,
+            // by the scan that notes the new mapping, and were missed by the retry
+            cpu.insert(cpu.end(), tex->retry_dirty.begin(), tex->retry_dirty.end());
+            tex->retry_dirty.clear();
+            std::sort(cpu.begin(), cpu.end());
+            size_t k = 0;
+            for (const auto& r : cpu)
+                if (k && r.first <= cpu[k - 1].second) cpu[k - 1].second = std::max(cpu[k - 1].second, r.second);
+                else cpu[k++] = r;
+            cpu.resize(k);
+        }
         const uint64_t first = (0x1000 - (tex->gpu & 0xFFF)) & 0xFFF;
         const uint64_t last = ((tex->gpu + tex->guest_size) & ~0xFFFull) - tex->gpu;
         inner.clear();
@@ -5672,6 +5684,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
             // pages are found again 30 frames on, as an upload below does. Moved on, the letters they held were lost until the
             // game wrote those pages again. (One no upload takes moves on, as below: nothing to try again)
             tex->retry_frame = frame_no + 30;
+            tex->retry_dirty = inner;
             return tex;
         }
         if (taken) {
