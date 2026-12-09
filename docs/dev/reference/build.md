@@ -482,9 +482,12 @@ linux-x64|windows-x64] [--output json|text]` installs a release's `longshot-buil
 manifest's stamps). The launcher calls it for every version it installs; the steps and the delta rules are
 [releases](releases.md#deltas-applied)'s:
 
-1. The forge's published releases listed (`https://git.magicbean.dev/api/v1/repos/MagicBeanDev/Longshot/releases`,
-   50 a page), asked of `git-cdn.magicbean.dev` first, then of git.magicbean.dev itself; `stable` and `nightly` are
-   their channel's newest, a tag not in the list is asked for by its tag.
+1. The published releases listed: the release mirror's `https://releases.magicbean.dev/MagicBeanDev/Longshot/releases.json`
+   first (one file, no Worker in front; MagicBeanDev/Release's `scripts/mirror.py` writes it after each release),
+   else the forge's (`https://git.magicbean.dev/api/v1/repos/MagicBeanDev/Longshot/releases`, 50 a page), asked of
+   `git-cdn.magicbean.dev` first, then of git.magicbean.dev itself; `stable` and `nightly` are their channel's newest,
+   a tag not in the list is asked for by its tag. A release taken from the mirror's list is confirmed with
+   git.magicbean.dev itself before it is installed: one the forge no longer publishes is refused (`no_such_release`).
 2. Its `SHA256SUMS` checked against `SHA256SUMS.sig` with the release key the builder carries
    (`scripts/release_keys.json`; `LONGSHOT_LAUNCHER_TRUST` or `LONGSHOT_TRUST` naming one more PEM key, for a test
    release).
@@ -498,7 +501,10 @@ manifest's stamps). The launcher calls it for every version it installs; the ste
 
 Every download is an anonymous `GET` over https by the system's curl (Windows' own `System32\curl.exe`), redirects
 followed over https only; no token or cookie is sent, so none can follow a redirect to the forge's storage.
-`LONGSHOT_NO_CDN=1` (or `LONGSHOT_LAUNCHER_NO_CDN=1`) asks git.magicbean.dev alone. It is cancellable (the progress
+`LONGSHOT_NO_CDN=1` (or `LONGSHOT_LAUNCHER_NO_CDN=1`) asks git.magicbean.dev alone. A file linked on the mirror that
+fails is asked of the forge's same path (edge first); `LONGSHOT_NO_MIRROR=1` (or `LONGSHOT_LAUNCHER_NO_MIRROR=1`) skips the mirror, and so do the CDN switches: with those,
+git.magicbean.dev alone. The forge has 10 seconds to confirm a release taken from the mirror's list: a 404, a
+draft or another release answered refuse it; a timeout or another HTTP error leaves the mirror's signed release taken. It is cancellable (the progress
 window's Cancel in the builder's windows; a launcher ends the process, and the next fetch clears what was left). With
 `--output json` it says `fetch_progress` events, its `log` lines (which delta, why a fall back), then `fetched` or an
 `error` ([events](build-events.md#the-events)). Exit status 0 done, 1 stopped.
@@ -970,7 +976,7 @@ winning over its variable. Every other variable here is a developer's or a test'
 | `LONGSHOT_FP_NAN_MID=1` | The hot units' float slow paths with a middle path ([the lift](#the-lift-switches), below; off by default since 2026-11-29); `LONGSHOT_FP_NAN_MID_SKIP=<entries>` leaves those functions out of it |
 | `LONGSHOT_FP_NATIVE=0` | Every float add, subtract, multiply, divide, fused multiply-add and square root keeps its check for a NaN or a subnormal, as before the switch ([the lift](#the-lift-switches), below). On by default (unset, `1` or any word but an off one) |
 | `LONGSHOT_WATCH_STORES=1` | (development) Every guest store the lift writes tests the write-watch's range, for the control bridge's `watch` ([reverse engineering](reverse-engineering.md#the-write-watch); `dev.py rt --re` sets it). Off (unset, or anything but `1`), the IR and every key are as without it. Never measured |
-| `RX_MARCH=<level>` | The game's CPU level. Default: this PC's CPU (`-march=native`); `cpu_unknown` when clang cannot say what that is. A release's build (its tools' `BUILD_ORIGIN` `release`) on a CPU without x86-64-v3 (as LLVM defines it: AVX, AVX2, BMI1, BMI2, F16C, FMA, LZCNT, MOVBE, XSAVE and v2's) fails with `cpu_too_old`; a build from source (a checkout, `from-source`) on such a CPU is built at native, its third-party code too, without the prebuilt set. `RX_MARCH` is not checked |
+| `RX_MARCH=<level>` | The game's CPU level. Default: this PC's CPU (`-march=native`); `cpu_unknown` when clang cannot say what that is. A release's build (its tools' `BUILD_ORIGIN` `release`) on a CPU without x86-64-v3 (as LLVM defines it: AVX, AVX2, BMI1, BMI2, F16C, FMA, LZCNT, MOVBE, XSAVE and v2's) fails with `cpu_too_old`; a build from source (a checkout, `from-source`) on such a CPU is built at native, its third-party code too, without the prebuilt set. A build from source's carried game Rust (`from-source`) compiles the cloth's kernels at `RX_MARCH`'s level, else this PC's x86-64 level (`LONGSHOT_CLOTH_CPU`), fixed when the version folder is made: a later game build at a lower level, or the folder moved to an older PC, keeps them. `RX_MARCH` is not checked |
 | `RX_VK_PGO=gen\|<file>` | The renderer counts branches for a profile, or builds with this one. Default: `assets/profiles/longshot_vk.profdata.xz` ([recording one](../developing.md#record-the-renderers-play-profile)) |
 | `RX_VK_LTO=0` | The renderer's own files built each on its own, not as ThinLTO bitcode optimised together at its link. Default: ThinLTO on Linux (Market, RTX 3090: +0.7 % fps at 720p, +1.2 % at 4K, the link ~5 s longer on 24 threads); Windows builds file by file |
 | `RX_RELEASE=1` | A release build: no console window, shaders prepared before the title. `build`, play's builds and `dev build` always are; `dev compile` only with it |
