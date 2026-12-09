@@ -29,6 +29,9 @@ const VERB_NAME_FN: u64 = 0x30_0000_0000;
 /// Link twice, as the statues and expressions examples do, reaches one or the other by them).
 const SET_ENUM_FN: u64 = 0x30_0000_0100;
 const REGISTER_DAMAGE_FN: u64 = 0x30_0000_0200;
+/// The first address of the memory the fake game added after upstream's ([`World::alloc_apart`]): kept out of the
+/// world's allocations for the same reason, so every record upstream's fake game makes stays at upstream's address.
+const APART_BASE: u64 = 0x31_0000_0000;
 /// Flags of one kind a fake game holds.
 pub const FLAGS: u32 = 1024;
 /// A container's table's slots (twice the flags: a probe ends soon).
@@ -176,6 +179,8 @@ struct Saved {
 #[derive(Debug)]
 pub struct World {
     next: u64,
+    /// The next address of the memory kept apart ([`APART_BASE`]).
+    next_apart: u64,
     containers: Vec<Container>,
     link: u64,
     clock_record: u64,
@@ -400,6 +405,7 @@ impl World {
         api::services::time::set_game_started(1_700_000_000);
         let mut w = World {
             next: BASE,
+            next_apart: APART_BASE,
             containers: Vec::new(),
             link: 0,
             clock_record: 0,
@@ -463,6 +469,17 @@ impl World {
         let len = len.max(8).next_multiple_of(0x1000);
         host_sys::fake::map(at, usize::try_from(len).unwrap_or(usize::MAX));
         self.next = at + len + 0x1000;
+        at
+    }
+
+    /// `len` bytes of zeroed guest memory apart from the world's allocations ([`APART_BASE`]): what this branch's fake
+    /// game adds to upstream's, so that no record of upstream's moves (the actors' addresses pick their order in the
+    /// engine's list).
+    fn alloc_apart(&mut self, len: u64) -> u64 {
+        let at = self.next_apart;
+        let len = len.max(8).next_multiple_of(0x1000);
+        host_sys::fake::map(at, usize::try_from(len).unwrap_or(usize::MAX));
+        self.next_apart = at + len + 0x1000;
         at
     }
 
@@ -1215,34 +1232,37 @@ impl World {
     /// screen found by its name's hash, its open and close (its table's), and the closed test, as fake functions; the
     /// screen's phase byte is 2 while it shows, 0 closed.
     fn make_skip_prompt(&mut self) {
+        // (all of it apart from the world's allocations: upstream's fake game has no skip prompt)
         use game_core::skip_prompt as sp;
-        let mgr = self.alloc(0x40);
-        let holder = self.alloc(8);
+        let mgr = self.alloc_apart(0x40);
+        let holder = self.alloc_apart(8);
         host_sys::fake::write_u64(holder, mgr);
-        self.global(Location::saves_screenMgrRef, holder);
-        let screen = self.alloc(0x400);
-        let table = self.alloc(0x40);
+        let global = self.alloc_apart(8);
+        host_sys::fake::write_u64(global, holder);
+        locations::set(Location::saves_screenMgrRef, global);
+        let screen = self.alloc_apart(0x400);
+        let table = self.alloc_apart(0x40);
         host_sys::fake::write_u64(screen, table);
         let phase = screen + sp::PHASE;
-        let open = self.alloc(8);
+        let open = self.alloc_apart(8);
         host_sys::fake::add_function(open, move |_| {
             host_sys::fake::write(phase, &[2]);
             host_sys::call::CallResult::default()
         });
-        let close = self.alloc(8);
+        let close = self.alloc_apart(8);
         host_sys::fake::add_function(close, move |_| {
             host_sys::fake::write(phase, &[0]);
             host_sys::call::CallResult::default()
         });
         host_sys::fake::write_u64(table + sp::OPEN_SLOT, open);
         host_sys::fake::write_u64(table + sp::CLOSE_SLOT, close);
-        let find = self.alloc(8);
+        let find = self.alloc_apart(8);
         host_sys::fake::add_function(find, move |a| {
             let found = a.get(1).is_some_and(|&h| h & 0xffff_ffff == u64::from(sp::SCREEN_HASH));
             host_sys::call::CallResult { x0: if found { screen } else { 0 }, ..Default::default() }
         });
         locations::set(Location::skip_screenFind, find);
-        let closed = self.alloc(8);
+        let closed = self.alloc_apart(8);
         host_sys::fake::add_function(closed, move |_| {
             let p = host_sys::fake::read(phase, 1).first().copied().unwrap_or(0);
             host_sys::call::CallResult { x0: u64::from(p == 0), ..Default::default() }
