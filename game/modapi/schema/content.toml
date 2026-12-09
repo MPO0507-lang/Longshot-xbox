@@ -167,8 +167,8 @@ export type ContentModelGltf = {
    *  model is drawn with the player's own copy of that texture. */
   readonly gameTextures?: Readonly<Record<string, string>>;
   /** The colour every vertex of the mesh is (`"#rrggbb"` or `"#rrggbbaa"`), written in the shape's vertex colour
-   *  (`_c0`) where it has one: the tint the game's town and rock materials take from it. Left out: the shape's own
-   *  most common vertex colour. */
+   *  (`_c0`) where it has one; what it does is the material's (many ignore it, a two-layer material blends by it).
+   *  Left out: the shape's own most common vertex colour. */
   readonly color?: string;
   /** Images of the mod's in place of that model's textures, by the texture's name (at most 32). */
   readonly skin?: { readonly [texture: string]: ContentSkinImage };

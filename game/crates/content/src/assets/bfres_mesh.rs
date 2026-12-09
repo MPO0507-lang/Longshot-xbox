@@ -37,8 +37,8 @@ pub struct Mesh {
     pub uvs: Vec<[f32; 2]>,
     /// The triangles, three indices each.
     pub indices: Vec<u32>,
-    /// One colour every vertex's `_c0` is (RGBA, 0..1), where the shape has one: the tint the game's town materials
-    /// take from their vertex colour (none: the shape's own most common `_c0`).
+    /// One colour every vertex's `_c0` is (RGBA, 0..1), where the shape has one (none: the shape's own most common
+    /// `_c0`). What it does is the shape's material's: many ignore it, a two-layer one blends by it.
     pub color: Option<[f32; 4]>,
 }
 

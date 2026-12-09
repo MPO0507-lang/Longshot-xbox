@@ -514,7 +514,7 @@ pub struct Skin {
     /// material samples those (at most [`assets::SKINS`]).
     pub game: Vec<(String, String)>,
     /// One colour every vertex of the mesh is (`skin-color <r> <g> <b> <a>`, 0..255 each), in the shape's vertex colour
-    /// (`_c0`): the tint the game's town materials take from it.
+    /// (`_c0`).
     pub color: Option<[u8; 4]>,
 }
 
