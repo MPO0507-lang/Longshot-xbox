@@ -945,6 +945,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A confined game's change names the copy it is for (`from`): when the builder finds another in the profile (the
+    /// mod replaced between the game's check and the builder's lock), it is answered `stale` and leaves the
+    /// replacement's entry as it is; no copy at all is `refused`, as ever; the copy the builder finds is changed as
+    /// ever, and a request naming none keeps an older game's meaning (the builder's copy).
+    #[test]
+    fn trust_names_the_copy_and_leaves_a_replacements_entry() {
+        let dir = std::env::temp_dir().join(format!("build-driver-trust-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (old, new) = (format!("content:sha256:{}", "1".repeat(64)), format!("content:sha256:{}", "2".repeat(64)));
+        // (the replacement's entry: the player granted it memory.read in the launcher after the game checked the old)
+        let had = api::loader::trust::edit(None, "mooki/x", &new, "granted", "[\"memory.read\"]").unwrap();
+        std::fs::write(dir.join("trust.json"), &had).unwrap();
+        let b = GameOps::default();
+        let finds_new = |_: &str| Some(new.clone());
+        let ask = |from: &str| json!({"id": "mooki/x", "key": "granted", "value": "[]", "from": from});
+        let stale = b.trust(&dir, &ask(&old), &finds_new).map(|_| ()).unwrap_err();
+        assert_eq!(stale.code, "stale", "the old copy's change is not the replacement's: {}", stale.text);
+        assert_eq!(std::fs::read_to_string(dir.join("trust.json")).unwrap(), had, "the replacement's entry as it was");
+        let gone = b.trust(&dir, &ask(&old), &|_| None).map(|_| ()).unwrap_err();
+        assert_eq!(gone.code, "refused", "no copy in the profile: {}", gone.text);
+        assert_eq!(b.trust(&dir, &ask("content:sha256:12"), &finds_new).unwrap_err().code, "bad_args", "not a from");
+        assert_eq!(
+            b.trust(&dir, &json!({"id": "mooki/x", "key": "granted", "value": "[]", "from": 1}), &finds_new)
+                .unwrap_err()
+                .code,
+            "bad_args"
+        );
+        b.trust(&dir, &ask(&new), &finds_new).expect("the copy the builder finds is the one named: kept");
+        let now = std::fs::read_to_string(dir.join("trust.json")).unwrap();
+        assert!(!now.contains("memory.read") && now.contains(&new), "{now}");
+        // (an older game's request, naming no copy: bound to the builder's, as before)
+        let again = api::loader::trust::edit(None, "mooki/x", &new, "granted", "[\"memory.read\"]").unwrap();
+        std::fs::write(dir.join("trust.json"), &again).unwrap();
+        b.trust(&dir, &json!({"id": "mooki/x", "key": "granted", "value": "[]"}), &finds_new).expect("kept");
+        assert!(!std::fs::read_to_string(dir.join("trust.json")).unwrap().contains("memory.read"));
+        drop(launcher_profile::EditGuard::take(&dir, std::time::Duration::ZERO).expect("the lock is let go"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_link_is_opened_only_under_longshots_pages_or_the_issue() {
         let issue = "https://git.magicbean.dev/MagicBeanDev/Longshot/issues/new";

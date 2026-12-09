@@ -77,6 +77,24 @@ fn the_games_own_rules_refuse_before_anything_is_sent() {
     assert!(check("search", &json!({"source": "Longshot's repo"}), &none).is_ok());
 }
 
+/// A change of the trust file names the copy of the mod it is for (`from`), so the builder can leave a replacement's
+/// entry as it is; a request naming none stays an older game's, and anything else beside them is refused.
+#[test]
+fn the_trust_request_names_its_copy() {
+    let none = HashSet::new();
+    let from = format!("content:sha256:{}", "1".repeat(64));
+    let ask = json!({"id": "mooki/x", "key": "granted", "value": "[]", "from": from});
+    assert!(check("trust", &ask, &none).is_ok(), "{:?}", check("trust", &ask, &none).err().map(|r| r.text));
+    assert!(check("trust", &json!({"id": "mooki/x", "key": "granted", "value": "[]"}), &none).is_ok());
+    for bad in [
+        json!({"id": "mooki/x", "key": "granted", "value": "[]", "from": 1}),
+        json!({"id": "mooki/x", "key": "granted", "value": "[]", "from": from, "more": "x"}),
+        json!({"id": "mooki/x", "key": "granted", "from": from}),
+    ] {
+        assert_eq!(check("trust", &bad, &none).unwrap_err().code, "refused", "{bad}");
+    }
+}
+
 #[test]
 fn a_refused_op_is_the_players_to_see_and_a_closed_channel_answers_what_waits() {
     let (link, mut b) = linked(&["hello", "set_mods", "remove"]);
