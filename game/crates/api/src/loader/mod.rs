@@ -2638,9 +2638,12 @@ impl Loader {
         if let Some(i) = newest {
             self.trust_queued.remove(i);
         }
-        if saved == TrustSaved::Kept || saved == TrustSaved::Stale {
-            // (Stale: a replacement's entry left as it is)
+        if saved == TrustSaved::Stale {
+            // (a replacement's entry left as it is)
             self.trust_failed.retain(|f| f != id);
+        } else if saved == TrustSaved::Kept {
+            // (said no longer once the file holds what the change asked for, below: one made behind a change not kept
+            // makes only what it changed, and leaves that one's in the file)
         } else {
             log(&format!(
                 "mods: {id}: the change of its unsafe permissions could not be kept in the trust file: it holds for this \
@@ -2683,6 +2686,25 @@ impl Loader {
         match seen {
             Some(text) => self.trust_seen(text.as_deref()),
             None => self.reread_trust(),
+        }
+        if saved == TrustSaved::Kept && self.trust_failed.iter().any(|f| f == id) {
+            // (a change not kept earlier is said until the file holds what the mod was asked to have: its entry's list
+            // the kept change's, whatever their order)
+            let mut asked = trust::names(&job.value);
+            let mut holds = trust::entry(&self.trust, id, &job.from)
+                .and_then(|e| e.raw("granted"))
+                .map(trust::names)
+                .unwrap_or_default();
+            asked.sort();
+            holds.sort();
+            if job.key != "granted" || asked == holds {
+                self.trust_failed.retain(|f| f != id);
+            } else {
+                log(&format!(
+                    "mods: {id}: the trust file holds {holds:?} of its unsafe permissions, not the {asked:?} asked: an \
+                     earlier change was not kept"
+                ));
+            }
         }
         self.tab_dirty = true;
     }
