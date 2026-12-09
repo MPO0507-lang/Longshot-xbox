@@ -447,3 +447,41 @@ fn a_kernel_runs_at_the_default_float_control_and_the_callers_comes_back() {
     // SAFETY: the word the test thread started with.
     unsafe { set_mxcsr(before) };
 }
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn a_kernel_runs_at_the_games_float_control_for_its_fz_and_the_callers_comes_back() {
+    use crate::fp::{DEFAULT, FLUSH, at_game_fz, mxcsr, set_mxcsr};
+    assert_eq!(FLUSH, 0x9FC0);
+    let before = mxcsr();
+    // the other word (FZ's or not) with two flags raised; round toward zero; an exception unmasked; FTZ alone; DAZ alone
+    for fz in [false, true] {
+        for caller in [0x9FC0 | 0x21, DEFAULT | 0x01, 0x7F80, 0x1F00, 0x9F80, 0x1FC0] {
+            let want = if fz { FLUSH } else { DEFAULT } | (caller & 0x3F);
+            if caller == want {
+                continue;
+            }
+            // SAFETY: valid words; this thread's own word is put back at the end.
+            unsafe { set_mxcsr(caller) };
+            let inside = at_game_fz(fz, mxcsr);
+            assert_eq!(inside, want, "fz {fz} {caller:#x}: entered at the game's word, the caller's flags kept");
+            assert_eq!(mxcsr(), caller, "fz {fz} {caller:#x}: the caller's word back");
+        }
+    }
+    // a thread already at the word (the game's, MXCSR following FZ, flags or none): MXCSR is not written at all, so a
+    // word the kernel itself leaves stays (no restore), and the kernel ran at the caller's word
+    for (fz, caller) in [(true, FLUSH), (true, FLUSH | 0x21), (false, DEFAULT), (false, DEFAULT | 0x10)] {
+        // SAFETY: valid words; put back at the end.
+        unsafe { set_mxcsr(caller) };
+        let inside = at_game_fz(fz, || {
+            let w = mxcsr();
+            // SAFETY: a valid word; the test puts the thread's own back.
+            unsafe { set_mxcsr(DEFAULT | 0x3F) };
+            w
+        });
+        assert_eq!(inside, caller, "fz {fz} {caller:#x}: entered at the caller's own word");
+        assert_eq!(mxcsr(), DEFAULT | 0x3F, "fz {fz} {caller:#x}: no write of MXCSR after the kernel");
+    }
+    // SAFETY: the word the test thread started with.
+    unsafe { set_mxcsr(before) };
+}
