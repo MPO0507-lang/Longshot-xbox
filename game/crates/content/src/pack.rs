@@ -1847,6 +1847,46 @@ mod tests {
         assert_eq!(read_member(&made, &vc).get("Life"), Some(&Node::Int(30)));
     }
 
+    /// Three adds from three donors. The first brings X. The second's X names Y, but its X is not copied (the first
+    /// brought one), so its Y is not either. The third names Y itself: its own Y is the one copied.
+    #[test]
+    fn an_add_goes_no_further_than_a_file_an_earlier_add_brought() {
+        const X: &str = "Component/Shared/X.game__shared__S.bgyml";
+        const Y: &str = "Component/Shared/Y.game__shared__S.bgyml";
+        let work = |m: &str| Node::string(&member_work(m).unwrap());
+        let donor = |n: u8, refs: Node, extra: &[(&str, Vec<u8>)]| {
+            let comp = format!("Component/C{n}/Obj_D{n}.game__component__C{n}.bgyml");
+            let param =
+                file(dict(&[("Components", dict(&[(&format!("C{n}Ref"), Node::string(&format!("?{comp}")))]))]));
+            let actor = format!("Actor/Obj_D{n}.engine__actor__ActorParam.bgyml");
+            let comp_file = file(refs);
+            let mut members: Vec<(&str, &[u8])> = vec![(actor.as_str(), &param), (comp.as_str(), &comp_file)];
+            members.extend(extra.iter().map(|(m, d)| (*m, d.as_slice())));
+            sarc::build(&members).unwrap()
+        };
+        let mut files = HashMap::new();
+        files.insert(
+            "pack:Obj_D1".to_owned(),
+            donor(1, dict(&[("X", work(X))]), &[(X, file(dict(&[("V", Node::Int(1))])))]),
+        );
+        files.insert(
+            "pack:Obj_D2".to_owned(),
+            donor(
+                2,
+                dict(&[("X", work(X))]),
+                &[(X, file(dict(&[("Next", work(Y))]))), (Y, file(dict(&[("V", Node::Int(2))])))],
+            ),
+        );
+        files.insert(
+            "pack:Obj_D3".to_owned(),
+            donor(3, dict(&[("Y", work(Y))]), &[(Y, file(dict(&[("V", Node::Int(3))])))]),
+        );
+        let spec = b"longshot content pack 1\nname Obj_N\nfrom Obj_A\nadd-from C1 Obj_D1\nadd-from C2 Obj_D2\nadd-from C3 Obj_D3\n";
+        let made = make(&base_pack(), spec, &mut reader(files)).unwrap();
+        assert_eq!(read_member(&made, X).get("V"), Some(&Node::Int(1)), "the first add's X");
+        assert_eq!(read_member(&made, Y).get("V"), Some(&Node::Int(3)), "the third add's own Y");
+    }
+
     /// A changed game actor (Obj_A, its own LifeParam file in the pack) whose path through Shared would make
     /// `Obj_A_Shared`, with an add whose donor file names a file of that same name: the add's file is the donor's,
     /// the copy takes another name.
