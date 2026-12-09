@@ -1096,7 +1096,15 @@ struct AddPlan {
     files: Vec<(String, Vec<u8>)>,
 }
 
-fn plan_add(base: &[u8], read: &mut Read<'_>, l: &Line, staged: &[String]) -> Result<AddPlan, PackError> {
+/// `bytes`: what the adds planned so far copy, this one's added. Its files are counted against the pack's limits
+/// (`PUTS` files with those `staged`, `PACK_MAX` bytes) before any is copied out of the donor.
+fn plan_add(
+    base: &[u8],
+    read: &mut Read<'_>,
+    l: &Line,
+    staged: &[String],
+    bytes: &mut usize,
+) -> Result<AddPlan, PackError> {
     let donor = read(&format!("pack:{}", l.arg))
         .ok_or_else(|| PackError::NoDonorPack { donor: l.arg.clone(), reference: l.reference.clone() })?;
     let (member, used) = resolve_ref(&donor, &l.arg, &l.reference)
@@ -1104,6 +1112,15 @@ fn plan_add(base: &[u8], read: &mut Read<'_>, l: &Line, staged: &[String]) -> Re
         .ok_or_else(|| PackError::NoDonorComponent { donor: l.arg.clone(), reference: l.reference.clone() })?;
     let mut needs = Vec::new();
     needs_of(base, &donor, &member, 0, staged, &mut needs)?;
+    if staged.len() + needs.len() > PUTS {
+        return Err(PackError::TooManyFiles);
+    }
+    for n in &needs {
+        *bytes = bytes.saturating_add(raw_member(&donor, n).map_or(0, <[u8]>::len));
+    }
+    if *bytes > PACK_MAX {
+        return Err(PackError::PackTooLarge);
+    }
     let files = needs.into_iter().filter_map(|n| raw_member(&donor, &n).map(|d| (n, d.to_vec()))).collect();
     Ok(AddPlan { member, used, files })
 }
@@ -1131,6 +1148,7 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
     // lines' order); each add planned, its error kept for its line
     let mut reserved = vec![new_param.clone()];
     let mut staged: Vec<String> = Vec::new();
+    let mut add_bytes = 0usize;
     let mut adds: Vec<Option<Result<AddPlan, PackError>>> = Vec::with_capacity(s.lines.len());
     for l in &s.lines {
         let mut add = None;
@@ -1144,7 +1162,7 @@ pub fn make(base: &[u8], spec: &[u8], read: &mut Read<'_>) -> Result<Vec<u8>, Pa
                 }
             }
             LineKind::AddFrom => {
-                let plan = plan_add(base, &mut *read, l, &staged);
+                let plan = plan_add(base, &mut *read, l, &staged, &mut add_bytes);
                 if let Ok(p) = &plan {
                     reserved.extend(p.files.iter().map(|(n, _)| n.clone()));
                     staged.extend(p.files.iter().map(|(n, _)| n.clone()));
@@ -1900,6 +1918,25 @@ mod tests {
         let made = make(&base_pack(), spec, &mut reader(files)).unwrap();
         assert_eq!(read_member(&made, X).get("V"), Some(&Node::Int(1)), "the first add's X");
         assert_eq!(read_member(&made, Y).get("V"), Some(&Node::Int(3)), "the third add's own Y");
+    }
+
+    /// An add whose donor component names more files than a pack takes: refused as too many files, counted before any
+    /// is copied out of the donor.
+    #[test]
+    fn an_add_past_the_packs_file_limit_is_refused() {
+        const COMP: &str = "Component/Many/Obj_D.game__component__Many.bgyml";
+        let names: Vec<String> = (0..PUTS).map(|i| format!("Component/Many/F{i}.game__many__M.bgyml")).collect();
+        let list = Node::Array(names.iter().map(|m| Node::string(&member_work(m).unwrap())).collect());
+        let param = file(dict(&[("Components", dict(&[("ManyRef", Node::string(&format!("?{COMP}")))]))]));
+        let comp = file(dict(&[("Files", list)]));
+        let mut members: Vec<(&str, &[u8])> =
+            vec![("Actor/Obj_D.engine__actor__ActorParam.bgyml", &param), (COMP, &comp)];
+        members.extend(names.iter().map(|m| (m.as_str(), &b"x"[..])));
+        let mut files = HashMap::new();
+        files.insert("pack:Obj_D".to_owned(), sarc::build(&members).unwrap());
+        let spec = b"longshot content pack 1\nname Obj_N\nfrom Obj_A\nadd-from Many Obj_D\n";
+        // (the component and its 512 files: one past the limit)
+        assert_eq!(make(&base_pack(), spec, &mut reader(files)), Err(PackError::TooManyFiles));
     }
 
     /// A changed game actor (Obj_A, its own LifeParam file in the pack) whose path through Shared would make
