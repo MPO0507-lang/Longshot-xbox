@@ -2,7 +2,7 @@
 // against the campaign's items (a tier by its id) or taken as the game's (an item by its name). Shared code: the
 // campaign reads it too (its NPCs' talks name a minigame, its debug page lists the wins flags).
 import files from "../data/files.js";
-import { At, assetFiles, dataDir } from "../data/read.js";
+import { At, assetFiles, dataDir, parsed } from "../data/read.js";
 import { readMinigameFile } from "./minigame.js";
 import { MODS } from "../data/mods.js";
 /** The minigames' folder of the campaign's data (`dataDir(MINIGAMES)`: `data/minigames` from the campaign). */
@@ -11,7 +11,7 @@ export const MINIGAMES = "minigames";
 export const MINIGAMES_MOD = MODS.minigames;
 const gameFiles = () => assetFiles(files.list, dataDir(MINIGAMES), "minigame");
 export function readMinigames(items, read = files.textSync) {
-    return checked(gameFiles().map((file) => ({ file, game: readMinigameFile(file, JSON.parse(read(file))) })), items);
+    return checked(gameFiles().map((file) => ({ file, game: readMinigameFile(file, parsed(file, read(file))) })), items);
 }
 function checked(read, items) {
     const tiers = new Set(items.flatMap((it) => it.tiers.map((t) => t.id)));

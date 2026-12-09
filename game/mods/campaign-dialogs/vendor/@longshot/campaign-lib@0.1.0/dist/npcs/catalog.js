@@ -2,7 +2,7 @@
 // each talk names checked against the shops and minigames (when the reader is given them: the campaign's), and the ids
 // the NPCs submod's content part gives each NPC's copies (names.ts: their names in the game). Shared code.
 import files from "../data/files.js";
-import { At, assetFiles, dataDir } from "../data/read.js";
+import { At, assetFiles, dataDir, parsed } from "../data/read.js";
 import { gameId } from "../items/catalog.js";
 import { mapsOf, readNpcFile } from "./npc.js";
 import { hideFlag } from "../minigames/seek.js";
@@ -15,7 +15,7 @@ const npcFiles = () => assetFiles(files.list, dataDir(NPCS), "npc");
 /** The id of a hider's actions at its seek's spots (all of them). */
 export const HIDE = "hide";
 export function readNpcs(known, read = files.textSync) {
-    const read2 = npcFiles().map((file) => ({ file, npc: readNpcFile(file, JSON.parse(read(file))) }));
+    const read2 = npcFiles().map((file) => ({ file, npc: readNpcFile(file, parsed(file, read(file))) }));
     return checked(read2.map((r) => ({ file: r.file, npc: hiding(r.npc, known.seeks ?? [], new At(r.file)) })), known);
 }
 /** The same, spread over frames (`tick` awaited between files: the runtime's start, a few ms a frame at most). */
@@ -24,7 +24,7 @@ export async function readNpcsSpread(known, read, tick) {
     const names = npcFiles();
     for (const file of names) {
         await tick();
-        out.push({ file, npc: hiding(readNpcFile(file, JSON.parse(read(file))), known.seeks ?? [], new At(file)) });
+        out.push({ file, npc: hiding(readNpcFile(file, parsed(file, read(file))), known.seeks ?? [], new At(file)) });
     }
     await tick();
     return checked(out, known);

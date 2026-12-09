@@ -2,7 +2,7 @@
 // against the campaign's NPCs and items, and each carriable's route against what the runtime can play (handed by one
 // step, brought to one, that one an NPC of the campaign's).
 import files from "../data/files.js";
-import { At, assetFiles, dataDir } from "../data/read.js";
+import { At, assetFiles, dataDir, parsed } from "../data/read.js";
 import { readQuestFile } from "./quest.js";
 import { MODS } from "../data/mods.js";
 /** The quests' folder of the campaign's data (`dataDir(QUESTS)`: `data/quests` from the campaign). */
@@ -20,7 +20,7 @@ export function readQuests(known, read = files.textSync, list = files.list) {
     const handed = new Map();
     const wanted = new Map();
     for (const file of assetFiles(list, dataDir(QUESTS), "quest")) {
-        const q = readQuestFile(file, JSON.parse(read(file)));
+        const q = readQuestFile(file, parsed(file, read(file)));
         const other = ids.get(q.id);
         if (other)
             new At(file).field("id").fail(`the id "${q.id}" is ${other}'s too`);

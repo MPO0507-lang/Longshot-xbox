@@ -5,7 +5,7 @@
 // is given the items), its sounds are in its folder, every step of a campaign NPC's is said by its NPC's dialog, and
 // an NPC that sells or hosts in its talk has the dialog (and the question) its talk needs.
 import files from "../data/files.js";
-import { At, assetFiles, dataDir } from "../data/read.js";
+import { At, assetFiles, dataDir, parsed } from "../data/read.js";
 import { NPCS } from "../npcs/catalog.js";
 import { readDialogFile } from "./dialog.js";
 /** Where the dialogs are: each NPC's folder (`dialog.json` beside its `npc.json`), as this mod reads it (`dataDir`: read
@@ -45,7 +45,7 @@ function* dialogsRead(known, read, exists, list) {
     const byNpc = new Map();
     const tiers = known.items ? new Set(known.items.flatMap((it) => it.tiers.map((t) => t.id))) : null;
     for (const file of assetFiles(list, dialogsDir(), "dialog")) {
-        const d = readDialogFile(file, JSON.parse(read(file)));
+        const d = readDialogFile(file, parsed(file, read(file)));
         const at = new At(file);
         // (an item named in lower case is a tier of the campaign's: a name that is none is asked of the game at each pick,
         // which knows no such item)

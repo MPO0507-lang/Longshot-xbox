@@ -1,7 +1,7 @@
 // The shops system's catalog: the campaign's data/shops, read through the data API, with each offer's item resolved
 // against the campaign's items (a tier by its id) or taken as the game's (an item by its name).
 import files from "../data/files.js";
-import { At, assetFiles, dataDir } from "../data/read.js";
+import { At, assetFiles, dataDir, parsed } from "../data/read.js";
 import { offerItem, own, tierOf } from "../items/catalog.js";
 export { offerItem, tierOf };
 import { readShopFile } from "./shop.js";
@@ -11,7 +11,7 @@ const shopFiles = () => assetFiles(files.list, dataDir(SHOPS), "shop");
 /** The shops, read and checked against the campaign's items (`read` a file's text: `files.textSync` in the content
  *  stage). */
 export function readShops(items, read = files.textSync) {
-    return checked(shopFiles().map((file) => ({ file, shop: readShopFile(file, JSON.parse(read(file))) })), items);
+    return checked(shopFiles().map((file) => ({ file, shop: readShopFile(file, parsed(file, read(file))) })), items);
 }
 function checked(read, items) {
     const ids = new Map();

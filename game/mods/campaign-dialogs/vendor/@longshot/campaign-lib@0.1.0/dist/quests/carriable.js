@@ -7,7 +7,7 @@
 // lies where Link left it while he stays in its map, at its `home` after a load or once it is lost (fallen far below
 // where he could fetch it).
 import files from "../data/files.js";
-import { At, ID, assetFiles, dataDir, list, localized, number, object, optional, readFile, text } from "../data/read.js";
+import { At, ID, assetFiles, dataDir, list, localized, number, object, optional, readFile, text, parsed } from "../data/read.js";
 const MAP = /^[a-z][a-z0-9-]{0,63}$/;
 /** A game actor's name. */
 const ACTOR = /^[A-Z][A-Za-z0-9_]{0,63}$/;
@@ -56,7 +56,7 @@ export function readCarriables(read = files.textSync) {
     const out = [];
     const ids = new Map();
     for (const file of assetFiles(files.list, dataDir(CARRIABLES), "carriable")) {
-        const c = readCarriableFile(file, JSON.parse(read(file)));
+        const c = readCarriableFile(file, parsed(file, read(file)));
         if (ids.has(c.id))
             new At(file).field("id").fail(`the id "${c.id}" is ${ids.get(c.id)}'s too`);
         ids.set(c.id, file);
