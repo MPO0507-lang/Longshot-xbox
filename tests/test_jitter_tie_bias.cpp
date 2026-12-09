@@ -1,4 +1,4 @@
-// tests/test_jitter_tie_bias.py's C++ part: gpu/vk/jitter_tie_bias.h on the Chamber of Sages' light wall and the draws
+// tests/test_jitter_tie_bias.py's C++ part: gpu/vk/jitter_tie_bias.h on the Master Sword cutscene's light wall and the draws
 // it must leave as the game set them.
 #include "../gpu/vk/jitter_tie_bias.h"
 

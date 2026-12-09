@@ -7863,7 +7863,7 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
             d.bias_en = VK_TRUE;
             d.bias[0] = -eq_bias, d.bias[1] = 0.0f, d.bias[2] = 0.0f;
         }
-        // (longshot) A see-through effect the game lays on a surface with no bias of its own (the Chamber of Sages' light
+        // (longshot) A see-through effect the game lays on a surface with no bias of its own (the Master Sword cutscene's light
         // wall on the platform's rim) gets the game's own decal bias while a temporal upscaler's camera jitter is on: the two
         // equal depths' winner then no longer flips with the jitter step (jitter_tie_bias.h). RX_VK_JITTER_TIE_BIAS=0: off
         static const bool tie_on = [] {

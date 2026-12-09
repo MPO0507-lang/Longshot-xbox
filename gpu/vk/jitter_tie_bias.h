@@ -2,8 +2,8 @@
 // jitter is on (vk_draw.cpp dynamic_state; RX_VK_JITTER_TIE_BIAS=0 turns it off). Plain code with no Vulkan calls:
 // tests/test_jitter_tie_bias.py compiles it alone.
 //
-// The game draws some effects onto a surface with no depth bias of their own: the light wall around the Chamber of Sages'
-// platform stands on the platform's rim, blended, testing the scene's depth LESS_OR_EQUAL without writing it (its draws'
+// The game draws some effects onto a surface with no depth bias of their own: the light wall in the Master Sword cutscene
+// stands on the platform's rim, blended, testing the scene's depth LESS_OR_EQUAL without writing it (its draws'
 // polygon offset is off, the scene's depth is DEPTH32F on the console too). Where the two surfaces meet, their depths are
 // equal to the last bits, and which one wins the test depends on exactly where in the pixel it is made. Without the
 // camera jitter that place never moves, so one of them always wins: steady, as on the console. With it (DLSS, DLAA, FSR,

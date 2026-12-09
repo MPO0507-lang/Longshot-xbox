@@ -1,7 +1,7 @@
 """The see-through effects the game lays on a surface win the depth test at every camera jitter step (gpu/vk/jitter_tie_bias.h,
 vk_draw.cpp dynamic_state).
 
-The light wall around the Chamber of Sages' platform stands on the platform's rim with no depth bias of its own: blended,
+The light wall in the Master Sword cutscene stands on the platform's rim with no depth bias of its own: blended,
 testing the scene's depth LESS_OR_EQUAL, not writing it. Without the temporal upscalers' camera jitter, which of the two
 equal depths wins never changes. With it the winner flips every frame and the wall's foot goes dark in flashes, with every
 temporal upscaler and never with Upscaler Off. Its LESS_OR_EQUAL is the game asking to win such a tie: while the jitter is
@@ -36,7 +36,7 @@ def check_sources():
     call = "jitter_tie::apply(tie, d.bias, bias_on);"
     if call not in state:
         raise SystemExit("dynamic_state gives a see-through draw on the scene's depth no bias while the jitter is on: "
-                         "its foot flickers with every temporal upscaler (the Chamber of Sages' light wall)")
+                         "its foot flickers with every temporal upscaler (the Master Sword cutscene's light wall)")
     # (the draw as the rule needs it: the game's bias and compare op read first, the bias set after)
     for line in ("d.bias_en = s.poly.offset_en != 0;", "d.dop = compare_op(s.ds.df);"):
         if not state.index(line) < state.index(call):
