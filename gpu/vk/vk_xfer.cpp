@@ -83,6 +83,10 @@ bool resolve(const nvn_tex* t, const nvn_view* v, bool has_v, const NVNcopyRegio
         warn(0, "copy of a texture with no image: skipped");
         return false;
     }
+    // (RX_VK_TEX_DROP_LEVELS: one the switch trimmed made whole first, while nothing but uploads wrote it, so the copy
+    // never meets a level the switch left out: a BC texture's copy out of one, or into one from an untrimmed texture,
+    // was skipped)
+    if (s.tex->dropped) texture_undrop(s.tex);
     s.nvn_format = view_nvn_format(t, view);
     s.aspect = s.tex->aspect == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) ? VK_IMAGE_ASPECT_DEPTH_BIT
                                                                                           : s.tex->aspect;

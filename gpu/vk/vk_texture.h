@@ -35,6 +35,8 @@ struct Texture {
     VkImageCreateFlags create_flags = 0;   // (longshot: as its image was made, for the compaction's copy of it)
     uint32_t width = 1, height = 1, depth = 1, levels = 1, layers = 1;   // the image's (after skip)
     uint32_t skip = 0;        // top levels of the texture left out (huge textures: RX_VK_TEX_MAX_DIM, _MAX_MB)
+    uint32_t dropped = 0;     // (RX_VK_TEX_DROP_LEVELS) of skip, the levels the switch alone left out: given back before
+                              // any copy or write view reaches it (texture_undrop)
     // (a huge array kept whole as a sparse resident image instead: each layer gets device memory when it is first
     // written, so only what the game streams in costs VRAM. MKW's terrain arrays, 8192 x 8192 x 68 BC6H: 5.8 GB
     // each, written by the GPU's copies into level 0, which a texture with its top level left out lost)
@@ -135,6 +137,10 @@ VkCommandBuffer upload_command_buffer();
 /// one kept as BC1 or BC5 is made BC3 (BC7 where that is on) and uploaded whole; any other is left as it is. false: it could
 /// not be, and the copy is not to be made
 bool texture_for_copy(Texture* tex);
+/// (RX_VK_TEX_DROP_LEVELS) Before a copy reads or writes a texture the switch trimmed, or a view writes it: its image made again
+/// with the levels the switch left out and uploaded whole from its storage (still its content: nothing but uploads wrote it), so
+/// nothing reads or writes a level the switch left out. false: it was not trimmed, or could not be made whole (it stays as it was)
+bool texture_undrop(Texture* tex);
 /// A copy of an uncompressed region (decoded ASTC kept as RGBA8, or another colour texture) into a texture kept as BC3 (BC7):
 /// through the encoder
 bool texture_copy_into_bc(VkCommandBuffer cmd, Texture* src, uint32_t src_level, uint32_t src_layer, int sx, int sy,

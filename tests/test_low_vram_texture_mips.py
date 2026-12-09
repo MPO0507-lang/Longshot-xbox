@@ -57,7 +57,7 @@ uint64_t device_vram_bytes() {   // (the card's own memory: 0 where a case names
 }
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"FAIL:%d %s\n",__LINE__,#x); std::exit(1); } } while(0)
 struct Texture {
-    uint32_t width, height, depth = 1, levels, layers = 1, skip = 0;
+    uint32_t width, height, depth = 1, levels, layers = 1, skip = 0, dropped = 0;
     bool sparse = false;
     VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
     VkImageType type = VK_IMAGE_TYPE_2D;
@@ -88,10 +88,10 @@ extern "C" VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceSparseImageFormatProper
         VkPhysicalDevice, VkFormat, VkImageType, VkSampleCountFlagBits, VkImageUsageFlags, VkImageTiling,
         uint32_t* n, VkSparseImageFormatProperties*) { *n = 0; }
 @POLICY@
+// (as_target: texture_get's, for a render target, not for sampling)
 void trim(Texture& x, const nvn_tex* t, bool astc = true, bool depth = false,
-          int bpb = 4, int bw = 1, int bh = 1) {
+          int bpb = 4, int bw = 1, int bh = 1, bool as_target = false) {
     const nvn_texdesc& d = t->d;
-    const bool as_target = false;   // (texture_get's: sampled, not a render target or a copy's destination)
     @MIP@
 }
 void check_image(const Texture& x, int skip, int width, int levels) {
@@ -99,7 +99,49 @@ void check_image(const Texture& x, int skip, int width, int levels) {
     CHECK(x.width == (uint32_t)width && x.height == (uint32_t)width);
     CHECK(x.levels == (uint32_t)levels);
 }
+// (RX_VK_TEX_DROP_LEVELS: these textures through the block as create() has them, with real NVN targets, each one's skip,
+// dropped, width, height and levels printed for the test to compare)
+static int drop_main() {
+    choose(3, 3);
+    allowed = 7500ull << 20, query_ok = true, ram = 32500ull << 20;
+    dev.props.deviceType = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    struct Case {
+        const char* name;
+        uint32_t w, h, levels, layers, depth;
+        int target;
+        bool astc, as_target;
+        VkFormat f;
+        int bpb, bw, bh;
+    };
+    const VkFormat bc1 = VK_FORMAT_BC1_RGBA_UNORM_BLOCK, bc3 = VK_FORMAT_BC3_UNORM_BLOCK, rgba = VK_FORMAT_R8G8B8A8_UNORM;
+    const Case cases[] = {
+        {"astc-2d-1024", 1024, 1024, 11, 1, 1, NVN_TEXTURE_TARGET_2D, true, false, rgba, 4, 1, 1},
+        {"bc-2d-1024x512", 1024, 512, 11, 1, 1, NVN_TEXTURE_TARGET_2D, false, false, bc1, 8, 4, 4},
+        {"bc-array-512x4", 512, 512, 10, 4, 1, NVN_TEXTURE_TARGET_2D_ARRAY, false, false, bc3, 16, 4, 4},
+        {"bc-array-512x6-cube-shaped", 512, 512, 10, 6, 1, NVN_TEXTURE_TARGET_2D_ARRAY, false, false, bc3, 16, 4, 4},
+        {"bc-cube-512", 512, 512, 10, 6, 1, NVN_TEXTURE_TARGET_CUBEMAP, false, false, bc3, 16, 4, 4},
+        {"bc-3d-512", 512, 512, 10, 1, 16, NVN_TEXTURE_TARGET_3D, false, false, bc3, 16, 4, 4},
+        {"astc-128x1024", 128, 1024, 11, 1, 1, NVN_TEXTURE_TARGET_2D, true, false, rgba, 4, 1, 1},
+        {"astc-256", 256, 256, 9, 1, 1, NVN_TEXTURE_TARGET_2D, true, false, rgba, 4, 1, 1},
+        {"astc-512", 512, 512, 10, 1, 1, NVN_TEXTURE_TARGET_2D, true, false, rgba, 4, 1, 1},
+        {"astc-one-level-1024", 1024, 1024, 1, 1, 1, NVN_TEXTURE_TARGET_2D, true, false, rgba, 4, 1, 1},
+        {"rgba-2d-1024", 1024, 1024, 11, 1, 1, NVN_TEXTURE_TARGET_2D, false, false, rgba, 4, 1, 1},
+        {"astc-target-2d-1024", 1024, 1024, 11, 1, 1, NVN_TEXTURE_TARGET_2D, true, true, rgba, 4, 1, 1},
+    };
+    for (const Case& c : cases) {
+        nvn_tex t{};
+        t.d.samples = 1, t.d.target = c.target, t.d.width = c.w, t.d.height = c.h, t.d.levels = c.levels;
+        t.d.depth = c.target == NVN_TEXTURE_TARGET_3D ? c.depth : c.layers;
+        Texture x{c.w, c.h, c.depth, c.levels, c.layers};
+        x.format = c.f;
+        x.type = c.target == NVN_TEXTURE_TARGET_3D ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
+        trim(x, &t, c.astc, false, c.bpb, c.bw, c.bh, c.as_target);
+        std::printf("%s %u %u %u %u %u\n", c.name, x.skip, x.dropped, x.width, x.height, x.levels);
+    }
+    return 0;
+}
 int main(int argc, char** argv) {
+    if (argc == 2 && !std::strcmp(argv[1], "drop")) return drop_main();
     CHECK(argc == 16);
     auto_choice.tier = std::atoi(argv[15]);
     choose(std::atoi(argv[1]), std::atoi(argv[12]));
@@ -235,18 +277,75 @@ int main(int argc, char** argv) {
                 [c + (0, 32500, 0) for c in cases] + [c + (0,) for c in shared] + \
                 [(n, p, b, 1, o, e, 0, i, r, t) for n, p, o, e, (b, i, r, t) in tiers]:
             env = os.environ.copy()
-            for key in ("RX_VK_LOW_VRAM_MIPS", "RX_VK_TEX_MAX_DIM", "RX_VK_TEX_MAX_MB", "RX_VK_TEX_SKIP_MB",
-                        "FIXTURE_VRAM_MB"):
+            for key in CLEARED:
                 env.pop(key, None)
             env.update(overrides)
             preset, memory_budget = preset if isinstance(preset, tuple) else (preset, preset)
             args = [preset, budget, query, *expected, switch, name, memory_budget, integrated, ram, auto_tier]
             if subprocess.run([str(exe), *map(str, args)], env=env).returncode:
                 failed.append(name)
+        # RX_VK_TEX_DROP_LEVELS, an experiment (off by default): real 2D, 2D array, cube and 3D descriptors through the
+        # block, each texture's (skip, dropped, width, height, levels) after it. Literal outcomes: none calls the policy.
+        for name, overrides, expected in DROP_CASES:
+            env = os.environ.copy()
+            for key in CLEARED:
+                env.pop(key, None)
+            env.update(overrides)
+            out = subprocess.run([str(exe), "drop"], env=env, capture_output=True, text=True)
+            got = {f[0]: tuple(map(int, f[1:])) for f in (line.split() for line in out.stdout.splitlines()) if f}
+            wrong = ["%s %s, not %s" % (k, got.get(k), v) for k, v in expected.items() if got.get(k) != v]
+            if out.returncode or wrong:
+                failed.append("%s (%s)" % (name, "; ".join(wrong) or out.stderr.strip()))
+    total = len(cases) + len(shared) + len(tiers) + len(DROP_CASES)
     if failed:
-        sys.exit("FAIL %d of %d mip-policy configurations: %s" % (
-            len(failed), len(cases) + len(shared) + len(tiers), ", ".join(failed)))
-    print("PASS %d mip-policy configurations" % (len(cases) + len(shared) + len(tiers)))
+        sys.exit("FAIL %d of %d mip-policy configurations: %s" % (len(failed), total, ", ".join(failed)))
+    print("PASS %d mip-policy configurations" % total)
+
+
+# (the switches the cases set, cleared before each: an inherited one would change what a case checks)
+CLEARED = ("RX_VK_LOW_VRAM_MIPS", "RX_VK_TEX_MAX_DIM", "RX_VK_TEX_MAX_MB", "RX_VK_TEX_SKIP_MB", "FIXTURE_VRAM_MB",
+           "RX_VK_TEX_DROP_LEVELS", "RX_VK_TEX_DROP_MIN")
+
+# Each texture of drop_main as main makes it (skip, dropped, width, height, levels): what the switch off, or 0, leaves.
+WHOLE = {
+    "astc-2d-1024": (0, 0, 1024, 1024, 11),
+    "bc-2d-1024x512": (0, 0, 1024, 512, 11),
+    "bc-array-512x4": (0, 0, 512, 512, 10),
+    "bc-array-512x6-cube-shaped": (0, 0, 512, 512, 10),
+    "bc-cube-512": (0, 0, 512, 512, 10),
+    "bc-3d-512": (0, 0, 512, 512, 10),
+    "astc-128x1024": (0, 0, 128, 1024, 11),
+    "astc-256": (0, 0, 256, 256, 9),
+    "astc-512": (0, 0, 512, 512, 10),
+    "astc-one-level-1024": (0, 0, 1024, 1024, 1),
+    "rgba-2d-1024": (0, 0, 1024, 1024, 11),
+    "astc-target-2d-1024": (0, 0, 1024, 1024, 11),
+}
+# (name, the switches, expected): one level, two, two down to 64 texels, and beside the size cap (RX_VK_TEX_MAX_MB), whose
+# own levels are not the switch's to give back. Cube-shaped arrays, cubes, 3D, uncompressed, single-level and render-target
+# textures keep their levels throughout; a texture keeps a level whose leaving would take its longer side under the minimum.
+DROP_CASES = [
+    ("drop-unset", {}, WHOLE),
+    ("drop-0", {"RX_VK_TEX_DROP_LEVELS": "0"}, WHOLE),
+    ("drop-1", {"RX_VK_TEX_DROP_LEVELS": "1"}, dict(
+        WHOLE, **{"astc-2d-1024": (1, 1, 512, 512, 10), "bc-2d-1024x512": (1, 1, 512, 256, 10),
+                  "bc-array-512x4": (1, 1, 256, 256, 9), "astc-128x1024": (1, 1, 64, 512, 10),
+                  "astc-512": (1, 1, 256, 256, 9)})),
+    ("drop-2", {"RX_VK_TEX_DROP_LEVELS": "2"}, dict(
+        WHOLE, **{"astc-2d-1024": (2, 2, 256, 256, 9), "bc-2d-1024x512": (2, 2, 256, 128, 9),
+                  "bc-array-512x4": (1, 1, 256, 256, 9), "astc-128x1024": (2, 2, 32, 256, 9),
+                  "astc-512": (1, 1, 256, 256, 9)})),
+    ("drop-2-min-64", {"RX_VK_TEX_DROP_LEVELS": "2", "RX_VK_TEX_DROP_MIN": "64"}, dict(
+        WHOLE, **{"astc-2d-1024": (2, 2, 256, 256, 9), "bc-2d-1024x512": (2, 2, 256, 128, 9),
+                  "bc-array-512x4": (2, 2, 128, 128, 8), "astc-128x1024": (2, 2, 32, 256, 9),
+                  "astc-256": (2, 2, 64, 64, 7), "astc-512": (2, 2, 128, 128, 8)})),
+    # (the size cap would leave out two levels of the 1024 one (5.3 MB as RGBA8 over 1 MB): none of them the switch's)
+    ("drop-1-under-the-size-cap", {"RX_VK_TEX_DROP_LEVELS": "1", "RX_VK_TEX_MAX_MB": "1"},
+     {"astc-2d-1024": (2, 0, 256, 256, 9), "astc-256": (0, 0, 256, 256, 9)}),
+    # (the cap would leave out one (over 2 MB), the switch a second; the uncompressed one only the cap's)
+    ("drop-2-over-the-size-cap", {"RX_VK_TEX_DROP_LEVELS": "2", "RX_VK_TEX_MAX_MB": "2"},
+     {"astc-2d-1024": (2, 1, 256, 256, 9), "rgba-2d-1024": (1, 0, 512, 512, 10)}),
+]
 
 
 if __name__ == "__main__":

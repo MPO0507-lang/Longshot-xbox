@@ -4514,13 +4514,17 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
             while (!x.sparse && x.skip + 1 < x.levels && bytes_at(x.skip) > (1ull << 20) &&
                    (std::max(x.width, x.height) >> x.skip) > max_dim)
                 x.skip++;
-        // (experiment, exp/tex-drop-levels) RX_VK_TEX_DROP_LEVELS=<n>: every sampled block texture (decoded ASTC, the game's
-        // own BC) with a mip chain leaves out at least n top levels, each halving it, while its width stays at least
-        // RX_VK_TEX_DROP_MIN (256): a texture quality of 1/2 (n=1) or 1/4 (n=2) whatever the card. Not render targets, depth
-        // or uncompressed maps (exact texel reads, GPU writes), not 3D or cube textures
+        // (experiment) RX_VK_TEX_DROP_LEVELS=<n>: every sampled block texture (decoded ASTC, the game's own BC) with a mip
+        // chain leaves out at least n top levels, each halving it, while the longer side of what is left stays at least
+        // RX_VK_TEX_DROP_MIN (256) texels: a texture quality of 1/2 (n=1) or 1/4 (n=2) whatever the card. Not render
+        // targets, depth or uncompressed maps (exact texel reads, GPU writes), not 3D or cube textures, nor a 2D array a
+        // cube view could share (cube-shaped: square, 6 layers or more; texture_get keys a cube as one). One a copy or a
+        // write view reaches later is made whole again first (texture_undrop): `dropped` counts the levels to give back
         static const uint32_t drop_levels = [] { const char* e = getenv("RX_VK_TEX_DROP_LEVELS"); return e ? (uint32_t)std::max(0, atoi(e)) : 0u; }();
         static const uint32_t drop_min = [] { const char* e = getenv("RX_VK_TEX_DROP_MIN"); return e ? (uint32_t)std::max(1, atoi(e)) : 256u; }();
-        if (drop_levels && (astc || blocks) && !as_target && !depth && x.type == VK_IMAGE_TYPE_2D &&
+        const bool cube_shaped = x.layers >= 6 && x.width == x.height;
+        const uint32_t before_drop = x.skip;
+        if (drop_levels && (astc || blocks) && !as_target && !depth && x.type == VK_IMAGE_TYPE_2D && !cube_shaped &&
             (d.target == NVN_TEXTURE_TARGET_2D || d.target == NVN_TEXTURE_TARGET_2D_ARRAY)) {
             const uint32_t before = x.skip;
             const uint64_t bytes_before = bytes_at(before);
@@ -4538,6 +4542,11 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
             }
         }
         while (!x.sparse && x.skip + 1 < x.levels && bytes_at(x.skip) > max_bytes) x.skip++;
+        if (x.skip > before_drop) {   // (the switch's own: what the size cap would not have left out without it)
+            uint32_t without = before_drop;
+            while (!x.sparse && without + 1 < x.levels && bytes_at(without) > max_bytes) without++;
+            x.dropped = x.skip - std::max(without, before_drop);
+        }
         if (x.skip) {
             static int logged;
             if (logged++ < 40)
@@ -5911,6 +5920,7 @@ bool texture_sampled_moves_rgb(const Texture* tex, const nvn_tex* t, const nvn_v
 VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkImageViewType type, ViewUse use,
                          VkFormat* format_out, VkFormat force_format) {
     if (!tex) return VK_NULL_HANDLE;
+    if (tex->dropped && use != ViewUse::Sample) texture_undrop(tex);   // (RX_VK_TEX_DROP_LEVELS: a write view, whole first)
     const int nf = view_nvn_format(t, v);
     const VkFormat f = view_format_of(tex->format, tex->astc, tex->bc, nf, use, force_format);
     if (f == VK_FORMAT_UNDEFINED) return VK_NULL_HANDLE;
@@ -6127,6 +6137,97 @@ bool texture_for_copy(Texture* tex) {
     if (upload(*tex, nullptr)) return true;
     tex->retry_frame = frame_no + 30;
     return false;
+}
+
+namespace {
+std::atomic<int64_t> st_undropped{0}, st_undrop_refused{0};
+}
+
+bool texture_undrop(Texture* tex) {
+    if (!tex || !tex->dropped) return false;
+    Texture& t = *tex;
+    const uint32_t skip = t.skip - t.dropped;
+    const uint32_t w = std::max(1u, t.d.width >> skip), h = std::max(1u, t.d.height >> skip);
+    // (one the GPU wrote: its storage is not its content, so no upload can give it back; one kept as resized BC3, or past the
+    // BC3 scratch whole: made otherwise than this makes it. Each stays trimmed, as without this)
+    const char* refused = t.gpu_written ? "the GPU wrote it"
+                        : !t.image || t.sparse || !t.block_attachments.empty() ? "its image is of another kind"
+                        : t.bc_resized || (t.bc && (w > kBcDim || h > kBcDim)) ? "kept as BC3 another way"
+                                                                                : nullptr;
+    if (refused) {
+        const int64_t n = ++st_undrop_refused;
+        if (n <= 16 || n % 100 == 0)
+            logf("vk: tex drop levels: texture #%u %#llx %ux%u x%u, which a copy or a write reaches, kept trimmed (%s; %lld so far)",
+                 t.id, (unsigned long long)t.gpu, t.width, t.height, t.layers, refused, (long long)n);
+        t.dropped = 0;   // (asked once)
+        return false;
+    }
+    VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ci.flags = t.create_flags;
+    ci.imageType = t.type;
+    ci.format = t.format;
+    ci.extent = {w, h, 1};
+    ci.mipLevels = t.levels + t.dropped;
+    ci.arrayLayers = t.layers;
+    ci.samples = t.samples;
+    ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ci.usage = t.usage;
+    ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImage image = VK_NULL_HANDLE;
+    VmaAllocation allocation = nullptr;
+    if (!(compact_on() && create_image(ci, image, allocation, false, false, true)) && !create_image(ci, image, allocation)) {
+        const int64_t n = ++st_undrop_refused;
+        if (n <= 16 || n % 100 == 0)
+            logf("vk: tex drop levels: texture #%u %#llx: no whole image could be made of it, kept trimmed (%lld so far)", t.id,
+                 (unsigned long long)t.gpu, (long long)n);
+        return false;
+    }
+    // (what it costs: as create() counts it, per unit of the levels now held)
+    const bool blocks = is_bc(t.format) || is_astc(t.format);
+    const uint32_t uw = t.bc ? 4u : blocks ? (uint32_t)t.block_w : 1u, uh = t.bc ? 4u : blocks ? (uint32_t)t.block_h : 1u;
+    auto units = [&](uint32_t lw, uint32_t lh, uint32_t levels) {
+        uint64_t u = 0;
+        for (uint32_t l = 0; l < levels; l++) u += texture_level_units(lw >> l, lh >> l, 1, uw, uh);
+        return u;
+    };
+    const uint64_t before = units(t.width, t.height, t.levels);
+    reuse_drop(t);
+    Dead d{std::max(t.last_value, rec_value), t.image, t.allocation, {}, {}};
+    for (auto& kv : t.views)
+        if (kv.second) d.views.push_back(kv.second);
+    t.views.clear();   // (made again when next asked for)
+    dead.push_back(std::move(d));
+    gone_note(t.id);   // (what was resolved to its views is stale)
+    total_bytes -= std::min(total_bytes, t.bytes + t.pad);
+    t.image = image, t.allocation = allocation;
+    t.levels += t.dropped, t.skip = skip, t.dropped = 0;
+    t.width = w, t.height = h;
+    if (before) t.bytes = t.bytes / before * units(t.width, t.height, t.levels);
+    t.pad = std::max(t.bytes, allocation_size(allocation)) - t.bytes;
+    total_bytes += t.bytes + t.pad;
+    t.image_empty = true;
+    VkCommandBuffer cmd = upload_cmd();
+    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    b.srcStageMask = b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = image;
+    b.subresourceRange = {t.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.imageMemoryBarrierCount = 1;
+    di.pImageMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(cmd, &di);
+    t.layout = VK_IMAGE_LAYOUT_GENERAL;
+    const bool filled = upload(t, nullptr);
+    if (!filled) t.retry_frame = frame_no + 30;   // (image_empty: filled before it is drawn, as texture_for_copy's)
+    const int64_t n = ++st_undropped;
+    if (n <= 16 || n % 100 == 0)
+        logf("vk: tex drop levels: texture #%u %#llx made whole again, %ux%u x%u, %u levels, for a copy or a write (%s; %lld so "
+             "far)", t.id, (unsigned long long)t.gpu, t.width, t.height, t.layers, t.levels,
+             filled ? "uploaded" : "its upload failed for now", (long long)n);
+    return true;
 }
 
 bool texture_copy_into_bc(VkCommandBuffer cmd, Texture* src, uint32_t src_level, uint32_t src_layer, int sx, int sy,
