@@ -88,6 +88,7 @@ static unsigned participants, fork_joins;
 static std::set<std::thread::id> arrived, note_threads;
 static std::condition_variable arrive_cv;
 static int64_t stale_at = -1;   // (a note whose file changed since its reference was taken: another key at that place)
+static int64_t stale_prog_at = -1;   // (the same, the key kept and another program named)
 static unsigned cpus = 4;
 static unsigned usable_cpus() { return cpus; }
 static void ub_thread_off() {}
@@ -140,7 +141,8 @@ static bool pipe_note_at(FILE* f, int64_t at, PipeNote* n) {
         std::lock_guard lk(mu);
         note_threads.insert(std::this_thread::get_id());
     }
-    n->key = at == stale_at ? 5 : 1000 + (uint64_t)at, n->prog = (uint64_t)at * kProgs / 300, n->variant = 7;
+    n->key = at == stale_at ? 5 : 1000 + (uint64_t)at, n->prog = at == stale_prog_at ? 99 : (uint64_t)at * kProgs / 300;
+    n->variant = 7;
     return true;
 }
 template <class F> static void program_cache_borrow(uint64_t key, F fn) {
@@ -221,7 +223,7 @@ static bool ask(bool driver, bool ours_holds) {
     scratch_made = scratch_let_go = made = let_go = asked_compiling = 0;
     note_threads.clear(), fork_joins = 0;
     const bool lost = notes_lost_by_driver();
-    CHECK(asked_with.size() == (stale_at < 0 ? 48u : 47u));   // (the whole sample asked, whatever thread asked it; a stale note not)
+    CHECK(asked_with.size() == (stale_at < 0 && stale_prog_at < 0 ? 48u : 47u));   // (the whole sample asked, whatever thread asked it; a stale note not)
     // (on as many threads as the CPUs allow, 8 at most (the 24 programs are more), each one asking; each program's notes on
     // one, under one borrow: AMD's gate, driver_faults.h)
     const unsigned want = std::min(cpus, 8u);
@@ -267,6 +269,10 @@ int main() {
     stale_at = 0;
     CHECK(!ask(false, true));
     stale_at = -1;
+    stale_prog_at = 0;
+    CHECK(!ask(false, true));
+    CHECK(prog_threads.count(99) == 0);   // (not asked as the program it now names)
+    stale_prog_at = -1;
     // (Windows Intel with its compiler gate on: on one thread, as before. Asked on several, an ask met the gate held by
     // another thread's module compile, counted cold: "it lost them" and the 70-90 s warm pass again at a start that lost none)
     intel = true, intel_busy = 0;
@@ -299,12 +305,15 @@ def main():
     with tempfile.TemporaryDirectory(prefix="cold-check-") as tmp:
         cpp, exe = Path(tmp) / "cold.cpp", Path(tmp) / ("cold.exe" if sys.platform == "win32" else "cold")
         cpp.write_text(code, encoding="utf-8")
-        r = subprocess.run([a.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+        r = subprocess.run([a.cxx, "-std=c++20", "-pthread", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                             "-Wno-unused-variable", "-Wno-unused-parameter", str(cpp), "-o", str(exe)],
                            capture_output=True, text=True)
         if r.returncode:
             raise SystemExit("FAIL: the cold check's fixture does not build:\n" + r.stdout + r.stderr)
-        r = subprocess.run([str(exe)], capture_output=True, text=True)
+        try:   # (a check that hangs (a thread never joined, a lock never let go) fails instead of running for ever)
+            r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            raise SystemExit("FAIL: the start's check of the driver's shader cache did not return in 120 s")
         if r.returncode:
             raise SystemExit("FAIL: the start's check of the driver's shader cache:\n" + r.stdout + r.stderr)
     print("PASS: the cold check asks the cache the load at create is made from: ours, with the driver's own behind it")
