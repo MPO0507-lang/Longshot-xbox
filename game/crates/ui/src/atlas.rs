@@ -20,20 +20,21 @@
 //!   many sizes) every page can hold one of the frame's glyphs among old ones and none can be evicted. When a glyph was
 //!   skipped while a glyph not drawn in its frame held room, the next frame's [`Atlas::repack`] lets go of the pages of
 //!   that format (all but those drawn from so far in that frame: an exit's, which cannot be painted again); every kept
-//!   list is painted again, and what the frame draws is rasterised again, packed together on new pages. When the
-//!   repack's own frame has no room either, the text shown overflows the atlas: the next repack waits [`REPACK_GAP`]
-//!   frames.
+//!   list is painted again, and what the frame draws is rasterised again, packed together on new pages. If a repack
+//!   still skips glyphs while an exit holds pages of that format, it retries as those pages become available. A miss
+//!   with exits holding pages and every resident glyph drawn also waits for a page to be released. After a full
+//!   repack that still skips glyphs, repacks that do not wait for exits have a cooldown of [`REPACK_GAP`] UI ticks.
 //! - **Uploads.** What changed of a page since the last [`Atlas::take`] is one bounding rect, its texels copied into the
 //!   frame; a page made since is fresh, and copied whole.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use skrifa::instance::{LocationRef, NormalizedCoord, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{GlyphId, MetadataProvider};
 use zeno::{Format, Mask, Origin, Point, Scratch, Vector, Verb};
 
-use crate::draw::{PageInfo, format};
+use crate::draw::{DrawList, PAGE_BIT, PageInfo, batch, format, quad};
 
 /// A page's side, texels.
 pub const PAGE_SIZE: u32 = 1024;
@@ -47,8 +48,9 @@ pub const R8_PAGES: usize = 4;
 pub const RGBA_PAGES: usize = 2;
 /// The largest glyph rasterised, pixels a side (a larger one is skipped: no shelf could take it).
 const GLYPH_MAX: u32 = 512;
-/// Frames a repack waits after one whose own frame had no room either (the text shown overflows the atlas).
-const REPACK_GAP: u64 = 60;
+/// UI ticks a repack waits after a full repack whose own frame had no room either.
+pub(crate) const REPACK_GAP: u64 = 60;
+const FORMATS: [u32; 2] = [format::R8, format::RGBA8];
 
 /// Where a glyph is in the atlas, and how it sits on its pen.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -107,8 +109,6 @@ struct Entry {
     left: i32,
     top: i32,
     colour: bool,
-    /// The frame it was last looked up in.
-    used: u64,
 }
 
 /// A row of glyphs on a page.
@@ -210,6 +210,16 @@ fn bytes_per_texel(format: u32) -> u32 {
     if format == format::RGBA8 { 4 } else { 1 }
 }
 
+#[derive(Default)]
+struct Repack {
+    pending: bool,
+    /// Pages held by exits when the miss or the repack was resolved. Wait until at least one is released.
+    blocked: Vec<u32>,
+    retry_at: u64,
+    attempted: bool,
+    missed: bool,
+}
+
 /// The glyph atlas.
 pub struct Atlas {
     scratch: Scratch,
@@ -219,17 +229,13 @@ pub struct Atlas {
     dropped: Vec<u32>,
     next_id: u32,
     frame: u64,
+    tick: u64,
     r8_cap: usize,
     rgba_cap: usize,
     skipped: u64,
     evictions: u64,
-    /// The formats whose pages the next [`Atlas::repack`] lets go.
-    repack: Vec<u32>,
+    repack: [Repack; FORMATS.len()],
     repacks: u64,
-    /// The frame of the last repack (0: none).
-    repacked: u64,
-    /// The last frame of a repack that had no room either (0: none).
-    crowded: u64,
 }
 
 impl std::fmt::Debug for Atlas {
@@ -262,21 +268,29 @@ impl Atlas {
             dropped: Vec::new(),
             next_id: 1,
             frame: 1,
+            tick: 0,
             r8_cap: r8.max(1),
             rgba_cap: rgba.max(1),
             skipped: 0,
             evictions: 0,
-            repack: Vec::new(),
+            repack: Default::default(),
             repacks: 0,
-            repacked: 0,
-            crowded: 0,
         }
+    }
+
+    /// A UI tick, even when the last painted frame stands.
+    pub(crate) fn advance_tick(&mut self) {
+        self.tick = self.tick.saturating_add(1);
     }
 
     /// A new frame: the glyphs looked up from now are this frame's (their pages are not evicted in it). A repack due is
     /// [`Self::repack`]'s, called next.
     pub fn begin_frame(&mut self) {
         self.frame = self.frame.saturating_add(1);
+        for r in &mut self.repack {
+            r.attempted = false;
+            r.missed = false;
+        }
     }
 
     /// Page `page` marked drawn from this frame without a glyph looked up (a cached list that still samples it), so it
@@ -288,17 +302,11 @@ impl Atlas {
         }
     }
 
-    /// A repack is due: a glyph found no room in the frame before while glyphs not drawn in it held room. Its frame
-    /// must come though nothing else changed, or the glyph stays missing. Not while it waits ([`REPACK_GAP`]).
+    /// Whether a repack needs a frame even if nothing else changed. Exits already produce frames while they play
+    /// and when they end, so an exit-blocked repack can check for released pages in those frames.
     #[must_use]
     pub fn repack_due(&self) -> bool {
-        !self.repack.is_empty() && !self.waits(self.frame.saturating_add(1))
-    }
-
-    /// In frame `frame`, a repack waits: the last one's own frame had no room either, so what is shown overflows the
-    /// atlas and a repack frees little (not again for [`REPACK_GAP`] frames).
-    fn waits(&self, frame: u64) -> bool {
-        self.crowded > 0 && frame < self.crowded.saturating_add(REPACK_GAP)
+        self.repack.iter().any(|r| r.pending && r.blocked.is_empty() && self.tick >= r.retry_at)
     }
 
     /// When due, the pages of the format that had no room let go: all but those drawn from so far this frame (call it
@@ -308,17 +316,27 @@ impl Atlas {
     /// room draws from no page). Nothing while it waits ([`REPACK_GAP`]).
     pub fn repack(&mut self) -> Vec<u32> {
         let frame = self.frame;
-        if self.repack.is_empty() || self.waits(frame) {
-            return Vec::new();
-        }
-        let formats = std::mem::take(&mut self.repack);
-        let gone: Vec<u32> =
-            self.pages.iter().filter(|p| formats.contains(&p.format) && p.used < frame).map(|p| p.id).collect();
-        for f in formats {
-            // (every page of it drawn from this frame, by lists that cannot be painted again: due again next frame)
-            if self.pages.iter().any(|p| p.format == f) && !self.pages.iter().any(|p| p.format == f && p.used < frame) {
-                self.repack.push(f);
+        let mut gone = Vec::new();
+        for (fmt, r) in FORMATS.into_iter().zip(&mut self.repack) {
+            if !r.pending || (r.blocked.is_empty() && self.tick < r.retry_at) {
+                continue;
             }
+            if !r.blocked.is_empty()
+                && r.blocked.iter().all(|id| self.pages.iter().any(|p| p.id == *id && p.used == frame))
+            {
+                continue;
+            }
+            r.blocked.clear();
+            let before = gone.len();
+            for p in self.pages.iter().filter(|p| p.format == fmt) {
+                if p.used == frame {
+                    r.blocked.push(p.id);
+                } else {
+                    gone.push(p.id);
+                }
+            }
+            r.attempted = gone.len() > before;
+            r.pending = !r.attempted && !r.blocked.is_empty();
         }
         if gone.is_empty() {
             return gone;
@@ -328,8 +346,49 @@ impl Atlas {
         self.dropped.extend_from_slice(&gone);
         self.evictions += gone.len() as u64;
         self.repacks += 1;
-        self.repacked = frame;
         gone
+    }
+
+    /// Resolve capacity misses after the final paint, including glyphs from cached lists and exits. Each glyph has
+    /// a distinct atlas origin on its page, so comparing those origins to the live count finds unused entries.
+    pub(crate) fn finish_frame(&mut self, list: &DrawList, exit_pages: impl Iterator<Item = u32> + Clone) {
+        if !self.repack.iter().any(|r| r.missed || r.attempted) {
+            return;
+        }
+        for r in &mut self.repack {
+            if r.attempted {
+                r.pending = r.missed && !r.blocked.is_empty();
+                if !r.missed {
+                    r.blocked.clear();
+                } else if r.blocked.is_empty() {
+                    r.retry_at = self.tick.saturating_add(REPACK_GAP);
+                }
+            }
+        }
+        if !self.repack.iter().any(|r| r.missed && r.blocked.is_empty()) {
+            return;
+        }
+        let mut drawn = HashMap::<u32, HashSet<_>>::new();
+        for b in list.batches.iter().filter(|b| b.kind == batch::QUADS && b.texture & PAGE_BIT != 0) {
+            let origins = drawn.entry(b.texture & !PAGE_BIT).or_default();
+            let first = b.first as usize;
+            for q in &list.quads[first..first + b.count as usize] {
+                if matches!(q.kind, quad::MASK | quad::IMAGE) {
+                    origins.insert((q.uv[0].to_bits(), q.uv[1].to_bits()));
+                }
+            }
+        }
+        for (fmt, r) in FORMATS.into_iter().zip(&mut self.repack) {
+            if r.missed && r.blocked.is_empty() {
+                let pages = self.pages.iter().filter(|p| p.format == fmt);
+                r.pending = pages.clone().any(|p| p.glyphs > drawn.get(&p.id).map_or(0, HashSet::len));
+                if !r.pending {
+                    // Every resident glyph is drawn, but an exit ending can make room for the missing glyphs.
+                    r.blocked.extend(pages.filter(|p| exit_pages.clone().any(|id| id == p.id)).map(|p| p.id));
+                    r.pending = !r.blocked.is_empty();
+                }
+            }
+        }
     }
 
     /// The pages let go since the last [`Self::take`].
@@ -372,11 +431,8 @@ impl Atlas {
             coords: hash_coords(coords),
         };
         let frame = self.frame;
-        let e = match self.glyphs.get_mut(&key) {
-            Some(e) => {
-                e.used = frame;
-                *e
-            }
+        let e = match self.glyphs.get(&key) {
+            Some(e) => *e,
             None => {
                 let e = self.rasterise(&key, font, coords)?;
                 self.glyphs.insert(key, e);
@@ -426,7 +482,7 @@ impl Atlas {
                 .render();
         let (w, h) = (placement.width, placement.height);
         if w == 0 || h == 0 {
-            return Some(Entry { page: 0, x: 0, y: 0, w: 0, h: 0, left: 0, top: 0, colour: false, used: self.frame });
+            return Some(Entry { page: 0, x: 0, y: 0, w: 0, h: 0, left: 0, top: 0, colour: false });
         }
         if w > GLYPH_MAX || h > GLYPH_MAX {
             self.skipped += 1;
@@ -447,8 +503,7 @@ impl Atlas {
         }
         page.mark_dirty(x, y, x + w, y + h);
         page.glyphs += 1;
-        let used = self.frame;
-        Some(Entry { page: page.id, x, y, w, h, left: placement.left, top: placement.top, colour: false, used })
+        Some(Entry { page: page.id, x, y, w, h, left: placement.left, top: placement.top, colour: false })
     }
 
     /// A page of `fmt` with room for a `w` x `h` glyph: its index and the glyph's top-left. A new page while under
@@ -477,16 +532,7 @@ impl Atlas {
                 .filter(|(_, p)| p.format == fmt && p.used < frame)
                 .min_by_key(|(_, p)| p.used)
             else {
-                // (every page drawn from this frame: when glyphs this frame did not draw hold room on them, the next
-                //  frame repacks them; a repack's own frame with no room is crowded, and the next repack waits)
-                if self.repacked == frame {
-                    self.crowded = frame;
-                }
-                let ids: Vec<u32> = self.pages.iter().filter(|p| p.format == fmt).map(|p| p.id).collect();
-                if !self.repack.contains(&fmt) && self.glyphs.values().any(|e| e.used < frame && ids.contains(&e.page))
-                {
-                    self.repack.push(fmt);
-                }
+                self.repack[usize::from(fmt == format::RGBA8)].missed = true;
                 return None;
             };
             let old = self.pages[i].id;
@@ -727,6 +773,7 @@ fn hash_coords(coords: &[i16]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::draw::{Quad, Texture};
 
     fn libertinus() -> parley::FontData {
         let bytes: &'static [u8] =
@@ -782,18 +829,11 @@ mod tests {
     fn a_full_page_is_evicted_under_a_new_id_but_not_in_the_frame_it_is_used() {
         let f = libertinus();
         let mut a = Atlas::with_pages(1, 1);
-        let first = a.glyph(&f, &[], false, 36, 300.0, 0.0).unwrap();
-        // (glyphs of 300 px: a few fill the page)
-        let mut n = 37;
-        while a.stats().skipped == 0 && n < 200 {
-            a.glyph(&f, &[], false, n, 300.0, 0.0);
-            n += 1;
-        }
-        assert!(a.stats().skipped > 0, "the page fills, and this frame uses it: skipped");
+        let (first, skipped) = full_page(&mut a, &f);
         assert_eq!(a.stats().evictions, 0);
         assert!(!a.repack_due(), "every glyph on it is this frame's: a repack frees nothing");
         a.begin_frame();
-        let g = a.glyph(&f, &[], false, n - 1, 300.0, 0.0).expect("the next frame evicts the page");
+        let g = a.glyph(&f, &[], false, skipped, 300.0, 0.0).expect("the next frame evicts the page");
         assert_ne!(g.page, first.page, "a new id");
         let (pages, dropped) = a.take();
         assert_eq!(dropped, vec![first.page]);
@@ -802,16 +842,25 @@ mod tests {
         assert_eq!(a.stats().evictions, 1);
     }
 
+    fn push_glyph(list: &mut DrawList, g: GlyphQuad) {
+        list.quad(Quad { uv: g.uv, kind: quad::MASK, ..Quad::default() }, Texture::Page(g.page));
+    }
+
     /// A page of glyphs of 300 px drawn in one frame (its last glyph skipped): its first glyph's quad and the skipped
     /// glyph's id.
     fn full_page(a: &mut Atlas, f: &parley::FontData) -> (GlyphQuad, u32) {
         let first = a.glyph(f, &[], false, 36, 300.0, 0.0).unwrap();
+        let mut list = DrawList::new();
+        push_glyph(&mut list, first);
         let mut n = 37;
         while a.stats().skipped == 0 && n < 200 {
-            a.glyph(f, &[], false, n, 300.0, 0.0);
+            if let Some(g) = a.glyph(f, &[], false, n, 300.0, 0.0) {
+                push_glyph(&mut list, g);
+            }
             n += 1;
         }
         assert!(a.stats().skipped > 0, "the page filled");
+        a.finish_frame(&list, std::iter::empty());
         (first, n - 1)
     }
 
@@ -825,8 +874,10 @@ mod tests {
         //  evicted, but the glyphs it did not draw hold its room)
         a.begin_frame();
         assert!(a.repack().is_empty(), "nothing due yet");
-        a.glyph(&f, &[], false, 36, 300.0, 0.0).unwrap();
+        let mut list = DrawList::new();
+        push_glyph(&mut list, a.glyph(&f, &[], false, 36, 300.0, 0.0).unwrap());
         assert!(a.glyph(&f, &[], false, skipped, 300.0, 0.0).is_none(), "still no room in this frame");
+        a.finish_frame(&list, std::iter::empty());
         assert!(a.repack_due());
         a.begin_frame();
         assert_eq!(a.repack(), vec![first.page], "the page let go");
@@ -849,49 +900,19 @@ mod tests {
         let mut a = Atlas::with_pages(1, 1);
         let (first, skipped) = full_page(&mut a, &f);
         a.begin_frame();
-        a.glyph(&f, &[], false, 36, 300.0, 0.0).unwrap();
-        a.glyph(&f, &[], false, skipped, 300.0, 0.0);
+        let mut list = DrawList::new();
+        push_glyph(&mut list, a.glyph(&f, &[], false, 36, 300.0, 0.0).unwrap());
+        assert!(a.glyph(&f, &[], false, skipped, 300.0, 0.0).is_none());
+        a.finish_frame(&list, std::iter::empty());
         assert!(a.repack_due());
         // (an exit's list draws from the page: kept, the repack due again)
         a.begin_frame();
         a.touch(first.page);
         assert!(a.repack().is_empty());
-        assert!(a.repack_due(), "due until the page can go");
+        assert!(!a.repack_due(), "the exit supplies frames while the page is held");
         assert_eq!(a.glyph(&f, &[], false, 36, 300.0, 0.0), Some(first), "its glyphs as they were");
         a.begin_frame();
         assert_eq!(a.repack(), vec![first.page]);
-    }
-
-    #[test]
-    fn a_repack_whose_own_frame_has_no_room_makes_the_next_wait() {
-        let f = libertinus();
-        let mut a = Atlas::with_pages(1, 1);
-        let (_, skipped) = full_page(&mut a, &f);
-        a.begin_frame();
-        a.glyph(&f, &[], false, 36, 300.0, 0.0).unwrap();
-        a.glyph(&f, &[], false, skipped, 300.0, 0.0);
-        assert!(a.repack_due());
-        // (the repack's frame draws as much again, and one more: no room in it either)
-        a.begin_frame();
-        assert!(!a.repack().is_empty());
-        let before = a.stats().skipped;
-        let none: Vec<u32> = (36..=skipped).filter(|g| a.glyph(&f, &[], false, *g, 300.0, 0.0).is_none()).collect();
-        assert!(a.stats().skipped > before && !none.is_empty(), "no room in the repack's own frame");
-        // (a later frame with no room while glyphs it did not draw hold it: due, but it waits)
-        a.begin_frame();
-        a.glyph(&f, &[], false, 36, 300.0, 0.0);
-        assert!(a.glyph(&f, &[], false, none[0], 300.0, 0.0).is_none());
-        assert!(!a.repack_due(), "it waits: no frame forced");
-        let crowded = a.crowded;
-        loop {
-            a.begin_frame();
-            if !a.repack().is_empty() {
-                break;
-            }
-            assert!(a.frame < crowded + REPACK_GAP, "a repack after its gap");
-        }
-        assert_eq!(a.frame, crowded + REPACK_GAP, "the repack {REPACK_GAP} frames after the crowded one");
-        assert_eq!(a.stats().repacks, 2);
     }
 
     #[test]

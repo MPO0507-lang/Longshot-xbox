@@ -537,6 +537,14 @@ fn pages_of(p: &Painted) -> impl Iterator<Item = u32> + '_ {
     })
 }
 
+/// The atlas pages held by exits, whose lists cannot be painted again.
+fn exit_pages(ghosts: &[Ghost]) -> impl Iterator<Item = u32> + Clone + '_ {
+    ghosts.iter().flat_map(|g| &g.list.textures).filter_map(|t| match t {
+        Texture::Page(id) => Some(*id),
+        _ => None,
+    })
+}
+
 fn inside(r: [f32; 4], p: [f32; 2]) -> bool {
     p[0] >= r[0] && p[0] < r[2] && p[1] >= r[1] && p[1] < r[3]
 }
@@ -1141,6 +1149,7 @@ impl Core {
     fn mod_gone(&mut self, s: u32) {
         self.mods.remove(&s);
         let gone: Vec<Ghost> = self.ghosts.extract_if(.., |g| g.key.0 == s).collect();
+        self.roots_gone |= !gone.is_empty();
         for g in gone {
             self.release_images(&g.images);
         }
@@ -1378,6 +1387,7 @@ impl Core {
     /// One present: the input acted on, what changed laid out and painted; a new frame, or `None` when the last one
     /// stands.
     pub fn tick(&mut self, input: &Input, w: u32, h: u32) -> Option<Frame> {
+        self.atlas.advance_tick();
         if [w, h] != self.size {
             self.size = [w, h];
             PICTURE.store(u64::from(w) << 32 | u64::from(h), std::sync::atomic::Ordering::Relaxed);
@@ -1533,6 +1543,7 @@ impl Core {
         let (pages, dropped_pages) = self.take_pages();
         self.events_after_paint();
         let f = self.build_frame(w, h, &order, &fillers, hud_end, hosted, pages, dropped_pages);
+        self.atlas.finish_frame(&f.list, exit_pages(&self.ghosts));
         self.work.frames += 1;
         self.finish_output(input);
         self.last = input.clone();
@@ -2101,12 +2112,8 @@ impl Core {
     /// root is painted again in this frame, those whose glyphs all found no room too.
     fn touch_kept_pages(&mut self) {
         self.atlas.begin_frame();
-        for g in &self.ghosts {
-            for t in &g.list.textures {
-                if let Texture::Page(p) = t {
-                    self.atlas.touch(*p);
-                }
-            }
+        for p in exit_pages(&self.ghosts) {
+            self.atlas.touch(p);
         }
         let repacked = !self.atlas.repack().is_empty();
         for r in self.roots.values_mut() {

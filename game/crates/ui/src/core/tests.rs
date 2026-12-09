@@ -4618,3 +4618,128 @@ fn a_root_whose_only_glyph_found_no_room_is_drawn_again_after_the_repack() {
         assert_eq!(drawn, want, "at {w}x{h}, glyphs drawn ({:?})", u.core.atlas.stats());
     }
 }
+
+/// Six of these differently sized A's fit on a page at 6x (three to a shelf, two shelves).
+fn atlas_letters(id: u32, sizes: impl IntoIterator<Item = u32>) -> Value {
+    let commands: Vec<_> = sizes
+        .into_iter()
+        .map(|i| json!(["text", 0, 0, "A", "ink", 89.0 + f64::from(i) / 16.0, "start", false, null]))
+        .collect();
+    json!(["draw", id, commands])
+}
+
+fn atlas_ui(pages: usize) -> Ui {
+    let mut u = Ui::new();
+    u.core.fonts.set_system_auto(false);
+    u.core.atlas = Atlas::with_pages(pages, 1);
+    u.commit(json!([["style", 1, {"size": {"width": 100, "height": 120},
+        "exit": {"opacity": 0, "duration": 1, "easing": "linear"}}]]));
+    u
+}
+
+fn atlas_tick(u: &mut Ui, dt: f32) -> Option<Frame> {
+    u.core.tick(&at(dt), 11520, 6480)
+}
+
+#[test]
+fn idle_ticks_bring_a_repack_due_and_restore_the_missing_glyph() {
+    let mut u = atlas_ui(1);
+    u.commit(json!([["create", 1, "Canvas", {"style": 1}], ["mount", 1, "hud", null], atlas_letters(1, 0..6)]));
+    assert_eq!(glyph_quads(&atlas_tick(&mut u, 0.0).unwrap()), 6);
+
+    u.commit(json!([atlas_letters(1, std::iter::once(0).chain(6..12))]));
+    assert_eq!(glyph_quads(&atlas_tick(&mut u, 0.0).unwrap()), 1, "the old sizes hold the page");
+    assert_eq!(glyph_quads(&atlas_tick(&mut u, 0.0).unwrap()), 6, "the repack still has one glyph too many");
+    assert_eq!(u.core.atlas.stats().repacks, 1);
+
+    u.commit(json!([atlas_letters(1, [0, 11])]));
+    assert_eq!(glyph_quads(&atlas_tick(&mut u, 0.0).unwrap()), 1, "the retry is queued during cooldown");
+    for _ in 0..crate::atlas::REPACK_GAP - 2 {
+        assert!(atlas_tick(&mut u, 0.0).is_none(), "the cooldown emits no frames");
+    }
+    let recovered = atlas_tick(&mut u, 0.0).expect("the retry becomes due on an idle tick");
+    assert_eq!(glyph_quads(&recovered), 2);
+    assert_eq!(u.core.atlas.stats().repacks, 2);
+}
+
+fn full_atlas_with_two_roots() -> (Ui, PageCopies, u32) {
+    let mut u = atlas_ui(2);
+    u.commit(json!([["create", 1, "Canvas", {"style": 1}], ["mount", 1, "hud", null], atlas_letters(1, 0..6),
+        ["create", 2, "Canvas", {"style": 1}], ["mount", 2, "hud", null], atlas_letters(2, 6..12)]));
+    let first = atlas_tick(&mut u, 0.0).unwrap();
+    assert_eq!(glyph_quads(&first), 12);
+    assert_eq!(first.pages.len(), 2);
+    let held = pages_of(&u.core.roots[&(1, 1)].painted).next().unwrap();
+    let mut gpu = PageCopies::default();
+    gpu.take(&first, &u.core.atlas, "the full atlas");
+    (u, gpu, held)
+}
+
+#[test]
+fn a_partial_repack_waits_for_a_fading_roots_page_and_retries_as_it_ends() {
+    let (mut u, mut gpu, held) = full_atlas_with_two_roots();
+    u.commit(json!([["unmount", 1], ["remove", 1], atlas_letters(2, std::iter::once(6).chain(12..18))]));
+    let missed = atlas_tick(&mut u, 0.0).unwrap();
+    assert_eq!(glyph_quads(&missed), 7, "six fading glyphs and one glyph from the live root");
+    gpu.take(&missed, &u.core.atlas, "the exit starts");
+    let partial = atlas_tick(&mut u, 0.25).unwrap();
+    gpu.take(&partial, &u.core.atlas, "the partial repack");
+    assert_eq!(partial.dropped_pages.len(), 1);
+    assert!(!partial.dropped_pages.contains(&held), "the exit still samples its page");
+    assert_eq!(glyph_quads(&partial), 12, "one live glyph still has no room");
+    assert_eq!(u.core.atlas.stats().repacks, 1);
+
+    let fading = atlas_tick(&mut u, 0.25).unwrap();
+    gpu.take(&fading, &u.core.atlas, "the exit continues");
+    assert!(fading.dropped_pages.is_empty());
+    assert_eq!(glyph_quads(&fading), 12);
+    let recovered = atlas_tick(&mut u, 0.5).unwrap();
+    gpu.take(&recovered, &u.core.atlas, "the first frame after the exit");
+    assert!(recovered.dropped_pages.contains(&held));
+    assert_eq!(glyph_quads(&recovered), 7, "all the live glyphs as soon as the exit ends");
+    assert_eq!(u.core.atlas.stats().repacks, 2);
+}
+
+#[test]
+fn a_first_miss_with_every_resident_glyph_drawn_retries_when_the_exit_ends() {
+    let (mut u, mut gpu, held) = full_atlas_with_two_roots();
+    u.commit(json!([["unmount", 1], ["remove", 1], atlas_letters(2, 6..13)]));
+    let missed = atlas_tick(&mut u, 0.0).unwrap();
+    gpu.take(&missed, &u.core.atlas, "the exit starts");
+    assert_eq!(glyph_quads(&missed), 12, "every resident glyph is still drawn");
+    assert_eq!(u.core.atlas.stats().skipped, 1);
+
+    let fading = atlas_tick(&mut u, 0.5).unwrap();
+    gpu.take(&fading, &u.core.atlas, "the exit continues");
+    assert!(fading.dropped_pages.is_empty());
+    assert_eq!(glyph_quads(&fading), 12);
+    assert_eq!(u.core.atlas.stats().repacks, 0);
+
+    let recovered = atlas_tick(&mut u, 0.5).unwrap();
+    gpu.take(&recovered, &u.core.atlas, "the first frame after the exit");
+    assert!(recovered.dropped_pages.contains(&held));
+    assert_eq!(glyph_quads(&recovered), 7, "the missing live glyph returns without another edit");
+    assert_eq!(u.core.atlas.stats().repacks, 1);
+}
+
+#[test]
+fn a_capacity_miss_does_not_repack_glyphs_drawn_by_a_later_or_cached_root() {
+    let mut u = atlas_ui(1);
+    u.commit(json!([["create", 1, "Canvas", {"style": 1}], ["mount", 1, "hud", null], atlas_letters(1, [0]),
+        ["create", 2, "Canvas", {"style": 1}], ["mount", 2, "hud", null], atlas_letters(2, 1..6)]));
+    assert_eq!(glyph_quads(&atlas_tick(&mut u, 0.0).unwrap()), 6);
+    let paints = u.core.work.paints;
+
+    u.commit(json!([atlas_letters(1, [0, 6])]));
+    u.core.roots.get_mut(&(1, 2)).unwrap().repaint = true;
+    assert_eq!(glyph_quads(&atlas_tick(&mut u, 0.0).unwrap()), 6);
+    assert_eq!(u.core.work.paints, paints + 2, "the later root paints in the same frame as the miss");
+    assert_eq!(u.core.atlas.stats().skipped, 1);
+    assert!(atlas_tick(&mut u, 0.0).is_none(), "the later root used every other resident glyph");
+
+    u.commit(json!([atlas_letters(1, [0, 7])]));
+    assert_eq!(glyph_quads(&atlas_tick(&mut u, 0.0).unwrap()), 6);
+    assert_eq!(u.core.work.paints, paints + 3, "the later root kept its cached list");
+    assert_eq!(u.core.atlas.stats().skipped, 2);
+    assert!(atlas_tick(&mut u, 0.0).is_none(), "the cached list also uses every other resident glyph");
+}

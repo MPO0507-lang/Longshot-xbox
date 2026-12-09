@@ -5,6 +5,7 @@
 //! - `menu`: a present with one text changed in it (the menu's typical frame), and one whose every style resolves
 //!   again (a theme change): their CPU time, and the draw list's size (what the GPU draws a frame);
 //! - `cjk_4k`: 2,000 distinct CJK letters in a window at 3840 x 2160: the atlas's pages and CPU bytes, and its upload;
+//! - `atlas_repack`: a four-page R8 atlas recovering from pinned pages: the recovery frame's fresh-page upload;
 //! - `nav`: the controller's Down and Right over a 20 x 10 grid of controls: a step's CPU time;
 //! - `pictures`: CJK and Arabic lines drawn by the reference renderer into `<folder>/ui_cjk_arabic.png`.
 //!
@@ -155,6 +156,40 @@ fn cjk_4k() {
     );
 }
 
+fn atlas_repack() {
+    let mut u = Ui::new(11520, 6480);
+    // (at 6x, six of these slightly different sizes of A fit per page)
+    let draw = |sizes: Vec<u32>| {
+        let commands: Vec<_> = sizes
+            .into_iter()
+            .map(|i| json!(["text", 0, 0, "A", "ink", 89.0 + f64::from(i) / 16.0, "start", false, null]))
+            .collect();
+        json!(["draw", 1, commands])
+    };
+    u.commit(&json!([["style", 1, {"size": {"width": 100, "height": 120}}],
+        ["create", 1, "Canvas", {"style": 1}], ["mount", 1, "hud", null], draw((0..24).collect())]));
+    let idle = Input::default();
+    u.tick(&idle).expect("the atlas fills");
+    // (draw one glyph from each page before asking for twenty new sizes, pinning all the old pages)
+    u.commit(&json!([draw([0, 6, 12, 18].into_iter().chain(24..44).collect())]));
+    u.tick(&idle).expect("the frame with capacity misses");
+    let before = u.core.atlas().stats();
+    let t = Instant::now();
+    let recovered = u.tick(&idle).expect("the recovery frame");
+    let us = t.elapsed().as_secs_f64() * 1e6;
+    let after = u.core.atlas().stats();
+    assert!(after.repacks > before.repacks, "the recovery frame repacked the atlas");
+    assert_eq!(after.skipped, before.skipped, "all the new sizes fit after the repack");
+    let fresh_pages = recovered.pages.iter().filter(|p| p.fresh).count();
+    assert_eq!(fresh_pages, game_ui::atlas::R8_PAGES, "the recovery frame replaced all four pages");
+    let fresh_upload: usize = recovered.pages.iter().filter(|p| p.fresh).map(|p| p.pixels.len()).sum();
+    println!(
+        "{}",
+        json!({"measure": "atlas_repack", "frame": recovered.serial, "repacks": after.repacks,
+            "recovery_frame_us": us, "fresh_pages": fresh_pages, "fresh_upload_bytes": fresh_upload})
+    );
+}
+
 fn nav_grid() {
     let mut u = Ui::new(1920, 1080);
     let mut ops = vec![
@@ -212,5 +247,6 @@ fn main() {
     idle_and_menu();
     nav_grid();
     cjk_4k();
+    atlas_repack();
     pictures(&dir);
 }
