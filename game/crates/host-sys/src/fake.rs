@@ -85,6 +85,8 @@ struct Host {
     /// Keys pressed and let go between two reads (a tap): the host's press latch (`hos_key_take_presses`).
     key_taps: std::collections::HashSet<String>,
     input_taken: bool,
+    /// Another program's window is in front: the host reads every key up, held ones too.
+    other_window: bool,
     ui_focus: bool,
     romfs: BTreeMap<String, Vec<u8>>,
     files: HashMap<PathBuf, Vec<u8>>,
@@ -920,12 +922,18 @@ pub fn tap_key(name: &str) {
 
 /// As the host's `hos_key_down`: every key reads up while the player's input is taken.
 pub(crate) fn key_down(name: &str) -> Option<bool> {
-    with(|h| h.keys.get(name).map(|d| *d && !(h.input_taken || h.ui_focus)))
+    with(|h| h.keys.get(name).map(|d| *d && !(h.input_taken || h.ui_focus || h.other_window)))
 }
 
-/// As the host's `hos_key_held`: the key's own state, taken input or not.
+/// As the host's `hos_key_held`: the key's own state, the UI's holding the input or not, but up while another window is
+/// in front.
 pub(crate) fn key_held(name: &str) -> Option<bool> {
-    with(|h| h.keys.get(name).copied())
+    with(|h| h.keys.get(name).map(|d| *d && !h.other_window))
+}
+
+/// Sets whether another program's window is in front (the input is taken, and no key reads held).
+pub fn set_other_window(front: bool) {
+    with(|h| h.other_window = front);
 }
 
 /// As the host's `hos_key_take_presses`: every key's press since the last take, all taken (taken input or not).
@@ -944,7 +952,7 @@ pub fn set_ui_focus(focus: bool) {
 }
 
 pub(crate) fn input_taken() -> bool {
-    with(|h| h.input_taken || h.ui_focus)
+    with(|h| h.input_taken || h.ui_focus || h.other_window)
 }
 
 /// A file of the game's RomFS.

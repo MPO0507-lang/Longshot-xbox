@@ -904,6 +904,32 @@ mod tests {
         assert_eq!(e.0.len(), 3, "pressed again after its let-go");
     }
 
+    #[test]
+    fn a_key_held_while_another_window_is_in_front_is_not_seen() {
+        // (the physical keyboard reads whatever has the focus: a key typed in another program must not ask a window's
+        // closeOn, nor make the action wait for a let-go, nor fire it)
+        use host_sys::fake;
+        let main = MainThread::for_tests();
+        let mut s = services();
+        let h = action_on(&mut s, "system/mod-inspector", "open", "F9");
+        let mut e = Fired::default();
+        fake::set_key("F9", true);
+        fake::set_other_window(true);
+        s.input_step(&main, &mut e);
+        s.input_step(&main, &mut e);
+        {
+            let (_, _, a) = s.input.get_mut().actions.iter_mut().next().expect("the action");
+            assert!(!a.down, "no key seen: no closeOn asked");
+            assert!(!a.wait_up, "no let-go to wait for");
+        }
+        assert!(e.0.is_empty());
+        // (back in the game's window with the key still down: a key held from before is the player's, and it fires)
+        fake::set_other_window(false);
+        s.input_step(&main, &mut e);
+        assert_eq!(e.0, [(EventId::ActionPressed as u16, h)]);
+        fake::set_key("F9", false);
+    }
+
     /// An action on `key` of `owner`, as `input.action` makes one.
     fn action_on(s: &mut Services, owner: &str, setting: &str, key: &str) -> Handle {
         s.input

@@ -76,8 +76,7 @@ int hos_window_focused(void) {
    (as the Debug tools' free camera tested before it read a key). On Linux a key the control bridge holds counts as the
    game's window in front: a scripted run's window has no focus (headless, or unfocused), and its key (a mod's action
    key, F8's inspector) must reach hos_key_down as a player's does */
-int hos_input_taken(void) {
-    if (hos_input_held()) return 1;
+static int another_window_in_front(void) {
     HWND front = GetForegroundWindow();
     DWORD owner = 0;
 #ifndef _WIN32
@@ -88,13 +87,20 @@ int hos_input_taken(void) {
     return owner != GetCurrentProcessId();
 }
 
+int hos_input_taken(void) {
+    return hos_input_held() || another_window_in_front();
+}
+
 /* Whether the key with this Windows key code (VK_*: a letter's capital, a digit's character, VK_SHIFT...; 1 to 255) is down
    now for the game: never while hos_input_taken. GetAsyncKeyState (host/posix's on Linux: the window's keyboard) */
 int hos_key_down(int vk) {
     if (vk <= 0 || vk > 255 || hos_input_taken()) return 0;
     return (GetAsyncKeyState(vk) & 0x8000) != 0;
 }
+/* The key as it is, even while the Insert menu holds the input (a mod's action waits for its let-go), but never while
+   another window is in front: GetAsyncKeyState reads the physical keyboard whatever has the focus, so a key typed in
+   another program must not count as the player's */
 int hos_key_held(int vk) {
-    if (vk <= 0 || vk > 255) return 0;
+    if (vk <= 0 || vk > 255 || another_window_in_front()) return 0;
     return (GetAsyncKeyState(vk) & 0x8000) != 0;
 }
