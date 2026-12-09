@@ -179,8 +179,10 @@ whatever your manifest lists; what it subscribes to (its pad filter, the events 
 This keeps a test from passing on a permission its mod lacks; it is no sandbox against a test's own code, which can
 reach those permissions through the setup API.
 
-A grant your tests make (`items.grant`, `game.give`) is your mod's, as if the mod had made it: in its queue
-(`game.grants`, `items.pending()`), its keys the mod's, given while the mod runs and holds `items.grant`.
+A grant your tests make (`items.grant`, `game.give`) is your mod's, as if the mod had made it: counted in
+`items.pending()`, its keys the mod's, given while the mod runs and holds `items.grant`. Its Promise says what became
+of it, in the game too; `game.grants`, the queue's rows, is the fake game's alone. It lasts for the test run only:
+the game keeps no record of it for a later start, so a test's grant never comes back in play.
 
 ## What a result says
 

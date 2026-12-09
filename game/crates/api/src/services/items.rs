@@ -28,7 +28,8 @@
 //! none, and a saved one with a key as known in every slot (`*`), so nothing granted before is granted twice in any slot.
 //!
 //! **A mod's tests** call as `tests:<id>` and hold their mod's grants: their grants and `pending()` are their mod's
-//! ([`owner_of`]), given while it runs, its keys theirs.
+//! ([`owner_of`]), given while it runs, its keys theirs. A grant a test made is kept for this session only, never in the
+//! file: a test run's grant (given, or never saved) is not given again in a later game's play.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -108,6 +109,8 @@ pub struct Grant {
     retry: i64,
     given_at: i64,
     told_full: bool,
+    /// Made by a mod's tests: kept for this session only, not written to the file.
+    from_tests: bool,
     promise: Option<Promise>,
 }
 
@@ -124,6 +127,7 @@ impl Grant {
             retry: 0,
             given_at: 0,
             told_full: false,
+            from_tests: false,
             promise: None,
         }
     }
@@ -215,12 +219,12 @@ pub fn parse_line(line: &str) -> Option<Grant> {
     Some(g)
 }
 
-/// The queue as the file's text.
+/// The queue as the file's text: every grant but those a mod's tests made (this session's only).
 #[must_use]
 pub fn format(grants: &[Grant]) -> String {
     let mut out =
         String::from("# Longshot: the grants of script mods (items.grant). Written by the game: do not edit.\n");
-    for g in grants {
+    for g in grants.iter().filter(|g| !g.from_tests) {
         let slot = match g.slot {
             None => "-".to_owned(),
             Some(EVERY_SLOT) => "*".to_owned(),
@@ -455,7 +459,7 @@ impl ItemsService {
                         continue;
                     }
                     let mut n = Grant::new(&g.owner, &g.item, g.count, &g.key, g.state);
-                    n.slot = Some(to);
+                    (n.slot, n.from_tests) = (Some(to), g.from_tests);
                     if g.state == GrantState::Given {
                         // (the playthrough saved as `to` has it; `from`'s file does not)
                         (n.tag, n.given_at, n.promise) = (g.tag, g.given_at, g.promise.take());
@@ -815,6 +819,7 @@ impl ItemsApi for Services {
         }
         let mut g = Grant::new(owner, &name, i32::try_from(count).unwrap_or(1), &key, GrantState::Queued);
         g.slot = slot;
+        g.from_tests = owner != cx.mod_id.as_str();
         g.promise = Some(promise);
         it.grants.push(g);
         it.dirty = true;
@@ -1055,6 +1060,42 @@ mod tests {
         );
         drop(it);
         assert_eq!(grant("over-the-limit").unwrap_err().class, ErrorClass::Limit);
+    }
+
+    /// A grant a mod's tests made is the mod's this session, and never in the file: reopened (a later game, the test run
+    /// quit with no save), only the mod's own grants are there to be given again, a copy to another slot's too.
+    #[test]
+    fn a_grant_a_mods_tests_make_is_not_kept_for_a_later_game() {
+        let disk: std::sync::Arc<dyn crate::disk::Disk> = std::sync::Arc::new(crate::disk::MemDisk::new());
+        let main = MainThread::for_tests();
+        let mut s = Services::for_tests(std::sync::Arc::clone(&disk));
+        let path = PathBuf::from(JOURNAL_NAME);
+        s.items.get_mut().path = Some(path.clone());
+        let mut h = Host(std::sync::Arc::default());
+        for (caller, key) in [("tests:me/mod", "test"), ("me/mod", "mod")] {
+            let id = ModId::new(caller);
+            let mut cx = CallCx::on_main(&main, &id, &mut h);
+            let p = cx.host.promise();
+            let opts = GrantOptions { count: None, key: Some(key.into()) };
+            ItemsApi::grant(&s, &mut cx, "Item_Bomb", &opts, p).unwrap();
+        }
+        let it = s.items.get_mut();
+        let mine: Vec<_> = it.grants.iter().map(|g| (g.owner.as_str(), g.key.as_str())).collect();
+        assert_eq!(mine, [("me/mod", "test"), ("me/mod", "mod")], "both the mod's this session");
+        for g in &mut it.grants {
+            (g.state, g.slot) = (GrantState::Given, Some(1));
+        }
+        it.slot_changed(crate::storage::SlotChange::Copied { from: 1, to: 2 });
+        assert_eq!(it.grants.len(), 4);
+        it.write(disk.as_ref());
+        let mut again = ItemsService::with_path(Some(path));
+        again.load(disk.as_ref());
+        let kept: Vec<_> = again.grants.iter().map(|g| (g.owner.as_str(), g.key.as_str(), g.slot)).collect();
+        assert_eq!(
+            kept,
+            [("me/mod", "mod", Some(1)), ("me/mod", "mod", Some(2))],
+            "the test's grant is not given again"
+        );
     }
 
     #[test]
