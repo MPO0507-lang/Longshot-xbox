@@ -121,7 +121,7 @@ function readMinigame(o: { readonly [key: string]: Json }, at: At): Minigame {
     fee: optional(o, "fee", at, (x, a) => number(x, a, { min: 0, max: 999, whole: true })) ?? 0,
     time: number(o.time, at.field("time"), { min: 5, max: 600 }),
     origin,
-    // 16: what a mod may have spawned at once.
+    // (16 a round: well within what a mod may have spawned at once, 64, with room for the other systems' actors)
     targets: list(o.targets, at.field("targets"), { min: 1, max: 16 }).map((x, i) => readTarget(x, at.field("targets").index(i))),
     prizes: list(o.prizes, at.field("prizes"), { min: 1, max: 8 }).map((x, i) => readPrize(x, at.field("prizes").index(i))),
     requires: (optional(o, "requires", at, (x, a) => list(x, a, { max: 16 })) ?? []).map((f, i) =>
