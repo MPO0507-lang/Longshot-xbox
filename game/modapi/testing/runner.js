@@ -296,8 +296,8 @@
       return want.call({}, err) === true;
     }
     if (want && typeof want === "object") {
-      if (err === null || (typeof err !== "object" && typeof err !== "function"))
-        return false;   // (a thrown null, undefined or primitive has no properties to match: a mismatch, as in Node)
+      if (err === null || typeof err !== "object")
+        return false;   // (a thrown null, undefined, primitive or function is not an error to match: a mismatch, as in Node)
       // (an Error expected: its name and message too, which are not enumerable; each key matched once)
       const keys = new Set(Object.keys(want));
       if (want instanceof Error)
