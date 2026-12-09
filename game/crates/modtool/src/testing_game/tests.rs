@@ -78,6 +78,82 @@ fn a_passing_and_a_failing_test_each_in_a_game_of_its_own() {
     assert_eq!(r.counts(), (2, 1, 0));
 }
 
+/// `longshot/testing`'s assert is node:assert/strict's: an Error expected by `throws` or `rejects` is matched by its
+/// name and message (a thrown null or undefined is a mismatch, not a TypeError), two Errors are deep-equal only with
+/// the same name and message, and a typed array or DataView compares its own bytes, read past any getter a subclass
+/// shadows, not the whole buffer under it.
+#[test]
+fn assert_compares_errors_and_views_as_node_does() {
+    let s = a_mod(
+        "assert-node",
+        "",
+        r#"const b = new Uint8Array([1, 2, 3, 4]);
+const renamed = (message) => Object.defineProperty(new Error(message), "name", { value: "Other" });
+class Shadowed extends Uint8Array {
+  get byteOffset() { return 100; }
+  get byteLength() { return 100; }
+  get buffer() { return new ArrayBuffer(1); }
+}
+export default {
+  "throws: another error": async (game, assert) => {
+    assert.throws(() => { throw new RangeError("other"); }, new TypeError("want"));
+  },
+  "throws: the same name, another message": async (game, assert) => {
+    assert.throws(() => { throw new TypeError("other"); }, new TypeError("want"));
+  },
+  "throws: the same message, another name": async (game, assert) => {
+    assert.throws(() => { throw renamed("want"); }, new Error("want"));
+  },
+  "throws: the error": async (game, assert) => {
+    assert.throws(() => { throw new TypeError("want"); }, new TypeError("want"));
+    const want = new Error("x");
+    Object.defineProperty(want, "message", { value: /want/g, enumerable: true });
+    assert.throws(() => { throw new Error("want"); }, want, "an own enumerable message is matched once");
+  },
+  "throws: null": async (game, assert) => {
+    assert.throws(() => { throw null; }, new Error("want"));
+  },
+  "rejects: undefined": async (game, assert) => {
+    await assert.rejects(Promise.reject(undefined), new Error("want"));
+  },
+  "deepStrictEqual: two errors": async (game, assert) => {
+    assert.deepStrictEqual(new Error("a"), new Error("b"));
+  },
+  "notDeepStrictEqual: two errors": async (game, assert) => {
+    assert.notDeepStrictEqual(new Error("a"), new Error("b"));
+    assert.notDeepStrictEqual(renamed("a"), new Error("a"));
+    assert.deepStrictEqual(new Error("a"), new Error("a"));
+  },
+  "deepStrictEqual: views": async (game, assert) => {
+    assert.notDeepStrictEqual(b.subarray(0, 2), b.subarray(2, 4));
+    assert.deepStrictEqual(b.subarray(0, 2), new Uint8Array([1, 2]));
+    assert.deepStrictEqual(new Uint8Array(b.buffer, 2, 2), new Uint8Array([3, 4]));
+    assert.notDeepStrictEqual(new DataView(b.buffer, 0, 2), new DataView(b.buffer, 2, 2));
+    assert.deepStrictEqual(new Shadowed([1, 2]), new Shadowed([1, 2]));
+    assert.notDeepStrictEqual(new Shadowed([1, 2]), new Shadowed([1, 3]));
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    for (name, want) in [
+        ("throws: another error", Status::Failed),
+        ("throws: the same name, another message", Status::Failed),
+        ("throws: the same message, another name", Status::Failed),
+        ("throws: the error", Status::Passed),
+        ("throws: null", Status::Failed),
+        ("rejects: undefined", Status::Failed),
+        ("deepStrictEqual: two errors", Status::Failed),
+        ("notDeepStrictEqual: two errors", Status::Passed),
+        ("deepStrictEqual: views", Status::Passed),
+    ] {
+        let t = status_of(&r, name);
+        assert_eq!(t.status, want, "{name}: {r:#?}");
+        if want == Status::Failed {
+            assert!(t.message.starts_with("AssertionError"), "{name}: an assertion's failure, not a throw: {t:?}");
+        }
+    }
+}
+
 /// `player.state().airPeakY` is the top of Link's jump as his life component keeps it (his y while he stands), and
 /// `player.resetAirPeak()` puts his y there after the frame's `update`, in play only.
 #[test]
