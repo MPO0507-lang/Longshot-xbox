@@ -28,8 +28,6 @@ fn put(mem: &mut [u8], at: u64, bytes: &[u8]) {
 /// An image folder: one module, `main`, its MOD0 at 0x200 with an empty dynamic section; code from 0x10: f0 calls
 /// f1, f1 calls the hooked address; three hooks (a host function, an NVN function, an import to stub).
 fn image_dir(dir: &Path) -> PathBuf {
-    let mut mem = vec![0u8; 0x1000];
-    put(&mut mem, BASE + 4, &0x200u32.to_le_bytes());
     let code: [(u64, u32); 8] = [
         (F0, 0x9400_0004),       // bl f1
         (F0 + 4, 0x9100_0400),   // add x0, x0, #1
@@ -40,7 +38,14 @@ fn image_dir(dir: &Path) -> PathBuf {
         (HOOK, 0xd65f_03c0),     // (the hooked address: not lifted)
         (HOOK + 4, 0xd65f_03c0), // (another)
     ];
-    for (pc, w) in code {
+    image_dir_of(dir, &code)
+}
+
+/// [`image_dir`]'s image folder with this code in it instead.
+fn image_dir_of(dir: &Path, code: &[(u64, u32)]) -> PathBuf {
+    let mut mem = vec![0u8; 0x1000];
+    put(&mut mem, BASE + 4, &0x200u32.to_le_bytes());
+    for &(pc, w) in code {
         put(&mut mem, pc, &w.to_le_bytes());
     }
     put(&mut mem, BASE + 0x200, b"MOD0");
@@ -159,6 +164,60 @@ fn writes_every_file_and_they_compile() {
             compiles(&cc, &gen_dir.join(format!("{}.ll", u.name)), &rt);
         }
     }
+}
+
+#[test]
+fn a_back_edge_poll_on_a_loop_through_tail_calls_survives_the_lift_s_passes() {
+    // (#3608's review: A jumps forward to a high block, which jumps back (polled) to a lower block that tail-calls B,
+    // and B tail-calls A. Tail calls never poll, so that back edge is the loop's only checkpoint, though it is on no
+    // loop of A's own blocks. C is the same shape with a return where A tail-calls: its back edge runs once a call and
+    // loses its poll)
+    const A: u64 = BASE + 0x50;
+    const B: u64 = BASE + 0x64;
+    const C: u64 = BASE + 0x70;
+    let code = [
+        (F0, 0x9400_0010),       // bl A
+        (F0 + 4, 0x9400_0014),   // bl B
+        (F0 + 8, 0x9400_0016),   // bl C
+        (F0 + 12, 0xd65f_03c0),  // ret
+        (HOOK, 0xd65f_03c0),     // (the hooked addresses: not lifted)
+        (HOOK + 4, 0xd65f_03c0), // (another)
+        (A, 0x1400_0003),        // b A+12 (forward, to the high block)
+        (A + 4, 0x9100_0400),    // add x0, x0, #1 (the low block)
+        (A + 8, 0x1400_0003),    // b B (a tail call)
+        (A + 12, 0x9100_0421),   // add x1, x1, #1 (the high block)
+        (A + 16, 0x17ff_fffd),   // b A+4 (back: polled)
+        (B, 0x9100_0442),        // add x2, x2, #1
+        (B + 4, 0x17ff_fffa),    // b A (a tail call)
+        (C, 0x1400_0003),        // b C+12
+        (C + 4, 0x9100_0400),    // add x0, x0, #1
+        (C + 8, 0xd65f_03c0),    // ret
+        (C + 12, 0x9100_0421),   // add x1, x1, #1
+        (C + 16, 0x17ff_fffd),   // b C+4 (back: polled, but only on the way out)
+    ];
+    let dir = scratch("tail-loop-poll");
+    let o = options(&dir);
+    image_dir_of(&dir, &code);
+    let (out, log) = logged(&o);
+    assert_eq!(out.how, How::Lifted);
+    let unit = |entry: u64| std::fs::read_to_string(o.gen_dir.join(format!("lifted_{entry:08x}.ll"))).unwrap();
+    let thunk_calls = |text: &str| text.matches("call preserve_mostcc void @lifter.poll()").count();
+    let (a, b, c) = (unit(A), unit(B), unit(C));
+    assert!(a.contains(&format!("musttail call void @f_{B:08x}(ptr %c)")), "A tail-calls B:\n{a}");
+    assert!(b.contains(&format!("musttail call void @f_{A:08x}(ptr %c)")), "B tail-calls A:\n{b}");
+    assert_eq!(thunk_calls(&a), 1, "the loop's only poll is kept:\n{a}");
+    assert_eq!(thunk_calls(&b), 0, "{b}");
+    assert_eq!(thunk_calls(&c), 0, "a back edge on the way to a return loses its poll:\n{c}");
+    assert!(
+        log.contains("lift: back-edge polls: 1 of 2 cleared (on no loop), 1 kept on no loop for a way out"),
+        "{log}"
+    );
+    if let Some(cc) = clang() {
+        for u in &out.units {
+            compiles(&cc, &o.gen_dir.join(format!("{}.ll", u.name)), &o.gen_dir.join("rt"));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

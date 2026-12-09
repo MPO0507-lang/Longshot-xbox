@@ -739,9 +739,13 @@ fn prune_polls_drops_acyclic_backward_edges_and_keeps_cycles() {
     );
     f.verify().unwrap();
 
-    let removed = prune_polls(&mut f);
+    let stats = prune_polls(&mut f);
     f.verify().unwrap();
-    assert_eq!(removed, 2, "both acyclic backward edges to b1 must be cleared:\n{f}");
+    assert_eq!(
+        stats,
+        PollStats { polled: 4, pruned: 2, kept_for_exits: 0 },
+        "both acyclic backward edges to b1 (a return) must be cleared:\n{f}"
+    );
     assert_eq!(f.block(b2).term, Some(Term::Jump(Edge::new(Dest::Block(b1), false))));
     if let Some(Term::Switch { cases, .. }) = &f.block(b3).term {
         assert!(!cases[0].1.poll, "acyclic switch edge to b1 cleared");
@@ -754,4 +758,74 @@ fn prune_polls_drops_acyclic_backward_edges_and_keeps_cycles() {
     } else {
         panic!("expected branch");
     }
+}
+
+#[test]
+fn prune_polls_keeps_a_poll_whose_target_can_leave_the_function_and_come_back() {
+    // (each case: a cold block high up jumping back, polled, to a low block that leaves the function one way. The ways
+    // that may come back in at the same stack depth (a tail call, a version's, an indirect jump, a switch, one reached
+    // through a join) keep the poll: tail calls never poll, so it can be a loop's only checkpoint; a return, a trap and
+    // a bad target clear it)
+    let mut f = Function::new(PC);
+    let entry = f.start;
+    let ret = f.add_block(PC + 4);
+    f.terminate(ret, Term::Return);
+    let (mut arms, mut want) = (Vec::new(), Vec::new());
+    for k in 0..8u64 {
+        let low = f.add_block(PC + 0x100 + 0x10 * k);
+        let high = f.add_block(PC + 0x800 + 0x10 * k);
+        f.terminate(high, Term::Jump(Edge::new(Dest::Block(low), true)));
+        let keep = match k {
+            0 => {
+                f.terminate(low, Term::Jump(Edge::new(Dest::Tail(PC + 0x1000), false)));
+                true
+            }
+            1 => {
+                f.terminate(low, Term::Jump(Edge::new(Dest::Version { entry: PC + 0x2000, state: 1 }, false)));
+                true
+            }
+            2 => {
+                let x1 = f.push(low, Op::Get(Loc::X(1)));
+                f.terminate(low, Term::IndirectJump(x1));
+                true
+            }
+            3 => {
+                // (a recovered table whose only case returns: any other value is an indirect jump)
+                let x1 = f.push(low, Op::Get(Loc::X(1)));
+                f.terminate(low, Term::Switch { value: x1, cases: vec![(PC + 4, Edge::new(Dest::Block(ret), false))] });
+                true
+            }
+            4 => {
+                let join = f.add_block(PC + 0x104 + 0x10 * k);
+                f.terminate(low, Term::Jump(Edge::new(Dest::Block(join), false)));
+                f.terminate(join, Term::Jump(Edge::new(Dest::Tail(PC + 0x1000), false)));
+                true
+            }
+            5 => {
+                f.terminate(low, Term::Return);
+                false
+            }
+            6 => {
+                f.terminate(low, Term::Trap { pc: PC + 0x100 + 0x10 * k, word: 0 });
+                false
+            }
+            _ => {
+                f.terminate(low, Term::Jump(Edge::new(Dest::BadTarget(PC + 0x3000), false)));
+                false
+            }
+        };
+        arms.push((PC + 0x800 + 0x10 * k, Edge::new(Dest::Block(high), false)));
+        want.push((k, high, keep));
+    }
+    let x0 = f.push(entry, Op::Get(Loc::X(0)));
+    f.terminate(entry, Term::Switch { value: x0, cases: arms });
+    f.verify().unwrap();
+
+    let stats = prune_polls(&mut f);
+    f.verify().unwrap();
+    for (k, high, keep) in want {
+        let Some(Term::Jump(e)) = &f.block(high).term else { panic!("a jump\n{f}") };
+        assert_eq!(e.poll, keep, "case {k}:\n{f}");
+    }
+    assert_eq!(stats, PollStats { polled: 8, pruned: 3, kept_for_exits: 5 }, "{f}");
 }

@@ -470,6 +470,7 @@ struct Made {
     counted: Vec<profile::Counted>,
     marks: passes::MarkStats,
     simplified: passes::SimplifyStats,
+    polls: passes::PollStats,
     /// The functions split, and the pieces they were split into.
     split: usize,
     pieces: usize,
@@ -700,6 +701,7 @@ impl Session {
         }
         let mut sizes = Vec::new();
         let (mut marks, mut simplified) = (passes::MarkStats::default(), passes::SimplifyStats::default());
+        let mut polls = passes::PollStats::default();
         let (mut split, mut pieces) = (0usize, 0usize);
         let mut unsupported: BTreeMap<&'static str, usize> = BTreeMap::new();
         let lift = |p: &Program<'_>, entry: u64| -> Result<crate::Lifted> {
@@ -738,7 +740,7 @@ impl Session {
                 if self.o.fp_native {
                     native += sem::native(f);
                 }
-                passes::prune_polls(f);
+                polls += passes::prune_polls(f);
                 if !self.o.mark_each {
                     marks += passes::share_marks(f);
                 }
@@ -793,7 +795,7 @@ impl Session {
         let counted = m.counted().to_vec();
         let functions = m.len();
         let text = m.finish();
-        Ok(Made { text, sizes, functions, counted, marks, simplified, split, pieces, unsupported })
+        Ok(Made { text, sizes, functions, counted, marks, simplified, polls, split, pieces, unsupported })
     }
 
     /// The text of the unit whose file is `name` (`lifted_*.ll`), made now, and its line in `units.txt`.
@@ -899,6 +901,7 @@ struct Done {
     counted: Vec<profile::Counted>,
     marks: passes::MarkStats,
     simplified: passes::SimplifyStats,
+    polls: passes::PollStats,
     /// The functions split, and the pieces they were split into.
     split: usize,
     pieces: usize,
@@ -917,8 +920,8 @@ fn write_unit(s: &Session, previous: &BTreeMap<String, Listed>, unit: &Unit) -> 
     if !same {
         fsx::write_atomic(&path, made.text.as_bytes())?;
     }
-    let Made { counted, marks, simplified, split, pieces, unsupported, .. } = made;
-    Ok(Done { listed, written: !same, counted, marks, simplified, split, pieces, unsupported })
+    let Made { counted, marks, simplified, polls, split, pieces, unsupported, .. } = made;
+    Ok(Done { listed, written: !same, counted, marks, simplified, polls, split, pieces, unsupported })
 }
 
 /// The hashes the switched functions are looked up by in the profile `p`: each one's own (the lift's image, every
@@ -1115,6 +1118,7 @@ pub fn run_with(o: &LiftOptions, r: &Reporter) -> Result<(LiftOutcome, Option<Ar
     });
     let mut map: BTreeMap<String, Vec<profile::Counted>> = BTreeMap::new();
     let (mut marks, mut simplified) = (passes::MarkStats::default(), passes::SimplifyStats::default());
+    let mut polls = passes::PollStats::default();
     let mut all = kept;
     let mut units_written = 0;
     let (mut split, mut pieces) = (0usize, 0usize);
@@ -1126,6 +1130,7 @@ pub fn run_with(o: &LiftOptions, r: &Reporter) -> Result<(LiftOutcome, Option<Ar
         }
         marks += d.marks;
         simplified += d.simplified;
+        polls += d.polls;
         units_written += usize::from(d.written);
         split += d.split;
         pieces += d.pieces;
@@ -1204,6 +1209,12 @@ pub fn run_with(o: &LiftOptions, r: &Reporter) -> Result<(LiftOutcome, Option<Ar
             simplified.shared,
             simplified.dead_writes,
             simplified.dead_values
+        ));
+        // (passes::prune_polls: a back edge's poll kept only on a loop of its function, or where its target can leave
+        // the function by a way that may come back in at the same stack depth)
+        r.log(format!(
+            "lift: back-edge polls: {} of {} cleared (on no loop), {} kept on no loop for a way out that may come back",
+            polls.pruned, polls.polled, polls.kept_for_exits
         ));
     }
     if units_lifted > 0

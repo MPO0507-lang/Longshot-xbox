@@ -1689,14 +1689,12 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         }
     }
 
-    /// An edge's own code, ending in its jump (a poll, a tail call, a trap).
+    /// A trampoline's code, ending in its jump (a tail call, a trap, a piece's edge with its poll). An edge to a block
+    /// never gets one: [`FnWriter::edge_label`] sends it to the block itself or to its target's shared poll block.
     fn edge_code(&mut self, e: Edge) {
         match e.to {
             Dest::Block(b) => {
-                if e.poll && self.m.opts.polls {
-                    self.poll();
-                }
-                self.line(format!("br label %b{}", b.0));
+                unreachable!("an edge to b{} has no trampoline: it goes to %b{0} or its shared poll block %p{0}", b.0)
             }
             Dest::Tail(t) => {
                 self.spill_exit();

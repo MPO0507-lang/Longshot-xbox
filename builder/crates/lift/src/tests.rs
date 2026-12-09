@@ -731,6 +731,151 @@ fn a_split_function_runs_as_the_whole_one() {
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
 }
 
+// ---- a loop whose every back edge finds a poll pending keeps its guest state through the poll's slow path ----
+
+/// The C harness of [`a_pending_poll_keeps_the_loop_s_registers`]: `a64_poll_cur` (the runtime's hand-off, as far as the
+/// lifted code can tell) writes garbage into every register a C function may change, then asks for the next poll at
+/// once, as a kick from another thread would; the registers and the polls are compared with the loop worked out here.
+const POLL_HARNESS: &str = r#"
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+typedef struct { uint64_t x[32], pc; uint8_t nzcv[4]; int halted; uint64_t v[32][2]; uint8_t rest[856 - 784]; uint32_t poll, piece; } Ctx;
+uint8_t a64_dirty[4096];
+static Ctx *volatile cur;
+static volatile unsigned polls;
+__attribute__((noinline)) void a64_poll_cur(void) {
+    polls++;
+    __atomic_store_n(&cur->poll, 1, __ATOMIC_RELAXED);
+    __asm__ volatile(
+        "movq $-1, %%rax\n\tmovq $-1, %%rcx\n\tmovq $-1, %%rdx\n\tmovq $-1, %%rsi\n\tmovq $-1, %%rdi\n\t"
+        "movq $-1, %%r8\n\tmovq $-1, %%r9\n\tmovq $-1, %%r10\n\tmovq $-1, %%r11\n\t"
+        "pcmpeqd %%xmm0, %%xmm0\n\tpcmpeqd %%xmm1, %%xmm1\n\tpcmpeqd %%xmm2, %%xmm2\n\tpcmpeqd %%xmm3, %%xmm3\n\t"
+        "pcmpeqd %%xmm4, %%xmm4\n\tpcmpeqd %%xmm5, %%xmm5\n\tpcmpeqd %%xmm6, %%xmm6\n\tpcmpeqd %%xmm7, %%xmm7\n\t"
+        "pcmpeqd %%xmm8, %%xmm8\n\tpcmpeqd %%xmm9, %%xmm9\n\tpcmpeqd %%xmm10, %%xmm10\n\tpcmpeqd %%xmm11, %%xmm11\n\t"
+        "pcmpeqd %%xmm12, %%xmm12\n\tpcmpeqd %%xmm13, %%xmm13\n\tpcmpeqd %%xmm14, %%xmm14\n\tpcmpeqd %%xmm15, %%xmm15\n\t"
+        ::: "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5",
+            "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15", "cc", "memory");
+}
+void f_80000000(Ctx *);
+int main(void) {
+    int bad = 0;
+    for (uint64_t n = 1; n <= 50; n += 7) {
+        Ctx c; memset(&c, 0, sizeof c);
+        c.x[0] = n; c.x[1] = 3; c.x[2] = 5; c.x[4] = 0x1234; c.x[5] = 7; c.x[6] = 11; c.x[7] = 0xabcdef;
+        c.x[3] = 0x3333; c.x[8] = 0x8888; c.x[19] = 0x1919; c.x[29] = 0x2929; c.x[30] = 0x3030;
+        c.v[0][0] = 1; c.v[0][1] = 2; c.v[1][0] = 10; c.v[1][1] = 20; c.v[2][0] = 100; c.v[2][1] = 200; c.v[3][1] = 33;
+        Ctx want = c;
+        for (uint64_t i = 0; i < n; i++) {
+            want.x[1] += 1; want.x[2] += want.x[1]; want.x[4] ^= want.x[2]; want.x[5] += want.x[4];
+            want.x[6] += want.x[5]; want.x[7] ^= want.x[6];
+            for (int l = 0; l < 2; l++) { want.v[0][l] += want.v[1][l]; want.v[2][l] += want.v[0][l]; }
+            want.x[0] -= 1;
+        }
+        cur = &c; polls = 0; c.poll = 1;
+        f_80000000(&c);
+        if (polls != n - 1) { printf("FAIL n=%llu: %u polls\n", (unsigned long long)n, polls); bad = 1; }
+        if (memcmp(c.x, want.x, sizeof c.x) || memcmp(c.v, want.v, sizeof c.v)) {
+            printf("FAIL n=%llu: registers\n", (unsigned long long)n);
+            for (int r = 0; r < 32; r++)
+                if (c.x[r] != want.x[r]) printf("  x%d %llx, want %llx\n", r, (unsigned long long)c.x[r], (unsigned long long)want.x[r]);
+            bad = 1;
+        }
+    }
+    return bad;
+}
+"#;
+
+#[test]
+fn a_pending_poll_keeps_the_loop_s_registers() {
+    // (a loop on six X registers and two V registers, live across its back edge: add x1, x1, #1; add x2, x2, x1;
+    // eor x4, x4, x2; add x5, x5, x4; add x6, x6, x5; eor x7, x7, x6; add v0.2d, v0.2d, v1.2d; add v2.2d, v2.2d, v0.2d;
+    // subs x0, x0, #1; b.ne back; ret. Its back edge polls through the cold preserve_mostcc @lifter.poll, which calls
+    // the harness' a64_poll_cur: every poll is pending, and the C call may change every caller-saved register)
+    let words = [
+        0x9100_0421,
+        0x8b01_0042,
+        0xca02_0084,
+        0x8b04_00a5,
+        0x8b05_00c6,
+        0xca06_00e7,
+        0x4ee1_8400,
+        0x4ee0_8442,
+        0xf100_0400,
+        0x54ff_fee1,
+        RET,
+    ];
+    let img = image(&words);
+    let p = plan(&[(BASE, words.len() as u64)]);
+    let mut l = Program::new(&img, &p, &NONE).lift(BASE).unwrap();
+    for f in l.functions_mut() {
+        // (the lift's passes, in its order: whole/mod.rs)
+        passes::prune_polls(f);
+        passes::share_marks(f);
+        passes::simplify(f);
+        f.verify().unwrap_or_else(|e| panic!("{e}\n{f}"));
+    }
+    let opts = llvm::Options { polls: true, mark_bitmap: false, dirty_pages: 4096, ..llvm::Options::default() };
+    let mut m = llvm::Module::new(opts);
+    for f in l.functions() {
+        m.add(f, llvm::Runs::default());
+    }
+    let text = m.finish();
+    assert_eq!(text.matches("call preserve_mostcc void @lifter.poll()").count(), 1, "{text}");
+    let Some(clang) = clang() else { return };
+    // (Win64 and SysV x86-64: the two conventions the thunk's preserve_mostcc is lowered for)
+    if !(cfg!(target_arch = "x86_64") && (cfg!(target_os = "linux") || cfg!(windows))) {
+        return;
+    }
+    // (the lifted units' flags, as build-compile's plan::ir_unit_flags gives them less the target and CPU, at each
+    // level the build compiles them at: the cold units -O0, the others -O1, the hot ones -O2 with hot-cold splitting,
+    // hotsplit::flags)
+    const IR_FLAGS: [&str; 12] = [
+        "-Wno-everything",
+        "-mcx16",
+        "-g0",
+        "-ffunction-sections",
+        "-mllvm",
+        "-rotation-max-header-size=0",
+        "-mllvm",
+        "-capture-tracking-max-uses-to-explore=5000",
+        "-mllvm",
+        "-cgpp-huge-func=1000",
+        "-mllvm",
+        "-grow-region-complexity-budget=1000",
+    ];
+    const HOT_SPLIT: [&str; 4] =
+        ["-mllvm", "-hot-cold-split=true", "-mllvm", "-hotcoldsplit-cold-probability-denom=2147483647"];
+    let dir = std::env::temp_dir().join(format!("longshot-builder-poll-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f.ll"), &text).unwrap();
+    std::fs::write(dir.join("h.c"), POLL_HARNESS).unwrap();
+    for (level, split) in [("-O0", false), ("-O1", false), ("-O2", false), ("-O2", true)] {
+        let what = format!("{level}{}", if split { " with hot-cold splitting" } else { "" });
+        let obj = dir.join("f.o");
+        let mut cc = std::process::Command::new(clang);
+        cc.arg("-c").arg(level).args(IR_FLAGS);
+        if split {
+            cc.args(HOT_SPLIT);
+        }
+        let built = cc.arg(dir.join("f.ll")).arg("-o").arg(&obj).output().unwrap();
+        assert!(built.status.success(), "{what}: {}", String::from_utf8_lossy(&built.stderr));
+        let exe = dir.join("t.exe");
+        let linked = std::process::Command::new(clang)
+            .args(["-O1", "-mcx16"])
+            .arg(dir.join("h.c"))
+            .arg(&obj)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert!(linked.status.success(), "{what}: {}", String::from_utf8_lossy(&linked.stderr));
+        let ran = std::process::Command::new(&exe).output().unwrap();
+        assert!(ran.status.success(), "{what}: {}", String::from_utf8_lossy(&ran.stdout));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---- more sites' contracts, run: the rules' gates and values, a replaced call while on, the entry hook's size
 // boundary, two sites at one instruction, a callback's flags ----
 
