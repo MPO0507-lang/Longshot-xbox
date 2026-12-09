@@ -3,7 +3,7 @@
 
 import files from "../data/files.ts";
 
-import { type Json, assetFiles, dataDir, parsed } from "../data/read.ts";
+import { assetFiles, dataDir, parsed } from "../data/read.ts";
 import { type Item, type Tier, checkCatalog, readItemFile } from "./item.ts";
 import { MODS } from "../data/mods.ts";
 
@@ -18,12 +18,31 @@ export function readItems(read: (file: string) => string = files.textSync): Item
 
 const itemFiles = (): string[] => assetFiles(files.list, dataDir(ITEMS), "item");
 
+/** Every file an item names, in its folder: its meshes, icons, models and their textures, its effects' pictures and
+ *  models, its show's sound, its shots' mesh and ice rig. */
+export function namedFiles(it: Item): string[] {
+  const named = [
+    it.mesh,
+    it.shown,
+    ...it.tiers.flatMap((t) => [
+      ...(typeof t.icon === "object" ? [t.icon.file, t.icon.shadow] : [t.icon]),
+      t.mesh,
+      t.model?.gltf,
+      ...Object.values(t.model?.skin ?? {}),
+      ...Object.values(t.animations),
+      ...Object.values(t.effects).flatMap((e) => [e?.image, e?.mesh]),
+      t.shot?.mesh,
+      t.shot?.ice?.rig,
+    ]),
+  ];
+  return named.filter((f): f is string => f !== undefined);
+}
+
 function checked(read: { file: string; item: Item }[]): Item[] {
   checkCatalog(read);
   for (const { file, item: it } of read) {
     // (every file an item names is the campaign's: a missing one is said with the item, not found later in the game)
-    const named = [it.mesh, ...it.tiers.flatMap((t) => [...(typeof t.icon === "object" ? [t.icon.file, t.icon.shadow] : [t.icon]), t.mesh, t.model?.gltf, ...Object.values(t.model?.skin ?? {}), ...Object.values(t.animations), ...Object.values(t.effects).flatMap((e) => [e?.image, e?.mesh])])];
-    for (const f of named) if (f !== undefined && !files.exists(f)) throw new Error(`${file}: names ${f}, which the campaign does not have`);
+    for (const f of namedFiles(it)) if (!files.exists(f)) throw new Error(`${file}: names ${f}, which the campaign does not have`);
   }
   return read.map((r) => r.item);
 }
@@ -40,19 +59,25 @@ export function gameId(id: string): string {
  *  item of the game. */
 export const ITEMS_MOD = MODS.items;
 
-/** A tier's name for the runtime's calls, from any mod: the game's own item when the tier is one
- *  (`Item_Sword_Biggoron`), else the items mod's by its id (`items.grant("system/campaign-items:EmberBlade2")`). */
 /** Whether an actor of the game (by its file) is the tier's own: the game's item it is, or the copy the items submod
- *  made of it (`..._<GameId>`). */
+ *  made of it (`..._<GameId>`). By the end of its name alone: another mod's actor that ends alike (a pickup's copy
+ *  `Obj_<the pickups' word>_<GameId>`, for a pickup of the tier's id) is taken for it; with the tier's item at hand,
+ *  `isTierOf` tells them apart. */
 export const isTier = (file: string, t: Tier): boolean => {
   const game = gameItemOf(t);
   return game !== undefined ? file === game : file.endsWith(`_${gameId(t.id)}`);
 };
 
+/** Whether an actor of the game (by its file) is this tier of `it`: the game's item it is, or the very item the items
+ *  submod made of it (`tierGameName`: its kind, the submod's word, its id), no other actor that ends in the same name. */
+export const isTierOf = (it: Item, file: string, t: Tier): boolean => file === tierGameName(it, t);
+
 /** The game's item a tier is given as: the game's own (`game`), or the one it takes over (`takes`); none for a tier
  *  that is an item of the campaign's. */
 export const gameItemOf = (tier: Tier): string | undefined => tier.game ?? tier.takes;
 
+/** A tier's name for the runtime's calls, from any mod: the game's own item when the tier is one
+ *  (`Item_Sword_Biggoron`), else the items mod's by its id (`items.grant("system/campaign-items:EmberBlade2")`). */
 export const own = (tier: Tier): string => gameItemOf(tier) ?? `${ITEMS_MOD}:${gameId(tier.id)}`;
 
 /** A mod's word in the game's names (docs/modding/content.md, "Names"): `M` and the FNV-1a 32 of its id, in hex. */
