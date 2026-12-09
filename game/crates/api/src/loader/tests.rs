@@ -4256,6 +4256,69 @@ fn a_grant_for_a_copy_joined_while_the_game_runs_takes_over_the_entry_it_was_bou
     );
 }
 
+/// A mod taken away and put back while the revocation of its unsafe grant is part way through its write does not have
+/// the grant again (BeanBot's L17): the loader's view of the file, kept from before the write, still names it, but the
+/// change on its way is what the mod has, before the answer and after.
+#[test]
+fn a_mod_rejoining_while_its_revocation_is_part_way_has_no_grant() {
+    let mem = Arc::new(MemDisk::new());
+    profile(&mem, &[("a/peek", true)]);
+    let dir = "/p/mods/a/peek";
+    let put = |mem: &MemDisk| {
+        mem.put(format!("{dir}/mod.toml"), script_mod("a/peek", "\"memory.read\""));
+        mem.put(format!("{dir}/main.js"), "");
+    };
+    put(&mem);
+    mem.put(
+        "/p/trust.json",
+        format!(
+            "{{\"mods\":[{{\"id\":\"a/peek\",\"from\":\"{}\",\"granted\":[\"memory.read\"]}}]}}",
+            disk_from(&*mem, dir)
+        ),
+    );
+    let locks = Arc::new(Locks::new(&mem, false));
+    let mut cfg = config(&mem, &[]);
+    cfg.disk = Arc::clone(&locks) as Arc<dyn Disk>;
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&mem) as Arc<dyn Disk>);
+    let mut l = Loader::new(cfg);
+    l.scan();
+    let _ = l.reshade_packs(&[]);
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    for _ in 0..2 {
+        l.frame(&main, &mut services, &mut s);
+    }
+    let has = |services: &Services| services.perms.borrow().has("a/peek", "memory.read");
+    assert!(has(&services), "granted at the start");
+    // (the grant taken back: its write held part way, the file torn)
+    locks.tear_at.store(1, std::sync::atomic::Ordering::Relaxed);
+    locks.tear_hold.store(true, std::sync::atomic::Ordering::Relaxed);
+    l.tab().edit(Edit::Permission { id: "a/peek".into(), name: "memory.read".into(), on: false });
+    l.frame(&main, &mut services, &mut s);
+    wait_until(|| locks.torn.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(!has(&services), "taken back");
+    // (the same copy taken away and put back meanwhile)
+    remove_tree(&mem, Path::new(dir));
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert!(l.row("a/peek").is_none(), "taken away");
+    put(&mem);
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert!(l.row("a/peek").is_some(), "back");
+    assert!(!has(&services), "not granted again while its revocation is on its way");
+    // (the write done, and answered)
+    locks.tear_hold.store(false, std::sync::atomic::Ordering::Relaxed);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !l.trust_queued.is_empty() && std::time::Instant::now() < until {
+        l.frame(&main, &mut services, &mut s);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(l.trust_queued.is_empty(), "answered");
+    assert!(!has(&services), "not granted after the answer either");
+    assert_eq!(l.trust_close(std::time::Duration::from_secs(5)), 0);
+    assert_eq!(trust_entry(&mem, "a/peek", dir).1.as_deref(), Some("[]"), "{:?}", mem.text("/p/trust.json"));
+}
+
 /// The builder's `profile_changed`, and the frames it takes effect in.
 fn changed_now(l: &mut Loader, main: &MainThread, services: &mut Services, s: &mut Scripts) {
     l.tab().edit(Edit::ProfileChanged);
