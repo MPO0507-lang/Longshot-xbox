@@ -6,7 +6,7 @@
 
 import files from "../data/files.ts";
 
-import { type At, type Json, type Versions, dataDir, list, number, object, optional, readFile, text } from "../data/read.ts";
+import { type At, type Json, type Versions, dataDir, list, number, object, optional, readFile, text, parsed } from "../data/read.ts";
 
 export type Start = {
   /** The game's one-shot events skipped while the campaign is played, by the game's own names. */
@@ -56,5 +56,5 @@ export const startFile = (): string => `${dataDir(START_DIR)}/start.json`;
 export function readStart(read: (file: string) => string = files.textSync): Start {
   const file = startFile();
   if (!files.exists(file)) return { skip: [] };
-  return readStartFile(file, JSON.parse(read(file)) as Json);
+  return readStartFile(file, parsed(file, read(file)));
 }

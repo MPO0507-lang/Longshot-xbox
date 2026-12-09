@@ -10,7 +10,7 @@
 
 import files from "../data/files.ts";
 
-import { At, GAME_NAME, type Json, list, number, object, optional, readFile, text } from "../data/read.ts";
+import { At, GAME_NAME, type Json, list, number, object, optional, readFile, text, parsed } from "../data/read.ts";
 import type { CampaignMap } from "./read.ts";
 
 /** A game actor's "on" branch: its tree (`AI/<name>.root.ainb`, in the actor's own pack), the node whose child is taken
@@ -102,13 +102,13 @@ export function readGimmicksFile(file: string, value: Json): Gimmicks {
 /** The maps' gimmicks, read from `dir` (the maps' folder): none when the campaign has no such file. */
 export function readGimmicks(dir: string): Gimmicks {
   const file = `${dir}/${GIMMICKS_FILE}`;
-  return files.exists(file) ? readGimmicksFile(file, JSON.parse(files.textSync(file)) as Json) : { on: [] };
+  return files.exists(file) ? readGimmicksFile(file, parsed(file, files.textSync(file))) : { on: [] };
 }
 
 /** The same, for the runtime (whose script reads files asynchronously). */
 export async function loadGimmicks(dir: string): Promise<Gimmicks> {
   const file = `${dir}/${GIMMICKS_FILE}`;
-  return files.exists(file) ? readGimmicksFile(file, JSON.parse(await files.text(file)) as Json) : { on: [] };
+  return files.exists(file) ? readGimmicksFile(file, parsed(file, await files.text(file))) : { on: [] };
 }
 
 /** One placement with `on`: its map, its index in the map's layout, its flag, and the flag of its own (its `own`, else

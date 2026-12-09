@@ -4,7 +4,7 @@
 
 import files from "../data/files.ts";
 
-import { At, type Json, assetFiles, dataDir } from "../data/read.ts";
+import { At, type Json, assetFiles, dataDir, parsed } from "../data/read.ts";
 import type { Item } from "../items/item.ts";
 import type { Npc } from "../npcs/npc.ts";
 import type { Carriable } from "./carriable.ts";
@@ -31,7 +31,7 @@ export function readQuests(
   const handed = new Map<string, string>();
   const wanted = new Map<string, string>();
   for (const file of assetFiles(list, dataDir(QUESTS), "quest")) {
-    const q = readQuestFile(file, JSON.parse(read(file)) as Json);
+    const q = readQuestFile(file, parsed(file, read(file)));
     const other = ids.get(q.id);
     if (other) new At(file).field("id").fail(`the id "${q.id}" is ${other}'s too`);
     ids.set(q.id, file);
