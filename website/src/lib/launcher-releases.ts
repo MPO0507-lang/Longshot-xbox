@@ -15,10 +15,14 @@ export const RELEASE_KEYS: string[] = releaseKeys.keys;
 // The release list is read through git-cdn.magicbean.dev (the same API path), which keeps it at Cloudflare's edge: each
 // location of this Worker asking git.magicbean.dev itself every minute was ~40 requests a minute to Forgejo (2026-11-30).
 const FORGE_CDN = FORGE.replace('//git.', '//git-cdn.');
-// The release mirror (Tooling's release.py mirror): <repo>/releases.json, the published releases as the forge lists them
-// in one file, and their files at the forge's paths, served with no Worker in front. A git-cdn request is a paid Worker
-// request; this is not. Read first; the forge's list, through git-cdn, when it can't be had.
+// The release mirror (MagicBeanDev/Release's scripts/mirror.py, after each release): <repo>/releases.json, the published
+// releases as the forge lists them in one file, and the recent ones' files at the forge's paths, served with no Worker
+// in front. A git-cdn request is a paid Worker request; this is not. Read first; the forge's list, through git-cdn, when
+// it can't be had in MIRROR_MS or isn't a usable list.
 export const MIRROR = FORGE.replace('//git.', '//releases.');
+// (time for the mirror's answer, its body included, so a stalled mirror leaves the forge time to answer before the
+// install page gives up on versions.json, after 10 seconds)
+export const MIRROR_MS = 3000;
 export const CACHE_SECONDS = 60;
 const FIRST_MAJOR = 1;
 // (release candidates are gone: links to their channel go to stable)
@@ -140,13 +144,21 @@ export async function fetchReleases(ctx: Context, repo = LAUNCHER_REPO): Promise
 /** The mirror's list of repo, or null when it can't be had (no answer, not a list, an empty one: a mirror not yet written) */
 async function mirrored(repo: string): Promise<any[] | null> {
   try {
-    const r = await fetch(`${MIRROR}/${repo}/releases.json`, { headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' } });
+    const r = await fetch(`${MIRROR}/${repo}/releases.json`,
+      { headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' }, signal: AbortSignal.timeout(MIRROR_MS) });
     if (!r.ok) return null;
     const items = await r.json();
-    return Array.isArray(items) && items.length ? items : null;
+    return Array.isArray(items) && items.length && items.every(usable) ? items : null;
   } catch {
     return null;
   }
+}
+
+/** A release entry with what the site reads of it, the types right: one that isn't makes the whole list the forge's */
+function usable(r: any): boolean {
+  return !!r && typeof r === 'object' && typeof r.tag_name === 'string' && Array.isArray(r.assets)
+    && r.assets.every((a: any) => !!a && typeof a === 'object' && typeof a.name === 'string'
+      && typeof a.browser_download_url === 'string' && (a.size === undefined || typeof a.size === 'number'));
 }
 
 async function fromForge(repo: string): Promise<any[]> {

@@ -5,6 +5,7 @@ import test from "node:test";
 import { assetOf, best, newest, versionKey, launcherVersions, parseDownloadPath, resolve, fetchReleases, fetchVersions, checkedHashes, derToRaw, signedBy, parseSums, RELEASE_KEYS } from "../src/lib/launcher-releases.ts";
 import { answerDownload, answerVersions } from "../src/lib/download-route.ts";
 import { readFileSync } from "node:fs";
+import { validateLauncherVersions } from "../src/lib/launcher-view.ts";
 
 const OLD = ["windows-x64-setup.exe", "windows-x64-portable.zip", "x86_64.AppImage"];
 const V2 = ["windows-x64.exe", "windows-x64.zip", "linux-x64.AppImage", ...OLD];
@@ -144,9 +145,43 @@ test("the release mirror's list is read first, and the forge is not asked", asyn
   assert.deepEqual(asked, [mirror]);
   assert(releases[0].assets.every((a) => a.browser_download_url.startsWith(base)));
   assert.equal(launcherVersions(releases).channels.stable.tag, "v1.0.0");
+  // (the install page's channel picker takes the mirror's links)
+  const checked = validateLauncherVersions(structuredClone(launcherVersions(releases)));
+  assert(Object.values(checked.channels.stable.downloads).every((u) => u.startsWith(base)));
   const empty = withFetch(t, { [mirror]: Response.json([]), [LAUNCHER_API]: Response.json([rel("v1.0.0", false, false)]) });
   assert.equal((await fetchReleases(ctx))[0].tag_name, "v1.0.0");
   assert(empty.some((url) => url.startsWith(LAUNCHER_API)));
+});
+
+test("a mirror list that isn't usable is the forge's: malformed entries, or no answer in time", async (t) => {
+  const mirror = "https://releases.magicbean.dev/MagicBeanDev/LongshotLauncher/releases.json";
+  for (const bad of [[null], [{ tag_name: "v1.0.0" }], [{ tag_name: "v1.0.0", assets: [{ name: 1 }] }]]) {
+    const asked = withFetch(t, { [mirror]: Response.json(bad), [LAUNCHER_API]: Response.json([rel("v1.0.0", false, false)]) });
+    assert.equal(launcherVersions(await fetchReleases(ctx)).channels.stable.tag, "v1.0.0", JSON.stringify(bad));
+    assert(asked.some((url) => url.startsWith(LAUNCHER_API)));
+  }
+  // (a mirror that never answers: given up after MIRROR_MS, the forge asked)
+  const previous = globalThis.fetch;
+  const asked = [];
+  globalThis.fetch = (url, init) => {
+    asked.push(String(url));
+    if (String(url) === mirror) return new Promise((_, no) => init.signal.addEventListener("abort", () => no(init.signal.reason)));
+    return Promise.resolve(Response.json([rel("v1.0.0", false, false)]));
+  };
+  t.after(() => { globalThis.fetch = previous; });
+  const started = Date.now();
+  assert.equal((await fetchReleases(ctx))[0].tag_name, "v1.0.0");
+  assert(Date.now() - started < 5000);
+  assert(asked.some((url) => url.startsWith(LAUNCHER_API)));
+});
+
+test("the launcher's and the game's lists both come from the mirror, and git-cdn isn't asked", async (t) => {
+  const at = (repo) => `https://releases.magicbean.dev/MagicBeanDev/${repo}/releases.json`;
+  const asked = withFetch(t, { [at("LongshotLauncher")]: Response.json([rel("v1.0.0", false, false)]),
+                               [at("Longshot")]: Response.json([rel("v3.2.0", false, false, [])]) });
+  const { versions } = await fetchVersions(ctx);
+  assert.equal(versions.channels.stable.game, "v3.2.0");
+  assert.deepEqual([...asked].sort(), [at("Longshot"), at("LongshotLauncher")]);
 });
 
 test("which /download/ paths could be answered, read without the releases", () => {
