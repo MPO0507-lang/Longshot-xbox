@@ -65,6 +65,8 @@ pub fn callbacks() -> Vec<EngineCallback> {
         rust("items.shortcutConfirm", crate::equipment::shortcut_confirm),
         rust("items.nativeSelected", crate::equipment::native_selected),
         rust("items.quickSelectFilter", crate::quick_select::filter_entry),
+        rust("items.quickSelectGroupedFilter", crate::quick_select::filter_entry),
+        rust("items.quickSelectKeepHiddenAssignment", crate::quick_select::keep_hidden_assignment),
         rust("magic.fullHighlight", crate::magic::full_highlight),
         rust("items.usableVisual", crate::equipment::usable_visual),
         rust("items.usableCount", crate::equipment::usable_count),

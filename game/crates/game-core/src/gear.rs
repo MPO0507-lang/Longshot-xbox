@@ -7,6 +7,9 @@ use crate::{items, mem, quick_select, travel};
 
 const EQUIPMENT_LIST: u64 = 1;
 const MASK_CATEGORY: u64 = 9;
+const ADULT: u64 = 0;
+const POUCH_LIVE_EQUIPMENT: u64 = 1136;
+const LIVE_TUNIC_SLOT: u64 = 1;
 
 /// A native slot supported by the equipment operations.
 #[derive(Clone, Copy)]
@@ -85,9 +88,11 @@ fn name_frame(caller: &mut OwnThread, name: &str) -> Option<u64> {
 fn apply_inner(slot: Slot, desired: Option<&str>) -> Option<()> {
     let context = quick_select::context()?;
     let current = GameData::current()?.text(slot.flag())?;
+    let clear_live_tunic = desired.is_none() && matches!(slot, Slot::Tunic) && context.age == ADULT;
     let name = match desired {
         Some(name) if eligible(slot, name) == Some(true) => name,
         Some(_) => return None,
+        None if current.is_empty() && clear_live_tunic => "",
         None if current.is_empty() => return Some(()),
         None if slot.matches(&current) => current.as_str(),
         None => return None,
@@ -99,12 +104,28 @@ fn apply_inner(slot: Slot, desired: Option<&str>) -> Option<()> {
         return None;
     }
     let mut caller = OwnThread;
-    let frame = name_frame(&mut caller, name)?;
     if desired.is_some() {
+        let frame = name_frame(&mut caller, name)?;
         caller.call_at(Location::items_equipByName.func()?, frame, &[context.pouch, frame, 3, 0, 0]).ok()?;
         caller.call_at(Location::items_equipmentChanged.func()?, frame, &[context.pouch, frame, 1, 0, 0]).ok()?;
+        return Some(());
+    }
+
+    let live_tunic = if clear_live_tunic {
+        Some((Location::items_clearLiveEquipment.func()?, mem::read_ptr(context.pouch, POUCH_LIVE_EQUIPMENT)?))
     } else {
+        None
+    };
+    if !name.is_empty() {
+        let frame = name_frame(&mut caller, name)?;
         caller.call_at(Location::items_clearEquipment.func()?, frame, &[context.pouch, frame, 0, 0, 0]).ok()?;
+    }
+    if let Some((clear_live, equipment)) = live_tunic {
+        // Selecting Armor_Adult_Normal in the game clears the adult tunic's live slot.
+        let cleared = caller.call(clear_live, &[equipment, LIVE_TUNIC_SLOT, 0]).ok()?;
+        if cleared & 1 == 0 {
+            return None;
+        }
     }
     Some(())
 }

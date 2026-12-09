@@ -9,11 +9,21 @@ use crate::call::{self, Caller, OwnThread};
 use crate::locations::Location;
 use crate::{items, mem, pause, player};
 
-const FILTER_SITE: &str = "items.quickSelectFilter";
+const FILTER_SITES: [&str; 3] =
+    ["items.quickSelectFilter", "items.quickSelectGroupedFilter", "items.quickSelectKeepHiddenAssignment"];
+// The return PCs of the shared builder's calls from Quick Select's query, open and refresh paths.
+const WHEEL_CALLERS: [(Location, u64); 4] = [
+    (Location::items_shortcutWheelQuery, 0x64),
+    (Location::items_shortcutWheelOpen, 0x120),
+    (Location::items_shortcutWheelRefresh, 0x25c),
+    (Location::items_shortcutWheelSort, 0x60),
+];
 const NAME_CAPACITY: usize = 64;
 const MAX_GROUPS: u32 = 128;
 const MAX_NATIVE_ID: i32 = 0x36;
 const ITEM_SLOT: u64 = 1;
+const BOW: &str = "Weapon_Range_Bow";
+const ELEMENTAL_ARROWS: std::ops::Range<i32> = 46..49;
 
 type Hidden = BTreeMap<String, BTreeSet<String>>;
 static HIDDEN: LazyLock<Mutex<Hidden>> = LazyLock::new(Default::default);
@@ -39,7 +49,8 @@ pub fn selection_available() -> bool {
 
 /// Whether this build has the hook that hides wheel entries.
 pub fn filter_available() -> bool {
-    game_sites::placed(FILTER_SITE) && Location::items_shortcutWheelQuery.func().is_some()
+    FILTER_SITES.into_iter().all(game_sites::placed)
+        && WHEEL_CALLERS.into_iter().all(|(location, _)| location.func().is_some())
 }
 
 /// Set an owner's contribution to the union of hidden entries. False means this owner is at its limit.
@@ -79,21 +90,37 @@ fn read_name(wrapper: u64, buffer: &mut [u8; NAME_CAPACITY]) -> Option<&str> {
 /// Skip the native predicate for a hidden actor when the wheel asks for its list. Other callers use the same builder.
 pub(crate) fn filter_entry(site: &mut SiteCx<'_, '_>) -> i32 {
     let g = site.guest();
-    let Some(wheel) = Location::items_shortcutWheelQuery.func() else { return 0 };
     // The list builder saves its caller's return address in the standard frame record.
-    if mem::read::<u64>(g.x(29), 8) != Some(wheel.0 + 0x64) {
+    let Some(return_pc) = mem::read::<u64>(g.x(29), 8) else { return 0 };
+    if !WHEEL_CALLERS
+        .into_iter()
+        .any(|(location, offset)| location.func().is_some_and(|entry| return_pc == entry.0 + offset))
+    {
         return 0;
     }
-    let hidden = hidden();
-    if hidden.is_empty() {
-        return 0;
-    }
-    let mut buffer = [0; NAME_CAPACITY];
-    if read_name(g.x(1), &mut buffer).is_some_and(|name| hidden.values().any(|names| names.contains(name))) {
+    if is_hidden_actor(g.x(1)) {
         g.set_w(0, 0);
         return 1;
     }
     0
+}
+
+/// The game's opening code resolves the current actor, then assigns its first item if it finds no match.
+/// Skip that assignment when the current actor is intentionally hidden. Its unfiltered rebuild would
+/// also make the selection indices disagree with the displayed list.
+pub(crate) fn keep_hidden_assignment(site: &mut SiteCx<'_, '_>) -> i32 {
+    // The opening routine stores the resolved actor's name wrapper at SP + 8, 552 bytes below FP.
+    let Some(name) = site.guest().x(29).checked_sub(552) else { return 0 };
+    i32::from(is_hidden_actor(name))
+}
+
+fn is_hidden_actor(wrapper: u64) -> bool {
+    let hidden = hidden();
+    if hidden.is_empty() {
+        return false;
+    }
+    let mut buffer = [0; NAME_CAPACITY];
+    read_name(wrapper, &mut buffer).is_some_and(|name| hidden.values().any(|names| names.contains(name)))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -160,7 +187,19 @@ pub(crate) fn eligible_name(context: Context, actor: &str, list: u64) -> Option<
 }
 
 fn entry_id(context: Context, actor: &str) -> Option<Option<i32>> {
-    Some(eligible_name(context, actor, 0)?.and_then(|name| native_id(&mut OwnThread, context.pouch, name)))
+    if let Some(name) = eligible_name(context, actor, 0)? {
+        return Some(native_id(&mut OwnThread, context.pouch, name));
+    }
+    // The wheel groups the bow and its arrow types. While an elemental arrow represents that group, the
+    // native candidate lookup can omit the plain bow. The bow and ordinary ammunition still belong to Link.
+    if actor == BOW
+        && ELEMENTAL_ARROWS.contains(&current_id(context)?)
+        && items::held(BOW)? > 0
+        && items::held("Item_Arrow_Normal")? > 0
+    {
+        return actor_id(context, actor);
+    }
+    Some(None)
 }
 
 /// Whether the game's Quick Select accepts this actor now, independent of presentation exclusions.
@@ -168,11 +207,9 @@ pub fn eligible(actor: &str) -> Option<bool> {
     Some(entry_id(context()?, actor)?.is_some())
 }
 
-/// Whether this actor is the current native selection, regardless of ammunition or visibility in the wheel.
-pub fn selected(actor: &str) -> Option<bool> {
-    let active = context()?;
+fn actor_id(context: Context, actor: &str) -> Option<Option<i32>> {
     if actor.len() >= NAME_CAPACITY {
-        return Some(false);
+        return Some(None);
     }
     let mut caller = OwnThread;
     let frame = caller.stack_pointer()?.checked_sub(80)? & !15;
@@ -182,13 +219,24 @@ pub fn selected(actor: &str) -> Option<bool> {
     if !mem::write_bytes(frame, 0, &text) {
         return None;
     }
-    let id = caller.call_at(Location::items_shortcutId.func()?, frame, &[active.pouch, frame]).ok()? as i32;
-    if !(0..=MAX_NATIVE_ID).contains(&id) || crate::equipment::custom_selected() {
+    let id = caller.call_at(Location::items_shortcutId.func()?, frame, &[context.pouch, frame]).ok()? as i32;
+    Some((0..=MAX_NATIVE_ID).contains(&id).then_some(id))
+}
+
+fn current_id(context: Context) -> Option<i32> {
+    let id =
+        call::at(&mut OwnThread, Location::items_shortcutCurrent, &[context.pouch, context.age, ITEM_SLOT]).ok()?;
+    Some(id as i32)
+}
+
+/// Whether this actor is the current native selection, regardless of ammunition or visibility in the wheel.
+pub fn selected(actor: &str) -> Option<bool> {
+    let context = context()?;
+    let Some(id) = actor_id(context, actor)? else { return Some(false) };
+    if crate::equipment::custom_selected() {
         return Some(false);
     }
-    let current =
-        call::at(&mut caller, Location::items_shortcutCurrent, &[active.pouch, active.age, ITEM_SLOT]).ok()?;
-    Some(current as i32 == id)
+    Some(current_id(context)? == id)
 }
 
 /// Select an eligible native item and confirm the result through the same getter as the wheel uses.

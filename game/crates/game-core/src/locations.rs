@@ -80,10 +80,18 @@ locations! {
     items_shortcutSelect = "items.shortcutSelect",
     /// The wheel's caller of the shared list builder.
     items_shortcutWheelQuery = "items.shortcutWheelQuery",
+    /// The HUD's initial Quick Select rebuild.
+    items_shortcutWheelOpen = "items.shortcutWheelOpen",
+    /// Quick Select's rebuild when its active screen updates.
+    items_shortcutWheelRefresh = "items.shortcutWheelRefresh",
+    /// The Quick Select sort toggle rebuilds the list in the new order.
+    items_shortcutWheelSort = "items.shortcutWheelSort",
     /// Assigns an equipment actor by name.
     items_equipByName = "items.equipByName",
     /// Clears the slot of the named equipped actor.
     items_clearEquipment = "items.clearEquipment",
+    /// Detaches the live actor in a player equipment slot.
+    items_clearLiveEquipment = "items.clearLiveEquipment",
     /// Notifies listeners of a native equipment change.
     items_equipmentChanged = "items.equipmentChanged",
     /// Sets whether Link wears the assigned accessory, without clearing the slot.
