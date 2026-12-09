@@ -460,6 +460,8 @@ unsafe extern "C" {
     /// The button prompts' file for a RomFS path by its key (lower case, '/'), written into `out` (`cap` bytes, UTF-8,
     /// NUL-ended): 1 with one, 0 none. `mod_file`: a mod's file for the path (UTF-8), or null.
     pub fn hos_prompts_romfs(key: *const c_char, mod_file: *const c_char, out: *mut c_char, cap: usize) -> c_int;
+    /// The launch's accepted Guide resource, if this exact RomFS key belongs to it.
+    pub fn hos_prompts_startup_file(key: *const c_char, out: *mut c_char, cap: usize) -> c_int;
     /// The entry the button prompts' font needs in a size table whose entry for the game's font is `entry`: `entry`
     /// when that fits, 0 when no prompts' font is served.
     pub fn hos_prompts_font_entry(entry: u32) -> u32;
@@ -511,6 +513,8 @@ unsafe extern "C" {
     pub fn hos_site_frame_limiter_wait(c: *mut Ctx) -> c_int;
     /// `present.pollSleep`, the next sleep counted as the present poll's.
     pub fn hos_site_present_poll_sleep(c: *mut Ctx) -> c_int;
+    /// `shadow.characterSide`, a character's shadow map side rounded up to a multiple of 64 (HOS_SHADOW_SIDE).
+    pub fn hos_site_shadow_character_side(c: *mut Ctx) -> c_int;
     /// `present.queueWait`, the presentation thread's idle wait watched.
     pub fn hos_site_present_queue_wait(c: *mut Ctx) -> c_int;
     /// `present.preAcquire`, the preview window published or swapped back.

@@ -284,8 +284,7 @@ void gpu_clock_device_created(bool drm) {
     const VkPhysicalDeviceProperties& p = dev.props;
     gpu_clock::Facts f;
     f.amd = p.vendorID == 0x1002;
-    f.deck = gpu_clock::steam_deck(p.deviceName, getenv("SteamDeck"), p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU,
-                                   p.vendorID, p.deviceID);
+    f.deck = gpu_clock::steam_deck(p.deviceName, getenv("SteamDeck"), p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
     f.auto_adapt = dev.policy.gpu_clock_adapt;   // (device_policy.h: the Deck's own APU, on Linux)
     // (the gpu_clock setting, RX_VK_GPU_CLOCK, as the switch's text: Auto none, Off "0", Peak "peak", Standard "standard",
     // Adaptive "adaptive")

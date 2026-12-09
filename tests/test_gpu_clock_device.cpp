@@ -907,20 +907,14 @@ void whole_cases() {
                    "pthread_create refused", level_read(n + 2, 48), pstate(gpu_clock::PEAK)}));
     unsetenv("SteamDeck");
 
-    // (the Deck whose name libdrm did not find ("AMD Unknown"): known by its PCI device, Sephiroth 0x1435; Adaptive, no
-    // thread to be had: the Deck's rule)
+    // (the OLED's PCI device, 0x1435, under a name that is not a Deck's: nothing keys on the PCI id (gpu_clock.h
+    // deck_variant), so Adaptive is not the Deck's rule there: the level read, nothing opened)
     device(0x1002, "AMD Unknown (RADV VANGOGH)", true, false, kAdaptive);
     mkwvk::dev.props.deviceID = 0x1435;
-    {
-        System nt;
-        nt.no_thread = true;
-        reset(nt);
-    }
+    reset();
     n = stream();
     mkwvk::gpu_clock_device_created(true);
-    calls_are("the Deck by its PCI device, its name not found, Adaptive: the Deck's rule",
-              seq({vk_props(), level_read(n, 48), kOpen, kFstat, kVersion, kAlloc, pstate(gpu_clock::STANDARD), level_read(n + 1, 48),
-                   "pthread_create refused", level_read(n + 2, 48), pstate(gpu_clock::PEAK)}));
+    calls_are("the OLED's PCI device under another name, Adaptive: not the Deck", seq({vk_props(), level_read(n, 48)}));
     mkwvk::dev.props.deviceID = 0;
 
     // (the Deck, Auto, a level set elsewhere between the state's request and its read back: said, and no rule's thread,
