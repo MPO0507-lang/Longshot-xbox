@@ -2576,7 +2576,6 @@ uint64_t st_made;          // (textures made)
 uint64_t st_made_kind[4], st_made_kind_bytes[4];   // (0 colour target, 1 depth, 2 ASTC or BC, 3 other)
 int64_t st_unswizzle_bytes, st_unswizzle_ns;   // (the CPU's unswizzling)
 std::map<uint64_t, std::pair<uint64_t, uint64_t>> gpu_owned;   // GPU address -> (end, memory generation then)
-uint64_t gpu_owned_span = 0;   // (the longest range ever in gpu_owned: gpu_owned_since looks back that far)
 GpuOwnedBTree gpu_owned_btree;
 int gpu_owned_synced_mode = 0;
 void sync_gpu_owned_mode(int mode) {
@@ -2718,12 +2717,10 @@ void watch_tex(const Texture* tex, const char* what) {
 /// (longshot) The ranges can overlap (texture_rendered drops only the ones inside a new range), so the bytes they cover are
 /// counted once each: summed, two overlapping ranges counted their overlap twice and a range with a gap the GPU never drew
 /// read as covered, and a texture over it was never uploaded
-/// (longshot) and from the first range that may reach gpu, not gpu's predecessor alone: a smaller target drawn inside a
-/// bigger one drawn before it hid it, and a texture over the bigger one's storage past the smaller one read as not the GPU's
 uint64_t gpu_owned_since(uint64_t gpu, uint64_t n) {
     uint64_t covered = 0, reach = gpu;   // (reach: the end of what is counted so far; the ranges come in address order)
     uint64_t since = UINT64_MAX;
-    auto it = gpu_owned.upper_bound(gpu > gpu_owned_span ? gpu - gpu_owned_span : 0);
+    auto it = gpu_owned.upper_bound(gpu);
     if (it != gpu_owned.begin()) --it;
     for (; it != gpu_owned.end() && it->first < gpu + n; ++it) {
         const uint64_t a = std::max(it->first, gpu), b = std::min(it->second.first, gpu + n);
@@ -7144,7 +7141,6 @@ void texture_rendered(Texture* tex) {
         const uint64_t mem_gen = memory_generation();
         const int mode = tex_btree_fast_cur_mode();
         sync_gpu_owned_mode(mode);
-        gpu_owned_span = std::max(gpu_owned_span, hi - lo);   // (in every mode: sync_to brings the B-tree's ranges over)
         if (mode != 1) {
             for (auto it = gpu_owned.lower_bound(lo); it != gpu_owned.end() && it->first < hi;)
                 it = it->second.first <= hi ? gpu_owned.erase(it) : std::next(it);
