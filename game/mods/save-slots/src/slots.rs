@@ -13,7 +13,7 @@
 //! captures with `f_8045b200` (`saves.rearmCaptures`), as another card's fill does at its end; `save.cardFill` does the
 //! same for each save card as it is filled.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use game_core::call;
 use game_core::locations::Location;
@@ -88,12 +88,107 @@ pub fn saves_held(mgr: u64) -> Option<u32> {
     )
 }
 
-/// Whether the active array has a record with no save in it, a slot a new save can take; `None` when the manager
-/// cannot be read.
+/// Whether the active array has a record with no save in it and a caption heap, a slot a new save can take (#3509: a
+/// record without a heap draws a blank card), with room left for the autosaves ([`keeps_autosave_room`]); `None` when
+/// the manager cannot be read.
 #[must_use]
 pub fn has_free(mgr: u64) -> Option<bool> {
-    let (num, _) = active_array(mgr)?;
-    Some(saves_held(mgr)? < num)
+    let (num, ptrs) = active_array(mgr)?;
+    let room = caption_room(mgr)?;
+    let (mut free, mut manual) = (false, 0);
+    for i in 0..u64::from(num) {
+        let Some(r) = mem::read_ptr(ptrs, 8 * i).filter(|&r| has_caption_heap(r)) else { continue };
+        let Some(usable) = mem::read::<u8>(r, l::REC_USABLE).map(|u| u & 1 != 0) else { continue };
+        free |= !usable;
+        manual += usize::from(usable && mem::read::<u8>(r, l::REC_AUTOSAVE) != Some(1));
+    }
+    Some(free && keeps_autosave_room(manual, room as usize, num as usize, config::auto_limit()))
+}
+
+/// Whether one more manual save leaves the autosaves their room (#3509): with `room` of the `total` records with a
+/// caption heap (0 < room < total), the manual saves among them stay below `room - min(auto_limit, room - 1)`, so the
+/// autosaves keep as many slots with a heap as they are kept in (one manual save at least). The autosaves already held
+/// need no count: while a slot with a heap is free they are below that too, and with none free there is no new save.
+/// With no record with a heap, or all of them, always (the choosers then go by every slot, as read).
+#[must_use]
+pub fn keeps_autosave_room(manual: usize, room: usize, total: usize, auto_limit: i32) -> bool {
+    if room == 0 || room >= total {
+        return true;
+    }
+    let autos = usize::try_from(auto_limit).unwrap_or(0).min(room - 1);
+    manual + autos < room
+}
+
+/// Whether a record has its caption heap (`+0x20`).
+fn has_caption_heap(rec: u64) -> bool {
+    rec != 0 && mem::read_ptr(rec, l::REC_CAPTION_HEAP).is_some_and(|h| h != 0)
+}
+
+/// How many records of the active array have a caption heap: the slots `0..room` a save can be shown from (the game
+/// gives the records made first a heap, and record i holds slot i as it loads), `None` when the manager cannot be read.
+/// The first answer from a ready manager (every record of both arrays made) is said in the log, once a run.
+#[must_use]
+pub fn caption_room(mgr: u64) -> Option<u32> {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    let count = |off: u64| -> Option<(u32, u32)> {
+        let num = mem::read::<u32>(mgr, off)?;
+        if num > l::MAX_RECORDS {
+            return None;
+        }
+        let ptrs = if num > 0 { mem::read_ptr(mgr, off + 8)? } else { 0 };
+        let with = (0..u64::from(num)).filter(|&i| mem::read_ptr(ptrs, 8 * i).is_some_and(has_caption_heap)).count();
+        Some((with as u32, num))
+    };
+    let mq = mem::read::<u8>(mgr, l::MGR_MQ_MODE)? != 0;
+    let room = count(if mq { l::MGR_MQ } else { l::MGR_NORMAL })?.0;
+    if !SAID.load(Ordering::Relaxed) && ready(mgr) && !SAID.swap(true, Ordering::Relaxed) {
+        let (normal, num) = count(l::MGR_NORMAL).unwrap_or((0, 0));
+        let master = count(l::MGR_MQ).map_or(0, |c| c.0);
+        // (the manual saves Save as New lets there be: the records with a heap, less the autosaves' room)
+        let autos = u32::try_from(config::auto_limit()).unwrap_or(0).min(normal.saturating_sub(1));
+        let cap = if normal == 0 || normal >= num { normal } else { normal - autos };
+        let takes = if normal == 0 {
+            "Save as New takes no slot".to_owned()
+        } else if normal >= num {
+            "every slot has room: Save as New takes any free one".to_owned()
+        } else {
+            format!("Save as New takes at most {cap} manual saves beside {autos} autosaves")
+        };
+        log::say(format!(
+            "save slots: {normal} of {num} records have room for a caption (Master Quest: {master}); {takes} (#3509)"
+        ));
+    }
+    Some(room)
+}
+
+/// The records of slots `0..room` alone, in the array's order, one a slot (a usable one first; an unusable one after
+/// them where none is read), when fewer than all of them have a caption heap (#3509): the choosers then never pick a
+/// slot past them, and with all of those held they answer as with every slot held. With no record with a heap (Master
+/// Quest beside 50 normal records) or all of them, as read. It goes by slot number (`slot < room`), where `entries_with`
+/// and `has_free` look at each record's heap: the two agree because record i holds slot i at load, and the records with a
+/// heap are the first `room` made.
+fn within_room(recs: Vec<Rec>, at: Vec<u64>, room: u32) -> (Vec<Rec>, Vec<u64>) {
+    let room = room as usize;
+    if room == 0 || room >= recs.len() {
+        return (recs, at);
+    }
+    let mut seen: Vec<Option<usize>> = vec![None; room];
+    let mut kept: Vec<(Rec, u64)> = Vec::with_capacity(room);
+    for (r, a) in recs.into_iter().zip(at) {
+        let Some(s) = usize::try_from(r.slot).ok().filter(|&s| s < room) else { continue };
+        match seen[s] {
+            None => {
+                seen[s] = Some(kept.len());
+                kept.push((r, a));
+            }
+            Some(k) if r.usable && !kept[k].0.usable => kept[k] = (r, a),
+            Some(_) => {}
+        }
+    }
+    for (s, _) in seen.iter().enumerate().filter(|(_, k)| k.is_none()) {
+        kept.push((Rec { slot: s as i32, ..Rec::default() }, 0));
+    }
+    kept.into_iter().unzip()
 }
 
 /// The active array of the manager: `(num, ptrs)`.
@@ -224,6 +319,14 @@ struct Auto {
 /// The autosave's slot over the records of slots `0..n` of the manager's active array: each usable record's "later
 /// than the clock" asked of `later` (the game's `saves.dateLater` of its address; `None`, refused: no choice), then
 /// [`choose::choose_auto`] with `auto_limit` autosaves kept (the game's 6, 5 beside a manual save).
+///
+/// While some records have a caption heap and some none (#3509), the choice is over the slots with one
+/// ([`within_room`]), and the autosaves there keep one of them for a manual save (at most `room - 1`, as Save as New
+/// leaves them: [`keeps_autosave_room`]), so that autosaves alone never leave the first manual save a blank card or an
+/// autosave to replace. When none of those slots fits, the game's own choice over all of them stands, so that the cap
+/// never keeps an autosave the game would write: past the slots with a heap (a blank card, as before), or none when the
+/// game's rules refuse it too. Should that choice be the slot kept for a manual save, the autosave takes the first
+/// free slot past them instead.
 fn auto_choice(
     mgr: u64,
     n: usize,
@@ -240,13 +343,46 @@ fn auto_choice(
             r.in_future = later(a)?;
         }
     }
-    let mut limit = auto_limit.max(1);
-    if !many_manual && choose::first_manual(&recs) != -1 {
-        limit -= 1; // (the game's 6, 5 beside a manual save)
+    let choose = |recs: &[Rec], most: i32| {
+        let mut limit = auto_limit.max(1);
+        if !many_manual && choose::first_manual(recs) != -1 {
+            limit -= 1; // (the game's 6, 5 beside a manual save)
+        }
+        let limit = limit.min(most);
+        let autos = recs.iter().filter(|r| r.usable && r.autosave == 1).count();
+        let slot = if limit < 1 {
+            -1 // (one slot with a heap: the manual save's)
+        } else {
+            choose::choose_auto(recs, rq, now, usize::try_from(limit).unwrap_or(1), many_manual)
+        };
+        Auto { slot, autos, limit }
+    };
+    let (kept, _) = within_room(recs.clone(), at, caption_room(mgr).unwrap_or(0));
+    if kept.len() == recs.len() {
+        return Some(choose(&recs, i32::MAX)); // (no record with a heap, or all of them: as read)
     }
-    let slot = choose::choose_auto(&recs, rq, now, usize::try_from(limit).unwrap_or(1), many_manual);
-    let autos = recs.iter().filter(|r| r.usable && r.autosave == 1).count();
-    Some(Auto { slot, autos, limit })
+    let room = i32::try_from(kept.len()).unwrap_or(i32::MAX);
+    let auto = choose(&kept, room - 1);
+    if auto.slot != -1 {
+        return Some(auto);
+    }
+    // (no slot with a heap fits: the game's own choice over every slot, so that the cap never keeps an autosave the
+    // game would write; -1, the game's rules refuse it too)
+    let mut all = choose(&recs, i32::MAX);
+    let free = |s: i32| !recs.iter().any(|r| r.usable && r.slot == s);
+    if (0..room).contains(&all.slot) && free(all.slot) {
+        // (the slot kept for a manual save: the autosave takes the first free one past the slots with a heap)
+        let past = i32::try_from(recs.len()).unwrap_or(i32::MAX);
+        if let Some(s) = (room..past).find(|&s| free(s)) {
+            all.slot = s;
+        }
+    }
+    if all.slot >= room {
+        log::once(
+            "save slots: no slot with a caption heap for the autosave: it goes past them, its card blank (#3509)",
+        );
+    }
+    Some(all)
 }
 
 /// `save.chooseAuto` (Save_ChooseSlot's entry, can return; x0 the request): the autosave's slot over N, written where
@@ -306,9 +442,21 @@ pub fn picked() -> i32 {
     }
 }
 
-/// The records the manual save's slot is chosen over: those of slots `0..n` of the manager's active array.
+/// The records the manual save's slot is chosen over: those of slots `0..n` of the manager's active array, within the
+/// slots with a caption heap ([`within_room`], #3509). Should autosaves hold every one of those (made before the cap,
+/// or by a run without it), all of them, as read: the Save then goes where the game sent it (the first slot no save
+/// holds, past them, a blank card) rather than over an autosave the player was never asked about.
 fn manual_records(mgr: u64, n: usize) -> Vec<Rec> {
-    read_records(mgr, n).0
+    let (recs, at) = read_records(mgr, n);
+    let (kept, _) = within_room(recs.clone(), at, caption_room(mgr).unwrap_or(0));
+    if kept.len() < recs.len() && kept.iter().all(|r| r.usable && r.autosave == 1) {
+        log::once(
+            "save slots: autosaves hold every slot with a caption heap: the Save goes past them, its card blank, \
+             not over one (#3509)",
+        );
+        return recs;
+    }
+    kept
 }
 
 /// `save.chooseManual` (the manual save query's evaluate, can return; x0 the node): the slot written to the node's
@@ -360,13 +508,14 @@ pub fn on_choose_manual(cx: &mut SiteCx<'_, '_>) -> i32 {
 // ---- after a save, and the cards
 
 /// The record a save into `slot` refreshes, of the first `num` places of an array: the usable one that holds the slot,
-/// else the first unused one; `None` when there is neither.
+/// else the first unused one with a caption heap (#3509), else the first unused one; `None` when there is none.
 fn refresh_record(ptrs: u64, num: u64, slot: u32) -> Option<u64> {
     let place = |i: u64| mem::read_ptr(ptrs, 8 * i).unwrap_or(0);
     let usable = |r: u64| mem::read::<u8>(r, l::REC_USABLE).unwrap_or(0) & 1 != 0;
     (0..num)
         .map(place)
         .find(|&r| r != 0 && usable(r) && mem::read::<u32>(r, l::REC_SLOT) == Some(slot))
+        .or_else(|| (0..num).map(place).find(|&r| has_caption_heap(r) && !usable(r)))
         .or_else(|| (0..num).map(place).find(|&r| r != 0 && !usable(r)))
 }
 
@@ -435,18 +584,19 @@ mod tests {
     const CAPTION_HEAP: u64 = 0x20;
 
     /// One caption record laid out: its slot, a caption heap or none, and its save (none, a manual save 0 or an
-    /// autosave 1, saved in the year `age`: a larger one newer).
+    /// autosave 1, saved in the year `age`: a larger one newer), the save's place under the place test (`protect`).
     #[derive(Clone, Copy)]
     struct Lay {
         slot: u32,
         heap: bool,
         save: Option<u8>,
         age: u32,
+        protect: bool,
     }
 
     /// The game's record `i` at boot: slot i, a heap when i < 13, no save.
     fn boot(i: u32) -> Lay {
-        Lay { slot: i, heap: i < 13, save: None, age: 0 }
+        Lay { slot: i, heap: i < 13, save: None, age: 0, protect: false }
     }
 
     /// A manager in its ready state, its normal array the records `lay` in that order (record `k` at [`rec_at`]`(k)`);
@@ -465,6 +615,7 @@ mod tests {
             assert!(mem::write::<u64>(rec, CAPTION_HEAP, if r.heap { HEAP + 0x100 * k as u64 } else { 0 }));
             assert!(mem::write::<u8>(rec, l::REC_USABLE, if r.save.is_some() { 0xff } else { 0xfc }));
             assert!(mem::write::<u8>(rec, l::REC_AUTOSAVE, r.save.unwrap_or(0)));
+            assert!(mem::write::<u8>(rec, l::REC_FLAG_1435, u8::from(r.protect)));
             assert!(mem::write::<u32>(rec, l::REC_DATE, r.age));
         }
     }
@@ -528,6 +679,136 @@ mod tests {
         );
     }
 
+    /// #3509's stopgap: manual saves made before hold all 13 slots with a heap, no autosave among them: the autosave
+    /// still goes somewhere (past them, a blank card, as before), never nowhere.
+    #[test]
+    fn an_autosave_is_written_when_manual_saves_hold_every_slot_with_a_caption_heap() {
+        let lay: Vec<Lay> =
+            (0..50).map(|i| if i < 13 { Lay { save: Some(0), age: 2000 + i, ..boot(i) } } else { boot(i) }).collect();
+        manager(&lay);
+        assert_eq!(auto_slot(6), 13, "no slot with a heap fits: the autosave goes where it went, not nowhere (-1)");
+        // every one of the 50 held by a manual save: none, as before
+        let all: Vec<Lay> = (0..50).map(|i| Lay { save: Some(0), age: 2000 + i, ..boot(i) }).collect();
+        manager(&all);
+        assert_eq!(auto_slot(6), -1);
+    }
+
+    /// #3509: the fallback past the slots with a heap is for the cap alone. The autosaves are all there and the game's
+    /// own rules refuse every one (a full list, each place-protected with the same-place rule off: `full_auto`): the
+    /// game writes no autosave, and the fallback must not write one into a record without a heap (a blank card)
+    /// instead.
+    #[test]
+    fn an_autosave_is_not_written_when_the_game_itself_refuses_it() {
+        let lay: Vec<Lay> = (0..50)
+            .map(|i| match i {
+                0..7 => Lay { save: Some(0), age: 2000 + i, ..boot(i) },
+                7..13 => Lay { save: Some(1), age: 2000 + i, protect: true, ..boot(i) },
+                _ => boot(i),
+            })
+            .collect();
+        manager(&lay);
+        assert_eq!(
+            auto_slot(6),
+            -1,
+            "the game's own rules refused the autosave: none is written, not a blank card past the heaps (#3509)"
+        );
+        // (manual saves hold every slot with a heap and no autosave is among them: the cap is the reason, and it goes
+        // where it went, blank, so that autosaving never stops)
+        let lay: Vec<Lay> =
+            (0..50).map(|i| if i < 13 { Lay { save: Some(0), age: 2000 + i, ..boot(i) } } else { boot(i) }).collect();
+        manager(&lay);
+        assert_eq!(auto_slot(6), 13);
+    }
+
+    #[test]
+    fn save_as_new_leaves_the_autosaves_their_room() {
+        // 13 of 50 with a heap, 6 autosaves kept: 7 manual saves at most
+        assert!(keeps_autosave_room(6, 13, 50, 6) && !keeps_autosave_room(7, 13, 50, 6));
+        // more autosaves kept than slots with a heap: one manual save at most
+        assert!(keeps_autosave_room(0, 13, 50, 13) && !keeps_autosave_room(1, 13, 50, 13));
+        assert!(!keeps_autosave_room(1, 13, 50, 40));
+        // none kept (no such setting, the slider's least is 1): every slot with a heap
+        assert!(keeps_autosave_room(12, 13, 50, 0) && keeps_autosave_room(12, 13, 50, -3));
+        // one slot with a heap: its one manual save
+        assert!(keeps_autosave_room(0, 1, 50, 6) && !keeps_autosave_room(1, 1, 50, 6));
+        // no record with a heap (Master Quest beside 50 normal ones), or all of them: no limit here
+        assert!(keeps_autosave_room(49, 0, 50, 6) && keeps_autosave_room(49, 50, 50, 6));
+        assert!(keeps_autosave_room(5, 6, 6, 6), "the game's own 6");
+    }
+
+    /// #3509: a fresh quest, Save as New as often as the list lets it, autosaves between: every autosave finds a slot
+    /// with a caption heap, whatever the autosaves kept.
+    #[test]
+    fn a_fresh_quest_always_has_a_slot_with_a_caption_heap_for_its_autosave() {
+        use crate::menu::{ListRec, entries_with};
+        for limit in [1, 2, 6, 12, 13, 40, 49] {
+            let mut recs: Vec<Rec> = (0..50).map(|slot| Rec { slot, ..Rec::default() }).collect();
+            let at: Vec<u64> = (0..50).collect();
+            let now = Now::default();
+            for step in 0..400u32 {
+                let date = [2000 + step, 0, 0, 0, 0, 0];
+                if step % 3 != 2 {
+                    let list: Vec<ListRec> = recs
+                        .iter()
+                        .map(|r| ListRec { slot: r.slot, usable: r.usable, autosave: r.autosave, caption: r.slot < 13 })
+                        .collect();
+                    let new = entries_with(&list, limit).1;
+                    if new >= 0 {
+                        recs[new as usize] = Rec { slot: new, usable: true, date, ..Rec::default() };
+                    }
+                    continue;
+                }
+                let (kept, _) = within_room(recs.clone(), at.clone(), 13);
+                let slot = choose::choose_auto(&kept, AutoReq::default(), &now, limit as usize, true);
+                assert!((0..13).contains(&slot), "autosaves kept {limit}, step {step}: the autosave's slot {slot}");
+                recs[slot as usize] = Rec { slot, usable: true, autosave: 1, date, ..Rec::default() };
+            }
+            let manual = recs.iter().filter(|r| r.usable && r.autosave != 1).count();
+            assert_eq!(manual, 13 - limit.min(12) as usize, "autosaves kept {limit}: the manual saves made");
+        }
+    }
+
+    /// #3509's stopgap: an overwrite refreshes the slot's own record, a heap or none (a save made before), and the
+    /// refresh takes an unused record without a heap only when none with one is left.
+    #[test]
+    fn the_refresh_falls_back_to_a_record_without_a_caption_heap() {
+        let mut lay: Vec<Lay> = (0..13).map(|i| Lay { save: Some(0), age: 2000 + i, ..boot(i) }).collect();
+        lay.push(Lay { save: Some(0), age: 1999, ..boot(20) });
+        lay.extend((13..50).filter(|&i| i != 20).map(boot));
+        manager(&lay);
+        assert_eq!(refresh_record(PTRS, 50, 20), Some(rec_at(13)), "slot 20's own record, saved over");
+        assert_eq!(refresh_record(PTRS, 50, 14), Some(rec_at(14)), "every one with a heap held: the first unused");
+    }
+
+    /// #3509: `within_room` keeps the slots numbered `0..room` while `has_free` (and the Save's list) look at each
+    /// record's own heap. They agree while the game gives the first `room` records a heap and record i holds slot i at
+    /// load, which it does; laid out so that they disagree, each view stays its own: a slot below `room` stays in the
+    /// choosers' view without a heap, and a heap at a slot past `room` is no slot of theirs (it is `has_free`'s).
+    #[test]
+    fn the_two_views_of_a_slot_agree_only_while_the_heap_follows_its_number() {
+        // (heaps on the records of slots 0..9 and 40: `room` counts 11; no save anywhere, so the autosave count does
+        // not matter to the room check)
+        let lay: Vec<Lay> = (0..50).map(|i| Lay { heap: i < 10 || i == 40, age: 2000 + i, ..boot(i) }).collect();
+        manager(&lay);
+        assert_eq!(caption_room(MGR), Some(11), "the heaps counted, wherever their slots are");
+        let (recs, at) = read_records(MGR, 50);
+        let (capped, _) = within_room(recs, at, 11);
+        assert_eq!(capped.len(), 11);
+        assert!(
+            capped.iter().any(|r| r.slot == 10),
+            "slot 10 is below the count: the choosers see it, though its record has no heap"
+        );
+        assert!(
+            !capped.iter().any(|r| r.slot == 40),
+            "slot 40's record has a heap, but its number is past the count: not the choosers'"
+        );
+        assert_eq!(
+            has_free(MGR),
+            Some(true),
+            "has_free goes by the heap: the free record of slot 40 is a slot for one"
+        );
+    }
+
     #[test]
     fn a_place_string_is_cut_as_the_game_cuts_it() {
         host_sys::fake::reset();
@@ -537,6 +818,43 @@ mod tests {
         assert_eq!(read_string(0x8400_0000, 5), "Kaka", "its last byte the NUL");
         assert_eq!(read_string(0x8400_0000, -1), "Kakariko Village", "a capacity of none: to the NUL");
         assert_eq!(read_string(0, 0x80), "", "no string");
+    }
+
+    #[test]
+    fn the_choosers_keep_to_the_slots_with_a_caption_heap() {
+        // 50 slots, the first 13 with a heap (#3509): 13 manual saves in them, the rest unused
+        let rec = |slot: i32, usable: bool, autosave: u8| Rec { slot, usable, autosave, ..Rec::default() };
+        let recs: Vec<Rec> = (0..50).map(|s| rec(s, s < 13, 0)).collect();
+        let at: Vec<u64> = (0..50).map(|s| 0x1000 + s).collect();
+        let now = Now::default();
+        let req = AutoReq::default();
+        assert_eq!(choose::choose_auto(&recs, req, &now, 6, true), 13, "as read: a slot past the heaps");
+        let (capped, capped_at) = within_room(recs.clone(), at.clone(), 13);
+        assert_eq!(capped.len(), 13);
+        assert_eq!(capped_at[4], 0x1004, "each record's address kept beside it");
+        assert_eq!(choose::choose_manual(&capped, "", -1), 0, "the first manual save in the array's order");
+        assert_eq!(choose::choose_auto(&capped, req, &now, 6, true), -1, "every slot with a heap held: none");
+        // an autosave among them: the autosave is replaced, as with every slot held
+        let mut with_auto = recs.clone();
+        with_auto[7].autosave = 1;
+        let (capped, _) = within_room(with_auto, at.clone(), 13);
+        assert_eq!(choose::choose_auto(&capped, req, &now, 6, true), 7);
+        // one slot with a heap free: it, also when the array's order is not the slots'
+        let mut free = recs.clone();
+        free[12].usable = false;
+        free.reverse();
+        let (capped, _) = within_room(free, at.clone(), 13);
+        assert_eq!(capped[0].slot, 12, "the array's order kept");
+        assert_eq!(choose::choose_auto(&capped, req, &now, 6, true), 12);
+        assert_eq!(choose::choose_manual(&capped, "", -1), 11, "the newest manual save, first in the array");
+        // a slot no record is read for: an unused one in its place, after the others
+        let mut gap = recs.clone();
+        (gap[12].slot, gap[12].usable) = (40, false);
+        let (capped, capped_at) = within_room(gap, at.clone(), 13);
+        assert_eq!((capped.len(), capped[12].slot, capped[12].usable, capped_at[12]), (13, 12, false, 0));
+        // no record with a heap (Master Quest beside 50 normal ones), or all of them: as read
+        assert_eq!(within_room(recs.clone(), at.clone(), 0).0, recs);
+        assert_eq!(within_room(recs.clone(), at, 50).0, recs);
     }
 
     #[test]

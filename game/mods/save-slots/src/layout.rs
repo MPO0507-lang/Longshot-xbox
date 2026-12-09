@@ -38,6 +38,10 @@ pub const REC_STATE: u64 = 0;
 pub const REC_READY: u8 = 5;
 /// Its slot number.
 pub const REC_SLOT: u64 = 4;
+/// Its "CaptionData" heap, where its picture and text go: 0 when the game had no room for one (#3509: the game makes
+/// them out of one parent sized for its own 12 records, so with 50 a quest only the first 13 made have one). A save in
+/// a record without one is drawn as a blank card that cannot be loaded.
+pub const REC_CAPTION_HEAP: u64 = 0x20;
 /// The save's local date: year, month, day, hour, minute, second (u32 each, from +448).
 pub const REC_DATE: u64 = 448;
 /// 1: an autosave.

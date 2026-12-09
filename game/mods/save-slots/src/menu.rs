@@ -57,27 +57,45 @@ pub struct ListRec {
     pub usable: bool,
     /// `+472`: 1 an autosave.
     pub autosave: u8,
+    /// `+0x20` set: it has a caption heap, so a save in it can be shown (#3509).
+    pub caption: bool,
 }
 
 /// The list's entries over `recs` (the caption array in its order, newest first): each usable record that is not an
 /// autosave, with its slot, as `(index into recs, slot)`. The second value is the slot a new save goes into (the
-/// prompt's), or -1: the lowest slot of `0..n` that no usable record holds, while a record is unused (the place its
-/// caption takes). Manual saves have no limit but the slots.
+/// prompt's), or -1: the lowest slot of `0..n` that no usable record holds, while a record with a caption heap is unused
+/// (the place its caption takes). `n` is the records with a caption heap (#3509: the game gives the first ones made a
+/// heap, record i slot i at load; a save past them would be a blank card). Manual saves have no limit but the slots, and
+/// the run's autosaves' room ([`entries_with`]).
 #[must_use]
 pub fn entries(recs: &[ListRec]) -> (Vec<(usize, i32)>, i32) {
+    entries_with(recs, config::auto_limit())
+}
+
+/// [`entries`] with `auto_limit` autosaves kept. While some records have a caption heap and some none (#3509), the
+/// entries are the records with one alone (a save in a record without one is a blank card, and saved over stays one),
+/// and a new save needs room left for the autosaves ([`slots::keeps_autosave_room`]). With no record with a heap
+/// (Master Quest beside 50 normal records) or all of them, every one, as read.
+#[must_use]
+pub fn entries_with(recs: &[ListRec], auto_limit: i32) -> (Vec<(usize, i32)>, i32) {
+    let room = recs.iter().filter(|r| r.caption).count();
+    let shown = |r: &ListRec| r.caption || room == 0;
     let mut list = Vec::new();
     let mut empty = false;
     for (i, r) in recs.iter().enumerate() {
         if r.usable && r.autosave != 1 && r.slot >= 0 {
-            list.push((i, r.slot));
-        } else if !r.usable {
+            if shown(r) {
+                list.push((i, r.slot));
+            }
+        } else if !r.usable && r.caption {
             empty = true;
         }
     }
-    let n = i32::try_from(recs.len()).unwrap_or(i32::MAX);
+    let manual = recs.iter().filter(|r| r.caption && r.usable && r.autosave != 1).count();
+    let n = i32::try_from(room).unwrap_or(i32::MAX);
     let free = (0..n).find(|s| !recs.iter().any(|r| r.usable && r.slot == *s));
     let new_slot = match free {
-        Some(s) if empty => s,
+        Some(s) if empty && slots::keeps_autosave_room(manual, room, recs.len(), auto_limit) => s,
         _ => -1,
     };
     (list, new_slot)
@@ -486,7 +504,7 @@ fn guides(g: &mut GuestCtx<'_>, prompts: Prompts) {
         } else if new {
             format!(" (X {NEW_SAVE} without its guide: the overlay has two)")
         } else {
-            " (every slot held: no Save as New)".to_owned()
+            " (no slot for a new save: no Save as New)".to_owned()
         };
         log::say(format!("save menu: the prompts: A Select, B Back{x}{which}"));
     }
@@ -526,6 +544,7 @@ fn list_records(mgr: u64) -> Option<(Vec<ListRec>, Vec<u64>)> {
             slot: mem::read::<i32>(r, l::REC_SLOT).unwrap_or(-1),
             usable: mem::read::<u8>(r, l::REC_USABLE).unwrap_or(0) & 1 != 0,
             autosave: mem::read::<u8>(r, l::REC_AUTOSAVE).unwrap_or(0),
+            caption: mem::read_ptr(r, l::REC_CAPTION_HEAP).is_some_and(|h| h != 0),
         });
     }
     Some((recs, at))
@@ -541,7 +560,9 @@ fn begin(g: &mut GuestCtx<'_>) {
         log::once("save menu: the caption node's graph is not Save.module as read: the game's confirm");
         return;
     }
-    let Some((recs, at)) = list_records(slots::caption_manager()) else { return };
+    let mgr = slots::caption_manager();
+    let Some((recs, at)) = list_records(mgr) else { return };
+    let _ = slots::caption_room(mgr); // (its count said once in the log)
     let shown: Vec<String> = recs.iter().map(|r| format!("{}:{}:{}", r.slot, u8::from(r.usable), r.autosave)).collect();
     log::debug(format!("save menu: the records (slot:usable:autosave): {}", shown.join(" ")));
     let (list, new_slot) = entries(&recs);
@@ -556,8 +577,9 @@ fn begin(g: &mut GuestCtx<'_>) {
             log::say(format!("save as new: the confirm saves into slot {new_slot} (titled: {titled})"));
             return;
         }
-        // (every slot held since the X: no new save, the Save as Save makes it, the list with two or more)
-        log::say("save as new: every slot is held: the Save goes on as Save".to_owned());
+        // (no slot with room for a new save since the X, the autosaves' room kept: the Save goes on as Save, the list
+        // with two or more)
+        log::say("save as new: no slot with room for a new save: the Save goes on as Save".to_owned());
     }
     if list.len() < 2 {
         return; // (none or one manual save: the game's own confirm, the one save overwritten; Save as New adds more)
@@ -627,7 +649,9 @@ pub fn on_list_count(cx: &mut SiteCx<'_, '_>) -> i32 {
     if config::list_on() {
         let g = cx.guest();
         let length = g.w(1);
-        if let Some(held) = slots::saves_held(slots::caption_manager()) {
+        let mgr = slots::caption_manager();
+        let _ = slots::caption_room(mgr); // (its count said once in the log)
+        if let Some(held) = slots::saves_held(mgr) {
             g.set_x(1, u64::from(load_length(held, length)));
         }
     }
@@ -976,7 +1000,7 @@ mod tests {
     }
 
     fn r(slot: i32, usable: bool, autosave: u8) -> ListRec {
-        ListRec { slot, usable, autosave }
+        ListRec { slot, usable, autosave, caption: true }
     }
 
     #[test]
@@ -1085,5 +1109,45 @@ mod tests {
             [0, 1, 2, 3, 4, 5],
             "the Save's list offers a save whose record has no caption heap: saved over, it stays a blank card (#3509)"
         );
+    }
+
+    /// #3509's stopgap: Save as New keeps the autosaves' room among the 13 records with a caption heap, and with no
+    /// record with a heap (Master Quest beside 50 normal ones) the list is every manual save, as read.
+    #[test]
+    fn save_as_new_keeps_room_for_the_autosaves() {
+        let rec = |slot: i32, usable: bool, autosave: u8| ListRec { slot, usable, autosave, caption: slot < 13 };
+        let quest = |manual: i32, autos: i32| -> Vec<ListRec> {
+            (0..50).map(|s| rec(s, s < manual + autos, u8::from(s >= manual && s < manual + autos))).collect()
+        };
+        assert_eq!(entries_with(&quest(6, 0), 6).1, 6, "6 manual saves: a 7th");
+        assert_eq!(entries_with(&quest(7, 0), 6).1, -1, "7: the other 6 slots with a heap are the autosaves'");
+        assert_eq!(entries_with(&quest(7, 0), 1).1, 7, "one autosave kept: 12 manual saves");
+        assert_eq!(entries_with(&quest(12, 0), 1).1, -1);
+        assert_eq!(
+            entries_with(&quest(0, 12), 13).1,
+            12,
+            "more autosaves kept than slots with a heap: one manual save"
+        );
+        assert_eq!(entries_with(&quest(1, 0), 13).1, -1);
+        assert_eq!(entries_with(&quest(3, 6), 6).1, 9, "autosaves held count for nothing more");
+        // no record with a heap: every manual save offered, no new one
+        let mq: Vec<ListRec> = (0..50).map(|s| ListRec { caption: false, ..rec(s, s < 20, 0) }).collect();
+        let (list, new) = entries_with(&mq, 6);
+        assert_eq!((list.len(), new), (20, -1));
+        // has_free goes by the same rule (the run's autosaves: 6, or 9 as config's test sets them for a moment)
+        const MGR: u64 = 0x8700_0000;
+        const PTRS: u64 = MGR + 0x400;
+        const RECS: u64 = 0x8701_0000;
+        host_sys::fake::reset();
+        host_sys::fake::map(MGR, 0x5_0000);
+        assert!(mem::write::<u8>(MGR, l::MGR_STATE, l::MGR_READY) && mem::write::<u8>(MGR, l::MGR_MQ_MODE, 0));
+        assert!(mem::write::<u32>(MGR, l::MGR_NORMAL, 50) && mem::write::<u64>(MGR, l::MGR_NORMAL + 8, PTRS));
+        for i in 0..50u64 {
+            let r = RECS + 0x600 * i;
+            assert!(mem::write::<u64>(PTRS, 8 * i, r) && mem::write::<u32>(r, l::REC_SLOT, i as u32));
+            assert!(mem::write::<u64>(r, l::REC_CAPTION_HEAP, if i < 13 { 0x8704_0000 + 0x100 * i } else { 0 }));
+            assert!(mem::write::<u8>(r, l::REC_USABLE, if i < 7 { 0xff } else { 0xfc }));
+        }
+        assert_eq!(slots::has_free(MGR), Some(false), "7 manual saves: no Save as New, room kept for the autosaves");
     }
 }
