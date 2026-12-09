@@ -389,15 +389,17 @@ impl game_core::items::Sink for Seen {
 /// `save_root` when it keeps its saves in a launcher profile (`<saves>/modstore`), played in a mod's own save profile
 /// `save_profile` (its folder's name, `api::profiles`): one file per tree of saves, as grants are kept per slot
 /// ([module](self)). A mod's save profile's is in `.profiles/<it>/` of the run's per-save store (as its slots' data,
-/// `StorageConfig::save_profile`), a launcher profile's in its per-save store, and a run with neither keeps the user
-/// folder's, as before. `None`: `storage_root` has no parent (kept for this session only).
+/// `StorageConfig::save_profile`), a launcher profile's (`launcher_profile`, `LONGSHOT_PROFILE`) in its per-save
+/// store, `storage_root` when its saves folder is the user folder (no `save_root` then), and a run with neither keeps
+/// the user folder's, as before. `None`: `storage_root` has no parent (kept for this session only).
 pub(crate) fn journal_path(
     storage_root: &std::path::Path,
     save_root: Option<&std::path::Path>,
     save_profile: Option<&str>,
+    launcher_profile: bool,
 ) -> Option<PathBuf> {
     let store = match (save_root, save_profile) {
-        (None, None) => return storage_root.parent().map(|user| user.join(JOURNAL_NAME)),
+        (None, None) if !launcher_profile => return storage_root.parent().map(|user| user.join(JOURNAL_NAME)),
         (root, None) => root.unwrap_or(storage_root).to_path_buf(),
         (root, Some(p)) => root.unwrap_or(storage_root).join(crate::profiles::DIR).join(p),
     };
@@ -454,10 +456,12 @@ impl ItemsService {
             return;
         }
         let text = format(&self.grants);
-        // (a save tree's folder made the first time: a mod's save profile's in the per-save store)
-        if !disk.write_atomic(path, text.as_bytes())
-            && !(path.parent().is_some_and(|d| disk.make_dirs(d)) && disk.write_atomic(path, text.as_bytes()))
-        {
+        // (a save tree's folder made when it is not there yet: a mod's save profile's in the per-save store; then one
+        // write, as a failed one can take its whole retry time, at a frame's end)
+        if let Some(dir) = path.parent().filter(|d| disk.kind(d).is_none()) {
+            disk.make_dirs(dir);
+        }
+        if !disk.write_atomic(path, text.as_bytes()) {
             host_sys::log::error(&format!("items: {JOURNAL_NAME} could not be written: the mods' grants may be lost"));
         }
     }
@@ -1182,12 +1186,15 @@ mod tests {
         // (the user folder's file from before: one grant of no slot, one of slot 4)
         let old = b"q - 1 me/mod Item_Bow -\nq 4 1 me/mod Item_Boomerang -\n";
         assert!(disk.write_atomic(Path::new("/u/longshot_mod_items.txt"), old));
-        let run = |saves: Option<&str>, profile: Option<&str>| {
+        // (a run over user folder `user`, its saves in `saves` when not the user folder, `launcher` when it plays a
+        // launcher profile)
+        let run_in = |user: &str, saves: Option<&str>, profile: Option<&str>, launcher: bool| {
             let mut s = Services::new(ServicesConfig {
                 disk: Arc::clone(&disk) as Arc<dyn Disk>,
-                storage_root: "/u/modstore".into(),
+                storage_root: Path::new(user).join("modstore"),
                 save_storage_root: saves.map(|s| Path::new(s).join("modstore")),
                 save_profile: profile.map(str::to_owned),
+                launcher_profile: launcher,
                 mods_list: None,
                 save_user: Box::new(|| Some("0001".into())),
                 options: Arc::new(crate::settings::options::MemOptions::default()),
@@ -1200,6 +1207,7 @@ mod tests {
             storage.frame(&main, 0, None, s.journal.get_mut());
             s
         };
+        let run = |saves: Option<&str>, profile: Option<&str>| run_in("/u", saves, profile, saves.is_some());
         let id = ModId::new("me/mod");
         let mut h = Host(Arc::default());
         let mut cx = CallCx::on_main(&main, &id, &mut h);
@@ -1220,6 +1228,90 @@ mod tests {
         let none = run(None, None);
         assert_eq!(pending(&none, &mut cx), 2, "a run with no profile reads the user folder's file, as before");
         assert_eq!(disk.read(Path::new("/u/longshot_mod_items.txt"), 1 << 16).ok().as_deref(), Some(&old[..]));
+
+        // (a launcher profile whose saves folder is its user folder too, `--user <profile>/saves`: no per-save store
+        // apart, and still the profile's queue, in that folder's modstore/, which a confined game writes; never the
+        // file beside it, a user folder's from before)
+        let three = Path::new("/p/three/saves");
+        assert!(disk.make_dirs(&three.join("modstore")));
+        assert!(disk.write_atomic(&three.join("longshot_mod_items.txt"), old));
+        let own = run_in("/p/three/saves", None, None, true);
+        assert_eq!(pending(&own, &mut cx), 0, "a profile's run over its own saves folder read the file beside it");
+        let p = cx.host.promise();
+        ItemsApi::grant(&own, &mut cx, "Item_Bomb", &GrantOptions { count: None, key: None, show: None }, p).unwrap();
+        own.items.borrow_mut().write(disk.as_ref());
+        let queue =
+            disk.read(&three.join("modstore").join(JOURNAL_NAME), 1 << 16).expect("the queue in saves/modstore/");
+        assert!(String::from_utf8_lossy(&queue).contains("q 4 1 me/mod Item_Bomb -"), "{queue:?}");
+        assert_eq!(disk.read(&three.join(JOURNAL_NAME), 1 << 16).ok().as_deref(), Some(&old[..]));
+    }
+
+    /// A flush writes the queue once: its save tree's folder made first when it is not there yet (a mod's save
+    /// profile's, the first time), and a write that fails under a folder that is there is not tried again at once (a
+    /// failed replacement can take its whole retry time, at a frame's end).
+    #[test]
+    fn a_flush_makes_a_missing_folder_first_and_writes_once() {
+        use crate::disk::{Disk, DiskError, EditLock, Entry, EntryKind, MemDisk};
+        use std::path::Path;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        struct Counting {
+            mem: MemDisk,
+            writes: AtomicUsize,
+            fail: AtomicBool,
+        }
+        impl Disk for Counting {
+            fn read(&self, path: &Path, limit: usize) -> Result<Vec<u8>, DiskError> {
+                self.mem.read(path, limit)
+            }
+            fn read_inside(&self, root: &Path, rel: &str, limit: usize) -> Result<Vec<u8>, DiskError> {
+                self.mem.read_inside(root, rel, limit)
+            }
+            fn list(&self, dir: &Path) -> Option<Vec<Entry>> {
+                self.mem.list(dir)
+            }
+            fn kind(&self, path: &Path) -> Option<EntryKind> {
+                self.mem.kind(path)
+            }
+            fn write_atomic(&self, path: &Path, data: &[u8]) -> bool {
+                self.writes.fetch_add(1, Ordering::SeqCst);
+                !self.fail.load(Ordering::SeqCst) && self.mem.write_atomic(path, data)
+            }
+            fn write_in_place(&self, path: &Path, data: &[u8]) -> bool {
+                self.mem.write_in_place(path, data)
+            }
+            fn rename(&self, from: &Path, to: &Path) -> bool {
+                self.mem.rename(from, to)
+            }
+            fn remove_file(&self, path: &Path) -> bool {
+                self.mem.remove_file(path)
+            }
+            fn remove_dir(&self, path: &Path) -> bool {
+                self.mem.remove_dir(path)
+            }
+            fn make_dirs(&self, path: &Path) -> bool {
+                self.mem.make_dirs(path)
+            }
+            fn edit_lock(&self, profile: &Path) -> Option<EditLock> {
+                self.mem.edit_lock(profile)
+            }
+        }
+
+        host_sys::fake::reset();
+        let disk = Counting { mem: MemDisk::new(), writes: AtomicUsize::new(0), fail: AtomicBool::new(false) };
+        assert!(disk.make_dirs(Path::new("/p/one/saves/modstore")));
+        let path =
+            journal_path(Path::new("/u/modstore"), Some(Path::new("/p/one/saves/modstore")), Some("a~b@c"), true)
+                .unwrap();
+        assert_eq!(path, Path::new("/p/one/saves/modstore/.profiles/a~b@c").join(JOURNAL_NAME));
+        let mut items = ItemsService::with_path(Some(path.clone()));
+        items.write(&disk);
+        assert_eq!(disk.writes.load(Ordering::SeqCst), 1, "the folder made first, then one write");
+        assert!(disk.read(&path, 1 << 16).is_ok(), "the save profile's queue in its folder");
+
+        disk.fail.store(true, Ordering::SeqCst);
+        items.write(&disk);
+        assert_eq!(disk.writes.load(Ordering::SeqCst), 2, "a failed write under its folder is tried once a flush");
     }
 
     #[test]
