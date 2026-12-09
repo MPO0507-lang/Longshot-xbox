@@ -129,18 +129,23 @@ fn the_kinds_rewards_and_areas_keep_their_order_and_names() {
 /// A caption's scene gives the area the save was made in.
 #[test]
 fn a_caption_tells_the_area_of_its_save() {
-    let mut d = vec![0u8; 800];
+    let mut d = vec![0u8; 2000];
     d[..4].copy_from_slice(&[4, 3, 2, 1]);
     d[684..684 + 25].copy_from_slice(b"Graveyard/Graveyard_Child");
+    d[748..748 + 15].copy_from_slice(b"Graveyard_Child");
     assert_eq!(caption_area(&d).as_deref(), Some("Graveyard"));
     assert_eq!(caption_area(&d[..CAPTION_READ]).as_deref(), Some("Graveyard"), "what is read of it");
-    assert_eq!(caption_area(&d[..700]), None, "cut short");
+    assert_eq!(caption_area(&d[..800]), None, "cut short, its scene whole: the host reads no caption there either");
+    assert_eq!(caption_area(&d[..CAPTION_READ - 1]), None, "a byte short of the host's header");
     let mut other = d.clone();
     other[0] = 5;
     assert_eq!(caption_area(&other), None, "another layout");
     other = d.clone();
     other[690] = 0xc3;
     assert_eq!(caption_area(&other), None, "not text");
+    other = d.clone();
+    other[750] = 0x01;
+    assert_eq!(caption_area(&other), None, "the map's name not text: the host's check too");
     d[684..748].fill(0);
     assert_eq!(caption_area(&d), None, "no scene");
 }

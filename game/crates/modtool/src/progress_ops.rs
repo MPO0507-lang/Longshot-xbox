@@ -280,9 +280,11 @@ mod tests {
         let poe = "chest.hyrule_field.north_poe_chest";
         assert_eq!(lines[index(poe)]["needs_tests"], json!([[["bool IsGet.Weapon_Sword_Master 0"]]]));
         assert_eq!(r["saved_area"], Value::Null, "no caption");
-        let mut caption = vec![0u8; 800];
+        let mut caption = vec![0u8; progress::CAPTION_READ];
         caption[..4].copy_from_slice(&[4, 3, 2, 1]);
         caption[684..684 + 26].copy_from_slice(b"GerudoValley/GerudoValley_");
+        s.write("saves/save/new/slot_01/caption.sav", &caption[..800]);
+        assert_eq!(save_progress(s.path(), &read(1, None)).unwrap()["saved_area"], Value::Null, "a caption cut short");
         s.write("saves/save/new/slot_01/caption.sav", caption);
         assert_eq!(save_progress(s.path(), &read(1, None)).unwrap()["saved_area"], "GerudoValley");
         let ja = save_progress(s.path(), &read(1, Some("ja"))).unwrap();

@@ -530,26 +530,31 @@ impl Save {
     }
 }
 
-/// Where a slot's `caption.sav` (the file list's record of the save) holds its scene's name, 64 bytes ended by a 0:
-/// `<area>/<map>` (`Graveyard/Graveyard_Child`).
-const CAPTION_SCENE: std::ops::Range<usize> = 684..748;
+/// Where a slot's `caption.sav` (the file list's record of the save) holds its scene's name and its map's, 64 bytes
+/// each, ended by a 0 when shorter: `<area>/<map>` (`Graveyard/Graveyard_Child`), then the map's.
+const CAPTION_NAMES: [usize; 2] = [684, 748];
 
 /// The area a save was made in, from the start of its slot's `caption.sav` (its first [`CAPTION_READ`] bytes): its
-/// scene's area key (`Graveyard`, a key of the places). None for a file too short, of another layout (it starts
-/// `04 03 02 01`, its scene is printable ASCII: the host's `caption_json` checks the same, and its map's name and a
-/// file of 1400 bytes as well) or without a scene.
+/// scene's area key (`Graveyard`, a key of the places). None for a file of another layout or cut short, as the host's
+/// `caption_json` (host/control.c) reads it: [`CAPTION_READ`] bytes at least, starting `04 03 02 01`, the scene's and
+/// the map's names both printable ASCII; None too for a caption without a scene.
 pub fn caption_area(d: &[u8]) -> Option<String> {
-    let raw = d.get(CAPTION_SCENE).filter(|_| d.starts_with(&[4, 3, 2, 1]))?;
-    let scene = &raw[..raw.iter().position(|&b| b == 0).unwrap_or(raw.len())];
-    if !scene.iter().all(|b| (0x20..=0x7e).contains(b)) {
+    if d.len() < CAPTION_READ || !d.starts_with(&[4, 3, 2, 1]) {
         return None;
     }
+    let name = |at: usize| {
+        let raw = &d[at..at + 64];
+        let s = &raw[..raw.iter().position(|&b| b == 0).unwrap_or(raw.len())];
+        s.iter().all(|b| (0x20..=0x7e).contains(b)).then_some(s)
+    };
+    let (scene, _map) = (name(CAPTION_NAMES[0])?, name(CAPTION_NAMES[1])?);
     let area = std::str::from_utf8(scene).ok()?.split('/').next()?;
     (!area.is_empty()).then(|| area.to_owned())
 }
 
-/// How much of a `caption.sav` [`caption_area`] reads.
-pub const CAPTION_READ: usize = CAPTION_SCENE.end;
+/// How much of a `caption.sav` [`caption_area`] reads: its header, as the host's `caption_json` reads it (the names,
+/// the thumbnail's size at 1392 and the thumbnail's first bytes).
+pub const CAPTION_READ: usize = 1400;
 
 /// A save that holds only `values` (one section) and the 64-bit `keys`, in the game's format: no game data, for the
 /// tests of what reads and writes saves.
