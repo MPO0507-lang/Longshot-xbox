@@ -228,11 +228,12 @@ static void draw_tail(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d, VkPri
 using namespace stub;
 
 static NvnState state;
+static uint64_t stream_room;   // (the stream's size, when not 0: room for some of a draw's allocations only)
 static void reset() {
     ib = {}, dc = {};
     skipped_at = 0, reads = 0, stream_allocs = 0;
     // (the stream partly used already: a draw widened into it sits at an offset, which its first index must count in 16-bit units)
-    rec.mapped = stream_bytes.data(), rec.size = stream_bytes.size(), rec.used = 0x1230;
+    rec.mapped = stream_bytes.data(), rec.size = stream_room ? stream_room : stream_bytes.size(), rec.used = 0x1230;
 }
 static bool run(const DrawArgs& d, VkPrimitiveTopology topo, bool restart) {
     reset();
@@ -442,7 +443,13 @@ int main(int argc, char** argv) {
     pools = {{0x100, 0x10b}, {0x400, 0x428}};   // (the records in a pool, the indices they reach past its end: nothing in the stream)
     CHECK(!run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && stream_allocs == 0);
     default_pools();
-    CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && widened() == 12 && stream_allocs == 2 && args_reach() == 12);
+    CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && widened() == 12 && dc.args == kStream && args_reach() == 12);
+    // (a stream with room for the records but not the indices: the draw is left out with none of the stream used, the
+    // records' copy not kept for a draw that never runs: BeanBot's third review on #3614)
+    stream_room = 0x1230 + 0x30;   // (the 40 bytes of records fit, aligned; the 12 indices' 24 bytes past them do not)
+    CHECK(!run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && ib.binds == 0 && rec.used == 0x1230);
+    stream_room = 0;
+    CHECK(run(d, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false) && widened() == 12 && args_reach() == 12);
     d.indirect = 0, d.max = 0, d.stride = 0;
 
     // (quads and draws without indices: as before)
