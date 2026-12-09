@@ -240,6 +240,12 @@ int stats_fill(LsFrameStats* out, int detail) {
     put(out->cpu, sizeof out->cpu, cpu);
     put(out->gpu, sizeof out->gpu, gpu);
     put(out->driver, sizeof out->driver, driver);
+    // (the log: the first ask, and the first answer with a rate, so a counter that never shows says which side it is)
+    static std::atomic<int> told{0};
+    int was = told.load(std::memory_order_relaxed);
+    if (was < 2 && (was == 0 || out->fps > 0) && told.compare_exchange_strong(was, was + 1))
+        logf("d3d12: the frame statistics %s (level %d): %.1f fps, %d frames in the ring", was ? "give a rate" : "asked",
+             level, out->fps, mkwvk::ring.size());
     return 1;
 }
 
