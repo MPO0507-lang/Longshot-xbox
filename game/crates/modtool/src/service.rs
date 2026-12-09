@@ -1210,6 +1210,8 @@ pub fn ensure(env: &Env<'_, '_>, id: &str, version: &str, hash: &str) -> Result<
         }
         _ => None,
     };
+    // (a source never fetched, a default repo just moved, read first: a repair may be the first thing after an update)
+    fetch_new(env)?;
     let o = find(env, id, source.as_deref())?;
     let Some(r) = o.m.releases.iter().find(|r| r.version == version && r.sha256 == hash) else {
         let newest = sources::newest(&o.m, &o.source).map_or_else(|| "none".to_owned(), |r| r.version.clone());

@@ -675,20 +675,24 @@ impl Place {
         Ok(f)
     }
 
-    /// A moved source's cached files (its listing) copied to its new folder, when that has none yet.
+    /// A moved source's cached files (its listing) copied to its new folder, when that has no listing yet. The
+    /// listing goes last and whole (written to a temporary name, then renamed), so an interrupted copy leaves none
+    /// there, and the next read copies again.
     fn carry_listing(&self, from: &Path, to: &Path) {
-        if to.join("listing.json").exists() || !from.join("listing.json").exists() {
+        if to.join("listing.json").exists() {
             return;
         }
+        let Ok(listing) = std::fs::read(from.join("listing.json")) else { return };
         let Ok(entries) = std::fs::read_dir(from) else { return };
         if std::fs::create_dir_all(to).is_err() {
             return;
         }
         for e in entries.flatten() {
-            if e.file_type().is_ok_and(|t| t.is_file()) {
+            if e.file_name() != "listing.json" && e.file_type().is_ok_and(|t| t.is_file()) {
                 let _ = std::fs::copy(e.path(), to.join(e.file_name()));
             }
         }
+        let _ = build_core::fsx::write_atomic(&to.join("listing.json"), &listing);
     }
 
     /// The default repos added already, each by its URL now (a former URL moved), once.
