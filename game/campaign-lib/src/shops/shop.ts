@@ -46,6 +46,15 @@ export type Offer = {
   readonly tag?: string;
 };
 
+/** What a keeper says in its sale (a `talk` shop), by the moment: `ask`, the question of its offers; `more` and
+ *  `nothing`, that question's last answer (on to the next offers, or none); `price`, an offer's price asked, with
+ *  `{item}` and `{price}` where its name and price go; `yes` and `no`, that question's answers; `thanks`, once paid;
+ *  `declined`, the answer no; `short`, too few rupees; `full`, no room in the pouch; `bye`, nothing wanted. */
+export type SaleLine = "ask" | "more" | "nothing" | "price" | "yes" | "no" | "thanks" | "declined" | "short" | "full" | "bye";
+export const SALE_LINES: readonly SaleLine[] = ["ask", "more", "nothing", "price", "yes", "no", "thanks", "declined", "short", "full", "bye"];
+/** The lines said in the message box (the others are answers of a question, or filled in first: `price`). */
+const BOXED_LINES: readonly SaleLine[] = ["ask", "thanks", "declined", "short", "full", "bye"];
+
 /** How a shop sells: `talk` in its keeper's own talk (the campaign's sale, game/mods/campaign-dialogs/src/sale.ts), `shelf` the game's
  *  own shelf shop (its goods set out in a campaign map, each looked at and bought through the game's DisplayShop). */
 export type Way = "talk" | "shelf";
@@ -62,6 +71,9 @@ export type Shop = {
   readonly map?: string;
   /** What the keeper says when it opens. */
   readonly greeting?: Localized;
+  /** The keeper's own words in its sale (a `talk` shop), each in the campaign's languages; one left out is the
+   *  built-in line (shops/sale.ts `DEFAULT_LINES`). */
+  readonly lines?: { readonly [line in SaleLine]?: Localized };
   readonly offers: readonly Offer[];
 };
 
@@ -106,7 +118,7 @@ function readOffer(v: Json, at: At, way: Way): Offer {
 }
 
 function readShop(o: { readonly [key: string]: Json }, at: At): Shop {
-  object(o, at, ["format", "id", "name", "way", "keeper", "map", "greeting", "offers"]);
+  object(o, at, ["format", "id", "name", "way", "keeper", "map", "greeting", "lines", "offers"]);
   const way = (optional(o, "way", at, (x, a) => {
     const w = text(x, a);
     if (!(WAYS as readonly string[]).includes(w)) a.fail(`"${w}" is not a way to sell (${WAYS.join(" or ")})`);
@@ -116,11 +128,13 @@ function readShop(o: { readonly [key: string]: Json }, at: At): Shop {
   if (keeper !== undefined && !ID.test(keeper) && !GAME_NAME.test(keeper)) at.field("keeper").fail(`"${keeper}" is neither an NPC of the campaign's nor an actor of the game's`);
   const map = optional(o, "map", at, (x, a) => text(x, a, { pattern: /^[A-Za-z][A-Za-z0-9_-]{0,63}$/ }));
   const greeting = optional(o, "greeting", at, (x, a) => boxed(localized(x, a), a));
+  const lines = optional(o, "lines", at, readLines);
   if (way === "shelf") {
     // (the game's shelf: its own shopkeeper, placed in a campaign map's scene with the goods; its talk is the game's)
     if (keeper === undefined || !GAME_ACTOR.test(keeper)) at.field("keeper").fail("wants the game's shopkeeper of the shelf (Npc_Goron_011_Shop_Child): its talk and its list of goods sell");
     if (map === undefined) at.field("map").fail("wants the map it stands in: the campaign's whose scene lays the shelf out (emberfall)");
     if (greeting !== undefined) at.field("greeting").fail("is a talk's: a shelf's keeper says the game's own lines");
+    if (lines !== undefined) at.field("lines").fail("are a talk's: a shelf's keeper says the game's own lines");
   }
   const offers = list(o.offers, at.field("offers"), { min: 1, max: 32 }).map((x, i) => readOffer(x, at.field("offers").index(i), way));
   if (way === "shelf") {
@@ -138,8 +152,28 @@ function readShop(o: { readonly [key: string]: Json }, at: At): Shop {
     ...(keeper !== undefined ? { keeper } : {}),
     ...(map !== undefined ? { map } : {}),
     ...(greeting !== undefined ? { greeting } : {}),
+    ...(lines !== undefined ? { lines } : {}),
     offers,
   };
+}
+
+/** A shop's own sale lines: each a text in the campaign's languages. One said in the message box must fit it (its 3
+ *  lines of 46 characters); the price's names where the offer's name and its price go, in every language. */
+function readLines(v: Json, at: At): { readonly [line in SaleLine]?: Localized } {
+  const o = object(v, at, SALE_LINES);
+  const out: { [line in SaleLine]?: Localized } = {};
+  for (const k of SALE_LINES) {
+    if (o[k] === undefined) continue;
+    const text = localized(o[k], at.field(k));
+    if (BOXED_LINES.includes(k)) boxed(text, at.field(k));
+    if (k === "price") {
+      for (const [lang, t] of typeof text === "string" ? [["en", text]] : Object.entries(text)) {
+        if (!t.includes("{item}") || !t.includes("{price}")) at.field(k).fail(`wants {item} and {price}, where the offer's name and its price go${typeof text === "string" ? "" : ` (in "${lang}")`}`);
+      }
+    }
+    out[k] = text;
+  }
+  return out;
 }
 
 export const SHOP: Versions<Shop> = { structure: "shop", current: 1, migrate: {}, read: readShop };
