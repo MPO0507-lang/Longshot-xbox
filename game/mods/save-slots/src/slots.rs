@@ -602,12 +602,18 @@ mod tests {
     /// A manager in its ready state, its normal array the records `lay` in that order (record `k` at [`rec_at`]`(k)`);
     /// no Master Quest record.
     fn manager(lay: &[Lay]) {
+        manager_in(lay, false);
+    }
+
+    /// [`manager`] with `lay` the active array of `master_quest`'s list (the manager in that mode), the other empty.
+    fn manager_in(lay: &[Lay], master_quest: bool) {
         host_sys::fake::reset();
         host_sys::fake::map(MGR, 0x5_0000);
-        assert!(mem::write::<u8>(MGR, l::MGR_STATE, l::MGR_READY) && mem::write::<u8>(MGR, l::MGR_MQ_MODE, 0));
-        assert!(mem::write::<u32>(MGR, l::MGR_NORMAL, lay.len() as u32));
-        assert!(mem::write::<u32>(MGR, l::MGR_NORMAL + 4, lay.len() as u32));
-        assert!(mem::write::<u64>(MGR, l::MGR_NORMAL + 8, PTRS) && mem::write::<u32>(MGR, l::MGR_MQ, 0));
+        let (arr, other) = if master_quest { (l::MGR_MQ, l::MGR_NORMAL) } else { (l::MGR_NORMAL, l::MGR_MQ) };
+        assert!(mem::write::<u8>(MGR, l::MGR_STATE, l::MGR_READY));
+        assert!(mem::write::<u8>(MGR, l::MGR_MQ_MODE, u8::from(master_quest)));
+        assert!(mem::write::<u32>(MGR, arr, lay.len() as u32) && mem::write::<u32>(MGR, arr + 4, lay.len() as u32));
+        assert!(mem::write::<u64>(MGR, arr + 8, PTRS) && mem::write::<u32>(MGR, other, 0));
         for (k, r) in lay.iter().enumerate() {
             let rec = rec_at(k as u64);
             assert!(mem::write::<u64>(PTRS, 8 * k as u64, rec) && mem::write::<u8>(rec, l::REC_STATE, l::REC_READY));
@@ -683,6 +689,11 @@ mod tests {
             save_into(slot, 1, 2000 + slot as u32, false);
         }
         assert_eq!(auto_slot(6), 13);
+    }
+
+    /// The ordinary Save's slot (no pick: the game's own confirm) over the manager as [`on_choose_manual`] reads it.
+    fn manual_slot() -> i32 {
+        manual_choice(MGR, 50, -1, || Some(String::new())).unwrap()
     }
 
     /// #3509: 10 manual saves and 3 autosaves in the 13 records with a caption heap (made before), 37 records without
@@ -839,32 +850,29 @@ mod tests {
         assert_eq!(refresh_record(PTRS, 50, 14), Some(rec_at(14)), "every one with a heap held: the first unused");
     }
 
-    /// #3509: `within_room` keeps the slots numbered `0..room` while `has_free` (and the Save's list) look at each
-    /// record's own heap. They agree while the game gives the first `room` records a heap and record i holds slot i at
-    /// load, which it does; laid out so that they disagree, each view stays its own: a slot below `room` stays in the
-    /// choosers' view without a heap, and a heap at a slot past `room` is no slot of theirs (it is `has_free`'s).
+    /// #3509 (BeanBot L1): Master Quest's records with a caption heap are no run of slot numbers: its three free ones
+    /// at boot (slots 0 to 2) and the record of each save as the save loads (here slot 13, its one manual save,
+    /// newest first in the array as the game sorts it). The choosers go by those records as the Save's list does: the
+    /// ordinary Save goes over that manual save (the list's one entry, the game's confirm), never into slot 0 beside
+    /// it, and an autosave goes into a free record with a heap, never over the save nor into a slot whose record has
+    /// none.
     #[test]
-    fn the_two_views_of_a_slot_agree_only_while_the_heap_follows_its_number() {
-        // (heaps on the records of slots 0..9 and 40: `room` counts 11; no save anywhere, so the autosave count does
-        // not matter to the room check)
-        let lay: Vec<Lay> = (0..50).map(|i| Lay { heap: i < 10 || i == 40, age: 2000 + i, ..boot(i) }).collect();
-        manager(&lay);
-        assert_eq!(caption_room(MGR), Some(11), "the heaps counted, wherever their slots are");
-        let (recs, at) = read_records(MGR, 50);
-        let (capped, _) = within_room(recs, at, 11);
-        assert_eq!(capped.len(), 11);
+    fn a_sparse_master_quest_is_chosen_over_by_its_records_with_a_heap() {
+        use crate::menu::{ListRec, entries_with};
+        let mut lay = vec![Lay { heap: true, save: Some(0), age: 2030, ..boot(13) }];
+        lay.extend((0..50).filter(|&i| i != 13).map(|i| Lay { heap: i < 3, ..boot(i) }));
+        manager_in(&lay, true);
+        assert_eq!(caption_room(MGR), Some(4), "three free records and the save's");
+        let list: Vec<ListRec> = lay
+            .iter()
+            .map(|r| ListRec { slot: r.slot as i32, usable: r.save.is_some(), autosave: 0, caption: r.heap })
+            .collect();
+        assert_eq!(entries_with(&list, 6).0, [(0, 13)], "the Save's list: the one manual save, slot 13");
+        assert_eq!(manual_slot(), 13, "the ordinary Save goes over the list's one manual save, slot 13, not beside it");
+        let auto = auto_slot(6);
         assert!(
-            capped.iter().any(|r| r.slot == 10),
-            "slot 10 is below the count: the choosers see it, though its record has no heap"
-        );
-        assert!(
-            !capped.iter().any(|r| r.slot == 40),
-            "slot 40's record has a heap, but its number is past the count: not the choosers'"
-        );
-        assert_eq!(
-            has_free(MGR),
-            Some(true),
-            "has_free goes by the heap: the free record of slot 40 is a slot for one"
+            (0..3).contains(&auto),
+            "the autosave went into slot {auto}: not a free record with a caption heap (#3509)"
         );
     }
 

@@ -598,21 +598,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// With save slots' folders this run, the newest save the title's list can show is chosen (a record with a caption
-    /// heap), and a folder asked for past the game's six only when the list can show it; with them off,
-    /// the game's own six alone, so `slot_28` is refused as main refused it.
+    /// With save slots' folders this run, the newest save of the normal quest is chosen (each of its 50 records has a
+    /// caption heap, #3509), and a folder asked for past the game's six is taken; with them off, the game's own six
+    /// alone, so `slot_28` is refused as main refused it.
     #[test]
     fn choose_over_the_save_slots_folders() {
         let root = saves(
             "choose-slots",
             &[("slot_01", true), ("slot_24", true), ("slot_26", true), ("slot_27", false), ("slot_28", true)],
         );
-        assert_eq!(choose_in(&root, None, true).unwrap().0, 24, "record 12, the newest the list can show");
-        let why = choose_in(&root, Some(26), true).unwrap_err();
-        assert!(
-            why.contains("never swapped"),
-            "a folder asked for, record 13 (no heap): refused, not the newest: {why}"
-        );
+        assert_eq!(choose_in(&root, None, true).unwrap().0, 28, "record 14, the newest: past the game's 13 heaps");
+        assert_eq!(choose_in(&root, Some(26), true).unwrap().0, 26, "a folder asked for, record 13");
         assert_eq!(choose_in(&root, Some(1), true).unwrap().0, 1);
         assert!(choose_in(&root, Some(27), true).is_err(), "no caption: no record on the list");
         assert_eq!(choose_in(&root, None, false).unwrap().0, 1, "the mod off: the game's own slots alone");
@@ -621,8 +617,9 @@ mod tests {
     }
 
     /// #3509: a save slots folder is wired as the quest and record it numbers, not its folder number: `slot_24` starts
-    /// the normal quest's record 12, the pick given the list's fifty records; `slot_26` (record 13) and `slot_13`
-    /// (Master Quest's record 6) are records the list cannot show, so a slot asked for there is refused, never another.
+    /// the normal quest's record 12, the pick given the list's fifty records, and `slot_26` its record 13 (the mod gives
+    /// it a caption heap); `slot_13` (Master Quest's record 6) is a record the list cannot show, so a slot asked for
+    /// there is refused, never another.
     /// (The loader's scan is one for the process, so [`skip_in`] takes the run's slots.)
     #[test]
     fn a_save_slots_folder_is_wired_as_its_quest_and_record() {
@@ -642,7 +639,9 @@ mod tests {
             assert!(s.save.as_ref().is_some_and(|p| p.ends_with("slot_24/progress.sav")));
         }
         reset();
-        assert_eq!(skip_in(&root, Ok(Some(26)), true).state, TitleSkipState::Refused, "record 13: no caption heap");
+        let got = skip_in(&root, Ok(Some(26)), true);
+        assert_eq!((got.state, got.slot), (TitleSkipState::Waiting, Some(26)), "record 13: past the game's 13 heaps");
+        assert_eq!(lock().record, Some(13));
         reset();
         let _ = std::fs::remove_dir_all(&root);
         let root = saves("wired-mq", &[("slot_00", true), ("slot_13", true)]);
@@ -665,17 +664,14 @@ mod tests {
     }
 
     /// #3509 (BeanBot L1): the title's graph is changed for good once served, so a skip whose pick could find no save
-    /// on the title's list is refused before it, the title left as it is (as main refused `slot_26`): a profile of a
-    /// lone imported `slot_26` (record 13, no caption heap), asked for or the newest, and one of Master Quest's saves
-    /// alone (none of its records has a heap). Nothing is served.
+    /// on the title's list is refused before it, the title left as it is: a profile of Master Quest's saves alone (the
+    /// title's list is the normal quest's). Nothing is served.
     #[test]
     fn no_save_the_list_can_show_leaves_the_title() {
         let _skip = SKIP_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
         host_sys::fake::reset();
         host_sys::fake::set_build("test", game_core::layout::title::BUILD);
         for (name, folders, asked) in [
-            ("heapless-asked", &[("slot_26", true)][..], Some(26)),
-            ("heapless-newest", &[("slot_26", true), ("slot_28", true)][..], None),
             ("mq-asked", &[("slot_07", true), ("slot_13", true)][..], Some(13)),
             ("mq-newest", &[("slot_07", true), ("slot_13", true)][..], None),
         ] {
@@ -691,10 +687,10 @@ mod tests {
         // (#3509, BeanBot L2 on #3635: a save the list can show beside it changes nothing for a slot asked for: it is
         // that save or none, the title stays; the automatic start goes on, in the newest it can show, and may fall back)
         reset();
-        let root = saves("heapless-beside", &[("slot_04", true), ("slot_26", true)]);
-        let got = skip_in(&root, Ok(Some(26)), true);
-        assert_eq!(got.state, TitleSkipState::Refused, "slot_26 asked for: refused, not slot_04");
-        assert_eq!(got.slot, Some(26));
+        let root = saves("mq-beside", &[("slot_04", true), ("slot_13", true)]);
+        let got = skip_in(&root, Ok(Some(13)), true);
+        assert_eq!(got.state, TitleSkipState::Refused, "slot_13 (Master Quest) asked for: refused, not slot_04");
+        assert_eq!(got.slot, Some(13));
         assert!(got.why.is_some_and(|w| w.contains("never swapped")));
         assert_eq!(served("Sequence/NormalTitle.module.ainb", || None), None, "the game's graph");
         reset();
@@ -825,6 +821,30 @@ mod tests {
             let s = lock();
             assert_eq!(s.slot, Some(2), "the skip names the newest save, slot_02, not the files' slot_26");
             assert!(s.save.as_ref().is_some_and(|p| p.ends_with("slot_02/progress.sav")));
+        }
+        reset();
+        host_sys::fake::reset();
+    }
+
+    /// #3509: with save slots giving every record of the normal quest a caption heap, a save past the game's 13 is one
+    /// the title's list shows: a lone imported `slot_26` (record 13), asked for or the newest, starts; the title is no
+    /// longer left for it.
+    #[test]
+    fn a_save_past_the_game_s_thirteen_records_starts() {
+        let _skip = SKIP_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
+        host_sys::fake::reset();
+        host_sys::fake::set_build("test", game_core::layout::title::BUILD);
+        for (name, folders, asked, start) in [
+            ("past-13-asked", &[("slot_26", true)][..], Some(26), 26),
+            ("past-13-newest", &[("slot_26", true), ("slot_28", true)][..], None, 28),
+            ("past-13-last", &[("slot_00", true), ("slot_98", true)][..], None, 98),
+        ] {
+            reset();
+            let root = saves(name, folders);
+            assert_eq!(choose_in(&root, asked, true).map(|c| c.0), Ok(start), "{name}");
+            let got = skip_in(&root, Ok(asked), true);
+            assert_eq!((got.state, got.slot), (TitleSkipState::Waiting, Some(i64::from(start))), "{name}");
+            let _ = std::fs::remove_dir_all(&root);
         }
         reset();
         host_sys::fake::reset();
