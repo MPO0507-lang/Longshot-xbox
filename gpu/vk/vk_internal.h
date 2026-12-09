@@ -429,7 +429,8 @@ uint64_t gpu_pool_start(uint64_t gpu); // (EvilOOT) and where it begins
 uint64_t gpu_pool_piece(uint64_t gpu, uint64_t n, bool& in_pool);   // (longshot) how much of a range from gpu one import can hold (vk_memory.cpp)
 bool create_buffer_cached(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buffer, VmaAllocation& allocation,
                           void** mapped, bool dedicated = false);   // (vk_vma.cpp: cached host memory, mapped)
-VmaPool create_cached_pool(uint64_t block_bytes, size_t blocks, VkBufferUsageFlags usage, size_t& made);   // (vk_vma.cpp: its blocks made now)
+VmaPool create_cached_pool(uint64_t block_bytes, size_t blocks, VkBufferUsageFlags usage, size_t& made, uint32_t& heap,
+                           bool& device_local);   // (vk_vma.cpp: its blocks made now, and its memory's heap)
 bool create_buffer_in(VmaPool pool, uint64_t size, VkBufferUsageFlags usage, VkBuffer& buffer, VmaAllocation& allocation);
 void destroy_cached_pool(VmaPool pool);   // (vk_vma.cpp: its blocks freed; no buffer of it left)
 void flush_mapped(VmaAllocation allocation, uint64_t size);
@@ -515,6 +516,8 @@ uint64_t vk_timeline_completed();
 uint64_t vk_timeline_sent();
 /// A future submission completion covering images retired during replay; zero: no safe value.
 uint64_t vk_retirement_value();
+/// The submissions dropped so far, their work never run (submit_or_retry refused them past its tries, or another error)
+uint64_t vk_submits_dropped();
 void vk_timeline_wait(uint64_t v);
 /// (longshot) The newest value the game has been handed on that timeline: what the replay records once it reaches every
 /// submission and present queued so far (any thread; an atomic load)

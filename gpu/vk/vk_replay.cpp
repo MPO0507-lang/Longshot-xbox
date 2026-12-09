@@ -5605,6 +5605,7 @@ int vk_part_wait(uint64_t part, uint64_t timeout_ns) {
 uint64_t vk_retirement_value() {
     return timeline && signaled != UINT64_MAX ? signaled + 1 : 0;
 }
+uint64_t vk_submits_dropped() { return failed_submit_epoch.load(std::memory_order_acquire); }
 
 /// A submission or a wait came back VK_ERROR_DEVICE_LOST. Nothing sent from here on runs: a replay that kept going would
 /// complete no submission again, let go of no capture or staging arena, and fill system memory. So the report once (a thread

@@ -740,9 +740,11 @@ bool create_buffer_cached(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buf
 /// (longshot) A pool of cached host memory with all its blocks made now (`blocks` of `block_bytes`; fewer, halving, when there
 /// is no room for them all) and no more later: a buffer taken from it (create_buffer_in) asks the driver for no memory. A new
 /// block of create_buffer_cached took up to 9 ms (PC) and 21 ms (RTX 3060 Laptop) of the replay thread at an eviction (#3183's
-/// BC images kept in system memory). Null: none made; `made`: its blocks
-VmaPool create_cached_pool(uint64_t block_bytes, size_t blocks, VkBufferUsageFlags usage, size_t& made) {
-    made = 0;
+/// BC images kept in system memory). Null: none made; `made`: its blocks; `heap`: the Vulkan heap of its memory type, and
+/// whether that heap is device-local (its runs then tell system-heap pressure from VRAM's)
+VmaPool create_cached_pool(uint64_t block_bytes, size_t blocks, VkBufferUsageFlags usage, size_t& made, uint32_t& heap,
+                           bool& device_local) {
+    made = 0, heap = 0, device_local = false;
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size = block_bytes;
     bi.usage = usage;
@@ -752,6 +754,8 @@ VmaPool create_cached_pool(uint64_t block_bytes, size_t blocks, VkBufferUsageFla
     ai.priority = memory_tiers().rest;
     uint32_t type = 0;
     if (vmaFindMemoryTypeIndexForBufferInfo(vma, &bi, &ai, &type) != VK_SUCCESS) return VK_NULL_HANDLE;
+    heap = dev.memory.memoryTypes[type].heapIndex;
+    device_local = dev.memory.memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
     VmaPoolCreateInfo pi{};
     pi.memoryTypeIndex = type;
     pi.blockSize = block_bytes;
