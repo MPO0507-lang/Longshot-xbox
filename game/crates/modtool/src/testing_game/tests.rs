@@ -2452,7 +2452,8 @@ fn behaviour_callbacks_run_past_a_throw_and_a_call_survives_an_event() {
   "settings": [{ "id": "go", "type": "slider", "label": "Go", "min": 1, "max": 10, "step": 1, "default": 1 },
     { "id": "stop", "type": "slider", "label": "Stop", "min": 1, "max": 10, "step": 1, "default": 1 },
     { "id": "fill", "type": "slider", "label": "Fill", "min": 1, "max": 10, "step": 1, "default": 1 },
-    { "id": "two", "type": "slider", "label": "Two", "min": 1, "max": 10, "step": 1, "default": 1 }] }"#,
+    { "id": "two", "type": "slider", "label": "Two", "min": 1, "max": 10, "step": 1, "default": 1 },
+    { "id": "rearm", "type": "slider", "label": "Rearm", "min": 1, "max": 10, "step": 1, "default": 1 }] }"#,
         ),
     );
     s.write(
@@ -2465,16 +2466,17 @@ let h = 0x811c9dc5;
 for (const c of "local/b") h = Math.imul(h ^ c.charCodeAt(0), 0x01000193) >>> 0;
 const word = "M" + h.toString(16).padStart(8, "0");
 const PING = word + ".Ping", ONCE = word + ".Once", FILL = word + ".Fill";
-const ping = call(PING, (v) => log.info(`called ${v}`));
-changed.on("stop", () => ping.off());
-const one = call(ONCE, (v) => { log.info(`once ${v}`); one.off(); });
-// (while "fill" is up, the frame's writes are full before the serial point that hears a call)
+// (while "fill" is up, the frame's writes are full before the calls' resets are tried, at game.update and after it)
 update.on(() => {
   if (settings.get("fill") < 2) return;
   for (let i = 0; i < 1000; i++) {
     try { flags.set(FILL, i & 1); } catch { break; }
   }
 });
+const ping = call(PING, (v) => log.info(`called ${v}`));
+changed.on("stop", () => ping.off());
+const one = call(ONCE, (v) => { log.info(`once ${v}`); one.off(); });
+changed.on("rearm", () => call(ONCE, (v) => log.info(`again ${v}`)));
 attach("Enemy_Wolfos", "b.Two");
 const hO = attach("Enemy_Octorok", "b.Two");
 changed.on("two", () => component("b.Two", {
@@ -2559,6 +2561,20 @@ export default {
     await game.frames(3);
     assert.deepEqual(said(game, "once "), ["once 1"]);
     assert.equal(game.flag(ONCE), 1, "no write of 0 after its own off()");
+    game.setSetting("rearm", 2);
+    await game.frames(2);
+    assert.equal(game.flag(ONCE), 0, "a new call on the flag sets it back");
+    game.setFlag(ONCE, 1);
+    await game.frames(2);
+    assert.deepEqual(said(game, "again "), ["again 1"], "the new call heard");
+  },
+  "a call that ends itself in play sets its flag back, as before": async (game, assert) => {
+    start(game);
+    await game.frames(2);
+    game.setFlag(ONCE, 1);
+    await game.frames(2);
+    assert.deepEqual(said(game, "once "), ["once 1"]);
+    assert.equal(game.flag(ONCE), 0, "set back in its last step");
   },
   "a call heard while the frame's writes are full is set back later, and the mod runs on": async (game, assert) => {
     start(game);
@@ -2568,6 +2584,7 @@ export default {
     game.setFlag(PING, 1);
     await game.frames(6);
     assert.deepEqual(said(game, "called "), ["called 1"]);
+    assert.equal(game.flag(PING), 1, "no room yet");
     game.setSetting("fill", 1);
     await game.frames(3);
     assert.equal(game.flag(PING), 0, "set back once there is room");
@@ -2593,6 +2610,7 @@ export default {
         "a call heard in an event, then again in play",
         "a call ended while its flag waits leaves the flag alone",
         "a call that ends itself in an event leaves its flag alone",
+        "a call that ends itself in play sets its flag back, as before",
         "a call heard while the frame's writes are full is set back later, and the mod runs on",
         "a spawn waiting its turn is dropped when its type was detached",
     ] {
