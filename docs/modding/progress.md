@@ -14,21 +14,29 @@ so a line's state is the same in both. The game works the states out once for ev
 ```ts
 import { catalogue, text } from "longshot/progress";
 
-const lines = catalogue();
+const { lines, kinds, rewards } = catalogue();
+for (const k of kinds) {
+  // k.key: "chest", k.text: "kind.chest"; the kinds in the order a list shows them
+  console.log(text(k.text), lines.filter((l) => l.kind === k.key).length);
+}
 for (const l of lines) {
   // l.id: "chest.forest_temple.boss_key_chest", l.kind: "chest", l.area: "ForestTemple", ...
   console.log(text(l.id), text(`kind.${l.kind}`));
 }
 ```
 
-`catalogue()` is the same list for the whole run. Each line has:
+`catalogue()` is the same for the whole run: its `lines`, and the `kinds` of lines and of `rewards` in the order the
+game's Progress lists them, each `{ key, text }` (`key` what a line's `kind` or `reward` says, `text` the key of its
+name: `kind.chest`, `reward.rupees`). The last reward, `other`, takes what no other fits. Each line has:
 
 - `id`: `<kind>.<area>.<name>`, lower case. It is stable: save it to name a line (an achievement unlocked, a line
   pinned). A line is never renamed; a line removed from the catalogue no longer shows.
-- `kind`: `story`, `quest`, `minigame`, `trade`, `chest`, `heart`, `fairy`, `bean`, `poe` or `skulltula`.
+- `kind`: a key of `kinds`: `story`, `quest`, `minigame`, `trade`, `chest`, `heart`, `fairy`, `bean`, `poe` or
+  `skulltula`.
 - `area`: the game's map key where it happens (`ForestTemple`, as `GameState.map` begins); `place`: the area or the list
   (`Story`, `SideQuests`) the catalogue puts it in; `chapter`: the story's chapter, from 0.
-- `reward`: what it gives (`item`, `heart`, `skulltula`, `fairy`, `rupees`, `dungeon`, `upgrade`, `other`).
+- `reward`: what it gives, a key of `rewards` (`item`, `heart`, `skulltula`, `fairy`, `rupees`, `dungeon`, `upgrade`,
+  `other`).
 - `placements`: the placement ids where a map has the thing (16 hex digits, as `content.read.placements` and
   `items.checked` give them). A tracker matches a check to its line with them.
 - `needs`: what it takes, as the catalogue writes it (paths, each a list of requirements, each a choice of tests).
@@ -47,7 +55,7 @@ language gets the English text until it has its own. An area's name as the game 
 ```ts
 import { catalogue, states, changed } from "longshot/progress";
 
-const ids = catalogue().map((l) => l.id);
+const ids = catalogue().lines.map((l) => l.id);
 const now = states(); // ["done", "available", "locked", ...] or null on the title screen
 changed.on(({ lines }) => {
   for (const l of lines) console.log(l.id, l.previous, "->", l.state);

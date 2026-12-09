@@ -723,7 +723,7 @@ export default {
     assert_eq!(status_of(&r, "a list's changes in one call").status, Status::Passed, "{r:#?}");
 }
 
-/// `longshot/progress` on the fake game: the catalogue and its texts, the states read at a save's first call, and
+/// `longshot/progress` on the fake game: the catalogue (its lines, kinds and rewards) and its texts, the states read at a save's first call, and
 /// `changed` telling only the lines a flag or a placement moved, once a read sees it; beside it, a load's
 /// `items.checksReset` and `storage.save.loaded`'s `playthroughId`.
 #[test]
@@ -744,8 +744,9 @@ import { catalogue, changed, states, text } from "longshot/progress";
 import { save } from "longshot/storage";
 import log from "longshot/log";
 const FALL = "heart.gerudo_valley.waterfall", POE = "chest.hyrule_field.north_poe_chest";
-const lines = catalogue(), ids = lines.map((l) => l.id);
+const { lines, kinds, rewards } = catalogue(), ids = lines.map((l) => l.id);
 log.info(`catalogue ${ids.length > 400} ${lines[ids.indexOf(FALL)].placements} ${text(POE, { language: "fr" }) !== text(POE, { language: "en" })} ${text("no.such.key")}`);
+log.info(`kinds ${kinds.map((k) => k.key).join(",")} ${text(kinds[4].text, { language: "en" })} ${rewards.map((r) => r.key).join(",")} ${text(rewards[7].text, { language: "fr" })}`);
 changed.on((e) => {
   const mine = e.lines.filter((l) => l.id === FALL || l.id === POE).map((l) => `${l.id} ${l.previous}->${l.state}`);
   log.info(`changed ${e.lines.length === ids.length ? "all" : "some"} ${mine.join(", ")}`);
@@ -780,6 +781,9 @@ update.on(() => {
     const said = (p) => game.logs.map((l) => l.text).filter((t) => t.startsWith(p));
     const all = game.logs.map((l) => l.text).join("\n");
     assert.deepEqual(said("catalogue "), ["catalogue true dfd66c63357cdea7 true null"], all);
+    assert.deepEqual(said("kinds "), [
+      "kinds story,quest,minigame,trade,chest,heart,fairy,bean,poe,skulltula Chests item,heart,skulltula,fairy,rupees,dungeon,upgrade,other Tout le reste",
+    ], all);
     assert.deepEqual(said("states "), ["states true available locked"], all);
     assert.deepEqual(said("changed "), [
       "changed all heart.gerudo_valley.waterfall null->available, chest.hyrule_field.north_poe_chest null->locked",

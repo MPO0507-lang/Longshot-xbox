@@ -16,20 +16,23 @@ name = "catalogue"
 since = "0.1"
 permission = "none"
 contexts = ["mod"]
-doc = """Every line of the catalogue, in its order (the order of `states()`), the same for the whole run: \
-`{ id, kind, area, place, chapter, reward, placements, needs }`. `id` is the line's named id, \
+doc = """The catalogue, the same for the whole run: `{ lines, kinds, rewards }`. `kinds` are the kinds of lines in \
+the order a list shows them, `rewards` the kinds of reward in the order a filter lists them (the last, `other`, takes \
+what no other fits): each `{ key, text }`, `key` what a line's `kind` or `reward` says and `text` the key of its name, \
+read with `text` (`kind.chest`, `reward.rupees`). `lines`: every line, in the catalogue's order (the order of \
+`states()`): `{ id, kind, area, place, chapter, reward, placements, needs }`. `id` is the line's named id, \
 `<kind>.<area>.<name>` (`chest.forest_temple.boss_key_chest`), stable: keep it to name the line (in saved data, \
 an achievement). Its texts are strings by key, read with `text`: its name under its id, and `<id>.reward`, \
-`<id>.needs` and `<id>.detail` when it has them. `kind`: `story`, `quest`, `minigame`, `trade`, `chest`, `heart`, \
-`fairy`, `bean`, `poe` or `skulltula`. `area`: the game's map key it happens in (`ForestTemple`, as `GameState.map` \
+`<id>.needs` and `<id>.detail` when it has them. `kind`: a key of `kinds` (`story`, `quest`, `minigame`, `trade`, \
+`chest`, `heart`, `fairy`, `bean`, `poe` or `skulltula`). `area`: the game's map key it happens in (`ForestTemple`, as `GameState.map` \
 begins); `place`: where the catalogue lists it (an area key, `Story` or `SideQuests`). `chapter`: the story's chapter it \
-belongs to, from 0 (`text("chapter.<n>")`). `reward`: what it gives, `item`, `heart`, `skulltula`, `fairy`, \
-`rupees`, `dungeon`, `upgrade` or `other`. `placements`: the placement ids (16 hex digits, `content.read.placements`' \
+belongs to, from 0 (`text("chapter.<n>")`). `reward`: what it gives, a key of `rewards` (`item`, `heart`, \
+`skulltula`, `fairy`, `rupees`, `dungeon`, `upgrade` or `other`). `placements`: the placement ids (16 hex digits, `content.read.placements`' \
 `id`) where a map has the thing, possibly none. `needs`: what it takes, as the catalogue writes it: a list of paths \
 (one is enough), each a list of requirements (all needed), each a list of tests (one is enough), each a test's text \
 (`bool IsGet.Weapon_Bow 0`); empty when it takes nothing."""
-returns = { type = "value", doc = "The lines, a list of records." }
-ts = "catalogue(): { id: string; kind: string; area: string; place: string; chapter: number; reward: string; placements: string[]; needs: string[][][] }[]"
+returns = { type = "value", doc = "The catalogue, a record: its lines, kinds and rewards." }
+ts = "catalogue(): { lines: { id: string; kind: string; area: string; place: string; chapter: number; reward: string; placements: string[]; needs: string[][][] }[]; kinds: { key: string; text: string }[]; rewards: { key: string; text: string }[] }"
 
 [[function]]
 name = "text"
@@ -51,7 +54,7 @@ name = "states"
 since = "0.1"
 permission = "state.read"
 contexts = ["mod"]
-doc = """Each line's state in the save being played, in the catalogue's order (`catalogue()`'s): `done`, `available` \
+doc = """Each line's state in the save being played, in the catalogue's order (`catalogue().lines`'): `done`, `available` \
 (not done, and every need of one of its paths met: it can be got now) or `locked`. Null with no save loaded (the \
 title screen), or while the game's list of placements cannot be read yet and nothing was read before. The states of the game's values read last, at most 3 s old: the first call after a save is loaded, or \
 after 3 s without a read, reads the game's values for the whole catalogue at once, in that frame; any other call \

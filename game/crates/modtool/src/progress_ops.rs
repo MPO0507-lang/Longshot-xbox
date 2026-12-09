@@ -74,10 +74,16 @@ pub(crate) fn save_progress(profile: &Path, a: &SaveProgressArgs) -> Result<Valu
         .chain(["Story".to_owned(), "SideQuests".to_owned()].iter())
         .map(|k| (k.clone(), json!(text(&format!("place.{k}")))))
         .collect();
+    // (the kinds and rewards in the order the page lists them: a line's `kind` and `reward` are their keys)
+    let named = |list: &[(&str, &str)], prefix: &str| {
+        list.iter().map(|(k, _)| json!({ "key": k, "name": text(&format!("{prefix}.{k}")) })).collect::<Vec<_>>()
+    };
     Ok(json!({
         "file": file.display().to_string(),
         "chapters": (0..c.chapters).map(|n| text(&format!("chapter.{n}"))).collect::<Vec<_>>(),
         "places": places,
+        "kinds": named(progress::KINDS, "kind"),
+        "rewards": named(progress::REWARDS, "reward"),
         "lines": lines,
     }))
 }
@@ -197,6 +203,19 @@ mod tests {
         let fr = save_progress(s.path(), &read(1, Some("fr"))).unwrap();
         assert_eq!(fr["lines"][index(CLIFF)]["name"], "Fragment de cœur : le coffre de la falaise");
         assert_eq!(fr["places"]["Story"], "Histoire");
+        // the kinds and rewards in their order, named in the language asked
+        let keys =
+            |r: &Value, list: &str| r[list].as_array().unwrap().iter().map(|k| k["key"].clone()).collect::<Vec<_>>();
+        assert_eq!(keys(&r, "kinds").len(), progress::KINDS.len());
+        assert_eq!(keys(&r, "kinds")[0], "story");
+        assert_eq!(keys(&r, "rewards").last().unwrap(), "other");
+        assert_eq!(keys(&fr, "rewards"), keys(&r, "rewards"));
+        assert_eq!(r["kinds"][4], json!({ "key": "chest", "name": "Chests" }));
+        assert_eq!(r["rewards"][7]["name"], "Everything else");
+        assert_eq!(
+            (fr["kinds"][4]["name"].as_str(), fr["rewards"][7]["name"].as_str()),
+            (Some("Coffres"), Some("Tout le reste"))
+        );
         let ja = save_progress(s.path(), &read(1, Some("ja"))).unwrap();
         assert_eq!(ja["lines"][index(CLIFF)]["name"], cliff["name"], "a language with no texts: English");
         assert_eq!(save_progress(s.path(), &read(2, None)).unwrap_err().code, "not_found");

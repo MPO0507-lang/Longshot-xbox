@@ -67,6 +67,26 @@ fn every_text_of_the_built_in_catalogue_is_written() {
     assert_eq!(text("en", "no.such.key"), None);
 }
 
+/// The kinds and rewards are API too, in the order the Progress lists show them (the launcher's page takes it from the
+/// game), each named in English by its label.
+#[test]
+fn the_kinds_and_rewards_keep_their_order_and_names() {
+    fn keys(l: &[(&'static str, &str)]) -> Vec<&'static str> {
+        l.iter().map(|k| k.0).collect()
+    }
+    assert_eq!(
+        keys(KINDS),
+        ["story", "quest", "minigame", "trade", "chest", "heart", "fairy", "bean", "poe", "skulltula"]
+    );
+    assert_eq!(keys(REWARDS), ["item", "heart", "skulltula", "fairy", "rupees", "dungeon", "upgrade", "other"]);
+    for (k, label) in KINDS {
+        assert_eq!(text("en", &format!("kind.{k}")), Some(*label));
+    }
+    for (r, label) in REWARDS {
+        assert_eq!(text("en", &format!("reward.{r}")), Some(*label));
+    }
+}
+
 /// The ids are API: kind.area.name, each once, and the first lines' as shipped (a renamed id breaks the mods and the
 /// saved achievements that name it).
 #[test]
