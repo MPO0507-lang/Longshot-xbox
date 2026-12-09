@@ -2229,10 +2229,15 @@ mod tests {
         tell_page(&mut told, &rows, &["test_microphone"], &act);
         tell_page(&mut told, &rows, &["fov", "recording_1"], &act);
         tell_page(&mut told, &rows, &["vsync"], &act);
+        tell_page(&mut told, &rows, &["test_microphone"], &act);
+        tell_page(&mut told, &rows, &[], &act);
+        tell_page(&mut told, &rows, &[], &act);
+        tell_page(&mut told, &rows, &["test_microphone"], &act);
         assert_eq!(
             *log.borrow(),
-            ["Page(\"audio\")", "Page(\"graphics\")"],
-            "Audio told once (the mic test runs there: devices.rs), nothing for keys of no placed row, then Graphics"
+            ["Page(\"audio\")", "Page(\"graphics\")", "Page(\"audio\")", "Page(\"\")", "Page(\"audio\")"],
+            "Audio told once (the mic test runs there: devices.rs), nothing for keys of no placed row, then Graphics; \
+             a read of no key tells no page once (the Mods tab: the mic test stops), and Audio again after it"
         );
     }
 
