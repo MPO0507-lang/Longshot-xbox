@@ -2650,11 +2650,10 @@ impl Loader {
                 self.trust_failed.push(id.to_owned());
             }
             // (a newer change of the copy is on its way, made from this one's value: one more after it, from what this one
-            // was asked from to the latest, so what this one took back is not left in the file. A newer one of this one's
-            // value makes this change itself)
+            // was asked from to the latest, so what this one changed is made. Even when the latest is this one's list
+            // again: each change after it makes only what it changed, never this one's change)
             if newest.is_none()
                 && let Some(i) = at
-                && self.trust_queued[i].2 != job.value
             {
                 let latest = self.trust_queued[i].2.clone();
                 let seq = self.trust_ask(&copy, &job.key, &latest);
