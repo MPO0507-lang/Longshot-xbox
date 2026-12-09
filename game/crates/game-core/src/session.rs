@@ -124,6 +124,12 @@ static EVENT_SKIP: Mutex<EventSkipState> = Mutex::new(EventSkipState {
 
 /// Pure decision helper for `on_event_skip`: enforces gameplay state, `Dm_*` filtering
 /// (excluding `Dm_SY_BancChange*`), and a frame-rate-independent 750 ms fade-in grace period.
+/// Whether the skip takes a name for a cutscene it skips: a `Dm_*` name, not a map change's `Dm_SY_BancChange*` (the
+/// name as taken: whole, or the UTF-8 bytes read before a read stopped). The log's notes follow the same rule.
+fn event_skip_cutscene(name: &str) -> bool {
+    name.starts_with("Dm_") && !name.starts_with("Dm_SY_BancChange")
+}
+
 fn event_skip_step(
     state: &mut EventSkipState,
     enabled: bool,
@@ -136,7 +142,7 @@ fn event_skip_step(
         state.reset();
         return (false, false);
     }
-    if name.is_empty() || !name.starts_with("Dm_") || name.starts_with("Dm_SY_BancChange") {
+    if !event_skip_cutscene(name) {
         return (false, false);
     }
     if state.seen_player != player || state.seen_name != name {
@@ -169,13 +175,17 @@ fn event_name_form(name: &str) -> bool {
 /// past the setting and the game's state), and a reason not to skip says itself once a run (the same event name twice,
 /// or two nameless passes for one reason, say it once). The reasons: no event player, no name pointer, a name not read
 /// whole (unreadable, no end, not UTF-8), an empty name, a name not of an event name's form (not written out), not a
-/// cutscene's `Dm_*`, a map change's `Dm_SY_BancChange*`. A cutscene in its grace period gives no reason (the reach
-/// line may still come). At most 32 reasons a run; nothing is allocated for one already said or past the cap.
+/// cutscene's `Dm_*`, a map change's `Dm_SY_BancChange*`. A name the skip takes for a cutscene (`event_skip_cutscene`,
+/// a read cut short included) is in its grace period here and gives no reason (the reach line may still come). At most
+/// 32 reasons a run; nothing is allocated for one already said or past the cap.
 fn event_skip_notes(state: &mut EventSkipState, player: u64, read: NameRead, name: &str) -> Vec<String> {
     let mut out = Vec::new();
     if !state.reached {
         state.reached = true;
         out.push("cinematic skip: on, and the game reaches its site (event.skip)".to_owned());
+    }
+    if event_skip_cutscene(name) {
+        return out;
     }
     let named = read == NameRead::Read && event_name_form(name);
     let why = match read {
@@ -471,9 +481,9 @@ mod tests {
             (NotUtf8, "its event player's name is not UTF-8"),
         ] {
             assert_eq!(
-                event_skip_notes(&mut st, 0x500, read, "Dm_Partial"),
+                event_skip_notes(&mut st, 0x500, read, "Npc_Partial"),
                 [format!("cinematic skip: not skipped: {why} (event player 0x500)")],
-                "a name not read whole is never written out, nor taken for an event's"
+                "a name not read whole is never written out, nor taken for an event's (a Dm_ one: in its grace)"
             );
         }
         assert_eq!(
