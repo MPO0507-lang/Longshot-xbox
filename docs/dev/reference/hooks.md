@@ -97,6 +97,7 @@ mod's too, under [the mods' rules](#a-mods-own-sites-the-unsafe-tier)):
 | `rule` | row | an inline data rule's template ([below](#inline-data-rules)) in place of a callback; `shape = "data"` | | both (a mod's: `mul_f32`, `scale_f32`) |
 | `value` | row | a rule's host value or table, by name (a `[[value]]` or `[[table]]` of the core's file: [below](#the-values-and-tables-the-rules-read)) | | core |
 | `wrapper` | row | `wrap` only, and required there: the C name of the host function the wrapper calls, `void f(Ctx *, A64Fn body)` ([below](#forms)); no `engine`, no `rule` | | core |
+| `native` | row | the site is a native piece of this area (`native = "physics"`, the site named `physics.<piece>`): an `entry` site with `can_return` whose whole function the area's host code answers, called directly by the lift ([native pieces](#native-pieces)); no flag, no slot, no `engine`, no `rule`. Placed only in a build its `builds.<id>` entry locates | | core |
 | `engine` | row | the site is an engine feature's: the C name its callback had (`hos_site_save_request`), a label for the reader and the log; the core (or the built-in mod) installs its Rust there at start ([who may change the outcome](#who-may-change-the-outcome)) | | core and built-in mods |
 | `shape` | row | `event` (tells), `filter` (may change the outcome; a serial site only) or `data` (a rule applied in C) | required | both |
 | `thread` | row | `serial` or `worker`: where the site is reached. `serial` is the game's ordered flow (most often its main thread; a serial site reached on another thread is told at the next frame, game/DESIGN.md), `worker` its job threads. A filter needs `serial`; say `worker` when not sure | required | both |
@@ -312,6 +313,42 @@ have it, or the lift stops). A `jump` is the only site before its
 instruction; several `before` sites at one instruction run in the table's order, and at a branch a `before` site runs ahead of
 its `branch` or `allow`. One `branch` or `allow` per branch. A `jump` back (to an offset at or before its own) is reported as a
 loop; a `before` site after a call on an instruction other paths reach (a label) is reported with a warning.
+
+### Native pieces
+
+A native area (`HOS_NATIVE_PHYSICS`, physics' wired pieces: [native physics](native-physics/README.md)) answers whole
+functions with host kernels. Its rows say `native = "<area>"`, and the lift calls the area's code itself, with no flag,
+no slot and no callback: the function is lifted as `f_1<address>`, exactly as without the row, under a thin wrapper
+`f_<address>` (`edits::Wrap::Native`), which every caller reaches (`a64_lookup`'s table names it too):
+
+```c
+void f_81746440(Ctx *c) {                 /* no frame: each way out is a jump */
+    if (hos_native_physics == 1) native_physics_vertexBox(c, f_181746440);             /* on */
+    else if (hos_native_physics == 2) native_check_physics_vertexBox(c, f_181746440);  /* check */
+    else f_181746440(c);                                                              /* off */
+}
+```
+
+- **The area's byte**, `hos_native_<area>` (0 off, 1 on, 2 check), is the area's switch, read once at start into the
+  byte (the area's `start`, from `game_core::engine::install`); `HOS_AB` writes it at each change of side
+  (`hos_ab_bind`). The wrapper reads it before the body's prologue, whatever the compiler makes of the body, and holds
+  nothing across a call, so it has no frame: on, a load, a compare and a jump to the adapter; off, two of each and a
+  jump to the body.
+- **The adapter**, `void native_<area>_<piece>(Ctx *, A64Fn body)`, maps the guest's registers and memory onto the
+  kernel's interface and back, over `native-hook`'s `include/native_hook.h` (the float-mode gate, the window check, an
+  output outside the game's image, the page marks as the lifted stores make them, MXCSR at a kernel's proven word), and
+  runs the body itself when it declines. **The check entry**, `void native_check_<area>_<piece>(Ctx *, A64Fn body)`,
+  runs the kernel on private copies, then the body, and compares; where it cannot compare, the body alone. The body
+  runs once either way, and its result is kept.
+- **Decided when the lift runs, not per call** (`edits::native`): the wrapper goes in only in a build the row's
+  `builds.<id>` entry locates (the adapter reads that build's data at fixed addresses; found by its signature alone in
+  another build, the function runs translated); only where no ExeFS patch of the build (`image.json`'s `patch_ranges`:
+  every patch file taken, switched ones whatever their switch) writes a byte of the function or of any function it
+  reaches by a direct call or a tail call (its kernel does their work too), and where none of them calls or jumps
+  through a register (what the kernel stands in for is then not known) or the image says nothing of its patches; and
+  only where nothing else edits those functions (a mod's site there runs as the mod wrote it). Left out, the function
+  has no edit of the row at all: its lift and its key are the ones it has without it. The lift's log says which way
+  each went (`lift: native: ...`).
 
 ### Several handlers on one site
 
@@ -838,6 +875,10 @@ rows, the installs, the callbacks' logic, and that no host C names those return 
   no call. `entry` and `return` leave the function's body as lifted (a `return` site adds one call, the wrapper's, which
   the compiler may inline); a site inside a function syncs the guest state with the context at its hook, as any call
   out of the function does.
+- **A native piece** ([above](#native-pieces)): on, its wrapper's byte test and a jump to the adapter; off, the
+  byte's two tests and a jump to the body. Physics' two pieces on the r1207 production harness, against main's lift
+  at four code layouts: the byte test about 0.3 ns a call on (the vertex box; under the noise on the EPA box), the off
+  path 0.7 to 0.9 ns (vertex box) and 0.3 to 0.5 ns (EPA box) over main's lift alone.
 - **At build time**: the resolver reads main's code once and searches it once per signature; an anchor is searched in
   its function alone; a fingerprint's calls, strings or words are one more pass over the code each. It runs right
   after discovery, which takes about two seconds on the game; the sites' own share is not measured apart.
