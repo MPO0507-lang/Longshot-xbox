@@ -975,6 +975,14 @@ fn pouch_moved(before: Option<i32>, after: Option<i32>, asked: i32) -> i32 {
     }
 }
 
+/// Dungeon item `name` (`Item_Dungeon_<kind>_<dungeon>`) given (`delta` above 0) or taken, as the game's own event
+/// actions do (a small key adds to the count ever got too): how many changed, `None` when the name is no dungeon item
+/// (the Progress pages' chests, `crate::edits`).
+pub fn dungeon_move(name: &str, delta: i32) -> Option<Result<i32, GiveError>> {
+    let d = dungeon(name)?;
+    Some(if delta == 0 { Ok(0) } else { dungeon_change(d, name, delta, 0) })
+}
+
 /// A dungeon item given (by the game's flag setters) or taken: how many changed.
 fn dungeon_change(d: Dungeon, name: &str, delta: i32, tag: u32) -> Result<i32, GiveError> {
     let mgr = GameData::current().ok_or(GiveError::NotNow)?;

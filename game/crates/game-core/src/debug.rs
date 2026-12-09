@@ -246,9 +246,10 @@ pub fn queued_actions() -> usize {
     lock(&QUEUED).len()
 }
 
-/// The queued actions dropped (no save to edit).
+/// The queued actions dropped (no save to edit), and the Progress pages' edits waiting with them ([`crate::edits`]).
 pub fn clear_queued_actions() {
     lock(&QUEUED).clear();
+    crate::edits::drop_all("no save to edit, or the Debug tools went off");
 }
 
 /// The live input file's action (test runs), taken at Link's next update after the Debug tab's.
@@ -573,6 +574,8 @@ impl Tools {
             Some(Action::SetHour(h)) => set_time(g, h),
             Some(Action::Mark | Action::Return) | None => {}
         }
+        // (the Progress pages' next edit: its flags and gifts together, on the inventory as it is now)
+        crate::edits::apply_next(g);
         host_sys::movie::action_taken(taken); // (recording: the action at its frame)
         let marking = action == Some(Action::Mark);
         let returning_asked = action == Some(Action::Return);

@@ -481,6 +481,40 @@ impl GameData {
         None
     }
 
+    /// Every Bool64bitKey flag of the list, by its id, read in one pass (a page that reads many: a miss of
+    /// [`bool64`](Self::bool64) walks the whole list). `None` when the list cannot be read.
+    #[must_use]
+    pub fn bool64_all(self) -> Option<std::collections::HashMap<u64, bool>> {
+        const PART: u32 = 256;
+        if self.0 == 0 {
+            return None;
+        }
+        let count = mem::read::<u32>(self.0, layout::BOOL64_AT)?;
+        let entries = mem::read::<u64>(self.0, layout::BOOL64_AT + 8)?;
+        if count > layout::BOOL64_MAX || (count > 0 && entries < guest::NULL_PAGE_END) {
+            return None;
+        }
+        let stride = layout::BOOL64_STRIDE as usize;
+        let mut out = std::collections::HashMap::with_capacity(count as usize);
+        let mut buf = vec![0u8; PART as usize * stride];
+        let mut i = 0;
+        while i < count {
+            let m = (count - i).min(PART);
+            let part = &mut buf[..m as usize * stride];
+            if !mem::read_bytes(entries, u64::from(i) * stride as u64, part) {
+                return None;
+            }
+            for e in part.chunks_exact(stride) {
+                let at = layout::BOOL64_ID as usize;
+                let mut k = [0u8; 8];
+                k.copy_from_slice(&e[at..at + 8]);
+                out.insert(u64::from_le_bytes(k), e[layout::BOOL64_VALUE as usize] != 0);
+            }
+            i += m;
+        }
+        Some(out)
+    }
+
     /// Writes a Bool64bitKey flag's value in place, its entry found as [`bool64`](Self::bool64) finds it: the game has
     /// no setter of its own for this kind (its queue's drain has no part for it, so its own writes are in place too).
     /// `Err(NoFlag)` when the game's data has no entry of `id` (the game adds one the first time the placement loads or

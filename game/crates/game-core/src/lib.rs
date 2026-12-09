@@ -29,6 +29,7 @@ pub mod attach;
 pub mod bridge;
 pub mod camera;
 pub mod debug;
+pub mod edits;
 pub mod heart_protection;
 pub mod invincible;
 pub mod items;
