@@ -133,6 +133,15 @@ pub fn cancel(t: Ticket) {
     }
 }
 
+/// Every ask dropped, waiting or done: the fake game's, at a new game (the queue is the process's, and a test's game
+/// must not find the asks the test before left waiting).
+pub fn fake_reset() {
+    let mut q = lock();
+    q.waiting.clear();
+    q.done.clear();
+    ASKED.store(false, Ordering::Release);
+}
+
 /// The asks waiting, oldest first: each its name and its starter (`None`: Link). For the fake game (`events`).
 #[must_use]
 pub fn waiting() -> Vec<(String, Option<ActorRef>)> {
@@ -251,6 +260,14 @@ mod tests {
         assert!(!ASKED.load(Ordering::Acquire), "nothing waits");
         cancel(first);
         assert_eq!(state(first), State::Gone, "its outcome forgotten");
+
+        // (a new fake game: what the game before it left waiting, and its outcomes, are not its own)
+        let left = ask("Mb_LeftWaiting", None).expect("asked");
+        let done = ask("Mb_Done", None).expect("asked");
+        finish(&mut lock(), done.0, Outcome::Started);
+        fake_reset();
+        assert!(waiting().is_empty() && !ASKED.load(Ordering::Acquire), "nothing waits in the new game");
+        assert_eq!((state(left), state(done)), (State::Gone, State::Gone));
     }
 
     #[test]

@@ -259,6 +259,8 @@ impl Session {
         game_sites::modsite::fake_reset();
         // (no navmesh until a test sets one: game.navmesh)
         game_core::nav::set_test_navmesh(None);
+        // (no event asked for yet: the asks a game before this one left waiting are not this game's)
+        game_core::events::fake_reset();
         let disk = Arc::new(TestDisk::new());
         let main = MainThread::for_tests();
         // (longshot_options.ini, as a test sets and reads its lines: game.setOptionsLine, game.optionsLine)
