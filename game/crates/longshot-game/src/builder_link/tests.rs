@@ -148,7 +148,7 @@ fn a_trust_change_asks_for_its_copy_and_says_what_came_of_it() {
 /// file queued behind it. (The game's close does not wait for a builder request past its deadline: only a write of the
 /// game's own, `api::loader::trust_flush`.)
 #[test]
-fn a_trust_change_waits_5_s_at_most_for_the_builder() {
+fn a_trust_change_waits_about_5_s_for_the_builder() {
     let (link, mut b) = linked(&all_ops());
     let from = format!("content:sha256:{}", "1".repeat(64));
     let started = std::time::Instant::now();
