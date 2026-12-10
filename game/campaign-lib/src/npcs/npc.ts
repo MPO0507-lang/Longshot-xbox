@@ -1,4 +1,4 @@
-// The NPC structure, "flame.npc/3" (game/mods/campaign-npcs/docs/npc.md): a character of the campaign, its look (a game character it is
+// The NPC structure, "flame.npc/4" (game/mods/campaign-npcs/docs/npc.md): a character of the campaign, its look (a game character it is
 // a copy of), its name, its day across the maps (where it is from each hour, standing or walking), and what talking to
 // it does; or a character the game placed, taken where it stands (`takes`): what its file states is changed, the rest
 // stays the game's. Shared code of the NPCs submod: the campaign's dialogs, quests and scenes read the NPCs with it.
@@ -110,6 +110,13 @@ export type Move = { readonly play: string; readonly speed: number };
 /** What talking to it does, after what it says (its dialog's, data/npcs/<id>/dialog.json). */
 export type Talk = { readonly shop?: string; readonly minigame?: string };
 
+/** Where a placement stands: its point in the map (`[x, y, z]`) and, when given, the way it faces (degrees about y). */
+export type Moved = { readonly go: Point; readonly face?: number };
+
+/** One finer change of a taken character: a place its game day goes to (`anchor`: the game's `AnchorAction<n>`
+ *  placement it is linked to, by its id) moved; or the path its game day walks (`rail`: its points) made anew. */
+export type Change = ({ readonly anchor: string } & Moved) | { readonly rail: readonly Point[]; readonly closed: boolean };
+
 export type Npc = {
   readonly id: string;
   /** Its name. A taken character's is the game's own unless its file gives one (`renamed`); left out, its actor's. */
@@ -122,6 +129,11 @@ export type Npc = {
   readonly takes?: Takes;
   /** A taken character whose file gives it a name: the game's own label of its name is replaced. */
   readonly renamed?: true;
+  /** A taken character's placement moved (and turned): where the game places it, in every state of the story. */
+  readonly place?: Moved;
+  /** A taken character's finer changes, each its own part of the game's: a place of its game day moved (its anchor),
+   *  the path its game day walks made anew (its rail). */
+  readonly changes?: readonly Change[];
   /** Which version of the maps it lives in. */
   readonly age: "child" | "adult";
   /** Its day, in the order of the hours: each action holds until the next one's hour, the last through the night. */
@@ -290,6 +302,34 @@ function readTakes(v: Json, at: At): Takes {
   return { actor: text(t.actor, at.field("actor"), { pattern: GAME_NAME }), map, placement: placement.replace(/^0x/, "").toLowerCase() };
 }
 
+function readMoved(o: { readonly [key: string]: Json }, at: At): Moved {
+  const face = optional(o, "face", at, (x, a) => number(x, a, { min: -360, max: 360 }));
+  return { go: readPoint(o.go ?? at.field("go").fail("wants where: [x, y, z], in the map's units"), at.field("go")), ...(face !== undefined ? { face } : {}) };
+}
+
+/** One of a taken character's `changes`: a place of its game day moved (`anchor`, `go`, `face`), or its walked path
+ *  made anew (`rail`, `closed`). A span of its day (`at`, `until`) is not yet: Longshot replaces a game character's
+ *  day whole. */
+function readChange(v: Json, at: At, takes: Takes): Change {
+  if (v !== null && typeof v === "object" && !Array.isArray(v) && ((v as { [k: string]: Json }).at !== undefined || (v as { [k: string]: Json }).until !== undefined)) {
+    at.field((v as { [k: string]: Json }).at !== undefined ? "at" : "until").fail(`is a span of its day, not yet (Longshot replaces a game character's day whole): give its whole "day"`);
+  }
+  const o = object(v, at, ["anchor", "go", "face", "rail", "closed"]);
+  if ((o.anchor === undefined) === (o.rail === undefined)) at.fail('wants one of "anchor" (a place of its game day moved) and "rail" (the path its game day walks, made anew)');
+  if (o.anchor !== undefined) {
+    if (o.closed !== undefined) at.field("closed").fail(`is a rail's: with "rail"`);
+    const anchor = text(o.anchor, at.field("anchor"), { pattern: PLACEMENT }).replace(/^0x/, "").toLowerCase();
+    if (anchor === takes.placement) at.field("anchor").fail(`is the character's own placement: "place" moves it`);
+    return { anchor, ...readMoved(o, at) };
+  }
+  for (const k of ["go", "face"]) if (o[k] !== undefined) at.field(k).fail(`is a place's: with "anchor"`);
+  const closed = optional(o, "closed", at, (x, a) => {
+    if (typeof x !== "boolean") a.fail("wants true or false");
+    return x as boolean;
+  }) ?? false;
+  return { rail: list(o.rail, at.field("rail"), { min: closed ? 3 : 2, max: 64 }).map((p, i) => readPoint(p, at.field("rail").index(i))), closed };
+}
+
 /** A character the game placed, taken where it stands. A field present changes that part of it, a field absent leaves
  *  it the game's: with `takes` alone nothing of it changes (the file names it: a quest's step, a scene's shot). */
 function readTaken(o: { readonly [key: string]: Json }, at: At): Npc {
@@ -300,7 +340,7 @@ function readTaken(o: { readonly [key: string]: Json }, at: At): Npc {
   ] as const) {
     if (o[k] !== undefined) at.field(k).fail(why);
   }
-  object(o, at, ["format", "id", "takes", "name", "age", "day", "talk", "voice", "reacts"]);
+  object(o, at, ["format", "id", "takes", "name", "age", "day", "place", "changes", "talk", "voice", "reacts"]);
   const age = text(o.age, at.field("age"));
   if (age !== "child" && age !== "adult") return at.field("age").fail('wants "child" or "adult": which of its map\'s two files it is placed in');
   const takes = readTakes(o.takes, at.field("takes"));
@@ -322,12 +362,22 @@ function readTaken(o: { readonly [key: string]: Json }, at: At): Npc {
   const voice = optional(o, "voice", at, (x, a) => path(x, a, SOUND));
   const reacts = optional(o, "reacts", at, (x, a) => list(x, a, { min: 1, max: 8 }).map((r, i) => readReaction(r, a.index(i))));
   const name = optional(o, "name", at, (x, a) => localized(x, a));
+  const place = optional(o, "place", at, (x, a) => readMoved(object(x, a, ["go", "face"]), a));
+  const changes = optional(o, "changes", at, (x, a) => list(x, a, { min: 1, max: 10 }).map((c, i) => readChange(c, a.index(i), takes)));
+  // (a day of ours goes to its own places and walks its own path: the game's anchors and rail are not walked then)
+  if (changes !== undefined && o.day !== undefined) at.field("changes").fail(`changes the game's own day (its places, its path): with a "day" of yours, change that day instead`);
+  changes?.forEach((c, i) => {
+    if ("rail" in c && changes.findIndex((d) => "rail" in d) < i) at.field("changes").index(i).field("rail").fail("is changes' second rail: a character walks one path a map");
+    if ("anchor" in c && changes.findIndex((d) => "anchor" in d && d.anchor === c.anchor) < i) at.field("changes").index(i).field("anchor").fail(`moves ${c.anchor} again: one change a place`);
+  });
   return {
     id: text(o.id, at.field("id"), { pattern: ID, max: 20 }),
     name: name ?? takes.actor,
     look: takes.actor,
     takes,
     ...(name !== undefined ? { renamed: true as const } : {}),
+    ...(place !== undefined ? { place } : {}),
+    ...(changes !== undefined ? { changes } : {}),
     age,
     day,
     ...(talk !== undefined ? { talk } : {}),
@@ -407,8 +457,9 @@ function fromV1(o: { readonly [key: string]: Json }): { readonly [key: string]: 
   return Object.keys(rest).length ? { ...others, talk: rest } : others;
 }
 
-/** Version 3 adds `takes`: a version-2 file is a `look` NPC, read as it is. */
-export const NPC: Versions<Npc> = { structure: "npc", current: 3, migrate: { 1: fromV1, 2: (o) => o }, read: readNpc };
+/** Version 3 adds `takes`: a version-2 file is a `look` NPC, read as it is. Version 4 (2026-12-10) adds a taken
+ *  character's `place` and `changes`: a version-3 file reads as it is. */
+export const NPC: Versions<Npc> = { structure: "npc", current: 4, migrate: { 1: fromV1, 2: (o) => o, 3: (o) => o }, read: readNpc };
 
 /** Whether a taken character's file gives it a day: without one its day is the game's own (`own`). */
 export const ownDay = (npc: Npc): boolean => npc.day.some((a) => "own" in a);
