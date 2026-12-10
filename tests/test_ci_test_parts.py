@@ -55,7 +55,8 @@ class Pick(unittest.TestCase):
     def test_a_time_that_is_no_finite_number_is_left_out(self):
         with tempfile.TemporaryDirectory() as tmp:
             f = Path(tmp) / "times.json"
-            f.write_text('{"linux": {"a": Infinity, "b": NaN, "c": -1, "d": 4, "e": true}}', encoding="utf-8")
+            f.write_text('{"linux": {"a": Infinity, "b": NaN, "c": -1, "d": 4, "e": true, "f": 1' + "0" * 400 + '}}',
+                         encoding="utf-8")
             times = tp.load_times([str(f)])
         self.assertEqual(times, {"d": 4.0})
         out = tp.pick(["a", "b", "d", "x"], ["a"], times)   # (no Infinity left to round)

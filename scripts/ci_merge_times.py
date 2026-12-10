@@ -14,7 +14,6 @@ library only.
 """
 import argparse
 import json
-import math
 import pathlib
 import sys
 
@@ -29,13 +28,14 @@ def read(path):
         return None, str(e)
     if not isinstance(data, dict) or not all(isinstance(v, dict) for v in data.values()):
         return None, "not {os: {check: seconds}}"
-    # (a time that is no number (a string, true, null, Infinity, NaN) or below 0 is left out, with a warning: the
+    # (a time that is no number (a string, true, null, Infinity, NaN), below 0 or over a year is left out, with a warning: the
     # file's other times are kept)
     good = {}
     for os_name, times in data.items():
         good[os_name] = {}
         for check, t in times.items():
-            if isinstance(t, (int, float)) and not isinstance(t, bool) and math.isfinite(t) and t >= 0:
+            # (0 to a year: compared, never converted, so an integer too large for a float raises nothing)
+            if isinstance(t, (int, float)) and not isinstance(t, bool) and 0 <= t <= 3.2e7:
                 good[os_name][check] = t
             else:
                 print("::warning::%s: %s's time %r (%s) is no number: left out" % (path, check, t, os_name))

@@ -214,10 +214,13 @@ def main(argv: list[str]) -> int:
     a = ap.parse_args(argv)
     files = list(a.files)
     if a.files_from:
-        text = sys.stdin.read() if a.files_from == "-" else Path(a.files_from).read_text(encoding="utf-8")
-        # (NUL-separated, as git diff -z gives them, else one a line)
-        files += text.split("\0") if "\0" in text else [line.strip() for line in text.splitlines()]
-        files = [f for f in files if f.strip()]
+        raw = sys.stdin.buffer.read() if a.files_from == "-" else Path(a.files_from).read_bytes()
+        # (NUL-separated, as git diff -z gives them, split on NUL alone: a path holding a newline stays whole; else one
+        # a line)
+        if b"\0" in raw:
+            files += [os.fsdecode(f) for f in raw.split(b"\0") if f]
+        else:
+            files += [line.strip() for line in raw.decode("utf-8", "surrogateescape").splitlines() if line.strip()]
     if a.metadata:
         metadata = json.loads(Path(a.metadata).read_text(encoding="utf-8"))
     else:

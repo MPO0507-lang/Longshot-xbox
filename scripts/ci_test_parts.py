@@ -44,6 +44,11 @@ OS_NAME = "linux"
 RELEASE = ("tests/test_lifter_semantics.py",)
 
 
+def good_time(v) -> bool:
+    """As run_all.py's: a number of seconds, 0 to a year (compared, never converted: a huge integer raises nothing)"""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 3.2e7
+
+
 def load_times(paths: list[str]) -> dict[str, float]:
     """{check: seconds} for Linux, the files merged (a later file wins), as run_all.py's load_times"""
     out: dict[str, float] = {}
@@ -54,7 +59,7 @@ def load_times(paths: list[str]) -> dict[str, float]:
             continue
         mine = data.get(OS_NAME) if isinstance(data, dict) else None
         out.update({k: float(v) for k, v in (mine if isinstance(mine, dict) else {}).items()
-                    if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0})
+                    if good_time(v)})
     return out
 
 

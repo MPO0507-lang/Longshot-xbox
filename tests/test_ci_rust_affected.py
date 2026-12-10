@@ -145,8 +145,8 @@ class Affected(unittest.TestCase):
         self.assertIn("packages=a64 lift longshot-builder", lines)
         self.assertIn("modtool=false", lines)
         # (NUL-separated, as git diff -z writes them: a renamed file's both paths, a name as it is)
-        (self.root / "files").write_text("docs/x.md\0game/crates/cloth/src/lib.rs\0docs/caf\u00e9 notes.md\0",
-                                         encoding="utf-8")
+        (self.root / "files").write_text("docs/x.md\0game/crates/cloth/src/lib.rs\0docs/caf\u00e9 notes.md\0"
+                                         "docs/two\nlines\u2028.md\0", encoding="utf-8")
         gh.unlink()
         r = subprocess.run([sys.executable, "-I", str(SCRIPT), "--metadata", str(self.root / "meta.json"), "--root",
                             str(self.root), "--files-from", str(self.root / "files")], capture_output=True, text=True,
