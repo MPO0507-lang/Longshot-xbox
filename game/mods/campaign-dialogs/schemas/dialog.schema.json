@@ -19,7 +19,7 @@
       "type": "string"
     },
     "format": {
-      "const": "flame.dialog/2"
+      "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?dialog/2$", "description": "The structure and its version, a prefix before it or not: \"dialog/2\", the toolbox's \"flame.dialog/2\", or the campaign's own prefix (its data/campaign/campaign.json)"
     },
     "id": {
       "type": "string",
