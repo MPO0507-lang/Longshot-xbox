@@ -103,7 +103,8 @@ def source(tour, a):
     # the live input: "!cheat <action>", the Debug tab's actions (the inventory)
     if not re.search(r'if \(!strncmp\(line, "!cheat ", 7\)\) game_live_cheat\(atoi\(line \+ 7\)\)', hid):
         fail("host/nn_hid.c's live input no longer reads \"!cheat <action>\"")
-    if "TELEPORT => TELEPORT_ACTION + index(choice(TELEPORT_TO)" not in cheats or a["teleport"] != 1000:
+    # (the menu lists the places in its own order; the action is by the destination's number, as the bridge's)
+    if "TELEPORT_ACTION + i32::try_from(game_core::travel::menu_destination(i as usize)" not in cheats or a["teleport"] != 1000:
         fail("the cheats mod's Teleport and TELEPORT_ACTION (%d) differ" % a["teleport"])
     if "SWITCH_AGE => AGE_ACTION" not in cheats or a["age"] != 999:
         fail("the cheats mod's Switch age and AGE_ACTION (%d) differ" % a["age"])
