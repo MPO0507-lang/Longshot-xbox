@@ -199,5 +199,15 @@ wrong way, the mesh was not modelled blade-up (step 2).
 - **Effects**: a flame aura, swing trails, a spin attack halo (`effects`, [item.md](item.md)).
 - **Where the player gets it**: a chest or a pickup in a map (the pickups submod), a shop's shelf (shops), a quest's
   reward (quests).
+- **Change one of the game's own items in place**: a tier with `takes` and the game's actor name changes only what it
+  states, in every place the game gives it, while your campaign is played. To rename the game's letter:
+
+  ```json
+  { "format": "flame.item/1", "id": "old-letter", "kind": "key", "from": "Item_ZeldaLetter",
+    "tiers": [{ "id": "old-letter", "takes": "Item_ZeldaLetter", "name": "Faded Letter" }] }
+  ```
+
+  Its pause menu and its get box now say "Faded Letter" (a `getMessage` gives the box a line of its own); its icon,
+  look and description stay the game's until you state them ([item.md](item.md), `takes`).
 
 To remove the item, delete its folder: `rm -r data/items/practice-blade`.

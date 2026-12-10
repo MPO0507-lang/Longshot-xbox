@@ -1,5 +1,6 @@
-# A campaign of the tests' (test/takes.test.ts): two of the game's items taken over (made-up names), each stating one
-# thing only: the lamp its description, the note its icon. Nothing else of either may change.
+# A campaign of the tests' (test/takes.test.ts): three of the game's items taken over (made-up names), each stating one
+# thing only: the lamp its description, the note its icon, the torch its name (its get box then says the new name).
+# Nothing else of any may change.
 id = "test/fixture-takes"
 name = "Fixture: the game's items taken over"
 version = "0.1.0"

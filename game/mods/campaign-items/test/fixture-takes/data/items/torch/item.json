@@ -1,0 +1,8 @@
+{
+  "format": "flame.item/1",
+  "x-fixture": "Made up for the tests: the game's torch taken over for a new name alone; its get box says the new name (no getMessage stated), its description, icon and look stay the game's.",
+  "id": "torch",
+  "kind": "key",
+  "from": "Item_Test_Torch",
+  "tiers": [{ "id": "torch", "takes": "Item_Test_Torch", "name": "Ember Torch" }]
+}

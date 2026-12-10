@@ -313,7 +313,7 @@
         },
         "takes": {
           "$ref": "#/$defs/gameName",
-          "description": "The game's own item this tier takes over (Item_ZeldaLetter): the game's given and taken, with its enum, slot, use and get demo, and only what this tier states changed while the campaign is played: its name (the game's _Name label), description (_Caption, _GetCaption), getMessage (_GetMessage), icon, and its `model` as its look. A field left out keeps the game's. One tier takes over a game item. No mesh, actor, animations, effects or shot: the game draws it."
+          "description": "The game's own item this tier takes over (Item_ZeldaLetter): the game's given and taken, with its enum, slot, use and get demo, and only what this tier states changed while the campaign is played: its name (the game's _Name label, and _GetMessage too when no getMessage is stated), description (_Caption, _GetCaption), getMessage (_GetMessage), icon, and its `model` as its look. A field left out keeps the game's. One tier takes over a game item. No mesh, actor, animations, effects or shot: the game draws it."
         },
         "model": {
           "$ref": "#/$defs/tierModel"

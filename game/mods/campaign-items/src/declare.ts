@@ -60,8 +60,9 @@ const GUIDE = "LayoutMsg/ActionGuide_00.msbt";
  *  played. The game's actor (its icon, its look made a game model), its texts on the game's own labels (`name` on
  *  `<actor>_Name`, `description` on `_Caption` and `_GetCaption`, `getMessage` on `_GetMessage`: as `item()` writes an
  *  item's), its equip card's (the action guide's `Msg_` of its `guide`, and its `Title_` when it states a name). A
- *  field it leaves out keeps the game's: a tier for a new icon alone renames nothing. Its enum, slot, use and get demo
- *  stay the game's. */
+ *  stated `name` is also its get box's line when no `getMessage` is given (as a new item's: the box says the new name,
+ *  never the old one). A field it leaves out keeps the game's: a tier for a new icon alone renames nothing. Its enum,
+ *  slot, use and get demo stay the game's. */
 function takeOver(actor: string, tier: Tier): string {
   const look = tier.model ? gameModel(tier.id, tier.model) : undefined;
   if (look || tier.icon) changeActor({ actor, ...(look ? { model: look } : {}), ...(tier.icon ? { icon: tier.icon } : {}) });
@@ -70,7 +71,9 @@ function takeOver(actor: string, tier: Tier): string {
     text({ file: POUCH, label: `${actor}_Caption`, text: tier.description });
     text({ file: POUCH, label: `${actor}_GetCaption`, text: tier.description });
   }
-  if (tier.getMessage) text({ file: POUCH, label: `${actor}_GetMessage`, text: tier.getMessage });
+  // (the get box: its own line, else the new name; a tier that states neither keeps the game's line)
+  const got = tier.getMessage ?? (tier.unnamed ? undefined : tier.name);
+  if (got) text({ file: POUCH, label: `${actor}_GetMessage`, text: got });
   if (tier.guide) {
     if (!tier.unnamed) text({ file: GUIDE, label: `Title_${tier.guide.name}`, text: tier.name });
     text({ file: GUIDE, label: `Msg_${tier.guide.name}`, text: tier.guide.text });
