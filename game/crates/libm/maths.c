@@ -161,10 +161,12 @@ static const _Alignas(16) uint32_t probe_sum[2][4] = {
     {0x3f800000u, 0x3f800001u, 0x00400000u, 0x00c00000u},   /* nearest, no flush */
     {0x3f800000u, 0x3f800001u, 0x00000000u, 0x00800000u}};  /* nearest, FTZ and DAZ */
 
-static inline __attribute__((always_inline)) int controls_match(int fz) {
+static inline __attribute__((always_inline)) int controls_match(uint64_t fpcr) {
     __m128 sum = _mm_load_ps((const float *)probe_addend[0]);
     __asm__("addps %1, %0" : "+x"(sum) : "m"(*(const __m128 *)probe_addend[1]));
-    const __m128i same = _mm_cmpeq_epi32(_mm_castps_si128(sum), _mm_load_si128((const __m128i *)probe_sum[fz]));
+    /* fpcr is 0 or FZ (bit 24): shifted, it is the byte offset of the mode's row. */
+    const __m128i *const expected = (const __m128i *)((const char *)probe_sum + (fpcr >> 20));
+    const __m128i same = _mm_cmpeq_epi32(_mm_castps_si128(sum), _mm_load_si128(expected));
     return _mm_movemask_epi8(same) == 0xffff;
 }
 
@@ -172,53 +174,66 @@ static inline __attribute__((always_inline)) int controls_match(int fz) {
 enum { LM_CONTROLS = -1 };
 
 /* Inline into each entry so only that export's inputs, gates and kernel remain.
-   flush is FPCR.FZ. Every unary export declines on its argument bits alone:
+   fpcr is 0 or FZ alone. Every unary export declines on its argument bits alone:
    a scan of all 2^32 arguments in both modes found the kernels' NaN and
-   FZ-tiny results at exactly the arguments tested here. */
+   FZ-tiny results at exactly the arguments tested here.
+   Both modes run one path with no taken branch before the kernel: FZ enters
+   as data. As a float pattern FZ (bit 24) is twice the smallest normal, the
+   bound of the tiny gates, so those compare with fpcr itself; the other FZ
+   gates test the rare argument range first and the mode after it. */
+_Static_assert((UINT64_C(1) << 24) == 2 * 0x00800000u, "FZ is the float tiny bound");
 static inline __attribute__((always_inline))
-int eval_at(unsigned id, const Ctx *c, LibmOutput *o, int checked_trivial, int controls_set, int flush, int direct) {
+int eval_at(unsigned id, const Ctx *c, LibmOutput *o, int checked_trivial, int controls_set, uint64_t fpcr, int direct) {
+    const int flush = fpcr != 0;
     uint64_t *const out = o->values;
     const int inverse_cosine = id == LM_ACOS || id == LM_ACOSF;
     const int wide = id == LM_ACOS || id == LM_ROUND;
     const int pair = id == LM_ATAN2F || id == LM_POWF || id == LM_FMODF;
-    const int periodic = id == LM_SINF || id == LM_COSF || id == LM_SINCOSF || id == LM_TANF;
+    /* These five return an argument below twice the smallest normal unchanged. */
+    const int small_through = id == LM_ATANF || id == LM_SINF || id == LM_SINCOSF || id == LM_TANF || id == LM_ASINF;
     const uint64_t a = c->vreg[0][0], b = pair ? c->vreg[1][0] : 0;
     const uint64_t mask = wide ? INT64_MAX : INT32_MAX;
     const uint64_t normal = wide ? UINT64_C(0x0010000000000000) : 0x00800000u;
     const uint64_t inf = wide ? UINT64_C(0x7ff0000000000000) : 0x7f800000u;
     const uint64_t x = a & mask, y = pair ? b & INT32_MAX : 0;
-    if (inverse_cosine) {
+    if (small_through) {
+        /* Answered from fpcr (0, or the tiny bound under FZ) up to top. Doubling drops the
+           sign; counted from just past top, the declined arguments are one run from zero. */
+        const uint32_t top = id == LM_ASINF ? 0x3f800000u : id == LM_ATANF ? 0x7f800000u : 0x7f7fffffu;
+        const uint32_t past = 2 * top + 2;
+        if (__builtin_expect(2 * (uint32_t)a - past < 2 * (uint32_t)fpcr - past, 0)) {
+            if (x > top) return x > inf ? LM_NAN_INPUT : LM_NAN_OUTPUT;
+            return x && x < normal ? LM_SUBNORMAL_INPUT : LM_TINY_OUTPUT;
+        }
+    } else if (inverse_cosine) {
         const uint64_t one = wide ? UINT64_C(0x3ff0000000000000) : 0x3f800000u;
         if (x > one) return x > inf ? LM_NAN_INPUT : LM_NAN_OUTPUT;
         if ((!checked_trivial || id == LM_ACOSF) && x == one) return LM_TRIVIAL;
-    } else if (id == LM_ASINF) {
-        if (x > 0x3f800000u) return x > inf ? LM_NAN_INPUT : LM_NAN_OUTPUT;
     } else if (id == LM_LOGF || id == LM_LOG2F || id == LM_LOG10F) {
         if ((uint32_t)a > inf) {
             if (x > inf) return LM_NAN_INPUT;
             if (x) return flush && x < normal ? LM_SUBNORMAL_INPUT : LM_NAN_OUTPUT;
         }
-    } else if (periodic) {
+    } else if (id == LM_COSF) {
         if (x >= inf) return x > inf ? LM_NAN_INPUT : LM_NAN_OUTPUT;
     } else if (x > inf || y > inf) {
         return LM_NAN_INPUT;
     }
     if (!checked_trivial && !inverse_cosine && trivial(id, a, (uint32_t)b)) return LM_TRIVIAL;
-    if (id == LM_ATANF || id == LM_SINF || id == LM_SINCOSF || id == LM_TANF || id == LM_ASINF) {
-        /* Each returns an argument this small unchanged, and no larger one gives a tiny result. */
-        if (flush && x < 2 * normal) return x && x < normal ? LM_SUBNORMAL_INPUT : LM_TINY_OUTPUT;
-    } else if (flush && ((x && x < normal) || (y && y < normal))) {
-        return LM_SUBNORMAL_INPUT;
+    if (!small_through && __builtin_expect((x - 1 < normal - 1) | (pair && y - 1 < normal - 1), 0) && flush) {
+        return LM_SUBNORMAL_INPUT;      /* a subnormal that is not zero */
     }
 
     /* The first arguments whose result is below twice the smallest normal. */
-    if (flush && ((id == LM_EXPF && (uint32_t)a >= 0xc2ad496cu) ||     /* near -86.6 */
-                  (id == LM_EXP2F && (uint32_t)a >= 0xc2fa0001u)))    /* below -125 */
+    if (__builtin_expect((id == LM_EXPF && (uint32_t)a >= 0xc2ad496cu) ||      /* near -86.6 */
+                         (id == LM_EXP2F && (uint32_t)a >= 0xc2fa0001u), 0) && /* below -125 */
+        flush)
         return LM_TINY_OUTPUT;
 
     if (id == LM_ROUND) {
         const uint64_t rounded = round_bits(a);
-        if (flush && !(rounded & INT64_MAX)) return LM_TINY_OUTPUT;
+        /* A zero result under FZ: both terms are zero only then. */
+        if (!((rounded & INT64_MAX) | (fpcr ^ (UINT64_C(1) << 24)))) return LM_TINY_OUTPUT;
         out[0] = rounded;
         out[1] = 0;
         return LM_ANSWER;
@@ -227,7 +242,7 @@ int eval_at(unsigned id, const Ctx *c, LibmOutput *o, int checked_trivial, int c
         const uint32_t remainder = libm_mu_fmodf_bits((uint32_t)a, (uint32_t)b);
         const uint32_t magnitude = remainder & INT32_MAX;
         if (magnitude > inf) return LM_NAN_OUTPUT;
-        if (flush && magnitude < 2 * normal) return LM_TINY_OUTPUT;
+        if (magnitude < c->fpcr) return LM_TINY_OUTPUT;
         out[0] = remainder;
         out[1] = 0;
         return LM_ANSWER;
@@ -242,7 +257,7 @@ int eval_at(unsigned id, const Ctx *c, LibmOutput *o, int checked_trivial, int c
         const int why = resolve_pair(c, o);
         if (why != LM_ANSWER) return why;
     }
-    if (!controls_set && __builtin_expect(!controls_match(flush), 0)) return LM_CONTROLS;
+    if (!controls_set && __builtin_expect(!controls_match(fpcr), 0)) return LM_CONTROLS;
     uint64_t result = 0, second = 0;
     if (wide) {
         double arg, value;
@@ -264,25 +279,18 @@ int eval_at(unsigned id, const Ctx *c, LibmOutput *o, int checked_trivial, int c
     if (pair) {
         const uint64_t magnitude = result & mask;
         if (magnitude > inf) return LM_NAN_OUTPUT;
-        if (flush && magnitude < 2 * normal) return LM_TINY_OUTPUT;
+        if (magnitude < c->fpcr) return LM_TINY_OUTPUT;
     }
     out[0] = result;
     out[1] = second;
     return LM_ANSWER;
 }
 
-/* An entry takes each FZ mode down its own path. The shared callers keep one. */
 static inline __attribute__((always_inline))
-int eval(unsigned id, const Ctx *c, LibmOutput *out, int checked_trivial, int controls_set, int split) {
+int eval(unsigned id, const Ctx *c, LibmOutput *out, int checked_trivial, int controls_set, int direct) {
     const uint64_t fpcr = c->fpcr;
-    const uint64_t fz = UINT64_C(1) << 24;
-    if (split) {
-        if (!fpcr) return eval_at(id, c, out, checked_trivial, controls_set, 0, 1);
-        if (fpcr == fz) return eval_at(id, c, out, checked_trivial, controls_set, 1, 1);
-        return LM_FPCR;
-    }
-    if (fpcr & ~fz) return LM_FPCR;
-    return eval_at(id, c, out, checked_trivial, controls_set, fpcr != 0, 0);
+    if (fpcr & ~(UINT64_C(1) << 24)) return LM_FPCR;
+    return eval_at(id, c, out, checked_trivial, controls_set, fpcr, direct);
 }
 
 /* Published before the lift's enable byte. Fold CPU support into the byte the C entry already tests. */
@@ -298,9 +306,9 @@ void ls_libm_set_path(int diagnostics, int supported) {
 }
 
 static inline __attribute__((always_inline))
-int prepare(unsigned id, const Ctx *c, LibmOutput *out, int checked_trivial, int controls_set, int split) {
-    const int why = eval(id, c, out, checked_trivial, controls_set, split);
-    if (why != LM_ANSWER || id != LM_SINCOSF || split) return why;
+int prepare(unsigned id, const Ctx *c, LibmOutput *out, int checked_trivial, int controls_set, int direct) {
+    const int why = eval(id, c, out, checked_trivial, controls_set, direct);
+    if (why != LM_ANSWER || id != LM_SINCOSF || direct) return why;
     return resolve_pair(c, out);
 }
 

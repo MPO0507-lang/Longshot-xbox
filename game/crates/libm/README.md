@@ -6,33 +6,33 @@ The Rust builder resolves the wired SDK maths exports listed in `host/sdk_maths.
 
 The builder emits each selected entry hook when it lifts the SDK. The switch is read later at startup. The wired entries still load the enable byte and branch with `HOS_NATIVE_LIBM=0`. The paired kit measured 0.014 to 0.029 ns per call for the disabled branch over the empty loop with clean host FP flags. Unwired SDK functions run their lifted bodies without an enable-byte check. The crate also builds unwired candidates for `fmodf` and `round`. Both operate on the argument bits and leave MXCSR untouched.
 
-The C entries require x86-64-v3 and accept FPCR zero or FZ alone. A game thread's MXCSR follows FPCR.FZ (`a64_fpn_mxcsr`), which is the word the kernels need, so an entry runs its kernel as the thread is. It writes no MXCSR control bit there and leaves raised the exception flags the kernel raises, as lifted float code does. Nothing reads the host's flags: FPSR is guest state (`sem::sys`). The entry doesn't read MXCSR either. On a Ryzen 9 5900X, `stmxcsr` and the load of its slot took about 19 cycles, more than most of these kernels. One packed add of constants shows the three controls a result depends on: the rounding mode, FTZ and DAZ. Under any other controls the entry reads MXCSR, runs the call again at the word the kernel needs and puts the caller's word back with the probe's flags added. The probe raises the precision flag and, by mode, the denormal or the underflow flag. A thread with one of those three exceptions unmasked would trap in it, as it would in lifted float code. The Rust lift leaves cumulative FPSR flags unchanged, so each entry preserves the incoming FPSR. The entries decline NaNs, FZ subnormal inputs, and FZ results smaller in magnitude than twice the smallest normal (including zero and the entire bottom normal binade). This covers the tiny-before-rounding boundary where the Arm and lift can disagree. Each one-argument float export decides all of this on its argument bits before the kernel runs. Over all 2³² arguments in both modes, the kernels' NaN and tiny results fall on exactly the arguments the entry tests. `powf` and `atan2f` test their results. They also decline the cheap shortcuts for powers with exponent ±1, logs of 1, inverse cosine at ±1 and `atan2f` with a zero first argument.
+The C entries require x86-64-v3 and accept FPCR zero or FZ alone. A game thread's MXCSR follows FPCR.FZ (`a64_fpn_mxcsr`), which is the word the kernels need, so an entry runs its kernel as the thread is. It writes no MXCSR control bit there and leaves raised the exception flags the kernel raises, as lifted float code does. Nothing reads the host's flags: FPSR is guest state (`sem::sys`). The entry doesn't read MXCSR either. On a Ryzen 9 5900X, `stmxcsr` and the load of its slot took about 19 cycles, more than most of these kernels. One packed add of constants shows the three controls a result depends on: the rounding mode, FTZ and DAZ. Under any other controls the entry reads MXCSR, runs the call again at the word the kernel needs and puts the caller's word back with the probe's flags added. The probe raises the precision flag and, by mode, the denormal or the underflow flag. A thread with one of those three exceptions unmasked would trap in it, as it would in lifted float code. The Rust lift leaves cumulative FPSR flags unchanged, so each entry preserves the incoming FPSR. The entries decline NaNs, FZ subnormal inputs, and FZ results smaller in magnitude than twice the smallest normal (including zero and the entire bottom normal binade). This covers the tiny-before-rounding boundary where the Arm and lift can disagree. Each one-argument float export decides all of this on its argument bits before the kernel runs. Both FZ modes run the same path, with no taken branch before the kernel: FPCR enters the gates and the probe's compare as data. Over all 2³² arguments in both modes, the kernels' NaN and tiny results fall on exactly the arguments the entry tests. `powf` and `atan2f` test their results. They also decline the cheap shortcuts for powers with exponent ±1, logs of 1, inverse cosine at ±1 and `atan2f` with a zero first argument.
 
 **Patched code.** The wired routines and their internal callees live in the SDK module (`sdk`). The build accepts ExeFS patches only for main's build id and checks that each write falls inside main (`game_files::patches`). It also ignores a mod's replacement `sdk` (`game_files::modules`). This confines the build's patch ranges to main, so the SDK hooks require no patch check. The builder places entry hooks on the SDK's own exports (`edits::entry_hooks::MODULE`). When a mod redirects a call in main, that call bypasses the original SDK export and any native hook on it.
 
 ## Entry selection
 
-The paired kit measured the kernel through the direct C entry against main's lift at `0ffba5481`. The table gives main / ours in nanoseconds per answered call on ordinary finite inputs with clean host FP flags. The numbers are medians of three trials on one pinned core, each with 51 rounds and 128 repeats.
+The paired kit measured the kernel through the direct C entry against main's lift at `0ffba5481`. The table gives main / ours in nanoseconds per answered call on ordinary finite inputs with clean host FP flags. The numbers are medians of five runs on one pinned core, each with 51 rounds and 128 repeats. A run's arms share an offset of up to 0.4 ns that changes from run to run, so compare main and ours within a table, not across tables.
 
 | SDK export | FZ off | FZ on | Entry decision |
 |---|---:|---:|---|
-| `powf` | 26.88 / 9.26 | 26.88 / 9.65 | wired |
-| `expf` | 24.50 / 6.46 | 24.43 / 6.58 | wired |
-| `exp2f` | 7.08 / 6.27 | 7.09 / 6.41 | wired |
-| `sinf` | 22.46 / 6.89 | 22.46 / 6.90 | left unwired with open stack-residue leads |
-| `cosf` | 11.80 / 6.78 | 11.79 / 6.91 | left unwired, 1.74× faster with FZ off and not yet probed for stack residue |
-| `sincosf` | 16.95 / 14.81 | 16.96 / 15.84 | left unwired with an open stack-residue lead |
-| `acos` | 12.14 / 6.26 | 12.14 / 6.42 | wired |
-| `acosf` | 4.98 / 6.08 | 4.98 / 6.11 | slower (6.08 against 4.98 with FZ off), left unwired |
-| `atan2f` | 31.80 / 13.73 | 31.80 / 13.90 | left unwired because a later routine reads four bytes of stack residue |
-| `logf` | 16.94 / 6.40 | 16.94 / 6.40 | wired |
-| `log2f` | 25.93 / 6.56 | 25.93 / 6.46 | wired |
-| `log10f` | 24.75 / 7.41 | 24.75 / 7.49 | wired |
-| `atanf` | 20.53 / 6.41 | 20.53 / 6.41 | left unwired, 3.20× faster with FZ off and not yet probed for stack residue |
-| `tanf` | 6.47 / 6.51 | 6.46 / 6.40 | level (6.51 against 6.47 with FZ off), left unwired |
-| `asinf` | 16.96 / 6.42 | 16.95 / 6.42 | wired |
-| `fmodf` | 19.15 / 5.41 | 16.55 / 5.89 | no entry hook yet |
-| `round` | 7.29 / 2.57 | 7.29 / 2.42 | no entry hook yet |
+| `powf` | 26.48 / 7.80 | 26.48 / 7.80 | wired |
+| `expf` | 24.47 / 3.49 | 24.45 / 3.49 | wired |
+| `exp2f` | 6.99 / 3.01 | 6.96 / 3.01 | wired |
+| `sinf` | 22.47 / 3.87 | 22.47 / 3.87 | left unwired with open stack-residue leads |
+| `cosf` | 11.81 / 3.88 | 11.81 / 3.88 | left unwired, 3.04× faster with FZ off and not yet probed for stack residue |
+| `sincosf` | 17.16 / 9.34 | 17.14 / 9.35 | left unwired with an open stack-residue lead |
+| `acos` | 12.16 / 4.87 | 12.16 / 4.87 | wired |
+| `acosf` | 4.99 / 3.47 | 4.99 / 3.47 | left unwired; 1.44× faster since the control probe (6.08 against 4.98 before it) |
+| `atan2f` | 31.81 / 12.87 | 31.81 / 12.88 | left unwired because a later routine reads four bytes of stack residue |
+| `logf` | 16.95 / 3.48 | 16.95 / 3.48 | wired |
+| `log2f` | 25.94 / 3.01 | 25.94 / 3.01 | wired |
+| `log10f` | 24.76 / 5.72 | 24.76 / 5.72 | wired |
+| `atanf` | 20.54 / 3.88 | 20.54 / 3.88 | left unwired, 5.29× faster with FZ off and not yet probed for stack residue |
+| `tanf` | 6.42 / 3.49 | 6.41 / 3.49 | left unwired; 1.84× faster since the control probe (6.51 against 6.47 before it) |
+| `asinf` | 16.96 / 2.87 | 16.97 / 2.90 | wired |
+| `fmodf` | 20.54 / 5.17 | 17.74 / 5.17 | no entry hook yet |
+| `round` | 7.29 / 2.23 | 7.29 / 2.17 | no entry hook yet |
 
 Before #2235, an in-game A/B at a 60 fps cap measured 0.53 % less process CPU time with the six hooks wired at the time (`powf`, `expf`, `acos`, `log2f`, `log10f`, `tanf`). The test ran three times per side, with A/A noise of about ±1 %. The December 6, 2026 in-game check found zero mismatches after a few minutes each in child Market and child Kakariko with every native switch at `check`. The earlier timed path wrote MXCSR twice per answer. No Intel CPU has been measured yet.
 
