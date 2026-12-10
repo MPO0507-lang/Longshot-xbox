@@ -89,6 +89,9 @@ void cmd_fast_begin_recording() {}
 void desc_span_fast_begin_recording() {}
 void ubo_ssbo_fast_begin_recording() {}
 void span_heat_plain_begin_recording() {}
+// (RX_VK_MIRROR_OFF_FAST: draw_begin_recording resets the in-place note from the published state; neither is read here)
+[[maybe_unused]] std::atomic<bool> g_mirror_off_fast_active{false};
+[[maybe_unused]] thread_local bool tl_mirror_off_in_place_noted = true;
 void draw_overhead_lean_begin_recording() {}
 void push_words_bulk_begin_recording() {}
 void mesh_conv_begin_recording() {}   // (vk_draw.cpp: RX_VK_MESH_CONV read for the recording)
