@@ -14,6 +14,7 @@ game-core.workspace = true
 animation.workspace = true
 cloth.workspace = true
 bounds.workspace = true
+glue.workspace = true
 occ-raster.workspace = true
 physics.workspace = true
 game-sites.workspace = true

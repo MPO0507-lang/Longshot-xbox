@@ -193,6 +193,7 @@ pub extern "C" fn game_shutdown() {
     bounds::end();
     // (HOS_CLOTH_DECLINES: the cloth's last counts in the log)
     cloth::end();
+    glue::end();
     // (HOS_NATIVE_OCC_RASTER=check: the compares' last counts in the log)
     occ_raster::end();
     // (HOS_NATIVE_PHYSICS: the physics pieces' last counts and the reasons calls ran lifted, in the log)

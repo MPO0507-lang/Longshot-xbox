@@ -93,6 +93,7 @@ where things are.
 | `crates/animation` | The skeletal animation maths on host kernels (`HOS_NATIVE_ANIMATION`): the kernels' C (`kernels/`, written from [specs](../docs/dev/reference/native-animation/README.md)) and the hooks on the `animation.*` sites |
 | `crates/bounds` | Native model boxes, bounding spheres and transform rotation ([specs](../docs/dev/reference/native-bounds/README.md)) |
 | `crates/cloth` | The Havok cloth on host kernels (`HOS_NATIVE_CLOTH`): the kernels' C++ (`kernels/`, written from [specs](../docs/dev/reference/native-cloth/README.md)) and the hooks on the `cloth.*` sites |
+| `crates/glue` | Native physics geometry kernels (`HOS_NATIVE_GLUE`, none wired since #2235) and the offline cloth damping kernel, written from [specs](../docs/dev/reference/native-glue/README.md) |
 | [`crates/native-hook`](crates/native-hook/README.md) | Shared runtime support for native hooks |
 | [`crates/native-build`](crates/native-build/README.md) | Compiler and CPU target selection for native kernels |
 | `crates/occ-raster` | The software occlusion rasterizer and Hi-Z pyramid (f_808226e0) on host code (`HOS_NATIVE_OCC_RASTER`): an AVX2 / scalar kernel that gives the game's bits, and the hook on the `occ.raster` site |

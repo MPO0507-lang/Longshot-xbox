@@ -39,6 +39,7 @@ members = [
     "game/crates/animation",
     "game/crates/bounds",
     "game/crates/cloth",
+    "game/crates/glue",
     "game/crates/native-hook",
     "game/crates/native-build",
     "game/crates/occ-raster",
@@ -135,6 +136,7 @@ game-core = { path = "game/crates/game-core" }
 animation = { path = "game/crates/animation" }
 bounds = { path = "game/crates/bounds" }
 cloth = { path = "game/crates/cloth" }
+glue = { path = "game/crates/glue" }
 native-hook = { path = "game/crates/native-hook" }
 native-build = { path = "game/crates/native-build" }
 occ-raster = { path = "game/crates/occ-raster" }

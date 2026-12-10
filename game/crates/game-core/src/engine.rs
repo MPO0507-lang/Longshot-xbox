@@ -219,6 +219,7 @@ fn features() -> Vec<EngineCallback> {
     v.extend(bounds::callbacks().into_iter().map(|(site, f)| rust(site, f)));
     // ---- the Havok cloth on host kernels (HOS_NATIVE_CLOTH: none when it is 0; check mode's compares with it) ----
     v.extend(cloth::callbacks().into_iter().map(|(site, f)| rust(site, f)));
+    v.extend(glue::callbacks().into_iter().map(|(site, handler)| EngineCallback { site, handler }));
     // ---- the software occlusion rasterizer on host code (HOS_NATIVE_OCC_RASTER: none when it is 0) ----
     v.extend(occ_raster::callbacks().into_iter().map(|(site, f)| rust(site, f)));
     // ---- the skeletal animation maths on host kernels (HOS_NATIVE_ANIMATION: none when it is 0) ----

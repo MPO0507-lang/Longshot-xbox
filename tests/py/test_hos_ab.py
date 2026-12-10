@@ -36,6 +36,8 @@ WIRED = {
     "HOS_NATIVE_AUDIO_DSP": "host/nn_audio.c",
     # (read when a native-bounds hook enters in on mode; a zero lets the lifted routine run)
     "HOS_NATIVE_BOUNDS": "game/crates/bounds/src/lib.rs",
+    # Enabled glue pieces keep no state between native answers. Check mode's observers skip the A/B reader.
+    "HOS_NATIVE_GLUE": "game/crates/glue/src/lib.rs",
     "HOS_NATIVE_OCC_RASTER": "game/crates/occ-raster/src/lib.rs",
     # (its byte bound (hos_ab_bind), read by the lifted code's wrapper at each call of a physics piece; a call is answered
     # alone, the host kernel giving the lifted routine's exact bytes, and nothing is kept between two calls)
