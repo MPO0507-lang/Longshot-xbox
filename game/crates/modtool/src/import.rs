@@ -394,7 +394,24 @@ mod tests {
         assert!(s.path().join("mods/.local~grass.importing/keep").is_file());
     }
 
-    /// A copy that fails its check (here, a source file gone after conversion) leaves the folder that was there.
+    /// A copy that goes through but fails its check (folders deeper than the profile's walk takes) leaves the folder
+    /// that was there, and nothing beside it.
+    #[test]
+    fn a_copy_that_fails_its_check_keeps_what_was_there() {
+        let s = Scratch::new("import-deep-check");
+        let deep = (0..=crate::files::DEPTH_MAX).map(|i| format!("d{i}")).collect::<Vec<_>>().join("/");
+        s.write(&format!("src/romfs/{deep}/a.bin"), "new");
+        s.write("mods/local~src/romfs/a.bin", "old");
+        let to = s.path().join("mods/local~src");
+        let c = convert(&s.path().join("src"), None).unwrap();
+        let e = c.write(&to).unwrap_err();
+        assert!(e.text.contains("deeper"), "{e:?}");
+        assert_eq!(std::fs::read(to.join("romfs/a.bin")).unwrap(), b"old");
+        let left: Vec<_> = std::fs::read_dir(s.path().join("mods")).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, ["local~src"]);
+    }
+
+    /// A copy that fails (here, a source file gone after conversion) leaves the folder that was there.
     #[test]
     fn a_failed_import_keeps_what_was_there() {
         let s = Scratch::new("import-failed");

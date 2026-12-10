@@ -1415,18 +1415,28 @@ fn delete_own(dir: &Path, rel: &str) -> Result<(), OpError> {
     std::fs::remove_dir_all(&at).map_err(fail)
 }
 
-/// `p` and everything under it made writable (never through a link): a read-only file stops Windows removing its
-/// folder.
+/// `p` and everything under it made removable (never through a link): on Windows the read-only attribute cleared (a
+/// read-only file stops its folder's removal); on Unix only the owner's write bit added to folders (what removing
+/// their files needs), a file's own mode left as it is (a hard link to it outside the mod keeps its permissions).
 pub(crate) fn writable(p: &Path) {
     let Ok(m) = std::fs::symlink_metadata(p) else { return };
     if m.is_symlink() {
         return;
     }
     let mut perm = m.permissions();
+    #[cfg(windows)]
     if perm.readonly() {
         #[allow(clippy::permissions_set_readonly_false)]
         perm.set_readonly(false);
         let _ = std::fs::set_permissions(p, perm);
+    }
+    #[cfg(unix)]
+    if m.is_dir() {
+        use std::os::unix::fs::PermissionsExt as _;
+        if perm.mode() & 0o200 == 0 {
+            perm.set_mode(perm.mode() | 0o200);
+            let _ = std::fs::set_permissions(p, perm);
+        }
     }
     if m.is_dir() {
         for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
