@@ -101,3 +101,19 @@ they are disposable.
   ([maps](../../campaign-maps/README.md)).
 - Once the playthrough is in play at the arrival, the submod sets the campaign flag `:start.begun`, and the NPCs
   spawn after it ([NPCs tutorial](../../campaign-npcs/docs/tutorial.md)).
+- **Begin in one of the game's own maps**, adult, with a bottle (a campaign with no map of its own, or one that opens
+  in Hyrule as the game draws it): write the start as below (version 2), start a new game, and once the game's
+  opening is over Link is made adult, taken to the village by the game's own travel and given the bottle, once.
+  The start position's name is the game map's own (left out: its first entrance).
+
+  ```json
+  {
+    "format": "flame.start/2",
+    "skip": ["Opening_Introduction", "Opening_LoadingKokiriForest"],
+    "arrive": "KakarikoVillage",
+    "age": "adult",
+    "gives": [{ "item": "Item_Bottle" }]
+  }
+  ```
+
+  Every field: [start.md](start.md) ("In one of the game's maps").

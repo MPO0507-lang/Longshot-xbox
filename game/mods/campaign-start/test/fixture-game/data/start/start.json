@@ -1,0 +1,7 @@
+{
+  "format": "flame.start/2",
+  "x-why": "A start that begins in one of the game's own maps (TestHarbour, a made-up name) at one of its start positions, Link made adult and given a bottle and 50 rupees: no map of the campaign's, so no maps mod.",
+  "arrive": "TestHarbour:StartPos_Dock",
+  "age": "adult",
+  "gives": [{ "item": "Item_Bottle" }, { "rupees": 50 }]
+}

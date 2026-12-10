@@ -1,25 +1,83 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://longshot.magicbean.dev/schemas/campaign/start.schema.json",
-  "title": "flame.start/1",
-  "description": "How a new game of the campaign starts: the game's one-shot events it skips, the campaign's map and arrival it begins at. game/mods/campaign-start/docs/start.md",
+  "title": "flame.start/2",
+  "description": "How a new game of the campaign starts: the game's one-shot events it skips, the map and arrival it begins at (the campaign's, or one of the game's own), Link's age and what he is given. game/mods/campaign-start/docs/start.md",
   "type": "object",
-  "required": ["format"],
-  "patternProperties": { "^x-": {} },
+  "required": [
+    "format"
+  ],
+  "patternProperties": {
+    "^x-": {}
+  },
   "additionalProperties": false,
   "properties": {
-    "$schema": { "type": "string" },
-    "format": { "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?start/1$", "description": "The structure and its version, a prefix before it or not: \"start/1\", the toolbox's \"flame.start/1\", or the campaign's own prefix (its data/campaign/campaign.json)" },
+    "$schema": {
+      "type": "string"
+    },
+    "format": {
+      "type": "string",
+      "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?start/[12]$",
+      "description": "The structure and its version, a prefix before it or not: \"start/2\", the toolbox's \"flame.start/2\", or the campaign's own prefix (its data/campaign/campaign.json); a version 1 file reads the same"
+    },
     "skip": {
       "type": "array",
       "maxItems": 16,
       "uniqueItems": true,
-      "items": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,78}$" }
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z][A-Za-z0-9_]{0,78}$"
+      }
     },
     "arrive": {
-      "description": "Where a new game begins: <map id>:<arrival point>, as an exit names it (emberfall:Gate)",
+      "description": "Where a new game begins: <map id>:<arrival point>, as an exit names it (emberfall:Gate); or one of the game's maps by its name and one of its start positions (KakarikoVillage:StartPos_Gate; none: its first entrance)",
       "type": "string",
-      "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*:[A-Za-z][A-Za-z0-9_]*$"
+      "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*:[A-Za-z][A-Za-z0-9_]*|[A-Z][A-Za-z0-9]*(_[A-Za-z0-9]+)*(:[A-Za-z][A-Za-z0-9_]{0,63})?)$"
+    },
+    "age": {
+      "description": "Link's age as the playthrough begins (the game's own age switch)",
+      "enum": [
+        "child",
+        "adult"
+      ]
+    },
+    "gives": {
+      "description": "What Link is given as the playthrough begins, once",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "item": {
+            "type": "string",
+            "description": "An item of the game's by its name (Item_Bottle) or a tier of the campaign's by its id"
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 99
+          },
+          "rupees": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 999
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "item"
+            ]
+          },
+          {
+            "required": [
+              "rupees"
+            ]
+          }
+        ]
+      }
     },
     "hour": {
       "description": "The hour a new playthrough begins at, 0 up to 24, not 24 itself (9.5 half past nine): the game's clock set once, under its first load's screen",
@@ -32,10 +90,30 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "begin": { "description": "Seconds of play before the playthrough begins (2)", "type": "number", "minimum": 0, "maximum": 60 },
-        "tries": { "description": "Travels to the arrival tried when the game opened a new game elsewhere (5)", "type": "integer", "minimum": 1, "maximum": 20 },
-        "hour": { "description": "Seconds the first load is held for the hour at most (4); the game lets a hold go after 10", "type": "number", "minimum": 0, "maximum": 10 },
-        "arrive": { "description": "Seconds a travel to the arrival waits for its map (30)", "type": "number", "minimum": 1, "maximum": 120 }
+        "begin": {
+          "description": "Seconds of play before the playthrough begins (2)",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 60
+        },
+        "tries": {
+          "description": "Travels to the arrival tried when the game opened a new game elsewhere (5)",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        },
+        "hour": {
+          "description": "Seconds the first load is held for the hour at most (4); the game lets a hold go after 10",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10
+        },
+        "arrive": {
+          "description": "Seconds a travel to the arrival waits for its map (30)",
+          "type": "number",
+          "minimum": 1,
+          "maximum": 120
+        }
       }
     }
   }

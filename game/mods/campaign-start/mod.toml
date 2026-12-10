@@ -17,8 +17,8 @@ api = "0.1"
 runtime = "js"
 anchor = "data"
 entry = "src/main.ts"
-permissions = ["state.read", "state.write", "storage"]
-dependencies = ["? system/campaign-flags >= 0.1.0", "? system/campaign-maps >= 0.1.0"]
+permissions = ["items.grant", "state.read", "state.write", "storage"]
+dependencies = ["? system/campaign-flags >= 0.1.0", "? system/campaign-items >= 0.1.0", "? system/campaign-maps >= 0.1.0"]
 multiplayer = "all"
 system = { enabled = "with-mods", required = false }
 

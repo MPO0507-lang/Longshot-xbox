@@ -16,6 +16,9 @@ played. With no such file it skips nothing and takes Link nowhere; with no campa
   mod that does not answer) the beginning waits: nothing is said or set.
 - **The hour**: the start's `hour`, set once under a new playthrough's first load (the loading screen held, 4 s at
   most), or as it begins.
+- **In one of the game's maps, an age, gifts** (start/2): `arrive` may name one of the game's own maps and a start
+  position of it (the game's travel takes Link there after the game's own opening: no maps mod), `age` switches Link
+  first (`player.setAge`), and `gives` are given once as the playthrough begins (`items.grant`, `player.set`).
 
 ## Works alone / with
 
@@ -24,7 +27,8 @@ reaches a missing one is off, said once in its log.
 
 | Sibling | What it adds | Without it |
 |---|---|---|
-| none (truly alone) | The start's `skip` events handed to the game; a start with no `arrive` needs nothing else | - |
+| none (truly alone) | The start's `skip` events handed to the game; a start with no `arrive`, or one in a game map, and its `age` and game items given need nothing else | - |
+| **items** | A tier of the campaign's in the start's `gives` | Refused, naming the field and the mod to add (the game's items need no items mod) |
 | **flags** | `:start.begun` kept with the playthrough: the beginning happens once, and a loaded save stays where it was saved | The beginning is kept nowhere: it plays again at each load (Link taken to the arrival, the clock set to `hour`), said once: `start: no flags mod keeps the beginning: it plays again at each load`. What waits for the beginning in other mods (the NPCs) does not wait |
 | **maps** | The campaign's maps: the start's map is the one a new game loads, `arrive` is checked against its arrival points, and its game name is the maps' own rule (`mapName`, from the maps' shared code) | The game's own start. A start that names an `arrive` is refused, naming the field and the mod to add: `start/start.json at arrive: asks for an arrival in the campaign map "<map>": the maps mod (<id>) is not in this game`; one with only `skip` plays as before |
 
