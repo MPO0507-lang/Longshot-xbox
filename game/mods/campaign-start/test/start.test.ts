@@ -5,7 +5,7 @@ import type { AddedFakeMod, FakeGame, Tests } from "longshot/testing";
 
 import type { Json } from "@longshot/campaign-lib/data/read";
 import { BEGIN_AFTER, atHour, beginningDue, mapName } from "../src/runtime.ts";
-import { readStartFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/start/start.js";
+import { readStartFile, waitsOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/start/start.js";
 import opening from "./model/start/skip-opening.json" with { type: "json" };
 import { FLAGS, inCampaign, started } from "./campaign.ts";
 
@@ -102,11 +102,27 @@ export default inCampaign({
     assert.deepEqual(f([]).skip, []);
   },
 
-  "start: the arrival is a map and its arrival point": (_game: FakeGame, assert) => {
+  "start: the arrival is a map and its arrival point": async (game: FakeGame, assert) => {
+    // (an arrival asks for the maps mod: the campaign's is in this game once it has started)
+    await game.start();
     const f = (arrive: Json) => readStartFile("x.json", { format: "flame.start/1", arrive });
     assert.deepEqual(f("cinder-hall:Door").arrive, { map: "cinder-hall", start: "Door" });
     assert.throws(() => f("emberfall"), /arrive/, "a map without its arrival");
     assert.equal(readStartFile("x.json", { format: "flame.start/1" }).arrive, undefined, "none: where the game puts him");
+  },
+
+  "start: the beginning's waits are the file's, each optional, the mod's own where it names none": (_game: FakeGame, assert) => {
+    const f = (waits?: Json) => readStartFile("x.json", { format: "start/1", ...(waits === undefined ? {} : { waits }) });
+    assert.equal(f().waits, undefined);
+    assert.deepEqual(waitsOf(f()), { begin: 2, tries: 5, hour: 4, arrive: 30 }, "today's waits");
+    assert.deepEqual(waitsOf(f({ begin: 0.5, tries: 2 })), { begin: 0.5, tries: 2, hour: 4, arrive: 30 });
+    assert.deepEqual(waitsOf(f({ hour: 8, arrive: 60 })), { begin: 2, tries: 5, hour: 8, arrive: 60 });
+    assert.throws(() => f({ tries: 0 }), /x\.json at waits\.tries/);
+    assert.throws(() => f({ tries: 1.5 }), /waits\.tries/);
+    assert.throws(() => f({ hour: 11 }), /waits\.hour/, "the game lets a hold go after 10 s");
+    assert.throws(() => f({ wait: 1 }), /has no field "wait"/);
+    assert.ok(beginningDue({ mode: "play", loading: false }, false, 0.5, 0.5), "a start's own wait");
+    assert.ok(!beginningDue({ mode: "play", loading: false }, false, 0.5), "the default: 2 s");
   },
 
   "the beginning is due once a playthrough is in play, and only once": (_game: FakeGame, assert) => {

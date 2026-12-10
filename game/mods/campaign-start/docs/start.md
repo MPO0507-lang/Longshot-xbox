@@ -24,6 +24,12 @@ the arrival point `Gate`, at nine in the morning. In a campaign of your own, `ar
 | `arrive` | `"<map>:<arrival>"` | none | Where a new game begins: one of the campaign's maps (`data/maps/<id>`) and an arrival point of its scene. The maps mod checks it against the maps' arrival points as the game starts |
 | `hour` | 0 up to 24, not 24 itself (`9.5`: half past nine) | the game's | The hour a new playthrough begins at: the game's clock set once, under its first load's screen (held with `game.holdMap` until the clock is there), so the start's map fades in at that hour. Flame of Hope begins at 9, the morning its maps are lit for |
 
+| `waits` | object, each field optional | the values beside | The beginning's waits, for a campaign whose opening needs others: `begin` (seconds of play before the playthrough begins, 0 to 60: `2`), `tries` (travels to the arrival tried when the game opened a new game elsewhere, 1 to 20: `5`), `hour` (seconds the first load is held for the hour at most, 0 to 10, the game lets a hold go after 10: `4`), `arrive` (seconds a travel waits for its map, 1 to 120: `30`) |
+
+`arrive` asks for the maps mod (it makes the campaign's maps): in a game without it a start that names an arrival
+is refused, naming the field and the mod to add. Without the flags mod the beginning is kept nowhere and plays again
+at each load. The mod's [README](../README.md) has the table.
+
 ## What the systems do with it
 
 | Part | Status |
@@ -50,4 +56,5 @@ opening's two are the ones Longshot's Skip opening skips.
 
 ## Versions
 
-- **1** (2026-11-30): the first; `arrive` added the same day (optional: files without it read as before).
+- **1** (2026-11-30): the first; `arrive` added the same day (optional: files without it read as before). `waits`
+  added 2026-12-10 (optional: the waits that were the mod's constants, the same values where it is left out).

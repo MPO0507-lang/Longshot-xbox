@@ -5,6 +5,8 @@
 # arrival when the game did not open it there, then sets the campaign flag :start.begun. Its shared code
 # (game/campaign-lib/src/start/: the start's reader, `begun`) is what the campaign's content (a new game loads the start's map) and the
 # systems that wait for the beginning (the NPCs) use of it.
+# Its siblings are optional: with no flags mod the beginning is kept nowhere (it plays again at each load), with no
+# maps mod a start that names an arrival is refused by name (README.md, "Works alone / with").
 id = "system/campaign-start"
 name = "Mapmaking toolbox: Start"
 version = "0.1.0"
@@ -16,7 +18,7 @@ runtime = "js"
 anchor = "data"
 entry = "src/main.ts"
 permissions = ["state.read", "state.write", "storage"]
-dependencies = ["system/campaign-flags >= 0.1.0"]
+dependencies = ["? system/campaign-flags >= 0.1.0", "? system/campaign-maps >= 0.1.0"]
 multiplayer = "all"
 system = { enabled = "with-mods", required = false }
 

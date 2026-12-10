@@ -17,26 +17,33 @@ played. With no such file it skips nothing and takes Link nowhere; with no campa
 - **The hour**: the start's `hour`, set once under a new playthrough's first load (the loading screen held, 4 s at
   most), or as it begins.
 
-## The other mods it reaches
+## Works alone / with
 
-- **flags** (required): `:start.begun` is kept there. Without it the beginning is never marked: the skips still
-  apply, the clock is left, and what waits for the beginning (the NPCs) waits.
-- **maps**: the start's map is named as the maps mod names it (`mapName`, below), and the maps mod's content is what
-  makes it the map a new game loads, and what checks `arrive` against the maps' arrival points. Without the maps mod
-  there is no such map: the travel there is refused, said once a playthrough, and Link stays where the game began.
-  `skip` and the mod's own start are not touched.
-- **npcs** reads `begun(start)` (the shared code below): this mod does not reach it.
+Every sibling is optional (`"? <id> >= 0.1.0"` in `mod.toml`): the mod starts without any of them, and only what
+reaches a missing one is off, said once in its log.
+
+| Sibling | What it adds | Without it |
+|---|---|---|
+| none (truly alone) | The start's `skip` events handed to the game; a start with no `arrive` needs nothing else | - |
+| **flags** | `:start.begun` kept with the playthrough: the beginning happens once, and a loaded save stays where it was saved | The beginning is kept nowhere: it plays again at each load (Link taken to the arrival, the clock set to `hour`), said once: `start: no flags mod keeps the beginning: it plays again at each load`. What waits for the beginning in other mods (the NPCs) does not wait |
+| **maps** | The campaign's maps: the start's map is the one a new game loads, `arrive` is checked against its arrival points, and its game name is the maps' own rule (`mapName`, from the maps' shared code) | The game's own start. A start that names an `arrive` is refused, naming the field and the mod to add: `start/start.json at arrive: asks for an arrival in the campaign map "<map>": the maps mod (<id>) is not in this game`; one with only `skip` plays as before |
+
+A flags mod that is in the game and stopped (a fault) is another case: the beginning waits, nothing is said or set.
+**npcs** reads `begun(start)` (the shared code below): this mod does not reach it.
 
 Its shared code, `game/campaign-lib/src/start/` (the campaign's package), is what the campaign uses of it: `start.ts` (the start's reader: the
 content module makes the start's map the new game's) and `begun.ts` (`begun(start)`: the campaign's NPCs spawn only
 once the playthrough has begun). Import it as `@longshot/campaign-lib/start/<file>`; a mod that calls `begun` reads the
 flags, so it names `system/campaign-flags` in its dependencies ([the flags' README](../campaign-flags/README.md)).
 
-A map's game name is computed by `mapName(id)` (`src/runtime.ts`): the maps submod's word and the map id's words,
-until the maps submod's shared `mapGameName` replaces it. A map joined to others is named by its group's first map,
+A map's game name is the maps mod's to say: `mapName(id)` (`src/runtime.ts`) is the maps' shared `firstMapGameName`
+(`@longshot/campaign-lib/maps/names`), not a copy of its rule. A map joined to others is named by its group's first map,
 and the maps mod lays the start's group out from the start's map, so the start's map is always named by its own id.
+
+The beginning's four waits (2 s of play before it begins, 5 travels tried, the first load held 4 s for the hour, a
+travel given 30 s) are the start's data: its optional `waits` (`docs/start.md`), these values where it names none.
 
 `Longshot.exe mod test game/mods/campaign-start` runs its tests: with Flame of Hope beside it (`test/start.test.ts`,
 `test/campaign.ts`: skipped when the mod's folder is out of the campaign), and on its own with small campaigns of the
-tests' (`test/fixture.test.ts`; `test/beginning.test.ts`: the beginning with each state of the flags; `test/alone.test.ts`:
-no campaign).
+tests' (`test/fixture.test.ts`; `test/beginning.test.ts`: the beginning with each state of the flags; `test/siblings.test.ts`:
+each sibling absent, and truly alone; `test/alone.test.ts`: no campaign).

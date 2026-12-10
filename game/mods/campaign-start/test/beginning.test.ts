@@ -7,6 +7,7 @@ import type { FakeGame, Tests } from "longshot/testing";
 import { BEGIN_AFTER, mapName } from "../src/runtime.ts";
 
 const FLAGS = "system/campaign-flags";
+const MAPS = "system/campaign-maps";
 const BEGUN = ":start.begun";
 const AFTER = Math.ceil(BEGIN_AFTER * 60) + 60;
 
@@ -15,6 +16,8 @@ const AFTER = Math.ceil(BEGIN_AFTER * 60) + 60;
  *  mod telling its flags again as it does at each change of playthrough. */
 async function withStart(game: FakeGame, flags: { [name: string]: number } | null): Promise<(map: string, timeOfDay: number) => void> {
   game.addMod("test/fixture-arrive");
+  // (the maps mod stood in: an arrival asks for it; it makes no map here)
+  game.fakeMod(MAPS, { exports: {} });
   const mod = game.fakeMod(FLAGS, {
     exports: {
       all: () => {

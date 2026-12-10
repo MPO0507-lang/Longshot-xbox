@@ -26,6 +26,17 @@
       "type": "number",
       "minimum": 0,
       "maximum": 23.99
+    },
+    "waits": {
+      "description": "The beginning's waits, each optional (the default beside): for a campaign whose opening needs others",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "begin": { "description": "Seconds of play before the playthrough begins (2)", "type": "number", "minimum": 0, "maximum": 60 },
+        "tries": { "description": "Travels to the arrival tried when the game opened a new game elsewhere (5)", "type": "integer", "minimum": 1, "maximum": 20 },
+        "hour": { "description": "Seconds the first load is held for the hour at most (4); the game lets a hold go after 10", "type": "number", "minimum": 0, "maximum": 10 },
+        "arrive": { "description": "Seconds a travel to the arrival waits for its map (30)", "type": "number", "minimum": 1, "maximum": 120 }
+      }
     }
   }
 }
