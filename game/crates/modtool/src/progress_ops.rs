@@ -42,36 +42,52 @@ pub(crate) fn catalogue(cx: &BuilderCx<'_>) -> Result<progress::Catalogue, OpErr
 }
 
 /// The ids of each (map, actor)'s placements in `romfs`: each map's `Banc/<folder>/<map>_Dynamic` and `_Static` files,
-/// read as `content.read.placements` reads them in the game. A map the romfs lacks, or one it can't read, has none:
-/// its lines are never done, as in the game, rather than the whole op failing.
+/// read as `content.read.placements` reads them in the game. A map the romfs lacks, or one it can't read whole, has
+/// none: its lines are never done, as in the game, rather than the whole op failing.
 fn read_placements(romfs: &dyn Romfs, wanted: &[(String, String)]) -> Result<progress::Placements, OpError> {
     let files = romfs.files().map_err(|e| failed(format!("the game's files: {e}")))?;
     let mut decoder = crate::cmd::data::decoder(romfs).map_err(|e| failed(e.to_string()))?;
     let mut by_map: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for (map, actor) in wanted {
-        by_map.entry(map).or_default().push(actor);
+    for (map, actors) in wanted {
+        by_map.entry(map).or_default().push(actors);
     }
     let mut out = progress::Placements::new();
     for (map, actors) in by_map {
-        for layer in ["Dynamic", "Static"] {
-            let name = format!("/{map}_{layer}.bcett.byml.zs");
-            let Some(rel) = files.iter().find(|f| f.starts_with("Banc/") && f.ends_with(&name)) else { continue };
-            let Ok(data) = romfs.read(rel) else { continue };
-            let Ok(data) = decoder.unpack(&data, rel) else { continue };
-            for &actor in &actors {
-                let q = content::read::PlacementQuery { layer, file: Some(rel), param: None, actor: Some(actor) };
-                let (mut json, mut count) = (String::from("["), 0);
-                if content::read::placements_json(&data, &q, &mut json, &mut count).is_err() {
-                    continue;
-                }
-                json.push(']');
-                let Ok(rows) = serde_json::from_str::<Vec<Value>>(&json) else { continue };
-                let ids = out.entry((map.to_owned(), actor.to_owned())).or_default();
-                ids.extend(rows.iter().filter_map(|r| u64::from_str_radix(r["id"].as_str()?, 16).ok()));
-            }
+        // (a rank counts over both layers: one layer lost would move the other's placements up a rank, onto another
+        // chest or key, so a map is kept only when every layer it has was read whole)
+        if let Some(found) = map_placements(romfs, &files, &mut decoder, map, &actors) {
+            out.extend(found.into_iter().map(|(actor, ids)| ((map.to_owned(), actor.to_owned()), ids)));
         }
     }
     Ok(out)
+}
+
+/// `actors`' placement ids in both layers of `map`, or `None` when a layer the map has can't be read, unpacked or
+/// parsed, or names a placement without an id.
+fn map_placements<'a>(
+    romfs: &dyn Romfs,
+    files: &[String],
+    decoder: &mut build_assets::zs::Decoder,
+    map: &str,
+    actors: &[&'a str],
+) -> Option<Vec<(&'a str, Vec<u64>)>> {
+    let mut found: Vec<(&str, Vec<u64>)> = actors.iter().map(|&a| (a, vec![])).collect();
+    for layer in ["Dynamic", "Static"] {
+        let name = format!("/{map}_{layer}.bcett.byml.zs");
+        let Some(rel) = files.iter().find(|f| f.starts_with("Banc/") && f.ends_with(&name)) else { continue };
+        let data = romfs.read(rel).ok()?;
+        let data = decoder.unpack(&data, rel).ok()?;
+        for (actor, ids) in &mut found {
+            let q = content::read::PlacementQuery { layer, file: Some(rel), param: None, actor: Some(actor) };
+            let (mut json, mut count) = (String::from("["), 0);
+            content::read::placements_json(&data, &q, &mut json, &mut count).ok()?;
+            json.push(']');
+            for r in serde_json::from_str::<Vec<Value>>(&json).ok()? {
+                ids.push(u64::from_str_radix(r["id"].as_str()?, 16).ok()?);
+            }
+        }
+    }
+    Some(found)
 }
 
 /// The slot's save: `<profile>/saves/save/<uid>/slot_NN/progress.sav`, the newest when there are several uids.
@@ -217,27 +233,72 @@ pub(crate) fn save_progress_mark(
     let (_, item) = c.line(&a.line).ok_or_else(|| OpError::new("bad_args", format!("no line {}", a.line)))?;
     let (_saves, file) = locked_save(profile, a.slot)?;
     let backups = profile.join("saves").join("progress-backups");
-    leftovers_removed(file.parent().unwrap_or(profile), "progress.sav.");
-    leftovers_removed(&backups, "-progress.sav.");
     let before = read_save(&file)?;
     // (another uid's slot made the newest since the read, a copy or an import, or this save written meanwhile)
     if revision(&file, &before) != a.revision {
         return Err(OpError::refused("The save changed since it was read: read it again, then mark the line."));
     }
+    leftovers_removed(file.parent().unwrap_or(profile), |base| base == "progress.sav");
+    leftovers_removed(&backups, backup_name);
     let after = progress::complete(&before, item).map_err(|e| OpError::refused(e.to_string()))?;
     let backup = new_backup(&backups, a.slot, &before)?;
-    build_core::fsx::write_atomic(&file, &after)
-        .map_err(|e| failed(format!("{e} (the save before is kept: {})", backup.display())))?;
+    write_marked(&file, &after)
+        .map_err(|e| failed(format!("{}: {e} (the save before is kept: {})", file.display(), backup.display())))?;
     Ok(json!({ "backup": backup.display().to_string() }))
 }
 
-/// The temporary files a mark cut short left in `dir` (write_atomic's or a backup's: `<..><part><pid>-<n>.tmp`),
-/// removed: the save lock is held, so none is another mark's under way, and a slot's copy would carry them.
-fn leftovers_removed(dir: &Path, part: &str) {
+/// What a mark's temporary files are named after the file they become: `<name>.progress-mark.<pid>-<n>.tmp`, a name
+/// of the mark's own, so a cleanup never takes another program's or the player's file.
+const MARK_TEMPORARY: &str = ".progress-mark";
+
+/// `d` written to `path` whole or not at all, as `build_core::fsx::write_atomic` writes, through a temporary file of
+/// the mark's own name ([`MARK_TEMPORARY`]).
+fn write_marked(path: &Path, d: &[u8]) -> std::io::Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(MARK_TEMPORARY);
+    let tmp = build_core::fsx::temporary(&path.with_file_name(name));
+    let written = (|| {
+        // (create_new: a name of this call's own, never a link someone left at it followed)
+        let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        std::io::Write::write_all(&mut f, d)?;
+        f.sync_all()
+    })()
+    .and_then(|()| build_core::fsx::rename(&tmp, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
+}
+
+/// Whether `name` is a temporary file a mark made, its whole name: `<base>.progress-mark.<pid>-<n>.tmp`, `base` one
+/// `is_base` takes.
+fn mark_temporary(name: &str, is_base: impl Fn(&str) -> bool) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    name.strip_suffix(".tmp")
+        .and_then(|n| n.rsplit_once(&format!("{MARK_TEMPORARY}.")))
+        .and_then(|(base, run)| Some((base, run.split_once('-')?)))
+        .is_some_and(|(base, (pid, n))| digits(pid) && digits(n) && is_base(base))
+}
+
+/// Whether `name` is a backup's, as [`new_backup`] names them: `<ms>-slot_NN-progress.sav`, `<ms>-slot_NN-<n>-progress.sav`.
+fn backup_name(name: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let Some(head) = name.strip_suffix("-progress.sav") else { return false };
+    let parts: Vec<&str> = head.split('-').collect();
+    let slot = |s: &str| s.strip_prefix("slot_").is_some_and(|n| n.len() == 2 && digits(n));
+    match parts[..] {
+        [ms, s] => digits(ms) && slot(s),
+        [ms, s, n] => digits(ms) && slot(s) && digits(n),
+        _ => false,
+    }
+}
+
+/// The temporary files a mark cut short left in `dir` ([`mark_temporary`] of a base `is_base` takes), removed: the
+/// save lock is held, so none is another mark's under way, and a slot's copy would carry them. Nothing else is.
+fn leftovers_removed(dir: &Path, is_base: impl Fn(&str) -> bool) {
     for e in fs::read_dir(dir).into_iter().flatten().flatten() {
         let n = e.file_name();
-        let n = n.to_string_lossy();
-        if n.contains(part) && n.ends_with(".tmp") && e.file_type().is_ok_and(|t| t.is_file()) {
+        if n.to_str().is_some_and(|n| mark_temporary(n, &is_base)) && e.file_type().is_ok_and(|t| t.is_file()) {
             let _ = fs::remove_file(e.path());
         }
     }
@@ -256,7 +317,7 @@ fn new_backup(dir: &Path, slot: u8, d: &[u8]) -> Result<PathBuf, OpError> {
             format!("{when}-slot_{slot:02}-{n}-progress.sav")
         });
         if fs::symlink_metadata(&p).is_err() {
-            return build_core::fsx::write_atomic(&p, d).map(|()| p).map_err(|e| failed(e.to_string()));
+            return write_marked(&p, d).map(|()| p).map_err(|e| failed(format!("{}: {e}", dir.display())));
         }
     }
     Err(failed("too many backups at once"))
@@ -440,6 +501,18 @@ mod tests {
         let text = "#chapter\t0\nchest.field.a\t0\tField\tField\tchest\titem\tbool IsTreasureBoxOpen.@Field_Child:Chest:2 0\t\t";
         let c = progress::Catalogue::read(&progress::resolve(text, &p).text).unwrap();
         assert_eq!(c.items[0].placements, [0x20], "the second by id");
+        // (one layer that can't be read: the other's chest alone would be the map's first, 0x50, though the lost
+        // layer's 0x40 comes before it; the map has none then, and its lines are never done)
+        s.write("romfs/Banc/Field/Field_Adult_Static.bcett.byml.zs", map(vec![actor("Chest", 0x50)]));
+        s.write("romfs/Banc/Field/Field_Adult_Dynamic.bcett.byml.zs", b"not a map");
+        let romfs = build_assets::romfs::Folder::new(&s.path().join("romfs")).unwrap();
+        let adult = ("Field_Adult".to_owned(), "Chest".to_owned());
+        let p = read_placements(&romfs, &[field.clone(), adult.clone()]).unwrap();
+        assert!(!p.contains_key(&adult), "a layer lost: none of the map's: {:?}", p.get(&adult));
+        assert_eq!(p[&field].len(), 3, "another map, read whole, kept");
+        let text = "#chapter\t0\nchest.field.b\t0\tField\tField\tchest\titem\tbool IsTreasureBoxOpen.@Field_Adult:Chest:1 0\t\t";
+        let r = progress::resolve(text, &p);
+        assert_eq!(r.unresolved, ["@Field_Adult:Chest:1"]);
     }
 
     #[test]
@@ -498,21 +571,55 @@ mod tests {
     fn a_mark_removes_what_a_mark_cut_short_left() {
         let s = Scratch::new("progress-leftovers");
         s.write("saves/save/u/slot_00/progress.sav", progress::blank_save(&every_value(), &[]));
-        s.write("saves/save/u/slot_00/progress.sav.123-0.tmp", b"half");
-        s.write("saves/progress-backups/1-slot_00-progress.sav.123-1.tmp", b"half");
-        s.write("saves/progress-backups/keep.tmp", b"someone's");
+        s.write("saves/save/u/slot_00/progress.sav.progress-mark.123-0.tmp", b"half");
+        s.write("saves/progress-backups/1-slot_00-progress.sav.progress-mark.123-1.tmp", b"half");
+        s.write("saves/progress-backups/1-slot_00-2-progress.sav.progress-mark.123-2.tmp", b"half");
         save_progress_mark(s.path(), &mark(&s)).unwrap();
-        let names = |rel: &str| {
-            let mut n: Vec<String> = fs::read_dir(s.path().join(rel))
-                .unwrap()
-                .map(|e| e.unwrap().file_name().into_string().unwrap())
-                .collect();
-            n.sort();
-            n
-        };
-        assert_eq!(names("saves/save/u/slot_00"), ["progress.sav"]);
-        let left = names("saves/progress-backups");
-        assert!(left.len() == 2 && left.contains(&"keep.tmp".to_owned()), "{left:?}");
+        assert_eq!(names(&s, "saves/save/u/slot_00"), ["progress.sav"]);
+        let left = names(&s, "saves/progress-backups");
+        assert!(left.len() == 1 && left[0].ends_with("-slot_00-progress.sav"), "{left:?}");
+    }
+
+    /// The files of a folder, sorted.
+    fn names(s: &Scratch, rel: &str) -> Vec<String> {
+        let mut n: Vec<String> =
+            fs::read_dir(s.path().join(rel)).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        n.sort();
+        n
+    }
+
+    /// Files beside the save and its backups that a mark did not make, whatever they look like, are left: by a
+    /// refused mark (nothing is touched before the save read is the one the player saw) and by one that writes.
+    #[test]
+    fn a_mark_leaves_every_file_it_did_not_make() {
+        let s = Scratch::new("progress-not-ours");
+        s.write("saves/save/u/slot_00/progress.sav", progress::blank_save(&every_value(), &[]));
+        let slot = [
+            "progress.sav.manual-copy.tmp",
+            "progress.sav.123-0.tmp",
+            "progress.sav.progress-mark.tmp",
+            "progress.sav.progress-mark.1-x.tmp",
+            "old-progress.sav.progress-mark.1-2.tmp",
+        ];
+        let backups =
+            ["keep.tmp", "mine-progress.sav.progress-mark.1-2.tmp", "1-slot_0-progress.sav.progress-mark.1-2.tmp"];
+        for n in slot {
+            s.write(&format!("saves/save/u/slot_00/{n}"), b"someone's");
+        }
+        for n in backups {
+            s.write(&format!("saves/progress-backups/{n}"), b"someone's");
+        }
+        let mut theirs: Vec<String> = slot.iter().map(|n| (*n).to_owned()).collect();
+        theirs.push("progress.sav".to_owned());
+        theirs.sort();
+        let stale = SaveProgressMarkArgs { revision: "0".repeat(16), ..mark(&s) };
+        assert!(save_progress_mark(s.path(), &stale).unwrap_err().text.contains("changed since"));
+        assert_eq!(names(&s, "saves/save/u/slot_00"), theirs, "a refused mark");
+        assert_eq!(names(&s, "saves/progress-backups").len(), backups.len());
+        save_progress_mark(s.path(), &mark(&s)).unwrap();
+        assert_eq!(names(&s, "saves/save/u/slot_00"), theirs, "a mark that writes");
+        let left = names(&s, "saves/progress-backups");
+        assert!(backups.iter().all(|n| left.contains(&(*n).to_owned())) && left.len() == backups.len() + 1, "{left:?}");
     }
 
     /// A `save-work/` listed with an entry the listing could not read may hide a journal: it counts as one.
