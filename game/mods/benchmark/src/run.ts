@@ -89,6 +89,9 @@ async function travel(destination: string): Promise<void> {
   throw new Stopped(`The teleport to ${destination} was refused: ${why}`);
 }
 
+/** How near the first try's start Link must be again before a retried scene is timed, in metres. */
+const BACK_AT_START_M = 1;
+
 /** Times a timed scene is measured again after its presents stalled before the run stops. */
 const STALL_TRIES = 3;
 
@@ -97,11 +100,21 @@ const STALL_TRIES = 3;
  *  presents stalled over `STALL_MS` (the window behind another with Pause in background on) or that misses a step
  *  counts for nothing: the whole scene again from the teleport, `STALL_TRIES` tries at most, then the run stops. */
 async function timedScene(area: Area, frames: AreaFrames): Promise<void> {
+  // (where the first try started; a retry is already in that map, so its teleport counts only once Link is back there:
+  //  one the game dropped would otherwise measure from wherever the stalled try left him)
+  let start: { x: number; y: number; z: number } | null = null;
+  const near = () => {
+    const at = player.state()?.position;
+    return !!at && !!start && Math.hypot(at.x - start.x, at.y - start.y, at.z - start.z) < BACK_AT_START_M;
+  };
   const place = async () => {
     await travel(area.destination);
+    if (start)
+      await settled(() => inPlay() && near(), 0.5, 30, `${area.name}: Link was not taken back to its start`);
     benchmark.noon();
     await sleep(1 + SETTLE_S);
     await settled(inPlay, 0.5, 60, `${area.name}: Link was not in play`);
+    start ??= player.state()?.position ?? null;
   };
   const got = await sceneTries(STALL_TRIES, place, measureOnce, () => {
     log.warn(`benchmark: ${area.name}: the game stopped drawing for over ${STALL_MS / 1000} s: the scene again from its start`);

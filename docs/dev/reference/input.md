@@ -349,7 +349,7 @@ HOS_INPUT_PLAY=run.jsonl   LONGSHOT_SET=system/gameplay:game_speed=0 HOS_FIXED_T
   the benchmark's 1). The log says the mode at
   the start, and at the end the wall time and the game's time played against the recording's length.
 - **Follow.** At Real time or a cap above 60 the game's updates fall between the recording's frames, so each frame
-  takes the recording's input at the game clock's time, and at every update Link is pinned to where the recording has
+  takes the recording's input at the game clock's time, and at every n-th update (its `sync`; every update through the start's settle) Link is pinned to where the recording has
   him then (a mark held until the frame before the next, then a straight line to it), not to the nearest frame. The pin
   is the actor's own direct set of his position (`SeqOneShotSetPlayerPos`'s, `actors.setPositionDirect`): no sweep, no
   collision, shown two updates on after his own move of the update between. So he is set where the recording has him
