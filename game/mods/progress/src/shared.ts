@@ -212,7 +212,14 @@ export function positionsNow(c: Catalogue): ReadonlyMap<string, [number, number,
     positionsMap = map;
     positions = new Map();
     const got = positions, wanted = new Set(c.lines.flatMap((l) => placementIds(l)));
-    read.placements(map).then((list) => {
+    // (a call refused at once, LimitError with the content queue full, fails as a refused read does: tried again later)
+    let asked: ReturnType<typeof read.placements>;
+    try {
+      asked = read.placements(map);
+    } catch (e) {
+      asked = Promise.reject(e);
+    }
+    asked.then((list) => {
       if (failedMap === map)
         failedMap = "";
       for (const p of list ?? [])
@@ -265,6 +272,9 @@ void loaded.then((c) => {
  *  language, the catalogue's own until each arrives or when the game has none */
 let names = new Map<string, string>();
 let namesLang = "";
+/** How many of the areas' names have arrived, in every language: a view drawn with fewer draws again */
+let namesArrived = 0;
+export const namesSeen = (): number => namesArrived;
 
 function readName(key: string, language: string): Promise<string | null> {
   // (an area is a map's name to its first "_", which mapName takes; Lake Hylia and Lon Lon Ranch are no maps of their
@@ -290,8 +300,10 @@ export function gameName(c: Catalogue, key: string): string | undefined {
     const got = names;
     for (const k of c.places.keys())
       readName(k, language).then((n) => {
-        if (n)
+        if (n) {
           got.set(k, n);
+          namesArrived++;
+        }
       }, () => {});
   }
   return names.get(key);

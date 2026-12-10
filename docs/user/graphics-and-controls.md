@@ -151,7 +151,7 @@ preset.
 | | Skip opening | Off, On (skips the new-game opening: the story movie and the fairy waking your character; later cutscenes and the title screen stay) | Off |
 | | Discord status | Opens the Discord status page ([Discord status](#discord-status)): Status text, Picture, Picture's text, Discord application id, Let mods set my Discord status (Off, On) | |
 | | Bug report | Saves a report into a new folder in `diagnostics/bug-reports` (`bug-reports` before 4.0) | |
-| | Open the Progress window | Any key: select it, press the key (Delete there clears it: no key; Delete on the row puts F2 back). Opens what the save being played has done and what is left, area by area; Esc, B or its close box closes it. A controller's chord (Plus+B) is rebound on the mod's page of the Mods tab | F2 |
+| | Open the Progress window | Any key: select it, press the key (Delete there clears it: no key; Delete on the row puts F2 back). Opens what the save being played has done and what is left, area by area; Esc, B or its close box closes it. A controller's chord (both stick presses, LS+RS) is rebound on the mod's page of the Mods tab | F2 |
 | | Side panel | Off, On entering an area, Always (at the right of the screen while you play: what you can get now in the area you are in, and the story's next step) | On entering an area |
 | | Labels over chests and Skulltulas | Off, On (a label floating over each chest, Piece of Heart and Gold Skulltula you can get now, near you; paler behind a wall) | On |
 | | Label distance | 10 to 100 m (how far from the camera those labels show; shown while they are on) | 40 m |

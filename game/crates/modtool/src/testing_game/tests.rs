@@ -1331,6 +1331,40 @@ fn progress_passes_its_tests() {
     assert!(r.counts().0 >= 8, "its tests ran: {:?}", r.counts());
 }
 
+/// Progress's window opened while its catalogue is read shows why once the read fails: a copy of the mod whose
+/// catalogue is the shipped one many times over (a read of many frames, at READ_MS a frame) and ends in a line it
+/// cannot read.
+#[test]
+fn the_progress_window_open_as_its_catalogue_fails_says_why() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mods/progress");
+    let s = Scratch::new("progress-broken");
+    for f in ["mod.toml", "strings/fr.json", "src/entry.ts", "src/main.tsx", "src/shared.ts", "src/view.ts", "src/companions.tsx"] {
+        s.write(f, std::fs::read(src.join(f)).unwrap());
+    }
+    let tsv = std::fs::read_to_string(src.join("data/catalogue.tsv")).unwrap();
+    let lines: String = tsv.lines().filter(|l| !l.starts_with('#')).map(|l| format!("{l}\n")).collect();
+    s.write("data/catalogue.tsv", format!("{tsv}{}0\tField\tL\t\tbool X\t\tL\t\t\t\n", lines.repeat(4)));
+    s.write(
+        "test/t.test.ts",
+        r#"export default {
+  "the window open as the read fails says why": async (game, assert) => {
+    game.toTitle();
+    await game.frames(1);
+    game.input.holdKey("F2");
+    await game.frames(1);
+    game.input.releaseKey("F2");
+    await game.frames(2);
+    assert.ok(game.ui.text().includes("…"), "open, the catalogue still read: " + game.ui.text().slice(0, 200));
+    for (let i = 0; i < 3000 && !game.ui.text().includes("cannot be read"); i++)
+      await game.frames(1);
+    assert.ok(game.ui.text().includes("The catalogue cannot be read"), game.ui.text().slice(0, 200));
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "the window open as the read fails says why").status, Status::Passed, "{r:#?}");
+}
+
 /// The benchmark (`game/mods/benchmark`, #2501): its numbers, its script, its rows' request and the results window.
 #[test]
 fn the_benchmark_passes_its_tests() {

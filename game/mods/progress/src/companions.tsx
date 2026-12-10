@@ -15,7 +15,7 @@ import { state as cameraState } from "longshot/camera";
 import settings from "longshot/settings";
 import { after, every, now } from "longshot/time";
 import { lang, t } from "longshot/i18n";
-import { gameName, hereNow, loaded, onChange, positionsNow, statesNow } from "./shared";
+import { gameName, hereNow, loaded, namesSeen, onChange, positionsNow, statesNow } from "./shared";
 import { KIND_ICONS, STORY, conditions, marks, nextStep, parts, text } from "./view";
 import type { Catalogue, State } from "./view";
 
@@ -182,8 +182,9 @@ function clearMarks(): void {
 let inPlay = 0;
 let cornerWasAlways = false;
 const CORNER_AFTER = 3;
-/** The states the corner panel shows */
+/** The states the corner panel shows, and how many of the areas' names it had ([`namesSeen`]) */
 let cornerStates: State[] | null = null;
+let cornerNames = 0;
 /** The language the panel and the marks are in */
 let shownLang = "";
 
@@ -210,12 +211,15 @@ function tick(c: Catalogue, changed = false): void {
     corner.unmount();
     corner = null;
   }
+  // (the title: the next save's first area is an entry, the same area as the last save's included)
+  if (g.mode === "title")
+    cornerArea = "";
   cornerWasAlways = always;
-  if (g.mode !== "play" || (cornerMode === CORNER_OFF && !marksOn)) {
-    if (!marksOn || g.mode === "title")
-      clearMarks();
+  // (the labels off, or the title: gone before any return below, whatever the panel does)
+  if (!marksOn || g.mode === "title")
+    clearMarks();
+  if (g.mode !== "play" || (cornerMode === CORNER_OFF && !marksOn))
     return;
-  }
   const area = hereNow(c);
   const shown = corner?.isMounted === true;
   // (the panel needs the game's values on entering an area, while it shows, or always shown; the labels always. On
@@ -230,16 +234,19 @@ function tick(c: Catalogue, changed = false): void {
   if (!now)
     return;
   // (shown, it is drawn again only when a line's state changed, its seconds left as they are)
-  if (cornerReads && (area !== cornerArea || (shown ? now !== cornerStates : always))) {
+  // (an area's name the game had not given yet when the panel was drawn: drawn again with it)
+  if (cornerReads && (area !== cornerArea || (shown ? now !== cornerStates || namesSeen() !== cornerNames : always))) {
     showCorner(c, now, area, always, always || area === cornerArea);
     cornerArea = area;
     cornerStates = now;
+    cornerNames = namesSeen();
   }
-  if (marksOn) {
-    // (on the next frame, with a callback's time of its own)
-    after(0, () => showMarks(c, now, Number(settings.get("progress_marks_distance")) || 40));
-  } else
-    clearMarks();
+  // (on the next frame, with a callback's time of its own; the labels turned off meanwhile mount nothing)
+  if (marksOn)
+    after(0, () => {
+      if (settings.get("progress_marks") === true && state().mode === "play")
+        showMarks(c, now, Number(settings.get("progress_marks_distance")) || 40);
+    });
 }
 
 /** The loop, and when it last ran: a callback that runs out of its time ends its every() for good, so a map loaded

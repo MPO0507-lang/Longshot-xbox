@@ -461,6 +461,46 @@ export default {
     assert.equal(huds(), 0, "gone at the next tick, not when its seconds run out");
   },
 
+  "an area's name the game gives once the window is drawn shows without a change of the save's values": async (game, assert) => {
+    game.contentData({ texts: { EUfr: { "LocationMsg/Location.msbt": { GerudoValley: "Vallée des Gerudo du jeu" } } } });
+    game.enterMap("GerudoValley");
+    game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
+    await catalogueRead(game);
+    game.setSetting("progress_corner", 0);
+    game.setSetting("progress_marks", false);
+    await game.frames(1);
+    await pressKey(game);
+    assert.ok(game.ui.text().includes("Gerudo Valley"), game.ui.text().slice(0, 300));
+    // (the window opened again in French: drawn at once with the catalogue's names, the game's read meanwhile)
+    game.menu.setLang("fr");
+    await pressKey(game);
+    await pressKey(game);
+    await game.frames(60);
+    assert.ok(game.ui.text().includes("Vallée des Gerudo du jeu"), game.ui.text().slice(0, 400));
+  },
+
+  "a save loaded from the title in the area the last one showed shows the panel on entering it": async (game, assert) => {
+    game.enterMap("GerudoValley");
+    game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
+    game.setSetting("progress_marks", false);
+    await catalogueRead(game);
+    await game.frames(9 * 60);
+    assert.ok(!game.ui.text().includes("feasible"), "the panel's seconds over");
+    game.toTitle();
+    await game.frames(120);
+    game.enterMap("GerudoValley");
+    await untilText(game, "feasible");
+  },
+
+  // (a call refused at once, as read.placements with the content queue full refuses one: LimitError; here an
+  //  ArgumentError, a map's name it does not take)
+  "a map's placements refused at once are asked again, and the log says so once they keep failing": async (game, assert) => {
+    game.enterMap("test-field").setPlayer({ position: { x: 0, y: 0, z: 0 } });
+    await game.frames(45 * 60);
+    const told = game.logs.filter((l) => l.text.includes("the placements of test-field cannot be read"));
+    assert.equal(told.length, 1, game.logs.map((l) => l.text).slice(-5).join(" | "));
+  },
+
   "the line chosen stays chosen when a line above it is done and leaves the list": async (game, assert) => {
     game.enterMap("GerudoValley");
     game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });

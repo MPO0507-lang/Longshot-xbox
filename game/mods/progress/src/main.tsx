@@ -15,7 +15,7 @@ import { lang, t } from "longshot/i18n";
 import { action } from "longshot/input";
 import { every } from "longshot/time";
 import { global as store } from "longshot/storage";
-import { brokenWhy, catalogueNow, gameName, hereNow, loaded, onChange, statesNow } from "./shared";
+import { brokenWhy, catalogueNow, gameName, hereNow, loaded, namesSeen, onChange, statesNow } from "./shared";
 import { KIND_ICONS, KIND_NAMES, REWARDS, REWARD_NAMES, SHOWS, STORY, cell, conditions, current, groups, kindCount, nextStep,
   parts, text, zones } from "./view";
 import type { Catalogue, Show, State } from "./view";
@@ -134,14 +134,14 @@ const s = styles({
 });
 
 /** The game read every READ_EVERY seconds: a new object only when something changed (the states are the same array
- *  while no value changed) */
-function useGame(c: Catalogue): { states: State[] | null; here: string } {
-  const [now, setNow] = useState(() => ({ states: statesNow(c), here: hereNow(c) }));
+ *  while no value changed), an area's name the game gave since included */
+function useGame(c: Catalogue): { states: State[] | null; here: string; names: number } {
+  const [now, setNow] = useState(() => ({ states: statesNow(c), here: hereNow(c), names: namesSeen() }));
   useEffect(() => {
     // (`start` false: a change found shown, no read started)
     const read = (start: boolean): void => {
-      const states = statesNow(c, start), here = hereNow(c);
-      setNow((was) => (was.states === states && was.here === here ? was : { states, here }));
+      const states = statesNow(c, start), here = hereNow(c), names = namesSeen();
+      setNow((was) => (was.states === states && was.here === here && was.names === names ? was : { states, here, names }));
     };
     const sub = every(READ_EVERY, () => read(true)), change = onChange(() => read(false));
     return () => {
@@ -208,8 +208,13 @@ function Counts({ done, feasible, total, style, words }: { done: number; feasibl
 
 function Progress({ onClose }: { onClose: () => void }): UiNode {
   const [c, setC] = useState(catalogueNow());
+  // (the read over: a failure leaves c null, as it was, so the window draws again on this, the error with it)
+  const [, setSettled] = useState(false);
   useEffect(() => {
-    void loaded.then((x) => setC(x));
+    void loaded.then((x) => {
+      setC(x);
+      setSettled(true);
+    });
   }, []);
   return (
     <Window title={t("Done and left")} width={1520} height={880} style={s.win} closeOn="progress_open" onClose={onClose}>
