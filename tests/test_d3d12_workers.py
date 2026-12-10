@@ -769,9 +769,9 @@ def wiring(fails):
           fails, "draw_one: its program, then its pipeline, each waited for unless the draw may be left out, and read once made")
     if "may_skip = may_leave_out(tg, *p) ? 1 : 0;" not in draw:
         fails.append("draw_one: whether it may be left out is may_leave_out's answer")
-    if len(re.findall(r"return left_pending\(", draw)) != 3:
+    if len(re.findall(r"return left_pending\(", draw)) != 4:
         fails.append("draw_one: left out for a program or pipeline being made (its own, and with RX_D3D12_GP_TABLE=4 its "
-                     "search's) in three places only")
+                     "search's), or a program being read from the program cache (cache_read), in four places only")
     # dispatch_one: waits for its program, then for its pipeline only as compute_pipe_ready says, and reads it once made
     disp = block(draw_src, "static bool dispatch_one(const State& s, uint64_t indirect = 0) {")
     order(disp, ["const Program* p = program_for(s, true, no_types);", "program_wait_ahead(*p)", "!p->failed",

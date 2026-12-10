@@ -63,6 +63,7 @@ FORCED = ["algorithm", "cstdio", "cstdlib", "cstring", "functional", "string", "
 
 # Switches the stamped sources read that are not in the stamp and do not turn the cache off: why not
 NOT_TRANSLATION = {
+    "RX_D3D12_CACHE_READ_AHEAD": "where a kept program's records are read (a worker, or the replay thread), not what they hold",
     "RX_D3D12_MESA": "the Mesa DLL it names: its version and the DLL's size and time are in the stamp",
     "RX_D3D12_NO_PROGRAM_CACHE": "the cache's own switch",
     "RX_D3D12_LOCKED_LOOKUPS": "it takes the registrations' lock for each lookup: the answers are the same",
@@ -716,7 +717,8 @@ def env_reads(paths):
 def wiring(fails):
     src, header, cache = (p.read_text(encoding="utf-8") for p in (SHADER, SHADER_H, CACHE))
     in_src, in_header, in_cache = (named(p) for p in (SHADER, SHADER_H, CACHE))
-    # program_for: a key's kept variants read at its first want, before the variants are asked; each program translated kept
+    # program_for: a key's kept variants read at its first want (on a worker: cache_read, its stub answered meanwhile), before
+    # the variants are asked; each program translated kept
     pf = block(src, "const Program* program_for(const State& s, bool compute, const uint8_t color_types[8]) {", in_src)
     if pf.find("std::lock_guard<std::mutex> lk(shader_mu);") < 0:
         fails.append("program_for: shader_mu held (progcache_load and progcache_save run under it)")
@@ -724,7 +726,8 @@ def wiring(fails):
     mesh = between(pf, "if (!compute && stage_code[7]) {", no_stages, in_src)
     rest = pf[find(pf, no_stages, in_src):]
     for what, part, translate in (("a mesh program", mesh, "translate_mesh_into(*p, "), ("a program", rest, "translate_into(*p, ")):
-        at = [part.find(t) for t in ("if (variants.empty()) progcache_load(key, variants);", "for (auto& p : variants) {",
+        at = [part.find(t) for t in ("if (const Program* reading = cache_read(key, variants)) return reading;",
+                                     "for (auto& p : variants) {",
                                      translate, "progcache_save(*p);", "variants.push_back(std::move(p));")]
         if min(at) < 0 or at != sorted(at):
             fails.append("program_for, %s: its kept variants read before they are asked, and a program translated kept "

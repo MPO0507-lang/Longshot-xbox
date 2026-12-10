@@ -4720,6 +4720,16 @@ static bool draw_one(const State& s, const Attachment color[8], const Attachment
         temporal_note_scene(tg.ct[0], tg.rtv[0], tg.width, tg.height, tg.ds, tg.ds_level, s.ubo[0][0].addr, s.ubo[0][0].size);
     // the program, the topology, the pipeline
     const Program* p = program_for(s, false, tg.types);
+    if (p && program_reading(*p)) {
+        // (its program's records read from the program cache on a worker: left out meanwhile where its targets keep an earlier
+        // picture, as for a translation, else waited for, the later draws' reads started (translate_ahead), and asked again.
+        // What the program's stages write to memory is not known before it is read: a draw that writes some is left out
+        // this once too)
+        if (targets_persistent(tg) && env_int("RX_D3D12_PIPE_SKIP", 1) != 0)
+            return left_pending("its program is being read from the program cache");
+        program_wait_ahead(*p);
+        p = program_for(s, false, tg.types);
+    }
     if (!p || p->compute || p->stages.empty()) return left(st_no_program, "its program does not translate");
     if (p->mesh) return left(st_other, "a mesh program's draw that is no mesh draw");
     // (its translation's back half and its pipeline are made on the workers: a draw that may be left out meanwhile is. Asked
@@ -5906,6 +5916,7 @@ static bool dispatch_one(const State& s, uint64_t indirect = 0) {
     if (!setup()) return left(st_other, "the draws' setup failed");
     const uint8_t no_types[8]{};
     const Program* p = program_for(s, true, no_types);
+    if (p && program_reading(*p)) program_wait_ahead(*p), p = program_for(s, true, no_types);   // (read from the cache: cache_read)
     // (its program waited for, as the Vulkan back end's: a dispatch left out is work never done again. Its pipeline, made by
     // the driver's compiler (2 s on one here), only briefly: the dispatch is left out while it is made, as the Vulkan back
     // end's is (a pass over the scene, it shows a frame later). RX_D3D12_COMPUTE_WAIT=1: waited for too)
@@ -6530,6 +6541,7 @@ static bool mesh_one(const State& s, const Attachment color[8], const Attachment
     if (temporal_on && tg.nrt && tg.ct[0] && tg.ds)   // (as draw_one's)
         temporal_note_scene(tg.ct[0], tg.rtv[0], tg.width, tg.height, tg.ds, tg.ds_level, s.ubo[0][0].addr, s.ubo[0][0].size);
     const Program* p = program_for(s, false, tg.types);
+    if (p && program_reading(*p)) program_wait_ahead(*p), p = program_for(s, false, tg.types);   // (read from the cache: cache_read)
     if (!p || p->stages.empty()) return left(st_no_program, "its program does not translate");
     if (!p->mesh || p->mesh_cs.size() != (p->mesh_task ? 2u : 1u)) return left(st_other, "a mesh draw of a program with no mesh stage");
     if (dlog) {

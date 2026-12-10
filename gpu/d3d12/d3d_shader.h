@@ -89,6 +89,9 @@ struct Program {
 int gp_table_mode();
 /// Whether p's translation is whole: its DXIL and the rest can be read (failed among them)
 bool program_made(const Program& p);
+/// Whether p is what program_for answers while the program cache's records of its key are read on a worker (d3d_shader.cpp
+/// cache_read): no stages; program_made once read. A draw that may be left out is; else wait (program_wait) and ask again
+bool program_reading(const Program& p);
 /// Done when it returns (its back half made here if no worker has started it): the replay's wait counted in kWorkWaitProgram
 void program_wait(const Program& p);
 /// (d3d_draw.cpp; translate_back and translate_mesh_back, as a program's translation ends, before program_made says so) A compute

@@ -17,6 +17,7 @@
 // (INFO_CONTAINERS; tests/test_d3d12_program_cache.py checks that its other members are plain data).
 #include <io.h>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -262,6 +263,7 @@ struct ProgramFile {
         uint64_t check;
     };
     FILE* f = nullptr;
+    std::string path;   // (its reads' own handles open it: read_places)
     int64_t end = 0;   // (where the next record goes)
     std::unordered_map<uint64_t, std::vector<Place>> unread;   // (by key: each payload's)
     size_t kept = 0;          // (the records listed at the start)
@@ -271,8 +273,9 @@ struct ProgramFile {
     bool cut = false;         // (cut back to its last whole record: a run ended while writing one)
 
     /// path opened for this stamp and its records listed. false: it does not open (nothing read or added)
-    bool open(const char* path, uint64_t stamp) {
-        f = fopen(path, "r+b");
+    bool open(const char* where, uint64_t stamp) {
+        path = where;
+        f = fopen(where, "r+b");
         int64_t size = 0;
         if (f) {
             uint32_t h[2]{};
@@ -283,7 +286,7 @@ struct ProgramFile {
         }
         if (!f) {
             started = true;
-            if (!(f = fopen(path, "w+b"))) return false;
+            if (!(f = fopen(where, "w+b"))) return false;
             const uint32_t h[2] = {kMagic, kFormat};
             if (fwrite(h, 4, 2, f) != 2 || fwrite(&stamp, 8, 1, f) != 1 || fflush(f)) return close(), false;
             end = kFileHead;
@@ -304,24 +307,32 @@ struct ProgramFile {
         end = at;
         return true;
     }
-    /// The payloads of key's records not read yet, read now (each once); one whose bytes or key are not its check's is left out
-    /// (damaged)
-    std::vector<std::vector<uint8_t>> take(uint64_t key) {
-        std::vector<std::vector<uint8_t>> out;
+    /// Where key's records not read yet lie, taken (each read once)
+    std::vector<Place> places(uint64_t key) {
+        std::vector<Place> out;
         const auto it = unread.find(key);
         if (it == unread.end()) return out;
-        for (const Place& p : it->second) {
+        out = std::move(it->second);
+        unread.erase(it);
+        return out;
+    }
+    /// The payloads at ps in `from`; one whose bytes or key are not its check's is left out (counted in *bad)
+    static std::vector<std::vector<uint8_t>> read_places(FILE* from, uint64_t key, const std::vector<Place>& ps, size_t* bad) {
+        std::vector<std::vector<uint8_t>> out;
+        for (const Place& p : ps) {
             std::vector<uint8_t> b((size_t)p.size);
-            if (!f || _fseeki64(f, p.at, SEEK_SET) || fread(b.data(), 1, b.size(), f) != b.size()) continue;
+            if (!from || _fseeki64(from, p.at, SEEK_SET) || fread(b.data(), 1, b.size(), from) != b.size()) continue;
             if (check_of(key, b.data(), b.size()) != p.check) {
-                damaged++;
+                ++*bad;
                 continue;
             }
             out.push_back(std::move(b));
         }
-        unread.erase(it);
         return out;
     }
+    /// The payloads of key's records not read yet, read now (each once) through the file's own handle; one whose bytes or key
+    /// are not its check's is left out (damaged)
+    std::vector<std::vector<uint8_t>> take(uint64_t key) { return read_places(f, key, places(key), &damaged); }
     /// A record added after the last. false: the file failed (closed: nothing more is read or added; a record written in part is
     /// cut at the next start)
     bool add(uint64_t key, const std::vector<uint8_t>& payload) {
@@ -368,14 +379,31 @@ void file_open() {
 
 }  // namespace
 
+// doc: docs/d3d12.md#35-signing-and-the-cache
+// A key's records are read on a handle of the read's own, outside cache_mu: the lock is held only to find where they lie. A
+// read held it while it read from the disk, and a hard disk's seeks (~35 ms a program at Kokiri Forest) held every other
+// want of the cache with it, the replay's (program_for: progcache_has) too. Reads on the workers go side by side so
 void progcache_load(uint64_t key, std::vector<std::unique_ptr<Program>>& variants) {
-    std::lock_guard<std::mutex> lk(cache_mu);
-    file_open();
-    if (file.unread.empty()) return;
+    std::vector<ProgramFile::Place> ps;
+    std::string path;
+    {
+        std::lock_guard<std::mutex> lk(cache_mu);
+        file_open();
+        if (file.unread.empty() || !file.f) return;
+        ps = file.places(key);
+        path = file.path;
+    }
+    if (ps.empty()) return;
     const int64_t t0 = work_clock();
-    const size_t damaged = file.damaged;
-    const std::vector<std::vector<uint8_t>> payloads = file.take(key);
-    if (file.damaged != damaged) {
+    size_t bad = 0;
+    std::vector<std::vector<uint8_t>> payloads;
+    if (FILE* own = fopen(path.c_str(), "rb")) {
+        payloads = ProgramFile::read_places(own, key, ps, &bad);
+        fclose(own);
+    }
+    if (bad) {
+        std::lock_guard<std::mutex> lk(cache_mu);
+        file.damaged += bad;
         static int told;
         if (told++ < 8)
             logf("d3d12: the program cache: a record of program %016llx is damaged (not its check): translated again",
@@ -388,7 +416,7 @@ void progcache_load(uint64_t key, std::vector<std::unique_ptr<Program>>& variant
         if (auto p = program_of(key, b.data(), b.size())) {
             variants.push_back(std::move(p));
         } else {
-            static int told;
+            static std::atomic<int> told{0};
             if (told++ < 8) logf("d3d12: the program cache: a record of program %016llx does not read: translated again", (unsigned long long)key);
         }
     }

@@ -984,6 +984,48 @@ std::mutex shader_mu;
 std::unordered_map<uint64_t, std::vector<Code>> codes;                          // by program serial
 std::unordered_map<uint64_t, std::vector<std::unique_ptr<Program>>> programs;   // by key
 
+// doc: docs/d3d12.md#35-signing-and-the-cache
+// (shader_mu) A key's variants read from the program cache on a worker (cache_read), as a translation's back half is made
+// there: at a key's first want its records are read in a job, and the want is answered with a program of no stages whose
+// `making` is the read (program_reading), which a draw that may be left out is left out for, as for one being translated, and
+// a draw or dispatch that may not waits for, then asks again. The read went on the replay thread: on a hard disk ~35 ms a
+// program, at Kokiri Forest 266 programs held it 7.3 to 9 s. The look-ahead (translate_ahead) starts the reads of the
+// draws past a wait, so they go side by side. RX_D3D12_CACHE_READ_AHEAD=0: read where the key is first wanted, as before
+struct CacheRead {
+    JobRef job;
+    std::unique_ptr<Program> stub;               // (what program_for answers meanwhile: no stages, `making` the job)
+    std::vector<std::unique_ptr<Program>> got;   // (the job's: the key's variants)
+};
+std::unordered_map<uint64_t, std::unique_ptr<CacheRead>> cache_reads;
+std::vector<std::unique_ptr<Program>> cache_stubs_done;   // (kept for the run: a caller may still hold one)
+
+/// (shader_mu held) key's variants from the program cache, at its first want (variants empty): the read's stub while a worker
+/// reads them, else null (read, or none kept: translated)
+const Program* cache_read(uint64_t key, std::vector<std::unique_ptr<Program>>& variants) {
+    if (!variants.empty()) return nullptr;
+    if (const auto it = cache_reads.find(key); it != cache_reads.end()) {
+        if (!job_done(it->second->job)) return it->second->stub.get();
+        for (auto& p : it->second->got) variants.push_back(std::move(p));
+        cache_stubs_done.push_back(std::move(it->second->stub));
+        cache_reads.erase(it);
+        return nullptr;
+    }
+    static const bool ahead = env_int("RX_D3D12_CACHE_READ_AHEAD", 1) != 0;
+    if (!ahead) {
+        progcache_load(key, variants);
+        return nullptr;
+    }
+    if (progcache_has(key) != 1) return nullptr;
+    auto r = std::make_unique<CacheRead>();
+    CacheRead* const rp = r.get();
+    r->stub = std::make_unique<Program>();
+    r->stub->key = key;
+    r->job = job_push([rp, key] { progcache_load(key, rp->got); }, true);   // (urgent: a read is short, a translation long)
+    r->stub->making = r->job;
+    cache_reads.emplace(key, std::move(r));
+    return rp->stub.get();
+}
+
 // (a thread's: program_for, RX_D3D12_MEMOS & 1) The programs it asked for last, a slot each by the serial's hash: the key's
 // variants, and what the key is made of beside the program's code: the vertex attributes' formats (a graphics program's: what
 // graphics_key reads of them, not their offsets and streams, which differ from model to model of one program) and the colour
@@ -2327,7 +2369,8 @@ const Program* program_for(const State& s, bool compute, const uint8_t color_typ
     if (!compute && stage_code[7]) {   // (a mesh program: its draws are NOP_DRAW_MESH's)
         const uint64_t key = mesh_key(stage_code[6], *stage_code[7], stage_code[1], prim, color_types);
         auto& variants = programs[key];
-        if (variants.empty()) progcache_load(key, variants);   // (the variants earlier runs translated, at the key's first want)
+        // (the variants earlier runs translated, read at the key's first want: on a worker, cache_read)
+        if (const Program* reading = cache_read(key, variants)) return reading;
         if (asked) asked_keep(*asked, s, 2, color_types, &variants);
         for (auto& p : variants) {
             if (program_made(*p) && p->failed) return nullptr;   // (one a worker still makes: its answers and info are there)
@@ -2345,7 +2388,8 @@ const Program* program_for(const State& s, bool compute, const uint8_t color_typ
     if (compute ? !stage_code[5] : !stage_code[0]) return nullptr;
     const uint64_t key = compute ? stage_code[5]->key : graphics_key(*stage_code[0], stage_code[1], s.vattr, color_types);
     auto& variants = programs[key];
-    if (variants.empty()) progcache_load(key, variants);   // (the variants earlier runs translated, at the key's first want)
+    // (the variants earlier runs translated, read at the key's first want: on a worker, cache_read)
+    if (const Program* reading = cache_read(key, variants)) return reading;
     if (asked) asked_keep(*asked, s, compute ? 1 : 3, color_types, &variants);
     for (auto& p : variants) {
         if (program_made(*p) && p->failed) return nullptr;   // (one a worker still makes: its answers and info are there)
@@ -2501,6 +2545,11 @@ size_t pipelines_prepare_kept(uint64_t key) {
 
 bool program_made(const Program& p) {
     return job_done(p.making);
+}
+
+bool program_reading(const Program& p) {
+    // (a translated program has its stages from its front end on, made or not, failed or not; cache_read's stub has none)
+    return !p.failed && p.stages.empty() && p.mesh_cs.empty() && p.making;
 }
 
 void program_wait(const Program& p) {

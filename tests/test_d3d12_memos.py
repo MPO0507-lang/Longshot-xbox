@@ -115,6 +115,7 @@ uint64_t mesh_key(const Code* task, const Code& mesh, const Code* fs, const Code
 }
 std::unordered_map<uint64_t, std::vector<std::unique_ptr<Program>>> programs;
 void progcache_load(uint64_t, std::vector<std::unique_ptr<Program>>&) {}
+const Program* cache_read(uint64_t, std::vector<std::unique_ptr<Program>>&) { return nullptr; }
 void progcache_save(const Program&) {}
 bool program_made(const Program& p) { return !p.making; }
 std::unordered_map<uint64_t, uint32_t> answer_now;   // (by serial: what its draws' textures answer now)
