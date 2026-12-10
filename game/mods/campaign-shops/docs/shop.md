@@ -175,6 +175,13 @@ loaded (or only at the next load); the price handed over is the one shown and pa
 
 **Not yet:**
 
+- A game shop changed in place (its prices, its goods, its stock). The only way to a keeper of the game's today is to
+  take him (an npc.json with `takes`) and give him a dialog, with or without a sale of ours in it (`talk.shop`): that
+  **replaces his whole talk, and his game shop with it**, while the campaign is played. It is not refused; the
+  dialogs mod says it as the game starts, a warning naming the keeper and his lost shop (its list of the game's
+  keepers: `game/mods/campaign-dialogs/src/game-talks.json`, [dialog](../../campaign-dialogs/docs/dialog.md#not-yet)). A taken keeper with
+  no dialog keeps his shop.
+
 - A shelf in one of the game's own maps (the Kokiri model reads; the campaign lays shelves in its own maps only).
 - A shelf's keeper of the campaign's own (an NPC's look, a list of goods of the shop's choosing): a copy of the game's
   keeper with its own list (`ShopParam`'s `GoodsList`) and talk is Longshot's to confirm in a run first.
