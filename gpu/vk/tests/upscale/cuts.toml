@@ -320,7 +320,7 @@ block = "int hos_dlss_jitter_clip("
 # (test_upscale_fallback: upscale_stub with the fixed shares' keys, finish_upscale_picture, and dispatch's stub branch)
 [upfb_stub]
 source = "gpu/vk/vk_draw.cpp"
-parts = [{block = "bool fixed_share_network(uint64_t key)"}, {block = "bool upscale_stub("}, {block = "static void finish_upscale_picture("}]
+parts = [{block = "bool gameplay_network(uint64_t key)"}, {block = "bool fixed_share_network(uint64_t key)"}, {block = "bool upscale_stub("}, {block = "static void finish_upscale_picture("}]
 
 [upfb_stub_key]
 source = "gpu/vk/vk_draw.cpp"

@@ -41,7 +41,7 @@ struct VkImageBlit {
     Subresource dstSubresource;
     Offset dstOffsets[2];
 };
-constexpr int NVN_FORMAT_RGB9E5F = 64, NVN_FORMAT_R11G11B10F = 63;
+constexpr int NVN_FORMAT_RGB9E5F = 64, NVN_FORMAT_R11G11B10F = 63, NVN_FORMAT_RGBA16F = 0x29;
 constexpr unsigned NVN_TEXTURE_SWIZZLE_R = 2, NVN_TEXTURE_SWIZZLE_G = 3, NVN_TEXTURE_SWIZZLE_B = 4;
 struct Desc {
     int target = 2, format = 64;
@@ -179,19 +179,27 @@ bool movie_upscale(VkCommandBuffer, uint64_t, uint64_t, Texture *) {
     movie_calls++;
     return movie;
 }
-bool gameplay_network(uint64_t key) {
-    return key == 0xfd029a317a9a4b94ull || key == 0x9dc98871eb7fc101ull;
-}
+// (frame generation off here: its note of the 3D scene is test_framegen_holds_2d.py's)
 static bool framegen_on() { return false; }
 static bool temporal_note_scene_upscale(bool, const Texture *, const Texture *, uint32_t) { std::abort(); }
 enum class ViewUse { Sample, Storage };
-VkImageView texture_view(Texture *t, const nvn_tex *, const nvn_view *v, VkImageViewType type,
+VkImageView texture_view(Texture *t, const nvn_tex *nt, const nvn_view *v, VkImageViewType type,
                          ViewUse use, VkFormat *f, VkFormat forced = VK_FORMAT_UNDEFINED) {
     assert(!v && type == VK_IMAGE_VIEW_TYPE_2D);
     views++;
     if (t == &src) {
+        // (a sampled view takes its format from the descriptor, as production's view_format_of does
+        // (gpu/vk/vk_texture.cpp:189): widened(vk_format(view_nvn)) (vk_texture.cpp:191), vk_format in
+        // gpu/vk/vk_formats.cpp:92 (RGBA16F), :137 (R11G11B10F) and :138 (RGB9E5F); the forced format applies only
+        // to storage views (vk_texture.cpp:206), so an RGB9E5F input is an E5B9G9R9 view and fails the typed HDR
+        // path's RGBA16F view check (vk_draw.cpp:13151), while an RGBA16F descriptor gives an RGBA16F view)
         assert(use == ViewUse::Sample && forced == (psycho ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_UNDEFINED));
-        *f = psycho ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_E5B9G9R9_UFLOAT_PACK32;
+        switch (nt->d.format) {
+        case NVN_FORMAT_RGBA16F: *f = VK_FORMAT_R16G16B16A16_SFLOAT; break;
+        case NVN_FORMAT_RGB9E5F: *f = VK_FORMAT_E5B9G9R9_UFLOAT_PACK32; break;
+        case NVN_FORMAT_R11G11B10F: *f = VK_FORMAT_B10G11R11_UFLOAT_PACK32; break;
+        default: *f = t->format; break;   // (view_format_of falls back to the image's format: vk_texture.cpp:192)
+        }
         return missing_input_view ? 0 : (VkImageView)101;
     }
     assert(t == &dst && use == ViewUse::Storage && forced == (psycho ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_B10G11R11_UFLOAT_PACK32));
@@ -228,9 +236,9 @@ void vkCmdBlitImage(VkCommandBuffer, VkImage a, VkImageLayout al, VkImage b, VkI
 // (the FPS counter footer's record, upscale_route.h: the fxaa argument is the footer's FXAA mark, checked below)
 namespace upscale_route { enum class Route { Network, StandIn, Blit, Engine, Stretch }; }
 namespace upscaler_rows { enum { GAME = 0 }; }
-unsigned route_calls = 0, route_fxaa = 0;
-static void route_publish(upscale_route::Route, bool, const Texture *, const Texture *, uint32_t, int = 0, bool fxaa = false) {
-    route_calls++, route_fxaa += fxaa;
+unsigned route_calls = 0, route_fxaa = 0, route_known = 0;
+static void route_publish(upscale_route::Route, bool known, const Texture *, const Texture *, uint32_t, int = 0, bool fxaa = false) {
+    route_calls++, route_fxaa += fxaa, route_known += known;
 }
 #include "cut/upfb_stub.inc"
 static void dispatch_stub_branch(VkCommandBuffer cmd, const NvnState &s, const StubProg *cp, bool slow_network) {
@@ -352,6 +360,9 @@ static int run_case(const std::string &mode) {
             rgba_colour_pair = mode == "finish-rgba16f-engine";
             dispatch_key = 0xfd029a317a9a4b94ull;
             src.format = dst.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+            // (the game's RGBA16F descriptors under this scene, as above: a packed input's E5B9G9R9 sampled view
+            // fails the typed check and the 75% network would return false here, never reaching the finish)
+            source.d.format = destination.d.format = NVN_FORMAT_RGBA16F;
         } else if (mode == "finish-movie") {
             src.format = dst.format = VK_FORMAT_R8G8B8A8_UNORM;
             movie = true;
@@ -375,6 +386,13 @@ static int run_case(const std::string &mode) {
     if (mode.find("psycho") == 0) {
         psycho=true;key=0xfd029a317a9a4b94ull;
         src.format=dst.format=VK_FORMAT_R16G16B16A16_SFLOAT;
+        const bool packed=mode.rfind("psycho-packed",0)==0;
+        // (the game's own descriptors under the RGBA16F scene: NVN RGBA16F on both sides, except the packed cases
+        // below and the one-sided Texture pair (psycho-mixed*, psycho-other), whose descriptors stay the packed
+        // RGB9E5/R11 pair)
+        const bool rgba16f=!packed&&mode!="psycho-mixed"&&mode!="psycho-mixed-k67"&&mode!="psycho-other";
+        if(rgba16f)
+            source.d.format=destination.d.format=NVN_FORMAT_RGBA16F;
         if(mode=="psycho-mixed")src.format=VK_FORMAT_B10G11R11_UFLOAT_PACK32;
         if(mode=="psycho-mixed-k67"){src.format=VK_FORMAT_B10G11R11_UFLOAT_PACK32;key=0x6676619641320ba7ull;}
         if(mode=="psycho-view")override_view=true;
@@ -386,15 +404,20 @@ static int run_case(const std::string &mode) {
         if(mode=="psycho-null-input")missing_input_view=true;
         if(mode=="psycho-null-output")missing_output_view=true;
         // (every scene upscale network takes this branch, not only the 75% one: each fixed share's and the full-size pass)
-        if(mode=="psycho-k67")key=0x6676619641320ba7ull;
-        if(mode=="psycho-k58")key=0xf10782f9e58b6a7cull;
-        if(mode=="psycho-k50")key=0x72ba090c70fe2614ull;
-        if(mode=="psycho-k33")key=0x0775215f8da720e6ull;
-        if(mode=="psycho-9dc"||mode=="psycho-9dc-same")key=0x9dc98871eb7fc101ull;
+        if(mode=="psycho-k67"||mode=="psycho-packed-k67")key=0x6676619641320ba7ull;
+        if(mode=="psycho-k58"||mode=="psycho-packed-k58")key=0xf10782f9e58b6a7cull;
+        if(mode=="psycho-k50"||mode=="psycho-packed-k50")key=0x72ba090c70fe2614ull;
+        if(mode=="psycho-k33"||mode=="psycho-packed-k33")key=0x0775215f8da720e6ull;
+        if(mode=="psycho-9dc"||mode=="psycho-9dc-same"||mode=="psycho-packed-9dc")key=0x9dc98871eb7fc101ull;
         if(mode=="psycho-other")key=0x0123456789abcdefull;   // (no scene network's key: the old blit)
-        // (a fixed share and the full-size pass keep main's blit when the typed path cannot draw; the 75% network's is
-        // never blitted)
-        const bool blit=mode=="psycho-other"||mode=="psycho-mixed-k67"||mode=="psycho-pipeline-failure-k67";
+        // (a packed RGB9E5F input resolves to an E5B9G9R9 sampled view, which fails the typed HDR path's RGBA16F view
+        // check: the 75% network (psycho-packed) returns false unwritten, never blitted, and a fixed share's or the
+        // full-size pass's (psycho-packed-k67/k58/k50/k33/9dc) keeps main's blit. The RGBA16F descriptors above take
+        // the typed path for every scene network: the 75% one is drawn, not turned away, and a fixed share's and the
+        // full-size pass's are not blitted)
+        const bool blit=mode=="psycho-other"||mode=="psycho-mixed-k67"||mode=="psycho-pipeline-failure-k67"||
+                        mode=="psycho-packed-k67"||mode=="psycho-packed-k58"||mode=="psycho-packed-k50"||
+                        mode=="psycho-packed-k33"||mode=="psycho-packed-9dc";
         const bool success=blit||mode=="psycho"||mode=="psycho-k67"||mode=="psycho-k58"||mode=="psycho-k50"||
                            mode=="psycho-k33"||mode=="psycho-9dc"||mode=="psycho-9dc-same";
         assert(upscale_stub((VkCommandBuffer)5,state,key)==success);
@@ -402,12 +425,14 @@ static int run_case(const std::string &mode) {
         assert(typed_calls==(((success&&!blit)||mode=="psycho-pipeline-failure"||mode=="psycho-pipeline-failure-k67")?1u:0u));
         assert(notes==0);
         // (the footer's FXAA mark is the 75% network's alone: its typed call says so, a fixed share's and the full-size
-        // pass's do not, and a blit's does not either)
-        const bool published=mode=="psycho"||mode=="psycho-k67"||mode=="psycho-k58"||mode=="psycho-k50"||
-                             mode=="psycho-k33"||mode=="psycho-9dc"||mode=="psycho-9dc-same"||
-                             mode=="psycho-other"||mode=="psycho-mixed-k67"||mode=="psycho-pipeline-failure-k67";
-        if(route_calls!=(published?1u:0u)||route_fxaa!=(mode=="psycho"?1u:0u)){
-            printf("RED: %s: the footer got %u route(s), %u with FXAA\n",mode.c_str(),route_calls,route_fxaa);return 13;}
+        // pass's do not, and a blit's does not either; every drawn pass (typed or blit) publishes once, a turned-away
+        // one not at all)
+        const bool published=success;
+        // (known is production's rule: a typed scene fallback is known for every scene network, so the footer keeps
+        // the route even when the scene size it tracked is stale; a blit is known only for a gameplay network)
+        if(route_calls!=(published?1u:0u)||route_fxaa!=(mode=="psycho"?1u:0u)||
+           route_known!=(published&&(!blit||gameplay_network(key))?1u:0u)){
+            printf("RED: %s: the footer got %u route(s), %u with FXAA, %u known\n",mode.c_str(),route_calls,route_fxaa,route_known);return 13;}
         printf("PASS: %s\n",mode.c_str());return 0;
     }
     if (mode == "same" || mode == "9dc-smaller") {   // (no upscale: left to the caller, nothing written)
@@ -467,6 +492,8 @@ TEST_CASE("each upscale case") {
                           "psycho-view", "psycho-mip", "psycho-swizzle", "psycho-no-storage", "psycho-pipeline-failure",
                           "psycho-null-input", "psycho-null-output", "psycho-k67", "psycho-k58", "psycho-k50", "psycho-k33",
                           "psycho-9dc", "psycho-9dc-same", "psycho-other", "psycho-mixed-k67", "psycho-pipeline-failure-k67",
+                          "psycho-packed", "psycho-packed-k67", "psycho-packed-k58", "psycho-packed-k50",
+                          "psycho-packed-k33", "psycho-packed-9dc",
                           "stand-in", "stand-in-row-off", "stand-in-no-prog",
                           "finish-b10g11r11", "finish-rgba16f-game", "finish-rgba16f-engine", "finish-movie", "finish-mixed-format"}) {
         CAPTURE(c);
