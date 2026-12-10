@@ -248,7 +248,7 @@ export type ContentPatrol = {
   readonly gait?: "walk" | "run";
   /** `true`: refused at the start where the character's own talk would not answer at one of its actions (a place past
    *  those its game day goes to, a walk when its game day has none), unless the mod gives it a talk
-   *  (docs/modding/content.md#the-characters-own-talk-on-a-day-of-yours). `has("content.schedule.keepTalk")`. */
+   *  (docs/modding/content.md#the-characters-own-talk-on-a-day-of-yours). `has("content.patrol.keepTalk")`. */
   readonly keepTalk?: boolean;
 };
 /** One action of a schedule: a path walked (`walk`) or a place gone to (`go`), from `at` until the next action's. */
@@ -807,6 +807,7 @@ returns = { type = "string", doc = "The path's id, its rail's: `0x` and 16 hex d
 
 [[function]]
 name = "patrol"
+features = ["content.patrol.keepTalk"]
 since = "0.1"
 permission = "content.add"
 contexts = ["content"]
