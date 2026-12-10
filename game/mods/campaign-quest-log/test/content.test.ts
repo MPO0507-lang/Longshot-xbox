@@ -4,6 +4,8 @@
 
 import type { FakeGame, Tests } from "longshot/testing";
 
+import { forgetPrefix, formatPrefix } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/format.js";
+
 import { FORMAT, readLabels } from "../src/labels.ts";
 
 type Def = { readonly file: string; readonly label: string; readonly text: { readonly [language: string]: string } };
@@ -44,7 +46,7 @@ export default {
     const label = { file: "LayoutMsg/MenuOverlay_00.msbt", label: "ChallengeLog", text: { en: "My Tale" } };
     assert.deepEqual(readLabels({ format: FORMAT, $schema: "quest-log.schema.json", "x-note": "mine", labels: [label] }), [label]);
     assert.deepEqual(readLabels({ format: FORMAT, labels: [] }), [], "no label: nothing renamed");
-    assert.throws(() => readLabels({ format: "flame.quest-log/2", labels: [] }), /its format is "flame.quest-log\/2"/);
+    assert.throws(() => readLabels({ format: "flame.quest-log/2", labels: [] }), /its format is "flame.quest-log\/2": wants "quest-log\/1" or "flame\.quest-log\/1"/);
     assert.throws(() => readLabels({ format: FORMAT }), /labels wants a list/);
     assert.throws(() => readLabels({ format: FORMAT, labels: [], name: "My Tale" }), /has no field "name"/);
     assert.throws(() => readLabels({ format: FORMAT, labels: [{ ...label, file: "../secret.txt" }] }), /labels\[0\]\.file wants one of the game's message files/);
@@ -52,5 +54,22 @@ export default {
     assert.throws(() => readLabels({ format: FORMAT, labels: [{ ...label, text: "My Tale" }] }), /text wants its text by language/);
     assert.throws(() => readLabels({ format: FORMAT, labels: [{ ...label, text: { fr: "Mon conte" } }] }), /wants its English text/);
     assert.throws(() => readLabels({ format: FORMAT, labels: [{ ...label, text: { en: "My Tale", french: "Mon conte" } }] }), /"french" is not a language code/);
+  },
+  "the format is written with no prefix, with the toolbox's or with the campaign's own; another campaign's is refused": (_game: FakeGame, assert) => {
+    const labels = [{ file: "LayoutMsg/MenuOverlay_00.msbt", label: "ChallengeLog", text: { en: "My Tale" } }];
+    formatPrefix(null);
+    assert.deepEqual(readLabels({ format: "quest-log/1", labels }), labels, "no prefix");
+    assert.deepEqual(readLabels({ format: "flame.quest-log/1", labels }), labels, "the toolbox's");
+    assert.throws(() => readLabels({ format: "myth.quest-log/1", labels }), /has the prefix "myth", which is not this campaign's/);
+    formatPrefix("myth");
+    assert.deepEqual(readLabels({ format: "myth.quest-log/1", labels }), labels, "the campaign's own");
+    assert.deepEqual(readLabels({ format: "quest-log/1", labels }), labels);
+    assert.throws(() => readLabels({ format: "saga.quest-log/1", labels }), /write it "quest-log\/1" or "flame\.quest-log\/1" or "myth\.quest-log\/1"/);
+    forgetPrefix();
+  },
+  "a campaign with a prefix of its own: its quest log's file written with it is read at the start": async (game: FakeGame, assert) => {
+    game.addMod("test/fixture-prefix");
+    await game.start();
+    assert.deepEqual(texts(game), [{ file: "LayoutMsg/MenuOverlay_00.msbt", label: "ChallengeLog", text: { en: "Tale of the Myth" } }]);
   },
 } satisfies Tests;

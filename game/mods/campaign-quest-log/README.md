@@ -10,7 +10,17 @@ No window of its own: the game's screens show it. It is anchored at the campaign
 another campaign carries it over its own file; with no campaign played, or a campaign with no such file, nothing is
 renamed and the game's quest log keeps its name.
 
-## The data: `data/quest-log/quest-log.json` (`flame.quest-log/1`)
+## Works alone / with
+
+It reaches no other mod and reads no flag, and nothing reaches it: there is no sibling to be without.
+
+| With | What happens |
+|---|---|
+| no campaign, or a campaign with no `quest-log/quest-log.json` | Nothing is renamed: the game's quest log keeps its name |
+| a campaign with the file | Each label the file names is set to its text |
+| the quests mod | Its quests are listed in the log this mod names; neither needs the other |
+
+## The data: `data/quest-log/quest-log.json` (`quest-log/1`)
 
 ```json
 {
@@ -29,7 +39,7 @@ own, copy the file and write your quest log's name in each `text`.
 
 | Field | Type | | What |
 |---|---|---|---|
-| `format` | `"flame.quest-log/1"` | required | The structure and its version |
+| `format` | `"quest-log/1"`, a prefix before it or not | required | The structure and its version. Written bare, with the toolbox's word (`"flame.quest-log/1"`, as here) or with your campaign's own prefix (`"myth.quest-log/1"`, when its `data/campaign/campaign.json` says `"prefix": "myth"`): [the format's prefix](../../campaign-lib/docs/data.md#the-formats-prefix) |
 | `labels` | list, at most 16 | required | The game's labels to set; none: nothing renamed |
 | a label's `file` | one of the game's message files | required | `LayoutMsg/MenuOverlay_00.msbt`: as the game names it |
 | a label's `label` | a label of that file | required | `ChallengeLog` |
@@ -37,7 +47,7 @@ own, copy the file and write your quest log's name in each `text`.
 
 A note of your own may be written in any key beginning `x-`, and the file may name its schema for your editor
 (`"$schema": "<path to>/game/mods/campaign-quest-log/schemas/quest-log.schema.json"`). Anything else the file is not is refused when
-it is read, naming what is wrong. The names of the game's files and labels are the game's own: a wrong one changes
+it is read (as the game starts), naming what is wrong. The names of the game's files and labels are the game's own: a wrong one changes
 nothing in the game.
 
 | File | What |
@@ -45,4 +55,4 @@ nothing in the game.
 | `src/content.ts` | The content module: the campaign's file read, each label's text set (`content.text`) |
 | `src/labels.ts` | The file's reader and its checks (`readLabels`) |
 | `schemas/quest-log.schema.json` | The format for an editor |
-| `test/content.test.ts` | No campaign: nothing renamed; a campaign of the test's own (`test/fixture`): its labels set; beside Mapmaking toolbox: its four labels (skipped where the mod is alone); a file that is not as it should be refused |
+| `test/content.test.ts` | No campaign: nothing renamed; a campaign of the test's own (`test/fixture`): its labels set; beside Mapmaking toolbox: its four labels (skipped where the mod is alone); a file that is not as it should be refused; the format's prefix (none, the toolbox's, a campaign's own in `test/fixture-prefix`, another's refused) |

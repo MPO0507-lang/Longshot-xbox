@@ -1,12 +1,16 @@
-// The quest log's labels as a campaign writes them, "flame.quest-log/1" (README.md): each label of the game's that
-// names its quest log, and its text by language. Pure: the content module (content.ts) reads the campaign's file and
-// hands its JSON here; a file that is not as it should be is refused, naming what is wrong.
+// The quest log's labels as a campaign writes them, "quest-log/1" (README.md; a prefix before it or not, as every data
+// file's format: "flame.quest-log/1", the campaign's own): each label of the game's that names its quest log, and its
+// text by language. Pure: the content module (content.ts) reads the campaign's file and hands its JSON here; a file
+// that is not as it should be is refused, naming what is wrong.
+
+import { formatRefused } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/format.js";
 
 /** A label of the game's and its texts by language. */
 export type Label = { readonly file: string; readonly label: string; readonly text: { readonly [language: string]: string } };
 
 /** The campaign's file, in its data folder. */
 export const FILE = "quest-log/quest-log.json";
+/** The format as Flame of Hope and the examples write it (the toolbox's prefix; "quest-log/1" reads the same). */
 export const FORMAT = "flame.quest-log/1";
 
 const LANGUAGE = /^[a-z]{2}(-[A-Z]{2})?$/;
@@ -23,7 +27,8 @@ const fail = (what: string): never => {
 export function readLabels(value: unknown): Label[] {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return fail("wants an object");
   const d = value as { readonly [key: string]: unknown };
-  if (d.format !== FORMAT) fail(`its format is ${JSON.stringify(d.format)}, not "${FORMAT}"`);
+  const refused = formatRefused(d.format, "quest-log", 1);
+  if (refused) fail(`its format is ${JSON.stringify(d.format)}: ${refused}`);
   for (const k of Object.keys(d)) if (!["format", "labels", "$schema"].includes(k) && !k.startsWith("x-")) fail(`has no field "${k}" (it has format, labels)`);
   if (!Array.isArray(d.labels)) return fail("labels wants a list");
   if (d.labels.length > 16) fail("labels wants at most 16");

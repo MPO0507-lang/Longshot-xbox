@@ -1,0 +1,16 @@
+# A campaign with a format prefix of its own ("myth": data/campaign/campaign.json), its quest log written with it.
+id = "test/fixture-prefix"
+name = "Myth"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-quest-log >= 0.1.0"]
+
+[campaign]
+title = "Myth"
+
+[game]
+builds = ["*"]

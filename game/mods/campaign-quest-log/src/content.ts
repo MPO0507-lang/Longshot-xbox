@@ -6,13 +6,19 @@
 import { text } from "longshot/content";
 import files from "longshot/files";
 
+import { anchoredAtData, settingsRead } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
+
 import { FILE, type Label, readLabels } from "./labels.ts";
+
+anchoredAtData();
 
 /** The campaign's labels: none with no campaign (this mod's anchored folder resolves to nothing) or no file. */
 export function labels(): Label[] {
   let raw: string;
   try {
     if (!files.exists(FILE)) return [];
+    // (the campaign's own settings first: its formats' prefix, which the file's format may have)
+    settingsRead();
     raw = files.textSync(FILE);
   } catch (e) {
     // (Longshot's error for an anchored read with no campaign played)

@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "packages": [
+    {
+      "name": "@longshot/campaign-lib",
+      "version": "0.1.0",
+      "license": "GPL-3.0-or-later",
+      "sha256": "8d3cca5a81c3fcb0e4912244c70d20d09fe4cb3230798ad5bfe8adfa371e0c42",
+      "files": [
+        "dist/data/format.d.ts",
+        "dist/data/format.js",
+        "dist/data/read.d.ts",
+        "dist/data/read.js"
+      ]
+    }
+  ],
+  "imports": {
+    "@longshot/campaign-lib/data/format": "vendor/@longshot/campaign-lib@0.1.0/dist/data/format.js",
+    "@longshot/campaign-lib/data/read": "vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js"
+  }
+}

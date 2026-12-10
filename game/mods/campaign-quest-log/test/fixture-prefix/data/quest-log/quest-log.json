@@ -1,0 +1,4 @@
+{
+  "format": "myth.quest-log/1",
+  "labels": [{ "file": "LayoutMsg/MenuOverlay_00.msbt", "label": "ChallengeLog", "text": { "en": "Tale of the Myth" } }]
+}
