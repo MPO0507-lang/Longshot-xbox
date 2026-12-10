@@ -1,3 +1,5 @@
+import files from "longshot/files";
+import { PREFIX, formatPrefix, parseFormat, prefixKnown, prefixRefused, written } from "./format.js";
 export class DataError extends Error {
     file;
     at;
@@ -151,6 +153,55 @@ export function assetFiles(list, dir, kind) {
 export const ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 export const GAME_NAME = /^[A-Za-z][A-Za-z0-9_]{0,62}$/;
 export const FLAG = /^(:[A-Za-z][A-Za-z0-9._-]{0,63}|[A-Za-z][A-Za-z0-9_.]{0,63})$/;
+export const settingsFile = () => dataDir("campaign/campaign.json");
+const SETTINGS = {
+    structure: "campaign",
+    current: 1,
+    migrate: {},
+    read: (o, at) => {
+        object(o, at, ["format", "prefix"]);
+        return { prefix: optional(o, "prefix", at, (v, a) => text(v, a, { pattern: PREFIX, max: 24 })) ?? null };
+    },
+};
+export function readSettings(textOf) {
+    if (textOf === null) {
+        formatPrefix(null);
+        return { prefix: null };
+    }
+    const file = settingsFile();
+    const value = parsed(file, textOf);
+    const given = value !== null && typeof value === "object" && !Array.isArray(value) ? value.prefix : undefined;
+    formatPrefix(typeof given === "string" && PREFIX.test(given) ? given : null);
+    const settings = readFile(SETTINGS, file, value);
+    formatPrefix(settings.prefix);
+    return settings;
+}
+function settingsRead() {
+    if (prefixKnown())
+        return;
+    const file = settingsFile();
+    let there;
+    try {
+        there = files.exists(file);
+    }
+    catch (e) {
+        if (e.name !== "ContextError")
+            throw e;
+        there = false;
+    }
+    if (!there)
+        return void readSettings(null);
+    let textOf;
+    try {
+        textOf = files.textSync(file);
+    }
+    catch (e) {
+        if (e.name === "ContextError")
+            return;
+        throw e;
+    }
+    readSettings(textOf);
+}
 export function readFile(versions, file, value) {
     const at = new At(file);
     if (value === null || typeof value !== "object" || Array.isArray(value))
@@ -162,21 +213,25 @@ export function readFile(versions, file, value) {
         const { $schema: _schema, ...rest } = o;
         o = rest;
     }
-    const format = o.format;
-    const m = typeof format === "string" ? /^flame\.([a-z]+(?:-[a-z]+)*)\/([1-9][0-9]*)$/.exec(format) : null;
-    if (!m)
-        return at.field("format").fail(`wants "flame.${versions.structure}/${versions.current}" first`);
-    if (m[1] !== versions.structure)
-        at.field("format").fail(`is a ${m[1]}, not a ${versions.structure}`);
-    let version = Number(m[2]);
+    settingsRead();
+    const f = parseFormat(o.format);
+    if (!f)
+        return at.field("format").fail(`wants ${written(versions.structure, versions.current)} first`);
+    if (f.structure !== versions.structure)
+        at.field("format").fail(`is a ${f.structure}, not a ${versions.structure}`);
+    const refused = prefixRefused(f);
+    if (refused)
+        at.field("format").fail(refused);
+    let version = f.version;
     if (version > versions.current) {
         at.field("format").fail(`is version ${version}: this campaign's systems read up to ${versions.current} (update them)`);
     }
+    const prefix = f.prefix === null ? "" : `${f.prefix}.`;
     while (version < versions.current) {
         const step = versions.migrate[version];
         if (!step)
             at.field("format").fail(`version ${version} has no migration (the oldest kept is newer)`);
-        o = { ...step(o), format: `flame.${versions.structure}/${version + 1}` };
+        o = { ...step(o), format: `${prefix}${versions.structure}/${version + 1}` };
         version += 1;
     }
     return versions.read(o, at);
