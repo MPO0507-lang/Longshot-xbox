@@ -36,6 +36,7 @@ export type CineEvent = {
 } | {
     readonly t: number;
     readonly play: string | null;
+    readonly npc?: string;
 } | {
     readonly t: number;
     readonly look: string;

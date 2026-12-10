@@ -5,6 +5,7 @@ import type { FakeGame, Tests } from "longshot/testing";
 
 import { readCinematic } from "../vendor/@longshot/campaign-lib@0.1.0/dist/cinematics/cinematic.js";
 import drawn from "./model/cinematic/sword-drawn.json" with { type: "json" };
+import cheer from "./model/cinematic/carpenters-cheer.json" with { type: "json" };
 
 /** A made-up cinematic of `length` seconds: the camera still, looking ahead (one key). */
 function made(length: number, more: object = {}): object {
@@ -29,6 +30,14 @@ export default {
     assert.deepEqual(c.events.map((e) => Object.keys(e)[1]), ["sound", "play", "look", "set", "play"]);
   },
 
+  "an NPC's body in a cinematic (version 2): the campaign's by its id, or a character of the game's by its actor's name; a version 1 file reads as it did": (_game: FakeGame, assert) => {
+    const c = readCinematic("c.json", { ...made(2, { events: [{ t: 0, play: "Act_Hammer", npc: "Npc_Test_Smith" }, { t: 1, play: "Talk", npc: "smith" }, { t: 2, play: null, npc: "Npc_Test_Smith" }] }), format: "flame.cinematic/2" });
+    assert.deepEqual(c.events, [{ t: 0, play: "Act_Hammer", npc: "Npc_Test_Smith" }, { t: 1, play: "Talk", npc: "smith" }, { t: 2, play: null, npc: "Npc_Test_Smith" }]);
+    // (a bare play is Link's, as before)
+    const v1 = readCinematic("c.json", made(1, { events: [{ t: 0, play: "CutS3" }] }));
+    assert.deepEqual(v1.events, [{ t: 0, play: "CutS3" }]);
+  },
+
   "a cinematic's faults: its frames each its length's, its events in their order, its files its folder's": (_game: FakeGame, assert) => {
     const fault = (v: object, why: RegExp) => {
       try {
@@ -47,7 +56,9 @@ export default {
     fault(made(1, { events: [{ t: 0, set: "A", play: "B" }] }), /wants one of "sound", "set", "play" or "look"/);
     fault(made(1, { events: [{ t: 0, look: "ember-blade" }] }), /a look wants "hidden", "effects" or both/);
     fault({ ...made(1), camera: [[0, 0, 1, 0, 0, 1, 0, 40]] }, /looks at its own eye/);
-    fault({ ...made(1), format: "flame.cinematic/2" }, /wants "cinematic\/1" or "flame\.cinematic\/1"/);
+    fault({ ...made(1), format: "flame.cinematic/3" }, /wants "cinematic\/2" or "flame\.cinematic\/2"/);
+    fault(made(1, { events: [{ t: 0, play: "Act_Hammer", npc: "the smith" }] }), /events\[0\]\.npc/);
+    fault(made(1, { events: [{ t: 0, set: "A", npc: "smith" }] }), /npc: is not a field of a "set" event/);
   },
 
   "an event takes its own kind's fields only; pictures along a bone want the bone": (_game: FakeGame, assert) => {
@@ -74,6 +85,11 @@ export default {
     assert.deepEqual(c.link, { at: [0, 0, -0.9], face: 0 }, "Link before the pedestal, facing it");
     assert.deepEqual(c.events.map((e) => Object.keys(e)[1]), ["play", "sound", "sound", "set", "play"]);
     assert.equal(c.fx[0].rise, 1.2, "the light rising round the blade");
+  },
+
+  "a cinematic (model): a character of the game's in it, the carpenters' boss cheering": (_game: FakeGame, assert) => {
+    const c = readCinematic("test/model/cinematic/carpenters-cheer.json", cheer);
+    assert.deepEqual(c.events.flatMap((e) => ("npc" in e && e.npc ? [`${e.npc} ${e.play}`] : [])), ["Npc_Test_CarpenterBoss Act_Watch", "Npc_Test_CarpenterBoss Act_Cheer", "Npc_Test_CarpenterBoss null"]);
   },
 
   "alone, with no other mod and no campaign, it starts with no fault; a cinematic's format reads bare or with the toolbox's word": async (game, assert) => {

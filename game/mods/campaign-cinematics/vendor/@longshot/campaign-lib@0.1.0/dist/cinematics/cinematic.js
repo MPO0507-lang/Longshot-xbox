@@ -55,6 +55,7 @@ function frames(v, at, n, length) {
 const FILE = /^[a-z0-9_][a-z0-9_.-]*\/?[a-z0-9_.-]*$/;
 const NAME = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 const ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+const NPC = /^([a-z][a-z0-9]*(-[a-z0-9]+)*|[A-Z][A-Za-z0-9_]{0,63})$/;
 function file(v, at, ext) {
     const f = str(v, at, FILE);
     if (f.split("/").some((p) => p === "." || p === "..") || !ext.some((e) => f.endsWith(e)))
@@ -62,12 +63,12 @@ function file(v, at, ext) {
     return f;
 }
 function readEvent(v, at, length) {
-    const o = obj(v, at, ["t", "sound", "at", "volume", "set", "play", "look", "hidden", "effects", "over"]);
+    const o = obj(v, at, ["t", "sound", "at", "volume", "set", "play", "npc", "look", "hidden", "effects", "over"]);
     const t = num(o.t, `${at}.t`, 0, length);
     const kinds = ["sound", "set", "play", "look"].filter((k) => k in o);
     if (kinds.length !== 1)
         fail(at, 'wants one of "sound", "set", "play" or "look"');
-    const own = { sound: ["at", "volume"], set: [], play: [], look: ["hidden", "effects", "over"] };
+    const own = { sound: ["at", "volume"], set: [], play: ["npc"], look: ["hidden", "effects", "over"] };
     for (const k of Object.keys(o)) {
         if (k !== "t" && k !== kinds[0] && !k.startsWith("x-") && !own[kinds[0]].includes(k))
             fail(`${at}.${k}`, `is not a field of a "${kinds[0]}" event`);
@@ -82,8 +83,10 @@ function readEvent(v, at, length) {
     }
     if (kinds[0] === "set")
         return { t, set: str(o.set, `${at}.set`, NAME) };
-    if (kinds[0] === "play")
-        return { t, play: o.play === null ? null : str(o.play, `${at}.play`, NAME) };
+    if (kinds[0] === "play") {
+        const npc = o.npc === undefined ? undefined : str(o.npc, `${at}.npc`, NPC);
+        return { t, play: o.play === null ? null : str(o.play, `${at}.play`, NAME), ...(npc !== undefined ? { npc } : {}) };
+    }
     const hidden = o.hidden === undefined ? undefined : typeof o.hidden === "boolean" ? o.hidden : fail(`${at}.hidden`, "is true or false");
     const effects = o.effects === undefined ? undefined : num(o.effects, `${at}.effects`, 0.2, 5);
     if (hidden === undefined && effects === undefined)
@@ -100,7 +103,7 @@ export function readCinematic(file_, v) {
     const o = obj(v, file_, ["$schema", "format", "length", "camera", "props", "fx", "link", "events"]);
     if (o.$schema !== undefined && typeof o.$schema !== "string")
         fail(`${file_}.$schema`, "wants its JSON Schema's address, a text");
-    const refused = formatRefused(o.format, "cinematic", 1);
+    const refused = formatRefused(o.format, "cinematic", 1) && formatRefused(o.format, "cinematic", 2);
     if (refused)
         fail(`${file_}.format`, refused);
     const length = num(o.length, `${file_}.length`, 0.1, 120);

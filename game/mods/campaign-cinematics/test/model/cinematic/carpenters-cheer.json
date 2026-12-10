@@ -1,0 +1,12 @@
+{
+  "format": "flame.cinematic/2",
+  "x-model": "The game's own: in Kakariko Village the carpenters' boss watches his men work, then turns and cheers as the village's building is finished. Made up by hand to say that event in the format (the numbers and the states' names are not the game's): around the building's door as the origin, the boss a character of the game's, named by his actor's name and found nearest the door; his body held through the cheer, then given back.",
+  "length": 6,
+  "camera": [[0, 2, 3, -7, 0, 2, 0, 45], [6, 4, 3, -5, 0, 2, 0, 40]],
+  "events": [
+    { "t": 0, "play": "Act_Watch", "npc": "Npc_Test_CarpenterBoss" },
+    { "t": 3, "play": "Act_Cheer", "npc": "Npc_Test_CarpenterBoss" },
+    { "t": 3, "set": "TestHouseBuilt" },
+    { "t": 5.5, "play": null, "npc": "Npc_Test_CarpenterBoss" }
+  ]
+}

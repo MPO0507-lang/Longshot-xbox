@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://longshot.magicbean.dev/schemas/campaign/cinematic.schema.json",
-  "title": "flame.cinematic/1",
+  "title": "flame.cinematic/2",
   "description": "A cinematic made in Blender, written by game/mods/campaign-cinematics/tools/export_cinematic.py. game/mods/campaign-cinematics/docs/cinematic.md",
   "type": "object",
   "required": [
@@ -18,7 +18,7 @@
       "type": "string"
     },
     "format": {
-      "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?cinematic/1$", "description": "The structure and its version, a prefix before it or not: \"cinematic/1\", the toolbox's \"flame.cinematic/1\", or the campaign's own prefix (its data/campaign/campaign.json)"
+      "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?cinematic/[12]$", "description": "The structure and its version, a prefix before it or not: \"cinematic/2\", the toolbox's \"flame.cinematic/2\" (a version 1 file reads the same), or the campaign's own prefix (its data/campaign/campaign.json)"
     },
     "length": {
       "description": "Seconds",
@@ -267,7 +267,7 @@
             }
           },
           {
-            "description": "Link's body playing a state",
+            "description": "Link's body playing a state, or an NPC's (npc)",
             "type": "object",
             "required": [
               "t",
@@ -285,12 +285,17 @@
                 "maximum": 120
               },
               "play": {
-                "description": "A state of Link's body, held until the next; null gives his body back",
+                "description": "A state of Link's body (or the npc's), held until the next; null gives the body back",
                 "type": [
                   "string",
                   "null"
                 ],
                 "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+              },
+              "npc": {
+                "description": "Whose body: one of the campaign's NPCs by its id, or a character of the game's own by its actor's name (the nearest to the origin); left out, Link's",
+                "type": "string",
+                "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*|[A-Z][A-Za-z0-9_]{0,63})$"
               }
             }
           },

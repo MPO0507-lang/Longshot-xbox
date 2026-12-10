@@ -26,6 +26,7 @@ the player's hooks, so that mod says what it has:
 
 | The playing mod has | A cinematic may | Without it |
 |---|---|---|
+| an NPCs mod behind its `npc` hook | play a state of one of the campaign's NPCs by its id | the NPC is not found: said in the log, its play skipped (a character of the game's own, by its actor's name, needs nothing) |
 | a flags mod behind its `set` hook | set a flag at a marker (`set <name>`) | the hook decides (the scenes mod: [its README](../campaign-scenes/README.md)); with no flags mod nothing keeps the flag |
 | an items mod behind its `mesh` and `look` hooks | show a tier's mesh as a prop, stage a tier's look on Link | a prop with no mesh is not drawn (said in the log), a look is not staged; what the playing mod refuses is its own to say |
 | nothing more | fly the camera, draw its pictures, play its sounds, play a state of Link's body | - |
@@ -48,6 +49,7 @@ and turns it, so one cinematic plays at any place it fits: any altar, any torch.
 | A timeline marker `sound strike.wav` (`at Rim`: heard at that object; `vol 0.8`) | A sound of its folder played |
 | `set AltarLit` | A flag set (the playing mod says whose) |
 | `play CutS3` / `play -` | Link's body playing a state of his graph, held (the game's own plays of it cancelled) until the next, or given back |
+| `play Act_Hammer by smith` / `play - by smith` | An NPC's body, the same way: one of the campaign's by its id (the playing mod's `npc` hook), or a character of the game's own by its actor's name (`by Npc_Kakariko_Carpenter`: the nearest to the origin, within 60 m) |
 | `look ember-blade hidden` / `shown` / `effects 2.8 over 0.6` | An item's look on Link staged: hidden while a prop stands for it, or its effects scaled (the blade's fire more ardent) |
 
 The axes are glTF's: metres, +y up, the origin's front +z (Blender's -y).

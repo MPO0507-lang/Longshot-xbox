@@ -1,4 +1,4 @@
-"""A cinematic, exported from the open Blender file into flame.cinematic/1 (game/mods/campaign-cinematics/README.md): sampled at FPS
+"""A cinematic, exported from the open Blender file into flame.cinematic/2 (game/mods/campaign-cinematics/README.md): sampled at FPS
 from the scene's first frame to its last, each track then thinned to the keys its moves need (`[t, ...values]`: what
 lies on a line between two keys within TOL is left out), everything around the empty named "Origin" (its place and turn: where the
 mod playing it puts the cinematic), in glTF's axes (metres, +y up, the origin's front +z).
@@ -14,6 +14,8 @@ mod playing it puts the cinematic), in glTF's axes (metres, +y up, the origin's 
 - The timeline's markers, each an event at its frame:
   `sound strike.wav` (heard as it is), `sound strike.wav at Brazier` (heard at that object), `... vol 0.8`;
   `set AltarLit` (a flag); `play CutS3` (Link's body playing a state, held), `play -` (given back);
+  `play Act_Hammer by smith` (an NPC's body: the campaign's by its id, or the game's own by its actor's name, the
+  nearest to the origin: `by Npc_Kakariko_Carpenter`), `play - by smith` (given back);
   `look ember-blade hidden`, `look ember-blade shown`, `look ember-blade effects 2.6 over 1.2` (an item's look).
 
 Writes <the asset's folder>/cinematic.json. Run from a scene's make.py (export(folder)), or:
@@ -100,7 +102,7 @@ def export(asset_dir):
     fxs = [o for o in scn.objects if "fx" in o]
     links = [o for o in scn.objects if "link" in o]
     out = {
-        "format": "flame.cinematic/1",
+        "format": "flame.cinematic/2",
         "x-what": scn.get("what", ""),
         "length": r(length, 3),
         "camera": [],
@@ -170,6 +172,8 @@ def export(asset_dir):
             e = {"t": tt, "set": w[1]}
         elif w[0] == "play":
             e = {"t": tt, "play": None if w[1] == "-" else w[1]}
+            if "by" in w:
+                e["npc"] = w[w.index("by") + 1]
         elif w[0] == "look":
             e = {"t": tt, "look": w[1]}
             if "hidden" in w:
