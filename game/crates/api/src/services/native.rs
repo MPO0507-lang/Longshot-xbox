@@ -177,6 +177,60 @@ impl ModApi<'_> {
         Ok(self.services.game_state_now())
     }
 
+    /// The acquire phase's current frame number.
+    #[must_use]
+    pub fn frame_no(&self) -> u64 {
+        self.services.frame_no.get()
+    }
+
+    /// Reads a game flag (`bool`, `int`, `uint`, or `enum` hash) by name (`state.read`).
+    /// Returns `Ok(None)` before the game's flags are ready or if the build lacks that flag.
+    pub fn flag_get(&self, name: &str) -> ApiResult<Option<i64>> {
+        self.require(Permission::StateRead)?;
+        Ok(game_core::watch::flag_value(super::game::flag_hash(name)).ok().flatten())
+    }
+
+    /// Evaluates a `BoolExp` flag by name using the game's `GameDataList` (`state.read`).
+    /// Returns `Ok(None)` while the list is still loading, missing, or lacks that expression.
+    pub fn flag_evaluate(&self, name: &str) -> ApiResult<Option<bool>> {
+        self.require(Permission::StateRead)?;
+        let super::flag_exps::Lookup::Ready(table) = super::flag_exps::table() else {
+            return Ok(None);
+        };
+        let hash = super::game::flag_hash(name);
+        if !table.has_exp(hash) {
+            return Ok(None);
+        }
+        Ok(table.evaluate(hash, &mut |_, h| game_core::watch::flag_value(h).ok().flatten()))
+    }
+
+    /// Reads an `Enum` flag's current value name using the game's `GameDataList` (`state.read`).
+    /// Returns `Ok(None)` while the list is loading, missing, or the flag has no known name.
+    pub fn flag_enum_value(&self, name: &str) -> ApiResult<Option<String>> {
+        self.require(Permission::StateRead)?;
+        let super::flag_exps::Lookup::Ready(table) = super::flag_exps::table() else {
+            return Ok(None);
+        };
+        let hash = super::game::flag_hash(name);
+        if table.enum_values(hash).is_none() {
+            return Ok(None);
+        }
+        let now = game_core::watch::flag_value(hash).ok().flatten().and_then(|v| u32::try_from(v).ok());
+        Ok(now.and_then(|v| table.enum_name(hash, v)).map(str::to_owned))
+    }
+
+    /// Whether any running non-system mod holds permissions that can alter gameplay state or items
+    /// (`state.write`, `items.grant`, or `memory.write`).
+    #[must_use]
+    pub fn has_gameplay_mod(&self) -> bool {
+        self.services.running_ids().into_iter().any(|id| {
+            !self.services.is_system(&id)
+                && (self.services.holds(&id, "state.write")
+                    || self.services.holds(&id, "items.grant")
+                    || self.services.holds(&id, "memory.write"))
+        })
+    }
+
     /// A line in the game's log, under the mod's id.
     pub fn log(&self, level: LogLevel, text: &str) {
         let line = format!("{}: {text}", self.id);

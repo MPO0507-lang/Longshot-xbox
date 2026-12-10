@@ -1,0 +1,10 @@
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+id = "system/recomp-achievements"
+name = "Recomp Achievements"
+version = "1.0.0"
+description = "Reports live achievement events, leaderboard records, and rich presence to RecompLauncher over its local channel (inactive unless started by RecompLauncher or with RL_ACH_TEST)."
+author = "Longshot"
+license = "GPL-3.0-or-later"
+api = "0.1"
+permissions = ["state.read"]
+system = { enabled = "always" }

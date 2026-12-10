@@ -3320,6 +3320,7 @@ dependencies = [
  "sysmod-grass",
  "sysmod-hdr",
  "sysmod-prompts",
+ "sysmod-recomp-achievements",
  "sysmod-save-slots",
  "sysmod-scene",
  "sysmod-shadows",
@@ -6566,6 +6567,19 @@ dependencies = [
  "api",
  "guest",
  "host-sys",
+]
+
+[[package]]
+name = "sysmod-recomp-achievements"
+version = "0.1.0"
+dependencies = [
+ "api",
+ "game-core",
+ "game-sites",
+ "guest",
+ "host-sys",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

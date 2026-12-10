@@ -1,0 +1,27 @@
+[package]
+name = "sysmod-recomp-achievements"
+description = "Recomp Achievements channel client and event tracker for RecompLauncher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "sysmod_recomp_achievements"
+
+[dependencies]
+api.workspace = true
+game-core.workspace = true
+host-sys.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+game-core = { workspace = true, features = ["fake"] }
+game-sites = { workspace = true, features = ["fake"] }
+host-sys = { workspace = true, features = ["fake"] }
+guest = { workspace = true, features = ["fake"] }
+
+[lints]
+workspace = true
