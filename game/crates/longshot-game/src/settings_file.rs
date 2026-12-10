@@ -199,6 +199,10 @@ pub fn encode(d: &SettingDecl, text: &str) -> Value {
     if d.native.codec == Codec::Preset {
         return Value::String(api::reshade::canonical(text));
     }
+    // (a key's name as text, the digit keys' too: a number is an older file's choice, [`old_choice`])
+    if matches!(d.kind, SettingKind::Keybind) {
+        return Value::String(text.to_owned());
+    }
     if matches!(d.kind, SettingKind::Toggle) || d.native.codec == Codec::Binding {
         return Value::Boolean(options_store::atoi(text) != 0);
     }
@@ -293,6 +297,15 @@ fn in_range(d: &SettingDecl, n: i64) -> Result<String, String> {
         }
         _ => Ok(n.to_string()),
     }
+}
+
+/// The Compact menu key where 4.0 and 4.1 wrote an older file's choice into this one as the number it was (#3747):
+/// the key that choice was. A key bound in the game is written as text.
+fn old_choice(key: &str, v: &Value) -> Option<&'static str> {
+    if key != "compact_menu_key" {
+        return None;
+    }
+    options_store::old_compact_menu_key(&v.as_integer()?.to_string())
 }
 
 /// A line no mod declares, as the file writes it: a whole number as one, any other text as text.
@@ -422,6 +435,7 @@ pub fn read(text: &str, schema: &Schema) -> Result<Read, String> {
                 continue;
             }
             let text = match schema.owner(key) {
+                _ if let Some(name) = old_choice(key, v) => name.to_owned(),
                 Some(Owner { decl: Some(d), .. }) => match decode(d, v) {
                     Ok(t) => t,
                     Err(why) => {
