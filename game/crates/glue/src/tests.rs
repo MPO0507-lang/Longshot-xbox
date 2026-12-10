@@ -60,7 +60,7 @@ fn map() {
 }
 
 // The unwired callbacks only use the context. run_for_test requires a site ID to construct it: any site will do.
-fn offline_site() -> SiteId {
+pub(super) fn offline_site() -> SiteId {
     SiteId::all().next().expect("a site")
 }
 

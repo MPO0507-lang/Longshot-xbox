@@ -3,14 +3,10 @@
 //! from the kit's spec.
 use core::{cell::Cell, ffi::c_void};
 
-use game_sites::SiteId;
 use host_sys::{Ctx, fake};
 
 use super::*;
-use crate::{
-    end,
-    tests::{run, setup},
-};
+use crate::tests::{offline_site, run, setup};
 
 const HEAP: u64 = 1 << 36;
 const SIZE: u64 = 0x1_0000;
@@ -278,7 +274,7 @@ fn the_ab_readers_off_side_runs_the_translated_loop() {
     // The head is unwired (no site row): its A/B handler is driven directly, as the engine would install it.
     let entry = crate::GROUPS.iter().flat_map(|group| group.entries).find(|entry| entry.name == "glue.pairs").unwrap();
     let handler = entry.handler(crate::mode(), true);
-    let site = SiteId::by_name("glue.boxTransform").unwrap();
+    let site = offline_site();
     assert_eq!(handler.run_for_test(site, &mut w.context(false)), 0);
     assert_eq!(w.bytes(), before);
     fake::set_ab(crate::SWITCH, None);
@@ -468,7 +464,7 @@ fn a_prediction_that_never_reaches_its_element_is_not_compared() {
     assert!(pending());
     assert_eq!(run("glue.pairsEnd", &mut c), 0);
     assert!(!pending());
-    end();
+    stats::end_as_wired();
     assert_eq!(stats::loop_counts(Piece::Pairs)[3..], [0, 1, 0]);
     let text = log();
     let line = "pairs: calls 1, answered 1, declined 0, part 0, covered 0, compared 0, not compared 1, mismatches 0";
@@ -505,7 +501,7 @@ fn the_counter_and_declines_lines() {
     assert_eq!(run("glue.pairs", &mut c), 0);
     fake::write_u64(w.elements() + 8, UNUSABLE);
     assert_eq!(run("glue.pairs", &mut w.context(false)), 0);
-    end();
+    stats::end_as_wired();
     let text = log();
     assert!(text.contains("pairs: calls 3, answered 1, declined 1, part 1"), "{text}");
     assert!(text.contains("glue declines pairs"), "{text}");
