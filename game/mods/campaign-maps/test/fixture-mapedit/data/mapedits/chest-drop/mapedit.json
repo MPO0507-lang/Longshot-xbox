@@ -1,0 +1,11 @@
+{
+  "format": "mapedit/2",
+  "id": "chest-drop",
+  "map": "FakeVillage_Child",
+  "dynamic": [
+    { "op": "set", "hash": "0x1234567890abcdef", "path": "Dynamic/Drop__DropActor", "value": "Obj_Rupee_Blue" },
+    { "op": "set", "hash": "0x0fedcba987654321", "path": "Dynamic/EnableSaveFlag", "value": false, "type": "bool" },
+    { "op": "add", "hash": "0x9f3c2a1b4d5e6f70", "x-name": "SquarePot",
+      "value": { "Gyaml": "Obj_Pot_A_01", "Translate": [1, 3, -2], "Dynamic": { "Drop__DropActor": "Obj_Rupee_Red" } } }
+  ]
+}

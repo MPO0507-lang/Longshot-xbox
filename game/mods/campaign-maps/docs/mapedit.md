@@ -5,22 +5,25 @@ part applies it. The edit is made in Blender with the catalog submod's tool ([it
 "Edit a game map").
 
 An edit changes one of the game's own maps where the game has it (`KakarikoVillage_Child`): a placement moved, turned,
-sized or made another actor, removed, or a new one added. Only the changes are the campaign's; the game's terrain,
+sized or made another actor, a parameter of it changed (what a chest holds, the flag a door opens by), removed, or a
+new one added. Only the changes are the campaign's; the game's terrain,
 collision, baked light and every other placement stay the game's, read from the player's game. One folder an edit:
 
     data/mapedits/<id>/mapedit.json     (schema: ../schemas/mapedit.schema.json)
 
 ```json
 {
-  "format": "flame.mapedit/1",
+  "format": "flame.mapedit/2",
   "id": "kakariko-market",
   "map": "KakarikoVillage_Child",
   "static": [],
   "dynamic": [
     { "op": "remove", "hash": "0x1a2b3c4d5e6f7081" },
     { "op": "set", "hash": "0x0fedcba987654321", "path": "Translate", "value": [-40.7, 99.2, 71.7] },
+    { "op": "set", "hash": "0x1234567890abcdef", "path": "Dynamic/Drop__DropActor", "value": "Obj_Rupee_Blue" },
     { "op": "add", "hash": "0x9f3c2a1b4d5e6f70", "x-name": "MarketPot",
-      "value": { "Gyaml": "Obj_Pot_A_01", "Translate": [1, 3, -2], "Rotate": [0, 0, 0], "Scale": [1, 1, 1] } }
+      "value": { "Gyaml": "Obj_Pot_A_01", "Translate": [1, 3, -2], "Rotate": [0, 0, 0], "Scale": [1, 1, 1],
+                 "Dynamic": { "Drop__DropActor": "Obj_Rupee_Red" } } }
   ]
 }
 ```
@@ -32,8 +35,15 @@ collision, baked light and every other placement stay the game's, read from the 
   - `remove`: the placement taken out;
   - `set` with `path` `Translate`, `Rotate` (radians, X then Y then Z) or `Scale` (three numbers, the game's space: Y
     up, metres) or `Gyaml` (another actor): that of the placement changed;
-  - `add`: a new placement, its `Gyaml` and its `Translate`, `Rotate` and `Scale`. Its `hash` is the campaign's own,
-    never one of the map's (the tool makes it of the campaign's id, the edit's and the object's name).
+  - `set` with `path` `Dynamic/<key>`: one of the placement's **parameters** (its `Dynamic`, as the game writes it:
+    `Drop__DropActor`, what a chest or a pot gives; a door's or a chest's flag) set to `value`, a text, a number or
+    `true`/`false`. A number keeps the type the game's value has; `"type"` (`bool`, `int`, `uint`, `float`, `int64`,
+    `uint64`, `double`, `string`) names another. A parameter the placement does not have is not added: the op is left
+    out and named in the log, as an unknown hash is;
+  - `add`: a new placement, its `Gyaml` and its `Translate`, `Rotate` and `Scale`, and its parameters in `Dynamic` (a
+    key to a value; left out, the actor's defaults). In an added placement's `Dynamic` a whole number is written as an
+    int, another as a float. Its `hash` is the campaign's own, never one of the map's (the tool makes it of the
+    campaign's id, the edit's and the object's name).
 - `x-` fields are notes (the tool keeps a new placement's object name in `x-name`), never read.
 
 The maps submod's content part gives each layer's ops to `longshot/content`'s `patch` (needs `content.patch`), so it
@@ -41,7 +51,21 @@ applies, conflicts and is logged as a patch file of the mod would: an op the pla
 not) is left out and named in the log. The log says each edit: `maps: kakariko-market changes the game's
 KakarikoVillage_Child: 0 static, 3 dynamic`.
 
-The edit is the game map's, everywhere the campaign is played: every visit to that map has it.
+The edit is the game map's, everywhere the campaign is played: every visit to that map has it. **Only what the file
+states changes**: an edit that names a map and lists no op declares nothing (no patch, the map stays the game's), and a
+placement or a parameter no op names stays the game's. Version 1 (`mapedit/1`, no parameters) reads as it did; a file
+that sets a parameter says `mapedit/2`, so a maps submod too old to read it refuses it by its version.
+
+**A game chest's contents, in place.** Find the chest's `Hash` and layer (`Longshot.exe mod catalog --maps
+<GameMap>` writes `game/maps/<map>.json` on your PC, each placement with its actor, `hash`, layer and place; in
+Blender the catalog's "Edit a game map" names each empty `<actor>#<hash>`) and set its drop in that layer:
+
+```json
+{ "format": "mapedit/2", "id": "forest-chest", "map": "<GameMap>_Child",
+  "dynamic": [ { "op": "set", "hash": "<its hash>", "path": "Dynamic/Drop__DropActor", "value": "Obj_Rupee_Red" } ] }
+```
+
+That changes that one chest, in that map, to another of the game's actors.
 
 **A map of the campaign's own made of a game map.** With `"as": "<Id>"` (a capital, then letters and digits:
 `OldKakariko`), the edit makes a map of the campaign's own of the game map's files (Longshot's `content.map` `from`:
@@ -65,5 +89,12 @@ name is what `world.travel` takes, its arrivals the game map's.
   (`data/mapedits/<id>: "as": ... asks for a copy of the game's <map>, which this Longshot did not make`): leave `as`
   out until then. It is not yet tried in a game run either (which of the copied files the game needs). Exits and
   seams of the campaign's maps to it, and arrivals of its own, are not yet.
-- A placement's parameters (`Dynamic`: a chest's drop, a door's flag) changed by the tool: write a `set` of its path
-  by hand (`"path": "Dynamic/Drop__DropActor"`); the reader takes only the five paths above yet.
+- A placement's parameters (`Dynamic`) written by the catalog's Blender tool: write a `set` of its path by hand (above);
+  the tool writes the placement's place, turn, size and actor only.
+- **Music or ambient of a game map.** A campaign map's `music` plays while Link is in it, but a game map's own music
+  cannot be held down by a mod in this Longshot (`audio.setGroupVolume` and `audio.duck` are Preview, `has()` false:
+  Longshot's `docs/modding/audio.md`, "The game's own sounds"), so a music of ours would play over the game's. A game
+  stream can be replaced everywhere it plays (`longshot/content`'s `sound`, `docs/modding/content.md`, "Sounds"), which
+  is not one map's. Waits for Longshot.
+- **Presence** of a game placement under a flag (there only while a flag is set), and the campaign maps' gimmicks (`on`,
+  `struck`, `gone`, `lit`, `eye`) on a game placement: campaign maps only.

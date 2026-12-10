@@ -1,0 +1,18 @@
+# A campaign of this mod's tests (test/mapedit.test.ts) that changes the game's own maps and has nothing else: one edit
+# changes a chest's drop and a door's flag in place and adds a pot with its drop (made-up map and hashes); the other
+# names a game map and changes nothing of it.
+id = "test/fixture-mapedit"
+name = "Fixture: edits of game maps"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-maps >= 0.1.0"]
+
+[campaign]
+title = "Fixture: edits of game maps"
+
+[game]
+builds = ["*"]

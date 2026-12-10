@@ -3,6 +3,11 @@ import { type Json, type Versions } from "../data/read.js";
 export declare const MAPEDITS = "mapedits";
 export type Layer = "static" | "dynamic";
 export declare const LAYERS: readonly Layer[];
+/** A value of a placement's parameters (its `Dynamic`): a text, a number or a yes/no, as the game's are. */
+export type Param = string | number | boolean;
+/** The types Longshot's patch may give a number set in a parameter (files.md: "`type` names another"). */
+export declare const PARAM_TYPES: readonly ["bool", "int", "uint", "float", "int64", "uint64", "double", "string"];
+export type ParamType = (typeof PARAM_TYPES)[number];
 /** One op of Longshot's placement patch. */
 export type PlacementOp = {
     readonly op: "remove";
@@ -12,6 +17,14 @@ export type PlacementOp = {
     readonly hash: string;
     readonly path: "Translate" | "Rotate" | "Scale" | "Gyaml";
     readonly value: Json;
+}
+/** A parameter of the placement (`Dynamic/Drop__DropActor`), its value's type the game's unless `type` names another. */
+ | {
+    readonly op: "set";
+    readonly hash: string;
+    readonly path: `Dynamic/${string}`;
+    readonly value: Param;
+    readonly type?: ParamType;
 } | {
     readonly op: "add";
     readonly hash: string;
@@ -20,6 +33,9 @@ export type PlacementOp = {
         readonly Translate: readonly number[];
         readonly Rotate: readonly number[];
         readonly Scale: readonly number[];
+        readonly Dynamic?: {
+            readonly [key: string]: Param;
+        };
     };
 };
 export type MapEdit = {

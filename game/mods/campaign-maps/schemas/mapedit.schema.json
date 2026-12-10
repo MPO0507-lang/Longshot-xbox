@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://longshot.magicbean.dev/schemas/campaign/mapedit.schema.json",
-  "title": "flame.mapedit/1",
-  "description": "A campaign's edit of one of the game's maps (data/mapedits/<id>/mapedit.json): its placements removed, changed or added, by Hash, as Longshot's placement patch. game/mods/campaign-maps/docs/mapedit.md",
+  "title": "flame.mapedit/2",
+  "description": "A campaign's edit of one of the game's maps (data/mapedits/<id>/mapedit.json): its placements removed, changed (also a parameter of theirs: Dynamic/<key>) or added, by Hash, as Longshot's placement patch. game/mods/campaign-maps/docs/mapedit.md",
   "type": "object",
   "required": ["format", "id", "map"],
   "patternProperties": { "^x-": {} },
@@ -11,6 +11,7 @@
     "hash": { "type": "string", "pattern": "^0x[0-9a-f]{1,16}$" },
     "three": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
     "gameName": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$" },
+    "param": { "description": "A placement's parameter (its Dynamic's): a text, a number or true/false.", "oneOf": [ { "type": "string", "maxLength": 256 }, { "type": "number" }, { "type": "boolean" } ] },
     "op": {
       "type": "object",
       "required": ["op", "hash"],
@@ -19,23 +20,28 @@
       "properties": {
         "op": { "enum": ["remove", "set", "add"] },
         "hash": { "$ref": "#/$defs/hash" },
-        "path": { "enum": ["Translate", "Rotate", "Scale", "Gyaml"] },
-        "value": {}
+        "path": { "description": "Translate, Rotate, Scale, Gyaml, or Dynamic/<key>: a parameter of the placement (Dynamic/Drop__DropActor)", "anyOf": [ { "enum": ["Translate", "Rotate", "Scale", "Gyaml"] }, { "type": "string", "pattern": "^Dynamic/[A-Za-z][A-Za-z0-9_]{0,63}$" } ] },
+        "value": {},
+        "type": { "description": "On a set of a Dynamic/<key>: the type the value is written as, in place of the game's value's (version 2)", "enum": ["bool", "int", "uint", "float", "int64", "uint64", "double", "string"] }
       },
       "allOf": [
         { "if": { "properties": { "op": { "const": "set" } } }, "then": { "required": ["path", "value"] } },
+        { "if": { "required": ["type"] }, "then": { "properties": { "op": { "const": "set" }, "path": { "type": "string", "pattern": "^Dynamic/" } } } },
+        { "if": { "properties": { "op": { "const": "set" }, "path": { "type": "string", "pattern": "^Dynamic/" } }, "required": ["op", "path"] }, "then": { "properties": { "value": { "$ref": "#/$defs/param" } } } },
         { "if": { "properties": { "op": { "const": "add" } } }, "then": {
           "required": ["value"],
           "properties": { "value": {
             "type": "object", "required": ["Gyaml", "Translate"], "additionalProperties": false,
             "properties": { "Gyaml": { "$ref": "#/$defs/gameName" }, "Translate": { "$ref": "#/$defs/three" },
-              "Rotate": { "$ref": "#/$defs/three" }, "Scale": { "$ref": "#/$defs/three" } } } } } }
+              "Rotate": { "$ref": "#/$defs/three" }, "Scale": { "$ref": "#/$defs/three" },
+              "Dynamic": { "description": "Its parameters (version 2): each key a parameter's, as the game writes it; left out, the actor's defaults", "type": "object",
+                "propertyNames": { "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$" }, "additionalProperties": { "$ref": "#/$defs/param" } } } } } } }
       ]
     }
   },
   "properties": {
     "$schema": { "type": "string" },
-    "format": { "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?mapedit/1$", "description": "The structure and its version, a prefix before it or not: \"mapedit/1\", the toolbox's \"flame.mapedit/1\", or the campaign's own prefix (its data/campaign/campaign.json)" },
+    "format": { "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?mapedit/[12]$", "description": "The structure and its version, a prefix before it or not: \"mapedit/2\", the toolbox's \"flame.mapedit/1\", or the campaign's own prefix (its data/campaign/campaign.json)" },
     "id": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "description": "Its folder's name." },
     "map": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]*(_[A-Za-z0-9]+)*$", "description": "The game map (KakarikoVillage_Child)." },
     "as": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]{0,31}$", "description": "A map of the campaign's own made of the game map's files, this its id (OldKakariko): the edit is applied to it, the game's map left as it is. Left out: the edit is the game map's." },

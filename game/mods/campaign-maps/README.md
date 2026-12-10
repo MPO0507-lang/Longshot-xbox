@@ -66,7 +66,7 @@ campaign").
 | | |
 |---|---|
 | [docs/map.md](docs/map.md) | the map's API: what each object of the Blender scene is by its custom properties (actors, arrivals, exits, seams, walls, water, pieces by a flag, gimmicks, eyes), `map.json`, the light and lamps, the materials' game textures and maps |
-| [docs/mapedit.md](docs/mapedit.md) | an edit of one of the game's own maps (`data/mapedits/<id>/`): placements removed, moved or added by Hash, made in Blender with the catalog submod's tool |
+| [docs/mapedit.md](docs/mapedit.md) | an edit of one of the game's own maps (`data/mapedits/<id>/`): placements removed, moved or added by Hash, their parameters (`Dynamic`: a chest's drop) set, made in Blender with the catalog submod's tool |
 | [docs/props.md](docs/props.md) | the campaign's own props (`data/props/<id>/`: a decoration or an object made in Blender), placed by an empty `prop = "<id>"` |
 | [schemas/map.schema.json](schemas/map.schema.json), [schemas/gimmicks.schema.json](schemas/gimmicks.schema.json), [schemas/prop.schema.json](schemas/prop.schema.json) | the JSON Schemas of `map.json`, `gimmicks.json` and `prop.json` (for an editor) |
 | `tools/export_map.py` | the exporter: Blender's scene to `map.glb` (the map), `look.glb` (what is drawn), a `piece-<flag>.glb` a presence, the Sun and lamps; from Blender's Python console: `import sys; sys.path.insert(0, "<Longshot>/game/mods/campaign-maps/tools"); from export_map import export; export("<campaign>/data/maps/<id>")` |
