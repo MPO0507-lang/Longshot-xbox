@@ -1,4 +1,11 @@
-/* The lift selects the SDK export here. Its C entry is built by the libm crate. */
+/* The lift selects the SDK exports here. Their C entries are built by the libm crate. */
 #include "hos.h"
 
+ENTRY_HOOK_SYM_AT(powf, game_libm_active);
 ENTRY_HOOK_SYM_AT(expf, game_libm_active);
+ENTRY_HOOK_SYM_AT(exp2f, game_libm_active);
+ENTRY_HOOK_SYM_AT(acos, game_libm_active);
+ENTRY_HOOK_SYM_AT(logf, game_libm_active);
+ENTRY_HOOK_SYM_AT(log2f, game_libm_active);
+ENTRY_HOOK_SYM_AT(log10f, game_libm_active);
+ENTRY_HOOK_SYM_AT(asinf, game_libm_active);

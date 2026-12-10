@@ -235,17 +235,14 @@ mod native_engine_tests {
 
 #[cfg(test)]
 mod libm_tests {
-    /// powf, acos, log2f, log10f and tanf are slower than main's lift since #2235 and left unwired: the host hooks expf
-    /// alone, and the game runs its translated code at the others.
+    /// Keep the direct SDK hooks in sync with the libm crate's entry selection.
     #[test]
-    fn only_expf_is_hooked() {
+    fn selected_libm_exports_have_gated_direct_hooks() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../host/sdk_maths.c");
         let shims = std::fs::read_to_string(&path).expect("host/sdk_maths.c");
-        let hooked: Vec<&str> = shims
-            .lines()
-            .filter_map(|line| line.trim_start().strip_prefix("ENTRY_HOOK_SYM"))
-            .map(|rest| rest.split_once('(').and_then(|(_, args)| args.split([',', ')']).next()).unwrap_or("").trim())
-            .collect();
-        assert_eq!(hooked, ["expf"]);
+        let hooked: Vec<_> = shims.lines().map(str::trim).filter(|line| line.starts_with("ENTRY_HOOK_SYM")).collect();
+        let selected = ["powf", "expf", "exp2f", "acos", "logf", "log2f", "log10f", "asinf"];
+        let declarations = selected.map(|name| format!("ENTRY_HOOK_SYM_AT({name}, game_libm_active);"));
+        assert_eq!(hooked, declarations);
     }
 }
