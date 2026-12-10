@@ -581,6 +581,9 @@ void present(const nvn_tex* t, const int crop[4]) {
             unsigned sync = 0;
             bool tear = false;
             options_vsync_now(dev.tearing && !xefg_proxy(), &sync, &tear);
+            // (the V-Sync row's appliers are stubbed on this back end: RX_D3D12_NO_VSYNC=1 is how a run presents at once, and
+            // uncaps a run with the game's frame rate cap on Uncapped)
+            if (env_on("RX_D3D12_NO_VSYNC")) sync = 0, tear = dev.tearing && !xefg_proxy();
             HRESULT hr;
             {
                 mkwvk::FpsWait fw(mkwvk::fps_stats::kPace);   // (the FPS counter's Breakdown: the present itself)

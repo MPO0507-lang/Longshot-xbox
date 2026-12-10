@@ -8,7 +8,7 @@ truth for a default.
 ## 1. PIX
 
 PIX on Windows (installed under `Program Files`) captures one frame. `RX_D3D12_PIX=<file.wpix>` loads PIX's capturer and
-takes the frame the draw log names (`RX_D3D12_LOG_DRAWS=<n>` or `RX_D3D12_LOG_BUSY`), then ends the capture at the
+takes the frame the draw log names (`RX_D3D12_LOG_DRAWS=<n>` or `RX_D3D12_LOG_DRAWS_BUSY`), then ends the capture at the
 present after it. The back end's objects and passes are named, and its markers (`RX_D3D12_MARKERS`) show in the capture.
 
 `gpu/d3d12/tools/pix_read.py` reads a `.wpix` capture's draw calls and resources without PIX installed;
@@ -23,7 +23,7 @@ capture and reports the draws and their state; `rdc_compare.py` compares two cap
 ## 3. The debug layer and GPU-based validation
 
 `RX_D3D12_DEBUG=1` enables the Direct3D 12 debug layer; `=2` adds GPU-based validation (Windows' Graphics Tools); `=3`
-validates the draw log's frame alone (`RX_D3D12_LOG_DRAWS` or `_BUSY`), with the other command lists' shaders patched to
+validates the draw log's frame alone (`RX_D3D12_LOG_DRAWS` or `_DRAWS_BUSY`), with the other command lists' shaders patched to
 track resource states only (`3:none` leaves them unpatched). The layer's messages are logged as they come.
 
 ## 4. DRED

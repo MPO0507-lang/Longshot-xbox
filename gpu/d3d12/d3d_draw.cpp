@@ -584,11 +584,20 @@ bool setup() {
         logf("d3d12: draws: shader model 6.%d: the draws need 6.6; nothing is drawn", dev.caps.shader_model_minor);
         return false;
     }
-    if (dev.caps.wave_max > 32) {   // (the guest's warps are 32 lanes: a wider wave would run two warps' lanes as one)
-        logf("d3d12: draws: waves up to %u lanes: the guest's 32-lane warps need 32-lane waves; nothing is drawn",
-             dev.caps.wave_max);
+    // (the guest's warps are 32 lanes: a narrower host wave, or a wider one that runs two guest warps as one, makes the game's
+    // unpartitioned votes and ballots disagree. A range from 32 up is accepted (32 alone, or 32 to 64 with the wider wave
+    // warned about); RX_D3D12_STRICT_WAVES=1 requires exactly 32)
+    const bool narrow = dev.caps.wave_min < 32;
+    const bool wider = dev.caps.wave_max > 32;
+    if (narrow || (wider && env_on("RX_D3D12_STRICT_WAVES"))) {
+        logf("d3d12: draws: waves of %u to %u lanes: the guest's 32-lane warps need a 32-lane wave%s; nothing is drawn",
+             dev.caps.wave_min, dev.caps.wave_max, wider ? " (RX_D3D12_STRICT_WAVES=1)" : "");
         return false;
     }
+    if (wider)
+        logf("d3d12: draws: waves of %u to %u lanes; the guest's warps are 32 (RX_D3D12_STRICT_WAVES=1 refuses these adapters,\n"
+             "       and a driver that picks the wide wave can make the game's unpartitioned votes and ballots disagree)",
+             dev.caps.wave_min, dev.caps.wave_max);
     D3D12_HEAP_PROPERTIES hp{};
     hp.Type = D3D12_HEAP_TYPE_UPLOAD;
     D3D12_RESOURCE_DESC rd{};
@@ -624,7 +633,9 @@ bool setup() {
             else
                 storage_buf.reset(), storage_cpu = nullptr;
         }
-        if (!storage.size) logf("d3d12: draws: no GPU upload heap here: the shaders' storage buffers read 0");
+        if (!storage.size)
+            logf("d3d12: draws: no GPU upload heap here: storage buffers in a pool opened in place still read and write it; "
+                 "a draw that needs a snapshot of one is left out");
         // (RX_D3D12_UPLOAD_VRAM: a second upload ring there, for the lists that take a draw's constants, vertices and indices
         // from VRAM, as the Vulkan back end's streams are where the card has resizable BAR)
         if (upload_vram_wanted()) {
@@ -3004,7 +3015,16 @@ bool stage_tables(const State& s, const Stage& st, Tables* t) {
         const auto& d = info.storage_buffers_descriptors[i];
         for (uint32_t k = 0; k < std::max(1u, d.count) && reg + k < t->n[kUav]; k++) {
             const D3D12_CPU_DESCRIPTOR_HANDLE at = view_at(uav0 + reg + k);
-            if (!storage_view(s, st, d, k, at)) null_uav(at, D3D12_UAV_DIMENSION_BUFFER, DXGI_FORMAT_R32_TYPELESS, true);
+            if (!storage_view(s, st, d, k, at)) {
+                if (!storage.size) {   // (no upload heap for a snapshot: leave the draw out, rather than a null UAV reading zeros)
+                    static int told;
+                    if (told++ < 8)
+                        logf("d3d12: draws: no GPU upload heap for the storage ring, and a storage buffer is not in a pool "
+                             "opened in place: the draw is left out");
+                    return false;
+                }
+                null_uav(at, D3D12_UAV_DIMENSION_BUFFER, DXGI_FORMAT_R32_TYPELESS, true);   // (nothing bound there)
+            }
             mark(uav0 + reg + k);
         }
     }
