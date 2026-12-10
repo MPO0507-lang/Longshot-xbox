@@ -1417,8 +1417,8 @@ uint64_t cur_cap_value = 0;   // (the submission being recorded: what its syncs'
 uint64_t cur_cap_gen = 0;     // (its capture's generation)
 // (longshot, RX_VK_SKIP_TAIL_UMA: memory_captures_done) made_done of the newest capture taken from the queue (those behind it
 // there were made after it: no less), and the least of that and the kept captures', as of the last take
-uint64_t cap_queue_done = 0;
-std::atomic<uint64_t> cap_done_floor{0};
+uint64_t cap_queue_done = UINT64_MAX;
+std::atomic<uint64_t> cap_done_floor{UINT64_MAX};
 std::atomic<bool> cap_shutting_down{false};     // (set under cap_free_mu when the process starts to exit: after it no worker touches cap_free)
 std::mutex cap_free_mu;   // (the submitting threads take buffers from cap_free, the replay gives them back)
 // The worker owns its reservation until it has published or discarded its buffer.
