@@ -37,13 +37,33 @@ your-story/
     maps/harbour/map.json, map.glb      a map made in Blender, exported
     npcs/ferryman/npc.json              a character and its day
     npcs/ferryman/dialog.json           what it says
+    finale/ending/finale.json           the credits, rolled once a flag the campaign names is set
+    campaign/campaign.json              optional: the campaign's settings (its formats' own prefix)
 ```
+
+```json
+{
+  "format": "finale/2",
+  "id": "ending",
+  "when": "FerryTaken",
+  "credits": {
+    "seen": "CreditsSeen",
+    "pages": [{ "title": "Your Story", "lines": [{ "en": "Thank you for playing" }] }]
+  }
+}
+```
+
+(`finale/ending/finale.json`: the credits roll once the campaign flag `FerryTaken` is set, whoever sets it: a talk, a
+quest's step, a scene. A finale needs `system/campaign-finale` among the dependencies.)
 
 Each toolbox mod is **anchored** at the played campaign's `data/` folder (`anchor = "data"` in its manifest): it reads
 whichever campaign names it, ships no campaign's data, and with no campaign played it reads nothing and does nothing.
 One folder is one asset: its JSON beside its files (models, sounds, icons, its Blender source). Every file names its
-structure and version first (`"format": "flame.item/1"`), a broken file says where and why, and an older version is
-read through a migration (`game/campaign-lib/docs/data.md`).
+structure and version first, a broken file says where and why, and an older version is read through a migration
+(`game/campaign-lib/docs/data.md`). The format is written one of three ways: bare (`"format": "item/1"`), with the
+default word (`flame.item/1`, as Flame of Hope's files are), or with a prefix of the campaign's own (`myth.item/1`)
+once its optional settings file gives one (`data/campaign/campaign.json`:
+`{ "format": "campaign/1", "prefix": "myth" }`).
 
 ## The mods
 
@@ -67,41 +87,66 @@ read through a migration (`game/campaign-lib/docs/data.md`).
 | `finale` | The credits that roll once a flag the campaign names is set | `finale/<id>/finale.json` | flags | the credits are read, checked and rolled from the debug page. Without flags, they never roll by themselves and nothing is kept |
 | `core` | The systems' data checked against each other at the start; the debug page of the campaign's flags | none | every system, each optional | it reads and checks only the systems that are in the game, and its debug page lists only their flags |
 
-**When one of flags, hud, cinematics or quest-log is the one missing**: with no `flags` mod every other mod runs and keeps nothing: each
-flag reads unset, a set is refused and said once in the asking mod's log, so nothing is remembered across a load. With
-no `hud` mod a battle's wave and a round's clock are not shown, the battle and the round play. `cinematics` and
-`quest-log` are named only by the mods that use them (the scenes; no one): without the quest log's mod the game's
-quest log keeps its own name.
+**When one of flags, hud, cinematics or quest-log is the one missing**: with no `flags` mod every other mod runs and
+keeps nothing: each flag reads unset, a set is refused and said once in the asking mod's log, so nothing is
+remembered across a load. With no `hud` mod a battle's wave and a round's clock are not shown, the battle and the
+round play. `cinematics` is named by the scenes alone, which do not load without it. `quest-log` is named by no one:
+without it the game's quest log keeps its own name.
 
 "Reaches" is a call into another toolbox mod while the game runs, or a thing of the other's that must exist in the
 game. Each mod reads the others' data structures with its own copy of the shared readers, so reading never needs a
-sibling. **Without them**: a missing sibling only switches off the features that reach it. A mod says once in its
-log what is off, and a data file that asks for the missing feature is refused by name as the game starts, never read
-with the thing dropped. One dependency is required: the scenes need the cinematics. Each mod's README has the whole
-table ("Works alone / with").
+sibling. **Without them** is what the mod does when a campaign does not name the siblings it reaches
+([Works alone](#works-alone)). Each mod's README has the whole table ("Works alone / with").
 
 ```
-                         flags  (every mod keeps its state here)
-                           ^
-   hud <---- battles, minigames
-   items <-- pickups, shops, maps, npcs, quests, dialogs, scenes, battles, minigames
-   maps <--- start, npcs, quests, scenes, battles, minigames
-   pickups, shops <-- maps (it lays them in its maps)
-   npcs <--- dialogs, quests, scenes    quests <-- dialogs
-   shops <-- dialogs                    minigames <-- dialogs, npcs
-   start <-- npcs                       cinematics <-- scenes
-   core: reads every system's data, calls none it does not find
+   A <-- B : B reaches A, and runs without it (optional).   A <== B : B does not load without A (required).
+
+   flags <------ every mod but hud, cinematics and quest-log (each keeps its state here)
+   hud <-------- battles, minigames
+   items <------ pickups, shops, maps, npcs, quests, dialogs, scenes, battles, minigames
+   maps <------- start, npcs, quests, dialogs, scenes, battles, minigames
+   pickups <---- maps (it lays them in its maps)
+   shops <------ maps (a shelf), dialogs (a keeper's sale)
+   npcs <------- dialogs, quests, scenes
+   quests <----- dialogs
+   minigames <-- dialogs, npcs
+   start <------ npcs
+   cinematics <== scenes                  (the one required pair)
+   core: every system optional; it reads and checks those in the game
+   flags, hud, cinematics, quest-log reach no one
 ```
+
+## Works alone
+
+Every toolbox mod can be the only one a campaign names (the scenes with the cinematics). In plain words:
+
+- **It starts and runs.** A missing sibling is never a fault: the mod loads, reads its data and plays what it can.
+- **It says once what is off.** One line in its log for each feature that reaches a missing sibling
+  (`hud is not here: the wave's line is off`).
+- **Data that asks for the missing feature is refused by name**, as the game starts, never read with the thing
+  dropped: `start/start.json at arrive: asks for an arrival in the campaign map "harbour": the maps mod
+  (system/campaign-maps) is not in this game`. The line names the file, the field and the mod to add.
+- **The game's own things keep working.** A pickup, a prize or a shop's offer of one of the game's items needs no
+  items mod; an encounter, a round, an NPC or a scene in one of the game's own maps needs no maps mod. Only a
+  campaign's own tier or map asks for its mod.
+- **Alone is not always useful alone.** The shops give what is bought but sell only through a talk (dialogs) or a
+  shelf (maps); a dialog is an NPC's, so the dialogs read none without the npcs; with no flags mod nothing is
+  remembered across a load. The table's last column says which.
+
+A mod asks whether a sibling is there with `hasMod(id)` before it reaches it, and each one's tests play it without
+each sibling and truly alone (`test/siblings.test.ts` in each mod that reaches one; the core's `test/alone.test.ts`).
 
 ## What Longshot gives them (the base)
 
 - **A campaign made of system mods is played whole in the fake game**: the system mods a tested mod names start in
   dependency order, anchored at the campaign, their content modules run; a test reaches each one's log, store and
   content report, can stand in for one (`game.fakeMod`) or say this build has none (`game.systemMod(name, { absent: true })`).
-- **A played campaign's system mods count in its save profile**: their saved flags are taken; the save folder is
-  named by the campaign.
+- **A played campaign's system mods count in its save profile**: their saved flags are taken. The save folder is
+  named by the campaign alone: adding or dropping a toolbox mod does not move a player's saves.
 - **`hasMod(id)`**: whether a mod loads in this run, asked before it runs (a content module asks too): how a mod
-  switches off what needs a sibling that is not there.
+  switches off what needs a sibling that is not there. A manifest names such a sibling optional (`"? <id>"`).
+- **The format's prefix**: a data file's format is read bare, with the default word (`flame.`) or with the prefix the
+  played campaign's settings give; another campaign's prefix is refused, saying how to write it.
 - **`game/campaign-lib`** (`@longshot/campaign-lib`): the data API's reader and each system's structures, names and
   helpers; `vendor.py` builds it and copies into each mod the files it reaches. A mod never loads another mod's code.
 
