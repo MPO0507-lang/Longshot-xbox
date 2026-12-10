@@ -81,6 +81,7 @@ void draw_offscreen(VkCommandBuffer, const Offscreen&, Colours&) { calls += "O";
 struct Popout { const List* list = nullptr; };
 std::unordered_map<uint64_t, Popout> popouts_;
 bool popout_done = true;
+int recording_white = 200;   // (record_target's paper white, once per recording)
 int popout_mode = -1;
 bool draw_popout(VkCommandBuffer, Popout&, Colours& c) { calls += "P"; popout_mode = c.mode; return popout_done; }
 """ + block(src, "void layout(VkCommandBuffer cmd,") + "\n" + block(src, "static bool record_target(VkCommandBuffer cmd,") + "\n" + block(src, "void record_to(VkCommandBuffer cmd,") + "\n" + block(src, "bool record_capture(VkCommandBuffer cmd,") + "\n" + block(src, "void record(VkCommandBuffer cmd,") + r"""
