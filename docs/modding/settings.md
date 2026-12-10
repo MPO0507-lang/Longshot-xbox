@@ -72,7 +72,7 @@ default = { key = "F7", pad = "Minus" }
 scope = "global"
 ```
 
-At most 64 settings. Every setting has:
+At most 512 settings. Every setting has:
 
 | Field | Required | What it is |
 |---|---|---|

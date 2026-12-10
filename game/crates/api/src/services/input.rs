@@ -25,9 +25,9 @@ use super::Services;
 use super::slots::Slots;
 
 /// Actions of all mods at once.
-pub const ACTIONS: usize = 64;
+pub const ACTIONS: usize = 1024;
 /// Actions of one mod at once.
-pub const ACTIONS_A_MOD: usize = 16;
+pub const ACTIONS_A_MOD: usize = 128;
 /// Presses held at once, all mods together.
 pub const PRESS_RECORDS: usize = 256;
 /// `input.press` calls of one mod in one frame.

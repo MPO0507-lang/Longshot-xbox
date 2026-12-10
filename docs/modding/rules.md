@@ -225,7 +225,7 @@ rupees.add({ scale: 3, where: { reason: "pickedUp" } });     // rupees picked up
 | `rules.rupees` | the rupees a gain adds to the wallet; `where.reason` (an `ItemReason`, as `items.granted` names it) keeps it to gains of that reason. Spending is never changed | 0 to 10 |
 
 The scales of every running mod's matching rules multiply together, and the amount is rounded to the nearest whole one
-(a half up), at least 0. Each `add` returns a `Rule`, removed as the others are; a mod has at most 64 of these rules at
+(a half up), at least 0. Each `add` returns a `Rule`, removed as the others are; a mod has at most 256 of these rules at
 once, and they need `state.write`. All three are **Preview**: read from the game's code, not confirmed by a run yet
 (whether a heart's heal and a jar's are the same place, whether the wallet's size still holds a scaled gain). In the
 fake game, `game.scaleFor(kind, value, { reason })` is what the rules make of an amount (`kind` `"heals"`, `"falls"` or
@@ -264,7 +264,7 @@ skips.add({ event: "Opening_Introduction" });
 |---|---|
 | What changes | while the latest event a sequence asked for is one a mod skips, none of its timelines start and the event's script is told it was skipped: it takes its own branch for a skip (what the player's skip would set, where it would leave Link) |
 | When | from the frame after `add` (the skips reach the game at the frame's serial point); an event is armed by its request, and the arm goes at the next request of another name or once no event plays |
-| Who | any mod with `state.write`; several mods' skips add up; at most 64 a mod |
+| Who | any mod with `state.write`; several mods' skips add up; at most 256 a mod |
 | Not safe for | an event with no branch for a skip: the game may wait for a timeline that never starts. Skip only events a run has shown to end cleanly, and log the names: the game's log says each time an event a mod skips is asked for |
 
 In the fake game, `game.requestEvent(name)` answers `"skipped"` or `"played"` by the skips of the last frame's table,

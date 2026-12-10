@@ -50,9 +50,9 @@ pub const ATTACH_PER_MOD: usize = 16;
 /// Metres from the bone an offset may be, on each axis.
 pub const OFFSET_LIMIT: f64 = 1000.0;
 /// A mod's answer hooks at once.
-pub const HOOKS_PER_MOD: usize = 8;
+pub const HOOKS_PER_MOD: usize = 16;
 /// Every mod's together.
-pub const HOOKS_MAX: usize = 64;
+pub const HOOKS_MAX: usize = 128;
 /// Actors a hook is asked about a frame.
 pub const ANSWER_ACTORS: usize = 32;
 /// A mod's actors spawned or waiting at once.
