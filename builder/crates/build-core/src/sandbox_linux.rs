@@ -1435,6 +1435,14 @@ pub fn gather(
         .extend(whole(a.romfs.as_deref().or(beside.then_some(OsStr::new("romfs"))), if beside { &game } else { cwd }));
     i.read_only.extend(whole(a.image.as_deref(), cwd));
     let index_dir = a.image.as_deref().and_then(|im| whole(Some(im), cwd)?.parent().map(Path::to_path_buf));
+    // (a dump read where it is, named beside the image, read when no romfs folder is there: host/hos_main.c)
+    if a.romfs.is_none() {
+        let dir = index_dir.clone().unwrap_or_else(|| crate::game_layout::data(&game));
+        // (started with nothing, the game looks for the folder beside itself, not in data/)
+        if !index_dir.as_ref().unwrap_or(&game).join("romfs").exists() {
+            i.read_only.extend(crate::game_layout::romfs_noted(&dir.join(crate::game_layout::ROMFS_NOTE)));
+        }
+    }
     let index = match &index_dir {
         Some(d) => d.join("longshot_romfs.idx"),
         None if game.join("longshot_romfs.idx").exists() => game.join("longshot_romfs.idx"),

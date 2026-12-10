@@ -4,10 +4,11 @@
 
 use crate::stages::{AssetPlaces, Assets};
 use build_assets::romfs::{Folder, Romfs};
+use build_core::game_layout::{ROMFS_NOTE, romfs_noted};
 use build_core::report::Reporter;
 use build_core::{Error, Result};
 use game_files::romfs::{INDEX_FILE, Index};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Make the Steam banner in an existing game folder, without rebuilding the game.
 pub fn hero_in_game(game: &Path, r: &Reporter) -> Result<()> {
@@ -19,12 +20,12 @@ pub fn hero_in_game(game: &Path, r: &Reporter) -> Result<()> {
         return Ok(());
     }
     // (a .nup install reads through the index the build staged into the game's data folder; an unpacked dump
-    //  links its romfs folder, and that is the fallback)
-    let idx = build_core::game_layout::data(game).join(INDEX_FILE);
-    let romfs: Box<dyn Romfs> =
-        if idx.is_file() { Box::new(indexed(&idx)?) } else { Box::new(Folder::new(&game.join("romfs"))?) };
-    let where_the_movie_would_be =
-        if idx.is_file() { idx.display().to_string() } else { game.join("romfs").display().to_string() };
+    //  links its romfs folder, or names the dump's, and that is the fallback)
+    let data = build_core::game_layout::data(game);
+    let idx = data.join(INDEX_FILE);
+    let folder = folder_of(game, &data);
+    let romfs: Box<dyn Romfs> = if idx.is_file() { Box::new(indexed(&idx)?) } else { Box::new(Folder::new(&folder)?) };
+    let where_the_movie_would_be = if idx.is_file() { idx.display().to_string() } else { folder.display().to_string() };
     if build_assets::hero::recipe_in(romfs.as_ref()).is_none() {
         let movies = build_assets::hero::RECIPES.iter().map(|(_, recipe)| recipe.0).collect::<Vec<_>>().join(", ");
         return Err(Error::player(
@@ -74,13 +75,19 @@ fn indexed(idx: &Path) -> Result<Indexed> {
     Ok(Indexed { index: Index::open(idx)?, identity })
 }
 
-/// The game's romfs: the staged index, else the game folder's linked folder.
+/// The romfs folder of the game folder `game`: the dump's that the note in `data` names, else its own `romfs/`. The
+/// note comes first: a build that names a dump removes the game folder's `romfs/` only at its swap.
+fn folder_of(game: &Path, data: &Path) -> PathBuf {
+    romfs_noted(&data.join(ROMFS_NOTE)).unwrap_or_else(|| game.join("romfs"))
+}
+
+/// The game's romfs: the staged index, else the staged name of the dump's folder, else the game folder's linked one.
 fn open(at: &AssetPlaces<'_>) -> Result<Box<dyn Romfs>> {
     let idx = at.into.join(INDEX_FILE);
     if idx.is_file() {
         return Ok(Box::new(indexed(&idx)?));
     }
-    Ok(Box::new(Folder::new(&at.out.join("romfs"))?))
+    Ok(Box::new(Folder::new(&folder_of(at.out, at.into))?))
 }
 
 fn with<T>(at: &AssetPlaces<'_>, f: impl FnOnce(&build_assets::Finish<'_>) -> Result<T>) -> Result<T> {

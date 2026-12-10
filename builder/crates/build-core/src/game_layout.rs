@@ -33,6 +33,20 @@ pub fn program_name_here() -> &'static str {
     program_name(cfg!(windows))
 }
 
+/// In a game folder built from an unpacked dump whose files could not be hard-linked into it: the dump's romfs
+/// folder, which the game reads where it is (its path, UTF-8, nothing else). Beside the image, as the RomFS index of a
+/// .nup's build is; the game reads it only when there is no `romfs` folder there (host/romfs.c
+/// `hos_romfs_dir_noted`).
+pub const ROMFS_NOTE: &str = "longshot_romfs.dir";
+
+/// The romfs folder the note at `note` ([`ROMFS_NOTE`]) names: `None` when there is no note, or what it holds is no
+/// whole path.
+pub fn romfs_noted(note: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(note).ok()?;
+    let dir = Path::new(&text);
+    (!text.contains(['\0', '\t', '\r', '\n']) && dir.is_absolute()).then(|| dir.to_owned())
+}
+
 /// The game keeps its mods' grant queue with each tree of saves (`game/features.txt`; the api's
 /// `items::journal_path`): a launcher profile's start of it is neither granted nor made the user folder's
 /// `longshot_mod_items.txt`, which an older game reads in every run (the sandboxes' gathers).

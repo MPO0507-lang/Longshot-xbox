@@ -1,7 +1,9 @@
 //! The read stage over the game-files and image crates: the [`GameFiles`] the builder runs with.
 
+use crate::layout;
 use crate::options::GameSource;
 use crate::stages::{Check, Disk, GameFiles, GameRead, Patches, RomfsDir, RomfsPlaced};
+use build_core::game_layout::ROMFS_NOTE;
 use build_core::report::Reporter;
 use build_core::{Error, IoContext, Result, fsx};
 use game_files::nup::{self, Nup, Part};
@@ -143,7 +145,7 @@ impl GameFiles for ReadStage {
     }
 
     fn romfs(&self, game: &GameSource, out: &Path, staging: &Path, r: &Reporter) -> Result<RomfsPlaced> {
-        let own = [romfs::INDEX_FILE, romfs::INDEX_NOTE, checks::DAMAGED_NOTE];
+        let own = [romfs::INDEX_FILE, romfs::INDEX_NOTE, checks::DAMAGED_NOTE, ROMFS_NOTE];
         match game {
             GameSource::Nup(p) => {
                 let n = Nup::open(p)?;
@@ -163,6 +165,8 @@ impl GameFiles for ReadStage {
                 let index = romfs::Index::open(&staging.join(romfs::INDEX_FILE))?;
                 checks::check_game_romfs(&checks::Romfs::Index(&index), &format!("Your .nup file {}", p.display()))?;
                 let note = staging.join(checks::DAMAGED_NOTE);
+                // (an earlier build's from a dump read in place: the index is what the game reads now)
+                fsx::remove_file(&staging.join(ROMFS_NOTE))?;
                 if done.stand_ins.is_empty() {
                     fsx::remove_file(&note)?;
                 } else {
@@ -183,8 +187,12 @@ impl GameFiles for ReadStage {
                     bytes: done.bytes,
                     stood_in: done.stand_ins.iter().map(|s| s.damaged.clone()).collect(),
                     romfs_dir,
-                    // (an old damaged list the new build has none of)
-                    remove: if done.stand_ins.is_empty() { vec![checks::DAMAGED_NOTE.into()] } else { vec![] },
+                    // (what an old build had and this one has none of: a damaged list, a dump's folder's name)
+                    remove: [ROMFS_NOTE]
+                        .into_iter()
+                        .chain(done.stand_ins.is_empty().then_some(checks::DAMAGED_NOTE))
+                        .map(str::to_string)
+                        .collect(),
                 })
             }
             GameSource::Folder { romfs: from, .. } => {
@@ -210,8 +218,8 @@ impl GameFiles for ReadStage {
                         ),
                     ));
                 }
-                // (hard links, no copy: where a link is refused, another drive, it is a copy of 26 GB. Linked now,
-                // before the swap, as no 26 GB is staged: the player's own files, which the old build reads the same)
+                // (hard links, never a copy of 26 GB. Linked now, before the swap, as no 26 GB is staged: the player's
+                // own files, which the old build reads the same)
                 // (noted before the first link when the builder makes it from nothing: a build stopped half way
                 // leaves a folder still known for the builder's)
                 let made = !there || empty;
@@ -219,18 +227,53 @@ impl GameFiles for ReadStage {
                     std::fs::create_dir_all(out).at(out)?;
                     crate::folder::note_romfs_made(out);
                 }
-                let how = fsx::link_tree(from, &dir)?;
-                if how == fsx::Placed::Copied {
-                    r.warn(
-                        "romfs_copied",
-                        "The romfs was copied into the game folder (it is on another drive): 26 GB.",
-                    );
-                }
                 let files = fsx::files_under(from)?.len();
-                Ok(RomfsPlaced { files, remove: own.iter().map(|f| f.to_string()).collect(), ..RomfsPlaced::default() })
+                let mut remove: Vec<String> = own.iter().map(|f| f.to_string()).collect();
+                let Some(refused) = fsx::link_tree_only(from, &dir)? else {
+                    return Ok(RomfsPlaced { files, remove, ..RomfsPlaced::default() });
+                };
+                // (a link refused: another drive, a file system without links. The game reads the dump where it is,
+                // named beside its image)
+                read_in_place(from, staging)?;
+                remove.retain(|f| f != ROMFS_NOTE);
+                // (a folder made now goes now: the game an earlier build left reads a romfs folder before anything
+                // else, and part of one is no romfs. One an earlier build made stays whole for it until the swap)
+                let romfs_dir = if made {
+                    fsx::remove_tree(&dir)?;
+                    RomfsDir::None
+                } else {
+                    RomfsDir::Remove
+                };
+                r.warn(
+                    "romfs_in_place",
+                    format!(
+                        "The game reads the romfs from your dump, as it can't be linked into the game folder \
+                         ({refused}): keep {} where it is.",
+                        layout::plain(from.clone()).display()
+                    ),
+                );
+                Ok(RomfsPlaced { files, romfs_dir, remove, ..RomfsPlaced::default() })
             }
         }
     }
+}
+
+/// `romfs`, a dump's, named in `staging` for the game to read where it is ([`ROMFS_NOTE`]).
+fn read_in_place(romfs: &Path, staging: &Path) -> Result<()> {
+    // (its plain spelling, which the game and its sandbox take: a launcher's canonicalized path is `\\?\X:\...`)
+    let romfs = layout::plain(romfs.to_path_buf());
+    let Some(text) = romfs.to_str() else {
+        return Err(Error::player(
+            "romfs_path_unreadable",
+            format!(
+                "The game can't be told where your dump is, as its path has bytes that are no text: {}. Rename the \
+                 folder, then build again.",
+                romfs.display()
+            ),
+        ));
+    };
+    std::fs::create_dir_all(staging).at(staging)?;
+    fsx::write_atomic(&staging.join(ROMFS_NOTE), text.as_bytes())
 }
 
 impl Patches {
