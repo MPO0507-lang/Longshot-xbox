@@ -1306,7 +1306,20 @@ impl Loader {
         self.row(id).is_some_and(|i| self.campaign_of(i).is_some())
     }
 
-    /// A library mod's anchored folder (`anchor` in its manifest): `None` when it has none, `Some(None)` when no
+    /// The mods the run's save profile is chosen from (`crate::profiles::choose`): the player's mods that load, and
+    /// the system mods a played campaign brings ([`Self::brought_by_campaign`]: a campaign made of Longshot's own
+    /// systems keeps its saved flags through them, in the campaign's profile). No other system mod is counted, so a
+    /// play with no campaign, or a campaign that names no system mod, has the profile of its player's mods alone.
+    #[must_use]
+    pub fn profile_mods(&self) -> Vec<crate::profiles::ProfileMod> {
+        self.rows
+            .iter()
+            .filter(|r| (!r.system || self.brought_by_campaign(&r.id)) && self.row_loads(r))
+            .filter_map(|r| self.row_manifest(r))
+            .map(|m| crate::profiles::ProfileMod::of(&m))
+            .collect()
+    }
+
     /// campaign that loads brings it (said in the log), else the folder inside that campaign. The start's and the
     /// content stage's one rule, so the content module reads the same data as the entry. A packaged campaign is
     /// unpacked for it.

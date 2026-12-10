@@ -1179,9 +1179,11 @@ declare module "longshot/testing" {
       last(): any;
       stop(): void;
     };
-    /** A mod stood in by plain functions (its exports, permissions, claims), before the first frame. */
+    /** A mod stood in by plain functions (its exports, permissions, claims), before the first frame. With the id of a
+     *  system mod the mod depends on ("system/<name>"), the stand-in takes its place: the build's own is not run. */
     fakeMod(id: string, spec?: FakeModSpec): FakeModStandIn;
-    /** A mod of this game by id (this one, an added one, a stand-in), or null. */
+    /** A mod of this game by id (this one, an added one, a stand-in, or `systemMod`'s handle of a system mod run
+     *  beside it: "system/<name>"), or null. */
     mod(id: string): FakeGame | AddedFakeMod | FakeModStandIn | null;
     /** The fake network (longshot/net): its servers. */
     readonly net: FakeNet;
