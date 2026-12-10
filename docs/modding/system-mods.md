@@ -264,7 +264,10 @@ permission of the caller's (`guard`), keys what it keeps by `caller()`, and limi
   `longshot.d.ts`: a dependent's `types/` (`Longshot.exe mod types`) has `"mod:system/<name>"` with no portal and no
   path. A change of its exports is a `Longshot.exe mod types --lib`; the next build of the game's Rust takes it.
 - The fake game runs this checkout's system mod beside a mod that depends on it (`game.systemMod(name)`; `{ off: true }`
-  switched off), as the game runs its build's ([tools.md](tools.md)).
+  switched off), as the game runs its build's ([tools.md](tools.md)): with the system mods it depends on itself, each
+  after those it needs, its `anchor` at the campaign tested (or added), its content module before its entry.
+  `game.mod("system/<name>")` is the same handle (its log, faults, content report and store), and
+  `game.fakeMod("system/<name>", { exports })` a stand-in that takes its place.
 
 ## The mod inspector
 

@@ -742,13 +742,15 @@ fn fake_mod(g: &mut Game, a: &J, before: bool) -> Result<J, String> {
     if !before {
         return Err(format!("fakeMod(\"{id}\"): before the game starts (its first frames())"));
     }
-    // (a system mod the tested mod depends on, which the game would run beside it: the stand-in takes its place, so a
-    // test of one system mod can stand in for another it needs, as it stands in for any mod)
-    g.systems.retain(|m| m.id != id);
-    if is_mod(g, &id) {
+    // (a system mod the tested mod depends on is the one id the game has that a stand-in may take)
+    if g.id == id || g.added.iter().any(|m| m.id == id) || g.stand_ins.iter().any(|m| m.id == id) {
         return Err(format!("fakeMod(\"{id}\"): the game has a mod of that id already"));
     }
     let (m, json) = stand_in_manifest(&id, &a["spec"])?;
+    // (that system mod, which the game would run beside the tested one: the stand-in takes its place, so a test of
+    // one system mod can stand in for another it needs, as it stands in for any mod. Only once the stand-in is made:
+    // a spec refused leaves the game as it was)
+    g.systems.retain(|m| m.id != id);
     g.stand_ins.push(StandIn {
         id,
         manifest: Arc::new(m),
