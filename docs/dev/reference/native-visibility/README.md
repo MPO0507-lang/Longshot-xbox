@@ -14,12 +14,16 @@ run ledger. Codex Astra session `01a24718-cce4-7e12-a12b-343e003b21f9` clarified
 session `01a24666-97ff-7fd0-b60c-92ea6b6d26ae` received for the earlier kernel.
 
 The kit was amended to require a decline at the flush-to-zero rounding boundary. Codex Sol session
-`01a2484d-35b4-7ad3-a580-604fe32c5e3c` wrote the current C kernel on December 5, 2026. The separate session received
-the [fresh brief](box-test/BRIEF-fresh.md), [amended spec](box-test/SPEC-as-given-fresh.md),
-[amended interface](box-test/INTERFACE-as-given-fresh.md), the header and feedback from the check. It worked from the
-kit and check output. The kernel is unchanged from the file that passed the independent gate. The current
-[spec](box-test/SPEC.md) and [interface](box-test/INTERFACE.md) also document the hook's FPSR policy. The kernel's
-`VIS_BOX_BOUNDARY` decline leaves those calls to the lift. Its header and C source are in
+`01a2484d-35b4-7ad3-a580-604fe32c5e3c` wrote the earlier C kernel on December 5, 2026, from the [fresh
+brief](box-test/BRIEF-fresh.md), [amended spec](box-test/SPEC-as-given-fresh.md), [amended
+interface](box-test/INTERFACE-as-given-fresh.md), the header and feedback from the check. The kit's interface then
+gained the entry contract a game thread gives since #2235 (MXCSR `0x9FC0` under FZ, `0x1F80` otherwise, any exception
+flags set) and an optional decline for calls with a NaN. Two speed passes on December 9, 2026 made the current kernel
+from that one: a Codex Sol session, then a Claude Fable session starting from the Sol pass's kernel and its report. Each
+was given the current spec, interface and header, the kernel and the check's output, and nothing of the game's code. The
+kernel in the crate is the file that passed the kit's full check. The current [spec](box-test/SPEC.md) and
+[interface](box-test/INTERFACE.md) also document the hook's FPSR policy. The kernel's `VIS_BOX_BOUNDARY` decline leaves
+those calls to the lift. Its header and C source are in
 [`game/crates/visibility/kernels/`](../../../../game/crates/visibility/kernels/).
 
 The independent kernel gate found zero mismatches in each of four builds on 20,000 cases per seed across four seeds.
