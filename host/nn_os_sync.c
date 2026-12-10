@@ -18,6 +18,7 @@
 #ifndef _WIN32
 #include <pthread.h>   /* (HOS_OBJ_CACHE=sets: a thread's cache freed as it ends) */
 #endif
+#include "nn_os_sync_native.h"   /* (longshot, HOS_NATIVE_SYNC_FAST: routes the functions below; after hos.h, before the first HLE) */
 #ifdef TRACY_ENABLE
 #define HT_WRAP_LOCKS   /* (LONGSHOT_TRACY: this file's locks that have to wait are zones) */
 #include "hos_tracy.h"
@@ -2037,3 +2038,5 @@ HLE(_ZN2nn2os19GenerateRandomBytesEPvm) {
         p[i] = (uint8_t)((x ^ (x >> 29) ^ (x >> 47)) * 0xBF58476D1CE4E5B9ULL >> 56);
     }
 }
+
+#include "nn_os_sync_native_hle.h"   /* (longshot, HOS_NATIVE_SYNC_FAST: the routed functions' other side) */

@@ -43,6 +43,8 @@ RULES = [
     (GAME_MODULES, r"^a64_", None, "runtime/other"),
 
     # ---- the HLE OS layer (host/) ----
+    # (HOS_NATIVE_SYNC_FAST: the same calls on game/crates/hos-sync, whose code is in the game's Rust library)
+    (GAME_MODULES, None, r"hos_sync", "os/sync"),
     (GAME_MODULES, r"^host_nn_os_sync", None, "os/sync"),
     (GAME_MODULES, r"^host_hos_thread", r"vc_|vcore|checkpoint", "os/virtual-cores"),
     (GAME_MODULES, r"^host_hos_thread", r"sleep|delay", "os/sleep-and-timers"),

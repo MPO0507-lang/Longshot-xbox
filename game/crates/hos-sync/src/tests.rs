@@ -1,0 +1,755 @@
+//! The objects' rules, single-threaded and under contention. The tests run at once in one process and share the table
+//! and the cache, as the game's threads do: each takes its own range of guest addresses.
+
+use crate::ffi::*;
+use crate::table::{self, Kind, testing};
+use std::sync::atomic::Ordering::{Relaxed, SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64};
+use std::sync::{Arc, Barrier, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// A range of 16 MiB of guest addresses no other test uses.
+fn keys() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0x10_0000_0000);
+    NEXT.fetch_add(0x100_0000, Relaxed)
+}
+
+/// Held by the tests that move the graves' clock and the one that needs a tombstone to keep its address meanwhile.
+static GRAVES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn graves() -> std::sync::MutexGuard<'static, ()> {
+    GRAVES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn lock(key: u64, me: u64) -> u32 {
+    // SAFETY: no guest word.
+    unsafe { hos_sync_mutex_lock(key, std::ptr::null_mut(), me, 0) }
+}
+
+fn unlock(key: u64, me: u64) {
+    // SAFETY: no guest word.
+    unsafe { hos_sync_mutex_unlock(key, std::ptr::null_mut(), me) };
+}
+
+/// `f` on `n` threads, each given its number from 1 (a thread's name to the mutexes), all started together.
+fn threads(n: u64, f: impl Fn(u64) + Send + Sync + 'static) {
+    let f = Arc::new(f);
+    let start = Arc::new(Barrier::new(n as usize));
+    let all: Vec<_> = (1..=n)
+        .map(|me| {
+            let (f, start) = (f.clone(), start.clone());
+            thread::spawn(move || {
+                start.wait();
+                f(me);
+            })
+        })
+        .collect();
+    for t in all {
+        t.join().expect("a test thread panicked");
+    }
+}
+
+/// Waits (at most 10 s) until `done`.
+fn until(done: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < end, "still waiting after 10 s");
+        thread::yield_now();
+    }
+}
+
+// ---- mutex -----------------------------------------------------------------------------------------------------------
+#[test]
+fn mutex_is_recursive_for_its_owner_and_closed_to_others() {
+    let m = keys();
+    hos_sync_init(m, Kind::Mutex as u32);
+    assert_eq!(hos_sync_mutex_held(m, 1), 0);
+    assert_eq!(lock(m, 1), 0);
+    assert_eq!(lock(m, 1), 0);
+    assert_eq!(hos_sync_mutex_try_lock(m, 1), 1);
+    assert_eq!(hos_sync_mutex_held(m, 1), 1);
+    assert_eq!(hos_sync_mutex_held(m, 2), 0);
+    assert_eq!(hos_sync_mutex_try_lock(m, 2), 0);
+    unlock(m, 2); // (not the owner: nothing)
+    unlock(m, 1);
+    unlock(m, 1);
+    assert_eq!(hos_sync_mutex_try_lock(m, 2), 0, "held once more");
+    unlock(m, 1);
+    assert_eq!(hos_sync_mutex_held(m, 1), 0);
+    assert_eq!(hos_sync_mutex_try_lock(m, 2), 1);
+    unlock(m, 2);
+}
+
+#[test]
+fn mutex_made_on_first_use() {
+    let m = keys();
+    assert_eq!(hos_sync_mutex_try_lock(m, 1), 1);
+    assert_eq!(hos_sync_mutex_try_lock(m, 2), 0);
+    unlock(m, 1);
+}
+
+#[test]
+fn mutex_lock_says_when_it_waited_for_another_owner() {
+    let m = keys();
+    assert_eq!(lock(m, 1), 0);
+    let waiter = thread::spawn(move || {
+        let said = lock(m, 2);
+        unlock(m, 2);
+        said
+    });
+    until(|| table::obj(m, Kind::Mutex).waiters.load(SeqCst) == 1);
+    unlock(m, 1);
+    assert_eq!(waiter.join().unwrap() & HOS_SYNC_WAITED, HOS_SYNC_WAITED);
+}
+
+#[test]
+fn mutex_excludes_across_eight_threads() {
+    const ROUNDS: u64 = 20_000;
+    let m = keys();
+    let inside = Arc::new(AtomicU32::new(0));
+    let total = Arc::new(AtomicU64::new(0));
+    let (i, t) = (inside.clone(), total.clone());
+    threads(8, move |me| {
+        for round in 0..ROUNDS {
+            // (a lock, a try, a recursive lock in turn)
+            if round % 3 == 1 {
+                while hos_sync_mutex_try_lock(m, me) == 0 {
+                    thread::yield_now();
+                }
+            } else {
+                lock(m, me);
+            }
+            if round % 3 == 2 {
+                lock(m, me);
+                unlock(m, me);
+            }
+            assert_eq!(i.fetch_add(1, SeqCst), 0, "two threads in the mutex");
+            // (not an atomic add: a second thread inside would lose one)
+            t.store(t.load(Relaxed) + 1, Relaxed);
+            i.fetch_sub(1, SeqCst);
+            unlock(m, me);
+        }
+    });
+    assert_eq!(total.load(Relaxed), 8 * ROUNDS);
+    let o = table::obj(m, Kind::Mutex);
+    assert_eq!((o.owner.load(SeqCst), o.waiters.load(SeqCst)), (0, 0));
+}
+
+#[test]
+fn mutex_number_is_kept_in_its_guest_word() {
+    let m = keys();
+    let word = AtomicU32::new(0xdead_beef); // (the game's bytes: never taken for a number)
+    // SAFETY: the word is this test's own, alive for each call.
+    let (first, second) =
+        unsafe { (hos_sync_mutex_lock(m, word.as_ptr(), 1, 0), hos_sync_mutex_unlock(m, word.as_ptr(), 1)) };
+    assert_eq!(first, HOS_SYNC_WROTE);
+    assert_eq!(second, 0, "the word names the mutex now");
+    let o = table::obj(m, Kind::Mutex);
+    assert_eq!(word.load(Relaxed), o.id());
+    // (another mutex's number in the word: checked against the address, not taken)
+    let other = keys();
+    lock(other, 2);
+    word.store(table::obj(other, Kind::Mutex).id(), Relaxed);
+    // SAFETY: as above.
+    assert_eq!(unsafe { hos_sync_mutex_lock(m, word.as_ptr(), 1, 0) }, HOS_SYNC_WROTE);
+    assert_eq!(word.load(Relaxed), o.id());
+    assert_eq!(o.owner.load(SeqCst), 1);
+    assert_eq!(table::obj(other, Kind::Mutex).owner.load(SeqCst), 2);
+    // (finalized: the number no longer names a mutex of that address)
+    hos_sync_drop(m);
+    // SAFETY: as above.
+    unsafe { hos_sync_mutex_lock(m, word.as_ptr(), 3, 0) };
+    assert_eq!(table::obj(m, Kind::Mutex).owner.load(SeqCst), 3, "the mutex made again, not the dead one's state");
+}
+
+// ---- condition variable ----------------------------------------------------------------------------------------------
+#[test]
+fn cv_signal_with_no_waiter_changes_nothing() {
+    let cv = keys();
+    hos_sync_cv_signal(cv);
+    hos_sync_cv_broadcast(cv);
+    let m = cv + 0x100;
+    lock(m, 1);
+    let start = Instant::now();
+    assert_eq!(hos_sync_cv_wait(cv, m, 1, 30_000_000), 0, "an earlier signal is not kept for a later wait");
+    assert!(start.elapsed() >= Duration::from_millis(29));
+    unlock(m, 1);
+}
+
+#[test]
+fn cv_timed_wait_gives_the_mutex_back_with_its_count() {
+    let cv = keys();
+    let m = cv + 0x100;
+    lock(m, 1);
+    lock(m, 1);
+    assert_eq!(hos_sync_cv_wait(cv, m, 1, 0), 0, "no time: out at once");
+    assert_eq!(hos_sync_cv_wait(cv, m, 1, 5_000_000), 0);
+    let o = table::obj(m, Kind::Mutex);
+    assert_eq!((o.owner.load(SeqCst), o.count.load(Relaxed)), (1, 2));
+    assert_eq!(table::obj(cv, Kind::Cond).cv_waiting.load(SeqCst), 0, "every waiter counted out");
+    unlock(m, 1);
+    unlock(m, 1);
+    assert_eq!(hos_sync_mutex_try_lock(m, 2), 1);
+}
+
+#[test]
+fn cv_wait_releases_the_mutex_and_a_signal_ends_it() {
+    let cv = keys();
+    let m = cv + 0x100;
+    let ready = Arc::new(AtomicBool::new(false));
+    let r = ready.clone();
+    let waiter = thread::spawn(move || {
+        lock(m, 2);
+        while !r.load(SeqCst) {
+            assert_eq!(hos_sync_cv_wait(cv, m, 2, -1), 1);
+        }
+        unlock(m, 2);
+    });
+    until(|| table::obj(cv, Kind::Cond).cv_waiting.load(SeqCst) == 1);
+    lock(m, 1); // (the waiter gave it back)
+    ready.store(true, SeqCst);
+    hos_sync_cv_signal(cv);
+    unlock(m, 1);
+    waiter.join().unwrap();
+}
+
+/// Producers and consumers over one mutex and two condition variables: every item made is taken, whatever the order
+/// of the signals and the waits (a lost wake-up would leave a consumer asleep with items left: the test would hang).
+#[test]
+fn cv_loses_no_wakeup_between_eight_threads() {
+    const ITEMS: i32 = 5_000;
+    let base = keys();
+    let (m, not_empty, not_full) = (base, base + 0x100, base + 0x200);
+    let queued = Arc::new(AtomicI32::new(0));
+    let taken = Arc::new(AtomicI32::new(0));
+    let (q, t) = (queued.clone(), taken.clone());
+    threads(8, move |me| {
+        for _ in 0..ITEMS {
+            lock(m, me);
+            if me % 2 == 0 {
+                while q.load(Relaxed) == 4 {
+                    hos_sync_cv_wait(not_full, m, me, -1);
+                }
+                q.store(q.load(Relaxed) + 1, Relaxed);
+                hos_sync_cv_signal(not_empty);
+            } else {
+                while q.load(Relaxed) == 0 {
+                    // (timed and untimed in turn: a timeout only looks again)
+                    hos_sync_cv_wait(not_empty, m, me, if me == 1 { 2_000_000 } else { -1 });
+                }
+                q.store(q.load(Relaxed) - 1, Relaxed);
+                t.fetch_add(1, Relaxed);
+                hos_sync_cv_signal(not_full);
+            }
+            unlock(m, me);
+        }
+    });
+    assert_eq!((queued.load(Relaxed), taken.load(Relaxed)), (0, 4 * ITEMS));
+    for cv in [not_empty, not_full] {
+        assert_eq!(table::obj(cv, Kind::Cond).cv_waiting.load(SeqCst), 0);
+    }
+    assert_eq!(table::obj(m, Kind::Mutex).reserved.load(SeqCst), 0, "every reservation taken or given back");
+}
+
+#[test]
+fn cv_broadcast_wakes_every_waiter() {
+    let cv = keys();
+    let m = cv + 0x100;
+    let go = Arc::new(AtomicBool::new(false));
+    let woken = Arc::new(AtomicU32::new(0));
+    let (g, w) = (go.clone(), woken.clone());
+    let waiters = thread::spawn(move || {
+        threads(8, move |me| {
+            lock(m, me);
+            while !g.load(SeqCst) {
+                hos_sync_cv_wait(cv, m, me, -1);
+            }
+            w.fetch_add(1, SeqCst);
+            unlock(m, me);
+        });
+    });
+    until(|| table::obj(cv, Kind::Cond).cv_waiting.load(SeqCst) == 8);
+    lock(m, 9);
+    go.store(true, SeqCst);
+    hos_sync_cv_broadcast(cv);
+    unlock(m, 9);
+    waiters.join().unwrap();
+    assert_eq!(woken.load(SeqCst), 8);
+    assert_eq!(table::obj(m, Kind::Mutex).reserved.load(SeqCst), 0);
+}
+
+/// Horizon hands the mutex to the waiter a signal wakes: the signaller that unlocks and locks again at once does not
+/// get it back first.
+#[test]
+fn cv_signal_reserves_the_mutex_for_the_waiter_it_wakes() {
+    let cv = keys();
+    let m = cv + 0x100;
+    let has_it = Arc::new(AtomicBool::new(false));
+    let (release, released) = mpsc::channel::<()>();
+    let h = has_it.clone();
+    let waiter = thread::spawn(move || {
+        lock(m, 2);
+        hos_sync_cv_wait(cv, m, 2, -1);
+        h.store(true, SeqCst);
+        released.recv().unwrap();
+        unlock(m, 2);
+    });
+    until(|| table::obj(cv, Kind::Cond).cv_waiting.load(SeqCst) == 1);
+    lock(m, 1);
+    hos_sync_cv_signal(cv);
+    unlock(m, 1);
+    while !has_it.load(SeqCst) {
+        assert_eq!(hos_sync_mutex_try_lock(m, 1), 0, "the signaller took the mutex owed to the waiter");
+    }
+    release.send(()).unwrap();
+    waiter.join().unwrap();
+    assert_eq!(hos_sync_mutex_try_lock(m, 1), 1);
+    unlock(m, 1);
+}
+
+// ---- events ----------------------------------------------------------------------------------------------------------
+#[test]
+fn manual_event_stays_signaled_until_cleared() {
+    let e = keys();
+    hos_sync_event_init(e, 0, 0);
+    assert_eq!(hos_sync_event_wait(e, 0, 1), 0);
+    assert_eq!(hos_sync_event_signal(e), 1);
+    assert_eq!(hos_sync_event_signal(e), 0, "signaled already: nothing changed");
+    assert_eq!(hos_sync_event_wait(e, 0, 0), 1);
+    assert_eq!(hos_sync_event_wait(e, 0, 1), 1);
+    assert_eq!(hos_sync_event_peek(e), 1);
+    hos_sync_event_clear(e);
+    assert_eq!(hos_sync_event_wait(e, 0, 1), 0);
+    hos_sync_event_init(e, 1, 0);
+    assert_eq!(hos_sync_event_wait(e, 0, 1), 1, "initialized signaled");
+}
+
+#[test]
+fn auto_clear_event_is_claimed_once() {
+    let e = keys();
+    hos_sync_event_init(e, 1, 1);
+    assert_eq!(hos_sync_event_wait(e, 0, 0), 1);
+    assert_eq!(hos_sync_event_wait(e, 0, 1), 0, "the wait cleared it");
+    assert_eq!(hos_sync_event_signal(e), 1);
+    assert_eq!(hos_sync_event_peek(e), 1);
+    assert_eq!(hos_sync_event_peek(e), 0);
+    hos_sync_event_signal(e);
+    hos_sync_event_clear(e);
+    assert_eq!(hos_sync_event_wait(e, 0, 1), 0);
+}
+
+#[test]
+fn event_timed_wait_runs_out_and_a_signal_ends_a_wait() {
+    let e = keys();
+    hos_sync_event_init(e, 0, 1);
+    let start = Instant::now();
+    assert_eq!(hos_sync_event_wait(e, 30_000_000, 0), 0);
+    assert!(start.elapsed() >= Duration::from_millis(29));
+    assert_eq!(table::obj(e, Kind::Event).waiters.load(SeqCst), 0);
+    let waiter = thread::spawn(move || (hos_sync_event_wait(e, 0, 0), hos_sync_event_wait(e, 10_000_000_000, 0)));
+    until(|| table::obj(e, Kind::Event).waiters.load(SeqCst) == 1);
+    hos_sync_event_signal(e);
+    until(|| hos_sync_event_signal(e) == 1); // (the second wait's: once the first claimed its own)
+    assert_eq!(waiter.join().unwrap(), (1, 1));
+    assert_eq!(hos_sync_event_wait(e, i64::MAX, 1), 0, "a try with a huge time does not wait");
+}
+
+/// Eight threads wait on one auto-clear event: each signal wakes exactly one wait, and none is lost.
+#[test]
+fn auto_clear_event_gives_each_signal_to_one_of_eight_waiters() {
+    const SIGNALS: u32 = 2_000;
+    let base = keys();
+    let (e, ack) = (base, base + 0x100);
+    hos_sync_event_init(e, 0, 1);
+    hos_sync_sema_init(ack, 0, 0);
+    let stop = Arc::new(AtomicBool::new(false));
+    let claimed = Arc::new(AtomicU32::new(0));
+    let (s, c) = (stop.clone(), claimed.clone());
+    let waiters = thread::spawn(move || {
+        threads(8, move |me| {
+            loop {
+                // (untimed and timed waits in turn)
+                if hos_sync_event_wait(e, if me % 2 == 0 { 0 } else { 1_000_000 }, 0) == 0 {
+                    continue;
+                }
+                if s.load(SeqCst) {
+                    hos_sync_event_signal(e); // (the stop goes on to the next)
+                    return;
+                }
+                c.fetch_add(1, SeqCst);
+                hos_sync_sema_release(ack, 1);
+            }
+        });
+    });
+    for _ in 0..SIGNALS {
+        assert_eq!(hos_sync_event_signal(e), 1, "the last signal was claimed before this one");
+        hos_sync_sema_acquire(ack);
+    }
+    assert_eq!(claimed.load(SeqCst), SIGNALS);
+    stop.store(true, SeqCst);
+    hos_sync_event_signal(e);
+    waiters.join().unwrap();
+}
+
+/// WaitAny is the host's (host/nn_os_sync.c): it polls each holder's object under its own lock, and sleeps until a
+/// signal that changed something pokes it. Its two ends here: the poll claims an auto-clear event once and leaves a
+/// manual one and a semaphore's count, and a signal says when it changed something.
+#[test]
+fn wait_any_polls_claim_one_ready_object() {
+    let base = keys();
+    let (auto, manual, sema) = (base, base + 0x100, base + 0x200);
+    hos_sync_event_init(auto, 0, 1);
+    hos_sync_event_init(manual, 0, 0);
+    hos_sync_sema_init(sema, 0, 2);
+    let poll = move || {
+        [hos_sync_event_peek(auto), hos_sync_event_peek(manual), hos_sync_sema_ready(sema)].iter().position(|r| *r == 1)
+    };
+    assert_eq!(poll(), None);
+    // (the host's poke: a count of the changes, which a sleeping WaitAny wakes on)
+    let pokes = Arc::new(AtomicU32::new(0));
+    let p = pokes.clone();
+    let signaller = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(10));
+        hos_sync_sema_release(sema, 1);
+        p.fetch_add(1, SeqCst);
+        if hos_sync_event_signal(manual) == 1 {
+            p.fetch_add(1, SeqCst);
+        }
+        if hos_sync_event_signal(auto) == 1 {
+            p.fetch_add(1, SeqCst);
+        }
+    });
+    until(|| pokes.load(SeqCst) == 3);
+    signaller.join().unwrap();
+    assert_eq!(poll(), Some(0), "the first ready holder");
+    assert_eq!(poll(), Some(1), "the auto-clear event was claimed by the poll that found it");
+    assert_eq!(poll(), Some(1), "a manual event stays ready");
+    hos_sync_event_clear(manual);
+    assert_eq!(poll(), Some(2), "a poll takes nothing from a semaphore");
+    assert_eq!(hos_sync_sema_acquire_for(sema, 0), 1);
+    assert_eq!(poll(), None);
+}
+
+// ---- semaphores ------------------------------------------------------------------------------------------------------
+#[test]
+fn semaphore_counts_between_zero_and_its_maximum() {
+    let s = keys();
+    hos_sync_sema_init(s, 2, 3);
+    hos_sync_sema_acquire(s);
+    assert_eq!(hos_sync_sema_acquire_for(s, 0), 1);
+    assert_eq!(hos_sync_sema_acquire_for(s, 0), 0, "none left");
+    assert_eq!(hos_sync_sema_ready(s), 0);
+    let start = Instant::now();
+    assert_eq!(hos_sync_sema_acquire_for(s, 30_000_000), 0);
+    assert!(start.elapsed() >= Duration::from_millis(29));
+    hos_sync_sema_release(s, 5);
+    assert_eq!(table::obj(s, Kind::Sema).state.load(SeqCst), 3, "held to its maximum");
+    for _ in 0..3 {
+        assert_eq!(hos_sync_sema_acquire_for(s, 1_000_000), 1);
+    }
+    assert_eq!(hos_sync_sema_acquire_for(s, 0), 0);
+    // (no maximum)
+    let free = s + 0x100;
+    hos_sync_sema_init(free, 0, 0);
+    hos_sync_sema_release(free, 1000);
+    hos_sync_sema_release(free, i32::MAX);
+    assert_eq!(table::obj(free, Kind::Sema).state.load(SeqCst), i32::MAX, "no wrap");
+}
+
+#[test]
+fn semaphore_release_ends_an_acquire_and_a_timed_one() {
+    let s = keys();
+    hos_sync_sema_init(s, 0, 0);
+    let waiters = thread::spawn(move || {
+        threads(2, move |me| {
+            if me == 1 {
+                hos_sync_sema_acquire(s);
+            } else {
+                assert_eq!(hos_sync_sema_acquire_for(s, 10_000_000_000), 1);
+            }
+        });
+    });
+    until(|| table::obj(s, Kind::Sema).waiters.load(SeqCst) == 2);
+    hos_sync_sema_release(s, 2);
+    waiters.join().unwrap();
+    assert_eq!(table::obj(s, Kind::Sema).state.load(SeqCst), 0);
+}
+
+/// Three permits among eight threads: never more than three inside, and every acquire comes back.
+#[test]
+fn semaphore_admits_its_count_among_eight_threads() {
+    const ROUNDS: u32 = 5_000;
+    let s = keys();
+    hos_sync_sema_init(s, 3, 3);
+    let inside = Arc::new(AtomicI32::new(0));
+    let i = inside.clone();
+    threads(8, move |me| {
+        for round in 0..ROUNDS {
+            match (me + u64::from(round)) % 3 {
+                0 => hos_sync_sema_acquire(s),
+                1 => while hos_sync_sema_acquire_for(s, 1_000_000) == 0 {},
+                _ => {
+                    while hos_sync_sema_acquire_for(s, 0) == 0 {
+                        thread::yield_now();
+                    }
+                }
+            }
+            assert!(i.fetch_add(1, SeqCst) < 3, "more inside than the semaphore's count");
+            i.fetch_sub(1, SeqCst);
+            hos_sync_sema_release(s, 1);
+        }
+    });
+    let o = table::obj(s, Kind::Sema);
+    assert_eq!((o.state.load(SeqCst), o.waiters.load(SeqCst)), (3, 0));
+}
+
+// ---- reader/writer locks ---------------------------------------------------------------------------------------------
+#[test]
+fn rwlock_owner_may_read_and_relock_and_others_wait() {
+    let l = keys();
+    hos_sync_init(l, Kind::RwLock as u32);
+    assert_eq!(hos_sync_rw_write(l, 1, 0), 1);
+    assert_eq!(hos_sync_rw_write(l, 1, 1), 1, "its owner relocks");
+    assert_eq!(hos_sync_rw_read(l, 1, 0), 1, "its owner reads");
+    assert_eq!(hos_sync_rw_write_held(l, 1), 1);
+    assert_eq!(hos_sync_rw_write_held(l, 2), 0);
+    assert_eq!(hos_sync_rw_read(l, 2, 1), 0);
+    assert_eq!(hos_sync_rw_write(l, 2, 1), 0);
+    hos_sync_rw_unread(l);
+    hos_sync_rw_unwrite(l, 2); // (not the owner: nothing)
+    hos_sync_rw_unwrite(l, 1);
+    assert_eq!(hos_sync_rw_read(l, 2, 1), 0, "held once more");
+    hos_sync_rw_unwrite(l, 1);
+    assert_eq!(hos_sync_rw_write_held(l, 1), 0);
+    assert_eq!(hos_sync_rw_read(l, 2, 1), 1);
+    assert_eq!(hos_sync_rw_read(l, 3, 1), 1, "readers together");
+    assert_eq!(hos_sync_rw_write(l, 1, 1), 0, "no writer beside readers");
+    hos_sync_rw_unread(l);
+    assert_eq!(hos_sync_rw_write(l, 1, 1), 0);
+    hos_sync_rw_unread(l);
+    hos_sync_rw_unread(l); // (no reader in: nothing)
+    assert_eq!(table::obj(l, Kind::RwLock).state.load(SeqCst), 0);
+    assert_eq!(hos_sync_rw_write(l, 1, 1), 1);
+    hos_sync_rw_unwrite(l, 1);
+}
+
+#[test]
+fn rwlock_readers_hold_it_together_and_a_writer_waits_for_them() {
+    let l = keys();
+    let together = Arc::new(Barrier::new(5));
+    let wrote = Arc::new(AtomicBool::new(false));
+    let (t, w) = (together.clone(), wrote.clone());
+    let readers = thread::spawn(move || {
+        threads(4, move |me| {
+            hos_sync_rw_read(l, me, 0);
+            t.wait(); // (all four inside at once, and the test's thread with them)
+            t.wait();
+            assert!(!w.load(SeqCst), "a writer in beside readers");
+            hos_sync_rw_unread(l);
+        });
+    });
+    together.wait();
+    let w = wrote.clone();
+    let writer = thread::spawn(move || {
+        hos_sync_rw_write(l, 9, 0);
+        w.store(true, SeqCst);
+        hos_sync_rw_unwrite(l, 9);
+    });
+    until(|| table::obj(l, Kind::RwLock).waiters.load(SeqCst) == 1);
+    assert_eq!(hos_sync_rw_read(l, 5, 1), 1, "a reader comes in while a writer waits");
+    hos_sync_rw_unread(l);
+    together.wait();
+    readers.join().unwrap();
+    writer.join().unwrap();
+    assert!(wrote.load(SeqCst));
+}
+
+/// Six readers and two writers: a writer is alone, readers are never beside one, and nobody is left asleep.
+#[test]
+fn rwlock_excludes_writers_among_eight_threads() {
+    const ROUNDS: u32 = 5_000;
+    let l = keys();
+    let readers = Arc::new(AtomicI32::new(0));
+    let writers = Arc::new(AtomicI32::new(0));
+    let (r, w) = (readers.clone(), writers.clone());
+    threads(8, move |me| {
+        for round in 0..ROUNDS {
+            let try_only = round % 4 == 3;
+            if me <= 2 {
+                if hos_sync_rw_write(l, me, i32::from(try_only)) == 0 {
+                    continue;
+                }
+                assert_eq!(w.fetch_add(1, SeqCst), 0, "two writers");
+                assert_eq!(r.load(SeqCst), 0, "a reader beside a writer");
+                assert_eq!(hos_sync_rw_read(l, me, 0), 1);
+                hos_sync_rw_unread(l);
+                w.fetch_sub(1, SeqCst);
+                hos_sync_rw_unwrite(l, me);
+            } else {
+                if hos_sync_rw_read(l, me, i32::from(try_only)) == 0 {
+                    continue;
+                }
+                r.fetch_add(1, SeqCst);
+                assert_eq!(w.load(SeqCst), 0, "a writer beside a reader");
+                r.fetch_sub(1, SeqCst);
+                hos_sync_rw_unread(l);
+            }
+        }
+    });
+    let o = table::obj(l, Kind::RwLock);
+    assert_eq!((o.owner.load(SeqCst), o.state.load(SeqCst), o.waiters.load(SeqCst)), (0, 0, 0));
+}
+
+// ---- the table and the cache -----------------------------------------------------------------------------------------
+#[test]
+fn lookup_misses_once_and_then_hits() {
+    let k = keys();
+    assert!(!testing::cached(k, Kind::Event));
+    let o = table::obj(k, Kind::Event);
+    assert!(testing::cached(k, Kind::Event));
+    assert!(std::ptr::eq(o, table::obj(k, Kind::Event)));
+    assert_eq!(o.key(), k);
+    assert!(!testing::cached(k, Kind::Sema), "another kind is not this object");
+    assert!(!testing::cached(k + 8, Kind::Event));
+    assert!(std::mem::size_of::<table::Obj>() <= 256 && std::mem::align_of::<table::Obj>() == 64);
+}
+
+#[test]
+fn an_address_of_another_kind_is_made_again() {
+    let k = keys();
+    hos_sync_event_init(k, 1, 0);
+    // (the game's memory reused for a semaphore with no finalize)
+    assert_eq!(hos_sync_sema_ready(k), 0, "the event's state is not the semaphore's count");
+    assert!(!testing::cached(k, Kind::Event));
+    assert_eq!(hos_sync_event_wait(k, 0, 1), 0, "and the event made again is new");
+}
+
+#[test]
+fn an_address_finalized_and_initialized_again_is_new() {
+    let _alone = graves();
+    let k = keys();
+    assert_eq!(hos_sync_mutex_try_lock(k, 1), 1);
+    let first = table::obj(k, Kind::Mutex);
+    hos_sync_drop(k);
+    assert!(testing::dead(first));
+    assert!(!testing::cached(k, Kind::Mutex), "a dead object is no hit");
+    hos_sync_init(k, Kind::Mutex as u32);
+    let again = table::obj(k, Kind::Mutex);
+    assert!(std::ptr::eq(first, again), "its own memory, as it was (a stack object every frame makes no new one)");
+    assert_eq!(hos_sync_mutex_try_lock(k, 2), 1, "the old owner is gone");
+    unlock(k, 2);
+    // (initialized again with no finalize: new all the same)
+    hos_sync_event_init(k + 0x100, 1, 0);
+    hos_sync_event_init(k + 0x100, 0, 1);
+    assert_eq!(hos_sync_event_wait(k + 0x100, 0, 1), 0);
+    // (used after its finalize with no initialize: made on first use, new)
+    lock(k + 0x200, 1);
+    hos_sync_drop(k + 0x200);
+    assert_eq!(hos_sync_mutex_try_lock(k + 0x200, 2), 1);
+    hos_sync_drop(k + 0x200);
+    hos_sync_drop(k + 0x200); // (twice: nothing)
+}
+
+#[test]
+fn more_objects_than_the_cache_holds_are_all_found() {
+    const N: u64 = 20_000; // (the cache holds 8192)
+    let base = keys();
+    let key = |i: u64| base + i * 0x80; // (an array of objects: a power-of-two stride)
+    let ids: Vec<u32> = (0..N)
+        .map(|i| {
+            hos_sync_sema_init(key(i), (i % 1000) as i32, 0);
+            table::obj(key(i), Kind::Sema).id()
+        })
+        .collect();
+    let cached = (0..N).filter(|&i| testing::cached(key(i), Kind::Sema)).count();
+    assert!((4096..=8192).contains(&cached), "{cached} of {N} in the cache: the hash spreads a stride over the sets");
+    for i in 0..N {
+        let o = table::obj(key(i), Kind::Sema);
+        assert_eq!((o.id(), o.key(), o.state.load(Relaxed)), (ids[i as usize], key(i), (i % 1000) as i32));
+    }
+    assert!(testing::cached(key(N - 1), Kind::Sema), "an evicted one is put back by its lookup");
+}
+
+#[test]
+fn a_finalized_object_goes_to_another_address_only_after_its_wait() {
+    let _alone = graves();
+    const N: u64 = 2_000;
+    let base = keys();
+    let old: Vec<u32> = (0..N).map(|i| table::obj(base + i * 0x40, Kind::Event).id()).collect();
+    for i in 0..N {
+        hos_sync_drop(base + i * 0x40);
+    }
+    assert_eq!(testing::addresses_in(base..base + 0x100_0000), N as usize, "the tombstones keep their addresses");
+    // (one made again before the wait is over is not given away)
+    hos_sync_event_init(base, 1, 0);
+    testing::reclaim_after(Duration::from_secs(29));
+    assert_eq!(testing::addresses_in(base..base + 0x100_0000), N as usize);
+    testing::reclaim_after(Duration::from_secs(31));
+    assert_eq!(testing::addresses_in(base..base + 0x100_0000), 1, "the table does not grow with dead addresses");
+    assert_eq!(hos_sync_event_wait(base, 0, 1), 1);
+    // (a dead object's memory under another address: the old address finds a new object, not that one)
+    let stolen = table::slot(old[1]).unwrap();
+    let other =
+        (0..N * 4).map(|i| base + 0x80_0000 + i * 0x40).find(|&k| std::ptr::eq(table::obj(k, Kind::Sema), stolen));
+    if let Some(other) = other {
+        hos_sync_sema_init(other, 7, 0);
+        assert_eq!(hos_sync_event_wait(base + 0x40, 0, 1), 0);
+        assert!(!std::ptr::eq(table::obj(base + 0x40, Kind::Event), stolen));
+        assert_eq!(stolen.state.load(Relaxed), 7);
+    }
+}
+
+#[test]
+fn a_condition_variable_with_a_waiter_in_is_not_given_away() {
+    let _alone = graves();
+    let cv = keys();
+    let m = cv + 0x100;
+    let waiter = thread::spawn(move || {
+        lock(m, 2);
+        hos_sync_cv_wait(cv, m, 2, 300_000_000);
+        unlock(m, 2);
+    });
+    let o = table::obj(cv, Kind::Cond);
+    until(|| o.cv_waiting.load(SeqCst) == 1);
+    hos_sync_drop(cv); // (finalized under its waiter: a misuse)
+    testing::reclaim_after(Duration::from_secs(31));
+    assert_eq!(testing::addresses_in(cv..cv + 1), 1, "its memory stays its address's while the waiter is in");
+    waiter.join().unwrap();
+    // (looked at again 30 s on, the waiter out: given away. This also takes its grave, dated by the clock this test
+    // moved, out of the way of the graves behind it)
+    testing::reclaim_after(Duration::from_secs(62));
+    assert_eq!(testing::addresses_in(cv..cv + 1), 0);
+}
+
+#[test]
+fn threads_that_meet_at_a_new_address_get_one_object() {
+    let base = keys();
+    let found = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let f = found.clone();
+    threads(8, move |_| {
+        let ids: Vec<u32> = (0..2_000).map(|i| table::obj(base + i * 0x40, Kind::Mutex).id()).collect();
+        f.lock().unwrap().push(ids);
+    });
+    let found = found.lock().unwrap();
+    assert!(found.iter().all(|ids| *ids == found[0]));
+    let mut ids = found[0].clone();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 2_000, "one object an address");
+}
+
+#[test]
+fn an_address_too_large_for_an_identity_goes_through_the_table() {
+    let k = (1 << 60) | keys();
+    assert_eq!(hos_sync_mutex_try_lock(k, 1), 1);
+    assert_eq!(hos_sync_mutex_try_lock(k, 2), 0);
+    assert!(!testing::cached(k, Kind::Mutex));
+    let word = AtomicU32::new(0);
+    // SAFETY: the word is this test's own, alive for the call.
+    assert_eq!(unsafe { hos_sync_mutex_unlock(k, word.as_ptr(), 1) }, 0, "its word is left alone");
+    assert_eq!(word.load(Relaxed), 0);
+    assert_eq!(hos_sync_mutex_try_lock(k, 2), 1);
+    hos_sync_drop(k);
+    assert_eq!(hos_sync_mutex_try_lock(k, 3), 1, "made again after its finalize");
+}
