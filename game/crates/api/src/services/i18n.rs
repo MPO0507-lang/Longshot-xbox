@@ -95,12 +95,13 @@ impl Strings {
     /// The text of `key` for `lang`, down [`chain`]: `None` when no language has it.
     #[must_use]
     pub fn lookup(&self, lang: &str, key: &str) -> Option<&str> {
-        chain(lang)
-            .iter()
-            .find_map(|l| {
-                self.langs.iter().find(|(code, _)| code.eq_ignore_ascii_case(l)).and_then(|(_, texts)| texts.get(key))
-            })
-            .map(String::as_str)
+        chain(lang).iter().find_map(|l| self.own(l, key))
+    }
+
+    /// The text of `key` in the file of `lang` alone (any case), with no fallback.
+    fn own(&self, lang: &str, key: &str) -> Option<&str> {
+        let (_, texts) = self.langs.iter().find(|(code, _)| code.eq_ignore_ascii_case(lang))?;
+        texts.get(key).map(String::as_str)
     }
 }
 
@@ -508,11 +509,13 @@ impl Services {
 
 impl Services {
     /// `key`'s text in `lang` filled from `vars`, its values that are texts of their own looked up the same way
-    /// ([`DEPTH_MAX`] deep).
+    /// ([`DEPTH_MAX`] deep). `own`, a language whose file is asked first, for the keys it has.
+    #[allow(clippy::too_many_arguments, reason = "one lookup's parts, passed down to its values' lookups")]
     fn look_up(
         &self,
         id: &ModId,
         strings: &Strings,
+        own: Option<&str>,
         lang: &str,
         key: &str,
         vars: Option<&serde_json::Value>,
@@ -524,7 +527,7 @@ impl Services {
         // (an empty key, a text of its own with nothing in it, is nothing)
         let text = if key.is_empty() {
             ""
-        } else if let Some(t) = strings.lookup(lang, key) {
+        } else if let Some(t) = own.and_then(|o| strings.own(o, key)).or_else(|| strings.lookup(lang, key)) {
             t
         } else {
             // (said when English, the mod's own words, lacks it too: a mod keyed by its English texts has no en.json)
@@ -537,7 +540,7 @@ impl Services {
             // (the key is the English of a mod keyed by its English words: its parts filled in as a text's)
             key
         };
-        fill_vars(text, vars, &mut |k, v| self.look_up(id, strings, lang, k, v, depth + 1))
+        fill_vars(text, vars, &mut |k, v| self.look_up(id, strings, own, lang, k, v, depth + 1))
     }
 }
 
@@ -554,17 +557,13 @@ impl Services {
     }
 
     /// `key` filled from `vars` in mod `id`'s strings, in the language the game runs in: `tGame`'s lookup. A mod's game
-    /// language is looked up by its id when the strings have a file of it, else as the game's language it is played in.
+    /// language is looked up by its id first, then, for each key that file lacks (or with no such file), as the game's
+    /// language it is played in.
     /// Not kept: the cache is the menu's language's, and the game's changes only with a restart.
     fn game_text_for(&self, id: &ModId, key: &str, vars: Option<&serde_json::Value>) -> String {
         let strings = self.strings(&self.i18n, id);
         let chosen = host_sys::info::game_language_id();
-        let lang = if strings.langs.keys().any(|c| c.eq_ignore_ascii_case(&chosen)) {
-            chosen
-        } else {
-            host_sys::info::game_language()
-        };
-        self.look_up(id, &strings, &lang, key, vars, 0)
+        self.look_up(id, &strings, Some(&chosen), &host_sys::info::game_language(), key, vars, 0)
     }
 
     pub(crate) fn text_for(&self, id: &ModId, key: &str, vars: Option<&serde_json::Value>) -> String {
@@ -584,7 +583,7 @@ impl Services {
             return text;
         }
         let strings = self.strings(&self.i18n, id);
-        let text = self.look_up(id, &strings, &lang, key, vars, 0);
+        let text = self.look_up(id, &strings, None, &lang, key, vars, 0);
         self.i18n.borrow_mut().keep(id, ask.to_owned(), &text);
         text
     }
@@ -792,6 +791,8 @@ mod tests {
         for (code, text) in [("fr", "Salut"), ("it", "Ciao"), ("sv", "Hej")] {
             strings.langs.insert(code.into(), [("Hi".to_owned(), text.to_owned())].into_iter().collect());
         }
+        // (the mod's own language has one key of the two)
+        strings.langs.get_mut("fr").unwrap().insert("Bye".to_owned(), "Au revoir".to_owned());
         s.i18n.borrow_mut().by_mod.insert(id.clone(), Arc::new(strings));
         let game = || s.game_text_for(&id, "Hi", None);
         assert_eq!(game(), "Hi", "an English game: the key, the menu's Italian left alone");
@@ -800,6 +801,7 @@ mod tests {
         assert_eq!(s.text_for(&id, "Hi", None), "Ciao", "t stays the menu's");
         host_sys::fake::set_game_language("fr", "sv");
         assert_eq!(game(), "Hej", "a mod's game language by its id when the strings have it");
+        assert_eq!(s.game_text_for(&id, "Bye", None), "Au revoir", "a key it lacks: the language it is played in");
         host_sys::fake::set_game_language("fr", "fr-x-old");
         assert_eq!(game(), "Salut", "else the game's language it is played in");
         fake_set(None, None);

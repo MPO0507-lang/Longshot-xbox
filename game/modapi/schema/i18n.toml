@@ -11,8 +11,8 @@ menu's language (the Insert menu's Menu language row; its Auto is the game's lan
 (`pt` for `pt-BR`), then English, then the key itself; `tGame` looks it up in the language the game runs in instead. \
 Its values fill it in: an object's by name (`{name}`), a list's \
 in order through the text's printf conversions (`%d`, `%s`, `%.1f`, `%2$s`). A value is a string, a number, or a text \
-of its own (`{ key, vars }`), looked up in turn. Each lookup is kept until the language changes: call `t` as often as \
-you draw, with no cache of your own. Needs no permission. See [translations](i18n.md)."""
+of its own (`{ key, vars }`), looked up in turn. Each of `t`'s lookups is kept until the language changes: call `t` as \
+often as you draw, with no cache of your own. Needs no permission. See [translations](i18n.md)."""
 ts_types = """
 /** A value of a text's: a string or a number as it is, or a text of its own, looked up in turn. */
 export type I18nVar = string | number | I18nText;
@@ -48,7 +48,7 @@ permission = "none"
 contexts = ["mod"]
 doc = """As `t`, in the language the game runs in, whatever the Menu language row says: for a text shown among the game's \
 own, in the game's font, as a [pause menu button](pause-menu.md)'s. A run played in a mod's game language looks in the \
-`strings/` file named by that language's id when there is one, else in the game's language it is played in. The game's \
+`strings/` file named by that language's id first, then, for a key it lacks, in the game's language it is played in. The game's \
 language changes only with a restart."""
 ts = "tGame(key: string, vars?: readonly I18nVar[] | Readonly<Record<string, I18nVar>>): string"
 params = [

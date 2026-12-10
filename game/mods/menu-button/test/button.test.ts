@@ -11,13 +11,18 @@ export default {
     assert.equal(typeof pauseMenu.addButton, "function");
   },
   // (it sits among the game's own buttons, drawn with the game's font: the Menu language is not its language)
-  "the button is in the game's language, whatever the menu's": async (game, assert) => {
-    await game.frames(2);
-    assert.deepEqual(game.menu.pauseButtons, ["Longshot Options"]);
-    for (const menu of ["it", "ko", "ru"]) {
-      game.menu.setLang(menu);
+  "the button is in the game's language, whatever the menu's": {
+    fake: true,
+    run: async (game, assert) => {
+      // (before the first frame: the mod reads it as it starts)
+      game.menu.setGameLang("fr");
       await game.frames(2);
-      assert.deepEqual(game.menu.pauseButtons, ["Longshot Options"], `with the menu in ${menu}`);
-    }
+      assert.deepEqual(game.menu.pauseButtons, ["Options Longshot"]);
+      for (const menu of ["en", "it", "ko"]) {
+        game.menu.setLang(menu);
+        await game.frames(2);
+        assert.deepEqual(game.menu.pauseButtons, ["Options Longshot"], `with the menu in ${menu}`);
+      }
+    },
   },
 } satisfies Tests;
