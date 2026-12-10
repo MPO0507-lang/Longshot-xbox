@@ -1076,7 +1076,7 @@ fn another_game_build_installs_no_hook() {
     fake::set_build("test", "0123456789abcdef0123456789abcdef01234567");
     assert!(crate::callbacks().is_empty(), "the addresses are e0f3ccfa's");
     fake::set_build("test", crate::layout::BUILD);
-    assert_eq!(crate::callbacks().len(), 3);
+    assert_eq!(crate::callbacks().len(), crate::ENGINE.len());
 }
 
 #[test]
