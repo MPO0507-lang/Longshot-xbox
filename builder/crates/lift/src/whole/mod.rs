@@ -73,8 +73,10 @@ pub struct LiftOptions {
     pub host: Option<PathBuf>,
     /// The site tables (`game`). None: no sites.
     pub tables: Option<PathBuf>,
-    /// Place the animation pass's comparison site. The shipping lift omits it.
-    pub animation_pass_check: bool,
+    /// Place the tables' check-only sites too (`check_only = true`: the diagnostic sites a native piece's check mode
+    /// needs), as a build with `LONGSHOT_CHECK_SITES=1` (build-driver's stages). Off, their rows are left out before
+    /// anything is read ([`sites::Tables::with_check_sites`]): no hook, no code, and the key as without the setting.
+    pub check_sites: bool,
     /// The mods' own sites the build took (their `sites.toml`s, in the list's order): placed after the game's own,
     /// and gen/'s `mod_sites.txt` written ([`mod_sites`]). Empty: none, and nothing of the lift changes.
     pub mod_sites: Vec<sites::modsites::ModTable>,
@@ -137,7 +139,7 @@ impl LiftOptions {
             gen_dir: gen_dir.into(),
             host: None,
             tables: None,
-            animation_pass_check: false,
+            check_sites: false,
             mod_sites: Vec::new(),
             switches: switches::Switches::default(),
             npdm: None,
@@ -245,8 +247,8 @@ fn whole_key(o: &LiftOptions, host: &Host, base: &str) -> Result<String> {
     if let Some(t) = &o.tables {
         tables_key(&mut k, t)?;
     }
-    if o.animation_pass_check {
-        k.text("animation_pass_check", "1");
+    if o.check_sites {
+        k.text("check_sites", "1");
     }
     mod_sites::key(&mut k, &o.mod_sites);
     if !o.switches.is_empty() {
@@ -555,17 +557,16 @@ fn check_setjmp_owners(plan: &cfg::plan::Plan) -> Result<()> {
     }
 }
 
+/// The site tables in `dir` as this lift reads them: their check-only sites with [`LiftOptions::check_sites`] alone.
+fn site_tables(o: &LiftOptions, dir: &Path) -> sites::Tables {
+    sites::Tables::new(dir).with_check_sites(o.check_sites)
+}
+
 /// The edits of a lift: the sites placed (with `o.tables`), the host's entry hooks, the patches for the image's build.
 pub fn edits(o: &LiftOptions, image: &image::Image, host: &Host, plan: &cfg::plan::Plan) -> Result<Edits> {
     let (table, placement) = match &o.tables {
-        Some(t) => match sites::apply(&sites::Tables::new(t), image, plan) {
-            Ok(Some((mut table, mut p))) => {
-                if !o.animation_pass_check {
-                    table.retain(|s| s.name != "animation.passEnd");
-                    p.sites.retain(|s| s.name != "animation.passEnd");
-                }
-                (table, Some(p))
-            }
+        Some(t) => match sites::apply(&site_tables(o, t), image, plan) {
+            Ok(Some((table, p))) => (table, Some(p)),
             Ok(None) => (Vec::new(), None),
             Err(e) => return Err(Error::format("the hook sites", e.to_string())),
         },
@@ -1170,7 +1171,7 @@ pub fn run_with(o: &LiftOptions, r: &Reporter) -> Result<(LiftOutcome, Option<Ar
     // (the build's named locations, checked before anything is lifted: one that does not fit stops the lift, as a
     // site does)
     let named = match &o.tables {
-        Some(t) => sites::named(&sites::Tables::new(t), &s.image, &s.plan)
+        Some(t) => sites::named(&site_tables(o, t), &s.image, &s.plan)
             .map_err(|e| Error::format("the named locations", e.to_string()))?,
         None => Vec::new(),
     };

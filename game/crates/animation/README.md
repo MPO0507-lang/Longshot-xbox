@@ -139,12 +139,11 @@ matching calls before retry. A transient decline retries on the next call. In pl
 the switch. Pass counters are collected in check mode. Setting `HOS_NATIVE_ANIMATION_PASS=0` installs neither
 pass callback.
 
-**Check mode.** Build the lift with `LONGSHOT_ANIMATION_PASS_CHECK=1`, then run with
-`HOS_NATIVE_ANIMATION_PASS=check`. The jump callback stages the expected bytes without publishing them, snapshots possible
-destinations from the input graph, and returns zero. The same invocation executes the translated primary
-part from the site, with the curves' and the bone callbacks suppressed for that reference. The check-only before site
-`animation.passEnd` compares the result before pending, secondary or material work can overwrite it. The shipping lift
-omits the end site.
+**Check mode.** Build with `LONGSHOT_CHECK_SITES=1`, then run with `HOS_NATIVE_ANIMATION_PASS=check`. The jump
+callback stages the expected bytes without publishing them, snapshots possible destinations from the input graph, and returns zero. The same
+invocation executes the translated primary part from the site, with the curves' and the bone callbacks suppressed
+for that reference. The check-only before site `animation.passEnd` compares the result before pending, secondary
+or material work can overwrite it. Only a build made with `LONGSHOT_CHECK_SITES=1` places it (`check_only`).
 It checks the selection and pose fields, clips, layers, caches, accumulators, object status and output bones,
 including scatter indices named by the bindings. It also checks the continuation's live registers, saved frame
 arguments and floating-point controls and status. An incomplete snapshot or an entry that never reaches its

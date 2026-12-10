@@ -21,8 +21,8 @@
 //!
 //! - the one format of every owner's sites (`format = 1`, read by site-table's [`crate::parse_rows`]): each row the
 //!   site, with where it is in each build it lists (`builds.<id> = { fn = "f_...", ... }`);
-//! - no `value`, `engine`, `kind` or `module`, and no `[[value]]` or `[[table]]`; no `point`, `within`, `fingerprint`
-//!   or `require`; an entry holds only `fn`, `offset`, `signature`, `signature_offset`, `guards` and `args`. In a
+//! - no `value`, `engine`, `kind` or `module`, and no `[[value]]` or `[[table]]`; no `point`, `within`, `fingerprint`,
+//!   `require` or `check_only`; an entry holds only `fn`, `offset`, `signature`, `signature_offset`, `guards` and `args`. In a
 //!   build it lists, the site is where its entry says, its signature (when it has one) checked there; in any other,
 //!   its signature finds it, exactly once;
 //! - the forms `entry`, `return`, `after`, `before`, `branch` and `allow`;
@@ -276,6 +276,7 @@ fn own_row(raw: &Table, most: usize) -> Result<ModSite, String> {
         ("within", "a mod's site is found by its own signature or entry (anchors are the game's tables' for now)"),
         ("fingerprint", "a mod's site is found by its signature (fingerprints are the game's tables' for now)"),
         ("require", "a mod's site is always required: one with no place leaves its mod out"),
+        ("check_only", "a check-only site is a built-in table's diagnostic (LONGSHOT_CHECK_SITES)"),
     ];
     if let Some((k, why)) = not_mods.iter().find(|(k, _)| raw.contains_key(*k)) {
         return Err(format!("{k}: {why}"));
@@ -1065,6 +1066,7 @@ mod tests {
         let with = |extra: &str| row(&format!("{OWN}{extra}"));
         assert!(with("function = \"f_80000000\"\n").unwrap_err().starts_with("function is where"));
         assert!(with("require = false\n").unwrap_err().starts_with("require:"));
+        assert!(with("check_only = true\n").unwrap_err().starts_with("check_only:"));
         assert!(with("within = \"a.b\"\n").unwrap_err().starts_with("within:"));
         assert!(with("engine = \"hos_site_x\"\n").unwrap_err().starts_with("engine:"), "an engine site is the game's");
         assert!(with("can_return = true\n").unwrap_err().contains("cannot answer"), "a worker site never answers");

@@ -19,7 +19,7 @@
 //!   multiply, divide, fused multiply-add and square root without their check as the build makes them, by
 //!   `LONGSHOT_FP_NATIVE` (on unless an off word), or `--fp-native` (on) and `--no-fp-native` (off) over it; the marks,
 //!   the slow calls and the sync written smaller by `LONGSHOT_SLIM` (on unless an off word), or `--slim <0, 1 or parts>` over
-//!   it;
+//!   it; the tables' check-only sites placed as a build with `LONGSHOT_CHECK_SITES=1` places them;
 //! - `--unit-cost N` (a unit's budget, `--hot-unit-cost N` a hot one's, `--cold-unit-cost N` a cold one's, 0: no cold
 //!   units), `--jobs N`, `--store <dir>`, `--force`;
 //! - `--output json|text`: the events as JSON Lines, or text (the default).
@@ -138,7 +138,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         .unwrap_or_else(|| build_driver::stages::fp_native_on(build_driver::env("LONGSHOT_FP_NATIVE").as_deref()));
     let slim = slim.or_else(|| build_driver::env("LONGSHOT_SLIM"));
     o.codegen.slim = build_driver::stages::slim(slim.as_deref()).map_err(|e| format!("--slim: {e}"))?;
-    o.animation_pass_check = build_driver::env("LONGSHOT_ANIMATION_PASS_CHECK").as_deref() == Some("1");
+    o.check_sites = build_driver::env("LONGSHOT_CHECK_SITES").is_some_and(|v| v == "1");
     let on = hot_split.map(str::to_string).or_else(|| build_driver::env("LONGSHOT_HOT_SPLIT"));
     let skip = hot_split_skip.or_else(|| build_driver::env("LONGSHOT_HOT_SPLIT_SKIP"));
     o.hot_split = build_driver::stages::hot_split(on.as_deref(), skip.as_deref())

@@ -210,6 +210,36 @@ fn the_named_locations_are_checked_and_written_or_none() {
 }
 
 #[test]
+fn a_check_only_site_is_placed_and_keyed_only_with_the_check_sites() {
+    // (LONGSHOT_CHECK_SITES=1, build-driver's stages: the row marked check_only placed, and the setting in the key;
+    // off, no hook, no location and no edit: the lift as if the row were not there)
+    let dir = scratch("check-sites");
+    let mut o = options(&dir);
+    let t = site_tables(&dir, "entry");
+    let file = t.join("sites").join("sites.toml");
+    let row = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, row.replace("shape = \"event\"\n", "shape = \"event\"\ncheck_only = true\n")).unwrap();
+    o.tables = Some(t);
+    let unit = |o: &LiftOptions| std::fs::read_to_string(o.gen_dir.join(format!("lifted_{F1:08x}.ll"))).unwrap();
+    let locations = |o: &LiftOptions| std::fs::read_to_string(o.gen_dir.join("locations.c")).unwrap();
+    let off = run(&o, &quiet()).unwrap();
+    assert_eq!(off.edited, 0, "off: no edit");
+    assert!(!unit(&o).contains("hos_site_on_t_one"), "off: no hook\n{}", unit(&o));
+    assert!(!locations(&o).contains("$site.t.one"), "off: no location\n{}", locations(&o));
+    o.check_sites = true;
+    let on = run(&o, &quiet()).unwrap();
+    assert_ne!(on.key, off.key, "the setting is in the lift's key");
+    assert_eq!((on.how, on.edited), (How::Lifted, 1));
+    assert!(unit(&o).contains("@hos_site_on_t_one"), "on: the site's hook\n{}", unit(&o));
+    assert!(locations(&o).contains("$site.t.one"), "{}", locations(&o));
+    o.check_sites = false;
+    let back = run(&o, &quiet()).unwrap();
+    assert_eq!((back.key, back.edited), (off.key, 0), "off again: the first lift's key");
+    assert!(!unit(&o).contains("hos_site_on_t_one"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn an_unchanged_lift_is_skipped_and_a_change_rewrites_its_units() {
     let dir = scratch("cache");
     let mut o = options(&dir);

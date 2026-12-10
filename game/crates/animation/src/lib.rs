@@ -190,8 +190,8 @@ pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
             .any(|(name, at)| name == "$site.animation.passEnd" && *at == layout::PASS_END)
     {
         host_sys::log::warn(
-            "animation: HOS_NATIVE_ANIMATION_PASS=check needs a lift built with LONGSHOT_ANIMATION_PASS_CHECK=1; \
-             using the translated pass",
+            "animation: HOS_NATIVE_ANIMATION_PASS=check needs a build made with LONGSHOT_CHECK_SITES=1 (its check \
+             site animation.passEnd); using the translated pass",
         );
         p = Mode::Off;
     }

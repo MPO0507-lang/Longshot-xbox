@@ -54,6 +54,8 @@ const DEF_KEYS: &[&str] = &[
     "rule",
     "value",
     "require",
+    // (a diagnostic site, placed only in a build that asks for the check sites: `Tables::with_check_sites`)
+    "check_only",
     "hot",
     // (the C name of the callback of the engine feature that owns the site: it has its flag and slot from the start)
     "engine",
@@ -772,6 +774,9 @@ pub struct Site {
     pub module: String,
     /// Whether every build must locate it.
     pub require: bool,
+    /// Whether it is a diagnostic site, placed only in a build that asks for the check sites (`LONGSHOT_CHECK_SITES=1`,
+    /// [`crate::Tables::with_check_sites`]); every other build leaves its row out before anything is placed.
+    pub check_only: bool,
     /// Whether it is known to be reached often (many times a frame): metadata for now, nothing is placed otherwise.
     pub hot: bool,
     /// Whether its entry for the build located it (`builds.<id>`); else it is found by its signature alone, its
@@ -947,6 +952,7 @@ pub fn check_site(raw: &Table, engine: Option<&BTreeSet<String>>) -> Result<Site
         }
     };
     let require = flag(raw, "require", true).map_err(|_| "require is true or false".to_string())?;
+    let check_only = flag(raw, "check_only", false).map_err(|_| "check_only is true or false".to_string())?;
     let hot = flag(raw, "hot", false).map_err(|_| "hot is true or false".to_string())?;
     let site = |kind| Site {
         name: name.clone(),
@@ -957,6 +963,7 @@ pub fn check_site(raw: &Table, engine: Option<&BTreeSet<String>>) -> Result<Site
         returns,
         module: module.clone(),
         require,
+        check_only,
         hot,
         located: true,
         kind,

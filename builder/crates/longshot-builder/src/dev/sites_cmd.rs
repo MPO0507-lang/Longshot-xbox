@@ -1,6 +1,7 @@
 //! `longshot-builder dev sites --image <dir> --tables <game>`: the build's hook sites read, resolved and placed over the
 //! image and its discovery (the same as the lift's: `cfg`, from the image alone), a line each. Exits 1 when a site
-//! does not resolve or does not fit, naming it, as the lift would stop.
+//! does not resolve or does not fit, naming it, as the lift would stop. The check-only sites are read as a build reads
+//! them: with `LONGSHOT_CHECK_SITES=1` alone.
 
 use image::Image;
 use std::path::PathBuf;
@@ -56,7 +57,8 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut d = cfg::Discovery::new(&image, inputs);
     d.run();
     let plan = d.plan(&args.image.join("image.bin"));
-    match sites::apply(&sites::Tables::new(&args.tables), &image, &plan) {
+    let check_sites = build_driver::env("LONGSHOT_CHECK_SITES").is_some_and(|v| v == "1");
+    match sites::apply(&sites::Tables::new(&args.tables).with_check_sites(check_sites), &image, &plan) {
         Ok(Some((_, placement))) => {
             for line in &placement.log {
                 crate::output::stdout(format_args!("{line}"));

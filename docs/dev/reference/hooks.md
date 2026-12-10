@@ -105,6 +105,7 @@ mod's too, under [the mods' rules](#a-mods-own-sites-the-unsafe-tier)):
 | `returns` | row | `void`, or a type: what a filter at an entry may return in x0 or s0 | `void` | core |
 | `module` | row | `main`, the game's code (the SDK's functions are hooked by symbol: `builder/crates/edits/src/entry_hooks.rs`) | `main` | core |
 | `require` | row | `false`: a build may have no place for the site (it is then not placed in that build). Every other site must have one in every supported build | `true` | core |
+| `check_only` | row | `true`: a diagnostic site a native piece's check mode needs (`animation.passEnd`). Only a build made with `LONGSHOT_CHECK_SITES=1` ([build switches](build.md#build-switches)) reads the row; every other build leaves it out before anything is read, as if the file had no such row: no hook, no code, and the lift's key as without the setting | `false` | core |
 | `signature` | row or entry | the instruction words that find the function and the site (below); an entry's is that build's | one of `signature`, `within`, `fingerprint` | both |
 | `signature_offset` | row or entry | bytes from the function's entry to the signature's first word, a multiple of 4 | 0 | both |
 | `guards` | row or entry | code elsewhere in the function the callback relies on: `[{ offset = <bytes from the entry>, signature = "<words>" }, ...]`, each checked where the site's function is found; one that differs stops the build as a signature not found does | `[]` | both |

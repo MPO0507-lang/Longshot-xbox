@@ -20,7 +20,8 @@ fn builds() -> Vec<String> {
 
 #[test]
 fn every_table_reads_and_each_rule_has_its_value() {
-    let tables = Tables::new(game());
+    // (every row, the check-only ones too: a check build reads them, LONGSHOT_CHECK_SITES=1)
+    let tables = Tables::new(game()).with_check_sites(true);
     let host = tables.host().unwrap().expect("game/sites/sites.toml");
     let builds = builds();
     assert!(builds.iter().any(|b| SUPPORTED.starts_with(b.as_str())), "no entries for the supported build");
@@ -84,8 +85,8 @@ fn every_table_reads_and_each_rule_has_its_value() {
 #[test]
 fn the_worker_outcome_sites_are_listed() {
     // (the host's outcome sites, read from the rows' keys, are exactly the sites that change the game's outcome on a
-    // worker thread as each build has them, so the host refuses each a run-time handler)
-    let tables = Tables::new(game());
+    // worker thread as each build has them, so the host refuses each a run-time handler; a check build's too)
+    let tables = Tables::new(game()).with_check_sites(true);
     let host = tables.host().unwrap().expect("game/sites/sites.toml");
     for b in builds() {
         let sites = load(&tables, &b, Some(&host)).unwrap().unwrap().sites;

@@ -326,7 +326,9 @@ fn lift_options_from(ask: &LiftAsk, env: &dyn Fn(&str) -> Option<String>) -> Res
     let mut o = lift::whole::LiftOptions::new(&ask.image, &ask.gen_dir);
     o.host = Some(ask.root.join("host"));
     o.tables = Some(ask.root.join("game"));
-    o.animation_pass_check = env("LONGSHOT_ANIMATION_PASS_CHECK").as_deref() == Some("1");
+    // (a check build's diagnostic sites, LONGSHOT_CHECK_SITES=1: the site rows marked check_only placed too, and in
+    // the lift's key; off, the lift is as without the setting)
+    o.check_sites = env("LONGSHOT_CHECK_SITES").is_some_and(|v| v == "1");
     o.npdm = Some(ask.npdm.clone());
     o.jobs = ask.jobs.max(1);
     o.store = ask.store.clone();
@@ -1192,6 +1194,10 @@ mod tests {
         assert!(!unset.codegen.watch_stores, "the write-watch is off unless asked for");
         let watch = |name: &str| (name == "LONGSHOT_WATCH_STORES").then(|| "1".to_string());
         assert!(lift_options_from(&ask, &watch).unwrap().codegen.watch_stores, "LONGSHOT_WATCH_STORES=1: on");
+        assert!(!unset.check_sites, "the check-only sites are left out unless asked for");
+        let check = |v: &'static str| move |name: &str| (name == "LONGSHOT_CHECK_SITES").then(|| v.to_string());
+        assert!(lift_options_from(&ask, &check("1")).unwrap().check_sites, "LONGSHOT_CHECK_SITES=1: on");
+        assert!(!lift_options_from(&ask, &check("0")).unwrap().check_sites, "LONGSHOT_CHECK_SITES=0: off");
         assert_eq!(
             lift_options_from(&ask, &only(Some("1"), Some("f_81c7f880"))).unwrap().fp_nan_mid,
             Some(BTreeSet::from([0x81c7_f880])),

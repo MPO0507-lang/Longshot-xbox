@@ -425,7 +425,7 @@ fn check_requires_the_end_site_in_the_loaded_lift() {
     let _g = test_start_pass(Mode::Check);
     fake::set_locations(&[("$site.animation.pass", crate::layout::PASS_SITE)]);
     assert!(crate::callbacks().is_empty());
-    assert!(fake::log_lines().iter().any(|(_, line)| line.contains("LONGSHOT_ANIMATION_PASS_CHECK=1")));
+    assert!(fake::log_lines().iter().any(|(_, line)| line.contains("LONGSHOT_CHECK_SITES=1")));
 }
 
 #[test]

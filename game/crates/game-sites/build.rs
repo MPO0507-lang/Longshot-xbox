@@ -64,7 +64,8 @@ fn form_variant(at: &str) -> &'static str {
 /// Each supported build (by its id's first digits, as the core's `builds` keys name it) and the sites it places,
 /// sorted: the sites its entries locate, a built-in mod one of whose required sites the build has no place for left
 /// out whole (`site_table::load`, as the lift reads them). A site found by its signature alone in a build is not here:
-/// the game holds back a built-in mod that needs one.
+/// the game holds back a built-in mod that needs one. Nor is a check-only site (`check_only = true`): only a build made
+/// with `LONGSHOT_CHECK_SITES=1` places it, and its user asks the lift's own locations (`$site.<name>`) instead.
 fn placed_tables(tables: &site_table::Tables, host: &site_table::HostList) -> Vec<(String, Vec<String>)> {
     let builds = tables.builds().unwrap_or_else(|e| panic!("{e}"));
     let mut out = Vec::new();

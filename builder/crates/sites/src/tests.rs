@@ -872,6 +872,38 @@ fn apply_resolves_and_places_and_checks_the_host() {
 }
 
 #[test]
+fn a_check_only_site_is_placed_only_when_the_build_asks_for_the_check_sites() {
+    // (LONGSHOT_CHECK_SITES=1: the lift's Tables::with_check_sites(true). Without it the row is left out before anything
+    // is read, so nothing of the lift has the site: no hook, no code, as if the file had no such row)
+    let fx = Fx::new().func(F, &[NOP, NOP, 0xd100_43ff, 0x9100_43fd, 0xf940_0c08, RET]);
+    let image = fx.image();
+    let check = site(&[
+        ("name", Some("\"test.check\"")),
+        ("signature_offset", Some("0x8")),
+        ("offset", Some("0xc")),
+        ("check_only", Some("true")),
+    ]);
+    let defs = rows(&table(&[&site(&[("signature_offset", Some("0x8"))]), &check]));
+    let t = TempTables::new("apply-check-only", &defs, "");
+    let names = |s: &[Site]| s.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+    let (s, p) = apply(&Tables::new(&t.0), &image, &fx.plan).unwrap().unwrap();
+    assert_eq!(names(&s), ["test.step"], "the setting off: the check-only site is not in the table");
+    assert!(p.sites.iter().all(|s| s.name != "test.check"), "nor placed: {:?}", p.log);
+    let (s, p) = apply(&Tables::new(&t.0).with_check_sites(true), &image, &fx.plan).unwrap().unwrap();
+    assert_eq!(names(&s), ["test.step", "test.check"]);
+    assert!(s[1].check_only && !s[0].check_only);
+    let placed = p.sites.iter().find(|s| s.name == "test.check").expect("the setting on: the check-only site placed");
+    assert_eq!(placed.point, Point::After { pc: F + 0xc });
+    // (a check_only that is not true or false stops the read, the setting on or off)
+    let bad = rows(&table(&[&site(&[("signature_offset", Some("0x8")), ("check_only", Some("1"))])]));
+    let t = TempTables::new("apply-check-only-bad", &bad, "");
+    for on in [false, true] {
+        let e = apply(&Tables::new(&t.0).with_check_sites(on), &image, &fx.plan).unwrap_err().to_string();
+        assert!(e.contains("check_only is true or false"), "{e}");
+    }
+}
+
+#[test]
 fn a_site_only_a_built_in_mod_defines_is_read_and_placed() {
     // (the read stage's hook check, build-driver's clashes::refuse, and the lift all read the tables through
     // site_table::load: a site defined in game/mods/<name>/sites.toml alone, not the core's file, is the game's all the

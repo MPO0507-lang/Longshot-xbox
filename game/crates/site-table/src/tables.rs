@@ -101,12 +101,22 @@ pub struct Loaded {
 #[derive(Clone, Debug)]
 pub struct Tables {
     dir: PathBuf,
+    check_sites: bool,
 }
 
 impl Tables {
-    /// The tables in `dir` (the repository's `game`).
+    /// The tables in `dir` (the repository's `game`), their check-only sites left out ([`Tables::with_check_sites`]).
     pub fn new(dir: impl Into<PathBuf>) -> Tables {
-        Tables { dir: dir.into() }
+        Tables { dir: dir.into(), check_sites: false }
+    }
+
+    /// The same tables, a build's: with `on` (`LONGSHOT_CHECK_SITES=1`), [`load`] reads the rows marked
+    /// `check_only = true` too, the diagnostic sites a native piece's check mode needs; without, it leaves them out
+    /// before anything is placed, as if the files had no such rows.
+    #[must_use]
+    pub fn with_check_sites(mut self, on: bool) -> Tables {
+        self.check_sites = on;
+        self
     }
 
     /// The core's sites and named locations: `sites/sites.toml`.
@@ -248,14 +258,18 @@ impl Tables {
 
 /// The build's sites ([`Loaded`]), or `None` when the tables do not support it: there are none (no core's sites file),
 /// or no site of the core's names the build and a required one has no signature to be found by (nothing is placed). The id may come padded to 64 digits (an
-/// NSO header's). `host`: the host's list, for the rule on who may change the outcome on a worker thread (`None`: no
-/// host list, the rule left out).
+/// NSO header's). A row marked `check_only = true` is read only when the tables ask for the check sites
+/// ([`Tables::with_check_sites`]); otherwise it is left out first, as if the file had no such row. `host`: the host's
+/// list, for the rule on who may change the outcome on a worker thread (`None`: no host list, the rule left out).
 pub fn load(tables: &Tables, build_id: &str, host: Option<&HostList>) -> Result<Option<Loaded>, ReadError> {
     let id: String = build_id.to_ascii_lowercase().chars().take(40).collect();
     if id.is_empty() || !tables.definitions().is_file() {
         return Ok(None);
     }
-    let owned = tables.owned_definitions()?;
+    let mut owned = tables.owned_definitions()?;
+    if !tables.check_sites {
+        owned.retain(|(_, d)| d.get("check_only").and_then(toml::Value::as_bool) != Some(true));
+    }
     let named = owned.iter().any(|(o, d)| o == CORE && build_entry(d, &id).is_some());
     let mut out = Loaded::default();
     let mut raws = Vec::new();
