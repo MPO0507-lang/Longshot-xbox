@@ -32,6 +32,8 @@ export function unreached(ops: readonly Op[]): string[] {
 
 export default {
   "every op of a talk's flow is reached from its entry: a question on a quest step moves the quest log on at yes": async (game: FakeGame, assert) => {
+    // (the fixture's shop is a shelf, which asks for the maps mod: a stand-in says it is in the game)
+    game.fakeMod("system/campaign-maps", { exports: { laid: () => null } });
     game.addMod("test/fixture");
     await game.start();
     assert.equal(game.content?.error ?? null, null);

@@ -6,6 +6,8 @@ import type { FakeGame, Tests } from "longshot/testing";
 
 export default {
   "with a small campaign of its own, it reads that campaign's data and starts": async (game: FakeGame, assert) => {
+    // (the fixture's shop is a shelf, which asks for the maps mod: a stand-in says it is in the game)
+    game.fakeMod("system/campaign-maps", { exports: { laid: () => null } });
     game.addMod("test/fixture");
     await game.start();
     for (let n = 0; n < 240 && !game.logs.some((l) => /started$/.test(l.text)); n++) await game.frames(1);
