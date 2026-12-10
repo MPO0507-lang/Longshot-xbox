@@ -79,11 +79,13 @@ function* dialogsRead(known: Known, read: (file: string) => string, exists: (fil
       if (OWN.test(name)) wants(where, MODS.items, `the tier "${name}" (an item of the game's own, Item_Bottle, needs no items mod)`);
       if (tiers && OWN.test(name) && !tiers.has(name)) where.fail(`"${name}" is no tier of the campaign's items`);
     };
-    // (a talk hangs on an NPC of the campaign's, which the NPCs mod makes: with none in the game a dialog has no one
-    // to be said by, and asks)
-    wants(at.field("npc"), MODS.npcs, `the dialog of the NPC "${d.npc}" (a talk is an NPC's of the campaign's)`);
+    // (a talk hangs on an NPC of the campaign's: a new one (`look`) is the NPCs mod's to make, so with none in the game
+    // its dialog has no one to be said by, and asks; a character of the game's taken (`takes`) is the game's own, its
+    // talk a patch of its schedule file, so it needs no NPCs mod)
     const npc = known.npcs.find((n) => n.id === d.npc);
+    if (!npc?.takes) wants(at.field("npc"), MODS.npcs, `the dialog of the NPC "${d.npc}" (a new character's talk; one of the game's characters taken, "takes", needs no NPCs mod)`);
     if (!npc) at.field("npc").fail(`no NPC "${d.npc}" in data/npcs`);
+    if (d.turn !== undefined && !npc!.takes) at.field("turn").fail(`${d.npc} is a new character (its "look"): its talk turns it to Link already; "turn" is for a character of the game's taken ("takes")`);
     const folder = file.split("/").at(-2);
     if (folder !== d.npc) at.field("npc").fail(`a dialog is in its NPC's folder: this one is in ${dialogsDir()}/${folder}, not ${dialogsDir()}/${d.npc}`);
     const other = byNpc.get(d.npc);
@@ -107,6 +109,12 @@ function* dialogsRead(known: Known, read: (file: string) => string, exists: (fil
         // (a step done by itself (no NPC) may be waited on by any NPC: its words while the quest waits on it)
         else if (steps.get(s) !== d.npc && !(k === "waiting" && steps.get(s) === null)) ta.field("when").field(k).fail(`"${s}" is ${steps.get(s) ?? "no NPC"}'s step, not ${d.npc}'s`);
       }
+      // (a taken character's day is the NPCs mod's schedule patch: with no NPCs mod it is the game's own, whose
+      // actions have no ids; and the game walks it, telling no one where it is going)
+      if (npc!.takes && t.when.at !== undefined) wants(ta.field("when").field("at"), MODS.npcs, `the action "${t.when.at}" of ${d.npc}'s day (its "day", which the NPCs mod gives the character)`);
+      if (npc!.takes && t.when.going !== undefined) ta.field("when").field("going").fail(`${d.npc} is a character of the game's (its "takes"): the game walks it and does not say where it is going; "at" holds once it is there`);
+      // (the game's show plays a copy's ShowItemReplaceEventParam, which the NPCs mod gives its new characters only)
+      if (npc!.takes && t.when.shown !== undefined) ta.field("when").field("shown").fail(`${d.npc} is a character of the game's (its "takes"): an item shown to it is not yet answered (its own show is the game's)`);
       for (const k of ["at", "going"] as const) {
         const place = t.when[k];
         if (place !== undefined && !npc!.day.some((a) => a.id === place)) {
