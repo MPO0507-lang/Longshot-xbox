@@ -48,8 +48,15 @@ use crate::net::{Net, NetError, Watch};
 use crate::ops::OpError;
 use crate::repo::{self, FileRef, GitPin, Release, RepoMod};
 
-/// The most bytes a mod's package or files may have together.
+/// The most bytes a mod's package or files may have together, where they are downloaded or read into memory: a
+/// release's file, `mod add`'s package or folder.
 pub const MOD_MAX: u64 = 512 << 20;
+///
+/// An emulator-layout mod imported from the player's own disk (`mod import`, a folder or a zip) has no byte limit: its
+/// files are copied one by one, never held in memory, after the disk is found to have room for them
+/// (`import::Converted::write`); a zip keeps the archive reader's checks (each entry's ratio, its declared size against
+/// what it unpacks to, its path). Its files are counted by [`crate::files::FILES_MAX`]. The launcher keeps the same
+/// limits (its `src/mods/pick.rs`).
 /// The most tags of a single git mod read as releases (the newest).
 pub const TAGS_MAX: usize = 32;
 /// The most sources a player may add.

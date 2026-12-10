@@ -965,6 +965,67 @@ fn a_zip_is_added_or_imported_through_the_archive_readers_rules() {
     );
 }
 
+/// The player's own zip of an emulator mod imports under the import's limits, its files copied; a zip
+/// bomb (an entry far past the archive reader's ratio) is still refused.
+#[test]
+fn a_large_emulator_zip_imports_and_a_zip_bomb_does_not() {
+    let w = World::new("zips-large");
+    let dir = w.b.profile_dir.clone().unwrap();
+    let src = Scratch::new("zips-large-src");
+    // (50,001 entries import too, but take minutes in a debug build: the limit itself is checked)
+    assert!(crate::files::FILES_MAX > content::archive::MAX_ENTRIES as usize);
+    let z = src.write("Randomizer.zip", lsmod(&[("romfs/a.bin", &b"r"[..])]));
+    let r = w.cli(Op::Import(PathArgs { path: z.to_string_lossy().into_owned(), ..PathArgs::default() }));
+    assert_eq!(r[0]["id"], "local/randomizer");
+    // (8 MiB of zeros deflated to a few KiB: past the ratio of 200)
+    let z = src.write("bomb.zip", deflated_zip("romfs/a.bin", &vec![0u8; 8 << 20]));
+    let e = w.op(Caller::Cli, Op::Import(PathArgs { path: z.to_string_lossy().into_owned(), ..PathArgs::default() }));
+    assert!(e.is_err(), "a zip bomb is refused");
+    assert!(!dir.join("mods/local~bomb").exists());
+}
+
+/// A zip of one deflated file.
+fn deflated_zip(name: &str, data: &[u8]) -> Vec<u8> {
+    let body = miniz_oxide::deflate::compress_to_vec(data, 9);
+    let n = |v: usize| u32::try_from(v).expect("small");
+    let crc = content::assets::png::crc32(data);
+    let head = |sig: u32, out: &mut Vec<u8>, central: bool| {
+        out.extend_from_slice(&sig.to_le_bytes());
+        if central {
+            out.extend_from_slice(&20u16.to_le_bytes());
+        }
+        for v in [20u16, 0x0800, 8, 0, 0x21] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [crc, n(body.len()), n(data.len())] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&u16::try_from(name.len()).expect("short").to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        if central {
+            out.extend_from_slice(&[0u8; 6]);
+            out.extend_from_slice(&(0o100_644u32 << 16).to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+        }
+        out.extend_from_slice(name.as_bytes());
+    };
+    let mut out = Vec::new();
+    head(0x0403_4b50, &mut out, false);
+    out.extend_from_slice(&body);
+    let mut central = Vec::new();
+    head(0x0201_4b50, &mut central, true);
+    let cd_offset = n(out.len());
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&[0u8; 4]);
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&n(central.len()).to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
 #[test]
 fn import_names_one_mod_as_asked() {
     let w = World::new("import-name");
