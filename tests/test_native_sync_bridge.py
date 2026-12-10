@@ -120,9 +120,12 @@ def library(cargo):
     return found
 
 
-def environment(more):
-    """The shell's without its HOS_ switches, and the case's own"""
+def environment(cc, more):
+    """The shell's without its HOS_ switches, with the compiler's DLL directory on PATH, and the case's own"""
     env = {name: value for name, value in os.environ.items() if not name.upper().startswith("HOS_")}
+    cc_dir = str(Path(cc).resolve().parent)
+    path_key = next((k for k in env if k.upper() == "PATH"), "PATH")
+    env[path_key] = cc_dir + os.pathsep + env.get(path_key, "")
     env.update(more)
     return env
 
@@ -140,7 +143,7 @@ def checked(cc, lib, folder, texts):
     if built.returncode:
         return "the fixture did not compile:\n" + built.stdout + built.stderr
     for env, native in SWITCH:
-        said = run([str(exe), "switch"], env=environment(env), timeout=60)
+        said = run([str(exe), "switch"], env=environment(cc, env), timeout=60)
         if said.returncode or "native %d" % native not in said.stdout.splitlines():
             return "with %s the run is on %s (%s)" % (
                 env, "nn_os_sync.c's own objects, not the native ones" if native else "the native objects, not nn_os_sync.c's own",
@@ -148,7 +151,7 @@ def checked(cc, lib, folder, texts):
     out = []
     for env, native in RUNS:
         try:
-            result = run([str(exe), "run", str(native)], env=environment(env), timeout=120)
+            result = run([str(exe), "run", str(native)], env=environment(cc, env), timeout=120)
         except subprocess.TimeoutExpired:
             return "with %s the fixture did not end" % env
         if result.returncode or "PASS" not in result.stdout:

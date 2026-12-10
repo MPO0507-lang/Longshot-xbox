@@ -2,18 +2,42 @@
 //! and the cache, as the game's threads do: each takes its own range of guest addresses.
 
 use crate::ffi::*;
-use crate::hooks::testing::marks;
+use crate::hooks::testing::{fresh, marks};
 use crate::table::{self, Kind, testing};
+use std::cell::RefCell;
 use std::sync::atomic::Ordering::{Relaxed, SeqCst};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64};
-use std::sync::{Arc, Barrier, mpsc};
+use std::sync::{Arc, Barrier, RwLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 /// A range of 16 MiB of guest addresses no other test uses.
 fn keys() -> u64 {
+    CACHE_HELD.with_borrow_mut(|held| {
+        if held.is_none() {
+            *held = Some(Box::new(CACHE_TESTS.read().unwrap_or_else(|e| e.into_inner())));
+        }
+    });
     static NEXT: AtomicU64 = AtomicU64::new(0x10_0000_0000);
     NEXT.fetch_add(0x100_0000, Relaxed)
+}
+
+/// The lookup cache is the process's, and any test's new object may evict another's entry. A test that asserts an
+/// address is in the cache holds this alone (`alone_in_the_cache`, its first line); every other test shares it, from
+/// its first `keys()` until its thread ends or its next test begins.
+static CACHE_TESTS: RwLock<()> = RwLock::new(());
+
+thread_local! {
+    /// The calling thread's hold of `CACHE_TESTS`, shared or alone.
+    static CACHE_HELD: RefCell<Option<Box<dyn std::any::Any>>> = const { RefCell::new(None) };
+}
+
+/// No other test makes an object until the calling test's thread ends: what it puts in the cache stays there.
+fn alone_in_the_cache() {
+    CACHE_HELD.with_borrow_mut(|held| {
+        *held = None; // (a shared hold an earlier test left on this thread, were the tests run on one)
+        *held = Some(Box::new(CACHE_TESTS.write().unwrap_or_else(|e| e.into_inner())));
+    });
 }
 
 /// Held by the tests that move the graves' clock and the one that needs a tombstone to keep its address meanwhile.
@@ -152,6 +176,7 @@ fn mutex_excludes_across_eight_threads() {
 fn mutex_number_is_kept_in_its_guest_word() {
     let m = keys();
     let word = AtomicU32::new(0xdead_beef); // (the game's bytes: never taken for a number)
+    fresh(&word);
     lock_word(m, &word, 2, 1);
     let o = table::obj(m, Kind::Mutex);
     assert_eq!((word.load(Relaxed), marks(&word)), (o.id(), 1), "written, and its page marked");
@@ -178,6 +203,7 @@ fn mutex_guest_word_is_marked_before_the_lock_waits() {
     for mode in [1, 2] {
         let m = keys();
         let word = Arc::new(AtomicU32::new(0));
+        fresh(&word);
         assert_eq!(lock(m, 1), 0); // (no word yet: the next lock is its first write)
         let w = word.clone();
         let waiter = thread::spawn(move || {
@@ -200,8 +226,10 @@ fn mutex_guest_word_is_marked_before_the_lock_waits() {
 /// the word's object and puts it in the cache, and a =1 hit still sets a word that differs.
 #[test]
 fn mutex_lookup_order_follows_the_guest_word_mode() {
+    alone_in_the_cache();
     let m = keys();
     let word = AtomicU32::new(0);
+    fresh(&word);
     lock_word(m, &word, 2, 1);
     unlock_word(m, &word, 2, 1);
     let o = table::obj(m, Kind::Mutex);
@@ -725,6 +753,7 @@ fn rwlock_excludes_writers_among_eight_threads() {
 // ---- the table and the cache -----------------------------------------------------------------------------------------
 #[test]
 fn lookup_misses_once_and_then_hits() {
+    alone_in_the_cache();
     let k = keys();
     assert!(!testing::cached(k, Kind::Event));
     let o = table::obj(k, Kind::Event);
@@ -774,6 +803,7 @@ fn an_address_finalized_and_initialized_again_is_new() {
 
 #[test]
 fn more_objects_than_the_cache_holds_are_all_found() {
+    alone_in_the_cache();
     const N: u64 = 20_000; // (the cache holds 8192)
     let base = keys();
     let key = |i: u64| base + i * 0x80; // (an array of objects: a power-of-two stride)
@@ -901,6 +931,7 @@ fn an_address_too_large_for_an_identity_goes_through_the_table() {
     assert_eq!(hos_sync_mutex_try_lock(k, 2), 0);
     assert!(!testing::cached(k, Kind::Mutex));
     let word = AtomicU32::new(0);
+    fresh(&word);
     unlock_word(k, &word, 2, 1);
     assert_eq!((word.load(Relaxed), marks(&word)), (0, 0), "its word is left alone");
     assert_eq!(hos_sync_mutex_try_lock(k, 2), 1);

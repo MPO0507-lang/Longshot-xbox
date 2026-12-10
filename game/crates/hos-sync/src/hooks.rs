@@ -91,6 +91,13 @@ pub(crate) mod testing {
     /// Every word marked so far, by its address.
     pub(super) static MARKS: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
 
+    /// A word a test has just made: the marks of an earlier word that had its address (the allocator's reuse, or a
+    /// stack's) are not its own.
+    pub(crate) fn fresh(word: &std::sync::atomic::AtomicU32) {
+        let at = word.as_ptr() as usize;
+        MARKS.lock().unwrap_or_else(|e| e.into_inner()).retain(|w| *w != at);
+    }
+
     /// How many times `word` was marked written.
     pub(crate) fn marks(word: &std::sync::atomic::AtomicU32) -> usize {
         let at = word.as_ptr() as usize;

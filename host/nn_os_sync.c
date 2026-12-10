@@ -1066,8 +1066,13 @@ static int mutex_release_all(Obj *m) {
 static uint64_t watch_mutex(void) {
     static int looked;
     static uint64_t addr;
-    if (!looked) { const char *e = getenv("HOS_MUTEX_WATCH"); addr = e ? strtoull(e, NULL, 16) : 0; looked = 1; }
-    return addr;
+    /* (atomic: the native switch's first read asks from any thread's first sync call, two at once; both store the same) */
+    if (!__atomic_load_n(&looked, __ATOMIC_ACQUIRE)) {
+        const char *e = getenv("HOS_MUTEX_WATCH");
+        __atomic_store_n(&addr, e ? strtoull(e, NULL, 16) : 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&looked, 1, __ATOMIC_RELEASE);
+    }
+    return __atomic_load_n(&addr, __ATOMIC_RELAXED);
 }
 static volatile uint64_t watch_cvs[8];
 static void watch_log(const char *what, uint64_t m, uint64_t cv, Ctx *c, Obj *o) {
