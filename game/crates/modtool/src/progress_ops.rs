@@ -121,18 +121,28 @@ pub(crate) fn save_file(profile: &Path, slot: u8) -> Result<PathBuf, OpError> {
 }
 
 /// The profile's save lock taken (nothing writes a save while it is held), the slot's save picked under it, and no
-/// save journal waiting: a save read or written now is whole, and its caption is the same record's.
-fn locked_save(profile: &Path, slot: u8) -> Result<(build_core::lock::SaveLock, PathBuf), OpError> {
+/// save journal waiting: a save read or written now is whole, and its caption is the same record's. `held_ok` (a read,
+/// which writes nothing): the lock held (the game's run holds it all along), the save is picked all the same, without
+/// the lock (`None`), and a journal waiting is a save being written: failed, not refused (the reader keeps what it had).
+fn locked_save(
+    profile: &Path,
+    slot: u8,
+    held_ok: bool,
+) -> Result<(Option<build_core::lock::SaveLock>, PathBuf), OpError> {
     // (the lock first: the newest save is picked while nothing can write a newer one)
-    let Some(saves) = build_core::lock::SaveLock::take(profile).map_err(|e| failed(e.to_string()))? else {
+    let saves = build_core::lock::SaveLock::take(profile).map_err(|e| failed(e.to_string()))?;
+    if saves.is_none() && !held_ok {
         return Err(OpError::refused(
             "Close the game first: it is playing this profile, or the launcher is changing its saves.",
         ));
-    };
+    }
     let file = save_file(profile, slot)?;
     // (a save the game left half written is put back by the game from its journal at its next start, over a mark)
     if pending_journal(profile) {
-        return Err(OpError::refused("Start the game once and quit it: it has a save to finish first."));
+        return Err(match saves {
+            Some(_) => OpError::refused("Start the game once and quit it: it has a save to finish first."),
+            None => failed("the game is writing this save: read it again once it is written"),
+        });
     }
     Ok((saves, file))
 }
@@ -170,8 +180,10 @@ fn revision(file: &Path, d: &[u8]) -> String {
 /// Every line of the catalogue, its texts in the language asked for (English by default, and where that language has
 /// none) and its state in the slot's save.
 pub(crate) fn save_progress(profile: &Path, c: &progress::Catalogue, a: &SaveProgressArgs) -> Result<Value, OpError> {
-    // (the save and its caption are one record: read with the lock held, no save journal waiting)
-    let (_saves, file) = locked_save(profile, a.slot)?;
+    // (the save and its caption are one record: read with the lock held, no save journal waiting. While the game plays
+    // the profile, it holds the lock for its whole run: its save is read all the same, for the Progress page to follow
+    // it live, without the caption, which may be another save's by then)
+    let (saves, file) = locked_save(profile, a.slot, true)?;
     let d = read_save(&file)?;
     let s = progress::Save::read(&d).ok_or_else(|| failed(format!("{} is not a save this reads", file.display())))?;
     let lang = a.language.as_deref().unwrap_or("en");
@@ -214,8 +226,9 @@ pub(crate) fn save_progress(profile: &Path, c: &progress::Catalogue, a: &SavePro
     // save: opening a pipe would wait for a writer while the save lock is held)
     let caption = file.with_file_name("caption.sav");
     let mut head = vec![];
-    let saved_area = fs::metadata(&caption)
-        .ok()
+    let saved_area = saves
+        .as_ref()
+        .and_then(|_| fs::metadata(&caption).ok())
         .filter(fs::Metadata::is_file)
         .and_then(|_| fs::File::open(&caption).ok())
         .and_then(|f| f.take(progress::CAPTION_READ as u64).read_to_end(&mut head).ok())
@@ -252,7 +265,7 @@ fn mark_flushing(
     flush: &dyn Fn(&Path) -> std::io::Result<()>,
 ) -> Result<Value, OpError> {
     let (_, item) = c.line(&a.line).ok_or_else(|| OpError::new("bad_args", format!("no line {}", a.line)))?;
-    let (_saves, file) = locked_save(profile, a.slot)?;
+    let (_saves, file) = locked_save(profile, a.slot, false)?;
     let backups = profile.join("saves").join("progress-backups");
     let before = read_save(&file)?;
     // (another uid's slot made the newest since the read, a copy or an import, or this save written meanwhile)
@@ -817,13 +830,21 @@ mod tests {
     }
 
     #[test]
-    fn a_read_is_refused_while_the_saves_are_held_or_a_journal_waits() {
+    fn a_read_follows_the_running_game_and_is_refused_while_a_journal_waits() {
         let s = Scratch::new("progress-read-refused");
         s.write("saves/save/u/slot_00/progress.sav", progress::blank_save(&every_value(), &[]));
+        let mut caption = vec![0u8; progress::CAPTION_READ];
+        caption[..4].copy_from_slice(&[4, 3, 2, 1]);
+        caption[684..684 + 26].copy_from_slice(b"GerudoValley/GerudoValley_");
+        s.write("saves/save/u/slot_00/caption.sav", caption);
+        assert_eq!(save_progress(s.path(), &read(0, None)).unwrap()["saved_area"], "GerudoValley");
+        // (the game's run holds the lock all along: its save is read, without the caption, maybe another save's)
         let playing = build_core::lock::SaveLock::take(s.path()).unwrap().expect("the lock");
-        assert_eq!(save_progress(s.path(), &read(0, None)).unwrap_err().code, "refused", "the lock is held");
-        drop(playing);
+        let r = save_progress(s.path(), &read(0, None)).expect("read while the game plays");
+        assert_eq!(r["saved_area"], Value::Null, "no caption without the lock");
         s.write("saves/save-work/u.journal", b"pending");
+        assert_eq!(save_progress(s.path(), &read(0, None)).unwrap_err().code, "failed", "the game writes the save");
+        drop(playing);
         assert_eq!(save_progress(s.path(), &read(0, None)).unwrap_err().code, "refused", "a journal waits");
         fs::remove_file(s.path().join("saves/save-work/u.journal")).unwrap();
         assert!(save_progress(s.path(), &read(0, None)).is_ok(), "nothing in the way, it is read");
