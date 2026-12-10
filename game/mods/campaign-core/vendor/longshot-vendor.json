@@ -5,7 +5,7 @@
       "name": "@longshot/campaign-lib",
       "version": "0.1.0",
       "license": "GPL-3.0-or-later",
-      "sha256": "ba104e19d8141f822019fdb8c1516c5db31d5a2c493edfc07236ff280da03c0e",
+      "sha256": "ae1d5ca79c152de6079a0732bce9472d155b8db1d7278908cd04c12b7c4f11f7",
       "files": [
         "dist/battles/bones.d.ts",
         "dist/battles/bones.js",
@@ -71,6 +71,8 @@
         "dist/minigames/seek.js",
         "dist/npcs/catalog.d.ts",
         "dist/npcs/catalog.js",
+        "dist/npcs/names.d.ts",
+        "dist/npcs/names.js",
         "dist/npcs/npc.d.ts",
         "dist/npcs/npc.js",
         "dist/pickups/pickup.d.ts",

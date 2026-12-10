@@ -30,6 +30,13 @@ export declare function checkSeeks(seeks: readonly Seek[], npcs: readonly Npc[])
  *  game's own maps needs no mod), a talk that sells (the shops mod) or starts a round (the minigames mod), a reaction
  *  to an item shown (the items mod tells the show) or to a carriable brought (the quests mod tells it: either will do). */
 export declare function asks(npc: Npc, at: At): void;
+/** The characters the game placed, one NPC each: the game's schedule and talk are its schedule file's (every placement
+ *  of the actor, and every variant actor that shares the file: names.ts `SHARED_SCHEDULES`), so a second NPC taking the
+ *  same file is refused, naming the first. */
+export declare function checkTakers(read: readonly {
+    file: string;
+    npc: Npc;
+}[]): void;
 /** Whether an NPC's copy in a campaign map is placed there with its day as the game's schedule (declare.ts), as in the
  *  game's own maps: every action of its day there is one a schedule says (a place gone to, its way, its animation; a
  *  path walked). Not when one is held by a flag (`while`: the story's states, a hider's spots, which content.schedule
