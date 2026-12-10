@@ -313,7 +313,10 @@ fn the_switch_decides_the_callbacks() {
     assert!(crate::callbacks().is_empty(), "HOS_NATIVE_ANIMATION=0: no hook");
     crate::MODE.store(Mode::On as u8, Relaxed);
     let on: Vec<&str> = crate::callbacks().iter().map(|(s, _)| *s).collect();
-    assert_eq!(on, ["animation.curves", "animation.bones", "animation.poseSumA", "animation.poseSumB"]);
+    assert_eq!(
+        on,
+        ["animation.curves", "animation.bones", "animation.poseSumA", "animation.poseSumB", "animation.poseSumC"]
+    );
     // the unwired pieces (slower than the lift): no callback, no site
     for site in UNWIRED {
         assert!(SiteId::by_name(site).is_none(), "{site}: unwired, no site");

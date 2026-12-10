@@ -22,7 +22,7 @@ the Rust of `game/crates/animation/src/` (`lib.rs`'s top comment is the short ve
 | A model's skinning matrix palette (`palette`) | the two loops of f_81500200 | unwired | the palette, x10 |
 | The bones' world matrices (`world`) | f_81501180, whole | unwired | the world matrices of the bones given |
 | The bones' records to local matrices (`bones`) | f_814f9460, whole | `animation.bones` (entry, can return) | the output records |
-| A pass over a list of curve drivers: their sum, and the bone angle inputs it fills (`pose`) | the four driver-list sums of f_801d99a0 | `animation.poseSumA`, `animation.poseSumB` | the fills' bytes; the sum's register and the set-up's constants the routine reads after the loop |
+| A pass over a list of curve drivers: their sum, and the bone angle inputs it fills (`pose`) | the four driver-list sums of f_801d99a0 | `animation.poseSumA`, `animation.poseSumB`, `animation.poseSumC` | the fills' bytes; the sum's register and the set-up's constants the routine reads after the loop |
 | The bones below a changed bone marked "model transform stale" (`pose`) | the two descendant scans of f_801d99a0 | unwired | the flag bytes and the skeleton's "all current" byte |
 
 These routines run on the game's worker threads (the animation stage and the NPC jobs). The unwired pieces and any

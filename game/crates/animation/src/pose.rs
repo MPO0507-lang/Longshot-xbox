@@ -130,7 +130,7 @@ pub(crate) const END_NAMES: [&str; SITES] = [
 ];
 
 /// The wired sites, a bit each as [`ENDS_MISSING`] numbers them.
-pub(crate) const WIRED: u8 = 0b000011;
+pub(crate) const WIRED: u8 = 0b000111;
 
 /// Which wired way-out sites this build's lift did not place (the build's site table, not the rows' presence in the
 /// host's).

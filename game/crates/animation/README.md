@@ -61,10 +61,10 @@ table above's.
 | world | 565.4 | 570.0 | 469.3 | wired (unwired since #2235, above) |
 | poseSumA (a pass) | 415.40 | 415.35 | 376.20 | wired |
 | poseSumB (a pass) | 442.30 | 478.15 | 389.11 | wired |
-| poseSumC | | | | not timed, left unwired |
-| poseSumD (a pass) | 399.03 | 396.41 | 447.09 | slower (447.09 against 399.03 ns a pass), left unwired |
-| poseScanE (a pass) | 148.49 | 162.13 | 302.91 | slower (302.91 against 148.49 ns a pass), left unwired |
-| poseScanF (a pass) | 169.07 | 203.60 | 302.82 | slower (302.82 against 169.07 ns a pass), left unwired |
+| poseSumC (a pass) | 412.68 | 425.45 | 395.23 | wired |
+| poseSumD (a pass) | 392.63 | 391.61 | 394.06 | left unwired: slower than main's lift (394.06 against 392.63 ns) |
+| poseScanE (a pass) | 149.43 | 156.82 | 225.68 | left unwired: slower than main's lift (225.68 against 149.43 ns) |
+| poseScanF (a pass) | 165.33 | 211.44 | 235.06 | left unwired: slower than main's lift (235.06 against 165.33 ns) |
 
 The 2026-12-10 pose timing uses interleaved main, off and on arms on one pinned CPU. The bench
 enters each cut at its loop head and leaves at its way out. The lift at `da57646a1` supplies

@@ -13,7 +13,7 @@
 //! | palette | the two loops of `f_81500200` | a model's skinning matrix palette | unwired ([`palette`]) |
 //! | world | `f_81501180` | the bones' world matrices from their parents | unwired ([`world`]) |
 //! | bones | `f_814f9460` | the bones' blended records to their local matrices | entry, can return ([`bones`]) |
-//! | pose sum | the four driver-list sums of `f_801d99a0` | a pass over a list of curve drivers: their sum, and the bone angle inputs it fills | jumps over sum A, sum B ([`pose`]) |
+//! | pose sum | the four driver-list sums of `f_801d99a0` | a pass over a list of curve drivers: their sum, and the bone angle inputs it fills | jumps over sum A, sum B, sum C ([`pose`]) |
 //! | pose scan | the two descendant scans of `f_801d99a0` | the bones below a changed one marked "model transform stale" | unwired ([`pose`]) |
 //!
 //! What a hook hands back: what is read after it, and nothing else. A whole function: the memory it writes and its
@@ -178,20 +178,22 @@ const ENGINE: &[(&str, SiteFn)] = &[
     ("animation.bones", bones::on_bones),
     ("animation.poseSumA", pose::on_sum_a),
     ("animation.poseSumB", pose::on_sum_b),
+    ("animation.poseSumC", pose::on_sum_c),
 ];
 
 /// Check mode's compares at the wired pose loops' ways out.
-const POSE_ENDS: &[(&str, SiteFn)] =
-    &[("animation.poseSumAEnd", pose::on_sum_a_end), ("animation.poseSumBEnd", pose::on_sum_b_end)];
+const POSE_ENDS: &[(&str, SiteFn)] = &[
+    ("animation.poseSumAEnd", pose::on_sum_a_end),
+    ("animation.poseSumBEnd", pose::on_sum_b_end),
+    ("animation.poseSumCEnd", pose::on_sum_c_end),
+];
 
 /// The pose stretches kept for offline checks on the stand-in host.
 #[cfg_attr(not(test), allow(dead_code, reason = "kept for offline checks"))]
 pub(crate) const UNWIRED_POSE: &[(&str, SiteFn)] = &[
-    ("animation.poseSumC", pose::on_sum_c),
     ("animation.poseSumD", pose::on_sum_d),
     ("animation.poseScanE", pose::on_scan_e),
     ("animation.poseScanF", pose::on_scan_f),
-    ("animation.poseSumCEnd", pose::on_sum_c_end),
     ("animation.poseSumDEnd", pose::on_sum_d_end),
     ("animation.poseScanEEnd", pose::on_scan_e_end),
     ("animation.poseScanFEnd", pose::on_scan_f_end),

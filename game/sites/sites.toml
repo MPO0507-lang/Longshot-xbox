@@ -1165,6 +1165,30 @@ shape = "event"
 thread = "worker"
 builds.e0f3ccfa = { fn = "f_801d99a0", within = "animation.poseSumB", offset = 0x24b0 }
 
+[[site]]
+name = "animation.poseSumC"
+engine = "hos_site_animation_pose_sum_c"
+doc = "A pass of the pose evaluator's driver-list sum is about to start (x19 the modifier state, x24 the list, w0 the drivers): non-zero, the host did it (v8 the sum)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:state", "x24:ptr:list", "w0:i32:count"]
+guards = [
+    { offset = 0x2e10, signature = "b9008be0 7100041f 5400000b/ff00001f 2f00e408 1e21100a" },   # (the count kept)
+    { offset = 0x2e34, signature = "3941bb08" },                                              # (the list read)
+    { offset = 0x5318, signature = "3941bf08" },                                              # (the way out)
+]
+builds.e0f3ccfa = { fn = "f_801d99a0", within = "animation.poseSumA", offset = 0x2e1c, to = 0x5318 }
+
+[[site]]
+name = "animation.poseSumCEnd"
+engine = "hos_site_animation_pose_sum_c_end"
+doc = "A pass of the pose evaluator's driver-list sum has ended (its way out)"
+at = "before"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_801d99a0", within = "animation.poseSumA", offset = 0x5318 }
+
 # A movie's frame count above a 60 cap (issue 1742; game_core::video).
 [[site]]
 name = "movie.frameCount"

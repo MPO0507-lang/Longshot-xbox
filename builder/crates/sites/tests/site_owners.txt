@@ -108,6 +108,8 @@ animation.poseSumA	core
 animation.poseSumAEnd	core
 animation.poseSumB	core
 animation.poseSumBEnd	core
+animation.poseSumC	core
+animation.poseSumCEnd	core
 movie.frameCount	core
 render.sceneFormat	core
 rules.lifeHit	core
