@@ -14,6 +14,13 @@
 //! its `Banc/<folder>/<map>_Static` and `_Dynamic` placements) as `game/maps/<map>.json`, each placement's actor and
 //! its `Hash`, its place, turn and size, and their actors' models: an overlay to lay a campaign's map out against.
 //! `--all-maps` adds every map of the game (child and adult, each variant). The maps written before stay in the index.
+//! Each placement also has its `links` (`{"to", "name"}`: the placements it names, an NPC's schedule anchors among them)
+//! and its `rails` (the hashes of the rails it follows), and each map its `rails` (`{"hash", "closed", "points"}`).
+//! Each character placed in those maps (an `Npc_` actor with a schedule) is written as `game/characters/<actor>.json`:
+//! its schedule file, the actors that share that file, and each of its schedules (the default, then each story
+//! state's with its condition flag) as rows (`division`, `kind`, `start`, `arrival`: its `ArrivalAS`) and the events it
+//! starts (`type`: `OnPlayerTalk`, `OnNearPlayer`, `OnActorGathering`; `row`: the EventSetting row). A mod's tool reads
+//! them to write a starting file for one of the game's characters (Flame of Hope's npcs mod: `tools/take.py`).
 //!
 //! The textures are decoded by the game's own renderer library (`longshot_vk`'s `mkwvk_texture_decode`, no Vulkan
 //! needed), found beside the game (`--renderer` to name it). Without it the models are still written, untextured.
@@ -110,8 +117,14 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
     std::fs::create_dir_all(target.join("game/maps")).map_err(|e| Error::io(&target, e))?;
     // (the maps written before and still there kept in the index: a run adds maps, it never forgets them)
     let mut index_maps = previous_maps(&target);
-    let mut wanted: Vec<String> =
-        a.value("--maps").into_iter().flat_map(|l| l.split(',')).map(str::trim).filter(|m| !m.is_empty()).map(str::to_owned).collect();
+    let mut wanted: Vec<String> = a
+        .value("--maps")
+        .into_iter()
+        .flat_map(|l| l.split(','))
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_owned)
+        .collect();
     let named: BTreeSet<String> = wanted.iter().cloned().collect();
     if a.has("--all-maps") {
         // (every map of the game, child and adult and each variant: `mod data --lists maps`'s names)
@@ -119,8 +132,10 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
     }
     wanted.sort();
     wanted.dedup();
+    // (the characters placed in these maps: their schedules written below)
+    let mut characters: BTreeSet<String> = BTreeSet::new();
     for map in wanted.iter().map(String::as_str) {
-        let placed = match map_placements(&mut reader, map) {
+        let (placed, rails) = match map_placements(&mut reader, map) {
             Ok(placed) => placed,
             // (a map of the game's list with no placements of its own (a boss's stage kept in another map's folder):
             // passed over by --all-maps, said; a map named in --maps still fails)
@@ -133,13 +148,26 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
         for p in &placed {
             if let Some(actor) = p["actor"].as_str() {
                 words.insert(actor.to_owned());
+                if actor.starts_with("Npc_") {
+                    characters.insert(actor.to_owned());
+                }
             }
         }
         let rel = format!("game/maps/{map}.json");
-        let doc = json!({"map": map, "notice": gamedata::NOTICE, "placements": placed});
+        let doc = json!({"map": map, "notice": gamedata::NOTICE, "placements": placed, "rails": rails});
         let text = serde_json::to_string(&doc).map_err(|e| Error::Failed(e.to_string()))? + "\n";
         super::pack::write_whole(&target.join(&rel), text.as_bytes())?;
         index_maps.insert(map.to_owned(), json!({"file": rel, "placements": placed.len()}));
+    }
+    // (each character placed in them: its schedule file's rows and events, the actors sharing the file)
+    std::fs::create_dir_all(target.join("game/characters")).map_err(|e| Error::io(&target, e))?;
+    let mut index_characters = previous_characters(&target);
+    for actor in &characters {
+        let Some(doc) = character(&mut reader, actor, &actors_known) else { continue };
+        let rel = format!("game/characters/{actor}.json");
+        let text = serde_json::to_string_pretty(&doc).map_err(|e| Error::Failed(e.to_string()))? + "\n";
+        super::pack::write_whole(&target.join(&rel), text.as_bytes())?;
+        index_characters.insert(actor.clone(), json!(rel));
     }
     let actors: Vec<String> = words.iter().filter(|w| actors_known.contains(*w)).cloned().collect();
     let mut textures: BTreeSet<String> =
@@ -256,6 +284,7 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
         "actors": index_actors,
         "textures": index_textures,
         "maps": index_maps,
+        "characters": index_characters,
         "missing": missing,
     });
     let text = serde_json::to_string_pretty(&index).map_err(|e| Error::Failed(e.to_string()))? + "\n";
@@ -282,11 +311,14 @@ fn map_folder(map: &str) -> String {
 
 /// A game map's placements, its `_Static` file's then its `_Dynamic`'s: each `{"actor", "hash" ("0x" and 16 hex
 /// digits, its `Hash`: the name a placement patch gives it; null when it has none), "layer": "static"|"dynamic",
-/// "position": [x, y, z], "rotate": [x, y, z] (radians, the game's), "scale": [x, y, z]}` (`rotate` and `scale` the
-/// game's defaults when the placement has none: 0 and 1).
-fn map_placements(reader: &mut super::data::Reader<'_>, map: &str) -> Result<Vec<Value>> {
+/// "position": [x, y, z], "rotate": [x, y, z] (radians, the game's), "scale": [x, y, z], "links": [{"to", "name"}],
+/// "rails": ["0x..."]}` (`rotate` and `scale` the game's defaults when the placement has none: 0 and 1; `links` the
+/// placements its `Links` name, `rails` the rails its `Rails` do). And the map's rails: each `{"hash", "layer",
+/// "closed", "points": [[x, y, z]...]}`.
+fn map_placements(reader: &mut super::data::Reader<'_>, map: &str) -> Result<(Vec<Value>, Vec<Value>)> {
     let folder = map_folder(map);
     let mut out = Vec::new();
+    let mut rails = Vec::new();
     let mut found = false;
     for layer in ["Static", "Dynamic"] {
         let rel = format!("Banc/{folder}/{map}_{layer}.bcett.byml.zs");
@@ -305,21 +337,38 @@ fn map_placements(reader: &mut super::data::Reader<'_>, map: &str) -> Result<Vec
                 }
             }
         };
+        let hex = |v: &Value| hash_of(v).map(|h| format!("0x{h:016x}"));
         for p in doc["Actors"].as_array().into_iter().flatten() {
             let Some(actor) = p["Gyaml"].as_str() else { continue };
-            // (its 64-bit Hash, the name a placement patch gives it: "0x" and 16 hex digits)
-            let hash = match &p["Hash"] {
-                Value::Number(n) => n.as_u64().or_else(|| n.as_i64().map(|i| i as u64)),
-                Value::String(t) => t.parse::<u64>().ok().or_else(|| u64::from_str_radix(t.trim_start_matches("0x"), 16).ok()),
-                _ => None,
-            };
+            // (what it names: the placements its links go to (an NPC's anchors), the rails it follows)
+            let links: Vec<Value> = p["Links"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|l| Some(json!({"to": hex(&l["Dst"])?, "name": l["Name"].as_str().unwrap_or_default()})))
+                .collect();
+            let follows: Vec<Value> =
+                p["Rails"].as_array().into_iter().flatten().filter_map(|r| hex(&r["Dst"])).map(Value::from).collect();
             out.push(json!({
                 "actor": actor,
-                "hash": hash.map(|h| format!("0x{h:016x}")),
+                // (its 64-bit Hash, the name a placement patch gives it: "0x" and 16 hex digits)
+                "hash": hex(&p["Hash"]),
                 "layer": layer.to_ascii_lowercase(),
                 "position": three(&p["Translate"], 0.0),
                 "rotate": three(&p["Rotate"], 0.0),
                 "scale": three(&p["Scale"], 1.0),
+                "links": links,
+                "rails": follows,
+            }));
+        }
+        for r in doc["Rails"].as_array().into_iter().flatten() {
+            let points: Vec<Value> =
+                r["Points"].as_array().into_iter().flatten().map(|pt| three(&pt["Translate"], 0.0)).collect();
+            rails.push(json!({
+                "hash": hex(&r["Hash"]),
+                "layer": layer.to_ascii_lowercase(),
+                "closed": r["IsClosed"].as_bool().unwrap_or(false),
+                "points": points,
             }));
         }
     }
@@ -328,7 +377,134 @@ fn map_placements(reader: &mut super::data::Reader<'_>, map: &str) -> Result<Vec
             "--maps {map}: no such map (Banc/{folder}/{map}_Static or _Dynamic): `mod data --lists maps` names them"
         )));
     }
-    Ok(out)
+    Ok((out, rails))
+}
+
+/// A placement's or a rail's 64-bit hash as the map's JSON has it (a number, or a text of digits or of `0x` and hex).
+fn hash_of(v: &Value) -> Option<u64> {
+    match v {
+        Value::Number(n) => n.as_u64().or_else(|| n.as_i64().map(|i| i as u64)),
+        Value::String(t) => t.parse::<u64>().ok().or_else(|| u64::from_str_radix(t.trim_start_matches("0x"), 16).ok()),
+        _ => None,
+    }
+}
+
+/// The names a schedule's hashed values are known by: its time divisions and its action kinds (the game's files hold
+/// their hashes, `content::patch::flag_hash`). A hash none of them gives is written as `0x` and 8 hex digits.
+fn schedule_name(hash: u32) -> String {
+    const DIVISIONS: [&str; 4] = ["Always", "Free", "Noon", "Night"];
+    const STEMS: [&str; 4] = ["Action", "Wander", "Sleep", "GoBackHome"];
+    let plain = DIVISIONS.iter().chain(&STEMS).map(|n| (*n).to_owned());
+    let numbered = STEMS.iter().flat_map(|s| (1..=16).map(move |n| format!("{s}{n}")));
+    plain
+        .chain(numbered)
+        .find(|n| content::patch::flag_hash(n.as_bytes()) == hash)
+        .unwrap_or_else(|| format!("0x{hash:08x}"))
+}
+
+/// A hashed value of a schedule's (`ActionTimeDivision`, `ActionType`, `TargetAction`) by its name, or null.
+fn named(v: &Value) -> Value {
+    v.as_u64()
+        .or_else(|| v.as_i64().map(|i| u64::from(i as u32)))
+        .map_or(Value::Null, |h| json!(schedule_name(h as u32)))
+}
+
+/// An EventSetting row from the path the schedule names it by (`Work/Event/EventSetting/<row>.engine__...gyml`).
+fn event_row(v: &Value) -> Value {
+    v.as_str().map_or(Value::Null, |p| {
+        let file = p.rsplit('/').next().unwrap_or(p);
+        json!(file.split('.').next().unwrap_or(file))
+    })
+}
+
+/// One of a character's schedules (its default, or a story state's) as rows and events.
+fn schedule_json(s: &Value, state: Value) -> Value {
+    let rows: Vec<Value> = s["ActionSchedule"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| {
+            let division = named(&r["ActionTimeDivision"]);
+            // (a row that holds at every hour starts at none; the others at their hour and minutes)
+            let start = match (&division, r["StartTime"].as_u64()) {
+                (Value::String(d), _) if d == "Always" => Value::Null,
+                (_, h) => json!(format!("{}:{:02}", h.unwrap_or(0), r["StartTime_Minutes"].as_u64().unwrap_or(0))),
+            };
+            json!({
+                "division": division,
+                // (none: it stands where it is placed)
+                "kind": named(&r["ActionType"]),
+                "start": start,
+                "arrival": r["Setting"]["ArrivalAS"].as_str(),
+            })
+        })
+        .collect();
+    let events: Vec<Value> = s["EventEntry"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|e| {
+            let kind = e["$type"].as_str().unwrap_or_default();
+            let kind = kind.rsplit("__").next().unwrap_or(kind);
+            let mut ev = json!({"type": kind, "row": event_row(&e["EventName"])});
+            // (a meeting with another character: its talk and its near event, at an action of whose)
+            if !e["TalkEventName"].is_null() || !e["TargetAction"].is_null() {
+                ev["talkRow"] = event_row(&e["TalkEventName"]);
+                ev["nearRow"] = event_row(&e["NearEventName"]);
+                ev["targetAction"] = named(&e["TargetAction"]);
+                ev["targetActor"] = e["TargetActor"].clone();
+            }
+            ev
+        })
+        .collect();
+    json!({
+        "state": state,
+        "condition": s["ConditionFlag"].as_str(),
+        "reverse": s["IsReverseCondition"].as_bool().unwrap_or(false),
+        "rows": rows,
+        "events": events,
+    })
+}
+
+/// A character's schedule as `game/characters/<actor>.json` has it: `{"actor", "notice", "file", "shares": [the actors
+/// whose schedule is that file, itself first], "schedules": [the default (state "default"), then each story state's
+/// (its index)]}`. None for an actor with no pack or no schedule.
+fn character(reader: &mut super::data::Reader<'_>, actor: &str, known: &BTreeSet<String>) -> Option<Value> {
+    let file = schedule_file(reader, actor)?;
+    let doc = reader.byml(&file).ok()?;
+    // (variant actors share a schedule file (`<actor>_<Word>`, or `actor` a variant of another): those named so read)
+    let mut shares = vec![actor.to_owned()];
+    for other in known.iter().filter(|o| o.as_str() != actor) {
+        let akin = other.strip_prefix(actor).is_some_and(|r| r.starts_with('_'))
+            || actor.strip_prefix(other.as_str()).is_some_and(|r| r.starts_with('_'));
+        if akin && schedule_file(reader, other).as_deref() == Some(file.as_str()) {
+            shares.push(other.clone());
+        }
+    }
+    let mut schedules = Vec::new();
+    if !doc["DefaultSchedule"].is_null() {
+        schedules.push(schedule_json(&doc["DefaultSchedule"], json!("default")));
+    }
+    for (i, s) in doc["ConditionalSchedule"].as_array().into_iter().flatten().enumerate() {
+        schedules.push(schedule_json(s, json!(i)));
+    }
+    Some(json!({"actor": actor, "notice": gamedata::NOTICE, "file": file, "shares": shares, "schedules": schedules}))
+}
+
+/// The schedule file an actor's pack names (its `AISchedule` component), or none.
+fn schedule_file(reader: &mut super::data::Reader<'_>, actor: &str) -> Option<String> {
+    let pack = reader.read(&format!("Pack/Actor/{actor}.pack.zs")).ok()?;
+    content::pack::reference(&pack, actor, "AISchedule")
+}
+
+/// The characters of the index already written whose files are still there.
+fn previous_characters(target: &Path) -> serde_json::Map<String, Value> {
+    std::fs::read(target.join("index.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| v["characters"].as_object().cloned())
+        .map(|m| m.into_iter().filter(|(_, f)| f.as_str().is_some_and(|f| target.join(f).is_file())).collect())
+        .unwrap_or_default()
 }
 
 /// The maps of the index already written whose files are still there.
@@ -337,9 +513,7 @@ fn previous_maps(target: &Path) -> serde_json::Map<String, Value> {
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         .and_then(|v| v["maps"].as_object().cloned())
-        .map(|m| {
-            m.into_iter().filter(|(_, e)| e["file"].as_str().is_some_and(|f| target.join(f).is_file())).collect()
-        })
+        .map(|m| m.into_iter().filter(|(_, e)| e["file"].as_str().is_some_and(|f| target.join(f).is_file())).collect())
         .unwrap_or_default()
 }
 
@@ -650,5 +824,226 @@ mod tests {
             w.contains("Land_Goron_Prop_A_75") && w.contains("CmnTex_Rock_A_Alb") && w.contains("Npc_Goron_GON_001")
         );
         assert!(!w.contains("Obj_Vendor_Only_A"));
+    }
+
+    /// A made-up game with one map: a character placed with a link to its anchor and a rail it walks, its variant
+    /// sharing its schedule file, and the schedule (a default of a place and a walk, a story state under a flag). No
+    /// real game's names or bytes.
+    fn fake_village(v: &Scratch) {
+        use content::byml::{Dict, Document, Node};
+        let s = |t: &str| Node::String(t.as_bytes().to_vec());
+        let dict = |e: Vec<(&str, Node)>| {
+            Node::Dict(
+                Dict::from_entries(e.into_iter().map(|(k, v)| (k.as_bytes().to_vec(), v)).collect()).expect("dict"),
+            )
+        };
+        let byml =
+            |root: Node| Document { big_endian: false, version: 7, root: Some(root) }.write().expect("a document");
+        let zs = |b: &[u8]| build_assets::zs::compress(b);
+        let h = |n: &str| Node::UInt(content::patch::flag_hash(n.as_bytes()));
+        let at = |x: f32, z: f32| Node::Array(vec![Node::Float(x), Node::Float(0.0), Node::Float(z)]);
+        let rows = |ids: &[&str]| byml(Node::Array(ids.iter().map(|i| dict(vec![("__RowId", s(i))])).collect()));
+        v.write(
+            "romfs/RSDB/ActorInfo.Product.110.rstbl.byml.zs",
+            zs(&rows(&["Npc_Fake_Child", "Npc_Fake_Child_Later", "Npc_Other_Child", "AnchorAction1"])),
+        );
+        let map = dict(vec![
+            (
+                "Actors",
+                Node::Array(vec![
+                    dict(vec![
+                        ("Gyaml", s("Npc_Fake_Child")),
+                        ("Hash", Node::UInt64(0x00a1)),
+                        ("Translate", at(1.0, 2.0)),
+                        (
+                            "Links",
+                            Node::Array(vec![dict(vec![
+                                ("Dst", Node::UInt64(0x00b1)),
+                                ("Gyaml", s("Reference")),
+                                ("Name", s("Reference")),
+                                ("Src", Node::UInt64(0x00a1)),
+                            ])]),
+                        ),
+                        (
+                            "Rails",
+                            Node::Array(vec![dict(vec![
+                                ("Dst", Node::UInt64(0x00c1)),
+                                ("Gyaml", s("Reference")),
+                                ("Name", s("Reference")),
+                            ])]),
+                        ),
+                    ]),
+                    dict(vec![
+                        ("Gyaml", s("AnchorAction1")),
+                        ("Hash", Node::UInt64(0x00b1)),
+                        ("Translate", at(5.0, 6.0)),
+                    ]),
+                ]),
+            ),
+            (
+                "Rails",
+                Node::Array(vec![dict(vec![
+                    ("Gyaml", s("Guide")),
+                    ("Hash", Node::UInt64(0x00c1)),
+                    ("IsClosed", Node::Bool(true)),
+                    (
+                        "Points",
+                        Node::Array(vec![
+                            dict(vec![("Hash", Node::UInt64(0x00d1)), ("Translate", at(0.0, 0.0))]),
+                            dict(vec![("Hash", Node::UInt64(0x00d2)), ("Translate", at(4.0, 0.0))]),
+                            dict(vec![("Hash", Node::UInt64(0x00d3)), ("Translate", at(4.0, 4.0))]),
+                        ]),
+                    ),
+                ])]),
+            ),
+        ]);
+        v.write("romfs/Banc/FakeVillage/FakeVillage_Child_Static.bcett.byml.zs", zs(&byml(map)));
+        // (each actor's pack names its schedule file: the character and its variant the same one, the other its own)
+        let file = "Component/AIScheduleParam/Npc_Fake_Child.game__component__AIScheduleParam.bgyml";
+        for (actor, sched) in [
+            ("Npc_Fake_Child", file),
+            ("Npc_Fake_Child_Later", file),
+            ("Npc_Other_Child", "Component/AIScheduleParam/Other.bgyml"),
+        ] {
+            let param = byml(dict(vec![("Components", dict(vec![("AIScheduleRef", s(sched))]))]));
+            let member = format!("Actor/{actor}.engine__actor__ActorParam.bgyml");
+            let pack = content::sarc::build(&[(member.as_str(), param.as_slice())]).expect("a pack");
+            v.write(&format!("romfs/Pack/Actor/{actor}.pack.zs"), zs(&pack));
+        }
+        let talk = |row: &str| {
+            dict(vec![
+                ("$type", s("game__aischedule__OnPlayerTalk")),
+                ("EventName", s(&format!("Work/Event/EventSetting/{row}.engine__event__EventSettingParam.gyml"))),
+            ])
+        };
+        let row = |div: &str, kind: Option<&str>, hour: i32, minutes: Option<i32>, arrival: Option<&str>| {
+            let mut e = vec![("ActionTimeDivision", h(div)), ("StartTime", Node::Int(hour))];
+            if let Some(k) = kind {
+                e.push(("ActionType", h(k)));
+            }
+            if let Some(m) = minutes {
+                e.push(("StartTime_Minutes", Node::Int(m)));
+            }
+            e.push(("Setting", dict(arrival.map(|a| vec![("ArrivalAS", s(a))]).unwrap_or_default())));
+            dict(e)
+        };
+        let schedule = dict(vec![
+            (
+                "DefaultSchedule",
+                dict(vec![
+                    (
+                        "ActionSchedule",
+                        Node::Array(vec![
+                            row("Free", Some("Action1"), 6, Some(30), Some("Act_Fake")),
+                            row("Free", Some("Wander1"), 18, None, None),
+                        ]),
+                    ),
+                    (
+                        "EventEntry",
+                        Node::Array(vec![
+                            talk("Npc_Fake_Child_D_T"),
+                            dict(vec![
+                                ("$type", s("game__aischedule__OnNearPlayer")),
+                                (
+                                    "EventName",
+                                    s(
+                                        "Work/Event/EventSetting/Npc_Fake_Child_Near.engine__event__EventSettingParam.gyml",
+                                    ),
+                                ),
+                            ]),
+                        ]),
+                    ),
+                ]),
+            ),
+            (
+                "ConditionalSchedule",
+                Node::Array(vec![dict(vec![
+                    ("ConditionFlag", s("Fake_StoryStep")),
+                    ("IsReverseCondition", Node::Bool(true)),
+                    ("ActionSchedule", Node::Array(vec![row("Always", None, 0, None, None)])),
+                    ("EventEntry", Node::Array(vec![talk("Npc_Fake_Child_Story")])),
+                ])]),
+            ),
+        ]);
+        v.write(&format!("romfs/{file}"), byml(schedule));
+    }
+
+    #[test]
+    fn a_map_s_characters_are_written_with_their_schedules_links_and_rails() {
+        let v = Scratch::new("catalog-village");
+        fake_village(&v);
+        v.write(
+            "m/mod.toml",
+            crate::testing::toml_of(r#"{"id": "me/m", "name": "M", "version": "1.0.0", "api": "0.1"}"#),
+        );
+        let mut b = crate::testing::FakeBuilder::new("catalog-village");
+        b.version_dir = Some(v.path().to_path_buf());
+        let out = v.path().join("out");
+        let m = v.path().join("m");
+        let (r, text) =
+            b.run(&["catalog", &m.to_string_lossy(), "--out", &out.to_string_lossy(), "--maps", "FakeVillage_Child"]);
+        assert!(r.is_ok(), "{text}");
+        let read =
+            |rel: &str| -> Value { serde_json::from_slice(&std::fs::read(out.join(rel)).expect(rel)).expect("JSON") };
+        let map = read("game/maps/FakeVillage_Child.json");
+        let p = &map["placements"][0];
+        assert_eq!(p["actor"], "Npc_Fake_Child");
+        assert_eq!(p["links"], json!([{"to": "0x00000000000000b1", "name": "Reference"}]), "its anchor");
+        assert_eq!(p["rails"], json!(["0x00000000000000c1"]), "the rail it walks");
+        assert_eq!(map["placements"][1]["links"], json!([]));
+        assert_eq!(
+            map["rails"],
+            json!([{"hash": "0x00000000000000c1", "layer": "static", "closed": true, "points": [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 0.0, 4.0]]}])
+        );
+        let c = read("game/characters/Npc_Fake_Child.json");
+        assert_eq!(c["notice"], crate::gamedata::NOTICE, "made of the player's game: marked");
+        assert_eq!(c["file"], "Component/AIScheduleParam/Npc_Fake_Child.game__component__AIScheduleParam.bgyml");
+        assert_eq!(
+            c["shares"],
+            json!(["Npc_Fake_Child", "Npc_Fake_Child_Later"]),
+            "its variant shares its file, the other does not"
+        );
+        let d = &c["schedules"][0];
+        assert_eq!((&d["state"], &d["condition"], &d["reverse"]), (&json!("default"), &Value::Null, &json!(false)));
+        assert_eq!(
+            d["rows"],
+            json!([
+                {"division": "Free", "kind": "Action1", "start": "6:30", "arrival": "Act_Fake"},
+                {"division": "Free", "kind": "Wander1", "start": "18:00", "arrival": null}
+            ])
+        );
+        assert_eq!(
+            d["events"],
+            json!([{"type": "OnPlayerTalk", "row": "Npc_Fake_Child_D_T"}, {"type": "OnNearPlayer", "row": "Npc_Fake_Child_Near"}])
+        );
+        let story = &c["schedules"][1];
+        assert_eq!(
+            (&story["state"], &story["condition"], &story["reverse"]),
+            (&json!(0), &json!("Fake_StoryStep"), &json!(true))
+        );
+        assert_eq!(
+            story["rows"],
+            json!([{"division": "Always", "kind": null, "start": null, "arrival": null}]),
+            "it stands where it is placed"
+        );
+        assert_eq!(story["events"][0]["row"], "Npc_Fake_Child_Story");
+        let index = read("index.json");
+        assert_eq!(index["characters"]["Npc_Fake_Child"], "game/characters/Npc_Fake_Child.json");
+        assert!(!out.join("game/characters/AnchorAction1.json").exists(), "an anchor is no character");
+    }
+
+    #[test]
+    fn a_schedule_s_hashes_are_read_by_their_names() {
+        let h = |n: &str| content::patch::flag_hash(n.as_bytes());
+        assert_eq!(schedule_name(h("Noon")), "Noon");
+        assert_eq!(schedule_name(h("Action9")), "Action9");
+        assert_eq!(schedule_name(h("Wander2")), "Wander2");
+        assert_eq!(schedule_name(0x1234_5678), "0x12345678", "a name not known: its hash");
+        assert_eq!(
+            event_row(&json!("Work/Event/EventSetting/Npc_A_D_T.engine__event__EventSettingParam.gyml")),
+            json!("Npc_A_D_T")
+        );
+        assert_eq!(hash_of(&json!("12165388530348294305")), Some(12_165_388_530_348_294_305));
+        assert_eq!(hash_of(&json!("0x00a1")), Some(0xa1));
     }
 }
