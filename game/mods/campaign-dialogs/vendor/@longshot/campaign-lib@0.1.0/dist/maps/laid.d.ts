@@ -28,8 +28,9 @@ export type MapsLib = {
 /** What the maps submod hands over, once its places are set (`setPlaces`). */
 export declare function laidOf(maps: readonly CampaignMap[]): Laid;
 /** The maps as the maps submod laid them, set as this mod's places (`placed`, `mapGameName`...): null when the maps
- *  submod is not running or read no map. */
-export declare function useMapsLaid(): Promise<Laid | null>;
+ *  submod is not in this game (said once, for `feature`: what the caller then leaves out), is not running, or read no
+ *  map. An entry's call (it reaches the maps mod's exports). */
+export declare function useMapsLaid(feature?: string): Promise<Laid | null>;
 /** The campaign map Link is in (as names.ts's `whereIs`, from the maps as laid): the one of the game map `map` whose
  *  ground holds `at`, the nearest centre's where two do, its group's first where none does or `at` is not known. */
 export declare function whereLaid(l: Laid, map: string | null | undefined, at?: {
