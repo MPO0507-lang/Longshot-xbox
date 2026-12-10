@@ -695,14 +695,10 @@ impl Place {
         // (never over a listing another builder has written meanwhile, a fresher one from the new address: written
         // under a temporary name, then linked in, which fails if one is there already)
         let tmp = build_core::fsx::temporary(&to.join("listing.json"));
+        // (on a drive without hard links nothing is carried: the source is fetched again at its new address, as a
+        // rename could replace a listing written meanwhile)
         if std::fs::write(&tmp, &listing).is_ok() {
-            match std::fs::hard_link(&tmp, to.join("listing.json")) {
-                // (a drive without hard links: renamed in, as before, unless one came meanwhile)
-                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists && !to.join("listing.json").exists() => {
-                    let _ = std::fs::rename(&tmp, to.join("listing.json"));
-                }
-                _ => (),
-            }
+            let _ = std::fs::hard_link(&tmp, to.join("listing.json"));
         }
         let _ = std::fs::remove_file(&tmp);
     }
