@@ -5,7 +5,7 @@ sampled. It is the enemy's `rig.json`, beside its `parts/` (each part's path wri
 `game/campaign-lib/tools/export_rig.py` from a Blender file, never by hand: an object with a `part` custom
 property is a part (its origin its joint, maybe parented to another part), an action named `<clip>.<part>` is that
 part's keys in that clip (its custom property `loop`), and an action's pose markers are the clip's marks. The battles
-system plays it (`src/rigs/animate.ts`, shared by the items and the battles, [enemy.md](../../mods/campaign-battles/docs/enemy.md#its-rigs-clips)).
+system plays it (`game/campaign-lib/src/rigs/animate.ts`, shared by the items and the battles, [enemy.md](../../mods/campaign-battles/docs/enemy.md#its-rigs-clips)).
 
 ```json
 {
@@ -30,7 +30,7 @@ pose by the enemy's `mesh`, then gives each part the game's yaw, pitch and roll 
 Quaternions rather than angles: a fist raised overhead passes pitch's ±90, where angles jump.
 
 **Not yet:** rigid parts only (no skinning, no bending): what `gfx.world.model` draws. A rig is an asset, not one of the
-game's events: it has no game event to model; the golem's own rig is its test (`test/battles.test.ts`).
+game's events: it has no game event to model; Flame of Hope's golem's own rig is its test (the campaign's `test/enemies.test.ts`; the reader's and the player's rules in `test/lib.test.ts`).
 
 ## Versions
 
