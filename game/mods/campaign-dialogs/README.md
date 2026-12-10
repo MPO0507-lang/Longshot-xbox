@@ -48,7 +48,8 @@ The pickups mod is no longer a dependency: the mod never called it.
 
 **Tests.** `Longshot.exe mod test game/mods/campaign-dialogs` runs them. Each sibling absent and truly alone:
 `test/siblings.test.ts` (`test/fixture-hello`, `test/fixture-none`). The game's characters taken, with and without the
-NPCs mod: `test/taken.test.ts` (`test/fixture-taken`). Beside the campaign (`test/campaign.ts`; skipped where the
+NPCs mod: `test/taken.test.ts` (`test/fixture-taken`); a shop keeper of the game's given a dialog, its lost shop
+warned of: `test/keeper.test.ts` (`test/fixture-keeper`). Beside the campaign (`test/campaign.ts`; skipped where the
 mod is alone): `test/talks.test.ts`, its debug page's Talk, its talks made and a talk's rupees. With no campaign:
 `test/alone.test.ts`; `test/talk.test.ts`, the talks' runtime over a dialog of the test's own (the trigger picked, the
 one the game says held to its end, a talk left open); `test/checks.test.ts`, what the reader and the catalog refuse.

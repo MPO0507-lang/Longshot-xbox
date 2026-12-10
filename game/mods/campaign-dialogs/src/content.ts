@@ -20,6 +20,7 @@ import { challengeName, challengeValue, logged } from "../vendor/@longshot/campa
 import { readShops, saleOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/catalog.js";
 import { readDialogs } from "../vendor/@longshot/campaign-lib@0.1.0/dist/dialogs/catalog.js";
 import { type LogStep, declareDialogs } from "./declare.ts";
+import { lostWithTalk } from "./game-talks.ts";
 
 anchoredAtData();
 // (each sibling is optional: what is off without it is said once here, its data is not read, and a dialog or an NPC
@@ -76,5 +77,11 @@ for (const d of dialogs) {
   bound++;
   const others = sharingSchedule(actor).slice(1);
   if (others.length) log.info(`dialogs: ${d.npc}'s talk is ${others.join(", ")}'s too (${actor}'s schedule file is theirs)`);
+  // (a character whose game talk is more than words, a shop keeper, or one sharing its schedule file: what that talk
+  // started is lost with it, said)
+  for (const a of [actor, ...others]) {
+    const lost = lostWithTalk(d.npc, a);
+    if (lost) log.warn(lost);
+  }
 }
 log.info(`dialogs: ${dialogs.length} dialogs read; ${Object.keys(talks).length} NPCs' talks made${bound ? `, ${bound} of the game's characters given theirs` : ""}`);

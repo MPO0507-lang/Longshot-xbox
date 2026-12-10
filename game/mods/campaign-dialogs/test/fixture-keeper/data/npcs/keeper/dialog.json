@@ -1,0 +1,6 @@
+{
+  "format": "dialog/2",
+  "id": "keeper",
+  "npc": "keeper",
+  "triggers": [{ "id": "closed", "inquiries": ["Closed for stocktaking, sorry."] }]
+}

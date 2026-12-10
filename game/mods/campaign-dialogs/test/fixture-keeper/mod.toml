@@ -1,0 +1,17 @@
+# A campaign of the tests' (test/keeper.test.ts): a shop keeper the game placed, taken where he stands (made-up names),
+# given a dialog: his game talk opened his shop, which a talk of ours replaces; the start says so in the log.
+id = "test/fixture-keeper"
+name = "Fixture: a shop keeper of the game's given a talk"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-dialogs >= 0.1.0"]
+
+[campaign]
+title = "Fixture: a shop keeper of the game's given a talk"
+
+[game]
+builds = ["*"]

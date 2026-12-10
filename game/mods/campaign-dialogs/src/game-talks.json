@@ -1,0 +1,6 @@
+{
+  "x-what": "The game's characters whose own talk is more than words: a dialog of ours given one of them (taken, its npc.json's \"takes\"), or a keeper's sale in its talk, replaces the game's whole talk event, and with it what that talk started. The dialogs mod warns in the log at the start, naming the character and what is lost (game-talks.ts). Each entry names its actors by the game's names, a * standing for any letters (Npc_Kokiri_001_Shop_Child is \"*_Shop_*\"); `is` and `loses` are the warning's words. Add the characters you find (a minigame host, a task giver) here: data, no code.",
+  "talks": [
+    { "actors": ["*_Shop", "*_Shop_*", "*BottleShop*"], "is": "a shop keeper", "loses": "its shop (its game talk opens it)" }
+  ]
+}
