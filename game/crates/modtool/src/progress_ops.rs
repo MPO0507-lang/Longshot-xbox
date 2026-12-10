@@ -42,8 +42,9 @@ pub(crate) fn catalogue(cx: &BuilderCx<'_>) -> Result<progress::Catalogue, OpErr
 }
 
 /// The ids of each (map, actor)'s placements in `romfs`: each map's `Banc/<folder>/<map>_Dynamic` and `_Static` files,
-/// read as `content.read.placements` reads them in the game. A map the romfs lacks, or one it can't read whole, has
-/// none: its lines are never done, as in the game, rather than the whole op failing.
+/// read whole as the game's catalogue reads them. A map the romfs lacks, or one it can't read, has none, and an actor
+/// with a placement left out ([`content::read::PlacementQuery::whole`]) none: their lines are never done, as in the
+/// game, rather than the whole op failing.
 fn read_placements(romfs: &dyn Romfs, wanted: &[(String, String)]) -> Result<progress::Placements, OpError> {
     let files = romfs.files().map_err(|e| failed(format!("the game's files: {e}")))?;
     let mut decoder = crate::cmd::data::decoder(romfs).map_err(|e| failed(e.to_string()))?;
@@ -62,8 +63,9 @@ fn read_placements(romfs: &dyn Romfs, wanted: &[(String, String)]) -> Result<pro
     Ok(out)
 }
 
-/// `actors`' placement ids in both layers of `map`, or `None` when a layer the map has can't be read, unpacked or
-/// parsed, or names a placement without an id.
+/// `actors`' placement ids in both layers of `map`, or `None` when a layer the map has can't be read or unpacked; an
+/// actor a layer can't give whole (one of its placements left out, or without an id) is not in it, as the game's
+/// catalogue leaves that actor out (one read per map and actor there).
 fn map_placements<'a>(
     romfs: &dyn Romfs,
     files: &[String],
@@ -71,24 +73,32 @@ fn map_placements<'a>(
     map: &str,
     actors: &[&'a str],
 ) -> Option<Vec<(&'a str, Vec<u64>)>> {
-    let mut found: Vec<(&str, Vec<u64>)> = actors.iter().map(|&a| (a, vec![])).collect();
+    let mut found: Vec<(&str, Option<Vec<u64>>)> = actors.iter().map(|&a| (a, Some(vec![]))).collect();
     for layer in ["Dynamic", "Static"] {
         let name = format!("/{map}_{layer}.bcett.byml.zs");
         let Some(rel) = files.iter().find(|f| f.starts_with("Banc/") && f.ends_with(&name)) else { continue };
         let data = romfs.read(rel).ok()?;
         let data = decoder.unpack(&data, rel).ok()?;
         for (actor, ids) in &mut found {
+            let Some(had) = ids.as_mut() else { continue };
             let q =
                 content::read::PlacementQuery { layer, file: Some(rel), param: None, actor: Some(actor), whole: true };
             let (mut json, mut count) = (String::from("["), 0);
-            content::read::placements_json(&data, &q, &mut json, &mut count).ok()?;
-            json.push(']');
-            for r in serde_json::from_str::<Vec<Value>>(&json).ok()? {
-                ids.push(u64::from_str_radix(r["id"].as_str()?, 16).ok()?);
+            let read = content::read::placements_json(&data, &q, &mut json, &mut count).ok().and_then(|()| {
+                json.push(']');
+                serde_json::from_str::<Vec<Value>>(&json)
+                    .ok()?
+                    .iter()
+                    .map(|r| u64::from_str_radix(r["id"].as_str()?, 16).ok())
+                    .collect::<Option<Vec<u64>>>()
+            });
+            match read {
+                Some(more) => had.extend(more),
+                None => *ids = None,
             }
         }
     }
-    Some(found)
+    Some(found.into_iter().filter_map(|(a, ids)| Some((a, ids?))).collect())
 }
 
 /// The slot's save: `<profile>/saves/save/<uid>/slot_NN/progress.sav`, the newest when there are several uids.
@@ -348,8 +358,8 @@ fn leftovers_removed(dir: &Path, is_base: impl Fn(&str) -> bool) {
 }
 
 /// `d` written as a new file in `dir`, never over an earlier backup: `<ms>-slot_NN-progress.sav`, `-2`… then. The
-/// name appears only once the copy is whole and flushed, with its folder (and the folder's own entry when it was just
-/// made), by `flush` ([`dir_synced`]): a backup's name always holds a whole save, before the save is replaced (a
+/// name appears only once the copy is whole and flushed, with its folder and the folder's own entry (at every mark, the
+/// folder made now or before), by `flush` ([`dir_synced`]): a backup's name always holds a whole save, before the save is replaced (a
 /// failed write leaves nothing under it; a folder's flush that fails after it fails the mark, the save untouched, the
 /// whole copy left); the save lock held by the caller means nothing else picks the same name meanwhile.
 fn new_backup(
@@ -572,14 +582,17 @@ mod tests {
         let text = "#chapter\t0\nchest.field.b\t0\tField\tField\tchest\titem\tbool IsTreasureBoxOpen.@Field_Adult:Chest:1 0\t\t";
         let r = progress::resolve(text, &p);
         assert_eq!(r.unresolved, ["@Field_Adult:Chest:1"]);
-        // (a chest the reader leaves out, its Hash 0: the next would take its rank, so the map has none either)
+        // (a chest the reader leaves out, its Hash 0: the next would take its rank, so that actor has none; another
+        // actor of the map, read whole, is kept, as the game's catalogue keeps it)
         s.write(
             "romfs/Banc/Field/Field_Adult_Dynamic.bcett.byml.zs",
-            map(vec![actor("Chest", 0), actor("Chest", 0x60)]),
+            map(vec![actor("Chest", 0), actor("Chest", 0x60), actor("Grass", 0x70)]),
         );
         let romfs = build_assets::romfs::Folder::new(&s.path().join("romfs")).unwrap();
-        let p = read_placements(&romfs, std::slice::from_ref(&adult)).unwrap();
-        assert!(!p.contains_key(&adult), "a placement left out: none of the map's: {:?}", p.get(&adult));
+        let grass = ("Field_Adult".to_owned(), "Grass".to_owned());
+        let p = read_placements(&romfs, &[adult.clone(), grass.clone()]).unwrap();
+        assert!(!p.contains_key(&adult), "a placement left out: none of that actor's: {:?}", p.get(&adult));
+        assert_eq!(p[&grass], [0x70], "the map's other actor, kept");
     }
 
     /// A folder's flush that fails: the save's, once it is replaced, leaves the mark done and says so; a backup's, before

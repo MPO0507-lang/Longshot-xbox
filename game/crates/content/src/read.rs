@@ -587,8 +587,8 @@ pub struct PlacementQuery<'q> {
     pub param: Option<&'q str>,
     /// Only this actor's.
     pub actor: Option<&'q str>,
-    /// Every one asked for or none: one left out (no Hash, a Hash of 0, a Translate not three finite numbers) fails the
-    /// read ([`ReadError::PlacementBroken`]) rather than leaving the others one place up: a rank counted over them (the
+    /// Every one asked for or none: one of the actor's left out (no Hash, a Hash of 0, a Translate not three finite
+    /// numbers; checked before `param`, so with it any of the actor's) fails the read ([`ReadError::PlacementBroken`]) rather than leaving the others one place up: a rank counted over them (the
     /// Progress catalogue's `@map:actor:rank`) would name another placement.
     pub whole: bool,
 }
@@ -686,7 +686,8 @@ fn placement_links(x: &Doc<'_>, o: &mut Out, actor: u32) {
 /// Each is `{"id": 16 lower-case hex digits, "actor", "layer", "file" (when given), "name" (its Name string, when it
 /// has one: a Gossip Stone's is its message's label), "position": [x, y, z], "params": its Dynamic as JSON, {} without
 /// one, "links": linked placement ids when there are any}`. An actor without a Gyaml or a Hash, with a Hash of 0, or with a Translate that is not three finite numbers
-/// is left out; one without a Translate is at [0, 0, 0]. On an error `json` holds what was made before it.
+/// is left out (a [`PlacementQuery::whole`] read fails instead); one without a Translate is at [0, 0, 0]. On an error
+/// `json` holds what was made before it.
 pub fn placements_part(
     data: &[u8],
     q: &PlacementQuery<'_>,
