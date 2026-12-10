@@ -182,9 +182,14 @@ impl Mod {
         let found = |top: &str| {
             let at = self.dir.join(top).join(&name);
             let leaf = at.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            std::fs::read_dir(at.parent()?).ok()?.flatten().find_map(|e| {
-                (e.file_name().to_string_lossy().eq_ignore_ascii_case(&leaf) && e.path().is_file()).then(|| e.path())
-            })
+            // (several spellings of the suffix on a case-sensitive file system: the last by name, as the loader's
+            // walk, which goes by name order and keeps a path's last patch)
+            std::fs::read_dir(at.parent()?)
+                .ok()?
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(&leaf) && e.path().is_file())
+                .map(|e| e.path())
+                .max_by(|a, b| a.file_name().cmp(&b.file_name()))
         };
         found("romfs").or_else(|| found("romfslite")).unwrap_or_else(|| self.dir.join("romfs").join(&name))
     }
@@ -383,7 +388,8 @@ impl Mod {
                             "note": format!("the mod ships {rel} whole too, which the game serves")})
                         }
                         Ok(_) if self.patch_path(rel) != root.join(f) => json!({"path": shown_f,
-                            "state": "patch: not served", "note": "the mod's romfs/ patch of it is applied instead"}),
+                            "state": "patch: not served",
+                            "note": format!("{} is applied instead", shown(&self.dir, &self.patch_path(rel)))}),
                         Ok(h) if h.fits(&game.plain(rel)?) => {
                             json!({"path": shown_f, "state": "patch: matches your game"})
                         }
@@ -636,5 +642,30 @@ mod tests {
         let (r, _) = b.run(&["asset", "extract", "UI/Plain.txt", "--mod", &md]);
         assert!(r.is_err());
         assert!(!m.join("extracted-assets/UI/Plain.txt").exists());
+    }
+
+    #[test]
+    fn of_two_spellings_of_the_suffix_the_last_by_name_is_the_patch() {
+        let (v, b, m) = setup("asset-case");
+        let md = m.to_string_lossy().into_owned();
+        let one = |c: u8| {
+            let mut e = table();
+            e[0] = c;
+            content::binpatch::make(&table(), &e).unwrap()
+        };
+        // ("LSPATCH" sorts before "lspatch": the lower-case one is the loader's, and so this tool's)
+        v.write("mod/romfs/Data/Table.bin.zs.LSPATCH", one(b'A'));
+        v.write("mod/romfs/Data/Table.bin.zs.lspatch", one(b'B'));
+        if std::fs::read_dir(m.join("romfs/Data")).unwrap().count() < 2 {
+            return; // (a file system that folds case holds one of them)
+        }
+        assert!(b.run(&["asset", "extract", "Data/Table.bin", "--mod", &md]).0.is_ok());
+        assert_eq!(std::fs::read(m.join("extracted-assets/Data/Table.bin")).unwrap()[0], b'B');
+        let (r, text) = b.run(&["asset", "status", "--mod", &md]);
+        assert!(r.is_ok(), "{text}");
+        assert!(
+            text.contains("Table.bin.zs.LSPATCH: patch: not served (romfs/Data/Table.bin.zs.lspatch is applied"),
+            "{text}"
+        );
     }
 }
