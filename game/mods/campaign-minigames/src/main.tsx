@@ -7,10 +7,13 @@
 import { list as actorList } from "longshot/actors";
 import audio from "longshot/audio";
 import * as log from "longshot/log";
-import { event, load, registry } from "longshot/mods";
+import { event, registry } from "longshot/mods";
 import { Scroll, Window, mount, useState } from "longshot/ui";
 
 import { loadData } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/load.js";
+import { MODS } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/mods.js";
+import { reach } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/reach.js";
+import { there } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/siblings.js";
 import { anchoredAtData, dataDir } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { ITEMS, readItems } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
 import { type MapsLib, useMapsLaid } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/laid.js";
@@ -18,7 +21,7 @@ import { MAPS_MOD } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/names
 import { cannotStart, startDive } from "./dive.ts";
 import { MINIGAMES, type PrizeTeller, type PrizeWon, prizeFlag, readMinigames } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/catalog.js";
 import type { Minigame } from "@longshot/campaign-lib/minigames/minigame";
-import { getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
+import { flagsKept, getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import { addRupees, giveItem } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/purse.js";
 import { SEEKS, readSeeks } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/seek.js";
 import { startSeeks } from "./seeks.ts";
@@ -32,21 +35,25 @@ const tellers = registry<PrizeTeller>("tellers");
 tellers.changed.on(() => log.info(`minigames: ${tellers.list().length} prizes told by their hosts' talks`));
 
 const read = await loadData([dataDir(ITEMS), dataDir(MINIGAMES), dataDir(SEEKS)]);
-const items = readItems(read);
+// (each sibling is optional: what is off without it is said once, and a minigame or a seek that asks for it is refused
+// by name as it is read. No items mod: no item of the campaign's to give)
+const items = there(MODS.items, "a prize that is an item of the campaign's") ? readItems(read) : [];
 const minigames = readMinigames(items, read);
 startDiveHud();
 const seeks = readSeeks(read);
 startSeeks(items, seeks);
 log.info(`seeks: ${seeks.length} read; started`);
 // (a minigame's targets are measured from its map's scene origin: where the maps submod laid each map)
-const laid = useMapsLaid().then(
-  (l) => void (l ?? log.warn("minigames: the maps submod laid no map")),
+const IN_MAPS = "a round in a map of the campaign's, and a round's music";
+const laid = useMapsLaid(IN_MAPS).then(
+  (l) => void (l ?? (there(MAPS_MOD, IN_MAPS) && log.warn("minigames: the maps submod laid no map"))),
   (e: unknown) => log.warn(`minigames: the maps not read: ${String(e)}`),
 );
 
 /** A round's music in the map's music's place, or the map's back (null): the maps submod plays them. */
 const playMusic = (file: string | null) => {
-  void (load(MAPS_MOD) as Promise<MapsLib | null>)
+  // (no maps mod in the game: no music in the map's music's place, said once; the round is played)
+  void reach<MapsLib>(MAPS_MOD, IN_MAPS)
     .then((lib) => lib?.music(file))
     .then((ok) => void (ok === false && log.warn(`minigames: ${file ?? "the map's music"}: not played`)))
     .catch((e: unknown) => log.warn(`minigames: the round's music: ${String(e)}`));
@@ -72,6 +79,8 @@ const won = event<PrizeWon>("won");
  *  the talk gave it) and the host called on; else `false`, given at once by the round. */
 const award = (g: Minigame, n: number): boolean => {
   if (!tellers.list().some(({ entry }) => entry.minigame === g.id && entry.prize === n)) return false;
+  // (no flags mod: nothing keeps what is owed until the host's talk, so the prize is given at once by the round)
+  if (!flagsKept()) return false;
   // (a prize still owed, its host's talk not had yet: one flag holds what is owed, so the older one is given here, at
   //  once, before this win's takes its place; it would never be offered again)
   const owed = g.prizes[getFlag(prizeFlag(g.id)) - 1];
@@ -103,7 +112,7 @@ export async function startRound(id: string, host?: string | null): Promise<stri
 function Debug() {
   const [open, setOpen] = useState(false);
   return (
-    <Window title="Mapmaking toolbox: Minigames" onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>
+    <Window title="Minigames" onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>
       {open ? <Scroll><MinigamesPage campaign={items} games={minigames} start={(id) => startRound(id)} /></Scroll> : null}
     </Window>
   );

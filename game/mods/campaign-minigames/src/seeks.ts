@@ -7,7 +7,7 @@ import { state as gameState, update } from "longshot/game";
 import * as log from "longshot/log";
 
 import type { Item } from "@longshot/campaign-lib/items/item";
-import { flagsReady, getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
+import { flagsKept, flagsReady, getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import { addRupees, giveItem, holdsOrBetter } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/purse.js";
 import { type Seek, doneFlag, hideFlag, spotFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/seek.js";
 
@@ -35,11 +35,21 @@ export function pick(s: Seek, random: () => number = Math.random): number[] {
   });
 }
 
+let off = false;
+/** Said once: with no flags mod the seeks are off. */
+function saidOff(): void {
+  if (off) return;
+  off = true;
+  log.info("seeks: no flags mod keeps a hider's spot nor who is found: the seeks are off");
+}
+
 /** One look at a seek: its hiders placed or found, its gifts once all are found. */
 export function stepSeek(campaign: readonly Item[], s: Seek, random?: () => number): void {
   // (the playthrough's flags not read, the first frames, after a load, or read again after a refused write: nothing can
   //  be written then, so a seek whose hiders are all found would give its gifts at each look, its done flag never kept)
   if (!flagsReady()) return;
+  // (no flags mod in the game: a hider's spot, who is found and the seek done are kept nowhere, so no seek is played)
+  if (!flagsKept()) return void saidOff();
   if (set(doneFlag(s.id))) return;
   if (!s.requires.every(set)) return;
   if (!Object.entries(s.has).every(([item, n]) => holdsOrBetter(campaign, item) >= n)) return;

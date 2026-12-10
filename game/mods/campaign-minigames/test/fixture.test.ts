@@ -7,6 +7,8 @@ import type { FakeGame, Tests } from "longshot/testing";
 export default {
   "with a small campaign of its own, it reads that campaign's data and starts": async (game: FakeGame, assert) => {
     game.addMod("test/fixture");
+    // (the fixture's minigame is played in a map of its campaign's: the maps mod stood in, it laid no map)
+    game.fakeMod("system/campaign-maps", { exports: { laid: () => null, music: () => false } });
     await game.start();
     for (let n = 0; n < 240 && !game.logs.some((l) => /started$/.test(l.text)); n++) await game.frames(1);
     const logs = game.logs.map((l) => l.text);
@@ -17,6 +19,8 @@ export default {
 
   "with no host's talk to tell it (no dialogs submod), a win's prize is given at once": async (game: FakeGame, assert) => {
     game.addMod("test/fixture");
+    // (the fixture's minigame is played in a map of its campaign's: the maps mod stood in, it laid no map)
+    game.fakeMod("system/campaign-maps", { exports: { laid: () => null, music: () => false } });
     await game.start();
     for (let n = 0; n < 240 && !game.logs.some((l) => /started$/.test(l.text)); n++) await game.frames(1);
     game.loadSlot(0);

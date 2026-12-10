@@ -58,7 +58,7 @@ sounds beside it.
 | The HUD line while a round is on (picked up / total, seconds left; none picked up while the targets are set out or thrown) | Done: `game/mods/campaign-minigames/src/ui.tsx`; in English digits only (`0 / 5   45 s`) |
 | The round's music (`music`) in the map's music's place while the clock runs, the map's back after | Done: `dive.ts` asks the maps submod (`music(file)`, `game/mods/campaign-maps/src/runtime.ts`); tested in the fake game (`game/mods/campaign-minigames/test`) |
 | The win and lose sounds (`win`, `lose`) once at the round's end | Done: `dive.ts` (`end`), played by the minigames submod (`longshot/audio`); tested in the fake game |
-| Started from the debug page | Done: the minigames submod's page, "Mapmaking toolbox: Minigames" |
+| Started from the debug page | Done: the minigames submod's debug page, "Minigames" |
 | Started by its host when Link talks to it | Done: a yes to the host's question (the campaign's talk) starts a round through the submod's export `startRound(id, host)`, the host's actor throwing the targets out (`throw`); tested in the fake game (`test/minigames.test.ts`) |
 
 ## Modelled from the game

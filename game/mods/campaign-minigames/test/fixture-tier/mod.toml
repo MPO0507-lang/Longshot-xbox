@@ -1,0 +1,17 @@
+# A campaign of the tests' (test/siblings.test.ts): a minigame whose prize is a tier of the campaign's items, which
+# only the items mod makes: it asks for that mod.
+id = "test/fixture-tier"
+name = "Fixture: a tier for a prize"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-minigames >= 0.1.0"]
+
+[campaign]
+title = "Fixture: a tier for a prize"
+
+[game]
+builds = ["*"]

@@ -1,0 +1,12 @@
+{
+  "format": "minigame/1",
+  "x-fixture": "Made up for the tests: its second prize is a tier of the campaign's items (a lower-case id).",
+  "id": "prize",
+  "name": "The Prize Round",
+  "kind": "dive",
+  "fee": 10,
+  "time": 10,
+  "origin": "player",
+  "targets": [{ "actor": "Obj_Rupee_Blue", "at": [3, 0, 0] }],
+  "prizes": [{ "rupees": 20 }, { "item": "smith-blade-1" }]
+}
