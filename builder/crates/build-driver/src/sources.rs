@@ -340,6 +340,15 @@ pub fn carried_tree() -> Option<&'static Path> {
     CARRIED_TREE.get().map(PathBuf::as_path)
 }
 
+/// The tree the program carries, for a build of `root`: `root` itself where the program unpacked it, in this run or an
+/// earlier one ([`is_carried`]: named back with `--root`), else the one this run unpacked, if any.
+pub fn carried_for(root: &Path) -> Option<PathBuf> {
+    if is_carried(root) {
+        return Some(root.to_path_buf());
+    }
+    carried_tree().map(Path::to_path_buf)
+}
+
 /// Where the tree a release carries holds the game's Rust built from it for `target`'s platform:
 /// `longshot-rs/prebuilt/<platform>/<library>` (the release adds it to the pack: `longshot-packager release sources
 /// --add`). A checkout never has it.
@@ -348,10 +357,10 @@ pub fn carried_rust_path(target: build_compile::rust::Target) -> PathBuf {
 }
 
 /// The game's Rust the program carries, for a compile of `root`: when `root` is the tree the program carries
-/// (unpacked by [`unpack_embedded`]) and that tree holds the library for this system's platform
-/// ([`carried_rust_path`]), that file; else `None`, and cargo builds the tree's (build-compile's `rust`).
+/// ([`carried_for`]) and that tree holds the library for this system's platform ([`carried_rust_path`]), that file; else
+/// `None`, and cargo builds the tree's (build-compile's `rust`).
 pub fn carried_rust(root: &Path) -> Option<build_compile::rust::Carried> {
-    carried_rust_of(build_compile::rust::Target::this_system(), carried_tree(), root)
+    carried_rust_of(build_compile::rust::Target::this_system(), carried_for(root).as_deref(), root)
 }
 
 /// [`carried_rust`] for `target`, the program carrying the tree `tree`.
