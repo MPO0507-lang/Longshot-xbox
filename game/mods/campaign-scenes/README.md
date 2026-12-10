@@ -16,7 +16,7 @@ does not read a campaign's data.
 | | |
 |---|---|
 | entry (`src/main.ts`, `src/runtime.ts`) | a scene whose `starts` flag is set while Link is in its map, and not yet `seen`, starts after its `after` seconds: the camera the scene's shot by shot (`camera.override`, cut or glided), the controller held (`pad.intercept`), a shot's NPC playing a state of its body and going to its `to`; at its end both are given back and its `seen` flag set. A map load, the menu or a load stops it unseen (a cinematic's sounds with it): it plays again the next time. Nothing starts until the playthrough's flags are read |
-| export `npcsHere(keys)` | the campaign's NPCs spawned where Link is, `{ npc id: actor key }`: told by the mod that spawns them (the campaign root's NPCs system) at each change, so a shot finds its NPC's actor |
+| export `npcsHere(keys)` | the campaign's NPCs spawned where Link is, `{ npc id: actor key }`: told at each change, so a shot finds its NPC's actor. The NPCs mod tells them by itself (its event `here`, which this mod hears: nothing to call); the export is for a campaign whose own code spawns its characters |
 | shared code (`game/campaign-lib/src/scenes/scene.ts`, in the campaign's package, vendored) | the scene reader: the campaign's content module checks the scenes with it (their NPCs and maps the campaign's) |
 
 It asks the maps submod where each map lies and which one Link is in (its export `laid`). Its flags are the

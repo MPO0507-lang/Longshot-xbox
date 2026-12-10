@@ -1,7 +1,7 @@
 // The scenes' runtime: the campaign's cutscenes (data/scenes), each played once its flag rises in its map, the camera
 // and the controller the scene's for its shots (runtime.ts). The maps submod hands it the maps as laid out (its export
 // `laid`, shared/laid.ts) for where each map lies and which one Link is in; a shot's NPC is found by its actor, the NPCs spawned where
-// Link is told to it by the mod that spawns them (`npcsHere`).
+// Link is told to it by the mod that spawns them (the NPCs mod's event "here"; `npcsHere` for another's).
 
 import { list as actorList } from "longshot/actors";
 import * as game from "longshot/game";
@@ -10,13 +10,14 @@ import * as log from "longshot/log";
 import player from "longshot/player";
 import settings from "longshot/settings";
 
-import { load } from "longshot/mods";
+import { event, load } from "longshot/mods";
 import { type Feature, has } from "longshot";
 
 import { type Cinematic, readCinematic } from "../vendor/@longshot/campaign-lib@0.1.0/dist/cinematics/cinematic.js";
 import { nextFrame } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/frames.js";
 import { loadData } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/load.js";
 import { MODS } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/mods.js";
+import { inGame } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/siblings.js";
 import { ITEMS, readItems } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
 import { anchoredAtData, dataDir, parsed } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { type Laid, useMapsLaid, whereLaid } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/laid.js";
@@ -33,6 +34,15 @@ let npcKeys: { readonly [npc: string]: string } = {};
  *  the one that spawns them tells each change, so a shot's NPC plays and moves. */
 export function npcsHere(keys: { [npc: string]: string }): void {
   npcKeys = { ...keys };
+}
+// (the NPCs mod tells them itself, at each change: its event "here"; and is asked once, for what it told before this
+// mod heard. With no NPCs mod in the game no NPC is told, and a shot that plays one finds none)
+event<{ keys: { [npc: string]: string } }>(`${MODS.npcs}:here`).on(({ keys }) => npcsHere(keys));
+if (inGame(MODS.npcs)) {
+  void (load(MODS.npcs) as Promise<{ here?(): Promise<{ [npc: string]: string }> } | null>)
+    .then((lib) => lib?.here?.())
+    .then((keys) => void (keys && !Object.keys(npcKeys).length && npcsHere(keys)))
+    .catch(() => undefined);
 }
 
 const read = await loadData([dataDir(SCENES), dataDir(ITEMS)]);

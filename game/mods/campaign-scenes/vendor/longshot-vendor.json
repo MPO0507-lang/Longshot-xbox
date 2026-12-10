@@ -65,6 +65,7 @@
     "@longshot/campaign-lib/data/load": "vendor/@longshot/campaign-lib@0.1.0/dist/data/load.js",
     "@longshot/campaign-lib/data/mods": "vendor/@longshot/campaign-lib@0.1.0/dist/data/mods.js",
     "@longshot/campaign-lib/data/read": "vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js",
+    "@longshot/campaign-lib/data/siblings": "vendor/@longshot/campaign-lib@0.1.0/dist/data/siblings.js",
     "@longshot/campaign-lib/flags/client": "vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js",
     "@longshot/campaign-lib/items/catalog": "vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js",
     "@longshot/campaign-lib/maps/laid": "vendor/@longshot/campaign-lib@0.1.0/dist/maps/laid.js",
