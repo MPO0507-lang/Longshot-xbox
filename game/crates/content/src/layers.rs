@@ -500,7 +500,13 @@ impl Builder<'_> {
         }
         for (dir, absent) in &base.removed_dirs {
             if !self.table.removed_dirs.iter().any(|(d, _)| d == dir) {
-                out.push(Change { key: dir.clone(), rel: dir.clone(), was: Some(absent.clone()), now: None, is_dir: true });
+                out.push(Change {
+                    key: dir.clone(),
+                    rel: dir.clone(),
+                    was: Some(absent.clone()),
+                    now: None,
+                    is_dir: true,
+                });
             }
         }
         for (key, p) in &base.paths {
@@ -806,9 +812,7 @@ impl Layers {
         if let Some(startup) = host_sys::prompts::startup_file(&key) {
             return Some(startup);
         }
-        if let Some((_, absent)) =
-            t.removed_dirs.iter().find(|(d, _)| under_or_at(&key, d))
-        {
+        if let Some((_, absent)) = t.removed_dirs.iter().find(|(d, _)| under_or_at(&key, d)) {
             return Some(absent.clone());
         }
         if let Some(s) = t.served_at(&key) {

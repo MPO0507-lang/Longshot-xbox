@@ -345,17 +345,20 @@ format](lspatch.md)), made from copies of **your own game's** files that you edi
 with or without its `.zs` (`Model/Link.bfres` or `Model/Link.bfres.zs`); a path under `extracted-assets/` or `romfs/`
 is taken too. The game's files are read as [`data`](#data) reads them. `--mod` is the mod's folder (default: here).
 
-- `extract`: the game's file, decompressed, written to `extracted-assets/<path>` (its `.zs` left off) to edit, with
-  the mod's patch (or whole copy) of it applied when it has one. A copy with edits no patch holds yet is not written
-  over without `--force`. It adds `extracted-assets/` to the mod's `.gitignore` (made when there is none; `init`
+- `extract`: the game's file, decompressed, written to `extracted-assets/<path>` (its `.zs` left off) to edit, as the
+  game serves it with the mod: its whole copy (`romfs/`'s, else `romfslite/`'s) when it ships one, else its patch
+  applied. A copy with edits no patch holds yet is not written over without `--force`. After a game update that
+  changed the file, the old patch no longer applies: `--force` extracts this game's file and keeps the old patch until
+  `diff` writes the new one. It adds `extracted-assets/` to the mod's `.gitignore` (made when there is none; `init`
   writes it too).
-- `diff`: each edited file of `extracted-assets/` (or those named) written as its patch, against the game's file; a
+- `diff`: each edited file (written whole or not at all: a patch there before is kept until the new one is complete) of `extracted-assets/` (or those named) written as its patch, against the game's file; a
   file that is the game's again has its patch removed. It says what it wrote.
 - `edit`: `extracted-assets/<path>` made again from the game's file and the mod's patch (or whole copy).
-- `status`: each patch and whole game file in `romfs/`; for a patch, whether it was made from your game's file
+- `status`: each patch and whole game file in `romfs/` and `romfslite/` (a patch's suffix in any case, as the game
+  takes it); for a patch, whether it was made from your game's file
   (after a game update that changed the file it was not: extract and diff it again); and each extracted file whose
   edits no patch holds yet.
-- `to-patch`: a whole game file the mod ships in `romfs/` made a patch, and the whole file removed (a file the same as
+- `to-patch`: a whole game file the mod ships in `romfs/` (or `romfslite/`) made a patch, and the whole file removed (a file the same as
   the game's is only removed).
 
 **`extracted-assets/` is your game's data**: `pack`, `check` and the store never ship it and the content hash leaves it
@@ -505,7 +508,7 @@ With `--output json` these are stable: keys are only ever added. `null` is a val
 - `remove`: `{"id", "profiles", "deleted"}`; for a folder no entry names, `{"id": null, "path", "profiles": [],
   "deleted"}`.
 - `emulators`: `{"emulators": [{"name", "data_folder", "mod_folders", "problem"}], "mods": [{"emulator", "name",
-  "folder", "source", "enabled", "code", "romfs_files", "romfs_bytes", "patches", "modules", "cheats", "already"}],
+  "folder", "source", "enabled", "code", "romfs_files", "romfs_bytes", "romfs_ext", "patches", "modules", "cheats", "already"}],
   "looked"}`; `enabled` is the emulator's own switch, `already` the profile's `mods/` folder with the same files, or
   `null`.
 - `source refresh`: the `source list` array.
