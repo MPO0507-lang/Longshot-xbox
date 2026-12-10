@@ -1,3 +1,4 @@
+import { formatRefused } from "../data/format.js";
 export class CinematicError extends Error {
 }
 function fail(at, why) {
@@ -99,8 +100,9 @@ export function readCinematic(file_, v) {
     const o = obj(v, file_, ["$schema", "format", "length", "camera", "props", "fx", "link", "events"]);
     if (o.$schema !== undefined && typeof o.$schema !== "string")
         fail(`${file_}.$schema`, "wants its JSON Schema's address, a text");
-    if (o.format !== "flame.cinematic/1")
-        fail(`${file_}.format`, 'wants "flame.cinematic/1"');
+    const refused = formatRefused(o.format, "cinematic", 1);
+    if (refused)
+        fail(`${file_}.format`, refused);
     const length = num(o.length, `${file_}.length`, 0.1, 120);
     const camera = frames(o.camera, `${file_}.camera`, 7, length);
     for (let i = 0; i < camera.length; i++) {

@@ -47,7 +47,7 @@ export default {
     fault(made(1, { events: [{ t: 0, set: "A", play: "B" }] }), /wants one of "sound", "set", "play" or "look"/);
     fault(made(1, { events: [{ t: 0, look: "ember-blade" }] }), /a look wants "hidden", "effects" or both/);
     fault({ ...made(1), camera: [[0, 0, 1, 0, 0, 1, 0, 40]] }, /looks at its own eye/);
-    fault({ ...made(1), format: "flame.cinematic/2" }, /wants "flame.cinematic\/1"/);
+    fault({ ...made(1), format: "flame.cinematic/2" }, /wants "cinematic\/1" or "flame\.cinematic\/1"/);
   },
 
   "an event takes its own kind's fields only; pictures along a bone want the bone": (_game: FakeGame, assert) => {

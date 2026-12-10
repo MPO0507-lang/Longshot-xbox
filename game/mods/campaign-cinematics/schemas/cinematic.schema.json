@@ -18,7 +18,7 @@
       "type": "string"
     },
     "format": {
-      "const": "flame.cinematic/1"
+      "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?cinematic/1$", "description": "The structure and its version, a prefix before it or not: \"cinematic/1\", the toolbox's \"flame.cinematic/1\", or the campaign's own prefix (its data/campaign/campaign.json)"
     },
     "length": {
       "description": "Seconds",
