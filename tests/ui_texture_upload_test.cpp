@@ -24,6 +24,8 @@ uint64_t vk_timeline_completed() { return timeline_done; }
 // (vk_paint.cpp's HDR10 coding of a colour, as a stand-in that changes every byte but alpha, by the paper white too)
 Col hdr10_of(Col c, float white) { return c ^ (0x00FFFFFFu & ((Col)white * 0x010101u)); }
 bool srgb_target=false, coherent=false;
+// (record_target's paper white, taken once for a recording: vk_paint.cpp recording_white)
+int recording_white=200;
 int64_t presents=0;
 /* RING */
 /* TEXTURE */
@@ -201,11 +203,22 @@ int main(int argc,char**argv) {
         }
         submit();
         auto coded=pattern(8,6,false,2);
-        const float white=(float)std::clamp(settings_now().hdr_paper_white,80,400);
-        for(size_t i=0;i<coded.size();i+=4) { Col c; std::memcpy(&c,&coded[i],4); c=hdr10_of(c,white); std::memcpy(&coded[i],&c,4); }
-        require(images.at(tex.image).bytes==coded,"HDR10: the image's bytes coded as HDR10 shows them");
+        const auto hdr_bytes=[&](int white) {
+            auto b=pattern(8,6,false,2);
+            for(size_t i=0;i<b.size();i+=4) { Col c; std::memcpy(&c,&b[i],4); c=hdr10_of(c,(float)white); std::memcpy(&b[i],&c,4); }
+            return b;
+        };
+        require(images.at(tex.image).bytes==hdr_bytes(recording_white),"HDR10: the image's bytes coded as HDR10 shows them");
         require(upload({},tex) && pending.empty(),"coded for this window already: nothing made again");
-        dev.hdr=false; finish(tex); std::puts("PASS: a colour image coded again when the window's HDR changes");
+        recording_white=300;   // (the paper white changed in play, the HDR row still on: coded again at the new white)
+        require(upload({},tex) && pending.size()==1,"the paper white changed: the image made again");
+        submit();
+        require(images.at(tex.image).bytes==hdr_bytes(300),"HDR10 at the new paper white: the image's bytes coded with it");
+        dev.hdr=false;   // (back to SDR: the original sRGB bytes, from the pixels kept)
+        require(upload({},tex) && pending.size()==1,"the HDR row turned off: the image made again");
+        submit();
+        require(images.at(tex.image).bytes==pattern(8,6,false,2),"SDR again: the original bytes are back");
+        finish(tex); std::puts("PASS: a colour image coded again when the window's HDR changes");
         return 0;
     }
     auto expected=pattern(8,6,alpha,2);

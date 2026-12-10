@@ -237,7 +237,7 @@ VmaPool textures_pool_for(const VkImageCreateInfo& ci, ImageNeed* need) {
     }
     return large;
 }
-bool textures_pool_usage(uint64_t* block_bytes, uint64_t* free_bytes, uint64_t* kept_bytes) {
+bool textures_pool_usage(uint64_t* block_bytes, uint64_t* free_bytes, uint64_t* kept_bytes, uint64_t* reserved_bytes) {
     if (!texture_pool) return false;
     VmaStatistics st{};
     vmaGetPoolStatistics(vma, texture_pool, &st);
@@ -259,6 +259,9 @@ bool textures_pool_usage(uint64_t* block_bytes, uint64_t* free_bytes, uint64_t* 
     *block_bytes = blk;
     *free_bytes = fre;
     if (kept_bytes) *kept_bytes = kept;
+    // (the large pool's blocks made at the start alone: the pools are down to them when the sums of blocks are no more. The small
+    // pool's textures are in `kept` for returnable, not here: its blocks go back once its textures are evicted)
+    if (reserved_bytes) *reserved_bytes = texture_pool_kept;
     return true;
 }
 

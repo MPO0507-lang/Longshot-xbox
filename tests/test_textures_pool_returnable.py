@@ -55,8 +55,8 @@ int main(int argc, char** argv) {
     small_st.blockBytes = strtoull(argv[4], nullptr, 10) * mb;
     small_st.allocationBytes = small_st.blockBytes - strtoull(argv[5], nullptr, 10) * mb;
     texture_small_pool = small_st.blockBytes ? &small_pool : VK_NULL_HANDLE;
-    uint64_t blocks = 0, free_bytes = 0, kept = 0;
-    if (!textures_pool_usage(&blocks, &free_bytes, &kept)) return 3;
+    uint64_t blocks = 0, free_bytes = 0, kept = 0, reserved = 0;
+    if (!textures_pool_usage(&blocks, &free_bytes, &kept, &reserved)) return 3;
     /* (image_compact_begin's count: each pool's own, the small one keeping no block) */
     const uint64_t large_free = large_st.blockBytes - large_st.allocationBytes;
     const uint64_t want = vram_compact::returnable(large_st.blockBytes, large_free, texture_pool_kept) +
@@ -67,6 +67,14 @@ int main(int argc, char** argv) {
     if (!texture_pool_kept && kept) {
         std::fprintf(stderr, "FAIL: no block kept, but kept is %llu MB: kept_only could hold the count line's squeeze\n",
                      (unsigned long long)(kept / mb));
+        return 1;
+    }
+    /* (the 97% rule's guard: down to the large pool's blocks made at the start, the small pool's blocks too counted: its
+       textures are not "kept", they are evicted and its blocks go back) */
+    const bool want_only = texture_pool_kept && large_st.blockBytes + small_st.blockBytes <= texture_pool_kept;
+    if (vram_compact::kept_only(blocks, reserved) != want_only) {
+        std::fprintf(stderr, "FAIL: large %s MB (%s free, %s kept), small %s MB (%s free): kept_only is %d, want %d\n", argv[1],
+                     argv[2], argv[3], argv[4], argv[5], (int)!want_only, (int)want_only);
         return 1;
     }
     if (got != want || free_bytes != large_free + small_st.blockBytes - small_st.allocationBytes) {
