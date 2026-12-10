@@ -14,6 +14,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -1560,6 +1561,172 @@ bool unpack_patch(std::vector<uint32_t>& w, uint32_t locations, std::string& why
     return true;
 }
 
+/// The value a phi has on a path a block cannot reach. A block B that its one predecessor M reaches under one condition of a
+/// branch (M's OpBranchConditional(c, B, other)) sees its values under c and never the other way, so a phi's arm taken on an
+/// edge where c was the other way cannot reach any use in B: c is not itself a phi (a loop's value, which a shadow phi cannot
+/// follow), so its value does not change between that edge and the branch. Mesa's lowering of such a phi is a select, and a
+/// select around an integer abs or negate (or GLSL FAbs) that a logarithm follows is a chain Intel's Arc driver
+/// (32.0.101.9175) miscompiles: the title menu's shadow texture came out white, and its multiply drew a solid box behind the
+/// text (docs/d3d12.md section 3.10).
+///
+/// A use in B of such a phi is given a shadow phi instead: the same arms, but every arm that cannot reach B takes the value of
+/// an arm that does. Mesa folds the shadow phi to that value, no select wraps the abs, and the value every path that reaches
+/// the use sees is the one it saw before. A block with more than one predecessor, an edge that is not one of its branch's two
+/// targets (a switch's, an unconditional branch), and a phi whose every arm reaches B are left alone.
+bool shadow_patch(std::vector<uint32_t>& w, std::string& why) {
+    enum : uint32_t {
+        OpExtInstImport = 11, OpExtInst = 12, OpTypeInt = 21, OpConstant = 43, OpFNegate = 127, OpBitwiseXor = 198,
+        OpBitwiseAnd = 199, OpPhi = 245, OpLabel = 248, OpBranch = 249, OpBranchConditional = 250, OpSwitch = 251,
+        OpReturn = 253, OpReturnValue = 254, OpUnreachable = 255,
+    };
+    if (w.size() < 5) return why = "no module", false;
+    struct Inst {
+        size_t at;
+        uint32_t n;
+        uint32_t op;
+    };
+    std::vector<Inst> insts;
+    for (size_t i = 5; i < w.size();) {
+        const uint32_t n = w[i] >> 16, op = w[i] & 0xFFFF;
+        if (!n || i + n > w.size()) return why = "a malformed instruction", false;
+        insts.push_back({i, n, op});
+        i += n;
+    }
+    struct Block {
+        uint32_t label = 0;
+        size_t first = 0;     // (its OpLabel's instruction)
+        size_t phi_end = 0;   // (the instruction a phi made for it goes after: its last OpPhi, or its OpLabel)
+        size_t term = 0;      // (its terminator's instruction)
+    };
+    std::vector<Block> blocks;
+    std::unordered_map<uint32_t, size_t> block_at;    // (a label's block)
+    std::unordered_map<uint32_t, size_t> phi_at;      // (a phi result's instruction)
+    std::unordered_map<uint32_t, uint32_t> phi_block; // (a phi result's label)
+    std::unordered_map<uint32_t, uint32_t> constant;  // (a 32-bit integer constant's value)
+    std::unordered_set<uint32_t> int32, glsl;
+    for (size_t k = 0, block = SIZE_MAX; k < insts.size(); k++) {
+        const uint32_t op = insts[k].op, n = insts[k].n;
+        const uint32_t* a = &w[insts[k].at + 1];
+        if (op == OpTypeInt && n == 4 && a[1] == 32) int32.insert(a[0]);
+        else if (op == OpConstant && n == 4 && int32.count(a[0])) constant[a[1]] = a[2];
+        else if (op == OpExtInstImport && n >= 5 && a[1] == 0x4C534C47u && a[2] == 0x6474732Eu && a[3] == 0x3035342Eu)
+            glsl.insert(a[0]);  // (GLSL.std.450: "GLSL", ".std", ".450")
+        else if (op == OpLabel) {
+            block_at[a[0]] = blocks.size();
+            blocks.push_back({a[0], k, k, k});
+            block = blocks.size() - 1;
+        } else if (block == SIZE_MAX) continue;
+        else if (op == OpPhi && n >= 5) {
+            phi_at[a[1]] = k, phi_block[a[1]] = blocks[block].label, blocks[block].phi_end = k;
+        } else if (op == OpBranch || op == OpBranchConditional || op == OpSwitch || op == OpReturn || op == OpReturnValue ||
+                   op == OpUnreachable) {
+            blocks[block].term = k;
+        }
+    }
+    // (each branch's two targets and the condition that leads to each; a switch's and an unconditional branch's targets have none)
+    std::map<std::pair<uint32_t, uint32_t>, std::pair<uint32_t, bool>> edge;
+    std::unordered_map<uint32_t, std::vector<uint32_t>> preds;
+    for (const Block& b : blocks) {
+        if (!b.term) continue;
+        const uint32_t op = insts[b.term].op, n = insts[b.term].n;
+        const uint32_t* a = &w[insts[b.term].at + 1];
+        if (op == OpBranch) preds[a[0]].push_back(b.label);
+        else if (op == OpBranchConditional && n >= 4) {
+            preds[a[1]].push_back(b.label);
+            if (a[1] != a[2]) {
+                edge[{b.label, a[1]}] = {a[0], true}, edge[{b.label, a[2]}] = {a[0], false};
+                preds[a[2]].push_back(b.label);
+            }
+        } else if (op == OpSwitch) {
+            preds[a[0]].push_back(b.label);
+            for (uint32_t k = 3; k + 1 < n; k += 2) preds[a[k]].push_back(b.label);
+        }
+    }
+    struct Use {
+        size_t inst, arg;
+        uint32_t phi, cond;
+        bool dir;
+    };
+    std::vector<Use> uses;
+    for (const Block& b : blocks) {
+        const auto p = preds.find(b.label);
+        if (p == preds.end() || p->second.size() != 1) continue;
+        const auto e = edge.find({p->second[0], b.label});
+        if (e == edge.end() || phi_at.count(e->second.first)) continue;  // (not one condition's target, or a loop's value)
+        const uint32_t cond = e->second.first;
+        const bool dir = e->second.second;
+        for (size_t k = b.first + 1; k < b.term; k++) {
+            const uint32_t op = insts[k].op, n = insts[k].n;
+            const uint32_t* a = &w[insts[k].at + 1];
+            const auto abs_value = [&](uint32_t v, uint32_t want) {
+                const auto c = constant.find(v);
+                return c != constant.end() && c->second == want;
+            };
+            if ((op == OpBitwiseAnd || op == OpBitwiseXor) && n == 5 &&
+                (abs_value(a[2], op == OpBitwiseAnd ? 0x7FFFFFFFu : 0x80000000u) ||
+                 abs_value(a[3], op == OpBitwiseAnd ? 0x7FFFFFFFu : 0x80000000u))) {
+                for (const size_t j : {2, 3})
+                    if (phi_at.count(a[j])) uses.push_back({k, j, a[j], cond, dir});
+            } else if (op == OpFNegate && n == 4 && phi_at.count(a[2])) {
+                uses.push_back({k, 2, a[2], cond, dir});
+            } else if (op == OpExtInst && n == 6 && glsl.count(a[2]) && a[3] == 4 && phi_at.count(a[4])) {
+                uses.push_back({k, 4, a[4], cond, dir});  // (GLSL.std.450's FAbs)
+            }
+        }
+    }
+    if (uses.empty()) return true;
+    std::map<std::array<uint32_t, 3>, uint32_t> shadowed;    // (a phi, a condition, its direction: the shadow's id)
+    std::unordered_map<size_t, std::vector<std::vector<uint32_t>>> after;  // (an instruction: what goes after it)
+    uint32_t bound = w[3];
+    std::function<uint32_t(uint32_t, uint32_t, bool)> shadow = [&](uint32_t res, uint32_t cond, bool dir) -> uint32_t {
+        const std::array<uint32_t, 3> key{res, cond, dir ? 1u : 0u};
+        const auto had = shadowed.find(key);
+        if (had != shadowed.end()) return had->second;
+        const size_t at = phi_at.at(res);
+        const uint32_t n = insts[at].n;
+        const uint32_t* a = &w[insts[at].at + 1];
+        const uint32_t id = bound++;
+        shadowed[key] = id;   // (before the arms: a loop's phi can have itself)
+        const auto dead = [&](uint32_t pred) {
+            const auto e = edge.find({pred, phi_block.at(res)});
+            return e != edge.end() && e->second.first == cond && e->second.second != dir;
+        };
+        const auto arm = [&](uint32_t v) { return phi_at.count(v) ? shadow(v, cond, dir) : v; };
+        uint32_t base = 0;
+        bool live = false;
+        for (uint32_t j = 2; j + 1 < n; j += 2)
+            if (!dead(a[j + 1])) base = arm(a[j]), live = true;
+        if (!live) {   // (no arm reaches it: the block is not reached under this condition at all; keep the value as it was)
+            shadowed[key] = res;
+            return res;
+        }
+        std::vector<uint32_t> words{(n << 16) | OpPhi, a[0], id};   // (the same arms: the same word count)
+        for (uint32_t j = 2; j + 1 < n; j += 2) {
+            words.push_back(dead(a[j + 1]) ? base : arm(a[j]));
+            words.push_back(a[j + 1]);
+        }
+        after[blocks[block_at.at(phi_block.at(res))].phi_end].push_back(std::move(words));
+        return id;
+    };
+    std::map<std::pair<size_t, size_t>, uint32_t> replaced;  // (an instruction, an operand: the shadow's id)
+    for (const Use& u : uses) replaced[{u.inst, u.arg}] = shadow(u.phi, u.cond, u.dir);
+    std::vector<uint32_t> out(w.begin(), w.begin() + 5);
+    out[3] = bound;
+    for (size_t k = 0; k < insts.size(); k++) {
+        const size_t at = out.size();
+        out.insert(out.end(), w.begin() + insts[k].at, w.begin() + insts[k].at + insts[k].n);
+        for (size_t j = 0; j + 1 < insts[k].n; j++) {
+            const auto r = replaced.find({k, j});
+            if (r != replaced.end()) out[at + 1 + j] = r->second;
+        }
+        const auto ins = after.find(k);
+        if (ins != after.end())
+            for (const std::vector<uint32_t>& v : ins->second) out.insert(out.end(), v.begin(), v.end());
+    }
+    w = std::move(out);
+    return true;
+}
+
 /// One stage's SPIR-V to a Stage: registers, DXIL
 thread_local uint64_t dump_key;   // (RX_D3D12_DUMP_SPV: the key of the program being translated, the draw log's "key")
 
@@ -1675,6 +1842,16 @@ void translate_back(Program& p, Back& b) {
                              "attributes as zeros: %s", (unsigned long long)p.key, not_why.c_str());
                 }
                 if (!spirv_s.empty()) unpack_patch(spirv_s, o.packed, not_why);
+            }
+            {   // (a phi whose arm a block cannot reach: Intel's Arc driver miscompiles the select Mesa makes of it, shadow_patch)
+                std::string not_why;
+                if (!shadow_patch(spirv, not_why)) {
+                    static std::atomic<int> told{0};
+                    if (told++ < 20)
+                        logf("d3d12: shaders: program %016llx's SPIR-V keeps its phis as they are: %s", (unsigned long long)p.key,
+                             not_why.c_str());
+                }
+                if (!spirv_s.empty()) shadow_patch(spirv_s, not_why);
             }
             const bool own_s = !spirv_s.empty() && spirv_s != spirv;
             Stage& st = p.stages[k];
