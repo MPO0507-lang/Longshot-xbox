@@ -31,9 +31,34 @@ export type Offer = {
 export type SaleLine = "ask" | "more" | "nothing" | "price" | "yes" | "no" | "thanks" | "declined" | "short" | "full" | "bye";
 export declare const SALE_LINES: readonly SaleLine[];
 /** How a shop sells: `talk` in its keeper's own talk (the campaign's sale, game/mods/campaign-dialogs/src/sale.ts), `shelf` the game's
- *  own shelf shop (its goods set out in a campaign map, each looked at and bought through the game's DisplayShop). */
-export type Way = "talk" | "shelf";
+ *  own shelf shop (its goods set out in a campaign map, each looked at and bought through the game's DisplayShop),
+ *  `game` one of the game's own shops where the game placed it, changed in place (version 2). */
+export type Way = "talk" | "shelf" | "game";
 export declare const WAYS: readonly Way[];
+/** One goods of a game shop (`way: "game"`) and what the file changes of it: its price (`rules.prices`), and the goods
+ *  set out at one of the shop's placements in place of the game's (`placement`: its `Gyaml` made `goods`). Neither:
+ *  only named, nothing changed. */
+export type GameOffer = {
+    /** The game's goods actor (`Shop_Weapon_Shield_Deku`): priced by its name; set out at `placement` when given. */
+    readonly goods: string;
+    /** What its item get gives, by the game's name (`Weapon_Shield_Deku`): priced by it too where no other offer of the
+     *  shop names it. */
+    readonly item?: string;
+    /** Its price in rupees, in place of the game's; left out, the game's. */
+    readonly price?: number;
+    /** The goods placement (its `Hash`, `0x...`, in the map's dynamic placements) where `goods` is set out in place of
+     *  the game's goods. */
+    readonly placement?: string;
+};
+/** A game shop changed in place: the game map it is in, its keeper's placement, the goods changed. */
+export type GameShop = {
+    /** The game map, as the game's files name it with its age (`KokiriForest_Child`): its prices are that map's (by
+     *  its name without the age, as the game names the map it plays), its placements its dynamic file's. */
+    readonly map: string;
+    /** The keeper's placement id (`0x...`): its prices are that keeper's alone (a map with two shops). */
+    readonly giver?: string;
+    readonly offers: readonly GameOffer[];
+};
 export type Shop = {
     readonly id: string;
     readonly name: Localized;
@@ -50,8 +75,29 @@ export type Shop = {
     readonly lines?: {
         readonly [line in SaleLine]?: Localized;
     };
+    /** A talk's or a shelf's offers; none for a game shop (its goods are `game.offers`). */
     readonly offers: readonly Offer[];
+    /** `way: "game"`: the game's shop changed in place. */
+    readonly game?: GameShop;
 };
+/** A game map's folder under `Banc/` and the name the game plays it by: its name without its age and variant. */
+export declare const gameMapFolder: (map: string) => string;
+/** A placement id as `rules.prices` takes a giver: 16 hex digits, no `0x`. */
+export declare const giverId: (hash: string) => string;
+/** The game shops' goods set out in place of the game's (each offer's `placement`), as Longshot's placement patches: one
+ *  patch a map's dynamic file, each op a `set` of the placement's `Gyaml`. Offers with no placement add nothing; a
+ *  shop with none, no patch. */
+export declare function goodsPatches(shops: readonly Shop[]): {
+    target: string;
+    description: string;
+    placements: {
+        op: "set";
+        hash: string;
+        path: "Gyaml";
+        value: string;
+    }[];
+}[];
+/** Version 2 (2026-12-10) adds `way: "game"` (and its `giver`): a version 1 file reads as it is. */
 export declare const SHOP: Versions<Shop>;
 /** One shop file read: its value as JSON, its path for the messages. */
 export declare function readShopFile(file: string, value: Json): Shop;
