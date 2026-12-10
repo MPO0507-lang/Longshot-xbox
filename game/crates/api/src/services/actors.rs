@@ -56,9 +56,9 @@ pub const HOOKS_MAX: usize = 128;
 /// Actors a hook is asked about a frame.
 pub const ANSWER_ACTORS: usize = 32;
 /// Actors one query's answers hold a frame, every hook's together (the game's table,
-/// [`game_core::queries::ANSWERS_MAX`]): once it is full the hooks after, in the load order, are not asked that frame
-/// (the log says so). Eight hooks answering their 32 actors each fill it.
+/// [`game_core::queries::ANSWERS_MAX`]): room for every hook answering all its actors, so none goes unasked.
 pub const ANSWERS_A_QUERY: usize = game_core::queries::ANSWERS_MAX;
+const _: () = assert!(HOOKS_MAX * ANSWER_ACTORS <= ANSWERS_A_QUERY, "the answer table holds every hook's answers");
 /// A mod's actors spawned or waiting at once.
 pub const SPAWN_PER_MOD: usize = 64;
 /// Spawns a mod asks for ...
