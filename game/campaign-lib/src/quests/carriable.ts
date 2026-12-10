@@ -10,6 +10,8 @@
 import files from "../data/files.ts";
 
 import { At, ID, type Json, type Localized, type Versions, assetFiles, dataDir, list, localized, number, object, optional, readFile, text, parsed } from "../data/read.ts";
+import { MODS } from "../data/mods.ts";
+import { wants } from "../data/siblings.ts";
 
 type Point = readonly [number, number, number];
 
@@ -84,12 +86,21 @@ export function hasCarriables(): boolean {
   }
 }
 
+/** What a carriable asks of a sibling mod: its home is a place of one of the campaign's maps (the maps mod's). Refused
+ *  by name when that mod is not in the game. */
+export function carriableAsks(c: Carriable, file: string): void {
+  wants(new At(file).field("home").field("map"), MODS.maps, `a carriable's home in the campaign map "${c.home.map}"`);
+}
+
 export function readCarriables(read: (file: string) => string = files.textSync): Carriable[] {
   if (!hasCarriables()) return [];
   const out: Carriable[] = [];
   const ids = new Map<string, string>();
   for (const file of assetFiles(files.list, dataDir(CARRIABLES), "carriable")) {
     const c = readCarriableFile(file, parsed(file, read(file)));
+    // (its home is a place of one of the campaign's maps, which the maps mod makes and lays out: with none in the game
+    // it lies nowhere, and the carriable asks)
+    carriableAsks(c, file);
     if (ids.has(c.id)) new At(file).field("id").fail(`the id "${c.id}" is ${ids.get(c.id)}'s too`);
     ids.set(c.id, file);
     out.push(c);
