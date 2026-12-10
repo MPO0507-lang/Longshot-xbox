@@ -55,6 +55,10 @@ pub const HOOKS_PER_MOD: usize = 16;
 pub const HOOKS_MAX: usize = 128;
 /// Actors a hook is asked about a frame.
 pub const ANSWER_ACTORS: usize = 32;
+/// Actors one query's answers hold a frame, every hook's together (the game's table,
+/// [`game_core::queries::ANSWERS_MAX`]): once it is full the hooks after, in the load order, are not asked that frame
+/// (the log says so). Eight hooks answering their 32 actors each fill it.
+pub const ANSWERS_A_QUERY: usize = game_core::queries::ANSWERS_MAX;
 /// A mod's actors spawned or waiting at once.
 pub const SPAWN_PER_MOD: usize = 64;
 /// Spawns a mod asks for ...
@@ -936,11 +940,16 @@ impl Services {
                         .collect::<Vec<_>>()
                 })
                 .collect();
+            let mut unasked = 0;
             for (owner, cb, f) in hooks {
                 hooked += 1;
+                if got.len() >= ANSWERS_A_QUERY {
+                    unasked += 1;
+                    continue;
+                }
                 let mut asked = 0;
                 for i in 0..n {
-                    if asked >= ANSWER_ACTORS || got.len() >= game_core::queries::ANSWERS_MAX {
+                    if asked >= ANSWER_ACTORS || got.len() >= ANSWERS_A_QUERY {
                         break;
                     }
                     let Some(a) = game_core::actors::at(main, i) else { continue };
@@ -974,6 +983,13 @@ impl Services {
             let published = game_core::queries::set(main, q, &got);
             any |= published > 0;
             let s = self.actors.get_mut();
+            if unasked > 0 && s.answer_lines < TOLD_MAX {
+                s.answer_lines += 1;
+                host_sys::log::warn(&format!(
+                    "mods: answers: {}: the {ANSWERS_A_QUERY} answers a frame are taken: {unasked} of {hooked} hook(s) were not asked",
+                    query_name(q)
+                ));
+            }
             if hooked > 0 && s.answer_lines < TOLD_MAX && !got.is_empty() {
                 s.answer_lines += 1;
                 host_sys::log::info(&format!(
