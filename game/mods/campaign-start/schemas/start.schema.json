@@ -9,7 +9,7 @@
   "additionalProperties": false,
   "properties": {
     "$schema": { "type": "string" },
-    "format": { "const": "flame.start/1" },
+    "format": { "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?start/1$", "description": "The structure and its version, a prefix before it or not: \"start/1\", the toolbox's \"flame.start/1\", or the campaign's own prefix (its data/campaign/campaign.json)" },
     "skip": {
       "type": "array",
       "maxItems": 16,
