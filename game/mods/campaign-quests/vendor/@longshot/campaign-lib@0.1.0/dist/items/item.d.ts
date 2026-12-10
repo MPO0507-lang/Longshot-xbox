@@ -72,8 +72,12 @@ export type Tier = {
     readonly model?: TierModel;
     /** A taken item's equip card: the game's guide entry, its line the tier's. */
     readonly guide?: TierGuide;
-    /** Its name (a tier the game's own item has the game's: this one is for the campaign's pages). */
+    /** Its name (a tier the game's own item has the game's, and so does a taken one that states none: this one is for
+     *  the campaign's pages). */
     readonly name: Localized;
+    /** A taken item (`takes`) whose file states no `name`: the game's name stays (its `_Name` label and its equip card's
+     *  title are not written), and `name` above is the game item's actor name, for the campaign's pages. */
+    readonly unnamed?: true;
     readonly description?: Localized;
     readonly getMessage?: Localized;
     /** Its icon in the pause menu: a PNG of the campaign's, or `{ file, shadow }` with the shadow the menu draws under
