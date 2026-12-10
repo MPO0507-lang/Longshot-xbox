@@ -4,7 +4,6 @@
 #include "a64.h"
 #include <cpuid.h>
 #include <immintrin.h>
-#include <math.h>
 #include <stdatomic.h>
 #pragma STDC FENV_ACCESS ON
 #include <string.h>
@@ -15,6 +14,7 @@ void libm_or_sincosf(float, float *, float *);
 double libm_mu_acos(double);
 float libm_mu_acosf(float), libm_mu_atan2f(float, float), libm_mu_log10f(float);
 float libm_mu_atanf(float), libm_mu_tanf(float), libm_mu_asinf(float);
+uint32_t libm_mu_fmodf_bits(uint32_t, uint32_t);
 
 static float as_float(uint32_t u) {
     float f;
@@ -26,6 +26,30 @@ static uint32_t as_uint(float f) {
     uint32_t u;
     memcpy(&u, &f, sizeof u);
     return u;
+}
+
+/* Round the magnitude at the half-integer bit, then clear its fraction.
+   Carry into the next binade produces the correct exponent and sign. */
+static inline uint64_t round_bits(uint64_t a) {
+    const unsigned exponent = (a >> 52) & 0x7ffu;
+    if (exponent >= 1023 + 52) return a;
+    if (exponent < 1023) {
+        const uint64_t sign = a & (UINT64_C(1) << 63);
+        return sign | (exponent == 1022 ? UINT64_C(0x3ff0000000000000) : 0);
+    }
+    const unsigned shift = 1023 + 52 - exponent;
+    const uint64_t half = UINT64_C(1) << (shift - 1);
+    return (a + half) & (UINT64_MAX << shift);
+}
+
+double libm_round(double x) {
+    uint64_t bits;
+    memcpy(&bits, &x, sizeof bits);
+    if ((bits & INT64_MAX) > UINT64_C(0x7ff0000000000000))
+        bits |= UINT64_C(0x0008000000000000);
+    bits = round_bits(bits);
+    memcpy(&x, &bits, sizeof x);
+    return x;
 }
 
 static int trivial(unsigned id, uint64_t a, uint32_t b) {
@@ -54,7 +78,6 @@ static float one_float(unsigned id, float x, float y) {
     case LM_ATANF: return libm_mu_atanf(x);
     case LM_TANF: return libm_mu_tanf(x);
     case LM_ASINF: return libm_mu_asinf(x);
-    case LM_FMODF: return fmodf(x, y);
     default: __builtin_unreachable();
     }
 }
@@ -93,6 +116,23 @@ int eval(unsigned id, const Ctx *c, uint64_t out[2]) {
     if (trivial(id, a, (uint32_t)b)) return LM_TRIVIAL;
     if (fpcr && ((x && x < normal) || (y && y < normal))) return LM_SUBNORMAL_INPUT;
 
+    if (id == LM_ROUND) {
+        const uint64_t rounded = round_bits(a);
+        if (fpcr && !(rounded & INT64_MAX)) return LM_TINY_OUTPUT;
+        out[0] = rounded;
+        out[1] = 0;
+        return LM_ANSWER;
+    }
+    if (id == LM_FMODF) {
+        const uint32_t remainder = libm_mu_fmodf_bits((uint32_t)a, (uint32_t)b);
+        const uint32_t magnitude = remainder & INT32_MAX;
+        if (magnitude > inf) return LM_NAN_OUTPUT;
+        if (fpcr && magnitude < 2 * normal) return LM_TINY_OUTPUT;
+        out[0] = remainder;
+        out[1] = 0;
+        return LM_ANSWER;
+    }
+
     /* Mask all traps, round to nearest and set DAZ/FTZ together. Restore the
        caller's complete MXCSR, including any incoming exception flags. */
     const unsigned saved = _mm_getcsr();
@@ -102,7 +142,7 @@ int eval(unsigned id, const Ctx *c, uint64_t out[2]) {
     if (wide) {
         double arg, value;
         memcpy(&arg, &a, sizeof arg);
-        value = id == LM_ACOS ? libm_mu_acos(arg) : round(arg);
+        value = libm_mu_acos(arg);
         memcpy(&result, &value, sizeof result);
     } else if (id == LM_SINCOSF) {
         float s, c;

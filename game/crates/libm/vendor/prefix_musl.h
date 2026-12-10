@@ -13,6 +13,7 @@ double libm_mu_scalbn(double, int);
 #define acos libm_mu_acos
 #define acosf libm_mu_acosf
 #define asinf libm_mu_asinf
+#define fmodf libm_mu_fmodf
 #define atan2f libm_mu_atan2f
 #define atanf libm_mu_atanf
 #define log10f libm_mu_log10f
