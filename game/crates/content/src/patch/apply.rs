@@ -628,8 +628,9 @@ fn dst(r: &Node) -> Option<u64> {
 }
 
 /// The placement `actor` is linked to the placement `to` of the same file (a character to the place one of its
-/// schedule's actions goes to): its `Links` leads there, in place of its link to a placement of the same actor
-/// (`Gyaml`: a character has one anchor of each kind), and its `MoveRadius` reaches it.
+/// schedule's actions goes to): its `Links` leads there, in place of its links to placements of the same actor
+/// (`Gyaml`: a character has one anchor of each kind; the first is set, any other dropped), and its `MoveRadius`
+/// reaches it.
 fn link(root: &mut Dict, actor: u64, to: u64) -> Result<(), Why> {
     let actors = root.get_mut("Actors").and_then(Node::as_array_mut).ok_or("the file has no Actors array")?;
     let kind_of = |a: &Node| a.get("Gyaml").and_then(Node::as_bytes).map(<[u8]>::to_vec);
@@ -646,18 +647,29 @@ fn link(root: &mut Dict, actor: u64, to: u64) -> Result<(), Why> {
         d.insert("Links", Node::Array(Vec::new()));
     }
     let links = d.get_mut("Links").and_then(Node::as_array_mut).ok_or("the placement's Links is not an array")?;
-    match links.iter_mut().find(|l| dst(l).is_some_and(|h| same.contains(&h))) {
-        Some(l) => {
-            if let Some(l) = l.as_dict_mut() {
-                l.set("Dst", Node::UInt64(to));
-            }
+    // (the first link to a placement of that actor leads there now, and any other is dropped: the character has one
+    // place of each kind to go to, the one linked, whatever order the game reads its links in)
+    let mut linked = false;
+    links.retain_mut(|l| {
+        if !dst(l).is_some_and(|h| same.contains(&h)) {
+            return true;
         }
-        None => links.push(entry(vec![
+        if linked {
+            return false;
+        }
+        linked = true;
+        if let Some(l) = l.as_dict_mut() {
+            l.set("Dst", Node::UInt64(to));
+        }
+        true
+    });
+    if !linked {
+        links.push(entry(vec![
             ("Dst", Node::UInt64(to)),
             ("Gyaml", Node::string("Reference")),
             ("Name", Node::string("Reference")),
             ("Src", Node::UInt64(actor)),
-        ])),
+        ]));
     }
     reach(d, home, there.as_slice());
     Ok(())
