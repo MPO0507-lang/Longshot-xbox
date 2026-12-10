@@ -1,0 +1,28 @@
+import files from "../data/files.js";
+import { At, assetFiles, dataDir, parsed } from "../data/read.js";
+import { readMinigameFile } from "./minigame.js";
+import { MODS } from "../data/mods.js";
+export const MINIGAMES = "minigames";
+export const MINIGAMES_MOD = MODS.minigames;
+const gameFiles = () => assetFiles(files.list, dataDir(MINIGAMES), "minigame");
+export function readMinigames(items, read = files.textSync) {
+    return checked(gameFiles().map((file) => ({ file, game: readMinigameFile(file, parsed(file, read(file))) })), items);
+}
+function checked(read, items) {
+    const tiers = new Set(items.flatMap((it) => it.tiers.map((t) => t.id)));
+    const ids = new Map();
+    for (const { file, game } of read) {
+        const other = ids.get(game.id);
+        if (other)
+            new At(file).field("id").fail(`the id "${game.id}" is ${other}'s too`);
+        ids.set(game.id, file);
+        game.prizes.forEach((p, i) => {
+            if (p.item && /^[a-z]/.test(p.item) && !tiers.has(p.item))
+                new At(file).field("prizes").index(i).field("item").fail(`"${p.item}" is no tier of the campaign's items`);
+        });
+    }
+    return read.map((r) => r.game);
+}
+export const winsFlag = (game) => `:wins.${game.id}`;
+export const prizeFlag = (minigame) => `:prize.${minigame}`;
+export const prizeIndex = (game, wins) => Math.min(wins, game.prizes.length - 1) + 1;

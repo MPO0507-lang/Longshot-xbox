@@ -1,0 +1,23 @@
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+# The campaign systems' core: what was a campaign's own code. Its content module checks the systems' data against each
+# other (the NPCs against the shops, minigames and seeks; the scenes against the NPCs and maps); its entry tells the
+# scenes which NPCs are where Link is, hands the items the pickups' looks, and shows the campaign's own flags on a debug
+# page. Anchored at the played campaign's data folder, as every system: a campaign that depends on it has no code.
+id = "system/campaign-core"
+name = "Mapmaking toolbox: Core"
+version = "0.1.0"
+description = "The campaign systems together: their data checked against each other, the scenes told who is here, the flags' debug page."
+author = "Longshot"
+license = "GPL-3.0-or-later"
+api = "0.1"
+runtime = "js"
+system = { enabled = "with-mods", required = false }
+anchor = "data"
+content = "src/content.ts"
+entry = "src/main.tsx"
+permissions = ["actors.read", "content.add", "state.read", "storage", "ui.settings"]
+dependencies = ["system/campaign-battles >= 0.1.0", "system/campaign-cinematics >= 0.1.0", "system/campaign-dialogs >= 0.1.0", "system/campaign-finale >= 0.1.0", "system/campaign-flags >= 0.1.0", "system/campaign-hud >= 0.1.0", "system/campaign-items >= 0.1.0", "system/campaign-maps >= 0.1.0", "system/campaign-minigames >= 0.1.0", "system/campaign-npcs >= 0.1.0", "system/campaign-pickups >= 0.1.0", "system/campaign-quest-log >= 0.1.0", "system/campaign-quests >= 0.1.0", "system/campaign-scenes >= 0.1.0", "system/campaign-shops >= 0.1.0", "system/campaign-start >= 0.1.0"]
+multiplayer = "all"
+
+[game]
+builds = ["*"]

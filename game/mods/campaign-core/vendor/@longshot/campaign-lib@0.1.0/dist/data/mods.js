@@ -1,0 +1,20 @@
+const system = (name) => `system/campaign-${name}`;
+export const MODS = {
+    battles: system("battles"),
+    cinematics: system("cinematics"),
+    dialogs: system("dialogs"),
+    finale: system("finale"),
+    flags: system("flags"),
+    hud: system("hud"),
+    items: system("items"),
+    maps: system("maps"),
+    minigames: system("minigames"),
+    npcs: system("npcs"),
+    pickups: system("pickups"),
+    "quest-log": system("quest-log"),
+    quests: system("quests"),
+    scenes: system("scenes"),
+    shops: system("shops"),
+    start: system("start"),
+    core: system("core"),
+};
