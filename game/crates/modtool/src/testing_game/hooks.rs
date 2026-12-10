@@ -524,6 +524,32 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         "granted" => Ok(json!(g.grants.iter().collect::<Vec<_>>())),
         "systemMod" => {
             let name = str_of(&a["name"], "systemMod(name): the system mod's name")?;
+            if a["absent"].as_bool() == Some(true) {
+                if started {
+                    return Err("systemMod(name, { absent: true }): before the game starts".into());
+                }
+                // (this build has no such system mod: it is taken out, and with it each system mod that requires
+                // one taken out, as the resolver holds a mod whose dependency is missing)
+                let id = format!("system/{name}");
+                let mut gone = vec![id.clone()];
+                loop {
+                    let next = g.systems.iter().find(|m| {
+                        !gone.contains(&m.id)
+                            && m.manifest.dependencies.iter().any(|d| d.kind.needs() && gone.contains(&d.id))
+                    });
+                    match next {
+                        Some(m) => gone.push(m.id.clone()),
+                        None => break,
+                    }
+                }
+                g.systems.retain(|m| !gone.contains(&m.id));
+                for x in gone {
+                    if !g.absent.contains(&x) {
+                        g.absent.push(x);
+                    }
+                }
+                return Ok(json!({ "id": id, "absent": true }));
+            }
             let m = g.systems.iter_mut().find(|m| m.name == name).ok_or_else(|| {
                 format!(
                     "systemMod(\"{name}\"): the mod names no system/{name} in its dependencies, or this build has none"

@@ -1167,8 +1167,11 @@ declare module "longshot/testing" {
      * it has an `anchor` and its content module run first, as the game's loader does: a campaign made of system mods is
      * played whole. The handle also has `faults`, `content` (its content stage's report), `storedData` and
      * `seedStorage` (its own store), as an added mod's; `game.mod("system/<name>")` gives the same handle.
+     * `{ absent: true }`: this build has no such system mod (not switched off: not there): it is not run, `hasMod` and
+     * `running` say false of it, `load` answers null, and a system mod that requires it is held with it; the tested mod
+     * runs when it names it optional (`"? system/<name>"`) and is refused at its start when it requires it.
      */
-    systemMod(name: string, options?: Omit<FakeGameOptions, "modDir">): FakeGame;
+    systemMod(name: string, options?: Omit<FakeGameOptions, "modDir"> & { absent?: boolean }): FakeGame;
     /** (`Longshot.exe mod test`) A fake Discord app on the PC at `endpoint` (Discord's first on Linux by default), as the
      *  Discord app speaks its IPC: the handshake answered by READY (unless `ready: false`), each command answered, a
      *  ping ponged. last(): the activity it shows now (null none); stop(): Discord quits. */
