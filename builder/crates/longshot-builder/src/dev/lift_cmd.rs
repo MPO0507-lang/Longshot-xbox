@@ -165,19 +165,22 @@ pub fn run(args: &[String]) -> ExitCode {
     }
 }
 
-/// The lift, its work folder (`gen/`'s parent, the folder a build's compile holds) held as a build holds it: a compile
-/// checks the lift's runtime header against its tree under that lock and then reads the units, so a lift here waits for
-/// no one but may not replace them in between ([`build_core::lock::WorkLock`]; another build there: refused).
+/// The lift, the work folder of its gen/ held as a build holds it: a compile checks the lift's runtime header against its
+/// tree under that lock and then reads the units, so a lift here waits for no one but may not replace them in between
+/// ([`build_core::lock::WorkLock`]; another build there: refused). Only a work folder's gen/ (the one `dev compile --work`
+/// reads), and only once its image folder is there: a lift into another folder holds no one off, and one that cannot
+/// start makes no folder and no lock.
 fn lift(o: &LiftOptions, r: &Reporter) -> build_core::Result<()> {
-    let _lock = build_core::lock::WorkLock::take(&work_of(&o.gen_dir))?;
+    let work = work_of(&o.gen_dir).filter(|_| o.image.is_dir());
+    let _lock = work.map(|w| build_core::lock::WorkLock::take(&w)).transpose()?;
     whole::run(o, r).map(|_| ())
 }
 
-/// The work folder of the lift writing `gen_dir`: its parent, by name as a build names it (made absolute, `.` and `..`
-/// taken off by name: `--gen .` from inside a work folder's gen/ is that work folder's). A gen/ reached through a link or
-/// a mount is the folder it is named in, as a build's own work folder is: the builder holds folders by the paths it is
-/// given.
-fn work_of(gen_dir: &std::path::Path) -> std::path::PathBuf {
+/// The work folder of the lift writing `gen_dir` when that is a work folder's gen/: its parent, by name as a build names it
+/// (made absolute, `.` and `..` taken off by name: `--gen .` from inside a work folder's gen/ is that work folder's). A
+/// gen/ reached through a link or a mount is the folder it is named in, as a build's own work folder is: the builder holds
+/// folders by the paths it is given.
+fn work_of(gen_dir: &std::path::Path) -> Option<std::path::PathBuf> {
     let mut whole = std::path::PathBuf::new();
     for c in std::path::absolute(gen_dir).unwrap_or(gen_dir.to_path_buf()).components() {
         match c {
@@ -188,7 +191,10 @@ fn work_of(gen_dir: &std::path::Path) -> std::path::PathBuf {
             c => whole.push(c),
         }
     }
-    whole.parent().map_or(whole.clone(), std::path::Path::to_path_buf)
+    if whole.file_name()? != "gen" {
+        return None;
+    }
+    whole.parent().map(std::path::Path::to_path_buf)
 }
 
 #[cfg(test)]
@@ -199,64 +205,66 @@ mod tests {
     #[test]
     fn a_lift_alone_holds_its_work_folder_as_a_build_does() {
         // (a build's lock on the work folder: `dev lift --work` there refused as busy before it reads or writes anything;
-        // once the build is gone, the same lift goes on, to the missing image; `--gen` takes gen/'s parent)
+        // once the build is gone, the same lift goes on, to the image's missing files; `--gen` takes gen/'s parent; a lift
+        // into a folder of another name holds no one off; one whose image folder is not there makes nothing)
         let d = std::env::temp_dir().join(format!("longshot-builder-lift-lock-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
+        std::fs::create_dir_all(d.join("image")).unwrap();
         let r = build_core::report::Reporter::stdout(build_core::report::Format::Json);
         let code = |args: &[&str]| {
             let all: Vec<String> = args.iter().map(|s| s.to_string()).collect();
             super::lift(&parse(&all).unwrap().o, &r).unwrap_err().code()
         };
-        let w = d.to_str().unwrap();
-        let (image, gen_dir) = (d.join("image"), d.join("gen"));
-        let (image, gen_dir) = (image.to_str().unwrap(), gen_dir.to_str().unwrap());
+        let s = |p: std::path::PathBuf| p.to_str().unwrap().to_string();
+        let (w, image, gen_dir, other) = (s(d.clone()), s(d.join("image")), s(d.join("gen")), s(d.join("gen-a")));
         let held = build_core::lock::WorkLock::take(&d).unwrap();
-        let busy = (code(&["--work", w]), code(&["--image", image, "--gen", gen_dir]));
+        let busy = (code(&["--work", &w]), code(&["--image", &image, "--gen", &gen_dir]));
+        let elsewhere = code(&["--image", &image, "--gen", &other]);
         let made = d.join("gen").exists();
         drop(held);
-        let free = code(&["--work", w]);
+        let free = code(&["--work", &w]);
+        let typo = d.join("typo");
+        let missing = code(&["--work", &s(typo.clone())]);
+        let typo_made = typo.exists();
         let _ = std::fs::remove_dir_all(&d);
         assert_eq!(busy, ("work_folder_busy", "work_folder_busy"), "a build holds the folder");
         assert!(!made, "nothing written while refused");
+        assert_eq!(elsewhere, "image_missing", "a lift into gen-a/ is no work folder's: not held off");
         assert_eq!(free, "image_missing", "the folder free: the lift itself");
+        assert_eq!(missing, "image_missing", "no image folder: the lift's own answer");
+        assert!(!typo_made, "and no folder made for it");
     }
 
     #[test]
     fn a_lift_s_work_folder_is_gen_s_parent_however_gen_is_named() {
-        // (`--gen .` from inside gen/: the current folder's parent, as `--gen gen` from the work folder is the current one)
-        let here = std::env::current_dir().unwrap();
-        let same = |a: &std::path::Path, b: &std::path::Path| {
-            std::fs::canonicalize(a).unwrap_or(a.to_path_buf()) == std::fs::canonicalize(b).unwrap_or(b.to_path_buf())
-        };
-        let up = here.parent().unwrap();
-        assert!(same(&super::work_of(std::path::Path::new(".")), up), "--gen . is the work folder above");
-        assert!(same(&super::work_of(std::path::Path::new("gen")), &here), "--gen gen: the folder it is named from");
+        // (by name: gen/. and a path through a folder not made are gen/, whose parent is the work folder; a folder of
+        // another name is no work folder's gen/; gen/ a link to a folder elsewhere: the work folder that has the link)
         let d = std::env::temp_dir().join(format!("longshot-builder-lift-work-{}", std::process::id()));
         std::fs::create_dir_all(d.join("work").join("gen")).unwrap();
-        let gen_dot = d.join("work").join("gen").join(".");
-        let found = super::work_of(&gen_dot);
-        // (a path through a folder not made: by name, so no folder is made for it, and the work folder above gen/)
+        let found = super::work_of(&d.join("work").join("gen").join("."));
         let through = super::work_of(&d.join("work").join("gen").join("child").join(".."));
-        // (gen/ a link to a folder elsewhere: the work folder that has the link, as the compile holds it)
+        let other = super::work_of(&d.join("work").join("gen-a"));
+        let relative = super::work_of(std::path::Path::new("gen"));
         std::fs::create_dir_all(d.join("elsewhere").join("out")).unwrap();
         let link = d.join("linked").join("gen");
         std::fs::create_dir_all(d.join("linked")).unwrap();
         #[cfg(unix)]
         let made = std::os::unix::fs::symlink(d.join("elsewhere").join("out"), &link).is_ok();
         #[cfg(windows)]
-        let made = std::os::windows::fs::symlink_dir(d.join("elsewhere").join("out"), &link).is_ok()
-            || std::process::Command::new("cmd")
-                .args(["/c", "mklink", "/J"])
-                .arg(&link)
-                .arg(d.join("elsewhere").join("out"))
-                .output()
-                .is_ok_and(|o| o.status.success());
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(d.join("elsewhere").join("out"))
+            .output()
+            .is_ok_and(|o| o.status.success());
         let linked = made.then(|| super::work_of(&link));
         let _ = std::fs::remove_dir_all(&d);
-        assert!(found.ends_with("work"), "gen/. names gen/: its parent the work folder, {found:?}");
-        assert!(through.ends_with("work"), "gen/child/.. names gen/: its parent the work folder, {through:?}");
+        let ends = |p: &Option<std::path::PathBuf>, name: &str| p.as_ref().is_some_and(|p| p.ends_with(name));
+        assert!(ends(&found, "work"), "gen/. names gen/: its parent the work folder, {found:?}");
+        assert!(ends(&through, "work"), "gen/child/.. names gen/: its parent the work folder, {through:?}");
+        assert_eq!(other, None, "gen-a/ is no work folder's gen/");
+        assert_eq!(relative, Some(std::env::current_dir().unwrap()), "--gen gen: the folder it is named from");
         if let Some(linked) = linked {
-            assert!(linked.ends_with("linked"), "a linked gen/: the folder the link is in, {linked:?}");
+            assert!(ends(&linked, "linked"), "a linked gen/: the folder the link is in, {linked:?}");
         }
     }
 

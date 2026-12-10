@@ -83,12 +83,11 @@ extern uint8_t a64_gpu_pages[A64_DIRTY_PAGES / 8];
 /* The marks' summary: a byte for each group of 256 pages (A64_DIRTY_SUM_SHIFT), A64_DIRTY_SUMS of them after the marks in
    the same table (A64_DIRTY_BYTES in all). A store sets the byte of its first page's group after its marks, a release
    store too, so a scan that exchanges a group's byte to 0 first and reads the group's marks after it (host/rx_backend.c
-   collect_in) sees every mark made before the byte it took; a byte set after that exchange stays for the next scan. A
+   collect_sum) sees every mark made before the byte it took; a byte set after that exchange stays for the next scan. A
    lifted mark spans 4 KB at most (a store writes 64 bytes at most, and the marks pass's shared mark of several stores
    spans 4 KB at most: builder/crates/passes marks.rs SPAN), so its last page is its first or the next: a group's byte
    answers for its 256 pages and the next group's first page (builder/crates/llvm `mark` sets the first page's group's
-   alone). The C below
-   and host code (hos_mark_written) set the byte of every group they mark a page of */
+   alone). The C below and host code (hos_mark_written) set the byte of every group they mark a page of */
 #define A64_DIRTY_SUMS (A64_DIRTY_PAGES >> A64_DIRTY_SUM_SHIFT)
 #if A64_DIRTY_PAGES % (1 << A64_DIRTY_SUM_SHIFT)
 #error "the marks' table is a whole number of the summary's groups"
