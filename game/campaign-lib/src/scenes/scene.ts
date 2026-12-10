@@ -9,6 +9,9 @@
 import files from "../data/files.ts";
 
 import { At, ID, type Json, type Versions, assetFiles, dataDir, list, number, object, optional, path, readFile, text, parsed } from "../data/read.ts";
+import { MODS } from "../data/mods.ts";
+import { wants } from "../data/siblings.ts";
+import { campaignMap } from "../maps/names.ts";
 
 export type Point = readonly [number, number, number];
 
@@ -36,7 +39,8 @@ export type Shot = {
 
 export type Scene = {
   readonly id: string;
-  /** The campaign map it plays in. */
+  /** The map it plays in: one of the campaign's (its id), or one of the game's own (its name: positions are then the
+   *  game's own). */
   readonly map: string;
   /** The campaign flag that starts it, once set while Link is in the map (or as he comes in). */
   readonly starts: string;
@@ -101,6 +105,10 @@ function readLink(v: Json, at: At): NonNullable<Shot["link"]> {
   return { ...(play !== undefined ? { play } : {}), ...(where ? { at: where } : {}), ...(face !== undefined ? { face } : {}) };
 }
 
+/** The map a scene plays in: one of the campaign's by its id (lower case: `emberfall`), or one of the game's own by
+ *  its name (a capital first: `KakarikoVillage`). */
+const MAP = /^([a-z][a-z0-9]*(-[a-z0-9]+)*|[A-Z][A-Za-z0-9_]*)$/;
+
 function readSceneObject(o: { readonly [key: string]: Json }, at: At): Scene {
   object(o, at, ["format", "id", "map", "starts", "seen", "after", "shots", "cinematic", "origin", "skippable"]);
   const starts = text(o.starts, at.field("starts"), { pattern: FLAG_ID });
@@ -123,7 +131,7 @@ function readSceneObject(o: { readonly [key: string]: Json }, at: At): Scene {
   if (length > 30) at.field("shots").fail(`last ${length.toFixed(1)} seconds: a scene is at most 30`);
   return {
     id: text(o.id, at.field("id"), { pattern: ID, max: 32 }),
-    map: text(o.map, at.field("map"), { pattern: ID, max: 32 }),
+    map: text(o.map, at.field("map"), { pattern: MAP, max: 32 }),
     starts,
     seen,
     after: optional(o, "after", at, (x, a) => number(x, a, { min: 0, max: 10 })) ?? 0,
@@ -157,7 +165,11 @@ export function readScenes(read: (file: string) => string = files.textSync, know
     const at = new At(file);
     if (ids.has(s.id)) at.field("id").fail(`the id "${s.id}" is ${ids.get(s.id)}'s too`);
     if (seen.has(s.seen)) at.field("seen").fail(`the flag "${s.seen}" is ${seen.get(s.seen)}'s too`);
-    if (known.maps && !known.maps.includes(s.map)) at.field("map").fail(`is not one of the campaign's maps (${known.maps.join(", ")})`);
+    // (what a scene asks of a sibling mod, refused by name when that mod is not in the game: a map of the campaign's is
+    // the maps mod's to make (a scene in a map of the game's own, KakarikoVillage, needs none). A shot's NPC is found by
+    // the actor some mod tells for it: the NPCs mod's, or a campaign's own (`npcsHere`); with none told, it plays none)
+    if (campaignMap(s.map)) wants(at.field("map"), MODS.maps, `a scene in the campaign map "${s.map}" (one in a map of the game's own, KakarikoVillage, needs no maps mod)`);
+    if (known.maps && campaignMap(s.map) && !known.maps.includes(s.map)) at.field("map").fail(`is not one of the campaign's maps (${known.maps.join(", ")})`);
     // (its cinematic is a file of its folder: one that is not there would only be missed as the scene starts, the
     //  scene never played and its seen flag never set)
     if (s.cinematic && !files.exists(s.cinematic.file)) at.field("cinematic").fail(`${s.cinematic.file} is not in the campaign`);
