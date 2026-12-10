@@ -144,8 +144,18 @@ BROKEN = [
      "    from->nlinks = 0;\n"),
     ("holder_ready reports a torn-down queue ready (missing q->kind == K_QUEUE check)",
      "host/nn_os_sync.c",
-     "return __atomic_load_n(&q->kind, __ATOMIC_ACQUIRE) == K_QUEUE && cap > 0 && (not_full ? len < cap : len > 0);",
-     "return cap > 0 && (not_full ? len < cap : len > 0);"),
+     "    const int live = __atomic_load_n(&q->kind, __ATOMIC_ACQUIRE) == K_QUEUE;\n",
+     "    const int live = 1;\n"),
+    ("queue_ready_obj skips shared table_lock, racing with table writers and slot-reuse memset",
+     "host/nn_os_sync.c",
+     "    AcquireSRWLockShared(&table_lock);\n"
+     "    const int live = __atomic_load_n(&q->kind, __ATOMIC_ACQUIRE) == K_QUEUE;\n"
+     "    const int cap = live ? __atomic_load_n(&q->qcap, __ATOMIC_ACQUIRE) : 0;\n"
+     "    const int len = live ? __atomic_load_n(&q->qlen, __ATOMIC_ACQUIRE) : 0;\n"
+     "    ReleaseSRWLockShared(&table_lock);\n",
+     "    const int live = __atomic_load_n(&q->kind, __ATOMIC_ACQUIRE) == K_QUEUE;\n"
+     "    const int cap = live ? __atomic_load_n(&q->qcap, __ATOMIC_ACQUIRE) : 0;\n"
+     "    const int len = live ? __atomic_load_n(&q->qlen, __ATOMIC_ACQUIRE) : 0;\n"),
     ("obj_storage_free_locked tries mw_lock even for K_QUEUE finalizers",
      "host/nn_os_sync.c",
      "            return 0;\n        }\n        return 1;\n    }\n    if (old_kind != K_MULTIWAIT) return 0;\n",

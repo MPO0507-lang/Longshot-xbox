@@ -53,6 +53,9 @@ static void *mw_cv_at, *mw_lock_at;   /* (set in main) */
 static int mw_held;                  /* (mw_lock itself held: any sleep then must let it go) */
 static void AcquireSRWLockExclusive(SRWLOCK *l) { lock_depth++; if ((void *)l == mw_lock_at) mw_held++; }
 static void ReleaseSRWLockExclusive(SRWLOCK *l) { lock_depth--; if ((void *)l == mw_lock_at) mw_held--; }
+static SRWLOCK table_lock = SRWLOCK_INIT;
+static void AcquireSRWLockShared(SRWLOCK *l) { AcquireSRWLockExclusive(l); }
+static void ReleaseSRWLockShared(SRWLOCK *l) { ReleaseSRWLockExclusive(l); }
 static void WakeAllConditionVariable(CONDITION_VARIABLE *cv) { (void)cv; wakes++; }
 typedef struct Obj {
     uint64_t key, event; int sem_max, kind; struct Obj **links; int nlinks, caplinks; struct Obj *mw;

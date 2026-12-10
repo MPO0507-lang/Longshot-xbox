@@ -19,12 +19,15 @@
    SRWLOCK ops are wrapped so contention and interleaving tests run deterministically without sleeps) */
 static void test_wake_all(CONDITION_VARIABLE *cv);
 static void test_acquire_srw(SRWLOCK *lk);
+static void test_acquire_srw_shared(SRWLOCK *lk);
 static BOOLEAN test_try_acquire_srw(SRWLOCK *lk);
 #define WakeAllConditionVariable(cv) test_wake_all(cv)
 #define AcquireSRWLockExclusive(lk) test_acquire_srw(lk)
+#define AcquireSRWLockShared(lk) test_acquire_srw_shared(lk)
 #define TryAcquireSRWLockExclusive(lk) test_try_acquire_srw(lk)
 #include "../host/nn_os_sync.c"
 #undef TryAcquireSRWLockExclusive
+#undef AcquireSRWLockShared
 #undef AcquireSRWLockExclusive
 #undef WakeAllConditionVariable
 
@@ -48,6 +51,12 @@ static void test_acquire_srw(SRWLOCK *lk) {
         drop(key);
     }
     AcquireSRWLockExclusive(lk);
+}
+static struct { Obj *q; volatile int waiting, done, res; } tbl_probe;
+static void test_acquire_srw_shared(SRWLOCK *lk) {
+    if (lk == &table_lock && __atomic_load_n(&tbl_probe.q, __ATOMIC_SEQ_CST))
+        __atomic_store_n(&tbl_probe.waiting, 1, __ATOMIC_SEQ_CST);
+    AcquireSRWLockShared(lk);
 }
 static BOOLEAN test_try_acquire_srw(SRWLOCK *lk) {
     const BOOLEAN ok = TryAcquireSRWLockExclusive(lk);
@@ -455,10 +464,15 @@ static HANDLE thread_arg(LPTHREAD_START_ROUTINE f, void *arg) {
     return t;
 }
 
-static struct { Obj *q; volatile int probed; } qr_probe;
 static DWORD WINAPI finalize_queue_thread(void *arg) {
     const uint64_t key = *(const uint64_t *)arg;
     call(FinalizeMessageQueue, key, 0, 0);
+    return 0;
+}
+static DWORD WINAPI probe_queue_under_table_writer(void *arg) {
+    Obj *const q = (Obj *)arg;
+    tbl_probe.res = queue_ready_obj(q, 0);
+    __atomic_store_n(&tbl_probe.done, 1, __ATOMIC_SEQ_CST);
     return 0;
 }
 
@@ -641,7 +655,32 @@ int main(int argc, char **argv) {
         joined(ft);
         CHECK(queue_ready_obj(sq_r, 0) == 0 && queue_ready_obj(sq_r, 1) == 0,
               "finalized queue reported ready after teardown completed");
-        (void)qr_probe;
+
+        /* F12 writer-exclusion check: while table_lock is held exclusively across a queue tombstone,
+           queue_ready_obj must wait for the writer and observe the post-release state (0), never pre-release (1). */
+        const uint64_t sq_w_key = GUEST + 0x5a00;
+        call(InitializeMessageQueue, sq_w_key, GUEST + 0x5b00, 4);
+        call(SendMessageQueue, sq_w_key, 0x5678, 0);
+        Obj *const sq_w = c_side_obj(sq_w_key);
+        CHECK(sq_w && queue_ready_obj(sq_w, 0) == 1, "writer-exclusion queue not initially ready");
+        __atomic_store_n(&tbl_probe.waiting, 0, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&tbl_probe.done, 0, __ATOMIC_SEQ_CST);
+        tbl_probe.res = -1;
+        __atomic_store_n(&tbl_probe.q, sq_w, __ATOMIC_SEQ_CST);
+        AcquireSRWLockExclusive(&table_lock);
+        HANDLE pt = thread_arg(probe_queue_under_table_writer, sq_w);
+        const int64_t p_end = hos_now_ns() + 5000000000ll;
+        while (!__atomic_load_n(&tbl_probe.waiting, __ATOMIC_SEQ_CST) && !__atomic_load_n(&tbl_probe.done, __ATOMIC_SEQ_CST)) {
+            CHECK(hos_now_ns() < p_end, "probe thread did not reach queue_ready_obj");
+            Sleep(1);
+        }
+        CHECK(!__atomic_load_n(&tbl_probe.done, __ATOMIC_SEQ_CST),
+              "queue_ready_obj completed while table_lock writer was still active (res=%d)", tbl_probe.res);
+        obj_kind_set(sq_w, 0);
+        ReleaseSRWLockExclusive(&table_lock);
+        joined(pt);
+        __atomic_store_n(&tbl_probe.q, NULL, __ATOMIC_SEQ_CST);
+        CHECK(tbl_probe.res == 0, "queue_ready_obj observed pre-release live state (%d) instead of tombstone", tbl_probe.res);
 
         CHECK(native == atoi(argv[2]), "startup_reuse: HOS_NATIVE_SYNC_FAST went %d, not %s", native, argv[2]);
         printf("PASS: startup_reuse (%s)\n", native ? "native" : "c");

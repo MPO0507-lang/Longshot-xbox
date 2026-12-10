@@ -1963,9 +1963,14 @@ static void holder(Ctx *c, int what) {
    game/crates/hos-sync's: its poll of each, which claims an auto-clear event's signal the same way and makes no
    checkpoint either. Timers and queues are this file's both ways */
 static int queue_ready_obj(Obj *q, int not_full) {
-    const int len = __atomic_load_n(&q->qlen, __ATOMIC_ACQUIRE);
-    const int cap = __atomic_load_n(&q->qcap, __ATOMIC_ACQUIRE);
-    return __atomic_load_n(&q->kind, __ATOMIC_ACQUIRE) == K_QUEUE && cap > 0 && (not_full ? len < cap : len > 0);
+    /* Shared table_lock excludes drop(), obj_storage_free_locked/deferred, and obj_lookup's slot-reuse memset;
+       qlen/qcap are loaded atomically against concurrent queue_init/queue_put/queue_get_impl. */
+    AcquireSRWLockShared(&table_lock);
+    const int live = __atomic_load_n(&q->kind, __ATOMIC_ACQUIRE) == K_QUEUE;
+    const int cap = live ? __atomic_load_n(&q->qcap, __ATOMIC_ACQUIRE) : 0;
+    const int len = live ? __atomic_load_n(&q->qlen, __ATOMIC_ACQUIRE) : 0;
+    ReleaseSRWLockShared(&table_lock);
+    return live && cap > 0 && (not_full ? len < cap : len > 0);
 }
 static int holder_ready(Obj *h, int native) {
     switch (h->sem_max) {
