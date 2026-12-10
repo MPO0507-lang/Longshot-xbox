@@ -12,7 +12,7 @@ focus): a focused window gets no other action than the one that closes it, so th
 - `data/catalogue.tsv`: the catalogue, the one copy (the crate `progress`, game/crates/progress, reads it too, for the
   modtool ops the launcher calls). Words written by hand in French and English, the game's own flag and enum value
   names, and placement ids; no game file.
-- `src/view.ts`: the rules (pure): the catalogue read (a part at a time), the lines' state from the game's values, the
+- `src/view.ts`: the rules (pure, but for the placements' reads, given the game's read and clock): the catalogue read (a part at a time), the lines' state from the game's values, the
   atlas's areas and groups, each line's value cell. `src/main.tsx`: the window. The catalogue is read at most 1 ms a
   frame as the mod starts. The game's values are read (`flags.getMany`, `flags.placements`) when the window or a
   companion asks: open, the window every 0.25 s; in play, the corner panel and the marks every second. A read is

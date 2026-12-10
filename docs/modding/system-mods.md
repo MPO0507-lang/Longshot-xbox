@@ -462,8 +462,10 @@ every(5, () => void check());       // the player's Progress panel and labels ma
   panel or the labels on; with both off and the window closed, nothing comes until a mod calls, so poll too. A call
   gives the values read last, at most 3 s old: older, it reads
   the game again first (about a millisecond, counted to the caller), else it starts a read whose change `changed`
-  tells (one a second at most, however often the mods call). Call it at a load, on `changed`, or on a timer of a few
-  seconds, not each frame.
+  tells (one a second at most, however often the mods call). After a save loaded from the title, `changed` comes with
+  the first read even when the counts are those told before; after another load (a door, a continue, a save loaded
+  from the pause menu) only when a count moved. Call it at a load, on `changed`, or on a timer of a few seconds, not
+  each frame.
 - **Permissions.** `totals()` needs the caller's `state.read` (`PermissionError` without it): the counts are the
   save's. Any mod hears `changed`, which says nothing more. Switched off by the player, Progress refuses the calls
   (`ModCallError`, `not-running`) and tells nothing.

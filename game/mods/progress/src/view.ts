@@ -347,7 +347,7 @@ const IN_FIELD = new Set(["HyruleField", "LakeHylia", "LonLonRanch"]);
 
 /** A map's placements read for their positions (only the catalogue's lines', by id), the one map Link is in. A read
  *  refused, at once (LimitError with the content queue full of other mods' reads: `ask` throws) or later, is asked again
- *  for that map after RETRY_FIRST_MS, doubling up to MAX_MS, when `warn` says it once for that map. `ask` and `clock` are
+ *  for that map after FIRST_MS, doubling up to MAX_MS, when `warn` says it once for that map. `ask` and `clock` are
  *  the game's (content.read.placements, time.now), a test's in the tests. */
 export class PlacementReads {
   static readonly FIRST_MS = 1000;
@@ -380,6 +380,9 @@ export class PlacementReads {
         asked = Promise.reject(e);   // (refused at once: as a read refused later, asked again)
       }
       asked.then((list) => {
+        // (another map's read since, or a load: that one's, its backoff too)
+        if (this.positions !== got)
+          return;
         if (this.failedMap === map)
           this.failedMap = "";
         for (const p of list ?? [])

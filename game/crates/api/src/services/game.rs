@@ -917,7 +917,8 @@ mod tests {
         let known = filter("flags", &["Test.F0", "Test.F1"]);
         assert!(s.flags_watch_refused(&me, &known, &watched).is_ok(), "a list adding none");
         let more = filter("flags", &["Test.F0", "Test.New"]);
-        assert!(s.flags_watch_refused(&me, &more, &watched).is_err(), "a list adding one");
+        let e = s.flags_watch_refused(&me, &more, &watched).expect_err("a list adding one");
+        assert!(e.to_string().contains("at most"), "refused for the watch's room: {e}");
     }
 
     /// The FNV-1a 32 of `s`, written out here: what `content.flag` names a mod's flags by.
