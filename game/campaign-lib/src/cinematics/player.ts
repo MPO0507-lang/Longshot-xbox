@@ -4,7 +4,8 @@
 // looks at and its field of view, sampled between the file's frames each game frame), its props drawn (a campaign
 // item's mesh, gfx.world.model), its pictures standing in the world (gfx.world.billboard, scattered round their
 // emitter or along a bone of Link's, rising and flickering), and its events done as their time comes (a sound of its
-// folder played, a flag set, Link's body playing a state held through until the next, an item's look staged). The mod
+// folder played, a flag set, Link's body or an NPC's (the campaign's, or one of the game's own by its actor's name, the
+// nearest to the origin) playing a state held through until the next, an item's look staged). The mod
 // that plays it says where its origin is, what a flag or a look is, and which mesh an item has (the hooks): the player
 // knows no campaign. Skipped (`skip`: a run that leaves it out), it ends as it would have: Link put on his mark, the
 // timeline's flags, poses and looks done in their order and given back as at its end, with no camera, picture or sound.
@@ -28,6 +29,9 @@ export type CinematicHooks = {
   readonly meshOf: (item: string) => string | undefined;
   /** A flag set by the timeline. */
   readonly setFlag: (name: string) => void;
+  /** One of the campaign's NPCs where Link is, by its id: its actor and its key (the actors' list's), if it is there. A
+   *  character of the game's own is found by the player itself (its actor's name, the nearest to the origin). */
+  readonly npc?: (id: string) => { readonly actor: Actor; readonly key: string } | undefined;
   /** An item's look on Link staged (hidden, its effects scaled over `over` seconds); given back at the end. */
   readonly stageLook?: (item: string, want: { hidden?: boolean; effects?: number; over?: number }) => void;
   readonly log: (line: string) => void;
@@ -136,6 +140,9 @@ function soundOf(path: string): ReturnType<typeof audio.load> {
 }
 
 /** A cinematic started: the camera taken now; each `frame` plays on. A start that fails gives the camera back. */
+/** How far from a cinematic's origin a character of the game's it names is looked for, in metres. */
+export const NPC_NEAR = 60;
+
 export function playCinematic(c: Cinematic, hooks: CinematicHooks): Playing {
   // (skipped: the game's camera stays)
   const view = hooks.skip === true ? null : camera.override();
@@ -158,7 +165,10 @@ function playOn(c: Cinematic, hooks: CinematicHooks, view: CameraOverride | null
   let skipping = hooks.skip === true;
   let t = 0;
   let next = 0;
-  let ruled = false;
+  /** The bodies held (Link's, and each NPC's by its key, as the cinematic names it), as last handed to the game. */
+  let linkHeld = false;
+  const npcsHeld = new Map<string, string>();
+  let ruled = "[]";
   let over = false;
   const looks = new Set<string>();
   const voices: ReturnType<typeof audio.play>[] = [];
@@ -244,15 +254,29 @@ function playOn(c: Cinematic, hooks: CinematicHooks, view: CameraOverride | null
     return put !== 0;
   };
 
-  const rule = (hold: boolean) => {
-    if (hold === ruled) return;
+  /** The game's own plays of the held bodies cancelled (Link's, the NPCs'), or every body given back. */
+  const rule = () => {
+    const rules = [
+      ...(linkHeld ? [{ type: "Player", slot: animSlots.body, cancel: true }] : []),
+      ...[...npcsHeld.values()].map((key) => ({ key, slot: animSlots.body, cancel: true })),
+    ];
+    const now = JSON.stringify(rules);
+    if (now === ruled) return;
     try {
-      if (hold) setAnimationRules([{ type: "Player", slot: animSlots.body, cancel: true }]);
+      if (rules.length) setAnimationRules(rules);
       else clearAnimationRules();
-      ruled = hold;
+      ruled = now;
     } catch (e) {
-      hooks.log(`cinematics: Link's body ${hold ? "not held" : "not given back"}: ${String(e)}`);
+      hooks.log(`cinematics: the bodies ${rules.length ? "not held" : "not given back"}: ${String(e)}`);
     }
+  };
+
+  /** An NPC the cinematic names: one of the campaign's by its id (the playing mod's), or one of the game's own by its
+   *  actor's name, the nearest to the origin within NPC_NEAR metres. */
+  const npcOf = (who: string): { actor: Actor; key: string } | undefined => {
+    if (!/^[A-Z]/.test(who)) return hooks.npc?.(who);
+    const found = actorList({ file: who, near: { position: hooks.origin.at, within: NPC_NEAR }, nearest: true, limit: 1 })[0];
+    return found ? { actor: found.actor, key: found.key } : undefined;
   };
 
   const fire = (e: CineEvent) => {
@@ -268,10 +292,25 @@ function playOn(c: Cinematic, hooks: CinematicHooks, view: CameraOverride | null
     } else if ("set" in e) {
       hooks.setFlag(e.set);
       hooks.log(`cinematics: ${e.set} set`);
+    } else if ("play" in e && e.npc !== undefined) {
+      if (!e.play) {
+        npcsHeld.delete(e.npc);
+        return rule();
+      }
+      const n = npcOf(e.npc);
+      if (!n) return hooks.log(`cinematics: ${e.npc} is not here: its ${e.play} not played`);
+      npcsHeld.set(e.npc, n.key);
+      rule();
+      try {
+        if (!play(n.actor, animSlots.body, e.play)) hooks.log(`cinematics: ${e.npc}'s ${e.play} not played now`);
+      } catch (err) {
+        hooks.log(`cinematics: ${e.npc}'s ${e.play}: ${String(err)}`);
+      }
     } else if ("play" in e) {
       const l = hooks.link();
-      if (!e.play) return rule(false);
-      rule(true);
+      linkHeld = e.play !== null;
+      rule();
+      if (!e.play) return;
       try {
         if (l && !play(l, animSlots.body, e.play)) hooks.log(`cinematics: Link's ${e.play} not played now`);
       } catch (err) {
@@ -305,7 +344,9 @@ function playOn(c: Cinematic, hooks: CinematicHooks, view: CameraOverride | null
     }
     for (const p of props) p.shape?.release();
     for (const f of fx) for (const s of f.sprites) s.shape?.release();
-    rule(false);
+    linkHeld = false;
+    npcsHeld.clear();
+    rule();
     for (const item of looks) hooks.stageLook?.(item, { hidden: false, effects: 1, over: 0.5 });
   };
 
