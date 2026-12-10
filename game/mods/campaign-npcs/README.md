@@ -15,7 +15,8 @@ campaign can carry it over its own `data/npcs`.
 | `src/react.ts` | an NPC's reaction to an item shown or a carriable brought (the items and quests mods' events) |
 | `src/sounds.ts` | a place's work sound on the copy while it stands there |
 | `src/spots.ts` | a spot between the data (a map's own metres) and the game (a campaign map lifted, moved and turned to its place) |
-| debug page | "Mapmaking toolbox: NPCs": each one's look and where it is now, Ground (its spot against the navmesh) and Place here (Link's spot as its data's line) |
+| event `here`, export `here()` | the NPCs spawned where Link is, `{ keys: { <npc id>: <actor key> } }`: told at each change (`system/campaign-npcs:here`), and answered to a mod that starts later. The scenes mod hears it, so a shot finds its NPC's actor: no glue of a campaign's own |
+| debug page | "NPCs": each one's look and where it is now, Ground (its spot against the navmesh) and Place here (Link's spot as its data's line) |
 
 **Names.** The copies are this submod's content, so their names are its own: the id `<GameId><k>` (`Smith0`, the k-th
 map of the NPC's day), the game name `Npc_M<word>_<GameId><k>` (`copyGameName`; the word the FNV-1a of
@@ -27,8 +28,26 @@ flags its `while` reads), the catalog (`catalog.ts`: `readNpcs`, a hider's spots
 (`names.ts`), where the NPCs are now (`present.ts`: `spotNow`, `presentNow` the copies in Link's map as the game lists
 them, `copyHere`, `whereNow`) and an NPC's voice (`voice.ts`: `speak`). The campaign's dialogs, quests, scenes and
 minigames import them as `@longshot/campaign-lib/npcs/<file>` and run them as their own; a mod that
-does names this submod and the data, items, maps and seeks libraries (what its shared files import) in its
-dependencies.
+does names this submod as an optional dependency.
+
+## Works alone / with
+
+Every sibling is optional (`"? <id> >= 0.1.0"` in `mod.toml`): the mod makes and keeps its NPCs without any of them,
+and only what reaches a missing one is off, said once in its log (`<sibling> is not here: <feature> is off`). An NPC
+that ASKS for a missing sibling is refused by name as the game starts.
+
+| Sibling | What it adds | Without it | Refused without it |
+|---|---|---|---|
+| none (truly alone) | NPCs in the game's own maps: each a copy of its look, placed and walked by the game's schedule, taken away while its day has it elsewhere; the debug page | - | - |
+| **maps** | NPCs in the campaign's own maps: spawned by the hour where the maps mod laid each map, walked between places and maps | The game's maps only; no map of the campaign's is read | An NPC with a place of its day in a map of the campaign's (a lower-case id): `<file> at day: asks for a place of its day in the campaign map "<id>" ...: the maps mod (<id>) is not in this game` |
+| **flags** | An action's `while`, a reaction's `set`, the beginning (`:start.begun`) | Every `while` reads its flag unset; a reaction sets nothing; the NPCs wait for no beginning | - |
+| **start** | The NPCs of the campaign's maps spawn once the playthrough is at its beginning | They spawn at once | - |
+| **minigames** | A hider's spots (a day's `{ "hide": "<seek>" }`); a talk that starts a round (`talk.minigame`) | No seek is read; nobody hides | An NPC whose day hides in a seek, or whose `talk` names a minigame |
+| **shops** (not a dependency: named by the data alone) | A keeper's sale (`talk.shop`), run by the shops and dialogs mods | - | An NPC whose `talk` names a shop |
+| **items**, **quests** (their events alone) | A reaction (`reacts`) to an item shown (the items mod tells it) or a carriable brought (the quests mod tells it) | No reaction to what the missing one tells | An NPC with `reacts` when neither mod is in the game |
+
+The pickups and shops mods are no longer dependencies: the mod never called them (the maps' reader reads what they
+lay, when they are there).
 
 **Docs.** [docs/npc.md](docs/npc.md): the format, field by field, Moves, what is done and not yet, and "In a campaign
 of your own" (what it needs beside it, what you replace). [docs/tutorial.md](docs/tutorial.md): an NPC from nothing.
@@ -36,6 +55,7 @@ of your own" (what it needs beside it, what you replace). [docs/tutorial.md](doc
 
 **Tests.** `Longshot.exe mod test game/mods/campaign-npcs` runs them. With the campaign beside it (`test/campaign.ts`):
 `test/npcs.test.ts`, Flame of Hope's own NPCs (skipped where the mod is alone). With no campaign: `test/alone.test.ts`.
+Each sibling absent and truly alone (`test/fixture-town`, an NPC of the game's own map): `test/siblings.test.ts`.
 With a small campaign of its own (`test/fixture`): `test/fixture.test.ts`, and `test/runtime.test.ts`, the days Flame
 of Hope does not have (joined and turned maps, a map of the game's, a day that goes on to a scheduled map, a copy the
 game refuses, a walker reacting). `test/data.test.ts`: the reader's top of a file. The NPCs' talks are the campaign's

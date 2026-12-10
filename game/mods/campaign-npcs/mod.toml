@@ -6,7 +6,8 @@
 # copy away while its NPC's day has it elsewhere, spawns the copies in the campaign's own maps by the hour, plays the
 # work sounds, and has the debug page's NPCs. Its readers (game/campaign-lib/src/npcs/: an NPC and the catalog, the copies' names, where
 # each NPC is now, its voice) are shared code: the campaign's dialogs, quests, scenes and minigames read the NPCs and
-# find their copies with them.
+# find their copies with them. It tells the NPCs spawned where Link is (its event `here`, its export `here`): the scenes
+# mod hears it. Its siblings (flags, items, maps, minigames, start) are optional: README.md, "Works alone / with".
 id = "system/campaign-npcs"
 name = "Mapmaking toolbox: NPCs"
 version = "0.1.0"
@@ -19,7 +20,8 @@ anchor = "data"
 content = "src/content.ts"
 entry = "src/main.tsx"
 permissions = ["actors.animate", "actors.read", "actors.remove", "actors.spawn", "actors.write", "audio", "content.add", "content.read", "state.read", "state.write", "storage", "ui.settings", "ui.window"]
-dependencies = ["system/campaign-flags >= 0.1.0", "system/campaign-items >= 0.1.0", "system/campaign-maps >= 0.1.0", "system/campaign-minigames >= 0.1.0", "system/campaign-pickups >= 0.1.0", "system/campaign-shops >= 0.1.0", "system/campaign-start >= 0.1.0"]
+exports = ["here"]
+dependencies = ["? system/campaign-flags >= 0.1.0", "? system/campaign-items >= 0.1.0", "? system/campaign-maps >= 0.1.0", "? system/campaign-minigames >= 0.1.0", "? system/campaign-start >= 0.1.0"]
 multiplayer = "all"
 system = { enabled = "with-mods", required = false }
 

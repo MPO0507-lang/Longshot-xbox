@@ -5,23 +5,27 @@
 import files from "longshot/files";
 import * as log from "longshot/log";
 
+import { MODS } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/mods.js";
+import { there } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/siblings.js";
 import { anchoredAtData, dataDir } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { readSeeks } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/seek.js";
 import { NPCS, checkMoves, checkSeeks, readNpcs } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/catalog.js";
 import { showRow, talkRow } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/names.js";
 import { readBegin } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/begin.js";
 import { placesOf, setPlaces, setWalkPaths, walksOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js";
-import { readMaps } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/read.js";
-import { readPickups } from "../vendor/@longshot/campaign-lib@0.1.0/dist/pickups/pickup.js";
-import { readShopsForMaps } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/shelf.js";
+import { laidIn, readMaps } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/read.js";
 import { declareNpcs } from "./declare.ts";
 
 anchoredAtData();
 // (the campaign's maps laid out as the maps submod lays them: an NPC placed in one stands where the map lies in the game)
-const maps = readMaps(readPickups(), readShopsForMaps());
-setPlaces(placesOf(maps, readBegin()?.map));
+// (each sibling is optional: what is off without it is said once here, and an NPC that asks for it is refused by name
+// as it is read. No maps mod: no map of the campaign's is read, the NPCs are placed in the game's own maps alone)
+const { pickups, shops } = laidIn();
+const maps = there(MODS.maps, "an NPC in a map of the campaign's") ? readMaps(pickups, shops) : [];
+// (the start is asked only for the map the maps are laid out from: with no map read, it is not read here)
+setPlaces(placesOf(maps, maps.length ? readBegin()?.map : undefined));
 setWalkPaths(walksOf(maps));
-const seeks = readSeeks();
+const seeks = there(MODS.minigames, "an NPC hiding in a seek") ? readSeeks() : [];
 const npcs = readNpcs({ seeks });
 checkSeeks(seeks, npcs);
 // (an NPC the runtime moves between places walks there: never a jump)
@@ -40,4 +44,4 @@ const shows = Object.fromEntries(
     .map((id) => [id, showRow(id)] as const),
 );
 const copies = declareNpcs(npcs, talks, shows);
-log.info(`Mapmaking toolbox: NPCs: ${npcs.length} NPCs, ${Object.values(copies).reduce((n, m) => n + Object.keys(m).length, 0)} copies placed, ${Object.keys(talks).length} talking through their dialogs, ${Object.keys(shows).length} answering an item shown`);
+log.info(`npcs: ${npcs.length} NPCs, ${Object.values(copies).reduce((n, m) => n + Object.keys(m).length, 0)} copies placed, ${Object.keys(talks).length} talking through their dialogs, ${Object.keys(shows).length} answering an item shown`);

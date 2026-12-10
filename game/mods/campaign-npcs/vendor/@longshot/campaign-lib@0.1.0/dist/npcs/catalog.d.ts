@@ -1,3 +1,4 @@
+import { At } from "../data/read.js";
 import { type Npc } from "./npc.js";
 import { type Seek } from "../minigames/seek.js";
 /** The folder of the campaign's NPCs, in its data folder (`dataDir(NPCS)` reads it). */
@@ -19,8 +20,16 @@ type Known = {
 export declare function readNpcs(known: Known, read?: (file: string) => string): Npc[];
 /** The same, spread over frames (`tick` awaited between files: the runtime's start, a few ms a frame at most). */
 export declare function readNpcsSpread(known: Known, read: (file: string) => string, tick: () => Promise<void>): Promise<Npc[]>;
+/** A hider's day with its seek's spots: one action a spot (at the day's start, the last of the day: it wins over its
+ *  own place while held), each held while its spot's flag is set (the seek's runtime sets the one picked for it). */
+export declare function hiding(npc: Npc, seeks: readonly Seek[], at: At): Npc;
 /** Each seek's hiders are NPCs that hide in it. */
 export declare function checkSeeks(seeks: readonly Seek[], npcs: readonly Npc[]): void;
+/** What an NPC asks of the sibling mods, each refused by name when that mod is not in the game (../data/siblings.ts),
+ *  whoever reads the NPCs: a place of its day in one of the campaign's maps (the maps mod makes them; a day in the
+ *  game's own maps needs no mod), a talk that sells (the shops mod) or starts a round (the minigames mod), a reaction
+ *  to an item shown (the items mod tells the show) or to a carriable brought (the quests mod tells it: either will do). */
+export declare function asks(npc: Npc, at: At): void;
 /** Whether an NPC's copy in a campaign map is placed there with its day as the game's schedule (declare.ts), as in the
  *  game's own maps: every action of its day there is one a schedule says (a place gone to, its way, its animation; a
  *  path walked). Not when one is held by a flag (`while`: the story's states, a hider's spots, which content.schedule

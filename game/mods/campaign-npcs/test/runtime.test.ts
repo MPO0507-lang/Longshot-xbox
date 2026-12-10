@@ -17,6 +17,17 @@ import { startCampaignNpcs } from "../src/present.ts";
 import { fromGame, toGame } from "../src/spots.ts";
 import { type Walking, lacks, step } from "../src/walks.ts";
 
+// (what the fixture's NPCs ask of the sibling mods, each stood in where the test has not: a hider's seek is the
+// minigames mod's, a place in a campaign map the maps mod's, a keeper's sale the shops mod's, a show the items mod's)
+function standIns(game: FakeGame): void {
+  const maps = { laid: () => null, music: () => false };
+  for (const [name, exports] of [["minigames", {}], ["maps", maps], ["shops", {}], ["items", {}]] as const) {
+    const id = `magicbean/flame-of-hope.${name}`;
+    if (!game.mod(id)) game.fakeMod(id, { exports: exports as never });
+  }
+}
+
+
 function made(game: FakeGame) {
   if (!game.content) throw new Error("no content stage: the mod's content module did not run");
   return game.content;
@@ -33,6 +44,7 @@ async function begin(game: FakeGame): Promise<{ flag(id: string, value: number):
   const kept: { [name: string]: number } = {};
   const flags = game.fakeMod(FLAGS, { exports: { all: () => ({ ...kept }), set: (name: string, value: number) => ((kept[name] = value), true) } });
   const items = game.fakeMod(ITEMS);
+  standIns(game);
   game.addMod("test/fixture");
   await game.start();
   for (let n = 0; n < 240 && !said(game).includes("npcs: started"); n++) await game.frames(1);

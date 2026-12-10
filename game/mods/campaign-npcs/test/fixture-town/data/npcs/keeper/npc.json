@@ -1,0 +1,12 @@
+{
+  "format": "npc/2",
+  "x-fixture": "Made up for the tests: a villager whose day is in a map of the game's own, placed there by the game's schedule.",
+  "id": "keeper",
+  "name": "The Keeper",
+  "look": "Npc_Zora_002",
+  "age": "child",
+  "day": [
+    { "at": "8:00", "map": "TestVillage", "go": [4, 0, 10], "face": 90 },
+    { "at": "20:00", "map": "TestVillage", "go": [0, 0, 2] }
+  ]
+}
