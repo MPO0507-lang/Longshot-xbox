@@ -4,8 +4,20 @@
 
 import type { FakeGame, Tests } from "longshot/testing";
 
+// (what the fixture's NPCs ask of the sibling mods, each stood in where the test has not: a hider's seek is the
+// minigames mod's, a place in a campaign map the maps mod's, a keeper's sale the shops mod's, a show the items mod's)
+function standIns(game: FakeGame): void {
+  const maps = { laid: () => null, music: () => false };
+  for (const [name, exports] of [["minigames", {}], ["maps", maps], ["shops", {}], ["items", {}]] as const) {
+    const id = `magicbean/flame-of-hope.${name}`;
+    if (!game.mod(id)) game.fakeMod(id, { exports: exports as never });
+  }
+}
+
+
 export default {
   "with a small campaign of its own, it reads that campaign's data and starts": async (game: FakeGame, assert) => {
+    standIns(game);
     game.addMod("test/fixture");
     await game.start();
     for (let n = 0; n < 240 && !game.logs.some((l) => /started$/.test(l.text)); n++) await game.frames(1);

@@ -13,6 +13,17 @@ import { anyByItself } from "../src/by-itself.ts";
 import { TRIES, broughtTo, lostBelow } from "../src/carry.ts";
 import { ARCHIVES, inLanguage } from "../src/declare.ts";
 
+// (what the fixture's NPCs ask of the sibling mods, each stood in where the test has not: a hider's seek is the
+// minigames mod's, a place in a campaign map the maps mod's, a keeper's sale the shops mod's, a show the items mod's)
+function standIns(game: FakeGame): void {
+  const maps = { laid: () => null, music: () => false };
+  for (const [name, exports] of [["minigames", {}], ["maps", maps], ["shops", {}], ["items", {}]] as const) {
+    const id = `magicbean/flame-of-hope.${name}`;
+    if (!game.mod(id)) game.fakeMod(id, { exports: exports as never });
+  }
+}
+
+
 const FLAGS = "system/campaign-flags";
 const MAPS = "system/campaign-maps";
 const said = (game: FakeGame) => game.logs.map((l) => l.text);
@@ -24,6 +35,7 @@ async function begin(game: FakeGame, fixture: string, start: { [name: string]: n
   const flags: { [name: string]: number } = { ...start };
   const mod = game.fakeMod(FLAGS, { exports: { all: () => ({ ...flags }), set: (name: string, value: number) => ((flags[name] = value), true) } });
   game.fakeMod(MAPS, { exports: { laid: () => ({ places: [], grounds: [] }), music: () => false } });
+  standIns(game);
   game.addMod(fixture);
   await game.start();
   for (let n = 0; n < 240 && !said(game).some((l) => /; started$/.test(l)); n++) await game.frames(1);

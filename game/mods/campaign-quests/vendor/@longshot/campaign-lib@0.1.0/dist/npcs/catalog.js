@@ -1,5 +1,7 @@
 import files from "../data/files.js";
+import { MODS } from "../data/mods.js";
 import { At, assetFiles, dataDir, parsed } from "../data/read.js";
+import { inGame, missing, wants } from "../data/siblings.js";
 import { gameId } from "../items/catalog.js";
 import { mapsOf, readNpcFile } from "./npc.js";
 import { hideFlag } from "../minigames/seek.js";
@@ -21,9 +23,10 @@ export async function readNpcsSpread(known, read, tick) {
     await tick();
     return checked(out, known);
 }
-function hiding(npc, seeks, at) {
+export function hiding(npc, seeks, at) {
     if (!npc.hide)
         return npc;
+    wants(at.field("day"), MODS.minigames, `a day that hides in the seek "${npc.hide}"`);
     const s = seeks.find((x) => x.id === npc.hide);
     if (!s)
         return at.field("day").fail(`hides in "${npc.hide}": no such seek in data/seeks`);
@@ -43,6 +46,20 @@ export function checkSeeks(seeks, npcs) {
         });
     }
 }
+export function asks(npc, at) {
+    const inOwn = npc.day.findIndex((a) => campaignMap(a.map));
+    if (inOwn >= 0)
+        wants(at.field("day"), MODS.maps, `a place of its day in the campaign map "${npc.day[inOwn].map}" (a day in the game's own maps, KakarikoVillage, needs no maps mod)`);
+    if (npc.talk?.shop)
+        wants(at.field("talk").field("shop"), MODS.shops, `a talk that sells the shop "${npc.talk.shop}"`);
+    if (npc.talk?.minigame)
+        wants(at.field("talk").field("minigame"), MODS.minigames, `a talk that starts the minigame "${npc.talk.minigame}"`);
+    (npc.reacts ?? []).forEach((r, i) => {
+        const to = at.field("reacts").index(i).field("to");
+        if (!inGame(MODS.items) && !inGame(MODS.quests))
+            to.fail(`${missing(MODS.items, `a reaction to "${r.to}" shown or brought`)}, nor the quests mod (${MODS.quests}), which tells a carriable brought`);
+    });
+}
 function checked(read, known) {
     const ids = new Map();
     for (const { file, npc } of read) {
@@ -50,6 +67,7 @@ function checked(read, known) {
         if (other)
             new At(file).field("id").fail(`the id "${npc.id}" is ${other}'s too`);
         ids.set(npc.id, file);
+        asks(npc, new At(file));
         const t = npc.talk;
         if (t?.shop && known.shops && !known.shops.some((s) => s.id === t.shop))
             new At(file).field("talk").field("shop").fail(`no shop "${t.shop}" in data/shops`);
