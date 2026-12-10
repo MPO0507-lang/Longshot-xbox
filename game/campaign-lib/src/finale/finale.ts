@@ -1,17 +1,20 @@
 // (shared code of the finale submod, system/campaign-finale: the campaign's tests and a later title screen
 // read the finale with it, docs/modding/mods-together.md#shared-source)
-// The finale structure, "flame.finale/1" (game/mods/campaign-finale/docs/finale.md): the campaign's ending. The Flame Altar (where it stands,
-// the game's objects it is made of, its flags), its lore (the story the title screen can tell), and the credits that
-// roll once the altar is kindled: who made the campaign, page by page.
+// The finale structure, "flame.finale/2" (game/mods/campaign-finale/docs/finale.md): the campaign's ending. The campaign flag the
+// credits wait for (`when`: any flag the campaign's story sets at its end), and the credits that roll once it is set:
+// who made the campaign, page by page, in the file's own colours (`style`).
+// Version 1 also held one campaign's altar (its map, place, flags, look and lore), which no code read: a version 1
+// file reads still, its `altar.kindled` made `when` and the rest left out (`fromV1`).
 
 import files from "../data/files.ts";
 
-import { At, GAME_NAME, ID, type Json, type Localized, type Versions, assetFiles, dataDir, list, localized, number, object, optional, readFile, text, parsed } from "../data/read.ts";
-
-type Point = readonly [number, number, number];
+import { At, ID, type Json, type Localized, type Versions, assetFiles, dataDir, list, localized, number, object, optional, readFile, text, parsed } from "../data/read.ts";
 
 /** A campaign flag's id (no ":"). */
 const FLAG_ID = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+
+/** A colour: `#rrggbb`, or `#rrggbbaa` with its opacity. */
+const COLOUR = /^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/;
 
 export type CreditsPage = {
   /** The page's heading ("Made by"). */
@@ -20,35 +23,29 @@ export type CreditsPage = {
   readonly lines: readonly Localized[];
 };
 
+/** The credits' colours: a page's heading, its lines, the box behind them. */
+/** A colour as the file writes it. */
+export type Colour = `#${string}`;
+
+export type CreditsStyle = { readonly title: Colour; readonly line: Colour; readonly box: Colour };
+
+/** The colours of credits that name none. */
+export const STYLE: CreditsStyle = { title: "#ffb347", line: "#ffffff", box: "#000000c8" };
+
 export type Finale = {
   readonly id: string;
-  /** The campaign map the altar stands in. */
-  readonly map: string;
-  readonly altar: {
-    /** Its brazier, the map's own metres (as an NPC's go). */
-    readonly at: Point;
-    /** Set once its flame burns (the scene's shot sets it), and once the kindling is over (the scene's seen flag). */
-    readonly lit: string;
-    readonly kindled: string;
-    /** What it is made of, the game's own by name: its brazier cold and lit, the grass round it, its stone's texture. */
-    readonly look: { readonly cold: string; readonly lit: string; readonly grass: string; readonly stone: string };
-  };
-  /** Its story, as a title screen tells it. */
-  readonly lore: { readonly title: Localized; readonly text: Localized };
+  /** The campaign flag the credits wait for: set by the campaign's story at its end. */
+  readonly when: string;
   readonly credits: {
-    /** Seconds after the kindling it starts, and each page's seconds. */
+    /** Seconds after `when` is set it starts, and each page's seconds. */
     readonly after: number;
     readonly page: number;
     /** Set once they have rolled to their end: they roll once. */
     readonly seen: string;
     readonly pages: readonly CreditsPage[];
+    readonly style: CreditsStyle;
   };
 };
-
-function readPoint(v: Json, at: At): Point {
-  const l = list(v, at, { min: 3, max: 3 }).map((x, i) => number(x, at.index(i), { min: -10000, max: 10000 }));
-  return [l[0], l[1], l[2]];
-}
 
 const flag = (v: Json | undefined, at: At): string => text(v, at, { pattern: FLAG_ID });
 
@@ -60,39 +57,38 @@ function readPage(v: Json, at: At): CreditsPage {
   };
 }
 
+function readStyle(v: Json, at: At): CreditsStyle {
+  const o = object(v, at, ["title", "line", "box"]);
+  const colour = (k: keyof CreditsStyle) => optional(o, k, at, (x, a) => text(x, a, { pattern: COLOUR }) as Colour) ?? STYLE[k];
+  return { title: colour("title"), line: colour("line"), box: colour("box") };
+}
+
 function readFinaleObject(o: { readonly [key: string]: Json }, at: At): Finale {
-  object(o, at, ["format", "id", "map", "altar", "lore", "credits"]);
-  const a = object(o.altar, at.field("altar"), ["at", "lit", "kindled", "look"]);
-  const aAt = at.field("altar");
-  const look = object(a.look, aAt.field("look"), ["cold", "lit", "grass", "stone"]);
-  const name = (k: string) => text(look[k], aAt.field("look").field(k), { pattern: GAME_NAME });
-  const altar = {
-    at: readPoint(a.at, aAt.field("at")),
-    lit: flag(a.lit, aAt.field("lit")),
-    kindled: flag(a.kindled, aAt.field("kindled")),
-    look: { cold: name("cold"), lit: name("lit"), grass: name("grass"), stone: name("stone") },
-  };
-  if (altar.lit === altar.kindled) aAt.field("kindled").fail("is its lit flag: the credits would roll as it catches");
-  const l = object(o.lore, at.field("lore"), ["title", "text"]);
-  const c = object(o.credits, at.field("credits"), ["after", "page", "seen", "pages"]);
+  object(o, at, ["format", "id", "when", "credits"]);
+  const when = flag(o.when, at.field("when"));
+  const c = object(o.credits, at.field("credits"), ["after", "page", "seen", "pages", "style"]);
   const cAt = at.field("credits");
   const credits = {
     after: optional(c, "after", cAt, (x, a2) => number(x, a2, { min: 0, max: 30 })) ?? 1,
     page: optional(c, "page", cAt, (x, a2) => number(x, a2, { min: 1, max: 20 })) ?? 5,
     seen: flag(c.seen, cAt.field("seen")),
     pages: list(c.pages, cAt.field("pages"), { min: 1, max: 20 }).map((p, i) => readPage(p, cAt.field("pages").index(i))),
+    style: optional(c, "style", cAt, readStyle) ?? STYLE,
   };
-  if (credits.seen === altar.lit || credits.seen === altar.kindled) cAt.field("seen").fail("is one of the altar's flags");
-  return {
-    id: text(o.id, at.field("id"), { pattern: ID, max: 32 }),
-    map: text(o.map, at.field("map"), { pattern: ID, max: 32 }),
-    altar,
-    lore: { title: localized(l.title, at.field("lore").field("title")), text: localized(l.text, at.field("lore").field("text")) },
-    credits,
-  };
+  if (credits.seen === when) cAt.field("seen").fail("is the flag the credits wait for (`when`): they would never roll");
+  return { id: text(o.id, at.field("id"), { pattern: ID, max: 32 }), when, credits };
 }
 
-export const FINALE: Versions<Finale> = { structure: "finale", current: 1, migrate: {}, read: readFinaleObject };
+/** A version 1 file as version 2: the flag its credits waited for (`altar.kindled`) is `when`; the altar's map, place,
+ *  lit flag and look, and its lore, are left out (one campaign's, read by no code: they belong with that campaign's map
+ *  and characters). */
+function fromV1(o: { readonly [key: string]: Json }): { readonly [key: string]: Json } {
+  const { map: _map, altar, lore: _lore, ...rest } = o;
+  const kindled = altar !== null && typeof altar === "object" && !Array.isArray(altar) ? (altar as { readonly [key: string]: Json }).kindled : undefined;
+  return kindled === undefined ? rest : { ...rest, when: kindled };
+}
+
+export const FINALE: Versions<Finale> = { structure: "finale", current: 2, migrate: { 1: fromV1 }, read: readFinaleObject };
 
 export function readFinaleFile(file: string, value: Json): Finale {
   return readFile(FINALE, file, value);
