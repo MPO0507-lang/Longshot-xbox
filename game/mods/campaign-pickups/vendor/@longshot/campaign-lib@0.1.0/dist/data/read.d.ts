@@ -106,6 +106,11 @@ export declare const settingsFile: () => string;
 /** The settings' file read (its text), and the campaign's prefix set from it; `null`: the campaign has no such file.
  *  The file's own format is written as any other's: bare, with the toolbox's word, or with the prefix it gives. */
 export declare function readSettings(textOf: string | null): CampaignSettings;
+/** The settings read where they can be, when they are not yet: at the content stage (a read at the call), and with
+ *  no campaign (none to read: no prefix of its own). A mod's entry cannot read at the call: its `loadData` reads them
+ *  with its data (load.ts), and until then any prefix is taken. `readFile` asks this itself; a reader that checks its
+ *  format by hand (format.ts `formatRefused`) calls it first. */
+export declare function settingsRead(): void;
 /** A data file of a structure: its `format` read, brought to the current version, then read. Its top may also name its
  *  JSON Schema (`$schema`), which no structure reads. */
 export declare function readFile<T>(versions: Versions<T>, file: string, value: Json): T;
