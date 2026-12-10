@@ -325,7 +325,11 @@ fn the_switch_decides_the_callbacks() {
     table.sort_unstable();
     check.sort_unstable();
     assert_eq!(table, check);
-    assert_eq!(check, ["animation.bones", "animation.curves"], "check mode installs no compare of an unwired piece");
+    assert_eq!(
+        check,
+        ["animation.bones", "animation.curves", "animation.poseSumB", "animation.poseSumBEnd"],
+        "check mode observes the wired pose sum"
+    );
 }
 
 #[test]
