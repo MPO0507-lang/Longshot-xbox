@@ -680,7 +680,9 @@ the talk ends as it starts (the Talk prompt shows, and pressing it does nothing)
   path)`), and **`keepTalk: true`** makes it a refusal at the start instead (`plan.patrol`, naming the places): for a
   mod that must never leave a character mute.
 - **A talk of yours answers everywhere**: with [`changeActor`'s `talk`](#the-talk-of-a-game-character) for the same
-  character (or a copy's own `talk`) the game's talk is not what plays, and nothing is said or refused.
+  character (or a copy's own `talk`) the game's talk is not what plays, and nothing is said or refused. That holds for
+  a talk whose event does not ask which action the character is at: a row that starts one of the game's own talks that
+  do ask (another villager's, say) answers only at the actions it has a case for, and is not checked.
 - This is read from the character's schedule, not from its talk's event: a talk that does not ask the action answers
   everywhere whatever the numbers, and one that leaves out an action of its own day (a character asleep at home) is
   silent there as it is in the game. A character the game gives no talk, or no day in the states it talks in, is not
