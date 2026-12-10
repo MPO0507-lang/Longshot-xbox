@@ -46,9 +46,10 @@ is merged); an older one shows a frozen list: update and build again.
 
 1. Click **Add mods**. The first time, the launcher asks which sources to use: Longshot Mods is always on, and
    **GameBanana** is your choice (change it later in **Manage repositories**).
-2. Find a mod under **Discover mods** (or **Search mods**) and click **Install**. Nothing else needs installing: a mod
-   released as a git commit on GitHub, GitLab, Codeberg or git.magicbean.dev is downloaded as its host's archive of
-   the commit. A rare one that its host's archive can't give (another host, or files kept with Git LFS) needs
+2. Find a mod under **Discover mods** (or **Search mods**) and click **Install**. A mod released as a package
+   (`.lsmod`), or as a git commit on GitHub, GitLab, Codeberg or git.magicbean.dev, installs with nothing else on your
+   PC: the builder downloads the package, or the host's archive of the commit. A git release on another host, or one
+   whose host's archive isn't the commit's files (files kept with Git LFS, say) and that has no package, needs
    [Git](https://git-scm.com) on your PC.
 
 Mods from a repository stay up to date: when a new version is out, the mod offers **Update to** that version.
@@ -60,7 +61,8 @@ Some authors share their mods in a **repository** of their own instead. Add one 
 1. Click **Add mods**, then **Manage repositories**.
 2. Paste the repository's address. A signed repository (a list of mods) shows what it holds and its signing key: check
    the key with the repository's owner, then add it. A single mod's git address has no key: you trust its author and
-   that address.
+   that address. Adding a git address (one ending in `.git`, or a repository's page) needs
+   [Git](https://git-scm.com) on your PC, to read its tags; a repository's `https://.../longshot-repo.json` doesn't.
 3. Its mods appear under **Discover mods** beside Longshot Mods'.
 
 ### Switch, order and remove

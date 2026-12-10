@@ -1,11 +1,14 @@
 //! A git release fetched without git: the `.tar.gz` of the commit that its host serves (GitHub, GitLab, Codeberg,
-//! Forgejo), downloaded like a package and unpacked into a folder, so a player needs no git to install a mod released
-//! as a commit. Nothing is trusted for it: the install checks the files' content hash against the release's, as for
-//! any fetch, and goes on to git when the archive is not the commit's files (a repository whose `.gitattributes`
-//! leaves files out of archives or rewrites them, Git LFS files) or the host serves none.
+//! Forgejo), downloaded like a package and read in memory, so a player needs no git to install a mod released as a
+//! commit. Nothing is trusted for it: the install checks the files' content hash against the release's, as for any
+//! fetch, and goes on to git when the archive is not the commit's files (a repository whose `.gitattributes` leaves
+//! files out of archives or rewrites them, Git LFS files) or the host serves none.
+//!
+//! Nothing of the archive is written to disk: [`read`] keeps the mod folder's shipped files, as
+//! [`crate::sources::read_folder`] would read them from a git checkout, and reads the rest of the archive past, within
+//! a limit of bytes unpacked and of entries, watching the caller's cancel flag.
 
 use std::io::Read;
-use std::path::{Path, PathBuf};
 
 use crate::ops::OpError;
 use crate::sources::MOD_MAX;
@@ -35,10 +38,10 @@ fn host(name: &str) -> Option<Host> {
 /// archives are known (`None`: fetch it with git).
 #[must_use]
 pub fn url(git_url: &str, commit: &str) -> Option<String> {
-    let hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
-    if !(commit.len() == 40 || commit.len() == 64) || !commit.chars().all(hex) {
+    if !crate::repo::commit_ok(commit) {
         return None;
     }
+    let commit = commit.to_ascii_lowercase();
     if !crate::net::https_ok(git_url) {
         return None;
     }
@@ -71,28 +74,75 @@ pub fn url(git_url: &str, commit: &str) -> Option<String> {
     }
 }
 
+/// The most bytes [`read`] unpacks from one archive, the files it leaves out included: the whole repository is in
+/// it, the mod's folder at most [`MOD_MAX`] of it.
+pub const UNPACKED_MAX: u64 = 2 * MOD_MAX;
+
+/// The most entries (files, folders, links) [`read`] reads from one archive.
+pub const ENTRIES_MAX: usize = 200_000;
+
+/// A name every system writes as it is: no control character, none of `"<>|?*`, no part ending in a space or a dot
+/// (Windows drops them, so `a.ts.` would be `a.ts`), at most 4096 bytes (`build_tools::paths::member_ok`'s rule).
+fn portable(rel: &str) -> bool {
+    rel.len() <= 4096
+        && !rel.bytes().any(|b| b < 0x20 || b"\"<>|?*".contains(&b))
+        && !rel.split('/').any(|c| c.ends_with(' ') || c.ends_with('.'))
+}
+
 fn bad(why: impl std::fmt::Display) -> OpError {
     OpError::new("failed", format!("not an archive of the commit: {why}"))
 }
 
-/// The `.tar.gz` `bytes` unpacked into `into` (a new folder); the folder that holds the commit's files (the archive's
-/// one top folder). Files and folders only, each named inside it ([`build_core::fsx::relative_ok`]), at most
-/// [`MOD_MAX`] bytes together; a symbolic link is written as a file holding its target, as git checks one out with
-/// `core.symlinks` off; dot files and folders are left out (no mod ships one).
-pub fn unpack(bytes: &[u8], into: &Path) -> Result<PathBuf, OpError> {
-    let io = |e: std::io::Error| bad(e);
-    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
+/// The unpacked stream, cut off past [`UNPACKED_MAX`] bytes, and given up when the caller cancels.
+struct Bounded<'a, R> {
+    inner: R,
+    read: u64,
+    cancelled: &'a dyn Fn() -> bool,
+}
+
+impl<R: Read> Read for Bounded<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if (self.cancelled)() {
+            return Err(std::io::Error::other("cancelled"));
+        }
+        let n = self.inner.read(buf)?;
+        self.read += n as u64;
+        if self.read > UNPACKED_MAX {
+            return Err(std::io::Error::other(format!("more than {UNPACKED_MAX} bytes unpacked")));
+        }
+        Ok(n)
+    }
+}
+
+/// The shipped files of the mod at `path` (`None`: the root) in the commit the `.tar.gz` `bytes` holds, read as
+/// [`crate::sources::read_folder`] reads a checkout: [`crate::files::ships`] from the mod's folder, a link as a file
+/// holding its target (git's checkout with `core.symlinks` off), sorted. Refused: an archive without exactly one top
+/// folder, a name that leaves it, one of the mod's names no system can write as it is
+/// ([`portable`]) or met twice (a case apart included), anything but files, folders and links in the
+/// mod, more than [`MOD_MAX`] bytes or [`crate::files::FILES_MAX`] files in the mod, more than [`UNPACKED_MAX`]
+/// unpacked or [`ENTRIES_MAX`] entries in all. `cancelled` when the caller cancels.
+pub fn read(bytes: &[u8], path: Option<&str>, cancelled: &dyn Fn() -> bool) -> Result<Vec<(String, Vec<u8>)>, OpError> {
+    // (the cancel is told by the flag itself: the tar reader may wrap the stream's error in one of its own)
+    let io = |e: std::io::Error| if cancelled() { OpError::new("cancelled", "cancelled") } else { bad(e) };
+    let stream = Bounded { inner: flate2::read::GzDecoder::new(bytes), read: 0, cancelled };
+    let mut tar = tar::Archive::new(stream);
     let mut top: Option<String> = None;
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
     let mut total = 0u64;
-    for entry in tar.entries().map_err(io)? {
+    for (n, entry) in tar.entries().map_err(io)?.enumerate() {
+        if n >= ENTRIES_MAX {
+            return Err(bad(format!("more than {ENTRIES_MAX} entries")));
+        }
         let mut entry = entry.map_err(io)?;
         let kind = entry.header().entry_type();
         if matches!(kind, tar::EntryType::XGlobalHeader | tar::EntryType::XHeader) {
             continue;
         }
-        let name = String::from_utf8(entry.path_bytes().into_owned()).map_err(|_| bad("a name that is not UTF-8"))?;
+        let raw = entry.path_bytes().into_owned();
+        let name = String::from_utf8_lossy(&raw);
         let name = name.trim_end_matches('/');
-        let (first, rel) = name.split_once('/').unwrap_or((name, ""));
+        let (first, rest) = name.split_once('/').unwrap_or((name, ""));
         if !build_core::fsx::relative_ok(first) {
             return Err(bad(format!("an entry named {name}")));
         }
@@ -101,51 +151,63 @@ pub fn unpack(bytes: &[u8], into: &Path) -> Result<PathBuf, OpError> {
             Some(_) => {}
             None => top = Some(first.to_owned()),
         }
-        if rel.is_empty() {
+        if rest.is_empty() {
             continue;
         }
-        if !build_core::fsx::relative_ok(rel) || rel.split('/').count() > crate::files::DEPTH_MAX {
+        if !build_core::fsx::relative_ok(rest) {
             return Err(bad(format!("an entry named {name}")));
         }
-        if rel.split('/').any(|p| p.starts_with('.')) {
+        // (the mod's own name for it; what is outside the mod's folder is read past)
+        let rel = match path {
+            None => rest,
+            Some(p) => match rest.strip_prefix(p).and_then(|r| r.strip_prefix('/')) {
+                Some(r) => r,
+                None => continue,
+            },
+        };
+        if kind == tar::EntryType::Directory || !crate::files::ships(rel) {
             continue;
         }
-        let path = into.join(first).join(rel);
+        if std::str::from_utf8(&raw).is_err() {
+            return Err(bad(format!("{name}: a name that is not UTF-8")));
+        }
+        if !portable(rel) || rel.split('/').count() > crate::files::DEPTH_MAX + 1 {
+            return Err(bad(format!("{rel}: a name a mod can't have")));
+        }
+        if !seen.insert(rel.to_lowercase()) {
+            return Err(bad(format!("{rel}: two entries of one name")));
+        }
+        if files.len() >= crate::files::FILES_MAX {
+            return Err(bad(format!("more than {} files", crate::files::FILES_MAX)));
+        }
         let data = match kind {
-            tar::EntryType::Directory => {
-                std::fs::create_dir_all(&path).map_err(io)?;
-                continue;
-            }
             tar::EntryType::Regular | tar::EntryType::Continuous => {
                 let mut b = Vec::new();
                 (&mut entry).take(MOD_MAX.saturating_sub(total).saturating_add(1)).read_to_end(&mut b).map_err(io)?;
                 b
             }
             tar::EntryType::Symlink => {
-                let target = entry.link_name_bytes().ok_or_else(|| bad(format!("{name}: a link with no target")))?;
+                let target = entry.link_name_bytes().ok_or_else(|| bad(format!("{rel}: a link with no target")))?;
                 target.into_owned()
             }
-            _ => return Err(bad(format!("{name}: neither a file nor a folder"))),
+            _ => return Err(bad(format!("{rel}: neither a file, a folder nor a link"))),
         };
         total = total.saturating_add(data.len() as u64);
         if total > MOD_MAX {
-            return Err(OpError::new("failed", format!("the archive holds more than {MOD_MAX} bytes")));
+            return Err(OpError::new("failed", format!("the mod in the archive holds more than {MOD_MAX} bytes")));
         }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(io)?;
-        }
-        std::fs::write(&path, data).map_err(io)?;
+        files.push((rel.to_owned(), data));
     }
-    let top = top.ok_or_else(|| bad("it is empty"))?;
-    let dir = into.join(top);
-    std::fs::create_dir_all(&dir).map_err(io)?;
-    Ok(dir)
+    if top.is_none() {
+        return Err(bad("it is empty"));
+    }
+    files.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    Ok(files)
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{unpack, url};
-    use crate::testing::Scratch;
+    use super::{read, url};
 
     /// A `.tar.gz` of `entries` (a name; `Some` a file's bytes, `None` a folder), as a host's archive lays one out.
     pub(crate) fn targz(entries: &[(&str, Option<&[u8]>)]) -> Vec<u8> {
@@ -209,20 +271,35 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn an_archive_unpacks_its_top_folder_and_refuses_what_leaves_it() {
-        let s = Scratch::new("archive-unpack");
-        let ok = targz(&[
-            ("r-1/", None),
-            ("r-1/mod.toml", Some(b"id = 1")),
-            ("r-1/src/main.ts", Some(b"x")),
-            ("r-1/.github/ci.yml", Some(b"y")),
-        ]);
-        let top = unpack(&ok, &s.path().join("a")).unwrap();
-        assert_eq!(top, s.path().join("a").join("r-1"));
-        assert_eq!(std::fs::read(top.join("src/main.ts")).unwrap(), b"x");
-        assert!(!top.join(".github").exists(), "dot folders left out");
+    fn names(files: &[(String, Vec<u8>)]) -> Vec<&str> {
+        files.iter().map(|(n, _)| n.as_str()).collect()
+    }
 
+    #[test]
+    fn the_mods_files_are_read_from_its_folder_as_a_checkout_ships_them() {
+        let never = &|| false;
+        let tgz = targz(&[
+            ("r-1/", None),
+            ("r-1/mod.toml", Some(b"root")),
+            ("r-1/src/main.ts", Some(b"x")),
+            ("r-1/src/main.test.ts", Some(b"t")),
+            ("r-1/.github/ci.yml", Some(b"y")),
+            ("r-1/.mod/mod.toml", Some(b"dot")),
+            ("r-1/.mod/assets/a.png", Some(b"p")),
+            ("r-1/sub/mod.toml", Some(b"sub")),
+        ]);
+        let root = read(&tgz, None, never).unwrap();
+        assert_eq!(names(&root), ["mod.toml", "src/main.ts", "sub/mod.toml"], "dot folders and tests left out");
+        assert_eq!(root[1].1, b"x");
+        // (a release whose folder is a dot folder: the rules apply from inside it, as read_folder's)
+        let dot = read(&tgz, Some(".mod"), never).unwrap();
+        assert_eq!(names(&dot), ["assets/a.png", "mod.toml"]);
+        assert_eq!(names(&read(&tgz, Some("sub"), never).unwrap()), ["mod.toml"]);
+    }
+
+    #[test]
+    fn an_archive_is_refused_for_what_leaves_it_aliases_or_exceeds_it() {
+        let never = &|| false;
         // (the tar crate's builder refuses `..` itself: the name is written into the header by hand)
         let mut h = tar::Header::new_gnu();
         h.set_entry_type(tar::EntryType::Regular);
@@ -235,12 +312,38 @@ pub(crate) mod tests {
         raw.extend_from_slice(&[0; 1024]);
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         std::io::Write::write_all(&mut gz, &raw).unwrap();
-        let out = s.path().join("b");
-        assert!(unpack(&gz.finish().unwrap(), &out).is_err());
-        assert!(!s.path().join("evil").exists() && !out.join("evil").exists());
+        assert!(read(&gz.finish().unwrap(), None, never).is_err(), "..");
 
-        let two = targz(&[("a/mod.toml", Some(b"1")), ("b/mod.toml", Some(b"2"))]);
-        assert!(unpack(&two, &s.path().join("c")).is_err(), "two top folders");
-        assert!(unpack(b"not gzip", &s.path().join("d")).is_err());
+        for (why, entries) in [
+            ("two top folders", vec![("a/mod.toml", &b"1"[..]), ("b/mod.toml", b"2")]),
+            ("a trailing dot", vec![("r/README.md", b"1"), ("r/README.md.", b"2")]),
+            ("one name in two cases", vec![("r/Mod.ts", b"1"), ("r/mod.ts", b"2")]),
+            ("twice", vec![("r/a.ts", b"1"), ("r/a.ts", b"2")]),
+        ] {
+            let e: Vec<(&str, Option<&[u8]>)> = entries.iter().map(|(n, b)| (*n, Some(*b))).collect();
+            assert!(read(&targz(&e), None, never).is_err(), "{why}");
+        }
+        assert!(read(b"not gzip", None, never).is_err());
+
+        // (a cancel stops the read and says so)
+        let e = read(&targz(&[("r/mod.toml", Some(b"1"))]), None, &|| true).unwrap_err();
+        assert_eq!(e.code, "cancelled");
+    }
+
+    #[test]
+    fn unpacked_bytes_are_bounded_before_the_hash_is_checked() {
+        // (files the mod never keeps (a dot folder) still count: zeros just past UNPACKED_MAX, refused before the end)
+        let zeros = vec![0u8; 64 << 20];
+        let mut b = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        for i in 0..(super::UNPACKED_MAX / zeros.len() as u64 + 1) {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(tar::EntryType::Regular);
+            h.set_size(zeros.len() as u64);
+            h.set_mode(0o644);
+            b.append_data(&mut h, format!("r/.big/{i}"), &zeros[..]).unwrap();
+        }
+        let tgz = b.into_inner().unwrap().finish().unwrap();
+        let e = read(&tgz, None, &|| false).unwrap_err();
+        assert_eq!(e.code, "failed", "{}", e.text);
     }
 }

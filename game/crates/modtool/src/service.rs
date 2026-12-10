@@ -905,23 +905,22 @@ fn fetch_release(env: &Env<'_, '_>, id: &str, r: &Release) -> Result<ModBundle, 
     let mut last: Option<OpError> = None;
     let mut mismatch = None;
     let text = format!("downloading {id} {}", r.version);
+    // (an archive whose files have another hash: kept, so a listing gone stale is refreshed even when git can't run)
+    let mut archive_mismatch = None;
     if let Some(g) = &r.git
         && let Some(url) = crate::archive::url(&g.url, &g.commit)
     {
         // (the host's archive of the commit first: no git needed; one that is not the commit's files, or none, and git
         // fetches it below)
         let got = env.with_fetcher(&text, |f| -> Result<ModBundle, OpError> {
-            let res = f.net.get(&url, sources::MOD_MAX, f.watch).map_err(sources::net_error).and_then(|b| {
-                let top = crate::archive::unpack(&b, &f.scratch.join("archive"))?;
-                sources::read_folder(&g.path.as_deref().map_or_else(|| top.clone(), |p| top.join(p)))
-            });
-            let _ = std::fs::remove_dir_all(&f.scratch);
-            res
+            let bytes = f.net.get(&url, sources::MOD_MAX, f.watch).map_err(sources::net_error)?;
+            ModBundle::of(crate::archive::read(&bytes, g.path.as_deref(), f.watch.cancelled)?)
         });
         match got {
             Ok(m) if m.sha256 == r.sha256 => return Ok(m),
+            Ok(m) => archive_mismatch = Some(format!("{url} has the content hash {}", m.sha256)),
             Err(e) if e.code == "cancelled" => return Err(e),
-            _ => {}
+            Err(_) => {}
         }
     }
     if let Some(g) = &r.git {
@@ -951,6 +950,13 @@ fn fetch_release(env: &Env<'_, '_>, id: &str, r: &Release) -> Result<ModBundle, 
             Err(e) => last = Some(e),
         }
     }
+    // (the archive's mismatch only when nothing else was found: what failed after it, such as no git, said beside it)
+    let mismatch = mismatch.or_else(|| {
+        archive_mismatch.map(|a| match &last {
+            Some(e) => format!("{a} (then: {})", e.text),
+            None => a,
+        })
+    });
     match (mismatch, last) {
         (Some(m), _) => Err(OpError::new(
             "hash_mismatch",
