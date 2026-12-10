@@ -1,6 +1,6 @@
 # Scene (`flame.scene/1`)
 
-A short cutscene in one of the campaign's maps, played once when a flag of the campaign's rises there: the camera is
+A short cutscene in one of the campaign's maps or one of the game's own (`map`), played once when a flag of the campaign's rises there: the camera is
 taken from the game shot by shot (an eye and a point it looks at, cut or glided to), an NPC of the map plays one of its
 body's animation states as a shot starts, and Link is held still until the last shot is over. Bolder getting up in the
 Goron Chamber once the boulder pinning him is blown apart (`data/scenes/bolder-freed`).
@@ -79,9 +79,10 @@ in its own maps, with its own flags and NPCs.
   seam into a map joined to it stops it there. Keep him in the scene's own map.
 - The scene's NPCs and its map are not checked by this mod (its reader takes them from whoever reads the NPCs and the
   maps): a shot naming an NPC that is not spawned plays without it.
-- Words in a scene: the game's talk box is opened only by Link's A on an NPC (no API starts an event), so a scene has
-  no lines; the NPC's talk after it says them (Bolder's thanks).
-- A game map's scene (positions there are the game's, not lifted): campaign maps only.
+- Words in a scene: a scene has no lines; the NPC's talk after it says them (Bolder's thanks). Longshot can start an
+  event by its name (`game.playEvent`, an NPC's talk row among them), but no shot plays one yet.
+- A game event played, skipped or branched as part of a scene (the game's own cutscenes): not a shot yet.
+- A scene's `starts` and `seen` on a flag of the game's: campaign flags only.
 - Link walked somewhere over a shot (he is put at `link.at`, not walked there), a fade, the game's letterbox bars. A
   scene's own sounds, fire and props are a cinematic's (`cinematic`), not a shot's.
 - A state the graph only reaches through a transition (the child Goron's `Ball_To_Stand` is a node, not a state): a cut
