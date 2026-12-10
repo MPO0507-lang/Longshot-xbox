@@ -36,6 +36,8 @@ export default {
     game.fakeMod("system/campaign-maps", { exports: { laid: () => null } });
     // (and its diver hides in a seek, which asks for the minigames mod)
     game.fakeMod("system/campaign-minigames", { exports: {} });
+    // (and its quest's step is done with an NPC, which asks for the NPCs mod)
+    game.fakeMod("system/campaign-npcs", { exports: {} });
     game.addMod("test/fixture");
     await game.start();
     assert.equal(game.content?.error ?? null, null);

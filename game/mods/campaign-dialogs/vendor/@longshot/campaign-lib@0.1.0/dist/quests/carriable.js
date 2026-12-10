@@ -1,5 +1,7 @@
 import files from "../data/files.js";
 import { At, ID, assetFiles, dataDir, list, localized, number, object, optional, readFile, text, parsed } from "../data/read.js";
+import { MODS } from "../data/mods.js";
+import { wants } from "../data/siblings.js";
 const MAP = /^[a-z][a-z0-9-]{0,63}$/;
 const ACTOR = /^[A-Z][A-Za-z0-9_]{0,63}$/;
 function point(v, at, min = -10000, max = 10000) {
@@ -37,6 +39,9 @@ export function hasCarriables() {
         return false;
     }
 }
+export function carriableAsks(c, file) {
+    wants(new At(file).field("home").field("map"), MODS.maps, `a carriable's home in the campaign map "${c.home.map}"`);
+}
 export function readCarriables(read = files.textSync) {
     if (!hasCarriables())
         return [];
@@ -44,6 +49,7 @@ export function readCarriables(read = files.textSync) {
     const ids = new Map();
     for (const file of assetFiles(files.list, dataDir(CARRIABLES), "carriable")) {
         const c = readCarriableFile(file, parsed(file, read(file)));
+        carriableAsks(c, file);
         if (ids.has(c.id))
             new At(file).field("id").fail(`the id "${c.id}" is ${ids.get(c.id)}'s too`);
         ids.set(c.id, file);

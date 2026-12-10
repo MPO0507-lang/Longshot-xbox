@@ -1,5 +1,6 @@
 import files from "../data/files.js";
 import { At, assetFiles, dataDir, parsed } from "../data/read.js";
+import { wants } from "../data/siblings.js";
 import { readQuestFile } from "./quest.js";
 import { MODS } from "../data/mods.js";
 export const QUESTS = "quests";
@@ -20,6 +21,15 @@ export function readQuests(known, read = files.textSync, list = files.list) {
         ids.set(q.id, file);
         q.steps.forEach((s, i) => {
             const at = new At(file).field("steps").index(i);
+            if (s.npc !== null && /^[a-z]/.test(s.npc))
+                wants(at.field("npc"), MODS.npcs, `a step done with the NPC "${s.npc}" (a step with no npc, done by itself, needs no NPCs mod)`);
+            for (const name of Object.keys(s.needs.items))
+                if (/^[a-z]/.test(name))
+                    wants(at.field("needs").field("items").field(name), MODS.items, `the tier "${name}" (an item of the game's own, Item_Bottle, needs no items mod)`);
+            s.gives.forEach((g, k) => {
+                if (g.item && /^[a-z]/.test(g.item))
+                    wants(at.field("gives").index(k).field("item"), MODS.items, `the tier "${g.item}" (a gift of the game's own, Item_Heart, or rupees, needs no items mod)`);
+            });
             if (s.npc !== null && /^[a-z]/.test(s.npc) && !npcs.has(s.npc))
                 at.field("npc").fail(`no NPC "${s.npc}" in data/npcs`);
             for (const name of [...Object.keys(s.needs.items), ...s.gives.flatMap((g) => (g.item ? [g.item] : []))])
