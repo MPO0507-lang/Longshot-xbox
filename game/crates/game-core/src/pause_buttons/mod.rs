@@ -44,6 +44,13 @@ const BUTTON_NEW: GameFn = GameFn(0x80f9_9390);
 const BUTTON_INIT: GameFn = GameFn(0x8045_c6c0);
 /// A part's layout (part + 0x40).
 const PART_LAYOUT: GameFn = GameFn(0x8045_c040);
+/// Starts a layout animation (animation, s0 the speed, w1 a flag the game gives 1 for `CursorLoop` and 0 for the
+/// others).
+#[cfg_attr(not(test), allow(dead_code, reason = "the pulse uses it, which comes next"))]
+const ANIM_PLAY: GameFn = GameFn(0x802e_e030);
+/// Stops a layout animation (animation).
+#[cfg_attr(not(test), allow(dead_code, reason = "the pulse uses it, which comes next"))]
+const ANIM_STOP: GameFn = GameFn(0x802f_0fe0);
 /// A layout's pane by index.
 const LAYOUT_PANE: GameFn = GameFn(0x8045_b1f0);
 /// A text box given a message (pane, {text, length, -1}, 0).
@@ -64,6 +71,11 @@ const VISIBLE: u32 = 1;
 const COPY_ROOM: usize = 0x2000;
 /// A button control's part.
 const CONTROL_PART: u64 = 0x20;
+/// A button object's `CursorLoop` animation, bound by its set-up (`BUTTON_INIT`): the pulse of the glow around the
+/// button the cursor is on. The game starts and stops it for its own five buttons as the cursor comes and goes, and
+/// nothing does for a mod's, so [`pulse`] does.
+#[cfg_attr(not(test), allow(dead_code, reason = "the pulse uses it, which comes next"))]
+const CURSOR_LOOP: u64 = 72;
 /// The sites the buttons work through: all of them, or none of the buttons (a button drawn that cannot be told from
 /// the game's own would lock the menu).
 const SITES: [&str; 5] =
@@ -100,6 +112,9 @@ struct Page {
     parts: [u64; SLOTS],
     panes: [u64; SLOTS],
     keys: [u64; SLOTS],
+    /// Each slot's button object (0, none), which holds its animations and its control.
+    #[cfg_attr(not(test), allow(dead_code, reason = "the pulse uses it, which comes next"))]
+    objects: [u64; SLOTS],
     /// Whether the cursor is on each, as its control's state last changed.
     cursor: [bool; SLOTS],
     /// A button's label changed since the page was given it.
@@ -128,6 +143,7 @@ static STATE: Mutex<State> = Mutex::new(State {
         parts: [0; SLOTS],
         panes: [0; SLOTS],
         keys: [0; SLOTS],
+        objects: [0; SLOTS],
         cursor: [false; SLOTS],
         relabel: false,
     },
@@ -480,6 +496,9 @@ pub(crate) fn on_gone(cx: &mut SiteCx<'_, '_>) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use super::*;
 
     /// The tests share the module's one state.
@@ -568,5 +587,63 @@ mod tests {
         remove(5);
         assert!(host_sys::fake::press_menu_button(), "still kept from the game while the page shows it");
         assert!(frame(false).is_empty());
+    }
+
+    /// The game's start and stop of a layout animation, stood in for: each call as (function, animation, flag), the
+    /// stop's flag 0 (it takes none).
+    fn animation_calls() -> Rc<RefCell<Vec<(u64, u64, u64)>>> {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        for f in [ANIM_PLAY, ANIM_STOP] {
+            let calls = Rc::clone(&calls);
+            host_sys::fake::add_function(f.0, move |a| {
+                calls.borrow_mut().push((f.0, a[0], a.get(1).copied().unwrap_or(0)));
+                host_sys::call::CallResult::default()
+            });
+        }
+        calls
+    }
+
+    /// A control at `control` of the part `part`, as the game's button controls hold their part.
+    fn control_of(control: u64, part: u64) -> u64 {
+        host_sys::fake::map(control, 0x40);
+        host_sys::fake::write_u64(control + CONTROL_PART, part);
+        control
+    }
+
+    /// The control at `control` taking the state `new`, as the game's state setter hands it to `pauseButtons.state`.
+    fn takes(control: u64, new: u32) {
+        let mut regs = guest::Ctx::zeroed();
+        regs.x[0] = control;
+        regs.x[1] = u64::from(new);
+        assert_eq!(crate::engine::run_site("pauseButtons.state", &mut regs), 0);
+    }
+
+    #[test]
+    fn the_cursor_on_a_mod_s_button_starts_its_pulse_and_leaving_stops_it() {
+        let _one = two_on_a_page();
+        let calls = animation_calls();
+        host_sys::fake::map(0x80_4000, 0x100);
+        host_sys::fake::write_u64(0x80_4000 + CURSOR_LOOP, 0x80_6000);
+        state().page.objects = [0x80_4000, 0];
+        let ours = control_of(0x80_1000, 0x10);
+        takes(ours, 1);
+        assert_eq!(*calls.borrow(), [(ANIM_PLAY.0, 0x80_6000, 1)], "started, looping, as the game starts its own");
+        takes(ours, 3);
+        assert_eq!(calls.borrow().len(), 1, "a second state with the cursor still on it restarts nothing");
+        takes(ours, 2);
+        assert_eq!(calls.borrow()[1..], [(ANIM_STOP.0, 0x80_6000, 0)], "stopped as the cursor leaves");
+        takes(ours, 0);
+        assert_eq!(calls.borrow().len(), 2);
+    }
+
+    #[test]
+    fn a_game_s_own_button_or_a_slot_without_its_object_is_left_alone() {
+        let _one = two_on_a_page();
+        let calls = animation_calls();
+        takes(control_of(0x80_1000, 0x10), 1);
+        assert!(calls.borrow().is_empty(), "no button object yet");
+        assert!(host_sys::fake::press_menu_button(), "the cursor is kept all the same");
+        takes(control_of(0x80_2000, 0x30), 1);
+        assert!(calls.borrow().is_empty(), "a part that is none of ours: the game's own button");
     }
 }
