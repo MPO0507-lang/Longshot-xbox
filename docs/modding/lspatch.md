@@ -13,7 +13,11 @@ patches (`romfs_ext/<path>.ips`, which Longshot also applies, [files.md](files.m
   and they keep working when the compressed file is written anew;
 - they name the **original's SHA-256**, so a patch applied to another version of the file (a game update) is refused,
   never turned into a damaged file; IPS has no such check;
-- they hold none of the game's bytes the author did not change.
+- they hold the author's changes and little else: what the diff finds in the original is copied from it, not stored.
+  What it does not find is stored as added bytes, which can include some unchanged bytes beside an edit (a span
+  shorter than the 16 bytes it matches by) or, for a file it finds nothing of (a very short one, or one rewritten
+  throughout), the whole result. `mod asset diff` says each patch's size: a patch near the file's own size holds most
+  of the file.
 
 ## Layout
 
@@ -38,8 +42,9 @@ The game path in the patch's name keeps its `.zs`: `romfs/UI/Title.bntx.zs.lspat
 
 The body is a single zstd frame ([RFC 8878](https://www.rfc-editor.org/rfc/rfc8878)) made **without a dictionary**.
 A reader must accept any valid frame of that kind: compressed, raw and RLE blocks, with or without the frame content
-size, with or without the content checksum (a reader may check it), any window size up to 8 MiB. Exactly one frame,
-and nothing after it. Longshot writes it with the fastest level of a standard encoder; a writer may use any level.
+size, with or without the content checksum (a reader may check it), any window size up to 8 MiB (`WINDOW_MAX`; a frame
+asking for a larger window, or a single-segment frame whose content size is larger, is refused: a writer keeps its
+window within it). Exactly one frame, and nothing after it: bytes after the frame are refused. Longshot writes it with the fastest level of a standard encoder; a writer may use any level.
 
 Decompressed, the body is:
 
@@ -72,13 +77,16 @@ varint  copy_step      (only when copy_len > 0) zigzag of: copy_from - last_copy
    higher one it cannot allocate), or `100 + body_len` is not the file's length.
 2. Check the original: its length is `original_len` and its SHA-256 is `original_sha256`. Otherwise refuse: **the
    patch was made from another version of the file**. Say so to the player; never apply it anyway.
-3. Decompress the body, stopping with an error past `result_len + 30 × result_len + 64` bytes (no valid patch needs
-   more: an op makes one byte at least and takes at most 30): a frame that inflates further is refused, not read.
+3. Read the body as a stream, never whole: first `ops_len`, refused when it is over `result_len + 64` (a writer keeps
+   the ops within it; Longshot's writes a single add of the whole result past it), then the op stream, then each
+   add's bytes as its op needs them, straight into the result. A reader then holds the result, the ops and the
+   decoder's window, whatever the frame would inflate to.
 4. Run the ops from the start of the op stream to its end. For each op: refuse an op whose `add_len` and `copy_len`
    are both 0; append `add_len` bytes of `added` (refuse when fewer are left, or when the result would pass
    `result_len`); then, when `copy_len > 0`, compute `copy_from`, and refuse when it is negative or
    `copy_from + copy_len` is past the original's end, or the result would pass `result_len`; append the copy.
-5. Refuse when added bytes are left over, or the op stream ends inside an op.
+5. Refuse when added bytes are left over, the op stream ends inside an op, or the frame does not end where the body
+   does.
 6. Check the result: its length is `result_len` and its SHA-256 is `result_sha256`. Otherwise refuse (a damaged patch).
 7. Serve the result as the file at the game path: for a `.zs` path, compressed again as a zstd frame the game reads
    (Longshot writes one of raw blocks with its content size, which the game's decoder reads without dictionaries).

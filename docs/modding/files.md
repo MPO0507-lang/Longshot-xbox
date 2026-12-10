@@ -81,7 +81,8 @@ To change a game file that no typed patch covers (a texture, a model, a sound ar
 own), **ship an asset patch, not the whole file**: `romfs/<game path>.lspatch`, a binary patch of the game's file that
 holds only your changes. It is the recommended way to ship any changed game file:
 
-- your mod carries none of the game's bytes you did not change, so it is small and holds no game file;
+- your mod carries your changes, not the game's file: what is unchanged is copied from the player's game (a few
+  unchanged bytes beside an edit may be stored with it, [the format](lspatch.md));
 - it is a diff of the **decompressed** file (a `.zs` file's content), so a small edit is a small patch;
 - it names the game file it was made from by its SHA-256: after a game update that changed the file, it is not applied
   (the log names it, and [`mod asset status`](tools.md#asset) says so) rather than making a damaged file.

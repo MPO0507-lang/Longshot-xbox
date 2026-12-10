@@ -43,10 +43,13 @@ pub const HEAD: usize = 8 + 4 + 8 + 8 + 32 + 32 + 8;
 pub const RESULT_MAX: usize = 256 << 20;
 /// The bytes a block of the original's index spans, and the rolling hash's window.
 pub const BLOCK: usize = 16;
-/// The largest op stream a result of `n` bytes may have: an op makes one byte at least and takes 30 at most.
+/// The largest op stream a result of `n` bytes may have: one byte of ops a byte of result, and 64 more. [`make`]
+/// keeps within it (an op it writes makes [`BLOCK`] bytes or more and takes 15 at most; past it, it writes one add).
 const fn ops_max(n: usize) -> usize {
-    n.saturating_mul(30).saturating_add(64)
+    n.saturating_add(64)
 }
+/// The largest zstd window a body may ask for: a reader holds at most this much of the body at once.
+pub const WINDOW_MAX: u64 = 8 << 20;
 
 /// Why a patch could not be made or applied.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -194,6 +197,12 @@ pub fn make(original: &[u8], result: &[u8]) -> Result<Vec<u8>, Error> {
     let mut ops = Vec::new();
     let mut added = Vec::new();
     diff(original, result, &mut ops, &mut added);
+    if ops.len() > ops_max(result.len()) {
+        // (never for a real file: the whole result added, which every reader takes)
+        (ops, added) = (Vec::new(), result.to_vec());
+        varint(&mut ops, result.len() as u64);
+        varint(&mut ops, 0);
+    }
     let mut body = Vec::with_capacity(ops.len() + added.len() + 10);
     varint(&mut body, ops.len() as u64);
     body.extend_from_slice(&ops);
@@ -220,37 +229,34 @@ pub fn apply(original: &[u8], patch: &[u8]) -> Result<Vec<u8>, Error> {
     }
     // (lengths within RESULT_MAX, checked by head)
     let result_len = h.result_len as usize;
-    let cap = result_len.saturating_add(ops_max(result_len));
-    let mut body = Vec::new();
     let mut frame = &patch[HEAD..];
+    frame_window(frame)?;
     let mut dec =
         ruzstd::decoding::StreamingDecoder::new(&mut frame).map_err(|_| Error::Corrupt("its body is not zstd"))?;
-    (&mut dec)
-        .take(cap as u64 + 1)
-        .read_to_end(&mut body)
-        .map_err(|_| Error::Corrupt("its body cannot be decompressed"))?;
-    if body.len() > cap {
-        return Err(Error::Corrupt("its body is larger than its result can need"));
+    // (read as it is needed, never whole: the ops, bounded by the result's length, then each add's bytes straight
+    // into the result. What is held is the result, the ops and the decoder's window, whatever the frame inflates to)
+    let ops_len = usize::try_from(read_varint(&mut dec)?).map_err(|_| Error::Corrupt("its ops' length"))?;
+    if ops_len > ops_max(result_len) {
+        return Err(Error::Corrupt("its ops are longer than its result can need"));
     }
-    let mut r = Reader { data: &body, at: 0 };
-    let ops_len = usize::try_from(r.varint()?).map_err(|_| Error::Corrupt("its ops' length"))?;
-    let ops_end =
-        r.at.checked_add(ops_len).filter(|&e| e <= body.len()).ok_or(Error::Corrupt("its ops are cut short"))?;
-    let mut ops = Reader { data: &body[..ops_end], at: r.at };
-    let mut added = &body[ops_end..];
-    let mut out = Vec::with_capacity(result_len);
+    let mut ops_bytes = vec![0; ops_len];
+    dec.read_exact(&mut ops_bytes).map_err(|_| Error::Corrupt("its ops are cut short"))?;
+    let mut ops = Reader { data: &ops_bytes, at: 0 };
+    // (no more reserved than the bytes in hand can make: the original copied and the body)
+    let mut out = Vec::with_capacity(result_len.min(original.len().saturating_add(patch.len()).saturating_mul(2)));
     let mut last_end: u64 = 0;
-    while ops.at < ops_end {
+    while ops.at < ops_len {
         let add = usize::try_from(ops.varint()?).map_err(|_| Error::Corrupt("an add's length"))?;
         let copy = usize::try_from(ops.varint()?).map_err(|_| Error::Corrupt("a copy's length"))?;
         if add == 0 && copy == 0 {
             return Err(Error::Corrupt("an op that makes nothing"));
         }
-        if add > result_len - out.len() || add > added.len() {
-            return Err(Error::Corrupt("an add past the result's end or the added bytes'"));
+        if add > result_len - out.len() {
+            return Err(Error::Corrupt("an add past the result's end"));
         }
-        out.extend_from_slice(&added[..add]);
-        added = &added[add..];
+        let at = out.len();
+        out.resize(at + add, 0);
+        dec.read_exact(&mut out[at..]).map_err(|_| Error::Corrupt("an add past the added bytes' end"))?;
         if copy > 0 {
             let step = unzigzag(ops.varint()?);
             let from = i128::from(last_end) + i128::from(step);
@@ -263,13 +269,68 @@ pub fn apply(original: &[u8], patch: &[u8]) -> Result<Vec<u8>, Error> {
             last_end = end;
         }
     }
-    if !added.is_empty() {
-        return Err(Error::Corrupt("added bytes no op uses"));
+    let mut more = [0u8; 1];
+    match dec.read(&mut more) {
+        Ok(0) => {}
+        Ok(_) => return Err(Error::Corrupt("added bytes no op uses")),
+        Err(_) => return Err(Error::Corrupt("its body cannot be decompressed")),
+    }
+    drop(dec);
+    if !frame.is_empty() {
+        return Err(Error::Corrupt("bytes after its body's zstd frame"));
     }
     if !h.makes(&out) {
         return Err(Error::Corrupt("its result is not the file its head names"));
     }
     Ok(out)
+}
+
+/// The window a body's zstd frame asks its decoder to keep: refused past [`WINDOW_MAX`], and a frame that is not one
+/// zstd frame of the plain kind (a skippable frame, a dictionary) refused too.
+fn frame_window(frame: &[u8]) -> Result<u64, Error> {
+    if frame.len() < 6 || frame[..4] != [0x28, 0xB5, 0x2F, 0xFD] {
+        return Err(Error::Corrupt("its body is not a zstd frame"));
+    }
+    let fhd = frame[4];
+    if fhd & 3 != 0 {
+        return Err(Error::Corrupt("its body's frame names a dictionary"));
+    }
+    let window = if fhd & 0x20 != 0 {
+        // (single segment: the window is the content's size, which follows)
+        let n = [1usize, 2, 4, 8][usize::from(fhd >> 6)];
+        let b = frame.get(5..5 + n).ok_or(Error::Corrupt("its body's frame head is cut short"))?;
+        let mut v = b.iter().rev().fold(0u64, |v, &x| (v << 8) | u64::from(x));
+        if n == 2 {
+            v += 256;
+        }
+        v
+    } else {
+        let d = frame[5];
+        let base = 1u64 << (10 + (d >> 3));
+        base + (base / 8) * u64::from(d & 7)
+    };
+    if window > WINDOW_MAX {
+        return Err(Error::Corrupt("its body's zstd window is larger than 8 MiB"));
+    }
+    Ok(window)
+}
+
+/// A varint read from a stream.
+fn read_varint(r: &mut impl std::io::Read) -> Result<u64, Error> {
+    let mut v: u64 = 0;
+    for shift in (0..64).step_by(7) {
+        let mut b = [0u8; 1];
+        r.read_exact(&mut b).map_err(|_| Error::Corrupt("its body is cut short"))?;
+        let part = u64::from(b[0] & 0x7f);
+        if shift == 63 && part > 1 {
+            return Err(Error::Corrupt("a number too large"));
+        }
+        v |= part << shift;
+        if b[0] & 0x80 == 0 {
+            return Ok(v);
+        }
+    }
+    Err(Error::Corrupt("a number too long"))
 }
 
 /// Reads varints from a body.
@@ -630,6 +691,30 @@ mod tests {
         let mut bomb = ops(&[1, 0]);
         bomb.extend(std::iter::repeat_n(7u8, 1 << 20));
         assert!(craft(&bomb, &[7]).is_err());
+        // (ops longer than the result can need are refused before they are read)
+        let mut long = Vec::new();
+        varint(&mut long, 1 << 20);
+        assert!(craft(&long, &[7]).is_err());
+    }
+
+    #[test]
+    fn a_large_window_and_bytes_after_the_frame_are_refused() {
+        let o = noise(5000, 2);
+        let mut r = o.clone();
+        r[7] ^= 1;
+        let p = make(&o, &r).unwrap();
+        assert!(frame_window(&p[HEAD..]).unwrap() <= WINDOW_MAX);
+        // (a window descriptor of 1 GiB)
+        let mut big = p.clone();
+        assert_eq!(big[HEAD + 4] & 0x20, 0, "not single segment");
+        big[HEAD + 5] = 20 << 3;
+        assert!(matches!(apply(&o, &big), Err(Error::Corrupt(_))));
+        // (a byte after the frame, the head's length made to fit)
+        let mut trailing = p.clone();
+        trailing.push(0);
+        let n = (trailing.len() - HEAD) as u64;
+        trailing[92..100].copy_from_slice(&n.to_le_bytes());
+        assert_eq!(apply(&o, &trailing), Err(Error::Corrupt("bytes after its body's zstd frame")));
     }
 
     /// Sizes and times of a 50 MiB file: a local edit, then a file mostly new. Printed (`--nocapture`); the bounds are
@@ -696,6 +781,10 @@ mod tests {
         other[0] = 1;
         let mut version = p.clone();
         version[8] = 2;
+        let mut trailing = p.clone();
+        trailing.push(0);
+        let n = (trailing.len() - HEAD) as u64;
+        trailing[92..100].copy_from_slice(&n.to_le_bytes());
         let mut flipped_sha = p.clone();
         flipped_sha[60] ^= 1;
         let bad: Vec<(&str, Vec<u8>, Vec<u8>, &str)> = vec![
@@ -704,6 +793,7 @@ mod tests {
             ("a version this reader does not know", small.clone(), version, "version"),
             ("cut short", small.clone(), p[..p.len() - 1].to_vec(), "corrupt"),
             ("the result's hash is not the result's", small.clone(), flipped_sha, "corrupt"),
+            ("a byte after the body's zstd frame", small.clone(), trailing, "corrupt"),
         ];
         let bad: Vec<serde_json::Value> = bad
             .iter()
