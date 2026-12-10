@@ -1,8 +1,9 @@
 // A character the game placed, taken where it stands (`takes`, npc/3: docs/npc.md): a field present changes that part
 // of it, a field absent leaves it the game's. The reader (each refusal by name; a version-2 file reads the same), and
 // the mod over a campaign of the tests' (test/fixture-taken): the outputs hold only what the files state (no actor, no
-// pack, no placement), the taken characters are told where Link is. Its day keeps the character's own talk through
-// Longshot's `keepTalk`; on a Longshot without it a day with no dialog is refused by name.
+// pack, no placement), the taken characters are told where Link is. Its day keeps the character's own talk: Longshot
+// copies it to the day's new places (`content.schedule.copyTalk`: no `keepTalk` asked), or on a Longshot without the
+// copy refuses where it would not answer (`keepTalk`); on a Longshot with neither a day with no dialog is refused by name.
 
 import * as longshot from "longshot";
 import type { FakeGame, Tests } from "longshot/testing";
@@ -127,7 +128,11 @@ export default {
     const day = c.outputs["patches/schedule-0.json"] as { target: string };
     assert.ok(day.target.includes("Npc_Test_Carpenter"), `the game actor's own schedule file: ${day.target}`);
     const plan = JSON.stringify(c.plan);
-    assert.ok(plan.includes('"keepTalk":true') && plan.includes('"placement":"00a1b2c3d4e5f608"'), `its own talk kept, at its game placement: ${plan}`);
+    assert.ok(plan.includes('"placement":"00a1b2c3d4e5f608"'), `at its game placement: ${plan}`);
+    // (its own talk kept: copied by Longshot where it has the copy, and nothing refused; else refused where it would
+    // not answer)
+    const copied = longshot.has("content.schedule.copyTalk" as Parameters<typeof longshot.has>[0]);
+    assert.equal(plan.includes('"keepTalk":true'), !copied, `copied: ${copied}; keepTalk only without the copy: ${plan}`);
     assert.ok(plan.includes("Npc_Test_Carpenter_Name") && plan.includes("Old Mutoh"), "its name: the game's own label");
     assert.ok(!plan.includes("Npc_Test_Passer"), "the passer is named by its file and nothing of it is declared");
     assert.ok(said(game).some((l) => /2 of the game's own taken \(1 with a day of ours\)/.test(l)), said(game).join(" | "));

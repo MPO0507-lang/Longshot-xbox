@@ -122,9 +122,13 @@ that cast it by its name still find it, and so does every mod (a quest step's `n
 
 What its day does: the game's schedule of its actor (`content.schedule` at its placement, a `content.path` for its
 walk) is set whole, its places numbered as the game's own day numbers them, so **its own talk still answers** where
-the game's talk can: Longshot refuses the day by name (`keepTalk`) where it would not (a place past the number of
-places its game day has, a walk for a character whose game day walks none). Give it a dialog and our talk answers
-everywhere. On a Longshot without `content.schedule.keepTalk` a day with no dialog of ours is refused by name.
+the game's talk can, and Longshot copies it to the rest (`content.schedule.copyTalk`): a place past the number of
+places its game day has, or a walk for a character whose game day walks none, gets the words he says at the first place
+of his game day. He says his own words everywhere and nothing is refused. A talk Longshot cannot copy (it cannot read
+it, or it asks his place in a flow shared with others) is left, said in his schedule patch's `description` (the content stage's outputs): he may be silent there.
+Give it a dialog and our talk answers everywhere. On a Longshot without the copy, Longshot refuses the day by name
+(`keepTalk`, and with it this mod's whole content) where his talk would not answer; on one without
+`content.schedule.keepTalk` either, a day with no dialog of ours is refused by name.
 
 Refused by name, whatever else is there:
 
@@ -215,7 +219,7 @@ with `presentNow` (`game/campaign-lib/src/npcs/present.ts`): in a campaign map a
 | Its sounds: its look's own (its animations' steps and gestures, the game's); a place's work sound on its copy while it stands there; its voice when talked to | Done: `game/mods/campaign-npcs/src/sounds.ts` (the voice: `game/campaign-lib/src/npcs/voice.ts`, the dialogs' debug Talk); any `.wav` or `.ogg` of the NPC's folder (Flame of Hope's are synthesised by its own `tools/make_npc_sounds.py`); tested in the fake game |
 | Talking to it: what it says (its [dialog](../../campaign-dialogs/docs/dialog.md)), then its shop's sale in the same talk, or a round of its minigame | The game's own talk (Talk prompt, A, the message box): `game/mods/campaign-dialogs`; also from the campaign's debug page, its Talks tab (Talk); where each stands against the ground: the NPCs submod's own debug page (Ground, Place here) |
 | Walking between its places in a campaign map, as the hour or a requirement moves it (`moves`, a `walk` or `path` round, `by`, `out`): the game's path over the map's navmesh (`nav.path`), the path drawn in the map where it finds no whole way, else a straight line on one level | Done: `game/mods/campaign-npcs/src/walks.ts`, `src/present.ts`; tested in the fake game (the diver round the pool and back to it at 6:00, a way over the fake navmesh and without one, a talk stopping her, a look without the state; Bolder freed by the boulder blown running to his place: the campaign's test/talks.test.ts); the drawn paths read by the maps submod (game/mods/campaign-maps/test) |
-| A character of the game's taken where it stands (`takes`): its name (`content.text`), its whole day (`content.path`, `content.schedule` with `keepTalk`), told where Link is (`presentNow`, the event `here`); nothing else of it declared | Done: `game/mods/campaign-npcs/src/declare.ts` `declareTaken`, `game/campaign-lib/src/npcs/present.ts`; tested in the fake game (`test/takes.test.ts`, `test/fixture-taken`); in the game (2026-12-10, Longshot's npc-talk branch, the same declarations made by a probe mod): a day replaced on the carpenters' boss is walked, his own talk answers at his places, the name is ours; again through this mod (2026-12-10, its npc.json alone, two places, no dialog): at his yard by 10:00, at the well by 17:00, his own words at both. A day with a walk his game day does not have is refused by Longshot (`keepTalk`), and with it the mod's whole content: the log names the place |
+| A character of the game's taken where it stands (`takes`): its name (`content.text`), its whole day (`content.path`, `content.schedule` with `keepTalk`), told where Link is (`presentNow`, the event `here`); nothing else of it declared | Done: `game/mods/campaign-npcs/src/declare.ts` `declareTaken`, `game/campaign-lib/src/npcs/present.ts`; tested in the fake game (`test/takes.test.ts`, `test/fixture-taken`); in the game (2026-12-10, Longshot's npc-talk branch, the same declarations made by a probe mod): a day replaced on the carpenters' boss is walked, his own talk answers at his places, the name is ours; again through this mod (2026-12-10, its npc.json alone, two places, no dialog): at his yard by 10:00, at the well by 17:00, his own words at both. A day with a walk his game day does not have was refused by Longshot (`keepTalk`), and with it the mod's whole content; since `content.schedule.copyTalk` (Longshot npc-talk, 2026-12-10) his talk is copied there and nothing is asked to refuse (`test/takes.test.ts`: no `keepTalk` where the copy is) |
 | Reacting to an item shown (`reacts`): the items submod's event `shown` heard, the NPCs of Link's map near him that react to it turned to him, their body and face played, a sound, a flag set | Done: `game/mods/campaign-npcs/src/react.ts` (the shown item: `game/mods/campaign-items/src/show.ts`); tested in the fake game |
 
 ## Modelled from the game
@@ -232,6 +236,9 @@ with `presentNow` (`game/campaign-lib/src/npcs/present.ts`): in a campaign map a
 - **A taken character**: one span of its day only (the game's rows kept around ours), one of its places moved, its
   placement moved, its body changed, a day of ours only while a flag holds, `when.shown` on it: the override's later
   grains. A day through several maps.
+- **Which of a taken character's own lines a new place says**: Longshot copies those of the first place of his game
+  day (its `content.schedule.copyTalk`); naming another of his places for it is not in Longshot yet. A talk Longshot
+  cannot copy is left silent there, said in the schedule patch's description, not refused (give the character a dialog).
 
 - **Arriving while Link is there**, for a copy the game keeps by a schedule (in a map of the game's, or a plain day
   in a campaign map): a copy taken away comes back when its map loads again, not when its hour comes while Link is in

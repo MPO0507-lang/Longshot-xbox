@@ -116,6 +116,9 @@ export function declareNpcs(
 /** Longshot's feature that keeps a game character's own talk on a day of the mod's (its places numbered as its game
  *  day's, and `keepTalk`: the schedule refused, by name, where its talk would not answer). */
 export const KEEP_TALK = "content.schedule.keepTalk";
+/** Longshot's feature that copies a game character's own talk to the places and the walk of a day of the mod's that
+ *  its game day has no words for (its talk's flow patched): its own words everywhere, nothing refused. */
+export const COPY_TALK = "content.schedule.copyTalk";
 
 /** The game's message file of its characters' names, and a character's label in it. */
 const NAMES = "ActorMsg/Npc.msbt";
@@ -125,8 +128,10 @@ export const nameLabel = (actor: string): string => `${actor}_Name`;
  *  it. No actor and no placement is made. Its name, when given: the game's own label of it. Its day, when given: the
  *  game's schedule of its actor at its placement, the whole day (in every state of the story). Its talk is its
  *  dialog's, bound by the mod that makes the talks (the dialogs mod); `talked` says which of them have one bound in
- *  this game. A day with no talk of ours keeps the character's own talk (`keepTalk`): Longshot refuses the day, naming
- *  the places, where the game's talk would not answer; on a Longshot that cannot keep it, the day is refused here.
+ *  this game. A day with no talk of ours keeps the character's own talk: Longshot copies it to the places and the walk
+ *  its game day has no words for (`content.schedule.copyTalk`); on a Longshot without the copy, `keepTalk` refuses the
+ *  day, naming the places, where the game's talk would not answer; on a Longshot that cannot keep it either, the day
+ *  is refused here.
  *  Gives the taken characters declared, by NPC: `{ name, day }`, what was changed. */
 export function declareTaken(npcs: readonly Npc[], talked: (npc: string) => boolean = () => false): { [npc: string]: { name: boolean; day: boolean } } {
   const made: { [npc: string]: { name: boolean; day: boolean } } = {};
@@ -139,7 +144,10 @@ export function declareTaken(npcs: readonly Npc[], talked: (npc: string) => bool
     if (npc.renamed) text({ file: NAMES, label: nameLabel(t.actor), text: npc.name });
     if (!day) continue;
     const keep = !talked(npc.id);
-    if (keep && !has(KEEP_TALK)) {
+    // (its own talk copied where its game day has no words: nothing to refuse, so no keepTalk, which would take the
+    // mod's whole content down for one character Longshot cannot copy; that one is said in its schedule patch's description)
+    const copied = keep && has(COPY_TALK);
+    if (keep && !copied && !has(KEEP_TALK)) {
       throw new Error(
         `${file}: a "day" for ${t.actor} needs a dialog (data/npcs/${npc.id}/dialog.json, with the dialogs mod): on this Longshot its own talk would be silent at the places of a day that is not the game's (no ${KEEP_TALK})`,
       );
@@ -152,7 +160,7 @@ export function declareTaken(npcs: readonly Npc[], talked: (npc: string) => bool
       return { ...when, gait: a.gait, walk: rail! };
     });
     // (`keepTalk`: a field of the Longshot that has the feature; its types may be an older one's)
-    const def = { actor: t.actor, placement: t.placement, map: t.map, age: npc.age, actions, ...(keep ? { keepTalk: true } : {}) };
+    const def = { actor: t.actor, placement: t.placement, map: t.map, age: npc.age, actions, ...(keep && !copied ? { keepTalk: true } : {}) };
     schedule(def as ContentSchedule);
   }
   return made;

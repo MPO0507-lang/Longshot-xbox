@@ -9,7 +9,7 @@ campaign can carry it over its own `data/npcs`.
 | | |
 |---|---|
 | content (`src/content.ts`, `src/declare.ts`) | each NPC a copy of its look (the game's plain `Npc_Hylia_001_Adult` with the look's body) in every map of its day; in a game map placed and scheduled there (the game walks it); each with a dialog talking through its dialog's talk (`talkRow`: the row the campaign's dialogs make) |
-| content, taken characters (`src/declare.ts` `declareTaken`) | a character the game placed, taken where it stands (`takes`): no copy, no placement; its name (`text` on its game label) and its whole day (`path`, `schedule` at its placement, `keepTalk`) when its file gives them, nothing else. Its talk is bound by the dialogs mod |
+| content, taken characters (`src/declare.ts` `declareTaken`) | a character the game placed, taken where it stands (`takes`): no copy, no placement; its name (`text` on its game label) and its whole day (`path`, `schedule` at its placement; its own talk copied to the day by Longshot, or `keepTalk` on a Longshot without the copy) when its file gives them, nothing else. Its talk is bound by the dialogs mod |
 | runtime (`src/runtime.ts`) | a copy the game keeps by a schedule (in a game map, or a plain day in a campaign map) taken away while its NPC's day has it in another map |
 | `src/present.ts` | in the campaign's own maps, each copy spawned at its place by the hour (once the playthrough is at the start's beginning), turned to its facing, its pose held; made again when the game takes it away |
 | `src/walks.ts` | a copy walked between its places, round its path, out of the map: the game's path over the navmesh, a drawn path, a straight line |
@@ -46,8 +46,9 @@ that ASKS for a missing sibling is refused by name as the game starts.
 | **start** | The NPCs of the campaign's maps spawn once the playthrough is at its beginning | They spawn at once | - |
 | **minigames** | A hider's spots (a day's `{ "hide": "<seek>" }`); a talk that starts a round (`talk.minigame`) | No seek is read; nobody hides | An NPC whose day hides in a seek, or whose `talk` names a minigame |
 | **shops** (not a dependency: named by the data alone) | A keeper's sale (`talk.shop`), run by the shops and dialogs mods | - | An NPC whose `talk` names a shop |
-| **dialogs** (not a dependency: asked by its presence alone) | A taken character's talk (its `dialog.json`), bound by the dialogs mod; then a day of ours needs no `keepTalk` | A taken character keeps its own talk; its day is given `keepTalk` | - |
-| Longshot's `content.schedule.keepTalk` (`has()`) | A taken character's day of ours with its own talk kept | - | A taken character's `day` with no dialog of ours bound: `<file>: a "day" for <actor> needs a dialog ...` |
+| **dialogs** (not a dependency: asked by its presence alone) | A taken character's talk (its `dialog.json`), bound by the dialogs mod; then a day of ours needs no `keepTalk` | A taken character keeps its own talk, copied to its day by Longshot (or its day given `keepTalk`, below) | - |
+| Longshot's `content.schedule.copyTalk` (`has()`) | A taken character's own talk copied to the places and the walk of a day of ours its game day has no words for: nothing refused | `keepTalk` asked instead (below): Longshot refuses the day, and the mod's content, where his talk would not answer | - |
+| Longshot's `content.schedule.keepTalk` (`has()`) | Without the copy: a taken character's day of ours with its own talk kept | - | A taken character's `day` with no dialog of ours bound, on a Longshot with neither: `<file>: a "day" for <actor> needs a dialog ...` |
 | **items**, **quests** (their events alone) | A reaction (`reacts`) to an item shown (the items mod tells it) or a carriable brought (the quests mod tells it) | No reaction to what the missing one tells | An NPC with `reacts` when neither mod is in the game |
 
 The pickups and shops mods are no longer dependencies: the mod never called them (the maps' reader reads what they
