@@ -1283,12 +1283,20 @@ static void render_voice(Voice *v) {
     int last_source = -1, pad_mode = HOS_PAD_SPEAKER_OFF, quiet = 100;
     /* volumes ramp from the last frame's to the new ones over the frame, as the console's DSP does (a jump clicks) */
     const float vol0 = v->ramp_volume, dvol = (v->volume - v->ramp_volume) / FRAME;
+#ifdef HOS_AUDIO_DSP_H
+    /* (whether the kernel takes this voice's runs at all, asked once a frame and not at each sample: interleaved PCM16
+       or mono ADPCM, at a step it takes. Any other voice (PCM8, float, ADPCM of several channels, a pitch past the
+       kernel's line) is stepped by the loop below alone, with no call that could only answer 0) */
+    const int runs = au_native && step > 0.0 && step <= HOS_AUDIO_DSP_STEP_MAX &&
+                     (v->format == FMT_PCM16 ? v->channels >= 1 && v->channels <= MAX_CH
+                                             : v->format == FMT_ADPCM && v->channels == 1);
+#endif
     for (int i = 0; i < FRAME; i++) {
 #ifdef HOS_AUDIO_DSP_H
         /* (the samples that take their source frames from the current wave buffer, in one call: the steps below, flat.
-           It stops before a sample that would take a frame at the buffer's end, which is stepped below, as are the
-           formats it does not take; no buffer starts within a run, so the voice's route stands through it) */
-        if (au_native && v->nwb && v->started_wb && (v->format == FMT_PCM16 || v->format == FMT_ADPCM)) {
+           It stops before a sample that would take a frame at the buffer's end, which is stepped below; no buffer
+           starts within a run, so the voice's route stands through it. out is not cleared: the kernel only writes it) */
+        if (runs && v->nwb && v->started_wb) {
             const WB *w = &v->wbc[0];
             HosAudioVoiceRun run = {.data = (const uint8_t *)GP(w->buffer), .size = w->size, .pos = v->pos, .end = w->end,
                                     .frac = v->frac, .step = step, .prev = v->prev, .cur = v->cur, .coefs = v->coefs,

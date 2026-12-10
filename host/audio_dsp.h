@@ -3,23 +3,27 @@
    Each gives the C loop's bits exactly, so the switch may be flipped between two frames (HOS_AB) and neither side
    hears it: tests/test_audio_native_dsp.py runs the mixer both ways on the same voices and compares every sample and
    the state after each frame.
-   Buffers never overlap unless a function says so; a null buffer or a count below 1 does nothing. A check that
-   compiles the mixer without this header gets the C loops alone (#ifdef HOS_AUDIO_DSP_H at each call). */
+   Buffers never overlap unless a function says so; a null buffer or a count below 1 does nothing. Every buffer is
+   memory that was written before (the mixer's statics, a local it filled), but a voice run's out, which the kernel
+   only writes. A check that compiles the mixer without this header gets the C loops alone (#ifdef HOS_AUDIO_DSP_H at
+   each call). */
 #ifndef HOS_AUDIO_DSP_H
 #define HOS_AUDIO_DSP_H
 #include <stdint.h>
 
 enum { HOS_AUDIO_DSP_PCM16 = 1, HOS_AUDIO_DSP_ADPCM = 2 };   /* (the formats a run takes: interleaved PCM16, mono ADPCM) */
+#define HOS_AUDIO_DSP_STEP_MAX 256.0   /* (the largest step a run takes, above 0: the crate's voice::STEP_MAX) */
 
 /* A voice's state for a run of output samples within its current wave buffer. */
 typedef struct HosAudioVoiceRun {
-    const uint8_t *data;     /* the wave buffer's data (the host's pointer) */
+    const uint8_t *data;     /* the wave buffer's data (the host's pointer): read as the C reads it, only the frames
+                                the run takes, each byte once */
     uint64_t size;           /* and its size in bytes */
     int64_t pos, end;        /* the next source frame (in/out) and the wave buffer's end */
     double frac, step;       /* the position's fraction (in/out), and source frames an output sample */
     float *prev, *cur;       /* the last two source frames, a value a channel (in/out) */
     const int16_t *coefs;    /* ADPCM: the voice's 16 coefficients */
-    float *out;              /* channel c's frame at out + c * stride */
+    float *out;              /* channel c's frame at out + c * stride (only written: it need not be cleared) */
     int32_t stride;          /* samples in a channel's frame */
     int32_t first, count;    /* the run's first output sample in the frame, and how many are wanted at most */
     int32_t format, channels;
@@ -29,8 +33,9 @@ typedef struct HosAudioVoiceRun {
 
 /* The output samples written (first .. first + n - 1 of each channel), the state moved on as the C's own steps would
    leave it; 0, with nothing touched, when the next sample is not the kernel's: it would take a frame at or past the
-   wave buffer's end or its data's, or the format, channels or step are not ones it takes. The caller then steps that
-   sample itself. */
+   wave buffer's end or its data's, or the format, channels or step are not ones it takes (the caller asks only for
+   a voice of a format, channels and step it does take: a call that answers 0 for those is a call a sample). The
+   caller then steps that sample itself. */
 int hos_audio_dsp_voice_run(HosAudioVoiceRun *run);
 
 /* dst[i] += src[i] * (g0 + dg * (i + 1)) */

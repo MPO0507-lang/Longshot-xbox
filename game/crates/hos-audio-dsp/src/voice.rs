@@ -7,15 +7,20 @@
 //! many source frames were taken by then and where between the last two it lies; [`output`] reads the sample from
 //! the line. The position is stepped exactly as the C steps it (a double, less the whole frames it passed).
 //!
+//! The plan comes first, from the numbers alone: it says how many source frames the run takes, and only those are
+//! then read from the wave buffer and decoded. Each channel's samples are read from the plan ([`interpolate`]).
+//!
 //! What bounds a run's time is what waits on its own last result: the position (one add a sample) and the ADPCM
-//! decoder's last two samples. The first channel's samples are worked within the plan's own loop, which has the room
-//! for them while it waits; a voice's other channels read the plan afterwards ([`interpolate`]).
+//! decoder's last two samples.
+
+use core::mem::MaybeUninit;
 
 /// Source frames a run takes at most (one call's decoded line: the mixer calls again for more).
 pub const RUN_SRC: usize = 512;
 /// Output samples a run gives at most (the mixer's frame is 240).
 pub const RUN_OUT: usize = 256;
-/// The largest step a run takes (source frames an output sample; above it the mixer steps the voice itself).
+/// The largest step a run takes (source frames an output sample; above it the mixer steps the voice itself, without
+/// asking: `host/audio_dsp.h`'s `HOS_AUDIO_DSP_STEP_MAX`).
 pub const STEP_MAX: f64 = 256.0;
 
 /// A run's steps: for each output sample, the source frames taken by then and its place between the last two.
@@ -34,9 +39,8 @@ pub struct Plan {
 
 /// The run from the fraction `frac` (0 up to, not including, 1) by `step` (above 0, at most [`STEP_MAX`]): at most
 /// `count` output samples, taking at most `avail` source frames. It ends before the first sample that would take a
-/// frame past `avail`, with nothing of that sample done. `each` is called for each sample of the run, in order, with
-/// its number, the source frames taken up to and with it, and its fraction.
-pub fn plan(frac: f64, step: f64, avail: usize, count: usize, mut each: impl FnMut(usize, usize, f32)) -> Plan {
+/// frame past `avail`, with nothing of that sample done.
+pub fn plan(frac: f64, step: f64, avail: usize, count: usize) -> Plan {
     let mut p = Plan { at: [0; RUN_OUT], t: [0.0; RUN_OUT], out: 0, src: 0, frac };
     let (avail, count) = (avail.min(RUN_SRC), count.min(RUN_OUT));
     // The C: frac += step; while (frac >= 1.0) frac -= 1.0, a frame taken each time. Taking a whole number from a
@@ -71,7 +75,6 @@ pub fn plan(frac: f64, step: f64, avail: usize, count: usize, mut each: impl FnM
         src += takes;
         p.at[i] = src as u16;
         p.t[i] = next as f32;
-        each(i, src, next as f32);
         i += 1;
         if next == frac {
             // (a step that leaves the fraction where it was leaves it there for good: a whole step, a 48 kHz sound
@@ -80,7 +83,6 @@ pub fn plan(frac: f64, step: f64, avail: usize, count: usize, mut each: impl FnM
             for (k, (at, t)) in p.at[i..i + more].iter_mut().zip(&mut p.t[i..i + more]).enumerate() {
                 *at = (src + (k + 1) * takes) as u16;
                 *t = next as f32;
-                each(i + k, src + (k + 1) * takes, next as f32);
             }
             src += more * takes;
             i += more;
@@ -104,10 +106,11 @@ pub fn output(line: &[f32], src: usize, t: f32, place: usize, vol0: f32, dvol: f
 }
 
 /// One channel's output samples of a run, from its plan. `first`: the first sample's place in the mixer's frame.
-pub fn interpolate(out: &mut [f32], line: &[f32], plan: &Plan, first: usize, vol0: f32, dvol: f32) {
+/// `out` is only written: the mixer's frame may never have been.
+pub fn interpolate(out: &mut [MaybeUninit<f32>], line: &[f32], plan: &Plan, first: usize, vol0: f32, dvol: f32) {
     let steps = plan.at.iter().zip(&plan.t).take(plan.out);
     for ((place, o), (at, t)) in (first..).zip(out.iter_mut()).zip(steps) {
-        *o = output(line, usize::from(*at), *t, place, vol0, dvol);
+        o.write(output(line, usize::from(*at), *t, place, vol0, dvol));
     }
 }
 

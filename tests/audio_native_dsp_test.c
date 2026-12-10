@@ -8,7 +8,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32   /* (the monotonic clock, declared here: windows.h would bring its own CRITICAL_SECTION) */
+__declspec(dllimport) int __stdcall QueryPerformanceCounter(int64_t *count);
+__declspec(dllimport) int __stdcall QueryPerformanceFrequency(int64_t *frequency);
+#else
+#define _POSIX_C_SOURCE 200809L
 #include <time.h>
+#endif
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 typedef struct { uint64_t x[32], vreg[32][2]; } Ctx;
 typedef int CRITICAL_SECTION;
@@ -23,7 +29,9 @@ static void *hos_guest_range(uint64_t a, uint64_t n) { (void)n; return GP(a); } 
 #include "../host/audio_source.h"
 #include "../host/pad_speaker.h"
 #include "../host/audio_dsp.h"   /* (with it the cut below has its calls of the kernels) */
-/* The switch, as the test sets it for a frame (host/hos.h's hos_ab_value stands behind this in the game). */
+/* The switch, as the test sets it for a frame (host/hos.h's hos_ab_value stands behind this in the game). normal is
+   what the mixer read from the environment: 1, the default with the variable unset, which tests/test_audio_native_dsp.py
+   takes out of this program's environment whatever the shell it was started from has. */
 static int native_now;
 static int hos_ab_value(const char *name, int normal) { CHECK(!strcmp(name, "HOS_NATIVE_AUDIO_DSP") && normal == 1); return native_now; }
 /* The controller speaker: on or off for a run; a route's mode is its number's (off, the pad alone, both). */
@@ -297,18 +305,25 @@ static void bench_scene(void) {
         }
     }
 }
-static double now(void) {
+static double now(void) {   /* seconds on a clock that only goes forward (the wall clock may be set while this runs) */
+#ifdef _WIN32
+    int64_t count, frequency;
+    QueryPerformanceCounter(&count), QueryPerformanceFrequency(&frequency);
+    return (double)count / (double)frequency;
+#else
     struct timespec t;
-    timespec_get(&t, TIME_UTC);
+    clock_gettime(CLOCK_MONOTONIC, &t);
     return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
+#endif
 }
+static int by_time(const void *a, const void *b) { return (*(const double *)a > *(const double *)b) - (*(const double *)a < *(const double *)b); }
 static void bench(void) {
-    enum { N = 2000 };
+    enum { N = 2000, ROUNDS = 5 };
     static int16_t pcm[FRAME * 6];
-    double best[2] = {1e9, 1e9};
+    double times[2][ROUNDS], median[2];
     uint64_t sum[2] = {0, 0};
     pad_on = pad_tv_delay = 0;
-    for (int round = 0; round < 5; round++)
+    for (int round = 0; round < ROUNDS; round++)
         for (int how = 0; how < 2; how++) {
             bench_scene();
             native_now = how;
@@ -320,13 +335,24 @@ static void bench(void) {
                 render_frame(pcm, 6);
                 for (int i = 0; i < FRAME * 6; i++) s = s * 31 + (uint16_t)pcm[i];
             }
-            const double t = (now() - t0) / N;
-            if (t < best[how]) best[how] = t;
+            times[how][round] = (now() - t0) / N;
             sum[how] = s;
         }
     CHECK(sum[0] == sum[1]);
-    printf("  time: %d voices, a frame of 240 samples: %.1f us on the C loops, %.1f us on the kernels (%.2fx; %.2f %% and %.2f %% of a core at 200 frames a second)\n",
-           BV, best[0] * 1e6, best[1] * 1e6, best[0] / best[1], best[0] * 200 * 100, best[1] * 200 * 100);
+    /* (the median of the rounds, the two ways run in turn, and every round beside it: the spread is there to see) */
+    for (int how = 0; how < 2; how++) {
+        double sorted[ROUNDS];
+        memcpy(sorted, times[how], sizeof sorted);
+        qsort(sorted, ROUNDS, sizeof sorted[0], by_time);
+        median[how] = sorted[ROUNDS / 2];
+    }
+    printf("  time: %d voices, a frame of 240 samples, the median of %d rounds: %.1f us on the C loops, %.1f us on the kernels (%.2fx; %.2f %% and %.2f %% of a core at 200 frames a second)\n",
+           BV, ROUNDS, median[0] * 1e6, median[1] * 1e6, median[0] / median[1], median[0] * 200 * 100, median[1] * 200 * 100);
+    for (int how = 0; how < 2; how++) {
+        printf("    %s, each round (us):", how ? "the kernels" : "the C loops");
+        for (int round = 0; round < ROUNDS; round++) printf(" %.1f", times[how][round] * 1e6);
+        printf("\n");
+    }
 }
 
 int main(void) {

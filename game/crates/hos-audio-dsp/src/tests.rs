@@ -38,8 +38,32 @@ fn hard(rng: &mut Rng, n: usize) -> Vec<f32> {
         .collect()
 }
 
+/// The same value: the same bits (a zero's sign too), or both not a number. Which NaN an operation gives (its sign,
+/// its payload) is the compiler's and the CPU's to choose, and a scalar loop and a vector one may choose apart: the
+/// sound is the same.
+fn assert_f32_eq_nan_class(a: f32, b: f32) {
+    assert!(
+        (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits(),
+        "{a} ({:#010x}) is not {b} ({:#010x})",
+        a.to_bits(),
+        b.to_bits()
+    );
+}
+
+/// The samples' bits, to compare two buffers by: every NaN as the one NaN ([`assert_f32_eq_nan_class`]'s rule).
 fn bits(v: &[f32]) -> Vec<u32> {
-    v.iter().map(|x| x.to_bits()).collect()
+    v.iter().map(|x| if x.is_nan() { f32::NAN.to_bits() } else { x.to_bits() }).collect()
+}
+
+#[test]
+fn nans_compare_by_class_and_the_rest_by_bits() {
+    let other_nan = f32::from_bits(0xFFC0_1234);
+    assert_f32_eq_nan_class(f32::NAN, other_nan);
+    assert_eq!(bits(&[f32::NAN, 1.0]), bits(&[other_nan, 1.0]));
+    assert_ne!(bits(&[0.0]), bits(&[-0.0]));
+    assert_ne!(bits(&[f32::NAN]), bits(&[f32::INFINITY]));
+    assert!(std::panic::catch_unwind(|| assert_f32_eq_nan_class(0.0, -0.0)).is_err());
+    assert!(std::panic::catch_unwind(|| assert_f32_eq_nan_class(f32::NAN, 1.0)).is_err());
 }
 
 // ---- the C loops, a sample at a time ----
@@ -351,19 +375,16 @@ fn voice_run_stops_at_the_end_and_at_the_data() {
 
 #[test]
 fn plan_takes_no_more_than_it_may() {
-    let p = voice::plan(0.0, 1.0, 1000, 1000, |_, _, _| ());
+    let p = voice::plan(0.0, 1.0, 1000, 1000);
     assert_eq!((p.out, p.src), (voice::RUN_OUT, voice::RUN_OUT));
-    let p = voice::plan(0.5, 200.0, 100_000, 240, |_, _, _| ());
+    let p = voice::plan(0.5, 200.0, 100_000, 240);
     assert!(p.src <= RUN_SRC && p.out == 2, "{} {}", p.src, p.out);
-    let mut seen = vec![];
-    let p = voice::plan(0.25, 0.25, 0, 240, |i, src, t| seen.push((i, src, t)));
+    let p = voice::plan(0.25, 0.25, 0, 240);
     assert_eq!((p.out, p.src, p.frac), (2, 0, 0.75), "the samples before the first frame taken");
-    assert_eq!(seen, [(0, 0, 0.5), (1, 0, 0.75)]);
+    assert_eq!((&p.at[..2], &p.t[..2]), (&[0, 0][..], &[0.5f32, 0.75][..]));
     // (a whole step: the fraction stands, and every sample is still given, with the frames it has taken)
-    let mut seen = vec![];
-    let p = voice::plan(0.5, 2.0, 9, 240, |i, src, t| seen.push((i, src, t)));
+    let p = voice::plan(0.5, 2.0, 9, 240);
     assert_eq!((p.out, p.src, p.frac), (4, 8, 0.5));
-    assert_eq!(seen, [(0, 2, 0.5), (1, 4, 0.5), (2, 6, 0.5), (3, 8, 0.5)]);
     assert_eq!((&p.at[..4], &p.t[..4]), (&[2, 4, 6, 8][..], &[0.5f32; 4][..]));
 }
 
@@ -386,7 +407,7 @@ fn plan_is_the_c_stepping() {
         }
         let frac = if round % 7 == 0 { 0.0 } else { (rng.next() >> 11) as f64 / (1u64 << 53) as f64 };
         let avail = (rng.next() % 600) as usize;
-        let p = voice::plan(frac, step, avail, 240, |_, _, _| ());
+        let p = voice::plan(frac, step, avail, 240);
         let (mut f, mut src) = (frac, 0);
         for i in 0..240 {
             let (mut next, mut takes) = (f + step, 0);
@@ -631,7 +652,8 @@ fn conversions_are_the_c_loops() {
             }
             let mut got = planar.clone();
             let env = crate::limit(&mut got, FRAME, gain_in, threshold, gain_out, 0.9);
-            assert_eq!((bits(&want), env_c.to_bits()), (bits(&got), env.to_bits()));
+            assert_eq!(bits(&want), bits(&got));
+            assert_f32_eq_nan_class(env_c, env);
         }
     }
 }
