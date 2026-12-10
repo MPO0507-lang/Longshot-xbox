@@ -1,0 +1,125 @@
+# The Mapmaking toolbox
+
+The Mapmaking toolbox is a set of system mods with which a [campaign](campaigns.md) is made of **data alone**: maps,
+items, characters and their days, talks, quests, shops, minigames, battles, scenes, a beginning and an ending. A
+campaign that uses it has no code: it names the toolbox's mods in its manifest and holds a `data/` folder that they
+read. It is for map makers and story writers who work in Blender and in JSON files, not in TypeScript.
+
+It was made with, and is played by, Flame of Hope: an original campaign (a village, a mine, a forge, nine villagers,
+four quests, a dive minigame, two enemies), whose systems these mods were before they moved into Longshot. Its names
+appear in the mods' docs as the examples.
+
+This page is the map: what each piece is, how they fit, and where to read on. Each mod's own folder has its README,
+its data's API page, its JSON Schema and, for most, a tutorial.
+
+## A campaign made of data
+
+```toml
+# mod.toml: the whole campaign's manifest
+id = "you/your-story"
+name = "Your Story"
+version = "0.1.0"
+saves = "separate"                      # it plays in saves of its own
+dependencies = [                        # the toolbox mods it uses, and no other code
+  "system/campaign-core", "system/campaign-flags", "system/campaign-maps",
+  "system/campaign-npcs", "system/campaign-dialogs", "system/campaign-start",
+]
+
+[campaign]
+title = "Your Story"
+```
+
+```
+your-story/
+  mod.toml
+  data/
+    start/start.json                    where a new game begins
+    maps/harbour/map.json, map.glb      a map made in Blender, exported
+    npcs/ferryman/npc.json              a character and its day
+    npcs/ferryman/dialog.json           what it says
+```
+
+Each toolbox mod is **anchored** at the played campaign's `data/` folder (`anchor = "data"` in its manifest): it reads
+whichever campaign names it, ships no campaign's data, and with no campaign played it reads nothing and does nothing.
+One folder is one asset: its JSON beside its files (models, sounds, icons, its Blender source). Every file names its
+structure and version first (`"format": "flame.item/1"`), a broken file says where and why, and an older version is
+read through a migration (`game/campaign-lib/docs/data.md`).
+
+## The mods
+
+| Mod (`system/campaign-<name>`) | What it adds | Its data | Reaches | Without them |
+|---|---|---|---|---|
+| `flags` | The campaign's own flags, kept with the playthrough; every other mod keeps its state through it | none (any `:name`) | none | - |
+| `hud` | The one place the mods draw their lines over the game (a wave's count, a round's clock) | none | none | - |
+| `maps` | Maps modelled in Blender and built in the game's textures by name; arrivals, exits, seams between maps, chests, struck rocks, eye switches, lights, music; edits of the game's own maps | `maps/<id>/map.json` + `map.glb`, `props/`, `mapedits/` | flags, items, pickups, shops | being made optional |
+| `items` | Items with tiers, each its own model drawn over the game's actor (in hand, sheathed, in the item-get); upgrades; items given by an amiibo | `items/<id>/item.json` | flags | being made optional |
+| `pickups` | Things lying in a map until taken, given as an item of the game's or a campaign tier | `pickups/<id>/pickup.json` | flags, items | being made optional |
+| `npcs` | Characters with a day: where each stands by the hour, the walks between its places, its pose, its sounds, its reactions to an item shown | `npcs/<id>/npc.json` | flags, maps, items, quests, minigames | being made optional |
+| `dialogs` | Talks through the game's own Talk prompt and message box: questions, item-gets in a talk, a keeper's sale, a prize told by a minigame's host | `npcs/<npc>/dialog.json` | flags, npcs, quests, shops, minigames, items | being made optional |
+| `quests` | Quests in the game's own quest log: steps done in a talk or by themselves, steps gone past, a carried object brought to someone | `quests/<id>/quest.json`, `carriables/` | flags, npcs, items, maps, minigames | being made optional |
+| `quest-log` | The game's quest log under the campaign's name | `quest-log/quest-log.json` | none | - |
+| `shops` | A keeper selling in its talk; a shelf whose goods lie in the map; stock and conditions | `shops/<id>/shop.json` | flags, items, maps | being made optional |
+| `minigames` | Rounds with a host, a fee, a clock and prizes (a dive for thrown rupees); hide and seek | `minigames/<id>/minigame.json`, `seeks/` | flags, hud, items, maps | being made optional |
+| `battles` | Enemies modelled and rigged in Blender (by parts or by bones); encounters in arenas, in waves | `enemies/<id>/enemy.json` (+ rig or bones), `encounters/` | flags, hud, items, maps | being made optional |
+| `scenes` | Shots played when a flag rises in a map: the camera, a character acting, art and sound, skippable | `scenes/<id>/scene.json` | cinematics, flags, items, maps | being made optional |
+| `cinematics` | The cinematic format and its player, exported from Blender | a cinematic file a scene or a finale names | none | - |
+| `start` | Where and when a new game begins, and what of the game's opening is skipped | `start/start.json` | flags, maps | being made optional |
+| `finale` | The credits that roll once the story's last flag is set | `finale/<id>/finale.json` | flags | being made optional |
+| `core` | The systems' data checked against each other at the start; the debug page of the campaign's flags | none | every system present | being made optional |
+
+"Reaches" is a call into another toolbox mod while the game runs, or a thing of the other's that must exist in the
+game. Each mod reads the others' data structures with its own copy of the shared readers, so reading never needs a
+sibling. **Without them**: the toolbox is being made so that a missing sibling only switches off the features that
+reach it (a mod says once what is off, and a data file that asks for the missing feature is refused by name); this
+column is filled in as each mod is done.
+
+```
+                         flags  (every mod keeps its state here)
+                           ^
+   hud <---- battles, minigames
+   items <-- pickups, shops, maps, npcs, quests, dialogs, scenes, battles, minigames
+   maps <--- shops, start, npcs, quests, scenes, battles, minigames
+   npcs <--- dialogs, quests            quests <-- dialogs, npcs
+   shops, minigames <-- dialogs         cinematics <-- scenes
+   core: reads every system's data, calls none it does not find
+```
+
+## What Longshot gives them (the base)
+
+- **A campaign made of system mods is played whole in the fake game**: the system mods a tested mod names start in
+  dependency order, anchored at the campaign, their content modules run; a test reaches each one's log, store and
+  content report, can stand in for one (`game.fakeMod`) or say this build has none (`game.systemMod(name, { absent: true })`).
+- **A played campaign's system mods count in its save profile**: their saved flags are taken; the save folder is
+  named by the campaign.
+- **`hasMod(id)`**: whether a mod loads in this run, asked before it runs (a content module asks too): how a mod
+  switches off what needs a sibling that is not there.
+- **`game/campaign-lib`** (`@longshot/campaign-lib`): the data API's reader and each system's structures, names and
+  helpers; `vendor.py` builds it and copies into each mod the files it reaches. A mod never loads another mod's code.
+
+## The Blender side
+
+Maps, props, items, enemies and cinematics are made in Blender and exported by the mods' own tools (each mod's
+`tools/`: the maps' exporter and kits, the battles' rig and bone exporters, the cinematics' exporter). The **catalog**
+(`game/campaign-tools/catalog`) shows the game's own models, materials and maps in Blender as an asset library, made
+on the map maker's PC from their own game, so a map places the game's actors and uses its textures by name. Nothing of
+the game is shipped or committed.
+
+## Try all of it together
+
+The branch `feat/campaign-modful` is the **full toolbox testbench**: the base and every mod. Build a runtime from it
+and link a campaign in as a development mod (`LONGSHOT_DEV_MODS=<the campaign's folder>`); or test a campaign with no
+game at all: `longshot-builder mod test <the campaign's folder>` plays it in the fake game with the system mods beside it.
+
+## The pull requests
+
+One theme, one pull request a piece, each on the base so it shows only its own folder:
+
+- **Mapmaking toolbox: the base** (a campaign made of system mods; the shared package)
+- **Mapmaking toolbox: Flags**, **HUD**, **Maps**, **Items**, **Pickups**, **NPCs**, **Dialogs**, **Quests**,
+  **Quest Log**, **Shops**, **Minigames**, **Battles**, **Scenes**, **Cinematics**, **Start**, **Finale**, **Core**
+  (one each, `game/mods/campaign-<name>`)
+- **Mapmaking toolbox: the catalog** (Blender tools, `game/campaign-tools/catalog`)
+- **Mapmaking toolbox: overview** (this page)
+
+Each mod's pull request says what it is, what Flame of Hope does with it, its capabilities, its interactions with the
+others, how it was validated alone and together, its code review and its documentation.
