@@ -107,8 +107,8 @@ function checked(read, known) {
         const t = npc.talk;
         if (t?.shop && known.shops && !known.shops.some((s) => s.id === t.shop))
             new At(file).field("talk").field("shop").fail(`no shop "${t.shop}" in data/shops`);
-        if (t?.shop && known.shops?.some((s) => s.id === t.shop && s.way === "shelf"))
-            new At(file).field("talk").field("shop").fail(`"${t.shop}" is a shelf, sold by the game's own keeper: no talk sells it`);
+        if (t?.shop && known.shops?.some((s) => s.id === t.shop && s.way !== "talk"))
+            new At(file).field("talk").field("shop").fail(`"${t.shop}" is a ${known.shops.find((s) => s.id === t.shop).way === "shelf" ? "shelf" : "game shop"}, sold by the game's own keeper: no talk sells it`);
         if (t?.minigame && known.minigames && !known.minigames.some((g) => g.id === t.minigame))
             new At(file).field("talk").field("minigame").fail(`no minigame "${t.minigame}" in data/minigames`);
         const need = (f, where) => {
