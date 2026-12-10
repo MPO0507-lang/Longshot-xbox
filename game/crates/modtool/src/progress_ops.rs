@@ -257,8 +257,10 @@ fn new_backup(
     let why = |e: std::io::Error| failed(format!("{}: {e}", dir.display()));
     if !dir.is_dir() {
         fs::create_dir_all(dir).map_err(why)?;
-        flush(dir.parent().unwrap_or(Path::new("."))).map_err(why)?;
     }
+    // (its entry in its parent flushed at each mark, not only when made: a mark that failed at that flush left the
+    // folder there, its entry maybe not on the disk)
+    flush(dir.parent().unwrap_or(Path::new("."))).map_err(why)?;
     let when = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis());
     for n in 1..100 {
         let p = dir.join(if n == 1 {
@@ -331,6 +333,30 @@ mod tests {
         assert_eq!(lines[line("Piece of Heart: Cliff Chest")]["name"][0], "Fragment de cœur : le coffre de la falaise");
         assert_eq!(save_progress(s.path(), &SaveProgressArgs { slot: 2 }).unwrap_err().code, "not_found");
         assert_eq!(save_progress(s.path(), &SaveProgressArgs { slot: 100 }).unwrap_err().code, "bad_args");
+    }
+
+    /// A mark that made the backups' folder but could not flush its entry fails; the next one flushes it again before
+    /// the save is replaced, the folder there already or not.
+    #[test]
+    fn a_mark_flushes_the_backups_folders_entry_again_after_one_that_failed_to() {
+        let s = Scratch::new("progress-flush-again");
+        let file = s.write("saves/save/u/slot_00/progress.sav", progress::blank_save(&every_value(), &[]));
+        let before = fs::read(&file).unwrap();
+        let saves = std::cell::Cell::new(0);
+        let flush = |dir: &Path| {
+            if dir.ends_with("saves") {
+                saves.set(saves.get() + 1);
+                if saves.get() == 1 {
+                    return Err(std::io::Error::other("EIO"));
+                }
+            }
+            Ok(())
+        };
+        assert!(super::mark_flushing(s.path(), &cliff(&s), &flush).is_err());
+        assert_eq!(fs::read(&file).unwrap(), before, "the save untouched");
+        assert!(s.path().join("saves/progress-backups").is_dir(), "the folder made, its entry not flushed");
+        super::mark_flushing(s.path(), &cliff(&s), &flush).expect("marked");
+        assert_eq!(saves.get(), 2, "the saves' folder flushed again before the save is replaced");
     }
 
     /// A folder's flush that fails: the save's, once it is replaced, leaves the mark done and says so; a backup's, before
