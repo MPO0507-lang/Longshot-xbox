@@ -147,8 +147,10 @@ of Kokiri Forest and that village start so (the villagers with days; 8 with that
 numbers a game character's places by its game day's own numbers (`game_numbers`: the default schedule's in their
 order, then the story schedules', each only where the schedule has a talk (`talking_actions`: a state with no
 `OnPlayerTalk` never starts the talk), then the unused from 1; `Routine::places`), the anchors and links with them
-(the placement keeps its game links: with two `AnchorAction<n>` links the character went to the one linked last, the
-stage's, in three runs). What its schedule gives no number for (`Routine::silent`: a place past them, a walk with no
+(the game's link of that number is dropped: the applier's `link` sets the placement's first link to an anchor of
+that number to the stage's and drops any other, so the character has one place of each number; the made village files
+of four runs had one link a number, the stage's where it used that number, and the carpenter's other game links, a
+door, a `DestinationAnchor` and two villagers he meets, stayed). What its schedule gives no number for (`Routine::silent`: a place past them, a walk with no
 `Wander1` in any of its schedules with a talk; nothing for a character with no talk, or no actions where it talks) is said in the patch's `description`, and refused with `keepTalk`
 (`plan.patrol`), unless the mod gives the actor a talk. It is the schedule that is read, not the flow: a flow may
 leave out an action of its own day (Npc_Hylia_014_Child's has no case for its `Action1` and `Action5`, its home and
@@ -163,7 +165,7 @@ actor `AnchorAction<n>`, which is only a place and a rotation. Its `Setting` has
 `IsAlignmentWaitPosition` (it takes the anchor's rotation). The stage adds each place as such an anchor
 (`patches/anchors-<n>.json`, its id [`anchor_hash`]) and links the placement to it with a placements `set` with
 `"link"`: the applier's `link` replaces the link to a placement of the same actor (the game's character has an anchor
-of that number already) and makes `MoveRadius` reach it.
+of that number already), drops any further link to one, and makes `MoveRadius` reach it.
 
 **A mod's own actor.** A copy's ActorParam inherits the `AIScheduleRef` of the actor it copies, a file of the RomFS
 both would share. The pack builder (`pack::make`) takes a component file the pack does not hold from the RomFS
