@@ -4,7 +4,13 @@ import { MODS } from "./mods.js";
 export function nameOf(id) {
     return Object.keys(MODS).find((k) => MODS[k] === id) ?? id;
 }
+let assumed = null;
+export function assumeSiblings(ids) {
+    assumed = ids === null || ids === "all" ? ids : new Set(ids);
+}
 export function inGame(id) {
+    if (assumed === "all" || assumed?.has(id))
+        return true;
     const hasMod = longshot.hasMod;
     if (typeof hasMod !== "function")
         return true;
