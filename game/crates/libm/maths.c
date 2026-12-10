@@ -55,6 +55,7 @@ double libm_round(double x) {
 static int trivial(unsigned id, uint64_t a, uint32_t b) {
     switch (id) {
     case LM_POWF: return (b & 0x7fffffffu) == 0x3f800000u;
+    case LM_ACOS: return (a & INT64_MAX) == UINT64_C(0x3ff0000000000000);
     case LM_ATAN2F: return ((uint32_t)a & INT32_MAX) == 0;
     case LM_LOGF: case LM_LOG2F: case LM_LOG10F: return (uint32_t)a == 0x3f800000u;
     default: return 0;
@@ -99,7 +100,7 @@ static int has_v3(void) {
 
 /* Inline into each entry so only that export's inputs, gates and kernel remain. */
 static inline __attribute__((always_inline))
-int eval(unsigned id, const Ctx *c, uint64_t out[2]) {
+int eval(unsigned id, const Ctx *c, uint64_t out[2], int checked_trivial) {
     const uint64_t fpcr = c->fpcr;
     const uint64_t fz = UINT64_C(1) << 24;
     if (fpcr & ~fz) return LM_FPCR;
@@ -113,10 +114,8 @@ int eval(unsigned id, const Ctx *c, uint64_t out[2]) {
     const uint64_t x = a & mask, y = pair ? b & INT32_MAX : 0;
     if (inverse_cosine) {
         const uint64_t one = wide ? UINT64_C(0x3ff0000000000000) : 0x3f800000u;
-        if (x >= one) {
-            if (x > inf) return LM_NAN_INPUT;
-            return x == one ? LM_TRIVIAL : LM_NAN_OUTPUT;
-        }
+        if (x > one) return x > inf ? LM_NAN_INPUT : LM_NAN_OUTPUT;
+        if ((!checked_trivial || id == LM_ACOSF) && x == one) return LM_TRIVIAL;
     } else if (id == LM_ASINF) {
         if (x > 0x3f800000u) return x > inf ? LM_NAN_INPUT : LM_NAN_OUTPUT;
     } else if (id == LM_LOGF || id == LM_LOG2F || id == LM_LOG10F) {
@@ -127,7 +126,7 @@ int eval(unsigned id, const Ctx *c, uint64_t out[2]) {
     } else if (x > inf || y > inf) {
         return LM_NAN_INPUT;
     }
-    if (trivial(id, a, (uint32_t)b)) return LM_TRIVIAL;
+    if (!checked_trivial && !inverse_cosine && trivial(id, a, (uint32_t)b)) return LM_TRIVIAL;
     if (id == LM_ATANF) {
         /* The tiny-argument branch of musl atanf returns its argument. */
         if (fpcr && x < 2 * normal) return x && x < normal ? LM_SUBNORMAL_INPUT : LM_TINY_OUTPUT;
@@ -239,8 +238,8 @@ static inline int resolve_pair(const Ctx *c, LibmOutput *out) {
 }
 
 static inline __attribute__((always_inline))
-int prepare(unsigned id, const Ctx *c, LibmOutput *out) {
-    const int why = eval(id, c, out->values);
+int prepare(unsigned id, const Ctx *c, LibmOutput *out, int checked_trivial) {
+    const int why = eval(id, c, out->values, checked_trivial);
     if (why != LM_ANSWER || id != LM_SINCOSF) return why;
     return resolve_pair(c, out);
 }
@@ -265,7 +264,7 @@ void store(unsigned id, Ctx *c, const LibmOutput *out) {
 int ls_libm_prepare(unsigned id, const Ctx *c, LibmOutput *out) {
     const unsigned char mode = atomic_load_explicit(&path, memory_order_relaxed);
     if (mode == LM_DISABLED || mode == LM_DIAGNOSTICS_NO_CPU) return LM_CPU;
-    return prepare(id, c, out);
+    return prepare(id, c, out, 0);
 }
 
 void ls_libm_store(unsigned id, Ctx *c, const LibmOutput *out) {
@@ -281,29 +280,48 @@ static int diagnostic_entry(Ctx *c, uint64_t entry, unsigned id, unsigned char m
     return ls_libm_diagnostics(c, entry, id);
 }
 
+static inline __attribute__((always_inline))
+int kernel_entry(Ctx *c, uint64_t entry, unsigned id, int checked_trivial) {
+    const unsigned char mode = atomic_load_explicit(&path, memory_order_relaxed);
+    if (mode != LM_DIRECT) return diagnostic_entry(c, entry, id, mode);
+    LibmOutput out;
+    if (prepare(id, c, &out, checked_trivial) != LM_ANSWER) return 0;
+    store(id, c, &out);
+    return 1;
+}
+
 #define LIBM_ENTRY(name, id) \
     int entry_sym_##name(Ctx *c, uint64_t entry) { \
         if (!c) return 0; \
-        const unsigned char mode = atomic_load_explicit(&path, memory_order_relaxed); \
-        if (mode != LM_DIRECT) return diagnostic_entry(c, entry, id, mode); \
-        LibmOutput out; \
-        if (prepare(id, c, &out) != LM_ANSWER) return 0; \
-        store(id, c, &out); \
-        return 1; \
+        return kernel_entry(c, entry, id, 0); \
     }
 
-LIBM_ENTRY(powf, LM_POWF)
+/* Keep the frame for the kernel off the shortcut path. Diagnostics still
+   runs the usual gates and records the original decline reason. */
+#define LIBM_SHORTCUT_ENTRY(name, id) \
+    __attribute__((noinline)) static int entry_##name(Ctx *c, uint64_t entry) { \
+        return kernel_entry(c, entry, id, 1); \
+    } \
+    int entry_sym_##name(Ctx *c, uint64_t entry) { \
+        if (!c) return 0; \
+        if (!trivial(id, c->vreg[0][0], (uint32_t)c->vreg[1][0])) return entry_##name(c, entry); \
+        const unsigned char mode = atomic_load_explicit(&path, memory_order_relaxed); \
+        if (mode != LM_DIRECT) return diagnostic_entry(c, entry, id, mode); \
+        return 0; \
+    }
+
+LIBM_SHORTCUT_ENTRY(powf, LM_POWF)
 LIBM_ENTRY(expf, LM_EXPF)
 LIBM_ENTRY(exp2f, LM_EXP2F)
 LIBM_ENTRY(sinf, LM_SINF)
 LIBM_ENTRY(cosf, LM_COSF)
 LIBM_ENTRY(sincosf, LM_SINCOSF)
-LIBM_ENTRY(acos, LM_ACOS)
+LIBM_SHORTCUT_ENTRY(acos, LM_ACOS)
 LIBM_ENTRY(acosf, LM_ACOSF)
-LIBM_ENTRY(atan2f, LM_ATAN2F)
-LIBM_ENTRY(logf, LM_LOGF)
-LIBM_ENTRY(log2f, LM_LOG2F)
-LIBM_ENTRY(log10f, LM_LOG10F)
+LIBM_SHORTCUT_ENTRY(atan2f, LM_ATAN2F)
+LIBM_SHORTCUT_ENTRY(logf, LM_LOGF)
+LIBM_SHORTCUT_ENTRY(log2f, LM_LOG2F)
+LIBM_SHORTCUT_ENTRY(log10f, LM_LOG10F)
 LIBM_ENTRY(atanf, LM_ATANF)
 LIBM_ENTRY(tanf, LM_TANF)
 LIBM_ENTRY(asinf, LM_ASINF)
