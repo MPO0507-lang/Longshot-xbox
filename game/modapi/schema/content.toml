@@ -246,9 +246,11 @@ export type ContentPatrol = {
   /** `"walk"` (when left out): the actor's own walk. `"run"`: its run, refused for an actor with no run animation
    *  (most of the game's villagers). */
   readonly gait?: "walk" | "run";
-  /** `true`: refused at the start where the character's own talk would not answer at one of its actions (a place past
-   *  those its game day goes to, a walk when its game day has none), unless the mod gives it a talk
-   *  (docs/modding/content.md#the-characters-own-talk-on-a-day-of-yours). `has("content.patrol.keepTalk")`. */
+  /** `true`: refused at the start where the character's own talk would not answer at one of its actions and cannot
+   *  be copied there (its talk's flow not read, or asking the action in a flow of others), unless the mod gives it a
+   *  talk. Its talk is copied to the places and the walk its game day has none for whether or not this is given
+   *  (`has("content.patrol.copyTalk")`) (docs/modding/content.md#the-characters-own-talk-on-a-day-of-yours).
+   *  `has("content.patrol.keepTalk")`. */
   readonly keepTalk?: boolean;
 };
 /** One action of a schedule: a path walked (`walk`) or a place gone to (`go`), from `at` until the next action's. */
@@ -279,9 +281,11 @@ export type ContentSchedule = {
   readonly age: "child" | "adult";
   /** Its day: 1 to 10 actions. */
   readonly actions: readonly ContentScheduleAction[];
-  /** `true`: refused at the start where the character's own talk would not answer at one of its actions (a place past
-   *  those its game day goes to, a walk when its game day has none), unless the mod gives it a talk
-   *  (docs/modding/content.md#the-characters-own-talk-on-a-day-of-yours). `has("content.schedule.keepTalk")`. */
+  /** `true`: refused at the start where the character's own talk would not answer at one of its actions and cannot
+   *  be copied there (its talk's flow not read, or asking the action in a flow of others), unless the mod gives it a
+   *  talk. Its talk is copied to the places and the walk its game day has none for whether or not this is given
+   *  (`has("content.schedule.copyTalk")`) (docs/modding/content.md#the-characters-own-talk-on-a-day-of-yours).
+   *  `has("content.schedule.keepTalk")`. */
   readonly keepTalk?: boolean;
 };
 /** A change of one of the game's own actors, in its own pack and under its own name: `actor()`'s kit, so every one of it the
@@ -558,6 +562,11 @@ export type ContentPatchFlowOp =
       readonly next?: string }
   /** The entry point `entry` starts at `to` (an event of the flow, or an op's id) from now on: no event is made. */
   | { readonly op: "entry"; readonly id: string; readonly entry: string; readonly to: string }
+  /** The flow's switch `switch` (its name, or `"@<entry point>"`) sends its `answer` (a whole number from 0) where it
+   *  sends the answer `like`, or `to` an event: its case for that answer replaced, or added. No event is made. What a
+   *  game character's own talk is copied to a day of a mod's by (`content.schedule.copyTalk`). */
+  | { readonly op: "case"; readonly id: string; readonly switch: string; readonly answer: number;
+      readonly like?: number; readonly to?: string }
   /** The actor `actor` the flow's events may name (`"ChallengeSystemActor"`), with the `actions` and `queries` (at most
    *  16 of each) the ops after it call: added to the flow's own actor of that name, else a new actor. No event is made. */
   | { readonly op: "actor"; readonly id: string; readonly actor: string; readonly actions?: readonly string[];
@@ -807,7 +816,7 @@ returns = { type = "string", doc = "The path's id, its rail's: `0x` and 16 hex d
 
 [[function]]
 name = "patrol"
-features = ["content.patrol.keepTalk"]
+features = ["content.patrol.keepTalk", "content.patrol.copyTalk"]
 since = "0.1"
 permission = "content.add"
 contexts = ["content"]
@@ -829,7 +838,7 @@ returns = { type = "string", doc = "The placement's id, `0x` and 16 hex digits."
 
 [[function]]
 name = "schedule"
-features = ["content.schedule.keepTalk"]
+features = ["content.schedule.keepTalk", "content.schedule.copyTalk"]
 since = "0.1"
 permission = "content.add"
 contexts = ["content"]
