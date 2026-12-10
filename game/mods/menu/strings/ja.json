@@ -1074,5 +1074,12 @@
  "1280x720, with no upscaler and no frame generation. Your own settings are not changed.": "1280x720、アップスケーラーなし、フレーム生成なし。あなたの設定は変わりません。",
  "1920x1080, with no upscaler and no frame generation. Your own settings are not changed.": "1920x1080、アップスケーラーなし、フレーム生成なし。あなたの設定は変わりません。",
  "2560x1440, with no upscaler and no frame generation. Your own settings are not changed.": "2560x1440、アップスケーラーなし、フレーム生成なし。あなたの設定は変わりません。",
- "3840x2160, with no upscaler and no frame generation. Your own settings are not changed.": "3840x2160、アップスケーラーなし、フレーム生成なし。あなたの設定は変わりません。"
+ "3840x2160, with no upscaler and no frame generation. Your own settings are not changed.": "3840x2160、アップスケーラーなし、フレーム生成なし。あなたの設定は変わりません。",
+ "Auto (XeSS FG)": "自動（XeSS FG）",
+ "Each frame starts as late as the GPU allows, for less input delay. Applies at the next start.": "GPUが許す限り各フレームを遅く開始して、入力の遅延を減らします。次回の起動から反映されます。",
+ "Intel's latency reduction (Direct3D 12): each frame starts as late as it can, for less input delay. XeSS Frame Generation keeps it on.": "Intelの遅延低減（Direct3D 12）：各フレームをできるだけ遅く開始して、入力の遅延を減らします。XeSS Frame Generationの使用中は常にオンです。",
+ "One made frame between each two of the game's: XeSS Frame Generation makes a fixed number.": "ゲームのフレーム2枚ごとに1枚を生成します。XeSS Frame Generationは決まった枚数を生成します。",
+ "XeSS FG paused: it makes its frames from Intel XeSS's gameplay picture, which the menus, movies and loading screens do not draw, so only the game's own frames show.": "XeSS FGは一時停止中です。Intel XeSSのゲーム画面からフレームを生成しますが、メニュー、ムービー、ロード画面はそれを描画しないため、ゲーム本来のフレームだけが表示されます。",
+ "XeSS Frame Generation did not start on this GPU (the log says why): only the game's own frames show.": "このGPUではXeSS Frame Generationを開始できませんでした（理由はログに記録されています）。ゲーム本来のフレームだけが表示されます。",
+ "XeSS Frame Generation makes its frames from Intel XeSS's depth and motion: choose Intel XeSS on the Upscaler row. Only the game's own frames show now.": "XeSS Frame GenerationはIntel XeSSの深度と動きからフレームを生成します。「アップスケーラー」の項目でIntel XeSSを選んでください。現在はゲーム本来のフレームだけが表示されています。"
 }

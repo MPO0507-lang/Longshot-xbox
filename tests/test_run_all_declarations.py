@@ -20,7 +20,8 @@ spec = importlib.util.spec_from_file_location("run_all", ROOT / "tests" / "run_a
 run_all = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(run_all)
 
-TOOLS = {"cc": None, "cxx": None, "cxx_command": None, "clang": None, "vulkan_headers": None, "spirv_headers": None, "spirv_val": None, "glslang": None,
+TOOLS = {"cc": None, "cxx": None, "cxx_command": None, "clang": None, "vulkan_headers": None, "spirv_headers": None, "directx_headers": None,
+         "spirv_val": None, "glslang": None,
          "dav1d": None, "cargo": None, "windres": None, "llvm_mc": None, "llvm_nm": None, "cmake": None}
 
 

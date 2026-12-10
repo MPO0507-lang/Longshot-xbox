@@ -1065,5 +1065,12 @@
  "1280x720, with no upscaler and no frame generation. Your own settings are not changed.": "1280x720, senza upscaler e senza generazione di fotogrammi. Le tue impostazioni non cambiano.",
  "1920x1080, with no upscaler and no frame generation. Your own settings are not changed.": "1920x1080, senza upscaler e senza generazione di fotogrammi. Le tue impostazioni non cambiano.",
  "2560x1440, with no upscaler and no frame generation. Your own settings are not changed.": "2560x1440, senza upscaler e senza generazione di fotogrammi. Le tue impostazioni non cambiano.",
- "3840x2160, with no upscaler and no frame generation. Your own settings are not changed.": "3840x2160, senza upscaler e senza generazione di fotogrammi. Le tue impostazioni non cambiano."
+ "3840x2160, with no upscaler and no frame generation. Your own settings are not changed.": "3840x2160, senza upscaler e senza generazione di fotogrammi. Le tue impostazioni non cambiano.",
+ "Each frame starts as late as the GPU allows, for less input delay. Applies at the next start.": "Ogni fotogramma inizia il più tardi che la GPU consente, per un minor ritardo nei comandi. Si applica al prossimo avvio.",
+ "Intel's latency reduction (Direct3D 12): each frame starts as late as it can, for less input delay. XeSS Frame Generation keeps it on.": "Riduzione della latenza di Intel (Direct3D 12): ogni fotogramma inizia il più tardi possibile, per un minor ritardo nei comandi. XeSS Frame Generation la mantiene attiva.",
+ "One made frame between each two of the game's: XeSS Frame Generation makes a fixed number.": "Un fotogramma generato tra ogni coppia di fotogrammi del gioco: XeSS Frame Generation ne genera un numero fisso.",
+ "XeSS FG paused: it makes its frames from Intel XeSS's gameplay picture, which the menus, movies and loading screens do not draw, so only the game's own frames show.": "XeSS FG in pausa: genera i suoi fotogrammi dall'immagine di gioco di Intel XeSS, che menu, filmati e schermate di caricamento non disegnano, quindi si vedono solo i fotogrammi propri del gioco.",
+ "XeSS Frame Generation did not start on this GPU (the log says why): only the game's own frames show.": "XeSS Frame Generation non si è avviato su questa GPU (il registro spiega perché): si vedono solo i fotogrammi propri del gioco.",
+ "XeSS Frame Generation makes its frames from Intel XeSS's depth and motion: choose Intel XeSS on the Upscaler row. Only the game's own frames show now.": "XeSS Frame Generation genera i suoi fotogrammi dalla profondità e dal movimento di Intel XeSS: scegli Intel XeSS nella riga Upscaler. Ora si vedono solo i fotogrammi propri del gioco.",
+ "Auto (XeSS FG)": "Auto (XeSS FG)"
 }

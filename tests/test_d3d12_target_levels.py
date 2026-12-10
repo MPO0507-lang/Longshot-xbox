@@ -1,7 +1,7 @@
 """The Direct3D 12 back end draws every level of a texture's chain of mips, also where a texture of the same shape but fewer
 levels was drawn before (gpu/d3d12/d3d_texture.cpp: same, target_for, target_view, target_sampled; docs/d3d12.md section 8.8).
 
-OoT's depth of field draws a chain of 3 levels of its half-size picture (960 x 540 R11G11B10F): level 0, then levels 1 and 2
+The game's depth of field draws a chain of 3 levels of its half-size picture (960 x 540 R11G11B10F): level 0, then levels 1 and 2
 through views of them, and its last pass samples the chain. Its storage is in a scratch heap, where a texture of the same
 shape and format but 1 or 2 levels was drawn before. target_for found a render target by its storage's address, format,
 size, depth and samples, not its levels: the texture of 3 levels took the target of 1, target_view left the draws into

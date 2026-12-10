@@ -3,7 +3,7 @@ game's CPU wrote while it was stopped.
 
 gpu/d3d12/d3d_replay.cpp replays a submit when it comes, and stops a queue at a NOP_WAIT_EVENT that does not hold until the event's
 signal comes (event_signal: the game's CPU signals it), a present, a fence wait that needs the work, or 50 ms pass (settle, drain).
-OoT submits a frame's work behind a wait for an event it signals once the frame's data is all written. The CPU's writes are collected
+The game submits a frame's work behind a wait for an event it signals once the frame's data is all written. The CPU's writes are collected
 (memory_collect_written: each page written stamped with a generation) when a submit comes, and the work recorded after it reads
 guest memory as of that collection: the bounce's homes copy in only the pages stamped since their copy (d3d_draw.cpp home_take), and
 textures are uploaded again from the pages stamped since. A queue that went on was recorded with nothing collected since its

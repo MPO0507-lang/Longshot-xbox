@@ -9,7 +9,7 @@ Arc A750 (an outside tester), an RTX 3070 and an RX 9070 XT (the Test Farm, 2026
 
 - **Opt-in.** `RX_D3D12=1` starts `longshot_d3d12.dll` in place of the Vulkan back end; Vulkan starts when the DLL or
   Mesa's `spirv_to_dxil.dll` is missing or does not start. Nothing changes for a player who does not set it.
-- **It plays.** OoT boots, loads a save and plays through Castle Town, Hyrule Field, the Deku Tree and Kokiri Forest
+- **It plays.** The game boots, loads a save and plays through Castle Town, Hyrule Field, the Deku Tree and Kokiri Forest
   with the picture the Vulkan back end draws, on the B580.
 - **Expect wrong pictures.** Only a few places have been compared with Vulkan's picture, side by side: the save at
   Castle Town's gate, the market, Hyrule Field, the Deku Tree's inside and Kokiri Forest, each from one camera position

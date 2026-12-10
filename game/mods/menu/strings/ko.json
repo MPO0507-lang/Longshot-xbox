@@ -1077,5 +1077,12 @@
  "1280x720, with no upscaler and no frame generation. Your own settings are not changed.": "1280x720, 업스케일러 없음, 프레임 생성 없음. 내 설정은 바뀌지 않습니다.",
  "1920x1080, with no upscaler and no frame generation. Your own settings are not changed.": "1920x1080, 업스케일러 없음, 프레임 생성 없음. 내 설정은 바뀌지 않습니다.",
  "2560x1440, with no upscaler and no frame generation. Your own settings are not changed.": "2560x1440, 업스케일러 없음, 프레임 생성 없음. 내 설정은 바뀌지 않습니다.",
- "3840x2160, with no upscaler and no frame generation. Your own settings are not changed.": "3840x2160, 업스케일러 없음, 프레임 생성 없음. 내 설정은 바뀌지 않습니다."
+ "3840x2160, with no upscaler and no frame generation. Your own settings are not changed.": "3840x2160, 업스케일러 없음, 프레임 생성 없음. 내 설정은 바뀌지 않습니다.",
+ "Auto (XeSS FG)": "자동 (XeSS FG)",
+ "Each frame starts as late as the GPU allows, for less input delay. Applies at the next start.": "GPU가 허용하는 한 각 프레임을 늦게 시작해 입력 지연을 줄입니다. 다음 실행부터 적용됩니다.",
+ "Intel's latency reduction (Direct3D 12): each frame starts as late as it can, for less input delay. XeSS Frame Generation keeps it on.": "Intel 지연 감소(Direct3D 12): 각 프레임을 최대한 늦게 시작해 입력 지연을 줄입니다. XeSS Frame Generation을 쓰는 동안에는 항상 켜집니다.",
+ "One made frame between each two of the game's: XeSS Frame Generation makes a fixed number.": "게임 프레임 두 장마다 한 장을 생성합니다. XeSS Frame Generation은 정해진 수만큼 생성합니다.",
+ "XeSS FG paused: it makes its frames from Intel XeSS's gameplay picture, which the menus, movies and loading screens do not draw, so only the game's own frames show.": "XeSS FG 일시 중지됨: Intel XeSS의 게임 화면으로 프레임을 생성하는데, 메뉴, 동영상, 로딩 화면은 이를 그리지 않으므로 게임 자체 프레임만 표시됩니다.",
+ "XeSS Frame Generation did not start on this GPU (the log says why): only the game's own frames show.": "이 GPU에서 XeSS Frame Generation을 시작하지 못했습니다(이유는 로그에 있습니다). 게임 자체 프레임만 표시됩니다.",
+ "XeSS Frame Generation makes its frames from Intel XeSS's depth and motion: choose Intel XeSS on the Upscaler row. Only the game's own frames show now.": "XeSS Frame Generation은 Intel XeSS의 깊이와 움직임으로 프레임을 생성합니다. 업스케일러 항목에서 Intel XeSS를 고르세요. 지금은 게임 자체 프레임만 표시됩니다."
 }

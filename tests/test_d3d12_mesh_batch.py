@@ -726,9 +726,9 @@ void stage_run(ID3D12GraphicsCommandList* l, uint32_t x, uint32_t y, uint32_t z,
     if (!in_emit) fail("a task or mesh stage recorded outside mesh_batch_emit");
     const ID3D12PipelineState* ps = l->pso;
     if (!ps || (ps->kind != kTaskStage && ps->kind != kMeshStage)) fail("a dispatch with no mesh draw's stage bound");
-    const int tag = (int)l->compute_push[22];
+    const int tag = (int)l->compute_push[2];
     const auto it = members.find(tag);
-    if (it == members.end() || !it->second.joined || l->compute_push[23] != ~(uint32_t)tag) fail("a stage with no member's push block");
+    if (it == members.end() || !it->second.joined || l->compute_push[3] != ~(uint32_t)tag) fail("a stage with no member's push block");
     Member& m = it->second;
     const bool task = ps->kind == kTaskStage;
     const char* what = task ? "task stage" : "mesh stage";
@@ -794,9 +794,9 @@ void draw_run(ID3D12GraphicsCommandList* l, uint64_t at) {
     using namespace Shader::Backend::SPIRV;
     if (!in_emit) fail("a mesh batch's draw recorded outside mesh_batch_emit");
     if (!l->pso || l->pso->kind != kMeshDraw) fail("a mesh draw's draw with no mesh draw's pipeline bound");
-    const int tag = (int)l->graphics_push[22];
+    const int tag = (int)l->graphics_push[2];
     const auto it = members.find(tag);
-    if (it == members.end() || !it->second.joined || l->graphics_push[23] != ~(uint32_t)tag) fail("a draw with no member's push block");
+    if (it == members.end() || !it->second.joined || l->graphics_push[3] != ~(uint32_t)tag) fail("a draw with no member's push block");
     Member& m = it->second;
     if (waiting.empty() || waiting.front() != tag) fail("member %d drawn out of the stream's order (member %d is next)", tag, waiting.empty() ? -1 : waiting.front());
     if (m.step != 4)
@@ -1357,9 +1357,11 @@ bool mesh_take(Member& mm, Extras& x, const DrawTargets& tg, Tables* ct, Tables*
     return true;
 }
 
-void push_of(const Member& mm, bool indirect, uint32_t push[kPushWords]) {   // (mesh_one's push block, the tag in its last words)
+void push_of(const Member& mm, bool indirect, uint32_t push[kPushWords]) {   // (mesh_one's push block, the tag in words 2 and 3)
     using namespace Shader::Backend::SPIRV;
-    static_assert(MESH_FALLBACK_PUSH_END <= 22 * 4, "the tag past the fallback's pointers");
+    // (the tag in the texture rescaling words, which no field of the mesh fallback's push block shares: its fields begin at
+    // the guest page table and end at the fit shift, the block's last words)
+    static_assert(RESCALING_LAYOUT_WORDS_OFFSET + 4 * 4 <= GUEST_PAGES_PUSH_OFFSET, "the tag among the fallback's fields");
     for (uint32_t i = 0; i < kPushWords; i++) push[i] = (uint32_t)mm.tag * 2654435761u + i;
     uint8_t* b = reinterpret_cast<uint8_t*>(push);
     const uint64_t table = kPagesView << 32, pay = kPayloadView << 32, rec = kRecordsView << 32, in = 0;
@@ -1369,7 +1371,9 @@ void push_of(const Member& mm, bool indirect, uint32_t push[kPushWords]) {   // 
     std::memcpy(b + MESH_FALLBACK_PAYLOAD_PUSH_OFFSET, &pay, 8);
     std::memcpy(b + MESH_FALLBACK_RECORDS_PUSH_OFFSET, &rec, 8);
     std::memcpy(b + MESH_FALLBACK_INDIRECT_INPUT_PUSH_OFFSET, &in, 8);
-    push[22] = (uint32_t)mm.tag, push[23] = ~(uint32_t)mm.tag;
+    const uint32_t shift = 0;   // (no Vulkan batch slice here: push_block zeroes it)
+    std::memcpy(b + MESH_FALLBACK_FIT_SHIFT_PUSH_OFFSET, &shift, 4);
+    push[2] = (uint32_t)mm.tag, push[3] = ~(uint32_t)mm.tag;
 }
 
 /// What the model expects of the member's draw: its targets as bound (bound_as's), their views and states, its tables

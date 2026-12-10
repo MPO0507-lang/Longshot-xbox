@@ -11,7 +11,7 @@
 #include "d3d_xefg.h"
 #include "d3d_xell.h"
 
-#include "../../game/settings_caps.h"
+#include "../../game/game.h"   // (game/settings_caps.h)
 
 #include <algorithm>
 #include <atomic>

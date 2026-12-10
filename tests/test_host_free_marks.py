@@ -324,6 +324,7 @@ static void hos_output_page_change_end(void) {
     if (!page_change_active) abort();
     page_change_active = 0;
 }
+static int refuse_decommit, logged;   /* (a Direct3D 12 heap opened over the pages: Windows refuses MEM_DECOMMIT) */
 static int given_calls, given_back_arg, given_while_stale;   /* (hos_mem.c's hos_pages_mark_given_back, as the case called it) */
 static uint64_t given_at, given_n;
 static void hos_pages_mark_given_back(uint64_t a, uint64_t n, int back) {
@@ -337,11 +338,14 @@ int hos_commit(uint64_t addr, uint64_t size) {
     return commit_ok;
 }
 static int hos_trace;   /* (MapPhysicalMemory's log line) */
-void hos_log(const char *fmt, ...) { (void)fmt; }
 static int VirtualFree(void *p, SIZE_T n, int how) {
     (void)p, (void)n, (void)how;
     decommits++;
-    return 1;
+    return !refuse_decommit;
+}
+void hos_log(const char *fmt, ...) {
+    (void)fmt;
+    logged++;
 }
 static void svc(Ctx *c, int number) {
     switch (number) {
@@ -375,12 +379,25 @@ int main(void) {
     CHECK(marked_in_all() == 0);
     CHECK(given_calls == 2 && given_back_arg == 1);
 
+    /* (the decommit refused: zeroed in place and marked written, as imported pages, and said once) */
+    stale(a, n);
+    refuse_decommit = 1;
+    c.x[0] = a, c.x[1] = n;
+    svc(&c, 0x2D);
+    CHECK(c.x[0] == R_OK);
+    CHECK(decommits == 2 && logged == 1);
+    CHECK(bytes_are(a, n, 0));
+    CHECK(marked_in(a, n) == 4);
+    CHECK(given_calls == 3 && given_back_arg == 1 && given_while_stale);   /* (given back before the zeros, as the first) */
+    refuse_decommit = 0;
+    stale(a, n);
+
     CHECK(!page_change_active);
     block_page_change = 1;
     c.x[0] = a, c.x[1] = n;
     svc(&c, 0x2D);
     CHECK(c.x[0] == 0xCA01);
-    CHECK(decommits == 1 && !page_change_active);
+    CHECK(decommits == 2 && !page_change_active);
     CHECK(bytes_are(a, n, 0xAB));
     CHECK(marked_in_all() == 0);
     block_page_change = 0;
@@ -388,13 +405,13 @@ int main(void) {
     c.x[0] = a, c.x[1] = 0;
     svc(&c, 0x2D);
     CHECK(c.x[0] == 0xCA01);
-    CHECK(decommits == 1 && !page_change_active);
+    CHECK(decommits == 2 && !page_change_active);
 
     c.x[0] = 0x1000, c.x[1] = n;          /* (outside the guest window: refused, nothing touched) */
     svc(&c, 0x2D);
     CHECK(c.x[0] == 0xCA01);
-    CHECK(decommits == 1);
-    CHECK(given_calls == 2);              /* (refused: nothing given back) */
+    CHECK(decommits == 2);
+    CHECK(given_calls == 3);              /* (refused: nothing given back) */
 
     c.x[0] = a + 1, c.x[1] = 0xFFF;       /* (not whole pages: refused, as Horizon, nothing zeroed or given back) */
     svc(&c, 0x2D);
@@ -402,29 +419,30 @@ int main(void) {
     c.x[0] = a, c.x[1] = 0x1800;
     svc(&c, 0x2D);
     CHECK(c.x[0] == 0xCA01);
-    CHECK(decommits == 1 && given_calls == 2 && bytes_are(a, n, 0xAB) && !page_change_active);
+    CHECK(decommits == 2 && given_calls == 3 && bytes_are(a, n, 0xAB) && !page_change_active);
 
     /* svc MapPhysicalMemory: the pages mapped again are the game's; a map that failed maps none */
     commit_ok = 0;
     c.x[0] = a, c.x[1] = n;
     svc(&c, 0x2C);
-    CHECK(given_calls == 2 && !page_change_active);
+    CHECK(given_calls == 3 && !page_change_active);
     commit_ok = 1;
     c.x[0] = a, c.x[1] = n;
     svc(&c, 0x2C);
-    CHECK(c.x[0] == R_OK && given_calls == 3 && given_at == a && given_n == n && given_back_arg == 0);
+    CHECK(c.x[0] == R_OK && given_calls == 4 && given_at == a && given_n == n && given_back_arg == 0);
 
     /* svc SetHeapSize, as nn::os::SetMemoryHeapSize: a smaller heap gives its tail back, a larger one maps it again */
     hos_heap_size = 0x8000;
     c.x[0] = 0, c.x[1] = 0x2000;
     svc(&c, 0x01);
     CHECK(c.x[0] == R_OK && hos_heap_size == 0x2000);
-    CHECK(given_calls == 4 && given_at == HOS_HEAP_BASE + 0x2000 && given_n == 0x6000 && given_back_arg == 1);
+    CHECK(given_calls == 5 && given_at == HOS_HEAP_BASE + 0x2000 && given_n == 0x6000 && given_back_arg == 1);
     c.x[0] = 0, c.x[1] = 0x5000;
     svc(&c, 0x01);
     CHECK(c.x[0] == R_OK && hos_heap_size == 0x5000);
-    CHECK(given_calls == 5 && given_at == HOS_HEAP_BASE + 0x2000 && given_n == 0x3000 && given_back_arg == 0);
-    printf("PASS: svc UnmapPhysicalMemory zeroes imported pages in place and marks them written\n");
+    CHECK(given_calls == 6 && given_at == HOS_HEAP_BASE + 0x2000 && given_n == 0x3000 && given_back_arg == 0);
+    printf("PASS: svc UnmapPhysicalMemory zeroes imported pages in place and marks them written, and pages whose decommit "
+           "Windows refuses\n");
     printf("PASS: svc MapPhysicalMemory (when it maps) and SetHeapSize mark the pages mapped again and given back\n");
     return 0;
 }

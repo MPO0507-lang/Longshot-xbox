@@ -1,6 +1,6 @@
 // (longshot) The temporal upscaler's frame chain on the Direct3D 12 back end (d3d_temporal.cpp; docs/d3d12.md section 9): the
 // scene's camera and depth taken at its draws, its colour, depth and motion made at the gameplay upscale, and Intel XeSS
-// (d3d_xess.cpp) drawing OoT's gameplay upscale with them
+// (d3d_xess.cpp) drawing the game's gameplay upscale with them
 #pragma once
 
 #include <atomic>
@@ -54,7 +54,7 @@ bool temporal_full_scale();
 void temporal_note_scene(const Target* color0, DXGI_FORMAT format, uint32_t width, uint32_t height, Target* depth,
                          uint32_t depth_level, uint64_t camera, uint64_t camera_size);
 
-/// (replay_mu, d3d_draw.cpp upscale_stub) OoT's gameplay upscale, a network that does not run here, drawn by XeSS instead:
+/// (replay_mu, d3d_draw.cpp upscale_stub) the game's gameplay upscale, a network that does not run here, drawn by XeSS instead:
 /// from in (the network's input, the scene as it samples it) into out (its picture). false: not this time (the reason is
 /// logged), the stand-in draws it
 bool temporal_upscale(uint64_t program, const nvn_tex& in, const nvn_view* in_view, const nvn_tex& out, const nvn_view* out_view);

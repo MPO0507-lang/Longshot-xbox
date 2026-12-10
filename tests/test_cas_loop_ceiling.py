@@ -36,6 +36,11 @@ def main():
         ("the storage-buffer stores", block(source, "void EmitContext::DefineWriteStorageCasLoopFunction("),
          "CasTriesVariable(*this)", "CasLoopDone(*this, tries_var, store_successful)"),
     )
+    # (the Direct3D 12 profile's workgroup float adds, where the source has them: a loop on the slot's sum)
+    group_add = block(source, "Id GroupF32Add(EmitContext& ctx, u32 slot) {") if "Id GroupF32Add(" in source else ""
+    if group_add:
+        loops += (("the workgroup float adds", group_add, "CasTriesVariable(ctx)",
+                   "CasLoopDone(ctx, tries_var, ctx.OpIEqual(ctx.U1, result, expected))"),)
     for name, body, start, leave in loops:
         if start not in body:
             raise SystemExit("%s does not count its attempts" % name)
@@ -60,6 +65,8 @@ def main():
     marker = "// (longshot) ATOMG.CAS's:"
     if marker in source:
         single = block(source[source.index(marker):], "const auto cas{[&](Id pointer)").count("OpAtomicCompareExchange(")
+    # (a workgroup float add's claim of its slot: one compare-exchange that takes a free slot or finds its own, no loop)
+    single += group_add.count("const Id found{ctx.OpAtomicCompareExchange(")
     exchanges = source.count("OpAtomicCompareExchange(") - single
     if exchanges != source.count("CasLoopDone(") - 1:
         raise SystemExit("a compare-exchange loop without the ceiling (%d exchanges in loops, %d ceilings)"

@@ -1064,5 +1064,12 @@
  "1280x720, with no upscaler and no frame generation. Your own settings are not changed.": "1280x720, bez upscalera i bez generowania klatek. Twoje ustawienia się nie zmieniają.",
  "1920x1080, with no upscaler and no frame generation. Your own settings are not changed.": "1920x1080, bez upscalera i bez generowania klatek. Twoje ustawienia się nie zmieniają.",
  "2560x1440, with no upscaler and no frame generation. Your own settings are not changed.": "2560x1440, bez upscalera i bez generowania klatek. Twoje ustawienia się nie zmieniają.",
- "3840x2160, with no upscaler and no frame generation. Your own settings are not changed.": "3840x2160, bez upscalera i bez generowania klatek. Twoje ustawienia się nie zmieniają."
+ "3840x2160, with no upscaler and no frame generation. Your own settings are not changed.": "3840x2160, bez upscalera i bez generowania klatek. Twoje ustawienia się nie zmieniają.",
+ "Each frame starts as late as the GPU allows, for less input delay. Applies at the next start.": "Każda klatka zaczyna się tak późno, jak pozwala GPU, dla mniejszego opóźnienia sterowania. Działa od następnego uruchomienia.",
+ "Intel's latency reduction (Direct3D 12): each frame starts as late as it can, for less input delay. XeSS Frame Generation keeps it on.": "Redukcja opóźnień Intela (Direct3D 12): każda klatka zaczyna się jak najpóźniej, dla mniejszego opóźnienia sterowania. XeSS Frame Generation utrzymuje ją włączoną.",
+ "One made frame between each two of the game's: XeSS Frame Generation makes a fixed number.": "Jedna wygenerowana klatka między każdymi dwiema klatkami gry: XeSS Frame Generation generuje stałą liczbę.",
+ "XeSS FG paused: it makes its frames from Intel XeSS's gameplay picture, which the menus, movies and loading screens do not draw, so only the game's own frames show.": "XeSS FG wstrzymane: generuje klatki z obrazu rozgrywki Intel XeSS, którego menu, filmy i ekrany ładowania nie rysują, więc widać tylko własne klatki gry.",
+ "XeSS Frame Generation did not start on this GPU (the log says why): only the game's own frames show.": "XeSS Frame Generation nie uruchomiło się na tym GPU (dziennik podaje przyczynę): widać tylko własne klatki gry.",
+ "XeSS Frame Generation makes its frames from Intel XeSS's depth and motion: choose Intel XeSS on the Upscaler row. Only the game's own frames show now.": "XeSS Frame Generation generuje klatki z głębi i ruchu Intel XeSS: wybierz Intel XeSS w wierszu Upscaler. Teraz widać tylko własne klatki gry.",
+ "Auto (XeSS FG)": "Auto (XeSS FG)"
 }

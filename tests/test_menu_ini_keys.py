@@ -161,6 +161,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "hud_minimap_x": "&opts.hud_minimap_x",
     "hud_minimap_y": "&opts.hud_minimap_y",
     "hud_layout": "&opts.hud_layout",
+    "intel_xell": "&opts.intel_xell",   # (new with the Intel XeLL row: the Direct3D 12 back end's, 2026-12-10)
     "intel_quick_compute_builds": "&opts.intel_quick",
     "intel_shader_compiles": "&opts.intel_compiles",
     "invert_aim_x": "&opts.invert_aim_x",   # (#1084: new, the Invert aiming rows)

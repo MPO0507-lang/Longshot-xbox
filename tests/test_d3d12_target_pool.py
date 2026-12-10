@@ -1,7 +1,7 @@
 """The Direct3D 12 back end's pool of the dead render targets' resources (gpu/d3d12/d3d_texture.cpp: pool_put, pool_take,
 pool_trim; docs/d3d12.md section 8.4; RX_D3D12_TARGET_POOL_MB).
 
-OoT makes a frame's render targets one after another in a scratch heap whose offsets shift from frame to frame, so each is a
+The game makes a frame's render targets one after another in a scratch heap whose offsets shift from frame to frame, so each is a
 new target and as many of the frame before go (targets_dead). Each made a committed resource on the replay's thread, through
 the kernel; now a dead target's resource is kept, and the next target asked of the same description and format takes it.
 

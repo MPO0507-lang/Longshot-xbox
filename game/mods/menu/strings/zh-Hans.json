@@ -1074,5 +1074,12 @@
  "1280x720, with no upscaler and no frame generation. Your own settings are not changed.": "1280x720，不使用超分辨率，不使用帧生成。你的设置不会改变。",
  "1920x1080, with no upscaler and no frame generation. Your own settings are not changed.": "1920x1080，不使用超分辨率，不使用帧生成。你的设置不会改变。",
  "2560x1440, with no upscaler and no frame generation. Your own settings are not changed.": "2560x1440，不使用超分辨率，不使用帧生成。你的设置不会改变。",
- "3840x2160, with no upscaler and no frame generation. Your own settings are not changed.": "3840x2160，不使用超分辨率，不使用帧生成。你的设置不会改变。"
+ "3840x2160, with no upscaler and no frame generation. Your own settings are not changed.": "3840x2160，不使用超分辨率，不使用帧生成。你的设置不会改变。",
+ "Auto (XeSS FG)": "自动（XeSS FG）",
+ "Each frame starts as late as the GPU allows, for less input delay. Applies at the next start.": "在 GPU 允许的范围内尽可能晚地开始每帧，以减少输入延迟。下次启动时生效。",
+ "Intel's latency reduction (Direct3D 12): each frame starts as late as it can, for less input delay. XeSS Frame Generation keeps it on.": "Intel 延迟降低（Direct3D 12）：每帧尽可能晚地开始，以减少输入延迟。使用 XeSS Frame Generation 时会保持开启。",
+ "One made frame between each two of the game's: XeSS Frame Generation makes a fixed number.": "在游戏的每两帧之间生成一帧：XeSS Frame Generation 生成固定数量的帧。",
+ "XeSS FG paused: it makes its frames from Intel XeSS's gameplay picture, which the menus, movies and loading screens do not draw, so only the game's own frames show.": "XeSS FG 已暂停：它根据 Intel XeSS 的游戏画面生成帧，而菜单、过场影片和加载画面不绘制该画面，因此只显示游戏本身的帧。",
+ "XeSS Frame Generation did not start on this GPU (the log says why): only the game's own frames show.": "XeSS Frame Generation 未能在此 GPU 上启动（原因见日志）：只显示游戏本身的帧。",
+ "XeSS Frame Generation makes its frames from Intel XeSS's depth and motion: choose Intel XeSS on the Upscaler row. Only the game's own frames show now.": "XeSS Frame Generation 根据 Intel XeSS 的深度和运动生成帧：请在“超分辨率”一项选择 Intel XeSS。目前只显示游戏本身的帧。"
 }

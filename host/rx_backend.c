@@ -762,7 +762,9 @@ static const MkwVkRenderer *load_vulkan(const char *dll) {
     HMODULE m = LoadLibraryA(path);
     if (!m) {
 #ifdef _WIN32
-        hos_log("rx: %s did not load (%lu)%s", path, GetLastError(), then);
+        const DWORD error = GetLastError();
+        if (*then) hos_log("rx: %s did not load (%lu): nothing is drawn", path, error);
+        else hos_log("rx: %s did not load (%lu)", path, error);   /* (Direct3D 12's: Vulkan starts next, rx_start) */
 #else   /* (why, as dlerror() said: a missing file, a glibc too old, a wrong ELF class. The line names the file
            LoadLibraryA opened, longshot_vk.so, and drops dlerror()'s leading "<that file>: ", so the path, home folder
            included, is in it once. wgr_start draws nothing) */
@@ -771,7 +773,7 @@ static const MkwVkRenderer *load_vulkan(const char *dll) {
         const char *why = hos_load_error();
         const size_t n_path = strlen(path);
         if (!strncmp(why, path, n_path) && !strncmp(why + n_path, ": ", 2)) why += n_path + 2;
-        hos_log("rx: %s did not load (%s)%s", path, why, then);
+        hos_log("rx: %s did not load (%s): nothing is drawn", path, why);   /* (no Direct3D 12 back end here) */
 #endif
         return NULL;
     }

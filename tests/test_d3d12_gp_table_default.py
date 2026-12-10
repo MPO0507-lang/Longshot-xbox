@@ -2,7 +2,7 @@
 reads the guest page table alone or searches the storage buffers first inside ONE program, the draw's pushed word choosing
 (3), not in a program translated for the table alone (4's T).
 
-Why: OoT's market windows. Their program (13 draws a frame) drew them white with 4's T program and right with 3's table
+Why: the game's market windows. Their program (13 draws a frame) drew them white with 4's T program and right with 3's table
 branch, though both read the same memory: the fragment stage's list through the table's twin and through its binding held
 the same bytes (0 of 0x18040 differing in 297 looks), the vertex stage's five pointers all led into one pool no stage
 binds, and the picture stayed white with the program cache off. T's SPIR-V is 3's table branch without the outer branch

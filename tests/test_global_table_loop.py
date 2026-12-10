@@ -84,8 +84,16 @@ def emission():
     head = body[:body.index("const size_t num_buffers")]
     # (the counter is a function variable: it must be made at the start of the function's first block, which only define_body's
     # own AddLabel opens; the CAS callers open the block themselves and keep the written-out form)
-    if "AddLocalVariable" not in head or "add_label" not in head[head.index("table_counter"):]:
-        raise SystemExit("the loop's counter is not made in the function's first block, or not only where define_body opens it")
+    if "AddLocalVariable" not in head:
+        raise SystemExit("the loop's counter is not made in the function's first block")
+    # (its condition: each of its alternatives asks add_label, itself or through a flag of head's that does)
+    at = head.index("AddLocalVariable")
+    cond = head[head.rindex("{", 0, at) + 1:head.rindex("?", 0, at)]
+    flags = dict(re.findall(r"const bool (\w+)\{([^}]*)\};", head))
+    for part in cond.split("||"):
+        part = re.sub(r"\b(\w+)\b", lambda m: "(" + flags[m.group(1)] + ")" if m.group(1) in flags else m.group(1), part)
+        if "add_label" not in part:
+            raise SystemExit("the loop's counter is not made only where define_body opens the function's first block")
     tables = body[body.index("for (const GlobalTableVars& table : ssbo_tables)"):]
     loop_at = tables.index("if (Sirit::ValidId(table_counter))")
     loop = block(tables, "if (Sirit::ValidId(table_counter))")

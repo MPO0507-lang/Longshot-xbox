@@ -1,8 +1,8 @@
-"""The Direct3D 12 back end lets go of the render targets another target was drawn over: OoT's frame targets, made at offsets
+"""The Direct3D 12 back end lets go of the render targets another target was drawn over: the game's frame targets, made at offsets
 of a scratch heap that shift from frame to frame, do not pile up in VRAM.
 
 gpu/d3d12/d3d_texture.cpp keeps a render target for each texture the game draws into, by its storage's address and its exact
-shape (target_for). OoT makes a frame's targets one after another in a scratch heap whose offsets move from frame to frame, so
+shape (target_for). The game makes a frame's targets one after another in a scratch heap whose offsets move from frame to frame, so
 each frame's are targets of their own. All kept, they took Castle Town's market from 1.6 GB of render targets to 26 GB in 40 s
 of the camera turning, past what the driver allows: it paged, 4 fps. After each present textures_frame lets go of the targets
 another was drawn over since their last use (targets_dead and target_free): of one level and layer, once the GPU ran the frame
@@ -451,7 +451,7 @@ void books() {
 """
 
 RULES = r"""
-/// OoT's frame: its targets one after another in a scratch heap, from an offset that moves each frame (the market's camera
+/// The game's frame: its targets one after another in a scratch heap, from an offset that moves each frame (the market's camera
 /// turning), each pass sampling the one before; the picture's own target, of its own storage, drawn and presented each frame; and
 /// one a menu drew in the first 10 frames only. Nothing draws over the picture's or the menu's
 void scratch(bool keep) {

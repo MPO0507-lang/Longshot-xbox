@@ -1,7 +1,7 @@
 """The Direct3D 12 back end searches the storage buffer tables in a loop (mma_layout.h global_table_loop), as the Vulkan back
 end does on Intel's Mesa driver (tests/test_global_table_loop.py).
 
-Mesa's spirv_to_dxil inlines every function, as Intel's Mesa driver does, so a global memory access of OoT's culling
+Mesa's spirv_to_dxil inlines every function, as Intel's Mesa driver does, so a global memory access of the game's culling
 programs carried its ~70 table entries written out (four tables of 16 and one of 3). The largest compute stage came out as
 934 KB of DXIL: 133,000 instructions for 49 accesses. On an Arc B580 with a cold program cache, Mesa took up to 3.4 s to
 translate a compute program, and the driver 16.6 s to make the pipeline of one of 841 KB. The save's first load held one

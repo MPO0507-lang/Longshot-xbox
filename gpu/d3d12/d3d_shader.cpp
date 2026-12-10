@@ -439,7 +439,7 @@ void translator_init() {
         Shader::Backend::SPIRV::fetch_bounds_buffers = false;
         Shader::Backend::SPIRV::nan_bits = false;
         // (mma_layout.h global_table_loop: each storage buffer table searched in a loop, not written out entry by entry. Mesa
-        // inlines every function, so the written-out search came at each global access: OoT's culling stages up to 934 KB of
+        // inlines every function, so the written-out search came at each global access: the game's culling stages up to 934 KB of
         // DXIL, one of 841 KB 16.6 s in Intel's driver, the save's first load one frame of 22.9 s. RX_D3D12_GM_LOOP=0: written
         // out, as before)
         Shader::Backend::SPIRV::global_table_loop = env_int("RX_D3D12_GM_LOOP", 1) != 0;
@@ -2142,7 +2142,7 @@ void translate_mesh_into(Program& p, const State& s, const Code* task, const Cod
 
 int gp_table_mode() {
     static const int mode = [] {
-        // (3, not 4, since 2026-11-28: OoT's market windows drew white with 4's table-alone program and right with 3's
+        // (3, not 4, since 2026-11-28: the game's market windows drew white with 4's table-alone program and right with 3's
         // table branch, both reading the same memory; tests/test_d3d12_gp_table_default.py)
         const int m = env_int("RX_D3D12_GP_TABLE", 3);
         return m == 1 || m == 3 || m == 4 ? m : 0;

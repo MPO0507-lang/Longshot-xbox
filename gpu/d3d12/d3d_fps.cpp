@@ -18,7 +18,7 @@
 #include "../vk/vk_fps.h"
 #include "../vk/perf_report.h"
 #include "../vk/vk_progress.h"   // (version_text)
-#include "../../game/settings_caps.h"
+#include "../../game/game.h"   // (game/settings_caps.h)
 
 #include <intrin.h>
 

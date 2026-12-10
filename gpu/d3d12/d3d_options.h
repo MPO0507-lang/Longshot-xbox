@@ -6,8 +6,7 @@
 #include <cstdint>
 #include <string>
 
-#include "../../game/game.h"   // (LsSettings)
-#include "../../game/settings_caps.h"
+#include "../../game/game.h"   // (LsSettings; LsCapabilities, LsStartupView and the rest: game/settings_caps.h)
 
 namespace d3d {
 
