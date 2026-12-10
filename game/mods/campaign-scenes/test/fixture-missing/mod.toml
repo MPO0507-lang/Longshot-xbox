@@ -1,0 +1,17 @@
+# A campaign of the tests' (test/runtime.test.ts): a scene naming a cinematic its folder does not have, which the
+# reader refuses.
+id = "test/fixture-missing"
+name = "Fixture: a cinematic missing"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-scenes >= 0.1.0"]
+
+[campaign]
+title = "Fixture: a cinematic missing"
+
+[game]
+builds = ["*"]

@@ -1,0 +1,12 @@
+{
+  "format": "flame.scene/1",
+  "x-fixture": "Made up for the tests: two shots of a door in the yard, once its flag is set.",
+  "id": "door",
+  "map": "yard",
+  "starts": "DoorOpen",
+  "seen": "DoorSeen",
+  "shots": [
+    { "for": 1, "eye": [0, 2, -5], "look": [0, 1, 0] },
+    { "for": 1, "eye": [3, 2, -4], "look": [0, 1, 0], "glide": true }
+  ]
+}

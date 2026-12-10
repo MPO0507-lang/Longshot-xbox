@@ -1,0 +1,13 @@
+{
+  "format": "flame.scene/1",
+  "x-fixture": "Made up for the tests: a shot of a tenth of a second between two longer ones, which sets a flag.",
+  "id": "hitch",
+  "map": "yard",
+  "starts": "HitchGo",
+  "seen": "HitchSeen",
+  "shots": [
+    { "for": 1, "eye": [0, 2, -5], "look": [0, 1, 0] },
+    { "for": 0.1, "sets": "HitchLit", "link": { "at": [3, 0, 3] } },
+    { "for": 1, "eye": [3, 2, -4], "look": [0, 1, 0] }
+  ]
+}

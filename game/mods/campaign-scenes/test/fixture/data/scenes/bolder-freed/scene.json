@@ -1,0 +1,58 @@
+{
+  "format": "flame.scene/1",
+  "id": "bolder-freed",
+  "x-what": "The boulder pinning Bolder blown apart: the camera comes round to him still curled up in the dust, cuts to him on his feet, then closes in as he talks. Positions are the chamber's own (as an NPC's go: x, y up, z). The child Goron's graph has no getting-up state a mod can play (Ball_To_Stand is a node, not a state): the cut stands for it.",
+  "map": "goron-chamber",
+  "starts": "BoulderBlown",
+  "seen": "BolderFreedSeen",
+  "after": 0.3,
+  "shots": [
+    {
+      "for": 1.4,
+      "eye": [
+        2.6,
+        1.4,
+        0.8
+      ],
+      "look": [
+        0,
+        0.6,
+        -3.0
+      ],
+      "glide": true,
+      "npc": "miner",
+      "play": "Ball_Wait"
+    },
+    {
+      "for": 1.6,
+      "eye": [
+        1.8,
+        1.2,
+        -0.4
+      ],
+      "look": [
+        0,
+        0.9,
+        -3.0
+      ],
+      "npc": "miner",
+      "play": "Act_Watch"
+    },
+    {
+      "for": 2.6,
+      "eye": [
+        0.9,
+        1.1,
+        -1.2
+      ],
+      "look": [
+        0,
+        1.0,
+        -3.0
+      ],
+      "glide": true,
+      "npc": "miner",
+      "play": "Talk"
+    }
+  ]
+}

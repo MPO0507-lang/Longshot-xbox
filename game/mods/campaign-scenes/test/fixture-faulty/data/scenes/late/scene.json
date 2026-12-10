@@ -1,0 +1,10 @@
+{
+  "format": "flame.scene/1",
+  "x-fixture": "Made up for the tests: its cinematic is faulty.",
+  "id": "late",
+  "map": "yard",
+  "starts": "lateLit",
+  "seen": "lateSeen",
+  "cinematic": "cinematic.json",
+  "origin": { "at": [0, 0, 0] }
+}

@@ -1,0 +1,19 @@
+# A campaign of the tests' (test/runtime.test.ts): scenes of shots and a scene whose cinematic plays a sound, in a map
+# of its own (the maps mod, stood in by the test, says where it lies). Its own code tells the scenes mod an NPC's actor
+# and holds the camera for a while, when the test's driver says so.
+id = "test/fixture-play"
+name = "Fixture: scenes played"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+permissions = ["camera.write"]
+dependencies = ["system/campaign-scenes >= 0.1.0"]
+
+[campaign]
+title = "Fixture: scenes played"
+
+[game]
+builds = ["*"]

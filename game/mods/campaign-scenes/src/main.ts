@@ -1,0 +1,111 @@
+// The scenes' runtime: the campaign's cutscenes (data/scenes), each played once its flag rises in its map, the camera
+// and the controller the scene's for its shots (runtime.ts). The maps submod hands it the maps as laid out (its export
+// `laid`, shared/laid.ts) for where each map lies and which one Link is in; a shot's NPC is found by its actor, the NPCs spawned where
+// Link is told to it by the mod that spawns them (`npcsHere`).
+
+import { list as actorList } from "longshot/actors";
+import * as game from "longshot/game";
+import { state as gameState } from "longshot/game";
+import * as log from "longshot/log";
+import player from "longshot/player";
+import settings from "longshot/settings";
+
+import { load } from "longshot/mods";
+import { type Feature, has } from "longshot";
+
+import { type Cinematic, readCinematic } from "../vendor/@longshot/campaign-lib@0.1.0/dist/cinematics/cinematic.js";
+import { nextFrame } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/frames.js";
+import { loadData } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/load.js";
+import { MODS } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/mods.js";
+import { ITEMS, readItems } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
+import { anchoredAtData, dataDir, parsed } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
+import { type Laid, useMapsLaid, whereLaid } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/laid.js";
+import { startScenes } from "./runtime.ts";
+import { skipPromptOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/scenes/skip.js";
+import { SCENES, readScenes } from "../vendor/@longshot/campaign-lib@0.1.0/dist/scenes/scene.js";
+
+anchoredAtData();
+
+/** The campaign's NPCs spawned where Link is: each one's actor key, as the mod spawning them last told. */
+let npcKeys: { readonly [npc: string]: string } = {};
+
+/** The campaign's NPCs spawned where Link is now, by id: their actor keys (the actors' list's). Another mod's call:
+ *  the one that spawns them tells each change, so a shot's NPC plays and moves. */
+export function npcsHere(keys: { [npc: string]: string }): void {
+  npcKeys = { ...keys };
+}
+
+const read = await loadData([dataDir(SCENES), dataDir(ITEMS)]);
+// (the scenes' NPCs and maps are checked against the campaign's by its content module)
+const scenes = readScenes(read);
+// (each scene's cinematic, read once and kept: after the start, one a frame (below: a long one is thousands of
+// numbers), so a fault in one is said at the game's start and not as its scene begins in play; a tier's mesh for a
+// cinematic's props)
+const cinematics = new Map<string, Cinematic | null>();
+function cinematicOf(s: (typeof scenes)[number]): Cinematic | undefined {
+  if (!s.cinematic) return undefined;
+  if (!cinematics.has(s.id)) {
+    try {
+      const c = readCinematic(s.cinematic.file, parsed(s.cinematic.file, read(s.cinematic.file)));
+      // (as a shot's `sets`: the scene's own flags are the scenes', never its timeline's)
+      const own = c.events.find((e) => "set" in e && (e.set === s.starts || e.set === s.seen));
+      if (own && "set" in own) throw new Error(`${s.cinematic.file}: its timeline sets ${own.set}, the scene's own starts or seen flag`);
+      cinematics.set(s.id, c);
+    } catch (e) {
+      log.error(`scenes: ${s.id}: its cinematic: ${String(e)}`);
+      cinematics.set(s.id, null);
+    }
+  }
+  return cinematics.get(s.id) ?? undefined;
+}
+const meshes = new Map<string, string>();
+for (const it of readItems(read)) for (const t of it.tiers) {
+  const m = t.mesh ?? it.mesh;
+  if (m) meshes.set(t.id, m);
+}
+/** The items submod's export: an item's look on Link staged by a cinematic. */
+type ItemsLib = { stageLook(item: string, want: { hidden?: boolean; effects?: number; over?: number }): Promise<void> };
+const ITEMS_MOD = MODS.items;
+// (the maps as the maps submod laid them out: where each lies in the game, which one Link is in)
+let laid: Laid | null = null;
+const mapsRead = useMapsLaid().then(
+  (l) => void (laid = l),
+  (e: unknown) => log.warn(`scenes: the maps not read: ${String(e)}`),
+);
+
+/** The hidden run setting naming the scenes a run skips (`system/campaign-scenes:skip=intro`). */
+const SKIP = "skip";
+const openSkip = skipPromptOf(game, (f) => has(f as Feature));
+if (!openSkip) log.info("scenes: this Longshot has no game.skipPrompt: the scenes play unskippable");
+
+startScenes(scenes, {
+  here: () => (laid ? whereLaid(laid, gameState().map, player.state()?.position) : undefined),
+  keyOf: (id) => npcKeys[id],
+  actorOf: (id) => {
+    const key = npcKeys[id];
+    return key ? actorList({ key })[0]?.actor : undefined;
+  },
+  link: () => actorList({ type: "Player", limit: 1 })[0]?.actor,
+  // (the run's skips: the hidden `skip`, scene ids apart by spaces or +, set by LONGSHOT_SET alone and never kept)
+  skips: (scene) => String(settings.get(SKIP) ?? "").split(/[\s+]+/).includes(scene.id),
+  // (the player's skip: the game's own prompt and input, Longshot's game.skipPrompt; a build without it plays every
+  // scene unskippable)
+  ...(openSkip ? { openSkip } : {}),
+  cinematicOf,
+  meshOf: (tier) => meshes.get(tier),
+  stageLook: (item, want) => {
+    // (a look the items submod refuses, or that mod not there, is said: never a rejection nothing hears)
+    void (load(ITEMS_MOD) as Promise<ItemsLib | null>)
+      .then((lib) => lib?.stageLook(item, want))
+      .catch((e: unknown) => log.warn(`scenes: the items' looks not staged: ${String(e)}`));
+  },
+});
+void mapsRead.finally(() => log.info(`scenes: ${scenes.length} read; started`));
+// (the cinematics checked now, one a frame: a faulty one is said here, in the log at the start)
+void (async () => {
+  for (const s of scenes) {
+    if (!s.cinematic) continue;
+    await nextFrame();
+    cinematicOf(s);
+  }
+})();

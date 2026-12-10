@@ -1,0 +1,10 @@
+{
+  "format": "flame.scene/1",
+  "x-fixture": "Made up for the tests: a cinematic of three seconds that rings a sound as it starts.",
+  "id": "spark",
+  "map": "yard",
+  "starts": "SparkLit",
+  "seen": "SparkSeen",
+  "cinematic": "cinematic.json",
+  "origin": { "at": [0, 0, 0] }
+}

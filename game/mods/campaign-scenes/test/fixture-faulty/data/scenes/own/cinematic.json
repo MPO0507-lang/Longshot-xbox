@@ -1,0 +1,7 @@
+{
+  "format": "flame.cinematic/1",
+  "x-fixture": "Made up for the tests, by hand: its timeline sets its scene's own seen flag.",
+  "length": 2,
+  "camera": [[0, 0, 2, -5, 0, 1, 0, 40]],
+  "events": [{ "t": 1, "set": "ownSeen" }]
+}

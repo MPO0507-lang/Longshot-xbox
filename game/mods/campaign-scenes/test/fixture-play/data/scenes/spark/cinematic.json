@@ -1,0 +1,7 @@
+{
+  "format": "flame.cinematic/1",
+  "x-fixture": "Made up for the tests, by hand: the camera still, one sound at its start, a flag at its end.",
+  "length": 3,
+  "camera": [[0, 0, 2, -5, 0, 1, 0, 40]],
+  "events": [{ "t": 0, "sound": "ring.wav" }, { "t": 3, "set": "SparkDone" }]
+}

@@ -1,0 +1,36 @@
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+# The campaign's scenes: a submod of the campaign (inline, game/mods/campaign-scenes), anchored at the campaign's data folder so it
+# plays the scenes of whichever campaign it is played with (data/scenes: game/mods/campaign-scenes/docs/scene.md). Its entry plays a scene
+# once its flag rises in its map (the flags kept with the playthrough, in the flags submod): the camera the scene's
+# shot by shot, the controller held, a shot's NPC playing a state and going somewhere, then both given back and its
+# `seen` flag set. It reads the maps through the maps submod's shared code; the NPCs spawned where Link is are told
+# to it (`npcsHere`) by the mod that spawns them. Its reader (game/campaign-lib/src/scenes/scene.ts) is shared code: the campaign's
+# content module checks the scenes with it.
+id = "system/campaign-scenes"
+name = "Mapmaking toolbox: Scenes"
+version = "0.1.0"
+description = "The campaign's scenes: a flag rising in a map plays its shots, the camera and the controller held meanwhile."
+author = "Longshot"
+license = "GPL-3.0-or-later"
+api = "0.1"
+runtime = "js"
+anchor = "data"
+entry = "src/main.ts"
+permissions = ["actors.animate", "actors.read", "actors.write", "audio", "camera.write", "gfx.world", "input.write", "state.read", "storage"]
+exports = ["npcsHere"]
+dependencies = ["system/campaign-cinematics >= 0.1.0", "system/campaign-flags >= 0.1.0", "system/campaign-items >= 0.1.0", "system/campaign-maps >= 0.1.0", "system/campaign-pickups >= 0.1.0", "system/campaign-shops >= 0.1.0", "system/campaign-start >= 0.1.0"]
+multiplayer = "all"
+system = { enabled = "with-mods", required = false }
+
+[game]
+builds = ["*"]
+
+[[settings]]
+id = "skip"
+type = "text"
+label = "Scenes skipped"
+help = "A developer's or a test's run that does not check them: the scenes named (ids, apart by spaces or +) end as they start, with what stays after them (their flags, Link's place, seen) and no camera or sound. Set for one run alone, LONGSHOT_SET=system/campaign-scenes:skip=intro; never kept."
+hidden = true
+store = "run"
+maxLength = 256
+

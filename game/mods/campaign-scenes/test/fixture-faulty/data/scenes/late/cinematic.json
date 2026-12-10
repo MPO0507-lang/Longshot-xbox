@@ -1,0 +1,7 @@
+{
+  "format": "flame.cinematic/1",
+  "x-fixture": "Made up for the tests, by hand: an event after its end.",
+  "length": 2,
+  "camera": [[0, 0, 2, -5, 0, 1, 0, 40]],
+  "events": [{ "t": 2.5, "set": "TooLate" }]
+}

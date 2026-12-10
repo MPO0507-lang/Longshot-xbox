@@ -1,0 +1,16 @@
+# A campaign of the tests' (test/runtime.test.ts): two scenes whose cinematics are faulty, said as the mod starts.
+id = "test/fixture-faulty"
+name = "Fixture: faulty cinematics"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-scenes >= 0.1.0"]
+
+[campaign]
+title = "Fixture: faulty cinematics"
+
+[game]
+builds = ["*"]

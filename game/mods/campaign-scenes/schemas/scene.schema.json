@@ -1,0 +1,245 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://longshot.magicbean.dev/schemas/campaign/scene.schema.json",
+  "title": "flame.scene/1",
+  "description": "A short cutscene in a campaign map, played once when a campaign flag rises there. game/mods/campaign-scenes/docs/scene.md",
+  "type": "object",
+  "required": [
+    "format",
+    "id",
+    "map",
+    "starts",
+    "seen"
+  ],
+  "patternProperties": {
+    "^x-": {}
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "flag": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+    },
+    "point": {
+      "type": "array",
+      "items": {
+        "type": "number",
+        "minimum": -10000,
+        "maximum": 10000
+      },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "shot": {
+      "type": "object",
+      "required": [
+        "for"
+      ],
+      "patternProperties": {
+        "^x-": {}
+      },
+      "additionalProperties": false,
+      "dependentRequired": {
+        "npc": [
+          "play"
+        ],
+        "play": [
+          "npc"
+        ],
+        "to": [
+          "npc"
+        ]
+      },
+      "properties": {
+        "for": {
+          "description": "Seconds it is held",
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 10
+        },
+        "eye": {
+          "description": "The camera's eye, the map's own metres (as an NPC's go)",
+          "$ref": "#/$defs/point"
+        },
+        "look": {
+          "description": "The point it looks at",
+          "$ref": "#/$defs/point"
+        },
+        "glide": {
+          "description": "Moved there over the shot; else a cut",
+          "type": "boolean"
+        },
+        "npc": {
+          "description": "An NPC of the map that plays `play` as the shot starts",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+          "maxLength": 32
+        },
+        "play": {
+          "description": "One of its graph's animation states (Ball_Wait, Talk)",
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
+        },
+        "to": {
+          "description": "With npc and play: where that NPC goes over the shot, the map's own metres",
+          "$ref": "#/$defs/point"
+        },
+        "link": {
+          "description": "Link in the shot: put at `at` turned to `face` as it starts, his body playing `play` held through the shot",
+          "type": "object",
+          "patternProperties": {
+            "^x-": {}
+          },
+          "additionalProperties": false,
+          "minProperties": 1,
+          "dependentRequired": {
+            "face": [
+              "at"
+            ]
+          },
+          "properties": {
+            "play": {
+              "description": "One of Link's graph's states (ChargeWait)",
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
+            },
+            "at": {
+              "description": "Where he is put, the map's own metres",
+              "$ref": "#/$defs/point"
+            },
+            "face": {
+              "description": "Degrees about y, 0 facing +z",
+              "type": "number",
+              "minimum": -360,
+              "maximum": 360
+            }
+          }
+        },
+        "sets": {
+          "description": "A campaign flag set as the shot starts (a placement's presence: the altar's flame lit)",
+          "$ref": "#/$defs/flag"
+        }
+      }
+    }
+  },
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "format": {
+      "const": "flame.scene/1"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+      "maxLength": 32
+    },
+    "map": {
+      "description": "The campaign map it plays in",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+      "maxLength": 32
+    },
+    "starts": {
+      "description": "The campaign flag that starts it",
+      "$ref": "#/$defs/flag"
+    },
+    "seen": {
+      "description": "The campaign flag set once it has played",
+      "$ref": "#/$defs/flag"
+    },
+    "skippable": {
+      "description": "Whether the player may skip it with the game's skip prompt (ended as it would have: its flags, Link's place, seen)",
+      "type": "boolean",
+      "default": true
+    },
+    "after": {
+      "description": "Seconds after the flag is seen set before it starts",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 10
+    },
+    "shots": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "prefixItems": [
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/shot"
+            },
+            {
+              "required": [
+                "for",
+                "eye",
+                "look"
+              ]
+            }
+          ]
+        }
+      ],
+      "items": {
+        "$ref": "#/$defs/shot"
+      }
+    },
+    "cinematic": {
+      "type": "string",
+      "pattern": "^[a-z0-9_][a-z0-9_./-]*\\.json$",
+      "description": "A cinematic of the scene's folder (flame.cinematic/1, made in Blender: game/mods/campaign-cinematics), played in place of shots; the file must be there"
+    },
+    "origin": {
+      "type": "object",
+      "patternProperties": {
+        "^x-": {}
+      },
+      "additionalProperties": false,
+      "required": [
+        "at"
+      ],
+      "properties": {
+        "at": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -10000,
+            "maximum": 10000
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "Where the cinematic's origin is, in the map's own metres"
+        },
+        "face": {
+          "type": "number",
+          "minimum": -360,
+          "maximum": 360,
+          "description": "Which way its front faces: degrees about y, 0 facing +z"
+        }
+      },
+      "description": "With cinematic: where it plays"
+    }
+  },
+  "oneOf": [
+    {
+      "required": [
+        "shots"
+      ],
+      "not": {
+        "required": [
+          "cinematic"
+        ]
+      }
+    },
+    {
+      "required": [
+        "cinematic",
+        "origin"
+      ],
+      "not": {
+        "required": [
+          "shots"
+        ]
+      }
+    }
+  ]
+}

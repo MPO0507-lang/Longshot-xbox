@@ -1,0 +1,9 @@
+{
+  "format": "flame.scene/1",
+  "x-fixture": "Made up for the tests: an NPC running ten metres over a shot of two seconds.",
+  "id": "runner",
+  "map": "yard",
+  "starts": "RunnerGo",
+  "seen": "RunnerSeen",
+  "shots": [{ "for": 2, "eye": [0, 2, -8], "look": [5, 1, 0], "npc": "runner", "play": "Run", "to": [10, 0, 0] }]
+}
