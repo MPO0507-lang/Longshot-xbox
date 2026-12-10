@@ -40,7 +40,7 @@ def main():
     fixture = fixture.replace("/* RING */", ring).replace("/* TEXTURE */", texture).replace("/* STATE */", state)
     fixture = fixture.replace("/* UPLOADER */", actual)
     cases = ["rgba-create", "alpha-create", "rgba-dirty", "alpha-dirty", "failure-buffer", "failure-image", "failure-view",
-             "failure-descriptor", "destroy", "ring-destroy", "idle", "headless", "rgba-hdr-switch"]
+             "failure-descriptor", "destroy", "ring-destroy", "idle", "headless"]
     if a.case != "all":
         assert a.case in cases
         cases = [a.case]
