@@ -808,7 +808,7 @@ def main() -> None:
             (
                 "no_draw_hazards_pending_flush",
                 "draw_hazards",
-                "if (samples & pending_written) end_pass(cmd);",
+                "if (samples & pending_written & ~writes) end_pass(cmd);",
                 "(void)pending_written;   // broken: ignore pending clear hazard (still used: -Werror)",
                 "6d: draw_hazards flushed pending clear of sampled target c0",
             ),

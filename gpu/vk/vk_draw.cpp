@@ -8474,7 +8474,7 @@ uint16_t draw_hazards(VkCommandBuffer cmd, const Program& p, const NvnState& s, 
         if (ps.pending.active && samples && pending_targets_match(ps.pending.at, at)) {
             const uint16_t pending_written =
                 (uint16_t)(ps.pending.color_mask | (ps.pending.ds_aspect ? (1u << 8) : 0));
-            if (samples & pending_written) end_pass(cmd);
+            if (samples & pending_written & ~writes) end_pass(cmd);
         }
         return writes;
     }
