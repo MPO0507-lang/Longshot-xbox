@@ -234,6 +234,8 @@ impl Loader {
     /// content was added.
     pub fn content_stage(&mut self, services: &mut Services, runner: &mut dyn ContentRunner, rom: &dyn Rom) -> usize {
         self.scan();
+        // (what `hasMod` answers from the stage on: the mods that load, as the resolver left them)
+        self.tell_loading(services);
         let mut added = 0;
         for i in 0..self.rows.len() {
             let r = &self.rows[i];
@@ -251,6 +253,11 @@ impl Loader {
             }
         }
         added
+    }
+
+    /// The services told which mods load now (`hasMod`): at the content stage, and by the game's frame.
+    pub fn tell_loading(&self, services: &Services) {
+        services.set_loading(self.rows.iter().filter(|r| self.row_loads(r)).map(|r| r.id.as_str()));
     }
 
     /// The content stage of the loading mod `id` alone (hot reload's, when its folder changed while the game runs:
@@ -316,7 +323,7 @@ impl Loader {
     /// The plan's key: the mod's script files and mod.toml by content, its other files by path, size and last write,
     /// its settings marked `restart` by value, and a library mod's anchored folder (the campaign's data it reads) the
     /// same way: a campaign whose data changed runs the module again.
-    fn plan_key(&self, services: &Services, id: &ModId, root: &Path, anchored: Option<&Path>, m: &ModManifest) -> u64 {
+    pub(super) fn plan_key(&self, services: &Services, id: &ModId, root: &Path, anchored: Option<&Path>, m: &ModManifest) -> u64 {
         let mut h = mix_str(SEED, "longshot content plan 1");
         h = mix_str(mix_str(h, crate::bindings::API_VERSION), "content 1");
         for s in m.settings.iter().filter(|s| s.restart) {
@@ -334,6 +341,11 @@ impl Loader {
                 Ok(b) => mix(h, &b),
                 Err(_) => mix_str(h, "(unreadable)"),
             };
+        }
+        // (the mods it names that load: a module that asks `hasMod` of an optional one declares another content with
+        // it than without, so the plan kept for the one is not the other's)
+        for d in m.dependencies.iter().filter(|d| self.loads(&d.id)) {
+            h = mix_str(mix_str(h, "loads"), &d.id);
         }
         if let Some(data) = anchored {
             h = mix_str(h, "anchored");

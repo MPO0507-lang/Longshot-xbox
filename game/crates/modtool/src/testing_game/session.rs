@@ -127,6 +127,9 @@ pub struct Game {
     pub notes_waiting: Vec<api::storage::Note>,
     /// The system mods the mod depends on, run beside it as the game runs the ones its build ships.
     pub systems: Vec<SystemMod>,
+    /// The system mods the test said this build has not (`game.systemMod(name, { absent: true })`), by id, and the
+    /// system mods that required one of them (held with it): none is run, linked or answered true by `hasMod`.
+    pub absent: Vec<String>,
     /// The mod is one of Longshot's system mods (`system/...`, from this checkout's folder): it runs as the game runs
     /// its own, with every permission it lists and `longshot/mods`' inspect and control.
     pub system: bool,
@@ -389,6 +392,7 @@ impl Session {
             log_from: 0,
             notes_waiting: Vec::new(),
             systems: systems_of(&manifest_for_systems),
+            absent: Vec::new(),
             system: manifest_for_systems.id.starts_with("system/"),
             added: Vec::new(),
             stand_ins: Vec::new(),
@@ -534,6 +538,15 @@ impl Session {
         if let Some(dep) = off {
             return Err(format!("a mod it needs is off ({dep})"));
         }
+        // (a system mod the test said this build has not, `systemMod(name, { absent: true })`: a mod that requires it
+        // is held, as the resolver holds one whose dependency is missing; one that names it `? id` runs without it)
+        let missing = {
+            let g = self.game.borrow();
+            manifest.dependencies.iter().find(|d| d.kind.needs() && g.absent.iter().any(|a| *a == d.id)).map(|d| d.id.clone())
+        };
+        if let Some(dep) = missing {
+            return Err(format!("a mod it needs is missing ({dep}): this build has no such system mod"));
+        }
         let names: Vec<&str> = grants.iter().map(String::as_str).collect();
         let list = serde_json::to_string(&names).unwrap_or_else(|_| "[]".into());
         let grants = Grants::from_names(names.iter().copied());
@@ -560,6 +573,18 @@ impl Session {
             systems.chain(stand_ins).chain(added).map(|(i, m)| (ModId::new(i), Arc::clone(m))).collect()
         };
         resolved.push((id.clone(), Arc::clone(&manifest)));
+        // (the mods that load in this game, for `hasMod`: the tested one, and beside it the system mods not switched
+        // off, the stand-ins and the added mods not switched off; a system mod the test said this build has not is
+        // none of them)
+        {
+            let g = self.game.borrow();
+            let loading: Vec<&str> = std::iter::once(id.as_str())
+                .chain(g.systems.iter().filter(|m| !m.off).map(|m| m.id.as_str()))
+                .chain(g.stand_ins.iter().map(|m| m.id.as_str()))
+                .chain(g.added.iter().filter(|a| a.side != Side::Off).map(|a| a.id.as_str()))
+                .collect();
+            self.services.set_loading(loading.iter().copied());
+        }
         self.services.set_resolved(resolved);
         self.start_systems();
         super::beside::start_stand_ins(&self.main, &mut self.services, &self.game);

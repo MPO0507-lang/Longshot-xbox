@@ -5522,6 +5522,36 @@ fn campaign_with_inline(disk: &MemDisk, list: &str) {
     disk.put("/p/profile.json", list);
 }
 
+/// `hasMod`: the services are told, at the content stage, which mods load: a mod switched on that the resolver
+/// chose, not one switched off, not one no folder has; and a mod's kept content plan is not the one it kept while a
+/// mod it names loaded (its key takes the dependencies that load).
+#[test]
+fn the_services_know_which_mods_load_from_the_content_stage() {
+    let disk = Arc::new(MemDisk::new());
+    let plain = |id: &str, more: &str| format!("id = \"{id}\"\nname = \"M\"\nversion = \"1.0.0\"\napi = \"0.3\"\n{more}");
+    disk.put("/p/mods/a/on/mod.toml", plain("a/on", "dependencies = [\"? a/off\", \"? a/none\"]\n"));
+    disk.put("/p/mods/a/off/mod.toml", plain("a/off", ""));
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/on\"},{\"id\":\"a/off\",\"on\":false}]}");
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    let services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    assert!(!services.loads_mod("a/on"), "nothing told yet");
+    l.tell_loading(&services);
+    assert!(services.loads_mod("a/on"), "on, and chosen");
+    assert!(!services.loads_mod("a/off"), "switched off");
+    assert!(!services.loads_mod("a/none"), "no mod of that id");
+    let m = l.manifest("a/on").expect("its manifest");
+    let id = ModId::new("a/on");
+    let without = l.plan_key(&services, &id, Path::new("/p/mods/a/on"), None, &m);
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/on\"},{\"id\":\"a/off\"}]}");
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    l.tell_loading(&services);
+    assert!(services.loads_mod("a/off"), "switched on now");
+    let with = l.plan_key(&services, &id, Path::new("/p/mods/a/on"), None, &l.manifest("a/on").unwrap());
+    assert_ne!(without, with, "the plan kept without a/off is not the plan with it");
+}
+
 /// A campaign made of Longshot's own systems: the system mod it names in its dependencies is brought by it (its saves'
 /// profile counts that one: `longshot-game`'s `choose_saves`), and no other system mod is; with no campaign played,
 /// none is.
@@ -5601,7 +5631,7 @@ fn the_save_profile_counts_the_system_mods_a_played_campaign_brings_and_no_other
         "mooki/story",
     );
     assert_eq!(ids, ["system/glow", "mooki/story"], "the campaign and the system mod it names, not the other");
-    assert_eq!(p.folder.as_deref(), Some("mooki~story+system~glow"));
+    assert_eq!(p.folder.as_deref(), Some("mooki~story"), "the campaign's folder: the system mod is not in its name");
     assert!(!p.vanilla_compatible && p.owners.contains_key("system/glow"), "the system mod's saved flags are taken");
 
     // (a campaign that names no system mod: its own profile, as before)
