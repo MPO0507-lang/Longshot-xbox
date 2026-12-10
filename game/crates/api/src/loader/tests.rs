@@ -242,6 +242,42 @@ fn the_starts_failures_are_counted_once_every_mod_has_had_its_start() {
     assert_eq!(l.tab().snapshot(false).startup_failed, Some(2));
 }
 
+/// A mod that failed and is switched off while others still start is off, not a failure to tell of: one the start ruled
+/// out, and one whose own start failed.
+#[test]
+fn a_failed_mod_switched_off_before_the_count_is_given_is_left_out() {
+    let disk = Arc::new(MemDisk::new());
+    for id in ["a/bad", "a/one", "a/two", "a/needs", "a/kept"] {
+        disk.put(format!("/p/mods/{id}/main.js"), "");
+    }
+    for id in ["a/bad", "a/one", "a/two"] {
+        disk.put(format!("/p/mods/{id}/mod.toml"), script_mod(id, ""));
+    }
+    for id in ["a/needs", "a/kept"] {
+        disk.put(format!("/p/mods/{id}/mod.toml"), script_mod(id, "") + "dependencies = [\"a/missing\"]\n");
+    }
+    disk.put(
+        "/p/profile.json",
+        "{\"mods\":[{\"id\":\"a/bad\",\"on\":true},{\"id\":\"a/one\",\"on\":true},{\"id\":\"a/two\",\"on\":true},\
+         {\"id\":\"a/needs\",\"on\":true},{\"id\":\"a/kept\",\"on\":true}]}",
+    );
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, &[]));
+    l.start(&main, &mut services);
+    let mut s = Scripts { fail: Some("a/bad".into()), ..Scripts::default() };
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(l.rows()[l.row("a/bad").unwrap()].state, State::Failed);
+    l.tab().edit(Edit::Switch { id: "a/bad".into(), on: false });
+    l.tab().edit(Edit::Switch { id: "a/needs".into(), on: false });
+    assert_eq!(l.tab().snapshot(false).startup_failed, None, "others still to start");
+    for _ in 0..4 {
+        l.frame(&main, &mut services, &mut s);
+    }
+    assert_eq!(s.started, ["a/one", "a/two"]);
+    assert_eq!(l.tab().snapshot(false).startup_failed, Some(1), "a/kept alone");
+}
+
 #[test]
 fn a_mod_without_its_grant_waits_and_the_prompt_asks() {
     let disk = Arc::new(MemDisk::new());

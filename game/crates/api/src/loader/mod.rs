@@ -552,8 +552,9 @@ pub struct Loader {
     edits_waiting: Vec<PathBuf>,
     /// How the start went for the player's mods ([`TabSnapshot::startup_failed`]): taken once.
     startup_failed: Option<u32>,
-    /// While it is being taken: the failures so far, and the player's mods whose own start is still to come.
-    start_failures: u32,
+    /// While it is being taken: the mods that have failed so far, and the player's mods whose own start is still to
+    /// come, by id.
+    start_failures: Vec<String>,
     start_waiting: Vec<String>,
     /// The resource size table the start served (`None` inside: the game's own), what a rebuild holds files to.
     start_sizes: Option<Option<Vec<u8>>>,
@@ -1210,7 +1211,7 @@ impl Loader {
             rebuilding: None,
             edits_waiting: Vec::new(),
             startup_failed: None,
-            start_failures: 0,
+            start_failures: Vec::new(),
             start_waiting: Vec::new(),
             start_sizes: None,
             offline: false,
@@ -1965,7 +1966,8 @@ impl Loader {
             self.prepare(main, services, i);
         }
         // (the start's count begins with what is ruled out already; the others are counted as each has its start)
-        self.start_failures = (0..self.rows.len()).map(|i| u32::from(self.start_failed(i))).sum();
+        self.start_failures =
+            (0..self.rows.len()).filter(|&i| self.start_failed(i)).map(|i| self.rows[i].id.clone()).collect();
         self.start_waiting =
             self.rows.iter().filter(|r| !r.system && r.state == State::Pending).map(|r| r.id.clone()).collect();
         self.publish(services);
@@ -3299,27 +3301,32 @@ impl Loader {
             && self.found_of(i).is_some()
     }
 
-    /// Each mod of the start that has had its own start since the last look, counted when that failed. Only the start
+    /// Each mod of the start that has had its own start since the last look, noted when that failed. Only the start
     /// itself counts: one a switch took out before its turn is not a failure, and neither is one a switch stops after
-    /// it (it did start). Once none is left to start, the count is the session's.
+    /// it (it did start). Once none is left to start, those that failed and are still on are counted, and the count is
+    /// the session's.
     fn note_starts(&mut self) {
         let mut waiting = std::mem::take(&mut self.start_waiting);
-        let mut failed = 0;
+        let mut failed = std::mem::take(&mut self.start_failures);
         waiting.retain(|id| {
             let Some(i) = self.row(id) else { return false };
             let r = &self.rows[i];
             if r.state == State::Pending && !r.gone {
                 return true;
             }
-            failed += u32::from(matches!(r.state, State::Cannot | State::Failed) && self.start_failed(i));
+            if matches!(r.state, State::Cannot | State::Failed) && self.start_failed(i) {
+                failed.push(id.clone());
+            }
             false
         });
-        self.start_failures += failed;
         if waiting.is_empty() {
-            self.startup_failed = Some(self.start_failures);
+            // (one the player has switched off since it failed is off, like any other)
+            let on = failed.iter().filter(|id| self.row(id).is_some_and(|i| self.rows[i].enabled)).count();
+            self.startup_failed = Some(u32::try_from(on).unwrap_or(u32::MAX));
             self.tab_dirty = true;
         }
         self.start_waiting = waiting;
+        self.start_failures = failed;
     }
 
     /// The next mod that waits to start, started: one a frame, in load order (its dependencies run before its entry
