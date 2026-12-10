@@ -139,11 +139,24 @@ matching calls before retry. A transient decline retries on the next call. In pl
 the switch. Pass counters are collected in check mode. Setting `HOS_NATIVE_ANIMATION_PASS=0` installs neither
 pass callback.
 
-**Check mode.** Build with `LONGSHOT_CHECK_SITES=1`, then run with `HOS_NATIVE_ANIMATION_PASS=check`. The jump
-callback stages the expected bytes without publishing them, snapshots possible destinations from the input graph, and returns zero. The same
+**Check mode.** Run a check build with `HOS_NATIVE_ANIMATION_PASS=check`. The jump callback stages the expected
+bytes without publishing them, snapshots possible destinations from the input graph, and returns zero. The same
 invocation executes the translated primary part from the site, with the curves' and the bone callbacks suppressed
 for that reference. The check-only before site `animation.passEnd` compares the result before pending, secondary
-or material work can overwrite it. Only a build made with `LONGSHOT_CHECK_SITES=1` places it (`check_only`).
+or material work can overwrite it.
+
+**A check build.** `animation.passEnd` is `check_only = true` in `game/sites/sites.toml`, so only a build made
+with `LONGSHOT_CHECK_SITES=1` places it; any other build has no code there. Make one with the setting in the
+build's environment, in PowerShell:
+
+```powershell
+$env:LONGSHOT_CHECK_SITES = "1"; python -I scripts\dev.py rt
+```
+
+(`LONGSHOT_CHECK_SITES=1 python -I scripts/dev.py rt` in a POSIX shell). The setting is in the lift's key:
+turning it on or off lifts again. Run `HOS_NATIVE_ANIMATION_PASS=check`
+on a build without the setting and the pass falls back to the translated code, with a log line saying the build
+lacks `LONGSHOT_CHECK_SITES=1`. Measure CPU time on a plain build, never on a check build.
 It checks the selection and pose fields, clips, layers, caches, accumulators, object status and output bones,
 including scatter indices named by the bindings. It also checks the continuation's live registers, saved frame
 arguments and floating-point controls and status. An incomplete snapshot or an entry that never reaches its
