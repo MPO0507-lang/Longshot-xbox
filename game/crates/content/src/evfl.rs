@@ -36,6 +36,15 @@
 //! event row lists the flows it calls), its params (as an action's, and an actor it binds: an actor identifier, its
 //! name and sub name), then `next`.
 //!
+//! ```json
+//! { "op": "case", "id": "Copy0", "switch": "Event27", "answer": 4, "like": 8 }
+//! ```
+//!
+//! One answer of a switch of the flow's (by its name, or `"@<entry point>"`) goes elsewhere: where the answer `like`
+//! goes now, or `to` an event. Its case is changed in place, or, for an answer the switch has no case for, the switch's
+//! cases are written again as a longer array (the old one left unused). No event is made. The content stage copies a
+//! game character's own talk to a mod's day this way ([`action_switches`]).
+//!
 //! An event is named by its name in the flow (`"Event19"`), by an id an op of the same patch gave (`"Tune"`; an id is
 //! looked for first), or by `"@<entry point>"` (`"@Talk"`: where that entry point starts now). An action's
 //! `GameDataName` param with a `:` names a content flag as a check's flag does, and so does a `ChoiceExcludeGameData1`
@@ -322,6 +331,15 @@ impl Flow<'_> {
         }
         Some(&self.b[at + 2..at + 2 + l])
     }
+    /// The entry point named `name`'s index.
+    fn entry_index(&self, name: &str) -> Option<usize> {
+        let dic = r64(self.b, self.fc + FC_ENTRY_NAMES);
+        // (a DIC: its root, then one 16-byte node a name, the name's pointer at +8)
+        (0..self.nentries).find(|&i| {
+            let node = dic.saturating_add(8 + 16 * (i as u64 + 1));
+            self.holds(node, 16) && self.pstr(r64(self.b, node as usize + 8)) == Some(name.as_bytes())
+        })
+    }
 }
 
 fn flow_read(b: &[u8]) -> Result<Flow<'_>, String> {
@@ -486,6 +504,9 @@ fn actor_params() -> Vec<(String, Param)> {
 /// New actors in one file, at most.
 const NEW_ACTORS: usize = 64;
 
+/// A switch's cases: each answer and the event it goes to.
+type Cases = Vec<(u32, u16)>;
+
 struct Work<'a> {
     f: Flow<'a>,
     /// The game's events, copied: their links redirected here.
@@ -496,6 +517,9 @@ struct Work<'a> {
     nw: Vec<New>,
     /// The actors the actor ops add or add to.
     na: Vec<ActorAdd>,
+    /// The flow's switches a case op gave an answer they had no case for: each one's index and all its cases now
+    /// (written as a new array; the old one stays where it was, unread).
+    grown: Vec<(usize, Cases)>,
     /// The patching mod's id: its new events' names, and the owner of a flag named `":id"`.
     prefix: &'a str,
 }
@@ -548,6 +572,10 @@ impl Work<'_> {
             match self.ev[e + EV_TYPE] {
                 EV_ACTION | EV_JOIN | EV_SUBFLOW => stack.push(r16(&self.ev, e + EV_A)),
                 EV_SWITCH | EV_SUBFLOW_SWITCH => {
+                    if let Some((_, cases)) = self.grown.iter().find(|(g, _)| *g == i) {
+                        stack.extend(cases.iter().map(|(_, to)| *to));
+                        continue;
+                    }
                     let cases = r64(&self.ev, e + EV_CASES);
                     for k in 0..usize::from(r16(&self.ev, e + EV_A)) {
                         stack.extend(at16(&self.file, cases, k * 8 + 4));
@@ -614,12 +642,7 @@ impl Work<'_> {
     }
     /// The entry point named `name`'s index.
     fn entry_index(&self, name: &str) -> Option<usize> {
-        let dic = r64(self.f.b, self.f.fc + FC_ENTRY_NAMES);
-        // (a DIC: its root, then one 16-byte node a name, the name's pointer at +8)
-        (0..self.f.nentries).find(|&i| {
-            let node = dic.saturating_add(8 + 16 * (i as u64 + 1));
-            self.f.holds(node, 16) && self.f.pstr(r64(self.f.b, node as usize + 8)) == Some(name.as_bytes())
-        })
+        self.f.entry_index(name)
     }
     /// The entry point named `name`: its first event now (what the ops before moved it to).
     fn entry_find(&self, name: &str) -> Option<usize> {
@@ -637,6 +660,25 @@ impl Work<'_> {
             return Some(self.f.nevents + i);
         }
         (0..self.f.nevents).find(|&i| self.f.pstr(r64(&self.ev, i * self.f.es)) == Some(name.as_bytes()))
+    }
+
+    /// The cases of the flow's switch `i` as they are now (each answer and its event), and where they are in the file
+    /// when a case op has not moved them (the array's offset); `None` when the event is not one of the flow's switches
+    /// or its cases are not inside the file.
+    fn switch_cases(&self, i: usize) -> Option<(Cases, Option<usize>)> {
+        let e = i * self.f.es;
+        if i >= self.f.nevents || !matches!(self.ev[e + EV_TYPE], EV_SWITCH | EV_SUBFLOW_SWITCH) {
+            return None;
+        }
+        if let Some((_, cases)) = self.grown.iter().find(|(g, _)| *g == i) {
+            return Some((cases.clone(), None));
+        }
+        let (at, n) = (r64(&self.ev, e + EV_CASES), usize::from(r16(&self.ev, e + EV_A)));
+        if n == 0 {
+            return Some((Vec::new(), None));
+        }
+        let at = usize::try_from(at).ok().filter(|a| a.checked_add(n * 8).is_some_and(|end| end <= self.f.relt))?;
+        Some(((0..n).map(|k| (r32(&self.file, at + k * 8), r16(&self.file, at + k * 8 + 4))).collect(), Some(at)))
     }
 
     /// Every reference to event `from` now names `to`: the events' nexts, the switches' cases, the forks' branches
@@ -672,6 +714,11 @@ impl Work<'_> {
                 _ => {}
             }
         }
+        for (_, cases) in &mut self.grown {
+            for (_, c) in cases.iter_mut().filter(|(_, c)| *c == from) {
+                *c = to;
+            }
+        }
         let first = self.f.nevents;
         for (i, x) in self.nw.iter_mut().enumerate() {
             if first + i == skip {
@@ -696,6 +743,14 @@ impl Work<'_> {
         }
         for i in 0..self.f.nentries {
             swap(&mut self.file, self.f.entries + i * ENTRY_SIZE + ENTRY_MAIN);
+        }
+    }
+
+    /// Switch `i`'s cases are `cases` now, written as a new array.
+    fn set_grown(&mut self, i: usize, cases: Vec<(u32, u16)>) {
+        match self.grown.iter_mut().find(|(g, _)| *g == i) {
+            Some(g) => g.1 = cases,
+            None => self.grown.push((i, cases)),
         }
     }
 
@@ -803,6 +858,50 @@ impl Work<'_> {
                 self.entry_index(entry).ok_or_else(|| format!("the flow has no entry point \"{}\"", cut(entry, 80)))?;
             let t = self.event_find(to).ok_or_else(|| format!("the flow has no event \"{}\" (to)", cut(to, 80)))?;
             w16(&mut self.file, self.f.entries + i * ENTRY_SIZE + ENTRY_MAIN, u16_of(t));
+            return Ok(());
+        }
+        if kind == "case" {
+            // (no event made: one answer of a switch of the flow's goes elsewhere, its case replaced or added)
+            let sw = op_str(j, "switch").unwrap_or("");
+            let i = self.event_find(sw).ok_or_else(|| format!("the flow has no event \"{}\" (switch)", cut(sw, 80)))?;
+            if i >= self.f.nevents {
+                return Err(format!("\"{}\" is a switch of this patch's: its cases are its own op's", cut(sw, 80)));
+            }
+            let (mut cases, at) = self.switch_cases(i).ok_or_else(|| {
+                format!("\"{}\" is not a switch of the flow's (with its cases inside it)", cut(sw, 80))
+            })?;
+            let whole = |key: &str| j.get(key).and_then(Json::as_whole).and_then(|n| u32::try_from(n).ok());
+            let answer = whole("answer").ok_or("a case op's answer is a whole number from 0")?;
+            let to = match op_str(j, "to") {
+                Some(t) => {
+                    u16_of(self.event_find(t).ok_or_else(|| format!("the flow has no event \"{}\" (to)", cut(t, 80)))?)
+                }
+                None => {
+                    let like = whole("like").ok_or("a case op's like is a whole number from 0")?;
+                    cases.iter().find(|(v, _)| *v == like).map(|(_, to)| *to).ok_or_else(|| {
+                        format!(
+                            "the switch \"{}\" has no case {like} (like) to send {answer} where it goes",
+                            cut(sw, 80)
+                        )
+                    })?
+                }
+            };
+            match (cases.iter().position(|(v, _)| *v == answer), at) {
+                // (a case of the game's array: its event changed in place)
+                (Some(k), Some(at)) => w16(&mut self.file, at + k * 8 + 4, to),
+                (Some(k), None) => {
+                    cases[k].1 = to;
+                    self.set_grown(i, cases);
+                }
+                (None, _) => {
+                    let k = cases.partition_point(|(v, _)| *v < answer);
+                    cases.insert(k, (answer, to));
+                    if cases.len() > usize::from(NONE) - 1 {
+                        return Err("the switch has as many cases as it can".to_owned());
+                    }
+                    self.set_grown(i, cases);
+                }
+            }
             return Ok(());
         }
         if kind == "switch" {
@@ -1031,6 +1130,19 @@ fn write_named(w: &Work<'_>, old: &[u32], name: Option<&str>) -> Result<Vec<u8>,
             }
         }
     }
+    // the switches given new cases: each one's cases a new array (the old one left unused)
+    for (i, cases) in &w.grown {
+        o.align(8)?;
+        let arr = o.room(8 * cases.len())?;
+        for (k, (v, to)) in cases.iter().enumerate() {
+            w32(&mut o.b, arr + 8 * k, *v);
+            w16(&mut o.b, arr + 8 * k + 4, *to);
+        }
+        let e = events + i * f.es;
+        w16(&mut o.b, e + EV_A, u16_of(cases.len()));
+        w64(&mut o.b, e + EV_CASES, arr as u64);
+        o.ptr(e + EV_CASES);
+    }
     // the new events, and their params, cases and names
     for (i, x) in w.nw.iter().enumerate() {
         let e = events + (f.nevents + i) * f.es;
@@ -1251,6 +1363,146 @@ fn write_actors(w: &Work<'_>, old: &[u32], o: &mut Out) -> Result<(), TooLarge> 
     Ok(())
 }
 
+// ---- a talk's questions: which action of its day the character is at
+
+/// The query a villager's talk asks first (its starter's, `Npc_EventStarter`): which action of its day the character
+/// is at. It answers two numbers an action, `Action1` 0 at its place and 1 on its way there, `Action2` 2 and 3, ...
+/// `Action9` 16 and 17, and [`WALK_ANSWER`] on a walk.
+pub const ACTION_QUERY: &str = "EventQueryAIScheduleCheckActorActionAll";
+/// [`ACTION_QUERY`]'s answer on the walk of a rail (`Wander1`): the talks whose game day walks one have their lines
+/// there (three villagers of the child's Kakariko), and no other answer of theirs is a walk's.
+pub const WALK_ANSWER: u32 = 22;
+/// The action the game's talks end with at an action of the day they have no lines for ("a flow that is not passed").
+const ERROR_ACTION: &str = "EventTriggerSendErrorToEventResource";
+
+/// A switch on [`ACTION_QUERY`] in a talk's flow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionSwitch {
+    /// Its event's name.
+    pub name: String,
+    /// Its cases in its order: each answer, and whether the character speaks there (its event is not the error
+    /// action, [`ERROR_ACTION`]).
+    pub cases: Vec<(u32, bool)>,
+}
+
+impl ActionSwitch {
+    /// Whether the character speaks at answer `v`: the switch has a case for it, and not to the error action.
+    #[must_use]
+    pub fn answers(&self, v: u32) -> bool {
+        self.cases.iter().any(|&(a, ok)| a == v && ok)
+    }
+}
+
+/// What a talk asks of the character's day: the switches on [`ACTION_QUERY`] its entry point reaches in its own flow,
+/// and the entry points of other flows it calls (which may ask too; a patch of this flow does not reach them).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Asks {
+    /// The switches, in the order of their events.
+    pub switches: Vec<ActionSwitch>,
+    /// The other flows' entry points it calls: each flowchart's name and entry point's.
+    pub calls: Vec<(String, String)>,
+}
+
+/// What the talk of entry point `entry` of the flow `bytes` (decompressed) asks of the character's day ([`Asks`]): the
+/// events it reaches through nexts, switches' cases, forks and their joins, and the entry points of its own flow its
+/// subflows call. Or why it cannot be told: not an event flow, no such entry point.
+pub fn action_switches(bytes: &[u8], entry: &str) -> Result<Asks, String> {
+    if bytes.len() > MAX {
+        return Err(format!("an event flow over {MAX} bytes"));
+    }
+    let f = flow_read(bytes)?;
+    let (b, es) = (f.b, f.es);
+    let start_of = |name: &str| -> Option<u16> {
+        let i = f.entry_index(name)?;
+        let first = r16(b, f.entries + i * ENTRY_SIZE + ENTRY_MAIN);
+        (first != NONE).then_some(first)
+    };
+    let start = f.entry_index(entry).ok_or_else(|| format!("the flow has no entry point \"{}\"", cut(entry, 80)))?;
+    let verb = |actor: u16, at: usize, count: usize, v: u16| -> Option<&[u8]> {
+        let a = usize::from(actor);
+        if a >= f.nactors {
+            return None;
+        }
+        let row = f.actors + a * ACTOR_SIZE;
+        let (list, n) = (r64(b, row + at), usize::from(r16(b, row + count)));
+        let v = usize::from(v);
+        (v < n && f.holds(list, (n * 8) as u64)).then(|| f.pstr(r64(b, usize::try_from(list).ok()? + v * 8)))?
+    };
+    let own = f.pstr(r64(b, f.fc + FC_NAME)).unwrap_or_default();
+    let mut seen = vec![false; f.nevents];
+    let mut stack: Vec<u16> = Vec::new();
+    let first = r16(b, f.entries + start * ENTRY_SIZE + ENTRY_MAIN);
+    stack.push(first);
+    let mut out = Asks::default();
+    let mut found: Vec<usize> = Vec::new();
+    while let Some(i) = stack.pop() {
+        let i = usize::from(i);
+        if i >= f.nevents || seen[i] {
+            continue;
+        }
+        seen[i] = true;
+        let e = f.events + i * es;
+        let cases = |n: usize| -> Vec<(u32, u16)> {
+            let at = r64(b, e + EV_CASES);
+            if n == 0 || !f.holds(at, (n * 8) as u64) {
+                return Vec::new();
+            }
+            let at = at as usize;
+            (0..n).map(|k| (r32(b, at + k * 8), r16(b, at + k * 8 + 4))).collect()
+        };
+        match b[e + EV_TYPE] {
+            EV_ACTION | EV_JOIN => stack.push(r16(b, e + EV_A)),
+            EV_SUBFLOW => {
+                stack.push(r16(b, e + EV_A));
+                let (fc, en) = (f.pstr(r64(b, e + EV_SUBFLOW_FLOWCHART)), f.pstr(r64(b, e + EV_SUBFLOW_ENTRY)));
+                let (fc, en) = (fc.unwrap_or_default(), en.unwrap_or_default());
+                let en = String::from_utf8_lossy(en).into_owned();
+                if fc.is_empty() || fc == own {
+                    stack.extend(start_of(&en));
+                } else {
+                    let call = (String::from_utf8_lossy(fc).into_owned(), en);
+                    if !out.calls.contains(&call) {
+                        out.calls.push(call);
+                    }
+                }
+            }
+            t @ (EV_SWITCH | EV_SUBFLOW_SWITCH) => {
+                let all = cases(usize::from(r16(b, e + EV_A)));
+                stack.extend(all.iter().map(|(_, to)| *to));
+                if t == EV_SWITCH
+                    && verb(r16(b, e + EV_B), ACTOR_QUERIES, ACTOR_NQUERIES, r16(b, e + EV_C))
+                        == Some(ACTION_QUERY.as_bytes())
+                {
+                    found.push(i);
+                    let speaks = |to: u16| {
+                        let t = f.events + usize::from(to) * es;
+                        usize::from(to) < f.nevents
+                            && !(b[t + EV_TYPE] == EV_ACTION
+                                && verb(r16(b, t + EV_B), ACTOR_ACTIONS, ACTOR_NACTIONS, r16(b, t + EV_C))
+                                    == Some(ERROR_ACTION.as_bytes()))
+                    };
+                    let name = String::from_utf8_lossy(f.pstr(r64(b, e)).unwrap_or_default()).into_owned();
+                    out.switches
+                        .push(ActionSwitch { name, cases: all.iter().map(|&(v, to)| (v, speaks(to))).collect() });
+                }
+            }
+            EV_FORK => {
+                let (forks, n) = (r64(b, e + EV_PARAMS), usize::from(r16(b, e + EV_A)));
+                if f.holds(forks, (n * 2) as u64) {
+                    stack.extend((0..n).map(|k| r16(b, forks as usize + k * 2)));
+                }
+                stack.push(r16(b, e + EV_B));
+            }
+            _ => {}
+        }
+    }
+    // (in the order of their events)
+    let mut order: Vec<(usize, ActionSwitch)> = found.into_iter().zip(out.switches).collect();
+    order.sort_by_key(|(i, _)| *i);
+    out.switches = order.into_iter().map(|(_, s)| s).collect();
+    Ok(out)
+}
+
 /// The flow in `bytes` (decompressed) with its flowchart named `name`, as the file's header names it too: a flow made
 /// from another file (a patch's `from`) is found by the game under its own file's name. `None` when it cannot be read
 /// or would be too large; the bytes as they are when the name is its name already.
@@ -1266,7 +1518,7 @@ pub fn renamed(bytes: &[u8], name: &str) -> Option<Vec<u8>> {
     let old = relt_read(&f)?;
     let ev = bytes[f.events..f.events + f.nevents * f.es].to_vec();
     let file = bytes[..f.relt].to_vec();
-    let w = Work { f, ev, file, nw: Vec::new(), na: Vec::new(), prefix: "" };
+    let w = Work { f, ev, file, nw: Vec::new(), na: Vec::new(), grown: Vec::new(), prefix: "" };
     let mut made = write_named(&w, &old, Some(name)).ok()?;
     // (the header's name: the offset of the flowchart's name's characters, past its length)
     let fc = usize::try_from(r64(&made, usize::try_from(r64(&made, HDR_FLOWCHART_PTR)).ok()?)).ok()?;
@@ -1293,7 +1545,7 @@ fn apply_one(
     })?;
     let ev = bytes[f.events..f.events + f.nevents * f.es].to_vec();
     let file = bytes[..f.relt].to_vec();
-    let mut w = Work { f, ev, file, nw: Vec::new(), na: Vec::new(), prefix };
+    let mut w = Work { f, ev, file, nw: Vec::new(), na: Vec::new(), grown: Vec::new(), prefix };
     let mut done = 0;
     for (i, op) in ops.iter().enumerate() {
         match w.op(op) {
@@ -1411,6 +1663,34 @@ pub(crate) mod tests {
 
     /// The made-up flow (`Event/EventFlow/MadeUp.bfevfl.zs`'s bytes in a test).
     pub(crate) fn made_up_flow() -> Vec<u8> {
+        write_flow("MadeUp", &ACTORS, &EVENTS)
+    }
+
+    /// The actor whose query a villager's talk asks first, and the event its unanswered actions go to.
+    const TALK_ACTORS: [(&str, &[&str], &[&str]); 2] = [
+        ("Npc_EventStarter", &["EventTalk"], &["EventQueryAIScheduleCheckActorActionAll"]),
+        ("GameSystemActor", &["EventTriggerSendErrorToEventResource"], &[]),
+    ];
+
+    /// A villager's talk as the game's are made (`Npc_Villager.bfevfl`; nothing of the game's): its entry point `Talk`
+    /// starts with a switch on `Npc_EventStarter.EventQueryAIScheduleCheckActorActionAll` whose cases are two an
+    /// action (`Action1` 0 at its place and 1 on its way, `Action2` 2 and 3...): its own day's, `Action1` and
+    /// `Action2`, go to its lines, every other one of the 22 to the error event, and 22 (a walk) has none.
+    pub(crate) fn talk_flow() -> Vec<u8> {
+        let cases: Vec<(u32, u16)> = (0..22).map(|v| (v, if v < 4 { u16_of(v as usize + 1) } else { 5 })).collect();
+        let events = [
+            ("Event0", Ev::Switch(0, 0, Box::leak(cases.into_boxed_slice()))),
+            ("There1", Ev::Action(0, 0, NONE)),
+            ("Way1", Ev::Action(0, 0, NONE)),
+            ("There2", Ev::Action(0, 0, NONE)),
+            ("Way2", Ev::Action(0, 0, NONE)),
+            ("Error", Ev::Action(1, 0, NONE)),
+        ];
+        write_flow("Npc_Villager", &TALK_ACTORS, &events)
+    }
+
+    /// A flow named `name` of these actors and events, its one entry point (`Talk`) starting at the first event.
+    fn write_flow(name: &str, actors_of: &[(&str, &[&str], &[&str])], events_of: &[(&str, Ev)]) -> Vec<u8> {
         let mut w = Writer { b: Vec::new(), ptrs: BTreeSet::new() };
         let h = w.alloc(0x48, 8);
         w.b[0..8].copy_from_slice(b"BFEVFL\0\0");
@@ -1423,13 +1703,13 @@ pub(crate) mod tests {
         let fc = w.alloc(0x48, 8);
         w.ptr(arr, fc);
         w.b[fc..fc + 4].copy_from_slice(b"EVFL");
-        let nact: usize = ACTORS.iter().map(|a| a.1.len()).sum();
-        let nq: usize = ACTORS.iter().map(|a| a.2.len()).sum();
-        for (k, v) in [ACTORS.len(), nact, nq, EVENTS.len(), 1].into_iter().enumerate() {
+        let nact: usize = actors_of.iter().map(|a| a.1.len()).sum();
+        let nq: usize = actors_of.iter().map(|a| a.2.len()).sum();
+        for (k, v) in [actors_of.len(), nact, nq, events_of.len(), 1].into_iter().enumerate() {
             w16(&mut w.b, fc + 0x10 + 2 * k, u16_of(v));
         }
-        let actors = w.alloc(0x38 * ACTORS.len(), 8);
-        let events = w.alloc(ES * EVENTS.len(), 8);
+        let actors = w.alloc(0x38 * actors_of.len(), 8);
+        let events = w.alloc(ES * events_of.len(), 8);
         let entries = w.alloc(0x20, 8);
         w.ptr(fc + 0x28, actors);
         w.ptr(fc + 0x30, events);
@@ -1441,8 +1721,8 @@ pub(crate) mod tests {
         w32(&mut w.b, names + 4, 1);
         w.ptr(fc + 0x38, names);
         let mut strings: Vec<(usize, &str)> =
-            vec![(fc + 0x20, "MadeUp"), (names + 8 + 8, ""), (names + 8 + 16 + 8, "Talk")];
-        for (i, (name, actions, queries)) in ACTORS.iter().enumerate() {
+            vec![(fc + 0x20, name), (names + 8 + 8, ""), (names + 8 + 16 + 8, "Talk")];
+        for (i, (name, actions, queries)) in actors_of.iter().enumerate() {
             let a = actors + i * 0x38;
             strings.extend([(a, *name), (a + 8, ""), (a + 0x10, "")]);
             for (off, names) in [(0x18, *actions), (0x20, *queries)] {
@@ -1457,7 +1737,7 @@ pub(crate) mod tests {
             w16(&mut w.b, a + 0x34, NONE);
             w16(&mut w.b, a + 0x36, 1);
         }
-        for (i, (name, ev)) in EVENTS.iter().enumerate() {
+        for (i, (name, ev)) in events_of.iter().enumerate() {
             let e = events + i * ES;
             strings.push((e, name));
             match ev {
@@ -1581,7 +1861,7 @@ pub(crate) mod tests {
         (node.3 == key).then_some(idx)
     }
     #[derive(Debug, Clone, PartialEq)]
-    enum P {
+    pub(crate) enum P {
         I(i32),
         B(bool),
         F(f32),
@@ -1610,20 +1890,20 @@ pub(crate) mod tests {
         out
     }
     #[derive(Debug)]
-    struct E {
-        name: String,
-        kind: u8,
-        actor: u16,
-        verb: u16,
-        next: u16,
-        params: Option<BTreeMap<String, P>>,
-        cases: BTreeMap<u32, u16>,
-        forks: Vec<u16>,
-        join: u16,
+    pub(crate) struct E {
+        pub(crate) name: String,
+        pub(crate) kind: u8,
+        pub(crate) actor: u16,
+        pub(crate) verb: u16,
+        pub(crate) next: u16,
+        pub(crate) params: Option<BTreeMap<String, P>>,
+        pub(crate) cases: BTreeMap<u32, u16>,
+        pub(crate) forks: Vec<u16>,
+        pub(crate) join: u16,
         /// A subflow's flowchart and entry point.
-        call: (String, String),
+        pub(crate) call: (String, String),
     }
-    fn events(b: &[u8]) -> (Vec<E>, u16) {
+    pub(crate) fn events(b: &[u8]) -> (Vec<E>, u16) {
         let fc = r64(b, r64(b, 0x28) as usize) as usize;
         let n = usize::from(r16(b, fc + 0x16));
         let base = r64(b, fc + 0x30) as usize;
@@ -2240,6 +2520,51 @@ pub(crate) mod tests {
         assert!(o.room(100).is_ok());
         assert!(o.room(MAX).is_err(), "a growth past the largest flow is refused");
         assert_eq!(o.b.len(), 100, "and the output is as it was");
+    }
+
+    #[test]
+    fn a_case_sends_a_switchs_answer_where_another_answer_goes_or_to_an_event() {
+        let flow = talk_flow();
+        let p = Patch::parse(
+            br#"{"target": "Event/EventFlow/Npc_Villager.bfevfl.zs", "flow": [
+                {"op": "case", "id": "Three", "switch": "@Talk", "answer": 4, "like": 0},
+                {"op": "case", "id": "Walk", "switch": "Event0", "answer": 22, "like": 0},
+                {"op": "case", "id": "Way", "switch": "Event0", "answer": 5, "to": "Way2"},
+                {"op": "case", "id": "NoSuch", "switch": "Event0", "answer": 6, "like": 30},
+                {"op": "case", "id": "NotOne", "switch": "There1", "answer": 6, "like": 0},
+                {"op": "case", "id": "Nowhere", "switch": "Event0", "answer": 7, "to": "Nope"}]}"#,
+        )
+        .expect("a flow patch");
+        let out = apply(&flow, &[PatchUse { patch: &p, layer: 1 }], &names);
+        let why: Vec<(usize, &str)> = out.failures.iter().map(|f| (f.op, f.why.as_str())).collect();
+        assert_eq!(out.applied, 3, "{why:?}");
+        assert_eq!(why.len(), 3, "{why:?}");
+        assert!(why[0].0 == 3 && why[0].1.contains("no case 30"), "{why:?}");
+        assert!(why[1].0 == 4 && why[1].1.contains("not a switch"), "{why:?}");
+        assert!(why[2].0 == 5 && why[2].1.contains("no event \"Nope\""), "{why:?}");
+        let made = out.flow.expect("a flow written");
+        let ((before, first), (after, now)) = (events(&flow), events(&made));
+        assert_eq!((after.len(), now), (before.len(), first), "no event made, the entry point where it was");
+        // (4 where 0 goes, a new case 22 there too, 5 to the event named; the other answers as they were)
+        let mut want = before[0].cases.clone();
+        want.extend([(4, 1), (5, 4), (22, 1)]);
+        assert_eq!(after[0].cases, want);
+        let (b, a) = (&before[0], &after[0]);
+        assert_eq!((&a.name, a.kind, a.actor, a.verb), (&b.name, b.kind, b.actor, b.verb), "the same switch");
+        for (b, a) in before.iter().zip(&after).skip(1) {
+            assert_eq!(format!("{b:?}"), format!("{a:?}"), "the other events as they were");
+        }
+        // (a case op names its switch, its answer, and one of where it goes: like an answer, or to an event)
+        for bad in [
+            r#"{"op": "case", "id": "A", "switch": "Event0", "answer": 4}"#,
+            r#"{"op": "case", "id": "A", "switch": "Event0", "answer": 4, "like": 0, "to": "Way2"}"#,
+            r#"{"op": "case", "id": "A", "switch": "Event0", "answer": -1, "like": 0}"#,
+            r#"{"op": "case", "id": "A", "answer": 4, "like": 0}"#,
+            r#"{"op": "case", "id": "A", "switch": "Event0", "answer": 4, "like": 0, "next": "Way2"}"#,
+        ] {
+            let text = format!(r#"{{"target": "{TARGET}", "flow": [{bad}]}}"#);
+            assert!(Patch::parse(text.as_bytes()).is_err(), "{bad}");
+        }
     }
 
     #[test]

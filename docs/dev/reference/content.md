@@ -151,10 +151,30 @@ order, then the story schedules', each only where the schedule has a talk (`talk
 that number to the stage's and drops any other, so the character has one place of each number; the made village files
 of four runs had one link a number, the stage's where it used that number, and the carpenter's other game links, a
 door, a `DestinationAnchor` and two villagers he meets, stayed). What its schedule gives no number for (`Routine::silent`: a place past them, a walk with no
-`Wander1` in any of its schedules with a talk; nothing for a character with no talk, or no actions where it talks) is said in the patch's `description`, and refused with `keepTalk`
-(`plan.patrol`), unless the mod gives the actor a talk. It is the schedule that is read, not the flow: a flow may
-leave out an action of its own day (Npc_Hylia_014_Child's has no case for its `Action1` and `Action5`, its home and
-its meeting).
+`Wander1` in any of its schedules with a talk; nothing for a character with no talk, or no actions where it talks)
+was mute in the game, so the stage now copies the character's talk there (`talk_copy`, the user's decision of
+2026-12-10, "Copy his talk to every place"). Each `OnPlayerTalk` row of its schedule (`GameSchedule::talk_rows`) is
+looked up in the events' table (`RSDB/EventSetting.Product.*`, `Game::event_setting`: `FlowchartFileName`
+`Work/Event/EventFlow/<name>.evfc` is the file `Event/EventFlow/<name>.bfevfl.zs`, `EntryPointName` the entry point),
+and `evfl::action_switches` walks the flow from that entry point (nexts, cases, forks and joins, subflows into the
+same flowchart) for the switches on `EventQueryAIScheduleCheckActorActionAll`. A case "answers" when its event is not
+the action `EventTriggerSendErrorToEventResource`. Every answer the routine's day uses (two a place, `2(n-1)` at
+`Action<n>` and `2n-1` on the way; `WALK_ANSWER` 22 on `Wander1`) that a switch does not answer becomes a `case` op
+(`{ "op": "case", "switch", "answer", "like" }`, `patches/talk-copy-<k>.json`, one patch a flow) sending it where the
+first of its game numbers that the switch answers goes (the same half: at the place for a place and a walk, on the way
+for the way; else the other half, else the switch's first answering case). The switch's other cases stay, so the
+character, and any other that shares the flow, says what it always said at the actions its day always had. The
+numbering is read from the game's talks, game-free (every schedule file of the game and the flows its talks start, read
+with a scratch reader): of the schedules with a talk, 31 start with that switch and 132 reach one, and they answer
+`2(n-1)` and `2n-1` for each `Action<n>` of their day, 0 and 1 for a row with no `ActionType`, and 22 for `Wander1`
+(`Npc_Hylia_037`, `040`, `043`, the three whose talking days walk; none answers 23). Nothing is copied, and the old rule holds (said in the schedule patch's
+`description` with why, and refused with `keepTalk`, `plan.patrol`), when the talk cannot be read (no table, no row,
+no flow file, not a flow, no such entry point), when the talk calls a flow of another flowchart that asks the action
+itself (`asked_elsewhere`; a patch there would change every character that calls it: none of the 37 flowcharts the
+game's talks call directly does), or when a switch has no answering case to copy. A talk that reaches no such switch
+asks nothing and answers everywhere: nothing copied, said or refused. Leaving out an action of its own day is no
+longer silent either (Npc_Hylia_014_Child's flow has no case for its `Action1` and `Action5`, its home and its
+meeting): a day of the mod's that goes there gets the copy.
 
 **A day of several actions.** The game's schedules of one action are `Always`; its days of two are a `Noon` and a
 `Night` action with a start hour each; its days of more (up to twelve) are `Free` actions, each with `StartTime` and

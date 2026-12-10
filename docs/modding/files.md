@@ -351,6 +351,13 @@ so the mod ships no part of the game's file:
   own.
 - **`entry`** starts an entry point (`"entry": "Talk"`) at another event (`"to"`, an event of the flow or an op's
   `id`) from now on: no event is made, and what the entry point started at before is left for the events that go to it.
+- **`case`** sends one answer of a switch of the flow's somewhere else: `"switch"` the switch (its name in the flow, or
+  `"@<entry point>"` when the entry point starts with it), `"answer"` the answer (a whole number from 0), and either
+  `"like"` (another answer of the switch: the new one goes where that one goes now) or `"to"` (an event, or an op's
+  `id`). The switch's case for that answer is replaced, or added when it has none; no event is made, and its other
+  answers stay as they are. A game character's own talk is copied to a day of a mod's this way
+  ([content.md](content.md#the-characters-own-talk-on-a-day-of-yours)): `{ "op": "case", "id": "Copy0", "switch":
+  "Event27", "answer": 4, "like": 8 }` has the carpenter's talk say at `Action3` what it says at `Action5`.
 - **`actor`** gives the flow an actor its events can name, for the ops after it: `"actor"` its name (the game's, as its
   flows name it: `"ChallengeSystemActor"`, the quest log's), `"actions"` and `"queries"` the verbs its events call (at
   most 16 of each). The flow's own actor of that name gets the verbs it lacks; else a new actor is added (with the
