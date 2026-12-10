@@ -99,6 +99,19 @@ export type Talk = {
     readonly shop?: string;
     readonly minigame?: string;
 };
+/** Where a placement stands: its point in the map (`[x, y, z]`) and, when given, the way it faces (degrees about y). */
+export type Moved = {
+    readonly go: Point;
+    readonly face?: number;
+};
+/** One finer change of a taken character: a place its game day goes to (`anchor`: the game's `AnchorAction<n>`
+ *  placement it is linked to, by its id) moved; or the path its game day walks (`rail`: its points) made anew. */
+export type Change = ({
+    readonly anchor: string;
+} & Moved) | {
+    readonly rail: readonly Point[];
+    readonly closed: boolean;
+};
 export type Npc = {
     readonly id: string;
     /** Its name. A taken character's is the game's own unless its file gives one (`renamed`); left out, its actor's. */
@@ -111,6 +124,11 @@ export type Npc = {
     readonly takes?: Takes;
     /** A taken character whose file gives it a name: the game's own label of its name is replaced. */
     readonly renamed?: true;
+    /** A taken character's placement moved (and turned): where the game places it, in every state of the story. */
+    readonly place?: Moved;
+    /** A taken character's finer changes, each its own part of the game's: a place of its game day moved (its anchor),
+     *  the path its game day walks made anew (its rail). */
+    readonly changes?: readonly Change[];
     /** Which version of the maps it lives in. */
     readonly age: "child" | "adult";
     /** Its day, in the order of the hours: each action holds until the next one's hour, the last through the night. */
@@ -134,7 +152,8 @@ export type Npc = {
         readonly run?: Move;
     };
 };
-/** Version 3 adds `takes`: a version-2 file is a `look` NPC, read as it is. */
+/** Version 3 adds `takes`: a version-2 file is a `look` NPC, read as it is. Version 4 (2026-12-10) adds a taken
+ *  character's `place` and `changes`: a version-3 file reads as it is. */
 export declare const NPC: Versions<Npc>;
 /** Whether a taken character's file gives it a day: without one its day is the game's own (`own`). */
 export declare const ownDay: (npc: Npc) => boolean;

@@ -76,8 +76,6 @@ function* dialogsRead(known, read, exists, list) {
                 wants(ta.field("when").field("at"), MODS.npcs, `the action "${t.when.at}" of ${d.npc}'s day (its "day", which the NPCs mod gives the character)`);
             if (npc.takes && t.when.going !== undefined)
                 ta.field("when").field("going").fail(`${d.npc} is a character of the game's (its "takes"): the game walks it and does not say where it is going; "at" holds once it is there`);
-            if (npc.takes && t.when.shown !== undefined)
-                ta.field("when").field("shown").fail(`${d.npc} is a character of the game's (its "takes"): an item shown to it is not yet answered (its own show is the game's)`);
             for (const k of ["at", "going"]) {
                 const place = t.when[k];
                 if (place !== undefined && !npc.day.some((a) => a.id === place)) {

@@ -1,7 +1,7 @@
 import { At, FLAG, GAME_NAME, ID, boxed, list, localized, number, object, optional, readFile, text, } from "../data/read.js";
 export const SALE_LINES = ["ask", "more", "nothing", "price", "yes", "no", "thanks", "declined", "short", "full", "bye"];
 const BOXED_LINES = ["ask", "thanks", "declined", "short", "full", "bye"];
-export const WAYS = ["talk", "shelf"];
+export const WAYS = ["talk", "shelf", "game"];
 const GAME_ACTOR = /^[A-Z][A-Za-z0-9_]{0,62}$/;
 const SLOTS = 31;
 function readOffer(v, at, way) {
@@ -36,8 +36,44 @@ function readOffer(v, at, way) {
         ...shelf,
     };
 }
+const GAME_MAP = /^[A-Z][A-Za-z0-9]*(_[A-Za-z0-9]+)*_(Child|Adult)(_(Alternative|MQ))?$/;
+const HASH = /^0x[0-9a-f]{1,16}$/;
+export const gameMapFolder = (map) => map.replace(/_(Alternative|MQ)$/, "").replace(/_(Child|Adult)$/, "");
+export const giverId = (hash) => hash.slice(2).padStart(16, "0");
+function readGameOffer(v, at) {
+    const o = object(v, at, ["goods", "item", "price", "placement"]);
+    const item = optional(o, "item", at, (x, a) => text(x, a, { pattern: GAME_NAME }));
+    const price = optional(o, "price", at, (x, a) => number(x, a, { min: 0, max: 999, whole: true }));
+    const placement = optional(o, "placement", at, (x, a) => text(x, a, { pattern: HASH }));
+    return {
+        goods: text(o.goods ?? at.field("goods").fail("wants the game's goods it is (Shop_Weapon_Shield_Deku)"), at.field("goods"), { pattern: GAME_ACTOR }),
+        ...(item !== undefined ? { item } : {}),
+        ...(price !== undefined ? { price } : {}),
+        ...(placement !== undefined ? { placement } : {}),
+    };
+}
+function readGameShop(o, at, base) {
+    for (const k of ["greeting", "lines"])
+        if (o[k] !== undefined)
+            at.field(k).fail(`is a talk's: a game shop's keeper says the game's own lines`);
+    const map = text(o.map ?? at.field("map").fail("wants the game map it is in, with its age (KokiriForest_Child)"), at.field("map"), { pattern: GAME_MAP });
+    const giver = optional(o, "giver", at, (x, a) => text(x, a, { pattern: HASH }));
+    if (base.keeper !== undefined && !GAME_ACTOR.test(base.keeper))
+        at.field("keeper").fail("is the game's own shopkeeper in a game shop (Npc_Kokiri_001_Shop_Child)");
+    const offers = (optional(o, "offers", at, (x, a) => list(x, a, { max: 32 })) ?? []).map((x, i) => readGameOffer(x, at.field("offers").index(i)));
+    const seen = new Map();
+    offers.forEach((x, i) => {
+        if (x.placement === undefined)
+            return;
+        const other = seen.get(x.placement);
+        if (other !== undefined)
+            at.field("offers").index(i).field("placement").fail(`is offer ${other}'s too: one goods a placement`);
+        seen.set(x.placement, i);
+    });
+    return { ...base, way: "game", offers: [], game: { map, ...(giver !== undefined ? { giver } : {}), offers } };
+}
 function readShop(o, at) {
-    object(o, at, ["format", "id", "name", "way", "keeper", "map", "greeting", "lines", "offers"]);
+    object(o, at, ["format", "id", "name", "way", "keeper", "map", "giver", "greeting", "lines", "offers"]);
     const way = (optional(o, "way", at, (x, a) => {
         const w = text(x, a);
         if (!WAYS.includes(w))
@@ -47,6 +83,13 @@ function readShop(o, at) {
     const keeper = optional(o, "keeper", at, (x, a) => text(x, a));
     if (keeper !== undefined && !ID.test(keeper) && !GAME_NAME.test(keeper))
         at.field("keeper").fail(`"${keeper}" is neither an NPC of the campaign's nor an actor of the game's`);
+    if (way === "game") {
+        const id = text(o.id, at.field("id"), { pattern: ID, max: 40 });
+        const name = localized(o.name ?? at.field("name").fail("wants its name"), at.field("name"));
+        return readGameShop(o, at, { id, name, ...(keeper !== undefined ? { keeper } : {}) });
+    }
+    if (o.giver !== undefined)
+        at.field("giver").fail(`is a game shop's (way "game"): its keeper's placement`);
     const map = optional(o, "map", at, (x, a) => text(x, a, { pattern: /^[A-Za-z][A-Za-z0-9_-]{0,63}$/ }));
     const greeting = optional(o, "greeting", at, (x, a) => boxed(localized(x, a), a));
     const lines = optional(o, "lines", at, readLines);
@@ -100,7 +143,24 @@ function readLines(v, at) {
     }
     return out;
 }
-export const SHOP = { structure: "shop", current: 1, migrate: {}, read: readShop };
+export function goodsPatches(shops) {
+    const by = new Map();
+    for (const shop of shops) {
+        const g = shop.game;
+        if (!g)
+            continue;
+        for (const o of g.offers) {
+            if (o.placement === undefined)
+                continue;
+            const target = `Banc/${gameMapFolder(g.map)}/${g.map}_Dynamic.bcett.byml.zs`;
+            const p = by.get(target) ?? { target, description: `the campaign's shops: goods set out in ${g.map}'s shops`, placements: [] };
+            p.placements.push({ op: "set", hash: o.placement, path: "Gyaml", value: o.goods });
+            by.set(target, p);
+        }
+    }
+    return [...by.values()];
+}
+export const SHOP = { structure: "shop", current: 2, migrate: { 1: (o) => o }, read: readShop };
 export function readShopFile(file, value) {
     return readFile(SHOP, file, value);
 }

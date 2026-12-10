@@ -4,6 +4,12 @@ import { MODS } from "../data/mods.js";
 import { wants } from "../data/siblings.js";
 import { campaignMap } from "../maps/names.js";
 const FLAG_ID = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+const OWN = /^:[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+const STARTS = /^(:[A-Za-z][A-Za-z0-9_.-]{0,63}|[A-Za-z][A-Za-z0-9_.]{0,63})$/;
+const own = (v, at) => text(v, at, { pattern: OWN }).slice(1);
+const EVENT = /^[A-Za-z0-9_]{1,79}$/;
+const FLOW = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+const FLOW_EVENT = /^@?[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const STATE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 function readPoint(v, at) {
     const [x, y, z] = list(v, at, { min: 3, max: 3 }).map((n, i) => number(n, at.index(i), { min: -10000, max: 10000 }));
@@ -27,7 +33,7 @@ function readShot(v, at, first) {
     if (to && !npc)
         at.field("to").fail('moves the shot\'s NPC: wants "npc" and "play"');
     const link = optional(o, "link", at, readLink);
-    const sets = optional(o, "sets", at, (x, a) => text(x, a, { pattern: FLAG_ID }));
+    const sets = optional(o, "sets", at, own);
     return {
         for: number(o.for, at.field("for"), { min: 0.1, max: 10 }),
         ...(eye ? { eye } : {}),
@@ -52,13 +58,40 @@ function readLink(v, at) {
 }
 const MAP = /^([a-z][a-z0-9]*(-[a-z0-9]+)*|[A-Z][A-Za-z0-9_]*)$/;
 function readSceneObject(o, at) {
-    object(o, at, ["format", "id", "map", "starts", "seen", "after", "shots", "cinematic", "origin", "skippable"]);
-    const starts = text(o.starts, at.field("starts"), { pattern: FLAG_ID });
-    const seen = text(o.seen, at.field("seen"), { pattern: FLAG_ID });
-    if (seen === starts)
+    object(o, at, ["format", "id", "map", "starts", "seen", "after", "shots", "cinematic", "origin", "event", "skips", "ends", "skippable"]);
+    const starts = text(o.starts, at.field("starts"), { pattern: STARTS });
+    const seen = own(o.seen, at.field("seen"));
+    if (`:${seen}` === starts)
         at.field("seen").fail("is the flag that starts it: it would never start");
-    if ((o.shots === undefined) === (o.cinematic === undefined))
-        at.fail('wants its "shots" or a "cinematic", one of them');
+    if ([o.shots, o.cinematic, o.event].filter((x) => x !== undefined).length !== 1)
+        at.fail('wants its "shots", a "cinematic" or a game "event", one of them');
+    const event = o.event === undefined ? undefined : (() => {
+        const e = typeof o.event === "string" ? { name: o.event } : object(o.event, at.field("event"), ["name", "starter"]);
+        const starter = optional(e, "starter", at.field("event"), (x, a) => text(x, a, { pattern: ID, max: 32 }));
+        return { name: text(e.name, at.field("event").field("name"), { pattern: EVENT }), ...(starter !== undefined ? { starter } : {}) };
+    })();
+    if (event && o.skippable !== undefined)
+        at.field("skippable").fail("is a scene of ours': a game event is skipped the game's way");
+    const skips = optional(o, "skips", at, (x, a) => list(x, a, { min: 1, max: 8 }).map((n, i) => text(n, a.index(i), { pattern: EVENT }))) ?? [];
+    skips.forEach((n, i) => {
+        if (skips.indexOf(n) < i)
+            at.field("skips").index(i).fail(`skips ${n} already`);
+        if (event && n === event.name)
+            at.field("skips").index(i).fail("is the event this scene plays");
+    });
+    const ends = optional(o, "ends", at, (x, a) => list(x, a, { min: 1, max: 4 }).map((e, i) => {
+        const ea = a.index(i);
+        const eo = object(e, ea, ["flow", "before", "while"]);
+        return {
+            flow: text(eo.flow, ea.field("flow"), { pattern: FLOW }),
+            before: text(eo.before, ea.field("before"), { pattern: FLOW_EVENT }),
+            while: text(eo.while ?? ea.field("while").fail('wants the flag it ends while set: the campaign\'s ":id" or one of the game\'s by its name'), ea.field("while"), { pattern: STARTS }),
+        };
+    })) ?? [];
+    ends.forEach((e, i) => {
+        if (ends.findIndex((f) => f.flow === e.flow && f.before === e.before) < i)
+            at.field("ends").index(i).fail(`ends ${e.flow} before ${e.before} already`);
+    });
     if ((o.cinematic === undefined) !== (o.origin === undefined))
         at.fail('wants "cinematic" and "origin" together');
     const cinematic = o.cinematic === undefined ? undefined : {
@@ -70,7 +103,7 @@ function readSceneObject(o, at) {
     };
     const shots = o.shots === undefined ? [] : list(o.shots, at.field("shots"), { min: 1, max: 16 }).map((s, i) => readShot(s, at.field("shots").index(i), i === 0));
     shots.forEach((shot, i) => {
-        if (shot.sets === starts || shot.sets === seen)
+        if (shot.sets !== undefined && (`:${shot.sets}` === starts || shot.sets === seen))
             at.field("shots").index(i).field("sets").fail("is the scene's own starts or seen flag");
     });
     const length = shots.reduce((n, s) => n + s.for, 0);
@@ -84,6 +117,9 @@ function readSceneObject(o, at) {
         after: optional(o, "after", at, (x, a) => number(x, a, { min: 0, max: 10 })) ?? 0,
         shots,
         ...(cinematic ? { cinematic } : {}),
+        ...(event ? { event } : {}),
+        skips,
+        ends,
         skippable: optional(o, "skippable", at, (x, a) => {
             if (typeof x !== "boolean")
                 a.fail("is true or false");
@@ -91,7 +127,39 @@ function readSceneObject(o, at) {
         }) ?? true,
     };
 }
-export const SCENE = { structure: "scene", current: 1, migrate: {}, read: readSceneObject };
+function fromV1(o) {
+    const mine = (v) => (typeof v === "string" ? (FLAG_ID.test(v) ? `:${v}` : `::${v}`) : v);
+    const shots = Array.isArray(o.shots)
+        ? o.shots.map((x) => (x !== null && typeof x === "object" && !Array.isArray(x) && "sets" in x ? { ...x, sets: mine(x.sets) } : x))
+        : o.shots;
+    const out = { ...o };
+    for (const k of ["starts", "seen"])
+        if (o[k] !== undefined)
+            out[k] = mine(o[k]);
+    if (shots !== undefined)
+        out.shots = shots;
+    return out;
+}
+export const SCENE = { structure: "scene", current: 3, migrate: { 1: fromV1, 2: (o) => o }, read: readSceneObject };
+export const endFlag = (scene, k) => `End${scene.id.replace(/(^|-)([a-z0-9])/g, (_, _d, c) => c.toUpperCase())}${k}`;
+export const endReads = (scene, k) => (scene.ends[k].while.startsWith(":") ? `:${endFlag(scene, k)}` : scene.ends[k].while);
+export function endPatches(scenes) {
+    const by = new Map();
+    for (const s of scenes) {
+        s.ends.forEach((e, k) => {
+            const target = `Event/EventFlow/${e.flow}.bfevfl.zs`;
+            let p = by.get(target);
+            if (!p) {
+                p = { target, description: `the campaign's scenes: ${e.flow} ended early while a flag is set`, flow: [{ op: "actor", id: "SceneEndActor", actor: "EventSystemActor", actions: ["EventWait"] }] };
+                by.set(target, p);
+            }
+            const id = endFlag(s, k);
+            p.flow.push({ op: "action", id: `${id}Done`, actor: "EventSystemActor", action: "EventWait", params: { Frames: 1, IsWaitEnd: true } });
+            p.flow.push({ op: "branch", id: `${id}At`, before: e.before, flag: endReads(s, k), then: `${id}Done` });
+        });
+    }
+    return [...by.values()];
+}
 export function readSceneFile(file, value) {
     return readFile(SCENE, file, value);
 }
@@ -117,6 +185,8 @@ export function readScenes(read = files.textSync, known = {}) {
             if (shot.npc && known.npcs && !known.npcs.includes(shot.npc.id))
                 at.field("shots").index(i).field("npc").fail(`is not one of the campaign's NPCs`);
         });
+        if (s.event?.starter && known.npcs && !known.npcs.includes(s.event.starter))
+            at.field("event").field("starter").fail(`is not one of the campaign's NPCs`);
         ids.set(s.id, file);
         seen.set(s.seen, file);
         out.push(s);

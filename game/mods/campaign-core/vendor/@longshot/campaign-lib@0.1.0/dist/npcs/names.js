@@ -8,6 +8,9 @@ export const TALKS_MOD = MODS.dialogs;
 export const talkRow = (npc) => `${word(TALKS_MOD)}_Talk_${npc.replace(/-/g, "_")}`;
 export const showRow = (npc) => `${word(TALKS_MOD)}_Show_${npc.replace(/-/g, "_")}`;
 export const SHOW_DONOR = "Npc_Hylia_Soldier_003";
+export const showParams = (npc) => ({
+    ShowItemReplaceEventParam: { from: SHOW_DONOR, set: { "ShowItemReplaceEventParamList/0/EventName": `Work/Event/EventSetting/${showRow(npc)}.engine__event__EventSettingParam.gyml` } },
+});
 export const SHARED_SCHEDULES = [
     ["Npc_Kokiri_001_Shop_Child", "Npc_Kokiri_001_Shop_Child_ShortStock"],
     ["Npc_Kokiri_Saria_Child", "Npc_Kokiri_Saria_Child_OcarinaHolder"],
