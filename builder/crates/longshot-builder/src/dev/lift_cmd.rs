@@ -197,27 +197,40 @@ fn lift(o: &LiftOptions, r: &Reporter) -> build_core::Result<()> {
 }
 
 /// The work folder of the lift writing `gen_dir` when that is a work folder's gen/ (`gen`, in any case where case does not
-/// count): its parent, by name
-/// as a build names it (made absolute, `.` and `..` taken off by name: `--gen .` from inside a work folder's gen/ is that
-/// work folder's). A gen/ reached through a link or a mount is the folder it is named in, as a build's own work folder
-/// is: the builder holds folders by the paths it is given.
+/// count): its parent, named so that the system reaches the folder the lift writes in, whose lock's file a build there
+/// holds however it named the folder. The path is made absolute (on Windows that takes `..` off by name, as Windows
+/// does) and its parent kept as named: on Linux and macOS a `..` goes through what is before it, a link's target
+/// included, and the system follows it so when it opens the lock's file. A path ending in `..` (`--gen gen/child/..`)
+/// names no folder by its name: the folder it reaches, or where that is not there yet, `..` taken off by name. gen/
+/// itself is not followed: a linked gen/ is held in the folder the link is in, as a build holds it.
 fn work_of(gen_dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    // (`.` and trailing separators off)
+    let named: std::path::PathBuf =
+        std::path::absolute(gen_dir).unwrap_or(gen_dir.to_path_buf()).components().collect();
+    let named = match named.components().next_back() {
+        Some(std::path::Component::ParentDir) => std::fs::canonicalize(&named).unwrap_or_else(|_| by_name(&named)),
+        _ => named,
+    };
+    // (on Windows and macOS a folder's name may differ in case: GEN/ is gen/ there, and another folder elsewhere)
+    let name = named.file_name()?;
+    if !(name == "gen" || cfg!(any(windows, target_os = "macos")) && name.eq_ignore_ascii_case("gen")) {
+        return None;
+    }
+    named.parent().map(std::path::Path::to_path_buf)
+}
+
+/// `path` with each `..` taking off the name before it.
+fn by_name(path: &std::path::Path) -> std::path::PathBuf {
     let mut whole = std::path::PathBuf::new();
-    for c in std::path::absolute(gen_dir).unwrap_or(gen_dir.to_path_buf()).components() {
+    for c in path.components() {
         match c {
             std::path::Component::ParentDir => {
                 whole.pop();
             }
-            std::path::Component::CurDir => {}
             c => whole.push(c),
         }
     }
-    // (on Windows and macOS a folder's name may differ in case: GEN/ is gen/ there, and another folder elsewhere)
-    let name = whole.file_name()?;
-    if !(name == "gen" || cfg!(any(windows, target_os = "macos")) && name.eq_ignore_ascii_case("gen")) {
-        return None;
-    }
-    whole.parent().map(std::path::Path::to_path_buf)
+    whole
 }
 
 #[cfg(test)]
@@ -250,6 +263,24 @@ mod tests {
         std::fs::write(d.join("build.log"), "").unwrap();
         let through = code(&["--image", &image, "--gen", &s(d.join("build.log").join("..").join("gen"))]);
         let filed = code(&["--image", &image, "--gen", &s(d.join("build.log"))]);
+        // (a gen/ named through a link and `..`: d2/link is d/image, so on Linux and macOS d2/link/../gen is d/gen, which
+        // the lift writes and the build holds; Windows takes `..` off by name, so there it is d2/gen, held by no one)
+        let d2 = d.with_extension("other");
+        std::fs::create_dir_all(&d2).unwrap();
+        let link = d2.join("link");
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(d.join("image"), &link).is_ok();
+        #[cfg(windows)]
+        let linked = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(d.join("image"))
+            .output()
+            .is_ok_and(|o| o.status.success());
+        let aliased = linked.then(|| code(&["--image", &image, "--gen", &s(link.join("..").join("gen"))]));
+        // (the link itself taken away first, never what it leads to)
+        let _ = std::fs::remove_file(&link).or_else(|_| std::fs::remove_dir(&link));
+        let _ = std::fs::remove_dir_all(&d2);
         let made = d.join("gen").exists();
         drop(held);
         // (a test of this process that starts a program at that moment holds a copy of the lock's file between its fork
@@ -275,6 +306,9 @@ mod tests {
             "a gen/ through a file"
         );
         assert_eq!(filed, "gen_not_a_folder", "a gen/ that is a file: refused before the image is read");
+        if let Some(aliased) = aliased {
+            assert_eq!(aliased == "work_folder_busy", !cfg!(windows), "a gen/ through a link and `..`: {aliased}");
+        }
         assert_ne!(free, "work_folder_busy", "the folder free: the lift itself");
         assert_eq!(missing, "image_missing", "no image folder: the lift's own answer");
         assert!(!typo_made, "and no folder made for it");
