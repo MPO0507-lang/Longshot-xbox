@@ -1,6 +1,7 @@
 # A campaign's data API
 
-Everything a campaign adds to the game is **data** (`data/`), run by **systems** (`src/`, code). **Each asset is
+Everything a campaign adds to the game is **data** (its `data/` folder), run by **systems** (the system mods and
+this shared package, code). The examples here are Flame of Hope's. **Each asset is
 one folder**, `data/<structure>/<id>/`: its JSON (`<structure>.json`), every file it uses (models, sounds, icons, made in
 Blender and image tools) and its own sources (a `.blend`, the script that makes it). Moving, copying or deleting an
 asset is moving, copying or deleting its folder. Each kind of data is a **structure** with a written API, so the
@@ -26,13 +27,20 @@ data and the systems can evolve apart.
 | gimmicks | `data/maps/gimmicks.json` (one) | [map.md#gimmicks](../../mods/campaign-maps/docs/map.md#gimmicks) | [game/mods/campaign-maps/schemas/gimmicks.schema.json](../../mods/campaign-maps/schemas/gimmicks.schema.json) | `game/campaign-lib/src/maps/gimmicks.ts` |
 | bones | `data/enemies/<id>/bones.json` (written by `game/mods/campaign-battles/tools/export_bones.py`) | [bones.md](../../mods/campaign-battles/docs/bones.md) | [game/mods/campaign-battles/schemas/bones.schema.json](../../mods/campaign-battles/schemas/bones.schema.json) | `game/campaign-lib/src/battles/bones.ts` |
 
-Flags: a structure names the campaign's own flags as `:name` (letters, digits, `.`, `_`, `-`, up to 64) and the game's by their names. The campaign's are kept
-with the playthrough (`src/state/flags.ts`: the mod's save data, key `flags`); a flag never set reads 0. The
-debug page lists every one the data names, with a switch.
+A structure with no row here (a carriable, a prop, a map edit, a cinematic, the quest log's names) is in its own
+system's docs.
+
+Flags: a structure names the campaign's own flags as `:name` (a letter, then letters, digits, `.`, `_`, `-`, up to 64)
+and the game's by their names. The campaign's are kept with the playthrough by the flags mod
+([its README](../../mods/campaign-flags/README.md); each system reads and sets them through `src/flags/client.ts` of this
+package); a flag never set reads 0. The campaign's debug page lists the ones its data names, with a switch.
 
 ## The rules every structure follows
 
 - **A file names its structure and version first**: `"format": "flame.<structure>/<version>"`.
+- **What reads the data**: the game, as it starts (each system's content module and entry), and a mod's tests
+  (`mod test`, over a campaign beside it or a small one of the tests'). A mistake is said there, with the file, the
+  place in it and why. `mod check` checks code and manifests: it does not read a campaign's data.
 - **The reader is the reference.** The structure's reader (`game/campaign-lib/src/<system>/<structure>.ts`) reads a file into the structure's type, fills
   its defaults, and refuses a broken file with the file, the path inside it and why (`data/items/x.json at
   tiers[1].upgrade.cost.rupees: wants at most 9999`). The JSON Schema says the same for editors (VS Code checks a file
