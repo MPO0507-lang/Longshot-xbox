@@ -1,0 +1,123 @@
+{
+  "format": "flame.cinematic/1",
+  "x-model": "The game's own: Link draws the sword from its pedestal in the temple. The camera comes down from above the pedestal and round to Link's side as he grips the hilt, a light rises round the blade, and the story goes on once it is drawn. Made up by hand to say that event in the format (the numbers are not the game's): around the pedestal as the origin, Link put before it facing it.",
+  "x-not-yet": "Link's own animation of the draw is the game's cutscene, not a state of his body a cinematic can name: the play event here stands for it with a made-up state. The fade to white at its end is not something a cinematic does.",
+  "length": 8,
+  "camera": [
+    [
+      0,
+      0,
+      6,
+      -1.5,
+      0,
+      0.8,
+      0,
+      45
+    ],
+    [
+      3,
+      2.5,
+      2.2,
+      -2.5,
+      0,
+      1,
+      0,
+      40
+    ],
+    [
+      6,
+      3,
+      1.4,
+      0.5,
+      0,
+      1.2,
+      0,
+      35
+    ],
+    [
+      8,
+      3,
+      1.4,
+      0.5,
+      0,
+      3,
+      0,
+      35
+    ]
+  ],
+  "fx": [
+    {
+      "image": "light.png",
+      "count": 12,
+      "spread": 0.4,
+      "rise": 1.2,
+      "life": 1.5,
+      "frames": [
+        [
+          0,
+          0,
+          0.6,
+          0,
+          0
+        ],
+        [
+          4,
+          0,
+          0.6,
+          0,
+          0
+        ],
+        [
+          5,
+          0,
+          0.6,
+          0,
+          0.5
+        ],
+        [
+          8,
+          0,
+          1.5,
+          0,
+          1.2
+        ]
+      ]
+    }
+  ],
+  "link": {
+    "at": [
+      0,
+      0,
+      -0.9
+    ],
+    "face": 0
+  },
+  "events": [
+    {
+      "t": 3,
+      "play": "DrawFromPedestal"
+    },
+    {
+      "t": 4.5,
+      "sound": "draw.wav",
+      "at": [
+        0,
+        1,
+        0
+      ]
+    },
+    {
+      "t": 6,
+      "sound": "chime.ogg",
+      "volume": 0.8
+    },
+    {
+      "t": 7.5,
+      "set": "SwordDrawn"
+    },
+    {
+      "t": 8,
+      "play": null
+    }
+  ]
+}

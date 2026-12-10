@@ -1,0 +1,21 @@
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+# The campaign's cinematics: in-engine cutscenes made in Blender (tools/export_cinematic.py samples the camera's
+# flight, the props, the pictures' emitters and the timeline's markers into flame.cinematic/1) and played in the game by
+# the mod that names one (the scenes submod: when its flag rises). A library: its shared code (game/campaign-lib/src/cinematics/) is the
+# reader and the player, run in the mod that plays a cinematic, with that mod's permissions; it knows no campaign (the
+# player's hooks say where the origin is, what a flag or a look is), so it can be any campaign's, or a mod of its own.
+id = "system/campaign-cinematics"
+name = "Mapmaking toolbox: Cinematics"
+version = "0.1.0"
+description = "In-engine cutscenes made in Blender: the camera's flight, props, fire and sparks, sounds and the timeline's events, played around an origin."
+author = "Longshot"
+license = "GPL-3.0-or-later"
+api = "0.1"
+runtime = "js"
+entry = "src/main.ts"
+permissions = []
+multiplayer = "all"
+system = { enabled = "with-mods", required = false }
+
+[game]
+builds = ["*"]
