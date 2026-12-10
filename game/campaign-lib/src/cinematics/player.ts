@@ -13,7 +13,7 @@ import { animSlots, clearAnimationRules, list as actorList, play, pose, setAnima
 import audio from "longshot/audio";
 import camera from "longshot/camera";
 import gfx from "longshot/gfx";
-import type { Actor, Vec3 } from "longshot";
+import type { Actor, CameraOverride, Vec3 } from "longshot";
 
 import type { CineEvent, Cinematic, Vec } from "./cinematic.ts";
 
@@ -38,7 +38,8 @@ export type CinematicHooks = {
 export type Playing = {
   /** Plays `dt` seconds more; false once it is over (then stopped). */
   frame(dt: number): boolean;
-  /** Stops it: the camera given back, everything it drew taken away, Link's body and the looks given back. */
+  /** Stops it: the camera given back, everything it drew taken away, Link's body and the looks given back; before its
+   *  end, its sounds still heard stopped too. */
   stop(): void;
   /** Skipped from here (the player's skip): the next frame ends it as it would have ended, its events not yet done
    *  (all but its sounds) done in their order. */
@@ -124,21 +125,43 @@ function sample<T extends readonly number[]>(frames: readonly T[], t: number): n
   return out;
 }
 
-/** A cinematic started: the camera taken now; each `frame` plays on. */
+/** The sounds loaded, by their file as the playing mod reads it: loaded once for every play of every cinematic, and kept
+ *  (a mod may hold 64 sounds: one loaded again at each play would use them up, and the cinematics after go silent;
+ *  released at a play's end, its sounds still ringing would be cut). */
+const loaded = new Map<string, ReturnType<typeof audio.load>>();
+function soundOf(path: string): ReturnType<typeof audio.load> {
+  let s = loaded.get(path);
+  if (!s) loaded.set(path, (s = audio.load(path)));
+  return s;
+}
+
+/** A cinematic started: the camera taken now; each `frame` plays on. A start that fails gives the camera back. */
 export function playCinematic(c: Cinematic, hooks: CinematicHooks): Playing {
+  // (skipped: the game's camera stays)
+  const view = hooks.skip === true ? null : camera.override();
+  try {
+    return playOn(c, hooks, view);
+  } catch (e) {
+    try {
+      view?.release();
+    } catch {
+      // (given back already)
+    }
+    throw e;
+  }
+}
+
+function playOn(c: Cinematic, hooks: CinematicHooks, view: CameraOverride | null): Playing {
   const turn = ry(hooks.origin.face);
   /** A point around the origin, in the game. */
   const here = (p: readonly number[]): Vec3 => add(hooks.origin.at, apply(turn, { x: p[0], y: p[1], z: p[2] }));
   let skipping = hooks.skip === true;
-  // (skipped: the game's camera stays)
-  const view = skipping ? null : camera.override();
   let t = 0;
   let next = 0;
   let ruled = false;
   let over = false;
   const looks = new Set<string>();
   const voices: ReturnType<typeof audio.play>[] = [];
-  const sounds = new Map<string, ReturnType<typeof audio.load>>();
 
   // (the props: each drawn once its mesh is read)
   const props: { shape: Model | null; frames: Cinematic["props"][number]["frames"] }[] = (skipping ? [] : c.props).map((p) => {
@@ -146,12 +169,12 @@ export function playCinematic(c: Cinematic, hooks: CinematicHooks): Playing {
     const mesh = hooks.meshOf(p.item);
     if (!mesh) hooks.log(`cinematics: the prop ${p.item} has no mesh`);
     else {
-      gfx.model(mesh).then(
-        (m) => {
+      gfx
+        .model(mesh)
+        .then((m) => {
           if (!over) made.shape = gfx.world.model(m, hooks.origin.at, { scale: 0.001, occlude: "hide" });
-        },
-        (e: unknown) => hooks.log(`cinematics: the prop ${p.item}'s mesh ${mesh}: ${String(e)}`),
-      );
+        })
+        .catch((e: unknown) => hooks.log(`cinematics: the prop ${p.item}'s mesh ${mesh}: ${String(e)}`));
     }
     return made;
   });
@@ -193,12 +216,18 @@ export function playCinematic(c: Cinematic, hooks: CinematicHooks): Playing {
   let put = 0;
   let putFrames = 0;
   if (mark && link0) {
-    const now = actorList({ type: "Player", limit: 1 })[0]?.position;
-    if (now && Math.hypot(now.x - mark.x, now.z - mark.z) > 0.15) {
-      if (setPosition(link0, { x: now.x, y: Math.max(now.y, mark.y) + LIFT, z: now.z })) put = 1;
-      else hooks.log("cinematics: Link not put at his place");
+    try {
+      const now = actorList({ type: "Player", limit: 1 })[0]?.position;
+      if (now && Math.hypot(now.x - mark.x, now.z - mark.z) > 0.15) {
+        if (setPosition(link0, { x: now.x, y: Math.max(now.y, mark.y) + LIFT, z: now.z })) put = 1;
+        else hooks.log("cinematics: Link not put at his place");
+      }
+      if (!setRotation(link0, { yaw: hooks.origin.face + c.link!.face, pitch: 0, roll: 0 })) hooks.log("cinematics: Link not turned (the game turns him itself)");
+    } catch (e) {
+      // (the start fails: over, so a prop whose mesh is still being read is not drawn after it)
+      over = true;
+      throw e;
     }
-    if (!setRotation(link0, { yaw: hooks.origin.face + c.link!.face, pitch: 0, roll: 0 })) hooks.log("cinematics: Link not turned (the game turns him itself)");
   }
   /** One frame of putting Link: lifted (a frame later), then across, then let down; false once done. */
   const putting = (): boolean => {
@@ -228,15 +257,12 @@ export function playCinematic(c: Cinematic, hooks: CinematicHooks): Playing {
 
   const fire = (e: CineEvent) => {
     if ("sound" in e) {
-      let s = sounds.get(e.sound);
-      if (!s) {
-        try {
-          s = audio.load(hooks.file(e.sound));
-          sounds.set(e.sound, s);
-        } catch (err) {
-          hooks.log(`cinematics: the sound ${e.sound}: ${String(err)}`);
-          return;
-        }
+      let s: ReturnType<typeof audio.load>;
+      try {
+        s = soundOf(hooks.file(e.sound));
+      } catch (err) {
+        hooks.log(`cinematics: the sound ${e.sound}: ${String(err)}`);
+        return;
       }
       voices.push(e.at ? audio.playAt(s, here(e.at as Vec), { volume: e.volume, near: 4, far: 60 }) : audio.play(s, { volume: e.volume }));
     } else if ("set" in e) {
@@ -255,6 +281,18 @@ export function playCinematic(c: Cinematic, hooks: CinematicHooks): Playing {
       looks.add(e.look);
       hooks.stageLook(e.look, { ...(e.hidden !== undefined ? { hidden: e.hidden } : {}), ...(e.effects !== undefined ? { effects: e.effects } : {}), over: e.over ?? 0 });
     }
+  };
+
+  /** Its sounds still heard cut off (skipped, or stopped before its end). */
+  const hush = () => {
+    for (const v of voices) {
+      try {
+        v.stop();
+      } catch {
+        // (over already)
+      }
+    }
+    voices.length = 0;
   };
 
   const stop = () => {
@@ -353,7 +391,7 @@ export function playCinematic(c: Cinematic, hooks: CinematicHooks): Playing {
       const name = toLoad.shift();
       if (name !== undefined) {
         try {
-          sounds.set(name, audio.load(hooks.file(name)));
+          soundOf(hooks.file(name));
         } catch (err) {
           hooks.log(`cinematics: the sound ${name}: ${String(err)}`);
         }
@@ -371,17 +409,16 @@ export function playCinematic(c: Cinematic, hooks: CinematicHooks): Playing {
       draw();
       return true;
     },
-    stop,
+    // (stopped from outside, before its end: a map loading, the game out of play. Its sounds stop with it; at its own
+    //  end they ring out)
+    stop() {
+      if (!over) hush();
+      stop();
+    },
     skip() {
       if (over || skipping) return;
       skipping = true;
-      for (const v of voices) {
-        try {
-          v.stop();
-        } catch {
-          // (over already)
-        }
-      }
+      hush();
     },
   };
 }
