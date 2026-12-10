@@ -1198,10 +1198,21 @@ fn walker_ok(c: &Content, d: &Json, what: &str, file: &str, kind: Kind) -> R<Str
     Ok(name)
 }
 
+/// `keepTalk`: true or false.
+fn keep_talk_ok(d: &Json, what: &str) -> R<()> {
+    if d.get("keepTalk").is_some_and(|k| k.as_bool().is_none()) {
+        bail!(
+            "{what}'s \"keepTalk\" is true or false: whether it is refused where the character's own talk would not answer"
+        );
+    }
+    Ok(())
+}
+
 /// A patrol (`{ path, actor, placement, gait }`): a placed character walking one of the mod's paths at every hour,
 /// its actor's schedule made the walk.
 fn patrol_ok(c: &Content, d: &Json) -> R<String> {
-    only(d, &["path", "actor", "placement", "gait"], "a patrol")?;
+    only(d, &["path", "actor", "placement", "gait", "keepTalk"], "a patrol")?;
+    keep_talk_ok(d, "a patrol")?;
     let path = str_field(d, "path").and_then(|p| c.decls.iter().find(|e| e.kind == Kind::Path && e.name == p));
     let Some(path) = path else {
         bail!("a patrol's \"path\" is a path's id that content.path gave, declared before it");
@@ -1222,7 +1233,8 @@ fn patrol_ok(c: &Content, d: &Json) -> R<String> {
 /// A schedule (`{ actor, placement, map, age, actions }`): a placed character's day. Each action walks a path or goes
 /// to a place, from its hour until the next one's.
 fn schedule_ok(c: &Content, d: &Json) -> R<String> {
-    only(d, &["actor", "placement", "map", "age", "actions"], "a schedule")?;
+    only(d, &["actor", "placement", "map", "age", "actions", "keepTalk"], "a schedule")?;
+    keep_talk_ok(d, "a schedule")?;
     if !str_field(d, "map").is_some_and(game_name_ok) {
         bail!("a schedule's \"map\" is a map's name (SomeVillage)");
     }

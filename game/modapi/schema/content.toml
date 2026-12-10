@@ -246,6 +246,10 @@ export type ContentPatrol = {
   /** `"walk"` (when left out): the actor's own walk. `"run"`: its run, refused for an actor with no run animation
    *  (most of the game's villagers). */
   readonly gait?: "walk" | "run";
+  /** `true`: refused at the start where the character's own talk would not answer at one of its actions (a place past
+   *  those its game day goes to, a walk when its game day has none), unless the mod gives it a talk
+   *  (docs/modding/content.md#the-characters-own-talk-on-a-day-of-yours). `has("content.schedule.keepTalk")`. */
+  readonly keepTalk?: boolean;
 };
 /** One action of a schedule: a path walked (`walk`) or a place gone to (`go`), from `at` until the next action's. */
 export type ContentScheduleAction = {
@@ -275,6 +279,10 @@ export type ContentSchedule = {
   readonly age: "child" | "adult";
   /** Its day: 1 to 10 actions. */
   readonly actions: readonly ContentScheduleAction[];
+  /** `true`: refused at the start where the character's own talk would not answer at one of its actions (a place past
+   *  those its game day goes to, a walk when its game day has none), unless the mod gives it a talk
+   *  (docs/modding/content.md#the-characters-own-talk-on-a-day-of-yours). `has("content.schedule.keepTalk")`. */
+  readonly keepTalk?: boolean;
 };
 /** A change of one of the game's own actors, in its own pack and under its own name: `actor()`'s kit, so every one of it the
  *  game places changes. */
@@ -813,13 +821,14 @@ game placement the map's file does not have, one that is another actor's, or an 
 error at the start: the mod's content is not added (docs/modding/content.md#paths-and-patrols). **Preview**: a game \
 run has confirmed a game character's patrol; a mod's own actor's is yet to be seen."""
 params = [
-  { name = "def", type = "value", doc = "The patrol: `{ path, actor, placement, gait? }` (docs/modding/content.md#paths-and-patrols)" },
+  { name = "def", type = "value", doc = "The patrol: `{ path, actor, placement, gait?, keepTalk? }` (docs/modding/content.md#paths-and-patrols)" },
 ]
 ts = "patrol(def: ContentPatrol): string"
 returns = { type = "string", doc = "The placement's id, `0x` and 16 hex digits." }
 
 [[function]]
 name = "schedule"
+features = ["content.schedule.keepTalk"]
 since = "0.1"
 permission = "content.add"
 contexts = ["content"]
@@ -832,7 +841,7 @@ to; the character walks there by itself when the hour comes. A schedule walks on
 The actor and the placement are the game's or the mod's own, as `patrol`'s (docs/modding/content.md#a-schedule). \
 **Preview**: read from the game's schedules; a game run has yet to confirm it."""
 params = [
-  { name = "def", type = "value", doc = "The schedule: `{ actor, placement, map, age, actions }` (docs/modding/content.md#a-schedule)" },
+  { name = "def", type = "value", doc = "The schedule: `{ actor, placement, map, age, actions, keepTalk? }` (docs/modding/content.md#a-schedule)" },
 ]
 ts = "schedule(def: ContentSchedule): string"
 returns = { type = "string", doc = "The placement's id, `0x` and 16 hex digits." }

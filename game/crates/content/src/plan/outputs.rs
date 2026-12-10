@@ -849,8 +849,8 @@ impl Content {
         self.place_patches(&mut o);
         self.change_patches(&mut o);
         self.rails_patches(&mut o);
-        self.anchor_patches(&mut o, &routines);
-        self.walk_patches(&mut o, &routines);
+        self.anchor_patches(&mut o, &routines, &schedules);
+        self.walk_patches(&mut o, &routines, &schedules);
         self.schedule_patches(&mut o, &routines, &schedules);
         Self::talk_patches(&mut o, &changed_talks);
         self.flags_patch(&mut o, g);
@@ -1733,7 +1733,17 @@ impl Content {
                 let schedule = files.schedule_of(game_actor).map_err(fail)?;
                 // (the patch file the stage writes for it must be one the patch reader takes, its ops and its bytes:
                 // a schedule of many states and settings can pass either)
-                let (file, ops) = schedule_patch_file(own.is_some(), r, &schedule);
+                // (its own talk kept, as asked: every action one of its game day's, unless the mod gives it a talk)
+                let silent = if self.talks(r.actor) { Vec::new() } else { r.silent(&schedule) };
+                if !silent.is_empty() && r.decl.json.get("keepTalk").and_then(Json::as_bool) == Some(true) {
+                    return Err(fail(format!(
+                        "the talk of {game_actor} is not kept: its own talk may not answer at {} ({}): fewer places, \
+                         or a talk of the mod's (changeActor's talk)",
+                        silent.join(", "),
+                        Routine::game_day(&schedule)
+                    )));
+                }
+                let (file, ops) = schedule_patch_file(own.is_some(), r, &schedule, &silent);
                 if ops > crate::patch::OPS || file.0.len() >= crate::patch::MAX {
                     return Err(fail(format!(
                         "the schedule of {game_actor} has too many states and settings for one patch ({ops} ops, {} \
@@ -1833,7 +1843,7 @@ impl Content {
 
     /// The places the schedules go to: a patch for each map file that adds each as a placement of the game's own kind
     /// for it (`AnchorAction<n>`, the place the schedule's `Action<n>` goes to), turned the way the walker stands.
-    fn anchor_patches(&self, o: &mut Out<'_>, routines: &[Routine<'_>]) {
+    fn anchor_patches(&self, o: &mut Out<'_>, routines: &[Routine<'_>], schedules: &[(usize, GameSchedule)]) {
         for (fi, file) in Self::routine_files(routines).iter().enumerate() {
             let mut b = Buf::default();
             let mut any = 0;
@@ -1841,7 +1851,7 @@ impl Content {
             b.js(file);
             b.s(", \"placements\": [");
             for r in routines.iter().filter(|r| r.file == *file) {
-                for (n, a) in r.places() {
+                for (n, a) in r.places(schedule_for(routines, schedules, r)) {
                     let Some(at) = a.go else { continue };
                     let turn = [0.0, a.face.unwrap_or(0.0) * PI / 180.0, 0.0];
                     let srt = [1.0, 1.0, 1.0, turn[0], turn[1], turn[2], at[0], at[1], at[2]];
@@ -1868,7 +1878,7 @@ impl Content {
 
     /// The routines' placements: a patch for each map file, each placement made to follow its path's rail and linked
     /// to each place it goes to (the patch applier writes its Rails, Links and MoveRadius from the file as it is).
-    fn walk_patches(&self, o: &mut Out<'_>, routines: &[Routine<'_>]) {
+    fn walk_patches(&self, o: &mut Out<'_>, routines: &[Routine<'_>], schedules: &[(usize, GameSchedule)]) {
         for (fi, file) in Self::routine_files(routines).iter().enumerate() {
             let mut b = Buf::default();
             let mut any = 0;
@@ -1880,7 +1890,7 @@ impl Content {
                     b.sep(&mut any, ",");
                     b.s(&format!("\n  {{\"op\": \"set\", \"hash\": \"{}\", \"rail\": \"{rail}\"}}", r.decl.name));
                 }
-                for (n, _) in r.places() {
+                for (n, _) in r.places(schedule_for(routines, schedules, r)) {
                     b.sep(&mut any, ",");
                     b.s(&format!(
                         "\n  {{\"op\": \"set\", \"hash\": \"{}\", \"link\": \"0x{:016x}\"}}",
@@ -1913,7 +1923,9 @@ impl Content {
     /// keys go over it: its gait (`MovingAS`), and a place's `ArrivalAS` and `IsAlignmentWaitPosition`.
     fn schedule_ops(r: &Routine<'_>, s: &GameSchedule) -> Vec<String> {
         let many = r.actions.len() > 1;
-        let mut place = 0;
+        // (each place's number: the game's own day's first ([`place_numbers`]), so the character's own talk, which
+        // asks which action it is at, still has its answer there)
+        let mut numbers = r.places(Some(s)).map(|(n, _)| n).collect::<Vec<_>>().into_iter();
         let mut typed: Vec<(usize, &str, u32)> = Vec::new();
         // (each action's own Setting keys, in their order: (key, its JSON, its type, only when the game's has none))
         let mut own: Vec<(bool, Vec<OwnKey>)> = Vec::new();
@@ -1929,7 +1941,7 @@ impl Content {
                 keys.push(("WaitMovePostTalkTime", "0".to_owned(), "int", true));
                 SCHEDULE_WANDER.to_owned()
             } else {
-                place += 1;
+                let place = numbers.next().unwrap_or(0);
                 if let Some(animation) = a.animation {
                     keys.push(("ArrivalAS", json_str(animation.as_bytes()), "string", false));
                 }
@@ -2006,6 +2018,14 @@ impl Content {
         ops
     }
 
+    /// Whether the mod gives the actor a talk of its own (`changeActor`'s, or its `actor()`'s): the game's talk is then
+    /// not what answers.
+    fn talks(&self, actor: &str) -> bool {
+        self.decls.iter().any(|e| {
+            matches!(e.kind, Kind::ChangeActor | Kind::Actor) && e.name == actor && e.json.get("talk").is_some()
+        })
+    }
+
     /// Each of the game's actors with a routine: a keys patch of its schedule file ([`Content::schedule_ops`]). A
     /// mod's own actor's schedule is a component of its pack ([`Content::pack_specs`]).
     fn schedule_patches(&self, o: &mut Out<'_>, routines: &[Routine<'_>], schedules: &[(usize, GameSchedule)]) {
@@ -2015,7 +2035,8 @@ impl Content {
             if own_actor(self, r.actor).is_some() {
                 continue;
             }
-            o.emit(format!("patches/schedule-{k}.json"), schedule_patch_file(false, r, s).0);
+            let silent = if self.talks(r.actor) { Vec::new() } else { r.silent(s) };
+            o.emit(format!("patches/schedule-{k}.json"), schedule_patch_file(false, r, s, &silent).0);
             k += 1;
         }
     }
@@ -2698,13 +2719,19 @@ fn schedule_patch(
 /// A routine's schedule as the patch file the stage writes, and its ops' count: a keys patch of the game actor's
 /// schedule file, or (`own`: a mod's own actor) the ops of its pack's AIScheduleRef component
 /// ([`Content::schedule_ops`]).
-fn schedule_patch_file(own: bool, r: &Routine<'_>, s: &GameSchedule) -> (Buf, usize) {
+fn schedule_patch_file(own: bool, r: &Routine<'_>, s: &GameSchedule, silent: &[String]) -> (Buf, usize) {
     let mut b = Buf::default();
     if own {
         b.s("{\"target\": \"component\", \"ops\": [");
     } else {
+        // (said in the patch: where the character's own talk may have no answer ([`Routine::silent`]))
+        let note = if silent.is_empty() {
+            String::new()
+        } else {
+            format!("; its own talk may not answer at {} ({})", silent.join(", "), Routine::game_day(s))
+        };
         b.s(&format!(
-            "{{\"description\": \"the content stage: the {} of {}\", \"target\": ",
+            "{{\"description\": \"the content stage: the {} of {}{note}\", \"target\": ",
             r.decl.kind.name(),
             r.actor
         ));
@@ -2737,11 +2764,82 @@ struct Routine<'a> {
 }
 
 impl<'a> Routine<'a> {
-    /// The actions that go to a place, each with its number among them from 1: the number of its anchor
-    /// (`AnchorAction<n>`) and of the schedule's action that goes there (`Action<n>`).
-    fn places(&self) -> impl Iterator<Item = (usize, &Action<'a>)> {
-        self.actions.iter().filter(|a| a.go.is_some()).enumerate().map(|(k, a)| (k + 1, a))
+    /// The actions that go to a place, each with its number: the number of its anchor (`AnchorAction<n>`) and of the
+    /// schedule's action that goes there (`Action<n>`). The numbers are those the actor's game day uses, in its
+    /// order ([`place_numbers`]: `schedule` its game schedule), then the others from 1; with no schedule read, 1, 2, 3.
+    fn places(&self, schedule: Option<&GameSchedule>) -> impl Iterator<Item = (usize, &Action<'a>)> {
+        let numbers = place_numbers(schedule);
+        self.actions.iter().filter(|a| a.go.is_some()).enumerate().map(move |(k, a)| (numbers[k.min(8)], a))
     }
+
+    /// The actions the actor's own talk may have no answer at, in words (`place 4`, `its walk`): a place past the
+    /// numbers its game day goes to, a walk when its game day has none. The game's talks that ask which action the
+    /// character is at (`EventQueryAIScheduleCheckActorActionAll`) answer for their own day's actions and end at
+    /// once for the others. None when the game's schedule was not read.
+    fn silent(&self, s: &GameSchedule) -> Vec<String> {
+        if s.game_actions.iter().all(Vec::is_empty) {
+            return Vec::new();
+        }
+        let known = game_numbers(s).len();
+        let mut out: Vec<String> = (known..self.actions.iter().filter(|a| a.go.is_some()).count())
+            .map(|k| format!("place {}", k + 1))
+            .collect();
+        let wander = crate::patch::flag_hash(SCHEDULE_WANDER.as_bytes());
+        let walks = s.game_actions.iter().flatten().any(|a| a.kind == wander);
+        if !walks && self.actions.iter().any(|a| a.go.is_none()) {
+            out.push("its walk".to_owned());
+        }
+        out
+    }
+
+    /// What the actor's game day does, in words: for a message about its talk.
+    fn game_day(s: &GameSchedule) -> String {
+        let wander = crate::patch::flag_hash(SCHEDULE_WANDER.as_bytes());
+        let walks = s.game_actions.iter().flatten().any(|a| a.kind == wander);
+        let n = game_numbers(s).len();
+        format!(
+            "its game day goes to {n} place{} and {}",
+            if n == 1 { "" } else { "s" },
+            if walks { "walks a path" } else { "walks no path" }
+        )
+    }
+}
+
+/// The routine's actor's schedule among the schedules read (one an actor: [`Content::routine_schedules`]).
+fn schedule_for<'s>(
+    routines: &[Routine<'_>],
+    schedules: &'s [(usize, GameSchedule)],
+    r: &Routine<'_>,
+) -> Option<&'s GameSchedule> {
+    schedules.iter().find(|(i, _)| routines[*i].actor == r.actor).map(|(_, s)| s)
+}
+
+/// The numbers of the places the game's own schedules go to (`Action<n>`, 1 to 9), in the order they first come: the
+/// default schedule's actions, then each story schedule's. An action with no `ActionType` is the first kind
+/// (`Action1`), as the game reads a key left out.
+fn game_numbers(s: &GameSchedule) -> Vec<usize> {
+    let hashes: Vec<u32> =
+        (1..=crate::plan::SCHEDULE_PLACES).map(|n| crate::patch::flag_hash(format!("Action{n}").as_bytes())).collect();
+    let mut out = Vec::new();
+    for a in s.game_actions.iter().flatten() {
+        let n = if a.kind == 0 { Some(1) } else { hashes.iter().position(|h| *h == a.kind).map(|k| k + 1) };
+        if let Some(n) = n.filter(|n| !out.contains(n)) {
+            out.push(n);
+        }
+    }
+    out
+}
+
+/// The numbers a routine's places take, the first place's first: the game's own day's ([`game_numbers`]), then the
+/// numbers it does not use, from 1. Nine of them, each once.
+fn place_numbers(s: Option<&GameSchedule>) -> Vec<usize> {
+    let mut out = s.map(game_numbers).unwrap_or_default();
+    for n in 1..=crate::plan::SCHEDULE_PLACES {
+        if !out.contains(&n) {
+            out.push(n);
+        }
+    }
+    out
 }
 
 /// The schedule's time division that holds at every hour, as the game's schedules name it (its hash is what the

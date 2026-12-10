@@ -134,6 +134,24 @@ start events that cast the copied character. Variants of a character name one sc
 (`Npc_Kokiri_001_Shop_Child_ShortStock` the shop keeper's), which `GameFiles::schedule_of` follows: the patch's target
 is the file, whichever of them was named.
 
+**The places' numbers, and the character's own talk.** A game run of `content.schedule` on Npc_Hylia_012_Child (the
+child's Kakariko; its game day is `Action5` three times and `Action2`) showed its own talk answering only at the
+stage's `Action2` and `Action5` of a five-place day, and ending as it started at `Action1`, `3`, `4` and on a
+`Wander1`. Its talk's flow (`Npc_Hylia_012_Child`, entry `Talk`) starts with a switch on
+`Npc_EventStarter.EventQueryAIScheduleCheckActorActionAll`, 27 cases: two an action in the order `Action1`, `Action2`...
+(the even one at the place, the odd one on the way), the cases of its own day's actions going to its lines and every
+other to `GameSystemActor.EventTriggerSendErrorToEventResource` ("a flow that is not passed"). 9 of the 43 talk flows
+of Kokiri Forest and that village start so (the villagers with days; 8 with that error event); a row with no
+`ActionType` answers as `Action1`. This explains the two walkers that did not answer in the adult village. So the stage
+numbers a game character's places by its game day's own numbers (`game_numbers`: the default schedule's in their
+order, then the story schedules', then the unused from 1; `Routine::places`), the anchors and links with them
+(the placement keeps its game links: with two `AnchorAction<n>` links the character went to the one linked last, the
+stage's, in three runs). What its schedule gives no number for (`Routine::silent`: a place past them, a walk with no
+`Wander1` in any of its schedules) is said in the patch's `description`, and refused with `keepTalk`
+(`plan.patrol`), unless the mod gives the actor a talk. It is the schedule that is read, not the flow: a flow may
+leave out an action of its own day (Npc_Hylia_014_Child's has no case for its `Action1` and `Action5`, its home and
+its meeting).
+
 **A day of several actions.** The game's schedules of one action are `Always`; its days of two are a `Noon` and a
 `Night` action with a start hour each; its days of more (up to twelve) are `Free` actions, each with `StartTime` and
 often `StartTime_Minutes` (uints). `content.schedule` writes one action as `Always` and several as `Free` with both

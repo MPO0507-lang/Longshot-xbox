@@ -584,6 +584,7 @@ played. The game counts a wait in frames, 30 to a second.
 | `actor` | the actor that is placed there: the game's, or [your own](#your-own-actors-and-placements) | (required) |
 | `placement` | that actor's placement in the path's map: its id, 16 hex digits | (required) |
 | `gait` | `"walk"` or `"run"` | `"walk"`: the actor's own walk |
+| `keepTalk` | `true`: refused where its own talk would not answer ([below](#the-characters-own-talk-on-a-day-of-yours)) | made all the same |
 
 **Not every character can run.** A run plays the actor's own run animation, and many of the game's people have
 none: of the five Hylian bodies looked at (`ML`, `MN`, `MO`, `WN`, `WX`) only `MN` has one; the dogs and cuccos do.
@@ -653,7 +654,34 @@ It returns the placement's id. What it makes, beside what a patrol makes:
   the anchor of its number), with its start. The character walks to the place by itself when the hour comes.
 
 A schedule walks **one path** (its placement names one rail; several actions may walk it) and goes to **at most 9
-places**. The hours are the game's clock: where the game holds the time still, the action of that hour holds.
+places**. The hours are the game's clock: where the game holds the time still, the action of that hour holds. In a new
+game of the original story the game's opening holds it at 6:00 in every map until the story lets it go; a campaign
+whose new game begins in a map of its own ([`newGame`](#maps)) has it free from the start, in the game's villages too.
+
+**Seen in a game run** (a villager of the game's, its day replaced): it changes action at each hour, walks to the
+place by itself and stands there as given; a map loaded at any hour finds it at that hour's action (before the day's
+first hour, the last action's), never at the place the game gave it.
+
+### The character's own talk on a day of yours
+
+A patrol or a schedule leaves the character's talk alone, but the game's talk may depend on its day. Many of the
+game's villagers with a day of several places talk through an event that first asks which action the character is at
+(its place's number, and whether it has arrived) and has an answer for each action of its own day: at any other action
+the talk ends as it starts (the Talk prompt shows, and pressing it does nothing). So:
+
+- **Your places take the numbers of its game day first**, in the order its game day goes to them (then the numbers
+  the story's other states use, then the rest): a character whose game day goes to two places says its own words at
+  the first two places of your day. What it says at each is what the game wrote for that number (words about its own
+  spot may come at yours).
+- **Past those, and on a walk its game day does not have, its own talk may not answer.** The schedule's patch says so
+  in its `description` (`its own talk may not answer at place 3, its walk (its game day goes to 2 places and walks no
+  path)`), and **`keepTalk: true`** makes it a refusal at the start instead (`plan.patrol`, naming the places): for a
+  mod that must never leave a character mute.
+- **A talk of yours answers everywhere**: with [`changeActor`'s `talk`](#the-talk-of-a-game-character) for the same
+  character (or a copy's own `talk`) the game's talk is not what plays, and nothing is said or refused.
+- This is read from the character's schedule, not from its talk's event: a talk that does not ask the action answers
+  everywhere whatever the numbers, and one that leaves out an action of its own day (a character asleep at home) is
+  silent there as it is in the game. Try the talk of the character you choose.
 
 ### Your own actors and placements
 
@@ -686,9 +714,8 @@ its own): without one the placement is still the game's actor, and the stage say
 
 - **A schedule under a flag of the story.** A patrol or a schedule is the same in every state of the story (the
   game's own talk for each state is kept); a routine of your own for one state only is not yet.
-- **Talking to every walker.** In the adult village's test one walker stopped and talked, and two did not answer the
-  talk button while on their paths (one of them answers at its other placement, which follows no path). Why is not
-  yet known, so try the talk of the character you choose.
+- **Talking to every walker.** A game character whose own day has no walk may not answer the talk button on yours
+  ([its own talk on a day of yours](#the-characters-own-talk-on-a-day-of-yours)): give it a talk of yours.
 - **More than one path a schedule**, and sleeping.
 - **A point's wait until a flag**, which the game's rails have beside the wait in seconds.
 - **Other kinds of rail** (a moving platform's, a sound's). A typed patch's [`rails`](files.md#rows-placements-texts-flags-and-rails)
