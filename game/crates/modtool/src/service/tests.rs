@@ -1396,6 +1396,12 @@ fn a_moved_source_keeps_its_last_listing_while_the_new_address_fails() {
     crate::sources::set_test_defaults(vec![crate::repo::DefaultRepo { url: new, name: "Default", key, former: MOVED }]);
     let list = w.cli(Op::Sources(SourcesArgs::default()));
     assert_eq!((list[0]["url"].as_str(), list[0]["mods"].as_u64()), (Some(new), Some(1)), "{list}");
+    // (not carried at all, as on a drive without hard links: the listing at its former URL is read)
+    let place = crate::sources::Place::new(w.b.cache.path());
+    let moved = place.read().unwrap().sources.remove(0);
+    std::fs::remove_file(place.dir_of(&moved).join("listing.json")).unwrap();
+    let list = w.cli(Op::Sources(SourcesArgs::default()));
+    assert_eq!((list[0]["url"].as_str(), list[0]["mods"].as_u64()), (Some(new), Some(1)), "{list}");
 }
 
 /// The profile's switch of `id`.

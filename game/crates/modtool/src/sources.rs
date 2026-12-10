@@ -756,10 +756,25 @@ impl Place {
     /// A source's last listing (an empty one when it has none).
     #[must_use]
     pub fn listing(&self, s: &Source) -> Listing {
-        std::fs::read(self.dir_of(s).join("listing.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        let read = |dir: PathBuf| -> Option<Listing> {
+            std::fs::read(dir.join("listing.json")).ok().and_then(|b| serde_json::from_slice(&b).ok())
+        };
+        if let Some(l) = read(self.dir_of(s)) {
+            return l;
+        }
+        // (a default repo that moved, its listing not carried to its new folder yet (a drive without hard links): the
+        // one last verified at a former URL, until its new address answers)
+        if s.path.is_none()
+            && let Some(d) = defaults().into_iter().find(|d| d.url == s.url)
+        {
+            for former in d.former {
+                let at = Source { url: (*former).to_owned(), ..s.clone() };
+                if let Some(l) = read(self.dir_of(&at)) {
+                    return l;
+                }
+            }
+        }
+        Listing::default()
     }
 
     /// A source's listing written.
