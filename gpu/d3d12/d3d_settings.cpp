@@ -4,6 +4,7 @@
 // the host's option() from the Insert menu's rows: in 4.x the menu is the game's and the host asks the renderer nothing.
 #include "shader_recompiler/backend/spirv/mma_layout.h"   // (task_mesh_cap)
 #include "d3d_options.h"
+#include "d3d_temporal.h"   // (temporal_retry)
 #include "d3d_ui.h"
 
 #include "../vk/upscaler_rows.h"
@@ -22,6 +23,7 @@ namespace ur = mkwvk::upscaler_rows;
 const LsSettings kNone{};   // (before the first snapshot: every field 0)
 std::atomic<const LsSettings*> latest{nullptr};
 std::atomic<const LsSettings*> first{nullptr};
+std::atomic<int64_t> upscale_rows{-1};   // (the Upscaler and Render resolution rows of the last snapshot taken: settings_take)
 
 }  // namespace
 
@@ -34,6 +36,10 @@ int settings_take(const LsSettings* now, const LsSettings* at_start) {
         Shader::Backend::SPIRV::task_mesh_cap = (uint32_t)std::max(0, at_start->task_mesh_cap);
     }
     latest.store(now, std::memory_order_release);
+    // (the Upscaler or the Render resolution changed: a failed Intel XeSS tries again from the next frame, as Vulkan forgets a
+    // failed temporal upscaler there, gpu/vk/settings/upscaler.cpp temporal_reset_failure)
+    const int64_t rows = ((int64_t)(uint32_t)now->dlss << 32) | (uint32_t)now->resolution;
+    if (upscale_rows.exchange(rows) != rows) temporal_retry();
     return 1;
 }
 
