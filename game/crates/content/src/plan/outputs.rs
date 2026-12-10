@@ -3721,7 +3721,7 @@ mod tests {
                         ("IsReverseCondition", Node::Bool(true)),
                     ]),
                     dict(vec![
-                        ("ActionSchedule", Node::Array(vec![action("Action1", 0)])),
+                        ("ActionSchedule", Node::Array(vec![action("Action3", 0)])),
                         ("ConditionFlag", Node::string("Village_Gone")),
                     ]),
                 ]),
@@ -3856,6 +3856,109 @@ mod tests {
             "{patch}"
         );
         assert!(patch.contains("\"path\": \"DefaultSchedule/EventEntry/0/EventName\""), "{patch}");
+    }
+
+    #[test]
+    fn a_game_characters_places_take_its_game_days_own_action_numbers() {
+        // (the villager's game day goes to Action5 then Action2 (and walks between): its own talk asks which action
+        // it is at and answers only at those; a day of the mod's is numbered by them first, so its talk still answers)
+        let mut c = Content::new("a/b", "");
+        let def = br#"{"actor": "Npc_Villager", "placement": "00a1b2c3d4e5f607", "map": "Village", "age": "adult",
+            "actions": [{"at": "6:00", "go": [4, 0, 2]}, {"at": "12:00", "go": [8, 0, 2]}, {"at": "18:00", "go": [1, 0, 30]}]}"#;
+        c.declare("schedule", def).unwrap();
+        let game = storied_village();
+        let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
+        let mut produced = storied_schedule("");
+        applied(&mut produced, output(&out, "patches/schedule-0.json"));
+        let root = produced.root.as_ref().unwrap();
+        let kinds = |s: &Node| -> Vec<u32> {
+            let list = s.get("ActionSchedule").and_then(Node::as_array).unwrap();
+            list.iter()
+                .map(|a| match a.get("ActionType") {
+                    Some(&Node::UInt(k)) => k,
+                    _ => 0,
+                })
+                .collect()
+        };
+        let hash = |name: &str| crate::patch::flag_hash(name.as_bytes());
+        let want = vec![hash("Action5"), hash("Action2"), hash("Action3")];
+        assert_eq!(kinds(root.get("DefaultSchedule").unwrap()), want, "the game day's numbers, then the story's");
+        for story in root.get("ConditionalSchedule").and_then(Node::as_array).unwrap() {
+            assert_eq!(kinds(story), want, "the same in each state of the story");
+        }
+        // (each place's anchor is of its action's number, and the placement is linked to it)
+        let file = "Banc/Village/Village_Adult_Static.bcett.byml.zs";
+        let anchors = String::from_utf8_lossy(output(&out, "patches/anchors-0.json")).into_owned();
+        let walk = String::from_utf8_lossy(output(&out, "patches/walk-0.json")).into_owned();
+        for (n, at) in [(5, "[4, 0, 2]"), (2, "[8, 0, 2]"), (3, "[1, 0, 30]")] {
+            let id = format!("0x{:016x}", anchor_hash("a/b", file, 0x00a1_b2c3_d4e5_f607, n));
+            let anchor =
+                anchors.lines().find(|l| l.contains(&id)).unwrap_or_else(|| panic!("no anchor {n}: {anchors}"));
+            assert!(anchor.contains(&format!("\"Gyaml\": \"AnchorAction{n}\"")), "{anchor}");
+            assert!(anchor.contains(&format!("\"Translate\": {at}")), "{anchor}");
+            assert!(walk.contains(&format!("\"link\": \"{id}\"")), "{walk}");
+        }
+        // (every place has a number of the game's day: nothing said of its talk)
+        let day = String::from_utf8_lossy(output(&out, "patches/schedule-0.json")).into_owned();
+        assert!(!day.contains("may not answer"), "{day}");
+    }
+
+    #[test]
+    fn a_schedule_that_keeps_the_talk_is_refused_where_the_game_day_has_no_action_for_it() {
+        let schedule = |actions: &str, keep: bool| {
+            let mut c = Content::new("a/b", "");
+            let rail = c
+                .declare(
+                    "path",
+                    br#"{"id": "Loop", "map": "Village", "age": "adult", "points": [[0, 0, 0], [8, 0, 0]]}"#,
+                )
+                .unwrap();
+            let keep = if keep { r#", "keepTalk": true"# } else { "" };
+            let def = format!(
+                r#"{{"actor": "Npc_Villager", "placement": "00a1b2c3d4e5f607", "map": "Village", "age": "adult"{keep},
+                    "actions": [{}]}}"#,
+                actions.replace("RAIL", &rail)
+            );
+            c.declare("schedule", def.as_bytes()).map(|_| c)
+        };
+        let game = storied_village();
+        let made = |c: &Content| c.outputs(&Game { files: Some(&game), ..Game::default() });
+        // (two places and a walk: the game's day has two places and a walk of its own)
+        let fits =
+            r#"{"at": "6:00", "go": [4, 0, 2]}, {"at": "12:00", "walk": "RAIL"}, {"at": "18:00", "go": [1, 0, 30]}"#;
+        assert!(made(&schedule(fits, true).unwrap()).is_ok());
+        // (a fourth place: the game's day goes to three numbers (5 and 2, and 3 in the story's states), no more)
+        let more = r#"{"at": "6:00", "go": [4, 0, 2]}, {"at": "9:00", "go": [5, 0, 2]}, {"at": "12:00", "go": [6, 0, 2]},
+            {"at": "18:00", "go": [1, 0, 30]}"#;
+        let out = made(&schedule(more, false).unwrap()).expect("not asked: made, the patch saying so");
+        let day = String::from_utf8_lossy(output(&out, "patches/schedule-0.json")).into_owned();
+        assert!(day.contains("its own talk may not answer at place 4"), "{day}");
+        let e = made(&schedule(more, true).unwrap()).unwrap_err();
+        assert_eq!(e.code(), "plan.patrol");
+        let why = e.to_string();
+        assert!(why.contains("Npc_Villager") && why.contains("place 4") && why.contains("talk"), "{why}");
+        // (with a talk of the mod's the character's own talk is not what answers: nothing to keep)
+        let mut c = schedule(more, true).unwrap();
+        c.declare("changeActor", br#"{"actor": "Npc_Villager", "talk": "Mb_Talk_Smith"}"#).unwrap();
+        assert!(made(&c).is_ok());
+        // (a walk for a character whose game day has none)
+        let mut still = storied_village();
+        let mut doc = storied_schedule("");
+        let noon = crate::patch::Patch::parse(
+            br#"{"target": "x", "ops": [{"op": "remove", "path": "DefaultSchedule/ActionSchedule/1"}]}"#,
+        )
+        .unwrap();
+        assert!(
+            crate::patch::apply(&mut doc, &[crate::patch::PatchUse { patch: &noon, layer: 1 }]).failures.is_empty()
+        );
+        still.schedule = GameSchedule::read(still.schedule.file.clone(), doc.root.as_ref());
+        let e = schedule(fits, true).unwrap().outputs(&Game { files: Some(&still), ..Game::default() }).unwrap_err();
+        assert!(e.to_string().contains("its walk"), "{e}");
+        assert!(schedule(fits, false).is_ok() && schedule(r#"{"go": [4, 0, 2]}"#, true).is_ok());
+        let mut c = Content::new("a/b", "");
+        let bad = br#"{"actor": "Npc_Villager", "placement": "00a1b2c3d4e5f607", "map": "Village", "age": "adult",
+            "keepTalk": "yes", "actions": [{"go": [4, 0, 2]}]}"#;
+        assert!(c.declare("schedule", bad).is_err(), "true or false");
     }
 
     #[test]
