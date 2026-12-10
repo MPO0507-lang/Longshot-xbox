@@ -1,4 +1,4 @@
-import { flags as game, state } from "longshot/game";
+import { flagChanged, flags as game, state } from "longshot/game";
 import * as log from "longshot/log";
 import { event, load } from "longshot/mods";
 import { save } from "longshot/storage";
@@ -111,4 +111,46 @@ export function setFlag(name, value) {
             notKept(name, value);
     }, () => notKept(name, value));
     return true;
+}
+const saidGame = new Set();
+export function setGameFlag(name, value) {
+    if (name.startsWith(":"))
+        throw new Error(`${name}: a campaign flag is set with setFlag`);
+    if (!Number.isInteger(value) || value < -0x80000000 || value > 0xffffffff)
+        throw new Error(`${name}: ${value} is not a whole number of 32 bits`);
+    try {
+        if (state().mode !== "play")
+            return false;
+        if (game.get(name) === value)
+            return true;
+        return game.set(name, value);
+    }
+    catch (e) {
+        if (!saidGame.has(name)) {
+            saidGame.add(name);
+            log.warn(`flags: the game's flag ${name} is not written (${e instanceof Error ? `${e.name}: ${e.message}` : String(e)})`);
+        }
+        return false;
+    }
+}
+export const setAnyFlag = (name, value) => (name.startsWith(":") ? setFlag(name, value) : setGameFlag(name, value));
+export function watchFlag(name, listener) {
+    if (name.startsWith(":")) {
+        const sub = event(`${LIB}:changed`).on((e) => {
+            if (e.name === name)
+                listener(e.value);
+        });
+        return { off: () => sub.off() };
+    }
+    try {
+        const sub = flagChanged.on((e) => listener(e.value), { flag: name });
+        return { off: () => sub.off() };
+    }
+    catch (e) {
+        if (!saidGame.has(name)) {
+            saidGame.add(name);
+            log.warn(`flags: the game's flag ${name} is not watched (${e instanceof Error ? `${e.name}: ${e.message}` : String(e)})`);
+        }
+        return { off: () => { } };
+    }
 }
