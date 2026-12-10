@@ -853,6 +853,7 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Null)
         }
         "menuSetLang" => super::menu::set_lang(a),
+        "menuSetGameLang" => super::menu::set_game_lang(a),
         "menuPauseButtons" => Ok(J::from(game_core::pause_buttons::labels())),
         "menuPreview" => super::menu::preview(a),
         "menuCaps" => super::menu::caps(a),

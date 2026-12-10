@@ -510,6 +510,13 @@ pub fn set_lang(a: &J) -> Result<J, String> {
     Ok(J::Null)
 }
 
+/// `game.menu.setGameLang(code)`: the language the game runs in, as the host gives it.
+pub fn set_game_lang(a: &J) -> Result<J, String> {
+    let code = a.as_str().ok_or("setGameLang(code): a language code")?;
+    host_sys::fake::set_game_language(code, code);
+    Ok(J::Null)
+}
+
 /// The renderer's status a test gives, changed by `f` (its other fields kept: the upscaler, the menu's language).
 pub fn with_status(f: impl FnOnce(&mut host_sys::settings_link::LsRendererStatus)) {
     bump();
