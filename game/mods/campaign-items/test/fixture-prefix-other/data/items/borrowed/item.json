@@ -1,0 +1,7 @@
+{
+  "format": "saga.item/1",
+  "id": "borrowed",
+  "kind": "weapon",
+  "from": "Item_Sword_Giant",
+  "tiers": [{ "id": "borrowed-1", "game": "Item_Sword_Giant" }]
+}

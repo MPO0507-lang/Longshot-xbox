@@ -20,7 +20,7 @@
       "type": "string"
     },
     "format": {
-      "const": "flame.item/1"
+      "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?item/1$", "description": "The structure and its version, a prefix before it or not: \"item/1\", the toolbox's \"flame.item/1\", or the campaign's own prefix (its data/campaign/campaign.json)"
     },
     "id": {
       "$ref": "#/$defs/id"

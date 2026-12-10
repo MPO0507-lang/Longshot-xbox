@@ -1,0 +1,7 @@
+{
+  "format": "flame.item/1",
+  "id": "toolbox-word",
+  "kind": "weapon",
+  "from": "Item_Sword_Giant",
+  "tiers": [{ "id": "toolbox-word-1", "game": "Item_Sword_Biggoron" }]
+}

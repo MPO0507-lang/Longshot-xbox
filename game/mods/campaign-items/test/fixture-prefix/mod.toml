@@ -1,0 +1,18 @@
+# A campaign with a format prefix of its own (data/campaign/campaign.json: "myth"), for test/prefix.test.ts: its items
+# written with its prefix, with the toolbox's and with none all read.
+
+id = "test/fixture-prefix"
+name = "Myth"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-items >= 0.1.0"]
+
+[campaign]
+title = "Myth"
+
+[game]
+builds = ["*"]

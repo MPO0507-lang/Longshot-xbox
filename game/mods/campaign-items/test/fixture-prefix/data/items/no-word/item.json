@@ -1,0 +1,7 @@
+{
+  "format": "item/1",
+  "id": "no-word",
+  "kind": "weapon",
+  "from": "Item_Sword_Giant",
+  "tiers": [{ "id": "no-word-1", "game": "Item_Sword_Kokiri" }]
+}

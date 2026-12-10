@@ -1,0 +1,18 @@
+# A campaign whose prefix is "myth" with an item written with another campaign's ("saga.item/1"), for
+# test/prefix.test.ts: its start refuses the file, saying how to write it.
+
+id = "test/fixture-prefix-other"
+name = "Saga in Myth"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-items >= 0.1.0"]
+
+[campaign]
+title = "Saga in Myth"
+
+[game]
+builds = ["*"]
