@@ -45,14 +45,16 @@ pub struct Converted {
 
 impl Converted {
     /// Written as the folder `to`, refused first when its disk has not room for the files
-    /// (`game_files::disk::free_bytes`). The files are copied one by one into a folder beside `to`; only once all are
-    /// there does it take `to`'s place, so a source inside `to` (a folder of the profile's own `mods/` imported under
-    /// its own name) is read whole first, and a copy that fails leaves what was there.
-    pub fn write(&self, to: &Path) -> Result<(), OpError> {
+    /// (`game_files::disk::free_bytes`): its content hash. The files are copied one by one into a new folder beside
+    /// `to` and checked there as the profile reads a mod (hashed: its walk's count, names and links); only then does it
+    /// take `to`'s place, so a source inside `to` (a folder of the profile's own `mods/` imported under its own name)
+    /// is read whole first, and a copy or a check that fails leaves what was there. Nothing found beside `to` is
+    /// removed: the folders it makes have names of their own.
+    pub fn write(&self, to: &Path) -> Result<String, OpError> {
         self.write_with(to, game_files::disk::free_bytes(to))
     }
 
-    fn write_with(&self, to: &Path, free: Option<u64>) -> Result<(), OpError> {
+    fn write_with(&self, to: &Path, free: Option<u64>) -> Result<String, OpError> {
         if let Some(free) = free.filter(|&f| f < self.size) {
             return Err(OpError::new(
                 "no_space",
@@ -62,18 +64,21 @@ impl Converted {
         let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let parent = to.parent().ok_or_else(|| fail(to, "no folder above it"))?;
         std::fs::create_dir_all(parent).map_err(|e| fail(parent, e))?;
-        let new = parent.join(format!(".{name}.importing"));
-        let old = parent.join(format!(".{name}.replaced"));
-        for p in [&new, &old] {
-            if p.exists() {
-                build_core::fsx::remove_tree(p).map_err(|e| fail(p, e))?;
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let tag = format!(".{name}.{}-{stamp}", std::process::id());
+        let (new, old) = (parent.join(format!("{tag}.importing")), parent.join(format!("{tag}.replaced")));
+        // (made new: a folder already there is not this import's, and is left alone)
+        std::fs::create_dir(&new).map_err(|e| fail(&new, e))?;
+        let checked = self.copy_into(&new).and_then(|()| {
+            crate::hash::of_dir(&new).map_err(|e| OpError::new("failed", format!("{}: {e}", to.display())))
+        });
+        let hash = match checked {
+            Ok(h) => h,
+            Err(e) => {
+                let _ = build_core::fsx::remove_tree(&new);
+                return Err(e);
             }
-        }
-        let copied = self.copy_into(&new);
-        if let Err(e) = copied {
-            let _ = build_core::fsx::remove_tree(&new);
-            return Err(e);
-        }
+        };
         let had = to.exists();
         if had {
             std::fs::rename(to, &old).map_err(|e| fail(to, e))?;
@@ -85,16 +90,19 @@ impl Converted {
             let _ = build_core::fsx::remove_tree(&new);
             return Err(fail(to, e));
         }
+        // (the new mod is in place: an old folder that will not go is kept and said, never this import's failure)
         if had {
-            build_core::fsx::remove_tree(&old).map_err(|e| fail(&old, e))?;
+            crate::service::writable(&old);
+            if let Err(e) = build_core::fsx::remove_tree(&old) {
+                eprintln!("mods: {} replaced; its old files are kept in {}: {e}", to.display(), old.display());
+            }
         }
-        Ok(())
+        Ok(hash)
     }
 
     /// Its files streamed into new files under `dir` (writable, whatever the source's attributes: `fs::copy` keeps a
     /// read-only one on Windows), then its `mod.toml`.
     fn copy_into(&self, dir: &Path) -> Result<(), OpError> {
-        std::fs::create_dir_all(dir).map_err(|e| fail(dir, e))?;
         for (rel, from) in &self.files {
             let p = dir.join(rel);
             if let Some(parent) = p.parent() {
@@ -222,6 +230,11 @@ pub fn id_of(dir: &Path, name: Option<&str>) -> String {
 
 /// The emulator mod at `dir` converted into a manifest mod's files, named `name` (none: its folder's name).
 pub fn convert(dir: &Path, name: Option<&str>) -> Result<Converted, OpError> {
+    convert_with(dir, name, mod_store::FILE_MAX)
+}
+
+/// [`convert`] with `file_max` the most bytes one file may have (the tests' small one).
+fn convert_with(dir: &Path, name: Option<&str>, file_max: u64) -> Result<Converted, OpError> {
     let name = name_or_folder(dir, name);
     let slug = slug(&name);
     let id = format!("local/{slug}");
@@ -258,11 +271,8 @@ pub fn convert(dir: &Path, name: Option<&str>) -> Result<Converted, OpError> {
             continue;
         }
         // (what the profile's walk of the mod takes, `mod_store::FILE_MAX` a file: refused now, not at its next enable)
-        if meta.len() > mod_store::FILE_MAX {
-            return Err(fail(
-                &path,
-                format!("more than {} bytes, the most one file of a mod may have", mod_store::FILE_MAX),
-            ));
+        if meta.len() > file_max {
+            return Err(fail(&path, format!("more than {file_max} bytes, the most one file of a mod may have")));
         }
         total = total.saturating_add(meta.len());
         // (its mod.toml is one more)
@@ -348,9 +358,9 @@ mod tests {
         c.write_with(&s.path().join("out"), Some(3)).unwrap();
         assert_eq!(std::fs::read(s.path().join("out/romfs/a.bin")).unwrap(), b"abc");
         // (a file over what the profile's walk takes is refused at once)
-        let over = s.write("Over/romfs/a.bin", "");
-        std::fs::File::options().write(true).open(&over).unwrap().set_len(mod_store::FILE_MAX + 1).unwrap();
-        assert!(convert(&s.path().join("Over"), None).unwrap_err().text.contains("one file"));
+        s.write("Over/romfs/a.bin", "abc");
+        assert!(convert_with(&s.path().join("Over"), None, 2).unwrap_err().text.contains("one file"));
+        assert!(convert_with(&s.path().join("Over"), None, 3).is_ok());
     }
 
     /// A folder of the profile's own `mods/` imported under its own folder's name: its files are read before it is
@@ -368,11 +378,36 @@ mod tests {
         assert_eq!(std::fs::read(to.join("romfs/a.bin")).unwrap(), b"a");
         assert!(to.join("mod.toml").is_file());
         assert!(!std::fs::metadata(to.join("romfs/a.bin")).unwrap().permissions().readonly());
+        // (the old folder's read-only file is made writable so it can go, on Windows too)
+        let mut perm = std::fs::metadata(to.join("romfs/a.bin")).unwrap().permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(to.join("romfs/a.bin"), perm).unwrap();
         let c = convert(&to, Some("Grass")).unwrap();
-        c.write(&to).unwrap();
+        let hash = c.write(&to).unwrap();
+        assert_eq!(hash, crate::hash::of_dir(&to).unwrap());
         assert_eq!(std::fs::read(to.join("romfs/a.bin")).unwrap(), b"a");
-        assert!(!s.path().join("mods/.local~grass.replaced").exists());
-        assert!(!s.path().join("mods/.local~grass.importing").exists());
+        let left: Vec<_> = std::fs::read_dir(s.path().join("mods")).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, ["local~grass"], "nothing left beside it");
+        // (a folder beside it that is not this import's is left alone)
+        s.write("mods/.local~grass.importing/keep", "k");
+        convert(&to, Some("Grass")).unwrap().write(&to).unwrap();
+        assert!(s.path().join("mods/.local~grass.importing/keep").is_file());
+    }
+
+    /// A copy that fails its check (here, a source file gone after conversion) leaves the folder that was there.
+    #[test]
+    fn a_failed_import_keeps_what_was_there() {
+        let s = Scratch::new("import-failed");
+        s.write("src/romfs/a.bin", "new");
+        let gone = s.write("src/romfs/b.bin", "x");
+        s.write("mods/local~src/romfs/a.bin", "old");
+        let to = s.path().join("mods/local~src");
+        let c = convert(&s.path().join("src"), None).unwrap();
+        std::fs::remove_file(gone).unwrap();
+        assert!(c.write(&to).is_err());
+        assert_eq!(std::fs::read(to.join("romfs/a.bin")).unwrap(), b"old");
+        let left: Vec<_> = std::fs::read_dir(s.path().join("mods")).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, ["local~src"]);
     }
 
     #[test]

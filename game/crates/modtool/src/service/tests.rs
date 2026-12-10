@@ -986,7 +986,7 @@ fn a_large_emulator_zip_imports_and_a_zip_bomb_does_not() {
     let many: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b""[..])).collect();
     let z = src.write("Many.zip", lsmod(&many));
     assert!(content::archive::Archive::open(&z, None).is_err(), "over the default");
-    let a = content::archive::Archive::open(&z, Some(&super::import_zip_limits())).unwrap();
+    let a = super::open_import_zip(&z).unwrap();
     assert_eq!(a.count(), names.len());
     let z = src.write("Randomizer.zip", lsmod(&[("romfs/a.bin", &b"r"[..])]));
     let r = w.cli(Op::Import(PathArgs { path: z.to_string_lossy().into_owned(), ..PathArgs::default() }));

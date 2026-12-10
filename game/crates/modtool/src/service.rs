@@ -1411,25 +1411,28 @@ fn delete_own(dir: &Path, rel: &str) -> Result<(), OpError> {
     if meta.is_symlink() || !meta.is_dir() {
         return std::fs::remove_file(&at).map_err(fail);
     }
-    fn writable(p: &Path) {
-        let Ok(m) = std::fs::symlink_metadata(p) else { return };
-        if m.is_symlink() {
-            return;
-        }
-        let mut perm = m.permissions();
-        if perm.readonly() {
-            #[allow(clippy::permissions_set_readonly_false)]
-            perm.set_readonly(false);
-            let _ = std::fs::set_permissions(p, perm);
-        }
-        if m.is_dir() {
-            for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
-                writable(&e.path());
-            }
-        }
-    }
     writable(&at);
     std::fs::remove_dir_all(&at).map_err(fail)
+}
+
+/// `p` and everything under it made writable (never through a link): a read-only file stops Windows removing its
+/// folder.
+pub(crate) fn writable(p: &Path) {
+    let Ok(m) = std::fs::symlink_metadata(p) else { return };
+    if m.is_symlink() {
+        return;
+    }
+    let mut perm = m.permissions();
+    if perm.readonly() {
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        let _ = std::fs::set_permissions(p, perm);
+    }
+    if m.is_dir() {
+        for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+            writable(&e.path());
+        }
+    }
 }
 
 /// The name a mod's id has as a folder or file of the profile's `mods/`: `owner~name`.
@@ -1583,12 +1586,19 @@ fn import_zip_limits() -> content::archive::Limits {
     }
 }
 
+/// The player's `.zip` read and checked whole by the archive reader with [`import_zip_limits`]: what
+/// [`unpack_zip`] unpacks.
+fn open_import_zip(path: &Path) -> Result<content::archive::Archive, OpError> {
+    content::archive::Archive::open(path, Some(&import_zip_limits()))
+        .map_err(|e| OpError::new("failed", format!("{}: {e}", path.display())))
+}
+
 /// A `.zip` unpacked with the game's archive reader and its rules (no path out of its folder, no link, each entry's
 /// compression ratio and declared size, [`import_zip_limits`]) into a scratch folder of the cache: the folder. Import
 /// takes a folder or a zip; a 7z or a RAR is extracted first (the launcher stages them into a folder).
 fn unpack_zip(env: &Env<'_, '_>, path: &Path) -> Result<PathBuf, OpError> {
     let bad = |e: &dyn std::fmt::Display| OpError::new("failed", format!("{}: {e}", path.display()));
-    let archive = content::archive::Archive::open(path, Some(&import_zip_limits())).map_err(|e| bad(&e))?;
+    let archive = open_import_zip(path)?;
     let scratch = env.place().scratch();
     std::fs::create_dir_all(&scratch).map_err(|e| bad(&e))?;
     // (room for the unpacked files on the cache's disk; the copy into the profile checks its own disk then,
@@ -1669,8 +1679,7 @@ fn import_found(
         let before = present_hash(env, &dir, &made.id);
         let replaced = before.is_some();
         let off = switched_off(&dir, src)?;
-        made.write(&to)?;
-        let sha256 = crate::hash::of_dir(&to).map_err(|e| OpError::new("failed", e.to_string()))?;
+        let sha256 = made.write(&to)?;
         add_manual(&dir, &made.id, &format!("mods/{}", made.folder))?;
         if off {
             profile::edit(&dir, |p| {
