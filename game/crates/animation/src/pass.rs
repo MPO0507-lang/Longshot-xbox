@@ -608,13 +608,23 @@ pub(crate) fn in_reference(c: &Ctx) -> bool {
 
 /// A nonzero answer skips the translated primary part.
 pub(crate) fn on_pass(cx: &mut SiteCx<'_, '_>) -> i32 {
+    // SAFETY: the lifted code lends the current context to the callback.
+    unsafe { on_pass_direct(crate::ctx(cx)) }
+}
+
+/// The same plain callback in the lift's slot ABI, without the Rust site trampoline.
+///
+/// # Safety
+/// `ctx` is the live guest context exclusively lent to this callback.
+pub(crate) unsafe extern "C" fn on_pass_direct(ctx: *mut Ctx) -> i32 {
     #[cfg(any(test, feature = "fake"))]
-    let result = whole::plain::<Pass<true>>(cx);
+    // SAFETY: the caller lends the current context for the duration of the callback.
+    let result = ANSWER.with_borrow_mut(|answer| unsafe { whole::plain_into::<Pass<true>>(ctx, answer) });
     #[cfg(not(any(test, feature = "fake")))]
     let result = PLAIN_ANSWER.with(|answer| {
         // SAFETY: this worker exclusively owns its buffer. This callback never runs guest code or yields.
         // The kernel's only callback, view, reads the guest window and frame bounds without borrowing the buffer.
-        whole::plain_into::<Pass<true>>(cx, unsafe { &mut *answer.get() })
+        unsafe { whole::plain_into::<Pass<true>>(ctx, &mut *answer.get()) }
     });
     plain_result(result)
 }

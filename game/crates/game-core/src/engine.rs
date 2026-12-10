@@ -219,7 +219,7 @@ fn features() -> Vec<EngineCallback> {
     v.extend(occ_raster::callbacks().into_iter().map(|(site, f)| rust(site, f)));
     // ---- the skeletal animation maths on host kernels (HOS_NATIVE_ANIMATION: none when it is 0; the whole model
     // pass's under HOS_NATIVE_ANIMATION_PASS) ----
-    v.extend(animation::callbacks().into_iter().map(|(site, f)| rust(site, f)));
+    v.extend(animation::engine_callbacks().into_iter().map(|(site, handler)| EngineCallback { site, handler }));
     v
 }
 

@@ -231,6 +231,25 @@ pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
     v
 }
 
+/// Engine registrations. The plain pass can use the lifted slot directly. Frame-cost runs keep the Rust trampoline
+/// so its site counters still see the pass.
+#[must_use]
+pub fn engine_callbacks() -> Vec<(&'static str, game_sites::Handler)> {
+    let frame_cost = host_sys::paths::switch("HOS_FRAME_COST").is_some_and(|v| !v.is_empty() && v != "0");
+    callbacks()
+        .into_iter()
+        .map(|(name, f)| {
+            let handler =
+                if !frame_cost && name == "animation.pass" && core::ptr::fn_addr_eq(f, pass::on_pass as SiteFn) {
+                    game_sites::Handler::C(pass::on_pass_direct)
+                } else {
+                    game_sites::Handler::Fn(f)
+                };
+            (name, handler)
+        })
+        .collect()
+}
+
 /// The pieces that beat the lift: the curves (on their kernel of 2026-12-09) and the bone matrices. Unwired, slower than
 /// `main` @ `fe0f4577d`'s lift (#2235), their kernels and hooks kept and tested: the two blends, the world matrices (the
 /// kernel alone, offline bench), the rotation rows and the palette's loops (the production hook).

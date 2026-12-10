@@ -429,6 +429,17 @@ fn check_requires_the_end_site_in_the_loaded_lift() {
 }
 
 #[test]
+fn the_plain_engine_pass_uses_the_slot_abi_unless_frame_cost_is_enabled() {
+    let _g = test_start_pass(Mode::On);
+    let handler = || crate::engine_callbacks().into_iter().find(|(name, _)| *name == "animation.pass").unwrap().1;
+    let plain = handler();
+    assert!(matches!(plain, Handler::C(_)));
+    assert_eq!(plain.run_for_test(SiteId::by_name("animation.pass").unwrap(), &mut call(0)), 1);
+    fake::set_switch("HOS_FRAME_COST", "1");
+    assert!(matches!(handler(), Handler::Fn(_)));
+}
+
+#[test]
 fn the_leaf_callbacks_are_the_plain_ones_with_the_pass_on_or_off() {
     let _g = crate::test_start(Mode::On);
     let installed = |name: &str| crate::callbacks().into_iter().find(|(n, _)| *n == name).expect(name).1;
