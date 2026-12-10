@@ -28,7 +28,7 @@ import { getFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/clien
 import { update } from "longshot/game";
 import * as log from "longshot/log";
 import { load } from "longshot/mods";
-import { PICKUPS, type Pickup, pickupItem, readPickups } from "../vendor/@longshot/campaign-lib@0.1.0/dist/pickups/pickup.js";
+import { PICKUPS, type Pickup, readPickups } from "../vendor/@longshot/campaign-lib@0.1.0/dist/pickups/pickup.js";
 
 anchoredAtData();
 
@@ -41,15 +41,7 @@ const items: Item[] = readItems(read);
 // placed in them))
 // (the pickups lying in the maps: their copy taken is given as the game's item)
 const pickups: Pickup[] = readPickups(read);
-// (a pickup that gives a tier lies there in the tier's look: the items submod draws it)
-// (the items submod not there, or refusing: the pickups lie in the game's look, said once; never the campaign's fault)
-void load(MODS.items)
-  .then((lib) =>
-    (lib as { lieAs(map: { [file: string]: string }): Promise<void> } | null)?.lieAs(
-      Object.fromEntries(pickups.filter((p) => items.some((it) => it.tiers.some((t) => t.id === p.gives))).map((p) => [pickupItem(p), p.gives])),
-    ),
-  )
-  .catch((e: unknown) => log.warn(`items: the pickups' looks not told: ${String(e)}`));
+// (a pickup that gives a tier lies there in the tier's look: the pickups submod tells the items submod, game/mods/campaign-pickups/src/main.ts)
 const mapsStarted = useMapsLaid().then(
   (l) => void (l ?? log.warn("maps: the maps submod laid no map")),
   (e: unknown) => log.warn(`maps: not read: ${String(e)}`),
