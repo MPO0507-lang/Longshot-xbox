@@ -9,6 +9,7 @@ import { At, type Json, assetFiles, dataDir, parsed } from "../data/read.ts";
 import { inGame, missing, wants } from "../data/siblings.ts";
 import { gameId } from "../items/catalog.ts";
 import { type Action, type Npc, mapsOf, readNpcFile } from "./npc.ts";
+import { sharingSchedule } from "./names.ts";
 import { type Seek, hideFlag } from "../minigames/seek.ts";
 import { campaignMap } from "../maps/names.ts";
 
@@ -83,7 +84,26 @@ export function asks(npc: Npc, at: At): void {
   });
 }
 
+/** The characters the game placed, one NPC each: the game's schedule and talk are its schedule file's (every placement
+ *  of the actor, and every variant actor that shares the file: names.ts `SHARED_SCHEDULES`), so a second NPC taking the
+ *  same file is refused, naming the first. */
+export function checkTakers(read: readonly { file: string; npc: Npc }[]): void {
+  const takers = new Map<string, { file: string; actor: string }>();
+  for (const { file, npc } of read) {
+    if (!npc.takes) continue;
+    const other = sharingSchedule(npc.takes.actor)
+      .map((a) => takers.get(a))
+      .find((x) => x !== undefined);
+    if (other) {
+      const why = other.actor === npc.takes.actor ? `takes ${other.actor} already` : `takes ${other.actor}, whose schedule file is ${npc.takes.actor}'s too`;
+      new At(file).field("takes").field("actor").fail(`${other.file} ${why}: a character's day and talk are its schedule file's, one NPC takes it`);
+    }
+    takers.set(npc.takes.actor, { file, actor: npc.takes.actor });
+  }
+}
+
 function checked(read: { file: string; npc: Npc }[], known: Known): Npc[] {
+  checkTakers(read);
   const ids = new Map<string, string>();
   for (const { file, npc } of read) {
     const other = ids.get(npc.id);
@@ -140,5 +160,7 @@ export function checkMoves(npcs: readonly Npc[]): void {
 /** The NPC's copy in each map of its day, by the map: the content's actor id (`Smith0`: names.ts names it in the game
  *  and for another mod). One copy a map, as the game's schedule is an actor's in one map. */
 export function copies(npc: Npc): Map<string, string> {
+  // (a taken character is the game's own actor where the game placed it: no copy of it is made)
+  if (npc.takes) return new Map();
   return new Map(mapsOf(npc).map((map, k) => [map, `${gameId(npc.id)}${k}`]));
 }
