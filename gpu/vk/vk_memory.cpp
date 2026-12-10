@@ -1323,6 +1323,7 @@ struct Capture {
     uint64_t late_value = 0;
     uint64_t late_done = 0;          // (the GPU's progress when it was made: the late pages' fix)
     uint64_t late_reached = 0;       // (RX_VK_LATE_BY_PART: the recordings' timeline then, read before the copy; 0: off, or not known)
+    uint64_t made_done = 0;          // (RX_VK_SKIP_TAIL_UMA: the GPU's progress read before its pages were collected and copied)
     // (longshot) "shadow staging": the texture pages of this capture, copied from guest memory into ordinary cached RAM too, for
     // take_capture's texture shadow to read instead of the buffer above (often write-combined here: CPU reads ~0.3 GB/s).
     // sidx[i] = the staging slot of pages[i] (4 KB a slot), or -1: that page is read from the buffer. Empty sidx: no staging.
@@ -1404,7 +1405,7 @@ inline void cap_entry_set(uint64_t page, CapEntry e) {
     cap_table[c][page % kCapChunkPages] = e;
 }
 // (each kept capture's copy on the GPU, by its generation)
-struct CapBuf { uint64_t value; VkBuffer buffer; VmaAllocation alloc; uint64_t size; void* map; uint64_t last_use = 0; };
+struct CapBuf { uint64_t value; VkBuffer buffer; VmaAllocation alloc; uint64_t size; void* map; uint64_t last_use = 0, made_done = 0; };
 std::map<uint64_t, CapBuf> cap_bufs;
 uint64_t cap_bytes = 0;
 constexpr size_t kKeep = 24;
@@ -1414,6 +1415,10 @@ struct FreeBuf { VkBuffer buffer; VmaAllocation alloc; void* map; uint64_t size;
 std::vector<FreeBuf> cap_free;
 uint64_t cur_cap_value = 0;   // (the submission being recorded: what its syncs' copies wait for)
 uint64_t cur_cap_gen = 0;     // (its capture's generation)
+// (longshot, RX_VK_SKIP_TAIL_UMA: memory_captures_done) made_done of the newest capture taken from the queue (those behind it
+// there were made after it: no less), and the least of that and the kept captures', as of the last take
+uint64_t cap_queue_done = 0;
+std::atomic<uint64_t> cap_done_floor{0};
 std::atomic<bool> cap_shutting_down{false};     // (set under cap_free_mu when the process starts to exit: after it no worker touches cap_free)
 std::mutex cap_free_mu;   // (the submitting threads take buffers from cap_free, the replay gives them back)
 // The worker owns its reservation until it has published or discarded its buffer.
@@ -2888,6 +2893,9 @@ std::unique_ptr<Capture> capture_make() {
         }
     }
     captures_seen.store(true, std::memory_order_relaxed);
+    // (RX_VK_SKIP_TAIL_UMA: read before the written pages are collected and copied, so a GPU write done by it is in the copy;
+    // one done after it may not be, and no tail copies its range from this capture: memory_captures_done)
+    c->made_done = memory_tail_uma() ? vk_timeline_completed() : 0;
     const auto t_lock = std::chrono::steady_clock::now();
     uint32_t* pages = nullptr;
     const int64_t n = capture_scan(mirrored, &pages);
@@ -3042,12 +3050,14 @@ uint64_t memory_in_place_part() { return mem_in_place_part.load(); }
 // Everything else that touches guest memory in place there gives the frame up (tail_fall): its part is noted
 // (memory_tail_in_place_part), the copies end, and the limiter waits for the whole frame, as before. That is:
 //  - a program that follows pointers through the guest page table (memory_tail_global): what it reads has no binding;
-//  - a binding the GPU writes (gpu_buffer_bind's written: the shader reads what it writes too), but for the stream's own
-//    uniform updates (memory_tail_stores: bytes of the command list stored at the part's end, nothing read; they land when
-//    a mirror's write-back of them would);
+//  - a binding the GPU writes (gpu_buffer_bind's written: the shader reads what it writes too), and a program that writes
+//    one, told before any of its bindings is made (memory_tail_writer: a copy made first could be of the range it writes);
+//  - a part's uniform updates written into guest memory (memory_tail_ub_flush: GPU copies that run at the tail's end, after
+//    the limiter's wait is over, into a range the game may have filled again for its next frame by then);
 //  - a read of a range a GPU write is pending for (memory_tail_write_note: guest memory does not have those bytes until
-//    that work is done on the GPU, a copy made now would miss them), and any read at all while a program that stores
-//    through the page table is not done there (its writes have no range);
+//    that work is done on the GPU, a copy made now would miss them; nor does a capture made before it was done, which a
+//    read as submitted is served from: tail_done), and any read at all while a program that stores through the page
+//    table is not done there (its writes have no range);
 //  - more than skip_tail_uma::kBudget copied in one tail;
 //  - every other read in place (note_in_place_read: gpu_buffer's textures and texel buffers, a binding not known to be read
 //    only, a bare storage entry among them: its binding is not marked written and the shader writes through it).
@@ -3064,30 +3074,37 @@ bool memory_tail_uma() {
     return on;
 }
 std::atomic<bool> mem_tail_on{false};   // (between a frame's upscale and its present, while its copies hold: memory_tail_on)
+uint64_t memory_captures_done();   // (below, with the captures' takes)
 namespace {
 std::atomic<uint64_t> mem_tail_in_place_part{0};   // (the newest part of a tail that touched guest memory in place)
 std::atomic<int64_t> st_tails{0}, st_tail_clean{0}, st_tail_why[skip_tail_uma::kWhys];
 // (the replay's own, replay_mu: the tail's bytes copied, the newest submission with a program storing through the page table)
 uint64_t tail_bytes = 0, tail_store_value = 0;
 int64_t st_tail_copies = 0, st_tail_copy_bytes = 0;
-thread_local bool tail_stores = false;   // (memory_tail_stores: the uniform updates' writes are being bound)
 /// The GPU's writes into guest memory that may not be done yet, every thread's: [lo, hi) and the newest submission writing it
 struct TailWrite { uint64_t lo, hi, value; };
 std::mutex tail_writes_mu;
 std::vector<TailWrite> tail_writes;   // (by lo, apart: merged where they meet)
-void tail_writes_prune() {   // (tail_writes_mu held: those done on the GPU, guest memory has their bytes)
-    std::erase_if(tail_writes, [](const TailWrite& w) { return w.value <= mem_completed; });
+/// The GPU's work a tail's copy has the bytes of: done on the GPU, so in guest memory (mem_completed), and done when every
+/// capture a read as submitted is served from was made (memory_captures_done), so in those too. A write newer than either
+/// keeps its range bound in place
+// ponytail: one bound for every range, the oldest kept capture's (some 24 submits back), so a range the GPU wrote is out of
+// the tails' copies for that long. By page (the capture holding it, cap_entry under pools_mu) if gpu_written and
+// global_store count high in the log's line
+uint64_t tail_done() { return std::min(mem_completed, memory_captures_done()); }
+void tail_writes_prune() {   // (tail_writes_mu held: those done on the GPU, guest memory and the captures have their bytes)
+    std::erase_if(tail_writes, [done = tail_done()](const TailWrite& w) { return w.value <= done; });
 }
 bool tail_write_pending(uint64_t guest, uint64_t size) {
+    const uint64_t done = tail_done();
     std::lock_guard lk(tail_writes_mu);
     for (auto it = std::upper_bound(tail_writes.begin(), tail_writes.end(), guest, [](uint64_t at, const TailWrite& w) { return at < w.hi; });
          it != tail_writes.end() && it->lo < guest + size; ++it)
-        if (it->value > mem_completed) return true;
+        if (it->value > done) return true;
     return false;
 }
 /// The frame's tail touches guest memory in place: the limiter waits for the whole frame (once a tail: the first reason counts)
 void tail_fall(int why) {
-    if (tail_stores) return;   // (the stream's own uniform updates: stored, not read, and bound in place as every write is)
     if (!mem_tail_on.load(std::memory_order_relaxed) || !mem_tail_on.exchange(false)) return;
     st_tail_why[why]++;
     const uint64_t part = rec_part();
@@ -3126,17 +3143,17 @@ void memory_tail_begin() {
     }
     tail_bytes = 0;
     mem_tail_on.store(true);
-    if (tail_store_value > mem_completed) tail_fall(skip_tail_uma::kGlobalStore);
+    if (tail_store_value > tail_done()) tail_fall(skip_tail_uma::kGlobalStore);
     const int64_t n = ++st_tails;
     if (n == 600 || n % 3000 == 0)
         logf("vk: Skip Upscaler Wait with no VRAM mirrors (RX_VK_SKIP_TAIL_UMA): %lld tails, %lld read copies alone (%lld copies, "
              "%lld KB so far); the whole frame waited for after: global_mem %lld, global_store %lld, ssbo_write %lld, "
-             "gpu_written %lld, tex_upload %lld, budget_exceeded %lld, other %lld",
+             "gpu_written %lld, tex_upload %lld, budget_exceeded %lld, ub_flush %lld, other %lld",
              (long long)n, (long long)st_tail_clean.load(), (long long)st_tail_copies, (long long)(st_tail_copy_bytes >> 10),
              (long long)st_tail_why[skip_tail_uma::kGlobalMem].load(), (long long)st_tail_why[skip_tail_uma::kGlobalStore].load(),
              (long long)st_tail_why[skip_tail_uma::kSsboWrite].load(), (long long)st_tail_why[skip_tail_uma::kGpuWritten].load(),
              (long long)st_tail_why[skip_tail_uma::kTexUpload].load(), (long long)st_tail_why[skip_tail_uma::kOverBudget].load(),
-             (long long)st_tail_why[skip_tail_uma::kOther].load());
+             (long long)st_tail_why[skip_tail_uma::kUbFlush].load(), (long long)st_tail_why[skip_tail_uma::kOther].load());
 }
 void memory_tail_end() {
     if (mem_tail_on.load(std::memory_order_relaxed) && mem_tail_on.exchange(false)) st_tail_clean++;
@@ -3148,7 +3165,8 @@ void memory_tail_global(bool stores) {
     tail_fall(stores ? skip_tail_uma::kGlobalStore : skip_tail_uma::kGlobalMem);
 }
 void memory_tail_unfinished() { tail_fall(skip_tail_uma::kOther); }
-void memory_tail_stores(bool on) { tail_stores = on; }
+void memory_tail_writer() { tail_fall(skip_tail_uma::kSsboWrite); }
+void memory_tail_ub_flush() { tail_fall(skip_tail_uma::kUbFlush); }
 
 // ---- (longshot) Who wrote a page the CPU reads back, as the replay records: RX_VK_READBACK_EARLY and RX_VK_LOG_RB_WRITERS ----
 // (vk_internal.h) The writer the replay is recording now (its thread's: memory_writer_note) and its draws and dispatches counted.
@@ -4606,7 +4624,7 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
     }
     const auto tk1 = std::chrono::steady_clock::now();
     if (!c->copied.empty() && g && c->map) {   // (its buffer kept with the captures, for the mirror syncs)
-        CapBuf b{value, c->buffer, c->alloc, c->bsize, c->map};
+        CapBuf b{value, c->buffer, c->alloc, c->bsize, c->map, 0, c->made_done};
         c->buffer = VK_NULL_HANDLE, c->alloc = nullptr, c->map = nullptr, c->bsize = 0;
         cap_bufs.emplace(g, b);
         cap_bytes += b.size;
@@ -4619,6 +4637,11 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
             const CapEntry e = cap_entry(p);
             if (e.gen == g && e.slot == deferred[k]) late_defer[p] = {g, deferred[k], deferred_pv[k]}, st_ld_kept++;
         }
+    }
+    if (memory_tail_uma()) {   // (memory_captures_done: the oldest capture a read may still be served from, pools_mu held)
+        uint64_t done = cap_queue_done;
+        for (const auto& [gen, b] : cap_bufs) done = std::min(done, b.made_done);
+        cap_done_floor.store(done, std::memory_order_relaxed);
     }
     if (!deferred.empty()) st_ld_takes++, st_ld_pages += (int64_t)deferred.size();
     if (fixed) late_fix_kept(c->buffer == VK_NULL_HANDLE, value);   // (the buffer kept with the captures: else nothing reads the pages)
@@ -4758,10 +4781,20 @@ bool memory_take_capture(uint64_t value, uint64_t completed) {
         }
     }
     if (c) capture_late_at_replay(*c);   // (before the check hears of the take: its late pages, complete)
+    if (c) cap_queue_done = c->made_done;   // (the replay's own, as cur_cap_value: take_capture's floor)
     if (mem_check_on()) mem_check_take(c.get(), value);
     if (!c) return false;
     return take_capture(std::move(c), value, completed);
 }
+/// (longshot, RX_VK_SKIP_TAIL_UMA; vk_internal.h) What of the GPU's work every capture holds that a read as submitted
+/// (memory_read_as_submitted) is or will be served from: a capture copies its pages on the game's thread at the submit, maybe
+/// before a GPU write of an earlier submission has run, and is replayed after it has. Guest memory has the GPU's bytes
+/// then, the capture's page the ones from before, and a read as submitted gives the capture's. With mirrors the late pages
+/// are copied again or fixed (capture_late_at_replay: only with mirrors); a tail's copy (gpu_buffer_read) instead leaves
+/// a range alone while a GPU write to it is newer than this. The captures in the queue were made after the last one taken
+/// from it (the submits queue their captures in the order they make them), so with no less done; one made and taken at once
+/// (memory_capture_now) counts while it is kept. Read at the last take, so never ahead. No captures: no such copy
+uint64_t memory_captures_done() { return capture_on() ? cap_done_floor.load(std::memory_order_relaxed) : UINT64_MAX; }
 /// (longshot) A capture made and taken at once, for a submission going on from a wait the CPU's signal met
 /// (vk_replay.cpp resume_queue): the CPU's writes up to that signal, which the console's GPU reads after its wait
 bool memory_capture_now(uint64_t value, uint64_t completed) {

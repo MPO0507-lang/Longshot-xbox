@@ -337,7 +337,9 @@ BufferRef stream_read(uint64_t gpu, uint64_t n);   // vk_draw.cpp: guest memory 
 /// memory_tail_in_place_part: the newest part of a tail that touched guest memory in place after all (skip_tail_wait: the
 /// whole frame waited for). memory_tail_global: a draw or dispatch whose program follows pointers through the guest page
 /// table (stores: it writes through them). memory_tail_unfinished: the submission stopped at a wait, the rest of its tail
-/// comes later. memory_tail_stores: the bindings written from here on are the stream's own uniform updates (on), no more (off)
+/// comes later. memory_tail_writer: a draw or dispatch whose program writes a binding (told before any of its bindings is
+/// made). memory_tail_ub_flush: a part's uniform updates are written into guest memory (vk_replay.cpp flush_ub_updates).
+/// memory_captures_done: the GPU's progress every capture a read as submitted may be served from was made at or after
 bool memory_tail_uma();
 void memory_tail_begin();
 void memory_tail_end();
@@ -346,7 +348,9 @@ inline bool memory_tail_on() { return mem_tail_on.load(std::memory_order_relaxed
 uint64_t memory_tail_in_place_part();
 void memory_tail_global(bool stores);
 void memory_tail_unfinished();
-void memory_tail_stores(bool on);
+void memory_tail_writer();
+void memory_tail_ub_flush();
+uint64_t memory_captures_done();
 /// Authored constants in the recording's stream: never recycled until its recording completes.
 /// Fill mapped, then flush memory through binding.offset + binding.size before GPU use.
 struct UniformUpload {

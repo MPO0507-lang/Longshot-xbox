@@ -145,7 +145,7 @@ bool env_on(const char*) { return false; }
 struct GprofSpan { int items = 0; uint64_t bytes = 0; GprofSpan(VkCommandBuffer, const char*) {} };
 constexpr uint32_t kRbWriterUb = 0x10000;
 void memory_writer_note(uint32_t, uint64_t) {}
-void memory_tail_stores(bool) {}   // (RX_VK_SKIP_TAIL_UMA: tests/test_skip_tail_uma.py)
+void memory_tail_ub_flush() {}   // (RX_VK_SKIP_TAIL_UMA: tests/test_skip_tail_uma.py)
 @@UBUPDATE@@
 std::deque<UbUpdate> ub_updates;
 size_t ub_first_of_recording = 0;

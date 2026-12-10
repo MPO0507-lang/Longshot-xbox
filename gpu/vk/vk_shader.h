@@ -81,6 +81,7 @@ struct Program {
     bool uses_render_area = false;
     bool uses_push = true;   // (a stage reads the push constants: render area or rescaling)
     uint8_t global_mem = 0;   // (longshot, RX_VK_SKIP_TAIL_UMA) 1: a stage follows pointers through the guest page table; 2: one stores through them
+    bool writes_bound = false;   // (longshot, RX_VK_SKIP_TAIL_UMA) a stage writes a storage buffer or a texel buffer it binds
     bool mesh = false;              // task / mesh stages (VK_EXT_mesh_shader)
     std::shared_ptr<const program_hooks::Curve> curve;   // (longshot) a mod's CURVE hook it takes (vk_shader.cpp curve_for; in its key)
     // its fragment module has global illumination's term (vk_rt.h gi_patch_fragment): its layout has a set 1

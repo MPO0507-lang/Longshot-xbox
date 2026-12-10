@@ -375,6 +375,7 @@ VkDescriptorBufferInfo miss_binding(uint64_t prog) {
 /// one comparison. With RX_VK_GP_TABLE set, every binding is looked at, the check of that rule: written ones are where it failed.
 /// Counted by what it took, and the programs whose bindings could not be covered or conflicted named, the first ten
 std::atomic<uint64_t> gp_cover_count[5]{};   // (TableCover: held, written, conflict, outside, copy)
+bool stream_owns(VkBuffer b);   // (below, with the recordings' streams)
 void gp_table_cover(uint64_t prog, const Stage& st, uint64_t base, uint64_t n, const BufferRef& b) {
     static const bool every = [] {   // (RX_VK_GP_TABLE set: every binding looked at, the rule above checked)
         const char* e = getenv("RX_VK_GP_TABLE");
@@ -385,7 +386,9 @@ void gp_table_cover(uint64_t prog, const Stage& st, uint64_t base, uint64_t n, c
     // (what the binding reads: its buffer's device address, the pool's or its mirror's; 0 for one without, a copy)
     VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
     da.buffer = b.buffer;
-    const VkDeviceAddress at = vkGetBufferDeviceAddress(dev.device, &da);
+    // (RX_VK_SKIP_TAIL_UMA: a tail's copy is in the recording's stream, a buffer made with no device address to ask for
+    // (kStreamUse). None comes here while tail_program gives such a program's tail up first; were one to, it is a copy)
+    const VkDeviceAddress at = stream_owns(b.buffer) ? 0 : vkGetBufferDeviceAddress(dev.device, &da);
     const uint64_t address = at ? at + b.offset : 0;
     const TableCover c = memory_table_cover(base, n, address);
     gp_cover_count[(int)c].fetch_add(1, std::memory_order_relaxed);
@@ -808,6 +811,10 @@ std::atomic<uint64_t> pools_extra{0};   // (descriptor pools made because a reco
 std::atomic<uint64_t> pools_grown{0};   // (slots whose pool was made whole after one ran out: pool_shift_first)
 std::deque<RecordingRes> res;   // (a deque: a recording thread keeps its own in place while another is added)
 thread_local RecordingRes* cur = nullptr;
+/// Whether b is a stream of the recording being made (gp_table_cover: a binding there is a copy)
+bool stream_owns(VkBuffer b) {
+    return cur && std::any_of(cur->streams.begin(), cur->streams.end(), [b](const RecordingRes::Stream& s) { return s.buffer == b; });
+}
 
 // (longshot) A slot's pool starts at half the size below (shift 1) and is made at the whole size (shift 0) from the recording after one
 // that ran out of it: a recording took at most 289 sets and 13,015 sampled images of the 8,192 and 32,768 (Castle Town and Hyrule
@@ -1110,6 +1117,10 @@ void ensure_layout(Program& p) {
     for (const Stage& st : p.stages)   // (RX_VK_SKIP_TAIL_UMA: push_constants tells vk_memory.cpp of each such draw and dispatch)
         p.global_mem |= (st.info.uses_global_memory || st.info.stores_global_memory ? 1 : 0) | (st.info.stores_global_memory ? 2 : 0);
     if (p.fallback) p.global_mem |= 1;   // (the mesh fallback's compute stages read the game's memory by its addresses)
+    for (const Stage& st : p.stages) {   // (RX_VK_SKIP_TAIL_UMA, tail_program: a binding of it may be written through)
+        const auto written = [](const auto& ds) { return std::any_of(ds.begin(), ds.end(), [](const auto& d) { return d.is_written; }); };
+        p.writes_bound |= written(st.info.storage_buffers_descriptors) || written(st.info.image_buffer_descriptors);
+    }
     for (const Stage& st : p.stages) p.uses_push |= (st.vk_stage & VK_SHADER_STAGE_TASK_BIT_EXT) != 0;   // (its first workgroup)
     if (p.fallback) p.uses_push = true;   // (its records' and payloads' addresses)
     std::atomic_thread_fence(std::memory_order_release);   // (the layout last: a thread that sees it sees the rest)
@@ -5733,10 +5744,20 @@ bool program_ubo_delta_safe(const Program& p) {
     return true;
 }
 
+/// (longshot, RX_VK_SKIP_TAIL_UMA) A draw's or a dispatch's program, before any of its bindings is made. One that follows
+/// pointers through the guest page table, or writes a binding, gives a frame's tail up here, so that none of its bindings
+/// is a copy in the stream: a read-only one made first would be one the page table's cover is asked a device address for
+/// (gp_table_cover), or a copy of a range the same draw writes through another binding. Told of a storing program in a
+/// tail or not: the next tail waits for it (memory_tail_begin)
+inline void tail_program(const Program& p) {
+    if (p.global_mem) memory_tail_global((p.global_mem & 2) != 0);
+    if (p.writes_bound && memory_tail_on()) [[unlikely]] memory_tail_writer();
+}
 void build_descriptors(const NvnState& s, const Program& p) {
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("build_descriptors");
 #endif
+    tail_program(p);   // (first: fast_read_bind and uniform_range below copy while a tail is on)
     // (longshot) the thread's writer asked for once: each dw() is a thread-local lookup, a call in a shared library, and a
     // build made dozens of them
     const UbReadsScope ub_reads;   // (the uniform copies' reads made together when the build is over: ub_read_batch_mode)
@@ -7641,7 +7662,8 @@ void push_constants(VkCommandBuffer cmd, const Program& p, const Targets* at, ui
         if (at && p.uses_push)
             for (const Stage& st : p.stages) follows |= st.info.uses_global_memory;
         frame_overlap_op(follows);
-        // (RX_VK_SKIP_TAIL_UMA: what such a program reads has no binding a tail could copy, what it stores no range)
+        // (RX_VK_SKIP_TAIL_UMA: what such a program reads has no binding a tail could copy, what it stores no range. Here too,
+        // after build_descriptors' tail_program: a draw whose descriptors stand builds none, and a store is noted at each)
         if (p.global_mem) memory_tail_global((p.global_mem & 2) != 0);
     }
     if (!p.uses_push) return;   // (most programs read none: a push a draw was ~5% of the replay's commands)

@@ -22,11 +22,12 @@ enum Why : int {
     kGpuWritten,    // a range a GPU write is pending for: guest memory does not have those bytes yet
     kTexUpload,     // a texture or a texel buffer read from the pool itself (gpu_buffer)
     kOverBudget,    // more than kBudget copied in one tail
+    kUbFlush,       // a part of the tail writes its uniform updates into guest memory: GPU copies the limiter must wait for
     kOther,         // any other read in place: a binding not known to be read only, no room in the stream
     kWhys,
 };
 inline constexpr const char* kWhyNames[kWhys] = {"global_mem",  "global_store",    "ssbo_write", "gpu_written",
-                                                 "tex_upload", "budget_exceeded", "other"};
+                                                 "tex_upload", "budget_exceeded", "ub_flush",   "other"};
 
 /// The most one tail copies (a tail measured small: the HUD's uniforms and vertices). Past it the frame is given up
 inline constexpr uint64_t kBudget = 8ull << 20;

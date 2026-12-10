@@ -2074,11 +2074,9 @@ void flush_ub_updates(VkCommandBuffer cmd) {
     memory_writer_note(kRbWriterUb, 0);   // (RX_VK_LOG_RB_WRITERS: what these write is the uniform updates')
     GprofSpan gp(cmd, "ubupd (the stream's uniform updates -> guest memory, with its barriers)");
     gp.items = (int)(ub_updates.size() - ub_first_of_recording);
-    // (RX_VK_SKIP_TAIL_UMA: bytes of the command list stored, nothing read of guest memory: a tail's own do not give its frame up)
-    const struct TailStores {
-        TailStores() { memory_tail_stores(true); }
-        ~TailStores() { memory_tail_stores(false); }
-    } tail_stores;
+    // (RX_VK_SKIP_TAIL_UMA: GPU copies into guest memory, run at the tail's end: the limiter's wait up to the upscale would be
+    // over before them, and the game's next frame's bytes in that range overwritten by them. Such a tail gives its frame up)
+    memory_tail_ub_flush();
     UbBatch batch;
     for (size_t i = ub_first_of_recording; i < ub_updates.size(); i++) {
         uint64_t gpu = ub_updates[i].dst, n = ub_updates[i].bytes.size();
@@ -11231,7 +11229,8 @@ int skip_tail_wait(uint64_t f, uint64_t timeout_ns) {
     uint64_t part = 0;   // (2: the part before f's upscale; none once f's present is replayed, or a later value recorded, without it)
     uint64_t before = 0;   // (the frame before's part)
     // (RX_VK_SKIP_TAIL_UMA, no VRAM mirrors: the tail's reads are copies the replay makes as it records them, so the tail is
-    // recorded whole, up to f's present, before the game goes on to write what they are copied from)
+    // recorded whole, up to f's present, before the game goes on to write what they are copied from. A later value recorded
+    // is no end of f where its part is known: a frame may be several submits before its one present, which is waited for)
     const bool uma = memory_tail_uma();
     for (;;) {
         std::unique_lock mk(rec_map_mu);
@@ -11247,7 +11246,7 @@ int skip_tail_wait(uint64_t f, uint64_t timeout_ns) {
         }
         const bool presented = skip_tail_presented.load(std::memory_order_acquire) >= f;
         if (part && (!uma || presented)) break;
-        if (presented || (!value_rec.empty() && value_rec.rbegin()->first > f))
+        if (!part && (presented || (!value_rec.empty() && value_rec.rbegin()->first > f)))
             return no_point++, -1;
         if (!timeout_ns) return 0;
         const auto t = std::chrono::steady_clock::now();

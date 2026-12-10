@@ -1,7 +1,7 @@
 """Skip Upscaler Wait with no VRAM mirrors (RX_VK_SKIP_TAIL_UMA; no game/GPU required): on a device whose buffer pools have
 no mirror (the Steam Deck, AMD's APUs) the GPU reads the game's memory itself, so the frame limiter may let the game on
 before the frame before's tail is done only when that tail reads copies. The rule (gpu/vk/skip_tail_uma.h), the tail's
-state and gpu_buffer_read (gpu/vk/vk_memory.cpp), fast_read_bind (gpu/vk/vk_draw.cpp) and skip_tail_on,
+state and gpu_buffer_read (gpu/vk/vk_memory.cpp), fast_read_bind and tail_program (gpu/vk/vk_draw.cpp) and skip_tail_on,
 skip_tail_before_dispatch and skip_tail_wait (gpu/vk/vk_replay.cpp) are cut from the source and compiled together with
 stand-ins for the pools, the recording's stream and the replay's state; one process a device case, as the renderer decides
 once what the device can.
@@ -15,12 +15,19 @@ What is checked:
    mapped into no pool gives the frame up, one mapped for less than the range is not bound, as everywhere;
  - in a tail (from the part that begins at the upscale to the frame's present) a binding the GPU only reads is a copy in
    the recording's stream, holding the bytes as they were, is no read in place (memory_in_place_part stands), and the
-   limiter's wait ends at the part before the upscale, once the frame's present is recorded;
+   limiter's wait ends at the part before the upscale, once the frame's present is recorded: with the part known a later
+   submit recorded before that present is no end of the frame, the present is still waited for;
  - whatever touches guest memory in place in a tail gives the frame up (the wait: -1, the old one): a program following
    pointers through the guest page table, one storing through it that the GPU has not run, a written binding, a read of a
    range a GPU write is pending for, a texture read from the pool, more than the budget, no room in the stream, a range no
-   pool holds, a binding not known to be read only, a submission stopped at a wait; and what is bound after it is the pool;
- - the stream's own uniform updates do not give the frame up; the range they write is not copied by a later part;
+   pool holds, a binding not known to be read only, a submission stopped at a wait, a part's uniform updates written into
+   guest memory (ub_flush: GPU copies the wait up to the upscale would not cover); and what is bound after it is the pool;
+ - a program that follows pointers through the page table or writes a binding gives the tail up before any of its
+   bindings is made (tail_program, build_descriptors' first step): none of them is a copy, and no copy's buffer is asked
+   for a device address (gp_table_cover); a storing program is noted outside a tail too;
+ - a GPU write done on the GPU still keeps its range, and a storing program every range, from a tail's copies while a
+   capture made before it was done may serve the read (memory_captures_done): the capture's page has the bytes from
+   before the write; the range the uniform updates write is kept from the next tails' copies the same way;
  - after the present the bindings are the pool's again, with no copy, and the next frame's reads in place do not take the
    wait from the frame before;
  - the log line every 600th and 3000th tail names every reason;
@@ -91,6 +98,9 @@ static std::vector<uint8_t> guest_mem(1u << 20), stream_mem;
 static bool stream_full = false;
 static int stream_reads = 0;
 uint64_t mem_rec_value = 0, mem_completed = 0;
+// (vk_memory.cpp memory_captures_done: the GPU's progress when the oldest capture a read may be served from was made)
+static uint64_t caps_done = UINT64_MAX;
+uint64_t memory_captures_done() { return caps_done; }
 // (a virtual pool's addresses, from 1 TB: VIRT is mapped into the small pool, VIRT_OUT to guest memory no pool holds)
 static const uint64_t VIRT = (1ull << 40) + 0x5000, VIRT_AT = POOL_LO + 0x40000, VIRT_OUT = (1ull << 40) + 0x900000,
                       VIRT_OUT_AT = 0x20000000ull, VIRT_N = 0x1000;
@@ -173,6 +183,8 @@ static BufferRef gpu_buffer_bind_with_span(uint64_t gpu, uint64_t size, ReadSpan
 static uint64_t ubo_ssbo_fast_checks, ubo_ssbo_fast_hits, ubo_ssbo_fast_misses, ubo_ssbo_fast_mismatches;
 static void ubo_ssbo_fast_log_summary_if_due() {}
 /* FAST */
+struct Program { uint8_t global_mem = 0; bool writes_bound = false; };   // (vk_shader.h: what ensure_layout says of its stages)
+/* PROGRAM */
 // ---- vk_replay.cpp's side: the recording's parts, the frames' values, the render thread's queue, the GPU ----
 /* BEFORE_DRAW */
 struct Prog { uint64_t serial = 0; struct { uint64_t data = 0; } sd[1]; };
@@ -258,6 +270,8 @@ static int frame_wait(const std::function<void()>& tail, const std::function<voi
     return skip_tail_wait(next_value, 0);
 }
 static int64_t why(int w) { return st_tail_why[w].load(); }
+/// flush_ub_updates with an update of n bytes at gpu (main() reads the order from the source): told, then bound written
+static void ub_flush(uint64_t gpu, uint64_t n) { memory_tail_ub_flush(), (void)gpu_buffer_bind(gpu, n, true); }
 
 static int run_uma() {
     CHECK(skip_tail_on() && memory_tail_uma(), "no mirrors, uniform updates at each part's end, a part may end before a dispatch: on");
@@ -303,17 +317,20 @@ static int run_uma() {
     CHECK(r.buffer == POOL && fast.buffer == POOL && stream_reads == reads, "after the present the bindings are the pool's again, no copy");
     CHECK(memory_in_place_part() == part_no && part_no > part, "the next frame's head reads in place");
     CHECK(skip_tail_wait(5, 0) == 1, "which does not take the wait from the frame before");
-    // that frame's tail: the stream's own uniform updates do not give it up
+    // that frame's tail: a part's uniform updates written into guest memory (flush_ub_updates) give it up
     upscale();
-    memory_tail_stores(true);
-    (void)gpu_buffer_bind(U, 64, true);
-    memory_tail_stores(false);
-    CHECK(memory_tail_on(), "the stream's uniform updates written in the tail: the tail goes on");
+    ub_flush(U, 64);
+    CHECK(!memory_tail_on() && why(skip_tail_uma::kUbFlush) == 1 && why(skip_tail_uma::kSsboWrite) == 0,
+          "a part's uniform updates written in the tail: the tail is given up, ub_flush");
     present();
     gpu_done = part_no;
-    CHECK(skip_tail_wait(6, 0) == 1, "and its frame is waited for up to its upscale (1)");
-    mem_completed = 6;   // (the GPU has done it: the updates' bytes are in guest memory)
-    CHECK(st_tail_clean.load() == 2, "two tails read copies alone");
+    CHECK(skip_tail_wait(6, 0) == -1, "and the limiter waits for the whole frame (-1): the GPU copies run at the tail's end");
+    CHECK(st_tail_clean.load() == 1, "one tail read copies alone");
+    CHECK(frame_wait([&] { r = gpu_buffer_read(U, 64); }) == -1 && r.buffer == POOL && why(skip_tail_uma::kGpuWritten) == 1,
+          "the range they write is kept from the next tail's copies until the GPU has done them: in place, gpu_written");
+    mem_completed = next_value;
+    ub_flush(U, 64);   // (outside a tail: the head's own, at its part's end)
+    CHECK(why(skip_tail_uma::kUbFlush) == 1, "uniform updates written outside a tail give nothing up");
 
     // each thing that touches guest memory in place in a tail: the whole frame
     mem_completed = next_value;
@@ -354,21 +371,28 @@ static int run_uma() {
     // a range the GPU has yet to write: guest memory does not have those bytes
     mem_completed = next_value;
     CHECK(frame_wait([&] { after = gpu_buffer_read(W, 256); }, [] { (void)gpu_buffer_bind(W, 256, true); }) == -1 && after.buffer == POOL &&
-              why(skip_tail_uma::kGpuWritten) == 1,
+              why(skip_tail_uma::kGpuWritten) == 2,
           "a read of a range the frame's own GPU work writes: bound in place, the whole frame (-1), gpu_written");
-    CHECK(frame_wait([&] { after = gpu_buffer_read(W + 128, 16); }) == -1 && after.buffer == POOL && why(skip_tail_uma::kGpuWritten) == 2,
+    CHECK(frame_wait([&] { after = gpu_buffer_read(W + 128, 16); }) == -1 && after.buffer == POOL && why(skip_tail_uma::kGpuWritten) == 3,
           "nor one the frame before's writes, not done on the GPU");
     mem_completed = next_value;
     CHECK(frame_wait([&] { after = gpu_buffer_read(W, 256); }) == 1 && after.buffer == STREAM,
           "the writers done on the GPU: the range is copied again, the frame waited for up to its upscale (1)");
+    // a write done on the GPU that a capture a read is served from was made before: the capture's page has the old bytes
     mem_completed = next_value;
-    CHECK(frame_wait([&] {
-              VkCommandBuffer c = 0;
-              memory_tail_stores(true), (void)gpu_buffer_bind(U, 64, true), memory_tail_stores(false);   // (a part's end)
-              split_part(c);
-              after = gpu_buffer_read(U, 64);
-          }) == -1 && after.buffer == POOL && why(skip_tail_uma::kGpuWritten) == 3,
-          "a range the tail's own uniform updates write is not copied by its next part: in place, the whole frame (-1)");
+    CHECK(frame_wait([] {}, [] { (void)gpu_buffer_bind(W, 256, true); }) == 1, "a frame whose head writes a range the tail does not read (1)");
+    mem_completed = next_value, caps_done = next_value - 1;
+    CHECK(frame_wait([&] { after = gpu_buffer_read(W, 256); }) == -1 && after.buffer == POOL && why(skip_tail_uma::kGpuWritten) == 4,
+          "the write done on the GPU, a kept capture made before it was: the range is not copied, the whole frame (-1), gpu_written");
+    CHECK(frame_wait([&] { after = gpu_buffer_read(X, 256); }) == 1 && after.buffer == STREAM, "a range no GPU write touched is copied all the same (1)");
+    for (int i = 0; i < 5000; i++) memory_tail_write_note(BIG_LO + i * 0x2000ull, 16);   // (past 4096: the done ones are let go)
+    CHECK(frame_wait([&] { after = gpu_buffer_read(W, 256); }) == -1 && after.buffer == POOL && why(skip_tail_uma::kGpuWritten) == 5,
+          "nor is the write let go while that capture is kept");
+    caps_done = next_value;   // (every capture kept or to come was made with the write done: its bytes are in their pages)
+    mem_completed = next_value;
+    CHECK(frame_wait([&] { after = gpu_buffer_read(W, 256); }) == 1 && after.buffer == STREAM,
+          "every capture made since the write was done: the range is copied again (1)");
+    caps_done = UINT64_MAX;
     // a program that stores through the page table: no range to keep from a copy
     mem_completed = next_value;
     CHECK(frame_wait([&] { after = gpu_buffer_read(X, 256); }, [] { memory_tail_global(true); }) == -1 && after.buffer == POOL &&
@@ -376,8 +400,29 @@ static int run_uma() {
           "a program of the frame stores through the page table: nothing is copied, the whole frame (-1), global_store");
     CHECK(frame_wait([&] { after = gpu_buffer_read(X, 256); }) == -1 && after.buffer == POOL && why(skip_tail_uma::kGlobalStore) == 2,
           "nor while the frame before's is not done on the GPU");
+    mem_completed = next_value, caps_done = next_value - 2;
+    CHECK(frame_wait([&] { after = gpu_buffer_read(X, 256); }) == -1 && after.buffer == POOL && why(skip_tail_uma::kGlobalStore) == 3,
+          "nor, done on the GPU, while a kept capture was made before it was: its stores may be missing from any page of it");
+    mem_completed = next_value, caps_done = UINT64_MAX;
+    CHECK(frame_wait([&] { after = gpu_buffer_read(X, 256); }) == 1 && after.buffer == STREAM, "done on the GPU, the captures made since: copies again (1)");
+    // a draw's or a dispatch's program, told before any of its bindings is made (build_descriptors' first step)
+    Program prog;
+    int reads_before = 0;
+    const auto built = [&] { reads_before = stream_reads, tail_program(prog), after = gpu_buffer_read(X, 256); };   // (its first binding)
     mem_completed = next_value;
-    CHECK(frame_wait([&] { after = gpu_buffer_read(X, 256); }) == 1 && after.buffer == STREAM, "done on the GPU: copies again (1)");
+    CHECK(frame_wait(built) == 1 && after.buffer == STREAM, "a program that only reads its bindings: copies (1)");
+    mem_completed = next_value, prog = {1, false};
+    CHECK(frame_wait(built) == -1 && after.buffer == POOL && stream_reads == reads_before && why(skip_tail_uma::kGlobalMem) == 2,
+          "a program following pointers through the page table: given up before its first binding, none a copy (-1), global_mem");
+    mem_completed = next_value, prog = {0, true};
+    CHECK(frame_wait(built) == -1 && after.buffer == POOL && stream_reads == reads_before && why(skip_tail_uma::kSsboWrite) == 2,
+          "a program that writes a binding: given up before its read-only bindings are made, none a copy (-1), ssbo_write");
+    mem_completed = next_value, prog = {3, false};
+    frame(++next_value), tail_program(prog), present();   // (a frame with no upscale: no tail)
+    prog = {};
+    CHECK(why(skip_tail_uma::kGlobalStore) == 3 && why(skip_tail_uma::kSsboWrite) == 2, "a storing program outside a tail gives nothing up");
+    CHECK(frame_wait(built) == -1 && after.buffer == POOL && why(skip_tail_uma::kGlobalStore) == 4,
+          "but is noted: the next frame's tail copies nothing while it is not done on the GPU (-1), global_store");
     // a virtual pool's address: the pool is the one holding the guest address the host maps it to
     mem_completed = next_value;
     fill(VIRT_AT, 256, 0xDD);
@@ -398,10 +443,19 @@ static int run_uma() {
     frame(++next_value);
     upscale();
     gpu_done = part_no;
+    value_rec[next_value + 1] = part_no + 1;   // (the frame's next submit, recorded before its present: several a frame)
+    CHECK(skip_tail_wait(next_value, 0) == 0, "the upscale's part known, a later submit recorded, the present not: not yet (0), not given up");
+    CHECK(skip_tail_wait(next_value, 3000000ull) == -1, "no present before the time is out: as before (-1)");
+    present();
+    CHECK(skip_tail_wait(next_value, 0) == 1 && skip_tail_wait(next_value, kLong) == 1,
+          "then its present: the frame waited for up to its upscale (1)");
+    mem_completed = next_value;
+    frame(++next_value);   // (a frame with no upscale: no part of it)
     value_rec[next_value + 1] = part_no + 1;
-    CHECK(skip_tail_wait(next_value, 0) == -1, "a later frame recorded and this one's present not: the whole frame (-1)");
+    CHECK(skip_tail_wait(next_value, 0) == -1, "no part of the frame and a later value recorded: the whole frame (-1)");
     value_rec.clear();
     present();
+    CHECK(skip_tail_wait(next_value, 0) == -1, "presented with no upscale: the whole frame (-1)");
     // the log line: every reason by its name
     mem_completed = next_value;
     last_log.clear();
@@ -474,10 +528,22 @@ MUST_FAIL = (
     ("global_mem_unnoted", "    tail_fall(stores ? skip_tail_uma::kGlobalStore : skip_tail_uma::kGlobalMem);\n", "", 0),
     ("read_span_in_tail", "    if (memory_tail_on()) [[unlikely]] return gpu_buffer_read(addr, size);\n", "", 0),
     ("written_unnoted", "    tail_fall(skip_tail_uma::kSsboWrite);\n", "", 0),
-    ("stream_stores_give_up", "    if (tail_stores) return;   // (the stream's own uniform updates", "    // (the stream's own uniform updates", 0),
+    ("uniform_updates_uncounted", "void memory_tail_ub_flush() { tail_fall(skip_tail_uma::kUbFlush); }", "void memory_tail_ub_flush() {}", 0),
+    ("capture_made_before_the_write_trusted", "uint64_t tail_done() { return std::min(mem_completed, memory_captures_done()); }",
+     "uint64_t tail_done() { return mem_completed; }", 0),
+    ("done_write_let_go_under_an_old_capture", "[done = tail_done()](const TailWrite& w) { return w.value <= done; }",
+     "[done = mem_completed](const TailWrite& w) { return w.value <= done; }", 0),
+    ("pointer_store_trusted_to_an_old_capture", "    if (tail_store_value > tail_done()) tail_fall(skip_tail_uma::kGlobalStore);\n",
+     "    if (tail_store_value > mem_completed) tail_fall(skip_tail_uma::kGlobalStore);\n", 0),
+    ("writing_program_binds_first", "    if (p.writes_bound && memory_tail_on()) [[unlikely]] memory_tail_writer();\n", "", 0),
+    ("pointer_program_binds_first", "    if (p.global_mem) memory_tail_global((p.global_mem & 2) != 0);\n", "", 0),
+    ("store_noted_in_a_tail_only", "    if (stores) tail_store_value = mem_rec_value;\n",
+     "    if (stores && memory_tail_on()) tail_store_value = mem_rec_value;\n", 0),
+    ("later_submit_ends_the_frame", "if (!part && (presented || (!value_rec.empty() && value_rec.rbegin()->first > f)))",
+     "if (presented || (!value_rec.empty() && value_rec.rbegin()->first > f))", 0),
     ("in_place_unnoted", "    tail_fall(skip_tail_uma::kOther);   // (whatever reads in place", "    // (whatever reads in place", 0),
     ("pending_write_copied", "    if (write_pending) return kGpuWritten;\n", "", 0),
-    ("pointer_store_ignored", "    if (tail_store_value > mem_completed) tail_fall(skip_tail_uma::kGlobalStore);\n", "", 0),
+    ("pointer_store_ignored", "    if (tail_store_value > tail_done()) tail_fall(skip_tail_uma::kGlobalStore);\n", "", 0),
     ("budget_ignored", "    if (n > kBudget || copied > kBudget - n) return kOverBudget;\n", "", 0),
     ("copy_kept_past_its_recording", "kept.size == size && kept.part == part", "kept.size == size", 0),
     ("present_not_awaited", "if (part && (!uma || presented)) break;", "if (part) break;", 0),
@@ -504,9 +570,30 @@ def wiring(replay, memory, draw):
     stop = submit[submit.index("if (stop) {"):]
     need(stop.index("memory_tail_unfinished();") < stop.index("q.waiting = true;"), "a submission stopped at a wait does not give its tail up")
     flush = block(replay, "void flush_ub_updates(VkCommandBuffer cmd) {")
-    need("TailStores() { memory_tail_stores(true); }" in flush and "~TailStores() { memory_tail_stores(false); }" in flush and
-         flush.index("} tail_stores;") < flush.index("gpu_piece_bind("), "the uniform updates' writes are not said to be the stream's own")
-    need(replay.count("memory_tail_stores(") == 2, "something other than the uniform updates' writes is let through a tail")
+    need(flush.index("if (ub_first_of_recording >= ub_updates.size()) return;") < flush.index("memory_tail_ub_flush();") <
+         flush.index("gpu_piece_bind("), "a part's uniform updates are not told to the tail before they are bound, or one with none is")
+    piece = block(replay, "BufferRef gpu_piece_bind(uint64_t gpu, uint64_t& n) {")
+    need("gpu_buffer_bind(gpu, n, true)" in piece, "the uniform updates' range is not bound written: not kept from the next tails' copies")
+    need("tail_stores" not in replay + memory and "memory_tail_stores" not in replay + memory + draw,
+         "a write is let through a tail again: the limiter's wait up to the upscale does not cover it")
+    make = block(memory, "std::unique_ptr<Capture> capture_make() {")
+    need(make.index("c->made_done = memory_tail_uma() ? vk_timeline_completed() : 0;") < make.index("capture_scan(mirrored, &pages)"),
+         "a capture does not read the GPU's progress before its pages are collected and copied")
+    take = block(memory, "bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed) {")
+    floor = "for (const auto& [gen, b] : cap_bufs) done = std::min(done, b.made_done);"
+    need("CapBuf b{value, c->buffer, c->alloc, c->bsize, c->map, 0, c->made_done};" in take and
+         take.index("cap_bufs.emplace(g, b);") < take.index("uint64_t done = cap_queue_done;") < take.index(floor) <
+         take.index("cap_done_floor.store(done, std::memory_order_relaxed);"),
+         "a take does not keep the least GPU progress of the kept captures and the queue's, the one it kept among them")
+    taken = block(memory, "bool memory_take_capture(uint64_t value, uint64_t completed) {")
+    need(taken.index("if (c) cap_queue_done = c->made_done;") < taken.index("return take_capture(std::move(c), value, completed);"),
+         "the queue's captures' GPU progress is not kept as they are taken")
+    need("cap_queue_done" not in block(memory, "bool memory_capture_now(uint64_t value, uint64_t completed) {"),
+         "a capture made and taken at once counts for the queue's older ones")
+    need("uint64_t memory_captures_done() { return capture_on() ? cap_done_floor.load(std::memory_order_relaxed) : UINT64_MAX; }" in memory,
+         "memory_captures_done is not the takes' floor")
+    late = block(memory, "void capture_late_at_replay(Capture& c) {")
+    need("!mirror_on()" in late, "the late pages are found at the replay with no mirrors now: look at tail_done's bound again")
     bind = block(memory, "BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {")
     need(bind.index("if (written) tail_gpu_write(guest, size);") < bind.index("bind_memo_hit("),
          "gpu_buffer_bind does not tell the tail of a written binding before anything is bound")
@@ -548,6 +635,16 @@ def wiring(replay, memory, draw):
     need("e.bind_stamp = memory_tail_on() ? ~cur_bind_stamp : cur_bind_stamp;" in
          block(draw, "void update_ubo_descriptors(const NvnState& s, const Program& p, std::vector<uint32_t>& dirty_writes) {"),
          "the uniform descriptors' skip keeps a tail's copy")
+    need(built.index("tail_program(p);") < min(built.index("UbReadsScope"), built.index("uniform_range("), built.index("fast_read_bind("),
+                                              built.index("gpu_buffer_bind("), built.index("gp_table_cover(")),
+         "build_descriptors makes a binding before the tail hears of the program: a copy a writing or pointer-following program reads")
+    need("p.writes_bound |= written(st.info.storage_buffers_descriptors) || written(st.info.image_buffer_descriptors);" in
+         block(draw, "void ensure_layout(Program& p) {"), "a program's written storage and texel buffers are not what writes_bound says")
+    cover = block(draw, "void gp_table_cover(uint64_t prog, const Stage& st, uint64_t base, uint64_t n, const BufferRef& b) {")
+    need("stream_owns(b.buffer) ? 0 : vkGetBufferDeviceAddress(dev.device, &da);" in cover and cover.count("vkGetBufferDeviceAddress(") == 1,
+         "gp_table_cover asks a stream's buffer, made with no device address, for one")
+    need("std::any_of(cur->streams.begin(), cur->streams.end()" in block(draw, "bool stream_owns(VkBuffer b) {"),
+         "stream_owns does not look at the recording's streams")
     push = block(draw, "void push_constants(VkCommandBuffer cmd, const Program& p, const Targets* at, uint32_t fallback_first = 0) {")
     need(push.index("if (p.global_mem) memory_tail_global((p.global_mem & 2) != 0);") < push.index("if (!p.uses_push) return;"),
          "a draw or dispatch of a program following pointers through the page table is not told to the tail")
@@ -575,6 +672,7 @@ def main():
            .replace("/* BIND_SLOT */", block(memory, "uint32_t bind_slot(uint64_t guest, uint64_t size) {"))
            .replace("/* READ */", block(memory, "BufferRef gpu_buffer_read(uint64_t gpu, uint64_t size) {"))
            .replace("/* FAST */", block(draw, "[[gnu::always_inline]] inline BufferRef fast_read_bind(uint64_t addr, uint64_t size) {"))
+           .replace("/* PROGRAM */", block(draw, "inline void tail_program(const Program& p) {"))
            .replace("/* BEFORE_DRAW */", block(replay, "bool part_ends_before_draw() {"))
            .replace("/* NOTE */", between(replay, "std::mutex skip_tail_mu;", "void split_part(VkCommandBuffer& cmd) {"))
            .replace("/* ON */", block(replay, "bool skip_tail_on() {") + "\n" + block(replay, "void skip_tail_note_upscale(uint64_t serial, uint64_t code) {"))
