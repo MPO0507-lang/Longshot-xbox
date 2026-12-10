@@ -573,17 +573,17 @@ impl Spawner {
     }
 
     /// Whether the actor is still the one made for the request and alive: its number and file name the ones noted at
-    /// the take (a removed actor's memory may hold another), its state made (3) or in the map (4). Checked before
-    /// every later access and before the delete: the address alone is never trusted. It is the engine's own
-    /// stale-handle test (an id that must still match, and a state not 7 to 11, being torn down), made on the actor
-    /// itself, as the take hands over the actor and no link: only the two live states pass.
+    /// the take (a removed actor's memory may hold another), its state a live one: made (3) up to the teardown's
+    /// first (7), so in the map (4) and running on (5, 6) too. Checked before every later access and before the delete:
+    /// the address alone is never trusted. It is the engine's own stale-handle test (an id that must still match, and a
+    /// state not 7 to 11, being torn down), made on the actor itself, as the take hands over the actor and no link.
     fn actor_alive(s: &SpawnSlot, ask: &Ask) -> bool {
         let a = s.actor.load(Ordering::Relaxed);
         if a == 0 || !mapped(a, layout::ACTOR_SIZE) {
             return false;
         }
         let st = layout::ACTOR_STATE.read(a).unwrap_or(0);
-        (st == layout::STATE_MADE || st == layout::STATE_IN_MAP)
+        layout::live_state(st)
             && layout::ACTOR_ID.read(a).unwrap_or(0) == s.actor_id.load(Ordering::Relaxed)
             && text_at(layout::ACTOR_FILE.read(a).unwrap_or(0)) == ask.name()
     }
@@ -815,7 +815,7 @@ impl Spawner {
         let same = mapped(a, layout::ACTOR_SIZE)
             && has_actor_vtable(a)
             && layout::ACTOR_SERIAL.read(a) == Some(serial)
-            && (st == layout::STATE_MADE || st == layout::STATE_IN_MAP);
+            && layout::live_state(st);
         if !same {
             host_sys::log::info("spawn: a despawn's actor is gone or another now: not deleted");
             return self.despawn_done(d, false);

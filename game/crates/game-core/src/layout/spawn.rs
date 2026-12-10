@@ -20,6 +20,15 @@ pub const ACTOR_STATE: Field<u32> = Field::new(0x2c);
 pub const STATE_MADE: u32 = 3;
 /// The state of an actor in the map.
 pub const STATE_IN_MAP: u32 = 4;
+/// The first state of an actor being torn down (7 to 11): from made (3) up to it, the actor is alive. A character
+/// goes on from 4 to the states after it as it runs (5, 6), so "made or in the map" alone lost it.
+pub const STATE_TEARDOWN_FIRST: u32 = 7;
+
+/// Whether an actor in this state is alive: made, in the map, or running on (not yet torn down).
+#[must_use]
+pub const fn live_state(st: u32) -> bool {
+    st >= STATE_MADE && st < STATE_TEARDOWN_FIRST
+}
 /// Its actor file's name: a pointer to the text. (also layout::actors)
 pub const ACTOR_FILE: Field<u64> = Field::new(0x260);
 /// Its second copy of the position (three floats) ...
