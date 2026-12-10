@@ -5,7 +5,7 @@
       "name": "@longshot/campaign-lib",
       "version": "0.1.0",
       "license": "GPL-3.0-or-later",
-      "sha256": "8363a6e55a50b809c76599eefb1c38219ed808bd3bf466356c797bedc75243c4",
+      "sha256": "ffa6ec9ab7dc0d434d62ea49005266a43ef6e49b95be60e9aa1ecff95ab5cafc",
       "files": [
         "dist/battles/bones.d.ts",
         "dist/battles/bones.js",
@@ -80,7 +80,9 @@
     "@longshot/campaign-lib/data/frames": "vendor/@longshot/campaign-lib@0.1.0/dist/data/frames.js",
     "@longshot/campaign-lib/data/ground": "vendor/@longshot/campaign-lib@0.1.0/dist/data/ground.js",
     "@longshot/campaign-lib/data/load": "vendor/@longshot/campaign-lib@0.1.0/dist/data/load.js",
+    "@longshot/campaign-lib/data/mods": "vendor/@longshot/campaign-lib@0.1.0/dist/data/mods.js",
     "@longshot/campaign-lib/data/read": "vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js",
+    "@longshot/campaign-lib/data/siblings": "vendor/@longshot/campaign-lib@0.1.0/dist/data/siblings.js",
     "@longshot/campaign-lib/flags/client": "vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js",
     "@longshot/campaign-lib/hud/client": "vendor/@longshot/campaign-lib@0.1.0/dist/hud/client.js",
     "@longshot/campaign-lib/items/catalog": "vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js",

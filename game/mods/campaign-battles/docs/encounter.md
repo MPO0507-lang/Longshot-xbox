@@ -44,8 +44,10 @@ playthrough's flags. Each foe is the battle's from the moment the game makes it;
 left is made again where it was. The debug page's Start works only while Link is in the arena's map. The HUD shows
 the wave and the foes left (`Wave 1 / 2   2 left`).
 
-Beside it: the flags mod (`requires`, the wins: without it no encounter starts), the maps mod for an arena in a map of
-the campaign's, the items mod for a prize that is an item of the campaign's, the HUD mod for its line.
+Beside it, each optional: the flags mod (`requires`, the wins: without it a win is not kept and an encounter is
+fought again), the maps mod for an arena in a map of the campaign's, the items mod for a prize that is an item of the
+campaign's, the HUD mod for its line. An encounter that names a map of the campaign's, or a tier for a prize, in a
+game without that mod is refused by name as the game starts (the mod's README, "Works alone / with").
 
 **Not yet:** a battle does not shut the arena (the game's room bars are its placements'), nor play music of its own.
 The HUD's line is in English, written in the mod's code (`src/ui.tsx`), not in the campaign's data. The arena's `map`

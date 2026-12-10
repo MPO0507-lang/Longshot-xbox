@@ -9,6 +9,17 @@ export type CampaignMap = {
     readonly data: MapData;
     readonly layout: Layout;
 };
+/** What is laid in the maps and is another mod's: the campaign's pickups (the pickups mod's) and its shelf shops (the
+ *  shops mod's), each read when its mod is in the game and none of it when it is not (../data/siblings.ts). A scene
+ *  that lays one all the same is refused by name as the maps are read (`withPickups`, `withShelves`). What every
+ *  reader of the maps gives `readMaps` and `loadMaps`. */
+export declare function laidIn(read?: (file: string) => string): {
+    readonly pickups: Pickup[];
+    readonly shops: Shop[];
+};
+/** A scene that places an item the items mod makes (a campaign tier, by its game name: a chest's drop, an item lying
+ *  there) asks for the items mod: refused by name when it is not in the game. The game's own items need no mod. */
+export declare function checkTiers(scene: string, layout: Layout): void;
 /** Every map of the campaign, read and its scene laid out (a broken one throws, naming the file); the pickups and the
  *  shelf shops laid in them made what stands there. */
 export declare function readMaps(pickups?: readonly Pickup[], shops?: readonly Shop[]): CampaignMap[];

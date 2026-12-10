@@ -1,0 +1,16 @@
+# A campaign of the tests': an encounter whose prize is a tier of the campaign's (test/siblings.test.ts): it asks for the items mod.
+id = "test/fixture-tier"
+name = "Fixture: a tier for a prize"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-battles >= 0.1.0"]
+
+[campaign]
+title = "Fixture: a tier for a prize"
+
+[game]
+builds = ["*"]

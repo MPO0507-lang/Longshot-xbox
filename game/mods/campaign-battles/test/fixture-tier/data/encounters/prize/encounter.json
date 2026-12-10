@@ -1,0 +1,9 @@
+{
+  "format": "encounter/1",
+  "x-fixture": "Made up for the tests: its prize is a tier of the campaign's items (a lower-case id), which only the items mod makes.",
+  "id": "prize",
+  "name": "The Prize",
+  "arena": { "map": "TestVillage", "at": [0, 0, 0] },
+  "waves": [{ "foes": [{ "enemy": "Enemy_Octorok", "at": [0, 0, 4] }] }],
+  "gives": [{ "rupees": 5 }, { "item": "smith-blade-1" }]
+}
