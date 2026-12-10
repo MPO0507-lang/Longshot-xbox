@@ -73,6 +73,7 @@ export const saleNames = {
  *  content: the talk hides an offer by its hide flag and sets its bought flag once paid for. */
 export function declareSaleFlags(shops: readonly Shop[]): number {
   let n = 0;
+  // (a game shop has no sale of ours: its offers are the game's, changed in place)
   shops.forEach((shop, s) =>
     shop.offers.forEach((_, k) => {
       flag({ id: saleNames.hide(s, k), kind: "bool" });

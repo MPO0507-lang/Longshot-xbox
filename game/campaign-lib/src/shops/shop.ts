@@ -1,6 +1,8 @@
-// The shop structure, "flame.shop/1" (game/mods/campaign-shops/docs/shop.md): a keeper, where the shop is, how it sells (its `way`: in the
+// The shop structure, "flame.shop/2" (game/mods/campaign-shops/docs/shop.md): a keeper, where the shop is, how it sells (its `way`: in the
 // keeper's talk, or the game's own shelf) and its offers, each an item (the campaign's tier or the game's own item), how
 // many, its price, its stock and the flags it waits for; a shelf's offer also the game's goods set out for it.
+// Version 2 adds `way: "game"`: one of the game's own shops changed in place, only what its file states (a goods'
+// price, a goods set out in place of another); a shop file that only names it changes nothing.
 
 import {
   At,
@@ -56,9 +58,36 @@ export const SALE_LINES: readonly SaleLine[] = ["ask", "more", "nothing", "price
 const BOXED_LINES: readonly SaleLine[] = ["ask", "thanks", "declined", "short", "full", "bye"];
 
 /** How a shop sells: `talk` in its keeper's own talk (the campaign's sale, game/mods/campaign-dialogs/src/sale.ts), `shelf` the game's
- *  own shelf shop (its goods set out in a campaign map, each looked at and bought through the game's DisplayShop). */
-export type Way = "talk" | "shelf";
-export const WAYS: readonly Way[] = ["talk", "shelf"];
+ *  own shelf shop (its goods set out in a campaign map, each looked at and bought through the game's DisplayShop),
+ *  `game` one of the game's own shops where the game placed it, changed in place (version 2). */
+export type Way = "talk" | "shelf" | "game";
+export const WAYS: readonly Way[] = ["talk", "shelf", "game"];
+
+/** One goods of a game shop (`way: "game"`) and what the file changes of it: its price (`rules.prices`), and the goods
+ *  set out at one of the shop's placements in place of the game's (`placement`: its `Gyaml` made `goods`). Neither:
+ *  only named, nothing changed. */
+export type GameOffer = {
+  /** The game's goods actor (`Shop_Weapon_Shield_Deku`): priced by its name; set out at `placement` when given. */
+  readonly goods: string;
+  /** What its item get gives, by the game's name (`Weapon_Shield_Deku`): priced by it too where no other offer of the
+   *  shop names it. */
+  readonly item?: string;
+  /** Its price in rupees, in place of the game's; left out, the game's. */
+  readonly price?: number;
+  /** The goods placement (its `Hash`, `0x...`, in the map's dynamic placements) where `goods` is set out in place of
+   *  the game's goods. */
+  readonly placement?: string;
+};
+
+/** A game shop changed in place: the game map it is in, its keeper's placement, the goods changed. */
+export type GameShop = {
+  /** The game map, as the game's files name it with its age (`KokiriForest_Child`): its prices are that map's (by
+   *  its name without the age, as the game names the map it plays), its placements its dynamic file's. */
+  readonly map: string;
+  /** The keeper's placement id (`0x...`): its prices are that keeper's alone (a map with two shops). */
+  readonly giver?: string;
+  readonly offers: readonly GameOffer[];
+};
 
 export type Shop = {
   readonly id: string;
@@ -74,7 +103,10 @@ export type Shop = {
   /** The keeper's own words in its sale (a `talk` shop), each in the campaign's languages; one left out is the
    *  built-in line (shops/sale.ts `DEFAULT_LINES`). */
   readonly lines?: { readonly [line in SaleLine]?: Localized };
+  /** A talk's or a shelf's offers; none for a game shop (its goods are `game.offers`). */
   readonly offers: readonly Offer[];
+  /** `way: "game"`: the game's shop changed in place. */
+  readonly game?: GameShop;
 };
 
 /** One of the game's actors by name (its first letter a capital), not one of the campaign's ids (lower case). */
@@ -117,8 +149,49 @@ function readOffer(v: Json, at: At, way: Way): Offer {
   };
 }
 
+/** A game map's name with its age (`KokiriForest_Child`, `Hyrule_Field_Adult_Alternative`), as the game's files name it. */
+const GAME_MAP = /^[A-Z][A-Za-z0-9]*(_[A-Za-z0-9]+)*_(Child|Adult)(_(Alternative|MQ))?$/;
+/** A placement's `Hash`, as Longshot's placement patches and the catalog tool write it. */
+const HASH = /^0x[0-9a-f]{1,16}$/;
+
+/** A game map's folder under `Banc/` and the name the game plays it by: its name without its age and variant. */
+export const gameMapFolder = (map: string): string => map.replace(/_(Alternative|MQ)$/, "").replace(/_(Child|Adult)$/, "");
+
+/** A placement id as `rules.prices` takes a giver: 16 hex digits, no `0x`. */
+export const giverId = (hash: string): string => hash.slice(2).padStart(16, "0");
+
+function readGameOffer(v: Json, at: At): GameOffer {
+  const o = object(v, at, ["goods", "item", "price", "placement"]);
+  const item = optional(o, "item", at, (x, a) => text(x, a, { pattern: GAME_NAME }));
+  const price = optional(o, "price", at, (x, a) => number(x, a, { min: 0, max: 999, whole: true }));
+  const placement = optional(o, "placement", at, (x, a) => text(x, a, { pattern: HASH }));
+  return {
+    goods: text(o.goods ?? at.field("goods").fail("wants the game's goods it is (Shop_Weapon_Shield_Deku)"), at.field("goods"), { pattern: GAME_ACTOR }),
+    ...(item !== undefined ? { item } : {}),
+    ...(price !== undefined ? { price } : {}),
+    ...(placement !== undefined ? { placement } : {}),
+  };
+}
+
+/** A shop of `way: "game"`: the game's own, changed in place; only its map, its keeper and its goods. */
+function readGameShop(o: { readonly [key: string]: Json }, at: At, base: { id: string; name: Localized; keeper?: string }): Shop {
+  for (const k of ["greeting", "lines"]) if (o[k] !== undefined) at.field(k).fail(`is a talk's: a game shop's keeper says the game's own lines`);
+  const map = text(o.map ?? at.field("map").fail("wants the game map it is in, with its age (KokiriForest_Child)"), at.field("map"), { pattern: GAME_MAP });
+  const giver = optional(o, "giver", at, (x, a) => text(x, a, { pattern: HASH }));
+  if (base.keeper !== undefined && !GAME_ACTOR.test(base.keeper)) at.field("keeper").fail("is the game's own shopkeeper in a game shop (Npc_Kokiri_001_Shop_Child)");
+  const offers = (optional(o, "offers", at, (x, a) => list(x, a, { max: 32 })) ?? []).map((x, i) => readGameOffer(x, at.field("offers").index(i)));
+  const seen = new Map<string, number>();
+  offers.forEach((x, i) => {
+    if (x.placement === undefined) return;
+    const other = seen.get(x.placement);
+    if (other !== undefined) at.field("offers").index(i).field("placement").fail(`is offer ${other}'s too: one goods a placement`);
+    seen.set(x.placement, i);
+  });
+  return { ...base, way: "game", offers: [], game: { map, ...(giver !== undefined ? { giver } : {}), offers } };
+}
+
 function readShop(o: { readonly [key: string]: Json }, at: At): Shop {
-  object(o, at, ["format", "id", "name", "way", "keeper", "map", "greeting", "lines", "offers"]);
+  object(o, at, ["format", "id", "name", "way", "keeper", "map", "giver", "greeting", "lines", "offers"]);
   const way = (optional(o, "way", at, (x, a) => {
     const w = text(x, a);
     if (!(WAYS as readonly string[]).includes(w)) a.fail(`"${w}" is not a way to sell (${WAYS.join(" or ")})`);
@@ -126,6 +199,12 @@ function readShop(o: { readonly [key: string]: Json }, at: At): Shop {
   }) ?? "talk") as Way;
   const keeper = optional(o, "keeper", at, (x, a) => text(x, a));
   if (keeper !== undefined && !ID.test(keeper) && !GAME_NAME.test(keeper)) at.field("keeper").fail(`"${keeper}" is neither an NPC of the campaign's nor an actor of the game's`);
+  if (way === "game") {
+    const id = text(o.id, at.field("id"), { pattern: ID, max: 40 });
+    const name = localized(o.name ?? at.field("name").fail("wants its name"), at.field("name"));
+    return readGameShop(o, at, { id, name, ...(keeper !== undefined ? { keeper } : {}) });
+  }
+  if (o.giver !== undefined) at.field("giver").fail(`is a game shop's (way "game"): its keeper's placement`);
   const map = optional(o, "map", at, (x, a) => text(x, a, { pattern: /^[A-Za-z][A-Za-z0-9_-]{0,63}$/ }));
   const greeting = optional(o, "greeting", at, (x, a) => boxed(localized(x, a), a));
   const lines = optional(o, "lines", at, readLines);
@@ -176,7 +255,27 @@ function readLines(v: Json, at: At): { readonly [line in SaleLine]?: Localized }
   return out;
 }
 
-export const SHOP: Versions<Shop> = { structure: "shop", current: 1, migrate: {}, read: readShop };
+/** The game shops' goods set out in place of the game's (each offer's `placement`), as Longshot's placement patches: one
+ *  patch a map's dynamic file, each op a `set` of the placement's `Gyaml`. Offers with no placement add nothing; a
+ *  shop with none, no patch. */
+export function goodsPatches(shops: readonly Shop[]): { target: string; description: string; placements: { op: "set"; hash: string; path: "Gyaml"; value: string }[] }[] {
+  const by = new Map<string, { target: string; description: string; placements: { op: "set"; hash: string; path: "Gyaml"; value: string }[] }>();
+  for (const shop of shops) {
+    const g = shop.game;
+    if (!g) continue;
+    for (const o of g.offers) {
+      if (o.placement === undefined) continue;
+      const target = `Banc/${gameMapFolder(g.map)}/${g.map}_Dynamic.bcett.byml.zs`;
+      const p = by.get(target) ?? { target, description: `the campaign's shops: goods set out in ${g.map}'s shops`, placements: [] };
+      p.placements.push({ op: "set", hash: o.placement, path: "Gyaml", value: o.goods });
+      by.set(target, p);
+    }
+  }
+  return [...by.values()];
+}
+
+/** Version 2 (2026-12-10) adds `way: "game"` (and its `giver`): a version 1 file reads as it is. */
+export const SHOP: Versions<Shop> = { structure: "shop", current: 2, migrate: { 1: (o) => o }, read: readShop };
 
 /** One shop file read: its value as JSON, its path for the messages. */
 export function readShopFile(file: string, value: Json): Shop {
