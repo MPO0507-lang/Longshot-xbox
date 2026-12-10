@@ -77,7 +77,7 @@ export declare const ID: RegExp;
 /** A name of the game's (an actor, an item): letters, digits and `_` (`Weapon_Sword_Kokiri`). */
 export declare const GAME_NAME: RegExp;
 /** A flag a structure names: the campaign's own (`:SmithDone`, `:wins.ember-pool-dive`: kept with the playthrough,
- *  src/state/flags.ts) or the game's by its name (`Event.Something`). */
+ *  by the flags submod: ../flags/client.ts) or the game's by its name (`Event.Something`). */
 export declare const FLAG: RegExp;
 /** A structure's versions: the current one's reader, and each older version's migration to the next. */
 export type Versions<T> = {
