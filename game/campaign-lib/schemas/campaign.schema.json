@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "A campaign's own settings for the systems (data/campaign/campaign.json)",
+  "description": "Optional: a campaign with no such file has no setting of its own. Read by every system mod before its first data file (game/campaign-lib/docs/data.md, The format's prefix).",
+  "type": "object",
+  "required": ["format"],
+  "patternProperties": { "^x-": {} },
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "format": { "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?campaign/1$", "description": "\"campaign/1\", a prefix before it or not (the toolbox's \"flame.\", or the prefix this file gives)" },
+    "prefix": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 24, "description": "The campaign's own word before its data files' formats: with \"myth\", a file may say \"myth.quest/4\". Files with no prefix (\"quest/4\") and with the toolbox's (\"flame.quest/4\") are read all the same; another word is refused." }
+  }
+}
