@@ -17,7 +17,8 @@ campaign can carry it over its own `data/npcs`.
 | `src/sounds.ts` | a place's work sound on the copy while it stands there |
 | `src/spots.ts` | a spot between the data (a map's own metres) and the game (a campaign map lifted, moved and turned to its place) |
 | event `here`, export `here()` | the NPCs spawned where Link is (and the taken characters there, their game actors), `{ keys: { <npc id>: <actor key> } }`: told at each change (`system/campaign-npcs:here`), and answered to a mod that starts later. The scenes mod hears it, so a shot finds its NPC's actor: no glue of a campaign's own |
-| debug page | "NPCs": each one's look and where it is now, Ground (its spot against the navmesh) and Place here (Link's spot as its data's line) |
+| debug page | "NPCs": each one's look and where it is now, Ground (its spot against the navmesh) and Place here (Link's spot as its data's line); Take this one (the game's character Link looks at, as an npc.json that takes it, and its dialog's skeleton) |
+| `tools/take.py` | a game character's npc.json from `mod catalog --maps`'s files, and its own day as `day` rows (`game-day.json`: your game's, kept out of git) |
 
 **Names.** The copies are this submod's content, so their names are its own: the id `<GameId><k>` (`Smith0`, the k-th
 map of the NPC's day), the game name `Npc_M<word>_<GameId><k>` (`copyGameName`; the word the FNV-1a of
@@ -63,5 +64,6 @@ With a small campaign of its own (`test/fixture`): `test/fixture.test.ts`, and `
 of Hope does not have (joined and turned maps, a map of the game's, a day that goes on to a scheduled map, a copy the
 game refuses, a walker reacting). `test/data.test.ts`: the reader's top of a file. `test/takes.test.ts` with `test/fixture-taken`: the characters the
 game placed, taken (the reader's refusals, a version-2 file unchanged, the outputs only what the files state, told
-where Link is, truly alone). The NPCs' talks are the campaign's
+where Link is, truly alone, the debug page's Take this one). `python3 -I tools/test_take.py`: `tools/take.py` over a
+made-up catalog. The NPCs' talks are the campaign's
 tests (`test/talks.test.ts`).

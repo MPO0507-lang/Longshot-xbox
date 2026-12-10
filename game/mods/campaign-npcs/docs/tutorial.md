@@ -147,9 +147,17 @@ The saves you played belong to the campaign's playthroughs, so they are disposab
 To change one of the game's own characters (a Kakariko villager's day, its name, its words) you do not copy it: you
 write a file that **takes** it, and only what the file states changes ([npc.md](npc.md#a-character-of-the-games-takes)).
 
-1. Find its placement. On your PC, `Longshot.exe mod catalog --maps KakarikoVillage` writes every placement of the
-   map (its actor, its id, its place) into the mod's `game/maps/` (made from your game: never commit it). Pick the
-   character's actor and the id of its placement.
+1. Write its starting file, one of two ways:
+   - **In the game**: walk up to the character (its Talk prompt shown), open the debug menu's NPCs page and press
+     **Take this one**. The page shows, and the log writes (`npc take: ...`), a ready `npc.json` that takes the
+     character Navi attends to at its placement in that map (the one nearest to it, when the map places it twice),
+     and its `dialog.json`'s skeleton.
+   - **From the catalog**: on your PC, `Longshot.exe mod catalog --maps KakarikoVillage_Child` writes every placement
+     of the map and each character's schedule (made from your game: never commit it). Then, from the campaign's
+     root, `python3 -I game/mods/campaign-npcs/tools/take.py Npc_Hylia_012_Child --map KakarikoVillage_Child --catalog <its
+     folder>` writes `data/npcs/<id>/npc.json`, and beside it `game-day.json`: the character's own day in every state
+     of the story, as `day` rows to copy from. `game-day.json` is your game's (the campaign's `.gitignore` keeps it
+     out of git, and `mod check` refuses the folder while it is there): copy what you need, then delete it.
 2. Save it as `data/npcs/<id>/npc.json`. As it is, it changes nothing: run the game and the character is the game's.
 3. Add a `name` (its name in the talk box), or a `day` (its whole day: every action in its map, no `map` needed),
    or a `dialog.json` beside it (its words, with the dialogs mod). Each changes that part only.

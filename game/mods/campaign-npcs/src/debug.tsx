@@ -1,8 +1,11 @@
 // The debug page's NPCs: each one's look, where its day has it now (Talk, what talking to it does, is the campaign's
 // debug page's: its dialogs). And where it stands, against the map's ground: Ground checks the data's spot of the hour on the
 // game's navmesh (how far it is from walkable ground), Place here takes Link's spot, on the ground, as that spot: the
-// line for data/npcs/<id>/npc.json is shown and logged, to copy into the data.
+// line for data/npcs/<id>/npc.json is shown and logged, to copy into the data. Take this one: the character of the
+// game's Link is looking at (Navi's attention) as a ready npc.json that takes it where it stands, and its dialog's
+// skeleton, shown and logged (take.ts).
 
+import { read } from "longshot/content";
 import { state as gameState } from "longshot/game";
 import * as log from "longshot/log";
 import player from "longshot/player";
@@ -13,6 +16,7 @@ import { onGround } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/groun
 import { walkPathOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js";
 import { type Npc, type Point, actionAt } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/npc.js";
 import { whereNow } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/present.js";
+import { takeOne } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/take.js";
 import { fromGame, toGame } from "./spots.ts";
 
 const en = (t: string | { readonly [l: string]: string }): string => (typeof t === "string" ? t : t.en);
@@ -59,6 +63,43 @@ async function placeHere(npc: Npc): Promise<string> {
   return line;
 }
 
+/** The character Link is looking at (the one Navi attends to: walk up to it), taken where it stands: its npc.json and
+ *  its dialog's skeleton, logged whole (`npc take: ...`), to copy into data/npcs/<id>/. */
+export async function takeThisOne(): Promise<string> {
+  const att = player.attention();
+  const s = gameState();
+  if (!att || !s.map || !s.age) return "Navi attends to no one: walk up to a character of the game's (its Talk prompt shown)";
+  const { file, position } = att.target;
+  if (!position) return `${file}: the game gives no place for it`;
+  let placed;
+  try {
+    placed = await read.placements(s.map, { actor: file });
+  } catch (e) {
+    return `${s.map}'s placements not read: ${String(e)}`;
+  }
+  const t = takeOne(file, position, s.map, s.age, placed);
+  if ("why" in t) {
+    log.info(`npc take: ${t.why}`);
+    return t.why;
+  }
+  const npc = JSON.stringify(t.npc);
+  const id = (t.npc as { id: string }).id;
+  log.info(`npc take: data/npcs/${id}/npc.json ${npc}`);
+  log.info(`npc take: data/npcs/${id}/dialog.json ${JSON.stringify(t.dialog)}`);
+  for (const n of t.notes) log.info(`npc take: note: ${n}`);
+  return [`data/npcs/${id}/npc.json: ${npc}`, `dialog.json (its words, with the dialogs mod): ${JSON.stringify(t.dialog)}`, ...t.notes].join("\n");
+}
+
+function TakeRow() {
+  const [said, setSaid] = useState("");
+  return (
+    <>
+      <Button label="Take this one" onPress={() => void takeThisOne().then(setSaid, (e: unknown) => setSaid(String(e)))} />
+      <Text>{said || "The character of the game's Link is looking at, as an npc.json that takes it where it stands (copy it into data/npcs/<id>/)."}</Text>
+    </>
+  );
+}
+
 function NpcRow({ npc }: { npc: Npc }) {
   const where = useGame(() => whereNow(npc));
   const [said, setSaid] = useState("");
@@ -77,6 +118,7 @@ function NpcRow({ npc }: { npc: Npc }) {
 export function NpcsPage({ npcs }: { npcs: readonly Npc[] }) {
   return (
     <Section title="NPCs">
+      <TakeRow />
       {npcs.length ? <Grid columns={5} gap={8}>{npcs.map((n) => <NpcRow key={n.id} npc={n} />)}</Grid> : <Text>No NPCs in data/npcs.</Text>}
     </Section>
   );

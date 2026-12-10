@@ -167,4 +167,46 @@ export default {
     assert.ok(said(game).some((l) => l === "flags is not here: an action's while, a reaction's set is off" || / is not here: /.test(l)));
     assert.deepEqual(game.faults, []);
   },
+  "Take this one (the debug page): the character Link looks at, as an npc.json that takes it at its nearest placement, and its dialog's skeleton": async (game: FakeGame, assert) => {
+    // (the game's map places the smith twice, and an anchor: his placement is the one nearest to where he stands;
+    // given before the game starts)
+    game.contentData({
+      placements: {
+        TestVillage_Child: [
+          { id: "00000000000000a1", actor: "Npc_Test_Smith", position: [40, 0, 0] },
+          { id: "00000000000000a2", actor: "Npc_Test_Smith", position: [4, 0, 9] },
+          { id: "00000000000000b1", actor: "AnchorAction1", position: [4, 0, 10] },
+        ],
+      },
+    });
+    await village(game);
+    if (game.content?.error) game.skip("this Longshot cannot keep a game character's own talk: the fixture's day is refused");
+    game.enterMap("TestVillage_Child", { timeOfDay: 9 });
+    game.setActor("the-smith", { file: "Npc_Test_Smith", position: { x: 4, y: 0, z: 10 } });
+    game.setActor("a-pot", { file: "Obj_Test_Pot", position: { x: 1, y: 0, z: 1 } });
+    game.ui.openDebug(game.manifest.id);
+    await game.frames(2);
+    const take = async (): Promise<string[]> => {
+      game.ui.activate(game.ui.find({ kind: "Pressable", label: "Take this one" }));
+      await game.frames(3);
+      return said(game).filter((l) => l.startsWith("npc take: "));
+    };
+    assert.ok((await take()).length === 0 && game.ui.findAll({ kind: "Text" }).some((t) => /Navi attends to no one/.test(String(t.text))), "no one looked at: said so, nothing logged");
+    game.setAttention("the-smith");
+    const lines = await take();
+    // (a fake game from before its read.placements answered the test's maps: Longshot's mapmaking-toolbox fix)
+    if (lines.at(-1)?.includes('the game has no map "TestVillage_Child"')) game.skip("this Longshot's fake game answers no read.placements");
+    assert.deepEqual(lines.slice(0, 2), [
+      'npc take: data/npcs/test-smith/npc.json {"format":"npc/3","id":"test-smith","takes":{"actor":"Npc_Test_Smith","map":"TestVillage","placement":"00000000000000a2"},"age":"child"}',
+      'npc take: data/npcs/test-smith/dialog.json {"format":"dialog/2","id":"test-smith","npc":"test-smith","triggers":[{"id":"everyday","inquiries":["(its words)"]}]}',
+    ]);
+    assert.ok(lines[2]?.includes("places Npc_Test_Smith 2 times"), lines.join(" | "));
+    // (what it writes is a file the NPCs read: taken where it stands, nothing of it changed)
+    const json = JSON.parse(lines[0].replace(/^npc take: \S+ /, "")) as Json;
+    const npc = readNpcFile("npcs/test-smith/npc.json", json);
+    assert.deepEqual([npc.takes?.placement, ownDay(npc), npc.renamed], ["00000000000000a2", true, undefined]);
+    game.setAttention("a-pot");
+    assert.ok((await take()).at(-1)?.includes("Obj_Test_Pot is not one of the game's characters"), "a pot is no character");
+    assert.deepEqual(game.faults, []);
+  },
 } satisfies Tests;
