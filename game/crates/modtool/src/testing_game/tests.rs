@@ -2874,3 +2874,49 @@ fn a_system_mod_s_content_module_reads_its_settings_and_it_runs_once_over_a_fres
     );
     all_pass(&run_dir(&s, None), 2);
 }
+
+/// A system mod's saved flags (a content module's `flag({ saved: true })`, with `save.flags`) are the game's to refuse
+/// unless a campaign played brings it (the save profile counts a campaign's system mods and no other:
+/// `Loader::brought_by_campaign`): the fake game refuses them the same beside a plain mod, and takes them beside a
+/// campaign.
+#[test]
+fn a_system_mod_s_saved_flags_are_taken_only_beside_a_campaign() {
+    let _own = BuildsOwn::new(&[(
+        "zz-chests",
+        r#""content": "src/content.js", "permissions": ["content.add", "save.flags"], "multiplayer": "all""#,
+        &[(
+            "src/content.js",
+            "import { flag, place } from \"longshot/content\";\n\
+             place({ id: \"Chest1\", map: \"SomeField\", actor: \"Obj_SomeChest\", position: [10, 0, 4], age: \"child\" });\n\
+             flag({ id: \"Chest1\", kind: \"bool64\", saved: true });",
+        )],
+    )]);
+    let plain = a_mod_over_system_mods(
+        "system-mod-saved-flags-plain",
+        "",
+        &["zz-chests"],
+        "",
+        r#"export default {
+  "beside a plain mod": async (game, assert) => {
+    await game.frames(2);
+    assert.match(String(game.systemMod("zz-chests").content.error), /save\.flags/);
+  },
+};"#,
+    );
+    all_pass(&run_dir(&plain, None), 1);
+    let campaign = a_mod_over_system_mods(
+        "system-mod-saved-flags-campaign",
+        r#", "multiplayer": "all", "saves": "separate", "campaign": { "title": "C" }"#,
+        &["zz-chests"],
+        "",
+        r#"export default {
+  "beside a campaign": async (game, assert) => {
+    await game.frames(2);
+    const c = game.systemMod("zz-chests").content;
+    assert.equal(c.error, null, JSON.stringify(c.error));
+    assert.deepEqual(c.results.map((r) => r.kind), ["place", "flag"]);
+  },
+};"#,
+    );
+    all_pass(&run_dir(&campaign, None), 1);
+}

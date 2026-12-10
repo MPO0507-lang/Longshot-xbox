@@ -698,7 +698,9 @@ impl Session {
             if let Some(module) = m.content.clone() {
                 self.services.perms.get_mut().started(id.as_str(), grants.clone());
                 let lang = m.default_language.clone().unwrap_or_default();
-                let saved = grants.holds(api::bindings::Permission::SaveFlags);
+                // (a system mod's saved flags go only into a played campaign's saves, as the game has it: the save
+                // profile counts the system mods a campaign brings, `Loader::brought_by_campaign`, and no other)
+                let saved = grants.holds(api::bindings::Permission::SaveFlags) && self.campaign_root().is_some();
                 let actors = self.game.borrow().romfs_actors.clone();
                 let r = super::content::stage(&self.services, &id, &root, &module, &lang, saved, actors.as_deref());
                 self.services.perms.get_mut().gone(id.as_str());
