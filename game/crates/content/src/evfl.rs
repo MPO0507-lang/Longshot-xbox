@@ -1,6 +1,6 @@
 //! Event flow patches: a mod's changes to one of the game's event flows (BFEVFL: `Event/EventFlow/<name>.bfevfl.zs`),
 //! named by the flow's own event names, applied by Longshot's own writer to the player's copy of the file (the merge,
-//! as the other typed patches). Nothing of the game's file is in the mod. assets/modding/docs/files.md "Event flows"
+//! as the other typed patches). Nothing of the game's file is in the mod. docs/modding/files.md "Event flows"
 //! has the format for authors; [`crate::patch`] reads the patch file (`"flow"`).
 //!
 //! The ops, in order, each on what the ones before it made:
@@ -10,9 +10,11 @@
 //!   "params": { "IsLearningWarpMelodyDemo": false }, "next": "Event245" }
 //! ```
 //!
-//! A new action event: an action of one of the flow's actors (an actor and action the flow already has), its params (a
-//! bool, a whole number: an int, another number: a float, text: a string; none: no params), then `next` (an event, or
-//! none: the end of the branch). Its name in the flow is `<mod>.<id>` (the mod's id, then the op's id).
+//! A new action event: an action of an actor by their names, its params (a bool, a whole number: an int, another
+//! number: a float, text: a string; none: no params), then `next` (an event, or none: the end of the branch). Its name
+//! in the flow is `<mod>.<id>` (the mod's id, then the op's id). An actor the flow lacks is added to it (bound with the
+//! game's params for an actor of the scene found by its name), and an action or query one of its actors lacks is added
+//! to that actor's list, after the game's.
 //!
 //! ```json
 //! { "op": "branch", "id": "TuneIfSung", "before": "Event19", "flag": ":Sung", "then": "Tune" }
@@ -25,17 +27,21 @@
 //! `content.flag` names it ([`crate::plan::word`] and the id). The check is a switch of the flow's `GameDataActor` on its
 //! query `EventQueryIsGameDataBool`, as the game's own flows check a flag. That query answers 0 for a flag that is set
 //! and 1 for one that is clear (the game's own checks: `IsGet.Item_Melody_*` sends case 0 to the lines for a song Link
-//! has), so the check's case 0 goes to `then` and its case 1 to `before`.
+//! has), so the check's case 0 goes to `then` and its case 1 to `before`. A check whose `then`, followed by `next`,
+//! reaches `before` would route to itself (that link is the check's now) and loop forever: it is refused.
 //!
 //! An event is named by its name in the flow (`"Event19"`) or by an id an op of the same patch gave (`"Tune"`); an id is
-//! looked for first. An op that does not apply (an event, actor, action or query the flow does not have, an id used
-//! twice, a flag's `:id` that names no flag) is left out, the others are applied, and the log and the Mods tab say why.
+//! looked for first. An op that does not apply (an event the flow does not have, an id used twice, a flag's `:id` that
+//! names no flag, a check that would route to itself) is left out, the others are applied, and the log and the Mods
+//! tab say why.
 //!
 //! How the file is written: every byte of the game's file up to its relocation table is kept as it is. The events move
 //! to a longer array after it (the old one left unused), the new events' params (each with its name dictionary, built
 //! as Nintendo's DIC tree so the game finds each param by its name), case arrays and texts follow, then a new relocation
-//! table naming every pointer of the old one and the new ones. The flowchart's event count and pointer and the file's
-//! header (its table's offset, its size) are the only bytes of the game's changed, with the indices the ops redirect.
+//! table naming every pointer of the old one and the new ones. When a patch adds actors, actions or queries, the actors
+//! move the same way (the lists that grow written again after the data). The flowchart's counts and its events' and
+//! actors' pointers and the file's header (its table's offset, its size) are the only bytes of the game's changed, with
+//! the indices the ops redirect.
 //! The layouts read are the BFEVFL's (versions 0x300 and 0x400), as the evfl library (github.com/leoetlino/evfl)
 //! documents them. Every read is bounded by the file's size: a malformed file is refused whole, never read past.
 //! Ported from `host/mod_evfl.c`.
@@ -435,8 +441,29 @@ struct New {
     kind: Kind,
 }
 
+/// An actor a patch adds to the flow (one the flow did not have): its name, and the actions and queries its ops use.
+struct NewActor {
+    name: String,
+    verbs: [Vec<String>; 2],
+}
+
+/// The params a flow actor added by a patch is bound with: the game's own for an actor of the scene found by its name
+/// (`Get_Epona`'s `Animal_Epona_Adult`, its other actors).
+const NEW_ACTOR_PARAMS: [(&str, &str); 6] = [
+    ("EventMemberCreateMethod", "0"),
+    ("IsBindNearestActor", "false"),
+    ("IsGrounding", "false"),
+    ("IsWorld", "false"),
+    ("UseEventModelAnime", "\u{4f7f}\u{7528}\u{3057}\u{306a}\u{3044}"),
+    ("UseEventAS", "\u{4f7f}\u{7528}\u{3057}\u{306a}\u{3044}"),
+];
+
 struct Work<'a> {
     f: Flow<'a>,
+    /// The actors a patch adds, after the game's.
+    actors: Vec<NewActor>,
+    /// The actions (0) and queries (1) a patch adds to the game's own actors, by actor, after theirs.
+    verbs: std::collections::BTreeMap<usize, [Vec<String>; 2]>,
     /// The game's events, copied: their links redirected here.
     ev: Vec<u8>,
     /// A copy of the game's file up to its relocation table: the old switches' cases, the forks, the entry points are
@@ -464,6 +491,49 @@ impl Work<'_> {
     fn actor_find(&self, name: &str) -> Option<usize> {
         (0..self.f.nactors)
             .find(|&i| self.f.pstr(r64(self.f.b, self.f.actors + i * ACTOR_SIZE)) == Some(name.as_bytes()))
+            .or_else(|| self.actors.iter().position(|a| a.name == name).map(|k| self.f.nactors + k))
+    }
+    /// An actor by its name, added to the flow when it has none of that name.
+    fn actor_or_add(&mut self, name: &str) -> Result<usize, String> {
+        if let Some(a) = self.actor_find(name) {
+            return Ok(a);
+        }
+        if self.f.nactors + self.actors.len() >= usize::from(NONE) - 1 {
+            return Err("the flow has as many actors as it can".to_owned());
+        }
+        self.actors.push(NewActor { name: name.to_owned(), verbs: [Vec::new(), Vec::new()] });
+        Ok(self.f.nactors + self.actors.len() - 1)
+    }
+    /// An action (queries: a query) of an actor by its name, added to the actor when it has none of that name.
+    fn verb_or_add(&mut self, actor: usize, queries: bool, name: &str) -> Result<usize, String> {
+        let q = usize::from(queries);
+        if actor >= self.f.nactors {
+            let list = &mut self.actors[actor - self.f.nactors].verbs[q];
+            return Ok(match list.iter().position(|v| v == name) {
+                Some(i) => i,
+                None => {
+                    list.push(name.to_owned());
+                    list.len() - 1
+                }
+            });
+        }
+        if let Some(i) = self.verb_find(actor, queries, name) {
+            return Ok(i);
+        }
+        let a = self.f.actors + actor * ACTOR_SIZE;
+        let n = usize::from(r16(self.f.b, a + if queries { ACTOR_NQUERIES } else { ACTOR_NACTIONS }));
+        let list = &mut self.verbs.entry(actor).or_default()[q];
+        let i = match list.iter().position(|v| v == name) {
+            Some(i) => i,
+            None => {
+                list.push(name.to_owned());
+                list.len() - 1
+            }
+        };
+        if n + i >= usize::from(NONE) {
+            return Err("the actor has as many actions as it can".to_owned());
+        }
+        Ok(n + i)
     }
     /// The index of `name` in the actor's actions (queries: true) list.
     fn verb_find(&self, actor: usize, queries: bool, name: &str) -> Option<usize> {
@@ -539,6 +609,47 @@ impl Work<'_> {
         }
     }
 
+    /// The event after `i` when nothing decides it (an action's, a join's or a subflow's `next`), the game's or a new
+    /// action's; none for the end, a switch, a fork or a new check.
+    fn next_of(&self, i: usize) -> Option<usize> {
+        let n = if i < self.f.nevents {
+            let e = i * self.f.es;
+            match self.ev[e + EV_TYPE] {
+                EV_ACTION | EV_JOIN | EV_SUBFLOW => r16(&self.ev, e + EV_A),
+                _ => return None,
+            }
+        } else {
+            match &self.nw.get(i - self.f.nevents)?.kind {
+                Kind::Action { next, .. } => *next,
+                Kind::Branch { .. } => return None,
+            }
+        };
+        (n != NONE).then_some(usize::from(n))
+    }
+    /// Whether a check put before `before`, its case 0 to `then`, would route to itself: `then` followed by `next`
+    /// reaches `before`, whose links the check takes over. The event whose next is `before`, when it does.
+    fn reaches(&self, then: usize, before: usize) -> Option<usize> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut at = then;
+        // (`then` the same event as `before`: the check's case 0 keeps its own link to it, no loop)
+        while at != before && seen.insert(at) {
+            let n = self.next_of(at)?;
+            if n == before {
+                return Some(at);
+            }
+            at = n;
+        }
+        None
+    }
+    /// An event's name in the flow, or a new one's id.
+    fn event_name(&self, i: usize) -> String {
+        if i < self.f.nevents {
+            let name = self.f.pstr(r64(&self.ev, i * self.f.es));
+            return name.map(|s| String::from_utf8_lossy(s).into_owned()).unwrap_or_default();
+        }
+        self.nw.get(i - self.f.nevents).map(|x| x.id.clone()).unwrap_or_default()
+    }
+
     /// One op on the work, or why it does not apply.
     fn op(&mut self, op: &PatchOp) -> Result<(), String> {
         let (Some(j), Some(id)) = (op.value.as_ref(), op.key.as_deref()) else {
@@ -561,10 +672,6 @@ impl Work<'_> {
         let me = self.f.nevents + self.nw.len();
         if kind == "action" {
             let (actor, action) = (op_str(j, "actor").unwrap_or(""), op_str(j, "action").unwrap_or(""));
-            let a = self.actor_find(actor).ok_or_else(|| format!("the flow has no actor \"{}\"", cut(actor, 60)))?;
-            let v = self
-                .verb_find(a, false, action)
-                .ok_or_else(|| format!("the flow's {} has no action \"{}\"", cut(actor, 60), cut(action, 80)))?;
             let next = match op_str(j, "next") {
                 Some(n) => u16_of(
                     self.event_find(n).ok_or_else(|| format!("the flow has no event \"{}\" (next)", cut(n, 80)))?,
@@ -579,6 +686,10 @@ impl Work<'_> {
                     cut(k, 40)
                 ));
             }
+            // (an actor or action the flow lacks is added to it, as the game's own flows name them: checked last, so an
+            // op that does not apply adds nothing)
+            let a = self.actor_or_add(actor)?;
+            let v = self.verb_or_add(a, false, action)?;
             self.nw.push(New {
                 name,
                 id: id.to_owned(),
@@ -590,16 +701,24 @@ impl Work<'_> {
         }
         let (before, then, flag) =
             (op_str(j, "before").unwrap_or(""), op_str(j, "then").unwrap_or(""), op_str(j, "flag").unwrap_or(""));
-        let no_check =
-            || "the flow's actors do not check a flag (no GameDataActor with EventQueryIsGameDataBool)".to_owned();
-        let a = self.actor_find("GameDataActor").ok_or_else(no_check)?;
-        let v = self.verb_find(a, true, "EventQueryIsGameDataBool").ok_or_else(no_check)?;
         let b =
             self.event_find(before).ok_or_else(|| format!("the flow has no event \"{}\" (before)", cut(before, 80)))?;
         let t = self.event_find(then).ok_or_else(|| format!("the flow has no event \"{}\" (then)", cut(then, 80)))?;
         let flag = flag_name(self.prefix, flag).filter(|n| n.len() < 256).ok_or_else(|| {
             format!("\"{}\" names no content flag (\":id\", the mod's own; \"<mod>:id\", another's)", cut(flag, 80))
         })?;
+        if let Some(at) = self.reaches(t, b) {
+            return Err(format!(
+                "the check would route to itself: \"{}\" (then) goes on by `next` to \"{}\", whose next is \
+                 \"{}\" (before), the event the check is put before: the event would loop forever",
+                cut(then, 80),
+                cut(&self.event_name(at), 80),
+                cut(before, 80)
+            ));
+        }
+        // (the game's own check of a flag: GameDataActor's query, added to a flow that lacks it)
+        let a = self.actor_or_add("GameDataActor")?;
+        let v = self.verb_or_add(a, true, "EventQueryIsGameDataBool")?;
         self.nw.push(New {
             name,
             id: id.to_owned(),
@@ -709,6 +828,89 @@ fn write_container(o: &mut Out, params: &[(String, Param)]) -> Result<usize, Too
     Ok(at)
 }
 
+/// The actors' longer array when a patch adds actors, or actions or queries to the game's: the game's actors copied
+/// (their pointers at their new places), each one's lists that grow written again after the data, and the new actors
+/// (their names, empty sub and argument names, their lists, the game's bind params). The flowchart's actor array,
+/// count and its actions' and queries' totals are changed; nothing when nothing is added.
+fn write_actors(w: &Work<'_>, o: &mut Out, old: &[u32]) -> Result<(), TooLarge> {
+    let f = &w.f;
+    if w.actors.is_empty() && w.verbs.is_empty() {
+        return Ok(());
+    }
+    o.align(8)?;
+    let total = f.nactors + w.actors.len();
+    let arr = o.room(total * ACTOR_SIZE)?;
+    o.b[arr..arr + f.nactors * ACTOR_SIZE].copy_from_slice(&w.file[f.actors..f.actors + f.nactors * ACTOR_SIZE]);
+    for i in 0..f.nactors {
+        for s in (0..ACTOR_SIZE).step_by(8).filter(|s| s + 8 <= ACTOR_SIZE) {
+            if old.binary_search(&u32_of(f.actors + i * ACTOR_SIZE + s)).is_ok() {
+                o.ptr(arr + i * ACTOR_SIZE + s);
+            }
+        }
+    }
+    w64(&mut o.b, f.fc + FC_ACTORS, arr as u64);
+    w16(&mut o.b, f.fc + FC_COUNTS, u16_of(total));
+    let mut added = [0usize; 2];
+    // (a list grown: the game's pointers to its names kept, the new names after them)
+    let mut grow = |o: &mut Out, a: usize, q: usize, names: &[String]| -> Result<(), TooLarge> {
+        if names.is_empty() {
+            return Ok(());
+        }
+        let (at_list, at_n) = if q == 1 { (ACTOR_QUERIES, ACTOR_NQUERIES) } else { (ACTOR_ACTIONS, ACTOR_NACTIONS) };
+        let (list, n) = (r64(&o.b, a + at_list) as usize, usize::from(r16(&o.b, a + at_n)));
+        o.align(8)?;
+        let new = o.room((n + names.len()) * 8)?;
+        for k in 0..n {
+            let p = r64(&o.b, list + k * 8);
+            w64(&mut o.b, new + k * 8, p);
+            o.ptr(new + k * 8);
+        }
+        for (k, name) in names.iter().enumerate() {
+            o.text_at(new + (n + k) * 8, name.as_bytes());
+        }
+        w64(&mut o.b, a + at_list, new as u64);
+        o.ptr(a + at_list);
+        w16(&mut o.b, a + at_n, u16_of(n + names.len()));
+        added[q] += names.len();
+        Ok(())
+    };
+    for (&i, lists) in &w.verbs {
+        for (q, list) in lists.iter().enumerate() {
+            grow(o, arr + i * ACTOR_SIZE, q, list)?;
+        }
+    }
+    let params: Vec<(String, Param)> = NEW_ACTOR_PARAMS
+        .iter()
+        .map(|(k, v)| {
+            let p = match *v {
+                "false" => Param::Bool(false),
+                "0" => Param::Int(0),
+                s => Param::Str(s.to_owned()),
+            };
+            ((*k).to_owned(), p)
+        })
+        .collect();
+    for (j, x) in w.actors.iter().enumerate() {
+        let a = arr + (f.nactors + j) * ACTOR_SIZE;
+        o.text_at(a, x.name.as_bytes());
+        o.text_at(a + 8, b"");
+        o.text_at(a + 0x10, b"");
+        w16(&mut o.b, a + 0x34, NONE);
+        w16(&mut o.b, a + 0x36, 1);
+        for q in 0..2 {
+            grow(o, a, q, &x.verbs[q])?;
+        }
+        let c = write_container(o, &params)?;
+        w64(&mut o.b, a + 0x28, c as u64);
+        o.ptr(a + 0x28);
+    }
+    for (q, at) in [(0, FC_COUNTS + 2), (1, FC_COUNTS + 4)] {
+        let n = usize::from(r16(&o.b, f.fc + at)) + added[q];
+        w16(&mut o.b, f.fc + at, u16_of(n));
+    }
+    Ok(())
+}
+
 /// The flow written again with the work's new events: every byte of the game's file before its relocation table, the
 /// events' longer array, the new data, a new table.
 fn write(w: &Work<'_>, old: &[u32]) -> Result<Vec<u8>, TooLarge> {
@@ -731,6 +933,7 @@ fn write(w: &Work<'_>, old: &[u32]) -> Result<Vec<u8>, TooLarge> {
             }
         }
     }
+    write_actors(w, &mut o, old)?;
     // the new events, and their params, cases and names
     for (i, x) in w.nw.iter().enumerate() {
         let e = events + (f.nevents + i) * f.es;
@@ -835,7 +1038,8 @@ fn apply_one(
     })?;
     let ev = bytes[f.events..f.events + f.nevents * f.es].to_vec();
     let file = bytes[..f.relt].to_vec();
-    let mut w = Work { f, ev, file, nw: Vec::new(), prefix };
+    let mut w =
+        Work { f, actors: Vec::new(), verbs: std::collections::BTreeMap::new(), ev, file, nw: Vec::new(), prefix };
     let mut done = 0;
     for (i, op) in ops.iter().enumerate() {
         match w.op(op) {
@@ -1198,6 +1402,19 @@ pub(crate) mod tests {
         (out, r16(b, entries + 0x1c))
     }
 
+    /// Each actor of a flow: its name and its actions' names.
+    fn actors_of(b: &[u8]) -> Vec<(String, Vec<String>)> {
+        let fc = r64(b, r64(b, 0x28) as usize) as usize;
+        let (n, at) = (usize::from(r16(b, fc + 0x10)), r64(b, fc + 0x28) as usize);
+        (0..n)
+            .map(|i| {
+                let a = at + i * 0x38;
+                let (list, k) = (r64(b, a + 0x18) as usize, usize::from(r16(b, a + 0x30)));
+                (pstr(b, r64(b, a) as usize), (0..k).map(|j| pstr(b, r64(b, list + j * 8) as usize)).collect())
+            })
+            .collect()
+    }
+
     // ---- the patches
     const TARGET: &str = "Event/EventFlow/MadeUp.bfevfl.zs";
     fn patch(flow: &str) -> Patch {
@@ -1211,8 +1428,9 @@ pub(crate) mod tests {
         {"op": "branch", "id": "CheckA", "before": "A", "flag": "Test.Flag", "then": "B"},
         {"op": "branch", "id": "CheckJoin", "before": "Join", "flag": "Test.Flag", "then": "End1"},
         {"op": "branch", "id": "CheckEnd0", "before": "End0", "flag": "Test.Flag", "then": "Extra"},
-        {"op": "action", "id": "Bad", "actor": "NoSuchActor", "action": "EventWait"},
-        {"op": "action", "id": "Bad2", "actor": "EventSystemActor", "action": "NoSuchAction"},
+        {"op": "action", "id": "NewActor", "actor": "Made_Horse", "action": "EventMadeRegister",
+         "params": {"IsWaitEnd": true}, "next": "End1"},
+        {"op": "action", "id": "NewVerb", "actor": "EventSystemActor", "action": "EventMadeVerb"},
         {"op": "branch", "id": "Bad3", "before": "Nope", "flag": "Test.Flag", "then": "End1"},
         {"op": "action", "id": "Extra", "actor": "EventSystemActor", "action": "EventWait"}"#;
     const PATCH_B: &str = r#"
@@ -1230,17 +1448,11 @@ pub(crate) mod tests {
         let (a, b) = (patch(PATCH_A), patch(PATCH_B));
         let uses = [PatchUse { patch: &a, layer: 1 }, PatchUse { patch: &b, layer: 2 }];
         let out = apply(&flow, &uses, &names);
-        assert_eq!(out.applied, 6 + 2, "the six ops of the first that apply, both of the second");
+        assert_eq!(out.applied, 8 + 2, "the eight ops of the first that apply, both of the second");
         let why: Vec<(usize, usize, &str)> = out.failures.iter().map(|f| (f.patch, f.op, f.why.as_str())).collect();
-        assert_eq!(why.len(), 4, "{why:?}");
-        for (k, (op, text)) in [
-            (6, "no actor \"NoSuchActor\""),
-            (7, "has no action \"NoSuchAction\""),
-            (8, "no event \"Nope\""),
-            (9, "the id \"Extra\" is this patch's already"),
-        ]
-        .into_iter()
-        .enumerate()
+        assert_eq!(why.len(), 2, "{why:?}");
+        for (k, (op, text)) in
+            [(8, "no event \"Nope\""), (9, "the id \"Extra\" is this patch's already")].into_iter().enumerate()
         {
             assert!(why[k].0 == 0 && why[k].1 == op && why[k].2.contains(text), "op {op} left out: {text} ({why:?})");
         }
@@ -1250,7 +1462,7 @@ pub(crate) mod tests {
         let (ev, main) = events(&made);
         let by: BTreeMap<&str, u16> = ev.iter().enumerate().map(|(i, e)| (e.name.as_str(), u16_of(i))).collect();
         let e = |n: &str| &ev[usize::from(by[n])];
-        assert_eq!(ev.len(), EVENTS.len() + 6 + 2);
+        assert_eq!(ev.len(), EVENTS.len() + 8 + 2);
         let x = e("modA.Extra");
         assert_eq!((x.kind, x.actor, x.verb, x.next), (0, 0, 0, by["End1"]), "the new action");
         let want: BTreeMap<String, P> = [
@@ -1283,6 +1495,24 @@ pub(crate) mod tests {
         ]
         .into();
         assert_eq!((e("modB.Extra").params.as_ref(), e("modB.Extra").next), (Some(&set), NONE), "its own id first");
+        // (an actor the flow lacked, and an action its own actor lacked: added to the flow)
+        let actors = actors_of(&made);
+        let n_old = actors_of(&flow).len();
+        assert_eq!(actors.len(), n_old + 1, "one actor added");
+        let horse = &actors[n_old];
+        assert_eq!((horse.0.as_str(), horse.1.as_slice()), ("Made_Horse", &["EventMadeRegister".to_owned()][..]));
+        let x = e("modA.NewActor");
+        assert_eq!((x.kind, x.actor, x.verb, x.next), (0, u16_of(n_old), 0, by["End1"]), "its event names it");
+        let system = actors.iter().position(|a| a.0 == "EventSystemActor").unwrap();
+        let old_system = &actors_of(&flow)[system].1;
+        assert_eq!(actors[system].1[..old_system.len()], old_system[..], "the game's actions kept, in their order");
+        assert_eq!(actors[system].1.last().map(String::as_str), Some("EventMadeVerb"), "the new one after them");
+        assert_eq!(e("modA.NewVerb").verb, u16_of(old_system.len()));
+        let fc = r64(&made, r64(&made, 0x28) as usize) as usize;
+        let total: usize = actors.iter().map(|a| a.1.len()).sum();
+        assert_eq!(usize::from(r16(&made, fc + 0x12)), total, "the flowchart's count of actions");
+        let horse_params = params(&made, r64(&made, r64(&made, fc + 0x28) as usize + n_old * 0x38 + 0x28) as usize);
+        assert_eq!(horse_params.get("EventMemberCreateMethod"), Some(&P::I(0)), "bound as the game's own actors are");
 
         // the file: the made-up flow's bytes kept but where the ops write, its pointers kept and the new ones added
         let (old_at, old_ptrs) = relt(&flow);
@@ -1292,7 +1522,7 @@ pub(crate) mod tests {
         assert!(new_ptrs.iter().all(|p| p + 8 <= new_at), "none outside the data");
         let fc = r64(&flow, r64(&flow, 0x28) as usize) as usize;
         let mut allowed: BTreeSet<usize> =
-            (0x18..0x20).chain(fc + 0x16..fc + 0x18).chain(fc + 0x30..fc + 0x38).collect();
+            (0x18..0x20).chain(fc + 0x10..fc + 0x18).chain(fc + 0x28..fc + 0x38).collect();
         let entries = r64(&flow, fc + 0x40) as usize;
         let evs = r64(&flow, fc + 0x30) as usize;
         let (cases, forks) = (r64(&flow, evs + 5 * ES + 0x18) as usize, r64(&flow, evs + ES + 0x10) as usize);
@@ -1300,7 +1530,7 @@ pub(crate) mod tests {
         let changed: Vec<usize> = (0..old_at).filter(|&i| flow[i] != made[i] && !allowed.contains(&i)).collect();
         assert!(
             changed.is_empty(),
-            "only the header, the count, the events' pointer and the indices change: {changed:x?}"
+            "only the header, the counts, the actors' and events' pointers and the indices change: {changed:x?}"
         );
         let base = r64(&made, fc + 0x30) as usize;
         for (i, x) in ev.iter().enumerate() {
@@ -1341,6 +1571,33 @@ pub(crate) mod tests {
             "the patching mod's own"
         );
         assert_eq!(flag("local/sing.Other"), format!("{}.Seen", crate::plan::word("other/mod")), "another mod's");
+    }
+
+    #[test]
+    fn a_check_that_would_route_to_itself_is_refused() {
+        // (a check put before X takes over every link to X: a `then` that goes on by `next` to X would come back to
+        // the check and loop forever, which aborts the game)
+        let p = patch(
+            r#"{"op": "action", "id": "Call", "actor": "Made_Horse", "action": "EventMadeCall", "next": "End1"},
+               {"op": "branch", "id": "Loop", "before": "End1", "flag": "Test.Flag", "then": "Call"},
+               {"op": "branch", "id": "GameLoop", "before": "Choice", "flag": "Test.Flag", "then": "Join"},
+               {"op": "branch", "id": "Fine", "before": "End1", "flag": "Test.Flag", "then": "End0"},
+               {"op": "action", "id": "Hop", "actor": "EventSystemActor", "action": "EventWait", "next": "Join"},
+               {"op": "branch", "id": "Loop2", "before": "Choice", "flag": "Test.Flag", "then": "Hop"},
+               {"op": "branch", "id": "Same", "before": "B", "flag": "Test.Flag", "then": "B"}"#,
+        );
+        let out = apply(&made_up_flow(), &[PatchUse { patch: &p, layer: 1 }], &names);
+        assert_eq!(out.failures.iter().map(|f| f.op).collect::<Vec<_>>(), vec![1, 2, 5], "{:?}", out.failures);
+        assert!(out.failures.iter().all(|f| f.why.contains("would route to itself")), "{:?}", out.failures);
+        assert!(out.failures[0].why.contains("\"Call\" (then)"), "{:?}", out.failures[0]);
+        assert!(out.failures[2].why.contains("\"Join\""), "names the event that goes back: {:?}", out.failures[2]);
+        assert_eq!(out.applied, 4);
+        let (ev, _) = events(&out.flow.unwrap());
+        let by: BTreeMap<&str, u16> = ev.iter().enumerate().map(|(i, e)| (e.name.as_str(), u16_of(i))).collect();
+        let e = |n: &str| &ev[usize::from(by[n])];
+        assert_eq!(e("modA.Call").next, by["modA.Fine"], "the refused check redirected nothing");
+        assert_eq!(e("Join").next, by["Choice"], "nor did the game's");
+        assert_eq!(e("modA.Same").cases[&0], by["B"], "a check whose then is its before: case 0 to the event itself");
     }
 
     #[test]
