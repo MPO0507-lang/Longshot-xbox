@@ -717,7 +717,6 @@ static void setup_guest(HosThread *t) {
 }
 
 static void track(HosThread *t) {
-    hos_hook_stack_change(t->stack, t->stack_size, 1);
     AcquireSRWLockExclusive(&threads_lock);
     if (nthreads < 1024) threads[nthreads++] = t;
     ReleaseSRWLockExclusive(&threads_lock);
@@ -995,7 +994,6 @@ int hos_thread_times_of(const char *name, int64_t out[3]) {
 }
 
 void hos_thread_destroy(HosThread *t) {
-    hos_hook_stack_change(t->stack, t->stack_size, 0);
     AcquireSRWLockExclusive(&threads_lock);
     for (int i = 0; i < nthreads; i++)
         if (threads[i] == t) { threads[i] = threads[--nthreads]; break; }
@@ -2260,13 +2258,11 @@ HLE(_ZN2nn2os15InitializeFiberEPNS0_9FiberTypeEPFS2_PvES3_S3_mi) {
         f->next = fibers, fibers = f;
         ReleaseSRWLockExclusive(&fibers_lock);
     } else if (f->host) {
-        hos_hook_stack_change(f->stack, f->size, 0);
         DeleteFiber(f->host);
     }
     hos_setjmp_forget(&f->ctx);   /* (a fiber set up again: its setjmp slots were the old one's) */
     memset(&f->ctx, 0, sizeof f->ctx);
     f->fn = ARG(1), f->arg = ARG(2), f->stack = ARG(3), f->size = ARG(4);
-    hos_hook_stack_change(f->stack, f->size, 1);
     f->started = f->done = 0;
     f->host = CreateFiberEx(64 << 10, 64 << 20, FIBER_FLAG_FLOAT_SWITCH, fiber_main, f);
     if (!f->host) hos_fatal(c, "CreateFiberEx failed (%lu)", GetLastError());
@@ -2279,13 +2275,7 @@ HLE(_ZN2nn2os15InitializeFiberEPNS0_9FiberTypeEPFS2_PvES3_S3_mi) {
 
 HLE(_ZN2nn2os13FinalizeFiberEPNS0_9FiberTypeE) {
     HosFiber *f = fiber_of_ft(ARG(0));
-    if (f && f->host && &f->ctx != c) {
-        DeleteFiber(f->host);
-        f->host = NULL;
-        f->done = 1;
-        hos_hook_stack_change(f->stack, f->size, 0);
-        hos_setjmp_forget(&f->ctx);
-    }
+    if (f && f->host && &f->ctx != c) { DeleteFiber(f->host); f->host = NULL; f->done = 1; hos_setjmp_forget(&f->ctx); }
 }
 
 HLE(_ZN2nn2os15GetCurrentFiberEv) {

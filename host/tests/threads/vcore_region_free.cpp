@@ -12,8 +12,6 @@ static int nregions, capregions = 8;
 static int locked;
 #define LOCK() (locked++)
 #define UNLOCK() (locked--)
-/* The range metadata is covered by test_host_free_marks on the complete host implementation. */
-#define hook_span_update(set, at, n, add) ((void)0)
 static void pages_mark_used_locked(uint64_t addr, uint64_t size) { (void)addr, (void)size; }
 static void given_back_locked(uint64_t addr, uint64_t size, int back) { (void)addr, (void)size, (void)back; }
 

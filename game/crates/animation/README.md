@@ -127,7 +127,7 @@ says.
 
 A worker lends the kernel a 1 MiB aligned store and room for 8,192 runs. It allocates these fallibly after the
 code, FPCR and declined-model checks. The kernel reads guest spans in place and stages its writes in that store.
-The host checks each span against mapped guest memory and all registered thread and fiber stacks.
+The host checks each span against the guest window and excludes the running routine's stack frames.
 Before publishing anything, the hook validates every run's source, destination and size. It copies each run,
 marks the written pages and returns a nonzero answer. The jump then reaches the secondary part. A decline
 returns zero and the translated primary part executes on the original memory. The pending list, secondary

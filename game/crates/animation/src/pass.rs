@@ -5,7 +5,7 @@
 //! The kernel fetches guest memory in bulk and hands back a finished answer:
 //!
 //! - **view** ([`view`]), its one request: the host pointer of a guest range's own bytes (in the window, outside the
-//!   guest stacks), with no copy. The kernel asks for whole spans (a page, an array), a few a pass, only on
+//!   routine's stack frames), with no copy. The kernel asks for whole spans (a page, an array), a few a pass, only on
 //!   pages the pass reads or writes (its interface; the offline proof compares the pages), and only reads through
 //!   them. The game's image it reads in place, with no request.
 //! - **the store and the run list** ([`Answer`]): the thread lends the kernel 1 MiB of private storage, where it keeps
@@ -13,7 +13,7 @@
 //!   address, a length, the bytes in the store). Nothing the kernel does before it returns reaches the game.
 //!
 //! An answer's list is checked whole before anything is stored (each run's bytes in the store, its range in the
-//! window, outside the game's image and guest stacks); then each run is stored, and each page's span of
+//! window, outside the game's image and the routine's stack frames); then each run is stored, and each page's span of
 //! them marked for the renderer's write watch: exactly the bytes the pass writes. A decline, or a list that fails the
 //! check, publishes nothing: the lifted pass runs on the memory as it was. A model whose pass declined runs lifted
 //! without the kernel for its next seven calls ([`again`]), so a decline that stays with a model costs its kernel's
@@ -170,12 +170,12 @@ impl Answer {
             if self.in_image(r.at, len) {
                 return false;
             }
-            let Some(p) = data_range(r.at, len) else { return false };
+            let Some(p) = crate::guest(r.at, len) else { return false };
             self.dst.push(p);
             let start = r.at & !0xfff;
             if last >> 12 == r.at >> 12
                 && !self.in_image(start, 4096)
-                && let Some(b) = data_range(start, 4096)
+                && let Some(b) = crate::guest(start, 4096)
             {
                 (page, base) = (r.at >> 12, b);
             }
@@ -323,18 +323,13 @@ thread_local! {
     static VIEWED: RefCell<Vec<(u64, u64)>> = const { RefCell::new(Vec::new()) };
 }
 
-fn data_range(a: u64, n: u64) -> Option<*mut u8> {
-    if crate::in_frame(a, n) { None } else { host_sys::mem::data_range(a, n).map(core::ptr::NonNull::as_ptr) }
-}
-
 /// The kernel's `view`: the host pointer of the guest bytes `[a, a + n)` themselves, to read (in the window, outside
-/// every guest stack), or null (the kernel declines). One check and one pointer, whatever
-/// the span's length; nothing is copied or kept.
+/// the routine's stack frames), or null (the kernel declines). The kernel's page-touch contract applies to each view.
 extern "C" fn view(a: u64, n: u64) -> *const c_void {
     if n == 0 || !RUNNING.get() {
         return core::ptr::null();
     }
-    let Some(p) = data_range(a, n) else { return core::ptr::null() };
+    let Some(p) = crate::guest(a, n) else { return core::ptr::null() };
     #[cfg(any(test, feature = "fake"))]
     VIEWED.with_borrow_mut(|v| v.push((a, n)));
     p.cast_const().cast()

@@ -19,15 +19,6 @@ use crate::log::Level;
 /// A function of the fake game: its arguments in, its x0 (and s0, s1) out.
 pub type FakeFn = Rc<dyn Fn(&[u64]) -> CallResult>;
 
-/// Supplies the guest thread and fiber stacks that the pass must exclude from its views and outputs.
-pub fn set_guest_stacks(spans: &[(u64, u64)]) {
-    with(|h| h.stacks = spans.to_vec());
-}
-
-pub(crate) fn outside_stacks(at: u64, end: u64) -> bool {
-    with(|h| h.stacks.iter().all(|&(lo, n)| n == 0 || end <= lo || lo.saturating_add(n) <= at))
-}
-
 /// A mapped range of the stand-in's guest memory: its guest start and length, over 8-byte words placed so that a guest
 /// address aligned to 8 is a host address aligned to 8 too (`GuestPtr`'s accesses assume the guest's alignment is the
 /// host's, as on the real host's window).
@@ -55,7 +46,6 @@ type FakeRegsFn = Rc<dyn Fn(u64, &crate::call::Registers) -> crate::call::Return
 struct Host {
     /// Guest memory: each mapped range (never moved once made, so pointers into it stay valid until the next reset).
     regions: Vec<Region>,
-    stacks: Vec<(u64, u64)>,
     marks: Vec<(u64, u64)>,
     log: Vec<(Level, String)>,
     now: i64,

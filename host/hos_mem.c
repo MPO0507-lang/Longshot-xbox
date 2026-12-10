@@ -91,92 +91,6 @@ static Range *regions;
 static int nregions, capregions;
 static uint64_t region_floor = ~0ULL;   /* the lowest region (none yet: the window's end) */
 
-/* Read-side map for native hooks. A guest job owns its data while it runs. Its decision must not
-   take the allocator or scheduler lock. Writers hold the address-map lock; slots and their blocks
-   stay allocated for the process lifetime and are reused. A generation change invalidates each
-   reader's last successful range. Allocation failure closes admission for the affected set. */
-typedef struct HookSpans {
-    struct HookSpans *next;
-    struct { uint64_t lo, hi; } slot[32];
-} HookSpans;
-typedef struct { HookSpans first; uint64_t version; int unavailable; } HookSet;
-typedef struct { uint64_t version, lo, hi; } HookCache;
-static HookSet hook_regions, hook_stacks;
-
-static void hook_span_update(HookSet *set, uint64_t at, uint64_t n, int add) {
-    if (!n || set->unavailable) return;
-    /* The odd generation invalidates an in-progress scan before the first slot change. */
-    __atomic_add_fetch(&set->version, 1, __ATOMIC_SEQ_CST);
-    const uint64_t end = n > UINT64_MAX - at ? UINT64_MAX : at + n;
-    for (HookSpans *b = &set->first;; b = b->next) {
-        for (unsigned i = 0; i < 32; i++) {
-            if (add ? !b->slot[i].hi : (b->slot[i].lo == at && b->slot[i].hi == end)) {
-                __atomic_store_n(&b->slot[i].lo, at, __ATOMIC_RELAXED);
-                __atomic_store_n(&b->slot[i].hi, add ? end : 0, __ATOMIC_RELAXED);
-                goto done;
-            }
-        }
-        if (!b->next) {
-            if (!add) break;
-            HookSpans *next = calloc(1, sizeof *next);
-            if (!next) {
-                __atomic_store_n(&set->unavailable, 1, __ATOMIC_RELAXED);
-                break;
-            }
-            __atomic_store_n(&b->next, next, __ATOMIC_RELEASE);
-        }
-    }
-done:
-    __atomic_add_fetch(&set->version, 1, __ATOMIC_RELEASE);
-}
-
-/* For a mapping, cache the containing span. For stacks, cache the gap between the closest stacks. */
-static int hook_span_ok(HookSet *set, HookCache *cache, uint64_t at, uint64_t end, int stacks) {
-    const uint64_t v = __atomic_load_n(&set->version, __ATOMIC_ACQUIRE);
-    if (v & 1) return 0;
-    if (v == cache->version && at >= cache->lo && end <= cache->hi) return 1;
-    if (__atomic_load_n(&set->unavailable, __ATOMIC_RELAXED)) return 0;
-    uint64_t lo = 0, hi = UINT64_MAX;
-    int ok = stacks;
-    for (HookSpans *b = &set->first; b; b = __atomic_load_n(&b->next, __ATOMIC_ACQUIRE)) {
-        for (unsigned i = 0; i < 32; i++) {
-            const uint64_t h = __atomic_load_n(&b->slot[i].hi, __ATOMIC_RELAXED);
-            if (!h) continue;
-            const uint64_t l = __atomic_load_n(&b->slot[i].lo, __ATOMIC_RELAXED);
-            if (stacks) {
-                if (l < end && at < h) return 0;
-                if (h <= at && h > lo) lo = h;
-                if (l >= end && l < hi) hi = l;
-            } else if (l <= at && end <= h) {
-                lo = l, hi = h, ok = 1;
-                goto scanned;
-            }
-        }
-    }
-scanned:
-    __atomic_thread_fence(__ATOMIC_ACQUIRE);
-    if (!ok || v != __atomic_load_n(&set->version, __ATOMIC_RELAXED)) return 0;
-    *cache = (HookCache){v, lo, hi};
-    return 1;
-}
-
-void hos_hook_stack_change(uint64_t at, uint64_t n, int add) {
-    LOCK();
-    hook_span_update(&hook_stacks, at, n, add);
-    UNLOCK();
-}
-
-int hos_hook_data_range(uint64_t at, uint64_t n) {
-    static _Thread_local HookCache mapped, gap;
-    if (!n || !hos_guest_range(at, n)) return 0;
-    const uint64_t end = at + n;
-    if (!(at >= hos_image_base && end <= hos_image_end) &&
-        !(at >= HOS_SYSTEM_BASE && end <= __atomic_load_n(&sys_next, __ATOMIC_RELAXED)) &&
-        !(at >= HOS_HEAP_BASE && end - HOS_HEAP_BASE <= __atomic_load_n(&hos_heap_size, __ATOMIC_RELAXED)) &&
-        !hook_span_ok(&hook_regions, &mapped, at, end, 0)) return 0;
-    return hook_span_ok(&hook_stacks, &gap, at, end, 1);
-}
-
 /* Free address space below the heap that regions may also use (web: the window is tight): above the null guard
    to the system region, and from the image's end to the heap. */
 static uint64_t low_hole[2][2];
@@ -247,7 +161,7 @@ uint64_t hos_sys_alloc(uint64_t size, uint64_t align) {
                     "later refusals are not logged", (unsigned long long)size, (unsigned long long)left);
         return 0;
     }
-    __atomic_store_n(&sys_next, a + size, __ATOMIC_RELAXED);
+    sys_next = a + size;
     UNLOCK();
     memset(GP(a), 0, size);
     HOS_WRITTEN(GP(a), size);
@@ -369,7 +283,6 @@ static uint64_t region_alloc(uint64_t size, uint64_t align, int boot_output, int
         regions[at].freeing = 0;   /* (the slot still holds the entry moved up from it, which may be being freed) */
         given_back_locked(found, size, 0);
         nregions++;
-        hook_span_update(&hook_regions, found, size, 1);
         if (found < region_floor && found >= HOS_HEAP_BASE) region_floor = found;   /* (not the holes below) */
     }
     UNLOCK();
@@ -463,7 +376,6 @@ void hos_region_free(uint64_t addr) {
     LOCK();
     for (int i = 0; i < nregions; i++) {
         if (regions[i].addr == addr && !regions[i].freeing) {
-            hook_span_update(&hook_regions, addr, regions[i].size, 0);
             regions[i].freeing = 1;
             pages_mark_used_locked(regions[i].addr, regions[i].size);
             given_back_locked(regions[i].addr, regions[i].size, 1);
@@ -572,7 +484,7 @@ HLE(_ZN2nn2os17SetMemoryHeapSizeEm) {
 #else
     if (size > hos_heap_size) hos_commit(HOS_HEAP_BASE + hos_heap_size, size - hos_heap_size);
 #endif
-    __atomic_store_n(&hos_heap_size, size, __ATOMIC_RELAXED);
+    hos_heap_size = size;
     hos_output_page_change_end();
     hos_log("heap: %llu MB at %#llx", (unsigned long long)(size >> 20), (unsigned long long)HOS_HEAP_BASE);
     RET(0);

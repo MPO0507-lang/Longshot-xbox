@@ -88,18 +88,6 @@ pub fn range(addr: u64, len: u64) -> Option<NonNull<u8>> {
     }
 }
 
-/// A mapped range for a native data view or output. The job owns the bytes throughout the call.
-/// A span touching any registered guest thread or fiber stack is refused.
-#[must_use]
-pub fn data_range(addr: u64, len: u64) -> Option<NonNull<u8>> {
-    #[cfg(not(feature = "fake"))]
-    // SAFETY: the host reads its own range metadata. No guest bytes are dereferenced.
-    let ok = unsafe { crate::ffi::hos_hook_data_range(addr, len) != 0 };
-    #[cfg(feature = "fake")]
-    let ok = len != 0 && crate::fake::outside_stacks(addr, addr.checked_add(len)?);
-    if ok { range(addr, len) } else { None }
-}
-
 /// The guest bytes at `addr` copied into `out` without ever faulting: `false` when any of them is outside the guest
 /// window or, on Windows, on a page with no memory behind it now (the heap is committed as the game touches it, and
 /// pages it gives back are decommitted: a plain read would fault and commit the page). For reads of memory the game
