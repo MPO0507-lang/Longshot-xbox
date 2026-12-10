@@ -54,12 +54,12 @@ read through a migration (`game/campaign-lib/docs/data.md`).
 | `maps` | Maps modelled in Blender and built in the game's textures by name; arrivals, exits, seams between maps, chests, struck rocks, eye switches, lights, music; edits of the game's own maps | `maps/<id>/map.json` + `map.glb`, `props/`, `mapedits/` | flags, items, pickups, shops | it makes and runs its maps alone. Without flags, nothing stays done (a chest gives again, an exit that opens on a flag stays shut); a scene that lays a pickup, a shelf or a campaign item without that mod is refused by name |
 | `items` | Items with tiers, each its own model drawn over the game's actor (in hand, sheathed, in the item-get); upgrades; items given by an amiibo | `items/<id>/item.json` | flags | it plays its items alone. Without flags, an upgrade that waits for a campaign flag cannot be had, and the debug page says why |
 | `pickups` | Things lying in a map until taken, given as an item of the game's or a campaign tier | `pickups/<id>/pickup.json` | flags, items | a pickup of one of the game's items lies and is taken. Without flags, a taken pickup lies there again after a load; without items, a pickup that gives a tier is refused by name as the game starts |
-| `npcs` | Characters with a day: where each stands by the hour, the walks between its places, its pose, its sounds, its reactions to an item shown | `npcs/<id>/npc.json` | flags, maps, items, quests, minigames | being made optional |
+| `npcs` | Characters with a day: where each stands by the hour, the walks between its places, its pose, its sounds, its reactions to an item shown | `npcs/<id>/npc.json` | flags, items, maps, minigames, start | it makes and keeps NPCs in the game's own maps. Without flags, every `while` reads unset; without start, they spawn at once; an NPC whose day is in a campaign map, who hides in a seek, or whose talk names a shop or a minigame is refused by name without that mod |
 | `dialogs` | Talks through the game's own Talk prompt and message box: questions, item-gets in a talk, a keeper's sale, a prize told by a minigame's host | `npcs/<npc>/dialog.json` | flags, npcs, quests, shops, minigames, items | being made optional |
 | `quests` | Quests in the game's own quest log: steps done in a talk or by themselves, steps gone past, a carried object brought to someone | `quests/<id>/quest.json`, `carriables/` | flags, npcs, items, maps, minigames | being made optional |
 | `quest-log` | The game's quest log under the campaign's name | `quest-log/quest-log.json` | none | it reaches none: it runs alone |
 | `shops` | A keeper selling in its talk; a shelf whose goods lie in the map; stock and conditions | `shops/<id>/shop.json` | flags, items | it starts and gives what is bought, but never sells by itself: a keeper's sale is a talk of the dialogs mod, a shelf is laid by the maps mod. Without flags, a stock never runs out; without items, a shop of the game's own items sells as ever and an offer of a tier is refused by name |
-| `minigames` | Rounds with a host, a fee, a clock and prizes (a dive for thrown rupees); hide and seek | `minigames/<id>/minigame.json`, `seeks/` | flags, hud, items, maps | being made optional |
+| `minigames` | Rounds with a host, a fee, a clock and prizes (a dive for thrown rupees); hide and seek | `minigames/<id>/minigame.json`, `seeks/` | flags, hud, items, maps | it plays rounds in the game's own maps or from where Link stands, with prizes of the game's items. Without flags, wins are not counted and the seeks are off; without the HUD, no line; a round in a campaign map without maps, or a tier for a prize without items, is refused by name |
 | `battles` | Enemies modelled and rigged in Blender (by parts or by bones); encounters in arenas, in waves | `enemies/<id>/enemy.json` (+ rig or bones), `encounters/` | flags, hud, items, maps | it plays encounters in the game's own maps, with prizes of the game's items. Without flags, a win is not kept; without the HUD, no wave line; an arena in a campaign map without maps, or a tier for a prize without items, is refused by name |
 | `scenes` | Shots played when a flag rises in a map: the camera, a character acting, art and sound, skippable | `scenes/<id>/scene.json` | cinematics, flags, items, maps | being made optional |
 | `cinematics` | The cinematic format and its player, exported from Blender | a cinematic file a scene or a finale names | none | it reaches none: it runs alone |
@@ -84,9 +84,11 @@ column is filled in as each mod is done.
                            ^
    hud <---- battles, minigames
    items <-- pickups, shops, maps, npcs, quests, dialogs, scenes, battles, minigames
-   maps <--- shops, start, npcs, quests, scenes, battles, minigames
-   npcs <--- dialogs, quests            quests <-- dialogs, npcs
-   shops, minigames <-- dialogs         cinematics <-- scenes
+   maps <--- start, npcs, quests, scenes, battles, minigames
+   pickups, shops <-- maps (it lays them in its maps)
+   npcs <--- dialogs, quests            quests <-- dialogs
+   shops <-- dialogs                    minigames <-- dialogs, npcs
+   start <-- npcs                       cinematics <-- scenes
    core: reads every system's data, calls none it does not find
 ```
 
