@@ -673,9 +673,9 @@ fn a_thread_allocates_the_pass_storage_only_when_a_call_reaches_the_kernel() {
     pass::KERNEL.set(pass::real_kernel);
 }
 
-/// (the float flags test) The real kernel, entered after an inexact operation of the kernel's own raised a flag.
+/// (the float control test) The real kernel, entered after an operation of the kernel's own raised a flag.
 fn raises_a_flag(call: &PassCall, runs: &mut u32, why: &mut c_int) -> c_int {
-    // SAFETY: the current word with the precision flag (bit 5) set: a valid word, the hook puts the caller's back.
+    // SAFETY: the current word with the precision flag (bit 5) set: a valid word. The kit's guard may leave it.
     unsafe { native_hook::fp::set_mxcsr(native_hook::fp::mxcsr() | 0x20) };
     if DECLINE_AFTER_FLAG.get() {
         *why = 6;
@@ -690,7 +690,7 @@ thread_local! {
 
 #[test]
 #[cfg(target_arch = "x86_64")]
-fn no_float_flag_of_the_kernel_reaches_the_caller() {
+fn the_pass_keeps_the_callers_float_control_bits() {
     let _g = test_start_pass(Mode::On);
     pass::KERNEL.set(raises_a_flag);
     for decline in [false, true] {
@@ -704,7 +704,11 @@ fn no_float_flag_of_the_kernel_reaches_the_caller() {
             let after = native_hook::fp::mxcsr();
             // SAFETY: the default word.
             unsafe { native_hook::fp::set_mxcsr(native_hook::fp::DEFAULT) };
-            assert_eq!(after, entry, "entered at {entry:#x}, declined {decline}: the caller's word, no flag");
+            assert_eq!(
+                after & !0x3F,
+                entry & !0x3F,
+                "entered at {entry:#x}, declined {decline}: the caller's control bits"
+            );
         }
     }
     pass::KERNEL.set(pass::real_kernel);

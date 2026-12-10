@@ -131,7 +131,8 @@ The host checks each span against mapped guest memory and all registered thread 
 Before publishing anything, the hook validates every run's source, destination and size. It copies each run,
 marks the written pages and returns a nonzero answer. The jump then reaches the secondary part. A decline
 returns zero and the translated primary part executes on the original memory. The pending list, secondary
-targets and material records execute in the game on both paths. The hook restores the caller's MXCSR.
+targets and material records execute in the game on both paths. The kernel runs inside
+`native_hook::fp::at_default`, which may leave a sticky flag the kernel raised.
 
 The decline memory keys on the model, binding source and primary mask bit. A persistent decline skips seven
 matching calls before retry. A transient decline retries on the next call. In plain mode `HOS_AB` may flip

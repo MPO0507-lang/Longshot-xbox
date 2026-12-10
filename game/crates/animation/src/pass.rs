@@ -393,14 +393,8 @@ impl Whole for Pass {
         };
         RUNNING.set(true);
         let (mut listed, mut why): (u32, c_int) = (0, 0);
-        // (at the float control its proof had: native_hook::fp; and the caller's whole word back after, its flags too,
-        // on a thread already at the default word as well: no flag the kernel raises reaches the game)
-        let caller = native_hook::fp::mxcsr();
+        // (at the float control its proof had: native_hook::fp. The guard may leave sticky flags.)
         let done = native_hook::fp::at_default(|| kernel()(&call, &mut listed, &mut why));
-        if native_hook::fp::mxcsr() != caller {
-            // SAFETY: the word this thread had before the kernel.
-            unsafe { native_hook::fp::set_mxcsr(caller) };
-        }
         RUNNING.set(false);
         // (the whole list checked here, while the routine's frame is set: nothing is stored yet)
         let accepted = done != 0 && s.accept(listed);
