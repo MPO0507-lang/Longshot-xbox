@@ -419,6 +419,14 @@ fn the_pass_has_its_own_switch() {
 }
 
 #[test]
+fn check_requires_the_end_site_in_the_loaded_lift() {
+    let _g = test_start_pass(Mode::Check);
+    fake::set_locations(&[("$site.animation.pass", crate::layout::PASS_SITE)]);
+    assert!(crate::callbacks().is_empty());
+    assert!(fake::log_lines().iter().any(|(_, line)| line.contains("LONGSHOT_ANIMATION_PASS_CHECK=1")));
+}
+
+#[test]
 fn the_leaf_callbacks_are_the_plain_ones_with_the_pass_on_or_off() {
     let _g = crate::test_start(Mode::On);
     let installed = |name: &str| crate::callbacks().into_iter().find(|(n, _)| *n == name).expect(name).1;

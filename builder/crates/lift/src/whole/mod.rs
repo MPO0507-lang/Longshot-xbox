@@ -73,6 +73,8 @@ pub struct LiftOptions {
     pub host: Option<PathBuf>,
     /// The site tables (`game`). None: no sites.
     pub tables: Option<PathBuf>,
+    /// Place the animation pass's comparison site. The shipping lift omits it.
+    pub animation_pass_check: bool,
     /// The mods' own sites the build took (their `sites.toml`s, in the list's order): placed after the game's own,
     /// and gen/'s `mod_sites.txt` written ([`mod_sites`]). Empty: none, and nothing of the lift changes.
     pub mod_sites: Vec<sites::modsites::ModTable>,
@@ -135,6 +137,7 @@ impl LiftOptions {
             gen_dir: gen_dir.into(),
             host: None,
             tables: None,
+            animation_pass_check: false,
             mod_sites: Vec::new(),
             switches: switches::Switches::default(),
             npdm: None,
@@ -241,6 +244,9 @@ fn whole_key(o: &LiftOptions, host: &Host, base: &str) -> Result<String> {
     k.text("plan", &format!("{:?} {:?} {:?}", o.sizing, o.entries, o.devirt));
     if let Some(t) = &o.tables {
         tables_key(&mut k, t)?;
+    }
+    if o.animation_pass_check {
+        k.text("animation_pass_check", "1");
     }
     mod_sites::key(&mut k, &o.mod_sites);
     if !o.switches.is_empty() {
@@ -553,7 +559,13 @@ fn check_setjmp_owners(plan: &cfg::plan::Plan) -> Result<()> {
 pub fn edits(o: &LiftOptions, image: &image::Image, host: &Host, plan: &cfg::plan::Plan) -> Result<Edits> {
     let (table, placement) = match &o.tables {
         Some(t) => match sites::apply(&sites::Tables::new(t), image, plan) {
-            Ok(Some((table, p))) => (table, Some(p)),
+            Ok(Some((mut table, mut p))) => {
+                if !o.animation_pass_check {
+                    table.retain(|s| s.name != "animation.passEnd");
+                    p.sites.retain(|s| s.name != "animation.passEnd");
+                }
+                (table, Some(p))
+            }
             Ok(None) => (Vec::new(), None),
             Err(e) => return Err(Error::format("the hook sites", e.to_string())),
         },

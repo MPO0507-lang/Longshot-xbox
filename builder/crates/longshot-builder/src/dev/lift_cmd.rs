@@ -138,6 +138,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         .unwrap_or_else(|| build_driver::stages::fp_native_on(build_driver::env("LONGSHOT_FP_NATIVE").as_deref()));
     let slim = slim.or_else(|| build_driver::env("LONGSHOT_SLIM"));
     o.codegen.slim = build_driver::stages::slim(slim.as_deref()).map_err(|e| format!("--slim: {e}"))?;
+    o.animation_pass_check = build_driver::env("LONGSHOT_ANIMATION_PASS_CHECK").as_deref() == Some("1");
     let on = hot_split.map(str::to_string).or_else(|| build_driver::env("LONGSHOT_HOT_SPLIT"));
     let skip = hot_split_skip.or_else(|| build_driver::env("LONGSHOT_HOT_SPLIT_SKIP"));
     o.hot_split = build_driver::stages::hot_split(on.as_deref(), skip.as_deref())

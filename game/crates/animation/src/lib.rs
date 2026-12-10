@@ -180,10 +180,21 @@ fn pass_mode_at_call() -> Mode {
 /// table cells, evaluators and entries are e0f3ccfa's). Called once at start (`game_core::engine::install`).
 #[must_use]
 pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
-    let (m, p) = (mode(), pass_mode());
+    let (m, mut p) = (mode(), pass_mode());
     let mut v = Vec::new();
     if m == Mode::Off && p == Mode::Off {
         return v;
+    }
+    if p == Mode::Check
+        && !host_sys::locations::resolved()
+            .iter()
+            .any(|(name, at)| name == "$site.animation.passEnd" && *at == layout::PASS_END)
+    {
+        host_sys::log::warn(
+            "animation: HOS_NATIVE_ANIMATION_PASS=check needs a lift built with LONGSHOT_ANIMATION_PASS_CHECK=1; \
+             using the translated pass",
+        );
+        p = Mode::Off;
     }
     if host_sys::info::build_id() != layout::BUILD {
         host_sys::log::info(&format!(
@@ -389,6 +400,7 @@ pub(crate) fn test_start(m: Mode) -> std::sync::MutexGuard<'static, ()> {
     host_sys::fake::set_build("test", layout::BUILD);
     host_sys::fake::set_locations(&[
         ("$site.animation.curves", layout::CURVES_FN),
+        ("$site.animation.passEnd", layout::PASS_END),
         ("$site.animation.bones", layout::BONES_FN),
         ("$site.animation.pass", layout::PASS_SITE),
     ]);

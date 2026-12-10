@@ -1095,6 +1095,7 @@ builds.e0f3ccfa = { fn = "f_802c7420", offset = 0x58, to = 0x414 }
 
 [[site]]
 name = "animation.passEnd"
+# The lift places this site only with LONGSHOT_ANIMATION_PASS_CHECK=1.
 engine = "hos_site_animation_pass_end"
 doc = "The primary part has ended. Compare its outputs before the remainder runs."
 at = "before"

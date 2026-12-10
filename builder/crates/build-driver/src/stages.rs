@@ -326,6 +326,7 @@ fn lift_options_from(ask: &LiftAsk, env: &dyn Fn(&str) -> Option<String>) -> Res
     let mut o = lift::whole::LiftOptions::new(&ask.image, &ask.gen_dir);
     o.host = Some(ask.root.join("host"));
     o.tables = Some(ask.root.join("game"));
+    o.animation_pass_check = env("LONGSHOT_ANIMATION_PASS_CHECK").as_deref() == Some("1");
     o.npdm = Some(ask.npdm.clone());
     o.jobs = ask.jobs.max(1);
     o.store = ask.store.clone();
