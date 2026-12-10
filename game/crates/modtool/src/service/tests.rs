@@ -441,8 +441,12 @@ fn update_and_remove() {
     let (one, two) = (mod_files("a/hud", "1.0.0", ""), mod_files("a/hud", "1.1.0", ""));
     w.net.serve("https://cdn.example/1.lsmod", lsmod(&borrowed(&one)));
     w.net.serve("https://cdn.example/2.lsmod", lsmod(&borrowed(&two)));
-    let mods = json!([{"id": "a/hud", "releases": [release("1.0.0", &hash(&one), "https://cdn.example/1.lsmod"),
-                                                   release("1.1.0", &hash(&two), "https://cdn.example/2.lsmod")]}]);
+    let (mut first, mut second) = (
+        release("1.0.0", &hash(&one), "https://cdn.example/1.lsmod"),
+        release("1.1.0", &hash(&two), "https://cdn.example/2.lsmod"),
+    );
+    (first["size"], second["size"]) = (json!(1_000), json!(2_000));
+    let mods = json!([{"id": "a/hud", "releases": [first, second]}]);
     w.serve_repo("https://site.example/longshot-repo.json", 1, &mods);
     w.add("https://site.example/longshot-repo.json");
     w.cli(Op::Install(Pick {
@@ -454,7 +458,7 @@ fn update_and_remove() {
     }));
     let inst = w.cli(Op::Installed(InstalledArgs::default()));
     assert_eq!(hud(&inst)["update"]["version"], "1.1.0");
-    assert!(hud(&inst)["update"]["size"].is_u64());
+    assert_eq!(hud(&inst)["update"]["size"], 2_000, "the update's size, not the installed one's");
     assert_eq!(hud(&inst)["source"], "https://site.example/longshot-repo.json");
     let r = w.cli(Op::Update(Pick { id: "a/hud".into(), source: None, version: None, sha256: None, plan: false }));
     assert_eq!((r["from"].as_str(), r["to"].as_str()), (Some("1.0.0"), Some("1.1.0")));
@@ -782,14 +786,16 @@ fn a_withdrawn_release_is_never_the_newest_and_releases_say_their_licence() {
     let w = World::new("withdrawn");
     let mut bad = release("1.1.0", &"5".repeat(64), "https://cdn.example/bad.lsmod");
     bad["withdrawn"] = json!(true);
+    bad["size"] = json!(2_222);
     let mut good = release("1.0.0", &"6".repeat(64), "https://cdn.example/good.lsmod");
+    good["size"] = json!(1_111);
     good["licence"] = json!("MIT");
     let mods = json!([{"id": "a/hud", "categories": ["ui"], "tags": ["hud"], "releases": [good, bad]}]);
     w.serve_repo("https://site.example/longshot-repo.json", 1, &mods);
     w.add("https://site.example/longshot-repo.json");
     let r = w.cli(Op::Search(SearchArgs::default()));
     assert_eq!(r["mods"][0]["latest"]["version"], "1.0.0", "the withdrawn 1.1.0 is not offered");
-    assert!(r["mods"][0]["latest"]["size"].is_u64(), "its size, for the launcher to show");
+    assert_eq!(r["mods"][0]["latest"]["size"], 1_111, "the offered release's size, not the withdrawn one's");
     assert_eq!((r["mods"][0]["licence"].as_str(), r["mods"][0]["categories"][0].as_str()), (Some("MIT"), Some("ui")));
     let d = w.cli(Op::Details(DetailsArgs { id: "a/hud".into(), source: None }));
     assert_eq!(d["versions"][1]["withdrawn"], true);
@@ -974,8 +980,14 @@ fn a_large_emulator_zip_imports_and_a_zip_bomb_does_not() {
     let w = World::new("zips-large");
     let dir = w.b.profile_dir.clone().unwrap();
     let src = Scratch::new("zips-large-src");
-    // (50,001 entries import too, but take minutes in a debug build: the limit itself is checked)
-    assert!(crate::files::FILES_MAX > content::archive::MAX_ENTRIES as usize);
+    // (a zip over the archive reader's default 50,000 entries passes the import's reading of it; unpacking that many
+    // files takes minutes in a debug build, so it stops there)
+    let names: Vec<String> = (0..=content::archive::MAX_ENTRIES).map(|i| format!("romfs/{i}")).collect();
+    let many: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b""[..])).collect();
+    let z = src.write("Many.zip", lsmod(&many));
+    assert!(content::archive::Archive::open(&z, None).is_err(), "over the default");
+    let a = content::archive::Archive::open(&z, Some(&super::import_zip_limits())).unwrap();
+    assert_eq!(a.count(), names.len());
     let z = src.write("Randomizer.zip", lsmod(&[("romfs/a.bin", &b"r"[..])]));
     let r = w.cli(Op::Import(PathArgs { path: z.to_string_lossy().into_owned(), ..PathArgs::default() }));
     assert_eq!(r[0]["id"], "local/randomizer");

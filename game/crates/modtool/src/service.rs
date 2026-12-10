@@ -1571,24 +1571,30 @@ fn forget_grants(dir: &Path, id: &str) -> Result<(), OpError> {
     Ok(())
 }
 
-/// A `.zip` unpacked with the game's archive reader and its rules (no path out of its folder, no link, each entry's
-/// compression ratio and declared size) into a scratch folder of the cache: the folder. The player's own zip may hold
-/// as many files as an imported mod ([`crate::files::FILES_MAX`]) and any number of bytes the disk has room for
-/// (`sources`' limits); a package keeps the archive's defaults.
-fn unpack_zip(env: &Env<'_, '_>, path: &Path) -> Result<PathBuf, OpError> {
-    let bad = |e: &dyn std::fmt::Display| OpError::new("failed", format!("{}: {e}", path.display()));
-    let limits = content::archive::Limits {
+/// What the player's own `.zip` given to `mod import` may hold: as many files as an imported mod
+/// ([`crate::files::FILES_MAX`]), each at most `mod_store::FILE_MAX`, any number of bytes the disk has room for
+/// (`sources`' limits); the ratio, names and the rest are the archive's defaults. A package keeps the defaults.
+fn import_zip_limits() -> content::archive::Limits {
+    content::archive::Limits {
         max_entries: u32::try_from(crate::files::FILES_MAX).unwrap_or(u32::MAX),
         max_total: u64::MAX,
-        max_entry: u64::MAX,
+        max_entry: mod_store::FILE_MAX,
         ..content::archive::Limits::default()
-    };
-    let archive = content::archive::Archive::open(path, Some(&limits)).map_err(|e| bad(&e))?;
+    }
+}
+
+/// A `.zip` unpacked with the game's archive reader and its rules (no path out of its folder, no link, each entry's
+/// compression ratio and declared size, [`import_zip_limits`]) into a scratch folder of the cache: the folder. Import
+/// takes a folder or a zip; a 7z or a RAR is extracted first (the launcher stages them into a folder).
+fn unpack_zip(env: &Env<'_, '_>, path: &Path) -> Result<PathBuf, OpError> {
+    let bad = |e: &dyn std::fmt::Display| OpError::new("failed", format!("{}: {e}", path.display()));
+    let archive = content::archive::Archive::open(path, Some(&import_zip_limits())).map_err(|e| bad(&e))?;
     let scratch = env.place().scratch();
     std::fs::create_dir_all(&scratch).map_err(|e| bad(&e))?;
-    // (unpacked, then copied into the profile: room for both)
+    // (room for the unpacked files on the cache's disk; the copy into the profile checks its own disk then,
+    // `import::Converted::write`, which sees this unpack when the two share one)
     let size = (0..archive.count()).fold(0u64, |sum, i| sum.saturating_add(archive.size(i)));
-    if let Some(free) = build_core::free_space(&scratch).filter(|&f| f < size.saturating_mul(2)) {
+    if let Some(free) = game_files::disk::free_bytes(&scratch).filter(|&f| f < size) {
         return Err(OpError::new(
             "no_space",
             format!("{}: unpacks to {size} bytes, {free} free on the cache's disk", path.display()),

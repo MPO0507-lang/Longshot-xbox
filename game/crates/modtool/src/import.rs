@@ -44,28 +44,67 @@ pub struct Converted {
 }
 
 impl Converted {
-    /// Written as the folder `to` (what was there removed first): its files copied one by one, then its `mod.toml`;
-    /// refused first when the disk has not room for them.
+    /// Written as the folder `to`, refused first when its disk has not room for the files
+    /// (`game_files::disk::free_bytes`). The files are copied one by one into a folder beside `to`; only once all are
+    /// there does it take `to`'s place, so a source inside `to` (a folder of the profile's own `mods/` imported under
+    /// its own name) is read whole first, and a copy that fails leaves what was there.
     pub fn write(&self, to: &Path) -> Result<(), OpError> {
-        let free = build_core::free_space(to);
-        if free.is_some_and(|f| f < self.size) {
+        self.write_with(to, game_files::disk::free_bytes(to))
+    }
+
+    fn write_with(&self, to: &Path, free: Option<u64>) -> Result<(), OpError> {
+        if let Some(free) = free.filter(|&f| f < self.size) {
             return Err(OpError::new(
                 "no_space",
-                format!("{}: {} bytes to copy, {} free on its disk", to.display(), self.size, free.unwrap_or(0)),
+                format!("{}: {} bytes to copy, {free} free on its disk", to.display(), self.size),
             ));
         }
-        if to.exists() {
-            build_core::fsx::remove_tree(to).map_err(|e| fail(to, e))?;
+        let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let parent = to.parent().ok_or_else(|| fail(to, "no folder above it"))?;
+        std::fs::create_dir_all(parent).map_err(|e| fail(parent, e))?;
+        let new = parent.join(format!(".{name}.importing"));
+        let old = parent.join(format!(".{name}.replaced"));
+        for p in [&new, &old] {
+            if p.exists() {
+                build_core::fsx::remove_tree(p).map_err(|e| fail(p, e))?;
+            }
         }
+        let copied = self.copy_into(&new);
+        if let Err(e) = copied {
+            let _ = build_core::fsx::remove_tree(&new);
+            return Err(e);
+        }
+        let had = to.exists();
+        if had {
+            std::fs::rename(to, &old).map_err(|e| fail(to, e))?;
+        }
+        if let Err(e) = std::fs::rename(&new, to) {
+            if had {
+                let _ = std::fs::rename(&old, to);
+            }
+            let _ = build_core::fsx::remove_tree(&new);
+            return Err(fail(to, e));
+        }
+        if had {
+            build_core::fsx::remove_tree(&old).map_err(|e| fail(&old, e))?;
+        }
+        Ok(())
+    }
+
+    /// Its files streamed into new files under `dir` (writable, whatever the source's attributes: `fs::copy` keeps a
+    /// read-only one on Windows), then its `mod.toml`.
+    fn copy_into(&self, dir: &Path) -> Result<(), OpError> {
+        std::fs::create_dir_all(dir).map_err(|e| fail(dir, e))?;
         for (rel, from) in &self.files {
-            let p = to.join(rel);
+            let p = dir.join(rel);
             if let Some(parent) = p.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| fail(parent, e))?;
             }
-            std::fs::copy(from, &p).map_err(|e| fail(from, e))?;
+            let mut src = std::fs::File::open(from).map_err(|e| fail(from, e))?;
+            let mut out = std::fs::File::create_new(&p).map_err(|e| fail(&p, e))?;
+            std::io::copy(&mut src, &mut out).map_err(|e| fail(from, e))?;
         }
-        std::fs::create_dir_all(to).map_err(|e| fail(to, e))?;
-        let m = to.join(api::manifest::file::NAME);
+        let m = dir.join(api::manifest::file::NAME);
         std::fs::write(&m, &self.manifest).map_err(|e| fail(&m, e))
     }
 }
@@ -218,8 +257,16 @@ pub fn convert(dir: &Path, name: Option<&str>) -> Result<Converted, OpError> {
             left_out.push(rel_s);
             continue;
         }
+        // (what the profile's walk of the mod takes, `mod_store::FILE_MAX` a file: refused now, not at its next enable)
+        if meta.len() > mod_store::FILE_MAX {
+            return Err(fail(
+                &path,
+                format!("more than {} bytes, the most one file of a mod may have", mod_store::FILE_MAX),
+            ));
+        }
         total = total.saturating_add(meta.len());
-        if files.len() >= FILES_MAX {
+        // (its mod.toml is one more)
+        if files.len() >= FILES_MAX - 1 {
             return Err(fail(dir, format!("more than {FILES_MAX} files")));
         }
         files.push((target, path));
@@ -292,14 +339,40 @@ mod tests {
         let c = convert(&s.path().join("Big"), None).unwrap();
         assert_eq!(c.files, [("romfs/a.bin".to_owned(), big.clone())]);
         assert_eq!(c.size, crate::sources::MOD_MAX + 1);
-        // (a sparse file of more than the disk holds: refused before anything is written)
-        let free = build_core::free_space(s.path()).unwrap();
-        let huge = s.write("Huge/romfs/a.bin", "");
-        std::fs::File::options().write(true).open(&huge).unwrap().set_len(free + (1 << 30)).unwrap();
-        let c = convert(&s.path().join("Huge"), None).unwrap();
-        let e = c.write(&s.path().join("out")).unwrap_err();
+        // (a disk with less room than its files: refused before anything is written)
+        s.write("Small/romfs/a.bin", "abc");
+        let c = convert(&s.path().join("Small"), None).unwrap();
+        let e = c.write_with(&s.path().join("out"), Some(2)).unwrap_err();
         assert_eq!(e.code, "no_space", "{e:?}");
-        assert!(!s.path().join("out/romfs").exists());
+        assert!(!s.path().join("out").exists());
+        c.write_with(&s.path().join("out"), Some(3)).unwrap();
+        assert_eq!(std::fs::read(s.path().join("out/romfs/a.bin")).unwrap(), b"abc");
+        // (a file over what the profile's walk takes is refused at once)
+        let over = s.write("Over/romfs/a.bin", "");
+        std::fs::File::options().write(true).open(&over).unwrap().set_len(mod_store::FILE_MAX + 1).unwrap();
+        assert!(convert(&s.path().join("Over"), None).unwrap_err().text.contains("one file"));
+    }
+
+    /// A folder of the profile's own `mods/` imported under its own folder's name: its files are read before it is
+    /// replaced, and a read-only source file gives a writable copy, which the next import can replace.
+    #[test]
+    fn an_import_onto_its_own_folder_keeps_its_files() {
+        let s = Scratch::new("import-self");
+        let a = s.write("mods/local~grass/romfs/a.bin", "a");
+        let mut perm = std::fs::metadata(&a).unwrap().permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(&a, perm).unwrap();
+        let to = s.path().join("mods/local~grass");
+        let c = convert(&to, Some("Grass")).unwrap();
+        c.write(&to).unwrap();
+        assert_eq!(std::fs::read(to.join("romfs/a.bin")).unwrap(), b"a");
+        assert!(to.join("mod.toml").is_file());
+        assert!(!std::fs::metadata(to.join("romfs/a.bin")).unwrap().permissions().readonly());
+        let c = convert(&to, Some("Grass")).unwrap();
+        c.write(&to).unwrap();
+        assert_eq!(std::fs::read(to.join("romfs/a.bin")).unwrap(), b"a");
+        assert!(!s.path().join("mods/.local~grass.replaced").exists());
+        assert!(!s.path().join("mods/.local~grass.importing").exists());
     }
 
     #[test]

@@ -22,41 +22,6 @@ pub(crate) fn reflink(_: &std::fs::File, _: &std::fs::File) -> bool {
     false
 }
 
-/// The bytes free to this user on the disk holding `path` (or its nearest folder that exists); `None` when the system
-/// cannot tell.
-#[cfg(unix)]
-#[must_use]
-#[allow(unsafe_code)]
-pub fn free_space(path: &std::path::Path) -> Option<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let dir = path.ancestors().find(|p| p.is_dir())?;
-    let key = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
-    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: statvfs fills the whole structure when it returns 0.
-    if unsafe { libc::statvfs(key.as_ptr(), stat.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    // SAFETY: it returned 0 above.
-    let stat = unsafe { stat.assume_init() };
-    #[allow(clippy::useless_conversion)]
-    u64::from(stat.f_bavail).checked_mul(u64::from(stat.f_frsize))
-}
-
-/// The bytes free to this user on the disk holding `path` (or its nearest folder that exists); `None` when the system
-/// cannot tell.
-#[cfg(windows)]
-#[must_use]
-#[allow(unsafe_code)]
-pub fn free_space(path: &std::path::Path) -> Option<u64> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-    let wide: Vec<u16> = path.ancestors().find(|p| p.is_dir())?.as_os_str().encode_wide().chain(Some(0)).collect();
-    let mut available = 0u64;
-    // SAFETY: a NUL-terminated path; only the first output is asked for.
-    (unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, std::ptr::null_mut(), std::ptr::null_mut()) } != 0)
-        .then_some(available)
-}
-
 /// The memory available now, in bytes.
 pub(crate) fn available_memory() -> Option<u64> {
     imp::available_memory()

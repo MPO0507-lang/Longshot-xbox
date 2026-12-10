@@ -21,21 +21,22 @@ pub fn of_files<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Str
 pub fn of_dir(dir: &Path) -> Result<String> {
     let shipped = files::shipped(dir)?;
     let mut digests = Vec::with_capacity(shipped.len());
+    // (one buffer for every file: a mod may have 500,000)
+    let mut buf = vec![0u8; 1 << 16];
     for f in &shipped {
-        digests.push(of_file(&f.path)?);
+        digests.push(of_file(&f.path, &mut buf)?);
     }
     Ok(mods_stamp::tree_hash_of_digests(shipped.iter().map(|f| f.rel.as_str()).zip(digests.iter().map(String::as_str))))
 }
 
 /// A file's SHA-256 (lower-case hex), read in parts.
-fn of_file(path: &Path) -> Result<String> {
+fn of_file(path: &Path, buf: &mut [u8]) -> Result<String> {
     use content::archive::Digest as _;
     use std::io::Read as _;
     let mut file = std::fs::File::open(path).map_err(|e| Error::io(path, e))?;
     let mut h = content::archive::Sha256::new();
-    let mut buf = vec![0u8; 1 << 16];
     loop {
-        match file.read(&mut buf) {
+        match file.read(buf) {
             Ok(0) => break,
             Ok(n) => h.update(&buf[..n]),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
