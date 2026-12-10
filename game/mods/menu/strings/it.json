@@ -1066,6 +1066,5 @@
  "1920x1080, with no upscaler and no frame generation. Your own settings are not changed.": "1920x1080, senza upscaler e senza generazione di fotogrammi. Le tue impostazioni non cambiano.",
  "2560x1440, with no upscaler and no frame generation. Your own settings are not changed.": "2560x1440, senza upscaler e senza generazione di fotogrammi. Le tue impostazioni non cambiano.",
  "3840x2160, with no upscaler and no frame generation. Your own settings are not changed.": "3840x2160, senza upscaler e senza generazione di fotogrammi. Le tue impostazioni non cambiano.",
- "DLSS FG [EXPERIMENTAL]": "DLSS FG [SPERIMENTALE]",
- "DLSS FG (Streamline) [EXPERIMENTAL]": "DLSS FG (Streamline) [SPERIMENTALE]"
+ "Experimental": "Sperimentale"
 }

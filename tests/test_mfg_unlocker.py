@@ -44,7 +44,8 @@ def check_source():
     caps_cpp = read("gpu/vk/settings/caps.cpp")
     need("dlss_fg_unavailable() == 0 && mfg_unlocker_loaded() ? LS_ROW_MFG_UNLOCKER" in caps_cpp,
          "the menu's tag: the DLLs looked at only where DLSS FG can run")
-    need('text = "DLSS FG [EXPERIMENTAL]"' in read("game/mods/graphics/mod.toml"), "Frame generation by tags DLSS FG")
+    need('{ when = "value == 0 && bit(status.rowBits, 256)", text = "Experimental" }' in read("game/mods/graphics/mod.toml"),
+         "Frame generation by's DLSS FG choice has the note the dropdown shows")
     rules = read("gpu/vk/mfg_unlocker_rules.h")
     need("CompareStringOrdinal(" in rules, "folders compare by Windows' own table on Windows")
     need("LOAD_LIBRARY_SEARCH_SYSTEM32" in loaded, "version.dll comes from System32 alone")

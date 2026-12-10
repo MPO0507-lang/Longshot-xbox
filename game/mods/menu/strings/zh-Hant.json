@@ -1075,6 +1075,5 @@
  "1920x1080, with no upscaler and no frame generation. Your own settings are not changed.": "1920x1080，不使用超解析度，不使用影格生成。你的設定不會改變。",
  "2560x1440, with no upscaler and no frame generation. Your own settings are not changed.": "2560x1440，不使用超解析度，不使用影格生成。你的設定不會改變。",
  "3840x2160, with no upscaler and no frame generation. Your own settings are not changed.": "3840x2160，不使用超解析度，不使用影格生成。你的設定不會改變。",
- "DLSS FG [EXPERIMENTAL]": "DLSS FG [實驗性]",
- "DLSS FG (Streamline) [EXPERIMENTAL]": "DLSS FG (Streamline) [實驗性]"
+ "Experimental": "實驗性"
 }

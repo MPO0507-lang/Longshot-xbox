@@ -172,9 +172,12 @@ place = { tab = "display", section = "framegen" }
 [[settings]]
 id = "frame_generation_by"
 textWhen = [
-  { when = "status.fgUnavailable % 128 == 0 && (value == 0 || bit(status.fgUnavailable, 128)) && bit(status.fgBits, 1) && bit(status.rowBits, 256)", text = "DLSS FG (Streamline) [EXPERIMENTAL]" },
   { when = "status.fgUnavailable % 128 == 0 && (value == 0 || bit(status.fgUnavailable, 128)) && bit(status.fgBits, 1)", text = "DLSS FG (Streamline)" },
-  { when = "value == 0 && bit(status.rowBits, 256)", text = "DLSS FG [EXPERIMENTAL]" },
+]
+# (DLSS FG while MFG Unlocker, a community mod (NVIDIA GPU only), is loaded beside the game (LS_ROW_MFG_UNLOCKER): its
+# choice tagged, as the dropdown shows a choice's note, "DLSS FG (Experimental)")
+noteWhen = [
+  { when = "value == 0 && bit(status.rowBits, 256)", text = "Experimental" },
 ]
 hintWhen = [
   { when = "bit(status.fgBits, 2) && bit(status.fgBits, 1)", text = "NVIDIA Streamline runs until the game restarts, and no other maker can run beside it: until then no frames are made. This choice applies after a restart." },

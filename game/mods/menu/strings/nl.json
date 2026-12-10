@@ -1058,6 +1058,5 @@
  "1920x1080, with no upscaler and no frame generation. Your own settings are not changed.": "1920x1080, zonder upscaler en zonder framegeneratie. Je eigen instellingen blijven ongewijzigd.",
  "2560x1440, with no upscaler and no frame generation. Your own settings are not changed.": "2560x1440, zonder upscaler en zonder framegeneratie. Je eigen instellingen blijven ongewijzigd.",
  "3840x2160, with no upscaler and no frame generation. Your own settings are not changed.": "3840x2160, zonder upscaler en zonder framegeneratie. Je eigen instellingen blijven ongewijzigd.",
- "DLSS FG [EXPERIMENTAL]": "DLSS FG [EXPERIMENTEEL]",
- "DLSS FG (Streamline) [EXPERIMENTAL]": "DLSS FG (Streamline) [EXPERIMENTEEL]"
+ "Experimental": "Experimenteel"
 }

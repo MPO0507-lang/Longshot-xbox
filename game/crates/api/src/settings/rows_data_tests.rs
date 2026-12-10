@@ -100,23 +100,22 @@ const DLSS: u8 = 2;
 const FSR3: u8 = 3;
 const DLSS_PAUSED: u8 = 4;
 
-/// Frame generation by's DLSS FG while MFG Unlocker is loaded (`LS_ROW_MFG_UNLOCKER`): tagged experimental, through
-/// NVIDIA Streamline or not; the other makers, and DLSS FG without the mod, keep their names.
+/// Frame generation by's DLSS FG while MFG Unlocker is loaded (`LS_ROW_MFG_UNLOCKER`): its choice's note, which the
+/// menu's dropdown shows after it ("DLSS FG (Experimental)", rows.tsx `withNote`); the other makers, and DLSS FG without
+/// the mod, have none, and its value's own text stays (with Streamline too).
 #[test]
 fn mfg_unlocker_tags_dlss_fg_experimental() {
     let d = declared();
     let mut a = At::new();
-    let by = |a: &At, by: i64| a.text(&d, "frame_generation_by", by);
+    let note = |a: &At, by: i64| a.note(&d, "frame_generation_by", by);
+    assert_eq!(note(&a, 0), None, "without the mod");
     a.s.row_bits = host_sys::settings_link::ROW_MFG_UNLOCKER;
-    assert_eq!(by(&a, 0), Some(t("DLSS FG [EXPERIMENTAL]")));
-    assert_eq!(by(&a, 1), None, "Built-in FG");
-    assert_eq!(by(&a, 2), None, "FSR 3.1 FG");
+    assert_eq!(note(&a, 0), Some(t("Experimental")));
+    assert_eq!(note(&a, 1), None, "Built-in FG");
+    assert_eq!(note(&a, 2), None, "FSR 3.1 FG");
     a.s.fg_bits = STREAMLINE;
-    assert_eq!(by(&a, 0), Some(t("DLSS FG (Streamline) [EXPERIMENTAL]")));
-    a.s.row_bits = 0;
-    assert_eq!(by(&a, 0), Some(t("DLSS FG (Streamline)")), "without the mod");
-    a.s.fg_bits = 0;
-    assert_eq!(by(&a, 0), None, "without the mod: the choice's own name");
+    assert_eq!(note(&a, 0), Some(t("Experimental")), "through Streamline too");
+    assert_eq!(a.text(&d, "frame_generation_by", 0), Some(t("DLSS FG (Streamline)")), "the value's own text stays");
 }
 
 #[test]
