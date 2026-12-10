@@ -42,7 +42,20 @@ export type Action = {
 /** In a campaign map: a path drawn in the map, by name, walked round (closed) or there and back. */
  | {
     readonly path: string;
+}
+/** A taken character whose file gives no day: the game's own day, which this reader does not know (one action,
+ *  at every hour, in its map: so every reader of a day finds it there). */
+ | {
+    readonly own: true;
 });
+/** A character the game placed, taken where it stands: its actor (`Npc_Hylia_012_Child`), the game map it is placed
+ *  in (`KakarikoVillage`; the NPC's `age` picks the map's file) and its placement there (16 hex digits, as
+ *  `read.placements` and `mod catalog --maps` give it). */
+export type Takes = {
+    readonly actor: string;
+    readonly map: string;
+    readonly placement: string;
+};
 /** A sound of its work at a place (the smith's anvil), played on it while it is there, every `every` seconds (a
  *  random time between the two). */
 export type WorkSound = {
@@ -88,9 +101,16 @@ export type Talk = {
 };
 export type Npc = {
     readonly id: string;
+    /** Its name. A taken character's is the game's own unless its file gives one (`renamed`); left out, its actor's. */
     readonly name: Localized;
-    /** The game's character it is a copy of (`Npc_Hylia_035_Child`): its model, animations and behaviour. */
+    /** The game's character it is a copy of (`Npc_Hylia_035_Child`): its model, animations and behaviour. A taken
+     *  character's own actor. */
     readonly look: string;
+    /** A character the game placed, taken where it stands (no copy is made): only what its file states is changed (its
+     *  name, its day, its talk by a dialog); the rest of it stays the game's. */
+    readonly takes?: Takes;
+    /** A taken character whose file gives it a name: the game's own label of its name is replaced. */
+    readonly renamed?: true;
     /** Which version of the maps it lives in. */
     readonly age: "child" | "adult";
     /** Its day, in the order of the hours: each action holds until the next one's hour, the last through the night. */
@@ -114,7 +134,10 @@ export type Npc = {
         readonly run?: Move;
     };
 };
+/** Version 3 adds `takes`: a version-2 file is a `look` NPC, read as it is. */
 export declare const NPC: Versions<Npc>;
+/** Whether a taken character's file gives it a day: without one its day is the game's own (`own`). */
+export declare const ownDay: (npc: Npc) => boolean;
 export declare function readNpcFile(file: string, value: Json): Npc;
 export declare function readFlagsWith(read: (id: string) => boolean): void;
 /** Whether an action holds now by its `while`. */

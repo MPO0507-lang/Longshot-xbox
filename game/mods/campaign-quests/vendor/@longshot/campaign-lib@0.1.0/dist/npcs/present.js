@@ -1,5 +1,6 @@
 import { list } from "longshot/actors";
 import { state as gameState } from "longshot/game";
+import player from "longshot/player";
 import { placed, turnOf, walkPathOf } from "../maps/places.js";
 import { campaignMap, inMap } from "../maps/names.js";
 import { copies } from "./catalog.js";
@@ -41,6 +42,13 @@ export function presentNow(npcs) {
     const hour = s.timeOfDay ?? 12;
     const out = [];
     for (const npc of npcs) {
+        if (npc.takes) {
+            const a = takenHere(npc);
+            const p = a?.position;
+            if (a && p)
+                out.push({ npc, at: { x: p.x, y: p.y, z: p.z }, key: a.key });
+            continue;
+        }
         const spot = spotNow(npc, hour, s.map);
         if (spot) {
             const a = listed(npc, s.map, spot.copy);
@@ -58,6 +66,18 @@ export function presentNow(npcs) {
     }
     return out;
 }
+export const takenIn = (npc, game) => !!npc.takes && game !== null && (game === npc.takes.map || game === `${npc.takes.map}_${npc.age === "child" ? "Child" : "Adult"}`);
+export function takenHere(npc) {
+    const s = gameState();
+    if (!takenIn(npc, s.map))
+        return null;
+    const all = list({ file: npc.takes.actor, limit: 8 });
+    const p = all.length > 1 ? player.state()?.position : undefined;
+    if (!p)
+        return all[0] ?? null;
+    const far = (a) => (a.position ? Math.hypot(a.position.x - p.x, a.position.z - p.z) : Infinity);
+    return all.reduce((best, a) => (far(a) < far(best) ? a : best));
+}
 function listed(npc, map, first) {
     const mine = [...copies(npc)].filter(([m]) => inMap(map, m)).map(([, id]) => id);
     for (const id of first !== undefined && mine.includes(first) ? [first, ...mine.filter((x) => x !== first)] : mine) {
@@ -68,6 +88,8 @@ function listed(npc, map, first) {
     return null;
 }
 export function copyHere(npc) {
+    if (npc.takes)
+        return takenHere(npc);
     const s = gameState();
     const hour = s.timeOfDay;
     return listed(npc, s.map, hour === null || hour === undefined ? undefined : copies(npc).get(actionAt(npc, hour).map));
@@ -77,5 +99,5 @@ export function whereNow(npc) {
     if (hour === null || hour === undefined)
         return null;
     const a = actionAt(npc, hour);
-    return { map: a.map, doing: "go" in a ? (a.pose ?? a.animation ?? "standing") : "walking" };
+    return { map: a.map, doing: "own" in a ? "its own day (the game's)" : "go" in a ? (a.pose ?? a.animation ?? "standing") : "walking" };
 }
