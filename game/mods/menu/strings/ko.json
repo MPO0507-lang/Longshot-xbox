@@ -1077,5 +1077,7 @@
  "1280x720, with no upscaler and no frame generation. Your own settings are not changed.": "1280x720, 업스케일러 없음, 프레임 생성 없음. 내 설정은 바뀌지 않습니다.",
  "1920x1080, with no upscaler and no frame generation. Your own settings are not changed.": "1920x1080, 업스케일러 없음, 프레임 생성 없음. 내 설정은 바뀌지 않습니다.",
  "2560x1440, with no upscaler and no frame generation. Your own settings are not changed.": "2560x1440, 업스케일러 없음, 프레임 생성 없음. 내 설정은 바뀌지 않습니다.",
- "3840x2160, with no upscaler and no frame generation. Your own settings are not changed.": "3840x2160, 업스케일러 없음, 프레임 생성 없음. 내 설정은 바뀌지 않습니다."
+ "3840x2160, with no upscaler and no frame generation. Your own settings are not changed.": "3840x2160, 업스케일러 없음, 프레임 생성 없음. 내 설정은 바뀌지 않습니다.",
+ "DLSS FG [EXPERIMENTAL]": "DLSS FG [실험적]",
+ "DLSS FG (Streamline) [EXPERIMENTAL]": "DLSS FG (Streamline) [실험적]"
 }

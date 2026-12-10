@@ -100,6 +100,25 @@ const DLSS: u8 = 2;
 const FSR3: u8 = 3;
 const DLSS_PAUSED: u8 = 4;
 
+/// Frame generation by's DLSS FG while MFG Unlocker is loaded (`LS_ROW_MFG_UNLOCKER`): tagged experimental, through
+/// NVIDIA Streamline or not; the other makers, and DLSS FG without the mod, keep their names.
+#[test]
+fn mfg_unlocker_tags_dlss_fg_experimental() {
+    let d = declared();
+    let mut a = At::new();
+    let by = |a: &At, by: i64| a.text(&d, "frame_generation_by", by);
+    a.s.row_bits = host_sys::settings_link::ROW_MFG_UNLOCKER;
+    assert_eq!(by(&a, 0), Some(t("DLSS FG [EXPERIMENTAL]")));
+    assert_eq!(by(&a, 1), None, "Built-in FG");
+    assert_eq!(by(&a, 2), None, "FSR 3.1 FG");
+    a.s.fg_bits = STREAMLINE;
+    assert_eq!(by(&a, 0), Some(t("DLSS FG (Streamline) [EXPERIMENTAL]")));
+    a.s.row_bits = 0;
+    assert_eq!(by(&a, 0), Some(t("DLSS FG (Streamline)")), "without the mod");
+    a.s.fg_bits = 0;
+    assert_eq!(by(&a, 0), None, "without the mod: the choice's own name");
+}
+
 #[test]
 fn streamline_names_dlss_fg_and_says_its_restarts_and_its_pacing() {
     let d = declared();

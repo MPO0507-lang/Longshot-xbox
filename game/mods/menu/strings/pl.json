@@ -1064,5 +1064,7 @@
  "1280x720, with no upscaler and no frame generation. Your own settings are not changed.": "1280x720, bez upscalera i bez generowania klatek. Twoje ustawienia się nie zmieniają.",
  "1920x1080, with no upscaler and no frame generation. Your own settings are not changed.": "1920x1080, bez upscalera i bez generowania klatek. Twoje ustawienia się nie zmieniają.",
  "2560x1440, with no upscaler and no frame generation. Your own settings are not changed.": "2560x1440, bez upscalera i bez generowania klatek. Twoje ustawienia się nie zmieniają.",
- "3840x2160, with no upscaler and no frame generation. Your own settings are not changed.": "3840x2160, bez upscalera i bez generowania klatek. Twoje ustawienia się nie zmieniają."
+ "3840x2160, with no upscaler and no frame generation. Your own settings are not changed.": "3840x2160, bez upscalera i bez generowania klatek. Twoje ustawienia się nie zmieniają.",
+ "DLSS FG [EXPERIMENTAL]": "DLSS FG [EKSPERYMENTALNE]",
+ "DLSS FG (Streamline) [EXPERIMENTAL]": "DLSS FG (Streamline) [EKSPERYMENTALNE]"
 }

@@ -222,7 +222,10 @@ enum {
     LS_ROW_FILTER_UNNEEDED = 1u << 4,   /* the window is the Output resolution's size: no Window scaling filter */
     LS_ROW_DLSS_SMALL_VRAM = 1u << 5,   /* the heap and active DLSS mode make the model row's K draw as CNN (E) */
     LS_ROW_HANDHELD = 1u << 6,          /* Steam Deck / handheld APU: handheld frame-rate divisor hints apply */
-    LS_ROW_REFLEX_FG = 1u << 7          /* frame generation holds NVIDIA Reflex at On over the row's Off (vk_reflex.cpp) */
+    LS_ROW_REFLEX_FG = 1u << 7,         /* frame generation holds NVIDIA Reflex at On over the row's Off (vk_reflex.cpp) */
+    LS_ROW_MFG_UNLOCKER = 1u << 8       /* MFG Unlocker, a community mod (NVIDIA GPU only), is loaded beside the game's
+                                           program while DLSS FG can run (vk_stats.cpp mfg_unlocker_loaded): Frame
+                                           generation by's DLSS FG is tagged experimental */
 };
 
 /* (LsRendererAction.kind) what the game asks the renderer to do: typed, never a key with a prefix */

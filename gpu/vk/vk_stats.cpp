@@ -29,7 +29,7 @@ const char* framegen_maker_name() {
 /// version resource names it, as the launcher places it (winmm.dll) or a player under another name. Asked once: the
 /// program's own imports are loaded before the renderer, MFG Unlocker with them. Said once in the log. Nothing is loaded
 /// but version.dll, from System32, to read the resources (as vk_dlss.cpp reads DLSS 5's)
-static bool mfg_unlocker_loaded() {
+bool mfg_unlocker_loaded() {
 #ifdef _WIN32
     static const bool loaded = [] {
         std::vector<wchar_t> program(32768), path(32768);
