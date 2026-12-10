@@ -199,9 +199,12 @@ VkImageView texture_view(Texture *t, const nvn_tex *, const nvn_view *v, VkImage
     return missing_output_view ? 0 : (VkImageView)102;
 }
 static bool typed_upscale(VkCommandBuffer, VkImageView input, VkImageView output, Texture *t,
-                          uint32_t level, uint64_t, const char *, bool temporal) {
+                          uint32_t level, uint64_t key, const char *, bool temporal) {
+    // (the TAAU behaviour is the 75% network's alone: FXAA and the history clamp; a fixed share's and the full-size
+    // pass's call only decodes and stretches)
+    const bool taau = key == 0xfd029a317a9a4b94ull;
     assert(input == (VkImageView)101 && output == (VkImageView)102 && t == &dst && level == 0 &&
-           temporal == psycho);
+           temporal == (psycho && taau));
     typed_calls++;
     return pipeline_ok;
 }
@@ -222,9 +225,13 @@ void vkCmdBlitImage(VkCommandBuffer, VkImage a, VkImageLayout al, VkImage b, VkI
            r->dstOffsets[1].x == (int32_t)dst.width && r->dstOffsets[1].y == (int32_t)dst.height);
     blits++;
 }
+// (the FPS counter footer's record, upscale_route.h: the fxaa argument is the footer's FXAA mark, checked below)
 namespace upscale_route { enum class Route { Network, StandIn, Blit, Engine, Stretch }; }
 namespace upscaler_rows { enum { GAME = 0 }; }
-static void route_publish(upscale_route::Route, bool, const Texture *, const Texture *, uint32_t, int = 0, bool = false) {}
+unsigned route_calls = 0, route_fxaa = 0;
+static void route_publish(upscale_route::Route, bool, const Texture *, const Texture *, uint32_t, int = 0, bool fxaa = false) {
+    route_calls++, route_fxaa += fxaa;
+}
 #include "cut/upfb_stub.inc"
 static void dispatch_stub_branch(VkCommandBuffer cmd, const NvnState &s, const StubProg *cp, bool slow_network) {
 #include "cut/upfb_stub_key.inc"
@@ -369,18 +376,38 @@ static int run_case(const std::string &mode) {
         psycho=true;key=0xfd029a317a9a4b94ull;
         src.format=dst.format=VK_FORMAT_R16G16B16A16_SFLOAT;
         if(mode=="psycho-mixed")src.format=VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+        if(mode=="psycho-mixed-k67"){src.format=VK_FORMAT_B10G11R11_UFLOAT_PACK32;key=0x6676619641320ba7ull;}
         if(mode=="psycho-view")override_view=true;
         if(mode=="psycho-mip")src.levels=2;
         if(mode=="psycho-swizzle")source.d.swizzle_r=4;
         if(mode=="psycho-no-storage")missing_storage=true;
         if(mode=="psycho-pipeline-failure")pipeline_ok=false;
+        if(mode=="psycho-pipeline-failure-k67"){pipeline_ok=false;key=0x6676619641320ba7ull;}
         if(mode=="psycho-null-input")missing_input_view=true;
         if(mode=="psycho-null-output")missing_output_view=true;
-        const bool success=mode=="psycho";
+        // (every scene upscale network takes this branch, not only the 75% one: each fixed share's and the full-size pass)
+        if(mode=="psycho-k67")key=0x6676619641320ba7ull;
+        if(mode=="psycho-k58")key=0xf10782f9e58b6a7cull;
+        if(mode=="psycho-k50")key=0x72ba090c70fe2614ull;
+        if(mode=="psycho-k33")key=0x0775215f8da720e6ull;
+        if(mode=="psycho-9dc"||mode=="psycho-9dc-same")key=0x9dc98871eb7fc101ull;
+        if(mode=="psycho-other")key=0x0123456789abcdefull;   // (no scene network's key: the old blit)
+        // (a fixed share and the full-size pass keep main's blit when the typed path cannot draw; the 75% network's is
+        // never blitted)
+        const bool blit=mode=="psycho-other"||mode=="psycho-mixed-k67"||mode=="psycho-pipeline-failure-k67";
+        const bool success=blit||mode=="psycho"||mode=="psycho-k67"||mode=="psycho-k58"||mode=="psycho-k50"||
+                           mode=="psycho-k33"||mode=="psycho-9dc"||mode=="psycho-9dc-same";
         assert(upscale_stub((VkCommandBuffer)5,state,key)==success);
-        assert(blits==0 && writes==(success?1u:0u));
-        assert(typed_calls==((success || mode=="psycho-pipeline-failure")?1u:0u));
+        assert(blits==(blit?1u:0u) && writes==(success?1u:0u));
+        assert(typed_calls==(((success&&!blit)||mode=="psycho-pipeline-failure"||mode=="psycho-pipeline-failure-k67")?1u:0u));
         assert(notes==0);
+        // (the footer's FXAA mark is the 75% network's alone: its typed call says so, a fixed share's and the full-size
+        // pass's do not, and a blit's does not either)
+        const bool published=mode=="psycho"||mode=="psycho-k67"||mode=="psycho-k58"||mode=="psycho-k50"||
+                             mode=="psycho-k33"||mode=="psycho-9dc"||mode=="psycho-9dc-same"||
+                             mode=="psycho-other"||mode=="psycho-mixed-k67"||mode=="psycho-pipeline-failure-k67";
+        if(route_calls!=(published?1u:0u)||route_fxaa!=(mode=="psycho"?1u:0u)){
+            printf("RED: %s: the footer got %u route(s), %u with FXAA\n",mode.c_str(),route_calls,route_fxaa);return 13;}
         printf("PASS: %s\n",mode.c_str());return 0;
     }
     if (mode == "same" || mode == "9dc-smaller") {   // (no upscale: left to the caller, nothing written)
@@ -438,7 +465,9 @@ TEST_CASE("each upscale case") {
                           "9dc-same-r11", "9dc-same-no-storage", "9dc-smaller", "same-fd", "same", "pipeline-failure", "no-storage",
                           "no-e5-sample", "no-e5-linear", "null-input-view", "null-output-view", "psycho", "psycho-mixed",
                           "psycho-view", "psycho-mip", "psycho-swizzle", "psycho-no-storage", "psycho-pipeline-failure",
-                          "psycho-null-input", "psycho-null-output", "stand-in", "stand-in-row-off", "stand-in-no-prog",
+                          "psycho-null-input", "psycho-null-output", "psycho-k67", "psycho-k58", "psycho-k50", "psycho-k33",
+                          "psycho-9dc", "psycho-9dc-same", "psycho-other", "psycho-mixed-k67", "psycho-pipeline-failure-k67",
+                          "stand-in", "stand-in-row-off", "stand-in-no-prog",
                           "finish-b10g11r11", "finish-rgba16f-game", "finish-rgba16f-engine", "finish-movie", "finish-mixed-format"}) {
         CAPTURE(c);
         const SelfRun r = run_self(c);

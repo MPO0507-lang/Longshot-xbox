@@ -88,12 +88,13 @@ TEST_CASE("typed_upscale: format changes reset and retire history; FXAA only for
   frame = 200;   // (the in-flight images retire after 120 presents)
   CHECK((run() && push_bits == 2 && retired == 2));
   CHECK((run(false) && push_bits == 0 && images == 4));   // (spatial/movie history apart, no FXAA)
-  const unsigned before = dispatches;
   out.format = VK_FORMAT_R16G16B16A16_SFLOAT;
-  CHECK_FALSE(run(false));
+  CHECK((run(false) && push_bits == 0 && images == 5));   // A fixed share's or the full-size pass's: the RGBA path, no FXAA or bound.
   tone = false;
   CHECK_FALSE(run());
-  tone = true, out.format = VK_FORMAT_R8G8B8A8_UNORM;
+  tone = true;
+  const unsigned before = dispatches;
+  out.format = VK_FORMAT_R8G8B8A8_UNORM;
   CHECK_FALSE(run());
   CHECK((dispatches == before && disturbed == dispatches && shader_creates == 2));
 }

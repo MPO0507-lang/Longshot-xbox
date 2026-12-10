@@ -143,7 +143,12 @@ game runs its own morphological anti-aliasing before the upscale (programs `26fe
 the tone map), so the input is already smoothed.
 
 EASU takes the packed formats the game's scene uses. With the RGBA16F scene (Native HDR with PsychoV35) a fixed share
-does not reach it and is blitted, as before.
+does not reach it, so `RX_VK_FIXED_SHARE_EASU` has no effect there: `upscale_stub` draws it with the typed RGBA16F
+fallback instead, the same one the 75% network and the full-size pass take, which decodes the perceptual input rather
+than blitting it into a linear output. When that typed path cannot draw (a pair with only one side RGBA16F, a pipeline
+that was not made, a size or swizzle it does not take), a fixed share and the full-size pass keep the linear blit, as
+on main; the 75% network's is never blitted. The fallback samples the input bilinearly and adds no edge smoothing of
+its own (the 75% network's stand-in runs FXAA; a fixed share's does not).
 
 `RX_VK_FIXED_SHARE_EASU=0` gives the plain linear stretch. A pipeline that cannot be made does too. The log says
 `vk: fixed shares' upscale: ...`.
