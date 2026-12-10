@@ -1678,6 +1678,9 @@ mod tests {
         let full: Vec<String> = (0..api::services::game::FLAGS_LIST).map(|i| format!("F{i}")).collect();
         let full: Vec<&str> = full.iter().map(String::as_str).collect();
         let watched = vec![(ModId::new("me/b"), Some(list(&full)))];
+        // (me/b's list holds no room while me/b lacks state.read: the game does not watch it then)
+        assert!(refused(&list(&["F0", "New"]), &watched).is_ok(), "a listener without state.read: no room held");
+        s.perms.borrow_mut().started("me/b", api::perms::Grants::from_names(["state.read"]));
         assert!(refused(&list(&["F0", "F9"]), &watched).is_ok(), "already watched: adds nothing");
         assert_eq!(refused(&list(&["F0", "New"]), &watched), Err(api::ErrorClass::Limit));
         let one = |n: &str| api::Value::Record(vec![("flag".into(), s_(n))]);
