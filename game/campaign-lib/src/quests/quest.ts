@@ -1,4 +1,4 @@
-// The quest structure, "flame.quest/4" (game/mods/campaign-quests/docs/quest.md): steps in order, each done by talking to its NPC once what
+// The quest structure, "flame.quest/5" (game/mods/campaign-quests/docs/quest.md): steps in order, each done by talking to its NPC once what
 // it needs is there; a step takes what it asks for, sets flags and gives a reward. Its progress is kept with the
 // playthrough. What the NPC says is its dialog's (data/npcs/<id>/dialog.json: a trigger on the step), not the quest's. What the
 // game's quest log says of it (the Mapmaking toolbox: the game's Threads of Time) is each step's `log`.
@@ -48,6 +48,8 @@ export type Step = {
    *  it is next, it is done with no talk (nothing taken; what it sets and gives still set and given). None: only its
    *  talk does it. */
   readonly past: readonly string[];
+  /** Flags set to 1 as it is done: the campaign's own (`:id`), or the game's by name when the quest's file names them in
+   *  its `writesGameFlags` (opt-in: a story flag can skip or replay the game's events). */
   readonly sets: readonly string[];
   readonly gives: readonly Gift[];
   /** Carriables handed to Link as it is done: each lies at his feet then (carriable.md). */
@@ -64,9 +66,13 @@ export type Quest = {
   /** Flags that must be set before its first step can be done. */
   readonly requires: readonly string[];
   readonly steps: readonly Step[];
+  /** The game's own flags its steps set (`sets`), each named here by the file: the opt-in that lets a quest write the
+   *  game's story. Empty: it writes the campaign's flags alone. */
+  readonly writesGameFlags: readonly string[];
 };
 
-const OWN = /^:[A-Za-z][A-Za-z0-9._-]{0,63}$/;
+/** One of the game's own flags, by its name (no ":"). */
+const GAME_FLAG = /^[A-Za-z][A-Za-z0-9_.]{0,63}$/;
 
 
 function readNeeds(v: Json, at: At): Needs {
@@ -113,8 +119,8 @@ function readStep(v: Json, at: At): Step {
     needs: optional(o, "needs", at, readNeeds) ?? { flags: [], items: {}, rupees: 0, brought: [] },
     takes,
     past: (optional(o, "past", at, (x, a) => list(x, a, { min: 1, max: 16 })) ?? []).map((f, i) => text(f, at.field("past").index(i), { pattern: FLAG })),
-    // (the campaign's own flags only: the game's are the game's to set)
-    sets: (optional(o, "sets", at, (x, a) => list(x, a, { max: 16 })) ?? []).map((f, i) => text(f, at.field("sets").index(i), { pattern: OWN })),
+    // (the campaign's own flags, and the game's the quest's file says it writes: checked by readQuest)
+    sets: (optional(o, "sets", at, (x, a) => list(x, a, { max: 16 })) ?? []).map((f, i) => text(f, at.field("sets").index(i), { pattern: FLAG })),
     gives: (optional(o, "gives", at, (x, a) => list(x, a, { max: 8 })) ?? []).map((g, i) => readGift(g, at.field("gives").index(i))),
     hands: (optional(o, "hands", at, (x, a) => list(x, a, { min: 1, max: 4 })) ?? []).map((c, i) => text(c, at.field("hands").index(i), { pattern: ID, max: 24 })),
     ...(o.log !== undefined ? { log: readLog(o.log, at.field("log")) } : {}),
@@ -131,12 +137,27 @@ function readStep(v: Json, at: At): Step {
 }
 
 function readQuest(o: { readonly [key: string]: Json }, at: At): Quest {
-  object(o, at, ["format", "id", "name", "kind", "requires", "steps"]);
+  object(o, at, ["format", "id", "name", "kind", "requires", "steps", "writesGameFlags"]);
   const kind = optional(o, "kind", at, (x, a) => {
     if (x !== "main" && x !== "side") a.fail(`wants "main" or "side"`);
     return x as "main" | "side";
   }) ?? "side";
   const steps = list(o.steps, at.field("steps"), { min: 1, max: 32 }).map((x, i) => readStep(x, at.field("steps").index(i)));
+  // (the game's flags it writes: named by the file, each set by a step; a step setting one the file does not name is
+  // refused, so no quest writes the game's story by a typo of a campaign flag's ":")
+  const writesAt = at.field("writesGameFlags");
+  const writes = (optional(o, "writesGameFlags", at, (x, a) => list(x, a, { min: 1, max: 16 })) ?? []).map((f, i) => text(f, writesAt.index(i), { pattern: GAME_FLAG }));
+  writes.forEach((f, i) => {
+    if (writes.indexOf(f) !== i) writesAt.index(i).fail(`"${f}" is there twice`);
+    if (!steps.some((s) => s.sets.includes(f))) writesAt.index(i).fail(`"${f}": no step sets it (a step's sets)`);
+  });
+  steps.forEach((s, i) =>
+    s.sets.forEach((f, j) => {
+      if (!f.startsWith(":") && !writes.includes(f)) {
+        at.field("steps").index(i).field("sets").index(j).fail(`"${f}" is one of the game's own flags: a quest writes the game's story only when its file says so, "writesGameFlags": ["${f}"] (it can skip or replay the game's events: quest.md), or name a flag of the campaign's (":${f}")`);
+      }
+    }),
+  );
   const seen = new Set<string>();
   steps.forEach((s, i) => {
     if (seen.has(s.id)) at.field("steps").index(i).field("id").fail(`the step "${s.id}" is there twice`);
@@ -148,6 +169,7 @@ function readQuest(o: { readonly [key: string]: Json }, at: At): Quest {
     kind,
     requires: (optional(o, "requires", at, (x, a) => list(x, a, { max: 16 })) ?? []).map((f, i) => text(f, at.field("requires").index(i), { pattern: FLAG })),
     steps,
+    writesGameFlags: writes,
   };
 }
 
@@ -163,9 +185,10 @@ function fromV1(o: { readonly [key: string]: Json }): { readonly [key: string]: 
   return { ...o, steps };
 }
 
-/** Version 3 added the quest's `kind` and its steps' `log` (the game's quest log), version 4 a step's `past`, all
- *  optional: a version-2 or version-3 file is one of version 4 as it is. */
-export const QUEST: Versions<Quest> = { structure: "quest", current: 4, migrate: { 1: fromV1, 2: (o) => o, 3: (o) => o }, read: readQuest };
+/** Version 3 added the quest's `kind` and its steps' `log` (the game's quest log), version 4 a step's `past`, version 5
+ *  the quest's `writesGameFlags` (a step's `sets` on the game's own flags, opt-in), all optional: a file of versions 2
+ *  to 4 is one of version 5 as it is. */
+export const QUEST: Versions<Quest> = { structure: "quest", current: 5, migrate: { 1: fromV1, 2: (o) => o, 3: (o) => o, 4: (o) => o }, read: readQuest };
 
 export function readQuestFile(file: string, value: Json): Quest {
   return readFile(QUEST, file, value);
