@@ -8,6 +8,7 @@ import files from "../data/files.ts";
 import { At, GAME_NAME, ID, type Json, type Localized, type Versions, assetFiles, boxed, dataDir, list, localized, number, object, optional, readFile, text, parsed } from "../data/read.ts";
 import { gameId, wordOf } from "../items/catalog.ts";
 import { MODS } from "../data/mods.ts";
+import { wants } from "../data/siblings.ts";
 
 export type Pickup = {
   readonly id: string;
@@ -97,7 +98,8 @@ export function readPickups(read: (file: string) => string = files.textSync, tie
 /** The pickups together: ids and flags each once; the flag a pickup that `appears` lies there by (`<Id>Lies`,
  *  `liesFlag`) no other pickup's flag, nor another's lies flag; and, with the campaign's tiers given, what each gives
  *  one of them or an item of the game's (a capital first, as the game names its own: a lower-case name that is no tier
- *  is a tier's id written wrong, said here and not found as the pickup is taken). */
+ *  is a tier's id written wrong, said here and not found as the pickup is taken). A pickup that gives a tier asks for
+ *  the items mod: refused by name when that mod is not in the game (../data/siblings.ts), whoever reads it. */
 export function checkPickups(all: readonly { readonly file: string; readonly pickup: Pickup }[], tiers?: ReadonlySet<string>): void {
   const ids = new Map<string, string>();
   const flags = new Map<string, string>();
@@ -106,6 +108,9 @@ export function checkPickups(all: readonly { readonly file: string; readonly pic
     if (flags.has(p.flag)) new At(file).field("flag").fail(`the flag "${p.flag}" is ${flags.get(p.flag)}'s too`);
     ids.set(p.id, file);
     flags.set(p.flag, file);
+    // (a tier of the campaign's is an item the items mod makes: with no items mod in the game there is none to give.
+    // The game's own items, a capital first, need no mod)
+    if (/^[a-z]/.test(p.gives)) wants(new At(file).field("gives"), MODS.items, `the tier "${p.gives}" (a pickup of one of the game's own items, Item_Bottle, needs no items mod)`);
     if (tiers && /^[a-z]/.test(p.gives) && !tiers.has(p.gives)) new At(file).field("gives").fail(`"${p.gives}" is no tier of the campaign's items (the game's items are named as the game names them: Item_Bottle)`);
   }
   const lies = new Map<string, string>();
