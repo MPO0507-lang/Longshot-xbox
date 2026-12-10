@@ -1,6 +1,5 @@
 import * as longshot from "longshot";
 import * as log from "longshot/log";
-import { load } from "longshot/mods";
 import { MODS } from "./mods.js";
 export function nameOf(id) {
     return Object.keys(MODS).find((k) => MODS[k] === id) ?? id;
@@ -31,16 +30,6 @@ function off(id, feature) {
         return;
     said.add(key);
     log.info(`${nameOf(id)} is not here: ${feature} is off`);
-}
-export async function reach(id, feature) {
-    if (!there(id, feature))
-        return null;
-    try {
-        return (await load(id));
-    }
-    catch {
-        return null;
-    }
 }
 export function wants(at, id, what) {
     if (inGame(id))

@@ -5,10 +5,12 @@
       "name": "@longshot/campaign-lib",
       "version": "0.1.0",
       "license": "GPL-3.0-or-later",
-      "sha256": "f6b2ea7ccee1cc9c89fe011c08140dc180eaccc25eca1c947b6448783d728192",
+      "sha256": "efa910673d174d796d22ca2dff72900b95cbb8dbca3775da5901c62eff63cccc",
       "files": [
         "dist/data/mods.d.ts",
         "dist/data/mods.js",
+        "dist/data/reach.d.ts",
+        "dist/data/reach.js",
         "dist/data/read.d.ts",
         "dist/data/siblings.d.ts",
         "dist/data/siblings.js",

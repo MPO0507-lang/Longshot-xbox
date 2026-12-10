@@ -58,4 +58,5 @@ menu keeps up.
 
 Permission: `ui.hud`. Its tests (`test/hud.test.ts`) drive it from two other mods, `test/teller` (the shared client)
 and `test/other` (the export itself, a line by the teller's id), as submods would. A system with no HUD in the game:
-the campaign's `test/lib.test.ts`, with the same `test/teller`.
+the flags mod's `test/siblings.test.ts`, with the same `test/teller`; this mod's `test/siblings.test.ts` is a system
+with no flags mod (the flags' `test/user`).
