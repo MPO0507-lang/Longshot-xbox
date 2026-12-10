@@ -152,8 +152,7 @@ static void cap_pages_touch(const void*, uint64_t) {}
 static void cap_note_made(bool, uint64_t, double) {}
 static void cap_note_let_go(uint64_t) {}
 static bool cap_arena_on() { return false; }
-static bool mirror_on() { return true; }
-static bool mirror_off_fast_on() { return true; }
+static bool mirror_off_fast_active() { return false; }   // (RX_VK_MIRROR_OFF_FAST: VRAM mirrors on here, the prewarm kept)
 static bool cap_arena_owns(VmaAllocation) { return false; }
 static void cap_note_arena(bool) {}
 static void memory_capture_arena_pressure() {}

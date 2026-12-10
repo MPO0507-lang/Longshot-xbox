@@ -5156,26 +5156,35 @@ inline void ubo_ssbo_fast_log_summary_if_due() {
     }
 }
 
+thread_local bool tl_fast_read_covered = true;
+
 /// Resolves a read-only UBO/SSBO GPU range through the per-thread 64x2-way L1 ReadSpanTable when
 /// RX_VK_UBO_SSBO_FAST is on, validating 1:1 parity against gpu_buffer_bind in =check mode.
 [[gnu::always_inline]] inline BufferRef fast_read_bind(uint64_t addr, uint64_t size) {
-    if (ubo_ssbo_fast_mode == 0) return gpu_buffer_bind(addr, size, false);
+    if (ubo_ssbo_fast_mode == 0) {
+        const BufferRef b = gpu_buffer_bind(addr, size, false);
+        tl_fast_read_covered = memory_last_bind_guest_covered();
+        return b;
+    }
     const uint64_t stamp = g_bind_stamp_fast.load(std::memory_order_relaxed);
     if (ubo_ssbo_fast_mode == 1) {
         BufferRef b;
         if (tl_read_span_table.lookup(addr, size, stamp, b, true, span_heat_plain)) {
             note_mirror_off_cached_read();
+            tl_fast_read_covered = true;
             return b;
         }
         ReadSpan span{};
         b = gpu_buffer_bind_with_span(addr, size, &span);
         if (span.buf != VK_NULL_HANDLE) tl_read_span_table.insert(addr, span);
+        tl_fast_read_covered = memory_last_bind_guest_covered();
         return b;
     }
     BufferRef cached;
     const bool hit = tl_read_span_table.lookup(addr, size, stamp, cached, false);
     ReadSpan span{};
     BufferRef actual = hit ? gpu_buffer_bind(addr, size, false) : gpu_buffer_bind_with_span(addr, size, &span);
+    tl_fast_read_covered = memory_last_bind_guest_covered();
     ubo_ssbo_fast_checks++;
     if (hit) {
         ubo_ssbo_fast_hits++;
@@ -5969,11 +5978,12 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 // (longshot) a storage buffer table's entries (count > 1, Info::global_tables): the ones past the table's
                 // end are whatever the constant buffer holds there, bound only when they look like a buffer
                 const bool plausible = d.count == 1 || (size && size <= (256ull << 20) && host->gpu_guest(base));
+                const bool used_fast_ssbo = ubo_ssbo_fast_mode != 0 && !d.is_written && !bare && !wide_n;
                 BufferRef b = addr && plausible
-                                  ? (ubo_ssbo_fast_mode != 0 && !d.is_written && !bare && !wide_n
-                                         ? fast_read_bind(base, n)
-                                         : gpu_buffer_bind(base, n, d.is_written && !bare))
+                                  ? (used_fast_ssbo ? fast_read_bind(base, n)
+                                                    : gpu_buffer_bind(base, n, d.is_written && !bare))
                                   : BufferRef{};
+                bool ssbo_covered = b.buffer && (used_fast_ssbo ? tl_fast_read_covered : memory_last_bind_guest_covered());
                 // a table entry's region that does not fit its pool this moment is bound smaller, down to 1 MB, rather than to
                 // nothing: bound to nothing, then bound again the next frame, its reads flip between the data and 0 and the picture
                 // between bright and dark (past what is bound the shaders' search goes on to the page table)
@@ -5984,6 +5994,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                         b = gpu_buffer_bind(base, m, d.is_written && !bare);
                         if (b.buffer) {   // (EvilOOT: the descriptor's range what was bound, so the search ends there)
                             n = m;
+                            ssbo_covered = memory_last_bind_guest_covered();
                             break;
                         }
                     }
@@ -6001,7 +6012,8 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     if (const uint64_t guest = host->gpu_guest(base)) memory_protect_gpu(guest, n);
                 if (b && wide_n) {   // (the same buffer, its binding longer, nothing more marked written)
                     const BufferRef w = gpu_buffer_bind(base, wide_n, false);
-                    if (w && w.buffer == b.buffer && w.offset == b.offset) b = w, n = wide_n;
+                    if (w && w.buffer == b.buffer && w.offset == b.offset)
+                        b = w, n = wide_n, ssbo_covered = memory_last_bind_guest_covered();
                 }
                 // (longshot) all a program may write through it, past what is marked written (a bare entry's guessed range, the
                 // pointer table's, a wide binding's): not copied back, but a GPU write hazard for the readback refresh of a later
@@ -6156,6 +6168,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     const uint64_t stamp_now = lean_bind_stamp();
                     if (stamp_now != sm_stamp) sm_stamp = stamp_now;
                     if (b.buffer && size != 0 && size <= (256ull << 20) &&
+                        (!g_mirror_off_fast_active.load(std::memory_order_relaxed) || ssbo_covered) &&
                         (!info.native_global_bounds || d.count > 1 || d.cbuf_index == 0)) {
                         tex_desc_memo::ssbo_store(*sm_st, base, n, sm_stamp, b);
                     }
@@ -7375,6 +7388,7 @@ struct LastVb { VkBuffer b[16]; VkDeviceSize o[16], z[16], s[16]; };
 // (the guest streams and index buffer already bound on this command buffer; a new recording drops them)
 struct VertexSet {
     uint64_t stamp = 0;
+    uint32_t vmap = 0;   // (the host's vmap_generation where a stream is in a virtual pool, 0 where none is)
     uint64_t addr[16]{};
     uint64_t size[16]{};
     uint32_t stride[16]{};
@@ -10441,6 +10455,7 @@ uint32_t mesh_args_take(uint32_t n) {   // (n entries of the ring, never entry 0
 
 struct KeptVertex {
     uint64_t addr = 0, size = 0, stamp = 0;
+    uint32_t vmap = 0;   // (the host's vmap_generation it was bound under: read for a stream in a virtual pool)
     BufferRef ref{};
     int ok = 0;
 };
@@ -12772,29 +12787,40 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     uint64_t vaddr[16]{};
     uint64_t vsize[16]{};
     uint32_t vstride_key[16]{};
+    bool vvirtual = false;   // (a stream in a virtual pool, from 1 TB)
     for (int i = 0; i < 16; i++) {
         if (i == 15 || !s.vbuf[i].address) continue;
         vaddr[i] = s.vbuf[i].address, vsize[i] = s.vbuf[i].size, vstride_key[i] = s.vstream[i].stride;
+        vvirtual |= vaddr[i] >= (1ull << 40);
     }
     const uint64_t vstamp = lean_bind_stamp();
+    // (the game maps a virtual pool's pages elsewhere with no change of the stamp: the set and the stream there are kept
+    // only while the host's mappings are the ones they were bound under. Read before the lookups, so a mapping made during
+    // them is seen at the next draw; the host is not asked for a set all below 1 TB)
+    const uint32_t vmap = vvirtual ? host->vmap_generation() : 0;
     bool vertex_complete = true;   // (longshot: every stream bound; else a zero_buffer stands in, and a count means nothing)
-    if (!vertex_set_same(vstamp, vaddr, vsize, vstride_key, cb.vertex_set.stamp, cb.vertex_set.addr, cb.vertex_set.size,
-                         cb.vertex_set.stride, cb.vertex_set.on)) {
+    if (!vertex_set_same(vstamp, vmap, vaddr, vsize, vstride_key, cb.vertex_set.stamp, cb.vertex_set.vmap, cb.vertex_set.addr,
+                         cb.vertex_set.size, cb.vertex_set.stride, cb.vertex_set.on)) {
         VkBuffer vbufs[16];
         VkDeviceSize voffs[16], vsizes[16], vstrides[16];
         bool complete = true;
+        bool all_covered = true;
         for (uint32_t b = 0; b < 16; b++) {
             vbufs[b] = zero_buffer, voffs[b] = 0, vsizes[b] = 65536, vstrides[b] = 0;
             if (b == 15 || !s.vbuf[b].address) continue;
             const uint64_t vb_addr = s.vbuf[b].address, vb_size = std::max<uint64_t>(s.vbuf[b].size, 1);
             const uint64_t vb_stamp = lean_bind_stamp();
             BufferRef r;
-            if (vertex_bind_reuse(vb_addr, vb_size, vb_stamp, kept_vb[b].addr, kept_vb[b].size, kept_vb[b].stamp, kept_vb[b].ok)) {
+            if (vertex_bind_reuse(vb_addr, vb_size, vb_stamp, vmap, kept_vb[b].addr, kept_vb[b].size, kept_vb[b].stamp,
+                                  kept_vb[b].vmap, kept_vb[b].ok)) {
                 note_mirror_off_cached_read();
                 r = kept_vb[b].ref;
             } else {
                 r = gpu_buffer_bind(vb_addr, vb_size, false);
-                kept_vb[b] = {vb_addr, vb_size, lean_bind_stamp(), r, r ? 1 : 0};
+                const bool vb_covered =
+                    !g_mirror_off_fast_active.load(std::memory_order_relaxed) || memory_last_bind_guest_covered();
+                if (!vb_covered) all_covered = false;
+                kept_vb[b] = {vb_addr, vb_size, lean_bind_stamp(), vmap, r, (r && vb_covered) ? 1 : 0};
             }
             if (!r) {
                 complete = false;
@@ -12821,8 +12847,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             cb.vb_valid = true;
         }
         vertex_complete = complete;
-        if (complete && lean_bind_stamp() == vstamp) {
-            cb.vertex_set.stamp = vstamp;
+        if (complete && all_covered && lean_bind_stamp() == vstamp) {
+            cb.vertex_set.stamp = vstamp, cb.vertex_set.vmap = vmap;
             for (int i = 0; i < 16; i++) {
                 const bool used = i != 15 && vaddr[i];
                 cb.vertex_set.addr[i] = used ? vaddr[i] : 0;

@@ -83,6 +83,8 @@ static Pool* pool_cache[4096];
 static std::atomic<uint64_t> pools_gen{1};
 uint64_t imports_taken = 0;   // (imported_take's count; not static: nothing here reads it, no unused warning)
 static void update_bind_stamp_fast() {}   // (the read spans' stamp: tests/test_ubo_ssbo_fast.py)
+// (vk_memory.cpp's with RX_VK_MIRROR_OFF_FAST=0, a retired pool's last use; its window: tests/test_mirror_off_fast.py)
+[[maybe_unused]] static uint64_t pool_last_use(const Pool& p) { return p.last_value; }
 static std::mutex pools_mu, bg_mu;
 static std::condition_variable bg_cv, bg_done_cv;
 static std::deque<std::pair<uint64_t, uint64_t>> bg_queue;

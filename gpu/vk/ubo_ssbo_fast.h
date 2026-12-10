@@ -148,6 +148,7 @@ inline std::atomic<uint64_t> g_bind_stamp_fast{1};
 // so cross-recording cached read hits in vk_draw.cpp note the part's in-place read once per recording.
 inline std::atomic<bool> g_mirror_off_fast_active{false};
 void memory_note_in_place_read_fast();
+bool memory_last_bind_guest_covered();
 
 // Populates *span_out with the widest contiguous read-only span [lo, hi) sharing the same pool_base
 // and VkBuffer under the current bind stamp, respecting sparse residency and mirror sync state.

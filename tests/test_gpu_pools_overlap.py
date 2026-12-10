@@ -308,6 +308,12 @@ uint32_t generation = ~0u;
 uint64_t align = 4096;
 std::mutex page_census_mu;
 PageTableCensus page_census;
+uint64_t stamp_updates = 0;
+uint64_t stamp_update_gen = 0;
+void update_bind_stamp_fast() {
+    stamp_updates++;
+    stamp_update_gen = guest_pools_gen.load(std::memory_order_relaxed);
+}
 
 /* ACTUAL */
 } // namespace mkwvk
@@ -331,7 +337,13 @@ static void run(const char* name, std::vector<Span> pools, uint64_t pool_align =
     align = pool_align;
     fake_host.pools = pools;
     fake_host.gen++;
+    const uint64_t updates_before = stamp_updates;
     memory_sync();
+    if (stamp_updates != updates_before + 1 || stamp_update_gen != guest_pools_gen.load(std::memory_order_relaxed)) {
+        failures++;
+        std::printf("FAIL %s: memory_sync did not update bind stamp after guest_pools_gen bump\n", name);
+        return;
+    }
     std::vector<Span> want;   // (the host's pools aligned as memory_sync aligns them)
     uint64_t low = UINT64_MAX, high = 0;
     for (const auto& p : pools) {

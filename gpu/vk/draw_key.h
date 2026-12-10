@@ -304,18 +304,19 @@ inline bool writes_sampled_target(uint16_t writes, uint16_t sampled_targets) {
 
 // ---- vertex streams and the index buffer ----
 /// A vertex stream bound earlier under this bind stamp, still the same buffer (a mirror made since, or a new stamp, is not).
-/// Not one in a virtual pool (from 1 TB): the game maps its pages elsewhere with no change of the stamp, so each binding
-/// translates and checks it again (gpu_buffer_bind), as the storage buffer memo does
-inline bool vertex_bind_reuse(uint64_t addr, uint64_t size, uint64_t stamp, uint64_t cached_addr, uint64_t cached_size,
-                              uint64_t cached_stamp, int cached) {
-    return cached && addr && addr < (1ull << 40) && size && addr == cached_addr && size == cached_size &&
-           stamp == cached_stamp;
+/// One in a virtual pool (from 1 TB) only while the game's mappings of virtual pages are the ones it was bound under (vmap:
+/// the host's vmap_generation): the game maps its pages elsewhere with no change of the stamp. Below 1 TB vmap says nothing
+inline bool vertex_bind_reuse(uint64_t addr, uint64_t size, uint64_t stamp, uint32_t vmap, uint64_t cached_addr,
+                              uint64_t cached_size, uint64_t cached_stamp, uint32_t cached_vmap, int cached) {
+    return cached && addr && size && addr == cached_addr && size == cached_size && stamp == cached_stamp &&
+           (addr < (1ull << 40) || vmap == cached_vmap);
 }
-/// The vertex streams already bound on this command buffer (a new recording, or a mirror made since, is not)
-inline bool vertex_set_same(uint64_t stamp, const uint64_t* addr, const uint64_t* size, const uint32_t* stride,
-                            uint64_t cached_stamp, const uint64_t* cached_addr, const uint64_t* cached_size,
-                            const uint32_t* cached_stride, int on) {
-    if (!on || stamp != cached_stamp) return false;
+/// The vertex streams already bound on this command buffer (a new recording, or a mirror made since, is not). vmap: the
+/// host's vmap_generation where a stream of the set is in a virtual pool, as vertex_bind_reuse; 0 where none is
+inline bool vertex_set_same(uint64_t stamp, uint32_t vmap, const uint64_t* addr, const uint64_t* size, const uint32_t* stride,
+                            uint64_t cached_stamp, uint32_t cached_vmap, const uint64_t* cached_addr,
+                            const uint64_t* cached_size, const uint32_t* cached_stride, int on) {
+    if (!on || stamp != cached_stamp || vmap != cached_vmap) return false;
     for (int i = 0; i < 16; i++) {
         const bool used = i != 15 && addr[i];
         if (!used) {

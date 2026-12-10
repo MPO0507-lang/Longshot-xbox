@@ -184,6 +184,11 @@ VkBuffer zero_buffer = reinterpret_cast<VkBuffer>(uintptr_t{1});
 uint64_t gpu_bind_stamp() { return 1; }
 uint64_t lean_bind_stamp() { return gpu_bind_stamp(); }   // (RX_VK_DRAW_OVERHEAD_LEAN: =0's, the stamp itself)
 void note_mirror_off_cached_read() {}   // (RX_VK_MIRROR_OFF_FAST: a kept vertex buffer's in-place read noted)
+std::atomic<bool> g_mirror_off_fast_active{false};
+bool memory_last_bind_guest_covered() { return true; }
+// (the host's count of virtual page mappings, asked for a stream in a virtual pool: none here; tests/test_vertex_bind.py)
+struct Host { uint32_t (*vmap_generation)(); } the_host{[]() -> uint32_t { return 1; }};
+const Host* host = &the_host;
 BufferRef gpu_buffer_bind(uint64_t addr, uint64_t, bool) {
     ++buffer_lookups;
     return {reinterpret_cast<VkBuffer>(static_cast<uintptr_t>(addr)), 16};

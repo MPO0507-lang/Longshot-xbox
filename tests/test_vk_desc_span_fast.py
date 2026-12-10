@@ -229,12 +229,15 @@ static bool wb_leave_out(uint64_t, uint64_t, std::vector<std::pair<uint64_t, uin
 static bool wb_skips_log() { return false; }
 static void wb_skip_note(uint64_t, uint64_t) {}
 static bool mirror_on() { return g_mirrors; }
-static bool mirror_off_fast_on() { return true; }
-constexpr uint64_t kBindStampValues = 32;   // (RX_VK_MIRROR_OFF_FAST: calc_bind_stamp's, vk_memory.cpp)
+static bool mirror_off_fast_active() { return !g_mirrors; }   // (RX_VK_MIRROR_OFF_FAST: on, as unset)
+static bool async_import_on() { return false; }               // (RX_VK_ASYNC_IMPORT: off, as unset)
+static std::atomic<uint64_t> guest_pools_gen{1};
+static std::atomic<uint64_t> bind_stamp_window{0};
 static std::atomic<bool> stream_copy_served{false};
 static uint64_t stream_copy_gen = 0;
 static thread_local void* tl_span_out = nullptr;
-static void maybe_populate_read_span(Pool&, uint64_t, uint64_t, uint64_t, VkBuffer, bool = false) {}
+[[maybe_unused]] static thread_local bool tl_last_bind_guest_covered = true;
+static void maybe_populate_read_span(Pool&, uint64_t, uint64_t, uint64_t, VkBuffer, bool = false, uint64_t = 0, uint64_t = 0) {}
 static void note_in_place_read(bool = false) { g_note_in_place++; }
 static void early_in_place_write(uint64_t, uint64_t, uint64_t) {}
 static Pool* pool_of(uint64_t guest, uint64_t size) {
