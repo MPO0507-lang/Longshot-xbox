@@ -240,8 +240,9 @@ export function readSettings(textOf: string | null): CampaignSettings {
 
 /** The settings read where they can be, when they are not yet: at the content stage (a read at the call), and with
  *  no campaign (none to read: no prefix of its own). A mod's entry cannot read at the call: its `loadData` reads them
- *  with its data (load.ts), and until then any prefix is taken. */
-function settingsRead(): void {
+ *  with its data (load.ts), and until then any prefix is taken. `readFile` asks this itself; a reader that checks its
+ *  format by hand (format.ts `formatRefused`) calls it first. */
+export function settingsRead(): void {
   if (prefixKnown()) return;
   const file = settingsFile();
   let there: boolean;
