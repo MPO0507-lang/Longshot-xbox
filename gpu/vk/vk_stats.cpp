@@ -88,6 +88,18 @@ bool mfg_unlocker_loaded() {
 #endif
 }
 
+/// The first Frame gen. multiplier only MFG Unlocker makes on this GPU (mfg_unlocker_rules.h experimental_from): 2 on an
+/// RTX 20 or 30, 3 on an RTX 40, 0 on any other GPU. RX_VK_MFG_UNLOCKER_AS=20, 30, 40 or 50, a test, takes that RTX
+/// series' instead, to see the menu's tag on another GPU (an RTX 50, where the Launcher places the mod with its own test
+/// switch). Here, beside the rules' windows.h, so caps.cpp need not include it
+int mfg_unlocker_experimental_from() {
+    static const int as = [] {
+        const char* e = getenv("RX_VK_MFG_UNLOCKER_AS");
+        return e && *e ? atoi(e) : 0;
+    }();
+    return mfg_unlocker_rules::experimental_from(as != 0 ? mfg_unlocker_rules::arch_of_series(as) : dev.facts.arch());
+}
+
 std::atomic<int64_t> game_frames{0}, shown_frames{0};
 // The FPS counter is the system mod fps-counter's (game/mods/fps-counter), drawn on the mods' UI from longshot/stats:
 // renderer_tick writes what a mod asked for into stats_now (stats_fill), fill_frame_stats hands a copy to the game's thread

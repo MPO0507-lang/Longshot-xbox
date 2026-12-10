@@ -1079,5 +1079,6 @@
  "1920x1080, with no upscaler and no frame generation. Your own settings are not changed.": "1920x1080, без апскейлера и без генерации кадров. Ваши настройки не меняются.",
  "2560x1440, with no upscaler and no frame generation. Your own settings are not changed.": "2560x1440, без апскейлера и без генерации кадров. Ваши настройки не меняются.",
  "3840x2160, with no upscaler and no frame generation. Your own settings are not changed.": "3840x2160, без апскейлера и без генерации кадров. Ваши настройки не меняются.",
- "Experimental": "Экспериментально"
+ "%d x": "%d x",
+ "%d x (Experimental)": "%d x (Экспериментально)"
 }

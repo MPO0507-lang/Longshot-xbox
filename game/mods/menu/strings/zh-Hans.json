@@ -1075,5 +1075,6 @@
  "1920x1080, with no upscaler and no frame generation. Your own settings are not changed.": "1920x1080，不使用超分辨率，不使用帧生成。你的设置不会改变。",
  "2560x1440, with no upscaler and no frame generation. Your own settings are not changed.": "2560x1440，不使用超分辨率，不使用帧生成。你的设置不会改变。",
  "3840x2160, with no upscaler and no frame generation. Your own settings are not changed.": "3840x2160，不使用超分辨率，不使用帧生成。你的设置不会改变。",
- "Experimental": "实验性"
+ "%d x": "%d x",
+ "%d x (Experimental)": "%d x（实验性）"
 }

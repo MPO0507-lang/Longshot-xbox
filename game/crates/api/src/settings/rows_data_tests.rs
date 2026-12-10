@@ -100,22 +100,37 @@ const DLSS: u8 = 2;
 const FSR3: u8 = 3;
 const DLSS_PAUSED: u8 = 4;
 
-/// Frame generation by's DLSS FG while MFG Unlocker is loaded (`LS_ROW_MFG_UNLOCKER`): its choice's note, which the
-/// menu's dropdown shows after it ("DLSS FG (Experimental)", rows.tsx `withNote`); the other makers, and DLSS FG without
-/// the mod, have none, and its value's own text stays (with Streamline too).
+/// MFG Unlocker (a community mod, NVIDIA GPU only) loaded beside the game while DLSS FG can run: the Frame gen.
+/// multiplier's values only it makes read "N x (Experimental)" while DLSS FG is chosen, 2x and up on an RTX 20 or 30
+/// (`LS_ROW_MFG_UNLOCKER_FROM_2X`), 3x and up on an RTX 40 (`LS_ROW_MFG_UNLOCKER_FROM_3X`; the renderer's
+/// `mfg_unlocker_rules.h` `experimental_from`). Every other value, every value without the mod or on an RTX 50 (no bit),
+/// and every value with another maker, reads the slider's own "N x".
 #[test]
-fn mfg_unlocker_tags_dlss_fg_experimental() {
+fn mfg_unlocker_tags_the_multipliers_only_it_makes() {
+    use host_sys::settings_link::{ROW_MFG_UNLOCKER_FROM_2X, ROW_MFG_UNLOCKER_FROM_3X};
     let d = declared();
     let mut a = At::new();
-    let note = |a: &At, by: i64| a.note(&d, "frame_generation_by", by);
-    assert_eq!(note(&a, 0), None, "without the mod");
-    a.s.row_bits = host_sys::settings_link::ROW_MFG_UNLOCKER;
-    assert_eq!(note(&a, 0), Some(t("Experimental")));
-    assert_eq!(note(&a, 1), None, "Built-in FG");
-    assert_eq!(note(&a, 2), None, "FSR 3.1 FG");
-    a.s.fg_bits = STREAMLINE;
-    assert_eq!(note(&a, 0), Some(t("Experimental")), "through Streamline too");
-    assert_eq!(a.text(&d, "frame_generation_by", 0), Some(t("DLSS FG (Streamline)")), "the value's own text stays");
+    a.settings.insert("frame_generation_by", 0);
+    let text = |a: &At, v: i64| a.text(&d, "frame_generation_multiplier", v);
+    let tagged = |v: i64| Some(with("%d x (Experimental)", vec![json!(v)]));
+    let plain = |v: i64| Some(with("%d x", vec![json!(v)]));
+    for v in 2..=8 {
+        assert_eq!(text(&a, v), plain(v), "without the mod, or on an RTX 50: {v}x");
+    }
+    a.s.row_bits = ROW_MFG_UNLOCKER_FROM_2X;
+    for v in 2..=8 {
+        assert_eq!(text(&a, v), tagged(v), "an RTX 20 or 30: {v}x");
+    }
+    a.s.row_bits = ROW_MFG_UNLOCKER_FROM_3X;
+    assert_eq!(text(&a, 2), plain(2), "an RTX 40's own 2x");
+    for v in 3..=8 {
+        assert_eq!(text(&a, v), tagged(v), "an RTX 40: {v}x");
+    }
+    for by in [1, 2] {
+        a.settings.insert("frame_generation_by", by);
+        assert_eq!(text(&a, 4), plain(4), "Built-in FG (1) or FSR 3.1 FG (2): {by}");
+    }
+    assert_eq!(a.note(&d, "frame_generation_by", 0), None, "Frame generation by's DLSS FG: no tag of its own");
 }
 
 #[test]

@@ -1073,5 +1073,6 @@
  "1920x1080, with no upscaler and no frame generation. Your own settings are not changed.": "1920x1080, sin escalador y sin generación de fotogramas. Tus propios ajustes no cambian.",
  "2560x1440, with no upscaler and no frame generation. Your own settings are not changed.": "2560x1440, sin escalador y sin generación de fotogramas. Tus propios ajustes no cambian.",
  "3840x2160, with no upscaler and no frame generation. Your own settings are not changed.": "3840x2160, sin escalador y sin generación de fotogramas. Tus propios ajustes no cambian.",
- "Experimental": "Experimental"
+ "%d x": "%d x",
+ "%d x (Experimental)": "%d x (Experimental)"
 }
