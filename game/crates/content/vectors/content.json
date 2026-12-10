@@ -4700,7 +4700,7 @@
      "result": ""
     },
     {
-     "error": "a patch: op 1: a flow op is \"action\" (a new action event), \"branch\" (a flag checked before an event), \"switch\" (a query's answer choosing the next event), \"subflow\" (a call of another flow's entry point), \"entry\" (where an entry point starts) or \"actor\" (an actor the flow's events can name)"
+     "error": "a patch: op 1: a flow op is \"action\" (a new action event), \"branch\" (a flag checked before an event), \"switch\" (a query's answer choosing the next event), \"subflow\" (a call of another flow's entry point), \"entry\" (where an entry point starts), \"case\" (where a switch's answer goes) or \"actor\" (an actor the flow's events can name)"
     },
     {
      "error": "a patch: op 1: a flow op's \"id\" is the mod's own name for its event: a letter, then letters and digits, at most 24"
