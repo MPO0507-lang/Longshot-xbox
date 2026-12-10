@@ -747,7 +747,9 @@ static int obj_storage_free_locked(Obj *o, int old_kind) {
             if (o->q) {
                 free(o->q);
                 o->q = NULL;
-                o->qcap = o->qhead = o->qlen = 0;
+                __atomic_store_n(&o->qcap, 0, __ATOMIC_RELEASE);
+                __atomic_store_n(&o->qlen, 0, __ATOMIC_RELEASE);
+                o->qhead = 0;
             }
             ReleaseSRWLockExclusive(&o->lk);
             return 0;
@@ -783,7 +785,9 @@ static void obj_storage_free_deferred(Obj *o, int retry) {
         if (!o->kind && o->q) {
             free(o->q);
             o->q = NULL;
-            o->qcap = o->qhead = o->qlen = 0;
+            __atomic_store_n(&o->qcap, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&o->qlen, 0, __ATOMIC_RELEASE);
+            o->qhead = 0;
         }
         ReleaseSRWLockExclusive(&table_lock);
         ReleaseSRWLockExclusive(&o->lk);
@@ -1764,9 +1768,10 @@ HLE(_ZN2nn2os24TryAcquireLightSemaphoreEPNS0_18LightSemaphoreTypeE) { RET(sema_a
 /* ---- message queues (normal and light): the guest's buffer size is the capacity ------------------------------ */
 static void queue_init(uint64_t key, int capacity) {
     Obj *q = fresh(key, K_QUEUE);
-    q->qcap = capacity > 0 ? capacity : 1;
-    q->q = (uint64_t *)calloc(q->qcap, 8);
-    if (!q->q) hos_fatal(NULL, "os: message queue of %d entries", q->qcap);   /* (longshot: was written through NULL) */
+    const int cap = capacity > 0 ? capacity : 1;
+    q->q = (uint64_t *)calloc(cap, 8);
+    if (!q->q) hos_fatal(NULL, "os: message queue of %d entries", cap);   /* (longshot: was written through NULL) */
+    __atomic_store_n(&q->qcap, cap, __ATOMIC_RELEASE);
 }
 /* (mkw-recomp) HOS_QUEUE_TRACE=1: the first 400 puts (thread, queue, value) */
 static void queue_trace(Obj *q, uint64_t v, const char *what) {
@@ -1957,6 +1962,11 @@ static void holder(Ctx *c, int what) {
 /* (longshot) native: HOS_NATIVE_SYNC_FAST is on (wait_any reads it once), and the events and the semaphores are
    game/crates/hos-sync's: its poll of each, which claims an auto-clear event's signal the same way and makes no
    checkpoint either. Timers and queues are this file's both ways */
+static int queue_ready_obj(Obj *q, int not_full) {
+    const int len = __atomic_load_n(&q->qlen, __ATOMIC_ACQUIRE);
+    const int cap = __atomic_load_n(&q->qcap, __ATOMIC_ACQUIRE);
+    return __atomic_load_n(&q->kind, __ATOMIC_ACQUIRE) == K_QUEUE && cap > 0 && (not_full ? len < cap : len > 0);
+}
 static int holder_ready(Obj *h, int native) {
     switch (h->sem_max) {
     case H_EVENT: return native ? hos_sync_event_peek(h->event) : event_peek(obj_nockpt(h->event, K_EVENT));
@@ -1967,8 +1977,8 @@ static int holder_ready(Obj *h, int native) {
         Obj *s = obj_nockpt(h->event, K_SEMA);
         return __atomic_load_n(&s->sem, __ATOMIC_ACQUIRE) > 0;
     }
-    case H_QUEUE_NOT_EMPTY: { Obj *q = obj_nockpt(h->event, K_QUEUE); return __atomic_load_n(&q->qlen, __ATOMIC_ACQUIRE) > 0; }
-    case H_QUEUE_NOT_FULL: { Obj *q = obj_nockpt(h->event, K_QUEUE); return __atomic_load_n(&q->qlen, __ATOMIC_ACQUIRE) < q->qcap; }
+    case H_QUEUE_NOT_EMPTY: return queue_ready_obj(obj_nockpt(h->event, K_QUEUE), 0);
+    case H_QUEUE_NOT_FULL: return queue_ready_obj(obj_nockpt(h->event, K_QUEUE), 1);
     default: return 0;         /* native handles: never, without a kernel behind them */
     }
 }
@@ -2073,6 +2083,9 @@ HLE(_ZN2nn2os24UnlinkAllMultiWaitHolderEPNS0_13MultiWaitTypeE) {
         mw->links[i]->mw = NULL;
     }
     mw->nlinks = 0;
+#if NATIVE_SYNC_BUILT
+    mw_free_dead_links_locked(mw);
+#endif
     ReleaseSRWLockExclusive(&mw_lock);
 }
 HLE(_ZN2nn2os22MoveAllMultiWaitHolderEPNS0_13MultiWaitTypeES2_) {
@@ -2087,6 +2100,9 @@ HLE(_ZN2nn2os22MoveAllMultiWaitHolderEPNS0_13MultiWaitTypeES2_) {
         from->links[i]->mw = to;
     }
     from->nlinks = 0;
+#if NATIVE_SYNC_BUILT
+    mw_free_dead_links_locked(from);
+#endif
     ReleaseSRWLockExclusive(&mw_lock);
 }
 

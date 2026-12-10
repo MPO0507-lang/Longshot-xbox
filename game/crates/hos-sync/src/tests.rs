@@ -1282,9 +1282,13 @@ fn an_object_past_the_numbered_ones_has_no_number_and_works() {
     lock(m, 1);
     hos_sync_cv_signal(cv);
     unlock(m, 1);
-    while !has_it.load(SeqCst) {
+    until(|| {
+        if has_it.load(SeqCst) {
+            return true;
+        }
         assert_eq!(hos_sync_mutex_try_lock(m, 1), 0, "the signaller took the unnumbered mutex owed to the waiter");
-    }
+        false
+    });
     release.send(()).unwrap();
     assert_eq!(waiter.join().unwrap(), 1);
     assert_eq!(mo.reserved.load(SeqCst), 0, "the reservation was taken, once");

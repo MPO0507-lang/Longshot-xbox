@@ -16,13 +16,16 @@
 #include <string.h>
 
 /* (every wake of WaitAny's condition variable is counted: poke_multiwait's is the only one;
-   TryAcquireSRWLockExclusive is wrapped so the contention test releases mw_lock only AFTER observing a failed try-lock) */
+   SRWLOCK ops are wrapped so contention and interleaving tests run deterministically without sleeps) */
 static void test_wake_all(CONDITION_VARIABLE *cv);
+static void test_acquire_srw(SRWLOCK *lk);
 static BOOLEAN test_try_acquire_srw(SRWLOCK *lk);
 #define WakeAllConditionVariable(cv) test_wake_all(cv)
+#define AcquireSRWLockExclusive(lk) test_acquire_srw(lk)
 #define TryAcquireSRWLockExclusive(lk) test_try_acquire_srw(lk)
 #include "../host/nn_os_sync.c"
 #undef TryAcquireSRWLockExclusive
+#undef AcquireSRWLockExclusive
 #undef WakeAllConditionVariable
 
 #define FAIL(...) do { fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); exit(1); } while (0)
@@ -33,9 +36,18 @@ static volatile int pokes;        /* wakes of mw_cv */
 static volatile int mw_sleeps;    /* WaitAny's sleeps */
 static volatile int mw_no_poll;   /* 1: a WaitAny's sleep ends only when it is woken, never at its 5 ms look */
 static struct { SRWLOCK *volatile watch; volatile int held, release, trylock_fails; } lk_contend;
+static _Thread_local uint64_t on_mw_lock_finalize_key;
 static void test_wake_all(CONDITION_VARIABLE *cv) {
     if (cv == &mw_cv) __atomic_add_fetch(&pokes, 1, __ATOMIC_SEQ_CST);
     WakeAllConditionVariable(cv);
+}
+static void test_acquire_srw(SRWLOCK *lk) {
+    if (lk == &mw_lock && on_mw_lock_finalize_key) {
+        const uint64_t key = on_mw_lock_finalize_key;
+        on_mw_lock_finalize_key = 0;
+        drop(key);
+    }
+    AcquireSRWLockExclusive(lk);
 }
 static BOOLEAN test_try_acquire_srw(SRWLOCK *lk) {
     const BOOLEAN ok = TryAcquireSRWLockExclusive(lk);
@@ -129,8 +141,11 @@ static uint64_t call(void (*f)(Ctx *), uint64_t a, uint64_t b, uint64_t d) {
 #define FinalizeMultiWait OS(17FinalizeMultiWaitEPNS0_13MultiWaitTypeE)
 #define HolderOfEvent OS(25InitializeMultiWaitHolderEPNS0_19MultiWaitHolderTypeEPNS0_9EventTypeE)
 #define HolderOfSemaphore OS(25InitializeMultiWaitHolderEPNS0_19MultiWaitHolderTypeEPNS0_13SemaphoreTypeE)
+#define HolderOfQueue OS(25InitializeMultiWaitHolderEPNS0_19MultiWaitHolderTypeEPNS0_16MessageQueueTypeENS0_20MessageQueueWaitTypeE)
 #define LinkHolder OS(19LinkMultiWaitHolderEPNS0_13MultiWaitTypeEPNS0_19MultiWaitHolderTypeE)
 #define UnlinkHolder OS(21UnlinkMultiWaitHolderEPNS0_19MultiWaitHolderTypeE)
+#define UnlinkAllHolder OS(24UnlinkAllMultiWaitHolderEPNS0_13MultiWaitTypeE)
+#define MoveAllHolder OS(22MoveAllMultiWaitHolderEPNS0_13MultiWaitTypeES2_)
 #define WaitAny OS(7WaitAnyEPNS0_13MultiWaitTypeE)
 #define TimedWaitAny OS(12TimedWaitAnyEPNS0_13MultiWaitTypeENS_8TimeSpanE)
 #define TryWaitAny OS(10TryWaitAnyEPNS0_13MultiWaitTypeE)
@@ -440,6 +455,13 @@ static HANDLE thread_arg(LPTHREAD_START_ROUTINE f, void *arg) {
     return t;
 }
 
+static struct { Obj *q; volatile int probed; } qr_probe;
+static DWORD WINAPI finalize_queue_thread(void *arg) {
+    const uint64_t key = *(const uint64_t *)arg;
+    call(FinalizeMessageQueue, key, 0, 0);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     if (argc == 2 && !strcmp(argv[1], "switch")) {
@@ -565,6 +587,61 @@ int main(int argc, char **argv) {
         call(InitializeEvent, SMW4, 0, 0);
         CHECK(!mw4->links && !mw4->caplinks, "contended empty multi-wait still has links (%d cap) after deferred retry", mw4->caplinks);
         call(FinalizeEvent, SMW4, 0, 0);
+
+        /* F13: UnlinkAllMultiWaitHolder and MoveAllMultiWaitHolder racing with FinalizeMultiWait before mw_lock */
+        const uint64_t SMW5 = GUEST + 0x5200, SH5 = GUEST + 0x5300;
+        call(InitializeMultiWait, SMW5, 0, 0);
+        call(HolderOfEvent, SH5, SEV, 0);
+        call(LinkHolder, SMW5, SH5, 0);
+        Obj *const mw5 = c_side_obj(SMW5);
+        CHECK(mw5 && mw5->links && mw5->nlinks == 1, "UnlinkAll multi-wait did not allocate links");
+        on_mw_lock_finalize_key = SMW5;
+        call(UnlinkAllHolder, SMW5, 0, 0);
+        call(InitializeEvent, SMW5, 0, 0);
+        CHECK(!mw5->links && !mw5->caplinks, "finalized multi-wait still has links (%d cap) after UnlinkAll + event init", mw5->caplinks);
+        call(FinalizeEvent, SMW5, 0, 0);
+
+        const uint64_t SMW6 = GUEST + 0x5400, SMW6_DST = GUEST + 0x5500, SH6 = GUEST + 0x5600;
+        call(InitializeMultiWait, SMW6, 0, 0);
+        call(InitializeMultiWait, SMW6_DST, 0, 0);
+        call(HolderOfEvent, SH6, SEV, 0);
+        call(LinkHolder, SMW6, SH6, 0);
+        Obj *const mw6 = c_side_obj(SMW6);
+        CHECK(mw6 && mw6->links && mw6->nlinks == 1, "MoveAll source multi-wait did not allocate links");
+        on_mw_lock_finalize_key = SMW6;
+        call(MoveAllHolder, SMW6_DST, SMW6, 0);
+        call(InitializeEvent, SMW6, 0, 0);
+        CHECK(!mw6->links && !mw6->caplinks, "finalized source multi-wait still has links (%d cap) after MoveAll + event init", mw6->caplinks);
+        call(FinalizeEvent, SMW6, 0, 0);
+        call(UnlinkAllHolder, SMW6_DST, 0, 0);
+        call(FinalizeMultiWait, SMW6_DST, 0, 0);
+
+        /* F12: WaitAny resolves a live queue Obj right before FinalizeMessageQueue tears it down.
+           Hold sq_r->lk while another thread runs FinalizeMessageQueue (so kind == 0 while qcap == 4 && qlen == 1,
+           before deferred teardown clears them), then also check after teardown finishes: neither H_QUEUE_NOT_EMPTY
+           (0) nor H_QUEUE_NOT_FULL (1) may report the torn-down queue ready. */
+        uint64_t sq_r_key = GUEST + 0x5800;
+        call(InitializeMessageQueue, sq_r_key, GUEST + 0x5980, 4);
+        call(SendMessageQueue, sq_r_key, 0x1234, 0);   /* len = 1, cap = 4: both not-empty and not-full while live */
+        Obj *const sq_r = c_side_obj(sq_r_key);
+        CHECK(sq_r && queue_ready_obj(sq_r, 0) == 1 && queue_ready_obj(sq_r, 1) == 1,
+              "live queue (len=1, cap=4) not reported ready for both WaitTypes");
+        /* Hold sq_r->lk so FinalizeMessageQueue tombstones kind=0 while qcap/qlen are still non-zero */
+        __atomic_store_n(&lk_contend.watch, NULL, __ATOMIC_SEQ_CST);
+        AcquireSRWLockExclusive(&sq_r->lk);
+        HANDLE ft = thread_arg(finalize_queue_thread, &sq_r_key);
+        const int64_t wait_end = hos_now_ns() + 5000000000ll;
+        while (__atomic_load_n(&sq_r->kind, __ATOMIC_ACQUIRE) != 0) {
+            CHECK(hos_now_ns() < wait_end, "FinalizeMessageQueue did not tombstone sq_r->kind");
+            Sleep(1);
+        }
+        CHECK(queue_ready_obj(sq_r, 0) == 0, "tombstoned queue reported NOT_EMPTY ready while qlen=1, qcap=4");
+        CHECK(queue_ready_obj(sq_r, 1) == 0, "tombstoned queue reported NOT_FULL ready while qlen=1, qcap=4");
+        ReleaseSRWLockExclusive(&sq_r->lk);
+        joined(ft);
+        CHECK(queue_ready_obj(sq_r, 0) == 0 && queue_ready_obj(sq_r, 1) == 0,
+              "finalized queue reported ready after teardown completed");
+        (void)qr_probe;
 
         CHECK(native == atoi(argv[2]), "startup_reuse: HOS_NATIVE_SYNC_FAST went %d, not %s", native, argv[2]);
         printf("PASS: startup_reuse (%s)\n", native ? "native" : "c");

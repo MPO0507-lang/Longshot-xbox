@@ -222,7 +222,7 @@ def fixture(source):
         defines.append("#define %s %s" % (alias, marker.group(1)))
     parts.append(block(source, "static int event_peek(Obj *e) {"))
     parts.append(block(source, "static int event_wait(Obj *e, int64_t timeout_ns, int try_only) {"))
-    parts += [block(source, "static int holder_ready("), block(source, "static uint64_t wait_any(")]
+    parts += [block(source, "static int queue_ready_obj("), block(source, "static int holder_ready("), block(source, "static uint64_t wait_any(")]
     enum = re.search(r"enum \{ H_EVENT[^}]*\};", source).group(0)
     return HARNESS.replace("HOLDER_ENUM", enum).replace("FUNCTIONS", "\n".join(parts + defines))
 
