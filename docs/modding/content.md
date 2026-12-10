@@ -650,7 +650,8 @@ It returns the placement's id. What it makes, beside what a patrol makes:
 
 - **Each place is an anchor.** A place gone to is put in the map's static file as a placement of the game's own kind
   for it, and the character's placement is linked to it (and reaches it). The game's own characters have theirs the
-  same way.
+  same way: a game character's link to its own anchor of that number is dropped, so it goes to yours. Its other
+  links (its anchors of the numbers you do not use, a door, the characters it meets) stay.
 - **The schedule is the day.** Each action is the game's own action of its kind (a walk along the rail, or going to
   the anchor of its number), with its start. The character walks to the place by itself when the hour comes.
 
