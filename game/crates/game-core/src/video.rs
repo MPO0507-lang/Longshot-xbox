@@ -1320,12 +1320,30 @@ pub fn set_fast_forward_percent(pct: i32) {
     FAST_FORWARD_PERCENT.store(pct, Ordering::Relaxed);
 }
 
-/// The game time a frame gets for each unit of real time: 1 normally, the held Fast-forward's multiplier (1.5 to 4)
-/// while it is held, as [`presented`] scales the timed step by it.
+/// The Fast-forward multiplier the frame's timed step was made with, as `f32` bits: published with the step
+/// ([`publish_step`]), so a present that keeps the step (a gap over 250 ms leaves the last one in place) keeps the
+/// multiplier it was made with, whatever the trigger does meanwhile.
+static STEP_MULTIPLIER: AtomicU32 = AtomicU32::new(0x3f80_0000);
+
+/// The multiplier a frame's timed step (`seconds_bits`, 0 when the step is the game's own) was made with, at the host's
+/// `cap` and Fast-forward's `pct`: 1 with no timed step, while Fast-forward is not held, and at the 60 cap, where the
+/// sound job runs on every frame as it does without Fast-forward (a step just under 4 would otherwise hold a frame).
 #[must_use]
-pub fn fast_forward_mult() -> f32 {
-    let pct = FAST_FORWARD_PERCENT.load(Ordering::Relaxed);
-    if pct > 100 { pct.clamp(150, 400) as f32 / 100.0 } else { 1.0 }
+pub fn step_multiplier_of(seconds_bits: u32, cap: u32, pct: i32) -> f32 {
+    if seconds_bits == 0 || cap == CAP_CONSOLE || pct <= 100 { 1.0 } else { pct.clamp(150, 400) as f32 / 100.0 }
+}
+
+/// The frame's seconds and the multiplier they were made with, set together.
+pub(crate) fn publish_step(seconds_bits: u32, cap: u32, pct: i32) {
+    STEP_MULTIPLIER.store(step_multiplier_of(seconds_bits, cap, pct).to_bits(), Ordering::Relaxed);
+    set_frame_seconds_bits(seconds_bits);
+}
+
+/// The game time a frame gets for each 60th of real time: the multiplier the frame's timed step was made with
+/// ([`step_multiplier_of`]), 1 normally.
+#[must_use]
+pub fn timed_step_multiplier() -> f32 {
+    f32::from_bits(STEP_MULTIPLIER.load(Ordering::Relaxed))
 }
 
 static REALTIME: Mutex<Realtime> = Mutex::new(Realtime::new());
@@ -1351,7 +1369,7 @@ pub fn presented(now_ns: i64, cap: u32) {
     };
     let stepped = lock(&REALTIME).step(&present, switches());
     if let Some(bits) = stepped.seconds {
-        set_frame_seconds_bits(bits);
+        publish_step(bits, cap, present.fast_forward_pct);
     }
     for line in &stepped.lines {
         host_sys::log::info(line);
@@ -1686,5 +1704,16 @@ mod tests {
         let s = r.step(&p, &sw);
         let secs = f32::from_bits(s.seconds.expect("timed step active"));
         assert!((secs - (2.0 / 60.0)).abs() < 0.002, "expected ~2/60s at 200%, got {secs}");
+    }
+
+    #[test]
+    fn the_sound_multiplier_is_the_steps_own() {
+        let step = (1.0f32 / 60.0).to_bits();
+        assert_eq!(step_multiplier_of(step, 240, 400), 4.0, "a held 4x above 60");
+        assert_eq!(step_multiplier_of(step, 0, 250), 2.5, "uncapped");
+        assert_eq!(step_multiplier_of(step, 240, 100), 1.0, "not held");
+        assert_eq!(step_multiplier_of(step, CAP_CONSOLE, 400), 1.0, "the 60 cap: every frame, as without it");
+        assert_eq!(step_multiplier_of(0, 240, 400), 1.0, "no timed step");
+        assert_eq!(step_multiplier_of(step, 240, 900), 4.0, "at most 4");
     }
 }

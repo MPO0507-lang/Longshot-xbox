@@ -17,7 +17,11 @@
 //!   step. Counted in game steps, a held 4x at a cap of 240 made each frame's step about 1 and the job ran on every
 //!   frame (600 of 600): Goron City and the trail left 3D sound effects started for good, 24 or more of the about 40
 //!   voices within minutes, and Link's sounds went silent until a restart (bug report "Link goes silent after Fast
-//!   forward"). At a cap of 60 the same Fast-forward gives a step of 4 at 60 Hz, and nothing is left started.
+//!   forward"). At a cap of 60 the same Fast-forward gives a step of 4 at 60 Hz, and nothing is left started: there the
+//!   multiplier is 1 and the job runs as without it. The multiplier is the one the frame's step was made with
+//!   (`video::timed_step_multiplier`), phase 0 takes it once a frame and the job's feeds use that snapshot. The
+//!   remainder is kept in 60ths of real time, so letting go of Fast-forward keeps the 60 Hz cadence, and the game time
+//!   it was built of at the old multiplier is handed with the next run ([`SoundFeed`]).
 //!   On a frame the gate holds, phase 0 still runs, with a step of 0 ([`sound_job_step_rule`]), and phases 1 and 2 stay
 //!   held: a sound event the game queues for one frame is taken by phase 0's run of that frame, and held it was lost. At
 //!   144 fps the Lens of Truth's on and off sounds (xlink's GlassTruth_On and GlassTruth_Off, queued on the game thread)
@@ -299,6 +303,35 @@ impl SoundGate {
     }
 }
 
+/// What the gate hands the sound engine and the music manager (`sound`'s FEED word): the game steps owed beyond the next
+/// run's multiplier, for a remainder built at another one, and the multiplier phase 0 last saw. `handed`, not kept: the
+/// steps this frame's run hands over, phase 0's snapshot for the job's feeds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SoundFeed {
+    /// Game steps owed beyond the next run's multiplier.
+    pub owed: f32,
+    /// The multiplier phase 0 last saw (0 before any).
+    pub whole: f32,
+    /// The steps a run hands over this frame.
+    pub handed: f32,
+}
+
+impl Default for SoundFeed {
+    fn default() -> Self {
+        Self { owed: 0.0, whole: 0.0, handed: 1.0 }
+    }
+}
+
+impl SoundFeed {
+    fn from_word(w: u64) -> Self {
+        Self { owed: float(w as u32), whole: float((w >> 32) as u32), handed: 1.0 }
+    }
+
+    fn to_word(self) -> u64 {
+        u64::from(bits(self.owed)) | u64::from(bits(self.whole)) << 32
+    }
+}
+
 /// Whether the step is a part of a frame: the only case the gate and the feed change.
 #[must_use]
 pub fn sound_partial(step: f32, timed: bool) -> bool {
@@ -313,16 +346,28 @@ pub fn sound_partial_ff(step: f32, timed: bool, whole: f32) -> bool {
 
 /// The sound job's gate for one phase (`game_sound_gate`): `true` runs the job now, `false` returns from it at once.
 pub fn sound_gate_step(g: &mut SoundGate, phase: u32, step: f32, timed: bool) -> bool {
-    sound_gate_step_ff(g, phase, step, timed, 1.0)
+    sound_gate_step_ff(g, &mut SoundFeed::default(), phase, step, timed, 1.0)
 }
 
-/// [`sound_gate_step`] with `whole` the game steps of a 60th of real time (Fast-forward's multiplier, 1 when not held):
-/// the job runs once `whole` steps have built up, at 60 Hz whatever the multiplier.
-pub fn sound_gate_step_ff(g: &mut SoundGate, phase: u32, step: f32, timed: bool, whole: f32) -> bool {
+/// [`sound_gate_step`] with `whole` the game steps of a 60th of real time (the multiplier the frame's step was made
+/// with, 1 when Fast-forward is not held and at the 60 cap): the job runs once a 60th of real time has built up, at
+/// 60 Hz whatever the multiplier. The remainder is kept in 60ths of real time (`g.part`), so a change of multiplier
+/// keeps the cadence: counted in game steps, 3 of 4 left at 4x ran the job on four frames running once it was let go.
+/// The game time the remainder was built of at the old multiplier is owed to the next run (`feed`), which hands
+/// `whole` and what is owed ([`SoundFeed::handed`]); with one multiplier throughout every run hands `whole`.
+pub fn sound_gate_step_ff(
+    g: &mut SoundGate,
+    feed: &mut SoundFeed,
+    phase: u32,
+    step: f32,
+    timed: bool,
+    whole: f32,
+) -> bool {
     let whole = if whole.is_finite() && whole >= 1.0 { whole } else { 1.0 };
     if !timed {
         // (a cap of 60: every phase of every frame, whatever came before)
         *g = SoundGate::default();
+        *feed = SoundFeed::default();
         return true;
     }
     if phase != 0 {
@@ -331,17 +376,27 @@ pub fn sound_gate_step_ff(g: &mut SoundGate, phase: u32, step: f32, timed: bool,
     if step.is_nan() || step <= 0.0 {
         // (0, below 0, NaN: as the game has it)
         *g = SoundGate::default();
+        *feed = SoundFeed::default();
         return true;
     }
-    if step >= whole {
-        // (a whole step or more: runs with it, the remainder kept for the next partial ones)
+    if feed.whole > 0.0 && feed.whole != whole {
+        // (taken up or let go: the remainder's real time stays; the game time it was built of is owed)
+        feed.owed += g.part * (feed.whole - whole);
+    }
+    feed.whole = whole;
+    feed.handed = whole;
+    let real = step / whole;
+    if real >= 1.0 {
+        // (a 60th of real time or more: runs with its own step, the remainder kept for the next partial ones)
         g.run = true;
         return true;
     }
-    g.part += step;
-    g.run = g.part >= whole;
+    g.part += real;
+    g.run = g.part >= 1.0;
     if g.run {
-        g.part -= whole;
+        g.part -= 1.0;
+        feed.handed = (whole + feed.owed).max(0.0);
+        feed.owed = 0.0;
     }
     g.run
 }
@@ -350,13 +405,14 @@ pub fn sound_gate_step_ff(g: &mut SoundGate, phase: u32, step: f32, timed: bool,
 /// steps (`game_sound_step`).
 #[must_use]
 pub fn sound_step_rule(step_bits: u32, timed: bool) -> u32 {
-    sound_step_rule_ff(step_bits, timed, 1.0)
+    sound_step_rule_ff(step_bits, timed, 1.0, 1.0)
 }
 
-/// [`sound_step_rule`] with `whole` the game steps of a 60th of real time: the job held to whole steps is handed them.
+/// [`sound_step_rule`] with `whole` the game steps of a 60th of real time and `handed` the steps the run hands over
+/// ([`SoundFeed::handed`]): the job held to 60ths of real time is handed them.
 #[must_use]
-pub fn sound_step_rule_ff(step_bits: u32, timed: bool, whole: f32) -> u32 {
-    if sound_partial_ff(float(step_bits), timed, whole) { bits(whole) } else { step_bits }
+pub fn sound_step_rule_ff(step_bits: u32, timed: bool, whole: f32, handed: f32) -> u32 {
+    if sound_partial_ff(float(step_bits), timed, whole) { bits(handed) } else { step_bits }
 }
 
 /// Whether the job's phase runs, after the gate's choice: phase 0 on every frame, the others on the job's runs.
@@ -369,13 +425,13 @@ pub fn sound_phase_runs(run: bool, phase: u32) -> bool {
 /// [`sound_step_rule`]'s.
 #[must_use]
 pub fn sound_job_step_rule(step_bits: u32, held: bool, timed: bool) -> u32 {
-    sound_job_step_rule_ff(step_bits, held, timed, 1.0)
+    sound_job_step_rule_ff(step_bits, held, timed, 1.0, 1.0)
 }
 
-/// [`sound_job_step_rule`] with `whole` the game steps of a 60th of real time.
+/// [`sound_job_step_rule`] with `whole` the game steps of a 60th of real time and `handed` the run's steps.
 #[must_use]
-pub fn sound_job_step_rule_ff(step_bits: u32, held: bool, timed: bool, whole: f32) -> u32 {
-    if held { 0 } else { sound_step_rule_ff(step_bits, timed, whole) }
+pub fn sound_job_step_rule_ff(step_bits: u32, held: bool, timed: bool, whole: f32, handed: f32) -> u32 {
+    if held { 0 } else { sound_step_rule_ff(step_bits, timed, whole, handed) }
 }
 
 /// Whether phase 0 skips its call of the module whose vtable is `vtable`: on a frame the gate held, every module but the
@@ -397,14 +453,14 @@ pub fn sound_system_held_rule(held: bool) -> bool {
 /// seconds over the step; the game's own base, 60 or the half-rate mode's 30, stays in it) (`game_sound_seconds`).
 #[must_use]
 pub fn sound_seconds_rule(seconds_bits: u32, step_bits: u32, timed: bool) -> u32 {
-    sound_seconds_rule_ff(seconds_bits, step_bits, timed, 1.0)
+    sound_seconds_rule_ff(seconds_bits, step_bits, timed, 1.0, 1.0)
 }
 
-/// [`sound_seconds_rule`] with `whole` the game steps of a 60th of real time: the seconds of the `whole` steps handed.
+/// [`sound_seconds_rule`] with `whole` the game steps of a 60th of real time: the seconds of the `handed` steps.
 #[must_use]
-pub fn sound_seconds_rule_ff(seconds_bits: u32, step_bits: u32, timed: bool, whole: f32) -> u32 {
+pub fn sound_seconds_rule_ff(seconds_bits: u32, step_bits: u32, timed: bool, whole: f32, handed: f32) -> u32 {
     let step = float(step_bits);
-    if sound_partial_ff(step, timed, whole) { bits(float(seconds_bits) / step * whole) } else { seconds_bits }
+    if sound_partial_ff(step, timed, whole) { bits(float(seconds_bits) / step * handed) } else { seconds_bits }
 }
 
 /// The solver's steps (`game_solver_steps`): `game` the game's own count, `scaled_bits` the float it cut (frame step
@@ -728,14 +784,26 @@ mod sound {
     pub const CUE_READS: usize = 9;
     /// ... held.
     pub const CUE_HELD: usize = 10;
+    /// What the gate owes its next run ([`super::SoundFeed`]'s word).
+    pub const FEED: usize = 11;
     /// How many words.
-    pub const WORDS: usize = 11;
+    pub const WORDS: usize = 12;
 }
 
 static SOUND: SpinCell<{ sound::WORDS }> = SpinCell::new();
 
 /// The gate held the job this frame: phase 0 runs for the sound system alone.
 static SOUND_HELD: AtomicBool = AtomicBool::new(false);
+
+/// Phase 0's snapshot for the job's feeds this frame: the multiplier it took (low half) and the steps its run hands
+/// over (high half), as `f32` bits; 0 before any.
+static SOUND_SNAPSHOT: AtomicU64 = AtomicU64::new(0);
+
+/// [`SOUND_SNAPSHOT`]: (the multiplier, the steps handed), (1, 1) before any frame.
+fn sound_snapshot() -> (f32, f32) {
+    let w = SOUND_SNAPSHOT.load(Ordering::Relaxed);
+    if w == 0 { (1.0, 1.0) } else { (float(w as u32), float((w >> 32) as u32)) }
+}
 
 /// The sound manager's job at its head (f_80435300, `hos_game_sound_gate`): `phase` its w2. `false`: the job returns at
 /// once (phases 1 and 2 on a frame the gate holds; phase 0 runs on every frame).
@@ -750,8 +818,15 @@ fn sound_gate_at(phase: u32, step: f32, t: bool) -> bool {
     let log = fps_log();
     let (run, ran) = SOUND.with(|w| {
         let mut g = SoundGate::from_word(w[sound::GATE]);
-        let run = sound_gate_step_ff(&mut g, phase, step, t, crate::video::fast_forward_mult());
+        let mut feed = SoundFeed::from_word(w[sound::FEED]);
+        let whole = if phase == 0 { crate::video::timed_step_multiplier() } else { sound_snapshot().0 };
+        let run = sound_gate_step_ff(&mut g, &mut feed, phase, step, t, whole);
         w[sound::GATE] = g.to_word();
+        w[sound::FEED] = feed.to_word();
+        if phase == 0 {
+            SOUND_SNAPSHOT
+                .store(u64::from(bits(feed.whole.max(1.0))) | u64::from(bits(feed.handed)) << 32, Ordering::Relaxed);
+        }
         SOUND_HELD.store(!g.run, Ordering::Relaxed);
         if !run && w[sound::BGM_AT] != 0 {
             // (what the update would have read now)
@@ -773,7 +848,7 @@ fn sound_gate_at(phase: u32, step: f32, t: bool) -> bool {
         (run, ran)
     });
     if let Some(ran) = ran {
-        let held = if sound_partial_ff(step, t, crate::video::fast_forward_mult()) { ", held to 60 Hz" } else { "" };
+        let held = if sound_partial_ff(step, t, sound_snapshot().0) { ", held to 60 Hz" } else { "" };
         host_sys::log::info(&format!("game: sound job ran {ran} of the last 600 frames (step {:.3}{held})", step));
     }
     sound_phase_runs(run, phase)
@@ -815,7 +890,8 @@ pub fn song_cue(site: usize, game: u64) -> u64 {
 /// The step f_80435300's phase 0 hands to the sound engine: 0 on a frame the gate held.
 #[must_use]
 pub fn sound_job_step(step_bits: u32) -> u32 {
-    sound_job_step_rule_ff(step_bits, SOUND_HELD.load(Ordering::Relaxed), timed(), crate::video::fast_forward_mult())
+    let (whole, handed) = sound_snapshot();
+    sound_job_step_rule_ff(step_bits, SOUND_HELD.load(Ordering::Relaxed), timed(), whole, handed)
 }
 
 /// Whether phase 0 skips its call of the module whose vtable is `vtable`.
@@ -833,13 +909,15 @@ pub fn sound_system_held() -> bool {
 /// The step the music manager's update f_83373400 reads (`hos_game_sound_step`; it runs only on the job's runs).
 #[must_use]
 pub fn sound_step(step_bits: u32) -> u32 {
-    sound_step_rule_ff(step_bits, timed(), crate::video::fast_forward_mult())
+    let (whole, handed) = sound_snapshot();
+    sound_step_rule_ff(step_bits, timed(), whole, handed)
 }
 
 /// The frame's seconds f_83373400 reads, with the step beside it (`hos_game_sound_seconds`).
 #[must_use]
 pub fn sound_seconds(seconds_bits: u32, step_bits: u32) -> u32 {
-    sound_seconds_rule_ff(seconds_bits, step_bits, timed(), crate::video::fast_forward_mult())
+    let (whole, handed) = sound_snapshot();
+    sound_seconds_rule_ff(seconds_bits, step_bits, timed(), whole, handed)
 }
 
 /// f_83373400's head (`hos_game_bgm_begin`): the change flags held back since its last run are this run's.
@@ -1459,6 +1537,17 @@ pub(crate) const ENGINE_CALLBACKS: &[(&str, SiteFn)] = &[
 mod tests {
     use super::*;
 
+    /// The tests that drive the live gate or set `frame.seconds`: those are shared by every test thread.
+    static LIVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn live() -> std::sync::MutexGuard<'static, ()> {
+        let guard = LIVE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // (whatever a test before it left: no timed step, no multiplier, the gate clean)
+        crate::video::publish_step(0, crate::video::CAP_CONSOLE, 100);
+        sound_gate(0);
+        guard
+    }
+
     #[test]
     fn the_switch_rule_reads_off_in_any_case_and_trimmed() {
         for v in ["", "  ", "0", "false", "OFF", " no\r\n", "\tFalse "] {
@@ -1572,6 +1661,7 @@ mod tests {
 
     #[test]
     fn the_sound_sites_hold_only_the_sound_systems_timed_part_and_phase_0_tail() {
+        let _live = live();
         use crate::engine::run_site;
         use host_sys::fake;
 
@@ -1647,28 +1737,152 @@ mod tests {
         // (a held 4x at a cap of 240: each frame's game step is about 1, a 60th of real time is 4 of them. Counted in
         // game steps the job ran on every frame and left voices started for good; it runs every 4th frame, handed 4)
         let (whole, step) = (4.0f32, 1.0f32);
-        let mut g = SoundGate::default();
+        let (mut g, mut f) = (SoundGate::default(), SoundFeed::default());
         let mut runs = 0;
         let mut handed = 0.0f32;
         for _ in 0..240 {
-            let run = sound_gate_step_ff(&mut g, 0, step, true, whole);
+            let run = sound_gate_step_ff(&mut g, &mut f, 0, step, true, whole);
             runs += u32::from(run);
-            handed += float(sound_job_step_rule_ff(bits(step), !run, true, whole));
+            handed += float(sound_job_step_rule_ff(bits(step), !run, true, whole, f.handed));
         }
         assert_eq!(runs, 60, "60 runs in a second of real time, as at a cap of 60");
         assert!((handed - 240.0).abs() < 1e-3, "every game step handed to the engine: {handed}");
-        assert_eq!(sound_step_rule_ff(bits(1.0), true, whole), bits(4.0));
-        assert_eq!(sound_seconds_rule_ff(bits(1.0 / 60.0), bits(1.0), true, whole), bits(4.0 / 60.0));
-        // (the step at a cap of 60 with the same Fast-forward, 4, runs on every frame as before)
-        let mut g = SoundGate::default();
-        assert!((0..60).all(|_| sound_gate_step_ff(&mut g, 0, 4.0, true, whole)));
-        // (not held: the same as the plain rules)
-        let mut a = SoundGate::default();
-        let mut b = SoundGate::default();
+        assert_eq!(sound_step_rule_ff(bits(1.0), true, whole, whole), bits(4.0));
+        assert_eq!(sound_seconds_rule_ff(bits(1.0 / 60.0), bits(1.0), true, whole, whole), bits(4.0 / 60.0));
+        // (not held: the same as the plain rules, bit for bit)
+        let (mut a, mut b, mut fa) = (SoundGate::default(), SoundGate::default(), SoundFeed::default());
         for i in 0..100 {
             let s = 0.25 + (i % 7) as f32 * 0.1;
-            assert_eq!(sound_gate_step_ff(&mut a, 0, s, true, 1.0), sound_gate_step(&mut b, 0, s, true));
+            assert_eq!(sound_gate_step_ff(&mut a, &mut fa, 0, s, true, 1.0), sound_gate_step(&mut b, 0, s, true));
+            assert_eq!((a.part.to_bits(), fa.handed), (b.part.to_bits(), 1.0));
         }
+    }
+
+    #[test]
+    fn letting_go_of_fast_forward_keeps_the_60_hz_cadence() {
+        // (bot review F1: three frames at 4x and a cap of 240 leave three quarters of a 60th; let go, the steps are
+        // 0.25. Counted in game steps the remainder of 3 ran the job on four frames running. In 60ths of real time it
+        // runs once, handed the 3.25 game steps since the last run, then every 4th frame, handed 1)
+        let (mut g, mut f) = (SoundGate::default(), SoundFeed::default());
+        let mut runs = Vec::new();
+        let mut handed = 0.0f32;
+        for i in 0..40 {
+            let (step, whole) = if i < 7 { (1.0, 4.0) } else { (0.25, 1.0) };
+            let run = sound_gate_step_ff(&mut g, &mut f, 0, step, true, whole);
+            if run {
+                runs.push(i);
+                handed += f.handed;
+            }
+        }
+        assert_eq!(runs, [3, 7, 11, 15, 19, 23, 27, 31, 35, 39], "one run each 60th of real time across the change");
+        let given = 4.0 + 3.25 + 8.0 * 1.0;
+        assert!((handed - given).abs() < 1e-4, "the game time handed: {handed}, not {given}");
+        // (and taken up again: half a 60th at 1x, then 4x: the run hands the half step and the rest at 4x)
+        let (mut g, mut f) = (SoundGate::default(), SoundFeed::default());
+        assert!(!sound_gate_step_ff(&mut g, &mut f, 0, 0.5, true, 1.0));
+        assert!(!sound_gate_step_ff(&mut g, &mut f, 0, 1.0, true, 4.0));
+        assert!(sound_gate_step_ff(&mut g, &mut f, 0, 1.0, true, 4.0));
+        assert!((f.handed - 2.5).abs() < 1e-6, "0.5 at 1x and 2 at 4x: {}", f.handed);
+    }
+
+    #[test]
+    fn fast_forward_through_the_live_sound_hooks() {
+        // (bot review F4: the registered callbacks, a timed frame and Fast-forward published with the step as the
+        // presents publish it (video::publish_step): the cadence and the steps the engine and the music manager get)
+        let _live = live();
+        use crate::engine::run_site;
+        use crate::locations;
+        use host_sys::fake;
+
+        let (slot, object, time, music) = (0x8900_0000, 0x8900_1000, 0x8900_2000, 0x8900_3000);
+        locations::fake::set(Location::time_slot, slot);
+        fake::map(slot, 8);
+        fake::map(object, 8);
+        fake::map(time, 0x20);
+        fake::map(music, 0x20);
+        fake::write_u64(slot, object);
+        fake::write_u64(object, time);
+        // (one frame: its step, the seconds and the multiplier published with it, the job's phase 0, the engine's step,
+        //  and on a run the music manager's step and seconds; `cap` the host's)
+        let frame = |step: f32, cap: u32, pct: i32, publish: bool| -> (bool, f32, Option<(f32, f32)>) {
+            fake::write(time + 0x10, &bits(step).to_le_bytes());
+            fake::write(music + 16, &bits(step).to_le_bytes());
+            if publish {
+                crate::video::publish_step(bits(step / 60.0), cap, pct);
+            }
+            // (the job's three calls a frame: phase 0 runs on every frame, phases 1 and 2 on the gate's runs)
+            let phase = |p: u64| {
+                let mut regs = guest::Ctx::zeroed();
+                regs.x[layout::SOUND_PHASE_REG] = p;
+                run_site("sound.job", &mut regs) == 0
+            };
+            assert!(phase(0), "phase 0 runs on every frame");
+            let run = phase(1);
+            assert_eq!(phase(2), run, "phases 1 and 2 together");
+            let mut regs = guest::Ctx::zeroed();
+            regs.vreg[layout::SOUND_STEP_VREG] = [u64::from(bits(step)), 0];
+            run_site("sound.jobStep", &mut regs);
+            let engine = float(regs.vreg[layout::SOUND_STEP_VREG][0] as u32);
+            let feed = run.then(|| {
+                let mut regs = guest::Ctx::zeroed();
+                regs.vreg[layout::MUSIC_STEP_VREG] = [u64::from(bits(step)), 0];
+                regs.vreg[layout::MUSIC_SECONDS_VREG] = [u64::from(bits(step / 60.0)), 0];
+                regs.x[layout::MUSIC_TIME_REG] = music;
+                run_site("music.time", &mut regs);
+                (
+                    float(regs.vreg[layout::MUSIC_STEP_VREG][0] as u32),
+                    float(regs.vreg[layout::MUSIC_SECONDS_VREG][0] as u32),
+                )
+            });
+            (run, engine, feed)
+        };
+        // (a cap of 60 without the step: the gate starts clean)
+        crate::video::publish_step(0, 60, 100);
+        assert!(sound_gate(0));
+
+        // A held 4x at a cap of 240: every 4th frame runs, the engine and the music manager handed 4 (4/60 s).
+        let mut runs = Vec::new();
+        for i in 0..16 {
+            let (run, engine, feed) = frame(1.0, 240, 400, true);
+            if run {
+                runs.push(i);
+                assert_eq!(engine, 4.0, "the engine's step on a run");
+                let (step, seconds) = feed.expect("the music manager runs with the job");
+                assert_eq!(step, 4.0);
+                assert!((seconds - 4.0 / 60.0).abs() < 1e-6, "{seconds}");
+            } else {
+                assert_eq!(engine, 0.0, "a held frame: the engine gets 0");
+            }
+        }
+        assert_eq!(runs, [3, 7, 11, 15], "60 Hz under 4x");
+
+        // Let go after three frames: one run, handed the game time since the last, then every 4th frame (F1).
+        for _ in 0..3 {
+            assert!(!frame(1.0, 240, 400, true).0);
+        }
+        let (run, engine, _) = frame(0.25, 240, 100, true);
+        assert!(run && (engine - 3.25).abs() < 1e-5, "{run} {engine}");
+        let next: Vec<bool> = (0..4).map(|_| frame(0.25, 240, 100, true).0).collect();
+        assert_eq!(next, [false, false, false, true], "no run on the frames right after it");
+
+        // A gap over 250 ms keeps the last step and its multiplier: the trigger let go meanwhile does not change the
+        // frame's (F3). Held 4x, the step 1 kept: still held to 60 Hz.
+        for _ in 0..4 {
+            frame(1.0, 240, 400, true);
+        }
+        crate::video::set_fast_forward_percent(100);
+        assert!(!frame(1.0, 240, 100, false).0, "the kept step at the kept 4x: held");
+
+        // A paced frame at the 60 cap with 4x held (a step just under 4): every frame runs, the game's step as it is,
+        // as without Fast-forward (F2).
+        for _ in 0..8 {
+            let (run, engine, feed) = frame(3.999_9, 60, 400, true);
+            assert!(run, "every frame at the 60 cap");
+            assert_eq!(engine, 3.999_9);
+            assert_eq!(feed.map(|f| f.0), Some(3.999_9));
+        }
+        crate::video::publish_step(0, 60, 100);
+        assert!(sound_gate(0));
     }
 
     #[test]
@@ -1946,6 +2160,7 @@ mod tests {
 
     #[test]
     fn the_follow_speed_callback_gives_the_divide_a_60_fps_frames_move() {
+        let _live = live();
         use crate::engine::run_site;
         use crate::locations;
         use host_sys::fake;
