@@ -38,7 +38,7 @@ Most mods are script mods, often with some files of their own.
   git repository; you submit a release on [longshot-mods.magicbean.dev](https://longshot-mods.magicbean.dev) or by a
   pull request, and it is checked and published ([submitting a mod](submitting.md)).
 - **From a repository of your own**: players add its address themselves. A mod's git repository is one already; a
-  signed repo of several mods is made with `Longshot.exe mod publish` ([publishing](publishing.md)).
+  signed index of several mods is made with the official index's tools ([running your own mod index](publishing.md)).
 - **As one file**: for a mod with a `mod.toml`, `Longshot.exe mod pack` makes an `.lsmod` ([the tools](tools.md#pack));
   a file mod with no manifest is shared as a `.zip`. Players add either with **Add mods**.
 
