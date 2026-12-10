@@ -782,6 +782,8 @@ declare module "longshot/testing" {
     readonly stopped: boolean;
     /** longshot/ui as the game runs it: UI's trees, layout and picture, and the player's side. */
     readonly ui: FakeUi;
+    /** The menus' languages and the pause menu's buttons. */
+    readonly menu: FakeMenu;
     /** The controller and the camera. */
     readonly input: FakeInput;
     readonly camera: FakeCamera;
@@ -1222,8 +1224,6 @@ declare module "longshot/testing" {
     state(): GameState;
     /** Link now (player.state()), or null. */
     player(): PlayerState | null;
-    /** The menus' languages and the pause menu's buttons (the fake game only). */
-    readonly menu: FakeMenu;
     /** The actors around (actors.list()). */
     actors(query?: ActorQuery): readonly ActorInfo[];
     /** An item given to Link, as items.grant gives it: its Promise, settled when the item has arrived. */
