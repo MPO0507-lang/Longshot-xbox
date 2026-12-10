@@ -1339,12 +1339,39 @@ pub fn step_multiplier_of(seconds_bits: u32, cap: u32, pct: i32) -> f32 {
 /// The frame's seconds and the multiplier they were made with, set together.
 pub(crate) fn publish_step(seconds_bits: u32, cap: u32, pct: i32) {
     let multiplier = step_multiplier_of(seconds_bits, cap, pct).to_bits();
+    let mut seconds_bits = seconds_bits;
     {
         let mut steps = lock(&STEP);
+        // (#3716 F3: a step of the same seconds as the one before, at another multiplier, could not tell a reader
+        // which of the two the game's step was made from. It is made a little longer, past the match's tolerance:
+        // the one frame's game time 0.25% more at most, and the match exact)
+        let (before, before_multiplier) = step_pair(steps[0]);
+        if seconds_bits != 0
+            && before_multiplier.to_bits() != multiplier
+            && step_made_from(before, f32::from_bits(seconds_bits) * 60.0)
+        {
+            seconds_bits = untied(seconds_bits);
+        }
         steps[1] = steps[0];
         steps[0] = u64::from(seconds_bits) | u64::from(multiplier) << 32;
     }
     set_frame_seconds_bits(seconds_bits);
+}
+
+/// Whether the game's `step` (60ths) was made from a published step's seconds (`seconds_bits`, 0: none), to the
+/// match's tolerance: the float rounding of the game's own multiply, a thousandth of the step or of one 60th.
+#[must_use]
+pub fn step_made_from(seconds_bits: u32, step: f32) -> bool {
+    seconds_bits != 0 && (f32::from_bits(seconds_bits) * 60.0 - step).abs() <= STEP_TOLERANCE * step.abs().max(1.0)
+}
+
+const STEP_TOLERANCE: f32 = 1e-3;
+
+/// `seconds_bits` made longer by two and a half of [`step_made_from`]'s tolerances: no step made from it matches
+/// the one it would have tied with, nor the reverse.
+fn untied(seconds_bits: u32) -> u32 {
+    let step = f32::from_bits(seconds_bits) * 60.0;
+    ((step + 2.5 * STEP_TOLERANCE * step.abs().max(1.0)) / 60.0).to_bits()
 }
 
 fn step_pair(w: u64) -> (u32, f32) {

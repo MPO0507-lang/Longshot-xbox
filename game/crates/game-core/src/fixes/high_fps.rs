@@ -843,13 +843,14 @@ pub fn sound_gate(phase: u32) -> bool {
 }
 
 /// Of the last two published steps (the newest first), the one the game's own `step` was made from: the one whose
-/// seconds are that step's (a step is the frame's seconds in 60ths), else the newest. The game reads its step on its
+/// seconds are that step's (a step is the frame's seconds in 60ths), else the newest. Both match only at the same
+/// multiplier, where either is right. The game reads its step on its
 /// thread, the presents publish on theirs: a present that lands between the two would pair the step with the next
 /// frame's multiplier (#3716 F3).
 #[must_use]
 pub fn step_pair_for(step: f32, pairs: [(u32, f32); 2]) -> (u32, f32) {
-    let made_from =
-        |(seconds, _): (u32, f32)| seconds != 0 && (float(seconds) * 60.0 - step).abs() <= 1e-3 * step.abs().max(1.0);
+    // (two of the same seconds at different multipliers are never published: video::publish_step unties them)
+    let made_from = |(seconds, _): (u32, f32)| crate::video::step_made_from(seconds, step);
     if made_from(pairs[0]) || !made_from(pairs[1]) { pairs[0] } else { pairs[1] }
 }
 
@@ -1867,7 +1868,11 @@ mod tests {
         let pairs = crate::video::timed_steps();
         assert_ne!(pairs[0].0, bits(1.0 / 60.0), "the newer step is not the older one's seconds");
         assert_eq!(step_pair_for(1.0, pairs), pairs[1], "a step made from the 4x frame finds the 4x pair");
-        assert_eq!(step_pair_for(float(pairs[0].0) * 60.0, pairs), pairs[0], "one made from the 1x frame finds its own");
+        assert_eq!(
+            step_pair_for(float(pairs[0].0) * 60.0, pairs),
+            pairs[0],
+            "one made from the 1x frame finds its own"
+        );
         crate::video::publish_step(bits(0.25 / 60.0), 240, 400);
         crate::video::publish_step(bits(0.25 / 60.0), 240, 100);
         let pairs = crate::video::timed_steps();
