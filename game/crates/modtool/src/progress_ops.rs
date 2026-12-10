@@ -136,16 +136,19 @@ fn locked_save(
             "Close the game first: it is playing this profile, or the launcher is changing its saves.",
         ));
     }
-    let file = save_file(profile, slot)?;
-    // (a save the game left half written is put back by the game from its journal at its next start, over a mark)
+    // (a save the game left half written is put back by the game from its journal at its next start, over a mark;
+    // looked at before the slot: a slot's first save, still in its journal, has no file there yet)
     if pending_journal(profile) {
         return Err(match saves {
             Some(_) => OpError::refused("Start the game once and quit it: it has a save to finish first."),
-            None => failed("the game is writing this save: read it again once it is written"),
+            None => failed(WRITING),
         });
     }
-    Ok((saves, file))
+    Ok((saves, save_file(profile, slot)?))
 }
+
+/// A read without the lock that met a save journal: the game is writing the save.
+const WRITING: &str = "the game is writing this save: read it again once it is written";
 
 /// `file` read whole: a regular file of at most `SAVE_MAX` bytes. At most one byte more is read, so a file that grows
 /// after it was looked at stays bounded.
@@ -180,11 +183,25 @@ fn revision(file: &Path, d: &[u8]) -> String {
 /// Every line of the catalogue, its texts in the language asked for (English by default, and where that language has
 /// none) and its state in the slot's save.
 pub(crate) fn save_progress(profile: &Path, c: &progress::Catalogue, a: &SaveProgressArgs) -> Result<Value, OpError> {
+    progress_reading(profile, c, a, &read_save)
+}
+
+/// [`save_progress`], the save read by `read` (a test's, that writes beside it while it reads).
+fn progress_reading(
+    profile: &Path,
+    c: &progress::Catalogue,
+    a: &SaveProgressArgs,
+    read: &dyn Fn(&Path) -> Result<Vec<u8>, OpError>,
+) -> Result<Value, OpError> {
     // (the save and its caption are one record: read with the lock held, no save journal waiting. While the game plays
     // the profile, it holds the lock for its whole run: its save is read all the same, for the Progress page to follow
     // it live, without the caption, which may be another save's by then)
     let (saves, file) = locked_save(profile, a.slot, true)?;
-    let d = read_save(&file)?;
+    let d = read(&file)?;
+    // (without the lock, a journal that appeared during the read: the game was writing what was read)
+    if saves.is_none() && pending_journal(profile) {
+        return Err(failed(WRITING));
+    }
     let s = progress::Save::read(&d).ok_or_else(|| failed(format!("{} is not a save this reads", file.display())))?;
     let lang = a.language.as_deref().unwrap_or("en");
     let text = |key: &str| progress::text(lang, key).map_or_else(|| key.to_owned(), str::to_owned);
@@ -844,6 +861,17 @@ mod tests {
         assert_eq!(r["saved_area"], Value::Null, "no caption without the lock");
         s.write("saves/save-work/u.journal", b"pending");
         assert_eq!(save_progress(s.path(), &read(0, None)).unwrap_err().code, "failed", "the game writes the save");
+        // (a slot's first save, still in its journal: no file in the slot yet, and the journal said, not not_found)
+        assert_eq!(save_progress(s.path(), &read(1, None)).unwrap_err().code, "failed", "a first save written");
+        fs::remove_file(s.path().join("saves/save-work/u.journal")).unwrap();
+        // (a journal that appears while the save is read: what was read may be half the game's write)
+        let journal = s.path().join("saves/save-work/u.journal");
+        let writing = |f: &Path| {
+            fs::write(&journal, b"pending").unwrap();
+            read_save(f)
+        };
+        let e = progress_reading(s.path(), &CATALOGUE, &read(0, None), &writing).unwrap_err();
+        assert_eq!(e.code, "failed", "a journal after the read");
         drop(playing);
         assert_eq!(save_progress(s.path(), &read(0, None)).unwrap_err().code, "refused", "a journal waits");
         fs::remove_file(s.path().join("saves/save-work/u.journal")).unwrap();
