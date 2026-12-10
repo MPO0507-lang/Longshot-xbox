@@ -536,12 +536,23 @@ export interface View {
 
 export const START: View = { tab: 0, page: null, asking: null };
 
+/** The rows whose hint may lead their help box ({@link leadOf}), `<mod>:<key>`: Longshot's own Frame gen. multiplier,
+ *  for MFG Unlocker's line (api facts.rs mfg_unlocker_line). Any other row's hint is shown as it is, a `^` and all. */
+const HINT_LEADS = new Set(["system/graphics:frame_generation_multiplier"]);
+
+/** Whether row `d`'s hint may lead its help box ({@link HINT_LEADS}). */
+export function hintLeads(d: { readonly mod: string; readonly key: string }): boolean {
+  return HINT_LEADS.has(`${d.mod}:${d.key}`);
+}
+
 /** The help shown while a row has the focus: its help, then the line about its value, then why it is locked, in the
  *  help box's bytes (a help a mod declares fits on its own, but not always in another language with the other two:
- *  Game frame rate cap's in Russian, #3101), the help cut rather than the other two. A paragraph of the line about its
- *  value that starts with `^` comes first instead, under the row's name, the `^` left out ({@link leadOf}: MFG
- *  Unlocker's line on the Frame gen. multiplier). */
+ *  Game frame rate cap's in Russian, #3101), the help cut rather than the other two. On a row of {@link HINT_LEADS}, a
+ *  paragraph of the line about its value that starts with `^` comes first instead, under the row's name, the `^` left
+ *  out ({@link leadOf}). */
 export function helpOf(d: SettingsHostDecl, s: SettingsHostRow): string {
+  if (!hintLeads(d))
+    return fitHelp(d.help, [s.hint, s.locked]);
   const { lead, rest } = leadOf(s.hint);
   return fitHelp(d.help, [rest, s.locked], lead);
 }

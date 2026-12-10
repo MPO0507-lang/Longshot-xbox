@@ -7,6 +7,7 @@ through them, and only on Windows; the field is the C header's, host-sys's mirro
 python -I -B tests/test_mfg_unlocker.py [--cxx g++]
 """
 import argparse
+import json
 import re
 import subprocess
 import sys
@@ -55,11 +56,24 @@ def check_source():
     need('{ from = "framegen.multiplierHint" }' in mult and "textWhen" not in mult,
          "the Frame gen. multiplier's hint is the provider's, its values their own text")
     facts = read("game/crates/api/src/settings/facts.rs")
-    need('"^! 2x-6x EXPERIMENTAL - Enabled by MFG Unlocker"' in facts
-         and '"^! 3x-6x EXPERIMENTAL - Enabled by MFG Unlocker"' in facts, "MFG Unlocker's line, by GPU")
+    lines = ("^! %dx-%dx EXPERIMENTAL - Enabled by MFG Unlocker", "^! %dx EXPERIMENTAL - Enabled by MFG Unlocker")
+    need(all('"%s"' % line in facts for line in lines), "MFG Unlocker's line, its multipliers up to the slider's top")
     need("Some(line) => join_hints(line, hint)," in facts, "the line first in the multiplier's hint")
+    need('choice_top("dlssFgMost"' in facts and "s.fg_unavailable & 0x80 != 0" in facts,
+         "the line follows the slider's top and DLSS FG forced by RX_VK_DLSS_FG=1")
     view = read("game/mods/menu/src/view.ts")
     need("return fitHelp(d.help, [rest, s.locked], lead);" in view, "the menu shows a ^ paragraph first")
+    need('new Set(["system/graphics:frame_generation_multiplier"])' in view, "on the multiplier's row alone")
+    # (every menu catalog: both lines, each still a lead (^) warning (! ) with its numbers' slots)
+    catalogs = sorted((ROOT / "game" / "mods" / "menu" / "strings").glob("*.json"))
+    need(len(catalogs) >= 13, "the menu's catalogs")
+    for path in catalogs:
+        texts = json.loads(path.read_text(encoding="utf-8"))
+        for line in lines:
+            said = texts.get(line)
+            need(said is not None, "%s has %r" % (path.name, line))
+            need(said.startswith("^! ") and said.count("%d") == line.count("%d"),
+                 "%s: %r starts with ^! and keeps its %%d slots" % (path.name, said))
     by = graphics[graphics.index('id = "frame_generation_by"'):]
     need("noteWhen" not in by[:by.index("[[settings]]")], "Frame generation by's DLSS FG has no tag of its own")
     rules = read("gpu/vk/mfg_unlocker_rules.h")

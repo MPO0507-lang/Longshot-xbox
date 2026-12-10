@@ -98,6 +98,15 @@ inline int experimental_from(GpuArch arch) {
     }
 }
 
+/// RX_VK_MFG_UNLOCKER_AS's RTX series: 20, 30, 40 or 50 for exactly that text, else 0 (unset, empty, any other number
+/// or text: the GPU's own)
+inline int series_of(const char* text) {
+    if (!text) return 0;
+    for (const int series : {20, 30, 40, 50})
+        if (text[0] == char('0' + series / 10) && text[1] == '0' && text[2] == '\0') return series;
+    return 0;
+}
+
 /// The GPU of an RTX series (20, 30, 40, 50: RX_VK_MFG_UNLOCKER_AS, a test, for experimental_from on another GPU);
 /// Unknown for any other number
 inline GpuArch arch_of_series(int series) {

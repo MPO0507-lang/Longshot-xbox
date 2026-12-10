@@ -73,6 +73,11 @@ int main() {
     CHECK(experimental_from(arch_of_series(50)) == 0);
     CHECK(arch_of_series(10) == GpuArch::Unknown);
     CHECK(arch_of_series(0) == GpuArch::Unknown);
+    // (the switch's text: the four series exactly, anything else the GPU's own, 0)
+    CHECK(series_of("20") == 20 && series_of("30") == 30 && series_of("40") == 40 && series_of("50") == 50);
+    CHECK(series_of(nullptr) == 0 && series_of("") == 0);
+    CHECK(series_of("40typo") == 0 && series_of("41") == 0 && series_of("4") == 0 && series_of("040") == 0);
+    CHECK(series_of(" 40") == 0 && series_of("99999999999999999999") == 0 && series_of("60") == 0);
     std::puts("mfg_unlocker_rules: ok");
     return 0;
 }

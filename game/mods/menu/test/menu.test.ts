@@ -9,9 +9,9 @@
 // questions asked first (the renderer's restart question and the Output resolution preview's countdown, from its
 // status), the Microphone level line, the bindings and what goes back to the game.
 
-import { BIND, MENU_OWN, RESOLUTION_PERCENT, UPSCALER, askingOf, fitHelp, isFullScaleUpscaler, laidOut, leadOf,
-  pageLines, resolutionChoices, snapRenderResolution, swapOf, tabShown, upscalerEngines, upscalerLabels,
-  valuesOf } from "../src/view.ts";
+import { BIND, MENU_OWN, RESOLUTION_PERCENT, UPSCALER, askingOf, fitHelp, helpOf, hintLeads, isFullScaleUpscaler,
+  laidOut, leadOf, pageLines, resolutionChoices, snapRenderResolution, swapOf, tabShown, upscalerEngines,
+  upscalerLabels, valuesOf } from "../src/view.ts";
 import { textsOf } from "../src/shared.ts";
 import { PAGES, TABS } from "../src/layout.ts";
 import type { Entry, Panel } from "../src/layout.ts";
@@ -1779,6 +1779,14 @@ export default {
     const { lead, rest } = leadOf(`^${line}\n\n${cadence}`);
     assert.equal(fitHelp("How many frames.", [rest], lead), `${line}\n\nHow many frames.\n\n${cadence}`,
       "the lead first, then the help, then the rest of the hint");
+    // (the multiplier's row of Longshot's own graphics mod alone: any other row's hint shows as it is, a ^ and all)
+    assert.ok(hintLeads({ mod: "system/graphics", key: "frame_generation_multiplier" }), "the multiplier's row");
+    assert.ok(!hintLeads({ mod: "someone/mod", key: "frame_generation_multiplier" }), "another mod's row of that key");
+    assert.ok(!hintLeads({ mod: "system/graphics", key: "frame_generation" }), "another row of the graphics mod");
+    const row = (mod: string) => helpOf({ mod, key: "frame_generation_multiplier", help: "Help." } as never,
+      { hint: "^ a mod's own caret", locked: "" } as never);
+    assert.equal(row("someone/mod"), "Help.\n\n^ a mod's own caret", "another mod's: its ^ kept, after the help");
+    assert.equal(row("system/graphics"), " a mod's own caret\n\nHelp.", "the multiplier's: first, the ^ left out");
   },
 
   "a declaration's texts are shown in the menu's language": async (game: Game, assert: Assert) => {

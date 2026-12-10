@@ -108,6 +108,7 @@ pub const COMPUTED: &[(&str, &[&str])] = &[
             "value",
             "status.fgMaker",
             "status.rowBits",
+            "status.fgUnavailable",
             "frame_generation",
             "frame_generation_by",
             "frame_generation_multiplier",
@@ -358,7 +359,16 @@ impl Names for Ctx<'_> {
                     None => mult,
                 };
                 let bits = self.status.map_or(0, |s| s.row_bits);
-                Some(match mfg_unlocker_line(bits, (self.setting)("frame_generation_by")) {
+                // (DLSS FG as the run makes it: the row's choice, or RX_VK_DLSS_FG=1 choosing it for the run, the high
+                // bit of status.fgUnavailable)
+                let dlss = (self.setting)("frame_generation_by").unwrap_or(0) == 0
+                    || self.status.is_some_and(|s| s.fg_unavailable & 0x80 != 0);
+                // (the slider's top: its choiceTop, the most frames DLSS FG makes here, as settings_host.rs top_in)
+                let top = self
+                    .caps
+                    .and_then(|c| super::decl::choice_top("dlssFgMost", i64::from(c.dlss_fg_most), c.refresh_mhz))
+                    .map_or(8, |t| t.min(8));
+                Some(match mfg_unlocker_line(bits, dlss, top) {
                     Some(line) => join_hints(line, hint),
                     None => hint,
                 })
@@ -444,20 +454,26 @@ fn clean_target_divisors(target: i64) -> Option<String> {
 
 /// MFG Unlocker's line on the Frame gen. multiplier (a community mod, NVIDIA GPU only), while the renderer says it is
 /// loaded and makes this GPU's DLSS FG multipliers past NVIDIA's own (`row_bits`' `LS_ROW_MFG_UNLOCKER_FROM_*`: from 2x
-/// on an RTX 20 or 30, from 3x on an RTX 40) and DLSS FG is chosen (Frame generation by `by`, 0). A warning (`"! "`)
-/// the menu shows first, under the row's name (`"^"`: menu view.ts helpOf), not after its help.
-fn mfg_unlocker_line(row_bits: u32, by: Option<i64>) -> Option<J> {
+/// on an RTX 20 or 30, from 3x on an RTX 40) and DLSS FG makes the frames (`dlss`): those multipliers up to the slider's
+/// `top`, none when it stops below them. A warning (`"! "`) the menu shows first, under the row's name (`"^"`: menu
+/// view.ts helpOf, for this row alone), not after its help.
+fn mfg_unlocker_line(row_bits: u32, dlss: bool, top: i64) -> Option<J> {
     use host_sys::settings_link::{ROW_MFG_UNLOCKER_FROM_2X, ROW_MFG_UNLOCKER_FROM_3X};
-    if by.unwrap_or(0) != 0 {
+    let from = if row_bits & ROW_MFG_UNLOCKER_FROM_2X != 0 {
+        2
+    } else if row_bits & ROW_MFG_UNLOCKER_FROM_3X != 0 {
+        3
+    } else {
+        return None;
+    };
+    if !dlss || top < from {
         return None;
     }
-    if row_bits & ROW_MFG_UNLOCKER_FROM_2X != 0 {
-        Some(text_json("^! 2x-6x EXPERIMENTAL - Enabled by MFG Unlocker"))
-    } else if row_bits & ROW_MFG_UNLOCKER_FROM_3X != 0 {
-        Some(text_json("^! 3x-6x EXPERIMENTAL - Enabled by MFG Unlocker"))
+    Some(if top == from {
+        with("^! %dx EXPERIMENTAL - Enabled by MFG Unlocker", vec![json!(from)])
     } else {
-        None
-    }
+        with("^! %dx-%dx EXPERIMENTAL - Enabled by MFG Unlocker", vec![json!(from), json!(top)])
+    })
 }
 
 /// Join two hint text values on separate paragraphs (`"%s\n\n%s"`).
