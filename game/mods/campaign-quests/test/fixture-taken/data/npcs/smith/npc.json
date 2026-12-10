@@ -1,0 +1,6 @@
+{
+  "format": "npc/3",
+  "id": "smith",
+  "takes": { "actor": "Npc_Test_Smith", "map": "TestVillage", "placement": "00a1b2c3d4e5f611" },
+  "age": "child"
+}

@@ -14,7 +14,7 @@ import { flagsKept } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/cli
 import { anchoredAtData, dataDir } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { ITEMS, readItems } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
 import { SEEKS, readSeeks } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/seek.js";
-import { NPCS, readNpcsSpread } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/catalog.js";
+import { NPCS, readNpcsSpread, readTakenNpcsSpread } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/catalog.js";
 import { QUESTS, readQuests } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/catalog.js";
 import { CARRIABLES, hasCarriables, readCarriables } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/carriable.js";
 import { startCarry } from "./carry.ts";
@@ -31,8 +31,9 @@ const read = await loadData([dataDir(ITEMS), dataDir(NPCS), dataDir(SEEKS), data
 const items = inGame(MODS.items) ? readItems(read) : [];
 await nextFrame();
 // (a frame between its files: the start, with every mod of the campaign starting at once, within the 5 ms a callback may)
-// (the NPCs read for the steps' checks: who hides in a seek is checked against the seeks)
-const npcs = inGame(MODS.npcs) ? await readNpcsSpread({ seeks: inGame(MODS.minigames) ? readSeeks(read) : [] }, read, nextFrame) : [];
+// (the NPCs read for the steps' checks: who hides in a seek is checked against the seeks. Without the NPCs mod, the
+// characters of the game's taken (`takes`) still are: a step done with one talks through the dialogs mod)
+const npcs = inGame(MODS.npcs) ? await readNpcsSpread({ seeks: inGame(MODS.minigames) ? readSeeks(read) : [] }, read, nextFrame) : await readTakenNpcsSpread(read, nextFrame);
 await nextFrame();
 const carriables = readCarriables(read);
 const quests = readQuests({ items, npcs, carriables }, read);

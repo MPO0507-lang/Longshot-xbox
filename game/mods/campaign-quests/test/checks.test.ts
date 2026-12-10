@@ -30,7 +30,7 @@ export default {
     // (the quests read with no game started: the mods their steps ask for are taken as there)
     assumeSiblings("all");
     assert.equal(read({ cuccos: [HANDS, BRINGS] }).length, 1);
-    assert.throws(() => read({ cuccos: [HANDS, { ...BRINGS, npc: "Npc_Hylia_Cucco_Lady" }] }), /needs\.brought.*brought to an NPC of the campaign's.*"Npc_Hylia_Cucco_Lady" is not one/);
+    assert.throws(() => read({ cuccos: [HANDS, { ...BRINGS, npc: "Npc_Hylia_Cucco_Lady" }] }), /steps\[1\]\.npc: "Npc_Hylia_Cucco_Lady" is a character of the game's: .*Take it with an npc\.json of its own/);
     assert.throws(() => read({ cuccos: [HANDS, BRINGS], others: [{ ...HANDS, id: "again" }] }), /hands.*"lost-cucco" is handed by cuccos\/asked already/);
     assert.throws(() => read({ cuccos: [HANDS, BRINGS, { ...BRINGS, id: "once-more" }] }), /"lost-cucco" is brought to cuccos\/home-again already/);
     assert.throws(() => read({ cuccos: [{ ...HANDS, hands: ["lost-goat"] }, BRINGS] }), /"lost-goat" is no carriable/);

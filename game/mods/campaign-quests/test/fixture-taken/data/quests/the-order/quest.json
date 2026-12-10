@@ -1,0 +1,7 @@
+{
+  "format": "quest/4",
+  "x-fixture": "Made up for the tests: one step done with a character of the game's taken (data/npcs/smith: its \"takes\"), paid in rupees of the game's.",
+  "id": "the-order",
+  "name": "The Order",
+  "steps": [{ "id": "paid", "npc": "smith", "needs": { "rupees": 20 }, "gives": [{ "item": "Item_Heart" }] }]
+}

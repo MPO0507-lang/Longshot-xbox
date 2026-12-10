@@ -113,14 +113,8 @@
           "$ref": "#/$defs/id"
         },
         "npc": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/id"
-            },
-            {
-              "$ref": "#/$defs/gameName"
-            }
-          ]
+          "$ref": "#/$defs/id",
+          "description": "The id of an NPC of data/npcs the step is done with: a new one (its look) or a character of the game's taken (its npc.json's takes). A game actor's name is refused: take it with an npc.json first."
         },
         "needs": {
           "type": "object",

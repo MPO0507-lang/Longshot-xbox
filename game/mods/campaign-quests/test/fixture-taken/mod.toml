@@ -1,0 +1,17 @@
+# A campaign of the tests' (test/siblings.test.ts): a character the game placed, taken where it stands (made-up names),
+# and one quest whose step is done with him: it asks for no NPCs mod (a taken character talks through the dialogs mod).
+id = "test/fixture-taken"
+name = "Fixture: a quest with a character of the game's"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-quests >= 0.1.0"]
+
+[campaign]
+title = "Fixture: a quest with a character of the game's"
+
+[game]
+builds = ["*"]

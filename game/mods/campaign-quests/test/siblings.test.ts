@@ -1,8 +1,9 @@
 // The mod without its siblings (each optional: game/campaign-lib/docs/data.md, "Living without a sibling"), over
 // a campaign of the tests' whose one quest asks for no other mod (test/fixture-toll: a step done by itself, rupees and
 // an item of the game's own): it reads and declares its quests and starts with no fault, saying once what each missing
-// sibling switches off; a quest that asks for a missing sibling (a step done with an NPC of the campaign's, a tier it
-// takes or gives, a carriable's home in a map of the campaign's) is refused by name. A sibling is absent when the test
+// sibling switches off; a quest that asks for a missing sibling (a step done with a new NPC of the campaign's, a tier it
+// takes or gives, a carriable's home in a map of the campaign's) is refused by name, while a step done with a character
+// of the game's taken (test/fixture-taken: its npc.json's `takes`) needs no NPCs mod. A sibling is absent when the test
 // does not add it (absent.ts, for the mod as a system mod too). On a Longshot from before `hasMod` these skip themselves.
 
 import type { FakeGame, Tests } from "longshot/testing";
@@ -19,13 +20,18 @@ const FLAGS = { all: () => ({}), set: () => true };
 const LAID = { laid: () => null, music: () => false };
 const SIBLINGS = ["flags", "items", "maps", "npcs"] as const;
 
-/** The mod over the toll's campaign, every sibling stood in but those named absent; started. */
+/** The mod over the toll's campaign (or another of the tests'), every sibling stood in but those named absent;
+ *  started (or refused: `game.content.error`). */
 async function toll(game: FakeGame, ...without: (keyof typeof MODS)[]): Promise<void> {
+  await over(game, "test/fixture-toll", ...without);
+}
+async function over(game: FakeGame, fixture: string, ...without: (keyof typeof MODS)[]): Promise<void> {
   absent(game, ...without);
   for (const s of SIBLINGS) if (!without.includes(s)) fake(game, s, s === "flags" ? FLAGS : s === "maps" ? LAID : {});
-  game.addMod("test/fixture-toll");
+  game.addMod(fixture);
   await game.start();
-  for (let n = 0; n < 240 && !said(game).some((l) => /; started$/.test(l)); n++) await game.frames(1);
+  await game.frames(1).catch(() => {});
+  for (let n = 0; n < 240 && !game.content?.error && !said(game).some((l) => /; started$/.test(l)); n++) await game.frames(1).catch(() => {});
 }
 
 /** What a quest of these steps is refused for ("read" when it is not), read as the catalog reads the campaign's. */
@@ -51,14 +57,28 @@ const ok = (game: FakeGame, assert: Assert) => {
 const BY_ITSELF = { id: "paid", needs: { rupees: 5 }, gives: [{ item: "Item_Heart" }, { rupees: 20 }] };
 
 export default {
-  "with no NPCs mod: a step done by itself reads; a step done with an NPC of the campaign's is refused by name": async (game: FakeGame, assert) => {
+  "with no NPCs mod: a step done by itself reads; a step done with a new NPC of the campaign's is refused by name": async (game: FakeGame, assert) => {
     await toll(game, "npcs");
     ok(game, assert);
-    assert.deepEqual(notHere(game), ["npcs is not here: a step done with an NPC of the campaign's is off"]);
+    assert.deepEqual(notHere(game), ["npcs is not here: a step done with a new NPC of the campaign's is off"]);
     assert.equal(asked([BY_ITSELF]), "read");
     assert.equal(
       asked([{ id: "asked", npc: "keeper" }]),
-      `quests/q/quest.json at steps[0].npc: asks for a step done with the NPC "keeper" (a step with no npc, done by itself, needs no NPCs mod): the npcs mod (${MODS.npcs}) is not in this game`,
+      `quests/q/quest.json at steps[0].npc: asks for a step done with the NPC "keeper" (a step with no npc, done by itself, or with a character of the game's taken, its npc.json's "takes", needs no NPCs mod): the npcs mod (${MODS.npcs}) is not in this game`,
+    );
+  },
+
+  "with no NPCs mod: a step done with a character of the game's taken (its npc.json's takes) reads and starts": async (game: FakeGame, assert) => {
+    await over(game, "test/fixture-taken", "npcs");
+    ok(game, assert);
+    assert.deepEqual(notHere(game), ["npcs is not here: a step done with a new NPC of the campaign's is off"]);
+  },
+
+  "a step naming a character of the game's by its actor is refused by name: it is taken by an npc.json first": async (game: FakeGame, assert) => {
+    await toll(game);
+    assert.equal(
+      asked([{ id: "asked", npc: "Npc_Test_Smith", needs: { rupees: 5 } }]),
+      `quests/q/quest.json at steps[0].npc: "Npc_Test_Smith" is a character of the game's: a step is done in the talk of an NPC of data/npcs. Take it with an npc.json of its own ("takes": { "actor": "Npc_Test_Smith", "map", "placement" }: it stays the game's but for what that file states) and name that NPC's id here`,
     );
   },
 
