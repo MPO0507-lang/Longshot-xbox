@@ -445,14 +445,13 @@ pub fn migrate(doc: &OptionsDoc, values: &mut BTreeMap<String, Saved>, aspect: O
 }
 
 /// The key an older file's `compact_menu_key` chose, by its name. Before 4.0 the row was a choice, 0 Right Shift and 1
-/// Right Ctrl; read as a key's name, as the line is now, they are the digit keys (#3747).
+/// Right Ctrl; read as a key's name, as the line is now, they are the digit keys (#3747). The number is read as the
+/// choice was: [`atoi`], held to the two. A line that starts with none is no old choice.
 #[must_use]
 pub fn old_compact_menu_key(text: &str) -> Option<&'static str> {
-    match text.trim() {
-        "0" => Some("RShift"),
-        "1" => Some("RCtrl"),
-        _ => None,
-    }
+    let t = text.trim_start();
+    t.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '+')
+        .then(|| if atoi(t) <= 0 { "RShift" } else { "RCtrl" })
 }
 
 /// The moves of an older file's controls' lines (`options_version` below 3 and 8), in the

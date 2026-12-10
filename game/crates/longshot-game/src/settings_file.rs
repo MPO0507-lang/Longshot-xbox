@@ -299,13 +299,13 @@ fn in_range(d: &SettingDecl, n: i64) -> Result<String, String> {
     }
 }
 
-/// The Compact menu key where 4.0 and 4.1 wrote an older file's choice into this one as the number it was (#3747):
+/// The Compact menu key where 4.0 and 4.1 wrote an older file's choice into the profile's as the number it was (#3747):
 /// the key that choice was. A key bound in the game is written as text.
 fn old_choice(key: &str, v: &Value) -> Option<&'static str> {
-    if key != "compact_menu_key" {
-        return None;
+    match v.as_integer() {
+        Some(n @ (0 | 1)) if key == "compact_menu_key" => options_store::old_compact_menu_key(&n.to_string()),
+        _ => None,
     }
-    options_store::old_compact_menu_key(&v.as_integer()?.to_string())
 }
 
 /// A line no mod declares, as the file writes it: a whole number as one, any other text as text.
@@ -406,6 +406,9 @@ pub struct Read {
     pub dropped: Vec<String>,
     /// The lines filled in from the file's Quality preset, not the file's own.
     pub from_preset: Vec<String>,
+    /// The key an older file's Compact menu key chose, where this one holds its number ([`old_choice`]): for the
+    /// profile's own file to take. The lines hold the number, which in a file of the run's own is the digit key.
+    pub old_compact_menu_key: Option<&'static str>,
 }
 
 /// The file's text read. `Err`: not TOML (the reason), every setting at its default.
@@ -434,8 +437,8 @@ pub fn read(text: &str, schema: &Schema) -> Result<Read, String> {
                 }
                 continue;
             }
+            out.old_compact_menu_key = out.old_compact_menu_key.or_else(|| old_choice(key, v));
             let text = match schema.owner(key) {
-                _ if let Some(name) = old_choice(key, v) => name.to_owned(),
                 Some(Owner { decl: Some(d), .. }) => match decode(d, v) {
                     Ok(t) => t,
                     Err(why) => {
