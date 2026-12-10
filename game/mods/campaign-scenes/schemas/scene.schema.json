@@ -127,7 +127,7 @@
       "type": "string"
     },
     "format": {
-      "const": "flame.scene/1"
+      "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?scene/1$", "description": "The structure and its version, a prefix before it or not: \"scene/1\", the toolbox's \"flame.scene/1\", or the campaign's own prefix (its data/campaign/campaign.json)"
     },
     "id": {
       "type": "string",
