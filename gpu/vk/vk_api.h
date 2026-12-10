@@ -1,9 +1,11 @@
 /* The Vulkan back end (longshot_vk.dll, longshot_vk.so on Linux) and the game executable: what each gives the other.
 
    The executable records the game's NVN command buffers (host/nvn_native.c) and calls a renderer through the rx_*
-   functions (gpu/render/rx_nvn.h). host/rx_backend.c loads it, the only renderer, hands it the host functions below
+   functions (gpu/render/rx_nvn.h). host/rx_backend.c loads it, hands it the host functions below
    and routes the rx_* calls to the table it returns (without it they go to stand-ins that draw nothing). The DLL
-   carries Eden's shader recompiler (gpu/vk/eden, SPIR-V back end) and sirit. */
+   carries Eden's shader recompiler (gpu/vk/eden, SPIR-V back end) and sirit. RX_D3D12=1 (or HOS_D3D12=1) loads the
+   Direct3D 12 back end (longshot_d3d12.dll, gpu/d3d12) through this same seam instead, and Vulkan when that DLL is
+   missing or does not start (host/rx_backend.c rx_start). */
 #pragma once
 
 #include <stdint.h>
