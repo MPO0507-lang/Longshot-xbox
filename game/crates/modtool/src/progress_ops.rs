@@ -612,8 +612,12 @@ mod tests {
         let mut theirs: Vec<String> = slot.iter().map(|n| (*n).to_owned()).collect();
         theirs.push("progress.sav".to_owned());
         theirs.sort();
+        // (and a mark's own leftover: a refused mark touches nothing, that one included)
+        let own = s.write("saves/save/u/slot_00/progress.sav.progress-mark.1-2.tmp", b"half");
         let stale = SaveProgressMarkArgs { revision: "0".repeat(16), ..mark(&s) };
         assert!(save_progress_mark(s.path(), &stale).unwrap_err().text.contains("changed since"));
+        assert!(own.exists(), "a refused mark cleans nothing");
+        fs::remove_file(&own).unwrap();
         assert_eq!(names(&s, "saves/save/u/slot_00"), theirs, "a refused mark");
         assert_eq!(names(&s, "saves/progress-backups").len(), backups.len());
         save_progress_mark(s.path(), &mark(&s)).unwrap();

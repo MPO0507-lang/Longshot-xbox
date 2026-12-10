@@ -103,8 +103,10 @@ doc = """A flag a listener named changed since the last frame. Only the flags so
 read, once a frame each, after `update`, so a change and its change back within one frame are not seen. The first read \
 of a flag after a listener names it tells nothing, nor do the frames the game's flags do not exist. A name the game \
 does not have is refused at `on()` once the game's flags exist (UnknownNameError); at most 1,024 flags are watched at \
-once, all mods together, `flagsChanged`'s lists with them (LimitError past that). Each watched flag costs the frame \
-one read of the game's flags (a lookup in their hash table) whether it changed or not."""
+once, all mods together, `flagsChanged`'s lists with them (LimitError past that). A listener whose mod lacks \
+`state.read` holds no room; given it back, its flags count again, and past 1,024 the first in the mods' order are \
+watched (a warning in the log says so). Each watched flag costs the frame one read of the game's flags (a lookup in \
+their hash table) whether it changed or not."""
 
 [[event]]
 name = "paused"

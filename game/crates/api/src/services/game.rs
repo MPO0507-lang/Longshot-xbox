@@ -380,7 +380,10 @@ impl Services {
             let (names, hashes, full) = watch_list(&subs, n_singles);
             game_core::watch::flags_set(main, &hashes);
             let mut ev = self.game_events.borrow_mut();
-            if full && !ev.told_full {
+            // (told once each time the listeners go past the watch: a permission given back can do it again)
+            if !full {
+                ev.told_full = false;
+            } else if !ev.told_full {
                 ev.told_full = true;
                 host_sys::log::warn(&format!(
                     "script runtime: more than {} flags named by flagChanged and flagsChanged listeners: the first {} \
