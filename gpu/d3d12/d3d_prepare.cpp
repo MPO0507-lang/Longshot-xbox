@@ -104,10 +104,10 @@ void run() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     const auto t0 = std::chrono::steady_clock::now();
     const auto seconds = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
-    const std::string path = mkwvk::game_folder_path() + "longshot_shaders.bin";
+    const std::string path = mkwvk::data_file("longshot_shaders.bin");
     FILE* f = fopen(path.c_str(), "rb");
     if (!f) {
-        logf("d3d12: the preparation: no shader list at %s (the build writes it from the game: nx2/shader_census.py)", path.c_str());
+        logf("d3d12: the preparation: no shader list at %s (the build writes it from the game)", path.c_str());
         return;
     }
     SeedList list;

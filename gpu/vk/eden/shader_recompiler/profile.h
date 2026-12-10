@@ -50,14 +50,6 @@ struct Profile {
     /// (longshot) float adds to storage buffers as one OpAtomicFAddEXT (VK_EXT_shader_atomic_float's
     /// shaderBufferFloat32AtomicAdd), not a compare-exchange loop; with support_descriptor_aliasing only (an f32 view)
     bool support_float32_atomic_add{};
-    /// (longshot) A compute stage's float adds to storage buffers that take the compare-exchange loop (no native add) sum
-    /// their subgroup's adds to one word first, and one invocation's loop adds them all (CombinedF32Add: the Direct3D 12
-    /// back end, whose DXIL has no float atomic add)
-    bool combine_f32_adds{};
-    /// (longshot) With combine_f32_adds: a compute stage whose float adds to storage buffers all discard their results, at
-    /// most 8 of them in its code and to buffers nothing else in it reads or writes, and which returns inside no loop, adds
-    /// each workgroup's sum to a word once (GroupF32Adds)
-    bool group_f32_adds{};
     bool support_shared_int64_atomics{};
     bool support_derivative_control{};
     bool support_geometry_shader_passthrough{};

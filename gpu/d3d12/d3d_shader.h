@@ -175,4 +175,8 @@ uint32_t handle_of(const State& s, const Stage& st, const D& d, uint32_t k) {
     return h;
 }
 
+/// (longshot) Whether Mesa's spirv_to_dxil.dll is found and has the calls the translator makes (d3d_shader.cpp mesa()): the
+/// startup check (mkwvk_init) and every conversion share this one loader
+bool mesa_available();
+
 }  // namespace d3d

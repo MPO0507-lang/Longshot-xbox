@@ -33,7 +33,7 @@
 #include "../vk/shaders/movie_upscale_comp_spv.h"   // (upscale_stub's shaders, the Vulkan back end's)
 #include "../vk/shaders/taau_upscale_comp_spv.h"
 #include "../vk/host_shaders/astc_decoder_comp_spv.h"   // (astc_decode's, the Vulkan back end's decoder)
-#include "shaders/back_diff_comp_spv.h"                 // (back_diffs')
+#include "../vk/shaders/back_diff_comp_spv.h"                 // (back_diffs')
 #include "../vk/page_table_census.h"   // (the page table's windows, as the shaders read it)
 
 #include <algorithm>
@@ -578,6 +578,15 @@ bool setup() {
     given_up = true;   // (until all of it stands)
     if (dev.caps.binding_tier < 3) {
         logf("d3d12: draws: resource binding tier %d: the unbounded tables need tier 3; nothing is drawn", dev.caps.binding_tier);
+        return false;
+    }
+    if (dev.caps.shader_model_minor < 6) {   // (0x66: the 64-bit atomics the guest's storage buffers take are 6.6's)
+        logf("d3d12: draws: shader model 6.%d: the draws need 6.6; nothing is drawn", dev.caps.shader_model_minor);
+        return false;
+    }
+    if (dev.caps.wave_max > 32) {   // (the guest's warps are 32 lanes: a wider wave would run two warps' lanes as one)
+        logf("d3d12: draws: waves up to %u lanes: the guest's 32-lane warps need 32-lane waves; nothing is drawn",
+             dev.caps.wave_max);
         return false;
     }
     D3D12_HEAP_PROPERTIES hp{};
@@ -2680,7 +2689,6 @@ bool gp_push_searches(const uint32_t* push) {
 /// it. false: none (a null view goes there)
 bool storage_view(const State& s, const Stage& st, const Shader::StorageBufferDescriptor& d, uint32_t k,
                   D3D12_CPU_DESCRIPTOR_HANDLE at) {
-    if (!storage.size) return false;
     const uint32_t off = d.cbuf_offset + k * 16;
     uint64_t addr = 0, size = 0;
     bool bare = false;
@@ -2798,6 +2806,7 @@ bool storage_view(const State& s, const Stage& st, const Shader::StorageBufferDe
         }
     }
     if (gp_on) gp_note(kGpSnapshot);   // (a snapshot in the storage ring: not in the table)
+    if (!storage.size) return false;   // (a snapshot needs the upload ring; a pool opened in place above does not)
     if (n > kStorageCap) {
         static int logged;
         if (logged++ < 8)
@@ -6700,5 +6709,7 @@ void list_state_lost() {
     heaps_set_at = graphics_root_at = compute_root_at = pso_at = topology_at = ~0ull;
     bound_targets.list = ~0ull;
 }
+
+bool draw_path_ready() { return setup(); }
 
 }  // namespace d3d

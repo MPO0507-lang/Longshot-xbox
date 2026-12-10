@@ -562,9 +562,8 @@ void a64_svc(Ctx *c, uint32_t imm) {
             else if (!VirtualFree(GP(c->x[0]), (SIZE_T)c->x[1], MEM_DECOMMIT)) {
                 /* (refused, as hos_mem.c FreeMemoryPages: a Direct3D 12 heap opened in place holds them. Zeroed in place
                    and marked written, as imported pages, where the game's bytes stayed) */
-                static int told;
-                if (told < 16) {
-                    told++;
+                static LONG told;   /* (guest threads unmap at once: the log line is counted atomically) */
+                if (InterlockedIncrement(&told) <= 16) {
                     hos_log("svc: UnmapPhysicalMemory(%#llx, %#llx): the system kept the pages: zeroed in place",
                             (unsigned long long)c->x[0], (unsigned long long)c->x[1]);
                 }

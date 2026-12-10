@@ -651,14 +651,6 @@ EmitContext::EmitContext(const Profile& profile_, const RuntimeInfo& runtime_inf
 
 EmitContext::~EmitContext() = default;
 
-namespace {
-thread_local const char* group_f32_verdict{};   // (GroupF32Verdict: the stage this thread emitted last)
-} // Anonymous namespace
-
-const char* GroupF32Verdict() {
-    return group_f32_verdict;
-}
-
 Id EmitContext::Def(const IR::Value& value) {
     if (!value.IsImmediate()) {
         return value.InstRecursive()->Definition<Id>();

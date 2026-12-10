@@ -171,8 +171,4 @@ constexpr size_t STORAGE_ARRAY_MIN = 3;
 // every subgroup full and the tiles fit the shared memory of the device. Otherwise EmitSPIRV gives it the software multiply
 [[nodiscard]] bool Wmma16Fits(const Profile& profile, const IR::Program& program);
 
-/// (longshot) For the stage this thread emitted last: why its float adds are or are not summed by workgroup first
-/// (profile.group_f32_adds, DefineGroupF32Adds), or nullptr when the profile does not ask or the stage has none to sum
-[[nodiscard]] const char* GroupF32Verdict();
-
 } // namespace Shader::Backend::SPIRV

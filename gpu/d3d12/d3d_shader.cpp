@@ -339,22 +339,6 @@ private:
 
 // ---------------------------------------------------------------- the D3D12 profile
 
-/// Whether a compute stage sums its subgroup's float adds to one storage buffer word before one invocation's compare-exchange
-/// loop adds them (profile.combine_f32_adds, Eden's CombinedF32Add): unset, yes; RX_D3D12_NO_WAVE_FADD=1 runs a loop for each
-/// invocation, as before. In translator_stamp
-bool wave_fadd() {
-    static const bool on = !env_on("RX_D3D12_NO_WAVE_FADD");
-    return on;
-}
-
-/// Whether a compute stage whose float adds to storage buffers discard their results, and which returns inside no loop, adds
-/// each workgroup's sum to a word once (profile.group_f32_adds, Eden's GroupF32Adds; docs/d3d12.md section 3.4): with the
-/// subgroup's sums (wave_fadd), unless RX_D3D12_NO_GROUP_FADD=1. In translator_stamp
-bool group_fadd() {
-    static const bool on = wave_fadd() && !env_on("RX_D3D12_NO_GROUP_FADD");
-    return on;
-}
-
 const Shader::Profile& profile() {
     static const Shader::Profile p = [] {
         Shader::Profile q{};
@@ -376,8 +360,6 @@ const Shader::Profile& profile() {
         q.support_demote_to_helper_invocation = true;
         q.support_int64_atomics = dev.caps.int64_atomics;
         q.support_float32_atomic_add = false;   // (DXIL has no float atomic add: Eden's compare-exchange loop)
-        q.combine_f32_adds = wave_fadd();        // (one loop for a subgroup's adds to a word)
-        q.group_f32_adds = group_fadd();         // (and one for a workgroup's, where the program allows)
         q.support_derivative_control = true;
         q.support_native_ndc = false;   // (the vertex stage converts NVN's -1..1 depth: RuntimeInfo::convert_depth_mode)
         q.support_scaled_attributes = false;
@@ -719,20 +701,39 @@ std::wstring own_folder() {
     return slash == std::wstring::npos ? L"." : p.substr(0, slash);
 }
 
-/// spirv_to_dxil.dll: RX_D3D12_MESA (a folder or the DLL), else beside this DLL, else the game's folder
+/// Whether `path` names a place on a drive (`C:\...`) or a UNC share (`\\server\...`): the only forms loaded by name
+bool absolute_path(const std::wstring& path) {
+    return (path.size() >= 3 && path[1] == L':' && (path[2] == L'\\' || path[2] == L'/')) ||
+           (path.size() >= 2 && path[0] == L'\\' && path[1] == L'\\');
+}
+
+/// Load Mesa's DLL with its dependencies searched beside it and in System32 only: never the working directory, PATH or the
+/// other places a bare LoadLibrary looks (a planted spirv_to_dxil.dll must not run in place of the game's)
+HMODULE open_mesa(const std::wstring& path) {
+    return LoadLibraryExW(path.c_str(), nullptr,
+                          LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+}
+
+/// The places spirv_to_dxil.dll is looked for, as absolute paths: RX_D3D12_MESA (a folder or the DLL; a relative one is
+/// under this DLL's folder), then beside this DLL. No bare name: that search is the ambient one the flags above avoid
+std::vector<std::wstring> mesa_paths() {
+    std::vector<std::wstring> tries;
+    if (const char* e = getenv("RX_D3D12_MESA"); e && *e) {
+        std::wstring w = widen(e);
+        if (w.size() < 4 || _wcsicmp(w.c_str() + w.size() - 4, L".dll")) w += L"\\spirv_to_dxil.dll";
+        if (!absolute_path(w)) w = own_folder() + L"\\" + w;
+        tries.push_back(w);
+    }
+    tries.push_back(own_folder() + L"\\spirv_to_dxil.dll");
+    return tries;
+}
+
+/// spirv_to_dxil.dll: RX_D3D12_MESA, else beside this DLL (as mesa_paths says), each tried through open_mesa
 const Mesa& mesa() {
     static const Mesa m = [] {
         Mesa r;
-        std::vector<std::wstring> tries;
-        if (const char* e = getenv("RX_D3D12_MESA"); e && *e) {
-            std::wstring w = widen(e);
-            if (w.size() < 4 || _wcsicmp(w.c_str() + w.size() - 4, L".dll")) w += L"\\spirv_to_dxil.dll";
-            tries.push_back(w);
-        }
-        tries.push_back(own_folder() + L"\\spirv_to_dxil.dll");
-        tries.push_back(L"spirv_to_dxil.dll");
-        for (const std::wstring& t : tries) {
-            HMODULE h = LoadLibraryExW(t.c_str(), nullptr, t.find(L'\\') != std::wstring::npos ? LOAD_WITH_ALTERED_SEARCH_PATH : 0);
+        for (const std::wstring& t : mesa_paths()) {
+            HMODULE h = open_mesa(t);
             if (!h) continue;
             r.convert = (spirv_to_dxil_fn)(void*)GetProcAddress(h, "spirv_to_dxil");
             r.release = (spirv_to_dxil_free_fn)(void*)GetProcAddress(h, "spirv_to_dxil_free");
@@ -1613,10 +1614,6 @@ void translate_back(Program& p, Back& b) {
             Back::One& o = b.stages[k];
             Shader::Backend::Bindings bindings{};
             std::vector<uint32_t> spirv = emit_spirv(o.rt, o.t->program, bindings, two ? 1 : -1);
-            if (const char* verdict = Shader::Backend::SPIRV::GroupF32Verdict()) {   // (a compute stage's float adds)
-                static std::atomic<int> told{0};
-                if (told++ < 40) logf("d3d12: program %016llx's float adds: %s", (unsigned long long)p.key, verdict);
-            }
             o.t.reset();   // (the IR's pools: done with)
             std::vector<uint32_t> spirv_s;
             if (o.s) {
@@ -2266,8 +2263,6 @@ uint64_t translator_stamp() {
             (uint64_t)gp_table_mode() << 6 |   // (RX_D3D12_GP_TABLE, which sets graphics_table_loads: =4 for each emission)
             (uint64_t)storage_search_loop << 9,
         (uint64_t)frag_z_nudge,
-        // (and the profile's own switches: RX_D3D12_NO_WAVE_FADD, RX_D3D12_NO_GROUP_FADD)
-        (uint64_t)wave_fadd() | (uint64_t)group_fadd() << 1,
         // (the records keep Shader::Info and the descriptors as they lie: another C++ library's layouts are another file)
         sizeof(Shader::Info), sizeof(Program), sizeof(Stage), sizeof(std::vector<uint32_t>),
 #if defined(_LIBCPP_VERSION)
@@ -2507,5 +2502,9 @@ std::vector<Probe> blocks_probes() {
     std::lock_guard<std::mutex> g(blocks_mu);
     return blocks_probes_now;
 }
+
+/// Whether Mesa's spirv_to_dxil.dll is found and has the two calls the translator makes (mesa(), above): the startup check
+/// and the conversion go through the same loader, so the place mkwvk_init accepted is the place shaders come from
+bool mesa_available() { return mesa().convert != nullptr; }
 
 }  // namespace d3d

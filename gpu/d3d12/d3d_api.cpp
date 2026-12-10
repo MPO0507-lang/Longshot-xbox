@@ -11,6 +11,7 @@
 #include "d3d_draw.h"
 #include "d3d_options.h"
 #include "d3d_prepare.h"
+#include "d3d_shader.h"
 #include "d3d_temporal.h"
 #include "d3d_ui.h"
 
@@ -26,39 +27,10 @@ namespace {
 
 std::string description;
 
-/// This DLL's folder (as the translator's own_folder, d3d_shader.cpp)
-std::wstring own_folder() {
-    HMODULE self = nullptr;
-    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                       reinterpret_cast<LPCWSTR>(&own_folder), &self);
-    wchar_t path[MAX_PATH];
-    const DWORD n = GetModuleFileNameW(self, path, MAX_PATH);
-    std::wstring p(path, n);
-    const size_t slash = p.find_last_of(L"\\/");
-    return slash == std::wstring::npos ? L"." : p.substr(0, slash);
-}
-
-/// Whether Mesa's spirv_to_dxil.dll is where the translator looks for it (d3d_shader.cpp mesa(): RX_D3D12_MESA, a folder or
-/// the DLL, else beside this DLL, else the game's folder), with the two calls it takes. Without it this back end draws
-/// nothing, so mkwvk_init does not start it and the host starts Vulkan (host/rx_backend.c rx_start). The one found stays
-/// loaded: the translator's LoadLibraryExW takes the same
-bool translator_found() {
-    std::vector<std::wstring> tries;
-    if (const char* e = getenv("RX_D3D12_MESA"); e && *e) {
-        std::wstring w = widen(e);
-        if (w.size() < 4 || _wcsicmp(w.c_str() + w.size() - 4, L".dll")) w += L"\\spirv_to_dxil.dll";
-        tries.push_back(w);
-    }
-    tries.push_back(own_folder() + L"\\spirv_to_dxil.dll");
-    tries.push_back(L"spirv_to_dxil.dll");
-    for (const std::wstring& t : tries) {
-        HMODULE h = LoadLibraryExW(t.c_str(), nullptr, t.find(L'\\') != std::wstring::npos ? LOAD_WITH_ALTERED_SEARCH_PATH : 0);
-        if (!h) continue;
-        if (GetProcAddress(h, "spirv_to_dxil") && GetProcAddress(h, "spirv_to_dxil_free")) return true;
-        FreeLibrary(h);
-    }
-    return false;
-}
+/// Whether Mesa's spirv_to_dxil.dll is found, with the two calls the translator makes (d3d_shader.cpp mesa_available: the
+/// same loader converts the shaders). Without it this back end draws nothing, so mkwvk_init does not start it and the host
+/// starts Vulkan (host/rx_backend.c rx_start).
+bool translator_found() { return mesa_available(); }
 
 /// Whether the host loaded this DLL as longshot_vk.dll, Vulkan's: a game whose host knows no Direct3D 12 back end, this one
 /// put in Vulkan's place (the swap zip's use-d3d12.bat). Such a host has logged "report: renderer Vulkan" before start()
@@ -90,11 +62,21 @@ int api_start(void* hwnd) {
         logf("d3d12: the window's swapchain was not made: this back end does not start");
         return 0;
     }
+    if (!draw_path_ready()) {
+        // (an adapter that passed device creation but cannot draw, or its resources: the host starts Vulkan on the same
+        // window next, as for a swapchain that failed)
+        present_stop();
+        logf("d3d12: the draws' checks did not pass (resource binding tier 3, shader model 6.6, its resources): this back "
+             "end does not start");
+        return 0;
+    }
     replay_start();
     menu_window_known();   // (Auto (this PC)'s hardware, the window's screen among it: as the Vulkan back end, at its start)
     temporal_start();   // (Intel XeSS, when asked for: its library, a context and its pipelines built meanwhile)
     prepare_start();    // (RX_D3D12_PREPARE=1: the shader list translated into the program cache, the game going on)
     started = true;
+    logf("d3d12: the Insert menu and mod overlays are not drawn by this back end (its menu and UI are stubbed: "
+         "d3d_menu_stubs.cpp; the game's own window and picture are presented)");
     logf("d3d12: started on %s (M2: draws with the programs translated to DXIL, sampled textures)", dev.name.c_str());
     return 1;
 }
@@ -194,7 +176,17 @@ int api_output_preview_retired(uint64_t) { return 0; }
 int api_output_trial_phase(uint64_t, int) { return 0; }
 int api_output_trial_publish(uint64_t, void (*)(void*, uint64_t), void*) { return 0; }
 void api_nvn_present_trial(const nvn_tex*, const int[4], uint64_t) {}
-int api_settings_apply(const LsSettings*, const LsSettings*) { return 1; }   // (1: the snapshot taken)
+int api_settings_apply(const LsSettings*, const LsSettings*) {
+    // (this back end's menu is stubbed, so V-Sync, the upscalers and the other renderer rows are not applied: say so and
+    // decline the snapshot, rather than answer 1 (taken) and keep the game's defaults in place of what it was told)
+    static bool told;
+    if (!told) {
+        told = true;
+        logf("d3d12: settings: this back end does not apply the game's settings snapshot (V-Sync, the upscalers and the Insert "
+             "menu's renderer rows): the game keeps its own defaults for them");
+    }
+    return 0;
+}   // (0: declined, not taken)
 int api_capabilities(LsCapabilities*) { return 0; }
 int api_renderer_status(LsRendererStatus*) { return 0; }
 int api_renderer_action(const LsRendererAction*) { return 0; }

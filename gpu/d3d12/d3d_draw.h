@@ -26,7 +26,9 @@ struct MeshArgs {
 
 /// The draw for the bound state into the bound targets; false when it is left out (the caller counts it)
 bool draw(const State& s, const Attachment color[8], const Attachment& depth, const DrawArgs& a);
-/// A mesh draw of the bound mesh program (Eden's compute fallback: its task and mesh stages as compute dispatches, their records
+/// (api_start's check, before startup is reported) The draws' setup now: resource binding tier 3, shader model 6.6, and
+/// the resources a draw needs. false: this back end cannot draw, and the host starts Vulkan instead
+bool draw_path_ready();/// A mesh draw of the bound mesh program (Eden's compute fallback: its task and mesh stages as compute dispatches, their records
 /// drawn by a vertex stage made for them); false when it is left out
 bool draw_mesh(const State& s, const Attachment color[8], const Attachment& depth, const MeshArgs& m);
 /// A dispatch of the bound compute program (s.grid holds its group counts); false when left out

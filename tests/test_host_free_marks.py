@@ -320,6 +320,7 @@ int main(void) {
 
     /* not imported, and the decommit refused (a Direct3D 12 heap opened in place holds the pages): zeroed in place and
        marked, as imported pages; before, the game's bytes stayed where it reads zeros when it takes the pages again */
+#if defined(_WIN32)   /* (decommits and decommit_answer are the Windows stand-in's) */
     stale(a, n);
     imported_answer = 0, decommits = 0, decommit_answer = 0;
     c.x[0] = a, c.x[1] = n;
@@ -331,6 +332,7 @@ int main(void) {
     CHECK(marked_in(a, n) == 8);
     CHECK(marked_in_all() == 8);
     CHECK(!marked_before_write);
+#endif
     printf("PASS: FreeMemoryPages and a freed region zero imported pages in place and mark them written\n");
     printf("PASS: pages given back are known as such (whole pages, marked before the zeros, a heap's tail too) until mapped again\n");
     printf("PASS: the control bridge's memory bound answers a range wholly in one region, and none past it\n");
@@ -342,6 +344,8 @@ SVC_FIXTURE = r'''
 #include "common.h"
 /* (what the case uses of hos_svc.c and of Windows) */
 typedef size_t SIZE_T;
+typedef int LONG;   /* (the decommit-failure log's counter, as host/posix/windows.h and Windows' own define it) */
+#define InterlockedIncrement(p) __atomic_add_fetch((p), 1, __ATOMIC_SEQ_CST)
 #define MEM_DECOMMIT 0x4000
 #define R_OK 0
 static int decommits, decommit_answer = 1, page_change_active, block_page_change;
