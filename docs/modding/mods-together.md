@@ -132,7 +132,8 @@ if (!r.shown) log.info(`not in the status: ${r.reason}`);
 - **Testing it.** The fake game runs this checkout's system mod (`game/mods/<name>`) beside a mod that depends on it,
   as the game runs the one its build ships: `game.systemMod("discord")` is its game (its log, its settings), and
   `game.systemMod("discord", { off: true })` the player having switched it off. See the
-  [discord-status example](examples/discord-status).
+  [discord-status example](examples/discord-status). `game.fakeMod("system/discord", { exports })` stands in for
+  it instead: the checkout's own is then not run.
 
 ### Who is calling, and guarded exports
 

@@ -83,15 +83,8 @@ static START: Mutex<Option<Start>> = Mutex::new(None);
 /// written; with none, the player's own saves, untouched.
 #[must_use]
 pub fn choose_saves(loader: &Loader) -> profiles::Run {
-    let mods: Vec<profiles::ProfileMod> = loader
-        .rows()
-        .iter()
-        // (the player's mods, and the system mods the played campaign brings: a campaign made of Longshot's own
-        // systems keeps its saved flags through them, in the campaign's profile)
-        .filter(|r| (!r.system || loader.brought_by_campaign(&r.id)) && loader.loads(&r.id))
-        .filter_map(|r| loader.manifest(&r.id))
-        .map(|m| profiles::ProfileMod::of(&m))
-        .collect();
+    // (the player's mods, and the system mods the played campaign brings)
+    let mods: Vec<profiles::ProfileMod> = loader.profile_mods();
     let run = saves_in(&mods, paths::dir(Dir::Saves), &api::disk::OsDisk);
     *CHOSEN.lock().unwrap_or_else(PoisonError::into_inner) = Some(run.clone());
     if let (Some(folder), Some(base)) = (run.profile.folder.as_deref(), run.base.as_deref()) {
