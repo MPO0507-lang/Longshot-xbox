@@ -22,7 +22,7 @@
   },
   "properties": {
     "$schema": { "type": "string" },
-    "format": { "const": "flame.pickup/1" },
+    "format": { "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?pickup/1$", "description": "The structure and its version, a prefix before it or not: \"pickup/1\", the toolbox's \"flame.pickup/1\", or the campaign's own prefix (its data/campaign/campaign.json)" },
     "id": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 24 },
     "gives": { "description": "What Link gets: the game's item (Item_Gauntlet_Goron, a capital first) or a tier of the campaign's by its id (rare-metal); a lower-case name that is no tier is refused at the start", "anyOf": [{ "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$" }, { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$" }] },
     "appears": { "description": "The campaign flag it lies there only once set; else from the start", "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$" },
