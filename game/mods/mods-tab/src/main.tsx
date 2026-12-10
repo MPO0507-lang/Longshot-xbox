@@ -26,7 +26,7 @@ import type { ModsHostArg, ModsHostMod, ModsHostPermission, ModsHostSetting, Mod
 import log from "longshot/log";
 import { event } from "longshot/mods";
 import { lang as langNow, t } from "longshot/i18n";
-import { LIST, about, join, listStatus, modHelp, modName, nameOf, pageSettings, partOf, partOfFocus, placeLabel,
+import { LIST, about, join, listStatus, modHelp, modName, nameOf, partOf, partOfFocus, placeLabel, settingOfFocus,
   restartLine, riskMark, rowIdOf, safeLine, statusText, up } from "./view.ts";
 import type { Page } from "./view.ts";
 
@@ -308,27 +308,35 @@ function Head({ cx, title, children }: { cx: Cx; title: string; children?: UiNod
   );
 }
 
-/** A page's long list, a part of it at once (view.ts partStarts: rows and options' bytes), with Previous page and Next page under it when
- *  there are more parts: the part the menu's search led to while it asks for the focus, else the one last shown. */
+/** Previous page and Next page under a long list's part, when it has more than one: `go` shows another. */
+function PartNav({ part, parts, go }: { part: number; parts: number; go: (to: number) => void }) {
+  return parts > 1 ? (
+    <Row align="center" style={look.line}>
+      <Button focusKey="@part-previous" disabled={part === 0} onPress={() => go(part - 1)}>
+        <Text>{t("Previous page")}</Text>
+      </Button>
+      <Text style={[look.grow, look.muted]}>{t("Page {n} of {all}", { n: part + 1, all: parts })}</Text>
+      <Button focusKey="@part-next" disabled={part === parts - 1} onPress={() => go(part + 1)}>
+        <Text>{t("Next page")}</Text>
+      </Button>
+    </Row>
+  ) : null;
+}
+
+/** The part of this page's long list shown from now: kept by the page's key. */
+const goPart = (key: string) => (to: number) =>
+  cur.set({ ...cur.st, parts: { ...cur.st.parts, [key]: to }, target: undefined });
+
+/** A list the tab holds whole (the Keybinds page) a part at once (view.ts partOf): the part the menu's search led to
+ *  while it asks for the focus, else the one last shown. */
 function Parted<T>({ cx, items, row }: { cx: Cx; items: readonly T[]; row: (item: T, index: number) => UiNode }) {
   const key = keyOf(cx.st.page);
   const asked = partOfFocus(cx.tab, cx.st.page, cx.st.target);
   const { rows, from, part, parts } = partOf(items, asked ?? cx.st.parts?.[key] ?? 0);
-  const go = (to: number) => cur.set({ ...cur.st, parts: { ...cur.st.parts, [key]: to }, target: undefined });
   return (
     <>
       {rows.map((x, i) => row(x, from + i))}
-      {parts > 1 ? (
-        <Row align="center" style={look.line}>
-          <Button focusKey="@part-previous" disabled={part === 0} onPress={() => go(part - 1)}>
-            <Text>{t("Previous page")}</Text>
-          </Button>
-          <Text style={[look.grow, look.muted]}>{t("Page {n} of {all}", { n: part + 1, all: parts })}</Text>
-          <Button focusKey="@part-next" disabled={part === parts - 1} onPress={() => go(part + 1)}>
-            <Text>{t("Next page")}</Text>
-          </Button>
-        </Row>
-      ) : null}
+      <PartNav part={part} parts={parts} go={goPart(key)} />
     </>
   );
 }
@@ -398,7 +406,14 @@ function ModView({ cx, r }: { cx: Cx; r: ModsHostMod }) {
   const help = modHelp(cx.tab.listBad, r, offAsked, true);
   const granted = p ? p.permissions.filter((q) => q.granted).length : 0;
   const optional = p ? p.permissions.filter((q) => q.optional).length : 0;
-  const settings = pageSettings(r) as readonly ModsHostSetting[];
+  // (its settings a part at a time, read of the game for the part shown: the tab holds none of them; the part of the
+  //  setting a search led to while it asks for the focus)
+  const key = keyOf(cx.st.page);
+  const wanted = cx.st.parts?.[key] ?? 0;
+  const asked = settingOfFocus(cx.st.target) ?? "";
+  const got = useHost(() => host.settings(r.id, wanted, asked), [host.stateChanged, host.profileChanged],
+    [r.id, wanted, asked]);
+  const settings = got?.settings ?? [];
   // (a search led to the switch of a mod whose switch cannot be pressed: the focus on the next thing that can)
   if (cx.st.target === "@switch" && ((r.required && r.enabled) || !cx.writable)) {
     const first = settings.find((s) => s.editable && cx.writable);
@@ -428,9 +443,10 @@ function ModView({ cx, r }: { cx: Cx; r: ModsHostMod }) {
             onPress={() => open(cx, { kind: "permissions", id: r.id })} />
         ) : null}
       </Head>
-      {settings.length ? (
+      {p && p.settingCount ? (
         <Section title={t("Settings")} reveal={cx.st.target?.startsWith("@setting:") === true}>
-          <Parted cx={cx} items={settings} row={(s) => <SettingInput key={s.id} cx={cx} modId={r.id} s={s} />} />
+          {settings.map((s) => <SettingInput key={s.id} cx={cx} modId={r.id} s={s} />)}
+          <PartNav part={got?.part ?? 0} parts={got?.parts ?? 1} go={goPart(key)} />
         </Section>
       ) : null}
       {p && p.permissions.some((q) => q.name === "ui.settings" && q.granted) ? (
@@ -702,7 +718,9 @@ function ModsTab() {
 // emit this)
 // (the part of a long list holding that control kept, so it stays shown once the control stops asking for the focus)
 event<{ readonly page: Page; readonly focus: string }>("system/menu:goto").on((to) => {
-  const part = cur.tab ? partOfFocus(cur.tab, to.page, to.focus) : null;
+  const setting = to.page.kind === "mod" ? settingOfFocus(to.focus) : null;
+  const part = setting !== null && to.page.kind === "mod" ? host.settings(to.page.id, 0, setting).part
+    : cur.tab ? partOfFocus(cur.tab, to.page, to.focus) : null;
   cur.set({ page: to.page, offAsked: null, target: to.focus,
     parts: part === null ? cur.st.parts : { ...cur.st.parts, [keyOf(to.page)]: part } });
 });

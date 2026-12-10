@@ -295,29 +295,17 @@ export function partOf<T>(items: readonly T[], part: number):
   return { rows: items.slice(from, starts[at + 1] ?? items.length), from, part: at, parts: starts.length };
 }
 
-/** A mod page's settings as its page lists them: its own, then its Open debug page key. */
-export function pageSettings(r: ModsHostMod): readonly { readonly id: string }[] {
-  const p = r.page;
-  return p ? [...p.settings, ...(p.debugKey ? [p.debugKey] : [])] : [];
+/** The setting a focus key names (`@setting:<id>`, its `:pad`), null for none: a setting's id has no colon. */
+export function settingOfFocus(focus: string | undefined): string | null {
+  const m = focus ? /^@setting:([^:]+)(?::pad)?$/.exec(focus) : null;
+  return m ? m[1]! : null;
 }
 
-/** The part of `page`'s long list holding the control focus key `focus` (`@setting:<id>`, `@keybind:<i>`, either's
- *  `:pad`), null for none of its rows: where the menu's search leads. */
+/** The part of the Keybinds page holding the control focus key `focus` (`@keybind:<i>`, its `:pad`), null for none:
+ *  where the menu's search leads (a mod's settings' parts are the game's: modsHost.settings). */
 export function partOfFocus(tab: ModsHostTab, page: Page, focus: string | undefined): number | null {
   if (!focus)
     return null;
-  if (page.kind === "mod") {
-    const m = /^@setting:(.*?)(?::pad)?$/.exec(focus);
-    const r = tab.mods.find((x) => x.id === page.id);
-    if (!m || !r)
-      return null;
-    // (an id may hold a colon of its own: the whole key first, then without a `:pad`)
-    const list = pageSettings(r);
-    let i = list.findIndex((s) => `@setting:${s.id}` === focus);
-    if (i < 0)
-      i = list.findIndex((s) => s.id === m[1]);
-    return i < 0 ? null : partWith(list, i);
-  }
   if (page.kind === "keybinds") {
     const m = /^@keybind:(\d+)(?::pad)?$/.exec(focus);
     const i = m ? Number(m[1]) : -1;
