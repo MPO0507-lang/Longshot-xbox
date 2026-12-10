@@ -3587,6 +3587,177 @@ mod tests {
         assert_eq!(talks(schedule.root.as_ref().unwrap(), "story"), Some(ours));
     }
 
+    /// A game character's schedule file as the game's are: a default and three schedules of the story's, each with
+    /// its actions and its entries. The talk (`talk`: an EventSetting row's name) is one entry among what the
+    /// character does as Link comes near and its meeting with a friend; one schedule has no talk, one no entries.
+    fn storied_schedule(talk: &str) -> Document {
+        let event = |row: &str| Node::string(&format!("Work/Event/EventSetting/{row}.engine__event__EventSettingParam.gyml"));
+        let entry = |kind: &str, keys: Vec<(&str, Node)>| {
+            let mut all = vec![
+                ("$parent", Node::string(&format!("Work/AISchedule/{kind}/{kind}Base.game__aischedule__{kind}.gyml"))),
+                ("$type", Node::string(&format!("game__aischedule__{kind}"))),
+            ];
+            all.extend(keys);
+            dict(all)
+        };
+        let action = |kind: &str, hour: u32| {
+            dict(vec![
+                ("ActionTimeDivision", Node::UInt(crate::patch::flag_hash(SCHEDULE_FREE.as_bytes()))),
+                ("ActionType", Node::UInt(crate::patch::flag_hash(kind.as_bytes()))),
+                ("Setting", dict(vec![("ArrivalAS", Node::string("Act_FoldArm"))])),
+                ("StartTime", Node::UInt(hour)),
+            ])
+        };
+        let near = entry("OnNearPlayer", vec![("Distance", Node::Float(8.0)), ("EventName", event("Npc_Villager_D_N"))]);
+        let meeting = entry(
+            "OnActorGathering",
+            vec![
+                ("NearEventName", event("Npc_Villager_C0_GN")),
+                ("TalkEventName", event("Npc_Villager_C0_GT")),
+                ("TargetAction", Node::Array(vec![Node::UInt(crate::patch::flag_hash(b"Action5"))])),
+            ],
+        );
+        let said = |row: &str| entry("OnPlayerTalk", vec![("EventName", event(if talk.is_empty() { row } else { talk }))]);
+        byml(dict(vec![
+            (
+                "ConditionalSchedule",
+                Node::Array(vec![
+                    dict(vec![
+                        ("ActionSchedule", Node::Array(vec![action("Action5", 6), action("Action2", 20)])),
+                        ("ConditionFlag", Node::string("Village_FriendsTalk01")),
+                        ("EventEntry", Node::Array(vec![said("Npc_Villager_C0_T"), meeting])),
+                    ]),
+                    // (a state the character cannot be talked to in: it only reacts as Link comes near)
+                    dict(vec![
+                        ("ActionSchedule", Node::Array(vec![action("Action3", 0)])),
+                        ("ConditionFlag", Node::string("Village_IsAfter_Exp")),
+                        ("EventEntry", Node::Array(vec![near.clone()])),
+                        ("IsReverseCondition", Node::Bool(true)),
+                    ]),
+                    dict(vec![
+                        ("ActionSchedule", Node::Array(vec![action("Action1", 0)])),
+                        ("ConditionFlag", Node::string("Village_Gone")),
+                    ]),
+                ]),
+            ),
+            (
+                "DefaultSchedule",
+                dict(vec![
+                    ("ActionSchedule", Node::Array(vec![action("Action5", 6), action("Wander1", 12), action("Action2", 20)])),
+                    ("EventEntry", Node::Array(vec![near, said("Npc_Villager_D_T")])),
+                ]),
+            ),
+        ]))
+    }
+
+    /// The village with the storied schedule as its villager's.
+    fn storied_village() -> Village {
+        let file = GameSchedule::named("Npc_Villager").file;
+        let schedule = GameSchedule::read(file, storied_schedule("").root.as_ref());
+        Village { schedule, ..village() }
+    }
+
+    const OUR_TALK: &str = "Work/Event/EventSetting/Mb_Talk_Smith.engine__event__EventSettingParam.gyml";
+
+    #[test]
+    fn a_changed_game_actors_talk_is_the_only_thing_of_its_schedule_that_differs() {
+        let mut c = Content::new("a/b", "");
+        assert!(c.declare("changeActor", br#"{"actor": "Npc_Villager", "talk": "a/b"}"#).is_err(), "a row's name");
+        let actor = c.declare("changeActor", br#"{"actor": "Npc_Villager", "talk": "Mb_Talk_Smith"}"#).unwrap();
+        assert_eq!(actor, "Npc_Villager");
+        let game = storied_village();
+        let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
+        // (nothing of the actor but its talk: no pack of it, no row, no other patch)
+        let made: Vec<&str> = out.iter().map(|o| o.path.as_str()).collect();
+        assert_eq!(made, ["patches/talk-0.json", "plan.json"], "the talk's patch and nothing else");
+        let patch = String::from_utf8_lossy(output(&out, "patches/talk-0.json")).into_owned();
+        assert!(patch.contains(&format!("\"target\": \"{}\"", game.schedule.file)), "its schedule's file: {patch}");
+        // (the produced file: the game's, but for the talk's event in the two schedules that have a talk)
+        let mut produced = storied_schedule("");
+        applied(&mut produced, patch.as_bytes());
+        assert_eq!(produced, storied_schedule("Mb_Talk_Smith"), "only the talk's entry differs");
+        assert_ne!(produced, storied_schedule(""));
+        let root = produced.root.as_ref().unwrap();
+        let entries = |s: &Node| s.get("EventEntry").and_then(Node::as_array).cloned();
+        let default = entries(root.get("DefaultSchedule").unwrap()).unwrap();
+        assert_eq!(default[1].get("EventName").and_then(Node::text), Some(OUR_TALK));
+        assert!(default[0].get("EventName").and_then(Node::text).unwrap().contains("Npc_Villager_D_N"), "its near reaction");
+        let story = root.get("ConditionalSchedule").and_then(Node::as_array).unwrap();
+        let first = entries(&story[0]).unwrap();
+        assert_eq!(first[0].get("EventName").and_then(Node::text), Some(OUR_TALK), "in the story's state too");
+        assert!(first[1].get("TalkEventName").and_then(Node::text).unwrap().contains("C0_GT"), "its meeting is the game's");
+        assert_eq!(entries(&story[1]).unwrap().len(), 1, "a schedule with no talk gets none");
+        assert!(story[2].get("EventEntry").is_none(), "nor one with no entries");
+        assert_eq!(story[1].get("IsReverseCondition"), Some(&Node::Bool(true)));
+    }
+
+    #[test]
+    fn a_changed_game_actors_talk_and_a_schedule_of_it_change_one_file_at_different_places() {
+        let mut c = Content::new("a/b", "");
+        c.declare("changeActor", br#"{"actor": "Npc_Villager", "talk": "Mb_Talk_Smith"}"#).unwrap();
+        let def = br#"{"actor": "Npc_Villager", "placement": "00a1b2c3d4e5f607", "map": "Village", "age": "adult",
+            "actions": [{"at": "6:00", "go": [4, 0, 2]}, {"at": "18:00", "go": [1, 0, 30]}]}"#;
+        c.declare("schedule", def).unwrap();
+        let game = storied_village();
+        let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
+        assert!(!out.iter().any(|o| o.path.starts_with("packs/")), "no pack: the talk and the day are patches");
+        let target = format!("\"target\": \"{}\"", game.schedule.file);
+        for file in ["patches/talk-0.json", "patches/schedule-0.json"] {
+            assert!(String::from_utf8_lossy(output(&out, file)).contains(&target), "{file}: the one file");
+        }
+        // (in either order: the day sets each schedule's actions, the talk one key of one entry)
+        for order in [["patches/talk-0.json", "patches/schedule-0.json"], ["patches/schedule-0.json", "patches/talk-0.json"]] {
+            let mut produced = storied_schedule("");
+            for file in order {
+                applied(&mut produced, output(&out, file));
+            }
+            let root = produced.root.as_ref().unwrap();
+            let default = root.get("DefaultSchedule").unwrap();
+            assert_eq!(default.get("ActionSchedule").unwrap().len(), 2, "the mod's day");
+            // (its entries: the game's, the talk ours)
+            let mut entries = storied_schedule("Mb_Talk_Smith");
+            let theirs = entries.root.take().unwrap();
+            assert_eq!(default.get("EventEntry"), theirs.get("DefaultSchedule").unwrap().get("EventEntry"));
+            let story = |r: &Node, n: usize| r.get("ConditionalSchedule").and_then(Node::as_array).unwrap()[n].clone();
+            assert_eq!(story(root, 0).get("EventEntry"), story(&theirs, 0).get("EventEntry"));
+            assert_eq!(story(root, 1).get("ConditionFlag"), story(&theirs, 1).get("ConditionFlag"));
+        }
+    }
+
+    #[test]
+    fn a_changed_game_actors_talk_goes_with_its_other_changes_and_needs_a_talk_to_replace() {
+        // (with another change: its pack as before, without a schedule component; the talk still the file's patch)
+        let mut c = Content::new("a/b", "");
+        let def = br#"{"actor": "Npc_Villager", "talk": "Mb_Talk_Smith", "components": {"Life": {"MaxLife": 12}}}"#;
+        c.declare("changeActor", def).unwrap();
+        let game = storied_village();
+        let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
+        let spec = String::from_utf8_lossy(output(&out, "packs/Npc_Villager.txt")).into_owned();
+        assert!(!spec.contains("AIScheduleRef"), "the talk is not a component of the pack: {spec}");
+        let mut produced = storied_schedule("");
+        applied(&mut produced, output(&out, "patches/talk-0.json"));
+        assert_eq!(produced, storied_schedule("Mb_Talk_Smith"));
+        // (a character nobody talks to has no talk to take the place of: said, never a talk added)
+        let mut c = Content::new("a/b", "");
+        c.declare("changeActor", br#"{"actor": "Npc_Villager", "talk": "Mb_Talk_Smith"}"#).unwrap();
+        // (the village's plain schedule: entries that are no OnPlayerTalk)
+        let mut game = storied_village();
+        game.schedule = GameSchedule::read(game.schedule.file.clone(), village_schedule().root.as_ref());
+        let e = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap_err();
+        assert_eq!(e.code(), "plan.talk");
+        assert!(e.to_string().contains("Npc_Villager") && e.to_string().contains("no schedule"), "{e}");
+        // (an actor of no schedule: the game's own word for it)
+        let mut c = Content::new("a/b", "");
+        c.declare("changeActor", br#"{"actor": "Npc_Nobody", "talk": "Mb_Talk_Smith"}"#).unwrap();
+        let e = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap_err();
+        assert_eq!(e.code(), "plan.talk");
+        // (a game with no file to read, the fake game: the actor's own file, its default's talk)
+        let out = c.outputs(&Game::default()).unwrap();
+        let patch = String::from_utf8_lossy(output(&out, "patches/talk-0.json")).into_owned();
+        assert!(patch.contains("Component/AIScheduleParam/Npc_Nobody.game__component__AIScheduleParam.bgyml"), "{patch}");
+        assert!(patch.contains("\"path\": \"DefaultSchedule/EventEntry/0/EventName\""), "{patch}");
+    }
+
     #[test]
     fn a_mods_own_actor_patrols_by_a_schedule_of_its_pack() {
         let mut c = Content::new("a/b", "");
