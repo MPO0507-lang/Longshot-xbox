@@ -60,7 +60,7 @@ table above's.
 | bones | 8,523.0 | 8,554.2 | 1,652.6 | wired |
 | world | 565.4 | 570.0 | 469.3 | wired (unwired since #2235, above) |
 | poseSumA (a pass) | 415.40 | 415.35 | 376.20 | wired |
-| poseSumB (a pass) | 457.52 | 466.40 | 445.21 | wired |
+| poseSumB (a pass) | 442.30 | 478.15 | 389.11 | wired |
 | poseSumC | | | | not timed, left unwired |
 | poseSumD (a pass) | 399.03 | 396.41 | 447.09 | slower (447.09 against 399.03 ns a pass), left unwired |
 | poseScanE (a pass) | 148.49 | 162.13 | 302.91 | slower (302.91 against 148.49 ns a pass), left unwired |
