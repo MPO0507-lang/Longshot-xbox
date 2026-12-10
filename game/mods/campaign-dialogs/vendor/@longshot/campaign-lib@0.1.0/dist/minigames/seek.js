@@ -1,5 +1,7 @@
 import files from "../data/files.js";
 import { At, FLAG, ID, assetFiles, dataDir, list, localized, number, object, optional, readFile, text, parsed } from "../data/read.js";
+import { MODS } from "../data/mods.js";
+import { wants } from "../data/siblings.js";
 import { itemName, readGift } from "../items/gift.js";
 const OWN = /^:[A-Za-z][A-Za-z0-9._-]{0,63}$/;
 const MAP = /^[a-z][a-z0-9-]{0,63}$/;
@@ -65,10 +67,21 @@ export function readSeeks(read = files.textSync) {
         if (ids.has(s.id))
             new At(file).field("id").fail(`the id "${s.id}" is ${ids.get(s.id)}'s too`);
         ids.set(s.id, file);
+        asks(s, file);
         checkFlagNames(s, file, flags);
         out.push(s);
     }
     return out;
+}
+function asks(s, file) {
+    const at = new At(file);
+    s.gives.forEach((g, i) => {
+        if (g.item && /^[a-z]/.test(g.item))
+            wants(at.field("gives").index(i).field("item"), MODS.items, `the tier "${g.item}" (a gift of the game's own, Item_Heart, or rupees, needs no items mod)`);
+    });
+    for (const item of Object.keys(s.has))
+        if (/^[a-z]/.test(item))
+            wants(at.field("has").field(item), MODS.items, `the tier "${item}"`);
 }
 export function checkFlagNames(s, file, seen) {
     s.hiders.forEach((h, i) => {
