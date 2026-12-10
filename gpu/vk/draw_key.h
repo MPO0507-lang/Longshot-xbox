@@ -303,10 +303,13 @@ inline bool writes_sampled_target(uint16_t writes, uint16_t sampled_targets) {
 }
 
 // ---- vertex streams and the index buffer ----
-/// A vertex stream bound earlier this submission, still the same buffer (a mirror made since, or a new submission, is not)
+/// A vertex stream bound earlier under this bind stamp, still the same buffer (a mirror made since, or a new stamp, is not).
+/// Not one in a virtual pool (from 1 TB): the game maps its pages elsewhere with no change of the stamp, so each binding
+/// translates and checks it again (gpu_buffer_bind), as the storage buffer memo does
 inline bool vertex_bind_reuse(uint64_t addr, uint64_t size, uint64_t stamp, uint64_t cached_addr, uint64_t cached_size,
                               uint64_t cached_stamp, int cached) {
-    return cached && addr && size && addr == cached_addr && size == cached_size && stamp == cached_stamp;
+    return cached && addr && addr < (1ull << 40) && size && addr == cached_addr && size == cached_size &&
+           stamp == cached_stamp;
 }
 /// The vertex streams already bound on this command buffer (a new recording, or a mirror made since, is not)
 inline bool vertex_set_same(uint64_t stamp, const uint64_t* addr, const uint64_t* size, const uint32_t* stride,

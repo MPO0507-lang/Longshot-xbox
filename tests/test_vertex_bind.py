@@ -51,6 +51,9 @@ int main() {{
     CHECK(!vertex_bind_reuse(0x2000, 64, 3, 0x1000, 64, 3, 1));
     CHECK(!vertex_bind_reuse(0x1000, 64, 3, 0x1000, 64, 3, 0));
     CHECK(!vertex_bind_reuse(0, 64, 3, 0, 64, 3, 1));
+    // (a virtual pool's address, from 1 TB: its pages may be mapped elsewhere under one stamp, so it is looked up again)
+    CHECK(vertex_bind_reuse((1ull << 40) - 0x1000, 64, 3, (1ull << 40) - 0x1000, 64, 3, 1));
+    CHECK(!vertex_bind_reuse(1ull << 40, 64, 3, 1ull << 40, 64, 3, 1));
     std::printf("PASS: a vertex stream stays bound until the pool's buffer changes\\n");
 }}
 '''

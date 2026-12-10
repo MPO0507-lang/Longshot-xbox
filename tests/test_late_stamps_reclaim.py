@@ -126,6 +126,7 @@ void logf(const char*, ...) {}
 struct Pool { uint64_t lo = 0, hi = 0; VkBuffer shadow = VK_NULL_HANDLE; };   // (vk_memory.cpp's, the fields read here)
 std::map<uint64_t, Pool> imported;   // (the pools alive: stamps_drop_unused's)
 uint64_t mem_rec_value = 0, mem_completed = 0, mem_rec_high = 0;
+void bind_stamp_new_recording() {}   // (RX_VK_MIRROR_OFF_FAST: memory_recording_value gives the recording its bind stamp)
 @MRV@
 @DECLS@
 @HEAD@

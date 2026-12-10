@@ -76,6 +76,7 @@ void update_bind_stamp_fast() {}
 Pool* last_pool = nullptr;
 Pool* pool_cache[4] = {};
 bool mirror_on() { return false; }
+uint64_t pool_last_use(const Pool& p) { return p.last_value; }   // (vk_memory.cpp's with RX_VK_MIRROR_OFF_FAST=0; its window: test_mirror_off_fast.py)
 void publish_cap_ranges() {}
 retired_give_back::Mode the_mode = retired_give_back::Mode::AT_ONCE;
 retired_give_back::Mode retired_mode() { return the_mode; }
@@ -353,7 +354,7 @@ def check_source(memory, replay):
         return "retired_imports_give_back's probe no longer says the system heap is pressed"
     dead = block(memory, "void imports_dead_give_back() {")
     for needle in ('env_on_or("RX_VK_DEAD_IMPORTS", 1)', "GuestPool::overlapping(guest_pools, p.lo, p.hi)",
-                   "import_dead::due(p.dead_value, p.dead_pushed, rec, mem_replayed, p.last_value, mem_completed, pressed)",
+                   "import_dead::due(p.dead_value, p.dead_pushed, rec, mem_replayed, pool_last_use(p), mem_completed, pressed)",
                    "const uint64_t rec = std::max(mem_rec_value, mem_rec_high);", "const bool pressed = imports_pressed();"):
         if needle not in dead:
             return "imports_dead_give_back no longer has: " + needle

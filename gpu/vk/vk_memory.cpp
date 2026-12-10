@@ -1488,10 +1488,10 @@ void cap_note_let_go(uint64_t size) { capb_let_go++, capb_let_go_bytes += (int64
 // takes a spare or a buffer of its own, as before. Its RAM is about the spares' and the kept captures' together (~800 MB)
 bool mirror_on();   // (below: VRAM mirrors of buffer pools)
 // (longshot, RX_VK_MIRROR_OFF_FAST, on; =0: off) When VRAM mirrors are off (!mirror_on()), read-only binds always
-// target guest memory directly: keep the bind stamp steady across submissions (refreshing every 256 epochs so active
-// pools still refresh last_value well below kImportIdle = 600), cache unmirrored pools in span_memo, skip unused pool
-// heat updates, use relaxed/release ordering in note_in_place_read, and skip the 768 MB capture arena and large spare
-// prewarm unless RX_VK_CAP_ARENA_MB is explicitly set.
+// target guest memory directly: keep the bind stamp steady across submissions (a new one every kBindStampValues
+// submission values, so a bound pool's last_value is never older than that: pool_last_use), cache unmirrored pools in
+// span_memo, skip unused pool heat updates, use relaxed/release ordering in note_in_place_read, and skip the 768 MB
+// capture arena (unless RX_VK_CAP_ARENA_MB is set) and the large spares' prewarm.
 bool mirror_off_fast_on() {
     static const bool on = [] {
         const bool v = env_on_or("RX_VK_MIRROR_OFF_FAST", 1);
@@ -3039,7 +3039,7 @@ std::atomic<uint64_t> mem_rec_part{0}, mem_in_place_part{0};
 uint64_t rec_part() { return mem_rec_part.load(std::memory_order_relaxed); }
 void note_in_place_read(bool outside = false) {
     const uint64_t part = rec_part() + (outside ? 1 : 0);
-    if (mirror_off_fast_on()) {
+    if (!mirror_on() && mirror_off_fast_on()) {   // (mirrors on: the orderings below, as before the switch)
         uint64_t seen = mem_in_place_part.load(std::memory_order_relaxed);
         if (seen >= part) return;
         while (seen < part && !mem_in_place_part.compare_exchange_weak(
@@ -3057,7 +3057,7 @@ void memory_recording_part(uint64_t part) {
     mem_rec_part.store(part);
 }
 uint64_t memory_in_place_part() {
-    return mem_in_place_part.load(mirror_off_fast_on() ? std::memory_order_acquire : std::memory_order_seq_cst);
+    return mem_in_place_part.load(!mirror_on() && mirror_off_fast_on() ? std::memory_order_acquire : std::memory_order_seq_cst);
 }
 
 // ---- (longshot) Who wrote a page the CPU reads back, as the replay records: RX_VK_READBACK_EARLY and RX_VK_LOG_RB_WRITERS ----
@@ -3239,10 +3239,12 @@ uint64_t mem_replayed = 0;
 void memory_replayed_through(uint64_t value) {
     if (value > mem_replayed) mem_replayed = value;
 }
+namespace { void bind_stamp_new_recording(); }   // (below, RX_VK_MIRROR_OFF_FAST: the stamp follows the recording's value)
 void memory_recording_value(uint64_t value, uint64_t completed) {
     mem_rec_value = value;
     if (value > mem_rec_high) mem_rec_high = value;
     if (completed > mem_completed) mem_completed = completed;
+    bind_stamp_new_recording();
 }
 /// (longshot, RX_VK_FRAME_TRACE) The time the replay has waited for the GPU in take_capture, for the pages a submission still
 /// on the GPU writes back: part of the trace's memsync_ms, and the part that is a wait. Frames of 36-201 ms of memory sync in a
@@ -5163,12 +5165,23 @@ uint64_t mirror_small_cap() {
 }
 bool mirror_upload = false;   // (a submission is being recorded: its upload command buffer takes the syncs)
 bool mem_check_recording_open() { return mirror_upload; }   // (RX_VK_MEM_CHECK: read where a take or a collection begins)
+// (RX_VK_MIRROR_OFF_FAST) How many submission values one steady bind stamp lasts. A read served from a cache keyed on
+// the stamp does not touch its pool's last_value, so that is at most kBindStampValues - 1 values older than the pool's
+// newest binding (pool_last_use adds them back for the valves). In submission values, the valves' own unit (a replay
+// burst puts many values in one recording, so a count of recordings bounds nothing), and below both of their waits
+// (kImportIdle = 600, import_dead's 60 under pressure): a pool bound again and again is never idle to them
+constexpr uint64_t kBindStampValues = 32;
+// (RX_VK_MIRROR_OFF_FAST, RX_VK_ASYNC_IMPORT) A read was served from a copy in the recording's stream while its pool's
+// import is under way (gpu_buffer_bind). The copy is that recording's alone, and the draw's caches keyed on the stamp
+// (the storage buffer memo, kept_vb) may hold it: the next recording gets a stamp of its own (bind_stamp_new_recording)
+std::atomic<bool> stream_copy_served{false};
+uint64_t stream_copy_gen = 0;
 inline uint64_t calc_bind_stamp() {
     if (!mirror_on() && mirror_off_fast_on()) {
-        // Without VRAM mirrors every pool always binds p->buffer; keep the stamp steady across
-        // mirror_upload toggles and intra-window submissions, refreshing once every 256 epochs
-        // (well below kImportIdle = 600) so active pools still update p->last_value for imports_give_back().
-        return pools_gen.load(std::memory_order_relaxed) ^ ((mirror_epoch >> 8) * 0x9E3779B97F4A7C15ull);
+        // Without VRAM mirrors every pool always binds p->buffer: the stamp stays across mirror_upload, mirror_epoch
+        // and the submissions of one window of values
+        return pools_gen.load(std::memory_order_relaxed) ^ ((mem_rec_value / kBindStampValues) * 0x9E3779B97F4A7C15ull) ^
+               (stream_copy_gen * 0xD6E8FEB86659FD93ull);
     }
     return pools_gen.load(std::memory_order_relaxed) ^ (mirror_epoch * 0x9E3779B97F4A7C15ull) ^
            (mirror_upload ? 0xD6E8FEB86659FD93ull : 0ull);
@@ -5177,6 +5190,18 @@ inline void update_bind_stamp_fast() {
     const uint64_t s = calc_bind_stamp();
     if (g_bind_stamp_fast.load(std::memory_order_relaxed) != s)
         g_bind_stamp_fast.store(s, std::memory_order_relaxed);
+}
+/// (memory_recording_value: a recording begins, its value set) With mirrors on the stamp changes at the submission's
+/// start as before, and nothing here
+void bind_stamp_new_recording() {
+    if (mirror_on() || !mirror_off_fast_on()) return;
+    if (stream_copy_served.exchange(false, std::memory_order_relaxed)) stream_copy_gen++;
+    update_bind_stamp_fast();
+}
+/// The newest submission that may have bound a pool, for the valves that give idle imports back: last_value, and with
+/// RX_VK_MIRROR_OFF_FAST the values a steady stamp's cached reads may have bound it since
+uint64_t pool_last_use(const Pool& p) {
+    return p.last_value + (!mirror_on() && mirror_off_fast_on() ? kBindStampValues - 1 : 0);
 }
 std::vector<Pool*> mirror_wanted, mirror_synced;
 struct WriteBack {
@@ -6779,6 +6804,7 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
             if (src && avail >= size)
                 if (const BufferRef r = stream_copy(src, size)) {
                     st_async_copies++;
+                    stream_copy_served.store(true, std::memory_order_relaxed);   // (this recording's alone: calc_bind_stamp)
                     return r;
                 }
         }
@@ -7316,7 +7342,7 @@ void imports_dead_give_back() {   // (pools_mu held)
             p.dead_value = std::max<uint64_t>(rec, 1), p.dead_pushed = handed;
             continue;
         }
-        if (import_dead::due(p.dead_value, p.dead_pushed, rec, mem_replayed, p.last_value, mem_completed, pressed)) victims.push_back(it);
+        if (import_dead::due(p.dead_value, p.dead_pushed, rec, mem_replayed, pool_last_use(p), mem_completed, pressed)) victims.push_back(it);
     }
     if (victims.empty()) return;
     const bool wait = mode == retired_give_back::Mode::GRACE;
@@ -7433,8 +7459,8 @@ void imports_give_back() {   // (pools_mu held)
     std::vector<std::map<uint64_t, Pool>::iterator> idle;
     for (auto it = imported.begin(); it != imported.end(); ++it) {
         const Pool& p = it->second;
-        if ((p.mstate == Pool::MIRROR_NONE || p.mstate == Pool::MIRROR_REFUSED) && p.last_value <= mem_completed &&
-            mem_rec_value > p.last_value + kImportIdle)
+        if ((p.mstate == Pool::MIRROR_NONE || p.mstate == Pool::MIRROR_REFUSED) && pool_last_use(p) <= mem_completed &&
+            mem_rec_value > pool_last_use(p) + kImportIdle)
             idle.push_back(it);
     }
     std::sort(idle.begin(), idle.end(), [](auto a, auto b) { return a->second.last_value < b->second.last_value; });

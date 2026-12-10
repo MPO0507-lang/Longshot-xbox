@@ -45,6 +45,9 @@ static bool wb_skips_log() { return false; }
 static void wb_skip_note(uint64_t, uint64_t) {}
 static bool mirror_on() { return mirrors; }
 static bool mirror_off_fast_on() { return true; }
+constexpr uint64_t kBindStampValues = 32;   // (RX_VK_MIRROR_OFF_FAST: calc_bind_stamp's, vk_memory.cpp)
+static std::atomic<bool> stream_copy_served{false};
+static uint64_t stream_copy_gen = 0;
 static bool desc_span_fast_on() { return true; }
 static thread_local void* tl_span_out = nullptr;
 static void maybe_populate_read_span(Pool&, uint64_t, uint64_t, uint64_t, VkBuffer, bool = false) {}
