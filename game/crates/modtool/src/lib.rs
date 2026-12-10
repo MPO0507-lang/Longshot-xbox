@@ -137,6 +137,11 @@ pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json
                                         (--name: the one mod's name)
     emulators                           the emulators here and their mods for this game (mod import one)
     gc [--dry-run]                      the store's versions no profile uses, removed
+    save-progress <slot>                a save slot's Progress (system/progress): each line's state, the
+                                        read's revision
+    save-progress-mark <slot> <line> <revision>
+                                        a line marked done in that save (the save copied first; revision:
+                                        save-progress's, of the save the player saw)
 
   folder: the mod's folder, with mod.toml (default: here).";
 
@@ -240,3 +245,21 @@ fn dispatch(command: &str, rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out)
 
 #[cfg(test)]
 pub(crate) mod testing;
+
+#[cfg(test)]
+mod usage_tests {
+    /// Every command `run` dispatches by name (each arm's first name, help aside) is in `mod help` (USAGE).
+    #[test]
+    fn mod_help_lists_every_command() {
+        let src = include_str!("lib.rs");
+        let body = &src[src.find("pub fn run(").unwrap()..];
+        let words: Vec<&str> = super::USAGE.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).collect();
+        let missing: Vec<&str> = body
+            .lines()
+            .filter_map(|l| l.trim_start().strip_prefix('"')?.split_once('"').filter(|(_, r)| r.contains("=>")))
+            .map(|(n, _)| n)
+            .filter(|n| *n != "help" && !words.contains(n))
+            .collect();
+        assert!(missing.is_empty(), "not in mod help: {missing:?}");
+    }
+}

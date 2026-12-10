@@ -674,7 +674,7 @@ In the game's test mode, a mod's test runner starts or ends next ([testing.md](t
    pad's filters, and what the game reads until the next frame.
 10. The game's moments ([game-events.md](game-events.md)): `game.mapLoading` and `game.mapLoaded` (20, 21),
     `game.saveWriting` (22), `game.flagChanged` (23), `game.paused` (24), `game.songPlayed` (29) and
-    `game.flagsChanged` (31).
+    `game.flagsChanged` (33).
 11. Mods together (`Services::together_step`): the network's events, the workers' messages, calls between mods and
     their answers, mods' events and registries.
 12. The frame's writes (`api::services::writes`), the memory writes, the writes to actors, then a turned-off mod's
