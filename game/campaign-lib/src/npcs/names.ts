@@ -40,6 +40,13 @@ export const showRow = (npc: string): string => `${word(TALKS_MOD)}_Show_${npc.r
  *  on Item_ZeldaLetter, a still item: the Wake-Up Cucco's actor moves its model with the cucco's own animations). */
 export const SHOW_DONOR = "Npc_Hylia_Soldier_003";
 
+/** What an NPC that answers an item shown is given (content's `gameParams`): the donor's ShowItemReplaceEventParam, its
+ *  event the NPC's show row (`showRow`). A new character's copies get it from the NPCs mod; a character of the game's
+ *  taken (`takes`) from the dialogs mod, with its talk: its own show, the game's, is replaced. */
+export const showParams = (npc: string): { ShowItemReplaceEventParam: { from: string; set: { [path: string]: string } } } => ({
+  ShowItemReplaceEventParam: { from: SHOW_DONOR, set: { "ShowItemReplaceEventParamList/0/EventName": `Work/Event/EventSetting/${showRow(npc)}.engine__event__EventSettingParam.gyml` } },
+});
+
 /** The game's variant actors that share one schedule file (their `AIScheduleParam`): a day or a talk set on one is set
  *  on every one of them, so one NPC takes them. Seen in the game's files of Kokiri Forest and Kakariko (2026-12-10):
  *  the shop keeper and his `_ShortStock`, Saria and her `_OcarinaHolder`, the Kokiri 011 and his `_NoThroughGround`.
