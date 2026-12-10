@@ -5564,6 +5564,71 @@ fn a_system_mod_a_played_campaign_names_is_brought_by_it() {
     assert!(!l.brought_by_campaign("system/glow"), "no campaign is played");
 }
 
+/// The save profile's mods ([`Loader::profile_mods`], what `longshot-game`'s `choose_saves` chooses from): a campaign
+/// made of a system mod that holds `save.flags` plays in a profile that mod is an owner of, not vanilla-compatible (its
+/// saved flags are taken); a system mod the campaign does not name is not counted, and with no campaign played none
+/// is: a player's mod over the same system mod keeps the profile it always had.
+#[test]
+fn the_save_profile_counts_the_system_mods_a_played_campaign_brings_and_no_other() {
+    let flags = |id: &str| glow_mod(id).replace("runtime =", "permissions = [\"save.flags\"]\nruntime =");
+    let two_systems = |disk: &Arc<MemDisk>| {
+        let mut cfg = system_glow(disk, "glow");
+        disk.put("/g/system_mods/glow/mod.toml", flags("system/glow"));
+        disk.put("/g/system_mods/lamp/mod.toml", flags("system/lamp"));
+        disk.put("/g/system_mods/lamp/main.js", "");
+        let mut mods = cfg.system_table.mods.to_vec();
+        let mut lamp = mods[0].clone();
+        lamp.name = "lamp".to_owned().into();
+        mods.push(lamp);
+        cfg.system_table.mods = mods.into();
+        cfg
+    };
+    let profile = |mod_toml: &str, id: &str| {
+        let disk = Arc::new(MemDisk::new());
+        let cfg = two_systems(&disk);
+        disk.put(format!("/p/mods/{id}/mod.toml"), mod_toml);
+        disk.put("/p/profile.json", format!("{{\"mods\":[{{\"id\":\"{id}\"}}]}}"));
+        let mut l = Loader::new(cfg);
+        l.scan();
+        assert!(l.loads(id) && l.loads("system/glow") && l.loads("system/lamp"), "{id} and both system mods load");
+        let mods = l.profile_mods();
+        let ids: Vec<String> = mods.iter().map(|m| m.id.clone()).collect();
+        (ids, crate::profiles::choose(&mods, &std::collections::BTreeMap::new()))
+    };
+    let (ids, p) = profile(
+        "id = \"mooki/story\"\nname = \"Story\"\nversion = \"1.0.0\"\napi = \"0.3\"\nsaves = \"separate\"\n\
+         dependencies = [\"system/glow\"]\n[campaign]\ntitle = \"Story\"\n",
+        "mooki/story",
+    );
+    assert_eq!(ids, ["system/glow", "mooki/story"], "the campaign and the system mod it names, not the other");
+    assert_eq!(p.folder.as_deref(), Some("mooki~story+system~glow"));
+    assert!(!p.vanilla_compatible && p.owners.contains_key("system/glow"), "the system mod's saved flags are taken");
+
+    // (a campaign that names no system mod: its own profile, as before)
+    let (ids, p) = profile(
+        "id = \"mooki/story\"\nname = \"Story\"\nversion = \"1.0.0\"\napi = \"0.3\"\nsaves = \"separate\"\n\
+         [campaign]\ntitle = \"Story\"\n",
+        "mooki/story",
+    );
+    assert_eq!(ids, ["mooki/story"]);
+    assert_eq!((p.folder.as_deref(), p.vanilla_compatible), (Some("mooki~story"), true));
+
+    // (no campaign: a player's mod over the system mod plays where it always did, the system mod not counted)
+    let (ids, p) = profile(
+        "id = \"a/plain\"\nname = \"Plain\"\nversion = \"1.0.0\"\napi = \"0.3\"\ndependencies = [\"system/glow\"]\n",
+        "a/plain",
+    );
+    assert_eq!(ids, ["a/plain"]);
+    assert_eq!(p, crate::profiles::Profile::default_profile(), "the player's own saves");
+    let (ids, p) = profile(
+        "id = \"a/plain\"\nname = \"Plain\"\nversion = \"1.0.0\"\napi = \"0.3\"\nsaves = \"separate\"\n\
+         dependencies = [\"system/glow\"]\n",
+        "a/plain",
+    );
+    assert_eq!(ids, ["a/plain"]);
+    assert_eq!((p.folder.as_deref(), p.vanilla_compatible), (Some("a~plain"), true));
+}
+
 #[test]
 fn a_campaign_s_inline_submod_loads_from_its_folder_while_the_campaign_is_played() {
     let disk = Arc::new(MemDisk::new());
