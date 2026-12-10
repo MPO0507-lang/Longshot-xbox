@@ -10,14 +10,17 @@ import * as log from "longshot/log";
 import player from "longshot/player";
 import settings from "longshot/settings";
 
-import { event, load } from "longshot/mods";
+import { event } from "longshot/mods";
 import { type Feature, has } from "longshot";
 
 import { type Cinematic, readCinematic } from "../vendor/@longshot/campaign-lib@0.1.0/dist/cinematics/cinematic.js";
 import { nextFrame } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/frames.js";
 import { loadData } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/load.js";
 import { MODS } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/mods.js";
-import { inGame } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/siblings.js";
+import { reach } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/reach.js";
+import { missing, there } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/siblings.js";
+import { flagsKept } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
+import { campaignMap, inMap } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/names.js";
 import { ITEMS, readItems } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
 import { anchoredAtData, dataDir, parsed } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { type Laid, useMapsLaid, whereLaid } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/laid.js";
@@ -26,6 +29,7 @@ import { skipPromptOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/scenes
 import { SCENES, readScenes } from "../vendor/@longshot/campaign-lib@0.1.0/dist/scenes/scene.js";
 
 anchoredAtData();
+const ITEMS_MOD = MODS.items;
 
 /** The campaign's NPCs spawned where Link is: each one's actor key, as the mod spawning them last told. */
 let npcKeys: { readonly [npc: string]: string } = {};
@@ -38,8 +42,8 @@ export function npcsHere(keys: { [npc: string]: string }): void {
 // (the NPCs mod tells them itself, at each change: its event "here"; and is asked once, for what it told before this
 // mod heard. With no NPCs mod in the game no NPC is told, and a shot that plays one finds none)
 event<{ keys: { [npc: string]: string } }>(`${MODS.npcs}:here`).on(({ keys }) => npcsHere(keys));
-if (inGame(MODS.npcs)) {
-  void (load(MODS.npcs) as Promise<{ here?(): Promise<{ [npc: string]: string }> } | null>)
+if (there(MODS.npcs, "an NPC in a shot")) {
+  void reach<{ here?(): Promise<{ [npc: string]: string }> }>(MODS.npcs, "an NPC in a shot")
     .then((lib) => lib?.here?.())
     .then((keys) => void (keys && !Object.keys(npcKeys).length && npcsHere(keys)))
     .catch(() => undefined);
@@ -58,6 +62,9 @@ function cinematicOf(s: (typeof scenes)[number]): Cinematic | undefined {
     try {
       const c = readCinematic(s.cinematic.file, parsed(s.cinematic.file, read(s.cinematic.file)));
       // (as a shot's `sets`: the scene's own flags are the scenes', never its timeline's)
+      // (a prop is a tier of the campaign's items drawn by its mesh, which the items mod makes: with none in the game
+      // the cinematic asks, and its scene does not play)
+      if (c.props.length && !there(ITEMS_MOD, "a campaign item shown in a cinematic")) throw new Error(`${s.cinematic.file} at props[0].item: ${missing(ITEMS_MOD, `the tier "${c.props[0].item}" shown`)}`);
       const own = c.events.find((e) => "set" in e && (e.set === s.starts || e.set === s.seen));
       if (own && "set" in own) throw new Error(`${s.cinematic.file}: its timeline sets ${own.set}, the scene's own starts or seen flag`);
       cinematics.set(s.id, c);
@@ -69,16 +76,16 @@ function cinematicOf(s: (typeof scenes)[number]): Cinematic | undefined {
   return cinematics.get(s.id) ?? undefined;
 }
 const meshes = new Map<string, string>();
-for (const it of readItems(read)) for (const t of it.tiers) {
+// (each sibling is optional: what is off without it is said once. No items mod: the campaign's items are not read)
+for (const it of there(ITEMS_MOD, "a campaign item shown in a cinematic") ? readItems(read) : []) for (const t of it.tiers) {
   const m = t.mesh ?? it.mesh;
   if (m) meshes.set(t.id, m);
 }
 /** The items submod's export: an item's look on Link staged by a cinematic. */
 type ItemsLib = { stageLook(item: string, want: { hidden?: boolean; effects?: number; over?: number }): Promise<void> };
-const ITEMS_MOD = MODS.items;
 // (the maps as the maps submod laid them out: where each lies in the game, which one Link is in)
 let laid: Laid | null = null;
-const mapsRead = useMapsLaid().then(
+const mapsRead = useMapsLaid("a scene in a map of the campaign's").then(
   (l) => void (laid = l),
   (e: unknown) => log.warn(`scenes: the maps not read: ${String(e)}`),
 );
@@ -89,7 +96,8 @@ const openSkip = skipPromptOf(game, (f) => has(f as Feature));
 if (!openSkip) log.info("scenes: this Longshot has no game.skipPrompt: the scenes play unskippable");
 
 startScenes(scenes, {
-  here: () => (laid ? whereLaid(laid, gameState().map, player.state()?.position) : undefined),
+  // (the campaign map Link is in, as the maps mod laid them; else the game's own map he is in, when a scene plays there)
+  here: () => (laid ? whereLaid(laid, gameState().map, player.state()?.position) : undefined) ?? scenes.find((s) => !campaignMap(s.map) && inMap(gameState().map, s.map))?.map,
   keyOf: (id) => npcKeys[id],
   actorOf: (id) => {
     const key = npcKeys[id];
@@ -105,11 +113,13 @@ startScenes(scenes, {
   meshOf: (tier) => meshes.get(tier),
   stageLook: (item, want) => {
     // (a look the items submod refuses, or that mod not there, is said: never a rejection nothing hears)
-    void (load(ITEMS_MOD) as Promise<ItemsLib | null>)
+    void reach<ItemsLib>(ITEMS_MOD, "an item's look staged by a cinematic")
       .then((lib) => lib?.stageLook(item, want))
       .catch((e: unknown) => log.warn(`scenes: the items' looks not staged: ${String(e)}`));
   },
 });
+// (a scene starts on a campaign flag: with no flags mod in the game none is ever set, and no scene plays)
+if (!flagsKept() && scenes.length) log.info("scenes: no flags mod keeps the flag a scene starts on: no scene plays");
 void mapsRead.finally(() => log.info(`scenes: ${scenes.length} read; started`));
 // (the cinematics checked now, one a frame: a faulty one is said here, in the log at the start)
 void (async () => {

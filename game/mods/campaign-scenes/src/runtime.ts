@@ -21,8 +21,14 @@ import type { Cinematic } from "@longshot/campaign-lib/cinematics/cinematic";
 import type { OpenSkipPrompt, SkipPrompt } from "@longshot/campaign-lib/scenes/skip";
 import { type Playing as CinePlaying, playCinematic } from "../vendor/@longshot/campaign-lib@0.1.0/dist/cinematics/player.js";
 import { placed } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js";
+import { campaignMap } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/names.js";
 import { flagsReady, getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import { type Point, type Scene, lengthOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/scenes/scene.js";
+
+/** A point of a scene's data in the game: in a map of the campaign's, lifted and moved to where the maps mod laid that
+ *  map (`placed`); in a map of the game's own, the game's own place as written. */
+const inMapOf = (map: string, p: readonly [number, number, number]): readonly [number, number, number] => (campaignMap(map) ? placed(map, [...p] as [number, number, number]) : p);
+
 
 /** Seconds between looks for a scene to start. */
 const EVERY = 0.25;
@@ -96,20 +102,20 @@ function viewOf(scene: Scene, shot: number): View {
     eye ??= scene.shots[i].eye;
     look ??= scene.shots[i].look;
   }
-  return { eye: v(placed(scene.map, eye!)), look: v(placed(scene.map, look!)) };
+  return { eye: v(inMapOf(scene.map, eye!)), look: v(inMapOf(scene.map, look!)) };
 }
 
 /** Shot `i`'s NPC going somewhere, begun at `t`. */
 function walkOf(scene: Scene, i: number, t: number): Playing["walk"] {
   const shot = scene.shots[i];
-  return shot.to && shot.npc ? { id: shot.npc.id, from: null, to: v(placed(scene.map, shot.to)), start: t, end: t + shot.for } : null;
+  return shot.to && shot.npc ? { id: shot.npc.id, from: null, to: v(inMapOf(scene.map, shot.to)), start: t, end: t + shot.for } : null;
 }
 
 /** Shot `i`'s Link: where (the game's metres) and how he stands, his pose. */
 function linkOf(scene: Scene, i: number): Playing["link"] {
   const l = scene.shots[i].link;
   if (!l) return null;
-  return { ...(l.play ? { play: l.play } : {}), ...(l.at ? { at: v(placed(scene.map, l.at)) } : {}), ...(l.face !== undefined ? { face: l.face } : {}) };
+  return { ...(l.play ? { play: l.play } : {}), ...(l.at ? { at: v(inMapOf(scene.map, l.at)) } : {}), ...(l.face !== undefined ? { face: l.face } : {}) };
 }
 
 /** Link's body held in the shot's pose and the shot's NPC's in its state (the game's plays of them cancelled), or
@@ -269,7 +275,7 @@ export function startScenes(scenes: readonly Scene[], hooks: SceneHooks): void {
         play: null, walk: null, link: null, ruled: "[]", linkHeld: false, npcHeld: null, skipped: skip, prompt: null, promptHeard: null, wantSkip: false,
         cine: playCinematic(cine, {
           skip,
-          origin: { at: v(placed(scene.map, o.at)), face: o.face },
+          origin: { at: v(inMapOf(scene.map, o.at)), face: o.face },
           file: (name) => dir + name,
           link: hooks.link,
           meshOf: (tier) => hooks.meshOf?.(tier),

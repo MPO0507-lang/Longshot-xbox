@@ -1,0 +1,17 @@
+# A campaign of the tests' (test/siblings.test.ts): one scene of shots in a map of the game's own (a made-up name), with
+# no NPC and no cinematic: it asks for no other mod but the flags its start is set in.
+id = "test/fixture-town"
+name = "Fixture: a town's scene"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-scenes >= 0.1.0"]
+
+[campaign]
+title = "Fixture: a town's scene"
+
+[game]
+builds = ["*"]

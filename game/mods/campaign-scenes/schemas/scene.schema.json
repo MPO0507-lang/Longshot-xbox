@@ -135,9 +135,9 @@
       "maxLength": 32
     },
     "map": {
-      "description": "The campaign map it plays in",
+      "description": "The map it plays in: one of the campaign's by its id (lower case: emberfall; it asks for the maps mod), or one of the game's own by its name (a capital first: KakarikoVillage; its positions are then the game's own)",
       "type": "string",
-      "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+      "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*|[A-Z][A-Za-z0-9_]*)$",
       "maxLength": 32
     },
     "starts": {

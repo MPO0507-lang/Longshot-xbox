@@ -30,7 +30,8 @@ export type Shot = {
 };
 export type Scene = {
     readonly id: string;
-    /** The campaign map it plays in. */
+    /** The map it plays in: one of the campaign's (its id), or one of the game's own (its name: positions are then the
+     *  game's own). */
     readonly map: string;
     /** The campaign flag that starts it, once set while Link is in the map (or as he comes in). */
     readonly starts: string;

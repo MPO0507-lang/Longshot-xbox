@@ -1,5 +1,8 @@
 import files from "../data/files.js";
 import { At, ID, assetFiles, dataDir, list, number, object, optional, path, readFile, text, parsed } from "../data/read.js";
+import { MODS } from "../data/mods.js";
+import { wants } from "../data/siblings.js";
+import { campaignMap } from "../maps/names.js";
 const FLAG_ID = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 const STATE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 function readPoint(v, at) {
@@ -47,6 +50,7 @@ function readLink(v, at) {
         at.field("face").fail('turns Link where he is put: wants "at"');
     return { ...(play !== undefined ? { play } : {}), ...(where ? { at: where } : {}), ...(face !== undefined ? { face } : {}) };
 }
+const MAP = /^([a-z][a-z0-9]*(-[a-z0-9]+)*|[A-Z][A-Za-z0-9_]*)$/;
 function readSceneObject(o, at) {
     object(o, at, ["format", "id", "map", "starts", "seen", "after", "shots", "cinematic", "origin", "skippable"]);
     const starts = text(o.starts, at.field("starts"), { pattern: FLAG_ID });
@@ -74,7 +78,7 @@ function readSceneObject(o, at) {
         at.field("shots").fail(`last ${length.toFixed(1)} seconds: a scene is at most 30`);
     return {
         id: text(o.id, at.field("id"), { pattern: ID, max: 32 }),
-        map: text(o.map, at.field("map"), { pattern: ID, max: 32 }),
+        map: text(o.map, at.field("map"), { pattern: MAP, max: 32 }),
         starts,
         seen,
         after: optional(o, "after", at, (x, a) => number(x, a, { min: 0, max: 10 })) ?? 0,
@@ -103,7 +107,9 @@ export function readScenes(read = files.textSync, known = {}) {
             at.field("id").fail(`the id "${s.id}" is ${ids.get(s.id)}'s too`);
         if (seen.has(s.seen))
             at.field("seen").fail(`the flag "${s.seen}" is ${seen.get(s.seen)}'s too`);
-        if (known.maps && !known.maps.includes(s.map))
+        if (campaignMap(s.map))
+            wants(at.field("map"), MODS.maps, `a scene in the campaign map "${s.map}" (one in a map of the game's own, KakarikoVillage, needs no maps mod)`);
+        if (known.maps && campaignMap(s.map) && !known.maps.includes(s.map))
             at.field("map").fail(`is not one of the campaign's maps (${known.maps.join(", ")})`);
         if (s.cinematic && !files.exists(s.cinematic.file))
             at.field("cinematic").fail(`${s.cinematic.file} is not in the campaign`);

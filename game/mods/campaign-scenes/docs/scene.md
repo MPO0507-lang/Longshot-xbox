@@ -31,7 +31,7 @@ in its own maps, with its own flags and NPCs.
 |---|---|---|---|
 | `format` | `"flame.scene/1"` | required | The structure and its version |
 | `id` | id, at most 32 | required | Its id |
-| `map` | a campaign map's id | required | The map it plays in |
+| `map` | a campaign map's id (lower case), or a map of the game's by its name (a capital first: `KakarikoVillage`) | required | The map it plays in. In a map of the campaign's (it asks for the maps mod) every place below is the map's own metres, placed where that mod laid the map; in a map of the game's own they are the game's own places, as written |
 | `starts` | a campaign flag's id | required | It starts once this flag is set while Link is in the map (or as he comes in, if it was set elsewhere) |
 | `seen` | a campaign flag's id | required | Set once its last shot is over: it never plays again. Not `starts`; one scene a flag. A quest's step or a trigger may need it |
 | `after` | seconds, 0 to 10 | 0 | How long after the flag is seen set it starts (a blast over, an NPC respawned in its new spot) |

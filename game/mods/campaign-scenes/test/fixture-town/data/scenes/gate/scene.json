@@ -1,0 +1,12 @@
+{
+  "format": "scene/1",
+  "x-fixture": "Made up for the tests: two shots of a gate in a map of the game's own, once its flag is set. Its places are the game's own (no map of the campaign's: nothing is lifted or moved).",
+  "id": "gate",
+  "map": "TestVillage",
+  "starts": "GateOpen",
+  "seen": "GateSeen",
+  "shots": [
+    { "for": 1, "eye": [0, 2, -5], "look": [0, 1, 0] },
+    { "for": 1, "eye": [3, 2, -4], "look": [0, 1, 0], "glide": true }
+  ]
+}
