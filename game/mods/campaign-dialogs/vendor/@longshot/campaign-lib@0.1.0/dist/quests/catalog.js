@@ -23,6 +23,8 @@ export function readQuests(known, read = files.textSync, list = files.list) {
             const at = new At(file).field("steps").index(i);
             if (s.npc !== null && !npcs.has(s.npc))
                 wants(at.field("npc"), MODS.npcs, `a step done with the NPC "${s.npc}" (a step with no npc, done by itself, or with a character of the game's taken, its npc.json's "takes", needs no NPCs mod)`);
+            if (s.needs.map !== undefined && /^[a-z]/.test(s.needs.map))
+                wants(at.field("needs").field("map"), MODS.maps, `the campaign map "${s.needs.map}" reached (a map of the game's own, KakarikoVillage, needs no maps mod)`);
             for (const name of Object.keys(s.needs.items))
                 if (/^[a-z]/.test(name))
                     wants(at.field("needs").field("items").field(name), MODS.items, `the tier "${name}" (an item of the game's own, Item_Bottle, needs no items mod)`);
