@@ -229,6 +229,7 @@ static bool wb_leave_out(uint64_t, uint64_t, std::vector<std::pair<uint64_t, uin
 static bool wb_skips_log() { return false; }
 static void wb_skip_note(uint64_t, uint64_t) {}
 static bool mirror_on() { return g_mirrors; }
+static bool mirror_off_fast_on() { return true; }
 static thread_local void* tl_span_out = nullptr;
 static void maybe_populate_read_span(Pool&, uint64_t, uint64_t, uint64_t, VkBuffer, bool = false) {}
 static void note_in_place_read(bool = false) { g_note_in_place++; }

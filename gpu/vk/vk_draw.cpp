@@ -5088,6 +5088,7 @@ thread_local uint32_t tl_gp_log_div = 0;
 thread_local draw_overhead_lean::CheckStats draw_lean_stats{};
 thread_local ReadSpanTable tl_read_span_table{};
 thread_local bool span_heat_plain = true;   // (RX_VK_SPAN_HEAT_PLAIN, read per recording: add_read_span_heat)
+thread_local bool tl_mirror_off_in_place_noted = true;   // (RX_VK_MIRROR_OFF_FAST: note in-place read once per recording on cached hits)
 thread_local uint64_t ubo_ssbo_fast_checks = 0, ubo_ssbo_fast_hits = 0, ubo_ssbo_fast_misses = 0,
                       ubo_ssbo_fast_ub_bypasses = 0, ubo_ssbo_fast_mismatches = 0;
 
@@ -5148,6 +5149,13 @@ inline void ubo_ssbo_fast_log_summary_if_due() {
     }
 }
 
+[[gnu::always_inline]] inline void note_mirror_off_cached_read() {
+    if (!tl_mirror_off_in_place_noted) [[unlikely]] {
+        tl_mirror_off_in_place_noted = true;
+        memory_note_in_place_read_fast();
+    }
+}
+
 /// Resolves a read-only UBO/SSBO GPU range through the per-thread 64x2-way L1 ReadSpanTable when
 /// RX_VK_UBO_SSBO_FAST is on, validating 1:1 parity against gpu_buffer_bind in =check mode.
 [[gnu::always_inline]] inline BufferRef fast_read_bind(uint64_t addr, uint64_t size) {
@@ -5155,7 +5163,10 @@ inline void ubo_ssbo_fast_log_summary_if_due() {
     const uint64_t stamp = g_bind_stamp_fast.load(std::memory_order_relaxed);
     if (ubo_ssbo_fast_mode == 1) {
         BufferRef b;
-        if (tl_read_span_table.lookup(addr, size, stamp, b, true, span_heat_plain)) return b;
+        if (tl_read_span_table.lookup(addr, size, stamp, b, true, span_heat_plain)) {
+            note_mirror_off_cached_read();
+            return b;
+        }
         ReadSpan span{};
         b = gpu_buffer_bind_with_span(addr, size, &span);
         if (span.buf != VK_NULL_HANDLE) tl_read_span_table.insert(addr, span);
@@ -5850,6 +5861,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                         const uint64_t n = std::max<uint64_t>(((size + (addr - base)) + 3) & ~3ull, 16);
                         BufferRef cached_ref;
                         if (tex_desc_memo::ssbo_lookup(*sm_st, base, n, sm_stamp, cached_ref)) {
+                            note_mirror_off_cached_read();
                             if (page_table_cover_wanted(base, false)) gp_table_cover(p.key, st, base, n, cached_ref);
                             out.bufs.push_back({cached_ref.buffer, cached_ref.offset, n});
                             continue;
@@ -8588,6 +8600,7 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     pipe_fast_begin_recording();       // (RX_VK_PIPE_FAST read for the recording; HOS_AB flips between recordings)
     ubo_ssbo_fast_begin_recording();   // (RX_VK_UBO_SSBO_FAST read for the recording; HOS_AB flips between recordings)
     span_heat_plain_begin_recording();   // (RX_VK_SPAN_HEAT_PLAIN read for the recording; HOS_AB flips between recordings)
+    tl_mirror_off_in_place_noted = !g_mirror_off_fast_active.load(std::memory_order_acquire);
     draw_overhead_lean_begin_recording();   // (RX_VK_DRAW_OVERHEAD_LEAN read for the recording; HOS_AB flips between recordings)
     push_words_bulk_begin_recording();   // (RX_VK_PUSH_WORDS_BULK read for the recording; HOS_AB flips between recordings)
     rec_value = value;
@@ -12776,9 +12789,10 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             const uint64_t vb_addr = s.vbuf[b].address, vb_size = std::max<uint64_t>(s.vbuf[b].size, 1);
             const uint64_t vb_stamp = lean_bind_stamp();
             BufferRef r;
-            if (vertex_bind_reuse(vb_addr, vb_size, vb_stamp, kept_vb[b].addr, kept_vb[b].size, kept_vb[b].stamp, kept_vb[b].ok))
+            if (vertex_bind_reuse(vb_addr, vb_size, vb_stamp, kept_vb[b].addr, kept_vb[b].size, kept_vb[b].stamp, kept_vb[b].ok)) {
+                note_mirror_off_cached_read();
                 r = kept_vb[b].ref;
-            else {
+            } else {
                 r = gpu_buffer_bind(vb_addr, vb_size, false);
                 kept_vb[b] = {vb_addr, vb_size, lean_bind_stamp(), r, r ? 1 : 0};
             }

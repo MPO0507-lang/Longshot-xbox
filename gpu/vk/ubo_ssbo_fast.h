@@ -140,8 +140,13 @@ struct alignas(64) ReadSpanTable {
 
 static_assert(std::is_trivially_constructible_v<ReadSpanTable> && std::is_trivially_destructible_v<ReadSpanTable>);
 
-// Matches gpu_bind_stamp() in vk_memory.cpp (pools_gen ^ mirror_epoch ^ mirror_upload).
+// Matches gpu_bind_stamp() in vk_memory.cpp (pools_gen ^ mirror_epoch ^ mirror_upload, or steady across
+// mirror_upload and intra-window mirror_epoch when !mirror_on() && RX_VK_MIRROR_OFF_FAST is on).
 inline std::atomic<uint64_t> g_bind_stamp_fast{1};
+// True when !mirror_on() && RX_VK_MIRROR_OFF_FAST is on: read-only binds always target guest memory in place,
+// so cross-recording cached read hits in vk_draw.cpp note the part's in-place read once per recording.
+inline std::atomic<bool> g_mirror_off_fast_active{false};
+void memory_note_in_place_read_fast();
 
 // Populates *span_out with the widest contiguous read-only span [lo, hi) sharing the same pool_base
 // and VkBuffer under the current bind stamp, respecting sparse residency and mirror sync state.
