@@ -5627,6 +5627,7 @@ fn an_emulator_mods_asset_patch_is_not_served_as_a_file() {
     disk.put("/p/mods/grass/romfslite/Data/z.bin", "z");
     disk.put("/p/mods/grass/romfs_ext/Data/w.bin.ips", "PATCHEOF");
     disk.put("/p/mods/grass/romfs_ext/Data/v.bin.stub", "");
+    disk.put("/p/mods/grass/romfslite/Data/x.bin.lspatch", "lite patch");
     let sources = [LayerSource {
         id: "local/grass".into(),
         switched: false,
@@ -5637,7 +5638,7 @@ fn an_emulator_mods_asset_patch_is_not_served_as_a_file() {
     let layers = content::layers::Layers::new();
     let mut b = layers.builder();
     let (files, n, _, _) = build_layers(&disk, Path::new("/p/modcache"), &sources, None, &mut b, None);
-    assert_eq!((files, n), (4, 1));
+    assert_eq!((files, n), (5, 1));
     assert!(b.find(&content::layers::key("Data/x.bin.lspatch")).is_none(), "never served as a file");
     assert!(b.find(&content::layers::key("Data/x.bin")).is_none(), "no game files read: not applied");
     let y = b.find(&content::layers::key("Data/y.bin")).unwrap();
@@ -5647,4 +5648,28 @@ fn an_emulator_mods_asset_patch_is_not_served_as_a_file() {
         b.find(&content::layers::key("Data/w.bin.ips")).is_none()
             && b.find(&content::layers::key("Data/w.bin")).is_none()
     );
+}
+
+#[test]
+fn a_package_of_the_new_romfs_folders_alone_is_unpacked_for_its_files() {
+    for n in ["romfs/a.bin", "romfslite/a.bin", "romfs_ext/a.bin.ips", "romfs_ext/a.bin.stub", "patches/a.json"] {
+        assert!(package_file_served(n), "{n}");
+    }
+    for n in ["mod.toml", "src/main.ts", "romfsx/a.bin", "romfs_extra/a"] {
+        assert!(!package_file_served(n), "{n}");
+    }
+}
+
+#[test]
+fn a_layers_romfs_patch_takes_the_place_of_its_romfslite_one() {
+    let disk = MemDisk::new();
+    disk.put("/m/romfslite/Data/x.bin.lspatch", "lite");
+    disk.put("/m/romfs/Data/X.bin.LSPATCH", "romfs");
+    let layers = content::layers::Layers::new();
+    let mut b = layers.builder();
+    let mut parts = content::merge::Parts::default();
+    add_tree(&disk, &mut b, Path::new("/m/romfslite"), "", 1, 0, &mut parts);
+    add_tree(&disk, &mut b, Path::new("/m/romfs"), "", 1, 0, &mut parts);
+    assert_eq!(parts.assets.len(), 1);
+    assert!(parts.assets[0].host.ends_with("romfs/Data/X.bin.LSPATCH"));
 }

@@ -1902,12 +1902,7 @@ impl Loader {
                     Some(root)
                 } else {
                     let p = self.cfg.packages.open(&self.found[c].path).ok()?;
-                    if !p.names().iter().any(|n| {
-                        n.starts_with("romfs/")
-                            || n.starts_with("patches/")
-                            || n.starts_with(language::DIR)
-                            || n.ends_with(manifest::THEME_SUFFIX)
-                    }) {
+                    if !p.names().iter().any(|n| package_file_served(n)) {
                         return None;
                     }
                     match self.unpack(c) {
@@ -4473,6 +4468,15 @@ struct LayerSource {
 /// own (`content::merge::Merged::archives`, by the mods' ids).
 type SharedArchives = std::collections::BTreeMap<String, Vec<(String, usize)>>;
 
+/// Whether a file of a package (its path in it) is one the layers serve, or a texts or theme file read from its
+/// unpacked folder: a package with one is unpacked for them.
+fn package_file_served(n: &str) -> bool {
+    ROMFS_PARTS.iter().any(|d| n.strip_prefix(d).is_some_and(|r| r.starts_with('/')))
+        || n.starts_with("patches/")
+        || n.starts_with(language::DIR)
+        || n.ends_with(manifest::THEME_SUFFIX)
+}
+
 /// A mod's folders of RomFS files the layers serve: `romfs/`, and the emulators' `romfslite/` and `romfs_ext/`.
 pub(crate) const ROMFS_PARTS: [&str; 3] = ["romfs", "romfslite", "romfs_ext"];
 
@@ -4658,9 +4662,14 @@ fn add_tree(
             }
             EntryKind::File if is_asset_patch(&path) => {
                 let ext = content::binpatch::EXTENSION.len();
+                let target = &path[..path.len() - ext];
+                // (the layer's later patch of a path takes the earlier's place, as its later copy does: romfs/'s over
+                // romfslite/'s)
+                let k = content::layers::key(target);
+                parts.assets.retain(|a| a.layer != layer || content::layers::key(&a.rel) != k);
                 parts.assets.push(content::merge::AssetPatch {
                     layer,
-                    rel: path[..path.len() - ext].to_owned(),
+                    rel: target.to_owned(),
                     host: disk.host_path(&host),
                 });
                 n += 1;
