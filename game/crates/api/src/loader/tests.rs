@@ -5631,7 +5631,7 @@ fn the_save_profile_counts_the_system_mods_a_played_campaign_brings_and_no_other
         "mooki/story",
     );
     assert_eq!(ids, ["system/glow", "mooki/story"], "the campaign and the system mod it names, not the other");
-    assert_eq!(p.folder.as_deref(), Some("mooki~story+system~glow"));
+    assert_eq!(p.folder.as_deref(), Some("mooki~story"), "the campaign's folder: the system mod is not in its name");
     assert!(!p.vanilla_compatible && p.owners.contains_key("system/glow"), "the system mod's saved flags are taken");
 
     // (a campaign that names no system mod: its own profile, as before)
