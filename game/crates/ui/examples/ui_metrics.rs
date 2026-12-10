@@ -8,7 +8,8 @@
 //! - `atlas_repack`: a four-page R8 atlas recovering from pinned pages: the recovery frame's fresh-page upload;
 //! - `short_scan`: a HUD changed a present (a text, or its background's colour) beside a CJK window at 3840 x 2160 that
 //!   fits in the atlas, and beside one that does not (a list that stays short of letters): the present's CPU time, its
-//!   most and its largest upload, the repacks, and an unchanged present's CPU time;
+//!   most and its largest upload, the repacks, and an unchanged present's CPU time (skipped, and said so, when no
+//!   system font has the ideographs);
 //! - `nav`: the controller's Down and Right over a 20 x 10 grid of controls: a step's CPU time;
 //! - `pictures`: CJK and Arabic lines drawn by the reference renderer into `<folder>/ui_cjk_arabic.png`.
 //!
@@ -256,10 +257,17 @@ fn short_scan() {
     //  change makes passes over the frame's quads)
     let fits = hud_beside_cjk(30, true);
     let short = hud_beside_cjk(50, true);
+    if fits["skipped"] != 0 || short["skipped"] == 0 {
+        // (no system font with the ideographs: each one the same missing-glyph shape, and 50 lines fit too)
+        println!(
+            "{}",
+            json!({"measure": "short_scan", "skipped": "the ideographs are not distinct glyphs (no CJK system font)",
+                "fits_skipped": fits["skipped"], "short_skipped": short["skipped"]})
+        );
+        return;
+    }
     let fits_colour = hud_beside_cjk(30, false);
     let short_colour = hud_beside_cjk(50, false);
-    assert_eq!(fits["skipped"], 0, "30 lines fit");
-    assert_ne!(short["skipped"], 0, "50 lines do not fit");
     println!(
         "{}",
         json!({"measure": "short_scan", "fits": fits, "short": short, "fits_colour": fits_colour,

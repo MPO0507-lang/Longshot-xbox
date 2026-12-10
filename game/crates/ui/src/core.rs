@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::anim::{Group, Look, Motion, NodeAnim, prop};
-use crate::atlas::Atlas;
+use crate::atlas::{Atlas, Miss};
 use crate::doc::{ImageRef, ModDoc};
 use crate::draw::{DrawList, Frame, ImageInfo, RootGroup, Texture, Transform, root};
 use crate::events::{Event, Kind as Ev, Payload};
@@ -232,9 +232,9 @@ struct Root {
     dirty: bool,
     /// Painted again this tick, not laid out (an animation steps).
     repaint: bool,
-    /// The room (atlas texels, R8 and RGBA8) of the glyphs that found none in its last paint: its lists lack them until
-    /// it is painted again with room ([`Atlas::finish_frame`]'s `short`).
-    short: [u64; 2],
+    /// The glyphs that found no room in its last paint, each once: its lists lack them until it is painted again with
+    /// room ([`Atlas::finish_frame`]'s `short`).
+    short: Vec<Miss>,
     shown: bool,
     /// A window laid out with its title bar, and with room for its pop-out box (`titleBar` not false, `popOut` true), as
     /// it was last painted: what a click is tested against until its new props are laid out and painted.
@@ -253,7 +253,7 @@ impl Default for Root {
             density: 1.0,
             dirty: false,
             repaint: false,
-            short: [0; 2],
+            short: Vec::new(),
             shown: false,
             titled: true,
             poppable: true,
@@ -1547,11 +1547,7 @@ impl Core {
         let (pages, dropped_pages) = self.take_pages();
         self.events_after_paint();
         let f = self.build_frame(w, h, &order, &fillers, hud_end, hosted, pages, dropped_pages);
-        let short = self
-            .roots
-            .values()
-            .fold([0u64; 2], |s, r| [s[0].saturating_add(r.short[0]), s[1].saturating_add(r.short[1])]);
-        self.atlas.finish_frame(&f.list, exit_pages(&self.ghosts), short);
+        self.atlas.finish_frame(&f.list, exit_pages(&self.ghosts), self.roots.values().map(|r| r.short.as_slice()));
         self.work.frames += 1;
         self.finish_output(input);
         self.last = input.clone();
@@ -2881,13 +2877,13 @@ impl Core {
         }
     }
 
-    /// Paints root `k` again ([`Self::paint_lists`]), and keeps the atlas room it found none for.
+    /// Paints root `k` again ([`Self::paint_lists`]), and keeps the glyphs it found no atlas room for.
     fn repaint(&mut self, k: Key) {
-        let before = self.atlas.missed_room();
+        let mark = self.atlas.miss_mark();
         self.paint_lists(k);
-        let after = self.atlas.missed_room();
+        let short = self.atlas.misses_since(mark);
         if let Some(r) = self.roots.get_mut(&k) {
-            r.short = [after[0].saturating_sub(before[0]), after[1].saturating_sub(before[1])];
+            r.short = short;
         }
     }
 

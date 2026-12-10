@@ -3,7 +3,8 @@
 //!
 //! - **Pages** are 1024 x 1024: R8 for coverage masks, RGBA8 (straight alpha, sRGB-encoded) for colour glyphs. A glyph
 //!   goes on a shelf of a page of its format (a shelf packer: rows of glyphs of about one height), with a texel of room
-//!   round it so sampling never bleeds.
+//!   round it so sampling never bleeds. With no room for a new shelf, a glyph a little taller than the last shelf goes
+//!   on it, the shelf grown down to its height.
 //! - **Keys.** A glyph is rasterised once for its font (the font's blob and index), glyph id, size (in quarters of a
 //!   pixel), sub-pixel x position (in quarters of a pixel: 4 buckets), faux bold, and the font's variation coordinates.
 //!   Hinting is off: the glyphs keep their shapes at any size, as the layout measured them. Faux bold moves each
@@ -23,11 +24,14 @@
 //!   list is painted again, and what the frame draws is rasterised again, packed together on new pages. If a repack
 //!   still skips glyphs while an exit holds pages of that format, it retries as those pages become available. A miss
 //!   with exits holding pages and every resident glyph drawn also waits for a page to be released. A shown list that a
-//!   miss left short keeps its miss, painted again or not: the first frame in which glyphs it does not draw hold the
-//!   room it lacks (another mod's root gone at once) brings the repack. With less room than the shown lists lack, a
-//!   repack is due only when that room is an eighth of the format's pages ([`REPACK_SHARE`]): text changing beside a
-//!   list the atlas cannot hold brings no repack that gives no list its glyphs. After a full repack that still skips
-//!   glyphs, repacks that do not wait for exits have a cooldown of [`REPACK_GAP`] UI ticks.
+//!   miss left short keeps the glyphs it lacks (by their keys), painted again or not. A repack is due in the first
+//!   frame in which the glyphs the frame draws and those the shown lists lack, each once, fit on new pages as the
+//!   packer puts them (another mod's root gone at once, a glyph a little larger than one not drawn), or in which
+//!   glyphs not drawn hold an eighth of the format's pages ([`REPACK_SHARE`]): text changing beside a list the atlas
+//!   cannot hold brings no repack that gives no list its glyphs. A repack is painted in the lists' order, which can
+//!   pack worse than that check: after a full repack that still skips glyphs, the same glyphs are not checked again,
+//!   and repacks that do not wait for exits have a cooldown of [`REPACK_GAP`] UI ticks. A repack queued for a format
+//!   that no shown list lacks room in is dropped.
 //! - **Uploads.** What changed of a page since the last [`Atlas::take`] is one bounding rect, its texels copied into the
 //!   frame; a page made since is fresh, and copied whole.
 
@@ -54,8 +58,8 @@ pub const RGBA_PAGES: usize = 2;
 const GLYPH_MAX: u32 = 512;
 /// UI ticks a repack waits after a full repack whose own frame had no room either.
 pub(crate) const REPACK_GAP: u64 = 60;
-/// A repack that cannot give the shown lists all the room they lack is due when glyphs not drawn hold one in this many
-/// of the format's pages' texels.
+/// A repack that cannot give the shown lists all the glyphs they lack is due when glyphs not drawn hold one in this
+/// many of the format's pages' texels.
 pub(crate) const REPACK_SHARE: u64 = 8;
 const FORMATS: [u32; 2] = [format::R8, format::RGBA8];
 
@@ -127,15 +131,113 @@ struct Shelf {
     x: u32,
 }
 
+/// A page's shelves.
+#[derive(Debug, Default)]
+struct Shelves {
+    rows: Vec<Shelf>,
+    /// The next shelf's top.
+    next_y: u32,
+}
+
+impl Shelves {
+    /// Room for a `w` x `h` glyph (its padding included): its top-left.
+    fn place(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
+        let (pw, ph) = (w + 2 * PAD, h + 2 * PAD);
+        if pw > PAGE_SIZE || ph > PAGE_SIZE {
+            return None;
+        }
+        // (the best shelf: tall enough, not much taller, with room left)
+        let mut best: Option<usize> = None;
+        for (i, s) in self.rows.iter().enumerate() {
+            if s.h >= ph && s.h <= ph + ph / 4 + 2 && PAGE_SIZE - s.x >= pw && best.is_none_or(|b| self.rows[b].h > s.h)
+            {
+                best = Some(i);
+            }
+        }
+        let i = match best {
+            Some(i) => i,
+            None => {
+                if PAGE_SIZE - self.next_y < ph {
+                    return None;
+                }
+                self.rows.push(Shelf { y: self.next_y, h: ph, x: 0 });
+                self.next_y += ph;
+                self.rows.len() - 1
+            }
+        };
+        let s = &mut self.rows[i];
+        let at = (s.x + PAD, s.y + PAD);
+        s.x += pw;
+        Some(at)
+    }
+
+    /// Room for a `w` x `h` glyph taller than the last shelf on it, grown down to its height (nothing is under the last
+    /// shelf, and its glyphs stay where they are): for when [`Self::place`] found none.
+    fn grow(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
+        let (pw, ph) = (w + 2 * PAD, h + 2 * PAD);
+        let s = self.rows.last_mut()?;
+        if ph <= s.h || PAGE_SIZE - s.x < pw || PAGE_SIZE - s.y < ph {
+            return None;
+        }
+        s.h = ph;
+        self.next_y = s.y + ph;
+        let at = (s.x + PAD, s.y + PAD);
+        s.x += pw;
+        Some(at)
+    }
+}
+
+/// Whether glyphs of these sizes (texels, the room round them not included), placed in this order as
+/// [`Atlas::glyph`] places them, fit on `pages` new pages.
+fn fit(sizes: impl Iterator<Item = (u32, u32)>, pages: usize) -> bool {
+    let mut packs: Vec<Shelves> = Vec::new();
+    'glyphs: for (w, h) in sizes {
+        for s in packs.iter_mut().rev() {
+            if s.place(w, h).is_some() {
+                continue 'glyphs;
+            }
+        }
+        if packs.len() < pages {
+            let mut s = Shelves::default();
+            if s.place(w, h).is_none() {
+                return false;
+            }
+            packs.push(s);
+        } else if !packs.iter_mut().rev().any(|s| s.grow(w, h).is_some()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// What a format's [`fit`] check reads: the pages it packs, the sizes of the glyphs drawn, in their order (FxHash's
+/// step over them), and of those lacking room, in any order (a sum of each one's size, [`spread`]).
+fn signature(pages: usize, drawn: &[(u32, u32)], lack: &[Miss]) -> u64 {
+    let mut s: u64 = 0;
+    let mut mix = |v: u64| s = (s.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+    mix(pages as u64);
+    for &(w, h) in drawn {
+        mix(u64::from(w) << 32 | u64::from(h));
+    }
+    mix(lack.len() as u64);
+    mix(lack.iter().fold(0, |t: u64, m| t.wrapping_add(spread(u64::from(m.w) << 32 | u64::from(m.h)))));
+    spread(s)
+}
+
+/// SplitMix64's finaliser: each bit of `z` spread over the whole word.
+fn spread(mut z: u64) -> u64 {
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
 /// One page.
 #[derive(Debug)]
 struct Page {
     id: u32,
     format: u32,
     pixels: Vec<u8>,
-    shelves: Vec<Shelf>,
-    /// The next shelf's top.
-    next_y: u32,
+    shelves: Shelves,
     /// The frame it was last drawn from.
     used: u64,
     /// What changed since the last take: x0, y0, x1, y1.
@@ -153,48 +255,13 @@ impl Page {
             id,
             format,
             pixels: vec![0; (PAGE_SIZE * PAGE_SIZE * bpp) as usize],
-            shelves: Vec::new(),
-            next_y: 0,
+            shelves: Shelves::default(),
             used: frame,
             dirty: None,
             fresh: true,
             glyphs: 0,
             area: 0,
         }
-    }
-
-    /// Room for a `w` x `h` glyph (its padding included): its top-left.
-    fn place(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
-        let (pw, ph) = (w + 2 * PAD, h + 2 * PAD);
-        if pw > PAGE_SIZE || ph > PAGE_SIZE {
-            return None;
-        }
-        // (the best shelf: tall enough, not much taller, with room left)
-        let mut best: Option<usize> = None;
-        for (i, s) in self.shelves.iter().enumerate() {
-            if s.h >= ph
-                && s.h <= ph + ph / 4 + 2
-                && PAGE_SIZE - s.x >= pw
-                && best.is_none_or(|b| self.shelves[b].h > s.h)
-            {
-                best = Some(i);
-            }
-        }
-        let i = match best {
-            Some(i) => i,
-            None => {
-                if PAGE_SIZE - self.next_y < ph {
-                    return None;
-                }
-                self.shelves.push(Shelf { y: self.next_y, h: ph, x: 0 });
-                self.next_y += ph;
-                self.shelves.len() - 1
-            }
-        };
-        let s = &mut self.shelves[i];
-        let at = (s.x + PAD, s.y + PAD);
-        s.x += pw;
-        Some(at)
     }
 
     fn mark_dirty(&mut self, x0: u32, y0: u32, x1: u32, y1: u32) {
@@ -207,8 +274,7 @@ impl Page {
     fn clear(&mut self, id: u32, frame: u64) {
         self.id = id;
         self.pixels.fill(0);
-        self.shelves.clear();
-        self.next_y = 0;
+        self.shelves = Shelves::default();
         self.used = frame;
         self.dirty = None;
         self.fresh = true;
@@ -234,6 +300,20 @@ struct Repack {
     retry_at: u64,
     attempted: bool,
     missed: bool,
+    /// The [`signature`] of a full repack's own frame that still lacked room: not checked again.
+    failed: Option<u64>,
+    /// The last [`fit`] check: its signature and whether the glyphs fitted.
+    checked: Option<(u64, bool)>,
+}
+
+/// A glyph that found no room: its key, its format (0 R8, 1 RGBA8) and its size in texels (the room round it not
+/// included).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Miss {
+    key: Key,
+    fmt: usize,
+    w: u32,
+    h: u32,
 }
 
 /// The glyph atlas.
@@ -252,7 +332,11 @@ pub struct Atlas {
     evictions: u64,
     repack: [Repack; FORMATS.len()],
     repacks: u64,
-    missed_room: [u64; FORMATS.len()],
+    /// The glyphs that found no room in this frame, each time one was looked up.
+    misses: Vec<Miss>,
+    /// The same, by key: a glyph that found no room in a frame finds none later in it (every page is drawn from in the
+    /// frame, and fills), so it is not rasterised again.
+    missing: HashMap<Key, Miss>,
 }
 
 impl std::fmt::Debug for Atlas {
@@ -292,14 +376,21 @@ impl Atlas {
             evictions: 0,
             repack: Default::default(),
             repacks: 0,
-            missed_room: [0; FORMATS.len()],
+            misses: Vec::new(),
+            missing: HashMap::new(),
         }
     }
 
-    /// The texels (the room round each included) of the glyphs of each format (R8, RGBA8) that found no room since the
-    /// atlas was made: compared before and after a list's paint, the room it lacks ([`Self::finish_frame`]'s `short`).
-    pub(crate) fn missed_room(&self) -> [u64; FORMATS.len()] {
-        self.missed_room
+    /// Where the frame's misses are now: [`Self::misses_since`] it, after a list's paint, gives the glyphs it lacks.
+    pub(crate) fn miss_mark(&self) -> usize {
+        self.misses.len()
+    }
+
+    /// The glyphs that found no room since `mark` ([`Self::miss_mark`]) in this frame, each once: what a list painted
+    /// since lacks ([`Self::finish_frame`]'s `short`).
+    pub(crate) fn misses_since(&self, mark: usize) -> Vec<Miss> {
+        let mut seen = HashSet::new();
+        self.misses.get(mark..).unwrap_or_default().iter().filter(|m| seen.insert(m.key)).copied().collect()
     }
 
     /// A UI tick, even when the last painted frame stands.
@@ -315,6 +406,8 @@ impl Atlas {
             r.attempted = false;
             r.missed = false;
         }
+        self.misses.clear();
+        self.missing.clear();
     }
 
     /// Page `page` marked drawn from this frame without a glyph looked up (a cached list that still samples it), so it
@@ -374,20 +467,38 @@ impl Atlas {
     }
 
     /// Resolve capacity misses after the final paint, including glyphs from cached lists and exits. Each glyph has
-    /// a distinct atlas origin on its page, so the room of the glyphs the frame's quads draw, from each page's room,
-    /// leaves the room glyphs not drawn hold.
-    /// `short`: the room of each format that the lists shown in this frame, painted in it or before, lack: their glyphs
-    /// that found no room ([`Self::missed_room`]). Their miss stands until there is room, also when no glyph is looked
-    /// up again (a kept list, another mod's root gone at once). A repack is due when glyphs not drawn hold that room,
-    /// or [`REPACK_SHARE`]'s share of the format's pages.
-    pub(crate) fn finish_frame(
+    /// a distinct atlas origin on its page, so the frame's quads give the glyphs it draws, each once.
+    /// `short`: for each list shown in this frame, painted in it or before, the glyphs it lacks, each once
+    /// ([`Self::misses_since`]). Their miss stands until there is room, also when no glyph is looked up again (a kept
+    /// list, another mod's root gone at once). A repack is due when the glyphs drawn and those lacking room, each once,
+    /// [`fit`] on the pages a repack makes (the format's cap, less the pages exits draw from), or when glyphs not drawn
+    /// hold [`REPACK_SHARE`]'s share of the format's pages. A format that no shown list lacks room in has no repack
+    /// due.
+    pub(crate) fn finish_frame<'a>(
         &mut self,
         list: &DrawList,
-        exit_pages: impl Iterator<Item = u32> + Clone,
-        short: [u64; FORMATS.len()],
+        exit_pages: impl Iterator<Item = u32>,
+        short: impl IntoIterator<Item = &'a [Miss]>,
     ) {
-        for (r, s) in self.repack.iter_mut().zip(short) {
-            r.missed |= s > 0;
+        // (each glyph lacking room once, by its key: a list lacks each once, so only several lists need a set)
+        let lists: Vec<&[Miss]> = short.into_iter().filter(|s| !s.is_empty()).collect();
+        let mut lack: [Vec<Miss>; FORMATS.len()] = Default::default();
+        let mut seen = HashSet::new();
+        for m in lists.iter().copied().flatten() {
+            if lists.len() == 1 || seen.insert(m.key) {
+                lack[m.fmt].push(*m);
+            }
+        }
+        for (r, l) in self.repack.iter_mut().zip(&lack) {
+            r.missed = !l.is_empty();
+            if !r.missed {
+                // (no shown list lacks room in it: a repack queued is not due, and a failed check is over)
+                r.failed = None;
+                if !r.attempted {
+                    r.pending = false;
+                    r.blocked.clear();
+                }
+            }
         }
         if !self.repack.iter().any(|r| r.missed || r.attempted) {
             return;
@@ -405,33 +516,66 @@ impl Atlas {
         if !self.repack.iter().any(|r| r.missed && r.blocked.is_empty()) {
             return;
         }
+        let held: Vec<u32> = exit_pages.collect();
         // (each page's glyphs drawn, by their origins, and the texels they hold, from their uv rects: a glyph's quad
-        //  keeps its entry's rect, whose sides in texels are exact in f32)
+        //  keeps its entry's rect, whose sides in texels are exact in f32; and by format, in the list's order, the
+        //  sizes of those a repack packs again: those on pages no exit draws from)
         let mut drawn = HashMap::<u32, (HashSet<_>, u64)>::new();
+        let mut sizes: [Vec<(u32, u32)>; FORMATS.len()] = Default::default();
         for b in list.batches.iter().filter(|b| b.kind == batch::QUADS && b.texture & PAGE_BIT != 0) {
-            let (origins, area) = drawn.entry(b.texture & !PAGE_BIT).or_default();
+            let id = b.texture & !PAGE_BIT;
+            let Some(page) = self.pages.iter().find(|p| p.id == id) else { continue };
+            let (f, again) = (usize::from(page.format == format::RGBA8), !held.contains(&id));
+            let (origins, area) = drawn.entry(id).or_default();
             let first = b.first as usize;
             for q in &list.quads[first..first + b.count as usize] {
                 if matches!(q.kind, quad::MASK | quad::IMAGE) && origins.insert((q.uv[0].to_bits(), q.uv[1].to_bits()))
                 {
                     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
                     let side = |a: f32, b: f32| ((b - a) * PAGE_SIZE as f32).round() as u32;
-                    *area += texels(side(q.uv[0], q.uv[2]), side(q.uv[1], q.uv[3]));
+                    let (w, h) = (side(q.uv[0], q.uv[2]), side(q.uv[1], q.uv[3]));
+                    *area += texels(w, h);
+                    if again {
+                        sizes[f].push((w, h));
+                    }
                 }
             }
         }
-        for ((fmt, r), need) in FORMATS.into_iter().zip(&mut self.repack).zip(short) {
-            if r.missed && r.blocked.is_empty() {
-                let pages = self.pages.iter().filter(|p| p.format == fmt);
-                let free: u64 = pages.clone().map(|p| p.area.saturating_sub(drawn.get(&p.id).map_or(0, |d| d.1))).sum();
-                let cap = if fmt == format::RGBA8 { self.rgba_cap } else { self.r8_cap };
-                let share = cap as u64 * u64::from(PAGE_SIZE * PAGE_SIZE) / REPACK_SHARE;
-                r.pending = free > 0 && (free >= need || free >= share);
-                if !r.pending {
-                    // Every resident glyph is drawn, but an exit ending can make room for the missing glyphs.
-                    r.blocked.extend(pages.filter(|p| exit_pages.clone().any(|id| id == p.id)).map(|p| p.id));
-                    r.pending = !r.blocked.is_empty();
+        for (f, (fmt, r)) in FORMATS.into_iter().zip(&mut self.repack).enumerate() {
+            if !r.missed || !r.blocked.is_empty() {
+                continue;
+            }
+            let pages = self.pages.iter().filter(|p| p.format == fmt);
+            let free: u64 = pages.clone().map(|p| p.area.saturating_sub(drawn.get(&p.id).map_or(0, |d| d.1))).sum();
+            let cap = if fmt == format::RGBA8 { self.rgba_cap } else { self.r8_cap };
+            let share = cap as u64 * u64::from(PAGE_SIZE * PAGE_SIZE) / REPACK_SHARE;
+            let new_pages = cap.saturating_sub(pages.clone().filter(|p| held.contains(&p.id)).count());
+            // (no packing holds more than the pages' texels: the check, and the signature, only when they might)
+            let texels_of = |s: &[(u32, u32)]| s.iter().map(|&(w, h)| texels(w, h)).sum::<u64>();
+            let need: u64 = lack[f].iter().map(|m| texels(m.w, m.h)).sum();
+            let fits = texels_of(&sizes[f]) + need <= new_pages as u64 * u64::from(PAGE_SIZE * PAGE_SIZE) && {
+                let sig = signature(new_pages, &sizes[f], &lack[f]);
+                if r.attempted {
+                    r.failed = Some(sig);
                 }
+                r.failed != Some(sig)
+                    && match r.checked {
+                        Some((s, fits)) if s == sig => fits,
+                        _ => {
+                            // (tallest first: the order of the lists' misses is not kept)
+                            lack[f].sort_unstable_by_key(|m| std::cmp::Reverse((m.h, m.w)));
+                            let all = sizes[f].iter().copied().chain(lack[f].iter().map(|m| (m.w, m.h)));
+                            let fits = fit(all, new_pages);
+                            r.checked = Some((sig, fits));
+                            fits
+                        }
+                    }
+            };
+            r.pending = fits || free >= share;
+            if !r.pending {
+                // Every resident glyph is drawn, but an exit ending can make room for the missing glyphs.
+                r.blocked.extend(pages.filter(|p| held.contains(&p.id)).map(|p| p.id));
+                r.pending = !r.blocked.is_empty();
             }
         }
     }
@@ -475,11 +619,21 @@ impl Atlas {
             bold,
             coords: hash_coords(coords),
         };
+        self.lookup(key, |a| a.rasterise(&key, font, coords))
+    }
+
+    /// Glyph `key`'s place in the atlas, put there by `make` when it is new (`None`: it has no pixels, or no room).
+    fn lookup(&mut self, key: Key, make: impl FnOnce(&mut Self) -> Option<Entry>) -> Option<GlyphQuad> {
         let frame = self.frame;
         let e = match self.glyphs.get(&key) {
             Some(e) => *e,
             None => {
-                let e = self.rasterise(&key, font, coords)?;
+                if let Some(m) = self.missing.get(&key) {
+                    self.skipped += 1;
+                    self.misses.push(*m);
+                    return None;
+                }
+                let e = make(self)?;
                 self.glyphs.insert(key, e);
                 e
             }
@@ -534,7 +688,7 @@ impl Atlas {
             return None;
         }
         let Some((pi, x, y)) = self.room(format::R8, w, h) else {
-            self.skipped += 1;
+            self.miss(*key, format::R8, w, h);
             return None;
         };
         let page = &mut self.pages[pi];
@@ -553,12 +707,13 @@ impl Atlas {
     }
 
     /// A page of `fmt` with room for a `w` x `h` glyph: its index and the glyph's top-left. A new page while under
-    /// the cap, else the page of that format drawn from longest ago and not this frame, cleared under a new id. `None`
-    /// when every page of it was drawn from this frame (a repack due when glyphs not drawn in it hold room there).
+    /// the cap, else the page of that format drawn from longest ago and not this frame, cleared under a new id, else
+    /// a last shelf grown to the glyph ([`Shelves::grow`]). `None` when every page of it was drawn from this frame and
+    /// none has a shelf for it ([`Self::finish_frame`] decides whether a repack is due).
     fn room(&mut self, fmt: u32, w: u32, h: u32) -> Option<(usize, u32, u32)> {
         for (i, p) in self.pages.iter_mut().enumerate().rev() {
             if p.format == fmt
-                && let Some((x, y)) = p.place(w, h)
+                && let Some((x, y)) = p.shelves.place(w, h)
             {
                 return Some((i, x, y));
             }
@@ -578,9 +733,14 @@ impl Atlas {
                 .filter(|(_, p)| p.format == fmt && p.used < frame)
                 .min_by_key(|(_, p)| p.used)
             else {
-                let f = usize::from(fmt == format::RGBA8);
-                self.repack[f].missed = true;
-                self.missed_room[f] = self.missed_room[f].saturating_add(texels(w, h));
+                // (every page drawn from this frame: a glyph a little taller than a last shelf can still go on it)
+                for (i, p) in self.pages.iter_mut().enumerate().rev() {
+                    if p.format == fmt
+                        && let Some((x, y)) = p.shelves.grow(w, h)
+                    {
+                        return Some((i, x, y));
+                    }
+                }
                 return None;
             };
             let old = self.pages[i].id;
@@ -591,8 +751,16 @@ impl Atlas {
             self.evictions += 1;
             i
         };
-        let (x, y) = self.pages[i].place(w, h)?;
+        let (x, y) = self.pages[i].shelves.place(w, h)?;
         Some((i, x, y))
+    }
+
+    /// Glyph `key`, a `w` x `h` glyph of `fmt`, found no room: skipped, and listed as a miss of this frame.
+    fn miss(&mut self, key: Key, fmt: u32, w: u32, h: u32) {
+        let m = Miss { key, fmt: usize::from(fmt == format::RGBA8), w, h };
+        self.skipped += 1;
+        self.missing.insert(key, m);
+        self.misses.push(m);
     }
 
     /// Every page live, with what changed of it since the last take (its texels copied), and the pages let go since.
@@ -911,7 +1079,8 @@ mod tests {
             n += 1;
         }
         assert!(a.stats().skipped > 0, "the page filled");
-        a.finish_frame(&list, std::iter::empty(), [0; 2]);
+        let lacks = a.misses_since(0);
+        a.finish_frame(&list, std::iter::empty(), [lacks.as_slice()]);
         (first, n - 1)
     }
 
@@ -928,7 +1097,8 @@ mod tests {
         let mut list = DrawList::new();
         push_glyph(&mut list, a.glyph(&f, &[], false, 36, 300.0, 0.0).unwrap());
         assert!(a.glyph(&f, &[], false, skipped, 300.0, 0.0).is_none(), "still no room in this frame");
-        a.finish_frame(&list, std::iter::empty(), [0; 2]);
+        let lacks = a.misses_since(0);
+        a.finish_frame(&list, std::iter::empty(), [lacks.as_slice()]);
         assert!(a.repack_due());
         a.begin_frame();
         assert_eq!(a.repack(), vec![first.page], "the page let go");
@@ -945,33 +1115,146 @@ mod tests {
         assert_eq!(a.stats().glyphs, 2, "only what this frame drew");
     }
 
-    #[test]
-    fn a_short_list_repacks_when_glyphs_not_drawn_hold_the_room_it_lacks_though_less_than_a_share_of_the_pages() {
-        let f = libertinus();
-        let mut a = Atlas::with_pages(1, 1);
-        let (_, skipped) = full_page(&mut a, &f);
-        let need = a.missed_room()[0];
-        assert!(need > 0);
-        // (the next frame keeps the list short of that glyph, and draws its other glyphs but the last few: as few as
-        //  hold the room it lacks)
-        a.begin_frame();
-        let mut ids: Vec<u32> = (36..skipped).collect();
-        let mut free = 0;
-        while free < need {
-            // (an id with no pixels has no room)
-            if let Some(g) = a.glyph(&f, &[], false, ids.pop().unwrap(), 300.0, 0.0) {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let room = texels(g.size[0] as u32, g.size[1] as u32);
-                free += room;
-            }
-        }
-        assert!(free < u64::from(PAGE_SIZE * PAGE_SIZE) / REPACK_SHARE, "less than a share of the page");
+    /// A glyph of no font, `w` x `h` texels, put in as [`Atlas::glyph`] puts one (its texels left clear).
+    fn fake(a: &mut Atlas, n: u32, w: u32, h: u32) -> Option<GlyphQuad> {
+        let key = Key { blob: 0, index: 0, glyph: n, size: w << 16 | h, x: 0, bold: false, coords: 0 };
+        a.lookup(key, |a| {
+            let Some((pi, x, y)) = a.room(format::R8, w, h) else {
+                a.miss(key, format::R8, w, h);
+                return None;
+            };
+            let page = &mut a.pages[pi];
+            page.mark_dirty(x, y, x + w, y + h);
+            page.glyphs += 1;
+            page.area += texels(w, h);
+            Some(Entry { page: page.id, x, y, w, h, left: 0, top: 0, colour: false })
+        })
+    }
+
+    /// One page, two shelves of three 328 x 358 glyphs drawn (330 x 360 texels with the room round them: 34 texels
+    /// left at each shelf's end, 304 under them); then a frame that draws five of them, not the sixth: its list.
+    fn five_of_six(a: &mut Atlas) -> DrawList {
         let mut list = DrawList::new();
-        for g in ids.into_iter().filter_map(|id| a.glyph(&f, &[], false, id, 300.0, 0.0)) {
-            push_glyph(&mut list, g);
+        for n in 0..6 {
+            push_glyph(&mut list, fake(a, n, 328, 358).expect("room"));
         }
-        a.finish_frame(&list, std::iter::empty(), [need, 0]);
-        assert!(a.repack_due(), "the room the list lacks is there");
+        a.finish_frame(&list, std::iter::empty(), []);
+        assert!(!a.repack_due());
+        a.begin_frame();
+        assert!(a.repack().is_empty());
+        let mut list = DrawList::new();
+        for n in 0..5 {
+            push_glyph(&mut list, fake(a, n, 328, 358).expect("still there"));
+        }
+        list
+    }
+
+    #[test]
+    fn a_glyph_a_little_larger_than_one_not_drawn_repacks_when_a_new_page_holds_it_with_those_drawn() {
+        let mut a = Atlas::with_pages(1, 1);
+        let list = five_of_six(&mut a);
+        // (a glyph a texel wider and taller than the one not drawn: no shelf takes it, and that one holds less room than
+        //  it, and less than an eighth of the page)
+        assert!(fake(&mut a, 6, 329, 359).is_none(), "no room on the page");
+        assert!(texels(328, 358) < texels(329, 359));
+        assert!(texels(328, 358) < u64::from(PAGE_SIZE * PAGE_SIZE) / REPACK_SHARE);
+        let lacks = a.misses_since(0);
+        a.finish_frame(&list, std::iter::empty(), [lacks.as_slice()]);
+        assert!(a.repack_due(), "a new page holds the five and the larger glyph");
+        a.begin_frame();
+        assert_eq!(a.repack().len(), 1);
+        for n in 0..5 {
+            fake(&mut a, n, 328, 358).expect("packed again");
+        }
+        assert!(fake(&mut a, 6, 329, 359).is_some(), "on the second shelf, grown to its height");
+        assert_eq!(a.stats().skipped, 1);
+    }
+
+    #[test]
+    fn a_glyph_looked_up_twice_with_no_room_is_lacked_once() {
+        let mut a = Atlas::with_pages(1, 1);
+        let list = five_of_six(&mut a);
+        // (a glyph a little smaller than the one not drawn, twice in the frame: room for it once on a new page)
+        assert!(fake(&mut a, 7, 327, 357).is_none());
+        assert!(fake(&mut a, 7, 327, 357).is_none(), "no room later in the frame either");
+        assert_eq!(a.stats().skipped, 2);
+        let lacks = a.misses_since(0);
+        assert_eq!(lacks.len(), 1, "a list lacks it once");
+        // (and two lists that lack it)
+        a.finish_frame(&list, std::iter::empty(), [lacks.as_slice(), lacks.as_slice()]);
+        assert!(a.repack_due(), "a new page holds the five and the glyph, once");
+        a.begin_frame();
+        assert_eq!(a.repack().len(), 1);
+        for n in 0..5 {
+            fake(&mut a, n, 328, 358).expect("packed again");
+        }
+        assert!(fake(&mut a, 7, 327, 357).is_some());
+        assert!(fake(&mut a, 7, 327, 357).is_some(), "drawn twice");
+    }
+
+    #[test]
+    fn a_list_short_of_a_glyph_repacks_once_a_new_page_holds_it_though_the_glyph_is_not_looked_up_again() {
+        let mut a = Atlas::with_pages(1, 1);
+        let mut list = five_of_six(&mut a);
+        // (the sixth glyph drawn too, by another list: the larger glyph a list lacks fits on no new page with them)
+        push_glyph(&mut list, fake(&mut a, 5, 328, 358).unwrap());
+        assert!(fake(&mut a, 6, 329, 359).is_none());
+        let lacks = a.misses_since(0);
+        a.finish_frame(&list, std::iter::empty(), [lacks.as_slice()]);
+        assert!(!a.repack_due(), "the six drawn and the larger glyph do not fit on a page");
+        // (the other list gone: the next frame draws five, and the list short of the glyph is not painted again)
+        a.begin_frame();
+        assert!(a.repack().is_empty());
+        let mut list = DrawList::new();
+        for n in 0..5 {
+            push_glyph(&mut list, fake(&mut a, n, 328, 358).unwrap());
+        }
+        a.finish_frame(&list, std::iter::empty(), [lacks.as_slice()]);
+        assert!(a.repack_due(), "a new page holds the five and the glyph the list lacks");
+    }
+
+    #[test]
+    fn a_full_repack_whose_frame_still_lacks_a_glyph_brings_no_other_for_the_same_glyphs() {
+        // (the check packs a glyph lacked after those drawn; a repack paints in the lists' order, so its frame can still
+        //  lack it: then the same glyphs bring no repack again, after the cooldown too, until what is drawn or lacked
+        //  changes)
+        let mut a = Atlas::with_pages(1, 1);
+        let list = five_of_six(&mut a);
+        assert!(fake(&mut a, 6, 329, 359).is_none());
+        let lacked = a.misses_since(0);
+        a.finish_frame(&list, std::iter::empty(), [lacked.as_slice()]);
+        assert!(a.repack_due());
+        a.begin_frame();
+        assert_eq!(a.repack().len(), 1);
+        let mut list = DrawList::new();
+        for n in 0..5 {
+            push_glyph(&mut list, fake(&mut a, n, 328, 358).expect("packed again"));
+        }
+        // (its frame still lacks the glyph: a list not painted with it)
+        a.finish_frame(&list, std::iter::empty(), [lacked.as_slice()]);
+        for _ in 0..REPACK_GAP {
+            a.advance_tick();
+        }
+        assert!(!a.repack_due(), "a new page would hold them, but this repack did not");
+        a.begin_frame();
+        assert!(a.repack().is_empty());
+        let list = {
+            let mut l = DrawList::new();
+            for n in 0..5 {
+                push_glyph(&mut l, fake(&mut a, n, 328, 358).unwrap());
+            }
+            l
+        };
+        a.finish_frame(&list, std::iter::empty(), [lacked.as_slice()]);
+        assert!(!a.repack_due(), "the same glyphs: not checked again");
+        // (one glyph fewer drawn: checked again, and due)
+        a.begin_frame();
+        let mut list = DrawList::new();
+        for n in 0..4 {
+            push_glyph(&mut list, fake(&mut a, n, 328, 358).unwrap());
+        }
+        a.finish_frame(&list, std::iter::empty(), [lacked.as_slice()]);
+        assert!(a.repack_due(), "other glyphs drawn: checked again");
     }
 
     #[test]
@@ -983,7 +1266,8 @@ mod tests {
         let mut list = DrawList::new();
         push_glyph(&mut list, a.glyph(&f, &[], false, 36, 300.0, 0.0).unwrap());
         assert!(a.glyph(&f, &[], false, skipped, 300.0, 0.0).is_none());
-        a.finish_frame(&list, std::iter::empty(), [0; 2]);
+        let lacks = a.misses_since(0);
+        a.finish_frame(&list, std::iter::empty(), [lacks.as_slice()]);
         assert!(a.repack_due());
         // (an exit's list draws from the page: kept, the repack due again)
         a.begin_frame();

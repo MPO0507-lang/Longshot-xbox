@@ -4849,3 +4849,39 @@ fn text_changing_beside_a_list_the_atlas_cannot_hold_brings_no_repack_that_gives
     assert_eq!(u.core.atlas.stats().repacks, 0);
     assert!(atlas_tick(&mut u, 0.0).is_none(), "then idle");
 }
+
+#[test]
+fn a_glyph_a_list_draws_twice_and_has_no_room_for_is_lacked_once() {
+    // (root 1 keeps five of its six A's and draws a smaller one twice: the sixth, not drawn, holds room for one of it,
+    //  less than an eighth of the page; counted twice, the A lacked more room than that, and no repack came)
+    let mut u = atlas_ui(1);
+    u.commit(json!([["create", 1, "Canvas", {"style": 1}], ["mount", 1, "hud", null], atlas_letters(1, 0..6)]));
+    assert_eq!(glyph_quads(&atlas_tick(&mut u, 0.0).unwrap()), 6);
+    u.commit(json!([atlas_letters(1, (0..5).chain([6, 6]))]));
+    assert_eq!(glyph_quads(&atlas_tick(&mut u, 0.0).unwrap()), 5, "the new A has no room");
+    assert_eq!(u.core.atlas.stats().skipped, 2);
+    let recovered = atlas_tick(&mut u, 0.0).expect("the repack");
+    assert_eq!(glyph_quads(&recovered), 7, "the five A's, and the new one twice");
+    assert_eq!(u.core.atlas.stats().repacks, 1);
+    assert!(atlas_tick(&mut u, 0.0).is_none(), "then idle");
+}
+
+#[test]
+fn a_retry_queued_in_the_cooldown_is_dropped_once_no_list_lacks_room() {
+    // (the retry the cooldown holds back: root 1 then draws only an A on the page, so nothing lacks room, and the
+    //  cooldown's end brings no repack and no frame)
+    let mut u = atlas_ui(1);
+    u.commit(json!([["create", 1, "Canvas", {"style": 1}], ["mount", 1, "hud", null], atlas_letters(1, 0..6)]));
+    assert_eq!(glyph_quads(&atlas_tick(&mut u, 0.0).unwrap()), 6);
+    u.commit(json!([atlas_letters(1, std::iter::once(0).chain(6..12))]));
+    assert_eq!(glyph_quads(&atlas_tick(&mut u, 0.0).unwrap()), 1, "the old sizes hold the page");
+    assert_eq!(glyph_quads(&atlas_tick(&mut u, 0.0).unwrap()), 6, "the repack still has one glyph too many");
+    u.commit(json!([atlas_letters(1, [0, 11])]));
+    assert_eq!(glyph_quads(&atlas_tick(&mut u, 0.0).unwrap()), 1, "the retry is queued during cooldown");
+    u.commit(json!([atlas_letters(1, [0])]));
+    assert_eq!(glyph_quads(&atlas_tick(&mut u, 0.0).unwrap()), 1, "an A on the page: nothing lacks room");
+    for _ in 0..2 * crate::atlas::REPACK_GAP {
+        assert!(atlas_tick(&mut u, 0.0).is_none(), "no repack, no frame");
+    }
+    assert_eq!(u.core.atlas.stats().repacks, 1);
+}
