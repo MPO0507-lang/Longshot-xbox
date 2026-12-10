@@ -110,10 +110,16 @@ fn resolve_with(reader: &dyn ContentReader) -> Result<Resolved, String> {
             Err((_, why)) => Err(why),
         };
         match rows {
-            Ok(rows) => {
-                let ids = rows.iter().filter_map(|r| u64::from_str_radix(r["id"].as_str()?, 16).ok()).collect();
-                placements.insert((map.clone(), actor.clone()), ids);
-            }
+            // (a rank counts every placement: one without an id left out would move the next ones up a rank, onto
+            // another chest or key, so the actor's placements are kept only when every one has its id)
+            Ok(rows) => match rows.iter().map(|r| u64::from_str_radix(r["id"].as_str()?, 16).ok()).collect() {
+                Some(ids) => {
+                    placements.insert((map.clone(), actor.clone()), ids);
+                }
+                None => host_sys::log::warn(&format!(
+                    "mods: longshot/progress: map {map}'s {actor}: a placement without an id, none of them ranked"
+                )),
+            },
             Err(why) => host_sys::log::warn(&format!("mods: longshot/progress: map {map}'s {actor}: {why}")),
         }
     }
@@ -546,6 +552,33 @@ mod tests {
         assert!(!poe.placements.is_empty());
         assert!(fall.placements.is_empty() && !fall.can_mark(), "its map not read: never done, never marked");
         assert_eq!(r.c.items.len(), expected.items.len());
+    }
+
+    /// A placement the reader gives without an id leaves its map and actor out whole, as an unreadable layer does: the
+    /// next ones moved up a rank would name another chest. Made-up ids.
+    #[test]
+    fn a_placement_without_an_id_leaves_its_actor_unranked() {
+        struct Gap(progress::Placements);
+        impl ContentReader for Gap {
+            fn read(&self, job: &ReadJob) -> Result<Option<String>, (ErrorClass, String)> {
+                let ReadJob::Placements { map, actor: Some(actor), .. } = job else { return Ok(None) };
+                let mut rows: Vec<_> = self.0[&(map.clone(), actor.clone())]
+                    .iter()
+                    .map(|k| serde_json::json!({ "id": format!("{k:016x}"), "actor": actor }))
+                    .collect();
+                // (the first placement's id unreadable)
+                if let Some(first) = rows.first_mut() {
+                    first["id"] = serde_json::Value::Null;
+                }
+                Ok(Some(serde_json::Value::Array(rows).to_string()))
+            }
+        }
+        let r = resolve_with(&Gap(progress::test_placements(progress::SOURCE))).expect("resolved");
+        assert!(
+            r.c.items.iter().all(|l| l.placements.is_empty()),
+            "no placement ranked past one without an id: {:?}",
+            r.c.items.iter().find(|l| !l.placements.is_empty()).map(|l| &l.id)
+        );
     }
 
     #[test]
