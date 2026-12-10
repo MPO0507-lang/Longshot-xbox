@@ -19,6 +19,8 @@
 //! without the kernel for its next seven calls ([`again`]), so a decline that stays with a model costs its kernel's
 //! work once in eight calls.
 
+#[cfg(not(any(test, feature = "fake")))]
+use core::cell::UnsafeCell;
 use core::cell::{Cell, RefCell};
 use core::ffi::{c_int, c_void};
 use core::mem::MaybeUninit;
@@ -335,8 +337,11 @@ pub(crate) fn forget_declined() {
 
 thread_local! {
     static ANSWER: RefCell<Answer> = RefCell::new(Answer::new());
+    #[cfg(not(any(test, feature = "fake")))]
+    static PLAIN_ANSWER: UnsafeCell<Answer> = UnsafeCell::new(Answer::new());
     static INSIDE: Cell<bool> = const { Cell::new(false) };
     /// Whether the kernel is running on this thread (its views are served only then).
+    #[cfg(any(test, feature = "fake"))]
     static RUNNING: Cell<bool> = const { Cell::new(false) };
     /// The ranges the last call's kernel viewed (the proof's and the tests' look at the pages the hook read).
     #[cfg(any(test, feature = "fake"))]
@@ -346,7 +351,11 @@ thread_local! {
 /// The kernel's `view`: the host pointer of the guest bytes `[a, a + n)` themselves, to read (in the window, outside
 /// the routine's stack frames), or null (the kernel declines). The kernel's page-touch contract applies to each view.
 extern "C" fn view(a: u64, n: u64) -> *const c_void {
-    if n == 0 || !RUNNING.get() {
+    if n == 0 {
+        return core::ptr::null();
+    }
+    #[cfg(any(test, feature = "fake"))]
+    if !RUNNING.get() {
         return core::ptr::null();
     }
     let Some(p) = crate::guest(a, n) else { return core::ptr::null() };
@@ -405,10 +414,12 @@ impl<const MEMOIZE: bool> Whole for Pass<MEMOIZE> {
             store: s.store.as_mut_ptr().cast(),
             runs: s.runs.as_mut_ptr(),
         };
+        #[cfg(any(test, feature = "fake"))]
         RUNNING.set(true);
         let (mut listed, mut why): (u32, c_int) = (0, 0);
         // (at the float control its proof had: native_hook::fp. The guard may leave sticky flags.)
         let done = native_hook::fp::at_default(|| kernel()(&call, &mut listed, &mut why));
+        #[cfg(any(test, feature = "fake"))]
         RUNNING.set(false);
         // (the whole list checked here, while the routine's frame is set: nothing is stored yet)
         let accepted = done != 0 && s.accept(listed);
@@ -597,7 +608,15 @@ pub(crate) fn in_reference(c: &Ctx) -> bool {
 
 /// A nonzero answer skips the translated primary part.
 pub(crate) fn on_pass(cx: &mut SiteCx<'_, '_>) -> i32 {
-    plain_result(whole::plain::<Pass<true>>(cx))
+    #[cfg(any(test, feature = "fake"))]
+    let result = whole::plain::<Pass<true>>(cx);
+    #[cfg(not(any(test, feature = "fake")))]
+    let result = PLAIN_ANSWER.with(|answer| {
+        // SAFETY: this worker exclusively owns its buffer. This callback never runs guest code or yields.
+        // The kernel's only callback, view, reads the guest window and frame bounds without borrowing the buffer.
+        whole::plain_into::<Pass<true>>(cx, unsafe { &mut *answer.get() })
+    });
+    plain_result(result)
 }
 
 /// Installed when the run's A/B plan can switch off this pass.

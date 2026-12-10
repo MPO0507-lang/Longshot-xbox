@@ -162,11 +162,14 @@ pub(crate) fn hook<W: Whole>(cx: &mut SiteCx<'_, '_>) -> i32 {
 
 /// Stage and publish a plain answer in the context owned by this callback.
 pub(crate) fn plain<W: Whole>(cx: &mut SiteCx<'_, '_>) -> Result<(), Reason> {
+    W::staged().with_borrow_mut(|s| plain_into::<W>(cx, s))
+}
+
+/// Stage and publish an answer using storage already reserved for this invocation.
+pub(crate) fn plain_into<W: Whole>(cx: &mut SiteCx<'_, '_>, s: &mut W::Staged) -> Result<(), Reason> {
     let c = crate::ctx(cx);
-    W::staged().with_borrow_mut(|s| {
-        // SAFETY: the running hook's context; read while nothing writes it.
-        answer::<W>(unsafe { &*c }, s).map(|()| store::<W>(s, c))
-    })
+    // SAFETY: the running hook's context; read while nothing writes it.
+    answer::<W>(unsafe { &*c }, s).map(|()| store::<W>(s, c))
 }
 
 /// Check mode's expected bytes: each destination's entry bytes with the answer's writes laid over them in order; and
