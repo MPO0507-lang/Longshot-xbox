@@ -1,10 +1,28 @@
 //! What host/nn_os_sync.c calls (host/nn_os_sync_native.h declares these): one function a nn::os call, each given the
 //! guest address of the object and, where the kind has an owner, the calling thread (its `HosThread`'s address).
 //! The host has run its virtual cores' checkpoint before each, and tells its multi-wait of a change after.
+//!
+//! # The calling thread (`me`)
+//!
+//! A function that takes `me` is `unsafe`, with one rule: `me` is the host's name for the calling thread, the address
+//! of its `HosThread`, or 0 for a thread that has none: one name a thread, for as long as the thread lives. A mutex or
+//! a reader/writer lock keeps it as its owner and tells its owner by it (two threads under one name hold a lock
+//! together), and a mutex's owner goes back to the host as a thread, in the log line of a lock that has waited 10 s
+//! (`hos_sync_native_stuck`). The host names it there only when it is one of its live threads' (host/hos_thread.c,
+//! hos_thread_name_live): nothing is read through a number that is not, here or there. (The crate's tests are their
+//! own host: their names are small numbers, and their stand-in for that line reads none.)
+//!
+//! # A mutex's guest word (`word`, `hint`)
+//!
+//! A mutex's number is kept in its guest `MutexType`, guest memory: the host reads it and writes it, with the atomic
+//! accesses host/nn_os_sync.c's obj_by_word makes, and this crate never does. Other host threads copy guest pages as
+//! plain bytes while the game runs (the GPU mirror's capture of a page marked written), which a Rust atomic made over
+//! those bytes would not allow. LockMutex and UnlockMutex are given `hint`, the number the host read in the word just
+//! before the call, and `word`, the word's address or null, which is only ever handed back to the host with the
+//! number to store (`hos_sync_native_store_word`).
 
 use crate::prim;
 use crate::table::{self, Kind};
-use std::sync::atomic::AtomicU32;
 
 /// The host's switches for the run ([`crate::NO_HANDOFF`] ...), before the first object is made.
 #[unsafe(no_mangle)]
@@ -27,50 +45,47 @@ pub extern "C" fn hos_sync_drop(key: u64) {
     table::kill(key);
 }
 
-/// The guest word a mutex's number is kept in, when the host could reach it.
-///
-/// # Safety
-/// `word` is null, or a 4-byte aligned `uint32_t` in committed guest memory that stays so for the call.
-unsafe fn guest_word<'a>(word: *mut u32) -> Option<&'a AtomicU32> {
-    // SAFETY: not null, aligned and readable and writable for the call (the caller's contract); the game's threads
-    // read and write guest memory at any time, so it is only ever touched as an atomic.
-    (!word.is_null()).then(|| unsafe { AtomicU32::from_ptr(word) })
-}
-
 /// LockMutex: recursive for `me`; 1 when the first attempt found the mutex owned by another thread. `word`: the
-/// mutex's guest word, or null; `mode`: `HOS_MUTEX_GUEST_ID`'s, 1 (the lookup cache before the word) or 2 (the word
-/// first). A number stored in the word is told to the host at once (`hos_sync_native_wrote`), before any wait. `lr`
-/// is the guest caller, for the scheduling trace.
+/// mutex's guest word, or null; `hint`: the number the host read in it (anything with a null `word`); `mode`:
+/// `HOS_MUTEX_GUEST_ID`'s, 1 (the lookup cache before `hint`) or 2 (`hint` first). The host is asked to store the
+/// mutex's number in the word where `hint` is not it (`hos_sync_native_store_word`), at once, before any wait. `lr` is
+/// the guest caller, for the scheduling trace.
 ///
 /// # Safety
-/// `word` is null, or a 4-byte aligned `uint32_t` in committed guest memory that stays so for the call.
+/// `word` is null, or a pointer the host's `hos_sync_native_store_word` may be given back during the call (the
+/// [module](self)'s word: it is not read or written here). `me` is the calling thread's (the [module](self)'s rule).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_sync_mutex_lock(key: u64, word: *mut u32, mode: i32, me: u64, lr: u64) -> i32 {
-    // SAFETY: the caller's contract is this function's.
-    let m = table::mutex(key, unsafe { guest_word(word) }, mode == 1);
+pub unsafe extern "C" fn hos_sync_mutex_lock(key: u64, word: *mut u32, hint: u32, mode: i32, me: u64, lr: u64) -> i32 {
+    let m = table::mutex(key, word, hint, mode == 1);
     i32::from(prim::mutex_lock(m, me, lr))
 }
 
-/// UnlockMutex; `word` and `mode` as [`hos_sync_mutex_lock`]'s.
+/// UnlockMutex; `word`, `hint` and `mode` as [`hos_sync_mutex_lock`]'s.
 ///
 /// # Safety
-/// `word` is null, or a 4-byte aligned `uint32_t` in committed guest memory that stays so for the call.
+/// `word` is null, or a pointer the host's `hos_sync_native_store_word` may be given back during the call (the
+/// [module](self)'s word: it is not read or written here). `me` is the calling thread's (the [module](self)'s rule).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hos_sync_mutex_unlock(key: u64, word: *mut u32, mode: i32, me: u64) {
-    // SAFETY: the caller's contract is this function's.
-    let m = table::mutex(key, unsafe { guest_word(word) }, mode == 1);
+pub unsafe extern "C" fn hos_sync_mutex_unlock(key: u64, word: *mut u32, hint: u32, mode: i32, me: u64) {
+    let m = table::mutex(key, word, hint, mode == 1);
     prim::mutex_unlock(m, me);
 }
 
 /// TryLockMutex: 1 when `me` has it.
+///
+/// # Safety
+/// `me` is the calling thread's (the [module](self)'s rule).
 #[unsafe(no_mangle)]
-pub extern "C" fn hos_sync_mutex_try_lock(key: u64, me: u64) -> i32 {
+pub unsafe extern "C" fn hos_sync_mutex_try_lock(key: u64, me: u64) -> i32 {
     i32::from(prim::mutex_try_lock(table::obj(key, Kind::Mutex), me))
 }
 
 /// IsMutexLockedByCurrentThread.
+///
+/// # Safety
+/// `me` is the calling thread's (the [module](self)'s rule).
 #[unsafe(no_mangle)]
-pub extern "C" fn hos_sync_mutex_held(key: u64, me: u64) -> i32 {
+pub unsafe extern "C" fn hos_sync_mutex_held(key: u64, me: u64) -> i32 {
     i32::from(prim::mutex_held(table::obj(key, Kind::Mutex), me))
 }
 
@@ -88,9 +103,12 @@ pub extern "C" fn hos_sync_cv_broadcast(key: u64) {
 
 /// WaitConditionVariable (`timeout_ns` under 0) and TimedWaitConditionVariable with the mutex at `mutex`, which `me`
 /// holds: 0 when the time ran out with no signal, else 1.
+///
+/// # Safety
+/// `me` is the calling thread's (the [module](self)'s rule).
 #[unsafe(no_mangle)]
-pub extern "C" fn hos_sync_cv_wait(key: u64, mutex: u64, me: u64, timeout_ns: i64) -> i32 {
-    i32::from(prim::cv_wait(table::obj(key, Kind::Cond), table::obj(mutex, Kind::Mutex), me, timeout_ns))
+pub unsafe extern "C" fn hos_sync_cv_wait(key: u64, mutex: u64, me: u64, timeout_ns: i64) -> i32 {
+    i32::from(prim::cv_wait(table::obj(key, Kind::Cond), key, table::obj(mutex, Kind::Mutex), me, timeout_ns))
 }
 
 /// InitializeEvent and the like: `key`'s event as new.
@@ -154,8 +172,11 @@ pub extern "C" fn hos_sync_sema_ready(key: u64) -> i32 {
 }
 
 /// AcquireReadLock, and TryAcquireReadLock with `try_only`: 1 when `me` has it.
+///
+/// # Safety
+/// `me` is the calling thread's (the [module](self)'s rule).
 #[unsafe(no_mangle)]
-pub extern "C" fn hos_sync_rw_read(key: u64, me: u64, try_only: i32) -> i32 {
+pub unsafe extern "C" fn hos_sync_rw_read(key: u64, me: u64, try_only: i32) -> i32 {
     i32::from(prim::rw_read(table::obj(key, Kind::RwLock), me, try_only != 0))
 }
 
@@ -166,19 +187,28 @@ pub extern "C" fn hos_sync_rw_unread(key: u64) {
 }
 
 /// AcquireWriteLock, and TryAcquireWriteLock with `try_only`: 1 when `me` has it.
+///
+/// # Safety
+/// `me` is the calling thread's (the [module](self)'s rule).
 #[unsafe(no_mangle)]
-pub extern "C" fn hos_sync_rw_write(key: u64, me: u64, try_only: i32) -> i32 {
+pub unsafe extern "C" fn hos_sync_rw_write(key: u64, me: u64, try_only: i32) -> i32 {
     i32::from(prim::rw_write(table::obj(key, Kind::RwLock), me, try_only != 0))
 }
 
 /// ReleaseWriteLock.
+///
+/// # Safety
+/// `me` is the calling thread's (the [module](self)'s rule).
 #[unsafe(no_mangle)]
-pub extern "C" fn hos_sync_rw_unwrite(key: u64, me: u64) {
+pub unsafe extern "C" fn hos_sync_rw_unwrite(key: u64, me: u64) {
     prim::rw_unwrite(table::obj(key, Kind::RwLock), me);
 }
 
 /// IsWriteLockHeldByCurrentThread.
+///
+/// # Safety
+/// `me` is the calling thread's (the [module](self)'s rule).
 #[unsafe(no_mangle)]
-pub extern "C" fn hos_sync_rw_write_held(key: u64, me: u64) -> i32 {
+pub unsafe extern "C" fn hos_sync_rw_write_held(key: u64, me: u64) -> i32 {
     i32::from(prim::rw_write_held(table::obj(key, Kind::RwLock), me))
 }

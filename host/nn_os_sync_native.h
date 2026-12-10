@@ -13,10 +13,13 @@
    The two ways never share an object: the switch is read once, before the first object is made, and each kind lives
    on one side for the whole run. Message queues, timers and multi-wait stay here either way: WaitAny is one loop
    (wait_any), which reads an event or a semaphore a holder watches from the side that has it (holder_ready), and a
-   signal there pokes WaitAny as one here does (nat_poke).
+   signal there pokes WaitAny as one here does (nat_poke). An address is one object's all the same, as in main's one
+   table: one of this file's kinds made or finalized at an address ends the native object there (obj_lookup, drop),
+   and a native object made or finalized at an address ends this file's object there (hos_sync_native_drop_c).
 
-   =0 (or false, off, no): every function runs as written in nn_os_sync.c. So do a Tracy build and the browser's, and a
-   run that turns on one of the diagnostics that print from inside this file's own waits (native_sync_kept_for names
+   =0 (or false, off, no): every function runs as written in nn_os_sync.c. So do a Tracy build and the browser's (which
+   say so in the log, once: native_sync_not_built_said), and a run that turns on one of the diagnostics that print
+   from inside this file's own waits (native_sync_kept_for names
    them, each by the rule its own code reads it with: one set to 0 or off is off, and keeps nothing): what they log is
    this file's objects. HOS_CHAIN, the virtual cores and the 10 s mutex line are the same both ways. */
 #ifndef NN_OS_SYNC_NATIVE_H
@@ -25,15 +28,18 @@
 #if !defined(__EMSCRIPTEN__) && !defined(TRACY_ENABLE)
 #define NATIVE_SYNC_BUILT 1
 
-/* ---- game/crates/hos-sync/src/ffi.rs: one function a nn::os call; key the guest address, me the calling thread ---- */
+/* ---- game/crates/hos-sync/src/ffi.rs: one function a nn::os call; key the guest address, me the calling thread:
+   hos_self() as a number (nat_self), 0 for a thread with none. The Rust keeps it as a lock's owner and never reads
+   through it ---- */
 enum { HOS_SYNC_NO_HANDOFF = 1, HOS_SYNC_SIGNAL_ALWAYS = 2, HOS_SYNC_SPIN_ALWAYS = 4, HOS_SYNC_KEEP_DEAD = 8 };   /* (configure's flags) */
 void hos_sync_configure(uint32_t flags);
 void hos_sync_init(uint64_t key, uint32_t kind);
 void hos_sync_drop(uint64_t key);
-/* (word: the mutex's guest word or NULL; mode: HOS_MUTEX_GUEST_ID's, 1 the lookup cache before the word, 2 the word
-   first. lock: 1 when its first attempt found the mutex owned by another thread) */
-int32_t hos_sync_mutex_lock(uint64_t key, uint32_t *word, int32_t mode, uint64_t me, uint64_t lr);
-void hos_sync_mutex_unlock(uint64_t key, uint32_t *word, int32_t mode, uint64_t me);
+/* (word: the mutex's guest word or NULL, which the Rust never reads or writes: it comes back in
+   hos_sync_native_store_word; hint: the number this side read in it just before; mode: HOS_MUTEX_GUEST_ID's, 1 the lookup
+   cache before the hint, 2 the hint first. lock: 1 when its first attempt found the mutex owned by another thread) */
+int32_t hos_sync_mutex_lock(uint64_t key, uint32_t *word, uint32_t hint, int32_t mode, uint64_t me, uint64_t lr);
+void hos_sync_mutex_unlock(uint64_t key, uint32_t *word, uint32_t hint, int32_t mode, uint64_t me);
 int32_t hos_sync_mutex_try_lock(uint64_t key, uint64_t me);
 int32_t hos_sync_mutex_held(uint64_t key, uint64_t me);
 void hos_sync_cv_signal(uint64_t key);
@@ -54,10 +60,13 @@ void hos_sync_rw_unread(uint64_t key);
 int32_t hos_sync_rw_write(uint64_t key, uint64_t me, int32_t try_only);
 void hos_sync_rw_unwrite(uint64_t key, uint64_t me);
 int32_t hos_sync_rw_write_held(uint64_t key, uint64_t me);
-/* (what the Rust asks back, nn_os_sync_native_hle.h: the log line of a mutex wait of over 10 s, and the page mark of a
-   mutex's guest word it has just written, made before it waits for the mutex) */
+/* (what the Rust asks back, nn_os_sync_native_hle.h: the log line of a mutex wait of over 10 s, its owner a number to
+   look up among the live threads; a mutex's number stored in its guest word and the page marked, before it waits for
+   the mutex; and this file's own object of an address ended, when it has made an object there. The native Finalizes
+   call the last too) */
 void hos_sync_native_stuck(uint64_t key, uint64_t owner, uint32_t waiters);
-void hos_sync_native_wrote(uint32_t *word);
+void hos_sync_native_store_word(uint32_t *word, uint32_t id);
+void hos_sync_native_drop_c(uint64_t key);
 
 /* ---- the switch, read once through an atomic word (as obj_cache_mode): -1 not read yet, then 0 or 1 ---------------- */
 static int native_sync_mode = -1;
@@ -92,17 +101,20 @@ static __attribute__((noinline, cold)) int native_sync_first(void) {
                            (env_on("HOS_CV_SIGNAL_ALWAYS") ? HOS_SYNC_SIGNAL_ALWAYS : 0) |
                            (env_on("HOS_SPIN_ALWAYS") ? HOS_SYNC_SPIN_ALWAYS : 0) |
                            (env_on("HOS_KEEP_DEAD_OBJECTS") ? HOS_SYNC_KEEP_DEAD : 0));
-    /* (two first calls at once both read the same environment and configure the same; one of them logs) */
+    /* (two first calls at once both read the same environment and configure the same; one of them logs. The mode is
+       stored with release, after the configure, and read with acquire: a thread that reads the native objects on has
+       the switches they were configured with, hos-sync's CONFIG, a plain store before this one)
+       The one line of every run, on or off, by the switch or by a diagnostic: "sync: native objects on" or "off" with
+       the value the run went by, so a log says which side's objects it ran on */
     int unread = -1;
-    if (__atomic_compare_exchange_n(&native_sync_mode, &unread, on, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
-        if (kept_for) hos_log("sync: HOS_NATIVE_SYNC_FAST off for this run: %s is on", kept_for);
-        else hos_log("sync: mutexes, condition variables, events, semaphores and reader/writer locks %s (HOS_NATIVE_SYNC_FAST=%d)",
-                     on ? "on the native objects" : "on nn_os_sync.c's own", on);
-    }
+    if (__atomic_compare_exchange_n(&native_sync_mode, &unread, on, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+        hos_log("sync: native objects %s (HOS_NATIVE_SYNC_FAST=%d%s%s): mutexes, condition variables, events, semaphores "
+                "and reader/writer locks are %s", on ? "on" : "off", on, kept_for ? ", kept off by " : "",
+                kept_for ? kept_for : "", on ? "game/crates/hos-sync's" : "nn_os_sync.c's own");
     return on;
 }
 static inline int native_sync(void) {
-    const int m = __atomic_load_n(&native_sync_mode, __ATOMIC_RELAXED);
+    const int m = __atomic_load_n(&native_sync_mode, __ATOMIC_ACQUIRE);
     return __builtin_expect(m >= 0, 1) ? m : native_sync_first();
 }
 
@@ -218,5 +230,19 @@ static void c_hos_system_event_clear(uint64_t key);
 #define native_sync() 0
 #define hos_sync_event_peek(key) 0
 #define hos_sync_sema_ready(key) 0
+/* The one line of every run (native_sync_first's, in a build that has the native objects) for a build that has none,
+   where HOS_NATIVE_SYNC_FAST is not read: a log says which side's objects it ran on all the same. Said once, by the
+   run's first Initialize (fresh, nn_os_sync.c: under no lock, and on no lookup's path) */
+#ifdef __EMSCRIPTEN__
+#define NATIVE_SYNC_NOT_BUILT_FOR "__EMSCRIPTEN__"
+#else
+#define NATIVE_SYNC_NOT_BUILT_FOR "TRACY_ENABLE"
+#endif
+static void native_sync_not_built_said(void) {
+    static int said;
+    if (__atomic_load_n(&said, __ATOMIC_RELAXED) || __atomic_exchange_n(&said, 1, __ATOMIC_RELAXED)) return;
+    hos_log("sync: native objects off (built with " NATIVE_SYNC_NOT_BUILT_FOR ", HOS_NATIVE_SYNC_FAST is not read): mutexes, "
+            "condition variables, events, semaphores and reader/writer locks are nn_os_sync.c's own");
+}
 #endif
 #endif

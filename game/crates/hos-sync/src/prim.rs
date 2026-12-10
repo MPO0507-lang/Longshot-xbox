@@ -7,12 +7,13 @@
 //! until the sleeper sleeps) to wake it, or the sleeper's second look sees the change.
 
 use crate::hooks::{self, Chain};
-use crate::table::{Obj, Slow, lock, slot};
+use crate::table::{Kind, Obj, Slow, lock};
 use std::sync::MutexGuard;
-use std::sync::atomic::Ordering::{Relaxed, SeqCst};
+use std::sync::atomic::Ordering::{Relaxed, Release, SeqCst};
 use std::time::{Duration, Instant};
 
-/// A thread, as the host names it (its `HosThread`'s address); 0 is no thread.
+/// A thread, as the host names it (its `HosThread`'s address); 0 is no thread. Kept as an owner and compared, never
+/// read as an address here: [`crate::ffi`] says what the host gives, and [`hooks::stuck`] what it gets back.
 pub(crate) type Thread = u64;
 
 /// A sleep on `o`'s condition variable, `o`'s lock held (hos_cv_sleep): the virtual core given up for it; after it
@@ -207,9 +208,9 @@ fn cv_reserve(s: &mut Slow) {
     if crate::config(crate::NO_HANDOFF) || s.mixed || s.owed >= s.owed_mutex.len() || s.waiters_in as usize <= s.owed {
         return;
     }
-    let Some(m) = slot(s.mutex) else { return };
+    let Some(m) = s.mutex else { return };
     s.owed_generation[s.owed] = s.generation;
-    s.owed_mutex[s.owed] = s.mutex;
+    s.owed_mutex[s.owed] = Some(m);
     s.owed += 1;
     m.reserved.fetch_add(1, SeqCst);
 }
@@ -242,17 +243,11 @@ pub(crate) fn cv_broadcast(cv: &Obj) {
 }
 
 /// (a waiter out, the lock held: cv_leave) Whether a signal reserved its mutex `m` for it: of the reservations made at
-/// its generation or later (it was in when they were made), the oldest. A waiter of an earlier life (the condition
-/// variable was made again under it) takes none and counts itself out of nothing, and wakes the others while a
-/// reservation is owed: the wake it came out at may have been one of theirs. A reservation made on another mutex is
-/// given back.
-fn cv_leave(cv: &Obj, s: &mut Slow, m: &Obj, generation: u64, life: u32) -> bool {
-    if cv.life.load(Relaxed) != life {
-        if s.owed > 0 {
-            cv.cv.notify_all();
-        }
-        return false;
-    }
+/// its generation or later (it was in when they were made), the oldest. A reservation made on another mutex is given
+/// back. (host/nn_os_sync.c's waiter of an earlier life, the condition variable made again under it, has no like
+/// here: the memory is not made again with a waiter in, [`crate::table`], and the waiters of one that dies are woken
+/// and come out this way.)
+fn cv_leave(cv: &Obj, s: &mut Slow, m: &Obj, generation: u64) -> bool {
     s.waiters_in = s.waiters_in.wrapping_sub(1);
     cv.cv_waiting.fetch_sub(1, SeqCst);
     let Some(k) = (0..s.owed).filter(|&i| s.owed_generation[i] >= generation).min_by_key(|&i| s.owed_generation[i])
@@ -263,38 +258,44 @@ fn cv_leave(cv: &Obj, s: &mut Slow, m: &Obj, generation: u64, life: u32) -> bool
     s.owed -= 1;
     s.owed_mutex[k] = s.owed_mutex[s.owed];
     s.owed_generation[k] = s.owed_generation[s.owed];
-    if reserved == m.id() {
+    let Some(reserved) = reserved else { return false };
+    if std::ptr::eq(reserved, m) {
         return true;
     }
-    if let Some(other) = slot(reserved) {
-        other.reserved.fetch_sub(1, SeqCst);
-    }
+    reserved.reserved.fetch_sub(1, SeqCst);
     false
 }
 
 /// WaitConditionVariable (`timeout_ns` under 0) and TimedWaitConditionVariable: `false` when the time ran out with
 /// no signal. The mutex is given back whatever its count while the condition variable's lock is held (a signal cannot
-/// slip in between), and taken again with that count.
-pub(crate) fn cv_wait(cv: &Obj, m: &Obj, me: Thread, timeout_ns: i64) -> bool {
+/// slip in between), and taken again with that count. `key` is the guest address `cv` was looked up at.
+pub(crate) fn cv_wait(cv: &Obj, key: u64, m: &'static Obj, me: Thread, timeout_ns: i64) -> bool {
     let end = if timeout_ns < 0 { None } else { deadline(timeout_ns) };
     let timed = timeout_ns >= 0;
     cv.cv_waiting.fetch_add(1, SeqCst);
     let mut g = lock(&cv.lk);
+    // (finalized, or its address made again, since the caller looked it up: nothing will signal it. Or its memory
+    // given to another address before the caller was counted in, a condition variable there now: that one's signals
+    // are not this wait's. A spurious wake-up, the mutex kept: the game looks at its condition and waits again, at the
+    // address's object as it is then)
+    if !cv.is(key, Kind::Cond) {
+        cv.cv_waiting.fetch_sub(1, SeqCst);
+        return true;
+    }
     let generation = g.generation;
-    let life = cv.life.load(Relaxed);
     // (cv_enter: its waiters wait with one mutex, or a signal reserves none)
     if g.waiters_in == 0 {
         g.mixed = false;
-    } else if g.mutex != m.id() {
+    } else if !g.mutex.is_some_and(|with| std::ptr::eq(with, m)) {
         g.mixed = true;
     }
-    g.mutex = m.id();
+    g.mutex = Some(m);
     g.waiters_in += 1;
     let count = mutex_release_all(m);
     hooks::chain(Chain::Wait, cv.key(), 0);
     let mut signaled = true;
-    // (a waiter from an earlier life comes out at its next wake)
-    while g.generation == generation && cv.life.load(Relaxed) == life {
+    // (the object's death moves the generation too: the table's bury)
+    while g.generation == generation {
         let left = match end {
             Some(end) if timed => {
                 let left = end.saturating_duration_since(Instant::now());
@@ -312,7 +313,7 @@ pub(crate) fn cv_wait(cv: &Obj, m: &Obj, me: Thread, timeout_ns: i64) -> bool {
             break;
         }
     }
-    let owed = cv_leave(cv, &mut g, m, generation, life);
+    let owed = cv_leave(cv, &mut g, m, generation);
     drop(g);
     hooks::chain(Chain::Woke, cv.key(), 0);
     mutex_lock_owed(m, me, owed);
@@ -351,9 +352,9 @@ pub(crate) fn event_signal(e: &Obj) -> bool {
     true
 }
 
-/// ClearEvent.
+/// ClearEvent. (No waiter is read after it, so it is no half of a wait's pair: a release store.)
 pub(crate) fn event_clear(e: &Obj) {
-    e.state.store(0, SeqCst);
+    e.state.store(0, Release);
 }
 
 /// WaitEvent (`timeout_ns` 0), TimedWaitEvent (over 0) and TryWaitEvent (`try_only`): whether it was ready.
@@ -411,13 +412,16 @@ pub(crate) fn sema_acquire(s: &Obj) {
     }
     hooks::chain(Chain::Wait, s.key(), 0);
     spin(s, || s.state.load(Relaxed) > 0);
-    let mut g = lock(&s.lk);
-    s.waiters.fetch_add(1, SeqCst);
-    while !sema_take(s) {
-        g = sleep(s, g, None);
+    // (what the spin saw is taken here, as a mutex's and an event's: with no lock, and no sleeper counted in for
+    // every release meanwhile to take the lock and wake)
+    if !sema_take(s) {
+        let mut g = lock(&s.lk);
+        s.waiters.fetch_add(1, SeqCst);
+        while !sema_take(s) {
+            g = sleep(s, g, None);
+        }
+        s.waiters.fetch_sub(1, SeqCst);
     }
-    s.waiters.fetch_sub(1, SeqCst);
-    drop(g);
     hooks::chain(Chain::Woke, s.key(), 0);
 }
 
@@ -470,8 +474,9 @@ pub(crate) fn sema_release(s: &Obj, n: i32) {
 // the word from 0: no readers and no writer, checked and claimed at once. So a writer that cannot have the lock never
 // shows in it, and a reader is turned away only by a writer that holds it, as under host/nn_os_sync.c's lock. `owner`
 // names the writer for its own relocks and reads: set after the word is taken, cleared before it is given back, and
-// only ever compared with the calling thread. Readers keep coming in while a writer waits, as in the C, so a thread
-// that takes a read lock it already holds is never stopped behind a writer.
+// only ever compared with the calling thread, which reads its own stores whatever their order: relaxed ones (the word's
+// own compare-and-swaps order two writers' stores). Readers keep coming in while a writer waits, as in the C, so a
+// thread that takes a read lock it already holds is never stopped behind a writer.
 
 /// (`state`'s sign bit) A writer holds it.
 const RW_WRITER: i32 = i32::MIN;
@@ -494,17 +499,18 @@ fn rw_write_take(l: &Obj, me: Thread) -> bool {
         return false;
     }
     l.count.store(1, Relaxed);
-    l.owner.store(me, SeqCst);
+    l.owner.store(me, Relaxed);
     true
 }
 
-/// (an attempt failed) Asleep until a release lets `take` through.
+/// (an attempt failed) Asleep until a release lets `take` through. With no end of its own: every release changes the
+/// word and then reads `waiters` (rw_wake), and this counts itself in and then tries the word, under the lock, so one
+/// of the two sees the other (the file's first lines).
 fn rw_wait(l: &Obj, take: impl Fn() -> bool) {
     let mut g = lock(&l.lk);
     l.waiters.fetch_add(1, SeqCst);
     while !take() {
-        // (in steps of 2 s all the same, as a mutex's sleep)
-        g = sleep(l, g, Some(Duration::from_secs(2)));
+        g = sleep(l, g, None);
     }
     l.waiters.fetch_sub(1, SeqCst);
 }
@@ -549,7 +555,7 @@ pub(crate) fn rw_unwrite(l: &Obj, me: Thread) {
         let count = l.count.load(Relaxed).wrapping_sub(1);
         l.count.store(count, Relaxed);
         if count == 0 {
-            l.owner.store(0, SeqCst);
+            l.owner.store(0, Relaxed);
             l.state.fetch_and(!RW_WRITER, SeqCst);
         }
     }

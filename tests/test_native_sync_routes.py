@@ -15,8 +15,10 @@ added there without its line would signal an event no native waiter sleeps on. A
 - a diagnostic keeps nn_os_sync.c's objects only when it is on by the rule its own code reads it with: one read with
   env_on there is read with env_on for the switch (HOS_WAKE_LAT=0 or HOS_WAIT_LOG=off is off, and takes nothing away),
   HOS_MUTEX_WATCH by watch_mutex's own address, and no rule is "set to anything";
-- LockMutex and UnlockMutex hand HOS_MUTEX_GUEST_ID's mode (0, 1 or 2) to the native lookup with the guest word, and
-  the word's page is marked from the lookup's own call at its store (hos_sync_native_wrote), not after the lock.
+- LockMutex and UnlockMutex hand HOS_MUTEX_GUEST_ID's mode (0, 1 or 2) to the native lookup with the guest word and
+  the number read in it, and the word is stored and its page marked from the lookup's own call
+  (hos_sync_native_store_word), not after the lock: every access to the guest word is the C's, and the crate makes no
+  atomic over memory it is handed (no from_ptr): the renderer's capture copies guest pages as plain bytes meanwhile.
 
 tests/test_native_sync_bridge.py runs the bridge itself, with the crate linked.
 
@@ -25,6 +27,8 @@ python -I -B tests/test_native_sync_routes.py
 import re
 import sys
 from pathlib import Path
+
+RUN_ALL_READS = ["game/crates/hos-sync/src/**"]
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE_TYPES = ("MutexType", "ConditionVariableType", "EventType", "LightEventType", "SystemEventType", "SemaphoreType",
@@ -107,16 +111,24 @@ def diagnostics(src, top):
 
 
 def mutex_word(hle):
-    """The guest word's mode reaches the native lookup, and its page is marked at the store"""
+    """The guest word's mode and number reach the native lookup, and the word is read, stored and marked in C alone"""
     bad = []
-    for call in ("hos_sync_mutex_lock(key, nat_mutex_word(key, mode), mode, nat_self(), lr)",
-                 "hos_sync_mutex_unlock(key, nat_mutex_word(key, mode), mode, nat_self())"):
+    for call in ("hos_sync_mutex_lock(key, word, word ? __atomic_load_n(word, __ATOMIC_RELAXED) : 0, mode, nat_self(), lr)",
+                 "hos_sync_mutex_unlock(key, word, word ? __atomic_load_n(word, __ATOMIC_RELAXED) : 0, mode, nat_self())"):
         if call not in hle:
             bad.append("nn_os_sync_native_hle.h does not make the call %s" % call)
+    if hle.count("uint32_t *const word = nat_mutex_word(key, mode);") != 2:
+        bad.append("LockMutex's and UnlockMutex's native side take the guest word from nat_mutex_word, once each")
     if hle.count("const int mode = mutex_guest_id();") != 2 or hle.count("mutex_guest_id()") != 2:
         bad.append("LockMutex's and UnlockMutex's native side read HOS_MUTEX_GUEST_ID's mode once each, as a mode (not on or off)")
-    if "void hos_sync_native_wrote(uint32_t *word) { HOS_WRITTEN(word, 4); }" not in hle or hle.count("HOS_WRITTEN(") != 1:
-        bad.append("the guest word's page is marked in hos_sync_native_wrote alone, which the lookup calls at its store")
+    store = "void hos_sync_native_store_word(uint32_t *word, uint32_t id) {\n    __atomic_store_n(word, id, __ATOMIC_RELAXED);\n    HOS_WRITTEN(word, 4);\n}"
+    if store not in hle or hle.count("HOS_WRITTEN(") != 1 or hle.count("__atomic_store_n(") != 1:
+        bad.append("the guest word is stored and its page marked in hos_sync_native_store_word alone (the store, then the "
+                   "mark), which the lookup calls before the lock waits")
+    for path in sorted((ROOT / "game" / "crates" / "hos-sync" / "src").glob("*.rs")):
+        if "from_ptr" in path.read_text(encoding="utf-8"):
+            bad.append("%s makes an atomic over memory it was handed (from_ptr): the guest word is read and written by "
+                       "nn_os_sync_native_hle.h alone, the renderer's capture copies its page as plain bytes meanwhile" % path.name)
     return bad
 
 

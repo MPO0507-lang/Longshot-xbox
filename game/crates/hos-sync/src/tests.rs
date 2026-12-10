@@ -48,24 +48,45 @@ fn graves() -> std::sync::MutexGuard<'static, ()> {
 }
 
 fn lock(key: u64, me: u64) -> i32 {
-    // SAFETY: no guest word.
-    unsafe { hos_sync_mutex_lock(key, std::ptr::null_mut(), 0, me, 0) }
+    // SAFETY: no guest word; `me` as `called_as!` says.
+    unsafe { hos_sync_mutex_lock(key, std::ptr::null_mut(), 0, 0, me, 0) }
 }
 
 fn unlock(key: u64, me: u64) {
-    // SAFETY: no guest word.
-    unsafe { hos_sync_mutex_unlock(key, std::ptr::null_mut(), 0, me) };
+    // SAFETY: no guest word; `me` as `called_as!` says.
+    unsafe { hos_sync_mutex_unlock(key, std::ptr::null_mut(), 0, 0, me) };
 }
 
-/// LockMutex and UnlockMutex with the mutex's guest word, in `HOS_MUTEX_GUEST_ID`'s `mode` (1 or 2).
+/// The other functions that take the calling thread, under their own names (a module's own function comes before a
+/// glob import's, so the tests below call these): `me` is a name the test gives a thread, a small number.
+macro_rules! called_as {
+    ($($name:ident($($arg:ident: $ty:ty),*) $(-> $ret:ty)?;)*) => {$(
+        fn $name($($arg: $ty),*) $(-> $ret)? {
+            // SAFETY: `me` names a thread of the test's; the tests' host reads nothing through it (`hooks::stuck`).
+            unsafe { crate::ffi::$name($($arg),*) }
+        }
+    )*};
+}
+called_as! {
+    hos_sync_mutex_try_lock(key: u64, me: u64) -> i32;
+    hos_sync_mutex_held(key: u64, me: u64) -> i32;
+    hos_sync_cv_wait(key: u64, mutex: u64, me: u64, timeout_ns: i64) -> i32;
+    hos_sync_rw_read(key: u64, me: u64, try_only: i32) -> i32;
+    hos_sync_rw_write(key: u64, me: u64, try_only: i32) -> i32;
+    hos_sync_rw_unwrite(key: u64, me: u64);
+    hos_sync_rw_write_held(key: u64, me: u64) -> i32;
+}
+
+/// LockMutex and UnlockMutex with the mutex's guest word, in `HOS_MUTEX_GUEST_ID`'s `mode` (1 or 2), as the host
+/// calls them: the number it read in the word, and the word for its own store (`hooks::testing::store_word`).
 fn lock_word(key: u64, word: &AtomicU32, mode: i32, me: u64) -> i32 {
-    // SAFETY: the word is the test's own, alive for the call.
-    unsafe { hos_sync_mutex_lock(key, word.as_ptr(), mode, me, 0) }
+    // SAFETY: the word is the test's own, alive for the call, for the tests' store; `me` as `called_as!` says.
+    unsafe { hos_sync_mutex_lock(key, word.as_ptr(), word.load(Relaxed), mode, me, 0) }
 }
 
 fn unlock_word(key: u64, word: &AtomicU32, mode: i32, me: u64) {
-    // SAFETY: the word is the test's own, alive for the call.
-    unsafe { hos_sync_mutex_unlock(key, word.as_ptr(), mode, me) };
+    // SAFETY: the word is the test's own, alive for the call, for the tests' store; `me` as `called_as!` says.
+    unsafe { hos_sync_mutex_unlock(key, word.as_ptr(), word.load(Relaxed), mode, me) };
 }
 
 /// `f` on `n` threads, each given its number from 1 (a thread's name to the mutexes), all started together.
@@ -925,25 +946,360 @@ fn addresses_finalized_and_initialized_again_keep_one_grave_each() {
     assert_eq!(testing::addresses_in(base..base + 0x100_0000), 1, "their addresses forgotten");
 }
 
+/// (A waiter asleep is woken by the finalize, the tests below: the one here is counted in and not yet at the object's
+/// lock, or woken and not yet out.)
 #[test]
 fn a_condition_variable_with_a_waiter_in_is_not_given_away() {
     let _alone = graves();
     let cv = keys();
-    let m = cv + 0x100;
-    let waiter = thread::spawn(move || {
-        lock(m, 2);
-        hos_sync_cv_wait(cv, m, 2, 300_000_000);
-        unlock(m, 2);
-    });
     let o = table::obj(cv, Kind::Cond);
-    until(|| o.cv_waiting.load(SeqCst) == 1);
+    o.cv_waiting.fetch_add(1, SeqCst);
     hos_sync_drop(cv); // (finalized under its waiter: a misuse)
     testing::reclaim_after(Duration::from_secs(31));
     assert_eq!(testing::addresses_in(cv..cv + 1), 1, "its memory stays its address's while the waiter is in");
-    waiter.join().unwrap();
+    o.cv_waiting.fetch_sub(1, SeqCst);
     // (looked at again 30 s on, the waiter out: given away)
     testing::reclaim_after(Duration::from_secs(31));
     assert_eq!(testing::addresses_in(cv..cv + 1), 0);
+}
+
+/// A thread in WaitConditionVariable at `cv` with the mutex `m`, as thread `me`, asleep: what the wait returned and
+/// whether it came back with the mutex. Asleep: the caller has the mutex, which the wait gives back with the condition
+/// variable's lock held, until it sleeps; whoever takes that lock next finds it on the condition variable.
+fn cv_sleeper(cv: u64, m: u64, me: u64) -> thread::JoinHandle<(i32, i32)> {
+    let o = table::obj(cv, Kind::Cond);
+    let before = o.cv_waiting.load(SeqCst);
+    let waiter = thread::spawn(move || {
+        lock(m, me);
+        let woke = hos_sync_cv_wait(cv, m, me, -1);
+        let held = hos_sync_mutex_held(m, me);
+        unlock(m, me);
+        (woke, held)
+    });
+    until(|| o.cv_waiting.load(SeqCst) == before + 1);
+    lock(m, 1);
+    waiter
+}
+
+/// A condition variable initialized again, or finalized, under an untimed waiter (a misuse). On host/nn_os_sync.c the
+/// address keeps its object, and the new one's next signal brings the old waiter out. Here the address gets another
+/// object, which no signal of the old one's address reaches: the old one's waiter is woken as its object dies, comes
+/// out with the mutex and counted out, and the new object's signal wakes the new object's waiter. (Left asleep, the
+/// old waiter never came out: its thread, and the object it was counted in, were lost for the run.)
+#[test]
+fn a_condition_variable_made_again_or_finalized_wakes_its_waiter() {
+    let _alone = graves(); // (the dead object is read below: not given to another test's address meanwhile)
+    let cv = keys();
+    let m = cv + 0x100;
+    hos_sync_init(cv, Kind::Cond as u32);
+    let old = table::obj(cv, Kind::Cond);
+    let old_waiter = cv_sleeper(cv, m, 2);
+    hos_sync_init(cv, Kind::Cond as u32);
+    let new = table::obj(cv, Kind::Cond);
+    assert!(!std::ptr::eq(old, new) && testing::dead(old), "made again in the memory a waiter is still in");
+    unlock(m, 1);
+    until(|| old_waiter.is_finished());
+    assert_eq!(old_waiter.join().unwrap(), (1, 1), "the old waiter came out as woken, with the mutex");
+    assert_eq!(
+        (old.cv_waiting.load(SeqCst), new.cv_waiting.load(SeqCst)),
+        (0, 0),
+        "counted out of the object it was in"
+    );
+    assert_eq!(table::obj(m, Kind::Mutex).reserved.load(SeqCst), 0);
+    // (the new object's signal wakes the new object's waiter, which is handed the mutex)
+    let new_waiter = cv_sleeper(cv, m, 3);
+    assert_eq!((old.cv_waiting.load(SeqCst), new.cv_waiting.load(SeqCst)), (0, 1));
+    hos_sync_cv_signal(cv);
+    unlock(m, 1);
+    until(|| new_waiter.is_finished());
+    assert_eq!(new_waiter.join().unwrap(), (1, 1));
+    assert_eq!((new.cv_waiting.load(SeqCst), table::obj(m, Kind::Mutex).reserved.load(SeqCst)), (0, 0));
+    // (finalized under its waiter: woken too)
+    let waiter = cv_sleeper(cv, m, 4);
+    hos_sync_drop(cv);
+    unlock(m, 1);
+    until(|| waiter.is_finished());
+    assert_eq!(waiter.join().unwrap(), (1, 1));
+    assert_eq!(new.cv_waiting.load(SeqCst), 0);
+    // (a signal, and the address made again before the waiter it woke is out: the mutex the signal reserved is taken
+    // by that waiter, not left reserved on a mutex nobody could lock again)
+    let waiter = cv_sleeper(cv, m, 5);
+    let signaled = table::obj(cv, Kind::Cond);
+    hos_sync_cv_signal(cv);
+    hos_sync_init(cv, Kind::Cond as u32);
+    unlock(m, 1);
+    until(|| waiter.is_finished());
+    assert_eq!(waiter.join().unwrap(), (1, 1));
+    assert_eq!((signaled.cv_waiting.load(SeqCst), table::obj(m, Kind::Mutex).reserved.load(SeqCst)), (0, 0));
+    assert_eq!(hos_sync_mutex_try_lock(m, 1), 1, "the mutex is free: no reservation left on it");
+    unlock(m, 1);
+}
+
+/// The waiter that looked a condition variable up and gets to it after it died or was made again (the same misuse,
+/// the other order). It is counted in before it takes the object's lock: made again in place then, the count was
+/// cleared under it (its way out took it below 0) and the handoff's state with it. So the memory is not made again
+/// while one is counted, and a wait on an object that is dead by the time it has the lock does not sleep: nothing
+/// would wake it.
+#[test]
+fn a_condition_variable_waiter_on_its_way_in_is_not_lost() {
+    let _alone = graves(); // (the dead object is waited on below: not given to another test's address meanwhile)
+    let cv = keys();
+    let m = cv + 0x100;
+    let mo = table::obj(m, Kind::Mutex);
+    hos_sync_init(cv, Kind::Cond as u32);
+    let old = table::obj(cv, Kind::Cond);
+    // (counted in, not yet at the lock: the address made again gets another object, and the count stays)
+    old.cv_waiting.fetch_add(1, SeqCst);
+    hos_sync_init(cv, Kind::Cond as u32);
+    let new = table::obj(cv, Kind::Cond);
+    assert!(!std::ptr::eq(old, new) && testing::dead(old), "made again in place with a waiter counted in");
+    assert_eq!((old.cv_waiting.load(SeqCst), new.cv_waiting.load(SeqCst)), (1, 0), "the count was cleared under it");
+    old.cv_waiting.fetch_sub(1, SeqCst);
+    // (the wait itself, untimed, on the object that died meanwhile: back at once, as woken, the mutex kept as held)
+    let late = thread::spawn(move || {
+        lock(m, 2);
+        lock(m, 2);
+        crate::prim::cv_wait(old, cv, mo, 2, -1)
+    });
+    until(|| late.is_finished());
+    assert!(late.join().unwrap());
+    assert_eq!((mo.owner.load(SeqCst), mo.count.load(Relaxed)), (2, 2), "the mutex was given back for a wait not made");
+    assert_eq!(old.cv_waiting.load(SeqCst), 0);
+    // (made again in place with nobody in: the same memory, and a wait on it is a wait on the new one)
+    hos_sync_drop(cv);
+    hos_sync_init(cv, Kind::Cond as u32);
+    assert!(std::ptr::eq(table::obj(cv, Kind::Cond), new), "its own memory, nobody in it");
+    assert_eq!(hos_sync_cv_wait(cv, m, 2, 1_000_000), 0, "a timed wait on the new one runs its time");
+    assert_eq!((new.cv_waiting.load(SeqCst), mo.count.load(Relaxed)), (0, 2));
+    unlock(m, 2);
+    unlock(m, 2);
+}
+
+/// The same waiter, later still: it looked its condition variable up, and before it was counted in the address was
+/// finalized and, its 30 s over, the memory given to another address, a condition variable there too. The kind alone
+/// says it is live: the waiter gave its mutex back and slept on the other address's condition variable, which no signal
+/// of its own address reaches (and took a wake-up meant for that one's waiters). The address is asked with the kind.
+#[test]
+fn a_condition_variable_waiter_does_not_sleep_on_another_address_in_its_memory() {
+    let _alone = graves(); // (the graves' clock is moved, and the spare taken by name)
+    let cv = keys();
+    let (m, other) = (cv + 0x100, cv + 0x200);
+    let mo = table::obj(m, Kind::Mutex);
+    hos_sync_init(cv, Kind::Cond as u32);
+    let stale = table::obj(cv, Kind::Cond);
+    hos_sync_drop(cv);
+    assert!(testing::reclaim_then_reuse(Duration::from_secs(31), stale.id(), other, Kind::Cond));
+    assert!(std::ptr::eq(table::obj(other, Kind::Cond), stale) && !testing::dead(stale), "the other address's, live");
+    // (untimed: asleep there, it would never come back)
+    let late = thread::spawn(move || {
+        lock(m, 2);
+        crate::prim::cv_wait(stale, cv, mo, 2, -1)
+    });
+    until(|| late.is_finished());
+    assert!(late.join().unwrap(), "back as from a spurious wake-up");
+    assert_eq!((mo.owner.load(SeqCst), mo.count.load(Relaxed)), (2, 1), "the mutex was given back for a wait not made");
+    assert_eq!((stale.cv_waiting.load(SeqCst), table::lock(&stale.lk).waiters_in), (0, 0), "counted in the other's");
+    unlock(m, 2);
+    // (the other address's own waiter still waits on it, and its signal still ends that wait)
+    let waiter = cv_sleeper(other, m, 3);
+    hos_sync_cv_signal(other);
+    unlock(m, 1);
+    assert_eq!(waiter.join().unwrap(), (1, 1));
+}
+
+/// A thread that comes to sleep on a dead object just as its address is initialized again: it takes the object's lock,
+/// counts itself in and sleeps after the table's look at the counts with no lock, before the table has the lock. Only
+/// the condition variable's count was looked at again with the lock, so the memory was made again under a semaphore's
+/// (an event's, a mutex's) sleeper: its count kept, its state cleared, and a release of the new object woke it.
+#[test]
+fn an_object_a_sleeper_came_to_as_it_was_made_again_is_left_to_it() {
+    let _alone = graves(); // (the dead object is read below: not given to another test's address meanwhile)
+    let s = keys();
+    hos_sync_sema_init(s, 0, 0);
+    let old = table::obj(s, Kind::Sema);
+    testing::before_remake_locks(|o| {
+        o.waiters.fetch_add(1, SeqCst);
+    });
+    hos_sync_sema_init(s, 3, 0);
+    let new = table::obj(s, Kind::Sema);
+    assert!(!std::ptr::eq(old, new) && testing::dead(old), "made again in the memory a thread came to sleep on");
+    assert_eq!((old.waiters.load(SeqCst), old.state.load(SeqCst)), (1, 0), "left as its sleeper has it");
+    assert_eq!((new.waiters.load(SeqCst), new.state.load(SeqCst)), (0, 3));
+    old.waiters.fetch_sub(1, SeqCst);
+}
+
+/// A thread asleep on an event, a semaphore, a mutex or a reader/writer lock that was finalized under it (a misuse)
+/// keeps the object's memory at its address: given to another address, the sleeper would take the wake-up of the new
+/// object's first signal.
+#[test]
+fn an_object_with_a_sleeper_on_it_is_not_given_away() {
+    let _alone = graves();
+    let e = keys();
+    let other = e + 0x100;
+    hos_sync_event_init(e, 0, 1);
+    let o = table::obj(e, Kind::Event);
+    let sleeper = thread::spawn(move || hos_sync_event_wait(e, 0, 0));
+    until(|| o.waiters.load(SeqCst) == 1);
+    hos_sync_drop(e); // (finalized under its sleeper)
+    assert!(
+        !testing::reclaim_then_reuse(Duration::from_secs(31), o.id(), other, Kind::Event),
+        "its wait over, the object went to another address with a thread still asleep on it"
+    );
+    assert_eq!(testing::addresses_in(e..e + 1), 1, "its memory stays its address's while the sleeper is on it");
+    // (the object's own signal, not its address's: the address has no live event to look up)
+    assert!(crate::prim::event_signal(o));
+    assert_eq!(sleeper.join().unwrap(), 1);
+    assert_eq!(o.waiters.load(SeqCst), 0);
+    // (looked at again 30 s on, the sleeper out: given away)
+    assert!(testing::reclaim_then_reuse(Duration::from_secs(31), o.id(), other, Kind::Event));
+    assert_eq!(testing::addresses_in(e..e + 1), 0);
+}
+
+/// An address finalized and initialized again while a thread still sleeps on its object (a misuse): the sleeper keeps
+/// the object it sleeps on, still counted there, and no other address takes that memory meanwhile; the address gets
+/// another object, whose release wakes its own waiter. (Made again in place, the count was cleared under the sleeper:
+/// a release then woke nobody, and the sleeper's way out took the count below 0.)
+#[test]
+fn an_address_made_again_under_a_sleeper_gets_another_object() {
+    let _alone = graves();
+    let s = keys();
+    let other = s + 0x100;
+    hos_sync_sema_init(s, 0, 0);
+    let old = table::obj(s, Kind::Sema);
+    let old_sleeper = thread::spawn(move || hos_sync_sema_acquire(s));
+    until(|| old.waiters.load(SeqCst) == 1);
+    hos_sync_drop(s);
+    hos_sync_sema_init(s, 0, 0);
+    let new = table::obj(s, Kind::Sema);
+    assert!(!std::ptr::eq(old, new), "made again in the memory a thread still sleeps on");
+    assert_eq!((old.waiters.load(SeqCst), new.waiters.load(SeqCst)), (1, 0), "the sleeper is counted where it sleeps");
+    assert!(testing::dead(old));
+    // (the new semaphore's release wakes the new semaphore's waiter, and only it)
+    let new_sleeper = thread::spawn(move || hos_sync_sema_acquire(s));
+    until(|| new.waiters.load(SeqCst) == 1);
+    hos_sync_sema_release(s, 1);
+    new_sleeper.join().unwrap();
+    assert_eq!((old.waiters.load(SeqCst), new.waiters.load(SeqCst), new.state.load(SeqCst)), (1, 0, 0));
+    // (its wait over, the old object is no spare while its sleeper is on it)
+    assert!(
+        !testing::reclaim_then_reuse(Duration::from_secs(31), old.id(), other, Kind::Sema),
+        "the old object went to another address with a thread still asleep on it"
+    );
+    // (the old object's own release, not its address's, ends the old sleeper, which counts itself out of it)
+    crate::prim::sema_release(old, 1);
+    old_sleeper.join().unwrap();
+    assert_eq!(old.waiters.load(SeqCst), 0);
+    assert!(testing::reclaim_then_reuse(Duration::from_secs(31), old.id(), other, Kind::Sema));
+    assert!(std::ptr::eq(table::obj(s, Kind::Sema), new), "the address keeps the object it was given");
+    assert_eq!(testing::addresses_in(s..s + 1), 1);
+
+    // (initialized again with no finalize: the same, and the object the sleeper is on gets its grave there)
+    let e = s + 0x200;
+    hos_sync_event_init(e, 0, 1);
+    let old = table::obj(e, Kind::Event);
+    let old_sleeper = thread::spawn(move || hos_sync_event_wait(e, 0, 0));
+    until(|| old.waiters.load(SeqCst) == 1);
+    hos_sync_event_init(e, 0, 1);
+    let new = table::obj(e, Kind::Event);
+    assert!(!std::ptr::eq(old, new) && testing::dead(old));
+    assert_eq!((old.waiters.load(SeqCst), testing::graves_of(&[old.id()])), (1, 1));
+    assert!(crate::prim::event_signal(old));
+    assert_eq!(old_sleeper.join().unwrap(), 1);
+    assert_eq!((old.waiters.load(SeqCst), new.state.load(SeqCst)), (0, 0), "the old one's signal is not the new one's");
+}
+
+/// Objects finalized together (a scene unloaded) come due together, 30 s on: one look at the graves, under the
+/// table's lock, gives back 64 at most, and the looks after it the rest.
+#[test]
+fn graves_are_given_back_64_a_look() {
+    let _alone = graves();
+    const N: usize = 200;
+    let base = keys();
+    let key = |i: usize| base + i as u64 * 0x40;
+    let here = || testing::addresses_in(base..base + 0x100_0000);
+    for i in 0..N {
+        table::obj(key(i), Kind::Event);
+    }
+    for i in 0..N {
+        hos_sync_drop(key(i));
+    }
+    assert_eq!(here(), N);
+    testing::reclaim_once_after(Duration::from_secs(31));
+    assert!(here() >= N - 64, "one look gave back {} of {N}", N - here());
+    testing::reclaim_after(Duration::from_secs(31));
+    assert_eq!(here(), 0, "the looks after it give back the rest");
+}
+
+/// Every number given and no spare (4M objects: a long run with `HOS_KEEP_DEAD_OBJECTS`): the next object is made
+/// alone, with no number, as host/nn_os_sync.c makes it. The table finds it, never the cache or a guest word, and it
+/// is a mutex, a condition variable or an event like any other.
+#[test]
+fn an_object_past_the_numbered_ones_has_no_number_and_works() {
+    let _alone = graves(); // (its tombstone, below, must not be given to another test's address: a spare with no number)
+    let base = keys();
+    let (m, cv, e) = (base, base + 0x100, base + 0x200);
+    let mo = testing::make_past_the_numbers(m, Kind::Mutex);
+    let cvo = testing::make_past_the_numbers(cv, Kind::Cond);
+    let eo = testing::make_past_the_numbers(e, Kind::Event);
+    assert_eq!((mo.id(), cvo.id(), eo.id()), (0, 0, 0));
+    // (found through the table in both of the guest word's orders, and the word left as it was)
+    let word = AtomicU32::new(0xdead_beef);
+    fresh(&word);
+    for mode in [1, 2] {
+        assert_eq!(lock_word(m, &word, mode, 1), 0);
+        assert_eq!(mo.owner.load(SeqCst), 1, "mode {mode}: the table's object");
+        unlock_word(m, &word, mode, 1);
+    }
+    assert_eq!((word.load(Relaxed), marks(&word)), (0xdead_beef, 0), "no number: nothing to write");
+    assert!(std::ptr::eq(table::obj(m, Kind::Mutex), mo));
+    assert!(!testing::cached(m, Kind::Mutex), "no number: no cache entry");
+    // (a mutex: one thread inside)
+    let total = Arc::new(AtomicU64::new(0));
+    let t = total.clone();
+    threads(4, move |me| {
+        for _ in 0..5_000 {
+            lock(m, me);
+            t.store(t.load(Relaxed) + 1, Relaxed); // (not an atomic add: a second thread inside would lose one)
+            unlock(m, me);
+        }
+    });
+    assert_eq!(total.load(Relaxed), 20_000);
+    // (a condition variable with that mutex: the wait gives it back, the signal ends the wait, and the mutex is
+    // handed to the waiter it woke though it has no number: the signaller that unlocks and locks again at once does
+    // not get it back first, as host/nn_os_sync.c, which keeps the reserved mutex by its address)
+    let has_it = Arc::new(AtomicBool::new(false));
+    let (release, released) = mpsc::channel::<()>();
+    let h = has_it.clone();
+    let waiter = thread::spawn(move || {
+        lock(m, 2);
+        let signaled = hos_sync_cv_wait(cv, m, 2, -1);
+        h.store(true, SeqCst);
+        released.recv().unwrap();
+        unlock(m, 2);
+        signaled
+    });
+    until(|| cvo.cv_waiting.load(SeqCst) == 1);
+    lock(m, 1);
+    hos_sync_cv_signal(cv);
+    unlock(m, 1);
+    while !has_it.load(SeqCst) {
+        assert_eq!(hos_sync_mutex_try_lock(m, 1), 0, "the signaller took the unnumbered mutex owed to the waiter");
+    }
+    release.send(()).unwrap();
+    assert_eq!(waiter.join().unwrap(), 1);
+    assert_eq!(mo.reserved.load(SeqCst), 0, "the reservation was taken, once");
+    // (an event: a signal wakes its sleeper)
+    let sleeper = thread::spawn(move || hos_sync_event_wait(e, 0, 0));
+    until(|| eo.waiters.load(SeqCst) == 1);
+    assert_eq!(hos_sync_event_signal(e), 1);
+    assert_eq!(sleeper.join().unwrap(), 1);
+    // (finalized and initialized again: its own memory, as new, and still with no number)
+    lock(m, 1);
+    hos_sync_drop(m);
+    hos_sync_init(m, Kind::Mutex as u32);
+    assert!(std::ptr::eq(table::obj(m, Kind::Mutex), mo));
+    assert_eq!(hos_sync_mutex_try_lock(m, 3), 1, "made again: the old owner is gone");
+    unlock(m, 3);
 }
 
 #[test]

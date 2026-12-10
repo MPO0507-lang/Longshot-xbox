@@ -255,9 +255,12 @@ def main():
                      "__builtin_ctz", "malloc", "calloc", "realloc", "free", "memset", "memcpy", "memmove", "getenv", "env_on",
                      "env_on_or", "hos_now_ns", "offsetof",
                      # (HOS_NATIVE_SYNC_FAST's polls of an event and a semaphore, game/crates/hos-sync: a lookup that
-                     # takes at most that table's host lock and the object's own on a first use, then an atomic read or
-                     # a compare-and-swap; no virtual core given up or waited for, no sleep)
-                     "hos_sync_event_peek", "hos_sync_sema_ready"}
+                     # takes at most that table's host lock and the object's own on a first use, and then table_lock
+                     # (hos_sync_native_drop_c, as obj_lookup takes it here), then an atomic read or
+                     # a compare-and-swap; no virtual core given up or waited for, no sleep. And its finalize of the
+                     # native object at an address obj_lookup has just made one of this file's kinds: that table's
+                     # host lock, whose holders call nothing of the host's)
+                     "hos_sync_event_peek", "hos_sync_sema_ready", "hos_sync_drop"}
     not_calls = {"if", "for", "while", "switch", "return", "sizeof", "case", "SLEEP_LETS_MW_LOCK_GO"}
 
     def code_of(s):   # (comments blanked: words in them are not calls)
