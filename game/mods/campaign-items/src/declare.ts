@@ -56,21 +56,23 @@ function gameModel(tier: string, m: NonNullable<Tier["model"]>): string {
 const POUCH = "ActorMsg/PouchContent.msbt";
 const GUIDE = "LayoutMsg/ActionGuide_00.msbt";
 
-/** A tier that takes over one of the game's items: the game's actor changed while the campaign is played (its icon, its
- *  look made a game model), and its texts the tier's, on the game's own labels (`<actor>_Name`, `_Caption`,
- *  `_GetCaption`, `_GetMessage`: as `item()` writes an item's), and its equip card's (the action guide's `Title_` and
- *  `Msg_` of its `guide`). Its enum, slot, use and get demo stay the game's. */
+/** A tier that takes over one of the game's items: what its file states, and only that, changed while the campaign is
+ *  played. The game's actor (its icon, its look made a game model), its texts on the game's own labels (`name` on
+ *  `<actor>_Name`, `description` on `_Caption` and `_GetCaption`, `getMessage` on `_GetMessage`: as `item()` writes an
+ *  item's), its equip card's (the action guide's `Msg_` of its `guide`, and its `Title_` when it states a name). A
+ *  field it leaves out keeps the game's: a tier for a new icon alone renames nothing. Its enum, slot, use and get demo
+ *  stay the game's. */
 function takeOver(actor: string, tier: Tier): string {
   const look = tier.model ? gameModel(tier.id, tier.model) : undefined;
   if (look || tier.icon) changeActor({ actor, ...(look ? { model: look } : {}), ...(tier.icon ? { icon: tier.icon } : {}) });
-  text({ file: POUCH, label: `${actor}_Name`, text: tier.name });
+  if (!tier.unnamed) text({ file: POUCH, label: `${actor}_Name`, text: tier.name });
   if (tier.description) {
     text({ file: POUCH, label: `${actor}_Caption`, text: tier.description });
     text({ file: POUCH, label: `${actor}_GetCaption`, text: tier.description });
   }
-  text({ file: POUCH, label: `${actor}_GetMessage`, text: tier.getMessage ?? tier.name });
+  if (tier.getMessage) text({ file: POUCH, label: `${actor}_GetMessage`, text: tier.getMessage });
   if (tier.guide) {
-    text({ file: GUIDE, label: `Title_${tier.guide.name}`, text: tier.name });
+    if (!tier.unnamed) text({ file: GUIDE, label: `Title_${tier.guide.name}`, text: tier.name });
     text({ file: GUIDE, label: `Msg_${tier.guide.name}`, text: tier.guide.text });
   }
   return actor;

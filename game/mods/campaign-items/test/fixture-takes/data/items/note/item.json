@@ -1,0 +1,8 @@
+{
+  "format": "flame.item/1",
+  "x-fixture": "Made up for the tests: the game's note taken over for a new icon alone; its name and texts stay the game's.",
+  "id": "note",
+  "kind": "key",
+  "from": "Item_Test_Note",
+  "tiers": [{ "id": "note", "takes": "Item_Test_Note", "icon": "icons/note.png" }]
+}

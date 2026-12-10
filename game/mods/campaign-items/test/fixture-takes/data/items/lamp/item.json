@@ -1,0 +1,8 @@
+{
+  "format": "flame.item/1",
+  "x-fixture": "Made up for the tests: the game's lamp taken over for a new description alone; its name, get message, icon and look stay the game's.",
+  "id": "lamp",
+  "kind": "key",
+  "from": "Item_Test_Lamp",
+  "tiers": [{ "id": "lamp", "takes": "Item_Test_Lamp", "description": "It glows a little warmer now." }]
+}

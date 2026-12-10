@@ -313,14 +313,14 @@
         },
         "takes": {
           "$ref": "#/$defs/gameName",
-          "description": "The game's own item this tier takes over (Item_ZeldaLetter): the game's given and taken, with its enum, slot, use and get demo, but this tier's name, texts and icon, and its `model` as its look (the game's actor changed while the campaign is played). No mesh, actor, animations, effects or shot: the game draws it."
+          "description": "The game's own item this tier takes over (Item_ZeldaLetter): the game's given and taken, with its enum, slot, use and get demo, and only what this tier states changed while the campaign is played: its name (the game's _Name label), description (_Caption, _GetCaption), getMessage (_GetMessage), icon, and its `model` as its look. A field left out keeps the game's. One tier takes over a game item. No mesh, actor, animations, effects or shot: the game draws it."
         },
         "model": {
           "$ref": "#/$defs/tierModel"
         },
         "guide": {
           "$ref": "#/$defs/tierGuide",
-          "description": "A taken item's equip card: the game's action guide entry (LayoutMsg/ActionGuide_00.msbt Title_<name>, the tier's name; Msg_<name>, its text). With takes."
+          "description": "A taken item's equip card: the game's action guide entry (LayoutMsg/ActionGuide_00.msbt Title_<name>, the tier's name when it states one; Msg_<name>, its text). With takes."
         },
         "name": {
           "$ref": "#/$defs/localized"
@@ -536,8 +536,17 @@
         {
           "if": {
             "not": {
-              "required": [
-                "game"
+              "anyOf": [
+                {
+                  "required": [
+                    "game"
+                  ]
+                },
+                {
+                  "required": [
+                    "takes"
+                  ]
+                }
               ]
             }
           },
