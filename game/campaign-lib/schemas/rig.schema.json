@@ -16,7 +16,7 @@
       "type": "string"
     },
     "format": {
-      "const": "flame.rig/1"
+      "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?rig/1$", "description": "The structure and its version, a prefix before it or not: \"rig/1\", the toolbox's \"flame.rig/1\", or the campaign's own prefix (its data/campaign/campaign.json)"
     },
     "fps": {
       "type": "number",
