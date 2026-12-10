@@ -95,6 +95,17 @@ export type Versions<T> = {
         readonly [key: string]: Json;
     }, at: At) => T;
 };
+/** The campaign's own settings for the systems, `campaign/campaign.json` in its data folder ("campaign/1"; optional:
+ *  a campaign with none has no setting of its own): `prefix`, the campaign's own word before its files' formats
+ *  (format.ts). Read by each mod once, before its first data file. */
+export type CampaignSettings = {
+    readonly prefix: string | null;
+};
+/** The settings' file, as this mod reads it (`dataDir`). */
+export declare const settingsFile: () => string;
+/** The settings' file read (its text), and the campaign's prefix set from it; `null`: the campaign has no such file.
+ *  The file's own format is written as any other's: bare, with the toolbox's word, or with the prefix it gives. */
+export declare function readSettings(textOf: string | null): CampaignSettings;
 /** A data file of a structure: its `format` read, brought to the current version, then read. Its top may also name its
  *  JSON Schema (`$schema`), which no structure reads. */
 export declare function readFile<T>(versions: Versions<T>, file: string, value: Json): T;
