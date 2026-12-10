@@ -118,7 +118,7 @@ fn title_folders(p: &Path) -> Vec<PathBuf> {
 }
 
 fn has_mod_folders(d: &Path) -> bool {
-    ["romfs", "exefs", "cheats"].iter().any(|n| real_dir(&d.join(n)))
+    ["romfs", "romfslite", "romfs_ext", "exefs", "cheats"].iter().any(|n| real_dir(&d.join(n)))
 }
 
 type Ini = BTreeMap<String, BTreeMap<String, String>>;
@@ -237,10 +237,10 @@ fn holds(folder: &Path) -> Value {
 /// no such file.
 pub fn fingerprint(folder: &Path) -> Option<String> {
     let mut lines = Vec::new();
-    for top in ["romfs", "exefs", "cheats"] {
+    for top in ["romfs", "romfslite", "romfs_ext", "exefs", "cheats"] {
         for (rel, size) in files_under(&folder.join(top)) {
             let mut line = format!("{top}/{rel}\0{size}");
-            if top != "romfs" && size <= 1 << 20 {
+            if !top.starts_with("romfs") && size <= 1 << 20 {
                 let bytes = std::fs::read(folder.join(top).join(&rel)).unwrap_or_default();
                 line.push_str(&format!("\0{}", content::archive::sha256_hex(&bytes)));
             }

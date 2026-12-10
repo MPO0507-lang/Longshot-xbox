@@ -7,7 +7,9 @@
 //! path several layers have is served the last layer's copy whole: "last layer wins", the mod lowest in the list. Every
 //! layer's copy of a path is kept, in the layers' order, for the steps that make one file of several (the merged
 //! archives). A file made in `modcache/` is served in the copies' place ([`Builder::made`]): an archive of several
-//! mods' copies. A path can also be served a host file whatever the layers have ([`Builder::serve`]): the resource size
+//! mods' copies. A mod's asset patch (`crate::binpatch`) applied is that mod's copy of the path, made in `modcache/`
+//! ([`Builder::add_made`]); an emulator mod's `romfs_ext/<path>.stub` takes a path out ([`Builder::remove`]: served a
+//! host path that never exists). A path can also be served a host file whatever the layers have ([`Builder::serve`]): the resource size
 //! table, fitted to the files the layers serve ([`Builder::fit_sizes`], `crate::restbl`) and written to the cache.
 //!
 //! **Publishing.** The layers are a [`Table`], built by a [`Builder`] and then published whole: the readers (the game's
@@ -79,6 +81,10 @@ pub struct LayerCopy {
     pub size: u64,
     /// Last written, in 100 ns ticks (the listing's; 0 not known).
     pub mtime: u64,
+    /// Made in `modcache/` of a file of the mod's that is not this path (an asset patch, `crate::binpatch`): the
+    /// mod's copy as much as a file it ships whole, but gone with the made files when a rebuild cannot read the mods
+    /// again ([`Builder::drop_gone`]).
+    pub made: bool,
 }
 
 /// A path the layers have.
@@ -172,6 +178,9 @@ pub struct Table {
     /// The mods' files a made file may hold something of that no path's copies name: member files, patch files and
     /// pack specs ([`Builder::made_from`]).
     inputs: Vec<PathBuf>,
+    /// The folders an emulator mod's `romfs_ext/<folder>.stub` removes ([`Builder::remove`]), by key, each with the
+    /// host path served for every path under it (one that never exists).
+    removed_dirs: Vec<(String, PathBuf)>,
 }
 
 /// An entry of a folder the layers have and the game's own folder does not ([`Layers::dir_extras`]).
@@ -326,10 +335,43 @@ impl Builder<'_> {
                 taken = Some(top.layer);
             }
         }
-        p.copies.push(LayerCopy { layer, host: host.to_owned(), size, mtime });
+        p.copies.push(LayerCopy { layer, host: host.to_owned(), size, mtime, made: false });
         p.is_dir = is_dir;
         rel.clone_into(&mut p.rel);
         taken
+    }
+
+    /// `key` taken out of the RomFS (an emulator mod's `romfs_ext/<path>.stub`): every layer's copy of it, and the game's
+    /// own, unserved. A file is served `absent`, a host path that never exists (under a file: the stub's own path and
+    /// a name after it), so the game's open of it finds nothing, as on the emulators; a folder (`is_dir`) the same for
+    /// every path under it. The game's folder listing still names a removed game file.
+    pub fn remove(&mut self, key: &str, rel: &str, absent: &Path, is_dir: bool) {
+        if is_dir {
+            let prefix = format!("{key}/");
+            self.table.paths.retain(|k, _| k != key && !k.starts_with(&prefix));
+            self.table.removed_dirs.push((key.to_owned(), absent.to_owned()));
+            return;
+        }
+        let p = self.table.paths.entry(key.to_owned()).or_insert_with(|| Entry::new(rel));
+        p.copies.clear();
+        p.is_dir = false;
+        p.made = Some(absent.to_owned());
+    }
+
+    /// Layer `layer`'s copy of a file made in `modcache/` for it (an asset patch applied, `crate::merge`), put in
+    /// its place in the layers' order. A copy the layer has already (a file it ships whole) is kept: `false`. Called
+    /// after every file is added, so the copies of the layers above it stay above it.
+    pub fn add_made(&mut self, key: &str, rel: &str, layer: usize, host: &Path, size: u64, mtime: u64) -> bool {
+        let p = self.table.paths.entry(key.to_owned()).or_insert_with(|| Entry::new(rel));
+        if p.is_dir || p.copies.iter().any(|c| c.layer == layer) {
+            return false;
+        }
+        let at = p.copies.iter().position(|c| c.layer > layer).unwrap_or(p.copies.len());
+        p.copies.insert(at, LayerCopy { layer, host: host.to_owned(), size, mtime, made: true });
+        if at + 1 == p.copies.len() {
+            rel.clone_into(&mut p.rel);
+        }
+        true
     }
 
     /// The path of a key in the table being built.
@@ -505,7 +547,7 @@ impl Builder<'_> {
         let made_lost = self.table.inputs.iter().any(|p| gone(p))
             || self.table.paths.values().any(|p| p.made.is_some() && p.copies.iter().any(|c| gone(&c.host)));
         for p in self.table.paths.values_mut() {
-            if (made_lost && p.made.is_some())
+            if (made_lost && (p.made.is_some() || p.copies.iter().any(|c| c.made)))
                 || p.made.as_deref().or(p.copies.last().map(|c| c.host.as_path())).is_some_and(&gone)
             {
                 p.copies.clear();
@@ -693,7 +735,8 @@ impl Layers {
             return Err(LayersError::RebuildUnderWay);
         }
         let base = self.live();
-        let table = Table { paths: BTreeMap::new(), served: base.served.clone(), inputs: Vec::new() };
+        let table =
+            Table { paths: BTreeMap::new(), served: base.served.clone(), inputs: Vec::new(), removed_dirs: Vec::new() };
         Ok(Builder { layers: self, table, base: Some(base) })
     }
 
@@ -743,6 +786,11 @@ impl Layers {
         }
         if let Some(startup) = host_sys::prompts::startup_file(&key) {
             return Some(startup);
+        }
+        if let Some((_, absent)) =
+            t.removed_dirs.iter().find(|(d, _)| key.strip_prefix(d.as_str()).is_some_and(|r| r.starts_with('/')))
+        {
+            return Some(absent.clone());
         }
         if let Some(s) = t.served_at(&key) {
             if s.whole {
