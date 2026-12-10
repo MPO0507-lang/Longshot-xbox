@@ -641,8 +641,12 @@ fn pulse(c: &mut GuestCtx<'_>, object: u64, on: bool) -> Result<(), GameCallErro
         return Ok(());
     }
     if on {
+        // (the speed in s0, as the game passes it, and the site's own v0 put back after)
+        let kept = c.vreg(0);
         c.set_vreg_f32(0, 1.0);
-        call1(c, ANIM_PLAY, "an animation's start", &[animation, 1])?;
+        let started = call1(c, ANIM_PLAY, "an animation's start", &[animation, 1]);
+        c.set_vreg(0, kept);
+        started?;
     } else {
         call1(c, ANIM_STOP, "an animation's stop", &[animation])?;
     }
@@ -799,7 +803,9 @@ mod tests {
         let mut regs = guest::Ctx::zeroed();
         regs.x[0] = control;
         regs.x[1] = u64::from(new);
+        guest::GuestCtx::new(&mut regs).set_vreg(0, [0x1234, 0x5678]);
         assert_eq!(crate::engine::run_site("pauseButtons.state", &mut regs), 0);
+        assert_eq!(guest::GuestCtx::new(&mut regs).vreg(0), [0x1234, 0x5678], "the site's own v0 put back");
     }
 
     #[test]
