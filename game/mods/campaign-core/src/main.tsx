@@ -1,5 +1,6 @@
-// The campaign's entry: each system's runtime part while the campaign is played, and the campaign's debug page (one a
-// mod: a tab per system).
+// The campaign's entry (its "core"): the campaign's debug page, whose Flags tab lists the campaign flags the data of
+// the systems in the game names. It holds no glue between systems any more (the pickups mod tells the items which
+// pickups lie in a tier's look, the NPCs mod tells the scenes which NPCs are here): a campaign plays without it.
 
 import { anchoredAtData } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { Scroll, Window, mount, useState } from "longshot/ui";
@@ -7,6 +8,8 @@ import { Tabs } from "longshot/ui/kit";
 
 import { nextFrame } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/frames.js";
 import { loadData } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/load.js";
+import { MODS } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/mods.js";
+import { inGame } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/siblings.js";
 import { dataDir } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { ITEMS, readItems } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
 import { useMapsLaid } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/laid.js";
@@ -32,46 +35,50 @@ anchoredAtData();
 // that faults can be stopped)
 const read = await loadData([dataDir(ITEMS), dataDir(SHOPS), dataDir(MINIGAMES), dataDir(NPCS), dataDir(QUESTS), dataDir(ENEMIES), dataDir(ENCOUNTERS), dataDir(PICKUPS), dataDir(SEEKS)]);
 await nextFrame();
-const items: Item[] = readItems(read);
+// (each system is an optional mod: its data is read for the debug page's flags only when it is in the game; the content
+// module said what is not checked without it)
+const items: Item[] = inGame(MODS.items) ? readItems(read) : [];
 // (the maps are the maps submod's, game/mods/campaign-maps: laid out there, handed over for where each lies in the game (the arenas
 // placed in them))
 // (the pickups lying in the maps: their copy taken is given as the game's item)
-const pickups: Pickup[] = readPickups(read);
+const pickups: Pickup[] = inGame(MODS.pickups) ? readPickups(read) : [];
 // (a pickup that gives a tier lies there in the tier's look: the pickups submod tells the items submod, game/mods/campaign-pickups/src/main.ts)
-const mapsStarted = useMapsLaid().then(
-  (l) => void (l ?? log.warn("maps: the maps submod laid no map")),
-  (e: unknown) => log.warn(`maps: not read: ${String(e)}`),
-);
+const mapsStarted = inGame(MODS.maps)
+  ? useMapsLaid("the campaign's maps").then(
+      (l) => void (l ?? log.warn("maps: the maps submod laid no map")),
+      (e: unknown) => log.warn(`maps: not read: ${String(e)}`),
+    )
+  : Promise.resolve();
 await nextFrame();
 // (the shops are the shops submod's and the dialogs' (a keeper sells in its talk): read here for the debug page's flags)
-const shops: Shop[] = readShops(items, read);
+const shops: Shop[] = inGame(MODS.shops) ? readShops(items, read) : [];
 await nextFrame();
 // (the minigames are played by the minigames submod, game/mods/campaign-minigames: read here for the NPCs and the debug page's flags)
-const minigames = readMinigames(items, read);
+const minigames = inGame(MODS.minigames) ? readMinigames(items, read) : [];
 await nextFrame();
-const seeks = readSeeks(read);
+const seeks = inGame(MODS.minigames) ? readSeeks(read) : [];
 await nextFrame();
 // (the NPCs are the NPCs submod's, game/mods/campaign-npcs: it makes their copies, spawns them in the campaign's maps and keeps them
 // by the hour, and tells the scenes where they stand; the campaign reads them for its cross-checks and debug page)
-const npcs: Npc[] = await readNpcsSpread({ shops, minigames, seeks }, read, nextFrame);
-checkSeeks(seeks, npcs);
+const npcs: Npc[] = inGame(MODS.npcs) ? await readNpcsSpread({ ...(inGame(MODS.shops) ? { shops } : {}), ...(inGame(MODS.minigames) ? { minigames } : {}), seeks }, read, nextFrame) : [];
+if (inGame(MODS.npcs)) checkSeeks(seeks, npcs);
 await nextFrame();
 readFlagsWith((id) => getFlag(`:${id}`) !== 0);
 await nextFrame();
 // (the quests are the quests submod's, game/mods/campaign-quests: its quest log, its steps done by themselves and its debug page; read
 // here for the debug page's flags)
-const quests = readQuests({ items, npcs }, read);
+const quests = inGame(MODS.quests) ? readQuests({ items, npcs }, read) : [];
 // (a frame between the quests and the dialogs: together, with the 13 mods starting at once, they ran past the 5 ms a
 // callback may, and the campaign was faulted at its start)
 await nextFrame();
-const dialogs = await readDialogsSpread({ npcs, quests }, read, nextFrame);
+const dialogs = inGame(MODS.dialogs) ? await readDialogsSpread({ npcs, quests }, read, nextFrame) : [];
 await nextFrame();
 // (the battles are the battles submod's, game/mods/campaign-battles: read here for the debug page's flags)
-const { encounters } = await readBattlesSpread(read, nextFrame);
+const { encounters } = inGame(MODS.battles) ? await readBattlesSpread(read, nextFrame) : { encounters: [] };
 await nextFrame();
 
-// (talking to the NPCs is the dialogs submod's, game/mods/campaign-dialogs: the game's talk, what a talk does, its debug page "Flame of
-// Hope: Dialogs"; the dialogs are read here for the debug page's flags)
+// (talking to the NPCs is the dialogs submod's, game/mods/campaign-dialogs: the game's talk, what a talk does, its debug page
+// "Dialogs"; the dialogs are read here for the debug page's flags)
 // (the scenes are the scenes submod's, game/mods/campaign-scenes: a flag rising in a map plays its shots, a shot's NPC by its actor.
 // The NPCs spawned where Link is are told to it by the NPCs submod itself, its event "here": no glue of the campaign's)
 

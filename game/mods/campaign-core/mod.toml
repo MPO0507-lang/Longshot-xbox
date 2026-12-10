@@ -15,7 +15,7 @@ anchor = "data"
 content = "src/content.ts"
 entry = "src/main.tsx"
 permissions = ["content.add", "state.read", "storage", "ui.settings"]
-dependencies = ["system/campaign-battles >= 0.1.0", "system/campaign-cinematics >= 0.1.0", "system/campaign-dialogs >= 0.1.0", "system/campaign-finale >= 0.1.0", "system/campaign-flags >= 0.1.0", "system/campaign-hud >= 0.1.0", "system/campaign-items >= 0.1.0", "system/campaign-maps >= 0.1.0", "system/campaign-minigames >= 0.1.0", "system/campaign-npcs >= 0.1.0", "system/campaign-pickups >= 0.1.0", "system/campaign-quest-log >= 0.1.0", "system/campaign-quests >= 0.1.0", "system/campaign-scenes >= 0.1.0", "system/campaign-shops >= 0.1.0", "system/campaign-start >= 0.1.0"]
+dependencies = ["? system/campaign-battles >= 0.1.0", "? system/campaign-cinematics >= 0.1.0", "? system/campaign-dialogs >= 0.1.0", "? system/campaign-finale >= 0.1.0", "? system/campaign-flags >= 0.1.0", "? system/campaign-hud >= 0.1.0", "? system/campaign-items >= 0.1.0", "? system/campaign-maps >= 0.1.0", "? system/campaign-minigames >= 0.1.0", "? system/campaign-npcs >= 0.1.0", "? system/campaign-pickups >= 0.1.0", "? system/campaign-quest-log >= 0.1.0", "? system/campaign-quests >= 0.1.0", "? system/campaign-scenes >= 0.1.0", "? system/campaign-shops >= 0.1.0", "? system/campaign-start >= 0.1.0"]
 multiplayer = "all"
 
 [game]

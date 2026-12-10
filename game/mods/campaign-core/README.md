@@ -12,6 +12,9 @@ anchor).
   the scenes who is where Link is, the pickups tell the items what lies in a tier's look).
 - **Settings:** none. **Sites:** none. **Permissions:** `content.add` and `state.read` for the reads, `storage` for
   the readers it shares with the systems, `ui.settings` for the debug page.
+- **Works alone / with:** every system is optional to it (`"? <id> >= 0.1.0"` in `mod.toml`). It reads and checks
+  only the systems that are in the game, and its debug page lists only their flags; a campaign names the systems it
+  uses in its own manifest.
 - **With no campaign played** it reads nothing and says so once in its log.
 
 Test it through a campaign's own tests (`Longshot.exe mod test <campaign>`): the fake game runs this checkout's system

@@ -1,5 +1,7 @@
 import files from "../data/files.js";
+import { MODS } from "../data/mods.js";
 import { At, assetFiles, dataDir, parsed } from "../data/read.js";
+import { wants } from "../data/siblings.js";
 import { NPCS } from "../npcs/catalog.js";
 import { readDialogFile } from "./dialog.js";
 export const dialogsDir = () => dataDir(NPCS);
@@ -34,9 +36,12 @@ function* dialogsRead(known, read, exists, list) {
         const d = readDialogFile(file, parsed(file, read(file)));
         const at = new At(file);
         const tier = (name, where) => {
+            if (OWN.test(name))
+                wants(where, MODS.items, `the tier "${name}" (an item of the game's own, Item_Bottle, needs no items mod)`);
             if (tiers && OWN.test(name) && !tiers.has(name))
                 where.fail(`"${name}" is no tier of the campaign's items`);
         };
+        wants(at.field("npc"), MODS.npcs, `the dialog of the NPC "${d.npc}" (a talk is an NPC's of the campaign's)`);
         const npc = known.npcs.find((n) => n.id === d.npc);
         if (!npc)
             at.field("npc").fail(`no NPC "${d.npc}" in data/npcs`);
@@ -58,6 +63,7 @@ function* dialogsRead(known, read, exists, list) {
                 const s = t.when[k];
                 if (s === undefined)
                     continue;
+                wants(ta.field("when").field(k), MODS.quests, `the quest step "${s}"`);
                 if (!steps.has(s))
                     ta.field("when").field(k).fail(`no step "${s}" in data/quests`);
                 else if (steps.get(s) !== d.npc && !(k === "waiting" && steps.get(s) === null))
@@ -69,6 +75,8 @@ function* dialogsRead(known, read, exists, list) {
                     ta.field("when").field(k).fail(`${d.npc}'s day has no action "${place}" (an action's "id" in its npc.json; a hider's spots are "hide")`);
                 }
             }
+            if (t.when.won !== undefined)
+                wants(ta.field("when").field("won"), MODS.minigames, `a prize of the minigame "${t.when.won}" told in a talk`);
             if (t.when.won !== undefined && npc.talk?.minigame !== t.when.won) {
                 ta.field("when").field("won").fail(`${d.npc} hosts ${npc.talk?.minigame ? `"${npc.talk.minigame}"` : "no minigame"}, not "${t.when.won}" (its npc.json's talk.minigame)`);
             }
