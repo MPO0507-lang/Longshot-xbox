@@ -93,8 +93,12 @@ export type Tier = {
   readonly model?: TierModel;
   /** A taken item's equip card: the game's guide entry, its line the tier's. */
   readonly guide?: TierGuide;
-  /** Its name (a tier the game's own item has the game's: this one is for the campaign's pages). */
+  /** Its name (a tier the game's own item has the game's, and so does a taken one that states none: this one is for
+   *  the campaign's pages). */
   readonly name: Localized;
+  /** A taken item (`takes`) whose file states no `name`: the game's name stays (its `_Name` label and its equip card's
+   *  title are not written), and `name` above is the game item's actor name, for the campaign's pages. */
+  readonly unnamed?: true;
   readonly description?: Localized;
   readonly getMessage?: Localized;
   /** Its icon in the pause menu: a PNG of the campaign's, or `{ file, shadow }` with the shadow the menu draws under
@@ -314,7 +318,9 @@ function readTier(v: Json, at: At, first: boolean): Tier {
   return {
     id: text(o.id, at.field("id"), { pattern: ID, max: 40 }),
     ...(game !== undefined ? { game } : {}),
-    name: o.name === undefined && game !== undefined ? game : localized(o.name ?? at.field("name").fail("wants its name"), at.field("name")),
+    // (the game's own item, or one taken over whose file states no name: the game's name stays, written nowhere)
+    name: o.name === undefined && (game ?? takes) !== undefined ? (game ?? takes)! : localized(o.name ?? at.field("name").fail("wants its name"), at.field("name")),
+    ...(o.name === undefined && game === undefined && takes !== undefined ? { unnamed: true as const } : {}),
     description: optional(o, "description", at, localized),
     getMessage: optional(o, "getMessage", at, (x, a) => boxed(localized(x, a), a)),
     icon: optional(o, "icon", at, readIcon),
@@ -440,9 +446,17 @@ export function checkCatalog(items: readonly { file: string; item: Item }[]): vo
   }
   const made = new Map<string, string>();
   const tiers = new Set<string>();
+  /** Each game item taken over, by the tier that takes it: Longshot changes an actor once a mod, and a second change
+   *  of it stops all of the mod's content, so a second tier taking it is refused here, by name. */
+  const taken = new Map<string, string>();
   for (const { file, item } of items) {
     item.tiers.forEach((t, i) => {
       tiers.add(t.id);
+      if (t.takes !== undefined) {
+        const other = taken.get(t.takes);
+        if (other) new At(file).field("tiers").index(i).field("takes").fail(`${t.takes} is taken over by ${other} already: one tier takes over a game item (state all it changes there)`);
+        taken.set(t.takes, `${file}'s "${t.id}"`);
+      }
       // (a tier that is the game's own item, or takes one over, makes no item: its id names nothing in the game)
       if (t.game !== undefined || t.takes !== undefined) return;
       const other = made.get(gameIdOf(t.id));
