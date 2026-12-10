@@ -95,6 +95,9 @@ import tempfile
 RUN_ALL_ARGS = ["--cargo", "{cargo}", "--cxx", "{cxx}"]
 RUN_ALL_MODULES = ["unicorn"]
 RUN_ALL_SKIP = {"windows": "maps a page at a fixed host address (POSIX mmap): checked on Linux"}
+# (the lifter it builds and runs, which it names by no file: run_all.py --changed, and so a ready pull request's Full)
+RUN_ALL_READS = ["builder/crates/a64/**", "builder/crates/lift/**", "builder/crates/mir/**", "builder/crates/sem/**",
+                 "builder/crates/passes/**", "builder/crates/llvm/**"]
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CODE = 0x80000000          # (the words' addresses: f_<CODE + 4 i>)

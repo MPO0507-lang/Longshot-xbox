@@ -7,7 +7,8 @@ OLD.json is the newest saved timings (the cache run-all-times-<run>, else tests/
 each part of the tests job wrote with run_all.py --times-out (`{os: {check: seconds}}`, every check the part ran, a fast
 one too). Each part's times replace the older ones of the checks it ran; a check whose part's upload never arrived (a
 forge error) keeps its older time, so the next split and Quick's --budget still know it. The merged file keeps the checks
-of TIMES_MIN seconds or more, as run_all.py's own (a check that got fast is dropped, counted as 1 s again). A part file that can't be read is left out with a warning. When no part
+of TIMES_MIN seconds or more, as run_all.py's own (a check that got fast is dropped, counted as 1 s again). A part file that can't be read is left out with a warning, and so is a time
+that is no number (the file's other times are kept). When no part
 arrived nothing is written and `merged=false` goes to --github-output: the job passes and saves nothing. Standard
 library only.
 """
@@ -27,7 +28,16 @@ def read(path):
         return None, str(e)
     if not isinstance(data, dict) or not all(isinstance(v, dict) for v in data.values()):
         return None, "not {os: {check: seconds}}"
-    return data, None
+    # (a time that is no number (a string, true, null) is left out, with a warning: the file's other times are kept)
+    good = {}
+    for os_name, times in data.items():
+        good[os_name] = {}
+        for check, t in times.items():
+            if isinstance(t, (int, float)) and not isinstance(t, bool):
+                good[os_name][check] = t
+            else:
+                print("::warning::%s: %s's time %r (%s) is no number: left out" % (path, check, t, os_name))
+    return good, None
 
 
 def merge(older, parts):
