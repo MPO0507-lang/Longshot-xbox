@@ -222,6 +222,14 @@ other values of a picker are not listed.
 A change heard (`profileChanged`, `stateChanged`) is read once at the next frame; what did not change keeps its objects,
 so only a changed line is drawn again.
 
+**The notice at the start.** At the first frame of play (`game.state().mode` is `play`) at which none of the player's
+mods is still to start, the mod counts those that are on and did not load or start (`failedMods`: a page status of
+`failed`, `notLoaded` or `cannot`) and, when there are any, posts one [notice](../../modding/ui.md#notices) for 10
+seconds with their number, then stops looking until the next start. Not counted: a mod that is off, one the player has
+something to do for first (permissions, which the game asks for by itself; its code's warning; a build), one that ran
+and then stopped, Longshot's own mods, and a mod without a page (a `mod.toml` that cannot be read, a mod of the
+emulators' layout). It needs `state.read` and `ui.hud`. It is not a setting.
+
 ## The menu's search
 
 `system/menu` (`src/search.tsx`) searches its own rows and links (`view.ts` `searchPart`) and what the Mods tab holds

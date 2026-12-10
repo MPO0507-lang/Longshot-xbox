@@ -90,6 +90,12 @@ async function rowsLight(game: any, assert: any, where: string, surface: string)
   return checked;
 }
 
+/** The texts of the notices on screen (`longshot/ui`'s notify, drawn in the engine's tree). */
+function notices(game: Game): string[] {
+  const tree = game.ui.tree().find((r: any) => r.modId === "engine:notices");
+  return tree ? (tree.node.children ?? []).map((card: any) => game.ui.text(card)) : [];
+}
+
 /** Pressed, and a frame for the tab to hear it and draw again. */
 async function press(game: Game, k: string) {
   game.ui.activate(key(game, k));
@@ -422,5 +428,52 @@ export default {
     await press(game, "@back");
     await press(game, "local/asleep");
     assert.equal(all(game, { focusKey: "@debug-page" }).length, 0, "not running: no line");
+  },
+
+  "mods that did not load are told once, in one notice, as play begins": async (game: Game, assert: Assert) => {
+    const mods = [
+      { id: "local/runs", name: "Runs" },
+      { id: "local/needs", name: "Needs", page: { status: "notLoaded" } },
+      { id: "local/throws", name: "Throws", page: { status: "failed" } },
+      { id: "local/old", name: "Old", page: { status: "starting" } },
+    ];
+    game.modsTab.put({ mods });
+    await game.frames(5);
+    assert.deepEqual(notices(game), [], "nothing on the title screen");
+    game.enterMap("test-field");
+    await game.frames(5);
+    assert.deepEqual(notices(game), [], "a mod is still to start");
+    game.modsTab.put({ mods: mods.map((m) => m.id === "local/old" ? { ...m, page: { status: "cannot" } } : m) });
+    await game.frames(5);
+    assert.deepEqual(notices(game), ["3 mods did not load. See why in the Mods tab."]);
+    await game.frames(700);
+    assert.deepEqual(notices(game), [], "gone after its seconds");
+    game.setState({ mode: "loading" });
+    await game.frames(2);
+    game.setState({ mode: "play" });
+    await game.frames(5);
+    assert.deepEqual(notices(game), [], "once a start");
+  },
+
+  "one mod that did not load: the notice says one": async (game: Game, assert: Assert) => {
+    game.modsTab.put({ mods: [{ id: "local/needs", name: "Needs", page: { status: "notLoaded" } }] });
+    game.enterMap("test-field");
+    await game.frames(5);
+    assert.deepEqual(notices(game), ["1 mod did not load. See why in the Mods tab."]);
+  },
+
+  "no notice for a mod that is off, waits for the player, ran and stopped, or is Longshot's own": async (game: Game, assert: Assert) => {
+    game.modsTab.put({ mods: [
+      { id: "local/runs", name: "Runs" },
+      { id: "local/off", name: "Off", enabled: false, page: { status: "notLoaded" } },
+      { id: "local/waits", name: "Waits", page: { status: "waiting" } },
+      { id: "local/asks", name: "Asks", asks: true, warning: "Asks brings code of its own.", page: { status: "notLoaded" } },
+      { id: "local/builds", name: "Builds", build: true, page: { status: "notLoaded" } },
+      { id: "local/stopped", name: "Stopped", page: { status: "stopped" } },
+      { id: "system/own", name: "Own", system: true, page: { status: "failed" } },
+    ] });
+    game.enterMap("test-field");
+    await game.frames(5);
+    assert.deepEqual(notices(game), []);
   },
 };

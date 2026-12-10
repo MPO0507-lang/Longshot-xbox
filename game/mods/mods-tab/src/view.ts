@@ -49,6 +49,23 @@ export function statusText(r: ModsHostMod): string {
   }
 }
 
+/** The player's mods that are on and did not load or start: what the notice as play begins counts. Not one that is off,
+ *  nor one the player has something to answer first (permissions, which the game asks for by itself; its code's warning;
+ *  a build), nor one that ran and then stopped. Longshot's own mods are not counted. */
+export function failedMods(tab: ModsHostTab): number {
+  return tab.mods.filter((r) => {
+    const status = r.page?.status;
+    return !r.system && r.enabled && !r.asks && !r.build
+      && (status === "failed" || status === "notLoaded" || status === "cannot");
+  }).length;
+}
+
+/** That notice's words for `n` such mods. */
+export function failedLine(n: number): string {
+  return n === 1 ? t("1 mod did not load. See why in the Mods tab.")
+    : t("{n} mods did not load. See why in the Mods tab.", { n });
+}
+
 /** The most bytes of UTF-8 an input's `help` takes (the UI refuses more: `longshot/ui`'s create faults). */
 export const HELP_BYTES = 1024;
 
