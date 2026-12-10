@@ -118,15 +118,16 @@ predate the reads taken before the kernel and the copy of the result.
 ## The model pass
 
 `animation.pass` is a worker jump inside the model routine. The binding-source observer runs first. At the site
-the hook reads the model, binding source and primary mask bit. Its kernel samples the clips, blends layers and
-builds or scatters bone matrices, and does the curves and the bone matrices itself. For a pose observer it compares
-only the method the current path would call with that entry's default identity. A nondefault method leaves the
-primary part to the game. When it answers, the curves' and the bone-matrix hooks inside the pass (the leaf pieces
-wired) are not reached; when it declines, the lifted primary part runs with those hooks as `HOS_NATIVE_ANIMATION`
-says.
+the hook reads the model, binding source and primary mask bit. Its kernel samples clips, blends layers and builds
+or scatters bone matrices for models up to 512 bones. It handles the angle-only rotation-row method and the uncached
+sampler. It accepts either stock pose conversion method when the method skips every record it visits.
+For a pose observer it compares only the method the current path would call with that entry's default identity.
+A nondefault method leaves the primary part to the game. When the pass answers, it does the curves and bone
+matrices itself. When it declines, the lifted primary part runs with the leaf hooks as `HOS_NATIVE_ANIMATION` says.
 
-A worker lends the kernel a 1 MiB aligned store and room for 8,192 runs. It allocates these fallibly after the
-code, FPCR and declined-model checks. The kernel reads guest spans in place and stages its writes in that store.
+A worker lends the kernel a 1 MiB aligned store and room for 16,384 runs. The worker reserves as many destination
+pointers. It allocates these fallibly after the code, FPCR and declined-model checks. The kernel reads guest spans
+in place and stages its writes in that store.
 The host checks each span against the guest window and excludes the running routine's stack frames.
 Before publishing anything, the hook validates every run's source, destination and size. It copies each run,
 marks the written pages and returns a nonzero answer. The jump then reaches the secondary part. A decline
@@ -164,8 +165,8 @@ comparison counts as unchecked. The game continues with its own result.
 
 On an answered call each view lies on pages the routine reads or writes or inside the loaded image. The
 Unicorn proof checks the pages viewed and the bytes published, including stores of unchanged values.
-The pass kernel was written from the public kit by a fresh Claude Fable 5.2 session, then made faster by a speed pass
-(a Codex GPT-6.2 Sol session that saw only the public kit files and that kernel); each version passed the exact gate. See the [spec and provenance](../../../docs/dev/reference/native-animation/README.md#the-model-pass).
+A fresh Codex Sol (`gpt-6.2-sol`) session wrote the round-two kernel from the public files of the round-two kit.
+See the [provenance and proof](../../../docs/dev/reference/native-animation/README.md#the-model-pass).
 
 ## Main parts
 
@@ -277,10 +278,10 @@ patch mods"):
   signature match a second place, is refused whole: the build leaves that patch file out (the Mods tab says "cannot be applied"),
   whatever `HOS_NATIVE_ANIMATION` is.
 - A patch that writes any other word of the wired routines, or of what their kernels absorb (for the model pass,
-  every routine it reaches: the clip samplers, the blends, the rotation rows, the bone matrices and what they
-  call), goes in, and the pieces whose code it writes run lifted: the patched code runs, as with
+  the clip samplers, blends, rotation rows, pose conversions, bone matrices and their callees), goes in, and the
+  pieces whose code it writes run lifted: the patched code runs, as with
   `HOS_NATIVE_ANIMATION=0`. The model pass also compares the method entries it reads from the game's tables
-  (samplers, blends, rows) with the ones it knows, and declines any other: a mod that swaps a table entry runs
+  (samplers, blends, rows, conversions) with the ones it knows, and declines any other: a mod that swaps a table entry runs
   lifted.
 
 ## Used by / uses

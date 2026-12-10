@@ -306,16 +306,19 @@ material work after it. A successful callback publishes the primary part's byte 
 part. The two default pose methods perform no work. Any other method in the slot the current path needs
 requires translated execution. The crate README describes admission, the read and write rules and check mode.
 
+Round two supports models up to 512 bones, the angle-only rotation-row method and the uncached sampler.
+It answers either stock pose conversion method after the pose has been cleared when every record the
+method visits has a weight magnitude below its threshold. The worker's run list holds 16,384 entries alongside
+the 1 MiB store.
+
 ### How it was made
 
-A separate session wrote the behavioural kit and amended it on 2026-12-08 to define the primary part.
-A fresh Claude Fable 5.2 session saw only the public kit files and the gate's results and wrote the kernel
-from that specification. A Codex GPT-6.2 Sol session, which saw only the same public files and that kernel,
-then made it faster (about 30 % on freshly sampled models, 14 % on cached ones); both versions passed the exact gate:
-the game's own routine in Unicorn, four seeds of 20,000 cases, FZ off and on, data at 64 GB and just below 2^39, both
-build levels, 0 mismatches. The crate uses the gated file byte for byte and links its own curve, rotation and
-bone kernels. The public [spec](pass/SPEC.md),
-[interface](pass/INTERFACE.md) and [kernel brief](pass/BRIEF.md) describe its contract.
+A fresh Codex Sol (`gpt-6.2-sol`) session wrote the kernel from the public files of the round-two
+behavioural kit, frozen on 2026-12-10. The crate uses the gated C file byte for byte and links its own
+curve, rotation and bone kernels.
+
+The earlier [spec](pass/SPEC.md), [interface](pass/INTERFACE.md) and [kernel brief](pass/BRIEF.md)
+document round one and the primary-part cut.
 
 ### What was proven
 
@@ -323,10 +326,13 @@ The offline driver stops Unicorn at the jump and calls the production callback w
 memory at that point. It checks the primary part's bytes and write set, the pages viewed and the original
 registers and stack. Unicorn continues from the jump target on an answer or the site on a decline. Its
 final arena, caller stack, preserved registers, saturation bit, image and stop are compared with an
-uninterrupted run of the whole routine. The proof covers 20,000 cases per combination of two seeds, two
-guest data placements, both float flush modes and the baseline and x86-64-v3 builds. It also replays the
-recorded fixtures, exercises the decline memory and checks that dropping, widening or redirecting a store
-fails the comparison. In-game comparisons and CPU measurements for the cut are pending.
+uninterrupted run of the whole routine. Round two passed 16 runs of 20,000 cases with 0 mismatches.
+The runs used seeds 11 and 31, guest data at 64 GiB and just below 2^39, and FZ off and on. The callback
+answered 2,391 cases per baseline run and 13,451 per x86-64-v3 run.
+
+The proof also replays 64 recorded models from the round-two fixture recipe, exercises the decline memory and
+catches three altered hooks that drop, widen or redirect a store. In-game comparisons and CPU measurements for
+the cut are pending.
 
 ## Testing
 
