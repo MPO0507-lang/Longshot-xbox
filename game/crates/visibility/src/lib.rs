@@ -89,7 +89,8 @@ fn answer(cx: &mut SiteCx<'_, '_>) -> Result<u32, Reason> {
     if fpcr & regs::FPCR_NOT_PLAIN != 0 {
         return Err(Reason::Fpcr);
     }
-    if !host_float_mode() {
+    let fz = ((fpcr >> 24) & 1) as c_int;
+    if !host_float_mode(fz) {
         return Err(Reason::HostFloat);
     }
 
@@ -99,7 +100,6 @@ fn answer(cx: &mut SiteCx<'_, '_>) -> Result<u32, Reason> {
     if volume_addr < NULL_PAGE_END {
         return Err(Reason::Volume);
     }
-    let fz = ((fpcr >> 24) & 1) as c_int;
 
     // Each guest read is one the routine itself makes for this input (the kit's SPEC.md, sections 2 and 3; audited: 0
     // bytes the routine does not read, beyond the page-level rule in native-hook's README), made once
@@ -197,17 +197,21 @@ fn run_box(volume: &[u8], bounds: &[u8; BOX_BYTES as usize], fz: c_int) -> Resul
     Ok(result.visible)
 }
 
-fn host_float_mode() -> bool {
+fn host_float_mode(fz: c_int) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
         let mut mxcsr = 0_u32;
         // SAFETY: stmxcsr writes exactly four bytes to this local and leaves the host float environment as it was.
         unsafe { core::arch::asm!("stmxcsr [{ptr}]", ptr = in(reg) &raw mut mxcsr, options(nostack, preserves_flags)) };
-        // Round to nearest, FTZ and DAZ off, exceptions masked. Sticky status can have any value.
-        mxcsr & 0xffc0 == 0x1f80
+        // The kernel's entry contract, a game thread's word for the call: round to nearest, exceptions masked, FTZ and
+        // DAZ set while the guest runs with FZ (0x9FC0) and clear otherwise (0x1F80). Sticky status can have any value.
+        mxcsr & 0xffc0 == if fz != 0 { 0x9fc0 } else { 0x1f80 }
     }
     #[cfg(not(target_arch = "x86_64"))]
-    true
+    {
+        let _ = fz;
+        true
+    }
 }
 
 fn compare(cx: &mut SiteCx<'_, '_>, visible: u32) -> Outcome {

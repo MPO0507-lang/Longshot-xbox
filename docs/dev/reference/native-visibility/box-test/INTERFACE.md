@@ -41,10 +41,34 @@ reached, check `0x34 + 32*i <= volume_n` before reading its 20 bytes. Its traili
 early exit impose no range requirement. Apply the same prefix rule to each required fixed field. If a required
 range exceeds the prefix, decline with `VIS_BOX_RANGE`. Write nothing but `*res`.
 
-**The host float environment.** The kernel is entered with the x86 MXCSR at round to nearest, flush-to-zero and
-denormals-are-zero off, all exceptions masked (status flags: anything). If it changes MXCSR it must put it back before
-returning. x86 status flags are not the guest's: compute the Arm status bits as SPEC.md says, or decline where you
-cannot.
+**The host float environment (the entry contract).** The kernel is entered with the x86 MXCSR as the game's own
+threads have it for the call: round to nearest, all exceptions masked, and
+
+- `fz` = 0: `0x1F80` (flush-to-zero and denormals-are-zero off);
+- `fz` = 1: `0x9FC0` (FTZ and DAZ on): the host's own SSE arithmetic then already flushes subnormal operands and
+  subnormal results to zero, so a kernel need not emulate the flush for each operation. Two things the host does not
+  do as the Arm does, which stay the kernel's business: it decides a tiny result **after** rounding (the flush boundary
+  class of SPEC.md 0: there the host's product is `2^-126` and the call must be declined), and its flushes do not
+  report the guest's status bits (IDC for a flushed operand, UFC for a flushed result: SPEC.md 0);
+
+in both cases **with any of the six exception flags (bits 0 to 5) already set**: the thread's earlier arithmetic
+leaves them, and in the game about two calls in three arrive with one set besides inexact. So a flag read from MXCSR
+says nothing about this call unless the kernel cleared the flags itself first; a kernel that reads an incoming flag
+as its own declines most of the game's calls, and the check counts every such decline as a decline of a plain view
+test (a failure of the job). The check enters the candidate with all 64 flag combinations at both settings. The
+kernel may leave the flags changed, but must return with MXCSR's control bits (bits 6 to 15) as it found them. x86
+status flags are not the guest's: give the Arm status bits as SPEC.md says, or decline where you cannot. The plain C
+form (`vis_box_80029240_scalar`) is entered the same way on x86 hosts; on a host without such a control word it gets
+`fz` alone.
+
+**NaNs: a call may be declined.** A call is in the *NaN class* when a NaN is among the floats the routine can read for
+it (the model's box; the volume's box when the box word is nonzero; the lanes and distance of any plane below the
+count), or arises in the arithmetic of any plane below the count (an infinity times a zero, opposite infinities
+added), whether or not the routine's early exit would come before that plane. A kernel may decline any call in the
+class (`VIS_BOX_VALUE`), writing nothing: the translated code then runs it. So a kernel may compute with plain host
+arithmetic, without the Arm's NaN rules for each operation, and test once whether a NaN took part. SPEC.md keeps
+the NaN rules for a kernel that answers such calls: an answered call in the class is compared with the game's routine
+bit for bit like any other. The check does not count a decline in the class as a decline of a plain view test.
 
 ## The result
 

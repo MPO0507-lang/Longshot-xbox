@@ -29,8 +29,14 @@ typedef struct VisBoxResult {
 /* volume: the view's culling volume (SPEC.md 1.1); volume_n: how many bytes from volume may be read (at least 0xe8);
    Plane i needs the prefix through byte 0x33 + 32*i when reached, using 64-bit arithmetic.
    box: the model's box (SPEC.md 1.2, 32 bytes); fz: 1 when the call runs with flush-to-zero on, else 0.
-   Returns 1 when the call is done (*res filled), 0 when declined (res->why set). Reads only, writes nothing but *res,
-   leaves the host's float environment (MXCSR) as it found it. Reentrant. */
+   Returns 1 when the call is done (*res filled), 0 when declined (res->why set). Reads only, writes nothing but *res.
+   Reentrant.
+
+   Entered with the host's MXCSR as the game's thread has it for the call: 0x1F80 when fz is 0, 0x9FC0 (FTZ and DAZ)
+   when fz is 1, every exception masked, round to nearest, and ANY of the six exception flags already set (they say
+   nothing about this call). Returns with MXCSR's control bits as it found them; the flags may differ.
+   A call with a NaN among its inputs or arising in a plane below the count may be declined (VIS_BOX_VALUE):
+   INTERFACE.md, "NaNs". */
 int vis_box_80029240(const uint8_t *volume, uint64_t volume_n, const uint8_t *box, int fz, VisBoxResult *res);
 
 /* The same in plain C: no intrinsics, no inline assembly (any host with IEEE single precision and FLT_EVAL_METHOD 0; it

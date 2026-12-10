@@ -41,9 +41,23 @@ fn run(raw: &mut Ctx) -> i32 {
 }
 
 fn run_in_mode(mode: Mode, raw: &mut Ctx) -> i32 {
+    // As on a game thread, MXCSR follows the guest's FZ for the call (FTZ and DAZ while it is set).
+    let word = if raw.fpcr & FPCR_FZ != 0 { FLUSH } else { native_hook::fp::DEFAULT };
+    run_at(word, mode, raw)
+}
+
+const FLUSH: u32 = 0x9fc0;
+
+fn run_at(word: u32, mode: Mode, raw: &mut Ctx) -> i32 {
     // The fake only needs a SiteCx; the callback does not use its site ID.
     let site = SiteId::all().next().unwrap();
-    Handler::Fn(box_test_callback(mode).unwrap()).run_for_test(site, raw)
+    let caller = native_hook::fp::mxcsr();
+    // SAFETY: a valid control word with the caller's flags, put back below.
+    unsafe { native_hook::fp::set_mxcsr(word | (caller & 0x3f)) };
+    let out = Handler::Fn(box_test_callback(mode).unwrap()).run_for_test(site, raw);
+    // SAFETY: the word this thread had on entry.
+    unsafe { native_hook::fp::set_mxcsr(caller) };
+    out
 }
 
 fn state(raw: &Ctx) -> Regs {
@@ -126,6 +140,25 @@ fn declines_unsupported_calls_without_writing() {
     for detail in ["guest FPCR", "volume range", "box range", "plane range"] {
         assert!(log.iter().any(|(_, line)| line.starts_with("visibility declines box test") && line.contains(detail)));
     }
+}
+
+#[test]
+fn declines_a_host_float_mode_other_than_the_game_threads_for_the_call() {
+    let _guard = start();
+    fake::map(HEAP, 0x1000);
+    let box_at = HEAP + 0x200;
+    let mut raw = input(HEAP, box_at);
+    raw.fpcr = FPCR_FZ;
+    let before = state(&raw);
+    assert_eq!(run_at(native_hook::fp::DEFAULT, Mode::On, &mut raw), 0);
+    unchanged_except_result(&before, &raw, HEAP);
+    raw.fpcr = 0;
+    let before = state(&raw);
+    assert_eq!(run_at(FLUSH, Mode::On, &mut raw), 0);
+    unchanged_except_result(&before, &raw, HEAP);
+    assert_eq!(run_at(native_hook::fp::DEFAULT, Mode::On, &mut raw), 1);
+    end(Mode::On);
+    assert!(fake::log_lines().iter().any(|(_, line)| line.contains("host float mode") && line.contains("calls 2")));
 }
 
 #[test]
