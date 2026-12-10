@@ -6,6 +6,7 @@
 
 import { list } from "longshot/actors";
 import { state as gameState } from "longshot/game";
+import player from "longshot/player";
 
 import { placed, turnOf, walkPathOf } from "../maps/places.ts";
 import { campaignMap, inMap } from "../maps/names.ts";
@@ -90,6 +91,13 @@ export function presentNow(npcs: readonly Npc[]): Present[] {
   const hour = s.timeOfDay ?? 12;
   const out: Present[] = [];
   for (const npc of npcs) {
+    // (a taken character: the game's own actor, where the game has it now)
+    if (npc.takes) {
+      const a = takenHere(npc);
+      const p = a?.position;
+      if (a && p) out.push({ npc, at: { x: p.x, y: p.y, z: p.z }, key: a.key });
+      continue;
+    }
     const spot = spotNow(npc, hour, s.map);
     if (spot) {
       const a = listed(npc, s.map, spot.copy);
@@ -104,6 +112,24 @@ export function presentNow(npcs: readonly Npc[]): Present[] {
     if (a && p) out.push({ npc, at: { x: p.x, y: p.y, z: p.z }, key: a.key });
   }
   return out;
+}
+
+/** Whether the game's map (`state().map`: `KakarikoVillage_Child`) is the file a taken character is placed in: its
+ *  map, of its age (a map with one file for both ages is named alone). */
+export const takenIn = (npc: Npc, game: string | null): boolean =>
+  !!npc.takes && game !== null && (game === npc.takes.map || game === `${npc.takes.map}_${npc.age === "child" ? "Child" : "Adult"}`);
+
+/** A taken character as the game lists it in the map Link is in: the actor of its file there (the nearest to Link when
+ *  the map places it twice: the list names no placement), or null (another map, the other age, asleep far from Link,
+ *  or gone by the game's own story). */
+export function takenHere(npc: Npc) {
+  const s = gameState();
+  if (!takenIn(npc, s.map)) return null;
+  const all = list({ file: npc.takes!.actor, limit: 8 });
+  const p = all.length > 1 ? player.state()?.position : undefined;
+  if (!p) return all[0] ?? null;
+  const far = (a: (typeof all)[number]): number => (a.position ? Math.hypot(a.position.x - p.x, a.position.z - p.z) : Infinity);
+  return all.reduce((best, a) => (far(a) < far(best) ? a : best));
 }
 
 /** The NPC's copy the game lists in the game map `map`: the one named first (`first`: its action's map's) when it is
@@ -122,6 +148,7 @@ function listed(npc: Npc, map: string | null, first?: string) {
 /** The NPC's copy in the map Link is in (a game map's, scheduled there, or a campaign map's, spawned), as listed this
  *  frame, or null: of its copies there (joined campaign maps are one game map), its action's map's first. */
 export function copyHere(npc: Npc) {
+  if (npc.takes) return takenHere(npc);
   const s = gameState();
   const hour = s.timeOfDay;
   return listed(npc, s.map, hour === null || hour === undefined ? undefined : copies(npc).get(actionAt(npc, hour).map));
@@ -132,5 +159,5 @@ export function whereNow(npc: Npc): { map: string; doing: string } | null {
   const hour = gameState().timeOfDay;
   if (hour === null || hour === undefined) return null;
   const a = actionAt(npc, hour);
-  return { map: a.map, doing: "go" in a ? (a.pose ?? a.animation ?? "standing") : "walking" };
+  return { map: a.map, doing: "own" in a ? "its own day (the game's)" : "go" in a ? (a.pose ?? a.animation ?? "standing") : "walking" };
 }

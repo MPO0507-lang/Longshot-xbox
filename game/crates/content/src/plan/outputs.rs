@@ -365,6 +365,11 @@ pub struct GameSchedule {
     /// Which of its schedules have an `EventEntry` (what starts the character's talk): the default's first, then the
     /// story's in their order.
     pub entries: Vec<bool>,
+    /// Where each schedule's talk is in its `EventEntry` (the indexes of its `OnPlayerTalk` entries, the event that
+    /// starts as Link talks to the character): the default's first, then the story's in their order; empty for a
+    /// schedule with no talk (its other entries, what it does as Link comes near or as it meets others, are not
+    /// talks).
+    pub talks: Vec<Vec<usize>>,
 }
 
 impl GameSchedule {
@@ -379,6 +384,7 @@ impl GameSchedule {
             actions: true,
             game_actions: Vec::new(),
             entries: vec![true],
+            talks: vec![vec![0]],
         }
     }
 
@@ -395,12 +401,22 @@ impl GameSchedule {
         let mut game_actions = vec![actions_of(default)];
         game_actions.extend(story.iter().map(|c| actions_of(Some(c))));
         let talks = |s: Option<&Node>| s.is_some_and(|s| s.get("EventEntry").is_some());
+        let talk_at = |s: Option<&Node>| -> Vec<usize> {
+            let list = s.and_then(|s| s.get("EventEntry")).and_then(Node::as_array).map_or(&[][..], Vec::as_slice);
+            (0..list.len())
+                .filter(|&k| {
+                    list[k].get("$type").and_then(Node::text) == Some(ON_PLAYER_TALK_TYPE)
+                        || list[k].get("$parent").and_then(Node::text) == Some(ON_PLAYER_TALK)
+                })
+                .collect()
+        };
         GameSchedule {
             conditional: story.iter().map(|c| c.get("ActionSchedule").is_some()).collect(),
             default: default.is_some(),
             actions: default.is_some_and(|d| d.get("ActionSchedule").is_some()),
             game_actions,
             entries: std::iter::once(talks(default)).chain(story.iter().map(|c| talks(Some(c)))).collect(),
+            talks: std::iter::once(talk_at(default)).chain(story.iter().map(|c| talk_at(Some(c)))).collect(),
             file,
         }
     }
@@ -508,7 +524,8 @@ pub enum OutputError {
         /// Why.
         why: String,
     },
-    /// An actor has `talk`, and the schedule of the actor it copies cannot be read.
+    /// An actor has `talk`, and the schedule of the actor it copies cannot be read; or a changed game actor has
+    /// `talk`, and its schedule cannot be read or has no talk to take the place of.
     #[error("the actor {actor}: its talk: {why}")]
     Talk {
         /// The actor's game name.
@@ -794,6 +811,7 @@ impl Content {
         let routines = self.routines();
         let schedules = self.routine_schedules(g, &routines)?;
         let talks = self.talk_schedules(g, &routines, &schedules)?;
+        let changed_talks = self.changed_talks(g)?;
         let mut models = Vec::new();
         for e in self.decls.iter().filter(|e| e.kind == Kind::ModelOf) {
             let m = match g.files {
@@ -834,9 +852,10 @@ impl Content {
         self.place_patches(&mut o);
         self.change_patches(&mut o);
         self.rails_patches(&mut o);
-        self.anchor_patches(&mut o, &routines);
-        self.walk_patches(&mut o, &routines);
+        self.anchor_patches(&mut o, &routines, &schedules);
+        self.walk_patches(&mut o, &routines, &schedules);
         self.schedule_patches(&mut o, &routines, &schedules);
+        Self::talk_patches(&mut o, &changed_talks);
         self.flags_patch(&mut o, g);
         self.pack_specs(&mut o, &routines, &schedules, &talks);
         self.tree_specs(&mut o);
@@ -1717,7 +1736,25 @@ impl Content {
                 let schedule = files.schedule_of(game_actor).map_err(fail)?;
                 // (the patch file the stage writes for it must be one the patch reader takes, its ops and its bytes:
                 // a schedule of many states and settings can pass either)
-                let (file, ops) = schedule_patch_file(own.is_some(), r, &schedule);
+                // (its own talk kept, as asked: every action one of its game day's, unless the mod gives it a talk)
+                let silent = if self.talks(r.actor) { Vec::new() } else { r.silent(&schedule) };
+                // (asked on any routine of the actor: its patrols share this one schedule, read at the first)
+                let keeps = routines
+                    .iter()
+                    .find(|k| k.actor == r.actor && k.decl.json.get("keepTalk").and_then(Json::as_bool) == Some(true));
+                if let Some(k) = keeps.filter(|_| !silent.is_empty()) {
+                    return Err(OutputError::Patrol {
+                        kind: k.decl.kind.name(),
+                        placement: k.decl.name.clone(),
+                        why: format!(
+                            "the talk of {game_actor} is not kept: its own talk may not answer at {} ({}): fewer places, \
+                         or a talk of the mod's (changeActor's talk)",
+                            silent.join(", "),
+                            Routine::game_day(&schedule)
+                        ),
+                    });
+                }
+                let (file, ops) = schedule_patch_file(own.is_some(), r, &schedule, &silent);
                 if ops > crate::patch::OPS || file.0.len() >= crate::patch::MAX {
                     return Err(fail(format!(
                         "the schedule of {game_actor} has too many states and settings for one patch ({ops} ops, {} \
@@ -1817,7 +1854,7 @@ impl Content {
 
     /// The places the schedules go to: a patch for each map file that adds each as a placement of the game's own kind
     /// for it (`AnchorAction<n>`, the place the schedule's `Action<n>` goes to), turned the way the walker stands.
-    fn anchor_patches(&self, o: &mut Out<'_>, routines: &[Routine<'_>]) {
+    fn anchor_patches(&self, o: &mut Out<'_>, routines: &[Routine<'_>], schedules: &[(usize, GameSchedule)]) {
         for (fi, file) in Self::routine_files(routines).iter().enumerate() {
             let mut b = Buf::default();
             let mut any = 0;
@@ -1825,7 +1862,7 @@ impl Content {
             b.js(file);
             b.s(", \"placements\": [");
             for r in routines.iter().filter(|r| r.file == *file) {
-                for (n, a) in r.places() {
+                for (n, a) in r.places(schedule_for(routines, schedules, r)) {
                     let Some(at) = a.go else { continue };
                     let turn = [0.0, a.face.unwrap_or(0.0) * PI / 180.0, 0.0];
                     let srt = [1.0, 1.0, 1.0, turn[0], turn[1], turn[2], at[0], at[1], at[2]];
@@ -1852,7 +1889,7 @@ impl Content {
 
     /// The routines' placements: a patch for each map file, each placement made to follow its path's rail and linked
     /// to each place it goes to (the patch applier writes its Rails, Links and MoveRadius from the file as it is).
-    fn walk_patches(&self, o: &mut Out<'_>, routines: &[Routine<'_>]) {
+    fn walk_patches(&self, o: &mut Out<'_>, routines: &[Routine<'_>], schedules: &[(usize, GameSchedule)]) {
         for (fi, file) in Self::routine_files(routines).iter().enumerate() {
             let mut b = Buf::default();
             let mut any = 0;
@@ -1864,7 +1901,7 @@ impl Content {
                     b.sep(&mut any, ",");
                     b.s(&format!("\n  {{\"op\": \"set\", \"hash\": \"{}\", \"rail\": \"{rail}\"}}", r.decl.name));
                 }
-                for (n, _) in r.places() {
+                for (n, _) in r.places(schedule_for(routines, schedules, r)) {
                     b.sep(&mut any, ",");
                     b.s(&format!(
                         "\n  {{\"op\": \"set\", \"hash\": \"{}\", \"link\": \"0x{:016x}\"}}",
@@ -1897,7 +1934,9 @@ impl Content {
     /// keys go over it: its gait (`MovingAS`), and a place's `ArrivalAS` and `IsAlignmentWaitPosition`.
     fn schedule_ops(r: &Routine<'_>, s: &GameSchedule) -> Vec<String> {
         let many = r.actions.len() > 1;
-        let mut place = 0;
+        // (each place's number: the game's own day's first ([`place_numbers`]), so the character's own talk, which
+        // asks which action it is at, still has its answer there)
+        let mut numbers = r.places(Some(s)).map(|(n, _)| n).collect::<Vec<_>>().into_iter();
         let mut typed: Vec<(usize, &str, u32)> = Vec::new();
         // (each action's own Setting keys, in their order: (key, its JSON, its type, only when the game's has none))
         let mut own: Vec<(bool, Vec<OwnKey>)> = Vec::new();
@@ -1913,7 +1952,7 @@ impl Content {
                 keys.push(("WaitMovePostTalkTime", "0".to_owned(), "int", true));
                 SCHEDULE_WANDER.to_owned()
             } else {
-                place += 1;
+                let place = numbers.next().unwrap_or(0);
                 if let Some(animation) = a.animation {
                     keys.push(("ArrivalAS", json_str(animation.as_bytes()), "string", false));
                 }
@@ -1990,6 +2029,14 @@ impl Content {
         ops
     }
 
+    /// Whether the mod gives the actor a talk of its own (`changeActor`'s, or its `actor()`'s): the game's talk is then
+    /// not what answers.
+    fn talks(&self, actor: &str) -> bool {
+        self.decls.iter().any(|e| {
+            matches!(e.kind, Kind::ChangeActor | Kind::Actor) && e.name == actor && e.json.get("talk").is_some()
+        })
+    }
+
     /// Each of the game's actors with a routine: a keys patch of its schedule file ([`Content::schedule_ops`]). A
     /// mod's own actor's schedule is a component of its pack ([`Content::pack_specs`]).
     fn schedule_patches(&self, o: &mut Out<'_>, routines: &[Routine<'_>], schedules: &[(usize, GameSchedule)]) {
@@ -1999,7 +2046,8 @@ impl Content {
             if own_actor(self, r.actor).is_some() {
                 continue;
             }
-            o.emit(format!("patches/schedule-{k}.json"), schedule_patch_file(false, r, s).0);
+            let silent = if self.talks(r.actor) { Vec::new() } else { r.silent(s) };
+            o.emit(format!("patches/schedule-{k}.json"), schedule_patch_file(false, r, s, &silent).0);
             k += 1;
         }
     }
@@ -2090,8 +2138,74 @@ impl Content {
         schedules: &[(usize, GameSchedule)],
         talks: &[(String, GameSchedule)],
     ) {
-        for e in self.decls.iter().filter(|e| e.kind.packed()) {
+        // (a game actor whose talk alone is changed has no pack: its talk is a patch of its schedule's file
+        // ([`Content::talk_patches`]), and nothing else of the actor is touched)
+        for e in self.decls.iter().filter(|e| e.kind.packed() && !talk_alone(e)) {
             self.pack_spec(o, e, routines, schedules, talks);
+        }
+    }
+
+    /// Each changed game actor with a `talk` (`changeActor({ actor, talk })`): its schedule as the player's game
+    /// has it. A game with no file to read (the fake game) takes the actor's for a file of its own name with one
+    /// talk. An actor with no schedule, or whose schedules have no talk, stops the content: there is nothing to
+    /// take the place of.
+    fn changed_talks(&self, g: &Game<'_>) -> Result<Vec<(&Decl, GameSchedule)>, OutputError> {
+        let mut out: Vec<(&Decl, GameSchedule)> = Vec::new();
+        for e in self.decls.iter().filter(|e| e.kind == Kind::ChangeActor && e.json.get("talk").is_some()) {
+            let s = match g.files {
+                Some(f) if f.reads_files() => f.schedule_of(&e.name),
+                _ => Ok(GameSchedule::named(&e.name)),
+            };
+            let s = s.map_err(|why| OutputError::Talk { actor: e.name.clone(), why })?;
+            if s.talks.iter().all(Vec::is_empty) {
+                return Err(OutputError::Talk {
+                    actor: e.name.clone(),
+                    why: format!("no schedule of {} has a talk (an OnPlayerTalk entry) to take the place of", s.file),
+                });
+            }
+            // (variants of a character that share one schedule file share its talk: two different ones of this mod
+            // would set the same keys, the last silently)
+            let row = str_field(&e.json, "talk");
+            if let Some((other, _)) = out.iter().find(|(o, t)| t.file == s.file && str_field(&o.json, "talk") != row) {
+                return Err(OutputError::Talk {
+                    actor: e.name.clone(),
+                    why: format!(
+                        "its schedule file {} is {}'s too, given another talk: one talk a file (a talk set on one is \
+                         the talk of both)",
+                        s.file, other.name
+                    ),
+                });
+            }
+            out.push((e, s));
+        }
+        Ok(out)
+    }
+
+    /// Each changed game actor's talk: a keys patch of its schedule's file that sets the event of each talk entry
+    /// (an `OnPlayerTalk`'s `EventName`) in the default schedule and in each schedule of the story's that has one,
+    /// and nothing else: the schedules' actions, their conditions, and their other entries (what the character does
+    /// as Link comes near, its meetings with others) are the game's. A schedule with no talk gets none.
+    fn talk_patches(o: &mut Out<'_>, talks: &[(&Decl, GameSchedule)]) {
+        for (k, (e, s)) in talks.iter().enumerate() {
+            let row = str_field(&e.json, "talk").unwrap_or_default();
+            let mut b = Buf::default();
+            b.s(&format!("{{\"description\": \"the content stage: the talk of {}\", \"target\": ", e.name));
+            b.js(&s.file);
+            b.s(", \"ops\": [");
+            let mut any = 0;
+            for (n, all) in s.talks.iter().enumerate() {
+                let schedule =
+                    if n == 0 { "DefaultSchedule".to_owned() } else { format!("ConditionalSchedule/{}", n - 1) };
+                for at in all {
+                    b.sep(&mut any, ",");
+                    b.s(&format!(
+                        "\n  {{\"op\": \"set\", \"path\": \"{schedule}/EventEntry/{at}/EventName\", \"value\": \"{}\"}}",
+                        talk_event(row)
+                    ));
+                }
+            }
+            b.s("\n]}\n");
+            o.emit(format!("patches/talk-{k}.json"), b);
         }
     }
 
@@ -2568,14 +2682,28 @@ impl Content {
 
 /// The game's base of a schedule's talk entry.
 const ON_PLAYER_TALK: &str = "Work/AISchedule/OnPlayerTalk/OnPlayerTalkBase.game__aischedule__OnPlayerTalk.gyml";
+/// The type of a schedule's talk entry.
+const ON_PLAYER_TALK_TYPE: &str = "game__aischedule__OnPlayerTalk";
+
+/// The event a talk entry names for an EventSetting row.
+fn talk_event(row: &str) -> String {
+    format!("Work/Event/EventSetting/{row}.engine__event__EventSettingParam.gyml")
+}
+
+/// A changed game actor whose `talk` is its only change.
+fn talk_alone(e: &Decl) -> bool {
+    e.kind == Kind::ChangeActor
+        && e.json.get("talk").is_some()
+        && e.json.as_object().is_some_and(|o| o.iter().all(|(k, _)| matches!(k.as_str(), "actor" | "talk")))
+}
 
 /// An actor's `talk` in its schedule: each schedule's `EventEntry` (the default's, the story's) the one talk, an
 /// EventSetting row's (`RSDB/EventSetting`) by its name, set where the schedule has entries and added where not. Its
 /// other entries go (a near balloon, a gathering): what they start is the actor's it copies.
 fn talk_ops(row: &str, s: &GameSchedule) -> Vec<String> {
     let entry = format!(
-        "[{{\"$parent\": \"{ON_PLAYER_TALK}\", \"$type\": \"game__aischedule__OnPlayerTalk\", \"EventName\": \
-         \"Work/Event/EventSetting/{row}.engine__event__EventSettingParam.gyml\"}}]"
+        "[{{\"$parent\": \"{ON_PLAYER_TALK}\", \"$type\": \"{ON_PLAYER_TALK_TYPE}\", \"EventName\": \"{}\"}}]",
+        talk_event(row)
     );
     let mut each: Vec<(String, bool)> = Vec::new();
     if s.default {
@@ -2616,13 +2744,19 @@ fn schedule_patch(
 /// A routine's schedule as the patch file the stage writes, and its ops' count: a keys patch of the game actor's
 /// schedule file, or (`own`: a mod's own actor) the ops of its pack's AIScheduleRef component
 /// ([`Content::schedule_ops`]).
-fn schedule_patch_file(own: bool, r: &Routine<'_>, s: &GameSchedule) -> (Buf, usize) {
+fn schedule_patch_file(own: bool, r: &Routine<'_>, s: &GameSchedule, silent: &[String]) -> (Buf, usize) {
     let mut b = Buf::default();
     if own {
         b.s("{\"target\": \"component\", \"ops\": [");
     } else {
+        // (said in the patch: where the character's own talk may have no answer ([`Routine::silent`]))
+        let note = if silent.is_empty() {
+            String::new()
+        } else {
+            format!("; its own talk may not answer at {} ({})", silent.join(", "), Routine::game_day(s))
+        };
         b.s(&format!(
-            "{{\"description\": \"the content stage: the {} of {}\", \"target\": ",
+            "{{\"description\": \"the content stage: the {} of {}{note}\", \"target\": ",
             r.decl.kind.name(),
             r.actor
         ));
@@ -2655,11 +2789,94 @@ struct Routine<'a> {
 }
 
 impl<'a> Routine<'a> {
-    /// The actions that go to a place, each with its number among them from 1: the number of its anchor
-    /// (`AnchorAction<n>`) and of the schedule's action that goes there (`Action<n>`).
-    fn places(&self) -> impl Iterator<Item = (usize, &Action<'a>)> {
-        self.actions.iter().filter(|a| a.go.is_some()).enumerate().map(|(k, a)| (k + 1, a))
+    /// The actions that go to a place, each with its number: the number of its anchor (`AnchorAction<n>`) and of the
+    /// schedule's action that goes there (`Action<n>`). The numbers are those the actor's game day uses, in its
+    /// order ([`place_numbers`]: `schedule` its game schedule), then the others from 1; with no schedule read, 1, 2, 3.
+    fn places(&self, schedule: Option<&GameSchedule>) -> impl Iterator<Item = (usize, &Action<'a>)> {
+        let numbers = place_numbers(schedule);
+        self.actions.iter().filter(|a| a.go.is_some()).enumerate().map(move |(k, a)| (numbers[k.min(8)], a))
     }
+
+    /// The actions the actor's own talk may have no answer at, in words (`place 4`, `its walk`): a place past the
+    /// numbers its game day goes to, a walk when its game day has none, in the states it can be talked in
+    /// ([`talking_actions`]). The game's talks that ask which action the character is at
+    /// (`EventQueryAIScheduleCheckActorActionAll`) answer for their own day's actions and end at once for the others.
+    /// None when no state it talks in has actions: the game's schedule was not read, the character has no talk to
+    /// keep, or no day where it talks.
+    fn silent(&self, s: &GameSchedule) -> Vec<String> {
+        if talking_actions(s).next().is_none() {
+            return Vec::new();
+        }
+        let known = game_numbers(s).len();
+        let mut out: Vec<String> = (known..self.actions.iter().filter(|a| a.go.is_some()).count())
+            .map(|k| format!("place {}", k + 1))
+            .collect();
+        let wander = crate::patch::flag_hash(SCHEDULE_WANDER.as_bytes());
+        let walks = talking_actions(s).any(|a| a.kind == wander);
+        if !walks && self.actions.iter().any(|a| a.go.is_none()) {
+            out.push("its walk".to_owned());
+        }
+        out
+    }
+
+    /// What the actor's game day does, in words: for a message about its talk.
+    fn game_day(s: &GameSchedule) -> String {
+        let wander = crate::patch::flag_hash(SCHEDULE_WANDER.as_bytes());
+        let walks = talking_actions(s).any(|a| a.kind == wander);
+        let n = game_numbers(s).len();
+        format!(
+            "its game day goes to {n} place{} and {}",
+            if n == 1 { "" } else { "s" },
+            if walks { "walks a path" } else { "walks no path" }
+        )
+    }
+}
+
+/// The routine's actor's schedule among the schedules read (one an actor: [`Content::routine_schedules`]).
+fn schedule_for<'s>(
+    routines: &[Routine<'_>],
+    schedules: &'s [(usize, GameSchedule)],
+    r: &Routine<'_>,
+) -> Option<&'s GameSchedule> {
+    schedules.iter().find(|(i, _)| routines[*i].actor == r.actor).map(|(_, s)| s)
+}
+
+/// The game's actions of the schedules that have a talk (the default's, then the story's): a state the character
+/// cannot be talked in never starts its talk, so its actions say nothing of what the talk answers.
+fn talking_actions(s: &GameSchedule) -> impl Iterator<Item = &GameAction> {
+    s.game_actions
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| s.talks.get(*k).is_some_and(|t| !t.is_empty()))
+        .flat_map(|(_, a)| a)
+}
+
+/// The numbers of the places the game's own schedules go to (`Action<n>`, 1 to 9) in the states the character talks
+/// in ([`talking_actions`]), in the order they first come: the default schedule's actions, then each story
+/// schedule's. An action with no `ActionType` is the first kind (`Action1`), as the game reads a key left out.
+fn game_numbers(s: &GameSchedule) -> Vec<usize> {
+    let hashes: Vec<u32> =
+        (1..=crate::plan::SCHEDULE_PLACES).map(|n| crate::patch::flag_hash(format!("Action{n}").as_bytes())).collect();
+    let mut out = Vec::new();
+    for a in talking_actions(s) {
+        let n = if a.kind == 0 { Some(1) } else { hashes.iter().position(|h| *h == a.kind).map(|k| k + 1) };
+        if let Some(n) = n.filter(|n| !out.contains(n)) {
+            out.push(n);
+        }
+    }
+    out
+}
+
+/// The numbers a routine's places take, the first place's first: the game's own day's ([`game_numbers`]), then the
+/// numbers it does not use, from 1. Nine of them, each once.
+fn place_numbers(s: Option<&GameSchedule>) -> Vec<usize> {
+    let mut out = s.map(game_numbers).unwrap_or_default();
+    for n in 1..=crate::plan::SCHEDULE_PLACES {
+        if !out.contains(&n) {
+            out.push(n);
+        }
+    }
+    out
 }
 
 /// The schedule's time division that holds at every hour, as the game's schedules name it (its hash is what the
@@ -3230,6 +3447,7 @@ mod tests {
             actions: false,
             game_actions: Vec::new(),
             entries: vec![false],
+            talks: vec![Vec::new()],
         };
         let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
         let mut schedule = byml(dict(vec![("DefaultSchedule", dict(vec![]))]));
@@ -3585,6 +3803,455 @@ mod tests {
         ]));
         applied(&mut schedule, output(&out, &format!("packs/{actor}/AIScheduleRef.json")));
         assert_eq!(talks(schedule.root.as_ref().unwrap(), "story"), Some(ours));
+    }
+
+    /// A game character's schedule file as the game's are: a default and three schedules of the story's, each with
+    /// its actions and its entries. The talk (`talk`: an EventSetting row's name) is one entry among what the
+    /// character does as Link comes near and its meeting with a friend; one schedule has no talk, one no entries.
+    fn storied_schedule(talk: &str) -> Document {
+        let event =
+            |row: &str| Node::string(&format!("Work/Event/EventSetting/{row}.engine__event__EventSettingParam.gyml"));
+        let entry = |kind: &str, keys: Vec<(&str, Node)>| {
+            let mut all = vec![
+                ("$parent", Node::string(&format!("Work/AISchedule/{kind}/{kind}Base.game__aischedule__{kind}.gyml"))),
+                ("$type", Node::string(&format!("game__aischedule__{kind}"))),
+            ];
+            all.extend(keys);
+            dict(all)
+        };
+        let action = |kind: &str, hour: u32| {
+            dict(vec![
+                ("ActionTimeDivision", Node::UInt(crate::patch::flag_hash(SCHEDULE_FREE.as_bytes()))),
+                ("ActionType", Node::UInt(crate::patch::flag_hash(kind.as_bytes()))),
+                ("Setting", dict(vec![("ArrivalAS", Node::string("Act_FoldArm"))])),
+                ("StartTime", Node::UInt(hour)),
+            ])
+        };
+        let near =
+            entry("OnNearPlayer", vec![("Distance", Node::Float(8.0)), ("EventName", event("Npc_Villager_D_N"))]);
+        let meeting = entry(
+            "OnActorGathering",
+            vec![
+                ("NearEventName", event("Npc_Villager_C0_GN")),
+                ("TalkEventName", event("Npc_Villager_C0_GT")),
+                ("TargetAction", Node::Array(vec![Node::UInt(crate::patch::flag_hash(b"Action5"))])),
+            ],
+        );
+        let said =
+            |row: &str| entry("OnPlayerTalk", vec![("EventName", event(if talk.is_empty() { row } else { talk }))]);
+        byml(dict(vec![
+            (
+                "ConditionalSchedule",
+                Node::Array(vec![
+                    dict(vec![
+                        ("ActionSchedule", Node::Array(vec![action("Action5", 6), action("Action2", 20)])),
+                        ("ConditionFlag", Node::string("Village_FriendsTalk01")),
+                        ("EventEntry", Node::Array(vec![said("Npc_Villager_C0_T"), meeting])),
+                    ]),
+                    // (a state the character cannot be talked to in: it only reacts as Link comes near)
+                    dict(vec![
+                        ("ActionSchedule", Node::Array(vec![action("Action3", 0)])),
+                        ("ConditionFlag", Node::string("Village_IsAfter_Exp")),
+                        ("EventEntry", Node::Array(vec![near.clone()])),
+                        ("IsReverseCondition", Node::Bool(true)),
+                    ]),
+                    dict(vec![
+                        ("ActionSchedule", Node::Array(vec![action("Action3", 0)])),
+                        ("ConditionFlag", Node::string("Village_Gone")),
+                    ]),
+                ]),
+            ),
+            (
+                "DefaultSchedule",
+                dict(vec![
+                    (
+                        "ActionSchedule",
+                        Node::Array(vec![action("Action5", 6), action("Wander1", 12), action("Action2", 20)]),
+                    ),
+                    ("EventEntry", Node::Array(vec![near, said("Npc_Villager_D_T")])),
+                ]),
+            ),
+        ]))
+    }
+
+    /// The village with the storied schedule as its villager's.
+    fn storied_village() -> Village {
+        let file = GameSchedule::named("Npc_Villager").file;
+        let schedule = GameSchedule::read(file, storied_schedule("").root.as_ref());
+        Village { schedule, ..village() }
+    }
+
+    const OUR_TALK: &str = "Work/Event/EventSetting/Mb_Talk_Smith.engine__event__EventSettingParam.gyml";
+
+    #[test]
+    fn a_changed_game_actors_talk_is_the_only_thing_of_its_schedule_that_differs() {
+        let mut c = Content::new("a/b", "");
+        assert!(c.declare("changeActor", br#"{"actor": "Npc_Villager", "talk": "a/b"}"#).is_err(), "a row's name");
+        let actor = c.declare("changeActor", br#"{"actor": "Npc_Villager", "talk": "Mb_Talk_Smith"}"#).unwrap();
+        assert_eq!(actor, "Npc_Villager");
+        let game = storied_village();
+        let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
+        // (nothing of the actor but its talk: no pack of it, no row, no other patch)
+        let made: Vec<&str> = out.iter().map(|o| o.path.as_str()).collect();
+        assert_eq!(made, ["patches/talk-0.json", "plan.json"], "the talk's patch and nothing else");
+        let patch = String::from_utf8_lossy(output(&out, "patches/talk-0.json")).into_owned();
+        assert!(patch.contains(&format!("\"target\": \"{}\"", game.schedule.file)), "its schedule's file: {patch}");
+        // (the produced file: the game's, but for the talk's event in the two schedules that have a talk)
+        let mut produced = storied_schedule("");
+        applied(&mut produced, patch.as_bytes());
+        assert_eq!(produced, storied_schedule("Mb_Talk_Smith"), "only the talk's entry differs");
+        assert_ne!(produced, storied_schedule(""));
+        let root = produced.root.as_ref().unwrap();
+        let entries = |s: &Node| s.get("EventEntry").and_then(Node::as_array).cloned();
+        let default = entries(root.get("DefaultSchedule").unwrap()).unwrap();
+        assert_eq!(default[1].get("EventName").and_then(Node::text), Some(OUR_TALK));
+        assert!(
+            default[0].get("EventName").and_then(Node::text).unwrap().contains("Npc_Villager_D_N"),
+            "its near reaction"
+        );
+        let story = root.get("ConditionalSchedule").and_then(Node::as_array).unwrap();
+        let first = entries(&story[0]).unwrap();
+        assert_eq!(first[0].get("EventName").and_then(Node::text), Some(OUR_TALK), "in the story's state too");
+        assert!(
+            first[1].get("TalkEventName").and_then(Node::text).unwrap().contains("C0_GT"),
+            "its meeting is the game's"
+        );
+        assert_eq!(entries(&story[1]).unwrap().len(), 1, "a schedule with no talk gets none");
+        assert!(story[2].get("EventEntry").is_none(), "nor one with no entries");
+        assert_eq!(story[1].get("IsReverseCondition"), Some(&Node::Bool(true)));
+    }
+
+    #[test]
+    fn a_changed_game_actors_talk_and_a_schedule_of_it_change_one_file_at_different_places() {
+        let mut c = Content::new("a/b", "");
+        c.declare("changeActor", br#"{"actor": "Npc_Villager", "talk": "Mb_Talk_Smith"}"#).unwrap();
+        let def = br#"{"actor": "Npc_Villager", "placement": "00a1b2c3d4e5f607", "map": "Village", "age": "adult",
+            "actions": [{"at": "6:00", "go": [4, 0, 2]}, {"at": "18:00", "go": [1, 0, 30]}]}"#;
+        c.declare("schedule", def).unwrap();
+        let game = storied_village();
+        let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
+        assert!(!out.iter().any(|o| o.path.starts_with("packs/")), "no pack: the talk and the day are patches");
+        let target = format!("\"target\": \"{}\"", game.schedule.file);
+        for file in ["patches/talk-0.json", "patches/schedule-0.json"] {
+            assert!(String::from_utf8_lossy(output(&out, file)).contains(&target), "{file}: the one file");
+        }
+        // (in either order: the day sets each schedule's actions, the talk one key of one entry)
+        for order in
+            [["patches/talk-0.json", "patches/schedule-0.json"], ["patches/schedule-0.json", "patches/talk-0.json"]]
+        {
+            let mut produced = storied_schedule("");
+            for file in order {
+                applied(&mut produced, output(&out, file));
+            }
+            let root = produced.root.as_ref().unwrap();
+            let default = root.get("DefaultSchedule").unwrap();
+            assert_eq!(default.get("ActionSchedule").unwrap().len(), 2, "the mod's day");
+            // (its entries: the game's, the talk ours)
+            let mut entries = storied_schedule("Mb_Talk_Smith");
+            let theirs = entries.root.take().unwrap();
+            assert_eq!(default.get("EventEntry"), theirs.get("DefaultSchedule").unwrap().get("EventEntry"));
+            let story = |r: &Node, n: usize| r.get("ConditionalSchedule").and_then(Node::as_array).unwrap()[n].clone();
+            assert_eq!(story(root, 0).get("EventEntry"), story(&theirs, 0).get("EventEntry"));
+            assert_eq!(story(root, 1).get("ConditionFlag"), story(&theirs, 1).get("ConditionFlag"));
+        }
+    }
+
+    #[test]
+    fn a_changed_game_actors_talk_goes_with_its_other_changes_and_needs_a_talk_to_replace() {
+        // (with another change: its pack as before, without a schedule component; the talk still the file's patch)
+        let mut c = Content::new("a/b", "");
+        let def = br#"{"actor": "Npc_Villager", "talk": "Mb_Talk_Smith", "components": {"Life": {"MaxLife": 12}}}"#;
+        c.declare("changeActor", def).unwrap();
+        let game = storied_village();
+        let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
+        let spec = String::from_utf8_lossy(output(&out, "packs/Npc_Villager.txt")).into_owned();
+        assert!(!spec.contains("AIScheduleRef"), "the talk is not a component of the pack: {spec}");
+        let mut produced = storied_schedule("");
+        applied(&mut produced, output(&out, "patches/talk-0.json"));
+        assert_eq!(produced, storied_schedule("Mb_Talk_Smith"));
+        // (a character nobody talks to has no talk to take the place of: said, never a talk added)
+        let mut c = Content::new("a/b", "");
+        c.declare("changeActor", br#"{"actor": "Npc_Villager", "talk": "Mb_Talk_Smith"}"#).unwrap();
+        // (the village's plain schedule: entries that are no OnPlayerTalk)
+        let mut game = storied_village();
+        game.schedule = GameSchedule::read(game.schedule.file.clone(), village_schedule().root.as_ref());
+        let e = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap_err();
+        assert_eq!(e.code(), "plan.talk");
+        assert!(e.to_string().contains("Npc_Villager") && e.to_string().contains("no schedule"), "{e}");
+        // (an actor of no schedule: the game's own word for it)
+        let mut c = Content::new("a/b", "");
+        c.declare("changeActor", br#"{"actor": "Npc_Nobody", "talk": "Mb_Talk_Smith"}"#).unwrap();
+        let e = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap_err();
+        assert_eq!(e.code(), "plan.talk");
+        // (a game with no file to read, the fake game: the actor's own file, its default's talk)
+        let out = c.outputs(&Game::default()).unwrap();
+        let patch = String::from_utf8_lossy(output(&out, "patches/talk-0.json")).into_owned();
+        assert!(
+            patch.contains("Component/AIScheduleParam/Npc_Nobody.game__component__AIScheduleParam.bgyml"),
+            "{patch}"
+        );
+        assert!(patch.contains("\"path\": \"DefaultSchedule/EventEntry/0/EventName\""), "{patch}");
+    }
+
+    #[test]
+    fn a_game_characters_places_take_its_game_days_own_action_numbers() {
+        // (the villager's game day goes to Action5 then Action2 (and walks between): its own talk asks which action
+        // it is at and answers only at those; a day of the mod's is numbered by them first, so its talk still answers.
+        // Action3 is only in states it cannot be talked in: the third place takes the first number left, 1)
+        let mut c = Content::new("a/b", "");
+        let def = br#"{"actor": "Npc_Villager", "placement": "00a1b2c3d4e5f607", "map": "Village", "age": "adult",
+            "actions": [{"at": "6:00", "go": [4, 0, 2]}, {"at": "12:00", "go": [8, 0, 2]}, {"at": "18:00", "go": [1, 0, 30]}]}"#;
+        c.declare("schedule", def).unwrap();
+        let game = storied_village();
+        let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
+        let mut produced = storied_schedule("");
+        applied(&mut produced, output(&out, "patches/schedule-0.json"));
+        let root = produced.root.as_ref().unwrap();
+        let kinds = |s: &Node| -> Vec<u32> {
+            let list = s.get("ActionSchedule").and_then(Node::as_array).unwrap();
+            list.iter()
+                .map(|a| match a.get("ActionType") {
+                    Some(&Node::UInt(k)) => k,
+                    _ => 0,
+                })
+                .collect()
+        };
+        let hash = |name: &str| crate::patch::flag_hash(name.as_bytes());
+        let want = vec![hash("Action5"), hash("Action2"), hash("Action1")];
+        assert_eq!(kinds(root.get("DefaultSchedule").unwrap()), want, "the talking days' numbers, then the rest");
+        for story in root.get("ConditionalSchedule").and_then(Node::as_array).unwrap() {
+            assert_eq!(kinds(story), want, "the same in each state of the story");
+        }
+        // (each place's anchor is of its action's number, and the placement is linked to it)
+        let file = "Banc/Village/Village_Adult_Static.bcett.byml.zs";
+        let anchors = String::from_utf8_lossy(output(&out, "patches/anchors-0.json")).into_owned();
+        let walk = String::from_utf8_lossy(output(&out, "patches/walk-0.json")).into_owned();
+        for (n, at) in [(5, "[4, 0, 2]"), (2, "[8, 0, 2]"), (1, "[1, 0, 30]")] {
+            let id = format!("0x{:016x}", anchor_hash("a/b", file, 0x00a1_b2c3_d4e5_f607, n));
+            let anchor =
+                anchors.lines().find(|l| l.contains(&id)).unwrap_or_else(|| panic!("no anchor {n}: {anchors}"));
+            assert!(anchor.contains(&format!("\"Gyaml\": \"AnchorAction{n}\"")), "{anchor}");
+            assert!(anchor.contains(&format!("\"Translate\": {at}")), "{anchor}");
+            assert!(walk.contains(&format!("\"link\": \"{id}\"")), "{walk}");
+        }
+        // (the third place has no number of its talking days: said in the patch)
+        let day = String::from_utf8_lossy(output(&out, "patches/schedule-0.json")).into_owned();
+        assert!(day.contains("its own talk may not answer at place 3 ("), "{day}");
+    }
+
+    #[test]
+    fn a_schedule_that_keeps_the_talk_is_refused_where_the_game_day_has_no_action_for_it() {
+        let schedule = |actions: &str, keep: bool| {
+            let mut c = Content::new("a/b", "");
+            let rail = c
+                .declare(
+                    "path",
+                    br#"{"id": "Loop", "map": "Village", "age": "adult", "points": [[0, 0, 0], [8, 0, 0]]}"#,
+                )
+                .unwrap();
+            let keep = if keep { r#", "keepTalk": true"# } else { "" };
+            let def = format!(
+                r#"{{"actor": "Npc_Villager", "placement": "00a1b2c3d4e5f607", "map": "Village", "age": "adult"{keep},
+                    "actions": [{}]}}"#,
+                actions.replace("RAIL", &rail)
+            );
+            c.declare("schedule", def.as_bytes()).map(|_| c)
+        };
+        let game = storied_village();
+        let made = |c: &Content| c.outputs(&Game { files: Some(&game), ..Game::default() });
+        // (two places and a walk: the game's day has two places and a walk of its own)
+        let fits =
+            r#"{"at": "6:00", "go": [4, 0, 2]}, {"at": "12:00", "walk": "RAIL"}, {"at": "18:00", "go": [1, 0, 30]}"#;
+        assert!(made(&schedule(fits, true).unwrap()).is_ok());
+        // (a third and a fourth place: the states it talks in go to two numbers (5 and 2), no more)
+        let more = r#"{"at": "6:00", "go": [4, 0, 2]}, {"at": "9:00", "go": [5, 0, 2]}, {"at": "12:00", "go": [6, 0, 2]},
+            {"at": "18:00", "go": [1, 0, 30]}"#;
+        let out = made(&schedule(more, false).unwrap()).expect("not asked: made, the patch saying so");
+        let day = String::from_utf8_lossy(output(&out, "patches/schedule-0.json")).into_owned();
+        assert!(day.contains("its own talk may not answer at place 3, place 4"), "{day}");
+        let e = made(&schedule(more, true).unwrap()).unwrap_err();
+        assert_eq!(e.code(), "plan.patrol");
+        let why = e.to_string();
+        assert!(why.contains("Npc_Villager") && why.contains("place 4") && why.contains("talk"), "{why}");
+        // (with a talk of the mod's the character's own talk is not what answers: nothing to keep)
+        let mut c = schedule(more, true).unwrap();
+        c.declare("changeActor", br#"{"actor": "Npc_Villager", "talk": "Mb_Talk_Smith"}"#).unwrap();
+        assert!(made(&c).is_ok());
+        // (a walk for a character whose game day has none)
+        let mut still = storied_village();
+        let mut doc = storied_schedule("");
+        let noon = crate::patch::Patch::parse(
+            br#"{"target": "x", "ops": [{"op": "remove", "path": "DefaultSchedule/ActionSchedule/1"}]}"#,
+        )
+        .unwrap();
+        assert!(
+            crate::patch::apply(&mut doc, &[crate::patch::PatchUse { patch: &noon, layer: 1 }]).failures.is_empty()
+        );
+        still.schedule = GameSchedule::read(still.schedule.file.clone(), doc.root.as_ref());
+        let e = schedule(fits, true).unwrap().outputs(&Game { files: Some(&still), ..Game::default() }).unwrap_err();
+        assert!(e.to_string().contains("its walk"), "{e}");
+        assert!(schedule(fits, false).is_ok() && schedule(r#"{"go": [4, 0, 2]}"#, true).is_ok());
+        let mut c = Content::new("a/b", "");
+        let bad = br#"{"actor": "Npc_Villager", "placement": "00a1b2c3d4e5f607", "map": "Village", "age": "adult",
+            "keepTalk": "yes", "actions": [{"go": [4, 0, 2]}]}"#;
+        assert!(c.declare("schedule", bad).is_err(), "true or false");
+    }
+
+    #[test]
+    fn a_changed_game_actors_talk_replaces_every_talk_entry_of_a_schedule() {
+        // (a schedule with two talk entries, the near reaction between them: both talks are the mod's)
+        let entry = |kind: &str, row: &str| {
+            dict(vec![
+                ("$parent", Node::string(&format!("Work/AISchedule/{kind}/{kind}Base.game__aischedule__{kind}.gyml"))),
+                ("$type", Node::string(&format!("game__aischedule__{kind}"))),
+                (
+                    "EventName",
+                    Node::string(&format!("Work/Event/EventSetting/{row}.engine__event__EventSettingParam.gyml")),
+                ),
+            ])
+        };
+        let doc = |first: &str, second: &str| {
+            byml(dict(vec![(
+                "DefaultSchedule",
+                dict(vec![(
+                    "EventEntry",
+                    Node::Array(vec![
+                        entry("OnPlayerTalk", first),
+                        entry("OnNearPlayer", "Npc_Villager_N"),
+                        entry("OnPlayerTalk", second),
+                    ]),
+                )]),
+            )]))
+        };
+        let mut game = village();
+        game.schedule =
+            GameSchedule::read(game.schedule.file.clone(), doc("Npc_Villager_T", "Npc_Villager_T2").root.as_ref());
+        let mut c = Content::new("a/b", "");
+        c.declare("changeActor", br#"{"actor": "Npc_Villager", "talk": "Mb_Talk_Smith"}"#).unwrap();
+        let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
+        let mut produced = doc("Npc_Villager_T", "Npc_Villager_T2");
+        applied(&mut produced, output(&out, "patches/talk-0.json"));
+        assert_eq!(
+            produced,
+            doc("Mb_Talk_Smith", "Mb_Talk_Smith"),
+            "both talks the mod's, the near reaction the game's"
+        );
+    }
+
+    #[test]
+    fn only_the_states_a_character_talks_in_give_its_places_numbers() {
+        // (the storied villager talks in its default state and the story's first: Action5 and Action2. Action3 is
+        // only in the states it cannot be talked in, so its talk gives no sign of answering there)
+        let three = |keep: bool| {
+            let mut c = Content::new("a/b", "");
+            let keep = if keep { r#", "keepTalk": true"# } else { "" };
+            let def = format!(
+                r#"{{"actor": "Npc_Villager", "placement": "00a1b2c3d4e5f607", "map": "Village", "age": "adult"{keep},
+                    "actions": [{{"at": "6:00", "go": [4, 0, 2]}}, {{"at": "12:00", "go": [8, 0, 2]}},
+                    {{"at": "18:00", "go": [1, 0, 30]}}]}}"#
+            );
+            c.declare("schedule", def.as_bytes()).unwrap();
+            c
+        };
+        let game = storied_village();
+        let e = three(true).outputs(&Game { files: Some(&game), ..Game::default() }).unwrap_err();
+        assert_eq!(e.code(), "plan.patrol");
+        assert!(e.to_string().contains("place 3") && e.to_string().contains("2 places"), "{e}");
+        let out = three(false).outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
+        let day = String::from_utf8_lossy(output(&out, "patches/schedule-0.json")).into_owned();
+        assert!(day.contains("its own talk may not answer at place 3"), "{day}");
+        // (a character nobody can talk to has no talk to keep: nothing said, nothing refused)
+        let mut mute = storied_village();
+        mute.schedule = GameSchedule::read(mute.schedule.file.clone(), village_schedule().root.as_ref());
+        assert!(mute.schedule.talks.iter().all(Vec::is_empty));
+        let out = three(true).outputs(&Game { files: Some(&mute), ..Game::default() }).unwrap();
+        let day = String::from_utf8_lossy(output(&out, "patches/schedule-0.json")).into_owned();
+        assert!(!day.contains("may not answer"), "{day}");
+    }
+
+    #[test]
+    fn two_talks_of_one_mod_on_one_schedule_file_are_refused() {
+        // (a character and its variant of a later point of the story share one schedule file, as the game's shop
+        // keepers do: two different talks of one mod would set the same keys, the last one silently winning)
+        struct Shared(Village);
+        impl GameFiles for Shared {
+            fn model_of(&self, name: &str) -> Result<GameModel, String> {
+                self.0.model_of(name)
+            }
+            fn file(&self, path: &str) -> Option<Vec<u8>> {
+                self.0.file(path)
+            }
+            fn schedule_of(&self, actor: &str) -> Result<GameSchedule, String> {
+                self.0.schedule_of(if actor == "Npc_Villager_Later" { "Npc_Villager" } else { actor })
+            }
+            fn runs(&self, actor: &str) -> Result<bool, String> {
+                self.0.runs(actor)
+            }
+        }
+        let game = Shared(storied_village());
+        let both = |later: &str| {
+            let mut c = Content::new("a/b", "");
+            c.declare("changeActor", br#"{"actor": "Npc_Villager", "talk": "Mb_Talk_Smith"}"#).unwrap();
+            let def = format!(r#"{{"actor": "Npc_Villager_Later", "talk": "{later}"}}"#);
+            c.declare("changeActor", def.as_bytes()).unwrap();
+            c.outputs(&Game { files: Some(&game), ..Game::default() })
+        };
+        let e = both("Mb_Talk_Other").expect_err("two talks of one file");
+        assert_eq!(e.code(), "plan.talk");
+        let why = e.to_string();
+        assert!(
+            why.contains("Npc_Villager_Later") && why.contains("Npc_Villager's") && why.contains(".bgyml"),
+            "{why}"
+        );
+        // (the same talk for both is what either gives: made)
+        assert!(both("Mb_Talk_Smith").is_ok());
+    }
+
+    /// The storied villager with no walk in its game day (its default's `Wander1` taken out).
+    fn storied_schedule_without_walk() -> GameSchedule {
+        let mut doc = storied_schedule("");
+        let noon = crate::patch::Patch::parse(
+            br#"{"target": "x", "ops": [{"op": "remove", "path": "DefaultSchedule/ActionSchedule/1"}]}"#,
+        )
+        .unwrap();
+        assert!(
+            crate::patch::apply(&mut doc, &[crate::patch::PatchUse { patch: &noon, layer: 1 }]).failures.is_empty()
+        );
+        GameSchedule::read(GameSchedule::named("Npc_Villager").file, doc.root.as_ref())
+    }
+
+    #[test]
+    fn keep_talk_on_any_patrol_of_an_actor_is_checked() {
+        // (two placements of the villager, each patrolling; its game day has no walk, so its own talk may not answer
+        // on either. The schedule is one for both, read once: `keepTalk` on the second is still a refusal)
+        let at = Node::Array(vec![Node::Float(1.0), Node::Float(0.0), Node::Float(2.0)]);
+        let placed = |hash: u64| {
+            dict(vec![("Gyaml", Node::string("Npc_Villager")), ("Hash", Node::UInt64(hash)), ("Translate", at.clone())])
+        };
+        let map = byml(dict(vec![(
+            "Actors",
+            Node::Array(vec![placed(0x00a1_b2c3_d4e5_f607), placed(0x00a1_b2c3_d4e5_f608)]),
+        )]));
+        let game = Village { map: map.write().unwrap(), schedule: storied_schedule_without_walk(), ..village() };
+        let two = |keep_first: bool, keep_second: bool| {
+            let mut c = patrol_content(
+                "Npc_Villager",
+                "00a1b2c3d4e5f607",
+                if keep_first { r#", "keepTalk": true"# } else { "" },
+            );
+            let rail = c.decls.iter().find(|e| e.kind == Kind::Path).unwrap().name.clone();
+            let keep = if keep_second { r#", "keepTalk": true"# } else { "" };
+            let def =
+                format!(r#"{{"path": "{rail}", "actor": "Npc_Villager", "placement": "00a1b2c3d4e5f608"{keep}}}"#);
+            c.declare("patrol", def.as_bytes()).unwrap();
+            c.outputs(&Game { files: Some(&game), ..Game::default() })
+        };
+        assert!(two(false, false).is_ok(), "not asked: made");
+        let e = two(true, false).unwrap_err();
+        assert!(e.to_string().contains("its walk"), "{e}");
+        let e = two(false, true).expect_err("the second patrol's keepTalk is a refusal too");
+        assert_eq!(e.code(), "plan.patrol");
+        assert!(e.to_string().contains("its walk") && e.to_string().contains("0x00a1b2c3d4e5f608"), "{e}");
     }
 
     #[test]
