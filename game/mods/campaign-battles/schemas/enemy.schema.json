@@ -20,7 +20,7 @@
       "type": "string"
     },
     "format": {
-      "const": "flame.enemy/2"
+      "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?enemy/2$", "description": "The structure and its version, a prefix before it or not: \"enemy/2\", the toolbox's \"flame.enemy/2\", or the campaign's own prefix (its data/campaign/campaign.json)"
     },
     "id": {
       "type": "string",

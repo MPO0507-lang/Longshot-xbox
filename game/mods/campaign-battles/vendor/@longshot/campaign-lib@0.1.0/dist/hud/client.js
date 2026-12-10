@@ -1,6 +1,6 @@
 import { update } from "longshot/game";
-import { load } from "longshot/mods";
 import { MODS } from "../data/mods.js";
+import { reach, there } from "../data/siblings.js";
 export const HUD_MOD = MODS.hud;
 const wanted = new Map();
 const taken = new Map();
@@ -21,7 +21,7 @@ async function send() {
     try {
         let tries = 0;
         for (const most = absent ? 1 : TRIES; tries < most && behind().length; tries++) {
-            const hud = (await load(HUD_MOD).catch(() => null)) ?? null;
+            const hud = await reach(HUD_MOD, FEATURE);
             for (const [id, text] of behind()) {
                 if (!hud)
                     break;
@@ -44,9 +44,12 @@ async function send() {
         sending = false;
     }
 }
+const FEATURE = "its lines over the game";
 export function hudLine(id, text) {
     if (wanted.has(id) && wanted.get(id) === text)
         return;
     wanted.set(id, text);
+    if (!there(HUD_MOD, FEATURE))
+        return;
     void send();
 }

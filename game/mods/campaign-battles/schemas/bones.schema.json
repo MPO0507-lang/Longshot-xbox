@@ -9,7 +9,7 @@
   "additionalProperties": false,
   "properties": {
     "$schema": { "type": "string" },
-    "format": { "const": "flame.bones/1" },
+    "format": { "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?bones/1$", "description": "The structure and its version, a prefix before it or not: \"bones/1\", the toolbox's \"flame.bones/1\", or the campaign's own prefix (its data/campaign/campaign.json)" },
     "fps": { "type": "number", "minimum": 1, "maximum": 120 },
     "clips": {
       "type": "object",
