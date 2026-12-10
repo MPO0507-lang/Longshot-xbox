@@ -10,6 +10,7 @@
 import files from "longshot/files";
 import settings from "longshot/settings";
 
+import { formatRefused } from "../data/format.ts";
 import type { Vec3 } from "./map.ts";
 import type { CampaignMap } from "./read.ts";
 
@@ -40,7 +41,8 @@ export function lookPieces(m: CampaignMap): LookPiece[] {
     format: string;
     pieces: { file: string; texture: string; color?: string; look?: string; position: number[] }[];
   };
-  if (doc.format !== "flame.look-pieces/1") throw new Error(`${path}: format ${doc.format}, not flame.look-pieces/1`);
+  const refused = formatRefused(doc.format, "look-pieces", 1);
+  if (refused) throw new Error(`${path}: format ${doc.format}: ${refused}`);
   // (the exporter's file: checked all the same, a piece of the wrong shape named, not a fault further on)
   if (!Array.isArray(doc.pieces)) throw new Error(`${path}: no pieces (export the map again)`);
   doc.pieces.forEach((p, k) => {
