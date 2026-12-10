@@ -72,8 +72,6 @@ fn entry(site: &str) -> &'static crate::Entry {
     crate::GROUPS.iter().flat_map(|group| group.entries).find(|entry| entry.name == site).unwrap()
 }
 
-// No piece is wired (since main's #2235): each test drives a leaf through the handler its mode would install. They use
-// the context without inspecting the site ID.
 pub(crate) fn run(site: &str, context: &mut Ctx) -> i32 {
     if let Some((_, callback)) = callbacks().into_iter().find(|&(name, _)| name == site) {
         return callback.run_for_test(SiteId::by_name(site).expect("site"), context);
@@ -361,9 +359,17 @@ fn ab_off_runs_the_lift() {
 #[test]
 fn no_glue_entry_is_installed() {
     for site in [
-        "glue.boxTransform", "glue.matrixQuat", "glue.matrixQuatCopy", "glue.qsPoint",
-        "glue.damping", "glue.dampingStep", "glue.dampingEnd", "glue.items",
-        "glue.pairs", "glue.pairsOther", "glue.pairsEnd",
+        "glue.boxTransform",
+        "glue.matrixQuat",
+        "glue.matrixQuatCopy",
+        "glue.qsPoint",
+        "glue.damping",
+        "glue.dampingStep",
+        "glue.dampingEnd",
+        "glue.items",
+        "glue.pairs",
+        "glue.pairsOther",
+        "glue.pairsEnd",
     ] {
         assert!(SiteId::by_name(site).is_none(), "{site} would add a flag check to the lift");
     }
@@ -537,7 +543,7 @@ mod damping_tests {
     const ANCHOR: [f32; 3] = [16_777_216.0, 33_554_432.0, -16_777_216.0];
 
     // These tests drive the disabled group's handlers directly, without installing any of them.
-    fn run(site: &str, context: &mut Ctx) -> i32 {
+    pub(crate) fn run(site: &str, context: &mut Ctx) -> i32 {
         let group = crate::GROUPS.iter().find(|group| matches!(group.piece, crate::Piece::Damping)).unwrap();
         let callback = group
             .entries
