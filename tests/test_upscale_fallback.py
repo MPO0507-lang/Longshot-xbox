@@ -10,10 +10,6 @@ temporal_colour_pair and forwards that result to both mods and others (symmetric
 game's own upscaler runs only world layer + Sharpness (not effects, ReShade, or framegen_hud_before) and RGBA8 movie
 upscales run none of them.
 
-Also the mods' World roots' depth test where the full-size pass (9dc98871eb7fc101, 100% Render resolution) does not
-translate: upscale_stub gives temporal_world_depth known for a gameplay network, whose output is the input's size there
-(vk_temporal.cpp turns that size away from any other network), as world_depth_at does for the networks that translated.
-
 python tests/test_upscale_fallback.py [--source gpu/vk/vk_draw.cpp] [--cxx clang++]
 Use --cxx g++ on Linux, or --cxx cl in a configured Visual Studio compiler shell. No SDK needed.
 """
@@ -157,12 +153,9 @@ namespace fsr3_inputs { bool wanted() { return false; } }   // (FSR 3.1, off her
 // (the mods' World roots' depth test: wanted only in the world-depth case, given the pass's scene and picture)
 bool world_depth = false;
 unsigned world_depth_calls = 0;
-bool world_depth_known = false;   // (known as it was given: vk_temporal.cpp temporal_world_depth takes an output of the input's
-                                  // size only from a gameplay network, known)
 bool world_depth_wanted() { return world_depth; }
 void temporal_world_depth(VkCommandBuffer, bool known, const Texture *in, const Texture *out, uint32_t out_level) {
-    assert(in == &src && out == &dst && out_level == 0);
-    world_depth_known = known;
+    assert(!known && in == &src && out == &dst && out_level == 0);
     world_depth_calls++;
 }
 static bool temporal_rejected_network(VkCommandBuffer, uint64_t, Texture *, const nvn_tex *, Texture *, const nvn_tex *) {
@@ -300,8 +293,7 @@ int main(int argc, char **argv) {
     }
     if (mode == "view" || mode == "fd-view")
         override_view = true;
-    // (9dc-same-world-depth: the full-size pass at 100% Render resolution, not translated here, with the mods' World roots)
-    if (mode == "world-depth" || mode == "9dc-same-world-depth")
+    if (mode == "world-depth")
         world_depth = true;
     if (mode == "skip")
         src.skip = 1;
@@ -449,16 +441,8 @@ int main(int argc, char **argv) {
         printf("RED: %s: upscale_stub turned the pass away, its output never written\n", mode.c_str());
         return 8;
     }
-    const bool same_9dc = mode == "9dc-same" || mode == "9dc-same-world-depth";
-    assert(full_size_logs == (mode == "9dc" || same_9dc ? 1u : 0u));
-    assert(world_depth_calls == (world_depth ? 1u : 0u));
-    // (the World roots' depth of a gameplay network's pass is known: at 100% Render resolution its output is the input's size,
-    // which temporal_world_depth turns away from any other network)
-    if (world_depth && world_depth_known != gameplay_network(key)) {
-        printf("RED: %s: the World roots' depth test was given known=%d for network %016llx\n", mode.c_str(),
-               (int)world_depth_known, (unsigned long long)key);
-        return 13;
-    }
+    assert(full_size_logs == (mode == "9dc" || mode == "9dc-same" ? 1u : 0u));
+    assert(world_depth_calls == (mode == "world-depth" ? 1u : 0u));
     // (the default key, 0775215f8da720e6, is the 33% network's: a fixed share's, which fixed_share_upscale draws)
     const bool fixed_share_path = mode == "captured" || mode == "world-depth" || mode == "k67" || mode == "k58" ||
                                   mode == "k50" || mode == "aa-failure" || mode == "pipeline-failure";
@@ -468,7 +452,7 @@ int main(int argc, char **argv) {
     }
     if (mode == "captured" || mode == "world-depth" || mode == "k67" || mode == "k58" || mode == "k50") {
         assert(typed_calls == 0 && views == 2 && blits == 0 && writes == 1 && gameplay_logs == 0 && gameplay_warnings == 0);
-    } else if (mode == "aa-failure" || mode == "other" || mode == "near50" || mode == "fd" || mode == "9dc" || same_9dc ||
+    } else if (mode == "aa-failure" || mode == "other" || mode == "near50" || mode == "fd" || mode == "9dc" || mode == "9dc-same" ||
                mode == "same-fd") {
         if (typed_calls != 1 || views != 2 || blits != 0) {
             puts("RED: RGB9E5 input still used physical-format blit");
@@ -489,7 +473,7 @@ int main(int argc, char **argv) {
         mode == "fd-no-e5-sample" || mode == "fd-no-e5-linear" ||
         mode == "fd-null-input-view" || mode == "fd-null-output-view" || mode == "9dc-same-no-storage")
         assert(gameplay_warnings == 1 && gameplay_logs == 0);
-    if (mode == "fd-r11" || mode == "9dc" || same_9dc || mode == "9dc-same-r11")
+    if (mode == "fd-r11" || mode == "9dc" || mode == "9dc-same" || mode == "9dc-same-r11")
         assert(gameplay_warnings == 0 && gameplay_logs == 0);
     assert(notes == 0);   // (a blit, a typed fallback or a movie's upscale is no gameplay upscale of the row's)
     printf("PASS: %s\n", mode.c_str());
@@ -531,7 +515,7 @@ def main():
         cases = ('captured', 'world-depth', 'k67', 'k58', 'k50', 'near50', 'aa-failure', 'other', 'r11', 'movie', 'view', 'skip', 'mip', 'swizzle', 'fd', 'fd-r11',
                  'fd-view', 'fd-pipeline-failure', 'fd-no-storage', 'fd-no-e5-sample',
                  'fd-no-e5-linear', 'fd-null-input-view', 'fd-null-output-view', '9dc',
-                 '9dc-same', '9dc-same-world-depth', '9dc-same-r11', '9dc-same-no-storage', '9dc-smaller', 'same-fd', 'same',
+                 '9dc-same', '9dc-same-r11', '9dc-same-no-storage', '9dc-smaller', 'same-fd', 'same',
                  'pipeline-failure', 'no-storage', 'no-e5-sample', 'no-e5-linear',
                  'null-input-view', 'null-output-view', 'psycho', 'psycho-mixed', 'psycho-view', 'psycho-mip',
                  'psycho-swizzle', 'psycho-no-storage', 'psycho-pipeline-failure', 'psycho-null-input', 'psycho-null-output',
