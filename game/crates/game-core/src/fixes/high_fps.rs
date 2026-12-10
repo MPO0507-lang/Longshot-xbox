@@ -1859,6 +1859,24 @@ mod tests {
         assert_eq!(step_pair_for(0.6, [one, four]), one, "neither: the newest");
         assert_eq!(step_pair_for(1.0, [one, (0, 1.0)]), one, "nothing before: the newest");
         assert_eq!(step_pair_for(1.0, [four, four]), four);
+
+        // (F3's tie: two steps in a row of the same seconds at different multipliers. The newer one is published a
+        // little longer, past the match's tolerance, so the game's step names its own pair whichever it was made from)
+        crate::video::publish_step(bits(1.0 / 60.0), 240, 400);
+        crate::video::publish_step(bits(1.0 / 60.0), 240, 100);
+        let pairs = crate::video::timed_steps();
+        assert_ne!(pairs[0].0, bits(1.0 / 60.0), "the newer step is not the older one's seconds");
+        assert_eq!(step_pair_for(1.0, pairs), pairs[1], "a step made from the 4x frame finds the 4x pair");
+        assert_eq!(step_pair_for(float(pairs[0].0) * 60.0, pairs), pairs[0], "one made from the 1x frame finds its own");
+        crate::video::publish_step(bits(0.25 / 60.0), 240, 400);
+        crate::video::publish_step(bits(0.25 / 60.0), 240, 100);
+        let pairs = crate::video::timed_steps();
+        assert_eq!(step_pair_for(0.25, pairs), pairs[1], "the same below one step");
+        assert_eq!(step_pair_for(float(pairs[0].0) * 60.0, pairs), pairs[0]);
+        // (the same multiplier: no tie to break, the seconds as they are)
+        crate::video::publish_step(bits(1.0 / 60.0), 240, 100);
+        assert_eq!(crate::video::timed_steps()[0].0, bits(1.0 / 60.0));
+        crate::video::publish_step(0, 60, 100);
     }
 
     #[test]
