@@ -230,6 +230,16 @@ pub(crate) fn save_progress_mark(
     c: &progress::Catalogue,
     a: &SaveProgressMarkArgs,
 ) -> Result<Value, OpError> {
+    mark_flushing(profile, c, a, &dir_synced)
+}
+
+/// [`save_progress_mark`], its folders flushed by `flush` ([`dir_synced`]; a test's fails).
+fn mark_flushing(
+    profile: &Path,
+    c: &progress::Catalogue,
+    a: &SaveProgressMarkArgs,
+    flush: &dyn Fn(&Path) -> std::io::Result<()>,
+) -> Result<Value, OpError> {
     let (_, item) = c.line(&a.line).ok_or_else(|| OpError::new("bad_args", format!("no line {}", a.line)))?;
     let (_saves, file) = locked_save(profile, a.slot)?;
     let backups = profile.join("saves").join("progress-backups");
@@ -241,11 +251,11 @@ pub(crate) fn save_progress_mark(
     leftovers_removed(file.parent().unwrap_or(profile), |base| base == "progress.sav");
     leftovers_removed(&backups, backup_name);
     let after = progress::complete(&before, item).map_err(|e| OpError::refused(e.to_string()))?;
-    let backup = new_backup(&backups, a.slot, &before)?;
+    let backup = new_backup(&backups, a.slot, &before, flush)?;
     write_marked(&file, &after)
         .map_err(|e| failed(format!("{}: {e} (the save before is kept: {})", file.display(), backup.display())))?;
     // (the save replaced: a flush of its folder that fails no longer undoes the mark, it is said beside it)
-    Ok(marked(&backup, dir_synced(file.parent().unwrap_or(profile))))
+    Ok(marked(&backup, flush(file.parent().unwrap_or(profile))))
 }
 
 /// A mark's answer: its backup, and `unconfirmed`, why, when the save was replaced but its folder could not be
@@ -254,7 +264,7 @@ pub(crate) fn save_progress_mark(
 fn marked(backup: &Path, flushed: std::io::Result<()>) -> Value {
     let unconfirmed = flushed.err().map(|e| {
         format!(
-            "the line is marked, but the save's folder could not be flushed to the disk ({e}): read the slot again;              the save before is {}",
+            "the line is marked, its folder not flushed ({e}): read the slot again; the save before is {}",
             backup.display()
         )
     });
@@ -338,13 +348,19 @@ fn leftovers_removed(dir: &Path, is_base: impl Fn(&str) -> bool) {
 
 /// `d` written as a new file in `dir`, never over an earlier backup: `<ms>-slot_NN-progress.sav`, `-2`… then. The
 /// name appears only once the copy is whole and flushed, with its folder (and the folder's own entry when it was just
-/// made): a backup's name always holds a whole save, before the save is replaced (a failed write leaves nothing under
-/// it); the save lock held by the caller means nothing else picks the same name meanwhile.
-fn new_backup(dir: &Path, slot: u8, d: &[u8]) -> Result<PathBuf, OpError> {
+/// made), by `flush` ([`dir_synced`]): a backup's name always holds a whole save, before the save is replaced (a
+/// failed write leaves nothing under it; a folder's flush that fails after it fails the mark, the save untouched, the
+/// whole copy left); the save lock held by the caller means nothing else picks the same name meanwhile.
+fn new_backup(
+    dir: &Path,
+    slot: u8,
+    d: &[u8],
+    flush: &dyn Fn(&Path) -> std::io::Result<()>,
+) -> Result<PathBuf, OpError> {
     if !dir.is_dir() {
         let why = |e: std::io::Error| failed(format!("{}: {e}", dir.display()));
         fs::create_dir_all(dir).map_err(why)?;
-        dir_synced(dir.parent().unwrap_or(Path::new("."))).map_err(why)?;
+        flush(dir.parent().unwrap_or(Path::new("."))).map_err(why)?;
     }
     let when = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis());
     for n in 1..100 {
@@ -355,7 +371,7 @@ fn new_backup(dir: &Path, slot: u8, d: &[u8]) -> Result<PathBuf, OpError> {
         });
         if fs::symlink_metadata(&p).is_err() {
             return write_marked(&p, d)
-                .and_then(|()| dir_synced(dir))
+                .and_then(|()| flush(dir))
                 .map(|()| p)
                 .map_err(|e| failed(format!("{}: {e}", dir.display())));
         }
@@ -555,6 +571,29 @@ mod tests {
         assert_eq!(r.unresolved, ["@Field_Adult:Chest:1"]);
     }
 
+    /// A folder's flush that fails: the save's, once it is replaced, leaves the mark done and says so; a backup's, before
+    /// the save is touched, fails the mark and leaves the save as it was.
+    #[test]
+    fn a_folder_flush_that_fails_is_said_after_the_save_is_replaced_and_fails_the_mark_before() {
+        let s = Scratch::new("progress-flush");
+        let file = s.write("saves/save/u/slot_00/progress.sav", progress::blank_save(&every_value(), &[]));
+        let before = fs::read(&file).unwrap();
+        let refuse = |name: &'static str| {
+            move |dir: &Path| {
+                if dir.ends_with(name) { Err(std::io::Error::other("EIO")) } else { Ok(()) }
+            }
+        };
+        // the backups' folder: failed, nothing marked
+        let e = super::mark_flushing(s.path(), &CATALOGUE, &mark(&s), &refuse("progress-backups")).unwrap_err();
+        assert!(e.text.contains("EIO"), "{}", e.text);
+        assert_eq!(fs::read(&file).unwrap(), before, "the save untouched");
+        // the save's folder: done, said, its backup the save before
+        let r = super::mark_flushing(s.path(), &CATALOGUE, &mark(&s), &refuse("slot_00")).expect("marked");
+        assert!(r["unconfirmed"].as_str().is_some_and(|w| w.contains("EIO")), "{r}");
+        assert_ne!(fs::read(&file).unwrap(), before, "the line marked");
+        assert_eq!(fs::read(r["backup"].as_str().unwrap()).unwrap(), before, "the save before, kept");
+    }
+
     /// The save replaced, a flush of its folder that fails (EIO: a disk going away) is not a failed mark: the slot holds
     /// the marked save, and a mark retried with the read's revision would be refused as stale. It is said beside it.
     #[test]
@@ -702,7 +741,7 @@ mod tests {
         let s = Scratch::new("progress-backups");
         let dir = s.path().join("saves/progress-backups");
         // (more than one in the same millisecond: each takes the next free name)
-        let made: Vec<_> = (0u8..5).map(|n| new_backup(&dir, 3, &[n; 4]).unwrap()).collect();
+        let made: Vec<_> = (0u8..5).map(|n| new_backup(&dir, 3, &[n; 4], &dir_synced).unwrap()).collect();
         for (n, p) in made.iter().enumerate() {
             assert_eq!(fs::read(p).unwrap(), [n as u8; 4], "{}", p.display());
         }

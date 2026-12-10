@@ -170,7 +170,8 @@ fn watched_hashes(s: &Services, watched: &[(ModId, Option<Value>)]) -> HashSet<u
 /// The flags the watched events' listeners name (`subs`, flagChanged's first `n_singles`, then flagsChanged's): each
 /// name once, its hash and whether a flagChanged listener names it; the hashes for the game's watch, each once; and
 /// whether some were left out. The game watches FLAGS_MAX hashes, as `on()` counts them: another name of a hash
-/// watched already takes no more room, so every flag `on()` let in is watched.
+/// watched already takes no more room, so every flag `on()` let in is watched, but once a permission given back put the
+/// watch over full (`on()` lets a flag watched already in then): the first in the mods' order are, the rest told.
 fn watch_list(subs: &[(ModId, Option<Value>)], n_singles: usize) -> (Vec<(String, u32, bool)>, Vec<u32>, bool) {
     let mut names: Vec<(String, u32, bool)> = Vec::new();
     let mut at: HashMap<&str, usize> = HashMap::new();
