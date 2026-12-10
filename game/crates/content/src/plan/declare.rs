@@ -1450,7 +1450,7 @@ fn sound_ok(c: &Content, d: &Json) -> R<String> {
 /// neither does, in any case (the copy is the game's file as it is). `to` is a path the stage can write on every
 /// system and the layers serve: each part a portable name ([`crate::portable_part_ok`]), at most [`ROMFS_PARTS`] parts,
 /// no folder named as an archive (`.zs`, which the layers read as its members), and not a writer's temporary name
-/// (`.new`). Named by `to`: one alias a path.
+/// (any part ending in `.new`). Named by `to`: one alias a path.
 fn alias_ok(c: &Content, d: &Json) -> R<String> {
     only(d, &["from", "to"], "an alias")?;
     let (Some(from), Some(to)) = (str_field(d, "from"), str_field(d, "to")) else {
@@ -1487,9 +1487,9 @@ pub(super) const ROMFS_PATH: usize = 255;
 /// The most parts an alias's `to` has: the layers walk a mod's RomFS 24 folders deep.
 pub(super) const ROMFS_PARTS: usize = 24;
 
-/// Whether a RomFS path names a zstd frame: `.zs`, in any case, as the game's reader takes it.
+/// Whether a RomFS path names a zstd frame: the RomFS reader's own rule ([`crate::merge::is_zs`]).
 pub fn is_zs(p: &str) -> bool {
-    p.len() > 3 && p.as_bytes()[p.len() - 3..].eq_ignore_ascii_case(b".zs")
+    crate::merge::is_zs(p)
 }
 
 /// A path in the game's RomFS as an alias's `from` names it: relative, with `/` between its parts, none empty, `.` or
@@ -1523,8 +1523,10 @@ fn alias_to_ok(to: &str) -> Result<(), String> {
     if parts[..parts.len() - 1].iter().any(|p| is_zs(p)) {
         return Err("has a folder ending in .zs, which the layers read as an archive's members".to_owned());
     }
-    if parts[parts.len() - 1].to_ascii_lowercase().ends_with(".new") {
-        return Err("ends in .new, the name a file is written under before it is moved to its own".to_owned());
+    if parts.iter().any(|p| p.to_ascii_lowercase().ends_with(".new")) {
+        return Err(
+            "has a part ending in .new, the name a file is written under before it is moved to its own".to_owned()
+        );
     }
     Ok(())
 }

@@ -2674,8 +2674,19 @@ fn alias_mod(disk: &MemDisk, aliases: &[(&str, &str)]) {
     disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"mooki/alias\",\"granted\":[\"content.add\"]}]}");
 }
 
-/// One start's content stage and layers: what is served at `rel`, and the stage's folder.
+/// One start's content stage and layers: what is served at `rel` (and at `also`), and the stage's folder.
 fn alias_start(disk: &Arc<MemDisk>, rom: &DiskRom, run: &mut Declares, rel: &str) -> (Option<Vec<u8>>, PathBuf) {
+    let (made, _, out) = alias_start_two(disk, rom, run, rel, rel);
+    (made, out)
+}
+
+fn alias_start_two(
+    disk: &Arc<MemDisk>,
+    rom: &DiskRom,
+    run: &mut Declares,
+    rel: &str,
+    also: &str,
+) -> (Option<Vec<u8>>, Option<Vec<u8>>, PathBuf) {
     let mut stage = Services::for_tests(Arc::clone(disk) as Arc<dyn Disk>);
     let mut l = Loader::new(config(disk, &[]));
     l.scan();
@@ -2683,7 +2694,7 @@ fn alias_start(disk: &Arc<MemDisk>, rom: &DiskRom, run: &mut Declares, rel: &str
     let layers = content::layers::Layers::new();
     l.publish_layers(&layers, Some(rom), None);
     let out = l.rows()[l.row("mooki/alias").unwrap()].content_out.clone().unwrap();
-    (served(&layers, disk, rel), out)
+    (served(&layers, disk, rel), served(&layers, disk, also), out)
 }
 
 #[test]
@@ -2696,12 +2707,12 @@ fn a_content_alias_serves_the_players_game_file_at_its_path_and_a_missing_one_no
     rom.game.insert(FROM.to_owned(), b"the game's skeleton".to_vec());
     rom.game.insert("Made/Upper.ZS".to_owned(), b"upper".to_vec());
     let mut run = Declares { disk: Arc::clone(&disk), ran: Vec::new() };
-    let (made, out) = alias_start(&disk, &rom, &mut run, TO);
+    let (made, gone, out) = alias_start_two(&disk, &rom, &mut run, TO, "Model/Gone.bin.zs");
     assert_eq!(made.as_deref(), Some(&b"the game's skeleton"[..]), "the player's own game file, at the alias's path");
+    assert_eq!(gone, None, "a game file the game lacks is not served");
     let zs = rom.zs.lock().unwrap();
     assert!(zs.contains(&out.join("romfs").join(TO)), "a .zs is written as a zstd frame");
     assert!(zs.contains(&out.join("romfs/Made/Lower.zs")), "in any case: .ZS is one too");
-    assert_eq!(served(&content::layers::Layers::new(), &disk, "Model/Gone.bin.zs"), None);
     assert!(disk.get(out.join("romfs/Model/Gone.bin.zs")).is_none(), "a game file the game lacks is not made");
 }
 

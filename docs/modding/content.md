@@ -751,7 +751,7 @@ alias({
 | Field | What |
 |---|---|
 | `from` | the game's file: its RomFS path, at most 255 bytes, `/` between its parts, no leading `/`, no `.` or `..` part, no `\` or `:` |
-| `to` | the path it is served at too, the same rules, and a path every system can write: at most 24 parts, each a name Windows holds too (no device name such as `CON`, no `.` or space at its end, none of `<>:"\|?*`), no folder ending in `.zs` (the layers read such a folder as an archive's members), and not ending in `.new`; it ends in `.zs` when `from` does, and not when it does not (in any case) |
+| `to` | the path it is served at too, the same rules, and a path every system can write: at most 24 parts, each a name Windows holds too (no device name such as `CON`, no `.` or space at its end, none of `<>:"\|?*`), no folder ending in `.zs` (the layers read such a folder as an archive's members), and no part ending in `.new`; it ends in `.zs` when `from` does, and not when it does not (in any case) |
 
 A `from` the game does not have, or cannot read (over 256 MiB, or not decoded), is not served: the log says which
 (`mods: <id>: content: romfs/<to> is not made: ...`), and the copy is tried again at the next start, as it is after a

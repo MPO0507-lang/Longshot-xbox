@@ -6894,6 +6894,13 @@
     {
      "kind": "alias",
      "def": {
+      "from": "Made/A.bin",
+      "to": "Made/Copy.bin.new/B.bin"
+     }
+    },
+    {
+     "kind": "alias",
+     "def": {
       "from": "Made/A.bin"
      }
     },
@@ -6953,7 +6960,10 @@
      "error": "has a folder ending in .zs"
     },
     {
-     "error": "ends in .new"
+     "error": "has a part ending in .new"
+    },
+    {
+     "error": "has a part ending in .new"
     },
     {
      "error": "an alias has \"from\" and \"to\""
