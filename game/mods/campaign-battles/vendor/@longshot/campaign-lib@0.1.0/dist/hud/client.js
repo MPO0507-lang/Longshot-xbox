@@ -1,6 +1,7 @@
 import { update } from "longshot/game";
 import { MODS } from "../data/mods.js";
-import { reach, there } from "../data/siblings.js";
+import { reach } from "../data/reach.js";
+import { there } from "../data/siblings.js";
 export const HUD_MOD = MODS.hud;
 const wanted = new Map();
 const taken = new Map();
