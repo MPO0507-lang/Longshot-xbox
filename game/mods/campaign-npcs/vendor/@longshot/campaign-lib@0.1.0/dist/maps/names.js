@@ -1,8 +1,9 @@
 import { word } from "../data/names.js";
-import { memberAt, placeOf } from "./places.js";
+import { gameId, memberAt, placeOf } from "./places.js";
 import { MODS } from "../data/mods.js";
 export const MAPS_MOD = MODS.maps;
 export const mapGameName = (id) => `${word(MAPS_MOD)}_${placeOf(id).game}`;
+export const firstMapGameName = (id) => `${word(MAPS_MOD)}_${gameId(id)}`;
 export function whereIs(maps, map, at) {
     if (!map)
         return undefined;
