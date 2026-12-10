@@ -1318,6 +1318,15 @@ impl Loader {
         self.row(id).is_some_and(|i| self.row_loads(&self.rows[i]))
     }
 
+    /// Whether the player had granted `permission` to `id`'s copy when this start read the profile: for what a start
+    /// changes before any mod runs.
+    #[must_use]
+    pub fn start_granted(&self, id: &str, permission: &str) -> bool {
+        self.row(id)
+            .and_then(|i| self.rows[i].listed_granted.as_deref())
+            .is_some_and(|l| trust::names(l).iter().any(|n| n == permission))
+    }
+
     /// [`Self::loads`] of a row in hand (no look-up by id).
     #[must_use]
     pub fn row_loads(&self, r: &Row) -> bool {

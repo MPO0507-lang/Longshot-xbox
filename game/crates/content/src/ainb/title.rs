@@ -195,6 +195,42 @@ pub fn skip_title(b: &mut [u8]) -> Result<Skipped, Refused> {
     Ok(Skipped::Changed)
 }
 
+/// The name the title's buttons give the wait for the first of them, Continue.
+pub const CONTINUE: &str = "Pa_Button_00";
+
+/// Changes the title graph `b` in place so choosing Continue loads the save the game data has selected, with no save
+/// list: for a mod that draws its own list. The title with a save is a sequence of its setup, its button wait and a
+/// selector on the decided button's name; the selector's `Pa_Button_00` case is pointed at the saved-game load. A
+/// refusal leaves every byte as it was.
+pub fn continue_loads(b: &mut [u8]) -> Result<Skipped, Refused> {
+    let (at, load) = {
+        let g = Graph::read(b)?;
+        let titles: Vec<u32> = (0..g.nodes).filter_map(|i| g.save_selector(i)).collect();
+        let (&[title], Some(load)) = (titles.as_slice(), g.one(|i| g.load_sequence(i))) else {
+            return Err(Refused::NotOne);
+        };
+        let children = g.links(title, LINK_CHILD);
+        if g.kind(title) != Some(SEQUENTIAL) || children.len() != 3 {
+            return Err(Refused::Route);
+        }
+        let (wait, result) = (&children[1], &children[2]);
+        if !g.named(wait.target, "SeqExecuteWaitScreenButtonInput") || g.kind(result.target) != Some(RESULT) {
+            return Err(Refused::Route);
+        }
+        // (a string selector's child link: the node, the link's name, a word, then the case's string)
+        let cases = g.links(result.target, LINK_CHILD);
+        let mut found =
+            cases.iter().filter(|l| u32_at(g.b, l.at + 12).and_then(|s| g.string(s)) == Some(CONTINUE.as_bytes()));
+        let (Some(case), None) = (found.next(), found.next()) else { return Err(Refused::Route) };
+        if case.target == load {
+            return Ok(Skipped::Already);
+        }
+        (case.at, load)
+    };
+    put_u32(b, at, load);
+    Ok(Skipped::Changed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,6 +363,51 @@ mod tests {
         ] {
             let copy = b.clone();
             assert_eq!(skip_title(&mut b), Err(why));
+            assert_eq!(b, copy);
+        }
+    }
+
+    /// The title whose result selector (node 5) has these cases. The test graph's link records are 8 bytes and a string
+    /// selector's are 16, so each case's record is written again at the file's end and its body pointed at it.
+    fn title_with_cases(cases: &[(u32, &str)]) -> (Vec<u8>, Vec<usize>) {
+        let mut nodes = title(4, &[]);
+        nodes[5].2.push((2, cases.iter().map(|&(t, _)| (t, "")).collect()));
+        let (mut b, records) = graph(&nodes);
+        let pool = u32_at(&b, 0x24).unwrap() as usize;
+        let mut ats = Vec::new();
+        for (i, &(target, case)) in cases.iter().enumerate() {
+            let string = (b.len() - pool) as u32;
+            b.extend_from_slice(case.as_bytes());
+            b.push(0);
+            let rec = b.len();
+            for word in [target, 0, 0, string] {
+                b.extend_from_slice(&word.to_le_bytes());
+            }
+            let old = record(&records, (5, 2, i)) as u32;
+            let slot = (0..pool).find(|&o| u32_at(&b, o) == Some(old)).unwrap();
+            put_u32(&mut b, slot, rec as u32);
+            ats.push(rec);
+        }
+        (b, ats)
+    }
+
+    #[test]
+    fn continues_case_is_pointed_at_the_load_and_nothing_else_moves() {
+        let (before, ats) = title_with_cases(&[(9, CONTINUE), (10, "Pa_Button_01")]);
+        let mut b = before.clone();
+        assert_eq!(continue_loads(&mut b), Ok(Skipped::Changed));
+        assert_eq!(u32_at(&b, ats[0]), Some(6), "the load");
+        assert_eq!(u32_at(&b, ats[1]), Some(10), "New Game as it was");
+        assert_eq!(b.iter().zip(&before).filter(|(x, y)| x != y).count(), 1);
+        assert_eq!(continue_loads(&mut b), Ok(Skipped::Already));
+    }
+
+    #[test]
+    fn a_selector_without_exactly_one_continue_case_is_refused_untouched() {
+        for cases in [&[(9, "Pa_Button_01")][..], &[(9, CONTINUE), (10, CONTINUE)][..]] {
+            let (mut b, _) = title_with_cases(cases);
+            let copy = b.clone();
+            assert_eq!(continue_loads(&mut b), Err(Refused::Route));
             assert_eq!(b, copy);
         }
     }

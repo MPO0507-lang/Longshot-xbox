@@ -72,6 +72,7 @@ impl Services {
         game_sites::cost::end("services.changed_events", t);
         game_sites::cost_step!("services.input", self.input_step(main, scripts));
         game_sites::cost_step!("services.pause_menu", self.pause_menu_step(main, scripts));
+        game_sites::cost_step!("services.title_menu", self.title_menu_step(main, scripts));
         game_sites::cost_step!("services.game_events", self.game_events_step(main, scripts));
         // (the system modules' events: the Insert menu's settings, the Mods tab; orders 25 to 28)
         game_sites::cost_step!("services.settings_host", self.settings_host_step(main, scripts));
@@ -277,6 +278,14 @@ impl ApiServices for Services {
     fn game_pause(&self) -> &dyn bindings::GamePauseApi {
         self
     }
+    fn title_menu_button(&self) -> &dyn bindings::TitleMenuButtonApi {
+        self
+    }
+
+    fn game_title_menu(&self) -> &dyn bindings::GameTitleMenuApi {
+        self
+    }
+
     fn pause_menu_button(&self) -> &dyn bindings::PauseMenuButtonApi {
         self
     }

@@ -96,6 +96,42 @@ pub fn newest_save_here() -> Option<NewestSave> {
     newest_save(&host_sys::paths::dir(host_sys::paths::Dir::Saves)?)
 }
 
+/// The most saves a quest has (the Save slots mod's).
+pub const QUEST_SLOTS: u32 = 50;
+
+/// The Normal Quest's slot whose saves are in `slot_<folder>`, as the game numbers them: the folder's number below 6;
+/// past the game's own twelve folders the Save slots mod's even ones, in turn (`slot_12` is slot 6, `slot_24` slot 12).
+/// `None` for a Master Quest folder.
+#[must_use]
+pub fn normal_slot(folder: u32) -> Option<u32> {
+    match folder {
+        0..=5 => Some(folder),
+        12..=SLOT_MAX if folder.is_multiple_of(2) => Some(6 + (folder - 12) / 2),
+        _ => None,
+    }
+}
+
+/// The Normal Quest's slots that hold a save in `saves` (the saves' folder, as [`newest_save`] takes it), each with the
+/// time of its `progress.sav`, by slot number. With several users' folders, a slot's newest.
+#[must_use]
+pub fn slots(saves: &Path) -> Vec<(u32, u64)> {
+    let mut found = std::collections::BTreeMap::new();
+    let users = saves.join("save");
+    for user in folders(&users).unwrap_or_default().into_iter().filter(|u| !u.starts_with('.')) {
+        let user = users.join(user);
+        for name in folders(&user).unwrap_or_default() {
+            let folder = name.strip_prefix("slot_").and_then(|n| n.parse::<u32>().ok());
+            let Some(slot) = folder.and_then(normal_slot) else { continue };
+            let time = file_time(&user.join(&name).join("progress.sav"));
+            if time > 0 {
+                let best = found.entry(slot).or_insert(time);
+                *best = time.max(*best);
+            }
+        }
+    }
+    found.into_iter().collect()
+}
+
 /// The switch the launcher sets.
 pub const SWITCH: &str = "HOS_START_SLOT";
 /// The highest slot number (`slot_00` to `slot_99`).
@@ -201,6 +237,13 @@ pub fn to_record(newest: Option<String>, start: Start) -> SaveStart {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_is_the_normal_quests_slot_as_the_game_numbers_it() {
+        assert_eq!([0, 5, 12, 14, 24, 58, 98].map(normal_slot), [0, 5, 6, 7, 12, 29, 49].map(Some));
+        // (Master Quest's folders, and one past the last)
+        assert_eq!([6, 11, 13, 99, 100].map(normal_slot), [None; 5]);
+    }
     use host_sys::fake;
 
     fn profile(name: &str, slots: &[(&str, usize)]) -> PathBuf {
