@@ -5,6 +5,7 @@
 import type { FakeGame, Tests } from "longshot/testing";
 
 import { type Json, anchoredAtData } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
+import { assumeSiblings } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/siblings.js";
 import { readNpcFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/npc.js";
 import { readCarriableFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/carriable.js";
 import { readQuests } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/catalog.js";
@@ -26,6 +27,8 @@ const BRINGS = { id: "home-again", npc: "keeper", needs: { brought: ["lost-cucco
 
 export default {
   "a carriable's route is one the runtime can play: handed by one step, brought to one, that one an NPC of the campaign's": (_game: FakeGame, assert) => {
+    // (the quests read with no game started: the mods their steps ask for are taken as there)
+    assumeSiblings("all");
     assert.equal(read({ cuccos: [HANDS, BRINGS] }).length, 1);
     assert.throws(() => read({ cuccos: [HANDS, { ...BRINGS, npc: "Npc_Hylia_Cucco_Lady" }] }), /needs\.brought.*brought to an NPC of the campaign's.*"Npc_Hylia_Cucco_Lady" is not one/);
     assert.throws(() => read({ cuccos: [HANDS, BRINGS], others: [{ ...HANDS, id: "again" }] }), /hands.*"lost-cucco" is handed by cuccos\/asked already/);

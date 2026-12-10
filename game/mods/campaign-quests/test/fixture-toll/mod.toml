@@ -1,0 +1,17 @@
+# A campaign of the tests' (test/siblings.test.ts): one quest whose one step is done by itself, with a flag and rupees
+# of the game's: it asks for no other mod.
+id = "test/fixture-toll"
+name = "Fixture: a toll"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-quests >= 0.1.0"]
+
+[campaign]
+title = "Fixture: a toll"
+
+[game]
+builds = ["*"]

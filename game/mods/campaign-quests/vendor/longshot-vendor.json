@@ -5,7 +5,7 @@
       "name": "@longshot/campaign-lib",
       "version": "0.1.0",
       "license": "GPL-3.0-or-later",
-      "sha256": "99433ce6522800e20815c2fb248aedfed8cb9680629c6f534e2dbb13177a5760",
+      "sha256": "bd1f150c4ba0025fec6f51fbe56011233e9780608d143d29f30b2124fb753777",
       "files": [
         "dist/data/files.d.ts",
         "dist/data/files.js",
@@ -77,8 +77,10 @@
   "imports": {
     "@longshot/campaign-lib/data/frames": "vendor/@longshot/campaign-lib@0.1.0/dist/data/frames.js",
     "@longshot/campaign-lib/data/load": "vendor/@longshot/campaign-lib@0.1.0/dist/data/load.js",
+    "@longshot/campaign-lib/data/mods": "vendor/@longshot/campaign-lib@0.1.0/dist/data/mods.js",
     "@longshot/campaign-lib/data/names": "vendor/@longshot/campaign-lib@0.1.0/dist/data/names.js",
     "@longshot/campaign-lib/data/read": "vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js",
+    "@longshot/campaign-lib/data/siblings": "vendor/@longshot/campaign-lib@0.1.0/dist/data/siblings.js",
     "@longshot/campaign-lib/flags/client": "vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js",
     "@longshot/campaign-lib/items/catalog": "vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js",
     "@longshot/campaign-lib/maps/laid": "vendor/@longshot/campaign-lib@0.1.0/dist/maps/laid.js",

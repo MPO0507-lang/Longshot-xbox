@@ -2,10 +2,11 @@
 # The campaign's quests: a submod of the campaign (inline, game/mods/campaign-quests), anchored at the campaign's data folder so it
 # plays the quests of whichever campaign it is played with (data/quests: game/mods/campaign-quests/docs/quest.md). Its content module makes
 # each quest whose steps have their `log` a challenge of the game's quest log; its entry keeps the log's flags up with
-# each quest's progress after a load, does the steps done by themselves (a web burnt), and has the debug page "Flame of
-# Hope: Quests". Its readers and runtime (game/campaign-lib/src/quests/: a quest, the catalog and its progress flag, the challenge's
+# each quest's progress after a load, does the steps done by themselves (a web burnt), and has the debug page
+# "Quests". Its readers and runtime (game/campaign-lib/src/quests/: a quest, the catalog and its progress flag, the challenge's
 # names, a step's needs and doing) are shared code: the campaign's talks do a quest's step through them. Why each
 # permission: the campaign's REVISIT.md.
+# Its siblings (flags, items, maps, npcs) are optional: README.md, "Works alone / with".
 id = "system/campaign-quests"
 name = "Mapmaking toolbox: Quests"
 version = "0.1.0"
@@ -18,7 +19,7 @@ anchor = "data"
 content = "src/content.ts"
 entry = "src/main.tsx"
 permissions = ["actors.read", "actors.spawn", "actors.write", "content.patch", "gfx.world", "items.grant", "items.read", "state.read", "state.write", "storage", "ui.settings", "ui.window"]
-dependencies = ["system/campaign-flags >= 0.1.0", "system/campaign-items >= 0.1.0", "system/campaign-maps >= 0.1.0", "system/campaign-minigames >= 0.1.0", "system/campaign-npcs >= 0.1.0", "system/campaign-pickups >= 0.1.0"]
+dependencies = ["? system/campaign-flags >= 0.1.0", "? system/campaign-items >= 0.1.0", "? system/campaign-maps >= 0.1.0", "? system/campaign-npcs >= 0.1.0"]
 multiplayer = "all"
 system = { enabled = "with-mods", required = false }
 

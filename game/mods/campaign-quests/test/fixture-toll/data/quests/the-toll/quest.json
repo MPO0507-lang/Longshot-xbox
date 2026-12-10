@@ -1,0 +1,7 @@
+{
+  "format": "quest/4",
+  "x-fixture": "Made up for the tests: a step done by itself (no NPC), paid in rupees and rewarded with an item of the game's own.",
+  "id": "the-toll",
+  "name": "The Toll",
+  "steps": [{ "id": "paid", "needs": { "flags": [":TollOpen"], "rupees": 50 }, "gives": [{ "item": "Item_Heart" }] }]
+}
