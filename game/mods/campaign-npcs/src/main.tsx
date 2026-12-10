@@ -33,7 +33,7 @@ anchoredAtData();
 // (the start spread over frames: all at once it ran past the 5 ms of CPU a callback may)
 const read = await loadData([dataDir(NPCS), dataDir(SEEKS), dataDir(START_DIR)]);
 // (no start mod in the game: nothing takes a playthrough to a beginning, so the NPCs do not wait for one)
-const start = inGame(MODS.start) ? readStart(read) : { skip: [] };
+const start = inGame(MODS.start) ? readStart(read) : { skip: [], gives: [] };
 // (where each map lies in the game, as the maps submod laid them out: the NPCs' spots in the campaign's maps are
 // placed as the maps are)
 // (the maps submod may still be reading its maps when this asks: asked again a few times, a second apart, so the
