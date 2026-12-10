@@ -7,7 +7,7 @@ api = "0.1"
 runtime = "js"
 entry = "src/main.ts"
 permissions = ["state.read"]
-dependencies = ["system/campaign-hud >= 0.1.0"]
+dependencies = ["? system/campaign-hud >= 0.1.0"]
 multiplayer = "all"
 
 [game]

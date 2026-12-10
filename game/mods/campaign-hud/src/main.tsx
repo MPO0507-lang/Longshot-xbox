@@ -50,5 +50,7 @@ function Lines() {
   );
 }
 
+// (its name in the Mods tab's HUD layout: no campaign's name, the mod is any campaign's. The played campaign's own
+// title is not a mod's to read: Longshot gives it to the system's host alone)
 mount(<Lines />, { surface: "hud", region: "top-right", margin: 24, id: "lines", title: "Campaign" });
 log.info("hud: started");

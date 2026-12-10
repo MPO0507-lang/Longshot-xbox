@@ -19,9 +19,18 @@ hudLine("battle", null);                  // taken away
 ```
 
 `hudLine` sends only a change, so calling it every frame is fine. A line said before the HUD has started is sent again
-each frame until the HUD takes it (10 s at most; with no HUD installed the line is simply not shown, and a change is
-then tried once, not every frame). A mod that uses it names `system/campaign-hud` in its dependencies and asks
-for `state.read` (the client waits on `game.update`).
+each frame until the HUD takes it. A mod that uses it names `system/campaign-hud` in its dependencies as an
+optional one (`"? system/campaign-hud >= 0.1.0"`) and asks for `state.read` (the client waits on
+`game.update`).
+
+## Works alone / with
+
+The HUD reaches no other mod and reads no flag: alone it starts and draws nothing until a mod says a line.
+
+| Who | What it adds | Without it |
+|---|---|---|
+| a mod that says a line (battles: a wave; minigames: a round's clock) | its line in the corner | nothing drawn |
+| this mod, for those mods | the lines over the game | the mod runs the same and its lines are not shown: nothing is sent, and its log says once `hud is not here: its lines over the game is off`. (A HUD that is in the game and stopped by a fault: a line is tried for 10 s, then once a change) |
 
 What `show` does with a line (`src/lines.ts`):
 
@@ -42,9 +51,11 @@ const hud = await load<{ show(id: string, text: string | null): void }>("system/
 await hud?.show("clock", "40 s");
 ```
 
-The player may move the lines to another corner or hide them: they are one HUD root, named "Campaign" in the
-Mods tab's HUD layout (`mount`'s `title` in `src/main.tsx`: another campaign's copy says its own name there). They are
-64 px down from the corner, under the game's rupees, which the pause menu keeps up.
+The player may move the lines to another corner or hide them: they are one HUD root, named "Campaign" in the Mods
+tab's HUD layout (`mount`'s `title` in `src/main.tsx`: no campaign's name, since the mod is any campaign's and a mod
+cannot read the played campaign's title). They are 64 px down from the corner, under the game's rupees, which the pause
+menu keeps up.
 
 Permission: `ui.hud`. Its tests (`test/hud.test.ts`) drive it from two other mods, `test/teller` (the shared client)
-and `test/other` (the export itself, a line by the teller's id), as submods would.
+and `test/other` (the export itself, a line by the teller's id), as submods would. A system with no HUD in the game:
+the campaign's `test/lib.test.ts`, with the same `test/teller`.
