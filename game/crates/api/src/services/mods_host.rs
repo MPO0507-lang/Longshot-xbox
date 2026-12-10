@@ -126,6 +126,8 @@ pub const SETTINGS_A_PART: usize = 48;
 pub const OPTION_BYTES_A_PART: usize = 256 * 1024;
 /// The most settings `find()` gives.
 pub const FOUND_MAX: usize = 64;
+/// The most rows `find()` is told to skip.
+pub const FIND_SKIP_MAX: usize = 65_536;
 
 /// A page's settings in the order the page lists them: its own, then its debug page's key.
 fn page_rows(page: &Page) -> impl Iterator<Item = &SettingRow> {
@@ -166,8 +168,14 @@ pub fn settings_part_json(snap: &TabSnapshot, id: &str, part: i64, setting: &str
     let page = snap.rows.iter().find(|m| m.id == id).and_then(|r| r.page.as_ref());
     let rows: Vec<&SettingRow> = page.map(|p| page_rows(p).collect()).unwrap_or_default();
     let starts = part_starts(&rows);
+    // (the whole id first, a setting's id may hold colons; then without a controller box's `:pad`)
     let at_setting = (!setting.is_empty())
-        .then(|| rows.iter().position(|r| r.spec.id == setting))
+        .then(|| {
+            rows.iter().position(|r| r.spec.id == setting).or_else(|| {
+                let bare = setting.strip_suffix(":pad")?;
+                rows.iter().position(|r| r.spec.id == bare)
+            })
+        })
         .flatten()
         .map(|i| starts.iter().rposition(|&s| s <= i).unwrap_or(0));
     let last = starts.len() - 1;
@@ -180,50 +188,43 @@ pub fn settings_part_json(snap: &TabSnapshot, id: &str, part: i64, setting: &str
     })
 }
 
-/// A text as a search compares it (the UI kit's `searchItems`' folding): lower case, hyphens dropped, the accents of
-/// Latin letters off.
+/// A text as a search compares it, the UI kit's `searchItems`' folding exactly: lower case, hyphens dropped, then (for
+/// a text not all ASCII) its NFD with the combining accents U+0300 to U+036F dropped and ł ø đ ß æ œ made plain.
 #[must_use]
 pub fn folded(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars().flat_map(char::to_lowercase) {
-        match c {
-            '-' | '\u{300}'..='\u{36f}' => {}
-            'ł' => out.push('l'),
-            'ø' => out.push('o'),
-            'đ' => out.push('d'),
-            'ß' => out.push_str("ss"),
-            'æ' => out.push_str("ae"),
-            'œ' => out.push_str("oe"),
-            c if !c.is_ascii() => out.push(plain_latin(c)),
-            c => out.push(c),
+    let low = text.to_lowercase().replace('-', "");
+    if low.is_ascii() {
+        return low;
+    }
+    let mut out = String::with_capacity(low.len());
+    for c in low.chars() {
+        let n = u32::from(c);
+        if (0xac00..=0xd7a3).contains(&n) {
+            // (a Hangul syllable: its jamo, by Unicode's formula, as NFD makes them)
+            let s = n - 0xac00;
+            out.extend([0x1100 + s / 588, 0x1161 + (s % 588) / 28].into_iter().filter_map(char::from_u32));
+            if s % 28 != 0 {
+                out.extend(char::from_u32(0x11a7 + s % 28));
+            }
+        } else if (0x300..=0x36f).contains(&n) {
+        } else if let Ok(i) = super::nfd_fold::NFD_FOLD.binary_search_by_key(&n, |e| e.0) {
+            out.push_str(super::nfd_fold::NFD_FOLD[i].1);
+        } else {
+            out.push(c);
         }
     }
-    out
-}
-
-/// A Latin letter with an accent as its letter without (U+00C0 to U+017F, lower case), any other as it is.
-fn plain_latin(c: char) -> char {
-    match c {
-        'à'..='å' | 'ā' | 'ă' | 'ą' => 'a',
-        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
-        'ď' => 'd',
-        'è'..='ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
-        'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
-        'ĥ' | 'ħ' => 'h',
-        'ì'..='ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => 'i',
-        'ĵ' => 'j',
-        'ķ' => 'k',
-        'ĺ' | 'ļ' | 'ľ' | 'ŀ' => 'l',
-        'ñ' | 'ń' | 'ņ' | 'ň' | 'ŉ' => 'n',
-        'ò'..='ö' | 'ō' | 'ŏ' | 'ő' => 'o',
-        'ŕ' | 'ŗ' | 'ř' => 'r',
-        'ś' | 'ŝ' | 'ş' | 'š' => 's',
-        'ţ' | 'ť' | 'ŧ' => 't',
-        'ù'..='ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => 'u',
-        'ý' | 'ÿ' | 'ŷ' => 'y',
-        'ź' | 'ż' | 'ž' => 'z',
-        c => c,
-    }
+    out.chars().fold(String::with_capacity(out.len()), |mut o, c| {
+        match c {
+            'ł' => o.push('l'),
+            'ø' => o.push('o'),
+            'đ' => o.push('d'),
+            'ß' => o.push_str("ss"),
+            'æ' => o.push_str("ae"),
+            'œ' => o.push_str("oe"),
+            c => o.push(c),
+        }
+        o
+    })
 }
 
 /// An id's words beside the id itself, so either finds it (the menu's search's `words`).
@@ -233,32 +234,44 @@ fn id_words(id: &str) -> String {
 }
 
 /// `find()`'s answer: the settings of every mod's page whose label, id or help has every word of `query` (the UI
-/// kit's searchItems' rule and order: label starting with it, label, label and id, then with help), the first `most`
-/// (at most FOUND_MAX), and how many more. Searched here, so the script never holds every mod's settings.
+/// kit's searchItems' rule and order: label starting with it, label, label and id, then with help), but those `skip`
+/// names (`<page>:<setting>`: a row of the menu's) and, unless `system`, Longshot's own mods'; the first `most` (at most
+/// FOUND_MAX) and how many more of them. Searched here, so the script never holds every mod's settings; only the rows
+/// given are made into objects.
 #[must_use]
-pub fn find_json(snap: &TabSnapshot, query: &str, most: i64) -> J {
+pub fn find_json(
+    snap: &TabSnapshot,
+    query: &str,
+    most: i64,
+    skip: &std::collections::HashSet<String>,
+    system: bool,
+) -> J {
     let whole = folded(query).trim().to_owned();
     let words: Vec<&str> = whole.split_whitespace().collect();
     let most = usize::try_from(most.max(0)).unwrap_or(0).min(FOUND_MAX);
-    let mut ranks: [Vec<J>; 4] = Default::default();
+    let mut ranks: [Vec<(&TabRow, &Page, &SettingRow)>; 4] = Default::default();
+    let mut matched = 0usize;
     if !words.is_empty() {
         let has = |t: &str| words.iter().all(|w| t.contains(w));
-        for r in &snap.rows {
+        for r in snap.rows.iter().filter(|r| system || !r.system) {
             let Some(p) = &r.page else { continue };
             for s in page_rows(p) {
                 let spec = &s.spec;
                 // (no input on the page: a button, a binding; Longshot's own mods' debug keys are not listed)
                 let own_debug = r.system && p.debug_key.as_ref().is_some_and(|d| std::ptr::eq(d, s));
-                if matches!(spec.kind, SettingType::Button | SettingType::Binding { .. }) || own_debug {
+                if matches!(spec.kind, SettingType::Button | SettingType::Binding { .. })
+                    || own_debug
+                    || skip.contains(&format!("{}:{}", p.id, spec.id))
+                {
                     continue;
                 }
                 let label = folded(&spec.label);
                 let named = format!("{label} {}", folded(&id_words(&spec.id)));
-                let help = spec.help.as_deref().unwrap_or("");
-                let all = format!("{named} {}", folded(help));
+                let all = format!("{named} {}", folded(spec.help.as_deref().unwrap_or("")));
                 if !has(&all) {
                     continue;
                 }
+                matched += 1;
                 let rank = if label.starts_with(&whole) {
                     0
                 } else if has(&label) {
@@ -268,14 +281,25 @@ pub fn find_json(snap: &TabSnapshot, query: &str, most: i64) -> J {
                 } else {
                     3
                 };
-                ranks[rank].push(json!({ "id": r.id, "page": p.id, "setting": spec.id, "label": spec.label,
-                    "help": help, "system": r.system }));
+                // (no rank keeps more than are given: the best `most` are among them)
+                if ranks[rank].len() < most {
+                    ranks[rank].push((r, p, s));
+                }
             }
         }
     }
-    let all: Vec<J> = ranks.into_iter().flatten().collect();
-    let more = all.len().saturating_sub(most);
-    json!({ "found": all.into_iter().take(most).collect::<Vec<_>>(), "more": more })
+    let found: Vec<J> = ranks
+        .iter()
+        .flatten()
+        .take(most)
+        .map(|(r, p, s)| {
+            json!({ "id": r.id, "page": p.id, "setting": s.spec.id, "label": s.spec.label,
+                "help": s.spec.help.as_deref().unwrap_or(""), "system": r.system,
+                "keybind": matches!(s.spec.kind, SettingType::Keybind) })
+        })
+        .collect();
+    let more = matched - found.len();
+    json!({ "found": found, "more": more })
 }
 
 fn permission_json(p: &PermissionRow) -> J {
@@ -679,9 +703,22 @@ impl ModsHostApi for Services {
         ))
     }
 
-    fn find(&self, _cx: &mut CallCx<'_>, query: &str, most: i64) -> ApiResult<Json> {
-        let snap = self.mods_tab_host().map(|h| h.snapshot(host_sys::settings_link::menu_open()));
-        Json::tree(snap.map_or_else(|| find_json(&TabSnapshot::default(), query, most), |s| find_json(&s, query, most)))
+    fn find(&self, _cx: &mut CallCx<'_>, query: &str, most: i64, skip: &Json, system: bool) -> ApiResult<Json> {
+        let skip: std::collections::HashSet<String> = match skip.to_value()? {
+            J::Array(a) if a.len() <= FIND_SKIP_MAX => {
+                a.into_iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()
+            }
+            J::Null => std::collections::HashSet::new(),
+            _ => {
+                return Err(ApiError::argument(format!(
+                    "skip: a list of \"<page>:<setting>\", at most {FIND_SKIP_MAX}"
+                )));
+            }
+        };
+        let Some(snap) = self.mods_tab_host().map(|h| h.snapshot(host_sys::settings_link::menu_open())) else {
+            return Json::tree(find_json(&TabSnapshot::default(), query, most, &skip, system));
+        };
+        Json::tree(find_json(&snap, query, most, &skip, system))
     }
 
     fn options(&self, _cx: &mut CallCx<'_>, id: &str, setting: &str) -> ApiResult<Json> {
@@ -867,6 +904,13 @@ mod tests {
     fn a_search_folds_as_the_kit_does() {
         assert_eq!(folded("Anti-Aliasing Élan Łódź ß"), "antialiasing elan lodz ss");
         assert_eq!(folded("e\u{301}"), "e", "a combining accent off");
+        // (the kit's NFD, beyond Latin: what `"Chế độ".toLowerCase().normalize("NFD")` less U+0300..U+036F gives)
+        assert_eq!(folded("Chế độ"), "che do", "Vietnamese: the kit finds `che do` in it");
+        assert_eq!(folded(&folded("CHE DO")), folded("che do"));
+        assert_eq!(folded("Άλφα ΏΡΑ"), "αλφα ωρα", "Greek");
+        assert_eq!(folded("Ёлка й"), "елка и", "Cyrillic");
+        assert_eq!(folded("한"), "\u{1112}\u{1161}\u{11ab}", "a Hangul syllable as its jamo");
+        assert_eq!(folded("ﬁ"), "ﬁ", "a compatibility ligature kept (NFD, not NFKD)");
     }
 
     #[test]

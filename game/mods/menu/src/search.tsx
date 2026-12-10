@@ -120,7 +120,7 @@ function FinderOf({ onShow }: { onShow: (shown: Shown) => void }) {
     behind: false, due: false, match: false, whole: false, index: searchIndex([], t),
     /** The tab last read (the mods' names for the settings the game finds), the settings declared on SEARCHED's
      *  pages (their rows are found there), and whether every page is in the index. */
-    tab: null as ModsHostTab | null, declared: new Set<string>(), pages: false,
+    tab: null as ModsHostTab | null, skip: [] as string[], pages: false,
     /** What to draw at the next frame, and what was last drawn. */
     out: null as Shown | null, drawn: NONE_SHOWN });
   const changed = () => { state.current.unread = true; };
@@ -155,17 +155,20 @@ function FinderOf({ onShow }: { onShow: (shown: Shown) => void }) {
       at.whole = pages && at.modsMade;
       // (the settings first: results as good keep this order)
       at.index = searchIndex([...at.made.map((m) => m.part), ...at.mods], (english) => t(english), pages);
-      at.declared = new Set(at.made.flatMap((m) => m.part.declared ?? []));
+      at.skip = at.made.flatMap((m) => m.part.declared ?? []);
       at.pages = pages;
     } else if (at.match) {
       at.match = false;
       const { items, placeOf } = at.index;
       // (the mods' settings searched by the game, the first MOST of them: a row of the menu's is found there)
+      // (the rows of the menu's and, until every page is searched, Longshot's own mods' are left out by the game, before
+      //  it takes the first MOST: `more` counts only the others)
       const settings = at.query.trim() === "" || !at.tab ? { entries: [], more: 0 }
-        : settingEntries(at.tab, at.query, MOST, t);
-      const shown = modsPart(settings.entries.filter((e) =>
-        (at.pages || !e.late) && !(e.row !== undefined && at.declared.has(e.row)))).entries;
-      const found = searchItems(at.query, [...items, ...shown]);
+        : settingEntries(at.tab, at.query, MOST, at.skip, at.pages, t);
+      const shown = modsPart(settings.entries).entries;
+      // (a keybind setting the game found, its help with it, in the place of the Keybinds page's entry for it)
+      const again = new Set(shown.map((e) => e.id));
+      const found = searchItems(at.query, [...items.filter((e) => !again.has(e.id)), ...shown]);
       const out = { rows: found.slice(0, MOST).map((r) => ({ r, path: placeOf(r).path })),
         more: Math.max(found.length - MOST, 0) + settings.more, done: at.whole, placeOf };
       at.out = sameShown(out, at.drawn) ? null : out;

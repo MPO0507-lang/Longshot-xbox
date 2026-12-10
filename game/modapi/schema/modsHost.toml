@@ -212,14 +212,18 @@ permission = "mods.host"
 contexts = ["mod"]
 doc = """The settings of every mod's page a search finds, searched by the game so the script never holds them all: \
 those whose label, id or help has every word of `query`, folded and ordered as the UI kit's `searchItems` does (case, \
-hyphens and Latin accents aside; a label starting with it first, then label, label and id, then help). Buttons, \
-bindings and Longshot's own mods' debug keys are left out. The first `most` (at most 64), and how many more."""
+hyphens and accents aside: NFD, its combining accents dropped; a label starting with it first, then label, label and \
+id, then help). Buttons, bindings and Longshot's own mods' debug keys are left out, and so are the rows `skip` names \
+and, unless `system`, Longshot's own mods' settings, before the first `most` (at most 64) are taken: `more` counts \
+only the others found."""
 params = [
   { name = "query", type = "string", doc = "What is typed." },
   { name = "most", type = "int", doc = "The most to give, 0 to 64." },
+  { name = "skip", type = "value", doc = "The settings not to give, each `<page>:<setting>` (a row the menu finds itself), or null." },
+  { name = "system", type = "bool", doc = "Whether Longshot's own mods' settings are given too." },
 ]
-returns = { type = "value", doc = "`{ found: [{ id, page, setting, label, help, system }], more }`: each its mod's row id, page id, the setting's id, label and help, and whether the mod is Longshot's." }
-ts = "find(query: string, most: number): { readonly found: readonly { readonly id: string; readonly page: string; readonly setting: string; readonly label: string; readonly help: string; readonly system: boolean }[]; readonly more: number }"
+returns = { type = "value", doc = "`{ found: [{ id, page, setting, label, help, system, keybind }], more }`: each its mod's row id, page id, the setting's id, label and help, whether the mod is Longshot's and whether the setting is a keybind (rebound on the Keybinds page)." }
+ts = "find(query: string, most: number, skip: readonly string[] | null, system: boolean): { readonly found: readonly { readonly id: string; readonly page: string; readonly setting: string; readonly label: string; readonly help: string; readonly system: boolean; readonly keybind: boolean }[]; readonly more: number }"
 
 [[function]]
 name = "options"

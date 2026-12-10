@@ -49,19 +49,26 @@ const nameOf = (r: ModsHostMod) => r.page?.name || r.folder || r.id;
 
 
 /** The mods' settings `query` finds, searched by the game (modsHost.find: the script never holds them all), as the
- *  search's entries, and how many more it found. */
-export function settingEntries(tab: ModsHostTab, query: string, most: number, say: Say):
-  { readonly entries: readonly ModsEntry[]; readonly more: number } {
+ *  search's entries, and how many more it found: none of `skip` (`<page>:<setting>`, the rows of the menu's, found
+ *  there), Longshot's own mods' only when `system`. A keybind setting is the Keybinds page's entry (its id), found by
+ *  its help too: it takes the place of modEntries' entry for it. */
+export function settingEntries(tab: ModsHostTab, query: string, most: number, skip: readonly string[], system: boolean,
+  say: Say): { readonly entries: readonly ModsEntry[]; readonly more: number } {
   const mods = say("Mods");
   const rows = new Map(tab.mods.map((r) => [r.id, r]));
-  const { found, more } = host.find(query, most);
-  // (a keybind setting is found on the Keybinds page, modEntries': not a second time)
-  const keys = new Set(tab.keybinds.map((k) => `${k.modId}:${k.action}`));
-  const entries = found.filter((f) => !keys.has(`${f.page}:${f.setting}`)).map((f): ModsEntry => {
+  const keys = new Map(tab.keybinds.map((k, i) => [`${k.modId}:${k.action}`, i]));
+  const { found, more } = host.find(query, most, skip, system);
+  const entries = found.map((f): ModsEntry => {
     const r = rows.get(f.id);
+    const row = `${f.page}:${f.setting}`;
+    const key = f.keybind ? keys.get(row) : undefined;
+    if (key !== undefined)
+      return { id: `@mods:keybind:${row}`, label: `${r ? nameOf(r) : f.id}: ${f.label}`, help: f.help,
+        keywords: words(f.setting), path: `${mods} › ${say("Keybinds")}`,
+        to: { page: { kind: "keybinds" }, focus: `@keybind:${key}` }, row, late: f.system };
     return { id: `@mods:setting:${f.id}:${f.setting}`, label: f.label, help: f.help, keywords: words(f.setting),
       path: `${mods} › ${r ? nameOf(r) : f.id}`, to: { page: { kind: "mod", id: f.id }, focus: `@setting:${f.setting}` },
-      row: `${f.page}:${f.setting}`, late: f.system };
+      row, late: f.system };
   });
   return { entries, more };
 }

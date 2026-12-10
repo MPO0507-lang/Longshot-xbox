@@ -295,10 +295,10 @@ export function partOf<T>(items: readonly T[], part: number):
   return { rows: items.slice(from, starts[at + 1] ?? items.length), from, part: at, parts: starts.length };
 }
 
-/** The setting a focus key names (`@setting:<id>`, its `:pad`), null for none: a setting's id has no colon. */
+/** What a focus key names of a setting (`@setting:<id>`, or its controller box's `<id>:pad`): the rest whole, for the
+ *  game to find (modsHost.settings: the whole id first, as an id may hold colons, then without `:pad`); null for none. */
 export function settingOfFocus(focus: string | undefined): string | null {
-  const m = focus ? /^@setting:([^:]+)(?::pad)?$/.exec(focus) : null;
-  return m ? m[1]! : null;
+  return focus?.startsWith("@setting:") ? focus.slice("@setting:".length) : null;
 }
 
 /** The part of the Keybinds page holding the control focus key `focus` (`@keybind:<i>`, its `:pad`), null for none:
