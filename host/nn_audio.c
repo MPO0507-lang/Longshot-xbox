@@ -40,6 +40,7 @@
 #include "audio_output_devices.h"
 #include "audio_source.h"   /* (the sounds' routes, for the controller speaker: host/audio_source.c) */
 #include "pad_speaker.h"    /* (the DualSense's speaker: the routes the player sends there) */
+#include "audio_dsp.h"      /* (HOS_NATIVE_AUDIO_DSP: the mixing loops on host Rust, game/crates/hos-audio-dsp) */
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
@@ -130,6 +131,17 @@ static int sink_mix = -1, sink_n;
 static float lim_in = 1.0f, lim_out = 1.0f, lim_threshold = 1.0f, lim_env = 1.0f;   /* the light limiter */
 static int lim_enabled;
 static int8_t sink_in[8];
+/* (longshot) HOS_NATIVE_AUDIO_DSP (on unless it is 0): the mixer's loops on host Rust (host/audio_dsp.h), each one the C
+   loop's bits exactly, the C loops below kept as they were for 0. Read once a frame, and nothing is kept apart for
+   either side, so HOS_AB may flip it between two frames. */
+#ifdef HOS_AUDIO_DSP_H
+static int au_native;   /* this frame: the loops on the kernels */
+static int au_native_dsp(void) {
+    static int v = -1;
+    if (v < 0) v = env_on_or("HOS_NATIVE_AUDIO_DSP", 1);
+    return hos_ab_value("HOS_NATIVE_AUDIO_DSP", v);
+}
+#endif
 
 static void au_lock(void) {
     if (!lock_ready) { InitializeCriticalSection(&lock); InitializeCriticalSection(&update_lock); lock_ready = 1; }
@@ -1090,8 +1102,13 @@ static void mix_effect_frame(MixEffect *e, Mix *m) {   /* (the lock held) */
     for (int c = 0; c < n; c++) {   /* (each input buffer converted once: a map may name one for several channels) */
         int d = 0;
         while (d < c && in[d] != in[c]) d++;
-        if (d == c)
+        if (d == c) {
+#ifdef HOS_AUDIO_DSP_H
+            if (au_native) hos_audio_dsp_to_pcm32(ib[c], m->buf[in[c]], FRAME);
+            else
+#endif
             for (int i = 0; i < FRAME; i++) ib[c][i] = fx_pcm(m->buf[in[c]][i]);
+        }
         ip[c] = ib[d], op[c] = ob[c];
     }
     if (e->kind == FXK_REVERB) rv_apply(&e->ren.rv, &e->rvs, 1, ip, op, FRAME);
@@ -1099,10 +1116,21 @@ static void mix_effect_frame(MixEffect *e, Mix *m) {   /* (the lock held) */
     else {
         const BqParam *q = &e->ren.bq;
         const int16_t b[3] = {bq_q14(q->b[0]), bq_q14(q->b[1]), bq_q14(q->b[2])}, a[2] = {bq_q14(q->a[0]), bq_q14(q->a[1])};
-        for (int c = 0; c < n; c++) bq_apply(op[c], ip[c], b, a, e->bqs[c], FRAME);
+        for (int c = 0; c < n; c++) {
+#ifdef HOS_AUDIO_DSP_H
+            if (au_native) hos_audio_dsp_biquad_q14(op[c], ip[c], b, a, e->bqs[c], FRAME);
+            else
+#endif
+            bq_apply(op[c], ip[c], b, a, e->bqs[c], FRAME);
+        }
     }
-    for (int c = 0; c < n; c++)
+    for (int c = 0; c < n; c++) {
+#ifdef HOS_AUDIO_DSP_H
+        if (au_native) hos_audio_dsp_from_pcm32(m->buf[out[c]], ob[c], FRAME);
+        else
+#endif
         for (int i = 0; i < FRAME; i++) m->buf[out[c]][i] = (float)ob[c][i] * (1.0f / 32768.0f);
+    }
 }
 
 static void effects_frame(int mix) {
@@ -1131,6 +1159,12 @@ static void effects_frame(int mix) {
 
 /* ---- the mixer ------------------------------------------------------------------------------------------------- */
 static void biquad_frame(float *samples, const float b[3], const float a[2], float z[2]) {
+#ifdef HOS_AUDIO_DSP_H
+    if (au_native) {
+        hos_audio_dsp_biquad(samples, FRAME, b, a, z);
+        return;
+    }
+#endif
     float z0 = z[0], z1 = z[1];
     for (int i = 0; i < FRAME; i++) {
         const float x = samples[i], y = b[0] * x + z0;
@@ -1250,6 +1284,35 @@ static void render_voice(Voice *v) {
     /* volumes ramp from the last frame's to the new ones over the frame, as the console's DSP does (a jump clicks) */
     const float vol0 = v->ramp_volume, dvol = (v->volume - v->ramp_volume) / FRAME;
     for (int i = 0; i < FRAME; i++) {
+#ifdef HOS_AUDIO_DSP_H
+        /* (the samples that take their source frames from the current wave buffer, in one call: the steps below, flat.
+           It stops before a sample that would take a frame at the buffer's end, which is stepped below, as are the
+           formats it does not take; no buffer starts within a run, so the voice's route stands through it) */
+        if (au_native && v->nwb && v->started_wb && (v->format == FMT_PCM16 || v->format == FMT_ADPCM)) {
+            const WB *w = &v->wbc[0];
+            HosAudioVoiceRun run = {.data = (const uint8_t *)GP(w->buffer), .size = w->size, .pos = v->pos, .end = w->end,
+                                    .frac = v->frac, .step = step, .prev = v->prev, .cur = v->cur, .coefs = v->coefs,
+                                    .out = out[0], .stride = FRAME, .first = i, .count = FRAME - i,
+                                    .format = v->format == FMT_PCM16 ? HOS_AUDIO_DSP_PCM16 : HOS_AUDIO_DSP_ADPCM,
+                                    .channels = v->channels, .vol0 = vol0, .dvol = dvol, .yn1 = v->yn1, .yn2 = v->yn2};
+            const int n = hos_audio_dsp_voice_run(&run);
+            if (n > 0) {
+                v->played += run.pos - v->pos;
+                v->pos = run.pos, v->frac = run.frac, v->yn1 = run.yn1, v->yn2 = run.yn2;
+                if (speaker_on && v->source != last_source) {
+                    last_source = v->source;
+                    pad_mode = last_source > AUDIO_SOURCE_NONE ? hos_pad_speaker_mode(last_source) : HOS_PAD_SPEAKER_OFF;
+                    if (pad_mode != HOS_PAD_SPEAKER_OFF) {
+                        const int r = hos_pad_speaker_route_rumble(last_source);
+                        if (r < quiet) quiet = r;
+                    }
+                }
+                for (int k = 0; k < n; k++) pad[i + k] = pad_mode;
+                i += n - 1;
+                continue;
+            }
+        }
+#endif
         v->frac += step;
         while (v->frac >= 1.0) {
             v->frac -= 1.0;
@@ -1282,16 +1345,29 @@ static void render_voice(Voice *v) {
     if (v->dest_kind == DEST_MIX && mixes[v->dest].used) {
         Mix *m = &mixes[v->dest];
         float (*delayed)[FRAME] = tv_delay > 0 ? tv_stage(v->dest) : NULL;
-        for (int ch = 0; ch < v->channels; ch++)
+        for (int ch = 0; ch < v->channels; ch++) {
+#ifdef HOS_AUDIO_DSP_H
+            /* (a channel of zeros adds nothing: a mix buffer starts the frame at +0 and is only added to until the
+               voices are done, so it is never -0, and anything else plus a zero is itself) */
+            const int zeros = au_native && hos_audio_dsp_silent(out[ch], FRAME);
+#endif
             for (int b = 0; b < m->buffers; b++) {
                 const float g0 = v->ramp_vol[ch][b], g1 = v->vol[ch][b];
                 if (g0 == 0.0f && g1 == 0.0f) continue;
                 const float dg = (g1 - g0) / FRAME;
+#ifdef HOS_AUDIO_DSP_H
+                if (zeros && fabsf(g0) < 1e30f && fabsf(dg) < 1e30f) continue;   /* (a gain that is a number: 0 x it is 0) */
+                if (au_native && !speaker_on) {
+                    hos_audio_dsp_mix_ramp(m->buf[b], out[ch], FRAME, g0, dg);
+                    continue;
+                }
+#endif
                 if (!speaker_on) {
                     for (int i = 0; i < FRAME; i++) m->buf[b][i] += out[ch][i] * (g0 + dg * (float)(i + 1));
                 } else for (int i = 0; i < FRAME; i++) if (pad[i] != HOS_PAD_SPEAKER_ONLY)
                     (delayed && pad[i] == HOS_PAD_SPEAKER_BOTH ? delayed : m->buf)[b][i] += out[ch][i] * (g0 + dg * (float)(i + 1));
             }
+        }
     } else if (v->dest_kind == DEST_SPLITTER && splitters[v->dest].used) {
         Splitter *s = &splitters[v->dest];
         for (int d = 0; d < s->dests; d++) {
@@ -1313,10 +1389,20 @@ static void render_voice(Voice *v) {
                         if (s->bq_on[d][f]) biquad_frame(filtered, s->bq_b[d][f], s->bq_a[d][f], v->split_bq_z[d][f][ch]);
                     samples = filtered;
                 }
+#ifdef HOS_AUDIO_DSP_H
+                const int zeros = au_native && hos_audio_dsp_silent(samples, FRAME);   /* (as to a mix, above) */
+#endif
                 for (int b = 0; b < m->buffers; b++) {
                     const float g0 = s->ramp[d][ch][b], g1 = s->vol[d][ch][b];
                     if (g0 == 0.0f && g1 == 0.0f) continue;
                     const float dg = (g1 - g0) / FRAME;
+#ifdef HOS_AUDIO_DSP_H
+                    if (zeros && fabsf(g0) < 1e30f && fabsf(dg) < 1e30f) continue;
+                    if (au_native && !speaker_on) {
+                        hos_audio_dsp_mix_ramp(m->buf[b], samples, FRAME, g0, dg);
+                        continue;
+                    }
+#endif
                     if (!speaker_on) {
                         for (int i = 0; i < FRAME; i++) m->buf[b][i] += samples[i] * (g0 + dg * (float)(i + 1));
                     } else for (int i = 0; i < FRAME; i++) if (pad[i] != HOS_PAD_SPEAKER_ONLY)
@@ -1334,6 +1420,9 @@ static int mix_depth(int i, int guard) {   /* how many sub mixes lie between thi
 }
 
 static void render_frame(int16_t *pcm, int channels) {   /* 240 frames of the device's 2 or 6 channels */
+#ifdef HOS_AUDIO_DSP_H
+    au_native = au_native_dsp();
+#endif
     for (int m = 0; m < MAX_MIXES; m++)
         if (mixes[m].used) {
             const int rows = mixes[m].buffers < 0 ? 0 : mixes[m].buffers > MAX_BUF ? MAX_BUF : mixes[m].buffers;
@@ -1371,6 +1460,12 @@ static void render_frame(int16_t *pcm, int channels) {   /* 240 frames of the de
             for (int dst = 0; dst < d->buffers; dst++) {
                 const float g = s->to[src][dst] * s->volume;
                 if (g == 0.0f) continue;
+#ifdef HOS_AUDIO_DSP_H
+                if (au_native && d != s) {   /* (a mix sent to itself: its buffers overlap, the loop below) */
+                    hos_audio_dsp_mix_gain(d->buf[dst], s->buf[src], FRAME, g);
+                    continue;
+                }
+#endif
                 for (int i = 0; i < FRAME; i++) d->buf[dst][i] += s->buf[src][i] * g;
             }
     }
@@ -1387,11 +1482,22 @@ static void render_frame(int16_t *pcm, int channels) {   /* 240 frames of the de
             const int b = sink_in[k];
             if (b < 0 || b >= f->buffers) continue;
             if (six) {
+#ifdef HOS_AUDIO_DSP_H
+                if (au_native) hos_audio_dsp_mix_gain(out[k], f->buf[b], FRAME, g);
+                else
+#endif
                 for (int i = 0; i < FRAME; i++) out[k][i] += f->buf[b][i] * g;
                 continue;
             }
             const float gl = k == 0 ? 1.0f : k == 1 ? 0.0f : k == 2 ? 0.7071f : k == 4 ? 0.7071f : k == 3 ? 0.5f : 0.0f;
             const float gr = k == 1 ? 1.0f : k == 0 ? 0.0f : k == 2 ? 0.7071f : k == 5 ? 0.7071f : k == 3 ? 0.5f : 0.0f;
+#ifdef HOS_AUDIO_DSP_H
+            if (au_native) {
+                hos_audio_dsp_mix_gain2(out[0], f->buf[b], FRAME, g, gl);
+                hos_audio_dsp_mix_gain2(out[1], f->buf[b], FRAME, g, gr);
+                continue;
+            }
+#endif
             for (int i = 0; i < FRAME; i++) {
                 out[0][i] += f->buf[b][i] * g * gl;
                 out[1][i] += f->buf[b][i] * g * gr;
@@ -1455,6 +1561,10 @@ static void render_frame(int16_t *pcm, int channels) {   /* 240 frames of the de
             }
         }
     }
+#ifdef HOS_AUDIO_DSP_H
+    if (lim_enabled && au_native) lim_env = hos_audio_dsp_limit(out[0], nch, FRAME, lim_in, lim_threshold, lim_out, lim_env);
+    else
+#endif
     if (lim_enabled)   /* fast attack, ~50 ms release (one gain for every channel, so the picture does not move) */
         for (int i = 0; i < FRAME; i++) {
             float x = 0;
@@ -1464,6 +1574,12 @@ static void render_frame(int16_t *pcm, int channels) {   /* 240 frames of the de
             lim_env = want < lim_env ? want : lim_env + (want - lim_env) * 0.0004f;
             for (int ch = 0; ch < nch; ch++) out[ch][i] *= lim_in * lim_env * lim_out;
         }
+#ifdef HOS_AUDIO_DSP_H
+    if (au_native) {
+        hos_audio_dsp_to_s16(pcm, out[0], nch, FRAME);
+        return;
+    }
+#endif
     for (int i = 0; i < FRAME; i++)
         for (int ch = 0; ch < nch; ch++) {
             float a = out[ch][i] * 32767.0f;
