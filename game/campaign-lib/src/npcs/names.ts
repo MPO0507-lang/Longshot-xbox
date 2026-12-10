@@ -39,3 +39,20 @@ export const showRow = (npc: string): string => `${word(TALKS_MOD)}_Show_${npc.r
  *  (`Npc_Hylia_Soldier_003`), who wants Zelda's Letter (its ShowItemType the letter's: a campaign item shown is built
  *  on Item_ZeldaLetter, a still item: the Wake-Up Cucco's actor moves its model with the cucco's own animations). */
 export const SHOW_DONOR = "Npc_Hylia_Soldier_003";
+
+/** The game's variant actors that share one schedule file (their `AIScheduleParam`): a day or a talk set on one is set
+ *  on every one of them, so one NPC takes them. Seen in the game's files of Kokiri Forest and Kakariko (2026-12-10):
+ *  the shop keeper and his `_ShortStock`, Saria and her `_OcarinaHolder`, the Kokiri 011 and his `_NoThroughGround`.
+ *  `mod catalog --maps` writes the actors that share each character's file (`game/characters/<actor>.json`,
+ *  `shares`). */
+export const SHARED_SCHEDULES: readonly (readonly string[])[] = [
+  ["Npc_Kokiri_001_Shop_Child", "Npc_Kokiri_001_Shop_Child_ShortStock"],
+  ["Npc_Kokiri_Saria_Child", "Npc_Kokiri_Saria_Child_OcarinaHolder"],
+  ["Npc_Kokiri_011_Child", "Npc_Kokiri_011_Child_NoThroughGround"],
+];
+
+/** The actors whose schedule file is `actor`'s (itself first, then its variants that share it). */
+export const sharingSchedule = (actor: string): readonly string[] => {
+  const g = SHARED_SCHEDULES.find((s) => s.includes(actor));
+  return g ? [actor, ...g.filter((a) => a !== actor)] : [actor];
+};
