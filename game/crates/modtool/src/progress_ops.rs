@@ -6,7 +6,9 @@
 //! SaveLock, which the builder's play holds for the game's run and the launcher for its own save changes) is taken for
 //! the write, so neither the game nor a launcher transfer runs in the middle of it, and the slot's save is chosen under
 //! it; the mark names the save it was read from (`revision`), so a save made the slot's newest since is not marked; the
-//! save is copied to `saves/progress-backups/` first, then replaced whole (build_core's `write_atomic`).
+//! revision covers the catalogue too, so a line's index read from one builder is not marked by another whose catalogue
+//! moved it; the save is copied to `saves/progress-backups/` first, then replaced whole (each through a temporary file
+//! of the mark's own, flushed, renamed, its folder flushed).
 
 use std::fs;
 use std::io::{Read, Write};
@@ -65,10 +67,13 @@ fn read_save(file: &Path) -> Result<Vec<u8>, OpError> {
     Ok(d)
 }
 
-/// Which save `save_progress` read: its file and its bytes, hashed (FNV-1a, 64 bits), as hex.
-fn revision(file: &Path, d: &[u8]) -> String {
+/// Which save `save_progress` read and against which catalogue (its text, `catalogue`: a mark names a line by its
+/// index in it): the file, its bytes and the catalogue, hashed (FNV-1a, 64 bits), as hex.
+fn revision(file: &Path, d: &[u8], catalogue: &str) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in file.as_os_str().as_encoded_bytes().iter().chain(&[0]).chain(d) {
+    let len = (d.len() as u64).to_le_bytes();
+    let parts = [file.as_os_str().as_encoded_bytes(), &[0], &len, d, catalogue.as_bytes()];
+    for b in parts.into_iter().flatten() {
         h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
     }
     format!("{h:016x}")
@@ -101,7 +106,7 @@ pub(crate) fn save_progress(profile: &Path, a: &SaveProgressArgs) -> Result<Valu
         c.places.iter().map(|(k, v)| (k.clone(), pair([v[0].as_str(), v[1].as_str()]))).collect();
     Ok(json!({
         "file": file.display().to_string(),
-        "revision": revision(&file, &d),
+        "revision": revision(&file, &d, progress::CATALOGUE_TEXT),
         "chapters": c.chapters.iter().map(|ch| pair([ch[0].as_str(), ch[1].as_str()])).collect::<Vec<_>>(),
         "places": places,
         "lines": lines,
@@ -125,61 +130,111 @@ pub(crate) fn save_progress_mark(profile: &Path, a: &SaveProgressMarkArgs) -> Re
         return Err(OpError::refused("Start the game once and quit it: it has a save to finish first."));
     }
     let backups = profile.join("saves").join("progress-backups");
-    leftovers_removed(file.parent().unwrap_or(profile), "progress.sav.");
-    leftovers_removed(&backups, "-progress.sav.");
     let before = read_save(&file)?;
-    // (another uid's slot made the newest since the read, a copy or an import, or this save written meanwhile)
-    if revision(&file, &before) != a.revision {
+    // (another uid's slot made the newest since the read, a copy or an import, this save written meanwhile, or another
+    //  builder's catalogue, where the line's index may be another line)
+    if revision(&file, &before, progress::CATALOGUE_TEXT) != a.revision {
         return Err(OpError::refused("The save changed since it was read: read it again, then mark the line."));
     }
+    leftovers_removed(file.parent().unwrap_or(profile), |base| base == "progress.sav");
+    leftovers_removed(&backups, backup_name);
     let after = progress::complete(&before, item).map_err(|e| OpError::refused(e.to_string()))?;
     let backup = new_backup(&backups, a.slot, &before)?;
-    build_core::fsx::write_atomic(&file, &after)
-        .map_err(|e| failed(format!("{e} (the save before is kept: {})", backup.display())))?;
+    write_marked(&file, &after)
+        .map_err(|e| failed(format!("{}: {e} (the save before is kept: {})", file.display(), backup.display())))?;
     Ok(json!({ "backup": backup.display().to_string() }))
 }
 
-/// The temporary files a mark cut short left in `dir` (write_atomic's or a backup's: `<..><part><pid>-<n>.tmp`),
-/// removed: the save lock is held, so none is another mark's under way, and a slot's copy would carry them.
-fn leftovers_removed(dir: &Path, part: &str) {
+/// What a mark's temporary files are named after the file they become: `<name>.progress-mark.<pid>-<n>.tmp`, a name
+/// of the mark's own, so a cleanup never takes another program's or the player's file.
+const MARK_TEMPORARY: &str = ".progress-mark";
+
+/// `d` written to `path` whole or not at all, as `build_core::fsx::write_atomic` writes, through a temporary file of
+/// the mark's own name ([`MARK_TEMPORARY`]); its folder flushed after the rename ([`dir_synced`]).
+fn write_marked(path: &Path, d: &[u8]) -> std::io::Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(MARK_TEMPORARY);
+    let tmp = build_core::fsx::temporary(&path.with_file_name(name));
+    let written = (|| {
+        // (create_new: a name of this call's own, never a link someone left at it followed)
+        let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        f.write_all(d)?;
+        f.sync_all()
+    })()
+    .and_then(|()| build_core::fsx::rename(&tmp, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written.and_then(|()| dir_synced(path.parent().unwrap_or(Path::new("."))))
+}
+
+/// `dir`'s entries flushed to the disk, so a rename into it (a backup's name, the save's) outlives a power cut: on
+/// Linux and macOS a file's flush does not carry its name. Windows' NTFS logs a rename itself, and std has no handle
+/// to flush a folder through there: nothing to do.
+fn dir_synced(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+/// Whether `name` is a temporary file a mark made, its whole name: `<base>.progress-mark.<pid>-<n>.tmp`, `base` one
+/// `is_base` takes.
+fn mark_temporary(name: &str, is_base: impl Fn(&str) -> bool) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    name.strip_suffix(".tmp")
+        .and_then(|n| n.rsplit_once(&format!("{MARK_TEMPORARY}.")))
+        .and_then(|(base, run)| Some((base, run.split_once('-')?)))
+        .is_some_and(|(base, (pid, n))| digits(pid) && digits(n) && is_base(base))
+}
+
+/// Whether `name` is a backup's, as [`new_backup`] names them: `<ms>-slot_NN-progress.sav`, `<ms>-slot_NN-<n>-progress.sav`.
+fn backup_name(name: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let Some(head) = name.strip_suffix("-progress.sav") else { return false };
+    let parts: Vec<&str> = head.split('-').collect();
+    let slot = |s: &str| s.strip_prefix("slot_").is_some_and(|n| n.len() == 2 && digits(n));
+    match parts[..] {
+        [ms, s] => digits(ms) && slot(s),
+        [ms, s, n] => digits(ms) && slot(s) && digits(n),
+        _ => false,
+    }
+}
+
+/// The temporary files a mark cut short left in `dir` ([`mark_temporary`] of a base `is_base` takes), removed: the
+/// save lock is held, so none is another mark's under way, and a slot's copy would carry them. Nothing else is.
+fn leftovers_removed(dir: &Path, is_base: impl Fn(&str) -> bool) {
     for e in fs::read_dir(dir).into_iter().flatten().flatten() {
         let n = e.file_name();
-        let n = n.to_string_lossy();
-        if n.contains(part) && n.ends_with(".tmp") && e.file_type().is_ok_and(|t| t.is_file()) {
+        if n.to_str().is_some_and(|n| mark_temporary(n, &is_base)) && e.file_type().is_ok_and(|t| t.is_file()) {
             let _ = fs::remove_file(e.path());
         }
     }
 }
 
-/// `d` written as a new file in `dir`, never over an earlier backup: `<ms>-slot_NN-progress.sav`, `-2`… then. Written
-/// and flushed under a temporary name first, then renamed to it: a backup's name always holds a whole save. (The save
-/// lock is held: no other mark names one meanwhile.)
+/// `d` written as a new file in `dir`, never over an earlier backup: `<ms>-slot_NN-progress.sav`, `-2`… then. The
+/// name appears only once the copy is whole and flushed, with its folder (and the folder's own entry when it was just
+/// made): a backup's name always holds a whole save, before the save is replaced. The save lock held by the caller
+/// means nothing else picks the same name meanwhile.
 fn new_backup(dir: &Path, slot: u8, d: &[u8]) -> Result<PathBuf, OpError> {
-    fs::create_dir_all(dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
-    let when = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis());
-    let free = |p: &Path| matches!(fs::symlink_metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
-    let p = (1..100)
-        .map(|n| {
-            dir.join(if n == 1 {
-                format!("{when}-slot_{slot:02}-progress.sav")
-            } else {
-                format!("{when}-slot_{slot:02}-{n}-progress.sav")
-            })
-        })
-        .find(|p| free(p))
-        .ok_or_else(|| failed("too many backups at once"))?;
-    let part = build_core::fsx::temporary(&p);
-    let written = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&part)
-        .and_then(|mut f| f.write_all(d).and_then(|()| f.sync_all()))
-        .and_then(|()| build_core::fsx::rename(&part, &p));
-    if let Err(e) = written {
-        let _ = fs::remove_file(&part);
-        return Err(failed(format!("{}: {e}", p.display())));
+    let why = |e: std::io::Error| failed(format!("{}: {e}", dir.display()));
+    if !dir.is_dir() {
+        fs::create_dir_all(dir).map_err(why)?;
+        dir_synced(dir.parent().unwrap_or(Path::new("."))).map_err(why)?;
     }
-    Ok(p)
+    let when = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis());
+    for n in 1..100 {
+        let p = dir.join(if n == 1 {
+            format!("{when}-slot_{slot:02}-progress.sav")
+        } else {
+            format!("{when}-slot_{slot:02}-{n}-progress.sav")
+        });
+        if fs::symlink_metadata(&p).is_err() {
+            return write_marked(&p, d).map(|()| p).map_err(why);
+        }
+    }
+    Err(failed("too many backups at once"))
 }
 
 #[cfg(test)]
@@ -288,18 +343,75 @@ mod tests {
     }
 
     /// A mark cut short (the launcher killed) leaves its temporary files: the next one removes them, as a slot's copy
-    /// would carry them.
+    /// would carry them; anything else is left.
     #[test]
     fn a_mark_removes_what_a_mark_cut_short_left() {
         let s = Scratch::new("progress-leftovers");
         s.write("saves/save/u/slot_00/progress.sav", progress::blank_save(&every_value(), &[]));
-        s.write("saves/save/u/slot_00/progress.sav.123-0.tmp", b"half");
-        s.write("saves/progress-backups/1-slot_00-progress.sav.123-1.tmp", b"half");
-        s.write("saves/progress-backups/keep.tmp", b"someone's");
+        s.write("saves/save/u/slot_00/progress.sav.progress-mark.123-0.tmp", b"half");
+        s.write("saves/progress-backups/1-slot_00-progress.sav.progress-mark.123-1.tmp", b"half");
+        s.write("saves/progress-backups/1-slot_00-2-progress.sav.progress-mark.123-2.tmp", b"half");
         save_progress_mark(s.path(), &cliff(&s)).unwrap();
         assert_eq!(names(&s, "saves/save/u/slot_00"), ["progress.sav"]);
         let left = names(&s, "saves/progress-backups");
-        assert!(left.len() == 2 && left.contains(&"keep.tmp".to_owned()), "{left:?}");
+        assert!(left.len() == 1 && left[0].ends_with("-slot_00-progress.sav"), "{left:?}");
+    }
+
+    /// Files beside the save and its backups that a mark did not make, whatever they look like, are left: by a
+    /// refused mark (nothing is touched before the save read is the one the player saw) and by one that writes.
+    #[test]
+    fn a_mark_leaves_every_file_it_did_not_make() {
+        let s = Scratch::new("progress-not-ours");
+        s.write("saves/save/u/slot_00/progress.sav", progress::blank_save(&every_value(), &[]));
+        let slot = [
+            "progress.sav.manual-copy.tmp",
+            "progress.sav.123-0.tmp",
+            "progress.sav.progress-mark.tmp",
+            "progress.sav.progress-mark.1-x.tmp",
+            "old-progress.sav.progress-mark.1-2.tmp",
+        ];
+        let backups = [
+            "keep.tmp",
+            "keep-progress.sav.notes.tmp",
+            "mine-progress.sav.progress-mark.1-2.tmp",
+            "1-slot_0-progress.sav.progress-mark.1-2.tmp",
+        ];
+        for n in slot {
+            s.write(&format!("saves/save/u/slot_00/{n}"), b"someone's");
+        }
+        for n in backups {
+            s.write(&format!("saves/progress-backups/{n}"), b"someone's");
+        }
+        let mut theirs: Vec<String> = slot.iter().map(|n| (*n).to_owned()).collect();
+        theirs.push("progress.sav".to_owned());
+        theirs.sort();
+        // (and a mark's own leftover: a refused mark touches nothing, that one included)
+        let own = s.write("saves/save/u/slot_00/progress.sav.progress-mark.1-2.tmp", b"half");
+        let stale = SaveProgressMarkArgs { revision: "0".repeat(16), ..cliff(&s) };
+        assert!(save_progress_mark(s.path(), &stale).unwrap_err().text.contains("changed since"));
+        assert!(own.exists(), "a refused mark cleans nothing");
+        fs::remove_file(&own).unwrap();
+        assert_eq!(names(&s, "saves/save/u/slot_00"), theirs, "a refused mark");
+        assert_eq!(names(&s, "saves/progress-backups").len(), backups.len());
+        save_progress_mark(s.path(), &cliff(&s)).unwrap();
+        assert_eq!(names(&s, "saves/save/u/slot_00"), theirs, "a mark that writes");
+        let left = names(&s, "saves/progress-backups");
+        assert!(backups.iter().all(|n| left.contains(&(*n).to_owned())) && left.len() == backups.len() + 1, "{left:?}");
+    }
+
+    /// A line is marked by its index in the catalogue the read was made against: a builder whose catalogue differs
+    /// (a line added or moved since the read) refuses the read's revision, as for a save changed meanwhile.
+    #[test]
+    fn a_read_of_another_catalogue_is_not_marked() {
+        let s = Scratch::new("progress-catalogue");
+        let file = s.write("saves/save/u/slot_00/progress.sav", progress::blank_save(&every_value(), &[]));
+        let d = fs::read(&file).unwrap();
+        let moved = format!("# a line added at the top\n{}", progress::CATALOGUE_TEXT);
+        let older = SaveProgressMarkArgs { revision: revision(&file, &d, &moved), ..cliff(&s) };
+        let e = save_progress_mark(s.path(), &older).unwrap_err();
+        assert!(e.code == "refused" && e.text.contains("changed since"), "{}", e.text);
+        assert_eq!(fs::read(&file).unwrap(), d, "the save untouched");
+        assert!(save_progress_mark(s.path(), &cliff(&s)).is_ok(), "read again, it is marked");
     }
 
     /// A slot's file larger than any save is refused before it is read whole; a folder in its place is no save.

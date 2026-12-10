@@ -282,10 +282,12 @@ impl Catalogue {
     }
 }
 
-/// The catalogue Longshot ships, the one file the `system/progress` mod reads too.
-pub static CATALOGUE: LazyLock<std::result::Result<Catalogue, String>> = LazyLock::new(|| {
-    Catalogue::read(include_str!("../../../mods/progress/data/catalogue.tsv")).map_err(|e| e.to_string())
-});
+/// The text of the catalogue Longshot ships, the one file the `system/progress` mod reads too.
+pub const CATALOGUE_TEXT: &str = include_str!("../../../mods/progress/data/catalogue.tsv");
+
+/// The catalogue Longshot ships ([`CATALOGUE_TEXT`]).
+pub static CATALOGUE: LazyLock<std::result::Result<Catalogue, String>> =
+    LazyLock::new(|| Catalogue::read(CATALOGUE_TEXT).map_err(|e| e.to_string()));
 
 fn number<T: std::str::FromStr>(t: Option<&&str>) -> Result<T> {
     t.and_then(|s| s.parse().ok()).ok_or_else(|| Error(format!("a number was expected: {t:?}")))
