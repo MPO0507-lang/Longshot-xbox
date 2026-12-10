@@ -8,6 +8,8 @@
 import files from "../data/files.ts";
 
 import { At, FLAG, ID, type Json, type Localized, type Versions, assetFiles, dataDir, list, localized, number, object, optional, readFile, text, parsed } from "../data/read.ts";
+import { MODS } from "../data/mods.ts";
+import { wants } from "../data/siblings.ts";
 import { type Gift, itemName, readGift } from "../items/gift.ts";
 
 type Point = readonly [number, number, number];
@@ -99,10 +101,22 @@ export function readSeeks(read: (file: string) => string = files.textSync): Seek
     const s = readSeekFile(file, parsed(file, read(file)));
     if (ids.has(s.id)) new At(file).field("id").fail(`the id "${s.id}" is ${ids.get(s.id)}'s too`);
     ids.set(s.id, file);
+    asks(s, file);
     checkFlagNames(s, file, flags);
     out.push(s);
   }
   return out;
+}
+
+/** What a seek asks of a sibling mod: a gift or a `has` that is a tier of the campaign's is the items mod's. Refused
+ *  by name when that mod is not in the game (../data/siblings.ts), whoever reads the seeks; a gift of the game's own
+ *  or rupees needs no mod. (Its hiders and their spots are the NPCs mod's to place: it says what it asks for.) */
+function asks(s: Seek, file: string): void {
+  const at = new At(file);
+  s.gives.forEach((g, i) => {
+    if (g.item && /^[a-z]/.test(g.item)) wants(at.field("gives").index(i).field("item"), MODS.items, `the tier "${g.item}" (a gift of the game's own, Item_Heart, or rupees, needs no items mod)`);
+  });
+  for (const item of Object.keys(s.has)) if (/^[a-z]/.test(item)) wants(at.field("has").field(item), MODS.items, `the tier "${item}"`);
 }
 
 /** A seek's flags are named of its id and each hider's, their `-` written `_`, joined by `_`: two seeks whose ids and
