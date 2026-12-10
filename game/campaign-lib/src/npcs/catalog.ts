@@ -42,6 +42,34 @@ export async function readNpcsSpread(known: Known, read: (file: string) => strin
   return checked(out, known);
 }
 
+/** The characters of the game's the campaign takes (npc/3 `takes`), read alone: what a mod that talks through them
+ *  reads when the NPCs mod is not in the game (the dialogs: a taken character's talk is a patch of its schedule, which
+ *  no NPCs mod makes). The new characters (`look`) are left out unread: they are the NPCs mod's. Checked as
+ *  `readNpcs` checks them (one NPC a schedule file, what each asks of the siblings). */
+export function readTakenNpcs(read: (file: string) => string = files.textSync): Npc[] {
+  return checked(takenOf(npcFiles(), read), {});
+}
+
+/** The same, spread over frames (`tick` awaited between files). */
+export async function readTakenNpcsSpread(read: (file: string) => string, tick: () => Promise<void>): Promise<Npc[]> {
+  const out: { file: string; npc: Npc }[] = [];
+  for (const file of npcFiles()) {
+    await tick();
+    out.push(...takenOf([file], read));
+  }
+  await tick();
+  return checked(out, {});
+}
+
+/** The files of `names` that take a character, read (a `look` file not read at all: its errors are the NPCs mod's). */
+function takenOf(names: readonly string[], read: (file: string) => string): { file: string; npc: Npc }[] {
+  return names.flatMap((file) => {
+    const j = parsed(file, read(file));
+    const takes = j !== null && typeof j === "object" && !Array.isArray(j) && (j as { readonly [k: string]: Json }).takes !== undefined;
+    return takes ? [{ file, npc: readNpcFile(file, j) }] : [];
+  });
+}
+
 /** A hider's day with its seek's spots: one action a spot (at the day's start, the last of the day: it wins over its
  *  own place while held), each held while its spot's flag is set (the seek's runtime sets the one picked for it). */
 export function hiding(npc: Npc, seeks: readonly Seek[], at: At): Npc {
