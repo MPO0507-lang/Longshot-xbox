@@ -34,7 +34,7 @@
 //!   `Pack/Actor/<name>.pack.zs`.
 //!
 //! **The cache.** Each file made is written in `modcache/files/` under a name of the content it is made of (an asset
-//! patch's: the patch's bytes and the game file's size; a patched file's: the file it was made of and the patches' texts; an archive's: its members put; a new pack's: its bytes),
+//! patch's: the patch's bytes and the game file's fingerprint, [`Rom::game_fingerprint`]; a patched file's: the file it was made of and the patches' texts; an archive's: its members put; a new pack's: its bytes),
 //! so a start with the same files finds it made and writes nothing. Which of the game's packs carry which members is
 //! read once, when a member file or a member's patch first needs it, and kept in `modcache/members.txt` (by the packs'
 //! paths and sizes). With no part in any mod nothing is read and nothing is written.
@@ -70,6 +70,8 @@ const MEMBERS_RECORD: &str = "longshot pack members 1";
 pub const PART_MAX: usize = 256 << 20;
 /// Bytes of a patch file read (it must be shorter than [`crate::patch::MAX`]).
 const PATCH_MAX: usize = crate::patch::MAX;
+/// The bytes at each end of a game file its fingerprint reads ([`Rom::game_fingerprint`]).
+const FINGERPRINT_PIECE: usize = 64 << 10;
 /// How deep the game's `Pack/` folder is walked.
 const PACK_DEPTH: usize = 8;
 /// Lines of conflicts and failures logged, at most.
@@ -110,6 +112,13 @@ pub trait Rom {
     /// `None` by default (no IPS patch of a game file is applied).
     fn game_raw(&self, _rel: &str) -> Option<Vec<u8>> {
         None
+    }
+    /// A fingerprint of a game file's bytes as stored, for the asset patches' cache key: a file a game update changes
+    /// gets another, so a patched file made from the old one is made again (the patch then says it was made from
+    /// another file). The default hashes the whole file; the host's hashes its size, its first and its last
+    /// [`FINGERPRINT_PIECE`] bytes, which a changed file of the game's (most of them raw zstd blocks) changes too.
+    fn game_fingerprint(&self, rel: &str) -> Option<u64> {
+        self.game(rel).map(|d| mix(SEED, &d))
     }
     /// A folder of the game's RomFS: each entry's name and whether it is a folder; `None` when there is none.
     fn game_list(&self, rel: &str) -> Option<Vec<(String, bool)>>;
@@ -212,6 +221,14 @@ impl Rom for HostRom {
     }
     fn game_size(&self, rel: &str) -> Option<u64> {
         host_sys::romfs::stat(&host_sys::romfs::case(rel)?)
+    }
+    fn game_fingerprint(&self, rel: &str) -> Option<u64> {
+        let spelled = host_sys::romfs::case(rel)?;
+        let size = host_sys::romfs::stat(&spelled)?;
+        let head = host_sys::romfs::read_at(&spelled, 0, FINGERPRINT_PIECE)?;
+        let tail =
+            host_sys::romfs::read_at(&spelled, size.saturating_sub(FINGERPRINT_PIECE as u64), FINGERPRINT_PIECE)?;
+        Some(mix(mix(mix(SEED, &size.to_le_bytes()), &head), &tail))
     }
     fn host(&self, path: &Path, zs: bool) -> Option<Vec<u8>> {
         if zs {
@@ -853,8 +870,8 @@ impl Step<'_, '_, '_> {
         }
         let patch = self.rom.host(&a.host, false).ok_or("it cannot be read")?;
         crate::binpatch::head(&patch).map_err(|e| e.to_string())?;
-        let game_size = self.rom.game_size(&a.rel).ok_or_else(|| format!("the game has no {}", a.rel))?;
-        let made_key = mix(mix(mix_str(SEED, ASSET_RECORD), &game_size.to_le_bytes()), &patch);
+        let game = self.rom.game_fingerprint(&a.rel).ok_or_else(|| format!("the game has no {}", a.rel))?;
+        let made_key = mix(mix(mix_str(SEED, ASSET_RECORD), &game.to_le_bytes()), &patch);
         let path = self.made_path(&a.rel, made_key);
         if !self.rom.exists(&path) {
             let original = self.rom.game(&a.rel).ok_or_else(|| format!("the game's {} cannot be read", a.rel))?;
@@ -2670,6 +2687,26 @@ mod tests {
         );
         merge(&mut b, &parts, &rom, Path::new("/g/modcache"), &name);
         assert!(b.find(&layers::key("Data/Table.bin")).unwrap().top().unwrap().made);
+    }
+
+    #[test]
+    fn a_game_update_that_keeps_a_files_size_makes_its_patched_file_again() {
+        let mut rom = MemRom::default();
+        let game: Vec<u8> = (0..4000u32).flat_map(u32::to_le_bytes).collect();
+        rom.game.insert("Data/Table.bin".into(), game.clone());
+        let mut edited = game.clone();
+        edited[100..104].copy_from_slice(b"MOD!");
+        let parts = Parts { assets: vec![asset(&rom, 1, "Data/Table.bin", &game, &edited)], ..Parts::default() };
+        let layers = Layers::new();
+        let first = merge(&mut layers.builder(), &parts, &rom, Path::new("/g/modcache"), &name);
+        assert_eq!(first.written, 1);
+        // (the update: the same size, other bytes; the cached file is not taken, and the patch says why)
+        let mut updated = game.clone();
+        updated[2000] ^= 0xff;
+        rom.game.insert("Data/Table.bin".into(), updated);
+        let mut b = layers.builder();
+        let again = merge(&mut b, &parts, &rom, Path::new("/g/modcache"), &name);
+        assert_eq!((again.served, again.counts[&1].assets_failed), (0, 1));
     }
 
     #[test]
