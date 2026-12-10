@@ -5,11 +5,13 @@
 //!
 //! [`plan_edits`] gathers them per function ([`FunctionEdits`]): the code at the entry, before and after instructions,
 //! in place of one, at a conditional branch, the labels a `jump` site adds, and a [`Wrap`] when the function runs under
-//! a wrapper of its name (a `return` site's, or a `wrap` site's host function, as the gameplay HUD's). A site whose instruction is lifted in several
-//! functions (code they share) is in each.
+//! a wrapper of its name (a `return` site's, or a `wrap` site's host function, as the gameplay HUD's, or a native
+//! piece's direct call of its area's code: [`native`]). A site whose instruction is lifted in several functions (code
+//! they share) is in each.
 
 pub mod code;
 pub mod entry_hooks;
+pub mod native;
 mod rules;
 pub mod site;
 
@@ -135,6 +137,8 @@ pub fn plan_edits(inputs: &Inputs<'_>) -> Result<Planned, EditError> {
     let Inputs { image, plan, placement, entry_hooks: hooks } = *inputs;
     let mut edits = Edits::new();
     let mut notes = Vec::new();
+    // (the native pieces, by function: their area, their site's C identifier and name, decided after every other edit)
+    let mut natives: BTreeMap<u64, (String, String, String)> = BTreeMap::new();
     let word = |pc: u64| image.insn(pc);
 
     let (found, left) = entry_hooks::place(hooks, image, plan);
@@ -161,7 +165,9 @@ pub fn plan_edits(inputs: &Inputs<'_>) -> Result<Planned, EditError> {
                 SiteCode::Return(c) => match &mut e.wrap {
                     None => e.wrap = Some(Wrap::Return(c)),
                     Some(Wrap::Return(after)) => after.extend(c),
-                    Some(Wrap::Host { .. }) => return Err(clash("a return site on a function the host wraps".into())),
+                    Some(Wrap::Host { .. } | Wrap::Native { .. }) => {
+                        return Err(clash("a return site on a function the host wraps".into()));
+                    }
                 },
                 SiteCode::Wrap(host) => {
                     if e.wrap.is_some() {
@@ -186,11 +192,38 @@ pub fn plan_edits(inputs: &Inputs<'_>) -> Result<Planned, EditError> {
                         return Err(clash(format!("{pc:#x} has two branch or allow sites")));
                     }
                 }
+                SiteCode::Native(area) => {
+                    natives.insert(h, (area, p.ident.clone(), p.name.clone()));
+                }
             }
         }
     }
     for (h, labels) in placement.map(|p| &p.labels).into_iter().flatten() {
         edits.entry(*h).or_default().labels.extend(labels);
+    }
+    // (a native piece's wrapper goes in only where its code is the game's own and nothing else edits it; else its
+    // function is lifted as it would be without the row)
+    for (h, (area, ident, name)) in natives {
+        match native::left_out(image, plan, &edits, h) {
+            None => {
+                notes.push(format!(
+                    "native: {name}: f_{h:08x} answered by its area's code ({})",
+                    Wrap::native_byte(&area)
+                ));
+                edits.entry(h).or_default().wrap = Some(Wrap::Native { area, ident });
+            }
+            Some(why) => {
+                notes.push(format!("native: {name}: f_{h:08x} runs translated: {why}"));
+                let e = edits.entry(h).or_default();
+                let mine = format!("site: {name}");
+                if let Some(i) = e.why.iter().position(|w| *w == mine) {
+                    e.why.remove(i);
+                }
+                if e.is_empty() {
+                    edits.remove(&h);
+                }
+            }
+        }
     }
     // (a replaced instruction has no code after it: the table's check says one or the other)
     for (&h, e) in &edits {

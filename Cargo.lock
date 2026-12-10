@@ -580,6 +580,7 @@ version = "0.1.0"
 dependencies = [
  "build-core",
  "lzma-rs",
+ "native-build",
  "serde",
  "serde_json",
  "sha1_smol",
@@ -896,6 +897,7 @@ dependencies = [
  "game-sites",
  "guest",
  "host-sys",
+ "native-hook",
 ]
 
 [[package]]
@@ -2013,6 +2015,7 @@ dependencies = [
  "guest",
  "host-sys",
  "occ-raster",
+ "physics",
  "serde_json",
  "thiserror 2.0.21",
 ]
@@ -3332,6 +3335,7 @@ dependencies = [
  "key-names",
  "libc",
  "occ-raster",
+ "physics",
  "profile-mods",
  "schema",
  "script",
@@ -3713,6 +3717,21 @@ checksum = "706bf8a5e8c8ddb99128c3291d31bd21f4bcde17f0f4c20ec678d85c74faa149"
 dependencies = [
  "jobserver",
  "log",
+]
+
+[[package]]
+name = "native-build"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
+name = "native-hook"
+version = "0.1.0"
+dependencies = [
+ "game-sites",
+ "host-sys",
 ]
 
 [[package]]
@@ -4970,6 +4989,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6fd9027e2d9319be6349febd1db4e8d02aa544921200c9b777720ac34a3aa89"
 dependencies = [
  "siphasher",
+]
+
+[[package]]
+name = "physics"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "game-sites",
+ "host-sys",
+ "native-build",
+ "native-hook",
+ "physics",
 ]
 
 [[package]]

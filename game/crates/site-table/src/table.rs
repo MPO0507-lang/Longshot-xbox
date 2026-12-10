@@ -59,6 +59,8 @@ const DEF_KEYS: &[&str] = &[
     "engine",
     // (a wrap site's host function, which the wrapper calls with the context and the body)
     "wrapper",
+    // (the native area whose host code answers the whole function: the lift calls it directly, no flag, no slot)
+    "native",
     // (a site's finder in any build, when its location for the build does not give one: a mod's)
     "signature",
     "signature_offset",
@@ -123,6 +125,13 @@ pub fn is_name(s: &str) -> bool {
         let mut c = w.chars();
         c.next().is_some_and(|c| c.is_ascii_lowercase()) && c.all(|c| c.is_ascii_alphanumeric())
     })
+}
+
+/// A native area's name (`native = "physics"`): a lower-case letter, then lower-case letters and digits (the area's
+/// switch byte is `hos_native_<area>`).
+pub fn is_area(s: &str) -> bool {
+    let mut c = s.chars();
+    c.next().is_some_and(|c| c.is_ascii_lowercase()) && c.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
 /// A site's C identifier: its name with each dot an underscore (`hos_site_on_<ident>`).
@@ -717,6 +726,10 @@ pub struct CodeSite {
     pub rule: Option<RuleUse>,
     /// A wrap site's host function (`wrapper`): `void wrapper(Ctx *, A64Fn body)`, which calls the body itself.
     pub wrapper: Option<String>,
+    /// A native piece's area (`native = "physics"`): an entry site that can return, whose whole function the area's
+    /// host code answers. The lift calls the piece's adapter directly from a thin wrapper of the function, behind the
+    /// area's switch byte (`hos_native_<area>`), the function's own body tail-called on a decline; no flag, no slot.
+    pub native: Option<String>,
     /// The words that find the function.
     pub signature: Option<Signature>,
     /// Bytes from the function's entry to the signature's first word.
@@ -1080,6 +1093,28 @@ pub fn check_site(raw: &Table, engine: Option<&BTreeSet<String>>) -> Result<Site
         (_, Some(_)) => return Err("wrapper is for at = \"wrap\"".into()),
         (_, None) => None,
     };
+    let native = match raw.get("native") {
+        None => None,
+        Some(Value::String(a)) if is_area(a) => {
+            if form != Form::Entry || !can_return {
+                return Err(
+                    "a native site is an entry site that can return (can_return = true): its area's host code \
+                            answers the whole function"
+                        .into(),
+                );
+            }
+            if rule.is_some() || raw.contains_key("engine") {
+                return Err("a native site's area answers it, through no flag or slot: no rule, no engine".into());
+            }
+            if name.split('.').next() != Some(a.as_str()) {
+                return Err(format!("a native site of the area {a} is named {a}.<piece>"));
+            }
+            Some(a.clone())
+        }
+        Some(_) => {
+            return Err("native: the area whose host code answers the function, a lower-case word (physics)".into());
+        }
+    };
     let inside = raw.get("within");
     let has_signature = raw.contains_key("signature");
     let has_fingerprint = raw.contains_key("fingerprint");
@@ -1121,7 +1156,12 @@ pub fn check_site(raw: &Table, engine: Option<&BTreeSet<String>>) -> Result<Site
     };
     let guards = guards(raw.get("guards"))?;
     let changes = form.changes_outcome() || can_return;
-    if changes && thread == Thread::Worker && rule.is_none() && engine.is_some_and(|e| !e.contains(&name)) {
+    if changes
+        && thread == Thread::Worker
+        && rule.is_none()
+        && native.is_none()
+        && engine.is_some_and(|e| !e.contains(&name))
+    {
         return Err(format!(
             "{} on a worker thread changes the game's outcome: such a site is an engine feature's (its row names \
              the callback, engine = \"...\") or an inline data rule, never a callback set at run time; \
@@ -1138,6 +1178,7 @@ pub fn check_site(raw: &Table, engine: Option<&BTreeSet<String>>) -> Result<Site
         can_return,
         rule,
         wrapper,
+        native,
         signature,
         signature_offset,
         inside,
@@ -1621,6 +1662,10 @@ pub fn found_alone(row: &Table) -> Option<Table> {
 /// Whether a row's site changes the game's outcome on a worker thread, read from its keys alone (the same in every
 /// build: [`Site::decides_on_worker`] of what it is in any build).
 pub fn row_decides_on_worker(row: &Table) -> bool {
+    if row.contains_key("native") {
+        // (a native site has no callback at all: the lift calls its area's code directly)
+        return false;
+    }
     let worker = str_of(row, "thread") != Some("serial");
     let form = str_of(row, "at").and_then(Form::parse).unwrap_or(Form::Entry);
     let can_return = row.get("can_return").and_then(Value::as_bool).unwrap_or(false);

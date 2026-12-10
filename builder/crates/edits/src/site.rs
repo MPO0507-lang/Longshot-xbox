@@ -25,6 +25,9 @@ pub enum SiteCode {
     Branch(u64, Vec<Stmt>),
     /// The conditional branch at `.0` taken only when its own test holds and then this holds.
     Allow(u64, Cond),
+    /// A native piece of the area `.0`: the whole function under its wrapper ([`crate::Wrap::Native`]), when the lift
+    /// finds its code the game's own and nothing else editing it ([`crate::native`]).
+    Native(String),
 }
 
 /// The site's flag byte tested: whether its callback is on (`on`), or off.
@@ -102,6 +105,11 @@ pub fn code(p: &Placed, call_at: impl Fn(u64) -> bool) -> SiteCode {
         // (the placement gives a wrapper to a wrap site alone)
         assert_eq!(p.point, Point::Wrap, "{}: a wrapper at {:?}", p.name, p.point);
         return SiteCode::Wrap(host.clone());
+    }
+    if let Hook::Native { area } = &p.hook {
+        // (the placement gives a native area to an entry site that can return alone: the table's check)
+        assert_eq!(p.point, Point::Entry { can_return: true }, "{}: a native piece at {:?}", p.name, p.point);
+        return SiteCode::Native(area.clone());
     }
     if let Hook::Rule { rule: r, symbol, .. } = &p.hook {
         let c = rule(p, *r, symbol);

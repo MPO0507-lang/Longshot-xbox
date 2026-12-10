@@ -1032,6 +1032,45 @@ shape = "event"
 thread = "worker"
 builds.e0f3ccfa = { fn = "f_808226e0", within = "occ.raster", offset = 0x117c }   # (the way on)
 
+# The physics boxes on host kernels with HOS_NATIVE_PHYSICS (game/crates/physics).
+# A kernel gives the game's exact results or declines and lets the lifted code run. Two native pieces: the lift writes each
+# routine as a thin wrapper that calls the area's adapter directly (behind the area's byte, hos_native_physics), in the
+# build its entry names alone and only where no ExeFS patch of the build writes the routine.
+
+[[site]]
+name = "physics.vertexBox"
+native = "physics"
+doc = "Computes a convex vertex set's box (x0 the vertex array's descriptor, x1 the transform, x2 the box). The void adapter runs the lifted body if it declines."
+can_return = true
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:descriptor", "x1:ptr:transform", "x2:ptr:box"]
+# e0f3ccfa: the convex vertex set's box, f_81746440 (two calls, from the convex shape's box routines). The signature is
+# its reads of the initial bound and the descriptor; the guard, the bound's address formed (the hook reads it).
+signature_offset = 0x8
+signature = "3dc09501 69402408"   # (the initial bound read; the descriptor read)
+guards = [
+    { offset = 0x0, signature = "90000008/9f00001f 91274108" },   # (the initial bound's address)
+]
+builds.e0f3ccfa = { fn = "f_81746440" }
+
+[[site]]
+name = "physics.epaBox"
+native = "physics"
+doc = "Computes a set of points' box (x0 the points, w1 the count, x2 the transform, x3 the box). The void adapter runs the lifted body if it declines."
+can_return = true
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:points", "w1:i32:count", "x2:ptr:transform", "x3:ptr:box"]
+# e0f3ccfa: the EPA points' box, f_8170a4e0 (one call). The signature is its read of the initial bound and its test of
+# the count; the guard, the bound's address formed (the hook reads it).
+signature_offset = 0x8
+signature = "3dc09501 6ea0f820 7100003f"   # (the initial bound read; the count tested)
+guards = [
+    { offset = 0x0, signature = "90000008/9f00001f 91274108" },   # (the initial bound's address)
+]
+builds.e0f3ccfa = { fn = "f_8170a4e0" }
+
 # A movie's frame count above a 60 cap (issue 1742; game_core::video).
 [[site]]
 name = "movie.frameCount"

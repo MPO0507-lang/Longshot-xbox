@@ -414,14 +414,22 @@ pub enum Wrap {
         /// The host function.
         host: String,
     },
+    /// A native piece's ([`Wrap::native_wrapper`]): the area's switch byte read, then a tail call: of the piece's
+    /// adapter with the body (on), of its check entry with the body (check), or of the body (off). Nothing runs after
+    /// any of them.
+    Native {
+        /// The area (its switch byte, `hos_native_<area>`).
+        area: String,
+        /// The site's C identifier (`<area>_<piece>`: the adapter `native_<ident>`, the check entry
+        /// `native_check_<ident>`).
+        ident: String,
+    },
 }
 
 impl Wrap {
     /// The symbol a wrapped function's body is lifted as: `f_1<entry>`, nine hex digits (no guest function's name).
     pub fn body_symbol(entry: u64) -> String {
-        // (eight digits after the 1: an entry of more would make a name another entry's f_ could have)
-        assert!(entry < 1 << 32, "a wrapped function's entry {entry:#x} is past 32 bits");
-        format!("f_1{entry:08x}")
+        mir::body_symbol(entry)
     }
 
     /// The wrapper of the body `f_1<entry>`, `f_<entry>`, as mid IR.
@@ -450,11 +458,79 @@ impl Wrap {
                 );
                 Some(b)
             }
+            Wrap::Native { area, ident } => return Wrap::native_wrapper(entry, area, ident),
         };
         if let Some(end) = end {
             w.f.terminate(end, mir::Term::Return);
         }
         w.f
+    }
+}
+
+impl Wrap {
+    /// The area byte of a native area (`hos_native_<area>`: 0 off, 1 on, 2 check), which the area sets at start.
+    pub fn native_byte(area: &str) -> String {
+        format!("hos_native_{area}")
+    }
+
+    /// A native piece's adapter (`void native_<ident>(Ctx *, A64Fn body)`: it does the call, or runs the body itself
+    /// when it declines).
+    pub fn native_adapter(ident: &str) -> String {
+        format!("native_{ident}")
+    }
+
+    /// A native piece's check entry (`void native_check_<ident>(Ctx *, A64Fn body)`: the kernel on copies, the body, the
+    /// compare; the body alone where it cannot compare).
+    pub fn native_check(ident: &str) -> String {
+        format!("native_check_{ident}")
+    }
+
+    /// A native piece's wrapper `f_<entry>`, before the body's prologue whatever the compiler makes of the body, with
+    /// no frame of its own: each way out is a tail call (a call then a return, which the compiler makes a jump from
+    /// -O1; the body's a `musttail`).
+    ///
+    /// ```c
+    /// if (hos_native_<area> == 0) f_1<entry>(c);
+    /// else if (hos_native_<area> == 1) native_<ident>(c, f_1<entry>);
+    /// else if (hos_native_<area> == 2) native_check_<ident>(c, f_1<entry>);
+    /// else f_1<entry>(c);
+    /// ```
+    ///
+    /// The off path tests the byte once. Every read is relaxed: the byte chooses code and does not publish other data.
+    /// A value is used only in its own block, so the non-off paths reload it. An answer
+    /// that returned to the wrapper would need the context kept across the call, a frame on every path (+0.7 ns a call
+    /// off, measured: the r1209-direct round).
+    fn native_wrapper(entry: u64, area: &str, ident: &str) -> mir::Function {
+        use mir::{BlockOrigin, Callee, Dest, Edge, Global, HostArg, Op, Pred, Term, Type};
+        let mut f = mir::Function::new(entry);
+        f.wrapper = true;
+        let to = |b| Edge::new(Dest::Block(b), false);
+        let byte = Global::new(Wrap::native_byte(area));
+        let is = |f: &mut mir::Function, b, k: u8| {
+            let m = f.push(b, Op::HostAtomicLoad { global: byte.clone(), ty: Type::I8, order: mir::Order::Relaxed });
+            let k = f.push(b, Op::Const { ty: Type::I8, value: u128::from(k) });
+            f.push(b, Op::Cmp(Pred::Eq, m, k))
+        };
+        let with_body = |f: &mut mir::Function, b, callee: String| {
+            let args = vec![HostArg::Ctx, HostArg::Function(Wrap::body_symbol(entry))];
+            f.push(b, Op::HostCall { callee: Callee::Named(callee), args, ret: None });
+            f.terminate(b, Term::Return);
+        };
+        let start = f.start;
+        let [enabled, native, other, check, body] = [(); 5].map(|()| f.add_block_of(entry, BlockOrigin::Edit));
+        let off = is(&mut f, start, 0);
+        f.terminate(start, Term::Branch { cond: off, then: to(body), otherwise: to(enabled) });
+        let on = is(&mut f, enabled, 1);
+        f.terminate(enabled, Term::Branch { cond: on, then: to(native), otherwise: to(other) });
+        with_body(&mut f, native, Wrap::native_adapter(ident));
+        let checking = is(&mut f, other, 2);
+        f.terminate(other, Term::Branch { cond: checking, then: to(check), otherwise: to(body) });
+        with_body(&mut f, check, Wrap::native_check(ident));
+        f.terminate(body, Term::Jump(Edge::new(Dest::Body(entry), false)));
+        for b in [start, enabled, other] {
+            f.set_guest_term(b, false);
+        }
+        f
     }
 }
 

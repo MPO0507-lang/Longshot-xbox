@@ -50,6 +50,8 @@ pub struct Wiring {
 /// frame.
 pub fn install(wiring: Wiring) {
     crate::session::wire(wiring);
+    // (the physics pieces the lift calls directly: HOS_NATIVE_PHYSICS into the byte their wrappers read)
+    physics::start();
     for cb in callbacks() {
         if let Some(site) = SiteId::by_name(cb.site) {
             chain::install_engine(site, cb.handler);
@@ -663,6 +665,8 @@ mod coverage {
 
     #[test]
     fn every_outcome_site_has_its_engine_callback() {
+        // (on the game's build: an area that installs its hooks only on the build its addresses are of installs them)
+        host_sys::fake::set_build("test", crate::layout::anim::BUILD);
         let installed: Vec<&str> = callbacks().iter().map(|c| c.site).collect();
         for site in SiteId::all().filter(|s| s.is_outcome()) {
             if MOD_OUTCOME_SITES.contains(&site.name()) {

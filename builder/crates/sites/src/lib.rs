@@ -184,7 +184,24 @@ pub fn find_unlocated(mut loaded: Loaded, image: &Image) -> Option<Loaded> {
 pub fn apply(tables: &Tables, image: &Image, plan: &Plan) -> Result<Option<(Vec<Site>, Placement)>, ResolveError> {
     let build_id = image.module("main").map(|m| m.build_id.clone()).unwrap_or_default();
     let host = tables.host()?;
-    let Some(loaded) = load(tables, &build_id, host.as_ref())? else { return Ok(None) };
+    let Some(mut loaded) = load(tables, &build_id, host.as_ref())? else { return Ok(None) };
+    // (a native piece only in a build whose entry locates it (`builds.<id>`): its adapter reads that build's data at
+    // the addresses its area names. Found by its signature alone in another build, its function runs translated)
+    let unlocated_native: Vec<bool> =
+        loaded.sites.iter().map(|s| !s.located && s.code().is_some_and(|c| c.native.is_some())).collect();
+    let native_log: Vec<String> = loaded
+        .sites
+        .iter()
+        .zip(&unlocated_native)
+        .filter(|(_, out)| **out)
+        .map(|(s, _)| {
+            format!("hooks: {}: native, with no builds entry for this game build: its function runs translated", s.name)
+        })
+        .collect();
+    let mut out = unlocated_native.iter();
+    loaded.sites.retain(|_| !out.next().copied().unwrap_or(false));
+    let mut out = unlocated_native.iter();
+    loaded.owners.retain(|_| !out.next().copied().unwrap_or(false));
     let Some(loaded) = find_unlocated(loaded, image) else { return Ok(None) };
     let host = host.unwrap_or_default();
     let sites = loaded.sites;
@@ -210,12 +227,17 @@ pub fn apply(tables: &Tables, image: &Image, plan: &Plan) -> Result<Option<(Vec<
     modules.dedup();
     for module in modules {
         let group: Vec<Site> = sites.iter().filter(|s| s.module == module).cloned().collect();
-        let space = Space::of(image, module)
-            .ok_or_else(|| ResolveError::Host(format!("the image has no module {module} with code")))?;
+        let Some(space) = Space::of(image, module) else {
+            if group.iter().all(|s| s.code().is_some_and(|c| c.native.is_some())) {
+                continue;
+            }
+            return Err(ResolveError::Host(format!("the image has no module {module} with code")));
+        };
         found.extend(resolve(&group, &space)?);
         locate(&group, &lift, &mut found, &space)?;
     }
     let mut placement = place(&sites, &lift, &found, &host)?;
+    placement.log.extend(native_log);
     for l in &loaded.left_out {
         placement.log.push(format!("hooks: {}: left out of this build, the mod held back: {}", l.owner, l.why));
     }

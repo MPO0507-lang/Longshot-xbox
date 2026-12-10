@@ -90,6 +90,23 @@ pub fn options_file() -> Option<PathBuf> {
     }
 }
 
+/// A switch's byte that the lifted code reads (a native area's `hos_native_<area>`), bound to the A/B within a run
+/// (`HOS_AB`): when the A/B names this switch, the host writes the byte at each change of side, its value now on side 0
+/// (and in the warm-up), on side 1 0 for an A/B value of 0, else 1. Bind the byte with its normal value.
+/// The host serializes registrations and side changes. Rebinding the same name and byte keeps its normal value.
+/// Returns `false` if the table is full (8 bytes) or the byte already belongs to another switch.
+pub fn ab_bind(name: &'static core::ffi::CStr, byte: &'static core::sync::atomic::AtomicU8) -> bool {
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: name is a NUL-terminated string and byte an atomic byte, both alive for the whole run.
+        unsafe { crate::ffi::hos_ab_bind(name.as_ptr(), byte) != 0 }
+    }
+    #[cfg(feature = "fake")]
+    {
+        crate::fake::ab_bind(name, byte)
+    }
+}
+
 /// A switch's value under the A/B within a run (`HOS_AB`): `normal` (the switch as read) unless the A/B names this
 /// switch and its side 1 runs now. One relaxed load when no A/B runs. `name` is the switch's name, a literal: the
 /// host keeps it by its address.

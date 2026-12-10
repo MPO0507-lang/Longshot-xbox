@@ -131,11 +131,13 @@ pub struct HostSite {
 }
 
 /// Every site that has a flag and a slot (each row that is neither a data rule nor a wrap, whose wrapper is a host
-/// function the lift names), in the rows' order (each with its owner, [`crate::Tables::owned_definitions`]' order). A
-/// row's `engine` that is not a C name is refused.
+/// function the lift names, nor a native piece, whose area's code the lift calls directly), in the rows' order (each
+/// with its owner, [`crate::Tables::owned_definitions`]' order). A row's `engine` that is not a C name is refused.
 pub fn host_sites(rows: &[(String, Table)]) -> Result<Vec<HostSite>, String> {
     let mut out = Vec::new();
-    let slotted = |r: &Table| !r.contains_key("rule") && r.get("at").and_then(Value::as_str) != Some("wrap");
+    let slotted = |r: &Table| {
+        !r.contains_key("rule") && !r.contains_key("native") && r.get("at").and_then(Value::as_str) != Some("wrap")
+    };
     for (owner, row) in rows.iter().filter(|(_, r)| slotted(r)) {
         let Some(name) = row.get("name").and_then(Value::as_str) else { continue };
         out.push(HostSite {
@@ -182,10 +184,15 @@ mod tests {
             "name = \"test.serial\"\nat = \"branch\"\nthread = \"serial\"",
             "name = \"test.rule\"\nrule = \"mul_f32\"\nat = \"after\"",
             "name = \"test.wrap\"\nat = \"wrap\"\nwrapper = \"hos_test_wrap\"",
+            "name = \"test.native\"\ncan_return = true\nnative = \"test\"",
         ]))
         .unwrap();
         let names: Vec<&str> = sites.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["test.step", "test.engine", "test.serial"], "in order, a rule and a wrap have no slot");
+        assert_eq!(
+            names,
+            ["test.step", "test.engine", "test.serial"],
+            "in order: a rule, a wrap and a native piece have no slot"
+        );
         assert_eq!(sites[1].engine.as_deref(), Some("hos_site_test"));
         let list = HostList::new(&sites, Vec::new());
         assert_eq!(list.sites["test_step"], "test.step");

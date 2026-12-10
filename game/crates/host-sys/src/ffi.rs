@@ -26,6 +26,9 @@ unsafe extern "C" {
     /// The `n` guest bytes at `a` copied into `dst` without faulting: 1, or 0 when the range is not all in the window
     /// or (Windows) a page of it has no memory behind it now (`ReadProcessMemory` on the own process).
     pub fn hos_mem_copy_out(a: u64, dst: *mut c_void, n: u64) -> c_int;
+    /// Copies guest bytes on pages the lifted routine reads on that call, including first touch. Declines below guest
+    /// 0x100000 or unless the whole range fits the guest window.
+    pub fn hos_hook_read(a: u64, dst: *mut c_void, n: u64) -> c_int;
     /// Sleeps while the guest word at `a` holds `expected`, at most `ms` (`u32::MAX`: no limit): 1 woken or changed, 0
     /// the time ran out (or no wait on this system, or no word there).
     pub fn hos_guest_wait32(a: u64, expected: u32, ms: u32) -> c_int;
@@ -76,6 +79,12 @@ unsafe extern "C" {
     /// The build's named locations: the names, null-terminated, and their addresses in `*at`, one each, both alive for
     /// the whole run; null (and `*at` null) for a build without the table.
     pub fn hos_locations_resolved(at: *mut *const u64) -> *const *const c_char;
+
+    // ---- the build's ExeFS patches, for the native hooks (host/game_module.c) ----
+    /// The offsets in main the build's ExeFS patches write, as the game module holds them (the lift's
+    /// gen/image.c): how many [start, end) pairs, sorted and apart, and the 2 * count words in `*at`, alive
+    /// for the whole run; -1 (and `*at` null) when the module does not say.
+    pub fn hos_patch_ranges(at: *mut *const u64) -> i64;
 
     // ---- the host's features on the game's sites ----
     /// host/mouse_native.c: 1 while the native mouse camera is on (the menu's Mouse camera).
@@ -158,6 +167,9 @@ unsafe extern "C" {
     /// A switch's value on `side`: `normal` unless the A/B names the switch and `side` is 1. `name` is looked up by its
     /// address, so it must be a string that lives as long as the run.
     pub fn hos_ab_value_at(name: *const c_char, normal: c_int, side: c_int) -> c_int;
+    /// A switch's byte the lifted code reads, bound to the A/B: written at each change of side (its value now on side 0,
+    /// on side 1 0 for an A/B value of 0, else 1). `name` and `byte` live as long as the run. 1 bound, 0 no room.
+    pub fn hos_ab_bind(name: *const c_char, byte: *const core::sync::atomic::AtomicU8) -> c_int;
     /// 1 once the control bridge runs (a `volatile int`).
     pub static hos_control_on: AtomicI32;
 
@@ -227,6 +239,11 @@ unsafe extern "C" {
     pub static hos_main_size: AtomicU64;
     /// The end of main's code (its read-only data starts there).
     pub static hos_main_code_end: AtomicU64;
+    /// The loaded image's first guest address: every module the build loads (rtld, main, the subsdks, the sdk) lies in
+    /// [hos_image_base, hos_image_end) (the lift's gen/image.c).
+    pub static hos_image_base: AtomicU64;
+    /// The loaded image's end.
+    pub static hos_image_end: AtomicU64;
     /// The first character of main's NSO build id, in hex, NUL-ended (`char hos_main_build_id[]`).
     pub static hos_main_build_id: c_char;
 

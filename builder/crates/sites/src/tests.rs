@@ -935,6 +935,69 @@ fn a_built_in_mod_with_no_place_in_the_build_is_left_out_and_the_rest_goes_on() 
 }
 
 #[test]
+fn a_native_piece_is_placed_only_where_its_build_s_entry_locates_it() {
+    // (its adapter reads that build's data at the addresses its area names: found by its signature alone in another
+    // build, its function runs translated, and the build goes on)
+    let fx = Fx::new().func(F, &[NOP, NOP, 0xd100_43ff, 0x9100_43fd, 0xf940_0c08, RET]);
+    let image = fx.image();
+    let native = |located: bool| {
+        let mut keys = vec![
+            ("name", Some("\"test.piece\"")),
+            ("at", None),
+            ("offset", None),
+            ("can_return", Some("true")),
+            ("native", Some("\"test\"")),
+            ("shape", Some("\"data\"")),
+            ("signature_offset", Some("0x8")),
+            ("require", Some("false")),
+        ];
+        if !located {
+            keys.push(("function", None));
+            keys.push(("builds.fedcba98", Some("{ fn = \"f_80001000\" }")));
+        }
+        site(&keys)
+    };
+    let t = TempTables::new("native-here", &rows(&table(&[&native(true)])), "");
+    let (s, p) = apply(&Tables::new(&t.0), &image, &fx.plan).unwrap().unwrap();
+    assert_eq!((s.len(), p.sites[0].point), (1, Point::Entry { can_return: true }));
+    assert_eq!(p.sites[0].hook, Hook::Native { area: "test".into() });
+    // (beside a site of the core's this build places, so the build is one the tables support)
+    let core = rows(&table(&[&site(&[("signature_offset", Some("0x8"))])])) + &native(false);
+    let t = TempTables::new("native-elsewhere", &core, "");
+    let (s, p) = apply(&Tables::new(&t.0), &image, &fx.plan).unwrap().unwrap();
+    assert_eq!(s.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["test.step"]);
+    assert!(p.sites.iter().all(|s| s.name != "test.piece"), "{:?}", p.sites);
+    assert!(p.log.iter().any(|l| l.contains("test.piece: native, with no builds entry")), "{:?}", p.log);
+}
+
+#[test]
+fn a_changed_native_signature_or_guard_leaves_the_function_translated() {
+    let native = site(&[
+        ("name", Some("\"test.piece\"")),
+        ("at", None),
+        ("offset", None),
+        ("can_return", Some("true")),
+        ("native", Some("\"test\"")),
+        ("shape", Some("\"data\"")),
+        ("signature_offset", Some("0x8")),
+        ("guards", Some("[{ offset = 4, signature = \"d503201f\" }]")),
+    ]);
+    let t = TempTables::new("native-patch", &rows(&table(&[&native])), "");
+    let tables = Tables::new(&t.0);
+    let original = [NOP, NOP, 0xd100_43ff, 0x9100_43fd, 0xf940_0c08, RET];
+    let fx = Fx::new().func(F, &original);
+    assert_eq!(apply(&tables, &fx.image(), &fx.plan).unwrap().unwrap().1.sites.len(), 1);
+    for i in [1, 2] {
+        let mut patched = original;
+        patched[i] = 0x9100_0400;
+        let fx = Fx::new().func(F, &patched);
+        let (_, p) = apply(&tables, &fx.image(), &fx.plan).unwrap().unwrap();
+        assert!(p.sites.is_empty(), "{:?}", p.sites);
+        assert!(p.log.iter().any(|l| l.contains("test.piece") && l.contains("runs translated")), "{:?}", p.log);
+    }
+}
+
+#[test]
 fn a_core_site_with_no_place_stops_a_named_build_and_leaves_another_unsupported() {
     let other = site(&[
         ("name", Some("\"test.other\"")),

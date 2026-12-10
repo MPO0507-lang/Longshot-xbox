@@ -162,3 +162,106 @@ fn a_wrap_site_runs_its_function_under_the_host_s_wrapper() {
         assert!(matches!(err, Some(EditError::Clash { function: BASE, .. })), "{err:?}");
     }
 }
+
+/// A native piece's site at `entry` (an entry site that can return, of the area `t`).
+fn native_site(name: &str, entry: u64) -> Placed {
+    Placed { hook: Hook::Native { area: "t".into() }, ..site(name, entry, Point::Entry { can_return: true }) }
+}
+
+/// The plan of a native piece and what became of it, on `img` with these patch ranges (offsets in main).
+fn native_plan(img: Image, p: &Plan, ranges: Option<Vec<(u64, u64)>>, more: Vec<Placed>) -> Planned {
+    let img = img.with_patch_ranges(ranges);
+    let mut sites = vec![native_site("t.piece", BASE)];
+    sites.extend(more);
+    planned(&img, p, sites)
+}
+
+#[test]
+fn a_native_piece_runs_under_its_wrapper_where_its_code_is_the_game_s_own() {
+    let p = plan(&[(BASE, 2)]);
+    // (a patch elsewhere in main: the piece's code is the game's own)
+    let out = native_plan(image(&[ADD_X0_1, RET, RET], ""), &p, Some(vec![(8, 12)]), Vec::new());
+    let e = &out.edits[&BASE];
+    assert_eq!(e.wrap, Some(Wrap::Native { area: "t".into(), ident: "t_piece".into() }));
+    assert_eq!(e.why, ["site: t.piece"]);
+    assert!(e.entry.is_empty() && e.before.is_empty() && e.after.is_empty(), "the body is the function's own: {e:?}");
+    assert!(out.notes.iter().any(|n| n.contains("t.piece") && n.contains("hos_native_t")), "{:?}", out.notes);
+    let w = e.wrap.as_ref().unwrap().wrapper(BASE);
+    w.verify().unwrap();
+    assert!(w.wrapper);
+    let text = w.to_string();
+    for want in [
+        "host load i8 @hos_native_t Relaxed".to_string(),
+        format!("host call native_t_piece(ctx, @f_1{BASE:08x})"),
+        format!("host call native_check_t_piece(ctx, @f_1{BASE:08x})"),
+        format!("tail f_1{BASE:08x}"),
+    ] {
+        assert!(text.contains(&want), "{want} not in {w}");
+    }
+    let start = w.block(w.start);
+    let [load, zero, compare] = start.insts[..] else { panic!("{w}") };
+    let mir::Op::HostAtomicLoad { ty: mir::Type::I8, order: mir::Order::Relaxed, .. } = w.inst(load).op else {
+        panic!("{w}")
+    };
+    assert!(matches!(w.inst(zero).op, mir::Op::Const { ty: mir::Type::I8, value: 0 }));
+    assert_eq!(w.inst(compare).op, mir::Op::Cmp(mir::Pred::Eq, load, zero));
+    let Some(mir::Term::Branch { cond, then, .. }) = start.term else { panic!("{w}") };
+    assert_eq!(cond, compare);
+    let mir::Dest::Block(off) = then.to else { panic!("{w}") };
+    assert!(w.block(off).insts.is_empty());
+    assert!(matches!(w.block(off).term, Some(mir::Term::Jump(e)) if e.to == mir::Dest::Body(BASE)));
+}
+
+#[test]
+fn a_patched_native_tail_target_keeps_the_piece_translated() {
+    let tail = BASE + 4;
+    let mut p = plan(&[(BASE, 1), (tail, 1)]);
+    let br_x8 = 0xd61f_0100;
+    p.jump_tables.insert(BASE, vec![tail]);
+    let cases = [("jump-table case", br_x8), ("fallthrough", ADD_X0_1), ("conditional fallthrough", 0x5400_0000)];
+    for (edge, word) in cases {
+        let out = native_plan(image(&[word, RET], ""), &p, Some(vec![(4, 8)]), Vec::new());
+        assert!(!out.edits.contains_key(&BASE), "{edge}: {:?}", out.edits);
+        assert!(out.notes.iter().any(|n| n.contains("writes f_80000004")), "{edge}: {:?}", out.notes);
+    }
+}
+
+#[test]
+fn a_patched_or_unknown_native_piece_keeps_its_translated_code_alone() {
+    let p = plan(&[(BASE, 2)]);
+    for (ranges, why) in [
+        (Some(vec![(4, 5)]), "an ExeFS patch of the build writes f_80000000 at 0x80000004"),
+        (None, "the image does not say which bytes"),
+    ] {
+        let out = native_plan(image(&[ADD_X0_1, RET], ""), &p, ranges, Vec::new());
+        assert!(!out.edits.contains_key(&BASE), "no edit at all, as without the row: {:?}", out.edits);
+        assert!(out.notes.iter().any(|n| n.contains("runs translated") && n.contains(why)), "{:?}", out.notes);
+    }
+    // (a patch of a function it calls: its kernel does that function's work too)
+    let p = plan(&[(BASE, 2), (BASE + 8, 2)]);
+    const BL_FWD_8: u32 = 0x9400_0002;
+    let out = native_plan(image(&[BL_FWD_8, RET, ADD_X0_1, RET], ""), &p, Some(vec![(8, 12)]), Vec::new());
+    assert!(!out.edits.contains_key(&BASE), "{:?}", out.edits);
+    assert!(out.notes.iter().any(|n| n.contains("writes f_80000008")), "{:?}", out.notes);
+    let calls = native::reached(&image(&[BL_FWD_8, RET, ADD_X0_1, RET], ""), &p, BASE).unwrap();
+    assert_eq!(calls, [BASE, BASE + 8].into());
+    // (a call through a register: what it stands in for is not known)
+    const BLR_X8: u32 = 0xd63f_0100;
+    let p = plan(&[(BASE, 2)]);
+    let out = native_plan(image(&[BLR_X8, RET], ""), &p, Some(Vec::new()), Vec::new());
+    assert!(!out.edits.contains_key(&BASE), "{:?}", out.edits);
+    assert!(out.notes.iter().any(|n| n.contains("through a register")), "{:?}", out.notes);
+}
+
+#[test]
+fn a_native_piece_stands_aside_for_any_other_edit_of_its_function() {
+    let p = plan(&[(BASE, 2)]);
+    // (a mod's entry site in the function: the mod's code runs, as it would without the row)
+    let other = site("m.seen", BASE, Point::Entry { can_return: false });
+    let out = native_plan(image(&[ADD_X0_1, RET], ""), &p, Some(Vec::new()), vec![other.clone()]);
+    let e = &out.edits[&BASE];
+    assert_eq!(e.wrap, None);
+    assert_eq!(e.why, ["site: m.seen"]);
+    assert_eq!(*e, planned(&image(&[ADD_X0_1, RET], ""), &p, vec![other]).edits[&BASE], "as without the row");
+    assert!(out.notes.iter().any(|n| n.contains("has other edits")), "{:?}", out.notes);
+}

@@ -6,6 +6,12 @@ typedef uint32_t DWORD;
 typedef void *HANDLE;
 #define WINAPI
 typedef DWORD (*LPTHREAD_START_ROUTINE)(void *);
+typedef unsigned char SRWLOCK;
+#define SRWLOCK_INIT 0
+static inline void AcquireSRWLockExclusive(SRWLOCK *lock) {
+    while (__atomic_test_and_set(lock, __ATOMIC_ACQUIRE)) {}
+}
+static inline void ReleaseSRWLockExclusive(SRWLOCK *lock) { __atomic_clear(lock, __ATOMIC_RELEASE); }
 static int threads_started;
 static HANDLE CreateThread(void *attr, size_t stack, LPTHREAD_START_ROUTINE fn, void *arg, DWORD flags, DWORD *id) {
     (void)attr, (void)stack, (void)fn, (void)arg, (void)flags, (void)id;

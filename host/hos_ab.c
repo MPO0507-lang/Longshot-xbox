@@ -127,11 +127,58 @@ int hos_ab_frame(int64_t from_ns, int64_t to_ns) {
     const int64_t start = ab_period_start(&ab, to_ns);
     return side + (from_ns < start || to_ns - start < AB_SETTLE_NS ? 2 : 0);
 }
+/* ---- a switch's byte the lifted code reads (a native area's hos_native_<area>: builder/crates/edits' native wrapper),
+   set by the A/B at each change of side, so its readers ask nothing a call. Bound at the game's start, before the game's
+   threads (its area's start, from game_core::engine::install); its normal value is the one it holds then. Side 1 makes
+   it 0 for an A/B value of 0, else 1 */
+#define AB_BYTES 8
+static SRWLOCK ab_bytes_lock = SRWLOCK_INIT;   /* (registration, flips and the final report only) */
+static struct { const char *name; volatile unsigned char *byte; unsigned char normal; } ab_bytes[AB_BYTES];
+static int ab_nbytes;
+static void ab_set_byte(int i, int side) {
+    __atomic_store_n(ab_bytes[i].byte, side == 1 ? (unsigned char)(ab.value != 0) : ab_bytes[i].normal, __ATOMIC_RELAXED);
+}
+/* the bound bytes of the A/B's switch, for side */
+static void ab_set_bytes(int side) {
+    AcquireSRWLockExclusive(&ab_bytes_lock);
+    for (int i = 0; i < ab_nbytes; i++)
+        if (!strcmp(ab_bytes[i].name, ab.name))
+            ab_set_byte(i, side);
+    ReleaseSRWLockExclusive(&ab_bytes_lock);
+}
+static int ab_has_bound_byte(void) {
+    int bound = 0;
+    AcquireSRWLockExclusive(&ab_bytes_lock);
+    for (int i = 0; i < ab_nbytes; i++)
+        if (!strcmp(ab_bytes[i].name, ab.name)) {
+            bound = 1;
+            break;
+        }
+    ReleaseSRWLockExclusive(&ab_bytes_lock);
+    return bound;
+}
+int hos_ab_bind(const char *name, volatile unsigned char *byte) {
+    AcquireSRWLockExclusive(&ab_bytes_lock);
+    int i = 0;
+    while (i < ab_nbytes && ab_bytes[i].byte != byte) i++;
+    int bound = i < ab_nbytes && !strcmp(ab_bytes[i].name, name);
+    if (i == ab_nbytes && i < AB_BYTES) {
+        ab_bytes[i].name = name, ab_bytes[i].byte = byte;
+        ab_bytes[i].normal = __atomic_load_n(byte, __ATOMIC_RELAXED);
+        ab_nbytes++;
+        if (__atomic_load_n(&ab.on, __ATOMIC_ACQUIRE) && !strcmp(name, ab.name))
+            ab_set_byte(i, hos_ab_side());
+        bound = 1;
+    }
+    ReleaseSRWLockExclusive(&ab_bytes_lock);
+    return bound;
+}
 /* the side at now made the one hos_ab_side says; the time of the next change */
 static int64_t hos_ab_tick(int64_t now) {
     if (!ab.on) return INT64_MAX;
     const int side = ab_side_at(&ab, now);
     const int was = __atomic_exchange_n(&hos_ab_side_now, side, __ATOMIC_RELAXED);
+    if (side != was) ab_set_bytes(side);
     if (side != was && was < 0)
         hos_log("ab: the warm-up is over: %s alternates now, its normal value and %d, %.1f s each", ab.name, ab.value, ab.period_s);
     else if (side != was)
@@ -143,9 +190,11 @@ static int hos_ab_setup(const char *text, int64_t now) {
     AbPlan p;
     if (!text || !*text || !ab_parse(text, &p)) return 0;
     p.t0 = now;
+    AcquireSRWLockExclusive(&ab_bytes_lock);
     ab = p;
-    __atomic_store_n(&ab.on, 1, __ATOMIC_RELEASE);   /* (the plan whole before a thread that reads it sees it on) */
     __atomic_store_n(&hos_ab_side_now, -1, __ATOMIC_RELAXED);
+    __atomic_store_n(&ab.on, 1, __ATOMIC_RELEASE);   /* (the plan whole before a thread that reads it sees it on) */
+    ReleaseSRWLockExclusive(&ab_bytes_lock);
     hos_log("ab: HOS_AB: after %.0f s of warm-up, %s alternates every %.1f s between its normal value (side 0, first) and %d "
             "(side 1); the frame trace (RX_VK_FRAME_TRACE) has each frame's side in its ab_side column (scripts/perf.py ab)",
             ab.warm_s, ab.name, ab.period_s, ab.value);
@@ -201,7 +250,9 @@ static int hos_ab_summary(char *out, size_t cap) {
     if (at < (int)cap)
         at += snprintf(out + at, cap - at, "%lld frames in transitions left out (the host's presents; scripts/perf.py ab "
                                            "on the frame trace for medians and a confidence interval)", (long long)(n[2] + n[3]));
-    if (at < (int)cap && !__atomic_load_n(&ab_read, __ATOMIC_RELAXED))
+    if (at < (int)cap && ab_has_bound_byte())
+        at += snprintf(out + at, cap - at, "; %s switch byte bound; reads of the byte are not tracked", ab.name);
+    else if (at < (int)cap && !__atomic_load_n(&ab_read, __ATOMIC_RELAXED))
         at += snprintf(out + at, cap - at, "; %s was never read during the A/B: no switch of that name takes part, both sides "
                                            "ran the same", ab.name);
     return at;

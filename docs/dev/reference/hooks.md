@@ -97,6 +97,7 @@ mod's too, under [the mods' rules](#a-mods-own-sites-the-unsafe-tier)):
 | `rule` | row | an inline data rule's template ([below](#inline-data-rules)) in place of a callback; `shape = "data"` | | both (a mod's: `mul_f32`, `scale_f32`) |
 | `value` | row | a rule's host value or table, by name (a `[[value]]` or `[[table]]` of the core's file: [below](#the-values-and-tables-the-rules-read)) | | core |
 | `wrapper` | row | `wrap` only, and required there: the C name of the host function the wrapper calls, `void f(Ctx *, A64Fn body)` ([below](#forms)); no `engine`, no `rule` | | core |
+| `native` | row | Area in `native = "<area>"` for a whole-function `entry` site with `can_return`, named `<area>.<piece>`. No flag, slot, `engine` or `rule`. See [native pieces](#native-pieces) | | core |
 | `engine` | row | the site is an engine feature's: the C name its callback had (`hos_site_save_request`), a label for the reader and the log; the core (or the built-in mod) installs its Rust there at start ([who may change the outcome](#who-may-change-the-outcome)) | | core and built-in mods |
 | `shape` | row | `event` (tells), `filter` (may change the outcome; a serial site only) or `data` (a rule applied in C) | required | both |
 | `thread` | row | `serial` or `worker`: where the site is reached. `serial` is the game's ordered flow (most often its main thread; a serial site reached on another thread is told at the next frame, game/DESIGN.md), `worker` its job threads. A filter needs `serial`; say `worker` when not sure | required | both |
@@ -312,6 +313,27 @@ have it, or the lift stops). A `jump` is the only site before its
 instruction; several `before` sites at one instruction run in the table's order, and at a branch a `before` site runs ahead of
 its `branch` or `allow`. One `branch` or `allow` per branch. A `jump` back (to an offset at or before its own) is reported as a
 loop; a `before` site after a call on an instruction other paths reach (a label) is reported with a warning.
+
+### Native pieces
+
+The lift puts the original body in `f_1<address>` and emits a frameless `f_<address>` wrapper.
+Callers and `a64_lookup` reach the wrapper, which reads `hos_native_<area>` with relaxed atomic loads.
+
+| Byte | Wrapper target |
+|---|---|
+| `0` or unrecognized | Lifted body |
+| `1` | `native_<area>_<piece>(Ctx *, A64Fn body)` |
+| `2` | `native_check_<area>_<piece>(Ctx *, A64Fn body)` |
+
+The off path reads the byte once. The area's start function sets the byte, and `HOS_AB` can update it atomically.
+Each host entry receives the original body. See [physics](../../../game/crates/physics/README.md#running) for a
+native area's switch and check mode.
+
+`edits::native` adds the wrapper only for a resolved row in a build named by `builds.<id>` and when the image
+reports its patch ranges. A patch touching the function or any function reachable through direct calls, tail
+calls, jump-table cases or fallthrough leaves the routine translated. This includes switched patches at any
+switch value. Register calls, unresolved register jumps and other edits in those functions also prevent a wrapper.
+Without the wrapper the function keeps its ordinary lift and cache key. See the `lift: native: ...` log.
 
 ### Several handlers on one site
 
@@ -857,6 +879,8 @@ note), and the other files apply. Each file is checked on its own against the co
 stop a site only together still stop the lift, whose message says to turn the code mods off. The check covers what the
 code alone finds: each signature's words, guards and point, and a site at an offset `within` another's function.
 A point by an anchor, or a function by a fingerprint alone, is found only in the lift, which checks them there.
+[Native rows](#native-pieces) are optional. Patches to their signatures, guards or points can apply if compatible
+with the other sites, and the affected routine runs translated.
 
 ## Not yet
 

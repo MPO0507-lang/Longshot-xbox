@@ -58,6 +58,15 @@ pub fn resolve(sites: &[Site], space: &Space<'_>) -> Result<Found, ResolveError>
         let Some(c) = s.code() else { continue };
         let Some(sig) = &c.signature else { continue };
         let hits = sig.find(&space.code, space.base, 8);
+        if c.native.is_some() {
+            if let [hit] = hits[..]
+                && entry_of(hit, c.signature_offset) == c.function
+                && failed_guard(c, space, c.function).is_none()
+            {
+                out.insert(s.name.clone(), Location { addr: hit, ..Location::default() });
+            }
+            continue;
+        }
         match hits[..] {
             [hit] => match failed_guard(c, space, entry_of(hit, c.signature_offset)) {
                 Some(off) => bad.push(format!(
@@ -94,15 +103,19 @@ pub fn resolve(sites: &[Site], space: &Space<'_>) -> Result<Found, ResolveError>
             continue; // (found with the lift, or through a third site: locate()'s)
         }
         let Some(at) = out.get(inside.as_str()) else {
-            bad.push(format!("  {}: in {inside}'s function, which does not resolve", s.name));
+            if c.native.is_none() {
+                bad.push(format!("  {}: in {inside}'s function, which does not resolve", s.name));
+            }
             continue;
         };
         let entry = entry_of(at.addr, other.signature_offset);
         if let Some(off) = failed_guard(c, space, entry) {
-            bad.push(format!(
-                "  {}: in {inside}'s function, but its guard at +{off:#x} of the function differs",
-                s.name
-            ));
+            if c.native.is_none() {
+                bad.push(format!(
+                    "  {}: in {inside}'s function, but its guard at +{off:#x} of the function differs",
+                    s.name
+                ));
+            }
             continue;
         }
         out.insert(s.name.clone(), Location { addr: entry, ..Location::default() });
@@ -533,10 +546,15 @@ pub fn locate(sites: &[Site], lift: &Lift<'_>, found: &mut Found, space: &Space<
         }
         todo = later;
     }
-    if loc.failed.is_empty() {
-        return Ok(());
+    let mut bad = Vec::new();
+    for (s, c) in code {
+        if let Some(why) = loc.failed.get(&s.name) {
+            if c.native.is_some() {
+                found.remove(&s.name);
+            } else {
+                bad.push(format!("  {}: {why}", s.name));
+            }
+        }
     }
-    Err(ResolveError::InTheLift(
-        code.iter().filter_map(|(s, _)| loc.failed.get(&s.name).map(|why| format!("  {}: {why}", s.name))).collect(),
-    ))
+    if bad.is_empty() { Ok(()) } else { Err(ResolveError::InTheLift(bad)) }
 }

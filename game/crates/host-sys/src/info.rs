@@ -153,6 +153,96 @@ pub fn main_image() -> MainImage {
     }
 }
 
+/// The offsets in main the build's ExeFS patches write (half-open `(start, end)`, as game-files' `write_ranges` gives
+/// them), as the loaded game module holds them: the lift writes them into `gen/image.c` beside the code they describe,
+/// so no file of the game folder (another build's, after a rollback or a stopped install) can stand in for them.
+/// `None` when the module does not say (a module lifted from an image without them), or before it loads.
+#[must_use]
+pub fn module_patch_offsets() -> Option<Vec<(u64, u64)>> {
+    #[cfg(not(feature = "fake"))]
+    {
+        let mut at: *const u64 = core::ptr::null();
+        // SAFETY: the host fills `at` with the module's static table (2 * n words, alive for the run) or null.
+        let n = unsafe { crate::ffi::hos_patch_ranges(&raw mut at) };
+        let n = usize::try_from(n).ok()?;
+        if at.is_null() {
+            return None;
+        }
+        // SAFETY: `n` pairs of words at `at`, the module's own, never written.
+        let words = unsafe { core::slice::from_raw_parts(at, n.checked_mul(2)?) };
+        Some(words.as_chunks::<2>().0.iter().map(|&[lo, hi]| (lo, hi)).collect())
+    }
+    #[cfg(feature = "fake")]
+    {
+        crate::fake::module_patch_offsets()
+    }
+}
+
+// Published once, at game_init (`switches::apply`), on the host's main thread before any guest thread runs; read
+// without a lock by hooks on every thread. Unset reads as unknown.
+#[cfg(not(feature = "fake"))]
+static EXEFS_WRITES: std::sync::OnceLock<Writes> = std::sync::OnceLock::new();
+/// The published list: sorted, disjoint `[lo, hi)` guest intervals, or unknown.
+#[cfg(not(feature = "fake"))]
+type Writes = Option<Box<[(u64, u64)]>>;
+
+/// Publish a build's sorted, disjoint patch intervals in guest coordinates, or unknown (`None`, also for a list that is
+/// not sorted and disjoint). The game publishes once, at its start: a later call is ignored (the stand-in host takes
+/// every call, for tests).
+pub fn set_exefs_writes(ranges: Option<Vec<(u64, u64)>>) {
+    let ranges = ranges.filter(|v| v.iter().all(|&(lo, hi)| lo < hi) && v.windows(2).all(|w| w[0].1 <= w[1].0));
+    #[cfg(feature = "fake")]
+    crate::fake::set_patch_ranges(ranges);
+    #[cfg(not(feature = "fake"))]
+    {
+        let _ = EXEFS_WRITES.set(ranges.map(Vec::into_boxed_slice));
+    }
+}
+
+/// Whether any build-time ExeFS patch could write a byte in these (address, length) spans: `None` (unknown) before the
+/// list is published, when the game module does not say ([`module_patch_offsets`]), or when a span wraps. No lock: a
+/// hook may ask on every call.
+#[must_use]
+pub fn exefs_overlaps(spans: &[(u64, u64)]) -> Option<bool> {
+    #[cfg(feature = "fake")]
+    {
+        crate::fake::with_patch_ranges(|writes| overlap(writes?, spans))
+    }
+    #[cfg(not(feature = "fake"))]
+    {
+        overlap(EXEFS_WRITES.get()?.as_deref()?, spans)
+    }
+}
+
+/// Whether any of `spans` (address, length) meets one of `writes` (sorted, disjoint `[lo, hi)`); `None` when a span
+/// wraps. An empty span meets nothing.
+fn overlap(writes: &[(u64, u64)], spans: &[(u64, u64)]) -> Option<bool> {
+    for &(a, len) in spans {
+        let end = a.checked_add(len)?;
+        let i = writes.partition_point(|&(_, hi)| hi <= a);
+        if len != 0 && writes.get(i).is_some_and(|&(lo, _)| lo < end) {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+/// The loaded image's span, every module the build loads (rtld, main, the subsdks, the sdk): `(base, end)`, `(0, 0)`
+/// before the game module loads.
+#[must_use]
+pub fn image_span() -> (u64, u64) {
+    #[cfg(not(feature = "fake"))]
+    {
+        use core::sync::atomic::Ordering::Relaxed;
+        // SAFETY: the host's globals, set when the game module loads (before the game side starts), read as atomics.
+        unsafe { (crate::ffi::hos_image_base.load(Relaxed), crate::ffi::hos_image_end.load(Relaxed)) }
+    }
+    #[cfg(feature = "fake")]
+    {
+        crate::fake::image_span()
+    }
+}
+
 /// The game's main build id, in hex.
 #[must_use]
 pub fn build_id() -> String {
@@ -165,5 +255,32 @@ pub fn build_id() -> String {
     #[cfg(feature = "fake")]
     {
         crate::fake::build_id()
+    }
+}
+
+#[cfg(test)]
+mod overlap_tests {
+    use super::overlap;
+
+    #[test]
+    fn a_span_meets_a_patch_when_they_share_a_byte() {
+        let writes = [(0x100, 0x108), (0x200, 0x201)];
+        // touching either end, inside, around: met
+        for span in [(0x100, 1), (0x107, 1), (0xff, 2), (0x104, 2), (0xf0, 0x200), (0x200, 1), (0x1ff, 2)] {
+            assert_eq!(overlap(&writes, &[span]), Some(true), "{span:x?}");
+        }
+        // just before, just after, between, past the last, empty: not met
+        for span in [(0xf8, 8), (0x108, 8), (0x108, 0xf8), (0x201, 0x100), (0x104, 0), (0, 0)] {
+            assert_eq!(overlap(&writes, &[span]), Some(false), "{span:x?}");
+        }
+        // any of several
+        assert_eq!(overlap(&writes, &[(0, 0x10), (0x1f0, 0x20)]), Some(true));
+        assert_eq!(overlap(&writes, &[(0, 0x10), (0x108, 0x10)]), Some(false));
+        // no patch, no span
+        assert_eq!(overlap(&[], &[(0x100, 8)]), Some(false));
+        assert_eq!(overlap(&writes, &[]), Some(false));
+        // a span that wraps: unknown, not "not met"
+        assert_eq!(overlap(&writes, &[(u64::MAX, 2)]), None);
+        assert_eq!(overlap(&writes, &[(0x100, 1), (u64::MAX, 2)]), Some(true));
     }
 }

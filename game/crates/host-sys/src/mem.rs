@@ -69,7 +69,8 @@ pub fn window_ptr(base: usize, end: u64, addr: u64, len: u64) -> Option<*mut u8>
 }
 
 /// A host pointer to the `len` guest bytes at `addr`, or `None` when any of them is outside the guest window
-/// (or the range wraps). The pointer is valid for the whole run: the window is mapped once and never moves.
+/// (or the range wraps). The window's address stays fixed for the run. On Windows its pages may be
+/// reserved or decommitted. A direct load can commit them on first touch.
 ///
 /// Inline, with no call into the host: the window's base and end are asked of the host once (both are fixed for the
 /// run) and the check is `hos_guest_range`'s (host/hos.h), so a guest read or write from Rust costs what the C's did.
@@ -107,6 +108,49 @@ pub fn copy_out(addr: u64, out: &mut [u8]) -> bool {
         let Some(p) = crate::fake::range(addr, out.len() as u64) else { return false };
         // SAFETY: the stand-in's range is one of this thread's buffers, out.len() bytes long from p.
         unsafe { core::ptr::copy_nonoverlapping(p.as_ptr(), out.as_mut_ptr(), out.len()) };
+        true
+    }
+}
+
+/// The guest bytes at `addr` copied into `out`, for a span on pages the replaced routine reads on that call (it may
+/// include bytes the routine skips; a page it may not read takes [`copy_out`]): `false`, nothing copied, when the
+/// start is below guest 0x100000, or any byte is outside the window (an empty read checks its start the same).
+/// Otherwise it copies and returns `true`: on Windows a reserved or decommitted page is committed on touch and reads as
+/// zeros, as it does for the lifted load; Linux maps the whole window readable. A concurrent decommit races the copy as
+/// it races the lifted load.
+///
+/// It is a byte copy (`memcpy`): no width is read in one load, so a value another thread stores meanwhile can be torn,
+/// where the lifted routine's aligned load would not be; and it orders nothing against other threads. Use it for data
+/// no other thread writes while the routine runs. For check-mode snapshots and speculative probes, use [`copy_out`].
+///
+/// The stand-in host declines a range with bytes that nothing maps, unless the test asks for the host's zeros
+/// (`fake::set_unmapped_reads_zero`).
+#[inline]
+#[must_use]
+pub fn hook_read(addr: u64, out: &mut [u8]) -> bool {
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: out is writable for its length. The host validates the complete guest range.
+        unsafe { crate::ffi::hos_hook_read(addr, out.as_mut_ptr().cast(), out.len() as u64) != 0 }
+    }
+    #[cfg(feature = "fake")]
+    {
+        if addr < 0x10_0000 || window_ptr(0, 1 << 39, addr, out.len() as u64).is_none() {
+            return false;
+        }
+        if copy_out(addr, out) {
+            return true;
+        }
+        if !crate::fake::unmapped_reads_zero() {
+            return false;
+        }
+        // (the host's: a byte mapped as it is, the rest as a page committed on touch; inside the window, checked above)
+        for (i, b) in out.iter_mut().enumerate() {
+            *b = crate::fake::range(addr + i as u64, 1).map_or(0, |p| {
+                // SAFETY: the stand-in's range is one mapped byte of this thread's buffers.
+                unsafe { p.as_ptr().read() }
+            });
+        }
         true
     }
 }

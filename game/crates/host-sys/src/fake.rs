@@ -67,6 +67,13 @@ struct Host {
     sys_next: u64,
     sys_fail: bool,
     main_image: crate::info::MainImage,
+    image_span: (u64, u64),
+    patch_ranges: Option<Vec<(u64, u64)>>,
+    /// The game module's patch offsets in main ([`set_module_patch_offsets`]).
+    module_patch_offsets: Option<Vec<(u64, u64)>>,
+    /// `hook_read` takes the window's bytes with nothing mapped as zeros, as the host does
+    /// ([`set_unmapped_reads_zero`]).
+    unmapped_reads_zero: bool,
     romfs_dir: Option<String>,
     resolved: HashMap<String, String>,
     input: InputState,
@@ -76,6 +83,8 @@ struct Host {
     mouse: MouseState,
     control_on: bool,
     ab: HashMap<String, i32>,
+    /// The bytes bound to the A/B ([`crate::paths::ab_bind`]): each one's switch, the byte, its normal value.
+    ab_bytes: Vec<(String, &'static core::sync::atomic::AtomicU8, u8)>,
     dirs: HashMap<crate::paths::Dir, PathBuf>,
     switches: HashMap<String, String>,
     renderer_options: HashMap<i32, i32>,
@@ -366,6 +375,43 @@ pub(crate) fn main_image() -> crate::info::MainImage {
     with(|h| h.main_image)
 }
 
+/// Sets the loaded image's span (`info::image_span`): `(base, end)`.
+pub fn set_image_span(base: u64, end: u64) {
+    with(|h| h.image_span = (base, end));
+}
+
+pub(crate) fn set_patch_ranges(ranges: Option<Vec<(u64, u64)>>) {
+    with(|h| h.patch_ranges = ranges);
+}
+pub(crate) fn with_patch_ranges<T>(f: impl FnOnce(Option<&[(u64, u64)]>) -> T) -> T {
+    with(|h| f(h.patch_ranges.as_deref()))
+}
+
+/// Sets the offsets in main the game module says the build's ExeFS patches write (`info::module_patch_offsets`):
+/// `None`, a module that does not say (the default, until the next [`reset`]).
+pub fn set_module_patch_offsets(offsets: Option<Vec<(u64, u64)>>) {
+    with(|h| h.module_patch_offsets = offsets);
+}
+pub(crate) fn module_patch_offsets() -> Option<Vec<(u64, u64)>> {
+    with(|h| h.module_patch_offsets.clone())
+}
+
+/// Whether `mem::hook_read` reads the guest window's bytes with nothing mapped as zeros, as the host does (on Windows a
+/// reserved or decommitted page is committed on touch and reads as zeros; on Linux the whole window is mapped
+/// readable), or declines them (the default, until the next [`reset`]). Off, a test sees a hook's read of memory it
+/// never set up as a decline: a read past where the routine reads. On, the hook runs on as it would in the game.
+pub fn set_unmapped_reads_zero(on: bool) {
+    with(|h| h.unmapped_reads_zero = on);
+}
+
+pub(crate) fn unmapped_reads_zero() -> bool {
+    with(|h| h.unmapped_reads_zero)
+}
+
+pub(crate) fn image_span() -> (u64, u64) {
+    with(|h| h.image_span)
+}
+
 /// Sets the host folder the RomFS is served from, for `files::romfs_rel` (`None`: no folder, a .nup).
 pub fn set_romfs_dir(dir: Option<&str>) {
     with(|h| h.romfs_dir = dir.map(str::to_owned));
@@ -510,16 +556,43 @@ pub(crate) fn control_on() -> bool {
     with(|h| h.control_on)
 }
 
-/// Runs an A/B's side 1 for a switch: `paths::ab_value` of that name gives `value` (`None`: no A/B for it).
+/// Runs an A/B's side 1 for a switch: `paths::ab_value` of that name gives `value` (`None`: no A/B for it), and its
+/// bound bytes ([`crate::paths::ab_bind`]) are written as the host's A/B writes them (side 1: 0 for a value of 0, else 1;
+/// `None`: their normal value).
 pub fn set_ab(name: &str, value: Option<i32>) {
-    with(|h| match value {
-        Some(v) => {
-            h.ab.insert(name.to_owned(), v);
+    with(|h| {
+        match value {
+            Some(v) => {
+                h.ab.insert(name.to_owned(), v);
+            }
+            None => {
+                h.ab.remove(name);
+            }
         }
-        None => {
-            h.ab.remove(name);
+        for (n, byte, normal) in &h.ab_bytes {
+            if n == name {
+                byte.store(value.map_or(*normal, |v| u8::from(v != 0)), core::sync::atomic::Ordering::Relaxed);
+            }
         }
     });
+}
+
+pub(crate) fn ab_bind(name: &core::ffi::CStr, byte: &'static core::sync::atomic::AtomicU8) -> bool {
+    let name = name.to_string_lossy().into_owned();
+    with(|h| {
+        if let Some((old, _, _)) = h.ab_bytes.iter().find(|(_, other, _)| core::ptr::eq(*other, byte)) {
+            return old == &name;
+        }
+        if h.ab_bytes.len() == 8 {
+            return false;
+        }
+        let normal = byte.load(core::sync::atomic::Ordering::Relaxed);
+        if let Some(&v) = h.ab.get(&name) {
+            byte.store(u8::from(v != 0), core::sync::atomic::Ordering::Relaxed);
+        }
+        h.ab_bytes.push((name, byte, normal));
+        true
+    })
 }
 
 pub(crate) fn ab_value(name: &core::ffi::CStr, normal: i32) -> i32 {
