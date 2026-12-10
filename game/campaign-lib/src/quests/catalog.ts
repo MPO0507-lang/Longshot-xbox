@@ -38,21 +38,20 @@ export function readQuests(
     ids.set(q.id, file);
     q.steps.forEach((s, i) => {
       const at = new At(file).field("steps").index(i);
-      // (what a step asks of a sibling mod, refused by name when that mod is not in the game: a step done with an NPC
-      // of the campaign's (the NPCs mod makes them; a step done by itself, or with a character of the game's, needs
-      // none), a tier of the campaign's it takes, asks for or gives (the items mod makes them; the game's own items
-      // and rupees need none))
-      if (s.npc !== null && /^[a-z]/.test(s.npc)) wants(at.field("npc"), MODS.npcs, `a step done with the NPC "${s.npc}" (a step with no npc, done by itself, needs no NPCs mod)`);
+      // (what a step asks of a sibling mod, refused by name when that mod is not in the game: a step done with a new
+      // NPC of the campaign's (its "look": the NPCs mod makes them; a step done by itself, or with a character of the
+      // game's taken (its npc.json's "takes"), which a reader hands here without the NPCs mod, needs none), a tier of
+      // the campaign's it takes, asks for or gives (the items mod makes them; the game's own items and rupees need
+      // none))
+      if (s.npc !== null && !npcs.has(s.npc)) wants(at.field("npc"), MODS.npcs, `a step done with the NPC "${s.npc}" (a step with no npc, done by itself, or with a character of the game's taken, its npc.json's "takes", needs no NPCs mod)`);
       for (const name of Object.keys(s.needs.items)) if (/^[a-z]/.test(name)) wants(at.field("needs").field("items").field(name), MODS.items, `the tier "${name}" (an item of the game's own, Item_Bottle, needs no items mod)`);
       s.gives.forEach((g, k) => {
         if (g.item && /^[a-z]/.test(g.item)) wants(at.field("gives").index(k).field("item"), MODS.items, `the tier "${g.item}" (a gift of the game's own, Item_Heart, or rupees, needs no items mod)`);
       });
-      if (s.npc !== null && /^[a-z]/.test(s.npc) && !npcs.has(s.npc)) at.field("npc").fail(`no NPC "${s.npc}" in data/npcs`);
+      if (s.npc !== null && !npcs.has(s.npc)) at.field("npc").fail(`no NPC "${s.npc}" in data/npcs`);
       for (const name of [...Object.keys(s.needs.items), ...s.gives.flatMap((g) => (g.item ? [g.item] : []))])
         if (/^[a-z]/.test(name) && !tiers.has(name)) at.fail(`"${name}" is no tier of the campaign's items`);
       for (const c of [...s.hands, ...s.needs.brought]) if (known.carriables && !carriables.has(c)) at.fail(`"${c}" is no carriable of the campaign's (data/carriables)`);
-      // (brought to an NPC the runtime finds in the map: one of the campaign's, not a character of the game's)
-      if (s.needs.brought.length && (s.npc === null || !/^[a-z]/.test(s.npc))) at.field("needs").field("brought").fail(`is brought to an NPC of the campaign's (data/npcs): "${s.npc ?? ""}" is not one`);
       const here = `${q.id}/${s.id}`;
       for (const c of s.hands) {
         if (handed.has(c)) at.field("hands").fail(`"${c}" is handed by ${handed.get(c)} already: one step hands a carriable`);
