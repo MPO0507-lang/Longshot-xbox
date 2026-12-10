@@ -13317,41 +13317,49 @@ bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
             logf("vk: movie upscaling uses the linear compute path");
         return true;
     }
-    // Failed upscales can receive RGB9E5 bits in a shared R11 image, including the gameplay networks (the 75% spatial
-    // network preceded by SMAA, and the full-size pass). Match the observed base-level 2D case only; other fallbacks keep
-    // their existing blit.
+    // Failed upscales can receive RGB9E5 bits in a shared R11 image, including the scene's networks (the 75% spatial
+    // network preceded by SMAA, the full-size pass, and a fixed share's). Match the observed base-level 2D case only;
+    // other fallbacks keep their existing blit.
     const bool gameplay_taau = key == 0xfd029a317a9a4b94ull;
     const bool gameplay_full = key == 0x9dc98871eb7fc101ull;
-    if (gameplay_taau && scene_rgba16f() &&
+    if ((gameplay_network(key) || fixed_share_network(key)) && scene_rgba16f() &&
         (src->format == VK_FORMAT_R16G16B16A16_SFLOAT || dst->format == VK_FORMAT_R16G16B16A16_SFLOAT)) {
-        if (src->format != VK_FORMAT_R16G16B16A16_SFLOAT || dst->format != VK_FORMAT_R16G16B16A16_SFLOAT ||
-            in.d.format != NVN_FORMAT_RGB9E5F || out.d.format != NVN_FORMAT_R11G11B10F ||
-            !(fd.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) ||
-            src->type != VK_IMAGE_TYPE_2D || dst->type != VK_IMAGE_TYPE_2D || src->depth != 1 || dst->depth != 1 ||
-            src->layers != 1 || dst->layers != 1 || src->levels != 1 || dst->levels != 1 || src->skip || dst->skip ||
-            in.d.swizzle_r != NVN_TEXTURE_SWIZZLE_R || in.d.swizzle_g != NVN_TEXTURE_SWIZZLE_G ||
-            in.d.swizzle_b != NVN_TEXTURE_SWIZZLE_B) return false;
-        nvn_tex selected_in{}, selected_out{};
-        nvn_view iv{}, ov{};
-        bool ihv = false, ohv = false;
-        if (texture_of((int)(in_h & 0xFFFFF), &selected_in, &iv, &ihv) &&
-            texture_of((int)(out_h & 0xFFFFF), &selected_out, &ov, &ohv) && !ihv && !ohv &&
-            selected_in.serial == in.serial && selected_out.serial == out.serial) {
-            VkFormat input_format = VK_FORMAT_UNDEFINED, output_format = VK_FORMAT_UNDEFINED;
-            const VkImageView input_view = texture_view(src, &in, nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample,
-                                                         &input_format, VK_FORMAT_R16G16B16A16_SFLOAT);
-            const VkImageView output_view = texture_view(dst, &out, nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage,
-                                                          &output_format, VK_FORMAT_R16G16B16A16_SFLOAT);
-            if (input_view && output_view && input_format == VK_FORMAT_R16G16B16A16_SFLOAT &&
-                output_format == VK_FORMAT_R16G16B16A16_SFLOAT &&
-                typed_upscale(cmd, input_view, output_view, dst, 0, key, "RGBA16F scene TAAU fallback", true)) {
-                full_barrier(cmd);
-                texture_written(dst);
-                route_publish(upscale_route::Route::StandIn, gameplay_network(key), src, dst, 0, upscaler_rows::GAME, true);
-                return true;
+        bool typed = false;
+        if (src->format == VK_FORMAT_R16G16B16A16_SFLOAT && dst->format == VK_FORMAT_R16G16B16A16_SFLOAT &&
+            in.d.format == NVN_FORMAT_RGB9E5F && out.d.format == NVN_FORMAT_R11G11B10F &&
+            (fd.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) &&
+            src->type == VK_IMAGE_TYPE_2D && dst->type == VK_IMAGE_TYPE_2D && src->depth == 1 && dst->depth == 1 &&
+            src->layers == 1 && dst->layers == 1 && src->levels == 1 && dst->levels == 1 && !src->skip && !dst->skip &&
+            in.d.swizzle_r == NVN_TEXTURE_SWIZZLE_R && in.d.swizzle_g == NVN_TEXTURE_SWIZZLE_G &&
+            in.d.swizzle_b == NVN_TEXTURE_SWIZZLE_B) {
+            nvn_tex selected_in{}, selected_out{};
+            nvn_view iv{}, ov{};
+            bool ihv = false, ohv = false;
+            if (texture_of((int)(in_h & 0xFFFFF), &selected_in, &iv, &ihv) &&
+                texture_of((int)(out_h & 0xFFFFF), &selected_out, &ov, &ohv) && !ihv && !ohv &&
+                selected_in.serial == in.serial && selected_out.serial == out.serial) {
+                VkFormat input_format = VK_FORMAT_UNDEFINED, output_format = VK_FORMAT_UNDEFINED;
+                const VkImageView input_view = texture_view(src, &in, nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample,
+                                                             &input_format, VK_FORMAT_R16G16B16A16_SFLOAT);
+                const VkImageView output_view = texture_view(dst, &out, nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage,
+                                                              &output_format, VK_FORMAT_R16G16B16A16_SFLOAT);
+                typed = input_view && output_view && input_format == VK_FORMAT_R16G16B16A16_SFLOAT &&
+                        output_format == VK_FORMAT_R16G16B16A16_SFLOAT &&
+                        typed_upscale(cmd, input_view, output_view, dst, 0, key, "RGBA16F scene upscale fallback",
+                                      gameplay_taau);
             }
         }
-        return false; // Do not blit the perceptually encoded RGBA16F scene into a linear output.
+        if (typed) {
+            full_barrier(cmd);
+            texture_written(dst);
+            route_publish(upscale_route::Route::StandIn, gameplay_network(key), src, dst, 0, upscaler_rows::GAME,
+                          gameplay_taau);
+            return true;
+        }
+        // (the 75% network never blits the perceptually encoded scene into a linear output; a fixed share and the
+        // full-size pass keep main's blit when the typed path cannot draw: a one-sided pair, a failed pipeline, a size or
+        // swizzle it does not take)
+        if (gameplay_taau) return false;
     }
     if (in.d.format == NVN_FORMAT_RGB9E5F && out.d.format == NVN_FORMAT_R11G11B10F &&
         src->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && dst->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
@@ -13537,7 +13545,9 @@ static bool typed_upscale(VkCommandBuffer cmd, VkImageView input_view, VkImageVi
                           Texture* out, uint32_t level, uint64_t key, const char* keys, bool temporal) {
     if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR || !input_view || !output_view || !out) return false;
     const bool rgba = out->format == VK_FORMAT_R16G16B16A16_SFLOAT;
-    if (out->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && !(rgba && temporal && scene_rgba16f())) return false;
+    // (the RGBA16F scene's output is drawn for every scene network that reads it; the TAAU behaviour below is the 75%
+    // network's alone)
+    if (out->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && !(rgba && scene_rgba16f())) return false;
     struct Pipeline {
         VkPipeline pipe = VK_NULL_HANDLE;
         VkPipelineLayout layout = VK_NULL_HANDLE;
@@ -13648,8 +13658,8 @@ static bool typed_upscale(VkCommandBuffer cmd, VkImageView input_view, VkImageVi
     // (bounded when the history is last frame's or so: a pause of the TAAU, a menu, starts again unbounded)
     const uint64_t now_frame = texture_frame_no();
     size[2] = temporal && !no_clamp && hist_frame && now_frame - hist_frame <= 3 ? 1u : 0u;
-    // (the gameplay stand-in's edges: FXAA in the shader. RX_VK_TAAU_FXAA=0: the plain linear upscale as before; 2: the
-    // pixels it changed drawn red)
+    // (the gameplay stand-in's edges, temporal only: FXAA in the shader. RX_VK_TAAU_FXAA=0: the plain linear upscale as
+    // before; 2: the pixels it changed drawn red)
     static const int fxaa = getenv("RX_VK_TAAU_FXAA") ? atoi(getenv("RX_VK_TAAU_FXAA")) : 1;
     if (temporal && fxaa) size[2] |= fxaa == 2 ? 6u : 2u;
     hist_frame = now_frame;
