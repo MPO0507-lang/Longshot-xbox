@@ -673,11 +673,18 @@ impl Session {
                 .collect()
         };
         for (id, root, m, settings) in starts {
+            // (one that runs already keeps running: the tested mod's start again, after `game.fresh()` or a hot
+            // reload, does not run a second copy of it beside the first)
+            if self.services.runs(&id) {
+                continue;
+            }
             let names: Vec<String> = m.all_permissions().map(|(p, _)| p.to_string()).collect();
             let list = serde_json::to_string(&names).unwrap_or_else(|_| "[]".into());
             let grants: Grants = m.all_permissions().map(|(p, _)| p.clone()).collect();
             self.services.perms.get_mut().listed(id.as_str(), Some(list.as_str()), true);
             self.services.set_mod_root(&id, Some(root.clone()));
+            // (its manifest before its content stage, as the loader has it: its content module reads its settings)
+            self.services.set_manifest(&id, Some(Arc::clone(&m)));
             if let Some(folder) = &m.anchor {
                 // (a campaign's system: anchored at the campaign, the tested mod or one added, as the loader anchors
                 // it at the campaign that names it)

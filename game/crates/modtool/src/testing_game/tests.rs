@@ -2825,3 +2825,52 @@ fn a_stand_in_refused_leaves_the_system_mod_it_named_in_place() {
     );
     all_pass(&run_dir(&s, None), 1);
 }
+
+/// A system mod's content module reads its own settings (`longshot/settings`, as the loader's content stage has its
+/// manifest by then), and a system mod runs once: the tested mod's start again (`game.fresh()`) does not start a
+/// second copy of it beside the first.
+#[test]
+fn a_system_mod_s_content_module_reads_its_settings_and_it_runs_once_over_a_fresh_game() {
+    let _own = BuildsOwn::new(&[(
+        "zz-rated",
+        r#""content": "src/content.js", "entry": "src/main.js", "permissions": ["content.add", "state.read"], "multiplayer": "all",
+  "settings": [{ "id": "rate", "type": "slider", "label": "Rate", "min": 0, "max": 500, "step": 5, "default": 100 }]"#,
+        &[
+            (
+                "src/content.js",
+                "import { item } from \"longshot/content\";\nimport settings from \"longshot/settings\";\n\
+                 item({ id: `Lamp${settings.get(\"rate\")}`, from: \"Item_Test\" });",
+            ),
+            (
+                "src/main.js",
+                "import log from \"longshot/log\";\nimport { update } from \"longshot/game\";\nupdate.on(() => log.info(\"tick\"));",
+            ),
+        ],
+    )]);
+    let s = a_mod_over_system_mods(
+        "system-mod-content-settings",
+        "",
+        &["zz-rated"],
+        "",
+        r#"export default {
+  "its content module reads its setting": async (game, assert) => {
+    await game.frames(2);
+    const rated = game.systemMod("zz-rated");
+    assert.equal(rated.content.error, null, JSON.stringify(rated.content.error));
+    assert.deepEqual(Object.keys(rated.content.names), ["Lamp100"]);
+  },
+  "one copy of it after game.fresh()": async (game, assert) => {
+    const rated = game.systemMod("zz-rated");
+    const ticks = () => rated.logs.filter((l) => l.text === "tick").length;
+    await game.frames(3);
+    game.fresh();
+    await game.frames(2);
+    const before = ticks();
+    await game.frames(4);
+    assert.equal(ticks() - before, 4, "its update is told once a frame");
+    assert.deepEqual(rated.faults, []);
+  },
+};"#,
+    );
+    all_pass(&run_dir(&s, None), 2);
+}
