@@ -307,6 +307,9 @@ pub struct Game<'a> {
     pub game_data_list: Option<&'a str>,
     /// The pause menu's table ("UI/Pouch/PouchTable/PouchTable.game__ui__PouchTable.bgyml"); `None` none.
     pub pouch_table: Option<&'a str>,
+    /// The events' table ("RSDB/EventSetting.Product.111.rstbl.byml.zs"): the flow and entry point of each event a
+    /// character's schedule starts (its talk). `None`: a game character's talk is not read.
+    pub event_setting: Option<&'a str>,
     /// The player's game files, `None` when there is no game to read: a modelOf declared is then the outputs' error,
     /// and so are an item's slot and a patrol.
     pub files: Option<&'a dyn GameFiles>,
@@ -370,6 +373,10 @@ pub struct GameSchedule {
     /// schedule with no talk (its other entries, what it does as Link comes near or as it meets others, are not
     /// talks).
     pub talks: Vec<Vec<usize>>,
+    /// The EventSetting rows its talks start (an `OnPlayerTalk`'s `EventName`, `Work/Event/EventSetting/<row>...`),
+    /// each once, in the order of [`GameSchedule::talks`]: what [`Content::routine_schedules`] reads the character's
+    /// own talk's flow by.
+    pub talk_rows: Vec<String>,
 }
 
 impl GameSchedule {
@@ -385,6 +392,7 @@ impl GameSchedule {
             game_actions: Vec::new(),
             entries: vec![true],
             talks: vec![vec![0]],
+            talk_rows: Vec::new(),
         }
     }
 
@@ -410,7 +418,18 @@ impl GameSchedule {
                 })
                 .collect()
         };
+        let mut talk_rows: Vec<String> = Vec::new();
+        for s in std::iter::once(default).chain(story.iter().map(Some)) {
+            let list = s.and_then(|s| s.get("EventEntry")).and_then(Node::as_array).map_or(&[][..], Vec::as_slice);
+            for k in talk_at(s) {
+                let row = list[k].get("EventName").and_then(Node::text).and_then(talk_row);
+                if let Some(row) = row.filter(|r| !talk_rows.iter().any(|t| t == r)) {
+                    talk_rows.push(row.to_owned());
+                }
+            }
+        }
         GameSchedule {
+            talk_rows,
             conditional: story.iter().map(|c| c.get("ActionSchedule").is_some()).collect(),
             default: default.is_some(),
             actions: default.is_some_and(|d| d.get("ActionSchedule").is_some()),
@@ -809,7 +828,7 @@ impl Content {
         // lacks makes nothing)
         let pouch = self.pouch_patch(g)?;
         let routines = self.routines();
-        let schedules = self.routine_schedules(g, &routines)?;
+        let (schedules, copies) = self.routine_schedules(g, &routines)?;
         let talks = self.talk_schedules(g, &routines, &schedules)?;
         let changed_talks = self.changed_talks(g)?;
         let mut models = Vec::new();
@@ -854,7 +873,8 @@ impl Content {
         self.rails_patches(&mut o);
         self.anchor_patches(&mut o, &routines, &schedules);
         self.walk_patches(&mut o, &routines, &schedules);
-        self.schedule_patches(&mut o, &routines, &schedules);
+        self.schedule_patches(&mut o, &routines, &schedules, &copies);
+        Self::talk_copy_patches(&mut o, &routines, &schedules, &copies);
         Self::talk_patches(&mut o, &changed_talks);
         self.flags_patch(&mut o, g);
         self.pack_specs(&mut o, &routines, &schedules, &talks);
@@ -1660,12 +1680,11 @@ impl Content {
     /// Each routine's actor's schedule as the player's game has it, once an actor (`(the routine's index, the
     /// schedule)`: a mod's own actor's is the game actor's it copies); and each routine's placement checked against
     /// the map's file where the game has it to read (a game's placement is there, and it is the actor's).
-    fn routine_schedules(
-        &self,
-        g: &Game<'_>,
-        routines: &[Routine<'_>],
-    ) -> Result<Vec<(usize, GameSchedule)>, OutputError> {
+    /// With each schedule, the character's own talk copied to the day's actions ([`talk_copy`]), and keepTalk's refusal
+    /// where it is not.
+    fn routine_schedules(&self, g: &Game<'_>, routines: &[Routine<'_>]) -> Result<RoutineSchedules, OutputError> {
         let mut out: Vec<(usize, GameSchedule)> = Vec::new();
+        let mut copies: Vec<TalkCopy> = Vec::new();
         let mut maps: Vec<(&str, Result<Document, String>)> = Vec::new();
         for (i, r) in routines.iter().enumerate() {
             let fail =
@@ -1736,8 +1755,10 @@ impl Content {
                 let schedule = files.schedule_of(game_actor).map_err(fail)?;
                 // (the patch file the stage writes for it must be one the patch reader takes, its ops and its bytes:
                 // a schedule of many states and settings can pass either)
-                // (its own talk kept, as asked: every action one of its game day's, unless the mod gives it a talk)
-                let silent = if self.talks(r.actor) { Vec::new() } else { r.silent(&schedule) };
+                // (its own talk kept, as asked: its lines copied to every action of the day, or every action one of its
+                // game day's, unless the mod gives it a talk)
+                let copy = if self.talks(r.actor) { TalkCopy::default() } else { talk_copy(g, files, r, &schedule) };
+                let silent = self.silent_of(r, &schedule, &copy);
                 // (asked on any routine of the actor: its patrols share this one schedule, read at the first)
                 let keeps = routines
                     .iter()
@@ -1747,14 +1768,15 @@ impl Content {
                         kind: k.decl.kind.name(),
                         placement: k.decl.name.clone(),
                         why: format!(
-                            "the talk of {game_actor} is not kept: its own talk may not answer at {} ({}): fewer places, \
-                         or a talk of the mod's (changeActor's talk)",
+                            "the talk of {game_actor} is not kept: its own talk may not answer at {} ({}), and is not \
+                             copied there ({}): fewer places, or a talk of the mod's (changeActor's talk)",
                             silent.join(", "),
-                            Routine::game_day(&schedule)
+                            Routine::game_day(&schedule),
+                            copy.not.as_deref().unwrap_or_default()
                         ),
                     });
                 }
-                let (file, ops) = schedule_patch_file(own.is_some(), r, &schedule, &silent);
+                let (file, ops) = schedule_patch_file(own.is_some(), r, &schedule, &silent, copy.not.as_deref());
                 if ops > crate::patch::OPS || file.0.len() >= crate::patch::MAX {
                     return Err(fail(format!(
                         "the schedule of {game_actor} has too many states and settings for one patch ({ops} ops, {} \
@@ -1765,9 +1787,61 @@ impl Content {
                     )));
                 }
                 out.push((i, schedule));
+                copies.push(copy);
             }
         }
-        Ok(out)
+        Ok((out, copies))
+    }
+
+    /// Where a routine's character's own talk may have no answer ([`Routine::silent`]): nowhere when the mod gives it a
+    /// talk, or its talk is copied to the day's actions (or asks nothing of them: `copy.not` is `None`).
+    fn silent_of(&self, r: &Routine<'_>, s: &GameSchedule, copy: &TalkCopy) -> Vec<String> {
+        if self.talks(r.actor) || copy.not.is_none() { Vec::new() } else { r.silent(s) }
+    }
+
+    /// The flow patches of the characters' own talks copied to their days' actions ([`talk_copy`]): one a flow, each
+    /// switch's answer once.
+    fn talk_copy_patches(
+        o: &mut Out<'_>,
+        routines: &[Routine<'_>],
+        schedules: &[(usize, GameSchedule)],
+        copies: &[TalkCopy],
+    ) {
+        let mut flows: Vec<(&str, Vec<&str>, Vec<&CaseOp>)> = Vec::new();
+        for ((i, _), copy) in schedules.iter().zip(copies) {
+            for (flow, ops) in &copy.flows {
+                let at = flows.iter().position(|(f, _, _)| f == flow).unwrap_or_else(|| {
+                    flows.push((flow, Vec::new(), Vec::new()));
+                    flows.len() - 1
+                });
+                let (_, actors, all) = &mut flows[at];
+                if !actors.contains(&routines[*i].actor) {
+                    actors.push(routines[*i].actor);
+                }
+                for op in ops {
+                    if !all.iter().any(|(s, a, _)| *s == op.0 && *a == op.1) {
+                        all.push(op);
+                    }
+                }
+            }
+        }
+        for (k, (flow, actors, ops)) in flows.iter().enumerate() {
+            let mut b = Buf::default();
+            b.s(&format!(
+                "{{\"description\": \"the content stage: the talk of {} copied to the actions of its day\", \"target\": ",
+                actors.join(", ")
+            ));
+            b.js(flow);
+            b.s(", \"flow\": [");
+            for (n, (switch, answer, like)) in ops.iter().enumerate() {
+                b.s(if n > 0 { "," } else { "" });
+                b.s(&format!("\n  {{\"op\": \"case\", \"id\": \"Copy{n}\", \"switch\": "));
+                b.js(switch);
+                b.s(&format!(", \"answer\": {answer}, \"like\": {like}}}"));
+            }
+            b.s("\n]}\n");
+            o.emit(format!("patches/talk-copy-{k}.json"), b);
+        }
     }
 
     /// The new rails: a patch of add ops for each map file the paths go into, each path the game's Guide rail through
@@ -2039,15 +2113,24 @@ impl Content {
 
     /// Each of the game's actors with a routine: a keys patch of its schedule file ([`Content::schedule_ops`]). A
     /// mod's own actor's schedule is a component of its pack ([`Content::pack_specs`]).
-    fn schedule_patches(&self, o: &mut Out<'_>, routines: &[Routine<'_>], schedules: &[(usize, GameSchedule)]) {
+    fn schedule_patches(
+        &self,
+        o: &mut Out<'_>,
+        routines: &[Routine<'_>],
+        schedules: &[(usize, GameSchedule)],
+        copies: &[TalkCopy],
+    ) {
         let mut k = 0;
-        for (i, s) in schedules {
+        for ((i, s), copy) in schedules.iter().zip(copies) {
             let r = &routines[*i];
             if own_actor(self, r.actor).is_some() {
                 continue;
             }
-            let silent = if self.talks(r.actor) { Vec::new() } else { r.silent(s) };
-            o.emit(format!("patches/schedule-{k}.json"), schedule_patch_file(false, r, s, &silent).0);
+            let silent = self.silent_of(r, s, copy);
+            o.emit(
+                format!("patches/schedule-{k}.json"),
+                schedule_patch_file(false, r, s, &silent, copy.not.as_deref()).0,
+            );
             k += 1;
         }
     }
@@ -2690,6 +2773,148 @@ fn talk_event(row: &str) -> String {
     format!("Work/Event/EventSetting/{row}.engine__event__EventSettingParam.gyml")
 }
 
+/// The EventSetting row a talk entry's event names (`Work/Event/EventSetting/<row>.engine__event__EventSettingParam.gyml`).
+fn talk_row(event: &str) -> Option<&str> {
+    let row = event.strip_prefix("Work/Event/EventSetting/")?.strip_suffix(".engine__event__EventSettingParam.gyml")?;
+    (!row.is_empty() && !row.contains('/')).then_some(row)
+}
+
+/// The game file of the flow an EventSetting row names (`Work/Event/EventFlow/<name>.evfc`):
+/// `Event/EventFlow/<name>.bfevfl.zs`.
+fn flow_file(name: &str) -> Option<String> {
+    let flow = name.strip_prefix("Work/Event/EventFlow/")?.strip_suffix(".evfc")?;
+    (!flow.is_empty() && !flow.contains('/')).then(|| format!("Event/EventFlow/{flow}.bfevfl.zs"))
+}
+
+/// A switch's answer sent where another goes: the switch's event, the answer, the answer it goes like.
+type CaseOp = (String, u32, u32);
+
+/// Each routine's actor's schedule (`(the routine's index, the schedule)`) and its talk copied, in the same order
+/// ([`Content::routine_schedules`]).
+type RoutineSchedules = (Vec<(usize, GameSchedule)>, Vec<TalkCopy>);
+
+/// A routine's character's own talk copied to the actions of its day ([`talk_copy`]).
+#[derive(Debug, Default)]
+struct TalkCopy {
+    /// Each flow patched (its file), and its switches' answers that go where another goes: (the switch's event, the
+    /// answer, the answer it goes like).
+    flows: Vec<(String, Vec<CaseOp>)>,
+    /// Why its talk is not copied: it is not read (no events' table, no such row, no flow file), a flow it calls asks
+    /// the action too, or a switch has no line of its own to copy. `None`: copied, or nothing to copy (no talk, or a
+    /// talk that never asks the action and so answers everywhere).
+    not: Option<String>,
+}
+
+/// The flows its talk calls that are not its own (each flowchart and entry point): the first that asks the action
+/// itself ([`crate::evfl::ACTION_QUERY`]), through the ones those call (at most 32 read); `None` when none does (or
+/// one cannot be read: the game's file, as it is).
+fn asked_elsewhere(files: &dyn GameFiles, calls: &[(String, String)]) -> Option<String> {
+    let mut todo: Vec<(String, String)> = calls.to_vec();
+    let mut seen: Vec<(String, String)> = Vec::new();
+    while let Some(call) = todo.pop() {
+        if seen.contains(&call) || seen.len() >= 32 {
+            continue;
+        }
+        seen.push(call.clone());
+        let file = format!("Event/EventFlow/{}.bfevfl.zs", call.0);
+        let Some(asks) = files.file(&file).and_then(|b| crate::evfl::action_switches(&b, &call.1).ok()) else {
+            continue;
+        };
+        if !asks.switches.is_empty() {
+            return Some(format!("it calls {} of {file}, which asks it too and is the talk of others", call.1));
+        }
+        todo.extend(asks.calls);
+    }
+    None
+}
+
+/// The answer of `sw` a day's answer `v` its talk has no line for goes like: the same of the first place of its game
+/// day it has a line for (`his`: its game day's numbers, [`game_numbers`]), at the place for a place and a walk, on the
+/// way for the way (else the other), else its first case that has a line.
+fn copied_from(sw: &crate::evfl::ActionSwitch, v: u32, his: &[usize]) -> Option<u32> {
+    let phase = if v == crate::evfl::WALK_ANSWER { 0 } else { v % 2 };
+    let at = |n: usize, p: u32| 2 * (u32::try_from(n).unwrap_or(1).max(1) - 1) + p;
+    his.iter()
+        .map(|&n| at(n, phase))
+        .chain(his.iter().map(|&n| at(n, 1 - phase)))
+        .chain(sw.cases.iter().filter(|c| c.1).map(|c| c.0))
+        .find(|&a| sw.answers(a))
+}
+
+/// The character's own talk copied to the actions of a routine's day: each of its talks' flows (its schedule's talk
+/// rows, read in the game's events' table) is read, and each switch on [`crate::evfl::ACTION_QUERY`] its talk reaches
+/// sends every answer the day uses that it has no line for ([`Routine::places`]' numbers, two an action, and the
+/// walk's [`crate::evfl::WALK_ANSWER`]) where one of its own goes ([`copied_from`]). Its other answers stay as they are.
+fn talk_copy(g: &Game<'_>, files: &dyn GameFiles, r: &Routine<'_>, s: &GameSchedule) -> TalkCopy {
+    let not = |why: String| TalkCopy { flows: Vec::new(), not: Some(why) };
+    if s.talk_rows.is_empty() {
+        return TalkCopy::default();
+    }
+    let Some(table_path) = g.event_setting.filter(|_| files.reads_files()) else {
+        return not("the game's events' table is not read".to_owned());
+    };
+    let table = match files.file(table_path).map(|b| Document::read(&b)) {
+        Some(Ok(d)) => d,
+        Some(Err(e)) => return not(format!("{table_path} cannot be read ({e})")),
+        None => return not(format!("the game has no {table_path}")),
+    };
+    let rows = table.root.as_ref().and_then(Node::as_array).map_or(&[][..], Vec::as_slice);
+    // (each flow, and the entry points of it the talks start at)
+    let mut talks: Vec<(String, Vec<&str>)> = Vec::new();
+    for row in &s.talk_rows {
+        let Some(found) = rows.iter().find(|n| n.get("__RowId").and_then(Node::text) == Some(row.as_str())) else {
+            return not(format!("its talk {row} is no row of {table_path}"));
+        };
+        let flow = found.get("FlowchartFileName").and_then(Node::text).and_then(flow_file);
+        let (Some(flow), Some(entry)) = (flow, found.get("EntryPointName").and_then(Node::text)) else {
+            return not(format!("its talk {row} names no flow and entry point"));
+        };
+        match talks.iter_mut().find(|(f, _)| *f == flow) {
+            Some((_, entries)) if entries.contains(&entry) => {}
+            Some((_, entries)) => entries.push(entry),
+            None => talks.push((flow, vec![entry])),
+        }
+    }
+    let mut used: Vec<u32> = Vec::new();
+    for (n, _) in r.places(Some(s)) {
+        let n = u32::try_from(n).unwrap_or(1).max(1);
+        used.extend([2 * (n - 1), 2 * n - 1]);
+    }
+    if r.actions.iter().any(|a| a.go.is_none()) {
+        used.push(crate::evfl::WALK_ANSWER);
+    }
+    let his = game_numbers(s);
+    let mut out = TalkCopy::default();
+    for (flow, entries) in talks {
+        let Some(bytes) = files.file(&flow) else { return not(format!("the game has no file {flow}")) };
+        let mut ops: Vec<CaseOp> = Vec::new();
+        for entry in entries {
+            let asks = match crate::evfl::action_switches(&bytes, entry) {
+                Ok(a) => a,
+                Err(e) => return not(format!("{flow}: {e}")),
+            };
+            if let Some(why) = asked_elsewhere(files, &asks.calls) {
+                return not(format!("{flow}'s {entry}: {why}"));
+            }
+            for sw in &asks.switches {
+                for &v in &used {
+                    if sw.answers(v) || ops.iter().any(|(n, a, _)| *n == sw.name && *a == v) {
+                        continue;
+                    }
+                    let Some(like) = copied_from(sw, v, &his) else {
+                        return not(format!("{flow}: its switch {} has no line of its own to copy", sw.name));
+                    };
+                    ops.push((sw.name.clone(), v, like));
+                }
+            }
+        }
+        if !ops.is_empty() {
+            out.flows.push((flow, ops));
+        }
+    }
+    out
+}
+
 /// A changed game actor whose `talk` is its only change.
 fn talk_alone(e: &Decl) -> bool {
     e.kind == Kind::ChangeActor
@@ -2744,7 +2969,13 @@ fn schedule_patch(
 /// A routine's schedule as the patch file the stage writes, and its ops' count: a keys patch of the game actor's
 /// schedule file, or (`own`: a mod's own actor) the ops of its pack's AIScheduleRef component
 /// ([`Content::schedule_ops`]).
-fn schedule_patch_file(own: bool, r: &Routine<'_>, s: &GameSchedule, silent: &[String]) -> (Buf, usize) {
+fn schedule_patch_file(
+    own: bool,
+    r: &Routine<'_>,
+    s: &GameSchedule,
+    silent: &[String],
+    not_copied: Option<&str>,
+) -> (Buf, usize) {
     let mut b = Buf::default();
     if own {
         b.s("{\"target\": \"component\", \"ops\": [");
@@ -2753,7 +2984,8 @@ fn schedule_patch_file(own: bool, r: &Routine<'_>, s: &GameSchedule, silent: &[S
         let note = if silent.is_empty() {
             String::new()
         } else {
-            format!("; its own talk may not answer at {} ({})", silent.join(", "), Routine::game_day(s))
+            let why = not_copied.map(|w| format!("; not copied there: {w}")).unwrap_or_default();
+            format!("; its own talk may not answer at {} ({}{why})", silent.join(", "), Routine::game_day(s))
         };
         b.s(&format!(
             "{{\"description\": \"the content stage: the {} of {}{note}\", \"target\": ",
@@ -3448,6 +3680,7 @@ mod tests {
             game_actions: Vec::new(),
             entries: vec![false],
             talks: vec![Vec::new()],
+            talk_rows: Vec::new(),
         };
         let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
         let mut schedule = byml(dict(vec![("DefaultSchedule", dict(vec![]))]));
@@ -4165,6 +4398,156 @@ mod tests {
         mute.schedule = GameSchedule::read(mute.schedule.file.clone(), village_schedule().root.as_ref());
         assert!(mute.schedule.talks.iter().all(Vec::is_empty));
         let out = three(true).outputs(&Game { files: Some(&mute), ..Game::default() }).unwrap();
+        let day = String::from_utf8_lossy(output(&out, "patches/schedule-0.json")).into_owned();
+        assert!(!day.contains("may not answer"), "{day}");
+    }
+
+    /// The game's events' table, in the tests' game.
+    const EVENT_SETTING: &str = "RSDB/EventSetting.Product.100.rstbl.byml.zs";
+    /// The villager's talk's flow ([`crate::evfl::tests::talk_flow`]).
+    const TALK_FLOW: &str = "Event/EventFlow/Npc_Villager.bfevfl.zs";
+
+    /// The village whose villager's day goes to two places (`Action1` at 6:00, `Action2` at 18:00) and walks no path,
+    /// and whose talk (row `Npc_Villager_D_T` of the events' table) is `flow`: the game's file of [`TALK_FLOW`], `None`
+    /// when the game has no such file.
+    struct Talker {
+        village: Village,
+        table: Vec<u8>,
+        flow: Option<Vec<u8>>,
+    }
+    impl GameFiles for Talker {
+        fn model_of(&self, name: &str) -> Result<GameModel, String> {
+            self.village.model_of(name)
+        }
+        fn file(&self, path: &str) -> Option<Vec<u8>> {
+            match path {
+                EVENT_SETTING => Some(self.table.clone()),
+                TALK_FLOW => self.flow.clone(),
+                _ => self.village.file(path),
+            }
+        }
+        fn schedule_of(&self, actor: &str) -> Result<GameSchedule, String> {
+            self.village.schedule_of(actor)
+        }
+        fn runs(&self, actor: &str) -> Result<bool, String> {
+            self.village.runs(actor)
+        }
+    }
+
+    fn talker(flow: Option<Vec<u8>>) -> Talker {
+        let event =
+            |row: &str| Node::string(&format!("Work/Event/EventSetting/{row}.engine__event__EventSettingParam.gyml"));
+        let action = |kind: &str, hour: u32| {
+            dict(vec![
+                ("ActionTimeDivision", Node::UInt(crate::patch::flag_hash(SCHEDULE_FREE.as_bytes()))),
+                ("ActionType", Node::UInt(crate::patch::flag_hash(kind.as_bytes()))),
+                ("StartTime", Node::UInt(hour)),
+            ])
+        };
+        let talk = dict(vec![
+            ("$parent", Node::string(ON_PLAYER_TALK)),
+            ("$type", Node::string(ON_PLAYER_TALK_TYPE)),
+            ("EventName", event("Npc_Villager_D_T")),
+        ]);
+        let doc = byml(dict(vec![(
+            "DefaultSchedule",
+            dict(vec![
+                ("ActionSchedule", Node::Array(vec![action("Action1", 6), action("Action2", 18)])),
+                ("EventEntry", Node::Array(vec![talk])),
+            ]),
+        )]));
+        let row = |id: &str, entry: &str| {
+            dict(vec![
+                ("EntryPointName", Node::string(entry)),
+                ("FlowchartFileName", Node::string("Work/Event/EventFlow/Npc_Villager.evfc")),
+                ("__RowId", Node::string(id)),
+            ])
+        };
+        let table = byml(Node::Array(vec![row("Npc_Villager_D_N", "Near"), row("Npc_Villager_D_T", "Talk")]));
+        let file = GameSchedule::named("Npc_Villager").file;
+        let village = Village { schedule: GameSchedule::read(file, doc.root.as_ref()), ..village() };
+        Talker { village, table: table.write().unwrap(), flow }
+    }
+
+    /// A schedule of the villager of three places and a walk, keeping its talk when `keep`.
+    fn longer_day(keep: bool) -> Content {
+        let mut c = Content::new("a/b", "");
+        let rail = c
+            .declare("path", br#"{"id": "Loop", "map": "Village", "age": "adult", "points": [[0, 0, 0], [8, 0, 0]]}"#)
+            .unwrap();
+        let keep = if keep { r#", "keepTalk": true"# } else { "" };
+        let def = format!(
+            r#"{{"actor": "Npc_Villager", "placement": "00a1b2c3d4e5f607", "map": "Village", "age": "adult"{keep},
+                "actions": [{{"at": "6:00", "go": [4, 0, 2]}}, {{"at": "9:00", "go": [5, 0, 2]}},
+                {{"at": "12:00", "go": [6, 0, 2]}}, {{"at": "15:00", "walk": "{rail}"}}]}}"#
+        );
+        c.declare("schedule", def.as_bytes()).unwrap();
+        c
+    }
+
+    /// The stage's patches of the event flow `target`.
+    fn flow_patches<'o>(out: &'o [Output], target: &str) -> Vec<&'o [u8]> {
+        out.iter()
+            .filter(|o| o.path.starts_with("patches/"))
+            .filter_map(|o| match &o.file {
+                OutputFile::Bytes(b) => Some(b.as_slice()),
+                OutputFile::Copy { .. } => None,
+            })
+            .filter(|b| String::from_utf8_lossy(b).contains(&format!("\"target\": \"{target}\"")))
+            .collect()
+    }
+
+    #[test]
+    fn a_day_longer_than_the_game_days_copies_the_characters_talk_to_its_new_places_and_its_walk() {
+        // (its talk asks the action first: its own day's two answer, every other ends the talk. The mod's day goes
+        // to a third place, Action3 (answers 4 at the place, 5 on the way), and walks (Wander1: answer 22, which the
+        // switch has no case for))
+        let flow = crate::evfl::tests::talk_flow();
+        let game = talker(Some(flow.clone()));
+        let g = Game { files: Some(&game), event_setting: Some(EVENT_SETTING), ..Game::default() };
+        let out = longer_day(true).outputs(&g).expect("its talk copied: nothing to refuse");
+        let day = String::from_utf8_lossy(output(&out, "patches/schedule-0.json")).into_owned();
+        assert!(!day.contains("may not answer"), "{day}");
+        let patches = flow_patches(&out, TALK_FLOW);
+        assert_eq!(patches.len(), 1, "one patch of its talk's flow");
+        let patch = crate::patch::Patch::parse(patches[0]).expect("a flow patch");
+        let made =
+            crate::evfl::apply(&flow, &[crate::patch::PatchUse { patch: &patch, layer: 1 }], &|_| "a/b".to_owned());
+        assert!(made.failures.is_empty(), "{:?}", made.failures);
+        let (before, first) = crate::evfl::tests::events(&flow);
+        let (after, now) = crate::evfl::tests::events(&made.flow.expect("the flow patched"));
+        assert_eq!((after.len(), now), (before.len(), first), "no event made, the talk starting where it did");
+        // (the third place says what it says at its first place (There1), on the way there what it says on its way
+        // (Way1); the walk what it says at its first place)
+        let mut want = before[0].cases.clone();
+        want.extend([(4, 1), (5, 2), (22, 1)]);
+        assert_eq!(after[0].cases, want, "the new numbers' answers copied, the others as they were");
+        for (b, a) in before.iter().zip(&after).skip(1) {
+            assert_eq!(format!("{b:?}"), format!("{a:?}"), "nothing else of the flow changes");
+        }
+        // (the same without keepTalk: copied all the same)
+        let out = longer_day(false).outputs(&g).unwrap();
+        assert_eq!(flow_patches(&out, TALK_FLOW).len(), 1);
+    }
+
+    #[test]
+    fn a_talk_that_cannot_be_copied_is_still_refused_with_keep_talk_and_one_that_asks_nothing_is_left() {
+        // (the game has no file of its flow: the talk cannot be read, and keepTalk refuses as before, saying why)
+        let game = talker(None);
+        let g = Game { files: Some(&game), event_setting: Some(EVENT_SETTING), ..Game::default() };
+        let e = longer_day(true).outputs(&g).unwrap_err();
+        assert_eq!(e.code(), "plan.patrol");
+        let why = e.to_string();
+        assert!(why.contains("place 3") && why.contains("its walk") && why.contains(TALK_FLOW), "{why}");
+        let out = longer_day(false).outputs(&g).expect("not asked: made, the patch saying so");
+        assert!(flow_patches(&out, TALK_FLOW).is_empty());
+        let day = String::from_utf8_lossy(output(&out, "patches/schedule-0.json")).into_owned();
+        assert!(day.contains("its own talk may not answer at place 3, its walk"), "{day}");
+        // (a talk that never asks the action answers everywhere: nothing to copy, nothing said, nothing refused)
+        let game = talker(Some(crate::evfl::tests::made_up_flow()));
+        let g = Game { files: Some(&game), event_setting: Some(EVENT_SETTING), ..Game::default() };
+        let out = longer_day(true).outputs(&g).expect("nothing to refuse");
+        assert!(flow_patches(&out, TALK_FLOW).is_empty());
         let day = String::from_utf8_lossy(output(&out, "patches/schedule-0.json")).into_owned();
         assert!(!day.contains("may not answer"), "{day}");
     }
