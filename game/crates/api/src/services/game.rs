@@ -309,7 +309,9 @@ impl Services {
         }
         let distinct = watched_hashes(self, watched);
         let added = hashes.iter().filter(|h| !distinct.contains(h)).count();
-        if distinct.len() + added > game_core::watch::FLAGS_MAX {
+        // (a list adding none takes no more room, as flagChanged's one flag watched already: the watch can be over
+        // full once a permission given back counts its listeners again)
+        if added > 0 && distinct.len() + added > game_core::watch::FLAGS_MAX {
             return Err(ApiError::limit(format!(
                 "longshot/game flagsChanged.on(): {} flags are watched already, all mods together, and the list adds \
                  {added}: {} at most",
@@ -891,6 +893,30 @@ mod tests {
         more.push((ModId::new("me/c"), filter("flag", Value::String("Test.More".into()))));
         let (names, hashes, full) = watch_list(&more, 1);
         assert_eq!((names.len(), hashes.len(), full), (1025, game_core::watch::FLAGS_MAX, true));
+    }
+
+    /// A permission given back can put the watch over full (its listeners' flags count again): a list that adds no
+    /// flag is let in then, as flagChanged's flag watched already is; one that adds a flag is not.
+    #[test]
+    fn a_list_adding_no_flag_is_let_in_with_the_watch_over_full() {
+        let s = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
+        let me = ModId::new("me/a");
+        s.perms.borrow_mut().started(me.as_str(), crate::perms::Grants::from_names(["state.read"]));
+        let filter = |field: &str, names: &[&str]| {
+            let v = match names {
+                [one] => Value::String((*one).into()),
+                _ => Value::List(names.iter().map(|n| Value::String((*n).into())).collect()),
+            };
+            Value::Record(vec![(field.into(), v)])
+        };
+        let watched: Vec<_> = (0..=game_core::watch::FLAGS_MAX)
+            .map(|i| (me.clone(), Some(filter("flag", &[&format!("Test.F{i}")]))))
+            .collect();
+        assert!(s.flag_watch_refused(&me, &filter("flag", &["Test.F0"]), &watched).is_ok(), "flagChanged's");
+        let known = filter("flags", &["Test.F0", "Test.F1"]);
+        assert!(s.flags_watch_refused(&me, &known, &watched).is_ok(), "a list adding none");
+        let more = filter("flags", &["Test.F0", "Test.New"]);
+        assert!(s.flags_watch_refused(&me, &more, &watched).is_err(), "a list adding one");
     }
 
     /// The FNV-1a 32 of `s`, written out here: what `content.flag` names a mod's flags by.
