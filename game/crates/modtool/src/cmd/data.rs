@@ -117,6 +117,17 @@ pub(crate) fn open_romfs(cx: &BuilderCx<'_>) -> Result<Box<dyn Romfs>> {
         if v.join("romfs").is_dir() {
             return Ok(Box::new(Folder::new(&v.join("romfs")).map_err(failed)?));
         }
+        // the profile's game folder (`builds/<stamp>`, else `builds/default`), as its next start plays it
+        // (`mods_state::Places`, the builder's play's rule): a launcher's version keeps the game's files there, the
+        // index of a `.nup` in its data folder, an unpacked dump's romfs linked in it
+        let game = crate::mods_state::Places::of(cx, cx.profile_dir.clone()).game_dir;
+        let idx = build_core::game_layout::data(&game).join(game_files::romfs::INDEX_FILE);
+        if idx.is_file() {
+            return Ok(Box::new(Indexed(game_files::romfs::Index::open(&idx).map_err(failed)?)));
+        }
+        if game.join("romfs").is_dir() {
+            return Ok(Box::new(Folder::new(&game.join("romfs")).map_err(failed)?));
+        }
     }
     if let Some(input) = cx.game_input.as_deref().filter(|p| p.is_dir()) {
         let romfs = input.join("romfs");
@@ -752,6 +763,31 @@ mod tests {
             json!({"name": "ActorInfo", "rows": 2, "file": "RSDB/ActorInfo.Product.110.rstbl.byml.zs"})
         );
         assert_eq!(l["messages"].as_array().map(Vec::len), Some(3));
+    }
+
+    /// A version the launcher manages: its game's files are not at the version folder's top but in the game folder its
+    /// builds make (`builds/default` with no code mod), a `.nup`'s index in its data folder, a dump's romfs in it.
+    #[test]
+    fn the_game_files_of_a_launchers_version_are_read_from_its_build() {
+        let v = Scratch::new("data-built");
+        let mut b = FakeBuilder::new("data-built");
+        b.version_dir = Some(v.path().to_path_buf());
+        b.output = OutputMode::Json;
+        // (an unpacked dump: its romfs in the game folder, none at the version folder's top)
+        fake_game(&v);
+        let game = v.path().join("builds").join("default");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::rename(v.path().join("romfs"), game.join("romfs")).unwrap();
+        let (r, text) = b.run(&["data", "--json", "--language", "en-US", "--lists", "maps"]);
+        assert!(r.is_ok(), "{text}");
+        assert!(text.contains("FakeField_Adult"), "{text}");
+        // (a `.nup`'s build: its index in the organized game folder's data/, read rather than a dump's folder)
+        std::fs::remove_dir_all(game.join("romfs")).unwrap();
+        v.write("builds/default/data/image.bin", "x");
+        v.write("builds/default/data/longshot_romfs.idx", "not an index");
+        let (r, text) = b.run(&["data", "--lists", "maps"]);
+        assert!(r.is_err());
+        assert!(!text.contains("no game's files"), "the build's index is the one read: {text}");
     }
 
     #[test]
