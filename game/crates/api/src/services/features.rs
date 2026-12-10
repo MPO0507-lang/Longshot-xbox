@@ -533,7 +533,13 @@ mod tests {
     /// schedule and a patrol take, is a feature of each, so `has()` takes either name (it refuses a name not listed).
     #[test]
     fn an_option_two_content_functions_take_is_a_feature_of_each() {
-        for name in ["content.schedule.keepTalk", "content.patrol.keepTalk", "content.changeActor.talk"] {
+        for name in [
+            "content.schedule.keepTalk",
+            "content.patrol.keepTalk",
+            "content.changeActor.talk",
+            "content.schedule.copyTalk",
+            "content.patrol.copyTalk",
+        ] {
             assert!(Feature::ALL.iter().any(|f| f.name() == name), "{name} is not a feature");
             assert!(present(false, Drawn::default()).iter().any(|n| n == name), "{name}: the game runs the stage");
         }
