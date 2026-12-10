@@ -156,6 +156,35 @@ function readTakes(v, at) {
     const placement = text(t.placement ?? at.field("placement").fail("wants its placement's id (16 hex digits: the NPCs' debug page's \"Take this one\", or mod catalog --maps, gives it)"), at.field("placement"), { pattern: PLACEMENT });
     return { actor: text(t.actor, at.field("actor"), { pattern: GAME_NAME }), map, placement: placement.replace(/^0x/, "").toLowerCase() };
 }
+function readMoved(o, at) {
+    const face = optional(o, "face", at, (x, a) => number(x, a, { min: -360, max: 360 }));
+    return { go: readPoint(o.go ?? at.field("go").fail("wants where: [x, y, z], in the map's units"), at.field("go")), ...(face !== undefined ? { face } : {}) };
+}
+function readChange(v, at, takes) {
+    if (v !== null && typeof v === "object" && !Array.isArray(v) && (v.at !== undefined || v.until !== undefined)) {
+        at.field(v.at !== undefined ? "at" : "until").fail(`is a span of its day, not yet (Longshot replaces a game character's day whole): give its whole "day"`);
+    }
+    const o = object(v, at, ["anchor", "go", "face", "rail", "closed"]);
+    if ((o.anchor === undefined) === (o.rail === undefined))
+        at.fail('wants one of "anchor" (a place of its game day moved) and "rail" (the path its game day walks, made anew)');
+    if (o.anchor !== undefined) {
+        if (o.closed !== undefined)
+            at.field("closed").fail(`is a rail's: with "rail"`);
+        const anchor = text(o.anchor, at.field("anchor"), { pattern: PLACEMENT }).replace(/^0x/, "").toLowerCase();
+        if (anchor === takes.placement)
+            at.field("anchor").fail(`is the character's own placement: "place" moves it`);
+        return { anchor, ...readMoved(o, at) };
+    }
+    for (const k of ["go", "face"])
+        if (o[k] !== undefined)
+            at.field(k).fail(`is a place's: with "anchor"`);
+    const closed = optional(o, "closed", at, (x, a) => {
+        if (typeof x !== "boolean")
+            a.fail("wants true or false");
+        return x;
+    }) ?? false;
+    return { rail: list(o.rail, at.field("rail"), { min: closed ? 3 : 2, max: 64 }).map((p, i) => readPoint(p, at.field("rail").index(i))), closed };
+}
 function readTaken(o, at) {
     for (const [k, why] of [
         ["look", "a taken character has its own body (its actor's): no look"],
@@ -165,7 +194,7 @@ function readTaken(o, at) {
         if (o[k] !== undefined)
             at.field(k).fail(why);
     }
-    object(o, at, ["format", "id", "takes", "name", "age", "day", "talk", "voice", "reacts"]);
+    object(o, at, ["format", "id", "takes", "name", "age", "day", "place", "changes", "talk", "voice", "reacts"]);
     const age = text(o.age, at.field("age"));
     if (age !== "child" && age !== "adult")
         return at.field("age").fail('wants "child" or "adult": which of its map\'s two files it is placed in');
@@ -192,12 +221,24 @@ function readTaken(o, at) {
     const voice = optional(o, "voice", at, (x, a) => path(x, a, SOUND));
     const reacts = optional(o, "reacts", at, (x, a) => list(x, a, { min: 1, max: 8 }).map((r, i) => readReaction(r, a.index(i))));
     const name = optional(o, "name", at, (x, a) => localized(x, a));
+    const place = optional(o, "place", at, (x, a) => readMoved(object(x, a, ["go", "face"]), a));
+    const changes = optional(o, "changes", at, (x, a) => list(x, a, { min: 1, max: 10 }).map((c, i) => readChange(c, a.index(i), takes)));
+    if (changes !== undefined && o.day !== undefined)
+        at.field("changes").fail(`changes the game's own day (its places, its path): with a "day" of yours, change that day instead`);
+    changes?.forEach((c, i) => {
+        if ("rail" in c && changes.findIndex((d) => "rail" in d) < i)
+            at.field("changes").index(i).field("rail").fail("is changes' second rail: a character walks one path a map");
+        if ("anchor" in c && changes.findIndex((d) => "anchor" in d && d.anchor === c.anchor) < i)
+            at.field("changes").index(i).field("anchor").fail(`moves ${c.anchor} again: one change a place`);
+    });
     return {
         id: text(o.id, at.field("id"), { pattern: ID, max: 20 }),
         name: name ?? takes.actor,
         look: takes.actor,
         takes,
         ...(name !== undefined ? { renamed: true } : {}),
+        ...(place !== undefined ? { place } : {}),
+        ...(changes !== undefined ? { changes } : {}),
         age,
         day,
         ...(talk !== undefined ? { talk } : {}),
@@ -282,7 +323,7 @@ function fromV1(o) {
     const { talk: _talk, ...others } = o;
     return Object.keys(rest).length ? { ...others, talk: rest } : others;
 }
-export const NPC = { structure: "npc", current: 3, migrate: { 1: fromV1, 2: (o) => o }, read: readNpc };
+export const NPC = { structure: "npc", current: 4, migrate: { 1: fromV1, 2: (o) => o, 3: (o) => o }, read: readNpc };
 export const ownDay = (npc) => npc.day.some((a) => "own" in a);
 export function readNpcFile(file, value) {
     return readFile(NPC, file, value);

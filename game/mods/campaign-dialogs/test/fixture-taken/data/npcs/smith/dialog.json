@@ -4,6 +4,7 @@
   "npc": "smith",
   "triggers": [
     { "id": "first", "uses": 1, "inquiries": ["New here? The forge is hot today."] },
-    { "id": "everyday", "inquiries": ["Mind the sparks."] }
+    { "id": "everyday", "inquiries": ["Mind the sparks."] },
+    { "id": "letter", "when": { "shown": "Item_TestLetter" }, "inquiries": ["A letter for me? I will read it by the forge."] }
   ]
 }

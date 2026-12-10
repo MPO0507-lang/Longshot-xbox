@@ -35,7 +35,7 @@ for a missing sibling is refused by name as the game starts, never read with the
 
 | Sibling | What it adds | Without it | Refused without it |
 |---|---|---|---|
-| none (truly alone) | The mod starts and makes the talks of the game's characters taken (npc/3 `takes`: a patch of each one's schedule file, Longshot's `changeActor`'s `talk`); a new character's dialog asks for the NPCs mod | - | - |
+| none (truly alone) | The mod starts and makes the talks of the game's characters taken (npc/3 `takes`: a patch of each one's schedule file, Longshot's `changeActor`'s `talk`; and its show in place of the game's when its dialog answers an item shown, `gameParams`); a new character's dialog asks for the NPCs mod | - | - |
 | **npcs** | The new characters' talks (a `look`: its copies made by the NPCs mod), and a taken character's `day` (`when.at`) | No talk for a new character, which is not read; a taken one talks all the same | A new character's dialog (`<file> at npc: asks for the dialog of the NPC "<id>" ...: the npcs mod (<id>) is not in this game`); a taken one's `when.at` |
 | **flags** | A trigger's `when.flags`, its count (`uses`: first words said once), what it sets and clears, a prize owed | Every campaign flag reads unset: first words are said again each time, nothing a talk sets is kept | - |
 | **quests** | A quest's step done in a talk (`when.step`), words while one waits (`when.waiting`) | No step is done in a talk; the quests are not read | A trigger with `when.step` or `when.waiting` |

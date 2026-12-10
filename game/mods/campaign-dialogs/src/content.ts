@@ -14,7 +14,7 @@ import { readItems, tierGameName } from "../vendor/@longshot/campaign-lib@0.1.0/
 import { readMinigames } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/catalog.js";
 import { readSeeks } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/seek.js";
 import { readNpcs, readTakenNpcs } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/catalog.js";
-import { sharingSchedule } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/names.js";
+import { sharingSchedule, showParams } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/names.js";
 import { readQuests } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/catalog.js";
 import { challengeName, challengeValue, logged } from "../vendor/@longshot/campaign-lib@0.1.0/dist/quests/challenge.js";
 import { readShops, saleOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/catalog.js";
@@ -64,7 +64,9 @@ const taken = new Map(npcs.flatMap((n) => (n.takes ? [[n.id, n.takes.actor] as c
 const turning = new Set(dialogs.filter((d) => taken.has(d.npc) && d.turn !== false).map((d) => d.npc));
 const talks = declareDialogs(dialogs, fees, (step) => logSteps.get(step), sales, (item) => made[item] ?? item, prizes, turning);
 // (and its talk given it where the game placed it: the row in place of its own talk in its schedule file, every
-// state of the story's that has one; the actors sharing that file get it too, said here)
+// state of the story's that has one; the actors sharing that file get it too, said here. A dialog that answers an item
+// shown (`when.shown`) gives it its show as well: its ShowItemReplaceEventParam in place of its own, every one of it,
+// everywhere; a dialog with no `when.shown` leaves the game's show as it is)
 let bound = 0;
 for (const d of dialogs) {
   const actor = taken.get(d.npc);
@@ -73,7 +75,9 @@ for (const d of dialogs) {
     log.warn(`dialogs: this Longshot cannot give a character of the game's a talk (no content.changeActor.talk): ${d.npc}'s dialog (${actor}) is not said`);
     continue;
   }
-  changeActor({ actor, talk: talks[d.npc] });
+  const shows = d.triggers.some((t) => t.when.shown !== undefined);
+  changeActor({ actor, talk: talks[d.npc], ...(shows ? { gameParams: showParams(d.npc) } : {}) });
+  if (shows) log.info(`dialogs: ${d.npc} answers ${d.triggers.find((t) => t.when.shown !== undefined)!.when.shown} shown in place of ${actor}'s own show`);
   bound++;
   const others = sharingSchedule(actor).slice(1);
   if (others.length) log.info(`dialogs: ${d.npc}'s talk is ${others.join(", ")}'s too (${actor}'s schedule file is theirs)`);

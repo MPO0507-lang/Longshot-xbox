@@ -2,8 +2,9 @@
 // the character where the game placed it (changeActor's `talk`: the row in place of its own in its schedule file), with
 // or without the NPCs mod; it starts with the character turning to Link unless the dialog says `"turn": false`. Over a
 // campaign of the tests' (test/fixture-taken: a smith who turns, a guard who does not) and the reader's refusals: what
-// needs the taken character's day (`when.at`) asks for the NPCs mod; what the game does not tell of it (`going`, an item
-// shown) is refused; `turn` is for a taken character only. On a Longshot without changeActor's talk the dialogs are read
+// needs the taken character's day (`when.at`) asks for the NPCs mod; what the game does not tell of it (`going`) is
+// refused; an item shown (the smith's letter) gives him his show in place of his own, and a dialog that answers none
+// (the guard's) leaves the game's show as it is; `turn` is for a taken character only. On a Longshot without changeActor's talk the dialogs are read
 // and their talk not given, said by name.
 
 import * as longshot from "longshot";
@@ -13,7 +14,7 @@ import { MODS } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/mods.js";
 import { type Json, anchoredAtData } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { readDialogs } from "../vendor/@longshot/campaign-lib@0.1.0/dist/dialogs/catalog.js";
 import { readNpcFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/npc.js";
-import { talkRow } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/names.js";
+import { SHOW_DONOR, showRow, talkRow } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/names.js";
 import { absent } from "./absent.ts";
 
 const said = (game: FakeGame) => game.logs.map((l) => l.text);
@@ -32,7 +33,7 @@ async function village(game: FakeGame, ...without: (keyof typeof MODS)[]): Promi
   for (let n = 0; n < 240 && !game.content?.error && !said(game).some((l) => /; started$/.test(l)); n++) await game.frames(1).catch(() => {});
 }
 
-type Decl = { kind: string; def: { target?: string; actor?: string; talk?: string } };
+type Decl = { kind: string; def: { target?: string; actor?: string; talk?: string; gameParams?: unknown } };
 const decls = (game: FakeGame): Decl[] => (game.content?.plan as { decls?: Decl[] } | undefined)?.decls ?? [];
 
 /** The flow patch made for the NPC's talk, as JSON text ("" when there is none). */
@@ -55,9 +56,18 @@ function given(game: FakeGame, assert: Assert): void {
     assert.ok(said(game).some((l) => /no content\.changeActor\.talk\): smith's dialog \(Npc_Test_Smith\) is not said/.test(l)), said(game).join(" | "));
     return;
   }
-  const changed = decls(game).filter((d) => d.kind === "changeActor").map((d) => [d.def.actor, d.def.talk]);
-  assert.deepEqual(changed, [["Npc_Test_Guard", talkRow("guard")], ["Npc_Test_Smith", talkRow("smith")]], `each given its talk where the game placed it: ${JSON.stringify(decls(game).map((d) => d.kind))}`);
-  assert.ok(!/packs\//.test(Object.keys(game.content!.outputs).join(" ")), "no pack: the talk is a patch of the schedule file alone");
+  const changed = decls(game).filter((d) => d.kind === "changeActor").map((d) => [d.def.actor, d.def.talk, d.def.gameParams]);
+  assert.deepEqual(changed, [
+    ["Npc_Test_Guard", talkRow("guard"), undefined],
+    ["Npc_Test_Smith", talkRow("smith"), { ShowItemReplaceEventParam: { from: SHOW_DONOR, set: { "ShowItemReplaceEventParamList/0/EventName": `Work/Event/EventSetting/${showRow("smith")}.engine__event__EventSettingParam.gyml` } } }],
+  ], `each given its talk where the game placed it; the smith his show too (he answers a letter shown), the guard keeps the game's: ${JSON.stringify(decls(game).map((d) => d.kind))}`);
+  const show = decls(game).find((x) => x.kind === "patch" && (x.def.target ?? "").endsWith(`/${showRow("smith")}.bfevfl.zs`));
+  assert.ok(show && JSON.stringify(show.def).includes("letter"), "the smith's show: a flow of the mod's with his letter trigger");
+  assert.ok(!decls(game).some((x) => x.kind === "patch" && (x.def.target ?? "").endsWith(`/${showRow("guard")}.bfevfl.zs`)), "no show for the guard");
+  assert.ok(said(game).includes("dialogs: smith answers Item_TestLetter shown in place of Npc_Test_Smith's own show"), said(game).join(" | "));
+  // (the talk is a patch of the schedule file alone; the smith's show his own game parameter table, in his pack: the
+  // guard, who answers nothing shown, has none)
+  assert.deepEqual(Object.keys(game.content!.outputs).filter((k) => k.startsWith("packs/")).sort(), ["packs/Npc_Test_Smith.txt", "packs/Npc_Test_Smith/param-ShowItemReplaceEventParam.json"]);
   assert.ok(said(game).some((l) => /2 dialogs read; 2 NPCs' talks made, 2 of the game's characters given theirs/.test(l)), said(game).join(" | "));
 }
 
@@ -109,7 +119,7 @@ export default {
     assert.equal(game.actorWrites.length, 0, "nothing of him is written");
     assert.deepEqual(game.faults, []);
   },
-  "taken: what needs its day asks for the NPCs mod; going and an item shown are refused; turn is a taken character's": async (game: FakeGame, assert) => {
+  "taken: what needs its day asks for the NPCs mod; going is refused, an item shown read; turn is a taken character's": async (game: FakeGame, assert) => {
     await village(game, "npcs");
     assert.equal(
       asked(smith(), [{ id: "work", when: { at: "forge" }, inquiries: ["Busy."] }]),
@@ -119,7 +129,7 @@ export default {
       asked(smith(), [{ id: "walk", when: { going: "forge" }, inquiries: ["Coming."] }]),
       `${FILE} at triggers[0].when.going: smith is a character of the game's (its "takes"): the game walks it and does not say where it is going; "at" holds once it is there`,
     );
-    assert.ok(/at triggers\[0\]\.when\.shown: smith is a character of the game's .*not yet answered/.test(asked(smith(), [{ id: "look", when: { shown: "Item_Bottle" }, inquiries: ["A bottle."] }])));
+    assert.equal(asked(smith(), [{ id: "look", when: { shown: "Item_Bottle" }, inquiries: ["A bottle."] }]), "read", "an item shown to a taken character: answered (its show given with its talk)");
     assert.equal(asked(smith(), [], { turn: false }), "read");
     assert.ok(/at turn: is true or false/.test(asked(smith(), [], { turn: "no" })));
   },
