@@ -424,13 +424,8 @@ fn the_leaf_callbacks_are_the_plain_ones_with_the_pass_on_or_off() {
     let installed = |name: &str| crate::callbacks().into_iter().find(|(n, _)| *n == name).expect(name).1;
     for pass in [Mode::Off, Mode::On] {
         crate::PASS_MODE.store(pass as u8, Relaxed);
-        assert_eq!(
-            installed("animation.curves"),
-            crate::curves::on_curves as game_sites::SiteFn,
-            "pass {}",
-            pass as u8
-        );
-        assert_eq!(installed("animation.bones"), crate::bones::on_bones as game_sites::SiteFn, "pass {}", pass as u8);
+        assert!(std::ptr::fn_addr_eq(installed("animation.curves"), crate::curves::on_curves), "pass {}", pass as u8);
+        assert!(std::ptr::fn_addr_eq(installed("animation.bones"), crate::bones::on_bones), "pass {}", pass as u8);
     }
 }
 
