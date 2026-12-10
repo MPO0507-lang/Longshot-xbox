@@ -4,7 +4,8 @@
 
 import type { FakeGame, Tests, UiTreeNode } from "longshot/testing";
 import log from "longshot/log";
-import { ageless, areaOf, catalogueSteps, brief, cell, check, conditions, groups, hash, kindCount, marks, nearestArea, parts, placementIds, readCatalogue, stateOf, zones } from "../src/view";
+import { LimitError } from "longshot";
+import { PlacementReads, ageless, areaOf, catalogueSteps, brief, cell, check, conditions, groups, hash, kindCount, marks, nearestArea, parts, placementIds, readCatalogue, stateOf, zones } from "../src/view";
 import type { Show, Values } from "../src/view";
 
 const TITLE = "Done and left";
@@ -501,6 +502,28 @@ export default {
     assert.equal(told.length, 1, game.logs.map((l) => l.text).slice(-5).join(" | "));
   },
 
+  "a map's placements refused at once (the content queue full) are read once it has room": async (_game, assert) => {
+    const c = readCatalogue("#chapter\t0\tUn\tOne\n0\tA\tChest\t\tkey 255\t\n");
+    let clock = 0, asked = 0;
+    const said: string[] = [];
+    const reads = new PlacementReads((map) => {
+      // (the queue full at the first call: LimitError at once; room at the next)
+      if (++asked === 1)
+        throw new LimitError("64 reads wait already");
+      return Promise.resolve([{ id: "00000000000000ff", position: [1, 2, 3] as [number, number, number] }]);
+    }, () => clock, (map) => said.push(map));
+    assert.equal(reads.of(c, "Field").size, 0, "refused at once");
+    await Promise.resolve();
+    assert.equal(reads.of(c, "Field").size, 0, "not asked again before its wait");
+    assert.equal(asked, 1);
+    clock = PlacementReads.FIRST_MS;
+    reads.of(c, "Field");
+    await Promise.resolve();
+    assert.equal(asked, 2, "asked again once the wait is over");
+    assert.deepEqual(reads.of(c, "Field").get("00000000000000ff"), [1, 2, 3], "read, once the queue had room");
+    assert.deepEqual(said, [], "nothing said: it came back before the longest wait");
+  },
+
   "the line chosen stays chosen when a line above it is done and leaves the list": async (game, assert) => {
     game.enterMap("GerudoValley");
     game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
@@ -655,6 +678,22 @@ export default {
     game.enterMap("GerudoValley");
     await game.frames(240);
     assert.ok(changes(game) > was, "told again after the load: " + said(game, READER).join(" | "));
+  },
+
+  "a walk from one map to another with the same counts tells nothing": async (game, assert) => {
+    game.enterMap("GerudoValley");
+    game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
+    readers(game, "reader");
+    game.setSetting("progress_corner", 2);
+    await catalogueRead(game);
+    await game.frames(120);
+    const was = changes(game);
+    assert.ok(was > 0, said(game, READER).join(" | "));
+    game.setState({ mode: "loading" });
+    await game.frames(1);
+    game.enterMap("GerudoFortress");
+    await game.frames(240);
+    assert.equal(changes(game), was, "the same counts in another map: " + said(game, READER).join(" | "));
   },
 
   "a mod without state.read is refused the counts": async (game, assert) => {

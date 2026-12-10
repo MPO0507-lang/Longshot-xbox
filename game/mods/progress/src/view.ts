@@ -345,6 +345,72 @@ const rank = (list: string[], key: string): number => {
 /** The areas the map Hyrule Field holds */
 const IN_FIELD = new Set(["HyruleField", "LakeHylia", "LonLonRanch"]);
 
+/** A map's placements read for their positions (only the catalogue's lines', by id), the one map Link is in. A read
+ *  refused, at once (LimitError with the content queue full of other mods' reads: `ask` throws) or later, is asked again
+ *  for that map after RETRY_FIRST_MS, doubling up to MAX_MS, when `warn` says it once for that map. `ask` and `clock` are
+ *  the game's (content.read.placements, time.now), a test's in the tests. */
+export class PlacementReads {
+  static readonly FIRST_MS = 1000;
+  static readonly MAX_MS = 30000;
+  /** The map whose placements were read last (or are being read), and their positions by id */
+  private map = "";
+  private positions = new Map<string, [number, number, number]>();
+  private failedMap = "";
+  private retryAt = 0;
+  private retryMs = 0;
+  /** The maps whose failure `warn` has said */
+  private readonly said = new Set<string>();
+
+  constructor(
+    private readonly ask: (map: string) => Promise<readonly { id: string; position: [number, number, number] }[] | null>,
+    private readonly clock: () => number,
+    private readonly warn: (map: string, e: unknown) => void,
+  ) {}
+
+  /** The positions in `map` of `c`'s placements, by id: empty until its placements are read */
+  of(c: Catalogue, map: string | null): ReadonlyMap<string, [number, number, number]> {
+    if (map && map !== this.map && (map !== this.failedMap || this.clock() >= this.retryAt)) {
+      this.map = map;
+      this.positions = new Map();
+      const got = this.positions, wanted = new Set(c.lines.flatMap((l) => placementIds(l)));
+      let asked: Promise<readonly { id: string; position: [number, number, number] }[] | null>;
+      try {
+        asked = this.ask(map);
+      } catch (e) {
+        asked = Promise.reject(e);   // (refused at once: as a read refused later, asked again)
+      }
+      asked.then((list) => {
+        if (this.failedMap === map)
+          this.failedMap = "";
+        for (const p of list ?? [])
+          if (wanted.has(p.id))
+            got.set(p.id, p.position);
+      }, (e: unknown) => {
+        // (another map's read since, or a load: that one's)
+        if (this.positions !== got)
+          return;
+        this.map = "";
+        this.retryMs = this.failedMap === map ? Math.min(this.retryMs * 2, PlacementReads.MAX_MS) : PlacementReads.FIRST_MS;
+        this.failedMap = map;
+        this.retryAt = this.clock() + this.retryMs;
+        if (this.retryMs === PlacementReads.MAX_MS && !this.said.has(map)) {
+          this.said.add(map);
+          this.warn(map, e);
+        }
+      });
+    }
+    return this.positions;
+  }
+
+  /** A map loaded: what was read or refused before goes, its next read asked at once */
+  reset(): void {
+    this.map = "";
+    this.positions = new Map();
+    this.failedMap = "";
+    this.retryMs = 0;
+  }
+}
+
 /** Of the lines of Hyrule Field's areas placed in `positions` (the map's), the area of the one nearest `at`: the game
  *  keeps no place of Link's to read inside the field (its own place volumes only show a banner, the ranch's at its
  *  gate), so its lines tell the lake, the ranch and the field apart */
