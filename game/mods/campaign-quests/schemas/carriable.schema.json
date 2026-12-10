@@ -20,7 +20,7 @@
       "type": "string"
     },
     "format": {
-      "const": "flame.carriable/1"
+      "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?carriable/1$", "description": "The structure and its version, a prefix before it or not: \"carriable/1\", the toolbox's \"flame.carriable/1\", or the campaign's own prefix (its data/campaign/campaign.json)"
     },
     "id": {
       "type": "string",
