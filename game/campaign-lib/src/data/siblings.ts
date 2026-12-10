@@ -26,8 +26,18 @@ export function nameOf(id: string): string {
   return (Object.keys(MODS) as (keyof typeof MODS)[]).find((k) => MODS[k] === id) ?? id;
 }
 
+/** Siblings a test takes as there without asking the game (`assumeSiblings`). */
+let assumed: ReadonlySet<string> | "all" | null = null;
+
+/** For a test that reads data with no game started (a reader's own test: Longshot's `hasMod` answers for a started
+ *  game): these siblings are taken as there, `"all"` every one; `null` asks the game again. Never called by a mod. */
+export function assumeSiblings(ids: readonly string[] | "all" | null): void {
+  assumed = ids === null || ids === "all" ? ids : new Set(ids);
+}
+
 /** Whether a mod is in this game (it loads in this run), asked without a word in the log. */
 export function inGame(id: string): boolean {
+  if (assumed === "all" || assumed?.has(id)) return true;
   const hasMod = (longshot as { hasMod?: (id: string) => boolean }).hasMod;
   if (typeof hasMod !== "function") return true;
   try {
