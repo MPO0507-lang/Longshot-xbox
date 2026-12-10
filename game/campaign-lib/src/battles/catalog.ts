@@ -10,7 +10,7 @@ import { campaignMap } from "../maps/names.ts";
 import { gameId } from "../items/catalog.ts";
 import type { Item } from "../items/item.ts";
 import { type Encounter, readEncounterFile } from "./encounter.ts";
-import { type Enemy, isGameEnemy, readEnemyFile } from "./enemy.ts";
+import { type Enemy, type TakenEnemy, isGameEnemy, readEnemyEntry } from "./enemy.ts";
 import { type Bones, type BonesClip, readBonesFile } from "./bones.ts";
 import { MODS } from "../data/mods.ts";
 
@@ -37,7 +37,9 @@ async function runSpread<T>(g: Generator<void, T>, pause: () => Promise<void>): 
   }
 }
 
-type Battles = { enemies: Enemy[]; encounters: Encounter[] };
+/** The campaign's enemies (`enemies`: its own and its copies), the game's enemies it takes (`taken`: changed in place),
+ *  and its encounters. */
+type Battles = { enemies: Enemy[]; encounters: Encounter[]; taken: TakenEnemy[] };
 
 /** An enemy's moves and cues against its body's clips (its `bones` file, read): a `clip` step's clip is one of them
  *  (or its rig's, which this does not read), a wait's mark and a cue's mark are marks of the clip they are about, and
@@ -99,11 +101,26 @@ export function checkPrizes(enc: Encounter, items: readonly Item[], at: At): voi
 
 function* battlesRead(read: (file: string) => string, items?: readonly Item[]): Generator<void, Battles> {
   const enemies: Enemy[] = [];
+  const taken: TakenEnemy[] = [];
   const ids = new Map<string, string>();
+  const takenIds = new Map<string, string>();
+  const takers = new Map<string, string>();
   for (const file of assetFiles(files.list, dataDir(ENEMIES), "enemy")) {
-    const e = readEnemyFile(file, parsed(file, read(file)));
-    const other = ids.get(e.id);
-    if (other) new At(file).field("id").fail(`the id "${e.id}" is ${other}'s too`);
+    const r = readEnemyEntry(file, parsed(file, read(file)));
+    const id = "taken" in r ? r.taken.id : r.enemy.id;
+    const other = ids.get(id) ?? takenIds.get(id);
+    if (other) new At(file).field("id").fail(`the id "${id}" is ${other}'s too`);
+    if ("taken" in r) {
+      // (one change of a game actor a mod: Longshot's changeActor; two files would be two changes of every one of it)
+      const twin = takers.get(r.taken.takes);
+      if (twin) new At(file).field("takes").fail(`${twin} takes ${r.taken.takes} already`);
+      takers.set(r.taken.takes, file);
+      takenIds.set(id, file);
+      taken.push(r.taken);
+      yield;
+      continue;
+    }
+    const e = r.enemy;
     ids.set(e.id, file);
     const at = new At(file);
     const need = (f: string, where: At) => {
@@ -144,13 +161,17 @@ function* battlesRead(read: (file: string) => string, items?: readonly Item[]): 
     if (items) checkPrizes(enc, items, new At(file));
     enc.waves.forEach((w, i) =>
       w.foes.forEach((f, k) => {
-        if (!isGameEnemy(f.enemy) && !ids.has(f.enemy)) new At(file).field("waves").index(i).field("foes").index(k).field("enemy").fail(`no enemy "${f.enemy}" in the enemies`);
+        const at = new At(file).field("waves").index(i).field("foes").index(k).field("enemy");
+        const t = taken.find((x) => x.id === f.enemy);
+        // (a taken enemy is the game's own, changed everywhere: a foe of it is the game's enemy by its name)
+        if (t) at.fail(`"${f.enemy}" takes the game's ${t.takes}: name the game's enemy ("${t.takes}"), every one of which it changes`);
+        if (!isGameEnemy(f.enemy) && !ids.has(f.enemy)) at.fail(`no enemy "${f.enemy}" in the enemies`);
       }),
     );
     encounters.push(enc);
     yield;
   }
-  return { enemies, encounters };
+  return { enemies, encounters, taken };
 }
 
 /** What a foe is spawned as: the game's enemy, or the campaign enemy's copy (`:<id>`, made by the content part). */
