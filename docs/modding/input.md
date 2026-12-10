@@ -45,6 +45,10 @@ if (turbo.held()) { /* ... */ }
 - `action("turbo", { consume: true })` (needs `input.write`) keeps the chord's buttons from the game while the chord
   holds the action, so ZL+ZR for turbo does not also make Link do something. The key never reaches the game either way: Longshot's
   own bindings come first, so pick a key the game's controls do not use.
+- `action("nudge", { inWindows: true })` keeps working while one of the mods' windows has the input (an editor's camera
+  and nudge keys beside its panels): its key is the action's then, not the window's, so a window's `closeOn` on that key
+  does not close it. Not while the Insert menu is open, a text field is typed into, a Keybind listens, or another
+  program's window is in front. Without it, a window with the input takes the key.
 - The game's log names each action's key and chord as the action is made (`mods: you/turbo: action turbo on key T and
   pad zl+zr`) and its first press (`action turbo pressed, its first time (by key T)`): when a key seems to do nothing,
   the log says whether it reached your mod.

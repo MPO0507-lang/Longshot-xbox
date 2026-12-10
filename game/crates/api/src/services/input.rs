@@ -41,6 +41,8 @@ struct Action {
     key: String,
     chord: u32,
     consume: bool,
+    /// Works while a mod's window has the input (`ActionOptions.inWindows`).
+    in_windows: bool,
     held: bool,
     by_pad: bool,
     /// Its key or chord held from while the input was not the game's: no press until let go.
@@ -357,12 +359,27 @@ impl Services {
         // (the map's cursor shown on the pause map: the right stick and A are its, kept from the game, whose right
         //  stick would change the floor under it; the floor goes by the wheel and `map.setFloor`)
         let map = self.map_cursor_shown();
+        // (the `inWindows` actions' keys: the UI leaves them to the actions while a mod's window has the input)
+        let window_keys: Vec<u16> = self
+            .input
+            .get_mut()
+            .actions
+            .iter()
+            .filter(|(_, _, a)| a.in_windows && !a.key.is_empty())
+            .filter_map(|(_, _, a)| host_sys::input::key_vk(&a.key))
+            .filter_map(|v| u16::try_from(v).ok().filter(|v| *v < 256))
+            .collect();
+        super::menu_input::with(|m| m.set_window_keys(&window_keys));
         if live == 0 && filters == 0 {
             self.input.get_mut().map_take(pad, map);
             return;
         }
         let buttons = pad.map_or(0, |p| p.buttons);
-        let taken = host_sys::input::input_taken();
+        let taken_all = host_sys::input::input_taken();
+        // (taken only by a mod's window, the game's own window in front, nothing typed: an `inWindows` action's keys
+        // are still its)
+        let window_only =
+            taken_all && host_sys::devices::window_focused() && super::menu_input::with(|m| m.window_keys_free());
         // (Shift+F8 reloads every folder mod: an action on F8 is not held while Shift is)
         let shift = host_sys::input::key_down("Shift") == Some(true);
         let mut fired: Vec<(EventId, Handle)> = Vec::new();
@@ -372,6 +389,7 @@ impl Services {
             // that Window's closeOn names this action; the action itself waits until it is let go. The key read as
             // it is (key_held: key_down reads every key up while the input is taken), and a press latched by the host
             // (a tap between two frames, the control bridge's) counts as one)
+            let taken = taken_all && !(a.in_windows && window_only);
             let f8_shifted = a.key == "F8" && shift;
             let tapped = !a.key.is_empty() && presses.has(&a.key) && !f8_shifted;
             let held_key = !a.key.is_empty() && host_sys::input::key_held(&a.key) == Some(true) && !f8_shifted;
@@ -564,6 +582,7 @@ impl InputApi for Services {
             })?
         };
         let consume = options.consume == Some(true);
+        let in_windows = options.in_windows == Some(true);
         if consume && !self.holds_p(&id, Permission::InputWrite) {
             return Err(ApiError::permission("input.write").with_field(0, "input.write"));
         }
@@ -576,6 +595,7 @@ impl InputApi for Services {
                 key: key.clone(),
                 chord,
                 consume,
+                in_windows,
                 held: false,
                 by_pad: false,
                 wait_up: false,
@@ -901,6 +921,7 @@ mod tests {
                     key: "F8".into(),
                     chord: 0,
                     consume: false,
+                    in_windows: false,
                     held: false,
                     by_pad: false,
                     wait_up: false,
@@ -951,6 +972,7 @@ mod tests {
                     key: key.into(),
                     chord: 0,
                     consume: false,
+                    in_windows: false,
                     held: false,
                     by_pad: false,
                     wait_up: false,

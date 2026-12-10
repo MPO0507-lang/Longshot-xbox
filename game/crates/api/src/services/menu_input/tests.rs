@@ -281,6 +281,33 @@ fn a_mod_s_debug_page_by_its_key_and_from_the_menu() {
 }
 
 #[test]
+fn an_in_windows_action_s_key_is_its_own_while_a_mod_s_window_has_the_input() {
+    let mut r = Rig::new();
+    let up: u16 = 0x26; // (the up arrow: an editor's nudge)
+    let kept = |s: &Shell| s.reserved[usize::from(up >> 5)] & 1u32 << (up & 31) != 0;
+    r.m.set_window_keys(&[up]);
+    assert!(!kept(&r.begin()), "no window has the input: the UI does not keep it for the action");
+    r.frame(out::FOCUS, false);
+    assert!(r.m.window_keys_free());
+    assert!(kept(&r.begin()), "a mod's window has the input: the key is the action's");
+    r.frame(out::FOCUS | out::TEXT, false);
+    assert!(!r.m.window_keys_free() && !kept(&r.begin()), "a text field typed into has it");
+    r.frame(out::FOCUS | out::LISTENS, false);
+    assert!(!kept(&r.begin()), "a Keybind listening has it");
+    r.frame(out::FOCUS | out::PASS_INPUT, false);
+    assert!(!kept(&r.begin()), "a window that passes the input on: the game's anyway");
+    r.frame(out::FOCUS, false);
+    r.press(vk::F1);
+    assert!(!kept(&r.begin()), "the Insert menu open has it");
+    r.frame(out::FOCUS, false);
+    r.m.set_window_keys(&[]);
+    r.press(vk::F1);
+    r.begin();
+    r.frame(out::FOCUS, false);
+    assert!(!kept(&r.begin()), "no action made inWindows: the window's");
+}
+
+#[test]
 fn the_mouse_is_let_go_for_the_menu_and_for_a_focused_window() {
     let mut r = Rig::new();
     r.press(vk::F1);

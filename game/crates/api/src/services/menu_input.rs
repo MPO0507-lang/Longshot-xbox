@@ -400,6 +400,9 @@ pub struct Menu {
     hosted: bool,
     /// The last frame's [`out`] flags.
     flags: u32,
+    /// The keys of the mods' `inWindows` actions (virtual-key codes): the game's, not the UI's, while a mod's window has
+    /// the input and nothing types into it.
+    window_keys: Vec<u16>,
     /// The hosted page's mod and the focused control, for the control bridge.
     shown: String,
     focus: String,
@@ -477,6 +480,20 @@ impl Menu {
 
     fn owns_text(&self) -> bool {
         self.flags & out::TEXT != 0
+    }
+
+    /// The keys of the mods' `inWindows` actions now (the input's step tells them each frame).
+    pub fn set_window_keys(&mut self, keys: &[u16]) {
+        if self.window_keys != keys {
+            keys.clone_into(&mut self.window_keys);
+        }
+    }
+
+    /// Whether the input is a mod window's and nothing types into it: the Insert menu shut, no text field or Keybind
+    /// listening (an action made `inWindows` works then).
+    #[must_use]
+    pub fn window_keys_free(&self) -> bool {
+        !self.open && self.window_has_input() && self.flags & (out::TEXT | out::LISTENS) == 0
     }
 
     /// Each mod's debug page by its key, the menu closed: the key opens the page, and closes it again. The keys are read
@@ -653,6 +670,13 @@ impl Menu {
         shell.reserve(vk::INSERT);
         if !self.open {
             for (_, key) in &self.debug_keys {
+                shell.reserve(*key);
+            }
+        }
+        // (an `inWindows` action's key, a mod's window having the input with nothing typed: the action's, not the UI's
+        //  (an editor's arrows nudge, the window's focus stays where it is))
+        if self.window_keys_free() {
+            for key in &self.window_keys {
                 shell.reserve(*key);
             }
         }
