@@ -718,24 +718,25 @@ fn rwlock_writer_that_waits_for_readers_never_turns_a_reader_away() {
 /// the lock, then run `TryAcquireReadLock` on another thread while the writer is paused at that exact point.
 #[test]
 fn rwlock_paused_writer_attempt_does_not_reject_concurrent_reader() {
+    use std::sync::mpsc;
+
     let l = keys();
     hos_sync_init(l, Kind::RwLock as u32);
     assert_eq!(hos_sync_rw_read(l, 1, 0), 1);
     let o = table::obj(l, Kind::RwLock);
-    let paused = Arc::new(Barrier::new(2));
-    let resume = Arc::new(Barrier::new(2));
-    let (p, r) = (paused.clone(), resume.clone());
+    let (paused_tx, paused_rx) = mpsc::channel();
+    let (resume_tx, resume_rx) = mpsc::channel();
     let writer = thread::spawn(move || {
         crate::prim::rw_test_hook::set(Some(Box::new(move || {
-            p.wait();
-            r.wait();
+            let _ = paused_tx.send(());
+            let _ = resume_rx.recv_timeout(Duration::from_secs(5));
         })));
         let got = hos_sync_rw_write(l, 2, 1);
         crate::prim::rw_test_hook::set(None);
         got
     });
-    // Wait until the writer is deterministically paused inside its failed rw_write_take attempt.
-    paused.wait();
+    // Bounded wait so a regression where the writer acquires without hitting the hook fails instead of hanging.
+    paused_rx.recv_timeout(Duration::from_secs(5)).expect("writer must fail to acquire and pause inside rw_write_take");
     assert_eq!(o.owner.load(SeqCst), 0, "writer must not publish speculative owner while reader holds lock");
     assert_eq!(o.state.load(SeqCst), 1, "state must still reflect only the active reader");
     assert_eq!(
@@ -745,8 +746,8 @@ fn rwlock_paused_writer_attempt_does_not_reject_concurrent_reader() {
     );
     assert_eq!(o.state.load(SeqCst), 2);
     hos_sync_rw_unread(l);
-    // Resume the paused writer and verify it failed to acquire.
-    resume.wait();
+    // Resume the paused writer (or dropping resume_tx on panic unblocks it cleanly) and verify it failed to acquire.
+    let _ = resume_tx.send(());
     assert_eq!(writer.join().unwrap(), 0);
     hos_sync_rw_unread(l);
     assert_eq!((o.owner.load(SeqCst), o.state.load(SeqCst), o.waiters.load(SeqCst)), (0, 0, 0));
