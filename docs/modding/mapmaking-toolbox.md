@@ -63,8 +63,8 @@ read through a migration (`game/campaign-lib/docs/data.md`).
 | `battles` | Enemies modelled and rigged in Blender (by parts or by bones); encounters in arenas, in waves | `enemies/<id>/enemy.json` (+ rig or bones), `encounters/` | flags, hud, items, maps | being made optional |
 | `scenes` | Shots played when a flag rises in a map: the camera, a character acting, art and sound, skippable | `scenes/<id>/scene.json` | cinematics, flags, items, maps | being made optional |
 | `cinematics` | The cinematic format and its player, exported from Blender | a cinematic file a scene or a finale names | none | it reaches none: it runs alone |
-| `start` | Where and when a new game begins, and what of the game's opening is skipped | `start/start.json` | flags, maps | being made optional |
-| `finale` | The credits that roll once the story's last flag is set | `finale/<id>/finale.json` | flags | being made optional |
+| `start` | Where and when a new game begins, and what of the game's opening is skipped | `start/start.json` | flags, maps | it hands the game the opening's skips. Without flags, the beginning plays again at each load; without maps, the game's own start is used and a start that names an arrival is refused by name |
+| `finale` | The credits that roll once a flag the campaign names is set | `finale/<id>/finale.json` | flags | the credits are read, checked and rolled from the debug page. Without flags, they never roll by themselves and nothing is kept |
 | `core` | The systems' data checked against each other at the start; the debug page of the campaign's flags | none | every system present | being made optional |
 
 **When one of these four is the one missing** (done): with no `flags` mod every other mod runs and keeps nothing: each
