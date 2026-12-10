@@ -76,4 +76,12 @@ export default {
     assert.equal(c.fx[0].rise, 1.2, "the light rising round the blade");
   },
 
+  "alone, with no other mod and no campaign, it starts with no fault; a cinematic's format reads bare or with the toolbox's word": async (game, assert) => {
+    await game.start();
+    await game.frames(10);
+    assert.deepEqual(game.faults, []);
+    assert.deepEqual(game.logs.filter((l) => /fault|rror/.test(l.text)), []);
+    assert.equal(readCinematic("c.json", { ...made(1), format: "cinematic/1" } as never).length, 1, "no prefix");
+    assert.equal(readCinematic("c.json", made(1) as never).length, 1, "flame.cinematic/1");
+  },
 } satisfies Tests;

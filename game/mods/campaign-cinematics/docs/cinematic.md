@@ -32,7 +32,7 @@ Everything is around the cinematic's **origin**, in glTF's axes: metres, +y up, 
 
 | Field | Type | | What |
 |---|---|---|---|
-| `format` | `"flame.cinematic/1"` | required | The structure and its version |
+| `format` | `"cinematic/1"`, a prefix before it or not | required | The structure and its version. The exporter writes the toolbox's word, `"flame.cinematic/1"`; bare, or with your campaign's own prefix, reads the same ([the format's prefix](../../../campaign-lib/docs/data.md#the-formats-prefix)) |
 | `length` | 0.1 to 120 | required | Seconds |
 | `camera` | a track, 7 values a key | required | The camera's flight: its eye (x y z), the point it looks at (x y z, not the eye) and its vertical field of view (5 to 140 degrees) |
 | `props` | at most 8 | none | Each an `item` (a tier of the campaign's items, by its id: its mesh is drawn) and its `frames`, a track of 8 values a key: its place (x y z), its turn (a unit quaternion, x y z w) and its scale (0: not drawn) |

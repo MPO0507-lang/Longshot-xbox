@@ -18,6 +18,20 @@ A prop is an item of your campaign (a tier's id), a `set` names a flag of yours,
 names a state of Link's body, the game's own. A fault in the file is said, with its place, by the mod that plays it
 as the scene begins (its log: the scene does not play).
 
+## Works alone / with
+
+The mod is a library with an entry that does nothing: it reaches no other mod, reads no flag and no data by itself,
+and starts alone with no fault. What a cinematic names of another system is asked of the mod that plays it, through
+the player's hooks, so that mod says what it has:
+
+| The playing mod has | A cinematic may | Without it |
+|---|---|---|
+| a flags mod behind its `set` hook | set a flag at a marker (`set <name>`) | the hook decides (the scenes mod: [its README](../campaign-scenes/README.md)); with no flags mod nothing keeps the flag |
+| an items mod behind its `mesh` and `look` hooks | show a tier's mesh as a prop, stage a tier's look on Link | a prop with no mesh is not drawn (said in the log), a look is not staged; what the playing mod refuses is its own to say |
+| nothing more | fly the camera, draw its pictures, play its sounds, play a state of Link's body | - |
+
+The scenes mod is the one that plays cinematics today, and the one mod that requires this one.
+
 ## Made in Blender
 
 `tools/export_cinematic.py` samples the open Blender file at 30 frames a second, from the scene's first frame to its
