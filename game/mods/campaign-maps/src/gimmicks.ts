@@ -25,6 +25,7 @@ import { flags, holdMap, mapLoaded, mapLoading, state, update } from "longshot/g
 import items from "longshot/items";
 import * as log from "longshot/log";
 
+import { nothingKept } from "./kept.ts";
 import { getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import { type FallRule, type Gimmicks, type LightRule, type OnPart, aimedAt, onGroups, onParts } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/gimmicks.js";
 import { placed, turnOf, turned } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js";
@@ -167,6 +168,8 @@ export function startGimmicks(maps: readonly CampaignMap[], g: Gimmicks): void {
     }
   };
   const set = (id: string, why: string): void => {
+    // (no flags mod: the flag would read unset again at once, and be set again each pass)
+    if (nothingKept()) return;
     if (!setFlag(`:${id}`, 1)) log.warn(`maps: ${why} with no playthrough to keep ${id} in`);
     write(id, 1);
     log.info(`maps: ${why}: ${id} set`);

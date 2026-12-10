@@ -6,6 +6,7 @@
 # too big for the game, and has the debug page's Maps. `goTo` takes Link to a map's arrival for another mod (the
 # start's beginning). Its readers (game/campaign-lib/src/maps/: a map and its scene, where each map is, its game name, which map Link is
 # in) are shared code: the campaign's NPCs, battles, scenes and minigames place things in its maps with them.
+# Its siblings (flags, items, pickups, shops) are optional: README.md, "Works alone / with".
 id = "system/campaign-maps"
 name = "Mapmaking toolbox: Maps"
 version = "0.1.0"
@@ -19,7 +20,7 @@ content = "src/content.ts"
 entry = "src/main.tsx"
 permissions = ["actors.read", "actors.remove", "actors.spawn", "actors.write", "audio", "content.add", "content.patch", "gfx.world", "input.write", "items.read", "save.flags", "state.read", "state.write", "storage", "ui.settings", "ui.window"]
 exports = ["goTo", "laid", "music", "room", "rooms"]
-dependencies = ["system/campaign-flags >= 0.1.0", "system/campaign-items >= 0.1.0", "system/campaign-pickups >= 0.1.0", "system/campaign-shops >= 0.1.0"]
+dependencies = ["? system/campaign-flags >= 0.1.0", "? system/campaign-items >= 0.1.0", "? system/campaign-pickups >= 0.1.0", "? system/campaign-shops >= 0.1.0"]
 multiplayer = "all"
 system = { enabled = "with-mods", required = false }
 

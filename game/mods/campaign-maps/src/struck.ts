@@ -12,6 +12,7 @@ import { flags, mapLoaded, mapLoading, state, update } from "longshot/game";
 import * as log from "longshot/log";
 import player from "longshot/player";
 
+import { nothingKept } from "./kept.ts";
 import { getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import { type CampaignMap, mapFlags } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/read.js";
 import { placed } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js";
@@ -106,7 +107,7 @@ export function startStruck(maps: readonly CampaignMap[], own: ReadonlySet<strin
       if (!info?.position || !map) return;
       const s = struckBy(list, map, e.file, info.position);
       if (!s || getFlag(`:${s.flag}`) !== 0) return;
-      if (!setFlag(`:${s.flag}`, 1)) log.warn(`maps: ${s.actor} struck with no playthrough to keep ${s.flag} in`);
+      if (!setFlag(`:${s.flag}`, 1) && !nothingKept()) log.warn(`maps: ${s.actor} struck with no playthrough to keep ${s.flag} in`);
       write(s.flag, 1);
       log.info(`maps: ${s.actor} struck (it dropped ${e.file}): ${s.flag} set`);
     });
@@ -141,7 +142,7 @@ export function startStruck(maps: readonly CampaignMap[], own: ReadonlySet<strin
       const link = player.state()?.position;
       if (s.map !== x.g.map || s.loading || !link || Math.hypot(link.x - x.g.at[0], link.z - x.g.at[2]) > GONE_NEAR) continue;
       if (standing(x.g)) continue;
-      if (!setFlag(`:${x.g.flag}`, 1)) log.warn(`maps: ${x.g.actor} gone with no playthrough to keep ${x.g.flag} in`);
+      if (!setFlag(`:${x.g.flag}`, 1) && !nothingKept()) log.warn(`maps: ${x.g.actor} gone with no playthrough to keep ${x.g.flag} in`);
       write(x.g.flag, 1);
       log.info(`maps: ${x.g.actor} gone: ${x.g.flag} set`);
     }

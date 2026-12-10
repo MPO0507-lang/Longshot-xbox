@@ -1,4 +1,4 @@
-import { load } from "longshot/mods";
+import { reach } from "../data/reach.js";
 import { MAPS_MOD, mapGameName } from "./names.js";
 import { extent, placeOf, setPlaces, setWalkPaths, walksOf } from "./places.js";
 import { setWays, waysOf } from "./ways.js";
@@ -12,8 +12,8 @@ export function laidOf(maps) {
     }
     return { places, grounds, walks: walksOf(maps), ways: waysOf(maps) };
 }
-export async function useMapsLaid() {
-    const lib = (await load(MAPS_MOD));
+export async function useMapsLaid(feature = "placing things in the campaign's maps") {
+    const lib = await reach(MAPS_MOD, feature);
     const l = lib ? await lib.laid() : null;
     if (l)
         setPlaces(new Map(l.places));

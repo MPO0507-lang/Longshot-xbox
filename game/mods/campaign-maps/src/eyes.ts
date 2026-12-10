@@ -14,6 +14,7 @@ import { state, update } from "longshot/game";
 import * as log from "longshot/log";
 import type { Actor } from "longshot";
 
+import { nothingKept } from "./kept.ts";
 import { getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import type { Shot, Vec3 } from "@longshot/campaign-lib/maps/map";
 import type { CampaignMap } from "@longshot/campaign-lib/maps/read";
@@ -102,7 +103,7 @@ export function startEyes(maps: readonly CampaignMap[]): void {
         const d: { shot: Shot; file: string } | null = drawn;
         if (d && !takes(e.by, d.shot)) log.info(`maps: ${d.file} (a ${d.shot}) hit the eye of ${e.flag}, which takes a ${e.by}: nothing set`);
         else {
-          if (!setFlag(`:${e.flag}`, 1)) log.warn(`maps: the eye of ${e.flag} hit with no playthrough to keep it in`);
+          if (!setFlag(`:${e.flag}`, 1) && !nothingKept()) log.warn(`maps: the eye of ${e.flag} hit with no playthrough to keep it in`);
           log.info(`maps: ${d ? `${d.file} (a ${d.shot})` : "a shot"} hit the eye: ${e.flag} set`);
         }
       }

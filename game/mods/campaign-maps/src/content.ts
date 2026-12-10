@@ -9,12 +9,13 @@ import { actor, flag, map, patch, tree } from "longshot/content";
 import * as log from "longshot/log";
 
 import { anchoredAtData, dataDir } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
-import { readPickups } from "../vendor/@longshot/campaign-lib@0.1.0/dist/pickups/pickup.js";
-import { readShopsForMaps, shelves } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/shelf.js";
+import { MODS } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/mods.js";
+import { there } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/siblings.js";
+import { shelves } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/shelf.js";
 import { type Box, type Turf, presenceFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/map.js";
 import { movedBox, placed, placesOf, setPlaces, setWalkPaths, turnOf, walksOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js";
 import { solidOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/map.js";
-import { type CampaignMap, MAPS, gameId, mapFlags, readMaps } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/read.js";
+import { type CampaignMap, MAPS, gameId, laidIn, mapFlags, readMaps } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/read.js";
 import { type Gimmicks, checkLit, onParts, onTree, readGimmicks } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/gimmicks.js";
 import { readBegin } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/begin.js";
 import { LEAF_LEAVES, leafLeaves } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/leaf.js";
@@ -247,10 +248,13 @@ export function declareOpened(maps: readonly CampaignMap[]): void {
 
 
 anchoredAtData();
-// (the pickups lie in the maps: made by the pickups submod, laid here by their game names)
-const pickups = readPickups();
-// (and the shelf shops: the game's shopkeeper and goods placed where the scenes lay them, the shops submod's data)
-const shops = readShopsForMaps();
+// (the pickups lie in the maps: made by the pickups submod, laid here by their game names; and the shelf shops: the
+// game's shopkeeper and goods placed where the scenes lay them, the shops submod's data. Each sibling is optional:
+// without it none of its is laid, said once here, and a scene that lays one is refused by name)
+there(MODS.pickups, "laying a pickup in a map");
+there(MODS.shops, "laying a shelf shop in a map");
+there(MODS.items, "placing an item of the campaign's in a map");
+const { pickups, shops } = laidIn();
 const maps = readMaps(pickups, shops);
 declareLeafOut(maps);
 declareOpened(maps);

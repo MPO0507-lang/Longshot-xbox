@@ -13,7 +13,7 @@ its scene `map.glb`, as Blender exports it, format `flame.map/1`: game/mods/camp
 | `src/gimmicks.ts`, `src/chests.ts` | the game's switches and torches telling the campaign they are on (`on`, `lit`), a slingshot shot's target (`shot`), a placement that falls (`falls`): `data/maps/gimmicks.json`; a chest kept opened |
 | `src/rooms.ts`, `src/pieces.ts` | a map's rooms (drawn while Link is near, moved and shown from code or by a flag) and its pieces by a flag |
 | `src/clock.ts` | the day at the player's speed (the setting *Time speed*) |
-| debug page | "Mapmaking toolbox: Maps": each map's teleports and objects, each with Go |
+| debug page | "Maps": each map's teleports and objects, each with Go |
 | export `goTo(map, arrival?)` | Link taken to a map's arrival (true once there): the start's beginning |
 | exports `room(map, name, ask)`, `rooms()` | a room shown, posed or played from another mod; every room as it is now ([docs/map.md](docs/map.md), Rooms) |
 | export `music(file \| null)` | a music in the map's music's place (a minigame's round), `null` the map's own back |
@@ -26,8 +26,25 @@ map). The flags its placements are there by are its own too (`system/campaign-ma
 **Shared code** (`game/campaign-lib/src/maps/`, in the campaign's package, vendored): a map and its scene read (`map.ts`, `glb.ts`, `read.ts`), where
 each map lies in the game (`places.ts`: `setPlaces(placesOf(maps, first))` once read, then `placed`, `originOf`), its
 game name and which map Link is in (`names.ts`). The campaign's NPCs, battles, scenes and minigames import them as
-`@longshot/campaign-lib/maps/<file>` and run them as their own; a mod that does names this submod, the
-data, flags, items and pickups libraries in its dependencies.
+`@longshot/campaign-lib/maps/<file>` and run them as their own; a mod that does names this submod as an optional
+dependency (`"? system/campaign-maps >= 0.1.0"`) and asks for the laid maps through `useMapsLaid` (it answers
+null with no maps mod in the game).
+
+## Works alone / with
+
+Every sibling is optional (`"? <id> >= 0.1.0"` in `mod.toml`): the mod makes and runs its maps without any of them,
+and only what reaches a missing one is off, said once in its log (`<sibling> is not here: <feature> is off`). A scene
+that ASKS for a missing sibling is refused by name as the game starts, never laid with the thing dropped.
+
+| Sibling | What it adds | Without it | Refused without it |
+|---|---|---|---|
+| none (truly alone) | The maps made and run: looks, music, exits and seams, the game's actors placed, rooms, the clock, the debug page | - | - |
+| **flags** | The campaign's flags kept with the playthrough: a chest opened, a switch pressed, a torch lit, an eye hit, a thing struck or gone, an exit's `open`, a placement's `presence` | Every campaign flag reads unset and none is set: nothing stays done (a chest gives again, a placement by a flag is as with the flag unset, an exit that opens on a flag stays shut). Said once: `maps: no flags mod keeps the maps' flags: ...` | - |
+| **pickups** | The campaign's pickups laid where a scene's empty says (`pickup = "<id>"`) | No pickup is read or laid | A scene with an empty `pickup`: `<scene>: lays the pickup <id>: asks for a pickup laid in a map ...: the pickups mod (<id>) is not in this game` |
+| **shops** | The shelf shops laid where a scene's empties say (`shelf = "<shop>"`, `"<shop>/<n>"`) | No shelf is laid | A scene with an empty `shelf` |
+| **items** | The campaign's own items (its tiers) as things a map places: a chest's drop, an item lying there, by the tier's game name | The game's own items only (`Item_Bottle` in a chest needs no mod) | A scene that places a tier's game name (`Item_<the items mod's word>_<Tier>`) as an actor or in a placement's `params` |
+
+The start's file (`data/start`) is read for the map a new game loads; the start mod itself is not reached.
 
 `Longshot.exe mod test game/mods/campaign-maps` runs its tests with the campaign beside it (`test/campaign.ts`); alone (the mod's
 folder out of the campaign), those are skipped and its own run: with no campaign (`test/alone.test.ts`), with small

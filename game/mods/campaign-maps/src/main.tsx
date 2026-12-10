@@ -11,8 +11,7 @@ import { Scroll, Window, mount, useState } from "longshot/ui";
 import { nextFrame } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/frames.js";
 import { loadData } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/load.js";
 import { anchoredAtData, dataDir } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
-import { PICKUPS, readPickups } from "../vendor/@longshot/campaign-lib@0.1.0/dist/pickups/pickup.js";
-import { readShopsForMaps } from "../vendor/@longshot/campaign-lib@0.1.0/dist/shops/shelf.js";
+import { PICKUPS } from "../vendor/@longshot/campaign-lib@0.1.0/dist/pickups/pickup.js";
 import { type Laid, laidOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/laid.js";
 import { readBegin } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/begin.js";
 import { MapsPage } from "./debug.tsx";
@@ -20,7 +19,7 @@ import { startEyes } from "./eyes.ts";
 import { GRIP, startHeave } from "./heave.ts";
 import { type Maps, startMaps } from "./runtime.ts";
 import type { RoomAsk, RoomNow } from "./rooms.ts";
-import { type CampaignMap, loadMaps } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/read.js";
+import { type CampaignMap, laidIn, loadMaps } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/read.js";
 import { startStruck } from "./struck.ts";
 import { startClock } from "./clock.ts";
 import { startGimmicks } from "./gimmicks.ts";
@@ -37,10 +36,9 @@ const ready = new Promise<Maps | null>((r) => (startedMade = r));
 
 const read = await loadData([dataDir(PICKUPS), dataDir("start"), dataDir("shops")]);
 // (the pickups lying in the maps: their copies taken are the game's items the pickups submod made; the shelf shops
-// standing in them, the shops submod's)
-const pickups = readPickups(read);
-// (where they stand only: their offers' tiers were checked by the content stage)
-const shops = readShopsForMaps(read);
+// standing in them, the shops submod's, where they stand only: their offers' tiers were checked by the content stage.
+// Each read when its mod is in the game: the content module said what is off without it)
+const { pickups, shops } = laidIn(read);
 const begin = readBegin(read);
 // (the maps read, laid out and started each in its own frame: together they ran past the 5 ms a callback may, and the
 // look of a map whose start faulted is never drawn)
@@ -126,7 +124,7 @@ export async function laid(): Promise<Laid | null> {
 function Debug() {
   const [open, setOpen] = useState(false);
   return (
-    <Window title="Mapmaking toolbox: Maps" onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>
+    <Window title="Maps" onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>
       {open ? <Scroll><MapsPage ready={() => mapsRun} /></Scroll> : null}
     </Window>
   );
