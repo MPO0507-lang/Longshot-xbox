@@ -1,17 +1,21 @@
 // (shared code of the finale submod, system/campaign-finale: the campaign's tests and a later title screen
 // read the finale with it, docs/modding/mods-together.md#shared-source)
-// The finale structure, "flame.finale/2" (game/mods/campaign-finale/docs/finale.md): the campaign's ending. The campaign flag the
-// credits wait for (`when`: any flag the campaign's story sets at its end), and the credits that roll once it is set:
-// who made the campaign, page by page, in the file's own colours (`style`).
+// The finale structure, "flame.finale/3" (game/mods/campaign-finale/docs/finale.md): the campaign's ending. The flag the credits
+// wait for (`when`: any flag the campaign's story sets at its end, `:id`, or one of the game's own by its name: the
+// game's story reaching a point), and the credits that roll once it is set: who made the campaign, page by page, in the
+// file's own colours (`style`).
 // Version 1 also held one campaign's altar (its map, place, flags, look and lore), which no code read: a version 1
-// file reads still, its `altar.kindled` made `when` and the rest left out (`fromV1`).
+// file reads still, its `altar.kindled` made `when` and the rest left out (`fromV1`). Version 2 named its flags by
+// their ids, the campaign's alone: a version 2 file reads with a ":" before each (`fromV2`).
 
 import files from "../data/files.ts";
 
-import { At, ID, type Json, type Localized, type Versions, assetFiles, dataDir, list, localized, number, object, optional, readFile, text, parsed } from "../data/read.ts";
+import { At, FLAG, ID, type Json, type Localized, type Versions, assetFiles, dataDir, list, localized, number, object, optional, readFile, text, parsed } from "../data/read.ts";
 
-/** A campaign flag's id (no ":"). */
+/** A campaign flag's id (no ":"), as version 2 wrote them. */
 const FLAG_ID = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+/** One of the campaign's own flags (`:id`): what the finale writes. */
+const OWN = /^:[A-Za-z][A-Za-z0-9_]{0,63}$/;
 
 /** A colour: `#rrggbb`, or `#rrggbbaa` with its opacity. */
 const COLOUR = /^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/;
@@ -34,20 +38,21 @@ export const STYLE: CreditsStyle = { title: "#ffb347", line: "#ffffff", box: "#0
 
 export type Finale = {
   readonly id: string;
-  /** The campaign flag the credits wait for: set by the campaign's story at its end. */
+  /** The flag the credits wait for, by its full name: the campaign's (`:AltarKindled`), set by its story at its end, or
+   *  one of the game's own (`Event.Something`), only read: nothing of the game's is written. */
   readonly when: string;
   readonly credits: {
     /** Seconds after `when` is set it starts, and each page's seconds. */
     readonly after: number;
     readonly page: number;
-    /** Set once they have rolled to their end: they roll once. */
+    /** Set once they have rolled to their end: they roll once. A campaign flag (`:id`). */
     readonly seen: string;
     readonly pages: readonly CreditsPage[];
     readonly style: CreditsStyle;
   };
 };
 
-const flag = (v: Json | undefined, at: At): string => text(v, at, { pattern: FLAG_ID });
+const flag = (v: Json | undefined, at: At): string => text(v, at, { pattern: FLAG });
 
 function readPage(v: Json, at: At): CreditsPage {
   const o = object(v, at, ["title", "lines"]);
@@ -71,7 +76,7 @@ function readFinaleObject(o: { readonly [key: string]: Json }, at: At): Finale {
   const credits = {
     after: optional(c, "after", cAt, (x, a2) => number(x, a2, { min: 0, max: 30 })) ?? 1,
     page: optional(c, "page", cAt, (x, a2) => number(x, a2, { min: 1, max: 20 })) ?? 5,
-    seen: flag(c.seen, cAt.field("seen")),
+    seen: text(c.seen, cAt.field("seen"), { pattern: OWN }),
     pages: list(c.pages, cAt.field("pages"), { min: 1, max: 20 }).map((p, i) => readPage(p, cAt.field("pages").index(i))),
     style: optional(c, "style", cAt, readStyle) ?? STYLE,
   };
@@ -88,7 +93,17 @@ function fromV1(o: { readonly [key: string]: Json }): { readonly [key: string]: 
   return kindled === undefined ? rest : { ...rest, when: kindled };
 }
 
-export const FINALE: Versions<Finale> = { structure: "finale", current: 2, migrate: { 1: fromV1 }, read: readFinaleObject };
+/** A version 2 file as version 3: its flags were ids, the campaign's alone: each named with its ":" now (what was no
+ *  id stays none, for the reader to say: `:Ended` was refused, `::Ended` is). */
+function fromV2(o: { readonly [key: string]: Json }): { readonly [key: string]: Json } {
+  const own = (v: Json | undefined): Json | undefined => (typeof v === "string" ? (FLAG_ID.test(v) ? `:${v}` : `::${v}`) : v);
+  const c = o.credits !== null && typeof o.credits === "object" && !Array.isArray(o.credits) ? (o.credits as { readonly [key: string]: Json }) : undefined;
+  const when = own(o.when);
+  const seen = c ? own(c.seen) : undefined;
+  return { ...o, ...(when !== undefined ? { when } : {}), ...(c && seen !== undefined ? { credits: { ...c, seen } } : {}) };
+}
+
+export const FINALE: Versions<Finale> = { structure: "finale", current: 3, migrate: { 1: fromV1, 2: fromV2 }, read: readFinaleObject };
 
 export function readFinaleFile(file: string, value: Json): Finale {
   return readFile(FINALE, file, value);
