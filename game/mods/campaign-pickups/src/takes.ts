@@ -13,14 +13,20 @@ import { rewards } from "longshot/rules";
 
 import { flagsKept, getFlag, setFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import type { Item } from "@longshot/campaign-lib/items/item";
-import { offerItem } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
+import { offerItem, tierGameName } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
 import { type TakenPickup, pickupItem, takenCopied, takenLocation } from "../vendor/@longshot/campaign-lib@0.1.0/dist/pickups/pickup.js";
 
-/** What the game gives at a taken pickup's place now: its copy (the campaign's words), the item itself, or null (the
+/** What the game gives at a taken pickup's place now, by its actor's name (as `rules.rewards` takes it): its copy (the
+ *  campaign's words), the item itself (a tier of the campaign's: the actor the items mod made of it), or null (the
  *  game's own: a file that does not say `gives`). */
 export function giftOf(t: TakenPickup, campaign: readonly Item[] = []): string | null {
   if (t.gives === undefined) return null;
-  return takenCopied(t) ? pickupItem(t) : offerItem(campaign, t.gives);
+  if (takenCopied(t)) return pickupItem(t);
+  for (const it of campaign) {
+    const tier = it.tiers.find((x) => x.id === t.gives);
+    if (tier) return tierGameName(it, tier);
+  }
+  return t.gives;
 }
 
 /** Each taken pickup's gift set as the game's reward for its place. Answers the ids set. */

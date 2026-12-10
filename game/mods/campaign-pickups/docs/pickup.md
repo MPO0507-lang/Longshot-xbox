@@ -87,7 +87,14 @@ What each does:
 - The game's rewards are **one mod's at a time** (the claim `items.rewards`): with another mod holding them (a
   randomizer), the game's own is given there and the log says so (`pickups: <id> keeps the game's own at ...`).
 - Its opened state is the game's own (the chest's flag in the save), as for any chest of the game's.
+- Only a place the save keeps by its id is matched: a chest, a piece of heart, a small key, a collectible. One the game
+  sets back by itself (a pot, grass, a rupee that comes back) is never matched: its `gives` changes nothing.
 - One file a placement: a second file taking the same `placement` is refused by name.
+- **Not yet seen in the game.** The fake game's tests pass, but in a run of Longshot v4.1.0-163 (2026-12-10) two
+  Kokiri Forest chests taken this way still gave the game's own item, and opening them fired no `items.checked`, so
+  `flag` was not set either. Longshot lists both (a reward changing a chest's item, a chest opened firing one check) as
+  not yet confirmed in a run (its `docs/dev/reference/items.md`). Until a Longshot release confirms them, check your
+  chest in the game before you rely on it.
 
 ### Change a game chest's contents, step by step
 

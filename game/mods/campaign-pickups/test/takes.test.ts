@@ -7,7 +7,10 @@
 import type { FakeGame, Tests } from "longshot/testing";
 
 import type { Json } from "@longshot/campaign-lib/data/read";
+import { readItemFile } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/item.js";
 import { checkPickups, pickupItem, readPickupFile, readTakenPickupFile, takenCopied, takenLocation } from "../vendor/@longshot/campaign-lib@0.1.0/dist/pickups/pickup.js";
+
+import { giftOf } from "../src/takes.ts";
 
 import { absent, beside } from "./absent.ts";
 
@@ -98,6 +101,13 @@ export default {
     assert.ok(/pickups\/two\/pickup\.json at takes\.placement: 00a1b2c3d4e5f607 is taken by pickups\/one\/pickup\.json already/.test(said(() => checkPickups([], undefined, [t("one"), t("two")]))));
     assert.ok(/pickups\/bottle\/pickup\.json at flag: the flag "Opened" is pickups\/one\/pickup\.json's too/.test(said(() => checkPickups([lying], undefined, [t("one", { flag: "Opened" })]))));
     assert.ok(/at id: the id "bottle"/.test(said(() => checkPickups([lying], undefined, [t("bottle", { takes: { ...TAKES, placement: BOTTLE } })]))));
+  },
+
+  "takes: a tier of the campaign's given at a game's chest is named by its actor's name, as rules.rewards takes it": (_game: FakeGame, assert) => {
+    const blade = readItemFile("items/blade/item.json", { format: "flame.item/1", id: "blade", kind: "weapon", from: "Weapon_Sword_Kokiri", tiers: [{ id: "blade-1", name: "Blade" }] } as unknown as Json);
+    const gift = giftOf(readTakenPickupFile(FILE, taken({ gives: "blade-1" })), [blade]);
+    assert.ok(/^Weapon_M[0-9a-f]{8}_Blade1$/.test(String(gift)), `the items mod's actor (Weapon_<its word>_Blade1), not its runtime name: ${gift}`);
+    assert.equal(giftOf(readTakenPickupFile(FILE, taken({ gives: "Item_Bomb" })), [blade]), "Item_Bomb", "a game item: its own name");
   },
 
   "the mod alone over the game's chests taken: the outputs hold one copy (our words); the rewards two places; the chest only named nothing": async (game: FakeGame, assert) => {
