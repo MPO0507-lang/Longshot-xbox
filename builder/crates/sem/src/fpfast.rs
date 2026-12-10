@@ -312,13 +312,17 @@ impl std::ops::AddAssign for NativeStats {
 /// function with it inlines no callee without it. What is left: a value LLVM comes to know only after it has lowered
 /// `is.constant`, late in its pipeline.)
 ///
-/// **A function that writes FPCR keeps every check** (it gets the hook alone). To LLVM the host's operation is a pure
-/// function of its operands: of two on the same values, one before an MSR FPCR and one after, it may compute one and
-/// use it for both (the hook's call takes no guest state, so the registers stay the same values across it), though
-/// the flush changed between them. With the check, the flush is the IR's own, read from the FPCR written. The LLVM
-/// writer makes the function that calls the hook noinline, so the call is never in a function whose checks are gone;
-/// across a call of such a function the caller's registers go through the context and are read again, other values.
-/// (The game's whole lift has 7 FPCR writes.)
+/// **A function that writes FPCR runs every float operation with a fast path through its exact helper** (and gets
+/// the hook): each [`Op::Checked`] of it, of every kind, has a slow condition that is always true. To LLVM the host's
+/// operation is a pure function of its operands: of two on the same values, one before an MSR FPCR and one after, it
+/// may compute one and use it for both (the hook's call takes no guest state, so the registers stay the same values
+/// across it), though the flush changed between them. Keeping the check is not enough: it tests the host's result, and
+/// the smallest normal halved under FTZ is a zero, neither a NaN nor a subnormal, which LLVM may use again after a
+/// write that clears FZ. The helper is not inlined and takes the FPCR of its own side of the write, so the two calls
+/// are two computations, each under the flush of its FPCR; [`nan_mid`] gives such a function no middle path, which
+/// would be the host's operation inline again. The LLVM writer makes the function that calls the hook noinline, so the
+/// call is never in a function whose checks are gone; across a call of such a function the caller's registers go
+/// through the context and are read again, other values. (The game's whole lift has 7 FPCR writes.)
 pub fn native(f: &mut Function) -> NativeStats {
     let writes_fpcr = f.blocks().any(|(_, b)| b.insts.iter().any(|&v| matches!(f.inst(v).op, Op::Set(Loc::Fpcr, _))));
     let plain: std::collections::HashSet<HelperId> = f
@@ -332,6 +336,13 @@ pub fn native(f: &mut Function) -> NativeStats {
         let insts = f.block(b).insts.clone();
         let mut kept = Vec::with_capacity(insts.len());
         for v in insts {
+            if writes_fpcr && matches!(f.inst(v).op, Op::Checked { .. }) {
+                let always = f.detached(Op::Const { ty: Type::I1, value: 1 });
+                kept.push(always);
+                if let Op::Checked { slow, .. } = f.op_mut(v) {
+                    *slow = always;
+                }
+            }
             if let Op::Checked { slow, helper, .. } = f.inst(v).op
                 && plain.contains(&helper)
             {
@@ -390,9 +401,15 @@ pub fn nan_mid_broken(f: &mut Function) -> NanMidStats {
 }
 
 fn give_mid(f: &mut Function, broken: bool) -> NanMidStats {
+    // (a function [`native`] gave the hook: its operations are their exact helpers alone, see there)
+    let hooked = f.blocks().any(|(_, b)| {
+        b.insts.iter().any(
+            |&v| matches!(&f.inst(v).op, Op::HostCall { callee: mir::Callee::Named(n), .. } if n == NATIVE_FPCR_HOOK),
+        )
+    });
     let found: Vec<(HelperId, Fast)> = f
         .helpers()
-        .filter(|(_, h)| h.mid.is_none())
+        .filter(|(_, h)| !hooked && h.mid.is_none())
         .filter_map(|(id, h)| MID_KINDS.iter().find(|k| k.helper_name(&h.params) == h.name).map(|&k| (id, k)))
         .collect();
     for (id, kind) in found {
@@ -582,8 +599,8 @@ mod tests {
                 assert_eq!(test, was, "{after}");
             }
         }
-        // (the same with an FPCR write, and comparisons on both sides of it: every check kept, so that the flush is
-        // the IR's own on each side, and the hook right after the write, given the value written)
+        // (the same with an FPCR write, and comparisons on both sides of it: every operation its exact helper, so that
+        // the flush is the IR's own on each side, and the hook right after the write, given the value written)
         words.insert(0, 0x1e20_2028); // fcmp s1, #0.0
         words.push(0xd51b_4400); // msr fpcr, x0
         words.push(0x1e20_2028); // fcmp s1, #0.0
@@ -597,6 +614,14 @@ mod tests {
         f.verify().unwrap();
         assert_eq!(checks(&f), before);
         let insts = f.block(f.start).insts.clone();
+        for &v in &insts {
+            if let Op::Checked { slow, .. } = f.inst(v).op {
+                assert_eq!(f.inst(slow).op, Op::Const { ty: Type::I1, value: 1 }, "{v:?} has a fast path:\n{f}");
+            }
+        }
+        // (and no middle path, the host's operation inline again)
+        assert_eq!(nan_mid(&mut f), NanMidStats { checks: before, mid: 0 });
+        f.verify().unwrap();
         let at = insts.iter().position(|&v| matches!(f.inst(v).op, Op::Set(Loc::Fpcr, _))).expect("the write");
         let Op::Set(Loc::Fpcr, written) = f.inst(insts[at]).op else { unreachable!() };
         assert_eq!(

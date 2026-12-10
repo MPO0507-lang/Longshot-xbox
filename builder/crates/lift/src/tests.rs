@@ -1104,11 +1104,19 @@ int main(void) {
 "#;
 
 /// The x86-64 levels this CPU runs, lowest first: the baseline always, v2 and v3 where the CPU has every feature LLVM
-/// gives the level (LAHF/SAHF aside, which std does not detect: every CPU with the rest of v2 has it).
+/// gives the level (LAHF/SAHF, which std does not detect, read from CPUID: leaf 0x8000_0001, ECX bit 0).
 #[cfg(target_arch = "x86_64")]
 fn host_levels() -> Vec<&'static str> {
     use std::arch::is_x86_feature_detected as has;
-    let v2 = has!("cmpxchg16b") && has!("popcnt") && has!("sse3") && has!("ssse3") && has!("sse4.1") && has!("sse4.2");
+    use std::arch::x86_64::__cpuid;
+    let lahf_sahf = __cpuid(0x8000_0000).eax >= 0x8000_0001 && __cpuid(0x8000_0001).ecx & 1 != 0;
+    let v2 = lahf_sahf
+        && has!("cmpxchg16b")
+        && has!("popcnt")
+        && has!("sse3")
+        && has!("ssse3")
+        && has!("sse4.1")
+        && has!("sse4.2");
     let v3 = v2
         && has!("avx")
         && has!("avx2")
@@ -1249,10 +1257,11 @@ fn fp_native_comparisons_and_to_int_match_exact_under_both_fz() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// ---- a native comparison on each side of an MSR FPCR sees the flush of its own side, compiled at -O2 ----
+// ---- a native operation on each side of an MSR FPCR sees the flush of its own side, compiled at -O2 ----
 
-/// The C harness of [`a_comparison_after_an_fpcr_write_is_not_the_one_before_it`]: the hook as the host's
-/// (host/hos_thread.c), and each function run with a positive subnormal in s1, FZ clear, and FZ in x2.
+/// The C harness of [`an_operation_after_an_fpcr_write_is_not_the_one_before_it`]: the hook as the host's
+/// (host/hos_thread.c), and each comparing function run with a positive subnormal in s1, FZ clear, and FZ in x2; the
+/// multiplying one with FZ set and 0 in x2.
 const FPCR_WRITE_HARNESS: &str = r#"
 #include <stdint.h>
 #include <stdio.h>
@@ -1271,7 +1280,7 @@ void a64_fpn_mxcsr(uint64_t fpcr) {
     unsigned m = _mm_getcsr();
     _mm_setcsr((fpcr >> 24 & 1) ? (m | 0x8040u) : (m & ~0x8040u));
 }
-void in_block(Ctx *); void f_80000000(Ctx *);
+void in_block(Ctx *); void f_80000000(Ctx *); void arith_in_block(Ctx *);
 int main(void) {
     static void (*const fns[])(Ctx *) = {in_block, f_80000000};
     static const char *const names[] = {"in one block", "in a function called between them"};
@@ -1289,12 +1298,23 @@ int main(void) {
             bad = 1;
         }
     }
+    /* (the smallest normal halved under FZ, then again with FZ cleared between the two: flushed, then a subnormal) */
+    Ctx c; memset(&c, 0, sizeof c);
+    c.v[1][0] = 0x00800000u; c.v[2][0] = 0x3f000000u; c.fpcr = 1ULL << 24;
+    a64_fpn_mxcsr(c.fpcr);
+    arith_in_block(&c);
+    _mm_setcsr(saved);
+    if (c.v[3][0] != 0 || c.v[4][0] != 0x00400000u || c.fpcr != 0) {
+        printf("FAIL the write between two fmul: before %llx (0), after %llx (400000)\n",
+               (unsigned long long)c.v[3][0], (unsigned long long)c.v[4][0]);
+        bad = 1;
+    }
     return bad;
 }
 "#;
 
 #[test]
-fn a_comparison_after_an_fpcr_write_is_not_the_one_before_it() {
+fn an_operation_after_an_fpcr_write_is_not_the_one_before_it() {
     const FCMP_S1_0: u32 = 0x1e20_2028; // fcmp s1, #0.0
     const CSET_W1_GT: u32 = 0x1a9f_d7e1; // cset w1, gt
     const CSET_W3_EQ: u32 = 0x1a9f_17e3; // cset w3, eq
@@ -1302,9 +1322,17 @@ fn a_comparison_after_an_fpcr_write_is_not_the_one_before_it() {
     assert_eq!(sem::NATIVE_FPCR_HOOK, llvm::FP_ENV_HOOK);
     let opts = llvm::Options { polls: false, mark_bitmap: false, dirty_pages: 4096, ..llvm::Options::default() };
     let mut m = llvm::Module::new(opts);
-    // (the write between the two comparisons, in their block: the function keeps its checks)
+    // (the write between the two comparisons, in their block: the function's operations are their exact helpers)
     let mut f = straight(&[FCMP_S1_0, CSET_W1_GT, MSR_FPCR_X2, FCMP_S1_0, CSET_W3_EQ], BASE + 0x100).unwrap();
     f.set_symbol("in_block".to_string());
+    assert_eq!(sem::native(&mut f), sem::NativeStats { plain: 0, fpcr_writes: 1 });
+    passes::simplify(&mut f);
+    f.verify().unwrap();
+    m.add(&f, llvm::Runs::default());
+    // (the same of an arithmetic operation, whose host result FTZ flushes: both of the same operands, FZ set before
+    // the write (the harness) and cleared by it)
+    let mut f = straight(&[0x1e22_0823, MSR_FPCR_X2, 0x1e22_0824], BASE + 0x200).unwrap(); // fmul s3 / s4, s1, s2
+    f.set_symbol("arith_in_block".to_string());
     assert_eq!(sem::native(&mut f), sem::NativeStats { plain: 0, fpcr_writes: 1 });
     passes::simplify(&mut f);
     f.verify().unwrap();

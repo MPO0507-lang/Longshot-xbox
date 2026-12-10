@@ -702,9 +702,10 @@ from the host: every MSR FPCR is followed by a call of
 `a64_fpn_mxcsr` with the value written (`host/hos_thread.c`), which gives the thread's MXCSR FTZ and DAZ as FPCR has
 FZ, and a guest thread's start and a fiber's do the same with the FPCR they start with; a guest longjmp, which restores
 no FPCR, comes back under the MXCSR its setjmp saved with the flush of the FPCR it has then (`host/hos_setjmp.c`). A
-function that writes FPCR keeps every check, and is compiled `noinline`: to LLVM the host's operation is a pure
-function of its operands, so of two on the same values, one on each side of the write, it could compute one for both;
-with the check each reads the flush from FPCR itself (the game has 7 such writes). On Linux a thread made by
+function that writes FPCR runs every float operation with a fast path through its exact helper, and is compiled
+`noinline`: to LLVM the host's operation is a pure function of its operands, so of two on the same values, one on each
+side of the write, it could compute one for both (and a check of the result would not catch it: a result FTZ flushed
+is a zero); each helper's call reads the flush from the FPCR of its own side (the game has 7 such writes). On Linux a thread made by
 `pthread_create` would inherit its maker's MXCSR: the `CreateThread` shim starts each at the default (`0x1F80`), as
 Windows does, so a thread whose FPCR.FZ is 0 never flushes. Host threads made with `std::thread` or Rust's threads
 still inherit their maker's; they run host code only. x86 flushes under FTZ and DAZ as the model does (a
