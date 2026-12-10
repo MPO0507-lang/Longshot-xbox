@@ -5,7 +5,7 @@
 // of the campaign's from the game's and match it to the map Link is in.
 
 import { word } from "../data/names.ts";
-import { memberAt, placeOf } from "./places.ts";
+import { gameId, memberAt, placeOf } from "./places.ts";
 import type { CampaignMap } from "./read.ts";
 import { MODS } from "../data/mods.ts";
 
@@ -15,6 +15,11 @@ export const MAPS_MOD = MODS.maps;
 
 /** A campaign map's name in the game: its group's, when it is joined to others (places.ts). */
 export const mapGameName = (id: string): string => `${word(MAPS_MOD)}_${placeOf(id).game}`;
+
+/** The game's name of a campaign map that is its group's first (or joined to none): the maps' rule with no place read
+ *  (`mapGameName` asks the places, which only a mod that read the maps has). The start's map is always its group's
+ *  first: the maps mod lays that group out from it. */
+export const firstMapGameName = (id: string): string => `${word(MAPS_MOD)}_${gameId(id)}`;
 
 /** The campaign map Link is in: the one of the game map `map` (`state().map`) whose ground holds `at`, its group's
  *  first where none does or `at` is not known; undefined in a map of the game's own. */
