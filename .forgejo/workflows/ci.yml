@@ -1174,33 +1174,31 @@ jobs:
           pattern: run-all-times-part-*
           path: ${{ runner.temp }}/parts
           merge-multiple: true
-      # (the parts there are: a part missing or unreadable is left out, the checks it ran keep their older times in
-      # the next runs (run_all.py's split). None at all: nothing is kept, and the job passes, a missing part's upload is
-      # no failure of the run)
+      # (the older timings the parts' times go over: a check whose part's upload never arrived keeps its older time, so
+      # the next split and Quick's --budget still know it. The newest saved, else the committed file)
+      - name: Restore the older timings
+        uses: https://github.com/actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/older-times
+          key: run-all-times-${{ github.run_id }}-older
+          restore-keys: run-all-times-
+      - name: Check out the merge script and the committed timings
+        uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/ci_merge_times.py
+            tests/run_all_times.json
+          sparse-checkout-cone-mode: false
+      # (scripts/ci_merge_times.py: the parts' times over the older ones; a part missing or unreadable is left out. None
+      # at all: nothing is kept, and the job passes: a lost upload is no failure of the run)
       - name: Put together
         id: merge
         run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/parts" "$RUNNER_TEMP/run-all-times"
-          python3 -I - "$RUNNER_TEMP/parts" "$RUNNER_TEMP/run-all-times/run-all-times.json" "$GITHUB_OUTPUT" <<'EOF'
-          import json, pathlib, sys
-          merged = {}
-          for part in sorted(pathlib.Path(sys.argv[1]).glob("*.json")):
-              try:
-                  times_of = json.loads(part.read_text(encoding="utf-8"))
-              except (OSError, UnicodeDecodeError, ValueError) as e:
-                  print("::warning::%s left out: %s" % (part.name, e))
-                  continue
-              for os_name, times in times_of.items():
-                  merged.setdefault(os_name, {}).update(times)
-          if not merged:
-              print("::warning::no part's timings: nothing saved")
-              sys.exit(0)
-          pathlib.Path(sys.argv[2]).write_text(json.dumps(merged, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-          print("timings of %s" % ", ".join("%d checks (%s)" % (len(t), o) for o, t in sorted(merged.items())))
-          with open(sys.argv[3], "a", encoding="utf-8") as out:
-              out.write("merged=true\n")
-          EOF
+          older="$RUNNER_TEMP/older-times/run-all-times.json"
+          [ -f "$older" ] || older=tests/run_all_times.json
+          python3 -I scripts/ci_merge_times.py --older "$older" --parts "$RUNNER_TEMP/parts" \
+            --out "$RUNNER_TEMP/run-all-times/run-all-times.json" --github-output "$GITHUB_OUTPUT"
       - name: Save the timings
         if: needs.plan.outputs.save == 'true' && steps.merge.outputs.merged == 'true'
         uses: https://github.com/actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
