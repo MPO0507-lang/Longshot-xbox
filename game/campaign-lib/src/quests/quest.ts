@@ -96,7 +96,13 @@ function readLog(v: Json, at: At): Log {
 function readStep(v: Json, at: At): Step {
   const o = object(v, at, ["id", "npc", "needs", "takes", "past", "sets", "gives", "hands", "log"]);
   const npc = o.npc === undefined ? null : text(o.npc, at.field("npc"));
-  if (npc !== null && !ID.test(npc) && !GAME_NAME.test(npc)) at.field("npc").fail(`"${npc}" is neither an NPC of the campaign's nor a character of the game's`);
+  // (a step is done in its NPC's talk, which the dialogs mod gives an NPC of data/npcs: a character of the game's named
+  // here would have no talk of ours, and its quest would wait on it in silence. It is taken by an npc.json of its own
+  // (`takes`), which changes nothing of it by itself, and named by that file's id)
+  if (npc !== null && !ID.test(npc) && GAME_NAME.test(npc)) {
+    at.field("npc").fail(`"${npc}" is a character of the game's: a step is done in the talk of an NPC of data/npcs. Take it with an npc.json of its own ("takes": { "actor": "${npc}", "map", "placement" }: it stays the game's but for what that file states) and name that NPC's id here`);
+  }
+  if (npc !== null && !ID.test(npc)) at.field("npc").fail(`"${npc}" is not an NPC's id (lower-case words joined by "-")`);
   const takes = optional(o, "takes", at, (x, a) => {
     if (typeof x !== "boolean") a.fail("wants true or false");
     return x as boolean;
