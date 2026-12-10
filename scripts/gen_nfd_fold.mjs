@@ -1,6 +1,6 @@
 // Writes game/crates/api/src/services/nfd_fold.rs: the folding the UI kit's search (`folded` in game/modapi/ui/kit.tsx)
 // makes of each character (NFD, combining accents U+0300 to U+036F dropped), as a table the game's own search
-// (modsHost.find) reads, so both find the same. Node's String.prototype.normalize is the kit's own call, and the
+// (modsHost.find) reads, with the marks' canonical order NFD sorts by, so both find the same. Node's String.prototype.normalize is the kit's own call, and the
 // project's node (mise.toml) carries the same Unicode version as the game's QuickJS-ng (third_party/quickjs-ng): when
 // either moves to a new Unicode, run this again with the matching node.
 // Run: node scripts/gen_nfd_fold.mjs > game/crates/api/src/services/nfd_fold.rs
@@ -11,11 +11,44 @@ for (let cp = 0x80; cp < 0x110000; cp++) {
     continue;
   }
   const c = String.fromCodePoint(cp);
-  const out = c.normalize("NFD").replace(/[̀-ͯ]/g, "");
-  if (out !== c) {
+  // (only what NFD changes: a lone U+0300..U+036F stays in the text until the marks are in order, as U+034F, of
+  // class 0, stops a reordering)
+  const nfd = c.normalize("NFD");
+  const out = nfd.replace(/[\u0300-\u036f]/g, "");
+  if (nfd !== c && out !== c) {
     rows.push([cp, out]);
   }
 }
+// The combining marks' canonical order, which NFD sorts each run of marks by: node gives no combining class, so each
+// mark's rank comes from normalize itself (a pair of marks is swapped exactly when the first's class is the higher),
+// ranked 1 up in the classes' order. A mark is one that reorders against U+0345 (class 240, the highest) or U+0334
+// (class 1, the lowest).
+const marks = [];
+for (let cp = 0x80; cp < 0x110000; cp++) {
+  if (cp >= 0xd800 && cp <= 0xdfff) {
+    continue;
+  }
+  const m = String.fromCodePoint(cp);
+  if (m.normalize("NFD") !== m) {
+    continue;
+  }
+  if (m === "\u0345" || m === "\u0334" || ("\u0345" + m).normalize("NFD") === m + "\u0345"
+    || (m + "\u0334").normalize("NFD") === "\u0334" + m) {
+    marks.push(m);
+  }
+}
+const order = (a, b) =>
+  a === b ? 0 : (a + b).normalize("NFD") === b + a ? 1 : (b + a).normalize("NFD") === a + b ? -1 : 0;
+marks.sort(order);
+const ranks = [];
+let rank = 1;
+marks.forEach((m, i) => {
+  if (i > 0 && order(marks[i - 1], m) !== 0) {
+    rank++;
+  }
+  ranks.push([m.codePointAt(0), rank]);
+});
+ranks.sort((a, b) => a[0] - b[0]);
 const esc = (s) =>
   [...s].map((ch) => {
     const n = ch.codePointAt(0);
@@ -27,6 +60,10 @@ const lines = [
   "// `folded`. Do not edit: run the generator again (scripts/gen_nfd_fold.mjs).",
   `pub(super) static NFD_FOLD: [(u32, &str); ${rows.length}] = [`,
   ...rows.map(([cp, out]) => `    (0x${cp.toString(16)}, "${esc(out)}"),`),
+  "];",
+  "// Each combining mark's rank in canonical order (its combining class's place among the classes), by code point.",
+  `pub(super) static NFD_MARK_RANK: [(u32, u8); ${ranks.length}] = [`,
+  ...ranks.map(([cp, r]) => `    (0x${cp.toString(16)}, ${r}),`),
   "];",
 ];
 process.stdout.write(lines.join("\n") + "\n");

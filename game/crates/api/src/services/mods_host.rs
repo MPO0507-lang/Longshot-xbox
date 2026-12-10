@@ -196,23 +196,39 @@ pub fn folded(text: &str) -> String {
     if low.is_ascii() {
         return low;
     }
-    let mut out = String::with_capacity(low.len());
+    use super::nfd_fold::{NFD_FOLD, NFD_MARK_RANK};
+    // (each character decomposed; the table's own have their U+0300..U+036F off already, marks that never stop a
+    // reordering, while the text's own stay until the marks are in order: U+034F, of class 0, stops one)
+    let mut chars = Vec::with_capacity(low.len());
     for c in low.chars() {
         let n = u32::from(c);
         if (0xac00..=0xd7a3).contains(&n) {
             // (a Hangul syllable: its jamo, by Unicode's formula, as NFD makes them)
             let s = n - 0xac00;
-            out.extend([0x1100 + s / 588, 0x1161 + (s % 588) / 28].into_iter().filter_map(char::from_u32));
+            chars.extend([0x1100 + s / 588, 0x1161 + (s % 588) / 28].into_iter().filter_map(char::from_u32));
             if s % 28 != 0 {
-                out.extend(char::from_u32(0x11a7 + s % 28));
+                chars.extend(char::from_u32(0x11a7 + s % 28));
             }
-        } else if (0x300..=0x36f).contains(&n) {
-        } else if let Ok(i) = super::nfd_fold::NFD_FOLD.binary_search_by_key(&n, |e| e.0) {
-            out.push_str(super::nfd_fold::NFD_FOLD[i].1);
+        } else if let Ok(i) = NFD_FOLD.binary_search_by_key(&n, |e| e.0) {
+            chars.extend(NFD_FOLD[i].1.chars());
         } else {
-            out.push(c);
+            chars.push(c);
         }
     }
+    // (NFD's canonical order: each run of combining marks sorted, stably, by its class, so marks typed in either
+    // order fold alike, as the kit's `normalize("NFD")` makes them)
+    let rank = |c: char| NFD_MARK_RANK.binary_search_by_key(&u32::from(c), |e| e.0).map_or(0, |i| NFD_MARK_RANK[i].1);
+    let mut start = 0;
+    while start < chars.len() {
+        if rank(chars[start]) == 0 {
+            start += 1;
+            continue;
+        }
+        let end = chars[start..].iter().position(|&c| rank(c) == 0).map_or(chars.len(), |p| start + p);
+        chars[start..end].sort_by_key(|&c| rank(c));
+        start = end;
+    }
+    let out: String = chars.into_iter().filter(|&c| !(0x300..=0x36f).contains(&u32::from(c))).collect();
     out.chars().fold(String::with_capacity(out.len()), |mut o, c| {
         match c {
             'ł' => o.push('l'),
@@ -918,6 +934,17 @@ mod tests {
             folded("\u{16d68}"),
             "\u{16d67}\u{16d67}",
             "a Unicode 17 letter, as the game's QuickJS-ng decomposes it"
+        );
+        // (marks in either order fold alike: NFD sorts a run of marks by class, as the kit's normalize does)
+        assert_eq!(folded("a\u{323}\u{302}"), "a", "ậ, its marks one way");
+        assert_eq!(folded("a\u{302}\u{323}"), "a", "ậ, its marks the other way");
+        assert_eq!(folded("\u{5d0}\u{591}\u{5b0}"), "\u{5d0}\u{5b0}\u{591}", "kept marks, class 220 typed first");
+        assert_eq!(folded("\u{5d0}\u{5b0}\u{591}"), "\u{5d0}\u{5b0}\u{591}", "kept marks, class 10 typed first");
+        assert_eq!(folded("ậ\u{591}\u{5b0}"), "a\u{5b0}\u{591}", "kept marks after a decomposed letter");
+        assert_eq!(
+            folded("\u{5d0}\u{591}\u{34f}\u{5b0}"),
+            "\u{5d0}\u{591}\u{5b0}",
+            "U+034F stops the reordering, then goes"
         );
         assert_eq!(folded("Άλφα ΏΡΑ"), "αλφα ωρα", "Greek");
         assert_eq!(folded("Ёлка й"), "елка и", "Cyrillic");
