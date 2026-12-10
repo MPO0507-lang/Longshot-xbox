@@ -2,8 +2,10 @@ import { FLAG, GAME_NAME, ID, list, localized, number, object, optional, readFil
 import { itemName, readGift } from "../items/gift.js";
 export { itemName, readGift };
 const GAME_FLAG = /^[A-Za-z][A-Za-z0-9_.]{0,63}$/;
+const MAP = /^([a-z][a-z0-9]*(-[a-z0-9]+)*|[A-Z][A-Za-z0-9]*(_[A-Za-z0-9]+)*)$/;
 function readNeeds(v, at) {
-    const o = object(v, at, ["flags", "items", "rupees", "brought"]);
+    const o = object(v, at, ["map", "flags", "items", "rupees", "brought"]);
+    const map = optional(o, "map", at, (x, a) => text(x, a, { pattern: MAP, max: 64 }));
     const items = {};
     if (o.items !== undefined) {
         const ia = at.field("items");
@@ -12,6 +14,7 @@ function readNeeds(v, at) {
             items[itemName(k, ia)] = number(n, ia.field(k), { min: 1, max: 999, whole: true });
     }
     return {
+        ...(map !== undefined ? { map } : {}),
         flags: (optional(o, "flags", at, (x, a) => list(x, a, { max: 16 })) ?? []).map((f, i) => text(f, at.field("flags").index(i), { pattern: FLAG })),
         items,
         rupees: optional(o, "rupees", at, (x, a) => number(x, a, { min: 1, max: 999, whole: true })) ?? 0,
@@ -47,8 +50,8 @@ function readStep(v, at) {
         hands: (optional(o, "hands", at, (x, a) => list(x, a, { min: 1, max: 4 })) ?? []).map((c, i) => text(c, at.field("hands").index(i), { pattern: ID, max: 24 })),
         ...(o.log !== undefined ? { log: readLog(o.log, at.field("log")) } : {}),
     };
-    if (npc === null && !step.needs.flags.length && !Object.keys(step.needs.items).length && !step.needs.rupees && !step.needs.brought.length) {
-        at.fail("a step with no npc is done by itself once what it needs is there: it wants needs (a flag, an item)");
+    if (npc === null && step.needs.map === undefined && !step.needs.flags.length && !Object.keys(step.needs.items).length && !step.needs.rupees && !step.needs.brought.length) {
+        at.fail("a step with no npc is done by itself once what it needs is there: it wants needs (a map reached, a flag, an item)");
     }
     if (npc === null && step.past.length)
         at.field("past").fail("a step with no npc is done by itself: it has no talk to go past");
@@ -103,7 +106,7 @@ function fromV1(o) {
     });
     return { ...o, steps };
 }
-export const QUEST = { structure: "quest", current: 5, migrate: { 1: fromV1, 2: (o) => o, 3: (o) => o, 4: (o) => o }, read: readQuest };
+export const QUEST = { structure: "quest", current: 6, migrate: { 1: fromV1, 2: (o) => o, 3: (o) => o, 4: (o) => o, 5: (o) => o }, read: readQuest };
 export function readQuestFile(file, value) {
     return readFile(QUEST, file, value);
 }

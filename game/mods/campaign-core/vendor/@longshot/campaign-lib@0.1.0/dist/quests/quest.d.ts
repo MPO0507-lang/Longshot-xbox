@@ -1,9 +1,11 @@
 import { type Json, type Localized, type Versions } from "../data/read.js";
 import { type Gift, itemName, readGift } from "../items/gift.js";
 export { type Gift, itemName, readGift };
-/** What a step asks for: flags set, items held (the game's by name, a campaign tier by id), rupees, and carriables
- *  brought (each put down by the step's NPC while the step is next: carriable.md). */
+/** What a step asks for: flags set, items held (the game's by name, a campaign tier by id), rupees, carriables
+ *  brought (each put down by the step's NPC while the step is next: carriable.md), and the map Link is in (`map`: one
+ *  of the game's by its name, or the campaign's by its id). */
 export type Needs = {
+    readonly map?: string;
     readonly flags: readonly string[];
     readonly items: {
         readonly [item: string]: number;
@@ -50,7 +52,7 @@ export type Quest = {
     readonly writesGameFlags: readonly string[];
 };
 /** Version 3 added the quest's `kind` and its steps' `log` (the game's quest log), version 4 a step's `past`, version 5
- *  the quest's `writesGameFlags` (a step's `sets` on the game's own flags, opt-in), all optional: a file of versions 2
- *  to 4 is one of version 5 as it is. */
+ *  the quest's `writesGameFlags` (a step's `sets` on the game's own flags, opt-in), version 6 a step's `needs.map` (a
+ *  map reached), all optional: a file of versions 2 to 5 is one of version 6 as it is. */
 export declare const QUEST: Versions<Quest>;
 export declare function readQuestFile(file: string, value: Json): Quest;
