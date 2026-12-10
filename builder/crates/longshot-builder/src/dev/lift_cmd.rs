@@ -170,17 +170,22 @@ pub fn run(args: &[String]) -> ExitCode {
 /// ([`build_core::lock::WorkLock`]; another build there: refused). Only a work folder's gen/ (the one `dev compile --work`
 /// reads): a lift into another folder holds no one off. A lift whose image is not there answers so first, with no lift
 /// run and no folder or lock made; the lift checks the image again under the lock. A gen/ named through a file is
-/// refused at once (bad_data). No lock where the lock's file can't be made (a folder this user may not write: no build
+/// refused at once (gen_not_a_folder). No lock where the lock's file can't be made (a folder this user may not write: no build
 /// can hold it either).
 fn lift(o: &LiftOptions, r: &Reporter) -> build_core::Result<()> {
     whole::image_there(&o.image)?;
     // (the path as the system takes it: made absolute, which on Windows also takes `..` off by name; trailing separators
     // and `.` off, so that a gen/ that is a file is seen as one; on Linux `..` kept, as it goes through what is before it)
     let named: std::path::PathBuf = std::path::absolute(&o.gen_dir).unwrap_or(o.gen_dir.clone()).components().collect();
-    if let Some(file) = named.ancestors().find(|a| a.exists() && !a.is_dir()) {
-        return Err(build_core::Error::format(
-            "the lift's gen/ folder",
-            format!("{} runs through {}, a file, not a folder", o.gen_dir.display(), file.display()),
+    // (one look at each: a folder renamed meanwhile is not taken for a file)
+    if let Some(file) = named.ancestors().find(|a| std::fs::metadata(a).is_ok_and(|m| !m.is_dir())) {
+        return Err(build_core::Error::player(
+            "gen_not_a_folder",
+            format!(
+                "The lift's gen/ folder {} runs through {}, a file, not a folder.",
+                o.gen_dir.display(),
+                file.display()
+            ),
         ));
     }
     let _lock = match work_of(&o.gen_dir).map(|w| build_core::lock::WorkLock::take(&w)) {
@@ -264,8 +269,12 @@ mod tests {
         assert_eq!(busy, ("work_folder_busy", "work_folder_busy"), "a build holds the folder");
         assert!(!made, "nothing written while refused");
         assert_ne!(elsewhere, "work_folder_busy", "a lift into gen-a/ is no work folder's: not held off");
-        assert_eq!(through, if cfg!(windows) { "work_folder_busy" } else { "bad_data" }, "a gen/ through a file");
-        assert_eq!(filed, "bad_data", "a gen/ that is a file: refused at once");
+        assert_eq!(
+            through,
+            if cfg!(windows) { "work_folder_busy" } else { "gen_not_a_folder" },
+            "a gen/ through a file"
+        );
+        assert_eq!(filed, "gen_not_a_folder", "a gen/ that is a file: refused before the image is read");
         assert_ne!(free, "work_folder_busy", "the folder free: the lift itself");
         assert_eq!(missing, "image_missing", "no image folder: the lift's own answer");
         assert!(!typo_made, "and no folder made for it");
