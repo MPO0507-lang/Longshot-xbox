@@ -2,6 +2,7 @@ import files from "../data/files.js";
 import { At, GAME_NAME, ID, assetFiles, boxed, dataDir, list, localized, number, object, optional, readFile, text, parsed } from "../data/read.js";
 import { gameId, wordOf } from "../items/catalog.js";
 import { MODS } from "../data/mods.js";
+import { wants } from "../data/siblings.js";
 const GAME_MAP = /^[A-Z][A-Za-z0-9_]{0,62}$/;
 function readAt(v, at) {
     const o = object(v, at, ["map", "position", "age"]);
@@ -60,6 +61,8 @@ export function checkPickups(all, tiers) {
             new At(file).field("flag").fail(`the flag "${p.flag}" is ${flags.get(p.flag)}'s too`);
         ids.set(p.id, file);
         flags.set(p.flag, file);
+        if (/^[a-z]/.test(p.gives))
+            wants(new At(file).field("gives"), MODS.items, `the tier "${p.gives}" (a pickup of one of the game's own items, Item_Bottle, needs no items mod)`);
         if (tiers && /^[a-z]/.test(p.gives) && !tiers.has(p.gives))
             new At(file).field("gives").fail(`"${p.gives}" is no tier of the campaign's items (the game's items are named as the game names them: Item_Bottle)`);
     }
