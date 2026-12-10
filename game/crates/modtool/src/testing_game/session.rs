@@ -173,7 +173,9 @@ fn system_dir(name: &str) -> Option<PathBuf> {
 /// those depend on, each after the ones it depends on (the order they start in, as the resolver orders the game's).
 fn systems_of(manifest: &ModManifest) -> Vec<SystemMod> {
     let mut out: Vec<SystemMod> = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
+    // (the tested mod is not among them: a system mod that names it back, optional or unordered, does not bring a
+    // second copy of it from the build's own)
+    let mut seen: Vec<String> = vec![manifest.id.clone()];
     let deps = manifest.dependencies.iter().map(|d| d.id.as_str());
     let reads = manifest.reads.iter().filter_map(|r| r.split_once(':').map(|(m, _)| m));
     for id in deps.chain(reads) {
@@ -671,11 +673,18 @@ impl Session {
                 .collect()
         };
         for (id, root, m, settings) in starts {
+            // (one that runs already keeps running: the tested mod's start again, after `game.fresh()` or a hot
+            // reload, does not run a second copy of it beside the first)
+            if self.services.runs(&id) {
+                continue;
+            }
             let names: Vec<String> = m.all_permissions().map(|(p, _)| p.to_string()).collect();
             let list = serde_json::to_string(&names).unwrap_or_else(|_| "[]".into());
             let grants: Grants = m.all_permissions().map(|(p, _)| p.clone()).collect();
             self.services.perms.get_mut().listed(id.as_str(), Some(list.as_str()), true);
             self.services.set_mod_root(&id, Some(root.clone()));
+            // (its manifest before its content stage, as the loader has it: its content module reads its settings)
+            self.services.set_manifest(&id, Some(Arc::clone(&m)));
             if let Some(folder) = &m.anchor {
                 // (a campaign's system: anchored at the campaign, the tested mod or one added, as the loader anchors
                 // it at the campaign that names it)
@@ -689,7 +698,9 @@ impl Session {
             if let Some(module) = m.content.clone() {
                 self.services.perms.get_mut().started(id.as_str(), grants.clone());
                 let lang = m.default_language.clone().unwrap_or_default();
-                let saved = grants.holds(api::bindings::Permission::SaveFlags);
+                // (a system mod's saved flags go only into a played campaign's saves, as the game has it: the save
+                // profile counts the system mods a campaign brings, `Loader::brought_by_campaign`, and no other)
+                let saved = grants.holds(api::bindings::Permission::SaveFlags) && self.campaign_root().is_some();
                 let actors = self.game.borrow().romfs_actors.clone();
                 let r = super::content::stage(&self.services, &id, &root, &module, &lang, saved, actors.as_deref());
                 self.services.perms.get_mut().gone(id.as_str());
@@ -1056,11 +1067,22 @@ impl Drop for Session {
         for a in &added {
             self.scripts.stop(&self.main, a, "the test ended");
         }
+        // (and the system mods run beside it: what one asked of the game, an event not sent yet, goes with it)
+        let systems: Vec<ModId> = self.game.borrow().systems.iter().map(|m| ModId::new(m.id.as_str())).collect();
+        for s in systems.iter().filter(|s| self.services.runs(s)) {
+            self.scripts.stop(&self.main, s, "the test ended");
+        }
         for s in &stand_ins {
             self.services.mod_stopped(&self.main, s);
         }
         for (gone, _) in self.scripts.reap(&self.main) {
             self.services.mod_stopped(&self.main, &gone);
+        }
+        // (a system mod with no script, its content alone, has no runtime to reap)
+        for s in &systems {
+            if self.services.runs(s) {
+                self.services.mod_stopped(&self.main, s);
+            }
         }
         self.game.borrow_mut().world.frame(0.0);
         self.services.frame(&self.main, Phase::Acquire, u64::MAX / 2, 0.0, &mut self.scripts);
