@@ -530,3 +530,30 @@ fn a_game_language_a_mod_adds_is_read_and_set_by_the_settings_command() {
     let r = result(&b, &[&cmd[..], &["--reset", "game_language"]].concat());
     assert_eq!(row(&r), (0, "Auto".to_owned()));
 }
+
+/// A local mod's listing (icon, images, long description) comes as absolute paths of the files in its folder, a file it
+/// lacks left out; a mod with none says `null` and `[]`.
+#[test]
+fn installed_gives_a_mods_listing_as_its_files() {
+    let (s, b) = fixture("state-listing");
+    s.write(
+        "profile/mods/lib/mod.toml",
+        crate::testing::toml_of(
+            r#"{"id": "me/lib", "name": "Lib", "version": "1.0.0", "icon": "media/icon.png",
+                "images": ["media/gone.png", "media/cover.jpg"], "longDescription": "DESCRIPTION.md"}"#,
+        ),
+    );
+    s.write("profile/mods/lib/media/icon.png", "icon");
+    s.write("profile/mods/lib/media/cover.jpg", "cover");
+    s.write("profile/mods/lib/DESCRIPTION.md", "# Lib\n");
+    let r = result(&b, &["installed"]);
+    let lib = by_id(&r, "me/lib");
+    let path = |v: &Value| std::path::PathBuf::from(v.as_str().unwrap_or_else(|| panic!("a path: {lib}")));
+    assert!(path(&lib["icon"]).is_absolute());
+    assert_eq!(std::fs::read_to_string(path(&lib["icon"])).unwrap(), "icon");
+    assert_eq!(lib["images"].as_array().map(Vec::len), Some(1), "{lib}");
+    assert_eq!(std::fs::read_to_string(path(&lib["images"][0])).unwrap(), "cover");
+    assert_eq!(std::fs::read_to_string(path(&lib["long_description"])).unwrap(), "# Lib\n");
+    let good = by_id(&r, "me/good");
+    assert_eq!((&good["icon"], &good["images"], &good["long_description"]), (&Value::Null, &json!([]), &Value::Null));
+}

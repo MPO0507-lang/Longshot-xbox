@@ -139,7 +139,8 @@ write it yourself, or let the website write it.
    problem that would refuse it, and whether a Big Bean must look at it first.
 5. For a mod new to the index, give its one-line summary and its tags (up to 8: `a-z`, `0-9` and `-`). Optionally
    give an icon and up to 8 screenshots, at `https://` addresses you host (a file in your repository works): given
-   for a mod already in the index, they replace its pictures.
+   for a mod already in the index, they replace its pictures. Without them, the index uses the mod's own `icon` and
+   `images` ([its listing](manifest.md#the-mods-listing)), which is the simpler way.
 6. Open the pull request. The site opens it from your account, so the check judges it like any other.
 
 **Your mods**, on the site, lists your mods and your pull requests to the index.

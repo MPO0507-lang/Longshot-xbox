@@ -511,6 +511,7 @@ fn search(a: &SearchArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
     } as usize;
     let total = hits.len();
     let entries = entries_or_none(env);
+    let store = env.store();
     let page: Vec<Value> = hits
         .iter()
         .skip((a.page as usize).saturating_mul(per))
@@ -521,9 +522,17 @@ fn search(a: &SearchArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
                 Some(Pin::Source { version, .. }) => Value::String(version),
                 _ => Value::String("manual".into()),
             });
+            // (the index's icon, else an installed version's own)
+            let icon = Some(media(env, o.m.icon.as_deref())).filter(|i| !i.is_null()).or_else(|| {
+                let (v, _) = pinned(&entries, &o.m.id)?;
+                let man = stored_file(&store, &o.m.id, &v, api::manifest::file::NAME, 1 << 20)
+                    .and_then(|b| api::manifest::file::to_value(&b).ok())?;
+                let icon = man.get("icon")?.as_str()?;
+                stored_path(&store, &o.m.id, &v, icon).map(Value::String)
+            });
             json!({
                 "id": o.m.id, "name": o.m.name.as_deref().unwrap_or(&o.m.id), "summary": o.m.summary,
-                "description": o.m.description, "source_code": o.m.source_code, "tags": o.m.tags, "icon": media(env, o.m.icon.as_deref()), "source": o.source.spec(),
+                "description": o.m.description, "source_code": o.m.source_code, "tags": o.m.tags, "icon": icon, "source": o.source.spec(),
                 "from_repo": o.source.kind == Kind::Repo,
                 "latest": latest.map(|r| json!({"version": r.version, "api": r.api, "sha256": r.sha256, "size": r.size})),
                 "risk": latest.map(|r| crate::tier::of(r).0), "unsafe": latest.is_some_and(crate::tier::is_unsafe),
@@ -584,6 +593,26 @@ fn stored_file(store: &mod_store::Store, id: &str, version: &str, rel: &str, max
     files.read(rel, max).ok()
 }
 
+/// The absolute path of a stored version's file (its blob in the store), when the store holds it.
+pub(crate) fn stored_path(store: &mod_store::Store, id: &str, version: &str, rel: &str) -> Option<String> {
+    let rec = store.record(id, version).ok().flatten()?;
+    let blob = &rec.files.iter().find(|f| f.path == rel)?.blob;
+    store.blobs().path(blob).filter(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned())
+}
+
+/// A stored version's listing (docs/modding/manifest.md#the-mods-listing) as absolute paths of its files: `{"icon",
+/// "images", "long_description"}`, `null` (`[]`) for what it does not have or the store lacks. `manifest` is its
+/// `mod.toml` as JSON.
+pub(crate) fn listing_paths(manifest: &Value, path: impl Fn(&str) -> Option<String>) -> Value {
+    let one = |k: &str| manifest.get(k).and_then(Value::as_str).and_then(&path);
+    let images: Vec<String> = manifest
+        .get("images")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).filter_map(&path).collect())
+        .unwrap_or_default();
+    json!({"icon": one("icon"), "images": images, "long_description": one("longDescription")})
+}
+
 fn details(a: &DetailsArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
     let o = find(env, &a.id, a.source.as_deref())?;
     let store = env.store();
@@ -624,9 +653,16 @@ fn details(a: &DetailsArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
     let screenshots: Vec<Value> =
         o.m.screenshots.iter().map(|u| media(env, Some(u))).filter(|v| !v.is_null()).collect();
     let newest = sources::newest(&o.m, &o.source);
+    let own = have.as_deref().map_or_else(
+        || listing_paths(&Value::Null, |_| None),
+        |v| listing_paths(&manifest, |rel| stored_path(&store, &a.id, v, rel)),
+    );
+    // (the index's icon first: a submission can override the mod's own)
+    let icon = Some(media(env, o.m.icon.as_deref())).filter(|i| !i.is_null()).unwrap_or_else(|| own["icon"].clone());
     Ok(json!({
         "id": o.m.id, "name": o.m.name.as_deref().unwrap_or(&o.m.id), "summary": o.m.summary,
-        "description": o.m.description, "source_code": o.m.source_code, "manifest": manifest, "readme": readme, "icon": media(env, o.m.icon.as_deref()), "screenshots": screenshots,
+        "description": o.m.description, "source_code": o.m.source_code, "manifest": manifest, "readme": readme, "icon": icon, "screenshots": screenshots,
+        "images": own["images"], "long_description": own["long_description"],
         "source": o.source.spec(), "from_repo": o.source.kind == Kind::Repo, "licences": licences,
         "vendored": vendored, "versions": versions, "clash": o.clash,
         "risk": newest.map(|r| crate::tier::of(r).0), "unsafe": newest.is_some_and(crate::tier::is_unsafe),

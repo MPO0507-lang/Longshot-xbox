@@ -772,6 +772,44 @@ fn install_plans_and_brings_its_dependencies() {
     assert_eq!(d["versions"][0]["dependencies"], json!(["a/lib>=1.1.0", "?a/extra"]));
 }
 
+/// An installed mod's own listing (icon, images, long description) comes as absolute paths of its stored files, in
+/// `details`, `search` (the icon, when the index has none) and `installed`.
+#[test]
+fn an_installed_mods_listing_is_given_as_its_files() {
+    let w = World::new("listing");
+    let mut files = mod_files("a/pics", "1.0.0", "");
+    files[1].1 = crate::testing::toml_of(
+        r#"{"id": "a/pics", "name": "Pics", "version": "1.0.0", "icon": "media/icon.png",
+            "images": ["media/cover.png", "media/gone.png"], "longDescription": "DESCRIPTION.md"}"#,
+    )
+    .into_bytes();
+    files.push(("media/icon.png".into(), b"icon bytes".to_vec()));
+    files.push(("media/cover.png".into(), b"cover bytes".to_vec()));
+    files.push(("DESCRIPTION.md".into(), b"# Pics\n".to_vec()));
+    w.net.serve("https://cdn.example/pics.lsmod", lsmod(&borrowed(&files)));
+    let mods =
+        json!([{"id": "a/pics", "releases": [release("1.0.0", &hash(&files), "https://cdn.example/pics.lsmod")]}]);
+    w.serve_repo("https://site.example/longshot-repo.json", 1, &mods);
+    w.add("https://site.example/longshot-repo.json");
+    let read = |p: &Value| std::fs::read(p.as_str().unwrap_or_else(|| panic!("a path: {p}"))).unwrap();
+    let d = w.cli(Op::Details(DetailsArgs { id: "a/pics".into(), source: None }));
+    assert_eq!((&d["icon"], &d["images"], &d["long_description"]), (&Value::Null, &json!([]), &Value::Null));
+    let _ = w.cli(Op::Install(Pick { id: "a/pics".into(), source: None, version: None, sha256: None, plan: false }));
+    let d = w.cli(Op::Details(DetailsArgs { id: "a/pics".into(), source: None }));
+    assert_eq!(read(&d["icon"]), b"icon bytes");
+    assert_eq!(d["images"].as_array().map(Vec::len), Some(1), "the file it lacks left out: {d}");
+    assert_eq!(read(&d["images"][0]), b"cover bytes");
+    assert_eq!(read(&d["long_description"]), b"# Pics\n");
+    assert!(std::path::Path::new(d["icon"].as_str().unwrap()).is_absolute());
+    let r = w.cli(Op::Search(SearchArgs::default()));
+    assert_eq!(read(&r["mods"][0]["icon"]), b"icon bytes");
+    let i = w.cli(Op::Installed(InstalledArgs::default()));
+    let row = i["mods"].as_array().unwrap().iter().find(|m| m["id"] == "a/pics").expect("installed").clone();
+    assert_eq!(read(&row["icon"]), b"icon bytes", "{row}");
+    assert_eq!(read(&row["images"][0]), b"cover bytes", "{row}");
+    assert_eq!(read(&row["long_description"]), b"# Pics\n", "{row}");
+}
+
 #[test]
 fn each_release_says_whether_it_fits_this_game() {
     let w = World::new("fits");
