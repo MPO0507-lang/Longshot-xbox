@@ -35,15 +35,20 @@ The game calls `StartDetection`, polls `GetDeviceState` until a tag is found, mo
 NFC tab, **NFC tag** picks a file, **Tap tag** holds it to the reader until the game has read it (so it can be tapped
 ahead of time), and **Remove tag** takes it away.
 
-## Switch 2 Pro Controller reader (Windows, USB)
+## Switch 2 Pro Controller reader (Windows, USB and Bluetooth)
 
 The builder holds the controller over USB ([`build_core::switch2`](../../../builder/crates/build-core/src/switch2.rs),
-one of its pads). The game's reader (`host/nn_nfp.c`) asks the controller's reader commands over the pads slot
+one of its pads) or over Bluetooth LE ([`switch2/ble.rs`](../../../builder/crates/build-core/src/switch2/ble.rs)). The
+game's reader (`host/nn_nfp.c`) asks the controller's reader commands over the pads slot
 (`game_builder_switch2`, message type 15): the builder lets through the reader's read-only subcommands alone, answers
 at once and works the controller's reply out on a thread of its own, which the game then asks for, so the pads' polls
-never wait on the controller. Without the builder's pads (no pads slot) **Scan tag on
-controller** says it is unavailable. With the controller connected, while the game waits and no file is held to the
-reader, a real tag on the controller is read and, if it is a figure's, given to the game. **Scan tag on controller** saves one to
+never wait on the controller. A command goes to the controller on the cable when one is plugged in, and to the one over
+Bluetooth otherwise; over Bluetooth the reader is turned on first with the two set-up commands the console sends after
+its input's (command 0x01's subcommand 0x0c, then subcommand 0x01 with four zeros, as
+[github.com/novakpetya/linux-switch2](https://github.com/novakpetya/linux-switch2) captured over Bluetooth LE), asked
+three times at most for a link, and the command's header says Bluetooth at byte 2. Without the builder's pads (no pads
+slot) **Scan tag on controller** says it is unavailable. With the controller connected, while the game waits and no file
+is held to the reader, a real tag on the controller is read and, if it is a figure's, given to the game. **Scan tag on controller** saves one to
 the folder as `Scanned <ID>.bin`. A tag is read with the figure tags' password first, then without it if refused. The
 reader's commands and their answers are documented in a comment in `host/nn_nfp.c`. Nothing is ever written to a tag.
 

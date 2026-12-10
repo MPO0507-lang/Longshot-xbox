@@ -17,8 +17,10 @@
 //!
 //! Over Bluetooth LE ([`ble`]) the controller speaks the same commands and reports on a GATT service of Nintendo's own,
 //! with a pairing of its own: the builder pairs it with this PC when its SYNC button is held, and from then on any button
-//! wakes it. Over Bluetooth it has its sticks, buttons, motion and rumble, not the NFC reader. One controller on each
-//! link at a time.
+//! wakes it. Over Bluetooth it has its sticks, buttons, motion and rumble, and its NFC reader as well: the reader is
+//! turned on over the link ([`nfc_setup`]) and its commands say Bluetooth at byte 2. A reader command goes to the
+//! controller on the cable when one is plugged in, and to the one over Bluetooth otherwise. One controller on each link
+//! at a time.
 //!
 //! Windows only: on Linux the kernel and SDL have its driver. `HOS_SWITCH2=0` (the game's switches) turns it off, so a
 //! bridge program can have the controller; `HOS_SWITCH2_RUMBLE_TEST=1` (a test's) logs how far the controller's own
@@ -901,15 +903,58 @@ pub fn asker() -> Asker {
     Asker::new(ask_now)
 }
 
+/// How many times the reader is asked to turn on over one Bluetooth link before the link is taken as it is: a
+/// controller that says no, or answers nothing, is not asked again at the game's polling rate.
+const NFC_SETUP_TRIES: u8 = 3;
+
+/// The reader's state on the Bluetooth link the builder holds: under [`NFC_SETUP_TRIES`], attempts made;
+/// [`u8::MAX`], on; [`NFC_SETUP_TRIES`] and above, given up. Cleared when a link comes or goes ([`os::ble_main`]).
+static NFC_SETUP: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The NFC reader turned on over a Bluetooth link, as the console does in the set-up it sends after the input's:
+/// command 0x01's subcommand 0x0c, then its subcommand 0x01 with four zeros (the pair captured over Bluetooth LE in
+/// github.com/novakpetya/linux-switch2's `PROTOCOL.md`; the cable's start-up ([`START`]) sends both). Whether the
+/// reader is on: once answered it is not asked again, and after [`NFC_SETUP_TRIES`] attempts it is not asked at all.
+fn nfc_setup(p: &impl Pipe, back: &mut [u8]) -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    let tries = NFC_SETUP.load(SeqCst);
+    if tries == u8::MAX {
+        return true;
+    }
+    if tries >= NFC_SETUP_TRIES {
+        return false;
+    }
+    NFC_SETUP.store(tries + 1, SeqCst);
+    let on =
+        [ble::cmd(0x01, 0x0c, &[]), ble::cmd(0x01, 0x01, &[0, 0, 0, 0])].iter().all(|c| command(p, c, back).is_ok());
+    if on {
+        NFC_SETUP.store(u8::MAX, SeqCst);
+    } else if tries == 0 {
+        tracing::info!(
+            "switch2: the NFC reader would not turn on over Bluetooth: asked again while the game looks for a tag"
+        );
+    }
+    on
+}
+
 /// The answer to a reader command the game asked over its pads connection ([`T_SWITCH2`]): `OK` and the controller's
-/// answer; `POLICY` a command that is not the reader's; `FAILED` and `[1]` no controller, `[2]` none came.
+/// answer; `POLICY` a command that is not the reader's; `FAILED` and `[1]` no controller, `[2]` none came. Over a
+/// Bluetooth link the reader is turned on first ([`nfc_setup`]) and the command's header says Bluetooth at byte 2
+/// ([`ble::cmd`]): a 0 there sends the controller looking for a Bluetooth host instead of answering.
 pub fn ask(p: Option<&impl Pipe>, cmd: &[u8]) -> (i32, Vec<u8>) {
     if !reader_command(cmd) {
         return (result::POLICY, Vec::new());
     }
     let Some(p) = p else { return (result::FAILED, vec![1]) };
     let mut back = [0u8; 256];
-    match command(p, cmd, &mut back) {
+    if p.bluetooth() && !nfc_setup(p, &mut back) {
+        return (result::FAILED, vec![2]);
+    }
+    let mut asked = cmd.to_vec();
+    if p.bluetooth() {
+        asked[2] = 1;
+    }
+    match command(p, &asked, &mut back) {
         Ok(n) => (result::OK, back[..n].to_vec()),
         Err(_) => (result::FAILED, vec![2]),
     }
@@ -1026,10 +1071,13 @@ mod os {
 
     /// The controller held now: its vendor interface, for the reader's commands.
     static NOW: Mutex<Option<Arc<Usb>>> = Mutex::new(None);
+    /// The controller held now over Bluetooth: the reader's commands go to it when the cable holds none.
+    static BT_NOW: Mutex<Option<Arc<super::ble::os::Link>>> = Mutex::new(None);
     /// The start-ups the cable's read loop sends again ([`super::start_again`]): no other command meanwhile.
     static RESTARTS: super::Restarts = super::Restarts::new();
 
-    /// A reader command from the game ([`super::ask`]) to the controller held now.
+    /// A reader command from the game ([`super::ask`]) to the controller held now: the cable's when it has one, else the
+    /// one over Bluetooth (its commands say Bluetooth, and its reader is turned on first: [`super::nfc_setup`]).
     pub fn ask(cmd: &[u8]) -> (i32, Vec<u8>) {
         // (none while the cable's read loop sends the start-up again: one asked meanwhile, or waiting for the
         // interface when it begins, fails at once)
@@ -1037,7 +1085,15 @@ mod os {
         let usb = ticket.and_then(|_| NOW.lock().unwrap_or_else(PoisonError::into_inner).clone());
         // (one command and its answer at a time: the interface's lock held across both)
         let held = usb.as_ref().zip(ticket).and_then(|(u, t)| RESTARTS.hold(t, &u.lock).map(|g| (&**u, g)));
-        super::ask(held.as_ref().map(|(u, _)| *u), cmd)
+        if let Some((u, _)) = held.as_ref() {
+            return super::ask(Some(*u), cmd);
+        }
+        // (the link's lock held across the set-up and the command, as the cable's interface's is)
+        let link = BT_NOW.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        match link {
+            Some(l) => l.locked(|l| super::ask(Some(l), cmd)),
+            None => super::ask(None::<&Usb>, cmd),
+        }
     }
 
     /// The controller found, its vendor interface opened and started, its calibration read, its HID interface opened.
@@ -1705,6 +1761,8 @@ mod os {
             );
             generation.fetch_add(1, Ordering::SeqCst); // (before the rumble thread sees the new controller)
             *now.lock().unwrap_or_else(PoisonError::into_inner) = Some(link.clone());
+            *BT_NOW.lock().unwrap_or_else(PoisonError::into_inner) = Some(link.clone());
+            super::NFC_SETUP.store(0, Ordering::SeqCst); // (a link of its own: its reader asked for again)
             let (mut silent, mut told_reports) = (0, false);
             let (mut counted, mut since) = (0u32, Instant::now()); // (the reports' rate, said once: the link's interval)
             let why = loop {
@@ -1742,6 +1800,8 @@ mod os {
             };
             tracing::info!("switch2: the Switch 2 Pro Controller over Bluetooth: {why}");
             *now.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            *BT_NOW.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            super::NFC_SETUP.store(0, Ordering::SeqCst);
             drop(pad);
             drop(link);
             while rx.try_recv().is_ok() {} // (advertisements heard while it was connected: none is news)
@@ -2068,6 +2128,50 @@ mod tests {
         assert_eq!(f.written.borrow().as_slice(), &[state.to_vec(), state.to_vec()], "sent as asked");
         #[cfg(not(windows))]
         assert_eq!(ask_now(&state), (result::FAILED, vec![1]), "no driver here: no controller");
+    }
+
+    #[test]
+    fn over_bluetooth_the_reader_is_turned_on_first_and_asked_with_its_header() {
+        use std::sync::atomic::Ordering::SeqCst;
+        NFC_SETUP.store(0, SeqCst);
+        let state = [0x01, 0x91, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00];
+        // (a Bluetooth answer: the command's number, status 1 meaning taken, then its body)
+        let ack = || Ok(vec![0x01u8, 0x01, 0, 0, 0, 0, 0, 0]);
+        let f = Fake { bt: true, ..Fake::default() };
+        f.answers.borrow_mut().extend([ack(), ack(), Ok(vec![0x01, 0x01, 0, 0, 0, 0x10, 0, 0, 9])]);
+        assert_eq!(ask(Some(&f), &state).0, result::OK);
+        assert_eq!(
+            f.written.borrow().as_slice(),
+            &[
+                ble::cmd(0x01, 0x0c, &[]),
+                ble::cmd(0x01, 0x01, &[0, 0, 0, 0]),
+                [0x01, 0x91, 0x01, 0x05, 0x00, 0x00, 0x00, 0x00].to_vec(),
+            ],
+            "the reader set up, then its state asked with byte 2 saying Bluetooth"
+        );
+        // (once per link: a second command goes straight to the reader)
+        let g = Fake { bt: true, ..Fake::default() };
+        g.answers.borrow_mut().push_back(ack());
+        assert_eq!(ask(Some(&g), &state).0, result::OK);
+        assert_eq!(g.written.borrow().as_slice().len(), 1, "the set-up is not sent again");
+        // (a link that answers nothing: tried NFC_SETUP_TRIES times, then left alone, so the game's polling of the
+        // reader never costs a round trip each time)
+        NFC_SETUP.store(0, SeqCst);
+        let dead = Fake { bt: true, ..Fake::default() };
+        for k in 1..=NFC_SETUP_TRIES {
+            assert_eq!(ask(Some(&dead), &state), (result::FAILED, vec![2]), "no answer to the set-up ({k})");
+        }
+        assert_eq!(dead.written.borrow().len(), usize::from(NFC_SETUP_TRIES), "only its first command each try");
+        assert_eq!(ask(Some(&dead), &state).0, result::FAILED, "given up");
+        assert_eq!(ask(Some(&dead), &state).0, result::FAILED);
+        assert_eq!(dead.written.borrow().len(), usize::from(NFC_SETUP_TRIES), "asked no more");
+        // (the cable's start-up turns the reader on already: its commands keep the byte 2 the game sent)
+        NFC_SETUP.store(0, SeqCst);
+        let c = Fake::default();
+        c.answers.borrow_mut().push_back(Ok(vec![0x01, 0x91, 0, 0x05, 0, 0x10, 0, 0, 9]));
+        assert_eq!(ask(Some(&c), &state).0, result::OK);
+        assert_eq!(c.written.borrow().as_slice(), &[state.to_vec()], "the cable's shape: no set-up asked");
+        NFC_SETUP.store(0, SeqCst);
     }
 
     #[test]
