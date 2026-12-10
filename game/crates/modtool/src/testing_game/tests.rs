@@ -41,6 +41,64 @@ update.on(() => {
 });
 "#;
 
+/// `hasMod` and a system mod this build does not have (`game.systemMod(name, { absent: true })`): a mod that names it
+/// optional runs, is told it is not there at its content stage and at its entry, and `load` answers null; a mod that
+/// requires it is refused at its start, as the resolver holds one whose dependency is missing.
+#[test]
+fn a_mod_asks_whether_an_optional_system_mod_is_there_and_runs_without_it() {
+    let manifest = |dep: &str| {
+        crate::testing::toml_of(&format!(
+            r#"{{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js", "multiplayer": "all",
+  "content": "src/content.js", "entry": "src/main.js", "permissions": ["content.add"], "dependencies": ["{dep}"] }}"#
+        ))
+    };
+    let files = |s: &Scratch| {
+        s.write("src/content.js", "import { hasMod } from \"longshot\";\nimport log from \"longshot/log\";\nlog.info(`content: discord ${hasMod(\"system/discord\")}, nobody ${hasMod(\"nobody/none\")}`);");
+        s.write(
+            "src/main.js",
+            "import { hasMod } from \"longshot\";\nimport { load, running } from \"longshot/mods\";\nimport log from \"longshot/log\";\n\
+             log.info(`entry: has ${hasMod(\"system/discord\")}, itself ${hasMod(\"local/t\")}, lib ${(await load(\"system/discord\")) === null ? \"null\" : \"there\"}, running ${running(\"system/discord\")}`);",
+        );
+    };
+    let s = Scratch::new("has-mod-optional");
+    s.write("mod.toml", manifest("? system/discord"));
+    files(&s);
+    s.write(
+        "test/t.test.js",
+        r#"const lines = async (game) => { for (let i = 0; i < 20 && game.logs.length < 2; i++) await game.frames(1); return game.logs.map((l) => l.text); };
+export default {
+  "the system mod is there": async (game, assert) => {
+    assert.deepEqual(await lines(game), ["content: discord true, nobody false", "entry: has true, itself true, lib there, running true"]);
+  },
+  "this build has no such system mod": async (game, assert) => {
+    assert.equal(game.systemMod("discord", { absent: true }).absent, true);
+    assert.deepEqual(await lines(game), ["content: discord false, nobody false", "entry: has false, itself true, lib null, running false"]);
+    assert.deepEqual(game.faults, []);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    for t in &r.tests {
+        assert_eq!(t.status, Status::Passed, "{}: {}", t.name, t.message);
+    }
+    assert_eq!(r.tests.len(), 2);
+
+    let s = Scratch::new("has-mod-required");
+    s.write("mod.toml", manifest("system/discord"));
+    files(&s);
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "required and missing: the mod does not start": async (game, assert) => {
+    game.systemMod("discord", { absent: true });
+    await assert.rejects(game.start(), /a mod it needs is missing \(system\/discord\)/);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(r.tests[0].status, Status::Passed, "{}: {}", r.tests[0].name, r.tests[0].message);
+}
+
 /// A system mod the tested mod depends on is run beside it by the fake game; a test may stand in for it instead
 /// (`game.fakeMod("system/<name>")`): the stand-in takes its place, and its exports are the ones the mod calls. An id
 /// the game has otherwise (the tested mod's own) is still refused.
