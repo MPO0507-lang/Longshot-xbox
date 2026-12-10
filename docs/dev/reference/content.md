@@ -121,8 +121,8 @@ refuse a placement that is not there or is another actor's.
 
 **A game character's talk.** `changeActor({ actor, talk })` (`Content::changed_talks`, `talk_patches`) is a keys patch
 of the same file, `patches/talk-<n>.json`: `set <schedule>/EventEntry/<i>/EventName` for the default schedule and each
-story schedule, `<i>` the index of that schedule's `OnPlayerTalk` entry (`GameSchedule::talks`, found by its `$type`,
-`game__aischedule__OnPlayerTalk`, or its `$parent`). Read from the schedule files of the 45 characters of Kokiri Forest
+story schedule, `<i>` the index of each of that schedule's `OnPlayerTalk` entries (`GameSchedule::talks`, found by
+its `$type`, `game__aischedule__OnPlayerTalk`, or its `$parent`; every one is set, though the files read have one). Read from the schedule files of the 45 characters of Kokiri Forest
 and the child's Kakariko: an `EventEntry` holds at most one `OnPlayerTalk` (136 of 142 schedules have one, at index 0,
 1 or 2), beside `OnNearPlayer` (83: `EventName`, `Distance`) and `OnActorGathering` (25: `TalkEventName`,
 `NearEventName`, `TargetAction`, `TargetActor`) entries, and a story schedule names its condition as `ConditionFlag`
