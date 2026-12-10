@@ -17,6 +17,8 @@ const LANGUAGE = /^[a-z]{2}(-[A-Z]{2})?$/;
 /** A message file of the game's (`LayoutMsg/MenuOverlay_00.msbt`) and a label in it. */
 const MSBT = /^[A-Za-z0-9_]+(\/[A-Za-z0-9_]+)*\.msbt$/;
 const NAME = /^[A-Za-z0-9_]{1,64}$/;
+/** A text's length at most: a challenge's step or its hint, as the game's own quest log words them, fits. */
+export const TEXT_MAX = 400;
 
 const fail = (what: string): never => {
   throw new Error(`${FILE}: ${what}`);
@@ -44,7 +46,7 @@ export function readLabels(value: unknown): Label[] {
     const text: { [language: string]: string } = {};
     for (const [language, said] of Object.entries(t as { readonly [key: string]: unknown })) {
       if (!LANGUAGE.test(language)) fail(`${at}.text: "${language}" is not a language code ("en", "fr", "pt-BR")`);
-      if (typeof said !== "string" || !said || said.length > 64) fail(`${at}.text.${language} wants a text of at most 64 characters`);
+      if (typeof said !== "string" || !said || said.length > TEXT_MAX) fail(`${at}.text.${language} wants a text of at most ${TEXT_MAX} characters`);
       text[language] = said as string;
     }
     if (!text.en) fail(`${at}.text wants its English text ("en"), the one other languages read`);

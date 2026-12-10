@@ -43,7 +43,7 @@ own, copy the file and write your quest log's name in each `text`.
 | `labels` | list, at most 16 | required | The game's labels to set; none: nothing renamed |
 | a label's `file` | one of the game's message files | required | `LayoutMsg/MenuOverlay_00.msbt`: as the game names it |
 | a label's `label` | a label of that file | required | `ChallengeLog` |
-| a label's `text` | `{ "<language>": "<text>" }` | required | Its text by language (`en`, `fr`, `pt-BR`...), at most 64 characters each. English is required: the languages left out read it |
+| a label's `text` | `{ "<language>": "<text>" }` | required | Its text by language (`en`, `fr`, `pt-BR`...), at most 400 characters each (a step of the game's quest log or its hint fits; it was 64 before 2026-12-10). English is required: the languages left out read it |
 
 A note of your own may be written in any key beginning `x-`, and the file may name its schema for your editor
 (`"$schema": "<path to>/game/mods/campaign-quest-log/schemas/quest-log.schema.json"`). Anything else the file is not is refused when

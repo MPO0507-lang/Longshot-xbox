@@ -54,6 +54,11 @@ export default {
     assert.throws(() => readLabels({ format: FORMAT, labels: [{ ...label, text: "My Tale" }] }), /text wants its text by language/);
     assert.throws(() => readLabels({ format: FORMAT, labels: [{ ...label, text: { fr: "Mon conte" } }] }), /wants its English text/);
     assert.throws(() => readLabels({ format: FORMAT, labels: [{ ...label, text: { en: "My Tale", french: "Mon conte" } }] }), /"french" is not a language code/);
+    // (a step of the game's quest log, as long as the game words one: past the old 64, up to 400)
+    const long = "Bring the forge's last ember to the smith before nightfall, and mind the thorns on the way.";
+    assert.deepEqual(readLabels({ format: FORMAT, labels: [{ ...label, text: { en: long } }] })[0].text.en, long);
+    assert.equal(readLabels({ format: FORMAT, labels: [{ ...label, text: { en: "x".repeat(400) } }] })[0].text.en.length, 400);
+    assert.throws(() => readLabels({ format: FORMAT, labels: [{ ...label, text: { en: "x".repeat(401) } }] }), /labels\[0\]\.text\.en wants a text of at most 400 characters/);
   },
   "the format is written with no prefix, with the toolbox's or with the campaign's own; another campaign's is refused": (_game: FakeGame, assert) => {
     const labels = [{ file: "LayoutMsg/MenuOverlay_00.msbt", label: "ChallengeLog", text: { en: "My Tale" } }];
