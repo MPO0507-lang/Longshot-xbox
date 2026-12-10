@@ -91,6 +91,9 @@ impl Plan<'_> {
 #[inline(always)]
 #[allow(unsafe_code)]
 pub fn plan(room: &mut Steps, frac: f64, step: f64, avail: usize, count: usize) -> Plan<'_> {
+    if !(0.0..1.0).contains(&frac) || !(step > 0.0 && step <= STEP_MAX) {
+        return Plan { at: &[], t: &[], src: 0, frac };
+    }
     let (avail, count) = (avail.min(RUN_SRC), count.min(RUN_OUT));
     // The C: frac += step; while (frac >= 1.0) frac -= 1.0, a frame taken each time. Taking a whole number from a
     // double that is at least it is exact, so the loop leaves the sum less its whole part, and takes that many
@@ -188,6 +191,9 @@ impl Unit {
 /// to.
 #[inline(always)]
 pub fn unit(frac: f64, avail: usize, count: usize) -> Unit {
+    if !(0.0..1.0).contains(&frac) {
+        return Unit { out: 0, lead: 1, frac };
+    }
     let (avail, count) = (avail.min(RUN_SRC), count.min(RUN_OUT));
     // The C: frac += 1.0; while (frac >= 1.0) frac -= 1.0, a frame taken each time. The sum is 1 up to 2. Below 2 it
     // takes one frame and leaves the sum less 1, which is exact; a fraction of 1 - 2^-53 rounds the sum up to 2,

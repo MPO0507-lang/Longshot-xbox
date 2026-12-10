@@ -1007,6 +1007,35 @@ fn all_supported_isa_tiers_match_baseline() {
     assert_ne!(other, baseline);
 }
 
+#[test]
+fn plan_and_unit_reject_out_of_range_inputs() {
+    let mut room = voice::Steps::new();
+    let line = [0.25f32, -0.5f32];
+    let mut out = [core::mem::MaybeUninit::new(0.0f32); 4];
+    for (frac, step) in [
+        (2.0, 4_294_967_295.0),
+        (1.0, 1.0),
+        (-0.1, 1.0),
+        (f64::NAN, 1.0),
+        (0.5, 0.0),
+        (0.5, -1.0),
+        (0.5, voice::STEP_MAX + 1.0),
+        (0.5, f64::INFINITY),
+        (0.5, f64::NAN),
+    ] {
+        let p = voice::plan(&mut room, frac, step, voice::RUN_SRC, 2);
+        assert_eq!(p.out(), 0, "plan accepted out-of-range ({frac}, {step})");
+        assert_eq!(p.src(), 0, "plan took src frames for out-of-range ({frac}, {step})");
+        voice::interpolate(&mut out, &line, &p, 0, 1.0, 0.0);
+    }
+    for frac in [-0.1, 1.0, 2.0, f64::INFINITY, f64::NAN] {
+        let u = voice::unit(frac, 4, 4);
+        assert_eq!(u.out(), 0, "unit accepted out-of-range frac {frac}");
+        assert_eq!(u.src(), 0, "unit took src frames for out-of-range frac {frac}");
+        voice::interpolate_unit(&mut out, &line, &u, 0, 1.0, 0.0);
+    }
+}
+
 /// The run kernel's time against the stepping above: a look, never a failure, and a rough one (the tests' profiles
 /// keep the overflow checks the game's leaves out). Opt-in via
 /// `cargo test -p hos-audio-dsp --release -- --ignored --nocapture`. The C itself, in the mixer, built as the game
