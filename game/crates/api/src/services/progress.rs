@@ -14,6 +14,7 @@
 //! (the player's own game files, as `content.read.placements` reads them) and resolves them, once for the run. Until
 //! then `states()` is null and `catalogue()` and `details()` wait.
 
+use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
 use game_sites::MainThread;
@@ -252,16 +253,33 @@ impl ProgressService {
         let save = save_of(c, &flags, &keys);
         let states: Vec<progress::State> = c.items.iter().map(|i| i.state(&save)).collect();
         let before = self.last.as_ref().filter(|l| l.serial == serial).map(|l| &l.states);
+        // (`out` may hold changes no listener was told yet: one entry a line, its first `previous` and its latest
+        // state, gone once the line is back where it was; so what waits is never more than the lines, and a listener
+        // told later gets each line once. A save's first read tells every line anew.)
+        if before.is_none() {
+            out.clear();
+        }
+        let waiting: HashMap<&str, usize> = out.iter().enumerate().map(|(n, l)| (l.id.as_str(), n)).collect();
+        let mut merged: Vec<(usize, ProgressState)> = vec![];
+        let mut added = vec![];
         for (i, &now) in states.iter().enumerate() {
             let previous = before.map(|b| b[i]);
             if previous != Some(now) {
-                out.push(ProgressLineChange {
-                    id: c.items[i].id.clone(),
-                    state: state_of(now),
-                    previous: previous.map(state_of),
-                });
+                match waiting.get(c.items[i].id.as_str()) {
+                    Some(&n) => merged.push((n, state_of(now))),
+                    None => added.push(ProgressLineChange {
+                        id: c.items[i].id.clone(),
+                        state: state_of(now),
+                        previous: previous.map(state_of),
+                    }),
+                }
             }
         }
+        for (n, state) in merged {
+            out[n].state = state;
+        }
+        out.append(&mut added);
+        out.retain(|l| l.previous != Some(l.state));
         let answer = states_answer(&states);
         self.last = Some(Last { flags, keys, states, answer, at, serial });
     }
@@ -584,5 +602,50 @@ mod tests {
         p.keep(c, flags(0, 1), vec![Some(true)], 4, 8, &mut out);
         assert_eq!(out.len(), 2, "another save (its serial): every line again");
         assert!(out.iter().all(|l| l.previous.is_none()));
+    }
+
+    /// The changes kept while no listener is told (a mod that only calls `states()`): one entry a line however often
+    /// it moves, its first `previous` and its latest state, and none once it is back where it was.
+    #[test]
+    fn changes_kept_for_no_listener_stay_one_a_line() {
+        let c = Box::leak(Box::new(
+            progress::Catalogue::read(
+                "#chapter\t0\nchest.field.a\t0\tField\tField\tchest\titem\tbool A 0\tbool N 0\t\n\
+                 chest.field.b\t0\tField\tField\tchest\titem\tkey 9\t\t\n",
+            )
+            .unwrap(),
+        ));
+        let (a, n) = (progress::hash(b"A"), progress::hash(b"N"));
+        let at = |h: u32| c.hashes.iter().position(|&x| x == h).unwrap();
+        let flags = |vn: i64| {
+            let mut f = vec![None; c.hashes.len()];
+            f[at(a)] = Some(0);
+            f[at(n)] = Some(vn);
+            f
+        };
+        let mut p = ProgressService::default();
+        let mut waiting = vec![];
+        p.keep(c, flags(0), vec![Some(false)], 1, 7, &mut waiting);
+        waiting.clear();
+        // (the need met and lost a thousand times, the key set once: what waits is still one entry a line)
+        for t in 0..1000 {
+            p.keep(c, flags(1), vec![Some(t > 500)], 2 + 2 * t, 7, &mut waiting);
+            p.keep(c, flags(0), vec![Some(t > 500)], 3 + 2 * t, 7, &mut waiting);
+        }
+        let told: Vec<_> = waiting.iter().map(|l| (l.id.as_str(), l.state, l.previous)).collect();
+        assert_eq!(
+            told,
+            [("chest.field.b", ProgressState::Done, Some(ProgressState::Available))],
+            "a back where it was"
+        );
+        p.keep(c, flags(1), vec![Some(true)], 5000, 7, &mut waiting);
+        let told: Vec<_> = waiting.iter().map(|l| (l.id.as_str(), l.state, l.previous)).collect();
+        assert_eq!(
+            told,
+            [
+                ("chest.field.b", ProgressState::Done, Some(ProgressState::Available)),
+                ("chest.field.a", ProgressState::Available, Some(ProgressState::Locked))
+            ]
+        );
     }
 }
