@@ -235,8 +235,9 @@
   // buffer, byteOffset or byteLength is not the view's
   const getter = (proto, k) => Object.getOwnPropertyDescriptor(proto, k).get;
   const TYPED = Object.getPrototypeOf(Uint8Array.prototype);
+  // (which kind a view is comes from its internal slots, not its prototype: a view's prototype can be changed)
   const VIEWS = [TYPED, DataView.prototype].map((p) => ({
-    is: (v) => p === TYPED ? !(v instanceof DataView) : v instanceof DataView,
+    is: (v) => { try { return getter(p, "byteLength").call(v) >= 0; } catch { return false; } },
     buffer: getter(p, "buffer"), byteOffset: getter(p, "byteOffset"), byteLength: getter(p, "byteLength"),
   }));
   function bytes(v) {
@@ -267,12 +268,31 @@
       return [...a].every(([k, v]) => b.has(k) && same(v, b.get(k), seen));
     }
     if (ArrayBuffer.isView(a) || a instanceof ArrayBuffer) {
+      // (the same kind: a typed array is not a DataView or a buffer, whatever their prototype)
+      if (ArrayBuffer.isView(a) !== ArrayBuffer.isView(b) || VIEWS.findIndex((g) => g.is(a)) !== VIEWS.findIndex((g) => g.is(b)))
+        return false;
       const x = bytes(a), y = bytes(b);
-      return x.length === y.length && x.every((v, i) => v === y[i]);
+      if (x.length !== y.length || !x.every((v, i) => v === y[i]))
+        return false;
+      if (a instanceof ArrayBuffer)
+        return true;
+      // (a view's own enumerable properties, symbols too, but not its indices, which the bytes cover)
+      const own = (v) => Reflect.ownKeys(v).filter((k) => Object.prototype.propertyIsEnumerable.call(v, k)
+        && !(typeof k === "string" && /^(0|[1-9]\d*)$/.test(k)));
+      const ea = own(a), eb = own(b);
+      return ea.length === eb.length && ea.every((k) => Object.prototype.hasOwnProperty.call(b, k) && same(a[k], b[k], seen));
     }
-    // (an Error's name and message are its own but not enumerable: compared as Node does)
-    if (a instanceof Error && (a.name !== b.name || a.message !== b.message))
-      return false;
+    // (an Error's name and message, whether own or inherited, and its own cause and errors are not enumerable:
+    // compared as Node does)
+    if (a instanceof Error) {
+      if (a.name !== b.name || a.message !== b.message)
+        return false;
+      for (const k of ["cause", "errors"]) {
+        const has = Object.prototype.hasOwnProperty.call(a, k);
+        if (has !== Object.prototype.hasOwnProperty.call(b, k) || (has && !same(a[k], b[k], seen)))
+          return false;
+      }
+    }
     const ka = Object.keys(a), kb = Object.keys(b);
     if (ka.length !== kb.length)
       return false;
@@ -298,7 +318,7 @@
     if (want && typeof want === "object") {
       if (err === null || typeof err !== "object")
         return false;   // (a thrown null, undefined, primitive or function is not an error to match: a mismatch, as in Node)
-      // (an Error expected: its name and message too, which are not enumerable; each key matched once)
+      // (an Error expected: its name and message too, whether own, inherited or not enumerable; each key matched once)
       const keys = new Set(Object.keys(want));
       if (want instanceof Error)
         keys.add("name").add("message");

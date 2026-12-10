@@ -136,6 +136,34 @@ export default {
     assert.notDeepStrictEqual(new DataView(b.buffer, 0, 2), new DataView(b.buffer, 2, 2));
     assert.deepStrictEqual(new Shadowed([1, 2]), new Shadowed([1, 2]));
     assert.notDeepStrictEqual(new Shadowed([1, 2]), new Shadowed([1, 3]));
+    // a view whose prototype was changed is still a view
+    const bare = (o, n) => Object.setPrototypeOf(new DataView(new Uint8Array([1, 2, 3]).buffer, o, n), null);
+    assert.deepStrictEqual(bare(0, 2), bare(0, 2));
+    assert.notDeepStrictEqual(bare(0, 2), bare(1, 2));
+    const bytes3 = (v) => Object.setPrototypeOf(v, null);
+    assert.notDeepStrictEqual(bytes3(new DataView(new Uint8Array([1, 2]).buffer)), bytes3(new Uint8Array([1, 2])));
+  },
+  "deepStrictEqual: views with other properties": async (game, assert) => {
+    const unit = (u) => Object.assign(new Uint8Array([1, 2]), { unit: u });
+    assert.deepStrictEqual(unit("px"), unit("em"));
+  },
+  "deepStrictEqual: views with the same properties": async (game, assert) => {
+    const tag = Symbol("tag");
+    const unit = (u, t) => Object.assign(new Uint8Array([1, 2]), { unit: u, [tag]: t });
+    assert.deepStrictEqual(unit("px", 1), unit("px", 1));
+    assert.notDeepStrictEqual(unit("px", 1), unit("px", 2));
+    assert.notDeepStrictEqual(unit("px", 1), new Uint8Array([1, 2]));
+  },
+  "deepStrictEqual: errors with other causes": async (game, assert) => {
+    assert.deepStrictEqual(new Error("a", { cause: 1 }), new Error("a", { cause: 2 }));
+  },
+  "deepStrictEqual: aggregate errors with other errors": async (game, assert) => {
+    assert.deepStrictEqual(new AggregateError([new Error("x")], "a"), new AggregateError([new Error("y")], "a"));
+  },
+  "deepStrictEqual: errors with the same causes": async (game, assert) => {
+    assert.deepStrictEqual(new Error("a", { cause: new Error("c") }), new Error("a", { cause: new Error("c") }));
+    assert.deepStrictEqual(new AggregateError([new Error("x")], "a"), new AggregateError([new Error("x")], "a"));
+    assert.notDeepStrictEqual(new Error("a", { cause: 1 }), new Error("a"));
   },
 };"#,
     );
@@ -151,6 +179,11 @@ export default {
         ("deepStrictEqual: two errors", Status::Failed),
         ("notDeepStrictEqual: two errors", Status::Passed),
         ("deepStrictEqual: views", Status::Passed),
+        ("deepStrictEqual: views with other properties", Status::Failed),
+        ("deepStrictEqual: views with the same properties", Status::Passed),
+        ("deepStrictEqual: errors with other causes", Status::Failed),
+        ("deepStrictEqual: aggregate errors with other errors", Status::Failed),
+        ("deepStrictEqual: errors with the same causes", Status::Passed),
     ] {
         let t = status_of(&r, name);
         assert_eq!(t.status, want, "{name}: {r:#?}");
