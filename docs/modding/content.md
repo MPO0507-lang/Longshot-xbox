@@ -585,7 +585,7 @@ played. The game counts a wait in frames, 30 to a second.
 | `actor` | the actor that is placed there: the game's, or [your own](#your-own-actors-and-placements) | (required) |
 | `placement` | that actor's placement in the path's map: its id, 16 hex digits | (required) |
 | `gait` | `"walk"` or `"run"` | `"walk"`: the actor's own walk |
-| `keepTalk` | `true`: refused where its own talk would not answer ([below](#the-characters-own-talk-on-a-day-of-yours)) | made all the same |
+| `keepTalk` | `true`: refused where its own talk would not answer and cannot be copied ([below](#the-characters-own-talk-on-a-day-of-yours)) | made all the same |
 
 **Not every character can run.** A run plays the actor's own run animation, and many of the game's people have
 none: of the five Hylian bodies looked at (`ML`, `MN`, `MO`, `WN`, `WX`) only `MN` has one; the dogs and cuccos do.
@@ -666,7 +666,7 @@ first hour, the last action's), never at the place the game gave it.
 
 ### The character's own talk on a day of yours
 
-A patrol or a schedule leaves the character's talk alone, but the game's talk may depend on its day. Many of the
+A patrol or a schedule leaves the character's words alone, but the game's talk may depend on its day. Many of the
 game's villagers with a day of several places talk through an event that first asks which action the character is at
 (its place's number, and whether it has arrived) and has an answer for each action of its own day: at any other action
 the talk ends as it starts (the Talk prompt shows, and pressing it does nothing). So:
@@ -676,18 +676,34 @@ the talk ends as it starts (the Talk prompt shows, and pressing it does nothing)
   words at the first two places of your day. What it says at each is what the game wrote for that number (words about
   its own spot may come at yours). A state of the story in which the character cannot be talked to does not count: its
   talk never runs there, so its places say nothing of what the talk answers.
-- **Past those, and on a walk its game day does not have, its own talk may not answer.** The schedule's patch says so
-  in its `description` (`its own talk may not answer at place 3, its walk (its game day goes to 2 places and walks no
-  path)`), and **`keepTalk: true`** makes it a refusal at the start instead (`plan.patrol`, naming the places): for a
-  mod that must never leave a character mute.
+- **Past those, and on a walk its game day does not have, its talk is copied there** (`has("content.schedule.copyTalk")`,
+  `has("content.patrol.copyTalk")`). At the start the stage reads the character's talk (each talk row of its schedule,
+  its flow and entry point in the game's events' table `RSDB/EventSetting`), finds the questions of its action that
+  talk reaches in its own flow, and patches the flow ([a `case` op](files.md#event-flows) per answer) so that every
+  action of your day it has no words for gets the words of the first place of its game day: at a place and on a walk,
+  what it says there; on the way to a place, what it says on its way there (or, where a question has no words for its
+  first place, its second's, then the first answer it has words for). It says its own words everywhere, and the
+  answers it had are left as they were. An action of its own day that its talk leaves out (a character asleep at home)
+  is copied too when your day goes there.
+- **What is not copied keeps the old rule**: where its own talk may not answer, the schedule's patch says so in its
+  `description` (`its own talk may not answer at place 3, its walk (its game day goes to 2 places and walks no path; not
+  copied there: the game has no file Event/EventFlow/...)`), and **`keepTalk: true`** makes it a refusal at the start
+  instead (`plan.patrol`, naming the places and why): for a mod that must never leave a character mute. Not copied:
+  - a talk the stage cannot read: its row missing from the events' table, its flow not a file of the game's or not an
+    event flow, its entry point not in it;
+  - a talk that asks the action in a flow of others it calls (the game's shared flows, `NpcCommon`, `InitTalk`, never
+    ask it; a patch there would change every character's who calls it): the copy is left out;
+  - a question with no answer at all that has words (every case to the error event), so nothing to copy.
+- **A talk that never asks which action the character is at answers everywhere**: nothing to copy, nothing said,
+  nothing refused, `keepTalk` or not.
 - **A talk of yours answers everywhere**: with [`changeActor`'s `talk`](#the-talk-of-a-game-character) for the same
-  character (or a copy's own `talk`) the game's talk is not what plays, and nothing is said or refused. That holds for
+  character (or a copy's own `talk`) the game's talk is not what plays, and nothing is copied, said or refused. That holds for
   a talk whose event does not ask which action the character is at: a row that starts one of the game's own talks that
   do ask (another villager's, say) answers only at the actions it has a case for, and is not checked.
-- This is read from the character's schedule, not from its talk's event: a talk that does not ask the action answers
-  everywhere whatever the numbers, and one that leaves out an action of its own day (a character asleep at home) is
-  silent there as it is in the game. A character the game gives no talk, or no day in the states it talks in, is not
-  checked. Try the talk of the character you choose.
+- The copy patches the game's flow file, which other characters may share (an `actor()` copy of the character talks
+  through the same one): only the answers that had no words change, so a character whose day goes where it always went
+  says what it always said. A character the game gives no talk, or no day in the states it talks in, is not checked.
+  Try the talk of the character you choose.
 
 ### Your own actors and placements
 
@@ -720,8 +736,10 @@ its own): without one the placement is still the game's actor, and the stage say
 
 - **A schedule under a flag of the story.** A patrol or a schedule is the same in every state of the story (the
   game's own talk for each state is kept); a routine of your own for one state only is not yet.
-- **Talking to every walker.** A game character whose own day has no walk may not answer the talk button on yours
-  ([its own talk on a day of yours](#the-characters-own-talk-on-a-day-of-yours)): give it a talk of yours.
+- **Choosing the words of a new place.** A place or a walk its game day has none for says what the character says at
+  the first place of its game day ([its own talk on a day of yours](#the-characters-own-talk-on-a-day-of-yours)); naming
+  another of its places for it is not yet. A talk that asks the action in a flow of others it calls is not copied:
+  give it a talk of yours.
 - **More than one path a schedule**, and sleeping.
 - **A point's wait until a flag**, which the game's rails have beside the wait in seconds.
 - **Other kinds of rail** (a moving platform's, a sound's). A typed patch's [`rails`](files.md#rows-placements-texts-flags-and-rails)
