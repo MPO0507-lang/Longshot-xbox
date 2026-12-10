@@ -55,8 +55,6 @@ double libm_round(double x) {
 static int trivial(unsigned id, uint64_t a, uint32_t b) {
     switch (id) {
     case LM_POWF: return (b & 0x7fffffffu) == 0x3f800000u;
-    case LM_ACOS: return (a & INT64_MAX) == UINT64_C(0x3ff0000000000000);
-    case LM_ACOSF: return ((uint32_t)a & INT32_MAX) == 0x3f800000u;
     case LM_ATAN2F: return ((uint32_t)a & INT32_MAX) == 0;
     case LM_LOGF: case LM_LOG2F: case LM_LOG10F: return (uint32_t)a == 0x3f800000u;
     default: return 0;
@@ -105,6 +103,7 @@ int eval(unsigned id, const Ctx *c, uint64_t out[2]) {
     const uint64_t fpcr = c->fpcr;
     const uint64_t fz = UINT64_C(1) << 24;
     if (fpcr & ~fz) return LM_FPCR;
+    const int inverse_cosine = id == LM_ACOS || id == LM_ACOSF;
     const int wide = id == LM_ACOS || id == LM_ROUND;
     const int pair = id == LM_ATAN2F || id == LM_POWF || id == LM_FMODF;
     const uint64_t a = c->vreg[0][0], b = pair ? c->vreg[1][0] : 0;
@@ -112,9 +111,29 @@ int eval(unsigned id, const Ctx *c, uint64_t out[2]) {
     const uint64_t normal = wide ? UINT64_C(0x0010000000000000) : 0x00800000u;
     const uint64_t inf = wide ? UINT64_C(0x7ff0000000000000) : 0x7f800000u;
     const uint64_t x = a & mask, y = pair ? b & INT32_MAX : 0;
-    if (x > inf || y > inf) return LM_NAN_INPUT;
+    if (inverse_cosine) {
+        const uint64_t one = wide ? UINT64_C(0x3ff0000000000000) : 0x3f800000u;
+        if (x >= one) {
+            if (x > inf) return LM_NAN_INPUT;
+            return x == one ? LM_TRIVIAL : LM_NAN_OUTPUT;
+        }
+    } else if (id == LM_ASINF) {
+        if (x > 0x3f800000u) return x > inf ? LM_NAN_INPUT : LM_NAN_OUTPUT;
+    } else if (id == LM_LOGF || id == LM_LOG2F || id == LM_LOG10F) {
+        if ((uint32_t)a > inf) {
+            if (x > inf) return LM_NAN_INPUT;
+            if (x) return fpcr && x < normal ? LM_SUBNORMAL_INPUT : LM_NAN_OUTPUT;
+        }
+    } else if (x > inf || y > inf) {
+        return LM_NAN_INPUT;
+    }
     if (trivial(id, a, (uint32_t)b)) return LM_TRIVIAL;
     if (fpcr && ((x && x < normal) || (y && y < normal))) return LM_SUBNORMAL_INPUT;
+
+    /* These inputs are below the FZ tiny-result gate even before rounding. */
+    if (fpcr && ((id == LM_EXPF && (uint32_t)a >= 0xc2b40000u) ||     /* -90 */
+                 (id == LM_EXP2F && (uint32_t)a >= 0xc2fc0000u)))    /* -126 */
+        return LM_TINY_OUTPUT;
 
     if (id == LM_ROUND) {
         const uint64_t rounded = round_bits(a);
@@ -133,11 +152,16 @@ int eval(unsigned id, const Ctx *c, uint64_t out[2]) {
         return LM_ANSWER;
     }
 
-    /* Mask all traps, round to nearest and set DAZ/FTZ together. Restore the
-       caller's complete MXCSR, including any incoming exception flags. */
-    const unsigned saved = _mm_getcsr();
+    /* Sticky flags don't affect the kernels. Restoring directly from the
+       slot stmxcsr wrote helps the short entries. Keep the intrinsic spill
+       sequence where the slot version regressed timings. */
+    const int intrinsic_csr = id == LM_SINCOSF || id == LM_POWF || id == LM_ATAN2F || id == LM_ATANF;
+    unsigned saved;
+    if (intrinsic_csr) saved = _mm_getcsr();
+    else __asm__ volatile("stmxcsr %0" : "=m"(saved) :: "memory");
     const unsigned mode = fpcr ? 0x9fc0u : 0x1f80u;
-    if (saved != mode) _mm_setcsr(mode);
+    const unsigned controls = intrinsic_csr ? saved : saved & ~63u;
+    if (controls != mode) _mm_setcsr(mode);
     uint64_t result = 0, second = 0;
     if (wide) {
         double arg, value;
@@ -152,11 +176,16 @@ int eval(unsigned id, const Ctx *c, uint64_t out[2]) {
     } else {
         result = as_uint(one_float(id, as_float((uint32_t)a), as_float((uint32_t)b)));
     }
-    _mm_setcsr(saved);
-    const uint64_t magnitude = result & mask, other = second & mask;
-    if (magnitude > inf || other > inf) return LM_NAN_OUTPUT;
-    if (fpcr && (magnitude < 2 * normal || (id == LM_SINCOSF && other < 2 * normal)))
-        return LM_TINY_OUTPUT;
+    if (intrinsic_csr) _mm_setcsr(saved);
+    else __asm__ volatile("ldmxcsr %0" :: "m"(saved) : "memory");
+    /* Inside (-1, 1), acos stays normal even at its smallest result,
+       at the representable argument immediately below 1. */
+    if (!inverse_cosine) {
+        const uint64_t magnitude = result & mask, other = second & mask;
+        if (magnitude > inf || other > inf) return LM_NAN_OUTPUT;
+        if (fpcr && (magnitude < 2 * normal || (id == LM_SINCOSF && other < 2 * normal)))
+            return LM_TINY_OUTPUT;
+    }
     out[0] = result;
     out[1] = second;
     return LM_ANSWER;
