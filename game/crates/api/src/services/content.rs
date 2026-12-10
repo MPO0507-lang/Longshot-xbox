@@ -491,8 +491,12 @@ impl ContentReadApi for Services {
         if options.actor.as_deref().is_some_and(|a| !word_ok(a, 63, true)) {
             return Err(ApiError::argument("an actor's name is 1 to 63 letters, digits and _, as Obj_TreasureBox"));
         }
-        let job =
-            ReadJob::Placements { map: map.to_owned(), param: options.param.clone(), actor: options.actor.clone() };
+        let job = ReadJob::Placements {
+            map: map.to_owned(),
+            param: options.param.clone(),
+            actor: options.actor.clone(),
+            whole: false,
+        };
         self.read_enqueue(job, promise, resolve::content_read_placements)
     }
 }

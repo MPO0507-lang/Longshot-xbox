@@ -587,6 +587,10 @@ pub struct PlacementQuery<'q> {
     pub param: Option<&'q str>,
     /// Only this actor's.
     pub actor: Option<&'q str>,
+    /// Every one asked for or none: one left out (no Hash, a Hash of 0, a Translate not three finite numbers) fails the
+    /// read ([`ReadError::PlacementBroken`]) rather than leaving the others one place up: a rank counted over them (the
+    /// Progress catalogue's `@map:actor:rank`) would name another placement.
+    pub whole: bool,
 }
 
 /// Whether [`placements_part`] reached the end of the file.
@@ -715,26 +719,27 @@ pub fn placements_part(
             Some((0xA0, g)) => x.string(g),
             _ => None,
         };
-        let (Some(g), Some((ht, hv))) = (gyaml, x.dict_get(a, b"Hash")) else { continue };
+        let Some(g) = gyaml else { continue };
         if q.actor.is_some_and(|want| want.as_bytes() != g) {
             continue;
         }
-        let id = match ht {
-            0xD4 | 0xD5 if x.fits(hv as usize, 8) => x.rd64(hv as usize),
-            0xD1 | 0xD3 => u64::from(hv),
-            _ => continue,
+        // (one of those asked for left out: the read fails when it must be whole)
+        let id = match x.dict_get(a, b"Hash") {
+            Some((0xD4 | 0xD5, hv)) if x.fits(hv as usize, 8) => x.rd64(hv as usize),
+            Some((0xD1 | 0xD3, hv)) => u64::from(hv),
+            _ => 0,
         };
         // (0 is no placement's id: nothing names a check by it)
-        if id == 0 {
-            continue;
-        }
         let pos = match x.dict_get(a, b"Translate") {
-            None => "[0,0,0]".to_owned(),
-            Some((0xC0, tv)) => match position(&x, tv) {
-                Some(p) => p,
-                None => continue,
-            },
-            Some(_) => continue,
+            None => Some("[0,0,0]".to_owned()),
+            Some((0xC0, tv)) => position(&x, tv),
+            Some(_) => None,
+        };
+        let (true, Some(pos)) = (id != 0, pos) else {
+            if q.whole {
+                o.failed = Some(Fail::Broken);
+            }
+            continue;
         };
         let dynamic = x.dict_get(a, b"Dynamic").filter(|&(dt, _)| dt == 0xC1);
         if let Some(p) = q.param
@@ -1100,7 +1105,13 @@ mod tests {
         let mut root = Dict::new();
         root.insert("Actors", Node::Array(actors));
         let data = doc(Node::Dict(root));
-        let q = PlacementQuery { layer: "main", file: Some("Banc/x.bcett.byml.zs"), param: None, actor: None };
+        let q = PlacementQuery {
+            layer: "main",
+            file: Some("Banc/x.bcett.byml.zs"),
+            param: None,
+            actor: None,
+            whole: false,
+        };
         let (mut json, mut count) = (String::new(), 0);
         placements_json(&data, &q, &mut json, &mut count).unwrap();
         assert_eq!(count, 2);
@@ -1123,6 +1134,39 @@ mod tests {
         let (mut json, mut count) = (String::new(), 0);
         placements_json(&data, &c, &mut json, &mut count).unwrap();
         assert!(json.starts_with(r#"{"id":"0000000000000022""#));
+        // whole: Obj_B left out (a Hash of 0) fails the read, another actor's read alone does not
+        let (mut json, mut count) = (String::new(), 0);
+        let whole = PlacementQuery { whole: true, ..q };
+        assert_eq!(placements_json(&data, &whole, &mut json, &mut count), Err(ReadError::PlacementBroken));
+        let (mut json, mut count) = (String::new(), 0);
+        placements_json(&data, &PlacementQuery { actor: Some("Obj_C"), ..whole }, &mut json, &mut count).unwrap();
+        assert_eq!(count, 1);
+    }
+
+    /// The Progress catalogue counts a map's placements of one actor to name one by its rank: an actor of that name left
+    /// out (no Hash, a Hash of 0, a Translate not three numbers) would move the next ones up a rank, onto another chest.
+    /// Read whole, the map's read fails instead; read as mods read it, the others are given.
+    #[test]
+    fn a_placement_left_out_fails_a_whole_read() {
+        let mut bad_at = Dict::new();
+        bad_at.insert("Gyaml", Node::string("Chest"));
+        bad_at.insert("Hash", Node::UInt64(0x20));
+        bad_at.insert("Translate", Node::Array(vec![Node::Float(1.0)]));
+        let mut no_hash = Dict::new();
+        no_hash.insert("Gyaml", Node::string("Chest"));
+        for left_out in [placement("Chest", 0, None, None), Node::Dict(bad_at), Node::Dict(no_hash)] {
+            let actors = vec![placement("Chest", 0x10, None, None), left_out, placement("Chest", 0x30, None, None)];
+            let mut root = Dict::new();
+            root.insert("Actors", Node::Array(actors));
+            let data = doc(Node::Dict(root));
+            let q = PlacementQuery { layer: "static", file: None, param: None, actor: Some("Chest"), whole: false };
+            let (mut json, mut count) = (String::new(), 0);
+            placements_json(&data, &q, &mut json, &mut count).unwrap();
+            assert_eq!(count, 2, "as mods read it: the others");
+            let (mut json, mut count) = (String::new(), 0);
+            let whole = PlacementQuery { whole: true, ..q };
+            assert_eq!(placements_json(&data, &whole, &mut json, &mut count), Err(ReadError::PlacementBroken));
+        }
     }
 
     #[test]

@@ -188,7 +188,7 @@ impl ContentReader for FakeReader {
             ReadJob::Component { actor, name } => {
                 Ok(self.lock().components.get(actor).and_then(|c| c.get(name)).map(J::to_string))
             }
-            ReadJob::Placements { map, param, actor } => {
+            ReadJob::Placements { map, param, actor, .. } => {
                 let d = self.lock();
                 Ok(d.placements.get(map).map(|rows| {
                     let matched: Vec<&J> = rows

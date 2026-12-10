@@ -78,7 +78,8 @@ fn map_placements<'a>(
         let data = romfs.read(rel).ok()?;
         let data = decoder.unpack(&data, rel).ok()?;
         for (actor, ids) in &mut found {
-            let q = content::read::PlacementQuery { layer, file: Some(rel), param: None, actor: Some(actor) };
+            let q =
+                content::read::PlacementQuery { layer, file: Some(rel), param: None, actor: Some(actor), whole: true };
             let (mut json, mut count) = (String::from("["), 0);
             content::read::placements_json(&data, &q, &mut json, &mut count).ok()?;
             json.push(']');
@@ -569,6 +570,14 @@ mod tests {
         let text = "#chapter\t0\nchest.field.b\t0\tField\tField\tchest\titem\tbool IsTreasureBoxOpen.@Field_Adult:Chest:1 0\t\t";
         let r = progress::resolve(text, &p);
         assert_eq!(r.unresolved, ["@Field_Adult:Chest:1"]);
+        // (a chest the reader leaves out, its Hash 0: the next would take its rank, so the map has none either)
+        s.write(
+            "romfs/Banc/Field/Field_Adult_Dynamic.bcett.byml.zs",
+            map(vec![actor("Chest", 0), actor("Chest", 0x60)]),
+        );
+        let romfs = build_assets::romfs::Folder::new(&s.path().join("romfs")).unwrap();
+        let p = read_placements(&romfs, std::slice::from_ref(&adult)).unwrap();
+        assert!(!p.contains_key(&adult), "a placement left out: none of the map's: {:?}", p.get(&adult));
     }
 
     /// A folder's flush that fails: the save's, once it is replaced, leaves the mark done and says so; a backup's, before

@@ -103,7 +103,8 @@ fn resolve_with(reader: &dyn ContentReader) -> Result<Resolved, String> {
     let wanted = progress::references(progress::SOURCE);
     let mut placements = progress::Placements::new();
     for (map, actor) in &wanted {
-        let job = ReadJob::Placements { map: map.clone(), param: None, actor: Some(actor.clone()) };
+        // (whole: one of the actor's placements left out would move the next ones up a rank)
+        let job = ReadJob::Placements { map: map.clone(), param: None, actor: Some(actor.clone()), whole: true };
         let rows = match reader.read(&job) {
             Ok(Some(json)) => serde_json::from_str::<Vec<serde_json::Value>>(&json).map_err(|e| e.to_string()),
             Ok(None) => Ok(vec![]),
@@ -532,7 +533,8 @@ mod tests {
         struct Maps(progress::Placements);
         impl ContentReader for Maps {
             fn read(&self, job: &ReadJob) -> Result<Option<String>, (ErrorClass, String)> {
-                let ReadJob::Placements { map, actor: Some(actor), .. } = job else { return Ok(None) };
+                let ReadJob::Placements { map, actor: Some(actor), whole, .. } = job else { return Ok(None) };
+                assert!(whole, "the catalogue's placements read whole: one left out would move the next ones up");
                 if map == "GerudoValley_Adult" {
                     return Err((ErrorClass::Host, "broken".into()));
                 }
