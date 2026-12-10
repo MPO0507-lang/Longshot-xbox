@@ -432,7 +432,9 @@ impl Services {
                 }
             }
         }
-        let out = Json::from_value(&t)?;
+        // (kept as its tree, the large answer's path (`Json::tree`): every mod's settings and their options together
+        // may be far past a value's VALUE_BYTES, and the script reads the tree as it is)
+        let out = Json::tree(t)?;
         sv.tab = Some(TabMemo { snap, builder, safe_start, cheats, base, pages, effects, out: out.clone() });
         Ok(out)
     }

@@ -242,3 +242,84 @@ export function nameOf(tab: ModsHostTab, id: string): string {
 export function rowIdOf(tab: ModsHostTab, id: string): string {
   return tab.mods.find((m) => m.page?.id === id)?.id ?? id;
 }
+
+/** The rows a long list of a page shows at once (a mod's settings, the Keybinds page): more are split into parts with
+ *  Previous page and Next page, so a page holds a bounded number of the UI's nodes (a mod has 2,000 at once) however
+ *  many settings a mod declares or keybinds the mods have. */
+export const ROWS_A_PART = 48;
+/** The bytes of choices' options a part holds at most (a part's first row whatever its own): a part's batch of the UI
+ *  stays well under its 1 MiB however long a mod's options (a choice's 1,024 of 128 bytes are about 134 KiB). */
+export const OPTION_BYTES_A_PART = 256 * 1024;
+
+/** A row's options' bytes, as a part counts them (each with its quotes and comma). */
+function weightOf(x: unknown): number {
+  const o = (x as { readonly options?: unknown }).options;
+  return Array.isArray(o) ? o.reduce((n: number, t) => n + utf8Bytes(String(t)) + 3, 0) : 0;
+}
+
+/** Where each part of `items` starts: a new part after ROWS_A_PART rows, or before a row that would take its options'
+ *  bytes past OPTION_BYTES_A_PART. */
+export function partStarts(items: readonly unknown[]): number[] {
+  const starts = [0];
+  let rows = 0, bytes = 0;
+  items.forEach((x, i) => {
+    const w = weightOf(x);
+    if (rows > 0 && (rows === ROWS_A_PART || bytes + w > OPTION_BYTES_A_PART)) {
+      starts.push(i);
+      rows = 0;
+      bytes = 0;
+    }
+    rows++;
+    bytes += w;
+  });
+  return starts;
+}
+
+/** The part of `items` row `index` is in. */
+export function partWith(items: readonly unknown[], index: number): number {
+  const starts = partStarts(items);
+  let p = 0;
+  while (p + 1 < starts.length && starts[p + 1]! <= index)
+    p++;
+  return p;
+}
+
+/** Part `part` of `items`, kept within its parts: its rows, its first row's index, the part shown and the parts in all. */
+export function partOf<T>(items: readonly T[], part: number):
+  { rows: readonly T[]; from: number; part: number; parts: number } {
+  const starts = partStarts(items);
+  const at = Math.min(Math.max(Math.trunc(part) || 0, 0), starts.length - 1);
+  const from = starts[at]!;
+  return { rows: items.slice(from, starts[at + 1] ?? items.length), from, part: at, parts: starts.length };
+}
+
+/** A mod page's settings as its page lists them: its own, then its Open debug page key. */
+export function pageSettings(r: ModsHostMod): readonly { readonly id: string }[] {
+  const p = r.page;
+  return p ? [...p.settings, ...(p.debugKey ? [p.debugKey] : [])] : [];
+}
+
+/** The part of `page`'s long list holding the control focus key `focus` (`@setting:<id>`, `@keybind:<i>`, either's
+ *  `:pad`), null for none of its rows: where the menu's search leads. */
+export function partOfFocus(tab: ModsHostTab, page: Page, focus: string | undefined): number | null {
+  if (!focus)
+    return null;
+  if (page.kind === "mod") {
+    const m = /^@setting:(.*?)(?::pad)?$/.exec(focus);
+    const r = tab.mods.find((x) => x.id === page.id);
+    if (!m || !r)
+      return null;
+    // (an id may hold a colon of its own: the whole key first, then without a `:pad`)
+    const list = pageSettings(r);
+    let i = list.findIndex((s) => `@setting:${s.id}` === focus);
+    if (i < 0)
+      i = list.findIndex((s) => s.id === m[1]);
+    return i < 0 ? null : partWith(list, i);
+  }
+  if (page.kind === "keybinds") {
+    const m = /^@keybind:(\d+)(?::pad)?$/.exec(focus);
+    const i = m ? Number(m[1]) : -1;
+    return i >= 0 && i < tab.keybinds.length ? partWith(tab.keybinds, i) : null;
+  }
+  return null;
+}
