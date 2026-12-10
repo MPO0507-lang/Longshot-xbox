@@ -118,17 +118,19 @@ static inline __attribute__((always_inline)) int controls_match(int fz) {
     return _mm_movemask_epi8(same) == 0xffff;
 }
 
-static int other_controls(unsigned id, const Ctx *c, uint64_t out[2]);
+/* Not a decline: the probe found other controls, and the caller runs the call again under the kernel's. */
+enum { LM_CONTROLS = -1 };
 
-/* Inline into each entry so only that export's inputs, gates and kernel remain. */
+/* Inline into each entry so only that export's inputs, gates and kernel remain.
+   flush is FPCR.FZ. Every unary export declines on its argument bits alone:
+   a scan of all 2^32 arguments in both modes found the kernels' NaN and
+   FZ-tiny results at exactly the arguments tested here. */
 static inline __attribute__((always_inline))
-int eval(unsigned id, const Ctx *c, uint64_t out[2], int checked_trivial, int controls_set) {
-    const uint64_t fpcr = c->fpcr;
-    const uint64_t fz = UINT64_C(1) << 24;
-    if (fpcr & ~fz) return LM_FPCR;
+int eval_at(unsigned id, const Ctx *c, uint64_t out[2], int checked_trivial, int controls_set, int flush) {
     const int inverse_cosine = id == LM_ACOS || id == LM_ACOSF;
     const int wide = id == LM_ACOS || id == LM_ROUND;
     const int pair = id == LM_ATAN2F || id == LM_POWF || id == LM_FMODF;
+    const int periodic = id == LM_SINF || id == LM_COSF || id == LM_SINCOSF || id == LM_TANF;
     const uint64_t a = c->vreg[0][0], b = pair ? c->vreg[1][0] : 0;
     const uint64_t mask = wide ? INT64_MAX : INT32_MAX;
     const uint64_t normal = wide ? UINT64_C(0x0010000000000000) : 0x00800000u;
@@ -143,27 +145,29 @@ int eval(unsigned id, const Ctx *c, uint64_t out[2], int checked_trivial, int co
     } else if (id == LM_LOGF || id == LM_LOG2F || id == LM_LOG10F) {
         if ((uint32_t)a > inf) {
             if (x > inf) return LM_NAN_INPUT;
-            if (x) return fpcr && x < normal ? LM_SUBNORMAL_INPUT : LM_NAN_OUTPUT;
+            if (x) return flush && x < normal ? LM_SUBNORMAL_INPUT : LM_NAN_OUTPUT;
         }
+    } else if (periodic) {
+        if (x >= inf) return x > inf ? LM_NAN_INPUT : LM_NAN_OUTPUT;
     } else if (x > inf || y > inf) {
         return LM_NAN_INPUT;
     }
     if (!checked_trivial && !inverse_cosine && trivial(id, a, (uint32_t)b)) return LM_TRIVIAL;
-    if (id == LM_ATANF) {
-        /* The tiny-argument branch of musl atanf returns its argument. */
-        if (fpcr && x < 2 * normal) return x && x < normal ? LM_SUBNORMAL_INPUT : LM_TINY_OUTPUT;
-    } else if (fpcr && ((x && x < normal) || (y && y < normal))) {
+    if (id == LM_ATANF || id == LM_SINF || id == LM_SINCOSF || id == LM_TANF || id == LM_ASINF) {
+        /* Each returns an argument this small unchanged, and no larger one gives a tiny result. */
+        if (flush && x < 2 * normal) return x && x < normal ? LM_SUBNORMAL_INPUT : LM_TINY_OUTPUT;
+    } else if (flush && ((x && x < normal) || (y && y < normal))) {
         return LM_SUBNORMAL_INPUT;
     }
 
-    /* These inputs are below the FZ tiny-result gate even before rounding. */
-    if (fpcr && ((id == LM_EXPF && (uint32_t)a >= 0xc2b40000u) ||     /* -90 */
-                 (id == LM_EXP2F && (uint32_t)a >= 0xc2fc0000u)))    /* -126 */
+    /* The first arguments whose result is below twice the smallest normal. */
+    if (flush && ((id == LM_EXPF && (uint32_t)a >= 0xc2ad496cu) ||     /* near -86.6 */
+                  (id == LM_EXP2F && (uint32_t)a >= 0xc2fa0001u)))    /* below -125 */
         return LM_TINY_OUTPUT;
 
     if (id == LM_ROUND) {
         const uint64_t rounded = round_bits(a);
-        if (fpcr && !(rounded & INT64_MAX)) return LM_TINY_OUTPUT;
+        if (flush && !(rounded & INT64_MAX)) return LM_TINY_OUTPUT;
         out[0] = rounded;
         out[1] = 0;
         return LM_ANSWER;
@@ -172,7 +176,7 @@ int eval(unsigned id, const Ctx *c, uint64_t out[2], int checked_trivial, int co
         const uint32_t remainder = libm_mu_fmodf_bits((uint32_t)a, (uint32_t)b);
         const uint32_t magnitude = remainder & INT32_MAX;
         if (magnitude > inf) return LM_NAN_OUTPUT;
-        if (fpcr && magnitude < 2 * normal) return LM_TINY_OUTPUT;
+        if (flush && magnitude < 2 * normal) return LM_TINY_OUTPUT;
         out[0] = remainder;
         out[1] = 0;
         return LM_ANSWER;
@@ -181,7 +185,7 @@ int eval(unsigned id, const Ctx *c, uint64_t out[2], int checked_trivial, int co
     /* A game thread already runs at the kernel's controls (MXCSR follows
        FPCR.FZ), so the kernel runs as the thread is and leaves the flags it
        raises. Nothing reads the host's flags: FPSR is guest state. */
-    if (!controls_set && __builtin_expect(!controls_match(fpcr != 0), 0)) return other_controls(id, c, out);
+    if (!controls_set && __builtin_expect(!controls_match(flush), 0)) return LM_CONTROLS;
     uint64_t result = 0, second = 0;
     if (wide) {
         double arg, value;
@@ -196,29 +200,29 @@ int eval(unsigned id, const Ctx *c, uint64_t out[2], int checked_trivial, int co
     } else {
         result = as_uint(one_float(id, as_float((uint32_t)a), as_float((uint32_t)b)));
     }
-    /* Inside (-1, 1), even the smallest acos result is normal. The
-       atanf kernel returns small arguments unchanged and the larger
-       results are normal, so its input gate covers the FZ cutoff. */
-    if (!inverse_cosine && id != LM_ATANF) {
-        const uint64_t magnitude = result & mask, other = second & mask;
-        if (magnitude > inf || other > inf) return LM_NAN_OUTPUT;
-        if (fpcr && (magnitude < 2 * normal || (id == LM_SINCOSF && other < 2 * normal)))
-            return LM_TINY_OUTPUT;
+    /* The two-argument results are tested themselves. */
+    if (pair) {
+        const uint64_t magnitude = result & mask;
+        if (magnitude > inf) return LM_NAN_OUTPUT;
+        if (flush && magnitude < 2 * normal) return LM_TINY_OUTPUT;
     }
     out[0] = result;
     out[1] = second;
     return LM_ANSWER;
 }
 
-/* Any other caller's controls: run every gate and the kernel again at the
-   word the kernel needs, then put the caller's whole word back. */
-__attribute__((cold, noinline))
-static int other_controls(unsigned id, const Ctx *c, uint64_t out[2]) {
-    const unsigned saved = _mm_getcsr();
-    _mm_setcsr(c->fpcr ? 0x9fc0u : 0x1f80u);
-    const int why = eval(id, c, out, 0, 1);
-    _mm_setcsr(saved);
-    return why;
+/* An entry takes each FZ mode down its own path. The shared callers keep one. */
+static inline __attribute__((always_inline))
+int eval(unsigned id, const Ctx *c, uint64_t out[2], int checked_trivial, int controls_set, int split) {
+    const uint64_t fpcr = c->fpcr;
+    const uint64_t fz = UINT64_C(1) << 24;
+    if (split) {
+        if (!fpcr) return eval_at(id, c, out, checked_trivial, controls_set, 0);
+        if (fpcr == fz) return eval_at(id, c, out, checked_trivial, controls_set, 1);
+        return LM_FPCR;
+    }
+    if (fpcr & ~fz) return LM_FPCR;
+    return eval_at(id, c, out, checked_trivial, controls_set, fpcr != 0);
 }
 
 /* Published before the lift's enable byte. Fold CPU support into the byte the C entry already tests. */
@@ -263,10 +267,21 @@ static inline int resolve_pair(const Ctx *c, LibmOutput *out) {
 }
 
 static inline __attribute__((always_inline))
-int prepare(unsigned id, const Ctx *c, LibmOutput *out, int checked_trivial) {
-    const int why = eval(id, c, out->values, checked_trivial, 0);
+int prepare(unsigned id, const Ctx *c, LibmOutput *out, int checked_trivial, int controls_set, int split) {
+    const int why = eval(id, c, out->values, checked_trivial, controls_set, split);
     if (why != LM_ANSWER || id != LM_SINCOSF) return why;
     return resolve_pair(c, out);
+}
+
+/* Any other caller's controls: run every gate and the kernel again at the
+   word the kernel needs, then put the caller's word back. */
+__attribute__((cold, noinline))
+static int prepare_at_controls(unsigned id, const Ctx *c, LibmOutput *out) {
+    const unsigned saved = _mm_getcsr();
+    _mm_setcsr(c->fpcr ? 0x9fc0u : 0x1f80u);
+    const int why = prepare(id, c, out, 0, 1, 0);
+    _mm_setcsr(saved);
+    return why;
 }
 
 /* From host/game_host.h. Match the write watch used by the lifted stores. */
@@ -281,15 +296,15 @@ void store(unsigned id, Ctx *c, const LibmOutput *out) {
             hos_guest_mark(out->addresses[i], sizeof bits);
         }
     } else {
-        c->vreg[0][0] = out->values[0];
-        c->vreg[0][1] = 0;
+        _mm_storeu_si128((__m128i *)c->vreg[0], _mm_cvtsi64_si128((long long)out->values[0]));
     }
 }
 
 int ls_libm_prepare(unsigned id, const Ctx *c, LibmOutput *out) {
     const unsigned char mode = atomic_load_explicit(&path, memory_order_relaxed);
     if (mode == LM_DISABLED || mode == LM_DIAGNOSTICS_NO_CPU) return LM_CPU;
-    return prepare(id, c, out, 0);
+    const int why = prepare(id, c, out, 0, 0, 0);
+    return why == LM_CONTROLS ? prepare_at_controls(id, c, out) : why;
 }
 
 void ls_libm_store(unsigned id, Ctx *c, const LibmOutput *out) {
@@ -298,19 +313,29 @@ void ls_libm_store(unsigned id, Ctx *c, const LibmOutput *out) {
 
 int ls_libm_diagnostics(Ctx *c, uint64_t entry, unsigned id);
 
-/* Keep the distinction between a CPU decline and diagnostics out of the direct entry. */
+/* Keep the distinction between a CPU decline and diagnostics out of the direct entry,
+   which only compares the byte. It was published before any entry ran. */
 __attribute__((cold, noinline))
-static int diagnostic_entry(Ctx *c, uint64_t entry, unsigned id, unsigned char mode) {
-    if (mode == LM_DISABLED) return 0;
+static int diagnostic_entry(Ctx *c, uint64_t entry, unsigned id) {
+    const unsigned char mode = atomic_load_explicit(&path, memory_order_relaxed);
+    if (mode == LM_DISABLED || mode == LM_DIRECT) return 0;
     return ls_libm_diagnostics(c, entry, id);
+}
+
+__attribute__((cold, noinline))
+static int entry_at_controls(Ctx *c, unsigned id) {
+    LibmOutput out;
+    if (prepare_at_controls(id, c, &out) != LM_ANSWER) return 0;
+    store(id, c, &out);
+    return 1;
 }
 
 static inline __attribute__((always_inline))
 int kernel_entry(Ctx *c, uint64_t entry, unsigned id, int checked_trivial) {
-    const unsigned char mode = atomic_load_explicit(&path, memory_order_relaxed);
-    if (mode != LM_DIRECT) return diagnostic_entry(c, entry, id, mode);
+    if (atomic_load_explicit(&path, memory_order_relaxed) != LM_DIRECT) return diagnostic_entry(c, entry, id);
     LibmOutput out;
-    if (prepare(id, c, &out, checked_trivial) != LM_ANSWER) return 0;
+    const int why = prepare(id, c, &out, checked_trivial, 0, 1);
+    if (why != LM_ANSWER) return __builtin_expect(why == LM_CONTROLS, 0) ? entry_at_controls(c, id) : 0;
     store(id, c, &out);
     return 1;
 }
@@ -330,8 +355,7 @@ int kernel_entry(Ctx *c, uint64_t entry, unsigned id, int checked_trivial) {
     int entry_sym_##name(Ctx *c, uint64_t entry) { \
         if (!c) return 0; \
         if (!trivial(id, c->vreg[0][0], (uint32_t)c->vreg[1][0])) return entry_##name(c, entry); \
-        const unsigned char mode = atomic_load_explicit(&path, memory_order_relaxed); \
-        if (mode != LM_DIRECT) return diagnostic_entry(c, entry, id, mode); \
+        if (atomic_load_explicit(&path, memory_order_relaxed) != LM_DIRECT) return diagnostic_entry(c, entry, id); \
         return 0; \
     }
 
