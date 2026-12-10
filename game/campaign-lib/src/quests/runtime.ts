@@ -4,7 +4,7 @@
 import * as log from "longshot/log";
 
 import type { Item } from "../items/item.ts";
-import { getFlag, setFlag } from "../flags/client.ts";
+import { getFlag, setAnyFlag, setFlag } from "../flags/client.ts";
 import { addRupees, giveItem, holds, rupees, takeItem } from "../items/purse.ts";
 import { broughtFlag } from "./carriable.ts";
 import { progressFlag } from "./catalog.ts";
@@ -93,9 +93,10 @@ function passSteps(campaign: readonly Item[], quests: readonly Quest[]): string[
   return done;
 }
 
-/** What a step done leaves: its flags set, its reward given. */
+/** What a step done leaves: its flags set (the game's too, those its quest's file says it writes: the reader checked),
+ *  its reward given. */
 function finish(campaign: readonly Item[], step: Step): void {
-  for (const f of step.sets) setFlag(f, 1);
+  for (const f of step.sets) setAnyFlag(f, 1);
   for (const g of step.gives) {
     if (g.item) giveItem(campaign, g.item, g.count);
     if (g.rupees) addRupees(g.rupees);
@@ -128,8 +129,9 @@ function doSteps(campaign: readonly Item[], quests: readonly Quest[], npc: strin
   return done;
 }
 
-/** A quest back to its start (the debug page): its progress and the flags its steps set cleared. */
+/** A quest back to its start (the debug page): its progress and the campaign's flags its steps set cleared (the game's
+ *  own it wrote stay: clearing a story flag could replay the game's events). */
 export function resetQuest(q: Quest): void {
   setFlag(progressFlag(q), 0);
-  for (const s of q.steps) for (const f of [...s.sets, ...s.needs.brought.map(broughtFlag)]) setFlag(f, 0);
+  for (const s of q.steps) for (const f of [...s.sets.filter((f) => f.startsWith(":")), ...s.needs.brought.map(broughtFlag)]) setFlag(f, 0);
 }
