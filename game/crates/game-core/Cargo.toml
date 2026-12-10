@@ -22,12 +22,13 @@ glue.workspace = true
 occ-raster.workspace = true
 # (the physics boxes, contacts and shape set-ups on host kernels: its engine callbacks, HOS_NATIVE_PHYSICS)
 physics.workspace = true
+spatial.workspace = true
 thiserror.workspace = true
 
 [features]
 # Game-free tests of the crates above game-core (api, longshot-game): the stand-in host's guest memory, named locations a
 # test sets (locations::set_for_tests), and the MainThread token for tests.
-fake = ["animation/fake", "bounds/fake", "cloth/fake", "game-sites/fake", "glue/fake", "guest/fake", "host-sys/fake", "occ-raster/fake", "physics/fake"]
+fake = ["animation/fake", "bounds/fake", "cloth/fake", "game-sites/fake", "glue/fake", "guest/fake", "host-sys/fake", "occ-raster/fake", "physics/fake", "spatial/fake"]
 
 [dev-dependencies]
 # (the prompts' codes checked against the font as the builder makes it: src/prompts/tests.rs)

@@ -42,6 +42,8 @@ WIRED = {
     # (its byte bound (hos_ab_bind), read by the lifted code's wrapper at each call of a physics piece; a call is answered
     # alone, the host kernel giving the lifted routine's exact bytes, and nothing is kept between two calls)
     "HOS_NATIVE_PHYSICS": "game/crates/physics/src/lib.rs",
+    # (its byte bound by hos_ab_bind, read by the direct-call wrapper when the lift places the spatial site)
+    "HOS_NATIVE_SPATIAL": "game/crates/spatial/src/lib.rs",
     "HOS_OS_YIELD": "host/hos_thread.c",
     "HOS_STEP_SHOWN": "host/nn_vi.c",
     "RX_VK_PRESENT_PACE": "gpu/vk/vk_replay.cpp",

@@ -98,6 +98,7 @@ where things are.
 | [`crates/native-build`](crates/native-build/README.md) | Compiler and CPU target selection for native kernels |
 | `crates/occ-raster` | The software occlusion rasterizer and Hi-Z pyramid (f_808226e0) on host code (`HOS_NATIVE_OCC_RASTER`): an AVX2 / scalar kernel that gives the game's bits, and the hook on the `occ.raster` site |
 | [`crates/physics`](crates/physics/README.md) | Native physics kernels and adapters |
+| `crates/spatial` | The actor distance walk kernel and direct-call adapter (`HOS_NATIVE_SPATIAL`). [Native spatial spec](../docs/dev/reference/native-spatial/README.md) |
 | `crates/hos-sync` | nn::os's mutexes, condition variables, events, semaphores and reader/writer locks on host code (`HOS_NATIVE_SYNC_FAST`): their objects, the lookup by guest address and the waits, which `host/nn_os_sync.c` calls (`host/nn_os_sync_native.h`); linked by `longshot-rs`, not by the game side |
 | `crates/hos-audio-dsp` | The audio renderer's mixing loops on host code (`HOS_NATIVE_AUDIO_DSP`): the kernels `host/nn_audio.c` calls (`host/audio_dsp.h`), each giving its C loop's bits |
 | `crates/content` | What mods add to the game's files: RomFS layers, texts, packs, patches |

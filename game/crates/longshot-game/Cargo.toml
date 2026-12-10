@@ -17,6 +17,7 @@ bounds.workspace = true
 glue.workspace = true
 occ-raster.workspace = true
 physics.workspace = true
+spatial.workspace = true
 game-sites.workspace = true
 api.workspace = true
 key-names.workspace = true
