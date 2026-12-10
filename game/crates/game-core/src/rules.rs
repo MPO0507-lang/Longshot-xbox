@@ -528,32 +528,50 @@ impl Product {
     }
 
     fn mul(&mut self, k: f64) {
-        self.x *= k;
+        // (the factor split first into its mantissa, in [0.5, 1), and its power of two: a tiny or huge factor never
+        // underflows or overflows the running product, whose own x stays near 1)
+        let (m, e) = split(k);
+        self.x *= m;
+        self.e = self.e.saturating_add(e);
         let big = 2f64.powi(Self::STEP);
         while self.x.is_finite() && self.x.abs() >= big {
             self.x /= big;
-            self.e += Self::STEP;
+            self.e = self.e.saturating_add(Self::STEP);
         }
         while self.x != 0.0 && self.x.abs() < 1.0 / big {
             self.x *= big;
-            self.e -= Self::STEP;
+            self.e = self.e.saturating_sub(Self::STEP);
         }
     }
 
     /// Its value (infinite or 0 only when the product truly is past f64's range).
     fn value(self) -> f64 {
         let (mut x, mut e) = (self.x, self.e);
-        let big = 2f64.powi(Self::STEP);
-        while e > 0 && x.is_finite() && x != 0.0 {
-            x *= big;
+        // (whole steps of 2^512 first, then the rest at once: each an exact power of two)
+        while e >= Self::STEP && x.is_finite() && x != 0.0 {
+            x *= 2f64.powi(Self::STEP);
             e -= Self::STEP;
         }
-        while e < 0 && x != 0.0 && x.is_finite() {
-            x /= big;
+        while e <= -Self::STEP && x != 0.0 && x.is_finite() {
+            x /= 2f64.powi(Self::STEP);
             e += Self::STEP;
         }
-        x
+        x * 2f64.powi(e)
     }
+}
+
+/// `k` as `m` × 2^`e`, `m` in [0.5, 1) (frexp); 0, an infinity or NaN as itself and 0.
+fn split(k: f64) -> (f64, i32) {
+    if k == 0.0 || !k.is_finite() {
+        return (k, 0);
+    }
+    // (a subnormal brought up first, so its exponent bits say its power)
+    let (k, shift) = if k.abs() < f64::MIN_POSITIVE { (k * 2f64.powi(64), -64) } else { (k, 0) };
+    let bits = k.to_bits();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+    let raw = ((bits >> 52) & 0x7ff) as i32;
+    let m = f64::from_bits((bits & !(0x7ff << 52)) | (1022 << 52));
+    (m, raw - 1022 + shift)
 }
 
 /// What the matching rules add up to: the product of the scales, the sum of the adds, the largest min, the smallest
@@ -1669,6 +1687,21 @@ mod tests {
         let mapped = [LifeRule { has_map: true, map_hash: 5, ..rule(Side::Spawn) }];
         assert_eq!(apply_spawn_max(&mapped, 7, 0, 0, 40), None, "no map known");
         assert_eq!(apply_spawn_max(&[rule(Side::Taken)], 7, 0, 0, 40), None, "not a spawn rule");
+    }
+
+    #[test]
+    fn tiny_factors_never_underflow_on_the_way() {
+        // (2^-500 then 2^-600 went to 0 at the second multiplication; 183 of 64 and one of 4 bring it back to 1)
+        let ks: Vec<f64> =
+            [2f64.powi(-500), 2f64.powi(-600)].into_iter().chain(std::iter::repeat_n(64.0, 183)).chain([4.0]).collect();
+        let scales: Vec<ScaleRule> = ks.iter().map(|&k| ScaleRule { scale: k, ..ScaleRule::default() }).collect();
+        assert_eq!(apply_scale(&scales, 0, 12), 12);
+        for k in [0.75, 3.0, 1e-300, 5e-324, 1000.0] {
+            let (m, e) = split(k);
+            assert!((0.5..1.0).contains(&m), "{k}: {m}");
+            assert_eq!(m * 2f64.powi(e / 2) * 2f64.powi(e - e / 2), k, "{k}");
+        }
+        assert_eq!(split(0.0), (0.0, 0));
     }
 
     #[test]
