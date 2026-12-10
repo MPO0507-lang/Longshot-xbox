@@ -1,19 +1,36 @@
 import files from "../data/files.js";
+import { MODS } from "../data/mods.js";
+import { word } from "../data/names.js";
 import { assetFiles, dataDir, parsed } from "../data/read.js";
-import { liesFlag, pickupItem } from "../pickups/pickup.js";
-import { ANCHOR_OUT, SHELF, STAND_OUT, TAG_BACK, TAG_DOWN, shelfFlag, shelfSpot, shelves, soldOutFlag } from "../shops/shelf.js";
+import { inGame, missing } from "../data/siblings.js";
+import { liesFlag, pickupItem, readPickups } from "../pickups/pickup.js";
+import { ANCHOR_OUT, SHELF, STAND_OUT, TAG_BACK, TAG_DOWN, readShopsForMaps, shelfFlag, shelfSpot, shelves, soldOutFlag } from "../shops/shelf.js";
 import { glbJson, glbText, sceneNodes } from "./glb.js";
 import { layoutOf, readMapFile } from "./map.js";
 import { gameId } from "./places.js";
 import { chestsOf } from "./chests.js";
 export { gameId };
 export const MAPS = "maps";
+export function laidIn(read) {
+    return { pickups: inGame(MODS.pickups) ? readPickups(read) : [], shops: inGame(MODS.shops) ? readShopsForMaps(read) : [] };
+}
+export function checkTiers(scene, layout) {
+    if (inGame(MODS.items))
+        return;
+    const made = `_${word(MODS.items)}_`;
+    for (const a of layout.actors) {
+        const named = [a.actor, ...Object.values(a.params ?? {}).map((p) => (typeof p === "object" ? p.value : p))].find((v) => typeof v === "string" && v.includes(made));
+        if (named !== undefined)
+            throw new Error(`${scene}: places ${a.actor} with the campaign item ${String(named)}: ${missing(MODS.items, "an item of the campaign's (one of the game's own, Item_Bottle, needs no items mod)")}`);
+    }
+}
 export function readMaps(pickups = [], shops = []) {
     const maps = assetFiles(files.list, dataDir(MAPS), "map").map((file) => {
         const data = readMapFile(file, parsed(file, files.textSync(file)));
         if (!files.exists(data.scene))
             throw new Error(`${file}: names ${data.scene}, which the campaign does not have`);
         const layout = layoutOf(data.scene, sceneNodes(glbJson(files.bytesSync(data.scene))));
+        checkTiers(data.scene, layout);
         return { data, layout: withShelves(data.scene, data.id, withPickups(data.scene, layout, pickups), shops) };
     });
     checkShelvesLaid(maps, shops);
@@ -36,8 +53,11 @@ export function checkWays(maps) {
     }
 }
 export function withPickups(scene, layout, pickups) {
-    if (!layout.actors.some((a) => a.pickup))
+    const first = layout.actors.find((a) => a.pickup);
+    if (!first)
         return layout;
+    if (!inGame(MODS.pickups))
+        throw new Error(`${scene}: lays the pickup ${first.pickup}: ${missing(MODS.pickups, "a pickup laid in a map (an empty with the custom property pickup)")}`);
     const byId = new Map(pickups.map((p) => [p.id, p]));
     return {
         ...layout,
@@ -66,6 +86,7 @@ export async function loadMaps(pause = () => Promise.resolve(), pickups = [], sh
         const nodes = sceneNodes(scene);
         await pause();
         const laid = layoutOf(data.scene, nodes);
+        checkTiers(data.scene, laid);
         await pause();
         out.push({ data, layout: withShelves(data.scene, data.id, withPickups(data.scene, laid, pickups), shops) });
         await pause();
@@ -78,8 +99,11 @@ const along = (p, yaw, out, up = 0) => {
     return [r(p[0] + Math.sin(yaw) * out), r(p[1] + up), r(p[2] + Math.cos(yaw) * out)];
 };
 export function withShelves(scene, map, layout, shops) {
-    if (!layout.actors.some((a) => a.shelf))
+    const first = layout.actors.find((a) => a.shelf);
+    if (!first)
         return layout;
+    if (!inGame(MODS.shops))
+        throw new Error(`${scene}: lays the shelf ${first.shelf}: ${missing(MODS.shops, "a shelf shop laid in a map (an empty with the custom property shelf)")}`);
     const byId = new Map(shelves(shops).map((s) => [s.id, s]));
     const actors = [...layout.actors];
     const keepers = new Map();
