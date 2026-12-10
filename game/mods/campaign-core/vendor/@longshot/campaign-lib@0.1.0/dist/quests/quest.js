@@ -26,8 +26,11 @@ function readLog(v, at) {
 function readStep(v, at) {
     const o = object(v, at, ["id", "npc", "needs", "takes", "past", "sets", "gives", "hands", "log"]);
     const npc = o.npc === undefined ? null : text(o.npc, at.field("npc"));
-    if (npc !== null && !ID.test(npc) && !GAME_NAME.test(npc))
-        at.field("npc").fail(`"${npc}" is neither an NPC of the campaign's nor a character of the game's`);
+    if (npc !== null && !ID.test(npc) && GAME_NAME.test(npc)) {
+        at.field("npc").fail(`"${npc}" is a character of the game's: a step is done in the talk of an NPC of data/npcs. Take it with an npc.json of its own ("takes": { "actor": "${npc}", "map", "placement" }: it stays the game's but for what that file states) and name that NPC's id here`);
+    }
+    if (npc !== null && !ID.test(npc))
+        at.field("npc").fail(`"${npc}" is not an NPC's id (lower-case words joined by "-")`);
     const takes = optional(o, "takes", at, (x, a) => {
         if (typeof x !== "boolean")
             a.fail("wants true or false");

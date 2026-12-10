@@ -30,11 +30,11 @@ const minigames = has(MODS.minigames, "the minigames and seeks") ? readMinigames
 const seeks = inGame(MODS.minigames) ? readSeeks() : [];
 // (the NPCs are made by the NPCs submod, game/mods/campaign-npcs: read here for the quests and scenes, and checked against the
 // shops and minigames their talks name, where those are there)
-// (a character of the game's taken, `takes`, talks through the dialogs mod with or without the NPCs mod: without it,
-// those are read and checked here all the same, one NPC a schedule file)
+// (a character of the game's taken, `takes`, talks through the dialogs mod and does a quest's step with or without the
+// NPCs mod: without it, those are read and checked here all the same, one NPC a schedule file)
 const npcs = has(MODS.npcs, "the NPCs")
   ? readNpcs({ ...(inGame(MODS.shops) ? { shops } : {}), ...(inGame(MODS.minigames) ? { minigames } : {}), seeks })
-  : inGame(MODS.dialogs)
+  : inGame(MODS.dialogs) || inGame(MODS.quests)
     ? readTakenNpcs()
     : [];
 if (inGame(MODS.npcs)) checkSeeks(seeks, npcs);
