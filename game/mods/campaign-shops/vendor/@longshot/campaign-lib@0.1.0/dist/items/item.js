@@ -140,7 +140,8 @@ function readTier(v, at, first) {
     return {
         id: text(o.id, at.field("id"), { pattern: ID, max: 40 }),
         ...(game !== undefined ? { game } : {}),
-        name: o.name === undefined && game !== undefined ? game : localized(o.name ?? at.field("name").fail("wants its name"), at.field("name")),
+        name: o.name === undefined && (game ?? takes) !== undefined ? (game ?? takes) : localized(o.name ?? at.field("name").fail("wants its name"), at.field("name")),
+        ...(o.name === undefined && game === undefined && takes !== undefined ? { unnamed: true } : {}),
         description: optional(o, "description", at, localized),
         getMessage: optional(o, "getMessage", at, (x, a) => boxed(localized(x, a), a)),
         icon: optional(o, "icon", at, readIcon),
@@ -264,9 +265,16 @@ export function checkCatalog(items) {
     }
     const made = new Map();
     const tiers = new Set();
+    const taken = new Map();
     for (const { file, item } of items) {
         item.tiers.forEach((t, i) => {
             tiers.add(t.id);
+            if (t.takes !== undefined) {
+                const other = taken.get(t.takes);
+                if (other)
+                    new At(file).field("tiers").index(i).field("takes").fail(`${t.takes} is taken over by ${other} already: one tier takes over a game item (state all it changes there)`);
+                taken.set(t.takes, `${file}'s "${t.id}"`);
+            }
             if (t.game !== undefined || t.takes !== undefined)
                 return;
             const other = made.get(gameIdOf(t.id));
