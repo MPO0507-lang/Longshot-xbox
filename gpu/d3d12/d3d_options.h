@@ -39,5 +39,9 @@ int display_mhz();
 // (d3d_fps.cpp) the frame statistics the fps-counter mod reads (MkwVkRenderer.frame_stats, frame_samples). Any thread
 int stats_fill(LsFrameStats* out, int detail);
 int samples_fill(LsStatsColumn* out, int cap, int64_t since_ns);
+// (d3d_startup.cpp) the start-up screen's view (MkwVkRenderer.startup_view): never on here; the version, a run's name and
+// the menu's language, which the game reads for the Insert menu's banner and its language. Any thread
+int startup_fill(LsStartupView* out);
+const char* menu_lang_code(int menu_language, const char* played);
 
 }  // namespace d3d

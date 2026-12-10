@@ -171,6 +171,7 @@ int api_renderer_status(LsRendererStatus* out) { return status_fill(out); }
 int api_display_refresh_mhz() { return display_mhz(); }
 int api_frame_stats(LsFrameStats* out, int detail) { return stats_fill(out, detail); }
 int api_frame_samples(LsStatsColumn* out, int cap, int64_t since_ns) { return samples_fill(out, cap, since_ns); }
+int api_startup_view(LsStartupView* out) { return startup_fill(out); }
 int api_shot(const char* path, int64_t after, void (*done)(void* ctx, int64_t present, int ok), void* ctx) {
     return shot(path, after, done, ctx);
 }
@@ -208,6 +209,7 @@ const MkwVkRenderer table = {
     .settings_apply = api_settings_apply,
     .capabilities = api_capabilities,
     .renderer_status = api_renderer_status,
+    .startup_view = api_startup_view,
     .frame_stats = api_frame_stats,
     .frame_samples = api_frame_samples,
     .display_refresh_mhz = api_display_refresh_mhz,

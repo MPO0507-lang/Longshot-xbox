@@ -907,7 +907,7 @@ void menu_frame(ID3D12Resource* buffer, D3D12_CPU_DESCRIPTOR_HANDLE, DXGI_FORMAT
 }
 
 // (the shader preparation's progress: a log line at its start and end; 4.x's start-up screen is the game's, which asks
-// startup_view, not answered here yet)
+// startup_view: never on here, d3d_startup.cpp)
 void menu_prepare_progress(int64_t done, int64_t total, bool finished) {
     if (finished || (done == 0 && total > 0 && prepare_logged.exchange(total) != total))
         logf("d3d12: shader preparation %lld of %lld%s", (long long)done, (long long)total, finished ? ": done" : "");
