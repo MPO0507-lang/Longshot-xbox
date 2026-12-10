@@ -217,18 +217,38 @@ static std::vector<uint32_t> image_formats(const std::string& header, const std:
     return formats;
 }
 
-TEST_CASE("the typed shaders: DLSS's RGBA output and TAAU's two storage types") {
+TEST_CASE("the typed shaders: DLSS's RGBA output and TAAU's four storage variants") {
     const auto dlss = image_formats("dlss_out_rgba_comp_spv.h", "dlss_out.comp");   // (Rgba16f 2, never R11fG11fB10f 8)
     CHECK(std::count(dlss.begin(), dlss.end(), 2u) > 0);
     CHECK(std::count(dlss.begin(), dlss.end(), 8u) == 0);
-    for (const bool rgba : {false, true}) {   // (output and history share one image type: both bindings followed)
-        CAPTURE(rgba);
-        std::map<uint32_t, uint32_t> by_binding;
-        const auto f = image_formats(rgba ? "taau_upscale_rgba_comp_spv.h" : "taau_upscale_comp_spv.h", "taau_upscale.comp", &by_binding);
-        CHECK(by_binding[1] == (rgba ? 2u : 8u));
-        CHECK(by_binding[2] == (rgba ? 2u : 8u));
-        CHECK(std::count(f.begin(), f.end(), rgba ? 8u : 2u) == 0);
-    }
+    // (four variants: packed or RGBA16F output, temporal (the 75% network's stand-in, with its history) or spatial
+    // (a fixed share and the full-size pass, which writes only its output))
+    for (const bool rgba : {false, true})
+        for (const bool spatial : {false, true}) {
+            CAPTURE(rgba);
+            CAPTURE(spatial);
+            std::map<uint32_t, uint32_t> by_binding;
+            const std::string name =
+                std::string("taau_upscale") + (rgba ? "_rgba" : "") + (spatial ? "_spatial" : "") + "_comp_spv.h";
+            const auto f = image_formats(name, "taau_upscale.comp", &by_binding);
+            CHECK(by_binding[1] == (rgba ? 2u : 8u));
+            if (spatial)
+                CHECK(by_binding.count(2) == 0);   // (no history binding: the spatial shader writes its output only)
+            else
+                CHECK(by_binding[2] == (rgba ? 2u : 8u));   // (output and history share one image type)
+            CHECK(std::count(f.begin(), f.end(), rgba ? 8u : 2u) == 0);
+        }
     CHECK(src_has(read_repo_file("gpu/vk/shaders/dlss_prep.comp"), "kSquare ? e * e : e"));   // (the decode kept at either precision)
     CHECK(src_has(read_repo_file("gpu/vk/shaders/taau_upscale.comp"), "vec3 c = s * s;"));
+    const std::string draw = read_repo_file("gpu/vk/vk_draw.cpp");
+    CHECK(src_has(draw, "history.format != out->format"));
+    CHECK(src_has(draw, "history.format = out->format, hist_frame = 0"));
+    CHECK(src_has(draw, "ic.imageType = VK_IMAGE_TYPE_2D, ic.format = out->format;"));
+    CHECK(src_has(draw, "Pipeline& pipeline = pipelines[rgba ? 1 : 0][temporal ? 1 : 0];"));
+    // (the temporal call keeps the history shader; the spatial one (a fixed share, the full-size pass) has no history)
+    CHECK(src_has(draw, "rgba ? (temporal ? BUILTIN_SPV(TAAU_UPSCALE_RGBA_COMP_SPV)"));
+    CHECK(src_has(draw, "BUILTIN_SPV(TAAU_UPSCALE_RGBA_SPATIAL_COMP_SPV))"));
+    CHECK(src_has(draw, "BUILTIN_SPV(TAAU_UPSCALE_COMP_SPV)"));
+    CHECK(src_has(draw, "BUILTIN_SPV(TAAU_UPSCALE_SPATIAL_COMP_SPV));"));
+    CHECK(src_has(draw, "mi.codeSize = spv.size, mi.pCode = spv.code;"));
 }

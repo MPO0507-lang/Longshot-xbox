@@ -11,6 +11,11 @@
 // came out as full-screen flashes. A NaN or infinite pixel takes the one before. pc.valid bit 0 = 0 (the first frame, a
 // new size): no bound.
 //
+// TAAU_SPATIAL (a fixed share's network and the full-size pass): the temporal bound is not this call's: it is
+// compiled out, with the history binding, so the dispatch reads no history and writes only its output. The 75%
+// network's stand-in keeps it. The packed spatial module also backs the generic RGB9E5 fallback (vk_draw.cpp
+// upscale_stub's typed_upscale call with temporal=false).
+//
 // Edges (pc.valid bit 1, the gameplay stand-in): FXAA (3.11, quality) on the input, in its perceptual encoding. The
 // network smoothed them; a plain linear upscale left every edge stair-stepped, and hair, foliage and thin edges shimmer
 // as they move. The network reads the scene colour alone (no motion, no depth), so a filter of one frame stands in for
@@ -19,10 +24,14 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform sampler2D src;
 #ifdef TAAU_RGBA16F
 layout(binding = 1, rgba16f) uniform writeonly image2D dst;
+#ifndef TAAU_SPATIAL
 layout(binding = 2, rgba16f) uniform image2D hist;
+#endif
 #else
 layout(binding = 1, r11f_g11f_b10f) uniform writeonly image2D dst;
+#ifndef TAAU_SPATIAL
 layout(binding = 2, r11f_g11f_b10f) uniform image2D hist;
+#endif
 #endif
 layout(push_constant) uniform P { ivec2 size; int valid; } pc;
 float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
@@ -88,11 +97,15 @@ void main() {
     // (RX_VK_TAAU_FXAA=2: the pixels it moved by a tenth of a texel or more: red along an edge, blue the sub-pixel blend)
     if ((pc.valid & 4) != 0 && moved != 0) s = moved == 1 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.3, 1.0);
     vec3 c = s * s;
+#ifndef TAAU_SPATIAL
     if ((pc.valid & 1) != 0) {
         const vec3 p = imageLoad(hist, g).rgb;
         c = mix(c, p, bvec3(isnan(c.r) || isinf(c.r), isnan(c.g) || isinf(c.g), isnan(c.b) || isinf(c.b)));
         c = clamp(c, p * 0.6, p * 1.5 + 0.01);
     }
+#endif
     imageStore(dst, g, vec4(c, 1.0));
+#ifndef TAAU_SPATIAL
     imageStore(hist, g, vec4(c, 1.0));
+#endif
 }

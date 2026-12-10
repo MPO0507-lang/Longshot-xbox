@@ -109,6 +109,8 @@
 #include "shaders/clear_vert_spv.h"
 #include "shaders/taau_upscale_comp_spv.h"
 #include "shaders/taau_upscale_rgba_comp_spv.h"
+#include "shaders/taau_upscale_rgba_spatial_comp_spv.h"
+#include "shaders/taau_upscale_spatial_comp_spv.h"
 #include "shaders/history_blend_comp_spv.h"
 #include "shaders/fixed_share_upscale_comp_spv.h"
 #include "shaders/movie_upscale_comp_spv.h"
@@ -13318,15 +13320,17 @@ bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
         return true;
     }
     // Failed upscales can receive RGB9E5 bits in a shared R11 image, including the scene's networks (the 75% spatial
-    // network preceded by SMAA, the full-size pass, and a fixed share's). Match the observed base-level 2D case only;
-    // other fallbacks keep their existing blit.
+    // network preceded by SMAA, the full-size pass, and a fixed share's); under the RGBA16F scene the game's own
+    // descriptors carry RGBA16F on both sides instead. Match the observed base-level 2D case only; other fallbacks keep
+    // their existing blit.
     const bool gameplay_taau = key == 0xfd029a317a9a4b94ull;
     const bool gameplay_full = key == 0x9dc98871eb7fc101ull;
     if ((gameplay_network(key) || fixed_share_network(key)) && scene_rgba16f() &&
         (src->format == VK_FORMAT_R16G16B16A16_SFLOAT || dst->format == VK_FORMAT_R16G16B16A16_SFLOAT)) {
         bool typed = false;
         if (src->format == VK_FORMAT_R16G16B16A16_SFLOAT && dst->format == VK_FORMAT_R16G16B16A16_SFLOAT &&
-            in.d.format == NVN_FORMAT_RGB9E5F && out.d.format == NVN_FORMAT_R11G11B10F &&
+            (in.d.format == NVN_FORMAT_RGBA16F || in.d.format == NVN_FORMAT_RGB9E5F) &&
+            (out.d.format == NVN_FORMAT_RGBA16F || out.d.format == NVN_FORMAT_R11G11B10F) &&
             (fd.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) &&
             src->type == VK_IMAGE_TYPE_2D && dst->type == VK_IMAGE_TYPE_2D && src->depth == 1 && dst->depth == 1 &&
             src->layers == 1 && dst->layers == 1 && src->levels == 1 && dst->levels == 1 && !src->skip && !dst->skip &&
@@ -13352,8 +13356,12 @@ bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
         if (typed) {
             full_barrier(cmd);
             texture_written(dst);
-            route_publish(upscale_route::Route::StandIn, gameplay_network(key), src, dst, 0, upscaler_rows::GAME,
-                          gameplay_taau);
+            // (known: this branch is gated on gameplay_network(key) || fixed_share_network(key) -- the 75% one's, a fixed
+            // share's or the full-size pass's -- and the typed path just decoded the scene into the picture, so a fixed
+            // share's sample is not dropped when the scene size the footer tracked is stale, after a dynamic
+            // resolution step)
+            route_publish(upscale_route::Route::StandIn, gameplay_network(key) || fixed_share_network(key), src, dst, 0,
+                          upscaler_rows::GAME, gameplay_taau);
             return true;
         }
         // (the 75% network never blits the perceptually encoded scene into a linear output; a fixed share and the
@@ -13554,8 +13562,8 @@ static bool typed_upscale(VkCommandBuffer cmd, VkImageView input_view, VkImageVi
         VkSampler linear = VK_NULL_HANDLE;
         bool tried = false;
     };
-    static Pipeline pipelines[2];
-    Pipeline& pipeline = pipelines[rgba ? 1 : 0];
+    static Pipeline pipelines[2][2];   // ([rgba][temporal]: the spatial shader has no history binding)
+    Pipeline& pipeline = pipelines[rgba ? 1 : 0][temporal ? 1 : 0];
     auto& pipe = pipeline.pipe;
     auto& layout = pipeline.layout;
     auto& linear = pipeline.linear;
@@ -13567,7 +13575,7 @@ static bool typed_upscale(VkCommandBuffer cmd, VkImageView input_view, VkImageVi
                                              {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
         VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-        li.bindingCount = 3, li.pBindings = b;
+        li.bindingCount = temporal ? 3 : 2, li.pBindings = b;   // (the spatial shader writes its output only)
         VkDescriptorSetLayout set{};
         vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &set);
         const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 12};
@@ -13575,7 +13583,10 @@ static bool typed_upscale(VkCommandBuffer cmd, VkImageView input_view, VkImageVi
         pi.setLayoutCount = 1, pi.pSetLayouts = &set, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
         vkCreatePipelineLayout(dev.device, &pi, nullptr, &layout);
         VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        const auto spv = rgba ? BUILTIN_SPV(TAAU_UPSCALE_RGBA_COMP_SPV) : BUILTIN_SPV(TAAU_UPSCALE_COMP_SPV);
+        const auto spv = rgba ? (temporal ? BUILTIN_SPV(TAAU_UPSCALE_RGBA_COMP_SPV)
+                                          : BUILTIN_SPV(TAAU_UPSCALE_RGBA_SPATIAL_COMP_SPV))
+                              : (temporal ? BUILTIN_SPV(TAAU_UPSCALE_COMP_SPV)
+                                          : BUILTIN_SPV(TAAU_UPSCALE_SPATIAL_COMP_SPV));
         mi.codeSize = spv.size, mi.pCode = spv.code;
         VkShaderModule m{};
         {
@@ -13600,7 +13611,8 @@ static bool typed_upscale(VkCommandBuffer cmd, VkImageView input_view, VkImageVi
     if (!pipe) return false;
     uint32_t size[3] = {std::max(1u, out->width >> level), std::max(1u, out->height >> level), 0};
     // (the stand-in's last output, which bounds this one's pixels: shaders/taau_upscale.comp. Made again at a new size,
-    // the first frame unbounded; RX_VK_TAAU_NO_CLAMP=1: never bounded)
+    // the first frame unbounded; RX_VK_TAAU_NO_CLAMP=1: never bounded. The temporal call's alone: the spatial shader
+    // (TAAU_SPATIAL) has no history binding, so nothing is made for it and a failed allocation cannot turn it away)
     struct History {
         VkImage image = VK_NULL_HANDLE;
         VmaAllocation memory = nullptr;
@@ -13630,7 +13642,7 @@ static bool typed_upscale(VkCommandBuffer cmd, VkImageView input_view, VkImageVi
         destroy_image(old_hist[i].image, old_hist[i].mem);
         old_hist.erase(old_hist.begin() + (ptrdiff_t)i);
     }
-    if (hist_w != size[0] || hist_h != size[1] || history.format != out->format) {
+    if (temporal && (hist_w != size[0] || hist_h != size[1] || history.format != out->format)) {
         // (the one before is kept for the while: work in flight may still use it)
         if (hist) old_hist.push_back({hist, hist_mem, hist_view, texture_frame_no()});
         hist = VK_NULL_HANDLE, hist_view = VK_NULL_HANDLE;
@@ -13662,7 +13674,7 @@ static bool typed_upscale(VkCommandBuffer cmd, VkImageView input_view, VkImageVi
     // before; 2: the pixels it changed drawn red)
     static const int fxaa = getenv("RX_VK_TAAU_FXAA") ? atoi(getenv("RX_VK_TAAU_FXAA")) : 1;
     if (temporal && fxaa) size[2] |= fxaa == 2 ? 6u : 2u;
-    hist_frame = now_frame;
+    if (temporal) hist_frame = now_frame;   // (the spatial call has no history image to date)
     const VkDescriptorImageInfo in_info{linear, input_view, VK_IMAGE_LAYOUT_GENERAL};
     const VkDescriptorImageInfo out_info{VK_NULL_HANDLE, output_view, VK_IMAGE_LAYOUT_GENERAL};
     const VkDescriptorImageInfo hist_info{VK_NULL_HANDLE, hist_view, VK_IMAGE_LAYOUT_GENERAL};
@@ -13675,7 +13687,7 @@ static bool typed_upscale(VkCommandBuffer cmd, VkImageView input_view, VkImageVi
     w[2].dstBinding = 2, w[2].descriptorCount = 1, w[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     w[2].pImageInfo = &hist_info;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
-    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 3, w);
+    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, temporal ? 3 : 2, w);
     vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 12, size);
     vkCmdDispatch(cmd, (size[0] + 7) / 8, (size[1] + 7) / 8, 1);
     descriptors_disturbed();   // (the program's own pushes are gone from the bind point)
