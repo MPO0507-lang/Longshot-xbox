@@ -7,7 +7,9 @@
 
 import files from "../data/files.ts";
 
+import { MODS } from "../data/mods.ts";
 import { At, type Json, assetFiles, dataDir, parsed } from "../data/read.ts";
+import { wants } from "../data/siblings.ts";
 import { NPCS } from "../npcs/catalog.ts";
 import type { Npc } from "../npcs/npc.ts";
 import { type Dialog, readDialogFile } from "./dialog.ts";
@@ -72,8 +74,14 @@ function* dialogsRead(known: Known, read: (file: string) => string, exists: (fil
     // (an item named in lower case is a tier of the campaign's: a name that is none is asked of the game at each pick,
     // which knows no such item)
     const tier = (name: string, where: At): void => {
+      // (a tier of the campaign's is the items mod's to make: with none in the game the dialog asks; an item of the
+      // game's own, written as the game names it, needs no mod)
+      if (OWN.test(name)) wants(where, MODS.items, `the tier "${name}" (an item of the game's own, Item_Bottle, needs no items mod)`);
       if (tiers && OWN.test(name) && !tiers.has(name)) where.fail(`"${name}" is no tier of the campaign's items`);
     };
+    // (a talk hangs on an NPC of the campaign's, which the NPCs mod makes: with none in the game a dialog has no one
+    // to be said by, and asks)
+    wants(at.field("npc"), MODS.npcs, `the dialog of the NPC "${d.npc}" (a talk is an NPC's of the campaign's)`);
     const npc = known.npcs.find((n) => n.id === d.npc);
     if (!npc) at.field("npc").fail(`no NPC "${d.npc}" in data/npcs`);
     const folder = file.split("/").at(-2);
@@ -93,6 +101,8 @@ function* dialogsRead(known: Known, read: (file: string) => string, exists: (fil
       for (const k of ["step", "waiting"] as const) {
         const s = t.when[k];
         if (s === undefined) continue;
+        // (a quest's step is the quests mod's: with none in the game no step is done or waited on, and the trigger asks)
+        wants(ta.field("when").field(k), MODS.quests, `the quest step "${s}"`);
         if (!steps.has(s)) ta.field("when").field(k).fail(`no step "${s}" in data/quests`);
         // (a step done by itself (no NPC) may be waited on by any NPC: its words while the quest waits on it)
         else if (steps.get(s) !== d.npc && !(k === "waiting" && steps.get(s) === null)) ta.field("when").field(k).fail(`"${s}" is ${steps.get(s) ?? "no NPC"}'s step, not ${d.npc}'s`);
@@ -103,6 +113,8 @@ function* dialogsRead(known: Known, read: (file: string) => string, exists: (fil
           ta.field("when").field(k).fail(`${d.npc}'s day has no action "${place}" (an action's "id" in its npc.json; a hider's spots are "hide")`);
         }
       }
+      // (a round won is the minigames mod's to tell: with none in the game no prize is ever owed, and the trigger asks)
+      if (t.when.won !== undefined) wants(ta.field("when").field("won"), MODS.minigames, `a prize of the minigame "${t.when.won}" told in a talk`);
       if (t.when.won !== undefined && npc!.talk?.minigame !== t.when.won) {
         ta.field("when").field("won").fail(`${d.npc} hosts ${npc!.talk?.minigame ? `"${npc!.talk.minigame}"` : "no minigame"}, not "${t.when.won}" (its npc.json's talk.minigame)`);
       }
