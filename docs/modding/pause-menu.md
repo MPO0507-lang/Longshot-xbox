@@ -20,10 +20,10 @@ It needs the permission `ui.pausemenu` ("Can add a button to the game's pause me
   switching it off in the Mods tab frees it.
 - **It looks and sounds like the game's own buttons.** Its glow pulses while the cursor is on it, and choosing it
   plays the game's click: the button's animation and the same sound as the Options button.
-- **Choosing it** does nothing else in the game: the mod hears `pressed` when the click animation has ended, seven
-  frames after the press, as with the game's own buttons. A press during the animation is ignored. The pause menu
-  stays open under whatever the mod shows. While the cursor is on a mod's button the game does not see A at
-  all: a choice the game made of a button it does not know would leave the menu unable to close.
+- **Choosing it** does nothing else in the game: the mod hears `pressed` when the click animation has ended, as with
+  the game's own buttons, even if the cursor has moved on by then. A press during the animation is ignored. The pause
+  menu stays open under whatever the mod shows. While the cursor is on a mod's button the game does not see A at all: a
+  choice the game made of a button it does not know would leave the menu unable to close.
 - **Its text** is 1 to 48 bytes of UTF-8, shown as given. The game's own font draws it, so a language's letters show
   only where that font has them. When the language changes, give it its new text with
   `button.setLabel(...)`: it shows from the next time the menu is opened or its cursor moves.
@@ -48,4 +48,5 @@ the menus' `menu.update`:
   `pauseButtons.state` does it for a mod's as the cursor comes and goes.
 - A press's click is made at the entry of the pause screen's update (`menu.update`), in the frame the press is read:
   the button's `Decide` animation, and the UI sound with the suffix `_decide` under the Options button's control, so it
-  sounds like Options. When `Decide` has ended the button plays `Select` again and the press is given to the mod.
+  sounds like Options. The press is read there, once. When `Decide` has ended the button plays `Select` again (or
+  `UnSelect`, if the cursor has left it) and the press is given to the mod.
