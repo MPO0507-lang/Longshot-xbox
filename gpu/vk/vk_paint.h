@@ -177,8 +177,7 @@ bool begin(uint32_t w, uint32_t h);
 paint::List* frame_list();
 const Fonts& fonts();
 /// A texture of its own for a mod's image (vk_ui.cpp): w x h RGBA8 pixels copied in, uploaded on the next record, its copy
-/// of the pixels kept to code it again when the window's HDR or paper white changes. Null before the painter is up, or
-/// when kUserTextures are made already
+/// of the pixels let go once it is up. Null before the painter is up, or when kUserTextures are made already
 Texture* user_texture(int w, int h, const unsigned char* rgba);
 /// One user_texture made given back: destroyed once no present in flight can still sample it
 void user_texture_release(Texture* tex);
