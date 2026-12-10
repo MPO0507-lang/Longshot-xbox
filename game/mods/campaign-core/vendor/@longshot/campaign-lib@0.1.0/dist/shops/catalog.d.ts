@@ -9,7 +9,6 @@ export declare const SHOPS = "shops";
 /** The shops, read and checked against the campaign's items (`read` a file's text: `files.textSync` in the content
  *  stage). */
 export declare function readShops(items: readonly Item[], read?: (file: string) => string): Shop[];
-/** A tier of the campaign's items by its id. */
 /** The campaign flag that counts an offer's purchases (an offer with a stock): its id, without the `:`. */
 export declare const soldFlag: (shop: Shop, k: number) => string;
 /** What a keeper calls an offer: its own name, a tier's name, else the game's name made readable (`Item_DekuNut`:

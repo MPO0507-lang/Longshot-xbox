@@ -1,5 +1,7 @@
 import files from "../data/files.js";
+import { MODS } from "../data/mods.js";
 import { At, assetFiles, dataDir, parsed } from "../data/read.js";
+import { wants } from "../data/siblings.js";
 import { offerItem, own, tierOf } from "../items/catalog.js";
 export { offerItem, tierOf };
 import { readShopFile } from "./shop.js";
@@ -15,7 +17,11 @@ function checked(read, items) {
         if (other)
             new At(file).field("id").fail(`the id "${shop.id}" is ${other}'s too`);
         ids.set(shop.id, file);
+        if (shop.way === "shelf")
+            wants(new At(file).field("way"), MODS.maps, `a shelf laid out in a campaign map (a "talk" shop, sold in its keeper's talk, needs no maps mod)`);
         shop.offers.forEach((o, i) => {
+            if (/^[a-z]/.test(o.item))
+                wants(new At(file).field("offers").index(i).field("item"), MODS.items, `the tier "${o.item}" (an offer of one of the game's own items, Item_DekuNut, needs no items mod)`);
             if (/^[a-z]/.test(o.item) && !tierOf(items, o.item))
                 new At(file).field("offers").index(i).field("item").fail(`"${o.item}" is no tier of the campaign's items`);
         });
