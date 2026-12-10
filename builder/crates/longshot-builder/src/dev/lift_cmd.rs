@@ -173,12 +173,21 @@ fn lift(o: &LiftOptions, r: &Reporter) -> build_core::Result<()> {
     whole::run(o, r).map(|_| ())
 }
 
-/// The work folder of the lift writing `gen_dir`: its parent, the path made whole first (`--gen .` from inside a work
-/// folder's gen/ is that work folder's, not gen/ itself), as the compile names it: gen/ itself not followed where it is
-/// a link (the compile holds the folder that has gen/ in it, wherever gen/ leads), only a path ending in `..` resolved.
+/// The work folder of the lift writing `gen_dir`: its parent, by name as a build names it (made absolute, `.` and `..`
+/// taken off by name: `--gen .` from inside a work folder's gen/ is that work folder's). A gen/ reached through a link or
+/// a mount is the folder it is named in, as a build's own work folder is: the builder holds folders by the paths it is
+/// given.
 fn work_of(gen_dir: &std::path::Path) -> std::path::PathBuf {
-    let whole = std::path::absolute(gen_dir).unwrap_or(gen_dir.to_path_buf());
-    let whole = if whole.file_name().is_none() { std::fs::canonicalize(&whole).unwrap_or(whole) } else { whole };
+    let mut whole = std::path::PathBuf::new();
+    for c in std::path::absolute(gen_dir).unwrap_or(gen_dir.to_path_buf()).components() {
+        match c {
+            std::path::Component::ParentDir => {
+                whole.pop();
+            }
+            std::path::Component::CurDir => {}
+            c => whole.push(c),
+        }
+    }
     whole.parent().map_or(whole.clone(), std::path::Path::to_path_buf)
 }
 
@@ -226,6 +235,8 @@ mod tests {
         std::fs::create_dir_all(d.join("work").join("gen")).unwrap();
         let gen_dot = d.join("work").join("gen").join(".");
         let found = super::work_of(&gen_dot);
+        // (a path through a folder not made: by name, so no folder is made for it, and the work folder above gen/)
+        let through = super::work_of(&d.join("work").join("gen").join("child").join(".."));
         // (gen/ a link to a folder elsewhere: the work folder that has the link, as the compile holds it)
         std::fs::create_dir_all(d.join("elsewhere").join("out")).unwrap();
         let link = d.join("linked").join("gen");
@@ -243,6 +254,7 @@ mod tests {
         let linked = made.then(|| super::work_of(&link));
         let _ = std::fs::remove_dir_all(&d);
         assert!(found.ends_with("work"), "gen/. names gen/: its parent the work folder, {found:?}");
+        assert!(through.ends_with("work"), "gen/child/.. names gen/: its parent the work folder, {through:?}");
         if let Some(linked) = linked {
             assert!(linked.ends_with("linked"), "a linked gen/: the folder the link is in, {linked:?}");
         }
