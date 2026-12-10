@@ -1,13 +1,13 @@
 # Mapmaking toolbox: Finale
 
 `system/campaign-finale`: a campaign's ending, an inline submod anchored at the campaign's `data/` (it reads
-`data/finale/<id>/finale.json`, format `flame.finale/2`: [docs/finale.md](docs/finale.md)) of whichever campaign is
+`data/finale/<id>/finale.json`, format `flame.finale/3`: [docs/finale.md](docs/finale.md)) of whichever campaign is
 played. A campaign with no finale has no credits (`finale: none`); with no campaign the mod reads nothing and says so
 once. It holds nothing of one campaign: the flag the credits wait for, their pages and their colours are the file's.
 
 | | |
 |---|---|
-| entry (`src/main.tsx`, `src/credits.tsx`) | once the finale's flag is set (`when`: Flame of Hope's is `AltarKindled`, its kindling scene's seen flag) and the credits' `seen` flag is not, after `credits.after` seconds the credits roll: page by page (`credits.page` seconds each) in a box in the middle of the screen (the file's `credits.style` colours), in the menu's language (`longshot/i18n`), the game's HUD hidden (`ui.hideGameHud`) and the controller held (`pad.intercept`); at their end both are given back and `seen` set: they roll once. The menu's title or a load in the middle stops them unseen. Its debug page, "Finale" (Roll the credits), shows them at once, in play: a look at the pages, which leaves `seen` alone before `when` is set |
+| entry (`src/main.tsx`, `src/credits.tsx`) | once the finale's flag is set (`when`: a campaign flag or one of the game's own; Flame of Hope's is `:AltarKindled`, its kindling scene's seen flag) and the credits' `seen` flag is not, after `credits.after` seconds the credits roll: page by page (`credits.page` seconds each) in a box in the middle of the screen (the file's `credits.style` colours), in the menu's language (`longshot/i18n`), the game's HUD hidden (`ui.hideGameHud`) and the controller held (`pad.intercept`); at their end both are given back and `seen` set: they roll once. The menu's title or a load in the middle stops them unseen. Its debug page, "Finale" (Roll the credits), shows them at once, in play: a look at the pages, which leaves `seen` alone before `when` is set |
 | shared code (`game/campaign-lib/src/finale/finale.ts`, in the campaign's package, vendored) | the finale reader (version 2; a version 1 file is migrated as it is read) |
 
 Permissions: `ui.hud` (the credits' box), `camera.write` (the game's HUD hidden: `ui.hideGameHud`), `input.write` (Link held still), `state.read` (the

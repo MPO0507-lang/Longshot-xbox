@@ -6,8 +6,8 @@ import type { FakeGame, Tests } from "longshot/testing";
 const FLAGS = "system/campaign-flags";
 
 /** The finale over the fixture campaign, in play in a map, the flags mod stood in by `flags` (what it keeps). */
-async function playing(game: FakeGame, flags: { [name: string]: number }): Promise<void> {
-  game.addMod("test/fixture");
+async function playing(game: FakeGame, flags: { [name: string]: number }, fixture = "test/fixture"): Promise<void> {
+  game.addMod(fixture);
   const mod = game.fakeMod(FLAGS, { exports: { all: () => ({ ...flags }), set: (name: string, value: number) => ((flags[name] = value), true) } });
   await game.start();
   for (let n = 0; n < 240 && !game.logs.some((l) => /started$/.test(l.text)); n++) await game.frames(1);
@@ -43,6 +43,22 @@ export default {
     for (let n = 0; n < 1800 && !said(game).some((l) => l.startsWith("finale: the credits rolled")); n += 10) await game.frames(10);
     assert.equal(kept[":CreditsSeen"], 1);
     assert.ok(said(game).includes("finale: the credits rolled, CreditsSeen set"), said(game).join(" | "));
+    await game.frames(300);
+    assert.equal(said(game).filter((l) => l.startsWith("finale: the credits roll (")).length, 1, "once");
+  },
+
+  "an ending on one of the game's own flags: they roll once the game's story sets it, kept seen by the campaign's flag; the game's flag only read": async (game: FakeGame, assert) => {
+    game.setFlag("Event.TestDoorOpen", 0, { kind: "bool" });
+    const kept: { [name: string]: number } = {};
+    await playing(game, kept, "test/fixture-game");
+    await game.frames(120);
+    assert.ok(!said(game).some((l) => l.startsWith("finale: the credits roll (")), "the game's door shut: none");
+    game.setFlag("Event.TestDoorOpen", 1, { kind: "bool" });
+    for (let n = 0; n < 900 && !said(game).some((l) => l.startsWith("finale: the credits rolled")); n += 10) await game.frames(10);
+    assert.ok(said(game).includes("finale: the credits rolled, ThanksSeen set"), said(game).join(" | "));
+    assert.deepEqual(kept, { ":ThanksSeen": 1 }, "the campaign's seen flag alone kept");
+    assert.deepEqual(game.writes.filter((w) => w.call === "game.flags.set"), [], "nothing of the game's written");
+    assert.equal(game.flag("Event.TestDoorOpen"), 1);
     await game.frames(300);
     assert.equal(said(game).filter((l) => l.startsWith("finale: the credits roll (")).length, 1, "once");
   },

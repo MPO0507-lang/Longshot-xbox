@@ -1,0 +1,17 @@
+# A campaign of the tests' (test/credits.test.ts): its finale waits for one of the game's own flags (a made-up name),
+# only read: the credits roll when the game's story reaches it, and nothing of the game's is written.
+id = "test/fixture-game"
+name = "Fixture: an ending on a game flag"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-finale >= 0.1.0"]
+
+[campaign]
+title = "Fixture: an ending on a game flag"
+
+[game]
+builds = ["*"]

@@ -17,13 +17,14 @@ export type CreditsStyle = {
 export declare const STYLE: CreditsStyle;
 export type Finale = {
     readonly id: string;
-    /** The campaign flag the credits wait for: set by the campaign's story at its end. */
+    /** The flag the credits wait for, by its full name: the campaign's (`:AltarKindled`), set by its story at its end, or
+     *  one of the game's own (`Event.Something`), only read: nothing of the game's is written. */
     readonly when: string;
     readonly credits: {
         /** Seconds after `when` is set it starts, and each page's seconds. */
         readonly after: number;
         readonly page: number;
-        /** Set once they have rolled to their end: they roll once. */
+        /** Set once they have rolled to their end: they roll once. A campaign flag (`:id`). */
         readonly seen: string;
         readonly pages: readonly CreditsPage[];
         readonly style: CreditsStyle;

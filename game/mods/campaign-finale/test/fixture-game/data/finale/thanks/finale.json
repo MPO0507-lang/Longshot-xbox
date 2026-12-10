@@ -1,0 +1,12 @@
+{
+  "format": "flame.finale/3",
+  "id": "thanks",
+  "x-fixture": "Made up for the tests: the credits wait for one of the game's own flags (Event.TestDoorOpen, a made-up name), only read; their seen flag is the campaign's.",
+  "when": "Event.TestDoorOpen",
+  "credits": {
+    "after": 0.5,
+    "page": 1,
+    "seen": ":ThanksSeen",
+    "pages": [{ "title": "Thank you", "lines": ["The way on is open."] }]
+  }
+}

@@ -54,11 +54,18 @@ export function rollCredits(): boolean {
   return rollNow ? rollNow() : false;
 }
 
+/** A flag as the log names it: the campaign's by its id, the game's by its name. */
+const named = (flag: string): string => flag.replace(/^:/, "");
+
 export function startCredits(finale: Finale): void {
-  const when = `:${finale.when}`;
-  const seen = `:${finale.credits.seen}`;
+  // (each by its full name: `when` the campaign's `:id` or one of the game's, only read; `seen` the campaign's)
+  const when = finale.when;
+  const seen = finale.credits.seen;
   const s = stylesOf(finale);
-  if (!flagsKept()) log.info(`finale: no flags mod keeps ${finale.when}: the credits roll from the debug page only`);
+  // (no flags mod: nothing keeps them seen, so they never roll by themselves, a game flag's `when` included: they
+  //  would roll again at each map)
+  const kept = flagsKept();
+  if (!kept) log.info(`finale: no flags mod keeps ${named(when)}: the credits roll from the debug page only`);
   /** Seconds the finale's flag has been set with the credits not rolled, before they start. */
   let waited = 0;
   let rolling: Rolling | null = null;
@@ -72,8 +79,8 @@ export function startCredits(finale: Finale): void {
     r.hold.off();
     if (!done) return log.info("finale: the credits stopped before their end: they roll again");
     // (seen once the playthrough's ending is reached: a roll from the debug page before it leaves the flag)
-    if (!flagsReady() || getFlag(when) === 0) return log.info(`finale: the credits rolled (${finale.when} not set: ${finale.credits.seen} left)`);
-    log.info(setFlag(seen, 1) ? `finale: the credits rolled, ${finale.credits.seen} set` : `finale: the credits rolled, ${finale.credits.seen} not kept: they roll again`);
+    if (!flagsReady() || getFlag(when) === 0) return log.info(`finale: the credits rolled (${named(when)} not set: ${named(seen)} left)`);
+    log.info(setFlag(seen, 1) ? `finale: the credits rolled, ${named(seen)} set` : `finale: the credits rolled, ${named(seen)} not kept: they roll again`);
   };
 
   const begin = () => {
@@ -109,7 +116,7 @@ export function startCredits(finale: Finale): void {
       }
       return;
     }
-    if (g.mode !== "play" || g.loading || !flagsReady() || getFlag(when) === 0 || getFlag(seen) !== 0) {
+    if (!kept || g.mode !== "play" || g.loading || !flagsReady() || getFlag(when) === 0 || getFlag(seen) !== 0) {
       waited = 0;
       return;
     }

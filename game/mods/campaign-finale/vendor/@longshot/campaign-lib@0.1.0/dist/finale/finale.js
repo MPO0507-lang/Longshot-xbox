@@ -1,9 +1,10 @@
 import files from "../data/files.js";
-import { At, ID, assetFiles, dataDir, list, localized, number, object, optional, readFile, text, parsed } from "../data/read.js";
+import { At, FLAG, ID, assetFiles, dataDir, list, localized, number, object, optional, readFile, text, parsed } from "../data/read.js";
 const FLAG_ID = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+const OWN = /^:[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const COLOUR = /^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/;
 export const STYLE = { title: "#ffb347", line: "#ffffff", box: "#000000c8" };
-const flag = (v, at) => text(v, at, { pattern: FLAG_ID });
+const flag = (v, at) => text(v, at, { pattern: FLAG });
 function readPage(v, at) {
     const o = object(v, at, ["title", "lines"]);
     return {
@@ -24,7 +25,7 @@ function readFinaleObject(o, at) {
     const credits = {
         after: optional(c, "after", cAt, (x, a2) => number(x, a2, { min: 0, max: 30 })) ?? 1,
         page: optional(c, "page", cAt, (x, a2) => number(x, a2, { min: 1, max: 20 })) ?? 5,
-        seen: flag(c.seen, cAt.field("seen")),
+        seen: text(c.seen, cAt.field("seen"), { pattern: OWN }),
         pages: list(c.pages, cAt.field("pages"), { min: 1, max: 20 }).map((p, i) => readPage(p, cAt.field("pages").index(i))),
         style: optional(c, "style", cAt, readStyle) ?? STYLE,
     };
@@ -37,7 +38,14 @@ function fromV1(o) {
     const kindled = altar !== null && typeof altar === "object" && !Array.isArray(altar) ? altar.kindled : undefined;
     return kindled === undefined ? rest : { ...rest, when: kindled };
 }
-export const FINALE = { structure: "finale", current: 2, migrate: { 1: fromV1 }, read: readFinaleObject };
+function fromV2(o) {
+    const own = (v) => (typeof v === "string" ? (FLAG_ID.test(v) ? `:${v}` : `::${v}`) : v);
+    const c = o.credits !== null && typeof o.credits === "object" && !Array.isArray(o.credits) ? o.credits : undefined;
+    const when = own(o.when);
+    const seen = c ? own(c.seen) : undefined;
+    return { ...o, ...(when !== undefined ? { when } : {}), ...(c && seen !== undefined ? { credits: { ...c, seen } } : {}) };
+}
+export const FINALE = { structure: "finale", current: 3, migrate: { 1: fromV1, 2: fromV2 }, read: readFinaleObject };
 export function readFinaleFile(file, value) {
     return readFile(FINALE, file, value);
 }
