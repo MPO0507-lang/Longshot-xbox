@@ -30,6 +30,7 @@
 //! - [`text`]: the game's message files (MSBT), a text's control tags, and texts patches applied to a text archive.
 //! - [`read`]: what content.read reads of the game's data: table rows, documents, placements and texts.
 //! - [`ainb`]: behaviour trees (AINB) read, shown as JSON and changed in place, and a content stage's tree with its new nodes.
+//! - [`npc`]: a character's schedule and a map's rails, as `content.read` gives them.
 //! - [`pack`]: a new actor's pack (or a game actor's, changed in place) made from its content-stage spec.
 //! - [`plan`]: the content stage: a mod's declarations checked and named, and the patches, pack specs and files made of them.
 
@@ -46,6 +47,7 @@ pub use mod_archive::crc;
 pub mod evfl;
 pub mod ips;
 pub mod json;
+pub mod npc;
 // (the parts that reach the host through host-sys: off in longshot-game's build script, which has no C host to link)
 #[cfg(feature = "runtime")]
 pub mod layers;

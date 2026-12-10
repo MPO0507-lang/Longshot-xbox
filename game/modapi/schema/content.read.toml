@@ -225,9 +225,9 @@ params = [
   { name = "map", type = "string", doc = "The map's name, as `state().map` names it: `KokiriForest_Child`, `InsideTheDekuTree`, `GohmaStage`." },
   { name = "options", type = "PlacementsOptions", optional = true, doc = "A filter; left out, every placement." },
 ]
-returns = { type = "value", async = true, doc = """The placements, or null: each `{ id, actor, layer, file, position, rotation, scale, params }`, `id` 16 lower-case hex digits, `actor` its `Gyaml`, `layer` `dynamic` or `static`, `file` its map file in the RomFS (what `content.change` names), `name` its placement's `Name` when it has one (a Gossip Stone's is its message's label in `EventFlowMsg/GossipStone.msbt`), `links` the destination placement ids as 16 lower-case hex digits, omitted when none are present, `position` `[x, y, z]` in the map's units (those of `content.place`), `rotation` its turn in degrees about x, y and z, to 1e-4 (`[0, 0, 0]` when it has none or it is not three numbers), `scale` its size per axis (`[1, 1, 1]` likewise), `params` its `Dynamic` as `row` gives values (`{}` when it has none).""" }
+returns = { type = "value", async = true, doc = """The placements, or null: each `{ id, actor, layer, file, position, rotation, scale, params }`, `id` 16 lower-case hex digits, `actor` its `Gyaml`, `layer` `dynamic` or `static`, `file` its map file in the RomFS (what `content.change` names), `name` its placement's `Name` when it has one (a Gossip Stone's is its message's label in `EventFlowMsg/GossipStone.msbt`), `links` the destination placement ids as 16 lower-case hex digits, omitted when none are present, `position` `[x, y, z]` in the map's units (those of `content.place`), `rotation` its turn in degrees about x, y and z, to 1e-4 (`[0, 0, 0]` when it has none or it is not three numbers), `scale` its size per axis (`[1, 1, 1]` likewise), `params` its `Dynamic` as `row` gives values (`{}` when it has none), and when it has them `presence` `{ flag, negated }` (it is there only while the flag is set, or with `negated` unset), `linkInfo` its links named (`{ to, name, actor? }`, `to` the placement's id, as in `links`: a character's `AnchorAction1` is where its schedule's `Action1` takes it, `DestinationAnchor` where it goes) and `rails` the rails it uses (`{ to, name }`, `to` a rail's id in `rails`).""" }
 throws = ["LimitError"]
-ts = "placements(map: string, options?: PlacementsOptions): Promise<{ id: string; actor: string; layer: \"dynamic\" | \"static\"; file: string; name?: string; links?: string[]; position: [number, number, number]; rotation: [number, number, number]; scale: [number, number, number]; params: Value }[] | null>"
+ts = "placements(map: string, options?: PlacementsOptions): Promise<{ id: string; actor: string; layer: \"dynamic\" | \"static\"; file: string; name?: string; links?: string[]; position: [number, number, number]; rotation: [number, number, number]; scale: [number, number, number]; params: Value; presence?: { flag: string; negated: boolean }; linkInfo?: { to: string; name?: string; actor?: string }[]; rails?: { to: string; name?: string }[] }[] | null>"
 
 [[function]]
 name = "placementsSync"
@@ -248,7 +248,7 @@ params = [
 ]
 returns = { type = "value", doc = "The placements, or null, as `placements` gives them." }
 throws = ["LimitError"]
-ts = "placementsSync(map: string, options?: PlacementsOptions): { id: string; actor: string; layer: \"dynamic\" | \"static\"; file: string; name?: string; links?: string[]; position: [number, number, number]; rotation: [number, number, number]; scale: [number, number, number]; params: Value }[] | null"
+ts = "placementsSync(map: string, options?: PlacementsOptions): { id: string; actor: string; layer: \"dynamic\" | \"static\"; file: string; name?: string; links?: string[]; position: [number, number, number]; rotation: [number, number, number]; scale: [number, number, number]; params: Value; presence?: { flag: string; negated: boolean }; linkInfo?: { to: string; name?: string; actor?: string }[]; rails?: { to: string; name?: string }[] }[] | null"
 
 [[function]]
 name = "rowSync"
@@ -284,3 +284,69 @@ params = [
 returns = { type = "value", doc = "The page, or null, as `mapParam` gives it." }
 throws = ["LimitError"]
 ts = "mapParamSync(page: string): { page: string; file: string; MapMode?: number; MinFloor?: number; FloorNum?: number; BossRoomId?: number; Facility?: ({ InstanceID?: string; IconType?: number; GameDataHashName?: string; Trans?: [number, number, number]; HeartPieceHash0?: string; HeartPieceHash1?: string } | null)[]; CollectSign?: ({ InstanceID?: string; Trans?: [number, number, number]; OriginTrans?: [number, number, number]; IsUseOriginTrans?: boolean; IsInBox?: boolean } | null)[]; CollectSignAll?: ({ InstanceID?: string; Trans?: [number, number, number]; OriginTrans?: [number, number, number]; IsUseOriginTrans?: boolean; IsInBox?: boolean } | null)[]; CollectHeart?: ({ InstanceID?: string; ActorHash?: string; GameDataHashName?: string; Trans?: [number, number, number]; Type?: number; IsInvisible?: boolean } | null)[]; CollectHeartAll?: ({ InstanceID?: string; ActorHash?: string; GameDataHashName?: string; Trans?: [number, number, number]; Type?: number; IsInvisible?: boolean } | null)[]; TBox?: ({ InstanceID?: string; Trans?: [number, number, number] } | null)[]; Floor?: ({ name: string | null; TransY?: number; Facility?: ({ InstanceID?: string; IconType?: number; GameDataHashName?: string; Trans?: [number, number, number]; HeartPieceHash0?: string; HeartPieceHash1?: string } | null)[]; CollectSign?: ({ InstanceID?: string; Trans?: [number, number, number]; OriginTrans?: [number, number, number]; IsUseOriginTrans?: boolean; IsInBox?: boolean } | null)[]; CollectHeart?: ({ InstanceID?: string; ActorHash?: string; GameDataHashName?: string; Trans?: [number, number, number]; Type?: number; IsInvisible?: boolean } | null)[]; TBox?: ({ InstanceID?: string; Trans?: [number, number, number] } | null)[] } | null)[]; Room?: ({ Floor?: number[]; CenterTrans?: [number, number, number]; ZoomScale?: number; IsInvisibleMiniMap?: boolean } | null)[]; menu: { location: string; picture: string } | null; capture: { x: number; z: number; height: number; dungeon: boolean } | null; dungeon: { param: string; name: string | null; field: boolean } | null } | null"
+
+[[function]]
+name = "schedule"
+since = "0.1"
+permission = "content.read"
+contexts = ["mod"]
+doc = """A character's day, as its actor's schedule says (its `AISchedule` component, a file of the RomFS's \
+`Component/AIScheduleParam/`): what it does by the hour in each state of the story, and what happens when Link talks \
+to it or comes near. `states` is its default schedule first (`when` null), then those a flag of the story turns on \
+(`when.flag`), in the file's order. Each state's `actions` are by the hour (`at` `"HH:MM"`, the hour it starts): \
+`type` what it does (`Action1`: go to the place its placement links as `AnchorAction1`, see `placements`' `linkInfo`; \
+`Wander1` walk the rail it uses; `Sleep1`...), `division` the part of the day it is for (`Always`, `Free`, \
+`Night`...), `setting` the rest as `row` gives values. A name the game keeps as a hash is given by its name when it \
+is one of the names known, else as its number. Each state's `talk` is `{ on, event, distance? }`: `on` \
+`OnPlayerTalk` or `OnNearPlayer`, `event` an event setting's name (a row of `row("EventSetting", ...)`, whose \
+`FlowchartFileName` and `EntryPointName` name what `flow` reads). Null when the actor has no pack or no schedule. A \
+schedule is the actor's, not one placement's: the places it goes are its placements' `linkInfo`. A mod's own actor by its \
+id too (`:id`, `owner/name:id`)."""
+params = [
+  { name = "actor", type = "string", doc = "The actor's game name: `Npc_Kokiri_Saria_Child`." },
+]
+returns = { type = "value", async = true, doc = "The schedule, or null: `{ file, lodDistance?, states }`, `file` its path in the RomFS." }
+ts = "schedule(actor: string): Promise<{ file: string; lodDistance?: number; states: { when: { flag: string; [key: string]: Value } | null; actions: { at: string | null; type: string | number | null; division: string | number | null; setting: Value }[]; talk: { on: string; event: string; distance?: number }[] }[] } | null>"
+
+[[function]]
+name = "rails"
+since = "0.1"
+permission = "content.read"
+contexts = ["mod"]
+doc = """The rails of one of the game's maps (its `Dynamic` and `Static` files' `Rails`, as the layers serve them): \
+the paths its characters walk (`kind` `Guide`), its roads for the navigation mesh, a platform's route. Each is \
+`{ id, layer, kind, name, closed, points, users }`: `id` 16 hex digits (what a placement's `rails` names), `kind` its \
+`Gyaml` and `name` its `Name` (null when it has none), `closed` whether it loops, `points` `[{ id, position, params }]` \
+in order (`position` `[x, y, z]` in the map's units, `params` a point's other values: how long a walker waits there), \
+`users` the placements that use it (`{ id, actor }`). Null when the game has no map of that name. At most 8 MiB as \
+JSON (LimitError past it); a map's file that cannot be read is HostError."""
+params = [
+  { name = "map", type = "string", doc = "The map's name, as `state().map` names it: `KokiriForest_Child`." },
+]
+returns = { type = "value", async = true, doc = "The rails, or null." }
+throws = ["LimitError"]
+ts = "rails(map: string): Promise<{ id: string; layer: \"dynamic\" | \"static\"; kind: string | null; name: string | null; closed: boolean; points: { id: string; position: [number, number, number] | null; params: Value }[]; users: { id: string; actor: string }[] }[] | null>"
+
+[[function]]
+name = "flow"
+since = "0.1"
+permission = "content.read"
+contexts = ["mod"]
+doc = """One of the game's event flows (`Event/EventFlow/<name>.bfevfl.zs`, as the layers serve it after the mods' \
+`content.patch`es): what a character says and does when Link talks to it, its choices and the flags it reads and \
+sets. `entries` its entry points' names, `actors` `[{ name, sub }]` the actors its events act through, `events` its \
+events, each `{ i, name, type, ... }` by its `type`: `action` (`actor` an index into `actors`, `action`, `params`, \
+`next`), `switch` (`actor`, `query`, `params`, `cases` `[{ value, next }]`), `fork` (`forks`, `join`), `join` \
+(`next`), `subflow` (`flow` another flow's name, "" this one; `entry`, `params`, `next`), `subflowSwitch` (`flow`, \
+`entry`, `params`, `cases`) or `other`. `next` and the like are indexes into the flow's events (`i`), null for none. \
+`params` are by name: a line's `MessageId` (`EventFlowMsg/<file>:<label>`, the text `text` reads from \
+`EventFlowMsg/<file>.msbt`), a flag's `GameDataName`. With `options.entry`, only the events that entry point reaches \
+(`start` its first), else all (`start` null). Null when the game has no such flow, or it no such entry point. At most \
+8 MiB as JSON (LimitError past it)."""
+params = [
+  { name = "name", type = "string", doc = "The flow's name: `Npc_Kokiri_Saria_Child` (an event setting's `FlowchartFileName` without `Work/Event/EventFlow/` and `.evfc`)." },
+  { name = "options", type = "FlowOptions", optional = true, doc = "The entry point; left out, the whole flow." },
+]
+returns = { type = "value", async = true, doc = "The flow, or null." }
+throws = ["LimitError"]
+ts = "flow(name: string, options?: FlowOptions): Promise<{ entries: (string | null)[]; actors: { name: string | null; sub: string | null }[]; start: number | null; events: { i: number; name: string | null; type: \"action\" | \"switch\" | \"fork\" | \"join\" | \"subflow\" | \"subflowSwitch\" | \"other\"; actor?: number; action?: string | null; query?: string | null; params?: Value; next?: number | null; cases?: { value: number; next: number | null }[]; forks?: (number | null)[]; join?: number | null; flow?: string | null; entry?: string | null; kind?: number }[] } | null>"

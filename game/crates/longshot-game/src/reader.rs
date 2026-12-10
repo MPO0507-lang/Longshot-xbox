@@ -124,7 +124,8 @@ fn read_served(rel: &str) -> Option<Vec<u8>> {
     }
 }
 
-/// A file the RomFS serves as it is, not compressed (the map screen's `.bgyml`), at most [`FILE_MAX`] bytes.
+/// A file the RomFS serves as it is, not compressed (the map screen's and a schedule's `.bgyml`), at most
+/// [`FILE_MAX`] bytes.
 fn read_served_raw(rel: &str) -> Option<Vec<u8>> {
     match content::layers::LAYERS.file(rel) {
         Some(path) => api::disk::OsDisk.read(&path, FILE_MAX).ok(),
@@ -417,6 +418,67 @@ impl RomfsReader {
             .map(Some)
             .ok_or_else(|| host(format!("{rel}: its picture has no pixels")))
     }
+
+    /// An actor's schedule: the file its `AISchedule` names, a member of its pack or a file of the RomFS (where the
+    /// game keeps them). Null when the actor has no pack or no schedule.
+    fn schedule(&self, actor: &str) -> Result<Option<String>, Failure> {
+        let rel = format!("Pack/Actor/{actor}.pack.zs");
+        let found = self
+            .with(&rel, As::Pack, |k| {
+                let Kept::Pack(p) = k else { return None };
+                let file = content::pack::reference(p, actor, "AISchedule")?;
+                let inside = content::pack::member_bytes(p, &file).map(<[u8]>::to_vec);
+                Some((file, inside))
+            })
+            .flatten();
+        let Some((file, inside)) = found else { return Ok(None) };
+        let data = match inside {
+            Some(b) => b,
+            None => read_served_raw(&file)
+                .or_else(|| read_served(&format!("{file}.zs")))
+                .ok_or_else(|| (ErrorClass::Host, format!("{actor}'s schedule {file}: it cannot be read")))?,
+        };
+        content::npc::schedule_json(&file, &data)
+            .map(Some)
+            .map_err(|e| (ErrorClass::Host, format!("{actor}'s schedule: {e}")))
+    }
+
+    /// A map's rails, from its Dynamic and Static files. Null when the game has no map of that name.
+    fn rails(map: &str) -> Result<Option<String>, Failure> {
+        let host = |m: String| (ErrorClass::Host, m);
+        let folders = banc_folders().map_err(|why| host(format!("map {map}: {why}")))?;
+        let mut files: Vec<(&str, Vec<u8>)> = Vec::new();
+        for (layer, name) in [("Dynamic", "dynamic"), ("Static", "static")] {
+            if let Some((_, rel)) = map_file(&folders, map, layer) {
+                let data =
+                    read_served(&rel).ok_or_else(|| host(format!("{rel}: it cannot be read or decompressed")))?;
+                files.push((name, data));
+            }
+        }
+        if files.is_empty() {
+            return Ok(None);
+        }
+        let parts: Vec<(&str, &[u8])> = files.iter().map(|(l, d)| (*l, d.as_slice())).collect();
+        content::npc::rails_json(&parts).map(Some).map_err(|e| {
+            let class = if e.contains("over") { ErrorClass::Limit } else { ErrorClass::Host };
+            (class, format!("map {map}'s rails: {e}"))
+        })
+    }
+
+    /// An event flow as JSON, whole or from one entry point. Null when the game has no such flow, or it no such entry
+    /// point.
+    fn flow(name: &str, entry: Option<&str>) -> Result<Option<String>, Failure> {
+        let rel = format!("Event/EventFlow/{name}.bfevfl.zs");
+        if !served_exists(&rel) {
+            return Ok(None);
+        }
+        let data =
+            read_served(&rel).ok_or_else(|| (ErrorClass::Host, format!("{rel}: it cannot be read or decompressed")))?;
+        content::evfl::flow_json(&data, entry).map_err(|e| {
+            let class = if e.contains("over") { ErrorClass::Limit } else { ErrorClass::Host };
+            (class, format!("{rel}: {e}"))
+        })
+    }
 }
 
 /// One part sent: `members` (comma-separated) as an array. `false`: its promise is gone, the read stops.
@@ -526,6 +588,9 @@ impl ContentReader for RomfsReader {
             }
             ReadJob::MapFrame { map } => Self::map_frame(map),
             ReadJob::MapParam { page } => served::map_param(&Layered, page),
+            ReadJob::Schedule { actor } => self.schedule(actor),
+            ReadJob::Rails { map } => Self::rails(map),
+            ReadJob::Flow { name, entry } => Self::flow(name, entry.as_deref()),
         }
     }
 

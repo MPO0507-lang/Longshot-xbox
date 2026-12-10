@@ -316,6 +316,8 @@ impl ContentReader for FakeReader {
                 }
                 Ok(Some(json))
             }
+            // (the fake game has no schedules, rails or flows)
+            ReadJob::Schedule { .. } | ReadJob::Rails { .. } | ReadJob::Flow { .. } => Ok(None),
         }
     }
 }

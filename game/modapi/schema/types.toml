@@ -2568,6 +2568,15 @@ fields = [
 ]
 
 [[record]]
+name = "FlowOptions"
+since = "0.1"
+options = true
+doc = """The options of `read.flow`. Never null: leave a field out instead."""
+fields = [
+  { name = "entry", type = "string", doc = """Only the events this entry point reaches (`Talk`, `Near`: an event setting's `EntryPointName`). 1 to 95 letters, digits and `_`.""" },
+]
+
+[[record]]
 name = "ReadTextOptions"
 since = "0.1"
 options = true

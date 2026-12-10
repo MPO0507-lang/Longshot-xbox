@@ -677,6 +677,23 @@ pub enum ReadJob {
         /// The page (a map's name).
         page: String,
     },
+    /// An actor's schedule (its `AISchedule` component's file).
+    Schedule {
+        /// The actor.
+        actor: String,
+    },
+    /// A map's rails.
+    Rails {
+        /// The map.
+        map: String,
+    },
+    /// An event flow, whole or from one entry point.
+    Flow {
+        /// The flow's name (`Npc_Kokiri_Saria_Child`: `Event/EventFlow/<name>.bfevfl.zs`).
+        name: String,
+        /// Only what this entry point reaches.
+        entry: Option<String>,
+    },
 }
 
 /// The bytes of a part of an answer a reader sends in parts, about (a part ends after the member that passes them).

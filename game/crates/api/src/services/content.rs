@@ -30,7 +30,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use crate::bindings::{ContentApi, ContentReadApi, PlacementsOptions, ReadTextOptions, resolve};
+use crate::bindings::{ContentApi, ContentReadApi, FlowOptions, PlacementsOptions, ReadTextOptions, resolve};
 use crate::call::{CallCx, ModId, Promise, Settlements};
 use crate::error::{ApiError, ApiResult};
 use crate::value::Json;
@@ -691,6 +691,38 @@ impl ContentReadApi for Services {
 
     fn placements_sync(&self, _cx: &mut CallCx<'_>, map: &str, options: &PlacementsOptions) -> ApiResult<Json> {
         self.read_now(&placements_job(map, options)?)
+    }
+
+    fn schedule(&self, cx: &mut CallCx<'_>, actor: &str, promise: Promise) -> ApiResult<()> {
+        let actor = self.named(cx, actor);
+        if !word_ok(&actor, 63, true) {
+            return Err(ApiError::argument(
+                "an actor's name is 1 to 63 letters, digits and _, as Npc_Kokiri_Saria_Child",
+            ));
+        }
+        self.read_enqueue(ReadJob::Schedule { actor }, promise, resolve::content_read_schedule)
+    }
+
+    fn rails(&self, _cx: &mut CallCx<'_>, map: &str, promise: Promise) -> ApiResult<()> {
+        if !word_ok(map, 63, true) {
+            return Err(ApiError::argument(
+                "a map's name is 1 to 63 letters, digits and _, as state().map names it: KokiriForest_Child",
+            ));
+        }
+        self.read_enqueue(ReadJob::Rails { map: map.to_owned() }, promise, resolve::content_read_rails)
+    }
+
+    fn flow(&self, _cx: &mut CallCx<'_>, name: &str, options: &FlowOptions, promise: Promise) -> ApiResult<()> {
+        if !word_ok(name, 95, true) {
+            return Err(ApiError::argument(
+                "an event flow's name is 1 to 95 letters, digits and _, as Npc_Kokiri_Saria_Child (an event setting's FlowchartFileName, without Work/Event/EventFlow/ and .evfc)",
+            ));
+        }
+        if options.entry.as_deref().is_some_and(|e| !word_ok(e, 95, true)) {
+            return Err(ApiError::argument("an entry point's name is 1 to 95 letters, digits and _, as Talk"));
+        }
+        let job = ReadJob::Flow { name: name.to_owned(), entry: options.entry.clone() };
+        self.read_enqueue(job, promise, resolve::content_read_flow)
     }
 }
 

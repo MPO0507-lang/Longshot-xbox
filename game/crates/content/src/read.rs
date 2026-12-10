@@ -708,6 +708,57 @@ fn number(x: &Doc<'_>, t: u8, v: u32) -> Option<f64> {
     d.is_finite().then_some(d)
 }
 
+/// A 64-bit hash (a placement's Hash, a link's or a rail's Dst) from its value's type and value.
+fn hash64(x: &Doc<'_>, t: u8, v: u32) -> Option<u64> {
+    match t {
+        0xD4 | 0xD5 if x.fits(v as usize, 8) => Some(x.rd64(v as usize)),
+        0xD1 | 0xD3 => Some(u64::from(v)),
+        _ => None,
+    }
+}
+
+/// The dictionaries in the array at `off` (other values left out), at most `max` of them.
+fn dicts(x: &Doc<'_>, off: u32, max: usize) -> Vec<u32> {
+    let off = off as usize;
+    if !x.fits(off, 4) || x.d[off] != 0xC0 {
+        return Vec::new();
+    }
+    let n = x.rd(off + 1, 3) as usize;
+    let vals = off + 4 + ((n + 3) & !3);
+    if !x.fits(off + 4, n) || !x.fits(vals, n * 4) {
+        return Vec::new();
+    }
+    (0..n.min(max)).filter(|&k| x.d[off + 4 + k] == 0xC1).map(|k| x.rd(vals + 4 * k, 4)).collect()
+}
+
+/// The most links or rails of one placement given.
+const LINKS: usize = 256;
+
+/// A placement's `Links` or `Rails` (an array of dictionaries, each with `Dst` the placement or rail it goes to and
+/// `Name` what it is), as `,"<key>":[{"to": 16 hex digits, "name", "actor" (a link's Gyaml, when it has one)}]`;
+/// nothing when it has none.
+fn put_links(x: &Doc<'_>, o: &mut Out, a: u32, from: &[u8], key: &str) {
+    let Some((0xC0, lv)) = x.dict_get(a, from) else { return };
+    let mut first = true;
+    for d in dicts(x, lv, LINKS) {
+        let Some(to) = x.dict_get(d, b"Dst").and_then(|(t, v)| hash64(x, t, v)) else { continue };
+        o.put(&format!("{}{{\"to\":\"{to:016x}\"", if first { format!(",\"{key}\":[") } else { ",".to_owned() }));
+        first = false;
+        for (k, name) in [(&b"Name"[..], "name"), (&b"Gyaml"[..], "actor")] {
+            if let Some((0xA0, sv)) = x.dict_get(d, k)
+                && let Some(t) = x.string(sv)
+            {
+                o.put(&format!(",\"{name}\":"));
+                o.str(t);
+            }
+        }
+        o.put("}");
+    }
+    if !first {
+        o.put("]");
+    }
+}
+
 /// A placement's Translate, three finite numbers (ints, uints, floats or doubles), as `[x,y,z]`.
 fn position(x: &Doc<'_>, off: u32) -> Option<String> {
     triple(x, off, 1.0)
@@ -785,8 +836,11 @@ fn placement_links(x: &Doc<'_>, o: &mut Out, actor: u32) {
 /// Each is `{"id": 16 lower-case hex digits, "actor", "layer", "file" (when given), "name" (its Name string, when it
 /// has one: a Gossip Stone's is its message's label), "position": [x, y, z], "rotation": its Rotate in degrees to 1e-4
 /// ([0, 0, 0] without one, or when it is not three finite numbers), "scale": its Scale ([1, 1, 1] likewise), "params":
-/// its Dynamic as JSON, {} without one, "links": linked placement ids when there are any}`. An actor without a Gyaml or a
-/// Hash, with a Hash of 0, or with a Translate that is not three finite numbers is left out (a
+/// its Dynamic as JSON, {} without one, "links": linked placement ids when there are any}` and, when it has them,
+/// "presence": `{"flag", "negated"}` (it is there only while the flag is set, or `negated` unset), "linkInfo": its Links
+/// named (`[{"to": the placement's id, "name": what the link is, "actor": the placement's actor}]`: a character's
+/// places to go, its shop's goods) and "rails": its Rails (`[{"to": the rail's id, "name"}]`). An actor without a Gyaml
+/// or a Hash, with a Hash of 0, or with a Translate that is not three finite numbers is left out (a
 /// [`PlacementQuery::whole`] read fails instead); one without a Translate is at [0, 0, 0]. On an error `json` holds what
 /// was made before it.
 pub fn placements_part(
@@ -826,11 +880,7 @@ pub fn placements_part(
             continue;
         }
         // (one of those asked for left out: the read fails when it must be whole)
-        let id = match x.dict_get(a, b"Hash") {
-            Some((0xD4 | 0xD5, hv)) if x.fits(hv as usize, 8) => x.rd64(hv as usize),
-            Some((0xD1 | 0xD3, hv)) => u64::from(hv),
-            _ => 0,
-        };
+        let id = x.dict_get(a, b"Hash").and_then(|(t, v)| hash64(&x, t, v)).unwrap_or(0);
         // (0 is no placement's id: nothing names a check by it)
         let pos = match x.dict_get(a, b"Translate") {
             None => Some("[0,0,0]".to_owned()),
@@ -885,6 +935,18 @@ pub fn placements_part(
             Some((dt, dv)) => node(&x, &mut o, dt, dv, 1),
             None => o.put("{}"),
         }
+        // (when it is there only while a flag is set, or unset)
+        if let Some((0xC1, pv)) = x.dict_get(a, b"Presence")
+            && let Some((0xA0, fv)) = x.dict_get(pv, b"FlagName")
+            && let Some(flag) = x.string(fv)
+        {
+            o.put(",\"presence\":{\"flag\":");
+            o.str(flag);
+            let negated = matches!(x.dict_get(pv, b"IsNegation"), Some((0xD0, v)) if v != 0);
+            o.put(if negated { ",\"negated\":true}" } else { ",\"negated\":false}" });
+        }
+        put_links(&x, &mut o, a, b"Links", "linkInfo");
+        put_links(&x, &mut o, a, b"Rails", "rails");
         o.put("}");
         // (one placement: at most a row's size)
         if part > 0 && o.failed.is_none() && o.b.len() - start > JSON {
@@ -2775,6 +2837,43 @@ mod tests {
         );
         assert_eq!(map_dungeon(&dungeon(Some(hash("Other")), false), "Cave_Child"), Ok(named(None, false)));
         assert_eq!(map_dungeon(&dungeon(None, true), "Cave_Child"), Ok(named(None, true)));
+    }
+
+    #[test]
+    fn a_placements_presence_links_and_rails() {
+        let mut a = placement("Npc_A", 0x11, None, None);
+        if let Node::Dict(d) = &mut a {
+            let mut pr = Dict::new();
+            pr.insert("FlagName", Node::string("Some.Flag"));
+            pr.insert("IsNegation", Node::Bool(true));
+            d.insert("Presence", Node::Dict(pr));
+            let link = |dst: u64, name: &str, gyaml: Option<&str>| {
+                let mut l = Dict::new();
+                l.insert("Dst", Node::UInt64(dst));
+                l.insert("Name", Node::string(name));
+                if let Some(g) = gyaml {
+                    l.insert("Gyaml", Node::string(g));
+                }
+                Node::Dict(l)
+            };
+            d.insert(
+                "Links",
+                Node::Array(vec![link(0x22, "AnchorAction1", Some("Anchor")), Node::Int(4), link(0x33, "Shop", None)]),
+            );
+            d.insert("Rails", Node::Array(vec![link(0xabc, "Reference", None)]));
+        }
+        let mut root = Dict::new();
+        root.insert("Actors", Node::Array(vec![a]));
+        let q = PlacementQuery { layer: "main", file: None, param: None, actor: None, whole: false };
+        let (mut json, mut count) = (String::new(), 0);
+        placements_json(&doc(Node::Dict(root)), &q, &mut json, &mut count).unwrap();
+        assert!(
+            json.ends_with(
+                r#""params":{},"presence":{"flag":"Some.Flag","negated":true},"linkInfo":[{"to":"0000000000000022","name":"AnchorAction1","actor":"Anchor"},{"to":"0000000000000033","name":"Shop"}],"rails":[{"to":"0000000000000abc","name":"Reference"}]}"#
+            ),
+            "{json}"
+        );
+        assert!(json.contains(r#""links":["0000000000000022","0000000000000033"]"#), "{json}");
     }
 
     #[test]

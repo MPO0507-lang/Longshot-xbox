@@ -63,6 +63,8 @@
 //! documents them. Every read is bounded by the file's size: a malformed file is refused whole, never read past.
 //! Ported from `host/mod_evfl.c`.
 
+use std::fmt::Write as _;
+
 use crate::json::Json;
 use crate::patch::value::{Num, Value};
 use crate::patch::{OpFailure, PatchOp, PatchUse};
@@ -414,6 +416,303 @@ fn flow_read(b: &[u8]) -> Result<Flow<'_>, String> {
         }
     }
     Ok(f)
+}
+
+// ---- a flow read whole, as JSON (`content.read.flow`)
+
+/// The largest flow answer, as JSON.
+pub const FLOW_JSON: usize = 8 << 20;
+/// Containers of params nested deeper than this are written as null.
+const PARAMS_DEPTH: usize = 8;
+const CT_ARGUMENT: u8 = 0;
+const CT_INT_ARRAY: u8 = 7;
+const CT_BOOL_ARRAY: u8 = 8;
+const CT_FLOAT_ARRAY: u8 = 9;
+const CT_STRING_ARRAY: u8 = 10;
+const CT_ACTOR_ID: u8 = 12;
+
+impl Flow<'_> {
+    /// The text a pointer at `at` points to, as JSON (null when it is not one).
+    fn ptext(&self, at: usize) -> String {
+        if !self.holds(at as u64, 8) {
+            return "null".to_owned();
+        }
+        self.pstr(r64(self.b, at)).map_or_else(|| "null".to_owned(), crate::read::json_string)
+    }
+
+    /// A container of params at `p` (an event's, or one inside it) as a JSON object, by its DIC's names.
+    fn params(&self, o: &mut String, p: u64, depth: usize) {
+        let b = self.b;
+        if p == 0 || depth > PARAMS_DEPTH || !self.holds(p, 16) || b[p as usize] != CT_CONTAINER {
+            o.push_str("null");
+            return;
+        }
+        let p = p as usize;
+        let n = usize::from(r16(b, p + 2));
+        let dic = r64(b, p + 8);
+        if !self.holds((p + 16) as u64, (n * 8) as u64) || !self.holds(dic, (0x20 + 0x10 * n) as u64) {
+            o.push_str("null");
+            return;
+        }
+        let dic = dic as usize;
+        o.push('{');
+        for i in 0..n {
+            if i > 0 {
+                o.push(',');
+            }
+            // (the DIC's first entry is its root: item i is named by entry i + 1)
+            let name = self.ptext(dic + 0x20 + 0x10 * i);
+            o.push_str(if name == "null" { "\"?\"" } else { &name });
+            o.push(':');
+            self.item(o, r64(b, p + 16 + 8 * i), depth);
+        }
+        o.push('}');
+    }
+
+    /// One container item at `it` as JSON: its value (a list for an array), a nested container as an object.
+    fn item(&self, o: &mut String, it: u64, depth: usize) {
+        let b = self.b;
+        if !self.holds(it, 16) {
+            o.push_str("null");
+            return;
+        }
+        let it = it as usize;
+        let ty = b[it];
+        if ty == CT_CONTAINER {
+            return self.params(o, it as u64, depth + 1);
+        }
+        let n = usize::from(r16(b, it + 2));
+        let data = it + 16;
+        let one = |o: &mut String, at: usize, ty: u8| {
+            if !self.holds(at as u64, 8) {
+                o.push_str("null");
+                return;
+            }
+            match ty {
+                CT_INT | CT_INT_ARRAY => {
+                    let _ = write!(o, "{}", r32(b, at).cast_signed());
+                }
+                CT_BOOL | CT_BOOL_ARRAY => o.push_str(if r32(b, at) & 1 != 0 { "true" } else { "false" }),
+                CT_FLOAT | CT_FLOAT_ARRAY => {
+                    let f = f32::from_bits(r32(b, at));
+                    if f.is_finite() {
+                        let _ = write!(o, "{}", f64::from(f));
+                    } else {
+                        o.push_str("null");
+                    }
+                }
+                CT_STRING | CT_STRING_ARRAY | CT_ARGUMENT => o.push_str(&self.ptext(at)),
+                _ => o.push_str("null"),
+            }
+        };
+        match ty {
+            CT_INT | CT_BOOL | CT_FLOAT | CT_STRING | CT_ARGUMENT => one(o, data, ty),
+            CT_INT_ARRAY | CT_BOOL_ARRAY | CT_FLOAT_ARRAY | CT_STRING_ARRAY => {
+                let size = if ty == CT_STRING_ARRAY { 8 } else { 4 };
+                o.push('[');
+                for k in 0..n.min(4096) {
+                    if k > 0 {
+                        o.push(',');
+                    }
+                    one(o, data + k * size, ty);
+                }
+                o.push(']');
+            }
+            CT_ACTOR_ID => {
+                o.push_str("{\"name\":");
+                o.push_str(&self.ptext(data));
+                o.push_str(",\"sub\":");
+                o.push_str(&self.ptext(data + 8));
+                o.push('}');
+            }
+            // (a wide string, 6, or a type not known)
+            _ => o.push_str("null"),
+        }
+    }
+
+    /// The name of verb `k` of actor `a` (an action, or a query), as JSON.
+    fn verb(&self, a: usize, k: usize, queries: bool) -> String {
+        if a >= self.nactors {
+            return "null".to_owned();
+        }
+        let at = self.actors + a * ACTOR_SIZE;
+        let n = usize::from(r16(self.b, at + if queries { ACTOR_NQUERIES } else { ACTOR_NACTIONS }));
+        let list = r64(self.b, at + if queries { ACTOR_QUERIES } else { ACTOR_ACTIONS });
+        if k >= n || !self.holds(list, (n * 8) as u64) {
+            return "null".to_owned();
+        }
+        self.ptext(list as usize + 8 * k)
+    }
+}
+
+/// An event's index as JSON: null for none.
+fn ev_index(i: u16) -> String {
+    if i == NONE { "null".to_owned() } else { i.to_string() }
+}
+
+/// A flow (decompressed BFEVFL) as JSON: `{"entries": [its entry points' names], "actors": [{"name", "sub"}], "start",
+/// "events": [...]}`. With `entry`, the events its entry point reaches (`start` its first event's index; an entry point
+/// the flow has not is `Ok(None)`), else every event (`start` null). Each event is `{"i": its index, "name", "type"}`
+/// and, by its type: `action` `actor` (an index into `actors`), `action`, `params`, `next`; `switch` `actor`, `query`,
+/// `params`, `cases` (`[{"value", "next"}]`); `fork` `forks` and `join`; `join` `next`; `subflow` `flow` (its file's
+/// name, "" this one), `entry`, `params`, `next`; `subflowSwitch` `flow`, `entry`, `params`, `cases`. An index is null
+/// for none. `params` is an object by the params' names (an int, bool, float or string; a list for an array; an actor
+/// `{"name", "sub"}`; null for a wide string), null for none: a line's `MessageId` (`EventFlowMsg/<file>:<label>`), a
+/// flag's `GameDataName`.
+///
+/// # Errors
+/// The bytes are no flow this reads, or the answer is over [`FLOW_JSON`].
+pub fn flow_json(b: &[u8], entry: Option<&str>) -> Result<Option<String>, String> {
+    let f = flow_read(b)?;
+    let dic = r64(b, f.fc + 0x38);
+    if f.nentries > 0 && dic != 0 && !f.holds(dic, (0x20 + 0x10 * f.nentries) as u64) {
+        return Err("an event flow whose entry points' names are not inside it".to_owned());
+    }
+    let mut o = String::from("{\"entries\":[");
+    let mut start = None;
+    for k in 0..f.nentries {
+        // (a flow with no names for its entry points: each null)
+        let name = if dic == 0 { "null".to_owned() } else { f.ptext(dic as usize + 0x20 + 0x10 * k) };
+        if k > 0 {
+            o.push(',');
+        }
+        if let Some(e) = entry
+            && name == crate::read::json_string(e.as_bytes())
+        {
+            start = Some(usize::from(r16(b, f.entries + k * ENTRY_SIZE + ENTRY_MAIN)));
+        }
+        o.push_str(&name);
+    }
+    o.push_str("],\"actors\":[");
+    for a in 0..f.nactors {
+        if a > 0 {
+            o.push(',');
+        }
+        let at = f.actors + a * ACTOR_SIZE;
+        let _ = write!(o, "{{\"name\":{},\"sub\":{}}}", f.ptext(at), f.ptext(at + 8));
+    }
+    if entry.is_some() && start.is_none() {
+        return Ok(None);
+    }
+    let _ = write!(o, "],\"start\":{},\"events\":[", start.map_or_else(|| "null".to_owned(), |s| s.to_string()));
+    // (the events to give: those the entry point reaches, else all)
+    let mut give = vec![entry.is_none(); f.nevents];
+    if let Some(s) = start {
+        let mut open = vec![s];
+        while let Some(i) = open.pop() {
+            if i >= f.nevents || std::mem::replace(&mut give[i], true) {
+                continue;
+            }
+            let e = f.events + i * f.es;
+            let n = usize::from(r16(b, e + EV_A));
+            let list = |at: usize, n: usize, size: usize, skip: usize| {
+                let from = r64(b, at);
+                let n = if f.holds(from, (n * size) as u64) { n } else { 0 };
+                (0..n).map(move |k| usize::from(r16(b, from as usize + k * size + skip))).collect::<Vec<_>>()
+            };
+            match b[e + EV_TYPE] {
+                EV_ACTION | EV_JOIN | EV_SUBFLOW => open.push(n),
+                EV_SWITCH => open.extend(list(e + EV_CASES, n, 8, 4)),
+                EV_FORK => {
+                    open.extend(list(e + EV_PARAMS, n, 2, 0));
+                    open.push(usize::from(r16(b, e + EV_B)));
+                }
+                EV_SUBFLOW_SWITCH if f.es >= 0x30 => open.extend(list(e + EV_CASES, n, 8, 4)),
+                _ => {}
+            }
+        }
+    }
+    let mut first = true;
+    for i in (0..f.nevents).filter(|&i| give[i]) {
+        let e = f.events + i * f.es;
+        if !first {
+            o.push(',');
+        }
+        first = false;
+        let ty = b[e + EV_TYPE];
+        let (a, c) = (r16(b, e + EV_A), r16(b, e + EV_C));
+        let actor = usize::from(r16(b, e + EV_B));
+        let cases = |o: &mut String| {
+            let from = r64(b, e + EV_CASES);
+            let n = usize::from(a);
+            let n = if f.holds(from, (n * 8) as u64) { n } else { 0 };
+            o.push_str(",\"cases\":[");
+            for k in 0..n {
+                let at = from as usize + k * 8;
+                if k > 0 {
+                    o.push(',');
+                }
+                let _ = write!(o, "{{\"value\":{},\"next\":{}}}", r32(b, at), ev_index(r16(b, at + 4)));
+            }
+            o.push(']');
+        };
+        let _ = write!(o, "{{\"i\":{i},\"name\":{}", f.ptext(e));
+        match ty {
+            EV_ACTION => {
+                let _ = write!(
+                    o,
+                    ",\"type\":\"action\",\"actor\":{actor},\"action\":{}",
+                    f.verb(actor, usize::from(c), false)
+                );
+                o.push_str(",\"params\":");
+                f.params(&mut o, r64(b, e + EV_PARAMS), 0);
+                let _ = write!(o, ",\"next\":{}", ev_index(a));
+            }
+            EV_SWITCH => {
+                let _ = write!(
+                    o,
+                    ",\"type\":\"switch\",\"actor\":{actor},\"query\":{}",
+                    f.verb(actor, usize::from(c), true)
+                );
+                o.push_str(",\"params\":");
+                f.params(&mut o, r64(b, e + EV_PARAMS), 0);
+                cases(&mut o);
+            }
+            EV_FORK => {
+                let from = r64(b, e + EV_PARAMS);
+                let n = usize::from(a);
+                let n = if f.holds(from, (n * 2) as u64) { n } else { 0 };
+                o.push_str(",\"type\":\"fork\",\"forks\":[");
+                for k in 0..n {
+                    if k > 0 {
+                        o.push(',');
+                    }
+                    o.push_str(&ev_index(r16(b, from as usize + 2 * k)));
+                }
+                let _ = write!(o, "],\"join\":{}", ev_index(r16(b, e + EV_B)));
+            }
+            EV_JOIN => {
+                let _ = write!(o, ",\"type\":\"join\",\"next\":{}", ev_index(a));
+            }
+            EV_SUBFLOW => {
+                let _ =
+                    write!(o, ",\"type\":\"subflow\",\"flow\":{},\"entry\":{}", f.ptext(e + 0x18), f.ptext(e + 0x20));
+                o.push_str(",\"params\":");
+                f.params(&mut o, r64(b, e + EV_PARAMS), 0);
+                let _ = write!(o, ",\"next\":{}", ev_index(a));
+            }
+            EV_SUBFLOW_SWITCH if f.es >= 0x30 => {
+                let _ = write!(
+                    o,
+                    ",\"type\":\"subflowSwitch\",\"flow\":{},\"entry\":{}",
+                    f.ptext(e + 0x20),
+                    f.ptext(e + 0x28)
+                );
+                o.push_str(",\"params\":");
+                f.params(&mut o, r64(b, e + EV_PARAMS), 0);
+                cases(&mut o);
+            }
+            t => {
+                let _ = write!(o, ",\"type\":\"other\",\"kind\":{t}");
+            }
+        }
+        o.push('}');
+        if o.len() > FLOW_JSON {
+            return Err(format!("the flow is over {} KiB as JSON", FLOW_JSON >> 10));
+        }
+    }
+    o.push_str("]}");
+    Ok(Some(o))
 }
 
 /// Whether `b` is an event flow by its header (`BFEVFL`): the flow patches' file, and none of the others'.
@@ -2162,6 +2461,86 @@ pub(crate) mod tests {
             if x.params.is_some() {
                 assert!(new_ptrs.contains(&(at + 0x10)), "the event {}'s params are relocated", x.name);
             }
+        }
+    }
+
+    #[test]
+    fn a_flow_read_whole_its_events_their_params_and_where_they_go() {
+        let p = patch(
+            r#"{"op": "action", "id": "Tune", "actor": "EventSystemActor", "action": "EventWait",
+                "params": {"Frames": 30, "Skip": true, "Rate": 0.5, "MessageId": "EventFlowMsg/X:Talk_1"}, "next": "End1"},
+               {"op": "branch", "id": "Check", "before": "A", "flag": "SomeFlag", "then": "Tune"}"#,
+        );
+        let out = apply(&made_up_flow(), &[PatchUse { patch: &p, layer: 3 }], &names);
+        assert_eq!(out.applied, 2, "{:?}", out.failures);
+        let text = flow_json(&out.flow.unwrap(), None).unwrap().unwrap();
+        let j: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
+        assert_eq!(j["actors"][1]["name"], "GameDataActor");
+        assert!(j["start"].is_null());
+        let ev = j["events"].as_array().unwrap();
+        assert_eq!(ev.len(), EVENTS.len() + 2);
+        let by =
+            |name: &str| ev.iter().find(|e| e["name"].as_str().is_some_and(|n| n.ends_with(name))).unwrap().clone();
+        let start = by("Start");
+        assert_eq!(
+            (start["type"].as_str(), start["actor"].as_u64(), start["action"].as_str()),
+            (Some("action"), Some(0), Some("EventWait"))
+        );
+        assert!(start["params"].is_null());
+        let fork = by("Fork");
+        // (the check placed before A: the fork's first branch goes to it, event 9, after the action, 8)
+        assert_eq!((fork["forks"].clone(), fork["join"].clone()), (serde_json::json!([9, 3]), serde_json::json!(4)));
+        let choice = by("Choice");
+        assert_eq!(choice["query"], "EventQueryIsGameDataBool");
+        assert_eq!(choice["cases"], serde_json::json!([{"value": 0, "next": 6}, {"value": 1, "next": 7}]));
+        assert!(by("End0")["next"].is_null());
+        let tune = by(".Tune");
+        assert_eq!(tune["params"]["Frames"], 30);
+        assert_eq!(tune["params"]["Skip"], true);
+        assert_eq!(tune["params"]["Rate"], 0.5);
+        assert_eq!(tune["params"]["MessageId"], "EventFlowMsg/X:Talk_1");
+        let check = by(".Check");
+        assert_eq!(check["type"], "switch");
+        assert_eq!(check["params"]["GameDataName"], "SomeFlag");
+        let mut to: Vec<u64> = check["cases"].as_array().unwrap().iter().filter_map(|c| c["next"].as_u64()).collect();
+        to.sort_unstable();
+        assert_eq!(to, [2, 8], "the check goes on to A, or to the action");
+        // (an entry point the flow has not: none)
+        assert_eq!(flow_json(&made_up_flow(), Some("NoSuchEntry")).unwrap(), None);
+        assert!(flow_json(b"not a flow", None).is_err());
+    }
+
+    /// The player's own game's flow, when `LONGSHOT_NPC_DATA` names a folder holding
+    /// `Event/EventFlow/Npc_Kokiri_Saria_Child.bfevfl`: its Talk entry point's lines printed. Nothing of the game is in the
+    /// repository.
+    #[test]
+    fn the_players_flow() {
+        let Ok(dir) = std::env::var("LONGSHOT_NPC_DATA") else { return };
+        let Ok(b) = std::fs::read(std::path::Path::new(&dir).join("Event/EventFlow/Npc_Kokiri_Saria_Child.bfevfl"))
+        else {
+            return;
+        };
+        let all: serde_json::Value = serde_json::from_str(&flow_json(&b, None).unwrap().unwrap()).unwrap();
+        println!("entries {}", all["entries"]);
+        let first = all["entries"][0].as_str().unwrap_or_default();
+        let talk: serde_json::Value = serde_json::from_str(&flow_json(&b, Some(first)).unwrap().unwrap()).unwrap();
+        println!(
+            "from {first}: {} of {} events",
+            talk["events"].as_array().unwrap().len(),
+            all["events"].as_array().unwrap().len()
+        );
+        for e in talk["events"].as_array().unwrap() {
+            println!(
+                "{} {} {} {}",
+                e["i"],
+                e["type"],
+                e["action"].as_str().or(e["query"].as_str()).unwrap_or(""),
+                e["params"]
+                    .get("MessageId")
+                    .or(e["params"].get("GameDataName"))
+                    .map(ToString::to_string)
+                    .unwrap_or_default()
+            );
         }
     }
 

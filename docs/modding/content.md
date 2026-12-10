@@ -921,7 +921,38 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
   is `LimitError`, and a map file that cannot be read is `HostError`; either way none of that map is given. The
   placements are made into values in your mod's heap (64 MB): a very large map that
   does not fit there is `LimitError` too, its values let go. A
-  placement whose `Translate` is not three numbers, or whose id is 0, is left out.
+  placement whose `Translate` is not three numbers, or whose id is 0, is left out. A placement also has, when its file
+  gives them, `presence` (`{ flag, negated }`: it is there only while that flag is set, or unset), `linkInfo` (`{ to, name?,
+  actor? }`: its `links`, each with its name: a character's `AnchorAction1`, its `DestinationAnchor`, its shop's goods) and
+  `rails` (`{ to, name }`: the rails it walks, as `rails` gives them).
+- **`schedule(actor)`**: a character's day, from its actor's `AISchedule` (a file of `Component/AIScheduleParam/`):
+  `{ file, states }`, its default state first (`when` null), then each the story turns on by a flag (`when.flag`).
+  Each state's `actions` are what it does from an hour (`at` `"HH:MM"`, `type` `Action1`, `Wander1`, `Sleep1`...,
+  `division` `Always`, `Free`, `Night`..., `setting` the rest), and its `talk` what happens when Link talks to it or
+  comes near (`{ on, event, distance? }`, `event` a row of `row("EventSetting", event)`: its `FlowchartFileName` and
+  `EntryPointName` name the flow and the entry point `flow` reads). `ActionN` takes the character to the placement its
+  own placement links as `AnchorActionN` (`placements`' `linkInfo`); `WanderN` walks the rail it uses. A schedule is the
+  actor's, so every placement of that actor shares it. Names the game keeps as hashes are given as names when they are
+  ones known, else as numbers. `null` when the actor has no schedule.
+- **`rails(map)`**: the rails of a map (its files' `Rails`): each `{ id, layer, kind, name, closed, points, users }`,
+  `kind` `Guide` for a path characters walk, `points` `[{ id, position, params }]` in order, `users` the placements
+  that use it. `null` when there is no such map; at most 8 MiB as JSON.
+- **`flow(name, { entry })`**: an event flow (`Event/EventFlow/<name>.bfevfl.zs`, with every mod's `patch`es): its
+  `entries`, its `actors` and its `events`, each `{ i, name, type, ... }`: an `action` (`actor`, `action`, `params`,
+  `next`), a `switch` (`query`, `params`, `cases` `[{ value, next }]`), a `fork`, a `join`, a `subflow` or a
+  `subflowSwitch` (another flow's entry point). `next`, `cases` and `forks` are indexes into `events` (`i`). A line is
+  an action `EventTalk` whose `params.MessageId` is `EventFlowMsg/<file>:<label>` (`text("EventFlowMsg/<file>.msbt",
+  label)` reads it); a flag's check or setting has `params.GameDataName`. With `entry` (`Talk`), only what that entry
+  point reaches, from `start`. `null` when the game has no such flow or entry point; at most 8 MiB as JSON.
+
+```ts
+const day = await read.schedule("Npc_Kokiri_Saria_Child");
+const talk = day?.states[0]?.talk.find(t => t.on === "OnPlayerTalk");
+const setting = talk && await read.row("EventSetting", talk.event);   // { FlowchartFileName, EntryPointName, ... }
+const flow = await read.flow("Npc_Kokiri_Saria_Child", { entry: "Talk" });
+const lines = flow?.events.filter(e => e.action === "EventTalk")
+  .map(e => (e.params as { MessageId?: string } | undefined)?.MessageId);
+```
 - **`actorName(actor, { language })`**: what the game calls an actor: its `_Name` label in `ActorMsg/PouchContent.msbt`,
   `ActorMsg/Enemy.msbt` or `ActorMsg/Npc.msbt`, or `null` (most objects have none).
 - **`item(actor, { language })`**: what the game shows of an item, from its pack: `{ name, icon, alias, bundle }`.
@@ -1063,7 +1094,8 @@ a row it cannot copy, and a pack any of whose lines fails (a new actor then has 
 own). The game's values have types JSON has not: a whole number is read as an int (past 2^31 an int64), a fraction as
 a 32-bit float, as the game reads a patch's value, so `$mul` clamps to an int's range. Not yet: new placements
 (`place`), a component added from a file of the pack (`add: [{ ref, file }]`: the test's packs have no such file, so
-such a pack is refused), a path through another file a component names, trees and models.
+such a pack is refused), a path through another file a component names, trees and models. The fake game has no schedules, rails or flows: those reads are
+`null`.
 
 ### In the content module: ordered reads
 
