@@ -22,7 +22,7 @@ pub mod layout;
 use std::sync::{Mutex, PoisonError};
 
 use game_sites::SiteCx;
-use guest::GameFn;
+use guest::{GameFn, GuestCtx};
 
 use crate::call::{self, Caller, GameCallError};
 use crate::mem;
@@ -46,10 +46,8 @@ const BUTTON_INIT: GameFn = GameFn(0x8045_c6c0);
 const PART_LAYOUT: GameFn = GameFn(0x8045_c040);
 /// Starts a layout animation (animation, s0 the speed, w1 a flag the game gives 1 for `CursorLoop` and 0 for the
 /// others).
-#[cfg_attr(not(test), allow(dead_code, reason = "the pulse uses it, which comes next"))]
 const ANIM_PLAY: GameFn = GameFn(0x802e_e030);
 /// Stops a layout animation (animation).
-#[cfg_attr(not(test), allow(dead_code, reason = "the pulse uses it, which comes next"))]
 const ANIM_STOP: GameFn = GameFn(0x802f_0fe0);
 /// A layout's pane by index.
 const LAYOUT_PANE: GameFn = GameFn(0x8045_b1f0);
@@ -74,7 +72,6 @@ const CONTROL_PART: u64 = 0x20;
 /// A button object's `CursorLoop` animation, bound by its set-up (`BUTTON_INIT`): the pulse of the glow around the
 /// button the cursor is on. The game starts and stops it for its own five buttons as the cursor comes and goes, and
 /// nothing does for a mod's, so [`pulse`] does.
-#[cfg_attr(not(test), allow(dead_code, reason = "the pulse uses it, which comes next"))]
 const CURSOR_LOOP: u64 = 72;
 /// The sites the buttons work through: all of them, or none of the buttons (a button drawn that cannot be told from
 /// the game's own would lock the menu).
@@ -113,7 +110,6 @@ struct Page {
     panes: [u64; SLOTS],
     keys: [u64; SLOTS],
     /// Each slot's button object (0, none), which holds its animations and its control.
-    #[cfg_attr(not(test), allow(dead_code, reason = "the pulse uses it, which comes next"))]
     objects: [u64; SLOTS],
     /// Whether the cursor is on each, as its control's state last changed.
     cursor: [bool; SLOTS],
@@ -389,6 +385,7 @@ fn make(c: &mut impl Caller, system: u64, heap: u64) -> Result<(), GameCallError
             let mut s = state();
             s.page.parts[slot] = part;
             s.page.keys[slot] = button.key;
+            s.page.objects[slot] = object;
         }
         let made = call1(c, BUTTON_NEW, "a button's constructor", &[object, part])
             .and_then(|_| call1(c, BUTTON_INIT, "a button's set-up", &[object, heap]));
@@ -396,6 +393,7 @@ fn make(c: &mut impl Caller, system: u64, heap: u64) -> Result<(), GameCallError
             let mut s = state();
             s.page.parts[slot] = 0;
             s.page.keys[slot] = 0;
+            s.page.objects[slot] = 0;
             return Err(e);
         }
         // (shown only now that there is a button behind it)
@@ -446,7 +444,11 @@ pub(crate) fn on_page(cx: &mut SiteCx<'_, '_>) -> i32 {
 pub(crate) fn on_state(cx: &mut SiteCx<'_, '_>) -> i32 {
     let g = cx.guest();
     let (control, new) = (g.x(0), g.x(1) as u32);
-    note(mem::read_ptr(control, CONTROL_PART).unwrap_or(0), CURSOR_ON.contains(&new));
+    if let Some((object, on)) = note(mem::read_ptr(control, CONTROL_PART).unwrap_or(0), CURSOR_ON.contains(&new))
+        && let Err(e) = pulse(g, object, on)
+    {
+        host_sys::log::warn(&format!("pause menu: a button's glow was not set: {e}"));
+    }
     if let Err(e) = relabel_page(g) {
         host_sys::log::warn(&format!("pause menu: a button's new text was not given: {e}"));
     }
@@ -454,15 +456,32 @@ pub(crate) fn on_state(cx: &mut SiteCx<'_, '_>) -> i32 {
 }
 
 /// The control of the part `part` has the cursor (`on`) or not: kept and told the host at once when the part is one of
-/// our slots' (A may come before the next frame).
-fn note(part: u64, on: bool) {
+/// our slots' (A may come before the next frame). When the cursor came or went, that slot's button object and which.
+fn note(part: u64, on: bool) -> Option<(u64, bool)> {
     let mut s = state();
-    let Some(slot) = s.page.parts.iter().position(|&p| p != 0 && p == part) else { return };
-    s.page.cursor[slot] = on;
+    let slot = s.page.parts.iter().position(|&p| p != 0 && p == part)?;
+    let was = std::mem::replace(&mut s.page.cursor[slot], on);
     if on {
         s.playing = 0;
     }
     publish(&s);
+    (was != on && s.page.objects[slot] != 0).then_some((s.page.objects[slot], on))
+}
+
+/// The glow of the button object `object` pulsing while the cursor is on it, as the game's own buttons' is: its
+/// `CursorLoop` animation started as the cursor comes (at the speed 1.0), stopped as it goes.
+fn pulse(c: &mut GuestCtx<'_>, object: u64, on: bool) -> Result<(), GameCallError> {
+    let animation = mem::read_ptr(object, CURSOR_LOOP).unwrap_or(0);
+    if animation == 0 {
+        return Ok(());
+    }
+    if on {
+        c.set_vreg_f32(0, 1.0);
+        call1(c, ANIM_PLAY, "an animation's start", &[animation, 1])?;
+    } else {
+        call1(c, ANIM_STOP, "an animation's stop", &[animation])?;
+    }
+    Ok(())
 }
 
 /// The page's buttons given their texts again, when one changed.
