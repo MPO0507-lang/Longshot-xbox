@@ -125,6 +125,9 @@ flags read as always.
 
 On a Longshot from before `hasMod`, `there` cannot ask: every sibling is taken as there, as when each was required.
 
+A test that reads data with no game started (a reader's own test) says which siblings it takes as there:
+`assumeSiblings("all")`, or a list of ids (`assumeSiblings(null)` asks the game again).
+
 In a test, a sibling is absent when the test does not add it (`game.addMod`); for a system mod of Longshot's own,
 `game.systemMod("<name>", { absent: true })`: each mod's `test/absent.ts` does the one or the other (`absent(game,
 "flags", "items")`, before the game's first frame). Each mod has one test a sibling absent, and one with every
