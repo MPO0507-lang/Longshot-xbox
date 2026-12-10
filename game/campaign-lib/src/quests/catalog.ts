@@ -44,6 +44,8 @@ export function readQuests(
       // the campaign's it takes, asks for or gives (the items mod makes them; the game's own items and rupees need
       // none))
       if (s.npc !== null && !npcs.has(s.npc)) wants(at.field("npc"), MODS.npcs, `a step done with the NPC "${s.npc}" (a step with no npc, done by itself, or with a character of the game's taken, its npc.json's "takes", needs no NPCs mod)`);
+      // (a campaign map is the maps mod's to make: with none in the game no one is ever in it, and the step asks)
+      if (s.needs.map !== undefined && /^[a-z]/.test(s.needs.map)) wants(at.field("needs").field("map"), MODS.maps, `the campaign map "${s.needs.map}" reached (a map of the game's own, KakarikoVillage, needs no maps mod)`);
       for (const name of Object.keys(s.needs.items)) if (/^[a-z]/.test(name)) wants(at.field("needs").field("items").field(name), MODS.items, `the tier "${name}" (an item of the game's own, Item_Bottle, needs no items mod)`);
       s.gives.forEach((g, k) => {
         if (g.item && /^[a-z]/.test(g.item)) wants(at.field("gives").index(k).field("item"), MODS.items, `the tier "${g.item}" (a gift of the game's own, Item_Heart, or rupees, needs no items mod)`);
