@@ -49,6 +49,12 @@ const PART_LAYOUT: GameFn = GameFn(0x8045_c040);
 const ANIM_PLAY: GameFn = GameFn(0x802e_e030);
 /// Stops a layout animation (animation).
 const ANIM_STOP: GameFn = GameFn(0x802f_0fe0);
+/// Plays a button object's `Decide` animation, the click (button object).
+const BUTTON_DECIDE: GameFn = GameFn(0x833d_dbf0);
+/// Plays a button control's `Select` animation (control): the static glow of a button the cursor is on.
+const CONTROL_SELECT: GameFn = GameFn(0x80ad_4fa0);
+/// Plays the pause screen's UI sound (owner, control, suffix), picked by the control's name and the suffix.
+const UI_SOUND: GameFn = GameFn(0x8046_2940);
 /// A layout's pane by index.
 const LAYOUT_PANE: GameFn = GameFn(0x8045_b1f0);
 /// A text box given a message (pane, {text, length, -1}, 0).
@@ -73,6 +79,16 @@ const CONTROL_PART: u64 = 0x20;
 /// button the cursor is on. The game starts and stops it for its own five buttons as the cursor comes and goes, and
 /// nothing does for a mod's, so [`pulse`] does.
 const CURSOR_LOOP: u64 = 72;
+/// What else a button object holds: the pause screen that owns it, its `Decide` animation, and its control.
+const BUTTON_OWNER: u64 = 24;
+const DECIDE_ANIM: u64 = 48;
+const BUTTON_CONTROL: u64 = 96;
+/// A layout animation's flags: bit 0 is set once it has played to its end.
+const ANIM_FLAGS: u64 = 20;
+const ANIM_ENDED: u16 = 1;
+/// The System page's field holding its Options button. A press's sound is played under that button's control, so a
+/// mod's button makes the same click as Options.
+const SOUND_BUTTON: u64 = 72;
 /// The sites the buttons work through: all of them, or none of the buttons (a button drawn that cannot be told from
 /// the game's own would lock the menu).
 const SITES: [&str; 5] =
@@ -88,11 +104,17 @@ pub fn available() -> bool {
 const CURSOR_ON: [u32; 2] = [1, 3];
 /// Frames of the game in play after which no button is taken to be under a cursor (the menu cannot be up).
 const PLAY_FRAMES: u32 = 30;
-/// Our guest memory, a slot each: the pane's name, the label, and the record the text setter takes.
+/// Our guest memory, a slot each: the pane's name, the label, the press's sound suffix, and the record the text setter
+/// takes.
 const NAME_AT: u64 = 0;
 const TEXT_AT: u64 = 0x20;
+const SOUND_AT: u64 = 0x58;
 const RECORD_AT: u64 = 0x60;
 const SLOT_BYTES: u64 = 0x80;
+const DECIDE_SOUND: &[u8] = b"_decide\0";
+// (the label is written as LABEL_MAX + 1 bytes: they and the sound stay clear of each other and of the record)
+const _: () = assert!(TEXT_AT + (LABEL_MAX as u64) < SOUND_AT);
+const _: () = assert!(SOUND_AT + DECIDE_SOUND.len() as u64 <= RECORD_AT);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Button {
@@ -105,6 +127,8 @@ struct Button {
 #[derive(Debug, Default, Clone, Copy)]
 struct Page {
     screen: u64,
+    /// The System page object, which holds the game's own five buttons.
+    system: u64,
     /// Each slot's part and the button whose it is (0, none), and the pane that shows the part.
     parts: [u64; SLOTS],
     panes: [u64; SLOTS],
@@ -113,6 +137,10 @@ struct Page {
     objects: [u64; SLOTS],
     /// Whether the cursor is on each, as its control's state last changed.
     cursor: [bool; SLOTS],
+    /// Each slot's `Decide` animation is playing, from a press until it ends.
+    deciding: [bool; SLOTS],
+    /// Each slot's press, held back until its `Decide` ends, which is when the game's own buttons act.
+    held: [bool; SLOTS],
     /// A button's label changed since the page was given it.
     relabel: bool,
 }
@@ -123,6 +151,8 @@ struct State {
     page: Page,
     /// The host's count of each slot's presses at the last frame.
     counted: [u32; SLOTS],
+    /// ... and at the last update of the pause screen, which makes a press's effects.
+    effects_counted: [u32; SLOTS],
     /// The frames in a row the game was in play.
     playing: u32,
     /// Our guest memory, 0 until taken.
@@ -136,14 +166,18 @@ static STATE: Mutex<State> = Mutex::new(State {
     buttons: [None, None],
     page: Page {
         screen: 0,
+        system: 0,
         parts: [0; SLOTS],
         panes: [0; SLOTS],
         keys: [0; SLOTS],
         objects: [0; SLOTS],
         cursor: [false; SLOTS],
+        deciding: [false; SLOTS],
+        held: [false; SLOTS],
         relabel: false,
     },
     counted: [0; SLOTS],
+    effects_counted: [0; SLOTS],
     playing: 0,
     memory: 0,
     layouts: Vec::new(),
@@ -241,6 +275,45 @@ fn publish(s: &State) {
     host_sys::input::pad_menu_button(slot_of(s));
 }
 
+/// What a press does to the button the game draws: its effects, as the game's own buttons have them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Effect {
+    /// The `Decide` animation over the button and the press's sound (`sound`: the suffix's text in guest memory), made
+    /// as the control `control` makes it (0: the button's own).
+    Press { object: u64, sound: u64, control: u64 },
+    /// `Decide` has ended: the selected look's own animation again.
+    Settle { object: u64 },
+}
+
+/// One effect, in the game.
+fn run(c: &mut GuestCtx<'_>, effect: Effect) -> Result<(), GameCallError> {
+    match effect {
+        Effect::Press { object, sound, control } => {
+            let own = mem::read_ptr(object, BUTTON_CONTROL).unwrap_or(0);
+            let owner = mem::read_ptr(object, BUTTON_OWNER).unwrap_or(0);
+            if owner == 0 || own == 0 {
+                return Ok(());
+            }
+            call1(c, BUTTON_DECIDE, "a button's Decide animation", &[object])?;
+            call1(
+                c,
+                UI_SOUND,
+                "the pause screen's UI sound",
+                &[owner, if control == 0 { own } else { control }, sound],
+            )?;
+        }
+        Effect::Settle { object } => {
+            // (back to the selected look: the game plays `UnSelect` here because it leaves the page, but a mod's
+            // button stays on it. `CursorLoop` keeps running, as on the game's buttons)
+            let control = mem::read_ptr(object, BUTTON_CONTROL).unwrap_or(0);
+            if control != 0 {
+                call1(c, CONTROL_SELECT, "a control's selected animation", &[control])?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A game frame's (`playing`: the game is in play, not paused): the host told again where the cursor is, and the keys of
 /// the buttons pressed since the last frame.
 #[must_use]
@@ -253,7 +326,18 @@ pub fn frame(playing: bool) -> Vec<u64> {
         s.counted[slot] = count;
         let key = s.page.keys[slot];
         if new != 0 && shown(&s, key) {
-            pressed.push(key);
+            if s.page.deciding[slot] {
+                // (its `Decide` plays: the press is given when that has ended)
+                s.page.held[slot] = true;
+            } else {
+                pressed.push(key);
+            }
+        }
+        if s.page.held[slot] && !s.page.deciding[slot] {
+            s.page.held[slot] = false;
+            if shown(&s, key) {
+                pressed.push(key);
+            }
         }
     }
     // (a page that went without its buttons' states changing: not believed for long. Not at the first frame of play,
@@ -265,6 +349,64 @@ pub fn frame(playing: bool) -> Vec<u64> {
     draw(&s);
     publish(&s);
     pressed
+}
+
+/// `menu.update` (entry): a menu screen's update, which runs before its controller handles the buttons' requests and
+/// steps the animations. For the pause screen, a press of a mod's button makes its effects here, so they start in the
+/// frame the press is read in, as the game's own buttons' do.
+pub(crate) fn on_update(g: &mut GuestCtx<'_>, screen: u64) {
+    let effects = {
+        let mut s = state();
+        if screen == 0 || s.page.screen != screen {
+            return;
+        }
+        effects_step(&mut s)
+    };
+    // (never with the lock held: the game's calls can wait on other threads)
+    for effect in effects {
+        if let Err(e) = run(g, effect) {
+            host_sys::log::warn(&format!("pause menu: a press's effect was not made: {e}"));
+            // (no `Decide` is playing then, so no end is to be waited for: the press is given)
+            if let Effect::Press { object, .. } = effect {
+                let mut s = state();
+                for slot in 0..SLOTS {
+                    if s.page.objects[slot] == object {
+                        s.page.deciding[slot] = false;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// [`on_update`]'s bookkeeping: the effects to make.
+fn effects_step(s: &mut State) -> Vec<Effect> {
+    let mut effects = Vec::new();
+    for slot in 0..SLOTS {
+        let object = s.page.objects[slot];
+        let ended = mem::read_ptr(object, DECIDE_ANIM)
+            .and_then(|a| mem::read::<u16>(a, ANIM_FLAGS))
+            .is_some_and(|f| f & ANIM_ENDED != 0);
+        if !s.page.cursor[slot] || object == 0 {
+            s.page.deciding[slot] = false;
+        } else if s.page.deciding[slot] && ended {
+            // (`Decide` over: the press is given to the mod, and the button settles)
+            s.page.deciding[slot] = false;
+            effects.push(Effect::Settle { object });
+        }
+        let count = host_sys::input::pad_menu_presses(slot as i32 + 1);
+        let new = count.wrapping_sub(s.effects_counted[slot]);
+        s.effects_counted[slot] = count;
+        // (a press while `Decide` plays is ignored, as on the game's own buttons)
+        if new != 0 && shown(s, s.page.keys[slot]) && object != 0 && s.memory != 0 && !s.page.deciding[slot] {
+            s.page.deciding[slot] = true;
+            let control = mem::read_ptr(s.page.system, SOUND_BUTTON)
+                .and_then(|button| mem::read_ptr(button, BUTTON_CONTROL))
+                .unwrap_or(0);
+            effects.push(Effect::Press { object, sound: s.memory + SLOT_BYTES * slot as u64 + SOUND_AT, control });
+        }
+    }
+    effects
 }
 
 /// The edited copy of the layout at `at`, or 0 when it is not the layout known. The copies are kept by what the layout
@@ -360,6 +502,7 @@ fn make(c: &mut impl Caller, system: u64, heap: u64) -> Result<(), GameCallError
     if !available() {
         return Ok(());
     }
+    state().page.system = system;
     let page = mem::read_ptr(system, PAGE_PART).unwrap_or(0);
     let Some(ours) = memory().filter(|_| page != 0) else { return Ok(()) };
     let buttons = state().buttons.clone();
@@ -403,6 +546,7 @@ fn make(c: &mut impl Caller, system: u64, heap: u64) -> Result<(), GameCallError
             draw(&s);
         }
         set_label(c, part, at, &button.label)?;
+        let _ = mem::write_bytes(at, SOUND_AT, DECIDE_SOUND);
     }
     Ok(())
 }
@@ -426,7 +570,12 @@ pub(crate) fn on_layout(cx: &mut SiteCx<'_, '_>) -> i32 {
 /// `pauseButtons.screen` (entry): the pause screen (x0) being set up.
 pub(crate) fn on_screen(cx: &mut SiteCx<'_, '_>) -> i32 {
     let screen = cx.guest().x(0);
-    state().page = Page { screen, ..Page::default() };
+    let mut s = state();
+    s.page = Page { screen, ..Page::default() };
+    // (a press made before this page is not this page's)
+    for (slot, counted) in s.effects_counted.iter_mut().enumerate() {
+        *counted = host_sys::input::pad_menu_presses(slot as i32 + 1);
+    }
     0
 }
 
@@ -531,6 +680,7 @@ mod tests {
             let mut s = state();
             s.buttons = [None, None];
             s.counted = [0; SLOTS];
+            s.effects_counted = [0; SLOTS];
             s.playing = 0;
         }
         assert!(add(5, "Five"));
@@ -664,5 +814,153 @@ mod tests {
         assert!(host_sys::fake::press_menu_button(), "the cursor is kept all the same");
         takes(control_of(0x80_2000, 0x30), 1);
         assert!(calls.borrow().is_empty(), "a part that is none of ours: the game's own button");
+    }
+
+    /// A button object at `object` whose `Decide` animation is at `anim`, with its flags `flags`.
+    fn object_with_decide(object: u64, anim: u64, flags: u32) {
+        host_sys::fake::map(object, 0x100);
+        host_sys::fake::map(anim, 0x100);
+        host_sys::fake::write_u32(anim + ANIM_FLAGS, flags);
+        host_sys::fake::write_u32(object + DECIDE_ANIM, anim as u32);
+        host_sys::fake::write_u32(object + DECIDE_ANIM + 4, (anim >> 32) as u32);
+    }
+
+    #[test]
+    fn a_press_plays_decide_and_its_sound_and_settles_when_decide_ends() {
+        let _one = two_on_a_page();
+        object_with_decide(0x80_4000, 0x80_5000, 0);
+        {
+            let mut s = state();
+            s.page.objects = [0x80_4000, 0];
+            s.memory = 0x90_0000;
+        }
+        note(0x10, true);
+        assert!(host_sys::fake::press_menu_button());
+        // (the pause screen's update runs first in a game frame, and starts the effects)
+        let effects = effects_step(&mut state());
+        assert_eq!(
+            effects,
+            [Effect::Press { object: 0x80_4000, sound: 0x90_0000 + SOUND_AT, control: 0 }],
+            "no System page known: the button's own control"
+        );
+        assert!(state().page.deciding[0]);
+        assert!(frame(false).is_empty(), "the press is held back while Decide plays");
+        // (`Decide` still plays: nothing yet)
+        assert!(effects_step(&mut state()).is_empty());
+        host_sys::fake::write_u32(0x80_5000 + ANIM_FLAGS, 1);
+        assert!(frame(false).is_empty(), "still held");
+        assert_eq!(effects_step(&mut state()), [Effect::Settle { object: 0x80_4000 }], "it ended");
+        assert_eq!(frame(false), [5], "given as it ended");
+        assert!(frame(false).is_empty(), "once");
+        assert!(effects_step(&mut state()).is_empty(), "once");
+    }
+
+    #[test]
+    fn a_press_over_a_slot_without_its_object_or_a_hidden_one_has_no_effects() {
+        let _one = two_on_a_page();
+        state().memory = 0x90_0000;
+        note(0x10, true);
+        assert!(host_sys::fake::press_menu_button());
+        assert!(effects_step(&mut state()).is_empty(), "no button object yet");
+        state().page.objects = [0x80_4000, 0];
+        show(5, false);
+        note(0x10, true);
+        assert!(host_sys::fake::press_menu_button());
+        assert!(effects_step(&mut state()).is_empty(), "a hidden button is not pressed");
+    }
+
+    #[test]
+    fn the_cursor_leaving_ends_the_wait_for_decide() {
+        let _one = two_on_a_page();
+        object_with_decide(0x80_4000, 0x80_5000, 0);
+        {
+            let mut s = state();
+            s.page.objects = [0x80_4000, 0];
+            s.page.deciding = [true, false];
+        }
+        note(0x10, true);
+        note(0x10, false);
+        host_sys::fake::write_u32(0x80_5000 + ANIM_FLAGS, 1);
+        assert!(effects_step(&mut state()).is_empty(), "the cursor left: no selected look to go back to");
+        assert!(!state().page.deciding[0]);
+    }
+
+    #[test]
+    fn a_press_makes_the_sound_of_the_options_button_the_game_s_own_third() {
+        let _one = two_on_a_page();
+        object_with_decide(0x80_4000, 0x80_5000, 0);
+        // (the System page, its third button's object, and that object's control)
+        for at in [0xa0_0000u64, 0xa1_0000] {
+            host_sys::fake::map(at, 0x100);
+        }
+        let ptr = |at: u64, v: u64| {
+            host_sys::fake::write_u32(at, v as u32);
+            host_sys::fake::write_u32(at + 4, (v >> 32) as u32);
+        };
+        ptr(0xa0_0000 + SOUND_BUTTON, 0xa1_0000);
+        ptr(0xa1_0000 + BUTTON_CONTROL, 0xa2_0000);
+        {
+            let mut s = state();
+            s.page.objects = [0x80_4000, 0];
+            s.page.system = 0xa0_0000;
+            s.memory = 0x90_0000;
+        }
+        note(0x10, true);
+        assert!(host_sys::fake::press_menu_button());
+        let effects = effects_step(&mut state());
+        assert_eq!(effects, [Effect::Press { object: 0x80_4000, sound: 0x90_0000 + SOUND_AT, control: 0xa2_0000 }]);
+    }
+
+    #[test]
+    fn a_press_whose_effects_have_not_started_is_given_at_once() {
+        let _one = two_on_a_page();
+        {
+            let mut s = state();
+            s.page.objects = [0x80_4000, 0];
+            s.memory = 0x90_0000;
+        }
+        note(0x10, true);
+        assert!(host_sys::fake::press_menu_button());
+        assert_eq!(frame(false), [5], "no Decide is playing: nothing to wait for");
+    }
+
+    #[test]
+    fn a_held_press_is_given_when_the_cursor_leaves_during_decide() {
+        let _one = two_on_a_page();
+        object_with_decide(0x80_4000, 0x80_5000, 0);
+        {
+            let mut s = state();
+            s.page.objects = [0x80_4000, 0];
+            s.memory = 0x90_0000;
+        }
+        note(0x10, true);
+        assert!(host_sys::fake::press_menu_button());
+        let _ = effects_step(&mut state());
+        assert!(frame(false).is_empty(), "held");
+        note(0x10, false);
+        let _ = effects_step(&mut state());
+        assert_eq!(frame(false), [5], "Decide is not waited for any more");
+    }
+
+    #[test]
+    fn a_second_press_while_decide_plays_changes_nothing() {
+        let _one = two_on_a_page();
+        object_with_decide(0x80_4000, 0x80_5000, 0);
+        {
+            let mut s = state();
+            s.page.objects = [0x80_4000, 0];
+            s.memory = 0x90_0000;
+        }
+        note(0x10, true);
+        assert!(host_sys::fake::press_menu_button());
+        assert_eq!(effects_step(&mut state()).len(), 1, "the first press");
+        assert!(frame(false).is_empty(), "held");
+        assert!(host_sys::fake::press_menu_button());
+        assert!(effects_step(&mut state()).is_empty(), "no second animation or sound");
+        assert!(frame(false).is_empty(), "still held, and not twice");
+        host_sys::fake::write_u32(0x80_5000 + ANIM_FLAGS, 1);
+        let _ = effects_step(&mut state());
+        assert_eq!(frame(false), [5], "one press given");
+        assert!(frame(false).is_empty());
     }
 }
