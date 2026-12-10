@@ -81,14 +81,6 @@ pub const UNPACKED_MAX: u64 = 2 * MOD_MAX;
 /// The most entries (files, folders, links) [`read`] reads from one archive.
 pub const ENTRIES_MAX: usize = 200_000;
 
-/// A name every system writes as it is: no control character, none of `"<>|?*`, no part ending in a space or a dot
-/// (Windows drops them, so `a.ts.` would be `a.ts`), at most 4096 bytes (`build_tools::paths::member_ok`'s rule).
-fn portable(rel: &str) -> bool {
-    rel.len() <= 4096
-        && !rel.bytes().any(|b| b < 0x20 || b"\"<>|?*".contains(&b))
-        && !rel.split('/').any(|c| c.ends_with(' ') || c.ends_with('.'))
-}
-
 fn bad(why: impl std::fmt::Display) -> OpError {
     OpError::new("failed", format!("not an archive of the commit: {why}"))
 }
@@ -117,8 +109,9 @@ impl<R: Read> Read for Bounded<'_, R> {
 /// The shipped files of the mod at `path` (`None`: the root) in the commit the `.tar.gz` `bytes` holds, read as
 /// [`crate::sources::read_folder`] reads a checkout: [`crate::files::ships`] from the mod's folder, a link as a file
 /// holding its target (git's checkout with `core.symlinks` off), sorted. Refused: an archive without exactly one top
-/// folder, a name that leaves it, one of the mod's names no system can write as it is
-/// ([`portable`]) or met twice (a case apart included), anything but files, folders and links in the
+/// folder, a name that leaves it, one of the mod's names the mod store refuses
+/// ([`content::archive::check_file_name`]: a device, short or trailing-dot name, ...) or met twice (a case apart
+/// included), anything but files, folders and links in the
 /// mod, more than [`MOD_MAX`] bytes or [`crate::files::FILES_MAX`] files in the mod, more than [`UNPACKED_MAX`]
 /// unpacked or [`ENTRIES_MAX`] entries in all. `cancelled` when the caller cancels.
 pub fn read(bytes: &[u8], path: Option<&str>, cancelled: &dyn Fn() -> bool) -> Result<Vec<(String, Vec<u8>)>, OpError> {
@@ -143,7 +136,7 @@ pub fn read(bytes: &[u8], path: Option<&str>, cancelled: &dyn Fn() -> bool) -> R
         let name = String::from_utf8_lossy(&raw);
         let name = name.trim_end_matches('/');
         let (first, rest) = name.split_once('/').unwrap_or((name, ""));
-        if !build_core::fsx::relative_ok(first) {
+        if !build_core::fsx::relative_ok(first) || content::archive::check_file_name(first).is_err() {
             return Err(bad(format!("an entry named {name}")));
         }
         match &top {
@@ -171,10 +164,13 @@ pub fn read(bytes: &[u8], path: Option<&str>, cancelled: &dyn Fn() -> bool) -> R
         if std::str::from_utf8(&raw).is_err() {
             return Err(bad(format!("{name}: a name that is not UTF-8")));
         }
-        if !portable(rel) || rel.split('/').count() > crate::files::DEPTH_MAX + 1 {
-            return Err(bad(format!("{rel}: a name a mod can't have")));
+        // (the mod store's own rule for a mod's file (no device, short or trailing-dot name, ...), and its key, the
+        // case folded, which two files must not share)
+        let key = content::archive::check_file_name(rel).map_err(|e| bad(format!("{rel}: {e}")))?;
+        if rel.split('/').count() > crate::files::DEPTH_MAX + 1 {
+            return Err(bad(format!("{rel}: folders deeper than {}", crate::files::DEPTH_MAX)));
         }
-        if !seen.insert(rel.to_lowercase()) {
+        if !seen.insert(key) {
             return Err(bad(format!("{rel}: two entries of one name")));
         }
         if files.len() >= crate::files::FILES_MAX {
@@ -318,6 +314,8 @@ pub(crate) mod tests {
             ("two top folders", vec![("a/mod.toml", &b"1"[..]), ("b/mod.toml", b"2")]),
             ("a trailing dot", vec![("r/README.md", b"1"), ("r/README.md.", b"2")]),
             ("one name in two cases", vec![("r/Mod.ts", b"1"), ("r/mod.ts", b"2")]),
+            ("a device name", vec![("r/mod.toml", b"1"), ("r/assets/con.png", b"2")]),
+            ("a short name", vec![("r/mod.toml", b"1"), ("r/assets/PROGRA~1.png", b"2")]),
             ("twice", vec![("r/a.ts", b"1"), ("r/a.ts", b"2")]),
         ] {
             let e: Vec<(&str, Option<&[u8]>)> = entries.iter().map(|(n, b)| (*n, Some(*b))).collect();

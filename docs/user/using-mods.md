@@ -46,11 +46,12 @@ is merged); an older one shows a frozen list: update and build again.
 
 1. Click **Add mods**. The first time, the launcher asks which sources to use: Longshot Mods is always on, and
    **GameBanana** is your choice (change it later in **Manage repositories**).
-2. Find a mod under **Discover mods** (or **Search mods**) and click **Install**. A mod released as a package
-   (`.lsmod`), or as a git commit on GitHub, GitLab, Codeberg or git.magicbean.dev, installs with nothing else on your
-   PC: the builder downloads the package, or the host's archive of the commit. A git release on another host, or one
-   whose host's archive isn't the commit's files (files kept with Git LFS, say) and that has no package, needs
-   [Git](https://git-scm.com) on your PC.
+2. Find a mod under **Discover mods** (or **Search mods**) and click **Install**. Most mods need nothing else on your
+   PC: the builder downloads the release's package (`.lsmod`), or, for a release made from a git commit on GitHub,
+   GitLab, Codeberg or git.magicbean.dev, the host's archive of that commit, and checks it before installing. Only a
+   git release with no package needs [Git](https://git-scm.com) on your PC, and only when the builder can't use the
+   archive: the mod's host is another, its archive can't be downloaded, or the archive's files aren't the release's
+   (files kept with Git LFS, say). The install then says Git is missing.
 
 Mods from a repository stay up to date: when a new version is out, the mod offers **Update to** that version.
 
