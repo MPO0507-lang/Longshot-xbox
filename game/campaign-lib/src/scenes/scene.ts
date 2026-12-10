@@ -158,6 +158,9 @@ export function readScenes(read: (file: string) => string = files.textSync, know
     if (ids.has(s.id)) at.field("id").fail(`the id "${s.id}" is ${ids.get(s.id)}'s too`);
     if (seen.has(s.seen)) at.field("seen").fail(`the flag "${s.seen}" is ${seen.get(s.seen)}'s too`);
     if (known.maps && !known.maps.includes(s.map)) at.field("map").fail(`is not one of the campaign's maps (${known.maps.join(", ")})`);
+    // (its cinematic is a file of its folder: one that is not there would only be missed as the scene starts, the
+    //  scene never played and its seen flag never set)
+    if (s.cinematic && !files.exists(s.cinematic.file)) at.field("cinematic").fail(`${s.cinematic.file} is not in the campaign`);
     s.shots.forEach((shot, i) => {
       if (shot.npc && known.npcs && !known.npcs.includes(shot.npc.id)) at.field("shots").index(i).field("npc").fail(`is not one of the campaign's NPCs`);
     });
