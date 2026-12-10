@@ -2035,6 +2035,17 @@ fog_sky_scattering_percent = 150
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Of a key in two tables the last one is read (`lines` before `system/interface`): only that one is repaired.
+    #[test]
+    fn only_the_compact_menu_key_that_is_read_is_repaired() {
+        for (first, last, name) in [("0", "\"RAlt\"", "RAlt"), ("\"RAlt\"", "1", "RCtrl")] {
+            let toml =
+                format!("[lines]\ncompact_menu_key = {first}\n[\"system/interface\"]\ncompact_menu_key = {last}\n");
+            let d = DocOptions::from_file(&toml, None, options_store::area_decls(), &[]);
+            assert_eq!(d.file_line("compact_menu_key").as_deref(), Some(name), "{toml:?}");
+        }
+    }
+
     /// A `--settings` file is no older Longshot's: its 1 is the digit key, as it was.
     #[test]
     fn a_run_s_settings_file_binds_the_digit_it_names() {

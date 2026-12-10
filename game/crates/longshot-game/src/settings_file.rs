@@ -301,9 +301,9 @@ fn in_range(d: &SettingDecl, n: i64) -> Result<String, String> {
 
 /// The Compact menu key where 4.0 and 4.1 wrote an older file's choice into the profile's as the number it was (#3747):
 /// the key that choice was. A key bound in the game is written as text.
-fn old_choice(key: &str, v: &Value) -> Option<&'static str> {
+fn old_choice(v: &Value) -> Option<&'static str> {
     match v.as_integer() {
-        Some(n @ (0 | 1)) if key == "compact_menu_key" => options_store::old_compact_menu_key(&n.to_string()),
+        Some(n @ (0 | 1)) => options_store::old_compact_menu_key(&n.to_string()),
         _ => None,
     }
 }
@@ -437,7 +437,6 @@ pub fn read(text: &str, schema: &Schema) -> Result<Read, String> {
                 }
                 continue;
             }
-            out.old_compact_menu_key = out.old_compact_menu_key.or_else(|| old_choice(key, v));
             let text = match schema.owner(key) {
                 Some(Owner { decl: Some(d), .. }) => match decode(d, v) {
                     Ok(t) => t,
@@ -467,6 +466,10 @@ pub fn read(text: &str, schema: &Schema) -> Result<Read, String> {
                 continue;
             }
             lines.push_str(&format!("{key}={text}\n"));
+            // (of a key in two tables the last line is the one read: the repair is its, or none)
+            if key == "compact_menu_key" {
+                out.old_compact_menu_key = old_choice(v);
+            }
         }
     }
     out.doc = OptionsDoc::parse(&lines);
