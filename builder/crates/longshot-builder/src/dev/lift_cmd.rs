@@ -315,8 +315,9 @@ mod tests {
 
     #[test]
     fn a_lift_s_work_folder_is_gen_s_parent_however_gen_is_named() {
-        // (by name: gen/. and a path through a folder not made are gen/, whose parent is the work folder; a folder of
-        // another name is no work folder's gen/; gen/ a link to a folder elsewhere: the work folder that has the link)
+        // (gen/. is gen/, whose parent is the work folder; gen/child/.. is gen/ on Windows, which takes `..` off by name,
+        // and no folder by its name elsewhere; a folder of another name is no work folder's gen/; gen/ a link to a folder
+        // elsewhere: the work folder that has the link)
         let d = std::env::temp_dir().join(format!("longshot-builder-lift-work-{}", std::process::id()));
         std::fs::create_dir_all(d.join("work").join("gen")).unwrap();
         let found = super::work_of(&d.join("work").join("gen").join("."));
