@@ -2920,3 +2920,37 @@ fn a_system_mod_s_saved_flags_are_taken_only_beside_a_campaign() {
     );
     all_pass(&run_dir(&campaign, None), 1);
 }
+
+/// Each test's game is a new one, and the system mods run beside the tested mod end with it as the tested mod does:
+/// an event one of them asked for and left waiting (`game.playEvent`, never sent) is dropped as the test's game ends
+/// (the queue of asks is the process's), and is not among the next test's (`game.events`).
+#[test]
+fn a_system_mod_s_event_left_waiting_ends_with_its_test_s_game() {
+    let _own = BuildsOwn::new(&[(
+        "zz-asker",
+        r#""entry": "src/main.js", "permissions": ["state.read", "state.write"], "multiplayer": "all""#,
+        &[(
+            "src/main.js",
+            "import { has } from \"longshot\";\nimport { playEvent, update } from \"longshot/game\";\nlet asked = false;\n\
+             update.on(() => {\n  if (asked || !has(\"game.playEvent\")) return;\n  asked = true;\n  playEvent(\"Mb_Left_By_A_System_Mod\");\n});",
+        )],
+    )]);
+    let s = a_mod_over_system_mods(
+        "system-mod-event-left-waiting",
+        "",
+        &["zz-asker"],
+        "",
+        r#"const one = async (game, assert) => {
+  game.enterMap("test-field");
+  assert.deepEqual(game.events, [], "none before the system mod asked");
+  await game.frames(3);
+  assert.deepEqual(game.events, [{ name: "Mb_Left_By_A_System_Mod", starter: null }]);
+};
+export default { "a test whose system mod leaves an event waiting": one, "the test after it": one };
+"#,
+    );
+    all_pass(&run_dir(&s, None), 2);
+    // (the last test's game ended: its system mod's ask went with it)
+    let left = game_core::events::waiting();
+    assert!(left.iter().all(|(name, _)| name != "Mb_Left_By_A_System_Mod"), "{left:?}");
+}

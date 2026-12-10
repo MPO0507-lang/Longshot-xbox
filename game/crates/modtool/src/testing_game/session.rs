@@ -1067,11 +1067,22 @@ impl Drop for Session {
         for a in &added {
             self.scripts.stop(&self.main, a, "the test ended");
         }
+        // (and the system mods run beside it: what one asked of the game, an event not sent yet, goes with it)
+        let systems: Vec<ModId> = self.game.borrow().systems.iter().map(|m| ModId::new(m.id.as_str())).collect();
+        for s in systems.iter().filter(|s| self.services.runs(s)) {
+            self.scripts.stop(&self.main, s, "the test ended");
+        }
         for s in &stand_ins {
             self.services.mod_stopped(&self.main, s);
         }
         for (gone, _) in self.scripts.reap(&self.main) {
             self.services.mod_stopped(&self.main, &gone);
+        }
+        // (a system mod with no script, its content alone, has no runtime to reap)
+        for s in &systems {
+            if self.services.runs(s) {
+                self.services.mod_stopped(&self.main, s);
+            }
         }
         self.game.borrow_mut().world.frame(0.0);
         self.services.frame(&self.main, Phase::Acquire, u64::MAX / 2, 0.0, &mut self.scripts);
