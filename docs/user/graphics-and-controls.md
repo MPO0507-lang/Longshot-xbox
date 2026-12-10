@@ -14,9 +14,10 @@ which settings to start with on your PC, and what every row does.
 - <kbd>F1</kbd> always opens the menu. **Controls → Menu shortcut** can take <kbd>Esc</kbd> or <kbd>Insert</kbd> off
   the list.
 - **Controls → Menu confirm button** and **Menu back button** each offer Follow bindings or a face-button position.
-  Follow bindings uses the game's A and B bindings for Confirm and Back. If both choices select the same button,
-  Confirm keeps it and Back uses a spare button. The saved choices stay as entered. When both custom buttons are
-  pressed together, Back wins.
+  Follow bindings uses the game's A and B bindings for Confirm and Back. If the buttons overlap, an explicit
+  position takes priority over Follow bindings. If both explicitly choose the same position, Confirm keeps it.
+  The other action uses a spare button and the saved choices stay as entered. When both custom buttons are pressed
+  together, Back wins.
 - Each row's help, beside the list, says what the row does and what the chosen value does.
 - **Search settings**, at the top of every tab, finds a row by its name, its choices or its help, on any tab and on the
   Mods tab. Press <kbd>Enter</kbd> to type (with a controller, the **ABC** button opens keys on the screen), then pick a
