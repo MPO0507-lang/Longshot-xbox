@@ -55,7 +55,7 @@ read through a migration (`game/campaign-lib/docs/data.md`).
 | `items` | Items with tiers, each its own model drawn over the game's actor (in hand, sheathed, in the item-get); upgrades; items given by an amiibo | `items/<id>/item.json` | flags | it plays its items alone. Without flags, an upgrade that waits for a campaign flag cannot be had, and the debug page says why |
 | `pickups` | Things lying in a map until taken, given as an item of the game's or a campaign tier | `pickups/<id>/pickup.json` | flags, items | a pickup of one of the game's items lies and is taken. Without flags, a taken pickup lies there again after a load; without items, a pickup that gives a tier is refused by name as the game starts |
 | `npcs` | Characters with a day: where each stands by the hour, the walks between its places, its pose, its sounds, its reactions to an item shown | `npcs/<id>/npc.json` | flags, items, maps, minigames, start | it makes and keeps NPCs in the game's own maps. Without flags, every `while` reads unset; without start, they spawn at once; an NPC whose day is in a campaign map, who hides in a seek, or whose talk names a shop or a minigame is refused by name without that mod |
-| `dialogs` | Talks through the game's own Talk prompt and message box: questions, item-gets in a talk, a keeper's sale, a prize told by a minigame's host | `npcs/<npc>/dialog.json` | flags, npcs, quests, shops, minigames, items | being made optional |
+| `dialogs` | Talks through the game's own Talk prompt and message box: questions, item-gets in a talk, a keeper's sale, a prize told by a minigame's host | `npcs/<npc>/dialog.json` | flags, items, maps, minigames, npcs, quests, shops | it starts alone, but a talk is an NPC's: every dialog is refused by name without npcs. A trigger on a quest's step without quests, on a round won without minigames, or on a tier without items, is refused by name; without flags, what was said is not kept |
 | `quests` | Quests in the game's own quest log: steps done in a talk or by themselves, steps gone past, a carried object brought to someone | `quests/<id>/quest.json`, `carriables/` | flags, items, maps, npcs | it puts its quests in the game's quest log, with steps on the game's own flags, items and rupees. Without flags, no progress is kept and no step is done; a step with a campaign NPC without npcs, a tier without items, or a carriable without maps, is refused by name |
 | `quest-log` | The game's quest log under the campaign's name | `quest-log/quest-log.json` | none | it reaches none: it runs alone |
 | `shops` | A keeper selling in its talk; a shelf whose goods lie in the map; stock and conditions | `shops/<id>/shop.json` | flags, items | it starts and gives what is bought, but never sells by itself: a keeper's sale is a talk of the dialogs mod, a shelf is laid by the maps mod. Without flags, a stock never runs out; without items, a shop of the game's own items sells as ever and an offer of a tier is refused by name |
@@ -65,9 +65,9 @@ read through a migration (`game/campaign-lib/docs/data.md`).
 | `cinematics` | The cinematic format and its player, exported from Blender | a cinematic file a scene or a finale names | none | it reaches none: it runs alone |
 | `start` | Where and when a new game begins, and what of the game's opening is skipped | `start/start.json` | flags, maps | it hands the game the opening's skips. Without flags, the beginning plays again at each load; without maps, the game's own start is used and a start that names an arrival is refused by name |
 | `finale` | The credits that roll once a flag the campaign names is set | `finale/<id>/finale.json` | flags | the credits are read, checked and rolled from the debug page. Without flags, they never roll by themselves and nothing is kept |
-| `core` | The systems' data checked against each other at the start; the debug page of the campaign's flags | none | every system present | being made optional |
+| `core` | The systems' data checked against each other at the start; the debug page of the campaign's flags | none | every system, each optional | it reads and checks only the systems that are in the game, and its debug page lists only their flags |
 
-**When one of these four is the one missing** (done): with no `flags` mod every other mod runs and keeps nothing: each
+**When one of flags, hud, cinematics or quest-log is the one missing**: with no `flags` mod every other mod runs and keeps nothing: each
 flag reads unset, a set is refused and said once in the asking mod's log, so nothing is remembered across a load. With
 no `hud` mod a battle's wave and a round's clock are not shown, the battle and the round play. `cinematics` and
 `quest-log` are named only by the mods that use them (the scenes; no one): without the quest log's mod the game's
@@ -75,9 +75,10 @@ quest log keeps its own name.
 
 "Reaches" is a call into another toolbox mod while the game runs, or a thing of the other's that must exist in the
 game. Each mod reads the others' data structures with its own copy of the shared readers, so reading never needs a
-sibling. **Without them**: the toolbox is being made so that a missing sibling only switches off the features that
-reach it (a mod says once what is off, and a data file that asks for the missing feature is refused by name); this
-column is filled in as each mod is done.
+sibling. **Without them**: a missing sibling only switches off the features that reach it. A mod says once in its
+log what is off, and a data file that asks for the missing feature is refused by name as the game starts, never read
+with the thing dropped. One dependency is required: the scenes need the cinematics. Each mod's README has the whole
+table ("Works alone / with").
 
 ```
                          flags  (every mod keeps its state here)
