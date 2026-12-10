@@ -246,6 +246,10 @@ export type ContentPatrol = {
   /** `"walk"` (when left out): the actor's own walk. `"run"`: its run, refused for an actor with no run animation
    *  (most of the game's villagers). */
   readonly gait?: "walk" | "run";
+  /** `true`: refused at the start where the character's own talk would not answer at one of its actions (a place past
+   *  those its game day goes to, a walk when its game day has none), unless the mod gives it a talk
+   *  (docs/modding/content.md#the-characters-own-talk-on-a-day-of-yours). `has("content.patrol.keepTalk")`. */
+  readonly keepTalk?: boolean;
 };
 /** One action of a schedule: a path walked (`walk`) or a place gone to (`go`), from `at` until the next action's. */
 export type ContentScheduleAction = {
@@ -275,6 +279,10 @@ export type ContentSchedule = {
   readonly age: "child" | "adult";
   /** Its day: 1 to 10 actions. */
   readonly actions: readonly ContentScheduleAction[];
+  /** `true`: refused at the start where the character's own talk would not answer at one of its actions (a place past
+   *  those its game day goes to, a walk when its game day has none), unless the mod gives it a talk
+   *  (docs/modding/content.md#the-characters-own-talk-on-a-day-of-yours). `has("content.schedule.keepTalk")`. */
+  readonly keepTalk?: boolean;
 };
 /** A change of one of the game's own actors, in its own pack and under its own name: `actor()`'s kit, so every one of it the
  *  game places changes. */
@@ -300,6 +308,11 @@ export type ContentActorChange = {
   /** An item of the game's taken over: its icon in the pause menu, a .png of the mod's made the game's icon texture of
    *  the actor's own name (`UI/Tex/Icon/<actor>`), or `{ file, shadow }`, as `item()`'s. Preview. */
   readonly icon?: string | { readonly file: string; readonly shadow?: string };
+  /** One of the game's characters: the EventSetting row (`RSDB/EventSetting`) that starts as Link talks to it, in place
+   *  of its own talk, in every state of the story it has a talk in. Only the talk: its schedule, what it does as Link
+   *  comes near, its meetings and the story's conditions stay the game's, and with `talk` alone the actor gets no pack
+   *  (docs/modding/content.md#the-talk-of-a-game-character). `has("content.changeActor.talk")`. */
+  readonly talk?: string;
 };
 export type ContentFlag = {
   /** The mod's own name for it: a letter, then letters and digits, at most 24. A `bool64` flag's is the id of one of the
@@ -654,14 +667,17 @@ name = "changeActor"
 since = "0.1"
 permission = "content.add"
 contexts = ["content"]
+features = ["content.changeActor.talk"]
 doc = """Changes one of the game's own actors: `actor()`'s kit (a model, a skin, components changed, added and taken away, \
 its rows, animations; an item's icon) applied to the game's actor's own pack under its own name, so every one the game places changes \
-(docs/modding/content.md#changing-the-games-actors). Not `change.actor`: `change` is the function that changes a \
+(docs/modding/content.md#changing-the-games-actors). `talk` gives one of the game's characters a talk of the mod's in \
+place of its own and changes nothing else of it (docs/modding/content.md#the-talk-of-a-game-character). Not \
+`change.actor`: `change` is the function that changes a \
 placement. Two mods changing one place of one actor (a component's path, a row's field) are a conflict, named in the \
 log and on both mods' lines; the one lower in the list is used. One `changeActor` an actor a mod; a mod's own actor is \
 changed in its `actor()`."""
 params = [
-  { name = "def", type = "value", doc = """The change: `{ actor, model?, skin?, components?, add?, remove?, gameParams?, rows?, animations?, icon? }` \
+  { name = "def", type = "value", doc = """The change: `{ actor, model?, skin?, components?, add?, remove?, gameParams?, rows?, animations?, icon?, talk? }` \
 (docs/modding/content.md#changing-the-games-actors)""" },
 ]
 ts = "changeActor(def: ContentActorChange): string"
@@ -791,6 +807,7 @@ returns = { type = "string", doc = "The path's id, its rail's: `0x` and 16 hex d
 
 [[function]]
 name = "patrol"
+features = ["content.patrol.keepTalk"]
 since = "0.1"
 permission = "content.add"
 contexts = ["content"]
@@ -805,13 +822,14 @@ game placement the map's file does not have, one that is another actor's, or an 
 error at the start: the mod's content is not added (docs/modding/content.md#paths-and-patrols). **Preview**: a game \
 run has confirmed a game character's patrol; a mod's own actor's is yet to be seen."""
 params = [
-  { name = "def", type = "value", doc = "The patrol: `{ path, actor, placement, gait? }` (docs/modding/content.md#paths-and-patrols)" },
+  { name = "def", type = "value", doc = "The patrol: `{ path, actor, placement, gait?, keepTalk? }` (docs/modding/content.md#paths-and-patrols)" },
 ]
 ts = "patrol(def: ContentPatrol): string"
 returns = { type = "string", doc = "The placement's id, `0x` and 16 hex digits." }
 
 [[function]]
 name = "schedule"
+features = ["content.schedule.keepTalk"]
 since = "0.1"
 permission = "content.add"
 contexts = ["content"]
@@ -824,7 +842,7 @@ to; the character walks there by itself when the hour comes. A schedule walks on
 The actor and the placement are the game's or the mod's own, as `patrol`'s (docs/modding/content.md#a-schedule). \
 **Preview**: read from the game's schedules; a game run has yet to confirm it."""
 params = [
-  { name = "def", type = "value", doc = "The schedule: `{ actor, placement, map, age, actions }` (docs/modding/content.md#a-schedule)" },
+  { name = "def", type = "value", doc = "The schedule: `{ actor, placement, map, age, actions, keepTalk? }` (docs/modding/content.md#a-schedule)" },
 ]
 ts = "schedule(def: ContentSchedule): string"
 returns = { type = "string", doc = "The placement's id, `0x` and 16 hex digits." }
