@@ -153,6 +153,12 @@ class Affected(unittest.TestCase):
                            env=env)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("packages=cloth longshot-game", gh.read_text().splitlines())
+        # (a carriage return in a name, kept as it is: a text-mode read would have made it a newline)
+        (self.root / "files").write_bytes(b"docs/x.md\0game/crates/cloth/src/a\r.rs\0")
+        r = subprocess.run([sys.executable, "-I", str(SCRIPT), "--metadata", str(self.root / "meta.json"), "--root",
+                            str(self.root), "--files-from", str(self.root / "files")], capture_output=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(b"game/crates/cloth/src/a\r.rs: cloth", r.stdout)
 
 
 class Workflow(unittest.TestCase):
