@@ -8,7 +8,7 @@ const FLAGS = "system/campaign-flags";
 const USER = "local/campaign-flags-user";
 
 type Ask = { set?: [string, number][]; call?: [string, number][]; read?: string[] };
-type Said = { ready: boolean; kept: (boolean | string)[]; values: number[] };
+type Said = { ready: boolean; kept: (boolean | string)[]; values: number[]; flags: boolean };
 
 /** The user mod beside the flags, a playthrough begun (a map entered); `ask` has it do what a test wants and gives
  *  its answer; `changes` are the flags' `changed` events any mod heard, in order. */
@@ -34,8 +34,8 @@ async function playing(game: FakeGame): Promise<{ ask: (a: Ask) => Promise<Said>
 export default {
   "a flag set by a system is read back at once, kept in the playthrough's data and said to the others once": async (game, assert) => {
     const { ask, changes } = await playing(game);
-    assert.deepEqual(await ask({ read: [":Seen", ":count"] }), { ready: true, kept: [], values: [0, 0] }, "never set: 0");
-    assert.deepEqual(await ask({ set: [[":Seen", 1], [":count", 3]], read: [":Seen", ":count"] }), { ready: true, kept: [true, true], values: [1, 3] });
+    assert.deepEqual(await ask({ read: [":Seen", ":count"] }), { ready: true, kept: [], values: [0, 0], flags: true }, "never set: 0");
+    assert.deepEqual(await ask({ set: [[":Seen", 1], [":count", 3]], read: [":Seen", ":count"] }), { ready: true, kept: [true, true], values: [1, 3], flags: true });
     assert.deepEqual(game.storedData("save"), { flags: { Seen: 1, count: 3 } }, "kept by id");
     assert.deepEqual(changes(), [{ name: ":Seen", value: 1 }, { name: ":count", value: 3 }]);
     await ask({ set: [[":Seen", 1]] });
@@ -81,23 +81,23 @@ export default {
     await game.frames(1);
     const during = driver.heard.slice(before).find((h) => h.name === `${USER}:said`)?.data as unknown as Said | undefined;
     assert.deepEqual(during?.kept, [false], "a write in the load's own frame is refused");
-    assert.deepEqual(await ask({ read: [":A", ":Old"] }), { ready: true, kept: [], values: [0, 3] }, "the other slot's flags");
+    assert.deepEqual(await ask({ read: [":A", ":Old"] }), { ready: true, kept: [], values: [0, 3], flags: true }, "the other slot's flags");
     assert.deepEqual(game.storedData("save"), { flags: { Old: 3 } });
     assert.deepEqual(game.storedData("save", 0), { flags: { A: 1 } }, "the first slot's save untouched");
     game.toTitle();
     await game.frames(2);
-    assert.deepEqual(await ask({ set: [[":A", 9]], read: [":A", ":Old"] }), { ready: true, kept: [false], values: [0, 0] }, "the title screen: no flag, none set");
+    assert.deepEqual(await ask({ set: [[":A", 9]], read: [":A", ":Old"] }), { ready: true, kept: [false], values: [0, 0], flags: true }, "the title screen: no flag, none set");
     assert.deepEqual(game.storedData("save"), {}, "nothing written at the title");
   },
 
   "once the flags mod has stopped, a system's copy says so (not ready) and takes no more writes, with one line in its log": async (game, assert) => {
     const { ask } = await playing(game);
-    assert.deepEqual(await ask({ set: [[":A", 1]], read: [":A"] }), { ready: true, kept: [true], values: [1] });
+    assert.deepEqual(await ask({ set: [[":A", 1]], read: [":A"] }), { ready: true, kept: [true], values: [1], flags: true });
     game.stop();
     await game.frames(2);
     // (the write goes out as the flags mod no longer answers: it is found out the frame after)
     await ask({ set: [[":B", 1]] });
-    assert.deepEqual(await ask({ set: [[":C", 1]], read: [":C"] }), { ready: false, kept: [false], values: [0] }, "nothing keeps a flag now: the copy is not ready, and no flag is said to be set");
+    assert.deepEqual(await ask({ set: [[":C", 1]], read: [":C"] }), { ready: false, kept: [false], values: [0], flags: true }, "nothing keeps a flag now: the copy is not ready, and no flag is said to be set");
     const user = game.mod(USER) as unknown as { logs: { text: string }[]; faults: unknown[] };
     assert.equal(user.logs.filter((l) => /flags: .* does not answer/.test(l.text)).length, 1, user.logs.map((l) => l.text).join(" | "));
     assert.deepEqual(user.faults, []);

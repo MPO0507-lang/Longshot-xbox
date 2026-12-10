@@ -53,12 +53,18 @@ getFlag("PlayerStatus.Life"); // no ":": one of the game's own flags, by its nam
   done, a purchase) waits for it.
 - `setFlag` answers false on the title screen too (no playthrough), and throws for a name or a value this mod does
   not keep, as it is set.
-- A mod that uses it names `system/campaign-flags` in its `dependencies` and holds `state.read` (the game's
-  flags, the title screen) and `storage` (a load is heard the moment it happens). `mod check` warns that `storage`
-  seems unused: it does not follow the vendored client.
-- **Without this mod** (not installed, switched off, stopped by a fault) the client is never ready: every campaign
-  flag reads as it last was (0 from the start), no write is taken, and the mod's log says so once
-  (`flags: ... does not answer`). What each system then loses is in [Who uses it](#who-uses-it).
+- A mod that uses it names `system/campaign-flags` in its `dependencies` as an optional one
+  (`"? system/campaign-flags >= 0.1.0"`) and holds `state.read` (the game's flags, the title screen) and
+  `storage` (a load is heard the moment it happens). `mod check` warns that `storage` seems unused: it does not
+  follow the vendored client.
+- **Without this mod in the game** (not installed, or switched off) a system runs and keeps nothing: the client is
+  ready at once, every campaign flag reads unset (0), `setFlag` answers false, and the system's log says so once
+  (`flags is not here: keeping the campaign's flags (each reads unset, none is set) is off`, then
+  `flags: ":<name>" is not set, nor any flag after it` at the first set). Nothing waits for the flags and nothing
+  refuses to start; `flagsKept()` is false, for a system that wants to say what it does not keep. The game's own
+  flags read as always. What each system then loses is in [Who uses it](#who-uses-it).
+- **With this mod in the game and stopped** (by a fault): the client is not ready, no write is taken, and the log
+  says so once (`flags: ... does not answer`): what waits for the flags waits.
 
 A mod that calls the exports itself (another campaign's, with no shared package) checks the game's mode first, as
 the client does: `set` takes a flag on the title screen too.
@@ -74,24 +80,27 @@ event<{ name: string; value: number }>("system/campaign-flags:changed").on(({ na
 
 ## Who uses it
 
-It reaches no other mod. Every system of the toolbox that keeps or reads something of the playthrough reaches it,
-through the client; without it each loses what is listed, and keeps what needs no flag:
+It reaches no other mod: it works alone, and no system needs it to start. Every system of the toolbox that keeps or
+reads something of the playthrough reaches it, through the client; without it each runs, reads every campaign flag
+unset and keeps nothing:
 
 | System | What it keeps or reads here | Without the flags mod |
 |---|---|---|
-| start | `:start.begun`: the playthrough was taken to its beginning | the beginning is never marked done |
-| npcs | an action's `while`, `:start.begun`, a reaction's `set` | in a campaign whose start has an arrival, no NPC is spawned (they wait for the beginning); every `while` reads its flag unset |
-| dialogs | a trigger's `when.flags`, `does.set` and `clear`, its count (`uses`), a prize owed | every flag reads unset, and nothing a talk does is kept |
-| quests | a quest's progress (`:quest.<id>`), a step's `sets` and needed flags, a carriable brought | no step is done |
-| shops | an offer's purchases (its stock), an offer's `requires` | a purchase is not counted (said in the log); an offer that requires a flag is never on the shelf |
-| minigames | a game's wins, a prize owed, a seek's found NPCs, `requires` | wins, prizes and found NPCs are not kept; a game that requires a flag never starts |
-| battles | an encounter won, its `requires` and `sets` | no encounter starts (it waits for the flags) |
-| pickups | a pickup taken, its `appears` | a pickup taken is not kept as taken (said in the log); one that appears on a flag never does |
-| maps | a chest opened, an eye's and a struck or gone gimmick's flag, an exit's `open`, a room's watched flags | none stays done (said in the log), an exit that opens on a flag stays shut, a room's arrival waits |
-| scenes | a scene's `starts` and `seen`, a shot's `sets` | a scene that starts on a flag never plays |
-| finale | the altar kindled, the credits seen | the credits never play |
-| items | an upgrade's `requires` | an upgrade that requires a flag cannot be had |
+| start | `:start.begun`: the playthrough was taken to its beginning | the beginning is not marked done: it plays again at each load |
+| npcs | an action's `while`, `:start.begun`, a reaction's `set` | every `while` reads its flag unset; a reaction sets nothing |
+| dialogs | a trigger's `when.flags`, `does.set` and `clear`, its count (`uses`), a prize owed | every flag reads unset: first words are said again, nothing a talk does is kept |
+| quests | a quest's progress (`:quest.<id>`), a step's `sets` and needed flags, a carriable brought | progress is not kept: the quest log shows the first step |
+| shops | an offer's purchases (its stock), an offer's `requires` | a purchase is not counted (a stock never runs out); an offer that requires a campaign flag is never on the shelf |
+| minigames | a game's wins, a prize owed, a seek's found NPCs, `requires` | wins, prizes owed and found NPCs are not kept |
+| battles | an encounter won, its `requires` and `sets` | "won" is not kept: an encounter plays again |
+| pickups | a pickup taken, its `appears` | a pickup taken lies there again after a load; one that appears on a campaign flag never does |
+| maps | a chest opened, an eye's and a struck or gone gimmick's flag, an exit's `open`, a room's watched flags | none stays done; a placement by a campaign flag reads it unset |
+| scenes | a scene's `starts` and `seen`, a shot's `sets` | a scene that starts on a campaign flag never plays |
+| finale | the flag the credits wait for, the credits seen | the credits roll only from the debug page |
+| items | an upgrade's `requires` | an upgrade that requires a campaign flag cannot be had |
 | the campaign's core | the debug page's Flags tab | the tab reads every flag as 0, and its buttons set none |
+
+(Each system's own README says the same in its "Works alone / with" table, and is the reference for that system.)
 
 The game's flags are read by their names (`game.flags`), not here. A portable piece: what Longshot's campaigns.md
 plans as the campaigns library's campaign flags.
@@ -101,5 +110,6 @@ plans as the campaigns library's campaign flags.
 `Longshot.exe mod test game/mods/campaign-flags` runs its tests: the store's rules (`test/flags.test.ts`), and the flags as a
 system has them, through the client and through the exports (`test/client.test.ts`, with `test/user`, a small mod
 beside it): set and read back, said to the others, kept by a save, dropped by going back to it, another slot's, the
-title screen, a name the store refuses, the flags mod stopped. The campaign's own tests run it beside the campaign
-(`test/flags.ts`: `withFlags`).
+title screen, a name the store refuses, the flags mod stopped. With no flags mod at all (a system that runs and keeps
+nothing): the campaign's `test/lib.test.ts`, with the same `test/user`. The campaign's own tests run it beside the
+campaign (`test/flags.ts`: `withFlags`).
