@@ -400,6 +400,7 @@ impl Content {
         self.pack_specs(&mut o, &routines, &schedules);
         self.tree_specs(&mut o);
         self.assets(&mut o);
+        self.aliases(&mut o);
         if let Some(p) = pouch {
             o.emit("patches/pouch.json", p);
         }
@@ -1313,6 +1314,19 @@ impl Content {
         }
     }
 
+    /// Each alias, the player's own game file the stage copies (`game:<from>`) to `romfs/<to>`. Made after the mod's
+    /// other files: a path one of them makes already (a sound's stream, an item's icon, an animation) is that file's,
+    /// and the alias is left out.
+    fn aliases(&self, o: &mut Out<'_>) {
+        for e in self.decls.iter().filter(|e| e.kind == Kind::Alias) {
+            let path = format!("romfs/{}", e.name);
+            if o.files.iter().any(|f| f.path.eq_ignore_ascii_case(&path)) {
+                continue;
+            }
+            o.copy(path, format!("game:{}", str_field(&e.json, "from").unwrap_or_default()));
+        }
+    }
+
     /// The mod's own files the outputs copy (or make by a recipe).
     fn assets(&self, o: &mut Out<'_>) {
         for e in &self.decls {
@@ -1329,11 +1343,6 @@ impl Content {
                 }
             }
             match e.kind {
-                Kind::Alias => {
-                    // (the player's own game file, copied by the stage: "game:<path>")
-                    let from = str_field(&e.json, "from").unwrap_or_default();
-                    o.copy(format!("romfs/{}", e.name), format!("game:{from}"));
-                }
                 Kind::Sound => {
                     // (the mod's sound made the game's stream: "bwav:<loop>:<file>")
                     o.copy(format!("romfs/Sound/Resource/Stream/{}.bwav", e.name), sound_from(e));

@@ -314,8 +314,10 @@ impl Loader {
 
     /// The plan's key: the mod's script files and mod.toml by content, its other files by path, size and last write,
     /// and its settings marked `restart` by value.
-    fn plan_key(&self, services: &Services, id: &ModId, root: &Path, m: &ModManifest) -> u64 {
+    fn plan_key(&self, services: &Services, id: &ModId, root: &Path, m: &ModManifest, grants: &[bool]) -> u64 {
         let mut h = mix_str(SEED, "longshot content plan 1");
+        // (the grants the declarations need: a plan made with one is not kept once it is taken back)
+        h = mix(h, &grants.iter().map(|g| u8::from(*g)).collect::<Vec<u8>>());
         h = mix_str(mix_str(h, crate::bindings::API_VERSION), "content 1");
         for s in m.settings.iter().filter(|s| s.restart) {
             h = mix_str(h, &s.id);
@@ -400,7 +402,16 @@ impl Loader {
         let allow_saved = grants.holds(Permission::SaveFlags) && services.plays_in_flags_profile(id.as_str());
         let lang = m.default_language.as_deref().unwrap_or("").to_owned();
         let base = self.cfg.cache_dir.join(CONTENT_DIR);
-        let plan_path = base.join("plans").join(format!("{:016x}.json", self.plan_key(services, &id, &root, m)));
+        let plan_path = base.join("plans").join(format!(
+            "{:016x}.json",
+            self.plan_key(
+                services,
+                &id,
+                &root,
+                m,
+                &[grants.holds(Permission::ContentAdd), grants.holds(Permission::ContentPatch), allow_saved]
+            )
+        ));
         // (the declarations: the plan made before of the same files, else the content module run now)
         let kept = match self.cfg.disk.read(&plan_path, PLAN_MAX) {
             Ok(text) => match Content::from_plan(id.as_str(), &lang, &text) {
@@ -522,11 +533,17 @@ impl Loader {
                 OutputFile::Bytes(b) => key = mix(key, b),
                 OutputFile::Copy { from } => {
                     key = mix_str(key, from);
-                    // (an alias's game file by its size: a game update that changes it makes the copy again)
-                    let (size, at) = match from.strip_prefix(GAME_COPY) {
-                        Some(game) => (rom.game_size(game).unwrap_or(0), 0),
-                        None => disk.meta(&root.join(recipe_file(from))).unwrap_or((0, 0)),
-                    };
+                    if let Some(game) = from.strip_prefix(GAME_COPY) {
+                        // (an alias's game file by its bytes: a game update that changes it makes the copy again, and
+                        // a file the game lacks, or cannot be read, is not one that is empty)
+                        key = match rom.game(game) {
+                            Some(d) => mix(mix_str(key, "game file"), &d),
+                            None if rom.game_size(game).is_some() => mix_str(key, "game file unreadable"),
+                            None => mix_str(key, "no game file"),
+                        };
+                        continue;
+                    }
+                    let (size, at) = disk.meta(&root.join(recipe_file(from))).unwrap_or((0, 0));
                     key = mix(mix(key, &size.to_le_bytes()), &at.to_le_bytes());
                 }
             }
@@ -536,8 +553,17 @@ impl Loader {
             return Some((dir, None));
         }
         let mut written = 0;
+        // (an alias not made: its folder is left without its plan, made again at the next start, as a full disk or a
+        // locked file may have stopped it)
+        let mut again = false;
         for o in &outputs {
             if !out_ok(&o.path) {
+                continue;
+            }
+            if again && o.path == "plan.json" {
+                warn(&format!(
+                    "mods: {id}: content: an alias was not made: its outputs are made again at the next start"
+                ));
                 continue;
             }
             let path = dir.join(&o.path);
@@ -548,6 +574,7 @@ impl Loader {
                     Err(why) => {
                         // (the rest is still made: a missing model leaves the actor with its own)
                         warn(&format!("mods: {id}: content: {} is not made: {why}", o.path));
+                        again |= from.starts_with(GAME_COPY);
                         continue;
                     }
                 },
@@ -582,8 +609,11 @@ impl Loader {
         }
         if let Some(game) = from.strip_prefix(GAME_COPY) {
             // (an alias: the player's own game file, decoded and written again as it was, a zstd frame for a .zs)
-            let data = rom.game(game).ok_or_else(|| format!("the game has no {game} to serve at {rel}"))?;
-            return if rom.write(path, &data, game.ends_with(".zs")) {
+            let data = rom.game(game).ok_or_else(|| match rom.game_size(game) {
+                Some(n) => format!("the game's {game} ({n} bytes) cannot be read or decoded"),
+                None => format!("the game has no {game} to serve at {rel}"),
+            })?;
+            return if rom.write(path, &data, content::plan::is_zs(game)) {
                 Ok(())
             } else {
                 Err("it cannot be written".into())

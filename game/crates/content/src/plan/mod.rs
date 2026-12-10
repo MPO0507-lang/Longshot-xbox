@@ -43,6 +43,7 @@ mod raw;
 #[cfg(test)]
 mod vectors;
 
+pub use declare::is_zs;
 pub use outputs::{Game, GameAction, GameFiles, GameModel, GameSchedule, Output, OutputError, OutputFile, RUN_CLIPS};
 
 use strict_json::JsonError;

@@ -6770,7 +6770,7 @@
    }
   },
   {
-   "name": "aliases: a game file served at another path (copied by the stage from the player's game), and refusals",
+   "name": "aliases: a game file served at another path (copied by the stage from the player's game), .zs in any case, a sound's stream left to the sound, and refusals",
    "mod": "local/alias",
    "game": {
     "mals": [
@@ -6791,6 +6791,27 @@
      "def": {
       "from": "Made/Plain.bin",
       "to": "Made/Other.bin"
+     }
+    },
+    {
+     "kind": "alias",
+     "def": {
+      "from": "Made/Upper.ZS",
+      "to": "Made/Lower.zs"
+     }
+    },
+    {
+     "kind": "sound",
+     "def": {
+      "replace": "BGM_Made_Field",
+      "file": "music/field.ogg"
+     }
+    },
+    {
+     "kind": "alias",
+     "def": {
+      "from": "Made/Stream.bwav",
+      "to": "Sound/Resource/Stream/BGM_Made_Field.bwav"
      }
     },
     {
@@ -6824,8 +6845,8 @@
     {
      "kind": "alias",
      "def": {
-      "from": "/Made/A.bin",
-      "to": "Made/B.bin"
+      "from": "Made/A.bin",
+      "to": "/Made/B.bin"
      }
     },
     {
@@ -6833,6 +6854,41 @@
      "def": {
       "from": "Made/A.bin",
       "to": "C:/B.bin"
+     }
+    },
+    {
+     "kind": "alias",
+     "def": {
+      "from": "Made/A.bin",
+      "to": "Made/CON.bin"
+     }
+    },
+    {
+     "kind": "alias",
+     "def": {
+      "from": "Made/A.bin",
+      "to": "Made/B.bin."
+     }
+    },
+    {
+     "kind": "alias",
+     "def": {
+      "from": "Made/A.bin",
+      "to": "D/D/D/D/D/D/D/D/D/D/D/D/D/D/D/D/D/D/D/D/D/D/D/D/B.bin"
+     }
+    },
+    {
+     "kind": "alias",
+     "def": {
+      "from": "Made/A.bin",
+      "to": "Pack/Made.pack.zs/B.bin"
+     }
+    },
+    {
+     "kind": "alias",
+     "def": {
+      "from": "Made/A.bin",
+      "to": "Made/B.bin.new"
      }
     },
     {
@@ -6858,6 +6914,15 @@
      "result": "Made/Other.bin"
     },
     {
+     "result": "Made/Lower.zs"
+    },
+    {
+     "result": "BGM_Made_Field"
+    },
+    {
+     "result": "Sound/Resource/Stream/BGM_Made_Field.bwav"
+    },
+    {
      "error": "Made/Other.bin is this mod's alias already"
     },
     {
@@ -6867,27 +6932,48 @@
      "error": "an alias's \"from\" and \"to\" both end in .zs, or neither does"
     },
     {
-     "error": "an alias's \"from\" and \"to\" are paths in the game's RomFS"
+     "error": "an alias's \"from\" is a path in the game's RomFS"
     },
     {
-     "error": "an alias's \"from\" and \"to\" are paths in the game's RomFS"
+     "error": "is a path in the game's RomFS"
     },
     {
-     "error": "an alias's \"from\" and \"to\" are paths in the game's RomFS"
+     "error": "is a path in the game's RomFS"
     },
     {
-     "error": "an alias's \"from\" and \"to\" are paths in the game's RomFS"
+     "error": "has the part \"CON.bin\", which is no name every system holds"
+    },
+    {
+     "error": "has the part \"B.bin.\", which is no name every system holds"
+    },
+    {
+     "error": "has more than 24 parts"
+    },
+    {
+     "error": "has a folder ending in .zs"
+    },
+    {
+     "error": "ends in .new"
+    },
+    {
+     "error": "an alias has \"from\" and \"to\""
     },
     {
      "error": "an alias has the field \"zs\", which it does not take"
     }
    ],
    "outputs": {
+    "romfs/Sound/Resource/Stream/BGM_Made_Field.bwav": {
+     "from": "bwav:game:music/field.ogg"
+    },
     "romfs/Model/Made_Hero_Ride.Skeleton.bfres.zs": {
      "from": "game:Model/Made_Hero_Demo.Skeleton.bfres.zs"
     },
     "romfs/Made/Other.bin": {
      "from": "game:Made/Plain.bin"
+    },
+    "romfs/Made/Lower.zs": {
+     "from": "game:Made/Upper.ZS"
     },
     "plan.json": {
      "content": 1,
@@ -6905,6 +6991,27 @@
        "def": {
         "from": "Made/Plain.bin",
         "to": "Made/Other.bin"
+       }
+      },
+      {
+       "kind": "alias",
+       "def": {
+        "from": "Made/Upper.ZS",
+        "to": "Made/Lower.zs"
+       }
+      },
+      {
+       "kind": "sound",
+       "def": {
+        "replace": "BGM_Made_Field",
+        "file": "music/field.ogg"
+       }
+      },
+      {
+       "kind": "alias",
+       "def": {
+        "from": "Made/Stream.bwav",
+        "to": "Sound/Resource/Stream/BGM_Made_Field.bwav"
        }
       }
      ]

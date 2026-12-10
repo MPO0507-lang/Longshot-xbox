@@ -1447,20 +1447,28 @@ fn sound_ok(c: &Content, d: &Json) -> R<String> {
 
 /// An alias: one of the game's RomFS files (`from`) served at another RomFS path (`to`), copied from the player's own
 /// game by the stage, so the mod ships nothing of it. Both are RomFS paths ("Model/X.bfres.zs"); both end in `.zs`, or
-/// neither does (the copy is the game's file as it is). Named by `to`: one alias a path.
+/// neither does, in any case (the copy is the game's file as it is). `to` is a path the stage can write on every
+/// system and the layers serve: each part a portable name ([`crate::portable_part_ok`]), at most [`ROMFS_PARTS`] parts,
+/// no folder named as an archive (`.zs`, which the layers read as its members), and not a writer's temporary name
+/// (`.new`). Named by `to`: one alias a path.
 fn alias_ok(c: &Content, d: &Json) -> R<String> {
     only(d, &["from", "to"], "an alias")?;
-    let path = |k: &str| str_field(d, k).filter(|p| romfs_path_ok(p));
-    let (Some(from), Some(to)) = (path("from"), path("to")) else {
-        bail!(
-            "an alias's \"from\" and \"to\" are paths in the game's RomFS (\"Model/X.bfres.zs\"): no leading '/', no \
-             '.' or '..' part, no '\\' or ':', at most {ROMFS_PATH} bytes"
-        );
+    let (Some(from), Some(to)) = (str_field(d, "from"), str_field(d, "to")) else {
+        bail!("an alias has \"from\" and \"to\", two paths in the game's RomFS (\"Model/X.bfres.zs\")");
     };
+    if !romfs_path_ok(from) {
+        bail!(
+            "an alias's \"from\" is a path in the game's RomFS (\"Model/X.bfres.zs\"): no leading '/', no '.' or '..' \
+             part, no '\\' or ':', at most {ROMFS_PATH} bytes"
+        );
+    }
+    if let Err(why) = alias_to_ok(to) {
+        bail!("an alias's \"to\" {}: {why}", cut(to, 60));
+    }
     if from.eq_ignore_ascii_case(to) {
         bail!("an alias serves a file at another path: \"from\" and \"to\" are the same ({})", cut(to, 60));
     }
-    if from.ends_with(".zs") != to.ends_with(".zs") {
+    if is_zs(from) != is_zs(to) {
         bail!(
             "an alias's \"from\" and \"to\" both end in .zs, or neither does: the file is served as the game has it ({} \
              to {})",
@@ -1475,15 +1483,50 @@ fn alias_ok(c: &Content, d: &Json) -> R<String> {
 }
 
 /// The longest RomFS path an alias names.
-const ROMFS_PATH: usize = 255;
+pub(super) const ROMFS_PATH: usize = 255;
+/// The most parts an alias's `to` has: the layers walk a mod's RomFS 24 folders deep.
+pub(super) const ROMFS_PARTS: usize = 24;
 
-/// A path in the game's RomFS as an alias names it: relative, with `/` between its parts, none empty, `.` or `..`, and
-/// no `\`, `:` or NUL.
+/// Whether a RomFS path names a zstd frame: `.zs`, in any case, as the game's reader takes it.
+pub fn is_zs(p: &str) -> bool {
+    p.len() > 3 && p.as_bytes()[p.len() - 3..].eq_ignore_ascii_case(b".zs")
+}
+
+/// A path in the game's RomFS as an alias's `from` names it: relative, with `/` between its parts, none empty, `.` or
+/// `..`, and no `\`, `:` or NUL.
 fn romfs_path_ok(p: &str) -> bool {
     !p.is_empty()
         && p.len() <= ROMFS_PATH
         && !p.contains(['\\', ':', '\0'])
         && p.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+/// Why an alias's `to` cannot be written and served, if it cannot.
+fn alias_to_ok(to: &str) -> Result<(), String> {
+    if !romfs_path_ok(to) {
+        return Err(format!(
+            "is a path in the game's RomFS (\"Model/X.bfres.zs\"): no leading '/', no '.' or '..' part, no '\\' or ':', \
+             at most {ROMFS_PATH} bytes"
+        ));
+    }
+    let parts: Vec<&str> = to.split('/').collect();
+    if parts.len() > ROMFS_PARTS {
+        return Err(format!("has more than {ROMFS_PARTS} parts, deeper than the layers serve"));
+    }
+    if let Some(p) = parts.iter().find(|p| !crate::portable_part_ok(p)) {
+        return Err(format!(
+            "has the part \"{}\", which is no name every system holds (a device name, a '.' or ' ' at its end, or one of \
+             <>:\"|?*)",
+            cut(p, 40)
+        ));
+    }
+    if parts[..parts.len() - 1].iter().any(|p| is_zs(p)) {
+        return Err("has a folder ending in .zs, which the layers read as an archive's members".to_owned());
+    }
+    if parts[parts.len() - 1].to_ascii_lowercase().ends_with(".new") {
+        return Err("ends in .new, the name a file is written under before it is moved to its own".to_owned());
+    }
+    Ok(())
 }
 
 /// A flag: its op of a flags patch, read by [`crate::patch::check`], so the stage and the patch have one rule.

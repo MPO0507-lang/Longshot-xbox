@@ -722,15 +722,16 @@ alias({
 ```
 
 `alias` serves one of the game's own files at a second path of its RomFS: where the game asks for `to`, it reads a copy
-of `from`. The copy is made by the content stage on the player's PC from **their own game**, once (a start with the same
-files copies nothing; a game update that changes `from` makes it again), so your mod ships nothing of the game. It needs
-`content.add`, and returns `to`.
+of `from`. The copy is made by the content stage on the player's PC from **their own game**, once (each start reads
+`from` to see whether it changed; a game update that changes it makes the copy again), so your mod ships nothing of the
+game. It needs `content.add`, and returns `to`.
 
 It is for a file the game expects beside another and lacks. The case it was made for: an actor that plays another
 actor's animation file **retargeted** (`IsRetarget: true` in its Animation component's `AnimationResources`, as the
 game's young Epona plays the adult horse's) needs the skeleton that file was made for, `<file>.Skeleton.bfres.zs`
 beside it in `Model/`. Only some of the game's animation files have one. Name a file without one and the game waits for it
-when it loads the actor, and the load never ends. A skeleton of the same model served under the file's name is enough:
+when it loads the actor, and the load never ends. A skeleton of the same model served under the file's name is enough
+(the mod needs `content.patch` for the patch and `content.add` for the alias):
 
 ```ts
 import { alias, patch } from "longshot/content";
@@ -749,12 +750,15 @@ alias({
 
 | Field | What |
 |---|---|
-| `from` | the game's file: its RomFS path, `/` between its parts, no leading `/`, no `.` or `..` part, no `\` or `:` |
-| `to` | the path it is served at too, the same rules; it ends in `.zs` when `from` does, and not when it does not |
+| `from` | the game's file: its RomFS path, at most 255 bytes, `/` between its parts, no leading `/`, no `.` or `..` part, no `\` or `:` |
+| `to` | the path it is served at too, the same rules, and a path every system can write: at most 24 parts, each a name Windows holds too (no device name such as `CON`, no `.` or space at its end, none of `<>:"\|?*`), no folder ending in `.zs` (the layers read such a folder as an archive's members), and not ending in `.new`; it ends in `.zs` when `from` does, and not when it does not (in any case) |
 
-A `from` the game does not have is not served: the log says so (`mods: <id>: content: romfs/<to> is not made: ...`).
-A `to` the game has already is served the copy in its place, as a file of your mod's `romfs/` would be, and two mods'
-files at one path follow the list's order ([files](files.md)). One alias a path in a mod.
+A `from` the game does not have, or cannot read (over 256 MiB, or not decoded), is not served: the log says which
+(`mods: <id>: content: romfs/<to> is not made: ...`), and the copy is tried again at the next start, as it is after a
+write that failed (a full disk). A `to` the game has already is served the copy in its place, as a file of your mod's
+`romfs/` would be, and two mods' files at one path follow the list's order ([files](files.md)). A `to` one of your
+mod's own declarations makes already (a `sound`'s stream, an item's icon) is that declaration's: the alias is left
+out. One alias a path in a mod.
 
 ## Flags
 
