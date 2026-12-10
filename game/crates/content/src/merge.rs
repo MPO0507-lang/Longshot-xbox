@@ -34,7 +34,7 @@
 //!   `Pack/Actor/<name>.pack.zs`.
 //!
 //! **The cache.** Each file made is written in `modcache/files/` under a name of the content it is made of (an asset
-//! patch's: the patch's bytes and the game file's fingerprint, [`Rom::game_fingerprint`]; a patched file's: the file it was made of and the patches' texts; an archive's: its members put; a new pack's: its bytes),
+//! patch's: the patch's bytes, which name the original's and the result's SHA-256; a patched file's: the file it was made of and the patches' texts; an archive's: its members put; a new pack's: its bytes),
 //! so a start with the same files finds it made and writes nothing. Which of the game's packs carry which members is
 //! read once, when a member file or a member's patch first needs it, and kept in `modcache/members.txt` (by the packs'
 //! paths and sizes). With no part in any mod nothing is read and nothing is written.
@@ -70,8 +70,6 @@ const MEMBERS_RECORD: &str = "longshot pack members 1";
 pub const PART_MAX: usize = 256 << 20;
 /// Bytes of a patch file read (it must be shorter than [`crate::patch::MAX`]).
 const PATCH_MAX: usize = crate::patch::MAX;
-/// The bytes at each end of a game file its fingerprint reads ([`Rom::game_fingerprint`]).
-const FINGERPRINT_PIECE: usize = 64 << 10;
 /// How deep the game's `Pack/` folder is walked.
 const PACK_DEPTH: usize = 8;
 /// Lines of conflicts and failures logged, at most.
@@ -87,7 +85,7 @@ const CLASH_NAME: usize = 160;
 const HASH_PIECE: usize = 1 << 20;
 
 /// The first part of an asset patch's made file's name: a new one makes the files made before unused.
-const ASSET_RECORD: &str = "longshot asset patch 1";
+const ASSET_RECORD: &str = "longshot asset patch 2";
 
 /// A clash's member name for one log line and one record line: the first [`CLASH_NAME`] bytes, each control character
 /// (below `0x20`, or `0x7f`) turned into `?`.
@@ -113,12 +111,11 @@ pub trait Rom {
     fn game_raw(&self, _rel: &str) -> Option<Vec<u8>> {
         None
     }
-    /// A fingerprint of a game file's bytes as stored, for the asset patches' cache key: a file a game update changes
-    /// gets another, so a patched file made from the old one is made again (the patch then says it was made from
-    /// another file). The default hashes the whole file; the host's hashes its size, its first and its last
-    /// [`FINGERPRINT_PIECE`] bytes, which a changed file of the game's (most of them raw zstd blocks) changes too.
-    fn game_fingerprint(&self, rel: &str) -> Option<u64> {
-        self.game(rel).map(|d| mix(SEED, &d))
+    /// A file of the game's own RomFS, decoded when it is a `.zs`: what an asset patch is made from and applies to,
+    /// the same bytes `mod asset` reads. Unlike [`Rom::game`], never a file the build made for the PC (a reworded
+    /// text archive), which a patch made from the player's game does not know. The default is [`Rom::game`].
+    fn game_original(&self, rel: &str) -> Option<Vec<u8>> {
+        self.game(rel)
     }
     /// A folder of the game's RomFS: each entry's name and whether it is a folder; `None` when there is none.
     fn game_list(&self, rel: &str) -> Option<Vec<(String, bool)>>;
@@ -222,13 +219,13 @@ impl Rom for HostRom {
     fn game_size(&self, rel: &str) -> Option<u64> {
         host_sys::romfs::stat(&host_sys::romfs::case(rel)?)
     }
-    fn game_fingerprint(&self, rel: &str) -> Option<u64> {
+    fn game_original(&self, rel: &str) -> Option<Vec<u8>> {
         let spelled = host_sys::romfs::case(rel)?;
-        let size = host_sys::romfs::stat(&spelled)?;
-        let head = host_sys::romfs::read_at(&spelled, 0, FINGERPRINT_PIECE)?;
-        let tail =
-            host_sys::romfs::read_at(&spelled, size.saturating_sub(FINGERPRINT_PIECE as u64), FINGERPRINT_PIECE)?;
-        Some(mix(mix(mix(SEED, &size.to_le_bytes()), &head), &tail))
+        if is_zs(&spelled) {
+            host_sys::romfs::read_zs(&spelled, PART_MAX)
+        } else {
+            host_sys::romfs::read(&spelled, PART_MAX)
+        }
     }
     fn host(&self, path: &Path, zs: bool) -> Option<Vec<u8>> {
         if zs {
@@ -869,12 +866,16 @@ impl Step<'_, '_, '_> {
             return Err(format!("the mod ships {} whole too, which is served", a.rel));
         }
         let patch = self.rom.host(&a.host, false).ok_or("it cannot be read")?;
-        crate::binpatch::head(&patch).map_err(|e| e.to_string())?;
-        let game = self.rom.game_fingerprint(&a.rel).ok_or_else(|| format!("the game has no {}", a.rel))?;
-        let made_key = mix(mix(mix_str(SEED, ASSET_RECORD), &game.to_le_bytes()), &patch);
+        let head = crate::binpatch::head(&patch).map_err(|e| e.to_string())?;
+        // (the whole original checked at every start, by its SHA-256: a game update that changed it, anywhere, leaves
+        // the patch unapplied, never a file made from the old one served)
+        let original = self.rom.game_original(&a.rel).ok_or_else(|| format!("the game has no {}", a.rel))?;
+        head.check(&original).map_err(|e| e.to_string())?;
+        let made_key = mix(mix_str(SEED, ASSET_RECORD), &patch);
         let path = self.made_path(&a.rel, made_key);
-        if !self.rom.exists(&path) {
-            let original = self.rom.game(&a.rel).ok_or_else(|| format!("the game's {} cannot be read", a.rel))?;
+        // (a file found made is served only when it is the result the patch names: damaged or cut short, made again)
+        let cached = self.rom.exists(&path) && self.rom.host(&path, is_zs(&a.rel)).is_some_and(|d| head.makes(&d));
+        if !cached {
             let made = crate::binpatch::apply(&original, &patch).map_err(|e| e.to_string())?;
             if !self.rom.write(&path, &made, is_zs(&a.rel)) {
                 return Err(format!("{} cannot be written", path.display()));
@@ -2125,6 +2126,9 @@ mod tests {
         /// A `.zs` is written as the host writes it, a zstd frame of raw blocks ([`raw_frame`]), and [`Rom::host`]
         /// of it with `zs` reads its content.
         framed: Cell<bool>,
+        /// Files [`Rom::game`] serves in the game's place (as the host's PC-reworded text archives), which
+        /// [`Rom::game_original`] does not.
+        reworded: BTreeMap<String, Vec<u8>>,
         /// The largest file [`Rom::host`] reads whole as it is on disk (not decoded), as [`HostRom`]'s is
         /// [`PART_MAX`]; `None` no limit.
         whole_max: Cell<Option<usize>>,
@@ -2178,6 +2182,12 @@ mod tests {
     impl Rom for MemRom {
         fn game(&self, rel: &str) -> Option<Vec<u8>> {
             self.game_reads.set(self.game_reads.get() + 1);
+            if let Some(d) = self.reworded.get(rel) {
+                return Some(d.clone());
+            }
+            self.game.iter().find(|(k, _)| k.eq_ignore_ascii_case(rel)).map(|(_, v)| v.clone())
+        }
+        fn game_original(&self, rel: &str) -> Option<Vec<u8>> {
             self.game.iter().find(|(k, _)| k.eq_ignore_ascii_case(rel)).map(|(_, v)| v.clone())
         }
         fn game_raw(&self, rel: &str) -> Option<Vec<u8>> {
@@ -2707,6 +2717,27 @@ mod tests {
         let mut b = layers.builder();
         let again = merge(&mut b, &parts, &rom, Path::new("/g/modcache"), &name);
         assert_eq!((again.served, again.counts[&1].assets_failed), (0, 1));
+    }
+
+    #[test]
+    fn a_damaged_made_file_is_made_again_and_the_original_is_the_games_own() {
+        let mut rom = MemRom::default();
+        let game: Vec<u8> = (0..4000u32).flat_map(u32::to_le_bytes).collect();
+        rom.game.insert("Mals/Text.bin".into(), game.clone());
+        // (the build's PC wording of the same file: what typed patches see, not what an asset patch is made from)
+        rom.reworded.insert("Mals/Text.bin".into(), b"reworded".to_vec());
+        let mut edited = game.clone();
+        edited[9] = 1;
+        let parts = Parts { assets: vec![asset(&rom, 1, "Mals/Text.bin", &game, &edited)], ..Parts::default() };
+        let layers = Layers::new();
+        let mut b = layers.builder();
+        let first = merge(&mut b, &parts, &rom, Path::new("/g/modcache"), &name);
+        assert_eq!((first.written, first.counts[&1].assets_failed), (1, 0));
+        let made = b.find(&layers::key("Mals/Text.bin")).unwrap().top().unwrap().host.clone();
+        rom.put(made.to_str().unwrap(), &edited[..100]);
+        let again = merge(&mut layers.builder(), &parts, &rom, Path::new("/g/modcache"), &name);
+        assert_eq!(again.written, 1, "cut short: made again");
+        assert_eq!(rom.host(&made, false).unwrap(), edited);
     }
 
     #[test]

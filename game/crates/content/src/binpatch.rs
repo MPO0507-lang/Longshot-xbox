@@ -111,6 +111,11 @@ impl Head {
         self.result_len == result.len() as u64 && self.result_sha == sha256(result)
     }
 
+    /// `original` checked: [`Error::OtherOriginal`] when it is not the file the patch was made from.
+    pub fn check(&self, original: &[u8]) -> Result<(), Error> {
+        if self.fits(original) { Ok(()) } else { Err(self.other(original)) }
+    }
+
     /// [`Error::OtherOriginal`] for `original`.
     fn other(&self, original: &[u8]) -> Error {
         Error::OtherOriginal {
