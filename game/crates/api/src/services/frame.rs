@@ -171,6 +171,9 @@ impl ApiServices for Services {
     fn progress(&self) -> &dyn bindings::ProgressApi {
         self
     }
+    fn benchmark(&self) -> &dyn bindings::BenchmarkApi {
+        self
+    }
     fn i18n(&self) -> &dyn bindings::I18nApi {
         self
     }

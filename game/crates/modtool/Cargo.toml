@@ -19,8 +19,6 @@ launcher-profile.workspace = true
 # (the Progress catalogue and a save read and marked: save_progress, save_progress_mark)
 progress.workspace = true
 ed25519-dalek.workspace = true
-# (mod publish --new-key: a key's seed from the OS)
-getrandom.workspace = true
 # (mod data: the game's files as the builder reads them: the romfs index of a version folder, a dump's folder, and
 #  the .zs files with the game's zstd dictionaries)
 build-assets.workspace = true

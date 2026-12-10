@@ -15,7 +15,7 @@ is in. The tree it builds from (`host/`, `gpu/vk/`, `third_party/`, `assets/`) i
 `LONGSHOT_ROOT`, the pack it carries, the checkout above the program.
 
 ```sh
-longshot-builder [play] [--profile <id | dir>] [--safe-start] [-- game args]   # the profile's game, built first when it must be (below)
+longshot-builder [play] [--profile <id | dir>] [--safe-start] [--benchmark ...] [-- game args]   # the profile's game, built first when it must be (below)
 longshot-builder build --profile <id | dir> [--game <file.nup>] [settings]     # the settings written to the profile, its game folder made current
 longshot-builder check --game <file.nup>                         # the supported build? (exit 0: yes; 1: no)
 longshot-builder verify (--profile <id | dir> | --out <game folder>) [--repair]   # its files checked against what the build put there
@@ -417,6 +417,19 @@ With `--set <mod id>:<key>=<value>` (before a `--`, as many as wanted), the game
 (`build_driver::play::SET_VAR`), those settings joined with `,` (a comma of a value as `\,`): each holds for that play
 alone, over the player's, and is never written ([system mods](../../modding/system-mods.md#a-setting-for-one-run-longshot_set)).
 
+With `--benchmark [--passes N] [--preset 720p|1080p|1440p|4k] [--benchmark-out FILE]` (before a `--`), the game of
+that play runs the built-in benchmark (#2501, [game/mods/benchmark](../../../game/mods/benchmark/README.md)): its first
+start alone is given **`LONGSHOT_BENCHMARK=cli`**, `LONGSHOT_BENCHMARK_PASSES` (1 to 10, default 1) and
+`LONGSHOT_BENCHMARK_PRESET` (empty: the player's settings), all three `ONE_OFF_VARS`, and `LONGSHOT_SET` with Skip
+opening on, V-Sync off and no frame rate cap (every run), and the preset's settings (its `output_res`, no upscaler, no
+dynamic resolution, 100%, no frame generation) after any `--set`. Once the game ends the builder reads the run's log for the game's last
+`benchmark: result <JSON>` line and prints its table (exit 0; the JSON to `--benchmark-out` too), or its
+`benchmark: stopped: <why>` (exit 1), or says none came (exit 1). The menu's Run benchmark asks through a file instead:
+the game writes `<profile>/saves/save/.benchmark-request.json` (`{"format":1,"passes":1,"preset":"1080p"}`) and asks
+for Restart now; at every start (play's and `game`'s) the builder takes the file, deleting it first (a crash never runs
+it again), and gives that start `LONGSHOT_BENCHMARK=menu` and the rest the same way (`longshot-builder`'s
+`benchmark.rs`).
+
 ### One copy per profile
 
 Play holds its profile while it builds and while the game runs, `build --profile` while it builds (a build and a
@@ -653,7 +666,7 @@ builder {"event":"progress","id":7,"fraction":0.4,"text":"..."}
   | `restart` | `build`, true or false | notes it; the game then exits normally and the builder starts it again ([as above](#building-again-for-the-game)) | `build`: whether it builds first |
   | `cancel` | `id` | stops that pending request, which answers `cancelled` | whether one was pending |
   | `open` | `what` alone | a link, or a log's or a bug report's file or folder, opened on the desktop by [the sandbox's rule](sandbox.md#what-the-builder-does-for-the-game) | `refused`, `busy` within a second of the last, `failed` |
-  | `trust` | `id`, `key`, `value` | a change of the profile's `trust.json` kept only when it narrows the file, a grant taken back, in the entry of the copy of the mod the builder finds in the profile itself (its `"from"`; `api::loader::trust::record`, under the edit lock; [the trust file](sandbox.md#the-trust-file)) | a widening `refused`, a mod the profile has no copy of `refused`, a 257th change a run `busy` |
+  | `trust` | `id`, `key`, `value`, `from`, `until` | a change of the profile's `trust.json` kept only when it narrows the file, a grant taken back, in the entry of the copy of the mod the builder finds in the profile itself (its `"from"`; `api::loader::trust::record_for`, under the edit lock; [the trust file](sandbox.md#the-trust-file)), and only when that is the copy `from` names, the one the game loaded; no `from`, an older game's request, bound to the builder's copy as before. `until` is the deadline to start the change's write (Unix ms, 4 s after the game sent it; the game waits 5 s for the answer): no write starts after it, the lock waited for no longer, the time checked again after the profile's read and once the write's `.bak` is flushed, before the file is touched (`launcher_profile::write_in_place_if`). A write started by then is not called back and may end after `until`. The game says the change kept only when it has the reply as its 5 s wait ends: it takes a reply already queued before it looks at the clock (`Link::wait_for`), so one queued just past the 5 s may count, a true answer. A reply that comes later, even for a write that ended in time, is said not kept while the file holds the change: the grant taken back, the player's own change | `late` past `until` (the file left as it is), `stale` when the builder finds another copy than `from` (checked first: the file left as it is), a widening `refused`, a mod the profile has no copy of `refused`, a 257th change a run `busy` |
   | `perf_send` | `path` alone | a summary in the game folder's `perf_pending/` posted to the stamp's `perf_reports=`, on a thread of its own | `{"status"}`; `none` without an address, `busy` while one is in flight or past 64 a run |
   | `save_download` | `name`, `show`; Windows `handle` | a file of the game's (Linux: a memory file beside the frame) saved in the Downloads folder | `{"where", "dir"}`; `busy` within 2 s or past 16 a run |
   | `bug_report` | `version`, `gpu`, `options` (each at most 16 KiB); the picture as `save_download`'s file, Windows `handle` | the Insert menu's Bug report written in `bug-reports/<date>_<time>/` and its folder opened (`build_driver::bug_report`), on a thread of its own | `{"dir"}`; `busy` within 2 s of the last or past 16 a run |
@@ -667,7 +680,8 @@ builder {"event":"progress","id":7,"fraction":0.4,"text":"..."}
   it answers `mod_tooling_missing` to all. A name that can't be an op (`[a-z0-9_]`, up to 32) is `unknown_op`.
 - Codes: `unknown_op`, `bad_args` (not a JSON object, no op or id, `args` not an object), `refused` (no `hello` first, a
   version it does not speak, a message over the limit or a broken frame: then the channel closes), `busy` (16 requests wait for answers: more
-  is `busy`; the edit lock held), `cancelled`, `not_found`, `mod_tooling_missing`.
+  is `busy`; the edit lock held), `cancelled`, `not_found`, `stale` (`trust`'s copy no longer the profile's),
+  `late` (`trust`'s write not started by its `until`), `mod_tooling_missing`.
 - Events, unasked: `profile_changed` (profile.json changed since the builder last said anything: checked on each request,
   and not told for the game's own `set_mods`), `progress` and `done` (with the request's `id`).
 

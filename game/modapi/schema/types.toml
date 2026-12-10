@@ -1412,6 +1412,15 @@ fields = [
 ]
 
 [[record]]
+name = "PositionOptions"
+since = "0.1"
+options = true
+doc = "The options of `player.setPosition` and `actors.setPosition`: each may be left out. A field this version does not have is an ArgumentError."
+fields = [
+  { name = "exact", type = "bool", doc = "True: set exactly where it is asked, by the actor's own direct set (the game's sequences' setting of the player's position), with no collision and no step of the controller's on the way, its velocity kept; shown from the second update after the call, not the next. Only for a character with a controller (Link, an NPC, an enemy): for another the call returns false. Left out or false: the controller's move, as the game's own events move one." },
+]
+
+[[record]]
 name = "PressOptions"
 since = "0.1"
 options = true
@@ -2759,6 +2768,7 @@ fields = [
   { name = "cpu", type = "string", doc = "The processor's name (\"\" not known)." },
   { name = "gpu", type = "string", doc = "The GPU's name." },
   { name = "driver", type = "string", doc = "The GPU's driver." },
+  { name = "os", type = "string", doc = "The operating system Longshot runs on: `\"Windows\"`, `\"Linux\"` or `\"macOS\"`." },
 ]
 
 [[record]]
@@ -2771,6 +2781,7 @@ fields = [
   { name = "gameFps", type = "number", doc = "The game's own frames a second (with frame generation on, fewer than `fps`)." },
   { name = "frameGeneration", type = "bool", doc = "Frame generation is on." },
   { name = "frameGenerationBy", type = "string?", doc = "Who makes the frames (`\"DLSS FG\"`, `\"FSR 3.1 FG\"`, `\"Built-in FG\"`, `\"DLSS FG paused\"`), null none." },
+  { name = "frameGenerationWith", type = "string?", doc = "`\"MFG Unlocker\"` when the community mod is detected beside the game's program and `frameGenerationBy` is `\"DLSS FG\"` or `\"DLSS FG paused\"`; otherwise null." },
   { name = "targetMs", type = "number", doc = "The frame time the game aims for (the frame rate cap's, or V-Sync's), 0 for none (Uncapped)." },
   { name = "frameMs", type = "number?", doc = "The mean frame time over the last half second; null with no frames in it." },
   { name = "lowFps", type = "number", doc = "The 1% low over the last 10 s: the rate of its slowest 1% of frames; 0 for none." },
