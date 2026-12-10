@@ -24,6 +24,25 @@ export async function readNpcsSpread(known, read, tick) {
     await tick();
     return checked(out, known);
 }
+export function readTakenNpcs(read = files.textSync) {
+    return checked(takenOf(npcFiles(), read), {});
+}
+export async function readTakenNpcsSpread(read, tick) {
+    const out = [];
+    for (const file of npcFiles()) {
+        await tick();
+        out.push(...takenOf([file], read));
+    }
+    await tick();
+    return checked(out, {});
+}
+function takenOf(names, read) {
+    return names.flatMap((file) => {
+        const j = parsed(file, read(file));
+        const takes = j !== null && typeof j === "object" && !Array.isArray(j) && j.takes !== undefined;
+        return takes ? [{ file, npc: readNpcFile(file, j) }] : [];
+    });
+}
 export function hiding(npc, seeks, at) {
     if (!npc.hide)
         return npc;

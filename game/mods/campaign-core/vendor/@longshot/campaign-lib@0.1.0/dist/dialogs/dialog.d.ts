@@ -78,6 +78,10 @@ export type Dialog = {
     readonly npc: string;
     /** In the order they are tried: the first that holds is said. */
     readonly triggers: readonly Trigger[];
+    /** A character of the game's taken (npc/3 `takes`): whether its talk starts with it turning to Link, as the game's
+     *  own talks do (true when left out; `false` for one that keeps facing its work). Not for a new character, whose
+     *  copy's talk turns it already. */
+    readonly turn?: boolean;
 };
 export declare const DIALOG: Versions<Dialog>;
 export declare function readDialogFile(file: string, value: Json): Dialog;
