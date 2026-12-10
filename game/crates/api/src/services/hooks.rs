@@ -45,12 +45,13 @@ use game_sites::{MainThread, SiteCx, SiteError, SiteId};
 use game_sites::{program, snapshot};
 
 use crate::bindings::{HooksApi, Permission, SiteInfo, SiteShape, SiteThread};
-use crate::call::{CallCx, ModId};
+use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
 use crate::script::{ScriptHost, SiteCode, SiteRuntime};
 use crate::value::{CallbackId, Json, Value};
 
 use super::Services;
+use super::calls::{self, Function};
 use super::host::InPlace;
 
 /// Site lines kept from the list.
@@ -399,6 +400,10 @@ fn engine_visit(shared: &Shared, row: usize, cx: &mut SiteCx<'_, '_>) -> i32 {
 #[derive(Default)]
 pub(crate) struct HooksService {
     rows: Vec<Row>,
+    /// The list's functions to call ([`super::calls`]).
+    functions: Vec<Function>,
+    /// The functions called once (mod, name): each said in the log before its first call.
+    called: BTreeSet<(ModId, String)>,
     read: bool,
     shared: Arc<Shared>,
     handler_set: bool,
@@ -487,6 +492,16 @@ fn snap_set(f: &snapshot::Field, v: &serde_json::Value, words: &mut [u64]) -> Re
 }
 
 impl HooksService {
+    /// The list's functions to call.
+    pub(super) fn functions(&self) -> &[Function] {
+        &self.functions
+    }
+
+    /// Whether this is the first call a mod makes of a function.
+    pub(super) fn first_call(&mut self, id: &ModId, name: &str) -> bool {
+        self.called.insert((id.clone(), name.to_owned()))
+    }
+
     /// The rows read, the table the hooks see made from them (once).
     fn install(&mut self, rows: Vec<Row>) {
         let mut first = vec![None; modsite::SLOTS];
@@ -585,7 +600,7 @@ fn arg_type(t: &str) -> Option<ArgType> {
 }
 
 /// `"x19:ptr:anim"`: its register, number, type and name; `None` when it is not one the build allows.
-fn parse_arg(s: &str) -> Option<(Arg, String)> {
+pub(super) fn parse_arg(s: &str) -> Option<(Arg, String)> {
     let mut it = s.split(':');
     let (reg, ty, name) = (it.next()?, it.next()?, it.next()?);
     if it.next().is_some() {
@@ -730,7 +745,7 @@ fn read_list(text: &str) -> Option<(Vec<Row>, usize)> {
     let mut rows = Vec::new();
     let mut bad = 0;
     for line in text.lines().skip(1) {
-        if line.is_empty() || line.starts_with('#') {
+        if line.is_empty() || line.starts_with('#') || calls::is_function_line(line) {
             continue;
         }
         match parse_line(line, format) {
@@ -798,7 +813,7 @@ fn read_list(text: &str) -> Option<(Vec<Row>, usize)> {
 
 /// A visit's argument as a script's value: a pointer a number, a 64-bit integer as text (a BigInt's digits), a float
 /// a number, a bool a boolean.
-fn arg_value(ty: ArgType, v: u64) -> Value {
+pub(super) fn arg_value(ty: ArgType, v: u64) -> Value {
     match ty {
         ArgType::Ptr => Value::Int((v & ((1 << 53) - 1)) as i64),
         ArgType::U64 => Value::String(v.to_string()),
@@ -823,7 +838,7 @@ fn args_record(args: &[(Arg, String)], arg_index: &[usize], v: &Visit) -> Value 
 
 /// A script's value back as its type's register bits: `None` when it is not of the type (a 64-bit integer is its
 /// decimal text; a float finite; an integer whole and in its type's range).
-fn arg_bits(ty: ArgType, v: &Value) -> Option<u64> {
+pub(super) fn arg_bits(ty: ArgType, v: &Value) -> Option<u64> {
     let (lo, hi): (i64, i64) = match ty {
         ArgType::Bool => return if let Value::Bool(b) = v { Some(u64::from(*b)) } else { None },
         ArgType::U64 => return if let Value::String(s) = v { s.parse::<u64>().ok() } else { None },
@@ -869,7 +884,7 @@ fn draft_back(args: &[(Arg, String)], arg_index: &[usize], draft: &Value, visit:
     Ok(out)
 }
 
-fn type_name(ty: ArgType) -> &'static str {
+pub(super) fn type_name(ty: ArgType) -> &'static str {
     match ty {
         ArgType::Ptr => "pointer (a whole number from 0 to 2^53 - 1)",
         ArgType::U64 => "u64 (its decimal digits, as a string)",
@@ -886,11 +901,12 @@ fn type_name(ty: ArgType) -> &'static str {
 }
 
 impl Services {
-    /// The build's list of the mods' sites read (once; `mod_sites.txt` in the game folder): how many lines it kept.
+    /// The build's list of the mods' sites and functions read (once; `mod_sites.txt` in the game folder): how many
+    /// lines it kept.
     pub fn sites_read(&self, path: &std::path::Path) -> usize {
         let mut h = self.hooks.borrow_mut();
         if h.read {
-            return h.rows.len();
+            return h.rows.len() + h.functions.len();
         }
         h.read = true;
         let Ok(bytes) = self.disk.read(path, HOOKS_LIST_MAX) else { return 0 };
@@ -902,18 +918,27 @@ impl Services {
             ));
             return 0;
         };
+        let mut bad = bad;
+        for line in text.lines().skip(1).filter(|l| calls::is_function_line(l)) {
+            match calls::parse_function_line(line) {
+                Some(f) if h.functions.len() < HOOKS_ROWS => h.functions.push(f),
+                _ => bad += 1,
+            }
+        }
         if bad > 0 {
             host_sys::log::warn(&format!("mods: {}: {bad} line(s) left out (not the build's format)", path.display()));
         }
         h.install(rows);
-        h.rows.len()
+        h.rows.len() + h.functions.len()
     }
 
     /// Whether a mod's sites are built for its code now (its code's hash): `Err` with why it waits.
     pub fn sites_built(&self, id: &str, hash: &str) -> Result<(), String> {
         let h = self.hooks.borrow();
         let mine: Vec<&Row> = h.rows.iter().filter(|r| r.owner == id).collect();
-        let old = mine.iter().any(|r| r.hash != hash);
+        let functions: Vec<&Function> = h.functions.iter().filter(|f| f.owner == id).collect();
+        let none = mine.is_empty() && functions.is_empty();
+        let old = mine.iter().any(|r| r.hash != hash) || functions.iter().any(|f| f.hash != hash);
         if let Some(left) = mine.iter().find(|r| r.name == "*")
             && !old
         {
@@ -922,16 +947,21 @@ impl Services {
                 if left.note.is_empty() { "not taken" } else { &left.note }
             ));
         }
-        if mine.is_empty() || old {
+        if none || old {
             return Err(format!(
                 "waits for a build: the game is not built with {} sites yet (Restart to apply in the Mods tab builds it)",
-                if mine.is_empty() { "its" } else { "its new" }
+                if none { "its" } else { "its new" }
             ));
         }
-        if let Some(r) = mine.iter().find(|r| r.name != "*" && !r.built()) {
+        let missing = mine
+            .iter()
+            .find(|r| r.name != "*" && !r.built())
+            .map(|r| &r.note)
+            .or_else(|| functions.iter().find(|f| f.address.is_none()).map(|f| &f.note));
+        if let Some(note) = missing {
             return Err(format!(
                 "not available for your game version: {}",
-                if r.note.is_empty() { "its sites were not found" } else { &r.note }
+                if note.is_empty() { "its sites were not found" } else { note }
             ));
         }
         Ok(())
@@ -1519,6 +1549,10 @@ impl HooksApi for Services {
             "last": taken.last.as_ref().map(|r| capture_record(info, r)),
             "records": taken.records.iter().map(|r| capture_record(info, r)).collect::<Vec<_>>(),
         }))
+    }
+
+    fn call(&self, cx: &mut CallCx<'_>, name: &str, args: &Json, promise: Promise) -> ApiResult<()> {
+        self.call_enqueue(cx, name, args, promise)
     }
 
     fn set_value(&self, cx: &mut CallCx<'_>, site: &str, value: f64) -> ApiResult<()> {

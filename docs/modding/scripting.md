@@ -682,7 +682,7 @@ what the player was doing in the game as it appeared cannot answer it. It asks:
 - when the mod asks for an optional permission while it runs (below).
 
 The grants are kept in the profile's `profile.json` (`"granted"`, per mod), but the unsafe tier's (`native`, `memory.read`,
-`memory.write`, `hooks.unsafe`, `exefs`), which are kept in the profile's `trust.json` beside it, where the game cannot write while a script
+`memory.write`, `hooks.unsafe`, `hooks.call`, `exefs`), which are kept in the profile's `trust.json` beside it, where the game cannot write while a script
 mod runs ([the trust file](../dev/reference/sandbox.md#the-trust-file)). While a script mod runs, a yes to one of those
 lasts the run (it is asked again at the next start) and taking one back is kept; a start with no script mod on keeps
 the yes. The Mods tab lists them on the mod's page: its **Permissions** line opens a page of them, each with its risk.

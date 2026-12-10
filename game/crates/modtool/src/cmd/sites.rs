@@ -72,7 +72,8 @@ pub(crate) fn run(args: &[OsString], _cx: &BuilderCx<'_>, out: &mut Out) -> Resu
         }
         Err(e) => return Err(Error::io(&table, e)),
     };
-    let rows: Vec<Table> = sites::parse_rows(&text, &table.display().to_string(), true)
+    let place = table.display().to_string();
+    let mut rows: Vec<Table> = sites::parse_rows(&text, &place, true)
         .map_err(|e| Error::Failed(e.to_string()))?
         .into_iter()
         .filter_map(|r| match r {
@@ -80,6 +81,8 @@ pub(crate) fn run(args: &[OsString], _cx: &BuilderCx<'_>, out: &mut Out) -> Resu
             Row::Reference(_) => None,
         })
         .collect();
+    // (the functions the mod calls are found as its sites are)
+    rows.extend(sites::modsites::function_rows(&text, &place).map_err(|e| Error::Failed(e.to_string()))?);
     let new = Build::load(Path::new(to))?;
     let old = a.value("--from").map(|f| Build::load(Path::new(f))).transpose()?;
     let new_space = new.space()?;
@@ -350,12 +353,11 @@ fn add_entries(text: &str, results: &[Ported], build: &str) -> String {
         }
     }
     for b in &mut blocks {
-        if !b.starts_with("[[site]]") {
+        let Some(key) = ["site", "function"].into_iter().find(|k| b.starts_with(&format!("[[{k}]]"))) else {
             continue;
-        }
+        };
         let Ok(doc) = b.parse::<Table>() else { continue };
-        let row =
-            doc.get("site").and_then(toml::Value::as_array).and_then(|a| a.first()).and_then(toml::Value::as_table);
+        let row = doc.get(key).and_then(toml::Value::as_array).and_then(|a| a.first()).and_then(toml::Value::as_table);
         let Some(row) = row else { continue };
         let name = row.get("name").and_then(toml::Value::as_str).unwrap_or_default();
         let Some(entry) = results.iter().find(|r| r.name == name).and_then(|r| r.entry.as_ref()) else { continue };
@@ -482,6 +484,20 @@ mod tests {
         );
         assert!(sites::parse_rows(&out, "t", true).is_ok(), "{out}");
         assert_eq!(key_for(BUILD, &[]), &BUILD[..8]);
+    }
+
+    #[test]
+    fn a_functions_entry_is_written_in_its_own_row() {
+        let text = "format = 1\n[[function]]\nname = \"count\"\ndoc = \"d\"\nsignature = \"d503201f\"\n";
+        let found = [Ported {
+            name: "count".into(),
+            found: Ok("f_80000010".into()),
+            entry: Some("fn = \"f_80000010\"".into()),
+            suggest: None,
+        }];
+        let out = add_entries(text, &found, BUILD);
+        assert!(out.ends_with("builds.01234567 = { fn = \"f_80000010\" }\n"), "{out}");
+        assert!(sites::modsites::parse_mod_table(&out, "t").is_ok(), "the build still reads it");
     }
 
     #[test]
