@@ -473,7 +473,7 @@ fn call1(c: &mut impl Caller, f: GameFn, what: &'static str, args: &[u64]) -> Re
     Ok(c.call(f, args)?)
 }
 
-/// Our memory for the slots, with the panes' names in it.
+/// Our memory for the slots, with the panes' names and the press's sound suffix in it.
 fn memory() -> Option<u64> {
     let kept = state().memory;
     if kept != 0 {
@@ -482,6 +482,7 @@ fn memory() -> Option<u64> {
     let m = host_sys::mem::sys_alloc(SLOT_BYTES * SLOTS as u64, 16)?;
     for (slot, name) in layout::NAMES.iter().enumerate() {
         mem::write_bytes(m + SLOT_BYTES * slot as u64, NAME_AT, name.as_bytes()).then_some(())?;
+        mem::write_bytes(m + SLOT_BYTES * slot as u64, SOUND_AT, DECIDE_SOUND).then_some(())?;
     }
     state().memory = m;
     Some(m)
@@ -562,7 +563,6 @@ fn make(c: &mut impl Caller, system: u64, heap: u64) -> Result<(), GameCallError
             draw(&s);
         }
         set_label(c, part, at, &button.label)?;
-        let _ = mem::write_bytes(at, SOUND_AT, DECIDE_SOUND);
     }
     Ok(())
 }
