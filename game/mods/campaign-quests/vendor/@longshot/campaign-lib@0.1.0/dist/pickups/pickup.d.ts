@@ -36,7 +36,8 @@ export declare function readPickups(read?: (file: string) => string, tiers?: Rea
 /** The pickups together: ids and flags each once; the flag a pickup that `appears` lies there by (`<Id>Lies`,
  *  `liesFlag`) no other pickup's flag, nor another's lies flag; and, with the campaign's tiers given, what each gives
  *  one of them or an item of the game's (a capital first, as the game names its own: a lower-case name that is no tier
- *  is a tier's id written wrong, said here and not found as the pickup is taken). */
+ *  is a tier's id written wrong, said here and not found as the pickup is taken). A pickup that gives a tier asks for
+ *  the items mod: refused by name when that mod is not in the game (../data/siblings.ts), whoever reads it. */
 export declare function checkPickups(all: readonly {
     readonly file: string;
     readonly pickup: Pickup;
