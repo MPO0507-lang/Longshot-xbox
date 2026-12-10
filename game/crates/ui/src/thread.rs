@@ -237,7 +237,8 @@ fn carry(old: Frame, new: Frame) -> Frame {
 }
 
 /// `new` over `old`, a frame the renderer never took: `old`'s texture changes kept (a page's dirty rects merged, its
-/// pixels taken whole from `new` when both changed it; images still fresh; drops of both).
+/// whole kept when `new` left it alone, its pixels taken whole from `new` when both changed it; images still fresh;
+/// drops of both).
 fn merge(old: Frame, mut new: Frame, whole: &dyn Fn(u32) -> Option<Vec<u8>>) -> Frame {
     for p in &mut new.pages {
         let Some(o) = old.pages.iter().find(|o| o.id == p.id) else { continue };
@@ -248,6 +249,7 @@ fn merge(old: Frame, mut new: Frame, whole: &dyn Fn(u32) -> Option<Vec<u8>>) -> 
         if p.dirty[2] == 0 {
             p.dirty = o.dirty;
             p.pixels.clone_from(&o.pixels);
+            p.whole.clone_from(&o.whole);
         } else {
             // (both changed it)
             let x0 = o.dirty[0].min(p.dirty[0]);
