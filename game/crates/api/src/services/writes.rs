@@ -214,12 +214,29 @@ pub(crate) fn flag_now(hash: u32, kind: FlagKind) -> Option<i64> {
     }
 }
 
-/// Writes a flag: a switch through the game's own Bool setter (which queues the save's copy), a counter in place.
+/// Writes a flag: a switch through the game's own Bool setter (which queues the save's copy); a counter through the
+/// game's Int adder with its difference from the live value, which queues the live value and the save's copy too
+/// (#3719: a counter written in place was not in the game's next save). Link's life and magic are still written in
+/// place: they are kept up against his own records frame by frame (`life_keep_step`, `magic_home_write`).
 pub(crate) fn flag_write(hash: u32, kind: FlagKind, value: i64) -> bool {
+    flag_write_from(hash, kind, value, None)
+}
+
+/// [`flag_write`], a counter's difference taken from `from` when given: the value a write earlier in the same pass
+/// queued for it, which the live value shows only once the game applies its queue.
+fn flag_write_from(hash: u32, kind: FlagKind, value: i64, from: Option<i64>) -> bool {
     let Some(mgr) = game_core::flags::GameData::current() else { return false };
     match kind {
         FlagKind::Bool => mgr.set_bool_queued(&mut game_core::call::OwnThread, hash, value != 0).is_ok(),
-        FlagKind::Int => i32::try_from(value).is_ok_and(|v| mgr.set_int(hash, v).is_ok()),
+        FlagKind::Int if hash == flag_hash(LIFE_FLAG) || hash == flag_hash(MAGIC_FLAG) => {
+            i32::try_from(value).is_ok_and(|v| mgr.set_int(hash, v).is_ok())
+        }
+        FlagKind::Int => {
+            let Some(now) = from.or_else(|| mgr.number(game_core::flags::FlagKind::Int, hash)) else { return false };
+            let Some(delta) = value.checked_sub(now).and_then(|d| i32::try_from(d).ok()) else { return false };
+            i32::try_from(value).is_ok()
+                && (delta == 0 || mgr.add_int_queued(&mut game_core::call::OwnThread, hash, delta).is_ok())
+        }
     }
 }
 
@@ -436,6 +453,8 @@ impl Services {
         }
         let life_hash = flag_hash(LIFE_FLAG);
         let magic_hash = flag_hash(MAGIC_FLAG);
+        // (each counter's value as this pass queued it: the game applies its adder's queue at its next update)
+        let mut queued: std::collections::HashMap<u32, i64> = std::collections::HashMap::new();
         for mut p in queue {
             let id = p.attempt.mod_id.clone();
             if !self.runs(&id) {
@@ -454,7 +473,7 @@ impl Services {
                 self.writes.get_mut().record(&p.attempt, "outside its range when it was made");
                 continue;
             }
-            if !flag_write(p.hash, p.kind, p.attempt.value) {
+            if !flag_write_from(p.hash, p.kind, p.attempt.value, queued.get(&p.hash).copied()) {
                 p.attempt.status = WriteStatus::Refused(ErrorClass::WriteRefused);
                 host_sys::log::warn(&format!(
                     "mod runtime: {id}: the game did not take the write of {} {} {} (its flag moved, or its setter is missing)",
@@ -462,6 +481,9 @@ impl Services {
                 ));
                 self.writes.get_mut().record(&p.attempt, "the game did not take it");
                 continue;
+            }
+            if p.kind == FlagKind::Int {
+                queued.insert(p.hash, p.attempt.value);
             }
             self.writes.get_mut().record(&p.attempt, "");
             self.journal.get_mut().write(
@@ -696,6 +718,12 @@ mod tests {
         added.set(None);
         assert!(flag_write(hash, FlagKind::Int, 0));
         assert_eq!(added.get(), Some(-1), "1 -> 0: -1 (the live value is the game's until its queue is applied)");
+        added.set(None);
+        assert!(flag_write_from(hash, FlagKind::Int, 4, Some(3)));
+        assert_eq!(added.get(), Some(1), "a second write in the same pass, after 1 -> 3 queued: 3 -> 4, +1, not +3");
+        added.set(None);
+        assert!(flag_write(hash, FlagKind::Int, 1));
+        assert_eq!(added.get(), None, "the value it has: nothing added");
     }
 
     #[test]
