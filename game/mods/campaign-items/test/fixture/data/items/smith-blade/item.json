@@ -1,0 +1,11 @@
+{
+  "format": "flame.item/1",
+  "x-model": "Made up for the tests: a sword whose second tier waits for a campaign flag (the smith's work done), over two of the game's own swords.",
+  "id": "smith-blade",
+  "kind": "weapon",
+  "from": "Item_Sword_Kokiri",
+  "tiers": [
+    { "id": "plain-blade", "game": "Item_Sword_Kokiri" },
+    { "id": "forged-blade", "game": "Item_Sword_Master", "upgrade": { "requires": [":SmithDone"] } }
+  ]
+}

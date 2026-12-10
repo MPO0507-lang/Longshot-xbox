@@ -58,7 +58,19 @@ icons, models and textures, effects' pictures, the show's sound, a shot's mesh a
 one name in the game (`x-1` and `x1`), a figure two items list, an upgrade's cost that names no tier and no game item,
 a file that is not JSON.
 
-It needs the flags submod (`system/campaign-flags`): an upgrade's tier waits for its flag.
+## Works alone / with
+
+The mod reaches one other mod, the flags, and names it optional (`"? system/campaign-flags >= 0.1.0"`): it
+starts and plays its items with no other mod in the game.
+
+| Sibling | What it adds | Without it |
+|---|---|---|
+| flags (`system/campaign-flags`) | an upgrade's `requires` of a campaign flag (`:SmithDone`) can be met: the flag is kept with the playthrough | the item file reads as it is (nothing is refused). A campaign flag reads unset and nothing can set it, so that upgrade cannot be had; the debug page says `needs :SmithDone (no flags mod is in this game to keep a campaign flag)`. A `requires` of one of the game's own flags, a cost in rupees or items, and everything else (tiers made, looks, effects, shots, figures, Give and Take) are as ever. Said once in the log: `flags is not here: keeping the campaign's flags (each reads unset, none is set) is off` |
+
+Who reaches this mod (each names it optional, and says in its own README what it does without it): the pickups
+(`lieAs`: a pickup lying in a tier's look), the scenes (`stageLook`), and every system that names a tier in its data
+(a shop's offer, a pickup's `gives`, a prize, a step's gift): the game's own items (`Item_DekuNut`) need no items
+mod there, only a campaign tier does.
 
 Permissions (why each: the campaign's `REVISIT.md`): `content.add` (the tiers made items), `items.grant` and
 `items.read` (give, take, what Link holds, the figures), `actors.read` and `actors.write` (the game's item found and
@@ -74,5 +86,6 @@ dependency in its mod.toml.
 
 `Longshot.exe mod test game/mods/campaign-items` runs its tests with the campaign beside it (`test/campaign.ts`): Flame of Hope's
 items played in the fake game. Out of the campaign (the mod's folder alone), those are skipped and the others run:
-with no campaign (`test/alone.test.ts`), with a small campaign of its own (`test/fixture`), and the structure's rules
-over made-up items (`test/review.test.ts`, `test/model.test.ts`).
+with no campaign (`test/alone.test.ts`), with a small campaign of its own (`test/fixture`), without the flags mod and
+with it (`test/siblings.test.ts`, over the fixture), a campaign's own format prefix (`test/prefix.test.ts`), and the
+structure's rules over made-up items (`test/review.test.ts`, `test/model.test.ts`).

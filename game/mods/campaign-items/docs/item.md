@@ -30,7 +30,7 @@ start refuses the item otherwise, with the file's name.
 
 | Field | Type | | What |
 |---|---|---|---|
-| `format` | `"flame.item/1"` | required | The structure and its version |
+| `format` | `"item/1"`, a prefix before it or not | required | The structure and its version: bare, with the toolbox's word (`"flame.item/1"`, as in these pages) or with your campaign's own prefix ([the format's prefix](../../../campaign-lib/docs/data.md#the-formats-prefix)) |
 | `id` | id | required | The item's id (its tiers have their own) |
 | `kind` | `weapon`, `shield`, `tool`, `material`, `key` | required | What it is, for the systems that treat kinds apart |
 | `from` | game name | required | The game's item it is built on |

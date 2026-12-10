@@ -6,7 +6,7 @@ import items from "longshot/items";
 import * as log from "longshot/log";
 import player from "longshot/player";
 
-import { getFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
+import { flagsKept, getFlag } from "../vendor/@longshot/campaign-lib@0.1.0/dist/flags/client.js";
 import { offerItem, own } from "../vendor/@longshot/campaign-lib@0.1.0/dist/items/catalog.js";
 import type { Item, Tier } from "@longshot/campaign-lib/items/item";
 
@@ -44,7 +44,9 @@ export function blocked(it: Item, to: number, all: readonly Item[] = [it]): stri
   if (at !== to - 1) return `needs ${it.tiers[to - 1].id} first`;
   const { cost, requires } = tier.upgrade;
   const missing = requires.filter((f) => !flagSet(f));
-  if (missing.length) return `needs ${missing.join(", ")}`;
+  // (a campaign flag with no flags mod in the game: it reads unset and nothing can set it. Said, so the page does not
+  // read as a step still to play; the game's own flags are read as always)
+  if (missing.length) return `needs ${missing.join(", ")}${!flagsKept() && missing.some((f) => f.startsWith(":")) ? " (no flags mod is in this game to keep a campaign flag)" : ""}`;
   const rupees = player.state()?.rupees ?? null;
   if (rupees === null) return "Link is not in play";
   if (rupees < cost.rupees) return `needs ${cost.rupees} rupees (has ${rupees})`;
