@@ -4207,6 +4207,98 @@ mod tests {
         assert!(both("Mb_Talk_Smith").is_ok());
     }
 
+    #[test]
+    fn a_place_of_the_mods_drops_the_game_links_of_its_number() {
+        // (the villager's placement links its game anchors AnchorAction1 (twice: 0x11 and 0x12) and AnchorAction2
+        // (0x20), and a door (0x30). Its game day, where it talks, goes to Action1 then Action3: the mod's two places
+        // take 1 and 3. Number 1 is the mod's alone, 3 is added, the game's 2 and the door stay)
+        let at = |x: f32| Node::Array(vec![Node::Float(x), Node::Float(0.0), Node::Float(2.0)]);
+        let placed = |h: u64, kind: &str, x: f32| {
+            dict(vec![("Gyaml", Node::string(kind)), ("Hash", Node::UInt64(h)), ("Translate", at(x))])
+        };
+        let reference = |to: u64| {
+            dict(vec![
+                ("Dst", Node::UInt64(to)),
+                ("Gyaml", Node::string("Reference")),
+                ("Name", Node::string("Reference")),
+                ("Src", Node::UInt64(0x00a1_b2c3_d4e5_f607)),
+            ])
+        };
+        let map = || {
+            let mut villager = placed(0x00a1_b2c3_d4e5_f607, "Npc_Villager", 1.0);
+            if let Some(d) = villager.as_dict_mut() {
+                d.insert("Links", Node::Array([0x11, 0x20, 0x30, 0x12].map(reference).to_vec()));
+                d.insert("MoveRadius", Node::Float(1.0));
+            }
+            byml(dict(vec![(
+                "Actors",
+                Node::Array(vec![
+                    villager,
+                    placed(0x11, "AnchorAction1", 3.0),
+                    placed(0x12, "AnchorAction1", 4.0),
+                    placed(0x20, "AnchorAction2", 5.0),
+                    placed(0x30, "Obj_Door", 6.0),
+                ]),
+            )]))
+        };
+        let action = |name: &str| GameAction { kind: crate::patch::flag_hash(name.as_bytes()), setting: Vec::new() };
+        let schedule = GameSchedule {
+            game_actions: vec![vec![action("Action1"), action("Action3")]],
+            ..GameSchedule::named("Npc_Villager")
+        };
+        let game = Village { map: map().write().unwrap(), schedule, ..village() };
+        let mut c = Content::new("a/b", "");
+        let def = br#"{"actor": "Npc_Villager", "placement": "00a1b2c3d4e5f607", "map": "Village", "age": "adult",
+            "actions": [{"at": "6:00", "go": [4, 0, 2]}, {"at": "18:00", "go": [8, 0, 2]}]}"#;
+        c.declare("schedule", def).unwrap();
+        let out = c.outputs(&Game { files: Some(&game), ..Game::default() }).unwrap();
+        let mut produced = map();
+        applied(&mut produced, output(&out, "patches/anchors-0.json"));
+        applied(&mut produced, output(&out, "patches/walk-0.json"));
+        let root = produced.root.as_ref().unwrap();
+        let villager = &root.get("Actors").and_then(Node::as_array).unwrap()[0];
+        let links: Vec<u64> = villager
+            .get("Links")
+            .and_then(Node::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(|l| match l.get("Dst") {
+                Some(&Node::UInt64(h)) => Some(h),
+                _ => None,
+            })
+            .collect();
+        let ours = |n: usize| anchor_hash("a/b", VILLAGE_MAP, 0x00a1_b2c3_d4e5_f607, n);
+        assert_eq!(links, [ours(1), 0x20, 0x30, ours(3)], "the game's links of number 1 are both gone");
+        // (the fake game, no file to read: the places are numbered 1, 2 and linked as before)
+        let stand_in = NoFilesVillage(village());
+        let out = c.outputs(&Game { files: Some(&stand_in), ..Game::default() }).unwrap();
+        let walk = String::from_utf8_lossy(output(&out, "patches/walk-0.json")).into_owned();
+        for n in [1, 2] {
+            assert!(walk.contains(&format!("\"link\": \"0x{:016x}\"", ours(n))), "{walk}");
+        }
+        assert!(!walk.contains(&format!("0x{:016x}", ours(3))), "{walk}");
+    }
+
+    /// A stand-in with no game files, the fake game's: the placement taken as given, the village's schedule.
+    struct NoFilesVillage(Village);
+    impl GameFiles for NoFilesVillage {
+        fn model_of(&self, name: &str) -> Result<GameModel, String> {
+            self.0.model_of(name)
+        }
+        fn file(&self, _path: &str) -> Option<Vec<u8>> {
+            None
+        }
+        fn reads_files(&self) -> bool {
+            false
+        }
+        fn schedule_of(&self, actor: &str) -> Result<GameSchedule, String> {
+            self.0.schedule_of(actor)
+        }
+        fn runs(&self, actor: &str) -> Result<bool, String> {
+            self.0.runs(actor)
+        }
+    }
+
     /// The storied villager with no walk in its game day (its default's `Wander1` taken out).
     fn storied_schedule_without_walk() -> GameSchedule {
         let mut doc = storied_schedule("");
