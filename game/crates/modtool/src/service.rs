@@ -898,13 +898,32 @@ fn check_updates(a: &SourcesArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
     ))
 }
 
-/// A release's files fetched from wherever it has them (git first, then each package URL in turn), their content
-/// hash checked against the release's before anything is kept. `hash_mismatch` when files were found but none had
-/// the release's hash.
+/// A release's files fetched from wherever it has them (a git release from its host's archive of the commit, else with
+/// git; then each package URL in turn), their content hash checked against the release's before anything is kept.
+/// `hash_mismatch` when files were found but none had the release's hash.
 fn fetch_release(env: &Env<'_, '_>, id: &str, r: &Release) -> Result<ModBundle, OpError> {
     let mut last: Option<OpError> = None;
     let mut mismatch = None;
     let text = format!("downloading {id} {}", r.version);
+    if let Some(g) = &r.git
+        && let Some(url) = crate::archive::url(&g.url, &g.commit)
+    {
+        // (the host's archive of the commit first: no git needed; one that is not the commit's files, or none, and git
+        // fetches it below)
+        let got = env.with_fetcher(&text, |f| -> Result<ModBundle, OpError> {
+            let res = f.net.get(&url, sources::MOD_MAX, f.watch).map_err(sources::net_error).and_then(|b| {
+                let top = crate::archive::unpack(&b, &f.scratch.join("archive"))?;
+                sources::read_folder(&g.path.as_deref().map_or_else(|| top.clone(), |p| top.join(p)))
+            });
+            let _ = std::fs::remove_dir_all(&f.scratch);
+            res
+        });
+        match got {
+            Ok(m) if m.sha256 == r.sha256 => return Ok(m),
+            Err(e) if e.code == "cancelled" => return Err(e),
+            _ => {}
+        }
+    }
     if let Some(g) = &r.git {
         let got = env.with_fetcher(&text, |f| -> Result<ModBundle, OpError> {
             let dir = f.scratch.join("git");

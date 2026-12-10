@@ -349,6 +349,45 @@ fn installs_from_git_and_from_files_are_checked_by_their_hash() {
 }
 
 #[test]
+fn a_git_release_on_a_known_host_installs_from_its_archive_and_falls_back_to_git_when_that_is_not_the_commit() {
+    let w = World::new("archive");
+    let targz = crate::archive::tests::targz;
+    // (o/hud: the host's archive is the commit's files, and the repository is served nowhere: no git is needed)
+    let hud = mod_files("o/hud", "1.0.0", "");
+    let hud_commit = "1".repeat(40);
+    let hud_tar = format!("https://github.com/o/hud/archive/{hud_commit}.tar.gz");
+    let mut entries: Vec<(String, Option<Vec<u8>>)> = vec![(format!("hud-{hud_commit}/"), None)];
+    entries.extend(hud.iter().map(|(p, b)| (format!("hud-{hud_commit}/{p}"), Some(b.clone()))));
+    let borrowed_entries: Vec<(&str, Option<&[u8]>)> =
+        entries.iter().map(|(p, b)| (p.as_str(), b.as_deref())).collect();
+    w.net.serve(&hud_tar, targz(&borrowed_entries));
+    // (o/lfs: its archive lacks a file the commit has (a `.gitattributes` export-ignore), so git fetches it)
+    let lfs_git = "https://github.com/o/lfs.git";
+    let repo = w.serve_git_mod(lfs_git, "o/lfs", &["1.0.0"]);
+    let lfs = mod_files("o/lfs", "1.0.0", "");
+    let lfs_tar = format!("https://github.com/o/lfs/archive/{}.tar.gz", repo.head);
+    let manifest = lfs.iter().find(|(p, _)| p == "mod.toml").unwrap();
+    w.net.serve(&lfs_tar, targz(&[("lfs/mod.toml", Some(&manifest.1))]));
+    let mods = json!([
+        {"id": "o/hud", "releases": [{"version": "1.0.0", "api": 1, "sha256": hash(&hud), "size": 1,
+                                       "git": {"url": "https://github.com/o/hud.git", "commit": hud_commit}}]},
+        {"id": "o/lfs", "releases": [{"version": "1.0.0", "api": 1, "sha256": hash(&lfs), "size": 1,
+                                       "git": {"url": lfs_git, "commit": repo.head}}]},
+    ]);
+    w.serve_repo("https://site.example/longshot-repo.json", 1, &mods);
+    w.add("https://site.example/longshot-repo.json");
+    for id in ["o/hud", "o/lfs"] {
+        let r = w.cli(Op::Install(Pick { id: id.into(), source: None, version: None, sha256: None, plan: false }));
+        assert_eq!(r["version"], "1.0.0", "{id}");
+    }
+    let log = w.net.log.lock().unwrap().clone();
+    assert!(log.contains(&hud_tar), "{log:?}");
+    assert!(!log.iter().any(|l| l.starts_with("git https://github.com/o/hud")), "no git for o/hud: {log:?}");
+    let at = |l: &str| log.iter().position(|x| x == l).unwrap_or_else(|| panic!("{l} never fetched: {log:?}"));
+    assert!(at(&lfs_tar) < at(&format!("git {lfs_git} {}", repo.head)), "archive first, then git: {log:?}");
+}
+
+#[test]
 fn a_repository_republished_since_it_was_fetched_is_fetched_again_and_the_install_goes_through() {
     let w = World::new("republished");
     let url = "https://cdn.example/hl.lsmod";

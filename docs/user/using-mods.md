@@ -46,8 +46,10 @@ is merged); an older one shows a frozen list: update and build again.
 
 1. Click **Add mods**. The first time, the launcher asks which sources to use: Longshot Mods is always on, and
    **GameBanana** is your choice (change it later in **Manage repositories**).
-2. Find a mod under **Discover mods** (or **Search mods**) and click **Install**. A mod released as a git commit needs
-   [Git](https://git-scm.com) on your PC to install; one released as a package (`.lsmod`) doesn't.
+2. Find a mod under **Discover mods** (or **Search mods**) and click **Install**. Nothing else needs installing: a mod
+   released as a git commit on GitHub, GitLab, Codeberg or git.magicbean.dev is downloaded as its host's archive of
+   the commit. A rare one that its host's archive can't give (another host, or files kept with Git LFS) needs
+   [Git](https://git-scm.com) on your PC.
 
 Mods from a repository stay up to date: when a new version is out, the mod offers **Update to** that version.
 
