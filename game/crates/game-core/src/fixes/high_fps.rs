@@ -835,10 +835,22 @@ pub fn sound_gate(phase: u32) -> bool {
         let (t, whole, _) = sound_snapshot();
         return sound_gate_at(phase, 1.0, t, whole);
     }
-    let (seconds, whole) = crate::video::timed_step();
-    let t = seconds != 0;
+    let pairs = crate::video::timed_steps();
+    let t = pairs[0].0 != 0;
     let step = if t { frame_step_bits().map_or(1.0, float) } else { 1.0 };
+    let (_, whole) = if t { step_pair_for(step, pairs) } else { pairs[0] };
     sound_gate_at(phase, step, t, whole)
+}
+
+/// Of the last two published steps (the newest first), the one the game's own `step` was made from: the one whose
+/// seconds are that step's (a step is the frame's seconds in 60ths), else the newest. The game reads its step on its
+/// thread, the presents publish on theirs: a present that lands between the two would pair the step with the next
+/// frame's multiplier (#3716 F3).
+#[must_use]
+pub fn step_pair_for(step: f32, pairs: [(u32, f32); 2]) -> (u32, f32) {
+    let made_from =
+        |(seconds, _): (u32, f32)| seconds != 0 && (float(seconds) * 60.0 - step).abs() <= 1e-3 * step.abs().max(1.0);
+    if made_from(pairs[0]) || !made_from(pairs[1]) { pairs[0] } else { pairs[1] }
 }
 
 /// [`sound_gate`] with the frame's step and whether its time is given.
@@ -1840,6 +1852,16 @@ mod tests {
     }
 
     #[test]
+    fn the_gate_takes_the_published_step_the_games_step_was_made_from() {
+        let (four, one) = ((bits(1.0 / 60.0), 4.0f32), (bits(0.25 / 60.0), 1.0f32));
+        assert_eq!(step_pair_for(1.0, [one, four]), four, "the newest is the next frame's: the one before it");
+        assert_eq!(step_pair_for(0.25, [one, four]), one, "the newest is the step's own");
+        assert_eq!(step_pair_for(0.6, [one, four]), one, "neither: the newest");
+        assert_eq!(step_pair_for(1.0, [one, (0, 1.0)]), one, "nothing before: the newest");
+        assert_eq!(step_pair_for(1.0, [four, four]), four);
+    }
+
+    #[test]
     fn fast_forward_through_the_live_sound_hooks() {
         // (bot review F4: the registered callbacks, a timed frame and Fast-forward published with the step as the
         // presents publish it (video::publish_step): the cadence and the steps the engine and the music manager get)
@@ -1928,6 +1950,23 @@ mod tests {
         assert!(run && (engine - 4.0).abs() < 1e-5, "{run} {engine}");
         let (step, seconds) = feed.expect("the music manager runs with the job");
         assert!((step - 4.0).abs() < 1e-5 && (seconds - 4.0 / 60.0).abs() < 1e-6, "{step} {seconds}");
+
+        // A present that lands between the game's step and the sound job (F3): the game's step is the 4x frame's
+        // (1, made from 1/60 s), the newest published pair already the next frame's at 1x (0.25/60 s). The gate takes
+        // the pair the step was made from, 4x: a quarter of a 60th, held. (With the newest pair, 1x, the step 1 is a
+        // whole 60th and the job would run.)
+        assert!((0..8).any(|_| frame(1.0, 240, 400, true).0), "a run at 4x");
+        crate::video::publish_step(bits(1.0 / 60.0), 240, 400);
+        crate::video::publish_step(bits(0.25 / 60.0), 240, 100);
+        fake::write(time + 0x10, &bits(1.0).to_le_bytes());
+        let phase = |p: u64| {
+            let mut regs = guest::Ctx::zeroed();
+            regs.x[layout::SOUND_PHASE_REG] = p;
+            run_site("sound.job", &mut regs) == 0
+        };
+        assert!(phase(0));
+        assert!(!phase(1), "the step weighed at the multiplier it was made with");
+        assert!(!phase(2));
 
         // A gap over 250 ms keeps the last step and its multiplier: the trigger let go meanwhile does not change the
         // frame's (F3). Held 4x up to a run, then the step 1 kept: still held to 60 Hz.

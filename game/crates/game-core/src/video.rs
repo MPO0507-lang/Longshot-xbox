@@ -1320,12 +1320,13 @@ pub fn set_fast_forward_percent(pct: i32) {
     FAST_FORWARD_PERCENT.store(pct, Ordering::Relaxed);
 }
 
-/// The frame's timed step and the Fast-forward multiplier it was made with, one word read and written whole: the
-/// step's seconds as `f32` bits (low half, 0 when the step is the game's own) and the multiplier's (high half). Published
-/// together ([`publish_step`]), so a present that keeps the step (a gap over 250 ms leaves the last one in place) keeps
-/// the multiplier it was made with, whatever the trigger does meanwhile, and no reader sees one frame's step with
-/// another's multiplier.
-static STEP: AtomicU64 = AtomicU64::new(0);
+/// The frame's timed step and the Fast-forward multiplier it was made with, one word each published: the step's seconds
+/// as `f32` bits (low half, 0 when the step is the game's own) and the multiplier's (high half). Published together
+/// ([`publish_step`]), so a present that keeps the step (a gap over 250 ms leaves the last one in place) keeps the
+/// multiplier it was made with, whatever the trigger does meanwhile. The last two published are kept (the newest
+/// first), so a reader holding the game's own step can take the pair it was made from ([`timed_steps`], #3716 F3: the
+/// game reads its step on its thread while the presents publish on theirs).
+static STEP: Mutex<[u64; 2]> = Mutex::new([0; 2]);
 
 /// The multiplier a frame's timed step (`seconds_bits`, 0 when the step is the game's own) was made with, at the host's
 /// `cap` and Fast-forward's `pct`: 1 with no timed step, while Fast-forward is not held, and at the 60 cap, where the
@@ -1338,17 +1339,31 @@ pub fn step_multiplier_of(seconds_bits: u32, cap: u32, pct: i32) -> f32 {
 /// The frame's seconds and the multiplier they were made with, set together.
 pub(crate) fn publish_step(seconds_bits: u32, cap: u32, pct: i32) {
     let multiplier = step_multiplier_of(seconds_bits, cap, pct).to_bits();
-    STEP.store(u64::from(seconds_bits) | u64::from(multiplier) << 32, Ordering::Release);
+    {
+        let mut steps = lock(&STEP);
+        steps[1] = steps[0];
+        steps[0] = u64::from(seconds_bits) | u64::from(multiplier) << 32;
+    }
     set_frame_seconds_bits(seconds_bits);
+}
+
+fn step_pair(w: u64) -> (u32, f32) {
+    let multiplier = (w >> 32) as u32;
+    (w as u32, if multiplier == 0 { 1.0 } else { f32::from_bits(multiplier) })
+}
+
+/// The last two published steps, the newest first, each as [`timed_step`] gives it.
+#[must_use]
+pub fn timed_steps() -> [(u32, f32); 2] {
+    let steps = *lock(&STEP);
+    [step_pair(steps[0]), step_pair(steps[1])]
 }
 
 /// The frame's timed step as one snapshot: its seconds' bits (0: the game's own step, not timed) and the game time it
 /// gets for each 60th of real time, the multiplier it was made with ([`step_multiplier_of`]), 1 normally.
 #[must_use]
 pub fn timed_step() -> (u32, f32) {
-    let w = STEP.load(Ordering::Acquire);
-    let multiplier = (w >> 32) as u32;
-    (w as u32, if multiplier == 0 { 1.0 } else { f32::from_bits(multiplier) })
+    timed_steps()[0]
 }
 
 static REALTIME: Mutex<Realtime> = Mutex::new(Realtime::new());
