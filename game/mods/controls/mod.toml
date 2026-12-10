@@ -916,7 +916,7 @@ place = { tab = "controls_page", section = "bindings", order = 320 }
 id = "bindings_reset"
 type = "button"
 label = "Reset to defaults"
-help = "Puts every binding on this page back to its default."
-confirm = "Put every binding back to its default?"
+help = "Restores the default bindings. Insert Confirm and Back return to Follow bindings."
+confirm = "Reset bindings and return Insert Confirm and Back to Follow bindings?"
 verb = "Reset"
 place = { tab = "controls_page", section = "bindings", order = 330 }

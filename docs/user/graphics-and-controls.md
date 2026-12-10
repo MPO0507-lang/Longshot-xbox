@@ -14,13 +14,16 @@ which settings to start with on your PC, and what every row does.
 - <kbd>F1</kbd> always opens the menu. **Controls → Menu shortcut** can take <kbd>Esc</kbd> or <kbd>Insert</kbd> off
   the list.
 - **Controls → Menu confirm button** and **Menu back button** each offer Follow bindings or a face-button position.
-  Follow bindings uses the game's A and B bindings for Confirm and Back.
+  Follow bindings uses the game's A and B bindings for Confirm and Back. If both choices select the same button,
+  Confirm keeps it and Back uses a spare button. The saved choices stay as entered. When both custom buttons are
+  pressed together, Back wins.
 - Each row's help, beside the list, says what the row does and what the chosen value does.
 - **Search settings**, at the top of every tab, finds a row by its name, its choices or its help, on any tab and on the
   Mods tab. Press <kbd>Enter</kbd> to type (with a controller, the **ABC** button opens keys on the screen), then pick a
   result to go to it. A row hidden just now is not listed.
 - **Compact menu** shrinks the menu to the bottom left so you can watch the game while you change things. Right Shift
-  (**Controls → Compact menu key**) or a controller's Y switches it on and off.
+  (**Controls → Compact menu key**) or the displayed controller prompt for **Compact** or **Full size** switches it
+  on and off. The size toggle moves to a spare button when Confirm or Back already uses its usual button.
 - **Save, restart or quit** from the power button at the right of the menu's top bar.
 
 ### When a change applies
@@ -136,7 +139,7 @@ preset.
 | | Ultrawide menus | Full width; Centred, blurred sides; Centred, black bars; Extended (with the Aspect ratio at the monitor's shape) | Centred, blurred sides |
 | | Fill title screen | Off, On: on a screen wider than 16:9, with the Aspect ratio at the monitor's shape, the title screen's movies are zoomed to the screen's width, a little of their top and bottom cut off; Off keeps them in the middle 16:9 like the story movies (changes at once) | On |
 | | Menu size | Small, Medium, Large | Medium |
-| | Compact menu | Off, On: the menu small at the bottom left, so more of the game shows (the Compact menu key, or a controller's Y, switches it too) | Off |
+| | Compact menu | Off, On: the menu small at the bottom left, so more of the game shows (the Compact menu key or the displayed **Compact** / **Full size** controller prompt switches it too) | Off |
 | | Menu theme | Modern dark (the launcher's browns), Modern blue (slate greys and blue), Classic (the game's own tan and gold), then any [themes your mods add](../modding/themes.md); the menu, the FPS counter and the start-up screen. If a mod's theme cannot be read, open the menu and press F10 (or Y on a controller five times) to get Modern dark back | Modern dark |
 | | Game language | The game's 16 languages, each by its own name (after a restart) | The language your version was built in, else English (US) |
 | | Menu language | Auto (the game's language), or English, Português (Brasil), Español (Latinoamérica), Español (España), Français, Deutsch, Italiano, Nederlands, Polski, Русский, 日本語, 한국어, 简体中文, 繁體中文 | Auto |
@@ -218,7 +221,7 @@ preset.
 | | Walk mode | Hold, Toggle | Hold |
 | | Walk speed | 15% to 90%, in steps of 5 | 45% |
 | | Menu shortcut | Insert or F1; F1 only; Insert, F1 or Esc | Insert, F1 or Esc |
-| | Compact menu key | Any key: select it, press the key (Delete there clears it: no key). Makes the menu compact, and full again (a controller's Y does too). A key the menu already uses (Enter, Esc, Backspace, Tab, Space, Delete, the arrows, W, A, S, D, Q, E, Home, End, Page Up, Page Down, a left click) keeps its job in the menu and makes nothing compact | Right Shift |
+| | Compact menu key | Any key: select it, press the key (Delete there clears it: no key). Makes the menu compact and full again. On a controller, use the displayed **Compact** or **Full size** prompt. A key the menu already uses (Enter, Esc, Backspace, Tab, Space, Delete, the arrows, W, A, S, D, Q, E, Home, End, Page Up, Page Down, a left click) keeps its job in the menu and makes nothing compact | Right Shift |
 | | Command palette key | None, F2 to F9: the key opens the command palette, the commands your mods offer, over the game | None |
 | NFC | NFC tag | None, then the tag files of your NFC folder, by their names | None |
 | | Tap tag | Holds the chosen tag to the game's reader | |

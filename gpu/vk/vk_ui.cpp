@@ -765,12 +765,16 @@ void ui_tick() {
     // (the game's page, while it asks one: the input's then, and its hosting is the game's to say (game_ui_present))
     hosted_asked = modal || debug;
     const bool hosting = hosted_asked && ui_hosted();
-    const bool insert_buttons = ui_keys::insert_face_route(modal, hosting, pop_focus != nullptr);
-    const auto [confirm, back, compact, menu_face, custom] =
-        host->binding && (hosting || (last & MKW_UI_OUT_FOCUS) || pop_focus)
-            ? ui_keys::face_buttons(insert_buttons, [] { return host->binding(HOS_BIND_MENU_PAD, 0, 0); },
-                                   [](int b) { return host->binding(HOS_BIND_PAD, b ? HOS_SW_B : HOS_SW_A, 0); })
-            : ui_keys::FaceButtons{};
+    const bool insert_visible = modal && hosting;
+    const auto menu_pair = [] { return host->binding(HOS_BIND_MENU_PAD, 0, 0); };
+    const auto game_binding = [](int b) { return host->binding(HOS_BIND_PAD, b ? HOS_SW_B : HOS_SW_A, 0); };
+    const auto insert_prompts = host->binding && insert_visible
+        ? ui_keys::face_buttons(true, menu_pair, game_binding) : ui_keys::FaceButtons{};
+    const auto navigation = ui_keys::insert_face_route(modal, hosting, pop_focus != nullptr)
+        ? insert_prompts : host->binding && (hosting || (last & MKW_UI_OUT_FOCUS) || pop_focus)
+            ? ui_keys::face_buttons(false, menu_pair, game_binding) : ui_keys::FaceButtons{};
+    const int confirm = navigation.confirm, back = navigation.back;
+    const bool custom = navigation.custom;
     if (dev.offscreen) {
         // (headless: no window, no input; the UI laid out at the shots' size, drawn into each by record_image; the
         //  control bridge's menu_key presses come through the window's queue)
@@ -888,10 +892,12 @@ void ui_tick() {
     if (pop_host && host->popouts_able()) in.flags |= MKW_UI_IN_POPOUTS;
     in.popouts = npop_in ? pop_in : nullptr, in.npopouts = npop_in;
     in.focus_in = pop_focus ? pop_focus->key : 0;
-    in.glyphs = glyphs(insert_buttons ? menu_face : host->prompt_face ? host->prompt_face() : -1);
-    if (in.glyphs && insert_buttons) {
-        in.glyphs |= (static_cast<uint32_t>(confirm + 1) << 8) | (static_cast<uint32_t>(back + 1) << 12) |
-                     (static_cast<uint32_t>(compact + 1) << 16);
+    // Pop-out focus changes navigation only. The main Insert page keeps its own prompts.
+    in.glyphs = glyphs(insert_visible ? insert_prompts.face : host->prompt_face ? host->prompt_face() : -1);
+    if (in.glyphs && insert_visible) {
+        in.glyphs |= (static_cast<uint32_t>(insert_prompts.confirm + 1) << 8) |
+                     (static_cast<uint32_t>(insert_prompts.back + 1) << 12) |
+                     (static_cast<uint32_t>(insert_prompts.compact + 1) << 16);
     }
     in.keys = keys.data(), in.nkeys = (uint32_t)keys.size();
     in.text = (const uint8_t*)typed.data(), in.ntext = (uint32_t)typed.size();
