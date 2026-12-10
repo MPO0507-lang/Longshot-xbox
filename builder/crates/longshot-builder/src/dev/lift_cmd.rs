@@ -201,14 +201,22 @@ fn lift(o: &LiftOptions, r: &Reporter) -> build_core::Result<()> {
 /// holds however it named the folder. The path is made absolute (on Windows that takes `..` off by name, as Windows
 /// does) and its parent kept as named: on Linux and macOS a `..` goes through what is before it, a link's target
 /// included, and the system follows it so when it opens the lock's file. A path ending in `..` (`--gen gen/child/..`)
-/// names no folder by its name: the folder it reaches, or where that is not there yet, `..` taken off by name. gen/
-/// itself is not followed: a linked gen/ is held in the folder the link is in, as a build holds it.
+/// names no folder by its name: it is named by the deepest part of the path given that reaches the same folder (gen/
+/// for `work/gen/rt/..`, gen/ a link or not), or where it is not there yet, by `..` taken off by name. gen/ itself is not
+/// followed: a linked gen/ is held in the folder the link is in, as a build holds it.
 fn work_of(gen_dir: &std::path::Path) -> Option<std::path::PathBuf> {
     // (`.` and trailing separators off)
     let named: std::path::PathBuf =
         std::path::absolute(gen_dir).unwrap_or(gen_dir.to_path_buf()).components().collect();
     let named = match named.components().next_back() {
-        Some(std::path::Component::ParentDir) => std::fs::canonicalize(&named).unwrap_or_else(|_| by_name(&named)),
+        Some(std::path::Component::ParentDir) => match std::fs::canonicalize(&named) {
+            Ok(real) => named
+                .ancestors()
+                .filter(|a| matches!(a.components().next_back(), Some(std::path::Component::Normal(_))))
+                .find(|a| std::fs::canonicalize(a).is_ok_and(|r| r == real))
+                .map_or(real, std::path::Path::to_path_buf),
+            Err(_) => by_name(&named),
+        },
         _ => named,
     };
     // (on Windows and macOS a folder's name may differ in case: GEN/ is gen/ there, and another folder elsewhere)
@@ -338,6 +346,9 @@ mod tests {
             .output()
             .is_ok_and(|o| o.status.success());
         let linked = made.then(|| super::work_of(&link));
+        // (`linked/gen/rt/..` reaches the link's target, which linked/gen/ names: the folder the link is in)
+        std::fs::create_dir_all(d.join("elsewhere").join("out").join("rt")).unwrap();
+        let back = made.then(|| super::work_of(&link.join("rt").join("..")));
         let _ = std::fs::remove_dir_all(&d);
         let ends = |p: &Option<std::path::PathBuf>, name: &str| p.as_ref().is_some_and(|p| p.ends_with(name));
         assert!(ends(&found, "work"), "gen/. names gen/: its parent the work folder, {found:?}");
@@ -354,6 +365,9 @@ mod tests {
         assert_eq!(relative, Some(std::env::current_dir().unwrap()), "--gen gen: the folder it is named from");
         if let Some(linked) = linked {
             assert!(ends(&linked, "linked"), "a linked gen/: the folder the link is in, {linked:?}");
+        }
+        if let Some(back) = back {
+            assert!(ends(&back, "linked"), "a linked gen/ named by rt/..: the folder the link is in, {back:?}");
         }
     }
 
