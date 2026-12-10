@@ -8,8 +8,8 @@ packages, for the SPIR-V headers and Microsoft's D3D12 headers (default RX_CPM, 
 names the D3D12 headers' folder where the packages have none: directx_headers).
 
 The DLL has the translator in it: Eden's shader recompiler with its SPIR-V back end and sirit (gpu/vk/eden, gpu/vk/sirit),
-and suyu's unswizzle and ASTC decoder (gpu/third_party/suyu/video_core/textures), built as the Vulkan back end builds them
-(nx2/build.py vk_sources, tp_vflags), to objects of their own in DIR/obj/tp. And the Insert menu whole, as the
+and the CPU texture decoders (gpu/vk/texdecode: the block-linear unswizzle and the ASTC decoder), built as the Vulkan back
+end builds them (builder/crates/build-compile/src/plan.rs), to objects of their own in DIR/obj/tp. And the Insert menu whole, as the
 Vulkan back end builds it (nx2/build.py): gpu/vk/vk_menu.cpp, its model and modules with their hooks, its translations, the
 bug report, the gameplay upscale's route and the FPS counter's measurements (vk_fps.cpp) with the performance summary they
 feed (perf_report.cpp, its curl sender perf_curl.cpp and perf_os_win.cpp: the launcher's Send performance statistics), with
@@ -65,10 +65,10 @@ FORCED = ["-include", "algorithm", "-include", "cstdio", "-include", "cstdlib", 
 
 
 def translator_includes(spirv_headers):
-    """The translator's include folders, in nx2/build.py's order (Eden's recompiler before suyu's root: suyu has its own
-    shader_recompiler/ headers, of another layout)"""
+    """The translator's include folders, as main's builder has them (builder/crates/build-compile/src/plan.rs: the Vulkan back
+    end's, without the folders it does not read)"""
     return [os.path.join(VK, "compat"), os.path.join(GPU, "compat"), os.path.join(VK, "eden"),
-            os.path.join(GPU, "third_party", "suyu"), os.path.join(VK, "sirit", "include"), os.path.join(VK, "sirit", "src"),
+            os.path.join(VK, "sirit", "include"), os.path.join(VK, "sirit", "src"),
             os.path.join(spirv_headers, "include"), os.path.join(spirv_headers, "include", "spirv", "unified1")]
 
 
@@ -195,23 +195,24 @@ def generated(gen_dir):
     return fonts, version.define(ROOT)
 
 
-SUYU_TEXTURES = os.path.join(GPU, "third_party", "suyu", "video_core", "textures")
+TEXDECODE = os.path.join(VK, "texdecode")
 
 
 def translator_sources():
-    """The translator, and suyu's unswizzle and ASTC decoder (the textures' uploads), as nx2/build.py vk_sources has them"""
+    """The translator, and the CPU texture decoders (gpu/vk/texdecode: the textures' unswizzle and ASTC decode), as main's
+    builder has them (every .cpp of those folders)"""
     out = []
     for sub in ("eden", os.path.join("sirit", "src")):
         for d, _, files in os.walk(os.path.join(VK, sub)):
             out += [os.path.join(d, f) for f in files if f.endswith(".cpp")]
-    out += [os.path.join(SUYU_TEXTURES, f) for f in ("decoders.cpp", "astc.cpp")]
+    for d, _, files in os.walk(TEXDECODE):
+        out += [os.path.join(d, f) for f in files if f.endswith(".cpp")]
     return sorted(out)
 
 
 def tp_name(src):
-    """A translator object's name: its path under gpu/vk (suyu's, under gpu), with _ for the separators"""
-    under = os.path.relpath(src, VK)
-    return (under if not under.startswith("..") else os.path.relpath(src, GPU)).replace(os.sep, "_")
+    """A translator object's name: its path under gpu/vk, with _ for the separators"""
+    return os.path.relpath(src, VK).replace(os.sep, "_")
 
 
 def tree(*roots, ends=(".h", ".hpp", ".inc", ".def")):
@@ -220,8 +221,7 @@ def tree(*roots, ends=(".h", ".hpp", ".inc", ".def")):
 
 def translator_headers(spirv_headers):
     return tree(os.path.join(VK, "eden"), os.path.join(VK, "sirit"), os.path.join(VK, "compat"), os.path.join(GPU, "compat"),
-                os.path.join(GPU, "third_party", "suyu", "common"), os.path.join(GPU, "third_party", "suyu", "shader_recompiler"),
-                os.path.join(GPU, "third_party", "suyu", "video_core"), os.path.join(spirv_headers, "include"))
+                TEXDECODE, os.path.join(spirv_headers, "include"))
 
 
 def own_headers(spirv_headers):

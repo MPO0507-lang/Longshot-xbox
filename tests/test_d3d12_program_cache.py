@@ -58,7 +58,7 @@ INFO_H = GPU / "vk" / "eden" / "shader_recompiler" / "shader_info.h"
 # (the translator's sources, as gpu/d3d12/build.py shader_stamp hashes them: every switch they read is an RX_VK_ or EDEN_ one)
 TRANSLATOR = [GPU / "vk" / "eden", GPU / "vk" / "sirit", GPU / "vk" / "compat"]
 # (gpu/d3d12/build.py translator_includes, the ones Eden's shader_info.h reads, and FORCED)
-INCLUDES = [GPU / "vk" / "compat", GPU / "compat", GPU / "vk" / "eden", GPU / "third_party" / "suyu"]
+INCLUDES = [GPU / "vk" / "compat", GPU / "compat", GPU / "vk" / "eden"]
 FORCED = ["algorithm", "cstdio", "cstdlib", "cstring", "functional", "string", "vector"]
 
 # Switches the stamped sources read that are not in the stamp and do not turn the cache off: why not

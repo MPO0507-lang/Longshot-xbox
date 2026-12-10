@@ -1,6 +1,6 @@
 """The Direct3D 12 back end's DLL names no folder of the PC that built it (gpu/d3d12/build.py).
 
-The translator's checks (Eden's and suyu's asserts) keep __FILE__, which the compiler writes as the path it was given: a
+The translator's checks (Eden's asserts) keep __FILE__, which the compiler writes as the path it was given: a
 DLL built in C:\\Users\\<name>\\... carried that folder, the user's name in it, into every copy given to a tester.
 longshot-builder writes its own builds' sources relative to their folder (-ffile-prefix-map); build.py now does the same
 for every object it compiles.

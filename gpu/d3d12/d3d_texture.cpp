@@ -7,8 +7,8 @@
 //  - Sampled textures: the render target at the texture's address when there is one of its size and format family (what the GPU
 //    drew is the content: gpu/vk/vk_texture.cpp, one image per storage); else a texture of its own, uploaded from guest memory
 //    when first sampled and again when the CPU wrote its storage since (d3d_memory.cpp's page generations). Block linear storage
-//    is unswizzled on the CPU (suyu's UnswizzleTexture: the Switch 2's GOB), ASTC decoded to RGBA8 on the GPU (the Vulkan back
-//    end's decoder: upload_astc) or else on the CPU (suyu's decoder), and 3-component formats widened to 4. A render target
+//    is unswizzled on the CPU (main's texdecode: the Switch 2's GOB), ASTC decoded to RGBA8 on the GPU (the Vulkan back
+//    end's decoder: upload_astc) or else on the CPU (the same texdecode), and 3-component formats widened to 4. A render target
 //    the GPU only cleared takes the CPU's writes into it (font caches).
 //  - The op stream's texture copies (gpu/vk/vk_xfer.cpp): a buffer's rows into a texture, a texture into another, on the GPU
 //    between the resources above; what the GPU wrote is a texture's content from then on.
@@ -21,16 +21,17 @@
 #include <span>
 
 #include "common/common_types.h"
-#include "video_core/textures/astc.h"
-#include "video_core/textures/decoders.h"
+#include "../vk/texdecode/texdecode.h"
 #include "../vk/target_overlap.h"
 #include "../vk/texture_budget.h"
 #include "../vk/astc_bc_policy.h"
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -1541,6 +1542,107 @@ bool upload_astc(Tex* x) {
     return true;
 }
 
+/// The ASTC decoder's work queue: a few worker threads started at the first decode, and the thread that waits runs queued jobs
+/// too. Main's texdecode does not thread (gpu/vk/texdecode/texdecode.h: spans in, spans out), suyu's decoder did through its
+/// video_core/textures/workers.h, which main dropped with the rest of gpu/third_party/suyu. RX_ASTC_THREADS=<n> sets the
+/// workers (0: inline)
+class AstcWorkers {
+public:
+    void run(std::function<void()> job) {
+        start();
+        if (!nthreads) {
+            job();
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            jobs.emplace_back(std::move(job));
+            pending++;
+        }
+        more.notify_one();
+    }
+    void wait() {
+        std::unique_lock<std::mutex> lk(mu);
+        for (;;) {
+            if (!jobs.empty()) {   // (the waiting thread helps)
+                std::function<void()> job = std::move(jobs.front());
+                jobs.pop_front();
+                lk.unlock();
+                job();
+                lk.lock();
+                if (--pending == 0) done.notify_all();
+                continue;
+            }
+            if (pending == 0) return;
+            done.wait(lk);
+        }
+    }
+
+private:
+    void start() {
+        std::call_once(once, [this] {
+            const int set = env_int("RX_ASTC_THREADS", -1);
+            const unsigned hw = std::thread::hardware_concurrency();
+            nthreads = set >= 0 ? (unsigned)std::min(set, 64) : hw > 4 ? hw / 3 : 1;
+            for (unsigned i = 0; i < nthreads; i++) std::thread([this] { loop(); }).detach();
+        });
+    }
+    void loop() {
+        std::unique_lock<std::mutex> lk(mu);
+        for (;;) {
+            more.wait(lk, [this] { return !jobs.empty(); });
+            std::function<void()> job = std::move(jobs.front());
+            jobs.pop_front();
+            lk.unlock();
+            job();
+            lk.lock();
+            if (--pending == 0) done.notify_all();
+        }
+    }
+    std::once_flag once;
+    unsigned nthreads = 0;
+    std::mutex mu;
+    std::condition_variable more, done;
+    std::deque<std::function<void()>> jobs;
+    unsigned pending = 0;
+};
+AstcWorkers& astc_workers() {
+    static AstcWorkers* workers = new AstcWorkers();   // (never destroyed: the workers outlive exit)
+    return *workers;
+}
+
+/// texdecode refused a call (an argument out of range, or a span shorter than the level needs: no caller here makes either):
+/// said at most 5 times. The texels are left zero
+void texdecode_refused(const char* what) {
+    static std::atomic<int> told{0};
+    if (told.fetch_add(1) < 5) logf("d3d12: texdecode refused its arguments for the %s (the texels are zero)", what);
+}
+
+/// One level's ASTC blocks decoded to RGBA8 with main's texdecode, a block row a job on the decoder's workers (the thread that
+/// waits helps). `srgb`: the format's sRGB mode, as the GPU decoder's push[10]. An illegal block is written as transparent
+/// black, as suyu's decoder and the GPU's shader do. The illegal blocks' count, or -1 when texdecode refused the arguments
+/// (nothing written: the texels are left as they were)
+int64_t astc_decode_level(std::span<const uint8_t> blocks, uint32_t w, uint32_t h, uint32_t d, uint32_t bw, uint32_t bh,
+                          bool srgb, std::span<uint8_t> rgba) {
+    const uint32_t cols = (w + bw - 1) / bw, rows = (h + bh - 1) / bh;
+    const mkwvk::texdecode::Rgba8 error{0, 0, 0, 0};
+    std::atomic<int64_t> illegal{0};
+    std::atomic<bool> refused{false};
+    for (uint32_t z = 0; z < d; z++)
+        for (uint32_t y = 0; y < rows; y++) {
+            const uint32_t y0 = y * bh, strip = std::min(bh, h - y0);
+            const uint64_t at = ((uint64_t)z * rows + y) * cols * 16, out_at = ((uint64_t)z * h + y0) * w * 4;
+            astc_workers().run([&, at, out_at, strip] {
+                const int64_t n = mkwvk::texdecode::astc_decode(blocks.subspan(at, (uint64_t)cols * 16), w, strip, 1, bw, bh, srgb,
+                                                                rgba.subspan(out_at, (uint64_t)w * strip * 4), error);
+                if (n < 0) refused.store(true);
+                else illegal.fetch_add(n);
+            });
+        }
+    astc_workers().wait();
+    return refused.load() ? -1 : illegal.load();
+}
+
 /// The texels of a texture's storage in guest memory into res, through the upload ring: its first `levels` levels of each of its
 /// `layers` layers (a 3D texture's slices are in its one layer). res is in COPY_DEST. false: the ring had no room
 bool upload_texels(ID3D12Resource* res, uint64_t gpu, const nvn_texdesc& d, const nvn_texlayout& L, const SampleFormat& f,
@@ -1570,9 +1672,12 @@ bool upload_texels(ID3D12Resource* res, uint64_t gpu, const nvn_texdesc& d, cons
                     for (uint32_t y = 0; y < g.th; y++) std::memcpy(blocks.data() + y * row, src + (uint64_t)y * stride, row);
                 } else {
                     const uint8_t* src = guest_span(gpu + from, g.swizzled, L.size - from, scratch);
-                    Tegra::Texture::UnswizzleTexture(std::span<uint8_t>(blocks.data(), block_bytes),
+                    // (main's texdecode: suyu's UnswizzleTexture with tight rows, its stride_alignment 1; it reads only the GOBs
+                    // the texels are in, and refuses a span that ends before the last of them)
+                    if (!mkwvk::texdecode::deswizzle(std::span<uint8_t>(blocks.data(), block_bytes),
                                                      std::span<const uint8_t>(src, g.swizzled), (uint32_t)bpb, g.tw, g.th, g.td,
-                                                     g.tile_h, g.tile_d, 1);
+                                                     g.tile_h, g.tile_d))
+                        texdecode_refused("unswizzle");   // (the blocks stay zero)
                 }
             }
             const uint8_t* data = blocks.data();
@@ -1581,8 +1686,10 @@ bool upload_texels(ID3D12Resource* res, uint64_t gpu, const nvn_texdesc& d, cons
             if (f.astc) {
                 out.assign((uint64_t)g.w * g.h * g.d * 4, 0);
                 const int64_t t0 = work_clock();   // (a row of blocks a job, on the decoder's workers: RX_ASTC_THREADS)
-                Tegra::Texture::ASTC::Decompress(std::span<const uint8_t>(blocks.data(), block_bytes), g.w, g.h, g.d,
-                                                 (uint32_t)bw, (uint32_t)bh, std::span<uint8_t>(out.data(), out.size()));
+                if (astc_decode_level(std::span<const uint8_t>(blocks.data(), block_bytes), g.w, g.h, g.d, (uint32_t)bw, (uint32_t)bh,
+                                      d.format >= 0x87 && d.format <= 0x94,   // (the NVN ASTC formats' sRGB half: the GPU decoder's push[10])
+                                      std::span<uint8_t>(out.data(), out.size())) < 0)
+                    texdecode_refused("ASTC decode");   // (the texels stay zero)
                 work_add(kWorkAstc, work_clock() - t0, (int64_t)out.size());
                 data = out.data(), row_bytes = (uint64_t)g.w * 4, rows = g.h;
             } else if (f.widen) {
@@ -2346,8 +2453,12 @@ void copy_b2t(const nvn_p_copy_bt& p, int64_t stride) {
             blocks.resize((size_t)(packed * hb));
             for (uint32_t y = 0; y < hb; y++) std::memcpy(blocks.data() + y * packed, src + y * row, packed);
             conv.assign((size_t)s.w * s.h * 4, 0);
-            Tegra::Texture::ASTC::DecompressSerial(std::span<const uint8_t>(blocks.data(), blocks.size()), s.w, s.h, 1,
-                                                   (uint32_t)s.bw, (uint32_t)s.bh, std::span<uint8_t>(conv.data(), conv.size()));
+            // (main's texdecode, on this thread: one image, the format's sRGB mode as the GPU decoder's push[10], an illegal
+            // block transparent black as suyu's decoder and the GPU's shader write it)
+            if (mkwvk::texdecode::astc_decode(std::span<const uint8_t>(blocks.data(), blocks.size()), s.w, s.h, 1, (uint32_t)s.bw,
+                                              (uint32_t)s.bh, t->d.format >= 0x87 && t->d.format <= 0x94,
+                                              std::span<uint8_t>(conv.data(), conv.size()), mkwvk::texdecode::Rgba8{0, 0, 0, 0}) < 0)
+                return skipped(6, "ASTC blocks the decoder refused", t);
             data = conv.data(), data_row = out_row;
         } else if (h.f.widen) {
             conv.assign((size_t)(out_row * hb), 0);

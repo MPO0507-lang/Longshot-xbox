@@ -57,6 +57,7 @@ HARNESS = r"""
 #include <vector>
 
 #include "gpu/render/rx_nvn.h"
+#include "gpu/vk/texdecode/texdecode.h"
 
 static int failures;
 static std::string scenario;   // (what is run now: each failure names it)
@@ -267,8 +268,8 @@ uint8_t* ring_upload(uint64_t n, uint64_t, ID3D12Resource** buffer, uint64_t* of
     *buffer = &upload_buffer, *offset = 0;
     return ring.data();
 }
-namespace Tegra::Texture::ASTC {
-void DecompressSerial(std::span<const uint8_t>, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, std::span<uint8_t>) {}
+namespace mkwvk::texdecode {
+int64_t astc_decode(std::span<const uint8_t>, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, bool, std::span<uint8_t>, Rgba8) { return 0; }
 }
 
 // ---- the cuts
