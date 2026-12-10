@@ -60,8 +60,7 @@ def check_sources():
     disp = draw[draw.index("Texture* const picture = upscale_picture(s, p, &picture_level"):]   # (the screen effects' input too: gfx.md)
     check(disp.index("world_depth_at(cmd, s, p);") < disp.index("if (fsr3_stand_in(cmd, s, p))"),
           "vk_draw.cpp: the World roots' copy is not made before an upscaler takes the gameplay upscale")
-    # (known for a gameplay network: the full-size pass at 100% has an output of its input's size, tests/test_upscale_fallback.py)
-    check("temporal_world_depth(cmd, gameplay_network(key), src, dst, 0);" in draw,
+    check("temporal_world_depth(cmd, false, src, dst, 0);" in draw,
           "vk_draw.cpp: the upscale networks that did not translate here get no World roots' copy")
 
     temporal = read("gpu/vk/vk_temporal.cpp")
