@@ -176,7 +176,7 @@ export function readSettings(textOf) {
     formatPrefix(settings.prefix);
     return settings;
 }
-function settingsRead() {
+export function settingsRead() {
     if (prefixKnown())
         return;
     const file = settingsFile();
