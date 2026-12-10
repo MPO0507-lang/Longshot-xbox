@@ -143,7 +143,7 @@ static NOINLINE const uint8_t *rd_slow(K *k, uint64_t a, uint32_t n, uint8_t *tm
 }
 
 /* the current bytes of [a, a + n): a pointer into a page when the span lies in one, else a copy in tmp */
-static inline const uint8_t *rd(K *k, uint64_t a, uint32_t n, uint8_t *tmp)
+static inline __attribute__((always_inline)) const uint8_t *rd(K *k, uint64_t a, uint32_t n, uint8_t *tmp)
 {
     uint32_t off = (uint32_t)a & 4095u, i = (uint32_t)(a >> 12) & (NSLOT - 1);
     if (LIKELY(k->key[i] == (a >> 12)) && LIKELY(off + n <= 4096u)) return k->cur[i] + off;
@@ -153,10 +153,10 @@ static inline const uint8_t *rd(K *k, uint64_t a, uint32_t n, uint8_t *tmp)
 /* the guest bytes in place (never a private copy), for the fields the ready byte guards */
 static inline const uint8_t *rd_ro(K *k, uint64_t a, uint32_t n, uint8_t *tmp) { return rd_slow(k, a, n, tmp, 1); }
 
-static inline uint32_t g8(K *k, uint64_t a) { const uint8_t *p = rd(k, a, 1, NULL); return p ? p[0] : 0; }
+static inline __attribute__((always_inline)) uint32_t g8(K *k, uint64_t a) { const uint8_t *p = rd(k, a, 1, NULL); return p ? p[0] : 0; }
 static inline uint32_t g16(K *k, uint64_t a) { uint8_t t[2]; const uint8_t *p = rd(k, a, 2, t); return p ? ld16(p) : 0; }
-static inline uint32_t g32(K *k, uint64_t a) { uint8_t t[4]; const uint8_t *p = rd(k, a, 4, t); return p ? ld32(p) : 0; }
-static inline uint64_t g64(K *k, uint64_t a) { uint8_t t[8]; const uint8_t *p = rd(k, a, 8, t); return p ? ld64(p) : 0; }
+static inline __attribute__((always_inline)) uint32_t g32(K *k, uint64_t a) { uint8_t t[4]; const uint8_t *p = rd(k, a, 4, t); return p ? ld32(p) : 0; }
+static inline __attribute__((always_inline)) uint64_t g64(K *k, uint64_t a) { uint8_t t[8]; const uint8_t *p = rd(k, a, 8, t); return p ? ld64(p) : 0; }
 static inline uint64_t g64_ro(K *k, uint64_t a) { uint8_t t[8]; const uint8_t *p = rd_ro(k, a, 8, t); return p ? ld64(p) : 0; }
 /* the same as g64, for a word that is usually in the image (a library cell, a method table) */
 static inline uint64_t g64i(K *k, uint64_t a)
@@ -164,6 +164,23 @@ static inline uint64_t g64i(K *k, uint64_t a)
     uint64_t d = a - k->ibase;
     if (LIKELY(d < k->ibytes) && LIKELY(k->ibytes - d >= 8)) return ld64(k->image + d);
     return g64(k, a);
+}
+
+/* a span inside one page, wholly in the image or wholly outside it: 1 and its bytes; 0: not such a span; -1: declined */
+static inline __attribute__((always_inline)) int span(K *k, uint64_t a, uint32_t n, const uint8_t **pp)
+{
+    if (((uint32_t)a & 4095u) + n > 4096u) return 0;
+    uint64_t d = a - k->ibase;
+    if (d < k->ibytes) {
+        if (k->ibytes - d < n) return 0;
+        *pp = k->image + d;
+        return 1;
+    }
+    if ((a + n - 1) - k->ibase < k->ibytes) return 0;
+    const uint8_t *p = rd(k, a, n, NULL);
+    if (!p) return -1;
+    *pp = p;
+    return 1;
 }
 
 static inline void mark(uint64_t *bm, uint32_t off, uint32_t n)
@@ -202,11 +219,27 @@ static NOINLINE int32_t wslot_slow(K *k, uint64_t a)
     return s;
 }
 /* the slot, with its shadow, of the page the pass is about to store into at a; -1: declined */
-static inline int32_t wslot(K *k, uint64_t a)
+static inline __attribute__((always_inline)) int32_t wslot(K *k, uint64_t a)
 {
     uint32_t i = (uint32_t)(a >> 12) & (NSLOT - 1);
     if (LIKELY(k->key[i] == (a >> 12)) && LIKELY(k->sh[i] != NULL)) return (int32_t)i;
     return wslot_slow(k, a);
+}
+
+typedef struct WritePage {
+    uint64_t number;
+    uint8_t *shadow;
+} WritePage;
+
+/* A shadow never moves, so a walk can reuse it until it changes pages. */
+static inline __attribute__((always_inline)) uint8_t *write_page(K *k, WritePage *page, uint64_t at)
+{
+    uint64_t number = at >> 12;
+    if (LIKELY(number == page->number)) return page->shadow;
+    int32_t slot = wslot(k, at);
+    if (slot < 0) return NULL;
+    page->number = number;
+    return page->shadow = k->sh[slot];
 }
 
 static NOINLINE int wr_cross(K *k, uint64_t a, const uint8_t *src, uint32_t n)
@@ -630,21 +663,33 @@ static inline uint32_t tblcode(K *k, uint32_t tid, uint64_t cell, uint32_t o, co
     return tblcode_slow(k, slot, cell, o, wr_s, wr_n, alias);
 }
 
-/* a span inside one page, wholly in the image or wholly outside it: 1 and its bytes; 0: not such a span; -1: declined */
-static inline int span(K *k, uint64_t a, uint32_t n, const uint8_t **pp)
+/* For an in-span search with two keys, both starting estimates (0 and 1) land on key 0.
+   The estimate still has to be computed: rounding can send it to the end-of-curve case.
+   These magnitude bounds make all nonzero input values multiples of 2^-39. Differences
+   are at least 2^-39, their products at least 2^-78, and their quotients at least 2^-95.
+   The results are also far from overflow. Adding a key value can only cancel near the
+   magnitude of that key, where a nonzero sum is again far from the flush boundary. */
+static inline int linear_bounded(__m128 x)
 {
-    if (((uint32_t)a & 4095u) + n > 4096u) return 0;
-    uint64_t d = a - k->ibase;
-    if (d < k->ibytes) {
-        if (k->ibytes - d < n) return 0;
-        *pp = k->image + d;
-        return 1;
-    }
-    if ((a + n - 1) - k->ibase < k->ibytes) return 0;
-    const uint8_t *p = rd(k, a, n, NULL);
-    if (!p) return -1;
-    *pp = p;
-    return 1;
+    __m128i u = vabs(x);
+    __m128i small = _mm_cmpgt_epi32(_mm_set1_epi32(0x37800000), u); /* 2^-16 */
+    __m128i big = _mm_cmpgt_epi32(u, _mm_set1_epi32(0x47800000));   /* 2^16 */
+    return !_mm_movemask_ps(_mm_castsi128_ps(_mm_or_si128(big, _mm_andnot_si128(veq0(u), small))));
+}
+
+static inline __attribute__((always_inline)) void linear_store(uint8_t *rs, uint64_t *rsbm, uint32_t coff, uint8_t *rv, uint64_t *rvbm,
+                                uint32_t roff, uint32_t off, uint32_t b0, uint32_t b1, uint32_t i,
+                                float g, float h, float val)
+{
+    st32(rs, b0); st32(rs + 4, b1); st32(rs + 8, i); stf(rs + 0x0c, g); stf(rs + 0x10, h); rs[0x1c] = 1;
+    uint32_t sh = coff & 63;
+    rsbm[0] |= 0x100fffffull << sh;
+    if (sh > 32) rsbm[1] |= 0x100fffffull >> (64 - sh);
+    stf(rv + off, val);
+    uint32_t o = roff + off;
+    sh = o & 63;
+    rvbm[o >> 6] |= 0xfull << sh;
+    if (sh > 60) rvbm[(o >> 6) + 1] |= 0xfull >> (64 - sh);
 }
 
 /* Appendix A for the commonest curve, start to end: the frame inside the curve's span, no cached segment, the search
@@ -711,21 +756,13 @@ static inline int linear_fast(K *k, const uint8_t *cv, uint8_t *rs, uint64_t *rs
     c.mx = SMAX(c.mx, up);
     c.pl = _mm_or_si128(up, veq0(un));
     if (vc_bad(&c)) return 0;
-    st32(rs, b0); st32(rs + 4, b1); st32(rs + 8, i); stf(rs + 0x0c, g); stf(rs + 0x10, h); rs[0x1c] = 1;
-    uint32_t sh = coff & 63;
-    rsbm[0] |= 0x100fffffull << sh;
-    if (sh > 32) rsbm[1] |= 0x100fffffull >> (64 - sh);
-    stf(rv + off, val);
-    uint32_t o = roff + off;
-    sh = o & 63;
-    rvbm[o >> 6] |= 0xfull << sh;
-    if (sh > 60) rvbm[(o >> 6) + 1] |= 0xfull >> (64 - sh);
+    linear_store(rs, rsbm, coff, rv, rvbm, roff, off, b0, b1, i, g, h, val);
     return 1;
 }
 
 #undef CK
 #define CK(x) sck(&vc, (x))
-static int eval_bone(K *k, uint64_t hdr, uint32_t n, uint64_t cache, uint64_t result, float frame)
+static NOINLINE int eval_bone_general(K *k, uint64_t hdr, uint32_t n, uint64_t cache, uint64_t result, float frame)
 {
     const AnimCurveLib *cl = &k->lib->curves;
     uint64_t curves = g64(k, hdr + 8);
@@ -989,6 +1026,154 @@ static int eval_bone(K *k, uint64_t hdr, uint32_t n, uint64_t cache, uint64_t re
     return 1;
 #undef OVL
 }
+/* The common one-curve bone can run from sample's loop without entering the
+   general evaluator. A failed specialization leaves all proposed bytes alone. */
+static inline __attribute__((always_inline)) int sample_linear_bone(
+    K *k, WritePage *cache_page, WritePage *result_page,
+    uint64_t hdr, uint64_t cache, uint64_t result, float frame)
+{
+    uint32_t coff = (uint32_t)cache & 4095u, roff = (uint32_t)result & 4095u;
+    if (coff > 4096u - 32u || roff > 4096u - 48u ||
+        cache - k->ibase < k->ibytes || result - k->ibase < k->ibytes || !okf(frame)) return 0;
+    uint64_t curves = g64(k, hdr + 8);
+    if (k->why) return -1;
+    const uint8_t *cv, *F, *KP;
+    int sp = span(k, curves, 48, &cv);
+    if (sp <= 0) return sp;
+    uint32_t fk = ld32(cv + 0x10), flags = fk & 0xffffu, off = ld32(cv + 0x14);
+    if ((flags & 0x40f0u) != 0x4010u || fk >> 16 != 2 || off > 44) return 0;
+    uint32_t s1 = (flags & 3) + 3u * ((flags >> 10) & 1), s2 = 16u + ((flags >> 2) & 3);
+    if (!((k->twv >> s1) & (k->twv >> s2) & 1) || k->twc[s1] != 0 || k->twc[s2] != 3) return 0;
+    uint64_t fa = ld64(cv), ka = ld64(cv + 8);
+    if (ovl(hdr + 46, 1, cache, 32) | ovl(hdr + 46, 1, result, 48) |
+        ovl(hdr + 8, 8, cache, 32) | ovl(hdr + 8, 8, result, 48) |
+        ovl(curves, 48, cache, 32) | ovl(curves, 48, result, 48) | ovl(cache, 32, result, 48) |
+        ovl(fa, 12, cache, 32) | ovl(fa, 12, result, 48) |
+        ovl(ka, 8, cache, 32) | ovl(ka, 8, result, 48)) return 0;
+    uint8_t *cache_shadow = write_page(k, cache_page, cache);
+    if (!cache_shadow) return -1;
+    uint8_t *rs = cache_shadow + coff;
+    float start = ldf(cv + 0x18), end = ldf(cv + 0x1c), f1o = ldf(rs + 4);
+    if (frame > end || frame < start || f1o > frame || rs[0x1c] == 1 ||
+        !linear_bounded(_mm_setr_ps(start, end, f1o, frame))) return 0;
+    sp = span(k, fa, 8, &F);
+    if (sp <= 0) return sp;
+    uint32_t b0 = ld32(F), b1 = ld32(F + 4);
+    float f0 = bf(b0), f1 = bf(b1);
+    if (!(f0 <= frame && frame < f1) ||
+        !linear_bounded(_mm_castsi128_ps(_mm_loadl_epi64((const __m128i *)(const void *)F)))) return 0;
+    float d = frame - f0, estimate_numerator = d * 2.0f, den = f1 - f0;
+    if (!(estimate_numerator / den < 2.0f)) return 0;
+    sp = span(k, ka, 8, &KP);
+    if (sp <= 0) return sp;
+    if (!linear_bounded(_mm_castsi128_ps(_mm_loadl_epi64((const __m128i *)(const void *)KP)))) return 0;
+    float g = ldf(KP), h = ldf(KP + 4) - g;
+    float hd = h * d, q = hd / den, v = g + q, val = v + 0.0f;
+    uint8_t *result_shadow = write_page(k, result_page, result);
+    if (!result_shadow) return -1;
+    uint64_t *cbm = (uint64_t *)(void *)(cache_shadow + 4096) + (coff >> 6);
+    uint64_t *rbm = (uint64_t *)(void *)(result_shadow + 4096);
+    linear_store(rs, cbm, coff, result_shadow + roff, rbm, roff,
+                 off, b0, b1, 0, g, h, val);
+    return 1;
+}
+
+/* 4 adjacent one-curve bones with the same admitted operation. The whole batch's
+   proposed cache/result ranges are excluded from every lane's inputs before
+   following those inputs. Otherwise evaluate each bone normally in order. */
+#define LINEAR_BATCH 4
+/* Use an already served guest page. A miss leaves the normal bone walk
+   to request the span when it needs it. */
+static inline __attribute__((always_inline)) const uint8_t *resident_span(K *k, uint64_t a, uint32_t n)
+{
+    uint32_t off = (uint32_t)a & 4095u;
+    if (off + n > 4096u) return NULL;
+    uint32_t i = (uint32_t)(a >> 12) & (NSLOT - 1);
+    if (k->key[i] != a >> 12) return NULL;
+    uint64_t d = a - k->ibase;
+    if (d < k->ibytes || (a + n - 1) - k->ibase < k->ibytes) return NULL;
+    return k->cur[i] + off;
+}
+
+static NOINLINE int sample_linear_batch(K *k, WritePage *cache_page, WritePage *result_page,
+    uint64_t hdr, uint64_t cache, uint64_t result, float frame)
+{
+    const uint32_t cn = 32u * LINEAR_BATCH, rn = 48u * LINEAR_BATCH;
+    const uint32_t need = (1u << 0) | (1u << 16);
+    if ((k->twv & need) != need || k->twc[0] != 0 || k->twc[16] != 3) return 0;
+    uint32_t coff = (uint32_t)cache & 4095u, roff = (uint32_t)result & 4095u;
+    if (coff > 4096u - cn || roff > 4096u - rn ||
+        cache - k->ibase < k->ibytes || (cache + cn - 1) - k->ibase < k->ibytes ||
+        result - k->ibase < k->ibytes || (result + rn - 1) - k->ibase < k->ibytes ||
+        !okf(frame) || ovl(cache, cn, result, rn)) return 0;
+    uint32_t hn = 56u * (LINEAR_BATCH - 1) + 39u;
+    if (ovl(hdr + 8, hn, cache, cn) || ovl(hdr + 8, hn, result, rn)) return 0;
+    const uint8_t *headers = resident_span(k, hdr + 8, hn);
+    if (!headers) return 0;
+    for (uint32_t j = 0; j < LINEAR_BATCH; j++) if (headers[56u * j + 38] != 1) return 0;
+    uint8_t *cs = write_page(k, cache_page, cache);
+    if (!cs) return -1;
+
+    uint32_t offsets[LINEAR_BATCH];
+    __m128 lane[4];
+    for (uint32_t j = 0; j < LINEAR_BATCH; j++) {
+        uint64_t curves = ld64(headers + 56u * j);
+        if (ovl(curves, 48, cache, cn) | ovl(curves, 48, result, rn)) return 0;
+        const uint8_t *cv = resident_span(k, curves, 48);
+        if (!cv) return 0;
+        uint32_t fk = ld32(cv + 0x10), off = ld32(cv + 0x14);
+        /* f32 frames, f32 linear values, and the first search table half. */
+        if ((fk & 0xffff44ffu) != 0x00024010u || off > 44) return 0;
+        const uint8_t *rs = cs + coff + 32u * j;
+        float start = ldf(cv + 0x18), end = ldf(cv + 0x1c), f1o = ldf(rs + 4);
+        if (frame > end || frame < start || f1o > frame || rs[0x1c] == 1 ||
+            !linear_bounded(_mm_setr_ps(start, end, f1o, frame))) return 0;
+        uint64_t fa = ld64(cv), ka = ld64(cv + 8);
+        if (ovl(fa, 12, cache, cn) | ovl(fa, 12, result, rn) |
+            ovl(ka, 8, cache, cn) | ovl(ka, 8, result, rn)) return 0;
+        const uint8_t *F = resident_span(k, fa, 8);
+        if (!F) return 0;
+        float f0 = ldf(F), f1 = ldf(F + 4);
+        if (!(f0 <= frame && frame < f1) ||
+            !linear_bounded(_mm_castsi128_ps(_mm_loadl_epi64((const __m128i *)(const void *)F)))) return 0;
+        /* In these bounds the estimate is in [0,2]. Even an estimate rounded
+           to 2 uses the last key, on the same page as the pair read here. */
+        const uint8_t *KP = resident_span(k, ka, 8);
+        if (!KP) return 0;
+        __m128 keys = _mm_castsi128_ps(_mm_loadl_epi64((const __m128i *)(const void *)KP));
+        if (!linear_bounded(keys)) return 0;
+        lane[j] = _mm_movelh_ps(_mm_castsi128_ps(_mm_loadl_epi64((const __m128i *)(const void *)F)), keys);
+        offsets[j] = off;
+    }
+#if LINEAR_BATCH == 2
+    lane[2] = lane[3] = _mm_setr_ps(0.0f, 1.0f, 0.0f, 0.0f);
+#endif
+    _MM_TRANSPOSE4_PS(lane[0], lane[1], lane[2], lane[3]);
+    __m128 f0 = lane[0], f1 = lane[1], g = lane[2], k1 = lane[3];
+    __m128 d = _mm_sub_ps(_mm_set1_ps(frame), f0), den = _mm_sub_ps(f1, f0);
+    __m128 q = _mm_div_ps(_mm_add_ps(d, d), den);
+    if ((_mm_movemask_ps(_mm_cmplt_ps(q, _mm_set1_ps(2.0f))) & ((1 << LINEAR_BATCH) - 1)) != (1 << LINEAR_BATCH) - 1)
+        return 0;
+    __m128 h = _mm_sub_ps(k1, g), hd = _mm_mul_ps(h, d), q2 = _mm_div_ps(hd, den);
+    __m128 vals = _mm_add_ps(_mm_add_ps(g, q2), _mm_setzero_ps());
+    uint8_t *out = write_page(k, result_page, result);
+    if (!out) return -1;
+    uint64_t *cbm = (uint64_t *)(void *)(cs + 4096), *rbm = (uint64_t *)(void *)(out + 4096);
+    _MM_TRANSPOSE4_PS(f0, f1, g, h);
+    __m128 records[4] = { f0, f1, g, h };
+    float value[4];
+    _mm_storeu_ps(value, vals);
+    for (uint32_t j = 0; j < LINEAR_BATCH; j++) {
+        uint32_t c = coff + j * 32u, r = roff + j * 48u;
+        __m128 x = records[j];  /* f0, f1, g, h */
+        uint32_t b0 = (uint32_t)_mm_cvtsi128_si32(_mm_castps_si128(x));
+        uint32_t b1 = (uint32_t)_mm_extract_epi32(_mm_castps_si128(x), 1);
+        linear_store(cs + c, cbm + (c >> 6), c, out + r, rbm, r, offsets[j], b0, b1, 0,
+                     _mm_cvtss_f32(_mm_shuffle_ps(x, x, 2)), _mm_cvtss_f32(_mm_shuffle_ps(x, x, 3)), value[j]);
+    }
+    return 1;
+}
+
 #undef CK
 #define CK(x) (bad |= !okf(x))
 #endif /* FUSED */
@@ -1016,16 +1201,36 @@ static int sample(K *k, uint64_t C)
     if (k->why) return 0;
     if (fn != lib->sample_cached) return fail(k, ANIM_PASS_CALLBACK);
     if (n > MAX_BONES) return fail(k, ANIM_PASS_ROOM);
+    /* Every binding word is read. A view in one page can serve the entire walk. */
+    const uint8_t *words = NULL;
+    if (n && span(k, bind, 4u * n, &words) < 0) return 0;
     if (usedc >= 1 && usedc <= cap) {
         uint64_t coff = 0;
+#if FUSED
+        WritePage cache_page = { .number = UINT64_MAX }, result_page = { .number = UINT64_MAX };
+#endif
         for (uint32_t i = 0; i < n; i++) {
-            uint32_t b = g32(k, bind + 4ull * i);
+#if FUSED
+            if (words && i + LINEAR_BATCH <= n && k->twv) {
+                uint32_t inhibited = 0;
+                for (uint32_t j = 0; j < LINEAR_BATCH; j++) inhibited |= ld32(words + 4u * (i + j));
+                if (!(inhibited & 0x40000000u)) {
+                    int batch = sample_linear_batch(k, &cache_page, &result_page, hdrs + 56ull * i,
+                        cache + 32ull * coff, results + 48ull * i, bf(cb));
+                    if (batch < 0) return 0;
+                    if (batch > 0) { coff += LINEAR_BATCH; i += LINEAR_BATCH - 1; continue; }
+                }
+            }
+#endif
+            uint32_t b = words ? ld32(words + 4u * i) : g32(k, bind + 4ull * i);
             uint64_t hdr = hdrs + 56ull * i;
             uint32_t ncv = g8(k, hdr + 46);
             if (k->why) return 0;
             if (!(b & 0x40000000u) && ncv) {
 #if FUSED
-                if (!eval_bone(k, hdr, ncv, cache + 32ull * coff, results + 48ull * i, bf(cb))) return 0;
+                uint64_t ca = cache + 32ull * coff, ra = results + 48ull * i;
+                int hot = ncv == 1 ? sample_linear_bone(k, &cache_page, &result_page, hdr, ca, ra, bf(cb)) : 0;
+                if (hot < 0 || (hot == 0 && !eval_bone_general(k, hdr, ncv, ca, ra, bf(cb)))) return 0;
 #else
                 return fail(k, ANIM_PASS_BUILD);
 #endif
@@ -1036,7 +1241,7 @@ static int sample(K *k, uint64_t C)
             !reg(k, RK_RES, results, 48ull * n) || !reg(k, RK_BIND, bind, 4ull * n)) return 0;
     } else {
         for (uint32_t i = 0; i < n; i++) {
-            uint32_t b = g32(k, bind + 4ull * i);
+            uint32_t b = words ? ld32(words + 4u * i) : g32(k, bind + 4ull * i);
             if (k->why) return 0;
             if (!(b & 0x40000000u)) return fail(k, ANIM_PASS_CALLBACK);
         }
@@ -1064,7 +1269,7 @@ static NOINLINE const uint8_t *res_cross(K *k, uint64_t ra, uint8_t *tmp, int an
     }
     return tmp;
 }
-static inline const uint8_t *res_get(K *k, uint64_t ra, uint8_t *tmp, int angles_only)
+static inline __attribute__((always_inline)) const uint8_t *res_get(K *k, uint64_t ra, uint8_t *tmp, int angles_only)
 {
     uint32_t off = (uint32_t)ra & 4095u;
     if (LIKELY(off <= 4096u - 48u)) return rd(k, ra, 48, tmp);
@@ -1072,7 +1277,7 @@ static inline const uint8_t *res_get(K *k, uint64_t ra, uint8_t *tmp, int angles
 }
 
 /* Appendix B, 4.1: the three rows from a quaternion (lane 3 of each row is +0) */
-static inline void rows_quat_v(const uint8_t *res, __m128 *rw, Vc *c)
+static inline __attribute__((always_inline)) void rows_quat_v(const uint8_t *res, __m128 *rw, Vc *c)
 {
     __m128 v = _mm_loadu_ps((const float *)(const void *)(res + 0x20));
     __m128 xyz = _mm_and_ps(v, M012);
@@ -1102,7 +1307,7 @@ static inline void rows_quat_v(const uint8_t *res, __m128 *rw, Vc *c)
 #if FUSED
 /* Appendix B, 4.2 and 4.3: the three rows from three angles, one angle a lane (lane 3 an angle of zero). The ten
    coefficients are checked by the caller when it loads them. */
-static inline void rows_angles_v(const uint8_t *res, const float *SC, const float *CC, __m128 *rw, __m128 *okp)
+static inline __attribute__((always_inline)) void rows_angles_v(const uint8_t *res, const float *SC, const float *CC, __m128 *rw, __m128 *okp)
 {
     __m128 ok = *okp;
     const __m128 sgn = _mm_set1_ps(-0.0f), one = _mm_set1_ps(1.0f);
@@ -1150,7 +1355,7 @@ static inline void rows_angles_v(const uint8_t *res, const float *SC, const floa
 
 /* the two blend rows from three angles through the sine table (Appendix B, 2.2 and 2.3); tp: the table in place when
    all of it is, else each entry is read where it lies */
-static inline int blend_rows_euler_v(K *k, const uint8_t *res, uint64_t table, const uint8_t *tp, __m128 *Up, __m128 *Vp, __m128 *okp)
+static inline __attribute__((always_inline)) int blend_rows_euler_v(K *k, const uint8_t *res, uint64_t table, const uint8_t *tp, __m128 *Up, __m128 *Vp, __m128 *okp)
 {
     __m128 ok = *okp;
     __m128 a = _mm_and_ps(_mm_loadu_ps((const float *)(const void *)(res + 0x20)), M012);
@@ -1195,7 +1400,7 @@ static inline int blend_rows_euler_v(K *k, const uint8_t *res, uint64_t table, c
 }
 
 /* Appendix B, 2.4, for a weight that is acceptable and not zero: the weighted result added into the private record */
-static inline void blend_tail_v(uint8_t *rec, const uint8_t *res, __m128 U, __m128 V, __m256 wv, float w, Vc8 *c, int *badp)
+static inline __attribute__((always_inline)) void blend_tail_v(uint8_t *rec, const uint8_t *res, __m128 U, __m128 V, __m256 wv, float w, Vc8 *c, int *badp)
 {
     const __m256i z = _mm256_setzero_si256(), am = _mm256_set1_epi32(0x7fffffff), m1 = _mm256_set1_epi32(-1);
     const __m256 m = _mm256_castsi256_ps(_mm256_setr_epi32(-1, -1, -1, 0, -1, -1, -1, 0));
@@ -1255,7 +1460,7 @@ static void blend_tail(uint8_t *rec, const uint8_t *res, const float *U, const f
 #endif
 
 /* Appendix B, 3: the two blend rows from a quaternion (lane 3 of each is +0) */
-static inline void blend_rows_quat_v(const uint8_t *res, __m128 *Up, __m128 *Vp, Vc *c)
+static inline __attribute__((always_inline)) void blend_rows_quat_v(const uint8_t *res, __m128 *Up, __m128 *Vp, Vc *c)
 {
     __m128 v = _mm_loadu_ps((const float *)(const void *)(res + 0x20)), dv = _mm_add_ps(v, v);
     __m128i uv = vabs(v), ux = _mm_castps_si128(_mm_and_ps(_mm_castsi128_ps(uv), M012));
@@ -1302,6 +1507,9 @@ static int scatter(K *k, uint64_t C, uint64_t obj)
     uint64_t out = g64(k, skel + 24);
     if (k->why) return 0;
     if (n > MAX_BONES) return fail(k, ANIM_PASS_ROOM);
+    /* Every binding word is read. A view in one page can serve the entire walk. */
+    const uint8_t *words = NULL;
+    if (n && span(k, bind, 4u * n, &words) < 0) return 0;
     int have_coef = 0, bad = 0;
     float SC[5], CC[5];
     uint32_t top = 0;
@@ -1309,8 +1517,12 @@ static int scatter(K *k, uint64_t C, uint64_t obj)
     Vc vc;
     vc_init(&vc);
     for (uint32_t i = 0; i < n; i++) {
-        uint32_t b = g32(k, bind + 4ull * i);
-        if (k->why) return 0;
+        uint32_t b;
+        if (LIKELY(words != NULL)) b = ld32(words + 4u * i);
+        else {
+            b = g32(k, bind + 4ull * i);
+            if (k->why) return 0;
+        }
         uint32_t idx = b & 0x7fffu;
         if ((b >> 31) || idx == 0x7fffu) continue;
         if (ident != lib->rotation_rows) return fail(k, ANIM_PASS_CALLBACK);
@@ -1423,6 +1635,9 @@ static int add_clip(K *k, uint64_t L, uint32_t bc)
     else if (fn == lib->blend_quaternions) quat = 1;
     else return fail(k, ANIM_PASS_MODE);
     if (n > MAX_BONES) return fail(k, ANIM_PASS_ROOM);
+    /* Every binding word is read. A view in one page can serve the entire walk. */
+    const uint8_t *words = NULL;
+    if (n && span(k, bind, 4u * n, &words) < 0) return 0;
     if (!reg(k, RK_RES, results, 48ull * n) || !reg(k, RK_BIND, bind, 4ull * n)) return 0;
     int bad = !okf(w);
     __m128 ok = ALL4;
@@ -1437,8 +1652,12 @@ static int add_clip(K *k, uint64_t L, uint32_t bc)
     vc8.mx = _mm256_setzero_si256(); vc8.lo = vc8.pl = _mm256_set1_epi32(-1);
 #endif
     for (uint32_t i = 0; i < n; i++) {
-        uint32_t b = g32(k, bind + 4ull * i);
-        if (k->why) return 0;
+        uint32_t b;
+        if (LIKELY(words != NULL)) b = ld32(words + 4u * i);
+        else {
+            b = g32(k, bind + 4ull * i);
+            if (k->why) return 0;
+        }
         uint32_t idx = b & 0x7fffu;
         if ((b >> 31) || idx == 0x7fffu) continue;
         if (idx >= bc) return fail(k, ANIM_PASS_ALIAS);

@@ -164,8 +164,8 @@ comparison counts as unchecked. The game continues with its own result.
 
 On an answered call each view lies on pages the routine reads or writes or inside the loaded image. The
 Unicorn proof checks the pages viewed and the bytes published, including stores of unchanged values.
-The pass kernel was written from the public kit by a fresh Claude Fable 5.2 session and passed
-`run/gates/animpass-widen-fable-1`. See the [spec and provenance](../../../docs/dev/reference/native-animation/README.md#the-model-pass).
+The pass kernel was written from the public kit by a fresh Claude Fable 5.2 session, then made faster by a speed pass
+(a Codex GPT-6.2 Sol session that saw only the public kit files and that kernel); each version passed the exact gate. See the [spec and provenance](../../../docs/dev/reference/native-animation/README.md#the-model-pass).
 
 ## Main parts
 

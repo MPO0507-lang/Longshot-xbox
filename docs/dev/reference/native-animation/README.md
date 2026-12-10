@@ -310,8 +310,11 @@ requires translated execution. The crate README describes admission, the read an
 
 A separate session wrote the behavioural kit and amended it on 2026-12-08 to define the primary part.
 A fresh Claude Fable 5.2 session saw only the public kit files and the gate's results and wrote the kernel
-from that specification. The crate uses the gated file byte for byte and links its own curve, rotation and
-bone kernels. The gate is `run/gates/animpass-widen-fable-1`. The public [spec](pass/SPEC.md),
+from that specification. A Codex GPT-6.2 Sol session, which saw only the same public files and that kernel,
+then made it faster (about 30 % on freshly sampled models, 14 % on cached ones); both versions passed the exact gate:
+the game's own routine in Unicorn, four seeds of 20,000 cases, FZ off and on, data at 64 GB and just below 2^39, both
+build levels, 0 mismatches. The crate uses the gated file byte for byte and links its own curve, rotation and
+bone kernels. The public [spec](pass/SPEC.md),
 [interface](pass/INTERFACE.md) and [kernel brief](pass/BRIEF.md) describe its contract.
 
 ### What was proven
