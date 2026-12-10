@@ -55,26 +55,54 @@ pub fn texture(b: &[u8], max_side: u32) -> Result<(bntx::Info, Vec<u8>), DecodeE
     if i.width == 0 || i.height == 0 || i.width > max_side || i.height > max_side {
         return Err(DecodeError::Side { width: i.width, height: i.height, max: max_side });
     }
+    // (the level's own block height: lowered to its rows where the header's is taller, as NVN and the GPU lower every
+    // level's, the first's too, and as the writer lays it out)
+    let level = bntx::layout(i.format, i.width, i.height, 1, i.bh_log2).ok_or(DecodeError::NotPlain)?.levels[0];
+    let out = pixels(b, &i, level, i.width, i.height)?;
+    Ok((i, out))
+}
+
+/// The BNTX's first texture at the first of its levels with no side over `max_side` (one of its own mips, the size it
+/// was made, not a shrunk copy): its pixels (RGBA8, rows top first), pixels across and down. `Side` when even its last
+/// level is over.
+pub fn texture_fit(b: &[u8], max_side: u32) -> Result<(Vec<u8>, u32, u32), DecodeError> {
+    // (as `texture`: a view of 1 alone is plain 2D)
+    let i = bntx::header(b).filter(|i| i.view == 1 && i.depth <= 1 && i.layers <= 1).ok_or(DecodeError::NotPlain)?;
+    if i.width == 0 || i.height == 0 {
+        return Err(DecodeError::NotPlain);
+    }
+    let levels = i.levels.clamp(1, bntx::MAX_LEVELS as u32);
+    let layout = bntx::layout(i.format, i.width, i.height, levels, i.bh_log2).ok_or(DecodeError::NotPlain)?;
+    // (the levels one after another from the first, each as its own block height lays it out: the file's own size
+    //  says whether it holds them all; one that does not is read at its first level alone)
+    let levels = if layout.total <= i.size { levels } else { 1 };
+    for l in 0..levels {
+        let (w, h) = ((i.width >> l).max(1), (i.height >> l).max(1));
+        if w <= max_side && h <= max_side {
+            let out = pixels(b, &i, layout.levels[l as usize], w, h)?;
+            return Ok((out, w, h));
+        }
+    }
+    Err(DecodeError::Side { width: i.width, height: i.height, max: max_side })
+}
+
+/// One level's pixels, `width` x `height`, decoded from where the layout puts it.
+fn pixels(b: &[u8], i: &bntx::Info, level: bntx::Level, width: u32, height: u32) -> Result<Vec<u8>, DecodeError> {
     let channels = i.format >> 8;
     let known = matches!(channels, 0x0B | 0x1A | 0x1C | 0x20 | 0x2D..=0x3A) && matches!(i.format & 0xFF, 1 | 6);
     let block = bntx::format_block(i.format).filter(|_| known);
     let (bw, bh, bytes) = block.ok_or(DecodeError::Format { format: i.format })?;
-    // (the level's own block height: lowered to its rows where the header's is taller, as NVN and the GPU lower every
-    // level's, the first's too, and as the writer lays it out)
-    let level = bntx::layout(i.format, i.width, i.height, 1, i.bh_log2).ok_or(DecodeError::NotPlain)?.levels[0];
     // (the level within the data the BRTI declares, so nothing after it is read as pixels, and that within the file)
-    let end = i
-        .data
-        .checked_add(level.size)
-        .filter(|e| level.size <= i.size && *e <= b.len() as u64)
-        .ok_or(DecodeError::PastEnd)?;
-    let tiled = &b[i.data as usize..end as usize];
-    let (cols, rows) = (i.width.div_ceil(bw), i.height.div_ceil(bh));
+    let start = i.data.checked_add(level.offset).ok_or(DecodeError::PastEnd)?;
+    let within = level.offset.checked_add(level.size).is_some_and(|n| n <= i.size);
+    let end = start.checked_add(level.size).filter(|e| within && *e <= b.len() as u64).ok_or(DecodeError::PastEnd)?;
+    let tiled = &b[start as usize..end as usize];
+    let (cols, rows) = (width.div_ceil(bw), height.div_ceil(bh));
     let linear = bntx::unswizzle(tiled, cols, rows, bytes, level.bh).ok_or(DecodeError::NotPlain)?;
     if channels == 0x0B {
-        return Ok((i, linear));
+        return Ok(linear);
     }
-    let mut out = vec![0u8; i.width as usize * i.height as usize * 4];
+    let mut out = vec![0u8; width as usize * height as usize * 4];
     let mut px = vec![[0u8; 4]; (bw * bh) as usize];
     let srgb = i.format & 0xFF == 6;
     for (k, raw) in linear.chunks_exact(bytes as usize).enumerate() {
@@ -94,13 +122,13 @@ pub fn texture(b: &[u8], max_side: u32) -> Result<(bntx::Info, Vec<u8>), DecodeE
         let (x0, y0) = (k as u32 % cols * bw, k as u32 / cols * bh);
         for (n, p) in px.iter().enumerate() {
             let (x, y) = (x0 + n as u32 % bw, y0 + n as u32 / bw);
-            if x < i.width && y < i.height {
-                let at = (y as usize * i.width as usize + x as usize) * 4;
+            if x < width && y < height {
+                let at = (y as usize * width as usize + x as usize) * 4;
                 out[at..at + 4].copy_from_slice(p);
             }
         }
     }
-    Ok((i, out))
+    Ok(out)
 }
 
 fn u16_at(b: &[u8], at: usize) -> u32 {

@@ -1,5 +1,7 @@
 //! `longshot/gfx`'s `model`: a mod's glTF models, read off the game's thread for the world layer to draw
-//! (`gfx.world.model`, [`super::gfx`]; the spec's 10.1).
+//! (`gfx.world.model`, [`super::gfx`]; the spec's 10.1). And `gameModel`: one of the game's own models (by an actor's
+//! name, through its ModelInfo, or a model's), read from the player's RomFS by [`content::assets::game_model::read`]
+//! into the same form, held in memory only.
 //!
 //! `model(path)` checks the path (as `longshot/files` does), makes the mod a [`Model`](crate::bindings::HandleType)
 //! handle at once and hands the read to the models' reader thread: the file and the files it names (its `.bin`,
@@ -17,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use content::assets::gltf;
+use content::assets::{game_model, gltf};
 use game_sites::MainThread;
 
 use crate::bindings::{HandleType, ModelApi, ModelInfo, Vec3, resolve};
@@ -76,13 +78,84 @@ struct Slot {
     live: LiveKey,
 }
 
+/// What a read reads: a model of the mod's folder, or one of the game's by its name.
+enum Source {
+    File { root: PathBuf, rel: String },
+    Game { name: String },
+}
+
 struct Job {
     owner: ModId,
-    root: PathBuf,
-    rel: String,
+    source: Source,
     handle: Handle,
     read: Outcome,
     promise: Promise,
+}
+
+/// The bytes a game model's file may have at most, decoded.
+const GAME_FILE_BYTES: usize = 256 << 20;
+/// A game texture's bytes at most, decoded.
+const GAME_TEXTURE_BYTES: usize = 64 << 20;
+
+/// Whether a name is one `gameModel` takes: an actor's or a model's (letters, digits, `_`, `-`, one `.` at most).
+fn game_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-' || c == b'.')
+        && name.matches('.').count() <= 1
+        && !name.starts_with('.')
+        && !name.ends_with('.')
+}
+
+/// The game's model file of a name, as `content.modelOf` resolves it: an actor's (its ModelInfo, through its
+/// ActorParam's `$parent` chain), else `<project>` (`<project>.<project>`) or `<project>.<fmdb>`.
+fn game_model_file(name: &str) -> Result<String, ApiError> {
+    let read = |rel: &str| host_sys::romfs::case(rel).and_then(|s| host_sys::romfs::read_zs(&s, GAME_FILE_BYTES));
+    let exists = |rel: &str| host_sys::romfs::case(rel).is_some();
+    let (project, fmdb) = if !name.contains('.')
+        && let Some(pack) = read(&format!("Pack/Actor/{name}.pack.zs"))
+    {
+        let (doc, _) = content::pack::component(&pack, name, "ModelInfo")
+            .map_err(|e| ApiError::argument(format!("the game's {name} has no model ({e})")))?;
+        let get = |k: &str| {
+            doc.root.as_ref().and_then(|r| r.get(k)).and_then(content::byml::Node::text).filter(|s| !s.is_empty())
+        };
+        let (Some(project), Some(fmdb)) = (get("ModelProjectName"), get("FmdbName")) else {
+            return Err(ApiError::argument(format!("the game's {name} has no model (its ModelInfo names none)")));
+        };
+        (project.to_owned(), fmdb.to_owned())
+    } else {
+        let (p, f) = name.split_once('.').unwrap_or((name, name));
+        (p.to_owned(), f.to_owned())
+    };
+    let rel = format!("Model/{project}.{fmdb}.bfres.zs");
+    if exists(&rel) {
+        return Ok(rel);
+    }
+    if exists(&format!("Model/{project}.{fmdb}.bfres.mc")) {
+        return Err(ApiError::argument(format!(
+            "the game's model {project}.{fmdb} is stored in a form this does not read (.bfres.mc)"
+        )));
+    }
+    Err(ApiError::new(
+        ErrorClass::NotFound,
+        format!("the game has no actor {name} and no model Model/{project}.{fmdb}.bfres.zs"),
+    ))
+}
+
+/// A game model read whole: the model and what was left out, or why it could not be.
+fn read_game(name: &str) -> Result<(gltf::Model, String, Vec<String>), ApiError> {
+    let rel = game_model_file(name)?;
+    let data = host_sys::romfs::case(&rel)
+        .and_then(|s| host_sys::romfs::read_zs(&s, GAME_FILE_BYTES))
+        .ok_or_else(|| ApiError::new(ErrorClass::NotFound, format!("{rel} could not be read")))?;
+    let mut textures = |tex: &str| {
+        host_sys::romfs::case(&format!("Tex/{tex}.bntx.zs"))
+            .and_then(|s| host_sys::romfs::read_zs(&s, GAME_TEXTURE_BYTES))
+    };
+    let limits = game_model::Limits { bytes: MODELS_BYTES, ..game_model::Limits::default() };
+    let r = game_model::read(&data, &mut textures, &limits).map_err(|e| ApiError::argument(format!("{rel}: {e}")))?;
+    Ok((r.model, rel, r.notes))
 }
 
 /// The models' state: the handles, the reader thread's queue (made at the first read), the mods' charges.
@@ -119,25 +192,33 @@ fn run(disk: &dyn Disk, ledger: &Ledger, j: Job) {
         let _ = j.read.set(None);
         j.promise.reject(e);
     };
-    let limits = gltf::Limits::default();
-    let data = match disk.read_inside(&j.root, &j.rel, limits.file_bytes) {
-        Ok(d) => d,
-        Err(e) => {
-            let class = if matches!(e, DiskError::Missing) { ErrorClass::NotFound } else { ErrorClass::Argument };
-            let why = format!("longshot/gfx model(): {}: {e}", j.rel);
-            return fail(j, ApiError::new(class, why));
+    let got: Result<(gltf::Model, String, Vec<String>, &'static str), ApiError> = match &j.source {
+        Source::File { root, rel } => {
+            let limits = gltf::Limits::default();
+            match disk.read_inside(root, rel, limits.file_bytes) {
+                Err(e) => {
+                    let class =
+                        if matches!(e, DiskError::Missing) { ErrorClass::NotFound } else { ErrorClass::Argument };
+                    Err(ApiError::new(class, format!("longshot/gfx model(): {rel}: {e}")))
+                }
+                Ok(data) => {
+                    let mut external = |uri: &str, left: usize| -> Result<Vec<u8>, String> {
+                        let r = beside(rel, uri)?;
+                        disk.read_inside(root, &r, left).map_err(|e| e.to_string())
+                    };
+                    gltf::read(&data, &mut external, &limits)
+                        .map(|m| (m, rel.clone(), Vec::new(), "model"))
+                        .map_err(|e| ApiError::argument(format!("longshot/gfx model(): {rel}: {e}")))
+                }
+            }
         }
+        Source::Game { name } => read_game(name)
+            .map(|(m, rel, notes)| (m, format!("{name} ({rel})"), notes, "gameModel"))
+            .map_err(|e| ApiError::new(e.class, format!("longshot/gfx gameModel(): {name}: {}", e.message))),
     };
-    let mut external = |uri: &str, left: usize| -> Result<Vec<u8>, String> {
-        let rel = beside(&j.rel, uri)?;
-        disk.read_inside(&j.root, &rel, left).map_err(|e| e.to_string())
-    };
-    let model = match gltf::read(&data, &mut external, &limits) {
-        Ok(m) => m,
-        Err(e) => {
-            let why = format!("longshot/gfx model(): {}: {e}", j.rel);
-            return fail(j, ApiError::argument(why));
-        }
+    let (model, label, notes, api) = match got {
+        Ok(x) => x,
+        Err(e) => return fail(j, e),
     };
     let bytes = model.bytes();
     {
@@ -145,9 +226,9 @@ fn run(disk: &dyn Disk, ledger: &Ledger, j: Job) {
         let h = l.entry(j.owner.clone()).or_default();
         if h.bytes + bytes > MODELS_BYTES {
             let why = format!(
-                "longshot/gfx model(): {}: {bytes} bytes once read, and the mod's models hold {} of the {MODELS_BYTES} \
-                 they may: release one first",
-                j.rel, h.bytes
+                "longshot/gfx {api}(): {label}: {bytes} bytes once read, and the mod's models hold {} of the \
+                 {MODELS_BYTES} they may: release one first",
+                h.bytes
             );
             drop(l);
             return fail(j, ApiError::limit(why));
@@ -157,23 +238,27 @@ fn run(disk: &dyn Disk, ledger: &Ledger, j: Job) {
     let charge = Charge { ledger: Arc::clone(ledger), owner: j.owner.clone(), bytes };
     let id = NEXT_MESH.fetch_add(1, Ordering::Relaxed);
     host_sys::log::info(&format!(
-        "mod runtime: {}: model {}: {} ({} triangles, {} vertices, {} textures, {bytes} bytes{})",
+        "mod runtime: {}: model {}: {} ({} triangles, {} vertices, {} textures, {bytes} bytes{}{})",
         j.owner,
         j.handle.id,
-        j.rel,
+        label,
         model.triangles(),
         model.vertices.len(),
         model.textures.len(),
-        if model.skipped > 0 {
+        if model.skipped > 0 && notes.is_empty() {
             format!("; {} primitives not triangles, left out", model.skipped)
         } else {
             String::new()
-        }
+        },
+        if notes.is_empty() { String::new() } else { format!("; {}", notes.join("; ")) }
     ));
     let mesh = Arc::new(WorldMesh { id, model, charge: Some(charge) });
     // (held before the Promise settles: the script sees the handle only with its model there)
     let _ = j.read.set(Some(mesh));
-    resolve::gfx_model(j.promise, j.handle);
+    match j.source {
+        Source::File { .. } => resolve::gfx_model(j.promise, j.handle),
+        Source::Game { .. } => resolve::gfx_game_model(j.promise, j.handle),
+    }
 }
 
 impl Services {
@@ -211,12 +296,28 @@ impl Services {
 
     /// `gfx.model`: the read handed to the reader thread, the handle made now and settled with the model.
     pub(crate) fn model_load(&self, cx: &CallCx<'_>, path: &str, promise: Promise) -> ApiResult<()> {
-        let main: &MainThread = cx.main()?;
         let rel = super::files::path_ok(path, false)?;
         if !is_model(&rel) {
             return Err(ApiError::argument(format!("{rel:.200}: a model is a glTF file, .glb or .gltf")));
         }
         let root = self.mod_root(cx.mod_id).ok_or_else(|| ApiError::context("the mod has no folder"))?;
+        self.load(cx, Source::File { root, rel: rel.clone() }, rel, promise)
+    }
+
+    /// `gfx.gameModel`: as `gfx.model`, the read one of the game's models.
+    pub(crate) fn game_model_load(&self, cx: &CallCx<'_>, name: &str, promise: Promise) -> ApiResult<()> {
+        if !game_name_ok(name) {
+            return Err(ApiError::argument(format!(
+                "{name:.200}: an actor's or a model's name (letters, digits, _ and -, and one . between a model's \
+                 project and its fmdb)"
+            )));
+        }
+        self.load(cx, Source::Game { name: name.to_owned() }, format!("the game's {name}"), promise)
+    }
+
+    /// A read handed to the reader thread (made at the first), the handle made now and settled with the model.
+    fn load(&self, cx: &CallCx<'_>, source: Source, rel: String, promise: Promise) -> ApiResult<()> {
+        let main: &MainThread = cx.main()?;
         let id = cx.mod_id.clone();
         let read = Outcome::default();
         let h = {
@@ -272,7 +373,7 @@ impl Services {
             }
             m.reader = Some(tx);
         }
-        let job = Job { owner: id, root, rel, handle: h, read, promise };
+        let job = Job { owner: id, source, handle: h, read, promise };
         if let Some(tx) = &m.reader
             && let Err(e) = tx.send(job)
         {
@@ -332,5 +433,42 @@ mod tests {
         let c = Charge { ledger: Arc::clone(&l), owner: id.clone(), bytes: 60 };
         drop(c);
         assert_eq!(lock(&l)[&id].bytes, 40);
+    }
+
+    #[test]
+    fn a_game_models_name_is_an_actors_or_a_models() {
+        for ok in ["Enemy_Octorok", "Octorok", "Land_HrlCity_ShopAnything.Obj_Door_ShopAnything", "A-1"] {
+            assert!(game_name_ok(ok), "{ok}");
+        }
+        for bad in ["", ".", "a.", ".a", "a.b.c", "Model/x", "../x", "a b", "a\\b", &"x".repeat(129)] {
+            assert!(!game_name_ok(bad), "{bad}");
+        }
+    }
+
+    /// A name resolves as `content.modelOf`'s: a model by its project (and fmdb) when the game has its file; none is
+    /// NotFound, and one stored as `.bfres.mc` says so.
+    #[test]
+    fn a_game_models_file_is_found_by_its_name() {
+        host_sys::fake::put_romfs("Model/Octorok.Octorok.bfres.zs", b"not read here");
+        host_sys::fake::put_romfs("Model/Big.Part.bfres.zs", b"not read here");
+        host_sys::fake::put_romfs("Model/Packed.Packed.bfres.mc", b"not read here");
+        assert_eq!(game_model_file("Octorok").unwrap(), "Model/Octorok.Octorok.bfres.zs");
+        assert_eq!(game_model_file("Big.Part").unwrap(), "Model/Big.Part.bfres.zs");
+        assert_eq!(game_model_file("Nothing").unwrap_err().class, ErrorClass::NotFound);
+        let packed = game_model_file("Packed").unwrap_err();
+        assert_eq!(packed.class, ErrorClass::Argument);
+        assert!(packed.message.contains(".bfres.mc"), "{}", packed.message);
+        host_sys::fake::remove_romfs("Model/Octorok.Octorok.bfres.zs");
+        host_sys::fake::remove_romfs("Model/Big.Part.bfres.zs");
+        host_sys::fake::remove_romfs("Model/Packed.Packed.bfres.mc");
+    }
+
+    #[test]
+    fn a_game_file_that_is_no_model_is_refused_saying_why() {
+        host_sys::fake::put_romfs("Model/Junk.Junk.bfres.zs", &[0u8; 0x300]);
+        let e = read_game("Junk").unwrap_err();
+        host_sys::fake::remove_romfs("Model/Junk.Junk.bfres.zs");
+        assert_eq!(e.class, ErrorClass::Argument);
+        assert!(e.message.contains("Model/Junk.Junk.bfres.zs"), "{}", e.message);
     }
 }

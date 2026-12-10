@@ -17,7 +17,8 @@
 //!
 //! The formats: [`bfres`] (models), [`bntx`] (textures) and its [`bc7`] blocks, [`png`] and [`ktx2`] (a mod's
 //! images), [`astc`] and [`decode`] (the game's textures read), [`bwav`] (a mod's sound made one of the game's
-//! streams), [`gltf`] (a mod's own model, drawn by the world layer, not made a game file).
+//! streams), [`gltf`] (a mod's own model, drawn by the world layer, not made a game file), [`game_model`] (a model of
+//! the game's read into the same form, for `gfx.gameModel`).
 
 pub mod astc;
 pub mod bc7;
@@ -25,6 +26,7 @@ pub mod bfres;
 pub mod bntx;
 pub mod bwav;
 pub mod decode;
+pub mod game_model;
 pub mod gltf;
 pub mod ktx2;
 pub mod png;

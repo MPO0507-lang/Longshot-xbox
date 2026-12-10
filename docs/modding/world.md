@@ -103,6 +103,35 @@ What is drawn of the file:
 - A file that requires an extension (`extensionsRequired`: Draco, meshopt, KTX2 textures...) is refused; a primitive
   that is not triangles (points, lines, strips, fans) is left out, and the log says how many.
 
+### The game's own models
+
+`gfx.gameModel(name)` reads one of **the game's** models, as `gfx.model` reads a mod's file, and settles with the same
+`Model`: drawn with `gfx.world.model`, released, counted and charged as a mod's are. It is for a preview of something
+the mod is about to place or spawn (a map editor's piece in front of the camera, a ghost where a chest will go) without
+spawning the actor itself, so nothing of it moves, thinks, collides or is hurt.
+
+```js
+const ghost = await gfx.gameModel("Npc_Kokiri_MC_001");          // an actor: the model its ModelInfo names
+using shown = gfx.world.model(ghost, at, { yaw: 30, color: "#ffffffc0", occlude: "none" });
+const rock = await gfx.gameModel("Octorok");                      // a model by its project (and ".<fmdb>")
+```
+
+The name is an actor's or a model's, as `content.modelOf` takes it: the model file is `Model/<project>.<fmdb>.bfres.zs`.
+Nothing is copied out of the game: it is read from the game's files into memory and held while a handle or a shape
+holds it, as a mod's model is.
+
+What is drawn:
+
+- Each shape's triangles **at rest**, its skeleton's bind pose: a character stands as it was modelled (often arms out).
+  Its animations are not read.
+- The finest **level of detail** within 200,000 triangles; a shape of packed meshlets is left out (the log says how
+  many), and a model of only those is refused with `ArgumentError`, as is one the game keeps as `.bfres.mc`.
+- Each part in its material's **base colour** texture, at the first of its mips no side of which is over 512 pixels,
+  cut at half alpha where it has any; at most 64 textures a model (the rest untextured, grey). The game's own shading,
+  normal maps and other textures are not drawn: it is lit as a mod's model is, by one light from above.
+- The same limits as a mod's models: 64 MB a mod once read, 4 being read at once (`LimitError`). A name the game has no
+  actor or model of is a `NotFoundError`.
+
 ## Style
 
 `WorldStyle`, for lines, boxes and circles; each field may be left out:

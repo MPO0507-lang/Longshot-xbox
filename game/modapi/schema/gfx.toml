@@ -154,3 +154,22 @@ files 64 MB; the mod's models together hold at most 64 MB once read, and 4 load 
 params = [{ name = "path", type = "string", doc = "The model, relative to the mod's folder with `/` between folders: `models/hat.glb`." }]
 returns = { type = "Model", async = true, doc = "The model, read." }
 throws = ["NotFoundError", "LimitError"]
+
+[[function]]
+name = "gameModel"
+since = "0.1"
+permission = "gfx.world"
+contexts = ["mod"]
+doc = """One of the game's own models, read off the game's thread for `gfx.world.model` to draw as it draws a mod's: by \
+an actor's name (`Npc_Kokiri_MC_001`: the model its ModelInfo names) or a model's (`Octorok`, the file \
+`Model/Octorok.Octorok.bfres.zs`, or `<project>.<fmdb>`), as `content.modelOf` takes them. What is drawn is each \
+shape's triangles at rest (its skeleton's bind pose: a character stands as it was modelled, its arms out), at the \
+finest level of detail within 200,000 triangles, each in its material's base colour texture at the first of its mips \
+no side of which is over 512 pixels (alpha cut at a half where it has any), lit as a mod's model is; the game's own \
+shading, the animations and packed-meshlet shapes are not (a model of only those is refused with ArgumentError). \
+Nothing of it is written anywhere: it is held for the mod while a handle or a shape holds it. A name the game has no \
+actor or model of is NotFoundError; the mod's models together hold at most 64 MB once read, and 4 load at once \
+(LimitError)."""
+params = [{ name = "name", type = "string", doc = "An actor's name (`Enemy_Octorok`), or a model's project (and `.<fmdb>`)." }]
+returns = { type = "Model", async = true, doc = "The model, read." }
+throws = ["NotFoundError", "LimitError"]

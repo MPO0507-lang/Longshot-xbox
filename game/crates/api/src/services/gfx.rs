@@ -908,6 +908,10 @@ impl GfxApi for Services {
         self.model_load(cx, path, promise)
     }
 
+    fn game_model(&self, cx: &mut CallCx<'_>, name: &str, promise: Promise) -> ApiResult<()> {
+        self.game_model_load(cx, name, promise)
+    }
+
     fn effect(&self, cx: &mut CallCx<'_>, options: &Json) -> ApiResult<Handle> {
         let main = cx.main()?;
         let o = options.to_value()?;
