@@ -251,10 +251,12 @@ export const ROWS_A_PART = 48;
  *  stays well under its 1 MiB however long a mod's options (a choice's 1,024 of 128 bytes are about 134 KiB). */
 export const OPTION_BYTES_A_PART = 256 * 1024;
 
-/** A row's options' bytes, as a part counts them (each with its quotes and comma). */
+/** A row's options' bytes, as a part counts them: its options' given (each with its quotes and comma), else a choice's
+ *  `optionCount` at their most (128 bytes each: the tab gives a count, `options()` the labels). */
 function weightOf(x: unknown): number {
-  const o = (x as { readonly options?: unknown }).options;
-  return Array.isArray(o) ? o.reduce((n: number, t) => n + utf8Bytes(String(t)) + 3, 0) : 0;
+  const r = x as { readonly options?: unknown; readonly optionCount?: unknown };
+  const given = Array.isArray(r.options) ? r.options.reduce((n: number, t) => n + utf8Bytes(String(t)) + 3, 0) : 0;
+  return Math.max(given, typeof r.optionCount === "number" ? r.optionCount * 131 : 0);
 }
 
 /** Where each part of `items` starts: a new part after ROWS_A_PART rows, or before a row that would take its options'

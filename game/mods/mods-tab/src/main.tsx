@@ -336,6 +336,9 @@ function Parted<T>({ cx, items, row }: { cx: Cx; items: readonly T[]; row: (item
 /** A mod's setting as its input: a toggle, a choice, a slider, a number or a text (a color's too), a keybind. */
 function SettingInput({ cx, modId, s }: { cx: Cx; modId: string; s: ModsHostSetting }) {
   const set = (value: unknown) => edit("setting", { id: modId, key: s.id, value });
+  // (a choice's labels read for its row alone, while it is shown: the tab holds none of them)
+  const options = useHost(() => s.type === "choice" ? host.options(modId, s.id) : [],
+    [host.stateChanged, host.profileChanged], [modId, s.id, s.type]) ?? [];
   // (Delete on it: its default)
   const props = { label: s.label, ...focusOf(cx, `@setting:${s.id}`, join(s.help ?? "")),
     disabled: !s.editable || !cx.writable,
@@ -346,7 +349,7 @@ function SettingInput({ cx, modId, s }: { cx: Cx; modId: string; s: ModsHostSett
     case "choice":
       return (
         <Field label={s.label}>
-          <Choice {...props} options={s.options} value={typeof s.value === "number" ? s.value : 0}
+          <Choice {...props} options={options} value={typeof s.value === "number" ? s.value : 0}
             onChange={set} />
         </Field>
       );

@@ -102,11 +102,24 @@ pub fn setting_json(r: &SettingRow) -> J {
     };
     // (a secret's value never leaves: the page shows it empty)
     let value = if secret { J::String(String::new()) } else { value };
+    // (a choice's labels are not in the tab: `options()` reads them for the page shown)
+    let count = options.len();
     json!({
-        "id": s.id, "label": s.label, "help": s.help, "type": ty, "options": options, "min": min, "max": max,
+        "id": s.id, "label": s.label, "help": s.help, "type": ty, "options": [], "optionCount": count, "min": min,
+        "max": max,
         "step": step, "unit": unit, "maxLength": max_length, "secret": secret, "value": value,
         "isDefault": r.is_default, "editable": r.editable,
     })
+}
+
+/// The options of choice `setting` of the mod of row `id` in `snap` (`options()`), `None` for none.
+fn choice_options(snap: &TabSnapshot, id: &str, setting: &str) -> Option<Vec<String>> {
+    let page = snap.rows.iter().find(|m| m.id == id)?.page.as_ref()?;
+    let row = page.settings.iter().chain(page.debug_key.as_ref()).find(|r| r.spec.id == setting)?;
+    match &row.spec.kind {
+        SettingType::Choice { options } => Some(options.clone()),
+        _ => None,
+    }
 }
 
 fn permission_json(p: &PermissionRow) -> J {
@@ -497,6 +510,15 @@ impl ModsHostApi for Services {
 
     fn tab(&self, _cx: &mut CallCx<'_>) -> ApiResult<Json> {
         self.mods_tab_json()
+    }
+
+    fn options(&self, _cx: &mut CallCx<'_>, id: &str, setting: &str) -> ApiResult<Json> {
+        let options = self
+            .mods_tab_host()
+            .map(|h| h.snapshot(host_sys::settings_link::menu_open()))
+            .and_then(|snap| choice_options(&snap, id, setting))
+            .unwrap_or_default();
+        Json::tree(J::Array(options.into_iter().map(J::String).collect()))
     }
 
     fn set_mods(&self, _cx: &mut CallCx<'_>, mods: &Json, promise: Promise) -> ApiResult<()> {

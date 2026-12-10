@@ -454,9 +454,11 @@ export default {
     await start(game, { mods: [{ id: "local/big", name: "Big", page: { settings } }] });
     await press(game, "local/big");
     const shown = () => keys(game).filter((k) => k.startsWith("@setting:"));
-    assert.deepEqual(shown(), ["@setting:a", "@setting:b"], "two choices' options fill a part");
+    assert.deepEqual(shown(), ["@setting:a"], "a choice of 1,024 options at their most bytes fills a part");
     assert.equal(key(game, "@setting:a").props.options.length, 1024, "every option, not the first 64");
+    assert.equal(key(game, "@setting:a").props.options[1023], `a${String(1023).padStart(99, "0")}`,
+      "read with options(): the tab holds none");
     await press(game, "@part-next");
-    assert.deepEqual(shown(), ["@setting:c"]);
+    assert.deepEqual(shown(), ["@setting:b"]);
   },
 };
