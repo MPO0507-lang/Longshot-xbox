@@ -45,6 +45,8 @@ struct Data {
     texts: BTreeMap<String, Archive>,
     components: BTreeMap<String, BTreeMap<String, J>>,
     maps: BTreeMap<String, String>,
+    /// Each map's placements, as the test wrote them.
+    placements: BTreeMap<String, Vec<J>>,
     language: Option<String>,
     /// The content stage's texts (its outputs' `patches/texts-<code>-<n>.json`), over the game's.
     staged: BTreeMap<String, Archive>,
@@ -83,6 +85,9 @@ impl FakeReader {
         }
         if let Some(m) = a.get("maps") {
             d.maps = obj_map(m, |f| f.as_str().map(str::to_owned));
+        }
+        if let Some(p) = a.get("placements") {
+            d.placements = obj_map(p, |list| list.as_array().cloned());
         }
         if let Some(l) = a.get("language").and_then(J::as_str) {
             d.language = Some(l.to_owned());
@@ -150,6 +155,39 @@ impl FakeReader {
     }
 }
 
+impl FakeReader {
+    /// A map's placements as the game's reader gives them (`{id, actor, layer, file, position, params}`, `name` when
+    /// given), what the test left out filled in (the dynamic layer, its map file in the map's folder, the origin, no
+    /// params), filtered by actor and by a parameter's key; null for a map the test did not give.
+    fn placements(&self, map: &str, param: Option<&str>, actor: Option<&str>) -> Option<String> {
+        let d = self.lock();
+        let list = d.placements.get(map)?;
+        let folder = d.maps.get(map).map_or_else(|| place_stem(map).to_owned(), Clone::clone);
+        let out: Vec<J> = list
+            .iter()
+            .filter(|p| actor.is_none_or(|a| p["actor"].as_str() == Some(a)))
+            .filter(|p| param.is_none_or(|k| p["params"].get(k).is_some()))
+            .map(|p| {
+                let layer = p["layer"].as_str().unwrap_or("dynamic");
+                let tail = if layer == "static" { "Static" } else { "Dynamic" };
+                let mut o = serde_json::json!({
+                    "id": p["id"],
+                    "actor": p["actor"],
+                    "layer": layer,
+                    "file": format!("Banc/{folder}/{map}_{tail}.bcett.byml.zs"),
+                    "position": if p["position"].is_array() { p["position"].clone() } else { serde_json::json!([0, 0, 0]) },
+                    "params": if p["params"].is_object() { p["params"].clone() } else { serde_json::json!({}) },
+                });
+                if let Some(n) = p.get("name") {
+                    o["name"] = n.clone();
+                }
+                o
+            })
+            .collect();
+        Some(J::Array(out).to_string())
+    }
+}
+
 fn json_text(t: Option<String>) -> Option<String> {
     t.map(|t| J::String(t).to_string())
 }
@@ -185,14 +223,60 @@ impl ContentReader for FakeReader {
             ReadJob::Component { actor, name } => {
                 Ok(self.lock().components.get(actor).and_then(|c| c.get(name)).map(J::to_string))
             }
-            ReadJob::Placements { .. } => Ok(None),
+            ReadJob::Placements { map, param, actor } => Ok(self.placements(map, param.as_deref(), actor.as_deref())),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::place_stem;
+    use super::{FakeReader, place_stem};
+    use api::services::host::{ContentReader, ReadJob};
+    use serde_json::json;
+
+    #[test]
+    fn read_placements_answers_the_maps_the_test_gave_filtered_as_the_game_filters() {
+        let r = FakeReader::default();
+        r.set(&json!({"placements": {"TestVillage_Child": [
+            {"id": "00000000000000a1", "actor": "Npc_Test_Smith", "position": [4, 0, 9]},
+            {"id": "00000000000000b1", "actor": "Obj_Test_Chest", "layer": "static", "params": {"Drop__DropActor": "Item_Heart"}},
+        ]}}));
+        let read = |map: &str, param: Option<&str>, actor: Option<&str>| -> Option<serde_json::Value> {
+            let job =
+                ReadJob::Placements { map: map.into(), param: param.map(Into::into), actor: actor.map(Into::into) };
+            r.read(&job).expect("an answer").map(|t| serde_json::from_str(&t).expect("JSON"))
+        };
+        assert_eq!(
+            read("Elsewhere", None, None),
+            None,
+            "a map the test did not give: null, as the game's for no such map"
+        );
+        let all = read("TestVillage_Child", None, None).expect("the map's placements");
+        assert_eq!(
+            all,
+            json!([
+                {"id": "00000000000000a1", "actor": "Npc_Test_Smith", "layer": "dynamic",
+                 "file": "Banc/TestVillage/TestVillage_Child_Dynamic.bcett.byml.zs", "position": [4, 0, 9], "params": {}},
+                {"id": "00000000000000b1", "actor": "Obj_Test_Chest", "layer": "static",
+                 "file": "Banc/TestVillage/TestVillage_Child_Static.bcett.byml.zs", "position": [0, 0, 0],
+                 "params": {"Drop__DropActor": "Item_Heart"}},
+            ]),
+            "each as the game gives it, what the test left out filled in"
+        );
+        assert_eq!(read("TestVillage_Child", None, Some("Npc_Test_Smith")).expect("one")[0]["id"], "00000000000000a1");
+        assert_eq!(read("TestVillage_Child", Some("Drop__DropActor"), None).expect("one")[0]["id"], "00000000000000b1");
+        assert_eq!(
+            read("TestVillage_Child", None, Some("Npc_Nobody")),
+            Some(json!([])),
+            "the map there, none of that actor"
+        );
+        r.set(&json!({"maps": {"TestVillage_Child": "Village"}}));
+        assert_eq!(
+            read("TestVillage_Child", None, Some("Npc_Test_Smith")).expect("one")[0]["file"],
+            "Banc/Village/TestVillage_Child_Dynamic.bcett.byml.zs",
+            "its folder the test's, when given"
+        );
+    }
 
     #[test]
     fn a_maps_place_label_is_its_name_without_its_tails() {
