@@ -988,7 +988,7 @@ winning over its variable. Every other variable here is a developer's or a test'
 | `RX_A64_RT_O2=0` | The lift's runtime (`gen/rt`) at the lifted units' level instead of `-O2` |
 | `RX_GAME_MODULE=1\|runtime-libc` | (Linux, development) The lifted game linked apart as `game.so` beside the executable, the guest libc's hooks inside it (`1`) or left in the runtime (`runtime-libc`): [the game module's link](builder.md#the-runtime) |
 | `LONGSHOT_FP_NAN_MID=1` | The hot units' float slow paths with a middle path ([the lift](#the-lift-switches), below; off by default since 2026-11-29); `LONGSHOT_FP_NAN_MID_SKIP=<entries>` leaves those functions out of it |
-| `LONGSHOT_FP_NATIVE=0` | Every float add, subtract, multiply, divide, fused multiply-add, square root and comparison keeps its check for a NaN or a subnormal, as before the switch ([the lift](#the-lift-switches), below). On by default (unset, `1` or any word but an off one) |
+| `LONGSHOT_FP_NATIVE=0` | Every float add, subtract, multiply, divide, fused multiply-add and square root keeps its check for a NaN or a subnormal, and every single- or double-precision comparison (its equal, less and greater tests) its check for a subnormal operand, as before the switch ([the lift](#the-lift-switches), below). Not covered, direct either way: a half-precision comparison, a comparison's unordered (NaN) test, and the conversions to an integer a subnormal cannot change. On by default (unset, `1` or any word but an off one) |
 | `LONGSHOT_WATCH_STORES=1` | (development) Every guest store the lift writes tests the write-watch's range, for the control bridge's `watch` ([reverse engineering](reverse-engineering.md#the-write-watch); `dev.py rt --re` sets it). Off (unset, or anything but `1`), the IR and every key are as without it. Never measured |
 | `RX_MARCH=<level>` | The game's CPU level. Default: this PC's CPU (`-march=native`); `cpu_unknown` when clang cannot say what that is. A release's build (its tools' `BUILD_ORIGIN` `release`) on a CPU without x86-64-v3 (as LLVM defines it: AVX, AVX2, BMI1, BMI2, F16C, FMA, LZCNT, MOVBE, XSAVE and v2's) fails with `cpu_too_old`; a build from source (a checkout, `from-source`) on such a CPU is built at native, its third-party code too, without the prebuilt set. A build from source's carried game Rust (`from-source`) compiles the cloth's kernels at `RX_MARCH`'s level, else this PC's x86-64 level (`LONGSHOT_CLOTH_CPU`), fixed when the version folder is made: a later game build at a lower level, or the folder moved to an older PC, keeps them. `RX_MARCH` is not checked |
 | `RX_VK_PGO=gen\|<file>` | The renderer counts branches for a profile, or builds with this one. Default: `assets/profiles/longshot_vk.profdata.xz` ([recording one](../developing.md#record-the-renderers-play-profile)) |
@@ -1045,9 +1045,14 @@ switch, for finding a function by halves; with the middle path off it is not rea
 and in each hot unit's key, with the entries of the list among that unit's functions (a hot unit whose functions are
 all on the list keeps its key without the option): turning it on or off moves the hot units' keys, and a change of the
 list only those of the hot units whose functions it adds or removes; no other unit's key moves.
-Every float add, subtract, multiply, divide, fused multiply-add, square root and comparison is the host's operation
-alone, without its check for a NaN or a subnormal ([floating point](builder.md#floating-point)), and the game threads'
-MXCSR follows FPCR.FZ; `LONGSHOT_FP_NATIVE=0` (or `off`, `no`, `false`, empty) lifts them with their check, as before. The switch is
+Every float add, subtract, multiply, divide, fused multiply-add, square root and single- or double-precision
+comparison is the host's operation alone, without its check for a NaN or a subnormal ([floating
+point](builder.md#floating-point)), and the game threads' MXCSR follows FPCR.FZ; `LONGSHOT_FP_NATIVE=0` (or `off`,
+`no`, `false`, empty) lifts them with their check, as before. A function that writes FPCR keeps its checks with the
+switch on too. The switch does not reach what has no check either way: a half-precision comparison (FZ flushes no
+half), a comparison's unordered test (a flush makes or removes no NaN), and a conversion to an integer whose result a
+subnormal cannot change (towards zero, to nearest, and the unsigned one towards minus infinity: 0 flushed or not); the
+conversions towards plus infinity and the signed one towards minus infinity keep their check either way. The switch is
 in the lift's key and every function's: turning it on or off lifts every unit again. On main (Ryzen 9 3900X, RTX 3080)
 the game's loop is 8 to 9 % shorter in the Market, Hyrule Field and Lake Hylia; the Steam Deck spends 7 to 9 % less CPU
 time a frame (#2235).

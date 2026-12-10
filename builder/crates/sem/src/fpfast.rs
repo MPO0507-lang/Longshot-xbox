@@ -1,7 +1,8 @@
 //! The float operations' fast paths: the host's IEEE operation inline, and the exact semantics (fp.rs) out of line.
 //!
 //! **Why it is exact.** The lifted code runs on x86-64 under the host's default MXCSR: round to nearest, DAZ and FTZ
-//! clear, every exception masked (nothing in the host changes it; host/hos_setjmp.c saves and restores it as it is).
+//! clear, every exception masked (nothing in the host changes it but [`native`]'s hook; host/hos_setjmp.c saves and
+//! restores it, with the flush the guest's FPCR has at the longjmp).
 //! There, an IEEE operation's result is the Arm ARM's for the same operands under this model (fp.rs) except
 //! - where it is a NaN: Arm's NaN is chosen from the operands (or is the default NaN, under DN or for an invalid
 //!   operation), the host's is not; every NaN operand makes a NaN result, so testing the result covers them;
@@ -251,7 +252,7 @@ const MID_KINDS: [Fast; 6] = [
 /// The kinds [`native`] leaves without their check: FPAdd, FPSub, FPMul, FPDiv, FPMulAdd, FPSqrt and the float
 /// comparisons (FPCompare / FCMEQ / FCMGE / FCMGT / FACGE / FACGT / FCMLE / FCMLT), whose fast value is Arm's (but for
 /// a NaN result's encoding, on the operations that return a float) once the host's MXCSR flushes as FPCR.FZ does.
-const NATIVE_KINDS: [Fast; 12] = [
+const NATIVE_KINDS: [Fast; 11] = [
     Fast::Arith(FBinOp::Add),
     Fast::Arith(FBinOp::Sub),
     Fast::Arith(FBinOp::Mul),
@@ -263,7 +264,6 @@ const NATIVE_KINDS: [Fast; 12] = [
     Fast::Compare(FPred::Oge),
     Fast::Compare(FPred::Olt),
     Fast::Compare(FPred::Ole),
-    Fast::Compare(FPred::Uno),
 ];
 
 /// The host function the lifted code calls after each MSR FPCR under [`native`] (host/hos_thread.c): the thread's
@@ -297,12 +297,21 @@ impl std::ops::AddAssign for NativeStats {
 /// their NaN results match the model). The other float operations (min and max, conversions, roundings, FMULX, the
 /// reciprocal steps) keep their check: their values, not only their NaNs, differ on x86; it still sends a subnormal
 /// operand to the exact semantics, and a result FTZ flushes is one FZ flushes too. tests/test_lifter_semantics.py runs
-/// both under the MXCSR this gives (`--fp-native`, and its fixed NaN cases always). Nothing else of `f` changes; the helpers no fast path calls any more are left for the
-/// compiler to drop.
+/// both under the MXCSR this gives (`--fp-native`, and its fixed NaN cases always). Nothing else of `f` changes; the
+/// helpers no fast path calls any more are left for the compiler to drop.
+///
+/// **A function that writes FPCR keeps every check** (it gets the hook alone). To LLVM the host's operation is a pure
+/// function of its operands: of two on the same values, one before an MSR FPCR and one after, it may compute one and
+/// use it for both (the hook's call takes no guest state, so the registers stay the same values across it), though
+/// the flush changed between them. With the check, the flush is the IR's own, read from the FPCR written. The LLVM
+/// writer makes the function that calls the hook noinline, so the call is never in a function whose checks are gone;
+/// across a call of such a function the caller's registers go through the context and are read again, other values.
+/// (The game's whole lift has 7 FPCR writes.)
 pub fn native(f: &mut Function) -> NativeStats {
+    let writes_fpcr = f.blocks().any(|(_, b)| b.insts.iter().any(|&v| matches!(f.inst(v).op, Op::Set(Loc::Fpcr, _))));
     let plain: std::collections::HashSet<HelperId> = f
         .helpers()
-        .filter(|(_, h)| NATIVE_KINDS.iter().any(|k| k.helper_name(&h.params) == h.name))
+        .filter(|(_, h)| !writes_fpcr && NATIVE_KINDS.iter().any(|k| k.helper_name(&h.params) == h.name))
         .map(|(id, _)| id)
         .collect();
     let mut subst: std::collections::HashMap<Value, Value> = std::collections::HashMap::new();
@@ -488,7 +497,6 @@ mod tests {
             Fast::Compare(FPred::Oge),
             Fast::Compare(FPred::Olt),
             Fast::Compare(FPred::Ole),
-            Fast::Compare(FPred::Uno),
         ];
         let names: std::collections::BTreeSet<String> = kinds.iter().map(|k| k.helper_name(&p)).collect();
         assert_eq!(names.len(), kinds.len());
@@ -521,7 +529,7 @@ mod tests {
 
     #[test]
     fn native_drops_the_checks_of_add_sub_mul_div_muladd_and_sqrt_alone_and_hooks_fpcr_writes() {
-        let words = [
+        let mut words = vec![
             0x4e22_d420, // fadd v0.4s, v1.4s, v2.4s
             0x4ea2_d420, // fsub v0.4s, v1.4s, v2.4s
             0x1e22_0820, // fmul s0, s1, s2
@@ -533,12 +541,11 @@ mod tests {
             0x1e22_4820, // fmax s0, s1, s2
             0x4e22_fc20, // frecps v0.4s, v1.4s, v2.4s
             0x1e22_c020, // fcvt d0, s1
-            0xd51b_4400, // msr fpcr, x0
         ];
         let mut f = lowered(&words);
         let stats = native(&mut f);
         f.verify().unwrap();
-        assert_eq!(stats, NativeStats { plain: 7, fpcr_writes: 1 });
+        assert_eq!(stats, NativeStats { plain: 7, fpcr_writes: 0 });
         let insts = f.block(f.start).insts.clone();
         let kept: Vec<String> = insts
             .iter()
@@ -556,17 +563,6 @@ mod tests {
                 "lifter.fp.cvt.f64.f32.i64"
             ]
         );
-        // (the hook right after the write, given the value written)
-        let at = insts.iter().position(|&v| matches!(f.inst(v).op, Op::Set(Loc::Fpcr, _))).expect("the write");
-        let Op::Set(Loc::Fpcr, written) = f.inst(insts[at]).op else { unreachable!() };
-        assert_eq!(
-            f.inst(insts[at + 1]).op,
-            Op::HostCall {
-                callee: mir::Callee::Named(NATIVE_FPCR_HOOK.into()),
-                args: vec![mir::HostArg::Value(written)],
-                ret: None
-            }
-        );
         // (no value of the function names a fast path taken out)
         let gone: Vec<Value> = lowered(&words)
             .blocks()
@@ -578,6 +574,31 @@ mod tests {
                 assert!(!gone.contains(&x), "{v:?} still reads {x:?}, a fast path taken out:\n{f}");
             }
         }
+        // (the same with an FPCR write, and comparisons on both sides of it: every check kept, so that the flush is
+        // the IR's own on each side, and the hook right after the write, given the value written)
+        words.insert(0, 0x1e20_2028); // fcmp s1, #0.0
+        words.push(0xd51b_4400); // msr fpcr, x0
+        words.push(0x1e20_2028); // fcmp s1, #0.0
+        let mut f = lowered(&words);
+        let checks = |f: &Function| {
+            f.block(f.start).insts.iter().filter(|&&v| matches!(f.inst(v).op, Op::Checked { .. })).count()
+        };
+        let before = checks(&f);
+        assert_eq!(before, 11 + 2 * 2);
+        assert_eq!(native(&mut f), NativeStats { plain: 0, fpcr_writes: 1 });
+        f.verify().unwrap();
+        assert_eq!(checks(&f), before);
+        let insts = f.block(f.start).insts.clone();
+        let at = insts.iter().position(|&v| matches!(f.inst(v).op, Op::Set(Loc::Fpcr, _))).expect("the write");
+        let Op::Set(Loc::Fpcr, written) = f.inst(insts[at]).op else { unreachable!() };
+        assert_eq!(
+            f.inst(insts[at + 1]).op,
+            Op::HostCall {
+                callee: mir::Callee::Named(NATIVE_FPCR_HOOK.into()),
+                args: vec![mir::HostArg::Value(written)],
+                ret: None
+            }
+        );
     }
 
     #[test]

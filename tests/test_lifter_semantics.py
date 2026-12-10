@@ -407,8 +407,12 @@ def edge_cases(rng):
             v2 = sum(f32_edges[(k + (b & 3) + 1) % len(f32_edges)] << (32 * k) for k in range(4))
             v1 = (v1 & ~0xFFFFFFFF) | a
             v2 = (v2 & ~0xFFFFFFFF) | b
+            # (FCCMP ... eq and FCCMPE ... ne with Z set and clear: each compares its operands under one, and gives its
+            # immediate flags under the other)
+            for w in (0x1E220425, 0x1E221435):                           # fccmp s1, s2, #5, eq / fccmpe s1, s2, #5, ne
+                for nzcv in (0b0000, 0b0100):
+                    cases.append((w, {"v": {1: v1, 2: v2}, "nzcv": nzcv, "fpcr": fpcr}))
             for w in (0x1E222020, 0x1E202028, 0x1E222030, 0x1E202038,   # fcmp/fcmpe s1, s2 / #0.0
-                      0x1E220425, 0x1E221435,                            # fccmp/fccmpe s1, s2
                       0x4E22E420, 0x6E22E420, 0x6EA2E420,                # fcmeq/fcmge/fcmgt v0.4s
                       0x6E22EC20, 0x6EA2EC20,                            # facge/facgt v0.4s
                       0x4EA0D820, 0x6EA0C820, 0x4EA0C820, 0x6EA0D820, 0x4EA0E820):   # fcmp0 v0.4s

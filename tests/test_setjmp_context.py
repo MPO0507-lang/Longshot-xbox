@@ -6,11 +6,16 @@ slots' depth is refused (its buffer matches no return address, and is the proces
 its pop is safe on any thread after the one that pushed it has ended), never made room for by moving the live slots that
 the frames below still hold.
 
-The slots' code (from `#define DEPTH` to the assembly, and recomp_sj_push to recomp_sj_pop) is production code; only
-the host's lock and log are made up.
+And a longjmp comes back under the flush of the FPCR the guest has then, not the one its setjmp ran under: the guest's
+longjmp restores no FPCR, and a lift made with LONGSHOT_FP_NATIVE leaves its float operations' flush to MXCSR's FTZ and
+DAZ (x86-64 only: the host's setjmp and longjmp are its assembly). Without such a lift the MXCSR is the setjmp's.
+
+The slots' code (from `#define DEPTH` to the assembly, and recomp_sj_push to recomp_sj_pop) is production code, and in
+the longjmp's check the whole file from `#define DEPTH` on; only the host's lock and log are made up.
 """
 import argparse
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import tempfile
@@ -32,7 +37,7 @@ def block(text, marker):
     return text[start:end]
 
 
-FIXTURE = r'''
+HOST = r'''
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <stddef.h>
@@ -42,7 +47,7 @@ FIXTURE = r'''
 #include <string.h>
 
 #define CHECK(test, message) do { if (!(test)) { fprintf(stderr, "%s\n", message); exit(1); } } while (0)
-typedef struct { uint64_t x[32]; } Ctx;
+typedef struct { uint64_t x[32], fpcr; } Ctx;
 typedef pthread_rwlock_t SRWLOCK;
 #define SRWLOCK_INIT PTHREAD_RWLOCK_INITIALIZER
 static __attribute__((unused)) void AcquireSRWLockShared(SRWLOCK *l) { pthread_rwlock_rdlock(l); }
@@ -51,7 +56,53 @@ static __attribute__((unused)) void AcquireSRWLockExclusive(SRWLOCK *l) { pthrea
 static __attribute__((unused)) void ReleaseSRWLockExclusive(SRWLOCK *l) { pthread_rwlock_unlock(l); }
 static int logs;
 static void hos_log(const char *fmt, ...) { (void)fmt; logs++; }
+'''
 
+# The longjmp's check: the guest sets its jump under one FZ, writes the other (FPCR, and MXCSR as the lift's hook does),
+# and longjmps without restoring FPCR.
+LONGJMP_FIXTURE = HOST + r'''
+#include <immintrin.h>
+typedef long LONG;
+static LONG InterlockedIncrement(volatile LONG *n) { return ++*n; }
+volatile int hos_fp_native;
+
+@PRODUCTION@
+
+#define FLUSH 0x8040u   /* (FTZ and DAZ) */
+static void guest_fz(Ctx *c, int fz, int native) {
+    c->fpcr = (uint64_t)fz << 24;
+    if (native) _mm_setcsr(fz ? (_mm_getcsr() | FLUSH) : (_mm_getcsr() & ~FLUSH));
+}
+
+int main(void) {
+    static Ctx c;
+    const unsigned saved = _mm_getcsr();
+    for (int native = 0; native < 2; native++)
+        for (int fz = 0; fz < 2; fz++) {
+            volatile int back = 0;
+            hos_fp_native = native;
+            guest_fz(&c, !fz, native);
+            void **sj = recomp_sj_push(&c, 0x1000, 0, 0, 0);
+            if (recomp_sj_setjmp(sj) == 0) {
+                guest_fz(&c, fz, native);
+                hos_setjmp_return(&c, 0x2000);   /* (no slot's return address: not a longjmp) */
+                hos_setjmp_return(&c, 0x1000);
+                CHECK(0, "a jump to a pushed slot's return address did not longjmp");
+            }
+            back = 1;
+            const unsigned flush = _mm_getcsr() & FLUSH;
+            _mm_setcsr(saved);
+            CHECK(back && recomp_sj_target(sj) == 0x1000, "the longjmp's target");
+            if (native) CHECK(flush == (fz ? FLUSH : 0), "the longjmp came back without the flush of the FPCR the guest has now");
+            else CHECK(flush == 0, "without a native lift, the longjmp came back with a flush");
+            recomp_sj_pop(sj);
+        }
+    CHECK(logs == 4, "each longjmp is logged");
+    return 0;
+}
+'''
+
+FIXTURE = HOST + r'''
 @SLOTS@
 
 @PUSH_POP@
@@ -164,6 +215,26 @@ class SetjmpContextTests(unittest.TestCase):
 
     def test_a_refused_push_is_popped_safely_after_its_thread_ended(self):
         self.run_case("refused")
+
+
+class SetjmpLongjmpTests(unittest.TestCase):
+    def test_a_longjmp_comes_back_under_the_flush_of_the_fpcr_the_guest_has_then(self):
+        if platform.machine().lower() not in ("x86_64", "amd64"):
+            self.skipTest("the host's setjmp and longjmp are x86-64 assembly")
+        compiler = COMPILER or shutil.which("gcc") or shutil.which("clang")
+        if not compiler:
+            self.skipTest("no C compiler")
+        production = (ROOT / "host/hos_setjmp.c").read_text(encoding="utf-8")
+        production = production[production.index("#define DEPTH"):]
+        with tempfile.TemporaryDirectory(prefix="longshot-setjmp-longjmp-") as temporary:
+            source = Path(temporary) / "setjmp_longjmp.c"
+            source.write_text(LONGJMP_FIXTURE.replace("@PRODUCTION@", production), encoding="utf-8")
+            executable = Path(temporary) / "check.exe"
+            result = subprocess.run([compiler, "-x", "c", "-std=c11", "-Wall", "-Wextra", "-Werror", "-pthread",
+                                     str(source), "-o", str(executable)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

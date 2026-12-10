@@ -227,6 +227,10 @@ void recomp_sj_pop(void **buf) {
     if (i >= 0 && i < DEPTH && i < stack->depth) stack->depth = i;
 }
 
+/* (hos_thread.c: set once a lift made with LONGSHOT_FP_NATIVE has written FPCR; from then a game thread's MXCSR has
+   FTZ and DAZ as its FPCR has FZ) */
+extern volatile int hos_fp_native;
+
 /* a64_call_miss's first question: a longjmp to a pushed setjmp owner? (does not return when it is) */
 void hos_setjmp_return(Ctx *c, uint64_t target) {
     SjStack *const stack = target ? stack_of(c, 0) : NULL;
@@ -240,6 +244,16 @@ void hos_setjmp_return(Ctx *c, uint64_t target) {
                     (unsigned long long)c->x[0], stack->depth - 1 - i);
         s->target = target;
         stack->depth = i + 1;
+        /* (the guest's longjmp restores no FPCR: the one it has now stays, so the MXCSR the host's longjmp loads (the
+           buffer's, at 240) gets its flush from that FPCR, not the one the setjmp ran under. Without it a guest that
+           set FZ after its setjmp came back with FTZ and DAZ clear, and the lifted code's float operations, which
+           leave the flush to MXCSR, did not flush) */
+        if (hos_fp_native) {
+            uint32_t mxcsr;
+            memcpy(&mxcsr, (char *)s->buf + 240, sizeof mxcsr);
+            mxcsr = (c->fpcr >> 24 & 1) ? (mxcsr | 0x8040u) : (mxcsr & ~0x8040u);   /* (FTZ bit 15, DAZ bit 6) */
+            memcpy((char *)s->buf + 240, &mxcsr, sizeof mxcsr);
+        }
         recomp_sj_longjmp(s->buf, 1);
     }
 }

@@ -928,6 +928,13 @@ static void restore_mxcsr(unsigned m) {
 
 DECLS
 
+/* (below SSE4.1 LLVM rounds to even through the C library, and Windows' has no such function; nearbyint is it under
+   MXCSR's rounding to nearest, which nothing here changes) */
+float nearbyintf(float);
+double nearbyint(double);
+float roundevenf(float x) { return nearbyintf(x); }
+double roundeven(double x) { return nearbyint(x); }
+
 static int bad = 0;
 
 static void check_one(unsigned idx, const char *name, const Ctx *init, uint64_t fpcr) {
@@ -1096,6 +1103,33 @@ int main(void) {
 }
 "#;
 
+/// The x86-64 levels this CPU runs, lowest first: the baseline always, v2 and v3 where the CPU has every feature LLVM
+/// gives the level (LAHF/SAHF aside, which std does not detect: every CPU with the rest of v2 has it).
+#[cfg(target_arch = "x86_64")]
+fn host_levels() -> Vec<&'static str> {
+    use std::arch::is_x86_feature_detected as has;
+    let v2 = has!("cmpxchg16b") && has!("popcnt") && has!("sse3") && has!("ssse3") && has!("sse4.1") && has!("sse4.2");
+    let v3 = v2
+        && has!("avx")
+        && has!("avx2")
+        && has!("bmi1")
+        && has!("bmi2")
+        && has!("f16c")
+        && has!("fma")
+        && has!("lzcnt")
+        && has!("movbe")
+        && has!("xsave");
+    let mut levels = vec!["x86-64"];
+    levels.extend(v2.then_some("x86-64-v2"));
+    levels.extend(v3.then_some("x86-64-v3"));
+    levels
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn host_levels() -> Vec<&'static str> {
+    Vec::new()
+}
+
 #[test]
 fn fp_native_comparisons_and_to_int_match_exact_under_both_fz() {
     let cases: &[(u32, &str)] = &[
@@ -1204,12 +1238,7 @@ fn fp_native_comparisons_and_to_int_match_exact_under_both_fz() {
     std::fs::write(dir.join("exact.ll"), &ir_exact).unwrap();
     std::fs::write(dir.join("native.ll"), &ir_native).unwrap();
     std::fs::write(dir.join("h.c"), &harness).unwrap();
-    let mut arches = vec!["x86-64-v2"];
-    #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("f16c") {
-        arches.push("x86-64-v3");
-    }
-    for arch in arches {
+    for arch in host_levels() {
         let exe = dir.join(format!("t-{arch}{}", if cfg!(windows) { ".exe" } else { "" }));
         let mut cmd = std::process::Command::new(clang);
         cmd.args(["-O2", &format!("-march={arch}"), "-Wno-override-module"])
@@ -1227,6 +1256,106 @@ fn fp_native_comparisons_and_to_int_match_exact_under_both_fz() {
         assert!(ran.status.success(), "{arch}: {}", String::from_utf8_lossy(&ran.stdout));
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- a native comparison on each side of an MSR FPCR sees the flush of its own side, compiled at -O2 ----
+
+/// The C harness of [`a_comparison_after_an_fpcr_write_is_not_the_one_before_it`]: the hook as the host's
+/// (host/hos_thread.c), and each function run with a positive subnormal in s1, FZ clear, and FZ in x2.
+const FPCR_WRITE_HARNESS: &str = r#"
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <immintrin.h>
+typedef struct {
+    uint64_t x[32], pc;
+    uint8_t nzcv[4];
+    int halted;
+    uint64_t v[32][2];
+    uint64_t tpidr, tpidrro, fpcr, fpsr;
+    uint8_t rest[864 - 816];
+} Ctx;
+uint8_t a64_dirty[4096];
+void a64_fpn_mxcsr(uint64_t fpcr) {
+    unsigned m = _mm_getcsr();
+    _mm_setcsr((fpcr >> 24 & 1) ? (m | 0x8040u) : (m & ~0x8040u));
+}
+void in_block(Ctx *); void f_80000000(Ctx *);
+int main(void) {
+    static void (*const fns[])(Ctx *) = {in_block, f_80000000};
+    static const char *const names[] = {"in one block", "in a function called between them"};
+    const unsigned saved = _mm_getcsr();
+    int bad = 0;
+    for (unsigned k = 0; k < 2; k++) {
+        Ctx c; memset(&c, 0, sizeof c);
+        c.v[1][0] = 1; c.x[2] = 1ULL << 24;
+        a64_fpn_mxcsr(0);
+        fns[k](&c);
+        _mm_setcsr(saved);
+        if (c.x[1] != 1 || c.x[3] != 1 || c.fpcr != 1ULL << 24) {
+            printf("FAIL the write %s: greater before %llu (1), equal after %llu (1)\n", names[k],
+                   (unsigned long long)c.x[1], (unsigned long long)c.x[3]);
+            bad = 1;
+        }
+    }
+    return bad;
+}
+"#;
+
+#[test]
+fn a_comparison_after_an_fpcr_write_is_not_the_one_before_it() {
+    const FCMP_S1_0: u32 = 0x1e20_2028; // fcmp s1, #0.0
+    const CSET_W1_GT: u32 = 0x1a9f_d7e1; // cset w1, gt
+    const CSET_W3_EQ: u32 = 0x1a9f_17e3; // cset w3, eq
+    const MSR_FPCR_X2: u32 = 0xd51b_4402; // msr fpcr, x2
+    assert_eq!(sem::NATIVE_FPCR_HOOK, llvm::FP_ENV_HOOK);
+    let opts = llvm::Options { polls: false, mark_bitmap: false, dirty_pages: 4096, ..llvm::Options::default() };
+    let mut m = llvm::Module::new(opts);
+    // (the write between the two comparisons, in their block: the function keeps its checks)
+    let mut f = straight(&[FCMP_S1_0, CSET_W1_GT, MSR_FPCR_X2, FCMP_S1_0, CSET_W3_EQ], BASE + 0x100).unwrap();
+    f.set_symbol("in_block".to_string());
+    assert_eq!(sem::native(&mut f), sem::NativeStats { plain: 0, fpcr_writes: 1 });
+    passes::simplify(&mut f);
+    f.verify().unwrap();
+    m.add(&f, llvm::Runs::default());
+    // (the write in a function called between them: the caller's checks go, and the callee is not inlined into it)
+    let img = image(&[FCMP_S1_0, CSET_W1_GT, BL_FWD_8 + 2, FCMP_S1_0, CSET_W3_EQ, RET, MSR_FPCR_X2, RET]);
+    let p = plan(&[(BASE, 6), (BASE + 24, 2)]);
+    let program = Program::new(&img, &p, &NONE);
+    for (entry, stats) in [(BASE, (4, 0)), (BASE + 24, (0, 1))] {
+        let mut f = program.lift(entry).unwrap().body;
+        let n = sem::native(&mut f);
+        assert_eq!((n.plain, n.fpcr_writes), stats, "{entry:#x}");
+        passes::simplify(&mut f);
+        f.verify().unwrap();
+        m.add(&f, llvm::Runs::default());
+    }
+    let text = m.finish();
+    let define = |name: &str| text.lines().find(|l| l.starts_with(&format!("define void @{name}("))).unwrap();
+    assert!(define("in_block").contains(" #4"), "the function that calls the hook is noinline:\n{text}");
+    assert!(define("f_80000018").contains(" #4"), "the function that calls the hook is noinline:\n{text}");
+    assert!(!define("f_80000000").contains(" #4"), "{text}");
+    let Some(clang) = clang() else { return };
+    if host_levels().is_empty() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("longshot-builder-fpcr-write-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f.ll"), text).unwrap();
+    std::fs::write(dir.join("h.c"), FPCR_WRITE_HARNESS).unwrap();
+    let exe = dir.join(format!("t{}", if cfg!(windows) { ".exe" } else { "" }));
+    let built = std::process::Command::new(clang)
+        .args(["-O2", "-Wno-override-module"])
+        .arg(dir.join("h.c"))
+        .arg(dir.join("f.ll"))
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let ran = std::process::Command::new(&exe).output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
 }
 
 // ---- the lifter's key covers every crate that shapes the lifted code ----

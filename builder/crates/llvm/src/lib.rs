@@ -466,6 +466,13 @@ fn mangle(ty: Type) -> String {
     }
 }
 
+/// The host function a lift calls after each MSR FPCR where the float fast paths go without their check (sem's
+/// `NATIVE_FPCR_HOOK`, the same name: lift's tests hold them equal): the thread's flush changes in it. A function that
+/// calls it is written noinline. Its own float operations keep their check (sem's `native`), and inlined into a caller
+/// whose checks are gone, the call would stand between that caller's operations, which LLVM takes for pure: one
+/// before the call and one after, of the same values, would be computed once.
+pub const FP_ENV_HOOK: &str = "a64_fpn_mxcsr";
+
 /// The mask of `llvm.is.fpclass`'s classes that are subnormal (negative and positive).
 const FPCLASS_SUBNORMAL: u32 = 0x10 | 0x80;
 
@@ -711,13 +718,13 @@ impl<'m, 'f> FnWriter<'m, 'f> {
 
     fn write(mut self) -> String {
         let name = self.f.name();
-        // (made for hot-cold splitting, a setjmp owner noinline: split_cold)
-        let setjmp = self.m.split.is_some()
-            && self
-                .f
-                .blocks()
-                .any(|(_, b)| b.insts.iter().any(|&v| matches!(self.f.inst(v).op, Op::SetjmpCall { .. })));
-        let attrs = match (self.runs.cold, setjmp) {
+        // (made for hot-cold splitting, a setjmp owner noinline: split_cold; and one that calls FP_ENV_HOOK always)
+        let has = |want: &dyn Fn(&Op) -> bool| {
+            self.f.blocks().any(|(_, b)| b.insts.iter().any(|&v| want(&self.f.inst(v).op)))
+        };
+        let noinline = self.m.split.is_some() && has(&|op| matches!(op, Op::SetjmpCall { .. }))
+            || has(&|op| matches!(op, Op::HostCall { callee: Callee::Named(n), .. } if n == FP_ENV_HOOK));
+        let attrs = match (self.runs.cold, noinline) {
             (true, false) => "#1",
             (true, true) => "#1 #4",
             (false, false) => "#0",
