@@ -1,0 +1,18 @@
+# A campaign of the tests' (test/moved.test.ts): characters the game placed, taken where they stand (made-up names and
+# hashes): one moved, one place of his game day moved and his walked path made anew; another only named. Nothing else
+# of the game's may change.
+id = "test/fixture-moved"
+name = "Fixture: taken characters moved"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-npcs >= 0.1.0"]
+
+[campaign]
+title = "Fixture: taken characters moved"
+
+[game]
+builds = ["*"]

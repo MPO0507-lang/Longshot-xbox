@@ -1,7 +1,7 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
  "$id": "https://longshot.magicbean.dev/schemas/campaign/npc.schema.json",
- "title": "flame.npc/3",
+ "title": "flame.npc/4",
  "description": "A character of the campaign: its look, its day across the maps, its talk; or a character the game placed, taken where it stands (takes): what its file states is changed, the rest stays the game's. game/mods/campaign-npcs/docs/npc.md",
  "type": "object",
  "required": [
@@ -19,8 +19,8 @@
   },
   "format": {
    "type": "string",
-   "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?npc/[123]$",
-   "description": "The structure and its version, a prefix before it or not: \"npc/3\", the toolbox's \"flame.npc/3\", or the campaign's own prefix (its data/campaign/campaign.json). A version 2 file reads the same"
+   "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?npc/[1234]$",
+   "description": "The structure and its version, a prefix before it or not: \"npc/4\", the toolbox's \"flame.npc/4\", or the campaign's own prefix (its data/campaign/campaign.json). A version 2 or 3 file reads the same"
   },
   "id": {
    "type": "string",
@@ -68,6 +68,78 @@
   "day": {
    "type": "array",
    "description": "Its day, in the order of the hours. A taken character's: left out, the game's own day stays; given, its whole day is ours (1 to 10 actions in its map)"
+  },
+  "place": {
+   "type": "object",
+   "required": [
+    "go"
+   ],
+   "additionalProperties": false,
+   "description": "A taken character's: its placement moved (and turned); its day stays. game/mods/campaign-npcs/docs/npc.md, Its placement, its places, its path",
+   "properties": {
+    "go": {
+     "$ref": "#/$defs/point"
+    },
+    "face": {
+     "type": "number",
+     "minimum": -360,
+     "maximum": 360,
+     "description": "Degrees about y; left out, the game's way"
+    }
+   }
+  },
+  "changes": {
+   "type": "array",
+   "minItems": 1,
+   "maxItems": 10,
+   "description": "A taken character's finer changes of its game day (not with day): a place moved (anchor), its walked path made anew (rail, one)",
+   "items": {
+    "oneOf": [
+     {
+      "type": "object",
+      "required": [
+       "anchor",
+       "go"
+      ],
+      "additionalProperties": false,
+      "properties": {
+       "anchor": {
+        "type": "string",
+        "pattern": "^(0x)?[0-9a-fA-F]{16}$",
+        "description": "The placement id of one of its places (an AnchorAction placement it links to)"
+       },
+       "go": {
+        "$ref": "#/$defs/point"
+       },
+       "face": {
+        "type": "number",
+        "minimum": -360,
+        "maximum": 360
+       }
+      }
+     },
+     {
+      "type": "object",
+      "required": [
+       "rail"
+      ],
+      "additionalProperties": false,
+      "properties": {
+       "rail": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 64,
+        "items": {
+         "$ref": "#/$defs/point"
+        }
+       },
+       "closed": {
+        "type": "boolean"
+       }
+      }
+     }
+    ]
+   }
   },
   "talk": {
    "type": "object",
@@ -706,6 +778,37 @@
       "$ref": "#/$defs/takenAction"
      }
     }
+   }
+  }
+ ],
+ "allOf": [
+  {
+   "if": {
+    "anyOf": [
+     {
+      "required": [
+       "place"
+      ]
+     },
+     {
+      "required": [
+       "changes"
+      ]
+     }
+    ]
+   },
+   "then": {
+    "required": [
+     "takes"
+    ]
+   }
+  },
+  {
+   "not": {
+    "required": [
+     "changes",
+     "day"
+    ]
    }
   }
  ]

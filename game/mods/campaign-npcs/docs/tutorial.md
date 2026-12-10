@@ -39,7 +39,7 @@ Make the folder `data/npcs/tutorial-npc/` and in it `npc.json`:
 
 ```json
 {
-  "format": "flame.npc/3",
+  "format": "flame.npc/4",
   "id": "tutorial-npc",
   "name": { "en": "Tamsin", "fr": "Tamsin" },
   "look": "Npc_Hylia_003_Child",
@@ -160,11 +160,16 @@ write a file that **takes** it, and only what the file states changes ([npc.md](
      out of git, and `mod check` refuses the folder while it is there): copy what you need, then delete it.
 2. Save it as `data/npcs/<id>/npc.json`. As it is, it changes nothing: run the game and the character is the game's.
 3. Add a `name` (its name in the talk box), or a `day` (its whole day: every action in its map, no `map` needed),
-   or a `dialog.json` beside it (its words, with the dialogs mod). Each changes that part only.
+   or a `dialog.json` beside it (its words, with the dialogs mod). Each changes that part only. A dialog trigger with
+   `"when": { "shown": "<item>" }` answers that item shown to it, in place of the game's own show for that character
+   ([dialog.md](../../campaign-dialogs/docs/dialog.md), `shown`); a dialog without one leaves its show the game's. A `place`
+   (`{ "go": [x, y, z], "face": 90 }`) moves where the game places it, keeping its day; `changes` moves one place of
+   its game day (`anchor`, the place's placement id) or gives it a new path to walk (`rail`)
+   ([npc.md](npc.md#its-placement-its-places-its-path)).
 
 ```json
 {
-  "format": "flame.npc/3",
+  "format": "flame.npc/4",
   "id": "tutorial-boss",
   "takes": { "actor": "Npc_Hylia_012_Child", "map": "KakarikoVillage", "placement": "<its placement id>" },
   "age": "child",

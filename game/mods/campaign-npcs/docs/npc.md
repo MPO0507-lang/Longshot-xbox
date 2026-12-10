@@ -1,4 +1,4 @@
-# NPC (`flame.npc/3`)
+# NPC (`flame.npc/4`)
 
 A character of the campaign: its look (the game character whose body it has), its name, its day across the maps, and
 what talking to it does. Or a character the game placed, **taken** where it stands: only what its file states is
@@ -11,7 +11,7 @@ map names written `Like_This` are the game's own.
 
 ```json
 {
-  "format": "flame.npc/3",
+  "format": "flame.npc/4",
   "id": "smith",
   "name": { "en": "Brann the Smith", "fr": "Brann le forgeron" },
   "look": "Npc_Hylia_031_Child",
@@ -33,7 +33,7 @@ map names written `Like_This` are the game's own.
 
 | Field | Type | | What |
 |---|---|---|---|
-| `format` | `"flame.npc/3"` | required | The structure and its version (a version-2 file reads the same) |
+| `format` | `"flame.npc/4"` | required | The structure and its version (a version-2 or 3 file reads the same) |
 | `id` | id, at most 20 | required | The NPC's id (shops' `keeper` and minigames' `host` name it) |
 | `name` | text | required (a taken character: optional) | Its name |
 | `takes` | `{ actor, map, placement }` | one of `look`, `takes` | A character the game placed, taken where it stands: [below](#a-character-of-the-games-takes) |
@@ -91,7 +91,7 @@ schedule of one character in one map holds); a day goes through at most 4 maps.
 
 ```json
 {
-  "format": "flame.npc/3",
+  "format": "flame.npc/4",
   "id": "carpenter-boss",
   "takes": { "actor": "Npc_Hylia_012_Child", "map": "KakarikoVillage", "placement": "0123456789abcdef" },
   "age": "child",
@@ -117,6 +117,8 @@ that cast it by its name still find it, and so does every mod (a quest step's `n
 | `age` | required | `"child"` or `"adult"`: the map's file it is placed in |
 | `name` | optional | Its name in the talk box: the game's own label of it (`ActorMsg/Npc.msbt`, `<actor>_Name`) replaced. Left out, the game's own name stays (and the campaign's other pages, a quest log, show its actor's name: give one there) |
 | `day` | optional | Its **whole** day, in every state of the story: 1 to 10 actions in its map (one path, at most 9 places), as a day in a map of the game's; an action's `map` left out (or its `takes.map`). Left out, the game's own day stays |
+| `place` | optional | Where the game places it, moved: `{ "go": [x, y, z], "face": 90 }` (the map's units; `face` degrees about y, left out: the game's way). Its day stays: it walks from there ([below](#its-placement-its-places-its-path)) |
+| `changes` | optional, not with `day` | Finer parts of its **game** day, 1 to 10: a place it goes to moved (`{ "anchor": "<its place's placement id>", "go": [x, y, z], "face": 90 }`), the path it walks made anew (`{ "rail": [[x, y, z], ...], "closed": true }`, one) ([below](#its-placement-its-places-its-path)) |
 | `talk`, `voice`, `reacts` | optional | As for any NPC: they act on the game's actor, found by its name near Link |
 | its words | a `dialog.json` beside it | Its talk replaced whole, in every state of the story: the dialogs mod's ([dialog](../../campaign-dialogs/docs/dialog.md)), which gives it with or without this mod; the talk starts with the character turning to Link (the dialog's `"turn": false`: it keeps facing its work). No dialog: the game's own talk stays |
 
@@ -129,6 +131,44 @@ it, or it asks his place in a flow shared with others) is left, said in his sche
 Give it a dialog and our talk answers everywhere. On a Longshot without the copy, Longshot refuses the day by name
 (`keepTalk`, and with it this mod's whole content) where his talk would not answer; on one without
 `content.schedule.keepTalk` either, a day with no dialog of ours is refused by name.
+
+### Its placement, its places, its path
+
+The game's day of a character says **when** it goes **where**: at each hour, to a place (an `AnchorAction<n>`
+placement its placement is linked to) or along its rail. The places and the rail are placements and a rail of the
+map's static file, shared by every state of the story, so each can be changed alone, the game's hours kept:
+
+```json
+{
+  "format": "flame.npc/4",
+  "id": "the-miller",
+  "takes": { "actor": "Npc_Hylia_020_Adult", "map": "KakarikoVillage", "placement": "<its placement id>" },
+  "age": "adult",
+  "place": { "go": [10, 0, -4], "face": 180 },
+  "changes": [
+    { "anchor": "<the placement id of one of its places>", "go": [14, 1, -2] },
+    { "rail": [[10, 0, -4], [16, 0, -4], [16, 0, 2]], "closed": true }
+  ]
+}
+```
+
+(The actor and ids are examples: read your own with the debug page's Take this one, or `Longshot.exe mod catalog
+--maps <map>`, which lists each placement with its links: a character's places are the `AnchorAction<n>` placements
+it links to.)
+
+- `place` moves (and turns) the character's own placement: where it stands at the map's load before its day sends it
+  on, and where a `Free` day leaves it.
+- An `anchor` change moves one of its places: wherever its game day sends it there, at the game's own hours, in every
+  state of the story. An anchor two characters share moves for both.
+- A `rail` change gives its placement a new path to walk (a `content.path`, its points 2 to 64, a closed one 3 or
+  more): the game day's walks follow it, at the game's hours.
+- All three are a placement patch of the map's static file (Longshot's `content.patch`; the NPCs mod holds it). Only
+  the placements stated change: a moved placement's baked collision follows it. An id the file does not have is left
+  out by Longshot and said in its log; nothing else of the map changes.
+- With a `day` of yours, the day has its own places and path: `changes` is refused then (change that day instead);
+  `place` still applies.
+- Not yet: one **span** of its day (`at`, `until`: the game's rows kept around ours; refused by name), and a
+  character the game places in the map's **dynamic** file (5 of the game's 403: the patch is of the static one).
 
 Refused by name, whatever else is there:
 
@@ -233,9 +273,9 @@ with `presentNow` (`game/campaign-lib/src/npcs/present.ts`): in a campaign map a
 
 ## Not yet
 
-- **A taken character**: one span of its day only (the game's rows kept around ours), one of its places moved, its
-  placement moved, its body changed, a day of ours only while a flag holds, `when.shown` on it: the override's later
-  grains. A day through several maps.
+- **A taken character**: one span of its day only (the game's rows kept around ours: `changes` with `at` and
+  `until`, Longshot's merged schedule), its body changed, a day of ours only while a flag holds: the override's later
+  grains. A day through several maps. A character placed in its map's dynamic file moved (`place`, `changes`).
 - **Which of a taken character's own lines a new place says**: Longshot copies those of the first place of his game
   day (its `content.schedule.copyTalk`); naming another of his places for it is not in Longshot yet. A talk Longshot
   cannot copy is left silent there, said in the schedule patch's description, not refused (give the character a dialog).
@@ -272,6 +312,9 @@ with `presentNow` (`game/campaign-lib/src/npcs/present.ts`): in a campaign map a
   at its top. The reader is the reference; the schema says the same for the fields it can.
 
 ## Versions
+
+- **4** (2026-12-10): a taken character's `place` (its placement moved) and `changes` (a place of its game day moved,
+  its walked path made anew). Migration: none: a version-3 file reads as it is.
 
 - **3** (2026-12-10): `takes`, a character of the game's taken where it stands (`look` is then not given, `name` and
   `day` optional). Migration: none: a version-2 file reads as it is (a `look` NPC).

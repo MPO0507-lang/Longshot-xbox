@@ -52,7 +52,8 @@ const copies = declareNpcs(npcs, talks, shows);
 const binds = inGame(MODS.dialogs) && has("content.changeActor.talk");
 const taken = declareTaken(npcs, (id) => binds && id in talks);
 const tookDay = Object.values(taken).filter((t) => t.day).length;
+const movedIn = Object.values(taken).filter((t) => t.placements).length;
 log.info(
   `npcs: ${npcs.length} NPCs, ${Object.values(copies).reduce((n, m) => n + Object.keys(m).length, 0)} copies placed, ${Object.keys(talks).length} talking through their dialogs, ${Object.keys(shows).length} answering an item shown` +
-    (Object.keys(taken).length ? `; ${Object.keys(taken).length} of the game's own taken (${tookDay} with a day of ours)` : ""),
+    (Object.keys(taken).length ? `; ${Object.keys(taken).length} of the game's own taken (${tookDay} with a day of ours${movedIn ? `, ${movedIn} with placements changed` : ""})` : ""),
 );

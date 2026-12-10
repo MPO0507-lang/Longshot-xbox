@@ -23,6 +23,17 @@ export declare const showRow: (npc: string) => string;
  *  (`Npc_Hylia_Soldier_003`), who wants Zelda's Letter (its ShowItemType the letter's: a campaign item shown is built
  *  on Item_ZeldaLetter, a still item: the Wake-Up Cucco's actor moves its model with the cucco's own animations). */
 export declare const SHOW_DONOR = "Npc_Hylia_Soldier_003";
+/** What an NPC that answers an item shown is given (content's `gameParams`): the donor's ShowItemReplaceEventParam, its
+ *  event the NPC's show row (`showRow`). A new character's copies get it from the NPCs mod; a character of the game's
+ *  taken (`takes`) from the dialogs mod, with its talk: its own show, the game's, is replaced. */
+export declare const showParams: (npc: string) => {
+    ShowItemReplaceEventParam: {
+        from: string;
+        set: {
+            [path: string]: string;
+        };
+    };
+};
 /** The game's variant actors that share one schedule file (their `AIScheduleParam`): a day or a talk set on one is set
  *  on every one of them, so one NPC takes them. Seen in the game's files of Kokiri Forest and Kakariko (2026-12-10):
  *  the shop keeper and his `_ShortStock`, Saria and her `_OcarinaHolder`, the Kokiri 011 and his `_NoThroughGround`.

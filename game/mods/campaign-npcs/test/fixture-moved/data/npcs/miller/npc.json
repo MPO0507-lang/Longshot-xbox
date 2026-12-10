@@ -1,0 +1,12 @@
+{
+  "format": "npc/4",
+  "x-fixture": "Made up for the tests: a character the game placed, moved by the mill and turned, the second place of his game day moved, his game day's walk made a new loop. His day, name and talk stay the game's.",
+  "id": "miller",
+  "takes": { "actor": "Npc_Test_Miller", "map": "TestVillage", "placement": "00a1b2c3d4e5f609" },
+  "age": "adult",
+  "place": { "go": [10, 0, -4], "face": 180 },
+  "changes": [
+    { "anchor": "0x00000000000000c2", "go": [14, 1, -2] },
+    { "rail": [[10, 0, -4], [16, 0, -4], [16, 0, 2]], "closed": true }
+  ]
+}

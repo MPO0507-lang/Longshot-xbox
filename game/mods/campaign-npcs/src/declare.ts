@@ -6,8 +6,8 @@
 // in the game (the maps' places, set by content.ts before this runs).
 
 import { has } from "longshot";
-import { actor, path, place, schedule, text } from "longshot/content";
-import type { ContentSchedule, ContentScheduleAction } from "longshot/content";
+import { actor, patch, path, place, schedule, text } from "longshot/content";
+import type { ContentPatchPlacementOp, ContentSchedule, ContentScheduleAction } from "longshot/content";
 
 import { campaignMap, mapGameName } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/names.js";
 import { placed, turnOf, walkPathOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js";
@@ -124,8 +124,32 @@ export const COPY_TALK = "content.schedule.copyTalk";
 const NAMES = "ActorMsg/Npc.msbt";
 export const nameLabel = (actor: string): string => `${actor}_Name`;
 
+/** A taken character's placements changed, as one placement patch of its map's static file (where the game places its
+ *  characters and their places and rails): its own placement moved and turned (`place`), a place of its game day moved
+ *  (`changes`' `anchor`), its placement made to follow a new rail (`changes`' `rail`: `rail` is that path's id, made by
+ *  the caller). Null when its file states none of these. */
+export function takenPlacements(npc: Npc, rail: string | null): { target: string; description: string; placements: ContentPatchPlacementOp[] } | null {
+  const t = npc.takes;
+  if (!t) return null;
+  const ops: ContentPatchPlacementOp[] = [];
+  const move = (hash: string, m: { go: Point; face?: number }): void => {
+    ops.push({ op: "set", hash: `0x${hash}`, path: "Translate", value: [...m.go] });
+    if (m.face !== undefined) ops.push({ op: "set", hash: `0x${hash}`, path: "Rotate", value: [0, (m.face * Math.PI) / 180, 0] });
+  };
+  if (npc.place) move(t.placement, npc.place);
+  for (const c of npc.changes ?? []) {
+    if ("anchor" in c) move(c.anchor, c);
+    else if (rail !== null) ops.push({ op: "set", hash: `0x${t.placement}`, rail });
+  }
+  if (!ops.length) return null;
+  const age = npc.age === "child" ? "Child" : "Adult";
+  return { target: `Banc/${t.map}/${t.map}_${age}_Static.bcett.byml.zs`, description: `the campaign's NPC ${npc.id}: ${t.actor}'s placements in ${t.map}`, placements: ops };
+}
+
 /** The characters the game placed, taken where they stand: what each one's file states is changed and nothing else of
- *  it. No actor and no placement is made. Its name, when given: the game's own label of it. Its day, when given: the
+ *  it. No actor and no placement is made. Its name, when given: the game's own label of it. Its placement moved
+ *  (`place`), a place of its game day moved and its walked path made anew (`changes`): a placement patch of its map's
+ *  static file (`takenPlacements`). Its day, when given: the
  *  game's schedule of its actor at its placement, the whole day (in every state of the story). Its talk is its
  *  dialog's, bound by the mod that makes the talks (the dialogs mod); `talked` says which of them have one bound in
  *  this game. A day with no talk of ours keeps the character's own talk: Longshot copies it to the places and the walk
@@ -133,15 +157,20 @@ export const nameLabel = (actor: string): string => `${actor}_Name`;
  *  day, naming the places, where the game's talk would not answer; on a Longshot that cannot keep it either, the day
  *  is refused here.
  *  Gives the taken characters declared, by NPC: `{ name, day }`, what was changed. */
-export function declareTaken(npcs: readonly Npc[], talked: (npc: string) => boolean = () => false): { [npc: string]: { name: boolean; day: boolean } } {
-  const made: { [npc: string]: { name: boolean; day: boolean } } = {};
+export function declareTaken(npcs: readonly Npc[], talked: (npc: string) => boolean = () => false): { [npc: string]: { name: boolean; day: boolean; placements: number } } {
+  const made: { [npc: string]: { name: boolean; day: boolean; placements: number } } = {};
   for (const npc of npcs) {
     const t = npc.takes;
     if (!t) continue;
     const file = `data/npcs/${npc.id}/npc.json`;
     const day = !ownDay(npc);
-    made[npc.id] = { name: !!npc.renamed, day };
     if (npc.renamed) text({ file: NAMES, label: nameLabel(t.actor), text: npc.name });
+    // (its placement, its game day's places, its game day's path: a placement patch, only what its file states)
+    const walked = npc.changes?.find((c) => "rail" in c);
+    const railed = walked && "rail" in walked ? path({ id: `${taken(npc.id)}Rail`, map: t.map, age: npc.age, points: walked.rail, closed: walked.closed }) : null;
+    const moved = takenPlacements(npc, railed);
+    if (moved) patch(moved);
+    made[npc.id] = { name: !!npc.renamed, day, placements: moved?.placements.length ?? 0 };
     if (!day) continue;
     const keep = !talked(npc.id);
     // (its own talk copied where its game day has no words: nothing to refuse, so no keepTalk, which would take the

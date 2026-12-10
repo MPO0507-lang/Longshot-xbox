@@ -1,7 +1,7 @@
 # Mapmaking toolbox: NPCs
 
 `system/campaign-npcs`, one of Longshot's Mapmaking toolbox system mods: the campaign's NPCs (`data/npcs/<id>/npc.json`,
-format `flame.npc/3`: game/mods/campaign-npcs/docs/npc.md), and the characters the game placed that a file takes (`takes`). It is anchored at the campaign's `data/` (`anchor = "data"`), so another
+format `flame.npc/4`: game/mods/campaign-npcs/docs/npc.md), and the characters the game placed that a file takes (`takes`). It is anchored at the campaign's `data/` (`anchor = "data"`), so another
 campaign can carry it over its own `data/npcs`.
 
 **New here?** [docs/tutorial.md](docs/tutorial.md): an NPC of your own, from nothing to talking to it in the game (its look, its file, placed with the debug page, its words, a walk to a second place).
@@ -9,7 +9,7 @@ campaign can carry it over its own `data/npcs`.
 | | |
 |---|---|
 | content (`src/content.ts`, `src/declare.ts`) | each NPC a copy of its look (the game's plain `Npc_Hylia_001_Adult` with the look's body) in every map of its day; in a game map placed and scheduled there (the game walks it); each with a dialog talking through its dialog's talk (`talkRow`: the row the campaign's dialogs make) |
-| content, taken characters (`src/declare.ts` `declareTaken`) | a character the game placed, taken where it stands (`takes`): no copy, no placement; its name (`text` on its game label) and its whole day (`path`, `schedule` at its placement; its own talk copied to the day by Longshot, or `keepTalk` on a Longshot without the copy) when its file gives them, nothing else. Its talk is bound by the dialogs mod |
+| content, taken characters (`src/declare.ts` `declareTaken`) | a character the game placed, taken where it stands (`takes`): no copy, no placement; its name (`text` on its game label) and its whole day (`path`, `schedule` at its placement; its own talk copied to the day by Longshot, or `keepTalk` on a Longshot without the copy) when its file gives them; its placement moved (`place`), a place of its game day moved and its walked path made anew (`changes`): one placement patch of the map's static file (`takenPlacements`, `content.patch`); nothing else. Its talk is bound by the dialogs mod |
 | runtime (`src/runtime.ts`) | a copy the game keeps by a schedule (in a game map, or a plain day in a campaign map) taken away while its NPC's day has it in another map |
 | `src/present.ts` | in the campaign's own maps, each copy spawned at its place by the hour (once the playthrough is at the start's beginning), turned to its facing, its pose held; made again when the game takes it away |
 | `src/walks.ts` | a copy walked between its places, round its path, out of the map: the game's path over the navmesh, a drawn path, a straight line |

@@ -19,7 +19,7 @@ runtime = "js"
 anchor = "data"
 content = "src/content.ts"
 entry = "src/main.tsx"
-permissions = ["actors.animate", "actors.read", "actors.remove", "actors.spawn", "actors.write", "audio", "content.add", "content.read", "state.read", "state.write", "storage", "ui.settings", "ui.window"]
+permissions = ["actors.animate", "actors.read", "actors.remove", "actors.spawn", "actors.write", "audio", "content.add", "content.patch", "content.read", "state.read", "state.write", "storage", "ui.settings", "ui.window"]
 exports = ["here"]
 dependencies = ["? system/campaign-flags >= 0.1.0", "? system/campaign-items >= 0.1.0", "? system/campaign-maps >= 0.1.0", "? system/campaign-minigames >= 0.1.0", "? system/campaign-start >= 0.1.0"]
 multiplayer = "all"
