@@ -2701,3 +2701,83 @@ update.on(() => {
     let r = run_dir(&s, None);
     assert_eq!(status_of(&r, "asked, then sent").status, Status::Passed, "{r:#?}");
 }
+
+/// System mods written beside this test's program (`system_mods/<name>`), where the fake game finds a build's own:
+/// each its name, its manifest (JSON, without its `id` and `system`) and its files. Taken away when dropped.
+struct BuildsOwn(Vec<PathBuf>);
+
+impl BuildsOwn {
+    fn new(mods: &[(&str, &str, &[(&str, &str)])]) -> Self {
+        let systems = std::env::current_exe().unwrap().parent().unwrap().join("system_mods");
+        let mut dirs = Vec::new();
+        for (name, manifest, files) in mods {
+            let dir = systems.join(name);
+            let _ = std::fs::remove_dir_all(&dir);
+            let text = crate::testing::toml_of(&format!(
+                r#"{{ "id": "system/{name}", "name": "{name}", "version": "1.0.0", "api": "0.1", "runtime": "js",
+  "system": {{ "enabled": "with-mods", "required": false }}, {manifest} }}"#
+            ));
+            api::manifest::parse_toml(text.as_bytes(), api::manifest::Reader::System)
+                .unwrap_or_else(|e| panic!("system/{name}: {e}"));
+            for (file, text) in files.iter().copied().chain([("mod.toml", text.as_str())]) {
+                std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+                std::fs::write(dir.join(file), text).unwrap();
+            }
+            dirs.push(dir);
+        }
+        Self(dirs)
+    }
+
+    fn dir(&self, k: usize) -> &Path {
+        &self.0[k]
+    }
+}
+
+impl Drop for BuildsOwn {
+    fn drop(&mut self) {
+        for d in &self.0 {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+}
+
+fn all_pass(r: &Run, count: usize) {
+    for t in &r.tests {
+        assert_eq!(t.status, Status::Passed, "{}: {}", t.name, t.message);
+    }
+    assert_eq!(r.tests.len(), count);
+}
+
+/// The system mods run beside a tested system mod are the ones it depends on, never itself: one of them that names it
+/// back (an optional dependency) does not bring the build's own copy of it, started a second time beside the tested one.
+#[test]
+fn a_tested_system_mod_is_not_run_beside_itself() {
+    let own = BuildsOwn::new(&[
+        (
+            "zz-loop-tested",
+            r#""entry": "src/main.js", "permissions": [], "dependencies": ["system/zz-loop-other"]"#,
+            &[
+                ("src/main.js", "import log from \"longshot/log\";\nlog.info(\"tested started\");"),
+                (
+                    "test/t.test.js",
+                    r#"export default {
+  "started once, and not among the system mods beside it": async (game, assert) => {
+    await game.frames(3);
+    assert.deepEqual(game.logs.map((l) => l.text), ["tested started"]);
+    assert.deepEqual(game.systemMod("zz-loop-other").logs.map((l) => l.text), ["other started"]);
+    assert.throws(() => game.systemMod("zz-loop-tested"), /names no system\/zz-loop-tested/);
+    assert.deepEqual(game.faults, []);
+  },
+};"#,
+                ),
+            ],
+        ),
+        (
+            "zz-loop-other",
+            r#""entry": "src/main.js", "permissions": [], "dependencies": ["?system/zz-loop-tested"]"#,
+            &[("src/main.js", "import log from \"longshot/log\";\nlog.info(\"other started\");")],
+        ),
+    ]);
+    let r = run(own.dir(0), None, false, &mut |_| {}).expect("a run");
+    all_pass(&r, 1);
+}

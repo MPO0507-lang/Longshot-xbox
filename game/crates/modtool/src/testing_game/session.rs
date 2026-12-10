@@ -173,7 +173,9 @@ fn system_dir(name: &str) -> Option<PathBuf> {
 /// those depend on, each after the ones it depends on (the order they start in, as the resolver orders the game's).
 fn systems_of(manifest: &ModManifest) -> Vec<SystemMod> {
     let mut out: Vec<SystemMod> = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
+    // (the tested mod is not among them: a system mod that names it back, optional or unordered, does not bring a
+    // second copy of it from the build's own)
+    let mut seen: Vec<String> = vec![manifest.id.clone()];
     let deps = manifest.dependencies.iter().map(|d| d.id.as_str());
     let reads = manifest.reads.iter().filter_map(|r| r.split_once(':').map(|(m, _)| m));
     for id in deps.chain(reads) {
