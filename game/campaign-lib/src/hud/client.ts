@@ -10,7 +10,8 @@
 
 import { update } from "longshot/game";
 import { MODS } from "../data/mods.ts";
-import { reach, there } from "../data/siblings.ts";
+import { reach } from "../data/reach.ts";
+import { there } from "../data/siblings.ts";
 
 export const HUD_MOD = MODS.hud;
 
