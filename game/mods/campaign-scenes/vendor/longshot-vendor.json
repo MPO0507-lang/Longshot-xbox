@@ -5,7 +5,7 @@
       "name": "@longshot/campaign-lib",
       "version": "0.1.0",
       "license": "GPL-3.0-or-later",
-      "sha256": "64275af4df03b70f83737559ba02305637cc0c93af39a5a87226bf5190b4e69b",
+      "sha256": "f6612fca5091f5e89c086d93e47a624d1118aa49a473cb5ffd65a9a61954ab18",
       "files": [
         "dist/cinematics/cinematic.d.ts",
         "dist/cinematics/cinematic.js",
