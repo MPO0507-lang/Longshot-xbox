@@ -559,7 +559,7 @@ mod tests {
         let home = tmp.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join(".gitconfig"), "[core]\n\tautocrlf = true\n").unwrap();
-        SystemNet::committed_bytes_only(&into).unwrap();
+        // (no committed_bytes_only here: this checks the config isolation on its own)
         let out = SystemNet::checkout_command(&into)
             .env("HOME", &home)
             .env("USERPROFILE", &home)
