@@ -22,7 +22,25 @@ function readPoint(v, at) {
     const [x, y, z] = list(v, at, { min: 3, max: 3 }).map((n, i) => number(n, at.index(i), { min: -100000, max: 100000 }));
     return [x, y, z];
 }
-function readAction(v, at, one) {
+const NOT_TAKEN = {
+    pose: "is a campaign map's (the game walks a taken character: its animation is \"animation\")",
+    rate: "is a pose's, a campaign map's",
+    expression: "is a campaign map's (held by the NPCs mod where it spawns a copy: a taken character is the game's)",
+    path: "is a campaign map's drawn path (a taken character walks \"walk\": its points)",
+    by: "is a campaign map's drawn path (the game finds a taken character's way)",
+    out: "is a campaign map's (a taken character stays in its map)",
+    while: "is not yet for a taken character (the game's schedule takes no flag of the campaign's): give its whole day",
+};
+function readAction(v, at, one, takes) {
+    if (takes && v !== null && typeof v === "object" && !Array.isArray(v)) {
+        for (const k of Object.keys(NOT_TAKEN))
+            if (v[k] !== undefined)
+                at.field(k).fail(NOT_TAKEN[k]);
+        const m = v.map;
+        if (m !== undefined && m !== takes.map)
+            at.field("map").fail(`is "${takes.map}", the map it is taken in (its "takes"), or left out: a taken character stays in its map`);
+        v = { ...v, map: takes.map };
+    }
     const o = object(v, at, ["id", "at", "map", "gait", "go", "face", "animation", "pose", "rate", "expression", "sound", "walk", "closed", "path", "by", "while", "out"]);
     const id = optional(o, "id", at, (x, a) => text(x, a, { pattern: ID, max: 32 }));
     const cond = optional(o, "while", at, (x, a) => text(x, a, { pattern: /^!?[A-Za-z][A-Za-z0-9_.-]{0,63}$/ }));
@@ -129,8 +147,70 @@ function readTalk(v, at) {
         at.fail('one of "shop" and "minigame"');
     return { ...(shop !== undefined ? { shop } : {}), ...(minigame !== undefined ? { minigame } : {}) };
 }
+const PLACEMENT = /^(0x)?[0-9a-fA-F]{16}$/;
+function readTakes(v, at) {
+    const t = object(v, at, ["actor", "map", "placement"]);
+    const map = text(t.map, at.field("map"), { pattern: MAP });
+    if (campaignMap(map))
+        at.field("map").fail(`"${map}" is a map of the campaign's: a character is taken where the game placed it, in a map of the game's (KakarikoVillage)`);
+    const placement = text(t.placement ?? at.field("placement").fail("wants its placement's id (16 hex digits: the NPCs' debug page's \"Take this one\", or mod catalog --maps, gives it)"), at.field("placement"), { pattern: PLACEMENT });
+    return { actor: text(t.actor, at.field("actor"), { pattern: GAME_NAME }), map, placement: placement.replace(/^0x/, "").toLowerCase() };
+}
+function readTaken(o, at) {
+    for (const [k, why] of [
+        ["look", "a taken character has its own body (its actor's): no look"],
+        ["moves", "the game walks a taken character by its own schedule: no moves"],
+        ["unseen", "a taken character is the game's, seen as the game shows it"],
+    ]) {
+        if (o[k] !== undefined)
+            at.field(k).fail(why);
+    }
+    object(o, at, ["format", "id", "takes", "name", "age", "day", "talk", "voice", "reacts"]);
+    const age = text(o.age, at.field("age"));
+    if (age !== "child" && age !== "adult")
+        return at.field("age").fail('wants "child" or "adult": which of its map\'s two files it is placed in');
+    const takes = readTakes(o.takes, at.field("takes"));
+    const all = o.day === undefined ? [] : list(o.day, at.field("day"), { min: 1, max: 10 });
+    all.forEach((x, i) => {
+        if (x !== null && typeof x === "object" && !Array.isArray(x) && "hide" in x)
+            at.field("day").index(i).fail("hides in a seek: not a taken character (the seek's spots are held by a flag, which the game's schedule does not take)");
+    });
+    const day = all.length ? all.map((x, i) => readAction(x, at.field("day").index(i), all.length === 1, takes)) : [{ at: 0, map: takes.map, gait: "walk", own: true }];
+    for (let i = 1; i < day.length; i++) {
+        if (day[i].at <= day[i - 1].at)
+            at.field("day").index(i).field("at").fail("comes before the action above it: the day is in the order of the hours");
+    }
+    day.forEach((a, i) => {
+        if (a.id !== undefined && day.findIndex((b) => b.id === a.id) < i)
+            at.field("day").index(i).field("id").fail(`"${a.id}" names an action above already`);
+    });
+    if (day.filter((a) => "walk" in a).length > 1)
+        at.field("day").fail(`walks two paths in ${takes.map}: one a map`);
+    if (day.filter((a) => "go" in a).length > 9)
+        at.field("day").fail(`goes to more than 9 places in ${takes.map}`);
+    const talk = optional(o, "talk", at, readTalk);
+    const voice = optional(o, "voice", at, (x, a) => path(x, a, SOUND));
+    const reacts = optional(o, "reacts", at, (x, a) => list(x, a, { min: 1, max: 8 }).map((r, i) => readReaction(r, a.index(i))));
+    const name = optional(o, "name", at, (x, a) => localized(x, a));
+    return {
+        id: text(o.id, at.field("id"), { pattern: ID, max: 20 }),
+        name: name ?? takes.actor,
+        look: takes.actor,
+        takes,
+        ...(name !== undefined ? { renamed: true } : {}),
+        age,
+        day,
+        ...(talk !== undefined ? { talk } : {}),
+        ...(voice !== undefined ? { voice } : {}),
+        ...(reacts !== undefined ? { reacts } : {}),
+    };
+}
 function readNpc(o, at) {
+    if (o.takes !== undefined)
+        return readTaken(o, at);
     object(o, at, ["format", "id", "name", "look", "age", "day", "talk", "voice", "unseen", "reacts", "moves"]);
+    if (o.look === undefined)
+        at.fail('wants one of "look" (a new character: the game\'s character it is a copy of) and "takes" (a character the game placed, taken where it stands)');
     const age = text(o.age, at.field("age"));
     if (age !== "child" && age !== "adult")
         return at.field("age").fail('wants "child" or "adult"');
@@ -202,7 +282,8 @@ function fromV1(o) {
     const { talk: _talk, ...others } = o;
     return Object.keys(rest).length ? { ...others, talk: rest } : others;
 }
-export const NPC = { structure: "npc", current: 2, migrate: { 1: fromV1 }, read: readNpc };
+export const NPC = { structure: "npc", current: 3, migrate: { 1: fromV1, 2: (o) => o }, read: readNpc };
+export const ownDay = (npc) => npc.day.some((a) => "own" in a);
 export function readNpcFile(file, value) {
     return readFile(NPC, file, value);
 }

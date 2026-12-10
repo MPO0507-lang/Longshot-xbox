@@ -23,3 +23,11 @@ export declare const showRow: (npc: string) => string;
  *  (`Npc_Hylia_Soldier_003`), who wants Zelda's Letter (its ShowItemType the letter's: a campaign item shown is built
  *  on Item_ZeldaLetter, a still item: the Wake-Up Cucco's actor moves its model with the cucco's own animations). */
 export declare const SHOW_DONOR = "Npc_Hylia_Soldier_003";
+/** The game's variant actors that share one schedule file (their `AIScheduleParam`): a day or a talk set on one is set
+ *  on every one of them, so one NPC takes them. Seen in the game's files of Kokiri Forest and Kakariko (2026-12-10):
+ *  the shop keeper and his `_ShortStock`, Saria and her `_OcarinaHolder`, the Kokiri 011 and his `_NoThroughGround`.
+ *  `mod catalog --maps` writes the actors that share each character's file (`game/characters/<actor>.json`,
+ *  `shares`). */
+export declare const SHARED_SCHEDULES: readonly (readonly string[])[];
+/** The actors whose schedule file is `actor`'s (itself first, then its variants that share it). */
+export declare const sharingSchedule: (actor: string) => readonly string[];

@@ -45,6 +45,13 @@ export declare function goingNow(npc: Npc): string | null;
  *  day has it in that map (an NPC stood in one of the game's maps talks, hosts and is found as in the campaign's own).
  *  Awake ones only: the game keeps a copy far from Link asleep, out of its list. */
 export declare function presentNow(npcs: readonly Npc[]): Present[];
+/** Whether the game's map (`state().map`: `KakarikoVillage_Child`) is the file a taken character is placed in: its
+ *  map, of its age (a map with one file for both ages is named alone). */
+export declare const takenIn: (npc: Npc, game: string | null) => boolean;
+/** A taken character as the game lists it in the map Link is in: the actor of its file there (the nearest to Link when
+ *  the map places it twice: the list names no placement), or null (another map, the other age, asleep far from Link,
+ *  or gone by the game's own story). */
+export declare function takenHere(npc: Npc): import("longshot").ActorInfo | null;
 /** The NPC's copy in the map Link is in (a game map's, scheduled there, or a campaign map's, spawned), as listed this
  *  frame, or null: of its copies there (joined campaign maps are one game map), its action's map's first. */
 export declare function copyHere(npc: Npc): import("longshot").ActorInfo | null;
