@@ -90,6 +90,7 @@ where things are.
 | `crates/host-sys` | The host's side of the boundary (`host/game_host.h`), as Rust |
 | `crates/game-sites` | The hook-site runtime and the frame phases |
 | `crates/game-core` | The game, typed: addresses, structs, game calls, game services, the core fixes |
+| `crates/animation` | The skeletal animation maths on host kernels (`HOS_NATIVE_ANIMATION`): the kernels' C (`kernels/`, written from [specs](../docs/dev/reference/native-animation/README.md)) and the hooks on the `animation.*` sites |
 | `crates/cloth` | The Havok cloth on host kernels (`HOS_NATIVE_CLOTH`): the kernels' C++ (`kernels/`, written from [specs](../docs/dev/reference/native-cloth/README.md)) and the hooks on the `cloth.*` sites |
 | [`crates/native-hook`](crates/native-hook/README.md) | Shared runtime support for native hooks |
 | [`crates/native-build`](crates/native-build/README.md) | Compiler and CPU target selection for native kernels |

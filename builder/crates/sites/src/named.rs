@@ -184,7 +184,14 @@ pub fn check_named(
 /// `gen/locations.c`: `a64_locations_resolved`, the game module's (the runtime's `hos_locations_resolved`,
 /// `host/game_host.h`, asks it through the module's table), the names, in name order, and each one's address. With none it answers none (NULL), and every location is 0 in the game.
 pub fn locations_c(locs: &[Named]) -> String {
-    let mut pairs: Vec<(&str, u64)> = locs.iter().map(|l| (l.name.as_str(), l.address)).collect();
+    locations_with_sites_c(locs, &[])
+}
+
+/// Include the actual instruction of each placed hook, including the numbered slots assigned to accepted
+/// mods. The prefix cannot occur in a user-declared location. Function-wide forms use the function entry.
+pub fn locations_with_sites_c(locs: &[Named], sites: &[crate::Placed]) -> String {
+    let mut pairs: Vec<_> = locs.iter().map(|l| (l.name.clone(), l.address)).collect();
+    pairs.extend(sites.iter().map(|s| (format!("$site.{}", s.name), s.point.pc().unwrap_or(s.entry))));
     pairs.sort_unstable();
     let mut s = String::from(
         "/* Written by longshot-builder: the build's named locations, each one's guest address (game/sites/\n   \

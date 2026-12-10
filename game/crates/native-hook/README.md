@@ -13,7 +13,7 @@ for the callback and direct-call forms.
 | `mem` | Checked 64-bit guest ranges, bounded loads and record scans, image overlap checks and page marks |
 | `check` | `Scratch` and `Part` for memory copies and diffs. `seen_diff` compares callee-saved state and FPSR. The area compares its return values |
 | `stats` and `declines` | Per-thread counters, totals and bounded log lines for comparisons and decline reasons |
-| `fp` | `at_default` enters a kernel with default MXCSR controls, preserves the incoming flags and restores the caller's full word |
+| `fp` | `at_default` enters a kernel with default MXCSR controls, preserves the incoming flags and restores the caller's full word. `at_game_fz` enters at the game's controls for the call's FZ, leaving MXCSR alone when already there |
 | `stock` | `Stock` caches the patch check for a callback's code ranges |
 | [`include/native_hook.h`](include/native_hook.h) | Inline C helpers for direct-call adapters |
 
@@ -47,7 +47,7 @@ Build with `NATIVE_HOOK_FAKE` for the stand-in host and the `fake_native_...` sy
 
 ## Patched code runs translated
 
-A callback can use [`Stock::new(spans)`](src/stock.rs) for the routine and the callees its kernel absorbs.
+A callback can use [`Stock::new(spans)`](src/stock.rs) for the routine and the callees its kernel absorbs. `Stock::guarded` also checks a build-time admission condition.
 Call `is_stock()` before guest reads. It caches the first answer from `host_sys::info::exefs_overlaps`, using
 the patch ranges published at startup from the game module. Patched or unknown ranges require lifted fallback.
 The [native site form](../../../docs/dev/reference/hooks.md#native-pieces) checks direct-call eligibility during the lift.

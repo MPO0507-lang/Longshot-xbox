@@ -194,6 +194,8 @@ pub extern "C" fn game_shutdown() {
     occ_raster::end();
     // (HOS_NATIVE_PHYSICS: the physics pieces' last counts and the reasons calls ran lifted, in the log)
     physics::end();
+    // (HOS_NATIVE_ANIMATION: the animation's last counts and the reasons calls ran lifted, in the log)
+    animation::end();
 }
 
 /// Frees memory the game side handed to the host or the renderer (a JSON answer of the control bridge's).

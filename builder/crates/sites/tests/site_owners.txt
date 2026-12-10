@@ -15,6 +15,7 @@
 # pauseButtons.gone, 2026-12-13;
 # the physics kernels' physics.* sites (HOS_NATIVE_PHYSICS) after occ.rasterEnd,
 # 2026-12-05.
+# The animation kernels' animation.* sites (HOS_NATIVE_ANIMATION) after occ.rasterEnd, 2026-12-05.
 
 text.letterStep	system/text
 opening.request	core
@@ -100,6 +101,8 @@ occ.raster	core
 occ.rasterEnd	core
 physics.vertexBox	core
 physics.epaBox	core
+animation.curves	core
+animation.bones	core
 movie.frameCount	core
 render.sceneFormat	core
 rules.lifeHit	core

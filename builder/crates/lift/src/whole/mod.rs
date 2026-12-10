@@ -2,10 +2,10 @@
 //!
 //! [`run`] discovers the functions (`cfg`), places the hook sites (`sites`), lifts every function (this crate, the
 //! passes, the LLVM IR writer) into units cut by compile cost ([`units`]), writes the function table, the boot
-//! constants, the import stubs and the runtime ([`files`]) and the build's named locations (`locations.c`:
-//! [`sites::locations_c`]), and keeps a key of everything that made them, so an unchanged lift is skipped and a changed
-//! one rewrites only the units it changed. The gen/ folder's contract is in docs/dev/reference/builder.md ("The gen/
-//! folder").
+//! constants, the import stubs and the runtime ([`files`]) and the build's named locations and placed sites
+//! (`locations.c`: [`sites::locations_with_sites_c`]). It keeps a key of everything that made them, so an unchanged
+//! lift is skipped and a changed one rewrites only the units it changed. The gen/ folder's contract is in
+//! docs/dev/reference/builder.md ("The gen/ folder").
 //!
 //! The game's edits (the hook sites, the supported build's patches, the entry hooks: the `edits` crate) are written into
 //! each function as it is built ([`edits::Edits`]), and each function's key holds its edits' key. An instruction the
@@ -1263,7 +1263,10 @@ pub fn run_with(o: &LiftOptions, r: &Reporter) -> Result<(LiftOutcome, Option<Ar
     let mut out: Vec<(String, String)> = vec![
         ("table.c".into(), files::table_c(&s.plan)),
         ("imports.c".into(), imports),
-        ("locations.c".into(), sites::locations_c(&named)),
+        (
+            "locations.c".into(),
+            sites::locations_with_sites_c(&named, s.edits.placement.as_ref().map_or(&[], |p| p.sites.as_slice())),
+        ),
         ("functions.txt".into(), functions_text),
         (EDITS_FILE.into(), s.edits.list_text()),
     ];

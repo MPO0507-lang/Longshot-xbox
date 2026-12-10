@@ -1,8 +1,6 @@
-//! Whether a piece's code is the game's own: no ExeFS patch of the build writes a byte of it (the README's "Patched
-//! code runs translated"). A piece names the spans of guest code it stands in for (the routine, and every routine its
-//! kernel does not call back through the game); [`Stock::is_stock`] asks the host once, on the piece's first call
-//! (the build's ranges are published at the game's start, before the first guest instruction), and keeps the answer,
-//! so a call pays one load.
+//! Whether a piece can answer for the guest code it skips. A piece names the spans its kernel stands in for. On
+//! first use [`Stock::is_stock`] checks for ExeFS writes and evaluates any additional build-time guard. The result is
+//! cached, so later calls pay one load.
 
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
@@ -15,26 +13,31 @@ const NOT_STOCK: u8 = 2;
 pub struct Stock {
     spans: &'static [(u64, u64)],
     state: AtomicU8,
+    extra: fn() -> bool,
 }
 
 impl Stock {
     /// The piece's code: the spans its kernel stands in for.
     #[must_use]
     pub const fn new(spans: &'static [(u64, u64)]) -> Self {
-        Self { spans, state: AtomicU8::new(UNASKED) }
+        Self::guarded(spans, || true)
     }
 
-    /// Whether no patch of the build writes the piece's code (`host_sys::info::exefs_overlaps` is `Some(false)`).
-    /// Patched or unknown (a game module that does not say which offsets the build's patches write, a span that
-    /// wraps): `false`, and the call runs translated. Two threads asking first both ask the host and store the same
-    /// answer.
+    /// Also require a build-time admission condition, evaluated with the patch ranges on the first call.
+    #[must_use]
+    pub const fn guarded(spans: &'static [(u64, u64)], extra: fn() -> bool) -> Self {
+        Self { spans, state: AtomicU8::new(UNASKED), extra }
+    }
+
+    /// Whether the build reports no ExeFS writes to these spans and the additional guard, if any, passes.
+    /// Concurrent first calls can evaluate the same immutable build metadata and store the same answer.
     #[must_use]
     pub fn is_stock(&self) -> bool {
         match self.state.load(Relaxed) {
             STOCK => true,
             NOT_STOCK => false,
             _ => {
-                let stock = host_sys::info::exefs_overlaps(self.spans) == Some(false);
+                let stock = host_sys::info::exefs_overlaps(self.spans) == Some(false) && (self.extra)();
                 self.state.store(if stock { STOCK } else { NOT_STOCK }, Relaxed);
                 stock
             }
@@ -47,7 +50,7 @@ impl Stock {
         self.spans
     }
 
-    /// Forget the answer, so the next call asks again: for tests, which publish other ranges between cases.
+    /// Forget the answer so tests can change the build metadata between cases.
     pub fn forget(&self) {
         self.state.store(UNASKED, Relaxed);
     }

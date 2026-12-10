@@ -13,7 +13,8 @@
 //! - [`stats`]: the counts, per thread and in total, the log's line at most every 10 s, the first mismatch said once;
 //! - [`declines`]: why records run lifted, a reason each, and its lines;
 //! - [`stock`]: whether a piece's code is the game's own, no ExeFS patch of the build writing it ([`Stock`]);
-//! - [`fp`]: the host's float control (MXCSR) around a kernel: [`fp::at_default`] enters it at the word its proof had.
+//! - [`fp`]: the host's float control (MXCSR) around a kernel: [`fp::at_default`] enters it at the word its proof had,
+//!   [`fp::at_game_fz`] at the game's own for the call's FZ (no write on the game's threads).
 //!
 //! **Adapters** (`include/native_hook.h`): an area whose pieces the lift calls directly (a site row's `native`, the
 //! lift's thin wrapper over the piece's function) writes each piece's adapter in C over that header, which holds what an
