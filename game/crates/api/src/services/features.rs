@@ -71,6 +71,24 @@ impl Services {
         *self.previews_on.borrow_mut() = names;
     }
 
+    /// Whether the mod `id` loads in this run (`hasMod`): one of the ids last given to [`Services::set_loading`].
+    #[must_use]
+    pub fn loads_mod(&self, id: &str) -> bool {
+        self.loading.borrow().iter().any(|m| m == id)
+    }
+
+    /// The mods that load in this run, as the loader sees them now (`hasMod`): set before the content stage and
+    /// whenever they change. The same ids in the same order change nothing and make no list.
+    pub fn set_loading<'a>(&self, ids: impl Iterator<Item = &'a str> + Clone) {
+        {
+            let now = self.loading.borrow();
+            if now.len() == ids.clone().count() && now.iter().map(String::as_str).eq(ids.clone()) {
+                return;
+            }
+        }
+        *self.loading.borrow_mut() = ids.map(str::to_owned).collect();
+    }
+
     /// Features this game lacks whatever it has, as a build lacks a feature whose hook site is not placed yet: a fake
     /// game's (`Longshot.exe mod test`, a test's `game.removeFeature`). A namespace's members go with it.
     pub fn set_removed_features(&self, names: Vec<String>) {
