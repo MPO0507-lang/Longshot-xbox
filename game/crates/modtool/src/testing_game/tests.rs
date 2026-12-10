@@ -806,7 +806,7 @@ update.on(async () => {
       "changed some heart.gerudo_valley.waterfall available->done, chest.hyrule_field.north_poe_chest available->done",
       "changed all heart.gerudo_valley.waterfall null->available, chest.hyrule_field.north_poe_chest null->locked",
     ], all);
-    assert.deepEqual(said("reset"), ["reset"], "one reset, the second load's: " + all);
+    assert.deepEqual(said("reset"), ["reset", "reset"], "the watch's first places, taken as it went on, and the second load's: " + all);
     assert.deepEqual(said("granted "), ["granted Item_Bomb true null"], "of the playthrough loaded: " + all);
     assert.ok(said("loaded ").includes("loaded string"), all);
   },

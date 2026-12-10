@@ -31,7 +31,7 @@ order the game made them. The game adds items on its own threads; they are told 
 While a mod listens to `checked`, `checksReset` or `granted`, or a running mod holds `items.grant`, the game compares
 the save's whole list of places every frame: listen only while the mod needs the events.
 
-When the game takes the save's places anew (a save loaded, the list replaced), no `checked` is told for them:
+When the game takes the save's places anew (a save loaded, the list replaced, the watch on again after no mod kept it on), no `checked` is told for them:
 `checksReset` (`{ frame }`) says so, and a tracker reads its places again (`flags.placements`). Each `granted` says
 whether the item belongs to the playthrough now loaded (`currentSave`), or to a load not yet applied to the mod's save
 data (`pendingPlaythroughId`, the `playthroughId` that `storage.save.loaded` should carry; two loads in one frame announce

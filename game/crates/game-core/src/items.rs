@@ -596,6 +596,9 @@ struct PollState {
     loads_seen: u32,
     load_active: bool,
     saves_seen: u32,
+    /// The watch was turned on with a save's places there: their copy was taken then, without a poll, so the next
+    /// poll tells `checks_reset` (the checks made while it was off were never compared).
+    armed: bool,
 }
 
 impl PollState {
@@ -619,6 +622,7 @@ impl PollState {
             loads_seen: 0,
             load_active: false,
             saves_seen: 0,
+            armed: false,
         }
     }
 }
@@ -658,6 +662,7 @@ pub fn watch(main: &MainThread, on: bool) {
             let p = &mut *p;
             if let Some(entries) = bool64_now(mgr, &mut p.buf) {
                 p.scan.pass(entries, &p.buf, "", &mut |_| {});
+                p.armed = true;
             }
             for (known, &hash) in p.song_was.iter_mut().zip(&songs().flags) {
                 *known = mgr.bool(hash);
@@ -673,6 +678,7 @@ pub fn watch(main: &MainThread, on: bool) {
     }
     if !on {
         p.scan.drop_copy();
+        p.armed = false;
         p.buf = Vec::new();
         let mut recorded = RECORDED.lock().unwrap_or_else(PoisonError::into_inner);
         recorded.grants.clear();
@@ -770,6 +776,10 @@ fn poll_report(main: &MainThread, songs: &Songs) -> Report {
             out.checks_reset = outcome != ScanOutcome::Compared;
             reloaded = outcome == ScanOutcome::Reloaded;
         }
+    }
+    // (a copy taken when the watch was turned on is a new baseline as a first pass's is: told the same way)
+    if std::mem::take(&mut p.armed) {
+        out.checks_reset = true;
     }
 
     // the songs
@@ -1201,6 +1211,61 @@ mod tests {
     use crate::locations::fake as locations;
     use host_sys::call::CallResult;
     use host_sys::fake;
+
+    /// What a poll told: the checks' ids and the resets.
+    #[derive(Default)]
+    struct Told {
+        checks: Vec<u64>,
+        resets: u32,
+    }
+    impl Sink for Told {
+        fn checked(&mut self, check: &Check) {
+            self.checks.push(check.id);
+        }
+        fn checks_reset(&mut self) {
+            self.resets += 1;
+        }
+    }
+
+    /// The watch turned off (no mod may be told: a tracker's items.read taken back) and on again takes the places anew
+    /// with no poll: a place checked meanwhile is never compared, so the next poll must tell the reset, as a first
+    /// pass's baseline is told, for the tracker to read its places again.
+    #[test]
+    fn a_watch_turned_on_again_tells_its_new_baseline() {
+        const HOLDER: u64 = 0x8e00_0000;
+        const MGR: u64 = 0x8e10_0000;
+        const ENTRIES: u64 = 0x8e20_0000;
+        fake::reset();
+        locations::reset();
+        for at in [HOLDER, MGR, ENTRIES] {
+            fake::map(at, 0x1000);
+        }
+        fake::write_u64(HOLDER, HOLDER + 0x100);
+        fake::write_u64(HOLDER + 0x100, MGR);
+        locations::set(Location::flags_manager, HOLDER);
+        fake::write_u32(MGR + flag_layout::BOOL64_AT, 4);
+        fake::write_u64(MGR + flag_layout::BOOL64_AT + 8, ENTRIES);
+        for i in 0..4 {
+            fake::write_u64(ENTRIES + i * flag_layout::BOOL64_STRIDE, 0x100 + i);
+        }
+        let set = |i: u64| fake::write(ENTRIES + i * flag_layout::BOOL64_STRIDE + 12, &[1]);
+        let main = MainThread::for_tests();
+        let polled = || {
+            let mut t = Told::default();
+            poll(&main, &mut t);
+            (t.resets, t.checks)
+        };
+        watch(&main, true);
+        assert_eq!(polled(), (1, vec![]), "the places taken as the watch went on");
+        set(1);
+        assert_eq!(polled(), (0, vec![0x101]), "compared: the check told");
+        watch(&main, false);
+        set(2);
+        watch(&main, true);
+        assert_eq!(polled(), (1, vec![]), "checked while the watch was off: a reset, the tracker reads its places");
+        assert_eq!(polled(), (0, vec![]), "told once");
+        watch(&main, false);
+    }
 
     #[test]
     fn a_continuous_load_request_replays_grants_once() {
