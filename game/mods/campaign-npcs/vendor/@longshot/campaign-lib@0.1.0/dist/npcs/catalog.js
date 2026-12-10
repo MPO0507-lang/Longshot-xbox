@@ -4,6 +4,7 @@ import { At, assetFiles, dataDir, parsed } from "../data/read.js";
 import { inGame, missing, wants } from "../data/siblings.js";
 import { gameId } from "../items/catalog.js";
 import { mapsOf, readNpcFile } from "./npc.js";
+import { sharingSchedule } from "./names.js";
 import { hideFlag } from "../minigames/seek.js";
 import { campaignMap } from "../maps/names.js";
 export const NPCS = "npcs";
@@ -60,7 +61,23 @@ export function asks(npc, at) {
             to.fail(`${missing(MODS.items, `a reaction to "${r.to}" shown or brought`)}, nor the quests mod (${MODS.quests}), which tells a carriable brought`);
     });
 }
+export function checkTakers(read) {
+    const takers = new Map();
+    for (const { file, npc } of read) {
+        if (!npc.takes)
+            continue;
+        const other = sharingSchedule(npc.takes.actor)
+            .map((a) => takers.get(a))
+            .find((x) => x !== undefined);
+        if (other) {
+            const why = other.actor === npc.takes.actor ? `takes ${other.actor} already` : `takes ${other.actor}, whose schedule file is ${npc.takes.actor}'s too`;
+            new At(file).field("takes").field("actor").fail(`${other.file} ${why}: a character's day and talk are its schedule file's, one NPC takes it`);
+        }
+        takers.set(npc.takes.actor, { file, actor: npc.takes.actor });
+    }
+}
 function checked(read, known) {
+    checkTakers(read);
     const ids = new Map();
     for (const { file, npc } of read) {
         const other = ids.get(npc.id);
@@ -111,5 +128,7 @@ export function checkMoves(npcs) {
     }
 }
 export function copies(npc) {
+    if (npc.takes)
+        return new Map();
     return new Map(mapsOf(npc).map((map, k) => [map, `${gameId(npc.id)}${k}`]));
 }

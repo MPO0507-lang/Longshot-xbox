@@ -1,7 +1,8 @@
-# NPC (`flame.npc/2`)
+# NPC (`flame.npc/3`)
 
 A character of the campaign: its look (the game character whose body it has), its name, its day across the maps, and
-what talking to it does. One folder an NPC: `data/npcs/<id>/npc.json`, its sounds beside it (and its words, the
+what talking to it does. Or a character the game placed, **taken** where it stands: only what its file states is
+changed, the rest of it stays the game's ([A character of the game's](#a-character-of-the-games-takes)). One folder an NPC: `data/npcs/<id>/npc.json`, its sounds beside it (and its words, the
 dialogs mod's `dialog.json`).
 
 The names in this page's examples (the smith, Bolder, the diver, Emberfall, the Ember Mine) are Flame of Hope's, the
@@ -10,7 +11,7 @@ map names written `Like_This` are the game's own.
 
 ```json
 {
-  "format": "flame.npc/2",
+  "format": "flame.npc/3",
   "id": "smith",
   "name": { "en": "Brann the Smith", "fr": "Brann le forgeron" },
   "look": "Npc_Hylia_031_Child",
@@ -32,12 +33,13 @@ map names written `Like_This` are the game's own.
 
 | Field | Type | | What |
 |---|---|---|---|
-| `format` | `"flame.npc/2"` | required | The structure and its version |
+| `format` | `"flame.npc/3"` | required | The structure and its version (a version-2 file reads the same) |
 | `id` | id, at most 20 | required | The NPC's id (shops' `keeper` and minigames' `host` name it) |
-| `name` | text | required | Its name |
-| `look` | game actor name | required | The game's character whose body it has: its model, animations and their sounds, skeleton, size and voice (`Npc_Hylia_031_Child`). Its behaviour and its talk are not that character's: every NPC is the game's plain `Npc_Hylia_001_Adult` with the look's body, and talks through its [dialog](../../campaign-dialogs/docs/dialog.md), so no character of the look's story comes with it. It must be a name of the player's game: `mod data` lists them (on your PC only) |
+| `name` | text | required (a taken character: optional) | Its name |
+| `takes` | `{ actor, map, placement }` | one of `look`, `takes` | A character the game placed, taken where it stands: [below](#a-character-of-the-games-takes) |
+| `look` | game actor name | one of `look`, `takes` | The game's character whose body it has: its model, animations and their sounds, skeleton, size and voice (`Npc_Hylia_031_Child`). Its behaviour and its talk are not that character's: every NPC is the game's plain `Npc_Hylia_001_Adult` with the look's body, and talks through its [dialog](../../campaign-dialogs/docs/dialog.md), so no character of the look's story comes with it. It must be a name of the player's game: `mod data` lists them (on your PC only) |
 | `age` | `"child"` or `"adult"` | required | Which version of the maps it lives in |
-| `day` | list of 1 to 16 actions | required | Its day, in the order of the hours: each holds from its hour until the next one's, the last through the night |
+| `day` | list of 1 to 16 actions | required (a taken character: optional) | Its day, in the order of the hours: each holds from its hour until the next one's, the last through the night |
 | `talk` | object | | What talking to it does after its words: `shop` (it sells that shop's offers in the same talk, the game's way: [shop](../../campaign-shops/docs/shop.md)) or `minigame` (starts a round). Its words are its [dialog](../../campaign-dialogs/docs/dialog.md)'s |
 | `unseen` | `true` | | Its body hidden once it is spawned (`actors.setVisible`, the game's own model's shown flag): a presence Link talks to where something of the map stands, its name in the talk box (Flame of Hope's Flame Altar, its `data/npcs/the-altar`, before the altar's brazier). Its body is still there and still hit (stand it where Link does not walk); the game's Talk prompt shows on it as on any NPC |
 | `moves` | `{ "walk"?, "run"? }`, each `{ "play", "speed" }` | | How it walks and runs between its places in a campaign map ([Moves](#moves)): `play` its look's own state (`Walk`, `Run`), `speed` in metres a second (0.2 to 12). Every visible NPC this mod moves has the move of each gait it goes by: a day that moves without it is refused when the data is read (`checkMoves`) |
@@ -84,6 +86,66 @@ it, until Link finds it (one action a spot of the seek, after the day's own; the
 
 In one map a day walks at most one path, goes to at most 9 places and has at most 10 actions (what the game's
 schedule of one character in one map holds); a day goes through at most 4 maps.
+
+## A character of the game's (`takes`)
+
+```json
+{
+  "format": "flame.npc/3",
+  "id": "carpenter-boss",
+  "takes": { "actor": "Npc_Hylia_012_Child", "map": "KakarikoVillage", "placement": "0123456789abcdef" },
+  "age": "child",
+  "name": { "en": "Old Mutoh" },
+  "day": [
+    { "id": "site", "at": "6:00", "go": [-12, 0, 18], "face": 90, "animation": "Act_Think_Wait" },
+    { "id": "rounds", "at": "12:00", "walk": [[-12, 0, 18], [-4, 0, 22], [2, 0, 14]], "closed": true },
+    { "id": "home", "at": "20:00", "go": [30, 0, -40] }
+  ]
+}
+```
+
+The file **is** the change: **a field present changes that part of the character, a field absent leaves it the
+game's**. No copy is made: the character stays the game's own actor at its own placement, so the game's story scenes
+that cast it by its name still find it, and so does every mod (a quest step's `npc`, a scene's shot). A file with
+`takes` alone changes nothing: it only names the character for the rest of the campaign's data.
+
+| Field | | What |
+|---|---|---|
+| `takes.actor` | required | Its actor, the game's name (`Npc_Hylia_012_Child`) |
+| `takes.map` | required | The game map it is placed in (`KakarikoVillage`); `age` picks which of the map's two files |
+| `takes.placement` | required | Its placement's id in that file, 16 hex digits: `Longshot.exe mod catalog --maps <map>` lists every one (on your PC only) |
+| `age` | required | `"child"` or `"adult"`: the map's file it is placed in |
+| `name` | optional | Its name in the talk box: the game's own label of it (`ActorMsg/Npc.msbt`, `<actor>_Name`) replaced. Left out, the game's own name stays (and the campaign's other pages, a quest log, show its actor's name: give one there) |
+| `day` | optional | Its **whole** day, in every state of the story: 1 to 10 actions in its map (one path, at most 9 places), as a day in a map of the game's; an action's `map` left out (or its `takes.map`). Left out, the game's own day stays |
+| `talk`, `voice`, `reacts` | optional | As for any NPC: they act on the game's actor, found by its name near Link |
+| its words | a `dialog.json` beside it | Its talk replaced whole, in every state of the story: the dialogs mod's ([dialog](../../campaign-dialogs/docs/dialog.md)). No dialog: the game's own talk stays |
+
+What its day does: the game's schedule of its actor (`content.schedule` at its placement, a `content.path` for its
+walk) is set whole, its places numbered as the game's own day numbers them, so **its own talk still answers** where
+the game's talk can: Longshot refuses the day by name (`keepTalk`) where it would not (a place past the number of
+places its game day has, a walk for a character whose game day walks none). Give it a dialog and our talk answers
+everywhere. On a Longshot without `content.schedule.keepTalk` a day with no dialog of ours is refused by name.
+
+Refused by name, whatever else is there:
+
+- `look`, `moves`, `unseen` (it has its own body, and the game walks it);
+- in its day: `pose`, `rate`, `expression`, `path`, `by`, `out` (a campaign map's), a `hide`, a `while` (the game's
+  schedule takes no flag of the campaign's yet), and an action in another map;
+- a `takes.map` that is a campaign map's (a lower-case id);
+- **two NPCs taking one schedule file**: the game's schedule and talk are its actor's, every placement of it, and some
+  variant actors share one file (seen: the Kokiri shop keeper and `_ShortStock`, Saria and `_OcarinaHolder`, the Kokiri
+  011 and `_NoThroughGround`; `mod catalog --maps` writes the actors sharing each character's file).
+
+What to know:
+
+- **The schedule is the actor's.** Every placement of that actor follows the day (one actor placed twice in a map
+  walks the same day). The other age is a different actor, untouched, unless the game uses the same one: then its day
+  changes there too.
+- **When it is not there** (another map, another hour, gone by the game's own story): nothing happens and nothing is
+  said. Its placement's own rules of presence are the game's.
+- **The clock.** A new game begun in the game's own opening holds the clock at 6:00 until the story frees it: a
+  campaign that begins in a map of its own (Flame of Hope does) sees the game's characters live their days.
+- A wrong actor, map or placement is refused by Longshot at the start, naming it, and stops the NPCs mod's content.
 
 ## Moves
 
@@ -152,6 +214,7 @@ with `presentNow` (`game/campaign-lib/src/npcs/present.ts`): in a campaign map a
 | Its sounds: its look's own (its animations' steps and gestures, the game's); a place's work sound on its copy while it stands there; its voice when talked to | Done: `game/mods/campaign-npcs/src/sounds.ts` (the voice: `game/campaign-lib/src/npcs/voice.ts`, the dialogs' debug Talk); any `.wav` or `.ogg` of the NPC's folder (Flame of Hope's are synthesised by its own `tools/make_npc_sounds.py`); tested in the fake game |
 | Talking to it: what it says (its [dialog](../../campaign-dialogs/docs/dialog.md)), then its shop's sale in the same talk, or a round of its minigame | The game's own talk (Talk prompt, A, the message box): `game/mods/campaign-dialogs`; also from the campaign's debug page, its Talks tab (Talk); where each stands against the ground: the NPCs submod's own debug page (Ground, Place here) |
 | Walking between its places in a campaign map, as the hour or a requirement moves it (`moves`, a `walk` or `path` round, `by`, `out`): the game's path over the map's navmesh (`nav.path`), the path drawn in the map where it finds no whole way, else a straight line on one level | Done: `game/mods/campaign-npcs/src/walks.ts`, `src/present.ts`; tested in the fake game (the diver round the pool and back to it at 6:00, a way over the fake navmesh and without one, a talk stopping her, a look without the state; Bolder freed by the boulder blown running to his place: the campaign's test/talks.test.ts); the drawn paths read by the maps submod (game/mods/campaign-maps/test) |
+| A character of the game's taken where it stands (`takes`): its name (`content.text`), its whole day (`content.path`, `content.schedule` with `keepTalk`), told where Link is (`presentNow`, the event `here`); nothing else of it declared | Done: `game/mods/campaign-npcs/src/declare.ts` `declareTaken`, `game/campaign-lib/src/npcs/present.ts`; tested in the fake game (`test/takes.test.ts`, `test/fixture-taken`); in the game (2026-12-10, Longshot's npc-talk branch, the same declarations made by a probe mod): a day replaced on the carpenters' boss is walked, his own talk answers at his places, the name is ours |
 | Reacting to an item shown (`reacts`): the items submod's event `shown` heard, the NPCs of Link's map near him that react to it turned to him, their body and face played, a sound, a flag set | Done: `game/mods/campaign-npcs/src/react.ts` (the shown item: `game/mods/campaign-items/src/show.ts`); tested in the fake game |
 
 ## Modelled from the game
@@ -160,9 +223,14 @@ with `presentNow` (`game/campaign-lib/src/npcs/present.ts`): in a campaign map a
 |---|---|
 | `game/mods/campaign-npcs/test/model/npc/carpenter-boss.json` | The carpenters' boss (`Npc_Hylia_012_Child`) in Kakariko as a child: at the building site by day, home at night |
 | `game/mods/campaign-npcs/test/model/npc/kakariko-villager.json` | A Kakariko villager in the square by day, walking home at night with its look's own walk (`Walk`) |
+| `game/mods/campaign-npcs/test/model/npc/carpenter-taken.json` | The game's carpenters' boss taken where he stands: his name and whole day ours, his body and story the game's |
 | `game/mods/campaign-npcs/test/model/npc/zora-diver.json` | A Zora (`Npc_Zora_002`) diving by day with its own animation (`Act_Dive`), looking up at night |
 
 ## Not yet
+
+- **A taken character**: one span of its day only (the game's rows kept around ours), one of its places moved, its
+  placement moved, its body changed, a day of ours only while a flag holds, `when.shown` on it: the override's later
+  grains. A day through several maps.
 
 - **Arriving while Link is there**, for a copy the game keeps by a schedule (in a map of the game's, or a plain day
   in a campaign map): a copy taken away comes back when its map loads again, not when its hour comes while Link is in
@@ -196,6 +264,9 @@ with `presentNow` (`game/campaign-lib/src/npcs/present.ts`): in a campaign map a
   at its top. The reader is the reference; the schema says the same for the fields it can.
 
 ## Versions
+
+- **3** (2026-12-10): `takes`, a character of the game's taken where it stands (`look` is then not given, `name` and
+  `day` optional). Migration: none: a version-2 file reads as it is (a `look` NPC).
 
 - **1** (2026-11-30): the first. Added the same day (optional, so still 1): `voice`, and a place's `sound`.
 - Added 2026-12-03 (optional, so still 2): an action's `while` and `pose`.

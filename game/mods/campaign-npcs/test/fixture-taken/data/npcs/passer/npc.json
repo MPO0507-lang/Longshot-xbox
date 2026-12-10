@@ -1,0 +1,7 @@
+{
+  "format": "npc/3",
+  "x-fixture": "Made up for the tests: a character the game placed, named by this file and nothing else. Nothing of it changes.",
+  "id": "passer",
+  "takes": { "actor": "Npc_Test_Passer", "map": "TestVillage", "placement": "0x00a1b2c3d4e5f607" },
+  "age": "child"
+}

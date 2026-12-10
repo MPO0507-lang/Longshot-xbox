@@ -1,16 +1,13 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
  "$id": "https://longshot.magicbean.dev/schemas/campaign/npc.schema.json",
- "title": "flame.npc/2",
- "description": "A character of the campaign: its look, its day across the maps, its talk. game/mods/campaign-npcs/docs/npc.md",
+ "title": "flame.npc/3",
+ "description": "A character of the campaign: its look, its day across the maps, its talk; or a character the game placed, taken where it stands (takes): what its file states is changed, the rest stays the game's. game/mods/campaign-npcs/docs/npc.md",
  "type": "object",
  "required": [
   "format",
   "id",
-  "name",
-  "look",
-  "age",
-  "day"
+  "age"
  ],
  "patternProperties": {
   "^x-": {}
@@ -21,7 +18,9 @@
    "type": "string"
   },
   "format": {
-   "type": "string", "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?npc/2$", "description": "The structure and its version, a prefix before it or not: \"npc/2\", the toolbox's \"flame.npc/2\", or the campaign's own prefix (its data/campaign/campaign.json)"
+   "type": "string",
+   "pattern": "^([a-z][a-z0-9]*(-[a-z0-9]+)*\\.)?npc/[123]$",
+   "description": "The structure and its version, a prefix before it or not: \"npc/3\", the toolbox's \"flame.npc/3\", or the campaign's own prefix (its data/campaign/campaign.json). A version 2 file reads the same"
   },
   "id": {
    "type": "string",
@@ -34,6 +33,32 @@
   "look": {
    "$ref": "#/$defs/gameName"
   },
+  "takes": {
+   "type": "object",
+   "required": [
+    "actor",
+    "map",
+    "placement"
+   ],
+   "additionalProperties": false,
+   "description": "A character the game placed, taken where it stands (no copy is made): only what this file states is changed. Not with look, moves or unseen",
+   "properties": {
+    "actor": {
+     "$ref": "#/$defs/gameName",
+     "description": "Its actor, the game's name (Npc_Hylia_012_Child)"
+    },
+    "map": {
+     "type": "string",
+     "pattern": "^[A-Z][A-Za-z0-9_-]{0,63}$",
+     "description": "The game map it is placed in (KakarikoVillage); the NPC's age picks the map's file"
+    },
+    "placement": {
+     "type": "string",
+     "pattern": "^(0x)?[0-9a-fA-F]{16}$",
+     "description": "Its placement's id, 16 hex digits: the debug page's Take this one or mod catalog --maps gives it"
+    }
+   }
+  },
   "age": {
    "enum": [
     "child",
@@ -42,18 +67,7 @@
   },
   "day": {
    "type": "array",
-   "minItems": 1,
-   "maxItems": 16,
-   "items": {
-    "anyOf": [
-     {
-      "$ref": "#/$defs/action"
-     },
-     {
-      "$ref": "#/$defs/hide"
-     }
-    ]
-   }
+   "description": "Its day, in the order of the hours. A taken character's: left out, the game's own day stays; given, its whole day is ours (1 to 10 actions in its map)"
   },
   "talk": {
    "type": "object",
@@ -90,7 +104,14 @@
    "additionalProperties": false,
    "minProperties": 1,
    "description": "How it walks and runs between the places of its day in a campaign map: its look's own states (npc.md, Moves)",
-   "properties": { "walk": { "$ref": "#/$defs/move" }, "run": { "$ref": "#/$defs/move" } }
+   "properties": {
+    "walk": {
+     "$ref": "#/$defs/move"
+    },
+    "run": {
+     "$ref": "#/$defs/move"
+    }
+   }
   },
   "voice": {
    "$ref": "#/$defs/soundFile"
@@ -107,17 +128,77 @@
    "items": {
     "type": "object",
     "additionalProperties": false,
-    "required": ["to"],
-    "anyOf": [{ "required": ["play"] }, { "required": ["expression"] }, { "required": ["sound"] }, { "required": ["set"] }],
+    "required": [
+     "to"
+    ],
+    "anyOf": [
+     {
+      "required": [
+       "play"
+      ]
+     },
+     {
+      "required": [
+       "expression"
+      ]
+     },
+     {
+      "required": [
+       "sound"
+      ]
+     },
+     {
+      "required": [
+       "set"
+      ]
+     }
+    ],
     "properties": {
-     "to": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "description": "The item shown: its id or a tier's (pearl); or the carriable brought" },
-     "within": { "type": "number", "minimum": 0.5, "maximum": 20, "default": 3, "description": "How near Link it reacts (metres)" },
-     "while": { "type": "string", "pattern": "^!?[A-Za-z][A-Za-z0-9_.-]{0,63}$", "description": "Only while this campaign flag is set (!: while it is not)" },
-     "play": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$", "description": "A state of its look's body, played once (Act_Ocarina_Applause)" },
-     "expression": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$", "description": "A face animation of its look, played with it" },
-     "sound": { "type": "string", "pattern": "^[a-z0-9_][a-z0-9_./-]*\\.(wav|ogg)$", "maxLength": 200, "description": "A sound of its folder, played on it" },
-     "set": { "type": "string", "pattern": "^:[A-Za-z][A-Za-z0-9_.-]{0,63}$", "description": "The campaign's flag set to 1 (:PearlShown)" },
-     "for": { "type": "number", "minimum": 0.2, "maximum": 20, "default": 2.5, "description": "How long it reacts before going back to what it did (seconds)" }
+     "to": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+      "description": "The item shown: its id or a tier's (pearl); or the carriable brought"
+     },
+     "within": {
+      "type": "number",
+      "minimum": 0.5,
+      "maximum": 20,
+      "default": 3,
+      "description": "How near Link it reacts (metres)"
+     },
+     "while": {
+      "type": "string",
+      "pattern": "^!?[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+      "description": "Only while this campaign flag is set (!: while it is not)"
+     },
+     "play": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$",
+      "description": "A state of its look's body, played once (Act_Ocarina_Applause)"
+     },
+     "expression": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$",
+      "description": "A face animation of its look, played with it"
+     },
+     "sound": {
+      "type": "string",
+      "pattern": "^[a-z0-9_][a-z0-9_./-]*\\.(wav|ogg)$",
+      "maxLength": 200,
+      "description": "A sound of its folder, played on it"
+     },
+     "set": {
+      "type": "string",
+      "pattern": "^:[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+      "description": "The campaign's flag set to 1 (:PearlShown)"
+     },
+     "for": {
+      "type": "number",
+      "minimum": 0.2,
+      "maximum": 20,
+      "default": 2.5,
+      "description": "How long it reacts before going back to what it did (seconds)"
+     }
     }
    }
   }
@@ -126,10 +207,22 @@
   "move": {
    "type": "object",
    "additionalProperties": false,
-   "required": ["play", "speed"],
+   "required": [
+    "play",
+    "speed"
+   ],
    "properties": {
-    "play": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$", "description": "A state of the look's animation graph, as actors.play takes it (Walk, Run; the graphs' clips Def_Move_Walk and Def_Move_Run are refused)" },
-    "speed": { "type": "number", "minimum": 0.2, "maximum": 12, "description": "Metres a second" }
+    "play": {
+     "type": "string",
+     "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$",
+     "description": "A state of the look's animation graph, as actors.play takes it (Walk, Run; the graphs' clips Def_Move_Walk and Def_Move_Run are refused)"
+    },
+    "speed": {
+     "type": "number",
+     "minimum": 0.2,
+     "maximum": 12,
+     "description": "Metres a second"
+    }
    }
   },
   "id": {
@@ -185,13 +278,70 @@
     "map"
    ],
    "additionalProperties": false,
-   "dependentRequired": { "rate": ["pose"] },
+   "dependentRequired": {
+    "rate": [
+     "pose"
+    ]
+   },
    "oneOf": [
     {
      "required": [
       "path"
      ],
-     "not": { "anyOf": [{ "required": ["go"] }, { "required": ["walk"] }, { "required": ["closed"] }, { "required": ["face"] }, { "required": ["animation"] }, { "required": ["by"] }, { "required": ["pose"] }, { "required": ["rate"] }, { "required": ["expression"] }, { "required": ["sound"] }] }
+     "not": {
+      "anyOf": [
+       {
+        "required": [
+         "go"
+        ]
+       },
+       {
+        "required": [
+         "walk"
+        ]
+       },
+       {
+        "required": [
+         "closed"
+        ]
+       },
+       {
+        "required": [
+         "face"
+        ]
+       },
+       {
+        "required": [
+         "animation"
+        ]
+       },
+       {
+        "required": [
+         "by"
+        ]
+       },
+       {
+        "required": [
+         "pose"
+        ]
+       },
+       {
+        "required": [
+         "rate"
+        ]
+       },
+       {
+        "required": [
+         "expression"
+        ]
+       },
+       {
+        "required": [
+         "sound"
+        ]
+       }
+      ]
+     }
     },
     {
      "required": [
@@ -207,7 +357,45 @@
      "required": [
       "walk"
      ],
-     "not": { "anyOf": [{ "required": ["face"] }, { "required": ["animation"] }, { "required": ["sound"] }, { "required": ["pose"] }, { "required": ["rate"] }, { "required": ["expression"] }, { "required": ["by"] }] }
+     "not": {
+      "anyOf": [
+       {
+        "required": [
+         "face"
+        ]
+       },
+       {
+        "required": [
+         "animation"
+        ]
+       },
+       {
+        "required": [
+         "sound"
+        ]
+       },
+       {
+        "required": [
+         "pose"
+        ]
+       },
+       {
+        "required": [
+         "rate"
+        ]
+       },
+       {
+        "required": [
+         "expression"
+        ]
+       },
+       {
+        "required": [
+         "by"
+        ]
+       }
+      ]
+     }
     }
    ],
    "properties": {
@@ -337,6 +525,188 @@
      "maxLength": 24
     }
    }
+  },
+  "takenAction": {
+   "type": "object",
+   "additionalProperties": false,
+   "oneOf": [
+    {
+     "required": [
+      "go"
+     ],
+     "not": {
+      "required": [
+       "closed"
+      ]
+     }
+    },
+    {
+     "required": [
+      "walk"
+     ],
+     "not": {
+      "anyOf": [
+       {
+        "required": [
+         "face"
+        ]
+       },
+       {
+        "required": [
+         "animation"
+        ]
+       },
+       {
+        "required": [
+         "sound"
+        ]
+       }
+      ]
+     }
+    }
+   ],
+   "properties": {
+    "at": {
+     "anyOf": [
+      {
+       "type": "string",
+       "pattern": "^([01]?\\d|2[0-3]):[0-5]\\d$"
+      },
+      {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 23
+      }
+     ]
+    },
+    "map": {
+     "type": "string",
+     "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+     "description": "Left out, or the map of its takes: a taken character stays in its map"
+    },
+    "gait": {
+     "enum": [
+      "walk",
+      "run"
+     ]
+    },
+    "go": {
+     "$ref": "#/$defs/point"
+    },
+    "face": {
+     "type": "number",
+     "minimum": -360,
+     "maximum": 360
+    },
+    "animation": {
+     "type": "string",
+     "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
+    },
+    "sound": {
+     "type": "object",
+     "required": [
+      "file",
+      "every"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "file": {
+       "$ref": "#/$defs/soundFile"
+      },
+      "every": {
+       "type": "array",
+       "minItems": 2,
+       "maxItems": 2,
+       "items": {
+        "type": "number",
+        "minimum": 0.5,
+        "maximum": 600
+       }
+      }
+     }
+    },
+    "walk": {
+     "type": "array",
+     "minItems": 2,
+     "maxItems": 64,
+     "items": {
+      "$ref": "#/$defs/point"
+     }
+    },
+    "closed": {
+     "type": "boolean"
+    },
+    "id": {
+     "type": "string",
+     "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+     "maxLength": 32,
+     "description": "Its name, for a dialog's when.at"
+    }
+   },
+   "description": "An action of a taken character's day: no pose, rate, expression, path, by, out or while (the game walks it by its own schedule, in every state of the story)"
   }
- }
+ },
+ "oneOf": [
+  {
+   "required": [
+    "look",
+    "name",
+    "day"
+   ],
+   "not": {
+    "required": [
+     "takes"
+    ]
+   },
+   "properties": {
+    "day": {
+     "minItems": 1,
+     "maxItems": 16,
+     "items": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/action"
+       },
+       {
+        "$ref": "#/$defs/hide"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "required": [
+    "takes"
+   ],
+   "not": {
+    "anyOf": [
+     {
+      "required": [
+       "look"
+      ]
+     },
+     {
+      "required": [
+       "moves"
+      ]
+     },
+     {
+      "required": [
+       "unseen"
+      ]
+     }
+    ]
+   },
+   "properties": {
+    "day": {
+     "minItems": 1,
+     "maxItems": 10,
+     "items": {
+      "$ref": "#/$defs/takenAction"
+     }
+    }
+   }
+  }
+ ]
 }

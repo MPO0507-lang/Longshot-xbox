@@ -1,0 +1,15 @@
+# A campaign of the tests' (test/takes.test.ts): two characters the game placed, taken where they stand (made-up names):
+# one named and nothing else (nothing of it changes), one given a name and a day.
+id = "test/fixture-taken"
+name = "Fixture: taken characters"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.js"
+saves = "separate"
+multiplayer = "all"
+dependencies = ["system/campaign-npcs >= 0.1.0"]
+[campaign]
+title = "Fixture: taken characters"
+[game]
+builds = ["*"]

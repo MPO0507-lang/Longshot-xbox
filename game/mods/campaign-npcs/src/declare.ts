@@ -5,14 +5,16 @@
 // submod's, by its game name): the copy is placed in it as in the game's, its places and drawn paths where the map lies
 // in the game (the maps' places, set by content.ts before this runs).
 
-import { actor, path, place, schedule } from "longshot/content";
-import type { ContentScheduleAction } from "longshot/content";
+import { has } from "longshot";
+import { actor, path, place, schedule, text } from "longshot/content";
+import type { ContentSchedule, ContentScheduleAction } from "longshot/content";
 
 import { campaignMap, mapGameName } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/names.js";
 import { placed, turnOf, walkPathOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js";
 import { copies, scheduledIn } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/catalog.js";
 import { BASE, SHOW_DONOR } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/names.js";
-import type { Action, Npc, Point } from "@longshot/campaign-lib/npcs/npc";
+import type { Action, Npc, Point } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/npc.js";
+import { ownDay } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/npc.js";
 
 /** An EventSetting row as the game names an event to play (`Work/Event/EventSetting/<row>...`). */
 const eventSetting = (row: string): string => `Work/Event/EventSetting/${row}.engine__event__EventSettingParam.gyml`;
@@ -52,6 +54,8 @@ export function declareNpcs(
   const made: { [npc: string]: { [map: string]: string } } = {};
   for (const npc of npcs) {
     made[npc.id] = {};
+    // (a character the game placed: no copy; what its file states is declared by declareTaken)
+    if (npc.takes) continue;
     const talk = talks[npc.id];
     // (shown an item it answers, the game plays its show's event: the entry the game's own character who wants one has,
     // the guard's (Zelda's Letter's type), its event the NPC's show row)
@@ -108,3 +112,51 @@ export function declareNpcs(
   }
   return made;
 }
+
+/** Longshot's feature that keeps a game character's own talk on a day of the mod's (its places numbered as its game
+ *  day's, and `keepTalk`: the schedule refused, by name, where its talk would not answer). */
+export const KEEP_TALK = "content.schedule.keepTalk";
+
+/** The game's message file of its characters' names, and a character's label in it. */
+const NAMES = "ActorMsg/Npc.msbt";
+export const nameLabel = (actor: string): string => `${actor}_Name`;
+
+/** The characters the game placed, taken where they stand: what each one's file states is changed and nothing else of
+ *  it. No actor and no placement is made. Its name, when given: the game's own label of it. Its day, when given: the
+ *  game's schedule of its actor at its placement, the whole day (in every state of the story). Its talk is its
+ *  dialog's, bound by the mod that makes the talks (the dialogs mod); `talked` says which of them have one bound in
+ *  this game. A day with no talk of ours keeps the character's own talk (`keepTalk`): Longshot refuses the day, naming
+ *  the places, where the game's talk would not answer; on a Longshot that cannot keep it, the day is refused here.
+ *  Gives the taken characters declared, by NPC: `{ name, day }`, what was changed. */
+export function declareTaken(npcs: readonly Npc[], talked: (npc: string) => boolean = () => false): { [npc: string]: { name: boolean; day: boolean } } {
+  const made: { [npc: string]: { name: boolean; day: boolean } } = {};
+  for (const npc of npcs) {
+    const t = npc.takes;
+    if (!t) continue;
+    const file = `data/npcs/${npc.id}/npc.json`;
+    const day = !ownDay(npc);
+    made[npc.id] = { name: !!npc.renamed, day };
+    if (npc.renamed) text({ file: NAMES, label: nameLabel(t.actor), text: npc.name });
+    if (!day) continue;
+    const keep = !talked(npc.id);
+    if (keep && !has(KEEP_TALK)) {
+      throw new Error(
+        `${file}: a "day" for ${t.actor} needs a dialog (data/npcs/${npc.id}/dialog.json, with the dialogs mod): on this Longshot its own talk would be silent at the places of a day that is not the game's (no ${KEEP_TALK})`,
+      );
+    }
+    const walker = npc.day.find((a) => "walk" in a);
+    const rail = walker && "walk" in walker ? path({ id: `${taken(npc.id)}Path`, map: t.map, age: npc.age, points: walker.walk, closed: walker.closed }) : null;
+    const actions: ContentScheduleAction[] = npc.day.map((a) => {
+      const when = npc.day.length > 1 ? { at: clock(a.at) } : {};
+      if ("go" in a) return { ...when, gait: a.gait, go: a.go, ...(a.face !== undefined ? { face: a.face } : {}), ...(a.animation ? { animation: a.animation } : {}) };
+      return { ...when, gait: a.gait, walk: rail! };
+    });
+    // (`keepTalk`: a field of the Longshot that has the feature; its types may be an older one's)
+    const def = { actor: t.actor, placement: t.placement, map: t.map, age: npc.age, actions, ...(keep ? { keepTalk: true } : {}) };
+    schedule(def as ContentSchedule);
+  }
+  return made;
+}
+
+/** A taken character's content id: its NPC's id, as a path's id takes it (a letter, then letters and digits). */
+const taken = (id: string): string => `T${id.replace(/(^|-)([a-z0-9])/g, (_, _d, c: string) => c.toUpperCase())}`.slice(0, 20);

@@ -1,0 +1,14 @@
+{
+  "format": "flame.npc/3",
+  "x-model": "The game's own carpenters' boss (the Master Craftsman) in Kakariko Village as a child, TAKEN where the game placed him: his name and his whole day replaced, his body, his story's scenes and his near reaction still the game's. With a dialog.json beside him (the dialogs mod) his talk would be ours too.",
+  "x-not-yet": "The placement and the places are made up: the debug page's Take this one (or tools/take.py) gives his real placement, and the game's own day to start from. A day of ours only while a flag holds is not said yet (the game's schedule takes no flag of the campaign's).",
+  "id": "carpenter-boss",
+  "takes": { "actor": "Npc_Hylia_012_Child", "map": "KakarikoVillage", "placement": "0123456789abcdef" },
+  "age": "child",
+  "name": { "en": "Old Mutoh" },
+  "day": [
+    { "id": "site", "at": "6:00", "go": [-12, 0, 18], "face": 90, "animation": "Act_Think_Wait" },
+    { "id": "rounds", "at": "12:00", "walk": [[-12, 0, 18], [-4, 0, 22], [2, 0, 14]], "closed": true },
+    { "id": "home", "at": "20:00", "go": [30, 0, -40] }
+  ]
+}

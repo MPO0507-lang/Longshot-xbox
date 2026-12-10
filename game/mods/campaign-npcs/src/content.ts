@@ -6,7 +6,7 @@ import files from "longshot/files";
 import * as log from "longshot/log";
 
 import { MODS } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/mods.js";
-import { there } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/siblings.js";
+import { inGame, there } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/siblings.js";
 import { anchoredAtData, dataDir } from "../vendor/@longshot/campaign-lib@0.1.0/dist/data/read.js";
 import { readSeeks } from "../vendor/@longshot/campaign-lib@0.1.0/dist/minigames/seek.js";
 import { NPCS, checkMoves, checkSeeks, readNpcs } from "../vendor/@longshot/campaign-lib@0.1.0/dist/npcs/catalog.js";
@@ -14,7 +14,9 @@ import { showRow, talkRow } from "../vendor/@longshot/campaign-lib@0.1.0/dist/np
 import { readBegin } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/begin.js";
 import { placesOf, setPlaces, setWalkPaths, walksOf } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/places.js";
 import { laidIn, readMaps } from "../vendor/@longshot/campaign-lib@0.1.0/dist/maps/read.js";
-import { declareNpcs } from "./declare.ts";
+import { has } from "longshot";
+
+import { declareNpcs, declareTaken } from "./declare.ts";
 
 anchoredAtData();
 // (the campaign's maps laid out as the maps submod lays them: an NPC placed in one stands where the map lies in the game)
@@ -44,4 +46,13 @@ const shows = Object.fromEntries(
     .map((id) => [id, showRow(id)] as const),
 );
 const copies = declareNpcs(npcs, talks, shows);
-log.info(`npcs: ${npcs.length} NPCs, ${Object.values(copies).reduce((n, m) => n + Object.keys(m).length, 0)} copies placed, ${Object.keys(talks).length} talking through their dialogs, ${Object.keys(shows).length} answering an item shown`);
+// (the characters the game placed, taken where they stand: what each file states. A taken character's talk is bound by
+// the dialogs mod (Longshot's changeActor talk): with both in this game its own talk is not what answers on its day)
+// (asked without a word: the dialogs mod says what is off without Longshot's feature; it is no dependency of this mod)
+const binds = inGame(MODS.dialogs) && has("content.changeActor.talk");
+const taken = declareTaken(npcs, (id) => binds && id in talks);
+const tookDay = Object.values(taken).filter((t) => t.day).length;
+log.info(
+  `npcs: ${npcs.length} NPCs, ${Object.values(copies).reduce((n, m) => n + Object.keys(m).length, 0)} copies placed, ${Object.keys(talks).length} talking through their dialogs, ${Object.keys(shows).length} answering an item shown` +
+    (Object.keys(taken).length ? `; ${Object.keys(taken).length} of the game's own taken (${tookDay} with a day of ours)` : ""),
+);
